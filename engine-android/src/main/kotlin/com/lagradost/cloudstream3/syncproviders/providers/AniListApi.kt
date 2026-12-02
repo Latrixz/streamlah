@@ -23,54 +23,74 @@ class AniListApi : SyncAPI() {
 
     override suspend fun library(auth: AuthData?): LibraryMetadata? = null
 
+    // CloudStream's app is built with Compose, which gives each class a hidden `$stable` number; extensions built
+    // against it read these classes' (StreamPlay, among others). The same 0 Compose writes for "not known to be stable".
     data class Title(
         @JsonProperty("english") val english: String?,
         @JsonProperty("romaji") val romaji: String?,
-    )
+    ) {
+        companion object { @JvmField val `$stable`: Int = 0 }
+    }
 
     data class CoverImage(
         @JsonProperty("medium") val medium: String?,
         @JsonProperty("large") val large: String?,
         @JsonProperty("extraLarge") val extraLarge: String?,
-    )
+    ) {
+        companion object { @JvmField val `$stable`: Int = 0 }
+    }
 
     data class RecommendedMedia(
         @JsonProperty("id") val id: Int?,
         @JsonProperty("title") val title: MediaTitle?,
         @JsonProperty("coverImage") val coverImage: MediaCoverImage?,
-    )
+    ) {
+        companion object { @JvmField val `$stable`: Int = 0 }
+    }
 
     data class RecommendationConnection(
         @JsonProperty("edges") val edges: List<RecommendationEdge> = emptyList(),
         @JsonProperty("nodes") val nodes: List<Recommendation> = emptyList(),
-    )
+    ) {
+        companion object { @JvmField val `$stable`: Int = 0 }
+    }
 
     data class RecommendationEdge(
         @JsonProperty("node") val node: Recommendation,
-    )
+    ) {
+        companion object { @JvmField val `$stable`: Int = 0 }
+    }
 
     data class Recommendation(
         @JsonProperty("mediaRecommendation") val mediaRecommendation: RecommendedMedia?,
-    )
+    ) {
+        companion object { @JvmField val `$stable`: Int = 0 }
+    }
 
     data class MediaCoverImage(
         @JsonProperty("extraLarge") val extraLarge: String?,
         @JsonProperty("large") val large: String?,
         @JsonProperty("medium") val medium: String?,
         @JsonProperty("color") val color: String?,
-    )
+    ) {
+        companion object { @JvmField val `$stable`: Int = 0 }
+    }
 
     data class SeasonNextAiringEpisode(
         @JsonProperty("episode") val episode: Int?,
         @JsonProperty("timeUntilAiring") val timeUntilAiring: Int?,
-    )
+    ) {
+        companion object { @JvmField val `$stable`: Int = 0 }
+    }
 
     data class MediaTitle(
         @JsonProperty("romaji") val romaji: String?,
         @JsonProperty("english") val english: String?,
         @JsonProperty("native") val native: String?,
         @JsonProperty("userPreferred") val userPreferred: String?,
-    )
+    ) {
+        companion object { @JvmField val `$stable`: Int = 0 }
+    }
 
     data class LikePageInfo(
         @JsonProperty("total") val total: Int?,
@@ -78,5 +98,7 @@ class AniListApi : SyncAPI() {
         @JsonProperty("lastPage") val lastPage: Int?,
         @JsonProperty("perPage") val perPage: Int?,
         @JsonProperty("hasNextPage") val hasNextPage: Boolean?,
-    )
+    ) {
+        companion object { @JvmField val `$stable`: Int = 0 }
+    }
 }

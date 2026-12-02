@@ -3,14 +3,15 @@ plugins { id("com.android.library") }
 android {
     namespace = "dev.akash.cs3engine.android"
     compileSdk = 37
-    defaultConfig { minSdk = 24; consumerProguardFiles("consumer-rules.pro") }
-    compileOptions { sourceCompatibility = JavaVersion.VERSION_17; targetCompatibility = JavaVersion.VERSION_17 }
+    defaultConfig { minSdk = 23; consumerProguardFiles("consumer-rules.pro") }
+    compileOptions { sourceCompatibility = JavaVersion.VERSION_17; targetCompatibility = JavaVersion.VERSION_17; isCoreLibraryDesugaringEnabled = true }
 }
 kotlin { compilerOptions {
     jvmTarget = org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17
     optIn.addAll("com.lagradost.cloudstream3.InternalAPI", "com.lagradost.cloudstream3.Prerelease")
 } }
 dependencies {
+    coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.1.5")
     implementation("com.lagradost.api:library:1.0.1")
     implementation("com.squareup.okhttp3:okhttp:5.3.2")
     implementation("com.github.Blatzar:NiceHttp:0.4.18")

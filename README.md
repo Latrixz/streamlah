@@ -107,7 +107,12 @@ StreamLah stands on the work of others:
 - **[SkyStream](https://github.com/akashdh11/skystream)** by akashdh11, and **[SkyStream Dev](https://github.com/Latrixz/skystream-dev)**: StreamLah's engine for CloudStream extensions on computers and iPhone comes from SkyStream, and many ideas come from both.
 - **[mpv](https://mpv.io/)** and **[MPVKit](https://github.com/mpvkit/MPVKit)**, **[Media3 / ExoPlayer](https://github.com/androidx/media)**, **[FFmpeg](https://ffmpeg.org/)**, **[Compose Multiplatform](https://www.jetbrains.com/compose-multiplatform/)**, **[Coil](https://coil-kt.github.io/coil/)**, **[OkHttp](https://square.github.io/okhttp/)**, and the **OpenJDK** project.
 - **TMDB** and **AniList** for Explore (this product uses the TMDB API but is not endorsed or certified by TMDB), **AniSkip** and **IntroDB** for skipping.
+- **Trakt**, **Simkl**, **AniList** and **MyAnimeList** for keeping track of what you watch. StreamLah uses Trakt but is not endorsed or certified by Trakt.
 - The fonts **Bricolage Grotesque** and **Figtree** (SIL Open Font License).
+
+## Privacy
+
+No accounts, no ads, no analytics. What StreamLah keeps and sends: [PRIVACY.md](PRIVACY.md).
 
 ## Licence
 

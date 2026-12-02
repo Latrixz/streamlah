@@ -16,7 +16,7 @@ val trackerIds = tasks.register("trackerIds") {
 }
 kotlin {
     androidLibrary {
-        namespace = "com.streamlah.shared"; compileSdk = 37; minSdk = 24
+        namespace = "com.streamlah.shared"; compileSdk = 37; minSdk = 23
         androidResources { enable = true }
         compilerOptions { jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17) }
     }

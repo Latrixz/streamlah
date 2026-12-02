@@ -23,7 +23,7 @@ object WebClearanceStore {
      * Hosts an earned clearance didn't get through from here, or whose page got past a refusal: their site lets only
      * the browser through.
      */
-    private val browserOnlyHosts = ConcurrentHashMap.newKeySet<String>()
+    private val browserOnlyHosts: MutableSet<String> = java.util.Collections.newSetFromMap(ConcurrentHashMap<String, Boolean>())
 
     /**
      * Hosts that moved, to the origin they moved to: the app's list ([setMoves]), keyed by host.

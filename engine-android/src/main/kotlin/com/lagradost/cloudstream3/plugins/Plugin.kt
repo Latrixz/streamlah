@@ -23,4 +23,9 @@ abstract class Plugin : BasePlugin() {
 
     /** Settings screen entry point; the host decides whether it can show it. */
     var openSettings: ((context: Context) -> Unit)? = null
+
+    companion object {
+        /** CloudStream's app is built with Compose: extensions built against it read their base class's `$stable`. */
+        @JvmField val `$stable`: Int = 0
+    }
 }

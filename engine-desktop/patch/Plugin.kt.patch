@@ -1,0 +1,15 @@
+--- app-shims/src/main/kotlin/com/lagradost/cloudstream3/plugins/Plugin.kt	2026-12-02 18:57:34
++++ app-shims/src/main/kotlin/com/lagradost/cloudstream3/plugins/Plugin.kt	2026-12-02 18:57:34
+@@ -23,4 +23,12 @@
+ 
+     /** Settings screen entry point; the host decides whether it can show it. */
+     var openSettings: ((context: Context) -> Unit)? = null
++
++    companion object {
++        /**
++         * CloudStream's own app is built with Compose now, which gives each class a hidden `$stable` number; a plugin
++         * built against it reads its base class's. Here it is: 0, "not known to be stable", as Compose writes it.
++         */
++        @JvmField val `$stable`: Int = 0
++    }
+ }

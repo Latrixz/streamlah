@@ -7,8 +7,10 @@ val appCode = appVersion.split('-', limit = 2).let { parts -> parts[0].split('.'
 val keys = rootProject.file("keystore.properties").takeIf { it.exists() }?.let { f -> Properties().apply { f.inputStream().use { load(it) } } }
 android {
     namespace = "com.streamlah.app"; compileSdk = 37
-    defaultConfig { applicationId = "com.streamlah.app"; minSdk = 24; targetSdk = 36; versionCode = appCode; versionName = appVersion }
-    compileOptions { sourceCompatibility = JavaVersion.VERSION_17; targetCompatibility = JavaVersion.VERSION_17 }
+    defaultConfig { applicationId = "com.streamlah.app"; minSdk = 23; targetSdk = 36; versionCode = appCode; versionName = appVersion }
+    // Android 6 (API 23) lacks some of Java 8's library: desugaring brings it in, for the whole app.
+    compileOptions { sourceCompatibility = JavaVersion.VERSION_17; targetCompatibility = JavaVersion.VERSION_17; isCoreLibraryDesugaringEnabled = true }
+    lint { checkDependencies = true; abortOnError = false; checkOnly += "NewApi" }
     if (keys != null) signingConfigs { create("release") { storeFile = file(keys["storeFile"] as String); storePassword = keys["storePassword"] as String; keyAlias = keys["keyAlias"] as String; keyPassword = keys["keyPassword"] as String } }
     buildTypes { release {
         isMinifyEnabled = true; isShrinkResources = false
@@ -22,4 +24,5 @@ kotlin { compilerOptions { jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarg
 dependencies {
     implementation(project(":shared")); implementation(project(":engine-android"))
     implementation("androidx.profileinstaller:profileinstaller:1.4.1")
+    coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.1.5")
 }

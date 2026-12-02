@@ -4,7 +4,6 @@ import com.fasterxml.jackson.databind.JsonNode
 import com.fasterxml.jackson.databind.ObjectMapper
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.withTimeoutOrNull
-import java.util.concurrent.CompletableFuture
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicLong
@@ -24,7 +23,7 @@ object RemoteWebViewHost : WebViewHost {
     internal var answerTimeoutMs = 90_000L
 
     private val ids = AtomicLong()
-    private val pending = ConcurrentHashMap<Long, CompletableFuture<JsonNode>>()
+    private val pending = ConcurrentHashMap<Long, Waiting<JsonNode>>()
     private val resolves = ConcurrentHashMap<Long, Resolve>()
     private val evals = ConcurrentHashMap<Long, (String) -> Unit>()
     private val mapper = ObjectMapper()
@@ -190,7 +189,7 @@ object RemoteWebViewHost : WebViewHost {
     /** Sends [fields] as a `webRequest` and waits for the app's answer: null when none came in time. */
     private fun ask(fields: Map<String, Any?>): JsonNode? {
         val rid = ids.incrementAndGet()
-        val answer = CompletableFuture<JsonNode>()
+        val answer = Waiting<JsonNode>()
         pending[rid] = answer
         BrokerClock.shared.pause()
         return try {
@@ -211,4 +210,15 @@ object RemoteWebViewHost : WebViewHost {
 
     private fun textMap(node: JsonNode): Map<String, String> =
         node.fields().asSequence().associate { it.key to it.value.asText() }
+}
+
+/** One answer to wait for. (CompletableFuture would do, but Android has it only from 7.0.) */
+private class Waiting<T : Any> {
+    private val came = java.util.concurrent.CountDownLatch(1)
+    @Volatile private var value: T? = null
+    fun complete(v: T): Boolean { value = v; came.countDown(); return true }
+    fun get(time: Long, unit: java.util.concurrent.TimeUnit): T {
+        if (!came.await(time, unit)) throw java.util.concurrent.TimeoutException()
+        return value!!
+    }
 }
