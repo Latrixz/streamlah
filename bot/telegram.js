@@ -33,9 +33,40 @@ export const DEVICES = [
 
 export async function latest() {
   const r = await fetch(`https://api.github.com/repos/${REPO}/releases/latest`, { headers: { "user-agent": "streamlah-assistant", accept: "application/vnd.github+json" } });
-  return r.ok ? r.json() : null;
+  if (r.ok) return r.json();
+  // GitHub's API allows few anonymous calls from Cloudflare's shared addresses: the same, from its pages.
+  console.log("GitHub API", r.status, "- reading the pages");
+  const tag = await latestTag();
+  if (!tag) return null;
+  const ua = { headers: { "user-agent": "streamlah-assistant" } };
+  const [feed, files] = await Promise.all([fetch(`${PAGE}/releases.atom`, ua).then((x) => x.text()).catch(() => ""), fetch(`${PAGE}/releases/expanded_assets/${tag}`, ua).then((x) => x.text()).catch(() => "")]);
+  const url = `${PAGE}/releases/tag/${tag}`;
+  const un = (x) => x.replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&amp;/g, "&");
+  const entry = feed.split("<entry>").slice(1).find((e) => e.includes(`href="${url}"`)) || "";
+  const html = un(/<content[^>]*>([\s\S]*?)<\/content>/.exec(entry)?.[1] || "");
+  const list = /<ul>([\s\S]*?)<\/ul>/.exec(html)?.[1] || "";
+  const body = "**New**\n" + [...list.matchAll(/<li>([\s\S]*?)<\/li>/g)].map((m) => "- " + un(m[1].replace(/<strong>([\s\S]*?)<\/strong>/g, "**$1**").replace(/<code>([\s\S]*?)<\/code>/g, "`$1`").replace(/<[^>]+>/g, "")).replace(/\s+/g, " ").trim()).join("\n");
+  const assets = [...new Set([...files.matchAll(/href="\/[^"]+\/releases\/download\/[^/"]+\/([^"]+)"/g)].map((m) => m[1]))]
+    .map((name) => ({ name: decodeURIComponent(name), browser_download_url: `${PAGE}/releases/download/${tag}/${name}` }));
+  return { tag_name: decodeURIComponent(tag), html_url: url, body, assets };
 }
 export const fileOf = (rel, re) => rel?.assets?.find((a) => re.test(a.name))?.browser_download_url;
+
+/** The latest release's tag, from where GitHub's own page sends you: no API, so no limit shared with everyone on Cloudflare. */
+export async function latestTag() {
+  const r = await fetch(`${PAGE}/releases/latest`, { redirect: "manual", headers: { "user-agent": "streamlah-assistant" } });
+  return /\/tag\/([^/?#]+)$/.exec(r.headers.get("location") || "")?.[1] || null;
+}
+/** Each device's file, by the name tools/release.sh gives it. */
+const NAMES = {
+  android: (v) => `streamlah-android-arm64-v8a-v${v}.apk`,
+  tv: (v) => `streamlah-android-armeabi-v7a-v${v}.apk`,
+  mac: (v) => `streamlah-macos-arm64-v${v}.dmg`,
+  windows: (v) => `streamlah-windows-x64-setup-v${v}.exe`,
+  windowsZip: (v) => `streamlah-windows-x64-v${v}.zip`,
+  iphone: (v) => `streamlah-ios-unsigned-v${v}.ipa`,
+};
+export const linkOf = (tag, key) => (tag ? `${PAGE}/releases/download/${tag}/${NAMES[key](decodeURIComponent(tag).replace(/^v/, ""))}` : `${PAGE}/releases/latest`);
 
 export function menu() {
   return {
@@ -125,8 +156,9 @@ const GUIDES = {
 export async function device(id) {
   const g = GUIDES[id];
   if (!g) return menu();
-  const rel = await latest();
-  const { en, zh, buttons } = g((re) => fileOf(rel, re));
+  const tag = await latestTag();
+  const key = Object.fromEntries(Object.entries(FILES).map(([k, re]) => [re.source, k]));
+  const { en, zh, buttons } = g((re) => (tag ? linkOf(tag, key[re.source]) : null));
   return {
     text: both(en, zh),
     keyboard: [

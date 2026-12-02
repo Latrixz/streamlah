@@ -8,7 +8,7 @@
  * GET /preview (same token) shows what would be posted, and posts nothing.
  * Secrets: STREAMLAH_BOT_TOKEN, STREAMLAH_DISCORD_WEBHOOK, ADMIN_TOKEN. Nothing about SkyStream comes here.
  */
-import { REPO, PAGE, GUIDE, FILES, esc, latest, fileOf, tg, hookSecret, update } from "./telegram.js";
+import { REPO, PAGE, GUIDE, FILES, esc, latest, fileOf, latestTag, linkOf, tg, hookSecret, update } from "./telegram.js";
 const CHAT = "@streamlah";
 const ICON = `https://raw.githubusercontent.com/${REPO}/main/brand/icon-1024.png`;
 
@@ -70,7 +70,7 @@ export function messages(rel) {
 
 export async function announce(env, { force = false } = {}) {
   const rel = await latest();
-  if (!rel?.tag_name) return { ok: false, error: "no release yet" };
+  if (!rel?.tag_name) return { ok: false, error: "GitHub didn't say (no release, or its limit): tried again next time" };
   const last = await env.STATE.get("lastTag");
   if (!force) {
     if (last === rel.tag_name) return { ok: true, skipped: "already announced " + last };
@@ -102,10 +102,9 @@ export default {
       return new Response("ok");
     }
     // Short links to the newest file for a device, e.g. /tv for the Downloader app on a TV.
-    const short = { "/android": [FILES.android], "/tv": [FILES.tv], "/android32": [FILES.tv], "/mac": [FILES.mac], "/windows": [FILES.windows, FILES.windowsZip], "/iphone": [FILES.iphone] }[url.pathname.replace(/\/$/, "")];
+    const short = { "/android": "android", "/tv": "tv", "/android32": "tv", "/mac": "mac", "/windows": "windows", "/iphone": "iphone" }[url.pathname.replace(/\/$/, "")];
     if (short) {
-      const rel = await latest();
-      const to = short.map((re) => fileOf(rel, re)).find(Boolean) || PAGE + "/releases/latest";
+      const to = linkOf(await latestTag(), short);
       return Response.redirect(to, 302);
     }
     if (url.pathname === "/install") return Response.redirect(GUIDE, 302);
