@@ -73,6 +73,19 @@ fun dubTag(dub: List<String>?): String? = listOfNotNull("DUB".takeIf { dub?.cont
 }
 
 @Immutable data class Stream(val name: String, val url: String, val quality: Int, val type: String, val headers: Map<String, String>, val drm: Boolean)
+/**
+ * A name as a site wrote it for its own page: "English &nbsp; <i class="fa fa-check"></i> 5" becomes "English 5".
+ * Tags go, the commonest entities are read, and spaces are tidied.
+ */
+fun plainLabel(s: String): String {
+    if ('<' !in s && '&' !in s) return s.trim()
+    val text = s.replace(Regex("<[^>]*>"), " ")
+        .replace(Regex("&(nbsp|#160|#xa0);", RegexOption.IGNORE_CASE), " ")
+        .replace("&amp;", "&").replace("&quot;", "\"").replace("&#39;", "'").replace("&apos;", "'").replace("&lt;", "<").replace("&gt;", ">")
+        .replace(Regex("&#(\\d+);")) { m -> m.groupValues[1].toIntOrNull()?.takeIf { it in 32..0xFFFF }?.toChar()?.toString() ?: "" }
+    return text.replace(Regex("\\s+"), " ").trim().ifEmpty { s.trim() }
+}
+
 @Immutable data class Subtitle(val lang: String, val url: String, val headers: Map<String, String> = emptyMap(), val kind: String? = null, val note: String? = null)
 @Immutable data class Streams(val links: List<Stream>, val subtitles: List<Subtitle>, /** There are others to look in, not asked yet. */ val more: Boolean = false)
 

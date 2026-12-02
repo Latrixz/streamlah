@@ -92,6 +92,6 @@ fun parseStreams(text: String, addon: String): AddonStreams = runCatching {
 }.getOrDefault(AddonStreams(emptyList(), 0))
 
 fun parseAddonSubtitles(text: String): List<Subtitle> = runCatching {
-    lax.parseToJsonElement(text).jsonObject.list("subtitles").map { it.jsonObject }.mapNotNull { s -> Subtitle(languageNamed(s.s("lang") ?: return@mapNotNull null), s.s("url") ?: return@mapNotNull null) }
+    lax.parseToJsonElement(text).jsonObject.list("subtitles").map { it.jsonObject }.mapNotNull { s -> Subtitle(plainLabel(languageNamed(s.s("lang") ?: return@mapNotNull null)), s.s("url") ?: return@mapNotNull null) }
         .groupBy { it.lang }.flatMap { it.value.take(2) }
 }.getOrDefault(emptyList())

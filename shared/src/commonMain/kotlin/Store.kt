@@ -462,9 +462,9 @@ class Store(val platform: Platform, val scope: CoroutineScope) {
                 o.arr("links").map { it.jsonObject }.mapNotNull { l ->
                     val headers = LinkedHashMap(l.map("headers").orEmpty())
                     l.str("referer")?.takeIf { it.isNotBlank() }?.let { r -> if (headers.keys.none { it.equals("referer", true) }) headers["Referer"] = r }
-                    Stream(l.str("name") ?: tr("Stream"), l.str("url") ?: return@mapNotNull null, l.int("quality") ?: 0, l.str("type") ?: "VIDEO", headers, l["drm"] is JsonObject)
+                    Stream(l.str("name")?.let(::plainLabel)?.ifEmpty { null } ?: tr("Stream"), l.str("url") ?: return@mapNotNull null, l.int("quality") ?: 0, l.str("type") ?: "VIDEO", headers, l["drm"] is JsonObject)
                 }.filter { it.type !in setOf("TORRENT", "MAGNET") && !it.drm }.distinctBy { it.url },
-                o.arr("subtitles").map { it.jsonObject }.mapNotNull { s -> Subtitle(s.str("lang") ?: tr("Subtitle"), s.str("url") ?: return@mapNotNull null, s.map("headers").orEmpty()) },
+                o.arr("subtitles").map { it.jsonObject }.mapNotNull { s -> Subtitle(s.str("lang")?.let(::plainLabel)?.ifEmpty { null } ?: tr("Subtitle"), s.str("url") ?: return@mapNotNull null, s.map("headers").orEmpty()) },
                 more = own && (o["backups"] as? JsonPrimitive)?.booleanOrNull == true,
             )
         }
