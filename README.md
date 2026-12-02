@@ -56,6 +56,11 @@ StreamLah is a player for **CloudStream extensions**, **Stremio add-ons** and **
 - **Watch party**: watch in step with friends, each on their own device, with chat. Rooms are shared with SkyStream Dev.
 - Trakt, Simkl, AniList and MyAnimeList, so what you watch is marked there too.
 
+<p align="center">
+  <img src="docs/screenshots/desktop-profiles.jpg" alt="Profiles: who's watching" width="49%">
+  <img src="docs/screenshots/desktop-sync.jpg" alt="Sync across your devices" width="49%">
+</p>
+
 **On every screen**
 - **TV**: made for a remote, with focus you can always see, and a question before leaving the app by mistake.
 - **Computers**: mouse, trackpad and keyboard, full screen, and a window that remembers its size.

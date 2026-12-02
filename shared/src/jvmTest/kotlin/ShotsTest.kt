@@ -39,6 +39,7 @@ class ShotsTest {
         }
         // As the Mac app draws a 1920x1200 window: larger than one point a pixel.
         val (w, h) = 1088 to 680
+        if (System.getenv("ONLY") == "people") { runBlocking(Dispatchers.Main) { if (store.profiles.size < 3) { store.saveProfile(null, "Mei", 5, Room.Pink, Accent.Pink, null, false); store.saveProfile(null, "Daniel", 9, Room.Ink, Accent.Blue, "1234", true); store.saveProfile(null, "Kids", 14, Room.Light, Accent.Orange, null, false) } }; shoot("profiles", w, h) { it.push(Screen.Profiles) }; shoot("sync", w, h) { it.tab = Tab.Settings; it.push(Screen.Setting(Part.Sync)) }; scope.cancel(); return }
         shoot("home", w, h, 16000)
         // Something saved, sorted by itself, and a collection of one's own.
         runBlocking(Dispatchers.Main) {
@@ -53,6 +54,12 @@ class ShotsTest {
         shoot("search", w, h, 12000) { it.tab = Tab.Search; it.query.edit { replace(0, length, "love") } }
         shoot("settings", w, h) { it.tab = Tab.Settings }
         shoot("party", w, h) { it.party = PartyView.Room }
+        // Who's watching, and sync.
+        runBlocking(Dispatchers.Main) {
+            if (store.profiles.size < 3) { store.saveProfile(null, "Mei", 5, Room.Pink, Accent.Pink, null, false); store.saveProfile(null, "Daniel", 9, Room.Ink, Accent.Blue, "1234", true); store.saveProfile(null, "Kids", 14, Room.Light, Accent.Orange, null, false) }
+        }
+        shoot("profiles", w, h) { it.push(Screen.Profiles) }
+        shoot("sync", w, h) { it.tab = Tab.Settings; it.push(Screen.Setting(Part.Sync)) }
         scope.cancel()
     }
 }

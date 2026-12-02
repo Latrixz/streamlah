@@ -145,6 +145,8 @@ class Engine(
     private val loadLock = Mutex()
     private val plugins = ConcurrentHashMap<String, LoadedPlugin>()
     private val providers = ConcurrentHashMap<String, MainAPI>()
+    /** Each provider's name as it loaded: some rename themselves afterwards (from a config they fetch), the app keeps the first. */
+    private val firstNames = java.util.Collections.synchronizedMap(java.util.WeakHashMap<MainAPI, String>())
 
     // Plugin code runs here, apart from the caller, so a call can give up on a plugin that blocks
     // its thread: a timeout only interrupts code that suspends.
@@ -320,8 +322,8 @@ class Engine(
         val name = params.text("provider")
         // Extensions (forks, mostly) can register providers with the same name; `plugin` picks one.
         val api = when (val plugin = params.optText("plugin")) {
-            null -> providers[name]
-            else -> plugins[File(plugin).absolutePath]?.providers?.firstOrNull { it.name == name }
+            null -> providers[name] ?: providers.values.firstOrNull { firstNames[it] == name }
+            else -> plugins[File(plugin).absolutePath]?.providers?.let { all -> all.firstOrNull { it.name == name } ?: all.firstOrNull { firstNames[it] == name } }
         }
         return api ?: throw IllegalArgumentException("no loaded provider named '$name'")
     }
@@ -355,7 +357,7 @@ class Engine(
             if (current != null) dropPlugin(current)
             loadBounded(file, url).also {
                 plugins[file.absolutePath] = it
-                it.providers.forEach { api -> providers[api.name] = api }
+                it.providers.forEach { api -> providers[api.name] = api; firstNames[api] = api.name }
             }
         }
         return mapOf(

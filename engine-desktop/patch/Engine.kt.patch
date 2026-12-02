@@ -1,6 +1,15 @@
---- engine-core/src/main/kotlin/dev/akash/cs3engine/Engine.kt	2026-11-30 15:12:03
-+++ engine-core/src/main/kotlin/dev/akash/cs3engine/Engine.kt	2026-12-01 14:33:19
-@@ -284,6 +284,8 @@
+--- engine-core/src/main/kotlin/dev/akash/cs3engine/Engine.kt
++++ engine-core/src/main/kotlin/dev/akash/cs3engine/Engine.kt
+@@ -145,6 +145,8 @@
+     private val loadLock = Mutex()
+     private val plugins = ConcurrentHashMap<String, LoadedPlugin>()
+     private val providers = ConcurrentHashMap<String, MainAPI>()
++    /** Each provider's name as it loaded: some rename themselves afterwards (from a config they fetch), the app keeps the first. */
++    private val firstNames = java.util.Collections.synchronizedMap(java.util.WeakHashMap<MainAPI, String>())
+ 
+     // Plugin code runs here, apart from the caller, so a call can give up on a plugin that blocks
+     // its thread: a timeout only interrupts code that suspends.
+@@ -284,6 +286,8 @@
          "openPopups" -> ui.openPopups(File(params.text("path")))
          "uiAction" -> ui.act(params.int("session", -1), params.int("node", -1), params.text("action"), params.value("value"))
          "closeUi" -> ui.close(params.int("session", -1), params.path("force").asBoolean(false))
@@ -9,7 +18,27 @@
          "reloadPlugin" -> reloadPlugin(File(params.text("path")), params.optText("url"))
          else -> throw IllegalArgumentException("unknown method '$method'")
      }
-@@ -479,6 +481,15 @@
+@@ -317,8 +321,8 @@
+         val name = params.text("provider")
+         // Extensions (forks, mostly) can register providers with the same name; `plugin` picks one.
+         val api = when (val plugin = params.optText("plugin")) {
+-            null -> providers[name]
+-            else -> plugins[File(plugin).absolutePath]?.providers?.firstOrNull { it.name == name }
++            null -> providers[name] ?: providers.values.firstOrNull { firstNames[it] == name }
++            else -> plugins[File(plugin).absolutePath]?.providers?.let { all -> all.firstOrNull { it.name == name } ?: all.firstOrNull { firstNames[it] == name } }
+         }
+         return api ?: throw IllegalArgumentException("no loaded provider named '$name'")
+     }
+@@ -352,7 +356,7 @@
+             if (current != null) dropPlugin(current)
+             loadBounded(file, url).also {
+                 plugins[file.absolutePath] = it
+-                it.providers.forEach { api -> providers[api.name] = api }
++                it.providers.forEach { api -> providers[api.name] = api; firstNames[api] = api.name }
+             }
+         }
+         return mapOf(
+@@ -479,6 +483,15 @@
          Mappers.loadResponse(api.load(url) ?: error("${api.name} returned nothing for $url"))
      }
  
@@ -25,7 +54,7 @@
      /**
       * Links arrive through callbacks; whatever arrived before [timeoutMs], or before the plugin failed, is returned. A
       * failure with no links is an error. While [plugin]'s full-screen window shows, the call's time stands still, and an
-@@ -495,7 +506,7 @@
+@@ -495,7 +508,7 @@
          val links = Collections.synchronizedList(mutableListOf<Map<String, Any?>>())
          val subtitles = Collections.synchronizedList(mutableListOf<Map<String, Any?>>())
          val call = pluginScope.async(named ?: EmptyCoroutineContext) {
