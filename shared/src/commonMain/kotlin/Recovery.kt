@@ -1,0 +1,60 @@
+package com.streamlah
+
+enum class Failure { Decode, Other }
+
+/** What a stream's server says before it is played. [Page]: a web page, where a video should be. */
+enum class Reach(val word: String) { Asking("Checking"), Yes("Reachable"), No("No answer"), Gone("Gone"), Page("Not a video"); val label get() = tr(word) }
+fun reachOf(code: Int, kind: String?): Reach = when {
+    code in 200..299 -> if (kind?.startsWith("text/html", true) == true) Reach.Page else Reach.Yes
+    // Past the end of a small playlist: it is there.
+    code == 416 -> Reach.Yes
+    code == 404 || code == 410 -> Reach.Gone
+    else -> Reach.No
+}
+
+/** One way to play: a stream, and whether the processor decodes it instead of the video chip. */
+data class Attempt(val stream: Int, val software: Boolean)
+
+/**
+ * What to try after a stream fails. A decode failure is about the encoding, so another server of the same quality fails the
+ * same way: weak boxes try a lower quality on the chip first, everyone then lets the processor decode. Anything else is about
+ * the server: the next one, the same way.
+ */
+fun nextAttempt(streams: List<Stream>, failed: Attempt, why: Failure, tried: Set<Attempt>, weak: Boolean): Attempt? {
+    fun fresh(a: Attempt) = a !in tried && a != failed
+    fun quality(i: Int) = streams[i].quality
+    if (why == Failure.Decode) {
+        if (!failed.software) {
+            if (weak) streams.indices.filter { quality(it) in 1 until quality(failed.stream) }.sortedByDescending { quality(it) }
+                .map { Attempt(it, false) }.firstOrNull(::fresh)?.let { return it }
+            Attempt(failed.stream, true).takeIf(::fresh)?.let { return it }
+        }
+        // The processor couldn't either: smaller ones it may manage.
+        streams.indices.sortedBy { if (quality(it) == 0) Int.MAX_VALUE else quality(it) }.map { Attempt(it, true) }.firstOrNull(::fresh)?.let { return it }
+        return streams.indices.map { Attempt(it, false) }.firstOrNull(::fresh)
+    }
+    val after = (failed.stream + 1 until streams.size) + (0 until failed.stream)
+    return after.map { Attempt(it, failed.software) }.firstOrNull { a -> fresh(a) && tried.none { it.stream == a.stream } }
+}
+
+/** Episodes in pages a person can step through: 1-100, 101-200 … */
+fun <T> pagesOf(items: List<T>, size: Int): List<List<T>> = if (items.size <= size + size / 4) listOf(items) else items.chunked(size)
+
+/** "Episode 5: Title", "S1E5 Title", "5. Title", "第5集 Title": the number, and what may part it from the title. */
+private val lead = Regex("^(?:(?:s(?:eason)?\\s*\\d+\\s*[-:.,]?\\s*)?(?:episode|epi|eps|ep|e)\\.?\\s*#?\\s*0*(\\d+)|第\\s*0*(\\d+)\\s*[集话話回期]|#?0*(\\d+)(?=\\s*(?:$|[-–—:.|·])))\\s*(?:[-–—:.|·]\\s*)*", RegexOption.IGNORE_CASE)
+
+/** An episode's own title, without the number shown beside it; null when its name says only that. */
+fun ownTitle(name: String?, number: Int?): String? {
+    val n = name?.trim().orEmpty()
+    if (n.isEmpty() || number == null) return n.ifEmpty { null }
+    val m = lead.find(n) ?: return n
+    if (m.groupValues.drop(1).firstOrNull { it.isNotEmpty() }?.toIntOrNull() != number) return n
+    return n.substring(m.range.last + 1).trim().ifEmpty { null }
+}
+
+/** "S1 E5  ·  Title", each part only when there is one. */
+fun Episode.full(): String = listOfNotNull(place(season, number), ownTitle(name, number)).joinToString("  ·  ").ifEmpty { label }
+
+/** A show's episode names say nothing beyond their numbers, so numbers alone are shown. */
+fun numbersOnly(episodes: List<Episode>): Boolean =
+    episodes.size > 12 && episodes.count { it.number != null && ownTitle(it.name, it.number) == null } > episodes.size * 9 / 10

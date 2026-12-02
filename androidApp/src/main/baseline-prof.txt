@@ -1,0 +1,9 @@
+HSPLcom/streamlah/**->**(**)**
+HSPLandroidx/compose/**->**(**)**
+HSPLandroidx/collection/**->**(**)**
+HSPLcoil3/**->**(**)**
+HSPLkotlinx/coroutines/**->**(**)**
+HSPLkotlin/**->**(**)**
+Lcom/streamlah/**;
+Landroidx/compose/**;
+Lcoil3/**;

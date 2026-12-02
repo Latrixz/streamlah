@@ -1,0 +1,103 @@
+package com.streamlah
+
+import androidx.compose.runtime.Immutable
+import kotlinx.serialization.Serializable
+
+@Serializable @Immutable
+data class Repo(val url: String, val name: String, val iconUrl: String? = null, val plugins: List<PluginInfo> = emptyList())
+
+@Serializable @Immutable
+data class PluginInfo(
+    val internalName: String, val name: String = internalName, val url: String, val version: Int = 0, val status: Int = 1,
+    val description: String? = null, val language: String? = null, val iconUrl: String? = null, val tvTypes: List<String>? = null,
+)
+
+/** A provider of an installed plugin, as last seen: shown before the engine runs. */
+@Serializable @Immutable
+data class Source(val name: String, val plugin: String, val lang: String? = null, val hasMainPage: Boolean = false, val sections: List<String> = emptyList(), val iconUrl: String? = null, val types: List<String> = emptyList(), /** A Stremio add-on's address. */ val addon: String? = null) {
+    val id get() = "$plugin/$name"
+}
+
+@Serializable data class Installed(val info: PluginInfo, val path: String, val sources: List<Source> = emptyList(), /** The list it came from; null for ones from before lists were kept apart. */ val repo: String? = null, val key: String = info.internalName, /** It has a settings screen of its own. */ val hasSettings: Boolean = false,
+    /** Where its maker takes tips: empty for nowhere, null until it was looked for. */ val tip: String? = null)
+
+/** Where a list may be: an address, a cloudstreamrepo:// or cs.repo link, or a CloudStream code (cutt.ly, or py.md with "!"). */
+fun listAddresses(input: String): List<String> {
+    val t = input.trim()
+    if (t.isEmpty()) return emptyList()
+    fun home(u: String) = Regex("^https?://(localhost|10\\.|127\\.|192\\.168\\.|172\\.(1[6-9]|2\\d|3[01])\\.|[^/]+\\.local[:/])").containsMatchIn(u)
+    // A list is code the app runs: never over plain http, but for one's own network.
+    fun safe(u: String) = (if ("://" in u) u else if (home("http://$u")) "http://$u" else "https://$u").let { if (it.startsWith("http://") && !home(it)) "https://" + it.removePrefix("http://") else it }
+    val link = Regex("^(cloudstreamrepo://|https?://cs\\.repo/\\??)").find(t)
+    if (link != null) return listOf(safe(t.substring(link.range.last + 1)))
+    if (Regex("^!?[A-Za-z0-9_-]+$").matches(t)) {
+        fun short(c: String) = if (c.startsWith("!")) "https://py.md/${c.drop(1)}" else "https://cutt.ly/$c"
+        // Codes mind their capitals; keyboards add one at the start.
+        return listOf(short(t), short(t.lowercase())).distinct()
+    }
+    return listOf(safe(t))
+}
+
+@Serializable @Immutable
+data class Title(
+    val name: String, val url: String, val source: String, val poster: String? = null, val posterHeaders: Map<String, String>? = null,
+    val type: String? = null, val year: Int? = null, val score: Double? = null, val quality: String? = null,
+    /** "Dubbed", "Subbed" or both. */
+    val dub: List<String>? = null,
+) { val key get() = "$source|$url" }
+
+/** CloudStream's names for how good a copy is, as short as it shows them. */
+fun qualityTag(q: String?): String? = when (q) {
+    null, "" -> null
+    "FourK", "UHD" -> "4K"; "HD", "HQ" -> "HD"; "BlueRay" -> "BLURAY"; "WebRip" -> "WEB"; "HdCam" -> "HDCAM"
+    "Cam", "CamRip", "Telesync", "Telecine", "WorkPrint" -> "CAM"
+    else -> q.uppercase()
+}
+fun dubTag(dub: List<String>?): String? = listOfNotNull("DUB".takeIf { dub?.contains("Dubbed") == true }, "SUB".takeIf { dub?.contains("Subbed") == true }).joinToString(" · ").ifEmpty { null }
+
+@Serializable @Immutable data class Row(val name: String, val items: List<Title>, val section: String? = null, val more: Boolean = false)
+
+@Immutable data class Episode(val name: String?, val season: Int?, val number: Int?, val data: String, val poster: String?, val plot: String?, val dub: String?) {
+    val label get() = name?.takeIf { it.isNotBlank() } ?: number?.let { tr("Episode {1}", it) } ?: tr("Play")
+}
+
+@Immutable data class Person(val name: String, val picture: String?, val role: String?)
+
+@Immutable data class Details(
+    val title: Title, val plot: String?, val background: String?, val tags: List<String>, val minutes: Int?,
+    val movieData: String?, val episodes: List<Episode>, val related: List<Title>, val cast: List<Person> = emptyList(),
+    val status: String? = null, val airsNext: Boolean = false, val ids: Map<String, String> = emptyMap(),
+) {
+    /** The source says it is over, and announces nothing more. */
+    val ended get() = status == "Completed" && !airsNext
+}
+
+@Immutable data class Stream(val name: String, val url: String, val quality: Int, val type: String, val headers: Map<String, String>, val drm: Boolean)
+@Immutable data class Subtitle(val lang: String, val url: String, val headers: Map<String, String> = emptyMap(), val kind: String? = null, val note: String? = null)
+@Immutable data class Streams(val links: List<Stream>, val subtitles: List<Subtitle>, /** There are others to look in, not asked yet. */ val more: Boolean = false)
+
+@Serializable @Immutable
+data class Progress(val title: Title, val data: String, val episode: String? = null, val positionMs: Long, val durationMs: Long, val at: Long,
+    val season: Int? = null, val number: Int? = null, val art: String? = null,
+    val caughtUp: Boolean = false, val newEpisode: Boolean = false, val statusKnown: Boolean = false, val checkedAt: Long = 0)
+
+@Serializable
+data class Saved(
+    val addons: List<Addon> = emptyList(), val nuvio: List<NuvioList> = emptyList(),
+    val checkedAt: Long = 0,
+    val repos: List<Repo> = emptyList(), val installed: List<Installed> = emptyList(), val currentSource: String? = null,
+    val library: List<Title> = emptyList(), val history: List<Progress> = emptyList(),
+    /** The person's own lists, besides My list. */
+    val collections: List<OwnList> = emptyList(),
+    /** How far into each episode, by title and episode: 1 is watched. */
+    val marks: Map<String, Map<String, Float>> = emptyMap(),
+    /** What was searched for, newest first. */
+    val searches: List<String> = emptyList(),
+    /** Sources known to have categories. */
+    val categorised: Set<String> = emptySet(),
+    /** Whose the list and history here are; the others' are in files of their own. */
+    val profiles: List<Profile> = emptyList(), val profile: String = MAIN, val askProfile: Boolean = true,
+    val prefs: Prefs = Prefs(), val keys: Keys = Keys(),
+    /** Which title a person said this is, by title key: for its subtitles and skips. */
+    val matches: Map<String, Match> = emptyMap(),
+)

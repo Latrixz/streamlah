@@ -1,0 +1,183 @@
+package com.streamlah
+
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.window.WindowDraggableArea
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.ui.geometry.isSpecified
+import androidx.compose.ui.graphics.painter.BitmapPainter
+import androidx.compose.ui.graphics.toComposeImageBitmap
+import androidx.compose.ui.input.key.*
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusDirection
+import androidx.compose.ui.input.pointer.*
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.*
+import kotlinx.coroutines.*
+import kotlinx.coroutines.flow.collectLatest
+import java.io.File
+
+private val resources = System.getProperty("compose.application.resources.dir")?.let(::File)
+private val engineJars get() = System.getProperty("streamlah.engine")?.let(::File) ?: File(resources, "engine")
+
+/** Where this system keeps an app's things. */
+private fun home(): File = System.getProperty("streamlah.data")?.let(::File) ?: when {
+    System.getProperty("os.name").startsWith("Win") -> File(System.getenv("APPDATA") ?: (System.getProperty("user.home") + "/AppData/Roaming"), "StreamLah")
+    System.getProperty("os.name").startsWith("Mac") -> File(System.getProperty("user.home"), "Library/Application Support/StreamLah")
+    else -> File(System.getProperty("user.home"), ".local/share/StreamLah")
+}
+
+/** The engine, in a process of its own: its own classes and nothing of the app's. */
+private fun engine(data: String) {
+    val jars = engineJars.listFiles { f -> f.extension == "jar" || f.extension == "part" }!!.map { it.toURI().toURL() }.toTypedArray()
+    val loader = java.net.URLClassLoader(jars, ClassLoader.getPlatformClassLoader())
+    Thread.currentThread().contextClassLoader = loader
+    loader.loadClass("dev.akash.cs3engine.jvm.MainKt").getMethod("main", Array<String>::class.java).invoke(null, arrayOf("--stdio", data))
+}
+
+private fun titleAction(): String = runCatching { ProcessBuilder("defaults", "read", "-g", "AppleActionOnDoubleClick").start().inputStream.bufferedReader().readText().trim() }.getOrDefault("")
+
+/** Two clicks in one place, seen before the dragging has them; done as the second is let go. */
+private fun Modifier.doubleClick(act: () -> Unit) = pointerInput(Unit) {
+    awaitPointerEventScope {
+        var at = 0L; var where = androidx.compose.ui.geometry.Offset.Unspecified; var second = false
+        while (true) {
+            val e = awaitPointerEvent(PointerEventPass.Initial); val c = e.changes.first()
+            when (e.type) {
+                PointerEventType.Press -> { second = c.uptimeMillis - at < 450 && where.isSpecified && (c.position - where).getDistance() < 6.dp.toPx(); at = c.uptimeMillis; where = c.position }
+                PointerEventType.Move -> if (where.isSpecified && c.pressed && (c.position - where).getDistance() > 6.dp.toPx()) { second = false; at = 0 }
+                PointerEventType.Release -> if (second) { second = false; at = 0; act() }
+            }
+        }
+    }
+}
+
+/** Opens `streamlah:` links with this app, wherever it has been unpacked. Written only when it has changed. */
+private fun takeLinks() {
+    val exe = ProcessHandle.current().info().command().orElse(null)?.takeIf { it.endsWith("StreamLah.exe", true) } ?: return
+    val key = "HKCU\\Software\\Classes\\streamlah"; val opens = "\"$exe\" \"%1\""
+    fun reg(vararg a: String): String { val p = ProcessBuilder("reg", *a).redirectErrorStream(true).start(); p.outputStream.close(); return p.inputStream.bufferedReader().readText() }
+    runCatching {
+        if (exe in reg("query", "$key\\shell\\open\\command", "/ve")) return
+        reg("add", key, "/ve", "/d", "URL:StreamLah", "/f"); reg("add", key, "/v", "URL Protocol", "/d", "", "/f")
+        // reg's own quoting of quotes inside an argument.
+        reg("add", "$key\\shell\\open\\command", "/ve", "/d", opens.replace("\"", "\\\""), "/f")
+    }
+}
+
+/** One window: a second start hands the first its link and goes. Only whoever can read the app's own folder can. */
+private object Only {
+    private val said = java.util.UUID.randomUUID().toString()
+    fun hand(dir: File, link: String): Boolean = runCatching {
+        val (port, word) = File(dir, "open").readText().split(" ")
+        java.net.Socket().use { k ->
+            k.connect(java.net.InetSocketAddress(java.net.InetAddress.getLoopbackAddress(), port.toInt()), 700); k.soTimeout = 1500
+            k.getOutputStream().write("$word $link\n".toByteArray()); k.getOutputStream().flush()
+            k.getInputStream().bufferedReader().readLine() == "ok"
+        }
+    }.getOrDefault(false)
+    fun listen(dir: File, onLink: (String) -> Unit) = runCatching {
+        val server = java.net.ServerSocket(0, 8, java.net.InetAddress.getLoopbackAddress())
+        dir.mkdirs(); File(dir, "open").writeText("${server.localPort} $said")
+        kotlin.concurrent.thread(isDaemon = true) {
+            while (true) runCatching { server.accept().use { k ->
+                k.soTimeout = 1500
+                val line = k.getInputStream().bufferedReader().readLine().orEmpty().take(4096)
+                if (line.substringBefore(' ') == said) { k.getOutputStream().write("ok\n".toByteArray()); k.getOutputStream().flush(); onLink(line.substringAfter(' ', "")) }
+            } }
+        }
+    }
+}
+
+/** Where the app is drawn and its keys are heard: the window itself hears none. */
+private fun page(c: java.awt.Container): java.awt.Component? = c.components.firstNotNullOfOrNull { if (it is java.awt.Canvas) it else if (it is java.awt.Container) page(it) else null }
+
+fun main(args: Array<String>) {
+    if (args.firstOrNull() == "--engine") return engine(args[1])
+    val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+    val dir = home()
+    val platform = DesktopPlatform(dir, engineJars, scope)
+    if (args.firstOrNull() == "--check") { runBlocking(Dispatchers.Default) { val t = selfCheck(platform, args.getOrNull(1) ?: "https://test-streams.mux.dev/x36xhzz/x36xhzz.m3u8", dir); println(t); args.getOrNull(2)?.let { File(it).writeText(t) } }; kotlin.system.exitProcess(0) }
+    val mac = System.getProperty("os.name").startsWith("Mac")
+    val link = args.firstOrNull { "://" in it }.orEmpty()
+    if (!mac && Only.hand(dir, link)) return
+    val store = Store(platform, scope)
+    val called = kotlinx.coroutines.flow.MutableStateFlow(0)
+    if (!mac) { Only.listen(dir) { l -> scope.launch { called.value++; if ("://" in l) store.offer(l) } }; scope.launch(Dispatchers.IO) { takeLinks() } }
+    coil3.SingletonImageLoader.setSafe { c -> coil3.ImageLoader.Builder(c).components { add(AvifDecoder.Factory()) }.memoryCache { coil3.memory.MemoryCache.Builder().maxSizeBytes(160L * 1024 * 1024).build() }.diskCache { coil3.disk.DiskCache.Builder().directory(okio.Path.Companion.run { File(dir, "pictures").toOkioPath() }).maxSizeBytes(200L * 1024 * 1024).build() }.build() }
+    store.start()
+    // Links to lists and parties: the Mac hands them over, Windows starts the app with them.
+    runCatching { java.awt.Desktop.getDesktop().setOpenURIHandler { e -> scope.launch { called.value++; store.offer(e.uri.toString()) } } }
+    // On a Mac the red button puts the window away, as Mac apps do: the dock or Cmd+Tab brings it back, Cmd+Q quits.
+    val showing = androidx.compose.runtime.mutableStateOf(true)
+    // The dock's icon, or Cmd+Tab (which only brings the app forward): either way its window comes back.
+    if (mac) runCatching {
+        java.awt.Desktop.getDesktop().addAppEventListener(java.awt.desktop.AppReopenedListener { scope.launch { called.value++ } })
+        java.awt.Desktop.getDesktop().addAppEventListener(object : java.awt.desktop.AppForegroundListener {
+            override fun appRaisedToForeground(e: java.awt.desktop.AppForegroundEvent) { if (!showing.value) scope.launch { called.value++ } }
+            override fun appMovedToBackground(e: java.awt.desktop.AppForegroundEvent) {}
+        })
+    }
+    if (link.isNotEmpty()) store.offer(link)
+    // Windows' title bar and taskbar; the Mac dock takes its icon from the app bundle.
+    val icon = BitmapPainter(org.jetbrains.skia.Image.makeFromEncoded(Store::class.java.getResourceAsStream("/icon.png")!!.readBytes()).toComposeImageBitmap())
+    val picture = javax.imageio.ImageIO.read(Store::class.java.getResourceAsStream("/icon.png"))
+    val sized = File(dir, "window")
+    val last = runCatching { sized.readText().split("x").map { it.toFloat() } }.getOrNull()?.takeIf { it.size == 2 && it.all { v -> v in 500f..6000f } }
+    application {
+        val window = rememberWindowState(width = (last?.get(0) ?: 1240f).dp, height = (last?.get(1) ?: 780f).dp)
+        // Out of the full screen it goes back to what it was: filling the screen, or a window.
+        val before = remember { arrayOf(WindowPlacement.Floating) }
+        LaunchedEffect(store.prefs.fullScreen, platform.full) {
+            if (store.prefs.fullScreen || platform.full) { if (window.placement != WindowPlacement.Fullscreen) before[0] = window.placement; window.placement = WindowPlacement.Fullscreen }
+            else window.placement = before[0]
+        }
+        LaunchedEffect(window) { snapshotFlow { window.size to window.placement }.collectLatest { (s, p) -> delay(800); if (p == WindowPlacement.Floating && s.width.value > 0) withContext(Dispatchers.IO) { runCatching { dir.mkdirs(); sized.writeText("${s.width.value}x${s.height.value}") } } } }
+        Window({ if (mac) { platform.shownNow()?.pause(); showing.value = false } else exitApplication() }, window, visible = showing.value, title = "StreamLah", icon = icon, onPreviewKeyEvent = { e ->
+            if (e.type == KeyEventType.KeyDown && e.key in setOf(Key.DirectionUp, Key.DirectionDown, Key.DirectionLeft, Key.DirectionRight, Key.Tab)) platform.keyed = true
+            false
+        }, onKeyEvent = { e ->
+            if (e.type != KeyEventType.KeyDown) false
+            else if (e.key == Key.Escape) { if (platform.full && !store.prefs.fullScreen) platform.toggleFull() else platform.back(); true }
+            else {
+                val d = when (e.key) { Key.DirectionUp -> FocusDirection.Up; Key.DirectionDown -> FocusDirection.Down; Key.DirectionLeft -> FocusDirection.Left; Key.DirectionRight -> FocusDirection.Right; else -> null }
+                if (d != null) { platform.onArrow?.invoke(d); true } else false
+            }
+        }) {
+            val w = this.window
+            LaunchedEffect(Unit) {
+                w.minimumSize = java.awt.Dimension(420, 560); w.background = java.awt.Color(0x0B, 0x0C, 0x0F)
+                // The page goes up under the Mac's own buttons.
+                if (mac) { w.rootPane.putClientProperty("apple.awt.fullWindowContent", true); w.rootPane.putClientProperty("apple.awt.transparentTitleBar", true); w.rootPane.putClientProperty("apple.awt.windowTitleVisible", false) }
+                darkTitle(w)
+            }
+            // Asked for again: to the front.
+            LaunchedEffect(Unit) { called.collect { if (it > 0) { showing.value = true; window.isMinimized = false; w.toFront(); page(w)?.requestFocusInWindow() } } }
+            // Windows drops the title bar's picture with the bar.
+            if (!mac) LaunchedEffect(window.placement) { if (window.placement != WindowPlacement.Fullscreen) { delay(300); w.iconImages = listOf(16, 32, 48, 256).map { n -> picture.getScaledInstance(n, n, java.awt.Image.SCALE_SMOOTH) }; darkTitle(w) } }
+            // As large as the window has room for.
+            val k = minOf(window.size.width.value / 1080f, window.size.height.value / 680f).takeIf { it.isFinite() }?.coerceIn(1f, 1.7f) ?: 1f
+            platform.topBar = if (mac && window.placement != WindowPlacement.Fullscreen) (28 / k).dp else 0.dp
+            val d = LocalDensity.current
+            CompositionLocalProvider(LocalDensity provides Density(d.density * k, d.fontScale)) {
+                Box(Modifier.fillMaxSize().pointerInput(Unit) { awaitPointerEventScope { while (true) { val e = awaitPointerEvent(PointerEventPass.Initial); if (e.type == PointerEventType.Press || e.type == PointerEventType.Move && e.changes.any { c -> (c.position - c.previousPosition).getDistance() > 2f }) platform.keyed = false } } }) {
+                    App(store)
+                    if (platform.topBar > 0.dp) WindowDraggableArea(Modifier.fillMaxWidth().height(platform.topBar).doubleClick {
+                        // What the Mac's own settings say two clicks on a title bar do.
+                        scope.launch {
+                            when (withContext(Dispatchers.IO) { titleAction() }) {
+                                "None" -> {}
+                                "Minimize" -> window.isMinimized = true
+                                else -> window.placement = if (window.placement == WindowPlacement.Maximized) WindowPlacement.Floating else WindowPlacement.Maximized
+                            }
+                        }
+                    }) { Box(Modifier.fillMaxSize()) }
+                }
+            }
+        }
+    }
+}

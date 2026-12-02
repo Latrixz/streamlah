@@ -1,0 +1,83 @@
+package com.streamlah
+
+import com.dokar.quickjs.QuickJs
+import com.dokar.quickjs.binding.AsyncFunctionBinding
+import com.dokar.quickjs.binding.FunctionBinding
+import kotlinx.coroutines.*
+import kotlinx.serialization.json.*
+
+private val lax = Json { ignoreUnknownKeys = true; isLenient = true }
+private fun quote(x: String) = JsonPrimitive(x).toString()
+
+/** What a script has of the world, for as long as it runs. */
+interface ScriptWorld {
+    suspend fun fetch(o: JsonObject): String
+    fun crypto(o: JsonObject): String
+    fun page(op: String, o: JsonObject): String
+    fun close()
+}
+
+/** Runs scripts people add: in an engine of their own, with the web and nothing of this device. */
+class ScriptRunner(private val on: CoroutineDispatcher, private val world: () -> ScriptWorld) {
+    /** What a Nuvio scraper answers: {"streams":[…]}, {"layout":[…]} or {"error":…}. */
+    suspend fun nuvio(polyfill: String, code: String, id: String, settings: String, tmdbKey: String, call: String, timeoutMs: Long): String {
+        val result = CompletableDeferred<String>()
+        val world = world()
+        val js = QuickJs.create(on)
+        js.memoryLimit = 96L shl 20; js.maxStackSize = 2L shl 20
+        try {
+            js.defineBinding("__host", FunctionBinding<Any?> { a ->
+                val channel = a[0].toString(); val text = a.getOrNull(1)?.toString() ?: "{}"
+                when {
+                    channel == "nuvio_result" -> { result.complete(text); null }
+                    channel == "nuvio_log" -> null
+                    channel == "nuvio_crypto" -> world.crypto(obj(text))
+                    channel.startsWith("nuvio_dom_") -> world.page(channel.removePrefix("nuvio_dom_"), obj(text))
+                    else -> null
+                }
+            })
+            js.defineBinding("__hostFetch", AsyncFunctionBinding<Any?> { a -> world.fetch(obj(a[0].toString())) })
+            js.defineBinding("__sleep", AsyncFunctionBinding<Any?> { a -> delay((a.getOrNull(0) as? Number)?.toLong()?.coerceIn(0, 120_000) ?: 0); null })
+            return coroutineScope {
+                val run = launch(on) {
+                    try {
+                        js.evaluate<Any?>(BRIDGE)
+                        js.evaluate<Any?>(polyfill.replace("__NUVIO_SCRAPER_ID__", quote(id)).replace("__NUVIO_SETTINGS__", settings).replace("__NUVIO_TMDB_KEY__", quote(tmdbKey)))
+                        js.evaluate<Any?>(TIMERS)
+                        js.evaluate<Any?>("var module = { exports: {} };\nvar exports = module.exports;\n(function() {\n$code\n})();")
+                        js.evaluate<Any?>(call)
+                        result.complete("""{"error":"It gave no answer"}""")
+                    } catch (e: CancellationException) { throw e } catch (t: Throwable) { result.complete(buildJsonObject { put("error", t.message ?: t::class.simpleName) }.toString()) }
+                }
+                val out = withTimeoutOrNull(timeoutMs) { result.await() } ?: """{"error":"It took too long"}"""
+                world.close(); runCatching { js.interruptEvaluation() }
+                withTimeoutOrNull(3000) { run.cancelAndJoin() }
+                out
+            }
+        } finally { withContext(NonCancellable + on) { runCatching { js.close() } } }
+    }
+    private fun obj(text: String) = lax.parseToJsonElement(text).jsonObject
+
+    companion object {
+        private const val BRIDGE = """
+globalThis.sendMessage = function (channel, text) {
+  if (channel === 'nuvio_fetch') {
+    var id = JSON.parse(text).id;
+    __hostFetch(text).then(function (t) { var p = JSON.parse(t); if (p.__nuvioError) __nuvio_settle(id, null, p.__nuvioError); else __nuvio_settle(id, p, null); });
+    return null;
+  }
+  if (channel === 'nuvio_cf_solve') { var c = JSON.parse(text).id; Promise.resolve().then(function () { __nuvio_settle(c, null, 'Cloudflare check not cleared'); }); return null; }
+  return __host(channel, text);
+};"""
+        // The engine keeps the time itself.
+        private const val TIMERS = """
+(function (G) {
+  var live = {}, seq = 0;
+  G.setTimeout = function (fn, ms) { var id = ++seq, a = Array.prototype.slice.call(arguments, 2); live[id] = 1; __sleep(Number(ms) || 0).then(function () { if (!live[id]) return; delete live[id]; fn.apply(null, a); }).catch(function () {}); return id; };
+  G.setInterval = function (fn, ms) { var id = ++seq, a = Array.prototype.slice.call(arguments, 2); live[id] = 1; (function again() { __sleep(Math.max(1, Number(ms) || 0)).then(function () { if (!live[id]) return; try { fn.apply(null, a); } catch (e) {} again(); }); })(); return id; };
+  G.clearTimeout = G.clearInterval = G.clearImmediate = function (id) { delete live[id]; };
+  G.setImmediate = function (fn) { return G.setTimeout(fn, 0); };
+})(globalThis);"""
+    }
+}
+

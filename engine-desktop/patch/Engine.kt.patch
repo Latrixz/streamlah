@@ -1,0 +1,36 @@
+--- engine-core/src/main/kotlin/dev/akash/cs3engine/Engine.kt	2026-11-30 15:12:03
++++ engine-core/src/main/kotlin/dev/akash/cs3engine/Engine.kt	2026-12-01 14:33:19
+@@ -284,6 +284,8 @@
+         "openPopups" -> ui.openPopups(File(params.text("path")))
+         "uiAction" -> ui.act(params.int("session", -1), params.int("node", -1), params.text("action"), params.value("value"))
+         "closeUi" -> ui.close(params.int("session", -1), params.path("force").asBoolean(false))
++        // StreamLah: the address where a link (or a subtitle that came with it) is had with what its source does to requests.
++        "relay" -> mapOf("url" to VideoRelay.address(this, params.text("url"), params.text("of"), params.path("headers").fields().asSequence().associate { it.key to it.value.asText() }, params.path("always").asBoolean(false)))
+         "reloadPlugin" -> reloadPlugin(File(params.text("path")), params.optText("url"))
+         else -> throw IllegalArgumentException("unknown method '$method'")
+     }
+@@ -479,6 +481,15 @@
+         Mappers.loadResponse(api.load(url) ?: error("${api.name} returned nothing for $url"))
+     }
+ 
++    // StreamLah: whose each link is, for what its source wants done to the requests of it and its subtitles.
++    private val given = object : LinkedHashMap<String, Pair<MainAPI, com.lagradost.cloudstream3.utils.ExtractorLink>>() {
++        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Pair<MainAPI, com.lagradost.cloudstream3.utils.ExtractorLink>>?) = size > 400
++    }
++    fun videoInterceptor(url: String): okhttp3.Interceptor? {
++        val (api, link) = synchronized(given) { given[url] } ?: return null
++        return try { api.getVideoInterceptor(link) } catch (_: Throwable) { null }
++    }
++
+     /**
+      * Links arrive through callbacks; whatever arrived before [timeoutMs], or before the plugin failed, is returned. A
+      * failure with no links is an error. While [plugin]'s full-screen window shows, the call's time stands still, and an
+@@ -495,7 +506,7 @@
+         val links = Collections.synchronizedList(mutableListOf<Map<String, Any?>>())
+         val subtitles = Collections.synchronizedList(mutableListOf<Map<String, Any?>>())
+         val call = pluginScope.async(named ?: EmptyCoroutineContext) {
+-            api.loadLinks(data, false, { subtitles += Mappers.subtitle(it) }, { links += Mappers.link(it) })
++            api.loadLinks(data, false, { subtitles += Mappers.subtitle(it) }, { synchronized(given) { given[it.url] = api to it }; links += Mappers.link(it) })
+         }
+         var failure: Throwable? = null
+         val finished = try {

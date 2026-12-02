@@ -1,0 +1,305 @@
+package com.streamlah
+
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.focusGroup
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.*
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.key.*
+import androidx.compose.ui.unit.dp
+import androidx.compose.runtime.saveable.SaveableStateHolder
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.flow.collectLatest
+
+/** Where a person stopped, to play at once. */
+fun resume(p: Progress) = Screen.Play(p.title, listOf(Episode(p.episode, p.season, p.number, p.data, null, null, null)), 0, if (p.title.type == "Live") 0 else p.positionMs, p.art, partial = true)
+
+/** A few things to do with what was long pressed. */
+@Immutable data class Sheet(val title: String, val note: String?, val actions: List<Pair<String, () -> Unit>>, /** One of several, and this is the one that is set. */ val chosen: Int = -1)
+
+sealed interface Screen {
+    /** One row in full. */
+    class Listing(val name: String, val from: String, val pager: Pager) : Screen { var opened by mutableStateOf<String?>(null) }
+    class Extensions(kind: Kind = Kind.CloudStream) : Screen { var kind by mutableStateOf(kind); var opened by mutableStateOf<String?>(null) }
+    class InList(val url: String) : Screen
+    class InNuvio(val url: String) : Screen
+    class Setting(val page: Part) : Screen
+    class InCategory(val source: Source, val category: Category) : Screen {
+        var filters by mutableStateOf(mapOf<String, String>())
+        val query = androidx.compose.foundation.text.input.TextFieldState()
+        var pager by mutableStateOf<Pager?>(null)
+        var opened by mutableStateOf<String?>(null)
+    }
+    /** One title's downloads. */
+    class Downloaded(val title: Title) : Screen { var opened by mutableStateOf<String?>(null) }
+    data object PickSource : Screen
+    data object Profiles : Screen
+    class EditProfile(val id: String?) : Screen
+    /** Keeps what it loaded and where the person was, for coming back from the player. */
+    class DetailsOf(val title: Title) : Screen {
+        var details by mutableStateOf<Details?>(null)
+        var group by mutableStateOf<Pair<Int?, String?>?>(null)
+        var page by mutableIntStateOf(-1)
+        var newest by mutableStateOf(false)
+        var seeker: Seeker? = null
+        var opened by mutableStateOf<String?>(null)
+    }
+    class Play(val title: Title, episodes: List<Episode>, index: Int, val startMs: Long, val art: String? = null, /** The other episodes are still to be asked for. */ val partial: Boolean = false) : Screen {
+        var episodes by mutableStateOf(episodes)
+        var index by mutableIntStateOf(index)
+        /** What it opened on, which starts at [startMs]. */
+        val opening = episodes[index].data
+    }
+}
+
+/** Titles for the banner: what a source calls trending, or its first row. */
+fun featured(rows: List<Row>): List<Title> {
+    val words = listOf("trending", "hot", "popular", "recommend", "热", "熱", "推荐", "推薦")
+    val row = rows.firstOrNull { r -> words.any { r.name.contains(it, true) } && r.items.count { it.poster != null } >= 3 } ?: rows.firstOrNull()
+    return row?.items.orEmpty().filter { it.poster != null }.take(7)
+}
+
+enum class Tab(val word: String) { Home("Home"), Explore("Explore"), Search("Search"), Library("Library"), Downloads("Downloads"), Settings("Settings"); val label get() = tr(word) }
+
+class Nav {
+    var tab by mutableStateOf(Tab.Home)
+    /** What the person is on at home: lights the room. */
+    var lead by mutableStateOf<Title?>(null)
+    /** The banner's art shows, rather than only the light of the card in focus. */
+    var stage by mutableStateOf(true)
+    var art by mutableStateOf<String?>(null)
+    var banner by mutableIntStateOf(0)
+    /** Counts the times Home should start from its top again. */
+    var homeTop by mutableIntStateOf(0)
+    /** A subtitle picked while watching, until the app closes: empty is off, null is as set. */
+    var subtitle by mutableStateOf<String?>(null)
+    var sheet by mutableStateOf<Sheet?>(null)
+    /** A page to open elsewhere: its name and address. */
+    var link by mutableStateOf<Pair<String, String>?>(null)
+    /** The same, where it can also be opened here. */
+    var tip by mutableStateOf<Pair<String, String>?>(null)
+    /** The developer and where they are found. */
+    var developer by mutableStateOf(false)
+    /** The watch party's panel, and what it would start. */
+    var party by mutableStateOf<PartyView?>(null)
+    var partyPlay by mutableStateOf<(() -> Unit)?>(null)
+    /** The collection Library shows; null is My list. */
+    var shelf by mutableStateOf<String?>(null)
+    /** A title being saved somewhere, and a collection being named. */
+    var saveTo by mutableStateOf<Title?>(null)
+    var naming by mutableStateOf<Naming?>(null)
+    val flight = Flight()
+    /** What Explore is narrowed to. */
+    var seek by mutableStateOf(Seek())
+    /** Titles whose picture is taller than wide. */
+    val tall = HashSet<String>()
+    /** Counts closed sheets: the card it was opened from takes the focus back. */
+    var closedSheet by mutableIntStateOf(0)
+    /** The colours of a profile that is looked at, before it is chosen. */
+    var peek by mutableStateOf<Pair<Room, Accent>?>(null)
+    /** When OK was last seen going down or held; null once it is let go. */
+    var okAt: kotlin.time.TimeMark? = null
+    /** Where a remote lands when it comes into the page from the rail. */
+    /** The settings line last opened. */
+    var setting by mutableStateOf<String?>(null)
+    val settings = androidx.compose.foundation.lazy.LazyListState()
+    val entry = FocusRequester()
+    val query = androidx.compose.foundation.text.input.TextFieldState()
+    /** Search in the source in use, rather than in all of them. */
+    var searchHere by mutableStateOf(false)
+    /** The result last opened (source and title). */
+    var foundOpened by mutableStateOf<String?>(null)
+    /** The card last opened (row and title), which takes the focus on coming back. */
+    var opened by mutableStateOf<String?>(null)
+    val stack = mutableStateListOf<Screen>()
+    fun push(s: Screen) { stack.add(s) }
+    fun pop() { stack.removeLastOrNull() }
+}
+
+/** The app's Nav, for tests and pictures of it. */
+internal var shownNav: Nav? = null
+
+@Composable
+fun App(store: Store) {
+    // Another profile starts afresh.
+    val nav = remember(store.saved.profile) { Nav() }
+    SideEffect { shownNav = nav }
+    if (store.ready) remember(nav) { nav.tab = store.prefs.start }
+    if (store.ready) LaunchedEffect(store.language) { Lang.use(store.language) }
+    Labels.on = store.prefs.sayLabels
+    // While it is on the screen; once more as it leaves.
+    val life = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
+    LaunchedEffect(store.ready, life) {
+        if (store.ready) life.currentStateFlow.collectLatest { st -> if (st.isAtLeast(androidx.lifecycle.Lifecycle.State.STARTED)) while (true) { store.sync.run(); store.trackers.send(); delay(10_000) } else if (store.sync.on) store.scope.launch { store.sync.run() } }
+    }
+    // The player is dark: its words lie on the video.
+    val dark = androidx.compose.foundation.isSystemInDarkTheme(); val night = nav.stack.lastOrNull() is Screen.Play
+    val look = nav.peek?.let { (r, a) -> store.prefs.copy(room = r, accent = a) } ?: store.prefs
+    remember(look.room, look.accent, dark, night, store.prefs.noBar) { Ink.use(look, dark, night); store.platform.bars(Ink.light, store.prefs.noBar) }
+    CompositionLocalProvider(LocalStore provides store, LocalType provides rememberType(store.platform.hasWindow)) {
+        // One opaque layer per screen: each paints its own ground, and nothing is painted beneath it.
+        BoxWithConstraints((if (store.ready) Modifier.fillMaxSize() else Modifier.fillMaxSize().background(Ink.base)).onPreviewKeyEvent { k ->
+            if (k.isOk) nav.okAt = if (k.type == KeyEventType.KeyDown) kotlin.time.TimeSource.Monotonic.markNow() else null
+            // Cmd+R or Ctrl+R: Home or Explore asked for again.
+            if (k.type == KeyEventType.KeyDown && k.key == Key.R && (k.isMetaPressed || k.isCtrlPressed) && nav.stack.isEmpty() && store.entered) {
+                when (nav.tab) { Tab.Home -> { store.showHome(); true }; Tab.Explore -> { store.explore.load(store.prefs.exploreAnime, nav.seek.copy(language = if (store.prefs.exploreAnime) null else store.prefs.exploreLanguage), again = true); true }; else -> false }
+            } else false
+        }) {
+            val moves = androidx.compose.ui.platform.LocalFocusManager.current
+            DisposableEffect(moves) { store.platform.onArrow = { d -> if (!moves.moveFocus(d)) Unit }; onDispose { store.platform.onArrow = null } }
+            val wide = store.platform.isTv || maxWidth >= 720.dp
+            val across = if (Lang.rtl) androidx.compose.ui.unit.LayoutDirection.Rtl else androidx.compose.ui.unit.LayoutDirection.Ltr
+            CompositionLocalProvider(LocalWide provides wide, androidx.compose.ui.platform.LocalLayoutDirection provides across) {
+                val top = nav.stack.lastOrNull()
+                // A remote's Back is pressed often, and once too many: not out of the app by accident.
+                store.platform.BackHandler(store.platform.isTv && store.entered && top == null && nav.tab == Tab.Home) { nav.sheet = Sheet(tr("Leave StreamLah?"), null, listOf(tr("Stay") to {}, tr("Leave") to { store.platform.leave() })) }
+                store.platform.BackHandler(store.entered && (top != null || nav.tab != Tab.Home)) { if (nav.stack.isNotEmpty()) nav.pop() else nav.tab = Tab.Home }
+                val kept = key(nav) { rememberSaveableStateHolder() }
+                if (store.ready && !store.entered) ProfilesScreen(nav, gate = true)
+                else if (store.ready) key(nav) { when (top) {
+                    // Time goes to the right, whatever is read.
+                    is Screen.Play -> CompositionLocalProvider(androidx.compose.ui.platform.LocalLayoutDirection provides androidx.compose.ui.unit.LayoutDirection.Ltr) { PlayerScreen(top, nav) }
+                    is Screen.DetailsOf -> kept.SaveableStateProvider("title:${nav.stack.size}:${top.title.key}") { if (top.title.explored) ExploredScreen(top, nav) else DetailsScreen(top, nav) }
+                    is Screen.Extensions -> kept.SaveableStateProvider("extensions") { ExtensionsScreen(top, nav) }
+                    is Screen.InList -> kept.SaveableStateProvider("list:" + top.url) { ListScreen(top, nav) }
+                    is Screen.InNuvio -> kept.SaveableStateProvider("nuvio:" + top.url) { NuvioScreen(top, nav) }
+                    is Screen.Setting -> kept.SaveableStateProvider("setting:" + top.page) { SettingPage(top.page, nav) }
+                    is Screen.Downloaded -> kept.SaveableStateProvider("downloaded:" + top.title.key) { DownloadedScreen(top, nav) }
+                    Screen.PickSource -> SourcePicker(nav)
+                    is Screen.Listing -> kept.SaveableStateProvider("list:${nav.stack.size}:${top.name}") { ListingScreen(top, nav) }
+                    is Screen.InCategory -> kept.SaveableStateProvider("category:${nav.stack.size}:${top.category.id}") { CategoryScreen(top, nav) }
+                    Screen.Profiles -> ProfilesScreen(nav)
+                    is Screen.EditProfile -> EditProfile(top.id, nav)
+                    null -> Tabs(nav, wide, kept)
+                } }
+            }
+            CompositionLocalProvider(LocalWide provides wide, androidx.compose.ui.platform.LocalLayoutDirection provides across) {
+            // A link to a list, from a page or a message: asked about first, as a list is code.
+            store.offered?.takeIf { store.entered }?.let { link -> LaunchedEffect(link) {
+                nav.sheet = Sheet(link.question, link.address, listOf(tr("Not now") to { store.offered = null }, link.yes to {
+                    store.accept(link)
+                    if (link.gives == Gives.Party) { nav.partyPlay = null; nav.party = PartyView.Room } else {
+                    val kind = when (link.gives) { Gives.List -> Kind.CloudStream; Gives.Addon -> Kind.Stremio; Gives.Nuvio -> Kind.Nuvio; Gives.Party -> Kind.CloudStream }
+                    if (nav.stack.lastOrNull() !is Screen.Extensions) nav.push(Screen.Extensions(kind)) else (nav.stack.last() as Screen.Extensions).kind = kind
+                    }
+                }))
+            } }
+            // A newer StreamLah: offered once, a while after it opens.
+            LaunchedEffect(store.entered) { if (store.entered) store.selfUpdate.quietly { r -> nav.sheet = updateSheet(store, r) } }
+            // An extension's word about support, as it draws it: not over a video, nor over a question.
+            val quiet = store.entered && !store.card && store.platform.own?.shown == null && nav.stack.lastOrNull() !is Screen.Play && nav.sheet == null && nav.party == null && nav.link == null && nav.tip == null && !nav.developer
+            val due = if (quiet) store.noteDue else null
+            LaunchedEffect(due) { if (due != null) { delay(1200); store.showNote(due) } }
+            store.platform.own?.let { OwnScreen(it) }
+            if (store.card) SupportCard { store.card = false; nav.closedSheet++ }
+            nav.saveTo?.let { SaveToPanel(it, nav) }
+            nav.naming?.let { NamePanel(it, nav) }
+            nav.sheet?.let { SheetPanel(it, nav, Modifier) }
+            if (nav.developer) DeveloperPanel(nav)
+            // A party plays here what the room does.
+            val scope = rememberCoroutineScope()
+            DisposableEffect(nav) {
+                store.party.opener = { m -> scope.launch {
+                    store.party.looking(m)
+                    val found = try { store.findForParty(m) } finally { if (store.party.finding == m.key) store.party.looking(null) }
+                    // Moved on, or left, meanwhile.
+                    if (store.party.room?.media?.key != m.key) return@launch
+                    if (found == null) { store.party.notFound(m); store.notice = tr("{1} isn't on your sources. Add {2} to watch along", m.label, m.source); return@launch }
+                    if (nav.stack.lastOrNull() is Screen.Play) { nav.pop(); delay(500) }
+                    store.party.openedFor(m, token(found.episodes[found.index].data))
+                    nav.party = null; nav.sheet = null; nav.push(found)
+                } }
+                onDispose { store.party.opener = null }
+            }
+            LaunchedEffect(store.entered) {
+                if (!store.entered || store.party.active) return@LaunchedEffect
+                val m = store.party.recall() ?: return@LaunchedEffect
+                if (PartyClient.exists(store.platform, m.code) == false) { store.party.forget(); return@LaunchedEffect }
+                if (!store.party.active) nav.sheet = Sheet(tr("Back to the watch party?"), tr("You were in {1}.", prettyParty(m.code)), listOf(tr("Rejoin") to { store.party.enter(m.code, store.profile.name, store.profile.avatar, m.hostKey, m.secret) }, tr("Leave it") to { store.party.forget() }))
+            }
+            if (store.entered && nav.stack.lastOrNull() !is Screen.Play && nav.party == null) lobby(store.party)?.let { words -> // Not a place for a remote to go: the rail has the way in.
+                Row((if (wide) Modifier.align(Alignment.TopEnd).clearOfTop().padding(top = 20.dp, start = 20.dp, end = 24.dp) else Modifier.align(Alignment.BottomCenter).padding(start = 20.dp, end = 20.dp, bottom = 96.dp)).widthIn(max = 420.dp).pointerInput(Unit) { detectTapGestures { nav.partyPlay = null; nav.party = PartyView.Room } }.background(Color(0xF2101319), RoundedCornerShape(24.dp)).padding(horizontal = 20.dp, vertical = 12.dp), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) { Icon(Icons.people, 18.dp, Color(0xFFC7F24A)); Txt(words, LocalType.current.label.copy(color = Color(0xFFF5F1E8)), maxLines = 2) } }
+            nav.party?.let { PartyDrawer(nav, it) }
+            nav.tip?.let { (name, url) -> LinkPanel(name, url, { store.platform.openPage(url) }) { nav.tip = null; nav.closedSheet++ } }
+            nav.link?.let { (name, url) -> LinkPanel(name, url) { nav.link = null; nav.closedSheet++ } }
+            Notice(store, Modifier.align(Alignment.BottomCenter))
+            }
+        }
+    }
+}
+
+@OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class)
+@Composable
+private fun Tabs(nav: Nav, wide: Boolean, kept: SaveableStateHolder) {
+    val store = LocalStore.current
+    val light = rememberAmbient {
+        val t = if (nav.tab == Tab.Home || nav.tab == Tab.Explore) nav.lead else null
+        val art = if (nav.stage) nav.art else t?.poster
+        if (t != null && art != null) Light(t, art, wide && nav.stage) else null
+    }
+    val rail = remember { Tab.entries.associateWith { FocusRequester() } }
+    // The picture lies over the same column, so the way between them is spelled out.
+    val me = remember { FocusRequester() }
+    val content = @Composable { kept.SaveableStateProvider(nav.tab.name) {
+        when (nav.tab) {
+            Tab.Home -> HomeScreen(nav)
+            Tab.Explore -> ExploreScreen(nav)
+            Tab.Search -> SearchScreen(nav)
+            Tab.Library -> LibraryScreen(nav)
+            Tab.Downloads -> DownloadsScreen(nav)
+            Tab.Settings -> SettingsScreen(nav)
+        }
+    } }
+    val root = if (nav.tab == Tab.Home || nav.tab == Tab.Explore) Modifier.fillMaxSize().ambient(light) else Modifier.fillMaxSize().background(Ink.base)
+    Box { if (wide) Row(root) {
+        BoxWithConstraints(Modifier.fillMaxHeight()) {
+        val low = maxHeight < 460.dp
+        // Coming back to the rail lands on the tab that is open.
+        // Below the profile's picture, however low the window: a phone on its side has room for little else.
+        Column(Modifier.fillMaxHeight().width(76.dp).clearOfTop().padding(top = if (low) 54.dp else 76.dp, bottom = if (low) 4.dp else 0.dp).focusProperties { onEnter = { rail.getValue(nav.tab).requestFocus() } }.focusGroup(), Arrangement.spacedBy(if (low) 2.dp else 12.dp, Alignment.CenterVertically), Alignment.CenterHorizontally) {
+            for (t in Tab.entries) RailItem(t, nav.tab == t, Modifier.focusRequester(rail.getValue(t)).focusProperties { if (t == Tab.entries[0]) up = me }) { if (t == Tab.Search && nav.tab != t) nav.searchHere = false; nav.tab = t }
+            // While one is on, the way to it.
+            if (store.party.active) Box(Modifier.pressable(24.dp) { nav.partyPlay = null; nav.party = PartyView.Room }.size(48.dp), Alignment.Center) { Icon(Icons.people, 22.dp, Ink.pandan) }
+        }
+        Box(Modifier.align(Alignment.TopCenter).clearOfTop().padding(top = if (low) 8.dp else 20.dp).focusProperties { canFocus = nav.tab != Tab.Settings }.focusRequester(me).focusProperties { down = rail.getValue(Tab.entries[0]) }.pressable(8.dp) { if (nav.tab != Tab.Settings) nav.push(Screen.Profiles) }.avatarSpot(nav.flight, false)) { Avatar(store.profile.avatar, 40.dp) }
+        }
+        Box(Modifier.weight(1f).fillMaxHeight().focusRestorer(nav.entry).focusGroup()) { content() }
+    } else Box(root) {
+        content()
+        // What scrolls under the tabs goes dark there.
+        Box(Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(130.dp).background(Brush.verticalGradient(listOf(Ink.base.copy(alpha = 0f), Ink.base.copy(alpha = .92f)))))
+        Row(
+            Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = 12.dp).background(Ink.raised, RoundedCornerShape(30.dp)).padding(6.dp),
+            Arrangement.spacedBy(4.dp),
+        ) { for (t in Tab.entries) RailItem(t, nav.tab == t) { if (t == Tab.Search && nav.tab != t) nav.searchHere = false; nav.tab = t } }
+    }
+    FlyingAvatar(nav) }
+}
+
+@Composable
+private fun RailItem(t: Tab, on: Boolean, modifier: Modifier = Modifier, onClick: () -> Unit) {
+    val icon = when (t) { Tab.Home -> Icons.home; Tab.Explore -> Icons.compass; Tab.Search -> Icons.search; Tab.Library -> Icons.library; Tab.Downloads -> Icons.download; Tab.Settings -> Icons.settings }
+    Box(
+        modifier.pressable(24.dp, onClick = onClick).size(48.dp).background(if (on) Ink.pandan else Color.Transparent, RoundedCornerShape(24.dp)),
+        Alignment.Center,
+    ) { Icon(icon, 22.dp, if (on) Ink.on else Ink.ivory) }
+}
+
+@Composable
+private fun Notice(store: Store, modifier: Modifier) {
+    val text = store.notice ?: return
+    LaunchedEffect(text) { delay(if (text.length > 60) 8000 else 3500); store.notice = null }
+    Box(modifier.padding(bottom = 96.dp).background(Ink.ivory, RoundedCornerShape(22.dp)).padding(horizontal = 20.dp, vertical = 12.dp)) {
+        Txt(text, LocalType.current.label.copy(color = Ink.base), maxLines = 2)
+    }
+}

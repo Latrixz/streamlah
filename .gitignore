@@ -1,0 +1,14 @@
+.gradle/
+.kotlin/
+build/
+local.properties
+*.iml
+.idea/
+keystore.properties
+*.jks
+.pandacode/
+trackers.local.json
+desktopApp/native/
+iosApp/native/
+.deps/
+dist/

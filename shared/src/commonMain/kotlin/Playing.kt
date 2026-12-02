@@ -1,0 +1,336 @@
+package com.streamlah
+
+import androidx.compose.runtime.Immutable
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.*
+
+@Immutable data class Track(val id: String, val label: String, val lang: String?, val on: Boolean, /** Announced inside the picture, often with nothing in it: never chosen for a person. */ val maybe: Boolean = false) {
+    /** The source doesn't say its language ([named]). */
+    val unnamed get() = Regex("Other(?: \\d+)?").matches(label)
+}
+
+enum class Fit(val word: String) { Fit("Fit"), Zoom("Fill the screen"), Stretch("Stretch"); val label get() = tr(word) }
+
+/** What a person chose in the player, kept for every video. */
+@Serializable @Immutable
+data class Prefs(
+    val showSubtitles: Boolean = true, val subtitleLang: String = "English",
+    val audio: String? = null,
+    val size: Int = 100, val ground: Boolean = false, val raise: Int = 8,
+    val boost: Boolean = false, val fit: Fit = Fit.Fit,
+    /** 0: what suits the device. */
+    val quality: Int = 0,
+    val autoNext: Boolean = true,
+    /** Intro, recap and credits are looked up and offered. */
+    val skips: Boolean = true,
+    val aniSkip: Boolean = true, val introDb: Boolean = true, val matchNames: Boolean = true,
+    /** 100 is as the video is; more is louder than it. */
+    val volume: Int = 100,
+    val history: Boolean = true, val checkNew: Boolean = true, val banner: Boolean = true,
+    val autoUpdate: Boolean = true,
+    /** Seconds that left and right move by. */
+    val step: Int = 10,
+    /** Megabytes read ahead; 0 is what suits the device. */
+    val buffer: Int = 0,
+    val software: Boolean = false,
+    /** Streams are asked for before Play is pressed. */
+    val early: Boolean = true,
+    /** Titles are suggested as a search is typed. */
+    val hints: Boolean = true,
+    /** Where none of a source's own plays, the other sources are searched for the title. */
+    val elsewhere: Boolean = true,
+    /** Over mobile data; -1 is as elsewhere. */
+    val mobileQuality: Int = -1,
+    val hide: Hide = Hide.None,
+    /** Another app to play in: null is here, "ask" asks each time. */
+    val player: String? = null,
+    val turnButtons: Boolean = true, val sizeMark: Boolean = true,
+    val leftSwipe: Swipe = Swipe.Brightness, val rightSwipe: Swipe = Swipe.Volume, val doubleTap: Boolean = true, val swipeSeek: Boolean = true, val turn: Boolean = true, val holdFast: Boolean = true,
+    /** Leaving the app in the middle of a video leaves it in a small window. */
+    val floatAway: Boolean = true,
+    val text: Tint = Tint.White, val textSolid: Int = 100, val edge: Edge = Edge.Outline, val bold: Boolean = true, val font: Letters = Letters.Plain,
+    /** How dark the box behind is; -1 is from before it could be set. */
+    val box: Int = -1, val boxTint: Tint = Tint.Black,
+    val graphics: Graphics = Graphics.Auto, val room: Room = Room.Ink, val accent: Accent = Accent.Lime, val start: Tab = Tab.Home, val names: Names = Names.Below,
+    /** HD, 4K, DUB and the like on posters. */
+    val tags: Boolean = true,
+    val dns: Resolver = Resolver.Off, val dnsUrl: String = "", val mirror: Boolean = false,
+    /** Null: the first there is. [downloadSize] 0: the best. */
+    val downloadPlace: String? = null, val downloadWifi: Boolean = true, val downloadsAtOnce: Int = 2, val downloadSize: Int = 0, val downloadsGo: Boolean = false,
+    /** Null: the device's. */
+    val language: String? = null,
+    /** Sources' categories and rows in the app's language. */
+    val sayLabels: Boolean = true,
+    val exploreAnime: Boolean = false, val exploreLanguage: String? = null,
+    /** A party's messages cross the video: 0, 1, 2 for small to large, and slow to fast. */
+    val bullets: Boolean = true, val bulletSize: Int = 1, val bulletSpeed: Int = 1,
+    /** The system's line of time and battery is out of the way. */
+    val noBar: Boolean = true,
+    /** Computers: the window fills the screen. */
+    val fullScreen: Boolean = false,
+    /** For files that aren't in UTF-8; null is found out. */
+    val encoding: String? = null,
+) {
+    val boxSolid get() = if (box >= 0) box else if (ground) 70 else 0
+    /** Subtitles as they first look. */
+    fun plainText() = Prefs().let { d -> copy(size = d.size, raise = d.raise, ground = d.ground, text = d.text, textSolid = d.textSolid, edge = d.edge, bold = d.bold, font = d.font, box = d.box, boxTint = d.boxTint, encoding = d.encoding) }
+}
+
+enum class Graphics(val word: String) { Auto("What suits this device"), Light("Lighter"), Full("Full"); val label get() = tr(word) }
+enum class Names(val word: String) { Below("Below the picture"), On("On the picture"), Hidden("Hidden"); val label get() = tr(word) }
+enum class Room(val word: String, val base: Long, val raised: Long, val line: Long, val text: Long = 0xFFF5F1E8, val mute: Long = 0xFFA4A59F, val light: Boolean = false) {
+    /** Light or dark, as the device is. */
+    System("As this device", 0, 0, 0),
+    Light("Light", 0xFFF5F4F0, 0xFFFFFFFF, 0xFFE3E1DA, 0xFF17181C, 0xFF66676C, true), Pink("Pink", 0xFFFDECF3, 0xFFFFFAFC, 0xFFF4CFDF, 0xFF2B1621, 0xFF86606F, true),
+    Ink("Dark", 0xFF0B0C0F, 0xFF17191E, 0xFF2A2D34), Black("Pure black", 0xFF000000, 0xFF101113, 0xFF232528), Navy("Navy", 0xFF090E1A, 0xFF141B2C, 0xFF263149),
+    Plum("Plum", 0xFF140A14, 0xFF231523, 0xFF3A273A), Forest("Forest", 0xFF08110D, 0xFF131F19, 0xFF25352C), Coffee("Coffee", 0xFF120D0A, 0xFF201813, 0xFF362A22);
+    fun resolved(dark: Boolean) = if (this == System) (if (dark) Ink else Light) else this
+    val label get() = tr(word)
+}
+/** [deep] on light backgrounds, where the bright one couldn't be read. */
+enum class Accent(val word: String, val argb: Long, val deep: Long) {
+    Lime("Lime", 0xFFC7F24A, 0xFF4E7A00), Pink("Pink", 0xFFFF7EB6, 0xFFC2337A), Blue("Blue", 0xFF6CB8FF, 0xFF1B67B8), Orange("Orange", 0xFFFFB14A, 0xFFA85F00), Violet("Violet", 0xFFB79CFF, 0xFF6846C4), Red("Red", 0xFFFF7A70, 0xFFC0352A), Mint("Mint", 0xFF5FE3B5, 0xFF0B7A57), White("Black or white", 0xFFF5F1E8, 0xFF1B1C20);
+    val label get() = tr(word)
+}
+
+enum class Hide(val word: String, val more: String) { None("None", "The nearest to your quality is tried first"), Below("Lower than my quality", "Unless nothing else is left"), Above("Higher than my quality", "Saves data. Unless nothing else is left"); val label get() = tr(word); val note get() = tr(more) }
+enum class Swipe(val word: String) { Brightness("Brightness"), Volume("Volume"), None("Nothing"); val label get() = tr(word) }
+enum class Tint(val word: String, val argb: Long) {
+    White("White", 0xFFFFFFFF), Yellow("Yellow", 0xFFFFEB3B), Cyan("Cyan", 0xFF4DD0E1), Green("Green", 0xFF81C784), Pink("Pink", 0xFFE040FB), Red("Red", 0xFFEF5350), Grey("Dark grey", 0xFF303030), Black("Black", 0xFF000000);
+    fun at(percent: Int): Int = ((argb and 0xFFFFFF) or ((percent.coerceIn(0, 100) * 255L / 100) shl 24)).toInt()
+    val label get() = tr(word)
+}
+enum class Edge(val word: String) { None("None"), Outline("Outline"), Shadow("Shadow"); val label get() = tr(word) }
+enum class Letters(val word: String) { Plain("Plain"), Serif("Serif"), Mono("Typewriter"); val label get() = tr(word) }
+val encodings: Map<String, String> = linkedMapOf(
+    "Chinese, simplified" to "GB18030", "Chinese, traditional" to "Big5", "Japanese" to "Shift_JIS", "Korean" to "EUC-KR", "Thai" to "windows-874", "Vietnamese" to "windows-1258", "Western European" to "windows-1252",
+    "Central European" to "windows-1250", "Cyrillic" to "windows-1251", "Greek" to "windows-1253", "Turkish" to "windows-1254", "Hebrew" to "windows-1255", "Arabic" to "windows-1256", "Baltic" to "windows-1257",
+)
+
+/** Streams of a size the person asked to see; all of them when none is left. One that doesn't say its size stays. */
+fun kept(streams: List<Stream>, most: Int, hide: Hide): List<Stream> = if (most <= 0) streams else when (hide) {
+    Hide.None -> streams
+    Hide.Below -> streams.filter { it.quality <= 0 || it.quality >= most }
+    Hide.Above -> streams.filter { it.quality <= most }
+}.ifEmpty { streams }
+
+/** Names a person can tell apart: "unknown (und)" says nothing, and two of the same are numbered. */
+fun named(labels: List<String?>, what: String): List<String> {
+    val vague = Regex("unknown|undetermined|^undefined(?:\\s*\\d+)?$|\\(und\\)|^und$", RegexOption.IGNORE_CASE)
+    // A source's own count ("English 2") says nothing once there is one English.
+    val clean = labels.map { l -> l?.trim()?.takeIf { it.isNotEmpty() && !vague.containsMatchIn(it) }?.let { Regex("^(\\p{L}[\\p{L} ]*?)\\s+\\d{1,2}$").find(it)?.groupValues?.get(1) ?: it } ?: what }
+    return clean.mapIndexed { i, l -> if (clean.count { it == l } > 1) "$l ${clean.take(i + 1).count { it == l }}" else l }
+}
+
+private fun same(a: String?, b: String?) = a != null && b != null && a.trim().equals(b.trim(), true)
+
+/** Languages a person can set, with the codes and names tracks go by. */
+val languagesOf: Map<String, List<String>> = linkedMapOf(
+    "English" to listOf("en", "eng", "english"), "Chinese" to listOf("zh", "zho", "chi", "cmn", "yue", "chinese", "mandarin", "cantonese", "中文", "简体", "繁体", "繁體", "國語", "国语", "粤语"),
+    "Malay" to listOf("ms", "may", "msa", "malay", "melayu"), "Tamil" to listOf("ta", "tam", "tamil"), "Indonesian" to listOf("id", "ind", "indonesian"), "Japanese" to listOf("ja", "jpn", "japanese", "日本語"),
+    "Korean" to listOf("ko", "kor", "korean", "한국어"), "Thai" to listOf("th", "tha", "thai"), "Vietnamese" to listOf("vi", "vie", "vietnamese"), "Hindi" to listOf("hi", "hin", "hindi"),
+    "Spanish" to listOf("es", "spa", "spanish", "español"), "French" to listOf("fr", "fre", "fra", "french", "français"), "Arabic" to listOf("ar", "ara", "arabic"),
+)
+
+private fun speaks(t: Track, language: String): Boolean {
+    val words = languagesOf[language] ?: return same(t.label, language) || same(t.lang, language)
+    val code = t.lang?.lowercase()?.substringBefore('-')?.substringBefore('_')
+    if (code != null && code in words) return true
+    val said = t.label.lowercase()
+    val parts = said.split(Regex("[^\\p{L}]+"))
+    return words.any { w -> if (w.length <= 3 && w.all { it in 'a'..'z' }) w in parts else w in said }
+}
+
+/** Only signs, songs or foreign lines: not what a person who wants subtitles means. */
+private fun partly(t: Track) = Regex("forced|signs|songs|commentary", RegexOption.IGNORE_CASE).containsMatchIn(t.label)
+
+/**
+ * The track to begin with, or null for none. [wanted] is a track's name as it was picked, or a language; empty is none.
+ * Where the language isn't there, the first is better than nothing.
+ */
+fun choose(tracks: List<Track>, wanted: String?, or: Boolean = true): Track? {
+    if (wanted == "") return null
+    val real = tracks.filter { !it.maybe }
+    if (wanted != null) {
+        tracks.firstOrNull { it.maybe && same(it.label, wanted) }?.let { if (real.isEmpty()) return it }
+        real.firstOrNull { same(it.label, wanted) }?.let { return it }
+        val own = real.filter { speaks(it, wanted) }
+        (own.firstOrNull { !partly(it) } ?: own.firstOrNull())?.let { return it }
+        // Picked as "English (online)": the language is enough in the next video.
+        languagesOf.keys.firstOrNull { wanted.startsWith(it, true) }?.let { l -> if (l != wanted) real.firstOrNull { speaks(it, l) && !partly(it) }?.let { return it } }
+    }
+    return if (or || wanted == null) real.firstOrNull { !partly(it) && !it.unnamed } ?: real.firstOrNull { !partly(it) } ?: real.firstOrNull() else null
+}
+
+/** What to go on to when [failed] isn't there: another of its language, or null. */
+fun another(tracks: List<Track>, failed: Set<String>, wanted: String): Track? = choose(tracks.filter { it.id !in failed }, wanted, or = false)
+
+/** Which of [qualities] to begin with. [most]: what the person set, or what the device is given. Unknown sizes come last. */
+fun ranked(streams: List<Stream>, most: Int): List<Stream> =
+    if (most <= 0) streams.sortedByDescending { it.quality }
+    else streams.sortedWith(compareBy<Stream> { if (it.quality in 1..most) 0 else 1 }.thenByDescending { if (it.quality <= most) it.quality else -it.quality })
+
+enum class SkipKind(val word: String) { Intro("Skip intro"), Recap("Skip recap"), Credits("Skip credits"); val label get() = tr(word) }
+@Immutable data class Skip(val kind: SkipKind, val fromMs: Long, val toMs: Long)
+
+private val lenient = Json { ignoreUnknownKeys = true }
+private fun JsonElement?.seconds() = (this as? JsonPrimitive)?.doubleOrNull
+
+/** Submitted by people: some run backwards, past the end, or last no time at all. */
+fun tidy(raw: List<Skip>, durationMs: Long): List<Skip> = raw.map { Skip(it.kind, minOf(it.fromMs, it.toMs).coerceAtLeast(0), maxOf(it.fromMs, it.toMs)) }
+    .map { if (durationMs > 0) it.copy(toMs = minOf(it.toMs, durationMs)) else it }
+    .filter { it.toMs - it.fromMs >= 3000 && (durationMs <= 0 || it.fromMs < durationMs) }
+    .sortedBy { it.fromMs }
+    .fold(emptyList()) { kept, s -> if (kept.isNotEmpty() && s.fromMs < kept.last().toMs) kept else kept + s }
+
+fun parseAniSkip(text: String): List<Skip> = runCatching {
+    lenient.parseToJsonElement(text).jsonObject["results"]!!.jsonArray.mapNotNull { e ->
+        val o = e.jsonObject; val i = o["interval"]!!.jsonObject
+        val kind = when ((o["skipType"] as? JsonPrimitive)?.content) { "op", "mixed-op" -> SkipKind.Intro; "ed", "mixed-ed" -> SkipKind.Credits; "recap" -> SkipKind.Recap; else -> return@mapNotNull null }
+        Skip(kind, (i["startTime"].seconds()!! * 1000).toLong(), (i["endTime"].seconds()!! * 1000).toLong())
+    }
+}.getOrDefault(emptyList())
+
+fun parseIntroDb(text: String): List<Skip> = runCatching {
+    val o = lenient.parseToJsonElement(text).jsonObject
+    listOf("intro" to SkipKind.Intro, "recap" to SkipKind.Recap, "outro" to SkipKind.Credits).mapNotNull { (key, kind) ->
+        val s = o[key] as? JsonObject ?: return@mapNotNull null
+        Skip(kind, ((s["start_sec"].seconds() ?: return@mapNotNull null) * 1000).toLong(), ((s["end_sec"].seconds() ?: return@mapNotNull null) * 1000).toLong())
+    }
+}.getOrDefault(emptyList())
+
+private val names = mapOf(
+    "eng" to "English", "chi" to "Chinese", "zho" to "Chinese", "zht" to "Chinese (Traditional)", "ze" to "Chinese bilingual", "may" to "Malay", "msa" to "Malay", "ind" to "Indonesian", "tha" to "Thai",
+    "vie" to "Vietnamese", "kor" to "Korean", "jpn" to "Japanese", "tam" to "Tamil", "hin" to "Hindi", "spa" to "Spanish", "fre" to "French", "fra" to "French", "ger" to "German", "deu" to "German",
+    "por" to "Portuguese", "pob" to "Portuguese (Brazil)", "ita" to "Italian", "rus" to "Russian", "ara" to "Arabic", "tur" to "Turkish", "fil" to "Filipino", "dut" to "Dutch", "pol" to "Polish",
+)
+
+fun languageNamed(code: String): String = names[code.lowercase()] ?: languagesOf.entries.firstOrNull { code.lowercase() in it.value }?.key ?: code
+
+fun parseOnlineSubtitles(text: String, mine: String = "English"): List<Subtitle> = runCatching {
+    val all = lenient.parseToJsonElement(text).jsonObject["subtitles"]!!.jsonArray.mapNotNull { e ->
+        val o = e.jsonObject
+        val lang = (o["lang"] as? JsonPrimitive)?.content ?: return@mapNotNull null
+        val file = (o["subtitleFileName"] as? JsonPrimitive)?.content ?: (o["movieReleaseName"] as? JsonPrimitive)?.content
+        Subtitle((names[lang] ?: lang), (o["url"] as? JsonPrimitive)?.content ?: return@mapNotNull null, kind = "srt", note = file)
+    }
+    // A person's own languages first; a few of each, as the rest are the same lines timed anew.
+    val first = listOf(mine) + (if (mine == "Chinese") listOf("Chinese (Traditional)", "Chinese bilingual", "English") else listOf("English", "Chinese", "Chinese (Traditional)", "Chinese bilingual"))
+    all.groupBy { it.lang }.entries.sortedWith(compareBy({ first.indexOf(it.key).let { i -> if (i < 0) 99 else i } }, { it.key })).flatMap { it.value.take(5) }
+}.getOrDefault(emptyList())
+
+/** A title as the film and series list knows it, to look its subtitles up by. */
+@Serializable @Immutable data class Match(val imdb: String, val name: String, val year: String? = null, val film: Boolean = false)
+
+fun parseMatches(text: String, film: Boolean): List<Match> = runCatching {
+    lenient.parseToJsonElement(text).jsonObject["metas"]!!.jsonArray.mapNotNull { e ->
+        val o = e.jsonObject; fun str(k: String) = (o[k] as? JsonPrimitive)?.contentOrNull
+        val id = (str("imdb_id") ?: str("id"))?.takeIf { it.startsWith("tt") } ?: return@mapNotNull null
+        Match(id, str("name") ?: return@mapNotNull null, str("releaseInfo"), film)
+    }
+}.getOrDefault(emptyList())
+
+/** What to look a title up by: without the season, the dub and the quality sources add. */
+fun lookupName(name: String): String = name
+    .replace(Regex("[\\[(【（].*?[\\])】）]"), " ")
+    .replace(Regex("(?i)\\b(?:season\\s*\\d+|s\\d{1,2}|part\\s*\\d+|\\d+(?:st|nd|rd|th)\\s+season|dub(?:bed)?|sub(?:bed)?|uncensored|specials?)\\b.*$"), " ")
+    .replace(Regex("第[一二三四五六七八九十\\d]+[季部].*$"), " ")
+    .replace(Regex("\\s+"), " ").trim().ifEmpty { name.trim() }
+
+/**
+ * The headers to ask for a subtitle with, in turn. Its own if it has any; otherwise its server may want the site of the video
+ * that plays, of another of the streams, or none at all.
+ */
+/** One of each, whatever its capitals: servers refuse two browsers' names. The source's own comes before ours. */
+fun requestHeaders(own: Map<String, String>, asked: Map<String, String>, agent: String): Map<String, String> {
+    val out = LinkedHashMap<String, String>()
+    fun put(k: String, v: String) { out.keys.firstOrNull { it.equals(k, true) }?.let(out::remove); out[k] = v }
+    own.forEach { (k, v) -> put(k, v) }; asked.forEach { (k, v) -> put(k, v) }
+    if (out.keys.none { it.equals("User-Agent", true) }) put("User-Agent", agent)
+    return out
+}
+
+fun subtitleHeaders(own: Map<String, String>, playing: Map<String, String>, others: List<Map<String, String>>): List<Map<String, String>> {
+    fun site(h: Map<String, String>) = h.filterKeys { it.equals("referer", true) || it.equals("origin", true) || it.equals("user-agent", true) }
+    return (listOf(own).filter { it.isNotEmpty() } + (listOf(playing) + others).map(::site) + listOf(emptyMap())).distinct().take(6)
+}
+
+@Immutable data class Piece(val fromMs: Long, val toMs: Long, val skip: Boolean)
+
+/** The timeline in pieces: what can be skipped stands apart from what is between. [skips] are in order and apart ([tidy]). */
+fun pieces(durationMs: Long, skips: List<Skip>): List<Piece> {
+    if (durationMs <= 0) return listOf(Piece(0, 1, false))
+    // Too short to see as a piece of its own.
+    val least = maxOf(1000, durationMs / 100)
+    val out = mutableListOf<Piece>(); var at = 0L
+    for (x in skips) {
+        val from = x.fromMs.coerceIn(at, durationMs); val to = x.toMs.coerceIn(from, durationMs)
+        if (to <= from) continue
+        // A sliver between two would only be a speck.
+        if (from - at >= least) out += Piece(at, from, false)
+        out += Piece(if (from - at < least) at else from, to, true); at = to
+    }
+    if (durationMs - at >= least || out.isEmpty()) out += Piece(at, durationMs, false)
+    else out[out.lastIndex] = out.last().copy(toMs = durationMs)
+    return out
+}
+
+private fun plain(name: String) = name.lowercase().filter { it.isLetterOrDigit() }
+
+/**
+ * The title [name] surely is, or null. Only an exact name and year of a single title count: a wrong show's times would skip
+ * the story. A later season is left alone, as its episodes are counted differently there.
+ */
+fun surely(named: String, given: Int?, film: Boolean, found: List<Match>): Match? {
+    // Sources write the year into the name, too: "The Remarried Empress (2026)".
+    val inName = Regex("\\s*[(\\[（]((?:19|20)\\d\\d)[)\\]）]\\s*$").find(named)
+    val name = (if (inName != null) named.removeRange(inName.range) else named).trim()
+    val year = given ?: inName?.groupValues?.get(1)?.toInt()
+    if (year == null || plain(name).isEmpty() || lookupName(name) != name.trim()) return null
+    return found.filter { it.film == film && plain(it.name) == plain(name) && it.year?.take(4)?.toIntOrNull() == year }.distinctBy { it.imdb }.singleOrNull()
+}
+
+private fun bare(name: String) = plain(name.replace(Regex("\\s*[(\\[（](?:19|20)\\d\\d[)\\]）]\\s*$"), "").replace(Regex("(?i)[\\s(\\[]*(?:sub(?:bed)?|dub(?:bed)?)[)\\]]*$"), ""))
+/** Whether what another source lists is the same: one of its [names], the year where both tell it, and a film for a film. */
+fun same(names: List<String>, year: Int?, film: Boolean, other: Title): Boolean {
+    val n = bare(other.name)
+    if (n.isEmpty() || names.none { bare(it) == n }) return false
+    if (year != null && other.year != null && kotlin.math.abs(year - other.year) > 1) return false
+    val isFilm = when (other.type) { "Movie", "AnimeMovie" -> true; "TvSeries", "Anime", "OVA", "AsianDrama", "Cartoon" -> false; else -> null }
+    return isFilm == null || isFilm == film
+}
+/** The same episode among another source's: by its season and number, dubbed as this one where that is told. */
+fun sameEpisode(e: Episode, others: List<Episode>): Episode? {
+    val fit = others.filter { e.number != null && it.number == e.number && (it.season ?: 1) == (e.season ?: 1) }
+    return fit.firstOrNull { it.dub == e.dub } ?: fit.firstOrNull()
+}
+
+/** Written in other letters than ours: its English name is another, so only whether services agree can tell. */
+fun foreign(name: String): Boolean = name.filter { it.isLetter() }.let { l -> l.isNotEmpty() && l.count { it.code > 0x24F } * 2 > l.length }
+
+/** The title a name in other letters surely is: both services' first answer, of the right year and kind. */
+fun agreed(named: String, year: Int?, film: Boolean, found: List<Match>, other: String?): Match? {
+    if (year == null || other == null || !foreign(named) || lookupName(named) != named.trim()) return null
+    return found.firstOrNull { it.film == film }?.takeIf { it.imdb == other && it.year?.take(4)?.toIntOrNull() == year }
+}
+/** IMDb's suggestions: the first that is a title. */
+fun firstSuggestion(text: String): String? = runCatching {
+    lenient.parseToJsonElement(text).jsonObject["d"]!!.jsonArray.firstNotNullOfOrNull { e -> (e.jsonObject["id"] as? JsonPrimitive)?.contentOrNull?.takeIf { it.startsWith("tt") } }
+}.getOrNull()
+
+/** How much louder, in hundredths of a decibel, for a volume in percent. */
+fun gainOf(percent: Int): Int = if (percent <= 100) 0 else (2000 * kotlin.math.log10(percent.coerceAtMost(200) / 100.0)).toInt()
+
+/** What a subtitle file is, by what is in it. */
+fun subtitleKind(text: String): String? {
+    val start = text.trimStart().take(4000)
+    return when {
+        start.startsWith("WEBVTT") -> "vtt"
+        start.contains("[Script Info]", true) || Regex("(?m)^Dialogue:").containsMatchIn(start) -> "ssa"
+        Regex("<tt[\\s>:]").containsMatchIn(start) -> "ttml"
+        Regex("\\d\\d:\\d\\d:\\d\\d,\\d{1,3}\\s*-->").containsMatchIn(start) -> "srt"
+        // WebVTT that lost its first line.
+        Regex("\\d\\d:\\d\\d\\.\\d{3}\\s*-->").containsMatchIn(start) -> null
+        else -> null
+    }
+}

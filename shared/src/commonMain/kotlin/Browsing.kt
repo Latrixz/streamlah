@@ -1,0 +1,204 @@
+package com.streamlah
+
+import kotlinx.coroutines.*
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
+import kotlinx.serialization.json.*
+
+/** A page of the system's own browser, out of sight until [show]n. Used from the window's own thread. */
+interface WebPage {
+    /** An address it doesn't go to, nor what is under it: [onGo] is told instead. */
+    var stopAt: String?
+    /** Each address the page is about to go to. */
+    var onGo: ((String) -> Unit)?
+    /** What the page itself asks for, as far as it can be seen. */
+    var onAsk: ((url: String, method: String) -> Unit)?
+    /** The person closed it, or it ended. */
+    var onShut: (() -> Unit)?
+    fun load(url: String, headers: Map<String, String>)
+    /** What [script] comes to, as JSON; null where it can't be had. */
+    suspend fun eval(script: String): String?
+    suspend fun cookies(url: String): Map<String, String>
+    suspend fun agent(): String
+    fun agent(name: String)
+    fun show(title: String)
+    fun close()
+}
+interface WebPages {
+    suspend fun open(): WebPage?
+    /** So that the person chooses the account. */
+    suspend fun forget(site: String)
+}
+
+/**
+ * For sites that check their visitors: pages load hidden, as a browser would load them, and what such a check leaves goes with
+ * the extension's requests. A check that wants a person is shown to one, never answered here.
+ */
+class Browsing(private val pages: WebPages, private val scope: CoroutineScope, private val now: () -> Long, private val reply: suspend (method: String, params: JsonObject) -> JsonObject?) {
+    val waiting = androidx.compose.runtime.mutableStateListOf<Check>()
+    private val room = Semaphore(2)
+    private class Held(val cookies: Map<String, String>, val agent: String, val at: Long)
+    private val held = HashMap<String, Held>()
+    /** Sites whose check wanted a person: not tried hidden again for a while. */
+    private val wants = HashMap<String, Long>()
+    private val solving = HashMap<String, Deferred<Held?>>()
+    private fun JsonObject.str(k: String) = (this[k] as? JsonPrimitive)?.contentOrNull
+    private fun JsonObject.strings(k: String) = (this[k] as? JsonObject)?.mapNotNull { (a, b) -> (b as? JsonPrimitive)?.contentOrNull?.let { a to it } }?.toMap().orEmpty()
+
+    /** From the engine: what it asks of a browser. */
+    fun event(o: JsonObject) {
+        val rid = o.str("rid")?.toLongOrNull() ?: return
+        scope.launch {
+            when (o.str("op")) {
+                "solve" -> answer(rid, safely { solve(o.str("url").orEmpty(), o.strings("failed")) })
+                "fetch" -> answer(rid, safely { fetch(o) })
+                "resolve" -> try { safely { resolve(rid, o); null } } finally { answer(rid, null) }
+                "page", "navigate", "closePage" -> {}
+                else -> answer(rid, null)
+            }
+        }
+    }
+    private suspend fun safely(f: suspend () -> JsonObject?) = try { f() } catch (e: CancellationException) { throw e } catch (_: Throwable) { null }
+    private suspend fun answer(rid: Long, with: JsonObject?) { reply("webReply", JsonObject((with ?: JsonObject(emptyMap())) + ("rid" to JsonPrimitive(rid)))) }
+
+    private suspend fun solve(url: String, failed: Map<String, String>): JsonObject? {
+        val site = siteOf(url) ?: return null
+        held[site]?.let { h ->
+            val young = now() - h.at < 60_000
+            if (now() - h.at < 25 * 60_000 && (failed.isEmpty() || young || failed.any { (k, v) -> h.cookies[k] != v })) return grant(h, young)
+        }
+        if ((wants[site] ?: 0) > now()) return null
+        val job = solving.getOrPut(site) { scope.async { try { room.withPermit { hidden(site, url) } } finally { solving.remove(site) } } }
+        return job.await()?.let { grant(it, true) }
+    }
+    private fun grant(h: Held, earned: Boolean) = buildJsonObject { putJsonObject("cookies") { h.cookies.forEach { (k, v) -> put(k, v) } }; put("userAgent", h.agent); put("earned", earned) }
+
+    private suspend fun hidden(site: String, url: String): Held? {
+        val page = pages.open() ?: return null
+        try {
+            page.load(url, emptyMap())
+            var checked = false
+            val start = now(); val end = start + 60_000
+            while (now() < end) {
+                delay(500)
+                val g = glance(page) ?: continue
+                if (!g.onSite) continue
+                if (g.blocked) return null
+                if (g.checking) { checked = true; if (now() - start > (if (g.computes) 55_000 else 15_000)) break; continue }
+                if (g.ready && (checked || now() - start > 2500)) return keep(site, url, page)
+            }
+            if (checked) { wants[site] = now() + 5 * 60_000; if (waiting.none { it.site == site }) waiting += Check(site, url) }
+            return null
+        } finally { page.close() }
+    }
+    private suspend fun keep(site: String, url: String, page: WebPage): Held? {
+        val cookies = page.cookies(url)
+        waiting.removeAll { it.site == site }; wants.remove(site)
+        return if (cookies.isEmpty()) null else Held(cookies, page.agent(), now()).also { held[site] = it }
+    }
+
+    /** A request from inside one of the site's own pages. */
+    private suspend fun fetch(o: JsonObject): JsonObject? = room.withPermit {
+        val url = o.str("url").orEmpty()
+        val origin = Regex("^https?://[^/]+").find(url)?.value ?: return@withPermit null
+        val page = pages.open() ?: return@withPermit null
+        try {
+            page.load("$origin/", emptyMap())
+            val end = now() + 30_000
+            while (now() < end) { delay(400); val g = glance(page) ?: continue; if (g.blocked) return@withPermit null; if (g.onSite && g.ready && !g.checking) break }
+            val method = o.str("method") ?: "GET"
+            val init = buildJsonObject {
+                put("method", method); put("credentials", "include")
+                putJsonObject("headers") { o.strings("headers").forEach { (k, v) -> if (k.lowercase() !in setOf("user-agent", "cookie", "host", "content-length", "origin", "referer", "connection", "accept-encoding")) put(k, v) } }
+                if (method !in setOf("GET", "HEAD")) o.str("body")?.let { put("body", it) }
+            }
+            val name = "__sl" + now()
+            page.eval("(function(){window.$name=null;fetch(${JsonPrimitive(url)},$init).then(function(r){return r.text().then(function(t){var h={};r.headers.forEach(function(v,k){h[k]=v});window.$name={status:r.status,url:r.url,headers:h,body:t}})}).catch(function(e){window.$name={failed:String(e)}});return 1})()")
+            while (now() < end + 15_000) {
+                delay(250)
+                val t = page.eval("window.$name")
+                if (t != null && t != "null" && t != "undefined") return@withPermit (runCatching { Json.parseToJsonElement(t) }.getOrNull() as? JsonObject)?.takeIf { "status" in it }
+            }
+            null
+        } finally { page.close() }
+    }
+
+    /** A page's requests, as it makes them, until the extension has the one it wants. */
+    private suspend fun resolve(rid: Long, o: JsonObject) = room.withPermit {
+        val done = CompletableDeferred<Unit>()
+        val script = o.str("script")?.takeIf { it.isNotBlank() }
+        val page = pages.open() ?: return@withPermit
+        fun seen(url: String, method: String) { if (url.startsWith("http")) scope.launch {
+            if (done.isCompleted) return@launch
+            val r = reply("webCaptured", buildJsonObject { put("rid", rid); put("url", url); put("method", method) })
+            if ((r?.get("result") as? JsonPrimitive)?.booleanOrNull == true) done.complete(Unit)
+        } }
+        page.onAsk = ::seen
+        page.onGo = { seen(it, "GET") }
+        val runs = if (script == null) null else scope.launch { while (isActive) { delay(700); page.eval(script)?.let { r -> reply("webScript", buildJsonObject { put("rid", rid); put("result", r) }) } } }
+        try {
+            val all = o.strings("headers")
+            // The name the extension loads its page by: what the page hands out is often tied to it.
+            all.entries.firstOrNull { it.key.equals("User-Agent", true) }?.let { page.agent(it.value) }
+            page.load(o.str("url").orEmpty(), all.filterKeys { it.lowercase() !in setOf("user-agent", "cookie", "host", "content-length") })
+            withTimeoutOrNull((o.str("timeoutMs")?.toLongOrNull() ?: 30_000).coerceIn(1000, 90_000)) { done.await() }
+        } finally { runs?.cancel(); page.onAsk = null; page.close() }
+    }
+
+    private class Glance(val onSite: Boolean, val ready: Boolean, val checking: Boolean, val computes: Boolean, val blocked: Boolean)
+    private suspend fun glance(page: WebPage): Glance? = runCatching {
+        val a = Json.parseToJsonElement(page.eval("[document.title,location.href,document.readyState,typeof window._cf_chl_opt!=='undefined',typeof window.gokuProps!=='undefined']") ?: return null).jsonArray.map { it.jsonPrimitive }
+        val title = a[0].content; val kind = checkOf(title); val goku = a[4].booleanOrNull == true || a[4].content == "1"; val cf = a[3].booleanOrNull == true || a[3].content == "1"
+        Glance(a[1].content.startsWith("http"), a[2].content == "complete" || a[2].content == "interactive", cf || goku || kind != null, goku || kind == true, title.startsWith("attention required", true) || title.startsWith("access denied", true))
+    }.getOrNull()
+
+    /** The check, to the person. True once it has let them through. */
+    suspend fun show(check: Check): Boolean {
+        val page = pages.open() ?: return false
+        val shut = CompletableDeferred<Unit>()
+        page.onShut = { shut.complete(Unit) }
+        page.load(check.url, emptyMap()); page.show(tr("{1} asks whether you are a person", check.site))
+        return try { coroutineScope {
+            val passed = async {
+                var clear = 0
+                while (true) {
+                    delay(600)
+                    val g = glance(page) ?: continue
+                    // Twice: between the check and the site's page there is a moment of neither.
+                    clear = if (g.onSite && g.ready && !g.checking && !g.blocked) clear + 1 else 0
+                    if (clear >= 2) { keep(check.site, check.url, page); break }
+                }
+            }
+            val through = kotlinx.coroutines.selects.select<Boolean> { passed.onAwait { true }; shut.onAwait { false } }
+            passed.cancel()
+            // The site let them through, whether or not it left anything to keep.
+            if (through) { waiting.removeAll { it.site == check.site }; wants.remove(check.site) }
+            through
+        } } finally { page.onShut = null; page.close() }
+    }
+
+    /** A service's own page to sign in on; its way back is taken before it loads, as nothing is there. */
+    suspend fun signIn(name: String, url: String, back: String): String? {
+        siteOf(url)?.let { pages.forget(it) }
+        val page = pages.open() ?: return null
+        val done = CompletableDeferred<String?>()
+        page.stopAt = back; page.onGo = { u -> if (under(u, back)) done.complete(u) }
+        page.onShut = { done.complete(null) }
+        page.load(url, emptyMap()); page.show(tr("Sign in to {1}", name))
+        return try { done.await() } finally { page.onShut = null; page.close() }
+    }
+}
+
+fun under(u: String, at: String) = u == at || u.startsWith("$at/") || u.startsWith("$at?") || u.startsWith("$at#")
+
+/** Sent into pages where the system doesn't tell what they ask for: `SEEN(url, method)` is put in its place. */
+fun watchScript(tell: String) = """
+(function(){ if (window.__slSeen) return; window.__slSeen = 1;
+  var T = function(u, m) { try { u = new URL(String(u), location.href).href; $tell } catch (e) {} };
+  var f = window.fetch; if (f) window.fetch = function(i, o) { T(i && i.url || i, (o && o.method) || (i && i.method) || 'GET'); return f.apply(this, arguments); };
+  var x = XMLHttpRequest.prototype.open; XMLHttpRequest.prototype.open = function(m, u) { T(u, m); return x.apply(this, arguments); };
+  try { new PerformanceObserver(function(l) { l.getEntries().forEach(function(e) { T(e.name, 'GET'); }); }).observe({ type: 'resource', buffered: true }); } catch (e) {}
+  var p = HTMLMediaElement.prototype, d = Object.getOwnPropertyDescriptor(p, 'src'); if (d && d.set) Object.defineProperty(p, 'src', { get: d.get, set: function(v) { T(v, 'GET'); d.set.call(this, v); } });
+  new MutationObserver(function(l) { l.forEach(function(m) { m.addedNodes.forEach(function(n) { if (n.tagName === 'IFRAME' || n.tagName === 'VIDEO' || n.tagName === 'SOURCE') { if (n.src) T(n.src, 'GET'); } }); }); }).observe(document, { childList: true, subtree: true });
+})();
+"""

@@ -1,0 +1,12 @@
+# StreamLah Assistant: announces StreamLah releases in the Telegram group and on Discord.
+# Secrets (never in this file): STREAMLAH_BOT_TOKEN, STREAMLAH_DISCORD_WEBHOOK, ADMIN_TOKEN.
+name = "streamlah-assistant"
+main = "worker.js"
+compatibility_date = "2026-11-01"
+
+[[kv_namespaces]]
+binding = "STATE"
+id = "67c0bd3c749f4a17b7abc2388343c73c"
+
+[triggers]
+crons = ["*/20 * * * *"]  # new StreamLah releases

@@ -1,0 +1,97 @@
+package com.streamlah
+
+import androidx.compose.runtime.Immutable
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.*
+
+/** A Stremio add-on: a web address that answers with catalogs, titles, streams and subtitles. */
+@Serializable @Immutable
+data class Addon(
+    val base: String, val name: String, val version: String = "", val about: String? = null, val logo: String? = null,
+    val catalogs: List<AddonCatalog> = emptyList(), val resources: List<AddonResource> = emptyList(),
+) {
+    fun gives(resource: String, type: String, id: String) = resources.any { r ->
+        r.name == resource && (r.types.isEmpty() || type in r.types) && (r.prefixes.isEmpty() || r.prefixes.any(id::startsWith))
+    }
+}
+@Serializable @Immutable data class AddonCatalog(val type: String, val id: String, val name: String, val search: Boolean = false, val skip: Boolean = false, /** Only with something asked for. */ val needs: Boolean = false)
+@Serializable @Immutable data class AddonResource(val name: String, val types: List<String> = emptyList(), val prefixes: List<String> = emptyList())
+
+private val lax = Json { ignoreUnknownKeys = true }
+private fun JsonObject.s(k: String) = (this[k] as? JsonPrimitive)?.contentOrNull?.trim()?.ifEmpty { null }
+private fun JsonObject.list(k: String) = (this[k] as? JsonArray).orEmpty()
+private fun JsonObject.words(k: String) = list(k).mapNotNull { (it as? JsonPrimitive)?.contentOrNull }
+private fun JsonObject.whole(k: String) = (this[k] as? JsonPrimitive)?.contentOrNull?.toDoubleOrNull()?.toInt()
+
+/** What a person pastes: stremio:// or https://, with or without manifest.json. Settings in the path stay. */
+fun addonBase(input: String): String {
+    val t = input.trim().replace(Regex("^stremio://"), "https://").let { if ("://" in it) it else "https://$it" }
+    return t.substringBefore('#').substringBefore("?").removeSuffix("/").removeSuffix("/manifest.json").removeSuffix("/")
+}
+
+fun parseAddon(base: String, text: String): Addon? = runCatching {
+    val o = lax.parseToJsonElement(text).jsonObject
+    val types = o.words("types"); val prefixes = o.words("idPrefixes")
+    Addon(
+        base, o.s("name") ?: return null, o.s("version") ?: "", o.s("description"), o.s("logo"),
+        o.list("catalogs").map { it.jsonObject }.mapNotNull { c ->
+            val extra = c.list("extra").map { it.jsonObject }
+            val names = extra.mapNotNull { it.s("name") } + c.words("extraSupported")
+            val must = extra.filter { (it["isRequired"] as? JsonPrimitive)?.booleanOrNull == true }.mapNotNull { it.s("name") } + c.words("extraRequired")
+            AddonCatalog(c.s("type") ?: return@mapNotNull null, c.s("id") ?: return@mapNotNull null, c.s("name") ?: "", "search" in names, "skip" in names, must.isNotEmpty())
+        },
+        o.list("resources").mapNotNull { r ->
+            when (r) {
+                is JsonPrimitive -> AddonResource(r.content, types, prefixes)
+                is JsonObject -> AddonResource(r.s("name") ?: return@mapNotNull null, r.words("types").ifEmpty { types }, r.words("idPrefixes").ifEmpty { prefixes })
+                else -> null
+            }
+        },
+    )
+}.getOrNull()
+
+private fun kindOf(type: String) = when (type) { "movie" -> "Movie"; "series" -> "TvSeries"; "anime" -> "Anime"; "tv", "channel" -> "Live"; else -> type.replaceFirstChar { it.uppercase() } }
+
+fun parseMetas(text: String, source: String): List<Title> = runCatching {
+    lax.parseToJsonElement(text).jsonObject.list("metas").map { it.jsonObject }.mapNotNull { m ->
+        val type = m.s("type") ?: return@mapNotNull null
+        Title(m.s("name") ?: return@mapNotNull null, type + "|" + (m.s("id") ?: return@mapNotNull null), source, m.s("poster"), null, kindOf(type), m.s("releaseInfo")?.take(4)?.toIntOrNull(), m.s("imdbRating")?.toDoubleOrNull())
+    }
+}.getOrDefault(emptyList())
+
+fun parseMeta(text: String, t: Title): Details? = runCatching {
+    val m = lax.parseToJsonElement(text).jsonObject["meta"]!!.jsonObject
+    val type = t.url.substringBefore('|'); val id = t.url.substringAfter('|')
+    val episodes = m.list("videos").map { it.jsonObject }.mapNotNull { v ->
+        Episode(v.s("title") ?: v.s("name"), v.whole("season"), v.whole("episode") ?: v.whole("number"), type + "|" + (v.s("id") ?: return@mapNotNull null), v.s("thumbnail"), v.s("overview") ?: v.s("description"), null)
+    // Season 0 is the extras: after the story.
+    }.sortedWith(compareBy({ if ((it.season ?: 1) == 0) Int.MAX_VALUE else it.season ?: 1 }, { it.number ?: 0 }))
+    Details(
+        t.copy(name = m.s("name") ?: t.name, poster = m.s("poster") ?: t.poster, year = m.s("releaseInfo")?.take(4)?.toIntOrNull() ?: t.year, score = m.s("imdbRating")?.toDoubleOrNull() ?: t.score),
+        m.s("description"), m.s("background"), m.words("genres").ifEmpty { m.words("genre") }, Regex("\\d+").find(m.s("runtime").orEmpty())?.value?.toIntOrNull(),
+        if (episodes.isEmpty()) t.url else null, episodes, emptyList(), m.words("cast").take(20).map { Person(it, null, null) },
+        when (m.s("status")?.lowercase()) { "ended", "canceled", "cancelled" -> "Completed"; "continuing", "returning series" -> "Ongoing"; else -> null },
+        ids = Regex("^tt\\d+").find(m.s("imdb_id") ?: id)?.let { mapOf("imdb" to it.value) }.orEmpty() + listOfNotNull(m.whole("moviedb_id")?.let { "tmdb" to it.toString() }),
+    )
+}.getOrNull()
+
+fun qualityIn(text: String): Int = Regex("(?i)\\b(2160|1440|1080|720|576|480|360)p?\\b").find(text)?.groupValues?.get(1)?.toInt() ?: if (Regex("(?i)\\b(4k|uhd)\\b").containsMatchIn(text)) 2160 else 0
+
+/** Streams that can be played straight. [torrents]: how many couldn't, as they are torrents. */
+class AddonStreams(val links: List<Stream>, val torrents: Int)
+fun parseStreams(text: String, addon: String): AddonStreams = runCatching {
+    val all = lax.parseToJsonElement(text).jsonObject.list("streams").map { it.jsonObject }
+    AddonStreams(all.mapNotNull { s ->
+        val url = s.s("url")?.takeIf { it.startsWith("http") } ?: return@mapNotNull null
+        val words = listOfNotNull(s.s("name"), s.s("title") ?: s.s("description")).joinToString(" ").replace(Regex("\\s+"), " ")
+        val hints = s["behaviorHints"] as? JsonObject
+        val headers = ((hints?.get("proxyHeaders") as? JsonObject)?.get("request") as? JsonObject)?.mapNotNull { (k, v) -> (v as? JsonPrimitive)?.contentOrNull?.let { k to it } }?.toMap().orEmpty()
+        val path = url.substringBefore('?').lowercase()
+        Stream(words.ifEmpty { addon }, url, qualityIn(words), if (path.endsWith(".m3u8")) "M3U8" else if (path.endsWith(".mpd")) "DASH" else "VIDEO", headers, false)
+    }.distinctBy { it.url }, all.count { "infoHash" in it })
+}.getOrDefault(AddonStreams(emptyList(), 0))
+
+fun parseAddonSubtitles(text: String): List<Subtitle> = runCatching {
+    lax.parseToJsonElement(text).jsonObject.list("subtitles").map { it.jsonObject }.mapNotNull { s -> Subtitle(languageNamed(s.s("lang") ?: return@mapNotNull null), s.s("url") ?: return@mapNotNull null) }
+        .groupBy { it.lang }.flatMap { it.value.take(2) }
+}.getOrDefault(emptyList())

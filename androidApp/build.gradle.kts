@@ -1,0 +1,25 @@
+import java.util.Properties
+plugins { id("com.android.application"); kotlin("plugin.compose") }
+// The version is said once, in AppVersion.kt. "0.9.0-beta.1" is 900001; "0.9.0" is 900099, after every beta of it.
+val appVersion = Regex("APP_VERSION = \"([^\"]+)\"").find(rootProject.file("shared/src/commonMain/kotlin/AppVersion.kt").readText())!!.groupValues[1]
+val appCode = appVersion.split('-', limit = 2).let { parts -> parts[0].split('.').map { it.toInt() }.let { (a, b, c) -> a * 10_000_000 + b * 100_000 + c * 1_000 } + (parts.getOrNull(1)?.substringAfterLast('.')?.toIntOrNull() ?: 99) }
+// The release key stays outside the repo (~/.streamlah); every update must be signed with it.
+val keys = rootProject.file("keystore.properties").takeIf { it.exists() }?.let { f -> Properties().apply { f.inputStream().use { load(it) } } }
+android {
+    namespace = "com.streamlah.app"; compileSdk = 37
+    defaultConfig { applicationId = "com.streamlah.app"; minSdk = 24; targetSdk = 36; versionCode = appCode; versionName = appVersion }
+    compileOptions { sourceCompatibility = JavaVersion.VERSION_17; targetCompatibility = JavaVersion.VERSION_17 }
+    if (keys != null) signingConfigs { create("release") { storeFile = file(keys["storeFile"] as String); storePassword = keys["storePassword"] as String; keyAlias = keys["keyAlias"] as String; keyPassword = keys["keyPassword"] as String } }
+    buildTypes { release {
+        isMinifyEnabled = true; isShrinkResources = false
+        proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"))
+        signingConfig = signingConfigs.findByName("release") ?: signingConfigs.getByName("debug")
+    } }
+    splits { abi { isEnable = true; reset(); include("armeabi-v7a", "arm64-v8a"); isUniversalApk = false } }
+    packaging { resources.excludes += setOf("META-INF/DEPENDENCIES", "META-INF/LICENSE*", "META-INF/NOTICE*", "META-INF/*.kotlin_module.bak") }
+}
+kotlin { compilerOptions { jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17) } }
+dependencies {
+    implementation(project(":shared")); implementation(project(":engine-android"))
+    implementation("androidx.profileinstaller:profileinstaller:1.4.1")
+}

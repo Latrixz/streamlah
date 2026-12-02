@@ -1,0 +1,151 @@
+package com.streamlah
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.*
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.toAwtImage
+import androidx.compose.ui.test.*
+import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.*
+import java.io.File
+import kotlin.test.*
+
+/** The whole app as on a computer, unseen: DESK=<source> [FIND=<title>] plays it and leaves pictures in /tmp/looks. */
+@OptIn(ExperimentalTestApi::class)
+class DesktopLive {
+    @Test fun plays() {
+        val plugin = System.getenv("DESK") ?: return
+        System.setProperty("streamlah.native", File("../desktopApp/native/macos").canonicalPath)
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+        val dir = File("/tmp/sldesk")
+        val platform = DesktopPlatform(dir, File("../engine-desktop/lib").canonicalFile, scope); val store = Store(platform, scope)
+        fun <T> main(f: suspend () -> T) = runBlocking(Dispatchers.Main) { f() }
+        main { store.start().join() }
+        if (store.saved.installed.none { it.info.internalName == plugin }) { main { store.accept(parseLink("streamlah://install?repo=https%3A%2F%2Fraw.githubusercontent.com%2FLatrixz%2Fcloudstream-asian%2Fmain%2Frepo.json&plugin=$plugin")!!) }; val t = System.currentTimeMillis(); while (store.saved.installed.none { it.info.internalName == plugin } && System.currentTimeMillis() - t < 60_000) Thread.sleep(200) }
+        println("DESK installed ${store.saved.installed.map { it.info.internalName }} notice ${store.notice}")
+        val src = store.sources.first { s -> store.saved.installed.any { it.info.internalName == plugin && s in it.sources } }
+        val t = main { (store.search(src, System.getenv("FIND") ?: "love")?.items ?: error("nothing")).first() }
+        val d = main { store.details(t) }; println("DESK ${t.name} episodes ${d.episodes.size}")
+        val play = if (d.episodes.isEmpty()) Screen.Play(t, listOf(Episode(t.name, null, null, d.movieData!!, null, null, null)), 0, 0, d.background) else Screen.Play(t, queue(d.episodes, d.episodes[0]), 0, 60_000, d.background)
+        runComposeUiTest {
+            val nav = Nav()
+            setContent { CompositionLocalProvider(LocalStore provides store, LocalType provides rememberType(), LocalWide provides true) { Box(Modifier.size(1240.dp, 780.dp).background(Ink.base)) { PlayerScreen(play, nav) } } }
+            fun shot(n: String) = runCatching { javax.imageio.ImageIO.write(onRoot().captureToImage().toAwtImage(), "png", File("/tmp/looks/$n.png")) }
+            mainClock.autoAdvance = false
+            val from = System.currentTimeMillis(); var shown = 0L; var last = ""
+            fun player() = platform.shownNow()
+            for (i in 0 until 600) { mainClock.advanceTimeByFrame(); Thread.sleep(50); val p = player(); if (shown == 0L && p?.showing == true) { shown = System.currentTimeMillis() - from; println("DESK showing after $shown ms") }; val now = "${p?.failure} ${p?.subtitleTracks?.map { it.label + it.on }}"; if (now != last) { last = now; println("DESK $now dead ${p?.deadSubtitles}") }; if (i == 100) shot("desk0"); if (shown > 0 && System.currentTimeMillis() - from > shown + 6000) break }
+            shot("desk1"); player()?.let { println("DESK at ${it.positionMs} of ${it.durationMs} going ${it.going} h ${it.height} heights ${it.heights} shape ${it.shape}"); it.frame?.let { f -> File("/tmp/looks/deskframe.png").writeBytes(f.encodeToData(org.jetbrains.skia.EncodedImageFormat.PNG)!!.bytes) } }
+            onRoot().performMouseInput { moveTo(center); moveBy(androidx.compose.ui.geometry.Offset(5f, 5f)) }
+            repeat(10) { mainClock.advanceTimeByFrame(); Thread.sleep(30) }; shot("desk2")
+            fun run(ms: Int) { val t = System.currentTimeMillis(); while (System.currentTimeMillis() - t < ms) { mainClock.advanceTimeByFrame(); Thread.sleep(20) } }
+            val p = player()!!; fun state(n: String) = println("DESK $n: going ${p.going} playing ${p.playing} at ${p.positionMs} sound ${platform.sound} full ${platform.full}")
+            fun key(k: androidx.compose.ui.input.key.Key, n: String, ms: Int = 1200) { onRoot().performKeyInput { pressKey(k) }; run(ms); state(n) }
+            state("before"); key(androidx.compose.ui.input.key.Key.Spacebar, "space"); key(androidx.compose.ui.input.key.Key.Spacebar, "space"); key(androidx.compose.ui.input.key.Key.DirectionRight, "right", 2500); key(androidx.compose.ui.input.key.Key.M, "m"); key(androidx.compose.ui.input.key.Key.M, "m"); key(androidx.compose.ui.input.key.Key.DirectionDown, "down"); key(androidx.compose.ui.input.key.Key.F, "f"); key(androidx.compose.ui.input.key.Key.F, "f")
+            onRoot().performMouseInput { click(androidx.compose.ui.geometry.Offset(width * .3f, height * .35f)) }; run(1500); state("click"); onRoot().performMouseInput { click(androidx.compose.ui.geometry.Offset(width * .3f, height * .35f)) }; run(1500); state("click")
+            onRoot().performMouseInput { doubleClick(androidx.compose.ui.geometry.Offset(width * .3f, height * .35f)) }; run(1500); state("double"); run(5000); shot("desk3")
+            onRoot().performMouseInput { moveTo(androidx.compose.ui.geometry.Offset(300f, 300f)); scroll(-3f) }; run(700); state("wheel"); shot("desk4")
+            // Another size, where there are several.
+            if (p.heights.isNotEmpty()) { p.selectHeight(p.heights.last()); run(5000); println("DESK size ${p.height} of ${p.heights} at ${p.positionMs}") }
+            player()?.release()
+        }
+        scope.cancel()
+    }
+
+    /** PARTYHOST=<file>: plays a KissKH title with a party open, its code and place written to the file; does what PARTYHOST.do says. */
+    @Test fun hosts() {
+        val out = File(System.getenv("PARTYHOST") ?: return); val todo = File(out.path + ".do"); todo.delete()
+        System.setProperty("streamlah.native", File("../desktopApp/native/macos").canonicalPath)
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+        val platform = DesktopPlatform(File("/tmp/sldesk"), File("../engine-desktop/lib").canonicalFile, scope); val store = Store(platform, scope)
+        fun <T> main(f: suspend () -> T) = runBlocking(Dispatchers.Main) { f() }
+        main { store.start().join() }
+        val src = store.sources.first { s -> store.saved.installed.any { it.info.internalName == "Kisskh" && s in it.sources } }
+        val t = main { store.search(src, System.getenv("FIND") ?: "Ang Mutya ng Section E - The Muse")!!.items.first() }
+        val d = main { store.details(t) }
+        main { store.party.start("Mac", 20) }
+        val play = Screen.Play(t, queue(d.episodes, d.episodes[0]), 0, 60_000, d.background)
+        runComposeUiTest {
+            val nav = Nav()
+            setContent { CompositionLocalProvider(LocalStore provides store, LocalType provides rememberType(true), LocalWide provides true) { Box(Modifier.size(1000.dp, 700.dp).background(Ink.base)) { PlayerScreen(play, nav) } } }
+            mainClock.autoAdvance = false
+            val end = System.currentTimeMillis() + 280_000; var tell = 0L
+            while (System.currentTimeMillis() < end) {
+                mainClock.advanceTimeByFrame(); Thread.sleep(16)
+                if (todo.exists()) { val w = todo.readText().trim(); todo.delete(); val p = platform.shownNow(); when { w == "end" -> break; w == "right" -> onRoot().performKeyInput { pressKey(androidx.compose.ui.input.key.Key.DirectionRight) }; w == "pause" -> p?.pause(); w == "play" -> if (p?.going == false) p.toggle(); w.startsWith("seek") -> p?.seekTo(w.substringAfter(' ').toLong()); w.startsWith("say") -> store.party.say(w.substringAfter(' ')) } }
+                if (System.currentTimeMillis() - tell > 500) { tell = System.currentTimeMillis(); val p = platform.shownNow(); out.writeText("${store.party.code} at ${p?.positionMs} going ${p?.going} t ${System.currentTimeMillis()} media ${store.party.room?.media?.label} members ${store.party.room?.members?.map { it.name + " " + it.watching + " " + it.ready }} chat ${store.party.log.map { it.toString() }}") }
+            }
+            main { store.party.leave() }; platform.shownNow()?.release()
+        }
+        scope.cancel()
+    }
+
+    /** OWN=<an extension's file>: its own settings, as they are drawn and pressed. */
+    @Test fun ownSettings() {
+        val file = System.getenv("OWN") ?: return
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+        val platform = DesktopPlatform(File("/tmp/slown"), File("../engine-desktop/lib").canonicalFile, scope); val store = Store(platform, scope)
+        fun ask(m: String, p: String) = runBlocking { platform.engine("""{"id":1,"method":"$m","params":$p}""") }
+        println("OWN " + ask("loadPlugin", """{"path":"$file"}""").take(300)); println("OWN " + ask("openSettings", """{"path":"$file"}""").take(200))
+        runComposeUiTest {
+            setContent { CompositionLocalProvider(LocalStore provides store, LocalType provides rememberType(true), LocalWide provides true) { Box(Modifier.size(1000.dp, 700.dp).background(Ink.base)) { OwnScreen(platform.own) } } }
+            fun run(ms: Int) { mainClock.autoAdvance = false; val t = System.currentTimeMillis(); while (System.currentTimeMillis() - t < ms) { mainClock.advanceTimeByFrame(); Thread.sleep(16) } }
+            fun shot(x: String) = javax.imageio.ImageIO.write(onAllNodes(isRoot())[0].captureToImage().toAwtImage(), "png", File("/tmp/looks/own-$x.png"))
+            run(2500); println("OWN tree ${platform.own.shown?.windows?.lastOrNull().toString().take(3000)}"); shot("1")
+            System.getenv("OWNPRESS")?.split('|')?.forEachIndexed { i, w -> runCatching { onAllNodes(hasText(w))[0].performClick() }.onFailure { println("OWN no $w") }; run(1500); shot("${i + 2}"); println("OWN after $w: ${platform.own.shown?.windows?.size} ${store.notice}") }
+            platform.own.close(); run(3500); println("OWN closed ${platform.own.shown == null}")
+        }
+        scope.cancel()
+    }
+
+    /** LINKS=<source> FIND=a|b: what its links are, and what their servers say. */
+    @Test fun links() {
+        val plugin = System.getenv("LINKS") ?: return
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main); val platform = DesktopPlatform(File("/tmp/sldesk"), File("../engine-desktop/lib").canonicalFile, scope); val store = Store(platform, scope)
+        runBlocking(Dispatchers.Main) {
+            store.start().join(); val src = store.sources.first { s -> store.saved.installed.any { it.info.internalName == plugin && s in it.sources } }
+            for (q in System.getenv("FIND").split('|')) runCatching {
+                val t = store.search(src, q)!!.items.let { a -> a.firstOrNull { it.name == q } ?: a.first() }; val d = store.details(t); println("LINKS == ${t.name} ${d.episodes.size} ${t.url} ${d.episodes.map { e -> "${e.number}:${e.name}" }.let { l -> l.take(12) + "…" + l.drop(96).take(6) + "…" + l.drop(264).take(6) + "…" + l.takeLast(6) }}")
+                val t0 = System.currentTimeMillis(); val got = store.links(t, if (d.episodes.isEmpty()) d.movieData!! else d.episodes[0].data); println("LINKS took ${System.currentTimeMillis() - t0}")
+                for (l in got.links) { println("LINKS ${l.name} ${l.quality} ${l.type} ${l.url} ${l.headers} ${platform.reach(l)}") }
+            }.onFailure { println("LINKS failed $q $it") }
+        }
+        scope.cancel()
+    }
+
+    /** CARD=1: CS Asian's card, on a phone and in a window. */
+    @Test fun card() {
+        if (System.getenv("CARD") == null) return
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+        val platform = DesktopPlatform(File("/tmp/slown"), File("../engine-desktop/lib").canonicalFile, scope); val store = Store(platform, scope)
+        for ((n, w, h) in listOf(Triple("phone", 402, 874), Triple("low", 800, 380), Triple("wide", 1100, 720))) runComposeUiTest {
+            setContent { CompositionLocalProvider(LocalStore provides store, LocalType provides rememberType(), LocalWide provides (n != "phone")) { Box(Modifier.size(w.dp, h.dp).background(Ink.base)) { SupportCard { } } } }
+            mainClock.autoAdvance = false; val t = System.currentTimeMillis(); while (System.currentTimeMillis() - t < 4000) { mainClock.advanceTimeByFrame(); Thread.sleep(16) }
+            javax.imageio.ImageIO.write(onAllNodes(isRoot())[0].captureToImage().toAwtImage(), "png", File("/tmp/looks/card-$n.png"))
+        }
+        scope.cancel()
+    }
+
+    /** DESKLOOK=1: the first screen, and moving about a home with the arrows. */
+    @Test fun looks() {
+        if (System.getenv("DESKLOOK") == null) return
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+        coil3.SingletonImageLoader.setSafe { c -> coil3.ImageLoader.Builder(c).build() }
+        for ((n, dir) in listOf("new" to File("/tmp/sldesk-new").also { it.deleteRecursively() }, "home" to File("/tmp/sldesk"))) {
+            val platform = DesktopPlatform(dir, File("../engine-desktop/lib").canonicalFile, scope); val store = Store(platform, scope)
+            runBlocking(Dispatchers.Main) { store.start().join() }
+            runComposeUiTest {
+                setContent { androidx.compose.runtime.CompositionLocalProvider(androidx.compose.ui.platform.LocalDensity provides androidx.compose.ui.unit.Density(1.4f)) { Box(Modifier.size(1230.dp, 720.dp)) { App(store) } } }
+                fun run(ms: Int) { mainClock.autoAdvance = false; val t = System.currentTimeMillis(); while (System.currentTimeMillis() - t < ms) { mainClock.advanceTimeByFrame(); Thread.sleep(16) } }
+                fun shot(x: String) = javax.imageio.ImageIO.write(onAllNodes(isRoot())[0].captureToImage().toAwtImage(), "png", File("/tmp/looks/mac-$n-$x.png"))
+                fun focused() = onAllNodes(isFocused()).fetchSemanticsNodes().joinToString { it.boundsInRoot.toString() }
+                run(9000); shot("0"); println("LOOK $n ${focused()}")
+                platform.keyed = true
+                for ((k, d) in listOf("down" to androidx.compose.ui.focus.FocusDirection.Down, "down" to androidx.compose.ui.focus.FocusDirection.Down, "right" to androidx.compose.ui.focus.FocusDirection.Right, "left" to androidx.compose.ui.focus.FocusDirection.Left, "left" to androidx.compose.ui.focus.FocusDirection.Left, "down" to androidx.compose.ui.focus.FocusDirection.Down)) { runOnIdle { platform.onArrow?.invoke(d) }; run(500); println("LOOK $n $k ${focused()}") }
+                shot("1")
+            }
+        }
+        scope.cancel()
+    }
+}

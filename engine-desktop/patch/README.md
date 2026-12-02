@@ -1,0 +1,1 @@
+The desktop engine is SkyStream's (packages/cs3_engine/engine) with these on top: copy it, apply Engine.kt.patch, add VideoRelay.kt beside Engine.kt, ./gradlew :engine-jvm:jar :engine-core:jar :app-shims:jar, and take the jars to ../lib.

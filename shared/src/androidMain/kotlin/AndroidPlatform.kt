@@ -1,0 +1,681 @@
+package com.streamlah
+
+import android.app.ActivityManager
+import android.app.UiModeManager
+import android.content.Context
+import android.content.pm.PackageManager
+import android.content.res.Configuration
+import android.graphics.Bitmap
+import androidx.annotation.OptIn
+import androidx.compose.runtime.*
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asAndroidBitmap
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.setFrom
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.media3.common.*
+import androidx.media3.common.util.Consumer
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.DefaultDataSource
+import androidx.media3.datasource.ResolvingDataSource
+import androidx.media3.datasource.okhttp.OkHttpDataSource
+import androidx.media3.exoplayer.DefaultLoadControl
+import androidx.media3.exoplayer.DefaultRenderersFactory
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.exoplayer.ForwardingRenderer
+import androidx.media3.exoplayer.Renderer
+import androidx.media3.exoplayer.text.TextOutput
+import androidx.media3.exoplayer.text.TextRenderer
+import androidx.media3.ui.AspectRatioFrameLayout
+import androidx.media3.ui.CaptionStyleCompat
+import androidx.media3.ui.PlayerView
+import androidx.media3.ui.SubtitleView
+import coil3.Image
+import coil3.request.ImageRequest
+import coil3.request.allowHardware
+import coil3.request.allowRgb565
+import coil3.request.bitmapConfig
+import coil3.toBitmap
+import dev.akash.cs3engine.android.EngineHost
+import io.github.anilbeesetti.nextlib.media3ext.ffdecoder.NextRenderersFactory
+import kotlinx.coroutines.*
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import java.io.File
+import java.io.IOException
+import android.net.Uri
+import androidx.activity.compose.BackHandler as SystemBack
+
+actual fun Image.asSoftwareBitmap(): ImageBitmap = toBitmap().asImageBitmap()
+actual fun ImageBitmap.uploaded(): ImageBitmap =
+    if (android.os.Build.VERSION.SDK_INT >= 26) asAndroidBitmap().copy(Bitmap.Config.HARDWARE, false)?.asImageBitmap() ?: this else this.also { asAndroidBitmap().prepareToDraw() }
+actual fun ImageRequest.Builder.software() = allowHardware(false)
+actual fun ImageRequest.Builder.lean() = if (Probe.on(4)) bitmapConfig(Bitmap.Config.ARGB_8888).allowHardware(false).allowRgb565(true) else allowRgb565(true)
+actual fun pictureShader(bitmap: ImageBitmap, matrix: androidx.compose.ui.graphics.Matrix): androidx.compose.ui.graphics.Shader =
+    android.graphics.BitmapShader(bitmap.asAndroidBitmap(), android.graphics.Shader.TileMode.CLAMP, android.graphics.Shader.TileMode.CLAMP).apply {
+        setLocalMatrix(android.graphics.Matrix().apply { setFrom(matrix) })
+    }
+
+private const val AGENT = "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/138.0.0.0 Mobile Safari/537.36"
+
+class AndroidPlatform(private val context: Context, scope: CoroutineScope) : Platform {
+    override val isTv = Probe.on(16) || context.packageManager.hasSystemFeature(PackageManager.FEATURE_LEANBACK) ||
+        (context.getSystemService(Context.UI_MODE_SERVICE) as UiModeManager).currentModeType == Configuration.UI_MODE_TYPE_TELEVISION
+    override val lowMemory: Boolean = (context.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager).let { m ->
+        val info = ActivityManager.MemoryInfo().also(m::getMemoryInfo)
+        m.isLowRamDevice || info.totalMem < 2_300L * 1024 * 1024
+    }
+    private val dns = SecureDns()
+    @Volatile private var mirror = false
+    private fun by(url: String) = if (mirror) mirrored(url) else url
+    override val hasDns = true
+    private val scripts by lazy { Scripts(http) }
+    override suspend fun nuvio(polyfill: String, code: String, id: String, tmdbKey: String, call: String, timeoutMs: Long) = scripts.nuvio(polyfill, code, id, "{}", tmdbKey, call, timeoutMs)
+    private var hidden = true
+    private var playing = false
+    override fun bars(light: Boolean, hidden: Boolean) {
+        this.hidden = hidden
+        activity?.get()?.window?.let { w -> androidx.core.view.WindowCompat.getInsetsController(w, w.decorView).apply { isAppearanceLightStatusBars = light; isAppearanceLightNavigationBars = light } }
+        settleBars()
+    }
+    /** Also when the window comes back: a keyboard or another window brings them out. */
+    fun settleBars() {
+        val w = activity?.get()?.window ?: return
+        androidx.core.view.WindowCompat.getInsetsController(w, w.decorView).apply {
+            systemBarsBehavior = androidx.core.view.WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            val status = androidx.core.view.WindowInsetsCompat.Type.statusBars(); val under = androidx.core.view.WindowInsetsCompat.Type.navigationBars()
+            if (playing || hidden) hide(status) else show(status)
+            if (playing) hide(under) else show(under)
+        }
+    }
+    override suspend fun send(url: String, headers: Map<String, String>, body: String?, method: String?) = withContext(Dispatchers.IO) {
+        val r = Request.Builder().url(url).apply { headers.forEach { (k, v) -> header(k, v) }; val b = body?.let { okhttp3.RequestBody.create(null, it.encodeToByteArray()) }; if (method != null) method(method, b) else if (b != null) post(b) }.build()
+        http.newCall(r).execute().use { Answer(it.code, it.body.bytes()) }
+    }
+    // With a key the system keeps and doesn't hand out; where there is none, the app's own folder has to do.
+    private fun vault() = runCatching {
+        val store = java.security.KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+        (store.getKey("streamlah", null) as? javax.crypto.SecretKey) ?: javax.crypto.KeyGenerator.getInstance("AES", "AndroidKeyStore").apply {
+            init(android.security.keystore.KeyGenParameterSpec.Builder("streamlah", android.security.keystore.KeyProperties.PURPOSE_ENCRYPT or android.security.keystore.KeyProperties.PURPOSE_DECRYPT).setBlockModes("GCM").setEncryptionPaddings("NoPadding").build())
+        }.generateKey()
+    }.getOrNull()
+    override suspend fun secret(name: String) = withContext(Dispatchers.IO) {
+        val f = java.io.File(context.filesDir, "$name.secret"); if (!f.exists()) return@withContext null
+        runCatching {
+            val b = f.readBytes()
+            if (b[0] == 0.toByte()) String(b, 1, b.size - 1, Charsets.UTF_8)
+            else { val c = javax.crypto.Cipher.getInstance("AES/GCM/NoPadding"); c.init(javax.crypto.Cipher.DECRYPT_MODE, vault()!!, javax.crypto.spec.GCMParameterSpec(128, b, 1, 12)); String(c.doFinal(b, 13, b.size - 13), Charsets.UTF_8) }
+        }.getOrNull()
+    }
+    override suspend fun keepSecret(name: String, text: String?) { withContext(Dispatchers.IO) {
+        val f = java.io.File(context.filesDir, "$name.secret")
+        if (text == null) { f.delete(); return@withContext }
+        val bytes = runCatching { val c = javax.crypto.Cipher.getInstance("AES/GCM/NoPadding"); c.init(javax.crypto.Cipher.ENCRYPT_MODE, vault()!!); byteArrayOf(1) + c.iv + c.doFinal(text.encodeToByteArray()) }.getOrElse { byteArrayOf(0) + text.encodeToByteArray() }
+        val t = java.io.File(context.filesDir, "$name.secret.tmp"); t.writeBytes(bytes); t.renameTo(f)
+    } }
+    override val canSignIn = true
+    override suspend fun signIn(name: String, url: String, back: String) = browser.signIn(name, url, back)
+    override fun socket(url: String, onText: (String) -> Unit, onEnd: (Int) -> Unit) = openSocket(http, url, onText, onEnd)
+    override val deviceName by lazy { (if (isTv) "Android TV" else "Android") + " · StreamLah · " + listOf(android.os.Build.MANUFACTURER, android.os.Build.MODEL).filter { !it.isNullOrBlank() }.joinToString(" ").take(30) }
+    override suspend fun unzip(bytes: ByteArray) = withContext(Dispatchers.IO) {
+        val out = ArrayList<Pair<String, ByteArray>>()
+        runCatching { java.util.zip.ZipInputStream(bytes.inputStream()).use { z ->
+            // Subtitles are small: nothing here may grow without end.
+            while (out.size < 200) { val e = z.nextEntry ?: break; if (!e.isDirectory) { val b = java.io.ByteArrayOutputStream(); val part = ByteArray(16384); while (b.size() < 8 shl 20) { val n = z.read(part); if (n < 0) break; b.write(part, 0, n) }; out += e.name to b.toByteArray() } }
+        } }
+        out.toList()
+    }
+    override suspend fun keep(name: String, bytes: ByteArray) = withContext(Dispatchers.IO) { val f = File(File(context.cacheDir, "subtitles").apply { mkdirs(); listFiles()?.forEach { if (it.lastModified() < System.currentTimeMillis() - 86_400_000) it.delete() } }, "${System.currentTimeMillis()}-$name"); f.writeBytes(bytes); Uri.fromFile(f).toString() }
+    override fun network(prefs: Prefs) { mirror = prefs.mirror; dns.use(prefs.dns, prefs.dnsUrl) }
+    val http = OkHttpClient.Builder().dns(dns).build()
+    /** A page of posters mostly comes from one host, where OkHttp allows five at a time. */
+    val pictures = http.newBuilder().dispatcher(okhttp3.Dispatcher().apply { maxRequests = 32; maxRequestsPerHost = if (Probe.on(8)) 6 else 14 }).callTimeout(20, java.util.concurrent.TimeUnit.SECONDS).build()
+    override val notes = androidx.compose.runtime.mutableStateMapOf<String, String>()
+    override suspend fun showSupport(path: String) = host.showSupport(path)
+    override suspend fun tip(path: String) = withContext(Dispatchers.IO) { tipIn(path) }
+    override fun showNotes(path: String) { engineScope.launch(Dispatchers.Main) { host.showNotes(path) } }
+    private val host = EngineHost(context, { path, words -> engineScope.launch(Dispatchers.Main) { if (words.isEmpty()) notes.remove(path) else notes[path] = words.joinToString(" ") } }, ::onEvent).also { dev.akash.cs3engine.host.HostHooks.dns = dns }
+    private val engineScope = scope
+    private var activity: java.lang.ref.WeakReference<android.app.Activity>? = null
+    fun attach(activity: android.app.Activity?) { this.activity = activity?.let { java.lang.ref.WeakReference(it) }; host.attach(activity) }
+
+    override val hasTouch = !isTv && context.packageManager.hasSystemFeature(PackageManager.FEATURE_TOUCHSCREEN)
+    override suspend fun pictureBytes() = withContext(Dispatchers.IO) { coil3.SingletonImageLoader.get(context).diskCache?.size ?: 0L }
+    override suspend fun clearPictures() = withContext(Dispatchers.IO) { coil3.SingletonImageLoader.get(context).let { it.diskCache?.clear(); it.memoryCache?.clear() }; Unit }
+    override val hasWindow = false
+    // A television's own stand-in for a browser only says that there is none.
+    override fun openPage(url: String) = runCatching {
+        val view = android.content.Intent(android.content.Intent.ACTION_VIEW, Uri.parse(url))
+        if (context.packageManager.queryIntentActivities(view, 0).none { it.activityInfo.packageName != "com.android.tv.frameworkpackagestubs" && it.activityInfo.exported }) return@runCatching false
+         context.startActivity(view.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)); true }.getOrDefault(false)
+    override suspend fun logs() = withContext(Dispatchers.IO) {
+        runCatching {
+            val p = ProcessBuilder("logcat", "-d", "-v", "time", "-t", "1500", "--pid=${android.os.Process.myPid()}").redirectErrorStream(true).start()
+            // The system's own chatter is most of it.
+            p.inputStream.bufferedReader().useLines { l -> l.filter { x -> Regex("[WEF]/|StreamLah|cs3").containsMatchIn(x) && !Regex("/(BufferQueue|Surface|OpenGL|Choreographer|MediaCodec|CCodec|BpBinder|ViewRoot|InputMethod|hw-Process)").containsMatchIn(x) }.toList().takeLast(400) }
+        }.getOrDefault(emptyList())
+    }
+    override val version: String = runCatching { context.packageManager.getPackageInfo(context.packageName, 0).versionName }.getOrNull() ?: ""
+    override fun pickSubtitle(onPicked: (Subtitle) -> Unit): Boolean = runCatching {
+        val a = activity!!.get() as androidx.activity.ComponentActivity
+        var launcher: androidx.activity.result.ActivityResultLauncher<Array<String>>? = null
+        launcher = a.activityResultRegistry.register("subtitle${System.nanoTime()}", androidx.activity.result.contract.ActivityResultContracts.OpenDocument()) { uri ->
+            launcher?.unregister()
+            if (uri != null) {
+                val name = runCatching { context.contentResolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)?.use { if (it.moveToFirst()) it.getString(0) else null } }.getOrNull() ?: tr("File")
+                val ext = name.substringAfterLast('.', "").lowercase()
+                onPicked(Subtitle(name.substringBeforeLast('.'), uri.toString(), kind = if (ext in setOf("srt", "ass", "ssa", "vtt", "ttml")) ext else "srt"))
+            }
+        }
+        launcher.launch(arrayOf("*/*"))
+    }.isSuccess
+    override fun fullScreen(on: Boolean) { playing = on; settleBars() }
+    override fun turn(way: Way?) {
+        val a = activity?.get() ?: return
+        // A tablet is wide enough as it is held.
+        if (isTv || a.resources.configuration.smallestScreenWidthDp >= 600) return
+        a.requestedOrientation = when (way) { Way.Wide -> android.content.pm.ActivityInfo.SCREEN_ORIENTATION_USER_LANDSCAPE; Way.Tall -> android.content.pm.ActivityInfo.SCREEN_ORIENTATION_PORTRAIT; null -> android.content.pm.ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED }
+    }
+    override val canFloat = !isTv && android.os.Build.VERSION.SDK_INT >= 26 && context.packageManager.hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE)
+    override fun float() {
+        if (android.os.Build.VERSION.SDK_INT >= 26 && canFloat) runCatching { activity?.get()?.enterPictureInPictureMode(window(floats)) }
+    }
+    override var floating by mutableStateOf(false)
+    private var floats: Floats? = null
+    override fun floats(f: Floats?) {
+        floats = f
+        if (android.os.Build.VERSION.SDK_INT >= 26 && canFloat) runCatching { activity?.get()?.setPictureInPictureParams(window(f)) }
+    }
+    /** Before Android 12 the app makes the window itself, as it is left. */
+    fun left() { if (android.os.Build.VERSION.SDK_INT in 26..30 && floats?.auto == true) float() }
+    @androidx.annotation.RequiresApi(26)
+    private fun window(f: Floats?): android.app.PictureInPictureParams = android.app.PictureInPictureParams.Builder().apply {
+        // The system takes no others.
+        val ratio = (f?.ratio ?: (16f / 9f)).coerceIn(.42f, 2.38f)
+        setAspectRatio(android.util.Rational((ratio * 1000).toInt(), 1000))
+        // Where the picture is now, for the window to shrink from.
+        activity?.get()?.window?.decorView?.let { v -> if (v.width > 0 && v.height > 0) {
+            val w = minOf(v.width.toFloat(), v.height * ratio); val h = w / ratio
+            setSourceRectHint(android.graphics.Rect(((v.width - w) / 2).toInt(), ((v.height - h) / 2).toInt(), ((v.width + w) / 2).toInt(), ((v.height + h) / 2).toInt()))
+        } }
+        setActions(if (f == null || !f.mine) emptyList() else listOf(act(1, tr("Back"), f.going), act(2, if (f.going) tr("Pause") else tr("Play"), f.going), act(3, tr("Forward"), f.going)))
+        if (android.os.Build.VERSION.SDK_INT >= 31) { setAutoEnterEnabled(f?.auto == true); setSeamlessResizeEnabled(true) }
+    }.build()
+    private val acts = context.packageName + ".FLOAT"
+    @androidx.annotation.RequiresApi(26)
+    private fun act(n: Int, name: String, going: Boolean) = android.app.RemoteAction(
+        android.graphics.drawable.Icon.createWithBitmap(sign(n, going)), name, name,
+        android.app.PendingIntent.getBroadcast(context, 900 + n, android.content.Intent(acts).setPackage(context.packageName).putExtra("n", n), android.app.PendingIntent.FLAG_IMMUTABLE or android.app.PendingIntent.FLAG_UPDATE_CURRENT),
+    )
+    private fun sign(n: Int, going: Boolean): android.graphics.Bitmap {
+        val b = android.graphics.Bitmap.createBitmap(96, 96, android.graphics.Bitmap.Config.ARGB_8888); val k = android.graphics.Canvas(b)
+        val p = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply { color = android.graphics.Color.WHITE }
+        fun wedge(x: Float, w: Float) = k.drawPath(android.graphics.Path().apply { moveTo(x, 24f); lineTo(x + w, 48f); lineTo(x, 72f); close() }, p)
+        when {
+            n == 1 -> { wedge(46f, -30f); wedge(80f, -30f) }
+            n == 3 -> { wedge(16f, 30f); wedge(50f, 30f) }
+            going -> { k.drawRoundRect(28f, 22f, 42f, 74f, 4f, 4f, p); k.drawRoundRect(54f, 22f, 68f, 74f, 4f, 4f, p) }
+            else -> wedge(32f, 42f)
+        }
+        return b
+    }
+    init {
+        if (canFloat) androidx.core.content.ContextCompat.registerReceiver(context, object : android.content.BroadcastReceiver() {
+            override fun onReceive(c: Context, i: android.content.Intent) { val f = floats ?: return; when (i.getIntExtra("n", 0)) { 1 -> f.onStep(-1); 2 -> f.onToggle(); 3 -> f.onStep(1) } }
+        }, android.content.IntentFilter(acts), androidx.core.content.ContextCompat.RECEIVER_NOT_EXPORTED)
+    }
+    override val buffers: List<Int> = (Runtime.getRuntime().maxMemory() / 1_048_576).let { heap -> listOf(16, 32, 64, 128, 256, 512).filter { it <= heap / 2 } }
+    private val asking = http.newBuilder().callTimeout(7, java.util.concurrent.TimeUnit.SECONDS).build()
+    override suspend fun reach(stream: Stream): Reach = withContext(Dispatchers.IO) {
+        try {
+            val own = host.videoInterceptor(stream.url)
+            val client = if (own == null) asking else asking.newBuilder().addInterceptor { c -> try { own.intercept(c) } catch (e: IOException) { throw e } catch (t: Throwable) { throw IOException(t) } }.build()
+            val ask = Request.Builder().url(stream.url).apply { requestHeaders(stream.headers, emptyMap(), AGENT).forEach { (k, v) -> header(k, v) }; if (stream.type != "M3U8" && stream.type != "DASH") header("Range", "bytes=0-1023") }.build()
+            val call = client.newCall(ask)
+            runInterruptible { call.execute() }.use { reachOf(it.code, it.header("Content-Type")) }
+        } catch (e: CancellationException) { throw e } catch (_: Throwable) { Reach.No }
+    }
+    private val links = context.getSystemService(Context.CONNECTIVITY_SERVICE) as android.net.ConnectivityManager
+    override val metered get() = runCatching { links.isActiveNetworkMetered }.getOrDefault(false)
+    override val hasMobile = !isTv && context.packageManager.hasSystemFeature(PackageManager.FEATURE_TELEPHONY)
+    // They say they open videos, and don't play streams.
+    private val notPlayers = setOf("com.google.android.apps.photos", "com.android.tv.frameworkpackagestubs", "com.android.chrome", "com.google.android.apps.docs")
+    override suspend fun players() = withContext(Dispatchers.IO) {
+        runCatching {
+            val m = context.packageManager
+            m.queryIntentActivities(android.content.Intent(android.content.Intent.ACTION_VIEW).setDataAndType(Uri.parse("https://a.b/c.mp4"), "video/mp4"), 0)
+                .map { it.activityInfo.packageName to it.loadLabel(m).toString() }.filter { it.first != context.packageName && it.first !in notPlayers }.distinctBy { it.first }.sortedBy { it.second }
+        }.getOrDefault(emptyList())
+    }
+    override fun playElsewhere(stream: Stream, subtitles: List<Subtitle>, title: String, atMs: Long, player: String?, onBack: (Long, Long) -> Unit): Boolean = runCatching {
+        val a = activity!!.get() as androidx.activity.ComponentActivity
+        var launcher: androidx.activity.result.ActivityResultLauncher<android.content.Intent>? = null
+        launcher = a.activityResultRegistry.register("play${System.nanoTime()}", androidx.activity.result.contract.ActivityResultContracts.StartActivityForResult()) { r ->
+            launcher?.unregister()
+            // MX and its kind, then VLC: each says where it stopped in its own words, or not at all.
+            fun of(vararg names: String): Long { val x = r.data?.extras ?: return 0; for (n in names) { @Suppress("DEPRECATION") (x.get(n) as? Number)?.toLong()?.takeIf { it > 0 }?.let { return it } }; return 0 }
+            onBack(of("position", "extra_position"), of("duration", "extra_duration"))
+        }
+        val view = android.content.Intent(android.content.Intent.ACTION_VIEW).setDataAndType(Uri.parse(stream.url), if (stream.type == "M3U8") "application/x-mpegURL" else "video/*")
+            .putExtra("title", title).putExtra("position", atMs.toInt()).putExtra("return_result", true)
+            .putExtra("headers", stream.headers.flatMap { listOf(it.key, it.value) }.toTypedArray())
+        if (subtitles.isNotEmpty()) view.putExtra("subs", subtitles.map { Uri.parse(it.url) as android.os.Parcelable }.toTypedArray()).putExtra("subs.name", subtitles.map { it.lang }.toTypedArray()).putExtra("subtitles_location", subtitles[0].url)
+        view.putExtra("from_start", atMs <= 0)
+        launcher.launch(if (player != null && player != "ask") view.setPackage(player) else android.content.Intent.createChooser(view, tr("Play in")))
+    }.isSuccess
+    private val audio = context.getSystemService(Context.AUDIO_SERVICE) as android.media.AudioManager
+    private var volume = -1f
+    override fun nudgeVolume(by: Float): Float {
+        val most = audio.getStreamMaxVolume(android.media.AudioManager.STREAM_MUSIC).toFloat()
+        if (volume < 0 || kotlin.math.abs(volume - audio.getStreamVolume(android.media.AudioManager.STREAM_MUSIC) / most) > 1.5f / most) volume = audio.getStreamVolume(android.media.AudioManager.STREAM_MUSIC) / most
+        volume = (volume + by).coerceIn(0f, 1f)
+        runCatching { audio.setStreamVolume(android.media.AudioManager.STREAM_MUSIC, Math.round(volume * most), 0) }
+        return volume
+    }
+    override fun nudgeBrightness(by: Float): Float {
+        val w = activity?.get()?.window ?: return 1f
+        val now = w.attributes.screenBrightness.takeIf { it >= 0 } ?: .5f
+        val next = (now + by).coerceIn(.01f, 1f)
+        w.attributes = w.attributes.apply { screenBrightness = next }
+        return next
+    }
+
+    private val browser = Browser(context, { activity?.get() }, lowMemory) { method, params ->
+        runCatching { org.json.JSONObject(host.call(org.json.JSONObject().put("id", 0).put("method", method).put("params", params).toString())) }.getOrNull()
+    }
+    override val checks: List<Check> get() = browser.waiting
+    override suspend fun openCheck(check: Check) = browser.show(check)
+    override var onSettingsClosed: ((String) -> Unit)? = null
+    private fun onEvent(event: String) {
+        if (event.contains("\"uiClosed\"")) runCatching { org.json.JSONObject(event) }.getOrNull()?.let { o -> engineScope.launch(Dispatchers.Main) { onSettingsClosed?.invoke(o.optString("plugin")) } }
+        if (!event.contains("\"webRequest\"")) return
+        val o = runCatching { org.json.JSONObject(event) }.getOrNull() ?: return
+        engineScope.launch { browser.event(o) }
+    }
+
+    override suspend fun engine(request: String) = host.call(request)
+    private val saver by lazy { Saver(http) { url -> host.videoInterceptor(url) } }
+    override suspend fun save(stream: Stream, dir: String, most: Int, wants: (String, String) -> Boolean, told: (Long, Long, Float) -> Unit) =
+        saver.save(stream.url, stream.type == "M3U8", requestHeaders(stream.headers, emptyMap(), AGENT), java.io.File(dir), most, if (lowMemory) 2 else 4, wants, told).path
+    override suspend fun saveText(text: Subtitle, of: Stream, path: String) = withContext(Dispatchers.IO) {
+        // A source may keep its subtitles unreadable, and make them out as they come.
+        val client = saver.clientFor(of.url)
+        subtitleHeaders(text.headers, of.headers, emptyList()).any { h -> runCatching {
+            client.newCall(Request.Builder().url(text.url).apply { requestHeaders(h, emptyMap(), AGENT).forEach { (k, v) -> header(k, v) } }.build()).execute().use { r -> if (!r.isSuccessful) false else { val b = r.body.bytes(); if (b.isEmpty() || b.size > 8_000_000) false else { java.io.File(path).writeBytes(b); true } } }
+        }.getOrDefault(false) }
+    }
+    override suspend fun deleteTree(dir: String) { withContext(Dispatchers.IO) { java.io.File(dir).deleteRecursively() } }
+    override suspend fun treeBytes(dir: String) = withContext(Dispatchers.IO) { java.io.File(dir).listFiles()?.sumOf { it.length() } ?: 0L }
+    override fun fileThere(path: String) = java.io.File(path).let { it.isFile && it.length() > 0 }
+    override fun freeBytes(path: String) = runCatching { java.io.File(path).let { it.mkdirs(); it.usableSpace } }.getOrDefault(-1L)
+    override fun places(): List<KeepPlace> = runCatching { context.getExternalFilesDirs("downloads").filterNotNull().filter { android.os.Environment.getExternalStorageState(it) == android.os.Environment.MEDIA_MOUNTED } }.getOrDefault(emptyList())
+        .mapIndexed { i, f -> KeepPlace(f.path, if (i == 0) tr("This device") else runCatching { (context.getSystemService(Context.STORAGE_SERVICE) as android.os.storage.StorageManager).getStorageVolume(f)?.getDescription(context) }.getOrNull() ?: tr("Card or drive")) }
+        .ifEmpty { listOf(KeepPlace(java.io.File(context.filesDir, "downloads").path, tr("This device"))) }
+    override fun busy(what: String?, part: Float) = SaveService.tell(context, what, part)
+    override fun mayNotify() {
+        val a = activity?.get() ?: return
+        if (!isTv && android.os.Build.VERSION.SDK_INT >= 33 && a.checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) a.requestPermissions(arrayOf(android.Manifest.permission.POST_NOTIFICATIONS), 71)
+    }
+    override suspend fun clockOff(url: String) = withContext(Dispatchers.IO) {
+        runCatching { http.newBuilder().cache(null).callTimeout(10, java.util.concurrent.TimeUnit.SECONDS).build().newCall(Request.Builder().url(by(url)).head().build()).execute().use { r -> r.headers.getDate("Date")?.let { now() - it.time } } }.getOrNull()
+    }
+    override suspend fun fetch(url: String) = withContext(Dispatchers.IO) {
+        http.newCall(Request.Builder().url(by(url)).build()).execute().use { if (!it.isSuccessful) throw IOException("HTTP ${it.code}"); it.body.string() }
+    }
+    override suspend fun follow(url: String) = withContext(Dispatchers.IO) {
+        val client = http.newBuilder().callTimeout(12, java.util.concurrent.TimeUnit.SECONDS).followRedirects(false).build()
+        var at = url
+        // Step by step, so a step that leads to GitHub can go by its mirror; the address stays GitHub's.
+        repeat(8) {
+            // Short-link sites leave what isn't a browser waiting.
+            client.newCall(Request.Builder().url(by(at)).header("User-Agent", AGENT).build()).execute().use { r ->
+                if (!r.isRedirect) { if (!r.isSuccessful) throw IOException("HTTP ${r.code}"); return@withContext at to r.body.string() }
+                val next = r.header("Location")?.let { r.request.url.resolve(it) }?.toString() ?: throw IOException("HTTP ${r.code}")
+                at = next
+            }
+        }
+        throw IOException("HTTP 310")
+    }
+    override suspend fun download(url: String, name: String) = withContext(Dispatchers.IO) {
+        val out = File(File(context.filesDir, "plugins").apply { mkdirs() }, name)
+        out.delete()
+        http.newCall(Request.Builder().url(by(url)).build()).execute().use { r -> if (!r.isSuccessful) throw IOException("HTTP ${r.code}"); out.outputStream().use { r.body.byteStream().copyTo(it) } }
+        out.path
+    }
+    override suspend fun delete(path: String) { withContext(Dispatchers.IO) { File(path).delete() } }
+    override suspend fun read(name: String) = withContext(Dispatchers.IO) { File(context.filesDir, name).takeIf { it.exists() }?.readText() }
+    override suspend fun write(name: String, text: String) = withContext(Dispatchers.IO) {
+        val tmp = File(context.filesDir, "$name.tmp"); tmp.writeText(text); tmp.renameTo(File(context.filesDir, name)); Unit
+    }
+    override fun now() = System.currentTimeMillis()
+    override fun today() = java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US).format(java.util.Date())
+    override val language: String get() = java.util.Locale.getDefault().toLanguageTag()
+    override val hour get() = java.util.Calendar.getInstance().get(java.util.Calendar.HOUR_OF_DAY)
+    override fun leave() { activity?.get()?.moveTaskToBack(true) }
+    override val updatesFrom: String? get() = runCatching { Class.forName("android.os.SystemProperties").getMethod("get", String::class.java).invoke(null, "debug.streamlah.updates") as String }.getOrNull()?.ifEmpty { null }
+    /** This device's own chip family: a 32-bit TV takes the 32-bit one. */
+    override fun updateFile(names: List<String>): String? {
+        val wide = android.os.Build.SUPPORTED_64_BIT_ABIS.contains("arm64-v8a")
+        return names.firstOrNull { it.endsWith(".apk") && (if (wide) "arm64-v8a" in it else "armeabi-v7a" in it) } ?: names.firstOrNull { it.endsWith(".apk") && "armeabi-v7a" in it }
+    }
+    /** Android's own installer puts it in place, asking the person as it always does. */
+    override suspend fun update(url: String, told: (Float) -> Unit): String? = withContext(Dispatchers.IO) {
+        val apk = File(context.cacheDir, "update.apk")
+        http.newCall(Request.Builder().url(url).header("User-Agent", "StreamLah/${version}").build()).execute().use { r ->
+            if (!r.isSuccessful) return@withContext tr("The update didn't download")
+            val total = r.body.contentLength(); var got = 0L
+            r.body.byteStream().use { i -> apk.outputStream().use { o -> val b = ByteArray(256 * 1024); while (true) { val n = i.read(b); if (n < 0) break; o.write(b, 0, n); got += n; if (total > 0) told(got.toFloat() / total) } } }
+        }
+        val installer = context.packageManager.packageInstaller
+        val params = android.content.pm.PackageInstaller.SessionParams(android.content.pm.PackageInstaller.SessionParams.MODE_FULL_INSTALL).apply {
+            setAppPackageName(context.packageName)
+            if (android.os.Build.VERSION.SDK_INT >= 31) setRequireUserAction(android.content.pm.PackageInstaller.SessionParams.USER_ACTION_NOT_REQUIRED)
+        }
+        val id = installer.createSession(params)
+        installer.openSession(id).use { session ->
+            session.openWrite("streamlah.apk", 0, apk.length()).use { out -> apk.inputStream().use { it.copyTo(out) }; session.fsync(out) }
+            val flags = android.app.PendingIntent.FLAG_UPDATE_CURRENT or (if (android.os.Build.VERSION.SDK_INT >= 31) android.app.PendingIntent.FLAG_MUTABLE else 0)
+            session.commit(android.app.PendingIntent.getBroadcast(context, id, android.content.Intent(context, UpdateResult::class.java), flags).intentSender)
+        }
+        null
+    }
+    @Composable override fun BackHandler(enabled: Boolean, onBack: () -> Unit) = SystemBack(enabled, onBack)
+    @Composable override fun rememberPlayer(bufferMb: Int, software: Boolean): Player { val c = LocalContext.current; return remember { ExoVideo(c, http, if (bufferMb > 0) bufferMb.coerceAtMost(buffers.lastOrNull() ?: 16) else if (lowMemory) 24 else 96, bufferMb > 0, software, host::videoInterceptor) } }
+
+    @OptIn(UnstableApi::class)
+    @Composable override fun Video(player: Player, modifier: Modifier) {
+        val exo = (player as ExoVideo).exo
+        val p = player.looks
+        AndroidView({ c -> PlayerView(c).apply { useController = false; isFocusable = false; keepScreenOn = true } }, modifier, onRelease = { it.player = null }) { v ->
+            v.player = exo
+            v.resizeMode = when (p.fit) { Fit.Fit -> AspectRatioFrameLayout.RESIZE_MODE_FIT; Fit.Zoom -> AspectRatioFrameLayout.RESIZE_MODE_ZOOM; Fit.Stretch -> AspectRatioFrameLayout.RESIZE_MODE_FILL }
+            v.subtitleView?.apply {
+                setFractionalTextSize(SubtitleView.DEFAULT_TEXT_SIZE_FRACTION * p.size / 100f)
+                setBottomPaddingFraction(p.raise / 100f)
+                setApplyEmbeddedFontSizes(false)
+                val letters = when (p.font) { Letters.Plain -> android.graphics.Typeface.SANS_SERIF; Letters.Serif -> android.graphics.Typeface.SERIF; Letters.Mono -> android.graphics.Typeface.MONOSPACE }
+                setStyle(CaptionStyleCompat(
+                    p.text.at(p.textSolid), p.boxTint.at(p.boxSolid), 0,
+                    when (p.edge) { Edge.None -> CaptionStyleCompat.EDGE_TYPE_NONE; Edge.Outline -> CaptionStyleCompat.EDGE_TYPE_OUTLINE; Edge.Shadow -> CaptionStyleCompat.EDGE_TYPE_DROP_SHADOW },
+                    if (p.text == Tint.Black) -1 else 0xFF000000.toInt(), android.graphics.Typeface.create(letters, if (p.bold) android.graphics.Typeface.BOLD else android.graphics.Typeface.NORMAL),
+                ))
+            }
+        }
+    }
+}
+
+@OptIn(UnstableApi::class)
+private class ExoVideo(private val context: Context, http: OkHttpClient, private val bufferMb: Int, private val long: Boolean, private var software: Boolean, private val hook: (String) -> okhttp3.Interceptor?) : Player {
+    override var positionMs by mutableLongStateOf(0L); private set
+    override var durationMs by mutableLongStateOf(0L); private set
+    override var bufferedMs by mutableLongStateOf(0L); private set
+    override var playing by mutableStateOf(false); private set
+    override var buffering by mutableStateOf(false); private set
+    override var going by mutableStateOf(true); private set
+    override val liveMs get() = exo.currentPosition
+    override var ended by mutableStateOf(false); private set
+    override var failure by mutableStateOf<Failure?>(null); private set
+    override var height by mutableIntStateOf(0); private set
+    override var shape by mutableStateOf<Way?>(null); private set
+    override var showing by mutableStateOf(false); private set
+    override var ratio by mutableFloatStateOf(16f / 9f); private set
+    private val scope = MainScope()
+    /** A refused subtitle is asked for again as from another of the sites it may belong to. */
+    private val client = http.newBuilder().readTimeout(8, java.util.concurrent.TimeUnit.SECONDS).addInterceptor { chain ->
+        // What the source itself does to its requests and answers, such as decoding its subtitles.
+        val own = sourceHook?.value ?: return@addInterceptor chain.proceed(chain.request())
+        try { own.intercept(chain) } catch (t: Throwable) {
+            if (chain.call().isCanceled()) throw t as? IOException ?: IOException(t)
+            android.util.Log.w("StreamLah", "The source's own hook failed", t)
+            chain.proceed(chain.request())
+        }
+    }.addInterceptor { chain ->
+        val request = chain.request()
+        val ways = subtitleAsks[request.url.toString()] ?: subtitleAsks.entries.firstOrNull { it.key.toHttpUrlOrNull() == request.url }?.value ?: return@addInterceptor chain.proceed(request)
+        var answer: okhttp3.Response? = null
+        for (way in ways) {
+            answer?.close()
+            answer = chain.proceed(request.newBuilder().apply { way.forEach { (k, v) -> header(k, v) } }.build())
+            if (answer.isSuccessful) break
+        }
+        answer ?: chain.proceed(request)
+    }.build()
+    private val web = OkHttpDataSource.Factory(client)
+    private var headers: Map<String, String> = emptyMap()
+    @Volatile private var sourceHook: Lazy<okhttp3.Interceptor?>? = null
+    @Volatile private var subtitleAsks: Map<String, List<Map<String, String>>> = emptyMap()
+    /** Each address gets its own headers: a subtitle's server refuses the video's. */
+    private val source = ResolvingDataSource.Factory(web) { spec ->
+        val own = if (spec.uri.toString() in subtitleAsks) emptyMap() else headers
+        spec.buildUpon().setHttpRequestHeaders(requestHeaders(own, spec.httpRequestHeaders, AGENT)).build()
+    }
+    var exo by mutableStateOf(build(software)); private set
+    /** A chip's decoder can also trip mid-film; the same stream is opened once more there before anything else. */
+    private var mayRepeat = true
+
+    private fun build(soft: Boolean): ExoPlayer {
+        val renderers = object : NextRenderersFactory(context) {
+            // Subtitles see a clock of their own, shifted by what the person set.
+            override fun buildTextRenderers(context: Context, output: TextOutput, outputLooper: android.os.Looper, extensionRendererMode: Int, out: java.util.ArrayList<Renderer>) {
+                // Media3's own and no other: the add-on's second drawer cleared what this one showed.
+                out += object : ForwardingRenderer(TextRenderer(output, outputLooper)) {
+                    override fun render(positionUs: Long, elapsedRealtimeUs: Long) = super.render(positionUs - delayUs, elapsedRealtimeUs)
+                }
+            }
+        }.apply {
+            setEnableDecoderFallback(true)
+            setExtensionRendererMode(if (soft) DefaultRenderersFactory.EXTENSION_RENDERER_MODE_PREFER else DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON)
+        }
+        return ExoPlayer.Builder(context, renderers)
+            .setMediaSourceFactory(DefaultMediaSourceFactory(DefaultDataSource.Factory(context, source)).setSubtitleParserFactory(ReadingFactory))
+            // A size the person set is there to be filled; otherwise under a minute is plenty.
+            .setLoadControl(DefaultLoadControl.Builder().setTargetBufferBytes(bufferMb * 1024 * 1024).setPrioritizeTimeOverSizeThresholds(false)
+                .apply { if (long) setBufferDurationsMs(50_000, 600_000, DefaultLoadControl.DEFAULT_BUFFER_FOR_PLAYBACK_MS, DefaultLoadControl.DEFAULT_BUFFER_FOR_PLAYBACK_AFTER_REBUFFER_MS) }.build())
+            .setAudioAttributes(AudioAttributes.Builder().setUsage(C.USAGE_MEDIA).setContentType(C.AUDIO_CONTENT_TYPE_MOVIE).build(), true)
+            .setSeekParameters(androidx.media3.exoplayer.SeekParameters.CLOSEST_SYNC).build().also { made ->
+                made.addListener(Listener(made))
+                made.addAnalyticsListener(object : androidx.media3.exoplayer.analytics.AnalyticsListener {
+                    override fun onLoadCompleted(t: androidx.media3.exoplayer.analytics.AnalyticsListener.EventTime, l: androidx.media3.exoplayer.source.LoadEventInfo, m: androidx.media3.exoplayer.source.MediaLoadData) {
+                        if (made === exo && !showing) step(when (m.dataType) { C.DATA_TYPE_MANIFEST -> "playlist"; C.DATA_TYPE_MEDIA -> "piece of ${l.bytesLoaded / 1024}K"; else -> "other" })
+                    }
+                    override fun onVideoDecoderInitialized(t: androidx.media3.exoplayer.analytics.AnalyticsListener.EventTime, name: String, at: Long, took: Long) { if (made === exo) step("decoder") }
+                    override fun onLoadError(eventTime: androidx.media3.exoplayer.analytics.AnalyticsListener.EventTime, load: androidx.media3.exoplayer.source.LoadEventInfo, media: androidx.media3.exoplayer.source.MediaLoadData, error: java.io.IOException, wasCanceled: Boolean) {
+                        if (made !== exo || wasCanceled || media.trackType != C.TRACK_TYPE_TEXT && media.trackFormat?.sampleMimeType != MimeTypes.APPLICATION_MEDIA3_CUES) return
+                        subtitleTracks.firstOrNull { it.on }?.let { deadSubtitles = deadSubtitles + it.id }
+                    }
+                })
+            }
+    }
+
+    private inner class Listener(private val of: ExoPlayer) : androidx.media3.common.Player.Listener {
+        private val current get() = of === exo
+        override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) { if (current) going = playWhenReady }
+        override fun onIsPlayingChanged(isPlaying: Boolean) {
+            if (!current) return
+            playing = isPlaying
+            if (isPlaying) playedSince = System.currentTimeMillis() else if (playedSince > 0 && System.currentTimeMillis() - playedSince > 20_000) quiet = 0
+            // Sound alone has no first picture to wait for.
+            if (isPlaying && of.videoFormat == null && !of.currentTracks.isTypeSelected(C.TRACK_TYPE_VIDEO)) showing = true
+        }
+        override fun onPlaybackStateChanged(state: Int) {
+            if (!current) return
+            buffering = state == androidx.media3.common.Player.STATE_BUFFERING; ended = state == androidx.media3.common.Player.STATE_ENDED
+        }
+        override fun onEvents(player: androidx.media3.common.Player, events: androidx.media3.common.Player.Events) { if (current) readTime() }
+        override fun onTracksChanged(tracks: Tracks) { if (current) readTracks(tracks) }
+        override fun onAudioSessionIdChanged(audioSessionId: Int) { if (current) applyBoost() }
+        override fun onVideoSizeChanged(v: VideoSize) { if (current) { height = v.height; if (v.width > 0 && v.height > 0) { ratio = v.width * v.pixelWidthHeightRatio / v.height; shape = if (v.width * v.pixelWidthHeightRatio >= v.height) Way.Wide else Way.Tall } } }
+        override fun onPlayerError(e: PlaybackException) {
+            if (!current) return
+            android.util.Log.w("StreamLah", "${e.errorCodeName} software=$software at ${of.currentPosition}", e)
+            val decode = e.errorCode in 4000..4999
+            if (decode && mayRepeat && startedAt > 0 && System.currentTimeMillis() - startedAt > 15_000) { mayRepeat = false; of.prepare(); return }
+            // A server that stopped answering is asked again from the same place, the picture staying; then the next way of playing.
+            if (showing && quiet < 5 && (e.errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED || e.errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT)) {
+                quiet++; buffering = true
+                val wait = longArrayOf(400, 1500, 3000, 5000, 8000)[quiet - 1]
+                scope.launch { delay(wait); if (of === exo) of.prepare() }
+                return
+            }
+            failure = if (decode) Failure.Decode else Failure.Other
+        }
+        override fun onRenderedFirstFrame() { if (current) { if (!showing) android.util.Log.w("StreamLah", "Picture ${System.currentTimeMillis() - openedAt} ms after opening: $steps"); startedAt = System.currentTimeMillis(); showing = true } }
+    }
+    private var startedAt = 0L
+    /** Times it was asked again; forgotten once it has played on for a while. */
+    private var quiet = 0
+    private var playedSince = 0L
+    private var openedAt = 0L
+    private var steps = ""
+    private fun step(what: String) { if (!showing && steps.length < 120) steps += "$what ${System.currentTimeMillis() - openedAt}  " }
+
+    private fun readTime() { positionMs = exo.currentPosition; durationMs = exo.duration.coerceAtLeast(0); bufferedMs = exo.bufferedPosition }
+    // Once everything above exists.
+    init { scope.launch { while (isActive) { readTime(); delay(500) } } }
+
+    @Volatile private var delayUs = 0L
+    override var subtitleTracks by mutableStateOf<List<Track>>(emptyList()); private set
+    override var deadSubtitles by mutableStateOf<Set<String>>(emptySet()); private set
+    override var audioTracks by mutableStateOf<List<Track>>(emptyList()); private set
+    override var heights by mutableStateOf<List<Int>>(emptyList()); private set
+    override var chosenHeight by mutableIntStateOf(0); private set
+    override var speed by mutableFloatStateOf(1f); private set
+    var looks by mutableStateOf(Prefs()); private set
+
+    private fun readTracks(tracks: Tracks) {
+        fun language(code: String?) = code?.takeIf { it != "und" }?.let { java.util.Locale.forLanguageTag(it).getDisplayLanguage(java.util.Locale.ENGLISH).ifBlank { it } }
+        fun list(type: Int, what: String, name: (Format) -> String?): List<Track> {
+            val all = tracks.groups.withIndex().filter { it.value.type == type }.flatMap { (g, group) ->
+                (0 until group.length).filter { group.isTrackSupported(it, true) }.map { i -> Triple("$g:$i", group.getTrackFormat(i), group.isTrackSelected(i)) }
+            }
+            // Streams announce captions in the picture whether or not there are any: listed last, and never on by themselves.
+            fun caption(f: Format) = f.sampleMimeType in setOf(MimeTypes.APPLICATION_CEA608, MimeTypes.APPLICATION_CEA708) || f.codecs?.contains("cea") == true
+            val (captions, found) = all.partition { caption(it.second) }
+            // The files a source gives come before the ones a stream names itself, which are often gone; the same one once.
+            val (files, inside) = found.partition { (_, f, _) -> Regex("(^|:)s[0-9]+$").containsMatchIn(f.id.orEmpty()) }
+            val given = files.mapNotNull { name(it.second) }.toSet()
+            val real = files + inside.filter { name(it.second)?.let { n -> n !in given } ?: true }
+            val labels = named(real.map { name(it.second) }, what); val ccLabels = named(captions.map { "Closed captions" }, what)
+            return real.mapIndexed { n, (id, f, on) -> Track(id, labels[n], f.language, on) } + captions.mapIndexed { n, (id, f, on) -> Track(id, ccLabels[n], f.language, on, true) }
+        }
+        subtitleTracks = list(C.TRACK_TYPE_TEXT, tr("Other")) { f -> f.label ?: language(f.language) }
+        audioTracks = list(C.TRACK_TYPE_AUDIO, tr("Audio")) { f -> (f.label ?: language(f.language))?.let { l -> l + when (f.channelCount) { 6 -> "  5.1"; 8 -> "  7.1"; else -> "" } } }
+        val video = tracks.groups.firstOrNull { it.type == C.TRACK_TYPE_VIDEO }
+        heights = video?.let { g -> (0 until g.length).filter { g.isTrackSupported(it, true) }.map { g.getTrackFormat(it).height }.filter { it > 0 }.distinct().sortedDescending() }.orEmpty().let { if (it.size > 1) it else emptyList() }
+    }
+    private fun override(id: String, type: Int) {
+        val (g, i) = id.split(':').map { it.toInt() }
+        val group = exo.currentTracks.groups.getOrNull(g) ?: return
+        exo.trackSelectionParameters = exo.trackSelectionParameters.buildUpon().setTrackTypeDisabled(type, false).setOverrideForType(TrackSelectionOverride(group.mediaTrackGroup, i)).build()
+    }
+    override fun selectSubtitle(id: String?) {
+        if (id == null) exo.trackSelectionParameters = exo.trackSelectionParameters.buildUpon().setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true).build() else override(id, C.TRACK_TYPE_TEXT)
+    }
+    override fun selectAudio(id: String) = override(id, C.TRACK_TYPE_AUDIO)
+    override fun selectHeight(height: Int) {
+        chosenHeight = height
+        val b = exo.trackSelectionParameters.buildUpon().clearOverridesOfType(C.TRACK_TYPE_VIDEO).clearVideoSizeConstraints()
+        val group = exo.currentTracks.groups.firstOrNull { it.type == C.TRACK_TYPE_VIDEO }
+        if (height > 0 && group != null) {
+            val picks = (0 until group.length).filter { group.getTrackFormat(it).height == height }
+            if (picks.isNotEmpty()) b.setOverrideForType(TrackSelectionOverride(group.mediaTrackGroup, picks))
+        }
+        exo.trackSelectionParameters = b.build()
+    }
+    override fun changeSpeed(to: Float) { speed = to; exo.setPlaybackSpeed(to) }
+    override fun delaySubtitles(ms: Long) { delayUs = ms * 1000 }
+    override fun look(prefs: Prefs) { encoding = prefs.encoding; val sound = prefs.volume != looks.volume || prefs.boost != looks.boost; looks = prefs; if (sound) applyBoost() }
+    private var enhancer: android.media.audiofx.LoudnessEnhancer? = null
+    private var leveller: android.media.audiofx.AudioEffect? = null
+    private fun dropEffects() { runCatching { enhancer?.release() }; runCatching { leveller?.release() }; enhancer = null; leveller = null }
+    /** Louder than the video is, and quiet speech brought up beside loud scenes. Boxes without these effects play as they are. */
+    private fun applyBoost() {
+        dropEffects()
+        val session = exo.audioSessionId
+        if (session == C.AUDIO_SESSION_ID_UNSET) return
+        if (looks.volume > 100) runCatching { enhancer = android.media.audiofx.LoudnessEnhancer(session).apply { setTargetGain(gainOf(looks.volume)); enabled = true } }
+        if (looks.boost) runCatching {
+            if (android.os.Build.VERSION.SDK_INT >= 28) {
+                val channels = 2
+                val config = android.media.audiofx.DynamicsProcessing.Config.Builder(android.media.audiofx.DynamicsProcessing.VARIANT_FAVOR_FREQUENCY_RESOLUTION, channels, false, 0, true, 1, false, 0, true).build()
+                leveller = android.media.audiofx.DynamicsProcessing(0, session, config).apply {
+                    setMbcBandAllChannelsTo(0, android.media.audiofx.DynamicsProcessing.MbcBand(true, 20000f, 8f, 250f, 4f, -32f, 8f, -90f, 1f, 0f, 9f))
+                    setLimiterAllChannelsTo(android.media.audiofx.DynamicsProcessing.Limiter(true, true, 0, 1f, 80f, 10f, -1.5f, 0f))
+                    enabled = true
+                }
+            }
+        }
+    }
+    override fun open(stream: Stream, subtitles: List<Subtitle>, startMs: Long, software: Boolean, maxHeight: Int, others: List<Stream>) {
+        openedAt = System.currentTimeMillis(); steps = ""; android.util.Log.w("StreamLah", "Opening ${stream.type} ${stream.quality}")
+        quiet = 0; playedSince = 0; failure = null; ended = false; showing = false; startedAt = 0; mayRepeat = true; height = 0
+        if (software != this.software) { val old = exo; this.software = software; exo = build(software); old.release(); exo.setPlaybackSpeed(speed); applyBoost() }
+        chosenHeight = 0; deadSubtitles = emptySet(); subtitleTracks = emptyList(); audioTracks = emptyList(); heights = emptyList()
+        sourceHook = lazy { hook(stream.url) }
+        headers = stream.headers; subtitleAsks = subtitles.associate { it.url to subtitleHeaders(it.headers, stream.headers, others.map { o -> o.headers }) }
+        exo.trackSelectionParameters = exo.trackSelectionParameters.buildUpon().clearOverrides()
+            .setMaxVideoSize(if (maxHeight > 0) maxHeight * 16 / 9 else Int.MAX_VALUE, if (maxHeight > 0) maxHeight else Int.MAX_VALUE).build()
+        val item = MediaItem.Builder().setUri(stream.url).setMimeType(when (stream.type) { "M3U8" -> MimeTypes.APPLICATION_M3U8; "DASH" -> MimeTypes.APPLICATION_MPD; else -> null })
+            .setSubtitleConfigurations(subtitles.mapIndexed { i, s ->
+                val path = s.url.substringBefore('?').lowercase()
+                MediaItem.SubtitleConfiguration.Builder(Uri.parse(s.url)).setLabel(s.lang).setLanguage(s.lang)
+                    .setId("s$i")
+                    .setMimeType(when { s.kind == "srt" || path.endsWith(".srt") -> MimeTypes.APPLICATION_SUBRIP; s.kind == "ass" || s.kind == "ssa" || path.endsWith(".ass") || path.endsWith(".ssa") -> MimeTypes.TEXT_SSA; path.endsWith(".ttml") -> MimeTypes.APPLICATION_TTML; else -> MimeTypes.TEXT_VTT })
+                    .build()
+            }).build()
+        exo.setMediaItem(item, startMs); exo.prepare(); exo.playWhenReady = true; going = true
+    }
+    override fun toggle() { if (exo.playWhenReady) exo.pause() else exo.play() }
+    override fun pause() = exo.pause()
+    override fun seekTo(ms: Long) { exo.seekTo(ms); positionMs = ms }
+    override fun seekExactly(ms: Long) { val usual = exo.seekParameters; exo.setSeekParameters(androidx.media3.exoplayer.SeekParameters.EXACT); exo.seekTo(ms); exo.setSeekParameters(usual); positionMs = ms }
+    override fun release() { scope.cancel(); dropEffects(); exo.release() }
+}
+
+/** Reads a subtitle by what is in it: servers name WebVTT, SubRip and SSA files anything, and old ones aren't in UTF-8. */
+@OptIn(UnstableApi::class)
+private object ReadingFactory : androidx.media3.extractor.text.SubtitleParser.Factory {
+    private val real = androidx.media3.extractor.text.DefaultSubtitleParserFactory()
+    private val texts = setOf(MimeTypes.TEXT_VTT, MimeTypes.APPLICATION_SUBRIP, MimeTypes.TEXT_SSA, MimeTypes.APPLICATION_TTML)
+    override fun supportsFormat(format: Format) = real.supportsFormat(format)
+    override fun getCueReplacementBehavior(format: Format) = real.getCueReplacementBehavior(format)
+    // Only whole files are read this way: a stream's own come in pieces and say truly what they are.
+    override fun create(format: Format): androidx.media3.extractor.text.SubtitleParser =
+        if (format.sampleMimeType in texts && format.initializationData.isEmpty() && Regex("(^|:)s[0-9]+$").containsMatchIn(format.id.orEmpty())) Reading(format) else Raised(real.create(format))
+
+    /** Lines a file puts "at the bottom" go where the person set the bottom; ones placed elsewhere stay there. */
+    private fun raised(output: Consumer<androidx.media3.extractor.text.CuesWithTiming>) = Consumer<androidx.media3.extractor.text.CuesWithTiming> { c ->
+        output.accept(androidx.media3.extractor.text.CuesWithTiming(
+            c.cues.map { q -> if (q.lineType == androidx.media3.common.text.Cue.LINE_TYPE_NUMBER && q.line == -1f) q.buildUpon().setLine(androidx.media3.common.text.Cue.DIMEN_UNSET, androidx.media3.common.text.Cue.TYPE_UNSET).build() else q },
+            c.startTimeUs, c.durationUs,
+        ))
+    }
+    private class Raised(val parser: androidx.media3.extractor.text.SubtitleParser) : androidx.media3.extractor.text.SubtitleParser {
+        override fun parse(data: ByteArray, offset: Int, length: Int, options: androidx.media3.extractor.text.SubtitleParser.OutputOptions, output: Consumer<androidx.media3.extractor.text.CuesWithTiming>) = parser.parse(data, offset, length, options, raised(output))
+        override fun reset() = parser.reset()
+        override fun getCueReplacementBehavior() = parser.cueReplacementBehavior
+    }
+    private class Reading(val format: Format) : androidx.media3.extractor.text.SubtitleParser {
+        private var parser: androidx.media3.extractor.text.SubtitleParser = real.create(format)
+        override fun parse(data: ByteArray, offset: Int, length: Int, options: androidx.media3.extractor.text.SubtitleParser.OutputOptions, output: Consumer<androidx.media3.extractor.text.CuesWithTiming>) {
+            val bytes = data.copyOfRange(offset, offset + length)
+            val text = readText(bytes)
+            val mime = when (subtitleKind(text)) { "vtt" -> MimeTypes.TEXT_VTT; "srt" -> MimeTypes.APPLICATION_SUBRIP; "ssa" -> MimeTypes.TEXT_SSA; "ttml" -> MimeTypes.APPLICATION_TTML; else -> null }
+            if (mime == null) { parser.parse(data, offset, length, options, raised(output)); return }
+            if (mime != format.sampleMimeType) parser = real.create(format.buildUpon().setSampleMimeType(mime).build())
+            val clean = text.encodeToByteArray()
+            parser.parse(clean, 0, clean.size, options, raised(output))
+        }
+        override fun reset() = parser.reset()
+        override fun getCueReplacementBehavior() = real.getCueReplacementBehavior(format)
+    }
+}
+
+/** What files that aren't in UTF-8 are read as, when the person set it. */
+@Volatile private var encoding: String? = null
+
+private fun readText(b: ByteArray) = readText(b, encoding)

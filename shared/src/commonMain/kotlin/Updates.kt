@@ -1,0 +1,90 @@
+package com.streamlah
+
+import androidx.compose.runtime.*
+import kotlinx.coroutines.*
+import kotlinx.serialization.json.*
+
+/** A newer version on GitHub: its file for this device, if it can put that in place itself. */
+@Immutable data class Release(val version: String, val notes: String, val page: String, val url: String?)
+
+/** "0.9.0-beta.2" after "0.9.0-beta.1", "0.9.0" after both. */
+fun newerVersion(a: String, b: String): Boolean {
+    fun parts(v: String): Pair<List<Int>, List<String>> { val (main, pre) = v.removePrefix("v").split('-', limit = 2).let { it[0] to it.getOrNull(1) }; return main.split('.').map { it.toIntOrNull() ?: 0 } to (pre?.split('.') ?: emptyList()) }
+    val (am, ap) = parts(a); val (bm, bp) = parts(b)
+    for (i in 0 until maxOf(am.size, bm.size)) { val x = am.getOrElse(i) { 0 }; val y = bm.getOrElse(i) { 0 }; if (x != y) return x > y }
+    if (ap.isEmpty() || bp.isEmpty()) return ap.isEmpty() && bp.isNotEmpty()
+    for (i in 0 until maxOf(ap.size, bp.size)) {
+        val x = ap.getOrNull(i) ?: return false; val y = bp.getOrNull(i) ?: return true
+        val xn = x.toIntOrNull(); val yn = y.toIntOrNull()
+        val c = if (xn != null && yn != null) xn.compareTo(yn) else x.compareTo(y)
+        if (c != 0) return c > 0
+    }
+    return false
+}
+
+/** StreamLah's own updates: asked of GitHub once a day, put in place by the app where the device allows it. */
+class Updates(private val store: Store, private val platform: Platform, private val scope: CoroutineScope) {
+    var found by mutableStateOf<Release?>(null); private set
+    var checking by mutableStateOf(false); private set
+    /** 0 to 1 while it comes down; -1 otherwise. */
+    var part by mutableFloatStateOf(-1f); private set
+    var said by mutableStateOf<String?>(null); private set
+    private val json = Json { ignoreUnknownKeys = true }
+
+    /** Null when there is nothing newer; what went wrong comes as [said]. */
+    suspend fun check(): Release? {
+        checking = true; said = null
+        try {
+            val a = withTimeout(20_000) { platform.send(platform.updatesFrom ?: "https://api.github.com/repos/$APP_REPO/releases?per_page=15", mapOf("Accept" to "application/vnd.github+json", "User-Agent" to "StreamLah/$APP_VERSION"), null) }
+            if (a.code == 404) { found = null; said = tr("You have the newest version"); return null }
+            if (a.code !in 200..299) { said = tr("GitHub answered {1}", a.code); return null }
+            val all = json.parseToJsonElement(a.text).jsonArray.map { it.jsonObject }.filter { it["draft"]?.jsonPrimitive?.booleanOrNull != true }
+            val best = all.mapNotNull { o -> o["tag_name"]?.jsonPrimitive?.contentOrNull?.removePrefix("v")?.let { it to o } }.filter { newerVersion(it.first, APP_VERSION) }.maxWithOrNull { x, y -> if (newerVersion(x.first, y.first)) 1 else if (newerVersion(y.first, x.first)) -1 else 0 }
+            if (best == null) { found = null; said = tr("You have the newest version"); return null }
+            val (v, o) = best
+            val files = o["assets"]?.jsonArray.orEmpty().mapNotNull { x -> x.jsonObject.let { (it["name"]?.jsonPrimitive?.contentOrNull ?: return@mapNotNull null) to (it["browser_download_url"]?.jsonPrimitive?.contentOrNull ?: return@mapNotNull null) } }.toMap()
+            val mine = platform.updateFile(files.keys.toList())
+            val r = Release(v, o["body"]?.jsonPrimitive?.contentOrNull.orEmpty(), o["html_url"]?.jsonPrimitive?.contentOrNull ?: "https://github.com/$APP_REPO/releases", mine?.let { files[it] })
+            found = r; said = tr("StreamLah {1} is out", v)
+            return r
+        } catch (e: CancellationException) { throw e } catch (_: Throwable) { said = tr("GitHub can't be reached"); return null } finally { checking = false }
+    }
+
+    /** Downloads it and puts it in place; where that can't be done here, its page. */
+    fun install(r: Release) {
+        val url = r.url ?: run { platform.openPage(r.page); return }
+        if (part >= 0f) return
+        part = 0f; said = tr("Downloading the update")
+        scope.launch {
+            val error = try { platform.update(url) { p -> scope.launch { part = p } } } catch (e: CancellationException) { throw e } catch (t: Throwable) { t.message ?: tr("The update didn't download") }
+            part = -1f
+            if (error != null) { said = error; store.notice = error } else said = tr("StreamLah {1} is out", r.version)
+        }
+    }
+
+    /** At most once a day, a while after the app opens; each version is offered once, then waits in Settings. */
+    fun quietly(offer: (Release) -> Unit) = scope.launch {
+        delay(15_000)
+        val last = platform.read("updates.txt")?.lines().orEmpty()
+        val at = last.getOrNull(0)?.toLongOrNull() ?: 0L; val offered = last.getOrNull(1).orEmpty()
+        if (platform.now() - at < 20 * 3600_000L && platform.updatesFrom == null) { if (offered.isNotEmpty() && newerVersion(offered, APP_VERSION)) check(); return@launch }
+        val r = check()
+        platform.write("updates.txt", "${platform.now()}\n${r?.version ?: offered}")
+        if (r != null && r.version != offered) offer(r)
+    }
+}
+
+/** What a new version brings, and the way to it. */
+fun updateSheet(store: Store, r: Release): Sheet {
+    val notes = r.notes.lines().map { it.trim() }.filter { it.startsWith("- ") || it.startsWith("* ") }.take(5).joinToString("\n") { "• " + it.drop(2) }
+    return Sheet(tr("StreamLah {1} is out", r.version), notes.ifEmpty { null }, listOf(
+        (if (r.url != null) tr("Update now") else tr("Open the download page")) to { store.selfUpdate.install(r) },
+        tr("Later") to {},
+    ))
+}
+
+/** Said by a computer that can't put the new one in its place. */
+fun cantUpdateHere() = tr("This copy of StreamLah can't update itself. Download the new one from GitHub")
+fun cantWriteHere() = tr("StreamLah can't write where it is kept. Download the new one from GitHub")
+/** On Android, once the new version is in place. */
+fun updatedNote() = tr("Updated. Tap to open")
