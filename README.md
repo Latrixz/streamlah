@@ -44,7 +44,7 @@ StreamLah is a player for **CloudStream extensions**, **Stremio add-ons** and **
 - **Skip intro and recap**, "next episode" in the credits, and a countdown to the next episode.
 - **Subtitles**: pick, resize, move, recolour and re-time them; find more online by title; and OpenSubtitles, SubDL and SubSource with your own key.
 - Audio tracks, volume up to 200% with quiet speech brought up, playback speed, picture size and quality choice.
-- Picture in picture on Android phones.
+- Picture in picture on Android phones, iPhone and iPad.
 - Touch gestures on phones: brightness, volume, seeking, double tap, hold for 2× speed.
 
 **Your things**
