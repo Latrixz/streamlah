@@ -23,6 +23,8 @@ export const FILES = {
   windowsZip: /windows.*\.zip$/,
   linux: /linux-x64.*\.AppImage$/,
   linuxArm: /linux-arm64.*\.AppImage$/,
+  flatpak: /linux-x64.*\.flatpak$/,
+  flatpakArm: /linux-arm64.*\.flatpak$/,
   iphone: /ios.*\.ipa$/,
 };
 export const DEVICES = [
@@ -69,6 +71,8 @@ const NAMES = {
   windowsZip: (v) => `streamlah-windows-x64-v${v}.zip`,
   linux: (v) => `streamlah-linux-x64-v${v}.AppImage`,
   linuxArm: (v) => `streamlah-linux-arm64-v${v}.AppImage`,
+  flatpak: (v) => `streamlah-linux-x64-v${v}.flatpak`,
+  flatpakArm: (v) => `streamlah-linux-arm64-v${v}.flatpak`,
   iphone: (v) => `streamlah-ios-unsigned-v${v}.ipa`,
 };
 export const linkOf = (tag, key) => (tag ? `${PAGE}/releases/download/${tag}/${NAMES[key](decodeURIComponent(tag).replace(/^v/, ""))}` : `${PAGE}/releases/latest`);
@@ -160,12 +164,15 @@ const GUIDES = {
     en: ["🐧 <b>Linux</b> (Ubuntu 22.04+, Mint 21+, Debian 12, Fedora, Arch…)", "1. Download the <b>AppImage</b> below (x64 for almost every PC; arm64 only for ARM computers).",
       "2. Allow it to run: right-click → Properties → Permissions → <b>Allow executing file as program</b>, or <code>chmod +x streamlah-linux-*.AppImage</code>",
       "3. Open it. StreamLah adds itself to your apps menu.", "If it doesn't open: <code>sudo apt install fuse3</code> (or <code>sudo dnf install fuse3</code>).", "",
-      UPDATE_EN, "Click <b>Update now</b>: it downloads, replaces the AppImage and opens again on the new version."],
+      UPDATE_EN, "Click <b>Update now</b>: it downloads, replaces the AppImage and opens again on the new version.", "",
+      "Prefer <b>Flatpak</b>? Download the .flatpak below and open it, or <code>flatpak install --user streamlah-linux-*.flatpak</code>. To update, install the new .flatpak the same way."],
     zh: ["🐧 <b>Linux</b>（Ubuntu 22.04+、Mint 21+、Debian 12、Fedora、Arch 等）", "1. 下载下方的 <b>AppImage</b>（大多数电脑选 x64；ARM 电脑选 arm64）。",
       "2. 允许运行：右键 → 属性 → 权限 → <b>允许作为程序执行文件</b>，或运行 <code>chmod +x streamlah-linux-*.AppImage</code>",
       "3. 打开即可，StreamLah 会自动加入应用菜单。", "如果打不开：<code>sudo apt install fuse3</code>（或 <code>sudo dnf install fuse3</code>）。", "",
-      UPDATE_ZH, "点「立即更新」：下载后替换 AppImage，并以新版本重新打开。"],
-    buttons: [["⬇️ StreamLah for Linux (x64)", f(FILES.linux)], ...(f(FILES.linuxArm) ? [["⬇️ ARM computers (arm64)", f(FILES.linuxArm)]] : [])],
+      UPDATE_ZH, "点「立即更新」：下载后替换 AppImage，并以新版本重新打开。", "",
+      "更喜欢 <b>Flatpak</b>？下载下方的 .flatpak 并打开，或运行 <code>flatpak install --user streamlah-linux-*.flatpak</code>。更新时用同样方法安装新的 .flatpak。"],
+    buttons: [["⬇️ StreamLah for Linux (x64)", f(FILES.linux)], ...(f(FILES.linuxArm) ? [["⬇️ ARM computers (arm64)", f(FILES.linuxArm)]] : []),
+      ...(f(FILES.flatpak) ? [["⬇️ Flatpak (x64)", f(FILES.flatpak)]] : []), ...(f(FILES.flatpakArm) ? [["⬇️ Flatpak (arm64)", f(FILES.flatpakArm)]] : [])],
   }),
 };
 

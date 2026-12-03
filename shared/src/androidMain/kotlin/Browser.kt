@@ -133,7 +133,9 @@ class Browser(private val app: Context, private val activity: () -> Activity?, l
 
     private class Glance(val title: String, val onSite: Boolean, val ready: Boolean, val checking: Boolean, val computes: Boolean, val blocked: Boolean)
     private suspend fun glance(page: WebView): Glance? = try {
-        val a = JSONArray(eval(page, "[document.title,location.href,document.readyState,typeof window._cf_chl_opt!=='undefined',typeof window.gokuProps!=='undefined']"))
+        // A page that doesn't answer in time gives nothing: looked at again, rather than JSONArray(null) ending the app.
+        val said = eval(page, "[document.title,location.href,document.readyState,typeof window._cf_chl_opt!=='undefined',typeof window.gokuProps!=='undefined']") ?: return null
+        val a = JSONArray(said)
         val title = a.optString(0)
         val kind = checkOf(title)
         Glance(title, a.optString(1).startsWith("http"), a.optString(2) == "complete" || a.optString(2) == "interactive", a.optBoolean(3) || a.optBoolean(4) || kind != null, a.optBoolean(4) || kind == true, title.startsWith("attention required", true))

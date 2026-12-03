@@ -5,6 +5,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
 import androidx.compose.foundation.shape.CircleShape
@@ -54,7 +55,20 @@ fun BoxScope.PartyDrawer(nav: Nav, view: PartyView, slide: Modifier = Modifier) 
     store.platform.BackHandler(true, ::close)
     Box(Modifier.fillMaxSize().clickable(null, null) { close() }.focusProperties { canFocus = false })
     val shape = if (wide) RoundedCornerShape(topStart = 24.dp, bottomStart = 24.dp) else RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp)
-    Column((if (wide) Modifier.align(Alignment.CenterEnd).fillMaxHeight().width(392.dp) else Modifier.align(Alignment.BottomCenter).fillMaxWidth().fillMaxHeight(.66f)).then(slide).imePadding().background(Color(0xFA101319), shape).border(1.dp, Color(0x1FFFFFFF), shape).pointerInput(Unit) { detectTapGestures { } }.then(if (wide) Modifier.clearOfTop() else Modifier).padding(top = 20.dp).keepsFocus()) {
+    // A phone's sheet: held by its handle, it goes down to close, up to the whole screen (as it does for the keyboard), and back.
+    var full by remember { mutableStateOf(false) }
+    val typing = WindowInsets.ime.getBottom(LocalDensity.current) > 0
+    var pulled by remember { mutableFloatStateOf(0f) }
+    val tall by androidx.compose.animation.core.animateFloatAsState(if (full || typing) 1f else .66f)
+    val down by androidx.compose.animation.core.animateFloatAsState(pulled, if (pulled == 0f) androidx.compose.animation.core.spring() else androidx.compose.animation.core.snap())
+    Column((if (wide) Modifier.align(Alignment.CenterEnd).fillMaxHeight().width(392.dp) else Modifier.align(Alignment.BottomCenter).fillMaxWidth().windowInsetsPadding(WindowInsets.statusBars.only(WindowInsetsSides.Top)).padding(top = 36.dp).fillMaxHeight(tall).offset { IntOffset(0, down.coerceAtLeast(0f).toInt()) }).then(slide).imePadding().background(Color(0xFA101319), shape).border(1.dp, Color(0x1FFFFFFF), shape).pointerInput(Unit) { detectTapGestures { } }.then(if (wide) Modifier.clearOfTop().padding(top = 20.dp) else Modifier).keepsFocus()) {
+        if (!wide) Box(Modifier.fillMaxWidth().height(28.dp).pointerInput(Unit) {
+            val far = 110.dp.toPx(); val up = 60.dp.toPx()
+            detectVerticalDragGestures(
+                onDragEnd = { if (pulled > far) close() else if (pulled < -up) full = true else if (full && pulled > up) full = false; pulled = 0f },
+                onDragCancel = { pulled = 0f },
+            ) { c, by -> c.consume(); pulled += by }
+        }, Alignment.Center) { Box(Modifier.size(40.dp, 5.dp).background(Color(0x59FFFFFF), RoundedCornerShape(3.dp))) }
         if (view == PartyView.Chat && store.party.active) ChatView(nav, ::close) else RoomView(nav, ::close)
     }
 }

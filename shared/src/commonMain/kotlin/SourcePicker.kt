@@ -1,5 +1,11 @@
 package com.streamlah
 
+import androidx.compose.foundation.border
+
+import androidx.compose.ui.draw.clip
+
+import androidx.compose.foundation.shape.CircleShape
+
 import androidx.compose.foundation.background
 import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.layout.*
@@ -46,9 +52,11 @@ fun groupSources(all: List<Source>, query: String, kind: String?, language: Stri
 }
 
 @Composable
-fun SourcePill(nav: Nav, modifier: Modifier = Modifier) {
+fun SourcePill(nav: Nav, modifier: Modifier = Modifier, small: Boolean = false) {
     val store = LocalStore.current; val type = LocalType.current
     val s = store.current ?: return
+    // On a phone, its picture alone: the banner below says which source it is.
+    if (small) return Box(modifier.pressable(22.dp) { nav.push(Screen.PickSource) }.size(44.dp).clip(CircleShape).background(Ink.raised), Alignment.Center) { Logo(s.iconUrl, s.name, 44.dp); Box(Modifier.matchParentSize().border(1.dp, androidx.compose.ui.graphics.Color(0x33FFFFFF), CircleShape)) }
     Row(
         modifier.pressable(22.dp) { nav.push(Screen.PickSource) }.background(Ink.raised, RoundedCornerShape(22.dp)).height(44.dp).padding(start = 8.dp, end = 16.dp),
         Arrangement.spacedBy(10.dp), Alignment.CenterVertically,

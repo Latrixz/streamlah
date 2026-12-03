@@ -91,7 +91,7 @@ Every file is on the [latest release](https://github.com/Latrixz/streamlah/relea
 | Android TV, TV box, older phones | `streamlah-android-armeabi-v7a-…apk` |
 | Mac (Apple chip: M1 or newer) | `streamlah-macos-arm64-…dmg` |
 | Windows 10 / 11 | `streamlah-windows-x64-setup-…exe` (or the `.zip`) |
-| Linux (64-bit PCs; ARM too) | `streamlah-linux-x64-…AppImage` (`arm64` for ARM) |
+| Linux (64-bit PCs; ARM too) | `streamlah-linux-x64-…AppImage`, or the `.flatpak` (`arm64` for ARM) |
 | iPhone / iPad | `streamlah-ios-unsigned-…ipa` (sideload) |
 
 On Telegram, send `/install` to the StreamLah Assistant in [t.me/streamlah](https://t.me/streamlah) for the right file and steps for your device.
@@ -130,6 +130,6 @@ StreamLah is free software under the **GNU General Public License v3.0** ([LICEN
 Kotlin and Compose Multiplatform, with JDK 21:
 - Android and Android TV: `./gradlew :androidApp:assembleRelease`
 - Mac and Windows: `./gradlew :desktopApp:run` (the player comes from `tools/native.sh`)
-- Linux, on a Mac or Linux with Docker: `sh tools/linux.sh` (`ARCH=arm64` for ARM)
+- Linux, on a Mac or Linux with Docker: `sh tools/linux.sh` (`ARCH=arm64` for ARM); its Flatpak: `sh tools/linux-flatpak.sh`
 - iPhone: `sh tools/iphone.sh sim`
 - Every installer of a release: `sh tools/release.sh`

@@ -6,7 +6,8 @@
  * remembered in KV (STATE, key "lastTag"). The very first run only remembers what is there.
  * POST /announce (Authorization: Bearer ADMIN_TOKEN) posts the latest now; ?force=1 posts it again.
  * GET /preview (same token) shows what would be posted, and posts nothing.
- * Secrets: STREAMLAH_BOT_TOKEN, STREAMLAH_DISCORD_WEBHOOK, ADMIN_TOKEN. Nothing about SkyStream comes here.
+ * Secrets: STREAMLAH_BOT_TOKEN, STREAMLAH_DISCORD_WEBHOOK, ADMIN_TOKEN; for a pinned post on Discord,
+ * STREAMLAH_DISCORD_BOT_TOKEN and STREAMLAH_DISCORD_CHANNEL instead of the webhook. Nothing about SkyStream comes here.
  */
 import { REPO, PAGE, GUIDE, FILES, esc, latest, fileOf, latestTag, linkOf, tg, hookSecret, update } from "./telegram.js";
 const CHAT = "@streamlah";
@@ -39,6 +40,8 @@ export function files(assets) {
     ["Windows (.zip)", fileOf(rel, FILES.windowsZip)],
     ["Linux (x64)", fileOf(rel, FILES.linux)],
     ["Linux (arm64)", fileOf(rel, FILES.linuxArm)],
+    ["Linux Flatpak (x64)", fileOf(rel, FILES.flatpak)],
+    ["Linux Flatpak (arm64)", fileOf(rel, FILES.flatpakArm)],
     ["iPhone (sideload)", fileOf(rel, FILES.iphone)],
   ].filter(([, url]) => url);
 }
@@ -70,6 +73,31 @@ export function messages(rel) {
   return { tag: rel.tag_name, telegram, discord };
 }
 
+/**
+ * Discord's card. With the bot (STREAMLAH_DISCORD_BOT_TOKEN and the channel's id in STREAMLAH_DISCORD_CHANNEL)
+ * it is posted and pinned, and the bot's older pins there are taken down, so the newest release is the one pinned.
+ * Without them it goes through the webhook, which can't pin.
+ */
+export async function toDiscord(env, card) {
+  const bot = env.STREAMLAH_DISCORD_BOT_TOKEN, ch = env.STREAMLAH_DISCORD_CHANNEL;
+  if (!bot || !ch) {
+    if (!env.STREAMLAH_DISCORD_WEBHOOK) return false;
+    return (await fetch(env.STREAMLAH_DISCORD_WEBHOOK, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(card) })).ok;
+  }
+  const api = (path, method = "GET", body) => fetch(`https://discord.com/api/v10/channels/${ch}${path}`, {
+    method,
+    headers: { authorization: `Bot ${bot}`, "content-type": "application/json", "user-agent": `DiscordBot (https://github.com/${REPO}, 1)` },
+    body: body && JSON.stringify(body),
+  });
+  const sent = await api("/messages", "POST", { embeds: card.embeds, allowed_mentions: { parse: [] } });
+  if (!sent.ok) return false;
+  const msg = await sent.json();
+  const pins = await api("/pins").then((r) => (r.ok ? r.json() : [])).catch(() => []);
+  for (const p of pins) if (p.author?.id === msg.author.id && p.id !== msg.id) await api(`/pins/${p.id}`, "DELETE").catch(() => {});
+  await api(`/pins/${msg.id}`, "PUT").catch(() => {});
+  return true;
+}
+
 export async function announce(env, { force = false } = {}) {
   const rel = await latest();
   if (!rel?.tag_name) return { ok: false, error: "GitHub didn't say (no release, or its limit): tried again next time" };
@@ -82,9 +110,7 @@ export async function announce(env, { force = false } = {}) {
   if (m.telegram.album.length > 1) await tg(env, "sendMediaGroup", { chat_id: CHAT, media: m.telegram.album.map((u) => ({ type: "photo", media: u })) });
   else if (m.telegram.album.length === 1) await tg(env, "sendPhoto", { chat_id: CHAT, photo: m.telegram.album[0] });
   const t = await tg(env, "sendMessage", { chat_id: CHAT, text: m.telegram.text, parse_mode: "HTML", disable_web_page_preview: true, reply_markup: { inline_keyboard: m.telegram.buttons } });
-  const d = env.STREAMLAH_DISCORD_WEBHOOK
-    ? await fetch(env.STREAMLAH_DISCORD_WEBHOOK, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(m.discord) }).then((r) => r.ok).catch(() => false)
-    : false;
+  const d = await toDiscord(env, m.discord).catch(() => false);
   if (t.ok || d) await env.STATE.put("lastTag", rel.tag_name);
   return { ok: !!t.ok && d, telegram: !!t.ok, discord: d, tag: rel.tag_name };
 }
@@ -104,7 +130,7 @@ export default {
       return new Response("ok");
     }
     // Short links to the newest file for a device, e.g. /tv for the Downloader app on a TV.
-    const short = { "/android": "android", "/tv": "tv", "/android32": "tv", "/mac": "mac", "/windows": "windows", "/linux": "linux", "/linux-arm": "linuxArm", "/iphone": "iphone" }[url.pathname.replace(/\/$/, "")];
+    const short = { "/android": "android", "/tv": "tv", "/android32": "tv", "/mac": "mac", "/windows": "windows", "/linux": "linux", "/linux-arm": "linuxArm", "/flatpak": "flatpak", "/flatpak-arm": "flatpakArm", "/iphone": "iphone" }[url.pathname.replace(/\/$/, "")];
     if (short) {
       const to = linkOf(await latestTag(), short);
       return Response.redirect(to, 302);

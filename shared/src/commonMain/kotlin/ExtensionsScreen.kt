@@ -358,7 +358,8 @@ fun ScraperScreen(s: Screen.InScraper, nav: Nav) {
             when {
                 form == null -> item { Row(Modifier.padding(top = 26.dp), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) { Busy(); Txt(tr("Asking it for its settings…"), type.small) } }
                 form!!.isFailure -> item { Card(Modifier.padding(top = 26.dp)) { Line(tr("It didn't give its settings. Try again"), form!!.exceptionOrNull()?.message, onClick = { asked++ }) { Icon(Icons.refresh, 18.dp, Ink.mute) } } }
-                !settable -> item { Txt(tr("It has no settings of its own."), type.small, Modifier.padding(top = 26.dp, start = 4.dp)) }
+                // Its list may say it has settings when its code has none: that is said, so they aren't looked for here.
+                !settable -> item { Txt(if (x.settings) tr("{1} lists settings for it, but it has none yet.", l.name) else tr("It has no settings of its own."), type.small, Modifier.padding(top = 26.dp, start = 4.dp), 2) }
                 else -> items(groups.size) { g ->
                     val (head, lines) = groups[g]
                     Column(Modifier.padding(top = 26.dp)) {

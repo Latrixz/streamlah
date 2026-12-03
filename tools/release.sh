@@ -33,7 +33,9 @@ windows)
   sh tools/windows-setup.sh "$OUT/streamlah-windows-x64-setup-v$V.exe" >/dev/null ;;
 linux)
   # Through Docker: tools/linux.sh, which also tries each one on a plain Ubuntu.
-  for a in x64 arm64; do ARCH=$a sh tools/linux.sh "$OUT/streamlah-linux-$a-v$V.AppImage" >/dev/null; done ;;
+  for a in x64 arm64; do ARCH=$a sh tools/linux.sh "$OUT/streamlah-linux-$a-v$V.AppImage" >/dev/null; done
+  # And each as a Flatpak, made from that AppImage (tools/linux-flatpak.sh).
+  for a in x64 arm64; do ARCH=$a sh tools/linux-flatpak.sh "$OUT/streamlah-linux-$a-v$V.AppImage" "$OUT/streamlah-linux-$a-v$V.flatpak" >/dev/null; done ;;
 iphone)
   GRADLE=" " sh tools/iphone.sh device >/dev/null
   cp iosApp/build/device/StreamLah-ios-unsigned.ipa "$OUT/streamlah-ios-unsigned-v$V.ipa" ;;

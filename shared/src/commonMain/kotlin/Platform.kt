@@ -59,6 +59,10 @@ interface Platform {
     /** A small window over other apps, where there is one. */
     val canFloat: Boolean
     fun float()
+    /** Out of the small window, where the app makes it itself (a computer's). */
+    fun unfloat() {}
+    /** The small window moved with the mouse: [start] as the drag begins, then each step of it. */
+    fun dragWindow(start: Boolean) {}
     /** The app is the small window over others. */
     val floating: Boolean get() = false
     /** The small window goes on with the app itself out of sight. */

@@ -1,5 +1,7 @@
 package com.streamlah
 
+import androidx.compose.foundation.border
+
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
@@ -82,15 +84,18 @@ fun HomeScreen(nav: Nav) {
     val round = androidx.compose.foundation.shape.RoundedCornerShape(22.dp)
     val buttons: @Composable RowScope.() -> Unit = {
         Row(if (wide) Modifier else Modifier.weight(1f), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
-            SourcePill(nav, Modifier.weight(1f, fill = false).then(if (shown.isEmpty()) Modifier.focusRequester(first) else Modifier))
-            // Searches this source.
-            Box(Modifier.pressable(22.dp) { nav.searchHere = true; nav.tab = Tab.Search }.size(44.dp).background(Ink.raised, round), Alignment.Center) { Icon(Icons.search, 19.dp) }
+            SourcePill(nav, Modifier.weight(1f, fill = false).then(if (shown.isEmpty()) Modifier.focusRequester(first) else Modifier), small = !wide)
+            // Searches this source; a phone has Search in its bar below.
+            if (wide) Box(Modifier.pressable(22.dp) { nav.searchHere = true; nav.tab = Tab.Search }.size(44.dp).background(Ink.raised, round), Alignment.Center) { Icon(Icons.search, 19.dp) }
             // A remote and a mouse can't pull the list down: this asks the source again.
             if (store.platform.keys) { val spin = if (store.homeLoading) rememberInfiniteTransition().animateFloat(0f, 360f, infiniteRepeatable(tween(900, easing = LinearEasing))).value else 0f
                 Box(Modifier.pressable(22.dp) { store.showHome() }.size(44.dp).background(Ink.raised, round), Alignment.Center) { Icon(Icons.refresh, 19.dp, if (store.homeLoading) Ink.pandan else Ink.ivory, Modifier.graphicsLayer { rotationZ = spin }) } }
             // To join one, or see the one this is in.
             val party = store.party.active
-            Box(Modifier.pressable(22.dp) { nav.partyPlay = null; nav.party = PartyView.Room }.size(44.dp).background(if (party) Ink.pandan else Ink.raised, round), Alignment.Center) { Icon(Icons.people, 20.dp, if (party) Ink.on else Ink.ivory) }
+            // On a phone, round like the source beside it, ringed alike, its people in the accent so it is seen.
+            Box(Modifier.pressable(22.dp) { nav.partyPlay = null; nav.party = PartyView.Room }.size(44.dp).background(if (party) Ink.pandan else Ink.raised, round).then(if (wide) Modifier else Modifier.border(1.dp, Color(0x33FFFFFF), round)), Alignment.Center) {
+                Icon(Icons.people, 20.dp, if (party) Ink.on else if (wide) Ink.ivory else Ink.pandan)
+            }
         }
         // A phone has no rail to carry the picture.
         if (!wide) Box(Modifier.pressable(8.dp) { nav.push(Screen.Profiles) }.avatarSpot(nav.flight, false)) { Avatar(store.profile.avatar, 40.dp) }

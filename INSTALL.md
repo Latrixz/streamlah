@@ -11,6 +11,7 @@ Once StreamLah is installed, it tells you when a new version is out and updates 
 | Windows 10 or 11 (64-bit) | `streamlah-windows-x64-…zip` |
 | Linux (most PCs and laptops) | `streamlah-linux-x64-…AppImage` |
 | Linux on an ARM computer | `streamlah-linux-arm64-…AppImage` |
+| Linux, as a Flatpak | `streamlah-linux-x64-…flatpak` (`arm64` for ARM) |
 | iPhone or iPad | `streamlah-ios-unsigned-…ipa` (sideload) |
 
 Short links that always lead to the newest file: `streamlah-assistant.airroom.workers.dev/android`, `/tv`, `/mac`, `/windows`, `/linux`, `/iphone`.
@@ -76,6 +77,14 @@ If it doesn't open, your system may lack FUSE, which AppImages use: `sudo apt in
 
 **Update**
 StreamLah offers new versions by itself. Press **Update now**: it downloads, puts the new version in place of the old file and opens again.
+
+**Or as a Flatpak**
+If you prefer Flatpak (Fedora, Linux Mint and many others have it already; on Ubuntu: `sudo apt install flatpak`):
+1. Download the `.flatpak`: `x64` for almost every PC, `arm64` for ARM computers.
+2. Install it with your software centre (open the file), or in a terminal: `flatpak install --user streamlah-linux-*.flatpak`. The first time, Flatpak also brings the Freedesktop runtime StreamLah runs on.
+3. Open StreamLah from your apps menu, or `flatpak run com.streamlah.app`.
+
+To update, install the new `.flatpak` the same way: your library, settings and extensions stay. StreamLah tells you when there is one; it can't replace itself inside Flatpak's sandbox. It may save downloads only to your Downloads folder.
 
 **Not yet on Linux**: signing in to AniList and MyAnimeList, and the few sources that need a web page opened (for example a site's "I'm not a robot" check). Trakt and Simkl work.
 

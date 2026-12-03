@@ -249,7 +249,7 @@ fun PlayerScreen(s: Screen.Play, nav: Nav) {
     fun louder(by: Float) { hint = tr("Volume {1}%", (store.platform.nudgeVolume(by) * 100).roundToInt()) }
     var before by remember { mutableFloatStateOf(1f) }
     fun mute() { val s = store.platform.sound; if (s > 0f) { before = s; louder(-s) } else louder(before) }
-    if (desk) DisposableEffect(Unit) { onDispose { if (store.platform.full && !store.prefs.fullScreen) store.platform.toggleFull() } }
+    if (desk) DisposableEffect(Unit) { onDispose { store.platform.unfloat(); if (store.platform.full && !store.prefs.fullScreen) store.platform.toggleFull() } }
     var locked by remember { mutableStateOf(false) }
     var fast by remember { mutableStateOf(false) }
     store.platform.BackHandler(menu || upNext || (controls && player.playing && player.showing)) { if (quick != null) { quick = null; touched++ } else if (menu) panel = null else if (upNext) noNext = true else controls = false }
@@ -353,15 +353,18 @@ fun PlayerScreen(s: Screen.Play, nav: Nav) {
             }
         }.focusable().pointerInput(prefs.doubleTap, prefs.holdFast, locked) {
             detectTapGestures(
-                onDoubleTap = if (desk) { _ -> store.platform.toggleFull() } else if (!store.prefs.doubleTap || locked) null else { o -> val by = (if (o.x < size.width / 2) -1L else 1L) * store.prefs.step; step(by * 1000); if (player.durationMs > 0) hint = if (by < 0) "$by s" else "+$by s" },
+                onDoubleTap = if (desk) { _ -> if (small) store.platform.unfloat() else store.platform.toggleFull() } else if (!store.prefs.doubleTap || locked) null else { o -> val by = (if (o.x < size.width / 2) -1L else 1L) * store.prefs.step; step(by * 1000); if (player.durationMs > 0) hint = if (by < 0) "$by s" else "+$by s" },
                 onLongPress = if (!store.prefs.holdFast || locked || !store.platform.hasTouch) null else { _ -> if (player.playing && !store.party.active) { fast = true; player.changeSpeed(2f) } },
                 onPress = { val before = player.speed; tryAwaitRelease(); if (fast) { fast = false; player.changeSpeed(before) } },
             ) { if (panel != null) panel = null else if (desk) { if (player.showing) { toggle(); touched++ } } else if (controls) controls = false else touched++ }
-        }.then(store.platform.pointer(desk && !controls && !menu && nav.party == null && player.showing)).then(if (!desk) Modifier else Modifier.pointerInput(Unit) {
+        }.then(store.platform.pointer(desk && !small && !controls && !menu && nav.party == null && player.showing)).then(if (!desk) Modifier else Modifier.pointerInput(Unit) {
             awaitPointerEventScope { while (true) { val e = awaitPointerEvent(); when (e.type) {
                 androidx.compose.ui.input.pointer.PointerEventType.Move -> touched++
                 androidx.compose.ui.input.pointer.PointerEventType.Scroll -> { val y = e.changes.firstOrNull()?.scrollDelta?.y ?: 0f; if (!menu && nav.party == null && y != 0f) louder(if (y < 0) .05f else -.05f) }
             } } }
+        }).then(if (!desk || !small) Modifier else Modifier.pointerInput(Unit) {
+            // The small window over the others is moved by any part of it, as such windows are.
+            detectDragGestures(onDragStart = { store.platform.dragWindow(true) }) { c, _ -> c.consume(); store.platform.dragWindow(false) }
         }).then(if (!store.platform.hasTouch || locked) Modifier else Modifier.pointerInput(Unit) {
             // A phone: up and down for light (left) and sound (right), sideways to seek.
             var mode = 0; var from = 0L; var to = 0L; var left = false
@@ -379,7 +382,7 @@ fun PlayerScreen(s: Screen.Play, nav: Nav) {
     ) {
         store.platform.Video(player, Modifier.fillMaxSize())
         // Nothing is composed over the video while it plays, so it can go straight to the screen.
-        if (small) {} else if (locked) { if (controls) Box(Modifier.align(Alignment.TopCenter).safeDrawingPadding().padding(top = 24.dp).pressable(24.dp) { locked = false; touched++ }.background(Color(0xE6101216), RoundedCornerShape(24.dp)).height(48.dp).padding(horizontal = 20.dp), Alignment.Center) { Row(Modifier, Arrangement.spacedBy(10.dp), Alignment.CenterVertically) { Icon(Icons.unlock, 18.dp, Color.White); Txt(tr("Unlock"), type.label.copy(color = Color.White)) } } }
+        if (small) { if (desk) SmallControls(player, onToggle = { toggle() }, onBack = { store.platform.unfloat() }, onClose = { store.platform.unfloat(); nav.pop() }) } else if (locked) { if (controls) Box(Modifier.align(Alignment.TopCenter).safeDrawingPadding().padding(top = 24.dp).pressable(24.dp) { locked = false; touched++ }.background(Color(0xE6101216), RoundedCornerShape(24.dp)).height(48.dp).padding(horizontal = 20.dp), Alignment.Center) { Row(Modifier, Arrangement.spacedBy(10.dp), Alignment.CenterVertically) { Icon(Icons.unlock, 18.dp, Color.White); Txt(tr("Unlock"), type.label.copy(color = Color.White)) } } }
         else if ((store.platform.hasTouch || desk) && player.showing && controls && (!menu || (quick != null && panel == null)) && error == null) TouchControls(
             s.title, episode, player, { if (aim >= 0) aim else player.positionMs }, skips, s.index > 0, hasNext, prefs.step,
             onBack = { nav.pop() }, onSeek = { aim = -1; seek(it); touched++ }, onStep = { step(it) }, onToggle = { toggle(); touched++ }, onTurn = { if (mine()) go(s.index + it) }, onHold = { touched++ },
@@ -390,8 +393,9 @@ fun PlayerScreen(s: Screen.Play, nav: Nav) {
         ) { panel = lastPanel }
         LaunchedEffect(inBar, controls) { if (inBar && controls) bar.take() }
         val opening = error == null && (streams == null || !player.showing)
-        if (opening) Opening(s, episode, streams, attempt, tried, menu, away, looking, player, s.art ?: details?.background, store.found(s.title)?.imdb ?: details?.ids?.get("imdb")) else if (error == null && player.buffering) Busy(Modifier.align(Alignment.Center))
-        if ((store.platform.hasTouch || desk) && (opening || error != null) && !menu && !small) Box(Modifier.align(Alignment.TopStart).padding(top = store.platform.topBar).safeDrawingPadding().padding(12.dp).pressable(21.dp) { nav.pop() }.background(Color(0x80101216), RoundedCornerShape(21.dp)).size(42.dp), Alignment.Center) { Icon(Icons.back, 20.dp, Color.White) }
+        // The small window (the next episode coming, say): the dots alone, not the page made for a whole screen.
+        if (opening && small) Busy(Modifier.align(Alignment.Center)) else if (opening) Opening(s, episode, streams, attempt, tried, menu, away, looking, player, s.art ?: details?.background, store.found(s.title)?.imdb ?: details?.ids?.get("imdb")) else if (error == null && player.buffering) Busy(Modifier.align(Alignment.Center))
+        if ((store.platform.hasTouch || desk) && (opening || error != null) && !menu && !small) Box(Modifier.align(Alignment.TopStart).padding(top = store.platform.topBar).safeDrawingPadding().padding(start = 16.dp, top = 12.dp, end = 12.dp, bottom = 12.dp).pressable(25.dp) { nav.pop() }.background(Color(0x80101216), RoundedCornerShape(25.dp)).size(50.dp), Alignment.Center) { Icon(Icons.back, 22.dp, Color.White) }
         if (fast) Txt("2x", type.row.copy(color = Color.White), Modifier.align(Alignment.TopCenter).padding(top = 60.dp).background(Color(0xCC000000), RoundedCornerShape(16.dp)).padding(horizontal = 18.dp, vertical = 10.dp))
         if (!menu && !opening && error == null && !locked && !small) {
             val lift = Modifier.align(Alignment.BottomEnd).navigationBarsPadding().padding(end = 40.dp, bottom = if (store.platform.hasTouch || desk) (if (controls) 104.dp else 40.dp) else if (controls) 190.dp else 56.dp)
@@ -578,7 +582,8 @@ private fun BoxScope.TouchControls(
     var held by remember { mutableStateOf<Long?>(null) }
     LaunchedEffect(held) { if (held != null) { delay(700); held = null } }
     Row(Modifier.align(Alignment.TopCenter).fillMaxWidth().padding(top = LocalStore.current.platform.topBar).windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal)).padding(horizontal = 10.dp, vertical = 8.dp), Arrangement.spacedBy(2.dp), Alignment.CenterVertically) {
-        Round(Icons.back, tr("Back"), onClick = onBack)
+        // Larger than the others, and off the edge where the phone's own back swipe is: it was hard to press lying down.
+        Box(Modifier.padding(start = 4.dp)) { Round(Icons.back, tr("Back"), 50, onClick = onBack) }
         Column(Modifier.weight(1f).padding(horizontal = 6.dp)) {
             Txt(title.name, type.row.copy(color = Color.White))
             val under = listOfNotNull(if (e.number != null) e.full() else null, if (wide && player.height > 0 && store.prefs.sizeMark) "${player.height}p" else null).joinToString("  ·  ")
@@ -657,4 +662,29 @@ private fun Timeline(p: Player, now: () -> Long, skips: List<Skip>, onHold: ((Lo
         }
         drawCircle(Ink.ivory, 8.dp.toPx(), Offset(at, size.height / 2))
     })
+}
+
+/** A computer's small window over the others: its buttons while the mouse is over it. */
+@Composable
+private fun BoxScope.SmallControls(player: Player, onToggle: () -> Unit, onBack: () -> Unit, onClose: () -> Unit) {
+    // The buttons are inside what hears the mouse: one that appears under it doesn't count as the mouse leaving (that flickered).
+    var over by remember { mutableStateOf(false) }
+    var left by remember { mutableIntStateOf(0) }
+    LaunchedEffect(left) { if (left > 0) { delay(250); over = false } }
+    Box(Modifier.matchParentSize().pointerInput(Unit) { awaitPointerEventScope { while (true) { val e = awaitPointerEvent(androidx.compose.ui.input.pointer.PointerEventPass.Initial); when (e.type) {
+        androidx.compose.ui.input.pointer.PointerEventType.Enter, androidx.compose.ui.input.pointer.PointerEventType.Move -> { if (!over) over = true; if (left > 0) left = 0 }
+        androidx.compose.ui.input.pointer.PointerEventType.Exit -> left++
+    } } } }) {
+        if (over) {
+            Box(Modifier.matchParentSize().background(Color(0x66000000)))
+            // Below a Mac's strip the window is moved by.
+            Row(Modifier.align(Alignment.TopEnd).padding(top = LocalStore.current.platform.topBar + 6.dp, end = 6.dp)) {
+                PlayerKey(Icons.full, tr("Back to the app"), 36, onClick = onBack)
+                PlayerKey(Icons.close, tr("Close"), 36, onClick = onClose)
+            }
+            Box(Modifier.align(Alignment.Center).background(Color(0x99000000), androidx.compose.foundation.shape.CircleShape)) {
+                PlayerKey(if (player.playing) Icons.pause else Icons.play, if (player.playing) tr("Pause") else tr("Play"), 52, onClick = onToggle)
+            }
+        }
+    }
 }

@@ -28,7 +28,8 @@ private val engineJars get() = System.getProperty("streamlah.engine")?.let(::Fil
 private fun home(): File = System.getProperty("streamlah.data")?.let(::File) ?: when {
     System.getProperty("os.name").startsWith("Win") -> File(System.getenv("APPDATA") ?: (System.getProperty("user.home") + "/AppData/Roaming"), "StreamLah")
     System.getProperty("os.name").startsWith("Mac") -> File(System.getProperty("user.home"), "Library/Application Support/StreamLah")
-    else -> File(System.getProperty("user.home"), ".local/share/StreamLah")
+    // Linux: where the desktop says (a Flatpak has its own, in ~/.var/app), else the usual place.
+    else -> File(System.getenv("XDG_DATA_HOME")?.takeIf { it.isNotBlank() }?.let(::File) ?: File(System.getProperty("user.home"), ".local/share"), "StreamLah")
 }
 
 /** The engine, in a process of its own: its own classes and nothing of the app's. */
@@ -72,6 +73,8 @@ private fun takeLinks() {
 
 /** Linux: a desktop entry for this AppImage (or program), so the app is in the menu and opens `streamlah:` links. */
 private fun linuxLinks() {
+    // A Flatpak brings its own entry and link, and can't write the desktop's.
+    if (System.getenv("FLATPAK_ID") != null) return
     val exe = System.getenv("APPIMAGE") ?: ProcessHandle.current().info().command().orElse(null) ?: return
     val home = System.getenv("XDG_DATA_HOME")?.let(::File) ?: File(System.getProperty("user.home"), ".local/share")
     val apps = File(home, "applications"); val entry = File(apps, "streamlah.desktop")
@@ -122,6 +125,7 @@ fun main(args: Array<String>) {
     val platform = DesktopPlatform(dir, engineJars, scope)
     if (args.firstOrNull() == "--check") { runBlocking(Dispatchers.Default) { val t = selfCheck(platform, args.getOrNull(1) ?: "https://test-streams.mux.dev/x36xhzz/x36xhzz.m3u8", dir); println(t); args.getOrNull(2)?.let { File(it).writeText(t) } }; kotlin.system.exitProcess(0) }
     val mac = System.getProperty("os.name").startsWith("Mac")
+    val linux = System.getProperty("os.name").startsWith("Linux")
     val link = args.firstOrNull { "://" in it }.orEmpty()
     if (!mac && Only.hand(dir, link)) return
     val store = Store(platform, scope)
@@ -151,16 +155,20 @@ fun main(args: Array<String>) {
         val window = rememberWindowState(width = (last?.get(0) ?: 1240f).dp, height = (last?.get(1) ?: 780f).dp)
         // Out of the full screen it goes back to what it was: filling the screen, or a window.
         val before = remember { arrayOf(WindowPlacement.Floating) }
-        LaunchedEffect(store.prefs.fullScreen, platform.full) {
+        LaunchedEffect(store.prefs.fullScreen, platform.full, platform.floating) {
+            if (platform.floating) return@LaunchedEffect
+            // Windows fills the screen its own way (windowsFull, in the window below).
+            if (!mac && !linux) return@LaunchedEffect
             if (store.prefs.fullScreen || platform.full) { if (window.placement != WindowPlacement.Fullscreen) before[0] = window.placement; window.placement = WindowPlacement.Fullscreen }
             else window.placement = before[0]
         }
-        LaunchedEffect(window) { snapshotFlow { window.size to window.placement }.collectLatest { (s, p) -> delay(800); if (p == WindowPlacement.Floating && s.width.value > 0) withContext(Dispatchers.IO) { runCatching { dir.mkdirs(); sized.writeText("${s.width.value}x${s.height.value}") } } } }
+        LaunchedEffect(window) { snapshotFlow { window.size to window.placement }.collectLatest { (s, p) -> delay(800); if (p == WindowPlacement.Floating && s.width.value > 0 && !platform.full && !store.prefs.fullScreen && !platform.floating) withContext(Dispatchers.IO) { runCatching { dir.mkdirs(); sized.writeText("${s.width.value}x${s.height.value}") } } } }
         Window({ if (mac) { platform.shownNow()?.pause(); showing.value = false } else exitApplication() }, window, visible = showing.value, title = "StreamLah", icon = icon, onPreviewKeyEvent = { e ->
             if (e.type == KeyEventType.KeyDown && e.key in setOf(Key.DirectionUp, Key.DirectionDown, Key.DirectionLeft, Key.DirectionRight, Key.Tab)) platform.keyed = true
             false
         }, onKeyEvent = { e ->
             if (e.type != KeyEventType.KeyDown) false
+            else if (e.key == Key.Escape && platform.floating) { platform.unfloat(); true }
             else if (e.key == Key.Escape) { if (platform.full && !store.prefs.fullScreen) platform.toggleFull() else platform.back(); true }
             else {
                 val d = when (e.key) { Key.DirectionUp -> FocusDirection.Up; Key.DirectionDown -> FocusDirection.Down; Key.DirectionLeft -> FocusDirection.Left; Key.DirectionRight -> FocusDirection.Right; else -> null }
@@ -174,18 +182,70 @@ fun main(args: Array<String>) {
                 if (mac) { w.rootPane.putClientProperty("apple.awt.fullWindowContent", true); w.rootPane.putClientProperty("apple.awt.transparentTitleBar", true); w.rootPane.putClientProperty("apple.awt.windowTitleVisible", false) }
                 darkTitle(w)
             }
+            // Windows: the screen filled without Java's own full screen (see windowsFull).
+            if (!mac && !linux) LaunchedEffect(store.prefs.fullScreen, platform.full, platform.floating) { windowsFull(w, !platform.floating && (store.prefs.fullScreen || platform.full)) }
+            platform.window = w
+            // Picture in picture: the window itself, small and over the others in a corner, then back as it was.
+            val was = remember { arrayOfNulls<Any>(3) }
+            LaunchedEffect(platform.floating) {
+                if (platform.floating) {
+                    if (!mac && !linux) { windowsFull(w, false); delay(200) }
+                    was[0] = window.placement; was[1] = window.size; was[2] = window.position
+                    if (window.placement != WindowPlacement.Floating) { window.placement = WindowPlacement.Floating; delay(400) }
+                    w.minimumSize = java.awt.Dimension(240, 135)
+                    val area = java.awt.GraphicsEnvironment.getLocalGraphicsEnvironment().maximumWindowBounds
+                    // The video's own shape, so there is no black above and below it.
+                    fun ratio() = (platform.shownNow()?.ratio ?: (16f / 9f)).takeIf { it in .3f..4f } ?: (16f / 9f)
+                    val small = androidx.compose.ui.unit.DpSize(480.dp, (480f / ratio()).dp)
+                    window.size = small
+                    window.position = androidx.compose.ui.window.WindowPosition((area.x + area.width).dp - small.width - 24.dp, (area.y + area.height).dp - small.height - 24.dp)
+                    w.isAlwaysOnTop = true
+                    macButtons(false); windowsFrame(w, false)
+                    // A Mac keeps the shape itself while it is made larger or smaller, as its own picture in picture does;
+                    // only a video of another shape (the next episode, say) changes the window's.
+                    if (mac) {
+                        snapshotFlow { ratio() }.collectLatest { r ->
+                            macShape(r.toDouble())
+                            val height = (window.size.width.value / r).dp
+                            if (kotlin.math.abs(window.size.height.value - height.value) > 2f) window.size = androidx.compose.ui.unit.DpSize(window.size.width, height)
+                        }
+                        return@LaunchedEffect
+                    }
+                    // Elsewhere, once it settles from being made larger or smaller, the other side follows the one changed most.
+                    var last = window.size
+                    snapshotFlow { window.size to ratio() }.collectLatest { (now, r) ->
+                        delay(250)
+                        // The side changed the most leads (from a corner, mostly downwards is the height), so it isn't put back.
+                        val byHeight = kotlin.math.abs(now.height.value - last.height.value) / last.height.value.coerceAtLeast(1f) > kotlin.math.abs(now.width.value - last.width.value) / last.width.value.coerceAtLeast(1f)
+                        val fit = if (byHeight) androidx.compose.ui.unit.DpSize((now.height.value * r).dp, now.height) else androidx.compose.ui.unit.DpSize(now.width, (now.width.value / r).dp)
+                        last = fit
+                        if (kotlin.math.abs(now.width.value - fit.width.value) > 2f || kotlin.math.abs(now.height.value - fit.height.value) > 2f) window.size = fit
+                    }
+                } else if (was[1] != null) {
+                    w.isAlwaysOnTop = false
+                    macButtons(true); macShape(null); windowsFrame(w, true)
+                    w.minimumSize = java.awt.Dimension(420, 560)
+                    window.size = was[1] as androidx.compose.ui.unit.DpSize; window.position = was[2] as androidx.compose.ui.window.WindowPosition
+                    (was[0] as? WindowPlacement)?.let { if (it != WindowPlacement.Floating) window.placement = it }
+                    if (store.prefs.fullScreen || platform.full) window.placement = WindowPlacement.Fullscreen
+                    was[1] = null; w.toFront()
+                }
+            }
             // Asked for again: to the front.
             LaunchedEffect(Unit) { called.collect { if (it > 0) { showing.value = true; window.isMinimized = false; w.toFront(); page(w)?.requestFocusInWindow() } } }
             // Windows drops the title bar's picture with the bar.
             if (!mac) LaunchedEffect(window.placement) { if (window.placement != WindowPlacement.Fullscreen) { delay(300); w.iconImages = listOf(16, 32, 48, 256).map { n -> picture.getScaledInstance(n, n, java.awt.Image.SCALE_SMOOTH) }; darkTitle(w) } }
             // As large as the window has room for.
             val k = minOf(window.size.width.value / 1080f, window.size.height.value / 680f).takeIf { it.isFinite() }?.coerceIn(1f, 1.7f) ?: 1f
-            platform.topBar = if (mac && window.placement != WindowPlacement.Fullscreen) (28 / k).dp else 0.dp
+            // A Mac's window is moved by its top, under its buttons. Not the small one: it has none, and is moved by any part of it.
+            platform.topBar = if (mac && window.placement != WindowPlacement.Fullscreen && !platform.floating) (28 / k).dp else 0.dp
             val d = LocalDensity.current
             CompositionLocalProvider(LocalDensity provides Density(d.density * k, d.fontScale)) {
                 Box(Modifier.fillMaxSize().pointerInput(Unit) { awaitPointerEventScope { while (true) { val e = awaitPointerEvent(PointerEventPass.Initial); if (e.type == PointerEventType.Press || e.type == PointerEventType.Move && e.changes.any { c -> (c.position - c.previousPosition).getDistance() > 2f }) platform.keyed = false } } }) {
                     App(store)
                     if (platform.topBar > 0.dp) WindowDraggableArea(Modifier.fillMaxWidth().height(platform.topBar).doubleClick {
+                        // Two clicks on the small window's strip bring the app back, as two clicks on its video do.
+                        if (platform.floating) { platform.unfloat(); return@doubleClick }
                         // What the Mac's own settings say two clicks on a title bar do.
                         scope.launch {
                             when (withContext(Dispatchers.IO) { titleAction() }) {

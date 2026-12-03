@@ -157,8 +157,21 @@ class DesktopPlatform(private val dir: File, private val engineJars: File, priva
         val latest by rememberUpdatedState(onBack)
         if (enabled) DisposableEffect(Unit) { val f = { latest() }; backs += f; onDispose { backs -= f } }
     }
-    override val canFloat = false
-    override fun float() {}
+    // The window itself becomes the small one, over the others: Main.kt makes it so.
+    override val canFloat = true
+    override var floating by mutableStateOf(false)
+    override fun float() { floating = true }
+    override fun unfloat() { floating = false }
+    /** The app's window, for moving it from within (Main.kt sets it). */
+    var window: java.awt.Window? = null
+    private var dragFrom: Pair<java.awt.Point, java.awt.Point>? = null
+    // By where the mouse is on the screen, so the screen's own scale doesn't matter.
+    override fun dragWindow(start: Boolean) {
+        val w = window ?: return; val at = java.awt.MouseInfo.getPointerInfo()?.location ?: return
+        if (start) { dragFrom = at to w.location; return }
+        val (mouse, was) = dragFrom ?: return
+        w.setLocation(was.x + at.x - mouse.x, was.y + at.y - mouse.y)
+    }
     override fun playElsewhere(stream: Stream, subtitles: List<Subtitle>, title: String, atMs: Long, player: String?, onBack: (Long, Long) -> Unit) = false
     override val buffers = listOf(100, 200, 400, 800)
     override val metered = false
@@ -248,9 +261,40 @@ mv "$home" "$home.old" && /usr/bin/ditto "${app.path}" "$home" && rm -rf "$home.
         Thread { Thread.sleep(2500); Runtime.getRuntime().halt(0) }.apply { isDaemon = true }.start()
         kotlin.system.exitProcess(0)
     }
-    override suspend fun logs() = emptyList<String>()
+    // A window that stops answering is written down, with what each thread was doing, so a freeze can be found from its report.
+    private val hangs get() = File(dir, "hangs")
+    override suspend fun logs() = withContext(Dispatchers.IO) {
+        hangs.listFiles().orEmpty().sortedBy { it.name }.takeLast(3).flatMap { f -> runCatching { f.readLines() }.getOrDefault(emptyList()) }.takeLast(1500)
+    }
+    private fun watchWindow() {
+        if (java.awt.GraphicsEnvironment.isHeadless()) return
+        val answered = java.util.concurrent.atomic.AtomicLong(System.currentTimeMillis())
+        Thread({
+            var written = false
+            while (true) {
+                runCatching { Thread.sleep(1000) }
+                java.awt.EventQueue.invokeLater { answered.set(System.currentTimeMillis()) }
+                val held = System.currentTimeMillis() - answered.get()
+                if (held < 6000) { written = false; continue }
+                if (written) continue
+                written = true
+                runCatching {
+                    hangs.mkdirs()
+                    hangs.listFiles().orEmpty().sortedBy { it.name }.dropLast(4).forEach { it.delete() }
+                    val all = Thread.getAllStackTraces().entries.sortedByDescending { it.key.name.startsWith("AWT-EventQueue") }
+                    val text = buildString {
+                        appendLine("StreamLah $APP_VERSION on ${System.getProperty("os.name")} ${System.getProperty("os.version")}: the window didn't answer for ${held / 1000} s, ${java.time.LocalDateTime.now().withNano(0)}")
+                        for ((t, at) in all) { appendLine("${t.name} (${t.state})"); at.take(40).forEach { appendLine("    at $it") } }
+                    }
+                    File(hangs, "hang-${System.currentTimeMillis()}.txt").writeText(text)
+                    System.err.println(text)
+                }
+            }
+        }, "window-watch").apply { isDaemon = true; start() }
+    }
     private suspend fun engineAsk(method: String, params: JsonObject): JsonObject = Json.parseToJsonElement(engine(buildJsonObject { put("id", 1); put("method", method); put("params", params) }.toString())).jsonObject
     override val own = OwnScreens(scope, ::engineAsk)
+    init { watchWindow() }
     init { own.onCopy = { t -> runCatching { java.awt.Toolkit.getDefaultToolkit().systemClipboard.setContents(java.awt.datatransfer.StringSelection(t), null) } } }
     override val notes: Map<String, String> get() = own.notes
     override fun showNotes(path: String) { own.notes.remove(path); own.open(path) }
@@ -302,7 +346,7 @@ mv "$home" "$home.old" && /usr/bin/ditto "${app.path}" "$home" && rm -rf "$home.
     @Composable override fun rememberPlayer(bufferMb: Int, software: Boolean): Player = remember { mpvVideo(http, File(dir, "subtitles"), bufferMb, software, { loudness }, ::relay).also { shown = it } }
     @Composable override fun Video(player: Player, modifier: Modifier) {
         val p = player as MpvVideo
-        MpvPicture(p, modifier)
+        MpvPicture(p, modifier, fill = floating)
         val playing = p.playing
         DisposableEffect(playing) { val awake = if (playing) stayAwake() else null; onDispose { awake?.descendants()?.forEach { it.destroy() }; awake?.destroy() } }
     }
@@ -331,6 +375,129 @@ suspend fun selfCheck(platform: DesktopPlatform, video: String, dir: File): Stri
 }
 
 /** Windows' own title bar as dark as the app. */
+/** How a Windows window was before it filled the screen. */
+private class Framed(val style: Long, val x: Int, val y: Int, val w: Int, val h: Int, val zoomed: Boolean)
+private var framed: Framed? = null
+/**
+ * Windows: the screen filled as its browsers and players fill it, the window without its frame over the whole monitor,
+ * rather than Java's own full screen. That one takes the display for itself: keys could stop reaching the app and,
+ * with the taskbar gone, a stalled video left only Task Manager to get out (reported twice). False elsewhere.
+ */
+fun windowsFull(window: java.awt.Window, on: Boolean): Boolean {
+    if (!System.getProperty("os.name").startsWith("Win")) return false
+    return runCatching {
+        val u = com.sun.jna.NativeLibrary.getInstance("user32"); val h = com.sun.jna.Native.getComponentPointer(window)
+        fun f(name: String) = u.getFunction(name)
+        val styleAt = -16; val frame = 0x00C00000L or 0x00040000L  // GWL_STYLE; WS_CAPTION | WS_THICKFRAME
+        val changed = 0x0020; val noOwner = 0x0200; val show = 0x0040  // SWP_FRAMECHANGED, SWP_NOOWNERZORDER, SWP_SHOWWINDOW
+        if (on) {
+            if (framed != null) return@runCatching
+            val style = f("GetWindowLongPtrW").invokeLong(arrayOf(h, styleAt))
+            val r = com.sun.jna.Memory(16); f("GetWindowRect").invokeInt(arrayOf(h, r))
+            framed = Framed(style, r.getInt(0), r.getInt(4), r.getInt(8) - r.getInt(0), r.getInt(12) - r.getInt(4), f("IsZoomed").invokeInt(arrayOf(h)) != 0)
+            val monitor = f("MonitorFromWindow").invokePointer(arrayOf(h, 2))  // the nearest
+            val m = com.sun.jna.Memory(40); m.clear(); m.setInt(0, 40); f("GetMonitorInfoW").invokeInt(arrayOf(monitor, m))
+            f("SetWindowLongPtrW").invokeLong(arrayOf(h, styleAt, style and frame.inv()))
+            f("SetWindowPos").invokeInt(arrayOf(h, com.sun.jna.Pointer.NULL, m.getInt(4), m.getInt(8), m.getInt(12) - m.getInt(4), m.getInt(16) - m.getInt(8), changed or noOwner or show))
+        } else {
+            val b = framed ?: return@runCatching
+            framed = null
+            f("SetWindowLongPtrW").invokeLong(arrayOf(h, styleAt, b.style))
+            if (b.zoomed) { f("ShowWindow").invokeInt(arrayOf(h, 9)); f("ShowWindow").invokeInt(arrayOf(h, 3)) }  // restored, then maximized again
+            else f("SetWindowPos").invokeInt(arrayOf(h, com.sun.jna.Pointer.NULL, b.x, b.y, b.w, b.h, changed or noOwner or show))
+        }
+    }.isSuccess
+}
+
+private var unframed: Long? = null
+/** Windows: the window without its title bar and border where it stays put (the small one over the others), or with them again. */
+fun windowsFrame(window: java.awt.Window, shown: Boolean) {
+    if (!System.getProperty("os.name").startsWith("Win")) return
+    runCatching {
+        val u = com.sun.jna.NativeLibrary.getInstance("user32"); val h = com.sun.jna.Native.getComponentPointer(window)
+        val styleAt = -16; val frame = 0x00C00000L or 0x00040000L  // GWL_STYLE; WS_CAPTION | WS_THICKFRAME
+        if (!shown) {
+            if (unframed != null) return@runCatching
+            val style = u.getFunction("GetWindowLongPtrW").invokeLong(arrayOf(h, styleAt)); unframed = style
+            u.getFunction("SetWindowLongPtrW").invokeLong(arrayOf(h, styleAt, style and frame.inv()))
+        } else {
+            val style = unframed ?: return@runCatching; unframed = null
+            u.getFunction("SetWindowLongPtrW").invokeLong(arrayOf(h, styleAt, style))
+        }
+        // SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_FRAMECHANGED: the same place and size, drawn anew.
+        u.getFunction("SetWindowPos").invokeInt(arrayOf(h, com.sun.jna.Pointer.NULL, 0, 0, 0, 0, 0x0002 or 0x0001 or 0x0004 or 0x0020))
+    }
+}
+
+/** Run on the Mac's own main thread, where its windows must be touched. */
+private interface OnMain : com.sun.jna.Callback { fun invoke(context: com.sun.jna.Pointer?) }
+private val onMain = java.util.Collections.synchronizedList(ArrayList<OnMain>())
+/**
+ * The Mac's three window buttons (close, minimize, zoom), shown or not: the small window over the others is the video
+ * alone, with buttons of its own. The window is found by its title, StreamLah.
+ */
+fun macButtons(shown: Boolean) {
+    if (!System.getProperty("os.name").startsWith("Mac")) return
+    runCatching {
+        val objc = com.sun.jna.NativeLibrary.getInstance("objc"); val send = objc.getFunction("objc_msgSend")
+        fun sel(n: String) = objc.getFunction("sel_registerName").invokePointer(arrayOf(n))
+        fun cls(n: String) = objc.getFunction("objc_getClass").invokePointer(arrayOf(n))
+        fun p(to: com.sun.jna.Pointer?, s: String, vararg a: Any?) = send.invokePointer(arrayOf(to, sel(s), *a))
+        val job = object : OnMain {
+            override fun invoke(context: com.sun.jna.Pointer?) {
+                runCatching {
+                    val windows = p(p(cls("NSApplication"), "sharedApplication"), "windows")
+                    val count = send.invokeLong(arrayOf(windows, sel("count")))
+                    for (i in 0 until count) {
+                        val w = p(windows, "objectAtIndex:", i)
+                        val title = p(p(w, "title"), "UTF8String")?.getString(0) ?: continue
+                        if (title != "StreamLah") continue
+                        for (b in 0..2) p(w, "standardWindowButton:", b.toLong())?.let { send.invokeVoid(arrayOf(it, sel("setHidden:"), if (shown) 0.toByte() else 1.toByte())) }
+                    }
+                }
+                onMain.remove(this)
+            }
+        }
+        onMain.add(job)
+        val system = com.sun.jna.NativeLibrary.getInstance("System")
+        system.getFunction("dispatch_async_f").invokeVoid(arrayOf(system.getGlobalVariableAddress("_dispatch_main_q"), com.sun.jna.Pointer.NULL, job))
+    }
+}
+
+/** A Mac's size of two numbers, handed as it is (not as a pointer). */
+@com.sun.jna.Structure.FieldOrder("width", "height")
+open class MacSize(@JvmField var width: Double = 0.0, @JvmField var height: Double = 0.0) : com.sun.jna.Structure() { class ByValue(w: Double = 0.0, h: Double = 0.0) : MacSize(w, h), com.sun.jna.Structure.ByValue }
+/**
+ * The Mac keeps the window named StreamLah in the shape [ratio] (width over height) while it is made larger or smaller,
+ * as its own picture in picture does; null lets it take any shape again.
+ */
+fun macShape(ratio: Double?) {
+    if (!System.getProperty("os.name").startsWith("Mac")) return
+    runCatching {
+        val objc = com.sun.jna.NativeLibrary.getInstance("objc"); val send = objc.getFunction("objc_msgSend")
+        fun sel(n: String) = objc.getFunction("sel_registerName").invokePointer(arrayOf(n))
+        fun p(to: com.sun.jna.Pointer?, s: String, vararg a: Any?) = send.invokePointer(arrayOf(to, sel(s), *a))
+        val job = object : OnMain {
+            override fun invoke(context: com.sun.jna.Pointer?) {
+                runCatching {
+                    val windows = p(p(objc.getFunction("objc_getClass").invokePointer(arrayOf("NSApplication")), "sharedApplication"), "windows")
+                    for (i in 0 until send.invokeLong(arrayOf(windows, sel("count")))) {
+                        val w = p(windows, "objectAtIndex:", i)
+                        if (p(p(w, "title"), "UTF8String")?.getString(0) != "StreamLah") continue
+                        // Any shape again is the same as growing a point at a time.
+                        if (ratio != null) send.invokeVoid(arrayOf(w, sel("setAspectRatio:"), MacSize.ByValue(ratio, 1.0)))
+                        else send.invokeVoid(arrayOf(w, sel("setResizeIncrements:"), MacSize.ByValue(1.0, 1.0)))
+                    }
+                }
+                onMain.remove(this)
+            }
+        }
+        onMain.add(job)
+        val system = com.sun.jna.NativeLibrary.getInstance("System")
+        system.getFunction("dispatch_async_f").invokeVoid(arrayOf(system.getGlobalVariableAddress("_dispatch_main_q"), com.sun.jna.Pointer.NULL, job))
+    }
+}
+
 fun darkTitle(window: java.awt.Window) {
     if (!System.getProperty("os.name").startsWith("Win")) return
     runCatching {

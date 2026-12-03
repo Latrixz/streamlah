@@ -1,5 +1,7 @@
 package com.streamlah
 
+import androidx.compose.ui.unit.sp
+
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearEasing
@@ -186,7 +188,8 @@ fun Banner(titles: List<Title>, nav: Nav, edge: Dp, modifier: Modifier = Modifie
         // For what lies over it.
         Box(Modifier.size(w, h).drawBehind { drawRect(Brush.verticalGradient(0f to Ink.base.copy(alpha = .55f), .22f to Color.Transparent, .5f to Color.Transparent, .88f to Ink.base.copy(alpha = .6f), 1f to Color.Transparent)) })
         Column(Modifier.size(w, h).padding(start = edge, end = edge, bottom = 10.dp), Arrangement.Bottom) {
-            Txt(t.name, type.hero, line(0), 2)
+            // A phone's screen is narrow: the name smaller, so a long one keeps to two lines and leaves the picture seen.
+            Txt(t.name, type.hero.copy(fontSize = 30.sp, lineHeight = 33.sp, letterSpacing = (-0.5).sp), line(0), 2)
             Meta(details?.title ?: t, details?.minutes, line(1).padding(top = 8.dp))
             Row(Modifier.padding(top = 14.dp), Arrangement.spacedBy(18.dp), Alignment.CenterVertically) {
                 Row(Modifier.background(Ink.pandan, RoundedCornerShape(23.dp)).height(46.dp).padding(horizontal = 20.dp), Arrangement.spacedBy(9.dp), Alignment.CenterVertically) { Icon(Icons.play, 18.dp, Ink.on); Txt(tr("Watch"), type.label.copy(color = Ink.on)) }
