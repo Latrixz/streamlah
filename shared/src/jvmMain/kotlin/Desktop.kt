@@ -41,7 +41,7 @@ class DesktopPlatform(private val dir: File, private val engineJars: File, priva
     override fun network(prefs: Prefs) { mirror = prefs.mirror }
     override val hasDns = false
     private val scripts by lazy { Scripts(http) }
-    override suspend fun nuvio(polyfill: String, code: String, id: String, tmdbKey: String, call: String, timeoutMs: Long) = scripts.nuvio(polyfill, code, id, "{}", tmdbKey, call, timeoutMs)
+    override suspend fun nuvio(polyfill: String, code: String, id: String, settings: String, tmdbKey: String, call: String, timeoutMs: Long) = scripts.nuvio(polyfill, code, id, settings, tmdbKey, call, timeoutMs)
     override fun bars(light: Boolean, hidden: Boolean) {}
     private val web = WebHelper(scope, dir)
     private val browsing = Browsing(web, scope, ::now) { method, params -> runCatching { Json.parseToJsonElement(engine(buildJsonObject { put("id", 1); put("method", method); put("params", params) }.toString())).jsonObject }.getOrNull() }
@@ -56,7 +56,7 @@ class DesktopPlatform(private val dir: File, private val engineJars: File, priva
     override val canSignIn get() = web.there
     override suspend fun signIn(name: String, url: String, back: String) = browsing.signIn(name, url, back)
     override fun socket(url: String, onText: (String) -> Unit, onEnd: (Int) -> Unit) = openSocket(http, url, onText, onEnd)
-    override val deviceName = (if (System.getProperty("os.name").startsWith("Mac")) "Mac" else "Windows") + " · StreamLah"
+    override val deviceName = System.getProperty("os.name").let { if (it.startsWith("Mac")) "Mac" else if (it.startsWith("Win")) "Windows" else "Linux" } + " · StreamLah"
     override suspend fun unzip(bytes: ByteArray) = withContext(Dispatchers.IO) {
         val out = ArrayList<Pair<String, ByteArray>>()
         runCatching { java.util.zip.ZipInputStream(bytes.inputStream()).use { z ->
@@ -73,10 +73,12 @@ class DesktopPlatform(private val dir: File, private val engineJars: File, priva
     @Synchronized private fun process(): Process = process?.takeIf { it.isAlive } ?: run {
         // A packaged app has no java of its own to call: it starts itself as the engine.
         val java = File(System.getProperty("java.home"), if (System.getProperty("os.name").startsWith("Win")) "bin/java.exe" else "bin/java")
-        val self = ProcessHandle.current().info().command().orElse("")
+        // The launcher itself: on Linux the process says it is java, and the launcher is bin/StreamLah beside lib/app/resources.
+        val linuxLauncher = System.getProperty("compose.application.resources.dir")?.let { File(it, "../../../bin/StreamLah").canonicalFile }?.takeIf { onLinux && it.canExecute() }
+        val self = linuxLauncher?.path ?: ProcessHandle.current().info().command().orElse("")
         val line = if (java.exists() && engineJars.listFiles().orEmpty().any { it.extension == "jar" }) listOf(java.path, "-Xmx512m", "-Dfile.encoding=UTF-8", "-cp", "${engineJars.path}${File.separator}*", "dev.akash.cs3engine.jvm.MainKt", "--stdio", File(dir, "engine").path) else listOf(self, "--engine", File(dir, "engine").path)
-        ProcessBuilder(line)
-            .redirectError(ProcessBuilder.Redirect.DISCARD).start().also { p ->
+        ProcessBuilder(line).apply { fresh() }
+            .redirectError(System.getenv("STREAMLAH_ENGINE_LOG")?.let { ProcessBuilder.Redirect.appendTo(File(it)) } ?: ProcessBuilder.Redirect.DISCARD).start().also { p ->
                 process = p
                 Runtime.getRuntime().addShutdownHook(Thread { p.destroy() })
                 Thread { p.inputStream.bufferedReader(Charsets.UTF_8).forEachLine(::onLine); waiting.values.forEach { it.completeExceptionally(IOException("The engine stopped")) }; waiting.clear() }.apply { isDaemon = true }.start()
@@ -176,9 +178,38 @@ class DesktopPlatform(private val dir: File, private val engineJars: File, priva
     override val version = APP_VERSION
     override val updatesFrom: String? get() = System.getProperty("streamlah.updates")
     private val onMac = System.getProperty("os.name").startsWith("Mac")
-    override fun updateFile(names: List<String>) = names.firstOrNull { if (onMac) Regex("streamlah-macos-.*\\.zip").matches(it) else Regex("streamlah-windows-x64-.*\\.zip").matches(it) }
+    private val onLinux = System.getProperty("os.name").startsWith("Linux")
+    /** The AppImage this runs from, if it does: the one file a Linux update replaces. */
+    private val appImage get() = System.getenv("APPIMAGE")?.let { java.io.File(it) }?.takeIf { it.isFile }
+    private val linuxArch = if (System.getProperty("os.arch").let { it == "aarch64" || it == "arm64" }) "arm64" else "x64"
+    override fun updateFile(names: List<String>) = names.firstOrNull {
+        if (onMac) Regex("streamlah-macos-.*\\.zip").matches(it)
+        else if (onLinux) appImage != null && Regex("streamlah-linux-$linuxArch-.*\\.AppImage").matches(it)
+        else Regex("streamlah-windows-x64-.*\\.zip").matches(it)
+    }
     /** The new one comes down beside the app; once this one has closed, a small script puts it in its place and opens it. */
+    /** Linux: the new AppImage beside the old one, then in its place (a running file can be replaced there), and opened. */
+    private fun updateAppImage(url: String, told: (Float) -> Unit): String? {
+        val now = appImage ?: return cantUpdateHere()
+        val dir = now.parentFile ?: return cantUpdateHere()
+        if (!dir.canWrite()) return cantWriteHere()
+        val next = java.io.File(dir, ".${now.name}.new")
+        http.newCall(okhttp3.Request.Builder().url(url).header("User-Agent", "StreamLah/$APP_VERSION").build()).execute().use { r ->
+            if (!r.isSuccessful) return tr("The update didn't download")
+            val total = r.body.contentLength(); var got = 0L
+            r.body.byteStream().use { i -> next.outputStream().use { o -> val b = ByteArray(256 * 1024); while (true) { val n = i.read(b); if (n < 0) break; o.write(b, 0, n); got += n; if (total > 0) told(got.toFloat() / total) } } }
+        }
+        next.setExecutable(true, false)
+        if (!next.renameTo(now)) { next.delete(); return cantWriteHere() }
+        // The engine and the web helper go first; the new version starts once this one is gone (else it would hand itself to it).
+        ProcessHandle.current().descendants().forEach { it.destroy() }
+        ProcessBuilder("/bin/sh", "-c", "while kill -0 ${ProcessHandle.current().pid()} 2>/dev/null; do sleep 0.2; done; exec \"$0\"", now.path).apply { fresh() }.inheritIO().start()
+        Thread { Thread.sleep(2500); Runtime.getRuntime().halt(0) }.apply { isDaemon = true }.start()
+        kotlin.system.exitProcess(0)
+    }
+
     override suspend fun update(url: String, told: (Float) -> Unit): String? = withContext(Dispatchers.IO) {
+        if (onLinux) return@withContext updateAppImage(url, told)
         val self = ProcessHandle.current().info().command().orElse("")
         val home = if (onMac) self.substringBefore("/Contents/MacOS/", "").takeIf { it.endsWith(".app") } else java.io.File(self).parentFile?.takeIf { java.io.File(it, "StreamLah.exe").exists() }?.path
         if (home.isNullOrEmpty()) return@withContext cantUpdateHere()
@@ -240,6 +271,15 @@ mv "$home" "$home.old" && /usr/bin/ditto "${app.path}" "$home" && rm -rf "$home.
         }
         return true
     }
+    override fun pickText(onPicked: (String) -> Unit): Boolean {
+        javax.swing.SwingUtilities.invokeLater {
+            val d = java.awt.FileDialog(null as java.awt.Frame?, "", java.awt.FileDialog.LOAD)
+            d.isVisible = true
+            val f = d.file?.let { File(d.directory, it) }
+            if (f != null && f.isFile && f.length() < 20_000_000) { val text = f.readText(); scope.launch { onPicked(text) } }
+        }
+        return true
+    }
     override fun fullScreen(on: Boolean) {}
     override var full by mutableStateOf(false)
     override fun toggleFull() { full = !full }
@@ -264,10 +304,18 @@ mv "$home" "$home.old" && /usr/bin/ditto "${app.path}" "$home" && rm -rf "$home.
         val p = player as MpvVideo
         MpvPicture(p, modifier)
         val playing = p.playing
-        DisposableEffect(playing) { val awake = if (playing) stayAwake() else null; onDispose { awake?.destroy() } }
+        DisposableEffect(playing) { val awake = if (playing) stayAwake() else null; onDispose { awake?.descendants()?.forEach { it.destroy() }; awake?.destroy() } }
     }
     /** The screen stays on while a video plays. */
-    private fun stayAwake(): Process? = if (System.getProperty("os.name").startsWith("Mac")) runCatching { ProcessBuilder("/usr/bin/caffeinate", "-d", "-w", ProcessHandle.current().pid().toString()).start() }.getOrNull() else null
+    private fun stayAwake(): Process? {
+        val pid = ProcessHandle.current().pid().toString()
+        if (System.getProperty("os.name").startsWith("Mac")) return runCatching { ProcessBuilder("/usr/bin/caffeinate", "-d", "-w", pid).start() }.getOrNull()
+        if (!System.getProperty("os.name").startsWith("Linux")) return null
+        // GNOME's own, else systemd's (KDE and most others), held for as long as the app lives or until stopped.
+        val hold = arrayOf("tail", "--pid=$pid", "-f", "/dev/null")
+        return listOf(listOf("gnome-session-inhibit", "--inhibit", "idle", "--reason", "Playing a video", *hold), listOf("systemd-inhibit", "--what=idle", "--who=StreamLah", "--why=Playing a video", *hold))
+            .firstNotNullOfOrNull { c -> runCatching { ProcessBuilder(c).redirectErrorStream(true).redirectOutput(ProcessBuilder.Redirect.DISCARD).start().takeIf { p -> !p.waitFor(400, java.util.concurrent.TimeUnit.MILLISECONDS) } }.getOrNull() }
+    }
 }
 
 /** Whether what it is packed with works: the engine answers, and the player shows [video]. */
@@ -291,3 +339,6 @@ fun darkTitle(window: java.awt.Window) {
         put(20, 1); put(35, 0x000F0C0B); put(36, 0x00E8F1F5)
     }
 }
+
+/** A launcher started by the app is a launcher of its own: told otherwise (Linux), it runs as plain java and ignores its settings. */
+internal fun ProcessBuilder.fresh() { environment().remove("_JPACKAGE_LAUNCHER") }

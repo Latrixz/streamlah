@@ -33,6 +33,7 @@ sealed interface Screen {
     class Extensions(kind: Kind = Kind.CloudStream) : Screen { var kind by mutableStateOf(kind); var opened by mutableStateOf<String?>(null) }
     class InList(val url: String) : Screen
     class InNuvio(val url: String) : Screen
+    class InScraper(val url: String, val id: String) : Screen
     class Setting(val page: Part) : Screen
     class InCategory(val source: Source, val category: Category) : Screen {
         var filters by mutableStateOf(mapOf<String, String>())
@@ -43,6 +44,8 @@ sealed interface Screen {
     /** One title's downloads. */
     class Downloaded(val title: Title) : Screen { var opened by mutableStateOf<String?>(null) }
     data object PickSource : Screen
+    /** Each source tried: home page, a title, its links. */
+    data object CheckSources : Screen
     data object Profiles : Screen
     class EditProfile(val id: String?) : Screen
     /** Keeps what it loaded and where the person was, for coming back from the player. */
@@ -173,9 +176,11 @@ fun App(store: Store) {
                     is Screen.Extensions -> kept.SaveableStateProvider("extensions") { ExtensionsScreen(top, nav) }
                     is Screen.InList -> kept.SaveableStateProvider("list:" + top.url) { ListScreen(top, nav) }
                     is Screen.InNuvio -> kept.SaveableStateProvider("nuvio:" + top.url) { NuvioScreen(top, nav) }
+                    is Screen.InScraper -> kept.SaveableStateProvider("scraper:" + top.url + "|" + top.id) { ScraperScreen(top, nav) }
                     is Screen.Setting -> kept.SaveableStateProvider("setting:" + top.page) { SettingPage(top.page, nav) }
                     is Screen.Downloaded -> kept.SaveableStateProvider("downloaded:" + top.title.key) { DownloadedScreen(top, nav) }
                     Screen.PickSource -> SourcePicker(nav)
+                    Screen.CheckSources -> SourceCheckScreen(nav)
                     is Screen.Listing -> kept.SaveableStateProvider("list:${nav.stack.size}:${top.name}") { ListingScreen(top, nav) }
                     is Screen.InCategory -> kept.SaveableStateProvider("category:${nav.stack.size}:${top.category.id}") { CategoryScreen(top, nav) }
                     Screen.Profiles -> ProfilesScreen(nav)
@@ -229,7 +234,7 @@ fun App(store: Store) {
             }
             if (store.entered && nav.stack.lastOrNull() !is Screen.Play && nav.party == null) lobby(store.party)?.let { words -> // Not a place for a remote to go: the rail has the way in.
                 Row((if (wide) Modifier.align(Alignment.TopEnd).clearOfTop().padding(top = 20.dp, start = 20.dp, end = 24.dp) else Modifier.align(Alignment.BottomCenter).padding(start = 20.dp, end = 20.dp, bottom = 96.dp)).widthIn(max = 420.dp).pointerInput(Unit) { detectTapGestures { nav.partyPlay = null; nav.party = PartyView.Room } }.background(Color(0xF2101319), RoundedCornerShape(24.dp)).padding(horizontal = 20.dp, vertical = 12.dp), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) { Icon(Icons.people, 18.dp, Color(0xFFC7F24A)); Txt(words, LocalType.current.label.copy(color = Color(0xFFF5F1E8)), maxLines = 2) } }
-            nav.party?.let { PartyDrawer(nav, it) }
+            Slides(nav.party) { v, slide -> PartyDrawer(nav, v, slide) }
             nav.tip?.let { (name, url) -> LinkPanel(name, url, { store.platform.openPage(url) }) { nav.tip = null; nav.closedSheet++ } }
             nav.link?.let { (name, url) -> LinkPanel(name, url) { nav.link = null; nav.closedSheet++ } }
             Notice(store, Modifier.align(Alignment.BottomCenter))

@@ -75,7 +75,7 @@ interface Platform {
     fun network(prefs: Prefs)
     val hasDns: Boolean
     /** Runs a Nuvio scraper; its answer as JSON. */
-    suspend fun nuvio(polyfill: String, code: String, id: String, tmdbKey: String, call: String, timeoutMs: Long): String
+    suspend fun nuvio(polyfill: String, code: String, id: String, settings: String, tmdbKey: String, call: String, timeoutMs: Long): String
     /** The system's own signs, dark on a [light] screen, or not there at all. */
     fun bars(light: Boolean, hidden: Boolean)
     /** Sites that wait for a person. */
@@ -113,10 +113,14 @@ interface Platform {
     /** Where a file is now that was kept by its whole path. */
     fun here(path: String): String = path
     val hasWindow: Boolean
+    /** Extensions run as on Android itself: their own screens open as they were made, Compose ones too. */
+    val androidHost: Boolean get() = false
     /** False where nothing here opens pages. */
     fun openPage(url: String): Boolean
     /** Asks for a file of the person's; false when the device has nothing to choose one with. */
     fun pickSubtitle(onPicked: (Subtitle) -> Unit): Boolean
+    /** Asks for a text file (a backup from another app) and gives its text; false when nothing here chooses files. */
+    fun pickText(onPicked: (String) -> Unit): Boolean = false
     /** Hides the system's own bars while a video plays. */
     fun fullScreen(on: Boolean)
     /** A computer's window, filling the screen or not; and how loud this app is, 0 to 1. */

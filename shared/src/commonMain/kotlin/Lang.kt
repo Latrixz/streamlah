@@ -44,7 +44,7 @@ fun counted(n: Int, what: String) = if (n == 1) tr("{1} $what", n) else tr("{1} 
 
 /** Words that are data in the code and are said on the screen: the languages have these, too. */
 fun spokenData(): Set<String> = genres.keys + animeGenres + exploreLanguages.values + languagesOf.keys + encodings.keys + kinds.map { it.first } + phrases +
-    listOf("episode", "extension", "source", "scraper", "catalog", "title").flatMap { listOf("{1} $it", "{1} ${it}s") } + listOf("Completed", "Ongoing", "Released", "Ended", "Returning Series", "Not out yet", "Canceled", "In Production", "Post Production", "Planned", "Live", "Anime", "Me", "The system's", "Another address", "Multi-language", "Other") +
+    listOf("episode", "extension", "source", "scraper", "catalog", "title", "stream").flatMap { listOf("{1} $it", "{1} ${it}s") } + listOf("Completed", "Ongoing", "Released", "Ended", "Returning Series", "Not out yet", "Canceled", "In Production", "Post Production", "Planned", "Live", "Anime", "Me", "The system's", "Another address", "Multi-language", "Other") +
     Tab.entries.map { it.word } + Panel.entries.map { it.word } + Fit.entries.map { it.word } + Graphics.entries.map { it.word } + Names.entries.map { it.word } + Room.entries.map { it.word } + Accent.entries.map { it.word } +
     Hide.entries.flatMap { listOf(it.word, it.more) } + Swipe.entries.map { it.word } + Tint.entries.map { it.word } + Edge.entries.map { it.word } + Letters.entries.map { it.word } + SkipKind.entries.map { it.word } + Reach.entries.map { it.word } + Part.entries.map { it.word } +
     Kindof.entries.map { it.word } + PartyProblem.entries.map { it.said } + SubtitlePlace.entries.map { it.more } + Tracker.entries.map { it.more } + playerGroups()

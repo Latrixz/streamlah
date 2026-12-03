@@ -40,3 +40,17 @@ tasks.register<Sync>("windowsJars") {
     // Two jars may share a name.
     eachFile { if (!name.startsWith("desktopApp")) name = name.removeSuffix(".jar") + "-" + (n++) + ".jar" }
 }
+
+// Linux, put together on a Mac too: tools/linux.sh takes these (-Parch=x64 or arm64).
+val linuxArch = (findProperty("arch") as String?) ?: "x64"
+val linuxOnly by configurations.creating
+dependencies { linuxOnly("org.jetbrains.compose.desktop:desktop-jvm-linux-$linuxArch:${org.jetbrains.compose.ComposeBuildConfig.composeVersion}") }
+tasks.register<Sync>("linuxJars") {
+    into(layout.buildDirectory.dir("linux-$linuxArch/jars"))
+    from(tasks.named("jar"))
+    from(configurations.runtimeClasspath.map { c -> c.filter { "macos" !in it.name } })
+    from(linuxOnly)
+    duplicatesStrategy = DuplicatesStrategy.INCLUDE
+    var n = 0
+    eachFile { if (!name.startsWith("desktopApp")) name = name.removeSuffix(".jar") + "-" + (n++) + ".jar" }
+}

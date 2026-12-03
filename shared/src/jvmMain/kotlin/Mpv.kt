@@ -35,12 +35,18 @@ internal interface LibMpv : Library {
     companion object {
         /** Null where the library isn't there. */
         val it: LibMpv? by lazy {
+            // mpv only starts with numbers written the C way; on Linux, Java has set them to the system's language.
+            if (System.getProperty("os.name").startsWith("Linux")) runCatching { (Native.load("c", CLib::class.java) as CLib).setlocale(1 /* LC_NUMERIC */, "C") }
             val dir = File(System.getProperty("streamlah.native") ?: System.getProperty("compose.application.resources.dir")?.let { "$it/native" } ?: ".")
-            val file = listOf("libmpv.dylib", "libmpv-2.dll", "mpv-2.dll", "libmpv.so.2").map { File(dir, it) }.firstOrNull { it.exists() }
-            runCatching { Native.load(file?.path ?: "mpv", LibMpv::class.java, mapOf(Library.OPTION_STRING_ENCODING to "UTF-8")) as LibMpv }.onFailure { System.err.println("mpv: $it") }.getOrNull()
+            val file = listOf("libmpv.dylib", "libmpv-2.dll", "mpv-2.dll", "libmpv.so.2", "libmpv.so.1").map { File(dir, it) }.firstOrNull { it.exists() }
+            // Linux: the library bundled with the app (its folder on the library path), or the system's.
+            val names = if (file != null) listOf(file.path) else listOf("mpv", "libmpv.so.2", "libmpv.so.1")
+            names.firstNotNullOfOrNull { n -> runCatching { Native.load(n, LibMpv::class.java, mapOf(Library.OPTION_STRING_ENCODING to "UTF-8")) as LibMpv }.onFailure { System.err.println("mpv ($n): $it") }.getOrNull() }
         }
     }
 }
+
+internal interface CLib : Library { fun setlocale(category: Int, locale: String?): Pointer? }
 
 /** (type, data) pairs for the render calls, ended by a zero. */
 private class Params(vararg pairs: Pair<Int, Pointer?>) {

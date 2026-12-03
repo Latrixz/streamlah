@@ -21,6 +21,13 @@ class ScriptsTest {
         val t = System.currentTimeMillis(); assertTrue("too long" in run("module.exports={getStreams:async function(){while(true){}}}", ms = 1200)); assertTrue(System.currentTimeMillis() - t < 8000)
     }
     @Test fun nothingOfThisNetwork() { val r = run("module.exports={getStreams:async function(){var x=await fetch('http://127.0.0.1:1/');return [{ok:x.ok,s:x.statusText}]}}"); assertTrue("\"ok\":false" in r, r); assertTrue("this network" in r, r) }
+    @Test fun settingsForm() {
+        val r = run("module.exports={onSettings:async function(){return [{type:'header',label:'Quality'},{type:'text',key:'cookie',label:'Cookie',isPassword:true},{type:'toggle',key:'hd',label:'HD',default:SCRAPER_SETTINGS.a==='b'},{type:'select',name:'m',label:'Mirror',options:[{label:'One',value:'1'},'2']},{type:'select',key:'none',options:[]},{type:'button',key:'x'}]}}", nuvioFormCall)
+        val f = parseScraperForm(r).getOrThrow()
+        assertEquals(listOf("header", "text", "toggle", "select"), f.map { it.type }); assertTrue(f[1].secret); assertEquals("true", f[2].default.toString()); assertEquals(listOf("One" to "1", "2" to "2"), f[3].options); assertEquals("m", f[3].key)
+        assertEquals(emptyList(), parseScraperForm(run("module.exports={getStreams:async()=>[]}", nuvioFormCall)).getOrThrow())
+        assertEquals("boom", parseScraperForm(run("module.exports={onSettings:function(){throw new Error('boom')}}", nuvioFormCall)).exceptionOrNull()?.message)
+    }
     @Test fun lists() {
         assertEquals("https://a.b/manifest.json", nuvioAddress("nuvio://a.b/")); assertEquals("https://a.b/c/manifest.json", nuvioAddress("a.b/c")); assertEquals("https://a/x.json?y", nuvioAddress("https://a/x.json?y#z"))
         assertEquals("https://a/b/providers/x%20y.js", scraperAddress("https://a/b/manifest.json?q", "providers/x y.js"))

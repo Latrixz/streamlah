@@ -498,3 +498,19 @@ fun CategoryTile(name: String, index: Int, modifier: Modifier = Modifier, onClic
         Txt(name, type.label.copy(color = Color.White))
     }
 }
+
+/** A panel that comes in from the side, or from below on a phone held upright, and goes back the same way; what is behind it darkens softly. [content] puts the slide on the panel itself. */
+@Composable
+fun <T : Any> BoxScope.Slides(value: T?, content: @Composable BoxScope.(T, Modifier) -> Unit) {
+    // What it showed stays while it goes.
+    var last by remember { mutableStateOf(value) }
+    if (value != null) last = value
+    val wide = LocalWide.current
+    androidx.compose.animation.AnimatedVisibility(value != null, Modifier.matchParentSize(), enter = androidx.compose.animation.fadeIn(androidx.compose.animation.core.tween(220)), exit = androidx.compose.animation.fadeOut(androidx.compose.animation.core.tween(200))) {
+        val slide = Modifier.animateEnterExit(
+            enter = if (wide) androidx.compose.animation.slideInHorizontally(androidx.compose.animation.core.tween(260, easing = androidx.compose.animation.core.FastOutSlowInEasing)) { it } else androidx.compose.animation.slideInVertically(androidx.compose.animation.core.tween(280, easing = androidx.compose.animation.core.FastOutSlowInEasing)) { it },
+            exit = if (wide) androidx.compose.animation.slideOutHorizontally(androidx.compose.animation.core.tween(200)) { it } else androidx.compose.animation.slideOutVertically(androidx.compose.animation.core.tween(220)) { it },
+        )
+        Box(Modifier.fillMaxSize()) { last?.let { content(it, slide) } }
+    }
+}

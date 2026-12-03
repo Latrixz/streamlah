@@ -23,4 +23,7 @@ dependencies {
     api("androidx.preference:preference-ktx:1.2.1")
     api("com.google.android.material:material:1.14.0")
     api("androidx.recyclerview:recyclerview:1.4.0")
+    // Extensions that draw their settings with Compose use CloudStream's Material 3 (StreamPlay's CsSettingsDialog).
+    // Of the app's Compose version (1.12): only there for them, so kept whole by consumer-rules.pro.
+    implementation("androidx.compose.material3:material3:1.5.0")
 }

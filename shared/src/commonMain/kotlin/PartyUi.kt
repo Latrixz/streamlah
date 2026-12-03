@@ -48,13 +48,13 @@ fun lobby(p: Party): String? {
 
 /** Beside the page or the video: the room, or its chat. */
 @Composable
-fun BoxScope.PartyDrawer(nav: Nav, view: PartyView) {
+fun BoxScope.PartyDrawer(nav: Nav, view: PartyView, slide: Modifier = Modifier) {
     val store = LocalStore.current; val wide = LocalWide.current
     fun close() { nav.party = null; nav.closedSheet++ }
     store.platform.BackHandler(true, ::close)
     Box(Modifier.fillMaxSize().clickable(null, null) { close() }.focusProperties { canFocus = false })
     val shape = if (wide) RoundedCornerShape(topStart = 24.dp, bottomStart = 24.dp) else RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp)
-    Column((if (wide) Modifier.align(Alignment.CenterEnd).fillMaxHeight().width(392.dp) else Modifier.align(Alignment.BottomCenter).fillMaxWidth().fillMaxHeight(.66f)).imePadding().background(Color(0xFA101319), shape).border(1.dp, Color(0x1FFFFFFF), shape).pointerInput(Unit) { detectTapGestures { } }.then(if (wide) Modifier.clearOfTop() else Modifier).padding(top = 20.dp).keepsFocus()) {
+    Column((if (wide) Modifier.align(Alignment.CenterEnd).fillMaxHeight().width(392.dp) else Modifier.align(Alignment.BottomCenter).fillMaxWidth().fillMaxHeight(.66f)).then(slide).imePadding().background(Color(0xFA101319), shape).border(1.dp, Color(0x1FFFFFFF), shape).pointerInput(Unit) { detectTapGestures { } }.then(if (wide) Modifier.clearOfTop() else Modifier).padding(top = 20.dp).keepsFocus()) {
         if (view == PartyView.Chat && store.party.active) ChatView(nav, ::close) else RoomView(nav, ::close)
     }
 }

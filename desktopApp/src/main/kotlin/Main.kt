@@ -58,6 +58,7 @@ private fun Modifier.doubleClick(act: () -> Unit) = pointerInput(Unit) {
 
 /** Opens `streamlah:` links with this app, wherever it has been unpacked. Written only when it has changed. */
 private fun takeLinks() {
+    if (System.getProperty("os.name").startsWith("Linux")) return linuxLinks()
     val exe = ProcessHandle.current().info().command().orElse(null)?.takeIf { it.endsWith("StreamLah.exe", true) } ?: return
     val key = "HKCU\\Software\\Classes\\streamlah"; val opens = "\"$exe\" \"%1\""
     fun reg(vararg a: String): String { val p = ProcessBuilder("reg", *a).redirectErrorStream(true).start(); p.outputStream.close(); return p.inputStream.bufferedReader().readText() }
@@ -66,6 +67,22 @@ private fun takeLinks() {
         reg("add", key, "/ve", "/d", "URL:StreamLah", "/f"); reg("add", key, "/v", "URL Protocol", "/d", "", "/f")
         // reg's own quoting of quotes inside an argument.
         reg("add", "$key\\shell\\open\\command", "/ve", "/d", opens.replace("\"", "\\\""), "/f")
+    }
+}
+
+/** Linux: a desktop entry for this AppImage (or program), so the app is in the menu and opens `streamlah:` links. */
+private fun linuxLinks() {
+    val exe = System.getenv("APPIMAGE") ?: ProcessHandle.current().info().command().orElse(null) ?: return
+    val home = System.getenv("XDG_DATA_HOME")?.let(::File) ?: File(System.getProperty("user.home"), ".local/share")
+    val apps = File(home, "applications"); val entry = File(apps, "streamlah.desktop")
+    val icon = File(home, "icons/hicolor/256x256/apps/streamlah.png")
+    val text = "[Desktop Entry]\nType=Application\nName=StreamLah\nComment=Films, series and anime from the sources you add\nExec=\"$exe\" %u\nIcon=${icon.path}\nTerminal=false\nCategories=AudioVideo;Video;Player;\nMimeType=x-scheme-handler/streamlah;\nStartupWMClass=StreamLah\n"
+    runCatching {
+        if (entry.isFile && entry.readText() == text) return
+        apps.mkdirs(); entry.writeText(text)
+        icon.parentFile.mkdirs(); Store::class.java.getResourceAsStream("/icon.png")?.use { i -> icon.outputStream().use { i.copyTo(it) } }
+        ProcessBuilder("xdg-mime", "default", "streamlah.desktop", "x-scheme-handler/streamlah").redirectErrorStream(true).start().waitFor()
+        ProcessBuilder("update-desktop-database", apps.path).redirectErrorStream(true).start().waitFor()
     }
 }
 
@@ -98,6 +115,8 @@ private fun page(c: java.awt.Container): java.awt.Component? = c.components.firs
 
 fun main(args: Array<String>) {
     if (args.firstOrNull() == "--engine") return engine(args[1])
+    // Linux files the window under this name, which ties it to the menu entry and its icon (else "java-lang-Thread").
+    if (System.getProperty("os.name").startsWith("Linux")) runCatching { val t = java.awt.Toolkit.getDefaultToolkit(); t.javaClass.getDeclaredField("awtAppClassName").apply { isAccessible = true }.set(t, "StreamLah") }
     val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     val dir = home()
     val platform = DesktopPlatform(dir, engineJars, scope)

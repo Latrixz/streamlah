@@ -18,6 +18,7 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.launch
+import kotlinx.serialization.json.*
 
 
 enum class Kind(val label: String) { CloudStream("CloudStream"), Stremio("Stremio"), Nuvio("Nuvio") }
@@ -44,7 +45,13 @@ fun ExtensionsScreen(s: Screen.Extensions, nav: Nav) {
     }
     LaunchedEffect(Unit) { if (store.saved.repos.isNotEmpty() && store.platform.now() - store.saved.checkedAt > 60_000) store.refreshRepos(quiet = true) }
     Margins(150.dp, 70.dp) { LazyColumn(Modifier.fillMaxSize().background(Ink.base), contentPadding = PaddingValues(edge, 28.dp + barHeight(), edge, 100.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        item { PageName(tr("Extensions"), nav) }
+        item {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Box(Modifier.weight(1f)) { PageName(tr("Extensions"), nav) }
+                // However many there are, it is at hand: at the top.
+                if (s.kind == Kind.CloudStream && store.checkable.isNotEmpty()) Button(tr("Check sources"), Icons.forward) { nav.push(Screen.CheckSources) }
+            }
+        }
         item {
             Margins(24.dp, 24.dp) { LazyRow(Modifier.padding(top = 10.dp, bottom = 8.dp).focusGroup(), horizontalArrangement = Arrangement.spacedBy(10.dp), contentPadding = PaddingValues(6.dp)) {
                 items(Kind.entries) { k -> Chip(k.label, s.kind == k, if (s.kind == k) Modifier.focusRequester(first) else Modifier) { s.kind = k } }
@@ -67,7 +74,7 @@ fun ExtensionsScreen(s: Screen.Extensions, nav: Nav) {
                     val tip = store.tipOf(r)
                     Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) { Wide(
                         r.iconUrl, r.name, listOfNotNull(counted(r.plugins.size, "extension"), tr("{1} added", mine.size), if (newer > 0) tr("{1} to update", newer) else null).joinToString("  ·  "),
-                        Modifier.weight(1f).then(if (s.opened == r.url) Modifier.focusRequester(back) else Modifier),
+                        Modifier.weight(1f).then(if (s.opened == r.url) Modifier.focusRequester(back) else Modifier), r.description,
                     ) { s.opened = r.url; nav.push(Screen.InList(r.url)) }
                     // One cup for who keeps the list, however many of its extensions are in.
                     if (tip != null) { val id = r.url + " tip"; TipButton(Modifier.then(if (s.opened == id) Modifier.focusRequester(back) else Modifier), 74.dp) { s.opened = id; scope.launch { if (!store.showSupport(r)) nav.tip = tr("Buy the creator of {1} a coffee", r.name) to tip } } } }
@@ -120,11 +127,14 @@ private fun AddField(hint: String, busy: String, onAdd: suspend (String) -> Bool
 }
 
 @Composable
-private fun Wide(icon: String?, name: String, note: String, modifier: Modifier, onClick: () -> Unit) {
+private fun Wide(icon: String?, name: String, note: String, modifier: Modifier, about: String? = null, onClick: () -> Unit) {
     val type = LocalType.current
     Row(modifier.fillMaxWidth().pressable(14.dp, onClick = onClick).background(Ink.raised, RoundedCornerShape(14.dp)).padding(14.dp), Arrangement.spacedBy(16.dp), Alignment.CenterVertically) {
         Logo(icon, name, 46.dp)
-        Column(Modifier.weight(1f)) { Txt(name, type.label); Txt(note, type.small, Modifier.padding(top = 2.dp)) }
+        Column(Modifier.weight(1f)) {
+            Txt(name, type.label); Txt(note, type.small, Modifier.padding(top = 2.dp))
+            if (!about.isNullOrBlank()) Txt(about, type.small, Modifier.padding(top = 4.dp), 2)
+        }
         Icon(Icons.forward, 18.dp, Ink.mute)
     }
 }
@@ -162,6 +172,17 @@ fun ListScreen(s: Screen.InList, nav: Nav) {
             val buttons = @Composable {
                 val newer = have.values.count { store.newer(it, repo) != null }
                 if (newer > 0) Button(tr("Update {1}", newer), null, Look.Primary) { store.updateAll(repo) }
+                // All of those shown: the whole list, or a language's, or what was searched for.
+                val adding = store.adding
+                val more = store.toAdd(repo, shown)
+                val added = shown.filter { it.internalName in have }
+                if (adding != null) Row(Modifier.height(46.dp).padding(horizontal = 8.dp), Arrangement.spacedBy(10.dp), Alignment.CenterVertically) { Busy(); Txt(tr("Adding {1} of {2}", minOf(adding.first + 1, adding.second), adding.second), type.label) }
+                else if (more.isNotEmpty()) Button(tr("Add all {1}", more.size), Icons.plus) {
+                    nav.sheet = Sheet(tr("Add {1} from {2}?", counted(more.size, "extension"), repo.name), tr("They are added one after another. Those marked down are left out."), listOf(tr("Not now") to {}, tr("Add them") to { store.installAll(repo, more); Unit }))
+                }
+                if (adding == null && added.size > 1) Button(tr("Remove all {1}", added.size), look = Look.Quiet) {
+                    nav.sheet = Sheet(tr("Remove {1}?", counted(added.size, "extension")), null, listOf(tr("Keep them") to {}, tr("Remove them") to { store.removeAll(repo, added); Unit }))
+                }
                 val tip = store.tipOf(repo)
                 if (tip != null) Button(tr("Tip the creator"), Icons.coffee) { scope.launch { if (!store.showSupport(repo)) nav.tip = tr("Buy the creator of {1} a coffee", repo.name) to tip } }
                 Button(tr("Remove list"), look = Look.Quiet) {
@@ -172,7 +193,10 @@ fun ListScreen(s: Screen.InList, nav: Nav) {
                     ))
                 }
             }
-            val named = @Composable { m: Modifier -> Column(m) { Txt(repo.name, type.title); Txt(counted(repo.plugins.size, "extension") + tr("  ·  {1} added", have.size), type.small, Modifier.padding(top = 3.dp)) } }
+            val named = @Composable { m: Modifier -> Column(m) {
+                Txt(repo.name, type.title); Txt(counted(repo.plugins.size, "extension") + tr("  ·  {1} added", have.size), type.small, Modifier.padding(top = 3.dp))
+                repo.description?.let { Txt(it, type.small, Modifier.padding(top = 4.dp), 2) }
+            } }
             Row(Modifier.fillMaxWidth().padding(start = edge, end = edge, top = 24.dp, bottom = 10.dp), Arrangement.spacedBy(16.dp), Alignment.CenterVertically) {
                 BackKey(nav)
                 Logo(repo.iconUrl, repo.name, 56.dp)
@@ -217,8 +241,14 @@ private fun Extension(p: PluginInfo, repo: Repo, have: Installed?, nav: Nav, mod
             Txt(p.name, if (p.status == 0) type.label.copy(color = Ink.mute) else type.label)
             Txt(listOfNotNull(if (p.status == 0) tr("Down") else if (newer != null) tr("Update") else null, p.language?.uppercase(), p.tvTypes?.take(3)?.joinToString(", ") { typeName(it) }?.ifEmpty { null }).joinToString("  ·  "), type.small, Modifier.padding(top = 2.dp))
         }
+        // Its settings a press away, and seen to be there; removing stays behind the row's own press.
+        if (have?.hasSettings == true) Box(Modifier.background(Ink.base, RoundedCornerShape(20.dp))) { PlayerKey(Icons.settings, tr("Its settings"), 40, Ink.ivory) { onPress(p.internalName); store.openSettings(have) } }
         if (store.busy[repo.url + p.internalName] == true) Busy()
-        else Icon(if (have != null) Icons.check else Icons.plus, 20.dp, if (newer != null) Ink.chili else if (have != null) Ink.pandan else Ink.mute)
+        // Added, it can be taken out from here; asked first, as its settings go with it.
+        else if (have != null) Box(Modifier.background(Ink.base, RoundedCornerShape(20.dp))) {
+            PlayerKey(Icons.bin, tr("Remove it"), 40, Ink.ivory) { onPress(p.internalName); nav.sheet = Sheet(tr("Remove {1}?", p.name), null, listOf(tr("Keep it") to {}, tr("Remove it") to { store.toggleInstall(p, repo); Unit })) }
+        }
+        else Icon(Icons.plus, 20.dp, Ink.mute)
     }
 }
 
@@ -255,13 +285,137 @@ fun NuvioScreen(s: Screen.InNuvio, nav: Nav) {
                         Logo(x.logo, x.name, 42.dp)
                         Column(Modifier.weight(1f)) {
                             Txt(x.name, type.label)
-                            Txt(listOfNotNull(x.types.joinToString(", ") { if (it == "movie") tr("Films") else if (it == "tv") tr("Series") else it }, x.languages.take(3).joinToString(", ").ifEmpty { null }).joinToString("  ·  "), type.small, Modifier.padding(top = 2.dp))
+                            val tried = store.tested[l.url + "|" + x.id]
+                            Txt(tried ?: listOfNotNull(x.types.joinToString(", ") { if (it == "movie") tr("Films") else if (it == "tv") tr("Series") else it }, x.languages.take(3).joinToString(", ").ifEmpty { null }).joinToString("  ·  "), type.small, Modifier.padding(top = 2.dp))
                         }
                         val on = l.on(x); Txt(if (on) tr("On") else tr("Off"), type.small.copy(color = if (on) Ink.pandan else Ink.mute))
+                        // Its own settings, and a try of it.
+                        Box(Modifier.pressable(20.dp) { nav.push(Screen.InScraper(l.url, x.id)) }.size(40.dp).background(Ink.base, RoundedCornerShape(20.dp)), Alignment.Center) {
+                            Icon(Icons.settings, 18.dp, if (x.id in l.values) Ink.pandan else Ink.mute)
+                        }
                     }
                     if (line.size < columns) Spacer(Modifier.weight(1f))
                 }
             }
         } }
     }
+}
+
+/** One scraper: on or off, a try of it on a well known title, and the settings it describes for itself. */
+@Composable
+fun ScraperScreen(s: Screen.InScraper, nav: Nav) {
+    val store = LocalStore.current; val type = LocalType.current; val wide = LocalWide.current
+    val l = store.saved.nuvio.firstOrNull { it.url == s.url }; val x = l?.scrapers?.firstOrNull { it.id == s.id }
+    if (l == null || x == null) return LaunchedEffect(Unit) { nav.pop() }
+    val edge = if (wide) 56.dp else 20.dp
+    val first = remember { FocusRequester() }
+    if (store.platform.keys) LaunchedEffect(Unit) { first.take() }
+    val k = l.url + "|" + x.id
+    // What it describes, read once; null while it is asked.
+    var form by remember { mutableStateOf<Result<List<ScraperField>>?>(null) }
+    var asked by remember { mutableIntStateOf(0) }
+    LaunchedEffect(asked) { form = null; form = store.scraperForm(l, x) }
+    val fields = form?.getOrNull().orEmpty()
+    // What is changed, until it is saved; text in boxes of its own.
+    val draft = remember(fields) { mutableStateMapOf<String, JsonElement>().apply { for (f in fields) if (f.key.isNotEmpty()) (l.values[x.id]?.get(f.key) ?: f.default)?.let { put(f.key, it) } } }
+    val texts = remember(fields) { mutableMapOf<String, TextFieldState>() }
+    fun textOf(f: ScraperField) = texts.getOrPut(f.key) { TextFieldState((draft[f.key] as? JsonPrimitive)?.contentOrNull.orEmpty()) }
+    fun save() {
+        val out = buildJsonObject {
+            for (f in fields) when (f.type) {
+                "text" -> put(f.key, textOf(f).text.toString().trim())
+                "number" -> textOf(f).text.toString().trim().let { t -> t.toLongOrNull()?.let { put(f.key, it) } ?: t.toDoubleOrNull()?.let { put(f.key, it) } }
+                "toggle", "select" -> draft[f.key]?.let { put(f.key, it) }
+            }
+        }
+        store.setScraper(l, x, out); store.notice = tr("Saved")
+    }
+    val busy = store.busy["test:$k"] == true; val tried = store.tested[k]
+    // Its lines in groups, each under the header before it.
+    val groups = remember(fields) { fields.fold(mutableListOf<Pair<String?, MutableList<ScraperField>>>()) { a, f -> if (f.type == "header") a += f.label to mutableListOf() else { if (a.isEmpty()) a += null to mutableListOf(); a.last().second += f }; a }.filter { it.second.isNotEmpty() } }
+    val settable = fields.any { it.key.isNotEmpty() }
+    Column(Modifier.fillMaxSize().background(Ink.base).clearOfTop()) {
+        Margins(70.dp, 70.dp) { LazyColumn(Modifier.weight(1f).fillMaxWidth(), contentPadding = PaddingValues(edge, 24.dp, edge, 32.dp)) {
+            item {
+                Row(Modifier.widthIn(max = 760.dp).fillMaxWidth(), Arrangement.spacedBy(14.dp), Alignment.CenterVertically) {
+                    BackKey(nav)
+                    Logo(x.logo, x.name, 52.dp)
+                    Column(Modifier.weight(1f)) { Txt(x.name, type.title); Txt(listOfNotNull(l.name, x.version.ifEmpty { null }?.let { "v$it" }).joinToString("  ·  "), type.small, Modifier.padding(top = 3.dp)) }
+                }
+            }
+            if (x.about != null) item { Txt(x.about, type.small, Modifier.widthIn(max = 760.dp).padding(top = 14.dp), 4) }
+            item {
+                Card(Modifier.padding(top = 20.dp)) {
+                    val on = l.on(x)
+                    Line(tr("Asked at each Play"), null, Modifier.focusRequester(first), { store.turn(l, x) }) { Knob(on) }
+                    Rule()
+                    Line(tr("Try it"), tried ?: tr("Looks for streams for The Matrix, or Breaking Bad's first episode, with these settings"), onClick = { if (!busy) store.testScraper(l, x) },
+                        noteColour = when (store.testFound[k]) { null -> Ink.mute; true -> Ink.pandan; false -> Ink.chili }) {
+                        if (busy) Busy() else Box(Modifier.size(34.dp).background(Ink.pandan, RoundedCornerShape(17.dp)), Alignment.Center) { Icon(Icons.play, 16.dp, Ink.on) }
+                    }
+                }
+            }
+            when {
+                form == null -> item { Row(Modifier.padding(top = 26.dp), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) { Busy(); Txt(tr("Asking it for its settings…"), type.small) } }
+                form!!.isFailure -> item { Card(Modifier.padding(top = 26.dp)) { Line(tr("It didn't give its settings. Try again"), form!!.exceptionOrNull()?.message, onClick = { asked++ }) { Icon(Icons.refresh, 18.dp, Ink.mute) } } }
+                !settable -> item { Txt(tr("It has no settings of its own."), type.small, Modifier.padding(top = 26.dp, start = 4.dp)) }
+                else -> items(groups.size) { g ->
+                    val (head, lines) = groups[g]
+                    Column(Modifier.padding(top = 26.dp)) {
+                        Txt((head ?: tr("Settings")).uppercase(), type.small.copy(color = Ink.mute, letterSpacing = androidx.compose.ui.unit.TextUnit(1.2f, androidx.compose.ui.unit.TextUnitType.Sp)), Modifier.padding(start = 4.dp, bottom = 8.dp))
+                        Card {
+                            lines.forEachIndexed { i, f ->
+                                if (i > 0) Rule()
+                                when (f.type) {
+                                    "info" -> Txt(listOfNotNull(f.label.ifEmpty { null }, f.about).joinToString("\n"), type.small, Modifier.padding(16.dp), 6)
+                                    "toggle" -> { val on = (draft[f.key] as? JsonPrimitive)?.let { it.booleanOrNull ?: (it.contentOrNull == "true") } ?: false
+                                        Line(f.label, f.about, onClick = { draft[f.key] = JsonPrimitive(!on) }) { Knob(on) } }
+                                    "select" -> { val now = (draft[f.key] as? JsonPrimitive)?.contentOrNull; val at = f.options.indexOfFirst { it.second == now }
+                                        Line(f.label, f.about, onClick = { nav.sheet = Sheet(f.label, f.about, f.options.map { o -> o.first to { draft[f.key] = JsonPrimitive(o.second) } }, at) }) {
+                                            Txt(f.options.getOrNull(at)?.first ?: "", type.small.copy(color = Ink.pandan)); Icon(Icons.forward, 14.dp, Ink.mute)
+                                        } }
+                                    else -> Column(Modifier.fillMaxWidth().padding(16.dp)) {
+                                        Txt(f.label, type.label, Modifier.padding(bottom = 10.dp))
+                                        Field(textOf(f), f.hint ?: "", Modifier.fillMaxWidth(), ImeAction.Done, numeric = f.type == "number", most = 12, hidden = f.secret, ground = Ink.base) { }
+                                        if (f.about != null) Txt(f.about, type.small, Modifier.padding(top = 8.dp), 3)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        } }
+        // Saving stays at hand however long the settings are.
+        if (settable && form?.isSuccess == true) Box(Modifier.fillMaxWidth().background(Ink.raised).padding(horizontal = edge, vertical = 12.dp)) {
+            Row(Modifier.widthIn(max = 760.dp).fillMaxWidth(), Arrangement.spacedBy(10.dp, Alignment.End), Alignment.CenterVertically) {
+                Button(tr("Back to as it came"), look = Look.Quiet) { store.setScraper(l, x, JsonObject(emptyMap())); asked++ }
+                Button(tr("Save"), look = Look.Primary) { save() }
+            }
+        }
+    }
+}
+
+/** Lines that belong together, in one card. */
+@Composable
+private fun Card(modifier: Modifier = Modifier, content: @Composable ColumnScope.() -> Unit) =
+    Column(modifier.widthIn(max = 760.dp).fillMaxWidth().background(Ink.raised, RoundedCornerShape(16.dp)), content = content)
+
+@Composable
+private fun Rule() = Box(Modifier.padding(start = 16.dp).fillMaxWidth().height(1.dp).background(Ink.line))
+
+/** One line of a card: what it is, a word on it, and what it is set to at its end. */
+@Composable
+private fun Line(name: String, note: String?, modifier: Modifier = Modifier, onClick: () -> Unit, noteColour: Color = Ink.mute, end: @Composable RowScope.() -> Unit) {
+    val type = LocalType.current
+    Row(modifier.fillMaxWidth().pressable(16.dp, onClick = onClick).heightIn(min = 58.dp).padding(horizontal = 16.dp, vertical = 12.dp), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
+        Column(Modifier.weight(1f)) { Txt(name, type.label); if (note != null) Txt(note, type.small.copy(color = noteColour), Modifier.padding(top = 3.dp), 3) }
+        end()
+    }
+}
+
+/** A switch, as it is set. */
+@Composable
+private fun Knob(on: Boolean) = Box(Modifier.size(46.dp, 28.dp).background(if (on) Ink.pandan else Ink.line, RoundedCornerShape(14.dp)).padding(3.dp), if (on) Alignment.CenterEnd else Alignment.CenterStart) {
+    Box(Modifier.size(22.dp).background(if (on) Ink.on else Ink.mute, RoundedCornerShape(11.dp)))
 }

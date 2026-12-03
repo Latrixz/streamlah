@@ -21,6 +21,8 @@ export const FILES = {
   mac: /macos.*\.dmg$/,
   windows: /windows.*setup.*\.exe$/,
   windowsZip: /windows.*\.zip$/,
+  linux: /linux-x64.*\.AppImage$/,
+  linuxArm: /linux-arm64.*\.AppImage$/,
   iphone: /ios.*\.ipa$/,
 };
 export const DEVICES = [
@@ -29,6 +31,7 @@ export const DEVICES = [
   ["iphone", "🍏 iPhone / iPad"],
   ["windows", "🪟 Windows"],
   ["mac", "🍎 Mac"],
+  ["linux", "🐧 Linux"],
 ];
 
 export async function latest() {
@@ -64,6 +67,8 @@ const NAMES = {
   mac: (v) => `streamlah-macos-arm64-v${v}.dmg`,
   windows: (v) => `streamlah-windows-x64-setup-v${v}.exe`,
   windowsZip: (v) => `streamlah-windows-x64-v${v}.zip`,
+  linux: (v) => `streamlah-linux-x64-v${v}.AppImage`,
+  linuxArm: (v) => `streamlah-linux-arm64-v${v}.AppImage`,
   iphone: (v) => `streamlah-ios-unsigned-v${v}.ipa`,
 };
 export const linkOf = (tag, key) => (tag ? `${PAGE}/releases/download/${tag}/${NAMES[key](decodeURIComponent(tag).replace(/^v/, ""))}` : `${PAGE}/releases/latest`);
@@ -71,8 +76,8 @@ export const linkOf = (tag, key) => (tag ? `${PAGE}/releases/download/${tag}/${N
 export function menu() {
   return {
     text: both(
-      ["📲 <b>Install or update StreamLah</b>", "Android, Android TV, iPhone, Windows and Mac.", "Which device are you using?"],
-      ["📲 <b>安装或更新 StreamLah</b>", "支持安卓、安卓电视、iPhone、Windows 和 Mac。", "你用的是什么设备？"],
+      ["📲 <b>Install or update StreamLah</b>", "Android, Android TV, iPhone, Windows, Mac and Linux.", "Which device are you using?"],
+      ["📲 <b>安装或更新 StreamLah</b>", "支持安卓、安卓电视、iPhone、Windows、Mac 和 Linux。", "你用的是什么设备？"],
     ),
     keyboard: [...DEVICES.map(([id, label]) => [{ text: label, callback_data: `os:${id}` }]), [{ text: "❓ Help", callback_data: "os:help" }]],
   };
@@ -84,14 +89,14 @@ export function help() {
       ["❓ <b>Help</b>", "📲 <b>Install or update:</b> send /install or tap the button below.", "",
         "🔧 <b>Something not working?</b> Report it on GitHub: what you did, what happened, and your device.", "",
         "💡 <b>Quick fixes</b>",
-        "• StreamLah tells you when a new version is out, and updates itself on Android, Mac and Windows (Settings → Version checks now).",
+        "• StreamLah tells you when a new version is out, and updates itself on Android, Mac, Windows and Linux (Settings → Version checks now).",
         "• Mac won't open it: System Settings → Privacy &amp; Security → <b>Open Anyway</b>.",
         "• Android won't update: allow installs from StreamLah once, then tap Update now again.",
         "• News is posted here in the group.", "", "☕ Like StreamLah? You can support it with the button below."],
       ["❓ <b>帮助</b>", "📲 <b>安装或更新：</b>发送 /install 或点下方按钮。", "",
         "🔧 <b>遇到问题？</b>请在 GitHub 反馈：你做了什么、发生了什么、用的什么设备。", "",
         "💡 <b>常见问题</b>",
-        "• 有新版本时 StreamLah 会提示你，安卓、Mac 和 Windows 会自动更新（设置 → 版本 可立即检查）。",
+        "• 有新版本时 StreamLah 会提示你，安卓、Mac、Windows 和 Linux 会自动更新（设置 → 版本 可立即检查）。",
         "• Mac 打不开：系统设置 → 隐私与安全性 → <b>仍要打开</b>。",
         "• 安卓无法更新：先允许 StreamLah 安装应用，再点一次「立即更新」。",
         "• 更新消息会发布在本群。", "", "☕ 喜欢 StreamLah？可以点下方按钮支持我们。"],
@@ -150,6 +155,17 @@ const GUIDES = {
       "<code>xattr -cr /Applications/StreamLah.app</code>", "然后再打开（只需一次）。或：系统设置 → 隐私与安全性 → <b>仍要打开</b>。", "",
       UPDATE_ZH, "点「立即更新」：下载后会自动关闭，再以新版本打开。请把它放在「应用程序」中。"],
     buttons: [["⬇️ StreamLah for Mac (.dmg)", f(FILES.mac)]],
+  }),
+  linux: (f) => ({
+    en: ["🐧 <b>Linux</b> (Ubuntu 22.04+, Mint 21+, Debian 12, Fedora, Arch…)", "1. Download the <b>AppImage</b> below (x64 for almost every PC; arm64 only for ARM computers).",
+      "2. Allow it to run: right-click → Properties → Permissions → <b>Allow executing file as program</b>, or <code>chmod +x streamlah-linux-*.AppImage</code>",
+      "3. Open it. StreamLah adds itself to your apps menu.", "If it doesn't open: <code>sudo apt install fuse3</code> (or <code>sudo dnf install fuse3</code>).", "",
+      UPDATE_EN, "Click <b>Update now</b>: it downloads, replaces the AppImage and opens again on the new version."],
+    zh: ["🐧 <b>Linux</b>（Ubuntu 22.04+、Mint 21+、Debian 12、Fedora、Arch 等）", "1. 下载下方的 <b>AppImage</b>（大多数电脑选 x64；ARM 电脑选 arm64）。",
+      "2. 允许运行：右键 → 属性 → 权限 → <b>允许作为程序执行文件</b>，或运行 <code>chmod +x streamlah-linux-*.AppImage</code>",
+      "3. 打开即可，StreamLah 会自动加入应用菜单。", "如果打不开：<code>sudo apt install fuse3</code>（或 <code>sudo dnf install fuse3</code>）。", "",
+      UPDATE_ZH, "点「立即更新」：下载后替换 AppImage，并以新版本重新打开。"],
+    buttons: [["⬇️ StreamLah for Linux (x64)", f(FILES.linux)], ...(f(FILES.linuxArm) ? [["⬇️ ARM computers (arm64)", f(FILES.linuxArm)]] : [])],
   }),
 };
 
@@ -216,8 +232,8 @@ async function welcome(env, chatId, user) {
   const sent = await api(env, "sendMessage", {
     chat_id: chatId, parse_mode: "HTML", disable_notification: true, link_preview_options: { is_disabled: true },
     text: both(
-      [`👋 Welcome ${name} to StreamLah!`, "Tap 📲 below for step-by-step help for your device: Android, Android TV, iPhone, Windows or Mac.", "Type /install or /help here any time. Feel free to ask questions and chat 💬"],
-      [`👋 欢迎 ${name} 加入 StreamLah！`, "点下方 📲 按设备查看安装步骤：安卓、安卓电视、iPhone、Windows 或 Mac。", "随时在群里发送 /install 或 /help。欢迎提问和聊天 💬"],
+      [`👋 Welcome ${name} to StreamLah!`, "Tap 📲 below for step-by-step help for your device: Android, Android TV, iPhone, Windows, Mac or Linux.", "Type /install or /help here any time. Feel free to ask questions and chat 💬"],
+      [`👋 欢迎 ${name} 加入 StreamLah！`, "点下方 📲 按设备查看安装步骤：安卓、安卓电视、iPhone、Windows、Mac 或 Linux。", "随时在群里发送 /install 或 /help。欢迎提问和聊天 💬"],
     ),
     reply_markup: { inline_keyboard: [[{ text: "📲 How to install", callback_data: "os:menu" }]] },
   });

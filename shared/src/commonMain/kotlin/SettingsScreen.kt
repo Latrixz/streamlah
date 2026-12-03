@@ -126,6 +126,31 @@ fun SettingPage(page: Part, nav: Nav) {
                     switch(tr("Look for new episodes"), p.checkNew, tr("Of shows you are caught up with, at most every six hours")) { it.copy(checkNew = !it.checkNew) }
                     switch(tr("Suggest titles while I type"), p.hints, tr("Asks IMDb with what is in the search box")) { it.copy(hints = !it.hints) }
                     if (store.saved.searches.isNotEmpty()) item { Pick(tr("Clear my searches"), false, value = "${store.saved.searches.size}") { store.clearSearches(); store.notice = tr("Cleared") } }
+                    item { Pick(tr("Import from CloudStream"), false, note = tr("Keep watching and bookmarks from a CloudStream backup. Make one in CloudStream: Settings, Updates and Backup, Back up data")) {
+                        val picking = store.platform.pickText { text ->
+                            store.notice = tr("Importing…")
+                            scope.launch {
+                                val plan = store.planCloudStream(text)
+                                if (plan == null) { store.notice = null; nav.sheet = Sheet(tr("Import from CloudStream"), tr("That isn't a CloudStream backup"), listOf(tr("Done") to {})); return@launch }
+                                fun finish(install: Boolean) = scope.launch {
+                                    if (install) store.installAll(plan.install)
+                                    store.notice = tr("Importing…")
+                                    val said = store.importCloudStream(plan)
+                                    store.notice = null
+                                    nav.sheet = Sheet(tr("Import from CloudStream"), said, listOf(tr("Done") to {}))
+                                }
+                                if (plan.install.isEmpty()) finish(false)
+                                else {
+                                    store.notice = null
+                                    // One question: the extensions its titles come from, from the lists it uses.
+                                    nav.sheet = Sheet(tr("Install the sources it needs?"),
+                                        tr("Your CloudStream backup uses sources that aren't installed here yet: {1}", plan.install.joinToString(", ") { it.second.name }),
+                                        listOf(tr("Install and import") to { finish(true) }, tr("Import without them") to { finish(false) }))
+                                }
+                            }
+                        }
+                        if (!picking) store.notice = tr("This device has nothing to choose a file with")
+                    } }
                     item { Pick(tr("Clear what I watched"), false) {
                         nav.sheet = Sheet(tr("Clear what you watched?"), tr("Keep watching and every episode's mark go. My list stays."), listOf(tr("Keep it") to {}, tr("Clear it") to { store.clearHistory(); store.notice = tr("Cleared") }))
                     } }

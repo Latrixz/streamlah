@@ -8,7 +8,7 @@ cd "$(dirname "$0")/.."
 export JAVA_HOME="${JAVA_HOME:-$HOME/Library/Java/JavaVirtualMachines/azul-21.0.5/Contents/Home}"
 V=$(sed -n 's/.*APP_VERSION = "\([^"]*\)".*/\1/p' shared/src/commonMain/kotlin/AppVersion.kt)
 OUT="dist/v$V"; mkdir -p "$OUT"
-ONLY="${ONLY:-android mac windows iphone}"
+ONLY="${ONLY:-android mac windows linux iphone}"
 [ -f keystore.properties ] || { echo "keystore.properties missing: Android releases must be signed with the StreamLah key (~/.streamlah)" >&2; exit 1; }
 echo "StreamLah $V -> $OUT"
 
@@ -31,6 +31,9 @@ windows)
   WINJDK=${WINJDK:-$HOME/.streamlah/build/win-jdk} PY=${PY:-$HOME/.streamlah/build/venv/bin/python} sh tools/windows.sh >/dev/null
   cp desktopApp/build/windows/StreamLah-windows-x64.zip "$OUT/streamlah-windows-x64-v$V.zip"
   sh tools/windows-setup.sh "$OUT/streamlah-windows-x64-setup-v$V.exe" >/dev/null ;;
+linux)
+  # Through Docker: tools/linux.sh, which also tries each one on a plain Ubuntu.
+  for a in x64 arm64; do ARCH=$a sh tools/linux.sh "$OUT/streamlah-linux-$a-v$V.AppImage" >/dev/null; done ;;
 iphone)
   GRADLE=" " sh tools/iphone.sh device >/dev/null
   cp iosApp/build/device/StreamLah-ios-unsigned.ipa "$OUT/streamlah-ios-unsigned-v$V.ipa" ;;

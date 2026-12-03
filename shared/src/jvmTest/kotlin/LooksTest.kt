@@ -94,6 +94,18 @@ class LooksTest {
         assertTrue(s.addRepo("Csasian").await()); assertEquals(1, asked); assertEquals("L", s.saved.repos.single().name)
         val j = s.addRepo("other"); delay(500); assertTrue("busy" in s.notice!!, s.notice); j.cancel()
     }
+    @Test fun addAll() = runBlocking<Unit> {
+        val s = Store(Fake(DesktopPlatform(File("/tmp/none"), File("/tmp/none"), scope), Still(0)), scope); s.start().join()
+        s.addRepo("csasian").join(); val r = s.saved.repos.single()
+        s.toggleInstall(r.plugins[0], r).join()
+        // Those added already and the one marked down (Viki) are left out.
+        assertEquals(6, s.toAdd(r, r.plugins).size); assertFalse(s.toAdd(r, r.plugins).any { it.name == "Viki" })
+        s.installAll(r, r.plugins).join(); assertNull(s.adding)
+        assertEquals(7, s.installedOf(r).size); assertTrue(s.toAdd(r, r.plugins).isEmpty()); assertTrue("6" in s.notice!!, s.notice)
+        // A language's only: what is shown.
+        s.removeAll(r, r.plugins.filter { it.language == "en" }).join(); assertEquals(4, s.installedOf(r).size)
+        s.removeAll(r, r.plugins).join(); assertEquals(0, s.installedOf(r).size)
+    }
     @Test fun lists() = runBlocking<Unit> {
         val fake = Fake(DesktopPlatform(File("/tmp/none"), File("/tmp/none"), scope), Still(0)); val s = Store(fake, scope); s.start().join()
         s.addRepo("none").join(); assertTrue(s.saved.repos.isEmpty()); assertTrue("No list by the code" in s.notice!!)
@@ -266,10 +278,11 @@ class LooksTest {
         Ink.use(Prefs()) }
     @Test fun themes() { assertEquals(Room.Ink, Room.System.resolved(true)); assertEquals(Room.Light, Room.System.resolved(false)); Ink.use(Prefs(room = Room.Pink), night = true); assertFalse(Ink.light); Ink.use(Prefs(room = Room.Pink)); assertTrue(Ink.light); Ink.use(Prefs()) }
     @Test fun nuvioScreens() { runComposeUiTest { look("extensions-nuvio", 0, { s, _ -> runBlocking { fill(s); s.addNuvio("nuvio://n.b").join() } }) { _, nav -> ExtensionsScreen(remember { Screen.Extensions(Kind.Nuvio) }, nav) } }
-        runComposeUiTest { look("nuvio-list", 0, { s, _ -> runBlocking { s.addNuvio("n.b").join() } }) { s, nav -> if (s.saved.nuvio.isNotEmpty()) NuvioScreen(remember { Screen.InNuvio(s.saved.nuvio[0].url) }, nav) } } }
+        runComposeUiTest { look("nuvio-list", 0, { s, _ -> runBlocking { s.addNuvio("n.b").join() } }) { s, nav -> if (s.saved.nuvio.isNotEmpty()) NuvioScreen(remember { Screen.InNuvio(s.saved.nuvio[0].url) }, nav) } }
+        runComposeUiTest { look("nuvio-scraper", 0, { s, _ -> runBlocking { s.addNuvio("n.b").join() } }) { s, nav -> if (s.saved.nuvio.isNotEmpty()) ScraperScreen(remember { Screen.InScraper(s.saved.nuvio[0].url, "b") }, nav) } } }
     @Test fun nuvioStreams() = runBlocking<Unit> {
         val asked = ArrayList<String>(); val real = Fake(DesktopPlatform(File("/tmp/none"), File("/tmp/none"), scope), Still(0))
-        val s = Store(object : Platform by real { override suspend fun nuvio(polyfill: String, code: String, id: String, tmdbKey: String, call: String, timeoutMs: Long): String { synchronized(asked) { asked += "$id ${Regex("f\\((.*)\\)").find(call)!!.groupValues[1]}" }; return """{"streams":[{"url":"https://h/$id.m3u8","quality":"1080p"}]}""" } }, scope); s.start().join()
+        val s = Store(object : Platform by real { override suspend fun nuvio(polyfill: String, code: String, id: String, settings: String, tmdbKey: String, call: String, timeoutMs: Long): String { synchronized(asked) { asked += if (settings != "{}") "$id $settings" else "$id ${Regex("f\\((.*)\\)").find(call)!!.groupValues[1]}" }; return """{"streams":[{"url":"https://h/$id.m3u8","quality":"1080p"}]}""" } }, scope); s.start().join()
         s.addAddon("v3-cinemeta.strem.io").join(); s.addNuvio("n.b").join()
         val film = s.homeSources.first { it.addon != null }
         val got = s.streams(Title("A film", "movie|tt1", film.id), "movie|tt1")
@@ -277,13 +290,16 @@ class LooksTest {
         val l = s.saved.nuvio[0]; s.turn(l, l.scrapers[2]); asked.clear(); s.streams(Title("A film", "movie|tt1", film.id), "movie|tt1"); assertEquals(setOf("b", "c"), asked.map { it.take(1) }.toSet())
         s.turnAll(s.saved.nuvio[0], false); assertFailsWith<EngineError> { s.streams(Title("A film", "movie|tt1", film.id), "movie|tt1") }
         s.turnAll(s.saved.nuvio[0], true); assertTrue(s.saved.nuvio[0].scrapers.all { s.saved.nuvio[0].on(it) })
+        // A scraper's own settings go with it, and stay when the list is refreshed.
+        s.turnAll(s.saved.nuvio[0], false); s.turn(s.saved.nuvio[0], s.saved.nuvio[0].scrapers[1]); s.setScraper(s.saved.nuvio[0], s.saved.nuvio[0].scrapers[1], kotlinx.serialization.json.buildJsonObject { put("hd", kotlinx.serialization.json.JsonPrimitive(true)) })
+        s.addNuvio("n.b").join(); asked.clear(); s.streams(Title("A film", "movie|tt1", film.id), "movie|tt1"); assertEquals(listOf("b {\"hd\":true}"), asked)
     }
     @Test fun ownFirst() = runBlocking<Unit> {
         val asked = ArrayList<String>(); val real = Fake(DesktopPlatform(File("/tmp/none"), File("/tmp/none"), scope), Still(0))
         val s = Store(object : Platform by real {
             override suspend fun engine(request: String): String { if ("loadLinks" !in request) return real.engine(request); val own = "\"backups\":\"later\"" in request; asked += if (own) "own" else "all"
                 return if (own) """{"id":1,"result":{"links":[{"name":"O","url":"own","quality":720,"type":"M3U8"}],"subtitles":[],"backups":true}}""" else """{"id":1,"result":{"links":[{"name":"O","url":"own","quality":720,"type":"M3U8"},{"name":"B","url":"other","quality":1080,"type":"M3U8"}],"subtitles":[]}}""" }
-            override suspend fun nuvio(polyfill: String, code: String, id: String, tmdbKey: String, call: String, timeoutMs: Long): String { asked += "nuvio"; return """{"streams":[{"url":"https://h/$id.m3u8"}]}""" }
+            override suspend fun nuvio(polyfill: String, code: String, id: String, settings: String, tmdbKey: String, call: String, timeoutMs: Long): String { asked += "nuvio"; return """{"streams":[{"url":"https://h/$id.m3u8"}]}""" }
             override suspend fun fetch(url: String) = if ("/stream/" in url) """{"streams":[{"url":"https://h/addon.mp4"}]}""" else if (url == "https://s.b/manifest.json") """{"name":"S","types":["movie"],"resources":["stream"],"idPrefixes":["tt"]}""" else real.fetch(url)
         }, scope); s.start().join(); s.toggleInstall(PluginInfo("P", "P", "u"), Repo("r", "R")).join()
         val a = s.streams(t, "1"); assertTrue(a.more); assertEquals(listOf("own"), asked); assertEquals(listOf("own", "other"), s.others(t, "1").links.map { it.url }); assertEquals(listOf("own", "all"), asked)

@@ -7,7 +7,7 @@
 
 <p align="center">
   <b>Your films, dramas and anime, from the sources you choose, on every screen you own.</b><br>
-  Android phones and tablets · Android TV · iPhone and iPad · Mac · Windows
+  Android phones and tablets · Android TV · iPhone and iPad · Mac · Windows · Linux
 </p>
 
 <p align="center">
@@ -39,7 +39,7 @@ StreamLah is a player for **CloudStream extensions**, **Stremio add-ons** and **
 - Pull down to refresh on phones; a refresh button and Cmd+R / Ctrl+R elsewhere.
 
 **Watching**
-- A player built for each platform: ExoPlayer on Android, mpv on Mac, Windows and iPhone.
+- A player built for each platform: ExoPlayer on Android, mpv on Mac, Windows, Linux and iPhone.
 - If a stream fails it tries the next one, then the title's other sources, by itself.
 - **Skip intro and recap**, "next episode" in the credits, and a countdown to the next episode.
 - **Subtitles**: pick, resize, move, recolour and re-time them; find more online by title; and OpenSubtitles, SubDL and SubSource with your own key.
@@ -66,7 +66,7 @@ StreamLah is a player for **CloudStream extensions**, **Stremio add-ons** and **
 - **Computers**: mouse, trackpad and keyboard, full screen, and a window that remembers its size.
 - **Phones**: a header that stays at hand and a masthead you can swipe.
 - 18 languages, light and dark looks with 8 colours, and a "light graphics" mode for slower TV boxes.
-- **Updates itself** on Android, Android TV, Mac and Windows: you're told when there's a new version, and one press installs it.
+- **Updates itself** on Android, Android TV, Mac, Windows and Linux: you're told when there's a new version, and one press installs it.
 
 <details>
 <summary><b>More screenshots</b></summary>
@@ -76,6 +76,7 @@ StreamLah is a player for **CloudStream extensions**, **Stremio add-ons** and **
 ![Library with collections](docs/screenshots/desktop-library.jpg)
 ![Watch party](docs/screenshots/desktop-party.jpg)
 ![On a TV](docs/screenshots/tv-home.jpg)
+![On Linux](docs/screenshots/desktop-linux.jpg)
 ![Settings](docs/screenshots/desktop-settings.jpg)
 
 </details>
@@ -90,6 +91,7 @@ Every file is on the [latest release](https://github.com/Latrixz/streamlah/relea
 | Android TV, TV box, older phones | `streamlah-android-armeabi-v7a-…apk` |
 | Mac (Apple chip: M1 or newer) | `streamlah-macos-arm64-…dmg` |
 | Windows 10 / 11 | `streamlah-windows-x64-setup-…exe` (or the `.zip`) |
+| Linux (64-bit PCs; ARM too) | `streamlah-linux-x64-…AppImage` (`arm64` for ARM) |
 | iPhone / iPad | `streamlah-ios-unsigned-…ipa` (sideload) |
 
 On Telegram, send `/install` to the StreamLah Assistant in [t.me/streamlah](https://t.me/streamlah) for the right file and steps for your device.
@@ -128,5 +130,6 @@ StreamLah is free software under the **GNU General Public License v3.0** ([LICEN
 Kotlin and Compose Multiplatform, with JDK 21:
 - Android and Android TV: `./gradlew :androidApp:assembleRelease`
 - Mac and Windows: `./gradlew :desktopApp:run` (the player comes from `tools/native.sh`)
+- Linux, on a Mac or Linux with Docker: `sh tools/linux.sh` (`ARCH=arm64` for ARM)
 - iPhone: `sh tools/iphone.sh sim`
 - Every installer of a release: `sh tools/release.sh`

@@ -117,7 +117,7 @@ class IosPlatform(private val scope: CoroutineScope) : Platform {
     override suspend fun pictureBytes() = withContext(Dispatchers.Default) { pictures.diskCache?.size ?: 0L }
     override suspend fun clearPictures() { withContext(Dispatchers.Default) { pictures.diskCache?.clear(); pictures.memoryCache?.clear() } }
     private val scripts by lazy { scripts() }
-    override suspend fun nuvio(polyfill: String, code: String, id: String, tmdbKey: String, call: String, timeoutMs: Long) = scripts.nuvio(polyfill, code, id, "{}", tmdbKey, call, timeoutMs)
+    override suspend fun nuvio(polyfill: String, code: String, id: String, settings: String, tmdbKey: String, call: String, timeoutMs: Long) = scripts.nuvio(polyfill, code, id, settings, tmdbKey, call, timeoutMs)
 
     private var playing = false; private var light = false; private var hidden = false
     private fun settle() = Window.bars(light, hidden || playing)
@@ -164,6 +164,21 @@ class IosPlatform(private val scope: CoroutineScope) : Platform {
                 val open = u.startAccessingSecurityScopedResource(); val b = NSData.dataWithContentsOfURL(u)?.toBytes(); if (open) u.stopAccessingSecurityScopedResource()
                 val name = u.lastPathComponent.orEmpty(); val ext = name.substringAfterLast('.', "").lowercase()
                 if (b != null && b.isNotEmpty() && b.size < 8_000_000) scope.launch { onPicked(Subtitle(name.substringBeforeLast('.').take(40), keep(name.filter { it.isLetterOrDigit() || it == '.' }.takeLast(40), b), kind = if (ext in setOf("srt", "ass", "ssa", "vtt", "ttml")) ext else "srt")) }
+            }
+            override fun documentPickerWasCancelled(controller: UIDocumentPickerViewController) { picking = null }
+        }
+        picking = told
+        from.presentViewController(UIDocumentPickerViewController(forOpeningContentTypes = listOf(platform.UniformTypeIdentifiers.UTTypeData), asCopy = true).apply { delegate = told }, true, null)
+        return true
+    }
+    override fun pickText(onPicked: (String) -> Unit): Boolean {
+        val from = topController() ?: return false
+        val told = object : NSObject(), UIDocumentPickerDelegateProtocol {
+            override fun documentPicker(controller: UIDocumentPickerViewController, didPickDocumentsAtURLs: List<*>) {
+                picking = null
+                val u = didPickDocumentsAtURLs.firstOrNull() as? NSURL ?: return
+                val open = u.startAccessingSecurityScopedResource(); val b = NSData.dataWithContentsOfURL(u)?.toBytes(); if (open) u.stopAccessingSecurityScopedResource()
+                if (b != null && b.isNotEmpty() && b.size < 20_000_000) scope.launch { onPicked(b.decodeToString()) }
             }
             override fun documentPickerWasCancelled(controller: UIDocumentPickerViewController) { picking = null }
         }

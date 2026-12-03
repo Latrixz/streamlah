@@ -1,7 +1,7 @@
 # Installing and updating StreamLah
 
 Every file is on the [latest release](https://github.com/Latrixz/streamlah/releases/latest).
-Once StreamLah is installed, it tells you when a new version is out and updates itself on Android, Android TV, Mac and Windows.
+Once StreamLah is installed, it tells you when a new version is out and updates itself on Android, Android TV, Mac, Windows and Linux.
 
 | Your device | File |
 |---|---|
@@ -9,9 +9,11 @@ Once StreamLah is installed, it tells you when a new version is out and updates 
 | Android TV, TV box, or an older phone | `streamlah-android-armeabi-v7a-…apk` (32-bit: works on every TV) |
 | Mac (Apple chip: M1 or newer) | `streamlah-macos-arm64-…dmg` |
 | Windows 10 or 11 (64-bit) | `streamlah-windows-x64-…zip` |
+| Linux (most PCs and laptops) | `streamlah-linux-x64-…AppImage` |
+| Linux on an ARM computer | `streamlah-linux-arm64-…AppImage` |
 | iPhone or iPad | `streamlah-ios-unsigned-…ipa` (sideload) |
 
-Short links that always lead to the newest file: `streamlah-assistant.airroom.workers.dev/android`, `/tv`, `/mac`, `/windows`, `/iphone`.
+Short links that always lead to the newest file: `streamlah-assistant.airroom.workers.dev/android`, `/tv`, `/mac`, `/windows`, `/linux`, `/iphone`.
 
 ---
 
@@ -60,6 +62,22 @@ Keep StreamLah in **Applications** (not inside the `.dmg`) so it can update.
 
 **Update**
 StreamLah offers new versions by itself. Press **Update now**: it downloads, closes, puts the new version in its folder and opens again.
+
+## Linux
+
+Works on Ubuntu 22.04 or newer, Linux Mint 21 or newer, Debian 12, Fedora, Arch, and most other distributions from 2022 on. Nothing else to install: the player comes inside.
+
+**Install**
+1. Download the `.AppImage`: `x64` for almost every PC and laptop, `arm64` only for ARM computers. Keep it in a folder of your own, for example `~/Applications`.
+2. Allow it to run: right-click it → **Properties → Permissions → Allow executing file as program**. Or in a terminal: `chmod +x streamlah-linux-*.AppImage`
+3. Open it. StreamLah adds itself to your apps menu, so you can start it from there next time.
+
+If it doesn't open, your system may lack FUSE, which AppImages use: `sudo apt install fuse3` (Ubuntu, Mint, Debian) or `sudo dnf install fuse3` (Fedora).
+
+**Update**
+StreamLah offers new versions by itself. Press **Update now**: it downloads, puts the new version in place of the old file and opens again.
+
+**Not yet on Linux**: signing in to AniList and MyAnimeList, and the few sources that need a web page opened (for example a site's "I'm not a robot" check). Trakt and Simkl work.
 
 ## iPhone or iPad
 

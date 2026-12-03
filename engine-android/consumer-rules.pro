@@ -17,6 +17,9 @@
 -keep class io.ktor.** { *; }
 -keep class !androidx.compose.**,!androidx.media3.**,androidx.** { *; }
 # Extensions' settings screens are Material bottom sheets and dialogs, called by name from their DEX.
+# Some draw them with Jetpack Compose (StreamPlay's CsSettingsDialog: a ComposeView in a bottom sheet), which they
+# take from the app as they do from CloudStream: Compose must be there under its own names.
+-keep class androidx.compose.** { *; }
 -keep class com.google.android.material.** { *; }
 -keep class org.json.** { *; }
 -keepattributes *Annotation*,Signature,InnerClasses,EnclosingMethod,Exceptions,RuntimeVisible*Annotations,KotlinMetadata

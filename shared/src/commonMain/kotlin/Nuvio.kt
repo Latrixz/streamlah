@@ -5,9 +5,43 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.*
 
 /** A list of Nuvio scrapers: scripts that find streams for a film or an episode by its TMDB number. */
-@Serializable @Immutable data class NuvioList(val url: String, val name: String, val version: String, val scrapers: List<Scraper>, /** Turned the other way than the list has them. */ val turned: List<String> = emptyList()) {
+@Serializable @Immutable data class NuvioList(val url: String, val name: String, val version: String, val scrapers: List<Scraper>, /** Turned the other way than the list has them. */ val turned: List<String> = emptyList(),
+    /** What was set in each scraper's own settings, by its id: handed to it as SCRAPER_SETTINGS. */ val values: Map<String, JsonObject> = emptyMap()) {
     fun on(s: Scraper) = s.enabled != (s.id in turned)
+    fun settingsOf(s: Scraper) = values[s.id]?.toString() ?: "{}"
 }
+
+/** One line of a scraper's own settings, as its onSettings() describes it: a header, a note, text, a number, a choice or a switch. */
+@Immutable data class ScraperField(val type: String, val key: String, val label: String, val about: String?, val hint: String?, val secret: Boolean, val default: JsonElement?, val options: List<Pair<String, String>>)
+
+/** The settings a scraper describes, or why there are none: {"layout":[…]} or {"error":…}. */
+fun parseScraperForm(text: String): Result<List<ScraperField>> = runCatching {
+    val o = lax.parseToJsonElement(text).jsonObject
+    o.s("error")?.let { throw IllegalStateException(it) }
+    (o["layout"] as? JsonArray).orEmpty().mapNotNull { it as? JsonObject }.mapNotNull { f ->
+        val type = f.s("type")?.lowercase() ?: "info"
+        if (type !in setOf("header", "info", "text", "select", "toggle", "number")) return@mapNotNull null
+        val key = f.s("key") ?: f.s("name") ?: ""
+        if (type in setOf("text", "select", "toggle", "number") && key.isEmpty()) return@mapNotNull null
+        val options = (f["options"] as? JsonArray).orEmpty().mapNotNull { e -> when (e) {
+            is JsonObject -> e.s("value")?.let { v -> (e.s("label") ?: v) to v }
+            is JsonPrimitive -> e.contentOrNull?.takeIf { it.isNotBlank() }?.let { it to it }
+            else -> null
+        } }
+        if (type == "select" && options.isEmpty()) return@mapNotNull null
+        ScraperField(type, key, f.s("label") ?: f.s("title") ?: key, f.s("description"), f.s("placeholder"), (f["isPassword"] as? JsonPrimitive)?.booleanOrNull ?: false, f["defaultValue"] ?: f["default"], options)
+    }
+}
+
+/** The call that asks a scraper for its settings. */
+const val nuvioFormCall = """(async function () {
+  try {
+    var f = (module.exports && module.exports.onSettings) || globalThis.onSettings;
+    if (typeof f !== 'function') { __nuvio_result(JSON.stringify({ layout: [] })); return; }
+    var out = await f();
+    __nuvio_result(JSON.stringify({ layout: out || [] }));
+  } catch (e) { __nuvio_result(JSON.stringify({ error: (e && e.message) ? e.message : String(e) })); }
+})();"""
 @Serializable @Immutable data class Scraper(val id: String, val name: String, val file: String, val version: String = "", val about: String? = null, val logo: String? = null, val types: List<String> = listOf("movie", "tv"), val languages: List<String> = emptyList(), val enabled: Boolean = true, val settings: Boolean = false, val platforms: List<String> = emptyList(), val not: List<String> = emptyList())
 
 private val lax = Json { ignoreUnknownKeys = true }

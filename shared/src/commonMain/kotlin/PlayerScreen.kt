@@ -60,7 +60,8 @@ fun PlayerScreen(s: Screen.Play, nav: Nav) {
     var controls by remember { mutableStateOf(true) }
     var touched by remember { mutableIntStateOf(0) }
     var panel by remember { mutableStateOf<Panel?>(null) }
-    val menu = panel != null
+    var quick by remember { mutableStateOf<Quick?>(null) }
+    val menu = panel != null || quick != null
     // Opens where it was left.
     var lastPanel by remember { mutableStateOf(Panel.Quality) }
     var inBar by remember { mutableStateOf(false) }
@@ -251,7 +252,7 @@ fun PlayerScreen(s: Screen.Play, nav: Nav) {
     if (desk) DisposableEffect(Unit) { onDispose { if (store.platform.full && !store.prefs.fullScreen) store.platform.toggleFull() } }
     var locked by remember { mutableStateOf(false) }
     var fast by remember { mutableStateOf(false) }
-    store.platform.BackHandler(menu || upNext || (controls && player.playing && player.showing)) { if (menu) panel = null else if (upNext) noNext = true else controls = false }
+    store.platform.BackHandler(menu || upNext || (controls && player.playing && player.showing)) { if (quick != null) { quick = null; touched++ } else if (menu) panel = null else if (upNext) noNext = true else controls = false }
 
     // Locked, only its own button opens it.
     store.platform.BackHandler(locked) { touched++ }
@@ -299,7 +300,7 @@ fun PlayerScreen(s: Screen.Play, nav: Nav) {
     fun step(ms: Long) { if (player.durationMs > 0 && mine()) { aim = ((if (aim >= 0) aim else player.positionMs) + ms).coerceIn(0, player.durationMs); touched++ } }
     // The small window over other apps: the video alone, with the system's own buttons.
     val small = store.platform.floating
-    LaunchedEffect(small) { if (small) { panel = null; nav.party = null; controls = false; hint = null } }
+    LaunchedEffect(small) { if (small) { panel = null; quick = null; nav.party = null; controls = false; hint = null } }
     if (store.platform.canFloat) {
         LaunchedEffect(player) {
             snapshotFlow { val up = player.showing && error == null && !away; Floats(up && player.going && store.prefs.floatAway, player.going, player.ratio, !store.party.followsOnly, { toggle(); touched++ }, { step(it * prefs.step * 1000L) }) }
@@ -379,10 +380,10 @@ fun PlayerScreen(s: Screen.Play, nav: Nav) {
         store.platform.Video(player, Modifier.fillMaxSize())
         // Nothing is composed over the video while it plays, so it can go straight to the screen.
         if (small) {} else if (locked) { if (controls) Box(Modifier.align(Alignment.TopCenter).safeDrawingPadding().padding(top = 24.dp).pressable(24.dp) { locked = false; touched++ }.background(Color(0xE6101216), RoundedCornerShape(24.dp)).height(48.dp).padding(horizontal = 20.dp), Alignment.Center) { Row(Modifier, Arrangement.spacedBy(10.dp), Alignment.CenterVertically) { Icon(Icons.unlock, 18.dp, Color.White); Txt(tr("Unlock"), type.label.copy(color = Color.White)) } } }
-        else if ((store.platform.hasTouch || desk) && player.showing && controls && !menu && error == null) TouchControls(
+        else if ((store.platform.hasTouch || desk) && player.showing && controls && (!menu || (quick != null && panel == null)) && error == null) TouchControls(
             s.title, episode, player, { if (aim >= 0) aim else player.positionMs }, skips, s.index > 0, hasNext, prefs.step,
             onBack = { nav.pop() }, onSeek = { aim = -1; seek(it); touched++ }, onStep = { step(it) }, onToggle = { toggle(); touched++ }, onTurn = { if (mine()) go(s.index + it) }, onHold = { touched++ },
-            onParty = { nav.partyPlay = null; nav.party = it }, onFloat = { controls = false; store.platform.float() }, onRotate = { held = true; way = if (way == Way.Wide) Way.Tall else Way.Wide; touched++ }, onLock = { locked = true; touched++ }, desk = desk, onMute = { mute(); touched++ }, onSound = { store.platform.nudgeVolume(it - store.platform.sound); touched++ },
+            onParty = { nav.partyPlay = null; nav.party = it }, onFloat = { controls = false; store.platform.float() }, onRotate = { held = true; way = if (way == Way.Wide) Way.Tall else Way.Wide; touched++ }, onLock = { locked = true; touched++ }, desk = desk, onQuick = { quick = it }, onFit = { val f = Fit.entries[(store.prefs.fit.ordinal + 1) % Fit.entries.size]; store.setPrefs { it.copy(fit = f) }; hint = f.label; touched++ },
         ) { panel = lastPanel }
         else if (!store.platform.hasTouch && !desk && player.showing && (controls || menu || error != null)) Controls(
             s.title, episode, player, { if (aim >= 0) aim else player.positionMs }, skips, s.index > 0, hasNext, bar, { if (it) inBar = true }, onSeek = { aim = -1; seek(it); touched++ }, onToggle = { toggle(); touched++ }, onTurn = { if (mine()) go(s.index + it) }, onParty = { nav.partyPlay = null; nav.party = it },
@@ -415,7 +416,12 @@ fun PlayerScreen(s: Screen.Play, nav: Nav) {
                 }
             }
         }
-        panel?.let { tab ->
+        var lastQuick by remember { mutableStateOf(Quick.Volume) }
+        quick?.let { lastQuick = it }
+        androidx.compose.animation.AnimatedVisibility(quick != null && !small, Modifier.matchParentSize(), enter = androidx.compose.animation.fadeIn(tween(180)) + androidx.compose.animation.slideInVertically(tween(220)) { it / 8 }, exit = androidx.compose.animation.fadeOut(tween(150)) + androidx.compose.animation.slideOutVertically(tween(150)) { it / 8 }) {
+            QuickPanel(lastQuick, player) { quick = null; touched++ }
+        }
+        Slides(panel) { tab, slide ->
             PlayerPanel(
                 tab, { panel = it; lastPanel = it }, s, player, looking, stage < 2, streams, pick, attempt.software, delayMs, store.found(s.title) ?: details?.ids?.get("imdb")?.let { Match(it, "", null, isFilm) }, isFilm,
                 PanelActions(
@@ -430,7 +436,7 @@ fun PlayerScreen(s: Screen.Play, nav: Nav) {
                     onElsewhere = { streams?.links?.getOrNull(pick)?.let { l -> player.pause(); if (!store.platform.playElsewhere(l, streams?.subtitles.orEmpty(), s.title.name, player.positionMs, null) { at, of -> if (at > 0 && of > 0) player.seekTo(at) }) store.notice = tr("There is no other player here") } },
                     onMore = { scope.launch { if (!lookElsewhere()) store.notice = tr("Nothing else was found") } },
                     onFloat = { panel = null; controls = false; store.platform.float() },
-                ), panel(380.dp, .62f),
+                ), panel(380.dp, .62f).then(slide),
             )
         }
     }
@@ -564,48 +570,57 @@ private fun BoxScope.Controls(
 @Composable
 private fun BoxScope.TouchControls(
     title: Title, e: Episode, player: Player, at: () -> Long, skips: List<Skip>, hasPrevious: Boolean, hasNext: Boolean, step: Int, onBack: () -> Unit, onSeek: (Long) -> Unit, onStep: (Long) -> Unit, onToggle: () -> Unit, onTurn: (Int) -> Unit, onHold: () -> Unit,
-    onParty: (PartyView) -> Unit, onFloat: () -> Unit, onRotate: () -> Unit, onLock: () -> Unit, desk: Boolean, onMute: () -> Unit, onSound: (Float) -> Unit, onOptions: () -> Unit,
+    onParty: (PartyView) -> Unit, onFloat: () -> Unit, onRotate: () -> Unit, onLock: () -> Unit, desk: Boolean, onQuick: (Quick) -> Unit, onFit: () -> Unit, onOptions: () -> Unit,
 ) {
     val store = LocalStore.current; val type = LocalType.current; val wide = LocalWide.current
     Box(Modifier.matchParentSize().background(remember { Brush.verticalGradient(0f to Color(0xB3000000), .3f to Color(0x40000000), .7f to Color(0x40000000), 1f to Color(0xD9000000)) }))
-    @Composable fun Round(icon: androidx.compose.ui.graphics.vector.ImageVector, size: Int = 42, onClick: () -> Unit) = Box(Modifier.pressable((size / 2).dp, onClick = onClick).size(size.dp), Alignment.Center) { Icon(icon, (size * .5f).dp, Color.White) }
+    @Composable fun Round(icon: androidx.compose.ui.graphics.vector.ImageVector, tip: String, size: Int = 42, onClick: () -> Unit) = PlayerKey(icon, tip, size, onClick = onClick)
     var held by remember { mutableStateOf<Long?>(null) }
     LaunchedEffect(held) { if (held != null) { delay(700); held = null } }
     Row(Modifier.align(Alignment.TopCenter).fillMaxWidth().padding(top = LocalStore.current.platform.topBar).windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal)).padding(horizontal = 10.dp, vertical = 8.dp), Arrangement.spacedBy(2.dp), Alignment.CenterVertically) {
-        Round(Icons.back, onClick = onBack)
+        Round(Icons.back, tr("Back"), onClick = onBack)
         Column(Modifier.weight(1f).padding(horizontal = 6.dp)) {
             Txt(title.name, type.row.copy(color = Color.White))
             val under = listOfNotNull(if (e.number != null) e.full() else null, if (wide && player.height > 0 && store.prefs.sizeMark) "${player.height}p" else null).joinToString("  ·  ")
             if (under.isNotEmpty()) Txt(under, type.small.copy(color = Color(0xCCFFFFFF)), Modifier.padding(top = 1.dp))
         }
-        Round(Icons.people) { onParty(PartyView.Room) }
-        if (store.party.active) Round(Icons.chat) { onParty(PartyView.Chat) }
-        if (store.platform.canFloat && (wide || !store.party.active)) Round(Icons.float, onClick = onFloat)
-        if (!desk) { Round(Icons.turn, onClick = onRotate); Round(Icons.lock, onClick = onLock) }
+        Round(Icons.people, tr("Watch party")) { onParty(PartyView.Room) }
+        if (store.party.active) Round(Icons.chat, tr("Chat")) { onParty(PartyView.Chat) }
+        if (store.platform.canFloat && (wide || !store.party.active)) Round(Icons.float, tr("Picture in picture"), onClick = onFloat)
+        if (!desk) { Round(Icons.turn, tr("Turn the screen"), onClick = onRotate); Round(Icons.lock, tr("Lock"), onClick = onLock) }
     }
-    Row(Modifier.align(Alignment.Center), Arrangement.spacedBy(if (wide) 30.dp else 10.dp), Alignment.CenterVertically) {
+    // With a mouse they are in the bar below, as players on a computer have them; the picture stays clear but for a paused one's sign.
+    if (desk) { if (!player.playing && !player.buffering) Box(Modifier.align(Alignment.Center).background(Color(0x66000000), androidx.compose.foundation.shape.CircleShape).size(72.dp), Alignment.Center) { Icon(Icons.play, 38.dp, Color.White) } }
+    else Row(Modifier.align(Alignment.Center), Arrangement.spacedBy(if (wide) 30.dp else 10.dp), Alignment.CenterVertically) {
         val turns = store.prefs.turnButtons
-        if (turns) Box(Modifier.alpha(if (hasPrevious) 1f else .25f)) { Round(Icons.previous, 48) { if (hasPrevious) onTurn(-1) } }
-        Round(Icons.rewind, 54) { onStep(-step * 1000L) }
+        if (turns) Box(Modifier.alpha(if (hasPrevious) 1f else .25f)) { Round(Icons.previous, tr("Previous episode"), 48) { if (hasPrevious) onTurn(-1) } }
+        Round(Icons.rewind, tr("{1} seconds back", step), 54) { onStep(-step * 1000L) }
         // While it loads, the dots are there.
         Box(Modifier.size(76.dp), Alignment.Center) { if (!player.buffering) Box(Modifier.pressable(36.dp, onClick = onToggle).background(Color(0x66000000), androidx.compose.foundation.shape.CircleShape).size(72.dp), Alignment.Center) { Icon(if (player.playing) Icons.pause else Icons.play, 38.dp, Color.White) } }
-        Round(Icons.ahead, 54) { onStep(step * 1000L) }
-        if (turns) Box(Modifier.alpha(if (hasNext) 1f else .25f)) { Round(Icons.next, 48) { if (hasNext) onTurn(1) } }
+        Round(Icons.ahead, tr("{1} seconds ahead", step), 54) { onStep(step * 1000L) }
+        if (turns) Box(Modifier.alpha(if (hasNext) 1f else .25f)) { Round(Icons.next, tr("Next episode"), 48) { if (hasNext) onTurn(1) } }
     }
     held?.let { Txt(clock(it), type.title.copy(color = Color.White), Modifier.align(Alignment.Center).offset(y = (-78).dp)) }
-    Row(Modifier.align(Alignment.BottomCenter).fillMaxWidth().windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom + WindowInsetsSides.Horizontal)).padding(start = 20.dp, end = 10.dp, bottom = if (wide) 14.dp else 30.dp), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
-        Txt(clock(at()), type.small.copy(color = Color.White))
-        Box(Modifier.weight(1f)) { Timeline(player, at, skips, { held = it; onHold() }, onSeek) }
-        Txt(clock(player.durationMs), type.small.copy(color = Color.White))
-        if (desk) {
-            Round(if (store.platform.sound > 0f) Icons.sound else Icons.mute, onClick = onMute)
-            Box(Modifier.width(84.dp).height(36.dp).pointerInput(Unit) { detectTapGestures { onSound((it.x / size.width).coerceIn(0f, 1f)) } }.pointerInput(Unit) { detectHorizontalDragGestures { c, _ -> c.consume(); onSound((c.position.x / size.width).coerceIn(0f, 1f)) } }.drawBehind {
-                val h = 4.dp.toPx(); val y = (size.height - h) / 2; val r = CornerRadius(h / 2); val on = size.width * store.platform.sound
-                drawRoundRect(Color(0x55FFFFFF), Offset(0f, y), Size(size.width, h), r); drawRoundRect(Color.White, Offset(0f, y), Size(on, h), r); drawCircle(Color.White, 6.dp.toPx(), Offset(on, size.height / 2))
-            })
+    Column(Modifier.align(Alignment.BottomCenter).fillMaxWidth().windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom + WindowInsetsSides.Horizontal)).padding(start = 16.dp, end = 12.dp, bottom = if (wide) 10.dp else 24.dp)) {
+        Box(Modifier.fillMaxWidth().padding(start = 4.dp)) { Timeline(player, at, skips, { held = it; onHold() }, onSeek) }
+        Row(Modifier.fillMaxWidth().padding(top = 4.dp), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
+            if (desk) KeyPill {
+                Round(if (player.playing) Icons.pause else Icons.play, if (player.playing) tr("Pause") else tr("Play"), 40, onClick = onToggle)
+                if (hasPrevious) Round(Icons.previous, tr("Previous episode"), 40) { onTurn(-1) }
+                Round(Icons.rewind, tr("{1} seconds back", step), 40) { onStep(-step * 1000L) }
+                Round(Icons.ahead, tr("{1} seconds ahead", step), 40) { onStep(step * 1000L) }
+                if (hasNext) Round(Icons.next, tr("Next episode"), 40) { onTurn(1) }
+            }
+            Txt("${clock(at())}  /  ${clock(player.durationMs)}", type.small.copy(color = Color.White), Modifier.weight(1f).padding(start = 4.dp))
+            // Close together, each one's circle its own edge.
+            KeyPill {
+                Round(Icons.options, tr("Streams, subtitles and more"), 40, onClick = onOptions)
+                Round(if (store.platform.sound > 0f) Icons.sound else Icons.mute, tr("Volume"), 40) { onQuick(Quick.Volume) }
+                Round(Icons.speed, tr("Speed"), 40) { onQuick(Quick.Speed) }
+                Round(Icons.fit, tr("Picture: {1}", store.prefs.fit.label), 40, onClick = onFit)
+                if (desk) Round(if (store.platform.full) Icons.unfull else Icons.full, if (store.platform.full) tr("Leave full screen") else tr("Full screen"), 40) { store.platform.toggleFull() }
+            }
         }
-        Round(Icons.options, onClick = onOptions)
-        if (desk) Round(if (store.platform.full) Icons.unfull else Icons.full) { store.platform.toggleFull() }
     }
 }
 

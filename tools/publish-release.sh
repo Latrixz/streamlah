@@ -8,5 +8,13 @@ V=$(sed -n 's/.*APP_VERSION = "\([^"]*\)".*/\1/p' shared/src/commonMain/kotlin/A
 D="dist/v$V"
 [ -f "$D/NOTES.md" ] || { echo "write $D/NOTES.md first" >&2; exit 1; }
 TITLE="StreamLah $(echo "$V" | sed 's/-beta\./ beta /; s/-rc\./ RC /')"
-gh release create "v$V" --repo Latrixz/streamlah --title "$TITLE" --notes-file "$D/NOTES.md" --latest --target main \
-  "$D"/streamlah-* "$D"/screenshot-* "$D"/SHA256SUMS.txt
+# Screenshots only where the release has some (a fixes-only one may not).
+set -- "$D"/streamlah-* "$D"/SHA256SUMS.txt
+for f in "$D"/screenshot-*; do [ -e "$f" ] && set -- "$@" "$f"; done
+gh release create "v$V" --repo Latrixz/streamlah --title "$TITLE" --notes-file "$D/NOTES.md" --latest --target main "$@"
+# An upload can fail without stopping gh: each file is checked, and any missing one sent again.
+for f in "$@"; do
+  n=$(basename "$f")
+  gh release view "v$V" --repo Latrixz/streamlah --json assets -q ".assets[].name" | grep -qx "$n" || gh release upload "v$V" "$f" --repo Latrixz/streamlah --clobber
+done
+gh release view "v$V" --repo Latrixz/streamlah --json assets -q '.assets[] | "\(.name) \(.state)"'

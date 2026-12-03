@@ -74,7 +74,7 @@ class AndroidPlatform(private val context: Context, scope: CoroutineScope) : Pla
     private fun by(url: String) = if (mirror) mirrored(url) else url
     override val hasDns = true
     private val scripts by lazy { Scripts(http) }
-    override suspend fun nuvio(polyfill: String, code: String, id: String, tmdbKey: String, call: String, timeoutMs: Long) = scripts.nuvio(polyfill, code, id, "{}", tmdbKey, call, timeoutMs)
+    override suspend fun nuvio(polyfill: String, code: String, id: String, settings: String, tmdbKey: String, call: String, timeoutMs: Long) = scripts.nuvio(polyfill, code, id, settings, tmdbKey, call, timeoutMs)
     private var hidden = true
     private var playing = false
     override fun bars(light: Boolean, hidden: Boolean) {
@@ -147,6 +147,7 @@ class AndroidPlatform(private val context: Context, scope: CoroutineScope) : Pla
     override suspend fun pictureBytes() = withContext(Dispatchers.IO) { coil3.SingletonImageLoader.get(context).diskCache?.size ?: 0L }
     override suspend fun clearPictures() = withContext(Dispatchers.IO) { coil3.SingletonImageLoader.get(context).let { it.diskCache?.clear(); it.memoryCache?.clear() }; Unit }
     override val hasWindow = false
+    override val androidHost = true
     // A television's own stand-in for a browser only says that there is none.
     override fun openPage(url: String) = runCatching {
         val view = android.content.Intent(android.content.Intent.ACTION_VIEW, Uri.parse(url))
@@ -169,6 +170,25 @@ class AndroidPlatform(private val context: Context, scope: CoroutineScope) : Pla
                 val name = runCatching { context.contentResolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)?.use { if (it.moveToFirst()) it.getString(0) else null } }.getOrNull() ?: tr("File")
                 val ext = name.substringAfterLast('.', "").lowercase()
                 onPicked(Subtitle(name.substringBeforeLast('.'), uri.toString(), kind = if (ext in setOf("srt", "ass", "ssa", "vtt", "ttml")) ext else "srt"))
+            }
+        }
+        launcher.launch(arrayOf("*/*"))
+    }.isSuccess
+    override fun pickText(onPicked: (String) -> Unit): Boolean = runCatching {
+        val a = activity!!.get() as androidx.activity.ComponentActivity
+        var launcher: androidx.activity.result.ActivityResultLauncher<Array<String>>? = null
+        // Opens in Downloads, where apps such as CloudStream keep their backups.
+        val inDownloads = object : androidx.activity.result.contract.ActivityResultContracts.OpenDocument() {
+            override fun createIntent(context: Context, input: Array<String>) = super.createIntent(context, input).apply {
+                if (android.os.Build.VERSION.SDK_INT >= 26) putExtra(android.provider.DocumentsContract.EXTRA_INITIAL_URI,
+                    android.provider.DocumentsContract.buildDocumentUri("com.android.externalstorage.documents", "primary:Download"))
+            }
+        }
+        launcher = a.activityResultRegistry.register("text${System.nanoTime()}", inDownloads) { uri ->
+            launcher?.unregister()
+            if (uri != null) CoroutineScope(Dispatchers.IO).launch {
+                val text = runCatching { context.contentResolver.openInputStream(uri)?.use { s -> s.readBytes().takeIf { it.size < 20_000_000 }?.decodeToString() } }.getOrNull()
+                if (text != null) withContext(Dispatchers.Main) { onPicked(text) }
             }
         }
         launcher.launch(arrayOf("*/*"))

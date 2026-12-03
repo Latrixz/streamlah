@@ -1,4 +1,7 @@
-<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" xmlns:tools="http://schemas.android.com/tools">
+    <!-- Material 3 is there only for extensions that draw their settings with it (StreamPlay's); the app still runs on
+         Android 6, where those settings alone may not open. -->
+    <uses-sdk tools:overrideLibrary="androidx.compose.material3,androidx.compose.material3.ripple" />
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />

@@ -37,6 +37,8 @@ export function files(assets) {
     ["Mac", fileOf(rel, FILES.mac)],
     ["Windows (setup)", fileOf(rel, FILES.windows)],
     ["Windows (.zip)", fileOf(rel, FILES.windowsZip)],
+    ["Linux (x64)", fileOf(rel, FILES.linux)],
+    ["Linux (arm64)", fileOf(rel, FILES.linuxArm)],
     ["iPhone (sideload)", fileOf(rel, FILES.iphone)],
   ].filter(([, url]) => url);
 }
@@ -49,7 +51,7 @@ export function messages(rel) {
   const got = files(rel.assets);
   const telegram = {
     text: [`🎬 <b>StreamLah ${esc(v)}</b> is out`, "", ...new_.map((p) => "• " + esc(p).replace(/\*\*(.+?)\*\*/g, "<b>$1</b>").replace(/`([^`]+)`/g, "<code>$1</code>")), "",
-      "Already have StreamLah? It offers the update by itself (Android, Mac, Windows). New here? Tap Download, or send /install."].join("\n"),
+      "Already have StreamLah? It offers the update by itself (Android, Mac, Windows, Linux). New here? Tap Download, or send /install."].join("\n"),
     buttons: [[{ text: "⬇️ Download StreamLah", url: rel.html_url }], [{ text: "🛠 How to install or update", url: GUIDE }], [{ text: "📖 What it does", url: PAGE + "#readme" }]],
     album: shots.map((x) => x.browser_download_url),
   };
@@ -102,7 +104,7 @@ export default {
       return new Response("ok");
     }
     // Short links to the newest file for a device, e.g. /tv for the Downloader app on a TV.
-    const short = { "/android": "android", "/tv": "tv", "/android32": "tv", "/mac": "mac", "/windows": "windows", "/iphone": "iphone" }[url.pathname.replace(/\/$/, "")];
+    const short = { "/android": "android", "/tv": "tv", "/android32": "tv", "/mac": "mac", "/windows": "windows", "/linux": "linux", "/linux-arm": "linuxArm", "/iphone": "iphone" }[url.pathname.replace(/\/$/, "")];
     if (short) {
       const to = linkOf(await latestTag(), short);
       return Response.redirect(to, 302);
