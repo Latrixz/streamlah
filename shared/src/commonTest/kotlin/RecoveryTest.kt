@@ -15,6 +15,7 @@ class RecoveryTest {
     @Test fun onlyStreamGoesToSoftware() = assertEquals(listOf(Attempt(0, false), Attempt(0, true)), run(listOf(s(1080)), true) { Failure.Decode })
     @Test fun weakTriesLowerOnTheChipFirst() = assertEquals(listOf(Attempt(0, false), Attempt(1, false), Attempt(1, true)), run(listOf(s(1080), s(720)), true) { Failure.Decode }.take(3))
     @Test fun strongKeepsItsQuality() = assertEquals(Attempt(0, true), run(listOf(s(1080), s(720)), false) { Failure.Decode }[1])
+    @Test fun softwareTakesAtMost1080Where() = assertEquals(listOf(Attempt(0, false), Attempt(1, true)), run(listOf(s(2160), s(1080), s(720)), false) { Failure.Decode }.take(2))
     @Test fun everyWayIsTriedOnce() = assertEquals(6, run(listOf(s(1080), s(1080), s(0)), true) { Failure.Decode }.size)
     @Test fun deadServersAreSkippedInOrder() = assertEquals(listOf(0, 1, 2), run(listOf(s(1080), s(720), s(480)), true) { Failure.Other }.map { it.stream })
     @Test fun emptyEnds() = assertNull(nextAttempt(listOf(s(0)), Attempt(0, true), Failure.Other, setOf(Attempt(0, true)), true))

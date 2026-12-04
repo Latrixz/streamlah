@@ -14,6 +14,7 @@ Logins to Trakt, Simkl, AniList and MyAnimeList, and any API keys you enter, are
 
 - **Sources you add** (CloudStream extensions, Stremio add-ons, Nuvio scrapers) are made by others. When you browse or play, StreamLah asks their sites what they offer, as a browser would. StreamLah doesn't control those sites.
 - **Trakt, Simkl, AniList and MyAnimeList**, only if you sign in to them: StreamLah sends them what you watch (the title, the episode, and how far you got) so it is marked on your account there. It reads nothing else from your account. Sign out under **Settings → Trackers**, or remove StreamLah's access on the service's own site (for Trakt: [trakt.tv/oauth/authorized_applications](https://trakt.tv/oauth/authorized_applications)).
+- **Discord, on Mac and Windows**, while the Discord app is open on the same computer: StreamLah tells it what you watch or read (the title, episode or chapter, poster and time), and Discord shows that as your status to people who can see it. It goes only to the Discord app on your computer, which passes it on. On by default; turn it off under **Settings → Watching and history → Show on Discord**.
 - **Explore and title details**: titles and pictures are asked of TMDB and AniList.
 - **Skipping intros**: the title and episode are sent to AniSkip and IntroDB to find where intros and credits are.
 - **Subtitles**: the title is sent to the subtitle services you use (OpenSubtitles, SubDL, SubSource and others), with your own key where you entered one.

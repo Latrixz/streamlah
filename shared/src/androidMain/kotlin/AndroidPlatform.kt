@@ -50,6 +50,7 @@ import java.io.IOException
 import android.net.Uri
 import androidx.activity.compose.BackHandler as SystemBack
 
+actual fun cameraPixels(density: Float): Float = density * 160f
 actual fun Image.asSoftwareBitmap(): ImageBitmap = toBitmap().asImageBitmap()
 actual fun ImageBitmap.uploaded(): ImageBitmap =
     if (android.os.Build.VERSION.SDK_INT >= 26) asAndroidBitmap().copy(Bitmap.Config.HARDWARE, false)?.asImageBitmap() ?: this else this.also { asAndroidBitmap().prepareToDraw() }
@@ -131,7 +132,7 @@ class AndroidPlatform(private val context: Context, scope: CoroutineScope) : Pla
     }
     override suspend fun keep(name: String, bytes: ByteArray) = withContext(Dispatchers.IO) { val f = File(File(context.cacheDir, "subtitles").apply { mkdirs(); listFiles()?.forEach { if (it.lastModified() < System.currentTimeMillis() - 86_400_000) it.delete() } }, "${System.currentTimeMillis()}-$name"); f.writeBytes(bytes); Uri.fromFile(f).toString() }
     override fun network(prefs: Prefs) { mirror = prefs.mirror; dns.use(prefs.dns, prefs.dnsUrl) }
-    val http = OkHttpClient.Builder().dns(dns).build()
+    val http = OkHttpClient.Builder().dns(dns).apply { oldAndroidTrust(context)?.let { (f, t) -> sslSocketFactory(f, t) } }.build()
     /** A page of posters mostly comes from one host, where OkHttp allows five at a time. */
     val pictures = http.newBuilder().dispatcher(okhttp3.Dispatcher().apply { maxRequests = 32; maxRequestsPerHost = if (Probe.on(8)) 6 else 14 }).callTimeout(20, java.util.concurrent.TimeUnit.SECONDS).build()
     override val notes = androidx.compose.runtime.mutableStateMapOf<String, String>()
@@ -312,12 +313,17 @@ class AndroidPlatform(private val context: Context, scope: CoroutineScope) : Pla
     override var onSettingsClosed: ((String) -> Unit)? = null
     private fun onEvent(event: String) {
         if (event.contains("\"uiClosed\"")) runCatching { org.json.JSONObject(event) }.getOrNull()?.let { o -> engineScope.launch(Dispatchers.Main) { onSettingsClosed?.invoke(o.optString("plugin")) } }
+        // A list an extension added (a "mega repository" adds many): the store takes them up.
+        if (event.contains("\"repositoryAdded\"")) runCatching { org.json.JSONObject(event) }.getOrNull()?.optString("url")?.takeIf { it.isNotBlank() }?.let { u -> engineScope.launch(Dispatchers.Main) { EngineEvents.onRepository?.invoke(u) } }
         if (!event.contains("\"webRequest\"")) return
         val o = runCatching { org.json.JSONObject(event) }.getOrNull() ?: return
         engineScope.launch { browser.event(o) }
     }
 
     override suspend fun engine(request: String) = host.call(request)
+    /** Android 8 and later: the manga host is made for those (see engine-manga). */
+    override suspend fun manga(request: String): String? = com.streamlah.manga.boot.MangaRuntime.of(context)?.call(request)
+    override val reads get() = com.streamlah.manga.boot.MangaRuntime.supported
     private val saver by lazy { Saver(http) { url -> host.videoInterceptor(url) } }
     override suspend fun save(stream: Stream, dir: String, most: Int, wants: (String, String) -> Boolean, told: (Long, Long, Float) -> Unit) =
         saver.save(stream.url, stream.type == "M3U8", requestHeaders(stream.headers, emptyMap(), AGENT), java.io.File(dir), most, if (lowMemory) 2 else 4, wants, told).path
@@ -375,7 +381,8 @@ class AndroidPlatform(private val context: Context, scope: CoroutineScope) : Pla
     override fun today() = java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US).format(java.util.Date())
     override val language: String get() = java.util.Locale.getDefault().toLanguageTag()
     override val hour get() = java.util.Calendar.getInstance().get(java.util.Calendar.HOUR_OF_DAY)
-    override fun leave() { activity?.get()?.moveTaskToBack(true) }
+    /** Closed, as Back closes any other app: the next start begins at Home, not where it was left. */
+    override fun leave() { activity?.get()?.finish() }
     override val updatesFrom: String? get() = runCatching { Class.forName("android.os.SystemProperties").getMethod("get", String::class.java).invoke(null, "debug.streamlah.updates") as String }.getOrNull()?.ifEmpty { null }
     /** This device's own chip family: a 32-bit TV takes the 32-bit one. */
     override fun updateFile(names: List<String>): String? {
@@ -637,8 +644,10 @@ private class ExoVideo(private val context: Context, http: OkHttpClient, private
         chosenHeight = 0; deadSubtitles = emptySet(); subtitleTracks = emptyList(); audioTracks = emptyList(); heights = emptyList()
         sourceHook = lazy { hook(stream.url) }
         headers = stream.headers; subtitleAsks = subtitles.associate { it.url to subtitleHeaders(it.headers, stream.headers, others.map { o -> o.headers }) }
+        // Decoded by the processor, no more than 1080p of a stream that has several: a larger one works it hard and warms the phone.
+        val most = if (software) (if (maxHeight in 1..1080) maxHeight else 1080) else maxHeight
         exo.trackSelectionParameters = exo.trackSelectionParameters.buildUpon().clearOverrides()
-            .setMaxVideoSize(if (maxHeight > 0) maxHeight * 16 / 9 else Int.MAX_VALUE, if (maxHeight > 0) maxHeight else Int.MAX_VALUE).build()
+            .setMaxVideoSize(if (most > 0) most * 16 / 9 else Int.MAX_VALUE, if (most > 0) most else Int.MAX_VALUE).build()
         val item = MediaItem.Builder().setUri(stream.url).setMimeType(when (stream.type) { "M3U8" -> MimeTypes.APPLICATION_M3U8; "DASH" -> MimeTypes.APPLICATION_MPD; else -> null })
             .setSubtitleConfigurations(subtitles.mapIndexed { i, s ->
                 val path = s.url.substringBefore('?').lowercase()
@@ -699,3 +708,21 @@ private object ReadingFactory : androidx.media3.extractor.text.SubtitleParser.Fa
 @Volatile private var encoding: String? = null
 
 private fun readText(b: ByteArray) = readText(b, encoding)
+
+/**
+ * Android before 7.1 knows only the certificate authorities of its day: GitHub's downloads (Let's Encrypt's ISRG Root X1)
+ * and others since were "Trust anchor for certification path not found" there, so a TV on Android 6 couldn't update.
+ * There, the system's own authorities and Mozilla's current list (assets/cacert.pem, from curl.se) are trusted together;
+ * certificates are checked just as fully. Newer systems keep their own list alone.
+ */
+private fun oldAndroidTrust(context: Context): Pair<javax.net.ssl.SSLSocketFactory, javax.net.ssl.X509TrustManager>? {
+    if (android.os.Build.VERSION.SDK_INT >= 25) return null
+    return runCatching {
+        val system = javax.net.ssl.TrustManagerFactory.getInstance(javax.net.ssl.TrustManagerFactory.getDefaultAlgorithm()).apply { init(null as java.security.KeyStore?) }
+            .trustManagers.filterIsInstance<javax.net.ssl.X509TrustManager>().first()
+        trustWith(system.acceptedIssuers.toList(), context.assets.open("cacert.pem").use { it.readBytes().decodeToString() }).also { (f, _) ->
+            // What the app reaches by other ways (an extension's own page, say) trusts the same.
+            javax.net.ssl.HttpsURLConnection.setDefaultSSLSocketFactory(f)
+        }
+    }.getOrNull()
+}

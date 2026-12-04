@@ -39,6 +39,8 @@ class SourceNames(private val installed: List<Installed>, private val learned: M
     /** As another device wrote it, else as SkyStream Dev would. Null for what isn't a CloudStream source. */
     fun provider(source: String): String? {
         val (i, s) = all.firstOrNull { it.second.id == source } ?: return null
+        // Manga isn't SkyStream Dev's: it goes in StreamLah's own entries (Sync, "SLh|").
+        if (s.manga != null) return null
         val short = i.info.internalName + "/" + s.name
         return learned[short] ?: i.repo?.let { "cs3:" + sha1(it).take(10) + "/" + short }
     }

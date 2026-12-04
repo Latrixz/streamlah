@@ -1,0 +1,62 @@
+package com.streamlah
+
+import kotlinx.coroutines.*
+import kotlinx.serialization.json.*
+import java.net.StandardProtocolFamily
+import java.net.UnixDomainSocketAddress
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import java.nio.channels.ServerSocketChannel
+import java.nio.channels.SocketChannel
+import java.nio.file.Files
+import kotlin.test.*
+
+class DiscordTest {
+    private fun SocketChannel.frame(): Pair<Int, JsonObject>? {
+        val h = ByteBuffer.allocate(8); while (h.hasRemaining()) if (read(h) < 0) return null
+        h.flip().order(ByteOrder.LITTLE_ENDIAN); val op = h.int; val b = ByteBuffer.allocate(h.int)
+        while (b.hasRemaining()) if (read(b) < 0) return null
+        return op to Json.parseToJsonElement(b.array().decodeToString()).jsonObject
+    }
+    private fun SocketChannel.answer(o: JsonObject) { val b = o.toString().encodeToByteArray(); val f = ByteBuffer.allocate(8 + b.size).order(ByteOrder.LITTLE_ENDIAN).putInt(1).putInt(b.size).put(b).flip(); while (f.hasRemaining()) write(f) }
+
+    @Test fun watched() = runBlocking {
+        val dir = Files.createTempDirectory("ipc").toFile(); val path = dir.resolve("discord-ipc-0").toPath()
+        val server = ServerSocketChannel.open(StandardProtocolFamily.UNIX).apply { bind(UnixDomainSocketAddress.of(path)) }
+        val got = java.util.concurrent.LinkedBlockingQueue<Pair<Int, JsonObject>>()
+        val t = Thread { runCatching { server.accept().use { c -> while (true) { val f = c.frame() ?: break; got += f; c.answer(if (f.first == 0) buildJsonObject { put("evt", "READY") } else buildJsonObject { put("cmd", "SET_ACTIVITY") }) } } } }.apply { isDaemon = true; start() }
+        val scope = CoroutineScope(Dispatchers.IO)
+        val d = Discord("123", scope, listOf(dir.path), gap = 10)
+        val t0 = 1_000_000L
+        val title = Title("Frieren", "u", "s", poster = "https://img.example/p.jpg")
+        val e = Episode(null, 1, 5, "d", null, null, null)
+        d.show(showing(title, e, true, 60_000, 1_440_000, t0))
+        fun next() = assertNotNull(got.poll(3, java.util.concurrent.TimeUnit.SECONDS))
+        val hello = next(); assertEquals(0, hello.first); assertEquals("123", hello.second["client_id"]!!.jsonPrimitive.content)
+        val a = next().second["args"]!!.jsonObject["activity"]!!.jsonObject
+        assertEquals(3, a["type"]!!.jsonPrimitive.int); assertEquals("Frieren", a["details"]!!.jsonPrimitive.content)
+        assertEquals(t0 - 60_000, a["timestamps"]!!.jsonObject["start"]!!.jsonPrimitive.long)
+        assertEquals("https://img.example/p.jpg", a["assets"]!!.jsonObject["large_image"]!!.jsonPrimitive.content)
+        // A second later, the same: nothing is sent. Paused: it is, without the time.
+        d.show(showing(title, e, true, 61_000, 1_440_000, t0 + 1000)); delay(100); assertTrue(got.isEmpty())
+        d.show(showing(title, e, false, 61_000, 1_440_000, t0 + 1000))
+        val p = next().second["args"]!!.jsonObject["activity"]!!.jsonObject; assertNull(p["timestamps"])
+        d.show(null); assertNull(next().second["args"]!!.jsonObject["activity"])
+        scope.cancel(); server.close(); t.interrupt(); dir.deleteRecursively(); Unit
+    }
+
+    @Test fun manga() {
+        val a = activity(reading(Title("Frieren", "u", "s", poster = "https://img.example/c.jpg"), Episode(null, null, 12, "d", null, null, null), 5000))
+        assertEquals(0, a["type"]!!.jsonPrimitive.int); assertEquals("Frieren", a["details"]!!.jsonPrimitive.content); assertEquals("Chapter 12", a["state"]!!.jsonPrimitive.content)
+        val t = a["timestamps"]!!.jsonObject; assertEquals(5000, t["start"]!!.jsonPrimitive.long); assertNull(t["end"])
+        // A cover that needs headers of its own: the logo instead.
+        val b = activity(reading(Title("X", "u", "s", poster = "https://img.example/c.jpg", posterHeaders = mapOf("Referer" to "y")), Episode("Oneshot", null, null, "d", null, null, null), 0))
+        assertEquals("logo", b["assets"]!!.jsonObject["large_image"]!!.jsonPrimitive.content); assertEquals("Oneshot", b["state"]!!.jsonPrimitive.content)
+    }
+
+    @Test fun noDiscord() = runBlocking {
+        val scope = CoroutineScope(Dispatchers.IO)
+        val d = Discord("123", scope, listOf(Files.createTempDirectory("none").toString()), gap = 10)
+        d.show(showing(Title("A", "u", "s"), null, true, 0, 1000, 0)); delay(100); scope.cancel(); Unit
+    }
+}

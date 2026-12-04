@@ -21,7 +21,11 @@ import kotlinx.coroutines.launch
 import kotlinx.serialization.json.*
 
 
-enum class Kind(val label: String) { CloudStream("CloudStream"), Stremio("Stremio"), Nuvio("Nuvio") }
+enum class Kind(private val name_: String) {
+    CloudStream("CloudStream"), Stremio("Stremio"), Nuvio("Nuvio"), Manga("Manga");
+    /** The others are names; Manga is a word. */
+    val label get() = if (this == Manga) tr("Manga") else name_
+}
 
 /** Lists as cards, each opening on a page of its own: with several, one long page would be no use. */
 @Composable
@@ -49,19 +53,24 @@ fun ExtensionsScreen(s: Screen.Extensions, nav: Nav) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Box(Modifier.weight(1f)) { PageName(tr("Extensions"), nav) }
                 // However many there are, it is at hand: at the top.
-                if (s.kind == Kind.CloudStream && store.checkable.isNotEmpty()) Button(tr("Check sources"), Icons.forward) { nav.push(Screen.CheckSources) }
+                // A phone has room for its sign alone: the words pushed the page's name onto two lines.
+                if (s.kind == Kind.CloudStream && store.checkable.isNotEmpty()) {
+                    if (LocalWide.current) Button(tr("Check sources"), Icons.forward) { nav.push(Screen.CheckSources) }
+                    else Box(Modifier.pressable(22.dp) { nav.push(Screen.CheckSources) }.size(44.dp).background(Ink.raised, RoundedCornerShape(22.dp)), Alignment.Center) { Icon(Icons.pulse, 22.dp, Ink.pandan) }
+                }
             }
         }
         item {
-            Margins(24.dp, 24.dp) { LazyRow(Modifier.padding(top = 10.dp, bottom = 8.dp).focusGroup(), horizontalArrangement = Arrangement.spacedBy(10.dp), contentPadding = PaddingValues(6.dp)) {
-                items(Kind.entries) { k -> Chip(k.label, s.kind == k, if (s.kind == k) Modifier.focusRequester(first) else Modifier) { s.kind = k } }
+            Margins(24.dp, 24.dp) { val drag = rememberLazyListState(); LazyRow(state = drag, modifier = Modifier.mouseDrags(drag).padding(top = 10.dp, bottom = 8.dp).focusGroup(), horizontalArrangement = Arrangement.spacedBy(10.dp), contentPadding = PaddingValues(6.dp)) {
+                items(Kind.entries.filter { it != Kind.Manga || store.platform.reads }) { k -> Chip(k.label, s.kind == k, if (s.kind == k) Modifier.focusRequester(first) else Modifier) { s.kind = k } }
             } }
         }
         when (s.kind) {
-            Kind.CloudStream -> {
-                item { AddField(tr("Address or short code, such as csasian"), "repo") { store.addRepo(it).await() } }
-                val repos = store.saved.repos
-                if (repos.isEmpty()) item { Txt(tr("Add a list, then choose the extensions you want from it."), type.body, Modifier.padding(top = 10.dp), 2) }
+            Kind.CloudStream, Kind.Manga -> {
+                val manga = s.kind == Kind.Manga
+                item { AddField(if (manga) tr("Address of a Mihon list") else tr("Address or short code, such as csasian"), "repo") { store.addRepo(it).await() } }
+                val repos = store.saved.repos.filter { it.manga == manga }
+                if (repos.isEmpty()) item { Txt(if (manga) tr("Add a list of manga extensions made for Mihon or Tachiyomi, then choose the sources you want from it.") else tr("Add a list, then choose the extensions you want from it."), type.body, Modifier.padding(top = 10.dp), 3) }
                 else item {
                     Row(Modifier.fillMaxWidth().padding(top = 10.dp), Arrangement.spacedBy(10.dp), Alignment.CenterVertically) {
                         Txt(tr("Lists"), type.row, Modifier.weight(1f))
@@ -79,9 +88,10 @@ fun ExtensionsScreen(s: Screen.Extensions, nav: Nav) {
                     // One cup for who keeps the list, however many of its extensions are in.
                     if (tip != null) { val id = r.url + " tip"; TipButton(Modifier.then(if (s.opened == id) Modifier.focusRequester(back) else Modifier), 74.dp) { s.opened = id; scope.launch { if (!store.showSupport(r)) nav.tip = tr("Buy the creator of {1} a coffee", r.name) to tip } } } }
                 }
+                if (manga) item { val on = store.prefs.adult; Pick(tr("Show extensions for adults"), on, value = if (on) tr("On") else tr("Off"), note = tr("Those marked 18+ by their list")) { store.setPrefs { it.copy(adult = !it.adult) } } }
                 if (repos.isNotEmpty()) item { val on = store.prefs.autoUpdate; Pick(tr("Update extensions by themselves"), on, value = if (on) tr("On") else tr("Off"), note = tr("Each time the app starts, and when a list is opened")) { store.setPrefs { it.copy(autoUpdate = !it.autoUpdate) } } }
                 // Their list went; they still work.
-                val lone = store.saved.installed.filter { i -> repos.none { r -> store.installedOf(r).any { it.key == i.key } } }
+                val lone = store.saved.installed.filter { i -> (i.info.tvTypes == listOf(MangaParts.KIND)) == manga && store.saved.repos.none { r -> store.installedOf(r).any { it.key == i.key } } }
                 if (lone.isNotEmpty()) item { Txt(tr("Without a list"), type.row, Modifier.padding(top = 14.dp)) }
                 items(lone, key = { "lone" + it.key }) { i -> Wide(i.info.iconUrl?.replace("%size%", "128"), i.info.name, tr("Its list was removed, so it isn't updated"), Modifier) {
                     nav.sheet = Sheet(i.info.name, null, listOf(tr("Keep it") to {}, tr("Remove it") to { store.forgetExtension(i) }))
@@ -158,7 +168,8 @@ fun ListScreen(s: Screen.InList, nav: Nav) {
     fun code(p: PluginInfo) = p.language?.split('-', '_')?.firstOrNull()?.lowercase()?.ifEmpty { null } ?: "other"
     val codes = remember(repo) { repo.plugins.groupingBy(::code).eachCount().entries.sortedByDescending { it.value }.map { it.key } }
     val q = typed.text.toString().trim().lowercase()
-    val shown = repo.plugins.filter { p -> (language == null || code(p) == language) && (!mine || p.internalName in have) && (q.isEmpty() || q in p.name.lowercase() || q in p.internalName.lowercase()) }
+    val adult = store.prefs.adult
+    val shown = repo.plugins.filter { p -> (adult || !p.nsfw || p.internalName in have) && (language == null || code(p) == language) && (!mine || p.internalName in have) && (q.isEmpty() || q in p.name.lowercase() || q in p.internalName.lowercase()) }
     val columns = if (wide) 2 else 1
     val scope = rememberCoroutineScope()
     LaunchedEffect(Unit) { store.findTips() }
@@ -207,7 +218,7 @@ fun ListScreen(s: Screen.InList, nav: Nav) {
         Margins(70.dp, 70.dp) { LazyColumn(Modifier.weight(1f).fillMaxWidth(), contentPadding = PaddingValues(edge, 8.dp, edge, 100.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         item { Field(typed, tr("Find an extension"), Modifier.widthIn(max = 620.dp).fillMaxWidth().focusRequester(first)) {} }
         item {
-            Margins(24.dp, 24.dp) { LazyRow(Modifier.padding(vertical = 6.dp).focusGroup(), horizontalArrangement = Arrangement.spacedBy(10.dp), contentPadding = PaddingValues(6.dp)) {
+            Margins(24.dp, 24.dp) { val drag = rememberLazyListState(); LazyRow(state = drag, modifier = Modifier.mouseDrags(drag).padding(vertical = 6.dp).focusGroup(), horizontalArrangement = Arrangement.spacedBy(10.dp), contentPadding = PaddingValues(6.dp)) {
                 item { Chip(tr("All"), language == null && !mine) { language = null; mine = false } }
                 item { Chip(tr("Added"), mine) { mine = !mine } }
                 if (codes.size > 1) items(codes) { c -> Chip(languageName(c), language == c) { language = if (language == c) null else c } }
@@ -232,17 +243,17 @@ private fun Extension(p: PluginInfo, repo: Repo, have: Installed?, nav: Nav, mod
         modifier.then(mark(p.internalName)).pressable(14.dp) {
             onPress(p.internalName)
             if (have == null && p.status == 0) store.notice = tr("Its makers marked {1} as down", p.name)
-            else if (have != null) nav.sheet = Sheet(p.name, p.description, listOfNotNull(tr("Keep it") to {}, if (have.hasSettings) tr("Its settings") to { store.openSettings(have); Unit } else null, if (have.path in store.platform.notes) tr("Support") to { store.platform.showNotes(have.path) } else null, if (newer != null) tr("Update it") to { store.updateAll(repo); Unit } else null, tr("Remove it") to { store.toggleInstall(p, repo); Unit }))
+            else if (have != null) nav.sheet = Sheet(p.name, p.description, listOfNotNull(tr("Keep it") to {}, if (have.hasSettings) tr("Its settings") to { if (repo.manga) nav.push(Screen.SourceSettings(have.key)) else store.openSettings(have); Unit } else null, if (have.path in store.platform.notes) tr("Support") to { store.platform.showNotes(have.path) } else null, if (newer != null) tr("Update it") to { store.updateAll(repo); Unit } else null, tr("Remove it") to { store.toggleInstall(p, repo); Unit }))
             else store.toggleInstall(p, repo)
         }.background(Ink.raised, RoundedCornerShape(14.dp)).height(70.dp).padding(horizontal = 14.dp), Arrangement.spacedBy(14.dp), Alignment.CenterVertically,
     ) {
         Logo(p.iconUrl?.replace("%size%", "128"), p.name, 42.dp)
         Column(Modifier.weight(1f)) {
             Txt(p.name, if (p.status == 0) type.label.copy(color = Ink.mute) else type.label)
-            Txt(listOfNotNull(if (p.status == 0) tr("Down") else if (newer != null) tr("Update") else null, p.language?.uppercase(), p.tvTypes?.take(3)?.joinToString(", ") { typeName(it) }?.ifEmpty { null }).joinToString("  ·  "), type.small, Modifier.padding(top = 2.dp))
+            Txt(listOfNotNull(if (p.status == 0) tr("Down") else if (newer != null) tr("Update") else null, if (p.nsfw) "18+" else null, p.language?.uppercase(), p.tvTypes?.take(3)?.joinToString(", ") { typeName(it) }?.ifEmpty { null }).joinToString("  ·  "), type.small, Modifier.padding(top = 2.dp))
         }
         // Its settings a press away, and seen to be there; removing stays behind the row's own press.
-        if (have?.hasSettings == true) Box(Modifier.background(Ink.base, RoundedCornerShape(20.dp))) { PlayerKey(Icons.settings, tr("Its settings"), 40, Ink.ivory) { onPress(p.internalName); store.openSettings(have) } }
+        if (have?.hasSettings == true) Box(Modifier.background(Ink.base, RoundedCornerShape(20.dp))) { PlayerKey(Icons.settings, tr("Its settings"), 40, Ink.ivory) { onPress(p.internalName); if (repo.manga) nav.push(Screen.SourceSettings(have.key)) else store.openSettings(have) } }
         if (store.busy[repo.url + p.internalName] == true) Busy()
         // Added, it can be taken out from here; asked first, as its settings go with it.
         else if (have != null) Box(Modifier.background(Ink.base, RoundedCornerShape(20.dp))) {

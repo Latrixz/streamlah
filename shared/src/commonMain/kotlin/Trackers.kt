@@ -11,7 +11,7 @@ import kotlinx.serialization.json.*
 
 enum class Tracker(val label: String, val more: String, val id: String, /** A page of its own to sign in on, instead of a code. */ val page: Boolean) {
     Trakt("Trakt", "Films and series", "trakt", false), Simkl("Simkl", "Films, series and anime", "simkl", false),
-    AniList("AniList", "Anime", "anilist", true), Mal("MyAnimeList", "Anime", "mal", true);
+    AniList("AniList", "Anime and manga", "anilist", true), Mal("MyAnimeList", "Anime and manga", "mal", true);
     /** It knows more than anime: what it hears is the person's choice. */
     val choices get() = this == Trakt || this == Simkl
     val note get() = tr(more)
@@ -21,7 +21,8 @@ enum class Kindof(val word: String) { Films("Films"), Series("Series"), Anime("A
 /** [not]: what it isn't told of. */
 @Serializable data class Login(val token: String, val refresh: String? = null, val until: Long? = null, val not: Set<Kindof> = emptySet())
 /** What is being watched, as a tracker knows it. [ids]: imdb, tmdb, mal, anilist, simkl. */
-@Serializable data class Watch(val title: String, val film: Boolean, val anime: Boolean, val year: Int?, val season: Int?, val number: Int?, val ids: Map<String, String>) {
+@Serializable data class Watch(val title: String, val film: Boolean, val anime: Boolean, val year: Int?, val season: Int?, val number: Int?, val ids: Map<String, String>,
+    /** Read, not watched: [number] is the chapter. AniList and MyAnimeList only. */ val manga: Boolean = false) {
     /** Sources list anime as series, too: an anime list's number tells. */
     val kind get() = if (anime || "mal" in ids || "anilist" in ids) Kindof.Anime else if (film) Kindof.Films else Kindof.Series
 }
@@ -157,7 +158,7 @@ class Trackers(private val platform: Platform, private val scope: CoroutineScope
             val found = animeIds(w, ids); if (found == null) failed = true else for ((k, v) in found) if (k !in ids) ids[k] = v
         }
         val loose = HashSet<String>()
-        if (Tracker.Simkl in logins && "simkl" !in ids) simklIds(w).forEach { (k, v) -> if (k !in ids) { ids[k] = v; if (k == "mal" || k == "anilist") loose += k } }
+        if (Tracker.Simkl in logins && "simkl" !in ids && !w.manga) simklIds(w).forEach { (k, v) -> if (k !in ids) { ids[k] = v; if (k == "mal" || k == "anilist") loose += k } }
         return Ids(ids, loose, failed).also { if (!failed) lastIds = about to it }
     }
     private suspend fun graph(query: String, variables: JsonObject): JsonObject? = try {
@@ -170,9 +171,16 @@ class Trackers(private val platform: Platform, private val scope: CoroutineScope
             val m = d["Media"].o() ?: return emptyMap()
             return listOfNotNull(m.n("id")?.let { "anilist" to "$it" }, m.n("idMal")?.let { "mal" to "$it" }).toMap()
         }
+        if (w.manga) return mangaIds(w)
         if (!w.anime) return emptyMap()
         val d = graph("query(\$search:String){Page(perPage:15){media(search:\$search,type:ANIME){id idMal format seasonYear startDate{year} title{english romaji native} synonyms}}}", buildJsonObject { put("search", withoutMarkers(w.title)) }) ?: return null
         val m = pickAnime(w.title, w.year, w.film, (d["Page"].o()?.get("media") as? JsonArray).orEmpty().mapNotNull { it.o()?.let(::animeOf) }) ?: return emptyMap()
+        return listOfNotNull("anilist" to "${m.id}", m.mal?.let { "mal" to "$it" }).toMap()
+    }
+    /** Which manga: by its exact name, as for anime; a light novel of the same name isn't it. */
+    private suspend fun mangaIds(w: Watch): Map<String, String>? {
+        val d = graph("query(\$search:String){Page(perPage:15){media(search:\$search,type:MANGA){id idMal format startDate{year} title{english romaji native} synonyms}}}", buildJsonObject { put("search", withoutMarkers(w.title)) }) ?: return null
+        val m = pickAnime(w.title, null, false, (d["Page"].o()?.get("media") as? JsonArray).orEmpty().mapNotNull { it.o()?.let(::animeOf) }.filter { it.format != "NOVEL" }) ?: return emptyMap()
         return listOfNotNull("anilist" to "${m.id}", m.mal?.let { "mal" to "$it" }).toMap()
     }
     private suspend fun simklIds(w: Watch): Map<String, String> {
@@ -208,32 +216,36 @@ class Trackers(private val platform: Platform, private val scope: CoroutineScope
         return ask(Tracker.Simkl, "https://api.simkl.com/sync/$path?$simklName", body.toString(), JSON)?.ok == true
     }
     private class Place(val total: Int?, val status: String?, val at: Int?)
-    private suspend fun place(t: Tracker, id: String): Place? = if (t == Tracker.AniList) {
-        val a = ask(t, "https://graphql.anilist.co", buildJsonObject { put("query", "query(\$id:Int){Media(id:\$id,type:ANIME){episodes mediaListEntry{status progress}}}"); put("variables", buildJsonObject { put("id", id.toInt()) }) }.toString(), JSON, "Accept" to "application/json")
+    /** [read]: a manga's place, in chapters. */
+    private suspend fun place(t: Tracker, id: String, read: Boolean = false): Place? = if (t == Tracker.AniList) {
+        val a = ask(t, "https://graphql.anilist.co", buildJsonObject { put("query", "query(\$id:Int){Media(id:\$id,type:${if (read) "MANGA" else "ANIME"}){episodes chapters mediaListEntry{status progress}}}"); put("variables", buildJsonObject { put("id", id.toInt()) }) }.toString(), JSON, "Accept" to "application/json")
         val m = a?.takeIf { it.ok }?.let { runCatching { lax.parseToJsonElement(it.text).jsonObject["data"].o()?.get("Media").o() }.getOrNull() }
-        m?.let { val e = it["mediaListEntry"].o(); Place(it.n("episodes")?.toInt()?.takeIf { n -> n > 0 }, e.s("status"), e.n("progress")?.toInt()) }
+        m?.let { val e = it["mediaListEntry"].o(); Place(it.n(if (read) "chapters" else "episodes")?.toInt()?.takeIf { n -> n > 0 }, e.s("status"), e.n("progress")?.toInt()) }
     } else {
-        val m = ask(t, "https://api.myanimelist.net/v2/anime/$id?fields=num_episodes,my_list_status", null)?.takeIf { it.ok }?.let { runCatching { lax.parseToJsonElement(it.text).jsonObject }.getOrNull() }
-        m?.let { val e = it["my_list_status"].o(); Place(it.n("num_episodes")?.toInt()?.takeIf { n -> n > 0 }, e.s("status"), e.n("num_episodes_watched")?.toInt()) }
+        val m = ask(t, if (read) "https://api.myanimelist.net/v2/manga/$id?fields=num_chapters,my_list_status" else "https://api.myanimelist.net/v2/anime/$id?fields=num_episodes,my_list_status", null)?.takeIf { it.ok }?.let { runCatching { lax.parseToJsonElement(it.text).jsonObject }.getOrNull() }
+        m?.let { val e = it["my_list_status"].o(); Place(it.n(if (read) "num_chapters" else "num_episodes")?.toInt()?.takeIf { n -> n > 0 }, e.s("status"), e.n(if (read) "num_chapters_read" else "num_episodes_watched")?.toInt()) }
     }
-    private suspend fun write(t: Tracker, id: String, status: String, at: Int?): Boolean = if (t == Tracker.AniList) {
+    private suspend fun write(t: Tracker, id: String, status: String, at: Int?, read: Boolean = false): Boolean = if (t == Tracker.AniList) {
         val a = ask(t, "https://graphql.anilist.co", buildJsonObject { put("query", "mutation(\$mediaId:Int,\$status:MediaListStatus,\$progress:Int){SaveMediaListEntry(mediaId:\$mediaId,status:\$status,progress:\$progress){id}}"); put("variables", buildJsonObject { put("mediaId", id.toInt()); put("status", status); at?.let { put("progress", it) } }) }.toString(), JSON, "Accept" to "application/json")
         // It answers well and says in the text that it didn't.
         a != null && a.ok && (runCatching { lax.parseToJsonElement(a.text).jsonObject["errors"] as? JsonArray }.getOrNull()).isNullOrEmpty()
-    } else ask(t, "https://api.myanimelist.net/v2/anime/$id/my_list_status", form("status" to status, "num_watched_episodes" to at?.toString()), FORM, method = "PATCH")?.ok == true
+    } else if (read) ask(t, "https://api.myanimelist.net/v2/manga/$id/my_list_status", form("status" to status, "num_chapters_read" to at?.toString()), FORM, method = "PATCH")?.ok == true
+    else ask(t, "https://api.myanimelist.net/v2/anime/$id/my_list_status", form("status" to status, "num_watched_episodes" to at?.toString()), FORM, method = "PATCH")?.ok == true
     private suspend fun anime(t: Tracker, w: Watch, ids: Ids, watched: Boolean): Boolean {
         val id = ids.all[t.id]?.takeIf { it.toIntOrNull() != null } ?: return true
-        val p = place(t, id) ?: return false
+        val read = w.manga
+        val p = place(t, id, read) ?: return false
         val ani = t == Tracker.AniList
-        val planned = if (ani) "PLANNING" else "plan_to_watch"; val held = if (ani) "PAUSED" else "on_hold"; val current = if (ani) "CURRENT" else "watching"; val done = if (ani) "COMPLETED" else "completed"
+        val planned = if (ani) "PLANNING" else if (read) "plan_to_read" else "plan_to_watch"; val held = if (ani) "PAUSED" else "on_hold"; val current = if (ani) "CURRENT" else if (read) "reading" else "watching"; val done = if (ani) "COMPLETED" else "completed"
+        suspend fun set(status: String, at: Int?) = write(t, id, status, at, read)
         // Never over a place a person chose: a second look at a finished show doesn't make it unfinished.
-        if (!watched) return if (p.status == null || p.status == planned || p.status == held) write(t, id, current, null) else true
-        if (w.film) return if (p.status == done) true else write(t, id, done, null)
+        if (!watched) return if (p.status == null || p.status == planned || p.status == held) set(current, null) else true
+        if (w.film) return if (p.status == done) true else set(done, null)
         val n = w.number?.takeIf { it > 0 } ?: return true
         // Counted on across seasons: not this entry's episode.
         if (p.total != null && n > p.total) return true
         if (p.status != null && p.status != planned && (p.at ?: 0) >= n) return true
-        return write(t, id, if (p.total != null && n >= p.total) done else if (p.status == "REPEATING") "REPEATING" else current, n)
+        return set(if (p.total != null && n >= p.total) done else if (p.status == "REPEATING") "REPEATING" else current, n)
     }
     private suspend fun tell(t: Tracker, w: Watch, ids: Ids, what: String, progress: Float): Told {
         if (t.choices && w.kind in logins[t]?.not.orEmpty()) return Told.NotTheirs

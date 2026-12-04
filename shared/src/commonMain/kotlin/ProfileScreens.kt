@@ -219,7 +219,7 @@ private fun androidx.compose.ui.graphics.drawscope.DrawScope.drawBehindHalves(a:
 @Composable
 private fun <T> Swatches(all: List<T>, now: T, label: (T) -> String, paint: androidx.compose.ui.graphics.drawscope.DrawScope.(T) -> Unit, set: (T) -> Unit) {
     val type = LocalType.current
-    Margins(20.dp, 20.dp) { LazyRow(Modifier.focusGroup(), contentPadding = PaddingValues(vertical = 8.dp, horizontal = 0.dp), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+    Margins(20.dp, 20.dp) { val drag = rememberLazyListState(); LazyRow(state = drag, modifier = Modifier.mouseDrags(drag).focusGroup(), contentPadding = PaddingValues(vertical = 8.dp, horizontal = 0.dp), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
         items(all.size) { i ->
             val x = all[i]
             Column(Modifier.width(76.dp), horizontalAlignment = Alignment.CenterHorizontally) {

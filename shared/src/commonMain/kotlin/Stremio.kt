@@ -95,3 +95,13 @@ fun parseAddonSubtitles(text: String): List<Subtitle> = runCatching {
     lax.parseToJsonElement(text).jsonObject.list("subtitles").map { it.jsonObject }.mapNotNull { s -> Subtitle(plainLabel(languageNamed(s.s("lang") ?: return@mapNotNull null)), s.s("url") ?: return@mapNotNull null) }
         .groupBy { it.lang }.flatMap { it.value.take(2) }
 }.getOrDefault(emptyList())
+
+/** What a subtitle add-on has for Find online: every one, named by the add-on and by its release where it says. */
+fun parseAddonFound(text: String, addon: String): List<Subtitle> = runCatching {
+    lax.parseToJsonElement(text).jsonObject.list("subtitles").map { it.jsonObject }.mapNotNull { s ->
+        val url = s.s("url")?.takeIf { it.startsWith("http") } ?: return@mapNotNull null
+        val lang = plainLabel(languageNamed(s.s("lang") ?: return@mapNotNull null))
+        val release = (s.s("release") ?: s.s("title") ?: s.s("label") ?: s.s("name") ?: s.s("fileName"))?.let(::plainLabel)?.takeIf { !it.equals(lang, true) && !it.equals(addon, true) }
+        Subtitle(lang, url, note = listOfNotNull(addon, release).joinToString("  ·  "))
+    }.distinctBy { it.url }.groupBy { it.lang }.flatMap { it.value.take(15) }
+}.getOrDefault(emptyList())

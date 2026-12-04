@@ -5,11 +5,13 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.*
+import androidx.compose.ui.graphics.toComposeImageBitmap
 import androidx.compose.ui.test.*
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.*
 import java.io.File
 import kotlin.test.*
+import kotlin.math.abs
 
 /** Pictures of screens, without a device: LOOKS=<folder> ./gradlew :shared:jvmTest --tests '*LooksTest*' */
 @OptIn(ExperimentalTestApi::class)
@@ -56,8 +58,17 @@ class LooksTest {
         @Composable override fun rememberPlayer(bufferMb: Int, software: Boolean) = player
         @Composable override fun Video(player: Player, modifier: Modifier) { Box(modifier.background(Brush.linearGradient(listOf(Color(0xFF38506B), Color(0xFF8A6B4F), Color(0xFF1B2A38))))) }
     }
+    /** One that has pictures of other moments, as mpv's does: a made one, for whichever is asked. */
+    private class Previewed(at: Long, val still: Still = Still(at)) : Player by still, Previews {
+        override var previewMs by mutableLongStateOf(-1L)
+        override val previewPicture = org.jetbrains.skia.Surface.makeRasterN32Premul(320, 180).run { canvas.clear(0xFF6B3850.toInt()); canvas.drawCircle(220f, 80f, 50f, org.jetbrains.skia.Paint().apply { color = 0xFFF2BE3E.toInt() }); makeImageSnapshot().toComposeImageBitmap() }
+        override val previewExact = true
+        override fun preview(ms: Long) { previewMs = ms }
+    }
+    /** The player the next [look] has, where not a still one. */
+    private var next: Player? = null
     private fun ComposeUiTest.look(name: String, at: Long, more: ComposeUiTest.(Store, Nav) -> Unit = { _, _ -> }, content: @Composable (Store, Nav) -> Unit) {
-        val store = Store(Fake(DesktopPlatform(File("/tmp/none"), File("/tmp/none"), scope), Still(at)), scope); val nav = Nav()
+        val store = Store(Fake(DesktopPlatform(File("/tmp/none"), File("/tmp/none"), scope), next ?: Still(at)), scope); val nav = Nav(); next = null
         runBlocking { store.start().join(); store.toggleInstall(PluginInfo("P", "P", "u"), Repo("r", "R")).join(); runCatching { store.details(t) } }
         setContent { CompositionLocalProvider(LocalStore provides store, LocalType provides rememberType(), LocalWide provides true) { Box(Modifier.size(960.dp, 540.dp).background(Ink.base)) { content(store, nav) } } }
         waitForIdle(); more(store, nav); waitForIdle()
@@ -67,6 +78,14 @@ class LooksTest {
     private val eps = (1..3).map { Episode(listOf("I'm Luffy!", "Pirate Hunter", "Morgan")[it - 1], 1, it, "$it", null, null, null) }
 
     @Test fun intro() = runComposeUiTest { mainClock.autoAdvance = true; look("player-intro", 40_000, { _, _ -> waitUntil(timeoutMillis = 8000) { onAllNodesWithText("Skip intro").fetchSemanticsNodes().isNotEmpty() } }) { store, nav -> if (store.ready && store.sources.isNotEmpty()) PlayerScreen(remember { Screen.Play(t, eps, 1, 0) }, nav) } }
+    /** The mouse over the line of time: a picture of that moment above it, and its time. */
+    @Test fun preview() = runComposeUiTest { mainClock.autoAdvance = true; val p = Previewed(600_000); next = p; look("player-preview", 600_000, { _, _ ->
+        waitUntil(timeoutMillis = 8000) { onAllNodesWithText("One Piece").fetchSemanticsNodes().isNotEmpty() }
+        onRoot().performMouseInput { moveTo(androidx.compose.ui.geometry.Offset(width * .3f, height - 200f)); for (y in (height - 200)..(height - 40) step 4) moveTo(androidx.compose.ui.geometry.Offset(width * .3f, y.toFloat())) }
+        waitUntil(timeoutMillis = 4000) { p.previewMs >= 0 }
+        onRoot().performMouseInput { moveTo(androidx.compose.ui.geometry.Offset(width * .3f, height * 463f / 540)) }
+        waitUntil(timeoutMillis = 4000) { abs(p.previewMs - 1_430_000 * .3) < 60_000 }
+    }) { store, nav -> if (store.ready && store.sources.isNotEmpty()) PlayerScreen(remember { Screen.Play(t, eps, 1, 0) }, nav) } }
     @Test fun credits() = runComposeUiTest { look("player-credits", 1_300_000, { _, _ -> waitUntil(timeoutMillis = 8000) { onAllNodesWithText("Next").fetchSemanticsNodes().isNotEmpty() } }) { store, nav -> if (store.ready && store.sources.isNotEmpty()) PlayerScreen(remember { Screen.Play(t, eps, 1, 0) }, nav) } }
     @Test fun settings() = runComposeUiTest { look("settings", 0) { _, nav -> SettingsScreen(nav) } }
     @Test fun subtitleServices() = runComposeUiTest { look("services", 0, { _, _ -> onNodeWithText("OpenSubtitles").performClick(); waitForIdle(); onNodeWithText("Save and check").assertExists() }) { _, nav -> SettingPage(Part.Services, nav) } }
@@ -93,6 +112,16 @@ class LooksTest {
         val s = Store(object : Platform by fake { override suspend fun follow(url: String): Pair<String, String> { if ("cutt.ly" in url) { asked++; throw java.io.IOException("HTTP 429") }; return url to """{"name":"L","pluginLists":[]}""" } }, scope); s.start().join()
         assertTrue(s.addRepo("Csasian").await()); assertEquals(1, asked); assertEquals("L", s.saved.repos.single().name)
         val j = s.addRepo("other"); delay(500); assertTrue("busy" in s.notice!!, s.notice); j.cancel()
+    }
+    @Test fun listsAnExtensionAdds() = runBlocking<Unit> {
+        val s = Store(Fake(DesktopPlatform(File("/tmp/none"), File("/tmp/none"), scope), Still(0)), scope); s.start().join()
+        s.addRepo("csasian").join()
+        // As a "mega repository" does when it is loaded: several at once, one already here, one twice.
+        for (u in listOf("csasian", "megarepo", "https://x.y/phisher", "megarepo")) EngineEvents.onRepository!!.invoke(u)
+        withTimeout(10_000) { while (s.saved.repos.size < 3 || "added" !in s.notice.orEmpty()) delay(50) }
+        delay(500)
+        assertEquals(listOf("https://lists/csasian", "https://lists/megarepo", "https://lists/phisher"), s.saved.repos.map { it.url })
+        assertTrue("2 lists" in s.notice!!, s.notice)
     }
     @Test fun addAll() = runBlocking<Unit> {
         val s = Store(Fake(DesktopPlatform(File("/tmp/none"), File("/tmp/none"), scope), Still(0)), scope); s.start().join()

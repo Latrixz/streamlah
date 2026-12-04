@@ -41,6 +41,9 @@ import androidx.compose.foundation.lazy.layout.LazyLayoutCacheWindow
 import androidx.compose.ui.input.key.*
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.PointerEventType
+import androidx.compose.ui.input.pointer.PointerType
+import androidx.compose.foundation.gestures.waitForUpOrCancellation
+import androidx.compose.animation.core.animateDecay
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
@@ -65,6 +68,7 @@ fun Modifier.pressable(radius: Dp = 10.dp, ring: Color = Ink.pandan, onFocus: ((
     val state = remember { mutableIntStateOf(0) }
     val platform = LocalStore.current.platform; val tv = platform.isTv
     val long by rememberUpdatedState(onLong)
+    val me = remember { FocusRequester() }; val modes = androidx.compose.ui.platform.LocalInputModeManager.current
     return drawWithContent {
         drawContent()
         val now = state.intValue
@@ -73,7 +77,30 @@ fun Modifier.pressable(radius: Dp = 10.dp, ring: Color = Ink.pandan, onFocus: ((
             drawRoundRect(if (now == 2) ring else ring.copy(alpha = .5f), Offset(-gap, -gap), Size(size.width + gap * 2, size.height + gap * 2), CornerRadius(radius.toPx() + gap), Stroke(w))
         }
     }.onFocusChanged { if (it.isFocused) { state.intValue = 2; onFocus?.invoke() } else if (state.intValue == 2) state.intValue = 0 }
-        .then(if (tv) Modifier else Modifier.pointerInput(Unit) {
+        .then(if (tv) Modifier.focusRequester(me).pointerInput(Unit) {
+            // A mouse on a television: what it clicks takes the focus, as a remote's OK would, and the remote goes on from there.
+            awaitEachGesture {
+                var press = awaitPointerEvent(PointerEventPass.Initial)
+                while (press.type != PointerEventType.Press) press = awaitPointerEvent(PointerEventPass.Initial)
+                val down = press.changes.first()
+                if (down.type != PointerType.Mouse) return@awaitEachGesture
+                // The other button does what holding does.
+                if (press.buttons.isSecondaryPressed) { long?.let { press.changes.forEach { c -> c.consume() }; it() }; return@awaitEachGesture }
+                val up = waitForUpOrCancellation(PointerEventPass.Initial) ?: return@awaitEachGesture
+                if ((up.position - down.position).getDistance() >= viewConfiguration.touchSlop) return@awaitEachGesture
+                // A click puts the system in touch mode, where nothing but a text field takes the focus: back to the remote's.
+                if (modes.inputMode != androidx.compose.ui.input.InputMode.Keyboard) modes.requestInputMode(androidx.compose.ui.input.InputMode.Keyboard)
+                runCatching { me.requestFocus() }
+            }
+        }.pointerInput(Unit) {
+            // Under the mouse, the faint ring; the remote's stays where it is.
+            awaitPointerEventScope {
+                while (true) { val e = awaitPointerEvent(); when (e.type) {
+                    PointerEventType.Enter -> if (state.intValue == 0 && e.changes.any { it.type == PointerType.Mouse }) state.intValue = 1
+                    PointerEventType.Exit -> if (state.intValue == 1) state.intValue = 0
+                } }
+            }
+        } else Modifier.pointerInput(Unit) {
             awaitPointerEventScope {
                 while (true) { val e = awaitPointerEvent(); when (e.type) {
                     PointerEventType.Press -> if (e.buttons.isSecondaryPressed) long?.let { e.changes.forEach { c -> c.consume() }; it() }
@@ -85,18 +112,50 @@ fun Modifier.pressable(radius: Dp = 10.dp, ring: Color = Ink.pandan, onFocus: ((
         .then(if (onLong == null) Modifier.clickable(null, indication = null, onClick = onClick) else Modifier.combinedClickable(null, indication = null, onLongClick = onLong, onClick = onClick))
 }
 
-/** A row with a mouse's way along it: an arrow at each end there is more at, while the mouse is over it. */
+/** A row with a mouse's way along it: dragged as a finger drags it, and an arrow at each end there is more at while the mouse is over it. */
 @Composable
 fun Sideways(state: androidx.compose.foundation.lazy.LazyListState, middle: Dp, content: @Composable () -> Unit) {
-    if (!LocalStore.current.platform.hasWindow) return content()
+    val window = LocalStore.current.platform.hasWindow
     var over by remember { mutableStateOf(false) }; val scope = rememberCoroutineScope()
-    Box(Modifier.pointerInput(Unit) { awaitPointerEventScope { while (true) when (awaitPointerEvent(androidx.compose.ui.input.pointer.PointerEventPass.Initial).type) { PointerEventType.Enter, PointerEventType.Move -> over = true; PointerEventType.Exit -> over = false } } }) {
+    // A computer's pointer is always a mouse's; elsewhere a finger passes over too, and only a mouse brings the arrows.
+    Box(Modifier.mouseDrags(state).pointerInput(window) { awaitPointerEventScope { while (true) { val e = awaitPointerEvent(PointerEventPass.Initial); when (e.type) { PointerEventType.Enter, PointerEventType.Move -> over = window || e.changes.any { it.type == PointerType.Mouse }; PointerEventType.Exit -> over = false } } } }) {
         content()
         @Composable fun End(icon: ImageVector, at: Alignment, by: Float) = Box(Modifier.align(at).padding(horizontal = 10.dp).padding(top = middle).offset(y = (-22).dp)) {
             Box(Modifier.size(44.dp).background(Color(0xE6101216), androidx.compose.foundation.shape.CircleShape).pointerInput(Unit) { detectTapGestures { scope.launch { state.animateScrollBy(state.layoutInfo.viewportSize.width * by) } } }, Alignment.Center) { Icon(icon, 18.dp, Color.White) }
         }
         if (over && state.canScrollBackward) End(Icons.back, Alignment.TopStart, -.8f)
         if (over && state.canScrollForward) End(Icons.forward, Alignment.TopEnd, .8f)
+    }
+}
+
+/** A mouse drags a row along as a finger does. Compose leaves a mouse only its wheel, and few wheels go sideways. */
+@Composable
+fun Modifier.mouseDrags(state: androidx.compose.foundation.gestures.ScrollableState): Modifier {
+    val rtl = androidx.compose.ui.platform.LocalLayoutDirection.current == androidx.compose.ui.unit.LayoutDirection.Rtl
+    val scope = rememberCoroutineScope()
+    return pointerInput(state, rtl) {
+        // Right to left, the row's start is at the right: the same pull goes the other way along it.
+        val way = if (rtl) 1f else -1f
+        awaitEachGesture {
+            val down = awaitFirstDown(false)
+            if (down.type != PointerType.Mouse) return@awaitEachGesture
+            val speed = androidx.compose.ui.input.pointer.util.VelocityTracker().apply { addPosition(down.uptimeMillis, down.position) }
+            var pulled = 0f; var going = false
+            while (true) {
+                val c = awaitPointerEvent().changes.firstOrNull { it.id == down.id } ?: break
+                // Let go after a drag: it was no click.
+                if (!c.pressed) { if (going) c.consume(); break }
+                val by = c.position.x - c.previousPosition.x
+                speed.addPosition(c.uptimeMillis, c.position)
+                if (going) state.dispatchRawDelta(way * by)
+                else { pulled += by; if (abs(pulled) > viewConfiguration.touchSlop) { going = true; state.dispatchRawDelta(way * pulled) } }
+                if (going) c.consume()
+            }
+            if (going) {
+                val v = way * speed.calculateVelocity().x
+                scope.launch { state.scroll { var was = 0f; androidx.compose.animation.core.AnimationState(0f, v).animateDecay(androidx.compose.animation.core.exponentialDecay()) { scrollBy(value - was); was = value } } }
+            }
+        }
     }
 }
 
@@ -278,7 +337,10 @@ fun Field(text: TextFieldState, hint: String, modifier: Modifier = Modifier, act
     var reach by remember { mutableStateOf(false) }; var onCross by remember { mutableStateOf(false) }
     BasicTextField(
         text,
-        modifier.focusRequester(me).then(if (onPress != null) Modifier.pointerInput(Unit) { awaitEachGesture { awaitFirstDown(false, PointerEventPass.Initial); onPress() } } else Modifier).onFocusChanged { if (it.isFocused && !on) found = text.text.toString(); if (!it.isFocused) wanted = false; on = it.isFocused }.onPreviewKeyEvent { e ->
+        modifier.focusRequester(me).then(if (!tv) Modifier else Modifier.pointerInput(Unit) {
+            // A click on a television: the keyboard, as OK brings it. A remote's passing over brings none.
+            awaitEachGesture { awaitFirstDown(false, PointerEventPass.Initial); if (waitForUpOrCancellation(PointerEventPass.Initial) != null) { runCatching { me.requestFocus() }; open() } }
+        }).then(if (onPress != null) Modifier.pointerInput(Unit) { awaitEachGesture { awaitFirstDown(false, PointerEventPass.Initial); onPress() } } else Modifier).onFocusChanged { if (it.isFocused && !on) found = text.text.toString(); if (!it.isFocused) wanted = false; on = it.isFocused }.onPreviewKeyEvent { e ->
             if (onCross && (e.key == Key.DirectionCenter || e.key == Key.Enter || e.key == Key.NumPadEnter)) false
             else if (e.type != KeyEventType.KeyDown) false else when (e.key) {
                 Key.DirectionLeft -> if (onCross) { me.requestFocus(); true } else false
@@ -327,7 +389,7 @@ fun Meta(t: Title, minutes: Int? = null, modifier: Modifier = Modifier) {
 }
 
 fun typeName(t: String) = when (t) {
-    "TvSeries" -> tr("Series"); "AsianDrama" -> tr("Drama"); "AnimeMovie" -> tr("Anime film"); "OVA" -> "OVA"; "Live" -> tr("Live"); "Anime" -> tr("Anime"); "Movie" -> tr("Movie"); "Cartoon" -> tr("Cartoon"); "Documentary" -> tr("Documentary"); else -> t
+    "TvSeries" -> tr("Series"); "AsianDrama" -> tr("Drama"); "AnimeMovie" -> tr("Anime film"); "OVA" -> "OVA"; "Live" -> tr("Live"); "Anime" -> tr("Anime"); "Movie" -> tr("Movie"); "Cartoon" -> tr("Cartoon"); "Documentary" -> tr("Documentary"); "Manga" -> tr("Manga"); else -> t
 }
 
 /** How wide a poster is: a computer is looked at from nearer than a TV, but its window is measured in more and smaller points. */
@@ -408,8 +470,8 @@ fun Bone(modifier: Modifier, radius: Dp = 8.dp) {
 fun CastRow(people: List<Person>, of: Title, edge: Dp) {
     val type = LocalType.current
     Column(Modifier.padding(bottom = 26.dp)) {
-        Txt(if (of.source == ANILIST) tr("Characters") else tr("Cast"), type.row, Modifier.padding(start = edge, bottom = 14.dp))
-        Margins(edge, edge) { LazyRow(Modifier.focusGroup(), contentPadding = PaddingValues(horizontal = edge), horizontalArrangement = Arrangement.spacedBy(18.dp)) {
+        Txt(if (of.source == ANILIST) tr("Characters") else if (of.type == MangaParts.KIND) tr("Made by") else tr("Cast"), type.row, Modifier.padding(start = edge, bottom = 14.dp))
+        Margins(edge, edge) { val drag = rememberLazyListState(); LazyRow(state = drag, modifier = Modifier.mouseDrags(drag).focusGroup(), contentPadding = PaddingValues(horizontal = edge), horizontalArrangement = Arrangement.spacedBy(18.dp)) {
             items(people.size, key = { people[it].name }, contentType = { 0 }) { i ->
                 val p = people[i]
                 Column(Modifier.width(84.dp), horizontalAlignment = Alignment.CenterHorizontally) {
@@ -456,7 +518,13 @@ fun WatchCard(p: Progress, w: Dp, now: Long, modifier: Modifier = Modifier, onFo
         }
         Txt(p.title.name, type.small.copy(color = Ink.ivory), Modifier.padding(top = 9.dp))
         val left = (p.durationMs - p.positionMs) / 60_000
-        val line = listOfNotNull(place(p.season, p.number) ?: p.episode?.takeIf { it != p.title.name }, if (part > 0f && !p.caughtUp && left > 0) tr("{1} min left", left) else if (!p.caughtUp && !p.newEpisode && part == 0f) tr("Up next") else null)
+        // A manga's place is in pages read, of pages.
+        val reading = p.title.type == MangaParts.KIND
+        // A manga's place: its chapter by number (names run long), and the page; the page first where the chapter has only a name.
+        val page = if (reading && part > 0f && !p.caughtUp && p.positionMs < p.durationMs) tr("Page {1} of {2}", p.positionMs, p.durationMs) else null
+        val line = if (reading) (p.number?.let { listOfNotNull(tr("Chapter {1}", it), page) } ?: listOfNotNull(page, p.episode?.takeIf { it != p.title.name }))
+            .ifEmpty { listOfNotNull(if (!p.caughtUp && !p.newEpisode) tr("Up next") else null) }
+            else listOfNotNull(place(p.season, p.number) ?: p.episode?.takeIf { it != p.title.name }, if (part > 0f && !p.caughtUp && left > 0) tr("{1} min left", left) else if (!p.caughtUp && !p.newEpisode && part == 0f) tr("Up next") else null)
         if (live) Box(Modifier.padding(top = 4.dp).background(Color(0x33FF3B30), RoundedCornerShape(4.dp)).padding(horizontal = 6.dp, vertical = 2.dp)) { Txt(tr("Live").uppercase(), type.small.copy(color = Color(0xFFFF453A), fontWeight = androidx.compose.ui.text.font.FontWeight.Bold, letterSpacing = androidx.compose.ui.unit.TextUnit(.5f, androidx.compose.ui.unit.TextUnitType.Sp))) }
         else Txt(line.joinToString("  ·  "), type.small, Modifier.padding(top = 1.dp))
     }

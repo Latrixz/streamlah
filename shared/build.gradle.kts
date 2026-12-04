@@ -4,14 +4,14 @@ plugins {
     kotlin("plugin.compose"); kotlin("plugin.serialization")
     id("org.jetbrains.compose")
 }
-// The trackers' public client ids, from a file of one's own that git leaves out. Without it, trackers are off.
+// The trackers' public client ids (and Discord's application id), from a file of one's own that git leaves out. Without it, trackers are off.
 val trackerIds = tasks.register("trackerIds") {
     val from = rootProject.file("trackers.local.json"); val to = layout.buildDirectory.dir("generated/trackers")
     inputs.files(from).optional(); outputs.dir(to)
     doLast {
         val text = if (from.exists()) from.readText() else "{}"
         fun of(k: String) = Regex("\"$k\"\\s*:\\s*\"([A-Za-z0-9_-]*)\"").find(text)?.groupValues?.get(1).orEmpty()
-        to.get().asFile.apply { mkdirs() }.resolve("TrackerIds.kt").writeText("package com.streamlah\n\ninternal object TrackerIds {\n" + listOf("trakt", "simkl", "anilist", "mal", "tmdb").joinToString("") { "    const val $it = \"${of(it)}\"\n" } + "}\n")
+        to.get().asFile.apply { mkdirs() }.resolve("TrackerIds.kt").writeText("package com.streamlah\n\ninternal object TrackerIds {\n" + listOf("trakt", "simkl", "anilist", "mal", "tmdb", "discord").joinToString("") { "    const val $it = \"${of(it)}\"\n" } + "}\n")
     }
 }
 kotlin {
@@ -53,7 +53,7 @@ kotlin {
         commonTest.dependencies { implementation(kotlin("test")) }
         jvmTest.dependencies { implementation("com.google.zxing:core:3.5.3"); implementation(compose.desktop.currentOs); implementation("org.jetbrains.kotlinx:kotlinx-coroutines-swing:1.11.0"); @OptIn(org.jetbrains.compose.ExperimentalComposeLibrary::class) implementation(compose.uiTest) }
         androidMain.dependencies {
-            implementation(project(":engine-android"))
+            implementation(project(":engine-android")); implementation(project(":engine-manga"))
             implementation("androidx.activity:activity-compose:1.13.0")
             implementation("androidx.media3:media3-exoplayer:1.11.1")
             implementation("androidx.media3:media3-exoplayer-hls:1.11.1")

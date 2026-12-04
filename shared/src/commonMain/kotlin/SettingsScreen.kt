@@ -59,9 +59,11 @@ fun SettingsScreen(nav: Nav) {
         go(tr("Sync"), if (store.sync.error != null) tr("Not now") else if (store.sync.on) tr("On") else tr("Off"), tr("Keep watching, My list and profiles on all your devices")) { Screen.Setting(Part.Sync) }
         item { Pick(tr("Watch party"), store.party.active, value = store.party.code?.let { prettyParty(it) } ?: tr("Off"), note = tr("Watch in step with others, each on their own device"), modifier = if (nav.setting == "Watch party") Modifier.focusRequester(nav.entry) else Modifier) { nav.setting = tr("Watch party"); nav.partyPlay = null; nav.party = PartyView.Room } }
         part(tr("Extensions"))
-        val mine = store.saved.installed.size; val newer = store.updates
+        val isManga = { i: Installed -> i.info.tvTypes == listOf(MangaParts.KIND) }
+        val mine = store.saved.installed.count { !isManga(it) }; val newer = store.updates
         go("CloudStream", if (newer > 0) tr("{1} to update", newer) else if (mine > 0) tr("{1} added", mine) else null, tr("Lists of extensions, by address or short code")) { Screen.Extensions(Kind.CloudStream) }
         go(tr("Stremio add-ons"), store.saved.addons.size.let { if (it > 0) tr("{1} added", it) else null }, tr("Catalogs, streams and subtitles")) { Screen.Extensions(Kind.Stremio) }
+        if (store.platform.reads) store.saved.installed.count(isManga).let { n -> go(tr("Manga"), if (n > 0) tr("{1} added", n) else null, tr("Mihon and Tachiyomi extensions, by the address of their list")) { Screen.Extensions(Kind.Manga) } }
         go("Nuvio", store.saved.nuvio.sumOf { l -> l.scrapers.count { l.on(it) } }.let { if (it > 0) tr("{1} on", it) else null }, tr("Scripts that find streams for films and series")) { Screen.Extensions(Kind.Nuvio) }
         part(tr("Watching"))
         go(tr("Player"), null, tr("Playing, quality, sound, subtitles and skipping")) { Screen.Setting(Part.Player) }
@@ -125,6 +127,7 @@ fun SettingPage(page: Part, nav: Nav) {
                     switch(tr("Keep what I watch"), p.history, tr("Keep watching, and the marks on episodes"), Modifier.focusRequester(first)) { it.copy(history = !it.history) }
                     switch(tr("Look for new episodes"), p.checkNew, tr("Of shows you are caught up with, at most every six hours")) { it.copy(checkNew = !it.checkNew) }
                     switch(tr("Suggest titles while I type"), p.hints, tr("Asks IMDb with what is in the search box")) { it.copy(hints = !it.hints) }
+                    if (store.platform.tellsDiscord) switch(tr("Show on Discord"), p.discord, tr("Your friends there see what you watch and read, while Discord is open on this computer")) { it.copy(discord = !it.discord) }
                     if (store.saved.searches.isNotEmpty()) item { Pick(tr("Clear my searches"), false, value = "${store.saved.searches.size}") { store.clearSearches(); store.notice = tr("Cleared") } }
                     item { Pick(tr("Import from CloudStream"), false, note = tr("Keep watching and bookmarks from a CloudStream backup. Make one in CloudStream: Settings, Updates and Backup, Back up data")) {
                         val picking = store.platform.pickText { text ->
@@ -175,7 +178,7 @@ fun SettingPage(page: Part, nav: Nav) {
                     switch(tr("Remove what is watched"), p.downloadsGo, tr("As the next episode begins, or at its end")) { it.copy(downloadsGo = !it.downloadsGo) }
                     val places = store.platform.places()
                     if (places.size > 1) choice(tr("Keep them on"), places, places.firstOrNull { it.path == p.downloadPlace } ?: places[0], { it.label + "  ·  " + sizeText(store.platform.freeBytes(it.path)) }, about = tr("For those begun from now on.")) { x -> store.setPrefs { it.copy(downloadPlace = x.path) } }
-                    item { Pick(tr("See what is downloaded"), false, icon = Icons.forward) { nav.stack.clear(); nav.tab = Tab.Downloads } }
+                    item { Pick(tr("See what is downloaded"), false, icon = Icons.forward) { nav.stack.clear(); nav.showDownloads() } }
             }
             Part.Services -> {
                     item { Txt(tr("Subtitles"), type.row, Modifier.padding(top = 8.dp, bottom = 2.dp)) }

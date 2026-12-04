@@ -17,8 +17,9 @@ import platform.UIKit.UIView
 
 private class OnPicture(val f: () -> Unit)
 
-internal class IosMpv private constructor(private val h: CPointer<mpv_handle>) : MpvCore {
-    companion object { fun make(): IosMpv? = mpv_create()?.let(::IosMpv) }
+/** [shown]: its pictures go to the system's [layer]; otherwise each is handed back, as the small ones of other moments are. */
+internal class IosMpv private constructor(private val h: CPointer<mpv_handle>, private val shown: Boolean) : MpvCore {
+    companion object { fun make(shown: Boolean = true): IosMpv? = mpv_create()?.let { IosMpv(it, shown) } }
     override fun option(name: String, value: String) { mpv_set_option_string(h, name, value) }
     override fun get(name: String): String? { val p = mpv_get_property_string(h, name) ?: return null; return try { p.toKString() } finally { mpv_free(p) } }
     override fun set(name: String, value: String) { mpv_set_property_string(h, name, value) }
@@ -64,7 +65,22 @@ internal class IosMpv private constructor(private val h: CPointer<mpv_handle>) :
             pool = out.value; pool
         }
     }
-    override fun picture(w: Int, h: Int): org.jetbrains.skia.Image? = memScoped {
+    override fun picture(w: Int, h: Int): org.jetbrains.skia.Image? = if (shown) toLayer(w, h) else small(w, h)
+    /** Into memory of its own, and from there a picture Skia keeps a copy of. */
+    private fun small(w: Int, h: Int): org.jetbrains.skia.Image? = memScoped {
+        val line = w * 4
+        val bytes = ByteArray(line * h)
+        val size = allocArray<IntVar>(2); size[0] = w; size[1] = h
+        val stride = alloc<ULongVar>(); stride.value = line.toULong(); val block = alloc<IntVar>(); block.value = 0
+        bytes.usePinned { pin ->
+            val p = allocArray<mpv_render_param>(6)
+            fun put(i: Int, t: UInt, d: CPointer<*>?) { p[i].type = t; p[i].data = d?.reinterpret() }
+            put(0, MPV_RENDER_PARAM_SW_SIZE, size); put(1, MPV_RENDER_PARAM_SW_FORMAT, "bgr0".cstr.getPointer(this)); put(2, MPV_RENDER_PARAM_SW_STRIDE, stride.ptr); put(3, MPV_RENDER_PARAM_SW_POINTER, pin.addressOf(0)); put(4, MPV_RENDER_PARAM_BLOCK_FOR_TARGET_TIME, block.ptr); put(5, MPV_RENDER_PARAM_INVALID, null)
+            if (mpv_render_context_render(render, p) < 0) return null
+        }
+        org.jetbrains.skia.Image.makeRaster(org.jetbrains.skia.ImageInfo(w, h, org.jetbrains.skia.ColorType.BGRA_8888, org.jetbrains.skia.ColorAlphaType.OPAQUE), bytes, line)
+    }
+    private fun toLayer(w: Int, h: Int): org.jetbrains.skia.Image? = memScoped {
         val from = pool(w, h) ?: return null
         val made = alloc<CVPixelBufferRefVar>(); if (CVPixelBufferPoolCreatePixelBuffer(null, from, made.ptr) != kCVReturnSuccess) return null
         val b = made.value ?: return null

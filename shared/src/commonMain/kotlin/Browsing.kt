@@ -53,11 +53,55 @@ class Browsing(private val pages: WebPages, private val scope: CoroutineScope, p
                 "solve" -> answer(rid, safely { solve(o.str("url").orEmpty(), o.strings("failed")) })
                 "fetch" -> answer(rid, safely { fetch(o) })
                 "resolve" -> try { safely { resolve(rid, o); null } } finally { answer(rid, null) }
-                "page", "navigate", "closePage" -> {}
+                // A page in an extension's own screen (its web view): shown to the person in a window of its own.
+                "page" -> open(rid, o)
+                "navigate" -> shown[rid]?.load(o.str("url").orEmpty(), sendable(o.strings("headers")))
+                "closePage" -> shown.remove(rid)?.close()
+                "eval" -> answer(rid, buildJsonObject { put("result", o.str("page")?.toLongOrNull()?.let { shown[it] }?.eval(o.str("script").orEmpty()) ?: "null") })
                 else -> answer(rid, null)
             }
         }
     }
+    /** Pages of extensions' own screens, by the engine's number for each. */
+    private val shown = HashMap<Long, WebPage>()
+    private fun sendable(h: Map<String, String>) = h.filterKeys { it.lowercase() !in setOf("user-agent", "cookie", "host", "content-length") }
+
+    /**
+     * An extension's web view, as a page the person sees in its own window: the extension hears it start and finish
+     * loading, with the site's cookies (what a check left, a sign-in), as its web view would tell it.
+     */
+    private suspend fun open(rid: Long, o: JsonObject) {
+        val url = o.str("url").orEmpty()
+        val page = pages.open() ?: return tell(rid, "closed", url)
+        shown[rid] = page
+        var at = url
+        page.onGo = { u -> at = u; scope.launch { tell(rid, "started", u) } }
+        page.onShut = { if (shown.remove(rid) != null) scope.launch { tell(rid, "closed", at) } }
+        o.str("userAgent")?.takeIf { it.isNotBlank() }?.let { page.agent(it) }
+        page.load(url, sendable(o.strings("headers")))
+        page.show(siteOf(url) ?: url)
+        scope.launch {
+            var was = ""; var kept = emptyMap<String, String>()
+            while (shown[rid] === page) {
+                delay(700)
+                val a = runCatching { Json.parseToJsonElement(page.eval("[location.href,document.readyState,document.title]") ?: "null").jsonArray.map { it.jsonPrimitive.content } }.getOrNull() ?: continue
+                if (!a[0].startsWith("http")) continue
+                val cookies = page.cookies(a[0])
+                // Loaded: once each time it comes to be; the cookies whenever they change (a check passed, a sign-in).
+                if (a[1] == "complete" && was != "complete") { kept = cookies; tell(rid, "finished", a[0], a[2], cookies) }
+                else if (cookies != kept) { kept = cookies; tell(rid, "cookies", a[0], null, cookies) }
+                was = a[1]
+            }
+        }
+    }
+    private suspend fun tell(rid: Long, type: String, url: String, title: String? = null, cookies: Map<String, String> = emptyMap()) {
+        val host = siteOf(url).orEmpty()
+        reply("webPage", buildJsonObject {
+            put("rid", rid); put("type", type); put("url", url); title?.let { put("title", it) }
+            putJsonArray("cookies") { cookies.forEach { (k, v) -> addJsonObject { put("domain", host); put("name", k); put("value", v) } } }
+        })
+    }
+
     private suspend fun safely(f: suspend () -> JsonObject?) = try { f() } catch (e: CancellationException) { throw e } catch (_: Throwable) { null }
     private suspend fun answer(rid: Long, with: JsonObject?) { reply("webReply", JsonObject((with ?: JsonObject(emptyMap())) + ("rid" to JsonPrimitive(rid)))) }
 

@@ -7,16 +7,18 @@
  * POST /announce (Authorization: Bearer ADMIN_TOKEN) posts the latest now; ?force=1 posts it again.
  * GET /preview (same token) shows what would be posted, and posts nothing.
  * Secrets: STREAMLAH_BOT_TOKEN, STREAMLAH_DISCORD_WEBHOOK, ADMIN_TOKEN; for a pinned post on Discord,
- * STREAMLAH_DISCORD_BOT_TOKEN and STREAMLAH_DISCORD_CHANNEL instead of the webhook. Nothing about SkyStream comes here.
+ * STREAMLAH_DISCORD_BOT_TOKEN and STREAMLAH_DISCORD_CHANNEL instead of the webhook;
+ * STREAMLAH_DISCORD_BUGS (a var) is the bug channel the post points at. Nothing about SkyStream comes here.
  */
-import { REPO, PAGE, GUIDE, FILES, esc, latest, fileOf, latestTag, linkOf, tg, hookSecret, update } from "./telegram.js";
+import { REPO, PAGE, GUIDE, esc, latest, latestTag, linkOf, tg, hookSecret, update } from "./telegram.js";
 const CHAT = "@streamlah";
 const ICON = `https://raw.githubusercontent.com/${REPO}/main/brand/icon-1024.png`;
 
-/** The notes' "New" list, at most 12 points, as plain lines with **bold** kept as {b}. */
-export function points(body) {
+/** A section of the notes ("New", "Fixed"), at most 12 points, as plain lines with **bold** kept. */
+export function points(body, heading = "new") {
   const lines = String(body || "").split(/\r?\n/);
-  const start = lines.findIndex((l) => /^\*\*new\*\*/i.test(l.trim()));
+  const start = lines.findIndex((l) => new RegExp(`^\\*\\*${heading}\\*\\*$`, "i").test(l.trim()));
+  if (start < 0 && heading !== "new") return [];
   const out = [];
   for (const raw of lines.slice(start >= 0 ? start + 1 : 0)) {
     const l = raw.trim();
@@ -29,52 +31,62 @@ export function points(body) {
   return out;
 }
 
-/** Each device's file in a release, for Discord's card. */
-export function files(assets) {
-  const rel = { assets };
-  return [
-    ["Android phone (most)", fileOf(rel, FILES.android)],
-    ["Android TV / older phone (32-bit)", fileOf(rel, FILES.tv)],
-    ["Mac", fileOf(rel, FILES.mac)],
-    ["Windows (setup)", fileOf(rel, FILES.windows)],
-    ["Windows (.zip)", fileOf(rel, FILES.windowsZip)],
-    ["Linux (x64)", fileOf(rel, FILES.linux)],
-    ["Linux (arm64)", fileOf(rel, FILES.linuxArm)],
-    ["Linux Flatpak (x64)", fileOf(rel, FILES.flatpak)],
-    ["Linux Flatpak (arm64)", fileOf(rel, FILES.flatpakArm)],
-    ["iPhone (sideload)", fileOf(rel, FILES.iphone)],
-  ].filter(([, url]) => url);
+/** An emoji for a point, by what its bold start is about; the first that matches. */
+const EMOJI = [
+  [/picture in picture/, "🖼️"], [/(mac|windows|linux).*(mac|windows|linux)|computer/, "💻"], [/linux|flatpak|appimage/, "🐧"],
+  [/watch party/, "🍿"], [/windows/, "🪟"], [/\bmac/, "🍎"], [/iphone|ipad/, "📱"], [/\btv\b/, "📺"], [/android/, "🤖"],
+  [/phone/, "📱"], [/subtitle/, "💬"], [/player|playback|video/, "▶️"], [/sync|profile/, "🔄"], [/download/, "⬇️"],
+  [/import/, "📥"], [/check/, "✅"], [/setting/, "⚙️"], [/search|explore/, "🔍"], [/track|trakt|simkl|anilist/, "📊"],
+  [/language|translat/, "🌐"], [/add all|add\b/, "➕"], [/nuvio|scraper|extension|source|stremio/, "🧩"],
+];
+export function emojiOf(point, otherwise) {
+  const head = (point.match(/^\*\*(.+?)\*\*/)?.[1] || point).toLowerCase();
+  return EMOJI.find(([re]) => re.test(head))?.[1] || otherwise;
 }
 
-/** What goes out for a release: Telegram's message and album, Discord's card. */
-export function messages(rel) {
+/** A point cut to its bold start and first sentence, as a line of the post. */
+const line = (p, otherwise) => `${emojiOf(p, otherwise)} ${p.replace(/^(\*\*[^*]+\*\*[^.]*?\.)\s.*$/, "$1").replace(/\.$/, "")}`;
+
+/** Discord's post, plain as one written by hand: what's new and fixed, a line each, within Discord's 2000 characters. */
+export function post(rel, bugs) {
+  const name = /^streamlah/i.test(rel.name || "") ? rel.name : `StreamLah ${rel.tag_name.replace(/^v/, "")}`;
+  const intro = String(rel.body || "").split(/\r?\n\r?\n/)[0].trim();
+  const [lead, ...after] = intro.split(/(?<=[.!])\s+(?=Already)/);
+  const tail = ["", "⬇️ **Download**", `<${rel.html_url}>`, ...(after.length ? ["", after.join(" ")] : []), ...(bugs ? ["", `Found a bug? Post it in <#${bugs}> 🐞`] : [])];
+  const head = [`🎉 **${name} is out!**`, "", lead];
+  const groups = [["✨ **New**", points(rel.body, "new"), "🔹"], ["🔧 **Fixed**", points(rel.body, "fixed"), "🔧"]];
+  const build = (n) => {
+    const out = [...head]; let left = n;
+    for (const [title, ps, otherwise] of groups) {
+      const take = ps.slice(0, Math.max(0, left)); left -= take.length;
+      if (take.length) out.push("", title, ...take.map((p) => line(p, otherwise)));
+    }
+    if (n < groups.reduce((a, g) => a + g[1].length, 0)) out.push("…and more in the release notes.");
+    return [...out, ...tail].join("\n");
+  };
+  let n = groups.reduce((a, g) => a + g[1].length, 0);
+  let text = build(n);
+  while (text.length > 2000 && n > 0) text = build(--n);
+  return text.slice(0, 2000);
+}
+
+/** What goes out for a release: Telegram's message and album, Discord's post (bugs: the bug channel's id, to point at it). */
+export function messages(rel, bugs) {
   const v = rel.tag_name.replace(/^v/, "");
   const new_ = points(rel.body);
   const shots = (rel.assets || []).filter((x) => /^screenshot.*\.(png|jpe?g)$/i.test(x.name)).sort((x, y) => x.name.localeCompare(y.name)).slice(0, 10);
-  const got = files(rel.assets);
   const telegram = {
     text: [`🎬 <b>StreamLah ${esc(v)}</b> is out`, "", ...new_.map((p) => "• " + esc(p).replace(/\*\*(.+?)\*\*/g, "<b>$1</b>").replace(/`([^`]+)`/g, "<code>$1</code>")), "",
       "Already have StreamLah? It offers the update by itself (Android, Mac, Windows, Linux). New here? Tap Download, or send /install."].join("\n"),
     buttons: [[{ text: "⬇️ Download StreamLah", url: rel.html_url }], [{ text: "🛠 How to install or update", url: GUIDE }], [{ text: "📖 What it does", url: PAGE + "#readme" }]],
     album: shots.map((x) => x.browser_download_url),
   };
-  const discord = {
-    username: "StreamLah",
-    avatar_url: ICON,
-    embeds: [{
-      title: `StreamLah ${v} is out`,
-      url: rel.html_url,
-      color: 0xc7f24a,
-      description: [new_.map((p) => "• " + p).join("\n"), "", "Already have it? StreamLah offers the update by itself.", `New here? [How to install or update](${GUIDE})`].join("\n").slice(0, 4000),
-      fields: got.length ? [{ name: "Download", value: got.map(([n, u]) => `[${n}](${u})`).join("\n") }] : [],
-      image: shots[0] ? { url: shots[0].browser_download_url } : undefined,
-    }],
-  };
+  const discord = { username: "StreamLah", avatar_url: ICON, content: post(rel, bugs), allowed_mentions: { parse: [] } };
   return { tag: rel.tag_name, telegram, discord };
 }
 
 /**
- * Discord's card. With the bot (STREAMLAH_DISCORD_BOT_TOKEN and the channel's id in STREAMLAH_DISCORD_CHANNEL)
+ * Discord's post. With the bot (STREAMLAH_DISCORD_BOT_TOKEN and the channel's id in STREAMLAH_DISCORD_CHANNEL)
  * it is posted and pinned, and the bot's older pins there are taken down, so the newest release is the one pinned.
  * Without them it goes through the webhook, which can't pin.
  */
@@ -89,7 +101,7 @@ export async function toDiscord(env, card) {
     headers: { authorization: `Bot ${bot}`, "content-type": "application/json", "user-agent": `DiscordBot (https://github.com/${REPO}, 1)` },
     body: body && JSON.stringify(body),
   });
-  const sent = await api("/messages", "POST", { embeds: card.embeds, allowed_mentions: { parse: [] } });
+  const sent = await api("/messages", "POST", { content: card.content, allowed_mentions: card.allowed_mentions });
   if (!sent.ok) return false;
   const msg = await sent.json();
   const pins = await api("/pins").then((r) => (r.ok ? r.json() : [])).catch(() => []);
@@ -106,7 +118,7 @@ export async function announce(env, { force = false } = {}) {
     if (last === rel.tag_name) return { ok: true, skipped: "already announced " + last };
     if (!last) { await env.STATE.put("lastTag", rel.tag_name); return { ok: true, skipped: "first run: remembered " + rel.tag_name }; }
   }
-  const m = messages(rel);
+  const m = messages(rel, env.STREAMLAH_DISCORD_BUGS);
   if (m.telegram.album.length > 1) await tg(env, "sendMediaGroup", { chat_id: CHAT, media: m.telegram.album.map((u) => ({ type: "photo", media: u })) });
   else if (m.telegram.album.length === 1) await tg(env, "sendPhoto", { chat_id: CHAT, photo: m.telegram.album[0] });
   const t = await tg(env, "sendMessage", { chat_id: CHAT, text: m.telegram.text, parse_mode: "HTML", disable_web_page_preview: true, reply_markup: { inline_keyboard: m.telegram.buttons } });
@@ -145,7 +157,7 @@ export default {
     if (url.pathname === "/preview") {
       if (!allowed(req, env)) return json({ error: "no" }, 403);
       const rel = await latest();
-      return json(rel ? messages(rel) : { error: "no release yet" });
+      return json(rel ? messages(rel, env.STREAMLAH_DISCORD_BUGS) : { error: "no release yet" });
     }
     return new Response("StreamLah Assistant", { headers: { "content-type": "text/plain" } });
   },

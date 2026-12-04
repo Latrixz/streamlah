@@ -158,7 +158,7 @@ fun Banner(titles: List<Title>, nav: Nav, edge: Dp, modifier: Modifier = Modifie
                     drawContent()
                 }.background(Ink.pandan, RoundedCornerShape(24.dp)).height(46.dp).padding(horizontal = 20.dp),
                 Arrangement.spacedBy(9.dp), Alignment.CenterVertically,
-            ) { Icon(Icons.play, 18.dp, Ink.on); Txt(tr("Watch"), type.label.copy(color = Ink.on)) }
+            ) { val read = t.type == MangaParts.KIND; Icon(if (read) Icons.book else Icons.play, 18.dp, Ink.on); Txt(if (read) tr("Read") else tr("Watch"), type.label.copy(color = Ink.on)) }
             dots(Modifier)
         }
     } else BoxWithConstraints(modifier.then(keys).fillMaxWidth()) {
@@ -192,7 +192,7 @@ fun Banner(titles: List<Title>, nav: Nav, edge: Dp, modifier: Modifier = Modifie
             Txt(t.name, type.hero.copy(fontSize = 30.sp, lineHeight = 33.sp, letterSpacing = (-0.5).sp), line(0), 2)
             Meta(details?.title ?: t, details?.minutes, line(1).padding(top = 8.dp))
             Row(Modifier.padding(top = 14.dp), Arrangement.spacedBy(18.dp), Alignment.CenterVertically) {
-                Row(Modifier.background(Ink.pandan, RoundedCornerShape(23.dp)).height(46.dp).padding(horizontal = 20.dp), Arrangement.spacedBy(9.dp), Alignment.CenterVertically) { Icon(Icons.play, 18.dp, Ink.on); Txt(tr("Watch"), type.label.copy(color = Ink.on)) }
+                Row(Modifier.background(Ink.pandan, RoundedCornerShape(23.dp)).height(46.dp).padding(horizontal = 20.dp), Arrangement.spacedBy(9.dp), Alignment.CenterVertically) { val read = t.type == MangaParts.KIND; Icon(if (read) Icons.book else Icons.play, 18.dp, Ink.on); Txt(if (read) tr("Read") else tr("Watch"), type.label.copy(color = Ink.on)) }
                 dots(Modifier)
             }
         }

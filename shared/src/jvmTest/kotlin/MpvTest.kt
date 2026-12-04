@@ -5,6 +5,8 @@ import okhttp3.OkHttpClient
 import java.io.File
 import kotlin.test.Test
 import kotlin.test.assertTrue
+import kotlin.math.abs
+import androidx.compose.ui.graphics.asSkiaBitmap
 
 class MpvTest {
     /** VIDEO=<address> plays it for a while and leaves the last picture in /tmp/looks. */
@@ -26,6 +28,52 @@ class MpvTest {
             p.frame?.let { File("/tmp/looks/video.png").writeBytes(it.encodeToData(org.jetbrains.skia.EncodedImageFormat.PNG)!!.bytes) }
             p.seekTo(300_000); delay(4000); println("after seek ${p.positionMs}")
             assertTrue(p.positionMs > 290_000)
+            p.release(); delay(1500)
+        }
+    }
+    /** PREVIEWS=<address> asks for pictures of other moments while it plays, and leaves them in /tmp/looks. */
+    @Test fun previews() {
+        val url = System.getenv("PREVIEWS") ?: return
+        System.setProperty("streamlah.native", File("../desktopApp/native/macos").canonicalPath)
+        val p = mpvVideo(OkHttpClient(), File("/tmp/looks/subs"), 0, false)
+        runBlocking(Dispatchers.Main) {
+            p.size(1280, 720); p.look(Prefs(volume = 0))
+            p.open(Stream("a", url, 0, if (".m3u8" in url) "M3U8" else "VIDEO", emptyMap(), false), emptyList(), 0, false, 0)
+            withTimeout(20_000) { while (!p.showing || p.durationMs <= 0) delay(20) }
+            for (part in listOf(.2, .5, .8)) {
+                val ms = (p.durationMs * part).toLong(); val t0 = System.currentTimeMillis()
+                p.preview(ms)
+                withTimeout(15_000) { while (p.previewPicture == null || abs(p.previewMs - ms) > 15_000) delay(10) }
+                val pic = p.previewPicture!!
+                println("preview of $ms: at ${p.previewMs}, ${pic.width}x${pic.height}, in ${System.currentTimeMillis() - t0} ms; playing at ${p.positionMs}")
+                File("/tmp/looks/preview-${(part * 100).toInt()}.png").writeBytes(org.jetbrains.skia.Image.makeFromBitmap(pic.asSkiaBitmap()).encodeToData(org.jetbrains.skia.EncodedImageFormat.PNG)!!.bytes)
+            }
+            // Swept along, as a mouse does: the last asked is the one shown.
+            for (i in 0..40) { p.preview(p.durationMs * i / 50); delay(15) }
+            val last = p.durationMs * 40 / 50
+            withTimeout(15_000) { while (abs(p.previewMs - last) > 15_000) delay(10) }
+            println("after a sweep: ${p.previewMs} for $last")
+            // Moved steadily along it, as a mouse is: pictures keep coming on the way, each of where the mouse is then.
+            val onTheWay = mutableSetOf<Long>(); val t1 = System.currentTimeMillis()
+            for (i in 0 until 200) {
+                val ms = p.durationMs * i / 200; p.preview(ms); delay(40)
+                if (p.previewExact) onTheWay += p.previewMs
+            }
+            println("moving for ${System.currentTimeMillis() - t1} ms: ${onTheWay.size} pictures of where the mouse was")
+            assertTrue(onTheWay.size >= 3, "the same picture all along the way")
+            // Rested at each place a while: its own picture.
+            val rests = (1..6).map { p.durationMs * (2 * it - 1) / 13 }
+            val shown = mutableSetOf<Int>()
+            for (ms in rests) {
+                p.preview(ms); val t0 = System.currentTimeMillis()
+                withTimeout(15_000) { while (!p.previewExact) delay(10) }
+                println("rested at $ms: picture at ${p.previewMs} in ${System.currentTimeMillis() - t0} ms")
+                shown += p.previewPicture!!.asSkiaBitmap().readPixels()!!.contentHashCode()
+            }
+            assertTrue(shown.size == rests.size, "the same pictures again and again: ${shown.size} of ${rests.size}")
+            // Back to one: there at once.
+            p.preview(rests[1]); delay(50); assertTrue(p.previewExact && abs(p.previewMs - rests[1]) <= 15_000, "a place gone back to is made again")
+            assertTrue(p.positionMs < p.durationMs * .2, "what plays didn't move")
             p.release(); delay(1500)
         }
     }

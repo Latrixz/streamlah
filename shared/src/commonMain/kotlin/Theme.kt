@@ -65,6 +65,14 @@ fun Txt(text: String, style: TextStyle, modifier: Modifier = Modifier, maxLines:
 object Icons {
     private fun of(d: String) = ImageVector.Builder("i", 24.dp, 24.dp, 24f, 24f)
         .addPath(PathParser().parsePathString(d).toNodes(), fill = SolidColor(Color.White)).build()
+    /** Drawn as a line of its own width rather than filled. */
+    private fun line(d: String) = ImageVector.Builder("i", 24.dp, 24.dp, 24f, 24f)
+        .addPath(PathParser().parsePathString(d).toNodes(), stroke = SolidColor(Color.White), strokeLineWidth = 2.2f,
+            strokeLineCap = androidx.compose.ui.graphics.StrokeCap.Round, strokeLineJoin = androidx.compose.ui.graphics.StrokeJoin.Round).build()
+    /** A heartbeat: whether things are alive (Check sources). */
+    /** An open book: manga, read. */
+    val book = line("M12 6.6C10 5 7 4.5 3.5 5v13c3.5-.5 6.5 0 8.5 1.5 2-1.5 5-2 8.5-1.5V5C17 4.5 14 5 12 6.6zm0 0v12.9")
+    val pulse = line("M2.5 12.5h4.2l2.4-6.2 4.6 11.6 2.6-5.4h5.2")
     val home = of("M4 10.6 12 4l8 6.6V20h-5.6v-5.4H9.6V20H4z")
     val search = of("M10.5 3.5a7 7 0 1 0 4.2 12.6l4.1 4.1 1.6-1.6-4.1-4.1A7 7 0 0 0 10.5 3.5zm0 2.3a4.7 4.7 0 1 1 0 9.4 4.7 4.7 0 0 1 0-9.4z")
     val library = of("M6 3h12v18l-6-4.4L6 21z")

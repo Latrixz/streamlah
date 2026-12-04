@@ -32,6 +32,8 @@ fun parseLink(raw: String): Link? {
     val scheme = t.substringBefore("://", "").lowercase()
     when {
         scheme == "cloudstreamrepo" || Regex("^https?://cs\\.repo/.+", RegexOption.IGNORE_CASE).matches(t) -> return if (listAddresses(t).isEmpty()) null else Link(Gives.List, t)
+        // Mihon's and Tachiyomi's links to a list of manga extensions.
+        (scheme == "mihon" || scheme == "tachiyomi") && t.contains("add-repo", true) -> return listAddresses(t).firstOrNull()?.let { Link(Gives.List, it) }
         scheme == "stremio" -> return Link(Gives.Addon, t)
         scheme == "nuvio" -> return Link(Gives.Nuvio, t)
         "/p#" in t && t.startsWith(PARTY_SERVER) -> return partyCode(t)?.let { Link(Gives.Party, it) }

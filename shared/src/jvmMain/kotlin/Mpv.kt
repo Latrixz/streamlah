@@ -115,7 +115,8 @@ internal class JvmHost(http: OkHttpClient, private val cache: File) : MpvHost {
     override fun language(code: String): String = java.util.Locale.forLanguageTag(code).getDisplayLanguage(java.util.Locale.ENGLISH)
 }
 internal fun fileOf(url: String): File = runCatching { File(java.net.URI(url.replace(" ", "%20"))) }.getOrNull()?.takeIf { it.exists() } ?: File(url.removePrefix("file://"))
-internal fun mpvVideo(http: OkHttpClient, cache: File, bufferMb: Int, software: Boolean, sound: () -> Float = { 1f }, relay: suspend (String, Map<String, String>, String, Boolean) -> String? = { _, _, _, _ -> null }) = MpvVideo(JvmHost(http, cache), JvmMpv.make(), bufferMb, software, sound, relay)
+internal fun mpvVideo(http: OkHttpClient, cache: File, bufferMb: Int, software: Boolean, sound: () -> Float = { 1f }, relay: suspend (String, Map<String, String>, String, Boolean) -> String? = { _, _, _, _ -> null }) =
+    MpvVideo(JvmHost(http, cache), JvmMpv.make(), bufferMb, software, sound, relay).apply { previewCore = { JvmMpv.make() } }
 
 actual class Signal { private val s = Semaphore(0); actual fun wake() { s.release() }; actual fun await() { s.acquire(); s.drainPermits() } }
 actual fun inThread(name: String, f: () -> Unit): Running { val t = Thread(f, name).apply { isDaemon = true; start() }; return object : Running { override fun join(ms: Long) = t.join(ms) } }

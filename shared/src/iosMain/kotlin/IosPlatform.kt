@@ -68,6 +68,14 @@ class IosPlatform(private val scope: CoroutineScope) : Platform {
         engine_ask(n, hereNow(request), (root / "engine").toString())
         try { return d.await() } finally { Asked.drop(n) }
     }
+    /** Manga runs in the engine's Java (Engine.m hands it to manga-entry.jar), where the app carries its host. */
+    override val reads by lazy { NSFileManager.defaultManager.fileExistsAtPath((NSBundle.mainBundle.resourcePath ?: "") + "/engine/manga") }
+    override val readsJars = true
+    override suspend fun manga(request: String): String? {
+        if (!reads) return null
+        val o = Json.parseToJsonElement(engine(buildJsonObject { put("id", 1); put("method", "manga"); putJsonObject("params") { put("request", request) } }.toString())).jsonObject
+        return (o["result"] ?: o["error"]?.let { e -> buildJsonObject { put("error", (e as? JsonObject)?.get("message") ?: e) } })?.toString()
+    }
     override suspend fun fetch(url: String): String { val g = Net.ask(Net.request(by(url))); if (g.code !in 200..299) throw NetError("HTTP ${g.code}"); return withContext(Dispatchers.Default) { g.text } }
     override suspend fun clockOff(url: String): Long? = runCatching {
         val g = Net.ask(Net.request(by(url), method = "HEAD", seconds = 10.0))
@@ -197,7 +205,7 @@ class IosPlatform(private val scope: CoroutineScope) : Platform {
     private var shown: MpvVideo? = null
     @Composable override fun rememberPlayer(bufferMb: Int, software: Boolean): Player = remember {
         AVAudioSession.sharedInstance().setCategory(AVAudioSessionCategoryPlayback, null); AVAudioSession.sharedInstance().setActive(true, null)
-        MpvVideo(IosHost(root / "subtitles"), IosMpv.make(), bufferMb, software, { loudness }) { u, h, of, always -> relay(u, h, of, always) }.also { shown = it }
+        MpvVideo(IosHost(root / "subtitles"), IosMpv.make(), bufferMb, software, { loudness }) { u, h, of, always -> relay(u, h, of, always) }.also { shown = it; it.previewCore = { IosMpv.make(shown = false) } }
     }
     @Composable override fun Video(player: Player, modifier: Modifier) {
         val p = player as MpvVideo

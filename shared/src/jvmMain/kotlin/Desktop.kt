@@ -2,6 +2,16 @@ package com.streamlah
 
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.padding
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asComposeImageBitmap
 import androidx.compose.ui.graphics.asComposeShader
@@ -30,6 +40,10 @@ actual fun pictureShader(bitmap: ImageBitmap, matrix: androidx.compose.ui.graphi
         org.jetbrains.skia.Matrix33(v[0], 0f, v[12], 0f, v[5], v[13], 0f, 0f, 1f),
     ).asComposeShader()
 }
+
+/** The app's own Compose jars: extensions' screens made with Compose run on them, in the engine ([EngineLoader]). */
+fun composeJars(): List<File> = System.getProperty("java.class.path").orEmpty().split(File.pathSeparator).map(::File)
+    .filter { f -> f.extension == "jar" && Regex("^(runtime|ui|foundation|animation|skiko-awt|collection|material-ripple|savedstate|lifecycle|navigationevent)-").containsMatchIn(f.name) }
 
 /** The engine runs beside the app, as its own java process, so a source can't freeze the window. */
 class DesktopPlatform(private val dir: File, private val engineJars: File, private val scope: CoroutineScope) : Platform {
@@ -76,7 +90,7 @@ class DesktopPlatform(private val dir: File, private val engineJars: File, priva
         // The launcher itself: on Linux the process says it is java, and the launcher is bin/StreamLah beside lib/app/resources.
         val linuxLauncher = System.getProperty("compose.application.resources.dir")?.let { File(it, "../../../bin/StreamLah").canonicalFile }?.takeIf { onLinux && it.canExecute() }
         val self = linuxLauncher?.path ?: ProcessHandle.current().info().command().orElse("")
-        val line = if (java.exists() && engineJars.listFiles().orEmpty().any { it.extension == "jar" }) listOf(java.path, "-Xmx512m", "-Dfile.encoding=UTF-8", "-cp", "${engineJars.path}${File.separator}*", "dev.akash.cs3engine.jvm.MainKt", "--stdio", File(dir, "engine").path) else listOf(self, "--engine", File(dir, "engine").path)
+        val line = if (java.exists() && engineJars.listFiles().orEmpty().any { it.extension == "jar" }) listOf(java.path, "-Xmx512m", "-Dfile.encoding=UTF-8", "-cp", System.getProperty("java.class.path"), EngineLoader::class.java.name, engineJars.path, File(dir, "engine").path) else listOf(self, "--engine", File(dir, "engine").path)
         ProcessBuilder(line).apply { fresh() }
             .redirectError(System.getenv("STREAMLAH_ENGINE_LOG")?.let { ProcessBuilder.Redirect.appendTo(File(it)) } ?: ProcessBuilder.Redirect.DISCARD).start().also { p ->
                 process = p
@@ -99,6 +113,15 @@ class DesktopPlatform(private val dir: File, private val engineJars: File, priva
         val p = process()
         synchronized(p) { p.outputStream.write((request.replaceFirst("\"id\":1", "\"id\":$id") + "\n").toByteArray(Charsets.UTF_8)); p.outputStream.flush() }
         done.await()
+    }
+    /** Manga extensions run in the engine's process, where the engine's folder has the manga host (lib/manga). */
+    override val reads get() = File(engineJars, "manga").isDirectory
+    override val readsJars = true
+    override suspend fun manga(request: String): String? {
+        if (!reads) return null
+        val line = engine(buildJsonObject { put("id", 1); put("method", "manga"); putJsonObject("params") { put("request", request) } }.toString())
+        val o = Json.parseToJsonElement(line).jsonObject
+        return (o["result"] ?: o["error"]?.let { e -> buildJsonObject { put("error", (e as? JsonObject)?.get("message") ?: e) } })?.toString()
     }
     private val saver by lazy { Saver(http) { null } }
     private suspend fun relay(url: String, headers: Map<String, String>, of: String, always: Boolean = false) = engineRelay(::engine, url, headers, of, always)
@@ -165,6 +188,32 @@ class DesktopPlatform(private val dir: File, private val engineJars: File, priva
     /** The app's window, for moving it from within (Main.kt sets it). */
     var window: java.awt.Window? = null
     private var dragFrom: Pair<java.awt.Point, java.awt.Point>? = null
+    /** Windows' small window has no frame, so no edges of the system's: these are drawn in it (STREAMLAH_EDGES=1 tries them elsewhere). */
+    private val ownEdges = System.getProperty("os.name").startsWith("Win") || System.getenv("STREAMLAH_EDGES") == "1"
+    @Composable override fun SmallWindowEdges(modifier: Modifier) {
+        if (!ownEdges) return
+        val w = window ?: return
+        androidx.compose.foundation.layout.Box(modifier) {
+            // Where it is held: which sides follow the mouse (-1 the left or top, 1 the right or bottom, 0 neither).
+            for ((x, y) in listOf(-1 to 0, 1 to 0, 0 to -1, 0 to 1, -1 to -1, 1 to -1, -1 to 1, 1 to 1)) {
+                val cursor = java.awt.Cursor(when (x to y) { -1 to 0 -> java.awt.Cursor.W_RESIZE_CURSOR; 1 to 0 -> java.awt.Cursor.E_RESIZE_CURSOR; 0 to -1 -> java.awt.Cursor.N_RESIZE_CURSOR; 0 to 1 -> java.awt.Cursor.S_RESIZE_CURSOR
+                    -1 to -1 -> java.awt.Cursor.NW_RESIZE_CURSOR; 1 to -1 -> java.awt.Cursor.NE_RESIZE_CURSOR; -1 to 1 -> java.awt.Cursor.SW_RESIZE_CURSOR; else -> java.awt.Cursor.SE_RESIZE_CURSOR })
+                val thick = 8.dp; val corner = 16.dp
+                val place = when { x != 0 && y != 0 -> Modifier.size(corner); x != 0 -> Modifier.width(thick).fillMaxHeight().padding(vertical = corner); else -> Modifier.height(thick).fillMaxWidth().padding(horizontal = corner) }
+                val at = when (x to y) { -1 to 0 -> Alignment.CenterStart; 1 to 0 -> Alignment.CenterEnd; 0 to -1 -> Alignment.TopCenter; 0 to 1 -> Alignment.BottomCenter
+                    -1 to -1 -> Alignment.TopStart; 1 to -1 -> Alignment.TopEnd; -1 to 1 -> Alignment.BottomStart; else -> Alignment.BottomEnd }
+                var from by remember { mutableStateOf<Pair<java.awt.Point, java.awt.Rectangle>?>(null) }
+                androidx.compose.foundation.layout.Box(Modifier.align(at).then(place).pointerHoverIcon(androidx.compose.ui.input.pointer.PointerIcon(cursor)).pointerInput(x, y) {
+                    detectDragGestures(onDragStart = { from = (java.awt.MouseInfo.getPointerInfo()?.location ?: return@detectDragGestures) to w.bounds }, onDragEnd = { from = null }) { c, _ ->
+                        c.consume()
+                        val (mouse, was) = from ?: return@detectDragGestures
+                        val now = java.awt.MouseInfo.getPointerInfo()?.location ?: return@detectDragGestures
+                        w.bounds = smallResized(was, now.x - mouse.x, now.y - mouse.y, x, y, (shown?.ratio ?: (16f / 9f)).toDouble())
+                    }
+                })
+            }
+        }
+    }
     // By where the mouse is on the screen, so the screen's own scale doesn't matter.
     override fun dragWindow(start: Boolean) {
         val w = window ?: return; val at = java.awt.MouseInfo.getPointerInfo()?.location ?: return
@@ -268,6 +317,8 @@ mv "$home" "$home.old" && /usr/bin/ditto "${app.path}" "$home" && rm -rf "$home.
     }
     private fun watchWindow() {
         if (java.awt.GraphicsEnvironment.isHeadless()) return
+        // The app as packaged, or asked for (its own test): not in tests, whose window is held on purpose.
+        if (System.getProperty("compose.application.resources.dir") == null && System.getProperty("streamlah.watchWindow") != "1") return
         val answered = java.util.concurrent.atomic.AtomicLong(System.currentTimeMillis())
         Thread({
             var written = false
@@ -304,6 +355,9 @@ mv "$home" "$home.old" && /usr/bin/ditto "${app.path}" "$home" && rm -rf "$home.
         set(v) { own.onClosed = v }
     override suspend fun tip(path: String) = withContext(Dispatchers.IO) { tipIn(path) }
     override val hasWindow = true
+    private val discord = Discord(TrackerIds.discord, scope)
+    override fun showing(s: Showing?) = discord.show(s)
+    override val tellsDiscord = TrackerIds.discord.isNotEmpty()
     override fun openPage(url: String) = runCatching { java.awt.Desktop.getDesktop().browse(java.net.URI(url)); true }.getOrDefault(false)
     override fun pickSubtitle(onPicked: (Subtitle) -> Unit): Boolean {
         javax.swing.SwingUtilities.invokeLater {
@@ -375,6 +429,21 @@ suspend fun selfCheck(platform: DesktopPlatform, video: String, dir: File): Stri
 }
 
 /** Windows' own title bar as dark as the app. */
+/**
+ * The small window [was], held by the side or corner [x],[y] (-1 left or top, 1 right or bottom, 0 neither) and moved by
+ * [dx],[dy]: larger or smaller in the video's shape [ratio], the side across from the one held staying where it was.
+ */
+fun smallResized(was: java.awt.Rectangle, dx: Int, dy: Int, x: Int, y: Int, ratio: Double): java.awt.Rectangle {
+    val byWidth = if (x != 0) was.width + x * dx else ((was.height + y * dy) * ratio).toInt()
+    val wide = byWidth.coerceIn(240, 3840)
+    // From a corner, whichever way the mouse went further leads.
+    val w = if (x != 0 && y != 0) maxOf(wide, ((was.height + y * dy) * ratio).toInt()).coerceIn(240, 3840) else wide
+    val h = (w / ratio).toInt()
+    val left = if (x < 0) was.x + was.width - w else if (x == 0) was.x + (was.width - w) / 2 else was.x
+    val top = if (y < 0) was.y + was.height - h else if (y == 0) was.y + (was.height - h) / 2 else was.y
+    return java.awt.Rectangle(left, top, w, h)
+}
+
 /** How a Windows window was before it filled the screen. */
 private class Framed(val style: Long, val x: Int, val y: Int, val w: Int, val h: Int, val zoomed: Boolean)
 private var framed: Framed? = null

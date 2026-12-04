@@ -20,6 +20,10 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.foundation.border
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.CornerRadius
@@ -98,6 +102,8 @@ fun PlayerScreen(s: Screen.Play, nav: Nav) {
     val scope = rememberCoroutineScope()
     LaunchedEffect(prefs, player) { player.look(prefs) }
     var attempt by remember { mutableStateOf(Attempt(0, false)) }
+    // Turned to the processor by itself (the chip couldn't play it): said once, as it uses more battery and warms the device.
+    var toldSoftware by remember { mutableStateOf(false) }
     val tried = remember { mutableStateSetOf<Attempt>() }
     var refresh by remember { mutableIntStateOf(0) }
     var lastAt by remember { mutableLongStateOf(s.startMs) }
@@ -230,6 +236,15 @@ fun PlayerScreen(s: Screen.Play, nav: Nav) {
         val job = scope.launch { while (true) { delay(1000); if (loaded == e.id && player.showing) { if (player.playing) sitting.playing(player.positionMs, player.durationMs) else if (!player.buffering && !player.ended) sitting.paused() } } }
         onDispose { job.cancel(); sitting.finish() }
     }
+    // Shown on Discord, where it runs beside the app.
+    if (store.platform.tellsDiscord) DisposableEffect(episode.data, prefs.discord) {
+        val e = s.episodes[s.index]; val one = s.episodes.size == 1 && e.number == null
+        val job = scope.launch { while (true) {
+            store.platform.showing(if (prefs.discord && loaded == e.id && player.showing && !player.ended) showing(s.title, e.takeUnless { one }, player.playing || player.buffering, player.positionMs, player.durationMs, store.platform.now()) else null)
+            delay(1000)
+        } }
+        onDispose { job.cancel(); store.platform.showing(null) }
+    }
     DisposableEffect(Unit) { store.platform.fullScreen(true); onDispose { store.platform.fullScreen(false) } }
     DisposableEffect(Unit) { onDispose { if (!away && player.showing && loaded == s.episodes[s.index].id) store.watched(s.title, s.episodes[s.index], player.positionMs, player.durationMs); player.release() } }
     LaunchedEffect(touched, player.playing, menu, store.platform.floating) { controls = !store.platform.floating; if (player.playing && !menu) { delay(if (inBar) 6000 else 3200); controls = false } }
@@ -300,6 +315,9 @@ fun PlayerScreen(s: Screen.Play, nav: Nav) {
     fun step(ms: Long) { if (player.durationMs > 0 && mine()) { aim = ((if (aim >= 0) aim else player.positionMs) + ms).coerceIn(0, player.durationMs); touched++ } }
     // The small window over other apps: the video alone, with the system's own buttons.
     val small = store.platform.floating
+    LaunchedEffect(attempt.software, player.showing) {
+        if (attempt.software && !store.prefs.software && player.showing && !toldSoftware) { toldSoftware = true; store.notice = tr("Playing with software decoding: it uses more battery and can warm the device") }
+    }
     LaunchedEffect(small) { if (small) { panel = null; quick = null; nav.party = null; controls = false; hint = null } }
     if (store.platform.canFloat) {
         LaunchedEffect(player) {
@@ -357,8 +375,9 @@ fun PlayerScreen(s: Screen.Play, nav: Nav) {
                 onLongPress = if (!store.prefs.holdFast || locked || !store.platform.hasTouch) null else { _ -> if (player.playing && !store.party.active) { fast = true; player.changeSpeed(2f) } },
                 onPress = { val before = player.speed; tryAwaitRelease(); if (fast) { fast = false; player.changeSpeed(before) } },
             ) { if (panel != null) panel = null else if (desk) { if (player.showing) { toggle(); touched++ } } else if (controls) controls = false else touched++ }
-        }.then(store.platform.pointer(desk && !small && !controls && !menu && nav.party == null && player.showing)).then(if (!desk) Modifier else Modifier.pointerInput(Unit) {
-            awaitPointerEventScope { while (true) { val e = awaitPointerEvent(); when (e.type) {
+        }.then(store.platform.pointer(desk && !small && !controls && !menu && nav.party == null && player.showing)).then(if (!desk && !store.platform.isTv) Modifier else Modifier.pointerInput(Unit) {
+            // A mouse moving keeps the controls up, on a television too; its wheel is the sound.
+            awaitPointerEventScope { while (true) { val e = awaitPointerEvent(); if (!desk && e.changes.none { it.type == androidx.compose.ui.input.pointer.PointerType.Mouse }) continue; when (e.type) {
                 androidx.compose.ui.input.pointer.PointerEventType.Move -> touched++
                 androidx.compose.ui.input.pointer.PointerEventType.Scroll -> { val y = e.changes.firstOrNull()?.scrollDelta?.y ?: 0f; if (!menu && nav.party == null && y != 0f) louder(if (y < 0) .05f else -.05f) }
             } } }
@@ -644,7 +663,21 @@ private fun Timeline(p: Player, now: () -> Long, skips: List<Skip>, onHold: ((Lo
     // Held, it follows the finger and the video moves as it lets go.
     var held by remember { mutableLongStateOf(-1L) }
     val hold by rememberUpdatedState(onHold)
-    Box(Modifier.fillMaxWidth().height(if (onHold != null) 36.dp else 22.dp).pointerInput(Unit) { detectTapGestures { onSeek((p.durationMs * it.x / size.width).toLong()) } }.pointerInput(Unit) {
+    // The mouse over it, where there is one: what is there is shown above, as it is while held.
+    var over by remember { mutableLongStateOf(-1L) }
+    // Each is read from the stream: not where the person turned them off, nor over mobile data.
+    val store = LocalStore.current
+    val previews = (p as? Previews)?.takeIf { store.prefs.previews && !store.platform.metered }
+    val look = if (held >= 0) held else over
+    LaunchedEffect(look) { if (look >= 0) previews?.preview(look) }
+    Box(Modifier.fillMaxWidth()) {
+    Box(Modifier.fillMaxWidth().height(if (onHold != null) 36.dp else 22.dp).pointerInput(Unit) { detectTapGestures { onSeek((p.durationMs * it.x / size.width).toLong()) } }.pointerInput(previews) {
+        if (previews == null) return@pointerInput
+        awaitPointerEventScope { while (true) { val e = awaitPointerEvent(); when (e.type) {
+            androidx.compose.ui.input.pointer.PointerEventType.Enter, androidx.compose.ui.input.pointer.PointerEventType.Move -> if (e.changes.firstOrNull()?.type == androidx.compose.ui.input.pointer.PointerType.Mouse && p.durationMs > 0) over = (p.durationMs * (e.changes.first().position.x / size.width).coerceIn(0f, 1f)).toLong()
+            androidx.compose.ui.input.pointer.PointerEventType.Exit -> over = -1
+        } } }
+    }.pointerInput(Unit) {
         detectHorizontalDragGestures({ held = (p.durationMs * it.x / size.width).toLong() }, { if (held >= 0) onSeek(held.coerceIn(0, p.durationMs)); held = -1 }, { held = -1 }) { c, by -> c.consume(); held = (held + (p.durationMs * by / size.width).toLong()).coerceIn(0, p.durationMs); hold?.invoke(held) }
     }.drawBehind {
         val d = p.durationMs.coerceAtLeast(1).toFloat(); val h = 6.dp.toPx(); val y = (size.height - h) / 2; val r = CornerRadius(h / 2); val gap = 4.dp.toPx()
@@ -662,6 +695,24 @@ private fun Timeline(p: Player, now: () -> Long, skips: List<Skip>, onHold: ((Lo
         }
         drawCircle(Ink.ivory, 8.dp.toPx(), Offset(at, size.height / 2))
     })
+    if (previews != null && look >= 0 && p.durationMs > 0) Preview(previews, look, look.toFloat() / p.durationMs, p.ratio)
+    }
+}
+
+/** Above the line of time, over the moment [ms] at [part] of it: its picture, where one has been made, and its time. */
+@Composable
+private fun BoxScope.Preview(p: Previews, ms: Long, part: Float, ratio: Float) {
+    val wide = LocalWide.current; val gap = 10.dp
+    val w = if (wide) 208.dp else 160.dp; val r = if (ratio > 0f) ratio.coerceIn(.5f, 2.4f) else 16f / 9f
+    val pic = p.previewPicture
+    Column(Modifier.align(Alignment.TopStart).layout { m, c ->
+        val one = m.measure(androidx.compose.ui.unit.Constraints())
+        layout(0, 0) { one.place((c.maxWidth * part.coerceIn(0f, 1f) - one.width / 2f).roundToInt().coerceIn(0, maxOf(0, c.maxWidth - one.width)), -one.height - gap.roundToPx()) }
+    }, horizontalAlignment = Alignment.CenterHorizontally) {
+        // The nearest made so far, faded, while that moment's own is on its way.
+        if (pic != null) androidx.compose.foundation.Image(pic, null, Modifier.graphicsLayer { alpha = if (p.previewExact) 1f else .45f }.width(w).height(w / r).clip(RoundedCornerShape(10.dp)).background(Color.Black).border(1.5.dp, Color(0x59FFFFFF), RoundedCornerShape(10.dp)), contentScale = androidx.compose.ui.layout.ContentScale.Crop)
+        Txt(clock(ms), LocalType.current.small.copy(color = Color.White), Modifier.padding(top = 6.dp).background(Color(0xB3101216), RoundedCornerShape(8.dp)).padding(horizontal = 8.dp, vertical = 3.dp))
+    }
 }
 
 /** A computer's small window over the others: its buttons while the mouse is over it. */
@@ -675,6 +726,8 @@ private fun BoxScope.SmallControls(player: Player, onToggle: () -> Unit, onBack:
         androidx.compose.ui.input.pointer.PointerEventType.Enter, androidx.compose.ui.input.pointer.PointerEventType.Move -> { if (!over) over = true; if (left > 0) left = 0 }
         androidx.compose.ui.input.pointer.PointerEventType.Exit -> left++
     } } } }) {
+        // Where the system draws none (Windows): edges it is made larger or smaller by, whether the buttons show or not.
+        LocalStore.current.platform.SmallWindowEdges(Modifier.matchParentSize())
         if (over) {
             Box(Modifier.matchParentSize().background(Color(0x66000000)))
             // Below a Mac's strip the window is moved by.

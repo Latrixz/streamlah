@@ -49,7 +49,7 @@ interface Running { fun join(ms: Long) }
 expect fun inThread(name: String, f: () -> Unit): Running
 
 /** A video in this app's own window: mpv decodes and lays subtitles in, the picture is handed over as it comes. */
-class MpvVideo(private val host: MpvHost, private val mpv: MpvCore?, private val bufferMb: Int, private var software: Boolean, private val sound: () -> Float = { 1f }, /** Where a source changes its requests: the address, its headers and whose link it belongs to; the address to ask instead, or null; always, if it is to come that way regardless. */ private val relay: suspend (String, Map<String, String>, String, Boolean) -> String? = { _, _, _, _ -> null }) : Player {
+class MpvVideo(private val host: MpvHost, private val mpv: MpvCore?, private val bufferMb: Int, private var software: Boolean, private val sound: () -> Float = { 1f }, /** Where a source changes its requests: the address, its headers and whose link it belongs to; the address to ask instead, or null; always, if it is to come that way regardless. */ private val relay: suspend (String, Map<String, String>, String, Boolean) -> String? = { _, _, _, _ -> null }) : Player, Previews {
     override var positionMs by mutableLongStateOf(0L); private set
     override var durationMs by mutableLongStateOf(0L); private set
     override var bufferedMs by mutableLongStateOf(0L); private set
@@ -76,6 +76,24 @@ class MpvVideo(private val host: MpvHost, private val mpv: MpvCore?, private val
     var frame by mutableStateOf<org.jetbrains.skia.Image?>(null); private set
 
     val core get() = mpv
+    /** A second mpv for pictures of other moments; null where there are none. */
+    var previewCore: (() -> MpvCore?)? = null
+    private var thumbs: MpvThumbs? = null
+    /** What the pictures of other moments are made from: the stream as it is played, its smallest size where it has several. */
+    @Volatile private var aside: MpvThumbs.Source? = null
+    override val previewPicture get() = thumbs?.picture
+    override val previewMs get() = thumbs?.pictureMs ?: -1L
+    override val previewExact get() = thumbs?.exact == true
+    override fun preview(ms: Long) {
+        if (over || !showing) return
+        val s = aside ?: return
+        val t = thumbs ?: previewCore?.invoke()?.let(::MpvThumbs)?.also { thumbs = it } ?: run { previewCore = null; return }
+        t.shape(ratio)
+        // Near enough: a pixel of the line of time on a long film, and the gap between whole pictures on most streams.
+        t.near = maxOf(10_000L, durationMs / 200)
+        if (t.source != s) t.open(s)
+        t.want(ms)
+    }
     private val scope = MainScope()
     @Volatile private var over = false
     private val wake = Signal()
@@ -231,7 +249,7 @@ class MpvVideo(private val host: MpvHost, private val mpv: MpvCore?, private val
         failure = null; ended = false; showing = false; height = 0; buffering = false; positionMs = startMs; durationMs = 0; bufferedMs = 0; seekTo = -1
         chosenHeight = 0; deadSubtitles = emptySet(); subtitleTracks = emptyList(); audioTracks = emptyList(); heights = emptyList()
         own = subtitles.mapIndexed { i, s -> Own("s$i", s, subtitleHeaders(s.headers, stream.headers, others.map { it.headers })) }
-        wanted = maxHeight; opened++; begun = -1; shape = null; going = true; master = null; veil = null
+        wanted = maxHeight; opened++; begun = -1; shape = null; going = true; master = null; veil = null; aside = null; thumbs?.forget()
         if (mpv == null || drawing == null) { failure = Failure.Other; return }
         this.software = software
         val headers = requestHeaders(stream.headers, emptyMap(), host.agent); val mine = opened; from = stream.url
@@ -253,7 +271,14 @@ class MpvVideo(private val host: MpvHost, private val mpv: MpvCore?, private val
     private suspend fun load(stream: Stream, by: String?, at: String, headers: Map<String, String>, mine: Int) {
             master = if (stream.type == "M3U8" && at.startsWith("http")) runCatching { master(at, if (by != null) emptyMap() else headers) }.getOrNull() else null
             master?.let { m -> scope.launch { if (mine == opened) heights = m.heights.takeIf { it.size > 1 }.orEmpty() } }
-            if (mine == opened) command("loadfile", master?.let { one(it) } ?: (if (at.startsWith("file:")) host.path(at) else at), "replace")
+            if (mine != opened) return
+            val small = master?.let { m -> m.all.filter { it.height > 0 }.minByOrNull { it.height }?.let { host.resolve(m.base, it.url) } }
+            val plain = if (at.startsWith("file:")) host.path(at) else at
+            // Asked for as the stream itself is.
+            val asked = headers
+            aside = MpvThumbs.Source(small ?: plain, asked.entries.firstOrNull { it.key.equals("User-Agent", true) }?.value ?: host.agent, asked.entries.firstOrNull { it.key.equals("Referer", true) }?.value ?: "",
+                asked.filter { (k, _) -> !k.equals("User-Agent", true) && !k.equals("Referer", true) && !k.equals("Range", true) }.map { (k, v) -> "$k: $v" })
+            command("loadfile", master?.let { one(it) } ?: plain, "replace")
     }
     /** A list of sizes: mpv would read each of them before it plays one, so it is given the one. */
     private class Master(val base: String, val all: List<Variant>, val others: List<Rendition>) { val heights = all.map { it.height }.filter { it > 0 }.distinct().sortedDescending() }
@@ -335,6 +360,7 @@ class MpvVideo(private val host: MpvHost, private val mpv: MpvCore?, private val
         wake.wake()
         if (drawing == null) mpv?.let { m -> inThread("mpv") { listening?.join(3000); m.end() } }
         frame?.close(); frame = null
+        thumbs?.end(); thumbs = null
         scope.cancel()
     }
 }

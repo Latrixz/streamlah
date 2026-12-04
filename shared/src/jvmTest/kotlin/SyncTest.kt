@@ -36,6 +36,9 @@ class SyncTest {
         override suspend fun download(url: String, name: String) = "p"
         override suspend fun delete(path: String) {}
         override suspend fun tip(path: String) = ""
+        // A manga extension with one source.
+        override val reads = true
+        override suspend fun manga(request: String) = """{"result":{"name":"Asura","sources":[{"id":"9","name":"Asura Scans","lang":"en","latest":true}]}}"""
         var clock = 1_000_000L
         override fun now() = clock
     }
@@ -78,6 +81,24 @@ class SyncTest {
         delay(100); val (c, _) = device(server, db.files, install = false); assertTrue(c.sync.on); assertEquals(b.sync.state.cursor, c.sync.state.cursor)
         // Stopped, it keeps what it has.
         a.watched(t, ep(2), 10_000, 1_000_000); a.sync.stop(); assertEquals(1, a.saved.history.size); a.forget(t); b.sync.run()
+    }
+    /** Manga goes between StreamLah devices in entries of their own, sealed, whole: SkyStream Dev never sees it. */
+    @Test fun manga() = runBlocking<Unit> {
+        val server = Server(); val (a, da) = device(server); val (b, db) = device(server)
+        val books = Repo("https://k/index.pb", "K", manga = true); val ext = PluginInfo("asura", "Asura", "a.apk", tvTypes = listOf("Manga"), jar = "a.jar")
+        a.toggleInstall(ext, books).join(); b.toggleInstall(ext, books).join()
+        val m = Title("Overgeared", "/series/overgeared", "asura/Asura Scans", "c.jpg", type = "Manga")
+        val ch = Episode("Chapter 3", null, 3, """{"url":"/c/3"}""", null, null, null)
+        a.watched(m, ch, 5, 13); a.toggleSaved(m)
+        assertNull(a.sync.create()); val code = a.sync.state.code!!
+        // Nothing of it in SkyStream Dev's entries, nor readable anywhere.
+        assertFalse(server.spaces[code]!!.values.any { "overgeared" in it.data.toString().lowercase() })
+        assertNull(b.sync.join(code))
+        val p = b.saved.history.single(); assertEquals("Manga", p.title.type); assertEquals(5L to 13L, p.positionMs to p.durationMs); assertEquals(ch.data, p.data)
+        assertTrue(b.isSaved(m)); assertEquals(5 / 13f, b.marks(m)["1:3"]!!, .02f)
+        // Read on, and back; removed on one, gone on both.
+        db.clock += 5000; b.watched(m, ch, 9, 13); b.sync.run(); da.clock += 6000; a.sync.run(); assertEquals(9L, a.saved.history.single().positionMs)
+        db.clock = da.clock + 1000; b.forget(m); b.toggleSaved(m); b.sync.run(); a.sync.run(); assertTrue(a.saved.history.isEmpty()); assertFalse(a.isSaved(m))
     }
     /** Collections of one's own go between StreamLah devices, sealed: names, titles in and out, renamed, deleted. */
     @Test fun collections() = runBlocking<Unit> {

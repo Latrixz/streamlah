@@ -84,6 +84,7 @@ class DesktopLive {
     /** OWN=<an extension's file>: its own settings, as they are drawn and pressed. */
     @Test fun ownSettings() {
         val file = System.getenv("OWN") ?: return
+        System.setProperty("streamlah.native", File("../desktopApp/native/macos").canonicalPath)
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
         val platform = DesktopPlatform(File("/tmp/slown"), File("../engine-desktop/lib").canonicalFile, scope); val store = Store(platform, scope)
         fun ask(m: String, p: String) = runBlocking { platform.engine("""{"id":1,"method":"$m","params":$p}""") }
@@ -92,11 +93,36 @@ class DesktopLive {
             setContent { CompositionLocalProvider(LocalStore provides store, LocalType provides rememberType(true), LocalWide provides true) { Box(Modifier.size(1000.dp, 700.dp).background(Ink.base)) { OwnScreen(platform.own) } } }
             fun run(ms: Int) { mainClock.autoAdvance = false; val t = System.currentTimeMillis(); while (System.currentTimeMillis() - t < ms) { mainClock.advanceTimeByFrame(); Thread.sleep(16) } }
             fun shot(x: String) = javax.imageio.ImageIO.write(onAllNodes(isRoot())[0].captureToImage().toAwtImage(), "png", File("/tmp/looks/own-$x.png"))
-            run(2500); println("OWN tree ${platform.own.shown?.windows?.lastOrNull().toString().take(3000)}"); shot("1")
-            System.getenv("OWNPRESS")?.split('|')?.forEachIndexed { i, w -> runCatching { onAllNodes(hasText(w))[0].performClick() }.onFailure { println("OWN no $w") }; run(1500); shot("${i + 2}"); println("OWN after $w: ${platform.own.shown?.windows?.size} ${store.notice}") }
+            fun tree(x: String) = File("/tmp/looks/own-$x.json").writeText(platform.own.shown?.windows?.lastOrNull().toString())
+            run(2500); println("OWN tree ${platform.own.shown?.windows?.lastOrNull().toString().take(3000)}"); shot("1"); tree("1")
+            System.getenv("OWNPRESS")?.split('|')?.forEachIndexed { i, w -> if (w.startsWith("<wait:")) run(w.removePrefix("<wait:").removeSuffix(">").toInt()) else if (w.startsWith("<off:")) { platform.own.act(switchBy(platform.own.shown!!.windows.last()["root"] as kotlinx.serialization.json.JsonObject, w.removePrefix("<off:").removeSuffix(">"))!!, "check", kotlinx.serialization.json.JsonPrimitive(false)) } else if (w.startsWith("<type:")) { val root = platform.own.shown!!.windows.last()["root"].toString(); val id = Regex("\\{\"id\":(\\d+),\"kind\":\"field\"").find(root)!!.groupValues[1].toInt(); platform.own.act(id, "text", kotlinx.serialization.json.JsonPrimitive(w.removePrefix("<type:").removeSuffix(">"))) } else if (w == "<back>") platform.own.close() else runCatching { platform.own.act(pressable(platform.own.shown!!.windows.last()["root"] as kotlinx.serialization.json.JsonObject, w)!!, "click") }.onFailure { println("OWN no $w") }; run(1500); shot("${i + 2}"); tree("${i + 2}"); println("OWN after $w: ${platform.own.shown?.windows?.size} ${store.notice}") }
             platform.own.close(); run(3500); println("OWN closed ${platform.own.shown == null}")
         }
         scope.cancel()
+    }
+
+    /** The switch in the smallest part that holds [words] and a switch. */
+    private fun switchBy(o: kotlinx.serialization.json.JsonObject, words: String): Int? {
+        fun kids(x: kotlinx.serialization.json.JsonObject) = (x["children"] as? kotlinx.serialization.json.JsonArray).orEmpty().map { it as kotlinx.serialization.json.JsonObject }
+        fun all(x: kotlinx.serialization.json.JsonObject): List<kotlinx.serialization.json.JsonObject> = listOf(x) + kids(x).flatMap(::all)
+        fun kind(x: kotlinx.serialization.json.JsonObject) = (x["kind"] as? kotlinx.serialization.json.JsonPrimitive)?.content
+        fun find(x: kotlinx.serialization.json.JsonObject): Int? {
+            kids(x).forEach { c -> find(c)?.let { return it } }
+            val below = all(x)
+            val sw = below.firstOrNull { kind(it) in setOf("switch", "checkbox") } ?: return null
+            return if (below.any { (it["text"] as? kotlinx.serialization.json.JsonPrimitive)?.content == words }) (sw["id"] as kotlinx.serialization.json.JsonPrimitive).content.toInt() else null
+        }
+        return find(o)
+    }
+
+    /** The first node one presses for [words]: one that can be tapped, with them in or under it. */
+    private fun pressable(o: kotlinx.serialization.json.JsonObject, words: String): Int? {
+        fun has(x: kotlinx.serialization.json.JsonObject): Boolean = listOf("text", "label").any { (x[it] as? kotlinx.serialization.json.JsonPrimitive)?.content?.contains(words) == true } || (x["children"] as? kotlinx.serialization.json.JsonArray).orEmpty().any { has(it as kotlinx.serialization.json.JsonObject) }
+        fun find(x: kotlinx.serialization.json.JsonObject): Int? {
+            (x["children"] as? kotlinx.serialization.json.JsonArray).orEmpty().forEach { c -> find(c as kotlinx.serialization.json.JsonObject)?.let { return it } }
+            return if ((x["tappable"] as? kotlinx.serialization.json.JsonPrimitive)?.content == "true" && has(x)) (x["id"] as kotlinx.serialization.json.JsonPrimitive).content.toInt() else null
+        }
+        return find(o)
     }
 
     /** LINKS=<source> FIND=a|b: what its links are, and what their servers say. */

@@ -88,4 +88,11 @@ class PlayingTest {
         val got = parseOnlineSubtitles("""{"subtitles":[$x]}""")
         assertEquals("English", got.first().lang); assertEquals(6, got.size); assertEquals("Thai", got.last().lang); assertEquals("srt", got[0].kind)
     }
+    @Test fun addonOnline() {
+        val got = parseAddonFound("""{"subtitles":[{"id":"1","url":"https://a/1.srt","lang":"ind"},{"id":"2","url":"https://a/2.srt","lang":"id","release":"The.Man.2026.WEB"},{"url":"https://a/1.srt","lang":"ind"},{"url":"magnet:x","lang":"eng"},{"url":"https://a/3.srt"}]}""", "Wyzie Subs")
+        assertEquals(listOf("Indonesian", "Indonesian"), got.map { it.lang }); assertEquals("Wyzie Subs", got[0].note); assertEquals("Wyzie Subs  ·  The.Man.2026.WEB", got[1].note)
+        assertTrue(parseAddonFound("<html>", "x").isEmpty())
+        val order = inLanguageOrder(listOf(Subtitle("Thai", "t"), Subtitle("Indonesian", "i"), Subtitle("English", "e"), Subtitle("Indonesian", "i2")), "Indonesian")
+        assertEquals(listOf("i", "i2", "e", "t"), order.map { it.url })
+    }
 }

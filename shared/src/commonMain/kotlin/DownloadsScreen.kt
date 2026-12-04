@@ -117,7 +117,8 @@ fun DownloadsList(nav: Nav, edge: androidx.compose.ui.unit.Dp, entry: Modifier) 
                     Column(Modifier.weight(1f)) {
                         Txt(t.name, type.label, maxLines = 2)
                         val watched = g.count { store.marks(t)[it.episode.id] == 1f }
-                        Txt(listOfNotNull(if (film) tr("Film") else counted(g.size, "episode"), if (!film && watched > 0) tr("{1} watched", watched) else null, sizeText(g.sumOf { it.bytes })).joinToString("  ·  "), type.small, Modifier.padding(top = 4.dp), 2)
+                        val manga = t.type == MangaParts.KIND
+                        Txt(listOfNotNull(if (film) tr("Film") else counted(g.size, if (manga) "chapter" else "episode"), if (!film && watched > 0) (if (manga) tr("{1} read", watched) else tr("{1} watched", watched)) else null, sizeText(g.sumOf { it.bytes })).joinToString("  ·  "), type.small, Modifier.padding(top = 4.dp), 2)
                         Txt(t.source.substringAfter('/'), type.small, Modifier.padding(top = 2.dp))
                     }
                     Icon(if (film) Icons.play else Icons.forward, 18.dp, if (film) Ink.pandan else Ink.mute)
@@ -170,7 +171,7 @@ fun DownloadedScreen(s: Screen.Downloaded, nav: Nav) {
     if (store.platform.keys) LaunchedEffect(Unit) { if (s.opened == null || !back.take()) first.take() }
     Column(Modifier.fillMaxSize().background(Ink.base).clearOfTop().padding(top = 28.dp)) {
         PageName(s.title.name, nav, Modifier.padding(horizontal = edge))
-        Txt(listOf(counted(mine.size, "episode"), sizeText(mine.sumOf { it.bytes }), s.title.source.substringAfter('/')).joinToString("  ·  "), type.small, Modifier.padding(start = edge, end = edge, top = 6.dp))
+        Txt(listOf(counted(mine.size, if (s.title.type == MangaParts.KIND) "chapter" else "episode"), sizeText(mine.sumOf { it.bytes }), s.title.source.substringAfter('/')).joinToString("  ·  "), type.small, Modifier.padding(start = edge, end = edge, top = 6.dp))
         Row(Modifier.padding(start = edge, end = edge, top = 12.dp, bottom = 12.dp).focusGroup(), Arrangement.spacedBy(10.dp)) {
             Chip(tr("Open its page"), false) { nav.push(Screen.DetailsOf(s.title)) }
             Chip(if (mine.size > 1) tr("Remove all {1}", mine.size) else tr("Remove it"), false) { titleSheet(store, nav, s.title, mine.map { it.id }) }
@@ -200,11 +201,11 @@ fun KeptMark(t: Title, e: Episode) {
 
 /** Downloads, a tab of its own. */
 @Composable
-fun DownloadsScreen(nav: Nav) {
+fun DownloadsScreen(nav: Nav, under: Boolean = false) {
     val type = LocalType.current; val wide = LocalWide.current
     val edge = if (wide) 28.dp else 20.dp
-    androidx.compose.foundation.layout.Column(Modifier.fillMaxSize().clearOfTop().padding(top = 28.dp)) {
-        Txt(tr("Downloads"), type.title, Modifier.padding(start = edge, end = edge, bottom = 14.dp))
+    androidx.compose.foundation.layout.Column(if (under) Modifier.fillMaxSize() else Modifier.fillMaxSize().clearOfTop().padding(top = 28.dp)) {
+        if (!under) Txt(tr("Downloads"), type.title, Modifier.padding(start = edge, end = edge, bottom = 14.dp))
         DownloadsList(nav, edge, Modifier.focusRequester(nav.entry))
     }
 }

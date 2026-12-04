@@ -1,5 +1,7 @@
 package com.streamlah
 
+import androidx.compose.foundation.border
+
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.ui.input.pointer.pointerInput
@@ -22,7 +24,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.collectLatest
 
 /** Where a person stopped, to play at once. */
-fun resume(p: Progress) = Screen.Play(p.title, listOf(Episode(p.episode, p.season, p.number, p.data, null, null, null)), 0, if (p.title.type == "Live") 0 else p.positionMs, p.art, partial = true)
+fun resume(p: Progress): Screen = if (p.title.type == MangaParts.KIND) Screen.Read(p.title, listOf(Episode(p.episode, p.season, p.number, p.data, null, null, null)), 0, p.positionMs.toInt(), partial = true) else Screen.Play(p.title, listOf(Episode(p.episode, p.season, p.number, p.data, null, null, null)), 0, if (p.title.type == "Live") 0 else p.positionMs, p.art, partial = true)
 
 /** A few things to do with what was long pressed. */
 @Immutable data class Sheet(val title: String, val note: String?, val actions: List<Pair<String, () -> Unit>>, /** One of several, and this is the one that is set. */ val chosen: Int = -1)
@@ -56,6 +58,13 @@ sealed interface Screen {
         var newest by mutableStateOf(false)
         var seeker: Seeker? = null
         var opened by mutableStateOf<String?>(null)
+    }
+    /** A manga extension's own settings, by its key; [source] is which of its sources. */
+    class SourceSettings(val key: String) : Screen { var source by mutableStateOf<String?>(null) }
+    /** A manga's chapter, read from [startPage] (where it was left: pages read, so one before it). */
+    class Read(val title: Title, chapters: List<Episode>, index: Int, val startPage: Int, /** The other chapters are still to be asked for. */ val partial: Boolean = false) : Screen {
+        var chapters by mutableStateOf(chapters)
+        var index by mutableIntStateOf(index)
     }
     class Play(val title: Title, episodes: List<Episode>, index: Int, val startMs: Long, val art: String? = null, /** The other episodes are still to be asked for. */ val partial: Boolean = false) : Screen {
         var episodes by mutableStateOf(episodes)
@@ -98,6 +107,10 @@ class Nav {
     var partyPlay by mutableStateOf<(() -> Unit)?>(null)
     /** The collection Library shows; null is My list. */
     var shelf by mutableStateOf<String?>(null)
+    /** The Library's downloads rather than My list: kept while a video plays, so back is where it was. */
+    var downloadsPart by mutableStateOf(false)
+    /** Downloads, in the Library. */
+    fun showDownloads() { tab = Tab.Library; downloadsPart = true }
     /** A title being saved somewhere, and a collection being named. */
     var saveTo by mutableStateOf<Title?>(null)
     var naming by mutableStateOf<Naming?>(null)
@@ -172,6 +185,8 @@ fun App(store: Store) {
                 else if (store.ready) key(nav) { when (top) {
                     // Time goes to the right, whatever is read.
                     is Screen.Play -> CompositionLocalProvider(androidx.compose.ui.platform.LocalLayoutDirection provides androidx.compose.ui.unit.LayoutDirection.Ltr) { PlayerScreen(top, nav) }
+                    is Screen.Read -> ReaderScreen(top, nav)
+                    is Screen.SourceSettings -> kept.SaveableStateProvider("source settings:" + top.key) { SourceSettingsScreen(top, nav) }
                     is Screen.DetailsOf -> kept.SaveableStateProvider("title:${nav.stack.size}:${top.title.key}") { if (top.title.explored) ExploredScreen(top, nav) else DetailsScreen(top, nav) }
                     is Screen.Extensions -> kept.SaveableStateProvider("extensions") { ExtensionsScreen(top, nav) }
                     is Screen.InList -> kept.SaveableStateProvider("list:" + top.url) { ListScreen(top, nav) }
@@ -255,13 +270,15 @@ private fun Tabs(nav: Nav, wide: Boolean, kept: SaveableStateHolder) {
     val rail = remember { Tab.entries.associateWith { FocusRequester() } }
     // The picture lies over the same column, so the way between them is spelled out.
     val me = remember { FocusRequester() }
+    // Downloads live in the Library: a tab of their own no more.
+    LaunchedEffect(nav.tab) { if (nav.tab == Tab.Downloads) nav.showDownloads() }
+    val shownTabs = Tab.entries.filter { it != Tab.Downloads }
     val content = @Composable { kept.SaveableStateProvider(nav.tab.name) {
         when (nav.tab) {
             Tab.Home -> HomeScreen(nav)
             Tab.Explore -> ExploreScreen(nav)
             Tab.Search -> SearchScreen(nav)
-            Tab.Library -> LibraryScreen(nav)
-            Tab.Downloads -> DownloadsScreen(nav)
+            Tab.Library, Tab.Downloads -> LibraryAndDownloads(nav, kept)
             Tab.Settings -> SettingsScreen(nav)
         }
     } }
@@ -272,7 +289,7 @@ private fun Tabs(nav: Nav, wide: Boolean, kept: SaveableStateHolder) {
         // Coming back to the rail lands on the tab that is open.
         // Below the profile's picture, however low the window: a phone on its side has room for little else.
         Column(Modifier.fillMaxHeight().width(76.dp).clearOfTop().padding(top = if (low) 54.dp else 76.dp, bottom = if (low) 4.dp else 0.dp).focusProperties { onEnter = { rail.getValue(nav.tab).requestFocus() } }.focusGroup(), Arrangement.spacedBy(if (low) 2.dp else 12.dp, Alignment.CenterVertically), Alignment.CenterHorizontally) {
-            for (t in Tab.entries) RailItem(t, nav.tab == t, Modifier.focusRequester(rail.getValue(t)).focusProperties { if (t == Tab.entries[0]) up = me }) { if (t == Tab.Search && nav.tab != t) nav.searchHere = false; nav.tab = t }
+            for (t in shownTabs) RailItem(t, nav.tab == t, Modifier.focusRequester(rail.getValue(t)).focusProperties { if (t == Tab.entries[0]) up = me }) { if (t == Tab.Search && nav.tab != t) nav.searchHere = false; nav.tab = t }
             // While one is on, the way to it.
             if (store.party.active) Box(Modifier.pressable(24.dp) { nav.partyPlay = null; nav.party = PartyView.Room }.size(48.dp), Alignment.Center) { Icon(Icons.people, 22.dp, Ink.pandan) }
         }
@@ -286,7 +303,7 @@ private fun Tabs(nav: Nav, wide: Boolean, kept: SaveableStateHolder) {
         Row(
             Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = 12.dp).background(Ink.raised, RoundedCornerShape(30.dp)).padding(6.dp),
             Arrangement.spacedBy(4.dp),
-        ) { for (t in Tab.entries) RailItem(t, nav.tab == t) { if (t == Tab.Search && nav.tab != t) nav.searchHere = false; nav.tab = t } }
+        ) { for (t in shownTabs) RailItem(t, nav.tab == t || t == Tab.Library && nav.tab == Tab.Downloads) { if (t == Tab.Search && nav.tab != t) nav.searchHere = false; nav.tab = t } }
     }
     FlyingAvatar(nav) }
 }
@@ -297,7 +314,30 @@ private fun RailItem(t: Tab, on: Boolean, modifier: Modifier = Modifier, onClick
     Box(
         modifier.pressable(24.dp, onClick = onClick).size(48.dp).background(if (on) Ink.pandan else Color.Transparent, RoundedCornerShape(24.dp)),
         Alignment.Center,
-    ) { Icon(icon, 22.dp, if (on) Ink.on else Ink.ivory) }
+    ) {
+        Icon(icon, 22.dp, if (on) Ink.on else Ink.ivory)
+        // Downloads are in the Library: one going is shown on it.
+        if (t == Tab.Library && LocalStore.current.downloads.running.isNotEmpty()) Box(Modifier.align(Alignment.TopEnd).padding(top = 9.dp, end = 9.dp).size(8.dp).background(if (on) Ink.on else Ink.pandan, androidx.compose.foundation.shape.CircleShape))
+    }
+}
+
+/** The Library: My list, or the downloads, the one open kept in [nav] so a video played from it comes back to it. */
+@Composable
+private fun LibraryAndDownloads(nav: Nav, kept: androidx.compose.runtime.saveable.SaveableStateHolder) {
+    val type = LocalType.current; val edge = if (LocalWide.current) 28.dp else 20.dp
+    Column(Modifier.fillMaxSize().clearOfTop().padding(top = 28.dp)) {
+        Txt(tr("Library"), type.title, Modifier.padding(start = edge, end = edge, bottom = 14.dp))
+        // One switch of two halves, the one open lit as a chosen chip is; apart enough for the ring a key or remote puts on one.
+        Row(Modifier.padding(start = edge, end = edge, bottom = 16.dp).widthIn(max = 420.dp).fillMaxWidth().background(Ink.raised, RoundedCornerShape(24.dp)).padding(6.dp), Arrangement.spacedBy(10.dp)) {
+            for ((down, name) in listOf(false to tr("My list"), true to tr("Downloads"))) {
+                val on = nav.downloadsPart == down
+                Box(Modifier.weight(1f).pressable(18.dp) { nav.downloadsPart = down }.background(if (on) Ink.ivory else Color.Transparent, RoundedCornerShape(18.dp)).height(36.dp), Alignment.Center) {
+                    Txt(name, type.label.copy(color = if (on) Ink.base else Ink.ivory))
+                }
+            }
+        }
+        Box(Modifier.weight(1f)) { kept.SaveableStateProvider(if (nav.downloadsPart) "library-downloads" else "library-mine") { if (nav.downloadsPart) DownloadsScreen(nav, under = true) else LibraryScreen(nav, under = true) } }
+    }
 }
 
 @Composable

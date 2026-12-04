@@ -6,7 +6,7 @@
 </p>
 
 <p align="center">
-  <b>Your films, dramas and anime, from the sources you choose, on every screen you own.</b><br>
+  <b>Your films, dramas, anime and manga, from the sources you choose, on every screen you own.</b><br>
   Android phones and tablets · Android TV · iPhone and iPad · Mac · Windows · Linux
 </p>
 
@@ -27,7 +27,7 @@
   <img src="docs/screenshots/phone-details.jpg" alt="A title on a phone" width="30%">
 </p>
 
-StreamLah is a player for **CloudStream extensions**, **Stremio add-ons** and **Nuvio** scrapers, made to feel smooth and look good on a phone, a TV with a remote, and a computer with a mouse and keyboard. It has no content of its own: what you watch comes from the extensions you add.
+StreamLah is a player for **CloudStream extensions**, **Stremio add-ons** and **Nuvio** scrapers, and a reader for **Mihon (Tachiyomi) manga extensions**, made to feel smooth and look good on a phone, a TV with a remote, and a computer with a mouse and keyboard. It has no content of its own: what you watch comes from the extensions you add.
 
 ## What it does
 

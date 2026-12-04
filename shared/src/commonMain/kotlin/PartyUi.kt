@@ -58,16 +58,26 @@ fun BoxScope.PartyDrawer(nav: Nav, view: PartyView, slide: Modifier = Modifier) 
     // A phone's sheet: held by its handle, it goes down to close, up to the whole screen (as it does for the keyboard), and back.
     var full by remember { mutableStateOf(false) }
     val typing = WindowInsets.ime.getBottom(LocalDensity.current) > 0
-    var pulled by remember { mutableFloatStateOf(0f) }
+    // Where the finger has it, followed exactly; let go, it springs back, or goes on down from there and only then closes
+    // (closing at once while it sprang back jerked it).
+    val pull = remember { androidx.compose.animation.core.Animatable(0f) }
+    val moves = rememberCoroutineScope()
+    var tallPx by remember { mutableIntStateOf(0) }
     val tall by androidx.compose.animation.core.animateFloatAsState(if (full || typing) 1f else .66f)
-    val down by androidx.compose.animation.core.animateFloatAsState(pulled, if (pulled == 0f) androidx.compose.animation.core.spring() else androidx.compose.animation.core.snap())
-    Column((if (wide) Modifier.align(Alignment.CenterEnd).fillMaxHeight().width(392.dp) else Modifier.align(Alignment.BottomCenter).fillMaxWidth().windowInsetsPadding(WindowInsets.statusBars.only(WindowInsetsSides.Top)).padding(top = 36.dp).fillMaxHeight(tall).offset { IntOffset(0, down.coerceAtLeast(0f).toInt()) }).then(slide).imePadding().background(Color(0xFA101319), shape).border(1.dp, Color(0x1FFFFFFF), shape).pointerInput(Unit) { detectTapGestures { } }.then(if (wide) Modifier.clearOfTop().padding(top = 20.dp) else Modifier).keepsFocus()) {
+    Column((if (wide) Modifier.align(Alignment.CenterEnd).fillMaxHeight().width(392.dp) else Modifier.align(Alignment.BottomCenter).fillMaxWidth().windowInsetsPadding(WindowInsets.statusBars.only(WindowInsetsSides.Top)).padding(top = 36.dp).fillMaxHeight(tall).onSizeChanged { tallPx = it.height }.offset { IntOffset(0, pull.value.coerceAtLeast(0f).toInt()) }).then(slide).imePadding().background(Color(0xFA101319), shape).border(1.dp, Color(0x1FFFFFFF), shape).pointerInput(Unit) { detectTapGestures { } }.then(if (wide) Modifier.clearOfTop().padding(top = 20.dp) else Modifier).keepsFocus()) {
         if (!wide) Box(Modifier.fillMaxWidth().height(28.dp).pointerInput(Unit) {
             val far = 110.dp.toPx(); val up = 60.dp.toPx()
             detectVerticalDragGestures(
-                onDragEnd = { if (pulled > far) close() else if (pulled < -up) full = true else if (full && pulled > up) full = false; pulled = 0f },
-                onDragCancel = { pulled = 0f },
-            ) { c, by -> c.consume(); pulled += by }
+                onDragEnd = {
+                    val at = pull.value
+                    moves.launch {
+                        if (at > far) { pull.animateTo(tallPx.toFloat().coerceAtLeast(at), androidx.compose.animation.core.tween(160)); close(); return@launch }
+                        if (at < -up) full = true else if (full && at > up) full = false
+                        pull.animateTo(0f, androidx.compose.animation.core.spring())
+                    }
+                },
+                onDragCancel = { moves.launch { pull.animateTo(0f, androidx.compose.animation.core.spring()) } },
+            ) { c, by -> c.consume(); moves.launch { pull.snapTo(pull.value + by) } }
         }, Alignment.Center) { Box(Modifier.size(40.dp, 5.dp).background(Color(0x59FFFFFF), RoundedCornerShape(3.dp))) }
         if (view == PartyView.Chat && store.party.active) ChatView(nav, ::close) else RoomView(nav, ::close)
     }
@@ -175,8 +185,8 @@ private fun ColumnScope.ChatView(nav: Nav, onClose: () -> Unit) {
         }
     }
     Column(Modifier.padding(start = 24.dp, end = 24.dp, top = 10.dp, bottom = 20.dp), Arrangement.spacedBy(10.dp)) {
-        Margins(20.dp, 20.dp) { LazyRow(Modifier.focusGroup(), horizontalArrangement = Arrangement.spacedBy(6.dp), contentPadding = PaddingValues(6.dp, 4.dp)) { items(reactions) { e -> Box((if (e == reactions[0]) Modifier.focusRequester(first) else Modifier).pressable(19.dp) { p.react(e) }.size(38.dp), Alignment.Center) { Txt(e, type.row) } } } }
-        Margins(20.dp, 20.dp) { LazyRow(Modifier.focusGroup(), horizontalArrangement = Arrangement.spacedBy(8.dp), contentPadding = PaddingValues(6.dp, 4.dp)) { items(phrases.map { tr(it) }) { x -> Box(Modifier.pressable(17.dp) { p.say(x) }.background(raised, RoundedCornerShape(17.dp)).height(34.dp).padding(horizontal = 14.dp), Alignment.Center) { Txt(x, type.small.copy(color = ivory)) } } } }
+        Margins(20.dp, 20.dp) { val drag = rememberLazyListState(); LazyRow(state = drag, modifier = Modifier.mouseDrags(drag).focusGroup(), horizontalArrangement = Arrangement.spacedBy(6.dp), contentPadding = PaddingValues(6.dp, 4.dp)) { items(reactions) { e -> Box((if (e == reactions[0]) Modifier.focusRequester(first) else Modifier).pressable(19.dp) { p.react(e) }.size(38.dp), Alignment.Center) { Txt(e, type.row) } } } }
+        Margins(20.dp, 20.dp) { val drag = rememberLazyListState(); LazyRow(state = drag, modifier = Modifier.mouseDrags(drag).focusGroup(), horizontalArrangement = Arrangement.spacedBy(8.dp), contentPadding = PaddingValues(6.dp, 4.dp)) { items(phrases.map { tr(it) }) { x -> Box(Modifier.pressable(17.dp) { p.say(x) }.background(raised, RoundedCornerShape(17.dp)).height(34.dp).padding(horizontal = 14.dp), Alignment.Center) { Txt(x, type.small.copy(color = ivory)) } } } }
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) { Field(text, tr("Say something"), Modifier.weight(1f), ImeAction.Send, ground = raised) { send() }; PartyButton(tr("Send"), true) { send() } }
     }
 }

@@ -54,6 +54,15 @@ fun ComponentActivity.showStreamLah() {
     addOnUserLeaveHintListener { Shared.left() }
     enableEdgeToEdge()
     setContent { App(store) }
+    // A mouse pressed outside what has the focus takes it away. An older television then hands it to the first thing on
+    // the page, which scrolls there under the mouse and loses the click. There, what is clicked takes it instead (pressable).
+    if (store.platform.isTv) composeView(window.decorView)?.autoClearFocusBehavior = androidx.compose.ui.platform.AutoClearFocusBehavior.None
     // The app paints every pixel; the window's own ground would be painted beneath all of them.
     window.setBackgroundDrawable(null)
+}
+
+private fun composeView(v: android.view.View): androidx.compose.ui.platform.AbstractComposeView? = when (v) {
+    is androidx.compose.ui.platform.AbstractComposeView -> v
+    is android.view.ViewGroup -> (0 until v.childCount).firstNotNullOfOrNull { composeView(v.getChildAt(it)) }
+    else -> null
 }

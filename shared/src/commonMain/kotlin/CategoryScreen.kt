@@ -52,7 +52,7 @@ fun CategoryScreen(s: Screen.InCategory, nav: Nav) {
             val head = @Composable { m: Modifier -> Column(m) { PageName(said(c.name), nav); Txt(s.source.name, type.small, Modifier.padding(top = 4.dp)) } }
             if (wide) Row(Modifier.fillMaxWidth().padding(horizontal = edge), Arrangement.spacedBy(24.dp), Alignment.CenterVertically) { head(Modifier.weight(1f)); search(Modifier.width(320.dp)) }
             else Column(Modifier.padding(horizontal = edge)) { head(Modifier.padding(bottom = 14.dp)); search(Modifier.fillMaxWidth()) }
-            Margins(edge, edge) { LazyRow(Modifier.padding(top = 16.dp, bottom = 6.dp).focusGroup(), contentPadding = PaddingValues(horizontal = edge), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            Margins(edge, edge) { val drag = rememberLazyListState(); LazyRow(state = drag, modifier = Modifier.mouseDrags(drag).padding(top = 16.dp, bottom = 6.dp).focusGroup(), contentPadding = PaddingValues(horizontal = edge), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 if (sort != null) item { Chip(said(sort.label), SORT in s.filters, Modifier.focusRequester(first)) { choosing = CategoryFilter(SORT, tr("Sort by"), c.sorts) } }
                 items(c.filters.size) { i ->
                     val f = c.filters[i]; val on = f.options.firstOrNull { it.value == s.filters[f.key] }

@@ -1,0 +1,3 @@
+eu/kanade/tachiyomi/**, tachiyomi/** and mihon/** are from Mihon (https://github.com/mihonapp/mihon),
+Copyright 2015 Javier Tomás and the Mihon Open Source Project, under the Apache License 2.0,
+changed to stand without the rest of Mihon. The rest of this module is StreamLah's (GPL-3.0).

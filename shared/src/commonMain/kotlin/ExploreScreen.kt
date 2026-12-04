@@ -67,7 +67,7 @@ fun ExploreScreen(nav: Nav) {
         item(key = "head", contentType = 1) {
             Column {
                 val head = @Composable {
-                    Margins(edge, edge) { LazyRow(Modifier.clearOfTop().padding(top = if (wide) 18.dp else 10.dp, bottom = if (wide) 0.dp else 14.dp).focusProperties { onEnter = { if (requestedFocusDirection == FocusDirection.Up) tab.requestFocus() } }.focusGroup(), contentPadding = PaddingValues(horizontal = edge), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Margins(edge, edge) { val drag = rememberLazyListState(); LazyRow(state = drag, modifier = Modifier.mouseDrags(drag).clearOfTop().padding(top = if (wide) 18.dp else 10.dp, bottom = if (wide) 0.dp else 14.dp).focusProperties { onEnter = { if (requestedFocusDirection == FocusDirection.Up) tab.requestFocus() } }.focusGroup(), contentPadding = PaddingValues(horizontal = edge), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                         item { Chip(tr("Films & shows"), !anime, (if (!anime) Modifier.focusRequester(tab) else Modifier).then(if (shown.isEmpty() && !anime) Modifier.focusRequester(first) else Modifier)) { nav.seek = Seek(); store.setPrefs { it.copy(exploreAnime = false) } } }
                         item { Chip(tr("Anime"), anime, (if (anime) Modifier.focusRequester(tab) else Modifier).then(if (shown.isEmpty() && anime) Modifier.focusRequester(first) else Modifier)) { nav.seek = Seek(); store.setPrefs { it.copy(exploreAnime = true) } } }
                         item { Spacer(Modifier.width(6.dp)) }
@@ -160,7 +160,7 @@ fun ExploredScreen(screen: Screen.DetailsOf, nav: Nav) {
                     Txt(tr("Watch on"), type.row)
                     Txt(when { store.sources.isEmpty() -> tr("Add extensions first"); seeker.done && found.isEmpty() -> tr("None of your sources has it"); seeker.done -> counted(found.size, "source"); seeker.left > 0 -> tr("{1} still to ask", counted(seeker.left, "source")); else -> "" }, type.small)
                 }
-                if (found.isNotEmpty()) Margins(edge, edge) { LazyRow(Modifier.focusGroup(), contentPadding = PaddingValues(horizontal = edge), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                if (found.isNotEmpty()) Margins(edge, edge) { val drag = rememberLazyListState(); LazyRow(state = drag, modifier = Modifier.mouseDrags(drag).focusGroup(), contentPadding = PaddingValues(horizontal = edge), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     items(found.size, key = { found[it].first.id }) { i ->
                         val (s, at) = found[i]
                         Row((if (screen.opened == s.id) Modifier.focusRequester(back) else Modifier).pressable(16.dp) { watch(at, s.id) }.background(Ink.raised, RoundedCornerShape(16.dp)).padding(start = 12.dp, end = 18.dp, top = 12.dp, bottom = 12.dp), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {

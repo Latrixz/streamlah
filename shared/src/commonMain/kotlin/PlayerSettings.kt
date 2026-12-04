@@ -51,7 +51,7 @@ fun PlayerSettings(nav: Nav) {
     Column(Modifier.fillMaxSize().background(Ink.base).clearOfTop(), horizontalAlignment = Alignment.CenterHorizontally) {
         Column(Modifier.widthIn(max = 780.dp).fillMaxWidth()) {
             PageName(tr("Player"), nav, Modifier.padding(start = edge, top = 24.dp))
-            Margins(edge, edge) { LazyRow(Modifier.padding(top = 10.dp).focusProperties { onEnter = { head.requestFocus() } }.focusGroup(), contentPadding = PaddingValues(edge, 6.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            Margins(edge, edge) { val drag = rememberLazyListState(); LazyRow(state = drag, modifier = Modifier.mouseDrags(drag).padding(top = 10.dp).focusProperties { onEnter = { head.requestFocus() } }.focusGroup(), contentPadding = PaddingValues(edge, 6.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 items(Group.entries.filter { it != Group.Touch || store.platform.hasTouch }) { g ->
                     Chip(g.label, g == group, (if (g == group) Modifier.focusRequester(head) else Modifier).onFocusChanged { if (it.isFocused && tv) group = g }) { group = g }
                 }
@@ -71,6 +71,7 @@ fun PlayerSettings(nav: Nav) {
                         if (store.platform.buffers.size > 1) choice(tr("Read ahead"), listOf(0) + store.platform.buffers, p.buffer, { if (it == 0) tr("What suits this device") else "$it MB" }, about = tr("More rides out a bad connection, and takes memory. From the next video.")) { x -> set { it.copy(buffer = x) } }
                         switch(tr("Previous and next buttons"), p.turnButtons) { it.copy(turnButtons = !it.turnButtons) }
                         switch(tr("Show the picture's size"), p.sizeMark, tr("Such as 1080p, above the timeline")) { it.copy(sizeMark = !it.sizeMark) }
+                        if (previewsHere) switch(tr("Previews on the timeline"), p.previews, tr("A picture of the moment under the mouse or finger. Not over mobile data")) { it.copy(previews = !it.previews) }
                     }
                     Group.Quality -> {
                         choice(tr("Start videos with"), sizes, p.quality, ::size) { x -> set { it.copy(quality = x) } }

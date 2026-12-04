@@ -13,9 +13,11 @@ enum class Saved2 { Waiting, Running, Paused, Failed, Done }
     val id: String, val title: Title, val name: String?, val season: Int?, val number: Int?, val data: String, val dub: String? = null, val art: String? = null,
     val state: Saved2 = Saved2.Waiting, val dir: String = "", val path: String? = null, val size: Int = 0, /** The stream's name. */ val from: String? = null, val only: Boolean = false, val quality: Int = 0,
     val bytes: Long = 0, val total: Long = -1, val part: Float = 0f, val texts: List<SavedText> = emptyList(), val why: String? = null, val at: Long = 0, val film: Boolean = false,
+    /** A manga chapter's pictures, in order. */ val pages: List<String> = emptyList(),
 ) {
+    val manga get() = title.type == MangaParts.KIND
     val episode get() = Episode(name, season, number, data, null, null, dub)
-    val label get() = if (film) title.name else listOfNotNull(place(season, number), name?.takeIf { it.isNotBlank() && it != title.name }).joinToString("  ·  ").ifEmpty { tr("Episode") }
+    val label get() = if (film) title.name else if (title.type == MangaParts.KIND) name ?: number?.let { tr("Chapter {1}", it) } ?: tr("Chapter") else listOfNotNull(place(season, number), name?.takeIf { it.isNotBlank() && it != title.name }).joinToString("  ·  ").ifEmpty { tr("Episode") }
 }
 /** Where they can be kept. */
 class KeepPlace(val path: String, val label: String)
@@ -60,7 +62,8 @@ class Downloads(private val store: Store, private val platform: Platform, privat
             Download(id, t, e.name, e.season, e.number, e.data, e.dub, art, dir = "$base/$id", size = size, from = from, only = from != null, at = platform.now(), film = film)
         }
         keep(); pump()
-        store.notice = if (new.isEmpty()) tr("Already there") else if (new.size == 1) tr("Downloading {1}", if (film) t.name else place(new[0].season, new[0].number) ?: new[0].name ?: t.name) else tr("Downloading {1} episodes", new.size)
+        val manga = t.type == MangaParts.KIND
+        store.notice = if (new.isEmpty()) tr("Already there") else if (new.size == 1) tr("Downloading {1}", if (film) t.name else (if (manga) null else place(new[0].season, new[0].number)) ?: new[0].name ?: t.name) else if (manga) tr("Downloading {1} chapters", new.size) else tr("Downloading {1} episodes", new.size)
     }
     private fun fold(x: String): String { var h = 1125899906842597L; for (c in x) h = 31 * h + c.code; return h.toULong().toString(36) }
     fun pause(id: String) { jobs.remove(id)?.cancel(); change(id) { if (it.state == Saved2.Done) it else it.copy(state = Saved2.Paused) }; pump() }
@@ -108,7 +111,24 @@ class Downloads(private val store: Store, private val platform: Platform, privat
             }
         }
     }
+    /** A chapter: its pages' pictures, one after another, through its source. */
+    private suspend fun saveChapter(d: Download) {
+        val pages = store.mangaPages(d.title, d.episode, online = true)
+        if (pages.isEmpty()) throw SaveError(tr("This chapter has no pages"), stale = true)
+        val got = ArrayList<String>()
+        for ((n, p) in pages.withIndex()) {
+            got += store.mangaImage(d.title, p, d.dir)
+            change(d.id, false) { it.copy(part = (n + 1f) / pages.size) }; tell()
+        }
+        val bytes = platform.treeBytes(d.dir)
+        change(d.id) { it.copy(state = Saved2.Done, pages = got, bytes = bytes, total = bytes, part = 1f, why = null, at = platform.now()) }
+        tell(); store.notice = tr("{1} is downloaded", (d.title.name + "  " + d.name.orEmpty()).trim())
+    }
+    /** A downloaded chapter's pictures, where they are all still here. */
+    fun pagesOf(t: Title, data: String): List<String>? = of(t, data)?.takeIf { it.state == Saved2.Done && it.pages.isNotEmpty() }?.pages?.takeIf { it.all(platform::fileThere) }
+
     private suspend fun save(d: Download) {
+        if (d.manga) return saveChapter(d)
         val got = store.links(d.title, d.data)
         val size = if (d.size > 0) d.size else 0
         val able = got.links.filter { it.type != "DASH" && it.url.startsWith("http") }
@@ -143,9 +163,11 @@ class Downloads(private val store: Store, private val platform: Platform, privat
         return Streams(listOf(Stream(tr("Downloaded"), "file://$path", d.quality, if (path.endsWith(".m3u8")) "M3U8" else "VIDEO", emptyMap(), false)), d.texts.filter { platform.fileThere(it.path) }.map { Subtitle(it.lang, "file://${it.path}", emptyMap(), it.kind) })
     }
     /** To play one, with the others of its title after it. */
-    fun play(d: Download): Screen.Play {
+    fun play(d: Download): Screen {
         val line = all.filter { it.title.key == d.title.key && it.state == Saved2.Done && it.dub == d.dub }.sortedWith(compareBy({ it.season ?: 1 }, { it.number ?: 0 }))
         val at = store.progress(d.title)?.takeIf { it.data == d.data }?.positionMs ?: 0
+        // A chapter is read, among the title's others (asked for when it opens, as from Keep watching).
+        if (d.manga) return Screen.Read(d.title, line.map { it.episode }, line.indexOfFirst { it.id == d.id }.coerceAtLeast(0), at.toInt(), partial = true)
         return Screen.Play(d.title, if (d.film) listOf(Episode(d.title.name, null, null, d.data, null, null, null)) else line.map { it.episode }, if (d.film) 0 else line.indexOfFirst { it.id == d.id }.coerceAtLeast(0), at, d.art)
     }
     /** Watched to the end, and not wanted any more. */

@@ -26,6 +26,8 @@ data class Prefs(
     val aniSkip: Boolean = true, val introDb: Boolean = true, val matchNames: Boolean = true,
     /** 100 is as the video is; more is louder than it. */
     val volume: Int = 100,
+    /** What plays, or is read, shows on Discord where it runs on the computer. */
+    val discord: Boolean = true,
     val history: Boolean = true, val checkNew: Boolean = true, val banner: Boolean = true,
     val autoUpdate: Boolean = true,
     /** Seconds that left and right move by. */
@@ -45,6 +47,8 @@ data class Prefs(
     /** Another app to play in: null is here, "ask" asks each time. */
     val player: String? = null,
     val turnButtons: Boolean = true, val sizeMark: Boolean = true,
+    /** Pictures of other moments over the timeline, as the mouse or a finger goes along it. */
+    val previews: Boolean = true,
     val leftSwipe: Swipe = Swipe.Brightness, val rightSwipe: Swipe = Swipe.Volume, val doubleTap: Boolean = true, val swipeSeek: Boolean = true, val turn: Boolean = true, val holdFast: Boolean = true,
     /** Leaving the app in the middle of a video leaves it in a small window. */
     val floatAway: Boolean = true,
@@ -70,12 +74,30 @@ data class Prefs(
     val fullScreen: Boolean = false,
     /** For files that aren't in UTF-8; null is found out. */
     val encoding: String? = null,
+    /** Manga: how each title's pages are laid out where the person chose (else [readingFor] guesses), and whether extensions for adults are shown. */
+    val readingOf: Map<String, Reading> = emptyMap(), val adult: Boolean = false,
 ) {
     val boxSolid get() = if (box >= 0) box else if (ground) 70 else 0
     /** Subtitles as they first look. */
     fun plainText() = Prefs().let { d -> copy(size = d.size, raise = d.raise, ground = d.ground, text = d.text, textSolid = d.textSolid, edge = d.edge, bold = d.bold, font = d.font, box = d.box, boxTint = d.boxTint, encoding = d.encoding) }
 }
 
+enum class Reading(val word: String) { Strip("Long strip"), Pages("Page by page"), Right("Right to left"); val label get() = tr(word) }
+
+/**
+ * How a title is read where the person hasn't said: Korean and Chinese webtoons as a long strip, Japanese manga page by
+ * page from the right, other comics page by page; most sites that say nothing carry webtoons.
+ */
+fun readingFor(tags: List<String>, lang: String?): Reading {
+    val t = tags.map { it.lowercase() }
+    fun any(vararg w: String) = t.any { tag -> w.any { it in tag } }
+    return when {
+        any("manhwa", "manhua", "webtoon", "long strip", "full color", "full colour") -> Reading.Strip
+        any("manga") || lang?.startsWith("ja") == true -> Reading.Right
+        any("comic", "western") -> Reading.Pages
+        else -> Reading.Strip
+    }
+}
 enum class Graphics(val word: String) { Auto("What suits this device"), Light("Lighter"), Full("Full"); val label get() = tr(word) }
 enum class Names(val word: String) { Below("Below the picture"), On("On the picture"), Hidden("Hidden"); val label get() = tr(word) }
 enum class Room(val word: String, val base: Long, val raised: Long, val line: Long, val text: Long = 0xFFF5F1E8, val mute: Long = 0xFFA4A59F, val light: Boolean = false) {
@@ -205,6 +227,9 @@ private val names = mapOf(
     "por" to "Portuguese", "pob" to "Portuguese (Brazil)", "ita" to "Italian", "rus" to "Russian", "ara" to "Arabic", "tur" to "Turkish", "fil" to "Filipino", "dut" to "Dutch", "pol" to "Polish",
 )
 
+/** A language's short code to show, as "ID" for Indonesian. */
+fun languageCode(name: String): String = (languagesOf[name]?.first() ?: names.entries.firstOrNull { it.value == name }?.key?.take(2) ?: name.take(2)).uppercase()
+
 fun languageNamed(code: String): String = names[code.lowercase()] ?: languagesOf.entries.firstOrNull { code.lowercase() in it.value }?.key ?: code
 
 fun parseOnlineSubtitles(text: String, mine: String = "English"): List<Subtitle> = runCatching {
@@ -212,12 +237,17 @@ fun parseOnlineSubtitles(text: String, mine: String = "English"): List<Subtitle>
         val o = e.jsonObject
         val lang = (o["lang"] as? JsonPrimitive)?.content ?: return@mapNotNull null
         val file = (o["subtitleFileName"] as? JsonPrimitive)?.content ?: (o["movieReleaseName"] as? JsonPrimitive)?.content
-        Subtitle((names[lang] ?: lang), (o["url"] as? JsonPrimitive)?.content ?: return@mapNotNull null, kind = "srt", note = file)
+        Subtitle((names[lang] ?: lang), (o["url"] as? JsonPrimitive)?.content ?: return@mapNotNull null, kind = "srt", note = listOfNotNull("OpenSubtitles", file).joinToString("  ·  "))
     }
-    // A person's own languages first; a few of each, as the rest are the same lines timed anew.
-    val first = listOf(mine) + (if (mine == "Chinese") listOf("Chinese (Traditional)", "Chinese bilingual", "English") else listOf("English", "Chinese", "Chinese (Traditional)", "Chinese bilingual"))
-    all.groupBy { it.lang }.entries.sortedWith(compareBy({ first.indexOf(it.key).let { i -> if (i < 0) 99 else i } }, { it.key })).flatMap { it.value.take(5) }
+    // A few of each, as the rest are the same lines timed anew.
+    inLanguageOrder(all.groupBy { it.lang }.flatMap { it.value.take(5) }, mine)
 }.getOrDefault(emptyList())
+
+/** A person's own language first, then English and Chinese, then the others by name; within one, as they came. */
+fun inLanguageOrder(subs: List<Subtitle>, mine: String): List<Subtitle> {
+    val first = listOf(mine) + (if (mine == "Chinese") listOf("Chinese (Traditional)", "Chinese bilingual", "English") else listOf("English", "Chinese", "Chinese (Traditional)", "Chinese bilingual"))
+    return subs.groupBy { it.lang }.entries.sortedWith(compareBy({ first.indexOf(it.key).let { i -> if (i < 0) 99 else i } }, { it.key })).flatMap { it.value }
+}
 
 /** A title as the film and series list knows it, to look its subtitles up by. */
 @Serializable @Immutable data class Match(val imdb: String, val name: String, val year: String? = null, val film: Boolean = false)

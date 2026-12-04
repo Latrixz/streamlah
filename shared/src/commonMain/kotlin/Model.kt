@@ -4,17 +4,21 @@ import androidx.compose.runtime.Immutable
 import kotlinx.serialization.Serializable
 
 @Serializable @Immutable
-data class Repo(val url: String, val name: String, val iconUrl: String? = null, val plugins: List<PluginInfo> = emptyList(), /** What the list says it is. */ val description: String? = null)
+data class Repo(val url: String, val name: String, val iconUrl: String? = null, val plugins: List<PluginInfo> = emptyList(), /** What the list says it is. */ val description: String? = null,
+    /** Of Tachiyomi (Mihon) manga extensions. */ val manga: Boolean = false)
 
 @Serializable @Immutable
 data class PluginInfo(
     val internalName: String, val name: String = internalName, val url: String, val version: Int = 0, val status: Int = 1,
     val description: String? = null, val language: String? = null, val iconUrl: String? = null, val tvTypes: List<String>? = null,
+    /** For adults, as its list says (manga extensions). */ val nsfw: Boolean = false,
+    /** A manga extension's build for computers and iPhones (keiyoushi's .jar). */ val jar: String? = null,
 )
 
 /** A provider of an installed plugin, as last seen: shown before the engine runs. */
 @Serializable @Immutable
-data class Source(val name: String, val plugin: String, val lang: String? = null, val hasMainPage: Boolean = false, val sections: List<String> = emptyList(), val iconUrl: String? = null, val types: List<String> = emptyList(), /** A Stremio add-on's address. */ val addon: String? = null) {
+data class Source(val name: String, val plugin: String, val lang: String? = null, val hasMainPage: Boolean = false, val sections: List<String> = emptyList(), val iconUrl: String? = null, val types: List<String> = emptyList(), /** A Stremio add-on's address. */ val addon: String? = null,
+    /** A Tachiyomi (Mihon) source's id. */ val manga: String? = null, /** What its pictures are asked with. */ val headers: Map<String, String>? = null) {
     val id get() = "$plugin/$name"
 }
 
@@ -28,6 +32,8 @@ fun listAddresses(input: String): List<String> {
     fun home(u: String) = Regex("^https?://(localhost|10\\.|127\\.|192\\.168\\.|172\\.(1[6-9]|2\\d|3[01])\\.|[^/]+\\.local[:/])").containsMatchIn(u)
     // A list is code the app runs: never over plain http, but for one's own network.
     fun safe(u: String) = (if ("://" in u) u else if (home("http://$u")) "http://$u" else "https://$u").let { if (it.startsWith("http://") && !home(it)) "https://" + it.removePrefix("http://") else it }
+    // Mihon's and Tachiyomi's links to a list of manga extensions.
+    Regex("^(tachiyomi|mihon)://add-repo\\?url=(.+)$").find(t)?.let { m -> return listAddresses(m.groupValues[2].replace("%3A", ":").replace("%2F", "/")) }
     val link = Regex("^(cloudstreamrepo://|https?://cs\\.repo/\\??)").find(t)
     if (link != null) return listOf(safe(t.substring(link.range.last + 1)))
     if (Regex("^!?[A-Za-z0-9_-]+$").matches(t)) {
@@ -35,8 +41,13 @@ fun listAddresses(input: String): List<String> {
         // Codes mind their capitals; keyboards add one at the start.
         return listOf(short(t), short(t.lowercase())).distinct()
     }
+    // The old list of manga extensions, beside which the new one is.
+    if (t.endsWith("/index.min.json")) return listOf(safe(t.removeSuffix("index.min.json") + "index.pb"), safe(t))
     return listOf(safe(t))
 }
+
+/** A list of Tachiyomi (Mihon) manga extensions, by its address. */
+fun isMangaList(url: String) = url.substringBefore('?').let { it.endsWith(".pb") || it.endsWith("/index.min.json") }
 
 @Serializable @Immutable
 data class Title(

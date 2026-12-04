@@ -27,6 +27,9 @@ fun nextAttempt(streams: List<Stream>, failed: Attempt, why: Failure, tried: Set
         if (!failed.software) {
             if (weak) streams.indices.filter { quality(it) in 1 until quality(failed.stream) }.sortedByDescending { quality(it) }
                 .map { Attempt(it, false) }.firstOrNull(::fresh)?.let { return it }
+            // The processor is asked for no more than 1080p where the list has one: a larger picture works it hard and warms the phone.
+            if (quality(failed.stream) > 1080) streams.indices.filter { quality(it) in 1..1080 }.sortedByDescending { quality(it) }
+                .map { Attempt(it, true) }.firstOrNull(::fresh)?.let { return it }
             Attempt(failed.stream, true).takeIf(::fresh)?.let { return it }
         }
         // The processor couldn't either: smaller ones it may manage.

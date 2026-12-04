@@ -13,6 +13,8 @@ static JavaVM *gVM;
 static jclass gEntry;
 static jmethodID gStart;
 static jmethodID gSubmit;
+static jclass gManga;
+static jmethodID gMangaAnswer;
 static engine_answer gAnswer;
 static engine_event gEvent;
 
@@ -142,6 +144,13 @@ static NSString *StartVM(NSString *engineDir, NSString *dataDir) {
   if ((*env)->RegisterNatives(env, gEntry, natives, 2) != JNI_OK) {
     return PendingExceptionMessage(env) ?: @"EmbeddedEntry's native methods could not be registered";
   }
+  // Manga's way in (manga-entry.jar), beside the engine: it loads the host from engine/manga.
+  jclass manga = (*env)->FindClass(env, "com/streamlah/manga/entry/Entry");
+  if (manga != NULL) {
+    gManga = (*env)->NewGlobalRef(env, manga);
+    gMangaAnswer = (*env)->GetStaticMethodID(env, gManga, "answer", "(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;");
+  }
+  (*env)->ExceptionClear(env);
   (*env)->CallStaticVoidMethod(env, gEntry, gStart, JStringFrom(env, dataDir), JStringFrom(env, @"ios"));
   return PendingExceptionMessage(env);
 }
@@ -202,6 +211,18 @@ static NSString *StartVM(NSString *engineDir, NSString *dataDir) {
     JNIEnv *jni = NULL;
     if ((*gVM)->GetEnv(gVM, (void **)&jni, JNI_VERSION_1_8) != JNI_OK) {
       (*gVM)->AttachCurrentThread(gVM, (void **)&jni, NULL);
+    }
+    // Manga is answered by its own host on this worker, not by the engine.
+    if (gMangaAnswer != NULL && [request containsString:@"\"method\":\"manga\""]) {
+      jstring jLine = JStringFrom(jni, request);
+      jstring jDir = JStringFrom(jni, [strongSelf->_engineDir stringByAppendingPathComponent:@"manga"]);
+      jstring answer = (jstring)(*jni)->CallStaticObjectMethod(jni, gManga, gMangaAnswer, jDir, jLine);
+      NSString *exception = PendingExceptionMessage(jni);
+      NSString *text = exception == nil ? NSStringFrom(jni, answer) : nil;
+      (*jni)->DeleteLocalRef(jni, jLine); (*jni)->DeleteLocalRef(jni, jDir);
+      if (answer != NULL) (*jni)->DeleteLocalRef(jni, answer);
+      completion(text ?: ErrorResponse(@"JavaException", exception ?: @"no answer"));
+      return;
     }
     int64_t token;
     @synchronized(gPending) {

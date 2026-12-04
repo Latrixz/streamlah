@@ -1,0 +1,57 @@
+--- ui-core/src/main/kotlin/dev/akash/cs3engine/ui/UiTree.kt
++++ ui-core/src/main/kotlin/dev/akash/cs3engine/ui/UiTree.kt
+@@ -62,6 +62,8 @@
+         if (view.visibility != View.VISIBLE) return null
+         val kind = kind(view)
+         if (kind == "other" && (view.javaClass == View::class.java || view is Space)) return null
++        // StreamLah: a switch an extension draws itself reads as one.
++        if (view is ViewGroup && kind in CONTAINERS) drawnSwitch(view)?.let { on -> return drawn(view, on) }
+         if (view is ViewGroup && kind in CONTAINERS) return container(view, kind)
+         return leaf(view, kind)
+     }
+@@ -97,6 +99,15 @@
+         return node
+     }
+ 
++    /** StreamLah: [group], a switch its extension draws, as a switch. */
++    private fun drawn(group: ViewGroup, on: Boolean): Map<String, Any?> {
++        val node = linkedMapOf<String, Any?>("id" to ids.of(group), "kind" to "switch", "tappable" to true, "checked" to on)
++        if (!group.isEnabled) node["enabled"] = false
++        words(group.contentDescription)?.takeIf { it.isNotBlank() }?.let { node["label"] = it }
++        weight(group)?.let { node["weight"] = it }
++        return node
++    }
++
+     private fun leaf(view: View, kind: String): Map<String, Any?> {
+         val node = linkedMapOf<String, Any?>("id" to ids.of(view), "kind" to kind)
+         if (!view.isEnabled) node["enabled"] = false
+@@ -144,6 +155,18 @@
+         /** An extension's own resources: package 0x7f, as Android numbers an app's. */
+         private val EXTENSION_IDS = 0x7F000000L..0x7FFFFFFFL
+ 
++        /**
++         * StreamLah: whether [group] is a switch its extension draws itself, and if so whether it is on, else null: a
++         * frame that is tapped, holding nothing but a track and a knob (bare views), on when the knob has moved along
++         * (StreamHubOne's), or when the frame says it is selected or activated.
++         */
++        fun drawnSwitch(group: ViewGroup): Boolean? {
++            if (!group.hasOnClickListeners()) return null
++            val parts = (0 until group.childCount).mapNotNull { group.getChildAt(it) }.filter { it.visibility == View.VISIBLE }
++            if (parts.size !in 2..3 || parts.any { it.javaClass != View::class.java }) return null
++            return group.isSelected || group.isActivated || parts.any { it.translationX > 0.5f }
++        }
++
+         /** The node kind of [view]'s class. Order matters: a RadioButton is a CompoundButton is a Button is a TextView. */
+         fun kind(view: View): String = when {
+             view is WebView || view is PageStandIn -> "page"
+--- ui-core/src/main/kotlin/dev/akash/cs3engine/ui/UiActions.kt
++++ ui-core/src/main/kotlin/dev/akash/cs3engine/ui/UiActions.kt
+@@ -19,6 +19,8 @@
+             "click" -> click(view)
+             "longClick" -> view.performLongClick()
+             "check" -> {
++                // StreamLah: a switch its extension draws (UiTree.drawnSwitch) is tapped when it isn't as asked.
++                (view as? android.view.ViewGroup)?.let(UiTree::drawnSwitch)?.let { on -> if (on != (value == true)) click(view); return }
+                 val toggle = view as? CompoundButton ?: throw IllegalArgumentException("node ${view.javaClass.simpleName} is no toggle")
+                 if (toggle.isChecked != (value == true)) toggle.performClick()
+             }

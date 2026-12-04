@@ -9,6 +9,9 @@ rm -rf "$APP"; mkdir -p "$APP/app/resources/engine" "$APP/app/resources/native"
 "$JAVA_HOME/bin/jlink" --module-path "$WINJDK/jmods" --add-modules java.se,jdk.unsupported,jdk.httpserver,jdk.zipfs,jdk.localedata,jdk.charsets,jdk.crypto.ec,jdk.crypto.mscapi,jdk.naming.dns,jdk.management,jdk.net --output "$APP/runtime" --strip-debug --no-header-files --no-man-pages --compress zip-6 --strip-native-commands
 cp $OUT/jars/*.jar "$APP/app/"
 for j in engine-desktop/lib/*.jar; do cp "$j" "$APP/app/resources/engine/$(basename "$j" .jar).part"; done
+mkdir -p "$APP/app/resources/engine/compose"; for j in engine-desktop/lib/compose/*.jar; do cp "$j" "$APP/app/resources/engine/compose/$(basename "$j" .jar).part"; done
+# Manga: the host and its own libraries (engine-manga-jvm, :engine-manga-jvm:intoEngine).
+mkdir -p "$APP/app/resources/engine/manga"; for j in engine-desktop/lib/manga/*.jar; do cp "$j" "$APP/app/resources/engine/manga/$(basename "$j" .jar).part"; done
 cp desktopApp/native/windows/* "$APP/app/resources/native/"
 T=$(mktemp -d); "$JAVA_HOME/bin/jmod" extract --dir "$T" "$WINJDK/jmods/jdk.jpackage.jmod"
 "$PY" tools/winicon.py "$T/classes/jdk/jpackage/internal/resources/jpackageapplauncherw.exe" desktopApp/icons/icon.ico "$APP/StreamLah.exe"

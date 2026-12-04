@@ -91,6 +91,17 @@ class TrackersTest {
         // AniList can't be asked: it may yet be found.
         n.on("query(\$search", 500) { "" }; t.owe("p", Watch("Other", false, true, 2021, 1, 3, emptyMap()), true, 1f); delay(50); assertEquals(1, t.waiting)
     }
+    /** A manga, found by its name (not its light novel), its chapters told to MyAnimeList's manga list and AniList's. */
+    @Test fun manga() = runBlocking<Unit> {
+        val n = net(); val t = made(n, Tracker.Mal, Tracker.AniList)
+        n.on("query(\$search") { """{"data":{"Page":{"media":[{"id":40,"idMal":140,"format":"NOVEL","title":{"romaji":"Overgeared"}},{"id":41,"idMal":141,"format":"MANGA","title":{"romaji":"Overgeared"}}]}}}""" }
+        n.on("Media(id:") { """{"data":{"Media":{"chapters":null,"mediaListEntry":{"status":"CURRENT","progress":2}}}}""" }
+        n.on("api.myanimelist.net/v2/manga/141?") { """{"num_chapters":0,"my_list_status":{"status":"plan_to_read","num_chapters_read":0}}""" }
+        t.owe("m", Watch("Overgeared", false, false, null, null, 3, emptyMap(), manga = true), true, 1f); delay(80)
+        assertTrue(n.sent.any { it == "PATCH https://api.myanimelist.net/v2/manga/141/my_list_status Bearer T-mal status=reading&num_chapters_read=3" }, n.sent.joinToString("\n"))
+        assertTrue(n.sent.any { "SaveMediaListEntry" in it && "\"mediaId\":41,\"status\":\"CURRENT\",\"progress\":3" in it }, n.sent.joinToString("\n"))
+        assertTrue(n.sent.none { "/v2/anime/" in it || "Simkl" in it })
+    }
     @Test fun simkl() = runBlocking<Unit> {
         val n = net(); val t = made(n, Tracker.Simkl, Tracker.AniList)
         n.on("/search/id") { """[{"type":"anime","ids":{"simkl":77}}]""" }; n.on("/anime/77") { """{"ids":{"simkl":77,"mal":10,"anilist":20}}""" }; n.list(null, 0, 12)

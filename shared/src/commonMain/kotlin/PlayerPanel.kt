@@ -1,6 +1,7 @@
 package com.streamlah
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.*
@@ -41,7 +42,7 @@ fun PlayerPanel(
     val tabs = Panel.entries.filter { it != Panel.Episodes || s.episodes.size > 1 }
     LaunchedEffect(Unit) { head.take() }
     Column(modifier.background(Ink.base, if (LocalWide.current) androidx.compose.ui.graphics.RectangleShape else RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp)).pointerInput(Unit) { detectTapGestures { } }.then(if (LocalWide.current) Modifier.clearOfTop() else Modifier).padding(top = 22.dp).keepsFocus()) {
-        Margins(24.dp, 24.dp) { LazyRow(Modifier.focusProperties { onEnter = { head.requestFocus() } }.focusGroup(), rememberLazyListState(tabs.indexOf(tab).coerceAtLeast(0)), PaddingValues(horizontal = 24.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Margins(24.dp, 24.dp) { val drag = rememberLazyListState(tabs.indexOf(tab).coerceAtLeast(0)); LazyRow(Modifier.mouseDrags(drag).focusProperties { onEnter = { head.requestFocus() } }.focusGroup(), drag, PaddingValues(horizontal = 24.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             items(tabs) { t -> Chip(t.label, t == tab, (if (t == tab) Modifier.focusRequester(head) else Modifier).onFocusChanged {
                 // On a remote the tab under the focus is the one that shows.
                 if (it.isFocused && store.platform.keys && t != tab) { finding = false; onTab(t) }
@@ -127,6 +128,8 @@ private fun FindOnline(s: Screen.Play, known: Match?, film: Boolean, onBack: () 
     var number by remember { mutableIntStateOf(e.number ?: 1) }
     val first = remember { FocusRequester() }
     var fetching by remember { mutableStateOf<String?>(null) }
+    // One language at a time, as a search finds many: the person's own first.
+    var only by remember { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
     LaunchedEffect(asked, match) {
         if (match != null) return@LaunchedEffect
@@ -162,17 +165,59 @@ private fun FindOnline(s: Screen.Play, known: Match?, film: Boolean, onBack: () 
                 item { NumberDial(tr("Episode"), number, 1..9999, 1, { "$it" }) { number = it } }
             }
             when {
-                failed -> item { Pick(tr("Couldn't reach OpenSubtitles. Try again"), false) { asked++ } }
+                failed -> item { Pick(tr("Couldn't reach the subtitle sites. Try again"), false) { asked++ } }
                 subs == null -> item { Box(Modifier.fillMaxWidth().padding(16.dp), Alignment.Center) { Busy() } }
                 subs!!.isEmpty() -> note(tr("None for this episode. The season or number may be counted differently there."))
-                else -> items(subs!!, key = { it.url }) { o -> Pick(o.lang, false, value = if (fetching == o.url) tr("Fetching") else null, note = o.note) {
-                    if (fetching == null) scope.launch {
-                        fetching = o.url
-                        try { act.onOnline(store.services.fetch(o, season.takeIf { !m.film }, number.takeIf { !m.film })) } catch (x: CancellationException) { if (x is kotlinx.coroutines.TimeoutCancellationException) store.notice = tr("It didn't answer") else throw x } catch (x: Throwable) { store.notice = x.message ?: tr("That one couldn't be fetched") } finally { fetching = null }
+                else -> {
+                    val counts = subs!!.groupingBy { it.lang }.eachCount()
+                    val langs = counts.keys.toList()
+                    val lang = only?.takeIf { it in langs } ?: langs.first()
+                    if (langs.size > 1) item(key = "langs") {
+                        val row = rememberLazyListState(langs.indexOf(lang).coerceAtLeast(0))
+                        LazyRow(Modifier.mouseDrags(row).fillMaxWidth().focusGroup(), row, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            items(langs, key = { it }) { l -> Counted(tr(l), counts[l] ?: 0, l == lang) { only = l } }
+                        }
                     }
-                } }
+                    items(subs!!.filter { it.lang == lang }, key = { it.url }) { o ->
+                        Found(o, fetching == o.url) {
+                            if (fetching == null) scope.launch {
+                                fetching = o.url
+                                try { act.onOnline(store.services.fetch(o, season.takeIf { !m.film }, number.takeIf { !m.film })) } catch (x: CancellationException) { if (x is kotlinx.coroutines.TimeoutCancellationException) store.notice = tr("It didn't answer") else throw x } catch (x: Throwable) { store.notice = x.message ?: tr("That one couldn't be fetched") } finally { fetching = null }
+                            }
+                        }
+                    }
+                }
             }
         }
+    }
+}
+
+/** A language to look at, with how many there are in it. */
+@Composable
+private fun Counted(text: String, n: Int, on: Boolean, onClick: () -> Unit) {
+    val type = LocalType.current
+    Row(Modifier.pressable(18.dp, onClick = onClick).background(if (on) Ink.ivory else Ink.raised, RoundedCornerShape(18.dp)).height(36.dp).padding(horizontal = 15.dp), Arrangement.spacedBy(7.dp), Alignment.CenterVertically) {
+        Txt(text, type.small.copy(color = if (on) Ink.base else Ink.ivory))
+        Txt("$n", type.small.copy(color = if (on) Ink.base.copy(alpha = .55f) else Ink.mute))
+    }
+}
+
+/** One subtitle a search found: its language's code, the release it was made for, and where it is from. */
+@Composable
+private fun Found(o: Subtitle, fetching: Boolean, onClick: () -> Unit) {
+    val type = LocalType.current
+    // A note is "where  ·  which release".
+    val from = o.note?.substringBefore("  ·  "); val release = o.note?.substringAfter("  ·  ", "")?.ifEmpty { null }
+    Row(Modifier.fillMaxWidth().pressable(14.dp, onClick = onClick).background(Ink.raised, RoundedCornerShape(14.dp)).padding(start = 12.dp, end = 14.dp, top = 12.dp, bottom = 12.dp), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
+        Box(Modifier.widthIn(min = 34.dp).height(24.dp).border(1.5.dp, Ink.pandan.copy(alpha = .8f), RoundedCornerShape(7.dp)).padding(horizontal = 5.dp), Alignment.Center) {
+            Txt(languageCode(o.lang), type.small.copy(color = Ink.pandan, fontWeight = androidx.compose.ui.text.font.FontWeight.Bold))
+        }
+        Column(Modifier.weight(1f), Arrangement.spacedBy(3.dp)) {
+            // A release name breaks after its dots, not inside a word.
+            Txt(release?.replace(".", ".\u200B")?.replace("_", "_\u200B") ?: tr(o.lang), type.label, maxLines = 2)
+            if (from != null) Txt(from, type.small)
+        }
+        if (fetching) Busy(Modifier.width(30.dp)) else Icon(Icons.download, 20.dp, Ink.mute)
     }
 }
 
@@ -185,7 +230,7 @@ private fun Episodes(s: Screen.Play, act: PanelActions) {
     // Opens at the episode that plays.
     LaunchedEffect(page) { state.scrollToItem((pages[page].indexOf(index) - 1).coerceAtLeast(0)) }
     Column {
-        if (pages.size > 1) Margins(24.dp, 24.dp) { LazyRow(Modifier.padding(top = 12.dp).focusGroup(), rememberLazyListState(page), PaddingValues(horizontal = 24.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        if (pages.size > 1) Margins(24.dp, 24.dp) { val drag = rememberLazyListState(page); LazyRow(Modifier.mouseDrags(drag).padding(top = 12.dp).focusGroup(), drag, PaddingValues(horizontal = 24.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             items(pages.size) { i -> Chip(rangeLabel(pages[i].map { s.episodes[it] }, pages[i].first()), i == page) { page = i } }
         } }
         Margins(24.dp, 24.dp) { LazyColumn(Modifier.weight(1f).padding(top = 8.dp), state, PaddingValues(24.dp, 8.dp, 24.dp, 24.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {

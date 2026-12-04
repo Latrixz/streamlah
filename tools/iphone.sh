@@ -25,6 +25,8 @@ xcrun actool iosApp/Assets.xcassets --compile "$APP" --platform $SDK --minimum-d
 /usr/libexec/PlistBuddy -c "Merge $OUT/icons.plist" "$APP/Info.plist" >/dev/null
 /usr/libexec/PlistBuddy -c "Add :DTPlatformName string $SDK" "$APP/Info.plist"
 cp engine-desktop/lib/*.jar "$APP/engine/"
+# Manga: its host and libraries, loaded by manga-entry.jar (beside the engine) on their own.
+mkdir -p "$APP/engine/manga"; cp engine-desktop/lib/manga/*.jar "$APP/engine/manga/"
 cp -R shared/build/generated/compose/resourceGenerator/preparedResources/commonMain/composeResources "$APP/compose-resources/composeResources/com.streamlah.res"
 ditto "$JDK/OpenJDKRuntime.framework" "$APP/Frameworks/OpenJDKRuntime.framework"
 if [ "$1" = device ]; then

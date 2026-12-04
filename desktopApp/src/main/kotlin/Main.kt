@@ -32,13 +32,8 @@ private fun home(): File = System.getProperty("streamlah.data")?.let(::File) ?: 
     else -> File(System.getenv("XDG_DATA_HOME")?.takeIf { it.isNotBlank() }?.let(::File) ?: File(System.getProperty("user.home"), ".local/share"), "StreamLah")
 }
 
-/** The engine, in a process of its own: its own classes and nothing of the app's. */
-private fun engine(data: String) {
-    val jars = engineJars.listFiles { f -> f.extension == "jar" || f.extension == "part" }!!.map { it.toURI().toURL() }.toTypedArray()
-    val loader = java.net.URLClassLoader(jars, ClassLoader.getPlatformClassLoader())
-    Thread.currentThread().contextClassLoader = loader
-    loader.loadClass("dev.akash.cs3engine.jvm.MainKt").getMethod("main", Array<String>::class.java).invoke(null, arrayOf("--stdio", data))
-}
+/** The engine, in a process of its own: its own classes, and of the app's only Compose, for extensions' screens made with it. */
+private fun engine(data: String) = EngineLoader.run(engineJars, data)
 
 private fun titleAction(): String = runCatching { ProcessBuilder("defaults", "read", "-g", "AppleActionOnDoubleClick").start().inputStream.bufferedReader().readText().trim() }.getOrDefault("")
 

@@ -13,6 +13,9 @@ W=$(mktemp -d); APP=$W/StreamLah.AppDir
 mv "$W/StreamLah" "$APP"
 mkdir -p "$APP/lib/app/resources/engine" "$APP/lib/app/resources/native"
 for j in engine-desktop/lib/*.jar; do cp "$j" "$APP/lib/app/resources/engine/$(basename "$j" .jar).part"; done
+mkdir -p "$APP/lib/app/resources/engine/compose"; for j in engine-desktop/lib/compose/*.jar; do cp "$j" "$APP/lib/app/resources/engine/compose/$(basename "$j" .jar).part"; done
+# Manga: the host and its own libraries (engine-manga-jvm, :engine-manga-jvm:intoEngine).
+mkdir -p "$APP/lib/app/resources/engine/manga"; for j in engine-desktop/lib/manga/*.jar; do cp "$j" "$APP/lib/app/resources/engine/manga/$(basename "$j" .jar).part"; done
 # mpv and the libraries it needs that a desktop may not have; the ones every desktop has (graphics drivers, glibc, the sound
 # client, which brings systemd, D-Bus and GLib) stay the system's.
 L=$W/libs; linuxdeploy --appdir "$L" --library /opt/mpv/lib/libmpv.so.2 --exclude-library 'libpulse*' >/dev/null

@@ -32,7 +32,16 @@ class Lists { val names = LinkedHashMap<String, String?>(); val items = LinkedHa
 /** StreamLah's own collections ride with the sealed keys: SkyStream Dev passes over keys it doesn't know, and the server takes no new kind. */
 fun listKey(profile: String, id: String) = "SLc|$profile|$id"
 fun itemKey(profile: String, id: String, t: Title) = "SLi|$profile|$id|" + md5(t.key)
-class Arrived { val history = LinkedHashMap<String, JsonObject?>(); val library = LinkedHashMap<String, JsonObject?>(); val marks = ArrayList<JsonObject>() }
+class Arrived {
+    val history = LinkedHashMap<String, JsonObject?>(); val library = LinkedHashMap<String, JsonObject?>(); val marks = ArrayList<JsonObject>()
+    /** Manga, StreamLah's own, by md5 of its title's key: where it was read to, in My list, and its chapters' marks. */
+    val readings = LinkedHashMap<String, Progress?>(); val books = LinkedHashMap<String, Title?>(); val pages = LinkedHashMap<String, Map<String, Float>>()
+}
+/** A manga's place, its being in My list, and its chapters read: entries of StreamLah's own, which SkyStream Dev passes over. */
+fun readKey(profile: String, t: Title) = "SLh|$profile|" + md5(t.key)
+fun bookKey(profile: String, t: Title) = "SLb|$profile|" + md5(t.key)
+fun pagesKey(profile: String, key: String) = "SLm|$profile|" + md5(key)
+private val reads get() = MangaParts.KIND
 
 private val json = Json { ignoreUnknownKeys = true; explicitNulls = false }
 
@@ -67,9 +76,9 @@ class Sync(private val store: Store, private val server: String = SYNC_SERVER) {
         val pre = prefix(now.profile)
         if (old.profile == now.profile) {
             val n by lazy { names() }
-            if (old.history !== now.history) { val had = old.history.toHashSet(); for (p in now.history) if (p !in had) { val id = "h|$pre${syncKey(p.title.url)}"; form(p, state.raw[id], n)?.let { put(id, it) } } }
-            if (old.library !== now.library) { val had = old.library.map { it.key }.toHashSet(); for (t in now.library) if (t.key !in had) { val id = "b|$pre${syncKey(t.url)}"; form(t, state.raw[id], n)?.let { put(id, it) } } }
-            if (old.marks !== now.marks) for ((key, m) in now.marks) if (old.marks[key] != m) { val url = key.substringAfter('|'); n.provider(key.substringBefore('|'))?.let { by -> marksForm(url, by, m, platform.now())?.let { put("h|$pre${marksKey(url)}", it) } } }
+            if (old.history !== now.history) { val had = old.history.toHashSet(); for (p in now.history) if (p !in had && p.title.type == reads) put(mapOf("k|" + readKey(now.profile, p.title) to Out(p.at.coerceAtLeast(1), sealed(json.encodeToString(Progress.serializer(), p))))) else if (p !in had) { val id = "h|$pre${syncKey(p.title.url)}"; form(p, state.raw[id], n)?.let { put(id, it) } } }
+            if (old.library !== now.library) { val had = old.library.map { it.key }.toHashSet(); for (t in now.library) if (t.key !in had && t.type == reads) put("k|" + bookKey(now.profile, t), sealed(json.encodeToString(Title.serializer(), t))) else if (t.key !in had) { val id = "b|$pre${syncKey(t.url)}"; form(t, state.raw[id], n)?.let { put(id, it) } } }
+            if (old.marks !== now.marks) for ((key, m) in now.marks) if (old.marks[key] != m && store.source(key.substringBefore('|'))?.manga != null) put("k|" + pagesKey(now.profile, key), sealed(buildJsonObject { put("key", key); put("marks", buildJsonObject { m.forEach { (e, v) -> put(e, v) } }) }.toString())) else if (old.marks[key] != m) { val url = key.substringAfter('|'); n.provider(key.substringBefore('|'))?.let { by -> marksForm(url, by, m, platform.now())?.let { put("h|$pre${marksKey(url)}", it) } } }
         }
         if (old.profiles !== now.profiles) { val had = old.profiles.associateBy { it.id }; for (p in now.profiles) if (had[p.id] != p && (had[p.id]?.updatedAt ?: 0) != p.updatedAt) put("p|${p.id}", form(p), p.updatedAt) }
         if (old.profile == now.profile && old.collections !== now.collections) lists(now.profile, old.collections, now.collections)
@@ -105,7 +114,11 @@ class Sync(private val store: Store, private val server: String = SYNC_SERVER) {
         val id = "h|${prefix(store.saved.profile)}${syncKey(p.title.url)}"
         form(p, state.raw[id], names())?.let { put(id, it); set(state.copy(done = state.done + id)) }
     }
-    fun gone(kind: String, url: String) { if (on) put("$kind|${prefix(store.saved.profile)}${syncKey(url)}", null) }
+    fun gone(kind: String, t: Title) {
+        if (!on) return
+        if (t.type == reads) put("k|" + (if (kind == "h") readKey(store.saved.profile, t) else bookKey(store.saved.profile, t)), null)
+        else put("$kind|${prefix(store.saved.profile)}${syncKey(t.url)}", null)
+    }
     fun profileGone(id: String) { if (on) put("p|$id", null) }
     /** Every episode's place in the profile in use. */
     fun placesGone() { if (on) { val pre = "h|${prefix(store.saved.profile)}EP_"; val now = platform.now(); put(state.at.keys.filter { it.startsWith(pre) }.associateWith { Out(now) }) } }
@@ -167,6 +180,17 @@ class Sync(private val store: Store, private val server: String = SYNC_SERVER) {
                 }
                 "p" -> profiles[key] = data
                 "k" -> { val v = if (data == null) "" else unseal(code, data.text("v").orEmpty()) ?: continue
+                    if (key.startsWith("SLh|") || key.startsWith("SLb|") || key.startsWith("SLm|")) {
+                        val p = key.split('|'); if (p.size < 3) continue
+                        val to = by.getOrPut(p[1]) { Arrived() }
+                        when (p[0]) {
+                            "SLh" -> to.readings[p[2]] = if (data == null) null else runCatching { json.decodeFromString(Progress.serializer(), v) }.getOrNull() ?: continue
+                            "SLb" -> to.books[p[2]] = if (data == null) null else runCatching { json.decodeFromString(Title.serializer(), v) }.getOrNull() ?: continue
+                            else -> if (data != null) runCatching { json.parseToJsonElement(v).jsonObject }.getOrNull()?.let { o -> val k = o.text("key") ?: return@let
+                                to.pages[k] = (o["marks"] as? JsonObject)?.mapNotNull { (e, x) -> (x as? JsonPrimitive)?.floatOrNull?.let { e to it.coerceIn(0f, 1f) } }?.toMap().orEmpty() }
+                        }
+                        continue
+                    }
                     if (key.startsWith("SLc|") || key.startsWith("SLi|")) {
                         val p = key.split('|'); if (p.size < 3) continue
                         val l = lists.getOrPut(p[1]) { Lists() }
@@ -219,6 +243,9 @@ class Sync(private val store: Store, private val server: String = SYNC_SERVER) {
             val pre = prefix(profile)
             for (p in x.history) form(p, null, n)?.let { add("h|$pre${syncKey(p.title.url)}", it, p.at.coerceAtLeast(1)) }
             for (t in x.library) form(t, null, n)?.let { add("b|$pre${syncKey(t.url)}", it, 1) }
+            for (p in x.history) if (p.title.type == reads) add("k|" + readKey(profile, p.title), sealed(json.encodeToString(Progress.serializer(), p)), p.at.coerceAtLeast(1))
+            for (t in x.library) if (t.type == reads) add("k|" + bookKey(profile, t), sealed(json.encodeToString(Title.serializer(), t)), 1)
+            for ((key, m) in x.marks) if (store.source(key.substringBefore('|'))?.manga != null) add("k|" + pagesKey(profile, key), sealed(buildJsonObject { put("key", key); put("marks", buildJsonObject { m.forEach { (e, v) -> put(e, v) } }) }.toString()), 1)
             for ((key, m) in x.marks) { val url = key.substringAfter('|'); n.provider(key.substringBefore('|'))?.let { by -> marksForm(url, by, m, 1)?.let { add("h|$pre${marksKey(url)}", it, 1) } } }
         }
         shelf(s.profile, s.shelf())

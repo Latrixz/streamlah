@@ -22,7 +22,7 @@ import androidx.compose.ui.unit.dp
 
 private val languages = mapOf(
     "zh" to "中文 Chinese", "en" to "English", "ko" to "한국어 Korean", "ja" to "日本語 Japanese", "th" to "ไทย Thai", "vi" to "Tiếng Việt",
-    "id" to "Indonesia", "hi" to "हिन्दी Hindi", "es" to "Español", "fr" to "Français", "ar" to "العربية", "multi" to "Multi-language",
+    "id" to "Indonesia", "hi" to "हिन्दी Hindi", "es" to "Español", "fr" to "Français", "ar" to "العربية", "multi" to "Multi-language", "all" to "All languages",
 )
 
 /** "zh-CN" is zh; a source that names none is other. */
@@ -35,6 +35,7 @@ val kinds = listOf(
     "Series" to setOf("TvSeries", "AsianDrama", "Cartoon"),
     "Anime" to setOf("Anime", "AnimeMovie", "OVA"),
     "Live" to setOf("Live"),
+    "Manga" to setOf("Manga"),
 )
 fun kindsOf(s: Source) = kinds.filter { (_, t) -> s.types.any(t::contains) }.map { it.first }
 
@@ -99,7 +100,7 @@ fun SourcePicker(nav: Nav) {
             if (wide) Row(Modifier.fillMaxWidth().padding(horizontal = edge), Arrangement.SpaceBetween, Alignment.CenterVertically) {
                 PageName(tr("Sources"), nav); search(Modifier.width(320.dp))
             } else Column(Modifier.padding(horizontal = edge)) { PageName(tr("Sources"), nav, Modifier.padding(bottom = 14.dp)); search(Modifier.fillMaxWidth()) }
-            Margins(edge, edge) { LazyRow(Modifier.padding(top = 16.dp, bottom = 8.dp).focusGroup(), contentPadding = PaddingValues(horizontal = edge), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            Margins(edge, edge) { val drag = rememberLazyListState(); LazyRow(state = drag, modifier = Modifier.mouseDrags(drag).padding(top = 16.dp, bottom = 8.dp).focusGroup(), contentPadding = PaddingValues(horizontal = edge), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 item { Chip(tr("All"), kind == null && language == null) { kind = null; language = null } }
                 items(present) { k -> Chip(tr(k), kind == k) { kind = if (kind == k) null else k } }
                 if (codes.size > 1) {

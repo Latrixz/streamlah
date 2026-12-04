@@ -21,6 +21,12 @@ interface Platform {
     /** Little memory: smaller pictures and fewer kept. */
     val lowMemory: Boolean
     suspend fun engine(request: String): String
+    /** Runs Tachiyomi (Mihon) manga extensions: asked and answered as JSON; null where this device has none. */
+    suspend fun manga(request: String): String? = null
+    /** Manga extensions run here. */
+    val reads: Boolean get() = false
+    /** They are their .jar builds here (a computer's or an iPhone's JVM), not their .apk. */
+    val readsJars: Boolean get() = false
     suspend fun fetch(url: String): String
     /** How far this device's clock is from the server's, in milliseconds; null where it can't be told. */
     suspend fun clockOff(url: String): Long? = null
@@ -40,6 +46,9 @@ interface Platform {
     fun today(): String
     /** To the system's own home. */
     fun leave() {}
+    /** Told to Discord where it runs beside the app; null clears it. */
+    fun showing(s: Showing?) {}
+    val tellsDiscord: Boolean get() = false
     /** Which of a release's files this device takes; null where it can't put one in place itself. */
     fun updateFile(names: List<String>): String? = null
     /** Downloads [url] and puts it in this app's place, [told] 0 to 1 on the way. Null when it is done (the app may close); else what went wrong. */
@@ -63,6 +72,8 @@ interface Platform {
     fun unfloat() {}
     /** The small window moved with the mouse: [start] as the drag begins, then each step of it. */
     fun dragWindow(start: Boolean) {}
+    /** Edges and corners the small window is made larger or smaller by, where the system gives it none (Windows). */
+    @androidx.compose.runtime.Composable fun SmallWindowEdges(modifier: androidx.compose.ui.Modifier) {}
     /** The app is the small window over others. */
     val floating: Boolean get() = false
     /** The small window goes on with the app itself out of sight. */
@@ -213,6 +224,9 @@ expect fun Image.asSoftwareBitmap(): ImageBitmap
 expect fun ImageBitmap.uploaded(): ImageBitmap
 expect fun ImageRequest.Builder.software(): ImageRequest.Builder
 expect fun ImageRequest.Builder.lean(): ImageRequest.Builder
+
+/** Pixels in one of a graphics layer's camera-distance units: Android counts in its screen's dots, Skia in 72 a unit. */
+expect fun cameraPixels(density: Float): Float
 
 expect fun pictureShader(bitmap: ImageBitmap, matrix: androidx.compose.ui.graphics.Matrix): androidx.compose.ui.graphics.Shader
 
