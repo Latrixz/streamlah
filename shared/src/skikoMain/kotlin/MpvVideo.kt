@@ -337,7 +337,7 @@ class MpvVideo(private val host: MpvHost, private val mpv: MpvCore?, private val
             loud()
             set("sub-font", when (prefs.font) { Letters.Plain -> host.plain; Letters.Serif -> "Georgia"; Letters.Mono -> "Courier New" })
             set("sub-font-size", "${40 * prefs.size / 100}"); set("sub-bold", if (prefs.bold) "yes" else "no"); set("sub-color", colour(prefs.text, prefs.textSolid)); set("sub-pos", "${(103 - prefs.raise).coerceIn(0, 100)}"); set("sub-scale", "1")
-            set("sub-border-size", if (prefs.edge == Edge.Outline) "2.6" else "0"); set("sub-border-color", if (prefs.text == Tint.Black) "#FFFFFFFF" else "#FF000000")
+            set("sub-border-size", if (prefs.edge == Edge.Outline) "${2.6f * prefs.outline / 100}" else "0"); set("sub-border-color", if (prefs.text == Tint.Black) "#FFFFFFFF" else "#FF000000")
             set("sub-shadow-offset", if (prefs.edge == Edge.Shadow) "2" else "0"); set("sub-shadow-color", "#E6000000"); set("sub-back-color", colour(prefs.boxTint, prefs.boxSolid))
             set("keepaspect", if (prefs.fit == Fit.Stretch) "no" else "yes"); set("panscan", if (prefs.fit == Fit.Zoom) "1" else "0")
         }

@@ -48,7 +48,7 @@ fun ExtensionsScreen(s: Screen.Extensions, nav: Nav) {
         if (count.first < repos || count.second < addons || count.third < lists || !back.take()) first.take()
     }
     LaunchedEffect(Unit) { if (store.saved.repos.isNotEmpty() && store.platform.now() - store.saved.checkedAt > 60_000) store.refreshRepos(quiet = true) }
-    Margins(150.dp, 70.dp) { LazyColumn(Modifier.fillMaxSize().background(Ink.base), contentPadding = PaddingValues(edge, 28.dp + barHeight(), edge, 100.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+    Margins(150.dp, 70.dp) { LazyColumn(Modifier.fillMaxSize().ground(), contentPadding = PaddingValues(edge, 28.dp + barHeight(), edge, 100.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         item {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Box(Modifier.weight(1f)) { PageName(tr("Extensions"), nav) }
@@ -68,7 +68,13 @@ fun ExtensionsScreen(s: Screen.Extensions, nav: Nav) {
         when (s.kind) {
             Kind.CloudStream, Kind.Manga -> {
                 val manga = s.kind == Kind.Manga
-                item { AddField(if (manga) tr("Address of a Mihon list") else tr("Address or short code, such as csasian"), "repo") { store.addRepo(it).await() } }
+                item { AddField(if (manga) tr("Address of a Mihon list") else tr("Address or short code, such as csasian"), "repo") {
+                    // A Stremio add-on or a Nuvio list given here is added there: on to its tab.
+                    val before = store.saved.addons to store.saved.nuvio
+                    val took = store.addRepo(it).await()
+                    if (store.saved.addons != before.first) s.kind = Kind.Stremio else if (store.saved.nuvio != before.second) s.kind = Kind.Nuvio
+                    took
+                } }
                 val repos = store.saved.repos.filter { it.manga == manga }
                 if (repos.isEmpty()) item { Txt(if (manga) tr("Add a list of manga extensions made for Mihon or Tachiyomi, then choose the sources you want from it.") else tr("Add a list, then choose the extensions you want from it."), type.body, Modifier.padding(top = 10.dp), 3) }
                 else item {
@@ -178,7 +184,7 @@ fun ListScreen(s: Screen.InList, nav: Nav) {
     var pressed by remember { mutableStateOf<String?>(null) }
     val back = remember { FocusRequester() }
     if (store.platform.keys) { var seen by remember { mutableIntStateOf(nav.closedSheet) }; LaunchedEffect(nav.closedSheet) { if (nav.closedSheet != seen) { seen = nav.closedSheet; back.take() } } }
-    Column(Modifier.fillMaxSize().background(Ink.base).clearOfTop()) {
+    Column(Modifier.fillMaxSize().ground().clearOfTop()) {
         // Stays put: only what is below it scrolls.
             val buttons = @Composable {
                 val newer = have.values.count { store.newer(it, repo) != null }
@@ -271,7 +277,7 @@ fun NuvioScreen(s: Screen.InNuvio, nav: Nav) {
     val edge = if (wide) 56.dp else 20.dp
     val first = remember { FocusRequester() }
     if (store.platform.keys) LaunchedEffect(Unit) { first.take() }
-    Column(Modifier.fillMaxSize().background(Ink.base).clearOfTop()) {
+    Column(Modifier.fillMaxSize().ground().clearOfTop()) {
         Row(Modifier.fillMaxWidth().padding(start = edge, end = edge, top = 24.dp, bottom = 10.dp), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
             BackKey(nav)
             Column(Modifier.weight(1f)) { Txt(l.name, type.title); Txt(tr("{1}  ·  {2} on", counted(l.scrapers.size, "scraper"), l.scrapers.count { l.on(it) }), type.small, Modifier.padding(top = 3.dp)) }
@@ -345,7 +351,7 @@ fun ScraperScreen(s: Screen.InScraper, nav: Nav) {
     // Its lines in groups, each under the header before it.
     val groups = remember(fields) { fields.fold(mutableListOf<Pair<String?, MutableList<ScraperField>>>()) { a, f -> if (f.type == "header") a += f.label to mutableListOf() else { if (a.isEmpty()) a += null to mutableListOf(); a.last().second += f }; a }.filter { it.second.isNotEmpty() } }
     val settable = fields.any { it.key.isNotEmpty() }
-    Column(Modifier.fillMaxSize().background(Ink.base).clearOfTop()) {
+    Column(Modifier.fillMaxSize().ground().clearOfTop()) {
         Margins(70.dp, 70.dp) { LazyColumn(Modifier.weight(1f).fillMaxWidth(), contentPadding = PaddingValues(edge, 24.dp, edge, 32.dp)) {
             item {
                 Row(Modifier.widthIn(max = 760.dp).fillMaxWidth(), Arrangement.spacedBy(14.dp), Alignment.CenterVertically) {
@@ -399,7 +405,7 @@ fun ScraperScreen(s: Screen.InScraper, nav: Nav) {
             }
         } }
         // Saving stays at hand however long the settings are.
-        if (settable && form?.isSuccess == true) Box(Modifier.fillMaxWidth().background(Ink.raised).padding(horizontal = edge, vertical = 12.dp)) {
+        if (settable && form?.isSuccess == true) Box(Modifier.fillMaxWidth().background(Ink.panel).padding(horizontal = edge, vertical = 12.dp)) {
             Row(Modifier.widthIn(max = 760.dp).fillMaxWidth(), Arrangement.spacedBy(10.dp, Alignment.End), Alignment.CenterVertically) {
                 Button(tr("Back to as it came"), look = Look.Quiet) { store.setScraper(l, x, JsonObject(emptyMap())); asked++ }
                 Button(tr("Save"), look = Look.Primary) { save() }

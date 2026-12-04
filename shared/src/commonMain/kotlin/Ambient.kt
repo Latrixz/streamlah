@@ -133,7 +133,7 @@ fun Modifier.ambient(picture: State<ImageBitmap?>): Modifier {
         val size = IntSize(this.size.width.toInt(), this.size.height.toInt())
         val a = fade.value
         val old = before.value; val new = shown.value
-        if (old == null && (new == null || a < 1f)) drawRect(Ink.base)
+        if (old == null && (new == null || a < 1f)) { if (Ink.glass) glassLight() else drawRect(Ink.base) }
         old?.let { drawImage(it, dstSize = size, filterQuality = FilterQuality.Low) }
         // A picture settles as it comes; a plain light only comes.
         new?.let {

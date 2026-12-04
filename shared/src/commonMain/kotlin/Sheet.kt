@@ -22,33 +22,33 @@ fun Modifier.keepsFocus() = focusProperties { onExit = { cancelFocusChange() } }
 val KeyEvent.isOk get() = key == Key.DirectionCenter || key == Key.Enter || key == Key.NumPadEnter
 
 @Composable
-fun BoxScope.SheetPanel(sheet: Sheet, nav: Nav, modifier: Modifier) {
+fun BoxScope.SheetPanel(sheet: Sheet, nav: Nav, slide: Modifier) {
     val store = LocalStore.current; val type = LocalType.current
     val first = remember { FocusRequester() }
     // Opened by holding OK: letting go of it, and its repeats, choose nothing.
     val held = remember { booleanArrayOf(nav.okAt != null) }
     val last = remember { arrayOf(nav.okAt) }
-    fun close() { nav.sheet = null; nav.closedSheet++ }
-    store.platform.BackHandler(true) { close() }
+    // Still going away: it is no longer the one to answer.
+    val here = nav.sheet == sheet
+    fun close() { if (nav.sheet == sheet) { nav.sheet = null; nav.closedSheet++ } }
+    store.platform.BackHandler(here) { close() }
     LaunchedEffect(sheet) { first.take() }
     // A page that finishes loading beneath it takes the focus for itself: it comes back here.
     var has by remember { mutableStateOf(false) }
-    if (store.platform.keys) LaunchedEffect(sheet, has) { while (!has) { kotlinx.coroutines.delay(120); runCatching { first.requestFocus() } } }
-    Box(Modifier.fillMaxSize().background(Color(0x99000000)).clickable(null, null) { close() }.focusProperties { canFocus = false })
+    if (store.platform.keys) LaunchedEffect(sheet, has, here) { while (!has && here) { kotlinx.coroutines.delay(120); runCatching { first.requestFocus() } } }
     val line = @Composable { i: Int ->
         val (label, run) = sheet.actions[i]
         Row(
-            Modifier.fillMaxWidth().then(if (i == sheet.chosen.coerceAtLeast(0)) Modifier.focusRequester(first) else Modifier).pressable(14.dp) { close(); run() }
+            Modifier.fillMaxWidth().then(if (i == sheet.chosen.coerceAtLeast(0)) Modifier.focusRequester(first) else Modifier).pressable(14.dp) { if (nav.sheet == sheet) { close(); run() } }
                 .background(Ink.line, RoundedCornerShape(14.dp)).padding(16.dp), Arrangement.SpaceBetween, Alignment.CenterVertically,
         ) { Txt(label, type.label, Modifier.weight(1f), 2); if (i == sheet.chosen) Icon(Icons.check, 16.dp, Ink.pandan) }
     }
-    val wide = LocalWide.current
-    Column(modifier.then(if (wide) Modifier.align(Alignment.CenterEnd).fillMaxHeight().width(340.dp).background(Ink.raised).clearOfTop() else Modifier.align(Alignment.BottomCenter).fillMaxWidth().fillMaxHeight(.8f).wrapContentHeight(Alignment.Bottom).background(Ink.raised, RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp)).navigationBarsPadding()).padding(vertical = 24.dp).onPreviewKeyEvent { k ->
+    Drawer(::close, slide, 340.dp, fit = true, modifier = Modifier.padding(bottom = 24.dp).onPreviewKeyEvent { k ->
         if (!held[0] || !k.isOk) false
         // Repeats come many times a second: after a gap it is a press of its own.
         else if (k.type == KeyEventType.KeyDown && last[0]?.let { it.elapsedNow().inWholeMilliseconds > 900 } == true) { held[0] = false; false }
         else { last[0] = kotlin.time.TimeSource.Monotonic.markNow(); if (k.type == KeyEventType.KeyUp) held[0] = false; true }
-    }.onFocusChanged { has = it.hasFocus }.keepsFocus(), Arrangement.spacedBy(8.dp, Alignment.CenterVertically)) {
+    }.onFocusChanged { has = it.hasFocus }, arrangement = Arrangement.spacedBy(8.dp, Alignment.CenterVertically)) {
         Txt(sheet.title, type.title, Modifier.padding(horizontal = 24.dp), maxLines = 3)
         sheet.note?.let { Txt(it, type.small, Modifier.padding(horizontal = 24.dp), 4) }
         Margins(60.dp, 60.dp) { LazyColumn(Modifier.weight(1f, fill = false).fillMaxWidth(), rememberLazyListState((sheet.chosen - 2).coerceAtLeast(0)), PaddingValues(24.dp, 10.dp, 24.dp, 10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -68,7 +68,7 @@ fun ListingScreen(s: Screen.Listing, nav: Nav) {
         snapshotFlow { (grid.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0) to s.pager.items.size }.collect { (last, size) -> if (s.pager.failed == null && last >= size - 18) s.pager.next() }
     }
     if (store.platform.keys) LaunchedEffect(Unit) { if (s.opened == null || !back.take()) first.take() }
-    Column(Modifier.fillMaxSize().background(Ink.base).clearOfTop().padding(top = 28.dp)) {
+    Column(Modifier.fillMaxSize().ground().clearOfTop().padding(top = 28.dp)) {
         PageName(said(s.name), nav, Modifier.padding(horizontal = edge)); Txt(s.from, type.small, Modifier.padding(start = edge, top = 4.dp, bottom = 8.dp))
         Margins(14.dp, 70.dp) { LazyVerticalGrid(
             GridCells.Adaptive(w), Modifier.weight(1f).fillMaxWidth(), grid, PaddingValues(edge, 10.dp, edge, 60.dp),

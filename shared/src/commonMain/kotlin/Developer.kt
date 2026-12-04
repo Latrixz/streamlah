@@ -33,7 +33,7 @@ fun BoxScope.DeveloperPanel(nav: Nav) {
     LaunchedEffect(nav.link == null) { if (nav.link == null) all[last].take() }
     store.platform.BackHandler(nav.link == null) { close() }
     Box(Modifier.fillMaxSize().background(Color(0xB3000000)).clickable(null, null) { close() }.focusProperties { canFocus = false })
-    Column(Modifier.align(Alignment.Center).width(360.dp).background(Ink.raised, RoundedCornerShape(26.dp)).padding(26.dp).keepsFocus(), Arrangement.spacedBy(8.dp), Alignment.CenterHorizontally) {
+    Column(Modifier.align(Alignment.Center).width(360.dp).background(Ink.panel, RoundedCornerShape(26.dp)).padding(26.dp).keepsFocus(), Arrangement.spacedBy(8.dp), Alignment.CenterHorizontally) {
         Txt("Latrixz", type.title)
         Txt(tr("Developer of StreamLah"), type.small)
         Row(Modifier.padding(top = 18.dp, bottom = 14.dp), Arrangement.spacedBy(22.dp)) {

@@ -60,8 +60,10 @@ fun FlyingAvatar(nav: Nav) {
     }.graphicsLayer {
         val a = f.corner?.width ?: 1f; val b = f.line?.width ?: 1f
         val s = (a + (b - a) * f.at.value) / 44.dp.toPx()
-        // Also where the spot it rests on has just gone, until it sets off.
-        alpha = if (f.away || f.at.value == 1f && !f.lineHere && f.line != null && f.corner != null || f.at.value == 0f && !f.cornerHere && there && f.corner != null && f.line != null) 1f else 0f
+        // Also where the spot it rests on has just gone, until it sets off: the line by leaving Settings with it in sight,
+        // not by scrolling it out of the list, which leaves its last place behind.
+        val leaving = !there && nav.settings.firstVisibleItemIndex <= 2
+        alpha = if (f.away || f.at.value == 1f && !f.lineHere && leaving && f.line != null && f.corner != null ||f.at.value == 0f && !f.cornerHere && there && f.corner != null && f.line != null) 1f else 0f
         transformOrigin = TransformOrigin(0f, 0f); scaleX = s; scaleY = s
     }) { Avatar(store.profile.avatar, 44.dp) }
 }

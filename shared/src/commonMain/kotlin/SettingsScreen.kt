@@ -119,7 +119,7 @@ fun SettingPage(page: Part, nav: Nav) {
     if (page == Part.Logs) LaunchedEffect(looks) { lines = store.platform.logs() }
     fun LazyListScope.switch(name: String, on: Boolean, note: String? = null, modifier: Modifier = Modifier, set: (Prefs) -> Prefs) =
         item { Pick(name, on, value = if (on) tr("On") else tr("Off"), note = note, modifier = modifier) { store.setPrefs(set) } }
-    Box(Modifier.fillMaxSize().background(Ink.base), Alignment.TopCenter) { Margins(150.dp, 70.dp) { LazyColumn(Modifier.widthIn(max = 780.dp).fillMaxSize().focusGroup(), contentPadding = PaddingValues(edge, 28.dp + barHeight(), edge, 120.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    Box(Modifier.fillMaxSize().ground(), Alignment.TopCenter) { Margins(150.dp, 70.dp) { LazyColumn(Modifier.widthIn(max = 780.dp).fillMaxSize().focusGroup(), contentPadding = PaddingValues(edge, 28.dp + barHeight(), edge, 120.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         item { PageName(page.label, nav) }
         when (page) {
             Part.Player, Part.Sync, Part.Trackers -> {}
@@ -164,6 +164,7 @@ fun SettingPage(page: Part, nav: Nav) {
                     choice(tr("Language"), listOf(null) + appLanguages.keys, p.language, key = "language", label = { c -> c?.let { appLanguages[it] } ?: tr("As this device") }) { x -> store.setPrefs { it.copy(language = x) } }
                     switch(tr("Categories in this language"), p.sayLabels, tr("The rows, categories and filters of sources. Off is as they write them")) { it.copy(sayLabels = !it.sayLabels) }
                     choice(tr("Start on"), Tab.entries.filter { it != Tab.Settings }, p.start, { it.label }) { x -> store.setPrefs { it.copy(start = x) } }
+                    if (!wide && !store.platform.isTv && !store.platform.hasWindow) choice(tr("Navigation bar"), Dock.entries, p.dock, { it.label }, about = tr("Adaptive gets small while you scroll down and grows back when you scroll up.")) { x -> store.setPrefs { it.copy(dock = x) } }
                     choice(tr("Titles"), Names.entries, p.names, { it.label }) { x -> store.setPrefs { it.copy(names = x) } }
                     switch(tr("Tags on posters"), p.tags, tr("HD, 4K, CAM, DUB and SUB, where the source tells")) { it.copy(tags = !it.tags) }
                     choice(tr("Graphics"), Graphics.entries, p.graphics, { it.label }, about = tr("Lighter leaves out fades and moving backgrounds, for slow boxes.")) { x -> store.setPrefs { it.copy(graphics = x) } }
@@ -256,7 +257,7 @@ private fun BoxScope.ServicePanel(x: SubtitlePlace, onClose: () -> Unit) {
         if (!busy) scope.launch { busy = true; said = null; try { val wrong = store.services.check(x.id); said = if (wrong == null) true to tr("{1} works", x.label) else false to wrong } finally { busy = false } }
     }
     Box(Modifier.fillMaxSize().background(androidx.compose.ui.graphics.Color(0xB3000000)).clickable(null, null) { onClose() }.focusProperties { canFocus = false })
-    Row(Modifier.align(Alignment.Center).imePadding().padding(16.dp).widthIn(max = 680.dp).background(Ink.raised, RoundedCornerShape(26.dp)).clickable(null, null) {}.focusProperties { canFocus = false }.padding(26.dp), Arrangement.spacedBy(28.dp), Alignment.CenterVertically) {
+    Row(Modifier.align(Alignment.Center).imePadding().padding(16.dp).widthIn(max = 680.dp).background(Ink.panel, RoundedCornerShape(26.dp)).clickable(null, null) {}.focusProperties { canFocus = false }.padding(26.dp), Arrangement.spacedBy(28.dp), Alignment.CenterVertically) {
         Column(Modifier.weight(1f).then(if (store.platform.hasTouch) Modifier.verticalScroll(androidx.compose.foundation.rememberScrollState()) else Modifier).focusProperties { canFocus = true }.keepsFocus(), Arrangement.spacedBy(10.dp)) {
             Txt(x.label, type.title)
             Txt(x.note, type.small, Modifier.padding(bottom = 8.dp), 2)

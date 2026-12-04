@@ -14,7 +14,7 @@ android {
     if (keys != null) signingConfigs { create("release") { storeFile = file(keys["storeFile"] as String); storePassword = keys["storePassword"] as String; keyAlias = keys["keyAlias"] as String; keyPassword = keys["keyPassword"] as String } }
     buildTypes { release {
         isMinifyEnabled = true; isShrinkResources = false
-        proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"))
+        proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
         signingConfig = signingConfigs.findByName("release") ?: signingConfigs.getByName("debug")
     } }
     splits { abi { isEnable = true; reset(); include("armeabi-v7a", "arm64-v8a"); isUniversalApk = false } }

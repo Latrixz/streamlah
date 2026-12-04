@@ -78,7 +78,7 @@ fun ProfilesScreen(nav: Nav, gate: Boolean = false) {
     if (store.platform.keys) LaunchedEffect(asking == null, up) { if (asking == null) { repeat(5) { if (first.take()) return@LaunchedEffect } } }
     DisposableEffect(Unit) { onDispose { nav.peek = null } }
     fun with(p: Profile, always: Boolean = true, then: () -> Unit) { if (p.locked && always) asking = p to then else then() }
-    Box(Modifier.fillMaxSize().background(Ink.base)) {
+    Box(Modifier.fillMaxSize().ground()) {
         Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).clearOfTop().padding(24.dp), Arrangement.spacedBy(30.dp, Alignment.CenterVertically), Alignment.CenterHorizontally) {
             Txt(if (managing) tr("Manage profiles") else tr("Who's watching?"), type.hero)
             val size = if (wide) 116.dp else 96.dp
@@ -105,7 +105,9 @@ fun ProfilesScreen(nav: Nav, gate: Boolean = false) {
         }
         Logo(if (wide) 44.dp else 36.dp, Modifier.clearOfTop().padding(start = if (wide) 28.dp else 12.dp, top = if (wide) 20.dp else 10.dp))
         asking?.let { (p, then) ->
-            PinPad(tr("Enter the PIN for {1}", p.label), p.avatar, { p.opens(it) }, { asking = null; then() }, if (gate && store.asked && all.size < 2) null else ({ asking = null; if (gate) store.askAgain() }))
+            val cancel = if (gate && store.asked && all.size < 2) null else ({ asking = null; if (gate) store.askAgain() })
+            if (p.password) PasswordPad(tr("Enter the password for {1}", p.label), p.avatar, { p.opens(it) }, { asking = null; then() }, cancel)
+            else PinPad(tr("Enter the PIN for {1}", p.label), p.avatar, { p.opens(it) }, { asking = null; then() }, cancel)
         }
     }
 }
@@ -128,7 +130,7 @@ fun PinPad(title: String, avatar: Int?, check: (String) -> Boolean, onDone: (Str
     Box(Modifier.fillMaxSize().background(Color(0xB3000000)).clickable(null, null) { onCancel?.invoke() }.focusProperties { canFocus = false })
     Box(Modifier.fillMaxSize(), Alignment.Center) {
         Column(
-            Modifier.width(300.dp).background(Ink.raised, RoundedCornerShape(26.dp)).clickable(null, null) {}.focusProperties { canFocus = false }.padding(24.dp).onPreviewKeyEvent { e ->
+            Modifier.width(300.dp).background(Ink.panel, RoundedCornerShape(26.dp)).clickable(null, null) {}.focusProperties { canFocus = false }.padding(24.dp).onPreviewKeyEvent { e ->
                 val c = e.utf16CodePoint.toChar()
                 if (e.type != KeyEventType.KeyDown) false
                 else if (c in '0'..'9') { add(c); true }
@@ -148,9 +150,45 @@ fun PinPad(title: String, avatar: Int?, check: (String) -> Boolean, onDone: (Str
     }
 }
 
+/** Letters and digits, by keyboard; [choosing] shows what is typed and takes no fewer than four. */
+@Composable
+fun PasswordPad(title: String, avatar: Int?, check: (String) -> Boolean, onDone: (String) -> Unit, onCancel: (() -> Unit)?, choosing: Boolean = false) {
+    val store = LocalStore.current; val type = LocalType.current
+    val text = remember { TextFieldState() }
+    var wrong by remember { mutableStateOf<String?>(null) }
+    val first = remember { FocusRequester() }
+    LaunchedEffect(Unit) { first.take() }
+    fun go() {
+        val t = text.text.toString()
+        when {
+            choosing && t.trim().length < 4 -> wrong = tr("At least four letters or digits")
+            check(t) -> onDone(t)
+            else -> { wrong = tr("Wrong password. Try again."); text.edit { replace(0, length, "") } }
+        }
+    }
+    store.platform.BackHandler(onCancel != null) { onCancel?.invoke() }
+    Box(Modifier.fillMaxSize().background(Color(0xB3000000)).clickable(null, null) { onCancel?.invoke() }.focusProperties { canFocus = false })
+    Box(Modifier.fillMaxSize().imePadding(), Alignment.Center) {
+        Column(
+            Modifier.width(320.dp).background(Ink.panel, RoundedCornerShape(26.dp)).clickable(null, null) {}.focusProperties { canFocus = false }.padding(24.dp).keepsFocus(),
+            Arrangement.spacedBy(14.dp), Alignment.CenterHorizontally,
+        ) {
+            if (avatar != null) Avatar(avatar, 64.dp)
+            Txt(title, type.row.copy(textAlign = TextAlign.Center), maxLines = 2)
+            Field(text, tr("Password"), Modifier.fillMaxWidth().focusRequester(first), ImeAction.Done, hidden = !choosing) { go() }
+            Txt(wrong ?: " ", type.small.copy(color = Ink.chili, textAlign = TextAlign.Center), maxLines = 2)
+            Row(Modifier, Arrangement.spacedBy(12.dp)) {
+                if (onCancel != null) Button(tr("Cancel")) { onCancel() }
+                Button(tr("OK"), null, Look.Primary) { go() }
+            }
+        }
+    }
+}
+
 private fun Room.swatch(dark: Boolean) = resolved(dark)
 
-/** A profile's name, colours, PIN and picture; null makes a new one. */
+/** A profile's name, colours, lock, extensions and picture; null makes a new one. */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun EditProfile(id: String?, nav: Nav) {
     val store = LocalStore.current; val type = LocalType.current; val wide = LocalWide.current
@@ -162,17 +200,21 @@ fun EditProfile(id: String?, nav: Nav) {
     var accent by remember { mutableStateOf(look.second) }
     var newPin by remember { mutableStateOf<String?>(null) }
     var pinned by remember { mutableStateOf(old?.locked == true) }
+    var password by remember { mutableStateOf(old?.password == true) }
     var choosing by remember { mutableStateOf(false) }
+    var choosingWord by remember { mutableStateOf(false) }
+    // A new one shares by itself; one that is, stays as it is until another way is picked.
+    var kits by remember { mutableStateOf<Kits?>(if (old == null) Kits.Shared else null) }
     val first = remember { FocusRequester() }; val pinButton = remember { FocusRequester() }
     if (store.platform.keys) LaunchedEffect(Unit) { first.take() }
-    if (store.platform.keys) { var was by remember { mutableStateOf(false) }; LaunchedEffect(choosing) { if (was && !choosing) pinButton.take(); was = choosing } }
+    if (store.platform.keys) { var was by remember { mutableStateOf(false) }; LaunchedEffect(choosing, choosingWord) { val now = choosing || choosingWord; if (was && !now) pinButton.take(); was = now } }
     // Seen as it will be, at once; left without saving, it goes back.
     LaunchedEffect(room, accent) { nav.peek = room to accent }
     DisposableEffect(Unit) { onDispose { nav.peek = null } }
     val dark = androidx.compose.foundation.isSystemInDarkTheme()
     val edge = if (wide) 28.dp else 20.dp
-    fun save() { store.saveProfile(old, name.text.toString().trim().take(24), avatar, room, accent, newPin, pinned); nav.pop() }
-    BoxWithConstraints(Modifier.fillMaxSize().background(Ink.base), Alignment.TopCenter) {
+    fun save() { store.saveProfile(old, name.text.toString().trim().take(24), avatar, room, accent, newPin, pinned, password, kits); nav.pop() }
+    BoxWithConstraints(Modifier.fillMaxSize().ground(), Alignment.TopCenter) {
         // As many as fit, each as large as fills the row from edge to edge.
         val across = minOf(maxWidth, 780.dp) - edge * 2 + 16.dp
         val columns = (across / (if (wide) 92.dp else 76.dp)).toInt().coerceAtLeast(3)
@@ -187,16 +229,43 @@ fun EditProfile(id: String?, nav: Nav) {
             item { Txt(tr("Background"), type.row, Modifier.padding(top = 14.dp)) }
             item { Swatches(Room.entries, room, { it.label }, { r ->
                 val c = Color(r.swatch(dark).base); val other = Color(r.swatch(dark).line)
-                if (r == Room.System) drawBehindHalves(Color(Room.Ink.base), Color(Room.Light.base)) else drawBehindHalves(c, other)
+                if (r == Room.System) drawBehindHalves(Color(Room.Ink.base), Color(Room.Light.base))
+                else if (r.glass) { drawCircle(androidx.compose.ui.graphics.Brush.linearGradient(listOf(Color(0xFF7B5CFF), Color(0xFF00A6C8)))); drawArc(Color(0x55FFFFFF), -45f, 180f, true) }
+                else drawBehindHalves(c, other)
             }) { room = it; if (it == Room.Pink && accent == Accent.Lime) accent = Accent.Pink } }
             item { Txt(tr("Colour"), type.row, Modifier.padding(top = 6.dp)) }
             item { Swatches(Accent.entries, accent, { it.label }, { a -> Color(if (room.swatch(dark).light) a.deep else a.argb).let { drawBehindHalves(it, it) } }) { accent = it } }
             item { Column(Modifier.padding(top = 8.dp), Arrangement.spacedBy(8.dp)) {
-                Txt(tr("PIN lock"), type.row)
-                Txt(if (pinned) tr("Four digits are asked for when switching to this profile, and when the app opens on it.") else tr("Anyone on this device can open this profile."), type.small, maxLines = 2)
-                Row(Modifier.padding(top = 4.dp), Arrangement.spacedBy(12.dp)) {
-                    Button(if (pinned) tr("Change PIN") else tr("Set a PIN"), modifier = Modifier.focusRequester(pinButton)) { choosing = true }
-                    if (pinned) Button(tr("Remove PIN")) { pinned = false; newPin = null; pinButton.requestFocus() }
+                Txt(tr("Lock"), type.row)
+                Txt(when { !pinned -> tr("Anyone on this device can open this profile."); password -> tr("A password is asked for when switching to this profile, and when the app opens on it."); else -> tr("Four digits are asked for when switching to this profile, and when the app opens on it.") }, type.small, maxLines = 3)
+                FlowRow(Modifier.padding(top = 4.dp), Arrangement.spacedBy(12.dp), Arrangement.spacedBy(10.dp)) {
+                    if (!pinned) {
+                        Button(tr("Set a PIN"), modifier = Modifier.focusRequester(pinButton)) { choosing = true }
+                        Button(tr("Set a password")) { choosingWord = true }
+                    } else if (password) {
+                        Button(tr("Change password"), modifier = Modifier.focusRequester(pinButton)) { choosingWord = true }
+                        Button(tr("Use a PIN instead")) { choosing = true }
+                    } else {
+                        Button(tr("Change PIN"), modifier = Modifier.focusRequester(pinButton)) { choosing = true }
+                        Button(tr("Use a password instead")) { choosingWord = true }
+                    }
+                    if (pinned) Button(tr("Remove lock")) { pinned = false; password = false; newPin = null; pinButton.requestFocus() }
+                }
+            } }
+            item { Column(Modifier.padding(top = 14.dp), Arrangement.spacedBy(8.dp)) {
+                Txt(tr("Extensions"), type.row)
+                val was = old?.ownExtensions == true
+                val own = when (kits) { null -> was; Kits.Shared -> false; else -> true }
+                Txt(if (own) tr("This profile has extensions, lists and add-ons of its own: what is added or removed in it is its alone.") else tr("This profile shares extensions, lists and add-ons with every other profile that shares them."), type.small, maxLines = 3)
+                Pick(tr("Shared"), !own, note = tr("The same extensions as the other profiles that share theirs")) {
+                    if (was && kits != Kits.Shared) nav.sheet = Sheet(tr("Share extensions?"), tr("This profile's own extensions go, and it gets the shared ones."), listOf(tr("Keep its own") to {}, tr("Share") to { kits = Kits.Shared; Unit }))
+                    else kits = if (was) Kits.Shared else if (old == null) Kits.Shared else null
+                }
+                if (!was) Pick(if (old == null) tr("Copy from {1}", store.profile.label) else tr("Its own, starting with the shared ones"), kits == Kits.Copy, note = if (old == null) tr("Its own, starting with the extensions {1} has now", store.profile.label) else tr("What it has now becomes its own")) { kits = Kits.Copy }
+                else Pick(tr("Its own"), kits == null, note = tr("Keep the extensions it has")) { kits = null }
+                Pick(tr("Start empty"), kits == Kits.Fresh, note = tr("Its own, with no extensions yet")) {
+                    if (was) nav.sheet = Sheet(tr("Start empty?"), tr("This profile's extensions go."), listOf(tr("Keep them") to {}, tr("Start empty") to { kits = Kits.Fresh; Unit }))
+                    else kits = Kits.Fresh
                 }
             } }
             item { Txt(tr("Profile picture"), type.row, Modifier.padding(top = 14.dp)) }
@@ -207,7 +276,8 @@ fun EditProfile(id: String?, nav: Nav) {
                 nav.sheet = Sheet(tr("Delete {1}?", old.label), tr("Their Keep watching, My list and searches go."), listOf(tr("Keep it") to {}, tr("Delete it") to { nav.pop(); store.removeProfile(old.id); Unit }))
             } } }
         } }
-        if (choosing) PinPad(tr("Choose a 4-digit PIN"), avatar, { true }, { newPin = it; pinned = true; choosing = false }) { choosing = false }
+        if (choosing) PinPad(tr("Choose a 4-digit PIN"), avatar, { true }, { newPin = it; pinned = true; password = false; choosing = false }) { choosing = false }
+        if (choosingWord) PasswordPad(tr("Choose a password"), avatar, { true }, { newPin = it; pinned = true; password = true; choosingWord = false }, { choosingWord = false }, choosing = true)
     }
 }
 

@@ -64,7 +64,7 @@ fun HintPanel(lines: List<Hint>, first: FocusRequester, below: FocusRequester, l
     val shape = RoundedCornerShape(24.dp)
     val sides = remember { HashMap<String, FocusRequester>() }
     Margins(10.dp, 10.dp) { LazyColumn(
-        modifier.height(hintsHeight(lines.size, onClear != null)).background(Ink.raised, shape).border(1.5.dp, Ink.line, shape).clip(shape).focusGroup(), contentPadding = PaddingValues(8.dp),
+        modifier.height(hintsHeight(lines.size, onClear != null)).background(Ink.panel, shape).border(1.5.dp, Ink.line, shape).clip(shape).focusGroup(), contentPadding = PaddingValues(8.dp),
     ) {
         items(lines.size, key = { lines[it].kind.name + lines[it].text }, contentType = { 1 }) { i ->
             val h = lines[i]

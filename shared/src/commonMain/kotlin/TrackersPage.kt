@@ -39,7 +39,7 @@ fun TrackersPage(nav: Nav) {
             invite = null; job = null; nav.closedSheet++
         }
     }
-    Box(Modifier.fillMaxSize().background(Ink.base), Alignment.TopCenter) {
+    Box(Modifier.fillMaxSize().ground(), Alignment.TopCenter) {
         Margins(150.dp, 70.dp) { LazyColumn(Modifier.widthIn(max = 780.dp).fillMaxSize().focusGroup(), contentPadding = PaddingValues(edge, 28.dp + barHeight(), edge, 120.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             item { Column { PageName(tr("Trackers"), nav); Txt(tr("What {1} watches here is marked there. Each profile has its own logins, and they stay on this device.", store.profile.label), type.body, Modifier.padding(top = 8.dp, bottom = 10.dp), 3) } }
             said?.let { s -> item { Txt(s, type.label.copy(color = Ink.pandan), Modifier.background(Ink.raised, RoundedCornerShape(14.dp)).fillMaxWidth().padding(14.dp), 3) } }
@@ -63,6 +63,7 @@ fun TrackersPage(nav: Nav) {
                 }
             }
             item { Txt(tr("An episode or film counts as watched at nine tenths. Titles that can't be told apart for certain are left alone."), type.small, Modifier.padding(top = 12.dp), 3) }
+            item { Txt(tr("Your lists there show in Library, and what you are partway through comes to Keep watching."), type.small, Modifier.padding(top = 4.dp), 3) }
         } }
         invite?.let { v -> InvitePanel(pressed?.label.orEmpty(), v, ::stop) }
     }
@@ -75,7 +76,7 @@ private fun BoxScope.InvitePanel(name: String, v: Invite, onClose: () -> Unit) {
     LaunchedEffect(Unit) { first.take() }
     store.platform.BackHandler(true, onClose)
     Box(Modifier.fillMaxSize().background(Color(0xB3000000)).clickable(null, null) { onClose() }.focusProperties { canFocus = false })
-    Row(Modifier.align(Alignment.Center).padding(16.dp).widthIn(max = 640.dp).background(Ink.raised, RoundedCornerShape(26.dp)).padding(28.dp).keepsFocus(), Arrangement.spacedBy(28.dp), Alignment.CenterVertically) {
+    Row(Modifier.align(Alignment.Center).padding(16.dp).widthIn(max = 640.dp).background(Ink.panel, RoundedCornerShape(26.dp)).padding(28.dp).keepsFocus(), Arrangement.spacedBy(28.dp), Alignment.CenterVertically) {
         if (wide) QrPicture(v.page, 184.dp)
         Column(Modifier.weight(1f, fill = false), Arrangement.spacedBy(10.dp)) {
             Txt(tr("Sign in to {1}", name), type.title)

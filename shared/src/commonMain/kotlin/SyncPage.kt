@@ -43,7 +43,7 @@ fun SyncPage(nav: Nav) {
     val qr = @Composable { what: String, text: @Composable ColumnScope.() -> Unit ->
         Row(Modifier.fillMaxWidth().background(Ink.raised, RoundedCornerShape(18.dp)).padding(18.dp), Arrangement.spacedBy(24.dp), Alignment.CenterVertically) { QrPicture(what, if (wide) 164.dp else 128.dp); Column(Modifier.weight(1f), Arrangement.spacedBy(8.dp), content = text) }
     }
-    Box(Modifier.fillMaxSize().background(Ink.base), Alignment.TopCenter) { Margins(150.dp, 110.dp) { LazyColumn(Modifier.widthIn(max = 780.dp).fillMaxSize().focusGroup(), list, contentPadding = PaddingValues(edge, 28.dp + barHeight(), edge, 120.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+    Box(Modifier.fillMaxSize().ground(), Alignment.TopCenter) { Margins(150.dp, 110.dp) { LazyColumn(Modifier.widthIn(max = 780.dp).fillMaxSize().focusGroup(), list, contentPadding = PaddingValues(edge, 28.dp + barHeight(), edge, 120.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         fun head(name: String) = item { Txt(name, type.row, Modifier.padding(top = 18.dp, bottom = 2.dp)) }
         item { Column { PageName(tr("Sync"), nav); Txt(tr("The same Keep watching, My list and profiles on all your devices, SkyStream Dev's too."), type.body, Modifier.padding(top = 8.dp), 2) } }
         said?.let { s -> item { Txt(s, type.label.copy(color = Ink.pandan), Modifier.background(Ink.raised, RoundedCornerShape(14.dp)).fillMaxWidth().padding(14.dp), 3) } }

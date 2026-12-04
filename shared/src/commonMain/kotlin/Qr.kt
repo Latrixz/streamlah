@@ -106,7 +106,7 @@ fun BoxScope.LinkPanel(title: String, url: String, onOpen: (() -> Boolean)? = nu
     LaunchedEffect(Unit) { first.take() }
     store.platform.BackHandler(true, onClose)
     Box(Modifier.fillMaxSize().background(Color(0xB3000000)).clickable(null, null) { onClose() }.focusProperties { canFocus = false })
-    Column(Modifier.align(Alignment.Center).width(320.dp).background(Ink.raised, RoundedCornerShape(26.dp)).padding(26.dp).keepsFocus(), Arrangement.spacedBy(14.dp), Alignment.CenterHorizontally) {
+    Column(Modifier.align(Alignment.Center).width(320.dp).background(Ink.panel, RoundedCornerShape(26.dp)).padding(26.dp).keepsFocus(), Arrangement.spacedBy(14.dp), Alignment.CenterHorizontally) {
         Txt(title, type.title.copy(textAlign = TextAlign.Center), maxLines = 2)
         QrPicture(url, 200.dp)
         Txt(tr("Scan it with a phone, or open\n{1}", url.removePrefix("https://")), type.small.copy(textAlign = TextAlign.Center), maxLines = 3)

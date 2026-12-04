@@ -90,7 +90,7 @@ class DesktopLive {
         fun ask(m: String, p: String) = runBlocking { platform.engine("""{"id":1,"method":"$m","params":$p}""") }
         println("OWN " + ask("loadPlugin", """{"path":"$file"}""").take(300)); println("OWN " + ask("openSettings", """{"path":"$file"}""").take(200))
         runComposeUiTest {
-            setContent { CompositionLocalProvider(LocalStore provides store, LocalType provides rememberType(true), LocalWide provides true) { Box(Modifier.size(1000.dp, 700.dp).background(Ink.base)) { OwnScreen(platform.own) } } }
+            setContent { CompositionLocalProvider(LocalStore provides store, LocalType provides rememberType(true), LocalWide provides true) { Box(Modifier.size(1000.dp, 700.dp).background(Ink.base)) { platform.own.shown?.let { OwnScreen(platform.own, it, Modifier) } } } }
             fun run(ms: Int) { mainClock.autoAdvance = false; val t = System.currentTimeMillis(); while (System.currentTimeMillis() - t < ms) { mainClock.advanceTimeByFrame(); Thread.sleep(16) } }
             fun shot(x: String) = javax.imageio.ImageIO.write(onAllNodes(isRoot())[0].captureToImage().toAwtImage(), "png", File("/tmp/looks/own-$x.png"))
             fun tree(x: String) = File("/tmp/looks/own-$x.json").writeText(platform.own.shown?.windows?.lastOrNull().toString())
@@ -145,7 +145,7 @@ class DesktopLive {
         if (System.getenv("CARD") == null) return
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
         val platform = DesktopPlatform(File("/tmp/slown"), File("../engine-desktop/lib").canonicalFile, scope); val store = Store(platform, scope)
-        for ((n, w, h) in listOf(Triple("phone", 402, 874), Triple("low", 800, 380), Triple("wide", 1100, 720))) runComposeUiTest {
+        for ((n, w, h) in listOf(Triple("phone", 402, 874), Triple("small", 360, 780), Triple("low", 800, 380), Triple("wide", 1100, 720))) runComposeUiTest {
             setContent { CompositionLocalProvider(LocalStore provides store, LocalType provides rememberType(), LocalWide provides (n != "phone")) { Box(Modifier.size(w.dp, h.dp).background(Ink.base)) { SupportCard { } } } }
             mainClock.autoAdvance = false; val t = System.currentTimeMillis(); while (System.currentTimeMillis() - t < 4000) { mainClock.advanceTimeByFrame(); Thread.sleep(16) }
             javax.imageio.ImageIO.write(onAllNodes(isRoot())[0].captureToImage().toAwtImage(), "png", File("/tmp/looks/card-$n.png"))

@@ -28,7 +28,7 @@ fun SourceCheckScreen(nav: Nav) {
     val checks = store.checks
     val running = sources.any { checks[it.id]?.running == true }
     fun count(h: Store.Health) = sources.count { (checks[it.id]?.health ?: Store.Health.Unchecked) == h && checks[it.id]?.running != true }
-    Column(Modifier.fillMaxSize().background(Ink.base).clearOfTop()) {
+    Column(Modifier.fillMaxSize().ground().clearOfTop()) {
         Row(Modifier.fillMaxWidth().padding(start = edge, end = edge, top = 24.dp, bottom = 6.dp), Arrangement.spacedBy(16.dp), Alignment.CenterVertically) {
             BackKey(nav)
             Column(Modifier.weight(1f)) {

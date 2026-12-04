@@ -10,6 +10,8 @@ import androidx.compose.animation.core.tween
 
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.clip
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.graphics.Color
@@ -52,7 +54,13 @@ fun HomeScreen(nav: Nav) {
     val store = LocalStore.current; val type = LocalType.current; val wide = LocalWide.current
     val rows = store.rows
     val saved = store.saved.history
-    val watching = remember(saved) { store.keepWatching().take(20) }
+    val tracked = store.trackers.lists
+    // Its own first, then what the trackers say is partway through, newest first; a title once.
+    val watching = remember(saved, tracked.all, tracked.hidden) {
+        val own = store.keepWatching().take(20)
+        val more = tracked.upNext(saved.map { it.title }, store.platform.now() - 90 * 24 * 3_600_000L).take(12)
+        (own.map { it to null } + more.map { (t, x) -> x.asProgress() to (t to x) }).sortedByDescending { it.first.at }.distinctBy { it.first.title.key }.take(24)
+    }
     if (store.homeSources.isEmpty()) return Welcome(nav)
     val first = nav.entry
     val edge = if (wide) 28.dp else 20.dp
@@ -83,25 +91,35 @@ fun HomeScreen(nav: Nav) {
     store.platform.BackHandler(!top) { scope.launch { list.scrollToItem(0); first.take() } }
     val round = androidx.compose.foundation.shape.RoundedCornerShape(22.dp)
     val buttons: @Composable RowScope.() -> Unit = {
-        Row(if (wide) Modifier else Modifier.weight(1f), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
-            SourcePill(nav, Modifier.weight(1f, fill = false).then(if (shown.isEmpty()) Modifier.focusRequester(first) else Modifier), small = !wide)
+        // To join one, or see the one this is in.
+        val party = store.party.active
+        val toParty = { nav.partyPlay = null; nav.party = PartyView.Room }
+        // A remote and a mouse can't pull the list down: this asks the source again.
+        @Composable fun Refresh(m: Modifier) { val spin = if (store.homeLoading) rememberInfiniteTransition().animateFloat(0f, 360f, infiniteRepeatable(tween(900, easing = LinearEasing))).value else 0f
+            Box(m.pressable(22.dp) { store.showHome(); store.trackers.lists.pull(true) }, Alignment.Center) { Icon(Icons.refresh, 19.dp, if (store.homeLoading) Ink.pandan else Ink.ivory, Modifier.graphicsLayer { rotationZ = spin }) } }
+        if (wide) Row(Modifier, Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
+            SourcePill(nav, if (shown.isEmpty()) Modifier.focusRequester(first) else Modifier)
             // Searches this source; a phone has Search in its bar below.
-            if (wide) Box(Modifier.pressable(22.dp) { nav.searchHere = true; nav.tab = Tab.Search }.size(44.dp).background(Ink.raised, round), Alignment.Center) { Icon(Icons.search, 19.dp) }
-            // A remote and a mouse can't pull the list down: this asks the source again.
-            if (store.platform.keys) { val spin = if (store.homeLoading) rememberInfiniteTransition().animateFloat(0f, 360f, infiniteRepeatable(tween(900, easing = LinearEasing))).value else 0f
-                Box(Modifier.pressable(22.dp) { store.showHome() }.size(44.dp).background(Ink.raised, round), Alignment.Center) { Icon(Icons.refresh, 19.dp, if (store.homeLoading) Ink.pandan else Ink.ivory, Modifier.graphicsLayer { rotationZ = spin }) } }
-            // To join one, or see the one this is in.
-            val party = store.party.active
-            // On a phone, round like the source beside it, ringed alike, its people in the accent so it is seen.
-            Box(Modifier.pressable(22.dp) { nav.partyPlay = null; nav.party = PartyView.Room }.size(44.dp).background(if (party) Ink.pandan else Ink.raised, round).then(if (wide) Modifier else Modifier.border(1.dp, Color(0x33FFFFFF), round)), Alignment.Center) {
-                Icon(Icons.people, 20.dp, if (party) Ink.on else if (wide) Ink.ivory else Ink.pandan)
+            Box(Modifier.pressable(22.dp) { nav.searchHere = true; nav.tab = Tab.Search }.size(44.dp).background(Ink.raised, round), Alignment.Center) { Icon(Icons.search, 19.dp) }
+            if (store.platform.keys) Refresh(Modifier.size(44.dp).background(Ink.raised, round))
+            Box(Modifier.pressable(22.dp) { toParty() }.size(44.dp).background(if (party) Ink.pandan else Ink.raised, round), Alignment.Center) { Icon(Icons.people, 20.dp, if (party) Ink.on else Ink.ivory) }
+        } else {
+            // A phone: the source as a pill that says which it is, and the party and the profile together in one.
+            Box(Modifier.weight(1f)) { SourcePill(nav, if (shown.isEmpty()) Modifier.focusRequester(first) else Modifier, glass = true) }
+            Row(Modifier.glassy(round).padding(3.dp), Arrangement.spacedBy(2.dp), Alignment.CenterVertically) {
+                if (store.platform.keys) Refresh(Modifier.size(38.dp))
+                Box(Modifier.pressable(19.dp) { toParty() }.size(38.dp).background(if (party) Ink.pandan else Color.Transparent, CircleShape), Alignment.Center) {
+                    Icon(Icons.people, 20.dp, if (party) Ink.on else Ink.pandan)
+                }
+                Box(Modifier.padding(horizontal = 4.dp).size(1.dp, 20.dp).background(Ink.ivory.copy(alpha = .22f)))
+                // A phone has no rail to carry the picture.
+                Box(Modifier.pressable(19.dp) { nav.push(Screen.Profiles) }.avatarSpot(nav.flight, false).clip(CircleShape)) { Avatar(store.profile.avatar, 38.dp) }
             }
         }
-        // A phone has no rail to carry the picture.
-        if (!wide) Box(Modifier.pressable(8.dp) { nav.push(Screen.Profiles) }.avatarSpot(nav.flight, false)) { Avatar(store.profile.avatar, 40.dp) }
     }
     // Up and down keep a row's header above it and its titles below.
-    val (pulls, pullMark) = rememberPull(store.homeLoading) { store.showHome() }
+    // The trackers' lists too, for what they add to Keep watching.
+    val (pulls, pullMark) = rememberPull(store.homeLoading) { store.showHome(); store.trackers.lists.pull(true) }
     Box { Margins(60.dp, 64.dp) { LazyColumn(Modifier.fillMaxSize().then(pulls), list, contentPadding = PaddingValues(bottom = 110.dp)) {
         item(key = "banner", contentType = 1) {
             Column {
@@ -121,12 +139,16 @@ fun HomeScreen(nav: Nav) {
                     Row(Modifier.focusRequester(clear).focusProperties { down = starts[0] }.pressable(16.dp) { clearWatching() }.padding(horizontal = 10.dp, vertical = 6.dp)) { Txt(tr("Clear all"), type.small) }
                 }
                 val along = rememberAheadState(); Sideways(along, 82.dp) { Margins(edge, edge) { LazyRow(Modifier.focusRestorer(starts[0]).focusGroup(), along, PaddingValues(horizontal = edge), horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-                    items(watching.size, key = { watching[it].title.key }, contentType = { 0 }) { i ->
-                        val p = watching[i]; val t = p.title; val id = " watching" + t.key
-                        fun play() { nav.opened = id; if (p.caughtUp) open(t) else nav.push(resume(p)) }
+                    items(watching.size, key = { watching[it].first.title.key }, contentType = { 0 }) { i ->
+                        val (p, from) = watching[i]; val t = p.title; val id = " watching" + t.key
+                        fun play() { nav.opened = id; if (from != null) nav.openListed(store, t) else if (p.caughtUp) open(t) else nav.push(resume(p)) }
                         WatchCard(p, if (store.platform.hasWindow && wide) 296.dp else if (wide) 206.dp else 190.dp, 0, (if (i == 0) Modifier.focusRequester(starts[0]) else Modifier).then(if (i == watching.lastIndex) Modifier.focusProperties { right = clear } else Modifier).then(if (nav.opened == id) Modifier.focusRequester(back) else Modifier), { onFocus(t) }, {
                             nav.opened = id
-                            nav.sheet = Sheet(t.name, listOfNotNull(place(p.season, p.number), t.source.substringAfter('/')).joinToString("  ·  "), listOfNotNull(
+                            if (from != null) nav.sheet = Sheet(t.name, listOfNotNull(place(p.season, p.number), tr("From {1}", from.first.label)).joinToString("  ·  "), listOf(
+                                (if (t.explored) tr("Open its page") else tr("Search")) to { play() },
+                                tr("Remove from Keep watching") to { tracked.hide(from.first, from.second) },
+                            ))
+                            else nav.sheet = Sheet(t.name, listOfNotNull(place(p.season, p.number), t.source.substringAfter('/')).joinToString("  ·  "), listOfNotNull(
                                 if (p.caughtUp) null else tr("Play") to { play() },
                                 tr("Open its page") to { open(t) },
                                 tr("Remove from Keep watching") to { store.forget(t) },
@@ -184,7 +206,7 @@ private fun Welcome(nav: Nav) {
     if (store.platform.keys) LaunchedEffect(Unit) { first.take() }
     LaunchedEffect(Unit) { x.load(if (x.hasKey) store.prefs.exploreAnime else true, Seek()) }
     val titles = remember(x.rows) { x.rows.flatMap { it.pager.items }.filter { it.poster != null }.distinctBy { it.poster } }
-    Box(Modifier.fillMaxSize().background(Ink.base).clipToBounds()) {
+    Box(Modifier.fillMaxSize().ground().clipToBounds()) {
         if (titles.size >= 12) Wall(titles, if (wide) Modifier.align(Alignment.CenterEnd).fillMaxHeight().fillMaxWidth(.66f) else Modifier.align(Alignment.TopCenter).fillMaxWidth().fillMaxHeight(.62f))
         // Gone by where the words are.
         Box(Modifier.fillMaxSize().drawBehind {
@@ -595,14 +617,17 @@ fun LibraryScreen(nav: Nav, under: Boolean = false) {
     val sorted = remember(store.saved.library) { kinds.mapNotNull { (k, types) -> store.saved.library.filter { it.type in types }.takeIf { it.isNotEmpty() }?.let { k to it } } }
     val kind = nav.shelf?.removePrefix("kind:")?.takeIf { nav.shelf!!.startsWith("kind:") }
     val list = shown?.items ?: kind?.let { k -> sorted.firstOrNull { it.first == k }?.second } ?: all
-    val onAll = shown == null && (kind == null || sorted.none { it.first == kind })
+    // A tracker's lists: "tracker:<id>", then which kind and which shelf.
+    val lists = store.trackers.lists
+    val on = nav.shelf?.takeIf { it.startsWith("tracker:") }?.split(':')?.let { p -> Tracker.entries.firstOrNull { it.id == p.getOrNull(1) }?.takeIf { it in store.trackers.logins }?.let { t -> Triple(t, p.getOrNull(2), p.getOrNull(3)) } }
+    val onAll = shown == null && on == null && (kind == null || sorted.none { it.first == kind })
     Column(if (under) Modifier.fillMaxSize() else Modifier.fillMaxSize().clearOfTop().padding(top = 28.dp)) {
-        val on = true
         Margins(edge, edge) { val drag = rememberLazyListState(); LazyRow(state = drag, modifier = Modifier.mouseDrags(drag).focusGroup(), contentPadding = PaddingValues(start = edge, end = edge, bottom = 14.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            item(key = " all") { Chip(tr("All"), on && onAll, if (on && onAll && list.isEmpty()) Modifier.focusRequester(nav.entry) else Modifier) { nav.shelf = null } }
-            items(sorted, key = { "kind:" + it.first }) { (k, _) -> Chip(tr(k), on && kind == k) { nav.shelf = "kind:$k" } }
+            item(key = " all") { Chip(tr("All"), onAll, if (onAll && list.isEmpty()) Modifier.focusRequester(nav.entry) else Modifier) { nav.shelf = null } }
+            items(sorted, key = { "kind:" + it.first }) { (k, _) -> Chip(tr(k), on == null && kind == k) { nav.shelf = "kind:$k" } }
+            items(store.trackers.logins.keys.sortedBy { it.ordinal }, key = { "tracker:" + it.id }) { t -> Chip(t.label, on?.first == t) { if (on?.first == t) lists.pull(true) else { nav.shelf = "tracker:" + t.id; lists.pull() } } }
             items(mine, key = { it.id }) { c ->
-                Chip(c.label, on && shown?.id == c.id, if (on && shown?.id == c.id && list.isEmpty()) Modifier.focusRequester(nav.entry) else Modifier, onLong = {
+                Chip(c.label, shown?.id == c.id, if (shown?.id == c.id && list.isEmpty()) Modifier.focusRequester(nav.entry) else Modifier, onLong = {
                     nav.sheet = Sheet(c.label, counted(c.items.size, "title"), listOf(tr("Rename") to { nav.naming = Naming(c.id) }, tr("Delete") to {
                         nav.sheet = Sheet(tr("Delete {1}?", c.label), tr("Only the collection goes. The titles stay in your other lists."), listOf(tr("Keep it") to {}, tr("Delete it") to { if (nav.shelf == c.id) nav.shelf = null; store.deleteCollection(c.id) }))
                     }))
@@ -610,9 +635,46 @@ fun LibraryScreen(nav: Nav, under: Boolean = false) {
             }
             item(key = " new") { Chip("+  " + tr("New collection"), false) { nav.naming = Naming() } }
         } }
+        if (on != null) return@Column TrackerShelves(nav, on.first, on.second, on.third, edge)
         if (list.isEmpty()) Txt(if (shown != null) tr("Titles you save to {1} show up here.", shown.label) else tr("Titles you save show up here."), type.body, Modifier.padding(horizontal = edge), 3)
         else Margins(14.dp, 70.dp) { LazyVerticalGrid(GridCells.Adaptive(cardWidth()), contentPadding = PaddingValues(edge, 12.dp, edge, 110.dp), horizontalArrangement = Arrangement.spacedBy(14.dp), verticalArrangement = Arrangement.spacedBy(20.dp)) {
             items(list, key = { it.key }) { t -> PosterCard(t, cardWidth(), if (t === list[0]) Modifier.focusRequester(nav.entry) else Modifier, onLong = { nav.saveTo = t }) { nav.push(Screen.DetailsOf(t)) } }
         } }
     }
+}
+
+/** What [t] holds for this profile, by shelf, anime and manga apart; a title opens its page, or a search where Explore doesn't know it. */
+@Composable
+private fun TrackerShelves(nav: Nav, t: Tracker, kindWord: String?, shelfWord: String?, edge: androidx.compose.ui.unit.Dp) {
+    val store = LocalStore.current; val type = LocalType.current
+    val lists = store.trackers.lists
+    val all = lists.all[t].orEmpty()
+    val kinds = remember(all) { listOfNotNull("Anime".takeIf { all.any { !it.manga } }, "Manga".takeIf { all.any { it.manga } }) }
+    val kind = kindWord?.takeIf { it in kinds } ?: kinds.firstOrNull()
+    val ofKind = remember(all, kind) { all.filter { it.manga == (kind == "Manga") } }
+    val shelves = remember(ofKind) { OnList.entries.filter { s -> ofKind.any { it.shelf == s } } }
+    val shelf = shelves.firstOrNull { it.name == shelfWord } ?: shelves.firstOrNull()
+    val shown = remember(ofKind, shelf) { ofKind.filter { it.shelf == shelf }.sortedByDescending { it.at } }
+    fun go(k: String?, s: OnList?) { nav.shelf = "tracker:${t.id}:${k.orEmpty()}:${s?.name.orEmpty()}" }
+    Margins(edge, edge) { val drag = rememberLazyListState(); LazyRow(state = drag, modifier = Modifier.mouseDrags(drag).focusGroup(), contentPadding = PaddingValues(start = edge, end = edge, bottom = 14.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        // Trakt and Simkl hold films and series, which aren't anime here: one kind, no choice.
+        if (t == Tracker.AniList || t == Tracker.Mal) if (kinds.size > 1) items(kinds, key = { "k$it" }) { k -> Chip(tr(k), k == kind) { go(k, null) } }
+        items(shelves, key = { "s" + it.name }) { s -> Chip(s.label(kind == "Manga") + "  " + ofKind.count { it.shelf == s }, s == shelf) { go(kind, s) } }
+    } }
+    val busy = t in lists.busy
+    // Pulled down, or its chip pressed again: asked now.
+    val (pulls, pullMark) = rememberPull(busy) { lists.pull(true) }
+    if (shown.isEmpty()) Txt(if (busy) tr("One moment") else if (t in lists.failed) tr("{1} can't be reached", t.label) else tr("Nothing is on your {1} lists yet.", t.label), type.body, Modifier.padding(horizontal = edge), 3)
+    else Box { Margins(14.dp, 70.dp) { LazyVerticalGrid(GridCells.Adaptive(cardWidth()), Modifier.then(pulls), contentPadding = PaddingValues(edge, 12.dp, edge, 110.dp), horizontalArrangement = Arrangement.spacedBy(14.dp), verticalArrangement = Arrangement.spacedBy(20.dp)) {
+        items(shown, key = { it.title.key }) { x ->
+            PosterCard(x.title, cardWidth(), if (x === shown[0]) Modifier.focusRequester(nav.entry) else Modifier, progress = if (x.total != null && x.seen != null && x.shelf != OnList.Completed) (x.seen.toFloat() / x.total).coerceIn(0f, 1f) else null,
+                onLong = if (x.title.explored) ({ nav.saveTo = x.title }) else null, note = x.line) { nav.openListed(store, x.title) }
+        }
+    } }; pullMark() }
+}
+
+/** A title from a tracker: its page where Explore knows it, else a search of the sources by its name. */
+fun Nav.openListed(store: Store, t: Title) {
+    if (t.explored) { push(Screen.DetailsOf(t)); return }
+    stack.clear(); query.setTextAndPlaceCursorAtEnd(t.name); foundOpened = null; searchHere = false; tab = Tab.Search; store.find(t.name, null)
 }

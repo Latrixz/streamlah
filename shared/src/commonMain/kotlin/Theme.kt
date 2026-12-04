@@ -2,7 +2,13 @@ package com.streamlah
 
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.*
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -24,6 +30,9 @@ object Ink {
     val light get() = room.light
     val base get() = Color(room.base)
     val raised get() = Color(room.raised)
+    /** Over a page: never see-through. */
+    val panel get() = Color(room.panel)
+    val glass get() = room.glass
     val line get() = Color(room.line)
     val ivory get() = Color(room.text)
     val mute get() = Color(room.mute)
@@ -31,6 +40,26 @@ object Ink {
     /** What is written on [pandan]. */
     val on get() = if (room.light) Color.White else Color(0xFF0B0C0F)
     val chili get() = if (room.light) Color(0xFFC0392B) else Color(0xFFFF6A4D)
+}
+
+/** What a page lies on: its colour, or in [Room.Glass] soft lights of colour for the glass to be over. Opaque either way. */
+fun Modifier.ground(): Modifier = if (!Ink.glass) background(Ink.base) else drawBehind { glassLight() }
+
+fun DrawScope.glassLight() {
+    drawRect(Ink.base)
+    val w = size.width; val h = size.height; val r = maxOf(w, h)
+    fun glow(c: Color, x: Float, y: Float, k: Float) = drawRect(Brush.radialGradient(listOf(c, c.copy(alpha = 0f)), Offset(x, y), r * k))
+    glow(Ink.pandan.copy(alpha = .26f), w * .1f, h * .04f, .62f)
+    glow(Color(0x5C7B5CFF), w * .96f, h * .32f, .72f)
+    glow(Color(0x4200A6C8), w * .28f, h * 1.02f, .7f)
+}
+
+/** Frosted glass: the colour of the room, thick enough that words beneath don't read through (nothing is blurred), lit along its top edge. */
+fun Modifier.glassy(shape: androidx.compose.ui.graphics.Shape): Modifier {
+    val l = Ink.light
+    return background(Ink.base.copy(alpha = if (l) .8f else .78f), shape)
+        .background(Brush.verticalGradient(listOf(Color.White.copy(alpha = if (l) .5f else .14f), Color.White.copy(alpha = if (l) .2f else .04f))), shape)
+        .border(1.dp, Brush.verticalGradient(listOf(Color.White.copy(alpha = if (l) .95f else .34f), Color.White.copy(alpha = if (l) .35f else .06f))), shape)
 }
 
 @Immutable

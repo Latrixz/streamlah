@@ -631,18 +631,48 @@ class Store(val platform: Platform, val scope: CoroutineScope) {
         turning = scope.launch { turnTo(id); asked = true; unlocked = true }
     }
     private suspend fun turnTo(id: String) {
-        // Its file is written before the one that says it isn't in use any more.
+        // Its files are written before the one that says it isn't in use any more.
         val from = saved.profile
-        val mine = withContext(Dispatchers.Default) {
+        val leaving = profile; val coming = profiles.firstOrNull { it.id == id } ?: return
+        val swap = kitFile(leaving) != kitFile(coming)
+        val (mine, kit) = withContext(Dispatchers.Default) {
             platform.write(shelfFile(from), json.encodeToString(saved.shelf()))
-            platform.read(shelfFile(id))?.takeIf { it.isNotEmpty() }?.let { runCatching { json.decodeFromString<Shelf>(it) }.getOrNull() } ?: Shelf()
+            if (swap) platform.write(kitFile(leaving), json.encodeToString(saved.kit()))
+            (platform.read(shelfFile(id))?.takeIf { it.isNotEmpty() }?.let { runCatching { json.decodeFromString<Shelf>(it) }.getOrNull() } ?: Shelf()) to (if (swap) readKit(kitFile(coming)) else null)
         }
         change { s ->
             val all = profiles.map { if (it.id == from && (it.room == null || it.accent == null)) it.copy(room = s.prefs.room, accent = s.prefs.accent) else it }
             val to = all.first { it.id == id }
-            s.with(mine).copy(profiles = all, profile = id, prefs = s.prefs.copy(room = to.room ?: s.prefs.room, accent = to.accent ?: s.prefs.accent))
+            s.with(mine).let { if (kit != null) it.with(kit) else it }.copy(profiles = all, profile = id, prefs = s.prefs.copy(room = to.room ?: s.prefs.room, accent = to.accent ?: s.prefs.accent))
         }
+        if (swap) turnedKit()
         takeStanding(); trackers.load()
+    }
+    private suspend fun readKit(file: String): Kit {
+        val k = platform.read(file)?.takeIf { it.isNotEmpty() }?.let { runCatching { json.decodeFromString<Kit>(it) }.getOrNull() } ?: return Kit()
+        return k.copy(installed = k.installed.map { i -> platform.here(i.path).let { if (it == i.path) i else i.copy(path = it) } })
+    }
+    /** [p]'s extensions, wherever they are kept now. */
+    private suspend fun kitOf(p: Profile): Kit = if (kitFile(p) == kitFile(profile)) saved.kit() else withContext(Dispatchers.Default) { readKit(kitFile(p)) }
+    /** Other extensions are in use: what was found and shown with the last ones goes. */
+    private fun turnedKit() {
+        known.clear()
+        val now = saved.installed.map { it.path }.toSet()
+        val gone = loaded.filter { it !in now }
+        scope.launch { for (path in gone) runCatching { if (loaded.remove(path)) { if (path.endsWith(".apk") || path.endsWith(".jar")) mangaCall("unload") { put("path", path) } else call("unloadPlugin") { put("path", path) } } } }
+        showHome()
+    }
+    /** An extension's file is shared by every profile that has it: it goes only with the last. */
+    private suspend fun usedElsewhere(path: String): Boolean {
+        // Those that share keep theirs in their file even while nobody does.
+        val files = profiles.map { kitFile(it) }.toSet() + SHARED_KIT - kitFile(profile)
+        return withContext(Dispatchers.Default) { files.any { f -> readKit(f).installed.any { it.path == path } } }
+    }
+    /** Takes away a kit that isn't in use, and the files of extensions nobody else has. */
+    private suspend fun dropKit(file: String) {
+        val k = withContext(Dispatchers.Default) { readKit(file).also { platform.write(file, "") } }
+        val still = saved.installed.map { it.path }.toSet()
+        for (i in k.installed) if (i.path !in still && !usedElsewhere(i.path)) withContext(Dispatchers.Default) { platform.delete(i.path) }
     }
     suspend fun shelfOf(id: String): Shelf = if (id == saved.profile) saved.shelf() else withContext(Dispatchers.Default) { platform.read(shelfFile(id))?.takeIf { it.isNotEmpty() }?.let { runCatching { json.decodeFromString<Shelf>(it) }.getOrNull() } ?: Shelf() }
     private fun Shelf.taking(a: Arrived, n: SourceNames): Shelf {
@@ -667,6 +697,7 @@ class Store(val platform: Platform, val scope: CoroutineScope) {
     suspend fun arrived(people: Map<String, JsonObject?>, by: Map<String, Arrived>, keys: Keys, n: SourceNames) {
         if (people.isNotEmpty()) {
             val lost = people.filterValues { it == null }.keys - MAIN
+            val ownKits = profiles.filter { it.id in lost && it.ownExtensions }
             if (saved.profile in lost) turnTo(MAIN)
             change(quiet = true) { s ->
                 var all = profiles
@@ -675,6 +706,7 @@ class Store(val platform: Platform, val scope: CoroutineScope) {
                 s.copy(profiles = ordered(all), prefs = s.prefs.copy(room = mine?.room ?: s.prefs.room, accent = mine?.accent ?: s.prefs.accent))
             }
             for (id in lost) { withContext(Dispatchers.Default) { platform.write(shelfFile(id), "") }; trackers.forgetProfile(id) }
+            for (p in ownKits) dropKit(kitFile(p))
         }
         for ((id, a) in by) {
             if (id == saved.profile) change(quiet = true) { s -> s.with(s.shelf().taking(a, n)) }
@@ -755,18 +787,56 @@ class Store(val platform: Platform, val scope: CoroutineScope) {
         val ids = idsOf(t, d, film)
         return if (ids.keys.none { it in setOf("imdb", "tmdb", "mal", "anilist", "simkl") } && !anime) null else Watch(t.name, film, anime, t.year ?: d?.title?.year, e.season, e.number, ids)
     }
-    fun saveProfile(old: Profile?, name: String, avatar: Int, room: Room, accent: Accent, newPin: String?, pinned: Boolean) {
+    /** [password]: [newPin] is a password rather than four digits. [kits]: how it comes by its extensions; null leaves them as they are. */
+    fun saveProfile(old: Profile?, name: String, avatar: Int, room: Room, accent: Accent, newPin: String?, pinned: Boolean, password: Boolean = false, kits: Kits? = null) {
         val id = old?.id ?: newProfileId()
-        val p = (old ?: Profile(id, createdAt = platform.now())).copy(name = name, avatar = avatar, room = room, accent = accent, updatedAt = platform.now(), pin = if (newPin != null) pinHash(id, newPin) else if (pinned) old?.pin else null)
-        change { s -> s.copy(profiles = profiles.filter { it.id != id } + p, prefs = if (id == s.profile) s.prefs.copy(room = room, accent = accent) else s.prefs) }
+        val wasOwn = old?.ownExtensions == true
+        val own = when (kits) { null -> wasOwn; Kits.Shared -> false; Kits.Fresh, Kits.Copy -> true }
+        val p = (old ?: Profile(id, createdAt = platform.now())).copy(
+            name = name, avatar = avatar, room = room, accent = accent, updatedAt = platform.now(), ownExtensions = own,
+            pin = if (newPin != null) pinHash(id, newPin) else if (pinned) old?.pin else null,
+            password = if (newPin != null) password else pinned && old?.password == true,
+        )
+        fun put() = change { s -> s.copy(profiles = profiles.filter { it.id != id } + p, prefs = if (id == s.profile) s.prefs.copy(room = room, accent = accent) else s.prefs) }
+        // Starting anew, or from shared to its own or back: its extensions are put where they belong before the profile says they are there.
+        if (own == wasOwn && kits != Kits.Fresh) return put()
+        val mine = id == saved.profile
+        scope.launch {
+            val had = saved.installed
+            when {
+                mine && own -> {
+                    // What it had stays with those who share it, or, starting anew from its own, goes.
+                    if (!wasOwn) withContext(Dispatchers.Default) { platform.write(SHARED_KIT, json.encodeToString(saved.kit())) }
+                    if (kits == Kits.Fresh) change { s -> s.with(Kit()) }
+                }
+                own -> {
+                    if (wasOwn) dropKit(kitFile(p))
+                    // A new one copies the profile in use; one that shared keeps what it had.
+                    val k = if (kits == Kits.Fresh) Kit() else kitOf(old ?: profile)
+                    withContext(Dispatchers.Default) { platform.write(kitFile(p), json.encodeToString(k)) }
+                }
+                // From its own to those everyone shares: its own go.
+                mine -> { val k = withContext(Dispatchers.Default) { readKit(SHARED_KIT) }; change { s -> s.with(k) } }
+                else -> dropKit(kitFile(old!!))
+            }
+            put()
+            if (mine) {
+                if (wasOwn) withContext(Dispatchers.Default) { platform.write(kitFile(old!!), "") }
+                val still = saved.installed.map { it.path }.toSet()
+                for (i in had) if (i.path !in still && !usedElsewhere(i.path)) withContext(Dispatchers.Default) { platform.delete(i.path) }
+                if (saved.installed != had) turnedKit()
+            }
+        }
     }
     fun removeProfile(id: String) {
         if (id == MAIN) return
         scope.launch {
             if (saved.profile == id) turnTo(MAIN)
+            val gone = profiles.firstOrNull { it.id == id }
             sync.profileGone(id)
             change { s -> s.copy(profiles = s.profiles.filter { it.id != id }) }
             withContext(Dispatchers.Default) { platform.write(shelfFile(id), "") }
+            if (gone?.ownExtensions == true) dropKit(kitFile(gone))
             trackers.forgetProfile(id)
         }
     }
@@ -1101,7 +1171,10 @@ class Store(val platform: Platform, val scope: CoroutineScope) {
     fun reset(extensions: Boolean) = scope.launch {
         // Only here: the other devices keep theirs.
         sync.stop()
-        if (!extensions) for (i in saved.installed) remove(i)
+        // Those of the others go with them; their files too, unless everything goes.
+        val kits = profiles.map { kitFile(it) }.toSet() + SHARED_KIT - kitFile(profile)
+        if (!extensions) { for (f in kits) for (i in withContext(Dispatchers.Default) { readKit(f) }.installed) runCatching { platform.delete(i.path) }; for (i in saved.installed) remove(i) }
+        for (f in kits) withContext(Dispatchers.Default) { platform.write(f, "") }
         for (p in profiles) { platform.write(shelfFile(p.id), ""); trackers.forgetProfile(p.id) }
         change { s -> if (extensions) Saved(addons = s.addons, nuvio = s.nuvio, checkedAt = s.checkedAt, repos = s.repos, installed = s.installed, currentSource = s.currentSource) else Saved() }
         platform.network(prefs)
@@ -1139,8 +1212,22 @@ class Store(val platform: Platform, val scope: CoroutineScope) {
         // GitHub signs for minutes only (a release's files): that one stops working, so the address given stays.
         val url = if (temporary(followed) && address.startsWith("http")) address else followed
         val o = json.parseToJsonElement(text).jsonObject
+        // A Stremio add-on or a Nuvio list given here is one of those, not an empty list of extensions.
+        if (o["pluginLists"] !is JsonArray) throw when {
+            o["resources"] is JsonArray && o["id"] != null -> Elsewhere(url, nuvio = false)
+            o["scrapers"] is JsonArray -> Elsewhere(url, nuvio = true)
+            else -> IllegalArgumentException("not a list")
+        }
         val plugins = o.strings("pluginLists").map { list -> async { json.decodeFromString<List<PluginInfo>>(platform.fetch(list)) } }.awaitAll().flatten()
         Repo(url, o.str("name") ?: url, o.str("iconUrl"), plugins.distinctBy { it.internalName }, o.str("description")?.trim()?.takeIf { it.isNotEmpty() })
+    }
+    /** What was given as a list of extensions is a Stremio add-on or a Nuvio list. */
+    private class Elsewhere(val url: String, val nuvio: Boolean) : Exception()
+    /** Added where it belongs, and said so. */
+    private suspend fun rehome(e: Elsewhere): Boolean {
+        val took = if (e.nuvio) addNuvio(e.url).await() else addAddon(e.url).await()
+        if (took) notice = if (e.nuvio) tr("That is a Nuvio list. It was added under Nuvio") else tr("That is a Stremio add-on. It was added under Stremio")
+        return took
     }
 
     /** Whether it was taken. */
@@ -1194,6 +1281,7 @@ class Store(val platform: Platform, val scope: CoroutineScope) {
                 while (go++ < 4) {
                     val why = try { repo = fetchRepo(p); null } catch (e: CancellationException) { throw e } catch (t: Throwable) { t }
                     if (why == null) break
+                    if (why is Elsewhere) { busy.remove("repo"); rehome(why); return null }
                     // Turned away after many lookups from one home, which is not the same as no such code.
                     full = why.message == "HTTP 429"
                     val line = !full && why !is IllegalArgumentException && why.message?.startsWith("HTTP ") != true
@@ -1279,7 +1367,7 @@ class Store(val platform: Platform, val scope: CoroutineScope) {
 
     private suspend fun remove(i: Installed) {
         unload(i)
-        platform.delete(i.path)
+        if (!usedElsewhere(i.path)) platform.delete(i.path)
         change { s -> s.copy(installed = s.installed.filter { it.key != i.key }) }
     }
 
@@ -1362,7 +1450,7 @@ class Store(val platform: Platform, val scope: CoroutineScope) {
             unload(i)
             val made = fetchPlugin(info, repo, i.key)
             change { s -> s.copy(installed = s.installed.map { if (it.key == i.key) made else it }) }
-            if (made.path != i.path) platform.delete(i.path)
+            if (made.path != i.path && !usedElsewhere(i.path)) platform.delete(i.path)
             known.keys.removeAll { k -> i.sources.any { k.startsWith(it.id + "|") } }
         } catch (e: CancellationException) { throw e } catch (t: Throwable) { notice = tr("{1} could not be updated", info.name) } finally { busy.remove(id) }
     }
@@ -1373,9 +1461,12 @@ class Store(val platform: Platform, val scope: CoroutineScope) {
         if (busy["refresh"] == true) return@launch
         busy["refresh"] = true
         try {
-            val fresh = saved.repos.map { r -> async { try { fetchRepo(r.url) } catch (e: CancellationException) { throw e } catch (_: Throwable) { null } } }.awaitAll().filterNotNull().associateBy { it.url }
+            val got = saved.repos.map { r -> async { r.url to try { fetchRepo(r.url) } catch (e: CancellationException) { throw e } catch (e: Elsewhere) { e } catch (_: Throwable) { null } } }.awaitAll()
+            val fresh = got.mapNotNull { it.second as? Repo }.associateBy { it.url }
+            // Taken as a list before such were told apart: moved to where it belongs.
+            for ((at, e) in got) if (e is Elsewhere && rehome(e)) change { s -> s.copy(repos = s.repos.filter { it.url != at }) }
             change { s -> s.copy(repos = s.repos.map { fresh[it.url] ?: it }, checkedAt = platform.now()) }
-            if (!quiet) notice = if (updates > 0) tr("{1} to update", updates) else tr("Everything is up to date")
+            if (!quiet && got.none { it.second is Elsewhere }) notice = if (updates > 0) tr("{1} to update", updates) else tr("Everything is up to date")
         } finally { busy.remove("refresh") }
     }
     private var looked = false
@@ -1391,7 +1482,7 @@ class Store(val platform: Platform, val scope: CoroutineScope) {
         val now = platform.now()
         if (now - (lookedIn[repo.url] ?: 0) < 60_000) return
         lookedIn[repo.url] = now
-        val fresh = try { fetchRepo(repo.url) } catch (e: CancellationException) { throw e } catch (_: Throwable) { lookedIn.remove(repo.url); return }
+        val fresh = try { fetchRepo(repo.url) } catch (e: CancellationException) { throw e } catch (e: Elsewhere) { if (rehome(e)) change { s -> s.copy(repos = s.repos.filter { it.url != repo.url }) }; return } catch (_: Throwable) { lookedIn.remove(repo.url); return }
         change { s -> s.copy(repos = s.repos.map { if (it.url == repo.url) fresh else it }) }
         if (prefs.autoUpdate) bring(listOf(fresh))
     }

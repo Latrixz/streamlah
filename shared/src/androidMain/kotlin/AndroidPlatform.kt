@@ -430,9 +430,28 @@ class AndroidPlatform(private val context: Context, scope: CoroutineScope) : Pla
                     when (p.edge) { Edge.None -> CaptionStyleCompat.EDGE_TYPE_NONE; Edge.Outline -> CaptionStyleCompat.EDGE_TYPE_OUTLINE; Edge.Shadow -> CaptionStyleCompat.EDGE_TYPE_DROP_SHADOW },
                     if (p.text == Tint.Black) -1 else 0xFF000000.toInt(), android.graphics.Typeface.create(letters, if (p.bold) android.graphics.Typeface.BOLD else android.graphics.Typeface.NORMAL),
                 ))
+                outlineWidth(this, 2f * resources.displayMetrics.density * p.outline / 100)
             }
         }
     }
+}
+
+/**
+ * Media3 draws every outline 2dp wide and has no setting for it. It keeps a painter for each line on the screen and makes
+ * one only when there are more lines than painters: here they are made ahead, and all of them set to [px].
+ * Should Media3 change inside (OutlineTest says so), outlines stay as they were. Kept by name in androidApp/proguard-rules.pro.
+ */
+@OptIn(UnstableApi::class)
+private fun outlineWidth(v: SubtitleView, px: Float) = runCatching {
+    val output = SubtitleView::class.java.getDeclaredField("output").apply { isAccessible = true }.get(v) as? android.view.View ?: return@runCatching
+    @Suppress("UNCHECKED_CAST") val painters = output.javaClass.getDeclaredField("painters").apply { isAccessible = true }.get(output) as MutableList<Any?>
+    val painter = Class.forName("androidx.media3.ui.SubtitlePainter")
+    val width = painter.getDeclaredField("outlineWidth").apply { isAccessible = true }
+    val make = painter.getDeclaredConstructor(Context::class.java).apply { isAccessible = true }
+    while (painters.size < 8) painters += make.newInstance(v.context)
+    if (painters.all { width.getFloat(it) == px }) return@runCatching
+    painters.forEach { width.setFloat(it, px) }
+    output.invalidate()
 }
 
 @OptIn(UnstableApi::class)

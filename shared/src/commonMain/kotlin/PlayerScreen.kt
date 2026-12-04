@@ -497,7 +497,7 @@ private fun Opening(s: Screen.Play, e: Episode, streams: Streams?, attempt: Atte
     }
     val rows = if (wide) 4 else 5
     val dark = remember { androidx.compose.ui.graphics.Shadow(Color(0xCC000000), Offset(0f, 1f), 8f) }
-    Box(Modifier.fillMaxSize().background(Ink.base).ambient(light)) {
+    Box(Modifier.fillMaxSize().ground().ambient(light)) {
         // The words end at the middle and the streams start there: nothing moves as they come.
         Column(Modifier.align(Alignment.Center).fillMaxHeight().widthIn(max = 620.dp).fillMaxWidth().padding(horizontal = 24.dp), horizontalAlignment = Alignment.CenterHorizontally) {
             Column(Modifier.weight(1f), Arrangement.Bottom, Alignment.CenterHorizontally) {

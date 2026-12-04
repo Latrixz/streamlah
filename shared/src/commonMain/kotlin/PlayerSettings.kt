@@ -48,7 +48,7 @@ fun PlayerSettings(nav: Nav) {
     }
     val sizes = listOf(0, 2160, 1080, 720, 480, 360)
     fun size(q: Int) = when (q) { -1 -> tr("As on Wi-Fi"); 0 -> tr("What suits this device"); 2160 -> tr("Best there is"); else -> tr("Up to {1}p", q) }
-    Column(Modifier.fillMaxSize().background(Ink.base).clearOfTop(), horizontalAlignment = Alignment.CenterHorizontally) {
+    Column(Modifier.fillMaxSize().ground().clearOfTop(), horizontalAlignment = Alignment.CenterHorizontally) {
         Column(Modifier.widthIn(max = 780.dp).fillMaxWidth()) {
             PageName(tr("Player"), nav, Modifier.padding(start = edge, top = 24.dp))
             Margins(edge, edge) { val drag = rememberLazyListState(); LazyRow(state = drag, modifier = Modifier.mouseDrags(drag).padding(top = 10.dp).focusProperties { onEnter = { head.requestFocus() } }.focusGroup(), contentPadding = PaddingValues(edge, 6.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -121,6 +121,7 @@ fun LazyListScope.textLook(p: Prefs, store: Store) {
     item("look tint") { Dial(tr("Colour"), Tint.entries, p.text, { it.label }) { v -> set { it.copy(text = v) } } }
     item("look solid") { NumberDial(tr("Opacity"), p.textSolid, 20..100, 10) { v -> set { it.copy(textSolid = v) } } }
     item("look edge") { Dial(tr("Edge"), Edge.entries, p.edge, { it.label }) { v -> set { it.copy(edge = v) } } }
+    if (p.edge == Edge.Outline) item("look outline") { NumberDial(tr("Outline thickness"), p.outline, 50..400, 25) { v -> set { it.copy(outline = v) } } }
     item("look box") { NumberDial(tr("Background"), p.boxSolid, 0..100, 10, { if (it == 0) tr("None") else "$it%" }) { v -> set { it.copy(box = v) } } }
     if (p.boxSolid > 0) item("look box tint") { Dial(tr("Background colour"), listOf(Tint.Black, Tint.Grey, Tint.White), p.boxTint, { it.label }) { v -> set { it.copy(boxTint = v) } } }
     item("look font") { Dial(tr("Letters"), Letters.entries, p.font, { it.label }) { v -> set { it.copy(font = v) } } }
@@ -138,7 +139,7 @@ private fun TextPreview(p: Prefs, modifier: Modifier) {
     )
     Box(modifier.fillMaxWidth().height(116.dp).background(remember { Brush.linearGradient(listOf(Color(0xFF34506A), Color(0xFF9A7B58), Color(0xFF22313F))) }, RoundedCornerShape(14.dp))) {
         Box(Modifier.align(Alignment.BottomCenter).padding(bottom = (tall * p.raise / 100f).coerceAtMost(116f - 24f - tall * .06f * p.size / 100).coerceAtLeast(0f).dp).background(Color(p.boxTint.at(p.boxSolid))).padding(horizontal = 4.dp)) {
-            if (p.edge == Edge.Outline) Txt(tr("This is how subtitles look"), style.copy(color = if (p.text == Tint.Black) Color.White else Color.Black, drawStyle = Stroke(5f)))
+            if (p.edge == Edge.Outline) Txt(tr("This is how subtitles look"), style.copy(color = if (p.text == Tint.Black) Color.White else Color.Black, drawStyle = Stroke(5f * p.outline / 100)))
             Txt(tr("This is how subtitles look"), style)
         }
     }

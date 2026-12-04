@@ -74,7 +74,7 @@ fun marksForm(url: String, provider: String, marks: Map<String, Float>, now: Lon
 }.takeIf { it.toString().length < 15_000 }
 fun form(p: Profile): JsonObject = buildJsonObject {
     put("id", p.id); put("name", p.name); put("avatar", p.avatar); p.pin?.let { put("pin", it) }; put("createdAt", p.createdAt); put("updatedAt", p.updatedAt)
-    if (p.room != null && p.accent != null) put("streamlah", buildJsonObject { put("room", p.room.name); put("accent", p.accent.name) })
+    if (p.room != null && p.accent != null || p.password) put("streamlah", buildJsonObject { p.room?.let { put("room", it.name) }; p.accent?.let { put("accent", it.name) }; if (p.password) put("password", true) })
 }
 
 private fun title(o: JsonObject, names: SourceNames): Title? = names.source(o.text("provider"))?.let { s -> Title(o.text("title") ?: return null, o.text("url") ?: return null, s.id, o.text("posterUrl")?.ifEmpty { null }, null, typeOf(o.text("contentType") ?: o.text("type"))) }
@@ -104,6 +104,9 @@ fun profile(o: JsonObject, old: Profile?): Profile? {
     return Profile(
         o.text("id") ?: return null, o.text("name").orEmpty(), if (untouched && avatar == 0) ROBOT else avatar, o.text("pin"), o.long("createdAt") ?: 0, o.long("updatedAt") ?: 1,
         Room.entries.firstOrNull { it.name == look?.text("room") } ?: old?.room, Accent.entries.firstOrNull { it.name == look?.text("accent") } ?: old?.accent,
+        // SkyStream Dev knows only PINs and says nothing of a password: one it hasn't changed stays one.
+        password = (look?.get("password") as? JsonPrimitive)?.booleanOrNull ?: (old?.password == true && old.pin == o.text("pin")),
+        ownExtensions = old?.ownExtensions == true,
     )
 }
 

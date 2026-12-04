@@ -239,8 +239,7 @@ private fun parts(root: OwnNode, pages: Boolean): List<OwnPart> {
 
 @Composable
 @OptIn(ExperimentalLayoutApi::class)
-fun BoxScope.OwnScreen(own: OwnScreens) {
-    val shown = own.shown ?: return
+fun BoxScope.OwnScreen(own: OwnScreens, shown: OwnScreens.Shown, slide: Modifier) {
     val store = LocalStore.current; val wide = LocalWide.current; val type = LocalType.current
     val w = shown.windows.last()
     val whole = remember(w) { (w["root"] as? JsonObject)?.let { parts(OwnNode(it), store.platform.canSignIn) }.orEmpty() }
@@ -255,11 +254,12 @@ fun BoxScope.OwnScreen(own: OwnScreens) {
     // Its bar at the top is the panel's own: back before the title, the rest (save) before its close; the line under it stays.
     val top = (kept.firstOrNull() as? Bar)?.takeIf { it.title == null || it.title == title }
     val root = if (top == null) kept else listOfNotNull(top.note?.let { Say(it, false, top.key + "n") }) + kept.drop(1)
-    store.platform.BackHandler(true) { own.close() }
-    Box(Modifier.fillMaxSize().background(Color(0x99000000)).clickable(null, null) { if ((w["cancelable"] as? JsonPrimitive)?.booleanOrNull != false) own.close() }.focusProperties { canFocus = false })
-    val shape = if (wide) RoundedCornerShape(topStart = 24.dp, bottomStart = 24.dp) else RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp)
+    // Still going away: it is no longer the one to answer.
+    val here = own.shown === shown
+    store.platform.BackHandler(here) { own.close() }
     var open by remember(shown.session) { mutableStateOf(-1) }
-    Column((if (wide) Modifier.align(Alignment.CenterEnd).fillMaxHeight().width(460.dp) else Modifier.align(Alignment.BottomCenter).fillMaxWidth().fillMaxHeight(.86f)).imePadding().background(Ink.base, shape).border(1.dp, Ink.line, shape).pointerInput(Unit) { detectTapGestures { } }.then(if (wide) Modifier.clearOfTop() else Modifier).padding(top = 20.dp).keepsFocus()) {
+    val cancelable = (w["cancelable"] as? JsonPrimitive)?.booleanOrNull != false
+    Drawer({ if (own.shown === shown) own.close() }, slide, 460.dp, .86f, ground = Ink.base, edge = Ink.line, outside = { if (cancelable && own.shown === shown) own.close() }) {
         Row(Modifier.fillMaxWidth().padding(start = 24.dp, end = 14.dp, bottom = 12.dp), verticalAlignment = Alignment.CenterVertically) {
             top?.left?.forEach { OwnSmall(own, it); Spacer(Modifier.width(10.dp)) }
             Txt(title, type.title, Modifier.weight(1f), 2)

@@ -53,18 +53,18 @@ fun groupSources(all: List<Source>, query: String, kind: String?, language: Stri
 }
 
 @Composable
-fun SourcePill(nav: Nav, modifier: Modifier = Modifier, small: Boolean = false) {
+fun SourcePill(nav: Nav, modifier: Modifier = Modifier, glass: Boolean = false) {
     val store = LocalStore.current; val type = LocalType.current
     val s = store.current ?: return
-    // On a phone, its picture alone: the banner below says which source it is.
-    if (small) return Box(modifier.pressable(22.dp) { nav.push(Screen.PickSource) }.size(44.dp).clip(CircleShape).background(Ink.raised), Alignment.Center) { Logo(s.iconUrl, s.name, 44.dp); Box(Modifier.matchParentSize().border(1.dp, androidx.compose.ui.graphics.Color(0x33FFFFFF), CircleShape)) }
+    val shape = RoundedCornerShape(22.dp)
+    // On a phone it lies over the banner's picture: glass, so it reads on any art.
     Row(
-        modifier.pressable(22.dp) { nav.push(Screen.PickSource) }.background(Ink.raised, RoundedCornerShape(22.dp)).height(44.dp).padding(start = 8.dp, end = 16.dp),
-        Arrangement.spacedBy(10.dp), Alignment.CenterVertically,
+        modifier.pressable(22.dp) { nav.push(Screen.PickSource) }.then(if (glass) Modifier.glassy(shape) else Modifier.background(Ink.raised, shape)).height(44.dp).padding(start = 8.dp, end = if (glass) 12.dp else 16.dp),
+        Arrangement.spacedBy(if (glass) 8.dp else 10.dp), Alignment.CenterVertically,
     ) {
         Logo(s.iconUrl, s.name, 28.dp)
         Txt(s.name, type.label, Modifier.weight(1f, fill = false).widthIn(max = 220.dp))
-        Icon(Icons.down, 16.dp, Ink.mute)
+        Icon(Icons.down, 16.dp, if (glass) Ink.ivory.copy(alpha = .7f) else Ink.mute)
     }
 }
 
@@ -82,7 +82,7 @@ fun SourcePicker(nav: Nav) {
     val edge: Dp = if (wide) 56.dp else 20.dp
     val list = rememberLazyListState()
     val on = remember { FocusRequester() }
-    BoxWithConstraints(Modifier.fillMaxSize().background(Ink.base).clearOfTop()) {
+    BoxWithConstraints(Modifier.fillMaxSize().ground().clearOfTop()) {
         val columns = ((maxWidth - edge * 2) / 230.dp).toInt().coerceIn(1, 4)
         // Opens on the source in use.
         LaunchedEffect(Unit) {

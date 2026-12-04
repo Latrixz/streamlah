@@ -26,8 +26,10 @@ class LooksTest {
         override fun selectSubtitle(id: String?) {}; override fun selectAudio(id: String) {}; override fun selectHeight(height: Int) {}; override fun changeSpeed(to: Float) {}; override fun delaySubtitles(ms: Long) {}; override fun look(prefs: Prefs) {}
     }
     private val scope = CoroutineScope(Dispatchers.Unconfined)
-    private class Fake(val real: Platform, val player: Player) : Platform by real {
-        override val isTv = true
+    /** A phone, where the next [look] is one. */
+    private var phone = false
+    private class Fake(val real: Platform, val player: Player, tv: Boolean = true) : Platform by real {
+        override val isTv = tv
         override suspend fun read(name: String): String? = null
         override suspend fun write(name: String, text: String) {}
         var newest = 1
@@ -67,10 +69,12 @@ class LooksTest {
     }
     /** The player the next [look] has, where not a still one. */
     private var next: Player? = null
+    /** The size of the next [look]. */
+    private var area = 960.dp to 540.dp
     private fun ComposeUiTest.look(name: String, at: Long, more: ComposeUiTest.(Store, Nav) -> Unit = { _, _ -> }, content: @Composable (Store, Nav) -> Unit) {
-        val store = Store(Fake(DesktopPlatform(File("/tmp/none"), File("/tmp/none"), scope), next ?: Still(at)), scope); val nav = Nav(); next = null
+        val store = Store(Fake(DesktopPlatform(File("/tmp/none"), File("/tmp/none"), scope), next ?: Still(at), !phone), scope); val nav = Nav(); next = null; val area = area; this@LooksTest.area = 960.dp to 540.dp; phone = false
         runBlocking { store.start().join(); store.toggleInstall(PluginInfo("P", "P", "u"), Repo("r", "R")).join(); runCatching { store.details(t) } }
-        setContent { CompositionLocalProvider(LocalStore provides store, LocalType provides rememberType(), LocalWide provides true) { Box(Modifier.size(960.dp, 540.dp).background(Ink.base)) { content(store, nav) } } }
+        setContent { CompositionLocalProvider(LocalStore provides store, LocalType provides rememberType(), LocalWide provides true) { Box(Modifier.size(area.first, area.second).background(Ink.base)) { content(store, nav) } } }
         waitForIdle(); more(store, nav); waitForIdle()
         System.getenv("LOOKS")?.let { dir -> File(dir).mkdirs(); val png = org.jetbrains.skia.Image.makeFromBitmap(onRoot().captureToImage().asSkiaBitmap()).encodeToData()!!.bytes; File(dir, "$name.png").writeBytes(png) }
     }
@@ -150,12 +154,12 @@ class LooksTest {
         val found = s.search(film, "film"); assertNull(found)
     }
     @Test fun playerTabs() { for (x in listOf("Quality", "Sound", "Subtitles", "Skipping")) runComposeUiTest { look("player-tab-$x", 0, { _, _ -> onNodeWithText(x).performClick() }) { _, nav -> PlayerSettings(nav) } } }
-    @Test fun choices() = runComposeUiTest { look("player-choice", 0, { _, nav -> onNodeWithText("Left and right move by").performClick(); waitForIdle(); assertEquals(1, nav.sheet!!.chosen) }) { _, nav -> PlayerSettings(nav); nav.sheet?.let { s -> Box(Modifier.fillMaxSize()) { SheetPanel(s, nav, Modifier.align(androidx.compose.ui.Alignment.CenterEnd)) } } } }
+    @Test fun choices() = runComposeUiTest { look("player-choice", 0, { _, nav -> onNodeWithText("Left and right move by").performClick(); waitForIdle(); assertEquals(1, nav.sheet!!.chosen) }) { _, nav -> PlayerSettings(nav); nav.sheet?.let { s -> Box(Modifier.fillMaxSize()) { SheetPanel(s, nav, Modifier) } } } }
     private fun many(n: Int, seasons: Int = 1) = Details(t.copy(type = "TvSeries"), "A plot that says what it is about.", null, listOf("Drama"), 45, null, (1..seasons).flatMap { k -> (1..n).map { Episode("第${it}集 ${if (it % 2 == 0) "The one with a name" else "Another name"}", if (seasons > 1) k else null, it, "$k-$it", null, null, null) } }, emptyList())
     @Test fun episodes() = runComposeUiTest { look("episodes", 0, { _, nav -> onNodeWithText("1–30").performScrollTo(); waitForIdle(); onNodeWithText("1–30").performClick(); waitForIdle(); assertEquals(listOf("1–30", "31–60", "61–78"), nav.sheet!!.actions.map { it.first }); nav.sheet!!.actions[1].second(); nav.sheet = null; waitForIdle(); onNodeWithText("31–60").assertExists() }) { _, nav ->
         val sc = remember { Screen.DetailsOf(t).also { it.details = many(78) } }; DetailsScreen(sc, nav) } }
     @Test fun seasons() = runComposeUiTest { look("seasons", 0, { _, nav -> onNodeWithText("Season 1").performScrollTo(); waitForIdle(); onNodeWithText("Season 1").performClick(); waitForIdle(); assertEquals(9, nav.sheet!!.actions.size) }) { _, nav ->
-        val sc = remember { Screen.DetailsOf(t).also { it.details = many(12, 9) } }; DetailsScreen(sc, nav); nav.sheet?.let { s -> Box(Modifier.fillMaxSize()) { SheetPanel(s, nav, Modifier.align(androidx.compose.ui.Alignment.CenterEnd)) } } } }
+        val sc = remember { Screen.DetailsOf(t).also { it.details = many(12, 9) } }; DetailsScreen(sc, nav); nav.sheet?.let { s -> Box(Modifier.fillMaxSize()) { SheetPanel(s, nav, Modifier) } } } }
     @OptIn(androidx.compose.ui.InternalComposeUiApi::class)
     @Test fun atTheEpisode() = runComposeUiTest { look("at-episode", 0, { store, nav ->
         runBlocking { store.setWatched(t, many(78).episodes.take(64), true) }; waitForIdle()
@@ -224,6 +228,43 @@ class LooksTest {
         c.removeProfile(MAIN); assertEquals(1, c.profiles.size)
         assertEquals(64, pictureOrder.toSet().size); for (n in 0 until PICTURES) assertTrue(com.streamlah.res.Res.readBytes(pictureFile(n)).size > 1000)
     }
+    @Test fun ownExtensions() = runBlocking<Unit> {
+        val files = HashMap<String, String>(); val gone = ArrayList<String>(); val real = Fake(DesktopPlatform(File("/tmp/none"), File("/tmp/none"), scope), Still(0))
+        fun kept() = object : Platform by real {
+            override suspend fun read(name: String) = files[name]; override suspend fun write(name: String, text: String) { files[name] = text }
+            override suspend fun download(url: String, name: String) = name; override suspend fun delete(path: String) { gone += path }
+        }
+        suspend fun settle(f: () -> Boolean) = withTimeout(5000) { while (!f()) delay(10) }
+        // A turn still finishing takes no other: asked again until it does.
+        suspend fun to(id: String) = settle { s0.enter(id); s0.profile.id == id }
+        fun has() = s0.saved.installed.map { it.info.internalName }
+        s0 = Store(kept(), scope); val s = s0; s.start().join()
+        val r = Repo("r", "R"); s.toggleInstall(PluginInfo("P", "P", "u"), r).join()
+        s.saveProfile(null, "Kids", 14, Room.Light, Accent.Orange, null, false, kits = Kits.Fresh)
+        settle { s.profiles.size == 2 }; val kids = s.profiles[1]; assertTrue(kids.ownExtensions)
+        s.saveProfile(null, "Ann", 5, Room.Pink, Accent.Pink, "abcd1", true, password = true, kits = Kits.Copy)
+        settle { s.profiles.size == 3 }; val ann = s.profiles[2]
+        assertTrue(ann.password && ann.opens("abcd1") && !ann.opens("1234")); assertTrue(form(ann).toString().contains("\"password\":true"))
+        s.saveProfile(null, "Dad", 9, Room.Ink, Accent.Blue, null, false); val dad = s.profiles[3]; assertFalse(dad.ownExtensions)
+        // The fresh one starts with none, and what it adds is its own.
+        to(kids.id); assertEquals(emptyList(), has())
+        s.toggleInstall(PluginInfo("Q", "Q", "u"), r).join(); assertEquals(listOf("Q"), has())
+        // One who shares has the first one's.
+        to(dad.id); assertEquals(listOf("P"), has())
+        to(ann.id); assertEquals(listOf("P"), has())
+        // Her copy goes, but its file stays: the others still have it.
+        s.forgetExtension(s.saved.installed[0]).join(); assertEquals(emptyList(), has()); assertEquals(emptyList(), gone)
+        to(MAIN); assertEquals(listOf("P"), has())
+        // Kids gone: so is what only it had.
+        s.removeProfile(kids.id); settle { s.profiles.size == 3 }; settle { gone.isNotEmpty() }; assertTrue(gone.single().startsWith("Q")); assertEquals("", files[kitFile(kids)])
+        // Ann takes the shared ones again, from where she is.
+        to(ann.id); assertEquals(emptyList(), has())
+        s.saveProfile(s.profile, "Ann", 5, Room.Pink, Accent.Pink, null, true, kits = Kits.Shared); settle { !s.profile.ownExtensions && has() == listOf("P") }
+        assertTrue(s.profile.password && s.profile.opens("abcd1"))
+        // A new start finds each where it was.
+        delay(200); val b = Store(kept(), scope); b.start().join(); assertEquals(listOf("P"), b.saved.installed.map { it.info.internalName })
+    }
+    private lateinit var s0: Store
     private fun family(s: Store) { s.saveProfile(s.profile, "Sam", 20, Room.Ink, Accent.Lime, null, false); s.saveProfile(null, "Ann", 30, Room.Pink, Accent.Pink, "1234", true); s.saveProfile(null, "Kids", 45, Room.Navy, Accent.Orange, null, false) }
     @Test fun profilePages() {
         fun ComposeUiTest.wait() { repeat(12) { Thread.sleep(60); waitForIdle() } }
@@ -287,6 +328,37 @@ class LooksTest {
         s.reset(false).join(); assertEquals(Saved(), s.saved.copy(currentSource = null))
     }
     @Test fun tags() = runComposeUiTest { look("tags", 0) { _, _ -> Row(Modifier.padding(20.dp), Arrangement.spacedBy(14.dp)) { PosterCard(t.copy(quality = "HD", dub = listOf("Dubbed", "Subbed")), 112.dp) {}; PosterCard(t.copy(quality = "FourK"), 112.dp) {}; PosterCard(t.copy(quality = "CamRip"), 112.dp) {}; PosterCard(t.copy(quality = "BlueRay", dub = listOf("Subbed")), 112.dp) {}; PosterCard(t, 112.dp) {} } } }
+    /** A phone's tabs in each way, on Dark and on Glass; Adaptive once more after the page went down. */
+    @Test fun docks() { for (d in Dock.entries) for (glass in listOf(false, true)) runComposeUiTest {
+        area = 390.dp to 800.dp; phone = true
+        look("dock-${d.name}${if (glass) "-glass" else ""}", 0, { s, _ ->
+            runBlocking { fill(s) }; s.setPrefs { it.copy(dock = d, room = if (glass) Room.Glass else Room.Ink) }; waitForIdle()
+            // To Settings, the last tab: a long page that goes under the tabs.
+            onRoot().performTouchInput { click(androidx.compose.ui.geometry.Offset((if (d == Dock.Expanded) 335 else 299).dp.toPx(), 725.dp.toPx())) }; waitForIdle()
+            onRoot().performTouchInput { swipeUp(bottom * .8f, bottom * .45f) }; waitForIdle()
+        }) { s, _ -> App(s) }
+    }; Ink.use(Prefs()) }
+    /** Adaptive under a mouse's wheel: small going down, whole going up. */
+    @OptIn(androidx.compose.ui.test.ExperimentalTestApi::class)
+    @Test fun dockWheel() { for (back in listOf(false, true)) runComposeUiTest {
+        area = 390.dp to 800.dp; phone = true
+        look("dock-wheel${if (back) "-back" else ""}", 0, { s, _ ->
+            runBlocking { fill(s) }; s.setPrefs { it.copy(dock = Dock.Adaptive, room = Room.Glass) }; waitForIdle()
+            onRoot().performTouchInput { click(androidx.compose.ui.geometry.Offset(299.dp.toPx(), 725.dp.toPx())) }; waitForIdle()
+            onRoot().performMouseInput { moveTo(center); scroll(3f) }; waitForIdle()
+            if (back) { onRoot().performMouseInput { scroll(-1f) }; waitForIdle() }
+        }) { s, _ -> App(s) }
+    }; Ink.use(Prefs()) }
+    /** A profile's lock and extensions, on a phone, in a long language and a short one. */
+    @Test fun profileWords() { for (code in listOf("en", "ta", "zh")) for (new in listOf(true, false)) runComposeUiTest {
+        area = 390.dp to 760.dp; phone = true
+        look("profile-${if (new) "new" else "edit"}-$code", 0, { s, _ -> family(s); runBlocking { Lang.use(code) }; repeat(12) { Thread.sleep(60); waitForIdle() }; onRoot().performMouseInput { moveTo(center); scroll(12f) }; repeat(4) { Thread.sleep(60); waitForIdle() } }) { s, nav -> if (new) EditProfile(null, nav) else if (s.profiles.size > 1) EditProfile(s.profiles[1].id, nav) }
+    }; runBlocking { Lang.use("en") } }
+    /** Names on the tabs in a long language and a short one. */
+    @Test fun dockWords() { for (code in listOf("ta", "zh")) runComposeUiTest {
+        area = 390.dp to 800.dp; phone = true
+        look("dock-Expanded-$code", 0, { s, _ -> runBlocking { fill(s) }; s.setPrefs { it.copy(dock = Dock.Expanded, room = Room.Glass, language = code) }; waitForIdle() }) { s, _ -> App(s) }
+    }; runBlocking { Lang.use("en") }; Ink.use(Prefs()) }
     @Test fun names() { for (n in Names.entries) runComposeUiTest { look("names-${n.name}", 0, { s, _ -> s.setPrefs { it.copy(names = n) } }) { _, _ -> Row(Modifier.padding(20.dp), Arrangement.spacedBy(14.dp)) { for (x in listOf("One Piece", "The long name of a show that runs to two lines")) PosterCard(t.copy(name = x), 112.dp) {} } } } }
     @Test fun archives() = runBlocking<Unit> {
         val dir = java.nio.file.Files.createTempDirectory("sl").toFile(); val real = DesktopPlatform(dir, dir, scope)

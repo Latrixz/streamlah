@@ -53,32 +53,7 @@ fun BoxScope.PartyDrawer(nav: Nav, view: PartyView, slide: Modifier = Modifier) 
     val store = LocalStore.current; val wide = LocalWide.current
     fun close() { nav.party = null; nav.closedSheet++ }
     store.platform.BackHandler(true, ::close)
-    Box(Modifier.fillMaxSize().clickable(null, null) { close() }.focusProperties { canFocus = false })
-    val shape = if (wide) RoundedCornerShape(topStart = 24.dp, bottomStart = 24.dp) else RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp)
-    // A phone's sheet: held by its handle, it goes down to close, up to the whole screen (as it does for the keyboard), and back.
-    var full by remember { mutableStateOf(false) }
-    val typing = WindowInsets.ime.getBottom(LocalDensity.current) > 0
-    // Where the finger has it, followed exactly; let go, it springs back, or goes on down from there and only then closes
-    // (closing at once while it sprang back jerked it).
-    val pull = remember { androidx.compose.animation.core.Animatable(0f) }
-    val moves = rememberCoroutineScope()
-    var tallPx by remember { mutableIntStateOf(0) }
-    val tall by androidx.compose.animation.core.animateFloatAsState(if (full || typing) 1f else .66f)
-    Column((if (wide) Modifier.align(Alignment.CenterEnd).fillMaxHeight().width(392.dp) else Modifier.align(Alignment.BottomCenter).fillMaxWidth().windowInsetsPadding(WindowInsets.statusBars.only(WindowInsetsSides.Top)).padding(top = 36.dp).fillMaxHeight(tall).onSizeChanged { tallPx = it.height }.offset { IntOffset(0, pull.value.coerceAtLeast(0f).toInt()) }).then(slide).imePadding().background(Color(0xFA101319), shape).border(1.dp, Color(0x1FFFFFFF), shape).pointerInput(Unit) { detectTapGestures { } }.then(if (wide) Modifier.clearOfTop().padding(top = 20.dp) else Modifier).keepsFocus()) {
-        if (!wide) Box(Modifier.fillMaxWidth().height(28.dp).pointerInput(Unit) {
-            val far = 110.dp.toPx(); val up = 60.dp.toPx()
-            detectVerticalDragGestures(
-                onDragEnd = {
-                    val at = pull.value
-                    moves.launch {
-                        if (at > far) { pull.animateTo(tallPx.toFloat().coerceAtLeast(at), androidx.compose.animation.core.tween(160)); close(); return@launch }
-                        if (at < -up) full = true else if (full && at > up) full = false
-                        pull.animateTo(0f, androidx.compose.animation.core.spring())
-                    }
-                },
-                onDragCancel = { moves.launch { pull.animateTo(0f, androidx.compose.animation.core.spring()) } },
-            ) { c, by -> c.consume(); moves.launch { pull.snapTo(pull.value + by) } }
-        }, Alignment.Center) { Box(Modifier.size(40.dp, 5.dp).background(Color(0x59FFFFFF), RoundedCornerShape(3.dp))) }
+    Drawer(::close, slide, 392.dp, .66f, grows = true, ground = Color(0xFA101319), edge = Color(0x1FFFFFFF), scrim = Color.Transparent) {
         if (view == PartyView.Chat && store.party.active) ChatView(nav, ::close) else RoomView(nav, ::close)
     }
 }

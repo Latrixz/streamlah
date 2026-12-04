@@ -4,6 +4,7 @@ import androidx.compose.ui.graphics.drawscope.scale
 import kotlin.math.abs
 import kotlinx.coroutines.delay
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import kotlinx.coroutines.launch
 import androidx.compose.foundation.gestures.animateScrollBy
 import androidx.compose.ui.input.pointer.isSecondaryPressed
@@ -45,6 +46,7 @@ import androidx.compose.ui.input.pointer.PointerType
 import androidx.compose.foundation.gestures.waitForUpOrCancellation
 import androidx.compose.animation.core.animateDecay
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
@@ -580,5 +582,51 @@ fun <T : Any> BoxScope.Slides(value: T?, content: @Composable BoxScope.(T, Modif
             exit = if (wide) androidx.compose.animation.slideOutHorizontally(androidx.compose.animation.core.tween(200)) { it } else androidx.compose.animation.slideOutVertically(androidx.compose.animation.core.tween(220)) { it },
         )
         Box(Modifier.fillMaxSize()) { last?.let { content(it, slide) } }
+    }
+}
+
+/**
+ * A drawer: beside the page, or up from the bottom of a phone held upright. Put it in [Slides] and give it the slide.
+ * On a phone it has a handle: held by it, it follows the finger exactly; let go, it springs back, or goes on down from
+ * there and only then closes (closing at once while it sprang back jerked it). With [grows] it also goes up to the whole
+ * screen, as it does for the keyboard. [fit]: only as tall as what it holds, up to [tall] of the screen.
+ */
+@Composable
+fun BoxScope.Drawer(
+    close: () -> Unit, slide: Modifier, width: Dp, tall: Float = .8f, fit: Boolean = false, grows: Boolean = false,
+    ground: Color = Ink.panel, edge: Color? = null, scrim: Color = Color(0x99000000), outside: (() -> Unit)? = close, modifier: Modifier = Modifier, arrangement: Arrangement.Vertical = Arrangement.Top,
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    val wide = LocalWide.current
+    Box(Modifier.fillMaxSize().background(scrim).clickable(null, null) { outside?.invoke() }.focusProperties { canFocus = false })
+    val shape = if (wide) RoundedCornerShape(topStart = 24.dp, bottomStart = 24.dp) else RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp)
+    var full by remember { mutableStateOf(false) }
+    val typing = WindowInsets.ime.getBottom(androidx.compose.ui.platform.LocalDensity.current) > 0
+    val pull = remember { androidx.compose.animation.core.Animatable(0f) }
+    val moves = rememberCoroutineScope()
+    var tallPx by remember { mutableIntStateOf(0) }
+    val high by androidx.compose.animation.core.animateFloatAsState(if (grows && (full || typing)) 1f else tall)
+    val place = if (wide) Modifier.align(Alignment.CenterEnd).fillMaxHeight().width(width)
+        else Modifier.align(Alignment.BottomCenter).fillMaxWidth().windowInsetsPadding(WindowInsets.statusBars.only(WindowInsetsSides.Top)).padding(top = 36.dp).fillMaxHeight(high)
+            .then(if (fit) Modifier.wrapContentHeight(Alignment.Bottom) else Modifier).onSizeChanged { tallPx = it.height }.offset { androidx.compose.ui.unit.IntOffset(0, pull.value.coerceAtLeast(0f).toInt()) }
+    Column(
+        place.then(slide).background(ground, shape).then(if (edge != null) Modifier.border(1.dp, edge, shape) else Modifier).pointerInput(Unit) { detectTapGestures { } }
+            .then(if (wide) Modifier.clearOfTop().padding(top = 20.dp) else Modifier).navigationBarsPadding().imePadding().then(modifier).keepsFocus(), arrangement,
+    ) {
+        if (!wide) Box(Modifier.fillMaxWidth().height(28.dp).pointerInput(Unit) {
+            val far = 110.dp.toPx(); val up = 60.dp.toPx()
+            detectVerticalDragGestures(
+                onDragEnd = {
+                    val at = pull.value
+                    moves.launch {
+                        if (at > far) { pull.animateTo(tallPx.toFloat().coerceAtLeast(at), androidx.compose.animation.core.tween(160)); close(); return@launch }
+                        if (grows) { if (at < -up) full = true else if (full && at > up) full = false }
+                        pull.animateTo(0f, androidx.compose.animation.core.spring())
+                    }
+                },
+                onDragCancel = { moves.launch { pull.animateTo(0f, androidx.compose.animation.core.spring()) } },
+            ) { c, by -> c.consume(); moves.launch { pull.snapTo(pull.value + by) } }
+        }, Alignment.Center) { Box(Modifier.size(40.dp, 5.dp).background(Color(0x59FFFFFF), RoundedCornerShape(3.dp))) }
+        content()
     }
 }

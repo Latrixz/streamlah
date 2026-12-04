@@ -169,7 +169,7 @@ fun DownloadedScreen(s: Screen.Downloaded, nav: Nav) {
     LaunchedEffect(mine.isEmpty()) { if (mine.isEmpty()) nav.pop() }
     val first = remember { FocusRequester() }; val back = remember { FocusRequester() }
     if (store.platform.keys) LaunchedEffect(Unit) { if (s.opened == null || !back.take()) first.take() }
-    Column(Modifier.fillMaxSize().background(Ink.base).clearOfTop().padding(top = 28.dp)) {
+    Column(Modifier.fillMaxSize().ground().clearOfTop().padding(top = 28.dp)) {
         PageName(s.title.name, nav, Modifier.padding(horizontal = edge))
         Txt(listOf(counted(mine.size, if (s.title.type == MangaParts.KIND) "chapter" else "episode"), sizeText(mine.sumOf { it.bytes }), s.title.source.substringAfter('/')).joinToString("  ·  "), type.small, Modifier.padding(start = edge, end = edge, top = 6.dp))
         Row(Modifier.padding(start = edge, end = edge, top = 12.dp, bottom = 12.dp).focusGroup(), Arrangement.spacedBy(10.dp)) {

@@ -37,7 +37,7 @@ fun SourceSettingsScreen(s: Screen.SourceSettings, nav: Nav) {
         scope.launch { try { settings = store.setMangaSetting(source, key, value) } catch (e: CancellationException) { throw e } catch (t: Throwable) { store.notice = t.message } }
     }
     val edge = if (wide) 56.dp else 20.dp
-    Column(Modifier.fillMaxSize().background(Ink.base).clearOfTop()) {
+    Column(Modifier.fillMaxSize().ground().clearOfTop()) {
         Column(Modifier.padding(start = edge, end = edge, top = 28.dp, bottom = 10.dp)) {
             PageName(i.info.name, nav)
             Txt(tr("Its settings"), type.small, Modifier.padding(top = 4.dp))

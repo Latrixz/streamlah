@@ -50,19 +50,23 @@ class Trackers(private val platform: Platform, private val scope: CoroutineScope
     private var queue = listOf<Due>()
     private val refreshing = Mutex(); private val sending = Mutex(); private val saving = Mutex()
     val any get() = logins.isNotEmpty()
+    /** Their lists, read back. */
+    val lists = TrackerLists(this, platform, scope)
 
     suspend fun start() {
         load()
         queue = withContext(Dispatchers.Default) { platform.read("tracks.json")?.let { runCatching { lax.decodeFromString<List<Due>>(it) }.getOrNull() }.orEmpty() }
     }
     /** The logins of the profile in use. */
-    suspend fun load() { of = profile(); val who = of; val got = withContext(Dispatchers.Default) { platform.secret("trackers-$who")?.let { runCatching { lax.decodeFromString<Map<Tracker, Login>>(it) }.getOrNull() }.orEmpty() }; if (of == who) logins = got }
+    suspend fun load() { of = profile(); val who = of; val got = withContext(Dispatchers.Default) { platform.secret("trackers-$who")?.let { runCatching { lax.decodeFromString<Map<Tracker, Login>>(it) }.getOrNull() }.orEmpty() }; if (of == who) { logins = got; lists.load(who) } }
     private suspend fun keep(t: Tracker, l: Login?) {
+        val new = l != null && t !in logins
         logins = if (l == null) logins - t else logins + (t to l)
+        if (l == null) lists.forget(t) else if (new) lists.stale()
         val now = logins; val who = of
         withContext(Dispatchers.Default) { platform.keepSecret("trackers-$who", if (now.isEmpty()) null else lax.encodeToString(now)) }
     }
-    suspend fun forgetProfile(id: String) { platform.keepSecret("trackers-$id", null) }
+    suspend fun forgetProfile(id: String) { platform.keepSecret("trackers-$id", null); lists.forgetProfile(id) }
     fun choose(t: Tracker, k: Kindof) = scope.launch { logins[t]?.let { l -> keep(t, l.copy(not = if (k in l.not) l.not - k else l.not + k)) } }
     fun signOut(t: Tracker) = scope.launch { keep(t, null) }
 
@@ -70,7 +74,7 @@ class Trackers(private val platform: Platform, private val scope: CoroutineScope
 
     private suspend fun post(url: String, body: String, vararg head: Pair<String, String>, method: String? = null): Pair<Int, JsonObject?> { val a = withTimeout(20_000) { platform.send(url, mapOf(*head), body, method) }; return a.code to runCatching { lax.parseToJsonElement(a.text) as? JsonObject }.getOrNull() }
     private val agent get() = "User-Agent" to "StreamLah/${platform.version}"
-    private val simklName get() = form("client_id" to TrackerIds.simkl, "app-name" to "streamlah", "app-version" to platform.version)
+    internal val simklName get() = form("client_id" to TrackerIds.simkl, "app-name" to "streamlah", "app-version" to platform.version)
 
     /** Asks for a code, shows it through [show], and waits until it was entered. Null once signed in, else what went wrong. */
     suspend fun byCode(t: Tracker, show: (Invite) -> Unit): String? = try {
@@ -132,7 +136,7 @@ class Trackers(private val platform: Platform, private val scope: CoroutineScope
         false
     }
     /** In the person's name; asked once more with a new token where the old one is refused. */
-    private suspend fun ask(t: Tracker, url: String, body: String?, vararg head: Pair<String, String>, method: String? = null): Answer? {
+    internal suspend fun ask(t: Tracker, url: String, body: String?, vararg head: Pair<String, String>, method: String? = null): Answer? {
         val l = logins[t] ?: return null
         if (l.refresh != null && l.until != null && l.until - DAY < platform.now() && !renew(t, l.token) && l.until < platform.now()) return null
         for (go in 0..1) {
@@ -274,7 +278,7 @@ class Trackers(private val platform: Platform, private val scope: CoroutineScope
             queue = queue.filter { now - it.at < (if (it.watched) 7 * DAY else 3_600_000) && it.tries < 20 }
             for (d in queue.filter { it.profile == of && it.next <= now }) {
                 val ids = resolve(d.what); var done = d.done; var failed = false
-                for (t in logins.keys.toList()) if (t.id !in done) when (try { tell(t, d.what, ids, if (d.watched) "watched" else "stop", d.progress) } catch (e: CancellationException) { throw e } catch (_: Throwable) { Told.No }) { Told.Yes -> done = done + t.id; Told.No -> failed = true; Told.NotTheirs -> {} }
+                for (t in logins.keys.toList()) if (t.id !in done) when (try { tell(t, d.what, ids, if (d.watched) "watched" else "stop", d.progress) } catch (e: CancellationException) { throw e } catch (_: Throwable) { Told.No }) { Told.Yes -> { done = done + t.id; if (d.watched) lists.stale() }; Told.No -> failed = true; Told.NotTheirs -> {} }
                 queue = if (!failed) queue.filter { it.key != d.key } else queue.map { if (it.key == d.key) it.copy(done = done, tries = it.tries + 1, next = now + minOf(30_000L shl minOf(it.tries, 8), 2 * 3_600_000L)) else it }
             }
             save()
@@ -290,7 +294,7 @@ class Anime(val id: Int, val mal: Int?, val format: String?, val year: Int?, val
 private fun animeOf(o: JsonObject): Anime? { val t = o["title"].o(); return Anime(o.n("id")?.toInt() ?: return null, o.n("idMal")?.toInt(), o.s("format"), (o.n("seasonYear") ?: o["startDate"].o().n("year"))?.toInt(), listOfNotNull(t.s("english"), t.s("romaji"), t.s("native")) + (o["synonyms"] as? JsonArray).orEmpty().mapNotNull { (it as? JsonPrimitive)?.contentOrNull }) }
 private val marker = Regex("[\\s\\-–:]*[(\\[]?\\s*(?:english\\s+|eng\\s+)?(?:dub|dubbed|sub|subbed|bd|uncensored)\\s*[)\\]]?\\s*$", RegexOption.IGNORE_CASE)
 fun withoutMarkers(title: String): String { var s = title.trim(); while (true) { val n = s.replaceFirst(marker, "").trim(); if (n == s || n.isEmpty()) return s; s = n } }
-private fun plainName(x: String) = withoutMarkers(x).lowercase().replace(Regex("['’‘`´]"), "").replace("&", " and ").replace(Regex("[^\\p{L}\\p{N}]+"), " ").trim().replace(Regex("\\b(\\d+)(?:st|nd|rd|th) season\\b"), "season $1").replace(Regex("\\s+"), " ")
+internal fun plainName(x: String) = withoutMarkers(x).lowercase().replace(Regex("['’‘`´]"), "").replace("&", " and ").replace(Regex("[^\\p{L}\\p{N}]+"), " ").trim().replace(Regex("\\b(\\d+)(?:st|nd|rd|th) season\\b"), "season $1").replace(Regex("\\s+"), " ")
 fun pickAnime(title: String, year: Int?, film: Boolean, all: List<Anime>): Anime? {
     val want = plainName(title); if (want.isEmpty()) return null
     var pool = all.filter { a -> a.names.any { plainName(it) == want } }

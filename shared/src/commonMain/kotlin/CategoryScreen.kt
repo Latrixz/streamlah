@@ -1,7 +1,5 @@
 package com.streamlah
 
-import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.foundation.background
 import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.layout.*
@@ -46,7 +44,7 @@ fun CategoryScreen(s: Screen.InCategory, nav: Nav) {
     store.platform.BackHandler(choosing != null) { choosing = null }
     val sort = c.sorts.firstOrNull { it.value == s.filters[SORT] } ?: c.sorts.firstOrNull()
 
-    Box(Modifier.fillMaxSize().background(Ink.base).clearOfTop()) {
+    Box(Modifier.fillMaxSize().ground().clearOfTop()) {
         Column(Modifier.fillMaxSize().padding(top = 28.dp)) {
             val search = @Composable { m: Modifier -> Field(s.query, tr("Search in {1}", said(c.name)), m) {} }
             val head = @Composable { m: Modifier -> Column(m) { PageName(said(c.name), nav); Txt(s.source.name, type.small, Modifier.padding(top = 4.dp)) } }
@@ -77,13 +75,12 @@ fun CategoryScreen(s: Screen.InCategory, nav: Nav) {
                 if (pager != null && pager.loading) items(if (items.isEmpty()) 14 else 7, contentType = { 1 }) { Bone(Modifier.size(cardW, cardW * 1.5f), 10.dp) }
             } }
         }
-        if (choosing != null) Box(Modifier.fillMaxSize().background(androidx.compose.ui.graphics.Color(0x99000000)).pointerInput(Unit) { detectTapGestures { choosing = null } })
-        choosing?.let { f -> Choices(f, s.filters[f.key] ?: if (f.key == SORT) sort?.value else null, panel(320.dp, .7f).then(if (wide) Modifier else Modifier.wrapContentHeight(Alignment.Bottom))) { v -> choosing = null; set(f.key, v) } }
+        Slides(choosing) { f, slide -> key(f) { Choices(f, s.filters[f.key] ?: if (f.key == SORT) sort?.value else null, slide, { if (choosing == f) choosing = null }) { v -> if (choosing == f) { choosing = null; set(f.key, v) } } } }
     }
 }
 
 @Composable
-private fun Choices(f: CategoryFilter, chosen: String?, modifier: Modifier, onPick: (String?) -> Unit) {
+private fun BoxScope.Choices(f: CategoryFilter, chosen: String?, slide: Modifier, close: () -> Unit, onPick: (String?) -> Unit) {
     val type = LocalType.current
     val on = remember { FocusRequester() }
     val all = remember(f) { if (f.key == SORT) f.options else listOf(Choice("", tr("All"))) + f.options }
@@ -91,7 +88,7 @@ private fun Choices(f: CategoryFilter, chosen: String?, modifier: Modifier, onPi
     val at = all.indexOfFirst { it.value == (chosen ?: "") }.coerceAtLeast(0)
     val list = rememberLazyListState(at)
     LaunchedEffect(Unit) { on.take() }
-    Column(modifier.background(Ink.raised, if (LocalWide.current) androidx.compose.ui.graphics.RectangleShape else RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp)).padding(top = 28.dp).keepsFocus()) {
+    Drawer(close, slide, 320.dp, .7f, fit = true) {
         Txt(said(f.name), type.title, Modifier.padding(horizontal = 24.dp, vertical = 8.dp))
         Margins(24.dp, 24.dp) { LazyColumn(Modifier.weight(1f, LocalWide.current), list, PaddingValues(20.dp, 8.dp, 20.dp, 24.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             items(all.size) { i ->

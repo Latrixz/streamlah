@@ -19,6 +19,10 @@ data class Profile(
     val id: String, val name: String = "", val avatar: Int = ROBOT, val pin: String? = null, val createdAt: Long = 0, val updatedAt: Long = 1,
     /** Null until this profile has been left or has chosen: then it is as it was. */
     val room: Room? = null, val accent: Accent? = null,
+    /** Locked with a password of letters and digits rather than four digits; [pin] holds its hash either way. */
+    val password: Boolean = false,
+    /** Has extensions, lists and add-ons of its own, kept in [kitFile]; otherwise it shares those of every profile that doesn't. Not synced: extensions aren't. */
+    val ownExtensions: Boolean = false,
 ) {
     val locked get() = pin != null
     val label get() = name.trim().ifEmpty { tr("Me") }
@@ -35,6 +39,20 @@ data class Shelf(
 fun shelfFile(id: String) = "shelf-$id.json"
 fun Saved.shelf() = Shelf(library, history, marks, searches, collections)
 fun Saved.with(s: Shelf) = copy(library = s.library, history = s.history, marks = s.marks, searches = s.searches, collections = s.collections)
+
+/** What brings titles: the extensions, their lists, the add-ons and Nuvio lists. That of the profile in use is in [Saved]; the others' are in files. */
+@Serializable
+data class Kit(
+    val repos: List<Repo> = emptyList(), val installed: List<Installed> = emptyList(), val addons: List<Addon> = emptyList(), val nuvio: List<NuvioList> = emptyList(),
+    val currentSource: String? = null, val categorised: Set<String> = emptySet(),
+)
+/** Where [p]'s extensions are kept while another profile is in use: those that share, share one file. The extension files themselves are shared by all. */
+const val SHARED_KIT = "kit-shared.json"
+fun kitFile(p: Profile) = if (p.ownExtensions) "kit-${p.id}.json" else SHARED_KIT
+fun Saved.kit() = Kit(repos, installed, addons, nuvio, currentSource, categorised)
+fun Saved.with(k: Kit) = copy(repos = k.repos, installed = k.installed, addons = k.addons, nuvio = k.nuvio, currentSource = k.currentSource, categorised = k.categorised)
+/** How a new profile, or one that changes, comes by its extensions. */
+enum class Kits { Shared, Fresh, Copy }
 
 fun pinHash(id: String, pin: String) = sha256("skystream-profile:$id:$pin")
 /** In hexadecimal. */

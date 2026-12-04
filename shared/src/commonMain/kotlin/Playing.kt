@@ -52,10 +52,12 @@ data class Prefs(
     val leftSwipe: Swipe = Swipe.Brightness, val rightSwipe: Swipe = Swipe.Volume, val doubleTap: Boolean = true, val swipeSeek: Boolean = true, val turn: Boolean = true, val holdFast: Boolean = true,
     /** Leaving the app in the middle of a video leaves it in a small window. */
     val floatAway: Boolean = true,
-    val text: Tint = Tint.White, val textSolid: Int = 100, val edge: Edge = Edge.Outline, val bold: Boolean = true, val font: Letters = Letters.Plain,
+    val text: Tint = Tint.White, val textSolid: Int = 100, val edge: Edge = Edge.Outline, /** How thick the outline is, in hundredths of the usual. */ val outline: Int = 100, val bold: Boolean = true, val font: Letters = Letters.Plain,
     /** How dark the box behind is; -1 is from before it could be set. */
     val box: Int = -1, val boxTint: Tint = Tint.Black,
     val graphics: Graphics = Graphics.Auto, val room: Room = Room.Ink, val accent: Accent = Accent.Lime, val start: Tab = Tab.Home, val names: Names = Names.Below,
+    /** A phone's tabs at the bottom. */
+    val dock: Dock = Dock.Classic,
     /** HD, 4K, DUB and the like on posters. */
     val tags: Boolean = true,
     val dns: Resolver = Resolver.Off, val dnsUrl: String = "", val mirror: Boolean = false,
@@ -99,13 +101,18 @@ fun readingFor(tags: List<String>, lang: String?): Reading {
     }
 }
 enum class Graphics(val word: String) { Auto("What suits this device"), Light("Lighter"), Full("Full"); val label get() = tr(word) }
+/** Classic: solid. The others are frosted glass: icons only; icons only and small while scrolling down; icons with their names. */
+enum class Dock(val word: String) { Classic("Classic"), Compact("Compact"), Adaptive("Adaptive"), Expanded("Always expanded"); val label get() = tr(word) }
 enum class Names(val word: String) { Below("Below the picture"), On("On the picture"), Hidden("Hidden"); val label get() = tr(word) }
-enum class Room(val word: String, val base: Long, val raised: Long, val line: Long, val text: Long = 0xFFF5F1E8, val mute: Long = 0xFFA4A59F, val light: Boolean = false) {
+/** [panel]: what lies over a page (sheets, menus), where [raised] would let the page show through. [glass]: see [Modifier.ground]. */
+enum class Room(val word: String, val base: Long, val raised: Long, val line: Long, val text: Long = 0xFFF5F1E8, val mute: Long = 0xFFA4A59F, val light: Boolean = false, val panel: Long = raised, val glass: Boolean = false) {
     /** Light or dark, as the device is. */
     System("As this device", 0, 0, 0),
     Light("Light", 0xFFF5F4F0, 0xFFFFFFFF, 0xFFE3E1DA, 0xFF17181C, 0xFF66676C, true), Pink("Pink", 0xFFFDECF3, 0xFFFFFAFC, 0xFFF4CFDF, 0xFF2B1621, 0xFF86606F, true),
     Ink("Dark", 0xFF0B0C0F, 0xFF17191E, 0xFF2A2D34), Black("Pure black", 0xFF000000, 0xFF101113, 0xFF232528), Navy("Navy", 0xFF090E1A, 0xFF141B2C, 0xFF263149),
-    Plum("Plum", 0xFF140A14, 0xFF231523, 0xFF3A273A), Forest("Forest", 0xFF08110D, 0xFF131F19, 0xFF25352C), Coffee("Coffee", 0xFF120D0A, 0xFF201813, 0xFF362A22);
+    Plum("Plum", 0xFF140A14, 0xFF231523, 0xFF3A273A), Forest("Forest", 0xFF08110D, 0xFF131F19, 0xFF25352C), Coffee("Coffee", 0xFF120D0A, 0xFF201813, 0xFF362A22),
+    /** Frosted: cards and rows let the colours of the ground through. */
+    Glass("Glass", 0xFF0B0D1A, 0x1CFFFFFF, 0x38FFFFFF, 0xFFF5F6FA, 0xFFB3B6C6, panel = 0xFF1A1D30, glass = true);
     fun resolved(dark: Boolean) = if (this == System) (if (dark) Ink else Light) else this
     val label get() = tr(word)
 }

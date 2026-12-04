@@ -19,6 +19,9 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.clip
+import androidx.compose.foundation.border
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
@@ -91,7 +94,16 @@ fun Banner(titles: List<Title>, nav: Nav, edge: Dp, modifier: Modifier = Modifie
     fun pic(x: Title, d: Details?) = if (!wide && x.source == ANILIST) x.poster else d?.background ?: x.poster
     val art = pic(t, details)
     LaunchedEffect(t.key, art, nav.stage) { if (nav.stage) { nav.lead = t; nav.art = art } }
-    LaunchedEffect(page, nav.stage, focused.value) { if (nav.stage && titles.size > 1) { delay(if (focused.value) 12_000 else 8_000); turn(1) } }
+    // How far it is through its wait to turn, for the bar that fills.
+    val waited = remember { Animatable(0f) }
+    LaunchedEffect(page, nav.stage, focused.value) {
+        waited.snapTo(0f)
+        if (nav.stage && titles.size > 1) { val ms = if (focused.value) 12_000 else 8_000; if (store.light) delay(ms.toLong()) else waited.animateTo(1f, tween(ms, easing = LinearEasing)); turn(1) }
+    }
+    // On a phone the picture drifts in a little while it stays; the one going keeps where it had got to.
+    val drift = remember { Animatable(1f) }
+    val drifted = remember(page) { drift.value }
+    if (!wide) LaunchedEffect(page) { drift.snapTo(1f); if (!store.light) drift.animateTo(1.07f, tween(9_000, easing = LinearEasing)) }
 
     val keys = Modifier.onPreviewKeyEvent { e ->
         if (e.type != KeyEventType.KeyDown) false else when (e.key) {
@@ -126,6 +138,17 @@ fun Banner(titles: List<Title>, nav: Nav, edge: Dp, modifier: Modifier = Modifie
         Row(m.offset(x = (-3).dp)) {
             for (i in titles.indices) Box(Modifier.semantics { contentDescription = "${i + 1} / ${titles.size}" }.pointerInput(titles) { detectTapGestures { if (i != nav.banner) turn(i - nav.banner.coerceIn(0, titles.size - 1)) } }.height(40.dp).padding(horizontal = 3.dp), Alignment.Center) {
                 Box(Modifier.size(if (i == page) 22.dp else 8.dp, 8.dp).background(if (i == page) Ink.pandan else Ink.ivory.copy(alpha = .4f), RoundedCornerShape(4.dp)))
+            }
+        }
+    }
+    // On a phone, bars: the one shown fills as it waits to turn. Small, each with room around it to be pressed.
+    val bars = @Composable { m: Modifier ->
+        val narrow = if (titles.size > 7) 10.dp else 14.dp
+        Row(m, verticalAlignment = Alignment.CenterVertically) {
+            for (i in titles.indices) Box(Modifier.semantics { contentDescription = "${i + 1} / ${titles.size}" }.pointerInput(titles) { detectTapGestures { if (i != nav.banner) turn(i - nav.banner.coerceIn(0, titles.size - 1)) } }.height(40.dp).padding(horizontal = 2.dp), Alignment.Center) {
+                Box(Modifier.size(if (i == page) 28.dp else narrow, 4.dp).clip(RoundedCornerShape(2.dp)).background(Ink.ivory.copy(alpha = .32f)).drawBehind {
+                    if (i == page) drawRect(Ink.pandan, size = Size(size.width * (if (nav.stage && titles.size > 1 && !store.light) waited.value else 1f), size.height))
+                })
             }
         }
     }
@@ -177,10 +200,11 @@ fun Banner(titles: List<Title>, nav: Nav, edge: Dp, modifier: Modifier = Modifie
                     when (i) {
                         page -> {
                             translationX = slide.value + if (pushed) (way * far + from) * (1f - c) else way * far * .06f * (1f - c)
-                            if (!pushed) { alpha = c; val k = 1f + .12f * (1f - c); scaleX = k; scaleY = k }
+                            val k = (if (pushed) 1f else 1f + .12f * (1f - c)) * drift.value; scaleX = k; scaleY = k
+                            if (!pushed) alpha = c
                         }
                         peek -> translationX = slide.value + side * far
-                        else -> translationX = if (pushed) from + (-way * far - from) * c else -way * far * .07f * c
+                        else -> { translationX = if (pushed) from + (-way * far - from) * c else -way * far * .07f * c; scaleX = drifted; scaleY = drifted }
                     }
                 }) { Poster(titles[i], w, h, url = pic(titles[i], if (i == seen) details else store.known(titles[i])), radius = 0.dp) }
             }
@@ -190,10 +214,18 @@ fun Banner(titles: List<Title>, nav: Nav, edge: Dp, modifier: Modifier = Modifie
         Column(Modifier.size(w, h).padding(start = edge, end = edge, bottom = 10.dp), Arrangement.Bottom) {
             // A phone's screen is narrow: the name smaller, so a long one keeps to two lines and leaves the picture seen.
             Txt(t.name, type.hero.copy(fontSize = 30.sp, lineHeight = 33.sp, letterSpacing = (-0.5).sp), line(0), 2)
-            Meta(details?.title ?: t, details?.minutes, line(1).padding(top = 8.dp))
-            Row(Modifier.padding(top = 14.dp), Arrangement.spacedBy(18.dp), Alignment.CenterVertically) {
+            // What it is: its genres as the source says them, in the reader's words, and its year. The pill above says the source.
+            val about = (details?.tags?.filter { it.isNotBlank() }?.take(3)?.map { said(it) }?.takeIf { it.isNotEmpty() } ?: listOfNotNull(t.type?.let { typeName(it) })) + listOfNotNull(t.year?.toString())
+            Row(line(1).padding(top = 9.dp), Arrangement.spacedBy(6.dp)) {
+                for (a in about) Txt(a, type.small.copy(color = Ink.ivory.copy(alpha = .88f)), Modifier.background(Ink.ivory.copy(alpha = .12f), RoundedCornerShape(10.dp)).border(1.dp, Ink.ivory.copy(alpha = .14f), RoundedCornerShape(10.dp)).padding(horizontal = 9.dp, vertical = 3.dp))
+            }
+            Row(Modifier.padding(top = 14.dp), Arrangement.spacedBy(10.dp), Alignment.CenterVertically) {
                 Row(Modifier.background(Ink.pandan, RoundedCornerShape(23.dp)).height(46.dp).padding(horizontal = 20.dp), Arrangement.spacedBy(9.dp), Alignment.CenterVertically) { val read = t.type == MangaParts.KIND; Icon(if (read) Icons.book else Icons.play, 18.dp, Ink.on); Txt(if (read) tr("Read") else tr("Watch"), type.label.copy(color = Ink.on)) }
-                dots(Modifier)
+                // Saves as the title's own page does: My list at once, and the person's collections offered.
+                val kept = store.kept(t)
+                Box(Modifier.pressable(23.dp) { nav.saveTo = t }.size(46.dp).glassy(CircleShape), Alignment.Center) { Icon(if (kept) Icons.check else Icons.plus, 18.dp, if (kept) Ink.pandan else Ink.ivory) }
+                Spacer(Modifier.weight(1f))
+                bars(Modifier)
             }
         }
     }

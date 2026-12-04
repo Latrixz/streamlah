@@ -29,29 +29,22 @@ import kotlinx.serialization.Serializable
 
 /** Beside the page, or up from the bottom of a phone; Back closes it. */
 @Composable
-private fun BoxScope.Panel(close: () -> Unit, content: @Composable ColumnScope.() -> Unit) {
-    val store = LocalStore.current; val wide = LocalWide.current
-    store.platform.BackHandler(true, close)
-    Box(Modifier.fillMaxSize().background(Color(0x99000000)).clickable(null, null) { close() }.focusProperties { canFocus = false })
-    Column(
-        (if (wide) Modifier.align(Alignment.CenterEnd).fillMaxHeight().width(360.dp).background(Ink.raised).clearOfTop()
-        else Modifier.align(Alignment.BottomCenter).fillMaxWidth().fillMaxHeight(.85f).wrapContentHeight(Alignment.Bottom).background(Ink.raised, RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp)).navigationBarsPadding().imePadding())
-            .clickable(null, null) {}.focusProperties { canFocus = false }.padding(vertical = 24.dp).keepsFocus(),
-        Arrangement.spacedBy(10.dp, Alignment.CenterVertically), content = content,
-    )
+private fun BoxScope.Panel(close: () -> Unit, slide: Modifier, here: Boolean, content: @Composable ColumnScope.() -> Unit) {
+    LocalStore.current.platform.BackHandler(here, close)
+    Drawer(close, slide, 360.dp, .85f, fit = true, modifier = Modifier.padding(bottom = 24.dp), arrangement = Arrangement.spacedBy(10.dp, Alignment.CenterVertically), content = content)
 }
 
 /** Where a title goes: My list, the person's own collections, or a new one. Each line is in or out at once. */
 @Composable
-fun BoxScope.SaveToPanel(t: Title, nav: Nav) {
+fun BoxScope.SaveToPanel(t: Title, nav: Nav, slide: Modifier) {
     val store = LocalStore.current; val type = LocalType.current
-    fun close() { nav.saveTo = null; nav.closedSheet++ }
+    fun close() { if (nav.saveTo == t) { nav.saveTo = null; nav.closedSheet++ } }
     val first = remember { FocusRequester() }
     // One press saves, as My list always did: where it goes by itself is ticked, and can be unticked for a collection alone.
     LaunchedEffect(Unit) { if (!store.kept(t)) store.toggleSaved(t); first.take() }
     val name = remember { TextFieldState() }
     fun create() { val n = name.text.toString().trim(); if (n.isNotEmpty()) { store.newCollection(n, t); name.clearText() } }
-    Panel(::close) {
+    Panel(::close, slide, nav.saveTo == t) {
         Txt(tr("Save to"), type.title, Modifier.padding(horizontal = 24.dp))
         Margins(60.dp, 60.dp) { LazyColumn(Modifier.weight(1f, fill = false).fillMaxWidth(), contentPadding = PaddingValues(24.dp, 6.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             // My list goes by what a title is: under Movies, Series, Anime or Live by itself.
@@ -78,10 +71,10 @@ private fun Choice(name: String, count: Int, on: Boolean, modifier: Modifier = M
 
 /** A name for a new collection, or a new name for one. */
 @Composable
-fun BoxScope.NamePanel(n: Naming, nav: Nav) {
+fun BoxScope.NamePanel(n: Naming, nav: Nav, slide: Modifier) {
     val store = LocalStore.current; val type = LocalType.current
     val old = n.id?.let { id -> store.saved.collections.firstOrNull { it.id == id } }
-    fun close() { nav.naming = null; nav.closedSheet++ }
+    fun close() { if (nav.naming == n) { nav.naming = null; nav.closedSheet++ } }
     val name = remember { TextFieldState().apply { old?.let { setTextAndPlaceCursorAtEnd(it.name) } } }
     val field = remember { FocusRequester() }
     LaunchedEffect(Unit) { field.take() }
@@ -90,7 +83,7 @@ fun BoxScope.NamePanel(n: Naming, nav: Nav) {
         if (old != null) store.renameCollection(old.id, s) else nav.shelf = store.newCollection(s, n.title)
         close()
     }
-    Panel(::close) {
+    Panel(::close, slide, nav.naming == n) {
         Txt(if (old != null) tr("Rename") else tr("New collection"), type.title, Modifier.padding(horizontal = 24.dp))
         Field(name, tr("Collection name"), Modifier.padding(horizontal = 24.dp).fillMaxWidth().focusRequester(field), ImeAction.Done, ground = Ink.line) { done() }
         Button(tr("Save"), null, Look.Primary, Modifier.padding(horizontal = 24.dp).fillMaxWidth()) { done() }

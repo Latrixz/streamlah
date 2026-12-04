@@ -20,9 +20,11 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -86,10 +88,20 @@ fun BoxScope.SupportCard(onClose: () -> Unit) {
                     }
                 }
                 say("✈️  Telegram: t.me/csasian", 12f, dim, modifier = Modifier.padding(top = 14.dp))
-                @OptIn(ExperimentalLayoutApi::class)
-                FlowRow(Modifier.padding(top = 18.dp), Arrangement.spacedBy(10.dp), Arrangement.spacedBy(10.dp)) {
+                // Side by side when both fit whole, else one above the other across the card: never one squeezed beside the other.
+                Layout({
                     Press("☕ 打开支持页面 Open support page", true) { if (!store.platform.openPage("https://$LINK")) onClose() }
                     Press("稍后 Later", false, Modifier.focusRequester(later), onClose)
+                }, Modifier.padding(top = 18.dp).fillMaxWidth()) { (open, then), c ->
+                    val gap = 10.dp.roundToPx(); val h = 44.dp.roundToPx()
+                    val a = open.maxIntrinsicWidth(h); val b = then.maxIntrinsicWidth(h)
+                    if (a + gap + b <= c.maxWidth) {
+                        val p = open.measure(Constraints.fixed(a, h)); val q = then.measure(Constraints.fixed(b, h))
+                        layout(c.maxWidth, h) { p.place(0, 0); q.place(a + gap, 0) }
+                    } else {
+                        val p = open.measure(Constraints.fixed(c.maxWidth, h)); val q = then.measure(Constraints.fixed(c.maxWidth, h))
+                        layout(c.maxWidth, h * 2 + gap) { p.place(0, 0); q.place(0, h + gap) }
+                    }
                 }
             }
         }
