@@ -288,10 +288,10 @@ fun DetailsScreen(screen: Screen.DetailsOf, nav: Nav) {
     val marks = store.marks(start)
     // A manga's chapters are kept as they are: no stream or size to choose.
     fun keep(own: Title, list: List<Episode>, film: Boolean, art: String?) { if (reading) store.downloads.add(own, list, false, art, 0) else askDownload(store, nav, scope, own, list, film, art) }
-    fun playAt(e: Episode) {
+    fun playAt(e: Episode, chosen: Pair<Streams, Stream>? = null) {
         screen.opened = e.data
         if (reading) { val all = d!!.episodes; nav.push(Screen.Read(t.copy(url = start.url), all, all.indexOf(e), progress?.takeIf { it.data == e.data && !finished(it.positionMs, it.durationMs) }?.positionMs?.toInt() ?: 0)); return }
-        val line = queue(d!!.episodes, e); nav.push(Screen.Play(t.copy(url = start.url), line, line.indexOf(e), progress?.takeIf { it.data == e.data }?.positionMs ?: 0, d?.background)) }
+        val line = queue(d!!.episodes, e); nav.push(Screen.Play(t.copy(url = start.url), line, line.indexOf(e), progress?.takeIf { it.data == e.data }?.positionMs ?: 0, d?.background, chosen = chosen)) }
     val hasTools = episodes.size > 1 || groups.size > 6
     // What comes before the episodes.
     val before = 1 + (if (d?.cast.isNullOrEmpty()) 0 else 1) + (if (groups.size in 2..6) 1 else 0) + (if (hasTools) 1 else 0)
@@ -309,14 +309,17 @@ fun DetailsScreen(screen: Screen.DetailsOf, nav: Nav) {
     val likely = if (d == null) null else if (d.episodes.isEmpty()) d.movieData else (here ?: queue(d.episodes, episodes.first()).firstOrNull { marks[it.id] != 1f })?.data
     LaunchedEffect(likely) { if (likely != null) { delay(900); store.prepare(t, likely) } }
     val hereLine = if (here == null) -1 else lines.indexOfFirst { here in it }
-    fun play() {
+    /** [choose]: held (or right-clicked), its streams are listed here first, and the one picked plays. */
+    fun play(choose: Boolean = false) {
         if (d == null) return
-        if (d.episodes.isEmpty()) nav.push(Screen.Play(t.copy(url = start.url), listOf(Episode(t.name, null, null, d.movieData ?: return, null, null, null)), 0, progress?.positionMs ?: 0, d.background))
-        else {
-            // Where it stands, else the first one not seen yet.
-            val e = d.episodes.firstOrNull { it.data == progress?.data } ?: queue(d.episodes, episodes.first()).let { q -> q.firstOrNull { marks[it.id] != 1f } ?: q.first() }
-            playAt(e); screen.opened = null
+        // Where it stands, else the first one not seen yet.
+        val e = if (d.episodes.isEmpty()) null else d.episodes.firstOrNull { it.data == progress?.data } ?: queue(d.episodes, episodes.first()).let { q -> q.firstOrNull { marks[it.id] != 1f } ?: q.first() }
+        val data = e?.data ?: d.movieData ?: return
+        fun go(chosen: Pair<Streams, Stream>?) {
+            if (e == null) nav.push(Screen.Play(t.copy(url = start.url), listOf(Episode(t.name, null, null, data, null, null, null)), 0, progress?.positionMs ?: 0, d.background, chosen = chosen))
+            else { playAt(e, chosen); screen.opened = null }
         }
+        if (choose) chooseStream(store, nav, scope, t.copy(url = start.url), data, ::go) else go(null)
     }
     Box { Margins(200.dp, 110.dp) { LazyColumn(Modifier.fillMaxSize().ambient(picture), list, contentPadding = PaddingValues(bottom = 60.dp)) {
         item(key = "head") {
@@ -335,6 +338,7 @@ fun DetailsScreen(screen: Screen.DetailsOf, nav: Nav) {
                                 if (reading) { if (d != null && !playable) tr("Nothing to read yet") else progress?.let { p -> (if (p.positionMs > 0 && !p.caughtUp) tr("Continue") else tr("Read")) + (p.episode?.let { "  ·  $it" } ?: "") } ?: tr("Read") }
                                 else if (d != null && !playable) tr("Nothing to play yet") else progress?.let { p -> (if (p.positionMs > 0 && !p.caughtUp) tr("Resume") else tr("Play")) + (place(p.season, p.number)?.let { "  $it" } ?: "") } ?: tr("Play"),
                                 if (reading) Icons.book else Icons.play, Look.Primary, (if (wide) Modifier else Modifier.fillMaxWidth()).focusRequester(first), playable,
+                                onLong = if (reading) null else ({ if (playable) play(choose = true) }),
                             ) { play() }
                         }
                         val kept = store.kept(start)
@@ -677,4 +681,30 @@ private fun TrackerShelves(nav: Nav, t: Tracker, kindWord: String?, shelfWord: S
 fun Nav.openListed(store: Store, t: Title) {
     if (t.explored) { push(Screen.DetailsOf(t)); return }
     stack.clear(); query.setTextAndPlaceCursorAtEnd(t.name); foundOpened = null; searchHere = false; tab = Tab.Search; store.find(t.name, null)
+}
+
+/**
+ * Its streams, listed to pick one from before anything plays. They show as they are found (a source that looks in many
+ * places takes up to a minute), and one may be picked meanwhile; closing the list stops the search.
+ */
+private fun chooseStream(store: Store, nav: Nav, scope: kotlinx.coroutines.CoroutineScope, t: Title, data: String, go: (Pair<Streams, Stream>) -> Unit) {
+    val rows = mutableStateListOf<Pair<String, () -> Unit>>()
+    val found = ArrayList<Stream>(); val subtitles = ArrayList<Subtitle>()
+    var more = false
+    val asking = mutableStateOf(true)
+    val sheet = Sheet(tr("Which stream?"), tr("Asking for its streams"), rows, coming = { asking.value })
+    fun add(l: Stream) {
+        if (found.any { it.url == l.url }) return
+        found += l
+        rows += listOfNotNull(l.name, l.quality.takeIf { it > 0 && !l.name.contains("${it}p", true) }?.let { "${it}p" }).joinToString("  ·  ") to { go(Streams(found.toList(), subtitles.distinctBy { it.url }, more) to l) }
+    }
+    nav.sheet = sheet
+    val job = scope.launch {
+        val got = try { store.linksAsFound(t, data) { l, s -> l?.let(::add); s?.let { subtitles += it } } } catch (e: CancellationException) { throw e } catch (_: Throwable) { null }
+        got?.let { g -> more = g.more; g.subtitles.forEach { subtitles += it }; g.links.forEach(::add) }
+        asking.value = false
+        if (found.isEmpty() && nav.sheet === sheet) { nav.sheet = null; nav.closedSheet++; store.notice = tr("Could not find streams") }
+    }
+    // Closed, or one picked: what is still being looked for isn't wanted.
+    scope.launch { snapshotFlow { nav.sheet === sheet }.first { !it }; job.cancel() }
 }

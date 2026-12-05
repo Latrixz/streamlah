@@ -27,7 +27,7 @@
   <img src="docs/screenshots/phone-details.jpg" alt="A title on a phone" width="30%">
 </p>
 
-StreamLah is a player for **CloudStream extensions**, **Stremio add-ons** and **Nuvio** scrapers, and a reader for **Mihon (Tachiyomi) manga extensions**, made to feel smooth and look good on a phone, a TV with a remote, and a computer with a mouse and keyboard. It has no content of its own: what you watch comes from the extensions you add.
+StreamLah is a player for **CloudStream extensions**, **Stremio add-ons**, **SkyStream plugins** and **Nuvio** scrapers, and a reader for **Mihon (Tachiyomi) manga extensions**, made to feel smooth and look good on a phone, a TV with a remote, and a computer with a mouse and keyboard. It has no content of its own: what you watch comes from the extensions you add.
 
 ## What it does
 
@@ -40,7 +40,8 @@ StreamLah is a player for **CloudStream extensions**, **Stremio add-ons** and **
 
 **Watching**
 - A player built for each platform: ExoPlayer on Android, mpv on Mac, Windows, Linux and iPhone.
-- If a stream fails it tries the next one, then the title's other sources, by itself.
+- If a stream fails it tries the next one, then the title's other sources, by itself. Hold **Play** (or right-click it) to pick a stream yourself, from a list that fills as they're found.
+- **Torrents** play through Real-Debrid, AllDebrid or TorBox with your own key, or with peers through TorrServer on your device once you turn that on (Android, Mac, Windows, Linux).
 - **Skip intro and recap**, "next episode" in the credits, and a countdown to the next episode.
 - **Subtitles**: pick, resize, move, recolour and re-time them; find more online by title; and OpenSubtitles, SubDL and SubSource with your own key.
 - Audio tracks, volume up to 200% with quiet speech brought up, playback speed, picture size and quality choice.
@@ -50,8 +51,8 @@ StreamLah is a player for **CloudStream extensions**, **Stremio add-ons** and **
 **Your things**
 - **Keep watching** that remembers the season, episode and place, and tells you about new episodes.
 - **My list**, sorted by itself into Movies, Series, Anime and Live, and **collections** of your own.
-- **Downloads** for watching without a connection, subtitles included, in a tab of their own.
-- **Profiles** with their own picture, colours, list and history, and an optional PIN.
+- **Downloads** for watching without a connection, subtitles included, in a tab of their own. Files keep their source's name, and on Android they can go in the Download folder, where other apps see them.
+- **Profiles** with their own picture, colours, list and history, extensions of their own or shared, and an optional PIN or password.
 - **Sync**: your Keep watching, list, collections and profiles on all your devices with one code. Works alongside SkyStream Dev.
 - **Watch party**: watch in step with friends, each on their own device, with chat. Rooms are shared with SkyStream Dev.
 - Trakt, Simkl, AniList and MyAnimeList, so what you watch is marked there too.
@@ -98,7 +99,7 @@ On Telegram, send `/install` to the StreamLah Assistant in [t.me/streamlah](http
 
 ## Adding something to watch
 
-StreamLah starts empty. Add extensions in **Settings → Extensions**: a CloudStream repository by its address or short code (for example `csasian` for [CloudStream Asian](https://github.com/Latrixz/cloudstream-asian)), Stremio add-ons by their address, or Nuvio scrapers. Extensions are made by others; StreamLah doesn't host, choose or check what they offer.
+StreamLah starts empty. Add extensions in **Settings → Extensions**: a CloudStream repository by its address or short code (for example `csasian` for [CloudStream Asian](https://github.com/Latrixz/cloudstream-asian)), Stremio add-ons by their address (ones with streams alone, such as Comet or Torrentio, play Explore's films and shows), SkyStream plugins by the address or short code of their list, or Nuvio scrapers. Torrents play through a debrid service you have a key for, or with peers once you turn that on, both under **Settings → Services and keys**. Extensions are made by others; StreamLah doesn't host, choose or check what they offer.
 
 ## Community
 
@@ -111,7 +112,8 @@ StreamLah starts empty. Add extensions in **Settings → Extensions**: a CloudSt
 
 StreamLah stands on the work of others:
 - **[CloudStream](https://github.com/recloudstream/cloudstream)**: its extension system and library, which StreamLah runs so that CloudStream extensions work here.
-- **[SkyStream](https://github.com/akashdh11/skystream)** by akashdh11, and **[SkyStream Dev](https://github.com/Latrixz/skystream-dev)**: StreamLah's engine for CloudStream extensions on computers and iPhone comes from SkyStream, and many ideas come from both.
+- **[SkyStream](https://github.com/akashdh11/skystream)** by akashdh11, and **[SkyStream Dev](https://github.com/Latrixz/skystream-dev)**: StreamLah's engine for CloudStream extensions on computers and iPhone comes from SkyStream, as does what SkyStream's own plugins and Nuvio's scrapers run on, and many ideas come from both.
+- **[TorrServer](https://github.com/YouROK/TorrServer)** and **[anacrolix/torrent](https://github.com/anacrolix/torrent)** for torrents with peers, and **[Mangatan](https://github.com/1Selxo/Mangatan)** and **[openjdk-mobile](https://github.com/openjdk-mobile)** for Java on the iPhone.
 - **[mpv](https://mpv.io/)** and **[MPVKit](https://github.com/mpvkit/MPVKit)**, **[Media3 / ExoPlayer](https://github.com/androidx/media)**, **[FFmpeg](https://ffmpeg.org/)**, **[Compose Multiplatform](https://www.jetbrains.com/compose-multiplatform/)**, **[Coil](https://coil-kt.github.io/coil/)**, **[OkHttp](https://square.github.io/okhttp/)**, and the **OpenJDK** project.
 - **TMDB** and **AniList** for Explore (this product uses the TMDB API but is not endorsed or certified by TMDB), **AniSkip** and **IntroDB** for skipping.
 - **Trakt**, **Simkl**, **AniList** and **MyAnimeList** for keeping track of what you watch. StreamLah uses Trakt but is not endorsed or certified by Trakt.
@@ -123,7 +125,7 @@ No accounts, no ads, no analytics. What StreamLah keeps and sends: [PRIVACY.md](
 
 ## Licence
 
-StreamLah is free software under the **GNU General Public License v3.0** ([LICENSE](LICENSE)), as are CloudStream and SkyStream, whose code it builds on.
+StreamLah is free software under the **GNU General Public License v3.0** ([LICENSE](LICENSE)), as are CloudStream and SkyStream, whose code it builds on. The parts its installers carry that are built elsewhere (the players, TorrServer, the iPhone's Java runtime), their licences and where each one's source is: [SOURCES.md](SOURCES.md).
 
 ## Building it yourself
 

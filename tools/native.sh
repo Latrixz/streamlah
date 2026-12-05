@@ -15,3 +15,5 @@ if [ -n "$ZIG" ] && [ -n "$WV2" ]; then
   cp "$WV2/build/native/x64/WebView2Loader.dll" windows/
 fi
 [ -f windows/streamlah-web.exe ] || echo "No streamlah-web.exe: set ZIG and WV2"
+# Torrents with peers: TorrServer, from SkyStream Dev (tools/torrserver.sh).
+[ -f macos/torrserver ] || sh ../../tools/torrserver.sh || echo "No TorrServer: torrents play only through a debrid service"

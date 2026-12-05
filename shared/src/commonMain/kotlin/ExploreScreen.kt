@@ -125,7 +125,9 @@ fun ExploredScreen(screen: Screen.DetailsOf, nav: Nav) {
     val edge = if (wide) 56.dp else 20.dp
     fun watch(at: Title, from: String) { screen.opened = from; nav.push(Screen.DetailsOf(at.copy(poster = at.poster ?: t.poster))) }
     fun search() { nav.stack.clear(); nav.query.setTextAndPlaceCursorAtEnd(t.name); nav.foundOpened = null; nav.searchHere = false; nav.tab = Tab.Search; store.find(t.name, null) }
-    val found = seeker.found; val best = found.firstOrNull()
+    // The stream add-ons, asked by the title's IMDb id, before the sources that are searched by name.
+    val viaAddons = d?.ids?.get("imdb")?.let { store.viaAddons(t, it) }
+    val found = listOfNotNull(viaAddons) + seeker.found; val best = found.firstOrNull()
     val head = @Composable { m: Modifier ->
         Column(m) {
             Txt(t.name, type.hero, maxLines = 3)

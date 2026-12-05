@@ -50,7 +50,7 @@ fun BoxScope.SheetPanel(sheet: Sheet, nav: Nav, slide: Modifier) {
         else { last[0] = kotlin.time.TimeSource.Monotonic.markNow(); if (k.type == KeyEventType.KeyUp) held[0] = false; true }
     }.onFocusChanged { has = it.hasFocus }, arrangement = Arrangement.spacedBy(8.dp, Alignment.CenterVertically)) {
         Txt(sheet.title, type.title, Modifier.padding(horizontal = 24.dp), maxLines = 3)
-        sheet.note?.let { Txt(it, type.small, Modifier.padding(horizontal = 24.dp), 4) }
+        sheet.note?.takeIf { sheet.coming?.invoke() != false }?.let { Txt(it, type.small, Modifier.padding(horizontal = 24.dp), 4) }
         Margins(60.dp, 60.dp) { LazyColumn(Modifier.weight(1f, fill = false).fillMaxWidth(), rememberLazyListState((sheet.chosen - 2).coerceAtLeast(0)), PaddingValues(24.dp, 10.dp, 24.dp, 10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             items(sheet.actions.size) { line(it) }
         } }

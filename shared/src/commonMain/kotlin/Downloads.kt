@@ -19,8 +19,42 @@ enum class Saved2 { Waiting, Running, Paused, Failed, Done }
     val episode get() = Episode(name, season, number, data, null, null, dub)
     val label get() = if (film) title.name else if (title.type == MangaParts.KIND) name ?: number?.let { tr("Chapter {1}", it) } ?: tr("Chapter") else listOfNotNull(place(season, number), name?.takeIf { it.isNotBlank() && it != title.name }).joinToString("  ·  ").ifEmpty { tr("Episode") }
 }
-/** Where they can be kept. */
-class KeepPlace(val path: String, val label: String)
+/** Where they can be kept; [shared] where other apps see them too (Android's Download folder), so each has a folder named for it. */
+class KeepPlace(val path: String, val label: String, val shared: Boolean = false)
+
+/** What a video's file may end in. */
+internal val videoFileEnds = setOf("mp4", "mkv", "webm", "m4v", "mov", "avi", "ts", "m2ts", "flv", "wmv", "3gp")
+/** A name a file may have on any system: no slashes, colons and the like, and not too long. Nor # or %: a player reads them out of a file:// address. */
+internal fun fileName(s: String, most: Int = 120): String {
+    val t = s.map { if (it < ' ' || it in "/\\:*?\"<>|#%") ' ' else it }.joinToString("").replace(Regex("\\s+"), " ").trim().trim('.').trim()
+    return if (t.length <= most) t else t.take(most).trim()
+}
+/** The name a source gives its file: in its answer's Content-Disposition, else at the end of its (last) address; null where it gives none that is a video's. */
+internal fun sourceName(url: String, disposition: String?): String? {
+    val told = disposition?.let { d ->
+        Regex("filename\\*\\s*=\\s*[^']*'[^']*'([^;]+)", RegexOption.IGNORE_CASE).find(d)?.groupValues?.get(1)?.trim()?.let(::unescape)
+            ?: Regex("filename\\s*=\\s*\"([^\"]+)\"|filename\\s*=\\s*([^;]+)", RegexOption.IGNORE_CASE).find(d)?.let { m -> m.groupValues[1].ifEmpty { m.groupValues[2].trim() } }
+    }
+    val end = unescape(url.substringBefore('#').substringBefore('?').trimEnd('/').substringAfterLast('/'))
+    return listOfNotNull(told, end).map { it.substringAfterLast('/').substringAfterLast('\\').trim() }.firstNotNullOfOrNull { n ->
+        val ext = n.substringAfterLast('.', "").lowercase(); val stem = fileName(n.substringBeforeLast('.'))
+        if (ext in videoFileEnds && stem.isNotEmpty()) "$stem.${n.substringAfterLast('.')}" else null
+    }
+}
+/** The name a saver kept for itself, where it is still one. */
+internal fun keptName(s: String?): String? = s?.trim()?.takeIf { it.isNotEmpty() && '/' !in it && '\\' !in it && it.substringAfterLast('.', "").lowercase() in videoFileEnds }
+/** %20 and the like, back to what they stand for (UTF-8). */
+private fun unescape(s: String): String {
+    if ('%' !in s) return s
+    val out = ArrayList<Byte>(); var i = 0
+    while (i < s.length) {
+        val hex = if (s[i] == '%' && i + 3 <= s.length) s.substring(i + 1, i + 3).takeIf { h -> h.all { it.isDigit() || it.lowercaseChar() in 'a'..'f' } }?.toInt(16) else null
+        if (hex != null) { out += hex.toByte(); i += 3 } else { out += s[i].toString().encodeToByteArray().toList(); i++ }
+    }
+    return out.toByteArray().decodeToString()
+}
+/** The file's name: the source's own, else [fallback] (the title's), with what it is ([ext]) at its end. */
+internal fun videoName(source: String?, fallback: String, ext: String): String = source ?: (fileName(fallback).ifEmpty { "video" } + "." + ext)
 
 fun sizeText(b: Long): String = when { b < 0 -> ""; b < 1_000_000 -> "${b / 1000} KB"; b < 1_000_000_000 -> "${b / 1_000_000} MB"; else -> "${b / 100_000_000 / 10.0} GB" }
 
@@ -53,17 +87,36 @@ class Downloads(private val store: Store, private val platform: Platform, privat
 
     /** [size] 0 for the best there is; [from] names one stream and no other. */
     fun add(t: Title, episodes: List<Episode>, film: Boolean, art: String?, size: Int, from: String? = null) {
-        val base = (store.prefs.downloadPlace?.let { p -> platform.places().firstOrNull { it.path == p } } ?: platform.places().firstOrNull())?.path
-        if (base == null) { store.notice = tr("There is nowhere to keep it"); return }
-        platform.mayNotify()
+        val place = store.prefs.downloadPlace?.let { p -> platform.places().firstOrNull { it.path == p } } ?: platform.places().firstOrNull()
+        if (place == null) { store.notice = tr("There is nowhere to keep it"); return }
+        val base = place.path
+        platform.mayNotify(); platform.mayKeep(place)
         val new = episodes.filter { of(t, it.data).let { d -> d == null || d.state == Saved2.Failed } }
-        all = all.filter { d -> new.none { it.data == d.data && d.title.key == t.key } } + new.map { e ->
+        val kept = all.filter { d -> new.none { it.data == d.data && d.title.key == t.key } }
+        val taken = kept.map { it.dir }.toMutableSet()
+        all = kept + new.map { e ->
             val id = fold(t.key + "|" + e.data)
-            Download(id, t, e.name, e.season, e.number, e.data, e.dub, art, dir = "$base/$id", size = size, from = from, only = from != null, at = platform.now(), film = film)
+            // Where others see them: a folder for the title, and one in it for each episode, named as people would.
+            val dir = if (!place.shared) "$base/$id" else {
+                val top = "$base/" + fileName(t.name, 80).ifEmpty { id }; val tag = fileName(fileTag(t, e.season, e.number, e.name), 80).ifEmpty { id }
+                // Never one inside another's: removing that one would take this with it.
+                fun clash(a: String, b: String) = a == b || a.startsWith("$b/") || b.startsWith("$a/")
+                generateSequence(1) { it + 1 }.map { n -> (if (n == 1) top else "$top ($n)").let { if (film) it else "$it/$tag" } }.first { c -> taken.none { clash(c, it) } }
+            }
+            taken += dir
+            Download(id, t, e.name, e.season, e.number, e.data, e.dub, art, dir = dir, size = size, from = from, only = from != null, at = platform.now(), film = film)
         }
         keep(); pump()
         val manga = t.type == MangaParts.KIND
         store.notice = if (new.isEmpty()) tr("Already there") else if (new.size == 1) tr("Downloading {1}", if (film) t.name else (if (manga) null else place(new[0].season, new[0].number)) ?: new[0].name ?: t.name) else if (manga) tr("Downloading {1} chapters", new.size) else tr("Downloading {1} episodes", new.size)
+    }
+    /** What a file is named where its source gives no name: "Title S01E02 Name", or a film's title. */
+    private fun fileStem(t: Title, season: Int?, number: Int?, name: String?, film: Boolean): String = if (film) t.name else listOf(t.name, fileTag(t, season, number, name)).filter { it.isNotBlank() }.joinToString(" ")
+    /** An episode's part of it: "S01E02 Name"; a chapter's own name. */
+    private fun fileTag(t: Title, season: Int?, number: Int?, name: String?): String {
+        val own = name?.takeIf { it.isNotBlank() && it != t.name }
+        if (t.type == MangaParts.KIND) return own ?: number?.toString().orEmpty()
+        return listOfNotNull(number?.let { n -> (if (season != null && season > 0) "S" + season.toString().padStart(2, '0') else "") + "E" + n.toString().padStart(2, '0') }, own).joinToString(" ")
     }
     private fun fold(x: String): String { var h = 1125899906842597L; for (c in x) h = 31 * h + c.code; return h.toULong().toString(36) }
     fun pause(id: String) { jobs.remove(id)?.cancel(); change(id) { if (it.state == Saved2.Done) it else it.copy(state = Saved2.Paused) }; pump() }
@@ -73,7 +126,12 @@ class Downloads(private val store: Store, private val platform: Platform, privat
     fun remove(ids: Collection<String>) {
         val gone = all.filter { it.id in ids }; val running = gone.mapNotNull { jobs.remove(it.id) }
         all = all.filter { it.id !in ids }; keep()
-        scope.launch { running.forEach { it.cancelAndJoin() }; for (d in gone) platform.deleteTree(d.dir) }
+        val places = platform.places().map { it.path }.toSet()
+        scope.launch {
+            running.forEach { it.cancelAndJoin() }
+            // A title's folder in the Download folder goes with its last episode.
+            for (d in gone) { platform.deleteTree(d.dir); d.dir.substringBeforeLast('/').takeIf { it !in places && places.any { p -> it.startsWith("$p/") } }?.let { platform.deleteIfEmpty(it) } }
+        }
         pump()
     }
 
@@ -143,10 +201,17 @@ class Downloads(private val store: Store, private val platform: Platform, privat
             try {
                 val want = languagesOf[store.prefs.subtitleLang].orEmpty(); val sound = store.prefs.audio?.let { languagesOf[it] }.orEmpty()
                 fun of(l: String, codes: List<String>) = codes.any { l.equals(it, true) || l.startsWith("$it-", true) || l.contains(it, true) && it.length > 3 }
-                val path = platform.save(s, d.dir, size, { type, l -> if (type == "AUDIO") sound.isNotEmpty() && of(l, sound) else of(l, want) || of(l, listOf("en", "english")) }) { bytes, total, part -> scope.launch { if (d(d.id)?.state == Saved2.Running) { change(d.id, false) { it.copy(bytes = bytes, total = total, part = part) }; tell() } } }
+                val stem = fileStem(d.title, d.season, d.number, d.name, d.film)
+                val path = platform.save(s, d.dir, stem, size, { type, l -> if (type == "AUDIO") sound.isNotEmpty() && of(l, sound) else of(l, want) || of(l, listOf("en", "english")) }) { bytes, total, part -> scope.launch { if (d(d.id)?.state == Saved2.Running) { change(d.id, false) { it.copy(bytes = bytes, total = total, part = part) }; tell() } } }
                 // Its subtitles: this person's language, English, and a few others.
                 val mine = got.subtitles.sortedBy { x -> if (of(x.lang, want)) 0 else if (of(x.lang, listOf("en", "english"))) 1 else 2 }.take(8)
-                val texts = mine.mapIndexedNotNull { i, x -> val p = "${d.dir}/text$i"; if (platform.saveText(x, s, p)) SavedText(x.lang, p, x.kind ?: x.url.substringBefore('?').substringAfterLast('.').lowercase().takeIf { it in setOf("srt", "ass", "ssa", "vtt", "ttml") }) else null }
+                // Named as the video is, so other players find them beside it.
+                val video = path.substringAfterLast('/').substringBeforeLast('.').takeIf { !path.endsWith(".m3u8") } ?: fileName(stem).ifEmpty { "video" }
+                val texts = mine.mapIndexedNotNull { i, x ->
+                    val kind = x.kind ?: x.url.substringBefore('?').substringAfterLast('.').lowercase().takeIf { it in setOf("srt", "ass", "ssa", "vtt", "ttml") }
+                    val p = "${d.dir}/$video.$i.${fileName(x.lang, 24).ifEmpty { "text" }}" + (kind?.let { ".$it" } ?: "")
+                    if (platform.saveText(x, s, p)) SavedText(x.lang, p, kind) else null
+                }
                 val bytes = platform.treeBytes(d.dir)
                 change(d.id) { it.copy(state = Saved2.Done, path = path, bytes = bytes, total = bytes, part = 1f, texts = texts, why = null, at = platform.now()) }
                 tell(); store.notice = tr("{1} is downloaded", if (d.film) d.title.name else (d.title.name + "  " + place(d.season, d.number).orEmpty()).trim())

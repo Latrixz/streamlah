@@ -298,7 +298,7 @@ class LooksTest {
                     else -> ExtensionsScreen(remember { Screen.Extensions(kinds[c - 11 - parts.size]) }, n)
                 }
             } }
-            val names = "AniList Apache-2.0 C Cinemeta CloudStream FFmpeg GPL-3.0 LGPL-2.1 Media3 MyAnimeList NewPipeExtractor NextLib Nuvio OpenSubtitles P S Simkl Stremio SubDL SubSource TMDB Trakt".split(" ") + listOf("Anime titles and pictures", "Compose and Compose Multiplatform", "SkyStream's CloudStream engine, by Akash", "This product uses the TMDB API but is not endorsed or certified by TMDB")
+            val names = "AniList Apache-2.0 C Cinemeta CloudStream FFmpeg GPL-3.0 LGPL-2.1 MPL-2.0 TorrServer anacrolix/torrent mpv LGPL OpenJDK libffi MIT AGPL-3.0 Media3 MyAnimeList NewPipeExtractor NextLib Nuvio OpenSubtitles P S Simkl SkyStream Stremio SubDL SubSource TMDB Trakt".split(" ") + listOf("Anime titles and pictures", "Compose and Compose Multiplatform", "GPL-2.0 WITH Classpath-exception-2.0", "openjdk-mobile ios-tools", "SkyStream's CloudStream engine, by Akash", "This product uses the TMDB API but is not endorsed or certified by TMDB")
             assertEquals(emptySet(), all - names.toSet(), "Not in the languages: put these in tr()")
         } finally { Lang.words = emptyMap() }
     }

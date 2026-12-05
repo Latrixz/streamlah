@@ -8,6 +8,8 @@ import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import kotlinx.coroutines.launch
 import androidx.compose.foundation.gestures.animateScrollBy
 import androidx.compose.ui.input.pointer.isSecondaryPressed
+import androidx.compose.ui.input.pointer.isPrimaryPressed
+import androidx.compose.ui.input.pointer.isCtrlPressed
 import androidx.compose.ui.draw.scale
 import androidx.compose.foundation.*
 import androidx.compose.animation.core.animateFloat
@@ -104,8 +106,9 @@ fun Modifier.pressable(radius: Dp = 10.dp, ring: Color = Ink.pandan, onFocus: ((
             }
         } else Modifier.pointerInput(Unit) {
             awaitPointerEventScope {
-                while (true) { val e = awaitPointerEvent(); when (e.type) {
-                    PointerEventType.Press -> if (e.buttons.isSecondaryPressed) long?.let { e.changes.forEach { c -> c.consume() }; it() }
+                // Before the click sees it: Control-click is a Mac's right click, and the click mustn't happen as well.
+                while (true) { val e = awaitPointerEvent(PointerEventPass.Initial); when (e.type) {
+                    PointerEventType.Press -> if (e.buttons.isSecondaryPressed || e.buttons.isPrimaryPressed && e.keyboardModifiers.isCtrlPressed) long?.let { e.changes.forEach { c -> c.consume() }; it() }
                     PointerEventType.Enter -> if (state.intValue == 0 || !platform.keyed) { state.intValue = 1; onFocus?.invoke() }
                     PointerEventType.Exit -> if (state.intValue == 1) state.intValue = 0
                 } }
@@ -188,6 +191,8 @@ fun Poster(t: Title, w: Dp, h: Dp, modifier: Modifier = Modifier, url: String? =
     // The picture, and the size it was fitted to.
     val shown = remember(url) { mutableStateOf<Pair<ShaderBrush, Size>?>(null) }
     val fade = remember(url) { mutableFloatStateOf(1f) }
+    // No picture to be had (none given, or it wouldn't load twice): our own stands in, with the title's name.
+    val missing = remember(url) { mutableStateOf(url == null) }
     val store = LocalStore.current
     val pw = with(density) { w.toPx() }; val ph = with(density) { h.toPx() }
     // A window that grows or shrinks changes them, too.
@@ -195,7 +200,11 @@ fun Poster(t: Title, w: Dp, h: Dp, modifier: Modifier = Modifier, url: String? =
         if (url == null) return@LaunchedEffect
         if (shown.value != null) delay(180)
         val request = ImageRequest.Builder(context).poster(t, url).size(pw.toInt(), ph.toInt()).scale(Scale.FILL).lean().build()
-        val result = SingletonImageLoader.get(context).execute(request) as? SuccessResult ?: return@LaunchedEffect
+        // A site that turns away many pictures at once often gives one a moment later: one more try.
+        val result = SingletonImageLoader.get(context).execute(request) as? SuccessResult
+            ?: run { delay(3_000); SingletonImageLoader.get(context).execute(request) as? SuccessResult }
+            ?: run { if (shown.value == null) missing.value = true; return@LaunchedEffect }
+        missing.value = false
         val image = result.image
         val bitmap = image.asSoftwareBitmap()
         val k = maxOf(pw / bitmap.width, ph / bitmap.height)
@@ -212,16 +221,44 @@ fun Poster(t: Title, w: Dp, h: Dp, modifier: Modifier = Modifier, url: String? =
             while (fade.floatValue < 1f) withFrameNanos { fade.floatValue = ((it - start) / 180_000_000f).coerceAtMost(1f) }
         }
     }
+    val none = missing.value && shown.value == null
     Box(modifier.size(w, h).drawBehind {
         val r = CornerRadius(radius.toPx())
         val (brush, of) = shown.value ?: (null to size)
         val a = fade.floatValue
-        if (brush == null || a < 1f) drawRoundRect(if (Ink.light) Ink.line else Ink.raised, cornerRadius = r)
+        if (none) drawRoundRect(placeholderBrush(t.name, size), cornerRadius = r)
+        else if (brush == null || a < 1f) drawRoundRect(if (Ink.light) Ink.line else Ink.raised, cornerRadius = r)
         if (brush == null) {}
         else if (abs(of.width - size.width) < 1.5f && abs(of.height - size.height) < 1.5f) drawRoundRect(brush, cornerRadius = r, alpha = a)
         // Stretched, until it is fitted to this size.
         else { val x = size.width / of.width; val y = size.height / of.height; scale(x, y, Offset.Zero) { drawRoundRect(brush, size = of, cornerRadius = CornerRadius(r.x / x, r.y / y), alpha = a) } }
-    })
+    }) { if (none) PosterStandIn(t.name, w, h) }
+}
+
+/** A soft two-colour wash, its colour picked by [name], so a row of titles without pictures isn't all one colour. */
+private fun placeholderBrush(name: String, size: Size): Brush {
+    val hue = ((name.hashCode() and 0x7fffffff) % 360).toFloat()
+    val light = Ink.light
+    val a = Color.hsl(hue, .38f, if (light) .82f else .24f)
+    val b = Color.hsl((hue + 40f) % 360f, .42f, if (light) .70f else .14f)
+    return Brush.linearGradient(listOf(a, b), Offset.Zero, Offset(size.width, size.height))
+}
+
+/** What stands in for a picture: the StreamLah mark, faint, and the title's name where there is room for it. */
+@Composable
+private fun PosterStandIn(name: String, w: Dp, h: Dp) {
+    val light = Ink.light
+    val ink = if (light) Color(0xFF0B0C0F) else Color(0xFFF5F1E8)
+    val mark = remember(light) { markVector(ink.copy(alpha = .16f)) }
+    val small = minOf(w, h)
+    Box(Modifier.size(w, h)) {
+        Image(rememberVectorPainter(mark), null, Modifier.align(if (h >= 90.dp) Alignment.TopStart else Alignment.Center)
+            .padding(if (h >= 90.dp) small * .1f else 0.dp).size(small * if (h >= 90.dp) .32f else .5f))
+        if (h >= 90.dp && w >= 60.dp && name.isNotBlank()) Txt(
+            name, LocalType.current.label.copy(color = ink.copy(alpha = .9f), fontWeight = FontWeight.Bold),
+            Modifier.align(Alignment.BottomStart).padding(horizontal = small * .09f, vertical = small * .1f), if (h >= 180.dp) 4 else 3,
+        )
+    }
 }
 
 /** A word on a picture's corner; amber for a copy filmed in a cinema. */
@@ -259,12 +296,12 @@ fun PosterCard(t: Title, w: Dp, modifier: Modifier = Modifier, progress: Float? 
 enum class Look { Primary, Plain, Quiet }
 
 @Composable
-fun Button(text: String, icon: ImageVector? = null, look: Look = Look.Plain, modifier: Modifier = Modifier, enabled: Boolean = true, onClick: () -> Unit) {
+fun Button(text: String, icon: ImageVector? = null, look: Look = Look.Plain, modifier: Modifier = Modifier, enabled: Boolean = true, onLong: (() -> Unit)? = null, onClick: () -> Unit) {
     val type = LocalType.current
     // Disabled keeps the focus: a remote waiting on it is not thrown elsewhere when it wakes.
     val fg = if (!enabled) Ink.mute else if (look == Look.Primary) Ink.on else Ink.ivory
     Row(
-        modifier.pressable(24.dp, if (look == Look.Primary) Ink.ivory else Ink.pandan, onClick = { if (enabled) onClick() })
+        modifier.pressable(24.dp, if (look == Look.Primary) Ink.ivory else Ink.pandan, onLong = onLong?.let { l -> { if (enabled) l() } }, onClick = { if (enabled) onClick() })
             .background(if (!enabled) Ink.line else when (look) { Look.Primary -> Ink.pandan; Look.Plain -> Ink.raised; Look.Quiet -> Color.Transparent }, RoundedCornerShape(24.dp))
             .height(46.dp).padding(horizontal = 20.dp),
         Arrangement.spacedBy(9.dp, Alignment.CenterHorizontally), Alignment.CenterVertically,

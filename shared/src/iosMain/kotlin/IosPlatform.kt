@@ -125,6 +125,8 @@ class IosPlatform(private val scope: CoroutineScope) : Platform {
     override suspend fun pictureBytes() = withContext(Dispatchers.Default) { pictures.diskCache?.size ?: 0L }
     override suspend fun clearPictures() { withContext(Dispatchers.Default) { pictures.diskCache?.clear(); pictures.memoryCache?.clear() } }
     private val scripts by lazy { scripts() }
+    override suspend fun sky(setup: List<String>, code: String, call: String, timeoutMs: Long) = scripts.sky(setup, code, call, timeoutMs)
+    override suspend fun readBytes(path: String) = withContext(Dispatchers.Default) { hereNow(path).toPath().let { p -> if (files.exists(p)) files.read(p) { readByteArray() } else null } }
     override suspend fun nuvio(polyfill: String, code: String, id: String, settings: String, tmdbKey: String, call: String, timeoutMs: Long) = scripts.nuvio(polyfill, code, id, settings, tmdbKey, call, timeoutMs)
 
     private var playing = false; private var light = false; private var hidden = false
@@ -229,9 +231,9 @@ class IosPlatform(private val scope: CoroutineScope) : Platform {
 
     private val saver = IosSaver()
     private suspend fun relay(url: String, headers: Map<String, String>, of: String, always: Boolean = false) = engineRelay(::engine, url, headers, of, always)
-    override suspend fun save(stream: Stream, dir: String, most: Int, wants: (String, String) -> Boolean, told: (Long, Long, Float) -> Unit): String {
+    override suspend fun save(stream: Stream, dir: String, name: String, most: Int, wants: (String, String) -> Boolean, told: (Long, Long, Float) -> Unit): String {
         val h = requestHeaders(stream.headers, emptyMap(), AGENT)
-        return saver.save(relay(stream.url, h, stream.url) ?: stream.url, stream.type == "M3U8", h, hereNow(dir).toPath(), most, 4, wants, told).toString()
+        return saver.save(relay(stream.url, h, stream.url) ?: stream.url, stream.type == "M3U8", h, hereNow(dir).toPath(), name, most, 4, wants, told).toString()
     }
     override suspend fun saveText(text: Subtitle, of: Stream, path: String): Boolean {
         val ways = subtitleHeaders(text.headers, of.headers, emptyList())

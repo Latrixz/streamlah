@@ -22,11 +22,11 @@ internal class Saver(http: OkHttpClient, private val hook: (String) -> Intercept
         val own = hook(url) ?: return client
         return client.newBuilder().addInterceptor { x -> try { own.intercept(x) } catch (e: IOException) { throw e } catch (t: Throwable) { throw IOException(t) } }.build()
     }
-    /** Returns the file to play. [wants]: whether the sound or subtitles of a language are kept, too. */
-    suspend fun save(url: String, hls: Boolean, headers: Map<String, String>, dir: File, most: Int, parallel: Int, wants: (String, String) -> Boolean, told: (Long, Long, Float) -> Unit): File {
+    /** Returns the file to play, named as its source names it, else [name]. [wants]: whether the sound or subtitles of a language are kept, too. */
+    suspend fun save(url: String, hls: Boolean, headers: Map<String, String>, dir: File, name: String, most: Int, parallel: Int, wants: (String, String) -> Boolean, told: (Long, Long, Float) -> Unit): File {
         withContext(Dispatchers.IO) { if (!dir.isDirectory && !dir.mkdirs()) throw SaveError(tr("The folder can't be written to")) }
         val c = withContext(Dispatchers.IO) { clientFor(url) }
-        return if (hls) list(c, url, headers, dir, most, parallel, wants, told) else file(c, url, headers, dir, most, parallel, wants, told)
+        return if (hls) list(c, url, headers, dir, most, parallel, wants, told) else file(c, url, headers, dir, name, most, parallel, wants, told)
     }
     private fun ask(c: OkHttpClient, url: HttpUrl, headers: Map<String, String>, from: Long = 0, length: Long = -1): Response {
         val r = Request.Builder().url(url); headers.forEach { (k, v) -> if (!k.equals("range", true)) r.header(k, v) }
@@ -49,9 +49,10 @@ internal class Saver(http: OkHttpClient, private val hook: (String) -> Intercept
     /** Refused for good: the links have aged, or it isn't there. */
     private fun ok(r: Response): Response { if (r.code in setOf(401, 403, 404, 410, 451)) { r.close(); throw SaveError(tr("The server refused it ({1})", r.code), stale = true) }; if (!r.isSuccessful) { r.close(); throw IOException("HTTP ${r.code}") }; return r }
 
-    private suspend fun file(c: OkHttpClient, url: String, headers: Map<String, String>, dir: File, most: Int, parallel: Int, wants: (String, String) -> Boolean, told: (Long, Long, Float) -> Unit): File {
-        dir.listFiles()?.firstOrNull { it.name.startsWith("video.") && it.extension != "part" }?.let { return it }
-        val part = File(dir, "video.part"); val size = File(dir, "size")
+    private suspend fun file(c: OkHttpClient, url: String, headers: Map<String, String>, dir: File, name: String, most: Int, parallel: Int, wants: (String, String) -> Boolean, told: (Long, Long, Float) -> Unit): File {
+        dir.listFiles()?.firstOrNull { it.isFile && it.extension.lowercase() in videoFileEnds }?.let { return it }
+        // The name it will have, told by the first answer: kept, as a later one (a range of it) may not tell it.
+        val part = File(dir, "video.part"); val size = File(dir, "size"); val named = File(dir, "name")
         var ext = "mp4"; var list = false; var total = -1L; var idle = 0
         while (true) {
             val before = part.length()
@@ -71,6 +72,7 @@ internal class Saver(http: OkHttpClient, private val hook: (String) -> Intercept
                         val same = from == 0L || size.takeIf { it.exists() }?.readText()?.toLongOrNull() == total
                         if (!same) { part.delete(); throw IOException("changed") }
                         size.writeText("$total")
+                        if (from == 0L || !named.exists()) named.writeText(videoName(sourceName(r.request.url.toString(), r.header("Content-Disposition")) ?: sourceName(url, null), name, ext))
                         RandomAccessFile(part, "rw").use { f ->
                             if (from == 0L) f.setLength(0) else f.seek(from)
                             val b = ByteArray(128 * 1024); var at = from; var last = 0L
@@ -84,7 +86,8 @@ internal class Saver(http: OkHttpClient, private val hook: (String) -> Intercept
             } catch (e: SaveError) { throw e } catch (e: IOException) { if (full(e)) throw SaveError(tr("There is no room left"), full = true); if (part.length() > before) idle = 0; if (++idle > 6) throw e }
             delay(minOf(800L shl idle.coerceAtMost(4), 10_000))
         }
-        val done = File(dir, "video.$ext"); done.delete(); if (!part.renameTo(done)) throw SaveError(tr("The file couldn't be kept")); size.delete()
+        val done = File(dir, keptName(named.takeIf { it.exists() }?.readText()) ?: videoName(null, name, ext))
+        done.delete(); if (!part.renameTo(done)) throw SaveError(tr("The file couldn't be kept")); size.delete(); named.delete()
         told(done.length(), done.length(), 1f)
         return done
     }

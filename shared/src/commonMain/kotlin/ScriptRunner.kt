@@ -19,8 +19,28 @@ interface ScriptWorld {
 
 /** Runs scripts people add: in an engine of their own, with the web and nothing of this device. */
 class ScriptRunner(private val on: CoroutineDispatcher, private val world: () -> ScriptWorld) {
+    /** What scripts write to their console, where someone listens (tests). */
+    var heard: ((String) -> Unit)? = null
     /** What a Nuvio scraper answers: {"streams":[…]}, {"layout":[…]} or {"error":…}. */
-    suspend fun nuvio(polyfill: String, code: String, id: String, settings: String, tmdbKey: String, call: String, timeoutMs: Long): String {
+    suspend fun nuvio(polyfill: String, code: String, id: String, settings: String, tmdbKey: String, call: String, timeoutMs: Long): String =
+        run(listOf(polyfill.replace("__NUVIO_SCRAPER_ID__", quote(id)).replace("__NUVIO_SETTINGS__", settings).replace("__NUVIO_TMDB_KEY__", quote(tmdbKey)), TIMERS,
+            "var module = { exports: {} };\nvar exports = module.exports;\n(function() {\n$code\n})();", call), "nuvio_result", timeoutMs) { _, _ -> null }
+
+    /**
+     * A SkyStream plugin's answer to one call: {"value":…} or {"error":…}, with "prefs", what it set of its own
+     * (a key to null where it was taken away). [setup] is nuvio.js and sky.js, ready to run.
+     */
+    suspend fun sky(setup: List<String>, code: String, call: String, timeoutMs: Long): String {
+        val set = LinkedHashMap<String, JsonElement>()
+        val answer = run(setup + TIMERS + wrap(code) + call, "sky_result", timeoutMs) { channel, text ->
+            if (channel == "sky_pref") { val o = obj(text); o["key"]?.jsonPrimitive?.contentOrNull?.let { set[it] = o["value"] ?: JsonNull } }
+            null
+        }
+        val o = runCatching { lax.parseToJsonElement(answer).jsonObject }.getOrElse { buildJsonObject { put("error", "It gave no answer") } }
+        return JsonObject(o + ("prefs" to JsonObject(set))).toString()
+    }
+
+    private suspend fun run(scripts: List<String>, done: String, timeoutMs: Long, other: (channel: String, text: String) -> Any?): String {
         val result = CompletableDeferred<String>()
         val world = world()
         val js = QuickJs.create(on)
@@ -29,11 +49,11 @@ class ScriptRunner(private val on: CoroutineDispatcher, private val world: () ->
             js.defineBinding("__host", FunctionBinding<Any?> { a ->
                 val channel = a[0].toString(); val text = a.getOrNull(1)?.toString() ?: "{}"
                 when {
-                    channel == "nuvio_result" -> { result.complete(text); null }
-                    channel == "nuvio_log" -> null
+                    channel == done -> { result.complete(text); null }
+                    channel == "nuvio_log" -> { heard?.invoke(text); null }
                     channel == "nuvio_crypto" -> world.crypto(obj(text))
                     channel.startsWith("nuvio_dom_") -> world.page(channel.removePrefix("nuvio_dom_"), obj(text))
-                    else -> null
+                    else -> other(channel, text)
                 }
             })
             js.defineBinding("__hostFetch", AsyncFunctionBinding<Any?> { a -> world.fetch(obj(a[0].toString())) })
@@ -42,10 +62,7 @@ class ScriptRunner(private val on: CoroutineDispatcher, private val world: () ->
                 val run = launch(on) {
                     try {
                         js.evaluate<Any?>(BRIDGE)
-                        js.evaluate<Any?>(polyfill.replace("__NUVIO_SCRAPER_ID__", quote(id)).replace("__NUVIO_SETTINGS__", settings).replace("__NUVIO_TMDB_KEY__", quote(tmdbKey)))
-                        js.evaluate<Any?>(TIMERS)
-                        js.evaluate<Any?>("var module = { exports: {} };\nvar exports = module.exports;\n(function() {\n$code\n})();")
-                        js.evaluate<Any?>(call)
+                        for (s in scripts) js.evaluate<Any?>(s)
                         result.complete("""{"error":"It gave no answer"}""")
                     } catch (e: CancellationException) { throw e } catch (t: Throwable) { result.complete(buildJsonObject { put("error", t.message ?: t::class.simpleName) }.toString()) }
                 }
@@ -59,6 +76,9 @@ class ScriptRunner(private val on: CoroutineDispatcher, private val world: () ->
     private fun obj(text: String) = lax.parseToJsonElement(text).jsonObject
 
     companion object {
+        /** A plugin's code, as SkyStream runs it: in a function of its own, its four calls taken from it. */
+        fun wrap(code: String) = "globalThis.__sky_exports = (function () {\nvar manifest = globalThis.manifest;\n$code\n;return { " +
+            listOf("getHome", "search", "load", "loadStreams", "getSettings", "getProviders").joinToString(", ") { "$it: typeof $it !== 'undefined' ? $it : globalThis.$it" } + " };\n})();"
         private const val BRIDGE = """
 globalThis.sendMessage = function (channel, text) {
   if (channel === 'nuvio_fetch') {

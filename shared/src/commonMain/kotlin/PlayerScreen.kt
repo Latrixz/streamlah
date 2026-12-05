@@ -38,6 +38,7 @@ import androidx.compose.ui.input.key.*
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
@@ -108,10 +109,21 @@ fun PlayerScreen(s: Screen.Play, nav: Nav) {
     var refresh by remember { mutableIntStateOf(0) }
     var lastAt by remember { mutableLongStateOf(s.startMs) }
     // What the person picked plays at its own size; left to itself, a stream that offers several is held to the size set.
+    // A torrent is made playable first (a debrid service's link, or this device's server); one that can't be counts as failed.
+    var unopened by remember { mutableIntStateOf(0) }
+    var making by remember { mutableStateOf<Job?>(null) }
+    DisposableEffect(Unit) { onDispose { making?.cancel(); store.scope.launch { store.torrents.letGo() } } }
     fun start(got: Streams, a: Attempt, at: Long, chosen: Boolean = false) {
         attempt = a; pick = a.stream; lastAt = at
         chosenSubtitle = false; chosenAudio = false
-        player.open(got.links[a.stream], got.subtitles, at, a.software, if (!chosen) most else 0, got.links)
+        making?.cancel(); making = null
+        val s0 = got.links[a.stream]
+        if (!s0.torrent) { player.open(s0, got.subtitles, at, a.software, if (!chosen) most else 0, got.links); return }
+        player.pause()
+        making = scope.launch {
+            val ready = try { store.torrents.playable(s0) } catch (e: CancellationException) { throw e } catch (t: Throwable) { store.notice = t.message ?: tr("That one didn't play. Trying the next"); unopened++; return@launch }
+            player.open(ready, got.subtitles, at, a.software, if (!chosen) most else 0, got.links)
+        }
     }
     // 0: the source's own. 1: what it knows elsewhere. 2: the other sources installed.
     var stage by remember { mutableIntStateOf(0) }
@@ -141,27 +153,35 @@ fun PlayerScreen(s: Screen.Play, nav: Nav) {
     LaunchedEffect(episode.data, refresh) {
         error = null; streams = null; stage = 0; pick = 0; tried.clear(); player.pause(); skipped = null; noNext = false
         try {
-            val got = store.streams(s.title, episode.data)
-            val list = ranked(kept(got.links, asked, prefs.hide), most)
+            // Picked before it opened: what was listed then, and that one first.
+            val given = s.chosen?.takeIf { episode.data == s.opening && refresh == 0 }
+            val got = given?.first ?: store.streams(s.title, episode.data)
+            val list = ranked(kept(got.links, asked, prefs.hide), most).let { l -> if (given == null) l else listOf(given.second) + l.filter { it.url != given.second.url } }
             if (list.isEmpty()) { streams = got; if (lookElsewhere()) streams?.let { start(it, Attempt(0, prefs.software), if (episode.data == s.opening) s.startMs else 0) } else error = tr("No streams found, here or in your other sources.") }
             else {
                 val at = if (refresh > 0) lastAt else if (episode.data == s.opening) s.startMs else 0
                 streams = got.copy(links = list)
                 val other = prefs.player
-                away = other != null && store.platform.playElsewhere(list[0], got.subtitles, s.title.name, at, other) { stopped, of -> if (stopped > 0 && of > 0) store.watched(s.title, episode, stopped, of); nav.pop() }
-                if (other != null && !away) store.notice = tr("Your player isn't here any more, so it plays here")
-                if (!away) start(got.copy(links = list), Attempt(0, prefs.software), at)
+                // Another app is handed a link it can open: a torrent's, once made.
+                val first = if (other != null && list[0].torrent) try { store.torrents.playable(list[0]) } catch (e: CancellationException) { throw e } catch (_: Throwable) { null } else list[0]
+                away = other != null && first != null && store.platform.playElsewhere(first, got.subtitles, s.title.name, at, other) { stopped, of -> if (stopped > 0 && of > 0) store.watched(s.title, episode, stopped, of); nav.pop() }
+                if (other != null && first != null && !away) store.notice = tr("Your player isn't here any more, so it plays here")
+                if (!away) start(got.copy(links = list), Attempt(0, prefs.software), at, chosen = given != null)
             }
         } catch (e: CancellationException) { throw e } catch (t: Throwable) {
             store.checkClock()
             // It can't be reached, or gave up: another source may have it.
             if (streams == null && lookElsewhere()) streams?.let { start(it, Attempt(0, prefs.software), if (episode.data == s.opening) s.startMs else 0) }
-            else error = if (t.message?.contains("resolve host") == true) tr("There is no connection, or the source's site can't be found.") else t.message ?: tr("Could not find streams")
+            // Ours are said in every language; a source's own failure (an empty address, a page it no longer reads) isn't shown as it is.
+            else error = if (t.message?.contains("resolve host") == true) tr("There is no connection, or the source's site can't be found.") else (t as? EngineError)?.message ?: tr("Could not find streams")
         }
     }
     // A stream that fails gives way to the next way of playing, where it stopped; links may also have gone stale once.
     LaunchedEffect(player) {
-        snapshotFlow { player.failure }.collect { why ->
+        var heard = unopened
+        snapshotFlow { player.failure to unopened }.collect { (failed, u) ->
+            val why = failed ?: if (u != heard) Failure.Other else null
+            heard = u
             val list = streams ?: return@collect
             if (why == null) return@collect
             val at = maxOf(player.positionMs, lastAt)
@@ -493,7 +513,7 @@ private fun Opening(s: Screen.Play, e: Episode, streams: Streams?, attempt: Atte
         if (links.size < 2 || away) return@LaunchedEffect
         delay(150)
         val turn = kotlinx.coroutines.sync.Semaphore(3)
-        for (i in links.indices.filter { it != attempt.stream }.take(8)) launch { turn.withPermit { reach[i] = Reach.Asking; reach[i] = store.platform.reach(links[i]) } }
+        for (i in links.indices.filter { it != attempt.stream && !links[it].torrent }.take(8)) launch { turn.withPermit { reach[i] = Reach.Asking; reach[i] = store.platform.reach(links[i]) } }
     }
     val rows = if (wide) 4 else 5
     val dark = remember { androidx.compose.ui.graphics.Shadow(Color(0xCC000000), Offset(0f, 1f), 8f) }
@@ -507,6 +527,7 @@ private fun Opening(s: Screen.Play, e: Episode, streams: Streams?, attempt: Atte
             Txt(
                 when {
                     away -> tr("Playing in another app")
+                    store.torrents.doing != null -> store.torrents.doing!!
                     looking -> store.asking ?: tr("Its own didn't play. Looking in other sources")
                     streams == null -> store.asking ?: tr("Asking {1} for streams", source)
                     attempt.software -> tr("Switching to software decoding")

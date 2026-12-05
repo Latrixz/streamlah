@@ -251,8 +251,24 @@ class Trackers(private val platform: Platform, private val scope: CoroutineScope
         if (p.status != null && p.status != planned && (p.at ?: 0) >= n) return true
         return set(if (p.total != null && n >= p.total) done else if (p.status == "REPEATING") "REPEATING" else current, n)
     }
+    /** Trakt's own word on whether a title is anime (its genres), kept by title; null where it didn't answer. */
+    private val traktSays = HashMap<String, Boolean>()
+    private suspend fun traktAnime(w: Watch): Boolean? {
+        val (by, id) = w.ids["imdb"]?.let { "imdb" to it } ?: w.ids["tmdb"]?.let { "tmdb" to it } ?: return false
+        val kind = if (w.film) "movie" else "show"; val key = "$by/$id/$kind"
+        traktSays[key]?.let { return it }
+        val a = ask(Tracker.Trakt, "https://api.trakt.tv/search/$by/$id?type=$kind&extended=full", null)?.takeIf { it.ok } ?: return null
+        val found = runCatching { (lax.parseToJsonElement(a.text) as? JsonArray)?.firstOrNull()?.o()?.get(kind).o() }.getOrNull()
+        return ((found?.get("genres") as? JsonArray).orEmpty().any { (it as? JsonPrimitive)?.contentOrNull == "anime" }).also { traktSays[key] = it }
+    }
     private suspend fun tell(t: Tracker, w: Watch, ids: Ids, what: String, progress: Float): Told {
-        if (t.choices && w.kind in logins[t]?.not.orEmpty()) return Told.NotTheirs
+        if (t.choices) {
+            val not = logins[t]?.not.orEmpty()
+            // Sources often list anime as a series, with no anime list's number: what the numbers found say, and Trakt's own genres, tell.
+            val kind = if ("mal" in ids.all || "anilist" in ids.all) Kindof.Anime else w.kind
+            if (kind in not) return Told.NotTheirs
+            if (Kindof.Anime in not && kind != Kindof.Anime && t == Tracker.Trakt && !w.manga) when (traktAnime(w)) { true -> return Told.NotTheirs; null -> return Told.No; false -> {} }
+        }
         if (!theirs(t, w, ids)) return if (ids.failed && (t == Tracker.AniList || t == Tracker.Mal) && t.id !in ids.all) Told.No else Told.NotTheirs
         val ok = when (t) {
             Tracker.Trakt -> trakt(if (what == "watched") "stop" else what, w, if (what == "watched") 1f else progress)

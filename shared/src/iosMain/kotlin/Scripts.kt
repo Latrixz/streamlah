@@ -101,6 +101,7 @@ internal class Pages {
             "text" -> if (p == null) "" else if (nodes.isEmpty()) p.doc.body().wholeText() else nodes.joinToString("") { p.nodes[it]?.wholeText().orEmpty() }
             "html" -> o.s("node").orEmpty().let { n -> if (p == null) "" else if (n.isEmpty()) p.doc.outerHtml() else p.nodes[n]?.html().orEmpty() }
             "attr" -> p?.nodes?.get(o.s("node").orEmpty())?.let { e -> e.attr(o.s("name").orEmpty()) }.orEmpty()
+            "outer" -> o.s("node").orEmpty().let { n -> if (p == null) "" else if (n.isEmpty()) p.doc.outerHtml() else p.nodes[n]?.outerHtml().orEmpty() }
             else -> ""
         }
     }

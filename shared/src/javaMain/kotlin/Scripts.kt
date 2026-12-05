@@ -44,6 +44,8 @@ class Scripts(base: OkHttpClient) {
         override fun close() = web.close()
     } }
     /** What a Nuvio scraper answers: {"streams":[…]}, {"layout":[…]} or {"error":…}. */
+    var heard by runner::heard
+    suspend fun sky(setup: List<String>, code: String, call: String, timeoutMs: Long) = runner.sky(setup, code, call, timeoutMs)
     suspend fun nuvio(polyfill: String, code: String, id: String, settings: String, tmdbKey: String, call: String, timeoutMs: Long) = runner.nuvio(polyfill, code, id, settings, tmdbKey, call, timeoutMs)
 }
 
@@ -127,6 +129,7 @@ internal class Pages {
             "text" -> if (p == null) "" else if (nodes.isEmpty()) p.doc.body().wholeText() else nodes.joinToString("") { p.nodes[it]?.wholeText().orEmpty() }
             "html" -> o.s("node").orEmpty().let { n -> if (p == null) "" else if (n.isEmpty()) p.doc.outerHtml() else p.nodes[n]?.html().orEmpty() }
             "attr" -> p?.nodes?.get(o.s("node").orEmpty())?.let { e -> e.attr(o.s("name").orEmpty()) }.orEmpty()
+            "outer" -> o.s("node").orEmpty().let { n -> if (p == null) "" else if (n.isEmpty()) p.doc.outerHtml() else p.nodes[n]?.outerHtml().orEmpty() }
             else -> ""
         }
     }

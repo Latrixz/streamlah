@@ -178,7 +178,15 @@ fun main(args: Array<String>) {
                 darkTitle(w)
             }
             // Windows: the screen filled without Java's own full screen (see windowsFull).
-            if (!mac && !linux) LaunchedEffect(store.prefs.fullScreen, platform.full, platform.floating) { windowsFull(w, !platform.floating && (store.prefs.fullScreen || platform.full)) }
+            // Not before Windows has put the window where it goes: at the start (Full screen in Settings) it was put back
+            // in its usual place and size, without its title bar (reported). Then once more, in case it moved it after.
+            if (!mac && !linux) LaunchedEffect(store.prefs.fullScreen, platform.full, platform.floating) {
+                val on = !platform.floating && (store.prefs.fullScreen || platform.full)
+                while (!w.isShowing) delay(50)
+                if (on) delay(300)
+                windowsFull(w, on)
+                if (on) { delay(1500); windowsFull(w, true) }
+            }
             platform.window = w
             // Picture in picture: the window itself, small and over the others in a corner, then back as it was.
             val was = remember { arrayOfNulls<Any>(3) }

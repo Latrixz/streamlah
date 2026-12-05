@@ -22,7 +22,7 @@ enum class Part(val word: String) { Player("Player"), Sync("Sync"), Trackers("Tr
 
 private val licences = listOf(
     "TMDB" to "This product uses the TMDB API but is not endorsed or certified by TMDB", "AniList" to "Anime titles and pictures",
-    "SkyStream's CloudStream engine, by Akash" to "GPL-3.0", "CloudStream" to "GPL-3.0", "NextLib" to "GPL-3.0", "FFmpeg" to "LGPL-2.1", "NewPipeExtractor" to "GPL-3.0", "Media3" to "Apache-2.0", "Compose and Compose Multiplatform" to "Apache-2.0",
+    "SkyStream's CloudStream engine, by Akash" to "GPL-3.0", "CloudStream" to "GPL-3.0", "NextLib" to "GPL-3.0", "FFmpeg" to "LGPL-2.1", "TorrServer" to "GPL-3.0", "anacrolix/torrent" to "MPL-2.0", "mpv" to "LGPL", "OpenJDK" to "GPL-2.0 WITH Classpath-exception-2.0", "openjdk-mobile ios-tools" to "AGPL-3.0", "libffi" to "MIT", "NewPipeExtractor" to "GPL-3.0", "Media3" to "Apache-2.0", "Compose and Compose Multiplatform" to "Apache-2.0",
     "Kotlin, coroutines, serialization" to "Apache-2.0", "OkHttp and Okio" to "Apache-2.0", "Coil" to "Apache-2.0", "NiceHttp" to "Apache-2.0", "Jackson" to "Apache-2.0", "Gson" to "Apache-2.0", "jsoup" to "MIT", "AndroidX" to "Apache-2.0",
     "Bricolage Grotesque" to "OFL-1.1", "Figtree" to "OFL-1.1",
 )
@@ -60,15 +60,17 @@ fun SettingsScreen(nav: Nav) {
         item { Pick(tr("Watch party"), store.party.active, value = store.party.code?.let { prettyParty(it) } ?: tr("Off"), note = tr("Watch in step with others, each on their own device"), modifier = if (nav.setting == "Watch party") Modifier.focusRequester(nav.entry) else Modifier) { nav.setting = tr("Watch party"); nav.partyPlay = null; nav.party = PartyView.Room } }
         part(tr("Extensions"))
         val isManga = { i: Installed -> i.info.tvTypes == listOf(MangaParts.KIND) }
-        val mine = store.saved.installed.count { !isManga(it) }; val newer = store.updates
+        val isSky = { i: Installed -> i.sources.any { it.sky } }
+        val mine = store.saved.installed.count { !isManga(it) && !isSky(it) }; val newer = store.updates
         go("CloudStream", if (newer > 0) tr("{1} to update", newer) else if (mine > 0) tr("{1} added", mine) else null, tr("Lists of extensions, by address or short code")) { Screen.Extensions(Kind.CloudStream) }
         go(tr("Stremio add-ons"), store.saved.addons.size.let { if (it > 0) tr("{1} added", it) else null }, tr("Catalogs, streams and subtitles")) { Screen.Extensions(Kind.Stremio) }
         if (store.platform.reads) store.saved.installed.count(isManga).let { n -> go(tr("Manga"), if (n > 0) tr("{1} added", n) else null, tr("Mihon and Tachiyomi extensions, by the address of their list")) { Screen.Extensions(Kind.Manga) } }
+        store.saved.installed.count(isSky).let { n -> go("SkyStream", if (n > 0) tr("{1} added", n) else null, tr("SkyStream's plugins, by the address or short code of their list")) { Screen.Extensions(Kind.SkyStream) } }
         go("Nuvio", store.saved.nuvio.sumOf { l -> l.scrapers.count { l.on(it) } }.let { if (it > 0) tr("{1} on", it) else null }, tr("Scripts that find streams for films and series")) { Screen.Extensions(Kind.Nuvio) }
         part(tr("Watching"))
         go(tr("Player"), null, tr("Playing, quality, sound, subtitles and skipping")) { Screen.Setting(Part.Player) }
         go(tr("Downloads"), if (store.downloads.open > 0) tr("{1} on the way", store.downloads.open) else null, tr("Where they are kept, how large, and over what")) { Screen.Setting(Part.Downloads) }
-        go(tr("Services and keys"), null, tr("Subtitle services, and TMDB for Explore")) { Screen.Setting(Part.Services) }
+        go(tr("Services and keys"), null, tr("Subtitles, TMDB for Explore, and torrents")) { Screen.Setting(Part.Services) }
         go(tr("Trackers"), store.trackers.logins.keys.joinToString(", ") { it.label }.ifEmpty { tr("Off") }, tr("Trakt, Simkl, AniList and MyAnimeList")) { Screen.Setting(Part.Trackers) }
         go(tr("Watching and history"), if (p.history) tr("On") else tr("Off"), tr("What is kept, and the look for new episodes")) { Screen.Setting(Part.Watching) }
         part(tr("App"))
@@ -178,16 +180,25 @@ fun SettingPage(page: Part, nav: Nav) {
                     choice(tr("At once"), listOf(1, 2, 3, 4), p.downloadsAtOnce, { "$it" }) { x -> store.setPrefs { it.copy(downloadsAtOnce = x) }; store.downloads.pump() }
                     switch(tr("Remove what is watched"), p.downloadsGo, tr("As the next episode begins, or at its end")) { it.copy(downloadsGo = !it.downloadsGo) }
                     val places = store.platform.places()
-                    if (places.size > 1) choice(tr("Keep them on"), places, places.firstOrNull { it.path == p.downloadPlace } ?: places[0], { it.label + "  ·  " + sizeText(store.platform.freeBytes(it.path)) }, about = tr("For those begun from now on.")) { x -> store.setPrefs { it.copy(downloadPlace = x.path) } }
+                    if (places.size > 1) choice(tr("Keep them on"), places, places.firstOrNull { it.path == p.downloadPlace } ?: places[0], { it.label + "  ·  " + sizeText(store.platform.freeBytes(it.path)) }, about = tr("For those begun from now on.")) { x -> store.platform.mayKeep(x); store.setPrefs { it.copy(downloadPlace = x.path) } }
                     item { Pick(tr("See what is downloaded"), false, icon = Icons.forward) { nav.stack.clear(); nav.showDownloads() } }
             }
             Part.Services -> {
                     item { Txt(tr("Subtitles"), type.row, Modifier.padding(top = 8.dp, bottom = 2.dp)) }
                     item { Pick(tr("Find online"), false, value = tr("Always on"), note = tr("By title, season and episode. Needs no key"), modifier = Modifier.focusRequester(first)) {} }
                     item { Txt(tr("More places to look, with a key of your own. Keys stay on your devices."), type.small, Modifier.padding(top = 16.dp, bottom = 4.dp), 2) }
-                    for (x in SubtitlePlace.entries) if (x != SubtitlePlace.Tmdb) item { val on = x.key(store.saved.keys).isNotEmpty(); Pick(x.label, on, value = if (on) tr("On") else tr("Off"), note = x.note, icon = Icons.forward, modifier = mark(x.label)) { opened = x.label; place = x } }
+                    for (x in SubtitlePlace.entries) if (x != SubtitlePlace.Tmdb && x.debrid == null) item { val on = x.key(store.saved.keys).isNotEmpty(); Pick(x.label, on, value = if (on) tr("On") else tr("Off"), note = x.note, icon = Icons.forward, modifier = mark(x.label)) { opened = x.label; place = x } }
                     item { Txt(tr("Films and shows"), type.row, Modifier.padding(top = 18.dp, bottom = 2.dp)) }
                     item { val x = SubtitlePlace.Tmdb; val own = store.saved.keys.tmdb.isNotEmpty(); Pick(x.label, own, value = if (own) tr("Your key") else if (TrackerIds.tmdb.isNotEmpty()) tr("Built in") else tr("Needs a key"), note = tr("For Explore. A key of your own takes the place of the one built in"), icon = Icons.forward, modifier = mark(x.label)) { opened = x.label; place = x } }
+                    item { Txt(tr("Torrents"), type.row, Modifier.padding(top = 18.dp, bottom = 2.dp)) }
+                    if (store.platform.torrents) item { Pick(tr("Play with peers"), p.torrents, value = if (p.torrents) tr("On") else tr("Off"), note = tr("Through a torrent server on this device"), modifier = mark("peers")) {
+                        opened = "peers"
+                        if (p.torrents) store.setPrefs { it.copy(torrents = false) }
+                        else nav.sheet = Sheet(tr("Play torrents with peers?"), tr("While a torrent plays, this device downloads it from other people and shares the parts it has with them, and they see its address. Where that is against the law or your network's rules, leave it off."), listOf(tr("Leave it off") to {}, tr("Turn on") to { store.setPrefs { it.copy(torrents = true) } }))
+                    } }
+                    else item { Txt(tr("This device plays torrents only through a debrid service"), type.small, Modifier.padding(top = 4.dp), 3) }
+                    item { Txt(tr("A debrid service, with a key of your own, plays the torrents it holds at once, without peers."), type.small, Modifier.padding(top = 16.dp, bottom = 4.dp), 3) }
+                    for (x in SubtitlePlace.entries) if (x.debrid != null) item { val on = x.key(store.saved.keys).isNotEmpty(); Pick(x.label, on, value = if (on) tr("On") else tr("Off"), note = x.note, icon = Icons.forward, modifier = mark(x.label)) { opened = x.label; place = x } }
             }
             Part.Network -> {
                     if (store.platform.hasDns) {
@@ -230,9 +241,13 @@ enum class SubtitlePlace(val label: String, val id: String, val more: String, va
     OpenSubtitles("OpenSubtitles", "os", "The largest. A name and password raise how many a day", "https://www.opensubtitles.com/en/consumers"),
     SubDL("SubDL", "subdl", "Films and series", "https://subdl.com/panel/api"),
     SubSource("SubSource", "subsource", "Films and series", "https://subsource.net/api-docs"),
-    Tmdb("TMDB", "tmdb", "Films and shows in Explore, and some Nuvio scrapers. An API key is free", "https://www.themoviedb.org/settings/api");
+    Tmdb("TMDB", "tmdb", "Films and shows in Explore, and some Nuvio scrapers. An API key is free", "https://www.themoviedb.org/settings/api"),
+    RealDebrid("Real-Debrid", "rd", "Torrents it holds play at once, as plain links", "https://real-debrid.com/apitoken"),
+    AllDebrid("AllDebrid", "ad", "Torrents it holds play at once, as plain links", "https://alldebrid.com/apikeys"),
+    TorBox("TorBox", "torbox", "Torrents it holds play at once, as plain links", "https://torbox.app/settings");
     val note get() = tr(more)
-    fun key(k: Keys) = when (this) { OpenSubtitles -> k.osKey; SubDL -> k.subdl; SubSource -> k.subsource; Tmdb -> k.tmdb }
+    val debrid get() = Debrid.entries.firstOrNull { it.id == id }
+    fun key(k: Keys) = when (this) { OpenSubtitles -> k.osKey; SubDL -> k.subdl; SubSource -> k.subsource; Tmdb -> k.tmdb; RealDebrid -> k.rd; AllDebrid -> k.ad; TorBox -> k.torbox }
 }
 
 /** One service: its key, whether it works, and where a key comes from. */
@@ -249,12 +264,12 @@ private fun BoxScope.ServicePanel(x: SubtitlePlace, onClose: () -> Unit) {
     var said by remember { mutableStateOf<Pair<Boolean, String>?>(null) }
     if (!store.platform.hasTouch) LaunchedEffect(Unit) { first.take() }
     store.platform.BackHandler(true, onClose)
-    fun put(v: List<String>) = store.setKeys { when (x) { SubtitlePlace.OpenSubtitles -> it.copy(osKey = v[0], osName = v[1], osPassword = v[2]); SubtitlePlace.SubDL -> it.copy(subdl = v[0]); SubtitlePlace.SubSource -> it.copy(subsource = v[0]); SubtitlePlace.Tmdb -> it.copy(tmdb = v[0]) } }
+    fun put(v: List<String>) = store.setKeys { when (x) { SubtitlePlace.OpenSubtitles -> it.copy(osKey = v[0], osName = v[1], osPassword = v[2]); SubtitlePlace.SubDL -> it.copy(subdl = v[0]); SubtitlePlace.SubSource -> it.copy(subsource = v[0]); SubtitlePlace.Tmdb -> it.copy(tmdb = v[0]); SubtitlePlace.RealDebrid -> it.copy(rd = v[0]); SubtitlePlace.AllDebrid -> it.copy(ad = v[0]); SubtitlePlace.TorBox -> it.copy(torbox = v[0]) } }
     fun save() {
         val v = fields.map { it.text.toString().trim() }
         if (v[0].isEmpty()) { said = false to tr("It needs a key"); return }
         put(v)
-        if (!busy) scope.launch { busy = true; said = null; try { val wrong = store.services.check(x.id); said = if (wrong == null) true to tr("{1} works", x.label) else false to wrong } finally { busy = false } }
+        if (!busy) scope.launch { busy = true; said = null; try { val wrong = x.debrid.let { d -> if (d != null) store.torrents.check(d, v[0]) else store.services.check(x.id) }; said = if (wrong == null) true to tr("{1} works", x.label) else false to wrong } finally { busy = false } }
     }
     Box(Modifier.fillMaxSize().background(androidx.compose.ui.graphics.Color(0xB3000000)).clickable(null, null) { onClose() }.focusProperties { canFocus = false })
     Row(Modifier.align(Alignment.Center).imePadding().padding(16.dp).widthIn(max = 680.dp).background(Ink.panel, RoundedCornerShape(26.dp)).clickable(null, null) {}.focusProperties { canFocus = false }.padding(26.dp), Arrangement.spacedBy(28.dp), Alignment.CenterVertically) {

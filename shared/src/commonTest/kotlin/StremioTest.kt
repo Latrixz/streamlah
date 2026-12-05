@@ -21,8 +21,10 @@ class StremioTest {
         assertEquals("movie|tt2", parseMeta("""{"meta":{"name":"F"}}""", Title("F", "movie|tt2", "s"))!!.movieData)
     }
     @Test fun streams() {
-        val r = parseStreams("""{"streams":[{"name":"X\n4K","url":"https://h/a.m3u8?t=1","behaviorHints":{"proxyHeaders":{"request":{"Referer":"r"}}}},{"title":"Y 1080p","url":"https://h/b.mp4"},{"infoHash":"z"},{"ytId":"q"},{"url":"magnet:?x"}]}""", "A")
-        assertEquals(listOf(2160, 1080), r.links.map { it.quality }); assertEquals("M3U8", r.links[0].type); assertEquals("r", r.links[0].headers["Referer"]); assertEquals(1, r.torrents)
+        val r = parseStreams("""{"streams":[{"name":"X\n4K","url":"https://h/a.m3u8?t=1","behaviorHints":{"proxyHeaders":{"request":{"Referer":"r"}}}},{"title":"Y 1080p","url":"https://h/b.mp4"},{"infoHash":"z"},{"name":"T","title":"S 1080p","infoHash":"ABCDEF0123456789ABCDEF0123456789ABCDEF01","fileIdx":3,"sources":["tracker:udp://t:1/a","dht:x"],"behaviorHints":{"filename":"S.mkv"}},{"ytId":"q"},{"url":"magnet:?xt=urn:btih:abc"}]}""", "A")
+        assertEquals(listOf(2160, 1080), r.links.map { it.quality }); assertEquals("M3U8", r.links[0].type); assertEquals("r", r.links[0].headers["Referer"]); assertEquals(2, r.torrents.size)
+        val t = r.torrents[0]; assertTrue(t.torrent); assertEquals(1080, t.quality); assertEquals("S.mkv", t.file)
+        assertEquals("magnet:?xt=urn:btih:abcdef0123456789abcdef0123456789abcdef01&tr=udp%3A%2F%2Ft%3A1%2Fa&so=3", t.url); assertEquals(3, soOf(t.url))
         assertTrue(parseStreams("oops", "A").links.isEmpty())
     }
     @Test fun codes() {

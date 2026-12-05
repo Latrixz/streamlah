@@ -184,10 +184,28 @@ class Browsing(private val pages: WebPages, private val scope: CoroutineScope, p
             val all = o.strings("headers")
             // The name the extension loads its page by: what the page hands out is often tied to it.
             all.entries.firstOrNull { it.key.equals("User-Agent", true) }?.let { page.agent(it.value) }
-            page.load(o.str("url").orEmpty(), all.filterKeys { it.lowercase() !in setOf("user-agent", "cookie", "host", "content-length") })
-            withTimeoutOrNull((o.str("timeoutMs")?.toLongOrNull() ?: 30_000).coerceIn(1000, 90_000)) { done.await() }
-        } finally { runs?.cancel(); page.onAsk = null; page.close() }
+            val url = o.str("url").orEmpty()
+            page.load(url, all.filterKeys { it.lowercase() !in setOf("user-agent", "cookie", "host", "content-length") })
+            // Closed by the person (once shown): over.
+            page.onShut = { done.complete(Unit) }
+            val start = now()
+            var shown = false
+            withTimeoutOrNull((o.str("timeoutMs")?.toLongOrNull() ?: 30_000).coerceIn(1000, 90_000)) {
+                while (!done.isCompleted) {
+                    // A check within the page (a Turnstile box) still waiting a while on: the person sees the page and answers it.
+                    if (!shown && now() - start > PERSON_AFTER_MS && wantsPerson(page)) { shown = true; page.show(tr("{1} asks whether you are a person", siteOf(url) ?: url)) }
+                    withTimeoutOrNull(1000) { done.await() }
+                }
+            }
+        } finally { runs?.cancel(); page.onAsk = null; page.onShut = null; page.close() }
     }
+
+    /** A Cloudflare check box in the page that is in sight: one a person answers (one that passes by itself goes, or stays hidden). */
+    private suspend fun wantsPerson(page: WebPage): Boolean = page.eval(
+        "Array.prototype.some.call(document.querySelectorAll('iframe'),function(f){return /challenges\\.cloudflare\\.com/.test(f.src)&&f.offsetWidth>=100&&f.offsetHeight>=40})",
+    )?.trim() == "true"
+
+    private companion object { const val PERSON_AFTER_MS = 12_000L }
 
     private class Glance(val onSite: Boolean, val ready: Boolean, val checking: Boolean, val computes: Boolean, val blocked: Boolean)
     private suspend fun glance(page: WebPage): Glance? = runCatching {

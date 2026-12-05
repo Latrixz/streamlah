@@ -39,7 +39,7 @@ class SaverTest {
     }
     private val base = "http://127.0.0.1:${server.address.port}"
     private val dir = File.createTempFile("save", "").let { it.delete(); File(it.path) }
-    private fun get(path: String, hls: Boolean, most: Int = 720, wants: (String, String) -> Boolean = { _, _ -> false }) = runBlocking { Saver(OkHttpClient()) { null }.save(base + path, hls, mapOf("Referer" to "r"), dir, most, 3, wants) { _, _, p -> assertTrue(p in 0f..1f) } }
+    private fun get(path: String, hls: Boolean, most: Int = 720, wants: (String, String) -> Boolean = { _, _ -> false }) = runBlocking { Saver(OkHttpClient()) { null }.save(base + path, hls, mapOf("Referer" to "r"), dir, "A show S01E02", most, 3, wants) { _, _, p -> assertTrue(p in 0f..1f) } }
     @AfterTest fun end() { server.stop(0); dir.deleteRecursively() }
 
     @Test fun lists() {
@@ -56,9 +56,20 @@ class SaverTest {
     }
     @Test fun files() {
         cut = 1
-        val f = get("/movie.mp4", false); assertContentEquals(bytes, f.readBytes()); assertEquals("video.mp4", f.name)
+        val f = get("/movie.mp4", false); assertContentEquals(bytes, f.readBytes()); assertEquals("movie.mp4", f.name)
         assertTrue(asked.any { "bytes=100000-" in it }, "$asked")
         asked.clear(); get("/movie.mp4", false); assertTrue(asked.isEmpty())
+    }
+    // The source's own name where it gives one, else the title's.
+    @Test fun named() {
+        texts["/v/9f2a"] = "x"; texts["/Some Film (2020) 1080p.mkv"] = "y"
+        assertEquals("A show S01E02.mp4", get("/v/9f2a", false).name); dir.deleteRecursively()
+        assertEquals("Some Film (2020) 1080p.mkv", get("/Some%20Film%20(2020)%201080p.mkv?token=1", false).name)
+        assertEquals("Lost S01E01.mkv", sourceName("https://x/dl/abc", "attachment; filename=\"Lost S01E01.mkv\""))
+        assertEquals("Café 100.mp4", sourceName("https://x/dl", "attachment; filename*=UTF-8''Caf%C3%A9%20100%25%20.mp4"))
+        assertEquals("a b.mp4", sourceName("https://x/a%3Ab.mp4", null))
+        assertNull(sourceName("https://x/stream?id=4", null)); assertNull(sourceName("https://x/.mp4", null))
+        assertTrue(sourceName("https://x/" + "a".repeat(300) + ".mp4", null)!!.endsWith(".mp4"))
     }
     @Test fun typed() { texts["/x"] = texts.getValue("/au/en.m3u8"); assertEquals("index.m3u8", get("/x", false).name) }
     @Test fun refused() {
@@ -67,7 +78,7 @@ class SaverTest {
     }
     @Test fun sizes() { val v = variants(texts.getValue("/m.m3u8")); assertEquals(1080, fit(v, 0)!!.height); assertEquals(720, fit(v, 720)!!.height); assertEquals(720, fit(v, 480)!!.height); assertEquals(1080, fit(v, 1000)!!.height) }
     @Test fun stops() = runBlocking<Unit> {
-        val job = launch(Dispatchers.Default) { try { Saver(OkHttpClient()) { null }.save("$base/movie.mp4", false, emptyMap(), dir, 0, 2, { _, _ -> false }) { _, _, _ -> } } catch (e: CancellationException) { throw e } }
+        val job = launch(Dispatchers.Default) { try { Saver(OkHttpClient()) { null }.save("$base/movie.mp4", false, emptyMap(), dir, "A film", 0, 2, { _, _ -> false }) { _, _, _ -> } } catch (e: CancellationException) { throw e } }
         delay(20); withTimeout(3000) { job.cancelAndJoin() }
     }
 }

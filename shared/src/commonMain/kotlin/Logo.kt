@@ -31,3 +31,12 @@ fun Logo(height: Dp, modifier: Modifier = Modifier) {
     val v = remember(light) { if (light) logo(Color(0xFF4E7A0B), Color(0xFF0B0C0F)) else logo(Color(0xFFC7F24A), Color(0xFFF5F1E8)) }
     Image(rememberVectorPainter(v), "StreamLah", modifier.size(height * (1288.0f / 320.0f), height))
 }
+
+/** The mark alone (no name), in one [colour]: on a poster that has no picture. */
+fun markVector(colour: Color) = ImageVector.Builder("mark", 600.0f.dp, 680.0f.dp, 600.0f, 680.0f).apply {
+    fun nodes(d: String) = PathParser().parsePathString(d).toNodes()
+    // The two shapes span x 226…851, y 171…851 in their own units.
+    addGroup(translationX = -220f, translationY = -171f)
+    addPath(nodes(TOP), fill = SolidColor(colour)); addPath(nodes(STREAM), fill = SolidColor(colour))
+    clearGroup()
+}.build()

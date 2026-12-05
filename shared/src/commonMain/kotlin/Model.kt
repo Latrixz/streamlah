@@ -5,7 +5,7 @@ import kotlinx.serialization.Serializable
 
 @Serializable @Immutable
 data class Repo(val url: String, val name: String, val iconUrl: String? = null, val plugins: List<PluginInfo> = emptyList(), /** What the list says it is. */ val description: String? = null,
-    /** Of Tachiyomi (Mihon) manga extensions. */ val manga: Boolean = false)
+    /** Of Tachiyomi (Mihon) manga extensions. */ val manga: Boolean = false, /** Of SkyStream's plugins. */ val sky: Boolean = false)
 
 @Serializable @Immutable
 data class PluginInfo(
@@ -18,15 +18,20 @@ data class PluginInfo(
 /** A provider of an installed plugin, as last seen: shown before the engine runs. */
 @Serializable @Immutable
 data class Source(val name: String, val plugin: String, val lang: String? = null, val hasMainPage: Boolean = false, val sections: List<String> = emptyList(), val iconUrl: String? = null, val types: List<String> = emptyList(), /** A Stremio add-on's address. */ val addon: String? = null,
-    /** A Tachiyomi (Mihon) source's id. */ val manga: String? = null, /** What its pictures are asked with. */ val headers: Map<String, String>? = null) {
+    /** A Tachiyomi (Mihon) source's id. */ val manga: String? = null, /** What its pictures are asked with. */ val headers: Map<String, String>? = null,
+    /** A SkyStream plugin's. */ val sky: Boolean = false) {
     val id get() = "$plugin/$name"
 }
 
 @Serializable data class Installed(val info: PluginInfo, val path: String, val sources: List<Source> = emptyList(), /** The list it came from; null for ones from before lists were kept apart. */ val repo: String? = null, val key: String = info.internalName, /** It has a settings screen of its own. */ val hasSettings: Boolean = false,
-    /** Where its maker takes tips: empty for nowhere, null until it was looked for. */ val tip: String? = null)
+    /** Where its maker takes tips: empty for nowhere, null until it was looked for. */ val tip: String? = null,
+    /** What a SkyStream plugin keeps of its own (its getPreference and setPreference). */ val prefs: Map<String, String> = emptyMap())
 
-/** Where a list may be: an address, a cloudstreamrepo:// or cs.repo link, or a CloudStream code (cutt.ly, or py.md with "!"). */
-fun listAddresses(input: String): List<String> {
+/**
+ * Where a list may be: an address, a cloudstreamrepo:// or cs.repo link, or a CloudStream code (cutt.ly, or py.md with "!").
+ * Where it is to be a SkyStream list ([sky]), a code is SkyStream's first (cutt.ly/sky-…), and skystream:// is an address.
+ */
+fun listAddresses(input: String, sky: Boolean = false): List<String> {
     val t = input.trim()
     if (t.isEmpty()) return emptyList()
     fun home(u: String) = Regex("^https?://(localhost|10\\.|127\\.|192\\.168\\.|172\\.(1[6-9]|2\\d|3[01])\\.|[^/]+\\.local[:/])").containsMatchIn(u)
@@ -34,12 +39,14 @@ fun listAddresses(input: String): List<String> {
     fun safe(u: String) = (if ("://" in u) u else if (home("http://$u")) "http://$u" else "https://$u").let { if (it.startsWith("http://") && !home(it)) "https://" + it.removePrefix("http://") else it }
     // Mihon's and Tachiyomi's links to a list of manga extensions.
     Regex("^(tachiyomi|mihon)://add-repo\\?url=(.+)$").find(t)?.let { m -> return listAddresses(m.groupValues[2].replace("%3A", ":").replace("%2F", "/")) }
+    Regex("^skystream://(.+)$", RegexOption.IGNORE_CASE).find(t)?.let { m -> return listAddresses("https://" + m.groupValues[1].removePrefix("https://").removePrefix("http://")) }
     val link = Regex("^(cloudstreamrepo://|https?://cs\\.repo/\\??)").find(t)
     if (link != null) return listOf(safe(t.substring(link.range.last + 1)))
     if (Regex("^!?[A-Za-z0-9_-]+$").matches(t)) {
         fun short(c: String) = if (c.startsWith("!")) "https://py.md/${c.drop(1)}" else "https://cutt.ly/$c"
         // Codes mind their capitals; keyboards add one at the start.
-        return listOf(short(t), short(t.lowercase())).distinct()
+        val own = listOf(short(t), short(t.lowercase()))
+        return (if (sky && !t.startsWith("!")) listOf("https://cutt.ly/sky-$t", "https://cutt.ly/sky-${t.lowercase()}") + own else own).distinct()
     }
     // The old list of manga extensions, beside which the new one is.
     if (t.endsWith("/index.min.json")) return listOf(safe(t.removeSuffix("index.min.json") + "index.pb"), safe(t))
@@ -83,7 +90,8 @@ fun dubTag(dub: List<String>?): String? = listOfNotNull("DUB".takeIf { dub?.cont
     val ended get() = status == "Completed" && !airsNext
 }
 
-@Immutable data class Stream(val name: String, val url: String, val quality: Int, val type: String, val headers: Map<String, String>, val drm: Boolean)
+@Immutable data class Stream(val name: String, val url: String, val quality: Int, val type: String, val headers: Map<String, String>, val drm: Boolean,
+    /** A torrent's file, by its name, where the add-on says which. */ val file: String? = null)
 /**
  * A name as a site wrote it for its own page: "English &nbsp; <i class="fa fa-check"></i> 5" becomes "English 5".
  * Tags go, the commonest entities are read, and spaces are tidied.

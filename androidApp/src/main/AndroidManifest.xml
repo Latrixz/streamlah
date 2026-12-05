@@ -9,11 +9,13 @@
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+    <!-- Downloads kept in the Download folder: Android 11 and later let an app write there unasked. -->
+    <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="29" />
     <queries><intent><action android:name="android.intent.action.VIEW" /><category android:name="android.intent.category.BROWSABLE" /><data android:scheme="https" /></intent><intent><action android:name="android.intent.action.VIEW" /><data android:mimeType="video/*" /></intent></queries>
     <uses-feature android:name="android.software.leanback" android:required="false" />
     <uses-feature android:name="android.hardware.touchscreen" android:required="false" />
     <application android:name="dev.akash.cs3engine.android.ExtensionHostApplication" android:label="StreamLah" android:icon="@mipmap/ic_launcher" android:banner="@drawable/banner"
-        android:theme="@style/App" android:usesCleartextTraffic="true" android:allowBackup="false">
+        android:theme="@style/App" android:usesCleartextTraffic="true" android:allowBackup="false" android:requestLegacyExternalStorage="true">
         <activity android:name=".AppActivity" android:exported="true" android:launchMode="singleTask" android:supportsPictureInPicture="true" android:resizeableActivity="true"
             android:configChanges="orientation|keyboardHidden|keyboard|screenSize|smallestScreenSize|locale|layoutDirection|fontScale|screenLayout|density|uiMode|navigation">
             <intent-filter>

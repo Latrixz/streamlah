@@ -18,6 +18,7 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -31,10 +32,16 @@ fun askDownload(store: Store, nav: Nav, scope: CoroutineScope, t: Title, episode
     nav.sheet = Sheet(if (film) tr("Download {1}", t.name) else if (one != null) tr("Download {1}", place(one.season, one.number) ?: one.name.orEmpty()) else tr("Download {1} episodes", episodes.size), tr("A stream of about this size, or the next one under it"), listOfNotNull(
         *sizes.map { s -> sizeName(s) to { store.setPrefs { it.copy(downloadSize = s) }; store.downloads.add(t, episodes, film, art, s) } }.toTypedArray(),
         if (one == null) null else tr("Choose the stream") to {
-            store.notice = tr("Asking for its streams")
-            scope.launch {
-                val links = try { store.links(t, one.data).links.filter { it.type != "DASH" } } catch (e: CancellationException) { throw e } catch (_: Throwable) { emptyList() }
-                if (links.isEmpty()) store.notice = tr("No streams to download") else nav.sheet = Sheet(tr("Which stream?"), null, links.distinctBy { it.name }.map { l -> listOfNotNull(l.name, l.quality.takeIf { it > 0 && !l.name.contains("${it}p", true) }?.let { "${it}p" }).joinToString("  ·  ") to { store.downloads.add(t, episodes, film, art, 0, l.name) } })
+            // A source that looks in many places takes up to half a minute: the wait is shown, and may be left.
+            var job: Job? = null
+            val waiting = Sheet(tr("Which stream?"), tr("Asking for its streams"), listOf(tr("Cancel") to { job?.cancel(); Unit }))
+            nav.sheet = waiting
+            job = scope.launch {
+                val links = try { store.linksSoon(t, one.data).links.filter { it.type != "DASH" && !it.torrent } } catch (e: CancellationException) { throw e } catch (_: Throwable) { emptyList() }
+                // Closed meanwhile: not wanted any more.
+                if (nav.sheet !== waiting) return@launch
+                if (links.isEmpty()) { nav.sheet = null; nav.closedSheet++; store.notice = tr("No streams to download") }
+                else nav.sheet = Sheet(tr("Which stream?"), null, links.distinctBy { it.name }.map { l -> listOfNotNull(l.name, l.quality.takeIf { it > 0 && !l.name.contains("${it}p", true) }?.let { "${it}p" }).joinToString("  ·  ") to { store.downloads.add(t, episodes, film, art, 0, l.name) } })
             }; Unit
         },
     ), sizes.indexOf(store.prefs.downloadSize))

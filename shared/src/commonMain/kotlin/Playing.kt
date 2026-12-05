@@ -44,6 +44,8 @@ data class Prefs(
     /** Over mobile data; -1 is as elsewhere. */
     val mobileQuality: Int = -1,
     val hide: Hide = Hide.None,
+    /** Torrents are played with peers, through this device's own server. */
+    val torrents: Boolean = false,
     /** Another app to play in: null is here, "ask" asks each time. */
     val player: String? = null,
     val turnButtons: Boolean = true, val sizeMark: Boolean = true,

@@ -4,6 +4,9 @@ import androidx.compose.runtime.Immutable
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.*
 
+/** The one source that stands for every add-on with streams ([Source.addon]), by its name. */
+const val ADDON_STREAMS = "*"; const val STREMIO = "Stremio"
+
 /** A Stremio add-on: a web address that answers with catalogs, titles, streams and subtitles. */
 @Serializable @Immutable
 data class Addon(
@@ -77,19 +80,25 @@ fun parseMeta(text: String, t: Title): Details? = runCatching {
 
 fun qualityIn(text: String): Int = Regex("(?i)\\b(2160|1440|1080|720|576|480|360)p?\\b").find(text)?.groupValues?.get(1)?.toInt() ?: if (Regex("(?i)\\b(4k|uhd)\\b").containsMatchIn(text)) 2160 else 0
 
-/** Streams that can be played straight. [torrents]: how many couldn't, as they are torrents. */
-class AddonStreams(val links: List<Stream>, val torrents: Int)
+/** Streams that can be played straight, and [torrents]: played only as they are chosen, where this device can. */
+class AddonStreams(val links: List<Stream>, val torrents: List<Stream>)
 fun parseStreams(text: String, addon: String): AddonStreams = runCatching {
     val all = lax.parseToJsonElement(text).jsonObject.list("streams").map { it.jsonObject }
+    fun words(s: JsonObject) = listOfNotNull(s.s("name"), s.s("title") ?: s.s("description")).joinToString(" ").replace(Regex("\\s+"), " ")
     AddonStreams(all.mapNotNull { s ->
         val url = s.s("url")?.takeIf { it.startsWith("http") } ?: return@mapNotNull null
-        val words = listOfNotNull(s.s("name"), s.s("title") ?: s.s("description")).joinToString(" ").replace(Regex("\\s+"), " ")
+        val words = words(s)
         val hints = s["behaviorHints"] as? JsonObject
         val headers = ((hints?.get("proxyHeaders") as? JsonObject)?.get("request") as? JsonObject)?.mapNotNull { (k, v) -> (v as? JsonPrimitive)?.contentOrNull?.let { k to it } }?.toMap().orEmpty()
         val path = url.substringBefore('?').lowercase()
         Stream(words.ifEmpty { addon }, url, qualityIn(words), if (path.endsWith(".m3u8")) "M3U8" else if (path.endsWith(".mpd")) "DASH" else "VIDEO", headers, false)
-    }.distinctBy { it.url }, all.count { "infoHash" in it })
-}.getOrDefault(AddonStreams(emptyList(), 0))
+    }.distinctBy { it.url }, all.mapNotNull { s ->
+        val magnet = s.s("infoHash")?.takeIf { Regex("(?i)^[a-f0-9]{40}$|^[a-z2-7]{32}$").matches(it) }?.let { magnetOf(it, null, s.words("sources"), s.whole("fileIdx")) }
+            ?: s.s("url")?.takeIf { it.startsWith("magnet:") } ?: return@mapNotNull null
+        val words = words(s)
+        Stream(words.ifEmpty { addon }, magnet, qualityIn(words), TORRENT, emptyMap(), false, (s["behaviorHints"] as? JsonObject)?.s("filename"))
+    }.distinctBy { it.url })
+}.getOrDefault(AddonStreams(emptyList(), emptyList()))
 
 fun parseAddonSubtitles(text: String): List<Subtitle> = runCatching {
     lax.parseToJsonElement(text).jsonObject.list("subtitles").map { it.jsonObject }.mapNotNull { s -> Subtitle(plainLabel(languageNamed(s.s("lang") ?: return@mapNotNull null)), s.s("url") ?: return@mapNotNull null) }

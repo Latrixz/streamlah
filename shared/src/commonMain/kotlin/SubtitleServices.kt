@@ -5,7 +5,8 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.*
 
 /** A person's own accounts with subtitle services. They stay on this device. */
-@Serializable data class Keys(val osKey: String = "", val osName: String = "", val osPassword: String = "", val subdl: String = "", val subsource: String = "", val tmdb: String = "")
+@Serializable data class Keys(val osKey: String = "", val osName: String = "", val osPassword: String = "", val subdl: String = "", val subsource: String = "", val tmdb: String = "",
+    /** Debrid services: Real-Debrid, AllDebrid, TorBox. */ val rd: String = "", val ad: String = "", val torbox: String = "")
 
 class Answer(val code: Int, val bytes: ByteArray) { val ok get() = code in 200..299; val text get() = bytes.decodeToString() }
 

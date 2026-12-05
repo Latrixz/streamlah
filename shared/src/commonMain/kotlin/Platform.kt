@@ -91,6 +91,10 @@ interface Platform {
     val hasDns: Boolean
     /** Runs a Nuvio scraper; its answer as JSON. */
     suspend fun nuvio(polyfill: String, code: String, id: String, settings: String, tmdbKey: String, call: String, timeoutMs: Long): String
+    /** Runs one call of a SkyStream plugin ([ScriptRunner.sky]); its answer as JSON. */
+    suspend fun sky(setup: List<String>, code: String, call: String, timeoutMs: Long): String
+    /** A file's bytes, by its whole path; null where it isn't there. */
+    suspend fun readBytes(path: String): ByteArray?
     /** The system's own signs, dark on a [light] screen, or not there at all. */
     fun bars(light: Boolean, hidden: Boolean)
     /** Sites that wait for a person. */
@@ -149,17 +153,26 @@ interface Platform {
     /** Both answer the new level, 0 to 1. */
     fun nudgeVolume(by: Float): Float
     fun nudgeBrightness(by: Float): Float
+    /** Torrents play here through a server of this device's own (TorrServer). */
+    val torrents: Boolean get() = false
+    /** That server, started where it isn't running; null where it couldn't be. */
+    suspend fun torrentServer(): TorrentServer? = null
     /** Whether a stream's server answers with something to play: a few bytes are asked for. */
     suspend fun reach(stream: Stream): Reach
     @Composable fun Video(player: Player, modifier: Modifier)
-    /** Keeps [stream] in the folder [dir], going on from what is there, and returns the file to play. Throws [SaveError]. */
-    suspend fun save(stream: Stream, dir: String, most: Int, wants: (type: String, language: String) -> Boolean, told: (bytes: Long, total: Long, part: Float) -> Unit): String
+    /** Keeps [stream] in the folder [dir], going on from what is there, and returns the file to play. Throws [SaveError].
+     *  A file is named as its source names it, else [name] (the title's). */
+    suspend fun save(stream: Stream, dir: String, name: String, most: Int, wants: (type: String, language: String) -> Boolean, told: (bytes: Long, total: Long, part: Float) -> Unit): String
     /** A subtitle's file; false where it couldn't be had. */
     suspend fun saveText(text: Subtitle, of: Stream, path: String): Boolean
     suspend fun deleteTree(dir: String)
+    /** Takes away the folder [dir] where nothing is left in it. */
+    suspend fun deleteIfEmpty(dir: String) {}
     suspend fun treeBytes(dir: String): Long
     fun fileThere(path: String): Boolean
     fun places(): List<KeepPlace>
+    /** Asks to write to [place], where that has to be asked (Android before 10, for its Download folder). */
+    fun mayKeep(place: KeepPlace) {}
     /** -1 where it can't be told. */
     fun freeBytes(path: String): Long
     /** What is being downloaded, so the system lets it go on; null for nothing. */

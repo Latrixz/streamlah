@@ -49,10 +49,17 @@ class TrackersTest {
     @Test fun kinds() = runBlocking<Unit> {
         val n = net(); val t = made(n, Tracker.Trakt, Tracker.AniList); n.list(null, 0, 12)
         val both = ani.copy(ids = ani.ids + ("imdb" to "tt9"))
-        suspend fun told(w: Watch): List<String> { n.sent.clear(); t.owe("k${System.nanoTime()}", w, true, 1f); delay(60); assertEquals(0, t.waiting); return listOfNotNull("trakt".takeIf { n.sent.any { "trakt" in it } }, "anilist".takeIf { n.sent.any { "SaveMedia" in it } }) }
+        suspend fun told(w: Watch): List<String> { n.sent.clear(); t.owe("k${System.nanoTime()}", w, true, 1f); delay(60); assertEquals(0, t.waiting); return listOfNotNull("trakt".takeIf { n.sent.any { "scrobble" in it } }, "anilist".takeIf { n.sent.any { "SaveMedia" in it } }) }
         assertEquals(listOf("trakt", "anilist"), told(both))
         // Anime to AniList and not to Trakt; a source that calls it a series changes nothing.
         t.choose(Tracker.Trakt, Kindof.Anime).join(); assertEquals(listOf("anilist"), told(both)); assertEquals(listOf("anilist"), told(both.copy(anime = false))); assertEquals(listOf("trakt"), told(ep)); assertEquals(listOf("trakt"), told(film))
+        // A source's "series" with only an IMDb number: Trakt's genres say it is anime, so Trakt isn't told; a drama still is.
+        val shown = ep.copy(ids = mapOf("imdb" to "tt5")); n.on("search/imdb/tt5") { """[{"type":"show","show":{"title":"A show","genres":["anime","action"]}}]""" }; assertEquals(emptyList(), told(shown))
+        n.on("search/imdb/tt5") { """[{"type":"show","show":{"title":"A show","genres":["drama"]}}]""" }; assertEquals(emptyList(), told(shown)) // kept: asked once per title
+        n.on("search/imdb/tt3") { """[{"type":"show","show":{"title":"Another","genres":["drama"]}}]""" }; assertEquals(listOf("trakt"), told(ep.copy(ids = mapOf("imdb" to "tt3"))))
+        // Unsure (Trakt didn't answer): not told yet, kept for later.
+        n.on("search/imdb/tt4", 503) { "" }; n.sent.clear(); t.owe("unsure", ep.copy(ids = mapOf("imdb" to "tt4")), true, 1f); delay(60); assertEquals(1, t.waiting); assertTrue(n.sent.none { "scrobble" in it })
+        n.on("search/imdb/tt4") { "[]" }; n.clock += 60_000; t.send(); delay(30); assertEquals(0, t.waiting); assertTrue(n.sent.any { "scrobble" in it })
         t.choose(Tracker.Trakt, Kindof.Films).join(); assertEquals(emptyList(), told(film)); t.choose(Tracker.Trakt, Kindof.Films).join(); assertEquals(listOf("trakt"), told(film))
         // Kept over a start, and over a new token.
         assertEquals(setOf(Kindof.Anime), Trackers(n, scope) { MAIN }.also { it.start() }.logins.getValue(Tracker.Trakt).not)

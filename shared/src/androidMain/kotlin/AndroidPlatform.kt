@@ -42,6 +42,7 @@ import coil3.toBitmap
 import dev.akash.cs3engine.android.EngineHost
 import io.github.anilbeesetti.nextlib.media3ext.ffdecoder.NextRenderersFactory
 import kotlinx.coroutines.*
+import kotlinx.coroutines.sync.withLock
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -75,6 +76,8 @@ class AndroidPlatform(private val context: Context, scope: CoroutineScope) : Pla
     private fun by(url: String) = if (mirror) mirrored(url) else url
     override val hasDns = true
     private val scripts by lazy { Scripts(http) }
+    override suspend fun sky(setup: List<String>, code: String, call: String, timeoutMs: Long) = scripts.sky(setup, code, call, timeoutMs)
+    override suspend fun readBytes(path: String) = withContext(Dispatchers.IO) { File(path).takeIf { it.isFile }?.readBytes() }
     override suspend fun nuvio(polyfill: String, code: String, id: String, settings: String, tmdbKey: String, call: String, timeoutMs: Long) = scripts.nuvio(polyfill, code, id, settings, tmdbKey, call, timeoutMs)
     private var hidden = true
     private var playing = false
@@ -251,6 +254,25 @@ class AndroidPlatform(private val context: Context, scope: CoroutineScope) : Pla
     }
     override val buffers: List<Int> = (Runtime.getRuntime().maxMemory() / 1_048_576).let { heap -> listOf(16, 32, 64, 128, 256, 512).filter { it <= heap / 2 } }
     private val asking = http.newBuilder().callTimeout(7, java.util.concurrent.TimeUnit.SECONDS).build()
+    // TorrServer's Android build (gomobile), in the app where tools/torrserver.sh put it: reached by name, so the app builds
+    // without it. It listens on 8090 of this device's own; any app may knock there, so what matters is asked with a key.
+    private val torrClass by lazy { runCatching { Class.forName("torrServer.TorrServer") }.getOrNull() }
+    override val torrents get() = torrClass != null
+    private var torr: TorrentServer? = null
+    private val torrLock = kotlinx.coroutines.sync.Mutex()
+    private fun echoes(url: String) = runCatching { http.newCall(Request.Builder().url("$url/echo").build()).execute().use { it.isSuccessful } }.getOrDefault(false)
+    override suspend fun torrentServer(): TorrentServer? = torrLock.withLock { withContext(Dispatchers.IO) {
+        val c = torrClass ?: return@withContext null
+        val url = "http://127.0.0.1:8090"
+        torr?.let { if (echoes(url)) return@withContext it }
+        // Another app's server there would be found instead of this one, and started over it would end this app.
+        if (runCatching { java.net.ServerSocket(8090, 1, java.net.InetAddress.getByName("127.0.0.1")).close() }.isFailure) throw EngineError(tr("Another app's torrent server is in the way. Close that app and try again"))
+        val token = ByteArray(32).also { java.security.SecureRandom().nextBytes(it) }.joinToString("") { "%02x".format(it) }
+        val keep = File(context.cacheDir, "torrents").apply { mkdirs() }
+        c.getMethod("startTorrentServer", String::class.java, String::class.java).invoke(null, keep.path, token)
+        repeat(50) { if (echoes(url)) return@withContext TorrentServer(url, token).also { torr = it }; delay(200) }
+        null
+    } }
     override suspend fun reach(stream: Stream): Reach = withContext(Dispatchers.IO) {
         try {
             val own = host.videoInterceptor(stream.url)
@@ -315,6 +337,8 @@ class AndroidPlatform(private val context: Context, scope: CoroutineScope) : Pla
         if (event.contains("\"uiClosed\"")) runCatching { org.json.JSONObject(event) }.getOrNull()?.let { o -> engineScope.launch(Dispatchers.Main) { onSettingsClosed?.invoke(o.optString("plugin")) } }
         // A list an extension added (a "mega repository" adds many): the store takes them up.
         if (event.contains("\"repositoryAdded\"")) runCatching { org.json.JSONObject(event) }.getOrNull()?.optString("url")?.takeIf { it.isNotBlank() }?.let { u -> engineScope.launch(Dispatchers.Main) { EngineEvents.onRepository?.invoke(u) } }
+        // A link found while the rest are looked for: the list being chosen from fills.
+        if (event.contains("\"linkFound\"")) { runCatching { kotlinx.serialization.json.Json.parseToJsonElement(event) as? kotlinx.serialization.json.JsonObject }.getOrNull()?.let { o -> EngineEvents.onLink?.invoke(o) }; return }
         if (!event.contains("\"webRequest\"")) return
         val o = runCatching { org.json.JSONObject(event) }.getOrNull() ?: return
         engineScope.launch { browser.event(o) }
@@ -325,8 +349,10 @@ class AndroidPlatform(private val context: Context, scope: CoroutineScope) : Pla
     override suspend fun manga(request: String): String? = com.streamlah.manga.boot.MangaRuntime.of(context)?.call(request)
     override val reads get() = com.streamlah.manga.boot.MangaRuntime.supported
     private val saver by lazy { Saver(http) { url -> host.videoInterceptor(url) } }
-    override suspend fun save(stream: Stream, dir: String, most: Int, wants: (String, String) -> Boolean, told: (Long, Long, Float) -> Unit) =
-        saver.save(stream.url, stream.type == "M3U8", requestHeaders(stream.headers, emptyMap(), AGENT), java.io.File(dir), most, if (lowMemory) 2 else 4, wants, told).path
+    override suspend fun save(stream: Stream, dir: String, name: String, most: Int, wants: (String, String) -> Boolean, told: (Long, Long, Float) -> Unit) =
+        saver.save(stream.url, stream.type == "M3U8", requestHeaders(stream.headers, emptyMap(), AGENT), java.io.File(dir), name, most, if (lowMemory) 2 else 4, wants, told).path
+            // In the Download folder, other apps find it at once.
+            .also { if (it.startsWith(publicDownloads.path + "/")) runCatching { android.media.MediaScannerConnection.scanFile(context, arrayOf(it), null, null) } }
     override suspend fun saveText(text: Subtitle, of: Stream, path: String) = withContext(Dispatchers.IO) {
         // A source may keep its subtitles unreadable, and make them out as they come.
         val client = saver.clientFor(of.url)
@@ -335,12 +361,24 @@ class AndroidPlatform(private val context: Context, scope: CoroutineScope) : Pla
         }.getOrDefault(false) }
     }
     override suspend fun deleteTree(dir: String) { withContext(Dispatchers.IO) { java.io.File(dir).deleteRecursively() } }
+    override suspend fun deleteIfEmpty(dir: String) { withContext(Dispatchers.IO) { java.io.File(dir).let { if (it.isDirectory && it.list().isNullOrEmpty()) it.delete() } } }
     override suspend fun treeBytes(dir: String) = withContext(Dispatchers.IO) { java.io.File(dir).listFiles()?.sumOf { it.length() } ?: 0L }
     override fun fileThere(path: String) = java.io.File(path).let { it.isFile && it.length() > 0 }
-    override fun freeBytes(path: String) = runCatching { java.io.File(path).let { it.mkdirs(); it.usableSpace } }.getOrDefault(-1L)
+    // Told by the nearest folder that is there: the Download folder's may not be, before it is written to.
+    override fun freeBytes(path: String) = runCatching { generateSequence(java.io.File(path)) { it.parentFile }.firstOrNull { it.exists() }?.usableSpace ?: -1L }.getOrDefault(-1L)
+    /** The Download folder everyone sees (where a file manager opens), and ours in it. */
+    private val publicDownloads by lazy { java.io.File(android.os.Environment.getExternalStoragePublicDirectory(android.os.Environment.DIRECTORY_DOWNLOADS), "StreamLah") }
     override fun places(): List<KeepPlace> = runCatching { context.getExternalFilesDirs("downloads").filterNotNull().filter { android.os.Environment.getExternalStorageState(it) == android.os.Environment.MEDIA_MOUNTED } }.getOrDefault(emptyList())
         .mapIndexed { i, f -> KeepPlace(f.path, if (i == 0) tr("This device") else runCatching { (context.getSystemService(Context.STORAGE_SERVICE) as android.os.storage.StorageManager).getStorageVolume(f)?.getDescription(context) }.getOrNull() ?: tr("Card or drive")) }
-        .ifEmpty { listOf(KeepPlace(java.io.File(context.filesDir, "downloads").path, tr("This device"))) }
+        .ifEmpty { listOf(KeepPlace(java.io.File(context.filesDir, "downloads").path, tr("This device"))) } +
+        // Where other apps and a computer find them, and they stay when the app goes.
+        listOfNotNull(runCatching { KeepPlace(publicDownloads.path, tr("Download folder"), shared = true) }.getOrNull()?.takeIf { android.os.Environment.getExternalStorageState() == android.os.Environment.MEDIA_MOUNTED })
+    // Android 11 and later let an app write in the Download folder unasked; before that, it is asked for.
+    override fun mayKeep(place: KeepPlace) {
+        if (!place.shared || android.os.Build.VERSION.SDK_INT >= 30) return
+        val a = activity?.get() ?: return
+        if (a.checkSelfPermission(android.Manifest.permission.WRITE_EXTERNAL_STORAGE) != PackageManager.PERMISSION_GRANTED) a.requestPermissions(arrayOf(android.Manifest.permission.WRITE_EXTERNAL_STORAGE), 72)
+    }
     override fun busy(what: String?, part: Float) = SaveService.tell(context, what, part)
     override fun mayNotify() {
         val a = activity?.get() ?: return

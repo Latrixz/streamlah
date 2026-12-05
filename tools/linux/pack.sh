@@ -27,6 +27,8 @@ while [ -n "$todo" ]; do
   done; done; todo=$next
 done
 for f in $keep; do cp -L "$L/usr/lib/$f" "$APP/lib/app/resources/native/"; done
+# TorrServer, where tools/torrserver.sh put it: torrents with peers.
+T=desktopApp/native/linux-$(uname -m | sed 's/x86_64/x64/;s/aarch64/arm64/')/torrserver; [ -f "$T" ] && cp "$T" "$APP/lib/app/resources/native/torrserver"
 cat > "$APP/AppRun" <<'R'
 #!/bin/sh
 HERE=$(dirname "$(readlink -f "$0")")

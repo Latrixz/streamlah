@@ -20,9 +20,9 @@ internal class IosSaver {
     private fun put(p: Path, t: String) = files.write(p) { writeUtf8(t) }
     private fun full(e: Throwable) = generateSequence(e) { it.cause }.any { it.message?.contains("ENOSPC") == true || it.message?.contains("No space", true) == true }
 
-    suspend fun save(url: String, hls: Boolean, headers: Map<String, String>, dir: Path, most: Int, parallel: Int, wants: (String, String) -> Boolean, told: (Long, Long, Float) -> Unit): Path = withContext(Dispatchers.Default) {
+    suspend fun save(url: String, hls: Boolean, headers: Map<String, String>, dir: Path, name: String, most: Int, parallel: Int, wants: (String, String) -> Boolean, told: (Long, Long, Float) -> Unit): Path = withContext(Dispatchers.Default) {
         files.createDirectories(dir)
-        if (hls) list(url, headers, dir, most, parallel, wants, told) else file(url, headers, dir, most, parallel, wants, told)
+        if (hls) list(url, headers, dir, most, parallel, wants, told) else file(url, headers, dir, name, most, parallel, wants, told)
     }
     private fun request(url: String, headers: Map<String, String>, from: Long = 0, length: Long = -1): NSMutableURLRequest {
         val r = Net.request(url, headers.filterKeys { !it.equals("range", true) }, seconds = 25.0)
@@ -40,9 +40,10 @@ internal class IosSaver {
         error("")
     }
 
-    private suspend fun file(url: String, headers: Map<String, String>, dir: Path, most: Int, parallel: Int, wants: (String, String) -> Boolean, told: (Long, Long, Float) -> Unit): Path {
-        files.list(dir).firstOrNull { it.name.startsWith("video.") && !it.name.endsWith(".part") }?.let { return it }
-        val part = dir / "video.part"; val mark = dir / "size"
+    private suspend fun file(url: String, headers: Map<String, String>, dir: Path, name: String, most: Int, parallel: Int, wants: (String, String) -> Boolean, told: (Long, Long, Float) -> Unit): Path {
+        files.list(dir).firstOrNull { it.name.substringAfterLast('.', "").lowercase() in videoFileEnds }?.let { return it }
+        // The name it will have, told by the first answer: kept, as a later one (a range of it) may not tell it.
+        val part = dir / "video.part"; val mark = dir / "size"; val named = dir / "name"
         var ext = "mp4"; var list = false; var total = -1L; var idle = 0
         while (true) {
             val before = size(part)
@@ -62,6 +63,7 @@ internal class IosSaver {
                                     // Another file than the one that was begun.
                                     if (from > 0 && text(mark)?.toLongOrNull() != total) { files.delete(part, false); throw NetError("changed") }
                                     put(mark, "$total"); at = from
+                                    if (from == 0L || !files.exists(named)) put(named, videoName(sourceName(url, h["content-disposition"]), name, ext))
                                     out = (if (from == 0L) files.sink(part) else files.appendingSink(part)).buffer()
                                     true
                                 }
@@ -81,7 +83,8 @@ internal class IosSaver {
             } catch (e: CancellationException) { throw e } catch (e: SaveError) { throw e } catch (e: Exception) { if (full(e)) throw SaveError(tr("There is no room left"), full = true); if (size(part) > before) idle = 0; if (++idle > 6) throw e }
             delay(minOf(800L shl idle.coerceAtMost(4), 10_000))
         }
-        val done = dir / "video.$ext"; files.atomicMove(part, done); files.delete(mark, false)
+        val done = dir / (keptName(text(named)) ?: videoName(null, name, ext))
+        files.atomicMove(part, done); files.delete(mark, false); files.delete(named, false)
         told(size(done), size(done), 1f)
         return done
     }

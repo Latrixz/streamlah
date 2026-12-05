@@ -119,6 +119,8 @@ import java.util.concurrent.TimeoutException
  *     {"event": "uiOpened", "session", "plugin", "why": "waiting"}   a screen the engine opened by itself: the
  *         extension showed a window while the person waits on it (load, loadLinks, or 5 s after). Its ui events
  *         follow; the app shows it, and reloads nothing after. While it's open, calls' clocks stand still.
+ *     {"event": "linkFound", "tell", "link" or "subtitle"}   one link (or subtitle) of a loadLinks asked with tell, as it
+ *         is found: the answer at the end has them all as well.
  *     {"event": "popups", "plugin", "titles"}   the extension's kept pop-ups, newest first, whenever they change
  *         (its Support button). {"event": "popupKept", "plugin", "title"} says one was kept,
  *         {"event": "popupDropped", "plugin", "reason"} that one was dismissed as if closed (reason: page), and
@@ -268,7 +270,7 @@ class Engine(
             val api = provider(params)
             val plugin = pluginFile(api)
             ui.call(plugin) {
-                ui.personCall(plugin) { loadLinks(api, params.text("data"), params.long("timeoutMs", 30_000), plugin, params.optText("backups")) }
+                ui.personCall(plugin) { loadLinks(api, params.text("data"), params.long("timeoutMs", 30_000), plugin, params.optText("backups"), params.optText("tell")) }
             }
         }
         "setRepositories" -> setRepositories(params.path("repositories"))
@@ -500,7 +502,7 @@ class Engine(
      * app (Phase 7c's §4): the window was the call, a game. One the extension went on from, a check before its links,
      * leaves "No streams found" to say so.
      */
-    private suspend fun loadLinks(api: MainAPI, data: String, timeoutMs: Long, plugin: File?, backups: String? = null): Map<String, Any?> {
+    private suspend fun loadLinks(api: MainAPI, data: String, timeoutMs: Long, plugin: File?, backups: String? = null, tell: String? = null): Map<String, Any?> {
         val since = ui.now()
         // The source's own links without its search of others for backups, or with all it can find, where it
         // can tell them apart.
@@ -509,7 +511,8 @@ class Engine(
         val links = Collections.synchronizedList(mutableListOf<Map<String, Any?>>())
         val subtitles = Collections.synchronizedList(mutableListOf<Map<String, Any?>>())
         val call = pluginScope.async(named ?: EmptyCoroutineContext) {
-            api.loadLinks(data, false, { subtitles += Mappers.subtitle(it) }, { synchronized(given) { given[it.url] = api to it }; links += Mappers.link(it) })
+            // [tell]: each one is told as it is found (linkFound), for a list that fills while the rest are looked for.
+            api.loadLinks(data, false, { val s = Mappers.subtitle(it); subtitles += s; if (tell != null) emit("linkFound", mapOf("tell" to tell, "subtitle" to s)) }, { synchronized(given) { given[it.url] = api to it }; val l = Mappers.link(it); links += l; if (tell != null) emit("linkFound", mapOf("tell" to tell, "link" to l)) })
         }
         var failure: Throwable? = null
         val finished = try {
@@ -524,7 +527,7 @@ class Engine(
         }
         val found = synchronized(links) { links.toList() }
         // Nothing of its own: the backups are what there is.
-        if (own != null && found.isEmpty()) return loadLinks(api, data, timeoutMs, plugin, "now")
+        if (own != null && found.isEmpty()) return loadLinks(api, data, timeoutMs, plugin, "now", tell)
         if (failure != null && found.isEmpty()) throw failure
         val answer = mutableMapOf<String, Any?>(
             "links" to found,

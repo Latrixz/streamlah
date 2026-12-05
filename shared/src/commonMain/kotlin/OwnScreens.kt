@@ -28,6 +28,8 @@ import kotlinx.serialization.json.*
 object EngineEvents {
     /** An extension added a list of extensions (a "mega repository" adds many), as CloudStream lets them. */
     var onRepository: ((String) -> Unit)? = null
+    /** A link (or subtitle) of a search for links, as it was found: `{"tell", "link" or "subtitle"}`. Any thread. */
+    var onLink: ((JsonObject) -> Unit)? = null
 }
 
 class OwnScreens(private val scope: CoroutineScope, private val ask: suspend (method: String, params: JsonObject) -> JsonObject) {
@@ -55,6 +57,7 @@ class OwnScreens(private val scope: CoroutineScope, private val ask: suspend (me
             "toast" -> o.str("text")?.let { onSay?.invoke(it) }
             "openUrl" -> o.str("url")?.takeIf { it.startsWith("http") }?.let { onPage?.invoke(it) }
             "copy" -> o.str("text")?.let { onCopy?.invoke(it) }
+            "linkFound" -> EngineEvents.onLink?.invoke(o)
             "repositoryAdded" -> o.str("url")?.takeIf { it.isNotBlank() }?.let { EngineEvents.onRepository?.invoke(it) }
         }
     }

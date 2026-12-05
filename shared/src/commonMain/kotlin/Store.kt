@@ -31,9 +31,28 @@ class Store(val platform: Platform, val scope: CoroutineScope) {
     val busy = mutableStateMapOf<String, Boolean>()
     var notice by mutableStateOf<String?>(null)
 
-    val sources get() = saved.installed.flatMap { it.sources }.filter { it.manga == null || platform.reads } + addonSources()
+    val sources get() = saved.installed.flatMap { it.sources }.filter { it.manga == null || platform.reads } + addonSources() + listOfNotNull(streamsSource)
+    /** The add-ons that give streams, asked together for a title known by its IMDb id: one with no catalogs is used this way. */
+    private val streamsSource get() = if (saved.addons.none { a -> a.resources.any { it.name == "stream" } }) null else Source(STREMIO, "stremio", null, false, emptyList(), saved.addons.firstOrNull { a -> a.catalogs.isEmpty() && a.resources.any { it.name == "stream" } }?.logo, listOf("Movie", "TvSeries"), ADDON_STREAMS)
+    /** A title of Explore's, as the stream add-ons know it; null where none gives streams for it. */
+    fun viaAddons(t: Title, imdb: String): Pair<Source, Title>? {
+        val type = if (t.isFilm) "movie" else "series"
+        val s = streamsSource ?: return null
+        if (saved.addons.none { it.gives("stream", type, imdb) }) return null
+        return s to Title(t.name, "$type|$imdb", s.id, t.poster, null, if (t.isFilm) "Movie" else "TvSeries", t.year, t.score)
+    }
     private fun addonSources() = saved.addons.filter { it.catalogs.isNotEmpty() }.map { a -> Source(a.name, "stremio", null, a.catalogs.any { !it.needs }, emptyList(), a.logo, a.catalogs.map { it.type }.distinct().map { t -> when (t) { "movie" -> "Movie"; "series" -> "TvSeries"; "tv", "channel" -> "Live"; else -> "Anime" } }, a.base) }
     private fun addonOf(s: Source) = saved.addons.first { it.base == s.addon }
+    /** SkyStream's plugins; what each keeps of its own is kept with it. */
+    val sky = SkyPlugins(platform) { key, prefs -> change { s -> s.copy(installed = s.installed.map { if (it.key == key) it.copy(prefs = prefs) else it }) } }
+    private fun skyOf(s: Source) = saved.installed.firstOrNull { it.key == s.plugin } ?: throw EngineError(tr("Its extension is not installed"))
+    /** Streams a SkyStream plugin gave with a title, by what they play. */
+    private val skyReady = HashMap<String, JsonArray>()
+    private suspend fun skyStreams(source: Source, data: String): Streams {
+        val i = skyOf(source)
+        val value = skyReady[source.id + "|" + data] ?: sky.call(i, "loadStreams", listOf(data), 60_000)
+        return SkyParts.streams(value, source.name, torrents.can, sky::keepPlaylist)
+    }
     val homeSources get() = saved.installed.flatMap { i ->
         i.sources.filter { it.hasMainPage && (it.manga == null || platform.reads) }.map { s -> if (s.types.isEmpty()) s.copy(types = i.info.tvTypes.orEmpty()) else s }
     } + addonSources().filter { it.hasMainPage }
@@ -55,6 +74,7 @@ class Store(val platform: Platform, val scope: CoroutineScope) {
         saved = saved.copy(installed = saved.installed.map { i -> platform.here(i.path).let { if (it == i.path) i else i.copy(path = it) } })
         platform.own?.let { o -> o.onSay = { notice = it.take(160) }; o.onPage = { platform.openPage(it) }; o.onCard = { card = true } }
         EngineEvents.onRepository = { handed.trySend(it) }
+        EngineEvents.onLink = { o -> scope.launch { told[(o["tell"] as? JsonPrimitive)?.contentOrNull]?.invoke(o) } }
         platform.network(prefs)
         Lang.use(language)
         sync.start(); trackers.start(); downloads.start()
@@ -114,6 +134,7 @@ class Store(val platform: Platform, val scope: CoroutineScope) {
     // One load per plugin at a time; a plugin that hangs while loading holds up only itself.
     private val loads = HashMap<String, Deferred<Unit>>()
     private suspend fun ensure(source: Source): String {
+        if (source.sky) return skyOf(source).path
         val plugin = (saved.installed.firstOrNull { it.key == source.plugin } ?: throw EngineError(tr("Its extension is not installed")))
         val load = loadLock.withLock {
             if (plugin.path in loaded) return plugin.path
@@ -158,6 +179,9 @@ class Store(val platform: Platform, val scope: CoroutineScope) {
                         val page = try { mangaPage(source, section, 1) } catch (e: CancellationException) { throw e } catch (t: Throwable) { if (section == MangaParts.POPULAR) throw t else continue }
                         if (page.items.isNotEmpty()) { fresh += Row(if (section == MangaParts.LATEST) tr("Latest") else tr("Popular"), page.items, section, page.more); if (rows.size <= fresh.size) publish(fresh) }
                     }
+                } else if (source.sky) {
+                    fresh += SkyParts.rows(sky.call(skyOf(source), "getHome", emptyList(), 45_000), source)
+                    publish(fresh)
                 } else if (source.addon != null) {
                     for (c in addonOf(source).catalogs.filter { !it.needs }) {
                         val page = try { addonPage(source, c, 1) } catch (e: CancellationException) { throw e } catch (_: Throwable) { continue }
@@ -198,6 +222,7 @@ class Store(val platform: Platform, val scope: CoroutineScope) {
         rowPages[key]?.let { (of, pager) -> if (of === row) return pager else pager.stop() }
         val pager = Pager(scope, Page(row.items, row.more)) { page ->
             if (source.manga != null) return@Pager mangaPage(source, row.section ?: MangaParts.POPULAR, page)
+            if (source.sky) return@Pager Page(emptyList(), false)
             if (source.addon != null) {
                 val c = addonOf(source).catalogs.first { it.type + "|" + it.id == row.section }
                 return@Pager addonPage(source, c, page)
@@ -283,18 +308,24 @@ class Store(val platform: Platform, val scope: CoroutineScope) {
         val own = saved.addons.filter { a -> source(t.source)?.addon == a.base }
         val from = (own + saved.addons).distinct().filter { it.gives("meta", type, id) }
         for (a in from) runCatching { parseMeta(platform.fetch("${a.base}/meta/${enc(type)}/${enc(id)}.json"), t) }.getOrNull()?.let { return@withContext it }
+        // An add-on with streams alone knows nothing of the title: Cinemeta does, by its IMDb id.
+        if (id.startsWith("tt") && from.none { "cinemeta" in it.base }) runCatching { parseMeta(platform.fetch("https://v3-cinemeta.strem.io/meta/${enc(type)}/${enc(id)}.json"), t) }.getOrNull()?.let { return@withContext it }
         Details(t, null, null, emptyList(), null, t.url, emptyList(), emptyList(), ids = Regex("^tt\\d+").find(id)?.let { mapOf("imdb" to it.value) }.orEmpty())
     }
     private suspend fun addonStreams(data: String): Streams = coroutineScope {
         val type = data.substringBefore('|'); val id = data.substringAfter('|')
         val subs = saved.addons.filter { it.gives("subtitles", type, id) }.map { a -> async(Dispatchers.Default) { runCatching { withTimeout(9000) { parseAddonSubtitles(platform.fetch("${a.base}/subtitles/${enc(type)}/${enc(id)}.json")) } }.getOrDefault(emptyList()) } }
         val scrapers = nuvioFor(type).isNotEmpty()
-        val got = saved.addons.filter { it.gives("stream", type, id) }.map { a -> async(Dispatchers.Default) { runCatching { withTimeout(25_000) { parseStreams(platform.fetch("${a.base}/stream/${enc(type)}/${enc(id)}.json"), a.name) } }.getOrDefault(AddonStreams(emptyList(), 0)) } }.awaitAll()
-        val own = got.flatMap { it.links }.distinctBy { it.url }
+        // One that refuses (401, 403) is usually one still to be set up on its own page, as ElfHosted's Comet is.
+        val asked = saved.addons.filter { it.gives("stream", type, id) }.map { a -> async(Dispatchers.Default) { runCatching { withTimeout(25_000) { parseStreams(platform.fetch("${a.base}/stream/${enc(type)}/${enc(id)}.json"), a.name) } }.fold({ it to null }, { e -> AddonStreams(emptyList(), emptyList()) to a.name.takeIf { Regex("HTTP 40[13]").containsMatchIn(e.message.orEmpty()) } }) } }.awaitAll()
+        val got = asked.map { it.first }; val refused = asked.mapNotNull { it.second }
+        // Torrents after the links, and only where this device can play them.
+        val torrents = got.flatMap { it.torrents }.distinctBy { it.url }.sortedByDescending { seedsIn(it.name) }
+        val own = (got.flatMap { it.links } + (if (this@Store.torrents.can) torrents else emptyList())).distinctBy { it.url }
         // The add-ons' own come first; the scrapers are asked when there are none, or none that plays.
         val links = own.ifEmpty { if (scrapers) nuvioStreams(type, id) else emptyList() }
-        val torrents = got.sumOf { it.torrents }
-        if (links.isEmpty() && torrents > 0) throw EngineError(tr("The add-ons only gave torrents ({1}), which StreamLah can't play yet.", torrents))
+        if (links.isEmpty() && torrents.isNotEmpty()) throw EngineError(tr("The add-ons only gave torrents ({1}). Turn torrents on, or add a debrid service, in Settings under Services and keys.", torrents.size))
+        if (links.isEmpty() && refused.isNotEmpty()) throw EngineError(tr("{1} refused to answer. Set it up on its own page first, then add it again by the address that gives you.", refused.joinToString(", ")))
         if (links.isEmpty() && !scrapers && saved.addons.none { it.gives("stream", type, id) }) throw EngineError(tr("None of your add-ons gives streams for this title."))
         Streams(links, subs.awaitAll().flatten(), more = own.isNotEmpty() && scrapers)
     }
@@ -405,6 +436,7 @@ class Store(val platform: Platform, val scope: CoroutineScope) {
 
     private suspend fun loadCategories(source: Source) {
         if (categories.containsKey(source.id)) return
+        if (source.sky) { categories[source.id] = emptyList(); return }
         if (source.manga != null) {
             ensure(source)
             val got = listOfNotNull((mangaCall("filters") { put("source", source.manga) } as? JsonArray)?.let { MangaParts.category(it) })
@@ -428,6 +460,7 @@ class Store(val platform: Platform, val scope: CoroutineScope) {
     }
 
     fun categoryPages(source: Source, category: Category, filters: Map<String, String>, query: String) = Pager(scope, null) { page ->
+        if (source.sky) return@Pager Page(emptyList(), false)
         if (source.manga != null) {
             ensure(source)
             return@Pager MangaParts.page(mangaCall("search") {
@@ -463,6 +496,8 @@ class Store(val platform: Platform, val scope: CoroutineScope) {
             val first = manga(1)
             return if (first.items.isEmpty()) null else Pager(scope, first, ::manga)
         }
+        if (source.addon == ADDON_STREAMS) return null
+        if (source.sky) return SkyParts.titles(sky.call(skyOf(source), "search", listOf(query), 45_000), source).let { got -> if (got.isEmpty()) null else Pager(scope, Page(got, false)) { Page(emptyList(), false) } }
         if (source.addon != null) return addonSearch(source, query).let { p -> if (p.items.isEmpty()) null else Pager(scope, p) { Page(emptyList(), false) } }
         suspend fun page(n: Int): Page {
             val path = ensure(source)
@@ -485,12 +520,18 @@ class Store(val platform: Platform, val scope: CoroutineScope) {
     val downloads = Downloads(this, platform, scope)
     val selfUpdate = Updates(this, platform, scope)
     val explore = Explore(platform, scope) { saved.keys.tmdb }
+    val torrents = Torrents(platform, { saved.keys }, { prefs.torrents })
     /** The sources as this person is likely to want them: the one in use, then those watched lately. */
     fun order(): Map<String, Int> = (listOfNotNull(current?.id) + saved.history.map { it.title.source } + sources.map { it.id }).distinct().withIndex().associate { it.value to it.index }
     private suspend fun loadDetails(t: Title): Details {
         if (t.explored) return explore.details(t)
         val source = source(t.source) ?: throw EngineError(tr("Its source is not installed"))
         if (source.addon != null) return addonDetails(t)
+        if (source.sky) {
+            val value = sky.call(skyOf(source), "load", listOf(t.url), 45_000)
+            SkyParts.ready(value).forEach { (k, v) -> skyReady[source.id + "|" + k] = v }
+            return SkyParts.details(value, t, source)
+        }
         if (source.manga != null) { ensure(source); return MangaParts.details(t, mangaCall("details") { put("source", source.manga); put("url", t.url) }.jsonObject, source) }
         val path = ensure(source)
         return withContext(Dispatchers.Default) {
@@ -511,7 +552,13 @@ class Store(val platform: Platform, val scope: CoroutineScope) {
         }
     }
 
-    private class Early(val key: String, val at: Long, val job: Deferred<Streams?>)
+    /** Links asked for before Play is pressed; what they found so far, and who hears the rest as it comes. Main thread. */
+    private class Early(val key: String, val at: Long) {
+        lateinit var job: Deferred<Streams?>
+        val links = mutableListOf<Stream>(); val subtitles = mutableListOf<Subtitle>()
+        val hearing = mutableListOf<(Stream?, Subtitle?) -> Unit>()
+        fun heard(l: Stream?, s: Subtitle?) { l?.let { links += it }; s?.let { subtitles += it }; hearing.toList().forEach { it(l, s) } }
+    }
     private var early: Early? = null
     /** Asks for the streams of what will likely be played next. One at a time: what was asked before is let go. */
     fun prepare(t: Title, data: String) {
@@ -521,7 +568,9 @@ class Store(val platform: Platform, val scope: CoroutineScope) {
         val key = t.source + "|" + data
         if (early?.let { it.key == key && platform.now() - it.at < 150_000 } == true) return
         early?.job?.cancel()
-        early = Early(key, platform.now(), scope.async { try { find(t, data) } catch (e: CancellationException) { throw e } catch (_: Throwable) { null } })
+        val e = Early(key, platform.now())
+        e.job = scope.async { try { find(t, data, heard = e::heard) } catch (x: CancellationException) { throw x } catch (_: Throwable) { null } }
+        early = e
     }
     /** Links age: ones asked for a while ago, or tried once, are asked for anew. */
     suspend fun streams(t: Title, data: String): Streams {
@@ -581,23 +630,58 @@ class Store(val platform: Platform, val scope: CoroutineScope) {
     }
     /** Its source's, wherever it is kept. */
     suspend fun links(t: Title, data: String) = find(t, data)
-    private suspend fun find(t: Title, data: String, own: Boolean = true): Streams {
+    /** To choose one to download: those asked for early, while fresh (and left there for Play), else asked for now. */
+    suspend fun linksSoon(t: Title, data: String): Streams {
+        val e = early?.takeIf { it.key == t.source + "|" + data && platform.now() - it.at < 180_000 }
+        if (e != null) {
+            val got = try { e.job.await() } catch (x: CancellationException) { currentCoroutineContext().ensureActive(); null }
+            if (got != null && got.links.isNotEmpty()) return got
+        }
+        return find(t, data)
+    }
+    /**
+     * To pick one before anything plays: each link as it is found ([heard]; main thread), and all of them at the end.
+     * Those asked for early for Play are used while fresh: what they found already, then the rest as it comes.
+     */
+    suspend fun linksAsFound(t: Title, data: String, heard: (Stream?, Subtitle?) -> Unit): Streams {
+        val e = early?.takeIf { it.key == t.source + "|" + data && platform.now() - it.at < 180_000 }
+        if (e != null) {
+            e.links.forEach { heard(it, null) }; e.subtitles.forEach { heard(null, it) }
+            e.hearing += heard
+            val got = try { e.job.await() } catch (x: CancellationException) { currentCoroutineContext().ensureActive(); null } finally { e.hearing -= heard }
+            if (got != null && got.links.isNotEmpty()) return got
+        }
+        return find(t, data, heard = heard)
+    }
+    /** Searches for links told as they are found, by the word the engine was given. Main thread. */
+    private val told = HashMap<String, (JsonObject) -> Unit>()
+    private var tells = 0
+    private fun streamOf(l: JsonObject): Stream? {
+        val headers = LinkedHashMap(l.map("headers").orEmpty())
+        l.str("referer")?.takeIf { it.isNotBlank() }?.let { r -> if (headers.keys.none { it.equals("referer", true) }) headers["Referer"] = r }
+        val s = Stream(l.str("name")?.let(::plainLabel)?.ifEmpty { null } ?: tr("Stream"), l.str("url") ?: return null, (l.int("quality") ?: 0).takeIf { it != 400 } ?: 0 /* 400 is CloudStream's "quality unknown", not 400p */, l.str("type") ?: "VIDEO", headers, l["drm"] is JsonObject)
+        val t = if (s.type == "MAGNET" || s.type == TORRENT) s.copy(type = TORRENT).takeIf { torrents.can } else s
+        return t?.takeIf { !it.drm }
+    }
+    private fun subtitleOf(s: JsonObject): Subtitle? = Subtitle(s.str("lang")?.let(::plainLabel)?.ifEmpty { null } ?: tr("Subtitle"), s.str("url") ?: return null, s.map("headers").orEmpty())
+    private suspend fun find(t: Title, data: String, own: Boolean = true, heard: ((Stream?, Subtitle?) -> Unit)? = null): Streams {
         val source = source(t.source) ?: throw EngineError(tr("Its source is not installed"))
         if (source.addon != null) return addonStreams(data)
+        if (source.sky) return skyStreams(source, data)
         if (source.manga != null) throw EngineError(tr("This is read, not played"))
         val path = ensure(source)
-        return withContext(Dispatchers.Default) {
-            val o = call("loadLinks") { put("provider", source.name); put("plugin", path); put("data", data); put("timeoutMs", if (own) 30000 else 45000); put("backups", if (own) "later" else "now") }
-            Streams(
-                o.arr("links").map { it.jsonObject }.mapNotNull { l ->
-                    val headers = LinkedHashMap(l.map("headers").orEmpty())
-                    l.str("referer")?.takeIf { it.isNotBlank() }?.let { r -> if (headers.keys.none { it.equals("referer", true) }) headers["Referer"] = r }
-                    Stream(l.str("name")?.let(::plainLabel)?.ifEmpty { null } ?: tr("Stream"), l.str("url") ?: return@mapNotNull null, (l.int("quality") ?: 0).takeIf { it != 400 } ?: 0 /* 400 is CloudStream's "quality unknown", not 400p */, l.str("type") ?: "VIDEO", headers, l["drm"] is JsonObject)
-                }.filter { it.type !in setOf("TORRENT", "MAGNET") && !it.drm }.distinctBy { it.url },
-                o.arr("subtitles").map { it.jsonObject }.mapNotNull { s -> Subtitle(s.str("lang")?.let(::plainLabel)?.ifEmpty { null } ?: tr("Subtitle"), s.str("url") ?: return@mapNotNull null, s.map("headers").orEmpty()) },
-                more = own && (o["backups"] as? JsonPrimitive)?.booleanOrNull == true,
-            )
-        }
+        // Each one heard as it is found, where it is wanted so.
+        val tell = heard?.let { h -> "t${++tells}".also { told[it] = { o -> (o["link"] as? JsonObject)?.let(::streamOf)?.let { s -> h(s, null) }; (o["subtitle"] as? JsonObject)?.let(::subtitleOf)?.let { s -> h(null, s) } } } }
+        try {
+            return withContext(Dispatchers.Default) {
+                val o = call("loadLinks") { put("provider", source.name); put("plugin", path); put("data", data); put("timeoutMs", if (own) 30000 else 45000); put("backups", if (own) "later" else "now"); tell?.let { put("tell", it) } }
+                Streams(
+                    o.arr("links").map { it.jsonObject }.mapNotNull(::streamOf).distinctBy { it.url },
+                    o.arr("subtitles").map { it.jsonObject }.mapNotNull(::subtitleOf),
+                    more = own && (o["backups"] as? JsonPrimitive)?.booleanOrNull == true,
+                )
+            }
+        } finally { tell?.let { told.remove(it) } }
     }
 
     // Player
@@ -948,7 +1032,7 @@ class Store(val platform: Platform, val scope: CoroutineScope) {
     }
 
     /** The sources there are to check: those of CloudStream extensions. */
-    val checkable get() = sources.filter { it.addon == null && it.manga == null }
+    val checkable get() = sources.filter { it.addon == null && it.manga == null && !it.sky }
 
     suspend fun checkSource(s: Source, alone: Boolean = false) {
         if (alone) lookAtClock()
@@ -1213,13 +1297,19 @@ class Store(val platform: Platform, val scope: CoroutineScope) {
         val url = if (temporary(followed) && address.startsWith("http")) address else followed
         val o = json.parseToJsonElement(text).jsonObject
         // A Stremio add-on or a Nuvio list given here is one of those, not an empty list of extensions.
-        if (o["pluginLists"] !is JsonArray) throw when {
+        // SkyStream's may name other lists of its own instead ("repos"): theirs are read, one step down.
+        val inner = if (o["pluginLists"] !is JsonArray && o["repos"] is JsonArray && (o["packageName"] != null || o["id"] != null))
+            o.strings("repos").map { r -> async { runCatching { json.parseToJsonElement(platform.fetch(r)).jsonObject.strings("pluginLists") }.getOrDefault(emptyList()) } }.awaitAll().flatten() else null
+        if (o["pluginLists"] !is JsonArray && inner == null) throw when {
             o["resources"] is JsonArray && o["id"] != null -> Elsewhere(url, nuvio = false)
             o["scrapers"] is JsonArray -> Elsewhere(url, nuvio = true)
             else -> IllegalArgumentException("not a list")
         }
-        val plugins = o.strings("pluginLists").map { list -> async { json.decodeFromString<List<PluginInfo>>(platform.fetch(list)) } }.awaitAll().flatten()
-        Repo(url, o.str("name") ?: url, o.str("iconUrl"), plugins.distinctBy { it.internalName }, o.str("description")?.trim()?.takeIf { it.isNotEmpty() })
+        val entries = (inner ?: o.strings("pluginLists")).map { list -> async { (json.parseToJsonElement(platform.fetch(list)) as? JsonArray).orEmpty().mapNotNull { it as? JsonObject } } }.awaitAll().flatten()
+        // SkyStream's plugins (by packageName), or CloudStream's extensions (by internalName).
+        val sky = SkyParts.isList(entries)
+        val plugins = if (sky) entries.mapNotNull(SkyParts::plugin) else json.decodeFromJsonElement<List<PluginInfo>>(JsonArray(entries))
+        Repo(url, o.str("name") ?: url, o.str("iconUrl"), plugins.distinctBy { it.internalName }, o.str("description")?.trim()?.takeIf { it.isNotEmpty() }, sky = sky)
     }
     /** What was given as a list of extensions is a Stremio add-on or a Nuvio list. */
     private class Elsewhere(val url: String, val nuvio: Boolean) : Exception()
@@ -1231,7 +1321,7 @@ class Store(val platform: Platform, val scope: CoroutineScope) {
     }
 
     /** Whether it was taken. */
-    fun addRepo(input: String) = scope.async { if (input.trim().startsWith("streamlah://", true)) { offer(input); true } else repoAt(input) != null }
+    fun addRepo(input: String, sky: Boolean = false) = scope.async { if (input.trim().startsWith("streamlah://", true)) { offer(input); true } else repoAt(input, sky) != null }
     /** Takes a link up: it is asked about first, as what it brings is code. */
     fun offer(link: String) { val l = parseLink(link); if (l == null) notice = tr("That link isn't one StreamLah knows") else offered = l }
     fun accept(l: Link) = scope.launch {
@@ -1267,8 +1357,8 @@ class Store(val platform: Platform, val scope: CoroutineScope) {
             if (handed.isEmpty && added > 0) { notice = tr("{1} added", counted(added, "list")); added = 0 }
         }
     }
-    private suspend fun repoAt(input: String): Repo? {
-        val places = listAddresses(input)
+    private suspend fun repoAt(input: String, sky: Boolean = false): Repo? {
+        val places = listAddresses(input, sky)
         if (places.isEmpty() || busy["repo"] == true) return null
         busy["repo"] = true
         try {
@@ -1376,7 +1466,16 @@ class Store(val platform: Platform, val scope: CoroutineScope) {
     private suspend fun fetchPlugin(info: PluginInfo, repo: Repo, key: String): Installed {
         // Lists may share names: each list's file is its own.
         val jar = repo.manga && platform.readsJars
-        val file = (info.internalName + "-" + repo.url.hashCode().toUInt().toString(16) + "-" + info.version).filter { it.isLetterOrDigit() || it in "_-" } + if (jar) ".jar" else if (repo.manga) ".apk" else ".cs3"
+        val file = (info.internalName + "-" + repo.url.hashCode().toUInt().toString(16) + "-" + info.version).filter { it.isLetterOrDigit() || it in "_-" } + if (jar) ".jar" else if (repo.manga) ".apk" else if (repo.sky) ".sky" else ".cs3"
+        if (repo.sky) {
+            val path = platform.download(info.url, file)
+            sky.forget(path)
+            val manifest = try { sky.manifestOf(path) } catch (e: CancellationException) { throw e } catch (t: Throwable) { platform.delete(path); throw t }
+            // The plugin's own say on what it is; the list's where it says nothing.
+            val named = manifest["packageName"]?.jsonPrimitive?.contentOrNull
+            if (named != null && named != info.internalName) { platform.delete(path); throw EngineError(tr("{1} isn't what its list says it is", info.name)) }
+            return Installed(info, path, listOf(SkyParts.source(info, key, manifest)), repo.url, key, false, "")
+        }
         val path = platform.download(if (jar) info.jar ?: throw EngineError(tr("{1} isn't made for this device", info.name)) else info.url, file)
         if (repo.manga) {
             val o = mangaCall("load") { put("path", path) }.jsonObject.also { loaded.add(path) }
@@ -1448,8 +1547,9 @@ class Store(val platform: Platform, val scope: CoroutineScope) {
         busy[id] = true
         try {
             unload(i)
-            val made = fetchPlugin(info, repo, i.key)
+            val made = fetchPlugin(info, repo, i.key).copy(prefs = i.prefs)
             change { s -> s.copy(installed = s.installed.map { if (it.key == i.key) made else it }) }
+            sky.forget(i.path)
             if (made.path != i.path && !usedElsewhere(i.path)) platform.delete(i.path)
             known.keys.removeAll { k -> i.sources.any { k.startsWith(it.id + "|") } }
         } catch (e: CancellationException) { throw e } catch (t: Throwable) { notice = tr("{1} could not be updated", info.name) } finally { busy.remove(id) }

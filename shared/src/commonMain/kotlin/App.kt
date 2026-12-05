@@ -49,7 +49,7 @@ import kotlinx.coroutines.flow.collectLatest
 fun resume(p: Progress): Screen = if (p.title.type == MangaParts.KIND) Screen.Read(p.title, listOf(Episode(p.episode, p.season, p.number, p.data, null, null, null)), 0, p.positionMs.toInt(), partial = true) else Screen.Play(p.title, listOf(Episode(p.episode, p.season, p.number, p.data, null, null, null)), 0, if (p.title.type == "Live") 0 else p.positionMs, p.art, partial = true)
 
 /** A few things to do with what was long pressed. */
-@Immutable data class Sheet(val title: String, val note: String?, val actions: List<Pair<String, () -> Unit>>, /** One of several, and this is the one that is set. */ val chosen: Int = -1)
+@Immutable data class Sheet(val title: String, val note: String?, val actions: List<Pair<String, () -> Unit>>, /** One of several, and this is the one that is set. */ val chosen: Int = -1, /** Its [actions] still come (a list in state, added to): [note] shows while this says so. */ val coming: (() -> Boolean)? = null)
 
 sealed interface Screen {
     /** One row in full. */
@@ -88,7 +88,7 @@ sealed interface Screen {
         var chapters by mutableStateOf(chapters)
         var index by mutableIntStateOf(index)
     }
-    class Play(val title: Title, episodes: List<Episode>, index: Int, val startMs: Long, val art: String? = null, /** The other episodes are still to be asked for. */ val partial: Boolean = false) : Screen {
+    class Play(val title: Title, episodes: List<Episode>, index: Int, val startMs: Long, val art: String? = null, /** The other episodes are still to be asked for. */ val partial: Boolean = false, /** Picked from its streams before it opened: they, and the one that plays first. */ val chosen: Pair<Streams, Stream>? = null) : Screen {
         var episodes by mutableStateOf(episodes)
         var index by mutableIntStateOf(index)
         /** What it opened on, which starts at [startMs]. */
@@ -243,7 +243,8 @@ fun App(store: Store) {
             val due = if (quiet) store.noteDue else null
             LaunchedEffect(due) { if (due != null) { delay(1200); store.showNote(due) } }
             store.platform.own?.let { own -> Slides(own.shown) { sh, slide -> OwnScreen(own, sh, slide) } }
-            if (store.card) SupportCard { store.card = false; nav.closedSheet++ }
+            // CS Asian's card waits while a video plays: it shows when the player is left.
+            if (store.card && nav.stack.lastOrNull() !is Screen.Play) SupportCard { store.card = false; nav.closedSheet++ }
             Slides(nav.saveTo) { t, slide -> key(t) { SaveToPanel(t, nav, slide) } }
             Slides(nav.naming) { n, slide -> key(n) { NamePanel(n, nav, slide) } }
             Slides(nav.sheet) { s, slide -> key(s) { SheetPanel(s, nav, slide) } }

@@ -21,6 +21,7 @@ import coil3.Image
 import coil3.request.ImageRequest
 import coil3.toBitmap
 import kotlinx.coroutines.*
+import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.json.*
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -54,7 +55,9 @@ class DesktopPlatform(private val dir: File, private val engineJars: File, priva
     private fun by(url: String) = if (mirror) mirrored(url) else url
     override fun network(prefs: Prefs) { mirror = prefs.mirror }
     override val hasDns = false
-    private val scripts by lazy { Scripts(http) }
+    internal val scripts by lazy { Scripts(http) }
+    override suspend fun sky(setup: List<String>, code: String, call: String, timeoutMs: Long) = scripts.sky(setup, code, call, timeoutMs)
+    override suspend fun readBytes(path: String) = withContext(Dispatchers.IO) { File(path).takeIf { it.isFile }?.readBytes() }
     override suspend fun nuvio(polyfill: String, code: String, id: String, settings: String, tmdbKey: String, call: String, timeoutMs: Long) = scripts.nuvio(polyfill, code, id, settings, tmdbKey, call, timeoutMs)
     override fun bars(light: Boolean, hidden: Boolean) {}
     private val web = WebHelper(scope, dir)
@@ -125,8 +128,8 @@ class DesktopPlatform(private val dir: File, private val engineJars: File, priva
     }
     private val saver by lazy { Saver(http) { null } }
     private suspend fun relay(url: String, headers: Map<String, String>, of: String, always: Boolean = false) = engineRelay(::engine, url, headers, of, always)
-    override suspend fun save(stream: Stream, dir: String, most: Int, wants: (String, String) -> Boolean, told: (Long, Long, Float) -> Unit) =
-        saver.save(relay(stream.url, requestHeaders(stream.headers, emptyMap(), AGENT), stream.url) ?: stream.url, stream.type == "M3U8", requestHeaders(stream.headers, emptyMap(), AGENT), java.io.File(dir), most, 4, wants, told).path
+    override suspend fun save(stream: Stream, dir: String, name: String, most: Int, wants: (String, String) -> Boolean, told: (Long, Long, Float) -> Unit) =
+        saver.save(relay(stream.url, requestHeaders(stream.headers, emptyMap(), AGENT), stream.url) ?: stream.url, stream.type == "M3U8", requestHeaders(stream.headers, emptyMap(), AGENT), java.io.File(dir), name, most, 4, wants, told).path
     override suspend fun saveText(text: Subtitle, of: Stream, path: String) = withContext(Dispatchers.IO) {
         // A source may keep its subtitles unreadable, and make them out as they come.
         val client = saver.clientFor(of.url); val by = relay(text.url, requestHeaders(subtitleHeaders(text.headers, of.headers, emptyList()).first(), emptyMap(), AGENT), of.url) ?: text.url
@@ -135,6 +138,7 @@ class DesktopPlatform(private val dir: File, private val engineJars: File, priva
         }.getOrDefault(false) }
     }
     override suspend fun deleteTree(dir: String) { withContext(Dispatchers.IO) { java.io.File(dir).deleteRecursively() } }
+    override suspend fun deleteIfEmpty(dir: String) { withContext(Dispatchers.IO) { java.io.File(dir).let { if (it.isDirectory && it.list().isNullOrEmpty()) it.delete() } } }
     override suspend fun treeBytes(dir: String) = withContext(Dispatchers.IO) { java.io.File(dir).listFiles()?.sumOf { it.length() } ?: 0L }
     override fun fileThere(path: String) = java.io.File(path).let { it.isFile && it.length() > 0 }
     override fun freeBytes(path: String) = runCatching { java.io.File(path).let { it.mkdirs(); it.usableSpace } }.getOrDefault(-1L)
@@ -224,6 +228,33 @@ class DesktopPlatform(private val dir: File, private val engineJars: File, priva
     override fun playElsewhere(stream: Stream, subtitles: List<Subtitle>, title: String, atMs: Long, player: String?, onBack: (Long, Long) -> Unit) = false
     override val buffers = listOf(100, 200, 400, 800)
     override val metered = false
+    // TorrServer, beside the app as a program of its own (tools/torrserver.sh puts it in native/): on a free port of this
+    // computer's own, with a key made anew each time, handed over in its environment where other programs don't see it.
+    private val torrServer: File? by lazy {
+        val d = File(System.getProperty("streamlah.native") ?: System.getProperty("compose.application.resources.dir")?.let { "$it/native" } ?: ".")
+        File(d, if (System.getProperty("os.name").startsWith("Win")) "torrserver.exe" else "torrserver").takeIf { it.exists() }?.also { if (!it.canExecute()) it.setExecutable(true) }
+    }
+    override val torrents get() = torrServer != null
+    private var torr: Pair<Process, TorrentServer>? = null
+    private val torrLock = kotlinx.coroutines.sync.Mutex()
+    override suspend fun torrentServer(): TorrentServer? = torrLock.withLock { withContext(Dispatchers.IO) {
+        torr?.takeIf { it.first.isAlive }?.let { return@withContext it.second }
+        val program = torrServer ?: return@withContext null
+        val port = java.net.ServerSocket(0, 1, java.net.InetAddress.getLoopbackAddress()).use { it.localPort }
+        val token = ByteArray(32).also { java.security.SecureRandom().nextBytes(it) }.joinToString("") { "%02x".format(it) }
+        val keep = File(dir, "torrents").apply { mkdirs() }
+        val p = ProcessBuilder(program.path, "-p", "$port", "-d", keep.path).directory(keep).redirectErrorStream(true).redirectOutput(File(keep, "server.log"))
+            .apply { environment()["TORRSERVER_AUTH_TOKEN"] = token }.start()
+        Runtime.getRuntime().addShutdownHook(Thread { p.destroy() })
+        val server = TorrentServer("http://127.0.0.1:$port", token)
+        // It answers once it is up.
+        repeat(50) {
+            if (!p.isAlive) return@withContext null
+            if (runCatching { http.newCall(Request.Builder().url("${server.url}/echo").build()).execute().use { it.isSuccessful } }.getOrDefault(false)) { torr = p to server; return@withContext server }
+            delay(200)
+        }
+        p.destroy(); null
+    } }
     override suspend fun reach(stream: Stream): Reach = withContext(Dispatchers.IO) {
         try {
             val ask = Request.Builder().url(stream.url).apply { requestHeaders(stream.headers, emptyMap(), AGENT).forEach { (k, v) -> header(k, v) }; if (stream.type != "M3U8" && stream.type != "DASH") header("Range", "bytes=0-1023") }.build()
@@ -460,10 +491,12 @@ fun windowsFull(window: java.awt.Window, on: Boolean): Boolean {
         val styleAt = -16; val frame = 0x00C00000L or 0x00040000L  // GWL_STYLE; WS_CAPTION | WS_THICKFRAME
         val changed = 0x0020; val noOwner = 0x0200; val show = 0x0040  // SWP_FRAMECHANGED, SWP_NOOWNERZORDER, SWP_SHOWWINDOW
         if (on) {
-            if (framed != null) return@runCatching
-            val style = f("GetWindowLongPtrW").invokeLong(arrayOf(h, styleAt))
-            val r = com.sun.jna.Memory(16); f("GetWindowRect").invokeInt(arrayOf(h, r))
-            framed = Framed(style, r.getInt(0), r.getInt(4), r.getInt(8) - r.getInt(0), r.getInt(12) - r.getInt(4), f("IsZoomed").invokeInt(arrayOf(h)) != 0)
+            // Already filled: only made to cover its monitor again (Windows can still move a window that has just been shown).
+            val style = framed?.style ?: f("GetWindowLongPtrW").invokeLong(arrayOf(h, styleAt))
+            if (framed == null) {
+                val r = com.sun.jna.Memory(16); f("GetWindowRect").invokeInt(arrayOf(h, r))
+                framed = Framed(style, r.getInt(0), r.getInt(4), r.getInt(8) - r.getInt(0), r.getInt(12) - r.getInt(4), f("IsZoomed").invokeInt(arrayOf(h)) != 0)
+            }
             val monitor = f("MonitorFromWindow").invokePointer(arrayOf(h, 2))  // the nearest
             val m = com.sun.jna.Memory(40); m.clear(); m.setInt(0, 40); f("GetMonitorInfoW").invokeInt(arrayOf(monitor, m))
             f("SetWindowLongPtrW").invokeLong(arrayOf(h, styleAt, style and frame.inv()))

@@ -116,7 +116,7 @@ fun SourcePicker(nav: Nav) {
                     }
                     items(g.sources.chunked(columns), key = { it[0].id }, contentType = { 1 }) { line ->
                         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                            for (s in line) SourceCard(s, s.id == store.current?.id, Modifier.weight(1f).then(if (s.id == store.current?.id) Modifier.focusRequester(on) else Modifier)) {
+                            for (s in line) SourceCard(s, s.id == store.current?.id, Modifier.weight(1f).then(if (s.id == store.current?.id) Modifier.focusRequester(on) else Modifier), onLong = { offerRemoval(s, store, nav) }) {
                                 nav.pop(); if (s.id != store.current?.id) { nav.banner = 0; nav.opened = null; nav.lead = null; nav.stage = true; nav.homeTop++; store.choose(s) }
                             }
                             repeat(columns - line.size) { Spacer(Modifier.weight(1f)) }
@@ -128,11 +128,26 @@ fun SourcePicker(nav: Nav) {
     }
 }
 
+/** Held: it can be removed here, as in Settings. What goes is its extension (or add-on), so the other sources in it go too. */
+private fun offerRemoval(s: Source, store: Store, nav: Nav) {
+    val ext = store.saved.installed.firstOrNull { i -> i.sources.any { it.id == s.id } }
+    val addon = if (ext == null) s.addon?.let { a -> store.saved.addons.firstOrNull { it.base == a } } else null
+    if (ext == null && addon == null) return
+    val others = ext?.sources.orEmpty().map { it.name }.distinct().filter { it != s.name }
+    val note = if (ext != null && others.isNotEmpty()) tr("It comes in {1}, which is removed with {2}", ext.info.name, others.joinToString(", ")) else null
+    nav.sheet = Sheet(tr("Remove {1}?", s.name), note, listOf(tr("Keep it") to {}, tr("Remove it") to {
+        val wasOn = store.current?.id == s.id || ext?.sources?.any { it.id == store.current?.id } == true
+        if (ext != null) store.forgetExtension(ext) else if (addon != null) store.removeAddon(addon)
+        // Home starts again on whichever source is now first.
+        if (wasOn) { nav.banner = 0; nav.opened = null; nav.lead = null; nav.stage = true; nav.homeTop++ }
+    }))
+}
+
 @Composable
-private fun SourceCard(s: Source, on: Boolean, modifier: Modifier, onClick: () -> Unit) {
+private fun SourceCard(s: Source, on: Boolean, modifier: Modifier, onLong: () -> Unit, onClick: () -> Unit) {
     val type = LocalType.current
     Row(
-        modifier.pressable(14.dp, onClick = onClick).background(if (on) Ink.line else Ink.raised, RoundedCornerShape(14.dp)).height(64.dp).padding(horizontal = 12.dp),
+        modifier.pressable(14.dp, onLong = onLong, onClick = onClick).background(if (on) Ink.line else Ink.raised, RoundedCornerShape(14.dp)).height(64.dp).padding(horizontal = 12.dp),
         Arrangement.spacedBy(12.dp), Alignment.CenterVertically,
     ) {
         Logo(s.iconUrl, s.name, 40.dp)
