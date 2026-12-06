@@ -121,15 +121,23 @@ fun main(args: Array<String>) {
     if (args.firstOrNull() == "--check") { runBlocking(Dispatchers.Default) { val t = selfCheck(platform, args.getOrNull(1) ?: "https://test-streams.mux.dev/x36xhzz/x36xhzz.m3u8", dir); println(t); args.getOrNull(2)?.let { File(it).writeText(t) } }; kotlin.system.exitProcess(0) }
     val mac = System.getProperty("os.name").startsWith("Mac")
     val linux = System.getProperty("os.name").startsWith("Linux")
-    val link = args.firstOrNull { "://" in it }.orEmpty()
+    // A video opened with the app (Windows' and Linux's "Open with") comes as its path: played as a file's address.
+    // A .torrent file the same way: as its magnet.
+    val link = args.firstOrNull { "://" in it || it.startsWith("magnet:") } ?: args.firstOrNull { !it.startsWith("--") && File(it).isFile && File(it).extension.lowercase() in com.streamlah.playableEnds }?.let { File(it).absoluteFile.toURI().toString() }
+        ?: args.firstOrNull { !it.startsWith("--") && File(it).isFile && File(it).extension.equals("torrent", true) && File(it).length() < 20_000_000 }?.let { com.streamlah.magnetOfTorrent(File(it).readBytes()) }.orEmpty()
     if (!mac && Only.hand(dir, link)) return
     val store = Store(platform, scope)
     val called = kotlinx.coroutines.flow.MutableStateFlow(0)
-    if (!mac) { Only.listen(dir) { l -> scope.launch { called.value++; if ("://" in l) store.offer(l) } }; scope.launch(Dispatchers.IO) { takeLinks() } }
-    coil3.SingletonImageLoader.setSafe { c -> coil3.ImageLoader.Builder(c).components { add(AvifDecoder.Factory()) }.memoryCache { coil3.memory.MemoryCache.Builder().maxSizeBytes(160L * 1024 * 1024).build() }.diskCache { coil3.disk.DiskCache.Builder().directory(okio.Path.Companion.run { File(dir, "pictures").toOkioPath() }).maxSizeBytes(200L * 1024 * 1024).build() }.build() }
+    if (!mac) { Only.listen(dir) { l -> scope.launch { called.value++; if ("://" in l || l.startsWith("magnet:")) store.offer(l) } }; scope.launch(Dispatchers.IO) { takeLinks() } }
+    coil3.SingletonImageLoader.setSafe { c -> coil3.ImageLoader.Builder(c).components { add(com.streamlah.PlexPictureMapper); add(AvifDecoder.Factory()) }.memoryCache { coil3.memory.MemoryCache.Builder().maxSizeBytes(160L * 1024 * 1024).build() }.diskCache { coil3.disk.DiskCache.Builder().directory(okio.Path.Companion.run { File(dir, "pictures").toOkioPath() }).maxSizeBytes(200L * 1024 * 1024).build() }.build() }
     store.start()
     // Links to lists and parties: the Mac hands them over, Windows starts the app with them.
     runCatching { java.awt.Desktop.getDesktop().setOpenURIHandler { e -> scope.launch { called.value++; store.offer(e.uri.toString()) } } }
+    // A video dropped on the Mac's icon, or opened with the app in Finder.
+    runCatching { java.awt.Desktop.getDesktop().setOpenFileHandler { e ->
+        e.files.firstOrNull { it.extension.lowercase() in com.streamlah.playableEnds }?.let { f -> scope.launch { called.value++; store.offer(f.toURI().toString(), f.nameWithoutExtension) } }
+            ?: e.files.firstOrNull { it.extension.equals("torrent", true) && it.length() < 20_000_000 }?.let { f -> com.streamlah.magnetOfTorrent(f.readBytes())?.let { m -> scope.launch { called.value++; store.offer(m, f.nameWithoutExtension) } } }
+    } }
     // On a Mac the red button puts the window away, as Mac apps do: the dock or Cmd+Tab brings it back, Cmd+Q quits.
     val showing = androidx.compose.runtime.mutableStateOf(true)
     // The dock's icon, or Cmd+Tab (which only brings the app forward): either way its window comes back.

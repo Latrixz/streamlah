@@ -43,6 +43,7 @@ class LooksTest {
         override fun socket(url: String, onText: (String) -> Unit, onEnd: (Int) -> Unit): Socket { hear = onText; return object : Socket { override fun send(text: String) {}; override fun close() {} } }
         override suspend fun delete(path: String) {}
         override suspend fun fetch(url: String) = if (url == "https://lists/plugins") listOf("KokoTV:zh", "DramaCool:en", "AniWave:en", "Viki:ko", "NetMirror:hi", "OneTouch:en", "Bilibili:zh", "AsiaFlix:th").joinToString(",", "[", "]") { x -> """{"internalName":"${x.substringBefore(':')}","name":"${x.substringBefore(':')}","url":"u","version":$newest,"status":${if (x.startsWith("Viki")) 0 else 1},"language":"${x.substringAfter(':')}","tvTypes":["TvSeries","Movie"]}""" }
+            else if (url.endsWith(".m3u")) "#EXTM3U\n" + listOf("CNN Headlines:News", "Bloomberg TV+:News", "Little Stars Universe:Kids", "Scripps News:News", "NHK World Japan:World", "Al Jazeera English:World").joinToString("\n") { x -> "#EXTINF:-1 group-title=\"${x.substringAfter(':')}\",${x.substringBefore(':')}\nhttps://tv/${x.hashCode()}.m3u8" }
             else if (url.endsWith("/manifest.json") && "n.b" !in url) """{"name":"Cinemeta","version":"3.0","types":["movie"],"resources":["catalog","meta"],"catalogs":[{"type":"movie","id":"top","name":"Popular"}]}"""
             else if (url == "https://n.b/manifest.json") """{"name":"Nuvio one","version":"2","scrapers":[{"id":"a","name":"AllAnime","filename":"a.js","supportedTypes":["tv"],"contentLanguage":["en"]},{"id":"b","name":"UHDMovies","filename":"b.js"},{"id":"c","name":"Off one","filename":"c.js","enabled":false}]}"""
             else if ("/meta/movie/tt1" in url) """{"meta":{"name":"A film","moviedb_id":27205}}"""
@@ -91,7 +92,57 @@ class LooksTest {
         waitUntil(timeoutMillis = 4000) { abs(p.previewMs - 1_430_000 * .3) < 60_000 }
     }) { store, nav -> if (store.ready && store.sources.isNotEmpty()) PlayerScreen(remember { Screen.Play(t, eps, 1, 0) }, nav) } }
     @Test fun credits() = runComposeUiTest { look("player-credits", 1_300_000, { _, _ -> waitUntil(timeoutMillis = 8000) { onAllNodesWithText("Next").fetchSemanticsNodes().isNotEmpty() } }) { store, nav -> if (store.ready && store.sources.isNotEmpty()) PlayerScreen(remember { Screen.Play(t, eps, 1, 0) }, nav) } }
+    @Test fun liveTv() { for (lang in listOf("en", "ta", "zh")) runComposeUiTest {
+        runBlocking { Lang.use(lang) }; area = 390.dp to 800.dp; phone = true
+        look("live-$lang", 0, { s, _ -> runBlocking { Lang.use(lang); assertEquals(counted(6, "channel"), s.live.add("https://tv/list.m3u")); s.live.load(); repeat(20) { if (!s.live.loading) return@repeat; Thread.sleep(50) } }; waitForIdle(); assertEquals(2, onAllNodesWithText(tr("Live TV")).fetchSemanticsNodes().size) }) { _, nav ->
+            Column { LiveRow(nav, 20.dp); Box(Modifier.weight(1f)) { LiveScreen(remember { Screen.LiveChannels() }, nav) } }
+        }
+    }; runBlocking { Lang.use("en") } }
+    /** Held, the row is arranged: dragged and moved along, then kept in that order. */
+    @Test fun liveArrange() = runComposeUiTest {
+        area = 390.dp to 400.dp; phone = true
+        look("live-arrange", 0, { s, _ ->
+            runBlocking { s.live.add("https://tv/list.m3u"); repeat(40) { if (!s.live.loading && s.live.channels.isNotEmpty()) return@repeat; Thread.sleep(50) } }; waitForIdle()
+            val before = s.live.row().map { it.title.name }
+            onNodeWithText(before[0]).performTouchInput { longClick(androidx.compose.ui.geometry.Offset(centerX, -60f)) }; waitForIdle()
+            onNodeWithText(tr("Drag it into place, or use the arrows")).assertExists()
+            System.getenv("LOOKS")?.let { dir -> java.io.File(dir).mkdirs(); java.io.File(dir, "live-held.png").writeBytes(org.jetbrains.skia.Image.makeFromBitmap(onRoot().captureToImage().asSkiaBitmap()).encodeToData()!!.bytes) }
+            // The second is dragged straight away, without holding it: two places along.
+            onNodeWithText(before[1]).performTouchInput { down(androidx.compose.ui.geometry.Offset(centerX, -60f)); moveBy(androidx.compose.ui.geometry.Offset(30f, 0f)); repeat(10) { moveBy(androidx.compose.ui.geometry.Offset(26f, 0f)) }; up() }; waitForIdle()
+            onNodeWithText(tr("Drag it into place, or use the arrows")).assertExists()
+            System.getenv("LOOKS")?.let { dir -> java.io.File(dir).mkdirs(); java.io.File(dir, "live-arranging.png").writeBytes(org.jetbrains.skia.Image.makeFromBitmap(onRoot().captureToImage().asSkiaBitmap()).encodeToData()!!.bytes) }
+            onNodeWithText(tr("Done")).performClick(); waitForIdle()
+            onNodeWithText(tr("Drag it into place, or use the arrows")).assertDoesNotExist()
+            val after = s.prefs.livePinned.map { k -> s.live.channels.first { it.title.key == k }.title.name }
+            assertEquals(before.size, after.size); assertNotEquals(before, after); assertEquals(before[0], after[0]); assertTrue(after.indexOf(before[1]) >= 2, after.toString())
+        }) { _, nav -> Column { LiveRow(nav, 20.dp) } }
+    }
+    /** Held at the end of the row, the one dragged goes along to the places out of view. */
+    @Test fun liveDragsAlong() = runComposeUiTest {
+        area = 390.dp to 400.dp; phone = true
+        look("live-along", 0, { s, _ ->
+            runBlocking { s.live.add("https://tv/list.m3u"); repeat(40) { if (!s.live.loading && s.live.channels.isNotEmpty()) return@repeat; Thread.sleep(50) } }; waitForIdle()
+            val before = s.live.row().map { it.title.name }
+            onNodeWithText(before[0]).performTouchInput { longClick(androidx.compose.ui.geometry.Offset(centerX, -60f)) }; waitForIdle()
+            onNodeWithText(before[0]).performTouchInput {
+                down(androidx.compose.ui.geometry.Offset(centerX, -60f))
+                // To the right edge, and held there while the row goes along.
+                repeat(12) { moveBy(androidx.compose.ui.geometry.Offset(25f, 0f)) }
+                repeat(90) { moveBy(androidx.compose.ui.geometry.Offset(0.01f, 0f), 32) }
+                up()
+            }
+            waitForIdle()
+            onNodeWithText(tr("Done")).performClick(); waitForIdle()
+            val after = s.prefs.livePinned.map { k -> s.live.channels.first { it.title.key == k }.title.name }
+            assertEquals(before[0], after.last(), after.toString())
+        }) { _, nav -> Column { LiveRow(nav, 20.dp) } }
+    }
     @Test fun settings() = runComposeUiTest { look("settings", 0) { _, nav -> SettingsScreen(nav) } }
+    /** The groups of lines on a phone, dark and light. */
+    @Test fun settingsPhone() { for (room in listOf(Room.Ink, Room.Light)) runComposeUiTest {
+        area = 390.dp to 800.dp; phone = true; Ink.use(Prefs(room = room))
+        look("settings-phone-${room.name}", 0) { _, nav -> SettingsScreen(nav) }
+    }; Ink.use(Prefs()) }
     @Test fun subtitleServices() = runComposeUiTest { look("services", 0, { _, _ -> onNodeWithText("OpenSubtitles").performClick(); waitForIdle(); onNodeWithText("Save and check").assertExists() }) { _, nav -> SettingPage(Part.Services, nav) } }
     @Test fun trackersPage() = runComposeUiTest { look("trackers", 0, { _, _ -> onNodeWithText("Trakt").performClick(); repeat(6) { Thread.sleep(50); waitForIdle() } }) { _, nav -> TrackersPage(nav) } }
     @Test fun trackersOn() = runComposeUiTest { look("trackers-on", 0, { s, _ -> runBlocking { (s.platform as Fake).signedIn = true; s.trackers.load(); s.trackers.choose(Tracker.Trakt, Kindof.Anime).join() }; waitForIdle() }) { _, nav -> TrackersPage(nav) } }
@@ -298,7 +349,7 @@ class LooksTest {
                     else -> ExtensionsScreen(remember { Screen.Extensions(kinds[c - 11 - parts.size]) }, n)
                 }
             } }
-            val names = "AniList Apache-2.0 C Cinemeta CloudStream FFmpeg GPL-3.0 LGPL-2.1 MPL-2.0 TorrServer anacrolix/torrent mpv LGPL OpenJDK libffi MIT AGPL-3.0 Media3 MyAnimeList NewPipeExtractor NextLib Nuvio OpenSubtitles P S Simkl SkyStream Stremio SubDL SubSource TMDB Trakt".split(" ") + listOf("Anime titles and pictures", "Compose and Compose Multiplatform", "GPL-2.0 WITH Classpath-exception-2.0", "openjdk-mobile ios-tools", "SkyStream's CloudStream engine, by Akash", "This product uses the TMDB API but is not endorsed or certified by TMDB")
+            val names = "AniList Apache-2.0 C smbj Cinemeta CloudStream Emby FFmpeg Jellyfin Plex WebDAV GPL-3.0 LGPL-2.1 MPL-2.0 TorrServer anacrolix/torrent mpv LGPL OpenJDK libffi MIT AGPL-3.0 Media3 MyAnimeList NewPipeExtractor NextLib Nuvio OpenSubtitles P S Simkl SkyStream Stremio SubDL SubSource TMDB Trakt".split(" ") + listOf("Bouncy Castle", "Anime titles and pictures", "Compose and Compose Multiplatform", "GPL-2.0 WITH Classpath-exception-2.0", "openjdk-mobile ios-tools", "SkyStream's CloudStream engine, by Akash", "This product uses the TMDB API but is not endorsed or certified by TMDB")
             assertEquals(emptySet(), all - names.toSet(), "Not in the languages: put these in tr()")
         } finally { Lang.words = emptyMap() }
     }
@@ -328,6 +379,33 @@ class LooksTest {
         s.reset(false).join(); assertEquals(Saved(), s.saved.copy(currentSource = null))
     }
     @Test fun tags() = runComposeUiTest { look("tags", 0) { _, _ -> Row(Modifier.padding(20.dp), Arrangement.spacedBy(14.dp)) { PosterCard(t.copy(quality = "HD", dub = listOf("Dubbed", "Subbed")), 112.dp) {}; PosterCard(t.copy(quality = "FourK"), 112.dp) {}; PosterCard(t.copy(quality = "CamRip"), 112.dp) {}; PosterCard(t.copy(quality = "BlueRay", dub = listOf("Subbed")), 112.dp) {}; PosterCard(t, 112.dp) {} } } }
+    /** Streams to pick from, grouped by height, the bigger first: each name whole, however long, its size beside the others' and what it is picked out. */
+    @Test fun streamSheet() {
+        val names = listOf(
+            "🐧 PenguPlay ❄️ 4K • 2Peckle 🍿 The Odyssey (2026) 🎞️ 4K • HLS • BluRay • HEVC • HDR • ~8.2 GB • 🇬🇧 English",
+            "🐧 PenguPlay ❄️ 4K • 4KHDHub · R2 🍿 The Odyssey (2026) 🎞️ 4K • MKV • REMUX • HDR10+ • DV • 💾 68.4 GiB",
+            "Torrentio 1080p The.Odyssey.2026.1080p.WEB-DL.x264 👤 120 💾 2,1 GB",
+            "Server 2",
+        )
+        assertEquals(StreamFace("PenguPlay", "8.2 GB", listOf("4K", "HDR", "HEVC", "HLS", "BluRay"), listOf("2Peckle", "The Odyssey (2026)", "English"), 2160), streamFace(names[0]))
+        assertEquals(StreamFace("PenguPlay", "68.4 GB", listOf("4K", "DV", "HDR10+", "MKV", "REMUX"), listOf("4KHDHub", "R2", "The Odyssey (2026)"), 2160), streamFace(names[1]))
+        assertEquals(StreamFace("Torrentio", "2.1 GB", listOf("1080p", "H.264"), listOf("The.Odyssey.2026.1080p.WEB-DL.x264", "👤 120"), 1080), streamFace(names[2]))
+        assertEquals(StreamFace("Server 2", null, emptyList(), emptyList()), streamFace(names[3]))
+        for (room in listOf(Room.Ink, Room.Light)) runComposeUiTest {
+            area = 390.dp to 800.dp; phone = true; Ink.use(Prefs(room = room))
+            look("stream-sheet${if (room.light) "-light" else ""}", 0) { _, nav -> val sheet = remember { Sheet("Which stream?", null, names.map { it to {} }, streams = true) }; nav.sheet = sheet; Box(Modifier.fillMaxSize()) { SheetPanel(sheet, nav, Modifier) } }
+            onNodeWithText("68.4 GB").assertExists(); onNodeWithText("4KHDHub  ·  R2  ·  The Odyssey (2026)").assertExists(); onNodeWithText("Quality not given").assertExists(); onNodeWithText("2 streams").assertExists()
+        }
+        // Tamil's long words and Chinese, on a phone.
+        // The store starts in English: the language is set after it.
+        try { for (code in listOf("ta", "zh")) runComposeUiTest {
+            area = 390.dp to 800.dp; phone = true; Ink.use(Prefs(room = Room.Light))
+            look("stream-sheet-$code", 0, { _, _ -> runBlocking { Lang.use(code) }; waitForIdle(); assertNotEquals("Quality not given", tr("Quality not given")); onNodeWithText(tr("Quality not given")).assertExists() }) { _, nav ->
+                val actions = remember { names.map { it to {} } }; Box(Modifier.fillMaxSize()) { SheetPanel(Sheet(tr("Which stream?"), null, actions, streams = true), nav, Modifier) }
+            }
+        } } finally { runBlocking { Lang.use("en") } }
+        Ink.use(Prefs())
+    }
     /** A phone's tabs in each way, on Dark and on Glass; Adaptive once more after the page went down. */
     @Test fun docks() { for (d in Dock.entries) for (glass in listOf(false, true)) runComposeUiTest {
         area = 390.dp to 800.dp; phone = true

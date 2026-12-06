@@ -13,7 +13,7 @@ object Shared {
         val caches = NSSearchPathForDirectoriesInDomains(NSCachesDirectory, NSUserDomainMask, true).first() as String
         @OptIn(coil3.annotation.ExperimentalCoilApi::class)
         coil3.SingletonImageLoader.setSafe { c ->
-            coil3.ImageLoader.Builder(c).components { add(coil3.network.NetworkFetcher.Factory({ PictureNet })); add(AvifDecoder.Factory()) }
+            coil3.ImageLoader.Builder(c).components { add(PlexPictureMapper); add(coil3.network.NetworkFetcher.Factory({ PictureNet })); add(AvifDecoder.Factory()) }
                 .memoryCache { coil3.memory.MemoryCache.Builder().maxSizeBytes(90L * 1024 * 1024).build() }
                 .diskCache { coil3.disk.DiskCache.Builder().directory("$caches/pictures".toPath()).maxSizeBytes(150L * 1024 * 1024).build() }.build()
         }

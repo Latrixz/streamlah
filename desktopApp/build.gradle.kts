@@ -22,7 +22,7 @@ compose.desktop { application {
         appResourcesRootDir.set(layout.buildDirectory.dir("appFiles"))
         macOS {
             iconFile.set(project.file("icons/icon.icns")); bundleID = "com.streamlah.desktop"
-            infoPlist { extraKeysRawXml = "<key>CFBundleURLTypes</key><array><dict><key>CFBundleURLName</key><string>StreamLah</string><key>CFBundleURLSchemes</key><array><string>streamlah</string></array></dict></array><key>NSAppTransportSecurity</key><dict><key>NSAllowsArbitraryLoads</key><true/></dict>" }
+            infoPlist { extraKeysRawXml = "<key>CFBundleURLTypes</key><array><dict><key>CFBundleURLName</key><string>StreamLah</string><key>CFBundleURLSchemes</key><array><string>streamlah</string><string>magnet</string></array></dict></array><key>CFBundleDocumentTypes</key><array><dict><key>CFBundleTypeName</key><string>Video</string><key>CFBundleTypeRole</key><string>Viewer</string><key>LSHandlerRank</key><string>Alternate</string><key>LSItemContentTypes</key><array><string>public.movie</string><string>public.video</string><string>org.matroska.mkv</string></array></dict><dict><key>CFBundleTypeName</key><string>Torrent</string><key>CFBundleTypeRole</key><string>Viewer</string><key>LSHandlerRank</key><string>Alternate</string><key>CFBundleTypeExtensions</key><array><string>torrent</string></array></dict></array><key>NSAppTransportSecurity</key><dict><key>NSAllowsArbitraryLoads</key><true/></dict>" }
         }
         windows { iconFile.set(project.file("icons/icon.ico")) }
     }

@@ -49,6 +49,8 @@ import androidx.compose.foundation.gestures.waitForUpOrCancellation
 import androidx.compose.animation.core.animateDecay
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.layout.onPlaced
+import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
@@ -150,6 +152,8 @@ fun Modifier.mouseDrags(state: androidx.compose.foundation.gestures.ScrollableSt
                 val c = awaitPointerEvent().changes.firstOrNull { it.id == down.id } ?: break
                 // Let go after a drag: it was no click.
                 if (!c.pressed) { if (going) c.consume(); break }
+                // Something in the row took the drag for itself (a channel being arranged): the row stays where it is.
+                if (!going && c.isConsumed) break
                 val by = c.position.x - c.previousPosition.x
                 speed.addPosition(c.uptimeMillis, c.position)
                 if (going) state.dispatchRawDelta(way * by)
@@ -269,11 +273,23 @@ private fun Tag(text: String, modifier: Modifier, warn: Boolean = false) = Txt(
 )
 
 @Composable
-fun PosterCard(t: Title, w: Dp, modifier: Modifier = Modifier, progress: Float? = null, onFocus: (() -> Unit)? = null, onLong: (() -> Unit)? = null, note: String? = null, /** Height over width. */ tall: Float = 1.5f, onClick: () -> Unit) {
+fun PosterCard(t: Title, w: Dp, modifier: Modifier = Modifier, progress: Float? = null, onFocus: (() -> Unit)? = null, onLong: (() -> Unit)? = null, note: String? = null, /** Height over width. */ tall: Float = 1.5f, /** Whether a held one offers My list and Save to. */ keep: Boolean = true, onClick: () -> Unit) {
     val type = LocalType.current
-    val prefs = LocalStore.current.prefs; val names = prefs.names
+    val store = LocalStore.current; val prefs = store.prefs; val names = prefs.names
+    // Held, it lifts out of its row (see Lift.kt), unless the page has something else for a long press.
+    val lifter = LocalLifter.current
+    val at = remember { arrayOfNulls<androidx.compose.ui.layout.LayoutCoordinates>(1) }
+    val back = remember { FocusRequester() }
+    val open by rememberUpdatedState(onClick)
+    val hold = onLong ?: lifter?.let { l -> { at[0]?.takeIf { it.isAttached }?.let { c -> l.now = Lift(t, c.boundsInRoot(), { open() }, keep, back, at) }; Unit } }
+    // Under a finger or the mouse, held a moment, it gives a little; not on a television, or with light graphics.
+    val soft = !store.platform.isTv && !store.light
+    var pressed by remember { mutableStateOf(false) }
+    val give by androidx.compose.animation.core.animateFloatAsState(if (pressed) .94f else 1f, androidx.compose.animation.core.spring(dampingRatio = .6f, stiffness = 500f))
     Column(modifier.width(w)) {
-        Box(Modifier.pressable(onFocus = onFocus, onLong = onLong, onClick = onClick)) {
+        Box(Modifier.onPlaced { at[0] = it }.graphicsLayer { scaleX = give; scaleY = give; alpha = if (lifter?.now?.token === at) 0f else 1f }
+            .then(if (soft && lifter != null && onLong == null) Modifier.gives({ pressed = true }, { pressed = false }) else Modifier)
+            .focusRequester(back).pressable(onFocus = onFocus, onLong = hold, onClick = onClick)) {
             Poster(t, w, w * tall)
             if (prefs.tags) {
                 dubTag(t.dub)?.let { Tag(it, Modifier.align(Alignment.TopStart)) }

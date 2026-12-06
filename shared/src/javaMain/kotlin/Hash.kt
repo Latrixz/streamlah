@@ -18,3 +18,4 @@ actual fun unseal(code: String, sealed: String): String? = runCatching {
     c.doFinal(b.copyOfRange(12, b.size)).decodeToString()
 }.getOrNull()
 actual fun secureRandom(): kotlin.random.Random = java.security.SecureRandom().let { r -> object : kotlin.random.Random() { override fun nextBits(bitCount: Int) = r.nextInt() ushr (32 - bitCount) and (if (bitCount == 0) 0 else -1) } }
+actual fun sha1Of(bytes: ByteArray): String = hex(java.security.MessageDigest.getInstance("SHA-1").digest(bytes))

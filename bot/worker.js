@@ -9,8 +9,10 @@
  * Secrets: STREAMLAH_BOT_TOKEN, STREAMLAH_DISCORD_WEBHOOK, ADMIN_TOKEN; for a pinned post on Discord,
  * STREAMLAH_DISCORD_BOT_TOKEN and STREAMLAH_DISCORD_CHANNEL instead of the webhook;
  * STREAMLAH_DISCORD_BUGS (a var) is the bug channel the post points at. Nothing about SkyStream comes here.
+ * In Discord, /issues lists that channel's posts not tagged done (discord.js).
  */
-import { REPO, PAGE, GUIDE, esc, latest, latestTag, linkOf, tg, hookSecret, update } from "./telegram.js";
+import { REPO, PAGE, GUIDE, SHORT, esc, latest, latestTag, linkOf, tg, hookSecret, update } from "./telegram.js";
+import { interaction, register } from "./discord.js";
 const CHAT = "@streamlah";
 const ICON = `https://raw.githubusercontent.com/${REPO}/main/brand/icon-1024.png`;
 
@@ -130,8 +132,12 @@ export async function announce(env, { force = false } = {}) {
 const allowed = (req, env) => env.ADMIN_TOKEN && req.headers.get("authorization") === `Bearer ${env.ADMIN_TOKEN}`;
 
 export default {
-  async scheduled(_e, env, ctx) { ctx.waitUntil(announce(env).then((r) => console.log(JSON.stringify(r)))); },
-  async fetch(req, env) {
+  async scheduled(_e, env, ctx) {
+    ctx.waitUntil(announce(env).then((r) => console.log(JSON.stringify(r))));
+    // /issues in Discord, set up by itself the first time (what happened is kept in KV "discordReady").
+    if (!await env.STATE.get("discordReady")) ctx.waitUntil(register(env, `https://${SHORT}`).catch((e) => ({ ok: false, error: e.message })).then((r) => (r.ok || /already sends/.test(r.error || "")) ? env.STATE.put("discordReady", JSON.stringify({ ...r, at: new Date().toISOString() })) : console.log("discord", JSON.stringify(r))));
+  },
+  async fetch(req, env, ctx) {
     const url = new URL(req.url);
     const json = (o, s = 200) => new Response(JSON.stringify(o, null, 2), { status: s, headers: { "content-type": "application/json" } });
     // Telegram's updates come with the secret set by setWebhook.
@@ -141,6 +147,9 @@ export default {
       await update(env, await req.json().catch(() => ({}))).catch((e) => console.log("telegram", e?.message));
       return new Response("ok");
     }
+    // Discord's commands (/issues), signed by Discord; and putting them there (once, after deploying).
+    if (url.pathname === "/discord" && req.method === "POST") return interaction(env, req, ctx);
+    if (url.pathname === "/discord/register" && req.method === "POST") return allowed(req, env) ? json(await register(env, url.origin)) : json({ error: "no" }, 403);
     // Short links to the newest file for a device, e.g. /tv for the Downloader app on a TV.
     const short = { "/android": "android", "/tv": "tv", "/android32": "tv", "/mac": "mac", "/windows": "windows", "/linux": "linux", "/linux-arm": "linuxArm", "/flatpak": "flatpak", "/flatpak-arm": "flatpakArm", "/iphone": "iphone" }[url.pathname.replace(/\/$/, "")];
     if (short) {

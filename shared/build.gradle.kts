@@ -40,6 +40,8 @@ kotlin {
             implementation("com.squareup.okhttp3:okhttp:5.3.2")
             implementation("io.coil-kt.coil3:coil-network-okhttp:3.6.3")
             implementation("org.jsoup:jsoup:1.21.2")
+            // Shared folders (SMB) on a NAS: Apache-2.0, with Bouncy Castle (MIT) for its sign-in.
+            implementation("com.hierynomus:smbj:0.14.0")
         }
         commonMain.get().kotlin.srcDir(trackerIds)
         commonMain.dependencies {

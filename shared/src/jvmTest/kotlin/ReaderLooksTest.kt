@@ -11,6 +11,7 @@ import kotlinx.coroutines.*
 import kotlinx.serialization.json.*
 import java.io.File
 import kotlin.test.Test
+import kotlin.test.assertEquals
 
 /**
  * The reader as a computer's window shows it, with pages read before (MANGA_PAGES=<folder> with w/ a webtoon's and
@@ -41,7 +42,7 @@ class ReaderLooksTest {
         }
     }
 
-    private fun shot(name: String, kind: String, reading: Reading, more: ComposeUiTest.() -> Unit = {}) = runComposeUiTest {
+    private fun shot(name: String, kind: String, reading: Reading, chapters: Int = 1, more: ComposeUiTest.(Nav) -> Unit = {}) = runComposeUiTest {
         val store = Store(Fake(DesktopPlatform(File("/tmp/none"), File("/tmp/none"), scope)), scope); val nav = Nav()
         runBlocking {
             store.start().join()
@@ -49,10 +50,10 @@ class ReaderLooksTest {
         }
         val t = Title("Damn Reincarnation", "/s", "asura/Asura Scans", type = "Manga")
         store.setPrefs { it.copy(readingOf = mapOf(t.key to reading)) }
-        val chapters = listOf(Episode("Chapter 1", null, 1, JsonPrimitive(kind).toString().let { """{"url":$it}""" }, null, null, null))
+        val chapters = (1..chapters).map { n -> Episode("Chapter $n", null, n, JsonPrimitive(kind).toString().let { if (n == 1) """{"url":$it}""" else """{"url":$it,"n":$n}""" }, null, null, null) }
         setContent { CompositionLocalProvider(LocalStore provides store, LocalType provides rememberType(), LocalWide provides true) { Box(Modifier.size(1440.dp, 900.dp).background(Ink.base)) { ReaderScreen(remember { Screen.Read(t, chapters, 0, 0) }, nav) } } }
         repeat(30) { Thread.sleep(100); waitForIdle() }
-        more()
+        more(nav)
         repeat(10) { Thread.sleep(100); waitForIdle() }
         System.getenv("LOOKS")?.let { dir -> File(dir).mkdirs(); File(dir, "$name.png").writeBytes(org.jetbrains.skia.Image.makeFromBitmap(onRoot().captureToImage().asSkiaBitmap()).encodeToData()!!.bytes) }
     }
@@ -95,6 +96,31 @@ class ReaderLooksTest {
         repeat(20) { onRoot().performKeyInput { pressKey(androidx.compose.ui.input.key.Key.DirectionUp) }; repeat(4) { Thread.sleep(100); waitForIdle() } }
         onNodeWithText("Page 1 of 4").assertExists()
     } }
+    /** A page chosen from the list, or along the bar, is gone to; Back to returns to where it was read. */
+    private fun ComposeUiTest.jumps(nav: Nav) {
+        fun at(n: Int) = onNodeWithText("Page $n of 4").assertExists()
+        fun idle() = repeat(8) { Thread.sleep(100); waitForIdle() }
+        at(1)
+        onNodeWithText("Page 1 of 4").performClick(); idle()
+        assertEquals(4, nav.sheet!!.actions.size)
+        runOnIdle { nav.sheet!!.actions[2].second(); nav.sheet = null }; idle()
+        at(3); onNodeWithText("Back to page 1").assertExists()
+        onNodeWithText("Back to page 1").performClick(); idle()
+        at(1); onNodeWithText("Back to page 1").assertDoesNotExist()
+        // Along the bar: its far end is the last page.
+        onRoot().performTouchInput { click(androidx.compose.ui.geometry.Offset(right - 30.dp.toPx(), bottom - 68.dp.toPx())) }; idle()
+        at(4); onNodeWithText("Back to page 1").assertExists()
+        // Another chapter from the list, and back to the page left in the first.
+        onNodeWithText("Chapter 1").performClick(); idle()
+        runOnIdle { nav.sheet!!.actions[1].second(); nav.sheet = null }; idle()
+        onNodeWithText("Chapter 2").assertExists(); at(1)
+        onNodeWithText("Back to Chapter 1, page 1").performClick(); idle()
+        // Its bars go, as when a chapter is turned to: a tap brings them back.
+        onRoot().performTouchInput { click(center) }; mainClock.advanceTimeBy(400); idle()
+        onNodeWithText("Chapter 1").assertExists(); at(1)
+    }
+    @Test fun jumpPages() { if (System.getenv("MANGA_PAGES") != null) shot("reader-jump-pages", "m", Reading.Pages, 2) { jumps(it) } }
+    @Test fun jumpStrip() { if (System.getenv("MANGA_PAGES") != null) shot("reader-jump-strip", "w", Reading.Strip, 2) { jumps(it) } }
     @Test fun webtoonStrip() { if (System.getenv("MANGA_PAGES") != null) shot("reader-webtoon-strip", "w", Reading.Strip) }
     @Test fun webtoonPages() { if (System.getenv("MANGA_PAGES") != null) shot("reader-webtoon-pages", "w", Reading.Pages) }
     @Test fun mangaStrip() { if (System.getenv("MANGA_PAGES") != null) shot("reader-manga-strip", "m", Reading.Strip) }

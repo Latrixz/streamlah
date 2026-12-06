@@ -43,6 +43,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.collectLatest
 import androidx.compose.foundation.text.input.TextFieldState
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.foundation.text.input.clearText
 import kotlinx.coroutines.CancellationException
 
@@ -70,6 +71,7 @@ fun HomeScreen(nav: Nav) {
     val shown = remember(rows, store.prefs.banner) { if (store.prefs.banner) featured(rows) else emptyList() }
     // Once Home has settled: new episodes of shows that were caught up.
     LaunchedEffect(store.ready) { delay(12_000); store.checkNew(); store.keepUpdated() }
+    if (store.prefs.liveHome) LaunchedEffect(store.ready, store.saved.playlists.size) { if (store.ready) store.live.start() }
     if (store.platform.keys) LaunchedEffect(nav.closedSheet) { if (nav.closedSheet > 0 && nav.stack.isEmpty() && !back.take()) first.take() }
     // Down from the wide banner comes to the start of the row below, not to what lies under its middle.
     val starts = remember { List(3) { FocusRequester() } }
@@ -96,7 +98,7 @@ fun HomeScreen(nav: Nav) {
         val toParty = { nav.partyPlay = null; nav.party = PartyView.Room }
         // A remote and a mouse can't pull the list down: this asks the source again.
         @Composable fun Refresh(m: Modifier) { val spin = if (store.homeLoading) rememberInfiniteTransition().animateFloat(0f, 360f, infiniteRepeatable(tween(900, easing = LinearEasing))).value else 0f
-            Box(m.pressable(22.dp) { store.showHome(); store.trackers.lists.pull(true) }, Alignment.Center) { Icon(Icons.refresh, 19.dp, if (store.homeLoading) Ink.pandan else Ink.ivory, Modifier.graphicsLayer { rotationZ = spin }) } }
+            Box(m.pressable(22.dp) { store.showHome(); store.trackers.lists.pull(true); if (store.prefs.liveHome) store.live.load() }, Alignment.Center) { Icon(Icons.refresh, 19.dp, if (store.homeLoading) Ink.pandan else Ink.ivory, Modifier.graphicsLayer { rotationZ = spin }) } }
         if (wide) Row(Modifier, Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
             SourcePill(nav, if (shown.isEmpty()) Modifier.focusRequester(first) else Modifier)
             // Searches this source; a phone has Search in its bar below.
@@ -119,7 +121,7 @@ fun HomeScreen(nav: Nav) {
     }
     // Up and down keep a row's header above it and its titles below.
     // The trackers' lists too, for what they add to Keep watching.
-    val (pulls, pullMark) = rememberPull(store.homeLoading) { store.showHome(); store.trackers.lists.pull(true) }
+    val (pulls, pullMark) = rememberPull(store.homeLoading) { store.showHome(); store.trackers.lists.pull(true); if (store.prefs.liveHome) store.live.load() }
     Box { Margins(60.dp, 64.dp) { LazyColumn(Modifier.fillMaxSize().then(pulls), list, contentPadding = PaddingValues(bottom = 110.dp)) {
         item(key = "banner", contentType = 1) {
             Column {
@@ -130,6 +132,8 @@ fun HomeScreen(nav: Nav) {
                 Spacer(Modifier.height(if (!bannered) 26.dp else if (wide) 4.dp else 22.dp))
             }
         }
+        // Live TV under the banner, where there are channels and it is wanted.
+        if (store.prefs.liveHome && store.live.any) item(key = " live", contentType = 9) { LiveRow(nav, edge) }
         // Keep watching, the categories, then the source's own rows.
         if (watching.isNotEmpty()) item(key = " watching", contentType = 4) {
             Column(Modifier.padding(bottom = 22.dp)) {
@@ -290,16 +294,32 @@ fun DetailsScreen(screen: Screen.DetailsOf, nav: Nav) {
     fun keep(own: Title, list: List<Episode>, film: Boolean, art: String?) { if (reading) store.downloads.add(own, list, false, art, 0) else askDownload(store, nav, scope, own, list, film, art) }
     fun playAt(e: Episode, chosen: Pair<Streams, Stream>? = null) {
         screen.opened = e.data
-        if (reading) { val all = d!!.episodes; nav.push(Screen.Read(t.copy(url = start.url), all, all.indexOf(e), progress?.takeIf { it.data == e.data && !finished(it.positionMs, it.durationMs) }?.positionMs?.toInt() ?: 0)); return }
+        if (reading) { val all = d!!.episodes; val left = progress?.takeIf { it.data == e.data && !finished(it.positionMs, it.durationMs) }; nav.push(Screen.Read(t.copy(url = start.url), all, all.indexOf(e), left?.positionMs?.toInt() ?: 0, startWithin = left?.within ?: 0f)); return }
         val line = queue(d!!.episodes, e); nav.push(Screen.Play(t.copy(url = start.url), line, line.indexOf(e), progress?.takeIf { it.data == e.data }?.positionMs ?: 0, d?.background, chosen = chosen)) }
     val hasTools = episodes.size > 1 || groups.size > 6
     // What comes before the episodes.
     val before = 1 + (if (d?.cast.isNullOrEmpty()) 0 else 1) + (if (groups.size in 2..6) 1 else 0) + (if (hasTools) 1 else 0)
+    // Where the lines of episodes really begin in the list: [before] is a guess, as the page above them changes with the title.
+    val lineKeys by rememberUpdatedState(lines.map { it[0].data })
+    suspend fun toLine(line: Int, offset: Int = 0) {
+        list.scrollToItem((before + line).coerceAtLeast(0), offset)
+        repeat(3) {
+            withFrameNanos { }
+            val seen = list.layoutInfo.visibleItemsInfo
+            val hit = seen.firstOrNull { it.key in lineKeys }
+            if (hit == null) { list.scrollToItem((seen.lastOrNull()?.index ?: 0) + 1); return@repeat }
+            val first = hit.index - lineKeys.indexOf(hit.key)
+            if (seen.none { it.index == first + line } || offset != 0) list.scrollToItem((first + line).coerceAtLeast(0), offset)
+            return
+        }
+    }
+    // The one asked for by its number: lit a moment, as a mouse puts no ring on what has the focus.
+    var lit by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(lit) { if (lit != null) { kotlinx.coroutines.delay(2200); lit = null } }
     fun reach(e: Episode, line: Int) {
         screen.opened = e.data
         scope.launch {
-            val at = before + line
-            if (list.layoutInfo.visibleItemsInfo.none { it.index == at }) list.scrollToItem((at - 1).coerceAtLeast(0))
+            if (list.layoutInfo.visibleItemsInfo.none { it.key == lineKeys.getOrNull(line) }) toLine((line - 1).coerceAtLeast(0))
             tile.take()
         }
     }
@@ -343,6 +363,9 @@ fun DetailsScreen(screen: Screen.DetailsOf, nav: Nav) {
                         }
                         val kept = store.kept(start)
                         Button(if (store.isSaved(start)) tr("In my list") else if (kept) tr("In a collection") else tr("My list"), if (kept) Icons.check else Icons.plus, modifier = if (wide) Modifier else Modifier.weight(1f)) { nav.saveTo = start }
+                        // The same title on one of the person's own servers.
+                        val owned by produceState<Pair<MediaServer, Title>?>(null, d) { if (d != null && !reading && store.saved.servers.isNotEmpty() && store.source(start.source)?.server == null) value = store.library.owned(d.title.name, d.title.year ?: start.year, d.ids).firstOrNull() }
+                        owned?.let { (s, at) -> Button(tr("On {1}", s.name), Icons.library, modifier = if (wide) Modifier else Modifier.weight(1f)) { nav.push(Screen.DetailsOf(at)) } }
                         // Kept for when there is no connection.
                         if (error == null && t.type != "Live" && d != null && (d.movieData != null || d.episodes.isNotEmpty())) {
                             val film = d.episodes.isEmpty()
@@ -408,12 +431,25 @@ fun DetailsScreen(screen: Screen.DetailsOf, nav: Nav) {
                     nav.sheet = Sheet(tr("Episodes"), null, pages.mapIndexed { i, p -> rangeLabel(p, i * pages[0].size) + (if (p.any { it.data == progress?.data }) "   ·   " + tr("You are here") else "") to { screen.page = i } }, page)
                 }
                 Button(if (screen.newest) tr("Newest first") else tr("Oldest first")) { screen.newest = !screen.newest; screen.page = 0 }
+                // Many of them: one's number, typed, goes straight to it.
+                if (pages.size > 1) {
+                    val asked = remember { TextFieldState() }
+                    Field(asked, if (reading) tr("Go to chapter") else tr("Go to episode"), Modifier.width(190.dp), ImeAction.Go, numeric = true) {
+                        val n = asked.text.toString().toIntOrNull() ?: return@Field
+                        val e = episodes.firstOrNull { it.number == n } ?: episodes.getOrNull(n - 1)?.takeIf { it.number == null }
+                        if (e == null) { store.notice = if (reading) tr("There is no chapter {1} here", n) else tr("There is no episode {1} here", n); return@Field }
+                        asked.clearText()
+                        val p = pages.indexOfFirst { e in it }; val at = pages[p].indexOf(e) / columns
+                        screen.page = p; screen.opened = e.data; lit = e.data
+                        scope.launch { withFrameNanos { }; toLine(at, -120); tile.take() }
+                    }
+                }
             }
         }
         if (episodes.isNotEmpty()) items(lines.size, key = { lines[it][0].data }, contentType = { if (dense) 6 else 5 }) { n ->
             val line = lines[n]
             Row(Modifier.padding(horizontal = edge, vertical = 5.dp), Arrangement.spacedBy(10.dp)) {
-                for (e in line) EpisodeTile(start, e, dense, if (store.platform.isTv) null else ({ val k = store.downloads.of(start, e.data); if (k == null) keep(t.copy(url = start.url), listOf(e), false, d?.background ?: t.poster) else downloadSheet(store, nav, k) }), progress?.data == e.data, Modifier.weight(1f).then(if (screen.opened == e.data) Modifier.focusRequester(tile) else Modifier), marks[e.id] ?: 0f, {
+                for (e in line) EpisodeTile(start, e, dense, if (store.platform.isTv) null else ({ val k = store.downloads.of(start, e.data); if (k == null) keep(t.copy(url = start.url), listOf(e), false, d?.background ?: t.poster) else downloadSheet(store, nav, k) }), progress?.data == e.data, Modifier.weight(1f).then(if (screen.opened == e.data) Modifier.focusRequester(tile) else Modifier).found(lit == e.data), marks[e.id] ?: 0f, {
                     screen.opened = e.data
                     val seen = marks[e.id] == 1f; val line = queue(d!!.episodes, e); val before = line.take(line.indexOf(e) + 1)
                     nav.sheet = Sheet(e.full(), e.plot, listOfNotNull(
@@ -431,7 +467,7 @@ fun DetailsScreen(screen: Screen.DetailsOf, nav: Nav) {
             Row(Modifier.padding(horizontal = edge, vertical = 10.dp)) { Drop(tr("Continue to {1}", rangeLabel(next, (page + 1) * pages[0].size)), Modifier) {
                 screen.page = page + 1
                 screen.opened = next[0].data
-                scope.launch { list.scrollToItem((before - 1).coerceAtLeast(0)); tile.take() }
+                scope.launch { withFrameNanos { }; toLine(0); tile.take() }
             } }
         }
         if (!d?.related.isNullOrEmpty()) item(key = "related") {
@@ -446,6 +482,17 @@ fun DetailsScreen(screen: Screen.DetailsOf, nav: Nav) {
 fun rangeLabel(page: List<Episode>, start: Int): String {
     val a = page.first().number ?: (start + 1); val b = page.last().number ?: (start + page.size)
     return if (a == b) "$a" else "$a–$b"
+}
+
+/** Lit with the colour, fading in and out: the episode just gone to. */
+@Composable
+private fun Modifier.found(on: Boolean): Modifier {
+    val a by androidx.compose.animation.core.animateFloatAsState(if (on) 1f else 0f, androidx.compose.animation.core.tween(if (on) 200 else 600))
+    return if (a == 0f) this else drawWithContent {
+        drawContent()
+        val w = 2.5.dp.toPx()
+        drawRoundRect(Ink.pandan.copy(alpha = a), androidx.compose.ui.geometry.Offset(-w, -w), androidx.compose.ui.geometry.Size(size.width + 2 * w, size.height + 2 * w), androidx.compose.ui.geometry.CornerRadius(14.dp.toPx() + w), androidx.compose.ui.graphics.drawscope.Stroke(w))
+    }
 }
 
 @Composable
@@ -642,7 +689,7 @@ fun LibraryScreen(nav: Nav, under: Boolean = false) {
         if (on != null) return@Column TrackerShelves(nav, on.first, on.second, on.third, edge)
         if (list.isEmpty()) Txt(if (shown != null) tr("Titles you save to {1} show up here.", shown.label) else tr("Titles you save show up here."), type.body, Modifier.padding(horizontal = edge), 3)
         else Margins(14.dp, 70.dp) { LazyVerticalGrid(GridCells.Adaptive(cardWidth()), contentPadding = PaddingValues(edge, 12.dp, edge, 110.dp), horizontalArrangement = Arrangement.spacedBy(14.dp), verticalArrangement = Arrangement.spacedBy(20.dp)) {
-            items(list, key = { it.key }) { t -> PosterCard(t, cardWidth(), if (t === list[0]) Modifier.focusRequester(nav.entry) else Modifier, onLong = { nav.saveTo = t }) { nav.push(Screen.DetailsOf(t)) } }
+            items(list, key = { it.key }) { t -> PosterCard(t, cardWidth(), if (t === list[0]) Modifier.focusRequester(nav.entry) else Modifier) { nav.push(Screen.DetailsOf(t)) } }
         } }
     }
 }
@@ -672,7 +719,7 @@ private fun TrackerShelves(nav: Nav, t: Tracker, kindWord: String?, shelfWord: S
     else Box { Margins(14.dp, 70.dp) { LazyVerticalGrid(GridCells.Adaptive(cardWidth()), Modifier.then(pulls), contentPadding = PaddingValues(edge, 12.dp, edge, 110.dp), horizontalArrangement = Arrangement.spacedBy(14.dp), verticalArrangement = Arrangement.spacedBy(20.dp)) {
         items(shown, key = { it.title.key }) { x ->
             PosterCard(x.title, cardWidth(), if (x === shown[0]) Modifier.focusRequester(nav.entry) else Modifier, progress = if (x.total != null && x.seen != null && x.shelf != OnList.Completed) (x.seen.toFloat() / x.total).coerceIn(0f, 1f) else null,
-                onLong = if (x.title.explored) ({ nav.saveTo = x.title }) else null, note = x.line) { nav.openListed(store, x.title) }
+                note = x.line, keep = x.title.explored) { nav.openListed(store, x.title) }
         }
     } }; pullMark() }
 }
@@ -692,7 +739,7 @@ private fun chooseStream(store: Store, nav: Nav, scope: kotlinx.coroutines.Corou
     val found = ArrayList<Stream>(); val subtitles = ArrayList<Subtitle>()
     var more = false
     val asking = mutableStateOf(true)
-    val sheet = Sheet(tr("Which stream?"), tr("Asking for its streams"), rows, coming = { asking.value })
+    val sheet = Sheet(tr("Which stream?"), tr("Asking for its streams"), rows, coming = { asking.value }, streams = true)
     fun add(l: Stream) {
         if (found.any { it.url == l.url }) return
         found += l

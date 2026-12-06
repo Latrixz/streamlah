@@ -76,6 +76,22 @@ class Explore(private val platform: Platform, private val scope: CoroutineScope,
         loose.parseToJsonElement(a.text).jsonObject.o("data") ?: throw EngineError(tr("AniList had no answer"))
     }
 
+    /** What a file's name is on TMDB: the best of its search, near the year where one is known. Null without a key or a match. */
+    suspend fun lookUp(name: String, year: Int?, show: Boolean): TmdbHit? {
+        if (!hasKey || name.isBlank()) return null
+        val kind = if (show) "tv" else "movie"
+        suspend fun search(y: Int?) = tmdb("/search/$kind", "query" to name, (if (show) "first_air_date_year" else "year") to y, "language" to "en-US").all("results")
+        val hits = search(year).ifEmpty { if (year != null) search(null) else emptyList() }
+        val plain = name.replace("&", "and").lowercase().filter { it.isLetterOrDigit() }
+        // Only the same name, and a year near it where both have one: a wrong picture is worse than none.
+        fun yearOf(o: JsonObject) = (o.s("release_date") ?: o.s("first_air_date"))?.take(4)?.toIntOrNull()
+        val o = hits.firstOrNull { o -> listOf(o.s("title") ?: o.s("name"), o.s("original_title") ?: o.s("original_name")).any { it.orEmpty().replace("&", "and").lowercase().filter { c -> c.isLetterOrDigit() } == plain } && (year == null || yearOf(o) == null || kotlin.math.abs(yearOf(o)!! - year) <= 1) } ?: return null
+        val id = o.i("id") ?: return null
+        val imdb = runCatching { tmdb("/$kind/$id/external_ids").s("imdb_id") }.getOrNull()
+        val names = (o["genre_ids"] as? JsonArray).orEmpty().mapNotNull { (it as? JsonPrimitive)?.intOrNull }.mapNotNull { g -> genres.entries.firstOrNull { (if (show) it.value.second else it.value.first) == g }?.key }
+        return TmdbHit(id.toString(), o.s("title") ?: o.s("name") ?: name, (o.s("release_date") ?: o.s("first_air_date"))?.take(4)?.toIntOrNull(), o.s("poster_path")?.let { ART + "w342" + it }, o.s("backdrop_path")?.let { ART + "w1280" + it }, o.s("overview"), o.d("vote_average")?.takeIf { it > 0 }, imdb, names)
+    }
+
     /** Fills the page for [anime] and [seek], unless it holds just that and not for long. */
     fun load(anime: Boolean, seek: Seek, again: Boolean = false) {
         val again = again || said != Lang.code; said = Lang.code

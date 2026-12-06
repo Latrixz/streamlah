@@ -22,4 +22,21 @@ class TorrentsTest {
         assertNull(soOf("magnet:?xt=urn:btih:abc")); assertEquals(12, soOf(magnetOf("ab", "N a", emptyList(), 12)))
         assertEquals("magnet:?xt=urn:btih:ab&dn=N%20a", magnetOf("AB", "N a", listOf("dht:1"), null))
     }
+    /** TorrServer's own answers, as it gave them while a film played. */
+    @Test fun stats() {
+        fun o(t: String) = kotlinx.serialization.json.Json.parseToJsonElement(t) as kotlinx.serialization.json.JsonObject
+        val t = o("""{"stat":3,"download_speed":5290000.5,"connected_seeders":22,"active_peers":25,"loaded_size":12000000,"bytes_read_useful_data":77000000}""")
+        val c = o("""{"Readers":[{"Start":3,"End":12,"Reader":8}],"Pieces":{"8":{"Completed":true},"9":{"Completed":true},"10":{"Completed":false},"11":{"Completed":true}}}""")
+        val s = statsOf(t, c, 2_956_400_000)
+        assertEquals(22, s.seeds); assertEquals(25, s.peers); assertEquals(TorrentStage.Working, s.stage)
+        // Of pieces 8 to 12, three are in.
+        assertEquals(60, s.buffer)
+        assertEquals("{1} MB/s|5.29", speedText(s.speed).let { "{1} MB/s|" + it.substringBefore(' ') })
+        assertEquals("77.0 / 2956.4 MB", amountText(s.got, s.size))
+        assertEquals("812 KB/s", speedText(812_400))
+        assertEquals(-1, statsOf(t, null, 1).buffer)
+        assertEquals(TorrentStage.Done, statsOf(t, null, 50_000_000).stage)
+        assertEquals(TorrentStage.Waiting, statsOf(o("""{"stat":3,"download_speed":0,"active_peers":0}"""), null, 9).stage)
+        assertEquals(TorrentStage.Details, statsOf(o("""{"stat":1}"""), null, 9).stage)
+    }
 }

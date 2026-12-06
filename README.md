@@ -35,7 +35,8 @@ StreamLah is a player for **CloudStream extensions**, **Stremio add-ons**, **Sky
 - A banner for each source with its own artwork, rows that keep loading as you scroll, and categories with filters and sorting.
 - **Explore**: what's trending in films, shows and anime (TMDB and AniList), with filters, and which of your sources has it.
 - Search across all your sources as you type, with suggestions and recent searches.
-- HD, 4K, DUB and SUB tags on posters. Live TV channels in wide cards.
+- HD, 4K, DUB and SUB tags on posters.
+- **Live TV**: a row of channels on Home from your own playlists (.m3u), free channels by country (from iptv-org) and add-ons with live channels. Hold a channel to arrange the row, as on a TV's home screen.
 - Pull down to refresh on phones; a refresh button and Cmd+R / Ctrl+R elsewhere.
 
 **Watching**
@@ -72,6 +73,9 @@ StreamLah is a player for **CloudStream extensions**, **Stremio add-ons**, **Sky
 <details>
 <summary><b>More screenshots</b></summary>
 
+![Live TV on Home](docs/screenshots/desktop-live-home.jpg)
+![Every live channel, by country and group](docs/screenshots/desktop-live-all.jpg)
+![Free channels by country](docs/screenshots/desktop-live-countries.jpg)
 ![A title](docs/screenshots/desktop-details.jpg)
 ![Explore](docs/screenshots/desktop-explore.jpg)
 ![Library with collections](docs/screenshots/desktop-library.jpg)

@@ -57,7 +57,11 @@ class Torrents(private val platform: Platform, private val keys: () -> Keys, pri
     /** What it is doing, for the player's waiting screen. */
     var doing by mutableStateOf<String?>(null); private set
     /** The torrent the server plays now; it is let go when another begins or the player closes. */
-    private var playing: String? = null
+    private var playing by mutableStateOf<String?>(null)
+    /** Its file that plays. */
+    private var playingFile: TorrentFile? = null
+    /** A torrent plays through this device's own server: there is something to tell of it ([stats]). */
+    val live get() = playing != null
 
     val debrid: Pair<Debrid, String>? get() = keys().let { k -> listOf(Debrid.RealDebrid to k.rd, Debrid.AllDebrid to k.ad, Debrid.TorBox to k.torbox).firstOrNull { it.second.isNotEmpty() } }
     /** Peers are asked here: it is on, and this device runs a server. */
@@ -104,8 +108,54 @@ class Torrents(private val platform: Platform, private val keys: () -> Keys, pri
         // The server counts its files from 0 or 1, as it was built: the place in its list is what the add-on means.
         val file = pickFile(files, s.file, soOf(s.url)) ?: throw EngineError(tr("This torrent has nothing to play"))
         playing?.takeIf { it != hash }?.let { old -> drop(server, old) }
-        playing = hash
-        return s.copy(url = "${server.url}/stream/${enc(file.path.substringAfterLast('/'))}?link=$hash&index=${file.id}&play", type = "VIDEO", headers = emptyMap())
+        playing = hash; playingFile = file
+        val url = "${server.url}/stream/${enc(file.path.substringAfterLast('/'))}?link=$hash&index=${file.id}&play"
+        // The server says nothing, not even that it heard, until the file's first piece is in: from a few seconds to half a
+        // minute. A player stops waiting long before (Android's after 8 s) and asks again, or gives up on it. So the start
+        // is fetched here, with how many share it said meanwhile, and the player opens what is already there.
+        coroutineScope {
+            val told = launch { while (true) { delay(1500); peersOf(server, hash)?.let { doing = if (it > 0) tr("Getting the start from {1} peers", it) else tr("Finding peers") } } }
+            try { if (!fetched(server, url, 0, 65_535, platform.now() + 60_000)) { drop(server, hash); playing = null; throw EngineError(tr("This torrent is too slow. Try another")) } }
+            finally { told.cancel() }
+        }
+        // Android's player reads a film's index (at the end of an .mkv, often of an .mp4) before its first picture: asked for
+        // now, it comes while the player reads the start.
+        ending?.cancel()
+        if (file.bytes > 4L shl 20) ending = warming.launch { fetched(server, url, file.bytes - (1L shl 20), file.bytes - 1, platform.now() + 60_000) }
+        return s.copy(url = url, type = "VIDEO", headers = emptyMap())
+    }
+
+    private val warming = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private var ending: Job? = null
+    /** Whether the bytes [from] to [to] of [url] were there before [until]: each ask may time out on its own, and is asked again. */
+    private suspend fun fetched(server: TorrentServer, url: String, from: Long, to: Long, until: Long): Boolean {
+        while (platform.now() < until) {
+            val a = try { platform.send(url, mapOf("X-TorrServer-Token" to server.token, "Range" to "bytes=$from-$to"), null, "GET") } catch (e: CancellationException) { throw e } catch (_: Throwable) { null }
+            // Any answer but the server's own failure: the player is told the rest.
+            if (a != null && a.code !in 500..599) return true
+            delay(300)
+        }
+        return false
+    }
+    private suspend fun peersOf(server: TorrentServer, hash: String): Int? = try {
+        parse(platform.send("${server.url}/torrents", mapOf("X-TorrServer-Token" to server.token, "Content-Type" to "application/json"), buildJsonObject { put("action", "get"); put("hash", hash) }.toString()).text).obj()?.get("active_peers").long()?.toInt()
+    } catch (e: CancellationException) { throw e } catch (_: Throwable) { null }
+
+    /** How the torrent that plays is doing, from the server; null when none plays through it, or it doesn't answer. */
+    suspend fun stats(): TorrentStats? {
+        val hash = playing ?: return null; val file = playingFile ?: return null
+        if (!platform.torrents) return null
+        return try {
+            val server = platform.torrentServer() ?: return null
+            val head = mapOf("X-TorrServer-Token" to server.token, "Content-Type" to "application/json")
+            fun ask(path: String) = buildJsonObject { put("action", "get"); put("hash", hash) }.toString().let { path to it }
+            val (t, c) = coroutineScope {
+                val t = async { ask("torrents").let { (p, b) -> parse(platform.send("${server.url}/$p", head, b).text).obj() } }
+                val c = async { ask("cache").let { (p, b) -> runCatching { parse(platform.send("${server.url}/$p", head, b).text).obj() }.getOrNull() } }
+                t.await() to c.await()
+            }
+            if (t == null || playing != hash) null else statsOf(t, c, file.bytes)
+        } catch (e: CancellationException) { throw e } catch (_: Throwable) { null }
     }
 
     private suspend fun drop(server: TorrentServer, hash: String) {
@@ -113,8 +163,9 @@ class Torrents(private val platform: Platform, private val keys: () -> Keys, pri
     }
     /** The player closed: the torrent stops downloading and sharing. */
     suspend fun letGo() {
+        ending?.cancel()
         val hash = playing ?: return
-        playing = null
+        playing = null; playingFile = null
         // The server keeps a torrent while the player still reads it, and the player lets go a moment after it closes: asked again.
         if (platform.torrents) try { platform.torrentServer()?.let { for (wait in listOf(0L, 2_000L, 6_000L)) { delay(wait); if (playing == hash) return; drop(it, hash) } } } catch (e: CancellationException) { throw e } catch (_: Throwable) {}
     }
@@ -208,4 +259,47 @@ class Torrents(private val platform: Platform, private val keys: () -> Keys, pri
             if (ok) null else tr("That key wasn't accepted ({1})", a.code)
         }
     } catch (x: TimeoutCancellationException) { tr("It didn't answer") } catch (x: CancellationException) { throw x } catch (_: Throwable) { tr("It didn't answer") }
+}
+
+/** What a torrent is doing as it plays, by the server's own word. */
+enum class TorrentStage(val word: String) {
+    Details("Finding peers"), Starting("Getting the start"), Working("Downloading"), Waiting("Waiting for peers"), Done("All downloaded"), Stopped("Stopped");
+    val label get() = tr(word)
+}
+
+/**
+ * The torrent that plays: bytes a second coming in, the seeds and all the peers it is joined to, what of its file is here of
+ * how large it is, and how much of what the server reads ahead of the player is in ([buffer], 0-100; -1 where it doesn't say).
+ */
+@androidx.compose.runtime.Immutable
+class TorrentStats(val speed: Long, val seeds: Int, val peers: Int, val got: Long, val size: Long, val buffer: Int, val stage: TorrentStage) {
+    val part get() = if (size > 0) (got.toFloat() / size).coerceIn(0f, 1f) else 0f
+}
+
+/** TorrServer's answers about one torrent ([t]) and its cache ([c]), for its file of [size] bytes. */
+fun statsOf(t: JsonObject, c: JsonObject?, size: Long): TorrentStats {
+    val speed = t["download_speed"].long() ?: 0
+    val seeds = t["connected_seeders"].long()?.toInt() ?: 0; val peers = t["active_peers"].long()?.toInt() ?: 0
+    // All that came of use since it was added: what is in its cache (loaded_size) goes down as old pieces are let go.
+    val got = (t["bytes_read_useful_data"].long() ?: t["loaded_size"].long() ?: 0).coerceAtMost(size.takeIf { it > 0 } ?: Long.MAX_VALUE)
+    // Of the pieces from where the player reads to the end of what is read ahead, the share already in.
+    val buffer = c?.let { o ->
+        val r = o["Readers"].list().firstOrNull().obj() ?: return@let null
+        val at = r["Reader"].long() ?: return@let null; val end = r["End"].long() ?: return@let null
+        if (end < at) return@let null
+        val pieces = o["Pieces"].obj().orEmpty()
+        val done = (at..end).count { pieces[it.toString()].obj()?.get("Completed")?.let { b -> (b as? JsonPrimitive)?.booleanOrNull } == true }
+        done * 100 / (end - at + 1).toInt()
+    } ?: -1
+    val stage = when {
+        size > 0 && got >= size -> TorrentStage.Done
+        else -> when (t["stat"].long()?.toInt()) {
+            0, 1 -> TorrentStage.Details
+            2 -> TorrentStage.Starting
+            3 -> if (peers == 0 && speed < 1024) TorrentStage.Waiting else TorrentStage.Working
+            4 -> TorrentStage.Stopped
+            else -> TorrentStage.Working
+        }
+    }
+    return TorrentStats(speed, seeds, peers, got, size, buffer, stage)
 }

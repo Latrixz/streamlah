@@ -113,6 +113,15 @@ fun PlayerScreen(s: Screen.Play, nav: Nav) {
     var unopened by remember { mutableIntStateOf(0) }
     var making by remember { mutableStateOf<Job?>(null) }
     DisposableEffect(Unit) { onDispose { making?.cancel(); store.scope.launch { store.torrents.letGo() } } }
+    // A torrent through this device's own server: how it is doing, asked each second while the card is up.
+    val torrentLive = store.torrents.live
+    val showStats = prefs.torrentStats && torrentLive
+    val torrentStats by produceState<TorrentStats?>(null, showStats) { value = null; while (showStats) { value = store.torrents.stats(); delay(1000) } }
+    // Made small 5 s after the controls go while all is well; whole again with the controls, or at once when there is trouble.
+    val statsTrouble = torrentStats.trouble(player.buffering)
+    var statsSmall by remember { mutableStateOf(false) }
+    LaunchedEffect(controls, statsTrouble, showStats) { statsSmall = false; if (showStats && !controls && !statsTrouble) { delay(5000); statsSmall = true } }
+    val toggleStats: (() -> Unit)? = if (torrentLive) { { store.setPrefs { it.copy(torrentStats = !it.torrentStats) } } } else null
     fun start(got: Streams, a: Attempt, at: Long, chosen: Boolean = false) {
         attempt = a; pick = a.stream; lastAt = at
         chosenSubtitle = false; chosenAudio = false
@@ -159,7 +168,8 @@ fun PlayerScreen(s: Screen.Play, nav: Nav) {
             val list = ranked(kept(got.links, asked, prefs.hide), most).let { l -> if (given == null) l else listOf(given.second) + l.filter { it.url != given.second.url } }
             if (list.isEmpty()) { streams = got; if (lookElsewhere()) streams?.let { start(it, Attempt(0, prefs.software), if (episode.data == s.opening) s.startMs else 0) } else error = tr("No streams found, here or in your other sources.") }
             else {
-                val at = if (refresh > 0) lastAt else if (episode.data == s.opening) s.startMs else 0
+                // Where its own server says it was left, in another of its apps, unless it was watched here.
+                val at = if (refresh > 0) lastAt else if (episode.data == s.opening && s.startMs > 0) s.startMs else if (got.resumeMs > 0 && store.progress(s.title)?.data != episode.data) got.resumeMs else if (episode.data == s.opening) s.startMs else 0
                 streams = got.copy(links = list)
                 val other = prefs.player
                 // Another app is handed a link it can open: a torrent's, once made.
@@ -392,14 +402,15 @@ fun PlayerScreen(s: Screen.Play, nav: Nav) {
         }.focusable().pointerInput(prefs.doubleTap, prefs.holdFast, locked) {
             detectTapGestures(
                 onDoubleTap = if (desk) { _ -> if (small) store.platform.unfloat() else store.platform.toggleFull() } else if (!store.prefs.doubleTap || locked) null else { o -> val by = (if (o.x < size.width / 2) -1L else 1L) * store.prefs.step; step(by * 1000); if (player.durationMs > 0) hint = if (by < 0) "$by s" else "+$by s" },
-                onLongPress = if (!store.prefs.holdFast || locked || !store.platform.hasTouch) null else { _ -> if (player.playing && !store.party.active) { fast = true; player.changeSpeed(2f) } },
+                // Held for twice the speed: a finger, or a television's mouse (its only presses here: a remote's are keys).
+                onLongPress = if (!store.prefs.holdFast || locked || !(store.platform.hasTouch || store.platform.isTv)) null else { _ -> if (player.playing && !store.party.active) { fast = true; player.changeSpeed(2f) } },
                 onPress = { val before = player.speed; tryAwaitRelease(); if (fast) { fast = false; player.changeSpeed(before) } },
             ) { if (panel != null) panel = null else if (desk) { if (player.showing) { toggle(); touched++ } } else if (controls) controls = false else touched++ }
         }.then(store.platform.pointer(desk && !small && !controls && !menu && nav.party == null && player.showing)).then(if (!desk && !store.platform.isTv) Modifier else Modifier.pointerInput(Unit) {
-            // A mouse moving keeps the controls up, on a television too; its wheel is the sound.
+            // On a computer a mouse moving keeps the controls up; on a television it lies anywhere (a bed), so only its click shows and hides them. Its wheel is the sound on both, but not while a menu is open (that wheel scrolls it): the panels are read as they are now, as this listens as long as the player is open.
             awaitPointerEventScope { while (true) { val e = awaitPointerEvent(); if (!desk && e.changes.none { it.type == androidx.compose.ui.input.pointer.PointerType.Mouse }) continue; when (e.type) {
-                androidx.compose.ui.input.pointer.PointerEventType.Move -> touched++
-                androidx.compose.ui.input.pointer.PointerEventType.Scroll -> { val y = e.changes.firstOrNull()?.scrollDelta?.y ?: 0f; if (!menu && nav.party == null && y != 0f) louder(if (y < 0) .05f else -.05f) }
+                androidx.compose.ui.input.pointer.PointerEventType.Move -> if (desk) touched++
+                androidx.compose.ui.input.pointer.PointerEventType.Scroll -> { val y = e.changes.firstOrNull()?.scrollDelta?.y ?: 0f; if (panel == null && quick == null && nav.party == null && y != 0f) louder(if (y < 0) .05f else -.05f) }
             } } }
         }).then(if (!desk || !small) Modifier else Modifier.pointerInput(Unit) {
             // The small window over the others is moved by any part of it, as such windows are.
@@ -425,16 +436,24 @@ fun PlayerScreen(s: Screen.Play, nav: Nav) {
         else if ((store.platform.hasTouch || desk) && player.showing && controls && (!menu || (quick != null && panel == null)) && error == null) TouchControls(
             s.title, episode, player, { if (aim >= 0) aim else player.positionMs }, skips, s.index > 0, hasNext, prefs.step,
             onBack = { nav.pop() }, onSeek = { aim = -1; seek(it); touched++ }, onStep = { step(it) }, onToggle = { toggle(); touched++ }, onTurn = { if (mine()) go(s.index + it) }, onHold = { touched++ },
-            onParty = { nav.partyPlay = null; nav.party = it }, onFloat = { controls = false; store.platform.float() }, onRotate = { held = true; way = if (way == Way.Wide) Way.Tall else Way.Wide; touched++ }, onLock = { locked = true; touched++ }, desk = desk, onQuick = { quick = it }, onFit = { val f = Fit.entries[(store.prefs.fit.ordinal + 1) % Fit.entries.size]; store.setPrefs { it.copy(fit = f) }; hint = f.label; touched++ },
+            onParty = { nav.partyPlay = null; nav.party = it }, onFloat = { controls = false; store.platform.float() }, onRotate = { held = true; way = if (way == Way.Wide) Way.Tall else Way.Wide; touched++ }, onLock = { locked = true; touched++ }, desk = desk, statsOn = showStats, onStats = toggleStats, onQuick = { quick = it }, onFit = { val f = Fit.entries[(store.prefs.fit.ordinal + 1) % Fit.entries.size]; store.setPrefs { it.copy(fit = f) }; hint = f.label; touched++ },
         ) { panel = lastPanel }
         else if (!store.platform.hasTouch && !desk && player.showing && (controls || menu || error != null)) Controls(
             s.title, episode, player, { if (aim >= 0) aim else player.positionMs }, skips, s.index > 0, hasNext, bar, { if (it) inBar = true }, onSeek = { aim = -1; seek(it); touched++ }, onToggle = { toggle(); touched++ }, onTurn = { if (mine()) go(s.index + it) }, onParty = { nav.partyPlay = null; nav.party = it },
+            statsOn = showStats, onStats = toggleStats,
         ) { panel = lastPanel }
         LaunchedEffect(inBar, controls) { if (inBar && controls) bar.take() }
         val opening = error == null && (streams == null || !player.showing)
         // The small window (the next episode coming, say): the dots alone, not the page made for a whole screen.
         if (opening && small) Busy(Modifier.align(Alignment.Center)) else if (opening) Opening(s, episode, streams, attempt, tried, menu, away, looking, player, s.art ?: details?.background, store.found(s.title)?.imdb ?: details?.ids?.get("imdb")) else if (error == null && player.buffering) Busy(Modifier.align(Alignment.Center))
         if ((store.platform.hasTouch || desk) && (opening || error != null) && !menu && !small) Box(Modifier.align(Alignment.TopStart).padding(top = store.platform.topBar).safeDrawingPadding().padding(start = 16.dp, top = 12.dp, end = 12.dp, bottom = 12.dp).pressable(25.dp) { nav.pop() }.background(Color(0x80101216), RoundedCornerShape(25.dp)).size(50.dp), Alignment.Center) { Icon(Icons.back, 22.dp, Color.White) }
+        if (showStats && !small && !opening && error == null && !menu) {
+            val seen = if (desk) Seen.Desk else if (store.platform.isTv || !store.platform.hasTouch) Seen.Tv else Seen.Phone
+            // Below the top bar on a phone and a computer, where it doesn't move as the controls come and go; a television's top corner.
+            val at = if (seen == Seen.Tv) Modifier.align(Alignment.TopEnd).safeDrawingPadding().padding(top = 32.dp, end = 40.dp)
+                else Modifier.align(Alignment.TopStart).padding(top = store.platform.topBar).safeDrawingPadding().padding(start = 16.dp, top = 70.dp)
+            TorrentCard(torrentStats, player.buffering, seen, small = statsSmall, modifier = at)
+        }
         if (fast) Txt("2x", type.row.copy(color = Color.White), Modifier.align(Alignment.TopCenter).padding(top = 60.dp).background(Color(0xCC000000), RoundedCornerShape(16.dp)).padding(horizontal = 18.dp, vertical = 10.dp))
         if (!menu && !opening && error == null && !locked && !small) {
             val lift = Modifier.align(Alignment.BottomEnd).navigationBarsPadding().padding(end = 40.dp, bottom = if (store.platform.hasTouch || desk) (if (controls) 104.dp else 40.dp) else if (controls) 190.dp else 56.dp)
@@ -580,7 +599,7 @@ private fun Ring(modifier: Modifier) {
 @Composable
 private fun BoxScope.Controls(
     title: Title, e: Episode, player: Player, at: () -> Long, skips: List<Skip>, hasPrevious: Boolean, hasNext: Boolean, bar: FocusRequester, onBar: (Boolean) -> Unit,
-    onSeek: (Long) -> Unit, onToggle: () -> Unit, onTurn: (Int) -> Unit, onParty: (PartyView) -> Unit, onOptions: () -> Unit,
+    onSeek: (Long) -> Unit, onToggle: () -> Unit, onTurn: (Int) -> Unit, onParty: (PartyView) -> Unit, statsOn: Boolean = false, onStats: (() -> Unit)? = null, onOptions: () -> Unit,
 ) {
     val type = LocalType.current; val wide = LocalWide.current
     Box(Modifier.fillMaxWidth().height(250.dp).align(Alignment.BottomCenter).background(remember { Brush.verticalGradient(listOf(Color.Transparent, Color(0xE6000000))) }))
@@ -595,7 +614,7 @@ private fun BoxScope.Controls(
         Timeline(player, at, skips, onSeek = onSeek)
         // Seeking stays with left and right until a remote comes down here.
         Row(Modifier.fillMaxWidth().padding(top = 8.dp, start = 4.dp, end = 4.dp, bottom = 4.dp).onFocusChanged { if (it.hasFocus) onBar(true) }.focusGroup(), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
-            Group { Key(if (player.playing) Icons.pause else Icons.play, Modifier.focusRequester(bar), onToggle) }
+            Group { Key(if (player.playing) Icons.pause else Icons.play, Modifier.focusRequester(bar), onClick = onToggle) }
             if (LocalStore.current.prefs.turnButtons && (hasPrevious || hasNext)) Group {
                 if (hasPrevious) Key(Icons.previous) { onTurn(-1) }
                 if (hasNext) Key(Icons.next) { onTurn(1) }
@@ -603,6 +622,7 @@ private fun BoxScope.Controls(
             Clock(player, at)
             Spacer(Modifier.weight(1f))
             Group { Key(Icons.people) { onParty(PartyView.Room) }; if (LocalStore.current.party.active) Key(Icons.chat) { onParty(PartyView.Chat) } }
+            if (onStats != null) Group { Key(Icons.info, tint = if (statsOn) Ink.pandan else Ink.ivory, onClick = onStats) }
             // One way in to everything there is to choose.
             Group { Key(Icons.options, onClick = onOptions) }
         }
@@ -614,7 +634,7 @@ private fun BoxScope.Controls(
 @Composable
 private fun BoxScope.TouchControls(
     title: Title, e: Episode, player: Player, at: () -> Long, skips: List<Skip>, hasPrevious: Boolean, hasNext: Boolean, step: Int, onBack: () -> Unit, onSeek: (Long) -> Unit, onStep: (Long) -> Unit, onToggle: () -> Unit, onTurn: (Int) -> Unit, onHold: () -> Unit,
-    onParty: (PartyView) -> Unit, onFloat: () -> Unit, onRotate: () -> Unit, onLock: () -> Unit, desk: Boolean, onQuick: (Quick) -> Unit, onFit: () -> Unit, onOptions: () -> Unit,
+    onParty: (PartyView) -> Unit, onFloat: () -> Unit, onRotate: () -> Unit, onLock: () -> Unit, desk: Boolean, statsOn: Boolean, onStats: (() -> Unit)?, onQuick: (Quick) -> Unit, onFit: () -> Unit, onOptions: () -> Unit,
 ) {
     val store = LocalStore.current; val type = LocalType.current; val wide = LocalWide.current
     Box(Modifier.matchParentSize().background(remember { Brush.verticalGradient(0f to Color(0xB3000000), .3f to Color(0x40000000), .7f to Color(0x40000000), 1f to Color(0xD9000000)) }))
@@ -659,6 +679,7 @@ private fun BoxScope.TouchControls(
             Txt("${clock(at())}  /  ${clock(player.durationMs)}", type.small.copy(color = Color.White), Modifier.weight(1f).padding(start = 4.dp))
             // Close together, each one's circle its own edge.
             KeyPill {
+                if (onStats != null) PlayerKey(Icons.info, tr("Torrent details"), 40, if (statsOn) Ink.pandan else Color.White, onClick = onStats)
                 Round(Icons.options, tr("Streams, subtitles and more"), 40, onClick = onOptions)
                 Round(if (store.platform.sound > 0f) Icons.sound else Icons.mute, tr("Volume"), 40) { onQuick(Quick.Volume) }
                 Round(Icons.speed, tr("Speed"), 40) { onQuick(Quick.Speed) }
@@ -674,8 +695,8 @@ private fun Group(content: @Composable RowScope.() -> Unit) =
     Row(Modifier.background(Color(0xB3101216), RoundedCornerShape(24.dp)).padding(3.dp), verticalAlignment = Alignment.CenterVertically, content = content)
 
 @Composable
-private fun Key(icon: androidx.compose.ui.graphics.vector.ImageVector, modifier: Modifier = Modifier, onClick: () -> Unit) =
-    Box(modifier.pressable(21.dp, onClick = onClick).size(42.dp), Alignment.Center) { Icon(icon, 19.dp) }
+private fun Key(icon: androidx.compose.ui.graphics.vector.ImageVector, modifier: Modifier = Modifier, tint: Color? = null, onClick: () -> Unit) =
+    Box(modifier.pressable(21.dp, onClick = onClick).size(42.dp), Alignment.Center) { if (tint != null) Icon(icon, 19.dp, tint) else Icon(icon, 19.dp) }
 
 @Composable private fun Clock(p: Player, at: () -> Long) = Txt("${clock(at())}  /  ${clock(p.durationMs)}", LocalType.current.small.copy(color = Ink.ivory))
 

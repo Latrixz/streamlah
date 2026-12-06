@@ -42,8 +42,8 @@ fun PlayerSettings(nav: Nav) {
     if (tv) { var seen by remember { mutableIntStateOf(nav.closedSheet) }; LaunchedEffect(nav.closedSheet) { if (nav.closedSheet != seen) { seen = nav.closedSheet; if (!back.take()) head.take() } } }
     fun set(f: (Prefs) -> Prefs) { store.setPrefs(f) }
     fun mark(name: String) = if (opened == name) Modifier.focusRequester(back) else Modifier
-    fun LazyListScope.switch(name: String, on: Boolean, note: String? = null, f: (Prefs) -> Prefs) = item(name) { Pick(name, on, value = if (on) tr("On") else tr("Off"), note = note) { set(f) } }
-    fun <T> LazyListScope.choice(name: String, all: List<T>, now: T, label: (T) -> String, note: String? = null, about: String? = null, f: (T) -> Unit) = item(name) {
+    fun LazyListScope.switch(name: String, on: Boolean, note: String? = null, f: (Prefs) -> Prefs) = item(name, SettingRow) { Pick(name, on, value = if (on) tr("On") else tr("Off"), note = note) { set(f) } }
+    fun <T> LazyListScope.choice(name: String, all: List<T>, now: T, label: (T) -> String, note: String? = null, about: String? = null, f: (T) -> Unit) = item(name, SettingRow) {
         Pick(name, false, value = label(now), note = note, modifier = mark(name)) { opened = name; nav.sheet = Sheet(name, about, all.map { x -> label(x) to { f(x) } }, all.indexOf(now).coerceAtLeast(0)) }
     }
     val sizes = listOf(0, 2160, 1080, 720, 480, 360)
@@ -57,7 +57,7 @@ fun PlayerSettings(nav: Nav) {
                 }
             } }
             if (group == Group.Subtitles) TextPreview(p, Modifier.padding(start = edge, end = edge, top = 10.dp))
-            key(group) { Margins(20.dp, 70.dp) { LazyColumn(Modifier.weight(1f).fillMaxWidth(), contentPadding = PaddingValues(edge, 12.dp, edge, 80.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            key(group) { Margins(20.dp, 70.dp) { LazyColumn(Modifier.weight(1f).fillMaxWidth(), contentPadding = PaddingValues(edge, 12.dp, edge, 80.dp)) { grouped {
                 when (group) {
                     Group.Playing -> {
                         switch(tr("Play the next episode by itself"), p.autoNext) { it.copy(autoNext = !it.autoNext) }
@@ -70,6 +70,8 @@ fun PlayerSettings(nav: Nav) {
                         switch(tr("Hardware decoding"), !p.software, tr("Best left on. Off is for boxes whose picture breaks up; large videos may stutter")) { it.copy(software = !it.software) }
                         if (store.platform.buffers.size > 1) choice(tr("Read ahead"), listOf(0) + store.platform.buffers, p.buffer, { if (it == 0) tr("What suits this device") else "$it MB" }, about = tr("More rides out a bad connection, and takes memory. From the next video.")) { x -> set { it.copy(buffer = x) } }
                         switch(tr("Previous and next buttons"), p.turnButtons) { it.copy(turnButtons = !it.turnButtons) }
+                        // A television has no Touch tab: its mouse holds for speed too.
+                        if (store.platform.isTv) switch(tr("Hold for twice the speed"), p.holdFast, tr("Holding the mouse button on the video")) { it.copy(holdFast = !it.holdFast) }
                         switch(tr("Show the picture's size"), p.sizeMark, tr("Such as 1080p, above the timeline")) { it.copy(sizeMark = !it.sizeMark) }
                         if (previewsHere) switch(tr("Previews on the timeline"), p.previews, tr("A picture of the moment under the mouse or finger. Not over mobile data")) { it.copy(previews = !it.previews) }
                     }
@@ -79,7 +81,7 @@ fun PlayerSettings(nav: Nav) {
                         choice(tr("Streams to hide"), Hide.entries, p.hide, { it.label }, if (p.quality == 0 && p.mobileQuality <= 0) tr("Once a quality is chosen above") else p.hide.note) { x -> set { it.copy(hide = x) } }
                     }
                     Group.Sound -> {
-                        item("volume") { NumberDial(tr("Volume"), p.volume, 100..200, 10, { if (it == 100) tr("Normal") else "$it%" }) { v -> set { it.copy(volume = v) } } }
+                        item("volume", SettingRow) { NumberDial(tr("Volume"), p.volume, 100..200, 10, { if (it == 100) tr("Normal") else "$it%" }) { v -> set { it.copy(volume = v) } } }
                         switch(tr("Volume levelling"), p.boost, tr("Quiet speech louder, loud scenes softer")) { it.copy(boost = !it.boost) }
                         choice(tr("Language"), listOf(null) + languagesOf.keys, p.audio?.let { a -> languagesOf.keys.firstOrNull { it == a } ?: a }, { it?.let { l -> tr(l) } ?: tr("As the video has it") }) { x -> set { it.copy(audio = x) } }
                     }
@@ -88,7 +90,7 @@ fun PlayerSettings(nav: Nav) {
                         choice(tr("Language"), languagesOf.keys.toList(), p.subtitleLang, { tr(it) }) { x -> set { it.copy(subtitleLang = x) } }
                         textLook(p, store)
                         choice(tr("Text encoding"), listOf(null) + encodings.values, p.encoding, { e -> encodings.entries.firstOrNull { it.value == e }?.key?.let { k -> tr(k) } ?: tr("Found out") }, about = tr("Only when subtitles show as strange letters. From the next video.")) { x -> set { it.copy(encoding = x) } }
-                        item("reset") { Pick(tr("Back to how they were"), false, note = tr("The look of the text, not the language")) { set { it.plainText() } } }
+                        item("reset", SettingRow) { Pick(tr("Back to how they were"), false, note = tr("The look of the text, not the language")) { set { it.plainText() } } }
                     }
                     Group.Skipping -> {
                         switch(tr("Offer to skip intro, recap and credits"), p.skips, tr("Also marks them on the timeline")) { it.copy(skips = !it.skips) }
@@ -108,7 +110,7 @@ fun PlayerSettings(nav: Nav) {
                         switch(tr("Hold for twice the speed"), p.holdFast) { it.copy(holdFast = !it.holdFast) }
                     }
                 }
-            } } }
+            } } } }
         }
     }
 }
@@ -116,16 +118,16 @@ fun PlayerSettings(nav: Nav) {
 /** How subtitles look: the same lines here and beside a playing video. */
 fun LazyListScope.textLook(p: Prefs, store: Store) {
     fun set(f: (Prefs) -> Prefs) { store.setPrefs(f) }
-    item("look size") { NumberDial(tr("Size"), p.size, 60..220, 10) { v -> set { it.copy(size = v) } } }
-    item("look raise") { NumberDial(tr("Height"), p.raise, 0..40, 2) { v -> set { it.copy(raise = v) } } }
-    item("look tint") { Dial(tr("Colour"), Tint.entries, p.text, { it.label }) { v -> set { it.copy(text = v) } } }
-    item("look solid") { NumberDial(tr("Opacity"), p.textSolid, 20..100, 10) { v -> set { it.copy(textSolid = v) } } }
-    item("look edge") { Dial(tr("Edge"), Edge.entries, p.edge, { it.label }) { v -> set { it.copy(edge = v) } } }
-    if (p.edge == Edge.Outline) item("look outline") { NumberDial(tr("Outline thickness"), p.outline, 50..400, 25) { v -> set { it.copy(outline = v) } } }
-    item("look box") { NumberDial(tr("Background"), p.boxSolid, 0..100, 10, { if (it == 0) tr("None") else "$it%" }) { v -> set { it.copy(box = v) } } }
-    if (p.boxSolid > 0) item("look box tint") { Dial(tr("Background colour"), listOf(Tint.Black, Tint.Grey, Tint.White), p.boxTint, { it.label }) { v -> set { it.copy(boxTint = v) } } }
-    item("look font") { Dial(tr("Letters"), Letters.entries, p.font, { it.label }) { v -> set { it.copy(font = v) } } }
-    item("look bold") { Pick(tr("Bold"), p.bold, value = if (p.bold) tr("On") else tr("Off")) { set { it.copy(bold = !it.bold) } } }
+    item("look size", SettingRow) { NumberDial(tr("Size"), p.size, 60..220, 10) { v -> set { it.copy(size = v) } } }
+    item("look raise", SettingRow) { NumberDial(tr("Height"), p.raise, 0..40, 2) { v -> set { it.copy(raise = v) } } }
+    item("look tint", SettingRow) { Dial(tr("Colour"), Tint.entries, p.text, { it.label }) { v -> set { it.copy(text = v) } } }
+    item("look solid", SettingRow) { NumberDial(tr("Opacity"), p.textSolid, 20..100, 10) { v -> set { it.copy(textSolid = v) } } }
+    item("look edge", SettingRow) { Dial(tr("Edge"), Edge.entries, p.edge, { it.label }) { v -> set { it.copy(edge = v) } } }
+    if (p.edge == Edge.Outline) item("look outline", SettingRow) { NumberDial(tr("Outline thickness"), p.outline, 50..400, 25) { v -> set { it.copy(outline = v) } } }
+    item("look box", SettingRow) { NumberDial(tr("Background"), p.boxSolid, 0..100, 10, { if (it == 0) tr("None") else "$it%" }) { v -> set { it.copy(box = v) } } }
+    if (p.boxSolid > 0) item("look box tint", SettingRow) { Dial(tr("Background colour"), listOf(Tint.Black, Tint.Grey, Tint.White), p.boxTint, { it.label }) { v -> set { it.copy(boxTint = v) } } }
+    item("look font", SettingRow) { Dial(tr("Letters"), Letters.entries, p.font, { it.label }) { v -> set { it.copy(font = v) } } }
+    item("look bold", SettingRow) { Pick(tr("Bold"), p.bold, value = if (p.bold) tr("On") else tr("Off")) { set { it.copy(bold = !it.bold) } } }
 }
 
 /** The lower part of a picture, at two thirds of its size on a television. */

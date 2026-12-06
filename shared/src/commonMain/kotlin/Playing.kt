@@ -28,6 +28,8 @@ data class Prefs(
     val volume: Int = 100,
     /** What plays, or is read, shows on Discord where it runs on the computer. */
     val discord: Boolean = true,
+    /** A torrent's speed, peers and how much is in, over the video while it plays. */
+    val torrentStats: Boolean = false,
     val history: Boolean = true, val checkNew: Boolean = true, val banner: Boolean = true,
     val autoUpdate: Boolean = true,
     /** Seconds that left and right move by. */
@@ -60,6 +62,12 @@ data class Prefs(
     val graphics: Graphics = Graphics.Auto, val room: Room = Room.Ink, val accent: Accent = Accent.Lime, val start: Tab = Tab.Home, val names: Names = Names.Below,
     /** A phone's tabs at the bottom. */
     val dock: Dock = Dock.Classic,
+    /** The tabs slide away while the page goes down, and back as it comes up (not [Dock.Adaptive], which grows small instead). */
+    val dockHides: Boolean = false,
+    /** Live TV's row on Home, and the playlists and sources left out of it (by address or source id). */
+    val liveHome: Boolean = true, val liveOff: Set<String> = emptySet(),
+    /** Channels put first in Live TV's row, in their order, and those taken out of it: by title key. */
+    val livePinned: List<String> = emptyList(), val liveHidden: Set<String> = emptySet(),
     /** HD, 4K, DUB and the like on posters. */
     val tags: Boolean = true,
     val dns: Resolver = Resolver.Off, val dnsUrl: String = "", val mirror: Boolean = false,

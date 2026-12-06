@@ -197,6 +197,59 @@ class AndroidPlatform(private val context: Context, scope: CoroutineScope) : Pla
         }
         launcher.launch(arrayOf("*/*"))
     }.isSuccess
+    override fun saveFile(name: String, text: String, onSaved: () -> Unit): Boolean = runCatching {
+        val a = activity!!.get() as androidx.activity.ComponentActivity
+        var launcher: androidx.activity.result.ActivityResultLauncher<String>? = null
+        // Offered in Downloads, where it is found again after the app is installed anew.
+        val inDownloads = object : androidx.activity.result.contract.ActivityResultContracts.CreateDocument("application/json") {
+            override fun createIntent(context: Context, input: String) = super.createIntent(context, input).apply {
+                if (android.os.Build.VERSION.SDK_INT >= 26) putExtra(android.provider.DocumentsContract.EXTRA_INITIAL_URI,
+                    android.provider.DocumentsContract.buildDocumentUri("com.android.externalstorage.documents", "primary:Download"))
+            }
+        }
+        launcher = a.activityResultRegistry.register("save${System.nanoTime()}", inDownloads) { uri ->
+            launcher?.unregister()
+            if (uri != null) CoroutineScope(Dispatchers.IO).launch {
+                val done = runCatching { context.contentResolver.openOutputStream(uri, "wt")?.use { it.write(text.encodeToByteArray()) } != null }.getOrDefault(false)
+                if (done) withContext(Dispatchers.Main) { onSaved() }
+            }
+        }
+        launcher.launch(name)
+    }.isSuccess
+    override fun pickVideo(onPicked: (String, String) -> Unit): Boolean = runCatching {
+        val a = activity!!.get() as androidx.activity.ComponentActivity
+        var launcher: androidx.activity.result.ActivityResultLauncher<Array<String>>? = null
+        launcher = a.activityResultRegistry.register("video${System.nanoTime()}", androidx.activity.result.contract.ActivityResultContracts.OpenDocument()) { uri ->
+            launcher?.unregister()
+            if (uri != null) {
+                // Kept, so Keep watching opens it again after the app was closed.
+                runCatching { context.contentResolver.takePersistableUriPermission(uri, android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION) }
+                onPicked(nameOf(uri) ?: tr("Video"), uri.toString())
+            }
+        }
+        launcher.launch(arrayOf("video/*", "application/x-mpegURL", "application/vnd.apple.mpegurl"))
+    }.isSuccess
+    override fun pickTorrent(onPicked: (String, ByteArray) -> Unit): Boolean = runCatching {
+        val a = activity!!.get() as androidx.activity.ComponentActivity
+        var launcher: androidx.activity.result.ActivityResultLauncher<Array<String>>? = null
+        launcher = a.activityResultRegistry.register("torrent${System.nanoTime()}", androidx.activity.result.contract.ActivityResultContracts.OpenDocument()) { uri ->
+            launcher?.unregister()
+            if (uri != null) CoroutineScope(Dispatchers.IO).launch { torrentAt(uri)?.let { (n, b) -> withContext(Dispatchers.Main) { onPicked(n, b) } } }
+        }
+        // Many file managers don't know a torrent's type: any file, and its contents decide.
+        launcher.launch(arrayOf("application/x-bittorrent", "*/*"))
+    }.isSuccess
+    /** A file that says it is a torrent: by its type, or its name's end. */
+    fun isTorrent(uri: android.net.Uri): Boolean = uri.path.orEmpty().endsWith(".torrent", true) || runCatching { context.contentResolver.getType(uri) == "application/x-bittorrent" || context.contentResolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)?.use { it.moveToFirst() && it.getString(0).orEmpty().endsWith(".torrent", true) } == true }.getOrDefault(false)
+    /** A torrent file's name and bytes, where it is one of a sensible size. */
+    fun torrentAt(uri: android.net.Uri): Pair<String, ByteArray>? = runCatching {
+        val bytes = context.contentResolver.openInputStream(uri)?.use { s -> s.readBytes().takeIf { it.size < 20_000_000 } } ?: return null
+        (nameOf(uri) ?: "") to bytes
+    }.getOrNull()
+    /** A file's name, as the app that has it says; without what it ends in. */
+    fun nameOf(uri: android.net.Uri): String? = runCatching { context.contentResolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)?.use { if (it.moveToFirst()) it.getString(0) else null } }.getOrNull()?.let { n -> n.substringBeforeLast('.').ifBlank { n } }
+    override suspend fun findServers() = withContext(Dispatchers.IO) { discoverServers() }
+    override fun share(address: String, path: String, user: String, password: String): Folders = SmbFolders(address, path, user, password)
     override fun fullScreen(on: Boolean) { playing = on; settleBars() }
     override fun turn(way: Way?) {
         val a = activity?.get() ?: return
@@ -510,6 +563,10 @@ private class ExoVideo(private val context: Context, http: OkHttpClient, private
     private val scope = MainScope()
     /** A refused subtitle is asked for again as from another of the sites it may belong to. */
     private val client = http.newBuilder().readTimeout(8, java.util.concurrent.TimeUnit.SECONDS).addInterceptor { chain ->
+        // The torrent server answers once the piece asked for is in, which can be half a minute: it is waited for.
+        val r = chain.request()
+        if (r.url.host == "127.0.0.1" && r.url.port == 8090) chain.withReadTimeout(60, java.util.concurrent.TimeUnit.SECONDS).proceed(r) else chain.proceed(r)
+    }.addInterceptor { chain ->
         // What the source itself does to its requests and answers, such as decoding its subtitles.
         val own = sourceHook?.value ?: return@addInterceptor chain.proceed(chain.request())
         try { own.intercept(chain) } catch (t: Throwable) {

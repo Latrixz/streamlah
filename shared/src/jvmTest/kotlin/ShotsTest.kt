@@ -27,8 +27,9 @@ class ShotsTest {
             store.sources.firstOrNull { it.plugin == "Kisskh" }?.let { store.choose(it) }
         }
         fun shoot(name: String, w: Int, h: Int, settle: Int = 9000, go: suspend (Nav) -> Unit = {}) = runDesktopComposeUiTest((w * 1.75f).toInt(), (h * 1.75f).toInt()) {
-            setContent { CompositionLocalProvider(LocalDensity provides Density(1.75f)) { Box(Modifier.size(w.dp, h.dp)) { App(store) } } }
+            // Before the content: a home that never stops moving would leave setContent waiting for it to rest.
             mainClock.autoAdvance = false
+            setContent { CompositionLocalProvider(LocalDensity provides Density(1.75f)) { Box(Modifier.size(w.dp, h.dp)) { App(store) } } }
             fun run(ms: Int) { val t = System.currentTimeMillis(); while (System.currentTimeMillis() - t < ms) { mainClock.advanceTimeByFrame(); Thread.sleep(16) } }
             run(1500)
             runBlocking(Dispatchers.Main) { go(shownNav!!) }
@@ -39,6 +40,19 @@ class ShotsTest {
         }
         // As the Mac app draws a 1920x1200 window: larger than one point a pixel.
         val (w, h) = 1088 to 680
+        // ONLY=live (a fresh DATA): Live TV, with Cinemeta for a home and two countries' free channels.
+        if (System.getenv("ONLY") == "live") {
+            runBlocking(Dispatchers.Main) {
+                if (store.saved.addons.isEmpty()) store.addAddon("https://v3-cinemeta.strem.io/manifest.json").await()
+                if (store.saved.playlists.isEmpty()) for (c in listOf("sg", "my")) store.live.add(IPTV_ORG + "$c.m3u", c.uppercase())
+                store.homeSources.firstOrNull()?.let { store.choose(it) }
+            }
+            shoot("live-home", w, h, 16000)
+            shoot("live-all", w, h) { it.push(Screen.LiveChannels()) }
+            shoot("live-countries", w, h) { it.tab = Tab.Settings; it.push(Screen.LiveCountries()) }
+            shoot("live-settings", w, h) { it.tab = Tab.Settings; it.push(Screen.Setting(Part.Live)) }
+            scope.cancel(); return
+        }
         if (System.getenv("ONLY") == "people") { runBlocking(Dispatchers.Main) { if (store.profiles.size < 3) { store.saveProfile(null, "Mei", 5, Room.Pink, Accent.Pink, null, false); store.saveProfile(null, "Daniel", 9, Room.Ink, Accent.Blue, "1234", true); store.saveProfile(null, "Kids", 14, Room.Light, Accent.Orange, null, false) } }; shoot("profiles", w, h) { it.push(Screen.Profiles) }; shoot("sync", w, h) { it.tab = Tab.Settings; it.push(Screen.Setting(Part.Sync)) }; scope.cancel(); return }
         shoot("home", w, h, 16000)
         // Something saved, sorted by itself, and a collection of one's own.

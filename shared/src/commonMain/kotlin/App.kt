@@ -46,10 +46,10 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.collectLatest
 
 /** Where a person stopped, to play at once. */
-fun resume(p: Progress): Screen = if (p.title.type == MangaParts.KIND) Screen.Read(p.title, listOf(Episode(p.episode, p.season, p.number, p.data, null, null, null)), 0, p.positionMs.toInt(), partial = true) else Screen.Play(p.title, listOf(Episode(p.episode, p.season, p.number, p.data, null, null, null)), 0, if (p.title.type == "Live") 0 else p.positionMs, p.art, partial = true)
+fun resume(p: Progress): Screen = if (p.title.type == MangaParts.KIND) Screen.Read(p.title, listOf(Episode(p.episode, p.season, p.number, p.data, null, null, null)), 0, p.positionMs.toInt(), partial = true, startWithin = p.within) else Screen.Play(p.title, listOf(Episode(p.episode, p.season, p.number, p.data, null, null, null)), 0, if (p.title.type == "Live") 0 else p.positionMs, p.art, partial = true)
 
 /** A few things to do with what was long pressed. */
-@Immutable data class Sheet(val title: String, val note: String?, val actions: List<Pair<String, () -> Unit>>, /** One of several, and this is the one that is set. */ val chosen: Int = -1, /** Its [actions] still come (a list in state, added to): [note] shows while this says so. */ val coming: (() -> Boolean)? = null)
+@Immutable data class Sheet(val title: String, val note: String?, val actions: List<Pair<String, () -> Unit>>, /** One of several, and this is the one that is set. */ val chosen: Int = -1, /** Its [actions] still come (a list in state, added to): [note] shows while this says so. */ val coming: (() -> Boolean)? = null, /** Its [actions] are streams: grouped by their height, each name whole, sizes side by side. */ val streams: Boolean = false)
 
 sealed interface Screen {
     /** One row in full. */
@@ -71,6 +71,12 @@ sealed interface Screen {
     /** Each source tried: home page, a title, its links. */
     data object CheckSources : Screen
     data object Profiles : Screen
+    /** An address to play, typed in. */
+    data object PlayLink : Screen
+    /** Every live channel. */
+    /** iptv-org's free channels, by country. */
+    class LiveCountries : Screen { val query = androidx.compose.foundation.text.input.TextFieldState() }
+    class LiveChannels : Screen { var feed by mutableStateOf<String?>(null); var group by mutableStateOf<String?>(null); val query = androidx.compose.foundation.text.input.TextFieldState() }
     class EditProfile(val id: String?) : Screen
     /** Keeps what it loaded and where the person was, for coming back from the player. */
     class DetailsOf(val title: Title) : Screen {
@@ -83,8 +89,8 @@ sealed interface Screen {
     }
     /** A manga extension's own settings, by its key; [source] is which of its sources. */
     class SourceSettings(val key: String) : Screen { var source by mutableStateOf<String?>(null) }
-    /** A manga's chapter, read from [startPage] (where it was left: pages read, so one before it). */
-    class Read(val title: Title, chapters: List<Episode>, index: Int, val startPage: Int, /** The other chapters are still to be asked for. */ val partial: Boolean = false) : Screen {
+    /** A manga's chapter, read from [startPage] (where it was left: pages read, so one before it), [startWithin] down it. */
+    class Read(val title: Title, chapters: List<Episode>, index: Int, val startPage: Int, /** The other chapters are still to be asked for. */ val partial: Boolean = false, val startWithin: Float = 0f) : Screen {
         var chapters by mutableStateOf(chapters)
         var index by mutableIntStateOf(index)
     }
@@ -107,6 +113,8 @@ enum class Tab(val word: String) { Home("Home"), Explore("Explore"), Search("Sea
 
 class Nav {
     var tab by mutableStateOf(Tab.Home)
+    /** A poster held, lifted over the page. */
+    val lifter = Lifter()
     /** What the person is on at home: lights the room. */
     var lead by mutableStateOf<Title?>(null)
     /** The banner's art shows, rather than only the light of the card in focus. */
@@ -184,7 +192,7 @@ fun App(store: Store) {
     val dark = androidx.compose.foundation.isSystemInDarkTheme(); val night = nav.stack.lastOrNull() is Screen.Play
     val look = nav.peek?.let { (r, a) -> store.prefs.copy(room = r, accent = a) } ?: store.prefs
     remember(look.room, look.accent, dark, night, store.prefs.noBar) { Ink.use(look, dark, night); store.platform.bars(Ink.light, store.prefs.noBar) }
-    CompositionLocalProvider(LocalStore provides store, LocalType provides rememberType(store.platform.hasWindow)) {
+    CompositionLocalProvider(LocalStore provides store, LocalType provides rememberType(store.platform.hasWindow), LocalLifter provides nav.lifter) {
         // One opaque layer per screen: each paints its own ground, and nothing is painted beneath it.
         BoxWithConstraints((if (store.ready) Modifier.fillMaxSize() else Modifier.fillMaxSize().ground()).onPreviewKeyEvent { k ->
             if (k.isOk) nav.okAt = if (k.type == KeyEventType.KeyDown) kotlin.time.TimeSource.Monotonic.markNow() else null
@@ -203,13 +211,19 @@ fun App(store: Store) {
                 store.platform.BackHandler(store.platform.isTv && store.entered && top == null && nav.tab == Tab.Home) { nav.sheet = Sheet(tr("Leave StreamLah?"), null, listOf(tr("Stay") to {}, tr("Leave") to { store.platform.leave() })) }
                 store.platform.BackHandler(store.entered && (top != null || nav.tab != Tab.Home)) { if (nav.stack.isNotEmpty()) nav.pop() else nav.tab = Tab.Home }
                 val kept = key(nav) { rememberSaveableStateHolder() }
+                // Soft behind a poster that is held.
+                Box(Modifier.fillMaxSize().underLift(nav.lifter, !store.platform.isTv && !store.light)) {
                 if (store.ready && !store.entered) ProfilesScreen(nav, gate = true)
-                else if (store.ready) key(nav) { when (top) {
+                else if (store.ready) key(nav) {
+                // A page opened fades in growing a little, and one left fades back to what was under it; not on a television, with light graphics, or to or from a video.
+                val deep = nav.stack.size
+                val swap = !store.platform.isTv && !store.light
+                val page = @Composable { top: Screen?, d: Int -> when (top) {
                     // Time goes to the right, whatever is read.
                     is Screen.Play -> CompositionLocalProvider(androidx.compose.ui.platform.LocalLayoutDirection provides androidx.compose.ui.unit.LayoutDirection.Ltr) { PlayerScreen(top, nav) }
                     is Screen.Read -> ReaderScreen(top, nav)
                     is Screen.SourceSettings -> kept.SaveableStateProvider("source settings:" + top.key) { SourceSettingsScreen(top, nav) }
-                    is Screen.DetailsOf -> kept.SaveableStateProvider("title:${nav.stack.size}:${top.title.key}") { if (top.title.explored) ExploredScreen(top, nav) else DetailsScreen(top, nav) }
+                    is Screen.DetailsOf -> kept.SaveableStateProvider("title:$d:${top.title.key}") { if (top.title.explored) ExploredScreen(top, nav) else DetailsScreen(top, nav) }
                     is Screen.Extensions -> kept.SaveableStateProvider("extensions") { ExtensionsScreen(top, nav) }
                     is Screen.InList -> kept.SaveableStateProvider("list:" + top.url) { ListScreen(top, nav) }
                     is Screen.InNuvio -> kept.SaveableStateProvider("nuvio:" + top.url) { NuvioScreen(top, nav) }
@@ -218,12 +232,32 @@ fun App(store: Store) {
                     is Screen.Downloaded -> kept.SaveableStateProvider("downloaded:" + top.title.key) { DownloadedScreen(top, nav) }
                     Screen.PickSource -> SourcePicker(nav)
                     Screen.CheckSources -> SourceCheckScreen(nav)
-                    is Screen.Listing -> kept.SaveableStateProvider("list:${nav.stack.size}:${top.name}") { ListingScreen(top, nav) }
-                    is Screen.InCategory -> kept.SaveableStateProvider("category:${nav.stack.size}:${top.category.id}") { CategoryScreen(top, nav) }
+                    is Screen.Listing -> kept.SaveableStateProvider("list:$d:${top.name}") { ListingScreen(top, nav) }
+                    is Screen.InCategory -> kept.SaveableStateProvider("category:$d:${top.category.id}") { CategoryScreen(top, nav) }
                     Screen.Profiles -> ProfilesScreen(nav)
+                    Screen.PlayLink -> PlayLinkPage(nav)
+                    is Screen.LiveChannels -> kept.SaveableStateProvider("live") { LiveScreen(top, nav) }
+                    is Screen.LiveCountries -> kept.SaveableStateProvider("live countries") { LiveCountriesScreen(top, nav) }
                     is Screen.EditProfile -> EditProfile(top.id, nav)
                     null -> Tabs(nav, wide, kept)
                 } }
+                if (!swap) page(top, deep)
+                else {
+                    var was by remember { mutableIntStateOf(deep) }
+                    val deeper = deep >= was
+                    SideEffect { was = deep }
+                    // Known by how deep it is and what it is, so a page that changes in itself isn't taken for another.
+                    androidx.compose.animation.AnimatedContent(top to deep, Modifier.fillMaxSize(), transitionSpec = {
+                        if (initialState.first is Screen.Play || targetState.first is Screen.Play) androidx.compose.animation.EnterTransition.None togetherWith androidx.compose.animation.ExitTransition.None
+                        else {
+                            val grow = androidx.compose.animation.core.tween<Float>(260, easing = androidx.compose.animation.core.FastOutSlowInEasing)
+                            (androidx.compose.animation.fadeIn(androidx.compose.animation.core.tween(220, 40)) + androidx.compose.animation.scaleIn(grow, if (deeper) .94f else 1.04f)) togetherWith
+                                (androidx.compose.animation.fadeOut(androidx.compose.animation.core.tween(160)) + androidx.compose.animation.scaleOut(grow, if (deeper) 1.03f else .96f))
+                        }.apply { targetContentZIndex = if (deeper) 1f else 0f }
+                    }, contentKey = { (t, d) -> "$d:" + (t?.let { it::class.simpleName } ?: "tabs") }) { page(it.first, it.second) }
+                }
+                }
+                }
             }
             CompositionLocalProvider(LocalWide provides wide, androidx.compose.ui.platform.LocalLayoutDirection provides across) {
             // A link to a list, from a page or a message: asked about first, as a list is code.
@@ -236,6 +270,12 @@ fun App(store: Store) {
                     }
                 }))
             } }
+            // A video another app handed over: played at once, over whatever was playing.
+            store.opening?.takeIf { store.entered }?.let { play -> LaunchedEffect(play) {
+                store.opening = null
+                if (nav.stack.lastOrNull() is Screen.Play) { nav.pop(); delay(300) }
+                nav.push(play)
+            } }
             // A newer StreamLah: offered once, a while after it opens.
             LaunchedEffect(store.entered) { if (store.entered) store.selfUpdate.quietly { r -> nav.sheet = updateSheet(store, r) } }
             // An extension's word about support, as it draws it: not over a video, nor over a question.
@@ -245,6 +285,7 @@ fun App(store: Store) {
             store.platform.own?.let { own -> Slides(own.shown) { sh, slide -> OwnScreen(own, sh, slide) } }
             // CS Asian's card waits while a video plays: it shows when the player is left.
             if (store.card && nav.stack.lastOrNull() !is Screen.Play) SupportCard { store.card = false; nav.closedSheet++ }
+            LiftLayer(nav.lifter, nav)
             Slides(nav.saveTo) { t, slide -> key(t) { SaveToPanel(t, nav, slide) } }
             Slides(nav.naming) { n, slide -> key(n) { NamePanel(n, nav, slide) } }
             Slides(nav.sheet) { s, slide -> key(s) { SheetPanel(s, nav, slide) } }
@@ -296,8 +337,8 @@ private fun Tabs(nav: Nav, wide: Boolean, kept: SaveableStateHolder) {
     // Downloads live in the Library: a tab of their own no more.
     LaunchedEffect(nav.tab) { if (nav.tab == Tab.Downloads) nav.showDownloads() }
     val shownTabs = Tab.entries.filter { it != Tab.Downloads }
-    val content = @Composable { kept.SaveableStateProvider(nav.tab.name) {
-        when (nav.tab) {
+    val page = @Composable { tab: Tab -> kept.SaveableStateProvider(tab.name) {
+        when (tab) {
             Tab.Home -> HomeScreen(nav)
             Tab.Explore -> ExploreScreen(nav)
             Tab.Search -> SearchScreen(nav)
@@ -305,6 +346,7 @@ private fun Tabs(nav: Nav, wide: Boolean, kept: SaveableStateHolder) {
             Tab.Settings -> SettingsScreen(nav)
         }
     } }
+    val content = @Composable { page(nav.tab) }
     val root = if (nav.tab == Tab.Home || nav.tab == Tab.Explore) Modifier.fillMaxSize().ambient(light) else Modifier.fillMaxSize().ground()
     Box { if (wide) Row(root) {
         BoxWithConstraints(Modifier.fillMaxHeight()) {
@@ -330,16 +372,54 @@ private fun Tabs(nav: Nav, wide: Boolean, kept: SaveableStateHolder) {
                 return Offset.Zero
             }
         } }
+        // Hiding: how far down the tabs have gone, following the finger; let go, they finish going or come back.
+        val hides = dock != Dock.Adaptive && store.prefs.dockHides
+        val density = androidx.compose.ui.platform.LocalDensity.current
+        val away = with(density) { 130.dp.toPx() } + androidx.compose.foundation.layout.WindowInsets.navigationBars.getBottom(density)
+        var off by remember { mutableFloatStateOf(0f) }
+        val settle = rememberCoroutineScope(); var going by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
+        fun to(target: Float) { going?.cancel(); going = settle.launch { androidx.compose.animation.core.animate(off, target, animationSpec = androidx.compose.animation.core.spring(dampingRatio = 1f, stiffness = 500f)) { v, _ -> off = v } } }
+        LaunchedEffect(nav.tab, dock, hides) { going?.cancel(); off = 0f }
+        val hiding = remember(hides, away) { object : NestedScrollConnection {
+            override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource): Offset {
+                if (!hides) return Offset.Zero
+                // Up at the top, with nothing more to go: back.
+                if (available.y > 1f) { to(0f); return Offset.Zero }
+                if (consumed.y != 0f) { going?.cancel(); off = (off - consumed.y).coerceIn(0f, away) }
+                return Offset.Zero
+            }
+            override suspend fun onPostFling(consumed: androidx.compose.ui.unit.Velocity, available: androidx.compose.ui.unit.Velocity): androidx.compose.ui.unit.Velocity {
+                if (hides && off > 0f && off < away) to(if (off > away / 2) away else 0f)
+                return androidx.compose.ui.unit.Velocity.Zero
+            }
+        } }
         // A mouse's wheel, or two fingers on a trackpad, read as they come: not every list passes those on as a finger's drag.
-        val wheel = if (dock != Dock.Adaptive) Modifier else Modifier.pointerInput(Unit) { awaitPointerEventScope { while (true) {
+        val wheel = if (dock != Dock.Adaptive && !hides) Modifier else Modifier.pointerInput(hides) { awaitPointerEventScope { while (true) {
             val e = awaitPointerEvent(androidx.compose.ui.input.pointer.PointerEventPass.Initial)
-            if (e.type == androidx.compose.ui.input.pointer.PointerEventType.Scroll) e.changes.firstOrNull()?.scrollDelta?.y?.takeIf { it != 0f }?.let { small = it > 0f }
+            if (e.type == androidx.compose.ui.input.pointer.PointerEventType.Scroll) e.changes.firstOrNull()?.scrollDelta?.y?.takeIf { it != 0f }?.let { if (hides) to(if (it > 0f) away else 0f) else small = it > 0f }
         } } }
-        Box(root.nestedScroll(follows).then(wheel)) {
-            content()
+        val still = store.light
+        val sunk = Modifier.graphicsLayer { translationY = off }
+        Box(root.nestedScroll(follows).nestedScroll(hiding).then(wheel)) {
+            // Another tab comes in from the side it lies on in the dock, the one left going the other way.
+            androidx.compose.animation.AnimatedContent(nav.tab, Modifier.fillMaxSize(), contentKey = { if (it == Tab.Downloads) Tab.Library else it }, transitionSpec = {
+                if (still) androidx.compose.animation.EnterTransition.None togetherWith androidx.compose.animation.ExitTransition.None
+                else {
+                    val way = if (shownTabs.indexOf(if (targetState == Tab.Downloads) Tab.Library else targetState) >= shownTabs.indexOf(if (initialState == Tab.Downloads) Tab.Library else initialState)) 1 else -1
+                    val move = androidx.compose.animation.core.tween<androidx.compose.ui.unit.IntOffset>(280, easing = androidx.compose.animation.core.FastOutSlowInEasing)
+                    val fade = androidx.compose.animation.core.tween<Float>(220)
+                    (androidx.compose.animation.slideInHorizontally(move) { way * it / 5 } + androidx.compose.animation.fadeIn(fade)) togetherWith
+                        (androidx.compose.animation.slideOutHorizontally(move) { -way * it / 5 } + androidx.compose.animation.fadeOut(fade))
+                }
+            }) { t -> page(t) }
             // What scrolls under the tabs goes dark there; under glass, less, so the page shows through it.
-            Box(Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(130.dp).background(Brush.verticalGradient(listOf(Ink.base.copy(alpha = 0f), Ink.base.copy(alpha = if (dock == Dock.Classic) .92f else .75f)))))
-            TabDock(dock, small, shownTabs, nav) { small = false }
+            Box(Modifier.align(Alignment.BottomCenter).then(sunk).fillMaxWidth().height(130.dp).background(Brush.verticalGradient(listOf(Ink.base.copy(alpha = 0f), Ink.base.copy(alpha = if (dock == Dock.Classic) .92f else .75f)))))
+            // A dock chosen in Settings rises in as the one before sinks away.
+            androidx.compose.animation.AnimatedContent(dock, Modifier.align(Alignment.BottomCenter).then(sunk).fillMaxWidth(), transitionSpec = {
+                if (still) androidx.compose.animation.EnterTransition.None togetherWith androidx.compose.animation.ExitTransition.None
+                else (androidx.compose.animation.slideInVertically(spring(dampingRatio = .8f, stiffness = 400f)) { it } + androidx.compose.animation.fadeIn(androidx.compose.animation.core.tween(200, 80))) togetherWith
+                    (androidx.compose.animation.slideOutVertically(androidx.compose.animation.core.tween(200)) { it } + androidx.compose.animation.fadeOut(androidx.compose.animation.core.tween(160)))
+            }) { d -> Box(Modifier.fillMaxWidth()) { TabDock(d, small, shownTabs, nav) { small = false } } }
         }
     }
     FlyingAvatar(nav) }
@@ -351,10 +431,7 @@ private fun BoxScope.TabDock(dock: Dock, small: Boolean, tabs: List<Tab>, nav: N
     fun on(t: Tab) = nav.tab == t || t == Tab.Library && nav.tab == Tab.Downloads
     fun go(t: Tab) { if (t == Tab.Search && nav.tab != t) nav.searchHere = false; nav.tab = t }
     val place = Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = 12.dp)
-    if (dock == Dock.Classic) {
-        Row(place.background(Ink.panel, RoundedCornerShape(30.dp)).padding(6.dp), Arrangement.spacedBy(4.dp)) { for (t in tabs) RailItem(t, on(t)) { go(t) } }
-        return
-    }
+    val classic = dock == Dock.Classic
     val shape = RoundedCornerShape(30.dp)
     val named = dock == Dock.Expanded
     val open = tabs.firstOrNull { on(it) } ?: tabs[0]
@@ -370,8 +447,9 @@ private fun BoxScope.TabDock(dock: Dock, small: Boolean, tabs: List<Tab>, nav: N
     }
     val l = Ink.light
     Row(
-        place.then(if (named) Modifier.padding(horizontal = 16.dp).widthIn(max = 520.dp).fillMaxWidth() else Modifier).animateContentSize().glassy(shape).padding(6.dp)
-            .drawBehind { if (placed) {
+        place.then(if (named) Modifier.padding(horizontal = 16.dp).widthIn(max = 520.dp).fillMaxWidth() else Modifier).animateContentSize().then(if (classic) Modifier.background(Ink.panel, shape) else Modifier.glassy(shape)).padding(6.dp)
+            .drawBehind { if (placed && classic) drawRoundRect(Ink.pandan, Offset(x.value, 0f), Size(w.value, size.height), CornerRadius(minOf(w.value, size.height) / 2))
+            else if (placed) {
                 val r = CornerRadius(minOf(w.value, size.height) / 2)
                 drawRoundRect(Color.White.copy(alpha = if (l) .6f else .15f), Offset(x.value, 0f), Size(w.value, size.height), r)
                 drawRoundRect(Color.White.copy(alpha = if (l) .9f else .22f), Offset(x.value, 0f), Size(w.value, size.height), r, Stroke(1.dp.toPx()))
@@ -380,7 +458,8 @@ private fun BoxScope.TabDock(dock: Dock, small: Boolean, tabs: List<Tab>, nav: N
     ) {
         val at = { t: Tab -> Modifier.onPlaced { c -> spots[t] = c.positionInParent().x to c.size.width.toFloat() } }
         // Small: the tab that is open, and a touch brings the rest back.
-        if (dock == Dock.Adaptive && small) GlassTab(open, true, false, at(open)) { grow() }
+        if (classic) for (t in tabs) RailItem(t, on(t), at(t), pill = !placed) { go(t) }
+        else if (dock == Dock.Adaptive && small) GlassTab(open, true, false, at(open)) { grow() }
         else for (t in tabs) GlassTab(t, on(t), named, at(t).then(if (named) Modifier.weight(1f) else Modifier)) { go(t) }
     }
 }
@@ -410,13 +489,15 @@ private fun GlassTab(t: Tab, on: Boolean, named: Boolean, modifier: Modifier, on
 private fun tabIcon(t: Tab) = when (t) { Tab.Home -> Icons.home; Tab.Explore -> Icons.compass; Tab.Search -> Icons.search; Tab.Library -> Icons.library; Tab.Downloads -> Icons.download; Tab.Settings -> Icons.settings }
 
 @Composable
-private fun RailItem(t: Tab, on: Boolean, modifier: Modifier = Modifier, onClick: () -> Unit) {
+private fun RailItem(t: Tab, on: Boolean, modifier: Modifier = Modifier, pill: Boolean = true, onClick: () -> Unit) {
     val icon = tabIcon(t)
+    // Without its own light (the Classic dock slides one under it), the icon's colour turns as that light arrives.
+    val ink by androidx.compose.animation.animateColorAsState(if (on) Ink.on else Ink.ivory, androidx.compose.animation.core.tween(if (pill) 0 else 220))
     Box(
-        modifier.pressable(24.dp, onClick = onClick).size(48.dp).background(if (on) Ink.pandan else Color.Transparent, RoundedCornerShape(24.dp)),
+        modifier.pressable(24.dp, onClick = onClick).size(48.dp).background(if (on && pill) Ink.pandan else Color.Transparent, RoundedCornerShape(24.dp)),
         Alignment.Center,
     ) {
-        Icon(icon, 22.dp, if (on) Ink.on else Ink.ivory)
+        Icon(icon, 22.dp, ink)
         // Downloads are in the Library: one going is shown on it.
         if (t == Tab.Library && LocalStore.current.downloads.running.isNotEmpty()) Box(Modifier.align(Alignment.TopEnd).padding(top = 9.dp, end = 9.dp).size(8.dp).background(if (on) Ink.on else Ink.pandan, androidx.compose.foundation.shape.CircleShape))
     }

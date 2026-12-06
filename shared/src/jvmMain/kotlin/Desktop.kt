@@ -400,6 +400,39 @@ mv "$home" "$home.old" && /usr/bin/ditto "${app.path}" "$home" && rm -rf "$home.
         }
         return true
     }
+    override suspend fun findServers() = withContext(Dispatchers.IO) { discoverServers() }
+    override fun share(address: String, path: String, user: String, password: String): Folders = SmbFolders(address, path, user, password)
+    override fun pickTorrent(onPicked: (String, ByteArray) -> Unit): Boolean {
+        javax.swing.SwingUtilities.invokeLater {
+            val d = java.awt.FileDialog(null as java.awt.Frame?, "", java.awt.FileDialog.LOAD)
+            d.setFilenameFilter { _, n -> n.endsWith(".torrent", true) }
+            d.isVisible = true
+            val f = d.file?.let { File(d.directory, it) }
+            if (f != null && f.isFile && f.length() < 20_000_000) { val b = f.readBytes(); scope.launch { onPicked(f.nameWithoutExtension, b) } }
+        }
+        return true
+    }
+    override fun pickVideo(onPicked: (String, String) -> Unit): Boolean {
+        javax.swing.SwingUtilities.invokeLater {
+            val d = java.awt.FileDialog(null as java.awt.Frame?, "", java.awt.FileDialog.LOAD)
+            d.setFilenameFilter { _, n -> n.substringAfterLast('.').lowercase() in playableEnds }
+            d.isVisible = true
+            val f = d.file?.let { File(d.directory, it) }
+            if (f != null && f.isFile) scope.launch { onPicked(f.nameWithoutExtension, f.toURI().toString()) }
+        }
+        return true
+    }
+    override fun saveFile(name: String, text: String, onSaved: () -> Unit): Boolean {
+        javax.swing.SwingUtilities.invokeLater {
+            val d = java.awt.FileDialog(null as java.awt.Frame?, "", java.awt.FileDialog.SAVE)
+            File(System.getProperty("user.home"), "Downloads").takeIf { it.isDirectory }?.let { d.directory = it.path }
+            d.file = name
+            d.isVisible = true
+            val f = d.file?.let { File(d.directory, it) }
+            if (f != null && runCatching { f.writeText(text) }.isSuccess) scope.launch { onSaved() }
+        }
+        return true
+    }
     override fun pickText(onPicked: (String) -> Unit): Boolean {
         javax.swing.SwingUtilities.invokeLater {
             val d = java.awt.FileDialog(null as java.awt.Frame?, "", java.awt.FileDialog.LOAD)

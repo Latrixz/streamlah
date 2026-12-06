@@ -64,3 +64,4 @@ internal class Gcm(key: ByteArray) {
 actual fun seal(code: String, plain: String): String { val nonce = random(12); return kotlin.io.encoding.Base64.encode(nonce + Gcm(keyOf(code)).seal(nonce, plain.encodeToByteArray())) }
 actual fun unseal(code: String, sealed: String): String? = runCatching { val b = kotlin.io.encoding.Base64.decode(sealed); Gcm(keyOf(code)).open(b.copyOf(12), b.copyOfRange(12, b.size))?.decodeToString(throwOnInvalidSequence = true) }.getOrNull()
 actual fun secureRandom(): kotlin.random.Random = object : kotlin.random.Random() { override fun nextBits(bitCount: Int): Int { val b = random(4); val v = b.fold(0) { a, x -> (a shl 8) or (x.toInt() and 0xff) }; return v ushr (32 - bitCount) and (if (bitCount == 0) 0 else -1) } }
+actual fun sha1Of(bytes: ByteArray): String { val out = UByteArray(20); bytes.pinned { p -> out.usePinned { o -> CC_SHA1(p, bytes.size.convert(), o.addressOf(0)) } }; return hex(out) }

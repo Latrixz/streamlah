@@ -1,6 +1,13 @@
 package com.streamlah
 
 import androidx.compose.foundation.background
+import androidx.compose.ui.draw.clip
+import androidx.compose.foundation.border
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.layout.*
@@ -9,12 +16,15 @@ import androidx.compose.foundation.lazy.grid.*
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.*
+import androidx.compose.runtime.Immutable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.*
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.key.*
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 
 /** A remote can't wander out of it; Back closes it. */
 fun Modifier.keepsFocus() = focusProperties { onExit = { cancelFocusChange() } }.focusGroup()
@@ -51,9 +61,158 @@ fun BoxScope.SheetPanel(sheet: Sheet, nav: Nav, slide: Modifier) {
     }.onFocusChanged { has = it.hasFocus }, arrangement = Arrangement.spacedBy(8.dp, Alignment.CenterVertically)) {
         Txt(sheet.title, type.title, Modifier.padding(horizontal = 24.dp), maxLines = 3)
         sheet.note?.takeIf { sheet.coming?.invoke() != false }?.let { Txt(it, type.small, Modifier.padding(horizontal = 24.dp), 4) }
-        Margins(60.dp, 60.dp) { LazyColumn(Modifier.weight(1f, fill = false).fillMaxWidth(), rememberLazyListState((sheet.chosen - 2).coerceAtLeast(0)), PaddingValues(24.dp, 10.dp, 24.dp, 10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        if (sheet.streams) StreamChoices(sheet.actions, first, Modifier.weight(1f, fill = false)) { i -> if (nav.sheet == sheet) { close(); sheet.actions[i].second() } }
+        else Margins(60.dp, 60.dp) { LazyColumn(Modifier.weight(1f, fill = false).fillMaxWidth(), rememberLazyListState((sheet.chosen - 2).coerceAtLeast(0)), PaddingValues(24.dp, 10.dp, 24.dp, 10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             items(sheet.actions.size) { line(it) }
         } }
+    }
+}
+
+/**
+ * A stream's name as one picks by it: the name its source gives it, its size (as streams are compared by it), what kind
+ * of picture and file it is, and the rest of what it says. Every part of the name is in one of these, once.
+ * Names of sources' streams aren't translated: none of this is either.
+ */
+@Immutable data class StreamFace(val head: String, val size: String?, val tags: List<String>, val rest: List<String>, /** Its picture's height, 0 where it doesn't say. */ val height: Int = 0) {
+    /** Its height as it is said: 4K, 1080p. */
+    val quality get() = heightName(height)
+    /** Its size in bytes, roughly, to compare by: 0 where it doesn't say. */
+    val bytes get() = size?.split(' ')?.let { (n, u) -> (n.toDoubleOrNull() ?: 0.0) * when (u) { "TB" -> 1e12; "GB" -> 1e9; else -> 1e6 } } ?: 0.0
+    val lit get() = tags.any { it == "DV" || it.startsWith("HDR") }
+}
+fun heightName(h: Int) = when { h <= 0 -> null; h >= 2160 -> "4K"; else -> "${h}p" }
+
+private val sizeIn = Regex("""(?<![\w.])(\d{1,4}(?:[.,]\d{1,2})?)\s?(TB|GB|MB|TiB|GiB|MiB)(?![a-z])""", RegexOption.IGNORE_CASE)
+/** What is said of the file and its sound, on its own between marks: a tag. */
+private val techWord = Regex("""(hls|m3u8|mkv|mp4|avi|webm|blu-?ray|bdrip|brrip|remux|web-?dl|web-?rip|web|hdtv|hdrip|dvdrip|10 ?-?bit|8 ?-?bit|12 ?-?bit|atmos|truehd|dts(-?hd)?( ?ma)?|dts-?x|ddp?\+? ?\d\.\d|dd\+|eac3|ac3|aac( ?\d\.\d)?|opus|flac|imax|sdr|hlg|multi|dual audio)""", RegexOption.IGNORE_CASE)
+
+/** An emoji, a flag or a symbol drawn as one: how add-ons mark the parts of a name. */
+private fun isMark(c: Char) = c.isSurrogate() || c.code in 0x2190..0x2BFF || c.code == 0xFE0F || c.code == 0x200D || c.code == 0x20E3
+
+fun streamFace(name: String): StreamFace {
+    fun has(r: String) = Regex(r, RegexOption.IGNORE_CASE).containsMatchIn(name)
+    val tags = ArrayList<String>()
+    val height = when {
+        has("""(?<![a-z0-9])(2160p|4k|uhd)(?![a-z0-9])""") -> 2160
+        has("""(?<![a-z0-9])1440p(?![a-z0-9])""") -> 1440
+        has("""(?<![a-z0-9])(1080p|fhd)(?![a-z0-9])""") -> 1080
+        has("""(?<![a-z0-9])720p(?![a-z0-9])""") -> 720
+        else -> Regex("""(?<![a-z0-9])(576|480|360|240)p(?![a-z0-9])""", RegexOption.IGNORE_CASE).find(name)?.groupValues?.get(1)?.toInt() ?: 0
+    }
+    heightName(height)?.let { tags += it }
+    if (has("""(?<![a-z0-9])(dv|dovi|dolby ?vision)(?![a-z0-9])""")) tags += "DV"
+    when { has("""hdr10\+|hdr10plus""") -> "HDR10+"; has("""(?<![a-z0-9])hdr(10)?(?![a-z0-9+])""") -> "HDR"; else -> null }?.let { tags += it }
+    when { has("""(?<![a-z0-9])av1(?![a-z0-9])""") -> "AV1"; has("""(?<![a-z0-9])(hevc|[xh]\.?265)(?![a-z0-9])""") -> "HEVC"; has("""(?<![a-z0-9])(avc|[xh]\.?264)(?![a-z0-9])""") -> "H.264"; else -> null }?.let { tags += it }
+    val size = sizeIn.find(name)?.let { m -> "${m.groupValues[1].replace(',', '.')} ${m.groupValues[2].uppercase().replace("I", "")}" }
+    // Its parts: between marks and between dots, bars and lines. A number alone keeps its mark (👤 120 is who share it).
+    val parts = ArrayList<String>()
+    var mark = ""; val part = StringBuilder()
+    fun end() {
+        for (p in part.split('•', '·', '|', '\n', '\t')) {
+            val x = p.trim().trim('-', '–', ',', ':', '~').trim()
+            if (x.isNotEmpty()) parts += if (mark.isNotEmpty() && x.all { it.isDigit() || it in ".,%" }) "$mark $x" else x
+            mark = ""
+        }
+        part.clear()
+    }
+    var i = 0
+    while (i < name.length) {
+        if (isMark(name[i])) { end(); val from = i; while (i < name.length && (isMark(name[i]) || name[i] == ' ')) i++; mark = name.substring(from, i).trim() }
+        else { part.append(name[i]); i++ }
+    }
+    end()
+    val said = HashSet<String>(); val rest = ArrayList<String>()
+    fun key(s: String) = s.lowercase().replace(Regex("[^a-z0-9+]"), "")
+    tags.forEach { said += key(it) }
+    for (p in parts) {
+        val k = key(p)
+        when {
+            k.isEmpty() || k in said -> {}
+            size != null && sizeIn.matchEntire(p) != null -> {}
+            Regex("""(2160p|4k|uhd|1440p|1080p|fhd|720p|576p|480p|360p|240p|dv|dovi|dolby ?vision|hdr10\+?|hdr|av1|hevc|[xh]\.?265|avc|[xh]\.?264)""", RegexOption.IGNORE_CASE).matches(p) -> {}
+            techWord.matches(p) -> { tags += p; said += k }
+            else -> { rest += p; said += k }
+        }
+    }
+    // A file's name (The.Odyssey.2026.1080p.WEB-DL) and what is already a tag go from its name to what it says.
+    val words = rest.firstOrNull()?.split(' ')?.filter { it.isNotEmpty() }.orEmpty()
+    val file = words.filter { w -> w.count { it == '.' } >= 2 && w.length > 12 }
+    val head = words.filter { w -> w !in file && key(w) !in tags.map(::key) }.joinToString(" ")
+    if (file.isEmpty() || head.isEmpty()) return StreamFace(rest.firstOrNull() ?: name.trim(), size, tags, rest.drop(1), height)
+    return StreamFace(head, size, tags, file + rest.drop(1), height)
+}
+
+/**
+ * Streams to pick one from, grouped by their height (4K, 1080p, then those that don't say), the bigger files first in
+ * each; every size in one column, with a bar for it beside the biggest of them all. Nothing is cut short.
+ * [first] is what a remote starts on.
+ */
+@Composable
+fun StreamChoices(actions: List<Pair<String, () -> Unit>>, first: FocusRequester, modifier: Modifier, pick: (Int) -> Unit) {
+    val type = LocalType.current
+    // They come as they are found: only ever added to.
+    val faces = remember(actions.size) { actions.map { streamFace(it.first) } }
+    val groups = faces.indices.groupBy { faces[it].height }.toList().sortedWith(compareBy({ it.first <= 0 }, { -it.first }))
+        .map { (h, all) -> h to all.sortedByDescending { faces[it].bytes } }
+    val biggest = faces.maxOfOrNull { it.bytes } ?: 0.0
+    val top = groups.firstOrNull()?.second?.firstOrNull()
+    Margins(60.dp, 60.dp) { LazyColumn(modifier.fillMaxWidth(), rememberLazyListState(), PaddingValues(24.dp, 0.dp, 24.dp, 10.dp)) {
+        for ((h, all) in groups) {
+            item(key = "h$h") {
+                Row(Modifier.padding(start = 2.dp, top = 14.dp, bottom = 8.dp), Arrangement.spacedBy(8.dp), Alignment.Bottom) {
+                    Txt(heightName(h) ?: tr("Quality not given"), type.label.copy(fontSize = 16.sp, fontWeight = FontWeight.Bold))
+                    Txt(counted(all.size, "stream"), type.small, Modifier.padding(bottom = 1.dp))
+                }
+            }
+            item(key = "g$h") {
+                Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(Ink.line)) {
+                    all.forEachIndexed { n, i -> StreamRow(faces[i], biggest, n > 0, if (i == top) Modifier.focusRequester(first) else Modifier) { pick(i) } }
+                }
+            }
+        }
+    } }
+}
+
+/** One stream: its name, all it says and what it is, and its size with how it stands to the biggest. */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun StreamRow(f: StreamFace, biggest: Double, ruled: Boolean, modifier: Modifier, onClick: () -> Unit) {
+    val type = LocalType.current; val rule = Ink.panel; val accent = Ink.pandan; val track = Ink.ivory.copy(alpha = .1f)
+    Row(
+        modifier.fillMaxWidth().pressable(0.dp, onClick = onClick)
+            .drawBehind { if (ruled) drawRect(rule, Offset.Zero, Size(size.width, 1.dp.toPx())) }
+            .padding(start = 14.dp, end = 14.dp, top = 12.dp, bottom = 12.dp),
+        Arrangement.spacedBy(12.dp), Alignment.CenterVertically,
+    ) {
+        Column(Modifier.weight(1f), Arrangement.spacedBy(3.dp)) {
+            Txt(f.head, type.label.copy(fontSize = 14.5.sp, fontWeight = FontWeight.Bold, lineHeight = 19.sp), maxLines = 6)
+            if (f.rest.isNotEmpty()) Txt(f.rest.joinToString("  ·  "), type.small.copy(lineHeight = 16.sp), maxLines = 10)
+            val tags = f.tags.filter { it != f.quality }
+            if (tags.isNotEmpty()) FlowRow(Modifier.padding(top = 4.dp), horizontalArrangement = Arrangement.spacedBy(5.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                for (t in tags) StreamTag(t)
+            }
+        }
+        if (f.size != null) Column(horizontalAlignment = Alignment.End) {
+            Txt(f.size, type.label.copy(fontSize = 15.sp, fontWeight = FontWeight.Bold))
+            if (biggest > 0) Box(Modifier.padding(top = 6.dp).width(56.dp).height(4.dp).drawBehind {
+                val r = CornerRadius(2.dp.toPx())
+                drawRoundRect(track, cornerRadius = r)
+                drawRoundRect(accent, size = Size(size.width * (f.bytes / biggest).toFloat().coerceIn(.06f, 1f), size.height), cornerRadius = r)
+            })
+        }
+    }
+}
+
+/** What a stream is, as its name says it: its light range coloured, its codec filled, its file and sound only outlined. */
+@Composable
+private fun StreamTag(t: String) {
+    val type = LocalType.current; val shape = RoundedCornerShape(5.dp)
+    val style = type.small.copy(fontSize = 10.5.sp, fontWeight = FontWeight.Bold, letterSpacing = .3.sp)
+    when {
+        t == "DV" -> Txt(t, style.copy(color = Ink.base), Modifier.background(Ink.ivory, shape).padding(horizontal = 6.dp, vertical = 2.dp))
+        t.startsWith("HDR") -> Txt(t, style.copy(color = Color(0xFF3A1D00)), Modifier.background(Brush.horizontalGradient(listOf(Color(0xFFF6D365), Color(0xFFFDA085))), shape).padding(horizontal = 6.dp, vertical = 2.dp))
+        techWord.matches(t) -> Txt(t, style.copy(color = Ink.mute), Modifier.border(1.dp, Ink.mute.copy(alpha = .45f), shape).padding(horizontal = 6.dp, vertical = 2.dp))
+        else -> Txt(t, style.copy(color = Ink.ivory), Modifier.background(Ink.ivory.copy(alpha = .1f), shape).padding(horizontal = 6.dp, vertical = 2.dp))
     }
 }
 

@@ -41,7 +41,7 @@ fun askDownload(store: Store, nav: Nav, scope: CoroutineScope, t: Title, episode
                 // Closed meanwhile: not wanted any more.
                 if (nav.sheet !== waiting) return@launch
                 if (links.isEmpty()) { nav.sheet = null; nav.closedSheet++; store.notice = tr("No streams to download") }
-                else nav.sheet = Sheet(tr("Which stream?"), null, links.distinctBy { it.name }.map { l -> listOfNotNull(l.name, l.quality.takeIf { it > 0 && !l.name.contains("${it}p", true) }?.let { "${it}p" }).joinToString("  ·  ") to { store.downloads.add(t, episodes, film, art, 0, l.name) } })
+                else nav.sheet = Sheet(tr("Which stream?"), null, links.distinctBy { it.name }.map { l -> listOfNotNull(l.name, l.quality.takeIf { it > 0 && !l.name.contains("${it}p", true) }?.let { "${it}p" }).joinToString("  ·  ") to { store.downloads.add(t, episodes, film, art, 0, l.name) } }, streams = true)
             }; Unit
         },
     ), sizes.indexOf(store.prefs.downloadSize))
@@ -213,6 +213,7 @@ fun DownloadsScreen(nav: Nav, under: Boolean = false) {
     val edge = if (wide) 28.dp else 20.dp
     androidx.compose.foundation.layout.Column(if (under) Modifier.fillMaxSize() else Modifier.fillMaxSize().clearOfTop().padding(top = 28.dp)) {
         if (!under) Txt(tr("Downloads"), type.title, Modifier.padding(start = edge, end = edge, bottom = 14.dp))
+        DirectRow(nav, edge)
         DownloadsList(nav, edge, Modifier.focusRequester(nav.entry))
     }
 }

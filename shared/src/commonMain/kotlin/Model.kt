@@ -19,7 +19,7 @@ data class PluginInfo(
 @Serializable @Immutable
 data class Source(val name: String, val plugin: String, val lang: String? = null, val hasMainPage: Boolean = false, val sections: List<String> = emptyList(), val iconUrl: String? = null, val types: List<String> = emptyList(), /** A Stremio add-on's address. */ val addon: String? = null,
     /** A Tachiyomi (Mihon) source's id. */ val manga: String? = null, /** What its pictures are asked with. */ val headers: Map<String, String>? = null,
-    /** A SkyStream plugin's. */ val sky: Boolean = false) {
+    /** A SkyStream plugin's. */ val sky: Boolean = false, /** One of the person's own media servers, by its id. */ val server: String? = null) {
     val id get() = "$plugin/$name"
 }
 
@@ -106,12 +106,15 @@ fun plainLabel(s: String): String {
 }
 
 @Immutable data class Subtitle(val lang: String, val url: String, val headers: Map<String, String> = emptyMap(), val kind: String? = null, val note: String? = null)
-@Immutable data class Streams(val links: List<Stream>, val subtitles: List<Subtitle>, /** There are others to look in, not asked yet. */ val more: Boolean = false)
+@Immutable data class Streams(val links: List<Stream>, val subtitles: List<Subtitle>, /** There are others to look in, not asked yet. */ val more: Boolean = false,
+    /** Where the person's own server says it was left (in its other apps); 0 for the start. */ val resumeMs: Long = 0)
 
 @Serializable @Immutable
 data class Progress(val title: Title, val data: String, val episode: String? = null, val positionMs: Long, val durationMs: Long, val at: Long,
     val season: Int? = null, val number: Int? = null, val art: String? = null,
-    val caughtUp: Boolean = false, val newEpisode: Boolean = false, val statusKnown: Boolean = false, val checkedAt: Long = 0)
+    val caughtUp: Boolean = false, val newEpisode: Boolean = false, val statusKnown: Boolean = false, val checkedAt: Long = 0,
+    /** A manga's page taller than the screen: how far down it (0 to 1) it was left. */
+    val within: Float = 0f)
 
 @Serializable
 data class Saved(
@@ -132,4 +135,8 @@ data class Saved(
     val prefs: Prefs = Prefs(), val keys: Keys = Keys(),
     /** Which title a person said this is, by title key: for its subtitles and skips. */
     val matches: Map<String, Match> = emptyMap(),
+    /** The person's own media servers (Jellyfin, Emby, Plex, shares): each a source. Their passwords are kept apart. */
+    val servers: List<MediaServer> = emptyList(),
+    /** Live TV's playlists (.m3u), by address or kept from a file. */
+    val playlists: List<Playlist> = emptyList(),
 )

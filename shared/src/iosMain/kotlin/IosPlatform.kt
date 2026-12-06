@@ -181,6 +181,53 @@ class IosPlatform(private val scope: CoroutineScope) : Platform {
         from.presentViewController(UIDocumentPickerViewController(forOpeningContentTypes = listOf(platform.UniformTypeIdentifiers.UTTypeData), asCopy = true).apply { delegate = told }, true, null)
         return true
     }
+    override fun pickTorrent(onPicked: (String, ByteArray) -> Unit): Boolean {
+        val from = topController() ?: return false
+        val told = object : NSObject(), UIDocumentPickerDelegateProtocol {
+            override fun documentPicker(controller: UIDocumentPickerViewController, didPickDocumentsAtURLs: List<*>) {
+                picking = null
+                val u = didPickDocumentsAtURLs.firstOrNull() as? NSURL ?: return
+                val open = u.startAccessingSecurityScopedResource(); val b = NSData.dataWithContentsOfURL(u)?.toBytes(); if (open) u.stopAccessingSecurityScopedResource()
+                val name = u.lastPathComponent.orEmpty().substringBeforeLast('.')
+                if (b != null && b.isNotEmpty() && b.size < 20_000_000) scope.launch { onPicked(name, b) }
+            }
+            override fun documentPickerWasCancelled(controller: UIDocumentPickerViewController) { picking = null }
+        }
+        picking = told
+        from.presentViewController(UIDocumentPickerViewController(forOpeningContentTypes = listOf(platform.UniformTypeIdentifiers.UTTypeData), asCopy = true).apply { delegate = told }, true, null)
+        return true
+    }
+    override fun pickVideo(onPicked: (String, String) -> Unit): Boolean {
+        val from = topController() ?: return false
+        val told = object : NSObject(), UIDocumentPickerDelegateProtocol {
+            override fun documentPicker(controller: UIDocumentPickerViewController, didPickDocumentsAtURLs: List<*>) {
+                picking = null
+                val u = didPickDocumentsAtURLs.firstOrNull() as? NSURL ?: return
+                // Opened where it is, not copied: a film is large. The access stays for as long as the app runs.
+                u.startAccessingSecurityScopedResource()
+                val name = u.lastPathComponent.orEmpty()
+                val path = u.absoluteString ?: return
+                scope.launch { onPicked(name.substringBeforeLast('.').ifBlank { name }, path) }
+            }
+            override fun documentPickerWasCancelled(controller: UIDocumentPickerViewController) { picking = null }
+        }
+        picking = told
+        from.presentViewController(UIDocumentPickerViewController(forOpeningContentTypes = listOf(platform.UniformTypeIdentifiers.UTTypeMovie, platform.UniformTypeIdentifiers.UTTypeVideo, platform.UniformTypeIdentifiers.UTTypeData), asCopy = false).apply { delegate = told }, true, null)
+        return true
+    }
+    override fun saveFile(name: String, text: String, onSaved: () -> Unit): Boolean {
+        val from = topController() ?: return false
+        // Written beside the app first; the picker copies it where the person chooses (Files, iCloud Drive).
+        val path = NSTemporaryDirectory().toPath() / name
+        if (runCatching { files.write(path) { writeUtf8(text) } }.isFailure) return false
+        val told = object : NSObject(), UIDocumentPickerDelegateProtocol {
+            override fun documentPicker(controller: UIDocumentPickerViewController, didPickDocumentsAtURLs: List<*>) { picking = null; scope.launch { onSaved() } }
+            override fun documentPickerWasCancelled(controller: UIDocumentPickerViewController) { picking = null }
+        }
+        picking = told
+        from.presentViewController(UIDocumentPickerViewController(forExportingURLs = listOf(NSURL.fileURLWithPath(path.toString())), asCopy = true).apply { delegate = told }, true, null)
+        return true
+    }
     override fun pickText(onPicked: (String) -> Unit): Boolean {
         val from = topController() ?: return false
         val told = object : NSObject(), UIDocumentPickerDelegateProtocol {

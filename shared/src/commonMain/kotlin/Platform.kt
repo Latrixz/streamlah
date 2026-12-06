@@ -140,6 +140,16 @@ interface Platform {
     fun pickSubtitle(onPicked: (Subtitle) -> Unit): Boolean
     /** Asks for a text file (a backup from another app) and gives its text; false when nothing here chooses files. */
     fun pickText(onPicked: (String) -> Unit): Boolean = false
+    /** Asks where to keep [text] as a file named [name] (a backup), and keeps it there; [onSaved] once it is. False when nothing here chooses where. */
+    fun saveFile(name: String, text: String, onSaved: () -> Unit): Boolean = false
+    /** Asks for a video of the person's (on this device, or a share the system's own picker reaches): its name, and an address the player opens. False when nothing here chooses files. */
+    fun pickVideo(onPicked: (name: String, url: String) -> Unit): Boolean = false
+    /** Asks for a .torrent file of the person's: its name and bytes. False when nothing here chooses files. */
+    fun pickTorrent(onPicked: (name: String, bytes: ByteArray) -> Unit): Boolean = false
+    /** Media servers that answer on this network (Jellyfin, Emby, Plex); none where it can't be asked. */
+    suspend fun findServers(): List<FoundServer> = emptyList()
+    /** A shared folder (SMB) of a NAS or computer, where this device can read one; null where it can't. */
+    fun share(address: String, path: String, user: String, password: String): Folders? = null
     /** Hides the system's own bars while a video plays. */
     fun fullScreen(on: Boolean)
     /** A computer's window, filling the screen or not; and how loud this app is, 0 to 1. */

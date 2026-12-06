@@ -40,10 +40,11 @@ fun TrackersPage(nav: Nav) {
         }
     }
     Box(Modifier.fillMaxSize().ground(), Alignment.TopCenter) {
-        Margins(150.dp, 70.dp) { LazyColumn(Modifier.widthIn(max = 780.dp).fillMaxSize().focusGroup(), contentPadding = PaddingValues(edge, 28.dp + barHeight(), edge, 120.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Margins(150.dp, 70.dp) { LazyColumn(Modifier.widthIn(max = 780.dp).fillMaxSize().focusGroup(), contentPadding = PaddingValues(edge, 28.dp + barHeight(), edge, 120.dp)) { grouped {
             item { Column { PageName(tr("Trackers"), nav); Txt(tr("What {1} watches here is marked there. Each profile has its own logins, and they stay on this device.", store.profile.label), type.body, Modifier.padding(top = 8.dp, bottom = 10.dp), 3) } }
             said?.let { s -> item { Txt(s, type.label.copy(color = Ink.pandan), Modifier.background(Ink.raised, RoundedCornerShape(14.dp)).fillMaxWidth().padding(14.dp), 3) } }
-            items(Tracker.entries.size) { i ->
+            // One with its own choices under it stands apart from the group.
+            items(Tracker.entries.size, contentType = { i -> if (Tracker.entries[i] in t.logins && Tracker.entries[i].choices) null else SettingRow }) { i ->
                 val x = Tracker.entries[i]; val on = x in t.logins
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Pick(
@@ -62,9 +63,9 @@ fun TrackersPage(nav: Nav) {
                 }
                 }
             }
-            item { Txt(tr("An episode or film counts as watched at nine tenths. Titles that can't be told apart for certain are left alone."), type.small, Modifier.padding(top = 12.dp), 3) }
-            item { Txt(tr("Your lists there show in Library, and what you are partway through comes to Keep watching."), type.small, Modifier.padding(top = 4.dp), 3) }
-        } }
+            aside(tr("An episode or film counts as watched at nine tenths. Titles that can't be told apart for certain are left alone."), top = 8.dp)
+            aside(tr("Your lists there show in Library, and what you are partway through comes to Keep watching."))
+        } } }
         invite?.let { v -> InvitePanel(pressed?.label.orEmpty(), v, ::stop) }
     }
 }

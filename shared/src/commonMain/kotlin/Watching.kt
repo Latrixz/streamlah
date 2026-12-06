@@ -42,7 +42,7 @@ fun settle(p: Progress, d: Details?): Progress? {
 
 private fun onto(p: Progress, e: Episode, d: Details) = p.copy(
     data = e.data, episode = e.name, season = e.season, number = e.number, positionMs = 0, durationMs = 0,
-    art = e.poster ?: d.background ?: p.art, caughtUp = false, newEpisode = false,
+    art = e.poster ?: d.background ?: p.art, caughtUp = false, newEpisode = false, within = 0f,
 )
 
 /** A caught-up show asked again: its next episode with the mark, gone when it has ended, or as it was. */

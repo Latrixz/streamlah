@@ -230,9 +230,9 @@ class Downloads(private val store: Store, private val platform: Platform, privat
     /** To play one, with the others of its title after it. */
     fun play(d: Download): Screen {
         val line = all.filter { it.title.key == d.title.key && it.state == Saved2.Done && it.dub == d.dub }.sortedWith(compareBy({ it.season ?: 1 }, { it.number ?: 0 }))
-        val at = store.progress(d.title)?.takeIf { it.data == d.data }?.positionMs ?: 0
+        val left = store.progress(d.title)?.takeIf { it.data == d.data }; val at = left?.positionMs ?: 0
         // A chapter is read, among the title's others (asked for when it opens, as from Keep watching).
-        if (d.manga) return Screen.Read(d.title, line.map { it.episode }, line.indexOfFirst { it.id == d.id }.coerceAtLeast(0), at.toInt(), partial = true)
+        if (d.manga) return Screen.Read(d.title, line.map { it.episode }, line.indexOfFirst { it.id == d.id }.coerceAtLeast(0), at.toInt(), partial = true, startWithin = left?.within ?: 0f)
         return Screen.Play(d.title, if (d.film) listOf(Episode(d.title.name, null, null, d.data, null, null, null)) else line.map { it.episode }, if (d.film) 0 else line.indexOfFirst { it.id == d.id }.coerceAtLeast(0), at, d.art)
     }
     /** Watched to the end, and not wanted any more. */

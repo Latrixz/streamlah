@@ -14,6 +14,8 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.asCoroutineDispatcher
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import okio.Path.Companion.toOkioPath
 
 /** A little below drawing. Not BACKGROUND: boxes keep that on a sliver of one core, and posters took forever. */
@@ -33,14 +35,22 @@ object Shared {
         SingletonImageLoader.setSafe {
             // Pictures wait for drawing, not the other way round: few at once, and below it in priority.
             val decoders = quiet(if (platform.lowMemory) (if (Probe.on(8)) 2 else 3) else 4); val fetchers = quiet(8)
-            ImageLoader.Builder(app).components { add(OkHttpNetworkFetcherFactory({ platform.pictures })) }
+            ImageLoader.Builder(app).components { add(PlexPictureMapper); add(OkHttpNetworkFetcherFactory({ platform.pictures })) }
                 .memoryCache { MemoryCache.Builder().maxSizeBytes((if (platform.lowMemory) 28L else 90L) * 1024 * 1024).build() }
                 .diskCache { DiskCache.Builder().directory(app.cacheDir.resolve("pictures").toOkioPath()).maxSizeBytes(120L * 1024 * 1024).build() }
                 .decoderCoroutineContext(decoders).fetcherCoroutineContext(fetchers).build()
         }
         Store(platform, scope).also { store = it; it.start() }
     }
-    fun offer(link: String) { store?.offer(link) }
+    fun offer(link: String, type: String? = null) {
+        val s = store ?: return
+        // A .torrent file handed over: read here, and played as its magnet.
+        if ((link.startsWith("content:") || link.startsWith("file:")) && (type == "application/x-bittorrent" || platform.isTorrent(android.net.Uri.parse(link)))) {
+            CoroutineScope(Dispatchers.IO).launch { platform.torrentAt(android.net.Uri.parse(link))?.let { (n, b) -> withContext(Dispatchers.Main) { magnetOfTorrent(b)?.let { s.offer(it, n) } ?: run { s.notice = tr("That isn't a torrent file") } } } }
+            return
+        }
+        s.offer(link, if (link.startsWith("content:")) platform.nameOf(android.net.Uri.parse(link)) else null)
+    }
     fun settleBars() { if (store != null) platform.settleBars() }
     internal fun floating(on: Boolean) { platform.floating = on }
     internal fun left() = platform.left()

@@ -127,7 +127,9 @@ fun ExploredScreen(screen: Screen.DetailsOf, nav: Nav) {
     fun search() { nav.stack.clear(); nav.query.setTextAndPlaceCursorAtEnd(t.name); nav.foundOpened = null; nav.searchHere = false; nav.tab = Tab.Search; store.find(t.name, null) }
     // The stream add-ons, asked by the title's IMDb id, before the sources that are searched by name.
     val viaAddons = d?.ids?.get("imdb")?.let { store.viaAddons(t, it) }
-    val found = listOfNotNull(viaAddons) + seeker.found; val best = found.firstOrNull()
+    val found = listOfNotNull(viaAddons) + seeker.found.filter { it.first.server == null }; val best = found.firstOrNull()
+    // The same title on one of the person's own servers, by TMDB's number where a share knows it.
+    val owned by produceState<Pair<MediaServer, Title>?>(null, d) { if (d != null && store.saved.servers.isNotEmpty()) value = store.library.owned(t.name, t.year, d.ids + listOfNotNull(if (t.source == TMDB) "tmdb" to t.url.substringAfter('/') else null)).firstOrNull() }
     val head = @Composable { m: Modifier ->
         Column(m) {
             Txt(t.name, type.hero, maxLines = 3)
@@ -135,6 +137,7 @@ fun ExploredScreen(screen: Screen.DetailsOf, nav: Nav) {
             about?.line?.let { Txt(it, type.label.copy(color = Ink.ivory.copy(alpha = .8f)), Modifier.padding(top = 10.dp), 2) }
             FlowRow((if (wide) Modifier else Modifier.fillMaxWidth()).padding(top = 20.dp), Arrangement.spacedBy(12.dp), Arrangement.spacedBy(10.dp)) {
                 Button(if (best != null) tr("Watch") else if (seeker.done) tr("Not on your sources") else tr("Looking for it"), Icons.play, Look.Primary, (if (wide) Modifier else Modifier.fillMaxWidth()).focusRequester(first), best != null) { best?.let { watch(it.second, "watch") } }
+                owned?.let { (s, at) -> Button(tr("On {1}", s.name), Icons.library, modifier = if (wide) Modifier else Modifier.weight(1f)) { watch(at, "owned") } }
                 about?.trailer?.let { url -> Button(tr("Trailer"), Icons.forward, modifier = if (wide) Modifier else Modifier.weight(1f)) { if (store.platform.isTv || !store.platform.openPage(url)) nav.link = tr("Trailer") to url } }
                 if (seeker.done && best == null) Button(tr("Search"), Icons.search, modifier = if (wide) Modifier else Modifier.weight(1f)) { search() }
             }
