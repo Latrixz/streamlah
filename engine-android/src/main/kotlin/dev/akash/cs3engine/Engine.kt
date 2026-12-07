@@ -292,6 +292,8 @@ class Engine(
         "uiAction" -> ui.act(params.int("session", -1), params.int("node", -1), params.text("action"), params.value("value"))
         "closeUi" -> ui.close(params.int("session", -1), params.path("force").asBoolean(false))
         "reloadPlugin" -> reloadPlugin(File(params.text("path")), params.optText("url"))
+        "prefs" -> prefs()
+        "setPrefs" -> setPrefs(params.text("store"), params.path("values"))
         else -> throw IllegalArgumentException("unknown method '$method'")
     }
 
@@ -405,6 +407,40 @@ class Engine(
             plugins[file.absolutePath]?.let { dropPlugin(it) }
             register(file, url, started)
         }
+    }
+
+    /**
+     * Every store of preferences (extensions' settings among them), each value with its type before it, as the desktop
+     * engine's files have them: "s:", "i:", "l:", "f:", "b:", "S:" for a set joined with U+0000.
+     */
+    private fun prefs(): Map<String, Map<String, String>> {
+        val c = context()
+        val dir = File(c.applicationInfo.dataDir, "shared_prefs")
+        return dir.listFiles().orEmpty().filter { it.name.endsWith(".xml") }.associate { f ->
+            val name = f.name.removeSuffix(".xml")
+            name to c.getSharedPreferences(name, android.content.Context.MODE_PRIVATE).all.mapNotNull { (k, v) -> typed(v)?.let { k to it } }.toMap()
+        }
+    }
+    private fun typed(v: Any?): String? = when (v) {
+        is String -> "s:$v"; is Int -> "i:$v"; is Long -> "l:$v"; is Float -> "f:$v"; is Boolean -> "b:$v"
+        is Set<*> -> "S:" + v.filterIsInstance<String>().joinToString("\u0000")
+        else -> null
+    }
+    /** Sets [values] (key to a typed value, null to take it away) in [store], as an extension's own screen would. */
+    private fun setPrefs(store: String, values: JsonNode): Boolean {
+        val e = context().getSharedPreferences(store, android.content.Context.MODE_PRIVATE).edit()
+        for ((k, node) in values.fields()) {
+            val raw = node.takeIf { it.isTextual }?.asText()
+            if (raw == null || raw.length < 2 || raw[1] != ':') { e.remove(k); continue }
+            val v = raw.substring(2)
+            when (raw[0]) {
+                's' -> e.putString(k, v); 'i' -> v.toIntOrNull()?.let { e.putInt(k, it) }; 'l' -> v.toLongOrNull()?.let { e.putLong(k, it) }
+                'f' -> v.toFloatOrNull()?.let { e.putFloat(k, it) }; 'b' -> e.putBoolean(k, v == "true")
+                'S' -> e.putStringSet(k, if (v.isEmpty()) emptySet() else v.split("\u0000").toSet())
+                else -> e.putString(k, raw)
+            }
+        }
+        return e.commit()
     }
 
     /** Opens [file]'s own settings screen with the app's context (the activity, on Android). */

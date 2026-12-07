@@ -18,3 +18,5 @@ for f in "$@"; do
   gh release view "v$V" --repo Latrixz/streamlah --json assets -q ".assets[].name" | grep -qx "$n" || gh release upload "v$V" "$f" --repo Latrixz/streamlah --clobber
 done
 gh release view "v$V" --repo Latrixz/streamlah --json assets -q '.assets[] | "\(.name) \(.state)"'
+# The notes as Discord messages, beside NOTES.md: one, or several cut between sections when long.
+python3 tools/discord.py "$D/NOTES.md"

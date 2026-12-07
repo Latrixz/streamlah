@@ -2,6 +2,8 @@ package com.streamlah
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.focusGroup
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -23,7 +25,7 @@ import kotlinx.coroutines.launch
 class FoundServer(val kind: ServerKind, val name: String, val address: String)
 
 /** The kinds that can be added on this device. */
-fun serverKinds(platform: Platform): List<ServerKind> = listOfNotNull(ServerKind.Jellyfin, ServerKind.Emby, ServerKind.Plex, ServerKind.WebDav, ServerKind.Smb.takeIf { platform.share("smb://x", "x", "", "") != null })
+fun serverKinds(platform: Platform): List<ServerKind> = listOfNotNull(ServerKind.Jellyfin, ServerKind.Emby, ServerKind.Plex, ServerKind.WebDav, ServerKind.Smb.takeIf { platform.share("smb://x", "x", "", "") != null }, ServerKind.Subsonic)
 
 /** A server's name as a source: its own, with a number where another source has it already. */
 fun serverName(store: Store, id: String, base: String): String {
@@ -65,6 +67,11 @@ suspend fun checkServer(store: Store, kind: ServerKind, id: String, addressIn: S
             val share = store.platform.share(address, folder.trim(), user.trim(), password) ?: throw ServerError(tr("This kind of server can't be read here yet"))
             share.list("")
             MediaServer(id, kind, named(null), address, user.trim(), null, folder.trim().trim('/')) to password
+        }
+        ServerKind.Subsonic -> {
+            if (user.isBlank()) throw ServerError(tr("Enter your name on the server"))
+            try { Subsonic(store.platform, "", address, user.trim(), password, "").check() } catch (e: MusicError) { throw ServerError(e.message.orEmpty()) }
+            MediaServer(id, kind, named(null), address, user.trim()) to password
         }
         else -> throw ServerError(tr("This kind of server can't be read here yet"))
     }
@@ -118,7 +125,8 @@ fun ServersPage(nav: Nav) {
         items(servers, key = { it.id }, contentType = { SettingRow }) { s ->
             Pick(s.name, false, value = s.kind.label, note = s.address.substringAfter("://") + s.path.takeIf { it.isNotEmpty() }?.let { " · $it" }.orEmpty(), modifier = if (s == servers.first()) Modifier.focusRequester(first) else Modifier) {
                 nav.sheet = Sheet(s.name, s.address, listOfNotNull(
-                    tr("Open it on Home") to { store.choose(store.library.sources().first { it.server == s.id }); nav.stack.clear(); nav.tab = Tab.Home },
+                    if (s.kind.music) tr("Open it in Music") to { store.music.open(s); nav.stack.clear(); nav.tab = Tab.Home }
+                    else tr("Open it on Home") to { store.choose(store.library.sources().first { it.server == s.id }); nav.stack.clear(); nav.tab = Tab.Home },
                     if (s.kind.files) tr("Read its folders again") to { go(tr("Reading its folders")) { val n = store.library.scan(s) { working = tr("Reading its folders: {1} videos", it) }; store.showHome(); said = tr("{1} has {2}", s.name, counted(n, "title")) } } else null,
                     tr("Sign in again") to { edit(s) },
                     tr("Remove it") to { store.removeServer(s); Unit },
@@ -127,7 +135,7 @@ fun ServersPage(nav: Nav) {
         }
         head(if (editing != null) tr("Sign in to {1} again", editing!!.name) else tr("Add a server"))
         item {
-            Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(8.dp)) {
+            Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), Arrangement.spacedBy(8.dp)) {
                 for (k in kinds) Chip(k.label, k == kind, if (servers.isEmpty() && k == kinds.first()) Modifier.focusRequester(first) else Modifier) { kind = k; said = null }
             }
         }
@@ -137,6 +145,7 @@ fun ServersPage(nav: Nav) {
                 ServerKind.Plex -> tr("Sign in with your Plex account. Your servers are found by themselves.")
                 ServerKind.WebDav -> tr("Your NAS's WebDAV address, such as http://192.168.1.10:5005, then the folder with your videos. The app names them from their files.")
                 ServerKind.Smb -> tr("Your NAS's name or address, such as 192.168.1.10, and the shared folder with your videos (Videos, or Videos/Films). The app names them from their files.")
+                ServerKind.Subsonic -> tr("Your music server's address (Navidrome, Airsonic, Gonic or another Subsonic server), such as http://192.168.1.10:4533. Then your name and password on it. Its music is under Music.")
             }, type.small, maxLines = 4)
         }
         if (kind != ServerKind.Plex) {

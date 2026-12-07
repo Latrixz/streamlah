@@ -58,10 +58,27 @@ class IosPlatform(private val scope: CoroutineScope) : Platform {
     override val lowMemory = NSProcessInfo.processInfo.physicalMemory < 2_900_000_000uL
     private var mirror = false
     private fun by(url: String) = if (mirror) mirrored(url) else url
-    override fun network(prefs: Prefs) { mirror = prefs.mirror }
-    override val hasDns = false
+    override fun network(prefs: Prefs) { mirror = prefs.mirror; SecureDns.use(prefs.dns, prefs.dnsUrl) }
+    override val hasDns = true
 
+    /** CloudStream extensions' settings, as the engine keeps them; what comes from elsewhere is set through it once started, else goes in before it starts. */
+    private val prefFiles by lazy {
+        val at = root / "engine" / "shared_prefs"
+        PrefFiles({ runCatching { files.list(at).map { it.name } }.getOrDefault(emptyList()) }, { n -> (if ('/' in n) root / n.substringAfterLast('/') else at / n).takeIf { files.exists(it) }?.let { p -> files.read(p) { readUtf8() } } },
+            { n, t -> val p = if ('/' in n) root / n.substringAfterLast('/') else at / n; files.createDirectories(p.parent!!); files.write(p) { writeUtf8(t) } }, "/engine-prefs-waiting.json")
+    }
+    private var engineStarted = false
+    private val starting = kotlinx.coroutines.sync.Mutex()
+    override suspend fun extensionPrefs() = withContext(Dispatchers.Default) { runCatching { prefFiles.all() }.getOrNull() }
+    override suspend fun setExtensionPrefs(store: String, values: Map<String, String?>): Boolean {
+        // The engine started sets them itself, so the extension has them at once; else they go into its files before it starts.
+        if (engineStarted && prefsTaken(runCatching { engine(setPrefsCall(store, values)) }.getOrDefault(""))) {
+            starting.withLock { withContext(Dispatchers.Default) { runCatching { prefFiles.applied(store, values.keys) } } }; return true
+        }
+        return starting.withLock { withContext(Dispatchers.Default) { prefFiles.set(store, values, engineStarted) } }
+    }
     override suspend fun engine(request: String): String {
+        if (!engineStarted) starting.withLock { if (!engineStarted) { withContext(Dispatchers.Default) { runCatching { prefFiles.beforeStart() } }; engineStarted = true } }
         Asked.listening
         Asked.onEvent = { e -> scope.launch { runCatching { val o = Json.parseToJsonElement(e).jsonObject; if ("\"webRequest\"" in e) browsing.event(o) else own.event(o) } } }
         val d = CompletableDeferred<String>(); val n = Asked.add(d)
@@ -104,11 +121,15 @@ class IosPlatform(private val scope: CoroutineScope) : Platform {
 
     override fun now() = (NSDate().timeIntervalSince1970 * 1000).toLong()
     override val language get() = (NSLocale.preferredLanguages.firstOrNull() as? String) ?: "en"
+    override val voice: Voice by lazy { IosVoice() }
     override val hour get() = NSCalendar.currentCalendar.component(NSCalendarUnitHour, NSDate()).toInt()
     override fun today() = NSDateFormatter().apply { locale = NSLocale("en_US_POSIX"); dateFormat = "yyyy-MM-dd" }.stringFromDate(NSDate())
+    override fun todayAt() = NSDateFormatter().apply { locale = NSLocale("en_US_POSIX"); dateFormat = "yyyy-MM-dd-HH-mm-ss" }.stringFromDate(NSDate())
     @OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class)
     @Composable override fun BackHandler(enabled: Boolean, onBack: () -> Unit) = androidx.compose.ui.backhandler.BackHandler(enabled, onBack)
 
+    private val music by lazy { MpvAudio({ IosMpv.make(shown = false) }, "StreamLah/$APP_VERSION", IosControls()) }
+    override fun audio(): AudioOut? = music
     override val buffers = listOf(50, 100, 200)
     override val metered = false
     override val hasMobile = true
@@ -153,7 +174,8 @@ class IosPlatform(private val scope: CoroutineScope) : Platform {
     override suspend fun logs() = emptyList<String>()
     private suspend fun engineAsk(method: String, params: JsonObject): JsonObject = Json.parseToJsonElement(engine(buildJsonObject { put("id", 1); put("method", method); put("params", params) }.toString())).jsonObject
     override val own = OwnScreens(scope, ::engineAsk)
-    init { own.onCopy = { UIPasteboard.generalPasteboard.string = it } }
+    init { own.onCopy = { copy(it) } }
+    override fun copy(text: String): Boolean { UIPasteboard.generalPasteboard.string = text; return true }
     override val notes: Map<String, String> get() = own.notes
     override fun showNotes(path: String) { own.notes.remove(path); own.open(path) }
     override suspend fun showSupport(path: String) = (path in own.notes).also { if (it) showNotes(path) }

@@ -38,9 +38,11 @@ import androidx.compose.ui.input.key.*
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.withPermit
 import kotlin.math.abs
@@ -83,6 +85,10 @@ fun PlayerScreen(s: Screen.Play, nav: Nav) {
     var chosenAudio by remember { mutableStateOf(false) }
     val root = remember { FocusRequester() }
 
+    // Not opened from its page (a download, a link): its details are asked for quietly, for the pause's story, rating and logo.
+    if (!s.partial && details == null) LaunchedEffect(Unit) {
+        details = try { store.details(s.title) } catch (e: CancellationException) { throw e } catch (_: Throwable) { return@LaunchedEffect }
+    }
     // From Keep watching: it plays first, and finds its place among the episodes meanwhile.
     if (s.partial) LaunchedEffect(Unit) {
         val d = try { store.details(s.title) } catch (e: CancellationException) { throw e } catch (_: Throwable) { return@LaunchedEffect }
@@ -92,6 +98,8 @@ fun PlayerScreen(s: Screen.Play, nav: Nav) {
         val group = queue(d.episodes, at)
         androidx.compose.runtime.snapshots.Snapshot.withMutableSnapshot { s.episodes = group; s.index = group.indexOf(at) }
     }
+    // Its episodes' pictures, for the list of them, where TMDB has them.
+    LaunchedEffect(s.episodes, details, s.index) { if (s.episodes.size > 1) store.findLooks(s.title, details, s.episodes, s.episodes.subList((s.index - 10).coerceAtLeast(0), (s.index + 30).coerceAtMost(s.episodes.size))) }
     val weak = store.platform.lowMemory
     // Asked once: a connection that changes mid-film doesn't change the film.
     val asked = remember(prefs.quality, prefs.mobileQuality) { if (prefs.mobileQuality >= 0 && store.platform.metered) prefs.mobileQuality else prefs.quality }
@@ -100,6 +108,12 @@ fun PlayerScreen(s: Screen.Play, nav: Nav) {
     /** The episode whose picture has shown. */
     var loaded by remember { mutableStateOf<String?>(null) }
     var looking by remember { mutableStateOf(false) }
+    /** The other sources, still being asked while it plays: what each finds joins the end of the list as it answers. */
+    var gathering by remember { mutableStateOf<Job?>(null) }
+    /** Which source each stream found that way came from, by its address: one that plays is noted ([Store.worked]). */
+    val origin = remember { HashMap<String, String>() }
+    /** Every stream so far failed, this way, while scrapers were still answering: theirs are waited for. */
+    var waitingLate by remember { mutableStateOf<Failure?>(null) }
     val scope = rememberCoroutineScope()
     LaunchedEffect(prefs, player) { player.look(prefs) }
     var attempt by remember { mutableStateOf(Attempt(0, false)) }
@@ -107,10 +121,16 @@ fun PlayerScreen(s: Screen.Play, nav: Nav) {
     var toldSoftware by remember { mutableStateOf(false) }
     val tried = remember { mutableStateSetOf<Attempt>() }
     var refresh by remember { mutableIntStateOf(0) }
+    /** It began with the link it last played with ([Store.lastLink]); that one failed before the source's own came. */
+    var fromLast by remember { mutableStateOf(false) }
+    var lastFailed by remember { mutableStateOf(false) }
     var lastAt by remember { mutableLongStateOf(s.startMs) }
     // What the person picked plays at its own size; left to itself, a stream that offers several is held to the size set.
     // A torrent is made playable first (a debrid service's link, or this device's server); one that can't be counts as failed.
     var unopened by remember { mutableIntStateOf(0) }
+    /** Each start of a stream, and whether the person picked it. */
+    var opens by remember { mutableIntStateOf(0) }
+    var picked by remember { mutableStateOf(false) }
     var making by remember { mutableStateOf<Job?>(null) }
     DisposableEffect(Unit) { onDispose { making?.cancel(); store.scope.launch { store.torrents.letGo() } } }
     // A torrent through this device's own server: how it is doing, asked each second while the card is up.
@@ -123,7 +143,7 @@ fun PlayerScreen(s: Screen.Play, nav: Nav) {
     LaunchedEffect(controls, statsTrouble, showStats) { statsSmall = false; if (showStats && !controls && !statsTrouble) { delay(5000); statsSmall = true } }
     val toggleStats: (() -> Unit)? = if (torrentLive) { { store.setPrefs { it.copy(torrentStats = !it.torrentStats) } } } else null
     fun start(got: Streams, a: Attempt, at: Long, chosen: Boolean = false) {
-        attempt = a; pick = a.stream; lastAt = at
+        attempt = a; pick = a.stream; lastAt = at; opens++; picked = chosen
         chosenSubtitle = false; chosenAudio = false
         making?.cancel(); making = null
         val s0 = got.links[a.stream]
@@ -131,12 +151,42 @@ fun PlayerScreen(s: Screen.Play, nav: Nav) {
         player.pause()
         making = scope.launch {
             val ready = try { store.torrents.playable(s0) } catch (e: CancellationException) { throw e } catch (t: Throwable) { store.notice = t.message ?: tr("That one didn't play. Trying the next"); unopened++; return@launch }
+            // A pack opened as a magnet: its episodes are known now, and listed.
+            store.torrents.listed?.let { unpack(s, s0.url, it) }
             player.open(ready, got.subtitles, at, a.software, if (!chosen) most else 0, got.links)
         }
     }
     // 0: the source's own. 1: what it knows elsewhere. 2: the other sources installed.
     var stage by remember { mutableIntStateOf(0) }
     val film = s.episodes.size == 1 && episode.number == null
+    /**
+     * The other sources installed, asked in the background: true as soon as one has something new, false when none had. The rest
+     * go on answering, into the end of the list, until all have, the person picks a stream, or it moves on.
+     */
+    suspend fun gather(e: Episode): Boolean {
+        val first = CompletableDeferred<Boolean>()
+        gathering?.cancel()
+        val job = scope.launch {
+            try {
+                store.elsewhere(s.title, details, e, film) { from, got ->
+                    if (s.episodes[s.index].data != e.data) return@elsewhere
+                    val had = streams ?: Streams(emptyList(), emptyList())
+                    val known = had.links.map { it.url }.toSet()
+                    val new = ranked(kept(got.links.filter { it.url !in known }, asked, prefs.hide), most)
+                    new.forEach { origin[it.url] = from.id }
+                    streams = had.copy(links = had.links + new, subtitles = (had.subtitles + got.subtitles).distinctBy { it.url }, more = false)
+                    if (new.isEmpty()) return@elsewhere
+                    if (!first.isCompleted) first.complete(true)
+                    // All before them failed while these were still being asked: the first of them plays.
+                    else if (waitingLate != null) { waitingLate = null; start(streams!!, Attempt(had.links.size, prefs.software), lastAt) }
+                }
+            } catch (x: CancellationException) { throw x } catch (_: Throwable) {
+            } finally { first.complete(false) }
+        }
+        gathering = job
+        job.invokeOnCompletion { if (gathering === job) gathering = null }
+        return first.await()
+    }
     /** Its own didn't do, or the person asks: what others have joins the list. True when there was something new. */
     suspend fun lookElsewhere(): Boolean {
         if (looking) return false
@@ -147,23 +197,76 @@ fun PlayerScreen(s: Screen.Play, nav: Nav) {
                 val had = streams ?: Streams(emptyList(), emptyList())
                 stage++
                 if (if (stage == 1) !had.more else !store.prefs.elsewhere) continue
-                val got = try { if (stage == 1) store.others(s.title, e.data) else store.elsewhere(s.title, details, e, film) } catch (x: CancellationException) { throw x } catch (_: Throwable) { Streams(emptyList(), emptyList()) }
+                if (stage == 2) return gather(e)
+                val got = try { store.others(s.title, e.data) } catch (x: CancellationException) { throw x } catch (_: Throwable) { Streams(emptyList(), emptyList()) }
                 if (s.episodes[s.index].data != e.data) return false
                 val known = had.links.map { it.url }.toSet()
                 // Its own come along again, by the names they had.
-                val named = if (stage == 1) had.links.map { it.name }.toSet() else emptySet()
+                val named = had.links.map { it.name }.toSet()
                 val new = ranked(kept(got.links.filter { it.url !in known && it.name !in named }, asked, prefs.hide), most)
-                streams = had.copy(links = had.links + new, subtitles = (if (stage == 2) got.subtitles + had.subtitles else had.subtitles + got.subtitles).distinctBy { it.url }, more = false)
+                streams = had.copy(links = had.links + new, subtitles = (had.subtitles + got.subtitles).distinctBy { it.url }, more = false)
                 if (new.isNotEmpty()) return true
             }
             return false
         } finally { looking = false }
     }
+    // Scrapers that answer once it has started join the end of the list, where nothing already in it moves.
+    LaunchedEffect(store.lateScrapers, streams != null) {
+        val (where, late) = store.lateScrapers ?: return@LaunchedEffect
+        val had = streams ?: return@LaunchedEffect
+        if (where != episode.data) return@LaunchedEffect
+        val known = had.links.map { it.url }.toSet()
+        val new = ranked(kept(late.links.filter { it.url !in known }, asked, prefs.hide), most)
+        val subs = (had.subtitles + late.subtitles).distinctBy { it.url }
+        if (new.isNotEmpty() || subs.size != had.subtitles.size) streams = had.copy(links = had.links + new, subtitles = subs)
+        // All before them failed while they were still asking: the first of them plays.
+        if (waitingLate != null && new.isNotEmpty()) { waitingLate = null; streams?.let { start(it, Attempt(had.links.size, prefs.software), lastAt) } }
+    }
+    // They have all answered with nothing that plays: as when there were none to wait for.
+    LaunchedEffect(waitingLate) {
+        val why = waitingLate ?: return@LaunchedEffect
+        snapshotFlow { store.lateAsking == null && gathering == null }.first { it }
+        if (waitingLate == null) return@LaunchedEffect
+        waitingLate = null
+        val list = streams ?: return@LaunchedEffect
+        if (stage < 2 && (list.more || store.prefs.elsewhere)) { if (lookElsewhere()) streams?.let { start(it, Attempt(list.links.size, prefs.software), lastAt) } else error = tr("None of the streams would play, here or in your other sources.") }
+        else error = if (why == Failure.Decode) tr("This device can't decode this video. Another source may work.") else if (stage == 2 && store.prefs.elsewhere) tr("None of the streams would play, here or in your other sources.") else tr("None of the streams would play.")
+    }
+    DisposableEffect(episode.data) { onDispose { store.stopScrapers(); gathering?.cancel() } }
+    // Low on memory, the other sources stop being asked once a picture shows.
+    LaunchedEffect(loaded) { if (weak && loaded != null) gathering?.cancel() }
     LaunchedEffect(episode.data, refresh) {
-        error = null; streams = null; stage = 0; pick = 0; tried.clear(); player.pause(); skipped = null; noNext = false
+        gathering?.cancel(); origin.clear()
+        lastFailed = false
+        error = null; streams = null; stage = 0; waitingLate = null; pick = 0; tried.clear(); player.pause(); skipped = null; noNext = false
         try {
             // Picked before it opened: what was listed then, and that one first.
             val given = s.chosen?.takeIf { episode.data == s.opening && refresh == 0 }
+            // The link it last played with plays at once; the source's own are asked for meanwhile, to choose from and to go on to.
+            val last = if (given == null && refresh == 0 && prefs.player == null) store.lastLink(s.title, episode.data) else null
+            if (last != null) {
+                fromLast = true; streams = last
+                start(last, Attempt(0, prefs.software), if (episode.data == s.opening) s.startMs else 0)
+                val got = try { store.streams(s.title, episode.data) } catch (e: CancellationException) { throw e } catch (_: Throwable) { null }
+                fromLast = false
+                val had = streams ?: return@LaunchedEffect
+                // Nothing shown yet: the kept link may have aged and be waiting out its time, so the source's own, fresh, play now.
+                val fresh = got?.let { ranked(kept(it.links, asked, prefs.hide), most) }.orEmpty()
+                if (fresh.isNotEmpty() && loaded != s.episodes[s.index].id) {
+                    val again = !lastFailed && fresh[0] == had.links[0]
+                    lastFailed = false; tried.clear()
+                    streams = got!!.copy(links = fresh, subtitles = (got.subtitles + had.subtitles).distinctBy { it.url })
+                    if (again) { attempt = Attempt(0, attempt.software); pick = 0 } else start(streams!!, Attempt(0, prefs.software), lastAt)
+                    return@LaunchedEffect
+                }
+                val known = had.links.map { it.url }.toSet()
+                val new = ranked(kept(got?.links.orEmpty().filter { it.url !in known }, asked, prefs.hide), most)
+                if (got != null) streams = had.copy(links = had.links + new, subtitles = (had.subtitles + got.subtitles).distinctBy { it.url }, more = got.more)
+                // It failed while they were asked for: the first of them, else as though it had never been kept.
+                if (lastFailed) { lastFailed = false; if (new.isNotEmpty()) start(streams!!, Attempt(had.links.size, prefs.software), lastAt) else refresh++ }
+                return@LaunchedEffect
+            }
+            fromLast = false
             val got = given?.first ?: store.streams(s.title, episode.data)
             val list = ranked(kept(got.links, asked, prefs.hide), most).let { l -> if (given == null) l else listOf(given.second) + l.filter { it.url != given.second.url } }
             if (list.isEmpty()) { streams = got; if (lookElsewhere()) streams?.let { start(it, Attempt(0, prefs.software), if (episode.data == s.opening) s.startMs else 0) } else error = tr("No streams found, here or in your other sources.") }
@@ -186,6 +289,19 @@ fun PlayerScreen(s: Screen.Play, nav: Nav) {
             else error = if (t.message?.contains("resolve host") == true) tr("There is no connection, or the source's site can't be found.") else (t as? EngineError)?.message ?: tr("Could not find streams")
         }
     }
+    // One that never shows (a server that stalls, which the player asks again and again) gives way to the next, as a failure does,
+    // after 90 s: a slow proxy's playlists come one at a time and can take most of a minute. Not one the person picked, a torrent, or the only one.
+    LaunchedEffect(opens) {
+        if (opens == 0 || picked) return@LaunchedEffect
+        val list = streams ?: return@LaunchedEffect
+        if (list.links.size < 2 || list.links.getOrNull(attempt.stream)?.torrent != false) return@LaunchedEffect
+        val began = store.platform.now()
+        while (!player.showing) {
+            delay(1000)
+            if (player.failure != null) return@LaunchedEffect
+            if (store.platform.now() - began > 90_000) { unopened++; return@LaunchedEffect }
+        }
+    }
     // A stream that fails gives way to the next way of playing, where it stopped; links may also have gone stale once.
     LaunchedEffect(player) {
         var heard = unopened
@@ -197,10 +313,15 @@ fun PlayerScreen(s: Screen.Play, nav: Nav) {
             val at = maxOf(player.positionMs, lastAt)
             tried += attempt
             val next = nextAttempt(list.links, attempt, why, tried, weak)
+            // The link it last played with no longer plays: forgotten, and the source's own are waited for.
+            if (fromLast && attempt.stream == 0 && why != Failure.Decode) store.lastLinks.forget(s.title.source + "|" + s.episodes[s.index].data)
             when {
                 next != null -> start(list, next, at)
+                fromLast && refresh == 0 && list.links.size == 1 -> { lastAt = at; lastFailed = true }
                 // It played before: its links may only have aged.
                 why == Failure.Other && refresh == 0 && loaded != null && loaded == s.episodes[s.index].id -> { lastAt = at; refresh++ }
+                // Scrapers or other sources still answering: theirs are waited for before anything else.
+                store.lateAsking != null || gathering != null -> { lastAt = at; waitingLate = why }
                 stage < 2 && (list.more || store.prefs.elsewhere) -> {
                     lastAt = at
                     if (lookElsewhere()) streams?.let { start(it, Attempt(list.links.size, prefs.software), at) }
@@ -257,7 +378,7 @@ fun PlayerScreen(s: Screen.Play, nav: Nav) {
     LaunchedEffect(upNext, player.playing) { if (upNext && player.playing) { countdown = 10; while (countdown > 0) { delay(1000); countdown-- }; finish() } }
     LaunchedEffect(player) { snapshotFlow { player.ended }.collect { if (it && store.party.followsOnly) store.watched(s.title, s.episodes[s.index], player.durationMs, player.durationMs) else if (it) { store.watched(s.title, s.episodes[s.index], player.durationMs, player.durationMs); store.downloads.watched(s.title, s.episodes[s.index].data); if (s.index + 1 < s.episodes.size && store.prefs.autoNext && !noNext) go(s.index + 1) else nav.pop() } } }
     // In Keep watching once it has loaded: one that won't play never is. Until then the time is the last video's.
-    LaunchedEffect(player) { snapshotFlow { player.showing }.collect { if (it) { val e = s.episodes[s.index]; loaded = e.id; store.opened(s.title, e) } } }
+    LaunchedEffect(player) { snapshotFlow { player.showing }.collect { if (it) { val e = s.episodes[s.index]; loaded = e.id; store.opened(s.title, e); streams?.let { l -> l.links.getOrNull(attempt.stream)?.let { store.playedWith(s.title, e.data, it, l.subtitles); origin.remove(it.url)?.let { from -> store.worked.played(from, kindOf(s.title.type ?: details?.title?.type)) } } } } } }
     LaunchedEffect(Unit) { while (true) { delay(10_000); if (player.playing && loaded == s.episodes[s.index].id) store.watched(s.title, s.episodes[s.index], player.positionMs, player.durationMs) } }
     // Told to the trackers of this profile, a sitting at a time.
     DisposableEffect(episode.data) {
@@ -362,7 +483,8 @@ fun PlayerScreen(s: Screen.Play, nav: Nav) {
         life.addObserver(o); onDispose { life.removeObserver(o) }
     }
 
-    LaunchedEffect(aim) { if (aim >= 0) { delay(350); player.seekTo(aim); party.seekBegan(aim / 1000.0); aim = -1 } }
+    // A step goes exactly that far: to the nearest picture that shows at once, where those are far apart, +10 s came back to where it was.
+    LaunchedEffect(aim) { if (aim >= 0) { delay(350); player.seekExactly(aim); party.seekBegan(aim / 1000.0); aim = -1 } }
     LaunchedEffect(episode.data, attempt) { aim = -1 }
     val isFilm = s.episodes.size == 1 && episode.number == null
     // Joins the others, and the video goes on where it was with it chosen.
@@ -375,10 +497,39 @@ fun PlayerScreen(s: Screen.Play, nav: Nav) {
         start(with, attempt, player.positionMs, true)
     }
     fun take(x: Skip) { if (x.kind == SkipKind.Credits && s.index + 1 < s.episodes.size) finish() else if (mine()) { skipped = x; aim = -1; seek(x.toMs) } }
+    // Its age rating and logo, for its start and a pause: the source's, else TMDB's by the ids it goes by.
+    val rated by produceState<Pair<String?, String?>>(null to null, details) {
+        val d = details ?: return@produceState
+        value = d.rating to d.logo
+        if (d.rating == null || d.logo == null) value = store.ratingOf(s.title, d, try { store.idsOf(s.title, d, isFilm) } catch (e: CancellationException) { throw e } catch (_: Throwable) { d.ids })
+    }
+    // The rating a moment as each episode starts; not where it came too late for its start.
+    var ratedFor by remember { mutableStateOf<String?>(null) }
+    var ratingUp by remember { mutableStateOf(false) }
+    var showingAt by remember { mutableLongStateOf(0L) }
+    LaunchedEffect(episode.data, player.showing) { if (player.showing) showingAt = store.platform.now() }
+    LaunchedEffect(episode.data, player.showing, rated.first, prefs.startRating) {
+        if (!prefs.startRating || !player.showing || rated.first == null || ratedFor == episode.data || store.platform.now() - showingAt > 20_000) return@LaunchedEffect
+        ratedFor = episode.data
+        try { delay(800); ratingUp = true; delay(5500) } finally { ratingUp = false }
+    }
+    // Paused a while, untouched: what it is, over the picture, in place of the controls. A touch, the mouse or a key brings them back.
+    var resting by remember { mutableStateOf(false) }
+    LaunchedEffect(player.playing, player.buffering, player.showing, player.ended, touched, menu, error, locked, small, upNext, prefs.pauseDetails) {
+        resting = false
+        if (!prefs.pauseDetails || player.playing || player.buffering || !player.showing || player.ended || menu || error != null || locked || small || upNext) return@LaunchedEffect
+        delay(5000); resting = true; controls = false; inBar = false
+    }
     Box(
         // Black beside a picture that doesn't fill the screen: the window has no ground of its own.
-        Modifier.fillMaxSize().background(Color.Black).onPreviewKeyEvent { e -> if (e.type == KeyEventType.KeyDown) party.touched(); if (inBar && !menu && e.type == KeyEventType.KeyDown && e.key != Key.Back) touched++; false }.focusRequester(root).onKeyEvent { e ->
+        Modifier.fillMaxSize().background(Color.Black).onPreviewKeyEvent { e ->
+            // Resting: a key only wakes it, but for those that play (and go on as they would) and Back.
+            if (resting && e.type == KeyEventType.KeyDown && e.key !in setOf(Key.Back, Key.Spacebar, Key.MediaPlayPause, Key.MediaPlay, Key.DirectionCenter, Key.Enter)) { resting = false; touched++; return@onPreviewKeyEvent true }
+            if (e.type == KeyEventType.KeyDown) party.touched(); if (inBar && !menu && e.type == KeyEventType.KeyDown && e.key != Key.Back) touched++; false }.focusRequester(root).onKeyEvent { e ->
             if (menu || error != null || e.type != KeyEventType.KeyDown) false
+            // Locked on a computer: L opens it, other keys only show its button (the system's own, with a modifier, still go through).
+            else if (desk && e.key == Key.L && !e.isMetaPressed && !e.isCtrlPressed && !e.isAltPressed) { locked = !locked; touched++; true }
+            else if (locked && desk) { if (e.isMetaPressed || e.isCtrlPressed || e.isAltPressed) false else { touched++; true } }
             else if (inBar) { if (e.key == Key.DirectionUp) { inBar = false; root.requestFocus(); true } else false }
             else if (desk && e.key == Key.F) { store.platform.toggleFull(); true }
             else if (desk && e.key == Key.M) { mute(); true }
@@ -401,16 +552,16 @@ fun PlayerScreen(s: Screen.Play, nav: Nav) {
             }
         }.focusable().pointerInput(prefs.doubleTap, prefs.holdFast, locked) {
             detectTapGestures(
-                onDoubleTap = if (desk) { _ -> if (small) store.platform.unfloat() else store.platform.toggleFull() } else if (!store.prefs.doubleTap || locked) null else { o -> val by = (if (o.x < size.width / 2) -1L else 1L) * store.prefs.step; step(by * 1000); if (player.durationMs > 0) hint = if (by < 0) "$by s" else "+$by s" },
+                onDoubleTap = if (desk && locked) null else if (desk) { _ -> if (small) store.platform.unfloat() else store.platform.toggleFull() } else if (!store.prefs.doubleTap || locked) null else { o -> val by = (if (o.x < size.width / 2) -1L else 1L) * store.prefs.step; step(by * 1000); if (player.durationMs > 0) hint = if (by < 0) "$by s" else "+$by s" },
                 // Held for twice the speed: a finger, or a television's mouse (its only presses here: a remote's are keys).
                 onLongPress = if (!store.prefs.holdFast || locked || !(store.platform.hasTouch || store.platform.isTv)) null else { _ -> if (player.playing && !store.party.active) { fast = true; player.changeSpeed(2f) } },
                 onPress = { val before = player.speed; tryAwaitRelease(); if (fast) { fast = false; player.changeSpeed(before) } },
-            ) { if (panel != null) panel = null else if (desk) { if (player.showing) { toggle(); touched++ } } else if (controls) controls = false else touched++ }
+            ) { if (panel != null) panel = null else if (desk && locked) touched++ else if (desk) { if (player.showing) { toggle(); touched++ } } else if (controls) controls = false else touched++ }
         }.then(store.platform.pointer(desk && !small && !controls && !menu && nav.party == null && player.showing)).then(if (!desk && !store.platform.isTv) Modifier else Modifier.pointerInput(Unit) {
             // On a computer a mouse moving keeps the controls up; on a television it lies anywhere (a bed), so only its click shows and hides them. Its wheel is the sound on both, but not while a menu is open (that wheel scrolls it): the panels are read as they are now, as this listens as long as the player is open.
             awaitPointerEventScope { while (true) { val e = awaitPointerEvent(); if (!desk && e.changes.none { it.type == androidx.compose.ui.input.pointer.PointerType.Mouse }) continue; when (e.type) {
                 androidx.compose.ui.input.pointer.PointerEventType.Move -> if (desk) touched++
-                androidx.compose.ui.input.pointer.PointerEventType.Scroll -> { val y = e.changes.firstOrNull()?.scrollDelta?.y ?: 0f; if (panel == null && quick == null && nav.party == null && y != 0f) louder(if (y < 0) .05f else -.05f) }
+                androidx.compose.ui.input.pointer.PointerEventType.Scroll -> { val y = e.changes.firstOrNull()?.scrollDelta?.y ?: 0f; if (panel == null && quick == null && nav.party == null && !locked && y != 0f) louder(if (y < 0) .05f else -.05f) }
             } } }
         }).then(if (!desk || !small) Modifier else Modifier.pointerInput(Unit) {
             // The small window over the others is moved by any part of it, as such windows are.
@@ -431,8 +582,11 @@ fun PlayerScreen(s: Screen.Play, nav: Nav) {
         }),
     ) {
         store.platform.Video(player, Modifier.fillMaxSize())
+        androidx.compose.animation.AnimatedVisibility(resting && !small && !menu, Modifier.matchParentSize(), enter = androidx.compose.animation.fadeIn(tween(700)), exit = androidx.compose.animation.fadeOut(tween(250))) {
+            Resting(s.title, episode, details, rated, store.looks(s.title)?.of(episode), isFilm)
+        }
         // Nothing is composed over the video while it plays, so it can go straight to the screen.
-        if (small) { if (desk) SmallControls(player, onToggle = { toggle() }, onBack = { store.platform.unfloat() }, onClose = { store.platform.unfloat(); nav.pop() }) } else if (locked) { if (controls) Box(Modifier.align(Alignment.TopCenter).safeDrawingPadding().padding(top = 24.dp).pressable(24.dp) { locked = false; touched++ }.background(Color(0xE6101216), RoundedCornerShape(24.dp)).height(48.dp).padding(horizontal = 20.dp), Alignment.Center) { Row(Modifier, Arrangement.spacedBy(10.dp), Alignment.CenterVertically) { Icon(Icons.unlock, 18.dp, Color.White); Txt(tr("Unlock"), type.label.copy(color = Color.White)) } } }
+        if (small) { if (desk) SmallControls(player, onToggle = { toggle() }, onBack = { store.platform.unfloat() }, onClose = { store.platform.unfloat(); nav.pop() }) } else if (locked) { if (controls) Box(Modifier.align(Alignment.TopCenter).padding(top = store.platform.topBar).safeDrawingPadding().padding(top = 24.dp).pressable(24.dp) { locked = false; touched++ }.background(Color(0xE6101216), RoundedCornerShape(24.dp)).height(48.dp).padding(horizontal = 20.dp), Alignment.Center) { Row(Modifier, Arrangement.spacedBy(10.dp), Alignment.CenterVertically) { Icon(Icons.unlock, 18.dp, Color.White); Txt(tr("Unlock"), type.label.copy(color = Color.White)) } } }
         else if ((store.platform.hasTouch || desk) && player.showing && controls && (!menu || (quick != null && panel == null)) && error == null) TouchControls(
             s.title, episode, player, { if (aim >= 0) aim else player.positionMs }, skips, s.index > 0, hasNext, prefs.step,
             onBack = { nav.pop() }, onSeek = { aim = -1; seek(it); touched++ }, onStep = { step(it) }, onToggle = { toggle(); touched++ }, onTurn = { if (mine()) go(s.index + it) }, onHold = { touched++ },
@@ -445,7 +599,9 @@ fun PlayerScreen(s: Screen.Play, nav: Nav) {
         LaunchedEffect(inBar, controls) { if (inBar && controls) bar.take() }
         val opening = error == null && (streams == null || !player.showing)
         // The small window (the next episode coming, say): the dots alone, not the page made for a whole screen.
-        if (opening && small) Busy(Modifier.align(Alignment.Center)) else if (opening) Opening(s, episode, streams, attempt, tried, menu, away, looking, player, s.art ?: details?.background, store.found(s.title)?.imdb ?: details?.ids?.get("imdb")) else if (error == null && player.buffering) Busy(Modifier.align(Alignment.Center))
+        if (opening && small) Busy(Modifier.align(Alignment.Center)) else if (opening) Opening(s, episode, streams, attempt, tried, menu, away, looking || waitingLate != null, player, s.art ?: details?.background, store.found(s.title)?.imdb ?: details?.ids?.get("imdb"),
+            // With a mouse or a touch, any of them is played at once; a television chooses below.
+            if (store.platform.hasTouch || desk) { i -> if (i != attempt.stream) { error = null; tried.clear(); streams?.let { start(it, Attempt(i, false), maxOf(player.positionMs, lastAt), true) } } } else null) else if (error == null && player.buffering) Busy(Modifier.align(Alignment.Center))
         if ((store.platform.hasTouch || desk) && (opening || error != null) && !menu && !small) Box(Modifier.align(Alignment.TopStart).padding(top = store.platform.topBar).safeDrawingPadding().padding(start = 16.dp, top = 12.dp, end = 12.dp, bottom = 12.dp).pressable(25.dp) { nav.pop() }.background(Color(0x80101216), RoundedCornerShape(25.dp)).size(50.dp), Alignment.Center) { Icon(Icons.back, 22.dp, Color.White) }
         if (showStats && !small && !opening && error == null && !menu) {
             val seen = if (desk) Seen.Desk else if (store.platform.isTv || !store.platform.hasTouch) Seen.Tv else Seen.Phone
@@ -453,6 +609,10 @@ fun PlayerScreen(s: Screen.Play, nav: Nav) {
             val at = if (seen == Seen.Tv) Modifier.align(Alignment.TopEnd).safeDrawingPadding().padding(top = 32.dp, end = 40.dp)
                 else Modifier.align(Alignment.TopStart).padding(top = store.platform.topBar).safeDrawingPadding().padding(start = 16.dp, top = 70.dp)
             TorrentCard(torrentStats, player.buffering, seen, small = statsSmall, modifier = at)
+        }
+        androidx.compose.animation.AnimatedVisibility(ratingUp && !small && error == null, Modifier.align(Alignment.TopStart).padding(top = store.platform.topBar).safeDrawingPadding().padding(start = if (LocalWide.current) 48.dp else 24.dp, top = 84.dp),
+            enter = androidx.compose.animation.fadeIn(tween(400)) + androidx.compose.animation.slideInHorizontally(tween(400)) { -it / 4 }, exit = androidx.compose.animation.fadeOut(tween(400))) {
+            rated.first?.let { RatingMark(it) }
         }
         if (fast) Txt("2x", type.row.copy(color = Color.White), Modifier.align(Alignment.TopCenter).padding(top = 60.dp).background(Color(0xCC000000), RoundedCornerShape(16.dp)).padding(horizontal = 18.dp, vertical = 10.dp))
         if (!menu && !opening && error == null && !locked && !small) {
@@ -485,14 +645,14 @@ fun PlayerScreen(s: Screen.Play, nav: Nav) {
         }
         Slides(panel) { tab, slide ->
             PlayerPanel(
-                tab, { panel = it; lastPanel = it }, s, player, looking, stage < 2, streams, pick, attempt.software, delayMs, store.found(s.title) ?: details?.ids?.get("imdb")?.let { Match(it, "", null, isFilm) }, isFilm,
+                tab, { panel = it; lastPanel = it }, s, player, looking || gathering != null, stage < 2, streams, pick, attempt.software, delayMs, store.found(s.title) ?: details?.ids?.get("imdb")?.let { Match(it, "", null, isFilm) }, isFilm,
                 PanelActions(
                     onSubtitle = { t -> chosenSubtitle = true; player.selectSubtitle(t?.id); nav.subtitle = t?.label ?: "" },
                     onOnline = { add(it, "online") },
                     onFile = { if (!store.platform.pickSubtitle { f -> add(f, "file") }) store.notice = tr("This device has nothing to choose a file with") },
                     onAudio = { t -> chosenAudio = true; player.selectAudio(t.id); store.setPrefs { it.copy(audio = t.label) } },
                     onDelay = { delayMs = it.coerceIn(-30_000, 30_000); player.delaySubtitles(delayMs) },
-                    onStream = { i -> val at = player.positionMs; error = null; panel = null; tried.clear(); streams?.let { start(it, Attempt(i, false), at, true) } },
+                    onStream = { i -> val at = player.positionMs; error = null; panel = null; tried.clear(); gathering?.cancel(); streams?.let { start(it, Attempt(i, false), at, true) } },
                     onSoftware = { val at = player.positionMs; error = null; panel = null; tried.clear(); streams?.let { start(it, Attempt(pick, !attempt.software), at, true) } },
                     onEpisode = { if (mine()) go(it) },
                     onElsewhere = { streams?.links?.getOrNull(pick)?.let { l -> player.pause(); if (!store.platform.playElsewhere(l, streams?.subtitles.orEmpty(), s.title.name, player.positionMs, null) { at, of -> if (at > 0 && of > 0) player.seekTo(at) }) store.notice = tr("There is no other player here") } },
@@ -514,9 +674,47 @@ private fun UpNext(e: Episode, d: Details?, left: Int, modifier: Modifier, onPla
     }
 }
 
+/** Paused a while: what is playing, on a shade from the left. A show's logo where it has one, else its name; the episode and what happens in it. */
+@Composable
+private fun Resting(t: Title, e: Episode, d: Details?, rated: Pair<String?, String?>, look: EpisodeLook?, film: Boolean) {
+    val type = LocalType.current; val wide = LocalWide.current
+    val dark = remember { androidx.compose.ui.graphics.Shadow(Color(0xCC000000), Offset(0f, 1f), 8f) }
+    Box(Modifier.fillMaxSize().background(Brush.horizontalGradient(0f to Color(0xE6000000), .5f to Color(0x99000000), 1f to Color(0x26000000)))) {
+        Column(Modifier.align(Alignment.CenterStart).safeDrawingPadding().padding(start = if (wide) 72.dp else 32.dp, end = 32.dp).widthIn(max = if (wide) 640.dp else 480.dp)) {
+            Txt(tr("You're watching"), type.label.copy(color = Color.White.copy(alpha = .75f), shadow = dark))
+            val logo = rated.second
+            var noLogo by remember(logo) { mutableStateOf(logo == null) }
+            if (!noLogo) coil3.compose.AsyncImage(logo, t.name, Modifier.padding(top = 16.dp).height(if (wide) 88.dp else 60.dp).widthIn(max = if (wide) 380.dp else 260.dp),
+                alignment = Alignment.CenterStart, contentScale = androidx.compose.ui.layout.ContentScale.Fit, onError = { noLogo = true })
+            else Txt(t.name, (if (wide) type.hero else type.title).copy(color = Color.White, shadow = dark), Modifier.padding(top = 12.dp), 2)
+            if (film) Meta(d?.title ?: t, d?.minutes, Modifier.padding(top = 18.dp), rated.first)
+            else {
+                place(e.season, e.number)?.let { Txt(it, type.label.copy(color = Color.White.copy(alpha = .85f), shadow = dark), Modifier.padding(top = 20.dp)) }
+                (ownTitle(e.name, e.number) ?: look?.name)?.takeIf { it != t.name }?.let { Txt(it, (if (wide) type.title else type.row).copy(color = Color.White, shadow = dark), Modifier.padding(top = 6.dp), 2) }
+            }
+            // An episode's own story, else TMDB's for it, else the show's: most Asian dramas' episodes have none of their own.
+            listOfNotNull(if (film) null else e.plot, if (film) null else look?.plot, d?.plot).firstOrNull { it.isNotBlank() }?.let { Txt(it, type.body.copy(color = Color.White.copy(alpha = .85f), shadow = dark), Modifier.padding(top = 12.dp), if (wide) 4 else 3) }
+        }
+    }
+}
+
+/** Its age rating as it starts, top left: a mark of the accent's colour beside it. */
+@Composable
+private fun RatingMark(rating: String) {
+    val type = LocalType.current
+    val dark = remember { androidx.compose.ui.graphics.Shadow(Color(0xCC000000), Offset(0f, 1f), 8f) }
+    Row(Modifier.height(IntrinsicSize.Min)) {
+        Box(Modifier.width(3.dp).fillMaxHeight().background(Ink.pandan, RoundedCornerShape(2.dp)))
+        Column(Modifier.padding(start = 12.dp)) {
+            Txt(tr("Age rating"), type.small.copy(color = Color.White.copy(alpha = .8f), shadow = dark))
+            Txt(rating, type.title.copy(color = Color.White, shadow = dark))
+        }
+    }
+}
+
 /** Before the picture: the title's own art from edge to edge, and each stream with what is known of it. Covers the video until it shows. */
 @Composable
-private fun Opening(s: Screen.Play, e: Episode, streams: Streams?, attempt: Attempt, tried: Set<Attempt>, menu: Boolean, away: Boolean, looking: Boolean, player: Player, art: String?, imdb: String?) {
+private fun Opening(s: Screen.Play, e: Episode, streams: Streams?, attempt: Attempt, tried: Set<Attempt>, menu: Boolean, away: Boolean, looking: Boolean, player: Player, art: String?, imdb: String?, onPick: ((Int) -> Unit)? = null) {
     val store = LocalStore.current; val type = LocalType.current; val wide = LocalWide.current
     // A wide picture: the source's own, else the one known by the title's id; the poster where there is neither.
     val poster = s.title.poster
@@ -526,7 +724,7 @@ private fun Opening(s: Screen.Play, e: Episode, streams: Streams?, attempt: Atte
     val source = s.title.source.substringAfter('/')
     val links = streams?.links.orEmpty()
     val reach = remember(streams) { mutableStateMapOf<Int, Reach>() }
-    // The one that opens tells by itself, as its playlist or first bytes come; the others are asked meanwhile, three at a time.
+    // The one that opens tells by itself, as its playlist or first bytes come (one already found there stays so); the others are asked meanwhile, three at a time.
     val answered by remember(attempt) { derivedStateOf { player.durationMs > 0 || player.bufferedMs > 0 } }
     LaunchedEffect(streams) {
         if (links.size < 2 || away) return@LaunchedEffect
@@ -547,7 +745,7 @@ private fun Opening(s: Screen.Play, e: Episode, streams: Streams?, attempt: Atte
                 when {
                     away -> tr("Playing in another app")
                     store.torrents.doing != null -> store.torrents.doing!!
-                    looking -> store.asking ?: tr("Its own didn't play. Looking in other sources")
+                    looking -> store.asking ?: store.lateAsking ?: tr("Its own didn't play. Looking in other sources")
                     streams == null -> store.asking ?: tr("Asking {1} for streams", source)
                     attempt.software -> tr("Switching to software decoding")
                     tried.isNotEmpty() -> tr("That one didn't play. Trying the next")
@@ -559,7 +757,7 @@ private fun Opening(s: Screen.Play, e: Episode, streams: Streams?, attempt: Atte
             Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
             val from = (attempt.stream - 1).coerceIn(0, (links.size - rows).coerceAtLeast(0))
             Column(Modifier.padding(top = 22.dp), Arrangement.spacedBy(6.dp)) {
-                for (i in from until minOf(from + rows, links.size)) StreamLine(links[i], i == attempt.stream, i != attempt.stream && tried.any { it.stream == i }, if (i == attempt.stream) (if (answered) Reach.Yes else Reach.Asking) else reach[i])
+                for (i in from until minOf(from + rows, links.size)) StreamLine(links[i], i == attempt.stream, i != attempt.stream && tried.any { it.stream == i }, if (i == attempt.stream) (if (answered || reach[i] == Reach.Yes) Reach.Yes else Reach.Asking) else reach[i], onPick?.let { p -> { p(i) } })
             }
             Txt(if (links.size > 1 && !menu) listOfNotNull(tr("{1} of {2}", attempt.stream + 1, links.size), if (store.platform.isTv) tr("Press down to choose") else null).joinToString("  ·  ") else "", type.small.copy(color = Ink.ivory.copy(alpha = .6f)), Modifier.padding(top = 12.dp))
             }
@@ -568,11 +766,11 @@ private fun Opening(s: Screen.Play, e: Episode, streams: Streams?, attempt: Atte
 }
 
 @Composable
-private fun StreamLine(l: Stream, on: Boolean, gone: Boolean, reach: Reach?) {
+private fun StreamLine(l: Stream, on: Boolean, gone: Boolean, reach: Reach?, onClick: (() -> Unit)? = null) {
     val type = LocalType.current
     val ink = if (on) Ink.ivory else Ink.ivory.copy(alpha = if (gone) .45f else .7f)
     Row(
-        Modifier.fillMaxWidth().height(42.dp).background(if (on) Color(0xE6222530) else Color(0xB3101216), RoundedCornerShape(12.dp)).padding(horizontal = 16.dp),
+        Modifier.fillMaxWidth().height(42.dp).then(if (onClick != null) Modifier.pressable(12.dp, onClick = onClick) else Modifier).background(if (on) Color(0xE6222530) else Color(0xB3101216), RoundedCornerShape(12.dp)).padding(horizontal = 16.dp),
         Arrangement.spacedBy(14.dp), Alignment.CenterVertically,
     ) {
         Txt(l.name, type.label.copy(color = ink), Modifier.weight(1f))
@@ -652,7 +850,8 @@ private fun BoxScope.TouchControls(
         Round(Icons.people, tr("Watch party")) { onParty(PartyView.Room) }
         if (store.party.active) Round(Icons.chat, tr("Chat")) { onParty(PartyView.Chat) }
         if (store.platform.canFloat && (wide || !store.party.active)) Round(Icons.float, tr("Picture in picture"), onClick = onFloat)
-        if (!desk) { Round(Icons.turn, tr("Turn the screen"), onClick = onRotate); Round(Icons.lock, tr("Lock"), onClick = onLock) }
+        if (!desk) Round(Icons.turn, tr("Turn the screen"), onClick = onRotate)
+        Round(Icons.lock, tr("Lock"), onClick = onLock)
     }
     // With a mouse they are in the bar below, as players on a computer have them; the picture stays clear but for a paused one's sign.
     if (desk) { if (!player.playing && !player.buffering) Box(Modifier.align(Alignment.Center).background(Color(0x66000000), androidx.compose.foundation.shape.CircleShape).size(72.dp), Alignment.Center) { Icon(Icons.play, 38.dp, Color.White) } }

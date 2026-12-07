@@ -57,7 +57,7 @@ internal class IosSaver {
                                 val type = h["content-type"].orEmpty().lowercase()
                                 if (have == 0L && "mpegurl" in type) { list = true; false } else {
                                     if (have == 0L && ("text/html" in type || "application/json" in type)) throw SaveError(tr("The server answered with a page rather than a video"), stale = true)
-                                    ext = when { "matroska" in type || url.substringBefore('?').endsWith(".mkv", true) -> "mkv"; "webm" in type -> "webm"; else -> "mp4" }
+                                    ext = fileEnd(type, url)
                                     val from = if (code == 206) have else 0
                                     total = h["content-range"]?.substringAfter('/')?.toLongOrNull() ?: h["content-length"]?.toLongOrNull()?.let { it + from } ?: -1
                                     // Another file than the one that was begun.

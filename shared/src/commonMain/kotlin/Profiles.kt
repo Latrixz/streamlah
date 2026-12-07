@@ -21,7 +21,7 @@ data class Profile(
     val room: Room? = null, val accent: Accent? = null,
     /** Locked with a password of letters and digits rather than four digits; [pin] holds its hash either way. */
     val password: Boolean = false,
-    /** Has extensions, lists and add-ons of its own, kept in [kitFile]; otherwise it shares those of every profile that doesn't. Not synced: extensions aren't. */
+    /** Has extensions, lists and add-ons of its own, kept in [kitFile]; otherwise it shares those of every profile that doesn't. Not synced itself: its extensions sync where it has its own on the other device too. */
     val ownExtensions: Boolean = false,
 ) {
     val locked get() = pin != null
@@ -35,10 +35,11 @@ data class Shelf(
     val library: List<Title> = emptyList(), val history: List<Progress> = emptyList(),
     val marks: Map<String, Map<String, Float>> = emptyMap(), val searches: List<String> = emptyList(),
     val collections: List<OwnList> = emptyList(),
+    val music: MusicSaved = MusicSaved(),
 )
 fun shelfFile(id: String) = "shelf-$id.json"
-fun Saved.shelf() = Shelf(library, history, marks, searches, collections)
-fun Saved.with(s: Shelf) = copy(library = s.library, history = s.history, marks = s.marks, searches = s.searches, collections = s.collections)
+fun Saved.shelf() = Shelf(library, history, marks, searches, collections, music)
+fun Saved.with(s: Shelf) = copy(library = s.library, history = s.history, marks = s.marks, searches = s.searches, collections = s.collections, music = s.music)
 
 /** What brings titles: the extensions, their lists, the add-ons and Nuvio lists. That of the profile in use is in [Saved]; the others' are in files. */
 @Serializable

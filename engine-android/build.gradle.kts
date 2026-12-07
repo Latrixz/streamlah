@@ -3,7 +3,7 @@ plugins { id("com.android.library") }
 android {
     namespace = "dev.akash.cs3engine.android"
     compileSdk = 37
-    defaultConfig { minSdk = 23; consumerProguardFiles("consumer-rules.pro") }
+    defaultConfig { minSdk = 23; consumerProguardFiles("consumer-rules.pro"); testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner" }
     compileOptions { sourceCompatibility = JavaVersion.VERSION_17; targetCompatibility = JavaVersion.VERSION_17; isCoreLibraryDesugaringEnabled = true }
 }
 kotlin { compilerOptions {
@@ -26,4 +26,6 @@ dependencies {
     // Extensions that draw their settings with Compose use CloudStream's Material 3 (StreamPlay's CsSettingsDialog).
     // Of the app's Compose version (1.12): only there for them, so kept whole by consumer-rules.pro.
     implementation("androidx.compose.material3:material3:1.5.0")
+    androidTestImplementation("androidx.test:runner:1.7.0")
+    androidTestImplementation("junit:junit:4.13.2")
 }

@@ -49,7 +49,17 @@ class Scripts(base: OkHttpClient) {
     suspend fun nuvio(polyfill: String, code: String, id: String, settings: String, tmdbKey: String, call: String, timeoutMs: Long) = runner.nuvio(polyfill, code, id, settings, tmdbKey, call, timeoutMs)
 }
 
+/** Whether bytes read back as UTF-8 text, nothing lost. */
+internal fun ByteArray.isText() = runCatching { Charsets.UTF_8.newDecoder().decode(java.nio.ByteBuffer.wrap(this)) }.isSuccess
+
 private fun java.net.InetAddress.ofThisNetwork() = isLoopbackAddress || isSiteLocalAddress || isLinkLocalAddress || isAnyLocalAddress || (address.size == 16 && address[0].toInt() and 0xfe == 0xfc)
+
+/** A body as a script asked for it: as base64 (a file), in a charset of its own (gbk), else as UTF-8. */
+internal fun bodyText(bytes: ByteArray, how: String?, charset: String?): String = when {
+    how == "base64" -> java.util.Base64.getEncoder().encodeToString(bytes)
+    charset != null -> runCatching { String(bytes, java.nio.charset.Charset.forName(charset)) }.getOrElse { bytes.decodeToString() }
+    else -> bytes.decodeToString()
+}
 
 /** A script's requests, with cookies that last as long as it runs. */
 internal class Web(private val client: OkHttpClient) {
@@ -65,6 +75,7 @@ internal class Web(private val client: OkHttpClient) {
         var url = o.s("url").orEmpty().toHttpUrlOrNull() ?: throw IOException("Not an address")
         var method = (o.s("method") ?: "GET").uppercase()
         var body = o.s("body")
+        var bytes = o.s("bodyBase64")?.let { runCatching { kotlin.io.encoding.Base64.decode(it) }.getOrNull() }
         val headers = (o["headers"] as? JsonObject)?.mapNotNull { (k, v) -> (v as? JsonPrimitive)?.contentOrNull?.let { k to it } }.orEmpty().filter { !it.first.equals("accept-encoding", true) }
         val follow = o.s("follow") != "false"
         var hops = 0
@@ -72,8 +83,9 @@ internal class Web(private val client: OkHttpClient) {
             if (closed) throw IOException("closed")
             // Written as a number, an address isn't looked up.
             if (Regex("[0-9.]+|.*:.*").matches(url.host) && java.net.InetAddress.getByName(url.host).ofThisNetwork()) throw IOException("${url.host} is of this network")
-            val kind = headers.firstOrNull { it.first.equals("content-type", true) }?.second?.toMediaTypeOrNull()
-            val payload = if (method == "GET" || method == "HEAD") null else (body ?: "").toByteArray().toRequestBody(kind)
+            // As Nuvio's: a form when a POST doesn't say, JSON for the others.
+            val kind = (headers.firstOrNull { it.first.equals("content-type", true) }?.second ?: if (method == "POST") "application/x-www-form-urlencoded" else "application/json").toMediaTypeOrNull()
+            val payload = if (method == "GET" || method == "HEAD") null else (bytes ?: (body ?: "").toByteArray()).toRequestBody(kind)
             val jar = synchronized(cookies) { cookies[url.host]?.entries?.joinToString("; ") { "${it.key}=${it.value}" } }
             val r = Request.Builder().url(url).method(method, payload).apply {
                 headers.forEach { (k, v) -> runCatching { header(k, v) } }
@@ -86,12 +98,14 @@ internal class Web(private val client: OkHttpClient) {
                 call.execute().use { a ->
                     synchronized(cookies) { okhttp3.Cookie.parseAll(a.request.url, a.headers).forEach { c -> cookies.getOrPut(url.host) { LinkedHashMap() }[c.name] = c.value } }
                     val next = a.header("Location")?.let { url.resolve(it) }
-                    if (a.code in 300..399 && next != null && follow && hops < 6) { hops++; url = next; if (a.code in 301..303 && method != "HEAD") { method = "GET"; body = null }; return@use null }
+                    if (a.code in 300..399 && next != null && follow && hops < 6) { hops++; url = next; if (a.code in 301..303 && method != "HEAD") { method = "GET"; body = null; bytes = null }; return@use null }
                     val media = a.body.contentType()?.let { it.type == "video" || it.type == "audio" || "${it.type}/${it.subtype}" in setOf("application/octet-stream", "application/x-matroska", "application/zip") } == true
                     val most = if (media) 1 shl 20 else 8 shl 20
-                    val text = a.body.byteStream().let { s -> val b = java.io.ByteArrayOutputStream(); val part = ByteArray(16384); while (b.size() < most) { val n = s.read(part, 0, minOf(part.size, most - b.size())); if (n < 0) break; b.write(part, 0, n) }; b.toByteArray().decodeToString() }
+                    val raw = a.body.byteStream().let { s -> val b = java.io.ByteArrayOutputStream(); val part = ByteArray(16384); while (b.size() < most) { val n = s.read(part, 0, minOf(part.size, most - b.size())); if (n < 0) break; b.write(part, 0, n) }; b.toByteArray() }
                     return buildJsonObject {
-                        put("ok", a.isSuccessful); put("status", a.code); put("statusText", a.message); put("url", url.toString()); put("redirected", hops > 0); put("body", text)
+                        put("ok", a.isSuccessful); put("status", a.code); put("statusText", a.message); put("url", url.toString()); put("redirected", hops > 0); put("body", bodyText(raw, o.s("as"), o.s("charset")))
+                        // Bytes that aren't text are given as they are too, for arrayBuffer().
+                        if (!raw.isText()) put("bodyBase64", kotlin.io.encoding.Base64.encode(raw))
                         putJsonObject("headers") { a.headers.names().forEach { n -> put(n.lowercase(), a.header(n)) } }
                     }.toString()
                 }

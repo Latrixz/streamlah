@@ -12,3 +12,4 @@ desktopApp/native/
 iosApp/native/
 .deps/
 dist/
+tools/lnreader/node_modules/

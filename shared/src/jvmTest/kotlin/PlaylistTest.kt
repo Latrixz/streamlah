@@ -27,4 +27,9 @@ class PlaylistTest {
         assertEquals("VIDEO", directStreams(c[2].title.url).links[0].type)
         assertEquals(LIVE, c[0].title.source); assertEquals("Live", c[0].title.type)
     }
+
+    @Test fun flags() {
+        assertEquals("\uD83C\uDDF8\uD83C\uDDEC", flagOf("sg")); assertEquals(flagOf("GB"), flagOf("uk")); assertEquals("", flagOf("x1"))
+        assertEquals("sg", iptvCountry(IPTV_ORG + "sg.m3u")); assertEquals(null, iptvCountry("https://a/b.m3u"))
+    }
 }

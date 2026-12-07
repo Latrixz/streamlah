@@ -87,7 +87,22 @@ class DesktopPlatform(private val dir: File, private val engineJars: File, priva
     private val waiting = ConcurrentHashMap<Int, CompletableDeferred<String>>()
     private var process: Process? = null
 
+    /** CloudStream extensions' settings, as the engine keeps them; what comes from elsewhere goes in before it starts. */
+    private val prefFiles by lazy {
+        val at = File(dir, "engine/shared_prefs")
+        PrefFiles({ at.list()?.toList().orEmpty() }, { n -> File(if ('/' in n) dir else at, n.substringAfterLast('/')).takeIf { it.isFile }?.readText(Charsets.ISO_8859_1) },
+            { n, t -> val f = File(if ('/' in n) dir else at, n.substringAfterLast('/')); f.parentFile.mkdirs(); f.writeText(t, Charsets.ISO_8859_1) }, "/engine-prefs-waiting.json")
+    }
+    override suspend fun extensionPrefs() = withContext(Dispatchers.IO) { runCatching { prefFiles.all() }.getOrNull() }
+    override suspend fun setExtensionPrefs(store: String, values: Map<String, String?>): Boolean {
+        // The engine running sets them itself, so the extension has them at once; else they go into its files before it starts.
+        if (process?.isAlive == true && prefsTaken(runCatching { engine(setPrefsCall(store, values)) }.getOrDefault(""))) {
+            withContext(Dispatchers.IO) { synchronized(this@DesktopPlatform) { runCatching { prefFiles.applied(store, values.keys) } } }; return true
+        }
+        return withContext(Dispatchers.IO) { synchronized(this@DesktopPlatform) { prefFiles.set(store, values, process?.isAlive == true) } }
+    }
     @Synchronized private fun process(): Process = process?.takeIf { it.isAlive } ?: run {
+        runCatching { prefFiles.beforeStart() }
         // A packaged app has no java of its own to call: it starts itself as the engine.
         val java = File(System.getProperty("java.home"), if (System.getProperty("os.name").startsWith("Win")) "bin/java.exe" else "bin/java")
         // The launcher itself: on Linux the process says it is java, and the launcher is bin/StreamLah beside lib/app/resources.
@@ -176,7 +191,9 @@ class DesktopPlatform(private val dir: File, private val engineJars: File, priva
     private val writing = Any()
     override fun now() = System.currentTimeMillis()
     override fun today() = java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US).format(java.util.Date())
+    override fun todayAt() = java.text.SimpleDateFormat("yyyy-MM-dd-HH-mm-ss", java.util.Locale.US).format(java.util.Date())
     override val language: String get() = java.util.Locale.getDefault().toLanguageTag()
+    override val voice: Voice? by lazy { OnlineVoice(desktopVoice(), DesktopSound(), File(System.getProperty("java.io.tmpdir"), "streamlah-voice")) { java.util.Locale.getDefault().toLanguageTag() } }
     override val hour get() = java.util.Calendar.getInstance().get(java.util.Calendar.HOUR_OF_DAY)
     private val backs = mutableStateListOf<() -> Unit>()
     fun back() { backs.lastOrNull()?.invoke() }
@@ -226,6 +243,8 @@ class DesktopPlatform(private val dir: File, private val engineJars: File, priva
         w.setLocation(was.x + at.x - mouse.x, was.y + at.y - mouse.y)
     }
     override fun playElsewhere(stream: Stream, subtitles: List<Subtitle>, title: String, atMs: Long, player: String?, onBack: (Long, Long) -> Unit) = false
+    private val music by lazy { MpvAudio({ JvmMpv.make() }, "StreamLah/$APP_VERSION", desktopControls()) }
+    override fun audio(): AudioOut? = music
     override val buffers = listOf(100, 200, 400, 800)
     override val metered = false
     // TorrServer, beside the app as a program of its own (tools/torrserver.sh puts it in native/): on a free port of this
@@ -377,7 +396,8 @@ mv "$home" "$home.old" && /usr/bin/ditto "${app.path}" "$home" && rm -rf "$home.
     private suspend fun engineAsk(method: String, params: JsonObject): JsonObject = Json.parseToJsonElement(engine(buildJsonObject { put("id", 1); put("method", method); put("params", params) }.toString())).jsonObject
     override val own = OwnScreens(scope, ::engineAsk)
     init { watchWindow() }
-    init { own.onCopy = { t -> runCatching { java.awt.Toolkit.getDefaultToolkit().systemClipboard.setContents(java.awt.datatransfer.StringSelection(t), null) } } }
+    init { own.onCopy = { copy(it) } }
+    override fun copy(text: String) = runCatching { java.awt.Toolkit.getDefaultToolkit().systemClipboard.setContents(java.awt.datatransfer.StringSelection(text), null) }.isSuccess
     override val notes: Map<String, String> get() = own.notes
     override fun showNotes(path: String) { own.notes.remove(path); own.open(path) }
     override suspend fun showSupport(path: String) = (path in own.notes).also { if (it) showNotes(path) }

@@ -34,6 +34,13 @@ object Lang {
     }
 }
 
+/** [s] as it is said in another language than the app's ("ta"): to be read aloud in that language's voice. */
+suspend fun phraseIn(code: String, s: String): String {
+    val c = code.substringBefore('-').lowercase().let { if (it == "zh" && code.contains("hant", true)) "zh-Hant" else it }
+    if (c == "en") return s
+    return runCatching { Json.decodeFromString<Map<String, String>>(com.streamlah.res.Res.readBytes("files/lang/$c.json").decodeToString())[s] }.getOrNull() ?: s
+}
+
 /** [s] in the language of the app; {1}, {2} are what is put in it. */
 fun tr(s: String, vararg a: Any?): String {
     val t = Lang.words[s] ?: s
@@ -44,7 +51,8 @@ fun counted(n: Int, what: String) = if (n == 1) tr("{1} $what", n) else tr("{1} 
 
 /** Words that are data in the code and are said on the screen: the languages have these, too. */
 fun spokenData(): Set<String> = genres.keys + animeGenres + exploreLanguages.values + languagesOf.keys + encodings.keys + kinds.map { it.first } + phrases +
-    listOf("episode", "chapter", "extension", "source", "scraper", "catalog", "title", "stream", "list", "channel").flatMap { listOf("{1} $it", "{1} ${it}s") } + listOf("Completed", "Ongoing", "Released", "Ended", "Returning Series", "Not out yet", "Canceled", "In Production", "Post Production", "Planned", "Live", "Anime", "Me", "The system's", "Another address", "Multi-language", "All languages", "Other") +
-    Tab.entries.map { it.word } + Panel.entries.map { it.word } + Fit.entries.map { it.word } + Graphics.entries.map { it.word } + Reading.entries.map { it.word } + Names.entries.map { it.word } + Dock.entries.map { it.word } + Room.entries.map { it.word } + Accent.entries.map { it.word } +
+    listOf("episode", "chapter", "extension", "source", "scraper", "catalog", "title", "stream", "list", "channel", "album", "track", "follower").flatMap { listOf("{1} $it", "{1} ${it}s") } + listOf("Completed", "Ongoing", "Released", "Ended", "Returning Series", "Not out yet", "Canceled", "In Production", "Post Production", "Planned", "Live", "Anime", "Me", "The system's", "Another address", "Multi-language", "All languages", "Other") +
+    Tab.entries.map { it.word } + Panel.entries.map { it.word } + Fit.entries.map { it.word } + Graphics.entries.map { it.word } + Reading.entries.map { it.word } + Paper.entries.map { it.word } + Names.entries.map { it.word } + Dock.entries.map { it.word } + Room.entries.map { it.word } + Accent.entries.map { it.word } +
     Hide.entries.flatMap { listOf(it.word, it.more) } + Swipe.entries.map { it.word } + Tint.entries.map { it.word } + Edge.entries.map { it.word } + Letters.entries.map { it.word } + SkipKind.entries.map { it.word } + Reach.entries.map { it.word } + Part.entries.map { it.word } +
-    Kindof.entries.map { it.word } + PartyProblem.entries.map { it.said } + SubtitlePlace.entries.map { it.more } + Tracker.entries.map { it.more } + OnList.entries.map { it.word } + ServerKind.Smb.word + TorrentStage.entries.map { it.word } + playerGroups()
+    Kindof.entries.map { it.word } + listOf("This is how your novels will sound.") + PartyProblem.entries.map { it.said } + SubtitlePlace.entries.map { it.more } + Tracker.entries.map { it.more } + OnList.entries.map { it.word } + ServerKind.Smb.word + TorrentStage.entries.map { it.word } + playerGroups() +
+    MusicKind.entries.map { it.word } + Repeat.entries.map { it.word } + audiusGenres + radioTags.map(::radioTagWord)

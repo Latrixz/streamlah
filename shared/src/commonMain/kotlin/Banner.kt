@@ -171,7 +171,7 @@ fun Banner(titles: List<Title>, nav: Nav, edge: Dp, modifier: Modifier = Modifie
     }
     if (wide) Column(modifier.then(keys).fillMaxWidth().height(if (LocalStore.current.platform.hasWindow) 356.dp else 268.dp).padding(start = edge, end = edge, bottom = 22.dp), Arrangement.Bottom) {
         Txt(t.name, type.hero, line(0).fillMaxWidth(.6f), 2)
-        Meta(details?.title ?: t, details?.minutes, line(1).padding(top = 10.dp))
+        Meta(details?.title ?: t, details?.minutes, line(1).padding(top = 10.dp), details?.rating)
         // Room for it while it is asked for: the name stays where it is.
         if (details == null || story != null) Box(line(2).padding(top = 10.dp).fillMaxWidth(.5f).height(44.dp)) { if (story != null) Txt(story, type.body.copy(color = Ink.ivory.copy(alpha = .78f)), maxLines = 2) }
         Row(Modifier.padding(top = 16.dp), Arrangement.spacedBy(20.dp), Alignment.CenterVertically) {
@@ -181,7 +181,7 @@ fun Banner(titles: List<Title>, nav: Nav, edge: Dp, modifier: Modifier = Modifie
                     drawContent()
                 }.background(Ink.pandan, RoundedCornerShape(24.dp)).height(46.dp).padding(horizontal = 20.dp),
                 Arrangement.spacedBy(9.dp), Alignment.CenterVertically,
-            ) { val read = t.type == MangaParts.KIND; Icon(if (read) Icons.book else Icons.play, 18.dp, Ink.on); Txt(if (read) tr("Read") else tr("Watch"), type.label.copy(color = Ink.on)) }
+            ) { val read = t.read; Icon(if (read) Icons.book else Icons.play, 18.dp, Ink.on); Txt(if (read) tr("Read") else tr("Watch"), type.label.copy(color = Ink.on)) }
             dots(Modifier)
         }
     } else BoxWithConstraints(modifier.then(keys).fillMaxWidth()) {
@@ -220,7 +220,7 @@ fun Banner(titles: List<Title>, nav: Nav, edge: Dp, modifier: Modifier = Modifie
                 for (a in about) Txt(a, type.small.copy(color = Ink.ivory.copy(alpha = .88f)), Modifier.background(Ink.ivory.copy(alpha = .12f), RoundedCornerShape(10.dp)).border(1.dp, Ink.ivory.copy(alpha = .14f), RoundedCornerShape(10.dp)).padding(horizontal = 9.dp, vertical = 3.dp))
             }
             Row(Modifier.padding(top = 14.dp), Arrangement.spacedBy(10.dp), Alignment.CenterVertically) {
-                Row(Modifier.background(Ink.pandan, RoundedCornerShape(23.dp)).height(46.dp).padding(horizontal = 20.dp), Arrangement.spacedBy(9.dp), Alignment.CenterVertically) { val read = t.type == MangaParts.KIND; Icon(if (read) Icons.book else Icons.play, 18.dp, Ink.on); Txt(if (read) tr("Read") else tr("Watch"), type.label.copy(color = Ink.on)) }
+                Row(Modifier.background(Ink.pandan, RoundedCornerShape(23.dp)).height(46.dp).padding(horizontal = 20.dp), Arrangement.spacedBy(9.dp), Alignment.CenterVertically) { val read = t.read; Icon(if (read) Icons.book else Icons.play, 18.dp, Ink.on); Txt(if (read) tr("Read") else tr("Watch"), type.label.copy(color = Ink.on)) }
                 // Saves as the title's own page does: My list at once, and the person's collections offered.
                 val kept = store.kept(t)
                 Box(Modifier.pressable(23.dp) { nav.saveTo = t }.size(46.dp).glassy(CircleShape), Alignment.Center) { Icon(if (kept) Icons.check else Icons.plus, 18.dp, if (kept) Ink.pandan else Ink.ivory) }

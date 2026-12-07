@@ -5,7 +5,7 @@ import kotlinx.serialization.Serializable
 
 @Serializable @Immutable
 data class Repo(val url: String, val name: String, val iconUrl: String? = null, val plugins: List<PluginInfo> = emptyList(), /** What the list says it is. */ val description: String? = null,
-    /** Of Tachiyomi (Mihon) manga extensions. */ val manga: Boolean = false, /** Of SkyStream's plugins. */ val sky: Boolean = false)
+    /** Of Tachiyomi (Mihon) manga extensions. */ val manga: Boolean = false, /** Of SkyStream's plugins. */ val sky: Boolean = false, /** Of LNReader's plugins (novels). */ val novel: Boolean = false)
 
 @Serializable @Immutable
 data class PluginInfo(
@@ -19,7 +19,7 @@ data class PluginInfo(
 @Serializable @Immutable
 data class Source(val name: String, val plugin: String, val lang: String? = null, val hasMainPage: Boolean = false, val sections: List<String> = emptyList(), val iconUrl: String? = null, val types: List<String> = emptyList(), /** A Stremio add-on's address. */ val addon: String? = null,
     /** A Tachiyomi (Mihon) source's id. */ val manga: String? = null, /** What its pictures are asked with. */ val headers: Map<String, String>? = null,
-    /** A SkyStream plugin's. */ val sky: Boolean = false, /** One of the person's own media servers, by its id. */ val server: String? = null) {
+    /** A SkyStream plugin's. */ val sky: Boolean = false, /** One of the person's own media servers, by its id. */ val server: String? = null, /** An LNReader plugin's (novels). */ val novel: Boolean = false) {
     val id get() = "$plugin/$name"
 }
 
@@ -38,6 +38,8 @@ fun listAddresses(input: String, sky: Boolean = false): List<String> {
     // A list is code the app runs: never over plain http, but for one's own network.
     fun safe(u: String) = (if ("://" in u) u else if (home("http://$u")) "http://$u" else "https://$u").let { if (it.startsWith("http://") && !home(it)) "https://" + it.removePrefix("http://") else it }
     // Mihon's and Tachiyomi's links to a list of manga extensions.
+    // LNReader's link to a list of its plugins.
+    Regex("^lnreader://repo/add\\?url=(.+)$", RegexOption.IGNORE_CASE).find(t)?.let { m -> return listAddresses(m.groupValues[1].replace("%3A", ":").replace("%2F", "/")) }
     Regex("^(tachiyomi|mihon)://add-repo\\?url=(.+)$").find(t)?.let { m -> return listAddresses(m.groupValues[2].replace("%3A", ":").replace("%2F", "/")) }
     Regex("^skystream://(.+)$", RegexOption.IGNORE_CASE).find(t)?.let { m -> return listAddresses("https://" + m.groupValues[1].removePrefix("https://").removePrefix("http://")) }
     val link = Regex("^(cloudstreamrepo://|https?://cs\\.repo/\\??)").find(t)
@@ -85,12 +87,14 @@ fun dubTag(dub: List<String>?): String? = listOfNotNull("DUB".takeIf { dub?.cont
     val title: Title, val plot: String?, val background: String?, val tags: List<String>, val minutes: Int?,
     val movieData: String?, val episodes: List<Episode>, val related: List<Title>, val cast: List<Person> = emptyList(),
     val status: String? = null, val airsNext: Boolean = false, val ids: Map<String, String> = emptyMap(),
+    /** Who it is for, as its country rates it ("TV-MA", "M18", "PG-13"); its logo, the name as drawn for it. Where the source says. */
+    val rating: String? = null, val logo: String? = null,
 ) {
     /** The source says it is over, and announces nothing more. */
     val ended get() = status == "Completed" && !airsNext
 }
 
-@Immutable data class Stream(val name: String, val url: String, val quality: Int, val type: String, val headers: Map<String, String>, val drm: Boolean,
+@Serializable @Immutable data class Stream(val name: String, val url: String, val quality: Int, val type: String, val headers: Map<String, String>, val drm: Boolean,
     /** A torrent's file, by its name, where the add-on says which. */ val file: String? = null)
 /**
  * A name as a site wrote it for its own page: "English &nbsp; <i class="fa fa-check"></i> 5" becomes "English 5".
@@ -105,7 +109,7 @@ fun plainLabel(s: String): String {
     return text.replace(Regex("\\s+"), " ").trim().ifEmpty { s.trim() }
 }
 
-@Immutable data class Subtitle(val lang: String, val url: String, val headers: Map<String, String> = emptyMap(), val kind: String? = null, val note: String? = null)
+@Serializable @Immutable data class Subtitle(val lang: String, val url: String, val headers: Map<String, String> = emptyMap(), val kind: String? = null, val note: String? = null)
 @Immutable data class Streams(val links: List<Stream>, val subtitles: List<Subtitle>, /** There are others to look in, not asked yet. */ val more: Boolean = false,
     /** Where the person's own server says it was left (in its other apps); 0 for the start. */ val resumeMs: Long = 0)
 
@@ -139,4 +143,8 @@ data class Saved(
     val servers: List<MediaServer> = emptyList(),
     /** Live TV's playlists (.m3u), by address or kept from a file. */
     val playlists: List<Playlist> = emptyList(),
+    /** The profile's music: liked songs, playlists, artists, played lately. */
+    val music: MusicSaved = MusicSaved(),
+    /** Lists of music sources added by address, and the sources turned on from them. */
+    val musicLists: List<MusicList> = emptyList(), val musicPlugins: List<MusicPlugin> = emptyList(),
 )

@@ -14,6 +14,7 @@ enum class Saved2 { Waiting, Running, Paused, Failed, Done }
     val state: Saved2 = Saved2.Waiting, val dir: String = "", val path: String? = null, val size: Int = 0, /** The stream's name. */ val from: String? = null, val only: Boolean = false, val quality: Int = 0,
     val bytes: Long = 0, val total: Long = -1, val part: Float = 0f, val texts: List<SavedText> = emptyList(), val why: String? = null, val at: Long = 0, val film: Boolean = false,
     /** A manga chapter's pictures, in order. */ val pages: List<String> = emptyList(),
+    /** A song of Music's, kept to play offline. */ val song: Song? = null,
 ) {
     val manga get() = title.type == MangaParts.KIND
     val episode get() = Episode(name, season, number, data, null, null, dub)
@@ -23,7 +24,14 @@ enum class Saved2 { Waiting, Running, Paused, Failed, Done }
 class KeepPlace(val path: String, val label: String, val shared: Boolean = false)
 
 /** What a video's file may end in. */
-internal val videoFileEnds = setOf("mp4", "mkv", "webm", "m4v", "mov", "avi", "ts", "m2ts", "flv", "wmv", "3gp")
+internal val videoFileEnds = setOf("mp4", "mkv", "webm", "m4v", "mov", "avi", "ts", "m2ts", "flv", "wmv", "3gp", "mp3", "m4a", "flac", "ogg", "opus", "wav", "aac")
+/** What a file is, by what its server says it is. */
+internal fun fileEnd(type: String, url: String): String = when {
+    "matroska" in type || url.substringBefore('?').endsWith(".mkv", true) -> "mkv"; "webm" in type -> "webm"
+    "audio/mpeg" in type || "audio/mp3" in type -> "mp3"; "flac" in type -> "flac"; "ogg" in type -> "ogg"; "opus" in type -> "opus"; "wav" in type -> "wav"
+    "audio/mp4" in type || "audio/aac" in type || "audio/x-m4a" in type -> "m4a"
+    else -> "mp4"
+}
 /** A name a file may have on any system: no slashes, colons and the like, and not too long. Nor # or %: a player reads them out of a file:// address. */
 internal fun fileName(s: String, most: Int = 120): String {
     val t = s.map { if (it < ' ' || it in "/\\:*?\"<>|#%") ' ' else it }.joinToString("").replace(Regex("\\s+"), " ").trim().trim('.').trim()
@@ -182,15 +190,45 @@ class Downloads(private val store: Store, private val platform: Platform, privat
         change(d.id) { it.copy(state = Saved2.Done, pages = got, bytes = bytes, total = bytes, part = 1f, why = null, at = platform.now()) }
         tell(); store.notice = tr("{1} is downloaded", (d.title.name + "  " + d.name.orEmpty()).trim())
     }
+    /** Songs of Music's, each in a folder of its own, kept as their source lets them be. */
+    fun addSongs(songs: List<Song>) {
+        val place = store.prefs.downloadPlace?.let { p -> platform.places().firstOrNull { it.path == p } } ?: platform.places().firstOrNull()
+        if (place == null) { store.notice = tr("There is nowhere to keep it"); return }
+        val able = songs.filter { it.keepable && !it.live }
+        if (able.isEmpty()) { store.notice = tr("Its maker doesn't let it be downloaded"); return }
+        platform.mayNotify(); platform.mayKeep(place)
+        val new = able.filter { s -> song(s)?.let { it.state == Saved2.Failed } ?: true }
+        all = all.filter { d -> new.none { it.key == d.song?.key } } + new.map { s ->
+            val t = Title(s.album ?: s.artist ?: s.title, "music:" + (s.albumId ?: s.artistId ?: s.id), s.source, s.art, type = MUSIC)
+            val id = fold("music|" + s.key)
+            val dir = if (!place.shared) "${place.path}/$id" else "${place.path}/" + fileName(s.artist ?: tr("Music"), 80).ifEmpty { id } + "/" + fileName(s.title, 80).ifEmpty { id }
+            Download(id, t, s.title, null, null, s.key, null, s.art, dir = dir, at = platform.now(), song = s)
+        }
+        keep(); pump()
+        store.notice = if (new.isEmpty()) tr("Already there") else if (new.size == 1) tr("Downloading {1}", new[0].title) else tr("Downloading {1} songs", new.size) + if (able.size < songs.size) " " + tr("({1} can't be downloaded)", songs.size - able.size) else ""
+    }
+    fun song(s: Song) = all.firstOrNull { it.song?.key == s.key }
+    /** A song's file, where it is here whole. */
+    fun songFile(s: Song): String? = song(s)?.takeIf { it.state == Saved2.Done }?.path?.takeIf { platform.fileThere(it) }
+    private suspend fun saveSong(d: Download) {
+        val s = d.song!!
+        val st = store.music.sources.of(s.source)?.keep(s) ?: throw SaveError(tr("Its maker doesn't let it be downloaded"))
+        val path = platform.save(Stream(s.title, st.url, 0, "VIDEO", st.headers, false), d.dir, listOfNotNull(s.artist, s.title).joinToString(" - "), 0, { _, _ -> false }) { bytes, total, part -> scope.launch { if (d(d.id)?.state == Saved2.Running) { change(d.id, false) { it.copy(bytes = bytes, total = total, part = part) }; tell() } } }
+        val bytes = platform.treeBytes(d.dir)
+        change(d.id) { it.copy(state = Saved2.Done, path = path, bytes = bytes, total = bytes, part = 1f, why = null, at = platform.now()) }
+        tell(); store.notice = tr("{1} is downloaded", s.title)
+    }
     /** A downloaded chapter's pictures, where they are all still here. */
     fun pagesOf(t: Title, data: String): List<String>? = of(t, data)?.takeIf { it.state == Saved2.Done && it.pages.isNotEmpty() }?.pages?.takeIf { it.all(platform::fileThere) }
 
     private suspend fun save(d: Download) {
         if (d.manga) return saveChapter(d)
+        if (d.song != null) return saveSong(d)
         val got = store.links(d.title, d.data)
         val size = if (d.size > 0) d.size else 0
-        val able = got.links.filter { it.type != "DASH" && it.url.startsWith("http") }
-        if (able.isEmpty()) throw SaveError(if (got.links.isEmpty()) tr("No streams found") else tr("This source's streams can't be saved"), stale = got.links.isEmpty())
+        // A torrent's magnet through the debrid service, which hands back a link to download as any other.
+        val able = got.links.filter { it.type != "DASH" && (if (it.torrent) store.torrents.saveable(it) else it.url.startsWith("http")) }
+        if (able.isEmpty()) throw SaveError(if (got.links.isEmpty()) tr("No streams found") else if (got.links.any { it.torrent }) store.torrents.unsaveable() else tr("This source's streams can't be saved"), stale = got.links.isEmpty())
         // The one it began with, so what is there can be gone on with; then the size asked for.
         val order = if (d.only) able.filter { it.name == d.from }.ifEmpty { throw SaveError(tr("That stream isn't there any more")) } else ranked(able, size).let { r -> r.filter { it.name == d.from } + r.filter { it.name != d.from } }
         var last: Throwable? = null
@@ -199,10 +237,12 @@ class Downloads(private val store: Store, private val platform: Platform, privat
             if (last != null || d.from != null && d.from != s.name && !d.only) platform.deleteTree(d.dir)
             change(d.id) { it.copy(from = s.name, quality = s.quality) }
             try {
+                // A torrent: the debrid service's link to it, asked for each time (they don't last).
+                val link = store.torrents.forSaving(s)
                 val want = languagesOf[store.prefs.subtitleLang].orEmpty(); val sound = store.prefs.audio?.let { languagesOf[it] }.orEmpty()
                 fun of(l: String, codes: List<String>) = codes.any { l.equals(it, true) || l.startsWith("$it-", true) || l.contains(it, true) && it.length > 3 }
                 val stem = fileStem(d.title, d.season, d.number, d.name, d.film)
-                val path = platform.save(s, d.dir, stem, size, { type, l -> if (type == "AUDIO") sound.isNotEmpty() && of(l, sound) else of(l, want) || of(l, listOf("en", "english")) }) { bytes, total, part -> scope.launch { if (d(d.id)?.state == Saved2.Running) { change(d.id, false) { it.copy(bytes = bytes, total = total, part = part) }; tell() } } }
+                val path = platform.save(link, d.dir, stem, size, { type, l -> if (type == "AUDIO") sound.isNotEmpty() && of(l, sound) else of(l, want) || of(l, listOf("en", "english")) }) { bytes, total, part -> scope.launch { if (d(d.id)?.state == Saved2.Running) { change(d.id, false) { it.copy(bytes = bytes, total = total, part = part) }; tell() } } }
                 // Its subtitles: this person's language, English, and a few others.
                 val mine = got.subtitles.sortedBy { x -> if (of(x.lang, want)) 0 else if (of(x.lang, listOf("en", "english"))) 1 else 2 }.take(8)
                 // Named as the video is, so other players find them beside it.
@@ -210,7 +250,7 @@ class Downloads(private val store: Store, private val platform: Platform, privat
                 val texts = mine.mapIndexedNotNull { i, x ->
                     val kind = x.kind ?: x.url.substringBefore('?').substringAfterLast('.').lowercase().takeIf { it in setOf("srt", "ass", "ssa", "vtt", "ttml") }
                     val p = "${d.dir}/$video.$i.${fileName(x.lang, 24).ifEmpty { "text" }}" + (kind?.let { ".$it" } ?: "")
-                    if (platform.saveText(x, s, p)) SavedText(x.lang, p, kind) else null
+                    if (platform.saveText(x, link, p)) SavedText(x.lang, p, kind) else null
                 }
                 val bytes = platform.treeBytes(d.dir)
                 change(d.id) { it.copy(state = Saved2.Done, path = path, bytes = bytes, total = bytes, part = 1f, texts = texts, why = null, at = platform.now()) }
@@ -227,8 +267,9 @@ class Downloads(private val store: Store, private val platform: Platform, privat
         val path = d.path?.takeIf { platform.fileThere(it) } ?: return null
         return Streams(listOf(Stream(tr("Downloaded"), "file://$path", d.quality, if (path.endsWith(".m3u8")) "M3U8" else "VIDEO", emptyMap(), false)), d.texts.filter { platform.fileThere(it.path) }.map { Subtitle(it.lang, "file://${it.path}", emptyMap(), it.kind) })
     }
-    /** To play one, with the others of its title after it. */
-    fun play(d: Download): Screen {
+    /** To play one, with the others of its title after it; null where it plays here (a song, in Music's player). */
+    fun play(d: Download): Screen? {
+        d.song?.let { s -> val songs = all.filter { it.title.key == d.title.key && it.state == Saved2.Done }.mapNotNull { it.song }; store.music.player.play(songs, songs.indexOfFirst { it.key == s.key }.coerceAtLeast(0)); store.music.player.open = true; return null }
         val line = all.filter { it.title.key == d.title.key && it.state == Saved2.Done && it.dub == d.dub }.sortedWith(compareBy({ it.season ?: 1 }, { it.number ?: 0 }))
         val left = store.progress(d.title)?.takeIf { it.data == d.data }; val at = left?.positionMs ?: 0
         // A chapter is read, among the title's others (asked for when it opens, as from Keep watching).

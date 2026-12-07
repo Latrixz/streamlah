@@ -22,4 +22,10 @@ class LinksTest {
         fun of(vararg n: String) = named(all, Link(Gives.List, "", n.toList())).map { it.internalName }
         assertEquals(listOf("Kisskh"), of("kisskh")); assertEquals(listOf("KokoTvProvider"), of("koko tv")); assertEquals(listOf("Kisskh"), of("Kisskh", "kisskh asia")); assertEquals(emptyList(), of("no")); assertEquals(listOf("Kisskh", "KokoTvProvider"), of("all"))
     }
+    @Test fun music() {
+        val l = parseLink("streamlah://music?url=https%3A%2F%2Fexample.org%2Fmusic%2Flist.json&source=archive,Free%20Radio")!!
+        assertEquals(Gives.Music, l.gives); assertEquals("https://example.org/music/list.json", l.address); assertEquals(listOf("archive", "Free Radio"), l.plugins)
+        assertEquals(emptyList(), parseLink("streamlah://music?url=https://example.org/l.json")!!.plugins)
+        assertNull(parseLink("streamlah://music?url=javascript:alert(1)"))
+    }
 }

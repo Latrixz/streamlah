@@ -4,8 +4,6 @@ import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
-import androidx.compose.foundation.gestures.awaitEachGesture
-import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -19,7 +17,6 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.TileMode
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Dp
@@ -37,32 +34,17 @@ class Lifter {
 
 val LocalLifter = staticCompositionLocalOf<Lifter?> { null }
 
-/** Beneath a held poster's lift, the page: soft and darker while it is up. Nothing on a television, or with light graphics. */
+/** Beneath a held poster's lift, the page: soft and darker while it is up. Not on a television unless Full graphics are chosen, nor with light graphics. */
 fun Modifier.underLift(l: Lifter, soft: Boolean): Modifier = if (!soft) this else graphicsLayer {
     val r = l.k.value.coerceIn(0f, 1f) * 18.dp.toPx()
     renderEffect = if (l.now != null && r > .5f) BlurEffect(r, r, TileMode.Decal) else null
-}
-
-/** Pressed and held a moment, a poster gives a little; not when the finger goes on to scroll. Only where there is touch or a mouse. */
-fun Modifier.gives(on: () -> Unit, off: () -> Unit): Modifier = pointerInput(Unit) {
-    awaitEachGesture {
-        val down = awaitFirstDown(false, PointerEventPass.Final)
-        // A tap, or the start of a scroll: nothing.
-        val gone = withTimeoutOrNull(110) {
-            while (true) { val c = awaitPointerEvent(PointerEventPass.Final).changes.firstOrNull { it.id == down.id } ?: return@withTimeoutOrNull true; if (!c.pressed || c.isConsumed) return@withTimeoutOrNull true }
-            @Suppress("UNREACHABLE_CODE") true
-        }
-        if (gone != null) return@awaitEachGesture
-        on()
-        try { while (true) { val c = awaitPointerEvent(PointerEventPass.Final).changes.firstOrNull { it.id == down.id } ?: break; if (!c.pressed || c.isConsumed) break } } finally { off() }
-    }
 }
 
 @Composable
 fun LiftLayer(l: Lifter, nav: Nav) {
     val lift = l.now ?: return
     val store = LocalStore.current; val type = LocalType.current
-    val still = store.platform.isTv || store.light
+    val still = store.motion != Motion.Full
     val scope = rememberCoroutineScope()
     val first = remember { FocusRequester() }
     var leaving by remember(lift) { mutableStateOf(false) }

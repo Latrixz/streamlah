@@ -48,6 +48,23 @@ fun tmdbTitle(o: JsonObject, kind: String?): Title? {
     val name = o.s("title") ?: o.s("name") ?: return null
     return Title(name, "$k/${o.i("id") ?: return null}", TMDB, o.s("poster_path")?.let { ART + "w342" + it }, null, if (k == "movie") "Movie" else "TvSeries", (o.s("release_date") ?: o.s("first_air_date"))?.take(4)?.toIntOrNull(), o.d("vote_average")?.takeIf { it > 0 })
 }
+/** Where an age rating is read first: this device's country, then the US (which TMDB has most of). */
+private fun ratingPlaces() = listOfNotNull(deviceCountry()?.uppercase()?.takeIf { it.length == 2 }, "US").distinct()
+/** An age rating in TMDB's answer with release_dates (a film) or content_ratings (a show) in it; none where it isn't rated. */
+fun tmdbRating(o: JsonObject): String? {
+    val films = o.o("release_dates")?.all("results").orEmpty(); val shows = o.o("content_ratings")?.all("results").orEmpty()
+    fun ok(r: String?) = r?.takeUnless { it.uppercase() in setOf("NR", "UNRATED", "NOT RATED") }
+    for (c in ratingPlaces()) {
+        // As it came out in cinemas, else however it came out there.
+        films.firstOrNull { it.s("iso_3166_1") == c }?.all("release_dates")?.sortedBy { if (it.i("type") == 3) 0 else 1 }?.firstNotNullOfOrNull { ok(it.s("certification")) }?.let { return it }
+        shows.firstOrNull { it.s("iso_3166_1") == c }?.s("rating")?.let(::ok)?.let { return it }
+    }
+    return null
+}
+/** Its logo in TMDB's answer with images in it: in English or no language, a picture (TMDB keeps some as SVG drawings, which aren't shown). */
+fun tmdbLogo(o: JsonObject): String? = o.o("images")?.all("logos").orEmpty()
+    .filter { it.s("file_path")?.endsWith(".png") == true && it.s("iso_639_1").let { l -> l == null || l == "en" } }
+    .minByOrNull { if (it.s("iso_639_1") == "en") 0 else 1 }?.s("file_path")?.let { ART + "w500" + it }
 private fun animeNames(o: JsonObject) = o.o("title").let { t -> listOf("english", "romaji", "native").mapNotNull { t?.s(it) } }
 fun animeTitle(o: JsonObject): Title? {
     val c = o.o("coverImage")
@@ -166,7 +183,7 @@ class Explore(private val platform: Platform, private val scope: CoroutineScope,
     suspend fun details(t: Title): Details = if (t.source == TMDB) ofTmdb(t) else ofAnime(t)
     private suspend fun ofTmdb(t: Title): Details {
         val kind = t.url.substringBefore('/')
-        val o = tmdb("/" + t.url, "language" to "en-US", "append_to_response" to "credits,videos,external_ids,alternative_titles,translations,recommendations")
+        val o = tmdb("/" + t.url, "language" to "en-US", "append_to_response" to "credits,videos,external_ids,alternative_titles,translations,recommendations,images," + if (kind == "movie") "release_dates" else "content_ratings", "include_image_language" to "en,null")
         val people = o.o("credits")?.all("cast").orEmpty().take(24).mapNotNull { p -> p.s("name")?.let { Person(it, p.s("profile_path")?.let { x -> ART + "w185" + x }, p.s("character")) } }.distinctBy { it.name }
         val own = o.s("title") ?: o.s("name") ?: t.name
         // Its first name, and those it goes by where the sources are from.
@@ -179,8 +196,119 @@ class Explore(private val platform: Platform, private val scope: CoroutineScope,
             (tmdbTitle(o, kind) ?: t).copy(poster = o.s("poster_path")?.let { ART + "w342" + it } ?: t.poster), o.s("overview"), o.s("backdrop_path")?.let { ART + (if (platform.lowMemory) "w780" else "w1280") + it },
             o.all("genres").mapNotNull { it.s("name") }, o.i("runtime")?.takeIf { it > 0 } ?: (o["episode_run_time"] as? JsonArray)?.firstOrNull()?.let { (it as? JsonPrimitive)?.intOrNull }, null, emptyList(),
             o.o("recommendations")?.all("results").orEmpty().mapNotNull { tmdbTitle(it, kind) }.filter { it.poster != null }, people, o.s("status"), false, listOfNotNull(o.o("external_ids")?.s("imdb_id")?.let { "imdb" to it }, "tmdb" to t.url.substringAfter('/')).toMap(),
+            tmdbRating(o), tmdbLogo(o),
         )
     }
+    private val rated = HashMap<String, Pair<String?, String?>>()
+    /**
+     * A title's age rating and logo on TMDB, for what its source doesn't say: by its TMDB id (a film's or a show's as [film] says),
+     * else its IMDb id. Nulls without a key or where TMDB doesn't know it.
+     */
+    suspend fun ratingOf(imdb: String?, tmdbId: String?, film: Boolean): Pair<String?, String?> {
+        if (!hasKey || imdb == null && tmdbId == null) return null to null
+        val key = "$imdb|$tmdbId|$film"
+        rated[key]?.let { return it }
+        val at = tmdbId?.let { (if (film) "movie/" else "tv/") + it } ?: tmdb("/find/$imdb", "external_source" to "imdb_id").let { f ->
+            val films = f.all("movie_results").firstOrNull()?.i("id")?.let { "movie/$it" }; val shows = f.all("tv_results").firstOrNull()?.i("id")?.let { "tv/$it" }
+            if (film) films ?: shows else shows ?: films
+        }
+        val out = if (at == null) null to null else tmdb("/$at", "append_to_response" to "images," + if (at.startsWith("movie")) "release_dates" else "content_ratings", "include_image_language" to "en,null").let { tmdbRating(it) to tmdbLogo(it) }
+        return out.also { rated[key] = it }
+    }
+    /**
+     * The show a title of one season is ("Samurai Jack Season 3", 2002): by the name without its season, the same name on
+     * TMDB, and only where TMDB's season [season] began in [year] (a year either way). Null where it isn't that sure.
+     */
+    suspend fun showOfSeason(name: String, season: Int, year: Int): String? {
+        val hit = lookUp(name, null, true) ?: return null
+        val began = tmdb("/tv/${hit.tmdb}").all("seasons").firstOrNull { it.i("season_number") == season }?.s("air_date")?.take(4)?.toIntOrNull() ?: return null
+        return hit.tmdb.takeIf { kotlin.math.abs(began - year) <= 1 }
+    }
+    /** The show TMDB knows by an IMDb id; null where it knows none. */
+    suspend fun showOfImdb(imdb: String): String? = if (!hasKey) null else tmdb("/find/$imdb", "external_source" to "imdb_id").all("tv_results").firstOrNull()?.i("id")?.toString()
+
+    private val looked = HashMap<String, Map<Pair<Int, Int>, EpisodeLook>>()
+    /**
+     * A show's episodes on TMDB in [seasons], by season and number: their pictures, and their own names where they have one
+     * ("Episode 3" isn't). Twenty seasons are asked for at a time, as TMDB allows.
+     */
+    suspend fun episodesOf(show: String, seasons: List<Int>): Map<Pair<Int, Int>, EpisodeLook> {
+        if (!hasKey || seasons.isEmpty()) return emptyMap()
+        val k = show + "/" + seasons.sorted().joinToString(",")
+        looked[k]?.let { return it }
+        val out = HashMap<Pair<Int, Int>, EpisodeLook>()
+        for (part in seasons.distinct().sorted().chunked(20)) {
+            val o = tmdb("/tv/$show", "language" to "en-US", "append_to_response" to part.joinToString(",") { "season/$it" })
+            for (n in part) for (e in o.o("season/$n")?.all("episodes").orEmpty()) {
+                val number = e.i("episode_number") ?: continue
+                val name = e.s("name")?.takeUnless { Regex("(?i)^(episode|ep\\.?)\\s*\\d+$").matches(it) }
+                out[n to number] = EpisodeLook(name, e.s("still_path")?.let { ART + (if (platform.lowMemory) "w185" else "w300") + it }, e.s("overview"))
+            }
+        }
+        return out.also { looked[k] = it }
+    }
+
+    private val animeLooked = HashMap<String, Map<Int, EpisodeLook>>()
+    /**
+     * An anime's episodes on TMDB, counted as a source counts them: from 1 at its first, as MyAnimeList and AniList have a
+     * season (or a part of one) a title. TMDB often runs parts and seasons on under one season of its own, so the show is
+     * found by name (with and without "Season 2" and the like) and the place by its first episode: the one aired the day the
+     * anime began (a day either way), on from there into the seasons after it. None where no episode aired then: a wrong
+     * picture is worse than none. Also by the names a source gives it ([alsoNamed]: Kitsu may have only its Japanese one).
+     * When it began and its names are Kitsu's where it has the anime ([known]), else AniList's
+     * (which allows few asks a minute). For what Kitsu has no pictures of, which is most of what is new. Throws where it
+     * couldn't ask, so that it is asked again.
+     */
+    suspend fun animeEpisodes(mal: String?, anilist: String?, known: AnimeAbout? = null, alsoNamed: List<String> = emptyList()): Map<Int, EpisodeLook> {
+        if (!hasKey) return emptyMap()
+        val by = anilist?.toIntOrNull()?.let { "id:$it" } ?: mal?.toIntOrNull()?.let { "idMal:$it" } ?: return emptyMap()
+        animeLooked[by]?.let { return it }
+        val about = known ?: anilist("{Media($by,type:ANIME){title{english romaji} startDate{year month day} format}}").o("Media")?.let { m ->
+            val d = m.o("startDate"); val y = d?.i("year"); val mo = d?.i("month"); val da = d?.i("day")
+            if (y == null || mo == null || da == null) null
+            else AnimeAbout(y, mo, da, listOfNotNull(m.o("title")?.s("english"), m.o("title")?.s("romaji")), m.s("format") == "MOVIE")
+        }
+        if (about == null || about.film) return emptyMap<Int, EpisodeLook>().also { animeLooked[by] = it }
+        val start = dayOf(about.year, about.month, about.day)
+        val names = (about.names + alsoNamed + (about.names + alsoNamed).map(::seasonless)).filter { it.isNotBlank() }.distinct()
+        val shows = LinkedHashSet<Int>()
+        for (n in names) {
+            for (o in tmdb("/search/tv", "query" to n, "language" to "en-US").all("results").take(3))
+                if ((o["genre_ids"] as? JsonArray).orEmpty().any { (it as? JsonPrimitive)?.intOrNull == 16 }) o.i("id")?.let { shows += it }
+            if (shows.size >= 4) break
+        }
+        var out = emptyMap<Int, EpisodeLook>()
+        for (show in shows.take(4)) { out = fromStart(show, start); if (out.isNotEmpty()) break }
+        return out.also { animeLooked[by] = it }
+    }
+    /** A name without the season or part it says ("Hotel Inhumans 2nd Season", "Blue Box Season 2", "… Part 2"): TMDB has the show by it. */
+    private fun seasonless(n: String) = n.replace(Regex("(?i)[\\s:\\-–]*(\\b(season|part|cour)\\s*\\d+|\\b\\d+(st|nd|rd|th)\\s+(season|part|cour)|\\bfinal season)\\b.*$"), "").trim()
+    /** [show]'s episodes from the one aired on [start] (a day either way), numbered on from 1; empty where none was. */
+    private suspend fun fromStart(show: Int, start: Long): Map<Int, EpisodeLook> {
+        val seasons = tmdb("/tv/$show").all("seasons").mapNotNull { s -> s.i("season_number")?.takeIf { it > 0 } }.sorted()
+        if (seasons.isEmpty()) return emptyMap()
+        val all = ArrayList<Triple<Long?, Int?, EpisodeLook>>()
+        for (part in seasons.chunked(20)) {
+            val o = tmdb("/tv/$show", "language" to "en-US", "append_to_response" to part.joinToString(",") { "season/$it" })
+            for (n in part) for (e in o.o("season/$n")?.all("episodes").orEmpty().sortedBy { it.i("episode_number") ?: 0 }) {
+                val aired = e.s("air_date")?.split('-')?.mapNotNull { it.toIntOrNull() }?.takeIf { it.size == 3 }?.let { (y, mo, da) -> dayOf(y, mo, da) }
+                val name = e.s("name")?.takeUnless { Regex("(?i)^(episode|ep\\.?)\\s*\\d+$").matches(it) }
+                all += Triple(aired, e.i("episode_number"), EpisodeLook(name, e.s("still_path")?.let { ART + (if (platform.lowMemory) "w185" else "w300") + it }, e.s("overview")))
+            }
+        }
+        // The day it began, a day either way; else a season's first episode within a week of it (one put out online first,
+        // aired on television days later): a week can't take one season's first for another's.
+        fun off(aired: Long?) = aired?.let { kotlin.math.abs(it - start) }
+        val first = all.indexOfFirst { (aired) -> (off(aired) ?: 99) <= 1 }.takeIf { it >= 0 }
+            ?: all.withIndex().filter { (_, e) -> e.second == 1 && (off(e.first) ?: 99) <= 7 }.minByOrNull { off(it.value.first)!! }?.index ?: return emptyMap()
+        return all.drop(first).withIndex().associate { (i, e) -> i + 1 to e.third }
+    }
+    /** Days since 1970 of a date: enough to tell one day from the next. */
+    private fun dayOf(y: Int, m: Int, d: Int): Long {
+        val a = (14 - m) / 12; val yy = y + 4800 - a; val mm = m + 12 * a - 3
+        return (d + (153 * mm + 2) / 5 + 365L * yy + yy / 4 - yy / 100 + yy / 400 - 32045) - 2440588
+    }
+
     private suspend fun ofAnime(t: Title): Details {
         val o = anilist("{Media(id:${t.url.toInt()},type:ANIME){$fields description(asHtml:false) genres duration episodes status synonyms idMal trailer{id site} characters(sort:ROLE,perPage:20){edges{role node{name{full} image{medium}}}} recommendations(sort:RATING_DESC,perPage:15){nodes{mediaRecommendation{$fields}}}}}").o("Media") ?: throw EngineError(tr("It isn't there any more"))
         val names = animeNames(o) + (o["synonyms"] as? JsonArray).orEmpty().mapNotNull { (it as? JsonPrimitive)?.contentOrNull }
@@ -219,3 +347,7 @@ class Seeker(private val store: Store, val title: Title) {
         }
     }
 }
+
+/** An episode as TMDB shows it: its picture, its own name (none where it is only numbered), what happens in it. */
+@androidx.compose.runtime.Immutable
+class EpisodeLook(val name: String?, val picture: String?, val plot: String?)

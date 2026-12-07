@@ -13,6 +13,8 @@ interface MpvCore {
     fun command(vararg a: String): Int
     /** Once its options are set; [onPicture] is told that there may be one. False where no pictures can be had. */
     fun start(onPicture: () -> Unit): Boolean
+    /** Started for sound alone (music, a voice reading aloud): no pictures to draw. */
+    fun startSound()
     class Heard(val id: Int, val reason: Int = 0, val error: Int = 0, val hook: Long = 0)
     fun wait(seconds: Double): Heard
     fun wakeup()
@@ -34,6 +36,8 @@ interface MpvHost {
     fun now(): Long
     /** Where it led and what was there; null where it couldn't be had. */
     suspend fun load(url: String, headers: Map<String, String>, most: Int): Pair<String, ByteArray>?
+    /** What the server answers to the first byte: its HTTP code, 0 where nothing came. */
+    suspend fun status(url: String, headers: Map<String, String>): Int = 0
     fun resolve(base: String, url: String): String?
     /** A file beside the others of the player's; its path. */
     fun keep(name: String, text: String): String
@@ -177,8 +181,8 @@ class MpvVideo(private val host: MpvHost, private val mpv: MpvCore?, private val
                         if (mine != opened || begun != mine) return@launch
                         when (reason) {
                             // A server that stops halfway also "ends" the video.
-                            0 -> if (showing && (of <= 0 || at > of - 60_000)) { playing = false; ended = true } else if (!again()) failure = Failure.Other
-                            4 -> { println("mpv: $error"); if (!again()) failure = Failure.Other }
+                            0 -> if (showing && (of <= 0 || at > of - 60_000)) { playing = false; ended = true } else failed(mine)
+                            4 -> { println("mpv: $error"); failed(mine) }
                         }
                     }
                 }
@@ -252,7 +256,14 @@ class MpvVideo(private val host: MpvHost, private val mpv: MpvCore?, private val
         wanted = maxHeight; opened++; begun = -1; shape = null; going = true; master = null; veil = null; aside = null; thumbs?.forget()
         if (mpv == null || drawing == null) { failure = Failure.Other; return }
         this.software = software
-        val headers = requestHeaders(stream.headers, emptyMap(), host.agent); val mine = opened; from = stream.url
+        // Ours is a browser's name unless the stream gives one: a server that turned it away before is asked as a player.
+        val browser = stream.headers.keys.none { it.equals("User-Agent", true) } && stream.url.startsWith("http")
+        val site = hostOf(stream.url)
+        val headers = requestHeaders(stream.headers, emptyMap(), if (browser && site in playerHosts) PLAYER_AGENT else host.agent); val mine = opened; from = stream.url
+        asPlayer = if (!browser || headers.values.contains(PLAYER_AGENT)) null else suspend {
+            val code = host.status(stream.url, headers)
+            if (code == 403 || code == 428) { scope.launch { playerHosts += site; if (mine == opened) open(stream, subtitles, startMs, software, maxHeight, others) }; true } else false
+        }
         go {
             set("pause", "no"); set("hwdec", if (software) "no" else "auto-copy"); set("sid", "no"); set("vid", "auto"); set("aid", "auto")
             set("user-agent", headers.entries.first { it.key.equals("User-Agent", true) }.value)
@@ -268,6 +279,15 @@ class MpvVideo(private val host: MpvHost, private val mpv: MpvCore?, private val
     /** Nothing was made of it: its pieces may be under a name that isn't theirs, which the relay sees through. Once. */
     @Volatile private var veil: (() -> Unit)? = null
     private fun again(): Boolean { val v = veil ?: return false; veil = null; if (showing) return false; begun = -1; v(); return true }
+    /** Turned away as a browser: asked whether that was it, and then again as a player. Once, before anything showed. */
+    @Volatile private var asPlayer: (suspend () -> Boolean)? = null
+    private fun failed(mine: Int) {
+        if (again()) return
+        val p = asPlayer; asPlayer = null
+        if (p == null || showing) { failure = Failure.Other; return }
+        begun = -1
+        go { if (!runCatching { p() }.getOrDefault(false)) scope.launch { if (mine == opened) failure = Failure.Other } }
+    }
     private suspend fun load(stream: Stream, by: String?, at: String, headers: Map<String, String>, mine: Int) {
             master = if (stream.type == "M3U8" && at.startsWith("http")) runCatching { master(at, if (by != null) emptyMap() else headers) }.getOrNull() else null
             master?.let { m -> scope.launch { if (mine == opened) heights = m.heights.takeIf { it.size > 1 }.orEmpty() } }

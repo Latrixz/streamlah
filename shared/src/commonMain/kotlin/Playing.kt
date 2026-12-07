@@ -43,6 +43,8 @@ data class Prefs(
     val hints: Boolean = true,
     /** Where none of a source's own plays, the other sources are searched for the title. */
     val elsewhere: Boolean = true,
+    /** An episode plays again with the link it last played with, while it is younger than [reuseHours]; new ones are found where it no longer plays. */
+    val reuseLinks: Boolean = true, val reuseHours: Int = 24,
     /** Over mobile data; -1 is as elsewhere. */
     val mobileQuality: Int = -1,
     val hide: Hide = Hide.None,
@@ -53,6 +55,10 @@ data class Prefs(
     val turnButtons: Boolean = true, val sizeMark: Boolean = true,
     /** Pictures of other moments over the timeline, as the mouse or a finger goes along it. */
     val previews: Boolean = true,
+    /** After a while paused, the title, the episode and its story over the picture. */
+    val pauseDetails: Boolean = true,
+    /** Its age rating a moment as a video starts, where it has one. */
+    val startRating: Boolean = true,
     val leftSwipe: Swipe = Swipe.Brightness, val rightSwipe: Swipe = Swipe.Volume, val doubleTap: Boolean = true, val swipeSeek: Boolean = true, val turn: Boolean = true, val holdFast: Boolean = true,
     /** Leaving the app in the middle of a video leaves it in a small window. */
     val floatAway: Boolean = true,
@@ -64,6 +70,8 @@ data class Prefs(
     val dock: Dock = Dock.Classic,
     /** The tabs slide away while the page goes down, and back as it comes up (not [Dock.Adaptive], which grows small instead). */
     val dockHides: Boolean = false,
+    /** Tabs left out of the navigation bar: only those [Tab.optional] where it is. */
+    val hiddenTabs: Set<Tab> = emptySet(),
     /** Live TV's row on Home, and the playlists and sources left out of it (by address or source id). */
     val liveHome: Boolean = true, val liveOff: Set<String> = emptySet(),
     /** Channels put first in Live TV's row, in their order, and those taken out of it: by title key. */
@@ -88,10 +96,24 @@ data class Prefs(
     val encoding: String? = null,
     /** Manga: how each title's pages are laid out where the person chose (else [readingFor] guesses), and whether extensions for adults are shown. */
     val readingOf: Map<String, Reading> = emptyMap(), val adult: Boolean = false,
+    /** Novels: the size of their words (sp), the room between lines, the page they are on, and their letters. */
+    val bookSize: Int = 19, val bookLines: Float = 1.7f, val paper: Paper = Paper.Night, val bookSerif: Boolean = true, val bookWide: Int = 680,
+    /** How fast a novel is read aloud: 1 is the voice's own pace. */
+    val bookRate: Float = 1f,
+    /** The voice chosen for each language a novel is in ("en" → its id); none is the best there is. */
+    val bookVoices: Map<String, String> = emptyMap(),
+    /** Microsoft's online voices for reading aloud: off until the person turns them on, as what is read is sent there. */
+    val onlineVoices: Boolean = false,
 ) {
     val boxSolid get() = if (box >= 0) box else if (ground) 70 else 0
     /** Subtitles as they first look. */
     fun plainText() = Prefs().let { d -> copy(size = d.size, raise = d.raise, ground = d.ground, text = d.text, textSolid = d.textSolid, edge = d.edge, bold = d.bold, font = d.font, box = d.box, boxTint = d.boxTint, encoding = d.encoding) }
+}
+
+/** What a novel's page looks like: its ground and its ink. */
+enum class Paper(val word: String, val ground: Long, val ink: Long) {
+    Night("Night", 0xFF0E0F11, 0xFFD9D6CF), Black("Black", 0xFF000000, 0xFFB8B8B8), Sepia("Sepia", 0xFFF3E9D2, 0xFF4A3B28), Day("Day", 0xFFFAFAF7, 0xFF1D1D1F);
+    val label get() = tr(word)
 }
 
 enum class Reading(val word: String) { Strip("Long strip"), Pages("Page by page"), Right("Right to left"); val label get() = tr(word) }
@@ -288,6 +310,12 @@ fun lookupName(name: String): String = name
  * The headers to ask for a subtitle with, in turn. Its own if it has any; otherwise its server may want the site of the video
  * that plays, of another of the streams, or none at all.
  */
+/** What the player says it is where a browser is turned away (403, 428): some servers let players in, as Nuvio's player finds. */
+const val PLAYER_AGENT = "StreamLahPlayer/1.0"
+/** Where that was so, this time the app is open. */
+val playerHosts: MutableSet<String> = HashSet()
+fun hostOf(url: String) = url.substringAfter("://", "").substringBefore('/').substringBefore('?').substringBefore('#').substringAfterLast('@').lowercase()
+
 /** One of each, whatever its capitals: servers refuse two browsers' names. The source's own comes before ours. */
 fun requestHeaders(own: Map<String, String>, asked: Map<String, String>, agent: String): Map<String, String> {
     val out = LinkedHashMap<String, String>()

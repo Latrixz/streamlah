@@ -62,6 +62,8 @@ kotlin {
             implementation("androidx.media3:media3-exoplayer-dash:1.11.1")
             implementation("androidx.media3:media3-datasource-okhttp:1.11.1")
             implementation("androidx.media3:media3-ui:1.11.1")
+            // Music's media session: notification, lock screen, headphones (Apache-2.0).
+            implementation("androidx.media3:media3-session:1.11.1")
             implementation("androidx.media3:media3-extractor:1.11.1")
             // FFmpeg decoders (GPL-3.0), for what the video chip refuses.
             implementation("io.github.anilbeesetti:nextlib-media3ext:1.11.1-0.19.0")

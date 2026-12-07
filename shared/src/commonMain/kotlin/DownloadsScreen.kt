@@ -37,10 +37,12 @@ fun askDownload(store: Store, nav: Nav, scope: CoroutineScope, t: Title, episode
             val waiting = Sheet(tr("Which stream?"), tr("Asking for its streams"), listOf(tr("Cancel") to { job?.cancel(); Unit }))
             nav.sheet = waiting
             job = scope.launch {
-                val links = try { store.linksSoon(t, one.data).links.filter { it.type != "DASH" && !it.torrent } } catch (e: CancellationException) { throw e } catch (_: Throwable) { emptyList() }
+                val all = try { store.linksSoon(t, one.data).links } catch (e: CancellationException) { throw e } catch (_: Throwable) { emptyList() }
+                // A torrent through the debrid service only: peers are asked while one plays.
+                val links = all.filter { it.type != "DASH" && store.torrents.saveable(it) }
                 // Closed meanwhile: not wanted any more.
                 if (nav.sheet !== waiting) return@launch
-                if (links.isEmpty()) { nav.sheet = null; nav.closedSheet++; store.notice = tr("No streams to download") }
+                if (links.isEmpty()) { nav.sheet = null; nav.closedSheet++; store.notice = if (all.any { it.torrent }) store.torrents.unsaveable() else tr("No streams to download") }
                 else nav.sheet = Sheet(tr("Which stream?"), null, links.distinctBy { it.name }.map { l -> listOfNotNull(l.name, l.quality.takeIf { it > 0 && !l.name.contains("${it}p", true) }?.let { "${it}p" }).joinToString("  ·  ") to { store.downloads.add(t, episodes, film, art, 0, l.name) } }, streams = true)
             }; Unit
         },
@@ -51,7 +53,7 @@ fun askDownload(store: Store, nav: Nav, scope: CoroutineScope, t: Title, episode
 fun downloadSheet(store: Store, nav: Nav, d: Download) {
     val all = store.downloads
     nav.sheet = Sheet(if (d.film) d.title.name else d.label, d.title.name.takeIf { !d.film }, listOfNotNull(
-        if (d.state == Saved2.Done) tr("Play") to { nav.push(all.play(d)) } else null,
+        if (d.state == Saved2.Done) tr("Play") to { all.play(d)?.let { nav.push(it) } } else null,
         if (d.state == Saved2.Running || d.state == Saved2.Waiting) tr("Pause") to { all.pause(d.id) } else null,
         if (d.state == Saved2.Paused) tr("Go on") to { all.resume(d.id) } else null,
         if (d.state == Saved2.Failed) tr("Try again") to { all.resume(d.id) } else null,
@@ -118,7 +120,7 @@ fun DownloadsList(nav: Nav, edge: androidx.compose.ui.unit.Dp, entry: Modifier) 
             items(shown, key = { it[0].title.key }) { g ->
                 val t = g[0].title; val film = g[0].film && g.size == 1
                 Row(Modifier.mark(t.key).fillMaxWidth().pressable(14.dp, onLong = { opened = t.key; titleSheet(store, nav, t, g.map { it.id }) }) {
-                    opened = t.key; if (film) nav.push(all.play(g[0])) else nav.push(Screen.Downloaded(t))
+                    opened = t.key; if (film) all.play(g[0])?.let { nav.push(it) } else nav.push(Screen.Downloaded(t))
                 }.background(Ink.raised, RoundedCornerShape(14.dp)).padding(10.dp), Arrangement.spacedBy(14.dp), Alignment.CenterVertically) {
                     Poster(t, 56.dp, 84.dp, radius = 8.dp)
                     Column(Modifier.weight(1f)) {
@@ -150,7 +152,7 @@ private fun titleSheet(store: Store, nav: Nav, t: Title, ids: List<String>) {
 fun DownloadRow(d: Download, named: Boolean, nav: Nav, modifier: Modifier = Modifier, onPress: () -> Unit) {
     val store = LocalStore.current; val type = LocalType.current; val all = store.downloads; val t = d.title
     val done = d.state == Saved2.Done; val seen = store.marks(t)[d.episode.id] == 1f
-    fun press() { onPress(); when (d.state) { Saved2.Done -> nav.push(all.play(d)); Saved2.Running, Saved2.Waiting -> if (store.platform.isTv) downloadSheet(store, nav, d) else all.pause(d.id); else -> all.resume(d.id) } }
+    fun press() { onPress(); when (d.state) { Saved2.Done -> all.play(d)?.let { nav.push(it) }; Saved2.Running, Saved2.Waiting -> if (store.platform.isTv) downloadSheet(store, nav, d) else all.pause(d.id); else -> all.resume(d.id) } }
     Row(modifier.fillMaxWidth().pressable(14.dp, onLong = { onPress(); downloadSheet(store, nav, d) }) { press() }.background(Ink.raised, RoundedCornerShape(14.dp)).drawBehind {
         if (!done && d.part > 0f) drawRoundRect(if (d.state == Saved2.Running) Ink.pandan else Ink.mute, Offset(14.dp.toPx(), size.height - 6.dp.toPx()), Size((size.width - 28.dp.toPx()) * d.part, 3.dp.toPx()), CornerRadius(2.dp.toPx()))
     }.padding(start = 14.dp, end = 6.dp, top = 10.dp, bottom = 12.dp), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {

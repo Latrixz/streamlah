@@ -89,7 +89,7 @@ class JellyfinShelf(private val platform: Platform, private val s: MediaServer, 
             o.jStr("Overview")?.trim(), picture(t.url, backdrop, "Backdrop", 1280), (o["Genres"] as? JsonArray).orEmpty().mapNotNull { it.jsonPrimitive.contentOrNull }, o.jLong("RunTimeTicks")?.let { (it / 600_000_000).toInt() }?.takeIf { it > 0 },
             if (series) null else t.url, episodes, emptyList(),
             o.jObjs("People").filter { it.jStr("Type") == "Actor" }.mapNotNull { p -> Person(p.jStr("Name") ?: return@mapNotNull null, p.jStr("Id")?.let { picture(it, p.jStr("PrimaryImageTag"), width = 200) }, p.jStr("Role")) }.take(30),
-            if (o.jStr("Status") == "Ended") "Completed" else null, false, ids,
+            if (o.jStr("Status") == "Ended") "Completed" else null, false, ids, o.jStr("OfficialRating")?.takeIf { it.isNotBlank() },
         )
     }
 

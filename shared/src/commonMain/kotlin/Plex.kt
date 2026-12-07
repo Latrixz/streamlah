@@ -100,7 +100,7 @@ class PlexShelf(private val platform: Platform, private val s: MediaServer, priv
             (title(o) ?: t).copy(source = t.source), o.jStr("summary"), PlexPictures.of(s.id, o.jStr("art"), 1280), o.jObjs("Genre").mapNotNull { it.jStr("tag") },
             o.jLong("duration")?.let { (it / 60_000).toInt() }?.takeIf { it > 0 }, if (show) null else t.url, episodes, emptyList(),
             o.jObjs("Role").mapNotNull { r -> Person(r.jStr("tag") ?: return@mapNotNull null, r.jStr("thumb")?.takeIf { it.startsWith("http") }, r.jStr("role")) }.take(30),
-            null, false, ids,
+            null, false, ids, o.jStr("contentRating")?.substringAfterLast('/')?.takeIf { it.isNotBlank() },
         )
     }
     override suspend fun streams(data: String): Streams {

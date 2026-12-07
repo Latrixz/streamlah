@@ -65,7 +65,7 @@ internal class Saver(http: OkHttpClient, private val hook: (String) -> Intercept
                         val type = r.header("Content-Type").orEmpty().lowercase()
                         if (have == 0L && ("mpegurl" in type || r.peekBody(7).string() == "#EXTM3U")) { list = true; return@use }
                         if (have == 0L && ("text/html" in type || "application/json" in type)) throw SaveError(tr("The server answered with a page rather than a video"), stale = true)
-                        ext = when { "matroska" in type || url.substringBefore('?').endsWith(".mkv", true) -> "mkv"; "webm" in type -> "webm"; else -> "mp4" }
+                        ext = fileEnd(type, url)
                         val from = if (r.code == 206) have else 0
                         total = r.header("Content-Range")?.substringAfter('/')?.toLongOrNull() ?: r.body.contentLength().let { if (it >= 0) it + from else -1 }
                         // Another file than the one that was begun.

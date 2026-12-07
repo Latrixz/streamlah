@@ -11,6 +11,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
@@ -68,6 +69,7 @@ fun PlayerPanel(
                     val links = streams?.links.orEmpty()
                     items(links.size) { i -> Pick(links[i].name, i == pick, value = links[i].quality.takeIf { it > 0 }?.let { "${it}p" }) { act.onStream(i) } }
                     if (looking) item { Pick(store.asking ?: tr("Looking in other sources"), false) {} }
+                    else if (store.lateAsking != null) item { Pick(store.lateAsking.orEmpty(), false) {} }
                     else if (more && streams != null) item { Pick(tr("Look in other sources"), false, note = tr("These are its own"), onClick = act.onMore) }
                 }
                 Panel.Episodes -> Episodes(s, act)
@@ -224,17 +226,46 @@ private fun Found(o: Subtitle, fetching: Boolean, onClick: () -> Unit) {
 @Composable
 private fun Episodes(s: Screen.Play, act: PanelActions) {
     val index = s.index
-    val pages = remember(s.episodes) { pagesOf(s.episodes.indices.toList(), 50) }
+    // With pictures, where TMDB has them for this title.
+    val store = LocalStore.current
+    val looks = store.looks(s.title)?.takeIf { l -> s.episodes.any { l.of(it)?.picture != null } }
+    // Of several seasons, one at a time (the last, of what has no season); a long one, or one season, 50 at a time.
+    val seasons = remember(s.episodes) { s.episodes.map { it.season }.distinct().takeIf { it.size > 1 } }
+    val pages = remember(s.episodes) {
+        if (seasons == null) pagesOf(s.episodes.indices.toList(), 50)
+        else seasons.sortedBy { it ?: Int.MAX_VALUE }.flatMap { n -> pagesOf(s.episodes.indices.filter { s.episodes[it].season == n }, 50) }
+    }
+    fun label(i: Int): String {
+        val range = rangeLabel(pages[i].map { s.episodes[it] }, pages[i].first())
+        if (seasons == null) return range
+        val n = s.episodes[pages[i].first()].season
+        val season = if (n == null) tr("Other") else tr("Season {1}", n)
+        return if (pages.count { p -> s.episodes[p.first()].season == n } > 1) "$season  ·  $range" else season
+    }
     var page by remember(pages) { mutableIntStateOf(pages.indexOfFirst { index in it }.coerceAtLeast(0)) }
+    // The page turned to: its pictures too (anime's are found a page at a time).
+    LaunchedEffect(pages, page) { store.findLooks(s.title, store.known(s.title), s.episodes, pages[page].map { s.episodes[it] }) }
     val state = rememberLazyListState()
     // Opens at the episode that plays.
     LaunchedEffect(page) { state.scrollToItem((pages[page].indexOf(index) - 1).coerceAtLeast(0)) }
     Column {
         if (pages.size > 1) Margins(24.dp, 24.dp) { val drag = rememberLazyListState(page); LazyRow(Modifier.mouseDrags(drag).padding(top = 12.dp).focusGroup(), drag, PaddingValues(horizontal = 24.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            items(pages.size) { i -> Chip(rangeLabel(pages[i].map { s.episodes[it] }, pages[i].first()), i == page) { page = i } }
+            items(pages.size) { i -> Chip(label(i), i == page) { page = i } }
         } }
         Margins(24.dp, 24.dp) { LazyColumn(Modifier.weight(1f).padding(top = 8.dp), state, PaddingValues(24.dp, 8.dp, 24.dp, 24.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            items(pages[page].size) { k -> val i = pages[page][k]; Pick(s.episodes[i].full(), i == index) { act.onEpisode(i) } }
+            items(pages[page].size) { k -> val i = pages[page][k]; val e = s.episodes[i]
+                if (looks == null) Pick(e.full(), i == index) { act.onEpisode(i) }
+                else Row(Modifier.fillMaxWidth().pressable(14.dp) { act.onEpisode(i) }.background(if (i == index) Ink.raised else Color.Transparent, RoundedCornerShape(14.dp)).padding(8.dp), Arrangement.spacedBy(14.dp), Alignment.CenterVertically) {
+                    val look = looks.of(e)
+                    EpisodePicture(s.title, look, 128.dp)
+                    // Its number above its own name; alone where it has none, as its name has it ("Episode 29.1").
+                    Column(Modifier.weight(1f), Arrangement.spacedBy(3.dp)) {
+                        if (lookTitle(s.title, e, look) != null) shownNumber(e)?.let { n -> Txt(if (e.season != null && e.season > 0) "S${e.season} E$n" else "E$n", LocalType.current.small.copy(color = if (i == index) Ink.pandan else Ink.mute)) }
+                        Txt(lookName(s.title, e, look), LocalType.current.label.copy(color = if (i == index) Ink.pandan else Ink.ivory), maxLines = 2)
+                    }
+                    if (i == index) Icon(Icons.check, 18.dp, Ink.pandan)
+                }
+            }
         } }
     }
 }

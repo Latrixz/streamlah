@@ -86,13 +86,14 @@ class Discord(private val app: String, scope: CoroutineScope, private val dirs: 
 
 /** As Discord takes it: Watching, with the title in the member list, and a bar for the time when it plays. A manga: Playing StreamLah, and the time since it opened. */
 internal fun activity(s: Showing): JsonObject = buildJsonObject {
-    if (s.reading) { put("type", 0); put("status_display_type", 0) } else { put("type", 3); put("status_display_type", 2) }
+    // Music: Listening, the song in the member list; a manga: Playing StreamLah; a video: Watching.
+    if (s.listening) { put("type", 2); put("status_display_type", 2) } else if (s.reading) { put("type", 0); put("status_display_type", 0) } else { put("type", 3); put("status_display_type", 2) }
     put("details", s.title.take(128).padEnd(2))
     val state = if (s.paused) listOfNotNull(s.line, tr("Paused")).joinToString("  ·  ") else s.line
     if (state != null) put("state", state.take(128).padEnd(2))
     if (s.startMs != null) put("timestamps", buildJsonObject { put("start", s.startMs); if (s.endMs != null) put("end", s.endMs) })
     put("assets", buildJsonObject {
-        put("large_image", s.poster ?: "logo"); put("large_text", s.title.take(128).padEnd(2))
+        put("large_image", s.poster ?: "logo"); put("large_text", (s.album ?: s.title).take(128).padEnd(2))
         if (s.poster != null) { put("small_image", "logo"); put("small_text", "StreamLah") }
     })
 }

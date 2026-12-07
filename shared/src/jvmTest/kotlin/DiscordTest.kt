@@ -60,3 +60,36 @@ class DiscordTest {
         d.show(showing(Title("A", "u", "s"), null, true, 0, 1000, 0)); delay(100); scope.cancel(); Unit
     }
 }
+
+class DiscordMusicTest {
+    @Test fun listening() {
+        val n = NowPlaying("Canals", "Joakim Karud", "Chillhop Essentials", "https://img.example/a.jpg", 192_000, 12_000, true, false, true, true)
+        val a = activity(listening(n, 100_000))
+        kotlin.test.assertEquals(2, a["type"]!!.jsonPrimitive.int)
+        kotlin.test.assertEquals("Canals", a["details"]!!.jsonPrimitive.content); kotlin.test.assertEquals("Joakim Karud", a["state"]!!.jsonPrimitive.content)
+        kotlin.test.assertEquals(88_000L, a["timestamps"]!!.jsonObject["start"]!!.jsonPrimitive.long); kotlin.test.assertEquals(280_000L, a["timestamps"]!!.jsonObject["end"]!!.jsonPrimitive.long)
+        kotlin.test.assertEquals("Chillhop Essentials", a["assets"]!!.jsonObject["large_text"]!!.jsonPrimitive.content)
+        // A station: no end; paused: no time.
+        kotlin.test.assertNull(activity(listening(n.copy(live = true), 100_000))["timestamps"]!!.jsonObject["end"])
+        kotlin.test.assertNull(activity(listening(n.copy(playing = false), 100_000))["timestamps"])
+    }
+}
+
+/** Real Discord on this computer: DISCORD_LIVE=<trackers.local.json> ./gradlew :shared:jvmTest --tests '*DiscordLive*'. Shows Listening for ten seconds, then clears it. */
+class DiscordLive {
+    @Test fun listening() = runBlocking {
+        val file = System.getenv("DISCORD_LIVE") ?: return@runBlocking
+        val id = Regex("\"discord\"\\s*:\\s*\"([0-9]+)\"").find(java.io.File(file).readText())?.groupValues?.get(1) ?: return@runBlocking
+        val scope = CoroutineScope(Dispatchers.IO + SupervisorJob())
+        val d = Discord(id, scope, gap = 500)
+        fun told() = Discord::class.java.getDeclaredField("told").apply { isAccessible = true }.get(d) as Showing?
+        val n = NowPlaying("leftover szn x 2KEV2KRAY - Entlassen", "Phuture Collective", "Issue Twenty One", "https://audius-content-13.figment.io/content/baeaaaiqsea5gvcy5cvhjj6xvzhsd7dbbugjrpkawlzbzerfvqtx4q2xqx4/480x480.jpg", 149_000, 20_000, true, false, true, true)
+        d.show(listening(n, System.currentTimeMillis()))
+        val until = System.currentTimeMillis() + 15_000; while (told() == null && System.currentTimeMillis() < until) delay(200)
+        println("DISCORD accepted: ${told()?.listening} ${told()?.title}")
+        assertTrue(told()?.listening == true, "Discord didn't take it")
+        delay(10_000); d.show(null); delay(1500)
+        println("DISCORD cleared: ${told() == null}")
+        scope.cancel()
+    }
+}

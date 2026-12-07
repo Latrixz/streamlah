@@ -65,8 +65,11 @@ class Trackers(private val platform: Platform, private val scope: CoroutineScope
         if (l == null) lists.forget(t) else if (new) lists.stale()
         val now = logins; val who = of
         withContext(Dispatchers.Default) { platform.keepSecret("trackers-$who", if (now.isEmpty()) null else lax.encodeToString(now)) }
+        onSecret("trackers-$who")
     }
-    suspend fun forgetProfile(id: String) { platform.keepSecret("trackers-$id", null); lists.forgetProfile(id) }
+    suspend fun forgetProfile(id: String) { platform.keepSecret("trackers-$id", null); lists.forgetProfile(id); onSecret("trackers-$id") }
+    /** A profile's sign-ins changed here: told to sync. */
+    var onSecret: (String) -> Unit = {}
     fun choose(t: Tracker, k: Kindof) = scope.launch { logins[t]?.let { l -> keep(t, l.copy(not = if (k in l.not) l.not - k else l.not + k)) } }
     fun signOut(t: Tracker) = scope.launch { keep(t, null) }
 

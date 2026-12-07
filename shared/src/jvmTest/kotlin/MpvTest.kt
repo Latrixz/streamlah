@@ -77,6 +77,29 @@ class MpvTest {
             p.release(); delay(1500)
         }
     }
+    /**
+     * STEPS=<file> with pictures that show at once far apart (ffmpeg's `-g 1500` at 25 a second: one a minute):
+     * a step of 10 s forward goes there, where the nearest such picture is back where it was.
+     */
+    @Test fun steps() {
+        val url = System.getenv("STEPS") ?: return
+        System.setProperty("streamlah.native", File("../desktopApp/native/macos").canonicalPath)
+        val p = mpvVideo(OkHttpClient(), File("/tmp/looks/subs"), 0, false)
+        runBlocking(Dispatchers.Main) {
+            p.size(640, 360); p.look(Prefs(volume = 0))
+            p.open(Stream("a", url, 0, "VIDEO", emptyMap(), false), emptyList(), 0, false, 0)
+            withTimeout(20_000) { while (!p.showing || p.positionMs < 3_000) delay(20) }
+            suspend fun settled(): Long { delay(2500); return p.positionMs }
+            val from = p.positionMs
+            p.seekTo(from + 10_000); val nearest = settled()
+            println("the nearest picture: +10 s from $from came to $nearest")
+            val before = p.positionMs
+            p.seekExactly(before + 10_000); val exact = settled()
+            println("exactly: +10 s from $before came to $exact")
+            assertTrue(exact - before in 10_000..13_000, "a step of 10 s went from $before to $exact")
+            p.release(); delay(1500)
+        }
+    }
     /** A downloaded subtitle is read where it lies, whatever is in its path. */
     @Test fun localFiles() {
         val d = java.io.File("/tmp/sl test/Application Support").apply { mkdirs() }; val f = java.io.File(d, "text0"); f.writeText("1\n00:00:01,000 --> 00:00:02,000\nHi\n")

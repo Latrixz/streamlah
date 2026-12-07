@@ -41,7 +41,7 @@ import kotlinx.serialization.json.Json
 const val LIVE = "live/Playlist"
 /** How many channels Live TV's row on Home has; View more has them all. */
 const val LIVE_ROW = 15
-private const val KEPT = "kept:"
+internal const val KEPT = "kept:"
 /** Playlists' logos are mostly on Wikimedia, which turns away Java's own name for itself: they are asked for by the app's. */
 private val logoHeaders = mapOf("User-Agent" to "StreamLah (https://github.com/Latrixz/streamlah)")
 
@@ -115,6 +115,14 @@ fun countryCalled(code: String, or: String): String = countryName(code.uppercase
 fun iptvCountry(url: String): String? = url.takeIf { it.startsWith(IPTV_ORG) && it.endsWith(".m3u") }?.removePrefix(IPTV_ORG)?.removeSuffix(".m3u")?.takeIf { it.length == 2 }
 /** What a playlist is called here: a country's, in the app's language. */
 val Playlist.label get() = iptvCountry(url)?.let { countryCalled(it, name) } ?: name
+/** A country's flag, from its two letters (iptv-org's UK is GB's flag). */
+fun flagOf(code: String): String = code.uppercase().let { if (it == "UK") "GB" else it }.takeIf { it.length == 2 && it.all { c -> c in 'A'..'Z' } }?.let { c ->
+    buildString { for (ch in c) { val v = 0x1F1E6 + (ch - 'A') - 0x10000; append((0xD800 + (v shr 10)).toChar()); append((0xDC00 + (v and 0x3FF)).toChar()) } }
+}.orEmpty()
+/** A playlist's name with its country's flag before it, where it is a country's. */
+val Playlist.flagged get() = iptvCountry(url)?.let { (flagOf(it) + "  " + label).trim() } ?: label
+/** The country this device is set to, in two letters; null where it doesn't say. */
+expect fun deviceCountry(): String?
 
 /** Live TV: the channels of the playlists and of the sources with live channels, kept for showing at once. */
 class LiveTv(private val store: Store) {
@@ -132,13 +140,42 @@ class LiveTv(private val store: Store) {
     fun shown(all: List<Channel> = channels): List<Channel> { val off = store.prefs.liveOff; val keys = feeds.map { it.first }.toSet(); return all.filter { it.feed !in off && it.feed in keys } }
     /** Home's row: the channels kept there, in their order; until there are any, the first [LIVE_ROW] of them all. */
     fun row(): List<Channel> {
-        val all = shown(); val p = store.prefs; val by = all.associateBy { it.title.key }
+        // A channel in two playlists is in the row once.
+        val all = shown().distinctBy { it.title.key }; val p = store.prefs; val by = all.associateBy { it.title.key }
         val kept = p.livePinned.mapNotNull { by[it] }
         return if (kept.isNotEmpty()) kept else all.filter { it.title.key !in p.liveHidden }.take(LIVE_ROW)
     }
 
     /** What a playlist or source is called, by its key. */
     fun nameOf(feed: String, or: String = feed) = store.saved.playlists.firstOrNull { it.url == feed }?.label ?: store.liveSources.firstOrNull { it.id == feed }?.name ?: or
+    /** The same, with a country's flag before it. */
+    fun flaggedOf(feed: String, or: String = feed) = store.saved.playlists.firstOrNull { it.url == feed }?.flagged ?: nameOf(feed, or)
+
+    init {
+        // Once the app has started: on a new install, the free channels of the country it is in.
+        store.scope.launch { while (!store.ready) delay(200); firstCountry() }
+    }
+    /**
+     * On the first start of a new install (nothing added yet, no history), iptv-org's list for the device's country is added,
+     * so Live TV has channels without asking. Done once: a note of it is kept, and an install in use is only noted.
+     */
+    private suspend fun firstCountry() {
+        val note = "live-country.txt"
+        if (store.platform.read(note) != null) return
+        val s = store.saved
+        val used = s.installed.isNotEmpty() || s.addons.isNotEmpty() || s.history.isNotEmpty() || s.library.isNotEmpty() || s.playlists.isNotEmpty() || s.servers.isNotEmpty() || s.repos.isNotEmpty()
+        val code = deviceCountry()?.uppercase()?.takeIf { it.length == 2 && it.all { c -> c in 'A'..'Z' } }
+        if (used || code == null) { store.platform.write(note, "-"); return }
+        val iptv = if (code == "GB") "UK" else code
+        val url = IPTV_ORG + iptv.lowercase() + ".m3u"
+        val text = try { store.platform.fetch(url) } catch (e: CancellationException) { throw e } catch (t: Throwable) {
+            // None for that country: nothing to add. Anything else (no connection): asked again at the next start.
+            if ("404" in (t.message ?: "")) store.platform.write(note, code); return
+        }
+        val found = withContext(Dispatchers.Default) { parseM3u(text, url, countryName(code, "en") ?: code) }
+        if (found.isNotEmpty() && store.saved.playlists.none { it.url == url }) { store.setPlaylists { it + Playlist(url, countryName(code, "en") ?: code) }; load() }
+        store.platform.write(note, code)
+    }
 
     /** iptv-org's countries, once asked for; kept for the next time. */
     var countries by mutableStateOf<List<Country>>(emptyList()); private set
@@ -420,7 +457,7 @@ fun LiveScreen(s: Screen.LiveChannels, nav: Nav) {
     // A source's rows are its own words, said in this language; a playlist's groups stay as written.
     fun groupOf(c: Channel) = if (c.title.source == LIVE) c.group.ifEmpty { live.nameOf(c.feed, c.from) } else said(c.group.ifEmpty { c.from })
     // Source by source, then by group within it.
-    val feeds = remember(all, Lang.code) { all.map { it.feed }.distinct().map { f -> f to live.nameOf(f, all.first { it.feed == f }.from) } }
+    val feeds = remember(all, Lang.code) { all.map { it.feed }.distinct().map { f -> f to live.flaggedOf(f, all.first { it.feed == f }.from) } }
     val mine = remember(all, s.feed) { if (s.feed == null) all else all.filter { it.feed == s.feed } }
     val groups = remember(mine, Labels.called) { mine.map(::groupOf).distinct() }
     val query = s.query.text.toString().trim()

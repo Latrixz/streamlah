@@ -35,6 +35,10 @@ internal fun ofThisNetwork(host: String): Boolean {
     return p[0] == 0 || p[0] == 10 || p[0] == 127 || p[0] == 169 && p[1] == 254 || p[0] == 172 && p[1] in 16..31 || p[0] == 192 && p[1] == 168
 }
 
+/** A body as a script asked for it: as base64 (a file), else as UTF-8 (a charset of its own, gbk, isn't read here yet). */
+@OptIn(kotlin.io.encoding.ExperimentalEncodingApi::class)
+internal fun bodyText(bytes: ByteArray, how: String?): String = if (how == "base64") kotlin.io.encoding.Base64.encode(bytes) else bytes.decodeToString()
+
 /** A script's requests, with cookies that last as long as it runs. */
 internal class Web {
     private val cookies = HashMap<String, LinkedHashMap<String, String>>()
@@ -43,6 +47,7 @@ internal class Web {
     suspend fun fetch(o: JsonObject): String = try { go(o) } catch (e: CancellationException) { throw e } catch (t: Throwable) { buildJsonObject { put("__nuvioError", t.message ?: "failed") }.toString() }
     private suspend fun go(o: JsonObject): String {
         var url = o.s("url").orEmpty(); var method = (o.s("method") ?: "GET").uppercase(); var body = o.s("body")
+        var bytes = o.s("bodyBase64")?.let { runCatching { kotlin.io.encoding.Base64.decode(it) }.getOrNull() }
         val headers = (o["headers"] as? JsonObject)?.mapNotNull { (k, v) -> (v as? JsonPrimitive)?.contentOrNull?.let { k to it } }.orEmpty().filter { !it.first.equals("accept-encoding", true) }
         val follow = o.s("follow") != "false"; var hops = 0
         while (true) {
@@ -55,8 +60,10 @@ internal class Web {
             if (headers.none { it.first.equals("user-agent", true) }) all["User-Agent"] = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
             if (headers.none { it.first.equals("accept", true) }) all["Accept"] = "*/*"
             if (!jar.isNullOrEmpty() && headers.none { it.first.equals("cookie", true) }) all["Cookie"] = jar
+            // As Nuvio's: a form when a POST doesn't say, JSON for the others.
+            if (method != "GET" && method != "HEAD" && headers.none { it.first.equals("content-type", true) }) all["Content-Type"] = if (method == "POST") "application/x-www-form-urlencoded" else "application/json"
             val b = okio.Buffer(); var code = 0; var got: Map<String, String> = emptyMap(); var most = 8L shl 20
-            Net.stream(Net.request(url, all, method, if (method == "GET" || method == "HEAD") null else (body ?: "").encodeToByteArray(), 40.0), { c, h ->
+            Net.stream(Net.request(url, all, method, if (method == "GET" || method == "HEAD") null else bytes ?: (body ?: "").encodeToByteArray(), 40.0), { c, h ->
                 code = c; got = h
                 val type = h["content-type"].orEmpty().substringBefore(';').trim().lowercase()
                 if (type.startsWith("video/") || type.startsWith("audio/") || type in setOf("application/octet-stream", "application/x-matroska")) most = 1L shl 20
@@ -64,14 +71,21 @@ internal class Web {
             }, follow = false) { x -> b.write(x); b.size < most }
             got["set-cookie"]?.let { c -> lock.lock(); Regex("(?:^|,\\s*)([^=;,\\s]+)=([^;,]*)").findAll(c.replace(Regex("(?i)expires=[^;]*"), "")).forEach { m -> cookies.getOrPut(host) { LinkedHashMap() }[m.groupValues[1]] = m.groupValues[2] }; lock.unlock() }
             val next = got["location"]?.let { NSURL.URLWithString(it, relativeToURL = u)?.absoluteString }
-            if (code in 300..399 && next != null && follow && hops < 6) { hops++; url = next; if (code in 301..303 && method != "HEAD") { method = "GET"; body = null }; continue }
+            if (code in 300..399 && next != null && follow && hops < 6) { hops++; url = next; if (code in 301..303 && method != "HEAD") { method = "GET"; body = null; bytes = null }; continue }
             return buildJsonObject {
-                put("ok", code in 200..299); put("status", code); put("statusText", ""); put("url", url); put("redirected", hops > 0); put("body", b.readByteArray().let { if (it.size > most) it.copyOf(most.toInt()) else it }.decodeToString())
+                put("ok", code in 200..299); put("status", code); put("statusText", ""); put("url", url); put("redirected", hops > 0)
+                val raw = b.readByteArray().let { if (it.size > most) it.copyOf(most.toInt()) else it }
+                put("body", bodyText(raw, o.s("as")))
+                // Bytes that aren't text are given as they are too, for arrayBuffer().
+                if (!raw.isText()) put("bodyBase64", kotlin.io.encoding.Base64.encode(raw))
                 putJsonObject("headers") { got.forEach { (k, v) -> put(k, v) } }
             }.toString()
         }
     }
 }
+
+/** Whether bytes read back as UTF-8 text, nothing lost. */
+internal fun ByteArray.isText() = runCatching { decodeToString(throwOnInvalidSequence = true) }.isSuccess
 
 /** Pages a script takes apart, as cheerio would. */
 internal class Pages {

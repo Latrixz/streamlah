@@ -44,6 +44,7 @@ internal class IosMpv private constructor(private val h: CPointer<mpv_handle>, p
             else -> MpvCore.Heard(id)
         }
     }
+    override fun startSound() { mpv_initialize(h) }
     override fun wakeup() = mpv_wakeup(h)
     override fun goOn(hook: Long) { mpv_hook_continue(h, hook.toULong()) }
     override fun fresh() = mpv_render_context_update(render) and 1uL != 0uL
@@ -127,6 +128,7 @@ internal class IosHost(private val cache: Path) : MpvHost {
     override val options get() = mapOf("ao" to "audiounit")
     override fun now() = (NSDate().timeIntervalSince1970 * 1000).toLong()
     override suspend fun load(url: String, headers: Map<String, String>, most: Int): Pair<String, ByteArray>? = try { val g = Net.ask(Net.request(url, headers, seconds = 20.0)); if (g.code in 200..299) g.url to g.data.toBytes().let { if (it.size > most) it.copyOf(most) else it } else null } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (_: Throwable) { null }
+    override suspend fun status(url: String, headers: Map<String, String>): Int = try { Net.ask(Net.request(url, headers + ("Range" to "bytes=0-0"), seconds = 15.0)).code } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (_: Throwable) { 0 }
     override fun resolve(base: String, url: String) = NSURL.URLWithString(url, relativeToURL = NSURL.URLWithString(base))?.absoluteString
     override fun keep(name: String, text: String): String { files.createDirectories(cache); val f = cache / name; files.write(f) { writeUtf8(text) }; return f.toString() }
     override fun path(url: String) = hereNow(NSURL.URLWithString(url)?.path ?: url.removePrefix("file://"))

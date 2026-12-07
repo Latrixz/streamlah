@@ -46,10 +46,13 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.collectLatest
 
 /** Where a person stopped, to play at once. */
-fun resume(p: Progress): Screen = if (p.title.type == MangaParts.KIND) Screen.Read(p.title, listOf(Episode(p.episode, p.season, p.number, p.data, null, null, null)), 0, p.positionMs.toInt(), partial = true, startWithin = p.within) else Screen.Play(p.title, listOf(Episode(p.episode, p.season, p.number, p.data, null, null, null)), 0, if (p.title.type == "Live") 0 else p.positionMs, p.art, partial = true)
+fun resume(p: Progress): Screen = if (p.title.type == NovelParts.KIND) Screen.Novel(p.title, listOf(Episode(p.episode, p.season, p.number, p.data, null, null, null)), 0, p.within, partial = true) else if (p.title.type == MangaParts.KIND) Screen.Read(p.title, listOf(Episode(p.episode, p.season, p.number, p.data, null, null, null)), 0, p.positionMs.toInt(), partial = true, startWithin = p.within) else Screen.Play(p.title, listOf(Episode(p.episode, p.season, p.number, p.data, null, null, null)), 0, if (p.title.type == "Live") 0 else p.positionMs, p.art, partial = true)
 
 /** A few things to do with what was long pressed. */
-@Immutable data class Sheet(val title: String, val note: String?, val actions: List<Pair<String, () -> Unit>>, /** One of several, and this is the one that is set. */ val chosen: Int = -1, /** Its [actions] still come (a list in state, added to): [note] shows while this says so. */ val coming: (() -> Boolean)? = null, /** Its [actions] are streams: grouped by their height, each name whole, sizes side by side. */ val streams: Boolean = false)
+@Immutable data class Sheet(val title: String, val note: String?, val actions: List<Pair<String, () -> Unit>>, /** One of several, and this is the one that is set. */ val chosen: Int = -1, /** Its [actions] still come (a list in state, added to): [note] shows while this says so. */ val coming: (() -> Boolean)? = null, /** Its [actions] are streams: grouped by their height, each name whole, sizes side by side. */ val streams: Boolean = false,
+    /** What else the stream of each of [actions] can do, held or from its dots: shown in its place, the list kept beneath. */ val held: ((Int) -> Held?)? = null)
+/** One stream's own actions: copied, played or downloaded in another app; its [stream] is shown whole in its details. */
+@Immutable class Held(val stream: Stream, val actions: List<Pair<String, () -> Unit>>)
 
 sealed interface Screen {
     /** One row in full. */
@@ -94,6 +97,15 @@ sealed interface Screen {
         var chapters by mutableStateOf(chapters)
         var index by mutableIntStateOf(index)
     }
+    /** A novel's chapter, read from [startWithin] (0 to 1) down it. */
+    class Novel(val title: Title, chapters: List<Episode>, index: Int, val startWithin: Float = 0f, /** The other chapters are still to be asked for. */ val partial: Boolean = false) : Screen {
+        var chapters by mutableStateOf(chapters)
+        var index by mutableIntStateOf(index)
+    }
+    /** An album, artist, playlist, genre or list of stations of Music's; what it loaded is kept for coming back. */
+    class MusicOf(val item: MusicItem) : Screen { var page by mutableStateOf<MusicPage?>(null); var error by mutableStateOf<String?>(null); var all by mutableStateOf(false) }
+    /** One of the person's own playlists, or Liked songs ([LIKED]). */
+    class OwnMusic(val id: String) : Screen
     class Play(val title: Title, episodes: List<Episode>, index: Int, val startMs: Long, val art: String? = null, /** The other episodes are still to be asked for. */ val partial: Boolean = false, /** Picked from its streams before it opened: they, and the one that plays first. */ val chosen: Pair<Streams, Stream>? = null) : Screen {
         var episodes by mutableStateOf(episodes)
         var index by mutableIntStateOf(index)
@@ -109,7 +121,13 @@ fun featured(rows: List<Row>): List<Title> {
     return row?.items.orEmpty().filter { it.poster != null }.take(7)
 }
 
-enum class Tab(val word: String) { Home("Home"), Explore("Explore"), Search("Search"), Library("Library"), Downloads("Downloads"), Settings("Settings"); val label get() = tr(word) }
+enum class Tab(val word: String) { Home("Home"), Explore("Explore"), Music("Music"), Search("Search"), Library("Library"), Downloads("Downloads"), Settings("Settings"); val label get() = tr(word)
+    /** Those a person may leave out of the navigation bar; Home, Library and Settings stay, and on a phone or tablet Search too. Elsewhere Search is still on Home's button. */
+    fun optional(mobile: Boolean) = this == Explore || this == Music || this == Search && !mobile }
+/** A phone or tablet: not a television, not a computer. */
+val Platform.mobile get() = !isTv && !hasWindow
+/** The tabs the navigation bar shows. */
+fun Prefs.tabs(mobile: Boolean) = Tab.entries.filter { it != Tab.Downloads && !(it.optional(mobile) && it in hiddenTabs) }
 
 class Nav {
     var tab by mutableStateOf(Tab.Home)
@@ -179,8 +197,8 @@ internal var shownNav: Nav? = null
 fun App(store: Store) {
     // Another profile starts afresh.
     val nav = remember(store.saved.profile) { Nav() }
-    SideEffect { shownNav = nav }
-    if (store.ready) remember(nav) { nav.tab = store.prefs.start }
+    SideEffect { shownNav = nav; NavHolder.nav = nav }
+    if (store.ready) remember(nav) { nav.tab = store.prefs.start.takeIf { it in store.prefs.tabs(store.platform.mobile) } ?: Tab.Home }
     if (store.ready) LaunchedEffect(store.language) { Lang.use(store.language) }
     Labels.on = store.prefs.sayLabels
     // While it is on the screen; once more as it leaves.
@@ -212,16 +230,19 @@ fun App(store: Store) {
                 store.platform.BackHandler(store.entered && (top != null || nav.tab != Tab.Home)) { if (nav.stack.isNotEmpty()) nav.pop() else nav.tab = Tab.Home }
                 val kept = key(nav) { rememberSaveableStateHolder() }
                 // Soft behind a poster that is held.
-                Box(Modifier.fillMaxSize().underLift(nav.lifter, !store.platform.isTv && !store.light)) {
+                Box(Modifier.fillMaxSize().underLift(nav.lifter, store.motion == Motion.Full)) {
                 if (store.ready && !store.entered) ProfilesScreen(nav, gate = true)
                 else if (store.ready) key(nav) {
                 // A page opened fades in growing a little, and one left fades back to what was under it; not on a television, with light graphics, or to or from a video.
                 val deep = nav.stack.size
-                val swap = !store.platform.isTv && !store.light
+                val swap = store.motion == Motion.Full
                 val page = @Composable { top: Screen?, d: Int -> when (top) {
                     // Time goes to the right, whatever is read.
                     is Screen.Play -> CompositionLocalProvider(androidx.compose.ui.platform.LocalLayoutDirection provides androidx.compose.ui.unit.LayoutDirection.Ltr) { PlayerScreen(top, nav) }
                     is Screen.Read -> ReaderScreen(top, nav)
+                    is Screen.Novel -> NovelReaderScreen(top, nav)
+                    is Screen.MusicOf -> kept.SaveableStateProvider("music:$d:${top.item.key}") { MusicPageScreen(top, nav) }
+                    is Screen.OwnMusic -> kept.SaveableStateProvider("own music:$d:${top.id}") { OwnMusicScreen(top, nav) }
                     is Screen.SourceSettings -> kept.SaveableStateProvider("source settings:" + top.key) { SourceSettingsScreen(top, nav) }
                     is Screen.DetailsOf -> kept.SaveableStateProvider("title:$d:${top.title.key}") { if (top.title.explored) ExploredScreen(top, nav) else DetailsScreen(top, nav) }
                     is Screen.Extensions -> kept.SaveableStateProvider("extensions") { ExtensionsScreen(top, nav) }
@@ -254,7 +275,7 @@ fun App(store: Store) {
                             (androidx.compose.animation.fadeIn(androidx.compose.animation.core.tween(220, 40)) + androidx.compose.animation.scaleIn(grow, if (deeper) .94f else 1.04f)) togetherWith
                                 (androidx.compose.animation.fadeOut(androidx.compose.animation.core.tween(160)) + androidx.compose.animation.scaleOut(grow, if (deeper) 1.03f else .96f))
                         }.apply { targetContentZIndex = if (deeper) 1f else 0f }
-                    }, contentKey = { (t, d) -> "$d:" + (t?.let { it::class.simpleName } ?: "tabs") }) { page(it.first, it.second) }
+                    }, contentKey = { (t, d) -> "$d:" + (t?.let { it::class.simpleName } ?: "tabs") }) { Arrives(on = { deeper }) { page(it.first, it.second) } }
                 }
                 }
                 }
@@ -265,7 +286,7 @@ fun App(store: Store) {
                 nav.sheet = Sheet(link.question, link.address, listOf(tr("Not now") to { store.offered = null }, link.yes to {
                     store.accept(link)
                     if (link.gives == Gives.Party) { nav.partyPlay = null; nav.party = PartyView.Room } else {
-                    val kind = when (link.gives) { Gives.List -> Kind.CloudStream; Gives.Addon -> Kind.Stremio; Gives.Nuvio -> Kind.Nuvio; Gives.Party -> Kind.CloudStream }
+                    val kind = when (link.gives) { Gives.List -> Kind.CloudStream; Gives.Addon -> Kind.Stremio; Gives.Nuvio -> Kind.Nuvio; Gives.Party -> Kind.CloudStream; Gives.Music -> Kind.Music }
                     if (nav.stack.lastOrNull() !is Screen.Extensions) nav.push(Screen.Extensions(kind)) else (nav.stack.last() as Screen.Extensions).kind = kind
                     }
                 }))
@@ -285,6 +306,19 @@ fun App(store: Store) {
             store.platform.own?.let { own -> Slides(own.shown) { sh, slide -> OwnScreen(own, sh, slide) } }
             // CS Asian's card waits while a video plays: it shows when the player is left.
             if (store.card && nav.stack.lastOrNull() !is Screen.Play) SupportCard { store.card = false; nav.closedSheet++ }
+            // Music: the small player while it plays, over every page but a video or a reader; Now Playing over all.
+            val top = nav.stack.lastOrNull()
+            val quietPage = top is Screen.Play || top is Screen.Read || top is Screen.Novel || top is Screen.PickSource || top is Screen.Profiles || top is Screen.EditProfile
+            if (store.entered && store.music.player.now != null && !quietPage && !store.music.player.open) {
+                val tabs = top == null
+                val wideTabs = tabs && wide
+                MiniPlayer(Modifier.align(Alignment.BottomCenter).then(if (tabs && !wide) Modifier.navigationBarsPadding().padding(bottom = 84.dp) else Modifier.navigationBarsPadding().padding(bottom = 12.dp))
+                    .padding(start = if (wideTabs) 88.dp else 10.dp, end = 10.dp))
+            }
+            if (store.entered && store.music.player.open && top !is Screen.Play) NowPlayingScreen()
+            // A film or episode starting pauses the music, until it is played again; a manga or a novel being read doesn't.
+            val video = top is Screen.Play
+            LaunchedEffect(video) { if (video && store.music.player.playing) { store.music.player.pause(); store.music.player.open = false } }
             LiftLayer(nav.lifter, nav)
             Slides(nav.saveTo) { t, slide -> key(t) { SaveToPanel(t, nav, slide) } }
             Slides(nav.naming) { n, slide -> key(n) { NamePanel(n, nav, slide) } }
@@ -336,16 +370,18 @@ private fun Tabs(nav: Nav, wide: Boolean, kept: SaveableStateHolder) {
     val me = remember { FocusRequester() }
     // Downloads live in the Library: a tab of their own no more.
     LaunchedEffect(nav.tab) { if (nav.tab == Tab.Downloads) nav.showDownloads() }
-    val shownTabs = Tab.entries.filter { it != Tab.Downloads }
-    val page = @Composable { tab: Tab -> kept.SaveableStateProvider(tab.name) {
+    val shownTabs = store.prefs.tabs(store.platform.mobile)
+    // A tab opened comes in as a wave; not the one there was, come back to from a page.
+    val page = @Composable { tab: Tab -> Arrives(tab, { p -> p == null || p.on || !p.fresh }) { kept.SaveableStateProvider(tab.name) {
         when (tab) {
             Tab.Home -> HomeScreen(nav)
             Tab.Explore -> ExploreScreen(nav)
+            Tab.Music -> MusicScreen(nav)
             Tab.Search -> SearchScreen(nav)
             Tab.Library, Tab.Downloads -> LibraryAndDownloads(nav, kept)
             Tab.Settings -> SettingsScreen(nav)
         }
-    } }
+    } } }
     val content = @Composable { page(nav.tab) }
     val root = if (nav.tab == Tab.Home || nav.tab == Tab.Explore) Modifier.fillMaxSize().ambient(light) else Modifier.fillMaxSize().ground()
     Box { if (wide) Row(root) {
@@ -486,7 +522,7 @@ private fun GlassTab(t: Tab, on: Boolean, named: Boolean, modifier: Modifier, on
     }
 }
 
-private fun tabIcon(t: Tab) = when (t) { Tab.Home -> Icons.home; Tab.Explore -> Icons.compass; Tab.Search -> Icons.search; Tab.Library -> Icons.library; Tab.Downloads -> Icons.download; Tab.Settings -> Icons.settings }
+private fun tabIcon(t: Tab) = when (t) { Tab.Home -> Icons.home; Tab.Explore -> Icons.compass; Tab.Music -> MusicIcons.note; Tab.Search -> Icons.search; Tab.Library -> Icons.library; Tab.Downloads -> Icons.download; Tab.Settings -> Icons.settings }
 
 @Composable
 private fun RailItem(t: Tab, on: Boolean, modifier: Modifier = Modifier, pill: Boolean = true, onClick: () -> Unit) {

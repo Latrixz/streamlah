@@ -182,7 +182,7 @@ object SkyParts {
  * Runs installed SkyStream plugins: each call in an engine of its own ([Platform.sky]), with nuvio.js and sky.js
  * beneath it. What a plugin keeps of its own is handed back to [keep] by its key.
  */
-class SkyPlugins(private val platform: Platform, private val keep: (key: String, prefs: Map<String, String>) -> Unit) {
+class SkyPlugins(private val platform: Platform, internal val keep: (key: String, prefs: Map<String, String>) -> Unit) {
     private val lax = Json { ignoreUnknownKeys = true; isLenient = true }
     private var nuvioJs: String? = null; private var skyJs: String? = null
     private val files = HashMap<String, Pair<String, JsonObject>>()

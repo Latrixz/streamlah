@@ -67,6 +67,8 @@ fun PlayerSettings(nav: Nav) {
                             about = tr("In another app there are no skips, and the next episode isn't played by itself.")) { x -> set { it.copy(player = x) } }
                         switch(tr("Ask for streams early"), p.early, tr("While you are on a title's page, and near the end for the next episode. Starts sooner")) { it.copy(early = !it.early) }
                         switch(tr("Look in other sources"), p.elsewhere, tr("When none of a source's own streams plays")) { it.copy(elsewhere = !it.elsewhere) }
+                        switch(tr("Play the last link again"), p.reuseLinks, tr("An episode you played before starts at once with the stream it played with. New ones are found if it no longer plays")) { it.copy(reuseLinks = !it.reuseLinks) }
+                        if (p.reuseLinks) choice(tr("Keep the last link for"), listOf(6, 24, 72, 168), p.reuseHours, { if (it < 24) tr("{1} hours", it) else if (it == 24) tr("1 day") else tr("{1} days", it / 24) }, about = tr("A source's links stop working after a while. One that no longer plays only costs a moment.")) { x -> set { it.copy(reuseHours = x) } }
                         switch(tr("Hardware decoding"), !p.software, tr("Best left on. Off is for boxes whose picture breaks up; large videos may stutter")) { it.copy(software = !it.software) }
                         if (store.platform.buffers.size > 1) choice(tr("Read ahead"), listOf(0) + store.platform.buffers, p.buffer, { if (it == 0) tr("What suits this device") else "$it MB" }, about = tr("More rides out a bad connection, and takes memory. From the next video.")) { x -> set { it.copy(buffer = x) } }
                         switch(tr("Previous and next buttons"), p.turnButtons) { it.copy(turnButtons = !it.turnButtons) }
@@ -74,6 +76,8 @@ fun PlayerSettings(nav: Nav) {
                         if (store.platform.isTv) switch(tr("Hold for twice the speed"), p.holdFast, tr("Holding the mouse button on the video")) { it.copy(holdFast = !it.holdFast) }
                         switch(tr("Show the picture's size"), p.sizeMark, tr("Such as 1080p, above the timeline")) { it.copy(sizeMark = !it.sizeMark) }
                         if (previewsHere) switch(tr("Previews on the timeline"), p.previews, tr("A picture of the moment under the mouse or finger. Not over mobile data")) { it.copy(previews = !it.previews) }
+                        switch(tr("Details while paused"), p.pauseDetails, tr("After 5 seconds paused: the title, the episode and what happens in it")) { it.copy(pauseDetails = !it.pauseDetails) }
+                        switch(tr("Age rating as it starts"), p.startRating, tr("For a few seconds at the top, where the title has one")) { it.copy(startRating = !it.startRating) }
                     }
                     Group.Quality -> {
                         choice(tr("Start videos with"), sizes, p.quality, ::size) { x -> set { it.copy(quality = x) } }

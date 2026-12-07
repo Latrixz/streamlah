@@ -1,6 +1,6 @@
 package com.streamlah
 
-enum class Gives { List, Addon, Nuvio, Party }
+enum class Gives { List, Addon, Nuvio, Party, Music }
 /** What a link asks for: a list (and extensions of it, "all" for every one), an add-on, or a list of scrapers. */
 data class Link(val gives: Gives, val address: String, val plugins: List<String> = emptyList()) {
     val all get() = plugins.any { it.equals("all", true) }
@@ -8,6 +8,7 @@ data class Link(val gives: Gives, val address: String, val plugins: List<String>
         Gives.Party -> tr("Join this watch party?")
         Gives.Addon -> tr("Add this Stremio add-on?")
         Gives.Nuvio -> tr("Add this Nuvio list?")
+        Gives.Music -> if (plugins.isEmpty()) tr("Add this list of music sources?") else tr("Add {1} to Music?", plugins.joinToString(", "))
         Gives.List -> if (all) tr("Install everything in this list?") else if (plugins.isEmpty()) tr("Add this list?") else tr("Install {1}?", plugins.joinToString(", "))
     }
     val yes get() = if (gives == Gives.Party) tr("Join") else if (plugins.isEmpty()) tr("Add it") else tr("Install")
@@ -25,6 +26,7 @@ private fun plain(x: String): String {
 
 /**
  * streamlah://repo?url=…, streamlah://install?repo=…&plugin=A,B (or all), streamlah://addon?url=…, streamlah://nuvio?url=…,
+ * streamlah://music?url=…&source=A,B (a list of music sources, and those to turn on: by id or name, or all),
  * and the links of others: cloudstreamrepo://, https://cs.repo/, stremio://, nuvio://. Null for anything else.
  */
 fun parseLink(raw: String): Link? {
@@ -51,6 +53,7 @@ fun parseLink(raw: String): Link? {
         "install" -> Link(Gives.List, address, (values["plugin"] ?: values["plugins"]).orEmpty().split(',').map { it.trim() }.filter { it.isNotEmpty() }.distinct().take(40))
         "addon" -> Link(Gives.Addon, address)
         "nuvio" -> Link(Gives.Nuvio, address)
+        "music" -> Link(Gives.Music, address, (values["source"] ?: values["sources"]).orEmpty().split(',').map { it.trim() }.filter { it.isNotEmpty() }.distinct().take(40))
         else -> null
     }
 }

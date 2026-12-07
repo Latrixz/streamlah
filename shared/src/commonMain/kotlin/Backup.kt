@@ -12,7 +12,11 @@ import kotlinx.serialization.json.*
 @OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
 @Serializable
 data class Backup(@kotlinx.serialization.EncodeDefault val app: String = BACKUP_APP, val version: String = "", val made: Long = 0, val saved: Saved = Saved(),
-    val shelves: Map<String, Shelf> = emptyMap(), val kits: Map<String, Kit> = emptyMap()) {
+    val shelves: Map<String, Shelf> = emptyMap(), val kits: Map<String, Kit> = emptyMap(),
+    /** Live TV's playlists kept from a file: their text, by file name. */
+    val files: Map<String, String> = emptyMap(),
+    /** Only in one locked with a password: the sign-ins to trackers ("trackers-<profile>") and media servers ("server-<id>"), as kept apart here. */
+    val secrets: Map<String, String> = emptyMap()) {
     /** [id]'s lists and history, as the backup has them. */
     fun shelfOf(id: String) = if (id == saved.profile) saved.shelf() else shelves[id]
     /** [p]'s extensions, as the backup has them; null where they were kept apart and aren't in it. */
@@ -25,10 +29,27 @@ data class Backup(@kotlinx.serialization.EncodeDefault val app: String = BACKUP_
 const val BACKUP_APP = "StreamLah"
 private val lax = Json { ignoreUnknownKeys = true; coerceInputValues = true; explicitNulls = false }
 
-/** Null when [text] isn't a backup of this app's. */
+/** Null when [text] isn't a backup of this app's, or is locked ([lockedBackup]). */
 fun parseBackup(text: String): Backup? = runCatching {
     val o = lax.parseToJsonElement(text.trim()).jsonObject
-    if (o["app"]?.jsonPrimitive?.contentOrNull != BACKUP_APP) null else lax.decodeFromJsonElement<Backup>(o)
+    if (o["app"]?.jsonPrimitive?.contentOrNull != BACKUP_APP || "locked" in o) null else lax.decodeFromJsonElement<Backup>(o)
+}.getOrNull()
+
+/** A backup locked with a password: the whole of it sealed (AES-GCM) with a key made from the password (PBKDF2, [rounds] of HMAC-SHA256). */
+@OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
+@Serializable
+data class LockedBackup(@kotlinx.serialization.EncodeDefault val app: String = BACKUP_APP, @kotlinx.serialization.EncodeDefault val locked: Int = 1, val salt: String, val rounds: Int, val data: String)
+const val BACKUP_ROUNDS = 210_000
+fun lockBackup(text: String, password: String, rounds: Int = BACKUP_ROUNDS): String {
+    val salt = randomBytes(16)
+    return lax.encodeToString(LockedBackup(salt = kotlin.io.encoding.Base64.encode(salt), rounds = rounds, data = sealWith(passwordKey(password, salt, rounds), text)))
+}
+/** Whether [text] is a backup of this app's locked with a password. */
+fun lockedBackup(text: String): Boolean = runCatching { val o = lax.parseToJsonElement(text.trim()).jsonObject; o["app"]?.jsonPrimitive?.contentOrNull == BACKUP_APP && "locked" in o }.getOrDefault(false)
+/** The backup inside; null for a wrong password. */
+fun unlockBackup(text: String, password: String): String? = runCatching {
+    val l = lax.decodeFromString<LockedBackup>(text.trim())
+    unsealWith(passwordKey(password, kotlin.io.encoding.Base64.decode(l.salt), l.rounds.coerceIn(1, 10_000_000)), l.data)
 }.getOrNull()
 
 /** What is here, with what [b] has that isn't: a title, list or mark is never lost by restoring. */
@@ -40,7 +61,7 @@ fun Shelf.merged(b: Shelf): Shelf {
         b.collections.filter { o -> collections.none { it.id == o.id } }
     val m = LinkedHashMap(marks)
     for ((k, got) in b.marks) { val own = m[k].orEmpty(); m[k] = own + got.mapValues { (e, v) -> maxOf(v, own[e] ?: 0f) } }
-    return Shelf(library + b.library.filter { it.key !in keys }, history, m, (searches + b.searches).distinctBy { it.lowercase() }.take(50), lists)
+    return Shelf(library + b.library.filter { it.key !in keys }, history, m, (searches + b.searches).distinctBy { it.lowercase() }.take(50), lists, music.merged(b.music))
 }
 
 /** How much more [after] holds than [before]: titles in My list, in Keep watching, in the other lists. */

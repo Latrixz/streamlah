@@ -6,10 +6,13 @@ import kotlinx.serialization.json.*
 
 /** What a person's own server is: one with a library of its own (Jellyfin, Emby, Plex), or files in folders (WebDAV, SMB) that the app reads itself. */
 @Serializable enum class ServerKind(val word: String) {
-    Jellyfin("Jellyfin"), Emby("Emby"), Plex("Plex"), WebDav("WebDAV"), Smb("Shared folder (SMB)");
+    Jellyfin("Jellyfin"), Emby("Emby"), Plex("Plex"), WebDav("WebDAV"), Smb("Shared folder (SMB)"),
+    /** A music server (Navidrome and the like): a source of Music's, not of films. */
+    Subsonic("Subsonic");
     val label get() = if (this == Smb) tr(word) else word
     /** Its titles are what the app made of its files. */
     val files get() = this == WebDav || this == Smb
+    val music get() = this == Subsonic
 }
 
 /**
@@ -42,11 +45,13 @@ class ServerError(message: String) : Exception(message)
 class MediaLibrary(private val platform: Platform, private val lookUp: suspend (String, Int?, Boolean) -> TmdbHit?, private val servers: () -> List<MediaServer>) {
     private val shelves = HashMap<String, Pair<String, ServerShelf>>()
 
-    fun sources(): List<Source> = servers().map { s -> Source(s.name, SERVER_PLUGIN, null, true, emptyList(), null, listOf("Movie", "TvSeries"), server = s.id) }
+    fun sources(): List<Source> = servers().filter { !it.kind.music }.map { s -> Source(s.name, SERVER_PLUGIN, null, true, emptyList(), null, listOf("Movie", "TvSeries"), server = s.id) }
     fun serverOf(source: Source) = servers().firstOrNull { it.id == source.server } ?: throw ServerError(tr("This server was removed"))
 
     suspend fun secretOf(s: MediaServer): String? = platform.secret("server-${s.id}")
-    suspend fun keepSecret(s: MediaServer, secret: String?) { platform.keepSecret("server-${s.id}", secret); shelves.remove(s.id) }
+    suspend fun keepSecret(s: MediaServer, secret: String?) { if (platform.secret("server-${s.id}") != secret) { platform.keepSecret("server-${s.id}", secret); onSecret("server-${s.id}") }; shelves.remove(s.id) }
+    /** A server's password changed here: told to sync. */
+    var onSecret: (String) -> Unit = {}
 
     /** Who this app is to a server: the same for as long as it is installed. */
     suspend fun device(): String = platform.secret("server-device") ?: secureRandom().let { r -> (1..20).map { "abcdefghijklmnopqrstuvwxyz0123456789"[r.nextInt(36)] }.joinToString("") }.also { platform.keepSecret("server-device", it) }
@@ -60,6 +65,7 @@ class MediaLibrary(private val platform: Platform, private val lookUp: suspend (
             ServerKind.Plex -> PlexShelf(platform, s, secret, device())
             ServerKind.WebDav -> FileShelf(platform, s, WebDavFolders(platform, s.address, s.path, s.user, secret), lookUp)
             ServerKind.Smb -> FileShelf(platform, s, platform.share(s.address, s.path, s.user, secret) ?: throw ServerError(tr("This kind of server can't be read here yet")), lookUp)
+            ServerKind.Subsonic -> throw ServerError(tr("This kind of server can't be read here yet"))
             else -> throw ServerError(tr("This kind of server can't be read here yet"))
         }
         shelves[s.id] = (secret + s.hashCode()) to made
@@ -105,5 +111,5 @@ fun serverAddress(input: String, kind: ServerKind): String {
     if (kind == ServerKind.Smb) return "smb://" + t.removePrefix("smb://").removePrefix("\\\\").replace('\\', '/').trimEnd('/')
     if ("://" in t) return t
     // A port of its own says which: Jellyfin's, Emby's and Plex's are plain http on a home network.
-    return "http://$t" + when { Regex(":\\d+").containsMatchIn(t) -> ""; kind == ServerKind.Jellyfin || kind == ServerKind.Emby -> ":8096"; kind == ServerKind.Plex -> ":32400"; else -> "" }
+    return "http://$t" + when { Regex(":\\d+").containsMatchIn(t) -> ""; kind == ServerKind.Jellyfin || kind == ServerKind.Emby -> ":8096"; kind == ServerKind.Plex -> ":32400"; kind == ServerKind.Subsonic -> ":4533"; else -> "" }
 }

@@ -55,6 +55,10 @@ fun ownTitle(name: String?, number: Int?): String? {
     return n.substring(m.range.last + 1).trim().ifEmpty { null }
 }
 
+/** A name that is only a number, as the source writes it ("Episode 29.1", "29", "第29集"): that number ("29.1"); else null. */
+fun numberInName(name: String?): String? =
+    Regex("^(?:(?:episode|epi|eps|ep|e)\\.?\\s*#?\\s*|第\\s*)?0*(\\d+(?:\\.\\d+)?)\\s*[集话話回期]?$", RegexOption.IGNORE_CASE).find(name?.trim().orEmpty())?.groupValues?.get(1)
+
 /** "S1 E5  ·  Title", each part only when there is one. */
 fun Episode.full(): String = listOfNotNull(place(season, number), ownTitle(name, number)).joinToString("  ·  ").ifEmpty { label }
 

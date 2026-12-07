@@ -101,6 +101,54 @@ class DesktopLive {
         scope.cancel()
     }
 
+    /**
+     * PREFS=<extension file> [PREFSPRESS=a|b, what to press to reach a switch] [PREFSSAVE=what saves]: its settings as sync
+     * sets them while the engine runs. The first switch of its own screen is turned, which says in what store and key it keeps it; that is set back as sync does (setExtensionPrefs, then
+     * reloadPlugin), and the screen opened again shows it so.
+     */
+    @Test fun syncedPrefs() {
+        val file = System.getenv("PREFS") ?: return
+        System.setProperty("streamlah.native", File("../desktopApp/native/macos").canonicalPath)
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+        val dir = File("/tmp/slprefs").apply { deleteRecursively() }
+        val platform = DesktopPlatform(dir, File("../engine-desktop/lib").canonicalFile, scope); val store = Store(platform, scope)
+        fun ask(m: String, p: String) = runBlocking { platform.engine("""{"id":1,"method":"$m","params":$p}""") }
+        fun all(x: kotlinx.serialization.json.JsonObject): List<kotlinx.serialization.json.JsonObject> = listOf(x) + (x["children"] as? kotlinx.serialization.json.JsonArray).orEmpty().flatMap { all(it as kotlinx.serialization.json.JsonObject) }
+        fun switches() = platform.own.shown?.windows.orEmpty().flatMap { all(it["root"] as kotlinx.serialization.json.JsonObject) }.filter { (it["kind"] as? kotlinx.serialization.json.JsonPrimitive)?.content in setOf("switch", "checkbox") }
+        fun checked(o: kotlinx.serialization.json.JsonObject) = (o["checked"] as? kotlinx.serialization.json.JsonPrimitive)?.content == "true"
+        fun id(o: kotlinx.serialization.json.JsonObject) = (o["id"] as kotlinx.serialization.json.JsonPrimitive).content.toInt()
+        println("PREFS " + ask("loadPlugin", """{"path":"$file"}""").take(200))
+        runComposeUiTest {
+            setContent { CompositionLocalProvider(LocalStore provides store, LocalType provides rememberType(true)) { Box(Modifier.size(1000.dp, 700.dp)) { platform.own.shown?.let { OwnScreen(platform.own, it, Modifier) } } } }
+            fun run(ms: Int) { mainClock.autoAdvance = false; val t = System.currentTimeMillis(); while (System.currentTimeMillis() - t < ms) { mainClock.advanceTimeByFrame(); Thread.sleep(16) } }
+            fun press(w: String) { var t = 0; while (t++ < 200 && platform.own.shown?.windows?.lastOrNull()?.let { pressable(it["root"] as kotlinx.serialization.json.JsonObject, w) } == null) run(50); platform.own.act(pressable(platform.own.shown!!.windows.last()["root"] as kotlinx.serialization.json.JsonObject, w)!!, "click"); run(1500) }
+            fun open() { println("PREFS " + ask("openSettings", """{"path":"$file"}""").take(120)); run(1500); System.getenv("PREFSPRESS")?.split('|')?.forEach(::press); var t = 0; while (t++ < 300 && switches().isEmpty()) run(50); File("/tmp/looks").mkdirs(); File("/tmp/looks/prefs-tree.json").writeText(platform.own.shown?.windows.toString()) }
+            open()
+            val first = switches().first(); val was = checked(first)
+            val before = runBlocking { platform.extensionPrefs() }!!
+            platform.own.act(id(first), "check", kotlinx.serialization.json.JsonPrimitive(!was)); run(1500)
+            println("PREFS turned: ${checked(switches().first())}")
+            System.getenv("PREFSSAVE")?.let { while ((platform.own.shown?.windows?.size ?: 0) > 1 && platform.own.shown?.windows?.last()?.let { w -> pressable(w["root"] as kotlinx.serialization.json.JsonObject, it) } == null) { platform.own.close(); run(1200) }; press(it) }
+            platform.own.close(); run(2500)
+            val after = runBlocking { platform.extensionPrefs() }!!
+            val changed = after.flatMap { (store, m) -> m.filter { (k, v) -> before[store]?.get(k) != v }.map { (k, v) -> Triple(store, k, v) } }
+            println("PREFS switch was $was; changed $changed")
+            // A screen may save all it shows at once: the switch is the one that now holds the other value.
+            val (store, key, _) = changed.single { it.third == "b:${!was}" }
+            val back = "b:$was"
+            assertTrue(runBlocking { platform.setExtensionPrefs(store, mapOf(key to back)) }, "the running engine took it")
+            assertEquals(back, runBlocking { platform.extensionPrefs() }!![store]?.get(key))
+            assertFalse(File(dir, "engine-prefs-waiting.json").let { it.exists() && it.readText().isNotEmpty() }, "nothing waits for a start")
+            println("PREFS reload " + ask("reloadPlugin", """{"path":"$file"}""").take(120))
+            open()
+            val now = checked(switches().first())
+            println("PREFS reopened: switch $now")
+            assertEquals(was, now)
+            platform.own.close(); run(1500)
+        }
+        scope.cancel()
+    }
+
     /** The switch in the smallest part that holds [words] and a switch. */
     private fun switchBy(o: kotlinx.serialization.json.JsonObject, words: String): Int? {
         fun kids(x: kotlinx.serialization.json.JsonObject) = (x["children"] as? kotlinx.serialization.json.JsonArray).orEmpty().map { it as kotlinx.serialization.json.JsonObject }

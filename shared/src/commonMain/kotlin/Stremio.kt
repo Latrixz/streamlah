@@ -12,6 +12,8 @@ const val ADDON_STREAMS = "*"; const val STREMIO = "Stremio"
 data class Addon(
     val base: String, val name: String, val version: String = "", val about: String? = null, val logo: String? = null,
     val catalogs: List<AddonCatalog> = emptyList(), val resources: List<AddonResource> = emptyList(),
+    /** Turned off: kept, but not asked for catalogs, streams or subtitles. */
+    val off: Boolean = false,
 ) {
     fun gives(resource: String, type: String, id: String) = resources.any { r ->
         r.name == resource && (r.types.isEmpty() || type in r.types) && (r.prefixes.isEmpty() || r.prefixes.any(id::startsWith))
@@ -75,6 +77,7 @@ fun parseMeta(text: String, t: Title): Details? = runCatching {
         if (episodes.isEmpty()) t.url else null, episodes, emptyList(), m.words("cast").take(20).map { Person(it, null, null) },
         when (m.s("status")?.lowercase()) { "ended", "canceled", "cancelled" -> "Completed"; "continuing", "returning series" -> "Ongoing"; else -> null },
         ids = Regex("^tt\\d+").find(m.s("imdb_id") ?: id)?.let { mapOf("imdb" to it.value) }.orEmpty() + listOfNotNull(m.whole("moviedb_id")?.let { "tmdb" to it.toString() }),
+        logo = m.s("logo")?.takeIf { it.startsWith("http") },
     )
 }.getOrNull()
 
@@ -89,7 +92,9 @@ fun parseStreams(text: String, addon: String): AddonStreams = runCatching {
         val url = s.s("url")?.takeIf { it.startsWith("http") } ?: return@mapNotNull null
         val words = words(s)
         val hints = s["behaviorHints"] as? JsonObject
-        val headers = ((hints?.get("proxyHeaders") as? JsonObject)?.get("request") as? JsonObject)?.mapNotNull { (k, v) -> (v as? JsonPrimitive)?.contentOrNull?.let { k to it } }?.toMap().orEmpty()
+        // Where add-ons put what their server asks for: Stremio's proxyHeaders, else the places others read too. A Range of its own would be asked of every piece.
+        fun heads(e: JsonElement?) = (e as? JsonObject)?.mapNotNull { (k, v) -> (v as? JsonPrimitive)?.contentOrNull?.let { k to it } }?.toMap()?.takeIf { it.isNotEmpty() }
+        val headers = (heads((hints?.get("proxyHeaders") as? JsonObject)?.get("request")) ?: heads(hints?.get("headers")) ?: heads(s["headers"]) ?: emptyMap()).filterKeys { !it.equals("Range", true) }
         val path = url.substringBefore('?').lowercase()
         Stream(words.ifEmpty { addon }, url, qualityIn(words), if (path.endsWith(".m3u8")) "M3U8" else if (path.endsWith(".mpd")) "DASH" else "VIDEO", headers, false)
     }.distinctBy { it.url }, all.mapNotNull { s ->

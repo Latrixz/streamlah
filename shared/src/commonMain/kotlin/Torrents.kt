@@ -37,19 +37,19 @@ fun hashOf(magnet: String): String? = Regex("(?i)urn:btih:([a-z0-9]{32,40})").fi
 /** How many share it, where an add-on says ("👤 12", "Seeders: 12"): of two as good, the one more share starts sooner. */
 fun seedsIn(words: String): Int = Regex("(?:👤|👥|[Ss]eed(?:er)?s?:?)\\s*(\\d+)").find(words)?.groupValues?.get(1)?.toIntOrNull() ?: 0
 
-private val videoEnds = listOf(".mkv", ".mp4", ".avi", ".mov", ".m4v", ".ts", ".webm", ".m2ts", ".wmv")
 /** One of a torrent's files, as a service or the server lists it. */
 class TorrentFile(val id: String, val path: String, val bytes: Long)
 /**
  * Which of a torrent's files to play: the one the add-on named, else the one at the place it gave ([index], counted in the
- * torrent's own order), else the largest video that isn't a sample.
+ * torrent's own order); else, of a pack of episodes, the first; else the largest video that isn't a sample.
  */
 fun pickFile(files: List<TorrentFile>, name: String?, index: Int?): TorrentFile? {
     if (files.isEmpty()) return null
     name?.lowercase()?.let { n -> files.firstOrNull { it.path.lowercase().substringAfterLast('/') == n }?.let { return it } }
-    index?.let { i -> files.getOrNull(i)?.takeIf { f -> videoEnds.any { f.path.lowercase().endsWith(it) } }?.let { return it } }
-    val videos = files.filter { f -> videoEnds.any { f.path.lowercase().endsWith(it) } }
-    return (videos.filter { "sample" !in it.path.lowercase() }.ifEmpty { videos }.ifEmpty { files }).maxByOrNull { it.bytes }
+    index?.let { i -> files.getOrNull(i)?.takeIf { isVideoFile(it.path) }?.let { return it } }
+    val order = packOrder(files).map { it.value }
+    order.filter { placeOfFile(it.path).second != null }.takeIf { it.size >= 2 }?.let { return it.first() }
+    return order.maxByOrNull { it.bytes } ?: files.maxByOrNull { it.bytes }
 }
 
 /** Torrents made playable: through a debrid service where there is a key for one, else through this device's own server with peers. */
@@ -60,6 +60,10 @@ class Torrents(private val platform: Platform, private val keys: () -> Keys, pri
     private var playing by mutableStateOf<String?>(null)
     /** Its file that plays. */
     private var playingFile: TorrentFile? = null
+    /** The files of the torrent made playable last, and the one of them chosen: a pack's other episodes, for the player to list. */
+    var listed: Listed? = null; private set
+    class Listed(val hash: String, val files: List<TorrentFile>, val chosen: TorrentFile)
+    private fun list(s: Stream, files: List<TorrentFile>, chosen: TorrentFile?) { val h = hashOf(s.url); if (h != null && chosen != null) listed = Listed(h, files, chosen) }
     /** A torrent plays through this device's own server: there is something to tell of it ([stats]). */
     val live get() = playing != null
 
@@ -72,6 +76,7 @@ class Torrents(private val platform: Platform, private val keys: () -> Keys, pri
     /** A torrent [s] as a stream the player opens. Throws [EngineError] with what went wrong. */
     suspend fun playable(s: Stream): Stream {
         if (!s.torrent) return s
+        listed = null
         try {
             val d = debrid
             val magnet = s.url.startsWith("magnet:")
@@ -85,6 +90,18 @@ class Torrents(private val platform: Platform, private val keys: () -> Keys, pri
             doing = tr("Finding peers")
             return viaServer(s)
         } finally { doing = null }
+    }
+
+    /** [s] can be downloaded: not a torrent, or a magnet a debrid service hands over as a link (peers are asked only while one plays). */
+    fun saveable(s: Stream) = !s.torrent || debrid != null && s.url.startsWith("magnet:")
+    /** Why a torrent isn't downloaded here. */
+    fun unsaveable() = tr("Torrents are downloaded only through a debrid service. Add one in Settings, under Services and keys")
+    /** A torrent [s] as a link to download, through the debrid service. Throws [EngineError] with what went wrong. */
+    suspend fun forSaving(s: Stream): Stream {
+        if (!s.torrent) return s
+        val d = debrid?.takeIf { s.url.startsWith("magnet:") } ?: throw EngineError(unsaveable())
+        val url = try { withTimeout(45_000) { viaDebrid(d.first, d.second, s) } } catch (e: TimeoutCancellationException) { null }
+        return s.copy(url = url ?: throw EngineError(tr("{1} doesn't have this one ready. Try another", d.first.label)), type = typeOf(url), headers = emptyMap())
     }
 
     private fun typeOf(url: String) = url.substringBefore('?').lowercase().let { if (it.endsWith(".m3u8")) "M3U8" else "VIDEO" }
@@ -109,6 +126,7 @@ class Torrents(private val platform: Platform, private val keys: () -> Keys, pri
         val file = pickFile(files, s.file, soOf(s.url)) ?: throw EngineError(tr("This torrent has nothing to play"))
         playing?.takeIf { it != hash }?.let { old -> drop(server, old) }
         playing = hash; playingFile = file
+        listed = Listed(hash, files, file)
         val url = "${server.url}/stream/${enc(file.path.substringAfterLast('/'))}?link=$hash&index=${file.id}&play"
         // The server says nothing, not even that it heard, until the file's first piece is in: from a few seconds to half a
         // minute. A player stops waiting long before (Android's after 8 s) and asks again, or gives up on it. So the start
@@ -191,6 +209,7 @@ class Torrents(private val platform: Platform, private val keys: () -> Keys, pri
         try {
             val files = ask("$rd/torrents/info/$id", key).obj()?.get("files").list().mapNotNull { f -> f.obj()?.let { TorrentFile(it["id"].str() ?: return@mapNotNull null, it["path"].str() ?: "", it["bytes"].long() ?: 0) } }
             val file = pickFile(files, s.file, soOf(s.url))
+            list(s, files, file)
             ask("$rd/torrents/selectFiles/$id", key, "files=" + (file?.id ?: "all"))
             repeat(8) { i ->
                 if (i > 0) delay(1500)
@@ -223,6 +242,7 @@ class Torrents(private val platform: Platform, private val keys: () -> Keys, pri
                 if ("e" in o) walk(o["e"].list(), "$at$name/") else o["l"].str()?.let { files += TorrentFile("${files.size}", at + name, o["s"].long() ?: 0) to it } } }
             walk(data(ask("$ad/v4/magnet/files?agent=streamlah", key, "id[]=$id"))?.get("magnets").list().firstOrNull().obj()?.get("files").list(), "")
             val file = pickFile(files.map { it.first }, s.file, soOf(s.url)) ?: return null
+            list(s, files.map { it.first }, file)
             val link = files.first { it.first === file }.second
             return data(ask("$ad/v4/link/unlock?agent=streamlah", key, "link=" + enc(link)))?.get("link").str()?.also { done = true }
         } finally { if (!done && !ready) withContext(NonCancellable) { runCatching { ask("$ad/v4/magnet/delete?agent=streamlah", key, "id=$id") } } }
@@ -240,6 +260,7 @@ class Torrents(private val platform: Platform, private val keys: () -> Keys, pri
             if (o?.get("download_present")?.let { (it as? JsonPrimitive)?.booleanOrNull } == true) {
                 val files = o["files"].list().mapNotNull { f -> f.obj()?.let { TorrentFile(it["id"].str() ?: return@mapNotNull null, it["name"].str() ?: "", it["size"].long() ?: 0) } }
                 val file = pickFile(files, s.file, soOf(s.url)) ?: return null
+                list(s, files, file)
                 return ask("$tb/torrents/requestdl?token=${enc(key)}&torrent_id=$id&file_id=${file.id}", key).obj()?.get("data").str()
             }
         }

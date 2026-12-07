@@ -1,6 +1,6 @@
 #!/bin/sh
 # StreamLah for iPhone, without an Xcode project: "sim" for the simulator, "device" for an unsigned .ipa.
-# Needs Xcode, iosApp/native/OpenJDKRuntime.xcframework (SkyStream's packages/cs3_engine/ios/Frameworks), and the player (tools/iphone-player.py).
+# Needs Xcode, iosApp/native/OpenJDKRuntime.xcframework (tools/openjdk-ios), and the player (tools/iphone-player.py).
 set -e
 cd "$(dirname "$0")/.."
 case "${1:-sim}" in

@@ -172,7 +172,10 @@ class Browsing(private val pages: WebPages, private val scope: CoroutineScope, p
         val done = CompletableDeferred<Unit>()
         val script = o.str("script")?.takeIf { it.isNotBlank() }
         val page = pages.open() ?: return@withPermit
-        fun seen(url: String, method: String) { if (url.startsWith("http")) scope.launch {
+        // When the page last asked for a Cloudflare check of its own (a Turnstile box): its box is out of the
+        // page's reach (a frame within a closed part), so the asking is what shows that one is there.
+        var checkAt = 0L
+        fun seen(url: String, method: String) { if (CHECK.containsMatchIn(url)) checkAt = now(); if (url.startsWith("http")) scope.launch {
             if (done.isCompleted) return@launch
             val r = reply("webCaptured", buildJsonObject { put("rid", rid); put("url", url); put("method", method) })
             if ((r?.get("result") as? JsonPrimitive)?.booleanOrNull == true) done.complete(Unit)
@@ -190,12 +193,16 @@ class Browsing(private val pages: WebPages, private val scope: CoroutineScope, p
             page.onShut = { done.complete(Unit) }
             val start = now()
             var shown = false
-            withTimeoutOrNull((o.str("timeoutMs")?.toLongOrNull() ?: 30_000).coerceIn(1000, 90_000)) {
-                while (!done.isCompleted) {
-                    // A check within the page (a Turnstile box) still waiting a while on: the person sees the page and answers it.
-                    if (!shown && now() - start > PERSON_AFTER_MS && wantsPerson(page)) { shown = true; page.show(tr("{1} asks whether you are a person", siteOf(url) ?: url)) }
-                    withTimeoutOrNull(1000) { done.await() }
+            var until = start + (o.str("timeoutMs")?.toLongOrNull() ?: 30_000).coerceIn(1000, 90_000)
+            while (!done.isCompleted && now() < until) {
+                // A check within the page (a Turnstile box) and still no answer a while on: the person sees the page
+                // and answers it, and has time to (an advert may come first).
+                if (!shown && now() - start > PERSON_AFTER_MS && (checkAt > 0 || wantsPerson(page))) {
+                    shown = true
+                    page.show(tr("{1} asks whether you are a person", siteOf(url) ?: url))
+                    until = maxOf(until, now() + SHOWN_MS)
                 }
+                withTimeoutOrNull(1000) { done.await() }
             }
         } finally { runs?.cancel(); page.onAsk = null; page.onShut = null; page.close() }
     }
@@ -205,7 +212,11 @@ class Browsing(private val pages: WebPages, private val scope: CoroutineScope, p
         "Array.prototype.some.call(document.querySelectorAll('iframe'),function(f){return /challenges\\.cloudflare\\.com/.test(f.src)&&f.offsetWidth>=100&&f.offsetHeight>=40})",
     )?.trim() == "true"
 
-    private companion object { const val PERSON_AFTER_MS = 12_000L }
+    private companion object {
+        const val PERSON_AFTER_MS = 15_000L
+        const val SHOWN_MS = 120_000L
+        val CHECK = Regex("""challenges\.cloudflare\.com/(turnstile|cdn-cgi/challenge-platform)""")
+    }
 
     private class Glance(val onSite: Boolean, val ready: Boolean, val checking: Boolean, val computes: Boolean, val blocked: Boolean)
     private suspend fun glance(page: WebPage): Glance? = runCatching {

@@ -10,6 +10,7 @@ import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusGroup
+import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.grid.*
@@ -41,7 +42,13 @@ fun BoxScope.SheetPanel(sheet: Sheet, nav: Nav, slide: Modifier) {
     // Still going away: it is no longer the one to answer.
     val here = nav.sheet == sheet
     fun close() { if (nav.sheet == sheet) { nav.sheet = null; nav.closedSheet++ } }
-    store.platform.BackHandler(here) { close() }
+    // A stream's own actions, in the list's place: Back goes to the list, which goes on filling meanwhile.
+    var opened by remember(sheet) { mutableStateOf<Held?>(null) }
+    var about by remember(sheet) { mutableStateOf(false) }
+    val heldFirst = remember { FocusRequester() }
+    fun unhold() { opened = null; about = false }
+    store.platform.BackHandler(here) { if (about) about = false else if (opened != null) unhold() else close() }
+    LaunchedEffect(opened, about) { if (opened != null) { kotlinx.coroutines.delay(30); heldFirst.take() } }
     LaunchedEffect(sheet) { first.take() }
     // A page that finishes loading beneath it takes the focus for itself: it comes back here.
     var has by remember { mutableStateOf(false) }
@@ -59,12 +66,45 @@ fun BoxScope.SheetPanel(sheet: Sheet, nav: Nav, slide: Modifier) {
         else if (k.type == KeyEventType.KeyDown && last[0]?.let { it.elapsedNow().inWholeMilliseconds > 900 } == true) { held[0] = false; false }
         else { last[0] = kotlin.time.TimeSource.Monotonic.markNow(); if (k.type == KeyEventType.KeyUp) held[0] = false; true }
     }.onFocusChanged { has = it.hasFocus }, arrangement = Arrangement.spacedBy(8.dp, Alignment.CenterVertically)) {
+        val h = opened
+        if (h != null) {
+            Row(Modifier.padding(horizontal = 18.dp), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
+                Box(Modifier.size(40.dp).pressable(20.dp) { if (about) about = false else unhold() }, Alignment.Center) { Icon(Icons.back, 20.dp) }
+                Txt(if (about) tr("Details") else h.stream.name, type.title.copy(fontSize = 18.sp, lineHeight = 23.sp), Modifier.weight(1f), maxLines = 4)
+            }
+            Margins(60.dp, 60.dp) { LazyColumn(Modifier.weight(1f, fill = false).fillMaxWidth(), rememberLazyListState(), PaddingValues(24.dp, 10.dp, 24.dp, 10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                val details = if (about) streamDetails(h.stream) else emptyList()
+                if (about) items(details.size) { i ->
+                    val (label, value) = details[i]
+                    Column(Modifier.fillMaxWidth().then(if (i == 0) Modifier.focusRequester(heldFirst).focusable() else Modifier).background(Ink.line, RoundedCornerShape(14.dp)).padding(14.dp), Arrangement.spacedBy(4.dp)) {
+                        Txt(label, type.small)
+                        if (store.platform.keyed) Txt(value, type.label, maxLines = 40)
+                        else androidx.compose.foundation.text.selection.SelectionContainer { Txt(value, type.label, maxLines = 40) }
+                    }
+                }
+                else {
+                    val all = h.actions + (tr("Details") to { about = true })
+                    items(all.size) { i ->
+                        val (label, run) = all[i]
+                        Row(Modifier.fillMaxWidth().then(if (i == 0) Modifier.focusRequester(heldFirst) else Modifier).pressable(14.dp) { if (nav.sheet == sheet) run() }
+                            .background(Ink.line, RoundedCornerShape(14.dp)).padding(16.dp), verticalAlignment = Alignment.CenterVertically) { Txt(label, type.label, Modifier.weight(1f), 2) }
+                    }
+                }
+            } }
+        } else {
         Txt(sheet.title, type.title, Modifier.padding(horizontal = 24.dp), maxLines = 3)
         sheet.note?.takeIf { sheet.coming?.invoke() != false }?.let { Txt(it, type.small, Modifier.padding(horizontal = 24.dp), 4) }
-        if (sheet.streams) StreamChoices(sheet.actions, first, Modifier.weight(1f, fill = false)) { i -> if (nav.sheet == sheet) { close(); sheet.actions[i].second() } }
+        // A remote has no dots to see: it is told what holding does, as everywhere holding does something.
+        if (sheet.streams && sheet.held != null && store.platform.keyed) Txt(tr("Hold OK on a stream to copy its link, play it in another app or see its details"), type.small, Modifier.padding(horizontal = 24.dp), 3)
+        if (sheet.streams) StreamChoices(sheet.actions, first, Modifier.weight(1f, fill = false), sheet.held?.let { of -> { i: Int -> of(i)?.let {
+            // Held with OK: letting go of it doesn't choose the first of its actions.
+            if (nav.okAt != null) { held[0] = true; last[0] = nav.okAt }
+            opened = it
+        } } }) { i -> if (nav.sheet == sheet) { close(); sheet.actions[i].second() } }
         else Margins(60.dp, 60.dp) { LazyColumn(Modifier.weight(1f, fill = false).fillMaxWidth(), rememberLazyListState((sheet.chosen - 2).coerceAtLeast(0)), PaddingValues(24.dp, 10.dp, 24.dp, 10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             items(sheet.actions.size) { line(it) }
         } }
+        }
     }
 }
 
@@ -148,7 +188,7 @@ fun streamFace(name: String): StreamFace {
  * [first] is what a remote starts on.
  */
 @Composable
-fun StreamChoices(actions: List<Pair<String, () -> Unit>>, first: FocusRequester, modifier: Modifier, pick: (Int) -> Unit) {
+fun StreamChoices(actions: List<Pair<String, () -> Unit>>, first: FocusRequester, modifier: Modifier, hold: ((Int) -> Unit)? = null, pick: (Int) -> Unit) {
     val type = LocalType.current
     // They come as they are found: only ever added to.
     val faces = remember(actions.size) { actions.map { streamFace(it.first) } }
@@ -166,7 +206,7 @@ fun StreamChoices(actions: List<Pair<String, () -> Unit>>, first: FocusRequester
             }
             item(key = "g$h") {
                 Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(Ink.line)) {
-                    all.forEachIndexed { n, i -> StreamRow(faces[i], biggest, n > 0, if (i == top) Modifier.focusRequester(first) else Modifier) { pick(i) } }
+                    all.forEachIndexed { n, i -> StreamRow(faces[i], biggest, n > 0, if (i == top) Modifier.focusRequester(first) else Modifier, hold?.let { { it(i) } }) { pick(i) } }
                 }
             }
         }
@@ -176,10 +216,12 @@ fun StreamChoices(actions: List<Pair<String, () -> Unit>>, first: FocusRequester
 /** One stream: its name, all it says and what it is, and its size with how it stands to the biggest. */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun StreamRow(f: StreamFace, biggest: Double, ruled: Boolean, modifier: Modifier, onClick: () -> Unit) {
+private fun StreamRow(f: StreamFace, biggest: Double, ruled: Boolean, modifier: Modifier, onHold: (() -> Unit)?, onClick: () -> Unit) {
     val type = LocalType.current; val rule = Ink.panel; val accent = Ink.pandan; val track = Ink.ivory.copy(alpha = .1f)
+    // A remote holds OK for them; a finger or a mouse has the dots too.
+    val dots = onHold != null && !LocalStore.current.platform.keyed
     Row(
-        modifier.fillMaxWidth().pressable(0.dp, onClick = onClick)
+        modifier.fillMaxWidth().pressable(0.dp, onLong = onHold, onClick = onClick)
             .drawBehind { if (ruled) drawRect(rule, Offset.Zero, Size(size.width, 1.dp.toPx())) }
             .padding(start = 14.dp, end = 14.dp, top = 12.dp, bottom = 12.dp),
         Arrangement.spacedBy(12.dp), Alignment.CenterVertically,
@@ -200,8 +242,20 @@ private fun StreamRow(f: StreamFace, biggest: Double, ruled: Boolean, modifier: 
                 drawRoundRect(accent, size = Size(size.width * (f.bytes / biggest).toFloat().coerceIn(.06f, 1f), size.height), cornerRadius = r)
             })
         }
+        if (dots) Box(Modifier.offset(x = 6.dp).size(32.dp).pressable(16.dp, onClick = onHold!!), Alignment.Center) { Icon(Icons.dots, 18.dp, Ink.mute) }
     }
 }
+
+/** All a stream is, whole: what it is called, its address, kind, quality, file and the headers it is asked for with. */
+fun streamDetails(s: Stream): List<Pair<String, String>> = listOfNotNull(
+    tr("Name") to s.name,
+    tr("Address") to s.url,
+    tr("Type of stream") to s.type,
+    heightName(s.quality)?.let { tr("Quality") to it },
+    s.file?.let { tr("File") to it },
+    s.headers.takeIf { it.isNotEmpty() }?.let { h -> tr("Headers") to h.entries.joinToString("\n") { "${it.key}: ${it.value}" } },
+    if (s.drm) tr("Protection") to tr("Copy protected") else null,
+)
 
 /** What a stream is, as its name says it: its light range coloured, its codec filled, its file and sound only outlined. */
 @Composable

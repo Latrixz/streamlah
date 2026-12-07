@@ -17,18 +17,22 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import androidx.compose.foundation.text.input.clearText
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.zIndex
 import androidx.compose.ui.unit.sp
 
-enum class Part(val word: String) { Player("Player"), Sync("Sync"), Trackers("Trackers"), Watching("Watching and history"), Downloads("Downloads"), Services("Services and keys"), Appearance("Appearance"), Network("Network"), Advanced("Advanced"), Logs("Logs"), Licences("Licences"), Servers("Media servers"), Backup("Backup and restore"), Live("Live TV"); val label get() = tr(word) }
+enum class Part(val word: String) { Player("Player"), Sync("Sync"), Trackers("Trackers"), Watching("Watching and history"), Downloads("Downloads"), Services("Services and keys"), Appearance("Appearance"), Network("Network"), Advanced("Advanced"), Logs("Logs"), Licences("Licences"), Servers("Media servers"), Backup("Backup and restore"), Live("Live TV"), Novels("Novel reader"), Tabs("Navigation bar"); val label get() = tr(word) }
 
 private val licences = listOf(
     "TMDB" to "This product uses the TMDB API but is not endorsed or certified by TMDB", "AniList" to "Anime titles and pictures",
     "SkyStream's CloudStream engine, by Akash" to "GPL-3.0", "CloudStream" to "GPL-3.0", "NextLib" to "GPL-3.0", "FFmpeg" to "LGPL-2.1", "TorrServer" to "GPL-3.0", "anacrolix/torrent" to "MPL-2.0", "mpv" to "LGPL", "OpenJDK" to "GPL-2.0 WITH Classpath-exception-2.0", "openjdk-mobile ios-tools" to "AGPL-3.0", "libffi" to "MIT", "NewPipeExtractor" to "GPL-3.0", "Media3" to "Apache-2.0", "Compose and Compose Multiplatform" to "Apache-2.0",
     "Kotlin, coroutines, serialization" to "Apache-2.0", "OkHttp and Okio" to "Apache-2.0", "Coil" to "Apache-2.0", "NiceHttp" to "Apache-2.0", "Jackson" to "Apache-2.0", "Gson" to "Apache-2.0", "jsoup" to "MIT", "AndroidX" to "Apache-2.0", "smbj" to "Apache-2.0", "Bouncy Castle" to "MIT",
+    "cheerio, htmlparser2, dayjs, noble-ciphers" to "MIT", "edge-tts (its Read aloud stamp, ported)" to "LGPL-3.0",
     "Bricolage Grotesque" to "OFL-1.1", "Figtree" to "OFL-1.1",
 )
 
@@ -60,22 +64,25 @@ fun SettingsScreen(nav: Nav) {
                 }
             }
             if (store.profiles.size > 1) row { e: End -> val on = store.saved.askProfile; SettingLine(Icons.people, Hue.violet, tr("Ask who's watching at the start"), e, if (on) tr("On") else tr("Off"), if (on) tr("Pick a profile each time the app starts") else tr("The app opens on the last profile used here"), on = on, arrow = false) { store.askAtStart(!on) } }
-            go(Icons.cloud, Hue.blue, tr("Sync"), if (store.sync.error != null) tr("Not now") else if (store.sync.on) tr("On") else tr("Off"), tr("Keep watching, My list and profiles on all your devices")) { Screen.Setting(Part.Sync) }
+            go(Icons.cloud, Hue.blue, tr("Sync"), if (store.sync.error != null) tr("Not now") else if (store.sync.on) tr("On") else tr("Off"), tr("Keep watching, lists, profiles and extensions on all your devices")) { Screen.Setting(Part.Sync) }
             row { e: End -> SettingLine(Icons.chat, Hue.pink, tr("Watch party"), e, store.party.code?.let { prettyParty(it) } ?: tr("Off"), tr("Watch in step with others, each on their own device"), on = store.party.active, modifier = if (nav.setting == "Watch party") Modifier.focusRequester(nav.entry) else Modifier) { nav.setting = tr("Watch party"); nav.partyPlay = null; nav.party = PartyView.Room } }
         }
         group(tr("Extensions")) {
             val isManga = { i: Installed -> i.info.tvTypes == listOf(MangaParts.KIND) }
             val isSky = { i: Installed -> i.sources.any { it.sky } }
-            val mine = store.saved.installed.count { !isManga(it) && !isSky(it) }; val newer = store.updates
+            val isNovel = { i: Installed -> i.sources.any { it.novel } }
+            val mine = store.saved.installed.count { !isManga(it) && !isSky(it) && !isNovel(it) }; val newer = store.updates
             go(Icons.puzzle, Hue.blue, "CloudStream", if (newer > 0) tr("{1} to update", newer) else if (mine > 0) tr("{1} added", mine) else null, tr("Lists of extensions, by address or short code")) { Screen.Extensions(Kind.CloudStream) }
             go(Icons.sources, Hue.violet, tr("Stremio add-ons"), store.saved.addons.size.let { if (it > 0) tr("{1} added", it) else null }, tr("Catalogs, streams and subtitles")) { Screen.Extensions(Kind.Stremio) }
             if (store.platform.reads) store.saved.installed.count(isManga).let { n -> go(Icons.book, Hue.orange, tr("Manga"), if (n > 0) tr("{1} added", n) else null, tr("Mihon and Tachiyomi extensions, by the address of their list")) { Screen.Extensions(Kind.Manga) } }
+            store.saved.installed.count(isNovel).let { n -> go(Icons.book, Hue.amber, tr("Novels"), if (n > 0) tr("{1} added", n) else null, tr("Light novels and web novels, from LNReader's plugins")) { Screen.Extensions(Kind.Novels) } }
             store.saved.installed.count(isSky).let { n -> go(Icons.puzzle, Hue.teal, "SkyStream", if (n > 0) tr("{1} added", n) else null, tr("SkyStream's plugins, by the address or short code of their list")) { Screen.Extensions(Kind.SkyStream) } }
             go(Icons.search, Hue.green, "Nuvio", store.saved.nuvio.sumOf { l -> l.scrapers.count { l.on(it) } }.let { if (it > 0) tr("{1} on", it) else null }, tr("Scripts that find streams for films and series")) { Screen.Extensions(Kind.Nuvio) }
             go(Icons.server, Hue.slate, tr("Media servers"), store.saved.servers.size.let { if (it > 0) tr("{1} added", it) else null }, tr("Your own collection: Jellyfin, Emby, Plex, or folders on your NAS")) { Screen.Setting(Part.Servers) }
         }
         group(tr("Watching")) {
             go(Icons.play, Hue.red, tr("Player"), null, tr("Playing, quality, sound, subtitles and skipping")) { Screen.Setting(Part.Player) }
+            go(Icons.book, Hue.amber, tr("Novel reader"), null, tr("Text, paper, and the voice that reads aloud")) { Screen.Setting(Part.Novels) }
             go(Icons.tv, Hue.red, tr("Live TV"), if (!p.liveHome) tr("Off") else store.saved.playlists.size.let { if (it > 0) counted(it, "list") else null }, tr("Playlists (.m3u), the live channels of add-ons, and the row on Home")) { Screen.Setting(Part.Live) }
             go(Icons.download, Hue.green, tr("Downloads"), if (store.downloads.open > 0) tr("{1} on the way", store.downloads.open) else null, tr("Where they are kept, how large, and over what")) { Screen.Setting(Part.Downloads) }
             go(Icons.key, Hue.amber, tr("Services and keys"), null, tr("Subtitles, TMDB for Explore, and torrents")) { Screen.Setting(Part.Services) }
@@ -156,6 +163,9 @@ fun SettingPage(page: Part, nav: Nav) {
     if (store.platform.keys) LaunchedEffect(Unit) { first.take() }
     var place by remember { mutableStateOf<SubtitlePlace?>(null) }
     var opened by remember { mutableStateOf<String?>(null) }
+    // Backup and restore: the password a backup is locked with, and one picked that is locked.
+    val backupPass = remember { TextFieldState() }; val unlockPass = remember { TextFieldState() }
+    var locked by remember { mutableStateOf<String?>(null) }; var opening by remember { mutableStateOf(false) }
     val back = remember { FocusRequester() }
     if (store.platform.keys) { var seen by remember { mutableIntStateOf(nav.closedSheet) }; LaunchedEffect(nav.closedSheet) { if (nav.closedSheet != seen) { seen = nav.closedSheet; if (!back.take()) first.take() } } }
     fun mark(name: String) = if (opened == name) Modifier.focusRequester(back) else Modifier
@@ -187,7 +197,7 @@ fun SettingPage(page: Part, nav: Nav) {
                     }
                     heading(tr("Playlists"))
                     item(contentType = SettingRow) { Pick(tr("Free channels by country"), false, note = tr("Choose countries, and their free channels are added"), icon = Icons.forward, modifier = mark("countries")) { opened = "countries"; nav.push(Screen.LiveCountries()) } }
-                    for (x in store.saved.playlists) feed(x.url, x.label, x)
+                    for (x in store.saved.playlists) feed(x.url, x.flagged, x)
                     item {
                         val url = remember { TextFieldState() }
                         var adding by remember { mutableStateOf(false) }
@@ -218,32 +228,61 @@ fun SettingPage(page: Part, nav: Nav) {
                     } }
             }
             Part.Backup -> {
+                    item {
+                        Row(Modifier.padding(6.dp), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
+                            Field(backupPass, tr("Password (optional)"), Modifier.weight(1f), ImeAction.Done, hidden = true) {}
+                        }
+                    }
+                    aside(tr("To keep your sign-ins to trackers and media servers in the backup, set a password. Without one, you sign in again after restoring."), bottom = 6.dp)
                     item(contentType = SettingRow) { Pick(tr("Back up"), false, note = tr("Saves My list, Keep watching, your lists, profiles, extensions and settings in one file"), modifier = Modifier.focusRequester(first).then(mark("backup"))) {
                         opened = "backup"
                         scope.launch {
-                            val text = store.backup()
-                            val asking = store.platform.saveFile("StreamLah-backup-${store.platform.today()}.json", text) { store.notice = tr("Backed up") }
+                            val password = backupPass.text.toString()
+                            if (password.isNotEmpty()) store.notice = tr("Locking it with your password…")
+                            val text = store.backup(password)
+                            val left = password.isEmpty() && store.signedIn()
+                            val asking = store.platform.saveFile("StreamLah-backup-${store.platform.todayAt()}.json", text) { store.notice = if (password.isNotEmpty()) tr("Backed up, locked with your password") else if (left) tr("Backed up without your sign-ins. Set a password to keep them in it") else tr("Backed up") }
                             if (!asking) store.notice = tr("This device has nothing to choose a file with")
                         }
                     } }
-                    item(contentType = SettingRow) { Pick(tr("Restore"), false, note = tr("From a StreamLah backup. What is here stays, and what the backup has is added"), modifier = mark("restore")) {
-                        opened = "restore"
-                        val picking = store.platform.pickText { text ->
-                            val plan = store.planRestore(text)
-                            if (plan == null) { nav.sheet = Sheet(tr("Restore"), tr("That isn't a StreamLah backup"), listOf(tr("Done") to {})); return@pickText }
+                    val restoreFrom = { text: String ->
+                        val plan = store.planRestore(text)
+                        if (plan == null) nav.sheet = Sheet(tr("Restore"), tr("That isn't a StreamLah backup"), listOf(tr("Done") to {}))
+                        else {
                             fun finish(install: Boolean) = scope.launch {
                                 store.notice = tr("Restoring…")
                                 val said = store.restore(plan, install)
                                 store.notice = null
                                 nav.sheet = Sheet(tr("Restore"), said, listOf(tr("Done") to {}))
                             }
-                            if (plan.install.isEmpty()) finish(false)
-                            else nav.sheet = Sheet(tr("Install its extensions too?"), tr("The backup has extensions that aren't installed here: {1}", plan.install.joinToString(", ") { it.second.name }),
+                            val names = (plan.install.map { it.second.name } + plan.elsewhere).distinct()
+                            if (names.isEmpty()) finish(false)
+                            else nav.sheet = Sheet(tr("Install its extensions too?"), tr("The backup has extensions that aren't installed here: {1}", names.joinToString(", ")),
                                 listOf(tr("Install and restore") to { finish(true) }, tr("Restore without them") to { finish(false) }))
                         }
+                    }
+                    item(contentType = SettingRow) { Pick(tr("Restore"), false, note = tr("From a StreamLah backup. What is here stays, and what the backup has is added"), modifier = mark("restore")) {
+                        opened = "restore"
+                        val picking = store.platform.pickText { text -> if (lockedBackup(text)) { locked = text; unlockPass.clearText() } else { locked = null; restoreFrom(text) } }
                         if (!picking) store.notice = tr("This device has nothing to choose a file with")
                     } }
-                    aside(tr("A backup holds your keys for services too: keep it to yourself. Passwords of media servers aren't in it."), bottom = 14.dp)
+                    locked?.let { text -> item {
+                        fun open() { if (!opening) scope.launch {
+                            opening = true
+                            try {
+                                val plain = withContext(Dispatchers.Default) { unlockBackup(text, unlockPass.text.toString()) }
+                                if (plain == null) store.notice = tr("That password doesn't open this backup") else { locked = null; restoreFrom(plain) }
+                            } finally { opening = false }
+                        } }
+                        Column(Modifier.padding(6.dp), Arrangement.spacedBy(8.dp)) {
+                            Txt(tr("This backup is locked with a password."), type.small, maxLines = 3)
+                            Row(Modifier, Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
+                                Field(unlockPass, tr("Password of the backup"), Modifier.weight(1f), ImeAction.Done, hidden = true) { open() }
+                                Button(if (opening) tr("One moment") else tr("Unlock"), null, Look.Primary) { open() }
+                            }
+                        }
+                    } }
+                    aside(tr("A password locks the whole backup; a forgotten one can't be got back. Without one, the backup holds your keys for services: keep it to yourself."), bottom = 14.dp)
                     item(contentType = SettingRow) { Pick(tr("Import from CloudStream"), false, modifier = mark("cloudstream"), note = tr("Keep watching and bookmarks from a CloudStream backup. Make one in CloudStream: Settings, Updates and Backup, Back up data")) {
                         opened = "cloudstream"
                         val picking = store.platform.pickText { text ->
@@ -276,15 +315,63 @@ fun SettingPage(page: Part, nav: Nav) {
                     choice(tr("Colour"), Accent.entries, p.accent, { it.label }) { x -> store.setPrefs { it.copy(accent = x) } }
                     choice(tr("Language"), listOf(null) + appLanguages.keys, p.language, key = "language", label = { c -> c?.let { appLanguages[it] } ?: tr("As this device") }) { x -> store.setPrefs { it.copy(language = x) } }
                     switch(tr("Categories in this language"), p.sayLabels, tr("The rows, categories and filters of sources. Off is as they write them")) { it.copy(sayLabels = !it.sayLabels) }
-                    choice(tr("Start on"), Tab.entries.filter { it != Tab.Settings }, p.start, { it.label }) { x -> store.setPrefs { it.copy(start = x) } }
-                    if (!wide && !store.platform.isTv && !store.platform.hasWindow) choice(tr("Navigation bar"), Dock.entries, p.dock, { it.label }, about = tr("Adaptive gets small while you scroll down and grows back when you scroll up.")) { x -> store.setPrefs { it.copy(dock = x) } }
-                    if (!wide && !store.platform.isTv && !store.platform.hasWindow && p.dock != Dock.Adaptive) switch(tr("Hide while scrolling"), p.dockHides) { it.copy(dockHides = !it.dockHides) }
+                    // The bar's own page: where the app starts, how the bar looks, and which tabs are in it.
+                    item(contentType = SettingRow) { Pick(tr("Navigation bar"), false, value = p.tabs(store.platform.mobile).filter { it != Tab.Settings }.joinToString(", ") { it.label }, modifier = mark("tabs")) { opened = "tabs"; nav.push(Screen.Setting(Part.Tabs)) } }
                     choice(tr("Titles"), Names.entries, p.names, { it.label }) { x -> store.setPrefs { it.copy(names = x) } }
                     switch(tr("Tags on posters"), p.tags, tr("HD, 4K, CAM, DUB and SUB, where the source tells")) { it.copy(tags = !it.tags) }
                     choice(tr("Graphics"), Graphics.entries, p.graphics, { it.label }, about = tr("Lighter leaves out fades and moving backgrounds, for slow boxes.")) { x -> store.setPrefs { it.copy(graphics = x) } }
                     if (!store.platform.hasWindow) switch(tr("Hide the status bar"), p.noBar, tr("The time, battery and signal at the top")) { it.copy(noBar = !it.noBar) }
                     if (store.platform.hasWindow) switch(tr("Full screen"), p.fullScreen) { it.copy(fullScreen = !it.fullScreen) }
                     switch(tr("Banner"), p.banner, tr("The large pictures at the top of the home screen")) { it.copy(banner = !it.banner) }
+            }
+            Part.Tabs -> {
+                    val mobile = store.platform.mobile; val phone = !wide && !store.platform.isTv && !store.platform.hasWindow
+                    choice(tr("Start on"), p.tabs(mobile).filter { it != Tab.Settings }, p.start.takeIf { it in p.tabs(mobile) } ?: Tab.Home, { it.label }, Modifier.focusRequester(first)) { x -> store.setPrefs { it.copy(start = x) } }
+                    if (phone) choice(tr("Style"), Dock.entries, p.dock, { it.label }, about = tr("Adaptive gets small while you scroll down and grows back when you scroll up.")) { x -> store.setPrefs { it.copy(dock = x) } }
+                    if (phone && p.dock != Dock.Adaptive) switch(tr("Hide while scrolling"), p.dockHides) { it.copy(dockHides = !it.dockHides) }
+                    // One switch a tab, by its own name; what always stays, said once below them.
+                    for (t in Tab.entries.filter { it.optional(mobile) }) switch(t.label, t !in p.hiddenTabs) { it.copy(hiddenTabs = if (t in it.hiddenTabs) it.hiddenTabs - t else it.hiddenTabs + t) }
+                    aside(if (mobile) tr("Home, Search, Library and Settings are always there") else tr("Home, Library and Settings are always there"))
+            }
+            Part.Novels -> {
+                    // As the reader's own Text sets them: here for every novel at once.
+                    choice(tr("Text size"), listOf(14, 16, 17, 18, 19, 20, 22, 24, 26, 28, 32), p.bookSize, { "$it" }, Modifier.focusRequester(first)) { x -> store.setPrefs { it.copy(bookSize = x) } }
+                    choice(tr("Line spacing"), listOf(1.3f, 1.5f, 1.7f, 1.9f, 2.1f, 2.4f), p.bookLines, { MangaParts.number((it * 10 + .5f).toInt() / 10.0) }) { x -> store.setPrefs { it.copy(bookLines = x) } }
+                    choice(tr("Paper"), Paper.entries, p.paper, { it.label }) { x -> store.setPrefs { it.copy(paper = x) } }
+                    choice(tr("Letters"), listOf(true, false), p.bookSerif, { if (it) Letters.Serif.label else Letters.Plain.label }) { x -> store.setPrefs { it.copy(bookSerif = x) } }
+                    if (wide) choice(tr("Column width"), listOf(480, 560, 680, 800, 960, 1200), p.bookWide, { "$it" }) { x -> store.setPrefs { it.copy(bookWide = x) } }
+                    heading(tr("Read aloud"))
+                    val voice = store.voice
+                    if (voice == null) aside(tr("This device has no voice to read with"))
+                    else {
+                        // Asked first: what is read goes to Microsoft.
+                        if (voice.canGoOnline) item(contentType = SettingRow) { Pick(tr("Online voices"), p.onlineVoices, value = if (p.onlineVoices) tr("On") else tr("Off"), note = tr("Natural voices in every language, a woman's and a man's, from Microsoft"), modifier = mark("online")) {
+                            opened = "online"
+                            if (p.onlineVoices) store.setPrefs { it.copy(onlineVoices = false) }
+                            else nav.sheet = Sheet(tr("Use online voices?"), tr("What is read aloud is sent to Microsoft, which turns it into speech, as Edge's Read aloud does. It needs a connection; without one, this device's own voice reads."),
+                                listOf(tr("Leave it off") to {}, tr("Turn on") to { store.setPrefs { it.copy(onlineVoices = true) } }))
+                        } }
+                        val rates = listOf(.75f, 1f, 1.25f, 1.5f, 1.75f, 2f)
+                        choice(tr("Speed"), rates, p.bookRate, ::speedLabel) { x -> store.setPrefs { it.copy(bookRate = x) } }
+                        // A voice for each language novels are read in here: the app's, and those of the novel sources added.
+                        item(contentType = SettingRow) {
+                            val all by produceState(emptyList<VoiceChoice>(), voice, store.prefs.onlineVoices) { value = runCatching { voice.voices() }.getOrDefault(emptyList()) }
+                            val langs = (listOf(store.platform.language) + store.homeSources.filter { it.novel }.mapNotNull { it.lang })
+                                .map { it.substringBefore('-').lowercase() }.distinct().filter { l -> voicesFor(all, l, store.platform.language).isNotEmpty() }
+                            Column {
+                                for (l in langs) {
+                                    val mine = voicesFor(all, l, store.platform.language)
+                                    val chosen = voiceFor(all, p.bookVoices[l], l, store.platform.language)
+                                    val label = mine.firstOrNull { it.id == chosen }?.let(::voiceLabel) ?: tr("The system's")
+                                    Pick(tr("Voice") + "  ·  " + languageName(l), false, value = label, modifier = mark("voice $l")) {
+                                        opened = "voice $l"
+                                        chooseVoice(store, nav, voice, l, all, reading = false) {}
+                                    }
+                                }
+                            }
+                        }
+                        aside(tr("A voice chosen is heard at once, and kept for every novel in its language."), top = 10.dp)
+                    }
             }
             Part.Downloads -> {
                     switch(tr("Only over Wi-Fi"), p.downloadWifi, tr("Not over mobile data, or a connection that counts it"), Modifier.focusRequester(first)) { it.copy(downloadWifi = !it.downloadWifi) }

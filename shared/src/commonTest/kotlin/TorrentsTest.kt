@@ -8,9 +8,11 @@ class TorrentsTest {
         val pack = listOf(f(0, "S/S01E01.mkv", 900), f(1, "S/S01E02.mkv", 950), f(2, "S/sample.mkv", 2000), f(3, "S/info.nfo", 1))
         assertEquals("1", pickFile(pack, "S01E02.mkv", null)?.id)
         assertEquals("0", pickFile(pack, null, 0)?.id)
-        // Its place points at no video: the largest that isn't a sample.
-        assertEquals("1", pickFile(pack, null, 3)?.id)
-        assertEquals("1", pickFile(pack, "gone.mkv", null)?.id)
+        // Its place points at no video: of a pack of episodes, the first (a sample isn't one).
+        assertEquals("0", pickFile(pack, null, 3)?.id)
+        assertEquals("0", pickFile(pack, "gone.mkv", null)?.id)
+        // Not a pack: the largest that isn't a sample.
+        assertEquals("1", pickFile(listOf(f(0, "F/extra.mkv", 900), f(1, "F/Film.mkv", 950), f(2, "F/sample.mkv", 2000)), null, null)?.id)
         assertEquals("3", pickFile(listOf(f(3, "a.iso", 4000)), null, null)?.id)
         assertNull(pickFile(emptyList<TorrentFile>(), null, null))
     }

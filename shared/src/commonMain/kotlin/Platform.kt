@@ -27,6 +27,13 @@ interface Platform {
     val reads: Boolean get() = false
     /** They are their .jar builds here (a computer's or an iPhone's JVM), not their .apk. */
     val readsJars: Boolean get() = false
+    /**
+     * CloudStream extensions' own settings (their SharedPreferences), by store: each key's value with its type before it
+     * ("s:", "i:", "l:", "f:", "b:", "S:" for a set joined with U+0000). Null where they can't be read.
+     */
+    suspend fun extensionPrefs(): Map<String, Map<String, String>>? = null
+    /** Sets them in [store] (a null value takes the key away): true when the engine has them now, false when it takes them at its next start. */
+    suspend fun setExtensionPrefs(store: String, values: Map<String, String?>): Boolean = false
     suspend fun fetch(url: String): String
     /** How far this device's clock is from the server's, in milliseconds; null where it can't be told. */
     suspend fun clockOff(url: String): Long? = null
@@ -44,8 +51,14 @@ interface Platform {
     val hour: Int
     /** As 2026-12-01. */
     fun today(): String
+    /** As 2026-12-01-14-30-05: in a file's name, so two made the same day are named apart (a picker that finds the name taken puts " (1)" after .json). */
+    fun todayAt(): String = today()
     /** To the system's own home. */
     fun leave() {}
+    /** The system's voices, for reading aloud; null where it has none. */
+    val voice: Voice? get() = null
+    /** Plays music: sound alone, going on out of sight, with the system's controls; null where it can't. Made once. */
+    fun audio(): AudioOut? = null
     /** Told to Discord where it runs beside the app; null clears it. */
     fun showing(s: Showing?) {}
     val tellsDiscord: Boolean get() = false
@@ -136,6 +149,10 @@ interface Platform {
     val androidHost: Boolean get() = false
     /** False where nothing here opens pages. */
     fun openPage(url: String): Boolean
+    /** Puts [text] where pasting takes it from; false where there is no such place. */
+    fun copy(text: String): Boolean = false
+    /** Hands a stream's link to an app that downloads (a magnet to a torrent app), which the person chooses; false where there are none. */
+    fun downloadElsewhere(stream: Stream, name: String): Boolean = false
     /** Asks for a file of the person's; false when the device has nothing to choose one with. */
     fun pickSubtitle(onPicked: (Subtitle) -> Unit): Boolean
     /** Asks for a text file (a backup from another app) and gives its text; false when nothing here chooses files. */

@@ -8,6 +8,12 @@ expect fun sha1(text: String): String
 /** Kept from the server with a key made from the sync code. */
 expect fun seal(code: String, plain: String): String
 expect fun unseal(code: String, sealed: String): String?
+/** A key of 32 bytes from a person's password: PBKDF2 with HMAC-SHA256. */
+expect fun passwordKey(password: String, salt: ByteArray, rounds: Int): ByteArray
+/** AES-GCM with [key], as [seal]: the nonce first, in Base64. */
+expect fun sealWith(key: ByteArray, plain: String): String
+expect fun unsealWith(key: ByteArray, sealed: String): String?
+expect fun randomBytes(n: Int): ByteArray
 expect fun secureRandom(): kotlin.random.Random
 
 // How SkyStream Dev writes what it syncs, so that either app reads the other's.

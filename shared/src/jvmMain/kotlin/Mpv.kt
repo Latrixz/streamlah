@@ -95,6 +95,8 @@ internal class JvmMpv private constructor(private val lib: LibMpv, private val h
         val info = org.jetbrains.skia.ImageInfo(w, h, org.jetbrains.skia.ColorType.BGRA_8888, org.jetbrains.skia.ColorAlphaType.OPAQUE)
         return org.jetbrains.skia.Pixmap.make(info, Pointer.nativeValue(buffer), line).let { m -> org.jetbrains.skia.Image.makeFromPixmap(m).also { m.close() } }
     }
+    /** Started for sound alone (a voice reading aloud): no pictures to draw. */
+    override fun startSound() { lib.mpv_initialize(h) }
     override fun stopPictures() { render?.let { lib.mpv_render_context_set_update_callback(it, null, null); lib.mpv_render_context_free(it) }; render = null }
     override fun end() { lib.mpv_terminate_destroy(h) }
 }
@@ -106,6 +108,9 @@ internal class JvmHost(http: OkHttpClient, private val cache: File) : MpvHost {
     override suspend fun load(url: String, headers: Map<String, String>, most: Int) = withContext(Dispatchers.IO) { runCatching {
         client.newCall(Request.Builder().url(url).apply { headers.forEach { (k, v) -> header(k, v) } }.build()).execute().use { if (it.isSuccessful) it.request.url.toString() to (if (most == Int.MAX_VALUE) it.body.bytes() else it.peekBody(most.toLong()).bytes()) else null }
     }.getOrNull() }
+    override suspend fun status(url: String, headers: Map<String, String>) = withContext(Dispatchers.IO) { runCatching {
+        client.newCall(Request.Builder().url(url).apply { headers.forEach { (k, v) -> header(k, v) }; header("Range", "bytes=0-0") }.build()).execute().use { it.code }
+    }.getOrDefault(0) }
     override fun resolve(base: String, url: String) = base.toHttpUrlOrNull()?.resolve(url)?.toString()
     override fun keep(name: String, text: String): String = File(cache.apply { mkdirs() }, name).apply { writeText(text) }.path
     // A download's address is "file://" and its path as it is: spaces on a Mac ("Application Support"), backslashes on Windows.

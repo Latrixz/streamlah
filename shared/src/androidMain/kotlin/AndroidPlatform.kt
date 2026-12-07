@@ -28,6 +28,7 @@ import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.exoplayer.ForwardingRenderer
 import androidx.media3.exoplayer.Renderer
 import androidx.media3.exoplayer.text.TextOutput
+import kotlinx.serialization.json.*
 import androidx.media3.exoplayer.text.TextRenderer
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.CaptionStyleCompat
@@ -305,6 +306,8 @@ class AndroidPlatform(private val context: Context, scope: CoroutineScope) : Pla
             override fun onReceive(c: Context, i: android.content.Intent) { val f = floats ?: return; when (i.getIntExtra("n", 0)) { 1 -> f.onStep(-1); 2 -> f.onToggle(); 3 -> f.onStep(1) } }
         }, android.content.IntentFilter(acts), androidx.core.content.ContextCompat.RECEIVER_NOT_EXPORTED)
     }
+    private val music by lazy { AndroidAudio(context) }
+    override fun audio(): AudioOut? = music
     override val buffers: List<Int> = (Runtime.getRuntime().maxMemory() / 1_048_576).let { heap -> listOf(16, 32, 64, 128, 256, 512).filter { it <= heap / 2 } }
     private val asking = http.newBuilder().callTimeout(7, java.util.concurrent.TimeUnit.SECONDS).build()
     // TorrServer's Android build (gomobile), in the app where tools/torrserver.sh put it: reached by name, so the app builds
@@ -347,6 +350,21 @@ class AndroidPlatform(private val context: Context, scope: CoroutineScope) : Pla
                 .map { it.activityInfo.packageName to it.loadLabel(m).toString() }.filter { it.first != context.packageName && it.first !in notPlayers }.distinctBy { it.first }.sortedBy { it.second }
         }.getOrDefault(emptyList())
     }
+    override fun copy(text: String) = runCatching {
+        (context.getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager).setPrimaryClip(android.content.ClipData.newPlainText("StreamLah", text))
+    }.isSuccess
+    // 1DM, ADM, FDM and their kind take a shared link; a magnet opens in a torrent app.
+    override fun downloadElsewhere(stream: Stream, name: String): Boolean = runCatching {
+        val send = if (stream.url.startsWith("magnet:")) android.content.Intent(android.content.Intent.ACTION_VIEW, Uri.parse(stream.url))
+            else android.content.Intent(android.content.Intent.ACTION_SEND).setType("text/plain").putExtra(android.content.Intent.EXTRA_TEXT, stream.url).putExtra(android.content.Intent.EXTRA_SUBJECT, name)
+        val apps = context.packageManager.queryIntentActivities(send, 0).filter { it.activityInfo.exported }
+        if (apps.none { it.activityInfo.packageName != context.packageName }) return@runCatching false
+        // This app opens magnets too: not to itself.
+        val mine = apps.filter { it.activityInfo.packageName == context.packageName }.map { android.content.ComponentName(it.activityInfo.packageName, it.activityInfo.name) }
+        val chooser = android.content.Intent.createChooser(send, tr("Download in another app")).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+        if (mine.isNotEmpty()) chooser.putExtra(android.content.Intent.EXTRA_EXCLUDE_COMPONENTS, mine.toTypedArray())
+        context.startActivity(chooser); true
+    }.getOrDefault(false)
     override fun playElsewhere(stream: Stream, subtitles: List<Subtitle>, title: String, atMs: Long, player: String?, onBack: (Long, Long) -> Unit): Boolean = runCatching {
         val a = activity!!.get() as androidx.activity.ComponentActivity
         var launcher: androidx.activity.result.ActivityResultLauncher<android.content.Intent>? = null
@@ -398,6 +416,14 @@ class AndroidPlatform(private val context: Context, scope: CoroutineScope) : Pla
     }
 
     override suspend fun engine(request: String) = host.call(request)
+    override suspend fun extensionPrefs(): Map<String, Map<String, String>>? = runCatching {
+        val o = Json.parseToJsonElement(host.call("""{"id":1,"method":"prefs","params":{}}""")).jsonObject["result"]!!.jsonObject
+        o.mapValues { (_, m) -> m.jsonObject.mapNotNull { (k, v) -> (v as? JsonPrimitive)?.contentOrNull?.let { k to it } }.toMap() }
+    }.getOrNull()
+    override suspend fun setExtensionPrefs(store: String, values: Map<String, String?>): Boolean = runCatching {
+        val call = buildJsonObject { put("id", 1); put("method", "setPrefs"); putJsonObject("params") { put("store", store); putJsonObject("values") { values.forEach { (k, v) -> put(k, v) } } } }
+        (Json.parseToJsonElement(host.call(call.toString())).jsonObject["result"] as? JsonPrimitive)?.booleanOrNull == true
+    }.getOrDefault(false)
     /** Android 8 and later: the manga host is made for those (see engine-manga). */
     override suspend fun manga(request: String): String? = com.streamlah.manga.boot.MangaRuntime.of(context)?.call(request)
     override val reads get() = com.streamlah.manga.boot.MangaRuntime.supported
@@ -470,7 +496,9 @@ class AndroidPlatform(private val context: Context, scope: CoroutineScope) : Pla
     }
     override fun now() = System.currentTimeMillis()
     override fun today() = java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US).format(java.util.Date())
+    override fun todayAt() = java.text.SimpleDateFormat("yyyy-MM-dd-HH-mm-ss", java.util.Locale.US).format(java.util.Date())
     override val language: String get() = java.util.Locale.getDefault().toLanguageTag()
+    override val voice: Voice by lazy { OnlineVoice(AndroidVoice(context), AndroidSound(), java.io.File(context.cacheDir, "voice")) { java.util.Locale.getDefault().toLanguageTag() } }
     override val hour get() = java.util.Calendar.getInstance().get(java.util.Calendar.HOUR_OF_DAY)
     /** Closed, as Back closes any other app: the next start begins at Home, not where it was left. */
     override fun leave() { activity?.get()?.finish() }
@@ -567,6 +595,16 @@ private class ExoVideo(private val context: Context, http: OkHttpClient, private
         val r = chain.request()
         if (r.url.host == "127.0.0.1" && r.url.port == 8090) chain.withReadTimeout(60, java.util.concurrent.TimeUnit.SECONDS).proceed(r) else chain.proceed(r)
     }.addInterceptor { chain ->
+        // Some servers turn browsers away (403, 428) and let players in, as Nuvio's player finds: asked again as one, and so from then on.
+        val r = chain.request()
+        if (r.header("User-Agent") != AGENT) return@addInterceptor chain.proceed(r)
+        val player = r.newBuilder().header("User-Agent", PLAYER_AGENT).build()
+        if (synchronized(playerHosts) { r.url.host in playerHosts }) return@addInterceptor chain.proceed(player)
+        val a = chain.proceed(r)
+        if (a.code != 403 && a.code != 428) return@addInterceptor a
+        a.close()
+        chain.proceed(player).also { if (it.isSuccessful) synchronized(playerHosts) { playerHosts += r.url.host } }
+    }.addInterceptor { chain ->
         // What the source itself does to its requests and answers, such as decoding its subtitles.
         val own = sourceHook?.value ?: return@addInterceptor chain.proceed(chain.request())
         try { own.intercept(chain) } catch (t: Throwable) {
@@ -662,11 +700,18 @@ private class ExoVideo(private val context: Context, http: OkHttpClient, private
                 scope.launch { delay(wait); if (of === exo) of.prepare() }
                 return
             }
+            // A playlist behind an address that doesn't say so (an add-on's own proxy): opened once more as one, as other players find by looking.
+            if (!showing && !asList && e.errorCode == PlaybackException.ERROR_CODE_PARSING_CONTAINER_UNSUPPORTED && of.currentMediaItem?.localConfiguration?.mimeType == null) {
+                asList = true
+                of.currentMediaItem?.let { of.setMediaItem(it.buildUpon().setMimeType(MimeTypes.APPLICATION_M3U8).build(), of.currentPosition); of.prepare(); return }
+            }
             failure = if (decode) Failure.Decode else Failure.Other
         }
         override fun onRenderedFirstFrame() { if (current) { if (!showing) android.util.Log.w("StreamLah", "Picture ${System.currentTimeMillis() - openedAt} ms after opening: $steps"); startedAt = System.currentTimeMillis(); showing = true } }
     }
     private var startedAt = 0L
+    /** It was opened again as a playlist. */
+    private var asList = false
     /** Times it was asked again; forgotten once it has played on for a while. */
     private var quiet = 0
     private var playedSince = 0L
@@ -753,7 +798,7 @@ private class ExoVideo(private val context: Context, http: OkHttpClient, private
     }
     override fun open(stream: Stream, subtitles: List<Subtitle>, startMs: Long, software: Boolean, maxHeight: Int, others: List<Stream>) {
         openedAt = System.currentTimeMillis(); steps = ""; android.util.Log.w("StreamLah", "Opening ${stream.type} ${stream.quality}")
-        quiet = 0; playedSince = 0; failure = null; ended = false; showing = false; startedAt = 0; mayRepeat = true; height = 0
+        quiet = 0; playedSince = 0; failure = null; ended = false; showing = false; startedAt = 0; mayRepeat = true; height = 0; asList = false
         if (software != this.software) { val old = exo; this.software = software; exo = build(software); old.release(); exo.setPlaybackSpeed(speed); applyBoost() }
         chosenHeight = 0; deadSubtitles = emptySet(); subtitleTracks = emptyList(); audioTracks = emptyList(); heights = emptyList()
         sourceHook = lazy { hook(stream.url) }

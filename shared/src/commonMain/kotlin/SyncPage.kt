@@ -45,7 +45,7 @@ fun SyncPage(nav: Nav) {
     }
     Box(Modifier.fillMaxSize().ground(), Alignment.TopCenter) { Margins(150.dp, 110.dp) { LazyColumn(Modifier.widthIn(max = 780.dp).fillMaxSize().focusGroup(), list, contentPadding = PaddingValues(edge, 28.dp + barHeight(), edge, 120.dp)) { grouped(10.dp) {
         fun head(name: String) = heading(name)
-        item { Column { PageName(tr("Sync"), nav); Txt(tr("The same Keep watching, My list and profiles on all your devices, SkyStream Dev's too."), type.body, Modifier.padding(top = 8.dp), 2) } }
+        item { Column { PageName(tr("Sync"), nav); Txt(tr("Keep watching, your lists, profiles, settings, sign-ins, media servers, extensions and add-ons, the same on all your devices. SkyStream Dev shares Keep watching, My list and profiles."), type.body, Modifier.padding(top = 8.dp), 4) } }
         said?.let { s -> item { Txt(s, type.label.copy(color = Ink.pandan), Modifier.background(Ink.raised, RoundedCornerShape(14.dp)).fillMaxWidth().padding(14.dp), 3) } }
         if (!on) {
             head(tr("First device"))

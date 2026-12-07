@@ -42,7 +42,8 @@ const val nuvioFormCall = """(async function () {
     __nuvio_result(JSON.stringify({ layout: out || [] }));
   } catch (e) { __nuvio_result(JSON.stringify({ error: (e && e.message) ? e.message : String(e) })); }
 })();"""
-@Serializable @Immutable data class Scraper(val id: String, val name: String, val file: String, val version: String = "", val about: String? = null, val logo: String? = null, val types: List<String> = listOf("movie", "tv"), val languages: List<String> = emptyList(), val enabled: Boolean = true, val settings: Boolean = false, val platforms: List<String> = emptyList(), val not: List<String> = emptyList())
+@Serializable @Immutable data class Scraper(val id: String, val name: String, val file: String, val version: String = "", val about: String? = null, val logo: String? = null, val types: List<String> = listOf("movie", "tv"), val languages: List<String> = emptyList(), val enabled: Boolean = true, val settings: Boolean = false, val platforms: List<String> = emptyList(), val not: List<String> = emptyList(),
+    /** It says it takes "series": asked for an episode by that word, not "tv", as Nuvio asks it. */ val series: Boolean = false)
 
 private val lax = Json { ignoreUnknownKeys = true }
 private fun JsonObject.s(k: String) = (this[k] as? JsonPrimitive)?.contentOrNull?.trim()?.ifEmpty { null }
@@ -60,6 +61,7 @@ fun parseNuvio(url: String, text: String): NuvioList? = runCatching {
             s.s("id") ?: return@mapNotNull null, s.s("name") ?: return@mapNotNull null, s.s("filename") ?: return@mapNotNull null, s.s("version").orEmpty(), s.s("description"), s.s("logo")?.takeIf { it.startsWith("http") },
             s.words("supportedTypes").map { when (val t = it.lowercase()) { "series", "show", "anime" -> "tv"; "film" -> "movie"; else -> t } }.distinct().ifEmpty { listOf("movie", "tv") },
             s.words("contentLanguage"), (s["enabled"] as? JsonPrimitive)?.booleanOrNull ?: true, (s["hasSettings"] as? JsonPrimitive)?.booleanOrNull ?: false, only, not,
+            s.words("supportedTypes").any { it.equals("series", true) },
         )
     }
     if (scrapers.isEmpty()) null else NuvioList(url, o.s("name") ?: url, o.s("version").orEmpty(), scrapers.distinctBy { it.id })
@@ -70,7 +72,7 @@ fun scraperAddress(list: String, file: String): String = if ("://" in file) file
     p.encodeToByteArray().joinToString("") { b -> val c = (b.toInt() and 0xff).toChar(); if (c.code < 128 && (c.isLetterOrDigit() || c in "-_.~")) c.toString() else "%" + c.code.toString(16).uppercase().padStart(2, '0') }
 }
 
-/** Streams a scraper found, each under one of several names; torrents are left out. */
+/** Streams a scraper found, each under one of several names; torrents are left out, and so is a Range of its own (it would be asked of every piece). */
 fun parseNuvioStreams(text: String, scraper: String): List<Stream> = runCatching {
     (lax.parseToJsonElement(text).jsonObject["streams"] as? JsonArray).orEmpty().mapNotNull { it as? JsonObject }.mapNotNull { o ->
         val inner = listOf("url", "link", "stream", "file").firstNotNullOfOrNull { o[it] as? JsonObject }
@@ -79,10 +81,20 @@ fun parseNuvioStreams(text: String, scraper: String): List<Stream> = runCatching
         val hints = (s["behaviorHints"] ?: o["behaviorHints"]) as? JsonObject
         val url = (listOf("url", "link", "stream", "file", "externalUrl").firstNotNullOfOrNull { s.s(it) } ?: hints?.s("directUrl") ?: hints?.s("url"))?.takeIf { it.startsWith("http") } ?: return@mapNotNull null
         fun heads(e: JsonElement?) = (e as? JsonObject)?.mapNotNull { (k, v) -> (v as? JsonPrimitive)?.contentOrNull?.let { k to it } }?.toMap()?.takeIf { it.isNotEmpty() }
-        val headers = heads(s["headers"] ?: o["headers"]) ?: heads((hints?.get("proxyHeaders") as? JsonObject)?.get("request")) ?: heads(hints?.get("headers")) ?: heads(s["requestHeaders"] ?: o["requestHeaders"]) ?: emptyMap()
+        val headers = (heads(s["headers"] ?: o["headers"]) ?: heads((hints?.get("proxyHeaders") as? JsonObject)?.get("request")) ?: heads(hints?.get("headers")) ?: heads(s["requestHeaders"] ?: o["requestHeaders"]) ?: emptyMap()).filterKeys { !it.equals("Range", true) }
         val label = listOfNotNull(any("name"), any("title")).distinct().joinToString(" ").replace(Regex("\\s+"), " ").ifEmpty { scraper }
         val path = url.substringBefore('?').lowercase(); val type = any("type")?.lowercase()
         Stream(if (label.contains(scraper, true)) label else "$scraper  $label", url, qualityIn(listOfNotNull(any("quality"), label).joinToString(" ")), if (path.endsWith(".m3u8") || type == "hls" || type == "m3u8") "M3U8" else if (path.endsWith(".mpd") || type == "dash") "DASH" else "VIDEO", headers, false)
+    }.distinctBy { it.url }
+}.getOrDefault(emptyList())
+
+/** The subtitles a scraper's streams come with, each named by its language; one with nothing to say what it is in is just a subtitle. */
+fun parseNuvioSubtitles(text: String): List<Subtitle> = runCatching {
+    (lax.parseToJsonElement(text).jsonObject["streams"] as? JsonArray).orEmpty().mapNotNull { it as? JsonObject }.flatMap { o -> (o["subtitles"] as? JsonArray).orEmpty().mapNotNull { it as? JsonObject } }.mapNotNull { t ->
+        val url = t.s("url")?.takeIf { it.startsWith("http") } ?: return@mapNotNull null
+        val lang = (t.s("language") ?: t.s("lang") ?: t.s("label") ?: t.s("name"))?.let { plainLabel(languageNamed(it)) }?.ifEmpty { null } ?: tr("Subtitle")
+        val headers = (t["headers"] as? JsonObject)?.mapNotNull { (k, v) -> (v as? JsonPrimitive)?.contentOrNull?.let { k to it } }?.toMap().orEmpty()
+        Subtitle(lang, url, headers, note = t.s("name")?.takeIf { !it.equals(lang, true) })
     }.distinctBy { it.url }
 }.getOrDefault(emptyList())
 

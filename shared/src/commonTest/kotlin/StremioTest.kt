@@ -23,6 +23,9 @@ class StremioTest {
     @Test fun streams() {
         val r = parseStreams("""{"streams":[{"name":"X\n4K","url":"https://h/a.m3u8?t=1","behaviorHints":{"proxyHeaders":{"request":{"Referer":"r"}}}},{"title":"Y 1080p","url":"https://h/b.mp4"},{"infoHash":"z"},{"name":"T","title":"S 1080p","infoHash":"ABCDEF0123456789ABCDEF0123456789ABCDEF01","fileIdx":3,"sources":["tracker:udp://t:1/a","dht:x"],"behaviorHints":{"filename":"S.mkv"}},{"ytId":"q"},{"url":"magnet:?xt=urn:btih:abc"}]}""", "A")
         assertEquals(listOf(2160, 1080), r.links.map { it.quality }); assertEquals("M3U8", r.links[0].type); assertEquals("r", r.links[0].headers["Referer"]); assertEquals(2, r.torrents.size)
+        // Headers where add-ons other than Stremio's own way put them.
+        val h = parseStreams("""{"streams":[{"url":"https://h/c","behaviorHints":{"headers":{"Referer":"b","Range":"bytes=0-"}}},{"url":"https://h/d","headers":{"Origin":"o"}}]}""", "A").links
+        assertEquals(mapOf("Referer" to "b"), h[0].headers); assertEquals(mapOf("Origin" to "o"), h[1].headers)
         val t = r.torrents[0]; assertTrue(t.torrent); assertEquals(1080, t.quality); assertEquals("S.mkv", t.file)
         assertEquals("magnet:?xt=urn:btih:abcdef0123456789abcdef0123456789abcdef01&tr=udp%3A%2F%2Ft%3A1%2Fa&so=3", t.url); assertEquals(3, soOf(t.url))
         assertTrue(parseStreams("oops", "A").links.isEmpty())

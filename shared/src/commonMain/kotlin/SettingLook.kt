@@ -18,6 +18,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.Dp
@@ -58,9 +59,11 @@ fun LazyListScope.grouped(gap: Dp = 8.dp, build: LazyListScope.() -> Unit) {
         val end = if (!line) null else when { up && down -> End.Middle; up -> End.Last; down -> End.First; else -> End.Only }
         // The list isn't told the kind: it is for the groups alone.
         item(e.key) {
-            // Over its neighbours while in focus, so the ring around it shows whole.
-            var lit by remember { mutableStateOf(false) }
-            Box(Modifier.padding(top = if (i == 0) 0.dp else if (up) 2.dp else gap).zIndex(if (lit) 1f else 0f).onFocusChanged { lit = it.hasFocus }) {
+            // Over its neighbours while in focus or under the mouse, so the ring around it shows whole.
+            var focused by remember { mutableStateOf(false) }; var hovered by remember { mutableStateOf(false) }
+            Box(Modifier.padding(top = if (i == 0) 0.dp else if (up) 2.dp else gap).zIndex(if (focused || hovered) 1f else 0f).onFocusChanged { focused = it.hasFocus }
+                .pointerInput(Unit) { awaitPointerEventScope { while (true) { val e = awaitPointerEvent(androidx.compose.ui.input.pointer.PointerEventPass.Initial)
+                    if (e.type == androidx.compose.ui.input.pointer.PointerEventType.Enter) hovered = true else if (e.type == androidx.compose.ui.input.pointer.PointerEventType.Exit) hovered = false } } }) {
                 CompositionLocalProvider(LocalEnd provides end) { e.content(this@item) }
             }
         }

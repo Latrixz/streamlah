@@ -147,6 +147,8 @@ object Icons {
     val lock = of("M7 10V8a5 5 0 0 1 10 0v2h1.5v10.5h-13V10zm2.3 0h5.4V8a2.7 2.7 0 0 0-5.4 0z")
     val edit = of("M4 16.6V20h3.4L17.6 9.8l-3.4-3.4zM15.6 5l3.4 3.4 1.5-1.5c.4-.4.4-1 0-1.4l-2-2c-.4-.4-1-.4-1.4 0z")
     val down = of("M6.7 8.6 12 13.9l5.3-5.3 1.7 1.7-7 7-7-7z")
+    /** Three dots, one above another: what else one thing can do. */
+    val dots = of("M12 3.6a2.1 2.1 0 1 0 0 4.2 2.1 2.1 0 1 0 0-4.2zm0 6.3a2.1 2.1 0 1 0 0 4.2 2.1 2.1 0 1 0 0-4.2zm0 6.3a2.1 2.1 0 1 0 0 4.2 2.1 2.1 0 1 0 0-4.2z")
     val more = of("M4 6h16v2.3H4zM4 10.9h16v2.3H4zM4 15.8h10v2.3H4z")
     // Settings' lines.
     val puzzle = line("M9 6V5a2 2 0 0 1 4 0v1h4.5v4.5h1a2 2 0 0 1 0 4h-1V19H5v-4.5h1a2 2 0 0 0 0-4H5V6z")

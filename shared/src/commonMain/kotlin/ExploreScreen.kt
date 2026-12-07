@@ -133,7 +133,7 @@ fun ExploredScreen(screen: Screen.DetailsOf, nav: Nav) {
     val head = @Composable { m: Modifier ->
         Column(m) {
             Txt(t.name, type.hero, maxLines = 3)
-            Meta(t, d?.minutes, Modifier.padding(top = 12.dp))
+            Meta(t, d?.minutes, Modifier.padding(top = 12.dp), d?.rating)
             about?.line?.let { Txt(it, type.label.copy(color = Ink.ivory.copy(alpha = .8f)), Modifier.padding(top = 10.dp), 2) }
             FlowRow((if (wide) Modifier else Modifier.fillMaxWidth()).padding(top = 20.dp), Arrangement.spacedBy(12.dp), Arrangement.spacedBy(10.dp)) {
                 Button(if (best != null) tr("Watch") else if (seeker.done) tr("Not on your sources") else tr("Looking for it"), Icons.play, Look.Primary, (if (wide) Modifier else Modifier.fillMaxWidth()).focusRequester(first), best != null) { best?.let { watch(it.second, "watch") } }

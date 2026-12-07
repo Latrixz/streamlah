@@ -163,6 +163,17 @@
     return out;
   };
 
+  function bytesToBase64(bytes) {
+    var bin = '';
+    for (var i = 0; i < bytes.length; i += 8192) bin += String.fromCharCode.apply(null, Array.prototype.slice.call(bytes.subarray(i, i + 8192)));
+    return G.btoa(bin);
+  }
+  function base64ToBytes(text) {
+    var bin = G.atob(text), out = new Uint8Array(bin.length);
+    for (var i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+    return out;
+  }
+
   // -------------------------------------------------------- byte/hex helpers
   function toU8(data) {
     if (!data) return new Uint8Array(0);
@@ -276,28 +287,91 @@
     var h = bytesToHex(b);
     return h.substr(0, 8) + '-' + h.substr(8, 4) + '-' + h.substr(12, 4) + '-' + h.substr(16, 4) + '-' + h.substr(20);
   };
+  // Keys as WebCrypto's: what they are for kept beside their bytes. RSA and ECDSA are not here (nor in Nuvio for most of them).
+  function algoOf(a) { a = typeof a === 'string' ? { name: a } : (a || {}); var o = {}; for (var k in a) o[k] = a[k]; o.name = String(o.name || '').toUpperCase(); if (o.hash) o.hash = { name: hashLabel(o.hash) }; return o; }
+  function hashLabel(h) { var n = normalizeHash(h); return n === 'MD5' ? n : 'SHA-' + n.substring(3); }
+  function makeKey(type, algorithm, extractable, usages, raw) {
+    if (algorithm.name.indexOf('AES') === 0 && !algorithm.length) algorithm.length = raw.length * 8;
+    return { type: type, extractable: !!extractable, algorithm: algorithm, usages: usages || [], __rawKey: raw };
+  }
+  function rawOf(key) { return key && key.__rawKey ? key.__rawKey : toU8(key); }
+  function fromB64url(t) { t = String(t || '').replace(/-/g, '+').replace(/_/g, '/'); while (t.length % 4) t += '='; return base64ToBytes(t); }
+  function hkdfBytes(hash, ikm, salt, info, bits) {
+    var size = hmacBytes(hash, new Uint8Array(1), new Uint8Array(0)).length;
+    var prk = hmacBytes(hash, salt.length ? salt : new Uint8Array(size), ikm), want = bits / 8, out = new Uint8Array(want), t = new Uint8Array(0), at = 0;
+    for (var i = 1; at < want; i++) {
+      var m = new Uint8Array(t.length + info.length + 1); m.set(t, 0); m.set(info, t.length); m[m.length - 1] = i;
+      t = hmacBytes(hash, prk, m); out.set(t.subarray(0, Math.min(t.length, want - at)), at); at += t.length;
+    }
+    return out;
+  }
   G.crypto.subtle = G.crypto.subtle || {
     digest: function (alg, data) {
       return Promise.resolve(digestBytes(normalizeHash(alg), toU8(data)).buffer);
     },
-    importKey: function (format, keyData) {
-      return Promise.resolve({ __rawKey: toU8(keyData) });
+    importKey: function (format, keyData, algo, extractable, usages) {
+      return new Promise(function (resolve) {
+        var f = String(format || 'raw').toLowerCase();
+        var raw = f === 'jwk' ? fromB64url(keyData && keyData.k) : toU8(keyData);
+        resolve(makeKey(f === 'spki' ? 'public' : f === 'pkcs8' ? 'private' : 'secret', algoOf(algo), extractable, usages, raw));
+      });
+    },
+    exportKey: function (format, key) {
+      return new Promise(function (resolve) {
+        var raw = rawOf(key);
+        if (String(format || 'raw').toLowerCase() !== 'jwk') { resolve(new Uint8Array(raw).buffer); return; }
+        resolve({ kty: 'oct', k: bytesToBase64(raw).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, ''), ext: true, key_ops: (key && key.usages) || [] });
+      });
+    },
+    generateKey: function (algo, extractable, usages) {
+      return new Promise(function (resolve, reject) {
+        var a = algoOf(algo);
+        if (a.name.indexOf('AES') !== 0 && a.name !== 'HMAC') { reject(new Error('Unsupported generateKey algorithm: ' + a.name)); return; }
+        resolve(makeKey('secret', a, extractable, usages, randomBytes((a.length || 256) / 8)));
+      });
+    },
+    deriveBits: function (params, key, bits) {
+      return new Promise(function (resolve, reject) {
+        var a = algoOf(params);
+        if (a.name === 'PBKDF2') resolve(pbkdf2Bytes(rawOf(key), toU8(params.salt), params.iterations || 1000, bits, normalizeHash(params.hash || 'SHA-256')).buffer);
+        else if (a.name === 'HKDF') resolve(hkdfBytes(normalizeHash(params.hash || 'SHA-256'), rawOf(key), toU8(params.salt), toU8(params.info), bits).buffer);
+        else reject(new Error('Unsupported deriveBits algorithm: ' + a.name));
+      });
+    },
+    deriveKey: function (params, key, derived, extractable, usages) {
+      var a = algoOf(derived);
+      var bits = a.length || (a.name === 'HMAC' ? hmacBytes(normalizeHash(a.hash || 'SHA-256'), new Uint8Array(1), new Uint8Array(0)).length * 8 : 256);
+      return G.crypto.subtle.deriveBits(params, key, bits).then(function (b) { return makeKey('secret', a, extractable, usages, new Uint8Array(b)); });
     },
     sign: function (algo, key, data) {
-      var hash = normalizeHash((algo && algo.hash) || 'SHA-256');
-      return Promise.resolve(hmacBytes(hash, key.__rawKey || toU8(key), toU8(data)).buffer);
+      return new Promise(function (resolve, reject) {
+        var a = algoOf(algo), k = (key && key.algorithm) || {};
+        if (a.name !== 'HMAC' && k.name !== 'HMAC' && (a.name || k.name)) { reject(new Error('Unsupported sign algorithm: ' + (a.name || k.name))); return; }
+        resolve(hmacBytes(normalizeHash(a.hash || k.hash || 'SHA-256'), rawOf(key), toU8(data)).buffer);
+      });
+    },
+    verify: function (algo, key, signature, data) {
+      return G.crypto.subtle.sign(algo, key, data).then(function (b) {
+        var x = new Uint8Array(b), y = toU8(signature), d = x.length ^ y.length;
+        for (var i = 0; i < x.length && i < y.length; i++) d |= x[i] ^ y[i];
+        return d === 0;
+      });
     },
     encrypt: function (algo, key, data) {
-      var mode = normalizeAes(algo && algo.name);
+      var mode = normalizeAes((algo && algo.name) || (key && key.algorithm && key.algorithm.name));
       var iv = toU8((algo && (algo.iv || algo.counter)) || new Uint8Array(16));
-      return Promise.resolve(aesBytes(true, mode, key.__rawKey || toU8(key), iv, toU8(data)).buffer);
+      return Promise.resolve(aesBytes(true, mode, rawOf(key), iv, toU8(data)).buffer);
     },
     decrypt: function (algo, key, data) {
-      var mode = normalizeAes(algo && algo.name);
+      var mode = normalizeAes((algo && algo.name) || (key && key.algorithm && key.algorithm.name));
       var iv = toU8((algo && (algo.iv || algo.counter)) || new Uint8Array(16));
-      return Promise.resolve(aesBytes(false, mode, key.__rawKey || toU8(key), iv, toU8(data)).buffer);
+      return new Promise(function (resolve) { resolve(aesBytes(false, mode, rawOf(key), iv, toU8(data)).buffer); });
     }
   };
+  // As Nuvio's: there for scrapers that look for it, with nothing inside.
+  if (typeof G.WebAssembly === 'undefined') {
+    G.WebAssembly = { instantiate: function () { return Promise.resolve({ instance: { exports: {} }, module: {} }); } };
+  }
   function normalizeHash(h) {
     var name = String((h && h.name) ? h.name : (h || 'SHA-256')).toUpperCase().replace(/[^A-Z0-9]/g, '');
     if (name === 'SHA1' || name === 'SHA256' || name === 'SHA384' || name === 'SHA512' || name === 'MD5') return name;
@@ -821,6 +895,8 @@
     this.redirected = !!raw.redirected;
     this.type = 'basic';
     this._body = raw.body == null ? '' : String(raw.body);
+    // Bytes that are not text come as they are, in base64, as Nuvio's do.
+    this._base64 = raw.bodyBase64 || null;
     this.bodyUsed = false;
   }
   NuvioResponse.prototype.text = function () { this.bodyUsed = true; return Promise.resolve(this._body); };
@@ -834,15 +910,15 @@
     });
   };
   NuvioResponse.prototype.arrayBuffer = function () {
-    var body = this._body;
+    var body = this._body, b64 = this._base64;
     this.bodyUsed = true;
-    return Promise.resolve(utf8ToBytes(body).buffer);
+    return Promise.resolve((b64 ? base64ToBytes(b64) : utf8ToBytes(body)).buffer);
   };
   NuvioResponse.prototype.blob = NuvioResponse.prototype.arrayBuffer;
   NuvioResponse.prototype.clone = function () {
     return new NuvioResponse({
       ok: this.ok, status: this.status, statusText: this.statusText,
-      url: this.url, headers: this.headers._map, body: this._body
+      url: this.url, headers: this.headers._map, body: this._body, bodyBase64: this._base64
     });
   };
   G.Response = NuvioResponse;
@@ -873,15 +949,17 @@
       });
     }
 
-    var body = init.body;
+    var body = init.body, bodyBase64 = null;
     if (body && typeof body !== 'string') {
       if (body instanceof NuvioSearchParams) {
         body = body.toString();
         if (!headers['Content-Type'] && !headers['content-type']) {
           headers['Content-Type'] = 'application/x-www-form-urlencoded';
         }
-      } else if (body instanceof Uint8Array || body instanceof ArrayBuffer) {
-        body = bytesToUtf8(toU8(body));
+      } else if (body instanceof ArrayBuffer || ArrayBuffer.isView(body)) {
+        // Sent as the bytes they are, not as text.
+        bodyBase64 = bytesToBase64(toU8(body));
+        body = null;
       } else {
         try { body = JSON.stringify(body); } catch (e) { body = String(body); }
       }
@@ -933,6 +1011,7 @@
         method: (init.method || 'GET').toUpperCase(),
         headers: headers,
         body: body === undefined ? null : body,
+        bodyBase64: bodyBase64,
         follow: init.redirect !== 'manual'
       }));
     });

@@ -36,6 +36,7 @@ val kinds = listOf(
     "Anime" to setOf("Anime", "AnimeMovie", "OVA"),
     "Live" to setOf("Live"),
     "Manga" to setOf("Manga"),
+    "Novels" to setOf("Novel"),
 )
 fun kindsOf(s: Source) = kinds.filter { (_, t) -> s.types.any(t::contains) }.map { it.first }
 
