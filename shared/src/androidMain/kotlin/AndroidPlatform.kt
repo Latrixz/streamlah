@@ -678,18 +678,18 @@ private class ExoVideo(private val context: Context, http: OkHttpClient, private
         val own = if (spec.uri.toString() in subtitleAsks) emptyMap() else headers
         spec.buildUpon().setHttpRequestHeaders(requestHeaders(own, spec.httpRequestHeaders, AGENT)).build()
     }
-    var exo by mutableStateOf(build(software)); private set
-    /** A chip's decoder can also trip mid-film; the same stream is opened once more there before anything else. */
-    private var mayRepeat = true
-
     /**
      * A stream of several sizes begins at the largest allowed, as mpv does on computers, rather than at Media3's guess of the
      * country's speed (a few Mbit/s): that began at 360p and only reached the size set after a while. A slow connection still
      * steps down once pieces are timed. One for every player made, so what was timed stays.
+     * Before [exo]: its build uses this, and a lazy declared after it is still null then (every player made crashed).
      */
     private val meter by lazy { androidx.media3.exoplayer.upstream.DefaultBandwidthMeter.Builder(context).setInitialBitrateEstimate(50_000_000L).build() }
     /** As the player's own (build), for what is put together here. */
     private val sources by lazy { DefaultMediaSourceFactory(DefaultDataSource.Factory(context, source)).setSubtitleParserFactory(ReadingFactory) }
+    /** A chip's decoder can also trip mid-film; the same stream is opened once more there before anything else. */
+    private var mayRepeat = true
+    var exo by mutableStateOf(build(software)); private set
     private fun build(soft: Boolean): ExoPlayer {
         val renderers = object : NextRenderersFactory(context) {
             // Subtitles see a clock of their own, shifted by what the person set.
