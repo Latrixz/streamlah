@@ -1,5 +1,10 @@
 package com.streamlah
 
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.toComposeImageBitmap
 import kotlinx.coroutines.*
 import kotlinx.serialization.json.*
 import java.io.File
@@ -18,6 +23,9 @@ internal class WebHelper(private val scope: CoroutineScope, private val data: Fi
     private val pages = ConcurrentHashMap<Int, Page>()
     private val waiting = ConcurrentHashMap<Int, CompletableDeferred<JsonElement?>>()
     private var process: Process? = null
+    /** The page drawn in StreamLah's window now (a Mac's): a check the person answers there. */
+    var inside by mutableStateOf<PageInside?>(null)
+        private set
 
     @Synchronized private fun process(): Process? = process?.takeIf { it.isAlive } ?: program?.let { f -> runCatching {
         ProcessBuilder(f.path, File(data, "web").path).redirectError(ProcessBuilder.Redirect.DISCARD).start().also { p ->
@@ -33,6 +41,12 @@ internal class WebHelper(private val scope: CoroutineScope, private val data: Fi
     private fun heard(o: JsonObject) {
         o["n"]?.jsonPrimitive?.intOrNull?.let { waiting.remove(it)?.complete(o["r"]); return }
         val p = pages[o["p"]?.jsonPrimitive?.intOrNull ?: return] ?: return
+        // A picture of a page drawn in StreamLah's window, read here, off the window's thread.
+        o["frame"]?.jsonPrimitive?.contentOrNull?.let { f ->
+            val image = runCatching { org.jetbrains.skia.Image.makeFromEncoded(java.util.Base64.getDecoder().decode(f)).toComposeImageBitmap() }.getOrNull() ?: return
+            scope.launch { p.frame = image }
+            return
+        }
         scope.launch {
             o["ask"]?.jsonPrimitive?.contentOrNull?.let { p.onAsk?.invoke(it, o["m"]?.jsonPrimitive?.contentOrNull ?: "GET") }
             o["go"]?.jsonPrimitive?.contentOrNull?.let { p.onGo?.invoke(it) }
@@ -42,7 +56,7 @@ internal class WebHelper(private val scope: CoroutineScope, private val data: Fi
     private fun say(f: JsonObjectBuilder.() -> Unit) { val p = process() ?: return; runCatching { synchronized(p) { p.outputStream.write((buildJsonObject(f).toString() + "\n").toByteArray(Charsets.UTF_8)); p.outputStream.flush() } } }
     private suspend fun ask(ms: Long = 8000, f: JsonObjectBuilder.() -> Unit): JsonElement? { val n = numbers.getAndIncrement(); val d = CompletableDeferred<JsonElement?>(); waiting[n] = d; say { f(); put("n", n) }; return withTimeoutOrNull(ms) { d.await() }.also { waiting.remove(n) } }
 
-    private inner class Page(val n: Int) : WebPage {
+    private inner class Page(val n: Int) : WebPage, PageInside {
         override var stopAt: String? = null
             set(v) { field = v; say { put("op", "stop"); put("p", n); put("at", v) } }
         override var onGo: ((String) -> Unit)? = null
@@ -53,8 +67,18 @@ internal class WebHelper(private val scope: CoroutineScope, private val data: Fi
         override suspend fun cookies(url: String) = (ask { put("op", "cookies"); put("p", n); put("url", url) } as? JsonObject)?.mapValues { it.value.jsonPrimitive.content }.orEmpty()
         override suspend fun agent() = eval("navigator.userAgent")?.let { runCatching { Json.parseToJsonElement(it).jsonPrimitive.content }.getOrNull() } ?: AGENT
         override fun agent(name: String) = say { put("op", "agent"); put("p", n); put("name", name) }
-        override fun show(title: String) = say { put("op", "show"); put("p", n); put("title", title) }
-        override fun close() { pages.remove(n); say { put("op", "close"); put("p", n) } }
+        override fun show(title: String, inside: Boolean) {
+            // WebView2 isn't drawn into StreamLah's window yet: Windows shows it in a window of its own.
+            if (inside && !windows) { this.title = title; this@WebHelper.inside = this; size(900, 640) }
+            else say { put("op", "show"); put("p", n); put("title", title) }
+        }
+        override fun close() { if (this@WebHelper.inside === this) this@WebHelper.inside = null; pages.remove(n); say { put("op", "close"); put("p", n) } }
+        override var title = ""
+        override var frame by mutableStateOf<ImageBitmap?>(null)
+        override fun size(width: Int, height: Int) = say { put("op", "mirror"); put("p", n); put("w", width); put("h", height) }
+        override fun pointer(kind: String, x: Float, y: Float) = say { put("op", "pointer"); put("p", n); put("kind", kind); put("x", x); put("y", y) }
+        override fun scroll(x: Float, y: Float, dx: Float, dy: Float) = say { put("op", "scroll"); put("p", n); put("x", x); put("y", y); put("dx", dx); put("dy", dy) }
+        override fun shut() { if (this@WebHelper.inside === this) this@WebHelper.inside = null; onShut?.invoke() }
     }
     override suspend fun open(): WebPage? = withContext(Dispatchers.IO) {
         if (process() == null) return@withContext null

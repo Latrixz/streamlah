@@ -31,7 +31,12 @@ class MangaDesktopTest {
         println("MANGA popular ${items.size}: ${items.firstOrNull()}")
         assertTrue(items.isNotEmpty())
         // A page's picture, as the reader asks for it (through the extension's own client: it may put a cut-up page together).
-        val chapters = ask("details") { put("source", source); put("url", items[0].jsonObject["url"]!!) }.jsonObject["chapters"]!!.jsonArray
+        val details = ask("details") { put("source", source); put("url", items[0].jsonObject["url"]!!) }.jsonObject
+        val chapters = details["chapters"]!!.jsonArray
+        // The title's and a chapter's own pages on the site, for their comments (Open in the browser).
+        val web = details["web"]!!.jsonPrimitive.content; val chapterWeb = ask("web") { put("source", source); put("chapter", chapters.last()) }.jsonPrimitive.content
+        println("MANGA web $web, chapter $chapterWeb")
+        assertTrue(web.startsWith("http") && chapterWeb.startsWith("http") && chapterWeb != web)
         val page = ask("pages") { put("source", source); put("chapter", chapters.last()) }.jsonArray[0].jsonObject
         val image = ask("image") { put("source", source); put("index", page["index"]!!); put("url", page["url"]!!); page["image"]?.let { put("image", it) }; put("dir", File(dir, "pages").path) }.jsonPrimitive.content
         println("MANGA image $image ${File(image).length()}")

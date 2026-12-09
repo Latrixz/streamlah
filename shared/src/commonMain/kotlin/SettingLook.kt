@@ -5,6 +5,7 @@ import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -59,15 +60,20 @@ fun LazyListScope.grouped(gap: Dp = 8.dp, build: LazyListScope.() -> Unit) {
         val end = if (!line) null else when { up && down -> End.Middle; up -> End.Last; down -> End.First; else -> End.Only }
         // The list isn't told the kind: it is for the groups alone.
         item(e.key) {
-            // Over its neighbours while in focus or under the mouse, so the ring around it shows whole.
-            var focused by remember { mutableStateOf(false) }; var hovered by remember { mutableStateOf(false) }
-            Box(Modifier.padding(top = if (i == 0) 0.dp else if (up) 2.dp else gap).zIndex(if (focused || hovered) 1f else 0f).onFocusChanged { focused = it.hasFocus }
-                .pointerInput(Unit) { awaitPointerEventScope { while (true) { val e = awaitPointerEvent(androidx.compose.ui.input.pointer.PointerEventPass.Initial)
-                    if (e.type == androidx.compose.ui.input.pointer.PointerEventType.Enter) hovered = true else if (e.type == androidx.compose.ui.input.pointer.PointerEventType.Exit) hovered = false } } }) {
+            Box(Modifier.padding(top = if (i == 0) 0.dp else if (up) 2.dp else gap).overNeighboursWhenLit()) {
                 CompositionLocalProvider(LocalEnd provides end) { e.content(this@item) }
             }
         }
     }
+}
+
+/** Over its neighbours while in focus or under the mouse, so the ring around it shows whole: put on what the list itself places (an item's outermost box). */
+@Composable
+fun Modifier.overNeighboursWhenLit(): Modifier {
+    var focused by remember { mutableStateOf(false) }; var hovered by remember { mutableStateOf(false) }
+    return zIndex(if (focused || hovered) 1f else 0f).onFocusChanged { focused = it.hasFocus }
+        .pointerInput(Unit) { awaitPointerEventScope { while (true) { val e = awaitPointerEvent(androidx.compose.ui.input.pointer.PointerEventPass.Initial)
+            if (e.type == androidx.compose.ui.input.pointer.PointerEventType.Enter) hovered = true else if (e.type == androidx.compose.ui.input.pointer.PointerEventType.Exit) hovered = false } } }
 }
 
 private class Entry(val key: Any?, val type: Any?, val content: @Composable LazyItemScope.() -> Unit)
@@ -92,3 +98,66 @@ fun Toggle(on: Boolean, modifier: Modifier = Modifier) {
 }
 
 private typealias Spring = androidx.compose.animation.core.Spring
+
+/** The colours of the settings' pictures: the same in every room, as an app's icons are. */
+internal object Hue {
+    val blue = Color(0xFF4C8DFF); val violet = Color(0xFF8E6CFF); val pink = Color(0xFFFF5C93); val red = Color(0xFFFF5A4F)
+    val orange = Color(0xFFFF8A3D); val amber = Color(0xFFE9A93A); val green = Color(0xFF2FBF71); val teal = Color(0xFF1DB3AC)
+    val slate = Color(0xFF8A94A6); val telegram = Color(0xFF2AABEE); val discord = Color(0xFF5865F2)
+}
+
+/** A page's picture and its colour, as its line on the first page of Settings has them. */
+internal val Part.icon get() = when (this) {
+    Part.Player -> Icons.play; Part.Sync -> Icons.cloud; Part.Trackers -> Icons.pulse; Part.Watching -> Icons.clock; Part.Downloads -> Icons.download
+    Part.Services -> Icons.key; Part.Appearance -> Icons.palette; Part.Network -> Icons.globe; Part.Advanced -> Icons.options; Part.Logs, Part.Licences -> Icons.paper
+    Part.Servers -> Icons.server; Part.Backup -> Icons.box; Part.Live -> Icons.tv; Part.Novels -> Icons.book; Part.Manga -> Icons.picture; Part.Tabs -> Icons.home; Part.TitlePage -> Icons.film
+}
+internal val Part.hue get() = when (this) {
+    Part.Player, Part.Live -> Hue.red; Part.Sync, Part.Watching, Part.Network -> Hue.blue; Part.Trackers -> Hue.pink; Part.Downloads, Part.Backup -> Hue.green
+    Part.Services, Part.Novels -> Hue.amber; Part.Appearance, Part.Tabs, Part.TitlePage -> Hue.violet; Part.Manga -> Hue.teal
+    Part.Advanced, Part.Logs, Part.Licences, Part.Servers -> Hue.slate
+}
+/** What a page is for: the words under its line on the first page. */
+internal val Part.about: String? get() = when (this) {
+    Part.Player -> tr("Playing, quality, sound, subtitles and skipping"); Part.Sync -> tr("Keep watching, lists, profiles and extensions on all your devices")
+    Part.Trackers -> tr("Trakt, Simkl, AniList and MyAnimeList"); Part.Watching -> tr("What is kept, and the look for new episodes")
+    Part.Downloads -> tr("Where they are kept, how large, and over what"); Part.Services -> tr("Subtitles, TMDB for Explore, and torrents")
+    Part.Appearance -> tr("Colours, the home screen, and how much moves"); Part.Network -> tr("Secure DNS and the GitHub mirror"); Part.Advanced -> tr("Logs and reset")
+    Part.Logs -> tr("What the app has said lately, for finding faults"); Part.Licences -> tr("Free software under the GPL-3.0. It comes without any sources of its own")
+    Part.Servers -> tr("Your own collection: Jellyfin, Emby, Plex, or folders on your NAS"); Part.Backup -> tr("Your lists, profiles and settings in a file, for another device or after installing again")
+    Part.Live -> tr("Playlists (.m3u), the live channels of add-ons, and the row on Home"); Part.Novels -> tr("Text, paper, and the voice that reads aloud")
+    Part.Manga -> tr("How pages fit and look, and how they turn"); Part.Tabs, Part.TitlePage -> null
+}
+
+/** A picture in its colour on a tile of it, as on the first page of Settings. */
+@Composable
+internal fun HueTile(icon: androidx.compose.ui.graphics.vector.ImageVector, hue: Color, size: Dp = 38.dp) =
+    Box(Modifier.size(size).background(hue.copy(alpha = if (Ink.light) .14f else .2f), RoundedCornerShape(size * .32f)), Alignment.Center) { Icon(icon, size * .53f, hue) }
+
+/** The top of a page of Settings: the way back, its picture, its name, and what it is for. */
+@Composable
+fun SettingHead(part: Part, nav: Nav, about: String? = part.about, modifier: Modifier = Modifier) {
+    val type = LocalType.current
+    androidx.compose.foundation.layout.Column(modifier.padding(bottom = 14.dp)) {
+        Row(horizontalArrangement = Arrangement.spacedBy(14.dp), verticalAlignment = Alignment.CenterVertically) {
+            BackKey(nav); HueTile(part.icon, part.hue, 46.dp)
+            Txt(part.label, type.hero, Modifier.weight(1f, fill = false), maxLines = 2)
+        }
+        if (about != null) Txt(about, type.body, Modifier.padding(top = 10.dp, start = 2.dp), 3)
+    }
+}
+
+/** What a line is set to, in a pill; one that is on (signed in, a key of its own) in the accent, with a dot. */
+@Composable
+fun ValuePill(value: String, on: Boolean, modifier: Modifier = Modifier) {
+    val type = LocalType.current
+    Row(modifier.widthIn(max = 190.dp).background(if (on) Ink.pandan.copy(alpha = if (Ink.light) .16f else .14f) else Ink.line, RoundedCornerShape(12.dp)).padding(horizontal = 10.dp, vertical = 5.dp), Arrangement.spacedBy(6.dp), Alignment.CenterVertically) {
+        if (on) Box(Modifier.size(6.dp).background(Ink.pandan, CircleShape))
+        Txt(value, type.small.copy(color = if (on) Ink.pandan else Ink.ivory, fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold), Modifier.weight(1f, fill = false))
+    }
+}
+
+/** A field and its button as a line of a group: on the line's ground, with its corners for its place there. */
+@Composable
+fun FieldLine(content: @Composable androidx.compose.foundation.layout.RowScope.() -> Unit) =
+    Row(Modifier.fillMaxWidth().background(Ink.raised, LocalEnd.current?.shape ?: RoundedCornerShape(20.dp)).padding(10.dp), Arrangement.spacedBy(10.dp), Alignment.CenterVertically, content = content)

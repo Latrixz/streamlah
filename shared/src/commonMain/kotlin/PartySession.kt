@@ -36,6 +36,10 @@ class Party(private val platform: Platform, private val scope: CoroutineScope, p
     var muted by mutableStateOf<Set<String>>(emptySet()); private set
     val chats = MutableSharedFlow<PartyChat>(extraBufferCapacity = 64)
     val reacted = MutableSharedFlow<Pair<String, String>>(extraBufferCapacity = 64)
+    /** Someone came into the room or left it, to be said for a moment. */
+    val comings = MutableSharedFlow<PartyComing>(extraBufferCapacity = 16)
+    /** Those who dropped out, not said yet: one back within [BACK_MS] (a connection that dropped) is said neither gone nor come. */
+    private val going = HashMap<String, Job>()
     val active get() = client != null
     val code get() = client?.code
     val line get() = client?.line
@@ -75,7 +79,7 @@ class Party(private val platform: Platform, private val scope: CoroutineScope, p
         problem = null; openedM = -1; openedFor.clear(); follow = PartyFollow(); forgetCut(); lastStream = null; finding = null; missing = null; awayTold = false; leftTold = false
         val c = PartyClient(platform, scope, code, name, avatar, hostKey, secret, server)
         client = c
-        c.onRoom = { if (client === c) { room = c.room; step() } }
+        c.onRoom = { if (client === c) { val was = room; room = c.room; came(was, c.room); step() } }
         c.onLine = { if (client === c) lineChanged(c) }
         hearing = scope.launch { launch { c.reacted.collect { touched(); reacted.tryEmit(it) } }; launch { c.chats.collect { touched(); chats.tryEmit(it) } } }
         touched()
@@ -83,20 +87,38 @@ class Party(private val platform: Platform, private val scope: CoroutineScope, p
         ticking = scope.launch { while (isActive) { delay(500); step() } }
         c.open()
     }
+    /** Who came and went between [was] and [now]; nothing the first time, as all of them were there already. */
+    private fun came(was: PartyRoom?, now: PartyRoom?) {
+        if (was == null || now == null) return
+        val before = was.members.associateBy { it.id }; val after = now.members.associateBy { it.id }
+        for ((id, m) in after) if (id !in before && id != now.you) { val back = going.remove(id); if (back != null) back.cancel() else comings.tryEmit(PartyComing(m.name, m.avatar, true)) }
+        for ((id, m) in before) if (id !in after && id != now.you && id !in going) going[id] = scope.launch {
+            delay(BACK_MS); going.remove(id)
+            if (room?.members?.none { it.id == id } == true) comings.tryEmit(PartyComing(m.name, m.avatar, false))
+        }
+    }
     private fun remember(m: PartyMemory?) { scope.launch(Dispatchers.Default) { platform.write("party.json", if (m == null) "" else Json.encodeToString(m)) } }
     /** The party left without meaning to, if it can still be on. */
     suspend fun recall(): PartyMemory? { val m = withContext(Dispatchers.Default) { platform.read("party.json")?.ifEmpty { null }?.let { runCatching { Json.decodeFromString<PartyMemory>(it) }.getOrNull() } } ?: return null; if (now() - m.at >= 12L * 3_600_000) { remember(null); return null }; return m }
     fun forget() = remember(null)
     fun leave(forget: Boolean = true) {
         val c = client ?: return
-        client = null; room = null; ticking?.cancel(); hearing?.cancel(); muted = emptySet(); stillUntil = null; asleep = false; matching = false; otherCut = null
+        client = null; room = null; going.values.forEach { it.cancel() }; going.clear(); ticking?.cancel(); hearing?.cancel(); muted = emptySet(); stillUntil = null; asleep = false; matching = false; otherCut = null
         if (forget) remember(null)
         c.leave()
         player?.let { if (it.local.speed != 1f) it.speed(1f) }
     }
     /** What went wrong, or null. */
     suspend fun start(name: String, avatar: Int): String? { val (c, k) = PartyClient.create(platform, server) ?: return PartyProblem.Offline.words; enter(c, name, avatar, k); return null }
-    suspend fun join(raw: String, name: String, avatar: Int): String? { val c = partyCode(raw) ?: return PartyProblem.Unknown.words; if (c == code) return null; return when (PartyClient.exists(platform, c, server)) { true -> { enter(c, name, avatar); null }; false -> PartyProblem.Unknown.words; null -> PartyProblem.Offline.words } }
+    suspend fun join(raw: String, name: String, avatar: Int): String? { val c = partyCode(raw) ?: return PartyProblem.Unknown.words; if (c == code) return null; return when (PartyClient.exists(platform, c, server)) { true -> { enter(c, name, avatar, secret = secretFor(c)); null }; false -> PartyProblem.Unknown.words; null -> PartyProblem.Offline.words } }
+    /**
+     * The same secret for the same room each time this device comes into it (the last 30 rooms): the room knows a device by it,
+     * so one the host put out stays out, rather than coming back as someone new by entering the code again.
+     */
+    private suspend fun secretFor(code: String): String = withContext(Dispatchers.Default) {
+        val all = platform.read("party-secrets.json")?.let { runCatching { Json.decodeFromString<Map<String, String>>(it) }.getOrNull() }.orEmpty()
+        all[code] ?: PartyClient.newSecret().also { s -> platform.write("party-secrets.json", Json.encodeToString((all - code).entries.toList().takeLast(29).associate { it.key to it.value } + (code to s))) }
+    }
     private fun lineChanged(c: PartyClient) {
         if (c.line == PartyLine.Ended) { problem = c.problem; leave(forget = problem != PartyProblem.Offline) }
         else if (c.line != PartyLine.Connected) awayTold = false
@@ -115,6 +137,8 @@ class Party(private val platform: Platform, private val scope: CoroutineScope, p
     fun react(e: String) { client?.react(e) }
     fun mute(id: String, on: Boolean) { muted = if (on) muted + id else muted - id }
     fun everyone(on: Boolean) { client?.everyone(on) }
+    /** Puts [id] out of the party, for good (the host's to do). */
+    fun kick(id: String) { client?.kick(id) }
     fun shiftTo(s: Double) { shift = s.coerceIn(-600.0, 600.0); step() }
 
     // Whether anyone is there

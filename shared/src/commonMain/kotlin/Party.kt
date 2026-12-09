@@ -5,16 +5,22 @@ import kotlinx.serialization.json.*
 import kotlin.math.abs
 
 // Watch party: a room on a server says what plays and where it is; each device plays it from its own source and follows.
-// The room is SkyStream Dev's (party-worker/room.js there), so people of both apps can be in one.
+// The room is StreamLah's own party server, party/ (room.js its rules, worker.js its rooms).
 
-const val PARTY_SERVER = "https://skystream-party.airroom.workers.dev"
+const val PARTY_SERVER = "https://streamlah-party.airroom.workers.dev"
+/** Where the rooms were before they moved (the same rooms, for apps from before): its links are still taken. */
+const val OLD_PARTY_SERVER = "https://skystream-party.airroom.workers.dev"
+/** StreamLah Assistant (bot/): puts a party in the watch party channel of StreamLah's Discord. */
+const val ASSISTANT = "https://streamlah-assistant.airroom.workers.dev"
 val reactions = listOf("❤️", "😂", "😮", "😢", "👏", "🔥", "👍", "👀")
 val phrases = listOf("Haha", "Wow!", "Pause please", "Brb", "I'm back", "So good", "Nooo", "I love this")
 const val CHAT_LENGTH = 120
 
 /** A room's code, as people type and scan it. */
-fun partyCode(raw: String?): String? = raw?.trim()?.substringAfter("/p#")?.uppercase()?.filter { it != ' ' && it != '-' }?.takeIf { Regex("[A-HJ-NP-Z2-9]{6}").matches(it) }
+fun partyCode(raw: String?): String? = raw?.trim()?.substringAfter("/p#")?.substringAfterLast("/party/")?.substringBefore('?')?.trimEnd('/')?.uppercase()?.filter { it != ' ' && it != '-' }?.takeIf { Regex("[A-HJ-NP-Z2-9]{6}").matches(it) }
 fun partyLink(code: String) = "$PARTY_SERVER/p#$code"
+/** StreamLah's invite: a page of the Assistant's that opens the app in the party (streamlah://party?code=…), which chat apps don't make a link of. */
+fun partyInvite(code: String) = "$ASSISTANT/party/$code"
 fun prettyParty(code: String) = if (code.length == 6) code.take(3) + " " + code.drop(3) else code
 
 /** A title as it compares: letters and digits only, in lower case. */
@@ -24,14 +30,21 @@ private fun JsonObject.str(k: String) = (this[k] as? JsonPrimitive)?.takeIf { it
 private fun JsonObject.num(k: String) = (this[k] as? JsonPrimitive)?.takeIf { !it.isString }?.doubleOrNull?.takeIf { it.isFinite() }
 private fun JsonObject.yes(k: String) = (this[k] as? JsonPrimitive)?.booleanOrNull
 
-/** What a party plays, so that each can find it on their own device. [source]: its name, the same everywhere. */
-data class PartyMedia(val title: String, val source: String, val itemUrl: String, val videoUrl: String, val year: Int? = null, val poster: String? = null, val movie: Boolean = false, val season: Int? = null, val episode: Int? = null, val episodeName: String? = null) {
+/**
+ * What a party plays, so that each can find it on their own device. [source]: its name, the same everywhere.
+ * [repo] and [plugin]: the list the host's extension came from and its name there, for one who hasn't it to install it (StreamLah's own; SkyStream Dev passes over them).
+ */
+data class PartyMedia(val title: String, val source: String, val itemUrl: String, val videoUrl: String, val year: Int? = null, val poster: String? = null, val movie: Boolean = false, val season: Int? = null, val episode: Int? = null, val episodeName: String? = null,
+    val repo: String? = null, val plugin: String? = null) {
+    /** Where its extension can be had, as the host said. */
+    val installable get() = repo != null && plugin != null
     /** The same on every source that has it. */
     val key get() = normalTitle(title) + "|" + if (movie) "movie" else "${season ?: 1}x${episode ?: normalTitle(episodeName.orEmpty())}"
     val label get() = if (movie) title else listOfNotNull(title, episode?.let { if ((season ?: 1) > 1) "S$season E$it" else "E$it" } ?: episodeName?.ifEmpty { null }).joinToString("  ·  ")
     fun json() = buildJsonObject {
         put("key", key); put("title", title); put("source", source); put("itemUrl", itemUrl); put("videoUrl", videoUrl); year?.let { put("year", it) }; poster?.let { put("poster", it) }
         put("movie", movie); season?.let { put("season", it) }; episode?.let { put("episode", it) }; episodeName?.let { put("episodeName", it) }
+        if (repo != null && plugin != null) { put("repo", repo); put("plugin", plugin) }
     }
     companion object {
         // Another's word: a file on this device is not theirs to name.
@@ -40,7 +53,8 @@ data class PartyMedia(val title: String, val source: String, val itemUrl: String
             val o = e as? JsonObject ?: return null
             val item = o.str("itemUrl") ?: return null; val video = o.str("videoUrl") ?: return null
             if (own(item) || own(video)) return null
-            return PartyMedia(o.str("title") ?: return null, o.str("source") ?: return null, item, video, o.num("year")?.toInt(), o.str("poster")?.takeIf { it.startsWith("http") }, o.yes("movie") == true, o.num("season")?.toInt(), o.num("episode")?.toInt(), o.str("episodeName"))
+            return PartyMedia(o.str("title") ?: return null, o.str("source") ?: return null, item, video, o.num("year")?.toInt(), o.str("poster")?.takeIf { it.startsWith("http") }, o.yes("movie") == true, o.num("season")?.toInt(), o.num("episode")?.toInt(), o.str("episodeName"),
+                o.str("repo")?.takeIf { (it.startsWith("https://") || it.startsWith("http://")) && it.length <= 500 }, o.str("plugin")?.takeIf { it.isNotBlank() && it.length <= 200 })
         }
     }
 }
@@ -109,6 +123,11 @@ class PartyFollow {
     companion object { const val CLOSE = .2; const val OFF = .6; const val FAR = 2.5; const val FASTER = 1.08f; const val SLOWER = .92f; const val LONGEST = 12.0; const val REST = 6000L }
 }
 /** The party this device is in, to come back to after a restart. */
+/** Someone who came into the party ([joined]) or left it. */
+data class PartyComing(val name: String, val avatar: Int, val joined: Boolean)
+/** How long one who dropped out may take to come back before they are said to have left. */
+const val BACK_MS = 5_000L
+
 @Serializable data class PartyMemory(val code: String, val secret: String, val hostKey: String? = null, val at: Long)
 
 /** The episode [m] means, by its numbers; sources without seasons number them all the same. */

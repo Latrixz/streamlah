@@ -13,9 +13,9 @@ import kotlinx.serialization.json.*
 @Serializable
 data class Backup(@kotlinx.serialization.EncodeDefault val app: String = BACKUP_APP, val version: String = "", val made: Long = 0, val saved: Saved = Saved(),
     val shelves: Map<String, Shelf> = emptyMap(), val kits: Map<String, Kit> = emptyMap(),
-    /** Live TV's playlists kept from a file: their text, by file name. */
+    /** Live TV's playlists kept from a file, and profiles' own pictures ([photoFile]): their text, by file name. */
     val files: Map<String, String> = emptyMap(),
-    /** Only in one locked with a password: the sign-ins to trackers ("trackers-<profile>") and media servers ("server-<id>"), as kept apart here. */
+    /** Only in one locked with a password (as are the subtitle sites' and debrid services' keys in [saved], [Keys.unlocked]): the sign-ins to trackers ("trackers-<profile>") and media servers ("server-<id>"), as kept apart here. */
     val secrets: Map<String, String> = emptyMap()) {
     /** [id]'s lists and history, as the backup has them. */
     fun shelfOf(id: String) = if (id == saved.profile) saved.shelf() else shelves[id]
@@ -75,6 +75,9 @@ fun Kit.merged(b: Kit) = copy(
     addons = addons + b.addons.filter { a -> addons.none { it.base == a.base } },
     nuvio = nuvio + b.nuvio.filter { l -> nuvio.none { it.url == l.url } },
 )
+
+/** What a backup without a password keeps of [Keys]: TMDB's key only. The subtitle sites' sign-ins and keys and the debrid services' keys go only in one locked with a password. */
+fun Keys.unlocked() = Keys(tmdb = tmdb)
 
 /** A key set here stays; one only the backup has is taken. */
 fun Keys.filled(b: Keys) = Keys(osKey.ifEmpty { b.osKey }, osName.ifEmpty { b.osName }, osPassword.ifEmpty { b.osPassword }, subdl.ifEmpty { b.subdl },

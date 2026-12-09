@@ -64,7 +64,7 @@ fun form(p: Progress, raw: JsonObject?, names: SourceNames): JsonObject? {
     val url = token(p.data); val sameEpisode = raw?.text("lastEpisodeUrl") == url
     return buildJsonObject {
         about(p.title, raw, provider)
-        if (raw?.text("bannerUrl") == null && p.art != null) put("bannerUrl", p.art)
+        if (raw?.text("bannerUrl") == null && (p.backdrop ?: p.art) != null) put("bannerUrl", p.backdrop ?: p.art)
         put("contentType", raw?.text("contentType") ?: contentType(p.title.type)); put("position", p.positionMs); put("duration", p.durationMs); put("lastEpisodeUrl", url)
         if (!sameEpisode) { put("lastStreamUrl", JsonNull); put("episodePosterUrl", JsonNull) }
         put("season", p.season?.let(::JsonPrimitive) ?: JsonNull); put("episode", p.number?.let(::JsonPrimitive) ?: JsonNull); put("episodeTitle", p.episode?.let(::JsonPrimitive) ?: JsonNull)
@@ -89,7 +89,7 @@ fun progress(o: JsonObject, names: SourceNames): Progress? {
     val t = title(o, names) ?: return null
     val p = Progress(
         t, untoken(o.text("lastEpisodeUrl")) ?: return null, o.text("episodeTitle"), o.long("position") ?: 0, o.long("duration") ?: 0, o.long("timestamp") ?: 0, o.long("season")?.toInt(), o.long("episode")?.toInt(),
-        o.text("episodePosterUrl") ?: o.text("bannerUrl"), caughtUp = (o["caughtUp"] as? JsonPrimitive)?.booleanOrNull == true, newEpisode = (o["newEpisode"] as? JsonPrimitive)?.booleanOrNull == true,
+        o.text("episodePosterUrl") ?: o.text("bannerUrl"), backdrop = o.text("bannerUrl"), caughtUp = (o["caughtUp"] as? JsonPrimitive)?.booleanOrNull == true, newEpisode = (o["newEpisode"] as? JsonPrimitive)?.booleanOrNull == true,
     )
     return p.takeIf { !(o.text("contentType") == "movie" && finished(p.positionMs, p.durationMs)) }?.let { if (o.text("contentType") == "movie") it.copy(season = null, number = null, episode = null) else it }
 }
@@ -113,6 +113,8 @@ fun profile(o: JsonObject, old: Profile?): Profile? {
         // SkyStream Dev knows only PINs and says nothing of a password: one it hasn't changed stays one.
         password = (look?.get("password") as? JsonPrimitive)?.booleanOrNull ?: (old?.password == true && old.pin == o.text("pin")),
         ownExtensions = old?.ownExtensions == true,
+        // Its own picture goes apart ([photoKey]).
+        photo = old?.photo,
     )
 }
 

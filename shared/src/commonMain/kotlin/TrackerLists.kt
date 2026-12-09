@@ -22,7 +22,7 @@ enum class OnList(val word: String) {
     /** As Keep watching shows one: no source yet, so nothing to play straight away. */
     fun asProgress(): Progress {
         val length = if (part == null) 0L else (minutes ?: 0).takeIf { it > 0 }?.let { it * 60_000L } ?: 100_000L
-        return Progress(title, "", null, kotlin.math.round((part ?: 0f).toDouble() * length).toLong(), length, at, season, number, art)
+        return Progress(title, "", null, kotlin.math.round((part ?: 0f).toDouble() * length).toLong(), length, at, season, number, art, backdrop = art)
     }
     /** What a card says under it. */
     val line get() = if (manga) seen?.takeIf { it > 0 }?.let { tr("Chapter {1}", it) } else if (seen != null && total != null) tr("{1} of {2}", seen, total) else place(season, number)

@@ -42,6 +42,18 @@ class SaverTest {
     private fun get(path: String, hls: Boolean, most: Int = 720, wants: (String, String) -> Boolean = { _, _ -> false }) = runBlocking { Saver(OkHttpClient()) { null }.save(base + path, hls, mapOf("Referer" to "r"), dir, "A show S01E02", most, 3, wants) { _, _, p -> assertTrue(p in 0f..1f) } }
     @AfterTest fun end() { server.stop(0); dir.deleteRecursively() }
 
+    /** A list whose sound is in its picture is kept as one file, named for the episode, its subtitles beside it; once made, it isn't fetched again. */
+    @Test fun joined() {
+        texts["/j.m3u8"] = "#EXTM3U\n#EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID=\"s\",NAME=\"English\",LANGUAGE=\"en\",URI=\"sub/en.m3u8\"\n#EXT-X-STREAM-INF:BANDWIDTH=500,RESOLUTION=1280x720,SUBTITLES=\"s\"\nj/720.m3u8\n"
+        texts["/j/720.m3u8"] = "#EXTM3U\n#EXTINF:4,\nt1.ts\n#EXTINF:4,\nt2.ts\n#EXT-X-ENDLIST\n"; texts["/j/t1.ts"] = "G-one "; texts["/j/t2.ts"] = "G-two"
+        texts["/sub/en.m3u8"] = "#EXTM3U\n#EXTINF:4,\n1.vtt\n#EXTINF:4,\n2.vtt\n#EXT-X-ENDLIST\n"
+        texts["/sub/1.vtt"] = "WEBVTT\nX-TIMESTAMP-MAP=MPEGTS:900000,LOCAL:00:00:00.000\n\n00:00:01.000 --> 00:00:02.000\nHello\n"; texts["/sub/2.vtt"] = "WEBVTT\n\n00:00:05.000 --> 00:00:06.000\nAgain\n"
+        val f = get("/j.m3u8", true) { t, l -> t == "SUBTITLES" && l == "en" }
+        assertEquals("A show S01E02.ts", f.name); assertEquals("G-one G-two", f.readText())
+        assertEquals(listOf("A show S01E02.en.vtt", "A show S01E02.ts"), dir.list()!!.sorted())
+        assertEquals("WEBVTT\n\n00:00:01.000 --> 00:00:02.000\nHello\n\n00:00:05.000 --> 00:00:06.000\nAgain\n\n", File(dir, "A show S01E02.en.vtt").readText())
+        asked.clear(); assertEquals(f, get("/j.m3u8", true)); assertEquals(emptyList(), asked.toList())
+    }
     @Test fun lists() {
         val f = get("/m.m3u8", true) { _, l -> l == "en" }
         val top = f.readText(); assertTrue("1280x720" in top); assertFalse("1080" in top); assertFalse("CLOSED" in top); assertTrue("URI=\"r0.m3u8\"" in top)

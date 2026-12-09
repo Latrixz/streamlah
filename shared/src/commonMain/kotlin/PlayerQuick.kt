@@ -7,6 +7,8 @@ import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.*
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
@@ -28,6 +30,8 @@ import kotlin.math.roundToInt
 enum class Quick { Volume, Speed }
 
 val speeds = listOf(.5f, 1f, 1.25f, 1.5f, 2f, 3f, 4f)
+/** What a video may start at (Settings, Player). */
+val startSpeeds = listOf(.5f, .75f, 1f, 1.25f, 1.5f, 1.75f, 2f, 2.5f, 3f)
 fun speedLabel(v: Float) = (if (v == v.toInt().toFloat()) v.toInt().toString() else ((v * 100).roundToInt() / 100f).toString()) + "x"
 
 /** A round button over the video; a mouse resting on it is told what it does. */
@@ -38,7 +42,7 @@ fun PlayerKey(icon: ImageVector, tip: String, size: Int = 40, tint: Color = Colo
     Box(
         Modifier.then(if (!desk) Modifier else Modifier.pointerInput(Unit) {
             awaitPointerEventScope { while (true) { val e = awaitPointerEvent(); when (e.type) { PointerEventType.Enter -> over = true; PointerEventType.Exit, PointerEventType.Press -> over = false } } }
-        }).pressable((size / 2).dp) { over = false; onClick() }.size(size.dp),
+        }).pressable((size / 2).dp) { over = false; onClick() }.semantics { contentDescription = tip }.size(size.dp),
         Alignment.Center,
     ) {
         Icon(icon, (size * .5f).dp, tint)

@@ -11,6 +11,7 @@ import androidx.compose.ui.draw.drawBehind
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.focusable
+import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.grid.*
@@ -46,13 +47,22 @@ fun BoxScope.SheetPanel(sheet: Sheet, nav: Nav, slide: Modifier) {
     var opened by remember(sheet) { mutableStateOf<Held?>(null) }
     var about by remember(sheet) { mutableStateOf(false) }
     val heldFirst = remember { FocusRequester() }
+    // The list of streams is put away while one's actions or details are open: where it was scrolled to, and which one
+    // a remote was on, stay for Back to come back to.
+    val scrolled = remember(sheet) { androidx.compose.foundation.lazy.LazyListState() }
+    var heldAt by remember(sheet) { mutableStateOf(-1) }
+    val again = remember { FocusRequester() }
+    fun backTo() = if (heldAt >= 0 && runCatching { again.requestFocus() }.getOrDefault(false)) true else runCatching { first.requestFocus() }.getOrDefault(false)
     fun unhold() { opened = null; about = false }
     store.platform.BackHandler(here) { if (about) about = false else if (opened != null) unhold() else close() }
-    LaunchedEffect(opened, about) { if (opened != null) { kotlinx.coroutines.delay(30); heldFirst.take() } }
+    LaunchedEffect(opened, about) {
+        if (opened != null) { kotlinx.coroutines.delay(30); heldFirst.take() }
+        else if (heldAt >= 0 && store.platform.keys) repeat(20) { kotlinx.coroutines.delay(50); if (runCatching { again.requestFocus() }.getOrDefault(false)) return@LaunchedEffect }
+    }
     LaunchedEffect(sheet) { first.take() }
     // A page that finishes loading beneath it takes the focus for itself: it comes back here.
     var has by remember { mutableStateOf(false) }
-    if (store.platform.keys) LaunchedEffect(sheet, has, here) { while (!has && here) { kotlinx.coroutines.delay(120); runCatching { first.requestFocus() } } }
+    if (store.platform.keys) LaunchedEffect(sheet, has, here) { while (!has && here) { kotlinx.coroutines.delay(120); backTo() } }
     val line = @Composable { i: Int ->
         val (label, run) = sheet.actions[i]
         Row(
@@ -60,7 +70,7 @@ fun BoxScope.SheetPanel(sheet: Sheet, nav: Nav, slide: Modifier) {
                 .background(Ink.line, RoundedCornerShape(14.dp)).padding(16.dp), Arrangement.SpaceBetween, Alignment.CenterVertically,
         ) { Txt(label, type.label, Modifier.weight(1f), 2); if (i == sheet.chosen) Icon(Icons.check, 16.dp, Ink.pandan) }
     }
-    Drawer(::close, slide, 340.dp, fit = true, modifier = Modifier.padding(bottom = 24.dp).onPreviewKeyEvent { k ->
+    Drawer(::close, slide, if (sheet.notes != null) 420.dp else 340.dp, fit = true, modifier = Modifier.padding(bottom = 24.dp).onPreviewKeyEvent { k ->
         if (!held[0] || !k.isOk) false
         // Repeats come many times a second: after a gap it is a press of its own.
         else if (k.type == KeyEventType.KeyDown && last[0]?.let { it.elapsedNow().inWholeMilliseconds > 900 } == true) { held[0] = false; false }
@@ -93,19 +103,65 @@ fun BoxScope.SheetPanel(sheet: Sheet, nav: Nav, slide: Modifier) {
             } }
         } else {
         Txt(sheet.title, type.title, Modifier.padding(horizontal = 24.dp), maxLines = 3)
+        if (sheet.notes != null) {
+            NotesList(sheet.notes, Modifier.weight(1f, fill = false))
+            Column(Modifier.fillMaxWidth().padding(horizontal = 24.dp).padding(top = 6.dp), Arrangement.spacedBy(8.dp)) {
+                sheet.actions.forEachIndexed { i, (label, run) ->
+                    val main = i == 0
+                    Box(Modifier.fillMaxWidth().then(if (i == 0) Modifier.focusRequester(first) else Modifier).pressable(14.dp, ring = if (main) Ink.ivory else Ink.pandan) { if (nav.sheet == sheet) { close(); run() } }
+                        .background(if (main) Ink.pandan else Ink.line, RoundedCornerShape(14.dp)).padding(15.dp), Alignment.Center) {
+                        Txt(label, type.label.copy(color = if (main) Ink.on else Ink.ivory, fontWeight = if (main) FontWeight.Bold else FontWeight.SemiBold), maxLines = 2)
+                    }
+                }
+            }
+        } else {
         sheet.note?.takeIf { sheet.coming?.invoke() != false }?.let { Txt(it, type.small, Modifier.padding(horizontal = 24.dp), 4) }
         // A remote has no dots to see: it is told what holding does, as everywhere holding does something.
         if (sheet.streams && sheet.held != null && store.platform.keyed) Txt(tr("Hold OK on a stream to copy its link, play it in another app or see its details"), type.small, Modifier.padding(horizontal = 24.dp), 3)
-        if (sheet.streams) StreamChoices(sheet.actions, first, Modifier.weight(1f, fill = false), sheet.held?.let { of -> { i: Int -> of(i)?.let {
+        if (sheet.streams) StreamChoices(sheet.actions, first, Modifier.weight(1f, fill = false), scrolled, heldAt, again, sheet.held?.let { of -> { i: Int -> of(i)?.let {
             // Held with OK: letting go of it doesn't choose the first of its actions.
             if (nav.okAt != null) { held[0] = true; last[0] = nav.okAt }
-            opened = it
+            heldAt = i; opened = it
         } } }) { i -> if (nav.sheet == sheet) { close(); sheet.actions[i].second() } }
         else Margins(60.dp, 60.dp) { LazyColumn(Modifier.weight(1f, fill = false).fillMaxWidth(), rememberLazyListState((sheet.chosen - 2).coerceAtLeast(0)), PaddingValues(24.dp, 10.dp, 24.dp, 10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             items(sheet.actions.size) { line(it) }
         } }
         }
+        }
     }
+}
+
+/** A new version's notes: what they begin with, then each part (New, Fixed) and its points, the name of each in bold. */
+@Composable
+private fun NotesList(notes: ReleaseNotes, modifier: Modifier) {
+    val type = LocalType.current; val keys = LocalStore.current.platform.keys
+    Margins(40.dp, 40.dp) { LazyColumn(modifier.fillMaxWidth(), rememberLazyListState(), PaddingValues(24.dp, 4.dp, 24.dp, 8.dp)) {
+        notes.lead?.let { item("lead") { Txt(it, type.body.copy(color = Ink.ivory.copy(alpha = .85f)), Modifier.padding(bottom = 6.dp), 8) } }
+        notes.parts.forEachIndexed { p, part ->
+            item("h$p") {
+                Txt(notesHeading(part.heading).uppercase(), type.small.copy(color = Ink.pandan, fontWeight = FontWeight.Bold, letterSpacing = 1.2.sp), Modifier.padding(top = 14.dp, bottom = 8.dp), 2)
+            }
+            items(part.points.size, key = { "p$p-$it" }) { i ->
+                val point = part.points[i]
+                // A remote goes through them one by one, and the list scrolls with it.
+                var lit by remember { mutableStateOf(false) }
+                Row(Modifier.fillMaxWidth().padding(bottom = 8.dp).then(if (keys) Modifier.onFocusChanged { lit = it.isFocused }.focusable() else Modifier)
+                    .background(if (lit) Ink.line else Ink.line.copy(alpha = .45f), RoundedCornerShape(12.dp))
+                    .then(if (lit) Modifier.border(2.dp, Ink.pandan, RoundedCornerShape(12.dp)) else Modifier).padding(12.dp, 11.dp), Arrangement.spacedBy(10.dp)) {
+                    Box(Modifier.padding(top = 6.dp).size(6.dp).background(Ink.pandan, RoundedCornerShape(3.dp)))
+                    Column(Modifier.weight(1f), Arrangement.spacedBy(3.dp)) {
+                        when {
+                            point.name == null -> Txt(point.text, type.body.copy(color = Ink.ivory), maxLines = 30)
+                            point.runsOn -> BasicText(androidx.compose.ui.text.buildAnnotatedString {
+                                pushStyle(androidx.compose.ui.text.SpanStyle(color = Ink.ivory, fontWeight = FontWeight.SemiBold)); append(point.name); pop(); append(" "); append(point.text)
+                            }, style = type.body)
+                            else -> { Txt(point.name, type.label, maxLines = 3); Txt(point.text, type.body, maxLines = 30) }
+                        }
+                    }
+                }
+            }
+        }
+    } }
 }
 
 /**
@@ -188,7 +244,7 @@ fun streamFace(name: String): StreamFace {
  * [first] is what a remote starts on.
  */
 @Composable
-fun StreamChoices(actions: List<Pair<String, () -> Unit>>, first: FocusRequester, modifier: Modifier, hold: ((Int) -> Unit)? = null, pick: (Int) -> Unit) {
+fun StreamChoices(actions: List<Pair<String, () -> Unit>>, first: FocusRequester, modifier: Modifier, state: androidx.compose.foundation.lazy.LazyListState, held: Int, again: FocusRequester, hold: ((Int) -> Unit)? = null, pick: (Int) -> Unit) {
     val type = LocalType.current
     // They come as they are found: only ever added to.
     val faces = remember(actions.size) { actions.map { streamFace(it.first) } }
@@ -196,7 +252,7 @@ fun StreamChoices(actions: List<Pair<String, () -> Unit>>, first: FocusRequester
         .map { (h, all) -> h to all.sortedByDescending { faces[it].bytes } }
     val biggest = faces.maxOfOrNull { it.bytes } ?: 0.0
     val top = groups.firstOrNull()?.second?.firstOrNull()
-    Margins(60.dp, 60.dp) { LazyColumn(modifier.fillMaxWidth(), rememberLazyListState(), PaddingValues(24.dp, 0.dp, 24.dp, 10.dp)) {
+    Margins(60.dp, 60.dp) { LazyColumn(modifier.fillMaxWidth(), state, PaddingValues(24.dp, 0.dp, 24.dp, 10.dp)) {
         for ((h, all) in groups) {
             item(key = "h$h") {
                 Row(Modifier.padding(start = 2.dp, top = 14.dp, bottom = 8.dp), Arrangement.spacedBy(8.dp), Alignment.Bottom) {
@@ -206,7 +262,7 @@ fun StreamChoices(actions: List<Pair<String, () -> Unit>>, first: FocusRequester
             }
             item(key = "g$h") {
                 Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(Ink.line)) {
-                    all.forEachIndexed { n, i -> StreamRow(faces[i], biggest, n > 0, if (i == top) Modifier.focusRequester(first) else Modifier, hold?.let { { it(i) } }) { pick(i) } }
+                    all.forEachIndexed { n, i -> StreamRow(faces[i], biggest, n > 0, (if (i == top) Modifier.focusRequester(first) else Modifier).then(if (i == held) Modifier.focusRequester(again) else Modifier), hold?.let { { it(i) } }) { pick(i) } }
                 }
             }
         }
@@ -282,7 +338,7 @@ fun ListingScreen(s: Screen.Listing, nav: Nav) {
     }
     if (store.platform.keys) LaunchedEffect(Unit) { if (s.opened == null || !back.take()) first.take() }
     Column(Modifier.fillMaxSize().ground().clearOfTop().padding(top = 28.dp)) {
-        PageName(said(s.name), nav, Modifier.padding(horizontal = edge)); Txt(s.from, type.small, Modifier.padding(start = edge, top = 4.dp, bottom = 8.dp))
+        PageName(if (s.named) s.name else said(s.name), nav, Modifier.padding(horizontal = edge)); Txt(s.from, type.small, Modifier.padding(start = edge, top = 4.dp, bottom = 8.dp))
         Margins(14.dp, 70.dp) { LazyVerticalGrid(
             GridCells.Adaptive(w), Modifier.weight(1f).fillMaxWidth(), grid, PaddingValues(edge, 10.dp, edge, 60.dp),
             horizontalArrangement = Arrangement.spacedBy(14.dp), verticalArrangement = Arrangement.spacedBy(20.dp),
@@ -292,7 +348,8 @@ fun ListingScreen(s: Screen.Listing, nav: Nav) {
                 val t = items[i]
                 PosterCard(t, w, if (s.opened == t.key) Modifier.focusRequester(back) else if (i == 0) Modifier.focusRequester(first) else Modifier, tall = tall) { s.opened = t.key; nav.push(Screen.DetailsOf(t)) }
             }
-            if (s.pager.more) items(7, contentType = { 1 }) { Bone(Modifier.size(w, w * tall), 10.dp) }
+            if (s.pager.more && s.pager.failed == null) items(7, contentType = { 1 }) { Bone(Modifier.size(w, w * tall), 10.dp) }
+            else if (items.isEmpty()) item(span = { GridItemSpan(maxLineSpan) }, contentType = { 2 }) { Txt(s.pager.failed ?: tr("Nothing found"), type.small, Modifier.padding(top = 20.dp)) }
         } }
     }
 }

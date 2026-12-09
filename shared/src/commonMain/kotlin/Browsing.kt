@@ -21,7 +21,8 @@ interface WebPage {
     suspend fun cookies(url: String): Map<String, String>
     suspend fun agent(): String
     fun agent(name: String)
-    fun show(title: String)
+    /** To the person: in a window of its own, or [inside] StreamLah's own where it can be drawn there (a Mac). */
+    fun show(title: String, inside: Boolean = false)
     fun close()
 }
 interface WebPages {
@@ -34,7 +35,14 @@ interface WebPages {
  * For sites that check their visitors: pages load hidden, as a browser would load them, and what such a check leaves goes with
  * the extension's requests. A check that wants a person is shown to one, never answered here.
  */
-class Browsing(private val pages: WebPages, private val scope: CoroutineScope, private val now: () -> Long, private val reply: suspend (method: String, params: JsonObject) -> JsonObject?) {
+class Browsing(
+    private val pages: WebPages, private val scope: CoroutineScope, private val now: () -> Long,
+    /** The longest an extension's hidden page stays: its call's own time stands still meanwhile. */
+    private val hiddenMs: Long = 90_000L,
+    /** How long a page of the extension's waits on a check by itself before the person is asked. */
+    private val personAfterMs: Long = 15_000L,
+    private val reply: suspend (method: String, params: JsonObject) -> JsonObject?,
+) {
     val waiting = androidx.compose.runtime.mutableStateListOf<Check>()
     private val room = Semaphore(2)
     private class Held(val cookies: Map<String, String>, val agent: String, val at: Long)
@@ -42,6 +50,12 @@ class Browsing(private val pages: WebPages, private val scope: CoroutineScope, p
     /** Sites whose check wanted a person: not tried hidden again for a while. */
     private val wants = HashMap<String, Long>()
     private val solving = HashMap<String, Deferred<Held?>>()
+    /** How many places the person waits on now for what the sources find (a video opening): a check of a page asked for in the background is shown only meanwhile. */
+    private val waitsNow = androidx.compose.runtime.mutableIntStateOf(0)
+    private val waits get() = waitsNow.intValue
+    /** Sites whose check the person closed, until when: their pages stay out of sight meanwhile, as the person said no. */
+    private val declined = HashMap<String, Long>()
+    fun personWaits(on: Boolean) { waitsNow.intValue = (waits + if (on) 1 else -1).coerceAtLeast(0) }
     private fun JsonObject.str(k: String) = (this[k] as? JsonPrimitive)?.contentOrNull
     private fun JsonObject.strings(k: String) = (this[k] as? JsonObject)?.mapNotNull { (a, b) -> (b as? JsonPrimitive)?.contentOrNull?.let { a to it } }?.toMap().orEmpty()
 
@@ -53,7 +67,8 @@ class Browsing(private val pages: WebPages, private val scope: CoroutineScope, p
                 "solve" -> answer(rid, safely { solve(o.str("url").orEmpty(), o.strings("failed")) })
                 "fetch" -> answer(rid, safely { fetch(o) })
                 "resolve" -> try { safely { resolve(rid, o); null } } finally { answer(rid, null) }
-                // A page in an extension's own screen (its web view): shown to the person in a window of its own.
+                // A page in an extension's own screen (its web view): shown to the person in a window of its own; or,
+                // "hidden", one no screen holds, the extension's own browser, loaded out of sight.
                 "page" -> open(rid, o)
                 "navigate" -> shown[rid]?.load(o.str("url").orEmpty(), sendable(o.strings("headers")))
                 "closePage" -> shown.remove(rid)?.close()
@@ -68,18 +83,22 @@ class Browsing(private val pages: WebPages, private val scope: CoroutineScope, p
 
     /**
      * An extension's web view, as a page the person sees in its own window: the extension hears it start and finish
-     * loading, with the site's cookies (what a check left, a sign-in), as its web view would tell it.
+     * loading, with the site's cookies (what a check left, a sign-in), and what it asks for, as its web view would tell it.
+     * A hidden one (no screen holds its web view) is never shown, and goes after [hiddenMs], as a resolve's page does.
      */
     private suspend fun open(rid: Long, o: JsonObject) {
         val url = o.str("url").orEmpty()
+        val hidden = (o["hidden"] as? JsonPrimitive)?.booleanOrNull == true
         val page = pages.open() ?: return tell(rid, "closed", url)
         shown[rid] = page
         var at = url
         page.onGo = { u -> at = u; scope.launch { tell(rid, "started", u) } }
         page.onShut = { if (shown.remove(rid) != null) scope.launch { tell(rid, "closed", at) } }
+        page.onAsk = { u, m -> if (u.startsWith("http")) scope.launch { reply("webPage", buildJsonObject { put("rid", rid); put("type", "request"); put("url", u); put("method", m) }) } }
         o.str("userAgent")?.takeIf { it.isNotBlank() }?.let { page.agent(it) }
         page.load(url, sendable(o.strings("headers")))
-        page.show(siteOf(url) ?: url)
+        if (hidden) scope.launch { delay(hiddenMs); if (shown.remove(rid) === page) { page.close(); tell(rid, "closed", at) } }
+        else page.show(siteOf(url) ?: url)
         scope.launch {
             var was = ""; var kept = emptyMap<String, String>()
             while (shown[rid] === page) {
@@ -190,16 +209,20 @@ class Browsing(private val pages: WebPages, private val scope: CoroutineScope, p
             val url = o.str("url").orEmpty()
             page.load(url, all.filterKeys { it.lowercase() !in setOf("user-agent", "cookie", "host", "content-length") })
             // Closed by the person (once shown): over.
-            page.onShut = { done.complete(Unit) }
-            val start = now()
+            val site = siteOf(url) ?: url
             var shown = false
+            page.onShut = { if (shown) declined[site] = now() + DECLINED_MS; done.complete(Unit) }
+            val start = now()
             var until = start + (o.str("timeoutMs")?.toLongOrNull() ?: 30_000).coerceIn(1000, 90_000)
             while (!done.isCompleted && now() < until) {
+                // Shown, and the person no longer waits (they left the video, or it plays): it goes.
+                if (shown && waits == 0) break
                 // A check within the page (a Turnstile box) and still no answer a while on: the person sees the page
-                // and answers it, and has time to (an advert may come first).
-                if (!shown && now() - start > PERSON_AFTER_MS && (checkAt > 0 || wantsPerson(page))) {
+                // and answers it, and has time to (an advert may come first); only while they wait on what it finds,
+                // and not for a site whose check they closed a while ago.
+                if (!shown && waits > 0 && (declined[site] ?: 0) <= now() && now() - start > personAfterMs && (checkAt > 0 || wantsPerson(page))) {
                     shown = true
-                    page.show(tr("{1} asks whether you are a person", siteOf(url) ?: url))
+                    page.show(tr("{1} asks whether you are a person", site), inside = true)
                     until = maxOf(until, now() + SHOWN_MS)
                 }
                 withTimeoutOrNull(1000) { done.await() }
@@ -213,7 +236,8 @@ class Browsing(private val pages: WebPages, private val scope: CoroutineScope, p
     )?.trim() == "true"
 
     private companion object {
-        const val PERSON_AFTER_MS = 15_000L
+        /** How long a site whose check the person closed isn't shown to them again. */
+        const val DECLINED_MS = 10 * 60_000L
         const val SHOWN_MS = 120_000L
         val CHECK = Regex("""challenges\.cloudflare\.com/(turnstile|cdn-cgi/challenge-platform)""")
     }
@@ -230,7 +254,7 @@ class Browsing(private val pages: WebPages, private val scope: CoroutineScope, p
         val page = pages.open() ?: return false
         val shut = CompletableDeferred<Unit>()
         page.onShut = { shut.complete(Unit) }
-        page.load(check.url, emptyMap()); page.show(tr("{1} asks whether you are a person", check.site))
+        page.load(check.url, emptyMap()); page.show(tr("{1} asks whether you are a person", check.site), inside = true)
         return try { coroutineScope {
             val passed = async {
                 var clear = 0

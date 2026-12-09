@@ -31,7 +31,15 @@ data class Prefs(
     /** A torrent's speed, peers and how much is in, over the video while it plays. */
     val torrentStats: Boolean = false,
     val history: Boolean = true, val checkNew: Boolean = true, val banner: Boolean = true,
+    /** A title's trailer plays without sound in the picture at the top of its page, once found (not on mobile data). */
+    val heroTrailers: Boolean = true,
+    /** It begins with its sound on; and how many seconds after the page opens. */
+    val trailerSound: Boolean = false, val trailerWait: Int = 1,
     val autoUpdate: Boolean = true,
+    /** Where Discover finds extensions: a directory's address; empty for the ecosystems' own lists ([Directory.usual]). */
+    val directory: String = "",
+    /** Discover's Start here, closed for these picks ([picksMark]); new picks show it again. */
+    val picksClosed: String = "",
     /** Seconds that left and right move by. */
     val step: Int = 10,
     /** Megabytes read ahead; 0 is what suits the device. */
@@ -48,6 +56,8 @@ data class Prefs(
     /** Over mobile data; -1 is as elsewhere. */
     val mobileQuality: Int = -1,
     val hide: Hide = Hide.None,
+    /** Streams whose names say these are played first, and last: words separated by commas, or /patterns/ ([Wanted]). */
+    val playFirst: String = "", val playLast: String = "",
     /** Torrents are played with peers, through this device's own server. */
     val torrents: Boolean = false,
     /** Another app to play in: null is here, "ask" asks each time. */
@@ -59,6 +69,8 @@ data class Prefs(
     val pauseDetails: Boolean = true,
     /** Its age rating a moment as a video starts, where it has one. */
     val startRating: Boolean = true,
+    /** The speed every video starts at; a watch party plays at 1. */
+    val speed: Float = 1f,
     val leftSwipe: Swipe = Swipe.Brightness, val rightSwipe: Swipe = Swipe.Volume, val doubleTap: Boolean = true, val swipeSeek: Boolean = true, val turn: Boolean = true, val holdFast: Boolean = true,
     /** Leaving the app in the middle of a video leaves it in a small window. */
     val floatAway: Boolean = true,
@@ -74,10 +86,15 @@ data class Prefs(
     val hiddenTabs: Set<Tab> = emptySet(),
     /** Live TV's row on Home, and the playlists and sources left out of it (by address or source id). */
     val liveHome: Boolean = true, val liveOff: Set<String> = emptySet(),
-    /** Channels put first in Live TV's row, in their order, and those taken out of it: by title key. */
+    /** Favourites (channels kept on Home before there were groups), in their order, and those taken out of the row: by title key. */
     val livePinned: List<String> = emptyList(), val liveHidden: Set<String> = emptySet(),
+    /** The person's own groups of channels, and the one Live TV's row on Home shows (its id; "" is Favourites). */
+    val liveGroups: List<LiveGroup> = emptyList(), val liveRowFrom: String = "",
     /** HD, 4K, DUB and the like on posters. */
     val tags: Boolean = true,
+    /** Keep watching's cards: the episode's own wide picture, the title's (its page's background), or its poster; null is what suits the device ([cards]).
+     *  This device's, as its screen is: not synced (wide on a television, posters on a phone). */
+    val watchCards: WatchCards? = null,
     val dns: Resolver = Resolver.Off, val dnsUrl: String = "", val mirror: Boolean = false,
     /** Null: the first there is. [downloadSize] 0: the best. */
     val downloadPlace: String? = null, val downloadWifi: Boolean = true, val downloadsAtOnce: Int = 2, val downloadSize: Int = 0, val downloadsGo: Boolean = false,
@@ -96,12 +113,21 @@ data class Prefs(
     val encoding: String? = null,
     /** Manga: how each title's pages are laid out where the person chose (else [readingFor] guesses), and whether extensions for adults are shown. */
     val readingOf: Map<String, Reading> = emptyMap(), val adult: Boolean = false,
+    /** Manga read page by page, in a window wider than high: two pages side by side, as an open book. This screen's, not synced. */
+    val twoPages: Boolean = true,
+    /** Manga: how every title's pages look and are read ([ReaderLook]). */
+    val reader: ReaderLook = ReaderLook(),
     /** Novels: the size of their words (sp), the room between lines, the page they are on, and their letters. */
     val bookSize: Int = 19, val bookLines: Float = 1.7f, val paper: Paper = Paper.Night, val bookSerif: Boolean = true, val bookWide: Int = 680,
+    /** Novels: how fast they scroll by themselves (1 to 10), the screen kept on, the volume keys scrolling them (down goes on, or the other way round), and a colour over the page. */
+    val bookSpeed: Int = 4, val bookAwake: Boolean = true, val bookVolumeKeys: Boolean = false, val bookVolumeInverted: Boolean = false,
+    val bookTint: PageTint = PageTint.None, val bookTintStrength: Int = 30,
     /** How fast a novel is read aloud: 1 is the voice's own pace. */
     val bookRate: Float = 1f,
     /** The voice chosen for each language a novel is in ("en" → its id); none is the best there is. */
     val bookVoices: Map<String, String> = emptyMap(),
+    /** Names the person gave their devices that sync, by each one's sync id: shown in Sync's list on all of them, and sent by that device as its own. */
+    val deviceNames: Map<String, String> = emptyMap(),
     /** Microsoft's online voices for reading aloud: off until the person turns them on, as what is read is sent there. */
     val onlineVoices: Boolean = false,
 ) {
@@ -117,6 +143,43 @@ enum class Paper(val word: String, val ground: Long, val ink: Long) {
 }
 
 enum class Reading(val word: String) { Strip("Long strip"), Pages("Page by page"), Right("Right to left"); val label get() = tr(word) }
+
+/** The manga reader's settings, for every title: the person's, synced. */
+@Serializable @Immutable
+data class ReaderLook(
+    /** A page at a time: how it fits the screen. */
+    val fit: PageFit = PageFit.Auto,
+    /** What is around the pages. */
+    val ground: PageGround = PageGround.Black,
+    val filter: PageFilter = PageFilter.None,
+    /** A colour over the pages, and how strong it is (percent). */
+    val tint: PageTint = PageTint.None, val tintStrength: Int = 30,
+    /** The plain margins a scan has around its drawing (white or black) are cut away. */
+    val crop: Boolean = false,
+    /** Pages that are a webtoon's tall slices are read as a long strip, however the title is read otherwise. */
+    val stripWhenLong: Boolean = false,
+    /** The page's number at the bottom, while the bars are hidden. */
+    val pageNumber: Boolean = true,
+    /** Pulled on past the last page (or the first), the next chapter (or the one before) opens. */
+    val pull: Boolean = true,
+    /** How fast it scrolls by itself, 1 to 10. */
+    val speed: Int = 4,
+    /** Android: the volume keys turn pages (down is the next), or the other way round. */
+    val volumeKeys: Boolean = false, val volumeInverted: Boolean = false,
+    /** The screen doesn't go dark while reading. */
+    val awake: Boolean = true,
+    /** Phones: the system's bars are hidden while reading. */
+    val fullScreen: Boolean = true,
+    /** The screen's brightness while reading, 5 to 100; -1 is the system's. */
+    val light: Int = -1,
+)
+
+/** Page by page: [Auto] shows a book's page whole in a wide window and as wide as the screen on a phone, scrolling down. */
+enum class PageFit(val word: String) { Auto("Automatic"), Whole("Whole page"), Width("Fit width"), Height("Fit height"); val label get() = tr(word) }
+/** [Theme]: the app's own ground, as chosen in Appearance. */
+enum class PageGround(val word: String, val colour: Long) { Black("Black", 0xFF000000), Gray("Grey", 0xFF3A3B3E), White("White", 0xFFFFFFFF), Theme("As the app", 0); val label get() = tr(word) }
+enum class PageFilter(val word: String) { None("None"), Gray("Black and white"), Sepia("Sepia"), Invert("Inverted"); val label get() = tr(word) }
+enum class PageTint(val word: String, val colour: Long) { None("None", 0), Warm("Warm", 0xFFFF9A3C), Red("Red", 0xFFE0342B), Green("Green", 0xFF3FAE5A), Blue("Blue", 0xFF3A7BE0); val label get() = tr(word) }
 
 /**
  * How a title is read where the person hasn't said: Korean and Chinese webtoons as a long strip, Japanese manga page by
@@ -135,6 +198,9 @@ fun readingFor(tags: List<String>, lang: String?): Reading {
 enum class Graphics(val word: String) { Auto("What suits this device"), Light("Lighter"), Full("Full"); val label get() = tr(word) }
 /** Classic: solid. The others are frosted glass: icons only; icons only and small while scrolling down; icons with their names. */
 enum class Dock(val word: String) { Classic("Classic"), Compact("Compact"), Adaptive("Adaptive"), Expanded("Always expanded"); val label get() = tr(word) }
+/** Keep watching's cards as chosen, else posters on a phone or tablet and the episode's picture on a television or computer. */
+fun Prefs.cards(platform: Platform) = watchCards ?: if (platform.mobile) WatchCards.Posters else WatchCards.Wide
+enum class WatchCards(val word: String) { Wide("Episode pictures"), Backdrops("Title pictures"), Posters("Posters"); val label get() = tr(word) }
 enum class Names(val word: String) { Below("Below the picture"), On("On the picture"), Hidden("Hidden"); val label get() = tr(word) }
 /** [panel]: what lies over a page (sheets, menus), where [raised] would let the page show through. [glass]: see [Modifier.ground]. */
 enum class Room(val word: String, val base: Long, val raised: Long, val line: Long, val text: Long = 0xFFF5F1E8, val mute: Long = 0xFFA4A59F, val light: Boolean = false, val panel: Long = raised, val glass: Boolean = false) {
@@ -225,11 +291,6 @@ fun choose(tracks: List<Track>, wanted: String?, or: Boolean = true): Track? {
 
 /** What to go on to when [failed] isn't there: another of its language, or null. */
 fun another(tracks: List<Track>, failed: Set<String>, wanted: String): Track? = choose(tracks.filter { it.id !in failed }, wanted, or = false)
-
-/** Which of [qualities] to begin with. [most]: what the person set, or what the device is given. Unknown sizes come last. */
-fun ranked(streams: List<Stream>, most: Int): List<Stream> =
-    if (most <= 0) streams.sortedByDescending { it.quality }
-    else streams.sortedWith(compareBy<Stream> { if (it.quality in 1..most) 0 else 1 }.thenByDescending { if (it.quality <= most) it.quality else -it.quality })
 
 enum class SkipKind(val word: String) { Intro("Skip intro"), Recap("Skip recap"), Credits("Skip credits"); val label get() = tr(word) }
 @Immutable data class Skip(val kind: SkipKind, val fromMs: Long, val toMs: Long)
@@ -395,6 +456,28 @@ fun firstSuggestion(text: String): String? = runCatching {
 
 /** How much louder, in hundredths of a decibel, for a volume in percent. */
 fun gainOf(percent: Int): Int = if (percent <= 100) 0 else (2000 * kotlin.math.log10(percent.coerceAtMost(200) / 100.0)).toInt()
+
+/**
+ * SSA/ASS lines without their drawings: what follows {\p1} (up to {\p0}) is a shape's outline, "m 0 0 l 268 0 268 68 0 68",
+ * drawn by libass behind a sign. A player that reads only text (Media3) would show those numbers as words.
+ */
+fun withoutDrawings(ssa: String): String {
+    if (!ssa.contains("\\p")) return ssa
+    val block = Regex("\\{[^}]*\\}")
+    val pen = Regex("\\\\p(\\d+)")
+    return ssa.lines().joinToString("\n") { line ->
+        if (!line.startsWith("Dialogue:")) return@joinToString line
+        val out = StringBuilder(); var drawing = false; var at = 0
+        block.findAll(line).forEach { b ->
+            if (!drawing) out.append(line, at, b.range.first)
+            out.append(b.value)
+            pen.findAll(b.value).lastOrNull()?.let { drawing = it.groupValues[1].toInt() > 0 }
+            at = b.range.last + 1
+        }
+        if (!drawing) out.append(line, at, line.length)
+        out.toString()
+    }
+}
 
 /** What a subtitle file is, by what is in it. */
 fun subtitleKind(text: String): String? {

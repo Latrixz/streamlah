@@ -283,10 +283,12 @@ fun Pick(text: String, on: Boolean, value: String? = null, note: String? = null,
     // In a group of settings: its place there gives its corners, and on or off is a switch, where a touch turns it rather than opens a page.
     val end = LocalEnd.current
     val toggle = end != null && icon == null && (value == tr("On") || value == tr("Off"))
-    Row(modifier.fillMaxWidth().pressable(14.dp, onClick = onClick).background(if (on && value == null) Ink.line else Ink.raised, end?.shape ?: RoundedCornerShape(14.dp)).padding(horizontal = if (end != null) 16.dp else 14.dp, vertical = 14.dp), Arrangement.spacedBy(10.dp), Alignment.CenterVertically) {
-        Column(Modifier.weight(1f)) { Txt(text, type.label); if (note != null) Txt(note, type.small, Modifier.padding(top = 2.dp), if (LocalWide.current) 1 else 3) }
+    Row(modifier.fillMaxWidth().pressable(14.dp, inside = end?.shape, onClick = onClick).background(if (on && value == null) Ink.line else Ink.raised, end?.shape ?: RoundedCornerShape(14.dp)).padding(horizontal = if (end != null) 16.dp else 14.dp, vertical = 14.dp), Arrangement.spacedBy(10.dp), Alignment.CenterVertically) {
+        Column(Modifier.weight(1f)) { Txt(text, type.label, maxLines = 2); if (note != null) Txt(note, type.small, Modifier.padding(top = 2.dp), if (LocalWide.current) 1 else 3) }
         if (toggle) Toggle(value == tr("On"))
-        else if (value != null) Txt(value, type.small.copy(color = if (on) Ink.pandan else Ink.mute), if (end != null) Modifier.widthIn(max = 180.dp) else Modifier)
+        // In Settings, what it is set to is a pill: one that is on, in the accent.
+        else if (value != null && end != null) ValuePill(value, on)
+        else if (value != null) Txt(value, type.small.copy(color = if (on) Ink.pandan else Ink.mute))
         else if (on) Icon(Icons.check, 16.dp, Ink.pandan)
         if (icon != null) Icon(icon, 18.dp, Ink.mute)
     }
@@ -302,7 +304,7 @@ fun Dial(name: String, value: String, note: String? = null, modifier: Modifier =
         modifier.fillMaxWidth().onPreviewKeyEvent { e ->
             if (e.key != Key.DirectionLeft && e.key != Key.DirectionRight) false
             else { if (e.type == KeyEventType.KeyDown) { if ((e.key == Key.DirectionLeft) != (rtl)) back() else on() }; true }
-        }.pressable(14.dp) { on() }.background(Ink.raised, LocalEnd.current?.shape ?: RoundedCornerShape(14.dp)).padding(start = 14.dp, end = 4.dp, top = 4.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically,
+        }.pressable(14.dp, inside = LocalEnd.current?.shape) { on() }.background(Ink.raised, LocalEnd.current?.shape ?: RoundedCornerShape(14.dp)).padding(start = if (LocalEnd.current != null) 16.dp else 14.dp, end = 4.dp, top = 4.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically,
     ) {
         Column(Modifier.weight(1f).padding(vertical = 10.dp)) { Txt(name, type.label); if (note != null) Txt(note, type.small, Modifier.padding(top = 2.dp), 2) }
         Box(Modifier.size(34.dp, 40.dp).pointerInput(Unit) { detectTapGestures { back() } }, Alignment.Center) { Icon(Icons.back, 15.dp, Ink.mute) }

@@ -22,9 +22,15 @@ What StreamLah changed in SkyStream's (once patches, now in the code):
   setExtensionPrefs, then reloadPlugin).
 - Dex2Jar.kt, Plugin.kt: extensions built against today's CloudStream (Phisher's StreamPlay and others) load: the
   `$stable` number Compose gives each class is read as 0; a method too big to convert is stood in for, not its whole class.
+  Methods share the heap by what taking them out of SSA will need (frames of every local at every statement), so a giant
+  one (StreamPlay's invokeMovieBox, about 2 GB) is stood in for at once and the small ones beside it (loadFresh) convert.
 - JvmUiHost.kt: Back that a window takes itself (a Compose screen's BackHandler, a step back within it) leaves the window open.
 - UiTree.kt, UiActions.kt: a switch an extension draws itself (a tapped frame with a track and a knob, StreamHubOne's)
   is read and set as a switch.
+- JvmPages.kt, WebView.java: a web view no window holds (an extension's own hidden browser, ArrowTV's) gets a page of
+  the app's, out of sight (`page` with `hidden`), whose requests reach its shouldInterceptRequest; while it is open the
+  call's clock stands still, as for WebViewResolver, and the app closes it after 90 s (Browsing.kt). One in a window
+  that isn't on screen still loads nothing.
 
 Beside it, StreamLah's own: extensions' screens made with Compose (StreamPlay's, Cinemacity's) need nothing of
 SkyStream's: ../engine-compose stands in for Android's Compose classes they name and runs them on the app's own Compose,

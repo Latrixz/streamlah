@@ -95,6 +95,37 @@ internal object Dex2Jar {
     /** Each plugin being converted holds all of its DEX code in memory until it is written out. */
     private val converting = Semaphore(2)
 
+    private const val TOO_BIG = "too big for this heap"
+
+    /**
+     * The heap that methods being taken out of SSA share. dex2jar's UnSSATransformer and register
+     * assignment keep, at every statement, a frame as long as the method has locals: a giant method
+     * (StreamPlay's invokeMovieBox, 16,000 statements and 30,000 locals) needs about 2 GB for that
+     * alone. Two of them at once, and the small methods converting beside them ran out of memory too
+     * and were lost (StreamPlay's loadFresh, which every title opens through). Each method now holds
+     * what its frames will take while it runs; one bigger than the whole budget is stood in at once,
+     * as before when it ran out, without taking the others with it.
+     */
+    private object Memory {
+        private const val MB = 1L shl 20
+        private val budget = (Runtime.getRuntime().maxMemory() * 6 / 10 / MB).toInt().coerceAtLeast(64)
+        private val free = Semaphore(budget, true)
+
+        /** Megabytes: a reference (compressed, 4 bytes) per local per statement, and a little more. */
+        fun cost(ir: IrMethod): Int = (ir.stmts.size.toLong() * ir.locals.size * 4 / MB + 4).coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
+
+        fun <T> use(cost: Int, alone: Boolean, work: () -> T): T {
+            if (cost > budget) throw OutOfMemoryError(TOO_BIG)
+            val held = if (alone) budget else cost
+            free.acquireUninterruptibly(held)
+            try {
+                return work()
+            } finally {
+                free.release(held)
+            }
+        }
+    }
+
     /** One conversion per file at a time: the same file can be loaded from two places at once. */
     private val fileLocks = ConcurrentHashMap<String, Any>()
 
@@ -170,8 +201,10 @@ internal object Dex2Jar {
         }
         // Converted short of memory: worth trying again in a VM given more.
         val outOfMemoryAt = count("outOfMemoryAt")
-        // Before methods short of memory were stood in for, such a conversion lost whole classes: done again.
-        if (outOfMemoryAt != null && (Runtime.getRuntime().maxMemory() > outOfMemoryAt || props.getProperty("standIns") == null)) {
+        // Before methods short of memory were stood in for, such a conversion lost whole classes; before they shared
+        // the heap by size (budget), small ones beside a giant were lost with it: done again.
+        if (outOfMemoryAt != null && (Runtime.getRuntime().maxMemory() > outOfMemoryAt || props.getProperty("standIns") == null ||
+                props.getProperty("budget") == null)) {
             dir.deleteRecursively()
             return null
         }
@@ -224,6 +257,7 @@ internal object Dex2Jar {
         // Whether memory runs out depends on the heap: kept, but retried in a VM given more.
         if (outOfMemory.get()) props["outOfMemoryAt"] = Runtime.getRuntime().maxMemory().toString()
         props["standIns"] = "1"
+        props["budget"] = "1"
         File(dir, META).outputStream().use { props.store(it, null) }
     }
 
@@ -337,13 +371,26 @@ internal object Dex2Jar {
         /** Converts [method]'s code ahead of its class, keeping any failure for dex2jar to report then. */
         fun prepare(method: DexMethodNode, context: Context) {
             prepared[method] = try {
-                val ir = super.dex2ir(method)
-                optimize(ir)
+                try {
+                    convertCode(method, context, alone = false)
+                } catch (e: OutOfMemoryError) {
+                    // The estimate fell short: once more, with the whole budget to itself.
+                    if (e.message == TOO_BIG) throw e
+                    convertCode(method, context, alone = true)
+                }
+            } catch (t: Throwable) {
+                Prepared(null, t)
+            }
+        }
+
+        private fun convertCode(method: DexMethodNode, context: Context, alone: Boolean): Prepared {
+            val ir = super.dex2ir(method)
+            early(ir)
+            return Memory.use(Memory.cost(ir), alone) {
+                late(ir)
                 val code = MethodNode(Opcodes.ASM9, method.access, method.method.name, method.method.desc, null, null)
                 ir2j(ir, code, context)
                 Prepared(code, null)
-            } catch (t: Throwable) {
-                Prepared(null, t)
             }
         }
 
@@ -361,6 +408,12 @@ internal object Dex2Jar {
 
         override fun optimize(irMethod: IrMethod) {
             if (irMethod is Prepared) return
+            early(irMethod)
+            Memory.use(Memory.cost(irMethod), alone = false) { late(irMethod) }
+        }
+
+        /** dex2jar's transforms up to taking the method out of SSA, which need little (120 MB for invokeMovieBox). */
+        private fun early(irMethod: IrMethod) {
             T_CLEAN_LABEL.transform(irMethod)
             T_DEAD_CODE.transform(irMethod)
             T_REMOVE_LOCAL.transform(irMethod)
@@ -381,6 +434,10 @@ internal object Dex2Jar {
             T_REMOVE_LOCAL.transform(irMethod)
             T_REMOVE_CONST.transform(irMethod)
             T_TYPE.transform(irMethod)
+        }
+
+        /** The rest, whose analyses keep a frame of every local at every statement: see [Memory]. */
+        private fun late(irMethod: IrMethod) {
             T_UNSSA.transform(irMethod)
             // Dex2jar assigns registers before trimming handlers; Dex2Asm's default does the reverse.
             T_IR_2_J_REG_ASSIGN.transform(irMethod)

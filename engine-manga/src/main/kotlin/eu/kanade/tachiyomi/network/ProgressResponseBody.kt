@@ -14,6 +14,8 @@ class ProgressResponseBody(
     private val progressListener: ProgressListener,
     private val existingSize: Long, // bytes already downloaded
 ) : ResponseBody() {
+    /** Aniyomi's (extensions-lib 14 to 17). */
+    constructor(responseBody: ResponseBody, progressListener: ProgressListener) : this(responseBody, progressListener, 0L)
 
     private val bufferedSource: BufferedSource by lazy {
         source(responseBody.source()).buffer()

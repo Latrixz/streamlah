@@ -78,10 +78,27 @@ fun parseMeta(text: String, t: Title): Details? = runCatching {
         when (m.s("status")?.lowercase()) { "ended", "canceled", "cancelled" -> "Completed"; "continuing", "returning series" -> "Ongoing"; else -> null },
         ids = Regex("^tt\\d+").find(m.s("imdb_id") ?: id)?.let { mapOf("imdb" to it.value) }.orEmpty() + listOfNotNull(m.whole("moviedb_id")?.let { "tmdb" to it.toString() }),
         logo = m.s("logo")?.takeIf { it.startsWith("http") },
+        trailers = (m.list("trailerStreams").mapNotNull { (it as? JsonObject)?.s("ytId") } + m.list("trailers").mapNotNull { (it as? JsonObject)?.takeIf { t -> t.s("type") != "Clip" }?.s("source") })
+            .filter { Regex("[\\w-]{11}").matches(it) }.distinct().map { "https://www.youtube.com/watch?v=$it" },
     )
 }.getOrNull()
 
-fun qualityIn(text: String): Int = Regex("(?i)\\b(2160|1440|1080|720|576|480|360)p?\\b").find(text)?.groupValues?.get(1)?.toInt() ?: if (Regex("(?i)\\b(4k|uhd)\\b").containsMatchIn(text)) 2160 else 0
+private const val SIZES = "(4320|2160|1440|1080|720|576|480|360)"
+/**
+ * The size a stream's name says: "1080p", "Movie.2020.1080p10bit", "1920x1080", "4K", "FHD"; the largest, as an add-on's name and
+ * its file's agree. A number alone ("720") only where nothing else says, as it may be a size in MB.
+ */
+fun qualityIn(text: String): Int {
+    val said = Regex("(?i)(?<![0-9a-z])${SIZES}[pi](?![a-z])").findAll(text) + Regex("(?i)(?<![0-9a-z])\\d{3,4}x$SIZES(?![0-9a-z])").findAll(text)
+    said.maxOfOrNull { it.groupValues[1].toInt() }?.let { return it }
+    return when {
+        Regex("(?i)\\b8k\\b").containsMatchIn(text) -> 4320
+        Regex("(?i)\\b(4k|uhd)\\b").containsMatchIn(text) -> 2160
+        Regex("(?i)\\b(qhd|2k)\\b").containsMatchIn(text) -> 1440
+        Regex("(?i)\\b(fhd|full ?hd)\\b").containsMatchIn(text) -> 1080
+        else -> Regex("\\b$SIZES\\b").find(text)?.groupValues?.get(1)?.toInt() ?: 0
+    }
+}
 
 /** Streams that can be played straight, and [torrents]: played only as they are chosen, where this device can. */
 class AddonStreams(val links: List<Stream>, val torrents: List<Stream>)

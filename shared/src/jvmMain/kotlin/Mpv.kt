@@ -104,6 +104,8 @@ internal class JvmHost(http: OkHttpClient, private val cache: File) : MpvHost {
     private val client = http.newBuilder().callTimeout(20, java.util.concurrent.TimeUnit.SECONDS).build()
     override val agent get() = AGENT
     override val log: String? get() = System.getenv("MPVLOG")
+    // How an ASS file's lines are styled may be tried another way (MpvTest's ASSMODE): computers only, as the iPhone has no System.
+    override val options get() = System.getProperty("streamlah.assOverride")?.let { mapOf("sub-ass-override" to it) }.orEmpty()
     override fun now() = System.currentTimeMillis()
     override suspend fun load(url: String, headers: Map<String, String>, most: Int) = withContext(Dispatchers.IO) { runCatching {
         client.newCall(Request.Builder().url(url).apply { headers.forEach { (k, v) -> header(k, v) } }.build()).execute().use { if (it.isSuccessful) it.request.url.toString() to (if (most == Int.MAX_VALUE) it.body.bytes() else it.peekBody(most.toLong()).bytes()) else null }
@@ -120,8 +122,8 @@ internal class JvmHost(http: OkHttpClient, private val cache: File) : MpvHost {
     override fun language(code: String): String = java.util.Locale.forLanguageTag(code).getDisplayLanguage(java.util.Locale.ENGLISH)
 }
 internal fun fileOf(url: String): File = runCatching { File(java.net.URI(url.replace(" ", "%20"))) }.getOrNull()?.takeIf { it.exists() } ?: File(url.removePrefix("file://"))
-internal fun mpvVideo(http: OkHttpClient, cache: File, bufferMb: Int, software: Boolean, sound: () -> Float = { 1f }, relay: suspend (String, Map<String, String>, String, Boolean) -> String? = { _, _, _, _ -> null }) =
-    MpvVideo(JvmHost(http, cache), JvmMpv.make(), bufferMb, software, sound, relay).apply { previewCore = { JvmMpv.make() } }
+internal fun mpvVideo(http: OkHttpClient, cache: File, bufferMb: Int, software: Boolean, sound: () -> Float = { 1f }, relay: suspend (String, Map<String, String>, String, Boolean) -> String? = { _, _, _, _ -> null }, previews: Boolean = true) =
+    MpvVideo(JvmHost(http, cache), JvmMpv.make(), bufferMb, software, sound, relay).apply { if (previews) previewCore = { JvmMpv.make() } }
 
 actual class Signal { private val s = Semaphore(0); actual fun wake() { s.release() }; actual fun await() { s.acquire(); s.drainPermits() } }
 actual fun inThread(name: String, f: () -> Unit): Running { val t = Thread(f, name).apply { isDaemon = true; start() }; return object : Running { override fun join(ms: Long) = t.join(ms) } }

@@ -58,7 +58,7 @@ internal class IosPage : WebPage {
     override fun agent(name: String) { view.customUserAgent = name }
     private val shutter = object : NSObject(), UIAdaptivePresentationControllerDelegateProtocol { override fun presentationControllerDidDismiss(presentationController: UIPresentationController) { onShut?.invoke() } }
     private val doneAction = Action { onShut?.invoke() }
-    override fun show(title: String) {
+    override fun show(title: String, inside: Boolean) {
         view.removeFromSuperview(); view.alpha = 1.0
         val c = UIViewController().apply { setTitle(title); setView(this@IosPage.view); navigationItem.rightBarButtonItem = UIBarButtonItem(UIBarButtonSystemItem.UIBarButtonSystemItemClose, doneAction, NSSelectorFromString("go")) }
         val n = UINavigationController(c); n.presentationController?.delegate = shutter

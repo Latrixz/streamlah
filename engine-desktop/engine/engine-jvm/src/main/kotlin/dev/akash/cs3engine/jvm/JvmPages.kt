@@ -10,6 +10,7 @@ import android.webkit.WebResourceRequest
 import android.webkit.WebView
 import com.fasterxml.jackson.databind.JsonNode
 import com.fasterxml.jackson.databind.ObjectMapper
+import dev.akash.cs3engine.host.BrokerClock
 import dev.akash.cs3engine.host.HostHooks
 import dev.akash.cs3engine.host.RemoteWebViewHost
 import dev.akash.cs3engine.stubs.MainThread
@@ -31,8 +32,10 @@ import java.util.concurrent.Executors
 /**
  * The web view stand-in's pages (the spec's §9): a web view in an open screen's window gets a page in the app's
  * browser, shown in the sheet at its node; the page's events reach the extension's clients (on the main thread), its
- * JavaScript interfaces and its requests' handler (off it, as Android calls them), and the CookieManager stand-in. A
- * web view no screen holds loads nothing (Phase 3b stays dropped). [locate] says where a web view is on screen: its
+ * JavaScript interfaces and its requests' handler (off it, as Android calls them), and the CookieManager stand-in.
+ * A web view no window holds, an extension's own hidden browser (ArrowTV's, waiting for its player's playlist), gets a
+ * hidden page, which counts as the extension waiting on the app's browser ([BrokerClock]); one in a window that
+ * isn't on screen (parked, or behind Support) loads nothing. [locate] says where a web view is on screen: its
  * screen's session and its node. Main thread, but for [event].
  */
 class JvmPages(
@@ -55,6 +58,8 @@ class JvmPages(
             fullScreen: Boolean,
             serve: Map<String, String>?,
             answering: Map<String, List<String>>,
+            /** No screen holds it: the app loads it out of sight, and closes it when it has been open too long. */
+            hidden: Boolean = false,
         ): Long
 
         fun navigate(page: Long, url: String, headers: Map<String, String>, serve: Map<String, String>?)
@@ -76,7 +81,8 @@ class JvmPages(
             fullScreen: Boolean,
             serve: Map<String, String>?,
             answering: Map<String, List<String>>,
-        ) = RemoteWebViewHost.openPage(session, node, url, headers, userAgent, interfaces, fullScreen, serve, answering)
+            hidden: Boolean,
+        ) = RemoteWebViewHost.openPage(session, node, url, headers, userAgent, interfaces, fullScreen, serve, answering, hidden)
 
         override fun navigate(page: Long, url: String, headers: Map<String, String>, serve: Map<String, String>?) =
             RemoteWebViewHost.navigatePage(page, url, headers, serve)
@@ -86,8 +92,11 @@ class JvmPages(
         override fun eval(page: Long, script: String, onResult: (String) -> Unit) = RemoteWebViewHost.evalPage(page, script, onResult)
     }
 
-    private class Page(val view: WebView, val rid: Long, var own: String) {
+    private class Page(val view: WebView, val rid: Long, var own: String, val hidden: Boolean = false) {
         var starts = 0
+
+        /** A hidden page holds the engine's clock until it goes: once. */
+        var holding = hidden
 
         /** The address its last start reported: a page finishing elsewhere was a navigation reported late. */
         var started: String? = null
@@ -125,7 +134,10 @@ class JvmPages(
         closedByApp.remove(view)
         val page = pages[view]
         if (page == null) {
-            start(view)
+            if (locate(view) != null) start(view)
+            // Not on screen: once the extension's own work on the main thread is done (a view is often loaded before
+            // it's put in its window), one no window holds gets a hidden page.
+            else MainThread.post { if (pages[view] == null && view.url != null && !view.cs3Destroyed() && headless(view)) start(view, hidden = true) }
             return
         }
         page.own = url
@@ -150,13 +162,17 @@ class JvmPages(
     /** [views] are the web views in open screens' windows now: those with a URL get their page, and those gone lose theirs. */
     fun shown(views: Collection<WebView>) {
         val now = views.toCollection(java.util.Collections.newSetFromMap(IdentityHashMap()))
-        for (page in pages.values.toList()) if (page.view !in now || page.view.cs3Destroyed()) end(page)
+        // A hidden page stays while its web view lives, unless that comes to be on screen: it's shown there instead.
+        for (page in pages.values.toList()) if ((page.view !in now && !page.hidden) || (page.hidden && page.view in now) || page.view.cs3Destroyed()) end(page)
         closedByApp.retainAll(now)
         for (view in views) if (view !in pages && view !in closedByApp && view.url != null && !view.cs3Destroyed()) start(view)
     }
 
-    private fun start(view: WebView) {
-        val (session, node) = locate(view) ?: return
+    /** No window holds [view], showing or not: an extension's own browser, out of sight. */
+    private fun headless(view: WebView) = view.parent == null && dev.akash.cs3engine.stubs.Ui.windows().none { it.root === view }
+
+    private fun start(view: WebView, hidden: Boolean = false) {
+        val (session, node) = if (hidden) -1 to -1 else locate(view) ?: return
         val methods = view.cs3Interfaces().mapValues { (_, target) -> callable(target) }
         // A name any of whose methods returns a value answers the page (Phase 7c's §7); the rest are one way.
         val answering = methods.mapValues { (_, list) -> list.filter { it.returnType != Void.TYPE }.map { it.name }.distinct() }
@@ -164,15 +180,24 @@ class JvmPages(
         val interfaces = methods.mapValues { (name, list) -> list.map { it.name }.distinct() - answering[name].orEmpty().toSet() }
         val url = view.url!!
         val rid = bridge.open(
-            session, node, url, view.cs3Headers(), view.settings.userAgentString, interfaces, fullScreen(view), serveFor(view, url), answering,
+            session, node, url, view.cs3Headers(), view.settings.userAgentString, interfaces, !hidden && fullScreen(view), serveFor(view, url), answering, hidden,
         )
-        Page(view, rid, url).also {
+        if (hidden) BrokerClock.shared.pause()
+        Page(view, rid, url, hidden).also {
             pages[view] = it
             byRid[rid] = it
         }
     }
 
+    private fun release(page: Page) {
+        if (page.holding) {
+            page.holding = false
+            BrokerClock.shared.resume()
+        }
+    }
+
     private fun end(page: Page) {
+        release(page)
         pages.remove(page.view)
         byRid.remove(page.rid)
         page.dialogs.forEach { it.complete(CANCEL) }
@@ -323,6 +348,7 @@ class JvmPages(
             )
             "closed" -> {
                 // The app couldn't keep it: no new page until the extension loads again (else every read retries).
+                release(page)
                 pages.remove(view)
                 byRid.remove(page.rid)
                 page.dialogs.forEach { it.complete(CANCEL) }

@@ -116,7 +116,7 @@ fun HomeScreen(nav: Nav) {
                 }
                 Box(Modifier.padding(horizontal = 4.dp).size(1.dp, 20.dp).background(Ink.ivory.copy(alpha = .22f)))
                 // A phone has no rail to carry the picture.
-                Box(Modifier.pressable(19.dp) { nav.push(Screen.Profiles) }.avatarSpot(nav.flight, false).clip(CircleShape)) { Avatar(store.profile.avatar, 38.dp) }
+                Box(Modifier.pressable(19.dp) { nav.openProfile(store) }.avatarSpot(nav.flight, false).clip(CircleShape)) { Avatar(store.profile, 38.dp) }
             }
         }
     }
@@ -143,11 +143,13 @@ fun HomeScreen(nav: Nav) {
                     // Right from the last card comes here; down goes back.
                     Row(Modifier.focusRequester(clear).focusProperties { down = starts[0] }.pressable(16.dp) { clearWatching() }.padding(horizontal = 10.dp, vertical = 6.dp)) { Txt(tr("Clear all"), type.small) }
                 }
+                // As posters where the person chose them, unless the source's posters are wide themselves (as any row's, by its first).
+                val cards = store.prefs.cards(store.platform); val posters = cards == WatchCards.Posters && !Shapes.of(watching.first().first.title)
                 val along = rememberAheadState(); Sideways(along, 82.dp) { Margins(edge, edge) { LazyRow(Modifier.focusRestorer(starts[0]).focusGroup(), along, PaddingValues(horizontal = edge), horizontalArrangement = Arrangement.spacedBy(14.dp)) {
                     items(watching.size, key = { watching[it].first.title.key }, contentType = { 0 }) { i ->
                         val (p, from) = watching[i]; val t = p.title; val id = " watching" + t.key
                         fun play() { nav.opened = id; if (from != null) nav.openListed(store, t) else if (p.caughtUp) open(t) else nav.push(resume(p)) }
-                        WatchCard(p, if (store.platform.hasWindow && wide) 296.dp else if (wide) 206.dp else 190.dp, 0, (if (i == 0) Modifier.focusRequester(starts[0]) else Modifier).then(if (i == watching.lastIndex) Modifier.focusProperties { right = clear } else Modifier).then(if (nav.opened == id) Modifier.focusRequester(back) else Modifier), { onFocus(t) }, {
+                        WatchCard(p, if (posters) cardW else if (store.platform.hasWindow && wide) 296.dp else if (wide) 206.dp else 190.dp, 0, (if (i == 0) Modifier.focusRequester(starts[0]) else Modifier).then(if (i == watching.lastIndex) Modifier.focusProperties { right = clear } else Modifier).then(if (nav.opened == id) Modifier.focusRequester(back) else Modifier), { onFocus(t) }, {
                             nav.opened = id
                             if (from != null) nav.sheet = Sheet(t.name, listOfNotNull(place(p.season, p.number), tr("From {1}", from.first.label)).joinToString("  ·  "), listOf(
                                 (if (t.explored) tr("Open its page") else tr("Search")) to { play() },
@@ -159,7 +161,7 @@ fun HomeScreen(nav: Nav) {
                                 tr("Remove from Keep watching") to { store.forget(t) },
                                 if (watching.size > 1) tr("Clear all of Keep watching") to { clearWatching() } else null,
                             ))
-                        }) { play() }
+                        }, posters, cards == WatchCards.Backdrops) { play() }
                     }
                 } } }
             }
@@ -265,6 +267,8 @@ fun DetailsScreen(screen: Screen.DetailsOf, nav: Nav) {
     val d = screen.details
     // Which title it is, ready for the player's skips.
     val reading = start.read; val novel = start.type == NovelParts.KIND
+    // Its trailer, looked for at once rather than once its details are there.
+    LaunchedEffect(Unit) { if (!reading && !novel && start.type != "Live" && start.source != DIRECT && start.source != LIVE) store.trailerSoon(start) }
     LaunchedEffect(d) { if (d != null && d.episodes.isNotEmpty() && store.prefs.skips && !reading) store.idsOf(start, d, false) }
     val tile = remember { FocusRequester() }
     // Which button's choices are open: the focus goes back to it.
@@ -276,7 +280,9 @@ fun DetailsScreen(screen: Screen.DetailsOf, nav: Nav) {
         LaunchedEffect(d != null) { if (d != null && screen.opened != null) tile.take() }
     }
     val t = d?.title ?: start
-    val picture = rememberAmbient(t, wide, d?.background ?: t.poster)
+    // Wide, its trailer plays behind the page where its art was: the art goes meanwhile.
+    val hero = remember(start.key) { Hero(!store.prefs.trailerSound) }
+    val picture = rememberAmbient { val art = d?.background ?: t.poster; if (art != null) Light(t, art, wide && !hero.showing) else null }
     val edge = if (wide) 56.dp else 20.dp
     val groups = remember(d) { d?.episodes.orEmpty().groupBy { Pair(it.season, it.dub) } }
     val progress = store.progress(start)
@@ -347,7 +353,7 @@ fun DetailsScreen(screen: Screen.DetailsOf, nav: Nav) {
         }
         if (choose) chooseStream(store, nav, scope, t.copy(url = start.url), data, e ?: Episode(t.name, null, null, data, null, null, null), ::go) else go(null)
     }
-    Box { Margins(200.dp, 110.dp) { LazyColumn(Modifier.fillMaxSize().ambient(picture), list, contentPadding = PaddingValues(bottom = 60.dp)) {
+    Box(Modifier.fillMaxSize().ambient(picture)) { if (wide) PageTrailer(t.copy(url = start.url), d, hero, list); Margins(200.dp, 110.dp) { LazyColumn(Modifier.fillMaxSize(), list, contentPadding = PaddingValues(bottom = 60.dp)) {
         item(key = "head") {
             val head = @Composable { m: Modifier ->
                 Column(m) {
@@ -374,6 +380,10 @@ fun DetailsScreen(screen: Screen.DetailsOf, nav: Nav) {
                         // The same title on one of the person's own servers.
                         val owned by produceState<Pair<MediaServer, Title>?>(null, d) { if (d != null && !reading && store.saved.servers.isNotEmpty() && store.source(start.source)?.server == null) value = store.library.owned(d.title.name, d.title.year ?: start.year, d.ids).firstOrNull() }
                         owned?.let { (s, at) -> Button(tr("On {1}", s.name), Icons.library, modifier = if (wide) Modifier else Modifier.weight(1f)) { nav.push(Screen.DetailsOf(at)) } }
+                        // Its trailer, played here: found when asked for.
+                        if (error == null && d != null && !reading && !novel && t.type != "Live" && start.source != DIRECT && start.source != LIVE) TrailerButton(t.copy(url = start.url), d, nav, round = !wide)
+                        // A remote reaches the trailer's sound here, not at the top.
+                        if (wide && store.platform.isTv) HeroSound(hero, inRow = true) { first.take() }
                         // Kept for when there is no connection.
                         if (error == null && t.type != "Live" && !novel && d != null && (d.movieData != null || d.episodes.isNotEmpty())) {
                             val film = d.episodes.isEmpty()
@@ -397,8 +407,10 @@ fun DetailsScreen(screen: Screen.DetailsOf, nav: Nav) {
                         }
                         // Others in step with this one.
                         if (error == null && t.type != "Live" && !reading && store.source(t.source)?.let { it.addon == null } == true) Box(Modifier.pressable(24.dp) { nav.partyPlay = ::play; nav.party = PartyView.Room }.size(48.dp).background(Ink.raised, androidx.compose.foundation.shape.RoundedCornerShape(24.dp)), Alignment.Center) { Icon(Icons.people, 20.dp, if (store.party.active) Ink.pandan else Ink.ivory) }
+                        // Its own page on the source's site, where its comments are: in the browser, or as a code to scan where there is none.
+                        d?.ids?.get("web")?.takeIf { it.startsWith("http") }?.let { web -> Box(Modifier.pressable(24.dp) { nav.open(store, t.name, web) }.size(48.dp).background(Ink.raised, RoundedCornerShape(24.dp)), Alignment.Center) { Icon(Icons.globe, 20.dp, Ink.ivory) } }
                     }
-                    if (error != null) Txt(error!!, type.body.copy(color = Ink.chili), Modifier.padding(top = 14.dp), 3)
+                    if (error != null) Said(error!!, false, Modifier.padding(top = 14.dp).widthIn(max = 620.dp))
                     if (d == null && error == null) Column(Modifier.padding(top = 22.dp).widthIn(max = 620.dp), Arrangement.spacedBy(10.dp)) {
                         for (part in listOf(1f, .94f, .6f)) Bone(Modifier.fillMaxWidth(part).height(13.dp))
                     }
@@ -406,12 +418,12 @@ fun DetailsScreen(screen: Screen.DetailsOf, nav: Nav) {
                     if (!d?.tags.isNullOrEmpty()) Txt(d.tags.take(6).joinToString("   "), type.small, Modifier.padding(top = 12.dp))
                 }
             }
-            if (wide) Row(Modifier.fillMaxWidth().padding(start = edge, end = edge, top = 48.dp, bottom = 30.dp), Arrangement.spacedBy(40.dp), Alignment.Top) {
-                head(Modifier.weight(1f)); Poster(t, 208.dp, 312.dp)
-            } else BoxWithConstraints {
-                // Its picture from edge to edge, gone by where the words are.
+            if (wide) WideHero(hero) { poster -> Row(Modifier.fillMaxWidth().padding(start = edge, end = edge, top = 48.dp, bottom = 30.dp), Arrangement.spacedBy(40.dp), Alignment.Top) {
+                head(Modifier.weight(1f)); Poster(t, 208.dp, 312.dp, poster)
+            } } else BoxWithConstraints {
+                // Its picture from edge to edge, gone by where the words are; its trailer in it where one plays.
                 val w = maxWidth; val art = d?.background; val h = if (art != null) w * .72f + barHeight() else minOf(w * 1.05f, 440.dp)
-                Box(Modifier.graphicsLayer { compositingStrategy = androidx.compose.ui.graphics.CompositingStrategy.Offscreen }.drawWithContent { drawContent(); drawRect(Brush.verticalGradient(.45f to Color.Black, 1f to Color.Transparent), blendMode = androidx.compose.ui.graphics.BlendMode.DstIn) }) { Poster(t, w, h, url = art ?: t.poster, radius = 0.dp) }
+                PhoneHero(t.copy(url = start.url), d, w, h, art ?: t.poster, edge)
                 Column(Modifier.padding(start = edge, end = edge, top = h - 64.dp, bottom = 20.dp)) { head(Modifier.fillMaxWidth()) }
             }
         }
@@ -420,7 +432,7 @@ fun DetailsScreen(screen: Screen.DetailsOf, nav: Nav) {
                 repeat(3) { Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) { repeat(if (wide) 3 else 1) { Bone(Modifier.weight(1f).height(58.dp), 14.dp) } } }
             }
         }
-        if (!d?.cast.isNullOrEmpty()) item(key = "cast") { CastRow(d.cast, t, edge) }
+        if (!d?.cast.isNullOrEmpty()) item(key = "cast") { CastRow(d.cast, t, edge, store.explore.castOpens(t, d.ids, nav)) }
         if (groups.size in 2..6) item(key = "groups") {
             Margins(edge, edge) { val drag = rememberLazyListState(); LazyRow(state = drag, modifier = Modifier.mouseDrags(drag).padding(bottom = 16.dp).focusGroup(), contentPadding = PaddingValues(horizontal = edge), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 items(groups.keys.toList()) { g -> Chip(listOfNotNull(g.first?.let { tr("Season {1}", it) }, g.second).joinToString(" · ").ifEmpty { tr("Episodes") }, g == group) { screen.group = g; screen.page = 0 } }
@@ -483,7 +495,7 @@ fun DetailsScreen(screen: Screen.DetailsOf, nav: Nav) {
             TitleRow(tr("More like this"), d.related, cardWidth(), edge, {}) { nav.push(Screen.DetailsOf(it)) }
         }
     } }
-    BackBar(nav, list) }
+    BackBar(nav, list) { m -> if (wide && list.firstVisibleItemIndex == 0) HeroSound(hero, m) } }
 }
 
 /** "1-100" by the episodes' own numbers, where they have them. */

@@ -159,6 +159,7 @@ class IosPlatform(private val scope: CoroutineScope) : Platform {
     private val browsing = Browsing(IosPages, scope, ::now) { method, params -> runCatching { Json.parseToJsonElement(engine(buildJsonObject { put("id", 1); put("method", method); put("params", params) }.toString())).jsonObject }.getOrNull() }
     override val checks: List<Check> get() = browsing.waiting
     override suspend fun openCheck(check: Check) = browsing.show(check)
+    override fun personWaits(on: Boolean) = browsing.personWaits(on)
     override suspend fun send(url: String, headers: Map<String, String>, body: String?, method: String?): Answer { val g = Net.ask(Net.request(url, headers, method, body?.encodeToByteArray())); return Answer(g.code, g.data.toBytes()) }
     override fun socket(url: String, onText: (String) -> Unit, onEnd: (Int) -> Unit) = Net.socket(url, onText, onEnd)
     override val canSignIn = true
@@ -219,6 +220,25 @@ class IosPlatform(private val scope: CoroutineScope) : Platform {
         from.presentViewController(UIDocumentPickerViewController(forOpeningContentTypes = listOf(platform.UniformTypeIdentifiers.UTTypeData), asCopy = true).apply { delegate = told }, true, null)
         return true
     }
+    override fun pickPicture(onPicked: (ByteArray) -> Unit): Boolean {
+        val from = topController() ?: return false
+        val told = object : NSObject(), platform.PhotosUI.PHPickerViewControllerDelegateProtocol {
+            override fun picker(picker: platform.PhotosUI.PHPickerViewController, didFinishPicking: List<*>) {
+                picker.dismissViewControllerAnimated(true, null); picking = null
+                val p = (didFinishPicking.firstOrNull() as? platform.PhotosUI.PHPickerResult)?.itemProvider ?: return
+                // A GIF as it is, so it moves; a photo (HEIC as often as not) as a JPEG, which is read everywhere.
+                val gif = p.hasItemConformingToTypeIdentifier("com.compuserve.gif")
+                p.loadDataRepresentationForTypeIdentifier(if (gif) "com.compuserve.gif" else "public.image") { data, _ ->
+                    val b = if (data == null) null else if (gif) data.toBytes() else UIImage.imageWithData(data)?.let { UIImageJPEGRepresentation(it, 0.9)?.toBytes() } ?: data.toBytes()
+                    if (b != null && b.isNotEmpty()) scope.launch { onPicked(b) }
+                }
+            }
+        }
+        picking = told
+        val config = platform.PhotosUI.PHPickerConfiguration().apply { filter = platform.PhotosUI.PHPickerFilter.imagesFilter; selectionLimit = 1 }
+        from.presentViewController(platform.PhotosUI.PHPickerViewController(configuration = config).apply { delegate = told }, true, null)
+        return true
+    }
     override fun pickVideo(onPicked: (String, String) -> Unit): Boolean {
         val from = topController() ?: return false
         val told = object : NSObject(), UIDocumentPickerDelegateProtocol {
@@ -269,6 +289,16 @@ class IosPlatform(private val scope: CoroutineScope) : Platform {
     override val sound get() = loudness
     override fun nudgeVolume(by: Float): Float { loudness = (loudness + by).coerceIn(0f, 1f); shown?.loud(); return loudness }
     override fun nudgeBrightness(by: Float): Float { val s = UIScreen.mainScreen; s.brightness = (s.brightness + by).coerceIn(0.0, 1.0); return s.brightness.toFloat() }
+    /** The system's brightness before the reader set its own: given back as it closes. */
+    private var ownLight: Double? = null
+    override fun brightness(level: Float?): Boolean {
+        val s = UIScreen.mainScreen
+        if (level == null) { ownLight?.let { s.brightness = it }; ownLight = null; return true }
+        if (ownLight == null) ownLight = s.brightness
+        s.brightness = level.toDouble().coerceIn(.01, 1.0)
+        return true
+    }
+    override fun keepAwake(on: Boolean) { UIApplication.sharedApplication.idleTimerDisabled = on }
     override suspend fun reach(stream: Stream): Reach = try {
         val h = requestHeaders(stream.headers, emptyMap(), AGENT) + (if (stream.type != "M3U8" && stream.type != "DASH") mapOf("Range" to "bytes=0-1023") else emptyMap())
         val g = Net.ask(Net.request(stream.url, h, seconds = 8.0)); reachOf(g.code, g.header("content-type"))
@@ -291,7 +321,7 @@ class IosPlatform(private val scope: CoroutineScope) : Platform {
         (p.core as? IosMpv)?.let { c -> androidx.compose.ui.viewinterop.UIKitView({ VideoView(c.layer) }, modifier.onSizeChanged { room = it }, properties = androidx.compose.ui.viewinterop.UIKitInteropProperties(interactionMode = null)) }
         val on = p.playing
         // The screen stays on while a video plays.
-        if (canFloat) {
+        if (canFloat && !p.quiet) {
             DisposableEffect(p) { val c = p.core as? IosMpv; val made = c?.let { Pip(it.layer, { shown }) { on -> floating = on } }; pip = made; onDispose { made?.end(); if (pip === made) { pip = null; floating = false } } }
             LaunchedEffect(p) { while (true) { delay(1000); pip?.tick() } }
         }

@@ -111,6 +111,7 @@ object SkyParts {
             o["recommendations"].objects().mapNotNull { title(it, source) }.distinctBy { it.url },
             (o["cast"] ?: o["actors"]).objects().mapNotNull { a -> Person(a.s("name")?.let(::plainLabel) ?: return@mapNotNull null, a.s("image")?.takeIf { it.startsWith("http") }, a.s("role") ?: a.s("roleString")) }.distinctBy { it.name }.take(30),
             status(o.s("status") ?: o.s("showStatus")), o["nextAiring"] is JsonObject, ids,
+            trailers = o["trailers"].objects().mapNotNull { it.s("url") ?: it.s("extractorUrl") }.filter { it.startsWith("http") }.distinct(),
         )
     }
 

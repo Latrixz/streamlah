@@ -26,7 +26,7 @@ internal class Saver(http: OkHttpClient, private val hook: (String) -> Intercept
     suspend fun save(url: String, hls: Boolean, headers: Map<String, String>, dir: File, name: String, most: Int, parallel: Int, wants: (String, String) -> Boolean, told: (Long, Long, Float) -> Unit): File {
         withContext(Dispatchers.IO) { if (!dir.isDirectory && !dir.mkdirs()) throw SaveError(tr("The folder can't be written to")) }
         val c = withContext(Dispatchers.IO) { clientFor(url) }
-        return if (hls) list(c, url, headers, dir, most, parallel, wants, told) else file(c, url, headers, dir, name, most, parallel, wants, told)
+        return if (hls) list(c, url, headers, dir, name, most, parallel, wants, told) else file(c, url, headers, dir, name, most, parallel, wants, told)
     }
     private fun ask(c: OkHttpClient, url: HttpUrl, headers: Map<String, String>, from: Long = 0, length: Long = -1): Response {
         val r = Request.Builder().url(url); headers.forEach { (k, v) -> if (!k.equals("range", true)) r.header(k, v) }
@@ -81,7 +81,7 @@ internal class Saver(http: OkHttpClient, private val hook: (String) -> Intercept
                         if (total < 0) total = part.length()
                     }
                 }
-                if (list) return list(c, url, headers, dir, most, parallel, wants, told)
+                if (list) return list(c, url, headers, dir, name, most, parallel, wants, told)
                 if (part.length() >= total) break
             } catch (e: SaveError) { throw e } catch (e: IOException) { if (full(e)) throw SaveError(tr("There is no room left"), full = true); if (part.length() > before) idle = 0; if (++idle > 6) throw e }
             delay(minOf(800L shl idle.coerceAtMost(4), 10_000))
@@ -92,7 +92,9 @@ internal class Saver(http: OkHttpClient, private val hook: (String) -> Intercept
         return done
     }
 
-    private suspend fun list(c: OkHttpClient, url: String, headers: Map<String, String>, dir: File, most: Int, parallel: Int, wants: (String, String) -> Boolean, told: (Long, Long, Float) -> Unit): File = coroutineScope {
+    private suspend fun list(c: OkHttpClient, url: String, headers: Map<String, String>, dir: File, name: String, most: Int, parallel: Int, wants: (String, String) -> Boolean, told: (Long, Long, Float) -> Unit): File = coroutineScope {
+        // Kept and made one file before.
+        withContext(Dispatchers.IO) { if (File(dir, "plan").exists()) null else dir.listFiles()?.firstOrNull { it.isFile && it.extension.lowercase() in videoFileEnds } }?.let { return@coroutineScope it }
         val p = hlsPlan(url, most, wants, { b, u -> b.toHttpUrl().resolve(u)?.toString() }) { u -> tries { ok(ask(c, u.toHttpUrl(), headers)).use { r -> r.request.url.toString() to r.body.string() } } }
         val todo = p.todo; val index = File(dir, "index.m3u8")
         // What was begun with other pieces is of no use: the names and sizes tell.
@@ -121,7 +123,44 @@ internal class Saver(http: OkHttpClient, private val hook: (String) -> Intercept
         } }
         // Every piece is in before the list says so.
         coroutineContext[Job]!!.children.toList().joinAll()
-        withContext(Dispatchers.IO) { for ((f, t) in p.writes) File(dir, f).writeText(t) }
-        index
+        withContext(Dispatchers.IO) { for ((f, t) in p.writes) File(dir, f).writeText(t); joinKept(dir, name) } ?: index
     }
+}
+
+/** Makes a list kept in [dir] one file named [name] (.ts, or .mp4 where its pieces are fMP4's), opening what is locked, its subtitles beside it (.vtt), and takes its pieces away; null, the pieces left as they are (and played as a list), where it can't be: its sound apart from its picture, a piece missing, not room for both while it is made, or pieces that aren't a video's. */
+internal fun joinKept(dir: File, name: String): File? {
+    val plan = hlsJoin { n -> if ('/' in n || '\\' in n) null else File(dir, n).takeIf { it.isFile }?.readText() } ?: return null
+    val all = listOfNotNull(plan.init) + plan.pieces
+    if (all.any { !File(dir, it.name).isFile } || plan.texts.any { (_, ps) -> ps.any { !File(dir, it).isFile } }) return null
+    val keys = HashMap<String, ByteArray>()
+    fun bytes(p: JoinPiece): ByteArray {
+        val b = File(dir, p.name).readBytes(); val k = p.key ?: return b
+        val kb = keys.getOrPut(k) { File(dir, k).readBytes() }; if (kb.size != 16) throw IOException("A key of ${kb.size} bytes")
+        return javax.crypto.Cipher.getInstance("AES/CBC/PKCS5Padding").apply { init(javax.crypto.Cipher.DECRYPT_MODE, javax.crypto.spec.SecretKeySpec(kb, "AES"), javax.crypto.spec.IvParameterSpec(p.iv)) }.doFinal(b)
+    }
+    val part = File(dir, "joined.part")
+    return try {
+        val first = bytes(plan.init ?: plan.pieces[0])
+        fun at(i: Int) = first.getOrNull(i)?.toInt()?.and(0xFF) ?: -1
+        val ext = when {
+            plan.init != null -> if (first.size > 8 && String(first, 4, 4, Charsets.ISO_8859_1) in setOf("ftyp", "styp", "moov")) "mp4" else return null
+            at(0) == 0x47 -> "ts"
+            // Sound alone: AAC's frames, or ID3's tag before them.
+            at(0) == 0xFF && at(1) and 0xF0 == 0xF0 || String(first, 0, minOf(3, first.size), Charsets.ISO_8859_1) == "ID3" -> "aac"
+            else -> return null
+        }
+        // Room for it beside its pieces, which go once it is made.
+        val size = all.sumOf { File(dir, it.name).length() }
+        if (dir.usableSpace < size + 50_000_000) return null
+        val out = File(dir, videoName(null, name, ext))
+        part.outputStream().buffered(1 shl 20).use { o -> o.write(first); for (p in if (plan.init != null) plan.pieces else plan.pieces.drop(1)) o.write(bytes(p)) }
+        out.delete(); if (!part.renameTo(out)) { part.delete(); return null }
+        // Named as the video is, so other players find them beside it.
+        for ((i, t) in plan.texts.withIndex()) {
+            val lang = fileName(t.first, 24).ifEmpty { "text" }; val again = plan.texts.take(i).count { it.first == t.first }
+            File(dir, out.nameWithoutExtension + "." + lang + (if (again > 0) ".${again + 1}" else "") + ".vtt").writeText(joinVtt(t.second.map { File(dir, it).readText() }))
+        }
+        for (f in dir.listFiles().orEmpty()) if (f.isFile && (f.extension == "m3u8" || f.name == "plan" || pieceName.matches(f.name))) f.delete()
+        out
+    } catch (e: Exception) { part.delete(); null }
 }

@@ -46,6 +46,24 @@ actual fun pictureShader(bitmap: ImageBitmap, matrix: androidx.compose.ui.graphi
 fun composeJars(): List<File> = System.getProperty("java.class.path").orEmpty().split(File.pathSeparator).map(::File)
     .filter { f -> f.extension == "jar" && Regex("^(runtime|ui|foundation|animation|skiko-awt|collection|material-ripple|savedstate|lifecycle|navigationevent)-").containsMatchIn(f.name) }
 
+/** Where a computer may keep downloads, as its system has them: StreamLah's own folder, a folder of StreamLah's in the Downloads folder and in Videos (Movies on a Mac), and folders the person chose ([chosen], the last first). Those but the first are named for each title, as people would. */
+internal fun computerPlaces(os: String, home: File, own: File, chosen: List<String>, env: (String) -> String? = System::getenv): List<KeepPlace> {
+    // Linux: the desktop's own folders (named in its language), from user-dirs.dirs.
+    fun xdg(key: String, usual: String): File {
+        val conf = File(env("XDG_CONFIG_HOME")?.takeIf { it.isNotBlank() } ?: File(home, ".config").path, "user-dirs.dirs")
+        val line = runCatching { conf.readLines() }.getOrDefault(emptyList()).firstOrNull { it.trim().startsWith("$key=") }
+        val v = line?.substringAfter('=')?.trim()?.trim('"')?.replace("\$HOME", home.path)?.takeIf { it.startsWith("/") && it.trimEnd('/') != home.path.trimEnd('/') }
+        return v?.let(::File) ?: File(home, usual)
+    }
+    val system = when {
+        os.startsWith("Mac") -> listOf(File(home, "Downloads") to Folder.Downloads.label, File(home, "Movies") to Folder.Movies.label)
+        os.startsWith("Win") -> listOf(File(env("USERPROFILE") ?: home.path, "Downloads") to Folder.Downloads.label, File(env("USERPROFILE") ?: home.path, "Videos") to Folder.Videos.label)
+        else -> listOf(xdg("XDG_DOWNLOAD_DIR", "Downloads") to Folder.Downloads.label, xdg("XDG_VIDEOS_DIR", "Videos") to Folder.Videos.label)
+    }.filter { it.first.isDirectory }.map { (f, name) -> KeepPlace(File(f, "StreamLah").path, name, shared = true) }
+    val mine = chosen.map(::File).filter { it.isDirectory }.map { KeepPlace(it.path, it.name.ifEmpty { it.path }, shared = true) }
+    return (listOf(KeepPlace(own.path, Folder.Own.label)) + system + mine).distinctBy { it.path }
+}
+
 /** The engine runs beside the app, as its own java process, so a source can't freeze the window. */
 class DesktopPlatform(private val dir: File, private val engineJars: File, private val scope: CoroutineScope) : Platform {
     override val isTv = false
@@ -64,6 +82,8 @@ class DesktopPlatform(private val dir: File, private val engineJars: File, priva
     private val browsing = Browsing(web, scope, ::now) { method, params -> runCatching { Json.parseToJsonElement(engine(buildJsonObject { put("id", 1); put("method", method); put("params", params) }.toString())).jsonObject }.getOrNull() }
     override val checks: List<Check> get() = browsing.waiting
     override suspend fun openCheck(check: Check) = browsing.show(check)
+    override val inside get() = web.inside
+    override fun personWaits(on: Boolean) = browsing.personWaits(on)
     override suspend fun send(url: String, headers: Map<String, String>, body: String?, method: String?) = withContext(Dispatchers.IO) {
         val r = Request.Builder().url(url).apply { headers.forEach { (k, v) -> header(k, v) }; val b = body?.let { okhttp3.RequestBody.create(null, it.encodeToByteArray()) }; if (method != null) method(method, b) else if (b != null) post(b) }.build()
         http.newCall(r).execute().use { Answer(it.code, it.body.bytes()) }
@@ -108,8 +128,13 @@ class DesktopPlatform(private val dir: File, private val engineJars: File, priva
         // The launcher itself: on Linux the process says it is java, and the launcher is bin/StreamLah beside lib/app/resources.
         val linuxLauncher = System.getProperty("compose.application.resources.dir")?.let { File(it, "../../../bin/StreamLah").canonicalFile }?.takeIf { onLinux && it.canExecute() }
         val self = linuxLauncher?.path ?: ProcessHandle.current().info().command().orElse("")
-        val line = if (java.exists() && engineJars.listFiles().orEmpty().any { it.extension == "jar" }) listOf(java.path, "-Xmx512m", "-Dfile.encoding=UTF-8", "-cp", System.getProperty("java.class.path"), EngineLoader::class.java.name, engineJars.path, File(dir, "engine").path) else listOf(self, "--engine", File(dir, "engine").path)
-        ProcessBuilder(line).apply { fresh() }
+        val heap = engineHeapMb(computerMemory())
+        val line = if (java.exists() && engineJars.listFiles().orEmpty().any { it.extension == "jar" }) listOf(java.path, "-Xmx${heap}m", "-Dfile.encoding=UTF-8", "-cp", System.getProperty("java.class.path"), EngineLoader::class.java.name, engineJars.path, File(dir, "engine").path) else listOf(self, "--engine", File(dir, "engine").path)
+        ProcessBuilder(line).apply {
+            fresh()
+            // Started as itself, the engine has the app's -Xmx700m from its launcher: _JAVA_OPTIONS comes after it, and wins.
+            environment()["_JAVA_OPTIONS"] = listOfNotNull(environment()["_JAVA_OPTIONS"], "-Xmx${heap}m -XX:G1PeriodicGCInterval=60000").joinToString(" ")
+        }
             .redirectError(System.getenv("STREAMLAH_ENGINE_LOG")?.let { ProcessBuilder.Redirect.appendTo(File(it)) } ?: ProcessBuilder.Redirect.DISCARD).start().also { p ->
                 process = p
                 Runtime.getRuntime().addShutdownHook(Thread { p.destroy() })
@@ -153,11 +178,42 @@ class DesktopPlatform(private val dir: File, private val engineJars: File, priva
         }.getOrDefault(false) }
     }
     override suspend fun deleteTree(dir: String) { withContext(Dispatchers.IO) { java.io.File(dir).deleteRecursively() } }
+    override suspend fun joinSaved(path: String, name: String) = withContext(Dispatchers.IO) { joinKept(java.io.File(path).parentFile, name)?.path }
+    override suspend fun filesIn(dir: String) = withContext(Dispatchers.IO) { java.io.File(dir).listFiles().orEmpty().filter { it.isFile }.map { it.path } }
     override suspend fun deleteIfEmpty(dir: String) { withContext(Dispatchers.IO) { java.io.File(dir).let { if (it.isDirectory && it.list().isNullOrEmpty()) it.delete() } } }
     override suspend fun treeBytes(dir: String) = withContext(Dispatchers.IO) { java.io.File(dir).listFiles()?.sumOf { it.length() } ?: 0L }
     override fun fileThere(path: String) = java.io.File(path).let { it.isFile && it.length() > 0 }
-    override fun freeBytes(path: String) = runCatching { java.io.File(path).let { it.mkdirs(); it.usableSpace } }.getOrDefault(-1L)
-    override fun places() = listOf(KeepPlace(java.io.File(dir, "downloads").path, "This device"))
+    // A download's folder is made as it begins; a place only offered (in Downloads, Videos) isn't until something is kept in it: the nearest folder there is tells.
+    override fun freeBytes(path: String) = runCatching { File(path).let { f -> if (places().none { it.path == path }) f.mkdirs(); generateSequence(f.absoluteFile) { it.parentFile }.first { it.isDirectory }.usableSpace } }.getOrDefault(-1L)
+    /** The folders of the person's own that were chosen, the last first. */
+    private val chosenFile get() = File(dir, "folders.txt")
+    private fun chosen() = runCatching { chosenFile.readLines().filter { it.isNotBlank() } }.getOrDefault(emptyList())
+    override fun places() = computerPlaces(System.getProperty("os.name").orEmpty(), File(System.getProperty("user.home")), File(dir, "downloads"), chosen())
+    override fun mayKeep(place: KeepPlace) { runCatching { File(place.path).mkdirs() } }
+    override val canPickFolder get() = true
+    override fun pickFolder(onPicked: (KeepPlace?) -> Unit): Boolean {
+        javax.swing.SwingUtilities.invokeLater {
+            val f = if (System.getProperty("os.name").orEmpty().startsWith("Mac")) {
+                // A Mac's own panel, choosing folders rather than files.
+                System.setProperty("apple.awt.fileDialogForDirectories", "true")
+                try { val d = java.awt.FileDialog(null as java.awt.Frame?, tr("Choose another folder"), java.awt.FileDialog.LOAD); d.isVisible = true; d.file?.let { File(d.directory, it) } }
+                finally { System.setProperty("apple.awt.fileDialogForDirectories", "false") }
+            } else {
+                val c = javax.swing.JFileChooser(File(System.getProperty("user.home"))).apply { fileSelectionMode = javax.swing.JFileChooser.DIRECTORIES_ONLY; dialogTitle = tr("Choose another folder") }
+                if (c.showOpenDialog(null) == javax.swing.JFileChooser.APPROVE_OPTION) c.selectedFile else null
+            }
+            if (f != null) scope.launch {
+                val ok = withContext(Dispatchers.IO) { f.isDirectory && f.canWrite() && runCatching { chosenFile.writeText((listOf(f.path) + chosen().filter { it != f.path }).take(4).joinToString("\n")) }.isSuccess }
+                onPicked(if (ok) places().firstOrNull { it.path == f.path } else null)
+            }
+        }
+        return true
+    }
+    override fun showFolder(path: String) = runCatching {
+        val f = File(path).apply { mkdirs() }
+        val os = System.getProperty("os.name").orEmpty()
+        ProcessBuilder(when { os.startsWith("Mac") -> listOf("open", f.path); os.startsWith("Win") -> listOf("explorer", f.path); else -> listOf("xdg-open", f.path) }).start(); true
+    }.getOrDefault(false)
     override suspend fun clockOff(url: String) = withContext(Dispatchers.IO) {
         runCatching { http.newBuilder().cache(null).callTimeout(10, java.util.concurrent.TimeUnit.SECONDS).build().newCall(Request.Builder().url(by(url)).head().build()).execute().use { r -> r.headers.getDate("Date")?.let { now() - it.time } } }.getOrNull()
     }
@@ -406,7 +462,8 @@ mv "$home" "$home.old" && /usr/bin/ditto "${app.path}" "$home" && rm -rf "$home.
         set(v) { own.onClosed = v }
     override suspend fun tip(path: String) = withContext(Dispatchers.IO) { tipIn(path) }
     override val hasWindow = true
-    private val discord = Discord(TrackerIds.discord, scope)
+    // Tests (streamlah.discord=off, set by Gradle for them) never reach the Discord running on this computer: a fake song would show as the owner's.
+    private val discord = Discord(if (System.getProperty("streamlah.discord") == "off") "" else TrackerIds.discord, scope)
     override fun showing(s: Showing?) = discord.show(s)
     override val tellsDiscord = TrackerIds.discord.isNotEmpty()
     override fun openPage(url: String) = runCatching { java.awt.Desktop.getDesktop().browse(java.net.URI(url)); true }.getOrDefault(false)
@@ -429,6 +486,17 @@ mv "$home" "$home.old" && /usr/bin/ditto "${app.path}" "$home" && rm -rf "$home.
             d.isVisible = true
             val f = d.file?.let { File(d.directory, it) }
             if (f != null && f.isFile && f.length() < 20_000_000) { val b = f.readBytes(); scope.launch { onPicked(f.nameWithoutExtension, b) } }
+        }
+        return true
+    }
+    override fun pickPicture(onPicked: (ByteArray) -> Unit): Boolean {
+        javax.swing.SwingUtilities.invokeLater {
+            val d = java.awt.FileDialog(null as java.awt.Frame?, "", java.awt.FileDialog.LOAD)
+            File(System.getProperty("user.home"), "Pictures").takeIf { it.isDirectory }?.let { d.directory = it.path }
+            d.setFilenameFilter { _, n -> n.substringAfterLast('.').lowercase() in setOf("jpg", "jpeg", "png", "gif", "webp", "bmp") }
+            d.isVisible = true
+            val f = d.file?.let { File(d.directory, it) }
+            if (f != null && f.isFile && f.length() < 60_000_000) { val b = f.readBytes(); scope.launch { onPicked(b) } }
         }
         return true
     }
@@ -463,6 +531,25 @@ mv "$home" "$home.old" && /usr/bin/ditto "${app.path}" "$home" && rm -rf "$home.
         return true
     }
     override fun fullScreen(on: Boolean) {}
+    /** What keeps the screen on while a manga is read: a Mac's caffeinate, Linux's systemd-inhibit; on Windows, a thread that told the system so. */
+    private var awake: Any? = null
+    override fun keepAwake(on: Boolean) {
+        when (val a = awake) { is Process -> a.destroy(); is Thread -> a.interrupt() }
+        awake = null
+        if (!on) return
+        val pid = ProcessHandle.current().pid().toString()
+        awake = when {
+            onMac -> runCatching { ProcessBuilder("caffeinate", "-d", "-i", "-w", pid).redirectErrorStream(true).redirectOutput(ProcessBuilder.Redirect.DISCARD).start() }.getOrNull()
+            onLinux -> runCatching { ProcessBuilder("systemd-inhibit", "--what=idle", "--who=StreamLah", "--why=Reading", "tail", "--pid=$pid", "-f", "/dev/null").redirectErrorStream(true).redirectOutput(ProcessBuilder.Redirect.DISCARD).start() }.getOrNull()
+            else -> Thread({
+                // ES_CONTINUOUS | ES_DISPLAY_REQUIRED | ES_SYSTEM_REQUIRED, held by this thread until it is let go.
+                val k = runCatching { com.sun.jna.NativeLibrary.getInstance("kernel32").getFunction("SetThreadExecutionState") }.getOrNull() ?: return@Thread
+                k.invokeInt(arrayOf(0x80000003.toInt()))
+                try { Thread.sleep(Long.MAX_VALUE) } catch (_: InterruptedException) {}
+                k.invokeInt(arrayOf(0x80000000.toInt()))
+            }, "awake").apply { isDaemon = true; start() }
+        }
+    }
     override var full by mutableStateOf(false)
     override fun toggleFull() { full = !full }
     override var keyed by mutableStateOf(false)
@@ -482,6 +569,7 @@ mv "$home" "$home.old" && /usr/bin/ditto "${app.path}" "$home" && rm -rf "$home.
     override fun pointer(hidden: Boolean): Modifier = if (hidden) Modifier.pointerHoverIcon(noArrow) else Modifier
     override fun nudgeBrightness(by: Float) = 1f
     @Composable override fun rememberPlayer(bufferMb: Int, software: Boolean): Player = remember { mpvVideo(http, File(dir, "subtitles"), bufferMb, software, { loudness }, ::relay).also { shown = it } }
+    @Composable override fun rememberPreview(): Player? = remember { mpvVideo(http, File(dir, "subtitles"), 16, false, { loudness }, ::relay, previews = false).also { it.quiet = true; it.mute(true) } }
     @Composable override fun Video(player: Player, modifier: Modifier) {
         val p = player as MpvVideo
         MpvPicture(p, modifier, fill = floating)
@@ -663,4 +751,14 @@ fun darkTitle(window: java.awt.Window) {
 }
 
 /** A launcher started by the app is a launcher of its own: told otherwise (Linux), it runs as plain java and ignores its settings. */
+/**
+ * The CloudStream engine's heap on a computer: a quarter of its memory, from 700 MB to 4 GB. Converting the biggest
+ * methods takes about 2 GB (StreamPlay's invokeMovieBox, Dex2Jar.Memory: within 60% of the heap), and extensions judge
+ * the device by it (StreamPlay, at 700 MB, a weak one that looks in fewer places at once). Idle, it gives memory back.
+ */
+internal fun engineHeapMb(computer: Long): Long = (computer / 4 shr 20).coerceIn(700, 4096)
+
+/** The computer's memory in bytes; 0 where the JVM doesn't tell. */
+private fun computerMemory(): Long = (java.lang.management.ManagementFactory.getOperatingSystemMXBean() as? com.sun.management.OperatingSystemMXBean)?.totalMemorySize ?: 0
+
 internal fun ProcessBuilder.fresh() { environment().remove("_JPACKAGE_LAUNCHER") }

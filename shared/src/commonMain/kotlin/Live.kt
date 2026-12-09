@@ -39,8 +39,12 @@ import kotlinx.serialization.json.Json
 
 /** Channels of the person's playlists: played as an address is, with what the playlist says to ask with. */
 const val LIVE = "live/Playlist"
-/** How many channels Live TV's row on Home has; View more has them all. */
+/** How many channels Live TV's row on Home has while its group has none; View more has them all. */
 const val LIVE_ROW = 15
+/** Favourites' id among the groups of channels: [Prefs.liveRowFrom]'s "" from before there were groups. */
+const val FAVOURITES = ""
+/** How long an extension is waited on for its live channels before Live TV goes on without them. */
+const val SOURCE_WAIT = 90_000L
 internal const val KEPT = "kept:"
 /** Playlists' logos are mostly on Wikimedia, which turns away Java's own name for itself: they are asked for by the app's. */
 private val logoHeaders = mapOf("User-Agent" to "StreamLah (https://github.com/Latrixz/streamlah)")
@@ -49,6 +53,12 @@ private val logoHeaders = mapOf("User-Agent" to "StreamLah (https://github.com/L
 @Serializable @Immutable data class Playlist(val url: String, val name: String) { val kept get() = url.startsWith(KEPT) }
 
 /** A live channel; [feed] is the playlist's address or the source's id it came from, [from] what that is called. */
+/** What Live TV's page shows: the playlists and sources (key and name), the groups, and the channels. */
+@Immutable class LivePage(val feeds: List<Pair<String, String>>, val groups: List<String>, val shown: List<Channel>)
+
+/** A group of channels the person made, in their order: by title key. */
+@Serializable @Immutable data class LiveGroup(val id: String, val name: String, val keys: List<String> = emptyList())
+
 @Serializable @Immutable data class Channel(val title: Title, val group: String = "", val feed: String, val from: String)
 
 private val liveJson = Json { ignoreUnknownKeys = true }
@@ -121,8 +131,12 @@ fun flagOf(code: String): String = code.uppercase().let { if (it == "UK") "GB" e
 }.orEmpty()
 /** A playlist's name with its country's flag before it, where it is a country's. */
 val Playlist.flagged get() = iptvCountry(url)?.let { (flagOf(it) + "  " + label).trim() } ?: label
-/** The country this device is set to, in two letters; null where it doesn't say. */
-expect fun deviceCountry(): String?
+/** The country this device is in, in two letters: its time zone's, else its language's (as set); null where neither says. */
+fun deviceCountry(): String? = (deviceZone()?.let(::zoneCountry) ?: localeCountry())?.uppercase()?.takeIf { it.length == 2 }
+/** The country of the language this device is set to; on many a TV left as it came, English (US) wherever it is. */
+expect fun localeCountry(): String?
+/** This device's time zone, by its name ("Asia/Singapore"). */
+expect fun deviceZone(): String?
 
 /** Live TV: the channels of the playlists and of the sources with live channels, kept for showing at once. */
 class LiveTv(private val store: Store) {
@@ -138,12 +152,70 @@ class LiveTv(private val store: Store) {
     val any get() = store.saved.playlists.isNotEmpty() || store.liveSources.isNotEmpty()
     /** Those of the feeds in use. */
     fun shown(all: List<Channel> = channels): List<Channel> { val off = store.prefs.liveOff; val keys = feeds.map { it.first }.toSet(); return all.filter { it.feed !in off && it.feed in keys } }
-    /** Home's row: the channels kept there, in their order; until there are any, the first [LIVE_ROW] of them all. */
+    /**
+     * Home's row: the group chosen for it (Favourites, unless one of the person's own is), all of it in its order; while
+     * that has none of the channels there are, the first [LIVE_ROW] of them all, less those taken out.
+     */
     fun row(): List<Channel> {
         // A channel in two playlists is in the row once.
         val all = shown().distinctBy { it.title.key }; val p = store.prefs; val by = all.associateBy { it.title.key }
-        val kept = p.livePinned.mapNotNull { by[it] }
+        val kept = rowGroup(p).keys.mapNotNull { by[it] }
         return if (kept.isNotEmpty()) kept else all.filter { it.title.key !in p.liveHidden }.take(LIVE_ROW)
+    }
+    /**
+     * Favourites: the group that is always there, first. It is what was "kept on Home" before ([Prefs.livePinned]), so a
+     * row arranged then is the same, and versions before groups read and sync it as they did.
+     */
+    fun favourites(p: Prefs = store.prefs) = LiveGroup(FAVOURITES, tr("Favourites"), p.livePinned)
+    /** Favourites, then the person's own groups. */
+    fun allGroups(p: Prefs = store.prefs) = listOf(favourites(p)) + p.liveGroups
+    /** The group Home's row shows: the one chosen, while it is there; else Favourites. */
+    fun rowGroup(p: Prefs = store.prefs) = p.liveGroups.firstOrNull { it.id == p.liveRowFrom } ?: favourites(p)
+    private fun withKeys(p: Prefs, id: String, keys: List<String>) =
+        if (id == FAVOURITES) p.copy(livePinned = keys, liveHidden = p.liveHidden - keys.toSet()) else p.copy(liveGroups = p.liveGroups.map { if (it.id == id) it.copy(keys = keys) else it })
+    /** Home's row arranged as [keys]: into the group it shows ([out] taken out of the row, should it show the first of them all). */
+    fun arrange(keys: List<String>, out: String? = null) { val id = rowGroup().id; store.setPrefs { p -> withKeys(p, id, keys).let { q -> if (out != null) q.copy(liveHidden = q.liveHidden + out) else q } } }
+
+    /** A new group, holding [c] if there is one; its id. */
+    fun newGroup(name: String, c: Channel? = null): String {
+        val id = "g" + store.platform.now().toString(36) + (0..999).random()
+        store.setPrefs { it.copy(liveGroups = it.liveGroups + LiveGroup(id, name.take(40), listOfNotNull(c?.title?.key))) }
+        return id
+    }
+    fun setGroup(id: String, f: (LiveGroup) -> LiveGroup) = store.setPrefs { p ->
+        if (id == FAVOURITES) withKeys(p, id, f(favourites(p)).keys) else p.copy(liveGroups = p.liveGroups.map { if (it.id == id) f(it) else it })
+    }
+    /** [c] put in group [id] (Favourites too), at its end, or taken out of it. */
+    fun toggleIn(id: String, c: Channel) { val k = c.title.key; setGroup(id) { g -> g.copy(keys = if (k in g.keys) g.keys - k else g.keys + k) } }
+    /** Gone, and Home's row back to Favourites where it showed it. */
+    fun deleteGroup(id: String) { if (id != FAVOURITES) store.setPrefs { p -> p.copy(liveGroups = p.liveGroups.filter { it.id != id }, liveRowFrom = if (p.liveRowFrom == id) FAVOURITES else p.liveRowFrom) } }
+    /** What a group can do: show on Home (Favourites, instead of one of the person's own), and theirs be renamed or deleted. */
+    fun heldGroup(g: LiveGroup, nav: Nav) {
+        val onHome = rowGroup().id == g.id; val mine = g.id != FAVOURITES
+        val can = listOfNotNull(
+            if (!onHome) tr("Show this group on Home") to { store.setPrefs { it.copy(liveRowFrom = g.id, liveHome = true) } } else if (mine) tr("Show Favourites on Home") to { store.setPrefs { it.copy(liveRowFrom = FAVOURITES) } } else null,
+            if (mine) tr("Rename") to { nav.naming = Naming(g.id, group = true) } else null,
+            if (mine) tr("Delete") to { nav.sheet = Sheet(tr("Delete {1}?", g.name), tr("Only the group goes. Its channels stay in their playlists."), listOf(tr("Keep it") to {}, tr("Delete it") to { deleteGroup(g.id) })) } else null,
+        )
+        if (can.isNotEmpty()) nav.sheet = Sheet(g.name, counted(g.keys.size, "channel"), can)
+    }
+
+    /**
+     * Live TV's page: its playlists and sources, the groups of the one chosen (or of them all), and the channels of the group
+     * chosen that have [query] in their name. A source's rows are its own words, said in this language, each once rather than
+     * once a channel; a playlist's groups stay as written. Away from the screen's thread: it is over a thousand channels.
+     */
+    fun page(feed: String?, group: String?, query: String, own: LiveGroup? = null): LivePage {
+        val all = shown()
+        val names = HashMap<Pair<String, String>, String>()
+        fun groupOf(c: Channel) = names.getOrPut(c.feed to c.group) { if (c.title.source == LIVE) c.group.ifEmpty { nameOf(c.feed, c.from) } else said(c.group.ifEmpty { c.from }) }
+        val from = LinkedHashMap<String, String>(); for (c in all) from.getOrPut(c.feed) { c.from }
+        val mine = if (feed == null) all else all.filter { it.feed == feed }
+        // One of the person's own groups: its channels in its order, once each, from whichever playlist.
+        val kept = own?.let { g -> val by = all.distinctBy { it.title.key }.associateBy { it.title.key }; g.keys.mapNotNull { by[it] } }
+        return LivePage(from.map { (f, by) -> f to flaggedOf(f, by) }, mine.mapTo(LinkedHashSet(), ::groupOf).toList(),
+            kept?.filter { query.isEmpty() || it.title.name.contains(query, true) }
+                ?: mine.filter { (group == null || groupOf(it) == group) && (query.isEmpty() || it.title.name.contains(query, true)) })
     }
 
     /** What a playlist or source is called, by its key. */
@@ -201,15 +273,23 @@ class LiveTv(private val store: Store) {
             if (lists.isEmpty() && sources.isEmpty()) return@launch
             loading = true
             try {
-                val got = coroutineScope {
-                    lists.map { p -> async { p.url to runCatching { channelsOf(p) } } } + sources.map { s -> async { s.id to runCatching { store.liveChannels(s).map { (g, t) -> Channel(t, g, s.id, s.name) } } } }
-                }.awaitAll()
-                // One that failed keeps what it had.
-                val fresh = got.flatMap { (key, r) ->
-                    r.exceptionOrNull()?.let { if (it is CancellationException) throw it; failed[key] = it.message ?: tr("Could not load {1}", key); channels.filter { c -> c.feed == key } }
-                        ?: r.getOrThrow().also { failed.remove(key) }
+                // Each shows as it comes, in the order of the feeds: one slow source (an extension that never answers on this
+                // device) doesn't keep the playlists' channels back, and is given up on after a while. One that failed keeps what it had.
+                val order = (lists.map { it.url } + sources.map { it.id })
+                val by = HashMap(channels.filter { it.feed in order }.groupBy { it.feed })
+                fun show() { channels = order.flatMap { by[it].orEmpty() } }
+                show()
+                suspend fun take(key: String, name: String, ask: suspend () -> List<Channel>) {
+                    try { by[key] = ask(); failed.remove(key) }
+                    catch (e: CancellationException) { currentCoroutineContext().ensureActive(); failed[key] = tr("Could not load {1}", name) }
+                    catch (t: Throwable) { failed[key] = t.message ?: tr("Could not load {1}", name) }
+                    show()
                 }
-                channels = fresh
+                coroutineScope {
+                    for (p in lists) launch { take(p.url, p.name) { channelsOf(p) } }
+                    for (s in sources) launch { take(s.id, s.name) { withTimeout(SOURCE_WAIT) { store.liveChannels(s).map { (g, t) -> Channel(t, g, s.id, s.name) } } } }
+                }
+                val fresh = channels
                 withContext(Dispatchers.Default) { store.platform.write("live.json", liveJson.encodeToString(fresh)) }
             } finally { loading = false }
         }
@@ -259,18 +339,13 @@ class LiveTv(private val store: Store) {
         else nav.push(Screen.DetailsOf(t))
     }
 
-    /** Held: what it can do in the row on Home. */
+    /** Held on Live TV's page: played, in Favourites or out, put in the person's groups. (Home's row is arranged where it is.) */
     fun held(c: Channel, nav: Nav) {
-        val key = c.title.key; val p = store.prefs; val pins = p.livePinned.ifEmpty { row().map { it.title.key } }; val at = pins.indexOf(key)
-        fun pin(l: List<String>) = store.setPrefs { it.copy(livePinned = l.take(LIVE_ROW), liveHidden = it.liveHidden - key) }
-        fun moved(by: Int) = pins.toMutableList().also { l -> l.removeAt(at); l.add((at + by).coerceIn(0, l.size), key) }
-        nav.sheet = Sheet(c.title.name, nameOf(c.feed, c.from), listOfNotNull(
+        val fav = c.title.key in store.prefs.livePinned
+        nav.sheet = Sheet(c.title.name, nameOf(c.feed, c.from), listOf(
             tr("Play") to { open(c, nav) },
-            if (at != 0) tr("Put first on Home") to { pin(listOf(key) + (pins - key)) } else null,
-            if (at > 0) tr("Move earlier") to { pin(moved(-1)) } else null,
-            if (at in 0 until pins.lastIndex) tr("Move later") to { pin(moved(1)) } else null,
-            if (at < 0 && pins.size < LIVE_ROW) tr("Keep on Home") to { pin(pins + key) } else null,
-            if (at >= 0) tr("Take off Home") to { store.setPrefs { it.copy(livePinned = pins - key, liveHidden = it.liveHidden + key) } } else null,
+            (if (fav) tr("Remove from Favourites") else tr("Add to Favourites")) to { toggleIn(FAVOURITES, c) },
+            tr("Add to a group") to { nav.groupFor = c },
         ))
     }
 }
@@ -279,17 +354,20 @@ class LiveTv(private val store: Store) {
 @Composable
 fun ChannelTile(c: Channel, size: Dp, modifier: Modifier = Modifier, pinned: Boolean = false, ring: Boolean = false, onFocus: (() -> Unit)? = null, onLong: (() -> Unit)? = null, onClick: () -> Unit) {
     val type = LocalType.current; val shape = RoundedCornerShape(18.dp)
+    // Under the mouse or a remote it grows a little, as a poster does; not the one being moved, which is lifted already.
+    val grown = remember { androidx.compose.animation.core.Animatable(0f) }
     Column(modifier.width(size)) {
-        Box(Modifier.pressable(18.dp, onFocus = onFocus, onLong = onLong, onClick = onClick).size(size).background(Ink.raised, shape).border(if (ring) 2.dp else 1.dp, if (ring) Ink.pandan else Ink.line.copy(alpha = .6f), shape), Alignment.Center) {
+        Box(Modifier.pressable(18.dp, onFocus = onFocus, onLong = onLong, grows = !ring, grown = grown, onClick = onClick).size(size).background(Ink.raised, shape).border(if (ring) 2.dp else 1.dp, if (ring) Ink.pandan else Ink.line.copy(alpha = .6f), shape), Alignment.Center) {
             val logo = c.title.poster
             var failed by remember(logo) { mutableStateOf(logo == null) }
             val context = coil3.compose.LocalPlatformContext.current
             val request = remember(logo) { logo?.let { coil3.request.ImageRequest.Builder(context).poster(if (c.title.source == LIVE && c.title.posterHeaders == null) c.title.copy(posterHeaders = logoHeaders) else c.title, it).build() } }
             if (!failed) AsyncImage(request, null, Modifier.fillMaxSize().padding(size * .16f), contentScale = ContentScale.Fit, onError = { failed = true })
             else Txt(c.title.name.split(' ', '-', '_').filter { it.isNotBlank() }.take(2).joinToString("") { it.take(1).uppercase() }, type.title.copy(color = Ink.mute))
-            if (pinned) Box(Modifier.align(Alignment.TopEnd).padding(7.dp).size(7.dp).background(Ink.pandan, CircleShape))
+            // In Favourites: a small heart in its corner.
+            if (pinned) Icon(Icons.heart, 13.dp, Ink.chili, Modifier.align(Alignment.TopEnd).padding(7.dp))
         }
-        Txt(c.title.name, type.small, Modifier.padding(top = 8.dp, start = 2.dp, end = 2.dp))
+        Txt(c.title.name, type.small, Modifier.graphicsLayer { translationY = grown.value * (size.toPx() * .03f + 4.dp.toPx()) }.padding(top = 8.dp, start = 2.dp, end = 2.dp))
     }
 }
 
@@ -308,7 +386,9 @@ fun LiveMark() {
 fun LiveRow(nav: Nav, edge: Dp, first: FocusRequester? = null) {
     val store = LocalStore.current; val type = LocalType.current; val wide = LocalWide.current
     val live = store.live
-    val row = remember(live.channels, store.prefs.liveOff, store.prefs.livePinned, store.prefs.liveHidden, store.saved.playlists, store.homeSources) { live.row() }
+    val row = remember(live.channels, store.prefs.liveOff, store.prefs.livePinned, store.prefs.liveHidden, store.prefs.liveGroups, store.prefs.liveRowFrom, store.saved.playlists, store.homeSources) { live.row() }
+    // One of the person's own groups in the row: its name for the row's. (No heart on Favourites here: the row is a group's, all alike.)
+    val group = live.rowGroup().takeIf { g -> g.id != FAVOURITES && row.any { it.title.key in g.keys } }
     if (row.isEmpty() && !(live.loading && live.channels.isEmpty())) return
     val size = if (store.platform.hasWindow && wide) 132.dp else if (wide) 118.dp else 96.dp
     // Held, the row is arranged as a television's home is: the one held lifts, and goes where it is dragged or the arrows take it.
@@ -317,7 +397,7 @@ fun LiveRow(nav: Nav, edge: Dp, first: FocusRequester? = null) {
     val shown = if (moving == null) row else row.associateBy { it.title.key }.let { by -> order.mapNotNull { by[it] } }
     val along = rememberAheadState(); val scope = rememberCoroutineScope()
     val held = remember { FocusRequester() }
-    fun done() { if (moving != null) { val o = order; store.setPrefs { it.copy(livePinned = o, liveHidden = it.liveHidden - o.toSet()) }; moving = null } }
+    fun done() { if (moving != null) { live.arrange(order); moving = null } }
     fun hold(c: Channel) { if (moving == null) order = row.map { it.title.key }; moving = c.title.key }
     fun step(by: Int) {
         val k = moving ?: return; val l = order.toMutableList(); val i = l.indexOf(k); val j = (i + by).coerceIn(0, l.lastIndex)
@@ -327,8 +407,8 @@ fun LiveRow(nav: Nav, edge: Dp, first: FocusRequester? = null) {
     }
     fun takeOff() {
         val k = moving ?: return; val i = order.indexOf(k); order = order - k
-        store.setPrefs { it.copy(liveHidden = it.liveHidden + k) }
-        if (order.isEmpty()) { store.setPrefs { it.copy(livePinned = emptyList()) }; moving = null } else moving = order[i.coerceAtMost(order.lastIndex)]
+        live.arrange(order, k)
+        if (order.isEmpty()) moving = null else moving = order[i.coerceAtMost(order.lastIndex)]
     }
     store.platform.BackHandler(moving != null) { done() }
     // Left mid-way (another page, another tab): what was arranged stays.
@@ -393,9 +473,8 @@ fun LiveRow(nav: Nav, edge: Dp, first: FocusRequester? = null) {
     Column(Modifier.padding(bottom = 22.dp)) {
         Row(Modifier.fillMaxWidth().padding(start = edge, end = edge, bottom = 10.dp).height(36.dp), Arrangement.spacedBy(10.dp), Alignment.CenterVertically) {
             Icon(Icons.tv, 22.dp)
-            Txt(tr("Live TV"), type.row)
-            LiveMark()
-            Spacer(Modifier.weight(1f))
+            // A group's row is called by its name.
+            Row(Modifier.weight(1f), Arrangement.spacedBy(10.dp), Alignment.CenterVertically) { Txt(group?.name ?: tr("Live TV"), type.row, Modifier.weight(1f, fill = false), 1); LiveMark() }
             if (moving == null) Row(Modifier.pressable(16.dp) { nav.push(Screen.LiveChannels()) }.padding(horizontal = 10.dp, vertical = 6.dp), Arrangement.spacedBy(4.dp), Alignment.CenterVertically) { Txt(tr("View more"), type.small); Icon(Icons.forward, 14.dp, Ink.mute) }
         }
         // Arranging: its own line, so a phone's narrow header keeps Done in reach.
@@ -428,7 +507,7 @@ fun LiveRow(nav: Nav, edge: Dp, first: FocusRequester? = null) {
                             detectHorizontalDragGestures(onDragStart = { dragStart(c.title.key) }, onDragEnd = { dragEnd() }, onDragCancel = { dragEnd() }) { change, amount -> change.consume(); dragDx += amount; follow(); if (!pushing && edge() != 0f) pushing = true }
                         })
                 Box(look) {
-                    ChannelTile(c, size, if (i == 0 && first != null && moving == null) Modifier.focusRequester(first) else Modifier, moving == null && c.title.key in store.prefs.livePinned, ring = me,
+                    ChannelTile(c, size, if (i == 0 && first != null && moving == null) Modifier.focusRequester(first) else Modifier, ring = me,
                         onLong = { hold(c) }) { if (moving == null) live.open(c, nav) else if (me) done() else moving = c.title.key }
                     // Over it: the arrows that move it, beside it as a television's home has them.
                     if (me && !dragging) {
@@ -453,15 +532,17 @@ fun LiveScreen(s: Screen.LiveChannels, nav: Nav) {
     val size = if (store.platform.hasWindow && wide) 132.dp else if (wide) 118.dp else 96.dp
     val first = remember { FocusRequester() }
     if (store.platform.keys) LaunchedEffect(Unit) { first.take() }
-    val all = remember(live.channels, store.prefs.liveOff, store.saved.playlists, store.homeSources) { live.shown() }
-    // A source's rows are its own words, said in this language; a playlist's groups stay as written.
-    fun groupOf(c: Channel) = if (c.title.source == LIVE) c.group.ifEmpty { live.nameOf(c.feed, c.from) } else said(c.group.ifEmpty { c.from })
-    // Source by source, then by group within it.
-    val feeds = remember(all, Lang.code) { all.map { it.feed }.distinct().map { f -> f to live.flaggedOf(f, all.first { it.feed == f }.from) } }
-    val mine = remember(all, s.feed) { if (s.feed == null) all else all.filter { it.feed == s.feed } }
-    val groups = remember(mine, Labels.called) { mine.map(::groupOf).distinct() }
     val query = s.query.text.toString().trim()
-    val shown = remember(mine, s.group, query) { mine.filter { (s.group == null || groupOf(it) == s.group) && (query.isEmpty() || it.title.name.contains(query, true)) } }
+    // Worked out away from the screen's thread: a country's playlist is over a thousand channels (the US's 1,500), and sorting
+    // them there, again as each feed came, held the page on a phone or a TV box. What was shown stays until the new one is ready.
+    val feed = s.feed; val group = s.group
+    // The person's own groups; one gone (deleted on another device) is let go of.
+    val mine = live.allGroups(); val own = mine.firstOrNull { it.id == s.own }
+    LaunchedEffect(own) { if (own == null) s.own = null }
+    val page by produceState<LivePage?>(null, live.channels, store.prefs.liveOff, store.saved.playlists, store.homeSources, Lang.code, Labels.called, feed, group, query, own) {
+        value = withContext(Dispatchers.Default) { live.page(feed, group, query, own) }
+    }
+    val feeds = page?.feeds.orEmpty(); val groups = page?.groups.orEmpty(); val shown = page?.shown.orEmpty()
     Column(Modifier.fillMaxSize().ground().clearOfTop().padding(top = 28.dp)) {
         Row(Modifier.padding(horizontal = edge), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) { Box(Modifier.weight(1f)) { PageName(tr("Live TV"), nav) }; LiveMark() }
         if (!live.any) {
@@ -472,16 +553,24 @@ fun LiveScreen(s: Screen.LiveChannels, nav: Nav) {
             return@Column
         }
         Field(s.query, tr("Find a channel"), Modifier.padding(start = edge, end = edge, top = 14.dp).fillMaxWidth().focusRequester(first), ImeAction.Search, icon = Icons.search, onClear = { s.query.edit { replace(0, length, "") } }) {}
-        if (feeds.size > 1) { val drag = rememberLazyListState(); Margins(edge, edge) { LazyRow(Modifier.padding(top = 12.dp).mouseDrags(drag).focusGroup(), drag, PaddingValues(horizontal = edge), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            item { Chip(tr("All"), s.feed == null) { s.feed = null; s.group = null } }
-            items(feeds.size) { i -> val (key, name) = feeds[i]; Chip(name, s.feed == key) { s.feed = if (s.feed == key) null else key; s.group = null } }
-        } } }
-        if (groups.size > 1) { val drag = rememberLazyListState(); Margins(edge, edge) { LazyRow(Modifier.padding(top = 12.dp).mouseDrags(drag).focusGroup(), drag, PaddingValues(horizontal = edge), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        // Where the channels come from: all, Favourites and the person's own groups (held: shown on Home, renamed, deleted), a new one, each playlist and source.
+        // A group can hold channels of any of them, so it is chosen here rather than among a playlist's groups.
+        Margins(edge, edge) { val drag = rememberLazyListState(); LazyRow(Modifier.padding(top = 12.dp).mouseDrags(drag).focusGroup(), drag, PaddingValues(horizontal = edge), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            item(key = " all") { Chip(tr("All"), s.feed == null && own == null) { s.feed = null; s.group = null; s.own = null } }
+            items(mine.size, key = { "own " + mine[it].id }) { i -> val g = mine[i]
+                // Favourites a heart (red), the person's own a folder.
+                Chip(g.name, own?.id == g.id, onLong = { live.heldGroup(g, nav) }, icon = if (g.id == FAVOURITES) Icons.heart else Icons.folder, iconTint = if (g.id == FAVOURITES) Ink.chili else null) { s.own = if (own?.id == g.id) null else g.id; s.feed = null; s.group = null } }
+            item(key = " new") { Chip(tr("New group"), false, icon = Icons.plus) { nav.naming = Naming(group = true) } }
+            if (feeds.size > 1) items(feeds.size, key = { "feed " + feeds[it].first }) { i -> val (key, name) = feeds[i]; Chip(name, s.feed == key && own == null) { s.feed = if (s.feed == key && own == null) null else key; s.group = null; s.own = null } }
+        } }
+        // The groups of the playlist chosen (or of them all); none while one of the person's own is.
+        if (own == null && groups.size > 1) { val drag = rememberLazyListState(); Margins(edge, edge) { LazyRow(Modifier.padding(top = 12.dp).mouseDrags(drag).focusGroup(), drag, PaddingValues(horizontal = edge), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             item { Chip(tr("All"), s.group == null) { s.group = null } }
             items(groups.size) { i -> Chip(groups[i], s.group == groups[i]) { s.group = if (s.group == groups[i]) null else groups[i] } }
         } } }
         if (shown.isEmpty()) {
-            if (live.loading) Row(Modifier.padding(edge, 24.dp), Arrangement.spacedBy(14.dp)) { repeat(if (wide) 7 else 3) { Bone(Modifier.size(size), 18.dp) } }
+            if (live.loading || page == null) Row(Modifier.padding(edge, 24.dp), Arrangement.spacedBy(14.dp)) { repeat(if (wide) 7 else 3) { Bone(Modifier.size(size), 18.dp) } }
+            else if (own != null && own.keys.isEmpty()) Txt(tr("Hold a channel to add it to this group."), type.body, Modifier.padding(edge, 24.dp), 3)
             else Txt(tr("Nothing matches."), type.body, Modifier.padding(edge, 24.dp))
         }
         else Margins(14.dp, 70.dp) { LazyVerticalGrid(GridCells.Adaptive(size), Modifier.weight(1f).fillMaxWidth(), rememberAheadGrid(), PaddingValues(edge, 16.dp, edge, 60.dp), horizontalArrangement = Arrangement.spacedBy(14.dp), verticalArrangement = Arrangement.spacedBy(18.dp)) {

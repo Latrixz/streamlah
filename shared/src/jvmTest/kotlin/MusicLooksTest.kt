@@ -106,6 +106,11 @@ class MusicLooksTest {
     @Test fun realAlbum() { if (System.getenv("MUSIC") != null) { val a = runBlocking { Audius(P(DesktopPlatform(File("/tmp/none"), File("/tmp/none"), scope))).home().first { it.items.any { i -> i.kind == MusicKind.Album } }.items.first() }
         real("music-real-album", false, { remember { Screen.MusicOf(a) }.let { sc -> MusicPageScreen(sc, it) } }, false) } }
     @Test fun navigationBar() = shot("settings-tabs", "en", true, { SettingPage(Part.Tabs, it) }) { onNodeWithText("Music").assertExists(); onNodeWithText("Music").performMouseInput { moveTo(center) } }
+    @Test fun settingsHover() = shot("settings-hover", "en", true, { SettingsScreen(it) }) { onNodeWithText("Sync").performMouseInput { moveTo(center) } }
+    /** On every page of Settings, a line in the middle of a group under the mouse: its ring lies inside it, whole, with the next line close beneath. */
+    @Test fun hoverEveryPage() { for (part in Part.entries) shot("hover-${part.name}", "en", true, { SettingPage(part, it) }) {
+        onAllNodes(hasClickAction()).fetchSemanticsNodes().size.takeIf { it > 3 }?.let { onAllNodes(hasClickAction())[3].performMouseInput { moveTo(center) } }
+    } }
     @Test fun appearance() = shot("settings-appearance", "en", true, { SettingPage(Part.Appearance, it) }) { onNodeWithText("Colour").performMouseInput { moveTo(center) } }
     @Test fun queue() = shot("music-queue", "zh", false, { NowPlayingScreen() }) { s -> playing(s, true); waitForIdle(); onNodeWithContentDescription(tr("Queue")).performClick(); waitForIdle(); onAllNodesWithText("Paper Lanterns").onFirst().assertExists() }
 }

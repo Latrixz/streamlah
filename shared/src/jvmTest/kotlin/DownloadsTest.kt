@@ -63,6 +63,21 @@ class DownloadsTest {
         assertEquals(listOf("A", "B"), begun.map { it.take(1) }); assertEquals("copy protected", d.all[0].why)
         fail = null; begun.clear(); metered2 = true; d.resume(d.all[0].id); delay(150); assertTrue(begun.isEmpty()); assertEquals("Waiting for Wi-Fi", d.all[0].why)
     }
+    /** Kept by a version before as a list of pieces: made one file as the app starts, its stream's subtitles found beside it, those it had kept. */
+    @Test fun joinsOld() = on {
+        val kept = File(dir, "old").apply { mkdirs() }
+        File(kept, "index.m3u8").writeText("#EXTM3U\n#EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID=\"s\",LANGUAGE=\"en\",URI=\"r0.m3u8\"\n#EXT-X-STREAM-INF:BANDWIDTH=1,SUBTITLES=\"s\"\nv.m3u8\n")
+        File(kept, "v.m3u8").writeText("#EXTM3U\n#EXTINF:4,\nvs0\n#EXT-X-ENDLIST\n"); File(kept, "vs0").writeBytes(ByteArray(188) { if (it == 0) 0x47 else 1 })
+        File(kept, "r0.m3u8").writeText("#EXTM3U\n#EXTINF:4,\nr0s0\n#EXT-X-ENDLIST\n"); File(kept, "r0s0").writeText("WEBVTT\n\n00:00:01.000 --> 00:00:02.000\nHi\n")
+        val own = File(kept, "A show S01E01 Ep.0.fr.srt").apply { writeText("1") }
+        val old = Download("x", t, "Ep", 1, 1, "d1", null, null, state = Saved2.Done, dir = kept.path, path = File(kept, "index.m3u8").path, texts = listOf(SavedText("fr", own.path, "srt")))
+        files["downloads.json"] = kotlinx.serialization.json.Json.encodeToString(kotlinx.serialization.builtins.ListSerializer(Download.serializer()), listOf(old))
+        val d = ready().downloads
+        until("made one file") { d.all[0].path?.endsWith(".ts") == true }
+        assertEquals("A show S01E01 Ep.ts", File(d.all[0].path!!).name); assertTrue(File(d.all[0].path!!).isFile)
+        assertEquals(listOf("en" to "A show S01E01 Ep.en.vtt", "fr" to own.name), d.all[0].texts.map { it.lang to File(it.path).name })
+        assertEquals(listOf("A show S01E01 Ep.0.fr.srt", "A show S01E01 Ep.en.vtt", "A show S01E01 Ep.ts"), kept.list()!!.sorted())
+    }
     // In a place others see, as people would name them; a film of the same name not over the show's.
     @Test fun folders() = on {
         shared = true

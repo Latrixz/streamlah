@@ -94,4 +94,10 @@ class NovelLooksTest {
         System.getenv("LOOKS")?.let { dir -> File(dir).mkdirs(); File(dir, "novel-settings.png").writeBytes(org.jetbrains.skia.Image.makeFromBitmap(onRoot().captureToImage().asSkiaBitmap()).encodeToData()!!.bytes) }
     }
     @Test fun phoneChinese() = shot("novel-zh", "zh", false) { onNodeWithText(tr("Text")).performClick() }
+    /** The night tint and its strength, scrolling by itself and the screen kept on, in the Text panel; turned on, it scrolls and says how to stop. */
+    @Test fun tintAndScrolling() { for (lang in listOf("ta", "zh")) shot("novel-tint-$lang", lang, false) {
+        onNodeWithText(tr("Text")).performClick(); repeat(5) { Thread.sleep(100); waitForIdle() }
+        onNodeWithText(PageTint.Warm.label).performClick(); repeat(5) { Thread.sleep(100); waitForIdle() }
+        onNodeWithText(tr("Tint strength")).assertExists(); onNodeWithText(tr("Keep the screen on")).assertExists(); onNodeWithText(tr("Speed of scrolling by itself")).assertExists()
+    } }
 }

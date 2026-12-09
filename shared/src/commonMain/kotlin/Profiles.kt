@@ -23,11 +23,20 @@ data class Profile(
     val password: Boolean = false,
     /** Has extensions, lists and add-ons of its own, kept in [kitFile]; otherwise it shares those of every profile that doesn't. Not synced itself: its extensions sync where it has its own on the other device too. */
     val ownExtensions: Boolean = false,
+    /** A picture of the person's own in place of [avatar]: the name of its file ([photoFile]), made from its text. Synced apart from the profile, in pieces ([photoKey]). */
+    val photo: String? = null,
 ) {
     val locked get() = pin != null
     val label get() = name.trim().ifEmpty { tr("Me") }
     fun opens(with: String) = pin == null || pin == pinHash(id, with)
 }
+
+/** A profile's own picture, its bytes in base64: a JPEG, or a GIF as it was chosen, that moves. */
+fun photoFile(id: String) = "photo-$id.txt"
+/** What sync's pieces call it. */
+fun photoUrl(id: String) = "photo:$id"
+/** Its name, from its text: what was put together from pieces is what was sent. */
+fun photoId(text: String) = md5(text).take(16)
 
 /** What a profile that isn't in use keeps in a file of its own. */
 @Serializable

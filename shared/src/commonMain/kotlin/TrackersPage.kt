@@ -23,7 +23,7 @@ fun TrackersPage(nav: Nav) {
     val t = store.trackers
     val first = remember { FocusRequester() }; val back = remember { FocusRequester() }
     var pressed by remember { mutableStateOf<Tracker?>(null) }
-    var said by remember { mutableStateOf<String?>(null) }
+    var said by remember { mutableStateOf<Outcome?>(null) }
     var invite by remember { mutableStateOf<Invite?>(null) }
     var job by remember { mutableStateOf<Job?>(null) }
     val scope = rememberCoroutineScope()
@@ -35,27 +35,28 @@ fun TrackersPage(nav: Nav) {
         said = null; job?.cancel()
         job = scope.launch {
             val wrong = if (x.page) { if (store.platform.canSignIn) t.byPage(x) else tr("{1} can't be signed in to on this device yet", x.label) } else t.byCode(x) { invite = it }
-            said = wrong ?: tr("{1} is on. What you watch from now on is told there", x.label)
+            said = wrong?.let(::bad) ?: good(tr("{1} is on. What you watch from now on is told there", x.label))
             invite = null; job = null; nav.closedSheet++
         }
     }
     Box(Modifier.fillMaxSize().ground(), Alignment.TopCenter) {
         Margins(150.dp, 70.dp) { LazyColumn(Modifier.widthIn(max = 780.dp).fillMaxSize().focusGroup(), contentPadding = PaddingValues(edge, 28.dp + barHeight(), edge, 120.dp)) { grouped {
-            item { Column { PageName(tr("Trackers"), nav); Txt(tr("What {1} watches here is marked there. Each profile has its own logins, and they stay on this device.", store.profile.label), type.body, Modifier.padding(top = 8.dp, bottom = 10.dp), 3) } }
-            said?.let { s -> item { Txt(s, type.label.copy(color = Ink.pandan), Modifier.background(Ink.raised, RoundedCornerShape(14.dp)).fillMaxWidth().padding(14.dp), 3) } }
+            item { SettingHead(Part.Trackers, nav, tr("What {1} watches here is marked there. Each profile has its own logins, and they stay on this device.", store.profile.label), Modifier.padding(bottom = 10.dp)) }
+            said?.let { s -> item { Said(s) } }
             // One with its own choices under it stands apart from the group.
             items(Tracker.entries.size, contentType = { i -> if (Tracker.entries[i] in t.logins && Tracker.entries[i].choices) null else SettingRow }) { i ->
                 val x = Tracker.entries[i]; val on = x in t.logins
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Pick(
+                // Apart from the group, still a line of it to look at: round, with its pill.
+                CompositionLocalProvider(LocalEnd provides (LocalEnd.current ?: End.Only)) { Pick(
                     x.label, on, value = if (on) tr("On") else if (pressed == x && job != null) tr("One moment") else tr("Off"), note = x.note, icon = Icons.forward,
                     modifier = (if (i == 0) Modifier.focusRequester(first) else Modifier).then(if (pressed == x) Modifier.focusRequester(back) else Modifier),
                 ) {
                     pressed = x
-                    if (x.client.isEmpty()) said = tr("This build has no {1}", x.label)
+                    if (x.client.isEmpty()) said = bad(tr("This build has no {1}", x.label))
                     else if (on) nav.sheet = Sheet(x.label, tr("What is marked there stays."), listOf(tr("Stay signed in") to {}, tr("Sign out") to { t.signOut(x); Unit }))
                     else enter(x)
-                }
+                } }
                 // What it hears of.
                 if (on && x.choices) Row(Modifier.padding(start = 14.dp, top = 4.dp, bottom = 10.dp), Arrangement.spacedBy(10.dp), Alignment.CenterVertically) {
                     Txt(tr("Send"), type.small)

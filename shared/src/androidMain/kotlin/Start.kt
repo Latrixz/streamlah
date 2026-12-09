@@ -54,6 +54,7 @@ object Shared {
     fun settleBars() { if (store != null) platform.settleBars() }
     internal fun floating(on: Boolean) { platform.floating = on }
     internal fun left() = platform.left()
+    internal fun back() = platform.back()
     fun attach(activity: ComponentActivity?) = platform.attach(activity)
 }
 
@@ -62,6 +63,7 @@ fun ComponentActivity.showStreamLah() {
     Shared.attach(this)
     addOnPictureInPictureModeChangedListener { Shared.floating(it.isInPictureInPictureMode) }
     addOnUserLeaveHintListener { Shared.left() }
+    lifecycle.addObserver(androidx.lifecycle.LifecycleEventObserver { _, e -> if (e == androidx.lifecycle.Lifecycle.Event.ON_RESUME) Shared.back() })
     enableEdgeToEdge()
     setContent { App(store) }
     // A mouse pressed outside what has the focus takes it away. An older television then hands it to the first thing on

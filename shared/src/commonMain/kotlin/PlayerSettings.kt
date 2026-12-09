@@ -22,6 +22,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.flow.collectLatest
 
 private enum class Group(val word: String) { Playing("Playing"), Quality("Quality"), Sound("Sound"), Subtitles("Subtitles"), Skipping("Skipping"), Touch("Touch"); val label get() = tr(word) }
 
@@ -46,11 +47,21 @@ fun PlayerSettings(nav: Nav) {
     fun <T> LazyListScope.choice(name: String, all: List<T>, now: T, label: (T) -> String, note: String? = null, about: String? = null, f: (T) -> Unit) = item(name, SettingRow) {
         Pick(name, false, value = label(now), note = note, modifier = mark(name)) { opened = name; nav.sheet = Sheet(name, about, all.map { x -> label(x) to { f(x) } }, all.indexOf(now).coerceAtLeast(0)) }
     }
+    // Words typed: kept once typing rests, or at Done.
+    fun LazyListScope.words(name: String, example: String, now: (Prefs) -> String, f: (Prefs, String) -> Prefs) = item(name, SettingRow) {
+        val text = remember { androidx.compose.foundation.text.input.TextFieldState(now(store.prefs)) }
+        fun keep() { val x = text.text.toString().trim(); if (x != now(store.prefs)) set { f(it, x) } }
+        LaunchedEffect(text) { snapshotFlow { text.text.toString() }.collectLatest { kotlinx.coroutines.delay(700); keep() } }
+        Column(Modifier.fillMaxWidth().padding(6.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Txt(name, type.label, Modifier.fillMaxWidth(), 2)
+            Field(text, example, Modifier.fillMaxWidth(), androidx.compose.ui.text.input.ImeAction.Done) { keep() }
+        }
+    }
     val sizes = listOf(0, 2160, 1080, 720, 480, 360)
     fun size(q: Int) = when (q) { -1 -> tr("As on Wi-Fi"); 0 -> tr("What suits this device"); 2160 -> tr("Best there is"); else -> tr("Up to {1}p", q) }
     Column(Modifier.fillMaxSize().ground().clearOfTop(), horizontalAlignment = Alignment.CenterHorizontally) {
         Column(Modifier.widthIn(max = 780.dp).fillMaxWidth()) {
-            PageName(tr("Player"), nav, Modifier.padding(start = edge, top = 24.dp))
+            SettingHead(Part.Player, nav, modifier = Modifier.padding(start = edge, end = edge, top = 24.dp))
             Margins(edge, edge) { val drag = rememberLazyListState(); LazyRow(state = drag, modifier = Modifier.mouseDrags(drag).padding(top = 10.dp).focusProperties { onEnter = { head.requestFocus() } }.focusGroup(), contentPadding = PaddingValues(edge, 6.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 items(Group.entries.filter { it != Group.Touch || store.platform.hasTouch }) { g ->
                     Chip(g.label, g == group, (if (g == group) Modifier.focusRequester(head) else Modifier).onFocusChanged { if (it.isFocused && tv) group = g }) { group = g }
@@ -60,17 +71,22 @@ fun PlayerSettings(nav: Nav) {
             key(group) { Margins(20.dp, 70.dp) { LazyColumn(Modifier.weight(1f).fillMaxWidth(), contentPadding = PaddingValues(edge, 12.dp, edge, 80.dp)) { grouped {
                 when (group) {
                     Group.Playing -> {
+                        heading(tr("When it starts"))
                         switch(tr("Play the next episode by itself"), p.autoNext) { it.copy(autoNext = !it.autoNext) }
+                        choice(tr("Speed videos start at"), startSpeeds, p.speed, { if (it == 1f) tr("Normal") else speedLabel(it) }, about = tr("A watch party always plays at normal speed.")) { x -> set { it.copy(speed = x) } }
                         choice(tr("Left and right move by"), listOf(5, 10, 15, 20, 30, 60, 120), p.step, { if (it < 60) tr("{1} seconds", it) else if (it == 60) tr("1 minute") else tr("{1} minutes", it / 60) }) { x -> set { it.copy(step = x) } }
                         choice(tr("Picture"), Fit.entries, p.fit, { it.label }) { x -> set { it.copy(fit = x) } }
                         if (others.isNotEmpty() || p.player != null) choice(tr("Play videos in"), listOf(null, "ask") + others.map { it.first }, p.player, { id -> when (id) { null -> "StreamLah"; "ask" -> tr("Ask each time"); else -> others.firstOrNull { it.first == id }?.second ?: id } },
                             about = tr("In another app there are no skips, and the next episode isn't played by itself.")) { x -> set { it.copy(player = x) } }
+                        heading(tr("Streams"))
                         switch(tr("Ask for streams early"), p.early, tr("While you are on a title's page, and near the end for the next episode. Starts sooner")) { it.copy(early = !it.early) }
                         switch(tr("Look in other sources"), p.elsewhere, tr("When none of a source's own streams plays")) { it.copy(elsewhere = !it.elsewhere) }
                         switch(tr("Play the last link again"), p.reuseLinks, tr("An episode you played before starts at once with the stream it played with. New ones are found if it no longer plays")) { it.copy(reuseLinks = !it.reuseLinks) }
                         if (p.reuseLinks) choice(tr("Keep the last link for"), listOf(6, 24, 72, 168), p.reuseHours, { if (it < 24) tr("{1} hours", it) else if (it == 24) tr("1 day") else tr("{1} days", it / 24) }, about = tr("A source's links stop working after a while. One that no longer plays only costs a moment.")) { x -> set { it.copy(reuseHours = x) } }
+                        heading(tr("Playback"))
                         switch(tr("Hardware decoding"), !p.software, tr("Best left on. Off is for boxes whose picture breaks up; large videos may stutter")) { it.copy(software = !it.software) }
                         if (store.platform.buffers.size > 1) choice(tr("Read ahead"), listOf(0) + store.platform.buffers, p.buffer, { if (it == 0) tr("What suits this device") else "$it MB" }, about = tr("More rides out a bad connection, and takes memory. From the next video.")) { x -> set { it.copy(buffer = x) } }
+                        heading(tr("On screen"))
                         switch(tr("Previous and next buttons"), p.turnButtons) { it.copy(turnButtons = !it.turnButtons) }
                         // A television has no Touch tab: its mouse holds for speed too.
                         if (store.platform.isTv) switch(tr("Hold for twice the speed"), p.holdFast, tr("Holding the mouse button on the video")) { it.copy(holdFast = !it.holdFast) }
@@ -83,6 +99,9 @@ fun PlayerSettings(nav: Nav) {
                         choice(tr("Start videos with"), sizes, p.quality, ::size) { x -> set { it.copy(quality = x) } }
                         if (store.platform.hasMobile) choice(tr("On mobile data"), listOf(-1) + sizes, p.mobileQuality, ::size) { x -> set { it.copy(mobileQuality = x) } }
                         choice(tr("Streams to hide"), Hide.entries, p.hide, { it.label }, if (p.quality == 0 && p.mobileQuality <= 0) tr("Once a quality is chosen above") else p.hide.note) { x -> set { it.copy(hide = x) } }
+                        words(tr("Play first: streams that say"), tr("Such as RD+, 1080p, Vidcloud"), { it.playFirst }) { q, x -> q.copy(playFirst = x) }
+                        words(tr("Play last: streams that say"), tr("Such as CAM, HEVC"), { it.playLast }) { q, x -> q.copy(playLast = x) }
+                        aside(tr("Words in a stream's name, separated by commas: those with the first come before those with the next. Between slashes, a pattern (regex)."), top = 4.dp)
                     }
                     Group.Sound -> {
                         item("volume", SettingRow) { NumberDial(tr("Volume"), p.volume, 100..200, 10, { if (it == 100) tr("Normal") else "$it%" }) { v -> set { it.copy(volume = v) } } }

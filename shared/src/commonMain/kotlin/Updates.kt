@@ -74,13 +74,60 @@ class Updates(private val store: Store, private val platform: Platform, private 
     }
 }
 
+/** What a release's notes say of it, as the update sheet shows them: their first lines, then each part's points. */
+@Immutable data class ReleaseNotes(val lead: String?, val parts: List<NotesPart>)
+@Immutable data class NotesPart(val heading: String, val points: List<NotePoint>)
+/** "- **Name:** what it does": [name] is null for a point without one; [runsOn] where the name begins its sentence ("**Live TV on Home** shows again"). */
+@Immutable data class NotePoint(val name: String?, val text: String, val runsOn: Boolean = false)
+
+/** Parts of a release's notes that are for the download page, not for an app already installed. */
+private val notForTheApp = setOf("which file?", "licences", "licenses", "privacy")
+
+/**
+ * A release's notes (dist/v…/NOTES.md, as GitHub has them) read for the app: links, code marks and bold marks taken
+ * out, the line on updating by itself left off (this is that), and only the parts that say what changed.
+ */
+fun releaseNotes(md: String): ReleaseNotes {
+    fun plain(s: String) = s.replace(Regex("""\[([^\]]+)]\([^)]*\)"""), "$1").replace("`", "").replace("**", "").replace("__", "").trim()
+    var lead: String? = null
+    val parts = ArrayList<NotesPart>()
+    var heading: String? = null; var points = ArrayList<NotePoint>()
+    fun end() { heading?.let { h -> if (points.isNotEmpty() && h.lowercase() !in notForTheApp) parts += NotesPart(h, points) }; points = ArrayList() }
+    for (raw in md.lines()) {
+        val line = raw.trim()
+        if (line.isEmpty()) continue
+        val whole = Regex("""^(?:#{1,6}\s+(.+?)|\*\*([^*]+?)\*\*:?)$""").find(line)
+        when {
+            whole != null -> { end(); heading = plain(whole.groupValues[1].ifEmpty { whole.groupValues[2] }).trimEnd(':') }
+            line.startsWith("- ") || line.startsWith("* ") -> if (heading != null) {
+                val b = line.drop(2).trim()
+                val named = Regex("""^\*\*(.+?)\*\*(:?)\s*(.*)$""").find(b)
+                val name = named?.groupValues?.get(1)?.let(::plain)?.trim()
+                val rest = named?.groupValues?.get(3)?.let(::plain)
+                val colon = named != null && (named.groupValues[2] == ":" || name!!.endsWith(":"))
+                points += when {
+                    name == null || rest.isNullOrEmpty() -> NotePoint(null, plain(b))
+                    colon -> NotePoint(name.trimEnd(':').trim(), rest.replaceFirstChar { it.uppercaseChar() })
+                    else -> NotePoint(name, rest, runsOn = true)
+                }
+            }
+            heading == null && lead == null -> lead = plain(line).let { l -> Regex("""\s*Already on [^?]*\?.*$""").replace(l, "") }.trim().ifEmpty { null }
+        }
+    }
+    end()
+    return ReleaseNotes(lead, parts)
+}
+
+/** A part's heading in the person's language where it is one the notes always have. */
+fun notesHeading(h: String) = when (h.lowercase()) { "new" -> tr("New"); "fixed" -> tr("Fixed"); else -> h }
+
 /** What a new version brings, and the way to it. */
 fun updateSheet(store: Store, r: Release): Sheet {
-    val notes = r.notes.lines().map { it.trim() }.filter { it.startsWith("- ") || it.startsWith("* ") }.take(5).joinToString("\n") { "• " + it.drop(2) }
-    return Sheet(tr("StreamLah {1} is out", r.version), notes.ifEmpty { null }, listOf(
+    val notes = releaseNotes(r.notes).takeIf { it.lead != null || it.parts.isNotEmpty() }
+    return Sheet(tr("StreamLah {1} is out", r.version), null, listOf(
         (if (r.url != null) tr("Update now") else tr("Open the download page")) to { store.selfUpdate.install(r) },
         tr("Later") to {},
-    ))
+    ), notes = notes)
 }
 
 /** Said by a computer that can't put the new one in its place. */

@@ -82,6 +82,13 @@ class MpvVideo(private val host: MpvHost, private val mpv: MpvCore?, private val
     val core get() = mpv
     /** A second mpv for pictures of other moments; null where there are none. */
     var previewCore: (() -> MpvCore?)? = null
+    /** A page's quiet one ([Platform.rememberPreview]): no picture in picture. */
+    var quiet = false
+    /** Its sound is off: no sound track is played at all. */
+    @Volatile private var muted = false
+    /** Told as its sound comes on (an iPhone readies its own). */
+    var onSound: () -> Unit = {}
+    override fun mute(on: Boolean) { muted = on; if (!on) onSound(); go { set("aid", if (on) "no" else "auto") } }
     private var thumbs: MpvThumbs? = null
     /** What the pictures of other moments are made from: the stream as it is played, its smallest size where it has several. */
     @Volatile private var aside: MpvThumbs.Source? = null
@@ -120,7 +127,8 @@ class MpvVideo(private val host: MpvHost, private val mpv: MpvCore?, private val
             // Servers name the pieces of a video anything.
             opt("demuxer-lavf-o", "allowed_extensions=ALL,http_persistent=0,protocol_whitelist=[file,http,https,tcp,tls,crypto,data]")
             opt("stream-lavf-o", "reconnect=1,reconnect_streamed=1,reconnect_delay_max=5")
-            opt("sub-ass-override", "scale"); opt("sub-visibility", "yes"); opt("blend-subtitles", "no")
+            // An ASS file's lines take the person's style as any other's (force); libass leaves a sign it places itself (\pos, \move, \clip, a drawing) as the file drew it.
+            opt("sub-ass-override", "force"); opt("sub-visibility", "yes"); opt("blend-subtitles", "no")
             host.options.forEach { (k, v) -> opt(k, v) }
             // Between a stream being read and its tracks being chosen, a hook: one chosen later begins with its next piece.
             if (mpv.start { wake.wake() }) drawing = inThread("video", ::draw)
@@ -231,6 +239,8 @@ class MpvVideo(private val host: MpvHost, private val mpv: MpvCore?, private val
         if (sounds.firstOrNull { it.str("selected") == "true" }?.str("program-id") != program) sounds.firstOrNull { it.str("program-id") == program }?.str("id")?.let { set("aid", it) }
     }
     private fun language(code: String?) = code?.takeIf { it.isNotBlank() && it != "und" }?.let { host.language(it).ifBlank { it } }
+    /** The stream's sound in files of its own, named by it: mpv would call each by its address. */
+    @Volatile private var sides: List<AudioFile> = emptyList()
     private fun readTracks() {
         val all = tracks(); val mine = opened
         val videos = all.filter { it.str("type") == "video" }
@@ -239,7 +249,7 @@ class MpvVideo(private val host: MpvHost, private val mpv: MpvCore?, private val
         val inside = all.filter { it.str("type") == "sub" && it.str("external") != "true" }
         val mineNow = own
         val on = all.firstOrNull { it.str("type") == "sub" && it.str("selected") == "true" }?.str("id")
-        val soundNames = named(sounds.map { s -> (s.str("title") ?: language(s.str("lang")))?.let { it + when (s.str("demux-channel-count")) { "6" -> "  5.1"; "8" -> "  7.1"; else -> "" } } }, "Audio")
+        val soundNames = named(sounds.map { s -> (sides.firstOrNull { it.url == s.str("external-filename") }?.lang?.ifBlank { null } ?: s.str("title") ?: language(s.str("lang")))?.let { it + when (s.str("demux-channel-count")) { "6" -> "  5.1"; "8" -> "  7.1"; else -> "" } } }, "Audio")
         val given = mineNow.map { it.subtitle.lang }
         val real = inside.filter { (it.str("title") ?: language(it.str("lang"))) !in given }
         val names = named(mineNow.map { it.subtitle.lang } + real.map { it.str("title") ?: language(it.str("lang")) }, "Other")
@@ -265,12 +275,16 @@ class MpvVideo(private val host: MpvHost, private val mpv: MpvCore?, private val
             if (code == 403 || code == 428) { scope.launch { playerHosts += site; if (mine == opened) open(stream, subtitles, startMs, software, maxHeight, others) }; true } else false
         }
         go {
-            set("pause", "no"); set("hwdec", if (software) "no" else "auto-copy"); set("sid", "no"); set("vid", "auto"); set("aid", "auto")
+            set("pause", "no"); set("hwdec", if (software) "no" else "auto-copy"); set("sid", "no"); set("vid", "auto"); set("aid", if (muted) "no" else "auto")
             set("user-agent", headers.entries.first { it.key.equals("User-Agent", true) }.value)
             set("referrer", headers.entries.firstOrNull { it.key.equals("Referer", true) }?.value ?: "")
             command("change-list", "http-header-fields", "clr", "")
             headers.forEach { (k, v) -> if (!k.equals("User-Agent", true) && !k.equals("Referer", true) && !k.equals("Range", true)) command("change-list", "http-header-fields", "append", "$k: $v") }
             set("start", if (startMs > 0) "${startMs / 1000.0}" else "none")
+            // Its sound in files of their own (Aniyomi's audio tracks): one by one, as an address holds the list's separator.
+            sides = stream.audio
+            command("change-list", "audio-files", "clr", "")
+            stream.audio.forEach { command("change-list", "audio-files", "append", it.url) }
             val by = relay(stream.url, headers, stream.url, false)
             if (by == null && stream.type == "M3U8" && stream.url.startsWith("http")) veil = { go { relay(stream.url, headers, stream.url, true)?.let { if (mine == opened) load(stream, it, it, headers, mine) else Unit } ?: scope.launch { if (mine == opened) failure = Failure.Other } } }
             load(stream, by, by ?: stream.url, headers, mine)

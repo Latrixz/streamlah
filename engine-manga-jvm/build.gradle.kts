@@ -25,9 +25,13 @@ dependencies {
     implementation("org.jsoup:jsoup:1.21.2")
     implementation("uy.kohesive.injekt:injekt-core:1.16.1")
     implementation("io.reactivex:rxjava:1.3.8")
+    // Aniyomi's HttpServer, which some anime extensions serve their videos through.
+    implementation("org.nanohttpd:nanohttpd:2.3.1")
     testImplementation(kotlin("test"))
+    // Aniyomi's .apk opened as the engine opens them: its converter, its loaders, its reader of compiled XML.
+    testImplementation(fileTree("../engine-desktop/lib") { include("engine-*.jar", "framework-gen.jar", "d2j-*.jar", "dex-*.jar", "asm-*.jar", "rhino-*.jar") })
 }
-tasks.test { useJUnitPlatform(); systemProperty("apks", System.getProperty("apks") ?: ""); testLogging { showStandardStreams = true } }
+tasks.test { useJUnitPlatform(); systemProperty("apks", System.getProperty("apks") ?: ""); systemProperty("debugHost", "1"); testLogging { showStandardStreams = true } }
 
 /** What the engine's class path has of it: the way in (Entry), which loads the rest from lib/manga. */
 val entry: SourceSet by sourceSets.creating

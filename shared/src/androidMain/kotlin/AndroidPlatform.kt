@@ -240,6 +240,19 @@ class AndroidPlatform(private val context: Context, scope: CoroutineScope) : Pla
         // Many file managers don't know a torrent's type: any file, and its contents decide.
         launcher.launch(arrayOf("application/x-bittorrent", "*/*"))
     }.isSuccess
+    override fun pickPicture(onPicked: (ByteArray) -> Unit): Boolean = runCatching {
+        val a = activity!!.get() as androidx.activity.ComponentActivity
+        var launcher: androidx.activity.result.ActivityResultLauncher<androidx.activity.result.PickVisualMediaRequest>? = null
+        // The system's photo picker, which asks for no permission; before it, the files' own.
+        launcher = a.activityResultRegistry.register("picture${System.nanoTime()}", androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia()) { uri ->
+            launcher?.unregister()
+            if (uri != null) CoroutineScope(Dispatchers.IO).launch {
+                val b = runCatching { context.contentResolver.openInputStream(uri)?.use { s -> s.readBytes().takeIf { it.size < 60_000_000 } } }.getOrNull()
+                if (b != null) withContext(Dispatchers.Main) { onPicked(b) }
+            }
+        }
+        launcher.launch(androidx.activity.result.PickVisualMediaRequest(androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia.ImageOnly))
+    }.isSuccess
     /** A file that says it is a torrent: by its type, or its name's end. */
     fun isTorrent(uri: android.net.Uri): Boolean = uri.path.orEmpty().endsWith(".torrent", true) || runCatching { context.contentResolver.getType(uri) == "application/x-bittorrent" || context.contentResolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)?.use { it.moveToFirst() && it.getString(0).orEmpty().endsWith(".torrent", true) } == true }.getOrDefault(false)
     /** A torrent file's name and bytes, where it is one of a sensible size. */
@@ -252,7 +265,10 @@ class AndroidPlatform(private val context: Context, scope: CoroutineScope) : Pla
     override suspend fun findServers() = withContext(Dispatchers.IO) { discoverServers() }
     override fun share(address: String, path: String, user: String, password: String): Folders = SmbFolders(address, path, user, password)
     override fun fullScreen(on: Boolean) { playing = on; settleBars() }
-    override fun turn(way: Way?) {
+    /** The way the player asked to be held; let go of while it floats. */
+    private var way: Way? = null
+    override fun turn(way: Way?) { this.way = way; hold(if (floating) null else way) }
+    private fun hold(way: Way?) {
         val a = activity?.get() ?: return
         // A tablet is wide enough as it is held.
         if (isTv || a.resources.configuration.smallestScreenWidthDp >= 600) return
@@ -260,16 +276,27 @@ class AndroidPlatform(private val context: Context, scope: CoroutineScope) : Pla
     }
     override val canFloat = !isTv && android.os.Build.VERSION.SDK_INT >= 26 && context.packageManager.hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE)
     override fun float() {
-        if (android.os.Build.VERSION.SDK_INT >= 26 && canFloat) runCatching { activity?.get()?.enterPictureInPictureMode(window(floats)) }
+        if (android.os.Build.VERSION.SDK_INT >= 26 && canFloat) { hold(null); if (runCatching { activity?.get()?.enterPictureInPictureMode(window(floats)) }.getOrNull() != true) hold(way) }
     }
-    override var floating by mutableStateOf(false)
+    // A floating window held wide kept the phone turned for it: the home screen spun between wide and tall and went
+    // black. It floats free, and is held as it was when it fills the screen again.
+    private var floatingNow by mutableStateOf(false)
+    override var floating: Boolean
+        get() = floatingNow
+        set(on) { floatingNow = on; hold(if (on) null else way) }
     private var floats: Floats? = null
     override fun floats(f: Floats?) {
         floats = f
         if (android.os.Build.VERSION.SDK_INT >= 26 && canFloat) runCatching { activity?.get()?.setPictureInPictureParams(window(f)) }
     }
     /** Before Android 12 the app makes the window itself, as it is left. */
-    fun left() { if (android.os.Build.VERSION.SDK_INT in 26..30 && floats?.auto == true) float() }
+    fun left() {
+        if (floats?.auto != true || !canFloat) return
+        // From Android 12 the system makes it: let go before it does, so it never floats held wide.
+        if (android.os.Build.VERSION.SDK_INT >= 31) hold(null) else float()
+    }
+    /** Back in the app without it having floated (Android said no): held as the player asked again. */
+    fun back() { if (!floating) hold(way) }
     @androidx.annotation.RequiresApi(26)
     private fun window(f: Floats?): android.app.PictureInPictureParams = android.app.PictureInPictureParams.Builder().apply {
         // The system takes no others.
@@ -390,6 +417,16 @@ class AndroidPlatform(private val context: Context, scope: CoroutineScope) : Pla
         runCatching { audio.setStreamVolume(android.media.AudioManager.STREAM_MUSIC, Math.round(volume * most), 0) }
         return volume
     }
+    override fun brightness(level: Float?): Boolean {
+        val w = activity?.get()?.window ?: return false
+        w.attributes = w.attributes.apply { screenBrightness = level?.coerceIn(.01f, 1f) ?: android.view.WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE }
+        return true
+    }
+    override fun keepAwake(on: Boolean) {
+        val w = activity?.get()?.window ?: return
+        if (on) w.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) else w.clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+    }
+    override val volumeKeys get() = !isTv
     override fun nudgeBrightness(by: Float): Float {
         val w = activity?.get()?.window ?: return 1f
         val now = w.attributes.screenBrightness.takeIf { it >= 0 } ?: .5f
@@ -440,6 +477,8 @@ class AndroidPlatform(private val context: Context, scope: CoroutineScope) : Pla
         }.getOrDefault(false) }
     }
     override suspend fun deleteTree(dir: String) { withContext(Dispatchers.IO) { java.io.File(dir).deleteRecursively() } }
+    override suspend fun joinSaved(path: String, name: String) = withContext(Dispatchers.IO) { joinKept(java.io.File(path).parentFile, name)?.path }
+    override suspend fun filesIn(dir: String) = withContext(Dispatchers.IO) { java.io.File(dir).listFiles().orEmpty().filter { it.isFile }.map { it.path } }
     override suspend fun deleteIfEmpty(dir: String) { withContext(Dispatchers.IO) { java.io.File(dir).let { if (it.isDirectory && it.list().isNullOrEmpty()) it.delete() } } }
     override suspend fun treeBytes(dir: String) = withContext(Dispatchers.IO) { java.io.File(dir).listFiles()?.sumOf { it.length() } ?: 0L }
     override fun fileThere(path: String) = java.io.File(path).let { it.isFile && it.length() > 0 }
@@ -531,10 +570,13 @@ class AndroidPlatform(private val context: Context, scope: CoroutineScope) : Pla
     }
     @Composable override fun BackHandler(enabled: Boolean, onBack: () -> Unit) = SystemBack(enabled, onBack)
     @Composable override fun rememberPlayer(bufferMb: Int, software: Boolean): Player { val c = LocalContext.current; return remember { ExoVideo(c, http, if (bufferMb > 0) bufferMb.coerceAtMost(buffers.lastOrNull() ?: 16) else if (lowMemory) 24 else 96, bufferMb > 0, software, host::videoInterceptor) } }
+    @Composable override fun rememberPreview(): Player? { val c = LocalContext.current; return remember { ExoVideo(c, http, 16, false, false, host::videoInterceptor, preview = true) } }
 
     @OptIn(UnstableApi::class)
     @Composable override fun Video(player: Player, modifier: Modifier) {
         val exo = (player as ExoVideo).exo
+        // A page's quiet one draws as the page does, so that it fades in under a picture (a SurfaceView is a black hole until its first frame).
+        if (player.preview) { AndroidView({ c -> android.view.TextureView(c) }, modifier, onRelease = { exo.clearVideoTextureView(it) }) { v -> exo.setVideoTextureView(v) }; return }
         val p = player.looks
         AndroidView({ c -> PlayerView(c).apply { useController = false; isFocusable = false; keepScreenOn = true } }, modifier, onRelease = { it.player = null }) { v ->
             v.player = exo
@@ -574,7 +616,11 @@ private fun outlineWidth(v: SubtitleView, px: Float) = runCatching {
 }
 
 @OptIn(UnstableApi::class)
-private class ExoVideo(private val context: Context, http: OkHttpClient, private val bufferMb: Int, private val long: Boolean, private var software: Boolean, private val hook: (String) -> okhttp3.Interceptor?) : Player {
+private class ExoVideo(private val context: Context, http: OkHttpClient, private val bufferMb: Int, private val long: Boolean, private var software: Boolean, private val hook: (String) -> okhttp3.Interceptor?,
+    /** A page's quiet one ([Platform.rememberPreview]): without sound, and so without taking it from other apps, until it is given some. */ val preview: Boolean = false) : Player {
+    private var muted = preview
+    private val heard = AudioAttributes.Builder().setUsage(C.USAGE_MEDIA).setContentType(C.AUDIO_CONTENT_TYPE_MOVIE).build()
+    override fun mute(on: Boolean) { muted = on; exo.volume = if (on) 0f else 1f; if (preview) exo.setAudioAttributes(heard, !on) }
     override var positionMs by mutableLongStateOf(0L); private set
     override var durationMs by mutableLongStateOf(0L); private set
     override var bufferedMs by mutableLongStateOf(0L); private set
@@ -636,6 +682,14 @@ private class ExoVideo(private val context: Context, http: OkHttpClient, private
     /** A chip's decoder can also trip mid-film; the same stream is opened once more there before anything else. */
     private var mayRepeat = true
 
+    /**
+     * A stream of several sizes begins at the largest allowed, as mpv does on computers, rather than at Media3's guess of the
+     * country's speed (a few Mbit/s): that began at 360p and only reached the size set after a while. A slow connection still
+     * steps down once pieces are timed. One for every player made, so what was timed stays.
+     */
+    private val meter by lazy { androidx.media3.exoplayer.upstream.DefaultBandwidthMeter.Builder(context).setInitialBitrateEstimate(50_000_000L).build() }
+    /** As the player's own (build), for what is put together here. */
+    private val sources by lazy { DefaultMediaSourceFactory(DefaultDataSource.Factory(context, source)).setSubtitleParserFactory(ReadingFactory) }
     private fun build(soft: Boolean): ExoPlayer {
         val renderers = object : NextRenderersFactory(context) {
             // Subtitles see a clock of their own, shifted by what the person set.
@@ -650,13 +704,14 @@ private class ExoVideo(private val context: Context, http: OkHttpClient, private
             setExtensionRendererMode(if (soft) DefaultRenderersFactory.EXTENSION_RENDERER_MODE_PREFER else DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON)
         }
         return ExoPlayer.Builder(context, renderers)
+            .setBandwidthMeter(meter)
             .setMediaSourceFactory(DefaultMediaSourceFactory(DefaultDataSource.Factory(context, source)).setSubtitleParserFactory(ReadingFactory))
             // A size the person set is there to be filled; otherwise under a minute is plenty.
             .setLoadControl(DefaultLoadControl.Builder().setTargetBufferBytes(bufferMb * 1024 * 1024).setPrioritizeTimeOverSizeThresholds(false)
                 .apply { if (long) setBufferDurationsMs(50_000, 600_000, DefaultLoadControl.DEFAULT_BUFFER_FOR_PLAYBACK_MS, DefaultLoadControl.DEFAULT_BUFFER_FOR_PLAYBACK_AFTER_REBUFFER_MS) }.build())
-            .setAudioAttributes(AudioAttributes.Builder().setUsage(C.USAGE_MEDIA).setContentType(C.AUDIO_CONTENT_TYPE_MOVIE).build(), true)
+            .setAudioAttributes(heard, !muted)
             .setSeekParameters(androidx.media3.exoplayer.SeekParameters.CLOSEST_SYNC).build().also { made ->
-                made.addListener(Listener(made))
+                made.addListener(Listener(made)); if (muted) made.volume = 0f
                 made.addAnalyticsListener(object : androidx.media3.exoplayer.analytics.AnalyticsListener {
                     override fun onLoadCompleted(t: androidx.media3.exoplayer.analytics.AnalyticsListener.EventTime, l: androidx.media3.exoplayer.source.LoadEventInfo, m: androidx.media3.exoplayer.source.MediaLoadData) {
                         if (made === exo && !showing) step(when (m.dataType) { C.DATA_TYPE_MANIFEST -> "playlist"; C.DATA_TYPE_MEDIA -> "piece of ${l.bytesLoaded / 1024}K"; else -> "other" })
@@ -815,7 +870,11 @@ private class ExoVideo(private val context: Context, http: OkHttpClient, private
                     .setMimeType(when { s.kind == "srt" || path.endsWith(".srt") -> MimeTypes.APPLICATION_SUBRIP; s.kind == "ass" || s.kind == "ssa" || path.endsWith(".ass") || path.endsWith(".ssa") -> MimeTypes.TEXT_SSA; path.endsWith(".ttml") -> MimeTypes.APPLICATION_TTML; else -> MimeTypes.TEXT_VTT })
                     .build()
             }).build()
-        exo.setMediaItem(item, startMs); exo.prepare(); exo.playWhenReady = true; going = true
+        // Its sound in files of their own (Aniyomi's audio tracks): played together with the picture, each a track to choose.
+        if (stream.audio.isEmpty()) exo.setMediaItem(item, startMs)
+        else exo.setMediaSource(androidx.media3.exoplayer.source.MergingMediaSource(true, true, sources.createMediaSource(item),
+            *stream.audio.map { a -> sources.createMediaSource(MediaItem.Builder().setUri(a.url).build()) }.toTypedArray()), startMs)
+        exo.prepare(); exo.playWhenReady = true; going = true
     }
     override fun toggle() { if (exo.playWhenReady) exo.pause() else exo.play() }
     override fun pause() = exo.pause()
@@ -833,17 +892,45 @@ private object ReadingFactory : androidx.media3.extractor.text.SubtitleParser.Fa
     override fun getCueReplacementBehavior(format: Format) = real.getCueReplacementBehavior(format)
     // Only whole files are read this way: a stream's own come in pieces and say truly what they are.
     override fun create(format: Format): androidx.media3.extractor.text.SubtitleParser =
-        if (format.sampleMimeType in texts && format.initializationData.isEmpty() && Regex("(^|:)s[0-9]+$").containsMatchIn(format.id.orEmpty())) Reading(format) else Raised(real.create(format))
+        if (format.sampleMimeType in texts && format.initializationData.isEmpty() && Regex("(^|:)s[0-9]+$").containsMatchIn(format.id.orEmpty())) Reading(format) else Raised(real.create(format), format.sampleMimeType == MimeTypes.TEXT_SSA)
 
-    /** Lines a file puts "at the bottom" go where the person set the bottom; ones placed elsewhere stay there. */
-    private fun raised(output: Consumer<androidx.media3.extractor.text.CuesWithTiming>) = Consumer<androidx.media3.extractor.text.CuesWithTiming> { c ->
+    /**
+     * Lines a file puts "at the bottom" go where the person set the bottom; ones placed elsewhere stay there.
+     * An SSA file's own colours and bold give way to the person's style, as everything else in it does (italics stay: they say something),
+     * as in CloudStream; and a line left empty, a sign's drawing without its words, isn't shown.
+     */
+    private fun raised(output: Consumer<androidx.media3.extractor.text.CuesWithTiming>, ssa: Boolean) = Consumer<androidx.media3.extractor.text.CuesWithTiming> { c ->
         output.accept(androidx.media3.extractor.text.CuesWithTiming(
-            c.cues.map { q -> if (q.lineType == androidx.media3.common.text.Cue.LINE_TYPE_NUMBER && q.line == -1f) q.buildUpon().setLine(androidx.media3.common.text.Cue.DIMEN_UNSET, androidx.media3.common.text.Cue.TYPE_UNSET).build() else q },
+            // Fansubs draw a sign's words twice or more (an outline beneath, the letters above): with their looks gone, once is enough, as CloudStream does.
+            c.cues.filter { !ssa || it.bitmap != null || !it.text.isNullOrBlank() }.let { all -> if (ssa) all.distinctBy { listOf(it.text?.toString(), it.position, it.line, it.bitmap) } else all }.map { q ->
+                val placed = if (q.lineType == androidx.media3.common.text.Cue.LINE_TYPE_NUMBER && q.line == -1f) q.buildUpon().setLine(androidx.media3.common.text.Cue.DIMEN_UNSET, androidx.media3.common.text.Cue.TYPE_UNSET).build() else q
+                if (ssa) ownLooks(placed) else placed
+            },
             c.startTimeUs, c.durationUs,
         ))
     }
-    private class Raised(val parser: androidx.media3.extractor.text.SubtitleParser) : androidx.media3.extractor.text.SubtitleParser {
-        override fun parse(data: ByteArray, offset: Int, length: Int, options: androidx.media3.extractor.text.SubtitleParser.OutputOptions, output: Consumer<androidx.media3.extractor.text.CuesWithTiming>) = parser.parse(data, offset, length, options, raised(output))
+    private fun ownLooks(q: androidx.media3.common.text.Cue): androidx.media3.common.text.Cue {
+        val t = q.text as? android.text.Spanned ?: return q
+        val s = android.text.SpannableString(t)
+        s.getSpans(0, s.length, Any::class.java).forEach { span ->
+            when {
+                span is android.text.style.ForegroundColorSpan || span is android.text.style.BackgroundColorSpan -> s.removeSpan(span)
+                span is android.text.style.StyleSpan && span.style and android.graphics.Typeface.BOLD != 0 -> {
+                    val a = s.getSpanStart(span); val b = s.getSpanEnd(span); val f = s.getSpanFlags(span)
+                    s.removeSpan(span)
+                    if (span.style and android.graphics.Typeface.ITALIC != 0) s.setSpan(android.text.style.StyleSpan(android.graphics.Typeface.ITALIC), a, b, f)
+                }
+            }
+        }
+        return q.buildUpon().setText(s).clearWindowColor().build()
+    }
+    /** A stream's SSA comes a line at a time ("Dialogue: …"), its drawings taken out as a file's are. */
+    private class Raised(val parser: androidx.media3.extractor.text.SubtitleParser, val ssa: Boolean) : androidx.media3.extractor.text.SubtitleParser {
+        override fun parse(data: ByteArray, offset: Int, length: Int, options: androidx.media3.extractor.text.SubtitleParser.OutputOptions, output: Consumer<androidx.media3.extractor.text.CuesWithTiming>) {
+            if (!ssa) return parser.parse(data, offset, length, options, raised(output, false))
+            val clean = withoutDrawings(String(data, offset, length, Charsets.UTF_8)).encodeToByteArray()
+            parser.parse(clean, 0, clean.size, options, raised(output, true))
+        }
         override fun reset() = parser.reset()
         override fun getCueReplacementBehavior() = parser.cueReplacementBehavior
     }
@@ -853,10 +940,11 @@ private object ReadingFactory : androidx.media3.extractor.text.SubtitleParser.Fa
             val bytes = data.copyOfRange(offset, offset + length)
             val text = readText(bytes)
             val mime = when (subtitleKind(text)) { "vtt" -> MimeTypes.TEXT_VTT; "srt" -> MimeTypes.APPLICATION_SUBRIP; "ssa" -> MimeTypes.TEXT_SSA; "ttml" -> MimeTypes.APPLICATION_TTML; else -> null }
-            if (mime == null) { parser.parse(data, offset, length, options, raised(output)); return }
+            if (mime == null) { parser.parse(data, offset, length, options, raised(output, format.sampleMimeType == MimeTypes.TEXT_SSA)); return }
             if (mime != format.sampleMimeType) parser = real.create(format.buildUpon().setSampleMimeType(mime).build())
-            val clean = text.encodeToByteArray()
-            parser.parse(clean, 0, clean.size, options, raised(output))
+            val ssa = mime == MimeTypes.TEXT_SSA
+            val clean = (if (ssa) withoutDrawings(text) else text).encodeToByteArray()
+            parser.parse(clean, 0, clean.size, options, raised(output, ssa))
         }
         override fun reset() = parser.reset()
         override fun getCueReplacementBehavior() = real.getCueReplacementBehavior(format)

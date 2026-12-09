@@ -36,6 +36,7 @@ class BackupTest {
 
     @Test fun keysAndLists() {
         assertEquals(Keys(tmdb = "mine", rd = "theirs"), Keys(tmdb = "mine").filled(Keys(tmdb = "other", rd = "theirs")))
+        assertEquals(Keys(tmdb = "t"), Keys("os", "me", "pw", "sd", "ss", "t", "rd", "ad", "tb").unlocked())
         val k = Kit(repos = listOf(Repo("https://a/", "A"))).merged(Kit(repos = listOf(Repo("https://a", "A"), Repo("https://b", "B")), installed = listOf(Installed(PluginInfo("x", url = "u"), "/p"))))
         assertEquals(listOf("A", "B"), k.repos.map { it.name })
         assertTrue(k.installed.isEmpty())

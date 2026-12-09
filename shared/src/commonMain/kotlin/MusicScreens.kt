@@ -4,6 +4,13 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -28,9 +35,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.graphics.vector.PathParser
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
@@ -40,18 +45,17 @@ import kotlinx.coroutines.launch
 
 /** Music's own signs. */
 object MusicIcons {
-    private fun of(d: String) = ImageVector.Builder("m", 24.dp, 24.dp, 24f, 24f).addPath(PathParser().parsePathString(d).toNodes(), fill = SolidColor(Color.White)).build()
-    val heart = of("M12 20.6 10.6 19.3C5.6 14.8 2.3 11.8 2.3 8.1 2.3 5.1 4.6 2.8 7.6 2.8c1.7 0 3.3.8 4.4 2.1 1.1-1.3 2.7-2.1 4.4-2.1 3 0 5.3 2.3 5.3 5.3 0 3.7-3.3 6.7-8.3 11.2z")
-    val heartLine = of("M16.4 2.8c-1.7 0-3.3.8-4.4 2.1-1.1-1.3-2.7-2.1-4.4-2.1-3 0-5.3 2.3-5.3 5.3 0 3.7 3.3 6.7 8.3 11.2L12 20.6l1.4-1.3c5-4.5 8.3-7.5 8.3-11.2 0-3-2.3-5.3-5.3-5.3zm-4.3 15c-4.7-4.3-7.7-7-7.7-9.7 0-1.9 1.4-3.2 3.2-3.2 1.4 0 2.8.9 3.3 2.2h2.1c.5-1.3 1.9-2.2 3.3-2.2 1.9 0 3.2 1.4 3.2 3.2 0 2.7-3 5.4-7.6 9.7z")
-    val shuffle = of("M10.6 9.2 5.4 4 4 5.4l5.2 5.2zM14.5 4l2 2L4 18.6 5.4 20 18 7.5l2 2V4zm.3 9.4-1.4 1.4 3.1 3.1-2 2H20v-5.5l-2 2z")
-    val repeat = of("M7 7h10v3l4-4-4-4v3H5v6h2zm10 10H7v-3l-4 4 4 4v-3h12v-6h-2z")
-    val repeatOne = of("M7 7h10v3l4-4-4-4v3H5v6h2zm10 10H7v-3l-4 4 4 4v-3h12v-6h-2zm-4-2V9h-1l-2 1v1h1.5v4z")
-    val dots = of("M12 8a2 2 0 1 0 0-4 2 2 0 0 0 0 4zm0 2a2 2 0 1 0 0 4 2 2 0 0 0 0-4zm0 6a2 2 0 1 0 0 4 2 2 0 0 0 0-4z")
-    val queue = of("M3 6h12v2H3zm0 4h12v2H3zm0 4h8v2H3zm14-4v8.2a3 3 0 1 0 2 2.8V12h3v-2z")
-    val words = of("M4 4h16v2H4zm0 4h10v2H4zm0 4h16v2H4zm0 4h10v2H4z")
-    val note = of("M12 3v10.6A4 4 0 1 0 14 17V7h4V3z")
-    val person = of("M12 12a4.5 4.5 0 1 0 0-9 4.5 4.5 0 0 0 0 9zm0 2c-4.4 0-8 2.3-8 5.2V21h16v-1.8c0-2.9-3.6-5.2-8-5.2z")
-    val radio = of("M3.2 6.1 16.6 1l.7 1.9L8.6 6H20a1 1 0 0 1 1 1v13a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V7c0-.4.1-.7.2-.9zM7.5 18a3 3 0 1 0 0-6 3 3 0 0 0 0 6zM14 11v2h5v-2zm0 4v2h5v-2z")
+    val heart = Icons.huge("M2 8.69444C2 13.0348 7.58942 17.858 10.4107 19.9677C11.3601 20.6776 12.6399 20.6776 13.5893 19.9677C16.4106 17.858 22 13.0348 22 8.69444C22 5.82563 19.8947 3.5 17 3.5C15.5 3.5 14 4 12 6C10 4 8.5 3.5 7 3.5C4.10526 3.5 2 5.82563 2 8.69444Z", solid = true) // Favourite
+    val heartLine = Icons.huge("M2 8.69444C2 13.0348 7.58942 17.858 10.4107 19.9677C11.3601 20.6776 12.6399 20.6776 13.5893 19.9677C16.4106 17.858 22 13.0348 22 8.69444C22 5.82563 19.8947 3.5 17 3.5C15.5 3.5 14 4 12 6C10 4 8.5 3.5 7 3.5C4.10526 3.5 2 5.82563 2 8.69444Z") // Favourite
+    val shuffle = Icons.huge("M19.5576 4L20.4551 4.97574C20.8561 5.41165 21.0566 5.62961 20.9861 5.81481C20.9155 6 20.632 6 20.0649 6C18.7956 6 17.2771 5.79493 16.1111 6.4733C15.3903 6.89272 14.8883 7.62517 14.0392 9M3 18H4.58082C6.50873 18 7.47269 18 8.2862 17.5267C9.00708 17.1073 9.50904 16.3748 10.3582 15", "M19.5576 20L20.4551 19.0243C20.8561 18.5883 21.0566 18.3704 20.9861 18.1852C20.9155 18 20.632 18 20.0649 18C18.7956 18 17.2771 18.2051 16.1111 17.5267C15.2976 17.0534 14.7629 16.1815 13.6935 14.4376L10.7038 9.5624C9.63441 7.81853 9.0997 6.9466 8.2862 6.4733C7.47269 6 6.50873 6 4.58082 6H3") // Shuffle
+    val repeat = Icons.huge("M16.3884 3L17.3913 3.97574C17.8393 4.41165 18.0633 4.62961 17.9844 4.81481C17.9056 5 17.5888 5 16.9552 5H9.19422C5.22096 5 2 8.13401 2 12C2 13.4872 2.47668 14.8662 3.2895 16", "M7.61156 21L6.60875 20.0243C6.16074 19.5883 5.93673 19.3704 6.01557 19.1852C6.09441 19 6.4112 19 7.04478 19H14.8058C18.779 19 22 15.866 22 12C22 10.5128 21.5233 9.13383 20.7105 8") // Repeat
+    val repeatOne = Icons.huge("M16.3884 3L17.3913 3.97574C17.8393 4.41165 18.0633 4.62961 17.9844 4.81481C17.9056 5 17.5888 5 16.9552 5H9.19422C5.22096 5 2 8.13401 2 12C2 13.4872 2.47668 14.8662 3.2895 16", "M7.61156 21L6.60875 20.0243C6.16074 19.5883 5.93673 19.3704 6.01557 19.1852C6.09441 19 6.4112 19 7.04478 19H14.8058C18.779 19 22 15.866 22 12C22 10.5128 21.5233 9.13383 20.7105 8", "M13 15L13 9.31633C13 9.05613 12.7178 8.90761 12.52 9.06373L11 10.2636") // RepeatOne01
+    val dots = Icons.huge("M11.9967 12.5V12M11.9967 6.5V6M11.9967 18.5V18M12.9967 12.5C12.9967 11.9477 12.549 11.5 11.9967 11.5C11.4444 11.5 10.9967 11.9477 10.9967 12.5C10.9967 13.0523 11.4444 13.5 11.9967 13.5C12.549 13.5 12.9967 13.0523 12.9967 12.5ZM12.9967 6.5C12.9967 5.94772 12.549 5.5 11.9967 5.5C11.4444 5.5 10.9967 5.94772 10.9967 6.5C10.9967 7.05228 11.4444 7.5 11.9967 7.5C12.549 7.5 12.9967 7.05228 12.9967 6.5ZM12.9967 18.5C12.9967 17.9477 12.549 17.5 11.9967 17.5C11.4444 17.5 10.9967 17.9477 10.9967 18.5C10.9967 19.0523 11.4444 19.5 11.9967 19.5C12.549 19.5 12.9967 19.0523 12.9967 18.5Z") // MoreVertical
+    val queue = Icons.huge("M2 3L20 3", "M2 10L15 10", "M2 17L9 17", "M18.25 19C18.25 20.6569 16.8509 22 15.125 22C13.3991 22 12 20.6569 12 19C12 17.3431 13.3991 16 15.125 16C16.8509 16 18.25 17.3431 18.25 19ZM18.25 19V10C18.6667 10.6 19 13.12 22 13.6") // Playlist03
+    val words = Icons.huge("M3 3H21", "M3 9H11", "M3 15H21", "M3 21H11") // TextAlignLeft
+    val note = Icons.huge("M3 18.5a3.5 3.5 0 1 0 7 0a3.5 3.5 0 1 0 -7 0z", "M15 16a3 3 0 1 0 6 0a3 3 0 1 0 -6 0z", "M10 18.5L10 7C10 6.07655 10 5.61483 10.2635 5.32794C10.5269 5.04106 11.0175 4.9992 11.9986 4.91549C16.022 4.57222 18.909 3.26005 20.3553 2.40978C20.6508 2.236 20.7986 2.14912 20.8993 2.20672C21 2.26432 21 2.4315 21 2.76587V16", "M10 10C15.8667 10 19.7778 7.66667 21 7") // MusicNote03
+    val person = Icons.huge("M20 21.0001C19.713 17.269 16.7289 14.3151 12.995 14.0662L12 13.9999C11.6446 14.0096 11.3134 14.0225 11.0008 14.0378C7.3 14.2192 4.28417 17.3057 4 21.0001", "M8 6.99988a4 4 0 1 0 8 0a4 4 0 1 0 -8 0z") // User
+    val radio = Icons.huge("M2 13C2 9.70017 2 8.05025 2.87868 7.02513C3.75736 6 5.17157 6 8 6H16C18.8284 6 20.2426 6 21.1213 7.02513C22 8.05025 22 9.70017 22 13C22 16.2998 22 17.9497 21.1213 18.9749C20.2426 20 18.8284 20 16 20H8C5.17157 20 3.75736 20 2.87868 18.9749C2 17.9497 2 16.2998 2 13Z", "M6 20V22M18 20V22", "M5 6L19 2", "M9 11H6", "M12 13a3 3 0 1 0 6 0a3 3 0 1 0 -6 0z", "M7.125 15H7M7.25 15C7.25 15.1381 7.13807 15.25 7 15.25C6.86193 15.25 6.75 15.1381 6.75 15C6.75 14.8619 6.86193 14.75 7 14.75C7.13807 14.75 7.25 14.8619 7.25 15Z") // Radio02
 }
 
 /** Corners of music's pictures: near square, as sleeves are. */
@@ -172,7 +176,7 @@ fun SongLine(s: Song, number: Int?, modifier: Modifier = Modifier, onMore: () ->
 
 /** A card of a row: a song, album, artist, playlist, genre or station. */
 @Composable
-private fun MusicCard(name: String, sub: String?, art: String?, w: Dp, round: Boolean, onLong: (() -> Unit)? = null, onClick: () -> Unit) {
+fun MusicCard(name: String, sub: String?, art: String?, w: Dp, round: Boolean, onLong: (() -> Unit)? = null, onClick: () -> Unit) {
     val type = LocalType.current
     val center = if (round) TextAlign.Center else TextAlign.Start
     Column(Modifier.width(w).pressable(10.dp, onLong = onLong, onClick = onClick), horizontalAlignment = if (round) Alignment.CenterHorizontally else Alignment.Start) {
@@ -460,13 +464,29 @@ fun OwnMusicScreen(screen: Screen.OwnMusic, nav: Nav) {
     }
 }
 
-/** Above the tabs while music plays: what it is, play and pause, the next; a touch opens Now Playing. */
+/**
+ * Above the tabs while music plays: what it is, play and pause, a cross that stops it and puts it away; a touch opens Now
+ * Playing. Drawn down, it follows the finger: let go past a third of itself and it slides off and stops, short of that back.
+ */
 @Composable
 fun MiniPlayer(modifier: Modifier = Modifier) {
     val store = LocalStore.current; val p = store.music.player; val type = LocalType.current
     val s = p.now ?: return
     val shape = RoundedCornerShape(10.dp)
-    Box(modifier.widthIn(max = 640.dp).fillMaxWidth().pressable(10.dp) { p.open = true }.clip(shape).background(rememberCoverColour(s.art).value.let { if (it == Ink.base) Ink.raised else it })) {
+    val drop = remember { Animatable(0f) }; val scope = rememberCoroutineScope()
+    var tall by remember { mutableFloatStateOf(1f) }
+    val gone = with(LocalDensity.current) { 160.dp.toPx() }
+    fun away() = scope.launch { drop.animateTo(tall + gone, tween(220)); p.stop() }
+    Box(modifier.widthIn(max = 640.dp).fillMaxWidth()
+        .onSizeChanged { tall = it.height.toFloat().coerceAtLeast(1f) }
+        .graphicsLayer { translationY = drop.value; alpha = (1f - drop.value / (tall + gone)).coerceIn(0f, 1f) }
+        .pointerInput(Unit) {
+            detectVerticalDragGestures(
+                onDragEnd = { if (drop.value > tall / 3) away() else scope.launch { drop.animateTo(0f, spring()) } },
+                onDragCancel = { scope.launch { drop.animateTo(0f, spring()) } },
+            ) { change, dy -> change.consume(); scope.launch { drop.snapTo((drop.value + dy).coerceAtLeast(0f)) } }
+        }
+        .pressable(10.dp) { p.open = true }.clip(shape).background(rememberCoverColour(s.art).value.let { if (it == Ink.base) Ink.raised else it })) {
         Row(Modifier.fillMaxWidth().padding(start = 8.dp, end = 4.dp, top = 8.dp, bottom = 8.dp), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
             Art(s.title, s.art, 42.dp, round = s.live, radius = 4.dp)
             Column(Modifier.weight(1f)) {
@@ -476,6 +496,7 @@ fun MiniPlayer(modifier: Modifier = Modifier) {
             val liked = store.music.saved.likes(s)
             if (!s.live) Tap(if (liked) MusicIcons.heart else MusicIcons.heartLine, liked, 20.dp) { store.music.like(s) }
             Box(Modifier.pressable(20.dp) { p.toggle() }.size(44.dp), Alignment.Center) { if (p.buffering && p.playing) Busy(Modifier.width(30.dp)) else Icon(if (p.playing) Icons.pause else Icons.play, 24.dp) }
+            Tap(Icons.close, size = 18.dp, said = tr("Stop")) { away() }
         }
         // How far in, a hairline along its foot from edge to edge.
         val part = if (s.live || p.durationMs <= 0) 0f else (p.positionMs.toFloat() / p.durationMs).coerceIn(0f, 1f)

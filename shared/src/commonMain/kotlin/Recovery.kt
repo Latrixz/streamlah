@@ -12,6 +12,20 @@ fun reachOf(code: Int, kind: String?): Reach = when {
     else -> Reach.No
 }
 
+/**
+ * Whether to go on from a stream whose picture hasn't shown after [waitedMs], as a failure does. Its own server didn't answer,
+ * is gone or gave a page, and nothing has come ([answered]: a length or bytes in hand): after 8 s. Nothing at all has come while
+ * another stream's server is known to answer ([othersAnswer]): after 20 s. Otherwise after 90 s, as a slow proxy's playlists
+ * come one at a time and can take most of a minute.
+ */
+fun giveUp(waitedMs: Long, answered: Boolean, own: Reach?, othersAnswer: Boolean): Boolean = when {
+    waitedMs >= 90_000 -> true
+    answered -> false
+    own == Reach.No || own == Reach.Gone || own == Reach.Page -> waitedMs >= 8_000
+    othersAnswer -> waitedMs >= 20_000
+    else -> false
+}
+
 /** One way to play: a stream, and whether the processor decodes it instead of the video chip. */
 data class Attempt(val stream: Int, val software: Boolean)
 
@@ -37,7 +51,11 @@ fun nextAttempt(streams: List<Stream>, failed: Attempt, why: Failure, tried: Set
         return streams.indices.map { Attempt(it, false) }.firstOrNull(::fresh)
     }
     val after = (failed.stream + 1 until streams.size) + (0 until failed.stream)
-    return after.map { Attempt(it, failed.software) }.firstOrNull { a -> fresh(a) && tried.none { it.stream == a.stream } }
+    // A server that failed fails its other streams too (StreamPlay's FrameX: eleven on one that answers 503): those of
+    // another go first, and its own are tried only when nothing else is left.
+    val down = (tried + failed).mapNotNull { streams.getOrNull(it.stream)?.url?.let(::hostOf) }.filter { it.isNotEmpty() }.toSet()
+    val untried = after.map { Attempt(it, failed.software) }.filter { a -> fresh(a) && tried.none { it.stream == a.stream } }
+    return untried.firstOrNull { hostOf(streams[it.stream].url) !in down } ?: untried.firstOrNull()
 }
 
 /** Episodes in pages a person can step through: 1-100, 101-200 … */

@@ -65,7 +65,7 @@ class MangaRuntime private constructor(private val host: Any) {
         override fun findLibrary(name: String): String? = (app as? BaseDexClassLoader)?.findLibrary(name)
 
         companion object {
-            val OWN = listOf("eu.kanade.tachiyomi.", "tachiyomi.", "mihon.", "com.streamlah.manga.", "kotlinx.serialization.", "rx.", "uy.kohesive.", "kotlinx.coroutines.", "okhttp3.", "okio.", "org.jsoup.", "com.squareup.zstd.", "org.brotli.")
+            val OWN = listOf("eu.kanade.tachiyomi.", "tachiyomi.", "mihon.", "com.streamlah.manga.", "kotlinx.serialization.", "rx.", "uy.kohesive.", "kotlinx.coroutines.", "okhttp3.", "okio.", "org.jsoup.", "com.squareup.zstd.", "org.brotli.", "fi.iki.elonen.", "aniyomi.")
         }
     }
 }

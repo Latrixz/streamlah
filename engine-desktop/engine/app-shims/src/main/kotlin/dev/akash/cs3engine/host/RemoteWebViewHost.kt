@@ -138,6 +138,8 @@ object RemoteWebViewHost : WebViewHost {
         fullScreen: Boolean = false,
         serve: Map<String, String>? = null,
         answering: Map<String, List<String>> = emptyMap(),
+        /** No screen holds it (an extension's own browser): loaded out of sight, and closed by the app when open too long. */
+        hidden: Boolean = false,
     ): Long {
         val rid = ids.incrementAndGet()
         val op = mutableMapOf<String, Any?>(
@@ -149,6 +151,7 @@ object RemoteWebViewHost : WebViewHost {
         // A page of the extension's own files: the app serves its folder (Phase 7c's §6).
         if (serve != null) op["serve"] = serve
         if (answering.isNotEmpty()) op["answering"] = answering
+        if (hidden) op["hidden"] = true
         send(rid, op)
         return rid
     }

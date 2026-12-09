@@ -31,13 +31,15 @@ dependencies {
     implementation("org.jsoup:jsoup:1.21.2")
     implementation("uy.kohesive.injekt:injekt-core:1.16.1")
     implementation("io.reactivex:rxjava:1.3.8")
+    // Aniyomi's HttpServer, which some anime extensions serve their videos through.
+    implementation("org.nanohttpd:nanohttpd:2.3.1")
     // The app's, shared: Android's own settings screens.
     implementation("androidx.preference:preference-ktx:1.2.1")
     androidTestImplementation("androidx.test:runner:1.7.0")
     androidTestImplementation("junit:junit:4.13.2")
 }
 /** Groups whose classes the runtime DEX carries; Kotlin itself and AndroidX stay the app's. */
-val ownGroups = setOf("org.jetbrains.kotlinx", "com.squareup.okhttp3", "com.squareup.okio", "com.squareup.zstd", "org.jsoup", "io.reactivex", "uy.kohesive.injekt", "org.brotli")
+val ownGroups = setOf("org.jetbrains.kotlinx", "com.squareup.okhttp3", "com.squareup.okio", "com.squareup.zstd", "org.jsoup", "io.reactivex", "uy.kohesive.injekt", "org.brotli", "org.nanohttpd")
 val mangaDex = files(provider {
     configurations.getByName("releaseRuntimeClasspath").incoming.artifactView {
         attributes { attribute(Attribute.of("artifactType", String::class.java), "android-classes-jar") }

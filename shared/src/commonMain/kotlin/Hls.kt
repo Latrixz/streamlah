@@ -87,3 +87,46 @@ internal suspend fun hlsPlan(url: String, most: Int, wants: (String, String) -> 
     writes["index.m3u8"] = "#EXTM3U\n" + lines.joinToString("") { "$it\n" } + inf + "\nv.m3u8\n"
     return HlsPlan(todo, writes)
 }
+
+/** A piece of a kept list, and how it is opened: the key's file and the IV, where it is locked (AES-128). */
+internal class JoinPiece(val name: String, val key: String?, val iv: ByteArray?)
+/** What a list kept in a folder comes to as one file: where its picture begins ([init], fMP4's), its pieces in order, and its subtitles' pieces by language. */
+internal class HlsJoin(val init: JoinPiece?, val pieces: List<JoinPiece>, val texts: List<Pair<String, List<String>>>)
+/** Its pieces' names: a list's ("v", "r0"…), their kind (s, k, i) and number. */
+internal val pieceName = Regex("^(v|r\\d+)[ski]\\d+$")
+/** How a list kept here ([read]: a list's text by its name) becomes one file; null where it can't without a muxer: its sound kept apart from its picture, or its picture beginning more than once. */
+internal fun hlsJoin(read: (String) -> String?): HlsJoin? {
+    val index = read("index.m3u8") ?: return null
+    val video: String; val texts: List<Pair<String, List<String>>>
+    if ("#EXT-X-STREAM-INF" in index) {
+        val r = renditions(index)
+        if (r.any { it.type == "AUDIO" }) return null
+        video = read(variants(index).firstOrNull()?.url ?: return null) ?: return null
+        texts = r.filter { it.type == "SUBTITLES" }.mapNotNull { x -> read(x.url)?.let { t -> x.language.ifEmpty { "text" } to t.lines().map { it.trim() }.filter { it.isNotEmpty() && !it.startsWith("#") } } }
+    } else { video = index; texts = emptyList() }
+    var seq = 0L; var n = 0L; var key: String? = null; var iv: ByteArray? = null; var init: JoinPiece? = null
+    val pieces = ArrayList<JoinPiece>()
+    // Where no IV is given, a piece's is its number in the list (big-endian, 16 bytes).
+    fun numbered(x: Long) = ByteArray(16) { i -> if (i < 8) 0 else (x shr (8 * (15 - i))).toByte() }
+    fun hex(s: String) = s.removePrefix("0x").removePrefix("0X").padStart(32, '0').takeLast(32).chunked(2).map { it.toInt(16).toByte() }.toByteArray()
+    for (raw in video.lines()) {
+        val l = raw.trim()
+        when {
+            l.startsWith("#EXT-X-MEDIA-SEQUENCE:") -> seq = l.substringAfter(':').trim().toLongOrNull() ?: 0
+            l.startsWith("#EXT-X-KEY") -> { val a = attributes(l); if (a["METHOD"] == "NONE") { key = null; iv = null } else { key = a["URI"] ?: return null; iv = a["IV"]?.let { runCatching { hex(it) }.getOrNull() ?: return null } } }
+            l.startsWith("#EXT-X-MAP") -> { val u = attributes(l)["URI"] ?: return null; if (init != null && init.name != u) return null; if (init == null) init = JoinPiece(u, key, iv ?: numbered(seq + n)) }
+            l.isEmpty() || l.startsWith("#") -> {}
+            else -> { pieces += JoinPiece(l, key, iv ?: numbered(seq + n)); n++ }
+        }
+    }
+    return if (pieces.isEmpty()) null else HlsJoin(init, pieces, texts)
+}
+/** WebVTT pieces as one file: each one's header (WEBVTT, X-TIMESTAMP-MAP) left out but the first's word. */
+internal fun joinVtt(parts: List<String>): String = buildString {
+    append("WEBVTT\n\n")
+    for (t in parts) {
+        val s = t.replace("\r\n", "\n").trimStart('﻿')
+        val body = if (s.startsWith("WEBVTT")) s.substringAfter("\n\n", "") else s
+        if (body.isNotBlank()) append(body.trim('\n')).append("\n\n")
+    }
+}

@@ -61,8 +61,9 @@ class JvmPagesTest {
             fullScreen: Boolean,
             serve: Map<String, String>?,
             answering: Map<String, List<String>>,
+            hidden: Boolean,
         ): Long {
-            opened += listOf(session, node, url, headers, userAgent, interfaces, fullScreen, serve, answering)
+            opened += listOf(session, node, url, headers, userAgent, interfaces, fullScreen, serve, answering, hidden)
             return ++next
         }
 
@@ -182,21 +183,66 @@ class JvmPagesTest {
     }
 
     @Test
-    fun `a WebView no screen holds loads nothing, however it's driven`() {
-        val headless = onMain { WebView(Context()).apply { loadUrl("https://scraper.test/") } }
-        var answer: String? = null
-        onMain {
-            headless.reload()
-            headless.evaluateJavascript("document.cookie") { answer = it }
-        }
+    fun `a WebView in a window that isn't on screen loads nothing`() {
+        // A background window's page: parked, or kept behind Support.
+        lateinit var view: WebView
+        onMain { Dialog(Context()).apply { setContentView(pageView().also { view = it }) }.show() }
         drainMain()
-        // A background window's page isn't on screen either: parked, or kept behind Support.
-        onMain { Dialog(Context()).apply { setContentView(pageView()) }.show() }
+        var answer: String? = null
+        onMain { view.evaluateJavascript("document.cookie") { answer = it } }
         drainMain()
         Thread.sleep(200)
         drainMain()
         assertEquals("null", answer)
-        assertTrue(bridge.opened.isEmpty(), "no page for a WebView no screen holds: ${bridge.opened}")
+        assertTrue(bridge.opened.isEmpty(), "no page for a WebView in a window not on screen: ${bridge.opened}")
+    }
+
+    @Test
+    fun `a WebView no window holds gets a hidden page - its requests, scripts and reloads go through it, and it holds the engine's clock until destroyed`() {
+        val clock = dev.akash.cs3engine.host.BrokerClock.shared
+        val before = clock.running()
+        lateinit var view: WebView
+        onMain { view = WebView(Context()).apply { webViewClient = Client(); loadUrl("https://player.test/watch/1", mapOf("Referer" to "https://player.test/")) } }
+        waitFor { bridge.opened.isNotEmpty() }
+        val opened = bridge.opened.single()
+        assertEquals(listOf(-1, -1, "https://player.test/watch/1", mapOf("Referer" to "https://player.test/")), opened.take(4))
+        assertEquals(true, opened[9], "opened hidden")
+        assertEquals(false, opened[6], "never full screen")
+        pages.event(101, event("""{"type": "request", "url": "https://cdn.test/master.m3u8", "method": "GET"}"""))
+        waitFor { heard.any { it.startsWith("request GET https://cdn.test/master.m3u8") } }
+        bridge.answer = "\"ready\""
+        var answer: String? = null
+        onMain { view.evaluateJavascript("document.readyState") { answer = it } }
+        waitFor { answer != null }
+        assertEquals("\"ready\"", answer)
+        onMain { view.reload() }
+        assertEquals(listOf("https://player.test/watch/1"), bridge.navigated)
+        Thread.sleep(150)
+        assertTrue(clock.running() - before < 100, "the clock stands still while the hidden page is open")
+        onMain { view.destroy() }
+        waitFor { bridge.closed == listOf(101L) }
+        Thread.sleep(150)
+        assertTrue(clock.running() - before >= 100, "and runs again once it's gone")
+    }
+
+    @Test
+    fun `a hidden page the app closed gives the clock back, and isn't opened again but by the extension's next load`() {
+        val clock = dev.akash.cs3engine.host.BrokerClock.shared
+        lateinit var view: WebView
+        onMain { view = WebView(Context()).apply { loadUrl("https://player.test/watch/2") } }
+        waitFor { bridge.opened.isNotEmpty() }
+        pages.event(101, event("""{"type": "closed"}"""))
+        drainMain()
+        val at = clock.running()
+        Thread.sleep(120)
+        assertTrue(clock.running() - at >= 100, "the clock runs again")
+        onMain { view.evaluateJavascript("1") {} }
+        drainMain()
+        assertEquals(1, bridge.opened.size)
+        onMain { view.loadUrl("https://player.test/watch/3") }
+        waitFor { bridge.opened.size == 2 }
+        onMain { view.destroy() }
+        drainMain()
     }
 
     @Test

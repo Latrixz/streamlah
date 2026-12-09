@@ -5,7 +5,8 @@ import kotlinx.serialization.Serializable
 
 @Serializable @Immutable
 data class Repo(val url: String, val name: String, val iconUrl: String? = null, val plugins: List<PluginInfo> = emptyList(), /** What the list says it is. */ val description: String? = null,
-    /** Of Tachiyomi (Mihon) manga extensions. */ val manga: Boolean = false, /** Of SkyStream's plugins. */ val sky: Boolean = false, /** Of LNReader's plugins (novels). */ val novel: Boolean = false)
+    /** Of Tachiyomi (Mihon) manga extensions, or Aniyomi's anime ones ([anime]): the manga host runs both. */ val manga: Boolean = false, /** Of SkyStream's plugins. */ val sky: Boolean = false, /** Of LNReader's plugins (novels). */ val novel: Boolean = false,
+    /** Of Aniyomi's anime extensions. */ val anime: Boolean = false)
 
 @Serializable @Immutable
 data class PluginInfo(
@@ -13,13 +14,15 @@ data class PluginInfo(
     val description: String? = null, val language: String? = null, val iconUrl: String? = null, val tvTypes: List<String>? = null,
     /** For adults, as its list says (manga extensions). */ val nsfw: Boolean = false,
     /** A manga extension's build for computers and iPhones (keiyoushi's .jar). */ val jar: String? = null,
+    /** One of Aniyomi's anime extensions: an .apk the manga host runs everywhere (made JVM classes on computers and iPhones). */ val anime: Boolean = false,
 )
 
 /** A provider of an installed plugin, as last seen: shown before the engine runs. */
 @Serializable @Immutable
 data class Source(val name: String, val plugin: String, val lang: String? = null, val hasMainPage: Boolean = false, val sections: List<String> = emptyList(), val iconUrl: String? = null, val types: List<String> = emptyList(), /** A Stremio add-on's address. */ val addon: String? = null,
-    /** A Tachiyomi (Mihon) source's id. */ val manga: String? = null, /** What its pictures are asked with. */ val headers: Map<String, String>? = null,
-    /** A SkyStream plugin's. */ val sky: Boolean = false, /** One of the person's own media servers, by its id. */ val server: String? = null, /** An LNReader plugin's (novels). */ val novel: Boolean = false) {
+    /** A Tachiyomi (Mihon) source's id, or an Aniyomi one's ([anime]). */ val manga: String? = null, /** What its pictures are asked with. */ val headers: Map<String, String>? = null,
+    /** A SkyStream plugin's. */ val sky: Boolean = false, /** One of the person's own media servers, by its id. */ val server: String? = null, /** An LNReader plugin's (novels). */ val novel: Boolean = false,
+    /** An Aniyomi source's: its titles are played, not read. */ val anime: Boolean = false) {
     val id get() = "$plugin/$name"
 }
 
@@ -37,10 +40,10 @@ fun listAddresses(input: String, sky: Boolean = false): List<String> {
     fun home(u: String) = Regex("^https?://(localhost|10\\.|127\\.|192\\.168\\.|172\\.(1[6-9]|2\\d|3[01])\\.|[^/]+\\.local[:/])").containsMatchIn(u)
     // A list is code the app runs: never over plain http, but for one's own network.
     fun safe(u: String) = (if ("://" in u) u else if (home("http://$u")) "http://$u" else "https://$u").let { if (it.startsWith("http://") && !home(it)) "https://" + it.removePrefix("http://") else it }
-    // Mihon's and Tachiyomi's links to a list of manga extensions.
+    // Mihon's and Tachiyomi's links to a list of manga extensions, and Aniyomi's (and its forks') to one of anime extensions.
     // LNReader's link to a list of its plugins.
     Regex("^lnreader://repo/add\\?url=(.+)$", RegexOption.IGNORE_CASE).find(t)?.let { m -> return listAddresses(m.groupValues[1].replace("%3A", ":").replace("%2F", "/")) }
-    Regex("^(tachiyomi|mihon)://add-repo\\?url=(.+)$").find(t)?.let { m -> return listAddresses(m.groupValues[2].replace("%3A", ":").replace("%2F", "/")) }
+    Regex("^(tachiyomi|mihon|aniyomi|animetail|anikku)://add-repo\\?url=(.+)$").find(t)?.let { m -> return listAddresses(m.groupValues[2].replace("%3A", ":").replace("%2F", "/")) }
     Regex("^skystream://(.+)$", RegexOption.IGNORE_CASE).find(t)?.let { m -> return listAddresses("https://" + m.groupValues[1].removePrefix("https://").removePrefix("http://")) }
     val link = Regex("^(cloudstreamrepo://|https?://cs\\.repo/\\??)").find(t)
     if (link != null) return listOf(safe(t.substring(link.range.last + 1)))
@@ -55,7 +58,7 @@ fun listAddresses(input: String, sky: Boolean = false): List<String> {
     return listOf(safe(t))
 }
 
-/** A list of Tachiyomi (Mihon) manga extensions, by its address. */
+/** A list of Tachiyomi (Mihon) manga extensions, or of Aniyomi's anime ones (named alike), by its address. */
 fun isMangaList(url: String) = url.substringBefore('?').let { it.endsWith(".pb") || it.endsWith("/index.min.json") }
 
 @Serializable @Immutable
@@ -81,7 +84,11 @@ fun dubTag(dub: List<String>?): String? = listOfNotNull("DUB".takeIf { dub?.cont
     val label get() = name?.takeIf { it.isNotBlank() } ?: number?.let { tr("Episode {1}", it) } ?: tr("Play")
 }
 
-@Immutable data class Person(val name: String, val picture: String?, val role: String?)
+/** One of a title's cast; [id] is TMDB's, where the title is TMDB's; [voice], who speaks for [name] where that is a character. */
+@Immutable data class Person(val name: String, val picture: String?, val role: String?, val id: String? = null, val voice: String? = null) {
+    /** The one who played it. */
+    val actor get() = voice ?: name
+}
 
 @Immutable data class Details(
     val title: Title, val plot: String?, val background: String?, val tags: List<String>, val minutes: Int?,
@@ -89,13 +96,17 @@ fun dubTag(dub: List<String>?): String? = listOfNotNull("DUB".takeIf { dub?.cont
     val status: String? = null, val airsNext: Boolean = false, val ids: Map<String, String> = emptyMap(),
     /** Who it is for, as its country rates it ("TV-MA", "M18", "PG-13"); its logo, the name as drawn for it. Where the source says. */
     val rating: String? = null, val logo: String? = null,
+    /** Its trailers where its source names them: YouTube's pages, or videos' own addresses. */
+    val trailers: List<String> = emptyList(),
 ) {
     /** The source says it is over, and announces nothing more. */
     val ended get() = status == "Completed" && !airsNext
 }
 
 @Serializable @Immutable data class Stream(val name: String, val url: String, val quality: Int, val type: String, val headers: Map<String, String>, val drm: Boolean,
-    /** A torrent's file, by its name, where the add-on says which. */ val file: String? = null)
+    /** A torrent's file, by its name, where the add-on says which. */ val file: String? = null,
+    /** Its sound in files of their own, beside the picture (Aniyomi's audio tracks), asked with the same headers. */ val audio: List<AudioFile> = emptyList())
+@Serializable @Immutable data class AudioFile(val lang: String, val url: String)
 /**
  * A name as a site wrote it for its own page: "English &nbsp; <i class="fa fa-check"></i> 5" becomes "English 5".
  * Tags go, the commonest entities are read, and spaces are tidied.
@@ -118,7 +129,9 @@ data class Progress(val title: Title, val data: String, val episode: String? = n
     val season: Int? = null, val number: Int? = null, val art: String? = null,
     val caughtUp: Boolean = false, val newEpisode: Boolean = false, val statusKnown: Boolean = false, val checkedAt: Long = 0,
     /** A manga's page taller than the screen: how far down it (0 to 1) it was left. */
-    val within: Float = 0f)
+    val within: Float = 0f,
+    /** The title's own wide picture (its page's background), beside [art], the episode's, which comes first where there is one. */
+    val backdrop: String? = null)
 
 @Serializable
 data class Saved(
@@ -147,4 +160,8 @@ data class Saved(
     val music: MusicSaved = MusicSaved(),
     /** Lists of music sources added by address, and the sources turned on from them. */
     val musicLists: List<MusicList> = emptyList(), val musicPlugins: List<MusicPlugin> = emptyList(),
+    /** This device's own name for what it counts of watching ([watched]): made here, never taken from a backup. */
+    val here: String = "",
+    /** How long each profile has watched, in milliseconds, by "profile|device": each device counts its own, so none overwrites another's. */
+    val watched: Map<String, Long> = emptyMap(),
 )

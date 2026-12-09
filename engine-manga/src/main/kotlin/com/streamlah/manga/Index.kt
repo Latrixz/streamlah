@@ -12,7 +12,8 @@ import java.util.zip.GZIPInputStream
 
 /**
  * A list of manga extensions: Mihon's index.pb (gzipped protobuf, as Mihon's NetworkExtensionStore), or the older
- * index.min.json beside it. Given back as JSON the app reads alike.
+ * index.min.json beside it. Given back as JSON the app reads alike. Aniyomi's lists of anime extensions are of the same
+ * forms and names: they are told apart by their packages ("anime": true).
  */
 internal object Index {
     @Serializable class Store(
@@ -37,11 +38,12 @@ internal object Index {
 
     fun read(client: OkHttpClient, url: String): JsonElement {
         val bytes = get(client, url)
-        if (url.substringBefore('?').endsWith(".json")) return fromJson(url, bytes.decodeToString())
+        if (url.substringBefore('?').endsWith(".json")) return fromJson(url, bytes.decodeToString(), about(client, url))
         val store = proto.decodeFromByteArray<Store>(unpacked(bytes))
         val list = store.extensionList ?: store.extensionListUrl?.let { proto.decodeFromByteArray<Extensions>(unpacked(get(client, it))) } ?: Extensions()
         return buildJsonObject {
             put("name", store.name.ifEmpty { url }); put("icon", store.iconUrl); put("website", store.contact?.website)
+            if (list.extensions.any { isAnime(it.packageName) }) put("anime", true)
             putJsonArray("extensions") {
                 list.extensions.forEach { e ->
                     val langs = e.sources.map { it.language }.toSet()
@@ -58,16 +60,24 @@ internal object Index {
     }
 
     /** The older list: index.min.json, with apk names beside it in apk/. */
-    private fun fromJson(url: String, text: String): JsonElement {
+    /** What repo.json beside the list says of it (its name, its site), where there is one. */
+    private fun about(client: OkHttpClient, url: String): JsonObject? = runCatching {
+        Json.parseToJsonElement(get(client, url.substringBeforeLast('/') + "/repo.json").decodeToString()).jsonObject["meta"]?.jsonObject
+    }.getOrNull()
+
+    private fun fromJson(url: String, text: String, about: JsonObject? = null): JsonElement {
         val base = url.substringBeforeLast('/')
+        val all = Json.parseToJsonElement(text).jsonArray
         return buildJsonObject {
-            put("name", url.substringAfter("://").substringBefore('/'))
+            put("name", about?.get("name")?.jsonPrimitive?.contentOrNull ?: url.substringAfter("://").substringBefore('/'))
+            about?.get("website")?.jsonPrimitive?.contentOrNull?.let { put("website", it) }
+            if (all.any { isAnime((it as? JsonObject)?.get("pkg")?.jsonPrimitive?.contentOrNull ?: "") }) put("anime", true)
             putJsonArray("extensions") {
-                Json.parseToJsonElement(text).jsonArray.forEach { x ->
+                all.forEach { x ->
                     val o = x.jsonObject
                     fun s(k: String) = o[k]?.jsonPrimitive?.contentOrNull
                     addJsonObject {
-                        put("name", s("name")?.removePrefix("Tachiyomi: ")); put("package", s("pkg")); put("apk", "$base/apk/${s("apk")}")
+                        put("name", s("name")?.removePrefix("Tachiyomi: ")?.removePrefix("Aniyomi: ")); put("package", s("pkg")); put("apk", "$base/apk/${s("apk")}")
                         put("icon", "$base/icon/${s("pkg")}.png"); put("version", o["code"]?.jsonPrimitive?.longOrNull ?: 0); put("versionName", s("version"))
                         put("nsfw", o["nsfw"]?.jsonPrimitive?.intOrNull == 1); put("lang", s("lang"))
                     }
@@ -75,6 +85,9 @@ internal object Index {
             }
         }
     }
+
+    /** Aniyomi's packages: eu.kanade.tachiyomi.animeextension.en.allanime. */
+    fun isAnime(pkg: String) = pkg.startsWith("eu.kanade.tachiyomi.animeextension.")
 
     private fun get(client: OkHttpClient, url: String): ByteArray =
         client.newCall(Request.Builder().url(url).build()).execute().use { r -> if (!r.isSuccessful) error("HTTP ${r.code}"); r.body.bytes() }

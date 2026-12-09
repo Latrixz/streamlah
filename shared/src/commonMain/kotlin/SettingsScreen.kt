@@ -22,18 +22,16 @@ import kotlinx.coroutines.withContext
 import androidx.compose.foundation.text.input.clearText
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.focus.onFocusChanged
-import androidx.compose.ui.zIndex
 import androidx.compose.ui.unit.sp
 
-enum class Part(val word: String) { Player("Player"), Sync("Sync"), Trackers("Trackers"), Watching("Watching and history"), Downloads("Downloads"), Services("Services and keys"), Appearance("Appearance"), Network("Network"), Advanced("Advanced"), Logs("Logs"), Licences("Licences"), Servers("Media servers"), Backup("Backup and restore"), Live("Live TV"), Novels("Novel reader"), Tabs("Navigation bar"); val label get() = tr(word) }
+enum class Part(val word: String) { Player("Player"), Sync("Sync"), Trackers("Trackers"), Watching("Watching and history"), Downloads("Downloads"), Services("Services and keys"), Appearance("Appearance"), Network("Network"), Advanced("Advanced"), Logs("Logs"), Licences("Licences"), Servers("Media servers"), Backup("Backup and restore"), Live("Live TV"), Novels("Novel reader"), Manga("Manga reader"), Tabs("Navigation bar"), TitlePage("Title page"); val label get() = tr(word) }
 
 private val licences = listOf(
     "TMDB" to "This product uses the TMDB API but is not endorsed or certified by TMDB", "AniList" to "Anime titles and pictures",
     "SkyStream's CloudStream engine, by Akash" to "GPL-3.0", "CloudStream" to "GPL-3.0", "NextLib" to "GPL-3.0", "FFmpeg" to "LGPL-2.1", "TorrServer" to "GPL-3.0", "anacrolix/torrent" to "MPL-2.0", "mpv" to "LGPL", "OpenJDK" to "GPL-2.0 WITH Classpath-exception-2.0", "openjdk-mobile ios-tools" to "AGPL-3.0", "libffi" to "MIT", "NewPipeExtractor" to "GPL-3.0", "Media3" to "Apache-2.0", "Compose and Compose Multiplatform" to "Apache-2.0",
     "Kotlin, coroutines, serialization" to "Apache-2.0", "OkHttp and Okio" to "Apache-2.0", "Coil" to "Apache-2.0", "NiceHttp" to "Apache-2.0", "Jackson" to "Apache-2.0", "Gson" to "Apache-2.0", "jsoup" to "MIT", "AndroidX" to "Apache-2.0", "smbj" to "Apache-2.0", "Bouncy Castle" to "MIT",
     "cheerio, htmlparser2, dayjs, noble-ciphers" to "MIT", "edge-tts (its Read aloud stamp, ported)" to "LGPL-3.0",
-    "Bricolage Grotesque" to "OFL-1.1", "Figtree" to "OFL-1.1",
+    "Bricolage Grotesque" to "OFL-1.1", "Figtree" to "OFL-1.1", "Hugeicons (the free set)" to "MIT",
 )
 
 /** The first page: where everything is, with what it is set to now, in groups of lines each with its picture. */
@@ -57,8 +55,8 @@ fun SettingsScreen(nav: Nav) {
         item { Txt(tr("Settings"), type.hero, Modifier.padding(start = 4.dp, bottom = 6.dp)) }
         group(tr("Profile")) {
             row { e: End ->
-                Row(Modifier.lineOf(e).then(mark("Profile", true)).fillMaxWidth().pressable(18.dp) { nav.setting = tr("Profile"); nav.push(Screen.Profiles) }.background(Ink.raised, e.shape).padding(horizontal = 14.dp, vertical = 14.dp), Arrangement.spacedBy(14.dp), Alignment.CenterVertically) {
-                    Box(Modifier.avatarSpot(nav.flight, true)) { Avatar(store.profile.avatar, 52.dp) }
+                Row(Modifier.lineOf(e).then(mark("Profile", true)).fillMaxWidth().pressable(18.dp, inside = e.shape) { nav.setting = tr("Profile"); nav.push(Screen.Profiles) }.background(Ink.raised, e.shape).padding(horizontal = 14.dp, vertical = 14.dp), Arrangement.spacedBy(14.dp), Alignment.CenterVertically) {
+                    Box(Modifier.avatarSpot(nav.flight, true)) { Avatar(store.profile, 52.dp) }
                     Column(Modifier.weight(1f)) { Txt(store.profile.label, type.row, maxLines = 1); Txt(tr("Switch, add or edit profiles"), type.small, Modifier.padding(top = 3.dp)) }
                     Icon(Icons.forward, 16.dp, Ink.mute)
                 }
@@ -68,20 +66,15 @@ fun SettingsScreen(nav: Nav) {
             row { e: End -> SettingLine(Icons.chat, Hue.pink, tr("Watch party"), e, store.party.code?.let { prettyParty(it) } ?: tr("Off"), tr("Watch in step with others, each on their own device"), on = store.party.active, modifier = if (nav.setting == "Watch party") Modifier.focusRequester(nav.entry) else Modifier) { nav.setting = tr("Watch party"); nav.partyPlay = null; nav.party = PartyView.Room } }
         }
         group(tr("Extensions")) {
-            val isManga = { i: Installed -> i.info.tvTypes == listOf(MangaParts.KIND) }
-            val isSky = { i: Installed -> i.sources.any { it.sky } }
-            val isNovel = { i: Installed -> i.sources.any { it.novel } }
-            val mine = store.saved.installed.count { !isManga(it) && !isSky(it) && !isNovel(it) }; val newer = store.updates
-            go(Icons.puzzle, Hue.blue, "CloudStream", if (newer > 0) tr("{1} to update", newer) else if (mine > 0) tr("{1} added", mine) else null, tr("Lists of extensions, by address or short code")) { Screen.Extensions(Kind.CloudStream) }
-            go(Icons.sources, Hue.violet, tr("Stremio add-ons"), store.saved.addons.size.let { if (it > 0) tr("{1} added", it) else null }, tr("Catalogs, streams and subtitles")) { Screen.Extensions(Kind.Stremio) }
-            if (store.platform.reads) store.saved.installed.count(isManga).let { n -> go(Icons.book, Hue.orange, tr("Manga"), if (n > 0) tr("{1} added", n) else null, tr("Mihon and Tachiyomi extensions, by the address of their list")) { Screen.Extensions(Kind.Manga) } }
-            store.saved.installed.count(isNovel).let { n -> go(Icons.book, Hue.amber, tr("Novels"), if (n > 0) tr("{1} added", n) else null, tr("Light novels and web novels, from LNReader's plugins")) { Screen.Extensions(Kind.Novels) } }
-            store.saved.installed.count(isSky).let { n -> go(Icons.puzzle, Hue.teal, "SkyStream", if (n > 0) tr("{1} added", n) else null, tr("SkyStream's plugins, by the address or short code of their list")) { Screen.Extensions(Kind.SkyStream) } }
-            go(Icons.search, Hue.green, "Nuvio", store.saved.nuvio.sumOf { l -> l.scrapers.count { l.on(it) } }.let { if (it > 0) tr("{1} on", it) else null }, tr("Scripts that find streams for films and series")) { Screen.Extensions(Kind.Nuvio) }
+            go(Icons.compass, Hue.green, tr("Discover"), null, tr("Every extension there is, from each kind's own lists, to install with one press")) { Screen.Extensions() }
+            // Every kind in one: their chips are on the page itself.
+            val added = store.saved.installed.size + store.saved.addons.size + store.saved.nuvio.size
+            go(Icons.puzzle, Hue.blue, tr("Installed"), if (store.updates > 0) tr("{1} to update", store.updates) else if (added > 0) tr("{1} added", added) else null, tr("CloudStream, Stremio, Aniyomi, SkyStream, Nuvio, manga and novels")) { Screen.Extensions(if (store.updates > 0) null else Kind.CloudStream).also { if (store.updates > 0) it.tab = Pane.Updates } }
             go(Icons.server, Hue.slate, tr("Media servers"), store.saved.servers.size.let { if (it > 0) tr("{1} added", it) else null }, tr("Your own collection: Jellyfin, Emby, Plex, or folders on your NAS")) { Screen.Setting(Part.Servers) }
         }
-        group(tr("Watching")) {
+        group(tr("Watching and reading")) {
             go(Icons.play, Hue.red, tr("Player"), null, tr("Playing, quality, sound, subtitles and skipping")) { Screen.Setting(Part.Player) }
+            go(Icons.picture, Hue.teal, tr("Manga reader"), null, tr("How pages fit and look, and how they turn")) { Screen.Setting(Part.Manga) }
             go(Icons.book, Hue.amber, tr("Novel reader"), null, tr("Text, paper, and the voice that reads aloud")) { Screen.Setting(Part.Novels) }
             go(Icons.tv, Hue.red, tr("Live TV"), if (!p.liveHome) tr("Off") else store.saved.playlists.size.let { if (it > 0) counted(it, "list") else null }, tr("Playlists (.m3u), the live channels of add-ons, and the row on Home")) { Screen.Setting(Part.Live) }
             go(Icons.download, Hue.green, tr("Downloads"), if (store.downloads.open > 0) tr("{1} on the way", store.downloads.open) else null, tr("Where they are kept, how large, and over what")) { Screen.Setting(Part.Downloads) }
@@ -112,19 +105,9 @@ fun SettingsScreen(nav: Nav) {
     } }
 }
 
-/** The colours of the settings' pictures: the same in every room, as an app's icons are. */
-private object Hue {
-    val blue = Color(0xFF4C8DFF); val violet = Color(0xFF8E6CFF); val pink = Color(0xFFFF5C93); val red = Color(0xFFFF5A4F)
-    val orange = Color(0xFFFF8A3D); val amber = Color(0xFFE9A93A); val green = Color(0xFF2FBF71); val teal = Color(0xFF1DB3AC)
-    val slate = Color(0xFF8A94A6); val telegram = Color(0xFF2AABEE); val discord = Color(0xFF5865F2)
-}
-
-/** A line in a group: a little apart from the one above, and over its neighbours while in focus, so the ring around it shows whole. */
+/** A line in a group: a little apart from the one above, and over its neighbours while in focus or under the mouse, so the ring around it shows whole. */
 @Composable
-private fun Modifier.lineOf(e: End): Modifier {
-    var lit by remember { mutableStateOf(false) }
-    return padding(top = if (e == End.Middle || e == End.Last) 2.dp else 0.dp).zIndex(if (lit) 1f else 0f).onFocusChanged { lit = it.hasFocus }
-}
+private fun Modifier.lineOf(e: End): Modifier = padding(top = if (e == End.Middle || e == End.Last) 2.dp else 0.dp).overNeighboursWhenLit()
 
 /** The lines of one group, each told where it lies in it. */
 private class Lines { val lines = mutableListOf<@Composable (End) -> Unit>(); fun row(content: @Composable (End) -> Unit) { lines += content } }
@@ -139,8 +122,8 @@ private fun LazyListScope.group(name: String, build: Lines.() -> Unit) {
 @Composable
 private fun SettingLine(icon: ImageVector, hue: Color, name: String, e: End, value: String? = null, note: String? = null, on: Boolean = false, arrow: Boolean = true, end: ImageVector? = null, modifier: Modifier = Modifier, onClick: () -> Unit) {
     val type = LocalType.current
-    Row(Modifier.lineOf(e).then(modifier).fillMaxWidth().pressable(14.dp, onClick = onClick).background(Ink.raised, e.shape).padding(start = 12.dp, end = 14.dp, top = 12.dp, bottom = 12.dp), Arrangement.spacedBy(14.dp), Alignment.CenterVertically) {
-        Box(Modifier.size(38.dp).background(hue.copy(alpha = if (Ink.light) .14f else .2f), RoundedCornerShape(12.dp)), Alignment.Center) { Icon(icon, 20.dp, hue) }
+    Row(Modifier.lineOf(e).then(modifier).fillMaxWidth().pressable(14.dp, inside = e.shape, onClick = onClick).background(Ink.raised, e.shape).padding(start = 12.dp, end = 14.dp, top = 12.dp, bottom = 12.dp), Arrangement.spacedBy(14.dp), Alignment.CenterVertically) {
+        HueTile(icon, hue)
         Column(Modifier.weight(1f)) { Txt(name, type.label); if (note != null) Txt(note, type.small, Modifier.padding(top = 2.dp), if (LocalWide.current) 1 else 2) }
         if (!arrow && end == null && (value == tr("On") || value == tr("Off"))) Toggle(value == tr("On"))
         else if (value != null) Txt(value, type.small.copy(color = if (on) Ink.pandan else Ink.mute), Modifier.widthIn(max = 150.dp), 1)
@@ -181,12 +164,19 @@ fun SettingPage(page: Part, nav: Nav) {
     fun LazyListScope.switch(name: String, on: Boolean, note: String? = null, modifier: Modifier = Modifier, set: (Prefs) -> Prefs) =
         item(contentType = SettingRow) { Pick(name, on, value = if (on) tr("On") else tr("Off"), note = note, modifier = modifier) { store.setPrefs(set) } }
     Box(Modifier.fillMaxSize().ground(), Alignment.TopCenter) { Margins(150.dp, 70.dp) { LazyColumn(Modifier.widthIn(max = 780.dp).fillMaxSize().focusGroup(), contentPadding = PaddingValues(edge, 28.dp + barHeight(), edge, 120.dp)) { grouped {
-        item { PageName(page.label, nav, Modifier.padding(bottom = 6.dp)) }
+        item { SettingHead(page, nav) }
         when (page) {
             Part.Player, Part.Sync, Part.Trackers, Part.Servers -> {}
             Part.Live -> {
                     val live = store.live
                     switch(tr("Live TV on Home"), p.liveHome, tr("A row of channels under the banner. Hold one to put it first"), Modifier.focusRequester(first)) { it.copy(liveHome = !it.liveHome) }
+                    // Which channels the row has: Favourites, or one of the person's own groups, all of it.
+                    val groups = p.liveGroups
+                    val every = live.allGroups(p)
+                    if (p.liveHome && groups.isNotEmpty()) choice(tr("Channels in the row"), every.map { it.id }, live.rowGroup(p).id, { id -> every.firstOrNull { it.id == id }?.name.orEmpty() }) { id -> store.setPrefs { it.copy(liveRowFrom = id) } }
+                    heading(tr("Your groups"))
+                    for (g in groups) item(contentType = SettingRow) { Pick(g.name, false, value = counted(g.keys.size, "channel"), modifier = mark("group " + g.id)) { opened = "group " + g.id; live.heldGroup(g, nav) } }
+                    item(contentType = SettingRow) { Pick(tr("New group"), false, note = if (groups.isEmpty()) tr("Hold a channel to add it to a group, and show the group on Home") else null, icon = Icons.plus, modifier = mark("new group")) { opened = "new group"; nav.naming = Naming(group = true) } }
                     fun feed(key: String, name: String, playlist: Playlist?) = item(contentType = SettingRow) {
                         val on = key !in p.liveOff; val n = live.channels.count { it.feed == key }
                         Pick(name, on, value = if (on) tr("On") else tr("Off"), note = live.failed[key]?.let { tr("It didn't load: {1}", it) } ?: if (n > 0) counted(n, "channel") else playlist?.url?.takeIf { !playlist.kept }, modifier = mark(key)) {
@@ -198,12 +188,12 @@ fun SettingPage(page: Part, nav: Nav) {
                     heading(tr("Playlists"))
                     item(contentType = SettingRow) { Pick(tr("Free channels by country"), false, note = tr("Choose countries, and their free channels are added"), icon = Icons.forward, modifier = mark("countries")) { opened = "countries"; nav.push(Screen.LiveCountries()) } }
                     for (x in store.saved.playlists) feed(x.url, x.flagged, x)
-                    item {
+                    item(contentType = SettingRow) {
                         val url = remember { TextFieldState() }
                         var adding by remember { mutableStateOf(false) }
                         fun add() { if (!adding) scope.launch { adding = true; try { store.notice = live.add(url.text.toString()); if (store.saved.playlists.any { it.url == url.text.toString().trim() }) url.edit { replace(0, length, "") } } finally { adding = false } } }
-                        Row(Modifier.padding(6.dp), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
-                            Field(url, tr("Address of a playlist (.m3u)"), Modifier.weight(1f), ImeAction.Done) { add() }
+                        FieldLine {
+                            Field(url, tr("Address of a playlist (.m3u)"), Modifier.weight(1f), ImeAction.Done, ground = Ink.base) { add() }
                             Button(if (adding) tr("Checking") else tr("Add"), null, Look.Primary) { add() }
                         }
                     }
@@ -215,7 +205,7 @@ fun SettingPage(page: Part, nav: Nav) {
                     val sources = store.liveSources
                     if (sources.isEmpty()) aside(tr("Those with live channels show here, to use or not."), top = 6.dp)
                     for (x in sources) feed(x.id, x.name, null)
-                    aside(tr("Hold a channel on Home or in View more to put it first, move it, or take it off Home."), top = 14.dp)
+                    aside(tr("Hold a channel on Home to move it or take it off Home, or in View more to add it to Favourites or a group."), top = 14.dp)
             }
             Part.Watching -> {
                     switch(tr("Keep what I watch"), p.history, tr("Keep watching, and the marks on episodes"), Modifier.focusRequester(first)) { it.copy(history = !it.history) }
@@ -228,12 +218,8 @@ fun SettingPage(page: Part, nav: Nav) {
                     } }
             }
             Part.Backup -> {
-                    item {
-                        Row(Modifier.padding(6.dp), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
-                            Field(backupPass, tr("Password (optional)"), Modifier.weight(1f), ImeAction.Done, hidden = true) {}
-                        }
-                    }
-                    aside(tr("To keep your sign-ins to trackers and media servers in the backup, set a password. Without one, you sign in again after restoring."), bottom = 6.dp)
+                    item(contentType = SettingRow) { FieldLine { Field(backupPass, tr("Password (optional)"), Modifier.weight(1f), ImeAction.Done, hidden = true, ground = Ink.base) {} } }
+                    aside(tr("To keep your sign-ins to trackers, media servers and subtitle sites, and your debrid keys, in the backup, set a password. Without one, you enter them again after restoring."), bottom = 6.dp)
                     item(contentType = SettingRow) { Pick(tr("Back up"), false, note = tr("Saves My list, Keep watching, your lists, profiles, extensions and settings in one file"), modifier = Modifier.focusRequester(first).then(mark("backup"))) {
                         opened = "backup"
                         scope.launch {
@@ -311,18 +297,34 @@ fun SettingPage(page: Part, nav: Nav) {
                     } }
             }
             Part.Appearance -> {
+                    heading(tr("Colours"))
                     choice(tr("Theme"), Room.entries, p.room, { it.label }, Modifier.focusRequester(first)) { x -> store.setPrefs { it.copy(room = x, accent = if (x == Room.Pink && it.accent == Accent.Lime) Accent.Pink else it.accent) } }
                     choice(tr("Colour"), Accent.entries, p.accent, { it.label }) { x -> store.setPrefs { it.copy(accent = x) } }
+                    heading(tr("Language"))
                     choice(tr("Language"), listOf(null) + appLanguages.keys, p.language, key = "language", label = { c -> c?.let { appLanguages[it] } ?: tr("As this device") }) { x -> store.setPrefs { it.copy(language = x) } }
                     switch(tr("Categories in this language"), p.sayLabels, tr("The rows, categories and filters of sources. Off is as they write them")) { it.copy(sayLabels = !it.sayLabels) }
+                    heading(tr("Home and titles"))
                     // The bar's own page: where the app starts, how the bar looks, and which tabs are in it.
                     item(contentType = SettingRow) { Pick(tr("Navigation bar"), false, value = p.tabs(store.platform.mobile).filter { it != Tab.Settings }.joinToString(", ") { it.label }, modifier = mark("tabs")) { opened = "tabs"; nav.push(Screen.Setting(Part.Tabs)) } }
+                    // Its own page, as the bar's: what a title's page does.
+                    item(contentType = SettingRow) { Pick(tr("Title page"), false, value = if (p.heroTrailers) tr("Trailers on") else tr("Trailers off"), modifier = mark("title page")) { opened = "title page"; nav.push(Screen.Setting(Part.TitlePage)) } }
                     choice(tr("Titles"), Names.entries, p.names, { it.label }) { x -> store.setPrefs { it.copy(names = x) } }
+                    choice(tr("Keep watching"), WatchCards.entries, p.cards(store.platform), { it.label }) { x -> store.setPrefs { it.copy(watchCards = x) } }
                     switch(tr("Tags on posters"), p.tags, tr("HD, 4K, CAM, DUB and SUB, where the source tells")) { it.copy(tags = !it.tags) }
+                    switch(tr("Banner"), p.banner, tr("The large pictures at the top of the home screen")) { it.copy(banner = !it.banner) }
+                    heading(tr("This device"))
                     choice(tr("Graphics"), Graphics.entries, p.graphics, { it.label }, about = tr("Lighter leaves out fades and moving backgrounds, for slow boxes.")) { x -> store.setPrefs { it.copy(graphics = x) } }
                     if (!store.platform.hasWindow) switch(tr("Hide the status bar"), p.noBar, tr("The time, battery and signal at the top")) { it.copy(noBar = !it.noBar) }
                     if (store.platform.hasWindow) switch(tr("Full screen"), p.fullScreen) { it.copy(fullScreen = !it.fullScreen) }
-                    switch(tr("Banner"), p.banner, tr("The large pictures at the top of the home screen")) { it.copy(banner = !it.banner) }
+            }
+            Part.TitlePage -> {
+                    heading(tr("Trailers"))
+                    switch(tr("Trailer in the picture"), p.heroTrailers, tr("A title's trailer plays in the picture at the top of its page, where one is found. Not on mobile data"), Modifier.focusRequester(first)) { it.copy(heroTrailers = !it.heroTrailers) }
+                    if (p.heroTrailers) {
+                        switch(tr("Start with sound"), p.trailerSound, tr("Its speaker button still turns the sound off")) { it.copy(trailerSound = !it.trailerSound) }
+                        choice(tr("Wait before it starts"), listOf(0, 1, 2, 3, 5, 10), p.trailerWait, { if (it == 0) tr("Right away") else if (it == 1) tr("1 second") else tr("{1} seconds", it) },
+                            about = tr("How long after the page opens the trailer begins")) { x -> store.setPrefs { it.copy(trailerWait = x) } }
+                    }
             }
             Part.Tabs -> {
                     val mobile = store.platform.mobile; val phone = !wide && !store.platform.isTv && !store.platform.hasWindow
@@ -333,6 +335,8 @@ fun SettingPage(page: Part, nav: Nav) {
                     for (t in Tab.entries.filter { it.optional(mobile) }) switch(t.label, t !in p.hiddenTabs) { it.copy(hiddenTabs = if (t in it.hiddenTabs) it.hiddenTabs - t else it.hiddenTabs + t) }
                     aside(if (mobile) tr("Home, Search, Library and Settings are always there") else tr("Home, Library and Settings are always there"))
             }
+            // As the reader's own panel sets them, for every title (a title's own way of reading is set in the reader).
+            Part.Manga -> { mangaLook(store, nav, null, true, null, Modifier.focusRequester(first)); aside(tr("A title's own way of reading, from the right or as a long strip, is set in the reader")) }
             Part.Novels -> {
                     // As the reader's own Text sets them: here for every novel at once.
                     choice(tr("Text size"), listOf(14, 16, 17, 18, 19, 20, 22, 24, 26, 28, 32), p.bookSize, { "$it" }, Modifier.focusRequester(first)) { x -> store.setPrefs { it.copy(bookSize = x) } }
@@ -340,6 +344,16 @@ fun SettingPage(page: Part, nav: Nav) {
                     choice(tr("Paper"), Paper.entries, p.paper, { it.label }) { x -> store.setPrefs { it.copy(paper = x) } }
                     choice(tr("Letters"), listOf(true, false), p.bookSerif, { if (it) Letters.Serif.label else Letters.Plain.label }) { x -> store.setPrefs { it.copy(bookSerif = x) } }
                     if (wide) choice(tr("Column width"), listOf(480, 560, 680, 800, 960, 1200), p.bookWide, { "$it" }) { x -> store.setPrefs { it.copy(bookWide = x) } }
+                    choice(tr("Tint"), PageTint.entries, p.bookTint, { it.label }, about = tr("A colour over the pages, as a night light")) { x -> store.setPrefs { it.copy(bookTint = x) } }
+                    if (p.bookTint != PageTint.None) item(contentType = SettingRow) { NumberDial(tr("Tint strength"), p.bookTintStrength, 10..80, 10) { v -> store.setPrefs { it.copy(bookTintStrength = v) } } }
+                    heading(tr("While reading"))
+                    item(contentType = SettingRow) { NumberDial(tr("Speed of scrolling by itself"), p.bookSpeed, 1..10, 1, { "$it" }) { v -> store.setPrefs { it.copy(bookSpeed = v) } } }
+                    switch(tr("Keep the screen on"), p.bookAwake) { it.copy(bookAwake = !it.bookAwake) }
+                    if (store.platform.volumeKeys) {
+                        switch(tr("Volume keys turn pages"), p.bookVolumeKeys, tr("Down for the next page")) { it.copy(bookVolumeKeys = !it.bookVolumeKeys) }
+                        if (p.bookVolumeKeys) switch(tr("The other way round"), p.bookVolumeInverted, tr("Up for the next page")) { it.copy(bookVolumeInverted = !it.bookVolumeInverted) }
+                    }
+                    aside(tr("Scrolling by itself is turned on in the reader, under Text"))
                     heading(tr("Read aloud"))
                     val voice = store.voice
                     if (voice == null) aside(tr("This device has no voice to read with"))
@@ -379,7 +393,18 @@ fun SettingPage(page: Part, nav: Nav) {
                     choice(tr("At once"), listOf(1, 2, 3, 4), p.downloadsAtOnce, { "$it" }) { x -> store.setPrefs { it.copy(downloadsAtOnce = x) }; store.downloads.pump() }
                     switch(tr("Remove what is watched"), p.downloadsGo, tr("As the next episode begins, or at its end")) { it.copy(downloadsGo = !it.downloadsGo) }
                     val places = store.platform.places()
-                    if (places.size > 1) choice(tr("Keep them on"), places, places.firstOrNull { it.path == p.downloadPlace } ?: places[0], { it.label + "  ·  " + sizeText(store.platform.freeBytes(it.path)) }, about = tr("For those begun from now on.")) { x -> store.platform.mayKeep(x); store.setPrefs { it.copy(downloadPlace = x.path) } }
+                    val here = places.firstOrNull { it.path == p.downloadPlace } ?: places.firstOrNull()
+                    fun keepIn(x: KeepPlace) { store.platform.mayKeep(x); store.setPrefs { it.copy(downloadPlace = x.path) } }
+                    // A computer: its folders (Downloads, Videos or Movies), one of the person's own, and where it is, to be opened.
+                    fun other() = store.platform.pickFolder { x -> if (x == null) store.notice = tr("The folder can't be written to") else keepIn(x) }
+                    val keep = if (store.platform.canPickFolder) tr("Keep them in") else tr("Keep them on")
+                    if (here != null && (places.size > 1 || store.platform.canPickFolder)) item(contentType = SettingRow) {
+                        Pick(keep, false, value = here.label, modifier = mark("place")) {
+                            opened = "place"
+                            nav.sheet = Sheet(keep, tr("For those begun from now on."), places.map { x -> (x.label + "  ·  " + sizeText(store.platform.freeBytes(x.path))) to { keepIn(x) } } + listOfNotNull(if (store.platform.canPickFolder) tr("Choose another folder") to { other(); Unit } else null), places.indexOf(here).coerceAtLeast(0))
+                        }
+                    }
+                    if (here != null && store.platform.canPickFolder) item(contentType = SettingRow) { Pick(tr("Open the folder"), false, note = here.path, icon = Icons.forward, modifier = mark("open place")) { opened = "open place"; store.platform.showFolder(here.path) } }
                     item(contentType = SettingRow) { Pick(tr("See what is downloaded"), false, icon = Icons.forward) { nav.stack.clear(); nav.showDownloads() } }
             }
             Part.Services -> {
@@ -423,12 +448,12 @@ fun SettingPage(page: Part, nav: Nav) {
             }
             Part.Logs -> {
                     item(contentType = SettingRow) { Pick(tr("Look again"), false, modifier = Modifier.focusRequester(first)) { looks++ } }
-                    if (lines != null && lines!!.isEmpty()) item { Txt(tr("Nothing yet."), type.body) }
+                    if (lines != null && lines!!.isEmpty()) item { Txt(tr("Nothing yet."), type.body, Modifier.padding(start = 6.dp, top = 6.dp)) }
                     // The newest first; each can be focused, so a remote can move through them.
                     items(lines.orEmpty().size) { i -> val l = lines!![lines!!.lastIndex - i]; Box(Modifier.fillMaxWidth().pressable(8.dp) {}.padding(vertical = 2.dp)) { Txt(l, type.small, maxLines = 4) } }
             }
             Part.Licences -> {
-                    items(licences.size, contentType = { SettingRow }) { i -> val (name, l) = licences[i]; Pick(name, false, value = l, modifier = if (i == 0) Modifier.focusRequester(first) else Modifier) {} }
+                    items(licences.size, contentType = { SettingRow }) { i -> val (name, l) = licences[i]; Pick(name, false, value = l.takeIf { it.length <= 16 }, note = l.takeIf { it.length > 16 }, modifier = if (i == 0) Modifier.focusRequester(first) else Modifier) {} }
             }
         }
     } } }
@@ -476,7 +501,7 @@ private fun BoxScope.ServicePanel(x: SubtitlePlace, onClose: () -> Unit) {
             Txt(x.label, type.title)
             Txt(x.note, type.small, Modifier.padding(bottom = 8.dp), 2)
             fields.forEachIndexed { i, t -> Field(t, hints[i], (if (i == 0) Modifier.focusRequester(first) else Modifier).fillMaxWidth(), ImeAction.Done, hidden = i == 2, ground = Ink.base) { save() } }
-            Txt(if (busy) tr("Checking") else said?.second ?: " ", type.small.copy(color = if (said?.first == false && !busy) Ink.chili else Ink.pandan), maxLines = 2)
+            said.let { s -> if (busy) Txt(tr("Checking"), type.small.copy(color = Ink.pandan), maxLines = 2) else if (s != null) Said(s.second, s.first) else Txt(" ", type.small) }
             if (!wide) Button(tr("Get a key")) { store.platform.openPage(x.page) }
             FlowRow(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Button(tr("Save and check"), look = Look.Primary) { save() }

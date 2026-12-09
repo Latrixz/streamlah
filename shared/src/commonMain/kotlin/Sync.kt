@@ -9,7 +9,10 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.*
 
-const val SYNC_SERVER = "https://skystream-sync.airroom.workers.dev"
+/** StreamLah's sync (sync/). Before it moved it was skystream-sync, on the same database, kept for apps from before. */
+const val SYNC_SERVER = "https://streamlah-sync.airroom.workers.dev"
+/** How long a code to add a device is shown, counted down. */
+const val OFFER_MS = 180_000L
 
 /** What waits to be sent; null [data] is gone. */
 @Serializable data class Out(val at: Long, val data: JsonObject? = null)
@@ -61,7 +64,7 @@ private val json = Json { ignoreUnknownKeys = true; explicitNulls = false }
  */
 fun kitId(p: Profile) = if (p.ownExtensions) p.id else "s"
 fun Saved.kitId() = kitId(ordered(profiles).firstOrNull { it.id == profile } ?: Profile(MAIN))
-private val kitKinds = setOf("SLr", "SLe", "SLa", "SLn", "SLl", "SLv", "SLs", "SLx", "SLq", "SLw", "SLt", "SLo", "SLg", "SLu", "SLy")
+private val kitKinds = setOf("SLr", "SLe", "SLa", "SLn", "SLl", "SLv", "SLs", "SLx", "SLq", "SLw", "SLt", "SLo", "SLg", "SLu", "SLy", "SLp", "SLz")
 fun repoKey(kit: String, url: String) = "SLr|$kit|" + md5(url.trimEnd('/'))
 fun extKey(kit: String, repo: String, name: String) = "SLe|$kit|" + md5(repo.trimEnd('/') + "|" + name)
 fun addonKey(kit: String, base: String) = "SLa|$kit|" + md5(base.trimEnd('/'))
@@ -91,10 +94,21 @@ fun kitEntries(kit: String, k: Kit): Map<String, String> {
 }
 /** A playlist kept from a file goes too: its text follows in pieces ([partKey]). */
 fun playlistEntries(all: List<Playlist>) = all.associate { playlistKey(it.url) to plain("url" to JsonPrimitive(it.url), "name" to JsonPrimitive(it.name)) }
-/** Live TV's row on Home: on or not, the channels put first in their order, those taken out, the playlists and sources left out. */
+/**
+ * Live TV's row on Home: on or not, the channels put first in their order, those taken out, the playlists and sources left out;
+ * the person's own groups of channels, and the one the row shows.
+ */
 const val LIVE_ENTRY = "SLv|live"
 fun liveEntry(p: Prefs) = plain("home" to JsonPrimitive(p.liveHome), "pinned" to JsonArray(p.livePinned.map(::JsonPrimitive)),
-    "hidden" to JsonArray(p.liveHidden.sorted().map(::JsonPrimitive)), "off" to JsonArray(p.liveOff.sorted().map(::JsonPrimitive)))
+    "hidden" to JsonArray(p.liveHidden.sorted().map(::JsonPrimitive)), "off" to JsonArray(p.liveOff.sorted().map(::JsonPrimitive)),
+    "groups" to JsonArray(p.liveGroups.map { g -> JsonObject(mapOf("id" to JsonPrimitive(g.id), "name" to JsonPrimitive(g.name), "keys" to JsonArray(g.keys.map(::JsonPrimitive)))) }),
+    "row" to JsonPrimitive(p.liveRowFrom))
+/** The groups in Live TV's entry; null where it came from a version without them. */
+fun liveGroupsOf(x: JsonObject): List<LiveGroup>? = (x["groups"] as? JsonArray)?.mapNotNull { e ->
+    val o = e as? JsonObject ?: return@mapNotNull null
+    fun text(k: String) = (o[k] as? JsonPrimitive)?.contentOrNull
+    LiveGroup(text("id") ?: return@mapNotNull null, text("name").orEmpty(), (o["keys"] as? JsonArray).orEmpty().mapNotNull { (it as? JsonPrimitive)?.contentOrNull })
+}
 private val LIVE_DEFAULT = liveEntry(Prefs())
 /** The person's own servers (Jellyfin, Emby, Plex, shares), as they are kept: their passwords go apart, as [secretKey]. */
 fun serverKey(id: String) = "SLs|" + md5(id)
@@ -106,10 +120,10 @@ fun secretKey(name: String) = "SLx|" + md5(name)
 fun secretEntry(name: String, v: String) = plain("name" to JsonPrimitive(name), "v" to JsonPrimitive(v))
 fun secretNames(profiles: List<Profile>, servers: List<MediaServer>) = profiles.map { "trackers-${it.id}" } + servers.map { "server-${it.id}" }
 /** Settings that are the person's rather than the device's: subtitles and how they look, what plays next, history, searching, labels, the readers. */
-private val PERSONAL = listOf("showSubtitles", "subtitleLang", "audio", "size", "ground", "raise", "boost", "autoNext", "skips", "aniSkip", "introDb", "matchNames",
-    "history", "checkNew", "banner", "autoUpdate", "step", "early", "hints", "elsewhere", "reuseLinks", "reuseHours", "hide", "text", "textSolid", "edge", "outline", "bold", "font", "box", "boxTint",
-    "names", "tags", "hiddenTabs", "language", "sayLabels", "exploreAnime", "exploreLanguage", "bullets", "bulletSize", "bulletSpeed", "encoding", "readingOf", "adult",
-    "bookSize", "bookLines", "paper", "bookSerif", "bookWide", "bookRate", "onlineVoices", "pauseDetails", "startRating")
+private val PERSONAL = listOf("showSubtitles", "subtitleLang", "audio", "size", "ground", "raise", "boost", "autoNext", "speed", "skips", "aniSkip", "introDb", "matchNames",
+    "history", "checkNew", "banner", "autoUpdate", "step", "early", "hints", "elsewhere", "reuseLinks", "reuseHours", "hide", "playFirst", "playLast", "text", "textSolid", "edge", "outline", "bold", "font", "box", "boxTint",
+    "names", "tags", "hiddenTabs", "language", "sayLabels", "exploreAnime", "exploreLanguage", "bullets", "bulletSize", "bulletSpeed", "encoding", "readingOf", "reader", "adult",
+    "bookSize", "bookLines", "paper", "bookSerif", "bookWide", "bookRate", "bookSpeed", "bookAwake", "bookVolumeKeys", "bookVolumeInverted", "bookTint", "bookTintStrength", "onlineVoices", "pauseDetails", "startRating", "directory", "picksClosed", "heroTrailers", "trailerSound", "trailerWait", "deviceNames")
 const val PREFS_ENTRY = "SLv|prefs"
 fun personal(p: Prefs): String { val o = whole.encodeToJsonElement(Prefs.serializer(), p).jsonObject; return JsonObject(PERSONAL.mapNotNull { k -> o[k]?.let { k to it } }.toMap()).toString() }
 private val PERSONAL_DEFAULT by lazy { personal(Prefs()) }
@@ -143,6 +157,19 @@ fun settingsChanged(of: String, before: Map<String, Map<String, String>>, after:
 /** Whether a profile has extensions of its own. */
 fun ownKey(profile: String) = "SLo|$profile"
 fun ownEntries(all: List<Profile>) = all.associate { ownKey(it.id) to if (it.ownExtensions) "1" else "0" }
+/** A profile's own picture: its name ([Profile.photo]); its text goes in pieces, as a playlist file's does ([photoUrl]). */
+fun photoKey(profile: String) = "SLp|$profile"
+fun photoEntries(all: List<Profile>) = all.mapNotNull { p -> p.photo?.let { photoKey(p.id) to it } }.toMap()
+/** How long a profile has watched on one device ([Saved.watched], by "profile|device"): each device sends only its own count, which only grows. */
+fun watchKey(key: String) = "SLz|$key"
+fun watchEntries(all: Map<String, Long>) = all.entries.associate { (k, v) -> watchKey(k) to v.toString() }
+/** [here]'s counts with those of [came] (sync's entries, or a backup's): the larger of each stands; a count taken away elsewhere ("") goes. */
+fun watchedWith(here: Map<String, Long>, came: Map<String, String>): Map<String, Long> {
+    val out = LinkedHashMap(here)
+    for ((k, v) in came) { if (!k.startsWith("SLz|")) continue; val key = k.removePrefix("SLz|")
+        if (v.isEmpty()) out.remove(key) else v.toLongOrNull()?.let { n -> out[key] = maxOf(n, out[key] ?: 0) } }
+    return out
+}
 /** A piece of a playlist file's text; what a device keeps of it while the rest comes. */
 fun partKey(url: String, i: Int) = "SLf|" + md5(url) + "|" + i
 fun partFile(url: String, i: Int) = "syncpart-" + md5(url) + "-" + i + ".txt"
@@ -196,10 +223,12 @@ class Sync(private val store: Store, private val server: String = SYNC_SERVER) {
         if (old.musicLists !== now.musicLists || old.musicPlugins !== now.musicPlugins) kitChanged(musicListEntries(old.musicLists, old.musicPlugins), musicListEntries(now.musicLists, now.musicPlugins))
         if (old.servers !== now.servers) kitChanged(serverEntries(old.servers), serverEntries(now.servers))
         if (old.matches !== now.matches) kitChanged(matchEntries(old.matches), matchEntries(now.matches))
-        if (old.profiles !== now.profiles) kitChanged(ownEntries(old.profiles), ownEntries(now.profiles))
+        if (old.profiles !== now.profiles) kitChanged(ownEntries(old.profiles) + photoEntries(old.profiles), ownEntries(now.profiles) + photoEntries(now.profiles))
         if (old.prefs !== now.prefs) personal(now.prefs).let { p -> if (p != personal(old.prefs)) kitChanged(mapOf(PREFS_ENTRY to personal(old.prefs)), mapOf(PREFS_ENTRY to p)) }
+        if (old.watched !== now.watched) kitChanged(watchEntries(old.watched), watchEntries(now.watched))
         if (old.profile == now.profile && old.searches != now.searches) kitChanged(mapOf(searchKey(now.profile) to searchEntry(old.searches)), mapOf(searchKey(now.profile) to searchEntry(now.searches)))
-        if (old.prefs.liveHome != now.prefs.liveHome || old.prefs.livePinned != now.prefs.livePinned || old.prefs.liveHidden != now.prefs.liveHidden || old.prefs.liveOff != now.prefs.liveOff)
+        if (old.prefs.liveHome != now.prefs.liveHome || old.prefs.livePinned != now.prefs.livePinned || old.prefs.liveHidden != now.prefs.liveHidden || old.prefs.liveOff != now.prefs.liveOff
+            || old.prefs.liveGroups != now.prefs.liveGroups || old.prefs.liveRowFrom != now.prefs.liveRowFrom)
             kitChanged(mapOf(LIVE_ENTRY to liveEntry(old.prefs)), mapOf(LIVE_ENTRY to liveEntry(now.prefs)))
         if (old.keys != now.keys) sealedKeys(now.keys).forEach { (k, v) -> if (sealedKeys(old.keys)[k] != v) put("k|$k", if (v.isEmpty()) null else sealed(v)) }
     }
@@ -247,18 +276,19 @@ class Sync(private val store: Store, private val server: String = SYNC_SERVER) {
         val v = platform.secret(name); val id = secretKey(name)
         if (state.kits[id].orEmpty() != (v?.let { secretEntry(name, it) }).orEmpty()) sendKit(mapOf(id to v?.let { secretEntry(name, it) }), platform.now())
     } }
-    /** Playlists kept from a file: their text goes up once, in pieces; those taken away, their pieces with them. */
+    /** Playlists kept from a file, and profiles' own pictures: their text goes up once, in pieces; those taken away, their pieces with them. */
     private suspend fun sendFiles() {
-        val kept = store.saved.playlists.filter { it.kept }
-        for (p in kept) {
-            if (p.url in state.files) continue
-            val text = platform.read(p.url.removePrefix(KEPT))?.takeIf { it.isNotEmpty() } ?: continue
-            if (text.length > FILE_MOST) { set(state.copy(files = state.files + (p.url to 0))); continue }
+        val kept = store.saved.playlists.filter { it.kept }.associate { it.url to it.url.removePrefix(KEPT) } +
+            store.profiles.mapNotNull { it.photo }.associate { photoUrl(it) to photoFile(it) }
+        for ((url, file) in kept) {
+            if (url in state.files) continue
+            val text = platform.read(file)?.takeIf { it.isNotEmpty() } ?: continue
+            if (text.length > FILE_MOST) { set(state.copy(files = state.files + (url to 0))); continue }
             val pieces = text.chunked(PIECE)
-            put(pieces.withIndex().associate { (i, t) -> "k|" + partKey(p.url, i) to Out(1, sealed(plain("of" to JsonPrimitive(pieces.size), "t" to JsonPrimitive(t)))) })
-            set(state.copy(files = state.files + (p.url to pieces.size)))
+            put(pieces.withIndex().associate { (i, t) -> "k|" + partKey(url, i) to Out(1, sealed(plain("of" to JsonPrimitive(pieces.size), "t" to JsonPrimitive(t)))) })
+            set(state.copy(files = state.files + (url to pieces.size)))
         }
-        val gone = state.files.filterKeys { u -> kept.none { it.url == u } }
+        val gone = state.files.filterKeys { it !in kept }
         if (gone.isEmpty()) return
         val now = platform.now()
         put(gone.flatMap { (u, n) -> (0 until n).map { "k|" + partKey(u, it) to Out(now) } }.toMap())
@@ -303,7 +333,7 @@ class Sync(private val store: Store, private val server: String = SYNC_SERVER) {
 
     // Sending and taking
 
-    private fun headers(code: String) = mapOf("authorization" to "Bearer $code", "x-device-id" to state.device, "x-device-name" to enc(platform.deviceName))
+    private fun headers(code: String) = mapOf("x-app" to "streamlah", "authorization" to "Bearer $code", "x-device-id" to state.device, "x-device-name" to enc(nameOf(state.device, platform.deviceName)))
     private fun enc(x: String) = x.encodeToByteArray().joinToString("") { b -> val c = b.toInt() and 0xff; if (c < 128 && (c.toChar().isLetterOrDigit() || c.toChar() in "-_.~")) c.toChar().toString() else "%" + c.toString(16).uppercase().padStart(2, '0') }
     private fun dec(x: String): String { val out = ArrayList<Byte>(); var i = 0; while (i < x.length) { val h = if (x[i] == '%' && i + 2 < x.length) x.substring(i + 1, i + 3).toIntOrNull(16) else null; if (h != null) { out += h.toByte(); i += 3 } else { out += x[i].toString().encodeToByteArray().toList(); i++ } }; return out.toByteArray().decodeToString() }
     private suspend fun ask(path: String, code: String, body: String? = null) = withTimeout(20_000) { platform.send(server + path, headers(code), body) }
@@ -418,8 +448,16 @@ class Sync(private val store: Store, private val server: String = SYNC_SERVER) {
     }
     /** What went wrong, or null. */
     suspend fun join(typed: String): String? = tried {
-        deviceId(); val code = plainCode(typed)
-        if (code.length != 20) return@tried tr("A code has 20 letters and digits")
+        deviceId()
+        // Six digits: a code a device that syncs shows ([offer]), for the sync code itself.
+        val digits = typed.filter { it.isDigit() }
+        if (digits.length == 6 && typed.none { it.isLetter() }) {
+            val a = withTimeout(20_000) { platform.send("$server/v1/pair/$digits", emptyMap(), null) }
+            val got = if (a.ok) runCatching { json.parseToJsonElement(a.text).jsonObject.text("code") }.getOrNull() else null
+            return@tried if (got == null) tr("That code wasn't found, or is over. Show a new one on your other device") else join(got)
+        }
+        val code = plainCode(typed)
+        if (code.length != 20) return@tried tr("A code has 6 digits, or 20 letters and digits")
         val a = ask("/v1/changes?since=0", code)
         if (a.code == 404 || a.code == 400) tr("That code wasn't found. Check it and try again") else if (!a.ok) tr("The server answered {1}", a.code) else {
             // What the others call the sources, so that ours are called the same.
@@ -461,7 +499,12 @@ class Sync(private val store: Store, private val server: String = SYNC_SERVER) {
     fun stop() { set(SyncState(device = state.device)); error = null }
 
     suspend fun devices(): List<SyncDevice> { val code = state.code ?: return emptyList(); val a = ask("/v1/devices", code); return if (!a.ok) emptyList() else runCatching { json.parseToJsonElement(a.text).jsonObject["devices"]!!.jsonArray.map { val o = it.jsonObject; SyncDevice(o.text("id")!!, dec(o.text("name")!!), o.long("lastSeen") ?: 0) } }.getOrDefault(emptyList()) }
-    suspend fun forget(id: String) { state.code?.let { c -> runCatching { platform.send("$server/v1/devices/$id", headers(c), null, "DELETE") } } }
+    /** The name the person gave a device, else its own. */
+    fun nameOf(id: String, own: String) = store.prefs.deviceNames[id] ?: own
+    /** A device's new name (on all of them); empty gives it back its own. */
+    fun rename(id: String, name: String) { val n = name.trim().take(40); store.setPrefs { it.copy(deviceNames = if (n.isEmpty()) it.deviceNames - id else it.deviceNames + (id to n)) } }
+    suspend fun forget(id: String) { rename(id, "")
+        state.code?.let { c -> runCatching { platform.send("$server/v1/devices/$id", headers(c), null, "DELETE") } } }
     /** A PIN to show here, for a device that syncs already. */
     suspend fun pin(): String? = runCatching { withTimeout(20_000) { platform.send("$server/v1/pair", emptyMap(), "{}") }.takeIf { it.ok }?.let { json.parseToJsonElement(it.text).jsonObject.text("pin") } }.getOrNull()
     /** True once joined, null when the PIN is over. */
@@ -471,6 +514,8 @@ class Sync(private val store: Store, private val server: String = SYNC_SERVER) {
         val code = if (a.ok) runCatching { json.parseToJsonElement(a.text).jsonObject.text("code") }.getOrNull() else null
         return code != null && join(code) == null
     }
+    /** Six digits to show here for a new device to type: it is given the sync code once. Shown for [OFFER_MS] (the server keeps it ten minutes). Null where the server can't be reached. */
+    suspend fun offer(): String? { if (state.code == null) return null; val p = pin() ?: return null; return p.takeIf { approve(it) } }
     /** Lets the device that shows [pin] in. */
     suspend fun approve(pin: String): Boolean { val code = state.code ?: return false; return runCatching { ask("/v1/pair/${pin.filter { it.isDigit() }}", code, "{}").ok }.getOrDefault(false) }
 }

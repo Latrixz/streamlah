@@ -30,6 +30,11 @@ class StremioTest {
         assertEquals("magnet:?xt=urn:btih:abcdef0123456789abcdef0123456789abcdef01&tr=udp%3A%2F%2Ft%3A1%2Fa&so=3", t.url); assertEquals(3, soOf(t.url))
         assertTrue(parseStreams("oops", "A").links.isEmpty())
     }
+    @Test fun sizes() {
+        for ((text, q) in listOf("Torrentio\n1080p" to 1080, "Movie.2020.1080p.WEB-DL" to 1080, "Movie 1080p10bit HEVC" to 1080, "1920x1080 x264" to 1080, "Comet 4K HDR" to 2160,
+            "MediaFusion FHD" to 1080, "X 720p 💾 1.4 GB" to 720, "4K | Movie.2160p.mkv" to 2160, "480p 720 MB" to 480, "HD 720" to 720, "Server 2" to 0, "x264-HEVC" to 0, "Full HD" to 1080, "UHD" to 2160))
+            assertEquals(q, qualityIn(text), text)
+    }
     @Test fun codes() {
         assertEquals(listOf("https://cutt.ly/CSasian", "https://cutt.ly/csasian"), listAddresses("CSasian")); assertEquals(listOf("https://py.md/abc"), listAddresses("!abc"))
         assertEquals(listOf("https://x.y/repo.json"), listAddresses("x.y/repo.json")); assertEquals(listOf("https://x.y/repo.json"), listAddresses("cloudstreamrepo://x.y/repo.json"))

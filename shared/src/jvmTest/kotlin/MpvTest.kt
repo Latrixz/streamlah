@@ -31,6 +31,41 @@ class MpvTest {
             p.release(); delay(1500)
         }
     }
+    /** ASSLOOKS=1: an ASS file's dialogue in the person's style, its placed sign (and the shape behind it) as the file drew it; pictures in /tmp/looks/ass-<mode>.png. */
+    @Test fun assLooks() {
+        System.getenv("ASSLOOKS") ?: return
+        System.getenv("ASSMODE")?.let { System.setProperty("streamlah.assOverride", it) }
+        System.setProperty("streamlah.native", File("../desktopApp/native/macos").canonicalPath)
+        File("/tmp/looks").mkdirs()
+        val video = File("/tmp/looks/grey.mp4")
+        if (!video.exists()) ProcessBuilder("ffmpeg", "-y", "-f", "lavfi", "-i", "color=c=0x406080:s=1280x720:d=30", "-c:v", "libx264", "-pix_fmt", "yuv420p", video.path).inheritIO().start().waitFor()
+        val ass = File("/tmp/looks/t.ass").apply { writeText("""
+            [Script Info]
+            ScriptType: v4.00+
+            PlayResX: 1920
+            PlayResY: 1080
+
+            [V4+ Styles]
+            Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
+            Style: Default,Comic Sans MS,90,&H0000FFFF,&H000000FF,&H00FF0000,&H00000000,-1,0,0,0,100,100,0,0,1,6,0,2,10,10,40,1
+            Style: Sign,Times New Roman,60,&H00202020,&H000000FF,&H00FFFFFF,&H00000000,-1,0,0,0,100,100,0,0,1,2,0,7,10,10,10,1
+
+            [Events]
+            Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
+            Dialogue: 0,0:00:00.00,0:00:30.00,Sign,,0,0,0,,{\pos(700,250)\p1\c&HEEEEEE&}m 0 0 l 520 0 520 120 0 120{\p0}
+            Dialogue: 1,0:00:00.00,0:00:30.00,Sign,,0,0,0,,{\pos(720,280)}Melva Labyrinth
+            Dialogue: 0,0:00:00.00,0:00:30.00,Default,,0,0,0,,but that's not good enough for me.
+        """.trimIndent()) }
+        runBlocking(Dispatchers.Main) {
+            val p = mpvVideo(OkHttpClient(), File("/tmp/looks/subs"), 0, false)
+            p.size(1280, 720); p.look(Prefs(volume = 0))
+            p.open(Stream("a", video.toURI().toString(), 0, "MP4", emptyMap(), false), listOf(Subtitle("English", ass.toURI().toString(), kind = "ass")), 2_000, false, 0)
+            var shown = 0; val t0 = System.currentTimeMillis()
+            while (System.currentTimeMillis() - t0 < 6_000) { delay(50); if (p.showing && p.subtitleTracks.isNotEmpty() && shown++ == 0) p.selectSubtitle(p.subtitleTracks.first().id) }
+            p.frame?.let { File("/tmp/looks/ass-${System.getProperty("streamlah.assOverride") ?: "force"}.png").writeBytes(it.encodeToData(org.jetbrains.skia.EncodedImageFormat.PNG)!!.bytes) }
+            p.release(); delay(1500)
+        }
+    }
     /** PREVIEWS=<address> asks for pictures of other moments while it plays, and leaves them in /tmp/looks. */
     @Test fun previews() {
         val url = System.getenv("PREVIEWS") ?: return

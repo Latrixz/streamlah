@@ -8,9 +8,33 @@ import kotlin.test.*
 class PartyTest {
     @Test fun codes() {
         assertEquals("ABC234", partyCode(" abc-234 ")); assertEquals("ABC234", partyCode(partyLink("ABC234"))); assertNull(partyCode("ABC123O")); assertNull(partyCode("ABCO23")); assertEquals("ABC 234", prettyParty("ABC234"))
+        // StreamLah's invite: its page opens the app in the party; the app takes it as the code, opened or pasted.
+        assertEquals("https://streamlah-assistant.airroom.workers.dev/party/ABC234", partyInvite("ABC234")); assertEquals("ABC234", partyCode(partyInvite("ABC234"))); assertEquals("ABC234", partyCode(partyInvite("ABC234") + "/"))
+        assertEquals(Link(Gives.Party, "ABC234"), parseLink(partyInvite("ABC234"))); assertEquals(Link(Gives.Party, "ABC234"), parseLink("streamlah://party?code=ABC234")); assertNull(parseLink("$ASSISTANT/party/ABC10O"))
+        // The rooms' old address, links to which are still about: the same code.
+        assertEquals(Link(Gives.Party, "ABC234"), parseLink("$OLD_PARTY_SERVER/p#ABC234")); assertEquals(Link(Gives.Party, "ABC234"), parseLink("$PARTY_SERVER/p#ABC234"))
         val m = PartyMedia("The Show (2024)", "Kisskh Asia", "https://k/1", "cs3data:x", 2024, season = null, episode = 3)
         assertEquals("theshow|1x3", m.key); assertEquals(m, PartyMedia.of(m.json())); assertEquals("theshow|movie", m.copy(movie = true).key)
+        // Where its extension comes from, for one who hasn't it: only an address of the web, and only both together.
+        val r = m.copy(repo = "https://raw.githubusercontent.com/Me/cs-ext/builds/repo.json", plugin = "AniKotoProvider")
+        assertEquals(r, PartyMedia.of(r.json())); assertTrue(r.installable); assertEquals(m.key, r.key); assertFalse(m.installable)
+        assertNull(PartyMedia.of(r.copy(repo = "file:///etc/repo.json").json())!!.repo); assertFalse("repo" in m.copy(repo = "https://x/r.json").json())
+        assertEquals("github.com/Me/cs-ext", listPlace(r.repo!!)); assertEquals("github.com/Me/ext", listPlace("https://cdn.jsdelivr.net/gh/Me/ext@main/repo.json")); assertEquals("ext.example.com", listPlace("https://ext.example.com/repo.json"))
         for (bad in listOf("file:///sdcard/a", "/etc/x", "magnet:?x", "content://x", "C:\\a")) { assertNull(PartyMedia.of(m.copy(itemUrl = bad).json())); assertNull(PartyMedia.of(m.copy(videoUrl = bad).json())) }
+    }
+    /** Announced on Discord through the Assistant: who and what plays, no source or address of the video; and why not, in words. */
+    @Test fun announces() = runBlocking<Unit> {
+        val m = PartyMedia("Frieren", "Kisskh Asia", "https://k/1", "cs3data:x", 2023, "https://image.tmdb.org/t/p/w342/f.jpg", season = 1, episode = 3)
+        val o = kotlinx.serialization.json.Json.parseToJsonElement(PartyClient.announcement("ABC234", "Sam", m)).let { it as kotlinx.serialization.json.JsonObject }.mapValues { it.value.toString().trim('"') }
+        assertEquals(mapOf("code" to "ABC234", "name" to "Sam", "title" to "Frieren", "episode" to "E3", "poster" to "https://image.tmdb.org/t/p/w342/f.jpg"), o)
+        assertFalse("episode" in PartyClient.announcement("ABC234", "Sam", m.copy(movie = true))); assertEquals("""{"code":"ABC234","name":"Sam"}""", PartyClient.announcement("ABC234", "Sam", null))
+        var answer = Answer(200, "{\"ok\":true}".encodeToByteArray()); val sent = ArrayList<String>()
+        val net = object : Platform by DesktopPlatform(File("/tmp/none"), File("/tmp/none"), scope) { override suspend fun send(url: String, headers: Map<String, String>, body: String?, method: String?): Answer { sent += "$url ${headers["content-type"]}"; return answer } }
+        assertNull(PartyClient.announce(net, "ABC234", "Sam", m)); assertEquals("$ASSISTANT/party application/json", sent.single())
+        answer = Answer(429, "{\"error\":\"soon\"}".encodeToByteArray()); assertEquals("This party was announced a few minutes ago", PartyClient.announce(net, "ABC234", "Sam", m))
+        answer = Answer(404, "{\"error\":\"gone\"}".encodeToByteArray()); assertEquals(PartyProblem.Over.words, PartyClient.announce(net, "ABC234", "Sam", m))
+        answer = Answer(200, "StreamLah Assistant".encodeToByteArray()); assertEquals("Discord can't be reached. Try again", PartyClient.announce(net, "ABC234", "Sam", m))
+        answer = Answer(502, "<html>".encodeToByteArray()); assertEquals("Discord can't be reached. Try again", PartyClient.announce(net, "ABC234", "Sam", m))
     }
     @Test fun follows() {
         val f = PartyFollow(); fun s(at: Double, target: Double, running: Boolean = true, playing: Boolean = true, speed: Float = 1f, now: Long, loading: Boolean = false) = f.step(PartyLocal(at, playing, loading, speed = speed), target, running, now)
@@ -40,7 +64,7 @@ class PartyTest {
         override fun open(m: PartyMedia): Boolean { if (normalTitle(m.title) != normalTitle(this.m!!.title)) return false; opened += m; this.m = m; pos(); at = 0.0; loadingUntil = now() + 300; party.mediaChanged(); return true }
         fun viewer(f: () -> Unit) = f()
     }
-    /** PARTY_E2E=http://127.0.0.1:8799 with the room service running there (wrangler dev of party-worker). */
+    /** PARTY_E2E=http://127.0.0.1:8799 with the room service running there (npx wrangler dev --port 8799 --local in party/). */
     @Test fun room() = runBlocking<Unit> {
         val server = System.getenv("PARTY_E2E") ?: return@runBlocking
         val files = HashMap<String, String>()
@@ -72,13 +96,21 @@ class PartyTest {
         on { a.say("  好看 so good  "); a.react("🔥"); a.react("🍕") }; until("heard") { "好看 so good" in got && "🔥" in faces }; assertEquals(listOf("🔥"), faces.toList())
         on { b.mute(b.room!!.host!!, true) }; assertTrue(on { b.log.isEmpty() }); on { b.mute(b.room!!.host!!, false) }; assertEquals(1, on { b.log.size })
         // Late, and to someone else's hands when the host goes.
-        on { c.opener = {} }; assertNull(on { c.join(a.code!!, "", 0) }); until("late chat") { c.log.size == 1 }; until("named") { c.room?.members?.any { it.name.startsWith("Guest") } == true }
+        val told = java.util.Collections.synchronizedList(ArrayList<PartyComing>()); val toasts = scope.launch { b.comings.collect { told += it } }
+        // The three share one file store here: c is a device of its own, so it doesn't come with b's secret for this room.
+        files.remove("party-secrets.json")
+        on { c.opener = {} }; assertNull(on { c.join(a.code!!, "", 0) }); until("told joined") { told.any { it.joined && it.name.startsWith("Guest") } }; until("late chat") { c.log.size == 1 }; until("named") { c.room?.members?.any { it.name.startsWith("Guest") } == true }
         // A different version: other links are tried, then told.
         on { pa.length = 1500.0 }; on { pb.others = arrayListOf(1300.0, 1500.5) }; until("found the same", 15_000) { pb.length == 1500.5 }; until("settled") { !b.matching && b.otherCut == null }
         on { pa.length = 1700.0 }; until("another version", 12_000) { b.otherCut != null }
         // Away from the player nobody waits, and the rest have the controls.
         on { a.detach(pa) }; until("idle") { b.room!!.hostIdle && !b.followsOnly }; on { a.attach(pa) }; until("back") { !b.room!!.hostIdle }
         assertNotNull(on { a.recall() })
+        // The host puts someone out: they are told and not tried again, the others see them gone, and the code doesn't let them back.
+        val cid = on { c.room!!.you }; on { a.kick(cid) }
+        until("removed") { c.problem == PartyProblem.Removed && !c.active }; until("gone for the others") { b.room?.members?.none { it.id == cid } == true }
+        until("told left", BACK_MS + 4000) { told.any { !it.joined && it.name.startsWith("Guest") } }; toasts.cancel()
+        on { c.join(a.code!!, "", 0) }; until("refused again") { c.problem == PartyProblem.Removed && !c.active }
         on { a.leave() }; until("another host", 70_000) { b.room?.isHost == true || c.room?.isHost == true }
         on { b.leave(); c.leave() }; delay(300); assertNull(on { b.recall() }); j1.cancel(); j2.cancel()
         println("PARTY ok, jumps a=${pa.jumps} b=${pb.jumps}")

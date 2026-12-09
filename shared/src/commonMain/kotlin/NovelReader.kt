@@ -2,6 +2,8 @@ package com.streamlah
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.gestures.animateScrollBy
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -29,6 +31,11 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil3.compose.AsyncImage
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.isActive
+import androidx.compose.foundation.gestures.scrollBy
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.graphics.BlendMode
+import androidx.compose.ui.platform.LocalDensity
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
@@ -139,6 +146,22 @@ fun NovelReaderScreen(r: Screen.Novel, nav: Nav) {
         }
     }
     DisposableEffect(Unit) { store.platform.fullScreen(true); onDispose { store.platform.fullScreen(false) } }
+    // The screen kept on while reading, where the person wants it.
+    DisposableEffect(store.prefs.bookAwake) { store.platform.keepAwake(store.prefs.bookAwake); onDispose { store.platform.keepAwake(false) } }
+    // Scrolling by itself, for now (not kept): a little each frame, faster with the speed; it stops at the chapter's end.
+    var auto by remember { mutableStateOf(false) }
+    val density = LocalDensity.current
+    LaunchedEffect(auto, store.prefs.bookSpeed, chapter.data, count) {
+        if (!auto || count == 0) return@LaunchedEffect
+        val perSecond = with(density) { (6 * store.prefs.bookSpeed).dp.toPx() }
+        var last = withFrameNanos { it }
+        while (true) {
+            val now = withFrameNanos { it }
+            val step = perSecond * (now - last) / 1e9f; last = now
+            try { list.scrollBy(step) } catch (e: CancellationException) { if (!isActive) throw e }
+            if (!list.canScrollForward) { auto = false; break }
+        }
+    }
 
     val p = store.prefs
     val paper = Color(p.paper.ground); val ink = Color(p.paper.ink)
@@ -149,6 +172,11 @@ fun NovelReaderScreen(r: Screen.Novel, nav: Nav) {
     val scope = rememberCoroutineScope()
     fun by(screens: Float) = scope.launch { list.animateScrollBy(screens * (list.layoutInfo.viewportEndOffset - list.layoutInfo.viewportStartOffset) * .85f) }
     Box(Modifier.fillMaxSize().background(paper).focusRequester(focus).focusable().onPreviewKeyEvent { k ->
+        // Volume keys scroll a screen where the person asked: down onward, up back (or the other way round).
+        if ((k.key == Key.VolumeUp || k.key == Key.VolumeDown) && p.bookVolumeKeys && store.platform.volumeKeys) {
+            if (k.type == KeyEventType.KeyDown) by(if ((k.key == Key.VolumeDown) != p.bookVolumeInverted) 1f else -1f)
+            return@onPreviewKeyEvent true
+        }
         if (k.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
         when {
             k.isOk -> { shown = !shown; if (!shown) panel = false; true }
@@ -169,7 +197,8 @@ fun NovelReaderScreen(r: Screen.Novel, nav: Nav) {
             got == null -> Busy(Modifier.align(Alignment.Center))
             got.isEmpty() -> Txt(tr("This chapter has no words"), type.body.copy(color = ink), Modifier.align(Alignment.Center))
             else -> LazyColumn(
-                Modifier.fillMaxSize().pointerInput(Unit) { detectTapGestures { shown = !shown; if (!shown) panel = false } },
+                // A colour over the page, as a night light, as chosen.
+                Modifier.fillMaxSize().drawWithContent { drawContent(); if (p.bookTint != PageTint.None) drawRect(Color(p.bookTint.colour), alpha = p.bookTintStrength / 100f, blendMode = BlendMode.Multiply) }.pointerInput(Unit) { detectTapGestures { shown = !shown; if (!shown) panel = false } },
                 list, PaddingValues(horizontal = if (wide) 40.dp else 22.dp, vertical = 0.dp), horizontalAlignment = Alignment.CenterHorizontally,
             ) {
                 item(key = "top") {
@@ -242,10 +271,11 @@ fun NovelReaderScreen(r: Screen.Novel, nav: Nav) {
                 }
             }
             Column(Modifier.align(Alignment.BottomCenter).fillMaxWidth().background(Color(0xE6000000)).navigationBarsPadding().padding(horizontal = 16.dp, vertical = 10.dp), Arrangement.spacedBy(8.dp)) {
-                if (panel) Box(Modifier.fillMaxWidth(), Alignment.Center) { Box(Modifier.widthIn(max = 560.dp)) { Looks(nav, lang) { if (aloud) restart++ } } }
+                if (panel) Box(Modifier.fillMaxWidth(), Alignment.Center) { Box(Modifier.widthIn(max = 560.dp)) { Looks(nav, lang, auto, { auto = it; if (it) { panel = false; shown = false } }) { if (aloud) restart++ } } }
                 Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(10.dp), Alignment.CenterVertically) {
                     PlayerKey(Icons.previous, tr("Chapter before"), 40, if (before != null) Color.White else Color.White.copy(alpha = .3f)) { go(r.index - 1) }
                     Txt(if (count > 0) tr("{1}% read", (within * 100).toInt()) else "", type.label.copy(color = Color.White), Modifier.weight(1f))
+                    if (auto) PlayerKey(Icons.pause, tr("Stop scrolling"), 40, Color.White) { auto = false }
                     if (voice != null) PlayerKey(if (aloud) Icons.pause else Icons.sound, if (aloud) tr("Pause") else tr("Read aloud"), 40, Color.White) { aloud = !aloud }
                     Box(Modifier.pressable(18.dp) { panel = !panel }.background(Color.White.copy(alpha = if (panel) .3f else .14f), RoundedCornerShape(18.dp)).padding(horizontal = 14.dp, vertical = 8.dp)) {
                         Txt(tr("Text"), type.small.copy(color = Color.White))
@@ -259,7 +289,7 @@ fun NovelReaderScreen(r: Screen.Novel, nav: Nav) {
 
 /** The words' size, the room between lines, the paper, the letters and how wide the column is: for every novel. */
 @Composable
-private fun Looks(nav: Nav, lang: String?, onVoice: () -> Unit) {
+private fun Looks(nav: Nav, lang: String?, auto: Boolean, onAuto: (Boolean) -> Unit, onVoice: () -> Unit) {
     val store = LocalStore.current; val type = LocalType.current; val wide = LocalWide.current
     val p = store.prefs
     @Composable
@@ -283,6 +313,19 @@ private fun Looks(nav: Nav, lang: String?, onVoice: () -> Unit) {
             Chip(Letters.Serif.label, p.bookSerif) { store.setPrefs { it.copy(bookSerif = true) } }
             Chip(Letters.Plain.label, !p.bookSerif) { store.setPrefs { it.copy(bookSerif = false) } }
         }
+        // A colour over the page, as a night light, and how strong.
+        Txt(tr("Tint"), type.small.copy(color = Color.White.copy(alpha = .7f)), Modifier.padding(top = 4.dp))
+        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
+            for (x in PageTint.entries) Chip(x.label, p.bookTint == x) { store.setPrefs { it.copy(bookTint = x) } }
+        }
+        if (p.bookTint != PageTint.None) Step(tr("Tint strength"), "${p.bookTintStrength}%", { store.setPrefs { it.copy(bookTintStrength = (it.bookTintStrength - 10).coerceAtLeast(10)) } }) { store.setPrefs { it.copy(bookTintStrength = (it.bookTintStrength + 10).coerceAtMost(80)) } }
+        // Scrolling by itself (for now), and how fast; the screen kept on; the volume keys.
+        Row(Modifier.fillMaxWidth().padding(top = 4.dp).horizontalScroll(rememberScrollState()), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
+            Chip(tr("Scroll by itself"), auto) { onAuto(!auto) }
+            Chip(tr("Keep the screen on"), p.bookAwake) { store.setPrefs { it.copy(bookAwake = !it.bookAwake) } }
+            if (store.platform.volumeKeys) Chip(tr("Volume keys turn pages"), p.bookVolumeKeys) { store.setPrefs { it.copy(bookVolumeKeys = !it.bookVolumeKeys) } }
+        }
+        Step(tr("Speed of scrolling by itself"), "${p.bookSpeed}", { store.setPrefs { it.copy(bookSpeed = (it.bookSpeed - 1).coerceAtLeast(1)) } }) { store.setPrefs { it.copy(bookSpeed = (it.bookSpeed + 1).coerceAtMost(10)) } }
         // Who reads it aloud: the system's voices for the novel's language, the best first.
         val voice = store.voice
         if (voice != null && lang != null) {

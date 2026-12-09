@@ -22,6 +22,8 @@ enum class Saved2 { Waiting, Running, Paused, Failed, Done }
 }
 /** Where they can be kept; [shared] where other apps see them too (Android's Download folder), so each has a folder named for it. */
 class KeepPlace(val path: String, val label: String, val shared: Boolean = false)
+/** What a computer's folders for downloads are called. */
+enum class Folder(val word: String) { Own("StreamLah's own folder"), Downloads("Download folder"), Videos("Videos folder"), Movies("Movies folder"); val label get() = tr(word) }
 
 /** What a video's file may end in. */
 internal val videoFileEnds = setOf("mp4", "mkv", "webm", "m4v", "mov", "avi", "ts", "m2ts", "flv", "wmv", "3gp", "mp3", "m4a", "flac", "ogg", "opus", "wav", "aac")
@@ -80,6 +82,22 @@ class Downloads(private val store: Store, private val platform: Platform, privat
         all = text?.let { runCatching { json.decodeFromString(ListSerializer(Download.serializer()), it) }.getOrNull() }.orEmpty().map { if (it.state == Saved2.Running) it.copy(state = Saved2.Waiting) else it }
         ready = true
         if (all.any { it.state == Saved2.Waiting }) scope.launch { delay(6000); pump() }
+        // Kept before as a list of pieces: made one file, as those kept from now on are.
+        val lists = all.filter { it.state == Saved2.Done && it.path?.endsWith("index.m3u8") == true }
+        if (lists.isNotEmpty()) scope.launch {
+            for (d in lists) {
+                val p = platform.joinSaved(d.path!!, fileStem(d.title, d.season, d.number, d.name, d.film)) ?: continue
+                val more = streamTexts(d.dir, p, d.texts); val bytes = platform.treeBytes(d.dir)
+                change(d.id) { it.copy(path = p, texts = more + it.texts, bytes = bytes, total = bytes) }
+            }
+        }
+    }
+    private fun nameOf(path: String) = path.substringAfterLast('/').substringAfterLast('\\')
+    /** Subtitles that came in a stream, made files beside [video] as it was made one file ("Name.en.vtt"); not those already [have]. */
+    private suspend fun streamTexts(dir: String, video: String, have: List<SavedText>): List<SavedText> {
+        val stem = nameOf(video).substringBeforeLast('.')
+        return platform.filesIn(dir).map(::nameOf).filter { n -> n.startsWith("$stem.") && n.endsWith(".vtt") && have.none { nameOf(it.path) == n } }.sorted()
+            .map { n -> SavedText(n.removePrefix("$stem.").removeSuffix(".vtt").replace(Regex("\\.\\d+$"), ""), "$dir/$n", "vtt") }
     }
     private fun keep(now: Boolean = true) {
         if (!ready) return
@@ -247,7 +265,8 @@ class Downloads(private val store: Store, private val platform: Platform, privat
                 val mine = got.subtitles.sortedBy { x -> if (of(x.lang, want)) 0 else if (of(x.lang, listOf("en", "english"))) 1 else 2 }.take(8)
                 // Named as the video is, so other players find them beside it.
                 val video = path.substringAfterLast('/').substringBeforeLast('.').takeIf { !path.endsWith(".m3u8") } ?: fileName(stem).ifEmpty { "video" }
-                val texts = mine.mapIndexedNotNull { i, x ->
+                val inside = if (path.endsWith(".m3u8")) emptyList() else streamTexts(d.dir, path, emptyList())
+                val texts = inside + mine.mapIndexedNotNull { i, x ->
                     val kind = x.kind ?: x.url.substringBefore('?').substringAfterLast('.').lowercase().takeIf { it in setOf("srt", "ass", "ssa", "vtt", "ttml") }
                     val p = "${d.dir}/$video.$i.${fileName(x.lang, 24).ifEmpty { "text" }}" + (kind?.let { ".$it" } ?: "")
                     if (platform.saveText(x, link, p)) SavedText(x.lang, p, kind) else null

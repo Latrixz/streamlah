@@ -118,6 +118,7 @@ suspend fun Call.awaitSuccess(): Response {
     return response
 }
 
+@JvmOverloads
 fun OkHttpClient.newCachelessCallWithProgress(
     request: Request,
     listener: ProgressListener,

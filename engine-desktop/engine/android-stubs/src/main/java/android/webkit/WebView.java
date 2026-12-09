@@ -10,8 +10,8 @@ import java.util.Map;
 
 /**
  * A stand-in web view (the sheet shows a "page" node). Its page is the app's ({@link WebPages}): one opens once it's
- * in an open screen's window, and its events reach the clients set here. A web view no screen holds loads nothing:
- * it keeps its URL, and scripts answer "null".
+ * in an open screen's window, and its events reach the clients set here. One no window holds (an extension's own
+ * browser) gets a hidden page; one in a window that isn't on screen loads nothing: it keeps its URL, and scripts answer "null".
  */
 public class WebView extends ViewGroup {
     private final WebSettings settings = new WebSettings();

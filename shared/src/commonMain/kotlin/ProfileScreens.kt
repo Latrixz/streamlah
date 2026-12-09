@@ -29,32 +29,41 @@ import coil3.compose.AsyncImage
 import coil3.compose.LocalPlatformContext
 import coil3.request.ImageRequest
 import com.streamlah.res.Res
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 private val pictureBytes = HashMap<Int, ByteArray>()
 
-/** A profile's picture, with rounded corners. */
+/** A profile's picture: its own where it has one. */
 @Composable
-fun Avatar(n: Int, size: Dp, locked: Boolean = false) {
-    val bytes by produceState(pictureBytes[n], n) { value = pictureBytes.getOrPut(n) { Res.readBytes(pictureFile(n)) } }
-    val px = with(LocalDensity.current) { size.roundToPx() }
-    val context = LocalPlatformContext.current
+fun Avatar(p: Profile, size: Dp, locked: Boolean = false) = Avatar(p.avatar, size, locked, p.photo)
+
+/** A profile's picture, with rounded corners: [photo], the person's own, in place of the one numbered [n]. */
+@Composable
+fun Avatar(n: Int, size: Dp, locked: Boolean = false, photo: String? = null) {
     Box(Modifier.size(size)) {
         val shape = RoundedCornerShape(size * .18f)
-        val request = remember(bytes, px) { bytes?.let { ImageRequest.Builder(context).data(it).size(px, px).memoryCacheKey("avatar$n@$px").build() } }
-        if (request != null) AsyncImage(request, null, Modifier.fillMaxSize().clip(shape), contentScale = ContentScale.Crop) else Box(Modifier.fillMaxSize().background(Ink.raised, shape))
+        if (photo != null) PhotoFace(photo, size, shape, Modifier.fillMaxSize().clip(shape)) else {
+            val bytes by produceState(pictureBytes[n], n) { value = pictureBytes.getOrPut(n) { Res.readBytes(pictureFile(n)) } }
+            val px = with(LocalDensity.current) { size.roundToPx() }
+            val context = LocalPlatformContext.current
+            val request = remember(bytes, px) { bytes?.let { ImageRequest.Builder(context).data(it).size(px, px).memoryCacheKey("avatar$n@$px").build() } }
+            if (request != null) AsyncImage(request, null, Modifier.fillMaxSize().clip(shape), contentScale = ContentScale.Crop) else Box(Modifier.fillMaxSize().background(Ink.raised, shape))
+        }
         if (locked) Box(Modifier.align(Alignment.BottomEnd).padding(size * .05f).background(Color(0xCC000000), CircleShape).padding(size * .05f)) { Icon(Icons.lock, size * .16f, Color.White) }
     }
 }
 
 /** A picture to pick: a ring where the remote is, and a check on the one that is set. */
 @Composable
-private fun PickPicture(n: Int, size: Dp, chosen: Boolean, modifier: Modifier = Modifier, locked: Boolean = false, label: String? = null, over: (@Composable BoxScope.() -> Unit)? = null, onFocus: (() -> Unit)? = null, onClick: () -> Unit) {
+private fun PickPicture(n: Int, size: Dp, chosen: Boolean, modifier: Modifier = Modifier, locked: Boolean = false, label: String? = null, over: (@Composable BoxScope.() -> Unit)? = null, onFocus: (() -> Unit)? = null, photo: String? = null, onClick: () -> Unit) {
     val type = LocalType.current
     var on by remember { mutableStateOf(false) }
     Column(Modifier.width(size + 16.dp), horizontalAlignment = Alignment.CenterHorizontally) {
         // The check lies over the ring.
         Box {
-            Box(modifier.onFocusChanged { on = it.isFocused }.pressable(size * .18f, onFocus = onFocus, onClick = onClick)) { Avatar(n, size, locked); over?.invoke(this) }
+            Box(modifier.onFocusChanged { on = it.isFocused }.pressable(size * .18f, onFocus = onFocus, onClick = onClick)) { Avatar(n, size, locked, photo); over?.invoke(this) }
             if (chosen) Box(Modifier.align(Alignment.TopEnd).offset(6.dp, (-6).dp).background(Ink.pandan, CircleShape).border(2.dp, Ink.base, CircleShape).padding(5.dp)) { Icon(Icons.check, 12.dp, Ink.on) }
         }
         if (label != null) Txt(label, type.label.copy(color = if (on) Ink.ivory else Ink.mute, textAlign = TextAlign.Center), Modifier.padding(top = 12.dp).fillMaxWidth())
@@ -76,7 +85,6 @@ fun ProfilesScreen(nav: Nav, gate: Boolean = false) {
     // As the app starts, its window may not have the focus yet.
     val up = androidx.compose.ui.platform.LocalWindowInfo.current.isWindowFocused
     if (store.platform.keys) LaunchedEffect(asking == null, up) { if (asking == null) { repeat(5) { if (first.take()) return@LaunchedEffect } } }
-    DisposableEffect(Unit) { onDispose { nav.peek = null } }
     fun with(p: Profile, always: Boolean = true, then: () -> Unit) { if (p.locked && always) asking = p to then else then() }
     Box(Modifier.fillMaxSize().ground()) {
         Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).clearOfTop().padding(24.dp), Arrangement.spacedBy(30.dp, Alignment.CenterVertically), Alignment.CenterHorizontally) {
@@ -86,8 +94,8 @@ fun ProfilesScreen(nav: Nav, gate: Boolean = false) {
                 for (p in all) PickPicture(
                     p.avatar, size, p.id == now.id, if (p.id == now.id) Modifier.focusRequester(first) else Modifier, p.locked, p.label,
                     if (managing) ({ Box(Modifier.matchParentSize().background(Color(0x99000000), RoundedCornerShape(size * .18f)), Alignment.Center) { Icon(Icons.edit, 32.dp, Color.White) } }) else null,
-                    // The page takes on the colours of the one in focus.
-                    { nav.peek = store.lookOf(p) },
+                    // The page keeps the colours of the profile in use, whichever is pointed at.
+                    null, p.photo,
                 ) {
                     if (managing) with(p, p.id != now.id) { nav.push(Screen.EditProfile(p.id)) }
                     else if (!gate && p.id == now.id) nav.pop()
@@ -96,7 +104,7 @@ fun ProfilesScreen(nav: Nav, gate: Boolean = false) {
                 if (!gate && all.size < MOST_PROFILES) {
                     var on by remember { mutableStateOf(false) }
                     Column(Modifier.width(size + 16.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                        Box(Modifier.onFocusChanged { on = it.isFocused }.pressable(size * .18f, onFocus = { nav.peek = null }) { nav.push(Screen.EditProfile(null)) }.size(size).background(Ink.raised, RoundedCornerShape(size * .18f)), Alignment.Center) { Icon(Icons.plus, 36.dp, Ink.mute) }
+                        Box(Modifier.onFocusChanged { on = it.isFocused }.pressable(size * .18f) { nav.push(Screen.EditProfile(null)) }.size(size).background(Ink.raised, RoundedCornerShape(size * .18f)), Alignment.Center) { Icon(Icons.plus, 36.dp, Ink.mute) }
                         Txt(tr("Add profile"), type.label.copy(color = if (on) Ink.ivory else Ink.mute, textAlign = TextAlign.Center), Modifier.padding(top = 12.dp).fillMaxWidth())
                     }
                 }
@@ -106,20 +114,23 @@ fun ProfilesScreen(nav: Nav, gate: Boolean = false) {
         Logo(if (wide) 44.dp else 36.dp, Modifier.clearOfTop().padding(start = if (wide) 28.dp else 12.dp, top = if (wide) 20.dp else 10.dp))
         asking?.let { (p, then) ->
             val cancel = if (gate && store.asked && all.size < 2) null else ({ asking = null; if (gate) store.askAgain() })
-            if (p.password) PasswordPad(tr("Enter the password for {1}", p.label), p.avatar, { p.opens(it) }, { asking = null; then() }, cancel)
-            else PinPad(tr("Enter the PIN for {1}", p.label), p.avatar, { p.opens(it) }, { asking = null; then() }, cancel)
+            if (p.password) PasswordPad(tr("Enter the password for {1}", p.label), p.avatar, { p.opens(it) }, { asking = null; then() }, cancel, photo = p.photo)
+            else PinPad(tr("Enter the PIN for {1}", p.label), p.avatar, { p.opens(it) }, { asking = null; then() }, cancel, photo = p.photo)
         }
     }
 }
 
 /** Four digits, by remote, finger, mouse or keyboard. */
 @Composable
-fun PinPad(title: String, avatar: Int?, check: (String) -> Boolean, onDone: (String) -> Unit, onCancel: (() -> Unit)?) {
+fun PinPad(title: String, avatar: Int?, check: (String) -> Boolean, onDone: (String) -> Unit, onCancel: (() -> Unit)?, photo: String? = null) {
     val store = LocalStore.current; val type = LocalType.current
     var typed by remember { mutableStateOf("") }
     var wrong by remember { mutableStateOf(false) }
     val first = remember { FocusRequester() }
-    LaunchedEffect(Unit) { first.take() }
+    // Typing goes where the focus is: it is brought in here, and again while the profile pressed to open this still holds it
+    // (a click leaves it there), so that a keyboard's digits are the PIN's from the start.
+    var holds by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) { repeat(40) { if (holds) return@LaunchedEffect; runCatching { first.requestFocus() }; kotlinx.coroutines.delay(50) } }
     fun add(d: Char) {
         wrong = false
         if (typed.length < 4) typed += d
@@ -131,13 +142,14 @@ fun PinPad(title: String, avatar: Int?, check: (String) -> Boolean, onDone: (Str
     Box(Modifier.fillMaxSize(), Alignment.Center) {
         Column(
             Modifier.width(300.dp).background(Ink.panel, RoundedCornerShape(26.dp)).clickable(null, null) {}.focusProperties { canFocus = false }.padding(24.dp).onPreviewKeyEvent { e ->
-                val c = e.utf16CodePoint.toChar()
+                // By the key pressed: a key's own character isn't always with its press (a computer's keyboard), and the number pad's are keys of their own.
+                val c = digitOf(e.key) ?: e.utf16CodePoint.toChar()
                 if (e.type != KeyEventType.KeyDown) false
                 else if (c in '0'..'9') { add(c); true }
                 else if (e.key == Key.Backspace) { drop(); true } else false
-            }.focusProperties { canFocus = true }.keepsFocus(), Arrangement.spacedBy(14.dp), Alignment.CenterHorizontally,
+            }.focusProperties { canFocus = true }.onFocusChanged { holds = it.hasFocus }.keepsFocus(), Arrangement.spacedBy(14.dp), Alignment.CenterHorizontally,
         ) {
-            if (avatar != null) Avatar(avatar, 64.dp)
+            if (avatar != null) Avatar(avatar, 64.dp, photo = photo)
             Txt(title, type.row.copy(textAlign = TextAlign.Center), maxLines = 2)
             Row(Modifier.padding(vertical = 4.dp), Arrangement.spacedBy(16.dp)) { repeat(4) { i -> Box(Modifier.size(14.dp).background(if (i < typed.length) Ink.pandan else Ink.line, CircleShape)) } }
             Txt(if (wrong) tr("Wrong PIN. Try again.") else " ", type.small.copy(color = Ink.chili))
@@ -152,12 +164,14 @@ fun PinPad(title: String, avatar: Int?, check: (String) -> Boolean, onDone: (Str
 
 /** Letters and digits, by keyboard; [choosing] shows what is typed and takes no fewer than four. */
 @Composable
-fun PasswordPad(title: String, avatar: Int?, check: (String) -> Boolean, onDone: (String) -> Unit, onCancel: (() -> Unit)?, choosing: Boolean = false) {
+fun PasswordPad(title: String, avatar: Int?, check: (String) -> Boolean, onDone: (String) -> Unit, onCancel: (() -> Unit)?, choosing: Boolean = false, photo: String? = null) {
     val store = LocalStore.current; val type = LocalType.current
     val text = remember { TextFieldState() }
     var wrong by remember { mutableStateOf<String?>(null) }
     val first = remember { FocusRequester() }
-    LaunchedEffect(Unit) { first.take() }
+    // As the PIN pad's: the field takes the focus from the profile pressed to open this, so typing goes into it.
+    var holds by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) { repeat(40) { if (holds) return@LaunchedEffect; runCatching { first.requestFocus() }; kotlinx.coroutines.delay(50) } }
     fun go() {
         val t = text.text.toString()
         when {
@@ -173,9 +187,9 @@ fun PasswordPad(title: String, avatar: Int?, check: (String) -> Boolean, onDone:
             Modifier.width(320.dp).background(Ink.panel, RoundedCornerShape(26.dp)).clickable(null, null) {}.focusProperties { canFocus = false }.padding(24.dp).keepsFocus(),
             Arrangement.spacedBy(14.dp), Alignment.CenterHorizontally,
         ) {
-            if (avatar != null) Avatar(avatar, 64.dp)
+            if (avatar != null) Avatar(avatar, 64.dp, photo = photo)
             Txt(title, type.row.copy(textAlign = TextAlign.Center), maxLines = 2)
-            Field(text, tr("Password"), Modifier.fillMaxWidth().focusRequester(first), ImeAction.Done, hidden = !choosing) { go() }
+            Field(text, tr("Password"), Modifier.fillMaxWidth().onFocusChanged { holds = it.hasFocus }.focusRequester(first), ImeAction.Done, hidden = !choosing) { go() }
             Txt(wrong ?: " ", type.small.copy(color = Ink.chili, textAlign = TextAlign.Center), maxLines = 2)
             Row(Modifier, Arrangement.spacedBy(12.dp)) {
                 if (onCancel != null) Button(tr("Cancel")) { onCancel() }
@@ -196,6 +210,8 @@ fun EditProfile(id: String?, nav: Nav) {
     val look = remember { old?.let { store.lookOf(it) } ?: (store.prefs.room to store.prefs.accent) }
     val name = remember { TextFieldState(old?.name.orEmpty()) }
     var avatar by remember { mutableIntStateOf(old?.avatar ?: unusedPicture(store.profiles)) }
+    var photo by remember { mutableStateOf(old?.photo) }
+    val scope = rememberCoroutineScope()
     var room by remember { mutableStateOf(look.first) }
     var accent by remember { mutableStateOf(look.second) }
     var newPin by remember { mutableStateOf<String?>(null) }
@@ -213,7 +229,7 @@ fun EditProfile(id: String?, nav: Nav) {
     DisposableEffect(Unit) { onDispose { nav.peek = null } }
     val dark = androidx.compose.foundation.isSystemInDarkTheme()
     val edge = if (wide) 28.dp else 20.dp
-    fun save() { store.saveProfile(old, name.text.toString().trim().take(24), avatar, room, accent, newPin, pinned, password, kits); nav.pop() }
+    fun save() { store.saveProfile(old, name.text.toString().trim().take(24), avatar, room, accent, newPin, pinned, password, kits, photo); nav.pop() }
     BoxWithConstraints(Modifier.fillMaxSize().ground(), Alignment.TopCenter) {
         // As many as fit, each as large as fills the row from edge to edge.
         val across = minOf(maxWidth, 780.dp) - edge * 2 + 16.dp
@@ -222,7 +238,7 @@ fun EditProfile(id: String?, nav: Nav) {
         Margins(150.dp, 90.dp) { LazyColumn(Modifier.widthIn(max = 780.dp).fillMaxSize().focusGroup(), contentPadding = PaddingValues(edge, 28.dp + barHeight(), edge, 120.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             item { PageName(if (old == null) tr("New profile") else tr("Edit profile"), nav) }
             item { Row(Modifier.padding(top = 8.dp, end = 4.dp), Arrangement.spacedBy(18.dp), Alignment.CenterVertically) {
-                Avatar(avatar, 84.dp)
+                Avatar(avatar, 84.dp, photo = photo)
                 Field(name, tr("Me"), Modifier.weight(1f).focusRequester(first), ImeAction.Done) {}
                 Button(tr("Save"), null, Look.Primary) { save() }
             } }
@@ -269,15 +285,27 @@ fun EditProfile(id: String?, nav: Nav) {
                 }
             } }
             item { Txt(tr("Profile picture"), type.row, Modifier.padding(top = 14.dp)) }
+            // One of the person's own: a photo, or a GIF that moves.
+            if (!store.platform.isTv) item { FlowRow(Modifier.padding(bottom = 6.dp), Arrangement.spacedBy(12.dp), Arrangement.spacedBy(10.dp)) {
+                Button(tr("Choose a photo or GIF")) {
+                    val asked = store.platform.pickPicture { bytes -> scope.launch {
+                        val got = withContext(Dispatchers.Default) { choosePhoto(bytes)?.let { c -> store.keepPhoto(c.text)?.let { it to c.stillGif } } }
+                        if (got == null) store.notice = tr("This picture can't be read")
+                        else { photo = got.first; if (got.second) store.notice = tr("This GIF is too big to move, so it stands still: one under {1} moves.", "300 KB") }
+                    } }
+                    if (!asked) store.notice = tr("This device has nothing to choose a picture with")
+                }
+                if (photo != null) Button(tr("Remove photo"), look = Look.Plain) { photo = null }
+            } }
             items(pictureOrder.chunked(columns), key = { it[0] }, contentType = { 1 }) { line ->
-                Row(Modifier.requiredWidth(across).padding(vertical = 2.dp), Arrangement.Start) { for (n in line) PickPicture(n, picture, n == avatar.mod(PICTURES)) { avatar = n } }
+                Row(Modifier.requiredWidth(across).padding(vertical = 2.dp), Arrangement.Start) { for (n in line) PickPicture(n, picture, photo == null && n == avatar.mod(PICTURES)) { avatar = n; photo = null } }
             }
             if (old != null && old.id != MAIN) item { Box(Modifier.padding(top = 18.dp)) { Button(tr("Delete profile"), look = Look.Plain) {
                 nav.sheet = Sheet(tr("Delete {1}?", old.label), tr("Their Keep watching, My list and searches go."), listOf(tr("Keep it") to {}, tr("Delete it") to { nav.pop(); store.removeProfile(old.id); Unit }))
             } } }
         } }
-        if (choosing) PinPad(tr("Choose a 4-digit PIN"), avatar, { true }, { newPin = it; pinned = true; password = false; choosing = false }) { choosing = false }
-        if (choosingWord) PasswordPad(tr("Choose a password"), avatar, { true }, { newPin = it; pinned = true; password = true; choosingWord = false }, { choosingWord = false }, choosing = true)
+        if (choosing) PinPad(tr("Choose a 4-digit PIN"), avatar, { true }, { newPin = it; pinned = true; password = false; choosing = false }, { choosing = false }, photo)
+        if (choosingWord) PasswordPad(tr("Choose a password"), avatar, { true }, { newPin = it; pinned = true; password = true; choosingWord = false }, { choosingWord = false }, choosing = true, photo = photo)
     }
 }
 
@@ -300,4 +328,11 @@ private fun <T> Swatches(all: List<T>, now: T, label: (T) -> String, paint: andr
             }
         }
     } }
+}
+
+/** The digit a key is, on the row above the letters or on the number pad; null for any other. */
+fun digitOf(k: Key): Char? = when (k) {
+    Key.Zero, Key.NumPad0 -> '0'; Key.One, Key.NumPad1 -> '1'; Key.Two, Key.NumPad2 -> '2'; Key.Three, Key.NumPad3 -> '3'; Key.Four, Key.NumPad4 -> '4'
+    Key.Five, Key.NumPad5 -> '5'; Key.Six, Key.NumPad6 -> '6'; Key.Seven, Key.NumPad7 -> '7'; Key.Eight, Key.NumPad8 -> '8'; Key.Nine, Key.NumPad9 -> '9'
+    else -> null
 }

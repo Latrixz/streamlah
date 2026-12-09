@@ -9,6 +9,8 @@ class LinksTest {
         assertEquals(Link(Gives.List, "csasian"), parseLink("streamlah://repo/?url=csasian"))
         assertEquals(Link(Gives.List, "https://a.b/r.json", listOf("Kisskh", "KokoTV")), parseLink("StreamLah://install?repo=https://a.b/r.json&plugin=Kisskh,%20KokoTV"))
         assertTrue(parseLink("streamlah://install?repo=csasian&plugin=all")!!.all)
+        assertEquals(Link(Gives.Sync, "393770"), parseLink("streamlah://sync?code=393770")); assertEquals(Link(Gives.Pair, "123456"), parseLink("streamlah://pair?pin=123%20456"))
+        assertNull(parseLink("streamlah://sync?code=12345")); assertNull(parseLink("streamlah://pair?pin=abcdef"))
         assertEquals(Gives.Addon, parseLink("stremio://a.b/manifest.json")!!.gives); assertEquals(Gives.Nuvio, parseLink("nuvio://a.b")!!.gives); assertEquals(Gives.List, parseLink("https://cs.repo/?a.b/r.json")!!.gives)
         assertEquals("中", parseLink("streamlah://install?repo=a&plugin=%E4%B8%AD")!!.plugins[0])
         for (bad in listOf("", "https://a.b/r.json", "streamlah://", "streamlah://install?plugin=a", "streamlah://repo?url=", "streamlah://delete?url=a", "streamlah://repo?url=file:///etc/x", "streamlah://repo?url=javascript:x", "streamlah://repo?url=a%20b", "intent://x")) assertNull(parseLink(bad), bad)

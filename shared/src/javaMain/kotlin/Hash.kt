@@ -19,8 +19,19 @@ actual fun unseal(code: String, sealed: String): String? = runCatching {
 }.getOrNull()
 actual fun secureRandom(): kotlin.random.Random = java.security.SecureRandom().let { r -> object : kotlin.random.Random() { override fun nextBits(bitCount: Int) = r.nextInt() ushr (32 - bitCount) and (if (bitCount == 0) 0 else -1) } }
 actual fun sha1Of(bytes: ByteArray): String = hex(java.security.MessageDigest.getInstance("SHA-1").digest(bytes))
-actual fun passwordKey(password: String, salt: ByteArray, rounds: Int): ByteArray =
-    javax.crypto.SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256").generateSecret(javax.crypto.spec.PBEKeySpec(password.toCharArray(), salt, rounds, 256)).encoded
+/** PBKDF2 (RFC 8018) over HmacSHA256, one block of 32 bytes: the password as UTF-8, as Java's own PBKDF2WithHmacSHA256 takes it.
+ *  Written out because Android has that only from 8.0: on 6 and 7 asking for it threw, and locking a backup closed the app. */
+actual fun passwordKey(password: String, salt: ByteArray, rounds: Int): ByteArray {
+    val mac = javax.crypto.Mac.getInstance("HmacSHA256").apply { init(javax.crypto.spec.SecretKeySpec(password.encodeToByteArray(), "HmacSHA256")) }
+    mac.update(salt); mac.update(byteArrayOf(0, 0, 0, 1))
+    val u = mac.doFinal()
+    val out = u.copyOf()
+    repeat(rounds - 1) {
+        mac.update(u); mac.doFinal(u, 0)
+        for (i in out.indices) out[i] = (out[i].toInt() xor u[i].toInt()).toByte()
+    }
+    return out
+}
 actual fun sealWith(key: ByteArray, plain: String): String {
     val nonce = randomBytes(12)
     val c = javax.crypto.Cipher.getInstance("AES/GCM/NoPadding").apply { init(javax.crypto.Cipher.ENCRYPT_MODE, javax.crypto.spec.SecretKeySpec(key, "AES"), javax.crypto.spec.GCMParameterSpec(128, nonce)) }

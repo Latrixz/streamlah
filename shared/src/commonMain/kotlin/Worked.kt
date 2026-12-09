@@ -26,7 +26,7 @@ fun kindOf(type: String?) = when (type) {
 
 /**
  * Which sources found streams for others' titles, and which of those played, by kind of title: those that do are asked first
- * next time. On this device only (sources-worked.json), as what reaches a site differs by network and country.
+ * next time. And which hosts' streams showed their picture and which failed ([tried]), for [ranked] to put first those that play. On this device only (sources-worked.json), as what reaches a site differs by network and country.
  */
 class Worked(private val platform: Platform, private val scope: CoroutineScope) {
     private val json = Json { ignoreUnknownKeys = true }
@@ -44,6 +44,19 @@ class Worked(private val platform: Platform, private val scope: CoroutineScope) 
         ids.associateWith { id -> val of = m[id]; (of?.get(kind)?.takeIf { it.asked >= 3 } ?: of?.get("") ?: Tally()).score }
     }
 
+    /** By host, what [hostRecord] reads without waiting: kept up as hosts are tried, once the file has been read. */
+    private var hosts: Map<String, Tally> = emptyMap()
+    private fun seen(m: Map<String, MutableMap<String, Tally>>) { hosts = m.filterKeys { it.startsWith(HOST) }.mapNotNull { (k, v) -> v[""]?.let { k.removePrefix(HOST) to it } }.toMap() }
+
+    /** Read before streams are ranked, so what was learnt before counts from the first. */
+    suspend fun load() { if (all == null) writing.withLock { seen(read()) } }
+
+    /** How streams from [host] have done here: null where none has been tried. */
+    fun hostRecord(host: String): HostRecord? = hosts[host]?.let { HostRecord(it.score, it.asked >= 3 && it.played == 0) }
+
+    /** A stream from [host] was tried: [played] whether its picture showed. */
+    fun tried(host: String, played: Boolean) = change(HOST + host, "") { val p = if (played) 1 else 0; Tally(it.asked + 1, it.gave + p, it.played + p).halved() }
+
     /** [id] was asked; [gave] whether it had streams. */
     fun asked(id: String, kind: String, gave: Boolean) = change(id, kind) { Tally(it.asked + 1, it.gave + if (gave) 1 else 0, it.played).halved() }
 
@@ -53,10 +66,11 @@ class Worked(private val platform: Platform, private val scope: CoroutineScope) 
     private fun change(id: String, kind: String, how: (Tally) -> Tally) = scope.launch(Dispatchers.Default) {
         writing.withLock {
             val of = read().getOrPut(id) { mutableMapOf() }
-            for (k in listOf(kind, "")) of[k] = how(of[k] ?: Tally())
+            for (k in listOf(kind, "").distinct()) of[k] = how(of[k] ?: Tally())
+            if (id.startsWith(HOST)) seen(all!!)
             runCatching { platform.write(FILE, json.encodeToString(all!!.toMap())) }
         }
     }
 
-    companion object { const val FILE = "sources-worked.json" }
+    companion object { const val FILE = "sources-worked.json"; /** Hosts are kept beside sources, by this before their name. */ const val HOST = "@" }
 }

@@ -59,9 +59,13 @@ fun clock(ms: Long): String {
 fun PlayerScreen(s: Screen.Play, nav: Nav) {
     val store = LocalStore.current; val type = LocalType.current
     val player = store.platform.rememberPlayer(store.prefs.buffer, store.prefs.software)
+    // At the person's speed from the start, and on to the next episodes; a watch party plays at 1.
+    LaunchedEffect(player) { val v = store.prefs.speed; if (v != 1f && !store.party.active) player.changeSpeed(v) }
     val index = s.index
     val episode = s.episodes[index]
     var streams by remember { mutableStateOf<Streams?>(null) }
+    /** What each stream's server said when asked for its first bytes, by its place in [streams] ([Opening] asks). */
+    val reach = remember(streams) { mutableStateMapOf<Int, Reach>() }
     var pick by remember { mutableIntStateOf(0) }
     var error by remember { mutableStateOf<String?>(null) }
     var controls by remember { mutableStateOf(true) }
@@ -103,7 +107,13 @@ fun PlayerScreen(s: Screen.Play, nav: Nav) {
     val weak = store.platform.lowMemory
     // Asked once: a connection that changes mid-film doesn't change the film.
     val asked = remember(prefs.quality, prefs.mobileQuality) { if (prefs.mobileQuality >= 0 && store.platform.metered) prefs.mobileQuality else prefs.quality }
-    val most = if (asked > 0) asked else if (weak) 720 else 0
+    val most = mostFor(asked, weak)
+    // Best first: what starts at once, the size set, then what has played from that host here (see Ranking.kt).
+    val wanted = remember(prefs.playFirst, prefs.playLast) { Wanted(prefs.playFirst, prefs.playLast).takeIf { !it.none } }
+    fun rank(l: List<Stream>, most: Int) = ranked(l, most, weak, store.worked::hostRecord, wanted)
+    /** The addresses whose host has been noted as playing or failing, once each. */
+    val judged = remember { HashSet<String>() }
+    fun judge(st: Stream?, played: Boolean) { val h = st?.let { streamHost(it.url) } ?: return; if (judged.add(st.url)) store.worked.tried(h, played) }
     var away by remember { mutableStateOf(false) }
     /** The episode whose picture has shown. */
     var loaded by remember { mutableStateOf<String?>(null) }
@@ -172,7 +182,7 @@ fun PlayerScreen(s: Screen.Play, nav: Nav) {
                     if (s.episodes[s.index].data != e.data) return@elsewhere
                     val had = streams ?: Streams(emptyList(), emptyList())
                     val known = had.links.map { it.url }.toSet()
-                    val new = ranked(kept(got.links.filter { it.url !in known }, asked, prefs.hide), most)
+                    val new = rank(kept(got.links.filter { it.url !in known }, asked, prefs.hide), most)
                     new.forEach { origin[it.url] = from.id }
                     streams = had.copy(links = had.links + new, subtitles = (had.subtitles + got.subtitles).distinctBy { it.url }, more = false)
                     if (new.isEmpty()) return@elsewhere
@@ -203,7 +213,7 @@ fun PlayerScreen(s: Screen.Play, nav: Nav) {
                 val known = had.links.map { it.url }.toSet()
                 // Its own come along again, by the names they had.
                 val named = had.links.map { it.name }.toSet()
-                val new = ranked(kept(got.links.filter { it.url !in known && it.name !in named }, asked, prefs.hide), most)
+                val new = rank(kept(got.links.filter { it.url !in known && it.name !in named }, asked, prefs.hide), most)
                 streams = had.copy(links = had.links + new, subtitles = (had.subtitles + got.subtitles).distinctBy { it.url }, more = false)
                 if (new.isNotEmpty()) return true
             }
@@ -216,9 +226,10 @@ fun PlayerScreen(s: Screen.Play, nav: Nav) {
         val had = streams ?: return@LaunchedEffect
         if (where != episode.data) return@LaunchedEffect
         val known = had.links.map { it.url }.toSet()
-        val new = ranked(kept(late.links.filter { it.url !in known }, asked, prefs.hide), most)
+        val new = rank(kept(late.links.filter { it.url !in known }, asked, prefs.hide), most)
         val subs = (had.subtitles + late.subtitles).distinctBy { it.url }
-        if (new.isNotEmpty() || subs.size != had.subtitles.size) streams = had.copy(links = had.links + new, subtitles = subs)
+        // Whether it has others to look in is known once it has finished.
+        if (new.isNotEmpty() || subs.size != had.subtitles.size || (had.more && !late.more)) streams = had.copy(links = had.links + new, subtitles = subs, more = had.more && late.more)
         // All before them failed while they were still asking: the first of them plays.
         if (waitingLate != null && new.isNotEmpty()) { waitingLate = null; streams?.let { start(it, Attempt(had.links.size, prefs.software), lastAt) } }
     }
@@ -236,7 +247,7 @@ fun PlayerScreen(s: Screen.Play, nav: Nav) {
     // Low on memory, the other sources stop being asked once a picture shows.
     LaunchedEffect(loaded) { if (weak && loaded != null) gathering?.cancel() }
     LaunchedEffect(episode.data, refresh) {
-        gathering?.cancel(); origin.clear()
+        gathering?.cancel(); origin.clear(); judged.clear()
         lastFailed = false
         error = null; streams = null; stage = 0; waitingLate = null; pick = 0; tried.clear(); player.pause(); skipped = null; noNext = false
         try {
@@ -251,7 +262,7 @@ fun PlayerScreen(s: Screen.Play, nav: Nav) {
                 fromLast = false
                 val had = streams ?: return@LaunchedEffect
                 // Nothing shown yet: the kept link may have aged and be waiting out its time, so the source's own, fresh, play now.
-                val fresh = got?.let { ranked(kept(it.links, asked, prefs.hide), most) }.orEmpty()
+                val fresh = got?.let { rank(kept(it.links, asked, prefs.hide), most) }.orEmpty()
                 if (fresh.isNotEmpty() && loaded != s.episodes[s.index].id) {
                     val again = !lastFailed && fresh[0] == had.links[0]
                     lastFailed = false; tried.clear()
@@ -260,7 +271,7 @@ fun PlayerScreen(s: Screen.Play, nav: Nav) {
                     return@LaunchedEffect
                 }
                 val known = had.links.map { it.url }.toSet()
-                val new = ranked(kept(got?.links.orEmpty().filter { it.url !in known }, asked, prefs.hide), most)
+                val new = rank(kept(got?.links.orEmpty().filter { it.url !in known }, asked, prefs.hide), most)
                 if (got != null) streams = had.copy(links = had.links + new, subtitles = (had.subtitles + got.subtitles).distinctBy { it.url }, more = got.more)
                 // It failed while they were asked for: the first of them, else as though it had never been kept.
                 if (lastFailed) { lastFailed = false; if (new.isNotEmpty()) start(streams!!, Attempt(had.links.size, prefs.software), lastAt) else refresh++ }
@@ -268,7 +279,7 @@ fun PlayerScreen(s: Screen.Play, nav: Nav) {
             }
             fromLast = false
             val got = given?.first ?: store.streams(s.title, episode.data)
-            val list = ranked(kept(got.links, asked, prefs.hide), most).let { l -> if (given == null) l else listOf(given.second) + l.filter { it.url != given.second.url } }
+            val list = rank(kept(got.links, asked, prefs.hide), most).let { l -> if (given == null) l else listOf(given.second) + l.filter { it.url != given.second.url } }
             if (list.isEmpty()) { streams = got; if (lookElsewhere()) streams?.let { start(it, Attempt(0, prefs.software), if (episode.data == s.opening) s.startMs else 0) } else error = tr("No streams found, here or in your other sources.") }
             else {
                 // Where its own server says it was left, in another of its apps, unless it was watched here.
@@ -289,17 +300,19 @@ fun PlayerScreen(s: Screen.Play, nav: Nav) {
             else error = if (t.message?.contains("resolve host") == true) tr("There is no connection, or the source's site can't be found.") else (t as? EngineError)?.message ?: tr("Could not find streams")
         }
     }
-    // One that never shows (a server that stalls, which the player asks again and again) gives way to the next, as a failure does,
-    // after 90 s: a slow proxy's playlists come one at a time and can take most of a minute. Not one the person picked, a torrent, or the only one.
+    // One that never shows (a server that stalls, which the player asks again and again) gives way to the next, as a failure does
+    // ([giveUp]): soon where its own server doesn't answer, or nothing has come while another's does; else after 90 s, for slow
+    // proxies. Not one the person picked, a torrent, or the only one.
     LaunchedEffect(opens) {
         if (opens == 0 || picked) return@LaunchedEffect
         val list = streams ?: return@LaunchedEffect
         if (list.links.size < 2 || list.links.getOrNull(attempt.stream)?.torrent != false) return@LaunchedEffect
-        val began = store.platform.now()
+        val began = store.platform.now(); val on = attempt.stream
         while (!player.showing) {
             delay(1000)
             if (player.failure != null) return@LaunchedEffect
-            if (store.platform.now() - began > 90_000) { unopened++; return@LaunchedEffect }
+            val others = reach.any { (i, r) -> i != on && r == Reach.Yes && tried.none { it.stream == i } }
+            if (giveUp(store.platform.now() - began, player.durationMs > 0 || player.bufferedMs > 0, reach[on], others)) { unopened++; return@LaunchedEffect }
         }
     }
     // A stream that fails gives way to the next way of playing, where it stopped; links may also have gone stale once.
@@ -311,6 +324,8 @@ fun PlayerScreen(s: Screen.Play, nav: Nav) {
             val list = streams ?: return@collect
             if (why == null) return@collect
             val at = maxOf(player.positionMs, lastAt)
+            // The host didn't play it; one this device can't decode, or a kept link that has aged, says nothing of the host.
+            if (why != Failure.Decode && !fromLast) judge(list.links.getOrNull(attempt.stream), false)
             tried += attempt
             val next = nextAttempt(list.links, attempt, why, tried, weak)
             // The link it last played with no longer plays: forgotten, and the source's own are waited for.
@@ -378,8 +393,12 @@ fun PlayerScreen(s: Screen.Play, nav: Nav) {
     LaunchedEffect(upNext, player.playing) { if (upNext && player.playing) { countdown = 10; while (countdown > 0) { delay(1000); countdown-- }; finish() } }
     LaunchedEffect(player) { snapshotFlow { player.ended }.collect { if (it && store.party.followsOnly) store.watched(s.title, s.episodes[s.index], player.durationMs, player.durationMs) else if (it) { store.watched(s.title, s.episodes[s.index], player.durationMs, player.durationMs); store.downloads.watched(s.title, s.episodes[s.index].data); if (s.index + 1 < s.episodes.size && store.prefs.autoNext && !noNext) go(s.index + 1) else nav.pop() } } }
     // In Keep watching once it has loaded: one that won't play never is. Until then the time is the last video's.
-    LaunchedEffect(player) { snapshotFlow { player.showing }.collect { if (it) { val e = s.episodes[s.index]; loaded = e.id; store.opened(s.title, e); streams?.let { l -> l.links.getOrNull(attempt.stream)?.let { store.playedWith(s.title, e.data, it, l.subtitles); origin.remove(it.url)?.let { from -> store.worked.played(from, kindOf(s.title.type ?: details?.title?.type)) } } } } } }
+    LaunchedEffect(player) { snapshotFlow { player.showing }.collect { if (it) { val e = s.episodes[s.index]; loaded = e.id; store.opened(s.title, e); streams?.let { l -> l.links.getOrNull(attempt.stream)?.let { store.playedWith(s.title, e.data, it, l.subtitles); judge(it, true); origin.remove(it.url)?.let { from -> store.worked.played(from, kindOf(s.title.type ?: details?.title?.type)) } } } } } }
     LaunchedEffect(Unit) { while (true) { delay(10_000); if (player.playing && loaded == s.episodes[s.index].id) store.watched(s.title, s.episodes[s.index], player.positionMs, player.durationMs) } }
+    // Time spent watching, for the profile's page: added a minute at a time, and what is left of it on leaving.
+    val seen = remember { longArrayOf(0) }
+    LaunchedEffect(Unit) { while (true) { delay(10_000); if (player.playing) { seen[0] += 10_000; if (seen[0] >= 60_000) { store.addWatched(seen[0]); seen[0] = 0 } } } }
+    DisposableEffect(Unit) { onDispose { store.addWatched(seen[0]); seen[0] = 0 } }
     // Told to the trackers of this profile, a sitting at a time.
     DisposableEffect(episode.data) {
         val e = s.episodes[s.index]
@@ -391,7 +410,7 @@ fun PlayerScreen(s: Screen.Play, nav: Nav) {
     if (store.platform.tellsDiscord) DisposableEffect(episode.data, prefs.discord) {
         val e = s.episodes[s.index]; val one = s.episodes.size == 1 && e.number == null
         val job = scope.launch { while (true) {
-            store.platform.showing(if (prefs.discord && loaded == e.id && player.showing && !player.ended) showing(s.title, e.takeUnless { one }, player.playing || player.buffering, player.positionMs, player.durationMs, store.platform.now()) else null)
+            store.platform.showing(if (prefs.discord && !s.title.trailer && loaded == e.id && player.showing && !player.ended) showing(s.title, e.takeUnless { one }, player.playing || player.buffering, player.positionMs, player.durationMs, store.platform.now()) else null)
             delay(1000)
         } }
         onDispose { job.cancel(); store.platform.showing(null) }
@@ -598,8 +617,10 @@ fun PlayerScreen(s: Screen.Play, nav: Nav) {
         ) { panel = lastPanel }
         LaunchedEffect(inBar, controls) { if (inBar && controls) bar.take() }
         val opening = error == null && (streams == null || !player.showing)
+        // The person waits on what the sources find: only now may a site's check that wants a person be shown to them.
+        if (opening) DisposableEffect(Unit) { store.platform.personWaits(true); onDispose { store.platform.personWaits(false) } }
         // The small window (the next episode coming, say): the dots alone, not the page made for a whole screen.
-        if (opening && small) Busy(Modifier.align(Alignment.Center)) else if (opening) Opening(s, episode, streams, attempt, tried, menu, away, looking || waitingLate != null, player, s.art ?: details?.background, store.found(s.title)?.imdb ?: details?.ids?.get("imdb"),
+        if (opening && small) Busy(Modifier.align(Alignment.Center)) else if (opening) Opening(s, episode, streams, reach, attempt, tried, menu, away, looking || waitingLate != null, player, s.art ?: details?.background, store.found(s.title)?.imdb ?: details?.ids?.get("imdb"),
             // With a mouse or a touch, any of them is played at once; a television chooses below.
             if (store.platform.hasTouch || desk) { i -> if (i != attempt.stream) { error = null; tried.clear(); streams?.let { start(it, Attempt(i, false), maxOf(player.positionMs, lastAt), true) } } } else null) else if (error == null && player.buffering) Busy(Modifier.align(Alignment.Center))
         if ((store.platform.hasTouch || desk) && (opening || error != null) && !menu && !small) Box(Modifier.align(Alignment.TopStart).padding(top = store.platform.topBar).safeDrawingPadding().padding(start = 16.dp, top = 12.dp, end = 12.dp, bottom = 12.dp).pressable(25.dp) { nav.pop() }.background(Color(0x80101216), RoundedCornerShape(25.dp)).size(50.dp), Alignment.Center) { Icon(Icons.back, 22.dp, Color.White) }
@@ -624,7 +645,7 @@ fun PlayerScreen(s: Screen.Play, nav: Nav) {
                 Icon(if (on) Icons.next else Icons.ahead, 18.dp, Ink.base); Txt(if (on) tr("Next") else x.kind.label, type.label.copy(color = Ink.base))
             }
         }
-        if (!small) PartyOverlay()
+        if (!small) PartyOverlay(nav.party != null)
         hint?.takeIf { !small }?.let { Txt(it, type.row, Modifier.align(Alignment.TopCenter).padding(top = 60.dp).background(Color(0xCC000000), RoundedCornerShape(16.dp)).padding(horizontal = 18.dp, vertical = 10.dp)) }
         error?.takeIf { !small }?.let { why ->
             val again = remember { FocusRequester() }
@@ -714,7 +735,7 @@ private fun RatingMark(rating: String) {
 
 /** Before the picture: the title's own art from edge to edge, and each stream with what is known of it. Covers the video until it shows. */
 @Composable
-private fun Opening(s: Screen.Play, e: Episode, streams: Streams?, attempt: Attempt, tried: Set<Attempt>, menu: Boolean, away: Boolean, looking: Boolean, player: Player, art: String?, imdb: String?, onPick: ((Int) -> Unit)? = null) {
+private fun Opening(s: Screen.Play, e: Episode, streams: Streams?, reach: MutableMap<Int, Reach>, attempt: Attempt, tried: Set<Attempt>, menu: Boolean, away: Boolean, looking: Boolean, player: Player, art: String?, imdb: String?, onPick: ((Int) -> Unit)? = null) {
     val store = LocalStore.current; val type = LocalType.current; val wide = LocalWide.current
     // A wide picture: the source's own, else the one known by the title's id; the poster where there is neither.
     val poster = s.title.poster
@@ -723,14 +744,14 @@ private fun Opening(s: Screen.Play, e: Episode, streams: Streams?, attempt: Atte
     val light = rememberAmbient { first?.let { Light(s.title, it, wide = true, full = true, or = if (first == known) poster ?: known else null) } }
     val source = s.title.source.substringAfter('/')
     val links = streams?.links.orEmpty()
-    val reach = remember(streams) { mutableStateMapOf<Int, Reach>() }
-    // The one that opens tells by itself, as its playlist or first bytes come (one already found there stays so); the others are asked meanwhile, three at a time.
+    // The one that opens tells by itself, as its playlist or first bytes come; it is asked too, first, and the others meanwhile, three
+    // at a time. Its server answering says only that it is there: until bytes come it is still being checked.
     val answered by remember(attempt) { derivedStateOf { player.durationMs > 0 || player.bufferedMs > 0 } }
     LaunchedEffect(streams) {
         if (links.size < 2 || away) return@LaunchedEffect
         delay(150)
         val turn = kotlinx.coroutines.sync.Semaphore(3)
-        for (i in links.indices.filter { it != attempt.stream && !links[it].torrent }.take(8)) launch { turn.withPermit { reach[i] = Reach.Asking; reach[i] = store.platform.reach(links[i]) } }
+        for (i in links.indices.filter { !links[it].torrent }.sortedBy { if (it == attempt.stream) 0 else 1 }.take(9)) launch { turn.withPermit { reach[i] = Reach.Asking; reach[i] = store.platform.reach(links[i]) } }
     }
     val rows = if (wide) 4 else 5
     val dark = remember { androidx.compose.ui.graphics.Shadow(Color(0xCC000000), Offset(0f, 1f), 8f) }
@@ -757,7 +778,7 @@ private fun Opening(s: Screen.Play, e: Episode, streams: Streams?, attempt: Atte
             Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
             val from = (attempt.stream - 1).coerceIn(0, (links.size - rows).coerceAtLeast(0))
             Column(Modifier.padding(top = 22.dp), Arrangement.spacedBy(6.dp)) {
-                for (i in from until minOf(from + rows, links.size)) StreamLine(links[i], i == attempt.stream, i != attempt.stream && tried.any { it.stream == i }, if (i == attempt.stream) (if (answered || reach[i] == Reach.Yes) Reach.Yes else Reach.Asking) else reach[i], onPick?.let { p -> { p(i) } })
+                for (i in from until minOf(from + rows, links.size)) StreamLine(links[i], i == attempt.stream, i != attempt.stream && tried.any { it.stream == i }, if (i == attempt.stream) (if (answered) Reach.Yes else reach[i]?.takeIf { it != Reach.Yes } ?: Reach.Asking) else reach[i], onPick?.let { p -> { p(i) } })
             }
             Txt(if (links.size > 1 && !menu) listOfNotNull(tr("{1} of {2}", attempt.stream + 1, links.size), if (store.platform.isTv) tr("Press down to choose") else null).joinToString("  ·  ") else "", type.small.copy(color = Ink.ivory.copy(alpha = .6f)), Modifier.padding(top = 12.dp))
             }

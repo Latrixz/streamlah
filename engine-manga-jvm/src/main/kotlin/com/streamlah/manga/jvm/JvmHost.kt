@@ -10,7 +10,9 @@ import java.util.zip.ZipFile
 
 /**
  * The host on the JVM the engine runs on (a computer's engine process, an iPhone's embedded Java), made by StreamLah's
- * EngineLoader. Extensions are keiyoushi's .jar builds of them; Android is SkyStream's stand-ins of it.
+ * EngineLoader. Manga extensions are keiyoushi's .jar builds of them; Android is SkyStream's stand-ins of it. Aniyomi's
+ * anime extensions come only as .apk: their DEX is made JVM classes by the engine's own converter (as a CloudStream
+ * extension's), and their manifest read as the engine reads an extension's compiled XML.
  */
 class JvmHost(hooks: Map<String, Any>) {
     private val host = MangaHost(Application(), hooks, Opener { file, parent -> open(file, parent) })
@@ -18,6 +20,7 @@ class JvmHost(hooks: Map<String, Any>) {
     fun ask(request: String): String = host.ask(request)
 
     private fun open(file: File, parent: ClassLoader): Opened {
+        if (file.extension == "apk") return Apk.open(file, parent)
         val manifest = ZipFile(file).use { z -> z.getEntry("AndroidManifest.xml")?.let { e -> z.getInputStream(e).readBytes() } } ?: error("Not an extension")
         val text = manifest.decodeToString()
         if (!text.trimStart().startsWith("<")) error("Not an extension made for computers")

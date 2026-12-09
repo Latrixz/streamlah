@@ -179,12 +179,63 @@ class Explore(private val platform: Platform, private val scope: CoroutineScope,
         if (rows.isEmpty()) failed = tr("Nothing matches these choices")
     }
 
+    /** What TMDB has by the name [query], films and shows together, or only [kind]'s; or AniList, for [anime]. Narrowed by [seek]. A page at a time.
+     *  A person's name gives what they are known for, as SkyStream Dev's. TMDB's search has no filters: its pages are sifted here, and read on until something is left. */
+    suspend fun find(anime: Boolean, query: String, seek: Seek = Seek(), kind: String? = null): Pager {
+        if (!anime && !hasKey) throw EngineError(tr("Films and shows need a TMDB key: add one in Settings, under Services and keys"))
+        if (anime) {
+            val limit = listOfNotNull(seek.genre?.let { "genre:${JsonPrimitive(it)}" }, seek.rating?.let { "averageScore_greater:${it * 10 - 1}" }, seek.year?.let { "seasonYear:$it" }).joinToString("") { ",$it" }
+            suspend fun page(n: Int): Page {
+                val o = anilist("{Page(page:$n,perPage:24){pageInfo{hasNextPage} media(type:ANIME,isAdult:false,search:${JsonPrimitive(query)},sort:SEARCH_MATCH$limit){$fields}}}").o("Page")
+                return Page(o?.all("media").orEmpty().mapNotNull { a -> animeTitle(a)?.also { t -> more[t.key] = Found2(animeNames(a), null, null, null) } }, (o?.o("pageInfo")?.get("hasNextPage") as? JsonPrimitive)?.booleanOrNull == true)
+            }
+            return Pager(scope, page(1), ::page)
+        }
+        val (movie, tv) = seek.genre?.let { genres[it] } ?: (null to null)
+        fun fits(o: JsonObject): Boolean {
+            val k = o.s("media_type") ?: return false
+            if (k != "movie" && k != "tv" || kind != null && k != kind) return false
+            if (seek.genre != null) { val g = if (k == "movie") movie else tv; if (g == null || (o["genre_ids"] as? JsonArray).orEmpty().none { (it as? JsonPrimitive)?.intOrNull == g }) return false }
+            if (seek.year != null && (o.s("release_date") ?: o.s("first_air_date"))?.take(4)?.toIntOrNull() != seek.year) return false
+            if (seek.rating != null && (o.d("vote_average") ?: 0.0) < seek.rating) return false
+            if (seek.language != null && o.s("original_language") != seek.language) return false
+            return true
+        }
+        var next = 1; var last = Int.MAX_VALUE
+        suspend fun page(@Suppress("UNUSED_PARAMETER") n: Int): Page {
+            val got = ArrayList<Title>()
+            // Sifted, a page may keep nothing: up to five are read for one that keeps something.
+            repeat(5) {
+                if (next > last || got.isNotEmpty()) return@repeat
+                val o = tmdb("/search/multi", "query" to query, "page" to next, "include_adult" to false, "language" to "en-US")
+                last = o.i("total_pages") ?: 0; next++
+                val all = o.all("results").flatMap { r -> if (r.s("media_type") == "person") r.all("known_for").map { k -> if (k.s("media_type") != null) k else JsonObject(k + ("media_type" to JsonPrimitive("movie"))) } else listOf(r) }
+                got += all.filter(::fits).mapNotNull { tmdbTitle(it, null) }
+            }
+            return Page(got.distinctBy { it.url }, next <= last)
+        }
+        return Pager(scope, page(1), ::page)
+    }
+
     fun about(t: Title): Found2? = more[t.key]
+    /** The YouTube trailer TMDB has for its film or show [id]: a trailer before a teaser, before anything else. */
+    suspend fun youTubeOf(id: String, film: Boolean): String? {
+        if (!hasKey || id.toIntOrNull() == null) return null
+        val key = tmdb("/${if (film) "movie" else "tv"}/$id/videos").all("results").filter { it.s("site") == "YouTube" }
+            .sortedBy { if (it.s("type") == "Trailer") 0 else if (it.s("type") == "Teaser") 1 else 2 }.firstOrNull()?.s("key") ?: return null
+        return "https://www.youtube.com/watch?v=$key"
+    }
+    /** The YouTube trailer AniList has for an anime, by its AniList or MyAnimeList id. */
+    suspend fun animeTrailer(anilist: String?, mal: String?): String? {
+        val by = anilist?.toIntOrNull()?.let { "id:$it" } ?: mal?.toIntOrNull()?.let { "idMal:$it" } ?: return null
+        val id = anilist("{Media($by,type:ANIME){trailer{id site}}}").o("Media")?.o("trailer")?.takeIf { it.s("site") == "youtube" }?.s("id") ?: return null
+        return "https://www.youtube.com/watch?v=$id"
+    }
     suspend fun details(t: Title): Details = if (t.source == TMDB) ofTmdb(t) else ofAnime(t)
     private suspend fun ofTmdb(t: Title): Details {
         val kind = t.url.substringBefore('/')
         val o = tmdb("/" + t.url, "language" to "en-US", "append_to_response" to "credits,videos,external_ids,alternative_titles,translations,recommendations,images," + if (kind == "movie") "release_dates" else "content_ratings", "include_image_language" to "en,null")
-        val people = o.o("credits")?.all("cast").orEmpty().take(24).mapNotNull { p -> p.s("name")?.let { Person(it, p.s("profile_path")?.let { x -> ART + "w185" + x }, p.s("character")) } }.distinctBy { it.name }
+        val people = o.o("credits")?.all("cast").orEmpty().take(24).mapNotNull { p -> p.s("name")?.let { Person(it, p.s("profile_path")?.let { x -> ART + "w185" + x }, p.s("character"), p.i("id")?.toString()) } }.distinctBy { it.name }
         val own = o.s("title") ?: o.s("name") ?: t.name
         // Its first name, and those it goes by where the sources are from.
         val others = o.o("alternative_titles").let { a -> a?.all("titles").orEmpty() + a?.all("results").orEmpty() }.filter { it.s("iso_3166_1") in setOf("US", "GB", "CN", "TW", "HK", "KR", "JP", "IN", "TH", "SG") }.mapNotNull { it.s("title") }
@@ -199,6 +250,42 @@ class Explore(private val platform: Platform, private val scope: CoroutineScope,
             tmdbRating(o), tmdbLogo(o),
         )
     }
+    /**
+     * What else [p] was in, as TMDB has it, best known first: one of the cast of a title with [ids] (its "tmdb" and "imdb",
+     * where its source says), a show's where [show]. Read as a list a page long.
+     */
+    fun worksOf(p: Person, show: Boolean, ids: Map<String, String>): Pager = Pager(scope, null) { n -> if (n > 1) Page(emptyList(), false) else {
+        val id = p.id ?: personOf(p.actor, show, ids) ?: throw EngineError(tr("Nothing found"))
+        val o = tmdb("/person/$id/combined_credits", "language" to "en-US")
+        // As themselves (talk shows, the news, awards) isn't their work; where they acted in nothing, what they made.
+        fun works(k: String) = o.all(k).filterNot { c -> (c["genre_ids"] as? JsonArray).orEmpty().any { (it as? JsonPrimitive)?.intOrNull in setOf(10763, 10767) } || c.s("character").orEmpty().let { Regex("(?i)\\b(self|himself|herself|themselves)\\b").containsMatchIn(it) } }
+        val all = works("cast").ifEmpty { works("crew") }
+        Page(all.sortedByDescending { it.i("vote_count") ?: 0 }.mapNotNull { tmdbTitle(it, null) }.filter { it.poster != null }.distinctBy { it.url }, false)
+    } }
+    /** What else one of [of]'s cast was in, on a page of its own; null where TMDB can't be asked, or the cast are characters or writers. */
+    fun castOpens(of: Title, ids: Map<String, String>, nav: Nav): ((Person) -> Unit)? =
+        if (!hasKey || of.read || of.source == ANILIST) null else ({ p -> nav.push(Screen.Listing(p.actor, "TMDB", worksOf(p, !of.isFilm, ids), named = true)) })
+    /** TMDB's id of [name]: as one of the title's own cast there, else the best known of that very name (one who acts before others). */
+    private suspend fun personOf(name: String, show: Boolean, ids: Map<String, String>): String? {
+        if (!hasKey) return null
+        val plain = plainName(name)
+        val at = ids["tmdb"]?.toIntOrNull()?.let { (if (show) "tv/" else "movie/") + it } ?: ids["imdb"]?.takeIf { it.startsWith("tt") }?.let { imdb ->
+            runCatching { tmdb("/find/$imdb", "external_source" to "imdb_id") }.getOrNull()?.let { f ->
+                val films = f.all("movie_results").firstOrNull()?.i("id")?.let { "movie/$it" }; val shows = f.all("tv_results").firstOrNull()?.i("id")?.let { "tv/$it" }
+                if (show) shows ?: films else films ?: shows
+            }
+        }
+        if (at != null) runCatching { tmdb("/$at/" + if (at.startsWith("tv")) "aggregate_credits" else "credits") }.getOrNull()?.let { c ->
+            (c.all("cast") + c.all("crew")).firstOrNull { plainName(it.s("name")) == plain || plainName(it.s("original_name")) == plain }?.i("id")?.let { return it.toString() }
+        }
+        val hits = tmdb("/search/person", "query" to name, "include_adult" to false, "language" to "en-US").all("results")
+        // Only that very name: someone else's films are worse than none.
+        return hits.filter { plainName(it.s("name")) == plain || plainName(it.s("original_name")) == plain }
+            .sortedWith(compareBy<JsonObject> { if (it.s("known_for_department") == "Acting") 0 else 1 }.thenByDescending { it.d("popularity") ?: 0.0 })
+            .firstOrNull()?.i("id")?.toString()
+    }
+    private fun plainName(n: String?) = n.orEmpty().lowercase().filter { it.isLetterOrDigit() }
+
     private val rated = HashMap<String, Pair<String?, String?>>()
     /**
      * A title's age rating and logo on TMDB, for what its source doesn't say: by its TMDB id (a film's or a show's as [film] says),

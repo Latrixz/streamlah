@@ -71,6 +71,12 @@ interface Platform {
     @Composable fun BackHandler(enabled: Boolean, onBack: () -> Unit)
     /** [bufferMb] 0 is what suits the device. */
     @Composable fun rememberPlayer(bufferMb: Int, software: Boolean): Player
+    /**
+     * A quiet player for a few moments of a video beside the page (a title's trailer): it begins without sound, takes the sound
+     * from no other app until [Player.mute] gives it some, and isn't the one a picture in picture or the volume keys follow.
+     * Null where there is none.
+     */
+    @Composable fun rememberPreview(): Player? = null
     /** Sizes this device has the room for. */
     val buffers: List<Int>
     /** On mobile data, or a connection that counts it. */
@@ -113,6 +119,10 @@ interface Platform {
     /** Sites that wait for a person. */
     val checks: List<Check>
     suspend fun openCheck(check: Check): Boolean
+    /** A check drawn in StreamLah's own window while the person answers it (a Mac's). */
+    val inside: PageInside? get() = null
+    /** The person waits on what the sources find (a video opening), or no longer does: a site's check is shown to them only meanwhile. */
+    fun personWaits(on: Boolean) {}
     /** Asks, with [body] as JSON where there is one. Any answer is an answer. */
     suspend fun send(url: String, headers: Map<String, String>, body: String?, method: String? = null): Answer
     fun socket(url: String, onText: (String) -> Unit, onEnd: (code: Int) -> Unit): Socket
@@ -163,6 +173,8 @@ interface Platform {
     fun pickVideo(onPicked: (name: String, url: String) -> Unit): Boolean = false
     /** Asks for a .torrent file of the person's: its name and bytes. False when nothing here chooses files. */
     fun pickTorrent(onPicked: (name: String, bytes: ByteArray) -> Unit): Boolean = false
+    /** Asks for a picture from the person's photos (on a computer, a file): its bytes, a GIF as it is. False when nothing here chooses pictures. */
+    fun pickPicture(onPicked: (bytes: ByteArray) -> Unit): Boolean = false
     /** Media servers that answer on this network (Jellyfin, Emby, Plex); none where it can't be asked. */
     suspend fun findServers(): List<FoundServer> = emptyList()
     /** A shared folder (SMB) of a NAS or computer, where this device can read one; null where it can't. */
@@ -180,6 +192,12 @@ interface Platform {
     /** Both answer the new level, 0 to 1. */
     fun nudgeVolume(by: Float): Float
     fun nudgeBrightness(by: Float): Float
+    /** The screen this bright (0 to 1) while it is shown, until null gives it back to the system; false where the app can't set it. */
+    fun brightness(level: Float?): Boolean = false
+    /** The screen kept from going dark (and the computer from sleeping) until it is let go. */
+    fun keepAwake(on: Boolean) {}
+    /** Volume keys the app is told of (an Android phone's): they may turn a manga's pages. */
+    val volumeKeys: Boolean get() = false
     /** Torrents play here through a server of this device's own (TorrServer). */
     val torrents: Boolean get() = false
     /** That server, started where it isn't running; null where it couldn't be. */
@@ -200,6 +218,16 @@ interface Platform {
     fun places(): List<KeepPlace>
     /** Asks to write to [place], where that has to be asked (Android before 10, for its Download folder). */
     fun mayKeep(place: KeepPlace) {}
+    /** A stream kept as a list of pieces ([path], its index.m3u8) made one file named [name]: that file's path, or null where it can't be. */
+    suspend fun joinSaved(path: String, name: String): String? = null
+    /** The files in [dir], their paths. */
+    suspend fun filesIn(dir: String): List<String> = emptyList()
+    /** Asks for a folder of the person's own to keep downloads in (on a computer), which [places] then has (null: it can't be written to); false where none can be chosen. */
+    fun pickFolder(onPicked: (KeepPlace?) -> Unit): Boolean = false
+    /** Whether [pickFolder] and [showFolder] can be done here: a computer. */
+    val canPickFolder: Boolean get() = false
+    /** Opens [path] in the system's file manager; false where it can't be. */
+    fun showFolder(path: String): Boolean = false
     /** -1 where it can't be told. */
     fun freeBytes(path: String): Long
     /** What is being downloaded, so the system lets it go on; null for nothing. */
@@ -256,6 +284,8 @@ interface Player {
     fun seekTo(ms: Long)
     /** To this very place, where [seekTo] may go to the nearest one that shows at once. */
     fun seekExactly(ms: Long) = seekTo(ms)
+    /** Without sound, or with it again. */
+    fun mute(on: Boolean) {}
     fun release()
 }
 

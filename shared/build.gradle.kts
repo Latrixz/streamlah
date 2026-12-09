@@ -74,3 +74,6 @@ kotlin {
     }
 }
 compose.resources { packageOfResClass = "com.streamlah.res"; publicResClass = true }
+
+// Tests build the real desktop platform: they must not tell this computer's Discord what they "play".
+tasks.withType<Test>().configureEach { systemProperty("streamlah.discord", "off") }
