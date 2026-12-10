@@ -20,17 +20,23 @@ class ShotsTest {
         val out = File(System.getenv("SHOTS") ?: return).apply { mkdirs() }
         coil3.SingletonImageLoader.setSafe { c -> coil3.ImageLoader.Builder(c).components { add(AvifDecoder.Factory()) }.build() }
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
-        val platform = DesktopPlatform(File(System.getenv("DATA") ?: "/tmp/slshots"), File("../engine-desktop/lib").canonicalFile, scope)
+        val desk = DesktopPlatform(File(System.getenv("DATA") ?: "/tmp/slshots"), File("../engine-desktop/lib").canonicalFile, scope)
+        // ONLY=tv: as a television draws it, worked with a remote.
+        val platform: Platform = if (System.getenv("ONLY") == "tv") object : Platform by desk { override val isTv = true; override val keyed get() = true } else desk
         val store = Store(platform, scope)
-        runBlocking(Dispatchers.Main) {
-            store.start().join()
-            store.sources.firstOrNull { it.plugin == "Kisskh" }?.let { store.choose(it) }
+        runBlocking(Dispatchers.Main) { store.start().join() }
+        // A fresh DATA: Kisskh from StreamLah's Asian list, as the README's screens have it.
+        if (store.saved.installed.none { it.info.internalName == "Kisskh" }) {
+            runBlocking(Dispatchers.Main) { store.accept(parseLink("streamlah://install?repo=https%3A%2F%2Fraw.githubusercontent.com%2FLatrixz%2Fcloudstream-asian%2Fmain%2Frepo.json&plugin=Kisskh")!!) }
+            val t = System.currentTimeMillis(); while (store.saved.installed.none { it.info.internalName == "Kisskh" } && System.currentTimeMillis() - t < 60_000) Thread.sleep(200)
         }
+        runBlocking(Dispatchers.Main) { store.sources.firstOrNull { it.plugin == "Kisskh" }?.let { store.choose(it) } }
         fun shoot(name: String, w: Int, h: Int, settle: Int = 9000, go: suspend (Nav) -> Unit = {}) = runDesktopComposeUiTest((w * 1.75f).toInt(), (h * 1.75f).toInt()) {
             // Before the content: a home that never stops moving would leave setContent waiting for it to rest.
             mainClock.autoAdvance = false
             setContent { CompositionLocalProvider(LocalDensity provides Density(1.75f)) { Box(Modifier.size(w.dp, h.dp)) { App(store) } } }
-            fun run(ms: Int) { val t = System.currentTimeMillis(); while (System.currentTimeMillis() - t < ms) { mainClock.advanceTimeByFrame(); Thread.sleep(16) } }
+            // The list's own card (Kisskh's asks for support) would cover the screen: put away as it comes.
+            fun run(ms: Int) { val t = System.currentTimeMillis(); while (System.currentTimeMillis() - t < ms) { store.card = false; mainClock.advanceTimeByFrame(); Thread.sleep(16) } }
             run(1500)
             runBlocking(Dispatchers.Main) { go(shownNav!!) }
             run(settle)
@@ -54,7 +60,23 @@ class ShotsTest {
             scope.cancel(); return
         }
         if (System.getenv("ONLY") == "people") { runBlocking(Dispatchers.Main) { if (store.profiles.size < 3) { store.saveProfile(null, "Mei", 5, Room.Pink, Accent.Pink, null, false); store.saveProfile(null, "Daniel", 9, Room.Ink, Accent.Blue, "1234", true); store.saveProfile(null, "Kids", 14, Room.Light, Accent.Orange, null, false) } }; shoot("profiles", w, h) { it.push(Screen.Profiles) }; shoot("sync", w, h) { it.tab = Tab.Settings; it.push(Screen.Setting(Part.Sync)) }; scope.cancel(); return }
+        if (System.getenv("ONLY") == "tv") { shoot("tv-home", 960, 540, 16000); scope.cancel(); return }
         shoot("home", w, h, 16000)
+        // The categories, opened from the first button.
+        shoot("categories", w, h) { it.mediaOpen = true }
+        // A phone's: home, the categories, a title.
+        shoot("phone-home", 360, 800, 12000)
+        shoot("phone-categories", 360, 800) { it.mediaOpen = true }
+        store.rows.firstOrNull()?.items?.getOrNull(1)?.let { t -> shoot("phone-details", 360, 800) { it.push(Screen.DetailsOf(t)) } }
+        // One of the cast, their own page: Parasite's lead, from TMDB.
+        runBlocking(Dispatchers.Main) {
+            val found = store.explore.find(Exploring.Films, "Parasite")
+            if (found.items.isEmpty()) found.next()?.join()
+            found.items.firstOrNull()?.let { t -> store.explore.details(t).let { d -> d.cast.firstOrNull()?.let { Triple(t, d, it) } } }
+        }?.let { (t, d, p) ->
+            shoot("person", w, h, 12000) { store.explore.castOpens(t, d.ids, it)?.invoke(p) }
+            shoot("phone-person", 360, 800, 12000) { store.explore.castOpens(t, d.ids, it)?.invoke(p) }
+        }
         // Something saved, sorted by itself, and a collection of one's own.
         runBlocking(Dispatchers.Main) {
             val all = store.rows.flatMap { it.items }.distinctBy { it.key }

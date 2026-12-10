@@ -23,8 +23,10 @@
 ![StreamLah on a computer](docs/screenshots/desktop-home.jpg)
 
 <p align="center">
-  <img src="docs/screenshots/phone-home.jpg" alt="Home on a phone" width="30%">
-  <img src="docs/screenshots/phone-details.jpg" alt="A title on a phone" width="30%">
+  <img src="docs/screenshots/phone-home.jpg" alt="Home on a phone" width="23%">
+  <img src="docs/screenshots/phone-categories.jpg" alt="The categories on a phone" width="23%">
+  <img src="docs/screenshots/phone-details.jpg" alt="A title on a phone" width="23%">
+  <img src="docs/screenshots/phone-person.jpg" alt="One of the cast, their own page" width="23%">
 </p>
 
 StreamLah is a player for **CloudStream extensions**, **Stremio add-ons**, **SkyStream plugins**, **Nuvio** scrapers and **Aniyomi anime extensions**, and a reader for **Mihon (Tachiyomi) manga extensions** and **LNReader's novel plugins**, and a music player for **Audius**, **internet radio** and **your own Subsonic or Navidrome server**, made to feel smooth and look good on a phone, a TV with a remote, and a computer with a mouse and keyboard. It has no content of its own: what you watch comes from the extensions you add.
@@ -47,7 +49,7 @@ StreamLah is a player for **CloudStream extensions**, **Stremio add-ons**, **Sky
 - **Anime from Aniyomi extensions** (Extensions, Aniyomi: add a list by its address or an `aniyomi://` link): their sources on Home with their own filters and settings, episodes played in StreamLah's player with the site's subtitles, torrents through StreamLah's own. On Android 8 and later, Mac, Windows, Linux and iPhone (their Android code made Java's there).
 - A player built for each platform: ExoPlayer on Android, mpv on Mac, Windows, Linux and iPhone.
 - An episode you played before starts at once with the link it last played with (kept on the device for a day, or as long as you set); if that no longer plays, new ones are found.
-- The best stream plays first, as in Stremio and Nuvio: one that starts at once (a debrid service's ready copy, then an ordinary link) before a torrent, at the size you set, from the hosts that have played for you before; cam copies last. It starts as soon as a good one is found, without waiting for the slowest add-on or the whole of a source's search, and the rest join the list. Under **Settings → Player → Quality** you can name words for streams to play first or last ("RD+, 1080p", "CAM"), or a pattern between slashes.
+- The best stream plays first, as in Stremio and Nuvio: one that starts at once (a debrid service's ready copy, then an ordinary link) before a torrent, at the size you set, from the hosts that have played for you before; cam copies last. It starts as soon as a good one is found, without waiting for the slowest add-on or the whole of a source's search, and the rest join the list. Under **Settings → Player → Quality** you can name words for streams to play first or last ("RD+, 1080p", "CAM"), or a pattern between slashes. **Wait for each stream** (Settings → Player → Playing: Automatic, or 1 to 10 seconds) is how long a stream that sends nothing gets before the next is tried.
 - If a stream fails it tries the next one, then the title's other sources, by itself: those that worked before first, and what they find keeps joining the list while the first plays. Hold **Play** (or right-click it) to pick a stream yourself, from a list that fills as they're found.
 - **Torrents** play through Real-Debrid, AllDebrid or TorBox with your own key, or with peers through TorrServer on your device once you turn that on (Android, Mac, Windows, Linux).
 - **Skip intro and recap**, "next episode" in the credits, and a countdown to the next episode; or **skip without asking**, each of intro, recap and credits chosen (Settings → Player → Skipping, off by default). Where nobody has marked them yet, **Send skip times** (Settings → Player → Skipping) lets you mark an intro, recap or credits in the player (More) and send it to AniSkip or IntroDB for everyone: IntroDB with your own key, or StreamLah's.
@@ -92,6 +94,7 @@ StreamLah is a player for **CloudStream extensions**, **Stremio add-ons**, **Sky
 <details>
 <summary><b>More screenshots</b></summary>
 
+![Categories: Movies & Dramas, Anime, Manga, Novels and Music](docs/screenshots/desktop-categories.jpg)
 ![Live TV on Home](docs/screenshots/desktop-live-home.jpg)
 ![Every live channel, by country and group](docs/screenshots/desktop-live-all.jpg)
 ![Free channels by country](docs/screenshots/desktop-live-countries.jpg)
