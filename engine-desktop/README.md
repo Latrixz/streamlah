@@ -26,14 +26,23 @@ What StreamLah changed in SkyStream's (once patches, now in the code):
   one (StreamPlay's invokeMovieBox, about 2 GB) is stood in for at once and the small ones beside it (loadFresh) convert.
 - JvmUiHost.kt: Back that a window takes itself (a Compose screen's BackHandler, a step back within it) leaves the window open.
 - UiTree.kt, UiActions.kt: a switch an extension draws itself (a tapped frame with a track and a knob, StreamHubOne's)
-  is read and set as a switch.
+  is read and set as a switch, as is one view of its own class that says whether it is checked (`isChecked` or
+  `getChecked`, Eclipsia's ToggleView). A FrameLayout's children read from top to bottom: those it pins to its top
+  first, to its bottom last (Eclipsia's header and Save bar, laid over its pages).
 - JvmPages.kt, WebView.java: a web view no window holds (an extension's own hidden browser, ArrowTV's) gets a page of
   the app's, out of sight (`page` with `hidden`), whose requests reach its shouldInterceptRequest; while it is open the
   call's clock stands still, as for WebViewResolver, and the app closes it after 90 s (Browsing.kt). One in a window
   that isn't on screen still loads nothing.
+- WebCookies.java: `Max-Age=0` (or less) takes a cookie away, as Android's store does; it was kept as an empty one
+  (BatCave's guard clears its cookie so, then took the empty one for a pass).
+- WebView.java, org/chromium/support_lib_glue: `getWebViewClassLoader()` finds a Chromium support library whose factory
+  says it has none of its features, as an old web view's: androidx.webkit (and keiyoushi's copy of it) keeps to plain
+  web view calls instead of failing on a null provider.
 
 Beside it, StreamLah's own: extensions' screens made with Compose (StreamPlay's, Cinemacity's) need nothing of
 SkyStream's: ../engine-compose stands in for Android's Compose classes they name and runs them on the app's own Compose,
 out of sight, read as the engine's views (`./gradlew :engine-compose:intoEngine` puts it and material3 in lib/compose).
-Manga: ../engine-manga-jvm (`./gradlew :engine-manga-jvm:intoEngine`: lib/manga and lib/manga-entry.jar).
+Manga: ../engine-manga-jvm (`./gradlew :engine-manga-jvm:intoEngine`: lib/manga and lib/manga-entry.jar). Its own
+kotlinx.coroutines has a Main dispatcher of its own (the engine's main thread), and its loader lists only its own
+coroutines services: the engine's are for the engine's copy, and left the host with none.
 STREAMLAH_SEMANTICS=1 writes what Compose tells of each screen to the engine's log.

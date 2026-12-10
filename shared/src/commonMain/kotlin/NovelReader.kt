@@ -198,8 +198,8 @@ fun NovelReaderScreen(r: Screen.Novel, nav: Nav) {
             got.isEmpty() -> Txt(tr("This chapter has no words"), type.body.copy(color = ink), Modifier.align(Alignment.Center))
             else -> LazyColumn(
                 // A colour over the page, as a night light, as chosen.
-                Modifier.fillMaxSize().drawWithContent { drawContent(); if (p.bookTint != PageTint.None) drawRect(Color(p.bookTint.colour), alpha = p.bookTintStrength / 100f, blendMode = BlendMode.Multiply) }.pointerInput(Unit) { detectTapGestures { shown = !shown; if (!shown) panel = false } },
-                list, PaddingValues(horizontal = if (wide) 40.dp else 22.dp, vertical = 0.dp), horizontalAlignment = Alignment.CenterHorizontally,
+                Modifier.fillMaxSize().drawWithContent { drawContent(); if (p.bookTint != PageTint.None) drawRect(Color(p.bookTint.colour), alpha = p.bookTintStrength / 100f, blendMode = BlendMode.Multiply) }.pointerInput(Unit) { detectTapGestures { shown = !shown; if (!shown) panel = false } }
+                .scrollBar(list), list, PaddingValues(horizontal = if (wide) 40.dp else 22.dp, vertical = 0.dp), horizontalAlignment = Alignment.CenterHorizontally,
             ) {
                 item(key = "top") {
                     Column(Modifier.widthIn(max = p.bookWide.dp).fillMaxWidth().clearOfTop().padding(top = 72.dp, bottom = 26.dp)) {

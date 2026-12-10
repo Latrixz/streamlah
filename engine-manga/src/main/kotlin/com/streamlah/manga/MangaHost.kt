@@ -30,6 +30,7 @@ import uy.kohesive.injekt.Injekt
 import uy.kohesive.injekt.api.addSingleton
 import uy.kohesive.injekt.api.addSingletonFactory
 import uy.kohesive.injekt.api.get
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import java.io.File
 import java.security.MessageDigest
 import java.util.concurrent.ConcurrentHashMap
@@ -89,6 +90,26 @@ class MangaHost(private val app: Application, hooks: Map<String, Any>, private v
         "image" -> image(source(p), p)
         // A chapter's own page on the source's site, as the extension makes it (for its comments): null where it can't.
         "web" -> JsonPrimitive(runCatching { (source(p) as? HttpSource)?.getChapterUrl(chapterOf(p["chapter"] as? JsonObject ?: buildJsonObject { put("url", p.s("url")) })) }.getOrNull())
+        // A title's own page on the source's site (the site's, with no url), to open in the app's browser: one the
+        // extension asks to be opened in a web view first (a check of its own, as BatCave's).
+        "site" -> JsonPrimitive(runCatching {
+            val url = p.s("url")
+            when (val s = any(p)) {
+                is HttpSource -> if (url.isEmpty()) s.baseUrl else s.getMangaUrl(SManga.create().also { it.url = url; it.title = "" })
+                is AnimeHttpSource -> if (url.isEmpty()) s.baseUrl else s.getAnimeUrl(eu.kanade.tachiyomi.animesource.model.SAnime.create().also { it.url = url; it.title = "" })
+                else -> null
+            }
+        }.getOrNull())
+        // What that page left (its cookies), for the site's requests from now on: where the browser keeps others than the extensions' jar.
+        "cookies" -> {
+            val at = p.s("url").toHttpUrlOrNull() ?: error("No address")
+            val jar = Injekt.get<NetworkHelper>().cookieJar
+            val kept = (p["cookies"] as? JsonObject).orEmpty().mapNotNull { (k, v) ->
+                runCatching { okhttp3.Cookie.Builder().name(k).value(v.jsonPrimitive.content).domain(at.host).path("/").build() }.getOrNull()
+            }
+            jar.saveFromResponse(at, kept)
+            JsonPrimitive(kept.size)
+        }
         "settings" -> settings(configurable(p) ?: error("No settings"))
         "setting" -> { val c = configurable(p) ?: error("No settings"); setting(c, p.s("key"), p["value"] ?: JsonNull); settings(c) }
         else -> throw IllegalArgumentException("unknown method '$method'")

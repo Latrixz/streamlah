@@ -23,7 +23,10 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.zIndex
 import androidx.compose.ui.input.key.*
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.ui.input.pointer.PointerEventPass
+import kotlin.math.abs
 import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
@@ -353,21 +356,24 @@ class LiveTv(private val store: Store) {
 /** A channel: its logo whole on a square, its name below. */
 @Composable
 fun ChannelTile(c: Channel, size: Dp, modifier: Modifier = Modifier, pinned: Boolean = false, ring: Boolean = false, onFocus: (() -> Unit)? = null, onLong: (() -> Unit)? = null, onClick: () -> Unit) {
-    val type = LocalType.current; val shape = RoundedCornerShape(18.dp)
+    val type = LocalType.current
+    // Round where the person chose it (Settings, Live TV): the logo kept inside the circle, the name under it centred.
+    val round = LocalStore.current.prefs.liveRound
+    val shape = if (round) CircleShape else RoundedCornerShape(18.dp); val corner = if (round) size / 2 else 18.dp
     // Under the mouse or a remote it grows a little, as a poster does; not the one being moved, which is lifted already.
     val grown = remember { androidx.compose.animation.core.Animatable(0f) }
     Column(modifier.width(size)) {
-        Box(Modifier.pressable(18.dp, onFocus = onFocus, onLong = onLong, grows = !ring, grown = grown, onClick = onClick).size(size).background(Ink.raised, shape).border(if (ring) 2.dp else 1.dp, if (ring) Ink.pandan else Ink.line.copy(alpha = .6f), shape), Alignment.Center) {
+        Box(Modifier.pressable(corner, onFocus = onFocus, onLong = onLong, grows = !ring, grown = grown, onClick = onClick).size(size).background(Ink.raised, shape).border(if (ring) 2.dp else 1.dp, if (ring) Ink.pandan else Ink.line.copy(alpha = .6f), shape), Alignment.Center) {
             val logo = c.title.poster
             var failed by remember(logo) { mutableStateOf(logo == null) }
             val context = coil3.compose.LocalPlatformContext.current
             val request = remember(logo) { logo?.let { coil3.request.ImageRequest.Builder(context).poster(if (c.title.source == LIVE && c.title.posterHeaders == null) c.title.copy(posterHeaders = logoHeaders) else c.title, it).build() } }
-            if (!failed) AsyncImage(request, null, Modifier.fillMaxSize().padding(size * .16f), contentScale = ContentScale.Fit, onError = { failed = true })
+            if (!failed) AsyncImage(request, null, Modifier.fillMaxSize().padding(size * if (round) .22f else .16f), contentScale = ContentScale.Fit, onError = { failed = true })
             else Txt(c.title.name.split(' ', '-', '_').filter { it.isNotBlank() }.take(2).joinToString("") { it.take(1).uppercase() }, type.title.copy(color = Ink.mute))
             // In Favourites: a small heart in its corner.
-            if (pinned) Icon(Icons.heart, 13.dp, Ink.chili, Modifier.align(Alignment.TopEnd).padding(7.dp))
+            if (pinned) Icon(Icons.heart, 13.dp, Ink.chili, Modifier.align(Alignment.TopEnd).padding(if (round) size * .12f else 7.dp))
         }
-        Txt(c.title.name, type.small, Modifier.graphicsLayer { translationY = grown.value * (size.toPx() * .03f + 4.dp.toPx()) }.padding(top = 8.dp, start = 2.dp, end = 2.dp))
+        Txt(c.title.name, if (round) type.small.copy(textAlign = androidx.compose.ui.text.style.TextAlign.Center) else type.small, Modifier.fillMaxWidth().graphicsLayer { translationY = grown.value * (size.toPx() * .03f + 4.dp.toPx()) }.padding(top = 8.dp, start = 2.dp, end = 2.dp))
     }
 }
 
@@ -448,23 +454,27 @@ fun LiveRow(nav: Nav, edge: Dp, first: FocusRequester? = null) {
             finally { if (!dragging) { dragKey = null; dragDx = 0f } }
         }
     }
-    /** How fast the row is to go along under it: only while it is at an end, and there is more that way. */
+    /** How fast the row is to go along under it, in places a second: only while it is at an end, and there is more that way;
+     *  slowly at the zone's start, faster the further in (eased, so it doesn't leap), never more than about three places a second. */
     fun edge(): Float {
         val info = along.layoutInfo
         val it = info.visibleItemsInfo.firstOrNull { it.key == dragKey } ?: return 0f
         // Where it is drawn, along the row (from its start, whichever side that is).
-        val at = it.offset + dragDx * ahead; val zone = gap * .6f; val most = gap / 7
+        val at = it.offset + dragDx * ahead; val zone = gap * .6f; val most = gap * 3f
+        fun eased(depth: Float) = depth.coerceIn(.12f, 1f).let { d -> d * d }
         return when {
-            at < info.viewportStartOffset + zone && along.canScrollBackward -> -most * (1 - (at - info.viewportStartOffset) / zone).coerceIn(.15f, 1f)
-            at + it.size > info.viewportEndOffset - zone && along.canScrollForward -> most * (1 - (info.viewportEndOffset - at - it.size) / zone).coerceIn(.15f, 1f)
+            at < info.viewportStartOffset + zone && along.canScrollBackward -> -most * eased(1 - (at - info.viewportStartOffset) / zone)
+            at + it.size > info.viewportEndOffset - zone && along.canScrollForward -> most * eased(1 - (info.viewportEndOffset - at - it.size) / zone)
             else -> 0f
         }
     }
     LaunchedEffect(pushing) {
+        // By the time between frames, so a 120 Hz phone goes as fast as a 60 Hz one.
+        var last = withFrameNanos { it }
         while (pushing && dragging) {
-            withFrameNanos {}
-            val went = along.scrollBy(edge().takeIf { it != 0f } ?: break)
-            if (went == 0f) break
+            val now = withFrameNanos { it }; val dt = ((now - last) / 1e9f).coerceAtMost(.05f); last = now
+            // Slowest, it is under a pixel a frame: the row takes it in on the next, so nothing gone along isn't an end.
+            val went = along.scrollBy((edge().takeIf { it != 0f } ?: break) * dt)
             // The row went along under it: it stays under the pointer, and takes the places it now passes.
             dragDx += went * ahead; follow()
         }
@@ -487,7 +497,7 @@ fun LiveRow(nav: Nav, edge: Dp, first: FocusRequester? = null) {
             }
             Txt(tr("Drag it into place, or use the arrows"), type.small, Modifier.padding(start = edge, end = edge, bottom = 6.dp), 2)
         }
-        if (shown.isEmpty()) Row(Modifier.padding(horizontal = edge), Arrangement.spacedBy(14.dp)) { repeat(if (wide) 7 else 4) { Bone(Modifier.size(size), 18.dp) } }
+        if (shown.isEmpty()) Row(Modifier.padding(horizontal = edge), Arrangement.spacedBy(14.dp)) { repeat(if (wide) 7 else 4) { Bone(Modifier.size(size), if (store.prefs.liveRound) size / 2 else 18.dp) } }
         else Sideways(along, size / 2 + 8.dp) { Margins(edge, edge) { LazyRow(Modifier.focusRestorer(first ?: FocusRequester.Default).focusGroup(), along, PaddingValues(horizontal = edge, vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(14.dp)) {
             items(shown.size, key = { shown[it].title.key }, contentType = { 0 }) { i ->
                 val c = shown[i]; val me = c.title.key == moving
@@ -501,11 +511,38 @@ fun LiveRow(nav: Nav, edge: Dp, first: FocusRequester? = null) {
                             if (e.type != KeyEventType.KeyDown) return@onPreviewKeyEvent e.key == Key.DirectionLeft || e.key == Key.DirectionRight || e.key == Key.Enter || e.key == Key.DirectionCenter
                             when (e.key) { Key.DirectionLeft -> { step(-ahead); true }; Key.DirectionRight -> { step(ahead); true }; Key.Enter, Key.NumPadEnter, Key.DirectionCenter, Key.Escape -> { done(); true }; else -> false }
                         })
-                    // While arranging, any of them is dragged at once: one after another, without holding each.
-                    .then(if (moving == null) Modifier else Modifier
-                        .pointerInput(c.title.key) {
-                            detectHorizontalDragGestures(onDragStart = { dragStart(c.title.key) }, onDragEnd = { dragEnd() }, onDragCancel = { dragEnd() }) { change, amount -> change.consume(); dragDx += amount; follow(); if (!pushing && edge() != 0f) pushing = true }
-                        })
+                    // Held and dragged in one go, as a television's home is on a phone: the finger that held it carries it on, rather than the row
+                    // scrolling under it. While arranging, any of them is dragged at once: one after another, without holding each.
+                    .pointerInput(c.title.key, row) { awaitEachGesture {
+                        // Seen before the tile's own press (Initial): after a hold that one keeps every touch to itself until the finger lifts.
+                        val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                        val slop = viewConfiguration.touchSlop
+                        // Held now: this finger carries it, whichever way it goes, and the page doesn't scroll under it.
+                        var heldNow = false
+                        if (moving == null) {
+                            // Not held long enough (lifted, or moved: the row scrolls as ever): not an arranging.
+                            var gone = false
+                            withTimeoutOrNull(viewConfiguration.longPressTimeoutMillis) {
+                                while (!gone) { val ch = awaitPointerEvent(PointerEventPass.Initial).changes.firstOrNull { it.id == down.id }
+                                    gone = ch == null || !ch.pressed || (ch.position - down.position).getDistance() > slop }
+                            }
+                            if (gone) return@awaitEachGesture
+                            hold(c); heldNow = true
+                        }
+                        var started = false
+                        while (true) {
+                            val ch = awaitPointerEvent(PointerEventPass.Initial).changes.firstOrNull { it.id == down.id } ?: break
+                            if (!ch.pressed) { if (heldNow) ch.consume(); break }
+                            if (!started) {
+                                val d = ch.position - down.position
+                                if (abs(d.x) > slop) { started = true; dragStart(c.title.key); dragDx += d.x; follow() }
+                                // Up or down first, when it wasn't just held: the page scrolls, or it is a tap.
+                                else if (!heldNow && abs(d.y) > slop) break
+                            } else { dragDx += ch.position.x - ch.previousPosition.x; follow(); if (!pushing && edge() != 0f) pushing = true }
+                            if (started || heldNow) ch.consume()
+                        }
+                        if (started) dragEnd()
+                    } }
                 Box(look) {
                     ChannelTile(c, size, if (i == 0 && first != null && moving == null) Modifier.focusRequester(first) else Modifier, ring = me,
                         onLong = { hold(c) }) { if (moving == null) live.open(c, nav) else if (me) done() else moving = c.title.key }
@@ -569,11 +606,11 @@ fun LiveScreen(s: Screen.LiveChannels, nav: Nav) {
             items(groups.size) { i -> Chip(groups[i], s.group == groups[i]) { s.group = if (s.group == groups[i]) null else groups[i] } }
         } } }
         if (shown.isEmpty()) {
-            if (live.loading || page == null) Row(Modifier.padding(edge, 24.dp), Arrangement.spacedBy(14.dp)) { repeat(if (wide) 7 else 3) { Bone(Modifier.size(size), 18.dp) } }
+            if (live.loading || page == null) Row(Modifier.padding(edge, 24.dp), Arrangement.spacedBy(14.dp)) { repeat(if (wide) 7 else 3) { Bone(Modifier.size(size), if (store.prefs.liveRound) size / 2 else 18.dp) } }
             else if (own != null && own.keys.isEmpty()) Txt(tr("Hold a channel to add it to this group."), type.body, Modifier.padding(edge, 24.dp), 3)
             else Txt(tr("Nothing matches."), type.body, Modifier.padding(edge, 24.dp))
         }
-        else Margins(14.dp, 70.dp) { LazyVerticalGrid(GridCells.Adaptive(size), Modifier.weight(1f).fillMaxWidth(), rememberAheadGrid(), PaddingValues(edge, 16.dp, edge, 60.dp), horizontalArrangement = Arrangement.spacedBy(14.dp), verticalArrangement = Arrangement.spacedBy(18.dp)) {
+        else Margins(14.dp, 70.dp) { val barred = rememberAheadGrid(); LazyVerticalGrid(GridCells.Adaptive(size), Modifier.weight(1f).fillMaxWidth().scrollBar(barred), barred, PaddingValues(edge, 16.dp, edge, 60.dp), horizontalArrangement = Arrangement.spacedBy(14.dp), verticalArrangement = Arrangement.spacedBy(18.dp)) {
             items(shown.size, key = { shown[it].feed + "|" + shown[it].title.key }, contentType = { 0 }) { i ->
                 val c = shown[i]
                 ChannelTile(c, size, pinned = c.title.key in store.prefs.livePinned, onLong = { live.held(c, nav) }) { live.open(c, nav) }
@@ -597,7 +634,7 @@ fun LiveCountriesScreen(s: Screen.LiveCountries, nav: Nav) {
     val named = remember(live.countries, Lang.code) { live.countries.map { it to countryCalled(it.code, it.name) }.sortedBy { it.second.lowercase() } }
     val shown = remember(named, query, added) { named.filter { (c, n) -> query.isEmpty() || n.contains(query, true) || c.name.contains(query, true) || c.code.equals(query, true) }.sortedBy { (c, _) -> c.url !in added } }
     val busy = remember { mutableStateMapOf<String, Boolean>() }
-    Box(Modifier.fillMaxSize().ground(), Alignment.TopCenter) { Margins(150.dp, 70.dp) { androidx.compose.foundation.lazy.LazyColumn(Modifier.widthIn(max = 780.dp).fillMaxSize().focusGroup(), contentPadding = PaddingValues(edge, 28.dp + barHeight(), edge, 120.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+    Box(Modifier.fillMaxSize().ground(), Alignment.TopCenter) { Margins(150.dp, 70.dp) { val middle = centred(780.dp, edge); val barred = androidx.compose.foundation.lazy.rememberLazyListState(); androidx.compose.foundation.lazy.LazyColumn(Modifier.fillMaxSize().then(middle.modifier).focusGroup().scrollBar(barred), barred, contentPadding = PaddingValues(middle.side, 28.dp + barHeight(), middle.side, 120.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
         item { Column { PageName(tr("Free channels by country"), nav); Txt(tr("Public lists of free channels, from iptv-org. Some may not play where you are."), type.body, Modifier.padding(top = 8.dp, bottom = 10.dp), 3) } }
         item { Field(s.query, tr("Find a country"), Modifier.fillMaxWidth().padding(bottom = 6.dp).focusRequester(first), ImeAction.Search, icon = Icons.search, onClear = { s.query.edit { replace(0, length, "") } }) {} }
         if (live.countries.isEmpty()) item { Row(Modifier.padding(top = 20.dp), Arrangement.Center) { Busy() } }

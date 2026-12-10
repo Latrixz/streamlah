@@ -33,6 +33,34 @@ public class Typeface {
         return new Typeface((weight >= 600 ? BOLD : NORMAL) | (italic ? ITALIC : NORMAL), weight);
     }
 
+    /**
+     * A font of the extension's own (Eclipsia's Inter): the sheet draws the app's, so only its weight is kept,
+     * guessed from the file's name. Never null, as Android's never is (Eclipsia's settings failed on null).
+     */
+    public static Typeface createFromAsset(android.content.res.AssetManager assets, String path) {
+        return named(path);
+    }
+
+    public static Typeface createFromFile(java.io.File file) {
+        return named(file == null ? null : file.getName());
+    }
+
+    public static Typeface createFromFile(String path) {
+        return named(path);
+    }
+
+    private static Typeface named(String path) {
+        String name = path == null ? "" : path.toLowerCase(java.util.Locale.ROOT);
+        int weight = name.contains("black") || name.contains("heavy") ? 900
+                : name.contains("extrabold") || name.contains("extra-bold") ? 800
+                : name.contains("semibold") || name.contains("semi-bold") ? 600
+                : name.contains("bold") ? 700
+                : name.contains("medium") ? 500
+                : name.contains("light") || name.contains("thin") ? 300
+                : 400;
+        return create(DEFAULT, weight, name.contains("italic"));
+    }
+
     public static Typeface defaultFromStyle(int style) {
         return new Typeface(style & BOLD_ITALIC, (style & BOLD) != 0 ? 700 : 400);
     }

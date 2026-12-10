@@ -18,6 +18,7 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.*
 
@@ -56,15 +57,20 @@ fun ExtensionsScreen(s: Screen.Extensions, nav: Nav) {
     val rows = if (s.tab == Pane.Discover) discoverRows(s.find, shown) else emptyList()
     val columns = if (wide) 2 else 1
     Box(Modifier.fillMaxSize()) {
-    Margins(150.dp, 70.dp) { LazyColumn(Modifier.fillMaxSize().ground(), contentPadding = PaddingValues(edge, 28.dp + barHeight(), edge, 100.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+    Margins(150.dp, 70.dp) { val barred = rememberLazyListState(); LazyColumn(Modifier.fillMaxSize().ground().scrollBar(barred), barred, contentPadding = PaddingValues(edge, 28.dp + barHeight(), edge, 100.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         item {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Box(Modifier.weight(1f)) { PageName(tr("Extensions"), nav, onBack = { val c = s.came; if (c != null) { s.tab = c; s.came = null } else nav.pop() }) }
                 // However many there are, it is at hand: at the top.
                 // A phone has room for its sign alone: the words pushed the page's name onto two lines.
+                // Those found not working, as they were used or checked, are counted on it: there they can be removed.
                 if (s.tab == Pane.Installed && s.kind == Kind.CloudStream && store.checkable.isNotEmpty()) {
-                    if (LocalWide.current) Button(tr("Check sources"), Icons.forward) { nav.push(Screen.CheckSources) }
-                    else Box(Modifier.pressable(22.dp) { nav.push(Screen.CheckSources) }.size(44.dp).background(Ink.raised, RoundedCornerShape(22.dp)), Alignment.Center) { Icon(Icons.pulse, 22.dp, Ink.pandan) }
+                    LaunchedEffect(Unit) { store.readChecks() }
+                    val broken = store.checkable.count { store.checks[it.id]?.let { c -> c.health == Store.Health.Broken && !c.running } == true }
+                    if (LocalWide.current) Button(if (broken > 0) tr("{1} not working", counted(broken, "source")) else tr("Check sources"), if (broken > 0) Icons.pulse else Icons.forward) { nav.push(Screen.CheckSources) }
+                    else Box { Box(Modifier.pressable(22.dp) { nav.push(Screen.CheckSources) }.size(44.dp).background(Ink.raised, RoundedCornerShape(22.dp)), Alignment.Center) { Icon(Icons.pulse, 22.dp, if (broken > 0) Ink.chili else Ink.pandan) }
+                        if (broken > 0) Box(Modifier.align(Alignment.TopEnd).size(18.dp).background(Ink.chili, RoundedCornerShape(9.dp)), Alignment.Center) { Txt(if (broken > 9) "9+" else broken.toString(), type.small.copy(color = Color.White, fontSize = 10.sp)) }
+                    }
                 }
             }
         }
@@ -216,7 +222,7 @@ private fun TipButton(modifier: Modifier, height: androidx.compose.ui.unit.Dp, o
 @Composable
 fun ListScreen(s: Screen.InList, nav: Nav) {
     val store = LocalStore.current; val type = LocalType.current; val wide = LocalWide.current
-    val repo = store.saved.repos.firstOrNull { it.url == s.url } ?: return LaunchedEffect(Unit) { nav.pop() }
+    val repo = store.saved.repos.firstOrNull { it.url == s.url } ?: return LaunchedEffect(Unit) { nav.leave(s) }
     val edge = if (wide) 56.dp else 20.dp
     val typed = remember { TextFieldState() }
     var language by remember { mutableStateOf<String?>(null) }
@@ -232,6 +238,7 @@ fun ListScreen(s: Screen.InList, nav: Nav) {
     val columns = if (wide) 2 else 1
     val scope = rememberCoroutineScope()
     LaunchedEffect(Unit) { store.findTips() }
+    LaunchedEffect(Unit) { store.readChecks() }
     LaunchedEffect(Unit) { store.scope.launch { store.look(repo) } }
     // Closing what one of them opened comes back to it.
     var pressed by remember { mutableStateOf<String?>(null) }
@@ -274,7 +281,7 @@ fun ListScreen(s: Screen.InList, nav: Nav) {
                 if (wide) buttons()
             }
             if (!wide) Row(Modifier.padding(start = edge, end = edge, bottom = 6.dp).horizontalScroll(rememberScrollState()), Arrangement.spacedBy(10.dp)) { buttons() }
-        Margins(70.dp, 70.dp) { LazyColumn(Modifier.weight(1f).fillMaxWidth(), contentPadding = PaddingValues(edge, 8.dp, edge, 100.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Margins(70.dp, 70.dp) { val barred = rememberLazyListState(); LazyColumn(Modifier.weight(1f).fillMaxWidth().scrollBar(barred), barred, contentPadding = PaddingValues(edge, 8.dp, edge, 100.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         item { Field(typed, tr("Find an extension"), Modifier.widthIn(max = 620.dp).fillMaxWidth().focusRequester(first)) {} }
         item {
             Margins(24.dp, 24.dp) { val drag = rememberLazyListState(); LazyRow(state = drag, modifier = Modifier.mouseDrags(drag).padding(vertical = 6.dp).focusGroup(), horizontalArrangement = Arrangement.spacedBy(10.dp), contentPadding = PaddingValues(6.dp)) {
@@ -309,7 +316,9 @@ private fun Extension(p: PluginInfo, repo: Repo, have: Installed?, nav: Nav, mod
         Logo(p.iconUrl?.replace("%size%", "128"), p.name, 42.dp)
         Column(Modifier.weight(1f)) {
             Txt(p.name, if (p.status == 0) type.label.copy(color = Ink.mute) else type.label)
-            Txt(listOfNotNull(if (p.status == 0) tr("Down") else if (newer != null) tr("Update") else null, if (p.nsfw) "18+" else null, p.language?.uppercase(), p.tvTypes?.take(3)?.joinToString(", ") { typeName(it) }?.ifEmpty { null }).joinToString("  ·  "), type.small, Modifier.padding(top = 2.dp))
+            // Added, and one of its sources found not working (Check sources): said first, in red.
+            val broken = have != null && have.sources.any { x -> store.checks[x.id]?.let { it.health == Store.Health.Broken && !it.running } == true }
+            Txt(listOfNotNull(if (broken) tr("Not working") else null, if (p.status == 0) tr("Down") else if (newer != null) tr("Update") else null, if (p.nsfw) "18+" else null, p.language?.uppercase(), p.tvTypes?.take(3)?.joinToString(", ") { typeName(it) }?.ifEmpty { null }).joinToString("  ·  "), if (broken) type.small.copy(color = Ink.chili) else type.small, Modifier.padding(top = 2.dp))
         }
         // Its settings a press away, and seen to be there; removing stays behind the row's own press.
         if (have?.hasSettings == true) Box(Modifier.background(Ink.base, RoundedCornerShape(20.dp))) { PlayerKey(Icons.settings, tr("Its settings"), 40, Ink.ivory) { onPress(p.internalName); if (repo.manga) nav.push(Screen.SourceSettings(have.key)) else store.openSettings(have) } }
@@ -326,7 +335,7 @@ private fun Extension(p: PluginInfo, repo: Repo, have: Installed?, nav: Nav, mod
 @Composable
 fun NuvioScreen(s: Screen.InNuvio, nav: Nav) {
     val store = LocalStore.current; val type = LocalType.current; val wide = LocalWide.current
-    val l = store.saved.nuvio.firstOrNull { it.url == s.url } ?: return LaunchedEffect(Unit) { nav.pop() }
+    val l = store.saved.nuvio.firstOrNull { it.url == s.url } ?: return LaunchedEffect(Unit) { nav.leave(s) }
     val edge = if (wide) 56.dp else 20.dp
     val first = remember { FocusRequester() }
     if (store.platform.keys) LaunchedEffect(Unit) { first.take() }
@@ -348,7 +357,7 @@ fun NuvioScreen(s: Screen.InNuvio, nav: Nav) {
             Button(tr("Remove list"), look = Look.Quiet) { nav.sheet = Sheet(tr("Remove {1}?", l.name), null, listOf(tr("Keep it") to {}, tr("Remove it") to { nav.pop(); store.removeNuvio(l); Unit })) }
         }
         val columns = if (wide) 2 else 1
-        Margins(70.dp, 70.dp) { LazyColumn(Modifier.weight(1f).fillMaxWidth(), contentPadding = PaddingValues(edge, 8.dp, edge, 100.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Margins(70.dp, 70.dp) { val barred = rememberLazyListState(); LazyColumn(Modifier.weight(1f).fillMaxWidth().scrollBar(barred), barred, contentPadding = PaddingValues(edge, 8.dp, edge, 100.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             items(l.scrapers.chunked(columns), key = { it[0].id }, contentType = { 1 }) { line ->
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     for (x in line) Row(Modifier.weight(1f).pressable(14.dp) { store.turn(l, x) }.background(Ink.raised, RoundedCornerShape(14.dp)).height(70.dp).padding(horizontal = 14.dp), Arrangement.spacedBy(14.dp), Alignment.CenterVertically) {
@@ -376,7 +385,7 @@ fun NuvioScreen(s: Screen.InNuvio, nav: Nav) {
 fun ScraperScreen(s: Screen.InScraper, nav: Nav) {
     val store = LocalStore.current; val type = LocalType.current; val wide = LocalWide.current
     val l = store.saved.nuvio.firstOrNull { it.url == s.url }; val x = l?.scrapers?.firstOrNull { it.id == s.id }
-    if (l == null || x == null) return LaunchedEffect(Unit) { nav.pop() }
+    if (l == null || x == null) return LaunchedEffect(Unit) { nav.leave(s) }
     val edge = if (wide) 56.dp else 20.dp
     val first = remember { FocusRequester() }
     if (store.platform.keys) LaunchedEffect(Unit) { first.take() }
@@ -405,7 +414,7 @@ fun ScraperScreen(s: Screen.InScraper, nav: Nav) {
     val groups = remember(fields) { fields.fold(mutableListOf<Pair<String?, MutableList<ScraperField>>>()) { a, f -> if (f.type == "header") a += f.label to mutableListOf() else { if (a.isEmpty()) a += null to mutableListOf(); a.last().second += f }; a }.filter { it.second.isNotEmpty() } }
     val settable = fields.any { it.key.isNotEmpty() }
     Column(Modifier.fillMaxSize().ground().clearOfTop()) {
-        Margins(70.dp, 70.dp) { LazyColumn(Modifier.weight(1f).fillMaxWidth(), contentPadding = PaddingValues(edge, 24.dp, edge, 32.dp)) {
+        Margins(70.dp, 70.dp) { val barred = rememberLazyListState(); LazyColumn(Modifier.weight(1f).fillMaxWidth().scrollBar(barred), barred, contentPadding = PaddingValues(edge, 24.dp, edge, 32.dp)) {
             item {
                 Row(Modifier.widthIn(max = 760.dp).fillMaxWidth(), Arrangement.spacedBy(14.dp), Alignment.CenterVertically) {
                     BackKey(nav)

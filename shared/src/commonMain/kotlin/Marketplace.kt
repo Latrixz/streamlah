@@ -13,7 +13,7 @@ import kotlinx.coroutines.sync.withPermit
 
 /**
  * Discover: every extension that could be installed, from every ecosystem's own public list, in one place. Where they come from is
- * a directory, a list of lists ([DirList]); by default the ecosystems' own indexes ([Directory.usual]), so StreamLah picks no sources itself, but for CS Asian, its maker's own.
+ * a directory, a list of lists ([DirList]); by default the ecosystems' own indexes and their communities' ([Directory.usual]), so StreamLah picks no sources itself, but for CS Asian, its maker's own.
  * Installing one adds its list quietly and goes the usual way ([Store.toggleInstall], [Store.addAddon]): updates, removal, sync and backup
  * are as for any other.
  */
@@ -23,15 +23,25 @@ object Directory {
     const val CSASIAN = "https://raw.githubusercontent.com/Latrixz/cloudstream-asian/main/repo.json"
     /** Nuvio's own list of scrapers, by its makers (tapframe). */
     const val NUVIO = "https://raw.githubusercontent.com/tapframe/nuvio-providers/main/manifest.json"
+    /**
+     * Nuvio's community page of lists (wolf knight's, nuvio-plugin-library.vercel.app), as its site reads it: a Notion page whose table
+     * names each list (Arabic, Spanish, Turkish, Portuguese and more). After Nuvio's own; read by [nuvioLists].
+     */
+    const val NUVIO_COMMUNITY = "https://nuvio-plugin-library.vercel.app/api/notion/326981dcb87e80f6b9f6f23469a00fd3"
     const val CLOUDSTREAM = "https://raw.githubusercontent.com/recloudstream/cs-repos/master/repos-db.json"
     /** Stremio's own collection of add-ons, as its apps show it. */
     const val STREMIO = "https://api.strem.io/addonscollection.json"
+    /**
+     * stremio-addons.net's community list of add-ons, in Stremio's own form (an add-on catalog): what Stremio's collection leaves
+     * out, Torrentio, Comet and MediaFusion among them. After Stremio's, so one in both is taken from Stremio's.
+     */
+    const val STREMIO_COMMUNITY = "https://stremio-addons.net/api/addon_catalog/all/stremio-addons.net.json"
     /** keiyoushi's list of Mihon (Tachiyomi) extensions. */
     const val MIHON = "https://raw.githubusercontent.com/keiyoushi/extensions/repo/index.pb"
     /** yuzono's list of Aniyomi's anime extensions: Aniyomi publishes none of its own, so the owner chose this one. */
     const val ANIYOMI = "https://raw.githubusercontent.com/yuzono/anime-repo/repo/index.min.json"
     /** The lists read where the person has chosen no directory of their own. */
-    val usual = listOf(DirList("cloudstream", CSASIAN), DirList("cloudstream", CLOUDSTREAM), DirList("stremio", STREMIO), DirList("mihon", MIHON), DirList("aniyomi", ANIYOMI), DirList("nuvio", NUVIO), DirList("lnreader", NovelParts.LIST))
+    val usual = listOf(DirList("cloudstream", CSASIAN), DirList("cloudstream", CLOUDSTREAM), DirList("stremio", STREMIO), DirList("stremio", STREMIO_COMMUNITY), DirList("mihon", MIHON), DirList("aniyomi", ANIYOMI), DirList("nuvio", NUVIO), DirList("nuvio", NUVIO_COMMUNITY), DirList("lnreader", NovelParts.LIST))
 
     private val lax = Json { ignoreUnknownKeys = true; isLenient = true }
     private fun JsonObject.s(k: String) = (this[k] as? JsonPrimitive)?.takeIf { it !is JsonNull }?.contentOrNull?.trim()?.ifEmpty { null }
@@ -56,6 +66,8 @@ object Directory {
             if (whole["pluginLists"] is JsonArray) return listOf(DirList("cloudstream", url))
             if (whole["resources"] is JsonArray && whole["id"] != null) return listOf(DirList("stremio", url))
             if (whole["scrapers"] is JsonArray) return listOf(DirList("nuvio", url))
+            if ((whole["addons"] as? JsonArray)?.any { (it as? JsonObject)?.get("transportUrl") != null } == true) return listOf(DirList("stremio", url))
+            if (nuvioLists(text).isNotEmpty()) return listOf(DirList("nuvio", url))
             return null
         }
         val items = (whole as? JsonArray) ?: return null
@@ -73,9 +85,36 @@ object Directory {
         isMangaList(u) -> "mihon"
         "lnreader" in u.lowercase() -> "lnreader"
         "nuvio" in u.lowercase() -> "nuvio"
-        u.endsWith("manifest.json") || "addonscollection" in u -> "stremio"
+        u.endsWith("manifest.json") || "addonscollection" in u || "/addon_catalog/" in u -> "stremio"
         else -> "cloudstream"
     }
+
+    /**
+     * The Nuvio lists a Notion page's table links ([NUVIO_COMMUNITY]): each row's link, as its site reads it (an address ending in "/"
+     * is its manifest's folder). Only https to a host of the web: anyone can add a row, and one there was a computer's own (127.0.0.1).
+     */
+    fun nuvioLists(text: String): List<String> = runCatching {
+        val out = LinkedHashSet<String>()
+        fun links(e: JsonElement) {
+            when (e) {
+                is JsonArray -> if (e.size >= 2 && (e[0] as? JsonPrimitive)?.contentOrNull == "a") (e[1] as? JsonPrimitive)?.contentOrNull?.let { out += it.trim() } else e.forEach(::links)
+                is JsonObject -> e.values.forEach(::links)
+                else -> {}
+            }
+        }
+        fun walk(e: JsonElement) {
+            when (e) {
+                is JsonObject -> if ((e["type"] as? JsonPrimitive)?.contentOrNull == "table_row") e["properties"]?.let(::links) else e.values.forEach(::walk)
+                is JsonArray -> e.forEach(::walk)
+                else -> {}
+            }
+        }
+        walk(lax.parseToJsonElement(text))
+        out.map { if (it.endsWith("/")) it + "manifest.json" else it }.filter { u ->
+            val host = u.removePrefix("https://").substringBefore('/').substringBefore(':').lowercase()
+            u.startsWith("https://") && "." in host && host != "localhost" && !host.startsWith("127.") && !host.startsWith("10.") && !host.startsWith("192.168.")
+        }.distinct()
+    }.getOrDefault(emptyList())
 
     /** The lists a CloudStream index names (recloudstream's repos-db: addresses, or {"url"}). */
     fun lists(text: String): List<String> = runCatching {
@@ -83,9 +122,10 @@ object Directory {
             .map { it.trim() }.filter { it.startsWith("https://") }.distinct()
     }.getOrDefault(emptyList())
 
-    /** Stremio's collection: each add-on's address and what its manifest says. Those set up on their own site first are marked so. */
+    /** Stremio's collection, or an add-on catalog ({"addons":[…]}): each add-on's address and what its manifest says. Those set up on their own site first are marked so. */
     fun addons(text: String): List<Collected> = runCatching {
-        (lax.parseToJsonElement(text) as JsonArray).mapNotNull { e ->
+        val whole = lax.parseToJsonElement(text)
+        ((whole as? JsonObject)?.get("addons") ?: whole).let { it as JsonArray }.mapNotNull { e ->
             val o = e as? JsonObject ?: return@mapNotNull null
             val url = o.s("transportUrl")?.takeIf { it.startsWith("https://") } ?: return@mapNotNull null
             val m = o["manifest"] as? JsonObject ?: return@mapNotNull null
@@ -226,6 +266,12 @@ fun offersOf(found: List<ListRead>, reads: Boolean = true): List<Offer> {
     }
     return out.distinctBy { it.eco.name + "|" + it.id + "|" + (it.plugin?.url ?: it.id) }
 }
+/** A Stremio list's name: one add-on's own; Stremio's collection "Stremio"; another collection the site it is on (stremio-addons.net). */
+fun collectionName(url: String, all: List<Collected>) = when {
+    "addonscollection" in url -> "Stremio"
+    all.size == 1 -> all[0].addon.name
+    else -> url.substringAfter("://").substringBefore('/').removePrefix("www.").removePrefix("api.").ifEmpty { "Stremio" }
+}
 private fun versionName(v: Int) = "${v / 1_000_000}.${v / 1_000 % 1_000}.${v % 1_000}"
 
 /** The one it is mostly for: the more particular first. */
@@ -264,6 +310,9 @@ fun score(o: Offer, query: String): Int = scorer(query)(o)
  * or its language, then in the words of what it's for. Empty, everything answers.
  */
 fun scorer(query: String): (Offer) -> Int {
+    // A site or a link to one ("readcomicsonline.ru/comic/x") is looked for as it is, not read for kinds and languages.
+    val t = query.trim()
+    if (' ' !in t && ("://" in t || Regex("^[\\w-]+(\\.[\\w-]+)+(/.*)?$").matches(t))) return { o -> plainScore(o, t) }
     val a = Asking.asked(query)
     return if (a.any) { o -> Asking.score(o, a) } else { o -> plainScore(o, query) }
 }
@@ -279,8 +328,25 @@ private fun plainScore(o: Offer, query: String): Int {
         o.purposes.forEach { append(it.word); append(' '); append(it.label); append(' '); append(it.hints); append(' ') }
     }.lowercase()
     var total = 0
-    for (w in words) total += when { w in name -> 4; w in said -> 2; w in rest -> 1; else -> return 0 }
+    for (w in words) total += when { w in name || o.named(w) -> 4; o.atSite(w) -> 3; w in said -> 2; w in rest -> 1; else -> return 0 }
     return total
+}
+
+/** Letters and digits only: "Read Comics Online" is "readcomicsonline". */
+private fun squeezed(s: String) = s.lowercase().filter { it.isLetterOrDigit() }
+
+/** [w] is its name written without its spaces or dots ("ReadComicsOnline", "mangadex"). */
+internal fun Offer.named(w: String) = squeezed(w).let { s -> s.length >= 3 && s in squeezed(name) }
+
+/** The hosts of the sites it reads: "readcomicsonline.ru". */
+private val Offer.hosts get() = plugin?.sites.orEmpty().map { it.lowercase().substringAfter("://").substringBefore('/').substringBefore(':').removePrefix("www.") }
+
+/** [w] is one of its sites, or part of one, or a link to one ("readcomicsonline.ru", "https://readcomicsonline.ru/comic/x"). */
+internal fun Offer.atSite(w: String): Boolean {
+    val bare = w.lowercase().substringAfter("://").removePrefix("www.").trimEnd('/')
+    if (bare.length < 3) return false
+    val host = bare.substringBefore('/')
+    return hosts.any { h -> bare in h || ('.' in host && (host == h || host.endsWith(".$h"))) }
 }
 
 /** How Discover is ordered. */
@@ -366,8 +432,9 @@ class Discovery(private val store: Store) {
     /** What the directory's lists gave, without the person's own. */
     private var listed: List<ListRead> = emptyList()
     private suspend fun take(f: List<ListRead>, before: Map<String, Pair<String, Long>>, when_: Long) {
-        listed = f
-        val all = withOwn(f)
+        // A list two of them name (Nuvio's own, on its community's page too) is there once, where it came first.
+        listed = f.distinctBy { it.url.trimEnd('/') }
+        val all = withOwn(listed)
         val o = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) { offersOf(all, platform.reads) }
         found = all; offers = o; seen = seenAt(before, o, when_); at = when_
     }
@@ -412,14 +479,18 @@ class Discovery(private val store: Store) {
             for (l in lists) when (l.kind) {
                 "mihon", "aniyomi" -> if (platform.reads) { val p = n++; jobs += async { repo(p, l.url) } }
                 "lnreader" -> { val p = n++; jobs += async { repo(p, l.url) } }
-                "nuvio" -> { val p = n++; jobs += async {
-                    val got = one { parseNuvio(l.url, platform.fetch(l.url)) }
-                    put(p, got?.let { ListRead(it.url, it.name, nuvio = it) })
+                // A Nuvio list, or a page of them (its community's): each list read as one.
+                "nuvio" -> { val p = n; n += 1000; jobs += async {
+                    suspend fun nuvio(place: Int, u: String, text: String?) =
+                        put(place, text?.let { t -> one { parseNuvio(u, t) } }?.let { ListRead(it.url, it.name, nuvio = it) })
+                    val text = one { platform.fetch(l.url) }
+                    val inner = text?.let(Directory::nuvioLists).orEmpty()
+                    if (inner.isEmpty()) nuvio(p, l.url, text) else inner.mapIndexed { i, u -> async { nuvio(p + i, u, one { platform.fetch(u) }) } }.awaitAll()
                 } }
                 "stremio" -> { val p = n++; jobs += async {
                     val text = one { platform.fetch(l.url) }
                     val all = text?.let { t -> Directory.addons(t).ifEmpty { parseAddon(addonBase(l.url), t)?.let { a -> listOf(Collected(l.url, a)) }.orEmpty() } }
-                    put(p, all?.takeIf { it.isNotEmpty() }?.let { ListRead(l.url, if (all.size == 1 && !l.url.contains("addonscollection")) all[0].addon.name else "Stremio", addons = it) })
+                    put(p, all?.takeIf { it.isNotEmpty() }?.let { ListRead(l.url, collectionName(l.url, all), addons = it) })
                 } }
                 else -> { val p = n; n += 1000; jobs += async {
                     val text = one { platform.fetch(l.url) }

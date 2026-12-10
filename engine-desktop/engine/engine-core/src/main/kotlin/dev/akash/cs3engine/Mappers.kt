@@ -139,6 +139,8 @@ internal object Mappers {
             "referer" to link.referer,
             "headers" to link.headers,
         )
+        // Its sound in files of its own, beside a silent picture (Bilibili's DASH): without them it plays mute.
+        link.audioTracks.takeIf { it.isNotEmpty() }?.let { out["audio"] = it.map { a -> mapOf("url" to a.url, "headers" to a.headers) } }
         if (link is DrmExtractorLink) {
             out["drm"] = mapOf(
                 "kid" to link.kid,

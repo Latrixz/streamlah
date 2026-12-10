@@ -30,8 +30,8 @@ fun magnetOf(hash: String, name: String?, sources: List<String>, file: Int?): St
         sources.filter { it.startsWith("tracker:") }.map { it.removePrefix("tracker:") }.distinct().joinToString("") { "&tr=" + enc(it) } +
         (file?.let { "&so=$it" } ?: "")
 
-/** The file a magnet means, where it says ("so"). */
-fun soOf(magnet: String): Int? = Regex("[?&]so=(\\d+)").find(magnet)?.groupValues?.get(1)?.toIntOrNull()
+/** The file a magnet means, where it says: BEP 53's "so", or "index" as some CloudStream extensions write it (CineStream). */
+fun soOf(magnet: String): Int? = Regex("[?&](?:so|index)=(\\d+)").find(magnet)?.groupValues?.get(1)?.toIntOrNull()
 fun hashOf(magnet: String): String? = Regex("(?i)urn:btih:([a-z0-9]{32,40})").find(magnet)?.groupValues?.get(1)?.lowercase()
 
 /** How many share it, where an add-on says ("👤 12", "Seeders: 12"): of two as good, the one more share starts sooner. */

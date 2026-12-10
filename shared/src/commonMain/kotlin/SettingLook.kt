@@ -6,6 +6,8 @@ import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -122,7 +124,7 @@ internal val Part.about: String? get() = when (this) {
     Part.Player -> tr("Playing, quality, sound, subtitles and skipping"); Part.Sync -> tr("Keep watching, lists, profiles and extensions on all your devices")
     Part.Trackers -> tr("Trakt, Simkl, AniList and MyAnimeList"); Part.Watching -> tr("What is kept, and the look for new episodes")
     Part.Downloads -> tr("Where they are kept, how large, and over what"); Part.Services -> tr("Subtitles, TMDB for Explore, and torrents")
-    Part.Appearance -> tr("Colours, the home screen, and how much moves"); Part.Network -> tr("Secure DNS and the GitHub mirror"); Part.Advanced -> tr("Logs and reset")
+    Part.Appearance -> tr("Colours, the home screen, and how much moves"); Part.Network -> tr("Secure DNS, a proxy and the GitHub mirror"); Part.Advanced -> tr("Logs and reset")
     Part.Logs -> tr("What the app has said lately, for finding faults"); Part.Licences -> tr("Free software under the GPL-3.0. It comes without any sources of its own")
     Part.Servers -> tr("Your own collection: Jellyfin, Emby, Plex, or folders on your NAS"); Part.Backup -> tr("Your lists, profiles and settings in a file, for another device or after installing again")
     Part.Live -> tr("Playlists (.m3u), the live channels of add-ons, and the row on Home"); Part.Novels -> tr("Text, paper, and the voice that reads aloud")
@@ -138,12 +140,14 @@ internal fun HueTile(icon: androidx.compose.ui.graphics.vector.ImageVector, hue:
 @Composable
 fun SettingHead(part: Part, nav: Nav, about: String? = part.about, modifier: Modifier = Modifier) {
     val type = LocalType.current
-    androidx.compose.foundation.layout.Column(modifier.padding(bottom = 14.dp)) {
-        Row(horizontalArrangement = Arrangement.spacedBy(14.dp), verticalAlignment = Alignment.CenterVertically) {
-            BackKey(nav); HueTile(part.icon, part.hue, 46.dp)
-            Txt(part.label, type.hero, Modifier.weight(1f, fill = false), maxLines = 2)
+    // The way back and the picture sit beside the name's first line; what it is for goes under the name, not under them.
+    val line = with(androidx.compose.ui.platform.LocalDensity.current) { type.hero.lineHeight.toDp() }.coerceAtLeast(46.dp)
+    Row(modifier.padding(bottom = 14.dp), Arrangement.spacedBy(14.dp), Alignment.Top) {
+        Row(Modifier.height(line), Arrangement.spacedBy(14.dp), Alignment.CenterVertically) { BackKey(nav); HueTile(part.icon, part.hue, 46.dp) }
+        androidx.compose.foundation.layout.Column(Modifier.weight(1f, fill = false)) {
+            Box(Modifier.heightIn(min = line), contentAlignment = Alignment.CenterStart) { Txt(part.label, type.hero, maxLines = 2) }
+            if (about != null) Txt(about, type.body, Modifier.padding(top = 6.dp), 3)
         }
-        if (about != null) Txt(about, type.body, Modifier.padding(top = 10.dp, start = 2.dp), 3)
     }
 }
 

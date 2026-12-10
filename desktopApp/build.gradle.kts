@@ -12,6 +12,8 @@ val resourcesFor = tasks.register<Copy>("appFiles") {
 }
 // Always copied anew: it didn't see the engine's folder change (lib/manga's new jars), and a Mac app went out with old ones.
 afterEvaluate { tasks.matching { it.name == "prepareAppResources" }.configureEach { dependsOn(resourcesFor); outputs.upToDateWhen { false } } }
+// And the app made anew from them: it too was up to date with an engine changed alone (a stand-in's jar), and kept the old one.
+afterEvaluate { tasks.matching { it.name == "createDistributable" || it.name == "createReleaseDistributable" }.configureEach { outputs.upToDateWhen { false } } }
 compose.desktop { application {
     mainClass = "com.streamlah.MainKt"
     jvmArgs("-Xmx700m", "-Dfile.encoding=UTF-8")

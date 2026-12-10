@@ -112,7 +112,7 @@ fun BoxScope.SupportCard(onClose: () -> Unit) {
             }
         }
         val shape = RoundedCornerShape(22.dp)
-        Box(Modifier.widthIn(max = if (wide) 700.dp else 440.dp).background(Brush.linearGradient(listOf(Color(0xFF1A1546), Color(0xFF0E0B24))), shape).border(1.dp, Color(0x4DFF4D57), shape).pointerInput(Unit) { detectTapGestures { } }.verticalScroll(rememberScrollState()).padding(horizontal = if (wide) 26.dp else 22.dp, vertical = 22.dp).keepsFocus()) {
+        Box(Modifier.widthIn(max = if (wide) 700.dp else 440.dp).background(Brush.linearGradient(listOf(Color(0xFF1A1546), Color(0xFF0E0B24))), shape).border(1.dp, Color(0x4DFF4D57), shape).pointerInput(Unit) { detectTapGestures { } }.scrolls().padding(horizontal = if (wide) 26.dp else 22.dp, vertical = 22.dp).keepsFocus()) {
             if (wide) Row(horizontalArrangement = Arrangement.spacedBy(28.dp), verticalAlignment = Alignment.CenterVertically) { left(Modifier.weight(1f)); scan() }
             else Column(horizontalAlignment = Alignment.CenterHorizontally) { left(Modifier.fillMaxWidth()); Spacer(Modifier.height(18.dp)); scan() }
         }

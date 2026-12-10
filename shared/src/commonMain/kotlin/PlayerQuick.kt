@@ -31,7 +31,13 @@ enum class Quick { Volume, Speed }
 
 val speeds = listOf(.5f, 1f, 1.25f, 1.5f, 2f, 3f, 4f)
 /** What a video may start at (Settings, Player). */
-val startSpeeds = listOf(.5f, .75f, 1f, 1.25f, 1.5f, 1.75f, 2f, 2.5f, 3f)
+val startSpeeds = listOf(.5f, .75f, 1f, 1.25f, 1.5f, 1.75f, 2f, 2.5f, 3f, 4f)
+
+/** A speed chosen in the player: it plays at it now, and the next videos start at it (Settings' "Speed videos start at"); a watch party's isn't kept. */
+fun Store.chooseSpeed(player: Player, v: Float) {
+    player.changeSpeed(v)
+    if (!party.active && prefs.speed != v) setPrefs { it.copy(speed = v) }
+}
 fun speedLabel(v: Float) = (if (v == v.toInt().toFloat()) v.toInt().toString() else ((v * 100).roundToInt() / 100f).toString()) + "x"
 
 /** A round button over the video; a mouse resting on it is told what it does. */
@@ -84,7 +90,7 @@ fun QuickPanel(what: Quick, player: Player, onClose: () -> Unit) {
         store.platform.nudgeVolume((minOf(to, 100) / 100f) - now)
         val boost = maxOf(100, to); if (store.prefs.volume != boost) store.setPrefs { it.copy(volume = boost) }
     }
-    fun fast(v: Float) = player.changeSpeed(((v.coerceIn(.25f, 4f) * 4).roundToInt() / 4f))
+    fun fast(v: Float) = store.chooseSpeed(player, (v.coerceIn(.25f, 4f) * 4).roundToInt() / 4f)
     Box(Modifier.fillMaxSize().pointerInput(Unit) { detectTapGestures { onClose() } }.safeDrawingPadding()) {
         Column(
             (if (wide) Modifier.align(Alignment.BottomEnd).padding(end = 12.dp, bottom = 64.dp).width(360.dp) else Modifier.align(Alignment.BottomCenter).padding(start = 12.dp, end = 12.dp, bottom = 76.dp).fillMaxWidth())

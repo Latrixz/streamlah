@@ -45,6 +45,8 @@ class Scripts(base: OkHttpClient) {
     } }
     /** What a Nuvio scraper answers: {"streams":[…]}, {"layout":[…]} or {"error":…}. */
     var heard by runner::heard
+    var clearance by runner::clearance
+    var captcha by runner::captcha
     suspend fun sky(setup: List<String>, code: String, call: String, timeoutMs: Long) = runner.sky(setup, code, call, timeoutMs)
     suspend fun nuvio(polyfill: String, code: String, id: String, settings: String, tmdbKey: String, call: String, timeoutMs: Long) = runner.nuvio(polyfill, code, id, settings, tmdbKey, call, timeoutMs)
 }

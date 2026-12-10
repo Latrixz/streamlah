@@ -64,7 +64,12 @@ Section "Uninstall"
   Sleep 800
   Delete "$SMPROGRAMS\StreamLah.lnk"
   Delete "$DESKTOP\StreamLah.lnk"
-  RMDir /r "$INSTDIR"
+  ; Only what setup put there: the folder may have been chosen with other things in it.
+  RMDir /r "$INSTDIR\app"
+  RMDir /r "$INSTDIR\runtime"
+  Delete "$INSTDIR\StreamLah.exe"
+  Delete "$INSTDIR\Uninstall StreamLah.exe"
+  RMDir "$INSTDIR"
   DeleteRegKey HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\StreamLah"
   DeleteRegKey HKCU "Software\StreamLah"
   DeleteRegKey HKCU "Software\Classes\streamlah"

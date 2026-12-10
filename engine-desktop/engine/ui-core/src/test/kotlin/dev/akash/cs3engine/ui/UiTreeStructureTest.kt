@@ -102,4 +102,36 @@ class UiTreeStructureTest {
         assertEquals("column", root["kind"])
         assertEquals(emptyList<Any>(), root["children"])
     }
+
+    @Test
+    fun `a frame reads from top to bottom, what it pins to its top first and to its bottom last (Eclipsia's settings)`() {
+        val pages = text("Pages")
+        val header = text("Header")
+        val dock = text("Save")
+        val frame = FrameLayout(context).apply {
+            addView(pages, FrameLayout.LayoutParams(-1, -1, 0x01))
+            addView(header, FrameLayout.LayoutParams(-1, -2, 0x31))
+            addView(dock, FrameLayout.LayoutParams(-1, -2, 0x51))
+        }
+        assertEquals(listOf("Header", "Pages", "Save"), tree.node(frame)!!.children().map { it["text"] })
+    }
+
+    /** Eclipsia's ToggleView: one view that draws a switch and says whether it is checked. */
+    class DrawnToggle(context: Context) : android.view.View(context) {
+        var checked = false
+            private set
+        init { setOnClickListener { checked = !checked } }
+    }
+
+    @Test
+    fun `a switch an extension draws in one view reads as a switch, and is turned`() {
+        val toggle = DrawnToggle(context)
+        val node = tree.node(toggle)!!
+        assertEquals("switch", node["kind"])
+        assertEquals(false, node["checked"])
+        UiActions.apply(toggle, "check", true)
+        assertEquals(true, tree.node(toggle)!!["checked"])
+        UiActions.apply(toggle, "check", true)
+        assertEquals(true, toggle.checked, "already on: left as it is")
+    }
 }

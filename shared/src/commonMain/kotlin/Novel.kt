@@ -44,7 +44,7 @@ object NovelParts {
 
     fun plugin(o: JsonObject): PluginInfo? {
         val id = o.s("id") ?: return null
-        return PluginInfo(id, o.s("name") ?: id, o.s("url") ?: return null, version(o.s("version")), 1, o.s("site"), language(o.s("lang")), o.s("iconUrl"), listOf(KIND))
+        return PluginInfo(id, o.s("name") ?: id, o.s("url") ?: return null, version(o.s("version")), 1, o.s("site"), language(o.s("lang")), o.s("iconUrl"), listOf(KIND), sites = listOfNotNull(o.s("site")))
     }
 
     fun repo(url: String, entries: List<JsonObject>) = Repo(

@@ -14,6 +14,7 @@ import androidx.compose.foundation.focusable
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
 import androidx.compose.foundation.lazy.grid.*
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -27,6 +28,9 @@ import androidx.compose.ui.input.key.*
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+
+/** How many streams a list has before it can be narrowed (see [StreamBar]). */
+const val STREAMS_TO_NARROW = 2
 
 /** A remote can't wander out of it; Back closes it. */
 fun Modifier.keepsFocus() = focusProperties { onExit = { cancelFocusChange() } }.focusGroup()
@@ -54,7 +58,30 @@ fun BoxScope.SheetPanel(sheet: Sheet, nav: Nav, slide: Modifier) {
     val again = remember { FocusRequester() }
     fun backTo() = if (heldAt >= 0 && runCatching { again.requestFocus() }.getOrDefault(false)) true else runCatching { first.requestFocus() }.getOrDefault(false)
     fun unhold() { opened = null; about = false }
-    store.platform.BackHandler(here) { if (about) about = false else if (opened != null) unhold() else close() }
+    // A long list of streams narrowed: what it is narrowed to, and the panel of filters open in its place.
+    var pick by remember(sheet) { mutableStateOf(StreamPick()) }
+    var filtering by remember(sheet) { mutableStateOf(false) }
+    val filtersFirst = remember { FocusRequester() }
+    // Each row read once, as they come: a source that answers late adds to them.
+    val read = remember(sheet) { ArrayList<StreamLine>() }
+    val count = if (sheet.streams) sheet.actions.size else 0
+    val lines = remember(sheet, count) {
+        if (read.size > count) read.clear()
+        while (read.size < count) { val i = read.size; read += streamLine(sheet.actions[i].first, sheet.stream?.invoke(i), sheet.stream == null || sheet.stream.invoke(i) != null) }
+        read.toList()
+    }
+    val streamsIn = remember(lines) { lines.count { it.stream } }
+    val faces = remember(lines) { lines.map { it.face } }
+    // Narrowed where there are enough to look through, and their streams are known.
+    val barred = sheet.stream != null && streamsIn >= STREAMS_TO_NARROW
+    val groups = remember(lines, pick, barred) { arranged(lines, if (barred) pick else StreamPick()) }
+    store.platform.BackHandler(here) { if (about) about = false else if (opened != null) unhold() else if (filtering) { filtering = false } else close() }
+    // The panel open, a remote starts on its first choice; closed, back on the list.
+    val wasFiltering = remember(sheet) { booleanArrayOf(false) }
+    LaunchedEffect(filtering) {
+        if (filtering) { wasFiltering[0] = true; kotlinx.coroutines.delay(30); filtersFirst.take() }
+        else if (wasFiltering[0] && store.platform.keys) { wasFiltering[0] = false; kotlinx.coroutines.delay(30); backTo() }
+    }
     LaunchedEffect(opened, about) {
         if (opened != null) { kotlinx.coroutines.delay(30); heldFirst.take() }
         else if (heldAt >= 0 && store.platform.keys) repeat(20) { kotlinx.coroutines.delay(50); if (runCatching { again.requestFocus() }.getOrDefault(false)) return@LaunchedEffect }
@@ -82,7 +109,7 @@ fun BoxScope.SheetPanel(sheet: Sheet, nav: Nav, slide: Modifier) {
                 Box(Modifier.size(40.dp).pressable(20.dp) { if (about) about = false else unhold() }, Alignment.Center) { Icon(Icons.back, 20.dp) }
                 Txt(if (about) tr("Details") else h.stream.name, type.title.copy(fontSize = 18.sp, lineHeight = 23.sp), Modifier.weight(1f), maxLines = 4)
             }
-            Margins(60.dp, 60.dp) { LazyColumn(Modifier.weight(1f, fill = false).fillMaxWidth(), rememberLazyListState(), PaddingValues(24.dp, 10.dp, 24.dp, 10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Margins(60.dp, 60.dp) { val barred = rememberLazyListState(); LazyColumn(Modifier.weight(1f, fill = false).fillMaxWidth().scrollBar(barred), barred, PaddingValues(24.dp, 10.dp, 24.dp, 10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 val details = if (about) streamDetails(h.stream) else emptyList()
                 if (about) items(details.size) { i ->
                     val (label, value) = details[i]
@@ -101,8 +128,13 @@ fun BoxScope.SheetPanel(sheet: Sheet, nav: Nav, slide: Modifier) {
                     }
                 }
             } }
-        } else {
-        Txt(sheet.title, type.title, Modifier.padding(horizontal = 24.dp), maxLines = 3)
+        } else if (filtering) StreamFilters(lines, pick, filtersFirst, { pick = it }) { filtering = false }
+        else {
+        // Filters beside the title, where the switch beneath can't push it out of sight.
+        Row(Modifier.fillMaxWidth().padding(horizontal = 24.dp), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
+            Txt(sheet.title, type.title, Modifier.weight(1f), maxLines = 3)
+            if (barred) FiltersKey(pick) { filtering = true }
+        }
         if (sheet.notes != null) {
             NotesList(sheet.notes, Modifier.weight(1f, fill = false))
             Column(Modifier.fillMaxWidth().padding(horizontal = 24.dp).padding(top = 6.dp), Arrangement.spacedBy(8.dp)) {
@@ -115,17 +147,40 @@ fun BoxScope.SheetPanel(sheet: Sheet, nav: Nav, slide: Modifier) {
                 }
             }
         } else {
-        sheet.note?.takeIf { sheet.coming?.invoke() != false }?.let { Txt(it, type.small, Modifier.padding(horizontal = 24.dp), 4) }
+        // Still asking: the blob beside it, as everywhere something is waited for.
+        sheet.note?.takeIf { sheet.coming?.invoke() != false }?.let { Row(Modifier.padding(horizontal = 24.dp), Arrangement.spacedBy(10.dp), Alignment.CenterVertically) {
+            if (sheet.coming != null) Busy(width = 18.dp, blob = 18.dp)
+            Txt(it, type.small, Modifier.weight(1f, fill = false), 4)
+        } }
         // A remote has no dots to see: it is told what holding does, as everywhere holding does something.
         if (sheet.streams && sheet.held != null && store.platform.keyed) Txt(tr("Hold OK on a stream to copy its link, play it in another app or see its details"), type.small, Modifier.padding(horizontal = 24.dp), 3)
-        if (sheet.streams) StreamChoices(sheet.actions, first, Modifier.weight(1f, fill = false), scrolled, heldAt, again, sheet.held?.let { of -> { i: Int -> of(i)?.let {
+        if (barred) {
+            val kept = keptOf(lines, pick)
+            if (kept < streamsIn) Txt(tr("Streams shown: {1} of {2}", kept, streamsIn), type.small, Modifier.padding(horizontal = 24.dp), 2)
+            StreamBar(lines, pick, { pick = it })
+            if (kept == 0) Column(Modifier.fillMaxWidth().padding(24.dp), Arrangement.spacedBy(12.dp), Alignment.CenterHorizontally) {
+                Txt(tr("No stream is left with these filters"), type.small, maxLines = 3)
+                Box(Modifier.pressable(18.dp) { pick = StreamPick() }.background(Ink.line, RoundedCornerShape(18.dp)).padding(horizontal = 18.dp, vertical = 10.dp)) { Txt(tr("Clear all"), type.label) }
+            }
+        }
+        if (sheet.streams) StreamChoices(faces, groups, first, Modifier.weight(1f, fill = false), scrolled, heldAt, again, sheet.held?.let { of -> { i: Int -> of(i)?.let {
             // Held with OK: letting go of it doesn't choose the first of its actions.
             if (nav.okAt != null) { held[0] = true; last[0] = nav.okAt }
             heldAt = i; opened = it
         } } }) { i -> if (nav.sheet == sheet) { close(); sheet.actions[i].second() } }
-        else Margins(60.dp, 60.dp) { LazyColumn(Modifier.weight(1f, fill = false).fillMaxWidth(), rememberLazyListState((sheet.chosen - 2).coerceAtLeast(0)), PaddingValues(24.dp, 10.dp, 24.dp, 10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            items(sheet.actions.size) { line(it) }
-        } }
+        else {
+            // Narrowed as it is typed in: a number finds those with it, a word those named so.
+            val asked = remember(sheet) { androidx.compose.foundation.text.input.TextFieldState() }
+            val q = asked.text.toString().trim()
+            val shown = remember(sheet, q) { if (q.isEmpty()) sheet.actions.indices.toList() else sheet.actions.indices.filter { sheet.actions[it].first.contains(q, ignoreCase = true) } }
+            if (sheet.find != null) Field(asked, sheet.find, Modifier.padding(horizontal = 24.dp).fillMaxWidth(), icon = Icons.search, onClear = { asked.setTextAndPlaceCursorAtEnd("") }) {
+                shown.singleOrNull()?.let { i -> if (nav.sheet == sheet) { close(); sheet.actions[i].second() } }
+            }
+            if (sheet.find != null && shown.isEmpty()) Txt(tr("Nothing found"), type.small, Modifier.padding(horizontal = 24.dp, vertical = 10.dp))
+            Margins(60.dp, 60.dp) { val barred = rememberLazyListState((sheet.chosen - 2).coerceAtLeast(0)); LazyColumn(Modifier.weight(1f, fill = false).fillMaxWidth().scrollBar(barred), barred, PaddingValues(24.dp, 10.dp, 24.dp, 10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                items(shown.size, key = { shown[it] }) { line(shown[it]) }
+            } }
+        }
         }
         }
     }
@@ -135,7 +190,7 @@ fun BoxScope.SheetPanel(sheet: Sheet, nav: Nav, slide: Modifier) {
 @Composable
 private fun NotesList(notes: ReleaseNotes, modifier: Modifier) {
     val type = LocalType.current; val keys = LocalStore.current.platform.keys
-    Margins(40.dp, 40.dp) { LazyColumn(modifier.fillMaxWidth(), rememberLazyListState(), PaddingValues(24.dp, 4.dp, 24.dp, 8.dp)) {
+    Margins(40.dp, 40.dp) { val barred = rememberLazyListState(); LazyColumn(modifier.fillMaxWidth().scrollBar(barred), barred, PaddingValues(24.dp, 4.dp, 24.dp, 8.dp)) {
         notes.lead?.let { item("lead") { Txt(it, type.body.copy(color = Ink.ivory.copy(alpha = .85f)), Modifier.padding(bottom = 6.dp), 8) } }
         notes.parts.forEachIndexed { p, part ->
             item("h$p") {
@@ -176,7 +231,7 @@ private fun NotesList(notes: ReleaseNotes, modifier: Modifier) {
     val bytes get() = size?.split(' ')?.let { (n, u) -> (n.toDoubleOrNull() ?: 0.0) * when (u) { "TB" -> 1e12; "GB" -> 1e9; else -> 1e6 } } ?: 0.0
     val lit get() = tags.any { it == "DV" || it.startsWith("HDR") }
 }
-fun heightName(h: Int) = when { h <= 0 -> null; h >= 2160 -> "4K"; else -> "${h}p" }
+fun heightName(h: Int) = when { h <= 0 -> null; h >= 4320 -> "8K"; h >= 2160 -> "4K"; else -> "${h}p" }
 
 private val sizeIn = Regex("""(?<![\w.])(\d{1,4}(?:[.,]\d{1,2})?)\s?(TB|GB|MB|TiB|GiB|MiB)(?![a-z])""", RegexOption.IGNORE_CASE)
 /** What is said of the file and its sound, on its own between marks: a tag. */
@@ -185,7 +240,31 @@ private val techWord = Regex("""(hls|m3u8|mkv|mp4|avi|webm|blu-?ray|bdrip|brrip|
 /** An emoji, a flag or a symbol drawn as one: how add-ons mark the parts of a name. */
 private fun isMark(c: Char) = c.isSurrogate() || c.code in 0x2190..0x2BFF || c.code == 0xFE0F || c.code == 0x200D || c.code == 0x20E3
 
-fun streamFace(name: String): StreamFace {
+/**
+ * Letters and digits written in Unicode's mathematical styles (bold, italic, sans-serif: "𝗧𝗼𝗿𝗿𝗲𝗻𝘁𝗶𝗼", as CineStream
+ * names its providers) as the plain ones they stand for: otherwise, outside the basic plane, they read as marks.
+ */
+fun plainLetters(s: String): String {
+    if (s.none { it.isSurrogate() }) return s
+    val out = StringBuilder(s.length); var i = 0
+    while (i < s.length) {
+        val c = s[i]
+        if (c.isHighSurrogate() && i + 1 < s.length && s[i + 1].isLowSurrogate()) {
+            val cp = 0x10000 + ((c.code - 0xD800) shl 10) + (s[i + 1].code - 0xDC00)
+            val plain = when (cp) {
+                in 0x1D400..0x1D6A3 -> ((cp - 0x1D400) % 52).let { n -> if (n < 26) 'A' + n else 'a' + (n - 26) }
+                in 0x1D7CE..0x1D7FF -> '0' + (cp - 0x1D7CE) % 10
+                else -> null
+            }
+            if (plain != null) out.append(plain) else out.append(c).append(s[i + 1])
+            i += 2
+        } else { out.append(c); i++ }
+    }
+    return out.toString()
+}
+
+fun streamFace(given: String): StreamFace {
+    val name = plainLetters(given)
     fun has(r: String) = Regex(r, RegexOption.IGNORE_CASE).containsMatchIn(name)
     val tags = ArrayList<String>()
     val height = when {
@@ -239,30 +318,26 @@ fun streamFace(name: String): StreamFace {
 }
 
 /**
- * Streams to pick one from, grouped by their height (4K, 1080p, then those that don't say), the bigger files first in
- * each; every size in one column, with a bar for it beside the biggest of them all. Nothing is cut short.
- * [first] is what a remote starts on.
+ * Streams to pick one from, in [groups] (see [arranged]): by their height (4K, 1080p, then those that don't say) or what
+ * gave them, under its name, or in one list without one; every size in one column, with a bar for it
+ * beside the biggest of them all. Nothing is cut short. [first] is what a remote starts on.
  */
 @Composable
-fun StreamChoices(actions: List<Pair<String, () -> Unit>>, first: FocusRequester, modifier: Modifier, state: androidx.compose.foundation.lazy.LazyListState, held: Int, again: FocusRequester, hold: ((Int) -> Unit)? = null, pick: (Int) -> Unit) {
+fun StreamChoices(faces: List<StreamFace>, groups: List<StreamGroup>, first: FocusRequester, modifier: Modifier, state: androidx.compose.foundation.lazy.LazyListState, held: Int, again: FocusRequester, hold: ((Int) -> Unit)? = null, pick: (Int) -> Unit) {
     val type = LocalType.current
-    // They come as they are found: only ever added to.
-    val faces = remember(actions.size) { actions.map { streamFace(it.first) } }
-    val groups = faces.indices.groupBy { faces[it].height }.toList().sortedWith(compareBy({ it.first <= 0 }, { -it.first }))
-        .map { (h, all) -> h to all.sortedByDescending { faces[it].bytes } }
     val biggest = faces.maxOfOrNull { it.bytes } ?: 0.0
-    val top = groups.firstOrNull()?.second?.firstOrNull()
-    Margins(60.dp, 60.dp) { LazyColumn(modifier.fillMaxWidth(), state, PaddingValues(24.dp, 0.dp, 24.dp, 10.dp)) {
-        for ((h, all) in groups) {
-            item(key = "h$h") {
+    val top = groups.firstOrNull()?.rows?.firstOrNull()
+    Margins(60.dp, 60.dp) { LazyColumn(modifier.fillMaxWidth().scrollBar(state), state, PaddingValues(24.dp, 0.dp, 24.dp, 10.dp)) {
+        for (g in groups) {
+            if (g.name != null) item(key = "n" + g.key) {
                 Row(Modifier.padding(start = 2.dp, top = 14.dp, bottom = 8.dp), Arrangement.spacedBy(8.dp), Alignment.Bottom) {
-                    Txt(heightName(h) ?: tr("Quality not given"), type.label.copy(fontSize = 16.sp, fontWeight = FontWeight.Bold))
-                    Txt(counted(all.size, "stream"), type.small, Modifier.padding(bottom = 1.dp))
+                    Txt(g.name, type.label.copy(fontSize = 16.sp, fontWeight = FontWeight.Bold), Modifier.weight(1f, fill = false), maxLines = 2)
+                    Txt(counted(g.rows.size, "stream"), type.small, Modifier.padding(bottom = 1.dp))
                 }
             }
-            item(key = "g$h") {
-                Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(Ink.line)) {
-                    all.forEachIndexed { n, i -> StreamRow(faces[i], biggest, n > 0, (if (i == top) Modifier.focusRequester(first) else Modifier).then(if (i == held) Modifier.focusRequester(again) else Modifier), hold?.let { { it(i) } }) { pick(i) } }
+            item(key = "g" + g.key) {
+                Column(Modifier.fillMaxWidth().padding(top = if (g.name == null) 12.dp else 0.dp).clip(RoundedCornerShape(16.dp)).background(Ink.line)) {
+                    g.rows.forEachIndexed { n, i -> StreamRow(faces[i], biggest, n > 0, (if (i == top) Modifier.focusRequester(first) else Modifier).then(if (i == held) Modifier.focusRequester(again) else Modifier), hold?.let { { it(i) } }) { pick(i) } }
                 }
             }
         }
@@ -330,8 +405,8 @@ private fun StreamTag(t: String) {
 fun ListingScreen(s: Screen.Listing, nav: Nav) {
     val store = LocalStore.current; val type = LocalType.current; val wide = LocalWide.current
     val edge = if (wide) 56.dp else 20.dp
-    val cardW = cardWidth(); val grid = rememberAheadGrid()
-    val across = Shapes.of(s.pager.items.firstOrNull()); val w = if (across) wideCard(cardW) else cardW; val tall = if (across) .5625f else 1.5f
+    val cardW = cardWidth(source = s.pager.items.firstOrNull()?.source); val grid = rememberAheadGrid()
+    val across = Shapes.of(s.pager.items.firstOrNull()); val least = if (across) wideCard(cardW) else cardW; val tall = if (across) .5625f else 1.5f
     val first = remember { FocusRequester() }; val back = remember { FocusRequester() }
     LaunchedEffect(grid, s.pager) {
         snapshotFlow { (grid.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0) to s.pager.items.size }.collect { (last, size) -> if (s.pager.failed == null && last >= size - 18) s.pager.next() }
@@ -339,8 +414,10 @@ fun ListingScreen(s: Screen.Listing, nav: Nav) {
     if (store.platform.keys) LaunchedEffect(Unit) { if (s.opened == null || !back.take()) first.take() }
     Column(Modifier.fillMaxSize().ground().clearOfTop().padding(top = 28.dp)) {
         PageName(if (s.named) s.name else said(s.name), nav, Modifier.padding(horizontal = edge)); Txt(s.from, type.small, Modifier.padding(start = edge, top = 4.dp, bottom = 8.dp))
+        // As many across as fit, each widened to fill the row: no gap left at its end.
+        BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) { val (cols, w) = filling(maxWidth - edge * 2, least, 14.dp, if (wide || across) 1 else 3)
         Margins(14.dp, 70.dp) { LazyVerticalGrid(
-            GridCells.Adaptive(w), Modifier.weight(1f).fillMaxWidth(), grid, PaddingValues(edge, 10.dp, edge, 60.dp),
+            GridCells.Fixed(cols), Modifier.fillMaxSize().scrollBar(grid), grid, PaddingValues(edge, 10.dp, edge, 60.dp),
             horizontalArrangement = Arrangement.spacedBy(14.dp), verticalArrangement = Arrangement.spacedBy(20.dp),
         ) {
             val items = s.pager.items
@@ -350,6 +427,6 @@ fun ListingScreen(s: Screen.Listing, nav: Nav) {
             }
             if (s.pager.more && s.pager.failed == null) items(7, contentType = { 1 }) { Bone(Modifier.size(w, w * tall), 10.dp) }
             else if (items.isEmpty()) item(span = { GridItemSpan(maxLineSpan) }, contentType = { 2 }) { Txt(s.pager.failed ?: tr("Nothing found"), type.small, Modifier.padding(top = 20.dp)) }
-        } }
+        } } }
     }
 }

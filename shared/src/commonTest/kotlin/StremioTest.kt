@@ -18,6 +18,12 @@ class StremioTest {
         assertEquals("series|tt1", t.url); assertEquals(2020, t.year)
         val d = parseMeta("""{"meta":{"name":"S","status":"Ended","runtime":"45 min","videos":[{"id":"tt1:0:1","title":"X","season":0,"episode":1},{"id":"tt1:1:2","title":"B","season":1,"episode":2},{"id":"tt1:1:1","name":"A","season":1,"number":1}]}}""", t)!!
         assertEquals(listOf("A", "B", "X"), d.episodes.map { it.name }); assertTrue(d.ended); assertEquals(45, d.minutes); assertEquals("tt1", d.ids["imdb"]); assertNull(d.movieData)
+        // AIOMetadata's cast is in app_extras, Cinemeta's in cast, newer add-ons' in links.
+        val f = Title("F", "movie|tt2", "s")
+        val aio = parseMeta("""{"meta":{"name":"F","app_extras":{"cast":[{"name":"Tim Robbins","character":"Andy","photo":"https://i/t.jpg"},{"name":"Bob","photo":null}]}}}""", f)!!.cast
+        assertEquals(listOf(Person("Tim Robbins", "https://i/t.jpg", "Andy"), Person("Bob", null, null)), aio)
+        assertEquals(listOf("A", "B"), parseMeta("""{"meta":{"name":"F","cast":["A","B"]}}""", f)!!.cast.map { it.name })
+        assertEquals(listOf("C"), parseMeta("""{"meta":{"name":"F","links":[{"name":"C","category":"Cast"},{"name":"D","category":"Directors"}]}}""", f)!!.cast.map { it.name })
         assertEquals("movie|tt2", parseMeta("""{"meta":{"name":"F"}}""", Title("F", "movie|tt2", "s"))!!.movieData)
     }
     @Test fun streams() {
@@ -29,6 +35,9 @@ class StremioTest {
         val t = r.torrents[0]; assertTrue(t.torrent); assertEquals(1080, t.quality); assertEquals("S.mkv", t.file)
         assertEquals("magnet:?xt=urn:btih:abcdef0123456789abcdef0123456789abcdef01&tr=udp%3A%2F%2Ft%3A1%2Fa&so=3", t.url); assertEquals(3, soOf(t.url))
         assertTrue(parseStreams("oops", "A").links.isEmpty())
+        // A stream's own subtitles, each knowing its stream.
+        val w = parseStreams("""{"streams":[{"url":"https://h/e.mp4","subtitles":[{"id":"1","lang":"eng","url":"https://h/e.srt"},{"lang":"fre"}]},{"url":"https://h/f.mp4"}]}""", "A").subtitles
+        assertEquals(listOf(Subtitle("English", "https://h/e.srt", of = "https://h/e.mp4")), w)
     }
     @Test fun sizes() {
         for ((text, q) in listOf("Torrentio\n1080p" to 1080, "Movie.2020.1080p.WEB-DL" to 1080, "Movie 1080p10bit HEVC" to 1080, "1920x1080 x264" to 1080, "Comet 4K HDR" to 2160,

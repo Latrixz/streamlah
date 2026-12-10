@@ -228,7 +228,17 @@
       } catch (e) { reject(String(e && e.message || e)); }
     });
   };
-  G.solveCaptcha = function () { return Promise.reject("Captchas can't be solved yet"); };
+  // solveCaptcha(siteKey, url): the token of the site's captcha (Turnstile,
+  // hCaptcha or reCAPTCHA), answered in the app's browser on the site's own
+  // page: by itself where it can, else by the person waiting. Rejected with
+  // why where none came.
+  G.solveCaptcha = function (siteKey, url) {
+    var id = 'k' + (++G.__nuvio_seq);
+    return new Promise(function (resolve, reject) {
+      G.__nuvio_pending[id] = { resolve: function (t) { resolve(String(t)); }, reject: function (e) { reject(String(e)); } };
+      sendMessage('sky_captcha', JSON.stringify({ id: id, siteKey: String(siteKey || ''), url: String(url || '') }));
+    });
+  };
   G.CloudStream = { getLanguage: function () { return 'en'; }, getRegion: function () { return 'US'; } };
 
   // P.A.C.K.E.R.: the script inside, or the same script where it isn't one.

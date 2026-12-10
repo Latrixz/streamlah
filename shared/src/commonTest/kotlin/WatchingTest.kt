@@ -28,5 +28,13 @@ class WatchingTest {
         val old = p(e(13)).copy(caughtUp = true, at = 0); val now = 31L * 24 * 3600 * 1000
         assertFalse(shows(old, now)); assertTrue(shows(old.copy(statusKnown = true), now)); assertTrue(shows(old.copy(caughtUp = false), now))
     }
+    // Cinemeta lists The Mentalist's specials as season 0: Play began there, where no add-on has streams.
+    @Test fun extrasAreNotTheStory() {
+        val all = listOf(e(1, 0), e(2, 0), e(1), e(2), e(1, 2))
+        assertEquals(listOf("d1-1null", "d1-2null", "d2-1null"), queue(all, all[2]).map { it.data })
+        assertEquals(listOf("d1-1null", "d1-2null", "d2-1null", "d0-1null", "d0-2null"), queue(all, all[0]).map { it.data })
+        assertNull(settle(p(e(1, 2)), d(all, "Completed")))
+        assertEquals(listOf("d0-1null"), queue(listOf(e(1, 0)), e(1, 0)).map { it.data })
+    }
     @Test fun places() { assertEquals("S2 E13", place(2, 13)); assertEquals("E13", place(null, 13)); assertNull(place(1, null)) }
 }

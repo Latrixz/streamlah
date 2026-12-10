@@ -16,7 +16,7 @@ class MangaDesktopTest {
         assertTrue(p.reads)
         suspend fun ask(method: String, params: JsonObjectBuilder.() -> Unit): JsonElement {
             val a = Json.parseToJsonElement(p.manga(buildJsonObject { put("method", method); put("params", buildJsonObject(params)) }.toString())!!).jsonObject
-            a["error"]?.let { throw AssertionError("$method: $it") }
+            a["error"]?.let { throw AssertionError("$method: $a") }
             return a["result"]!!
         }
         // The CloudStream engine still answers beside it.
@@ -37,6 +37,11 @@ class MangaDesktopTest {
         val web = details["web"]!!.jsonPrimitive.content; val chapterWeb = ask("web") { put("source", source); put("chapter", chapters.last()) }.jsonPrimitive.content
         println("MANGA web $web, chapter $chapterWeb")
         assertTrue(web.startsWith("http") && chapterWeb.startsWith("http") && chapterWeb != web)
+        // A source asking to be opened in a web view first (BatCave's): the title's page, the site's with none, and what the page left kept for its requests.
+        val site = ask("site") { put("source", source); put("url", items[0].jsonObject["url"]!!) }.jsonPrimitive.content
+        assertEquals(siteOf(web), siteOf(site)); assertTrue(site.length > web.substringBefore("/comics").length + 1)
+        assertTrue(ask("site") { put("source", source) }.jsonPrimitive.content.startsWith("http"))
+        assertEquals(1, ask("cookies") { put("url", site); putJsonObject("cookies") { put("__guard_trust", "t1") } }.jsonPrimitive.int)
         val page = ask("pages") { put("source", source); put("chapter", chapters.last()) }.jsonArray[0].jsonObject
         val image = ask("image") { put("source", source); put("index", page["index"]!!); put("url", page["url"]!!); page["image"]?.let { put("image", it) }; put("dir", File(dir, "pages").path) }.jsonPrimitive.content
         println("MANGA image $image ${File(image).length()}")

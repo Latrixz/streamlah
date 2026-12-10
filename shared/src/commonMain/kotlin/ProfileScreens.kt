@@ -87,7 +87,7 @@ fun ProfilesScreen(nav: Nav, gate: Boolean = false) {
     if (store.platform.keys) LaunchedEffect(asking == null, up) { if (asking == null) { repeat(5) { if (first.take()) return@LaunchedEffect } } }
     fun with(p: Profile, always: Boolean = true, then: () -> Unit) { if (p.locked && always) asking = p to then else then() }
     Box(Modifier.fillMaxSize().ground()) {
-        Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).clearOfTop().padding(24.dp), Arrangement.spacedBy(30.dp, Alignment.CenterVertically), Alignment.CenterHorizontally) {
+        Column(Modifier.fillMaxSize().scrolls().clearOfTop().padding(24.dp), Arrangement.spacedBy(30.dp, Alignment.CenterVertically), Alignment.CenterHorizontally) {
             Txt(if (managing) tr("Manage profiles") else tr("Who's watching?"), type.hero)
             val size = if (wide) 116.dp else 96.dp
             FlowRow(Modifier.widthIn(max = 760.dp).focusGroup(), Arrangement.spacedBy(18.dp, Alignment.CenterHorizontally), Arrangement.spacedBy(22.dp)) {
@@ -235,7 +235,7 @@ fun EditProfile(id: String?, nav: Nav) {
         val across = minOf(maxWidth, 780.dp) - edge * 2 + 16.dp
         val columns = (across / (if (wide) 92.dp else 76.dp)).toInt().coerceAtLeast(3)
         val picture = across / columns - 16.dp
-        Margins(150.dp, 90.dp) { LazyColumn(Modifier.widthIn(max = 780.dp).fillMaxSize().focusGroup(), contentPadding = PaddingValues(edge, 28.dp + barHeight(), edge, 120.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Margins(150.dp, 90.dp) { val middle = centred(780.dp, edge); val barred = rememberLazyListState(); LazyColumn(Modifier.fillMaxSize().then(middle.modifier).focusGroup().scrollBar(barred), barred, contentPadding = PaddingValues(middle.side, 28.dp + barHeight(), middle.side, 120.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             item { PageName(if (old == null) tr("New profile") else tr("Edit profile"), nav) }
             item { Row(Modifier.padding(top = 8.dp, end = 4.dp), Arrangement.spacedBy(18.dp), Alignment.CenterVertically) {
                 Avatar(avatar, 84.dp, photo = photo)

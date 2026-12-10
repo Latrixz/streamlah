@@ -931,10 +931,53 @@
     this.body = init.body;
   };
 
+  // A site's Cloudflare check, met by any request (Nuvio's own `cfKiller`
+  // asks for this; here every request has it): the app's browser clears it,
+  // and the request is made again with what passed it, as are the run's later
+  // requests to that site.
+  var cleared = {};
+  function siteOfUrl(u) { var m = /^https?:\/\/(?:[^\/@]*@)?([^\/:?#]+)/i.exec(String(u || '')); return m ? m[1].toLowerCase() : ''; }
+  function challenged(r) {
+    if (!r || (r.status !== 403 && r.status !== 503 && r.status !== 429)) return false;
+    var mitigated = String(r.headers.get('cf-mitigated') || '').toLowerCase();
+    if (mitigated === 'challenge') return true;
+    if (!/cloudflare/i.test(String(r.headers.get('server') || ''))) return false;
+    return /<title>\s*(just a moment|attention required|un instant|einen moment|un momento|um momento)|challenge-platform|cf-turnstile|_cf_chl_opt/i.test(r._body || '');
+  }
+  function withCleared(init, h) {
+    var copy = {}; Object.keys(init || {}).forEach(function (k) { copy[k] = init[k]; });
+    var headers = {}, raw = copy.headers || {};
+    if (raw && typeof raw.forEach === 'function' && !Array.isArray(raw)) raw.forEach(function (v, k) { headers[k] = String(v); });
+    else if (Array.isArray(raw)) raw.forEach(function (p) { if (p && p.length >= 2) headers[p[0]] = String(p[1]); });
+    else Object.keys(raw).forEach(function (k) { headers[k] = raw[k]; });
+    var own = null;
+    Object.keys(headers).forEach(function (k) {
+      var l = k.toLowerCase();
+      if (l === 'cookie' && h['Cookie']) { own = headers[k]; delete headers[k]; }
+      else if (l === 'user-agent' && h['User-Agent']) delete headers[k];
+    });
+    if (h['Cookie']) headers['Cookie'] = own ? h['Cookie'] + '; ' + own : h['Cookie'];
+    if (h['User-Agent']) headers['User-Agent'] = h['User-Agent'];
+    copy.headers = headers;
+    return copy;
+  }
   function doFetch(input, init) {
     init = init || {};
     var url = typeof input === 'string' ? input : (input && (input.url || input.href));
     if (input && typeof input === 'object' && input.headers && !init.headers) init = { headers: input.headers, method: input.method, body: input.body };
+    var site = siteOfUrl(url);
+    if (cleared[site]) init = withCleared(init, cleared[site]);
+    return plainFetch(url, init).then(function (r) {
+      if (!site || init.__cleared || !challenged(r)) return r;
+      return G.Cloudflare.solve(url).then(function (h) {
+        if (!h || (!h['Cookie'] && !h['User-Agent'])) return r;
+        cleared[site] = h;
+        var again = withCleared(init, h); again.__cleared = true;
+        return plainFetch(url, again);
+      }, function () { return r; });
+    });
+  }
+  function plainFetch(url, init) {
     var id = 'f' + (++G.__nuvio_seq);
 
     var headers = {};
@@ -1022,7 +1065,7 @@
   // app's browser clearing it if need be. Scrapers such as animekai call it
   // when a request comes back 403 or 503, then retry with what it gives.
   // fetch's `cfKiller` option is accepted and ignored: every request is
-  // checked anyway.
+  // checked anyway (doFetch).
   G.Cloudflare = {
     solve: function (url) {
       var id = 'c' + (++G.__nuvio_seq);

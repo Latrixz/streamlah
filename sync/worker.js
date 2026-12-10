@@ -11,6 +11,8 @@
 // (POST /v1/pair), shows it, and polls GET /v1/pair/<pin>; a device that is
 // already syncing sends its code for that PIN (POST /v1/pair/<pin>).
 
+import { introDb, forgetSends } from './skips.js';
+
 const KINDS = new Set(['h', 'b', 'p', 'k']); // history, bookmarks, profiles, API keys (encrypted on the device)
 const MAX_ENTRIES = 500;
 const MAX_DATA = 16 * 1024;
@@ -66,6 +68,9 @@ async function handle(request, env) {
   }
 
   if (path === '/join' || path === '') return joinPage();
+
+  // Skip times marked in the player, sent on to IntroDB with StreamLah's key (skips.js).
+  if (path === '/v1/introdb' && request.method === 'POST') return introDb(request, env);
 
   // Create a space for a new code (the device made the code).
   if (path === '/v1/spaces' && request.method === 'POST') {
@@ -232,6 +237,7 @@ async function cleanUp(env) {
     ]);
   }
   await env.DB.prepare('DELETE FROM pairings WHERE expires_at < ?').bind(Date.now()).run();
+  await forgetSends(env);
   return results.length;
 }
 

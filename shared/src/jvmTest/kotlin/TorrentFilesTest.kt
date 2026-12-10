@@ -79,6 +79,8 @@ class TorrentFilesTest {
         assertTrue(isPlayable("magnet:?xt=urn:btih:dd8255ecdc7ca55fb0bbf81323d87062db1f6d1c&dn=Big+Buck+Bunny"))
         val s = directStreams("magnet:?xt=urn:btih:dd8255ecdc7ca55fb0bbf81323d87062db1f6d1c&dn=Big+Buck+Bunny").links.single()
         assertEquals(TORRENT, s.type); assertEquals("Big Buck Bunny", s.name)
+        // CineStream writes the file meant as "index", not BEP 53's "so".
+        assertEquals(3, soOf("magnet:?xt=urn:btih:dd82&dn=dd82&tr=udp%3A%2F%2Ft&index=3")); assertEquals(2, soOf("magnet:?xt=urn:btih:dd82&so=2")); assertNull(soOf("magnet:?xt=urn:btih:dd82"))
         assertEquals("Big Buck Bunny", directTitle("magnet:?xt=urn:btih:dd82&dn=Big+Buck+Bunny", null).name)
     }
 }

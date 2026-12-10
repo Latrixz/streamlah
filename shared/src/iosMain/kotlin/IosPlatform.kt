@@ -19,6 +19,7 @@ import okio.openZip
 import platform.Foundation.*
 import platform.AVFAudio.*
 import platform.UIKit.*
+import platform.MediaPlayer.MPVolumeView
 import platform.darwin.NSObject
 
 internal const val AGENT = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1"
@@ -145,7 +146,7 @@ class IosPlatform(private val scope: CoroutineScope) : Platform {
     private val pictures get() = coil3.SingletonImageLoader.get(coil3.PlatformContext.INSTANCE)
     override suspend fun pictureBytes() = withContext(Dispatchers.Default) { pictures.diskCache?.size ?: 0L }
     override suspend fun clearPictures() { withContext(Dispatchers.Default) { pictures.diskCache?.clear(); pictures.memoryCache?.clear() } }
-    private val scripts by lazy { scripts() }
+    private val scripts by lazy { scripts().also { it.clearance = browsing::clear; it.captcha = browsing::captcha } }
     override suspend fun sky(setup: List<String>, code: String, call: String, timeoutMs: Long) = scripts.sky(setup, code, call, timeoutMs)
     override suspend fun readBytes(path: String) = withContext(Dispatchers.Default) { hereNow(path).toPath().let { p -> if (files.exists(p)) files.read(p) { readByteArray() } else null } }
     override suspend fun nuvio(polyfill: String, code: String, id: String, settings: String, tmdbKey: String, call: String, timeoutMs: Long) = scripts.nuvio(polyfill, code, id, settings, tmdbKey, call, timeoutMs)
@@ -159,6 +160,7 @@ class IosPlatform(private val scope: CoroutineScope) : Platform {
     private val browsing = Browsing(IosPages, scope, ::now) { method, params -> runCatching { Json.parseToJsonElement(engine(buildJsonObject { put("id", 1); put("method", method); put("params", params) }.toString())).jsonObject }.getOrNull() }
     override val checks: List<Check> get() = browsing.waiting
     override suspend fun openCheck(check: Check) = browsing.show(check)
+    override suspend fun visit(url: String, agent: String?) = browsing.visit(url, agent)
     override fun personWaits(on: Boolean) = browsing.personWaits(on)
     override suspend fun send(url: String, headers: Map<String, String>, body: String?, method: String?): Answer { val g = Net.ask(Net.request(url, headers, method, body?.encodeToByteArray())); return Answer(g.code, g.data.toBytes()) }
     override fun socket(url: String, onText: (String) -> Unit, onEnd: (Int) -> Unit) = Net.socket(url, onText, onEnd)
@@ -213,6 +215,21 @@ class IosPlatform(private val scope: CoroutineScope) : Platform {
                 val open = u.startAccessingSecurityScopedResource(); val b = NSData.dataWithContentsOfURL(u)?.toBytes(); if (open) u.stopAccessingSecurityScopedResource()
                 val name = u.lastPathComponent.orEmpty().substringBeforeLast('.')
                 if (b != null && b.isNotEmpty() && b.size < 20_000_000) scope.launch { onPicked(name, b) }
+            }
+            override fun documentPickerWasCancelled(controller: UIDocumentPickerViewController) { picking = null }
+        }
+        picking = told
+        from.presentViewController(UIDocumentPickerViewController(forOpeningContentTypes = listOf(platform.UniformTypeIdentifiers.UTTypeData), asCopy = true).apply { delegate = told }, true, null)
+        return true
+    }
+    override fun pickBytes(ends: Set<String>, onPicked: (ByteArray) -> Unit): Boolean {
+        val from = topController() ?: return false
+        val told = object : NSObject(), UIDocumentPickerDelegateProtocol {
+            override fun documentPicker(controller: UIDocumentPickerViewController, didPickDocumentsAtURLs: List<*>) {
+                picking = null
+                val u = didPickDocumentsAtURLs.firstOrNull() as? NSURL ?: return
+                val open = u.startAccessingSecurityScopedResource(); val b = NSData.dataWithContentsOfURL(u)?.toBytes(); if (open) u.stopAccessingSecurityScopedResource()
+                if (b != null && b.isNotEmpty() && b.size < 200_000_000) scope.launch { onPicked(b) }
             }
             override fun documentPickerWasCancelled(controller: UIDocumentPickerViewController) { picking = null }
         }
@@ -285,10 +302,36 @@ class IosPlatform(private val scope: CoroutineScope) : Platform {
         from.presentViewController(UIDocumentPickerViewController(forOpeningContentTypes = listOf(platform.UniformTypeIdentifiers.UTTypeData), asCopy = true).apply { delegate = told }, true, null)
         return true
     }
+    // The phone's own volume, as Android's swipe sets it (it was the player's alone, under the phone's, so 100% wasn't the phone's loudest).
+    // Set through the system's volume slider, an MPVolumeView kept off the screen, which also keeps iOS's volume box away while a finger moves it.
+    // Read back late as the brightness is: a swipe's steps add to what it set itself, the phone read again after a pause (its buttons may have changed it).
+    private var volumeView: MPVolumeView? = null
+    private fun systemSlider(): UISlider? {
+        val v = volumeView ?: run {
+            val w = UIApplication.sharedApplication.keyWindow ?: (UIApplication.sharedApplication.windows.firstOrNull() as? UIWindow) ?: return null
+            MPVolumeView(platform.CoreGraphics.CGRectMake(-2000.0, -2000.0, 10.0, 10.0)).also { w.addSubview(it); volumeView = it }
+        }
+        return v.subviews.firstOrNull { it is UISlider } as? UISlider
+    }
     private var loudness by mutableFloatStateOf(1f)
+    private var loudAt = 0L
     override val sound get() = loudness
-    override fun nudgeVolume(by: Float): Float { loudness = (loudness + by).coerceIn(0f, 1f); shown?.loud(); return loudness }
-    override fun nudgeBrightness(by: Float): Float { val s = UIScreen.mainScreen; s.brightness = (s.brightness + by).coerceIn(0.0, 1.0); return s.brightness.toFloat() }
+    override fun nudgeVolume(by: Float): Float {
+        val slider = systemSlider()
+        if (now() - loudAt > 1500) loudness = AVAudioSession.sharedInstance().outputVolume
+        loudness = (loudness + by).coerceIn(0f, 1f); loudAt = now()
+        slider?.setValue(loudness, animated = false)
+        return loudness
+    }
+    // The screen's brightness, read back, is still the old one for a while after it is set (iOS sets it slowly): a swipe adding its many small steps
+    // to what was read stayed where it began. So a swipe's steps add to what it set itself; the screen is read again only after a pause (Control Centre may have changed it).
+    private var swiped = 0.0; private var lightAt = 0L
+    override fun nudgeBrightness(by: Float): Float {
+        val s = UIScreen.mainScreen
+        if (now() - lightAt > 1500) swiped = s.brightness
+        swiped = (swiped + by).coerceIn(0.0, 1.0); lightAt = now(); s.brightness = swiped
+        return swiped.toFloat()
+    }
     /** The system's brightness before the reader set its own: given back as it closes. */
     private var ownLight: Double? = null
     override fun brightness(level: Float?): Boolean {
@@ -299,6 +342,7 @@ class IosPlatform(private val scope: CoroutineScope) : Platform {
         return true
     }
     override fun keepAwake(on: Boolean) { UIApplication.sharedApplication.idleTimerDisabled = on }
+    override val caster: Caster? by lazy { IosCaster() }
     override suspend fun reach(stream: Stream): Reach = try {
         val h = requestHeaders(stream.headers, emptyMap(), AGENT) + (if (stream.type != "M3U8" && stream.type != "DASH") mapOf("Range" to "bytes=0-1023") else emptyMap())
         val g = Net.ask(Net.request(stream.url, h, seconds = 8.0)); reachOf(g.code, g.header("content-type"))
@@ -306,16 +350,22 @@ class IosPlatform(private val scope: CoroutineScope) : Platform {
     private var shown: MpvVideo? = null
     @Composable override fun rememberPlayer(bufferMb: Int, software: Boolean): Player = remember {
         AVAudioSession.sharedInstance().setCategory(AVAudioSessionCategoryPlayback, null); AVAudioSession.sharedInstance().setActive(true, null)
-        MpvVideo(IosHost(root / "subtitles"), IosMpv.make(), bufferMb, software, { loudness }) { u, h, of, always -> relay(u, h, of, always) }.also { shown = it; it.previewCore = { IosMpv.make(shown = false) } }
+        systemSlider(); loudness = AVAudioSession.sharedInstance().outputVolume
+        MpvVideo(IosHost(root / "subtitles"), IosMpv.make(), bufferMb, software, { 1f }) { u, h, of, always -> relay(u, h, of, always) }.also { shown = it; it.previewCore = { IosMpv.make(shown = false) } }
     }
     @Composable override fun Video(player: Player, modifier: Modifier) {
         val p = player as MpvVideo
         // Pictures of the video's own shape, as the small window takes its shape from them.
         var room by remember { mutableStateOf(androidx.compose.ui.unit.IntSize.Zero) }
-        val fit = p.looks.fit; val ratio = p.ratio
-        LaunchedEffect(room, fit, ratio) {
+        val fit = p.looks.fit; val ratio = p.ratio; val tall = p.height
+        LaunchedEffect(room, fit, ratio, tall) {
             (p.core as? IosMpv)?.stretch(fit == Fit.Stretch)
-            if (room.width > 0 && room.height > 0) { if (fit != Fit.Fit) p.size(room.width, room.height) else if (room.width > room.height * ratio) p.size((room.height * ratio).toInt(), room.height) else p.size(room.width, (room.width / ratio).toInt()) }
+            if (room.width > 0 && room.height > 0) {
+                val (w, h) = if (fit != Fit.Fit) room.width to room.height else if (room.width > room.height * ratio) (room.height * ratio).toInt() to room.height else room.width to (room.width / ratio).toInt()
+                // No larger than the video itself: the layer enlarges it on the graphics chip, where the processor would for every picture.
+                val k = if (tall in 1 until h) tall.toFloat() / h else 1f
+                p.size((w * k).toInt(), (h * k).toInt())
+            }
         }
         @OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class)
         (p.core as? IosMpv)?.let { c -> androidx.compose.ui.viewinterop.UIKitView({ VideoView(c.layer) }, modifier.onSizeChanged { room = it }, properties = androidx.compose.ui.viewinterop.UIKitInteropProperties(interactionMode = null)) }

@@ -34,6 +34,9 @@ class RecoveryTest {
         assertTrue(giveUp(8_000, false, Reach.No, false)); assertTrue(giveUp(8_000, false, Reach.Gone, false)); assertTrue(giveUp(8_000, false, Reach.Page, false)); assertFalse(giveUp(7_000, false, Reach.No, true))
         // Bytes have come (a slow proxy's playlists), or none of the others is known to answer: 90 s, as before.
         assertFalse(giveUp(60_000, true, Reach.No, true)); assertFalse(giveUp(60_000, false, Reach.Asking, false)); assertTrue(giveUp(90_000, true, Reach.Yes, true))
+        // A time the person set: nothing by then gives way, whatever is known; bytes that came still wait.
+        assertFalse(giveUp(2_900, false, Reach.Asking, false, 3_000)); assertTrue(giveUp(3_000, false, Reach.Asking, false, 3_000)); assertTrue(giveUp(1_000, false, Reach.Yes, false, 1_000))
+        assertFalse(giveUp(60_000, true, Reach.No, true, 1_000))
     }
     @Test fun emptyEnds() = assertNull(nextAttempt(listOf(s(0)), Attempt(0, true), Failure.Other, setOf(Attempt(0, true)), true))
 

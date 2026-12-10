@@ -50,7 +50,7 @@ internal fun ReaderPanel(r: Screen.Read, nav: Nav, guessed: Reading, mode: Readi
                 PlayerKey(Icons.close, tr("Close"), 40, Ink.ivory, onClose)
             }
             // A narrow panel, even in a wide window: its lines' notes wrap as a phone's do.
-            CompositionLocalProvider(LocalWide provides false) { LazyColumn(Modifier.weight(1f).fillMaxWidth(), contentPadding = PaddingValues(20.dp, 4.dp, 20.dp, 28.dp)) { grouped {
+            CompositionLocalProvider(LocalWide provides false) { val barred = androidx.compose.foundation.lazy.rememberLazyListState(); LazyColumn(Modifier.weight(1f).fillMaxWidth().scrollBar(barred), barred, contentPadding = PaddingValues(20.dp, 4.dp, 20.dp, 28.dp)) { grouped {
                 heading(tr("This title"))
                 // As its kind is read (removing what was chosen), or one of the ways.
                 val chosen = p.readingOf[r.title.key]
@@ -196,6 +196,11 @@ internal fun LazyListScope.mangaLook(store: Store, nav: Nav, paged: Boolean?, tw
     if (pages && twoHere) item("two", SettingRow) { Pick(tr("Two pages side by side"), p.twoPages, value = if (p.twoPages) tr("On") else tr("Off"), note = tr("In a wide window, as a book lies open")) { store.setPrefs { it.copy(twoPages = !it.twoPages) } } }
     if (pages) switch(tr("Crop borders"), look.crop, tr("The plain white or black margins around a scanned page")) { it.copy(crop = !it.crop) }
     switch(tr("Long strip for long pages"), look.stripWhenLong, tr("When a chapter's pages are a webtoon's tall slices")) { it.copy(stripWhenLong = !it.stripWhenLong) }
+    // A long strip in a window: how wide its pages are. Its scroll bar is the app's (Appearance, Always show scroll bars).
+    if (paged != true && store.platform.hasWindow) {
+        choice(tr("Page width"), listOf(0, 600, 700, 800, 900, 1000, 1200, -1), look.width, { if (it == 0) tr("Automatic") else if (it < 0) tr("As wide as the window") else "$it" },
+            about = tr("How wide a long strip's pages are. Automatic is narrower than a wide window, as a webtoon's site has it")) { x -> set { it.copy(width = x) } }
+    }
     choice(tr("Background"), PageGround.entries, look.ground, { it.label }) { x -> set { it.copy(ground = x) } }
     choice(tr("Colour filter"), PageFilter.entries, look.filter, { it.label }) { x -> set { it.copy(filter = x) } }
     choice(tr("Tint"), PageTint.entries, look.tint, { it.label }, tr("A colour over the pages, as a night light")) { x -> set { it.copy(tint = x) } }
@@ -206,6 +211,7 @@ internal fun LazyListScope.mangaLook(store: Store, nav: Nav, paged: Boolean?, tw
     }
     heading(tr("While reading"))
     switch(tr("Page number"), look.pageNumber, tr("At the bottom while the bars are hidden")) { it.copy(pageNumber = !it.pageNumber) }
+    switch(tr("Load the whole chapter at once"), look.loadAll, tr("Every page is fetched as the chapter opens, so none waits as you scroll")) { it.copy(loadAll = !it.loadAll) }
     switch(tr("Pull to change chapter"), look.pull, tr("Pulled on past the last page, the next chapter opens; before the first, the one before")) { it.copy(pull = !it.pull) }
     auto?.let { a -> item("auto", SettingRow) { Pick(tr("Scroll by itself"), a.on, value = if (a.on) tr("On") else tr("Off"), note = tr("Until the end of the chapter, or until you turn it off")) { a.turn(!a.on) } } }
     item("speed", SettingRow) { NumberDial(if (auto == null) tr("Speed of scrolling by itself") else tr("Speed"), look.speed, 1..10, 1, { "$it" }) { v -> set { it.copy(speed = v) } } }

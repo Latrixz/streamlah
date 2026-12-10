@@ -128,7 +128,7 @@ object Asking {
             total += if (exact) 4 else if (named) 3 else 1
         }
         val name = o.name.lowercase()
-        for (w in a.rest) total += when { w in name -> 4; w in said -> 2; else -> 0 }
+        for (w in a.rest) total += when { w in name || o.named(w) -> 4; o.atSite(w) -> 3; w in said -> 2; else -> 0 }
         // A site that says what was asked in its own name or words ("football", "drama") before one that only is of that kind.
         for (w in a.typed) { val x = stem(w); if (x.length > 2) total += when { x in name -> 3; x in said -> 1; else -> 0 } }
         return total

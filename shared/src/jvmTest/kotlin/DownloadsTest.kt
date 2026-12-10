@@ -13,6 +13,7 @@ class DownloadsTest {
     @Volatile private var fail: Throwable? = null
     @Volatile private var metered2 = false
     @Volatile private var shared = false
+    @Volatile private var links = """[{"name":"A","url":"http://a/v.mp4","quality":1080,"type":"VIDEO"},{"name":"B","url":"http://b/v.m3u8","quality":720,"type":"M3U8"}]"""
     private val names = java.util.Collections.synchronizedList(ArrayList<String>())
     private val dir = File.createTempFile("down", "").let { it.delete(); it.mkdirs(); it }
     private fun store(): Store {
@@ -23,7 +24,7 @@ class DownloadsTest {
             override val metered get() = metered2
             override fun places() = listOf(KeepPlace(dir.path, "Here", shared))
             override suspend fun engine(request: String) = when {
-                "loadLinks" in request -> """{"id":1,"result":{"links":[{"name":"A","url":"http://a/v.mp4","quality":1080,"type":"VIDEO"},{"name":"B","url":"http://b/v.m3u8","quality":720,"type":"M3U8"}],"subtitles":[]}}"""
+                "loadLinks" in request -> """{"id":1,"result":{"links":$links,"subtitles":[]}}"""
                 "loadPlugin" in request -> """{"id":1,"result":{"providers":[{"name":"S","hasMainPage":true,"sections":[]}]}}"""
                 else -> """{"id":1,"result":{}}"""
             }
@@ -31,7 +32,7 @@ class DownloadsTest {
             override suspend fun save(stream: Stream, dir: String, name: String, most: Int, wants: (String, String) -> Boolean, told: (Long, Long, Float) -> Unit): String {
                 begun += "${stream.name} ${dir.takeLast(4)}"; names += name; fail?.let { throw it }
                 told(5, 10, .5f); gates.getOrPut(dir) { CompletableDeferred() }.await()
-                val f = File(dir).also { it.mkdirs() }.resolve("video.mp4"); f.writeText("video"); return f.path
+                val f = File(dir).also { it.mkdirs() }.resolve(if (dir.endsWith("/audio")) "$name.m4a" else "video.mp4"); f.writeText(stream.url); return f.path
             }
         }
         return Store(p, scope)
@@ -56,6 +57,21 @@ class DownloadsTest {
         d.pauseAll(); delay(200)
         val again = ready().downloads; assertEquals(listOf(Saved2.Paused, Saved2.Done, Saved2.Paused), again.all.map { it.state })
         val file = d.all[1].path!!; d.remove(listOf(d.all[1].id)); until("gone") { !File(file).exists() }; assertEquals(2, d.all.size)
+    }
+    /** A picture without its sound (Bilibili's: the sound in a file of its own) is kept with it, and plays with it. */
+    @Test fun soundOfItsOwn() = on {
+        links = """[{"name":"A","url":"http://a/v.m4s","quality":720,"type":"VIDEO","audio":[{"url":"http://a/hi.m4s"},{"url":"http://a/lo.m4s"}]}]"""
+        val s = ready(); val mine = t.copy(source = s.sources[0].id); val d = s.downloads
+        d.add(mine, listOf(e(1)), false, null, 0)
+        until("the picture begun") { begun.size == 1 }; gates.getValue(d.all[0].dir).complete(Unit)
+        until("its sound begun") { begun.size == 2 }; gates.getValue(d.all[0].dir + "/audio").complete(Unit)
+        until("done") { d.all[0].state == Saved2.Done }
+        val sound = File(d.all[0].dir, "audio/A show S01E01 Ep audio.m4a")
+        assertEquals(listOf(sound.path), d.all[0].audio); assertEquals("http://a/hi.m4s", sound.readText())
+        val here = d.local(mine, "d1")!!.links.single()
+        assertTrue(here.url.endsWith("video.mp4")); assertEquals(listOf("file://${sound.path}"), here.audio.map { it.url })
+        // Its sound gone, it doesn't play mute from here.
+        sound.delete(); assertNull(d.local(mine, "d1"))
     }
     @Test fun others() = on {
         val s = ready(); val mine = t.copy(source = s.sources[0].id); val d = s.downloads

@@ -27,6 +27,7 @@ internal object MangaParts {
                     x.s("package") ?: return@mapNotNull null, x.s("name") ?: x.s("package")!!, x.s("apk") ?: return@mapNotNull null,
                     (x["version"] as? JsonPrimitive)?.longOrNull?.toInt() ?: 0, 1, x.s("versionName"), x.s("lang"), x.s("icon"), listOf(if (anime) ANIME else KIND),
                     (x["nsfw"] as? JsonPrimitive)?.booleanOrNull == true, if (anime) null else x.s("jar"), anime = anime,
+                    sites = (x["sites"] as? JsonArray).orEmpty().mapNotNull { (it as? JsonPrimitive)?.contentOrNull?.trim()?.ifEmpty { null } },
                 )
             },
             o.s("website"), manga = true, anime = anime,

@@ -84,7 +84,7 @@ fun parseNuvioStreams(text: String, scraper: String): List<Stream> = runCatching
         val headers = (heads(s["headers"] ?: o["headers"]) ?: heads((hints?.get("proxyHeaders") as? JsonObject)?.get("request")) ?: heads(hints?.get("headers")) ?: heads(s["requestHeaders"] ?: o["requestHeaders"]) ?: emptyMap()).filterKeys { !it.equals("Range", true) }
         val label = listOfNotNull(any("name"), any("title")).distinct().joinToString(" ").replace(Regex("\\s+"), " ").ifEmpty { scraper }
         val path = url.substringBefore('?').lowercase(); val type = any("type")?.lowercase()
-        Stream(if (label.contains(scraper, true)) label else "$scraper  $label", url, qualityIn(listOfNotNull(any("quality"), label).joinToString(" ")), if (path.endsWith(".m3u8") || type == "hls" || type == "m3u8") "M3U8" else if (path.endsWith(".mpd") || type == "dash") "DASH" else "VIDEO", headers, false)
+        Stream(if (label.contains(scraper, true)) label else "$scraper  $label", url, qualityIn(listOfNotNull(any("quality"), label).joinToString(" ")), if (path.endsWith(".m3u8") || type == "hls" || type == "m3u8") "M3U8" else if (path.endsWith(".mpd") || type == "dash") "DASH" else "VIDEO", headers, false, from = scraper)
     }.distinctBy { it.url }
 }.getOrDefault(emptyList())
 

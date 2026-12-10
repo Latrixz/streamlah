@@ -267,15 +267,27 @@ private fun Filters(f: Finding, nav: Nav, count: Int, byAddress: () -> Unit) {
             Chip(tr("Working only"), f.working) { f.working = !f.working }
             Chip(tr("Sort: {1}", f.order.label), false) { nav.sheet = Sheet(tr("Sort"), null, Order.entries.map { o -> o.label to { f.order = o } }, f.order.ordinal) }
         } }
-        Row(Modifier.fillMaxWidth().padding(horizontal = 6.dp), Arrangement.spacedBy(10.dp), Alignment.CenterVertically) {
-            if (d.loading) Busy(Modifier.size(18.dp))
-            Column(Modifier.weight(1f)) {
-                if (d.offers.isNotEmpty()) Txt(tr("{1} from {2}", counted(count, "extension"), counted(d.lists, "list")), type.small, maxLines = 2)
-                if (d.unreached > 0 && !d.loading) Txt(tr("Not reached this time: {1}", counted(d.unreached, "list")), type.small.copy(color = Ink.mute), maxLines = 2)
+        // On a phone the counts get a line of their own, above the buttons: beside them they were squeezed to a word a line.
+        BoxWithConstraints(Modifier.fillMaxWidth().padding(horizontal = 6.dp)) {
+            val narrow = maxWidth < 560.dp
+            @Composable fun Counts(m: Modifier) = Row(m, Arrangement.spacedBy(10.dp), Alignment.CenterVertically) {
+                if (d.loading) Busy(Modifier.size(18.dp))
+                Column(Modifier.weight(1f)) {
+                    if (d.offers.isNotEmpty()) Txt(tr("{1} from {2}", counted(count, "extension"), counted(d.lists, "list")), type.small, maxLines = 2)
+                    if (d.unreached > 0 && !d.loading) Txt(tr("Not reached this time: {1}", counted(d.unreached, "list")), type.small.copy(color = Ink.mute), maxLines = 2)
+                }
             }
             // One's own list, add-on or Nuvio list by its address: where the Installed tab takes it.
-            Button(tr("Add by address"), Icons.plus, Look.Quiet) { byAddress() }
-            Button(tr("Change directory"), look = Look.Quiet) { f.changing = !f.changing }
+            @Composable fun Buttons() {
+                Button(tr("Add by address"), Icons.plus, Look.Quiet) { byAddress() }
+                Button(tr("Change directory"), look = Look.Quiet) { f.changing = !f.changing }
+            }
+            if (narrow) Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Counts(Modifier.fillMaxWidth())
+                Row(Modifier.horizontalScroll(rememberScrollState()), Arrangement.spacedBy(10.dp), Alignment.CenterVertically) { Buttons() }
+            } else Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(10.dp), Alignment.CenterVertically) {
+                Counts(Modifier.weight(1f)); Buttons()
+            }
         }
     }
 }
@@ -301,7 +313,7 @@ private fun DirectoryPanel(f: Finding) {
     }
     Column(Modifier.widthIn(max = 760.dp).fillMaxWidth().background(Ink.raised, RoundedCornerShape(16.dp)).padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Txt(tr("Directory"), type.label)
-        Txt(tr("Discover reads the lists a directory names. Without one, it reads CS Asian and each kind's own: CloudStream's community lists, Stremio's add-on collection, keiyoushi's for Mihon, yuzono's for Aniyomi, Nuvio's scrapers and LNReader's."), type.small, maxLines = 4)
+        Txt(tr("Discover reads the lists a directory names. Without one, it reads CS Asian and each kind's own: CloudStream's community lists, Stremio's add-on collection, keiyoushi's for Mihon, yuzono's for Aniyomi, Nuvio's scrapers and its community's lists, and LNReader's."), type.small, maxLines = 4)
         Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(10.dp), Alignment.CenterVertically) {
             Field(text, tr("Address of a directory or a list"), Modifier.weight(1f), ImeAction.Done, ground = Ink.base) { use() }
             if (trying) Busy() else Button(tr("Use it"), look = Look.Primary) { use() }
@@ -419,7 +431,7 @@ fun LazyListScope.updates(nav: Nav) {
 @Composable
 fun OfferScreen(s: Screen.Offered, nav: Nav) {
     val store = LocalStore.current; val type = LocalType.current; val wide = LocalWide.current; val d = store.discovery
-    val o = d.offers.firstOrNull { it.key == s.key } ?: return LaunchedEffect(Unit) { nav.pop() }
+    val o = d.offers.firstOrNull { it.key == s.key } ?: return LaunchedEffect(Unit) { nav.leave(s) }
     val edge = if (wide) 56.dp else 20.dp
     val first = remember { FocusRequester() }
     if (store.platform.keys) LaunchedEffect(Unit) { first.take() }
@@ -478,7 +490,7 @@ fun OfferScreen(s: Screen.Offered, nav: Nav) {
         }
     }
     Box(Modifier.fillMaxSize().ground()) {
-        Margins(70.dp, 70.dp) { LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 90.dp)) {
+        Margins(70.dp, 70.dp) { val barred = rememberLazyListState(); LazyColumn(Modifier.fillMaxSize().scrollBar(barred), barred, contentPadding = PaddingValues(bottom = 90.dp)) {
             item {
                 // Its head, in its colour.
                 Column(Modifier.fillMaxWidth().background(androidx.compose.ui.graphics.Brush.verticalGradient(listOf(o.hue.copy(alpha = .5f), o.hue.copy(alpha = .12f), Ink.base.copy(alpha = 0f)))).clearOfTop().padding(start = edge, end = edge, top = 20.dp, bottom = 18.dp)) {

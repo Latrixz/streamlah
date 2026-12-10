@@ -14,4 +14,9 @@ class SourcesTest {
         val rows = listOf(Row("New", listOf(t("a"), t("b"), t("c"))), Row("Hot drama", listOf(t("d"), t("e"), t("f"))))
         assertEquals("d", featured(rows).first().name); assertEquals("a", featured(rows.take(1)).first().name); assertTrue(featured(emptyList()).isEmpty())
     }
+    /** The same site from two extensions, its name's case and marks aside; one name alone in two of its own isn't. */
+    @Test fun twins() {
+        val got = twinsOf(listOf("Kisskh" to "a", "KissKH" to "b", "Gimy" to "c", "Duboku" to "d", "Duboku" to "d", "!" to "e", "?" to "f"))
+        assertEquals(mapOf("Kisskh" to listOf("a", "b"), "KissKH" to listOf("a", "b")), got)
+    }
 }

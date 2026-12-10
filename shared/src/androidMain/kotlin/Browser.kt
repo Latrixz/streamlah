@@ -37,6 +37,11 @@ class Browser(private val app: Context, private val activity: () -> Activity?, l
     private val wants = HashMap<String, Long>()
     private val solving = HashMap<String, Deferred<Held?>>()
     private fun now() = SystemClock.elapsedRealtime()
+    /** How many places the person waits on now for what the sources find (a video opening): a captcha is shown only meanwhile. */
+    @Volatile private var waits = 0
+    fun personWaits(on: Boolean) { waits = (waits + if (on) 1 else -1).coerceAtLeast(0) }
+    /** Sites whose captcha the person closed, until when. */
+    private val declined = HashMap<String, Long>()
 
     fun event(o: JSONObject) {
         val rid = o.optLong("rid")
@@ -49,6 +54,14 @@ class Browser(private val app: Context, private val activity: () -> Activity?, l
         }
     }
     private suspend fun answer(rid: Long, with: JSONObject?) { reply("webReply", (with ?: JSONObject()).put("rid", rid)) }
+
+    /** For a script a site turned away with its check: the headers that pass it ([Browsing.clear]). */
+    suspend fun clear(url: String): Map<String, String>? {
+        val site = siteOf(url) ?: return null
+        val g = try { withContext(Dispatchers.Main) { solve(url, held[site]?.cookies?.let { JSONObject(it as Map<*, *>) }) } } catch (e: CancellationException) { throw e } catch (_: Throwable) { null } ?: return null
+        val c = g.optJSONObject("cookies") ?: return null
+        return headersOf(c.keys().asSequence().associateWith { c.optString(it) }, g.optString("userAgent"))
+    }
 
     private suspend fun solve(url: String, failed: JSONObject?): JSONObject? {
         val site = siteOf(url) ?: return null
@@ -177,6 +190,63 @@ class Browser(private val app: Context, private val activity: () -> Activity?, l
     }
     private fun close(page: WebView) { runCatching { (page.parent as? ViewGroup)?.removeView(page); page.stopLoading(); page.destroy() } }
 
+    /**
+     * A SkyStream plugin's captcha ([siteKey] on [url]'s page): its token ([Browsing.captcha]). Out of sight first; one
+     * still unanswered after 15 s is shown to the person while they wait on what the sources find.
+     */
+    suspend fun captcha(siteKey: String, url: String): String? = try { withContext(Dispatchers.Main) { room.withPermit { solveCaptcha(siteKey, url) } } } catch (e: CancellationException) { throw e } catch (_: Throwable) { null }
+    private suspend fun solveCaptcha(siteKey: String, url: String): String? {
+        val site = siteOf(url) ?: return null
+        val page = open() ?: return null
+        var dialog: Dialog? = null
+        val shut = CompletableDeferred<Unit>()
+        try {
+            page.loadUrl(url)
+            var end = now() + 45_000
+            while (true) {
+                if (now() > end) return null
+                delay(500)
+                val g = glance(page) ?: continue
+                if (g.blocked) return null
+                if (g.onSite && g.ready && !g.checking) break
+            }
+            eval(page, captchaScript(siteKey))
+            val start = now(); end = start + 60_000
+            while (now() < end && !shut.isCompleted) {
+                delay(500)
+                when (val t = eval(page, CAPTCHA_TOKEN)?.let { runCatching { JSONArray("[$it]").opt(0) as? String }.getOrNull() }) {
+                    null -> {}
+                    "!" -> return null
+                    else -> return t
+                }
+                val shown = dialog != null
+                if (shown && waits == 0) return null
+                if (!shown && now() - start > 15_000 && (waits == 0 || (declined[site] ?: 0) > now())) return null
+                if (!shown) {
+                    val a = activity() ?: return null
+                    // The page as it is, captcha and all, moved where the person sees it.
+                    (page.parent as? ViewGroup)?.removeView(page); page.translationX = 0f; page.isFocusable = true
+                    val box = object : Dialog(a, android.R.style.Theme_Black_NoTitleBar_Fullscreen) {
+                        lateinit var pointer: Pointer
+                        override fun dispatchKeyEvent(e: KeyEvent) = if (e.keyCode == KeyEvent.KEYCODE_BACK) super.dispatchKeyEvent(e) else pointer.key(e) || super.dispatchKeyEvent(e)
+                    }
+                    val d = a.resources.displayMetrics.density
+                    box.pointer = Pointer(a, page)
+                    box.setContentView(LinearLayout(a).apply {
+                        orientation = LinearLayout.VERTICAL; setBackgroundColor(0xFF17191E.toInt())
+                        addView(TextView(a).apply { text = tr("{1} asks whether you are a person. Move the pointer with the arrows and press OK. Back leaves.", site); setTextColor(0xFFF5F1E8.toInt()); textSize = 14f; setPadding((24 * d).toInt(), (12 * d).toInt(), (24 * d).toInt(), (12 * d).toInt()) })
+                        addView(FrameLayout(a).apply { addView(page, FrameLayout.LayoutParams(-1, -1)); addView(box.pointer, FrameLayout.LayoutParams(-1, -1)) }, LinearLayout.LayoutParams(-1, 0, 1f))
+                    })
+                    box.setOnDismissListener { if (!shut.isCompleted) { declined[site] = now() + 10 * 60_000; shut.complete(Unit) } }
+                    box.show()
+                    dialog = box
+                    end = now() + 120_000
+                }
+            }
+            return null
+        } finally { shut.complete(Unit); dialog?.let { runCatching { it.dismiss() } }; close(page) }
+    }
+
     /** The check, to the person. True once it has let them through. */
     suspend fun show(check: Check): Boolean = withContext(Dispatchers.Main) {
         val a = activity() ?: return@withContext false
@@ -213,6 +283,40 @@ class Browser(private val app: Context, private val activity: () -> Activity?, l
         runCatching { dialog.dismiss() }
         close(page)
         through
+    }
+
+    /**
+     * [url]'s page to the person ([Browsing.visit]), as the extension's own web view would load it ([agent]), until they
+     * leave it: its cookies then. They are already the manga host's, as both are this app's web view.
+     */
+    suspend fun visit(url: String, agent: String?): Map<String, String>? = withContext(Dispatchers.Main) {
+        val a = activity() ?: return@withContext null
+        val page = make(a, null) ?: return@withContext null
+        agent?.takeIf { it.isNotBlank() }?.let { page.settings.userAgentString = it }
+        val shut = CompletableDeferred<Unit>()
+        val dialog = object : Dialog(a, android.R.style.Theme_Black_NoTitleBar_Fullscreen) {
+            lateinit var pointer: Pointer
+            override fun dispatchKeyEvent(e: KeyEvent) = if (e.keyCode == KeyEvent.KEYCODE_BACK) super.dispatchKeyEvent(e) else pointer.key(e) || super.dispatchKeyEvent(e)
+        }
+        val d = a.resources.displayMetrics.density
+        dialog.pointer = Pointer(a, page)
+        dialog.setContentView(LinearLayout(a).apply {
+            orientation = LinearLayout.VERTICAL; setBackgroundColor(0xFF17191E.toInt())
+            addView(LinearLayout(a).apply {
+                orientation = LinearLayout.HORIZONTAL; gravity = android.view.Gravity.CENTER_VERTICAL; setPadding((24 * d).toInt(), (8 * d).toInt(), (12 * d).toInt(), (8 * d).toInt())
+                addView(TextView(a).apply { text = tr("Once {1}'s page shows, press Done", siteOf(url) ?: url); setTextColor(0xFFF5F1E8.toInt()); textSize = 14f }, LinearLayout.LayoutParams(0, -2, 1f))
+                addView(android.widget.Button(a).apply { text = tr("Done"); setOnClickListener { dialog.dismiss() } })
+            })
+            addView(FrameLayout(a).apply { addView(page, FrameLayout.LayoutParams(-1, -1)); addView(dialog.pointer, FrameLayout.LayoutParams(-1, -1)) }, LinearLayout.LayoutParams(-1, 0, 1f))
+        })
+        dialog.setOnDismissListener { shut.complete(Unit) }
+        dialog.show()
+        page.loadUrl(url)
+        shut.await()
+        val cookies = CookieManager.getInstance().getCookie(url).orEmpty().split(';').mapNotNull { p -> p.indexOf('=').takeIf { it > 0 }?.let { p.substring(0, it).trim() to p.substring(it + 1).trim() } }.toMap()
+        CookieManager.getInstance().flush()
+        close(page)
+        cookies
     }
 
     /** A service's own page to sign in on; its way back is taken before it loads, as nothing is there. */

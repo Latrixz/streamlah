@@ -15,6 +15,7 @@ android {
 }
 kotlin { compilerOptions { jvmTarget = org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17 } }
 
+val rhino: Configuration by configurations.creating
 dependencies {
     coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.1.5")
     // The boot class (MangaRuntime) hands it the CloudStream engine's bot checks and DNS.
@@ -35,6 +36,8 @@ dependencies {
     implementation("org.nanohttpd:nanohttpd:2.3.1")
     // The app's, shared: Android's own settings screens.
     implementation("androidx.preference:preference-ktx:1.2.1")
+    // QuickJS's stand-in (app.cash.quickjs) runs in Rhino, which is the app's: the CloudStream library's.
+    compileOnly("org.mozilla:rhino:1.8.1"); rhino("org.mozilla:rhino:1.8.1") { isTransitive = false }
     androidTestImplementation("androidx.test:runner:1.7.0")
     androidTestImplementation("junit:junit:4.13.2")
 }
@@ -57,11 +60,11 @@ val mangaRuntime by tasks.registering(JavaExec::class) {
     val hostJar = layout.buildDirectory.file("intermediates/runtime_library_classes_jar/release/bundleLibRuntimeToJarRelease/classes.jar")
     val out = layout.buildDirectory.dir("generated/mangaRuntime")
     val androidJar = androidComponents.sdkComponents.bootClasspath.map { it.first().asFile }
-    inputs.files(hostJar, mangaDex); outputs.dir(out)
+    inputs.files(hostJar, mangaDex, rhino); outputs.dir(out)
     classpath = d8; mainClass.set("com.android.tools.r8.D8")
     doFirst { out.get().asFile.apply { deleteRecursively(); mkdirs() } }
     argumentProviders.add(CommandLineArgumentProvider {
-        listOf("--release", "--min-api", "26", "--lib", androidJar.get().absolutePath, "--output", out.get().file("manga-runtime.jar").asFile.absolutePath) +
+        listOf("--release", "--min-api", "26", "--lib", androidJar.get().absolutePath, "--classpath", rhino.singleFile.absolutePath, "--output", out.get().file("manga-runtime.jar").asFile.absolutePath) +
             hostJar.get().asFile.absolutePath + mangaDex.files.map { it.absolutePath }
     })
 }

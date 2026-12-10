@@ -16,6 +16,8 @@ enum class Fit(val word: String) { Fit("Fit"), Zoom("Fill the screen"), Stretch(
 data class Prefs(
     val showSubtitles: Boolean = true, val subtitleLang: String = "English",
     val audio: String? = null,
+    /** A second language for the sound, when [audio]'s isn't there (Settings → Player → Sound). */
+    val audioToo: String? = null,
     val size: Int = 100, val ground: Boolean = false, val raise: Int = 8,
     val boost: Boolean = false, val fit: Fit = Fit.Fit,
     /** 0: what suits the device. */
@@ -24,6 +26,10 @@ data class Prefs(
     /** Intro, recap and credits are looked up and offered. */
     val skips: Boolean = true,
     val aniSkip: Boolean = true, val introDb: Boolean = true, val matchNames: Boolean = true,
+    /** The player offers to mark an intro, recap or credits and send them to AniSkip or IntroDB, for everyone. */
+    val sendSkips: Boolean = false,
+    /** Kinds skipped as soon as they start, with no button pressed: none unless chosen. */
+    val autoSkip: Set<SkipKind> = emptySet(),
     /** 100 is as the video is; more is louder than it. */
     val volume: Int = 100,
     /** What plays, or is read, shows on Discord where it runs on the computer. */
@@ -51,6 +57,8 @@ data class Prefs(
     val hints: Boolean = true,
     /** Where none of a source's own plays, the other sources are searched for the title. */
     val elsewhere: Boolean = true,
+    /** Seconds a stream that has sent nothing is given before the next is tried; 0 is as it needs ([giveUp]). */
+    val streamWait: Int = 0,
     /** An episode plays again with the link it last played with, while it is younger than [reuseHours]; new ones are found where it no longer plays. */
     val reuseLinks: Boolean = true, val reuseHours: Int = 24,
     /** Over mobile data; -1 is as elsewhere. */
@@ -67,6 +75,8 @@ data class Prefs(
     val previews: Boolean = true,
     /** After a while paused, the title, the episode and its story over the picture. */
     val pauseDetails: Boolean = true,
+    /** While a video opens, the streams being tried and what is being done; off, only the title's picture. */
+    val openingStreams: Boolean = true,
     /** Its age rating a moment as a video starts, where it has one. */
     val startRating: Boolean = true,
     /** The speed every video starts at; a watch party plays at 1. */
@@ -80,29 +90,46 @@ data class Prefs(
     val graphics: Graphics = Graphics.Auto, val room: Room = Room.Ink, val accent: Accent = Accent.Lime, val start: Tab = Tab.Home, val names: Names = Names.Below,
     /** A phone's tabs at the bottom. */
     val dock: Dock = Dock.Classic,
-    /** The tabs slide away while the page goes down, and back as it comes up (not [Dock.Adaptive], which grows small instead). */
-    val dockHides: Boolean = false,
+    /** The tabs slide away while the page scrolls, either way, and back once it stops (not [Dock.Adaptive], which grows small instead). */
+    val dockHides: Boolean = true,
     /** Tabs left out of the navigation bar: only those [Tab.optional] where it is. */
     val hiddenTabs: Set<Tab> = emptySet(),
+    /** The category Home, Explore and Search are about ([Media]), and those put away. */
+    val media: Media = Media.Films, val hiddenMedia: Set<Media> = emptySet(),
+    /** Each category's source on Home, by the category's name. */
+    val mediaSource: Map<String, String> = emptyMap(),
+    /** Where a source shows, where the person chose otherwise than it says ([mediaOf]): by source id, the categories' names. */
+    val placed: Map<String, List<String>> = emptyMap(),
+    /** Sources a person put first in a category, in their order: by the category's name. */
+    val mediaOrder: Map<String, List<String>> = emptyMap(),
     /** Live TV's row on Home, and the playlists and sources left out of it (by address or source id). */
     val liveHome: Boolean = true, val liveOff: Set<String> = emptySet(),
     /** Favourites (channels kept on Home before there were groups), in their order, and those taken out of the row: by title key. */
     val livePinned: List<String> = emptyList(), val liveHidden: Set<String> = emptySet(),
     /** The person's own groups of channels, and the one Live TV's row on Home shows (its id; "" is Favourites). */
     val liveGroups: List<LiveGroup> = emptyList(), val liveRowFrom: String = "",
+    /** Channels drawn in circles rather than rounded squares, on Home and on Live TV's page. */
+    val liveRound: Boolean = false,
     /** HD, 4K, DUB and the like on posters. */
     val tags: Boolean = true,
+    /** How big posters are, in hundredths of what suits the device. This device's, as its screen is: not synced. */
+    val posterSize: Int = 100,
+    /** A source's posters beside the others' (a manga's smaller than a film's), in hundredths: by source id. */
+    val posterSizes: Map<String, Int> = emptyMap(),
     /** Keep watching's cards: the episode's own wide picture, the title's (its page's background), or its poster; null is what suits the device ([cards]).
      *  This device's, as its screen is: not synced (wide on a television, posters on a phone). */
     val watchCards: WatchCards? = null,
     val dns: Resolver = Resolver.Off, val dnsUrl: String = "", val mirror: Boolean = false,
+    /** An http proxy for everything but this device and its own network ([proxyAt]): "" for none. This device's, as its network is: not synced. */
+    val proxy: String = "",
     /** Null: the first there is. [downloadSize] 0: the best. */
     val downloadPlace: String? = null, val downloadWifi: Boolean = true, val downloadsAtOnce: Int = 2, val downloadSize: Int = 0, val downloadsGo: Boolean = false,
     /** Null: the device's. */
     val language: String? = null,
     /** Sources' categories and rows in the app's language. */
     val sayLabels: Boolean = true,
-    val exploreAnime: Boolean = false, val exploreLanguage: String? = null,
+    /** Explore's tab ([exploring]): anime, manga where [exploreManga], else films and shows. */
+    val exploreAnime: Boolean = false, val exploreManga: Boolean = false, val exploreLanguage: String? = null,
     /** A party's messages cross the video: 0, 1, 2 for small to large, and slow to fast. */
     val bullets: Boolean = true, val bulletSize: Int = 1, val bulletSpeed: Int = 1,
     /** The system's line of time and battery is out of the way. */
@@ -111,6 +138,8 @@ data class Prefs(
     val fullScreen: Boolean = false,
     /** For files that aren't in UTF-8; null is found out. */
     val encoding: String? = null,
+    /** Computers: lists' scroll bars stay in sight, faint, rather than only while they move or the mouse is near. */
+    val scrollBars: Boolean = false,
     /** Manga: how each title's pages are laid out where the person chose (else [readingFor] guesses), and whether extensions for adults are shown. */
     val readingOf: Map<String, Reading> = emptyMap(), val adult: Boolean = false,
     /** Manga read page by page, in a window wider than high: two pages side by side, as an open book. This screen's, not synced. */
@@ -172,6 +201,10 @@ data class ReaderLook(
     val fullScreen: Boolean = true,
     /** The screen's brightness while reading, 5 to 100; -1 is the system's. */
     val light: Int = -1,
+    /** Every page of a chapter is fetched as it opens, not only those near. */
+    val loadAll: Boolean = false,
+    /** How wide a long strip's pages are, in points: 0 as suits the window ([readingColumn]), -1 the window's whole width. */
+    val width: Int = 0,
 )
 
 /** Page by page: [Auto] shows a book's page whole in a wide window and as wide as the screen on a phone, scrolling down. */
@@ -254,10 +287,26 @@ private fun same(a: String?, b: String?) = a != null && b != null && a.trim().eq
 /** Languages a person can set, with the codes and names tracks go by. */
 val languagesOf: Map<String, List<String>> = linkedMapOf(
     "English" to listOf("en", "eng", "english"), "Chinese" to listOf("zh", "zho", "chi", "cmn", "yue", "chinese", "mandarin", "cantonese", "中文", "简体", "繁体", "繁體", "國語", "国语", "粤语"),
-    "Malay" to listOf("ms", "may", "msa", "malay", "melayu"), "Tamil" to listOf("ta", "tam", "tamil"), "Indonesian" to listOf("id", "ind", "indonesian"), "Japanese" to listOf("ja", "jpn", "japanese", "日本語"),
-    "Korean" to listOf("ko", "kor", "korean", "한국어"), "Thai" to listOf("th", "tha", "thai"), "Vietnamese" to listOf("vi", "vie", "vietnamese"), "Hindi" to listOf("hi", "hin", "hindi"),
-    "Spanish" to listOf("es", "spa", "spanish", "español"), "French" to listOf("fr", "fre", "fra", "french", "français"), "Arabic" to listOf("ar", "ara", "arabic"),
+    "Malay" to listOf("ms", "may", "msa", "malay", "melayu"), "Tamil" to listOf("ta", "tam", "tamil", "தமிழ்"), "Indonesian" to listOf("id", "ind", "indonesian"), "Japanese" to listOf("ja", "jpn", "japanese", "日本語"),
+    "Korean" to listOf("ko", "kor", "korean", "한국어"), "Thai" to listOf("th", "tha", "thai"), "Vietnamese" to listOf("vi", "vie", "vietnamese"), "Hindi" to listOf("hi", "hin", "hindi", "हिन्दी", "हिंदी"),
+    "Spanish" to listOf("es", "spa", "spanish", "español"), "French" to listOf("fr", "fre", "fra", "french", "français"), "Arabic" to listOf("ar", "ara", "arabic", "العربية"),
+    "Filipino" to listOf("tl", "fil", "tgl", "filipino", "tagalog"), "Portuguese" to listOf("pt", "por", "pob", "pb", "portuguese", "português"), "German" to listOf("de", "ger", "deu", "german", "deutsch"),
+    "Italian" to listOf("it", "ita", "italian", "italiano"), "Dutch" to listOf("nl", "dut", "nld", "dutch", "nederlands"), "Russian" to listOf("ru", "rus", "russian", "русский"),
+    "Ukrainian" to listOf("uk", "ukr", "ukrainian", "українська"), "Polish" to listOf("pl", "pol", "polish", "polski"), "Czech" to listOf("cs", "cze", "ces", "czech", "čeština"),
+    "Slovak" to listOf("sk", "slo", "slk", "slovak", "slovenčina", "slovenský"), "Hungarian" to listOf("hu", "hun", "hungarian", "magyar"), "Romanian" to listOf("ro", "rum", "ron", "romanian", "română"),
+    "Croatian" to listOf("hr", "hrv", "scr", "croatian", "hrvatski"), "Serbian" to listOf("sr", "srp", "scc", "serbian", "srpski", "српски"), "Bosnian" to listOf("bs", "bos", "bosnian", "bosanski"),
+    "Macedonian" to listOf("mk", "mac", "mkd", "macedonian", "македонски"), "Slovenian" to listOf("sl", "slv", "slovenian", "slovene", "slovenščina", "slovenski"),
+    "Bulgarian" to listOf("bg", "bul", "bulgarian", "български"), "Albanian" to listOf("sq", "alb", "sqi", "albanian", "shqip"), "Greek" to listOf("el", "gre", "ell", "greek", "ελληνικά"),
+    "Turkish" to listOf("tr", "tur", "turkish", "türkçe"), "Hebrew" to listOf("he", "heb", "iw", "hebrew", "עברית"), "Persian" to listOf("fa", "per", "fas", "persian", "farsi", "فارسی"),
+    "Swedish" to listOf("sv", "swe", "swedish", "svenska"), "Norwegian" to listOf("no", "nor", "nob", "nb", "nno", "nn", "norwegian", "norsk"), "Danish" to listOf("da", "dan", "danish", "dansk"),
+    "Finnish" to listOf("fi", "fin", "finnish", "suomi"), "Bengali" to listOf("bn", "ben", "bengali", "bangla", "বাংলা"), "Urdu" to listOf("ur", "urd", "urdu", "اردو"),
+    "Telugu" to listOf("te", "tel", "telugu", "తెలుగు"), "Malayalam" to listOf("ml", "mal", "malayalam", "മലയാളം"),
+    "Kannada" to listOf("kn", "kan", "kannada", "ಕನ್ನಡ"), "Marathi" to listOf("mr", "mar", "marathi", "मराठी"), "Punjabi" to listOf("pa", "pan", "punjabi", "panjabi", "ਪੰਜਾਬੀ"),
+    "Gujarati" to listOf("gu", "guj", "gujarati", "ગુજરાતી"), "Odia" to listOf("or", "ori", "ory", "odia", "oriya", "ଓଡ଼ିଆ"), "Assamese" to listOf("as", "asm", "assamese", "অসমীয়া"),
 )
+
+/** Codes that are also words in a track's name ("Español de España", "English UK", "No subtitles"): taken only as its language's code. */
+private val wordsToo = setOf("de", "it", "no", "nb", "nn", "he", "uk", "da", "el", "pb", "sl", "fi", "per", "mac", "tel", "mal", "ben", "fin", "dan", "pol", "hun", "bos", "scc", "scr", "slo", "rum", "iw", "por", "or", "as", "mar", "pan", "kan", "ori")
 
 private fun speaks(t: Track, language: String): Boolean {
     val words = languagesOf[language] ?: return same(t.label, language) || same(t.lang, language)
@@ -265,7 +314,9 @@ private fun speaks(t: Track, language: String): Boolean {
     if (code != null && code in words) return true
     val said = t.label.lowercase()
     val parts = said.split(Regex("[^\\p{L}]+"))
-    return words.any { w -> if (w.length <= 3 && w.all { it in 'a'..'z' }) w in parts else w in said }
+    // "Malay" inside "Malayalam" is the other.
+    val longer = languagesOf.filterKeys { it != language }.values.flatten().filter { it in said }
+    return words.any { w -> if (w.length <= 3 && w.all { it in 'a'..'z' }) w !in wordsToo && w in parts else w in said && longer.none { o -> o.length > w.length && w in o } }
 }
 
 /** Only signs, songs or foreign lines: not what a person who wants subtitles means. */
@@ -280,7 +331,8 @@ fun choose(tracks: List<Track>, wanted: String?, or: Boolean = true): Track? {
     val real = tracks.filter { !it.maybe }
     if (wanted != null) {
         tracks.firstOrNull { it.maybe && same(it.label, wanted) }?.let { if (real.isEmpty()) return it }
-        real.firstOrNull { same(it.label, wanted) }?.let { return it }
+        // A language ("English") is any track in it, the first first, as the nearest to the video come first; a name picked is that one.
+        if (languagesOf.keys.none { it.equals(wanted, true) }) real.firstOrNull { same(it.label, wanted) }?.let { return it }
         val own = real.filter { speaks(it, wanted) }
         (own.firstOrNull { !partly(it) } ?: own.firstOrNull())?.let { return it }
         // Picked as "English (online)": the language is enough in the next video.
@@ -290,10 +342,36 @@ fun choose(tracks: List<Track>, wanted: String?, or: Boolean = true): Track? {
 }
 
 /** What to go on to when [failed] isn't there: another of its language, or null. */
+/** The sound a source names as its own ("Hindi (Original)", "Tamil [Default]"), for those who chose none: else null, as the video has it. */
+fun original(tracks: List<Track>): Track? = tracks.filter { !it.maybe && !Regex("commentary", RegexOption.IGNORE_CASE).containsMatchIn(it.label) }
+    .let { real -> real.firstOrNull { Regex("\\b(original|orig|default)\\b", RegexOption.IGNORE_CASE).containsMatchIn(it.label) }?.takeIf { real.size > 1 } }
+
+/** The languages chosen for the sound, the first first; none when it is as the video has it. */
+fun soundsOf(p: Prefs): List<String> = listOfNotNull(p.audio, p.audioToo?.takeIf { p.audio != null && !it.equals(p.audio, true) })
+
+/** [wanted] as [languagesOf] names it ("English 2", picked in the player, is English); null for one it doesn't know. */
+fun languageOf(wanted: String): String? = languagesOf.keys.firstOrNull { it.equals(wanted, true) } ?: languagesOf.keys.firstOrNull { wanted.startsWith(it, true) }
+
+/**
+ * Whether [tracks] have the sound in one of [wanted]: true when one has, false when every track says another language,
+ * null when nothing is known yet or a track doesn't say what it speaks ("Track 2" may be the one).
+ */
+fun soundFits(tracks: List<Track>, wanted: List<String>): Boolean? {
+    val real = tracks.filter { !it.maybe && !partly(it) }
+    if (wanted.isEmpty() || real.isEmpty()) return null
+    if (wanted.any { w -> choose(real, w, or = false) != null }) return true
+    return if (real.all { t -> languagesOf.keys.any { speaks(t, it) } }) false else null
+}
+
+/** The first of [wanted] that [tracks] have, as [choose] finds it; null when none. */
+fun chooseSound(tracks: List<Track>, wanted: List<String>): Track? = wanted.firstNotNullOfOrNull { choose(tracks, it, or = false) }
+
 fun another(tracks: List<Track>, failed: Set<String>, wanted: String): Track? = choose(tracks.filter { it.id !in failed }, wanted, or = false)
 
 enum class SkipKind(val word: String) { Intro("Skip intro"), Recap("Skip recap"), Credits("Skip credits"); val label get() = tr(word) }
 @Immutable data class Skip(val kind: SkipKind, val fromMs: Long, val toMs: Long)
+/** Whether [x], playing at [atMs], is skipped by itself: chosen in [auto], not already skipped, and more than 3 s of it left (one about to end is left to end). */
+fun skipsItself(x: Skip, atMs: Long, auto: Set<SkipKind>, skipped: Skip?) = x.kind in auto && x != skipped && x.toMs - atMs > 3000
 
 private val lenient = Json { ignoreUnknownKeys = true }
 private fun JsonElement?.seconds() = (this as? JsonPrimitive)?.doubleOrNull
@@ -321,6 +399,53 @@ fun parseIntroDb(text: String): List<Skip> = runCatching {
     }
 }.getOrDefault(emptyList())
 
+/** Where marked times go: AniSkip for anime (by MyAnimeList id), IntroDB for the rest (by IMDb id); null with neither id. */
+enum class SkipPlace(val label: String) { AniSkip("AniSkip"), IntroDb("IntroDB") }
+fun skipPlace(ids: Map<String, String>): SkipPlace? =
+    if (ids["mal"]?.toIntOrNull() != null) SkipPlace.AniSkip else if (ids["imdb"]?.let { Regex("tt\\d{7,9}").matches(it) } == true) SkipPlace.IntroDb else null
+
+/** What the places take (https://api.introdb.app/submitting/): an intro up to 5 minutes (Arabic ones run long), a recap 8, credits 15. */
+fun skipLongest(kind: SkipKind) = when (kind) { SkipKind.Intro -> 300_000L; SkipKind.Recap -> 480_000L; SkipKind.Credits -> 900_000L }
+/** Null where [fromMs] to [toMs] can be sent as [kind]; else what is wrong with it. -1 is not marked. */
+fun skipProblem(kind: SkipKind, fromMs: Long, toMs: Long, durationMs: Long): String? = when {
+    fromMs < 0 || toMs < 0 -> tr("Mark where it starts and where it ends")
+    toMs <= fromMs -> tr("It ends before it starts")
+    toMs - fromMs < 5000 -> tr("It must last at least 5 seconds")
+    toMs - fromMs > skipLongest(kind) -> when (kind) { SkipKind.Intro -> tr("An intro can be up to 5 minutes"); SkipKind.Recap -> tr("A recap can be up to 8 minutes"); SkipKind.Credits -> tr("Credits can be up to 15 minutes") }
+    durationMs > 0 && fromMs >= durationMs -> tr("It starts after the video ends")
+    else -> null
+}
+
+private fun sec(ms: Long) = JsonPrimitive((ms / 100) / 10.0)
+/** As IntroDB takes it: a film by itself, an episode by its season (1 where the source gives none) and number. */
+fun introDbBody(imdb: String, film: Boolean, season: Int?, episode: Int?, kind: SkipKind, fromMs: Long, toMs: Long): String = JsonObject(buildMap {
+    put("segment_type", JsonPrimitive(when (kind) { SkipKind.Intro -> "intro"; SkipKind.Recap -> "recap"; SkipKind.Credits -> "outro" }))
+    put("imdb_id", JsonPrimitive(imdb))
+    if (film) put("is_movie", JsonPrimitive(true)) else { put("season", JsonPrimitive(season?.takeIf { it > 0 } ?: 1)); put("episode", JsonPrimitive(episode ?: 1)) }
+    put("start_sec", sec(fromMs)); put("end_sec", sec(toMs))
+}).toString()
+/** As AniSkip takes it: [sender] is this device's own random id, which it asks for; [provider] the source it played from. */
+fun aniSkipBody(kind: SkipKind, fromMs: Long, toMs: Long, durationMs: Long, provider: String, sender: String): String = JsonObject(mapOf(
+    "skipType" to JsonPrimitive(when (kind) { SkipKind.Intro -> "op"; SkipKind.Recap -> "recap"; SkipKind.Credits -> "ed" }),
+    "providerName" to JsonPrimitive(provider.ifBlank { "StreamLah" }.take(60)),
+    "startTime" to sec(fromMs), "endTime" to sec(toMs), "episodeLength" to sec(durationMs),
+    "submitterId" to JsonPrimitive(sender),
+)).toString()
+/** What sending was answered: null where it was taken, else what to tell the person; the place's own words where it gave some. */
+fun skipAnswer(place: SkipPlace, code: Int, text: String): String? {
+    if (code in 200..299) return null
+    val said = runCatching { lenient.parseToJsonElement(text).jsonObject }.getOrNull()
+    fun words(k: String) = (said?.get(k) as? JsonPrimitive)?.contentOrNull?.takeIf { it.length in 8..200 && ' ' in it }
+    val why = words("error") ?: words("message")?.takeIf { it != "Validation failed" }
+    return when {
+        code == 429 -> tr("Too many sent for now. Try again in an hour")
+        code == 401 || code == 403 -> if (place == SkipPlace.IntroDb) tr("IntroDB didn't take the key") else tr("{1} didn't take it ({2})", place.label, code)
+        code == 503 -> tr("{1} can't take times just now", place.label)
+        why != null -> tr("{1} didn't take it: {2}", place.label, why)
+        else -> tr("{1} didn't take it ({2})", place.label, code)
+    }
+}
+
 private val names = mapOf(
     "eng" to "English", "chi" to "Chinese", "zho" to "Chinese", "zht" to "Chinese (Traditional)", "ze" to "Chinese bilingual", "may" to "Malay", "msa" to "Malay", "ind" to "Indonesian", "tha" to "Thai",
     "vie" to "Vietnamese", "kor" to "Korean", "jpn" to "Japanese", "tam" to "Tamil", "hin" to "Hindi", "spa" to "Spanish", "fre" to "French", "fra" to "French", "ger" to "German", "deu" to "German",
@@ -347,6 +472,37 @@ fun parseOnlineSubtitles(text: String, mine: String = "English"): List<Subtitle>
 fun inLanguageOrder(subs: List<Subtitle>, mine: String): List<Subtitle> {
     val first = listOf(mine) + (if (mine == "Chinese") listOf("Chinese (Traditional)", "Chinese bilingual", "English") else listOf("English", "Chinese", "Chinese (Traditional)", "Chinese bilingual"))
     return subs.groupBy { it.lang }.entries.sortedWith(compareBy({ first.indexOf(it.key).let { i -> if (i < 0) 99 else i } }, { it.key })).flatMap { it.value }
+}
+
+/** Addresses many sites share, where the site is the name before them ("x.workers.dev"). */
+private val sharedHosts = setOf("workers.dev", "pages.dev", "github.io", "netlify.app", "vercel.app", "herokuapp.com", "r2.dev", "appspot.com", "cloudfront.net",
+    "b-cdn.net", "googleusercontent.com", "googleapis.com", "akamaized.net", "web.app", "firebaseapp.com", "onrender.com", "fly.dev", "glitch.me", "blogspot.com")
+
+/** The site a server belongs to, as [siteOf] says; on a host many share, the name before it. */
+fun siteOfHost(host: String): String {
+    val h = host.lowercase().trim('.')
+    val site = siteOf("https://$h") ?: h
+    return if (site in sharedHosts) h.split('.').takeLast(3).joinToString(".") else site
+}
+
+/** The sites an address is of: its own, and those of addresses inside it, as a proxy carries the one it fetches ("…/proxy?url=https%3A%2F%2F…"). */
+fun sitesIn(url: String): Set<String> = Regex("https?(?::|%3A)(?://|%2F%2F)([a-z0-9.-]+)", RegexOption.IGNORE_CASE).findAll(url).map { siteOfHost(it.groupValues[1]) }.toSet()
+
+/**
+ * [subs] in the order to try them with [stream]: those given with it first, then those from its own site (the same server
+ * gave both); then the title's at large, as a source gathers every server's together and a subtitle add-on knows only the title;
+ * those given with another stream last. Another server's are timed for its own copy, which may be cut otherwise.
+ * The first two are [Subtitle.near]: the player puts the video's own tracks after them and before the rest.
+ */
+fun forStream(subs: List<Subtitle>, stream: Stream): List<Subtitle> {
+    val sites = sitesIn(stream.url)
+    fun rank(s: Subtitle) = when {
+        s.of == stream.url -> 0
+        s.of == null && sitesIn(s.url).any { it in sites } -> 1
+        s.of == null -> 2
+        else -> 3
+    }
+    return subs.map { it to rank(it) }.sortedBy { it.second }.map { (s, r) -> if ((r <= 1) != s.near) s.copy(near = r <= 1) else s }
 }
 
 /** A title as the film and series list knows it, to look its subtitles up by. */

@@ -43,7 +43,7 @@ fun askDownload(store: Store, nav: Nav, scope: CoroutineScope, t: Title, episode
                 // Closed meanwhile: not wanted any more.
                 if (nav.sheet !== waiting) return@launch
                 if (links.isEmpty()) { nav.sheet = null; nav.closedSheet++; store.notice = if (all.any { it.torrent }) store.torrents.unsaveable() else tr("No streams to download") }
-                else nav.sheet = Sheet(tr("Which stream?"), null, links.distinctBy { it.name }.map { l -> listOfNotNull(l.name, l.quality.takeIf { it > 0 && !l.name.contains("${it}p", true) }?.let { "${it}p" }).joinToString("  ·  ") to { store.downloads.add(t, episodes, film, art, 0, l.name) } }, streams = true)
+                else nav.sheet = links.distinctBy { it.name }.let { named -> Sheet(tr("Which stream?"), null, named.map { l -> listOfNotNull(l.name, l.quality.takeIf { it > 0 && !l.name.contains("${it}p", true) }?.let { "${it}p" }).joinToString("  ·  ") to { store.downloads.add(t, episodes, film, art, 0, l.name) } }, streams = true, stream = { named.getOrNull(it) }) }
             }; Unit
         },
     ), sizes.indexOf(store.prefs.downloadSize))
@@ -88,8 +88,8 @@ fun DownloadsList(nav: Nav, edge: androidx.compose.ui.unit.Dp, entry: Modifier) 
     if (list.isEmpty()) { Txt(tr("Press the arrow on a title's page, or hold an episode, to keep it for when there is no connection."), type.body, Modifier.padding(horizontal = edge).widthIn(max = 520.dp), 4); return }
     val firstKey = coming.firstOrNull()?.id ?: shown.firstOrNull()?.get(0)?.title?.key
     fun Modifier.mark(key: String) = then(if (opened == key) Modifier.focusRequester(back) else Modifier).then(if (key == firstKey) entry else Modifier)
-    Margins(60.dp, 110.dp) { androidx.compose.foundation.lazy.grid.LazyVerticalGrid(
-        androidx.compose.foundation.lazy.grid.GridCells.Adaptive(if (wide) 360.dp else 420.dp), Modifier.fillMaxSize().focusGroup(),
+    Margins(60.dp, 110.dp) { val barred = androidx.compose.foundation.lazy.grid.rememberLazyGridState(); androidx.compose.foundation.lazy.grid.LazyVerticalGrid(
+        androidx.compose.foundation.lazy.grid.GridCells.Adaptive(if (wide) 360.dp else 420.dp), Modifier.fillMaxSize().focusGroup().scrollBar(barred), barred,
         contentPadding = PaddingValues(edge, 4.dp, edge, 120.dp), horizontalArrangement = Arrangement.spacedBy(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         fun whole(key: String, f: @Composable () -> Unit) = item(key = key, span = { androidx.compose.foundation.lazy.grid.GridItemSpan(maxLineSpan) }) { f() }
@@ -185,8 +185,8 @@ fun DownloadedScreen(s: Screen.Downloaded, nav: Nav) {
             Chip(tr("Open its page"), false) { nav.push(Screen.DetailsOf(s.title)) }
             Chip(if (mine.size > 1) tr("Remove all {1}", mine.size) else tr("Remove it"), false) { titleSheet(store, nav, s.title, mine.map { it.id }) }
         }
-        Margins(60.dp, 110.dp) { androidx.compose.foundation.lazy.grid.LazyVerticalGrid(
-            androidx.compose.foundation.lazy.grid.GridCells.Adaptive(if (wide) 360.dp else 420.dp), Modifier.fillMaxSize().focusGroup(),
+        Margins(60.dp, 110.dp) { val barred = androidx.compose.foundation.lazy.grid.rememberLazyGridState(); androidx.compose.foundation.lazy.grid.LazyVerticalGrid(
+            androidx.compose.foundation.lazy.grid.GridCells.Adaptive(if (wide) 360.dp else 420.dp), Modifier.fillMaxSize().focusGroup().scrollBar(barred), barred,
             contentPadding = PaddingValues(edge, 4.dp, edge, 120.dp), horizontalArrangement = Arrangement.spacedBy(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             items(mine, key = { it.id }) { d -> DownloadRow(d, false, nav, (if (s.opened == d.id) Modifier.focusRequester(back) else if (d === mine[0]) Modifier.focusRequester(first) else Modifier)) { s.opened = d.id } }

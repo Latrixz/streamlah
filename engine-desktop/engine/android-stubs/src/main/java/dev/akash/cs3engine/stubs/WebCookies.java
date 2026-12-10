@@ -66,13 +66,29 @@ public final class WebCookies {
         if (eq <= 0) return;
         String host = host(url);
         String domain = host;
+        boolean gone = false;
         for (int i = 1; i < parts.length; i++) {
             String attribute = parts[i].trim();
+            // Max-Age=0 (or less) takes it away, as Android's store does: "name=; Max-Age=0" is how one is removed.
+            if (attribute.regionMatches(true, 0, "max-age=", 0, 8)) {
+                try { gone = Long.parseLong(attribute.substring(8).trim()) <= 0; } catch (NumberFormatException ignored) {}
+                continue;
+            }
             if (!attribute.regionMatches(true, 0, "domain=", 0, 7)) continue;
             String covered = domain(attribute.substring(7));
             if (!covered.isEmpty() && (host.equals(covered) || host.endsWith("." + covered))) domain = covered;
         }
-        put(domain, pair.substring(0, eq).trim(), pair.substring(eq + 1).trim());
+        String name = pair.substring(0, eq).trim();
+        if (gone) remove(host, name);
+        else put(domain, name, pair.substring(eq + 1).trim());
+    }
+
+    /** Takes {@code name} away from every domain {@code host} is under. */
+    private static void remove(String host, String name) {
+        for (Map.Entry<String, Map<String, String>> e : BY_DOMAIN.entrySet()) {
+            String d = e.getKey();
+            if (host.equals(d) || host.endsWith("." + d)) e.getValue().remove(name);
+        }
     }
 
     /** A page's cookie, for the {@code domain} its browser reports. */

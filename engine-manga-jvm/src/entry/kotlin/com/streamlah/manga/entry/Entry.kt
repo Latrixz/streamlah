@@ -34,6 +34,9 @@ object Entry {
                 return try { findClass(name) } catch (_: ClassNotFoundException) { super.loadClass(name, resolve) }
             }
         }
+        // kotlinx.coroutines' services (its Main dispatcher) only from the host's own jars: the engine's are for its own copy, which this one can't take.
+        override fun getResources(name: String): java.util.Enumeration<URL> =
+            if (name.startsWith("META-INF/services/kotlinx.coroutines.")) findResources(name) else super.getResources(name)
     }
 
     /** Made on the first ask: by then the engine has set up its stand-ins of Android (their folders, its cookies). */

@@ -57,6 +57,8 @@ kotlin {
         androidMain.dependencies {
             implementation(project(":engine-android")); implementation(project(":engine-manga"))
             implementation("androidx.activity:activity-compose:1.13.0")
+            // The proxy set in the app, for its browser too (Apache-2.0).
+            implementation("androidx.webkit:webkit:1.14.0")
             implementation("androidx.media3:media3-exoplayer:1.11.1")
             implementation("androidx.media3:media3-exoplayer-hls:1.11.1")
             implementation("androidx.media3:media3-exoplayer-dash:1.11.1")
@@ -70,7 +72,7 @@ kotlin {
             implementation("com.squareup.okhttp3:okhttp:5.3.2")
         }
         iosMain.dependencies { implementation("com.squareup.okio:okio:3.16.4"); implementation("org.jetbrains.compose.ui:ui-backhandler:1.12.2"); implementation("com.fleeksoft.ksoup:ksoup:0.2.6") }
-        jvmMain.dependencies { implementation("com.squareup.okhttp3:okhttp:5.3.2"); implementation("net.java.dev.jna:jna:5.19.1") }
+        jvmMain.dependencies { implementation("com.squareup.okhttp3:okhttp:5.3.2"); implementation("net.java.dev.jna:jna:5.19.1"); implementation("org.jmdns:jmdns:3.6.5") }
     }
 }
 compose.resources { packageOfResClass = "com.streamlah.res"; publicResClass = true }

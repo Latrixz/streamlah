@@ -66,6 +66,8 @@ actual fun pictureShader(bitmap: ImageBitmap, matrix: androidx.compose.ui.graphi
 private const val AGENT = "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/138.0.0.0 Mobile Safari/537.36"
 
 class AndroidPlatform(private val context: Context, scope: CoroutineScope) : Platform {
+    // Before the first client is made: each keeps the way to a proxy there was then.
+    init { Proxies.install() }
     override val isTv = Probe.on(16) || context.packageManager.hasSystemFeature(PackageManager.FEATURE_LEANBACK) ||
         (context.getSystemService(Context.UI_MODE_SERVICE) as UiModeManager).currentModeType == Configuration.UI_MODE_TYPE_TELEVISION
     override val lowMemory: Boolean = (context.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager).let { m ->
@@ -76,7 +78,7 @@ class AndroidPlatform(private val context: Context, scope: CoroutineScope) : Pla
     @Volatile private var mirror = false
     private fun by(url: String) = if (mirror) mirrored(url) else url
     override val hasDns = true
-    private val scripts by lazy { Scripts(http) }
+    private val scripts by lazy { Scripts(http).also { it.clearance = browser::clear; it.captcha = browser::captcha } }
     override suspend fun sky(setup: List<String>, code: String, call: String, timeoutMs: Long) = scripts.sky(setup, code, call, timeoutMs)
     override suspend fun readBytes(path: String) = withContext(Dispatchers.IO) { File(path).takeIf { it.isFile }?.readBytes() }
     override suspend fun nuvio(polyfill: String, code: String, id: String, settings: String, tmdbKey: String, call: String, timeoutMs: Long) = scripts.nuvio(polyfill, code, id, settings, tmdbKey, call, timeoutMs)
@@ -135,7 +137,20 @@ class AndroidPlatform(private val context: Context, scope: CoroutineScope) : Pla
         out.toList()
     }
     override suspend fun keep(name: String, bytes: ByteArray) = withContext(Dispatchers.IO) { val f = File(File(context.cacheDir, "subtitles").apply { mkdirs(); listFiles()?.forEach { if (it.lastModified() < System.currentTimeMillis() - 86_400_000) it.delete() } }, "${System.currentTimeMillis()}-$name"); f.writeBytes(bytes); Uri.fromFile(f).toString() }
-    override fun network(prefs: Prefs) { mirror = prefs.mirror; dns.use(prefs.dns, prefs.dnsUrl) }
+    override fun network(prefs: Prefs) {
+        mirror = prefs.mirror; dns.use(prefs.dns, prefs.dnsUrl)
+        val to = proxyAt(prefs.proxy)
+        if (proxyTold && to == Proxying.now) return
+        proxyTold = true; Proxying.now = to
+        // The browser (bot checks, sign-ins) goes the same way, or a check it clears would be for another address.
+        runCatching { if (androidx.webkit.WebViewFeature.isFeatureSupported(androidx.webkit.WebViewFeature.PROXY_OVERRIDE)) {
+            val c = androidx.webkit.ProxyController.getInstance()
+            if (to == null) c.clearProxyOverride({ it.run() }, {})
+            else c.setProxyOverride(androidx.webkit.ProxyConfig.Builder().addProxyRule(to.url).apply { NEARBY_RULES.forEach(::addBypassRule) }.build(), { it.run() }, {})
+        } }.onFailure { android.util.Log.w("StreamLah", "The browser keeps its way to the network", it) }
+    }
+    @Volatile private var proxyTold = false
+    override val hasProxy = true
     val http = OkHttpClient.Builder().dns(dns).apply { oldAndroidTrust(context)?.let { (f, t) -> sslSocketFactory(f, t) } }.build()
     /** A page of posters mostly comes from one host, where OkHttp allows five at a time. */
     val pictures = http.newBuilder().dispatcher(okhttp3.Dispatcher().apply { maxRequests = 32; maxRequestsPerHost = if (Probe.on(8)) 6 else 14 }).callTimeout(20, java.util.concurrent.TimeUnit.SECONDS).build()
@@ -239,6 +254,19 @@ class AndroidPlatform(private val context: Context, scope: CoroutineScope) : Pla
         }
         // Many file managers don't know a torrent's type: any file, and its contents decide.
         launcher.launch(arrayOf("application/x-bittorrent", "*/*"))
+    }.isSuccess
+    override fun pickBytes(ends: Set<String>, onPicked: (ByteArray) -> Unit): Boolean = runCatching {
+        val a = activity!!.get() as androidx.activity.ComponentActivity
+        var launcher: androidx.activity.result.ActivityResultLauncher<Array<String>>? = null
+        launcher = a.activityResultRegistry.register("file${System.nanoTime()}", androidx.activity.result.contract.ActivityResultContracts.OpenDocument()) { uri ->
+            launcher?.unregister()
+            if (uri != null) CoroutineScope(Dispatchers.IO).launch {
+                val b = runCatching { context.contentResolver.openInputStream(uri)?.use { s -> s.readBytes().takeIf { it.size < 200_000_000 } } }.getOrNull()
+                if (b != null && b.isNotEmpty()) withContext(Dispatchers.Main) { onPicked(b) }
+            }
+        }
+        // A backup's type is known to no file manager: any file, and its contents decide.
+        launcher.launch(arrayOf("*/*"))
     }.isSuccess
     override fun pickPicture(onPicked: (ByteArray) -> Unit): Boolean = runCatching {
         val a = activity!!.get() as androidx.activity.ComponentActivity
@@ -440,6 +468,8 @@ class AndroidPlatform(private val context: Context, scope: CoroutineScope) : Pla
     }
     override val checks: List<Check> get() = browser.waiting
     override suspend fun openCheck(check: Check) = browser.show(check)
+    override suspend fun visit(url: String, agent: String?) = browser.visit(url, agent)
+    override fun personWaits(on: Boolean) = browser.personWaits(on)
     override var onSettingsClosed: ((String) -> Unit)? = null
     private fun onEvent(event: String) {
         if (event.contains("\"uiClosed\"")) runCatching { org.json.JSONObject(event) }.getOrNull()?.let { o -> engineScope.launch(Dispatchers.Main) { onSettingsClosed?.invoke(o.optString("plugin")) } }
@@ -465,6 +495,7 @@ class AndroidPlatform(private val context: Context, scope: CoroutineScope) : Pla
     override suspend fun manga(request: String): String? = com.streamlah.manga.boot.MangaRuntime.of(context)?.call(request)
     override val reads get() = com.streamlah.manga.boot.MangaRuntime.supported
     private val saver by lazy { Saver(http) { url -> host.videoInterceptor(url) } }
+    override val caster: Caster? by lazy { if (isTv) null else AndroidCaster(context, CastRelay { saver.clientFor(it) }) }
     override suspend fun save(stream: Stream, dir: String, name: String, most: Int, wants: (String, String) -> Boolean, told: (Long, Long, Float) -> Unit) =
         saver.save(stream.url, stream.type == "M3U8", requestHeaders(stream.headers, emptyMap(), AGENT), java.io.File(dir), name, most, if (lowMemory) 2 else 4, wants, told).path
             // In the Download folder, other apps find it at once.
@@ -748,11 +779,24 @@ private class ExoVideo(private val context: Context, http: OkHttpClient, private
             android.util.Log.w("StreamLah", "${e.errorCodeName} software=$software at ${of.currentPosition}", e)
             val decode = e.errorCode in 4000..4999
             if (decode && mayRepeat && startedAt > 0 && System.currentTimeMillis() - startedAt > 15_000) { mayRepeat = false; of.prepare(); return }
+            // Live, fallen behind what the playlist still has (paused, or slow to fetch): back to its edge, as a TV channel does.
+            if (e.errorCode == PlaybackException.ERROR_CODE_BEHIND_LIVE_WINDOW && quiet < 5) { quiet++; buffering = true; of.seekToDefaultPosition(); of.prepare(); return }
+            // A live playlist names a piece its server hasn't got yet, or no longer has (403, 404, 5xx): asked again, a little later.
+            val live = of.isCurrentMediaItemLive && e.errorCode == PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS
             // A server that stopped answering is asked again from the same place, the picture staying; then the next way of playing.
-            if (showing && quiet < 5 && (e.errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED || e.errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT)) {
+            if (showing && quiet < 5 && (live || e.errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED || e.errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT)) {
                 quiet++; buffering = true
                 val wait = longArrayOf(400, 1500, 3000, 5000, 8000)[quiet - 1]
                 scope.launch { delay(wait); if (of === exo) of.prepare() }
+                return
+            }
+            // A live channel that was playing, stopped by anything else in reading it (a piece cut short or garbled, a connection that
+            // broke some other way): back to its edge, a little later, as a TV channel carries on, rather than the next stream or an
+            // end; a channel has no other. Five times, counted again once it has played on for a while.
+            if (showing && quiet < 5 && of.isCurrentMediaItemLive && e.errorCode in 2000..3999) {
+                quiet++; buffering = true
+                val wait = longArrayOf(400, 1500, 3000, 5000, 8000)[quiet - 1]
+                scope.launch { delay(wait); if (of === exo) { of.seekToDefaultPosition(); of.prepare() } }
                 return
             }
             // A playlist behind an address that doesn't say so (an add-on's own proxy): opened once more as one, as other players find by looking.
@@ -775,10 +819,24 @@ private class ExoVideo(private val context: Context, http: OkHttpClient, private
     private fun step(what: String) { if (!showing && steps.length < 120) steps += "$what ${System.currentTimeMillis() - openedAt}  " }
 
     private fun readTime() { positionMs = exo.currentPosition; durationMs = exo.duration.coerceAtLeast(0); bufferedMs = exo.bufferedPosition }
+    /** Since when a live stream has been waiting, once it had played. */
+    private var stuckSince = 0L
+    /**
+     * A live stream that waits on and on without an error (its playlist stopped moving, a piece that never comes) starts again
+     * at its edge, as a TV channel does; five times, then it is left as it is.
+     */
+    private fun unstick() {
+        val now = System.currentTimeMillis()
+        if (!(showing && going && buffering && exo.isCurrentMediaItemLive)) { stuckSince = 0; return }
+        if (stuckSince == 0L) stuckSince = now
+        else if (now - stuckSince > 12_000 && quiet < 5) { quiet++; stuckSince = now; exo.seekToDefaultPosition(); exo.prepare() }
+    }
     // Once everything above exists.
-    init { scope.launch { while (isActive) { readTime(); delay(500) } } }
+    init { scope.launch { while (isActive) { readTime(); unstick(); delay(500) } } }
 
     @Volatile private var delayUs = 0L
+    /** The ids of the files made for this stream ([Subtitle.near]). */
+    private var nearSubtitles: Set<String> = emptySet()
     override var subtitleTracks by mutableStateOf<List<Track>>(emptyList()); private set
     override var deadSubtitles by mutableStateOf<Set<String>>(emptySet()); private set
     override var audioTracks by mutableStateOf<List<Track>>(emptyList()); private set
@@ -796,10 +854,12 @@ private class ExoVideo(private val context: Context, http: OkHttpClient, private
             // Streams announce captions in the picture whether or not there are any: listed last, and never on by themselves.
             fun caption(f: Format) = f.sampleMimeType in setOf(MimeTypes.APPLICATION_CEA608, MimeTypes.APPLICATION_CEA708) || f.codecs?.contains("cea") == true
             val (captions, found) = all.partition { caption(it.second) }
-            // The files a source gives come before the ones a stream names itself, which are often gone; the same one once.
+            // The files made for this stream come first, then those the stream names itself (timed for it, though often gone: one
+            // that fails gives way), then the source's others, timed for other copies of the video; the same one once.
             val (files, inside) = found.partition { (_, f, _) -> Regex("(^|:)s[0-9]+$").containsMatchIn(f.id.orEmpty()) }
-            val given = files.mapNotNull { name(it.second) }.toSet()
-            val real = files + inside.filter { name(it.second)?.let { n -> n !in given } ?: true }
+            val (near, far) = files.partition { (_, f, _) -> f.id.orEmpty().substringAfterLast(':') in nearSubtitles }
+            val given = near.mapNotNull { name(it.second) }.toSet()
+            val real = near + inside.filter { name(it.second)?.let { n -> n !in given } ?: true } + far
             val labels = named(real.map { name(it.second) }, what); val ccLabels = named(captions.map { "Closed captions" }, what)
             return real.mapIndexed { n, (id, f, on) -> Track(id, labels[n], f.language, on) } + captions.mapIndexed { n, (id, f, on) -> Track(id, ccLabels[n], f.language, on, true) }
         }
@@ -853,10 +913,11 @@ private class ExoVideo(private val context: Context, http: OkHttpClient, private
     }
     override fun open(stream: Stream, subtitles: List<Subtitle>, startMs: Long, software: Boolean, maxHeight: Int, others: List<Stream>) {
         openedAt = System.currentTimeMillis(); steps = ""; android.util.Log.w("StreamLah", "Opening ${stream.type} ${stream.quality}")
-        quiet = 0; playedSince = 0; failure = null; ended = false; showing = false; startedAt = 0; mayRepeat = true; height = 0; asList = false
+        quiet = 0; stuckSince = 0; playedSince = 0; failure = null; ended = false; showing = false; startedAt = 0; mayRepeat = true; height = 0; asList = false
         if (software != this.software) { val old = exo; this.software = software; exo = build(software); old.release(); exo.setPlaybackSpeed(speed); applyBoost() }
         chosenHeight = 0; deadSubtitles = emptySet(); subtitleTracks = emptyList(); audioTracks = emptyList(); heights = emptyList()
         sourceHook = lazy { hook(stream.url) }
+        nearSubtitles = subtitles.withIndex().filter { it.value.near }.map { "s${it.index}" }.toSet()
         headers = stream.headers; subtitleAsks = subtitles.associate { it.url to subtitleHeaders(it.headers, stream.headers, others.map { o -> o.headers }) }
         // Decoded by the processor, no more than 1080p of a stream that has several: a larger one works it hard and warms the phone.
         val most = if (software) (if (maxHeight in 1..1080) maxHeight else 1080) else maxHeight
@@ -871,9 +932,10 @@ private class ExoVideo(private val context: Context, http: OkHttpClient, private
                     .build()
             }).build()
         // Its sound in files of their own (Aniyomi's audio tracks): played together with the picture, each a track to choose.
-        if (stream.audio.isEmpty()) exo.setMediaItem(item, startMs)
-        else exo.setMediaSource(androidx.media3.exoplayer.source.MergingMediaSource(true, true, sources.createMediaSource(item),
-            *stream.audio.map { a -> sources.createMediaSource(MediaItem.Builder().setUri(a.url).build()) }.toTypedArray()), startMs)
+        // From the start, a stream's own beginning: for a live one its edge, not the oldest piece its playlist still has, which falls behind at once.
+        if (stream.audio.isEmpty()) { if (startMs > 0) exo.setMediaItem(item, startMs) else exo.setMediaItem(item) }
+        else androidx.media3.exoplayer.source.MergingMediaSource(true, true, sources.createMediaSource(item),
+            *stream.audio.map { a -> sources.createMediaSource(MediaItem.Builder().setUri(a.url).build()) }.toTypedArray()).let { if (startMs > 0) exo.setMediaSource(it, startMs) else exo.setMediaSource(it) }
         exo.prepare(); exo.playWhenReady = true; going = true
     }
     override fun toggle() { if (exo.playWhenReady) exo.pause() else exo.play() }

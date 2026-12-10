@@ -43,7 +43,7 @@ fun PlayLinkPage(nav: Nav) {
         if (!Regex("^((https?|file|content)://|magnet:\\?).+", RegexOption.IGNORE_CASE).matches(u)) { said = bad(tr("That isn't an address. It begins with http:// or https://")); return }
         nav.pop(); nav.push(playDirect(store, u, null, from.text.toString().trim().ifEmpty { null }))
     }
-    Box(Modifier.fillMaxSize().ground(), Alignment.TopCenter) { Margins(150.dp, 70.dp) { LazyColumn(Modifier.widthIn(max = 780.dp).fillMaxSize().focusGroup(), contentPadding = PaddingValues(edge, 28.dp + barHeight(), edge, 120.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+    Box(Modifier.fillMaxSize().ground(), Alignment.TopCenter) { Margins(150.dp, 70.dp) { val middle = centred(780.dp, edge); val barred = androidx.compose.foundation.lazy.rememberLazyListState(); LazyColumn(Modifier.fillMaxSize().then(middle.modifier).focusGroup().scrollBar(barred), barred, contentPadding = PaddingValues(middle.side, 28.dp + barHeight(), middle.side, 120.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         item { Column { PageName(tr("Play a link"), nav); Txt(tr("The address of a video: a file on your NAS or computer shared over the web, or a stream (.m3u8, .mp4, .mkv)."), type.body, Modifier.padding(top = 8.dp), 3) } }
         said?.let { s -> item { Said(s) } }
         item { Field(address, tr("Address"), Modifier.fillMaxWidth().focusRequester(first), ImeAction.Go) { play() } }

@@ -3,6 +3,7 @@ package com.streamlah
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.window.WindowDraggableArea
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.snapshotFlow
@@ -171,6 +172,8 @@ fun main(args: Array<String>) {
             false
         }, onKeyEvent = { e ->
             if (e.type != KeyEventType.KeyDown) false
+            // Nothing had the focus (the button a click left it on went with the player's controls): the player's keys still work.
+            else if (e.key != Key.Escape && platform.loose?.invoke(e) == true) true
             else if (e.key == Key.Escape && platform.floating) { platform.unfloat(); true }
             else if (e.key == Key.Escape) { if (platform.full && !store.prefs.fullScreen) platform.toggleFull() else platform.back(); true }
             else {
@@ -194,6 +197,19 @@ fun main(args: Array<String>) {
                 if (on) delay(300)
                 windowsFull(w, on)
                 if (on) { delay(1500); windowsFull(w, true) }
+                // Its frame changed under Java: the keys to the page again, the window in front (a user's keys reached nothing, the taskbar over it).
+                if (w.isActive || on) { w.toFront(); page(w)?.requestFocusInWindow() }
+            }
+            // A click on the window while nothing in it hears the keys (Windows, after its frame changed): the page hears them again.
+            DisposableEffect(w) {
+                val back = java.awt.event.AWTEventListener { e ->
+                    if (e.id == java.awt.event.MouseEvent.MOUSE_PRESSED && javax.swing.SwingUtilities.getWindowAncestor(e.source as? java.awt.Component ?: return@AWTEventListener) === w) {
+                        val owner = java.awt.KeyboardFocusManager.getCurrentKeyboardFocusManager().focusOwner
+                        if (owner == null || javax.swing.SwingUtilities.getWindowAncestor(owner) !== w) { if (!w.isActive) w.toFront(); page(w)?.requestFocusInWindow() }
+                    }
+                }
+                java.awt.Toolkit.getDefaultToolkit().addAWTEventListener(back, java.awt.AWTEvent.MOUSE_EVENT_MASK)
+                onDispose { java.awt.Toolkit.getDefaultToolkit().removeAWTEventListener(back) }
             }
             platform.window = w
             // Picture in picture: the window itself, small and over the others in a corner, then back as it was.

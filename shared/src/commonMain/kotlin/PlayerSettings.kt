@@ -60,7 +60,8 @@ fun PlayerSettings(nav: Nav) {
     val sizes = listOf(0, 2160, 1080, 720, 480, 360)
     fun size(q: Int) = when (q) { -1 -> tr("As on Wi-Fi"); 0 -> tr("What suits this device"); 2160 -> tr("Best there is"); else -> tr("Up to {1}p", q) }
     Column(Modifier.fillMaxSize().ground().clearOfTop(), horizontalAlignment = Alignment.CenterHorizontally) {
-        Column(Modifier.widthIn(max = 780.dp).fillMaxWidth()) {
+        // Its head and its groups in the middle; the list as wide as the window, its rows in the middle, so its scroll bar is at the edge.
+        Column(Modifier.fillMaxWidth()) { Column(Modifier.widthIn(max = 780.dp).fillMaxWidth().align(Alignment.CenterHorizontally)) {
             SettingHead(Part.Player, nav, modifier = Modifier.padding(start = edge, end = edge, top = 24.dp))
             Margins(edge, edge) { val drag = rememberLazyListState(); LazyRow(state = drag, modifier = Modifier.mouseDrags(drag).padding(top = 10.dp).focusProperties { onEnter = { head.requestFocus() } }.focusGroup(), contentPadding = PaddingValues(edge, 6.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 items(Group.entries.filter { it != Group.Touch || store.platform.hasTouch }) { g ->
@@ -68,7 +69,8 @@ fun PlayerSettings(nav: Nav) {
                 }
             } }
             if (group == Group.Subtitles) TextPreview(p, Modifier.padding(start = edge, end = edge, top = 10.dp))
-            key(group) { Margins(20.dp, 70.dp) { LazyColumn(Modifier.weight(1f).fillMaxWidth(), contentPadding = PaddingValues(edge, 12.dp, edge, 80.dp)) { grouped {
+            }
+            key(group) { Margins(20.dp, 70.dp) { val middle = centred(780.dp, edge); val barred = rememberLazyListState(); LazyColumn(Modifier.weight(1f).fillMaxWidth().then(middle.modifier).scrollBar(barred), barred, contentPadding = PaddingValues(middle.side, 12.dp, middle.side, 80.dp)) { grouped {
                 when (group) {
                     Group.Playing -> {
                         heading(tr("When it starts"))
@@ -81,6 +83,8 @@ fun PlayerSettings(nav: Nav) {
                         heading(tr("Streams"))
                         switch(tr("Ask for streams early"), p.early, tr("While you are on a title's page, and near the end for the next episode. Starts sooner")) { it.copy(early = !it.early) }
                         switch(tr("Look in other sources"), p.elsewhere, tr("When none of a source's own streams plays")) { it.copy(elsewhere = !it.elsewhere) }
+                        choice(tr("Wait for each stream"), (0..10).toList(), p.streamWait, { if (it == 0) tr("Automatic") else if (it == 1) tr("1 second") else tr("{1} seconds", it) },
+                            about = tr("How long a stream that sends nothing is given before the next one is tried. Automatic waits longer for slow servers.")) { x -> set { it.copy(streamWait = x) } }
                         switch(tr("Play the last link again"), p.reuseLinks, tr("An episode you played before starts at once with the stream it played with. New ones are found if it no longer plays")) { it.copy(reuseLinks = !it.reuseLinks) }
                         if (p.reuseLinks) choice(tr("Keep the last link for"), listOf(6, 24, 72, 168), p.reuseHours, { if (it < 24) tr("{1} hours", it) else if (it == 24) tr("1 day") else tr("{1} days", it / 24) }, about = tr("A source's links stop working after a while. One that no longer plays only costs a moment.")) { x -> set { it.copy(reuseHours = x) } }
                         heading(tr("Playback"))
@@ -92,6 +96,7 @@ fun PlayerSettings(nav: Nav) {
                         if (store.platform.isTv) switch(tr("Hold for twice the speed"), p.holdFast, tr("Holding the mouse button on the video")) { it.copy(holdFast = !it.holdFast) }
                         switch(tr("Show the picture's size"), p.sizeMark, tr("Such as 1080p, above the timeline")) { it.copy(sizeMark = !it.sizeMark) }
                         if (previewsHere) switch(tr("Previews on the timeline"), p.previews, tr("A picture of the moment under the mouse or finger. Not over mobile data")) { it.copy(previews = !it.previews) }
+                        switch(tr("Streams while it opens"), p.openingStreams, tr("Which stream is being tried, over the picture. Off, only the picture until it plays")) { it.copy(openingStreams = !it.openingStreams) }
                         switch(tr("Details while paused"), p.pauseDetails, tr("After 5 seconds paused: the title, the episode and what happens in it")) { it.copy(pauseDetails = !it.pauseDetails) }
                         switch(tr("Age rating as it starts"), p.startRating, tr("For a few seconds at the top, where the title has one")) { it.copy(startRating = !it.startRating) }
                     }
@@ -106,7 +111,13 @@ fun PlayerSettings(nav: Nav) {
                     Group.Sound -> {
                         item("volume", SettingRow) { NumberDial(tr("Volume"), p.volume, 100..200, 10, { if (it == 100) tr("Normal") else "$it%" }) { v -> set { it.copy(volume = v) } } }
                         switch(tr("Volume levelling"), p.boost, tr("Quiet speech louder, loud scenes softer")) { it.copy(boost = !it.boost) }
-                        choice(tr("Language"), listOf(null) + languagesOf.keys, p.audio?.let { a -> languagesOf.keys.firstOrNull { it == a } ?: a }, { it?.let { l -> tr(l) } ?: tr("As the video has it") }) { x -> set { it.copy(audio = x) } }
+                        choice(tr("Language"), listOf(null) + languagesOf.keys, p.audio?.let { a -> languagesOf.keys.firstOrNull { it == a } ?: a }, { it?.let { l -> tr(l) } ?: tr("As the video has it") }) { x -> set { it.copy(audio = x, audioToo = it.audioToo?.takeIf { t -> x != null && t != x }) } }
+                        // A second, for when the first isn't there: streams with either play before those in another language.
+                        if (p.audio != null) {
+                            val first = languageOf(p.audio)
+                            choice(tr("Second language"), listOf(null) + languagesOf.keys.filter { it != first }, p.audioToo, { it?.let { l -> tr(l) } ?: tr("None") }) { x -> set { it.copy(audioToo = x) } }
+                            aside(tr("Streams with the sound in these play first. One that turns out to be in another language gives way to the next, while there is one."), top = 4.dp)
+                        }
                     }
                     Group.Subtitles -> {
                         switch(tr("Show them when a video has some"), p.showSubtitles, tr("Turning them off while watching lasts until the app closes")) { it.copy(showSubtitles = !it.showSubtitles) }
@@ -121,7 +132,12 @@ fun PlayerSettings(nav: Nav) {
                             switch("AniSkip", p.aniSkip, tr("Times for anime. Told the title and episode you play")) { it.copy(aniSkip = !it.aniSkip) }
                             switch("IntroDB", p.introDb, tr("Times for series. Told the title and episode you play")) { it.copy(introDb = !it.introDb) }
                             switch(tr("Look titles up by name"), p.matchNames, tr("Asks Cinemeta, and IMDb for names not in English, where a source doesn't say which title it is")) { it.copy(matchNames = !it.matchNames) }
+                            heading(tr("Skip without asking"))
+                            for ((kind, name, note) in listOf(Triple(SkipKind.Intro, tr("Intro and openings"), tr("Skips intros and anime openings as they start")), Triple(SkipKind.Recap, tr("Recap"), tr("Skips what happened before as it starts")),
+                                Triple(SkipKind.Credits, tr("Credits and endings"), tr("Skips credits and anime endings as they start; to the next episode where it plays by itself"))))
+                                switch(name, kind in p.autoSkip, note) { it.copy(autoSkip = if (kind in it.autoSkip) it.autoSkip - kind else it.autoSkip + kind) }
                         }
+                        switch(tr("Send skip times"), p.sendSkips, tr("In the player, under More: mark an intro, recap or credits and send it to AniSkip or IntroDB for everyone. They are told the title, the episode and the times")) { it.copy(sendSkips = !it.sendSkips) }
                     }
                     Group.Touch -> {
                         if (store.platform.canFloat) switch(tr("Small window when I leave"), p.floatAway, tr("The video goes on over other apps")) { it.copy(floatAway = !it.floatAway) }

@@ -12,10 +12,15 @@ fun place(season: Int?, number: Int?): String? = number?.let { if (season != nul
 
 fun finished(positionMs: Long, durationMs: Long) = durationMs > 0 && positionMs.toFloat() / durationMs >= FINISHED
 
-/** [e]'s track in the order it plays, whichever way round the source lists it. */
+/**
+ * [e]'s track in the order it plays, whichever way round the source lists it. Season 0 is the extras (Cinemeta's specials, which
+ * the add-ons have no streams for): not in the story's track, so Play begins at S1 E1 and the finale has no special after it;
+ * an extra's own track has them after the story.
+ */
 fun queue(all: List<Episode>, e: Episode): List<Episode> {
-    val track = all.filter { it.dub == e.dub }
-    return if (track.all { it.number != null }) track.sortedWith(compareBy({ it.season ?: 1 }, { it.number })) else track
+    val dubbed = all.filter { it.dub == e.dub }
+    val track = if (e.season == 0) dubbed else dubbed.filter { it.season != 0 }.ifEmpty { dubbed }
+    return if (track.all { it.number != null }) track.sortedWith(compareBy({ (it.season ?: 1).let { s -> if (s == 0) Int.MAX_VALUE else s } }, { it.number })) else track
 }
 
 private fun locate(all: List<Episode>, p: Progress) =

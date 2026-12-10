@@ -10,6 +10,7 @@ import android.widget.AdapterView
 import android.widget.Button
 import android.widget.CompoundButton
 import android.widget.EditText
+import android.widget.FrameLayout
 import android.widget.ImageButton
 import android.widget.ImageView
 import android.widget.LinearLayout
@@ -64,6 +65,7 @@ class UiTree(val ids: NodeIds, private val references: (Int) -> CharSequence? = 
         if (kind == "other" && (view.javaClass == View::class.java || view is Space)) return null
         // StreamLah: a switch an extension draws itself reads as one.
         if (view is ViewGroup && kind in CONTAINERS) drawnSwitch(view)?.let { on -> return drawn(view, on) }
+        if (kind == "other") drawnToggle(view)?.let { on -> return drawn(view, on) }
         if (view is ViewGroup && kind in CONTAINERS) return container(view, kind)
         return leaf(view, kind)
     }
@@ -100,7 +102,7 @@ class UiTree(val ids: NodeIds, private val references: (Int) -> CharSequence? = 
     }
 
     /** StreamLah: [group], a switch its extension draws, as a switch. */
-    private fun drawn(group: ViewGroup, on: Boolean): Map<String, Any?> {
+    private fun drawn(group: View, on: Boolean): Map<String, Any?> {
         val node = linkedMapOf<String, Any?>("id" to ids.of(group), "kind" to "switch", "tappable" to true, "checked" to on)
         if (!group.isEnabled) node["enabled"] = false
         words(group.contentDescription)?.takeIf { it.isNotBlank() }?.let { node["label"] = it }
@@ -167,6 +169,22 @@ class UiTree(val ids: NodeIds, private val references: (Int) -> CharSequence? = 
             return group.isSelected || group.isActivated || parts.any { it.translationX > 0.5f }
         }
 
+        /**
+         * StreamLah: whether [view], one view its extension draws as a switch (Eclipsia's ToggleView), is on, else null: a
+         * view of the extension's own class, tapped, that says whether it is checked (`isChecked` or `getChecked`).
+         */
+        fun drawnToggle(view: View): Boolean? {
+            if (view is ViewGroup || !view.hasOnClickListeners()) return null
+            val cls = view.javaClass
+            if (cls.name.startsWith("android.") || cls.name.startsWith("androidx.")) return null
+            for (name in listOf("isChecked", "getChecked")) {
+                val method = runCatching { cls.getMethod(name) }.getOrNull() ?: continue
+                if (method.returnType != Boolean::class.javaPrimitiveType) continue
+                return runCatching { method.invoke(view) as Boolean }.getOrNull()
+            }
+            return null
+        }
+
         /** The node kind of [view]'s class. Order matters: a RadioButton is a CompoundButton is a Button is a TextView. */
         fun kind(view: View): String = when {
             view is WebView || view is PageStandIn -> "page"
@@ -187,10 +205,27 @@ class UiTree(val ids: NodeIds, private val references: (Int) -> CharSequence? = 
             else -> "other"
         }
 
-        /** A list's items in item order; any other group's children as laid out. */
+        /**
+         * A list's items in item order; a frame's from top to bottom (StreamLah: what it pins to its top first and to its
+         * bottom last, wherever it was added: Eclipsia's header and its Save bar, laid over its pages); any other group's
+         * children as laid out.
+         */
         private fun childrenOf(group: ViewGroup): List<View> {
             val children = (0 until group.childCount).mapNotNull { group.getChildAt(it) }
-            return if (group is RecyclerView) children.sortedBy { group.getChildAdapterPosition(it) } else children
+            return when (group) {
+                is RecyclerView -> children.sortedBy { group.getChildAdapterPosition(it) }
+                is FrameLayout -> children.sortedBy { child ->
+                    // Gravity's TOP (0x30) and BOTTOM (0x50), within its vertical mask (0x70).
+                    val gravity = (child.layoutParams as? FrameLayout.LayoutParams)?.gravity ?: -1
+                    when {
+                        gravity == -1 -> 1
+                        (gravity and 0x70) == 0x30 -> 0
+                        (gravity and 0x70) == 0x50 -> 2
+                        else -> 1
+                    }
+                }
+                else -> children
+            }
         }
 
         private fun itemCount(list: ViewGroup): Int = when (list) {

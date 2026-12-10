@@ -108,6 +108,9 @@ class TrailersTest {
         assertNull(store.watchOf(tt, null, e, true))
         assertNull(store.lastLink(tt, byImdb.data!!))
         assertTrue(store.elsewhere(tt, null, e, true).links.isEmpty())
+        // Nor is a live channel looked for in the other sources: theirs by that name is something else.
+        val channel = Title("Channel 8", directData("https://tv.example/ch8", null, emptyMap(), "M3U8"), LIVE, null, null, "Live")
+        assertTrue(store.elsewhere(channel, null, Episode("Channel 8", null, null, channel.url, null, null, null), true).links.isEmpty())
         assertEquals(tt.name, store.details(tt).title.name)
     }
 

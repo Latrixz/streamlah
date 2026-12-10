@@ -248,7 +248,7 @@ fun MusicScreen(nav: Nav) {
     LaunchedEffect(store.saved.servers) { sources = m.sources.all() }
     LaunchedEffect(m.shown) { m.home() }
     val list = rememberLazyListState()
-    LazyColumn(Modifier.fillMaxSize().ground(), list, contentPadding = PaddingValues(bottom = 190.dp)) {
+    LazyColumn(Modifier.fillMaxSize().ground().scrollBar(list), list, contentPadding = PaddingValues(bottom = 190.dp)) {
         item {
             Row(Modifier.fillMaxWidth().clearOfTop().padding(start = edge, end = edge, top = 28.dp, bottom = 16.dp), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
                 Txt(tr("Music"), type.hero.copy(fontSize = 34.sp, lineHeight = 38.sp), Modifier.weight(1f))
@@ -399,7 +399,7 @@ fun MusicPageScreen(screen: Screen.MusicOf, nav: Nav) {
     val artist = item.kind == MusicKind.Artist
     val list = rememberLazyListState()
     Box(Modifier.fillMaxSize().coverLight(shown.name, shown.art ?: page?.banner, .5f)) {
-        LazyColumn(Modifier.fillMaxSize(), list, contentPadding = PaddingValues(bottom = 190.dp)) {
+        LazyColumn(Modifier.fillMaxSize().scrollBar(list), list, contentPadding = PaddingValues(bottom = 190.dp)) {
             item {
                 val kind = item.kind
                 val cover: @Composable (Dp) -> Unit = { size ->
@@ -436,14 +436,14 @@ fun OwnMusicScreen(screen: Screen.OwnMusic, nav: Nav) {
     val edge = if (LocalWide.current) 28.dp else 20.dp
     val liked = screen.id == LIKED
     val own = m.saved.lists.firstOrNull { it.id == screen.id }
-    if (!liked && own == null) { LaunchedEffect(Unit) { nav.pop() }; return }
+    if (!liked && own == null) { LaunchedEffect(Unit) { nav.leave(screen) }; return }
     val name = if (liked) tr("Liked songs") else own!!.name
     val songs = if (liked) m.saved.liked else own!!.songs
     val list = rememberLazyListState()
     val renaming = rememberTextFieldState(name)
     var editing by remember { mutableStateOf(false) }
     Box(Modifier.fillMaxSize().coverLight(name, songs.firstOrNull { it.art != null }?.art, .5f)) {
-        LazyColumn(Modifier.fillMaxSize(), list, contentPadding = PaddingValues(bottom = 190.dp)) {
+        LazyColumn(Modifier.fillMaxSize().scrollBar(list), list, contentPadding = PaddingValues(bottom = 190.dp)) {
             item {
                 val cover: @Composable (Dp) -> Unit = { size ->
                     if (liked) Box(Modifier.size(size).background(Ink.pandan, RoundedCornerShape(Sleeve)), Alignment.Center) { Icon(MusicIcons.heart, size * .32f, Ink.on) }
@@ -611,7 +611,7 @@ private fun QueuePart(nav: Nav?) {
     val store = LocalStore.current; val p = store.music.player; val type = LocalType.current
     val q = p.queue
     val list = rememberLazyListState(initialFirstVisibleItemIndex = q.at.coerceAtLeast(0))
-    LazyColumn(Modifier.fillMaxSize(), list) {
+    LazyColumn(Modifier.fillMaxSize().scrollBar(list), list) {
         item { Txt(tr("Queue"), type.row.copy(fontSize = 19.sp), Modifier.padding(vertical = 10.dp)) }
         itemsIndexed(q.songs, key = { i, s -> "q$i" + s.key }) { i, s ->
             Box(Modifier.background(if (i == q.at) Ink.ivory.copy(alpha = .08f) else Color.Transparent, RoundedCornerShape(8.dp)).padding(horizontal = 8.dp)) {

@@ -223,7 +223,7 @@ fun SyncPage(nav: Nav) {
         }
     }
 
-    Box(Modifier.fillMaxSize().ground(), Alignment.TopCenter) { Margins(150.dp, 110.dp) { LazyColumn(Modifier.widthIn(max = 900.dp).fillMaxSize().focusGroup(), list, contentPadding = PaddingValues(edge, 28.dp + barHeight(), edge, 120.dp)) { grouped(14.dp) {
+    Box(Modifier.fillMaxSize().ground(), Alignment.TopCenter) { Margins(150.dp, 110.dp) { val middle = centred(900.dp, edge); LazyColumn(Modifier.fillMaxSize().then(middle.modifier).focusGroup().scrollBar(list), list, contentPadding = PaddingValues(middle.side, 28.dp + barHeight(), middle.side, 120.dp)) { grouped(14.dp) {
         fun head(name: String) = heading(name)
         if (on && wide) item { Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(16.dp), Alignment.CenterVertically) { PageName(tr("Sync"), nav, Modifier.weight(1f)); status(true) } }
         else item { PageName(tr("Sync"), nav) }

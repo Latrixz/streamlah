@@ -103,6 +103,8 @@ fun ReaderScreen(r: Screen.Read, nav: Nav) {
     fun leave() { if (back == null) back = Spot(chapter.data, at, within) }
     fun toPage(p: Int) { if (p == at) return; leave(); jump = Spot(chapter.data, p, 0f); onAt(p, 0f) }
     fun toChapter(i: Int) { if (i == r.index) return; leave(); go(i); shown = true }
+    // Any chapter, found by its number or name where there are many.
+    fun chapters() { nav.sheet = Sheet(tr("Chapters"), null, r.chapters.mapIndexed { i, c -> c.label to { toChapter(i) } }, r.index, find = if (r.chapters.size > 12) tr("Search chapters") else null) }
     fun goBack() {
         val b = back ?: return
         back = null
@@ -161,6 +163,8 @@ fun ReaderScreen(r: Screen.Read, nav: Nav) {
         }
     }
     LaunchedEffect(pages, at) { if (pages != null) for (i in at until at + 5) want(i) }
+    // Asked for: the whole chapter as it opens, from where it is read on, then those before.
+    LaunchedEffect(pages, look.loadAll) { val all = pages; if (all != null && look.loadAll) for (i in (at until all.size) + (0 until at)) want(i) }
     // As the person chose for this title, else as its kind is read.
     val guessed = readingFor(store.known(r.title)?.tags.orEmpty(), store.source(r.title.source)?.lang)
     val chosen = store.prefs.readingOf[r.title.key] ?: guessed
@@ -218,11 +222,12 @@ fun ReaderScreen(r: Screen.Read, nav: Nav) {
                 when {
                     error != null -> Column(Modifier.align(Alignment.Center).padding(32.dp), Arrangement.spacedBy(14.dp), Alignment.CenterHorizontally) {
                         Txt(error!!, type.body.copy(color = ink), maxLines = 4)
-                        Button(tr("Try again"), null, Look.Primary) { attempt++ }
+                        SiteButton(error, r.title.source, r.title) { attempt++ }
+                        Button(tr("Try again"), null, if (wantsSite(error)) Look.Plain else Look.Primary) { attempt++ }
                     }
                     list == null -> Busy(Modifier.align(Alignment.Center))
                     list.isEmpty() -> Txt(tr("This chapter has no pages"), type.body.copy(color = ink), Modifier.align(Alignment.Center))
-                    mode == Reading.Strip -> Strip(list, from.page, from.within, goTo, files, failed, ::want, next, shapes, ::onAt, keys, auto, look.speed, stop, { shown = !shown }) { next?.let { go(r.index + 1) } }
+                    mode == Reading.Strip -> Strip(list, from.page, from.within, goTo, files, failed, ::want, next, shapes, ::onAt, keys, auto, look.speed, look.width, stop, { shown = !shown }) { next?.let { go(r.index + 1) } }
                     two -> Spreads(list, from.page, goTo, mode == Reading.Right, files, failed, ::want, next, shapes, ::onAt, keys, auto, look.speed, stop, { shown = !shown }) { next?.let { go(r.index + 1) } }
                     else -> Paged(list, from.page, from.within, goTo, mode == Reading.Right, look.fit, files, failed, ::want, next, shapes, ::onAt, keys, auto, look.speed, stop, { shown = !shown }) { next?.let { go(r.index + 1) } }
                 }
@@ -247,7 +252,7 @@ fun ReaderScreen(r: Screen.Read, nav: Nav) {
                 BackKey(nav)
                 // The chapter's name opens the list of them, to go to any.
                 Box(Modifier.weight(1f)) { Row(Modifier.pressable(10.dp) {
-                    nav.sheet = Sheet(tr("Chapters"), null, r.chapters.mapIndexed { i, c -> c.label to { toChapter(i) } }, r.index)
+                    chapters()
                 }.padding(horizontal = 6.dp, vertical = 2.dp), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
                     Column(Modifier.weight(1f, fill = false)) {
                         Txt(r.title.name, type.label.copy(color = Color.White))
@@ -256,6 +261,8 @@ fun ReaderScreen(r: Screen.Read, nav: Nav) {
                     if (r.chapters.size > 1) Icon(Icons.down, 18.dp, Color.White.copy(alpha = .7f))
                 } }
                 // The chapter's (or the title's) own page on the source's site, where its comments are.
+                // The chapters to go to, plainly: the name beside opens them too.
+                if (r.chapters.size > 1) PlayerKey(Icons.book, tr("Chapters"), 40, Color.White) { chapters() }
                 PlayerKey(Icons.globe, tr("Open in the browser"), 40, Color.White) { openOnSite(store, nav, scope, r.title, chapter) }
             }
             Column(Modifier.align(Alignment.BottomCenter).fillMaxWidth()) {
@@ -306,7 +313,7 @@ private fun openOnSite(store: Store, nav: Nav, scope: kotlinx.coroutines.Corouti
 @Composable
 private fun Strip(
     pages: List<MangaPage>, start: Int, startWithin: Float, jump: Spot?, files: Map<Int, String>, failed: Map<Int, String>, want: (Int) -> Unit, next: Episode?,
-    shapes: MutableMap<String, Float>, onAt: (Int, Float) -> Unit, keys: MutableState<((Key) -> Boolean)?>, auto: Boolean, speed: Int, onAutoEnd: () -> Unit, onTap: () -> Unit, onNext: () -> Unit,
+    shapes: MutableMap<String, Float>, onAt: (Int, Float) -> Unit, keys: MutableState<((Key) -> Boolean)?>, auto: Boolean, speed: Int, /** [ReaderLook.width]. */ width: Int, onAutoEnd: () -> Unit, onTap: () -> Unit, onNext: () -> Unit,
 ) {
     val list = rememberLazyListState(start)
     // By itself: a little each frame, faster with the speed; a finger on it holds it a moment. It stops at the chapter's end.
@@ -367,8 +374,8 @@ private fun Strip(
         by != 0f
     }
     Zoomed(Modifier.fillMaxSize(), onTap) { BoxWithConstraints(Modifier.fillMaxSize()) {
-        val column = readingColumn(maxWidth, maxHeight)
-        LazyColumn(Modifier.fillMaxSize().onSizeKnown { height = it }, list, horizontalAlignment = Alignment.CenterHorizontally) {
+        val column = if (width < 0) maxWidth else if (width > 0) minOf(maxWidth, width.dp) else readingColumn(maxWidth, maxHeight)
+        LazyColumn(Modifier.fillMaxSize().onSizeKnown { height = it }.scrollBar(list), list, horizontalAlignment = Alignment.CenterHorizontally) {
             items(pages.size, key = { it }) { i -> LaunchedEffect(Unit) { want(i) }; PagePicture(files[i], failed[i], true, Modifier.width(column), shapes) { want(i) } }
             item(key = "end") { ChapterEnd(next, onNext) }
         }
@@ -524,7 +531,7 @@ private fun Paged(
                     // Its own size, known as it is laid out: not the window's, which is told a moment later.
                     BoxWithConstraints(Modifier.fillMaxSize()) {
                         val column = if (fit == PageFit.Width) maxWidth else readingColumn(maxWidth, maxHeight); val tall = maxHeight
-                        Column(Modifier.fillMaxSize().verticalScroll(scroll), verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
+                        Column(Modifier.fillMaxSize().scrolls(scroll), verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
                             PagePicture(files[i], failed[i], false, Modifier.width(column).heightIn(min = tall), shapes) { want(i) }
                         }
                     }

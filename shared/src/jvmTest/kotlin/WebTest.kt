@@ -45,6 +45,36 @@ class WebTest {
         scope.cancel()
     }
 
+    /**
+     * A source that asks to be opened in a web view first (BatCave's "Open in WebView to bypass site protection"): its page is shown to the
+     * person, loaded with the extension's own User-Agent, until they close it; what it left then is given back, and the page goes.
+     */
+    @Test fun visit() = runBlocking {
+        assertTrue(wantsSite("Open in WebView to bypass site protection")); assertTrue(wantsSite("Log in via webview")); assertFalse(wantsSite("HTTP 404")); assertFalse(wantsSite(null))
+        var agent = ""; var loaded = ""; var shown = ""; var closed = false; var page: WebPage? = null
+        val pages = object : WebPages {
+            override suspend fun open() = object : WebPage {
+                override var stopAt: String? = null; override var onGo: ((String) -> Unit)? = null
+                override var onAsk: ((String, String) -> Unit)? = null; override var onShut: (() -> Unit)? = null
+                override fun load(url: String, headers: Map<String, String>) { loaded = url }
+                override suspend fun eval(script: String): String? = null
+                override suspend fun cookies(url: String) = if (closed) emptyMap() else mapOf("__guard_trust" to "t1")
+                override suspend fun agent() = agent; override fun agent(name: String) { agent = name }
+                override fun show(title: String, inside: Boolean) { shown = title }; override fun close() { closed = true }
+            }.also { page = it }
+            override suspend fun forget(site: String) {}
+        }
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val b = Browsing(pages, scope, System::currentTimeMillis) { _, _ -> null }
+        val got = scope.async { b.visit("https://batcave.biz/1-invincible.html", "Mozilla/5.0 Ext") }
+        withTimeout(2000) { while (shown.isEmpty()) delay(10) }
+        assertEquals("https://batcave.biz/1-invincible.html", loaded); assertEquals("Mozilla/5.0 Ext", agent); assertEquals("batcave.biz", shown)
+        delay(100); assertFalse(got.isCompleted, "it stays until the person closes it")
+        page!!.onShut!!()
+        assertEquals(mapOf("__guard_trust" to "t1"), withTimeout(2000) { got.await() }); assertTrue(closed)
+        scope.cancel()
+    }
+
     /** A check that wants a person asks to be drawn in StreamLah's own window, where a computer can (a Mac); the person closing it ends it. */
     @Test fun checkInside() = runBlocking {
         var page: WebPage? = null

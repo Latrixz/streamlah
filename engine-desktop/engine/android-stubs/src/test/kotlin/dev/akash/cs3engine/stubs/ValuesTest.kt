@@ -36,6 +36,15 @@ class ValuesTest {
     }
 
     @Test
+    fun `an extension's own font is never null, its weight read from its name (Eclipsia's settings)`() {
+        val regular = Typeface.createFromAsset(null, "fonts/inter-regular.ttf")
+        assertEquals(400, regular.weight)
+        assertEquals(500, Typeface.createFromAsset(null, "fonts/inter-medium.ttf").weight)
+        assertTrue(Typeface.createFromFile("Inter-BoldItalic.ttf").let { it.isBold && it.isItalic })
+        assertEquals(400, Typeface.createFromFile(null as java.io.File?).weight)
+    }
+
+    @Test
     fun `paint keeps its flags, fake bold and underline among them`() {
         val paint = TextPaint()
         paint.isFakeBoldText = true

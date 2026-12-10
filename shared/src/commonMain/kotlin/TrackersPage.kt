@@ -40,7 +40,7 @@ fun TrackersPage(nav: Nav) {
         }
     }
     Box(Modifier.fillMaxSize().ground(), Alignment.TopCenter) {
-        Margins(150.dp, 70.dp) { LazyColumn(Modifier.widthIn(max = 780.dp).fillMaxSize().focusGroup(), contentPadding = PaddingValues(edge, 28.dp + barHeight(), edge, 120.dp)) { grouped {
+        Margins(150.dp, 70.dp) { val middle = centred(780.dp, edge); val barred = rememberLazyListState(); LazyColumn(Modifier.fillMaxSize().then(middle.modifier).focusGroup().scrollBar(barred), barred, contentPadding = PaddingValues(middle.side, 28.dp + barHeight(), middle.side, 120.dp)) { grouped {
             item { SettingHead(Part.Trackers, nav, tr("What {1} watches here is marked there. Each profile has its own logins, and they stay on this device.", store.profile.label), Modifier.padding(bottom = 10.dp)) }
             said?.let { s -> item { Said(s) } }
             // One with its own choices under it stands apart from the group.

@@ -16,11 +16,13 @@ fun reachOf(code: Int, kind: String?): Reach = when {
  * Whether to go on from a stream whose picture hasn't shown after [waitedMs], as a failure does. Its own server didn't answer,
  * is gone or gave a page, and nothing has come ([answered]: a length or bytes in hand): after 8 s. Nothing at all has come while
  * another stream's server is known to answer ([othersAnswer]): after 20 s. Otherwise after 90 s, as a slow proxy's playlists
- * come one at a time and can take most of a minute.
+ * come one at a time and can take most of a minute. Where the person set a time for each stream ([limitMs], over 0), one that has
+ * sent nothing by then gives way, whatever else is known.
  */
-fun giveUp(waitedMs: Long, answered: Boolean, own: Reach?, othersAnswer: Boolean): Boolean = when {
+fun giveUp(waitedMs: Long, answered: Boolean, own: Reach?, othersAnswer: Boolean, limitMs: Long = 0): Boolean = when {
     waitedMs >= 90_000 -> true
     answered -> false
+    limitMs > 0 -> waitedMs >= limitMs
     own == Reach.No || own == Reach.Gone || own == Reach.Page -> waitedMs >= 8_000
     othersAnswer -> waitedMs >= 20_000
     else -> false

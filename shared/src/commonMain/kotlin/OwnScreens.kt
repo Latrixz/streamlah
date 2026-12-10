@@ -285,7 +285,7 @@ fun BoxScope.OwnScreen(own: OwnScreens, shown: OwnScreens.Shown, slide: Modifier
         }
         val list = androidx.compose.foundation.lazy.rememberLazyListState()
         LaunchedEffect(shown.session, title, root.firstOrNull()?.key) { list.scrollToItem(0) }
-        Margins(60.dp, 70.dp) { LazyColumn(Modifier.fillMaxSize().focusGroup(), list, contentPadding = PaddingValues(24.dp, 4.dp, 24.dp, 60.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Margins(60.dp, 70.dp) { LazyColumn(Modifier.fillMaxSize().focusGroup().scrollBar(list), list, contentPadding = PaddingValues(24.dp, 4.dp, 24.dp, 60.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             for ((at, p) in laid.withIndex()) when (p) {
                 is Say -> item(p.key) {
                     // A short name over what follows it ("Account") heads it.

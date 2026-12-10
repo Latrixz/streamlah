@@ -93,7 +93,7 @@ private fun RoomView(nav: Nav, onClose: () -> Unit) {
     val me = store.profile
     val r = if (p.active) p.room else null
     Head(tr("Watch party"), r?.let { if (it.members.size == 1) tr("Just you so far") else tr("{1} people", it.members.size) }, nav, PartyView.Chat, onClose)
-    Margins(60.dp, 70.dp) { LazyColumn(Modifier.fillMaxSize().focusGroup(), contentPadding = PaddingValues(24.dp, 4.dp, 24.dp, 40.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+    Margins(60.dp, 70.dp) { val barred = rememberLazyListState(); LazyColumn(Modifier.fillMaxSize().focusGroup().scrollBar(barred), barred, contentPadding = PaddingValues(24.dp, 4.dp, 24.dp, 40.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         fun note(text: String, colour: Color = mute) = item { Txt(text, type.small.copy(color = colour), maxLines = 5) }
         fun said(text: String, ok: Boolean) = item { Said(text, ok) }
         if (!p.active) {
@@ -177,7 +177,7 @@ private fun PartyButton(text: String, main: Boolean, modifier: Modifier = Modifi
     val ink = if (main) Color(0xFF0B0C0F) else colour
     // At work: dots beside its words, in its own ink, and a press does nothing more meanwhile.
     Row(modifier.pressable(23.dp, if (main) ivory else Ink.pandan) { if (!working) onClick() }.background(if (main) Ink.pandan else raised, RoundedCornerShape(23.dp)).height(46.dp).padding(horizontal = 18.dp), Arrangement.spacedBy(10.dp), Alignment.CenterVertically) {
-        if (working) Busy(on = ink, off = ink.copy(alpha = .3f), width = 26.dp, dot = 3.dp)
+        if (working) Busy(on = ink, width = 26.dp, blob = 18.dp)
         Txt(text, LocalType.current.label.copy(color = ink))
     }
 }
@@ -204,7 +204,7 @@ private fun ColumnScope.ChatView(nav: Nav, onClose: () -> Unit) {
     }
     fun send() { val t = text.text.toString().trim(); if (t.isNotEmpty()) { p.say(t); text.setTextAndPlaceCursorAtEnd("") } }
     Head(tr("Chat"), r?.let { tr("{1} in the party", it.members.size) }, nav, PartyView.Room, onClose)
-    LazyColumn(Modifier.weight(1f).fillMaxWidth().focusProperties { canFocus = false }, list, PaddingValues(24.dp, 4.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+    LazyColumn(Modifier.weight(1f).fillMaxWidth().focusProperties { canFocus = false }.scrollBar(list), list, PaddingValues(24.dp, 4.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         if (log.isEmpty()) item { Txt(tr("No messages yet. Say hi!"), type.small.copy(color = mute)) }
         items(log, key = { it.n }) { c ->
             val mine = c.from == r?.you

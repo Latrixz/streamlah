@@ -74,7 +74,7 @@ fun parseMeta(text: String, t: Title): Details? = runCatching {
     Details(
         t.copy(name = m.s("name") ?: t.name, poster = m.s("poster") ?: t.poster, year = m.s("releaseInfo")?.take(4)?.toIntOrNull() ?: t.year, score = m.s("imdbRating")?.toDoubleOrNull() ?: t.score),
         m.s("description"), m.s("background"), m.words("genres").ifEmpty { m.words("genre") }, Regex("\\d+").find(m.s("runtime").orEmpty())?.value?.toIntOrNull(),
-        if (episodes.isEmpty()) t.url else null, episodes, emptyList(), m.words("cast").take(20).map { Person(it, null, null) },
+        if (episodes.isEmpty()) t.url else null, episodes, emptyList(), castOf(m),
         when (m.s("status")?.lowercase()) { "ended", "canceled", "cancelled" -> "Completed"; "continuing", "returning series" -> "Ongoing"; else -> null },
         ids = Regex("^tt\\d+").find(m.s("imdb_id") ?: id)?.let { mapOf("imdb" to it.value) }.orEmpty() + listOfNotNull(m.whole("moviedb_id")?.let { "tmdb" to it.toString() }),
         logo = m.s("logo")?.takeIf { it.startsWith("http") },
@@ -82,6 +82,19 @@ fun parseMeta(text: String, t: Title): Details? = runCatching {
             .filter { Regex("[\\w-]{11}").matches(it) }.distinct().map { "https://www.youtube.com/watch?v=$it" },
     )
 }.getOrNull()
+
+/**
+ * Who plays in it: AIOMetadata's `app_extras.cast` (with pictures and roles), else the plain `cast` names (Cinemeta), else the
+ * `links` marked Cast, as Stremio now has them.
+ */
+private fun castOf(m: JsonObject): List<Person> {
+    val extras = (m["app_extras"] as? JsonObject)?.list("cast").orEmpty().mapNotNull { a ->
+        (a as? JsonObject)?.let { Person(it.s("name") ?: return@mapNotNull null, it.s("photo")?.takeIf { p -> p.startsWith("http") }, it.s("character")) }
+    }
+    val names = extras.ifEmpty { m.words("cast").mapNotNull { it.trim().ifEmpty { null } }.map { Person(it, null, null) } }
+        .ifEmpty { m.list("links").mapNotNull { (it as? JsonObject)?.takeIf { l -> l.s("category") == "Cast" }?.s("name")?.let { n -> Person(n, null, null) } } }
+    return names.distinctBy { it.name }.take(20)
+}
 
 private const val SIZES = "(4320|2160|1440|1080|720|576|480|360)"
 /**
@@ -101,9 +114,17 @@ fun qualityIn(text: String): Int {
 }
 
 /** Streams that can be played straight, and [torrents]: played only as they are chosen, where this device can. */
-class AddonStreams(val links: List<Stream>, val torrents: List<Stream>)
+class AddonStreams(val links: List<Stream>, val torrents: List<Stream>, /** Those given with a stream, each knowing which. */ val subtitles: List<Subtitle> = emptyList())
 fun parseStreams(text: String, addon: String): AddonStreams = runCatching {
     val all = lax.parseToJsonElement(text).jsonObject.list("streams").map { it.jsonObject }
+    // A stream's own subtitles (Stremio's "subtitles" in a stream): made for its file, not for another's.
+    val given = ArrayList<Subtitle>()
+    fun keepSubtitles(s: JsonObject, of: String) {
+        given += s.list("subtitles").mapNotNull { e ->
+            val o = e as? JsonObject ?: return@mapNotNull null
+            Subtitle(plainLabel(languageNamed(o.s("lang") ?: return@mapNotNull null)), o.s("url")?.takeIf { it.startsWith("http") } ?: return@mapNotNull null, of = of)
+        }
+    }
     fun words(s: JsonObject) = listOfNotNull(s.s("name"), s.s("title") ?: s.s("description")).joinToString(" ").replace(Regex("\\s+"), " ")
     AddonStreams(all.mapNotNull { s ->
         val url = s.s("url")?.takeIf { it.startsWith("http") } ?: return@mapNotNull null
@@ -113,13 +134,15 @@ fun parseStreams(text: String, addon: String): AddonStreams = runCatching {
         fun heads(e: JsonElement?) = (e as? JsonObject)?.mapNotNull { (k, v) -> (v as? JsonPrimitive)?.contentOrNull?.let { k to it } }?.toMap()?.takeIf { it.isNotEmpty() }
         val headers = (heads((hints?.get("proxyHeaders") as? JsonObject)?.get("request")) ?: heads(hints?.get("headers")) ?: heads(s["headers"]) ?: emptyMap()).filterKeys { !it.equals("Range", true) }
         val path = url.substringBefore('?').lowercase()
-        Stream(words.ifEmpty { addon }, url, qualityIn(words), if (path.endsWith(".m3u8")) "M3U8" else if (path.endsWith(".mpd")) "DASH" else "VIDEO", headers, false)
+        keepSubtitles(s, url)
+        Stream(words.ifEmpty { addon }, url, qualityIn(words), if (path.endsWith(".m3u8")) "M3U8" else if (path.endsWith(".mpd")) "DASH" else "VIDEO", headers, false, from = addon)
     }.distinctBy { it.url }, all.mapNotNull { s ->
         val magnet = s.s("infoHash")?.takeIf { Regex("(?i)^[a-f0-9]{40}$|^[a-z2-7]{32}$").matches(it) }?.let { magnetOf(it, null, s.words("sources"), s.whole("fileIdx")) }
             ?: s.s("url")?.takeIf { it.startsWith("magnet:") } ?: return@mapNotNull null
         val words = words(s)
-        Stream(words.ifEmpty { addon }, magnet, qualityIn(words), TORRENT, emptyMap(), false, (s["behaviorHints"] as? JsonObject)?.s("filename"))
-    }.distinctBy { it.url })
+        keepSubtitles(s, magnet)
+        Stream(words.ifEmpty { addon }, magnet, qualityIn(words), TORRENT, emptyMap(), false, (s["behaviorHints"] as? JsonObject)?.s("filename"), from = addon)
+    }.distinctBy { it.url }, given.distinctBy { it.url })
 }.getOrDefault(AddonStreams(emptyList(), emptyList()))
 
 fun parseAddonSubtitles(text: String): List<Subtitle> = runCatching {

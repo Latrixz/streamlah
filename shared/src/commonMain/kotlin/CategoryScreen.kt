@@ -23,7 +23,7 @@ fun CategoryScreen(s: Screen.InCategory, nav: Nav) {
     val store = LocalStore.current; val type = LocalType.current; val wide = LocalWide.current
     val c = s.category
     val edge = if (wide) 56.dp else 20.dp
-    val cardW = cardWidth(); val grid = rememberAheadGrid()
+    val cardW = cardWidth(source = s.source.id); val grid = rememberAheadGrid()
     val first = remember { FocusRequester() }
     val back = remember { FocusRequester() }
     var choosing by remember { mutableStateOf<CategoryFilter?>(null) }
@@ -63,7 +63,7 @@ fun CategoryScreen(s: Screen.InCategory, nav: Nav) {
                 if (pager.failed != null) { Spacer(Modifier.height(14.dp)); Button(tr("Try again")) { reload() } }
             }
             Margins(14.dp, 70.dp) { LazyVerticalGrid(
-                GridCells.Adaptive(cardW), Modifier.weight(1f).fillMaxWidth(), grid, PaddingValues(edge, 10.dp, edge, 60.dp),
+                GridCells.Adaptive(cardW), Modifier.weight(1f).fillMaxWidth().scrollBar(grid), grid, PaddingValues(edge, 10.dp, edge, 60.dp),
                 horizontalArrangement = Arrangement.spacedBy(14.dp), verticalArrangement = Arrangement.spacedBy(20.dp),
             ) {
                 val items = pager?.items.orEmpty()
@@ -90,7 +90,7 @@ private fun BoxScope.Choices(f: CategoryFilter, chosen: String?, slide: Modifier
     LaunchedEffect(Unit) { on.take() }
     Drawer(close, slide, 320.dp, .7f, fit = true) {
         Txt(said(f.name), type.title, Modifier.padding(horizontal = 24.dp, vertical = 8.dp))
-        Margins(24.dp, 24.dp) { LazyColumn(Modifier.weight(1f, LocalWide.current), list, PaddingValues(20.dp, 8.dp, 20.dp, 24.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Margins(24.dp, 24.dp) { LazyColumn(Modifier.weight(1f, LocalWide.current).scrollBar(list), list, PaddingValues(20.dp, 8.dp, 20.dp, 24.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             items(all.size) { i ->
                 Row(
                     Modifier.fillMaxWidth().then(if (i == at) Modifier.focusRequester(on) else Modifier).pressable(14.dp) { onPick(all[i].value.ifEmpty { null }) }

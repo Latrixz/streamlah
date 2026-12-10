@@ -78,4 +78,14 @@ class RankingTest {
         assertEquals("vidcloud.co.uk", streamHost("https://cdn3.vidcloud.co.uk:443/a/b.m3u8?x=1")); assertEquals("real-debrid.com", streamHost("https://33-4.download.real-debrid.com/d/X/file.mkv"))
         assertEquals("10.0.0.2", streamHost("http://10.0.0.2:8090/stream")); assertNull(streamHost("magnet:?xt=urn:btih:a")); assertNull(streamHost("file:///a.mp4"))
     }
+
+    /** The languages chosen for the sound: the first's before the second's, before one that says none, before one that says only others; cam-filmed still last. */
+    @Test fun soundLanguages() {
+        val eng = s("Server ENG 1080p", 1080); val hin = s("Hindi 720p", 720); val plain = s("Vidcloud 1080p", 1080); val tam = s("Tamil 1080p", 1080); val multi = s("Multi 1080p", 1080)
+        val cam = s("Hindi HDCAM 1080p", 1080)
+        assertEquals(listOf(hin, eng, plain, multi, tam, cam), ranked(listOf(tam, plain, cam, eng, multi, hin), 0, sound = listOf("Hindi", "English")))
+        assertEquals(listOf(eng, plain, multi, tam, hin), ranked(listOf(eng, hin, plain, tam, multi), 0, sound = listOf("English 2")))
+        // None chosen: as before.
+        assertEquals(ranked(listOf(tam, plain, eng), 0), ranked(listOf(tam, plain, eng), 0, sound = emptyList()))
+    }
 }

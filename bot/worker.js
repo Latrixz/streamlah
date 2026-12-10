@@ -7,6 +7,7 @@
  * POST /announce (Authorization: Bearer ADMIN_TOKEN) posts the latest now; ?force=1 posts it again;
  * ?only=discord posts Discord's again in place of the one there (Telegram's left as it is).
  * GET /preview (same token) shows what would be posted, and posts nothing.
+ * GET /read?channel=<id> (same token) reads a channel or thread back, oldest first.
  * Secrets: STREAMLAH_BOT_TOKEN, STREAMLAH_DISCORD_WEBHOOK, ADMIN_TOKEN; for a pinned post on Discord,
  * STREAMLAH_DISCORD_BOT_TOKEN and STREAMLAH_DISCORD_CHANNEL instead of the webhook;
  * STREAMLAH_DISCORD_BUGS (a var) is the bug channel the post points at. Nothing about SkyStream comes here.
@@ -193,6 +194,20 @@ export default {
     if (url.pathname === "/hook" && req.method === "POST") {
       if (!allowed(req, env)) return json({ error: "no" }, 403);
       return json(await tg(env, "setWebhook", { url: `${url.origin}/telegram`, secret_token: await hookSecret(env), allowed_updates: ["message", "callback_query", "chat_member"] }));
+    }
+    // A thread or channel read back, oldest first (same token): a bug's conversation, for whoever works on it.
+    if (url.pathname === "/read" && req.method === "GET") {
+      if (!allowed(req, env)) return json({ error: "no" }, 403);
+      const ch = (url.searchParams.get("channel") || "").replace(/\D/g, "");
+      if (!ch) return json({ error: "channel" }, 400);
+      const call = (path) => fetch(`https://discord.com/api/v10${path}`, { headers: { authorization: `Bot ${env.STREAMLAH_DISCORD_BOT_TOKEN}` } });
+      const info = await call(`/channels/${ch}`).then((r) => r.json()).catch(() => null);
+      const r = await call(`/channels/${ch}/messages?limit=100`);
+      if (!r.ok) return json({ error: r.status, why: await r.text() }, 502);
+      const messages = (await r.json()).reverse().map((m) => ({ at: m.timestamp, by: m.author?.global_name || m.author?.username, text: m.content, files: (m.attachments || []).map((x) => x.url), embeds: (m.embeds || []).map((e) => [e.title, e.description].filter(Boolean).join(": ")) }));
+      // Its text comes only with the Message Content intent (flags 1<<18 or 1<<19): said, so a blank read is understood.
+      const app = await call("/applications/@me").then((r) => r.json()).catch(() => null);
+      return json({ name: info?.name, app: app && { name: app.name, content: ((app.flags ?? 0) & (3 << 18)) !== 0 }, messages });
     }
     if (url.pathname === "/announce" && req.method === "POST") return allowed(req, env) ? json(await announce(env, { force: url.searchParams.get("force") === "1", only: url.searchParams.get("only") })) : json({ error: "no" }, 403);
     if (url.pathname === "/preview") {

@@ -124,6 +124,62 @@ class Browsing(
     private suspend fun safely(f: suspend () -> JsonObject?) = try { f() } catch (e: CancellationException) { throw e } catch (_: Throwable) { null }
     private suspend fun answer(rid: Long, with: JsonObject?) { reply("webReply", JsonObject((with ?: JsonObject(emptyMap())) + ("rid" to JsonPrimitive(rid)))) }
 
+    /**
+     * For a script (a Nuvio scraper, a SkyStream plugin) a site turned away with its check: the headers that pass it,
+     * as CloudStream's extensions get them. What was held for the site is taken to have failed, unless just earned.
+     */
+    suspend fun clear(url: String): Map<String, String>? {
+        val site = siteOf(url) ?: return null
+        // Where the engine's own are solved, so what is held for each site is kept in one place.
+        val g = scope.async { safely { solve(url, held[site]?.cookies.orEmpty()) } }.await() ?: return null
+        return headersOf(g.strings("cookies"), g.str("userAgent"))
+    }
+
+    /**
+     * A SkyStream plugin's captcha ([siteKey] on [url]'s page): its token. The box is put on the site's page out of
+     * sight, where many pass by themselves; one still unanswered after [personAfterMs] is shown to the person, only while
+     * they wait on what the sources find and not for a site whose check they closed a while ago.
+     */
+    suspend fun captcha(siteKey: String, url: String): String? = scope.async { safely { room.withPermit { solveCaptcha(siteKey, url) } }?.str("token") }.await()
+    private suspend fun solveCaptcha(siteKey: String, url: String): JsonObject? {
+        val site = siteOf(url) ?: return null
+        val page = pages.open() ?: return null
+        val shut = CompletableDeferred<Unit>()
+        var shown = false
+        page.onShut = { if (shown) declined[site] = now() + DECLINED_MS; shut.complete(Unit) }
+        try {
+            page.load(url, emptyMap())
+            // The site's own page first (past its check, where it has one).
+            var end = now() + 45_000
+            while (true) {
+                if (now() > end || shut.isCompleted) return null
+                delay(500)
+                val g = glance(page) ?: continue
+                if (g.blocked) return null
+                if (g.onSite && g.ready && !g.checking) break
+            }
+            page.eval(captchaScript(siteKey))
+            val start = now(); end = start + 60_000
+            while (now() < end && !shut.isCompleted) {
+                delay(500)
+                when (val t = runCatching { (Json.parseToJsonElement(page.eval(CAPTCHA_TOKEN) ?: "null") as? JsonPrimitive)?.contentOrNull }.getOrNull()) {
+                    null -> {}
+                    "!" -> return null
+                    else -> return buildJsonObject { put("token", t) }
+                }
+                if (shown && waits == 0) return null
+                // No one to answer it: what passed by itself was all there was.
+                if (!shown && now() - start > personAfterMs && (waits == 0 || (declined[site] ?: 0) > now())) return null
+                if (!shown && waits > 0 && (declined[site] ?: 0) <= now() && now() - start > personAfterMs) {
+                    shown = true
+                    page.show(tr("{1} asks whether you are a person", site), inside = true)
+                    end = now() + SHOWN_MS
+                }
+            }
+            return null
+        } finally { page.onShut = null; page.close() }
+    }
+
     private suspend fun solve(url: String, failed: Map<String, String>): JsonObject? {
         val site = siteOf(url) ?: return null
         held[site]?.let { h ->
@@ -274,6 +330,19 @@ class Browsing(
         } } finally { page.onShut = null; page.close() }
     }
 
+    /**
+     * [url]'s page to the person, loaded as an extension's own web view would load it ([agent]), until they close it: the
+     * cookies it left then (what a site's own check, as BatCave's, gave them), for the extension's requests.
+     */
+    suspend fun visit(url: String, agent: String?): Map<String, String>? {
+        val page = pages.open() ?: return null
+        val shut = CompletableDeferred<Unit>()
+        page.onShut = { shut.complete(Unit) }
+        agent?.takeIf { it.isNotBlank() }?.let { page.agent(it) }
+        page.load(url, emptyMap()); page.show(siteOf(url) ?: url, inside = true)
+        return try { shut.await(); page.cookies(url) } finally { page.onShut = null; page.close() }
+    }
+
     /** A service's own page to sign in on; its way back is taken before it loads, as nothing is there. */
     suspend fun signIn(name: String, url: String, back: String): String? {
         siteOf(url)?.let { pages.forget(it) }
@@ -285,6 +354,12 @@ class Browsing(
         return try { done.await() } finally { page.onShut = null; page.close() }
     }
 }
+
+/** What passes a site's check, as a request's headers. */
+fun headersOf(cookies: Map<String, String>, agent: String?): Map<String, String>? = buildMap {
+    if (cookies.isNotEmpty()) put("Cookie", cookies.entries.joinToString("; ") { "${it.key}=${it.value}" })
+    agent?.takeIf { it.isNotBlank() }?.let { put("User-Agent", it) }
+}.takeIf { "Cookie" in it }
 
 fun under(u: String, at: String) = u == at || u.startsWith("$at/") || u.startsWith("$at?") || u.startsWith("$at#")
 

@@ -16,6 +16,10 @@ interface Platform {
     var onArrow: ((androidx.compose.ui.focus.FocusDirection) -> Unit)?
         get() = null
         set(_) {}
+    /** A computer: the keys the window got with nothing focused, for the player while it is open (it takes the focus back). */
+    var loose: ((androidx.compose.ui.input.key.KeyEvent) -> Boolean)?
+        get() = null
+        set(_) {}
     /** Where the window's own buttons lie over the page. */
     val topBar: androidx.compose.ui.unit.Dp get() = androidx.compose.ui.unit.Dp(0f)
     /** Little memory: smaller pictures and fewer kept. */
@@ -108,6 +112,8 @@ interface Platform {
     /** How it reaches out, as set. */
     fun network(prefs: Prefs)
     val hasDns: Boolean
+    /** [Prefs.proxy] is put to use here. */
+    val hasProxy: Boolean get() = false
     /** Runs a Nuvio scraper; its answer as JSON. */
     suspend fun nuvio(polyfill: String, code: String, id: String, settings: String, tmdbKey: String, call: String, timeoutMs: Long): String
     /** Runs one call of a SkyStream plugin ([ScriptRunner.sky]); its answer as JSON. */
@@ -119,6 +125,8 @@ interface Platform {
     /** Sites that wait for a person. */
     val checks: List<Check>
     suspend fun openCheck(check: Check): Boolean
+    /** [url]'s page to the person, as an extension's web view with [agent] would load it, until they close it: its cookies then; null where there is no browser. */
+    suspend fun visit(url: String, agent: String?): Map<String, String>? = null
     /** A check drawn in StreamLah's own window while the person answers it (a Mac's). */
     val inside: PageInside? get() = null
     /** The person waits on what the sources find (a video opening), or no longer does: a site's check is shown to them only meanwhile. */
@@ -173,6 +181,8 @@ interface Platform {
     fun pickVideo(onPicked: (name: String, url: String) -> Unit): Boolean = false
     /** Asks for a .torrent file of the person's: its name and bytes. False when nothing here chooses files. */
     fun pickTorrent(onPicked: (name: String, bytes: ByteArray) -> Unit): Boolean = false
+    /** Asks for a file of another app's (a backup, as Mihon's .tachibk) and gives its bytes; [ends], what its name may end in where the picker filters by it. False when nothing here chooses files. */
+    fun pickBytes(ends: Set<String>, onPicked: (bytes: ByteArray) -> Unit): Boolean = false
     /** Asks for a picture from the person's photos (on a computer, a file): its bytes, a GIF as it is. False when nothing here chooses pictures. */
     fun pickPicture(onPicked: (bytes: ByteArray) -> Unit): Boolean = false
     /** Media servers that answer on this network (Jellyfin, Emby, Plex); none where it can't be asked. */
@@ -205,6 +215,8 @@ interface Platform {
     /** Whether a stream's server answers with something to play: a few bytes are asked for. */
     suspend fun reach(stream: Stream): Reach
     @Composable fun Video(player: Player, modifier: Modifier)
+    /** The TVs on this Wi-Fi a video can be cast to; null where this device can't cast. */
+    val caster: Caster? get() = null
     /** Keeps [stream] in the folder [dir], going on from what is there, and returns the file to play. Throws [SaveError].
      *  A file is named as its source names it, else [name] (the title's). */
     suspend fun save(stream: Stream, dir: String, name: String, most: Int, wants: (type: String, language: String) -> Boolean, told: (bytes: Long, total: Long, part: Float) -> Unit): String

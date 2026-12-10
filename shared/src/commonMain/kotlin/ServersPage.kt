@@ -121,7 +121,7 @@ fun ServersPage(nav: Nav) {
         if (s.kind.files) { working = tr("Reading its folders"); val n = store.library.scan(s) { working = tr("Reading its folders: {1} videos", it) }; store.showHome(); said = good(tr("{1} has {2}", s.name, counted(n, "title"))); return@go }
         said = good(if (was != null) tr("{1} is signed in again", s.name) else tr("{1} is added. Choose it as the source on Home", s.name))
     }
-    Box(Modifier.fillMaxSize().ground(), Alignment.TopCenter) { Margins(150.dp, 110.dp) { LazyColumn(Modifier.widthIn(max = 780.dp).fillMaxSize().focusGroup(), list, contentPadding = PaddingValues(edge, 28.dp + barHeight(), edge, 120.dp)) { grouped(10.dp) {
+    Box(Modifier.fillMaxSize().ground(), Alignment.TopCenter) { Margins(150.dp, 110.dp) { val middle = centred(780.dp, edge); LazyColumn(Modifier.fillMaxSize().then(middle.modifier).focusGroup().scrollBar(list), list, contentPadding = PaddingValues(middle.side, 28.dp + barHeight(), middle.side, 120.dp)) { grouped(10.dp) {
         fun head(name: String) = heading(name)
         item { SettingHead(Part.Servers, nav, tr("Play your own collection: from a Jellyfin, Emby or Plex server, or from folders shared on your NAS.")) }
         said?.let { s -> item { Said(s) } }

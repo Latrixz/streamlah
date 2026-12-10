@@ -2,6 +2,7 @@ package com.streamlah
 import kotlinx.serialization.json.*
 import kotlinx.coroutines.*
 import okhttp3.OkHttpClient
+import okhttp3.ResponseBody.Companion.toResponseBody
 import java.io.File
 import kotlin.test.*
 
@@ -80,5 +81,36 @@ class ScriptsTest {
             val r = if (code.isEmpty()) "{\"error\":\"no file\"}" else s.nuvio(poly, spy, x.id, "{}", System.getenv("NUVIO_TMDB") ?: "", nuvioCall("27205", "movie", null, null), 60_000)
             val n = parseNuvioStreams(r, x.name); println("NUVIO ${x.id} ${(System.currentTimeMillis() - t) / 1000}s ${n.size} ${n.map { it.quality }.distinct()} " + if (n.isEmpty()) r.take(if (System.getenv("NUVIO_LOG") != null) 3000 else 90) else n[0].url.take(60))
         } finally { room.release() } } }
+    }
+
+    /** A site behind Cloudflare's check: turned away until a request has what the app's browser got past it with. */
+    private fun guarded(): OkHttpClient = OkHttpClient.Builder().addInterceptor { chain ->
+        val q = chain.request()
+        val through = "cf_clearance=x" in (q.header("Cookie") ?: "") && q.header("User-Agent") == "UA"
+        val b = okhttp3.Response.Builder().request(q).protocol(okhttp3.Protocol.HTTP_1_1).header("Server", "cloudflare")
+        if (through) b.code(200).message("OK").body(("ok " + (q.header("Cookie") ?: "")).toResponseBody(null)).build()
+        else b.code(403).message("Forbidden").header("cf-mitigated", "challenge").body("<html><head><title>Just a moment...</title></head></html>".toResponseBody(null)).build()
+    }.build()
+
+    /** Nuvio's Cloudflare.solve: the headers the app's browser cleared the check with, as Nuvio's own gives them. */
+    @Test fun cloudflareSolve() = runBlocking {
+        val s = Scripts(OkHttpClient()); var asked = ""
+        s.clearance = { u -> asked = u; mapOf("Cookie" to "cf_clearance=x", "User-Agent" to "UA") }
+        val r = s.nuvio(poly, "module.exports={getStreams:async function(){var h=await Cloudflare.solve('https://site.example/a');return [{c:h.Cookie,u:h['User-Agent']}]}}", "t", "{}", "", nuvioCall("1", "movie", null, null), 8000)
+        assertEquals("""{"streams":[{"c":"cf_clearance=x","u":"UA"}]}""", r); assertEquals("https://site.example/a", asked)
+        s.clearance = { null }
+        assertEquals("""{"streams":[{"e":"Cloudflare check not cleared"}]}""", s.nuvio(poly, "module.exports={getStreams:async function(){try{await Cloudflare.solve('https://site.example/');return []}catch(e){return [{e:e.message}]}}}", "t", "{}", "", nuvioCall("1", "movie", null, null), 8000))
+    }
+
+    /** Any request a site's check turns away is made again once the browser has cleared it, and the run's later ones to that site go with it; the cleared header goes before the script's own cookie. */
+    @Test fun clearsChecksOnItsOwn() = runBlocking {
+        val s = Scripts(guarded()); var times = 0
+        s.clearance = { times++; delay(1500); mapOf("Cookie" to "cf_clearance=x", "User-Agent" to "UA") }
+        // The call's own second doesn't run out while the check is cleared.
+        val r = s.nuvio(poly, "module.exports={getStreams:async function(){var a=await fetch('https://www.site.example/a',{headers:{Cookie:'mine=1','User-Agent':'Theirs'}});var b=await fetch('https://www.site.example/b');return [{a:a.status,at:await a.text(),b:b.status}]}}", "t", "{}", "", nuvioCall("1", "movie", null, null), 1000)
+        assertEquals("""{"streams":[{"a":200,"at":"ok cf_clearance=x; mine=1","b":200}]}""", r); assertEquals(1, times)
+        // Where it can't be cleared the script has the site's own answer.
+        s.clearance = { null }
+        assertEquals("""{"streams":[{"a":403}]}""", s.nuvio(poly, "module.exports={getStreams:async function(){var a=await fetch('https://www.site.example/a');return [{a:a.status}]}}", "t", "{}", "", nuvioCall("1", "movie", null, null), 8000))
     }
 }

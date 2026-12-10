@@ -63,7 +63,7 @@ class MpvThumbs(private val mpv: MpvCore) {
         opt("hr-seek", "no"); opt("demuxer-readahead-secs", "0"); opt("demuxer-max-bytes", "128KiB"); opt("demuxer-max-back-bytes", "0"); opt("cache", "no")
         opt("hwdec", "no"); opt("vd-lavc-skiploopfilter", "all"); opt("vd-lavc-fast", "yes"); opt("vd-lavc-threads", "2"); opt("sws-scaler", "fast-bilinear")
         opt("network-timeout", "15"); opt("force-seekable", "yes")
-        opt("demuxer-lavf-o", "allowed_extensions=ALL,http_persistent=0,protocol_whitelist=[file,http,https,tcp,tls,crypto,data]")
+        opt("demuxer-lavf-o", "allowed_extensions=ALL,extension_picky=0,http_persistent=0,protocol_whitelist=[file,http,https,tcp,tls,crypto,data]")
         opt("stream-lavf-o", "reconnect=1,reconnect_streamed=1,reconnect_delay_max=5")
         if (mpv.start { wake.wake() }) drawing = inThread("previews", ::draw)
         listening = inThread("previews-mpv", ::listen)
@@ -89,6 +89,7 @@ class MpvThumbs(private val mpv: MpvCore) {
             mpv.command("change-list", "http-header-fields", "clr", "")
             s.fields.forEach { mpv.command("change-list", "http-header-fields", "append", it) }
             mpv.set("start", if (at > 0) "${at / 1000.0}" else "none")
+            mpv.set("http-proxy", Proxying.forUrl(s.url)?.url ?: "")
             mpv.command("loadfile", s.url, "replace")
         }
     }

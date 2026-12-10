@@ -126,7 +126,7 @@ fun LyricsView(s: Song) {
     val now = if (l.timed) l.lineAt(p.positionMs + 300) else -1
     val list = rememberLazyListState()
     LaunchedEffect(now) { if (now >= 0) list.animateScrollToItem(now, -list.layoutInfo.viewportSize.height / 3) }
-    LazyColumn(Modifier.fillMaxSize(), list, contentPadding = PaddingValues(vertical = 40.dp)) {
+    LazyColumn(Modifier.fillMaxSize().scrollBar(list), list, contentPadding = PaddingValues(vertical = 40.dp)) {
         itemsIndexed(l.lines) { i, (at, words) ->
             val lit = i == now; val past = l.timed && i < now
             // The line sung in full ink, the rest faint; no box around it.

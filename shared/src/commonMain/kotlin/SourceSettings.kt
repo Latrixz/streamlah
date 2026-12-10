@@ -23,8 +23,8 @@ import kotlinx.serialization.json.*
 @Composable
 fun SourceSettingsScreen(s: Screen.SourceSettings, nav: Nav) {
     val store = LocalStore.current; val type = LocalType.current; val wide = LocalWide.current
-    val i = store.saved.installed.firstOrNull { it.key == s.key } ?: return LaunchedEffect(Unit) { nav.pop() }
-    val source = i.sources.firstOrNull { it.id == s.source } ?: i.sources.firstOrNull() ?: return LaunchedEffect(Unit) { nav.pop() }
+    val i = store.saved.installed.firstOrNull { it.key == s.key } ?: return LaunchedEffect(Unit) { nav.leave(s) }
+    val source = i.sources.firstOrNull { it.id == s.source } ?: i.sources.firstOrNull() ?: return LaunchedEffect(Unit) { nav.leave(s) }
     var settings by remember(source.id) { mutableStateOf<List<MangaSetting>?>(null) }
     var error by remember(source.id) { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
@@ -51,7 +51,7 @@ fun SourceSettingsScreen(s: Screen.SourceSettings, nav: Nav) {
             error != null -> Txt(error!!, type.body, Modifier.padding(horizontal = edge, vertical = 20.dp), 3)
             all == null -> Busy(Modifier.padding(horizontal = edge, vertical = 20.dp))
             all.isEmpty() -> Txt(tr("{1} showed no settings", i.info.name), type.body, Modifier.padding(horizontal = edge, vertical = 20.dp))
-            else -> Margins(70.dp, 70.dp) { LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(edge, 8.dp, edge, 100.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            else -> Margins(70.dp, 70.dp) { val barred = androidx.compose.foundation.lazy.rememberLazyListState(); LazyColumn(Modifier.fillMaxSize().scrollBar(barred), barred, contentPadding = PaddingValues(edge, 8.dp, edge, 100.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 fun rows(list: List<MangaSetting>) {
                     for (x in list) when (x.type) {
                         "group" -> { x.title?.let { t -> item { Txt(t, type.row, Modifier.padding(top = 14.dp)) } }; rows(x.items) }

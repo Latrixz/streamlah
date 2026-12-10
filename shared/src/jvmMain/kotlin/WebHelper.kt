@@ -28,7 +28,13 @@ internal class WebHelper(private val scope: CoroutineScope, private val data: Fi
         private set
 
     @Synchronized private fun process(): Process? = process?.takeIf { it.isAlive } ?: program?.let { f -> runCatching {
-        ProcessBuilder(f.path, File(data, "web").path).redirectError(ProcessBuilder.Redirect.DISCARD).start().also { p ->
+        ProcessBuilder(f.path, File(data, "web").path).redirectError(ProcessBuilder.Redirect.DISCARD).apply {
+            // The proxy set in the app: WebView2 is told by its arguments, the Mac's helper reads it itself.
+            Proxying.now?.let { to ->
+                environment()["STREAMLAH_PROXY"] = to.toString()
+                if (windows) environment()["WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS"] = listOfNotNull(environment()["WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS"], "--proxy-server=${to.url} --proxy-bypass-list=${NEARBY_RULES.joinToString(";")}").joinToString(" ")
+            }
+        }.start().also { p ->
             process = p
             Runtime.getRuntime().addShutdownHook(Thread { p.destroy() })
             Thread {
@@ -38,6 +44,8 @@ internal class WebHelper(private val scope: CoroutineScope, private val data: Fi
             }.apply { isDaemon = true }.start()
         }
     }.getOrNull() }
+    /** The proxy changed: the browser running ends, and starts again with it when it is next wanted. */
+    @Synchronized fun proxyChanged() { process?.takeIf { it.isAlive }?.destroy() }
     private fun heard(o: JsonObject) {
         o["n"]?.jsonPrimitive?.intOrNull?.let { waiting.remove(it)?.complete(o["r"]); return }
         val p = pages[o["p"]?.jsonPrimitive?.intOrNull ?: return] ?: return

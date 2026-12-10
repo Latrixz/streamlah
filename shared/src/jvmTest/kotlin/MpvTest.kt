@@ -31,6 +31,24 @@ class MpvTest {
             p.release(); delay(1500)
         }
     }
+    /** LIVEVIDEO=<address>: a live channel (as a playlist names it: HLS, perhaps at an address that doesn't say so) shows a picture and plays on. */
+    @Test fun live() {
+        val url = System.getenv("LIVEVIDEO") ?: return
+        System.setProperty("streamlah.native", File("../desktopApp/native/macos").canonicalPath)
+        val p = mpvVideo(OkHttpClient(), File("/tmp/looks/subs"), 0, false)
+        runBlocking(Dispatchers.Main) {
+            p.size(1280, 720); p.look(Prefs(volume = 0))
+            p.open(Stream("live", url, 0, "M3U8", emptyMap(), false), emptyList(), 0, false, 0)
+            val t0 = System.currentTimeMillis()
+            while (!p.showing && p.failure == null && System.currentTimeMillis() - t0 < 25_000) delay(50)
+            println("live: showing=${p.showing} failure=${p.failure} after ${System.currentTimeMillis() - t0} ms")
+            assertTrue(p.showing, "no picture: ${p.failure}")
+            val at = p.positionMs; delay(10_000)
+            println("live: ${at} -> ${p.positionMs} ms, failure=${p.failure}")
+            assertTrue(p.failure == null && p.positionMs > at + 5_000)
+            p.release(); delay(1500)
+        }
+    }
     /** ASSLOOKS=1: an ASS file's dialogue in the person's style, its placed sign (and the shape behind it) as the file drew it; pictures in /tmp/looks/ass-<mode>.png. */
     @Test fun assLooks() {
         System.getenv("ASSLOOKS") ?: return

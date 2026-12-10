@@ -42,6 +42,8 @@ object EngineLoader {
 
     /** Runs the engine over stdin and stdout, its data in [data]. Manga ([Manga]) is answered beside it, on the same lines. */
     fun run(lib: File, data: String) {
+        // The proxy set in the app, before the engine makes its first client.
+        Proxies.follow(File(data, "proxy.txt"))
         val loader = load(lib)
         Thread.currentThread().contextClassLoader = loader
         val manga = Manga(lib, loader)

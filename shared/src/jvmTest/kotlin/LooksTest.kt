@@ -2,6 +2,7 @@ package com.streamlah
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
+import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.*
@@ -31,7 +32,7 @@ class LooksTest {
     private val scope = CoroutineScope(Dispatchers.Unconfined)
     /** A phone, where the next [look] is one. */
     private var phone = false
-    private class Fake(val real: Platform, val player: Player, tv: Boolean = true) : Platform by real {
+    private class Fake(val real: Platform, val player: Player, tv: Boolean = true, val many: Int = 0) : Platform by real {
         override val isTv = tv
         // As a television's own: a remote's, not the computer's beneath.
         override val keyed get() = isTv
@@ -65,6 +66,7 @@ class LooksTest {
             else if ("/catalog/" in url) """{"metas":[{"id":"tt1","type":"movie","name":"A film"}]}"""
             else if ("aniskip" in url) """{"results":[{"interval":{"startTime":10,"endTime":100},"skipType":"op"},{"interval":{"startTime":1290,"endTime":1428},"skipType":"ed"}]}""" else "{}"
         override suspend fun engine(request: String): String = when {
+            "loadLinks" in request && many > 0 -> """{"id":1,"result":{"links":[${(1..many).joinToString(",") { """{"name":"Server $it","url":"u$it","quality":1080,"type":"M3U8"}""" }}],"subtitles":[]}}"""
             "loadLinks" in request -> """{"id":1,"result":{"links":[{"name":"VidPlay 1080p","url":"u","quality":1080,"type":"M3U8"},{"name":"VidPlay 720p","url":"v","quality":720,"type":"M3U8"}],"subtitles":[]}}"""
             "\"load\"" in request -> """{"id":1,"result":{"name":"One Piece","url":"t","type":"Anime","episodes":[{"name":"a","season":1,"episode":1,"data":"1"},{"name":"b","season":1,"episode":2,"data":"2"},{"name":"c","season":1,"episode":3,"data":"3"}],"syncIds":{"mal":"21"}}}"""
             "loadPlugin" in request -> """{"id":1,"result":{"providers":[{"name":"S","hasMainPage":true,"sections":[]}]}}"""
@@ -84,16 +86,25 @@ class LooksTest {
         override val previewExact = true
         override fun preview(ms: Long) { previewMs = ms }
     }
+    /** How many streams the next [look]'s source gives, where not its two. */
+    private var many = 0
     /** The player the next [look] has, where not a still one. */
     private var next: Player? = null
     /** The size of the next [look]. */
     private var area = 960.dp to 540.dp
     private fun ComposeUiTest.look(name: String, at: Long, more: ComposeUiTest.(Store, Nav) -> Unit = { _, _ -> }, content: @Composable (Store, Nav) -> Unit) {
-        val store = Store(Fake(DesktopPlatform(File("/tmp/none"), File("/tmp/none"), scope), next ?: Still(at), !phone), scope); val nav = Nav(); next = null; val area = area; this@LooksTest.area = 960.dp to 540.dp; phone = false
+        val store = Store(Fake(DesktopPlatform(File("/tmp/none"), File("/tmp/none"), scope), next ?: Still(at), !phone, many), scope); val nav = Nav(); next = null; many = 0; val area = area; this@LooksTest.area = 960.dp to 540.dp; phone = false
         runBlocking { store.start().join(); store.toggleInstall(PluginInfo("P", "P", "u"), Repo("r", "R")).join(); runCatching { store.details(t) } }
         setContent { CompositionLocalProvider(LocalStore provides store, LocalType provides rememberType(), LocalWide provides true) { Box(Modifier.size(area.first, area.second).background(Ink.base)) { content(store, nav) } } }
         waitForIdle(); more(store, nav); waitForIdle()
         System.getenv("LOOKS")?.let { dir -> File(dir).mkdirs(); val png = org.jetbrains.skia.Image.makeFromBitmap(onRoot().captureToImage().asSkiaBitmap()).encodeToData()!!.bytes; File(dir, "$name.png").writeBytes(png) }
+    }
+    /** The player's controls brought up as a person would, as they stay away when it starts to play: the mouse moving (a computer's, or one on a television). */
+    private fun ComposeUiTest.wake() {
+        // Once it plays: the controls going away gives the player the keys.
+        waitUntil(timeoutMillis = 8000) { onAllNodes(isFocused()).fetchSemanticsNodes().isNotEmpty() }; Thread.sleep(300); waitForIdle()
+        onRoot().performMouseInput { moveTo(center); moveTo(center + androidx.compose.ui.geometry.Offset(4f, 4f)) }
+        waitForIdle()
     }
     /** A chip under the mouse in Library's first row, beneath My list and Downloads: its ring, 6dp outside it, shows above it too, not cut where the two slide. */
     @Test fun chipRingWhole() = runComposeUiTest { look("library-chip-hover", 0, { s, _ ->
@@ -117,27 +128,139 @@ class LooksTest {
         onNodeWithText("Pirate Hunter").assertExists(); onNodeWithText("S1 E2").assertExists()
         if (System.getenv("LOOKS") != null) repeat(10) { Thread.sleep(100); mainClock.advanceTimeBy(100); waitForIdle() }
     }) { store, nav -> if (store.ready && store.sources.isNotEmpty()) PlayerScreen(remember { Screen.Play(t, eps.map { it.copy(plot = "Luffy meets Zoro, a swordsman the navy has tied up in its yard, and asks him to join his crew. Captain Morgan's son has other plans.") }, 1, 0) }, nav) } }
+    /** Android's player: not playing a moment while it loads where a seek went, though it is to play. */
+    private class Loads(val s: Still) : Player by s { override val going = true; override fun seekExactly(ms: Long) = seekTo(ms); override fun seekTo(ms: Long) { s.seekTo(ms); s.playing = false; Thread { Thread.sleep(300); s.playing = true }.start() } }
+    /** A seek with the controls away (left or right) shows the line of time alone and its time, not the controls: while playing (the loading after it brings nothing up) and from the paused screen. */
+    @Test fun seekGlance() {
+        for (paused in listOf(false, true)) runComposeUiTest {
+            mainClock.autoAdvance = true; val still = Still(300_000).also { it.playing = !paused }; next = if (paused) still else Loads(still)
+            look("player-seek-glance-${if (paused) "paused" else "playing"}", 300_000, { _, _ ->
+                fun up() = onAllNodesWithText("One Piece").fetchSemanticsNodes().isNotEmpty()
+                if (paused) waitUntil(timeoutMillis = 15_000) { onAllNodesWithText("You're watching").fetchSemanticsNodes().isNotEmpty() }
+                else { waitUntil(timeoutMillis = 8000) { still.showing && onAllNodes(isFocused()).fetchSemanticsNodes().isNotEmpty() }; repeat(5) { Thread.sleep(100); waitForIdle(); assertFalse(up(), "The controls came up as it began to play") } }
+                for (i in 1..2) {
+                    onNode(isFocused()).performKeyInput { pressKey(androidx.compose.ui.input.key.Key.DirectionRight) }
+                    waitUntil(timeoutMillis = 3000) { onAllNodesWithText("/  23:50", substring = true).fetchSemanticsNodes().isNotEmpty() }
+                    repeat(12) { Thread.sleep(100); waitForIdle(); assertFalse(up(), "The controls came up with seek $i"); assertTrue(onAllNodesWithText("You're watching").fetchSemanticsNodes().isEmpty()) }
+                    runCatching { waitUntil(timeoutMillis = 3000) { still.positionMs == 300_000L + i * 10_000 } }.onFailure { fail("Seek $i: at ${still.positionMs}") }
+                }
+            }) { store, nav -> if (store.ready && store.sources.isNotEmpty()) PlayerScreen(remember { Screen.Play(t, eps, 1, 0) }, nav) }
+        }
+    }
     /** The mouse over the line of time: a picture of that moment above it, and its time. */
-    @Test fun preview() = runComposeUiTest { mainClock.autoAdvance = true; val p = Previewed(600_000); next = p; look("player-preview", 600_000, { _, _ ->
-        waitUntil(timeoutMillis = 8000) { onAllNodesWithText("One Piece").fetchSemanticsNodes().isNotEmpty() }
+    @Test fun preview() = runComposeUiTest { mainClock.autoAdvance = true; val p = Previewed(600_000); next = p; look("player-preview", 600_000, { s, _ ->
+        wake(); waitUntil(timeoutMillis = 8000) { onAllNodesWithText("One Piece").fetchSemanticsNodes().isNotEmpty() }
         onRoot().performMouseInput { moveTo(androidx.compose.ui.geometry.Offset(width * .3f, height - 200f)); for (y in (height - 200)..(height - 40) step 4) moveTo(androidx.compose.ui.geometry.Offset(width * .3f, y.toFloat())) }
         waitUntil(timeoutMillis = 4000) { p.previewMs >= 0 }
         onRoot().performMouseInput { moveTo(androidx.compose.ui.geometry.Offset(width * .3f, height * 463f / 540)) }
         waitUntil(timeoutMillis = 4000) { abs(p.previewMs - 1_430_000 * .3) < 60_000 }
     }) { store, nav -> if (store.ready && store.sources.isNotEmpty()) PlayerScreen(remember { Screen.Play(t, eps, 1, 0) }, nav) } }
     @Test fun credits() = runComposeUiTest { look("player-credits", 1_300_000, { _, _ -> waitUntil(timeoutMillis = 8000) { onAllNodesWithText("Next").fetchSemanticsNodes().isNotEmpty() } }) { store, nav -> if (store.ready && store.sources.isNotEmpty()) PlayerScreen(remember { Screen.Play(t, eps, 1, 0) }, nav) } }
+    /** The controls over a playing video: each thing to choose by its name in one bar below, on a phone lying down in a long language and a short one, and on a computer. */
+    @Test fun playerBar() { for (lang in listOf("en", "ta", "zh", "desk")) runComposeUiTest {
+        mainClock.autoAdvance = true
+        val desk = lang == "desk"; val l = if (desk) "en" else lang
+        runBlocking { Lang.use(l) }; if (!desk) { area = 844.dp to 390.dp; phone = true }
+        look("player-bar-$lang", 300_000, { s, _ -> runBlocking { Lang.use(l) }; wake(); waitUntil(timeoutMillis = 8000) { onAllNodesWithText(tr("Streams")).fetchSemanticsNodes().isNotEmpty() }
+            onNodeWithText(tr("Subtitles")).assertExists(); onNodeWithText(tr("Episodes")).assertExists()
+        }) { store, nav -> if (store.ready && store.sources.isNotEmpty()) PlayerScreen(remember { Screen.Play(t, eps, 1, 0) }, nav) }
+    }; runBlocking { Lang.use("en") } }
+    /** A computer's space plays and pauses after a click on the controls left the focus on a button, and after the controls hid with it. */
+    @Test fun spaceAfterClick() = runComposeUiTest {
+        // It begins paused, as the controls stay away when it begins to play.
+        mainClock.autoAdvance = true; val still = Still(300_000).also { it.playing = false }; next = still; phone = true  // not a television: a computer's mouse and keys
+        look("player-space-after-click", 300_000, { _, _ ->
+            fun up() = onAllNodesWithText("One Piece").fetchSemanticsNodes().isNotEmpty()
+            fun space() = onAllNodes(isRoot())[0].performKeyInput { pressKey(androidx.compose.ui.input.key.Key.Spacebar) }
+            waitUntil(timeoutMillis = 8000) { up() }
+            // Played with a click on its button, which keeps the focus; the space pauses, and plays again.
+            onNodeWithContentDescription(tr("Play")).performMouseInput { click(center) }; waitForIdle()
+            assertTrue(still.playing, "The click didn't play")
+            space(); waitForIdle(); assertFalse(still.playing, "Space after a click didn't pause")
+            space(); waitForIdle(); assertTrue(still.playing, "Space after a click didn't play")
+            // The controls hide as it plays, with the button that had the focus.
+            waitUntil(timeoutMillis = 8000) { !up() }
+            space(); waitForIdle(); assertFalse(still.playing, "Space with the controls away didn't pause")
+        }) { store, nav -> if (store.ready && store.sources.isNotEmpty()) PlayerScreen(remember { Screen.Play(t, eps, 1, 0) }, nav) }
+    }
+    /** While one opens, with the streams turned off (Settings → Player): the title's picture alone, no streams nor words. */
+    @Test fun openingBare() = runComposeUiTest {
+        mainClock.autoAdvance = true; next = Still(0, loads = false); phone = true; many = 20
+        look("player-opening-bare", 0, { s, _ ->
+            s.setPrefs { it.copy(openingStreams = false) }; mainClock.advanceTimeBy(1500); waitForIdle()
+            assertTrue(onAllNodesWithText("Server 1").fetchSemanticsNodes().isEmpty(), "The streams showed")
+            assertTrue(onAllNodesWithText(t.name).fetchSemanticsNodes().isEmpty(), "The title's name showed")
+        }) { store, nav -> if (store.ready && store.sources.isNotEmpty()) PlayerScreen(remember { Screen.Play(t, eps, 1, 0) }, nav) }
+    }
+    /** Many streams while one opens, on a computer: the wheel goes down the list to the last of them, not the sound (as two users asked); so does a finger on a phone. */
+    @Test fun openingScrolls() = runComposeUiTest {
+        mainClock.autoAdvance = true; next = Still(0, loads = false); phone = true; many = 20
+        look("player-opening-scrolled", 0, { _, _ ->
+            waitUntil(timeoutMillis = 8000) { onAllNodesWithText("Server 1").fetchSemanticsNodes().isNotEmpty() }
+            onNodeWithText("Server 20").assertDoesNotExist()
+            // Where the list is, wherever it goes as it scrolls.
+            val at = onNodeWithText("Server 2").fetchSemanticsNode().boundsInRoot.center
+            fun last() = onAllNodesWithText("Server 20").fetchSemanticsNodes().isNotEmpty()
+            repeat(40) { if (!last()) { onAllNodes(isRoot())[0].performMouseInput { moveTo(at); scroll(3f) }; waitForIdle() } }
+            assertTrue(last(), "The wheel didn't go down the streams")
+            assertTrue(onAllNodes(hasText("Volume", substring = true)).fetchSemanticsNodes().isEmpty(), "The wheel changed the sound")
+            onAllNodes(isRoot())[0].performMouseInput { moveTo(androidx.compose.ui.geometry.Offset(5f, 5f)) }; waitForIdle(); mainClock.advanceTimeBy(500); waitForIdle()
+        }) { store, nav -> if (store.ready && store.sources.isNotEmpty()) PlayerScreen(remember { Screen.Play(t, eps, 1, 0) }, nav) }
+    }
+    /** The same from the paused screen's details: a click plays (as a user did, on Windows), then the space pauses. */
+    @Test fun spaceAfterResting() = runComposeUiTest {
+        mainClock.autoAdvance = true; val still = Still(300_000).also { it.playing = false }; next = still; phone = true
+        look("player-space-after-resting", 300_000, { _, _ ->
+            fun space() = onAllNodes(isRoot())[0].performKeyInput { pressKey(androidx.compose.ui.input.key.Key.Spacebar) }
+            waitUntil(timeoutMillis = 15_000) { onAllNodesWithText("You're watching").fetchSemanticsNodes().isNotEmpty() }
+            onAllNodes(isRoot())[0].performMouseInput { click(center) }; waitForIdle(); mainClock.advanceTimeBy(600); waitForIdle()
+            assertTrue(still.playing, "The click didn't play")
+            space(); waitForIdle(); assertFalse(still.playing, "Space after the paused screen didn't pause")
+        }) { store, nav -> if (store.ready && store.sources.isNotEmpty()) PlayerScreen(remember { Screen.Play(t, eps, 1, 0) }, nav) }
+    }
+    /** One of the cast on a phone: their picture beside their name, born when (and their age) and where, a few lines of their story (More for the rest), then their films and their shows, a row each. */
+    @Test fun personPage() { for (lang in listOf("en", "ta", "zh")) runComposeUiTest {
+        area = 390.dp to 844.dp; phone = true
+        val works = Page((1..4).map { Title("Film $it", "movie/$it", TMDB, null, null, "Movie", 2000 + it, 7.4) } + (1..3).map { Title("Show $it", "tv/$it", TMDB, null, null, "TvSeries", 2010 + it) }, false)
+        val story = "Matthew Paige Damon is an American actor, film producer, and screenwriter. Ranked among Forbes' most bankable stars, the films in which they have appeared have collectively earned over \$3.88 billion at the North American box office. ".repeat(3)
+        look("person-$lang", 0, { _, _ -> runBlocking { Lang.use(lang) }; repeat(3) { Thread.sleep(50); waitForIdle() }
+            onNodeWithText(tr("Biography")).assertExists(); onNodeWithText(tr("October"), substring = true).assertExists(); onNodeWithText(tr("More")).assertExists()
+            onNodeWithText(said(tr("Movies"))).assertExists(); onNodeWithText("IMDb").assertExists(); onAllNodesWithText("2001  ★ 7.4")[0].assertExists()
+            // The shows have a row of their own, beneath the films'.
+            onAllNodes(hasScrollToKeyAction())[0].performScrollToKey("shows"); waitForIdle()
+            onNodeWithText(said(tr("Shows"))).assertExists(); assertTrue(onAllNodesWithText("Film 1").fetchSemanticsNodes().none { it.boundsInRoot.top > onNodeWithText(said(tr("Shows"))).fetchSemanticsNode().boundsInRoot.top })
+        }) { _, n ->
+            CompositionLocalProvider(LocalWide provides false) {
+                PersonScreen(remember { Screen.PersonOf(Person("Matt Damon", null, null), Pager(CoroutineScope(Dispatchers.Unconfined), works) { works }) { About(null, "Acting", "1970-10-08", null, "Cambridge, Massachusetts, USA", story, "https://www.themoviedb.org/person/1892", "https://www.imdb.com/name/nm0000354/") } }, n)
+            }
+        }
+    }; runBlocking { Lang.use("en") } }
     /** Explore's search on a phone: what was searched before, then what was found, in a long language and a short one. */
     @Test fun exploreFind() { for (lang in listOf("en", "ta", "zh")) runComposeUiTest {
         runBlocking { Lang.use(lang) }; area = 390.dp to 800.dp; phone = true
         val found = Page((1..7).map { Title("Interstellar $it", "movie/$it", TMDB, null, null, "Movie", 2014) }, false)
         look("explore-find-$lang", 0, { s, _ -> runBlocking { Lang.use(lang) }; s.searched("frieren"); s.searched("interstellar"); waitForIdle(); onNodeWithText(tr("Searched before")).assertExists(); onNodeWithText("frieren").assertExists() }) { s, n ->
-            val f = remember { Screen.ExploreFind(false) }
+            val f = remember { Screen.ExploreFind(Exploring.Films) }
             ExploreFindScreen(f, n)
         }
         area = 390.dp to 800.dp; phone = true
         look("explore-found-$lang", 0, { _, _ -> runBlocking { Lang.use(lang) }; waitForIdle(); assertTrue(onAllNodesWithText("Interstellar 1").fetchSemanticsNodes().isNotEmpty()) }) { s, n ->
-            val f = remember { Screen.ExploreFind(true).also { it.query.edit { append("interstellar") }; it.asked = "interstellar"; it.pager = Pager(CoroutineScope(Dispatchers.Unconfined), found) { found } } }
+            val f = remember { Screen.ExploreFind(Exploring.Manga).also { it.query.edit { append("interstellar") }; it.asked = "interstellar"; it.pager = Pager(CoroutineScope(Dispatchers.Unconfined), found) { found } } }
             ExploreFindScreen(f, n)
+        }
+    }; runBlocking { Lang.use("en") } }
+    /** Explore on a phone with Manga chosen: its three tabs at the top in a long language and a short one, the search and filters still beside them. */
+    @Test fun exploreTabs() { for (lang in listOf("en", "ta", "zh")) runComposeUiTest {
+        runBlocking { Lang.use(lang) }; area = 390.dp to 800.dp; phone = true
+        look("explore-tabs-$lang", 0, { _, _ -> runBlocking { Lang.use(lang) }; waitForIdle()
+            // The category is chosen on Home's button: no tabs of its own, its filters first.
+            assertTrue(onAllNodesWithText(tr("Films & shows")).fetchSemanticsNodes().isEmpty())
+            mainClock.advanceTimeBy(2000); waitForIdle()
+            val name = onNodeWithText(Media.Manga.label).fetchSemanticsNode().boundsInRoot
+            assertTrue(name.left >= 0f, "$name")
+        }) { s, n ->
+            LaunchedEffect(Unit) { s.useMedia(Media.Manga) }
+            CompositionLocalProvider(LocalWide provides false) { ExploreScreen(n) }
         }
     }; runBlocking { Lang.use("en") } }
     /** Settings, Downloads on a computer: which folder they are kept in, its path, and to open it, in a long language and a short one, narrow. */
@@ -176,9 +299,10 @@ class LooksTest {
             CompositionLocalProvider(LocalWide provides wide) { Box(Modifier.fillMaxSize()) { n.sheet?.let { SheetPanel(it, n, Modifier) } } }
         }
     }; runBlocking { Lang.use("en") } }
-    @Test fun liveTv() { for (lang in listOf("en", "ta", "zh")) runComposeUiTest {
+    /** Live TV's row and page on a phone; round channels (Settings, Live TV) too, in Tamil and Chinese as well, for their names under the circles. */
+    @Test fun liveTv() { for ((lang, round) in listOf("en" to false, "ta" to false, "zh" to false, "en" to true, "ta" to true, "zh" to true)) runComposeUiTest {
         runBlocking { Lang.use(lang) }; area = 390.dp to 800.dp; phone = true
-        look("live-$lang", 0, { s, _ -> runBlocking { Lang.use(lang); assertEquals(counted(6, "channel"), s.live.add("https://tv/list.m3u")); s.live.load(); repeat(20) { if (!s.live.loading) return@repeat; Thread.sleep(50) } }; waitForIdle(); assertEquals(2, onAllNodesWithText(tr("Live TV")).fetchSemanticsNodes().size)
+        look("live-$lang" + if (round) "-round" else "", 0, { s, _ -> runBlocking { Lang.use(lang); if (round) s.setPrefs { it.copy(liveRound = true) }; assertEquals(counted(6, "channel"), s.live.add("https://tv/list.m3u")); s.live.load(); repeat(20) { if (!s.live.loading) return@repeat; Thread.sleep(50) } }; waitForIdle(); assertEquals(2, onAllNodesWithText(tr("Live TV")).fetchSemanticsNodes().size)
             // The page, worked out away from the screen's thread, has come: the channel in the row and in the grid, and the groups.
             waitUntil(timeoutMillis = 5000) { onAllNodesWithText("CNN Headlines").fetchSemanticsNodes().size == 2 }; onNodeWithText("News").assertExists() }) { _, nav ->
             Column { LiveRow(nav, 20.dp); Box(Modifier.weight(1f)) { LiveScreen(remember { Screen.LiveChannels() }, nav) } }
@@ -284,6 +408,25 @@ class LooksTest {
             assertEquals(before[0], after.last(), after.toString())
         }) { _, nav -> Column { LiveRow(nav, 20.dp) } }
     }
+    /** Held and dragged on without lifting, as on a phone: the finger carries the channel along (the row doesn't scroll under it), and to the end past the edge. */
+    @Test fun liveHoldAndDrag() = runComposeUiTest {
+        area = 390.dp to 400.dp; phone = true
+        look("live-hold-drag", 0, { s, _ ->
+            runBlocking { s.live.add("https://tv/list.m3u"); repeat(40) { if (!s.live.loading && s.live.channels.isNotEmpty()) return@repeat; Thread.sleep(50) } }; waitForIdle()
+            val before = s.live.row().map { it.title.name }
+            onNodeWithText(before[0]).performTouchInput {
+                down(androidx.compose.ui.geometry.Offset(centerX, -60f)); advanceEventTime(viewConfiguration.longPressTimeoutMillis + 100)
+                repeat(12) { moveBy(androidx.compose.ui.geometry.Offset(25f, 0f)) }
+                repeat(90) { moveBy(androidx.compose.ui.geometry.Offset(0.01f, 0f), 32) }
+                up()
+            }
+            waitForIdle()
+            onNodeWithText(tr("Drag it into place, or use the arrows")).assertExists()
+            onNodeWithText(tr("Done")).performClick(); waitForIdle()
+            val after = s.prefs.livePinned.map { k -> s.live.channels.first { it.title.key == k }.title.name }
+            assertEquals(before[0], after.last(), after.toString())
+        }) { _, nav -> Column { LiveRow(nav, 20.dp) } }
+    }
     @Test fun settings() = runComposeUiTest { look("settings", 0) { _, nav -> SettingsScreen(nav) } }
     /** The groups of lines on a phone, dark and light. */
     @Test fun settingsPhone() { for (room in listOf(Room.Ink, Room.Light)) runComposeUiTest {
@@ -338,6 +481,17 @@ class LooksTest {
         runComposeUiTest { look("link", 0) { _, nav -> Box(Modifier.fillMaxSize()) { LinkPanel("Telegram", "https://t.me/csasian") {} } } } }
     @Test fun settingPages() { for (x in Part.entries) runComposeUiTest { look("settings-${x.name}", 0) { _, nav -> SettingPage(x, nav) } } }
     private suspend fun fill(s: Store) { s.addRepo("CSasian").join(); s.addRepo("megarepo").join(); s.addRepo("https://x.y/phisher").join(); for (r in s.saved.repos.take(2)) s.toggleInstall(r.plugins[0], r).join(); s.addAddon("stremio://v3-cinemeta.strem.io/manifest.json").join() }
+    /** Check sources with one marked not working as it was used: said at the top with Remove them, which asks first; in a long language and a short one, on a phone too. */
+    @Test fun checkRemoves() { for (lang in listOf("en", "ta", "zh")) for (narrow in listOf(false, true)) runComposeUiTest {
+        runBlocking { Lang.use(lang) }; if (narrow) { area = 390.dp to 800.dp; phone = true }
+        look("check-sources-$lang${if (narrow) "-phone" else ""}", 0, { s, nav ->
+            runBlocking { Lang.use(lang) }
+            val src = s.checkable.first(); runOnIdle { s.checks[src.id] = Store.SourceCheck(Store.Health.Broken, tr("It failed while in use: {1}", "HTTP 404"), at = s.platform.now()) }; waitForIdle()
+            assertTrue(s.resting(src.id))
+            onNodeWithText(tr("Remove them")).performClick(); waitForIdle()
+            assertEquals(tr("Remove {1}?", src.name), nav.sheet!!.title)
+        }) { s, nav -> CompositionLocalProvider(LocalWide provides !narrow) { SourceCheckScreen(nav) } }
+    }; runBlocking { Lang.use("en") } }
     @Test fun extensions() = runComposeUiTest { look("extensions", 0, { s, _ -> runBlocking { fill(s) } }) { _, nav -> ExtensionsScreen(remember { Screen.Extensions(Kind.CloudStream) }, nav) } }
     /** Discover, wide and on a phone, in a long language and a short one: the lists read, a card each, Install at hand. */
     @Test fun discover() { for (lang in listOf("en", "ta", "zh")) for (narrow in listOf(false, true)) runComposeUiTest {
@@ -570,6 +724,33 @@ class LooksTest {
         s.opened(t, eps[1]); assertEquals(2, s.progress(t)!!.number); assertEquals(0, s.progress(t)!!.positionMs); assertEquals(2, s.keepWatching().size)
         s.setPrefs { it.copy(history = false) }; s.opened(t.copy(url = "third"), eps[0]); assertEquals(2, s.keepWatching().size)
     }
+    /** An anime watched while in Movies: the note says where it waits, once; going there turns Home to Anime. A film says nothing. */
+    @Test fun elsewhere() = runBlocking<Unit> {
+        val fake = Fake(DesktopPlatform(File("/tmp/none"), File("/tmp/none"), scope), Still(0)); val s = Store(fake, scope); s.start().join()
+        val a = t.copy(url = "away", source = "Nowhere/x"); val f = t.copy(url = "film", source = "Nowhere/x", type = "Movie")
+        assertEquals(Media.Films, s.prefs.mediaNow)
+        s.opened(f, eps[0]); s.leftPlayer(f); assertNull(s.elsewhere)
+        s.opened(a, eps[0]); s.leftPlayer(a); assertEquals(Media.Anime, s.elsewhere?.second); assertEquals("away", s.elsewhere?.first?.title?.url)
+        // Once a title.
+        s.elsewhere = null; s.leftPlayer(a); assertNull(s.elsewhere)
+        // Not to a category put away.
+        s.hideMedia(Media.Anime, true); s.opened(a.copy(url = "away2"), eps[0]); s.leftPlayer(a.copy(url = "away2")); assertNull(s.elsewhere); s.hideMedia(Media.Anime, false)
+        val nav = Nav(); nav.push(Screen.DetailsOf(a)); s.elsewhere = s.keepWatching()[0] to Media.Anime
+        nav.goTo(s, Media.Anime, a); assertEquals(Media.Anime, s.prefs.mediaNow); assertTrue(nav.stack.isEmpty()); assertEquals(Tab.Home, nav.tab); assertNull(s.elsewhere)
+    }
+    /** The note and Keep watching's card for another category, on a phone, in a long language and a short one. */
+    @Test fun elsewhereLooks() { for (lang in listOf("en", "ta", "zh")) runComposeUiTest {
+        runBlocking { Lang.use(lang) }; area = 390.dp to 420.dp; phone = true
+        val p = Progress(t.copy(name = "Frieren"), "1", "a", 400_000, 1_430_000, 0, 1, 4, null)
+        look("elsewhere-$lang", 0, { s, _ -> runBlocking { Lang.use(lang) }; s.elsewhere = p to Media.Anime; waitForIdle()
+            onNodeWithText(tr("{1} continues in {2}", "Frieren", Media.Anime.label)).assertExists(); onNodeWithText(tr("Go there")).assertExists()
+            onNodeWithText(tr("{1} more in {2}", 2, Media.Anime.label)).assertExists() }) { s, n ->
+            Box(Modifier.fillMaxSize()) {
+                Row(Modifier.padding(20.dp), Arrangement.spacedBy(14.dp)) { WatchCard(p, 190.dp, 0, Modifier, {}, {}) {}; AwayCard(Media.Anime, listOf(p, p), 142.dp, 107.dp, Modifier) {} }
+                Elsewhere(s, n, Modifier.align(androidx.compose.ui.Alignment.BottomCenter))
+            }
+        }
+    }; runBlocking { Lang.use("en") } }
     private fun playing(loads: Boolean): Int { var n = -1; runComposeUiTest {
         val store = Store(Fake(DesktopPlatform(File("/tmp/none"), File("/tmp/none"), scope), Still(40_000, loads)), scope); val nav = Nav()
         runBlocking { store.start().join(); store.toggleInstall(PluginInfo("P", "P", "u"), Repo("r", "R")).join() }
@@ -739,7 +920,7 @@ class LooksTest {
             for (c in 0 until 12 + parts.size + kinds.size + 4) runComposeUiTest { look("unsaid", 0, { _, _ -> gather() }) { s, n ->
                 when {
                     c == 0 -> SettingsScreen(n); c == 1 -> PlayerSettings(n); c == 2 -> SyncPage(n); c == 3 -> TrackersPage(n); c == 4 -> App(s); c == 5 -> ProfilesScreen(n); c == 6 -> EditProfile(null, n)
-                    c == 7 -> ExploreScreen(n); c == 8 -> LibraryScreen(n); c == 9 -> SearchScreen(n); c == 10 -> SourcePicker(n); c == 11 -> ExploreFindScreen(remember { Screen.ExploreFind(false) }, n)
+                    c == 7 -> ExploreScreen(n); c == 8 -> LibraryScreen(n); c == 9 -> SearchScreen(n); c == 10 -> SourcePicker(n); c == 11 -> ExploreFindScreen(remember { Screen.ExploreFind(Exploring.Films) }, n)
                     c < 12 + parts.size -> SettingPage(parts[c - 12], n)
                     c < 12 + parts.size + kinds.size -> ExtensionsScreen(remember { Screen.Extensions(kinds[c - 12 - parts.size]) }, n)
                     c == 12 + parts.size + kinds.size -> ExtensionsScreen(remember { Screen.Extensions() }, n)
@@ -836,6 +1017,10 @@ class LooksTest {
         assertEquals(StreamFace("PenguPlay", "68.4 GB", listOf("4K", "DV", "HDR10+", "MKV", "REMUX"), listOf("4KHDHub", "R2", "The Odyssey (2026)"), 2160), streamFace(names[1]))
         assertEquals(StreamFace("Torrentio", "2.1 GB", listOf("1080p", "H.264"), listOf("The.Odyssey.2026.1080p.WEB-DL.x264", "👤 120"), 1080), streamFace(names[2]))
         assertEquals(StreamFace("Server 2", null, emptyList(), emptyList()), streamFace(names[3]))
+        // CineStream's names, in mathematical bold: read as the letters they are, not as marks.
+        assertEquals("Torrentio", streamFace("𝗧𝗼𝗿𝗿𝗲𝗻𝘁𝗶𝗼 🧲 | 👤 266 ⬆️ | IMAX 🏟️ | HEVC ⚡ | 𝟭𝟬𝟴𝟬p").head)
+        assertEquals("MoviesDrive [Hub-Cloud[FSL Server]]", streamFace("𝗠𝗼𝘃𝗶𝗲𝘀𝗗𝗿𝗶𝘃𝗲 [Hub-Cloud[FSL Server]]\nWEB-DL ☁️ | HEVC ⚡ | Dolby Atmos 🌌").head)
+        assertEquals(1080, streamFace("𝗧𝗼𝗿𝗿𝗲𝗻𝘁𝗶𝗼 | 𝟭𝟬𝟴𝟬p").height)
         for (room in listOf(Room.Ink, Room.Light)) runComposeUiTest {
             area = 390.dp to 800.dp; phone = true; Ink.use(Prefs(room = room))
             look("stream-sheet${if (room.light) "-light" else ""}", 0) { _, nav -> val sheet = remember { Sheet("Which stream?", null, names.map { it to {} }, streams = true, held = { null }) }; nav.sheet = sheet; Box(Modifier.fillMaxSize()) { SheetPanel(sheet, nav, Modifier) } }
@@ -877,6 +1062,75 @@ class LooksTest {
                 nav.sheet = sheet; Box(Modifier.fillMaxSize()) { SheetPanel(sheet, nav, Modifier) }
             }
         } } finally { runBlocking { Lang.use("en") } }
+        Ink.use(Prefs())
+    }
+    /**
+     * A long list of streams from several sources: what gave them as tabs with their counts, the quality switch and the
+     * Filters button; one quality chosen with filters set, each shown to take away; and the panel of filters. Tamil's and
+     * Chinese too, and a television's.
+     */
+    @Test fun streamBar() {
+        val all = listOf(
+            "PenguPlay" to "🐧 PenguPlay 4K • 4KHDHub · R2 • MKV • REMUX • HDR10+ • DV • 💾 68.4 GB • 🇬🇧 English",
+            "PenguPlay" to "🐧 PenguPlay 4K • 2Peckle • BluRay • HEVC • HDR • 💾 22.0 GB • Hindi",
+            "CNCVerse · Main" to "CNCVerse 4K • WEB-DL • HDR10 • DV • Multi • 💾 8.4 GB",
+            "CNCVerse · Main" to "CNCVerse 1080p • WEB-DL • x264 • Multi • 💾 2.6 GB",
+            "Torrentio" to "Torrentio 1080p The.Odyssey.2026.1080p.WEB-DL.x264 👤 120 💾 2.1 GB 🇬🇧",
+            "Torrentio" to "Torrentio 720p The.Odyssey.2026.720p.WEB.x264 👤 44 💾 1.1 GB 🇮🇹",
+            "PenguPlay" to "🐧 PenguPlay 1080p • HubCloud • WEB-DL • Hindi • 💾 1.6 GB",
+            "Knaben" to "Knaben 1080p The.Odyssey.2026.1080p.BluRay.x265 💾 4.2 GB",
+        )
+        val streams = all.mapIndexed { i, (from, name) -> Stream(name, "https://x/$i", 0, if (from == "Torrentio") TORRENT else "VIDEO", emptyMap(), false, from = from) }
+        try { for (code in listOf("en", "ta", "zh", "tv")) for (step in listOf("bar", "chosen", "filters")) runComposeUiTest {
+            val tv = code == "tv"
+            if (!tv) { area = 390.dp to 800.dp; phone = true }
+            Ink.use(Prefs(room = if (code == "en" || tv) Room.Ink else Room.Light))
+            look("stream-bar-$code-$step", 0, { _, _ ->
+                runBlocking { Lang.use(if (tv) "en" else code) }; waitForIdle()
+                assertTrue(onAllNodesWithText("Torrentio").fetchSemanticsNodes().isNotEmpty()); onNodeWithContentDescription(tr("Filters")).assertExists()
+                if (step == "chosen") {
+                    onAllNodesWithText("4K")[0].performClick(); waitForIdle()
+                    onNodeWithContentDescription(tr("Filters")).performClick(); waitForIdle()
+                    // Each row opened, one at a time, and a choice made in it.
+                    for ((row, w) in listOf(tr("Sort") to tr("Biggest first"), tr("Language") to tr("Multi-language"), tr("Picture") to "Dolby Vision")) {
+                        onAllNodes(hasScrollAction())[0].performScrollToNode(hasText(row)); onNodeWithText(row).performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.OnClick); waitForIdle(); onAllNodes(hasScrollAction())[0].performScrollToNode(hasText(w)); onNodeWithText(w).performClick(); waitForIdle()
+                    }
+                    onNodeWithText(tr("Show streams ({1})", 1)).assertExists().performClick(); waitForIdle()
+                    onNodeWithText(tr("Streams shown: {1} of {2}", 1, 8)).assertExists(); onNodeWithText(tr("Clear all")).assertExists()
+                    onNodeWithText("8.4 GB").assertExists(); onNodeWithText("68.4 GB").assertDoesNotExist()
+                }
+                if (step == "filters") { onNodeWithContentDescription(tr("Filters")).performClick(); waitForIdle(); onNodeWithText(tr("Release type")).assertExists(); onNodeWithText(tr("2 to 10 GB")).assertDoesNotExist(); onNodeWithText(tr("Size")).performClick(); waitForIdle(); onNodeWithText(tr("2 to 10 GB")).assertExists(); onNodeWithText(tr("Size")).performMouseInput { moveTo(center) }; waitForIdle(); mainClock.advanceTimeBy(500); waitForIdle(); onNodeWithText(tr("Show streams ({1})", 8)).assertExists() }
+            }) { _, nav ->
+                val actions = remember { streams.map { it.name to {} } }
+                val sheet = remember { Sheet(tr("Which stream?"), null, actions, streams = true, held = { null }, stream = { streams.getOrNull(it) }) }
+                nav.sheet = sheet; Box(Modifier.fillMaxSize()) { SheetPanel(sheet, nav, Modifier) }
+            }
+        } } finally { runBlocking { Lang.use("en") } }
+        Ink.use(Prefs())
+    }
+    /** Streams still being asked for: the blob beside the words, the two found so far beneath, already narrowed. */
+    @Test fun streamAsking() = runComposeUiTest {
+        area = 390.dp to 800.dp; phone = true; Ink.use(Prefs())
+        val streams = listOf(Stream("PenguPlay 1080p 💾 2.3 GB", "https://x/1", 0, "VIDEO", emptyMap(), false, from = "PenguPlay"), Stream("Torrentio 720p 💾 1.2 GB", "https://x/2", 0, TORRENT, emptyMap(), false, from = "Torrentio"))
+        look("stream-asking", 0, { _, _ ->
+            onNodeWithText("Asking for its streams").assertExists(); onNodeWithContentDescription("Filters").assertExists(); onNodeWithText("Torrentio").assertExists()
+            // A quality under the mouse: its ring whole above it, not cut where the row scrolls.
+            val q = onAllNodesWithText("1080p")[0]
+            q.performMouseInput { moveTo(center) }; waitForIdle(); mainClock.advanceTimeBy(500); waitForIdle()
+            val b = q.fetchSemanticsNode().boundsInRoot
+            val img = onRoot().captureToImage().asSkiaBitmap()
+            // The option is 34dp high around its word, side by side with the others: its ring within it, 1.5dp in from its top and its left.
+            fun green(x: Int, y: Int) = img.getColor(x, y).let { c -> val g = (c shr 8) and 0xFF; val bl = c and 0xFF; g > 50 && g > bl + 25 }
+            val top = (b.center.y - (17 - 1.5f) * density.density).toInt(); val x = b.center.x.toInt()
+            assertTrue(green(x, top), "No ring above 1080p at $x,$top")
+            // Its left side whole, beside "Any": found within a few points left of the word.
+            val mid = b.center.y.toInt(); val left = (b.left - 12 * density.density).toInt()
+            assertTrue((left..b.left.toInt()).any { green(it, mid) }, "No ring left of 1080p")
+        }) { _, nav ->
+            val actions = remember { streams.map { it.name to {} } }
+            val sheet = remember { Sheet("Which stream?", "Asking for its streams", actions, coming = { true }, streams = true, held = { null }, stream = { streams.getOrNull(it) }) }
+            nav.sheet = sheet; Box(Modifier.fillMaxSize()) { SheetPanel(sheet, nav, Modifier) }
+        }
         Ink.use(Prefs())
     }
     /** A phone's tabs in each way, on Dark and on Glass; Adaptive once more after the page went down. */
@@ -923,7 +1177,7 @@ class LooksTest {
         look("rail-${room.name}-$code", 0, { s, _ ->
             runBlocking { fill(s) }; s.setPrefs { it.copy(room = room, language = code) }; repeat(6) { Thread.sleep(60); waitForIdle() }
             onRoot().performMouseInput { moveTo(androidx.compose.ui.geometry.Offset(if (code == "ar") width - 38.dp.toPx() else 38.dp.toPx(), 320.dp.toPx())) }; repeat(6) { Thread.sleep(60); waitForIdle() }
-            onNodeWithText(Tab.Music.label).assertExists()
+            onNodeWithText(Tab.Explore.label).assertExists()
             // The name is a window of its own: drawn onto the page where it lies, then the mouse goes so the page is one again.
             System.getenv("LOOKS")?.let { dir ->
                 val roots = onAllNodes(isRoot()).fetchSemanticsNodes(); val all = onAllNodes(isRoot())
@@ -936,6 +1190,40 @@ class LooksTest {
             onAllNodes(isRoot())[0].performMouseInput { moveTo(androidx.compose.ui.geometry.Offset(500.dp.toPx(), 600.dp.toPx())) }; repeat(6) { Thread.sleep(60); waitForIdle() }
         }) { s, _ -> App(s) }
     }; runBlocking { Lang.use("en") }; Ink.use(Prefs()) }
+    /** The categories over Home: on a phone above its tabs, in a long language too, and beside the rail in a window; Home's button says the one in use. */
+    @Test fun mediaSwitcher() { for ((small, code) in listOf(true to "en", true to "ta", false to "en")) runComposeUiTest {
+        area = if (small) 390.dp to 800.dp else 1100.dp to 640.dp; phone = small
+        look("media-${if (small) "phone" else "wide"}-$code", 0, { s, _ ->
+            runBlocking { fill(s) }; s.setPrefs { it.copy(dock = Dock.Expanded, room = Room.Glass, language = code) }; waitForIdle()
+            if (small) onNodeWithText(Media.Films.shortLabel).assertExists()
+            shownNav!!.mediaOpen = true; repeat(12) { Thread.sleep(80); waitForIdle() }
+            onNodeWithText(Media.Anime.label).assertExists(); onNodeWithText(Media.Novels.label).assertExists()
+        }) { s, _ -> App(s) }
+    }; runBlocking { Lang.use("en") }; Ink.use(Prefs()) }
+    /** In Music the bar has no Explore, which has nothing of music; in another category it is back. */
+    @Test fun noExploreInMusic() = runComposeUiTest {
+        area = 390.dp to 800.dp; phone = true
+        look("music-bar", 0, { s, _ ->
+            runBlocking { fill(s) }; s.setPrefs { it.copy(dock = Dock.Expanded) }; s.useMedia(Media.Music); repeat(6) { Thread.sleep(60); waitForIdle() }
+            assertTrue(onAllNodesWithText(Tab.Explore.label).fetchSemanticsNodes().isEmpty())
+            s.useMedia(Media.Anime); repeat(6) { Thread.sleep(60); waitForIdle() }
+            assertTrue(onAllNodesWithText(Tab.Explore.label).fetchSemanticsNodes().isNotEmpty())
+        }) { s, _ -> App(s) }
+    }
+    /** My list opens on the category in use, anime alone in Anime; All shows the rest beside it. */
+    @Test fun libraryByCategory() = runComposeUiTest {
+        look("library-anime", 0, { s, _ ->
+            fun seen(name: String) = onAllNodesWithText(name).fetchSemanticsNodes().isNotEmpty()
+            assertTrue(seen("Frieren")); assertFalse(seen("Moonlit Harbour"))
+            onNodeWithText(tr("All")).performClick(); waitForIdle(); assertTrue(seen("Moonlit Harbour"))
+        }) { s, n ->
+            LaunchedEffect(Unit) {
+                s.toggleSaved(Title("Moonlit Harbour", "/m", "x/Kisskh", type = "AsianDrama")); s.toggleSaved(Title("Frieren", "/f", "x/HiAnime", type = "Anime"))
+                s.setPrefs { it.copy(media = Media.Anime) }
+            }
+            if (s.prefs.media == Media.Anime) LibraryScreen(n)
+        }
+    }
     /** Names on the tabs in a long language and a short one. */
     @Test fun dockWords() { for (code in listOf("ta", "zh")) runComposeUiTest {
         area = 390.dp to 800.dp; phone = true
@@ -956,9 +1244,14 @@ class LooksTest {
     @Test fun light() { for ((n, r) in listOf("light" to Room.Light, "pink" to Room.Pink)) for (what in listOf("title", "settings", "cards")) runComposeUiTest {
         Ink.use(Prefs(room = r, accent = if (r == Room.Pink) Accent.Pink else Accent.Lime))
         look("$n-$what", 0) { s, nav -> when (what) { "title" -> DetailsScreen(remember { Screen.DetailsOf(t).also { it.details = many(78) } }, nav); "settings" -> PlayerSettings(nav); else -> Column(Modifier.padding(24.dp), Arrangement.spacedBy(16.dp)) {
-            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) { CategoryTile("Movies", 0) {}; CategoryTile("电视剧", 1) {}; Chip("All", true) {}; Chip("Korean", false) {}; Button("Watch", Icons.play, Look.Primary) {}; Button("My list", Icons.plus) {} }
+            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) { CategoryTile("Movies") {}; CategoryTile("电视剧") {}; Chip("All", true) {}; Chip("Korean", false) {}; Button("Watch", Icons.play, Look.Primary) {}; Button("My list", Icons.plus) {} }
             Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) { PosterCard(t, 112.dp) {}; WatchCard(Progress(t, "1", "a", 400_000, 1_430_000, 0, null, 3, null), 206.dp, 0, Modifier, {}, {}) {}; WatchCard(Progress(t, "1", "a", 0, 0, 0, null, 4, null, newEpisode = true), 206.dp, 0, Modifier, {}, {}) {}; WatchCard(Progress(t, "1", "a", 9, 10, 0, null, 4, null, caughtUp = true), 206.dp, 0, Modifier, {}, {}) {} } } } } }
         Ink.use(Prefs()) }
+    /** Categories: each with the picture of what it is about beside its name, in one row. */
+    @Test fun categoryTiles() = runComposeUiTest { look("categories", 0) { _, _ -> Column(Modifier.padding(24.dp), Arrangement.spacedBy(12.dp)) {
+        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) { for (n in listOf("Asian Dramas", "Movies", "Anime", "Hollywood", "Short dramas")) CategoryTile(n) {} }
+        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) { for (n in listOf("Romance", "Horror", "Trending", "Documentaries", "综艺", "A-Z")) CategoryTile(n) {} }
+    } } }
     @Test fun themes() { assertEquals(Room.Ink, Room.System.resolved(true)); assertEquals(Room.Light, Room.System.resolved(false)); Ink.use(Prefs(room = Room.Pink), night = true); assertFalse(Ink.light); Ink.use(Prefs(room = Room.Pink)); assertTrue(Ink.light); Ink.use(Prefs()) }
     @Test fun nuvioScreens() { runComposeUiTest { look("extensions-nuvio", 0, { s, _ -> runBlocking { fill(s); s.addNuvio("nuvio://n.b").join() } }) { _, nav -> ExtensionsScreen(remember { Screen.Extensions(Kind.Nuvio) }, nav) } }
         runComposeUiTest { look("nuvio-list", 0, { s, _ -> runBlocking { s.addNuvio("n.b").join() } }) { s, nav -> if (s.saved.nuvio.isNotEmpty()) NuvioScreen(remember { Screen.InNuvio(s.saved.nuvio[0].url) }, nav) } }
@@ -1017,10 +1310,59 @@ class LooksTest {
             onRoot().performMouseInput { moveTo(androidx.compose.ui.geometry.Offset(width - 6f, height - 4f)); press(); release() }; waitForIdle(); mainClock.advanceTimeBy(1000); waitForIdle()
             assertTrue(list.firstVisibleItemIndex > dragged, "paged from $dragged to ${list.firstVisibleItemIndex}")
             onRoot().performMouseInput { moveTo(androidx.compose.ui.geometry.Offset(width - 6f, height * .7f)) }; waitForIdle()
-        }) { _, _ -> list = androidx.compose.foundation.lazy.rememberLazyListState(); Box(Modifier.fillMaxSize()) {
-            androidx.compose.foundation.lazy.LazyColumn(Modifier.fillMaxSize(), list) { items(100) { Txt("Row $it", LocalType.current.body, Modifier.padding(16.dp)) } }
-            ScrollBar(list)
-        } } }
+        }) { _, _ -> list = androidx.compose.foundation.lazy.rememberLazyListState()
+            androidx.compose.foundation.lazy.LazyColumn(Modifier.fillMaxSize().scrollBar(list), list) { items(100) { Txt("Row $it", LocalType.current.body, Modifier.padding(16.dp)) } }
+        } }
+    /** In a wide window every page's scroll bar is at the window's right edge, not at the side of a column in the middle. */
+    @Test fun scrollBarsAtTheEdge() {
+        val pages: List<Pair<String, @Composable (Nav) -> Unit>> = listOf<Pair<String, @Composable (Nav) -> Unit>>(
+            "Settings" to { SettingsScreen(it) }, "Search" to { SearchScreen(it) }, "Home" to { HomeScreen(it) }, "Library" to { LibraryScreen(it) },
+            "Downloads" to { DownloadsScreen(it) }, "Explore" to { ExploreScreen(it) }, "Extensions" to { ExtensionsScreen(Screen.Extensions(), it) },
+            "Check sources" to { SourceCheckScreen(it) }, "Pick a source" to { SourcePicker(it) }, "Play a link" to { PlayLinkPage(it) }, "Me" to { ProfilePage(it) },
+            "Edit profile" to { EditProfile(null, it) }, "Countries" to { LiveCountriesScreen(Screen.LiveCountries(), it) },
+        ) + Part.entries.map { part -> part.word to @Composable { nav: Nav -> SettingPage(part, nav) } }
+        val wrong = ArrayList<String>(); val checked = LinkedHashSet<String>()
+        for ((name, page) in pages) runComposeUiTest { mainClock.autoAdvance = true
+            val seen = HashMap<Any, Pair<androidx.compose.ui.layout.LayoutCoordinates, androidx.compose.foundation.gestures.ScrollableState>>(); scrollBarsAt = seen
+            area = 1400.dp to 280.dp
+            try { look("edge-" + name, 0, { s, _ -> runBlocking { fill(s) }; waitForIdle(); mainClock.advanceTimeBy(1000); waitForIdle()
+                val across = onRoot().fetchSemanticsNode().size.width
+                for ((c, st) in seen.values) if (c.isAttached && reachOf(st) != null) { checked += name; val r = c.boundsInWindow(); if (r.right < across - 1) wrong += "$name: ends at ${r.right} of $across" }
+            }) { _, nav -> page(nav) } } finally { scrollBarsAt = null }
+        }
+        assertTrue(wrong.isEmpty(), wrong.joinToString("\n")); println("scroll bars checked on: " + checked.joinToString())
+    }
+    /** A page that scrolls has one too, and it stays in sight where the person chose. */
+    @Test fun scrollBarOfPage() = runComposeUiTest { mainClock.autoAdvance = true; lateinit var page: androidx.compose.foundation.ScrollState
+        look("scrollbar-page", 0, { s, _ ->
+            s.setPrefs { it.copy(scrollBars = true) }; waitForIdle()
+            onRoot().performMouseInput { moveTo(androidx.compose.ui.geometry.Offset(width - 6f, 20f)); press(); moveTo(androidx.compose.ui.geometry.Offset(width - 6f, height * .5f)); release() }; waitForIdle()
+            assertTrue(page.value > page.maxValue / 4, "dragged to ${page.value} of ${page.maxValue}")
+            onRoot().performMouseInput { moveTo(androidx.compose.ui.geometry.Offset(width / 2f, height / 2f)) }; mainClock.advanceTimeBy(3000); waitForIdle()
+            // At rest: the thumb's line at the right edge, lighter than the ground, only while it is chosen.
+            fun seen(): Boolean { val img = onRoot().captureToImage().asSkiaBitmap(); val x = img.width - (4.5f * density.density).toInt()
+                return (0 until img.height).any { y -> ((img.getColor(x, y) shr 16) and 0xFF) > ((img.getColor(x - 30, y) shr 16) and 0xFF) + 20 } }
+            assertTrue(seen(), "always shown")
+            s.setPrefs { it.copy(scrollBars = false) }; mainClock.advanceTimeBy(3000); waitForIdle(); assertFalse(seen(), "hidden at rest")
+            s.setPrefs { it.copy(scrollBars = true) }; mainClock.advanceTimeBy(3000); waitForIdle()
+        }) { _, _ -> page = androidx.compose.foundation.rememberScrollState()
+            Column(Modifier.fillMaxSize().scrolls(page)) { repeat(100) { Txt("Line $it", LocalType.current.body, Modifier.padding(16.dp)) } }
+        } }
+    /** A computer's Enter in the search: the search is made, and what was suggested goes and stays gone (it came back as the window gave the box its focus again). */
+    @Test fun enterSearches() = runComposeUiTest { phone = true; area = 960.dp to 540.dp; look("search-enter", 0, { s, nav ->
+        runBlocking { fill(s) }; s.searched("Teachers")
+        waitUntil(timeoutMillis = 5000) { onAllNodes(isFocused()).fetchSemanticsNodes().isNotEmpty() }
+        onNode(isFocused()).performTextInput("teach"); mainClock.advanceTimeBy(700); waitForIdle()
+        onNodeWithText("Teachers").assertExists()
+        onNode(isFocused()).performKeyInput { pressKey(androidx.compose.ui.input.key.Key.Enter) }
+        repeat(30) { mainClock.advanceTimeBy(100); waitForIdle() }
+        assertEquals("teach", s.finder.query)
+        onNodeWithText("Teachers").assertDoesNotExist()
+        // The box keeps the focus, so the window has nothing to give back to it; typing on brings the card back.
+        onNode(hasSetTextAction() and isFocused()).assertExists()
+        onNode(isFocused()).performTextInput("er"); mainClock.advanceTimeBy(700); waitForIdle()
+        onNodeWithText("Teachers").assertExists()
+    }) { _, nav -> SearchScreen(nav) } }
     @Test fun search() { runComposeUiTest { Ink.use(Prefs(room = Room.Pink, accent = Accent.Pink)); look("search-pink", 0, { s, nav -> runBlocking { fill(s) }; nav.query.edit { replace(0, length, "teach") }; mainClock.advanceTimeBy(700); waitForIdle(); onRoot().performKeyInput { pressKey(androidx.compose.ui.input.key.Key.DirectionDown) }; waitForIdle() }) { _, nav -> SearchScreen(nav) }; Ink.use(Prefs()) }
         runComposeUiTest { look("search-empty", 0, { s, _ -> runBlocking { fill(s) }; for (x in listOf("庆余年", "Squid Game", "Teach You a Lesson")) s.searched(x) }) { _, nav -> SearchScreen(nav) } }
         runComposeUiTest { look("search-typed", 0, { s, nav -> runBlocking { fill(s) }; s.searched("teacher of the year"); s.opened(t.copy(name = "Teach Me Tonight"), eps[0]); nav.query.edit { replace(0, length, "teach") }; mainClock.advanceTimeBy(700); waitForIdle(); onNodeWithText("Teach You a Lesson").assertExists(); onNodeWithText("Keep watching").assertExists(); onRoot().performKeyInput { pressKey(androidx.compose.ui.input.key.Key.DirectionDown) }; waitForIdle() }) { _, nav -> SearchScreen(nav) } }

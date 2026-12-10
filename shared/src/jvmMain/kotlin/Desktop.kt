@@ -68,12 +68,24 @@ internal fun computerPlaces(os: String, home: File, own: File, chosen: List<Stri
 class DesktopPlatform(private val dir: File, private val engineJars: File, private val scope: CoroutineScope) : Platform {
     override val isTv = false
     override val lowMemory = false
+    // Before the first client is made: each keeps the way to a proxy there was then.
+    init { Proxies.install() }
     private val http = OkHttpClient()
     private var mirror = false
     private fun by(url: String) = if (mirror) mirrored(url) else url
-    override fun network(prefs: Prefs) { mirror = prefs.mirror }
+    override fun network(prefs: Prefs) {
+        mirror = prefs.mirror
+        val to = proxyAt(prefs.proxy)
+        if (proxyTold && to == Proxying.now) return
+        val was = proxyTold; proxyTold = true; Proxying.now = to
+        // The engine follows the file as it changes; the browser is started again with it, where it runs.
+        Proxies.write(File(dir, "engine/proxy.txt"), to)
+        if (was) web.proxyChanged()
+    }
+    private var proxyTold = false
     override val hasDns = false
-    internal val scripts by lazy { Scripts(http) }
+    override val hasProxy = true
+    internal val scripts by lazy { Scripts(http).also { it.clearance = browsing::clear; it.captcha = browsing::captcha } }
     override suspend fun sky(setup: List<String>, code: String, call: String, timeoutMs: Long) = scripts.sky(setup, code, call, timeoutMs)
     override suspend fun readBytes(path: String) = withContext(Dispatchers.IO) { File(path).takeIf { it.isFile }?.readBytes() }
     override suspend fun nuvio(polyfill: String, code: String, id: String, settings: String, tmdbKey: String, call: String, timeoutMs: Long) = scripts.nuvio(polyfill, code, id, settings, tmdbKey, call, timeoutMs)
@@ -82,6 +94,7 @@ class DesktopPlatform(private val dir: File, private val engineJars: File, priva
     private val browsing = Browsing(web, scope, ::now) { method, params -> runCatching { Json.parseToJsonElement(engine(buildJsonObject { put("id", 1); put("method", method); put("params", params) }.toString())).jsonObject }.getOrNull() }
     override val checks: List<Check> get() = browsing.waiting
     override suspend fun openCheck(check: Check) = browsing.show(check)
+    override suspend fun visit(url: String, agent: String?) = browsing.visit(url, agent)
     override val inside get() = web.inside
     override fun personWaits(on: Boolean) = browsing.personWaits(on)
     override suspend fun send(url: String, headers: Map<String, String>, body: String?, method: String?) = withContext(Dispatchers.IO) {
@@ -167,6 +180,7 @@ class DesktopPlatform(private val dir: File, private val engineJars: File, priva
         return (o["result"] ?: o["error"]?.let { e -> buildJsonObject { put("error", (e as? JsonObject)?.get("message") ?: e) } })?.toString()
     }
     private val saver by lazy { Saver(http) { null } }
+    override val caster: Caster? by lazy { DesktopCaster(CastRelay { saver.clientFor(it) }) }
     private suspend fun relay(url: String, headers: Map<String, String>, of: String, always: Boolean = false) = engineRelay(::engine, url, headers, of, always)
     override suspend fun save(stream: Stream, dir: String, name: String, most: Int, wants: (String, String) -> Boolean, told: (Long, Long, Float) -> Unit) =
         saver.save(relay(stream.url, requestHeaders(stream.headers, emptyMap(), AGENT), stream.url) ?: stream.url, stream.type == "M3U8", requestHeaders(stream.headers, emptyMap(), AGENT), java.io.File(dir), name, most, 4, wants, told).path
@@ -379,7 +393,9 @@ class DesktopPlatform(private val dir: File, private val engineJars: File, priva
     override suspend fun update(url: String, told: (Float) -> Unit): String? = withContext(Dispatchers.IO) {
         if (onLinux) return@withContext updateAppImage(url, told)
         val self = ProcessHandle.current().info().command().orElse("")
-        val home = if (onMac) self.substringBefore("/Contents/MacOS/", "").takeIf { it.endsWith(".app") } else java.io.File(self).parentFile?.takeIf { java.io.File(it, "StreamLah.exe").exists() }?.path
+        // Windows: only a folder that is StreamLah's own as it was unpacked (its exe, app\StreamLah.cfg and runtime) is updated.
+        val home = if (onMac) self.substringBefore("/Contents/MacOS/", "").takeIf { it.endsWith(".app") }
+            else java.io.File(self).parentFile?.takeIf { java.io.File(it, "StreamLah.exe").isFile && java.io.File(it, "app/StreamLah.cfg").isFile && java.io.File(it, "runtime").isDirectory }?.path
         if (home.isNullOrEmpty()) return@withContext cantUpdateHere()
         if (!java.io.File(home).parentFile.canWrite()) return@withContext cantWriteHere()
         val work = java.io.File(System.getProperty("java.io.tmpdir"), "streamlah-update").apply { deleteRecursively(); mkdirs() }
@@ -407,7 +423,15 @@ mv "$home" "$home.old" && /usr/bin/ditto "${app.path}" "$home" && rm -rf "$home.
         } else {
             val app = out.listFiles()?.firstOrNull { java.io.File(it, "StreamLah.exe").exists() } ?: return@withContext tr("The update didn't download")
             val script = java.io.File(work, "swap.cmd")
-            script.writeText("@echo off\r\n:wait\r\ntasklist /FI \"PID eq $pid\" | find \"$pid\" >nul && (timeout /t 1 /nobreak >nul & goto wait)\r\nrobocopy \"${app.path}\" \"$home\" /MIR /XF \"Uninstall StreamLah.exe\" /NFL /NDL /NJH /NJS /NP >nul\r\nstart \"\" \"$home\\StreamLah.exe\"\r\n")
+            // Only the app's own parts are replaced (app, runtime, the exe): never the folder as a whole, which a person may
+            // have unpacked into one holding other things (their downloads, AppData, StreamLah's own data), and a mirror of it
+            // would delete all of those.
+            val copy = "/MIR /R:20 /W:1 /NFL /NDL /NJH /NJS /NP >nul"
+            script.writeText("@echo off\r\n:wait\r\ntasklist /FI \"PID eq $pid\" | find \"$pid\" >nul && (timeout /t 1 /nobreak >nul & goto wait)\r\n" +
+                "robocopy \"${app.path}\\app\" \"$home\\app\" $copy\r\n" +
+                "robocopy \"${app.path}\\runtime\" \"$home\\runtime\" $copy\r\n" +
+                "copy /y \"${app.path}\\StreamLah.exe\" \"$home\\StreamLah.exe\" >nul\r\n" +
+                "start \"\" \"$home\\StreamLah.exe\"\r\n")
             ProcessBuilder("cmd", "/c", "start", "\"\"", "/min", script.path).start()
         }
         delay(400)
@@ -489,6 +513,16 @@ mv "$home" "$home.old" && /usr/bin/ditto "${app.path}" "$home" && rm -rf "$home.
         }
         return true
     }
+    override fun pickBytes(ends: Set<String>, onPicked: (ByteArray) -> Unit): Boolean {
+        javax.swing.SwingUtilities.invokeLater {
+            val d = java.awt.FileDialog(null as java.awt.Frame?, "", java.awt.FileDialog.LOAD)
+            if (ends.isNotEmpty()) d.setFilenameFilter { _, n -> ends.any { n.endsWith(it, true) } }
+            d.isVisible = true
+            val f = d.file?.let { File(d.directory, it) }
+            if (f != null && f.isFile && f.length() in 1 until 200_000_000) { val b = f.readBytes(); scope.launch { onPicked(b) } }
+        }
+        return true
+    }
     override fun pickPicture(onPicked: (ByteArray) -> Unit): Boolean {
         javax.swing.SwingUtilities.invokeLater {
             val d = java.awt.FileDialog(null as java.awt.Frame?, "", java.awt.FileDialog.LOAD)
@@ -554,6 +588,7 @@ mv "$home" "$home.old" && /usr/bin/ditto "${app.path}" "$home" && rm -rf "$home.
     override fun toggleFull() { full = !full }
     override var keyed by mutableStateOf(false)
     override var onArrow: ((androidx.compose.ui.focus.FocusDirection) -> Unit)? = null
+    override var loose: ((androidx.compose.ui.input.key.KeyEvent) -> Boolean)? = null
     override var topBar by mutableStateOf(androidx.compose.ui.unit.Dp(0f))
     private val soundFile get() = File(dir, "sound")
     private var loudness by mutableFloatStateOf(runCatching { File(dir, "sound").readText().toFloat() }.getOrDefault(1f).coerceIn(0f, 1f))

@@ -2,6 +2,10 @@ package com.streamlah
 
 import androidx.compose.ui.graphics.drawscope.scale
 import kotlin.math.abs
+import kotlin.math.PI
+import kotlin.math.cos
+import kotlin.math.sin
+import androidx.compose.ui.graphics.Path
 import kotlinx.coroutines.delay
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
@@ -30,6 +34,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.composed
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.focus.*
@@ -54,6 +59,7 @@ import androidx.compose.animation.core.animateDecay
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.layout.onPlaced
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
@@ -215,7 +221,7 @@ fun rememberAheadGrid() = androidx.compose.foundation.lazy.grid.rememberLazyGrid
 
 @Composable
 fun Icon(v: ImageVector, size: Dp = 22.dp, tint: Color = Ink.ivory, modifier: Modifier = Modifier) =
-    Image(rememberVectorPainter(v), null, (if ((v === Icons.back || v === Icons.forward) && androidx.compose.ui.platform.LocalLayoutDirection.current == androidx.compose.ui.unit.LayoutDirection.Rtl) modifier.scale(-1f, 1f) else modifier).size(size), colorFilter = ColorFilter.tint(tint))
+    Image(rememberVectorPainter(v), null, (if ((v === Icons.back || v === Icons.forward || v === PlayerIcons.back) && androidx.compose.ui.platform.LocalLayoutDirection.current == androidx.compose.ui.unit.LayoutDirection.Rtl) modifier.scale(-1f, 1f) else modifier).size(size), colorFilter = ColorFilter.tint(tint))
 
 private val arrivals = kotlinx.coroutines.sync.Mutex()
 
@@ -390,14 +396,15 @@ fun BackBar(nav: Nav, list: androidx.compose.foundation.lazy.LazyListState, end:
     val side = if (LocalWide.current) 8.dp else 14.dp
     Box(Modifier.fillMaxWidth().headShade(list, 20.dp, 200.dp)) {
         BackKey(nav, Modifier.clearOfTop().padding(start = side, top = 12.dp, bottom = 4.dp))
-        end(Modifier.align(Alignment.TopEnd).clearOfTop().padding(end = side, top = 12.dp, bottom = 4.dp))
+        end(Modifier.align(Alignment.TopEnd).clearOfTop().windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.End)).padding(end = side, top = 12.dp, bottom = 4.dp))
     }
 }
 
-/** Back, where there is no remote or key for it. */
+/** Back, where there is no remote or key for it. Clear of the side a phone on its side has its camera and rounded corner on:
+ *  there, it sat half off the glass, and was hard to press. */
 @Composable
 fun BackKey(nav: Nav, modifier: Modifier = Modifier, onBack: (() -> Unit)? = null) {
-    if (!LocalStore.current.platform.isTv) Box(modifier.pressable(20.dp) { onBack?.invoke() ?: nav.pop() }.size(40.dp).background(Ink.raised, RoundedCornerShape(20.dp)), Alignment.Center) { Icon(Icons.back, 18.dp, Ink.ivory) }
+    if (!LocalStore.current.platform.isTv) Box(modifier.windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Start)).pressable(20.dp) { onBack?.invoke() ?: nav.pop() }.size(40.dp).background(Ink.raised, RoundedCornerShape(20.dp)), Alignment.Center) { Icon(Icons.back, 18.dp, Ink.ivory) }
 }
 
 /** What a page is called, with the way back. */
@@ -495,7 +502,15 @@ fun typeName(t: String) = when (t) {
 
 /** How wide a poster is: a computer is looked at from nearer than a TV, but its window is measured in more and smaller points. */
 @Composable
-fun cardWidth(row: Boolean = false): Dp = if (LocalStore.current.platform.hasWindow) (if (LocalWide.current) 180.dp else 136.dp) else if (row && !LocalWide.current) 118.dp else 112.dp
+fun cardWidth(row: Boolean = false, /** The one source whose titles these are, for its own size. */ source: String? = null): Dp =
+    (if (LocalStore.current.platform.hasWindow) (if (LocalWide.current) 180.dp else 136.dp) else if (row && !LocalWide.current) 118.dp else 112.dp) * (LocalStore.current.prefs.posterSize / 100f) * sourceScale(source)
+
+/** How big a source's posters are beside the others' ([Prefs.posterSizes]). */
+@Composable
+fun sourceScale(source: String?): Float = source?.let { LocalStore.current.prefs.posterSizes[it] }?.let { it / 100f } ?: 1f
+
+/** The sizes posters can be, in hundredths. */
+val posterSizes = listOf(70, 80, 90, 100, 115, 130, 150)
 
 /** Whether a picture is wider than tall, by its address: once known, a row is laid out right from its first frame. */
 object Shapes {
@@ -533,6 +548,8 @@ fun TitleRow(name: String, items: List<Title>, cardW: Dp, edge: Dp, onFocus: (Ti
             // At the right edge, so a remote moving up and down the rows passes it by.
             if (onAll != null) Row(Modifier.pressable(16.dp, onClick = onAll).padding(horizontal = 10.dp, vertical = 6.dp), Arrangement.spacedBy(4.dp), Alignment.CenterVertically) { Txt(tr("View more"), type.small); Icon(Icons.forward, 14.dp, Ink.mute) }
         }
+        // A row of one source's titles is as big as that source's are.
+        val one = items.firstOrNull()?.source?.takeIf { s -> items.all { it.source == s } }; val cardW = cardW * sourceScale(one)
         val across = Shapes.of(items.firstOrNull()); val w = if (across) wideCard(cardW) else cardW; val tall = if (across) .5625f else 1.5f
         Sideways(state, cardW * .75f) { Margins(edge, edge) { LazyRow(
             Modifier.focusRestorer(first ?: FocusRequester.Default).focusGroup(), state,
@@ -549,16 +566,38 @@ fun TitleRow(name: String, items: List<Title>, cardW: Dp, edge: Dp, onFocus: (Ti
 }
 
 @Composable
-fun Busy(modifier: Modifier = Modifier, on: Color = Ink.pandan, off: Color = Ink.line, width: Dp = 54.dp, dot: Dp = 5.dp) {
-    // Three ink dots; the only animation that runs while waiting.
-    val phase = androidx.compose.animation.core.rememberInfiniteTransition().run {
-        val v = this.animateFloat(0f, 3f, androidx.compose.animation.core.infiniteRepeatable(androidx.compose.animation.core.tween(900, easing = androidx.compose.animation.core.LinearEasing)))
-        v
-    }
-    Canvas(modifier.size(width, dot * 2.8f)) {
-        for (i in 0..2) drawCircle(if (phase.value.toInt() == i) on else off, dot.toPx(), Offset(size.width * (i + .5f) / 3, size.height / 2))
+fun Busy(modifier: Modifier = Modifier, on: Color = Ink.pandan, width: Dp = 54.dp, blob: Dp = 26.dp) {
+    // A blob that turns and changes shape, one to the next; the only animation that runs while waiting.
+    // Drawn as big as the smaller side of its box allows, so a caller's size(18.dp) makes it small.
+    val phase = androidx.compose.animation.core.rememberInfiniteTransition().animateFloat(
+        0f, BLOBS.size.toFloat(), androidx.compose.animation.core.infiniteRepeatable(androidx.compose.animation.core.tween(BLOBS.size * 700, easing = androidx.compose.animation.core.LinearEasing)),
+    )
+    val path = remember { Path() }
+    Canvas(modifier.size(width, blob)) {
+        val p = phase.value; val k = p.toInt() % BLOBS.size; val f = p - p.toInt()
+        // Each shape holds a moment, then turns into the next, easing in and out.
+        val m = ((f - .35f) / .65f).coerceIn(0f, 1f).let { it * it * (3 - 2 * it) }
+        val from = BLOBS[k]; val to = BLOBS[(k + 1) % BLOBS.size]
+        val turn = (p * 40f + (k + m) * 90f) * (PI / 180).toFloat()
+        val r = minOf(size.width, size.height) / 2; val c = center
+        path.reset()
+        val steps = 96
+        for (i in 0..steps) {
+            val a = i * 2 * PI.toFloat() / steps
+            val d = from.at(a) * (1 - m) + to.at(a) * m
+            val x = c.x + r * d * cos(a + turn); val y = c.y + r * d * sin(a + turn)
+            if (i == 0) path.moveTo(x, y) else path.lineTo(x, y)
+        }
+        path.close()
+        drawPath(path, on)
     }
 }
+
+/** The shapes [Busy] goes through: [lobes] bumps around it, [depth] how deep. Never more than 1 from the middle. */
+private class Blob(val lobes: Int, val depth: Float) {
+    fun at(a: Float) = (1 + depth * cos(lobes * a)) / (1 + abs(depth))
+}
+private val BLOBS = listOf(Blob(10, .09f), Blob(9, .12f), Blob(5, .07f), Blob(2, .28f), Blob(8, .06f), Blob(4, .16f), Blob(2, .14f))
 
 /** A placeholder where something will be. Still on small boxes; elsewhere it breathes, redrawn and never recomposed. */
 @Composable
@@ -670,14 +709,23 @@ fun Margins(before: Dp, after: Dp, content: @Composable () -> Unit) {
     CompositionLocalProvider(androidx.compose.foundation.gestures.LocalBringIntoViewSpec provides spec, content = content)
 }
 
-private val tints = listOf(0xFF1F3A2E, 0xFF3A2430, 0xFF22304A, 0xFF40331C, 0xFF2E2547, 0xFF1C3C42, 0xFF452822, 0xFF303A1C).map { Color(it) }
-
+/** A category of a source: what it is about as a small coloured picture, its name beside it. [label] is the source's own word, for the picture. */
 @Composable
-fun CategoryTile(name: String, index: Int, modifier: Modifier = Modifier, onClick: () -> Unit) {
+fun CategoryTile(name: String, label: String = name, modifier: Modifier = Modifier, onClick: () -> Unit) {
     val type = LocalType.current
+    val mark = remember(label, Labels.meant) { markOf(label) }
+    val round = RoundedCornerShape(16.dp); val badge = RoundedCornerShape(11.dp)
     // As wide as its name: names run from two characters to three words.
-    Box(modifier.pressable(14.dp, onClick = onClick).height(54.dp).widthIn(min = 104.dp).background(tints[index % tints.size], RoundedCornerShape(14.dp)).padding(horizontal = 20.dp), Alignment.Center) {
-        Txt(name, type.label.copy(color = Color.White))
+    Row(modifier.pressable(16.dp, onClick = onClick).height(56.dp).widthIn(min = 120.dp)
+        .background(Ink.raised, round)
+        .background(Brush.horizontalGradient(listOf(mark.hue.copy(alpha = if (Ink.light) .10f else .16f), Color.Transparent)), round)
+        .border(1.dp, Ink.line, round).padding(start = 9.dp, end = 20.dp),
+        Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
+        Box(Modifier.size(38.dp).background(Brush.linearGradient(listOf(lerp(mark.hue, Color.White, .18f), lerp(mark.hue, Color.Black, .28f))), badge)
+            .border(1.dp, Brush.verticalGradient(listOf(Color.White.copy(alpha = .32f), Color.White.copy(alpha = .04f))), badge), Alignment.Center) {
+            Icon(mark.icon, 20.dp, Color.White)
+        }
+        Txt(name, type.label)
     }
 }
 
@@ -743,60 +791,109 @@ fun BoxScope.Drawer(
     }
 }
 
-/**
- * A computer's scroll bar beside a long list: its thumb shows where the list is and how much of it is in view, and is
- * dragged to move along it; a click above or below it goes a page. Rows may differ in height, so the whole is reckoned
- * from those in view. Only where there is a window (Mac, Windows, Linux), and only while there is more than fits.
- */
+/** How much of a list, a grid or a page is in view (0..1), how far along it is (0..1), and how many pixels it goes past its window; null where it all fits. */
+internal class Along(val seen: Float, val at: Float, val past: Float)
+
+/** Rows may differ in height, so a list's or a grid's whole is reckoned from those in view. */
+internal fun reachOf(state: androidx.compose.foundation.gestures.ScrollableState): Along? {
+    if (!(state.canScrollForward || state.canScrollBackward)) return null
+    fun of(view: Float, whole: Float, done: Float) = (whole - view).takeIf { view > 0f && it > 1f }?.let { Along((view / whole).coerceIn(.06f, 1f), (done / it).coerceIn(0f, 1f), it) }
+    return when (state) {
+        is ScrollState -> of(state.viewportSize.toFloat(), (state.maxValue + state.viewportSize).toFloat(), state.value.toFloat())
+        is LazyListState -> { val info = state.layoutInfo; val seen = info.visibleItemsInfo
+            if (seen.isEmpty()) null else { val each = seen.sumOf { it.size }.toFloat() / seen.size
+                of((info.viewportEndOffset - info.viewportStartOffset).toFloat(), each * info.totalItemsCount + info.beforeContentPadding + info.afterContentPadding, state.firstVisibleItemIndex * each + state.firstVisibleItemScrollOffset) } }
+        is androidx.compose.foundation.lazy.grid.LazyGridState -> { val info = state.layoutInfo; val seen = info.visibleItemsInfo
+            if (seen.isEmpty()) null else {
+                val rows = seen.groupBy { it.row }; val across = rows.values.maxOf { it.size }.coerceAtLeast(1)
+                val each = (seen.maxOf { it.offset.y + it.size.height } - seen.minOf { it.offset.y }).toFloat() / rows.size
+                val lines = (info.totalItemsCount + across - 1) / across
+                of((info.viewportEndOffset - info.viewportStartOffset).toFloat(), each * lines + info.beforeContentPadding + info.afterContentPadding, state.firstVisibleItemIndex / across * each + state.firstVisibleItemScrollOffset) } }
+        else -> null
+    }
+}
+
+/** A list as wide as its room whose rows are at most [max] wide in the middle, [edge] in from their sides: put [side] at either side of its content, [modifier] on it. Its scroll bar is at the window's edge, and it scrolls from the room at its sides. */
+class Centred(val modifier: Modifier, val side: Dp)
 @Composable
-fun BoxScope.ScrollBar(state: LazyListState, modifier: Modifier = Modifier) {
-    if (!LocalStore.current.platform.hasWindow) return
-    // Its length, where it is, and how far the list goes past the screen, in pixels.
-    val metrics by remember(state) { derivedStateOf {
-        val info = state.layoutInfo; val seen = info.visibleItemsInfo
-        val view = (info.viewportEndOffset - info.viewportStartOffset).toFloat()
-        if (seen.isEmpty() || view <= 0f) null else {
-            val each = seen.sumOf { it.size }.toFloat() / seen.size
-            val whole = each * info.totalItemsCount + info.beforeContentPadding + info.afterContentPadding
-            val past = whole - view
-            if (past <= 1f || !(state.canScrollForward || state.canScrollBackward)) null
-            else Triple((view / whole).coerceIn(.06f, 1f), ((state.firstVisibleItemIndex * each + state.firstVisibleItemScrollOffset) / past).coerceIn(0f, 1f), past)
-        }
-    } }
-    val m = metrics ?: return
-    val hover = remember { MutableInteractionSource() }; val over by hover.collectIsHoveredAsState()
-    var dragging by remember { mutableStateOf(false) }
+fun centred(max: Dp, edge: Dp): Centred {
+    val density = LocalDensity.current
+    // Until it is measured, as wide as the window.
+    var width by remember { mutableIntStateOf(0) }
+    val room = with(density) { (if (width > 0) width else androidx.compose.ui.platform.LocalWindowInfo.current.containerSize.width).toDp() }
+    return Centred(Modifier.onSizeChanged { width = it.width }, maxOf(edge, (room - max) / 2 + edge))
+}
+
+/** A page that scrolls, with its [scrollBar]. */
+@Composable
+fun Modifier.scrolls(state: ScrollState = rememberScrollState()): Modifier = scrollBar(state).verticalScroll(state)
+
+/**
+ * A computer's scroll bar at the right of a list, a grid or a page ([state] is a [LazyListState], a grid's or a [ScrollState];
+ * on a scrolled Column it goes before verticalScroll). Its thumb shows where it is and how much is in view, and is dragged
+ * to move along it; a click above or below it goes a page. Slim and out of the way: a hairline while it moves or the mouse
+ * is near, a little wider under the mouse, gone a moment after; or always there, faint, where [Prefs.scrollBars] says so.
+ * Only where there is a window (Mac, Windows, Linux), and only while there is more than fits.
+ */
+/** Tests: each scroll bar's list as last laid out, and what it scrolls. */
+internal var scrollBarsAt: MutableMap<Any, Pair<androidx.compose.ui.layout.LayoutCoordinates, androidx.compose.foundation.gestures.ScrollableState>>? = null
+
+fun Modifier.scrollBar(state: androidx.compose.foundation.gestures.ScrollableState): Modifier = composed {
+    val store = LocalStore.current
+    if (!store.platform.hasWindow) return@composed this
+    val reach by remember(state) { derivedStateOf { reachOf(state) } }
+    val always = store.prefs.scrollBars
+    var over by remember { mutableStateOf(false) }; var dragging by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
-    // Slim and out of the way: a hairline while the list moves or the mouse is near, a little wider under it, gone a moment after.
     val moving = state.isScrollInProgress
     var awake by remember { mutableStateOf(false) }
     LaunchedEffect(moving, over, dragging) { if (moving || over || dragging) awake = true else { delay(1200); awake = false } }
     val wide by androidx.compose.animation.core.animateDpAsState(if (over || dragging) 6.dp else 3.dp, androidx.compose.animation.core.tween(160))
-    val shade by androidx.compose.animation.core.animateFloatAsState(if (over || dragging) .5f else if (awake) .26f else 0f, androidx.compose.animation.core.tween(if (awake) 140 else 420))
-    BoxWithConstraints(modifier.align(Alignment.CenterEnd).fillMaxHeight().width(14.dp).hoverable(hover)) {
-        val track = constraints.maxHeight.toFloat()
-        val thumb = track * m.first; val top = (track - thumb) * m.second
-        val density = LocalDensity.current
-        // The thumb is dragged; pressed above or below it, the list goes a page that way.
-        Box(Modifier.fillMaxSize().pointerInput(state) {
-            awaitEachGesture {
-                val down = awaitFirstDown()
-                val (f, p, _) = metrics ?: return@awaitEachGesture
-                val t = track * f; val y = (track - t) * p
-                down.consume()
-                if (down.position.y < y || down.position.y > y + t) { scope.launch { state.animateScrollBy((if (down.position.y < y) -1 else 1) * state.layoutInfo.viewportSize.height * .9f) }; return@awaitEachGesture }
+    val shade by androidx.compose.animation.core.animateFloatAsState(if (over || dragging) .5f else if (awake) .26f else if (always) .16f else 0f, androidx.compose.animation.core.tween(if (awake) 140 else 420))
+    val color = Ink.ivory
+    val told = scrollBarsAt; val me = remember { Any() }
+    // Where its track is: the window's height but for a little at either end.
+    fun track(h: Float, inset: Float) = (h - 2 * inset).coerceAtLeast(1f)
+    this.then(if (told == null) Modifier else Modifier.onGloballyPositioned { told[me] = it to state }).drawWithContent {
+        drawContent()
+        val r = reach ?: return@drawWithContent
+        if (shade <= 0f) return@drawWithContent
+        val inset = 6.dp.toPx(); val t = track(size.height, inset); val thumb = t * r.seen; val w = wide.toPx()
+        drawRoundRect(color.copy(alpha = shade), Offset(size.width - 3.dp.toPx() - w, inset + (t - thumb) * r.at), Size(w, thumb), CornerRadius(w / 2))
+    }.pointerInput(state) {
+        // Before the list sees it: the mouse near the right edge, and a press there.
+        val strip = 14.dp.toPx(); val inset = 6.dp.toPx()
+        awaitPointerEventScope {
+            while (true) {
+                val e = awaitPointerEvent(PointerEventPass.Initial)
+                val p = e.changes.firstOrNull() ?: continue
+                if (p.type != PointerType.Mouse) continue
+                val near = e.type != PointerEventType.Exit && p.position.x >= size.width - strip && p.position.x <= size.width
+                over = near && reach != null
+                val r = reach
+                if (e.type != PointerEventType.Press || !near || r == null || !e.buttons.isPrimaryPressed) continue
+                p.consume()
+                val t = track(size.height.toFloat(), inset); val thumb = t * r.seen; val top = inset + (t - thumb) * r.at
+                val y = p.position.y
+                if (y < top || y > top + thumb) {
+                    // Pressed above or below the thumb: a page that way.
+                    scope.launch { state.animateScrollBy((if (y < top) -1 else 1) * size.height * .9f) }
+                    while (true) { val m = awaitPointerEvent(PointerEventPass.Initial); m.changes.forEach { it.consume() }; if (m.changes.none { it.pressed }) break }
+                    continue
+                }
                 dragging = true
                 try {
-                    verticalDrag(down.id) { change ->
-                        val past = metrics?.third ?: return@verticalDrag; val room = track * (1 - f)
-                        if (room > 0) state.dispatchRawDelta((change.position.y - change.previousPosition.y) * past / room)
-                        change.consume()
+                    while (true) {
+                        val m = awaitPointerEvent(PointerEventPass.Initial)
+                        val c = m.changes.firstOrNull { it.id == p.id } ?: break
+                        if (!c.pressed) { c.consume(); break }
+                        val past = reach?.past; val room = t * (1 - r.seen)
+                        if (past != null && room > 0) state.dispatchRawDelta((c.position.y - c.previousPosition.y) * past / room)
+                        c.consume()
                     }
-                } finally { dragging = false }
+                } finally { dragging = false; over = false }
             }
-        })
-        Box(Modifier.align(Alignment.TopEnd).padding(end = 3.dp).offset(y = with(density) { top.toDp() }).size(wide, with(density) { thumb.toDp() })
-            .graphicsLayer { alpha = shade }.background(Ink.ivory, RoundedCornerShape(50)))
+        }
     }
 }
 

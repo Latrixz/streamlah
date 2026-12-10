@@ -170,10 +170,11 @@ class Engine(
         HostHooks.webView = RemoteWebViewHost
         // CloudStream's WebViewResolver loads its pages there too, on every platform.
         WebViewResolverHost.resolver = PageResolver
+        // The host's way to a proxy, as it is now, even where CloudStream's clients were made before it was set.
         com.lagradost.cloudstream3.app.baseClient =
-            com.lagradost.cloudstream3.app.baseClient.newBuilder().dns(object : okhttp3.Dns { override fun lookup(hostname: String) = HostHooks.dns.lookup(hostname) }).addInterceptor(ClearanceInterceptor).build()
+            com.lagradost.cloudstream3.app.baseClient.newBuilder().proxySelector(java.net.ProxySelector.getDefault()).dns(object : okhttp3.Dns { override fun lookup(hostname: String) = HostHooks.dns.lookup(hostname) }).addInterceptor(ClearanceInterceptor).build()
         com.lagradost.cloudstream3.insecureApp.baseClient =
-            com.lagradost.cloudstream3.insecureApp.baseClient.newBuilder().dns(object : okhttp3.Dns { override fun lookup(hostname: String) = HostHooks.dns.lookup(hostname) }).addInterceptor(ClearanceInterceptor).build()
+            com.lagradost.cloudstream3.insecureApp.baseClient.newBuilder().proxySelector(java.net.ProxySelector.getDefault()).dns(object : okhttp3.Dns { override fun lookup(hostname: String) = HostHooks.dns.lookup(hostname) }).addInterceptor(ClearanceInterceptor).build()
         RepositoryManager.onAdded = { repository, caller ->
             emit(
                 "repositoryAdded",

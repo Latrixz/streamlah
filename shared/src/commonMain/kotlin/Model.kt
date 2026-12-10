@@ -15,6 +15,7 @@ data class PluginInfo(
     /** For adults, as its list says (manga extensions). */ val nsfw: Boolean = false,
     /** A manga extension's build for computers and iPhones (keiyoushi's .jar). */ val jar: String? = null,
     /** One of Aniyomi's anime extensions: an .apk the manga host runs everywhere (made JVM classes on computers and iPhones). */ val anime: Boolean = false,
+    /** The sites it reads, as its list says (manga, anime and novel extensions): Discover finds it by them. */ val sites: List<String> = emptyList(),
 )
 
 /** A provider of an installed plugin, as last seen: shown before the engine runs. */
@@ -105,7 +106,8 @@ fun dubTag(dub: List<String>?): String? = listOfNotNull("DUB".takeIf { dub?.cont
 
 @Serializable @Immutable data class Stream(val name: String, val url: String, val quality: Int, val type: String, val headers: Map<String, String>, val drm: Boolean,
     /** A torrent's file, by its name, where the add-on says which. */ val file: String? = null,
-    /** Its sound in files of their own, beside the picture (Aniyomi's audio tracks), asked with the same headers. */ val audio: List<AudioFile> = emptyList())
+    /** Its sound in files of their own, beside the picture (Aniyomi's audio tracks, CloudStream's audioTracks), asked with the same headers. */ val audio: List<AudioFile> = emptyList(),
+    /** What gave it, as the list of streams is narrowed by: an add-on, a scraper, an extension's server; null where none says. */ val from: String? = null)
 @Serializable @Immutable data class AudioFile(val lang: String, val url: String)
 /**
  * A name as a site wrote it for its own page: "English &nbsp; <i class="fa fa-check"></i> 5" becomes "English 5".
@@ -120,7 +122,9 @@ fun plainLabel(s: String): String {
     return text.replace(Regex("\\s+"), " ").trim().ifEmpty { s.trim() }
 }
 
-@Serializable @Immutable data class Subtitle(val lang: String, val url: String, val headers: Map<String, String> = emptyMap(), val kind: String? = null, val note: String? = null)
+@Serializable @Immutable data class Subtitle(val lang: String, val url: String, val headers: Map<String, String> = emptyMap(), val kind: String? = null, val note: String? = null,
+    /** The stream it was given with, where an add-on says so: made for that file. */ val of: String? = null,
+    /** Made for the stream about to play, as [forStream] judges: before the video's own tracks, which come before the rest. */ @kotlinx.serialization.Transient val near: Boolean = false)
 @Immutable data class Streams(val links: List<Stream>, val subtitles: List<Subtitle>, /** There are others to look in, not asked yet. */ val more: Boolean = false,
     /** Where the person's own server says it was left (in its other apps); 0 for the start. */ val resumeMs: Long = 0)
 

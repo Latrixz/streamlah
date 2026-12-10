@@ -29,4 +29,15 @@ class WebCookiesTest {
         assertEquals("session=ok; evil=1", CookieManager.getInstance().getCookie("https://www.site.test/"))
         assertNull(CookieManager.getInstance().getCookie("https://other.test/"))
     }
+
+    @Test
+    fun `Max-Age 0 takes a cookie away, as Android's store does, and leaves no empty one`() {
+        val cookies = CookieManager.getInstance()
+        WebCookies.setFor("batcave.biz", "__guard_trust", "abc")
+        WebCookies.set("https://batcave.biz/x", "keep=1")
+        cookies.setCookie("https://batcave.biz/comic/1", "__guard_trust=; Max-Age=0; Path=/")
+        assertEquals("keep=1", cookies.getCookie("https://batcave.biz/"))
+        cookies.setCookie("https://batcave.biz/", "__guard_trust=; Max-Age=0; Path=/")
+        assertEquals("keep=1", cookies.getCookie("https://batcave.biz/"))
+    }
 }

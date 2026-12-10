@@ -201,4 +201,17 @@ class SkyTest {
         }
         runBlocking { Lang.use("en") }
     }
+
+    /** solveCaptcha(siteKey, url): the token the app's browser got for the site's captcha, or a rejection with why. */
+    @Test fun captcha() = runBlocking {
+        var asked = ""
+        val js = """(function(){ async function search(q, cb) { var t; try { t = await solveCaptcha("0x4AAAAAAA", "https://example.com/p"); } catch (e) { t = "no: " + e; } cb({ success: true, data: [new MultimediaItem({ title: t, url: "u", posterUrl: "", type: "movie" })] }); } globalThis.search = search; })();"""
+        val p = sky("captcha", js); val source = Source("T", "t", sky = true)
+        platform.scripts.captcha = { k, u -> asked = "$k $u"; "tok" }
+        assertEquals(listOf("tok"), SkyParts.titles(call(p, "search", "x"), source).map { it.name }); assertEquals("0x4AAAAAAA https://example.com/p", asked)
+        platform.scripts.captcha = { _, _ -> null }
+        assertEquals(listOf("no: The captcha was not answered"), SkyParts.titles(call(p, "search", "x"), source).map { it.name })
+        // The box is the key's kind: Turnstile, hCaptcha, reCAPTCHA.
+        assertTrue("turnstile.render" in captchaScript("0x4AAAAAAA")); assertTrue("hcaptcha.render" in captchaScript("10000000-ffff-ffff-ffff-000000000001")); assertTrue("grecaptcha.render" in captchaScript("6LeIxAcTAAAAAJcZVRqyHh71UMIEGNQ_MXjiZKhI"))
+    }
 }

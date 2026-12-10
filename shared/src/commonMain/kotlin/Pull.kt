@@ -1,9 +1,6 @@
 package com.streamlah
 
 import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.LinearEasing
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
@@ -57,15 +54,15 @@ fun rememberPull(busy: Boolean, go: () -> Unit): Pair<Modifier, @Composable BoxS
     // Asked by a pull: shown turning until it is done.
     var asked by remember { mutableStateOf(false) }
     LaunchedEffect(busy) { if (!busy) asked = false }
-    val spin = rememberInfiniteTransition().animateFloat(0f, 360f, infiniteRepeatable(tween(900, easing = LinearEasing)))
     pull.onGo = { asked = true }
     val mark: @Composable BoxScope.() -> Unit = {
         val d = pull.drag.value; val showing = d > 1f || (asked && busy)
         if (showing) Box(Modifier.align(Alignment.TopCenter).clearOfTop().graphicsLayer {
             val down = if (asked && busy && d < far) far else d
             translationY = minOf(down, far * 1.4f) - 20.dp.toPx(); alpha = (down / far).coerceIn(0f, 1f)
-            rotationZ = if (asked && busy) spin.value else d / far * 270f
-        }.size(40.dp).background(Ink.raised, CircleShape), Alignment.Center) { Icon(Icons.refresh, 20.dp, if (d >= far || asked) Ink.pandan else Ink.ivory) }
+            // Pulled, the arrow turns with the finger; asked, the blob waits in its place, as everywhere.
+            rotationZ = if (asked && busy) 0f else d / far * 270f
+        }.size(40.dp).background(Ink.raised, CircleShape), Alignment.Center) { if (asked && busy) Busy(width = 24.dp, blob = 24.dp) else Icon(Icons.refresh, 20.dp, if (d >= far) Ink.pandan else Ink.ivory) }
     }
     return Modifier.nestedScroll(pull) to mark
 }

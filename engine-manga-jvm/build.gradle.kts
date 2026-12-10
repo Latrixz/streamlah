@@ -11,6 +11,8 @@ sourceSets["main"].kotlin {
 val stubs = files("../engine-desktop/lib/android-stubs.jar")
 dependencies {
     compileOnly(stubs); testImplementation(stubs)
+    // QuickJS's stand-in (app.cash.quickjs) runs in Rhino, the engine's (lib).
+    compileOnly(files("../engine-desktop/lib/rhino-1.8.1.jar"))
     implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.13.0")
     implementation("org.jetbrains.kotlinx:kotlinx-serialization-json-okio:1.13.0")
     implementation("org.jetbrains.kotlinx:kotlinx-serialization-protobuf:1.13.0")

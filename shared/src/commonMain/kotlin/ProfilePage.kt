@@ -24,6 +24,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.graphics.graphicsLayer
 
 /** The picture at the top: with one profile, its page; with more, a choice of its page or another profile. */
 fun Nav.openProfile(store: Store) { if (store.profiles.size < 2) push(Screen.Me) else profileMenu = Unit }
@@ -45,8 +46,16 @@ fun BoxScope.ProfileMenu(nav: Nav, slide: Modifier) {
     LaunchedEffect(asking) { if (asking == null) first.take() }
     val me = store.profile; val others = store.profiles.filter { it.id != me.id }
     fun go(p: Profile) { close(); store.enter(p.id) }
+    // Where things move freely: the panel springs out of the picture, the row of the one in use slides in, and the others' faces pop up one after another.
+    val fancy = store.motion == Motion.Full
+    val pop = remember { androidx.compose.animation.core.Animatable(if (fancy) 0f else 1f) }
+    val closing = nav.profileMenu == null
+    if (fancy) LaunchedEffect(closing) {
+        if (!closing) pop.animateTo(1f, androidx.compose.animation.core.spring(dampingRatio = .62f, stiffness = 420f))
+        else { kotlinx.coroutines.delay(40); pop.animateTo(0f, androidx.compose.animation.core.tween(170, easing = androidx.compose.animation.core.FastOutSlowInEasing)) }
+    }
     val content: @Composable ColumnScope.() -> Unit = {
-        Row(Modifier.focusRequester(first).fillMaxWidth().pressable(16.dp) { close(); nav.push(Screen.Me) }.background(Ink.pandan.copy(alpha = .13f), RoundedCornerShape(16.dp)).padding(12.dp),
+        Row(Modifier.graphicsLayer { translationX = (1f - pop.value) * -18.dp.toPx() }.focusRequester(first).fillMaxWidth().pressable(16.dp) { close(); nav.push(Screen.Me) }.background(Ink.pandan.copy(alpha = .13f), RoundedCornerShape(16.dp)).padding(12.dp),
             Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
             Avatar(me, 48.dp)
             Column(Modifier.weight(1f)) { Txt(me.label, type.row); Txt(tr("View my profile"), type.small.copy(color = Ink.pandan)) }
@@ -57,7 +66,7 @@ fun BoxScope.ProfileMenu(nav: Nav, slide: Modifier) {
             // The ring under the mouse lies outside a face: the row scrolls over a little more than it shows, so the first's and last's aren't cut.
             Row(Modifier.layout { m, c -> val out = 8.dp.roundToPx(); val p = m.measure(c.copy(maxWidth = if (c.hasBoundedWidth) c.maxWidth + out * 2 else c.maxWidth)); layout(p.width - out * 2, p.height) { p.place(-out, 0) } }
                 .horizontalScroll(rememberScrollState()).focusGroup().padding(8.dp), Arrangement.spacedBy(10.dp)) {
-                for (p in others) Column(Modifier.width(72.dp).pressable(14.dp) { if (p.locked) asking = p else go(p) }.padding(vertical = 4.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                for ((i, p) in others.withIndex()) Column(Modifier.faceComes(i, others.size, closing, fancy).width(72.dp).pressable(14.dp) { if (p.locked) asking = p else go(p) }.padding(vertical = 4.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                     Avatar(p, 56.dp, p.locked)
                     Txt(p.label, type.small.copy(textAlign = TextAlign.Center), Modifier.padding(top = 6.dp).fillMaxWidth())
                 }
@@ -73,7 +82,8 @@ fun BoxScope.ProfileMenu(nav: Nav, slide: Modifier) {
     else if (wide) {
         Box(Modifier.fillMaxSize().background(Color(0x66000000)).clickable(null, null) { close() }.focusProperties { canFocus = false })
         val shape = RoundedCornerShape(20.dp)
-        Column(Modifier.align(Alignment.TopStart).clearOfTop().padding(start = 96.dp, top = 12.dp).width(300.dp).background(Ink.panel, shape).border(1.dp, Ink.line, shape)
+        Column(Modifier.align(Alignment.TopStart).clearOfTop().padding(start = 96.dp, top = 12.dp).width(300.dp)
+            .graphicsLayer { val k = pop.value; scaleX = .55f + .45f * k; scaleY = scaleX; transformOrigin = androidx.compose.ui.graphics.TransformOrigin(0f, 0f); alpha = k.coerceIn(0f, 1f) }.background(Ink.panel, shape).border(1.dp, Ink.line, shape)
             .clickable(null, null) {}.padding(10.dp).keepsFocus(), Arrangement.spacedBy(6.dp), content = content)
     } else Drawer(::close, slide, 360.dp, .85f, fit = true, modifier = Modifier.padding(start = 18.dp, end = 18.dp, bottom = 24.dp), arrangement = Arrangement.spacedBy(8.dp), content = content)
     asking?.let { p ->
@@ -111,13 +121,13 @@ fun ProfilePage(nav: Nav) {
     // The trackers' lists, as Library has them: what is being watched on each one signed in to.
     val lists = store.trackers.lists
     LaunchedEffect(Unit) { if (store.trackers.any) lists.pull() }
-    val music = store.prefs.tabs(store.platform.mobile).contains(Tab.Music)
+    val music = Media.Music in store.prefs.mediaShown()
     val kept = store.downloads.all.filter { it.state == Saved2.Done }
     val taste = remember(s.library, s.history) { tasteOf(s.library + s.history.map { it.title }) }
     val ms = store.watchedMs(me.id)
     val glow = Ink.pandan
     Box(Modifier.fillMaxSize().ground()) {
-        Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).drawBehind {
+        Column(Modifier.fillMaxSize().scrolls().drawBehind {
             drawRect(Brush.radialGradient(listOf(glow.copy(alpha = .2f), Color.Transparent), Offset(size.width * (if (wide) .2f else .5f), 0f), size.width * (if (wide) .55f else .9f)), size = size.copy(height = minOf(size.height, 900f)))
         }.clearOfTop().padding(top = 16.dp, bottom = 120.dp)) {
             BackKey(nav, Modifier.padding(start = edge))
@@ -268,3 +278,15 @@ private fun ProfileLine(icon: ImageVector?, name: String, value: String, tint: C
     }
 }
 
+
+/** A face in the profile's menu: up after the one before, turned a little, springing straight (where things move freely). */
+@Composable
+private fun Modifier.faceComes(i: Int, count: Int, closing: Boolean, fancy: Boolean): Modifier {
+    val k = remember { androidx.compose.animation.core.Animatable(if (fancy) 0f else 1f) }
+    if (fancy) LaunchedEffect(closing) {
+        if (!closing) { kotlinx.coroutines.delay(90L + i * 55L); k.animateTo(1f, androidx.compose.animation.core.spring(dampingRatio = .5f, stiffness = 380f)) }
+        else { kotlinx.coroutines.delay((count - 1 - i) * 25L); k.animateTo(0f, androidx.compose.animation.core.tween(120)) }
+    }
+    val tilt = if (i % 2 == 0) -8f else 7f
+    return graphicsLayer { val p = k.value; alpha = p.coerceIn(0f, 1f); scaleX = .6f + .4f * p; scaleY = scaleX; rotationZ = tilt * (1f - p); translationY = (1f - p) * 14.dp.toPx() }
+}

@@ -46,7 +46,7 @@ fun BoxScope.SaveToPanel(t: Title, nav: Nav, slide: Modifier) {
     fun create() { val n = name.text.toString().trim(); if (n.isNotEmpty()) { store.newCollection(n, t); name.clearText() } }
     Panel(::close, slide, nav.saveTo == t) {
         Txt(tr("Save to"), type.title, Modifier.padding(horizontal = 24.dp))
-        Margins(60.dp, 60.dp) { LazyColumn(Modifier.weight(1f, fill = false).fillMaxWidth(), contentPadding = PaddingValues(24.dp, 6.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Margins(60.dp, 60.dp) { val barred = androidx.compose.foundation.lazy.rememberLazyListState(); LazyColumn(Modifier.weight(1f, fill = false).fillMaxWidth().scrollBar(barred), barred, contentPadding = PaddingValues(24.dp, 6.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             // My list goes by what a title is: under Movies, Series, Anime or Live by itself.
             val kind = kinds.firstOrNull { t.type in it.second }
             item(key = " mine") { Choice(kind?.let { tr(it.first) } ?: tr("My list"), kind?.let { k -> store.saved.library.count { it.type in k.second } } ?: store.saved.library.size, store.isSaved(t), Modifier.focusRequester(first), if (kind != null) tr("Automatic") else null) { store.toggleSaved(t) } }
@@ -110,7 +110,7 @@ fun BoxScope.GroupPanel(c: Channel, nav: Nav, slide: Modifier) {
     Panel(::close, slide, nav.groupFor == c) {
         Txt(tr("Add to a group"), type.title, Modifier.padding(horizontal = 24.dp))
         Txt(c.title.name, type.small, Modifier.padding(horizontal = 24.dp))
-        if (groups.isNotEmpty()) Margins(60.dp, 60.dp) { LazyColumn(Modifier.weight(1f, fill = false).fillMaxWidth(), contentPadding = PaddingValues(24.dp, 6.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        if (groups.isNotEmpty()) Margins(60.dp, 60.dp) { val barred = androidx.compose.foundation.lazy.rememberLazyListState(); LazyColumn(Modifier.weight(1f, fill = false).fillMaxWidth().scrollBar(barred), barred, contentPadding = PaddingValues(24.dp, 6.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             items(groups, key = { it.id }) { g -> Choice(g.name, g.keys.size, c.title.key in g.keys, if (g === groups[0]) Modifier.focusRequester(first) else Modifier, word = "channel") { store.live.toggleIn(g.id, c) } }
         } }
         Row(Modifier.padding(horizontal = 24.dp), Arrangement.spacedBy(10.dp), Alignment.CenterVertically) {

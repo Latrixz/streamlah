@@ -28,6 +28,7 @@ enum class Panel(val word: String) { Quality("Quality"), Episodes("Episodes"), S
 class PanelActions(
     val onSubtitle: (Track?) -> Unit, val onOnline: (Subtitle) -> Unit, val onFile: () -> Unit, val onAudio: (Track) -> Unit, val onDelay: (Long) -> Unit,
     val onStream: (Int) -> Unit, val onSoftware: () -> Unit, val onEpisode: (Int) -> Unit, val onElsewhere: () -> Unit, val onFloat: () -> Unit, val onMore: () -> Unit,
+    /** Times this person marked and sent were taken: they show and are offered here at once. */ val onSkipSent: (Skip) -> Unit = {},
 )
 
 @Composable
@@ -39,15 +40,17 @@ fun PlayerPanel(
     val others by produceState(false) { value = store.platform.players().isNotEmpty() }
     val head = remember { FocusRequester() }
     var finding by remember { mutableStateOf(false) }
-    store.platform.BackHandler(finding) { finding = false; }
+    // Back where it was left, with a start or end marked for this episode.
+    var marking by remember { mutableStateOf(s.marked?.episode == s.episodes[s.index].data) }
+    store.platform.BackHandler(finding || marking) { finding = false; marking = false }
     val tabs = Panel.entries.filter { it != Panel.Episodes || s.episodes.size > 1 }
     LaunchedEffect(Unit) { head.take() }
     Column(modifier.background(Ink.base, if (LocalWide.current) androidx.compose.ui.graphics.RectangleShape else RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp)).pointerInput(Unit) { detectTapGestures { } }.then(if (LocalWide.current) Modifier.clearOfTop() else Modifier).padding(top = 22.dp).keepsFocus()) {
         Margins(24.dp, 24.dp) { val drag = rememberLazyListState(tabs.indexOf(tab).coerceAtLeast(0)); LazyRow(Modifier.mouseDrags(drag).focusProperties { onEnter = { head.requestFocus() } }.focusGroup(), drag, PaddingValues(horizontal = 24.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             items(tabs) { t -> Chip(t.label, t == tab, (if (t == tab) Modifier.focusRequester(head) else Modifier).onFocusChanged {
                 // On a remote the tab under the focus is the one that shows.
-                if (it.isFocused && store.platform.keys && t != tab) { finding = false; onTab(t) }
-            }) { finding = false; onTab(t) } }
+                if (it.isFocused && store.platform.keys && t != tab) { finding = false; marking = false; onTab(t) }
+            }) { finding = false; marking = false; onTab(t) } }
         } }
         Box(Modifier.weight(1f).fillMaxWidth()) {
             when (tab) {
@@ -68,17 +71,20 @@ fun PlayerPanel(
                     title(tr("Streams"))
                     val links = streams?.links.orEmpty()
                     items(links.size) { i -> Pick(links[i].name, i == pick, value = links[i].quality.takeIf { it > 0 }?.let { "${it}p" }) { act.onStream(i) } }
+                    // Torrents it gave that can't play here: said, so that they aren't thought missing.
+                    val off = store.leftOutOf(s.episodes[s.index].data)
+                    if (off > 0) item { Pick(tr("Torrents not shown ({1})", off), false, note = store.leftOutWhy()) {} }
                     if (looking) item { Pick(store.asking ?: tr("Looking in other sources"), false) {} }
                     else if (store.lateAsking != null) item { Pick(store.lateAsking.orEmpty(), false) {} }
                     else if (more && streams != null) item { Pick(tr("Look in other sources"), false, note = tr("These are its own"), onClick = act.onMore) }
                 }
                 Panel.Episodes -> Episodes(s, act)
-                Panel.More -> Rows {
-                    item { Dial(tr("Speed"), listOf(.5f, .75f, 1f, 1.25f, 1.5f, 2f), player.speed, { v -> if (v == 1f) tr("Normal") else "${v.toString().removeSuffix(".0")}x" }) { player.changeSpeed(it) } }
+                Panel.More -> if (marking) MarkSkip(s, player, film, act) { marking = false } else Rows {
+                    item { Dial(tr("Speed"), listOf(.5f, .75f, 1f, 1.25f, 1.5f, 2f), player.speed, { v -> if (v == 1f) tr("Normal") else "${v.toString().removeSuffix(".0")}x" }) { store.chooseSpeed(player, it) } }
                     item { Dial(tr("Picture"), Fit.entries, prefs.fit, { it.label }) { f -> store.setPrefs { it.copy(fit = f) } } }
                     item { Pick(tr("Software decoding"), software, value = if (software) tr("On") else tr("Off"), onClick = act.onSoftware) }
                     item { Pick(tr("Offer to skip intro and credits"), prefs.skips, value = if (prefs.skips) tr("On") else tr("Off")) { store.setPrefs { it.copy(skips = !it.skips) } } }
-                    // An opening is about this long, for when nobody has marked it.
+                    if (prefs.sendSkips && player.durationMs > 0) item { Pick(tr("Send skip times"), false, note = tr("Mark an intro, recap or credits for everyone"), icon = Icons.forward) { marking = true } }
                     item { Pick(tr("Play the next episode by itself"), prefs.autoNext, value = if (prefs.autoNext) tr("On") else tr("Off")) { store.setPrefs { it.copy(autoNext = !it.autoNext) } } }
                     if (store.platform.canFloat) item { Pick(tr("Picture in picture"), false, onClick = act.onFloat) }
                     if (others) item { Pick(tr("Play in another app"), false, onClick = act.onElsewhere) }
@@ -136,7 +142,7 @@ private fun FindOnline(s: Screen.Play, known: Match?, film: Boolean, onBack: () 
     LaunchedEffect(asked, match) {
         if (match != null) return@LaunchedEffect
         failed = false; choices = null
-        // As the source names it: it may be sure by itself.
+        // As the source names it: it may be sure by itself. Not once the person has said it is another.
         if (asked == 0) { store.idsOf(s.title, store.known(s.title), film); store.found(s.title)?.let { match = it; return@LaunchedEffect } }
         try { choices = store.matches(name.text.toString().trim(), film) } catch (x: CancellationException) { throw x } catch (_: Throwable) { failed = true }
     }
@@ -161,7 +167,7 @@ private fun FindOnline(s: Screen.Play, known: Match?, film: Boolean, onBack: () 
                 else -> items(choices!!, key = { it.imdb }) { c -> Pick(c.name, false, note = listOfNotNull(if (c.film) tr("Film") else tr("Series"), c.year).joinToString("  ·  ")) { store.setMatch(s.title, c); match = c } }
             }
         } else {
-            item { Pick(m.name.ifEmpty { s.title.name }, false, note = tr("Not this one? Choose another title")) { match = null } }
+            item { Pick(m.name.ifEmpty { s.title.name }, false, note = tr("Not this one? Choose another title")) { asked++; match = null } }
             if (!m.film) {
                 item { NumberDial(tr("Season"), season, 1..999, 1, { "$it" }) { season = it } }
                 item { NumberDial(tr("Episode"), number, 1..9999, 1, { "$it" }) { number = it } }
@@ -191,6 +197,59 @@ private fun FindOnline(s: Screen.Play, known: Match?, film: Boolean, onBack: () 
                 }
             }
         }
+    }
+}
+
+/** What is marked of an episode's intro, recap or credits; -1 is not marked. */
+@Immutable data class Marked(val episode: String, val kind: SkipKind = SkipKind.Intro, val from: Long = -1, val to: Long = -1)
+
+internal fun SkipKind.part() = when (this) { SkipKind.Intro -> tr("Intro"); SkipKind.Recap -> tr("Recap"); SkipKind.Credits -> tr("Credits") }
+
+/** Marking an intro, recap or credits as it plays, where it starts and where it ends, then sending it for everyone (Store.sendSkip). */
+@Composable
+private fun MarkSkip(s: Screen.Play, player: Player, film: Boolean, act: PanelActions, onBack: () -> Unit) {
+    val store = LocalStore.current
+    val e = s.episodes[s.index]
+    // Kept on the screen, not here: closing the panel to play on to where it ends loses nothing.
+    val m = s.marked?.takeIf { it.episode == e.data } ?: Marked(e.data)
+    fun mark(f: (Marked) -> Marked) { s.marked = f(m) }
+    // Marking has begun: closed, the video shows its buttons to mark with as it plays.
+    LaunchedEffect(e.data) { if (s.marked?.episode != e.data) s.marked = Marked(e.data) }
+    val kind = m.kind; val from = m.from; val to = m.to
+    var sending by remember { mutableStateOf(false) }
+    var said by remember(e.data) { mutableStateOf<Pair<Boolean, String>?>(null) }
+    val ids by produceState<Map<String, String>?>(null, s.title, e.data) { value = store.idsOf(s.title, store.known(s.title), film) }
+    val place = ids?.let { skipPlace(it) }
+    val first = remember { FocusRequester() }
+    val scope = rememberCoroutineScope()
+    LaunchedEffect(Unit) { first.take() }
+    fun at(ms: Long) = if (ms < 0) tr("Not marked") else clock(ms)
+    Rows {
+        item { Pick(tr("Back"), false, modifier = Modifier.focusRequester(first), onClick = onBack) }
+        note(when {
+            ids == null -> tr("Finding which title this is")
+            place == null -> tr("It isn't known which title this is. Choose it in Subtitles, Find online, then send")
+            else -> tr("Play to where it starts and mark it, then to where it ends. It is sent to {1} for everyone who watches this.", place.label)
+        })
+        item { Dial(tr("What it is"), SkipKind.entries, kind, { it.part() }) { k -> mark { it.copy(kind = k) }; said = null } }
+        item { Pick(tr("It starts here"), false, value = at(from), note = tr("Where the video is now")) { val at = player.positionMs; mark { it.copy(from = at) }; said = null } }
+        item { Pick(tr("It ends here"), false, value = at(to), note = tr("Where the video is now")) { val at = player.positionMs; mark { it.copy(to = at) }; said = null } }
+        if (from >= 0) item { Pick(tr("Watch it from its start"), false) { player.seekTo((from - 2000).coerceAtLeast(0)) } }
+        if (place != null) item {
+            Pick(if (sending) tr("Sending") else tr("Send to {1}", place.label), false, icon = Icons.forward) {
+                val problem = skipProblem(kind, from, to, player.durationMs)
+                if (problem != null) said = false to problem
+                else if (!sending) scope.launch {
+                    sending = true
+                    try {
+                        val wrong = store.sendSkip(ids.orEmpty(), e, film, kind, from, to, player.durationMs, s.title.source)
+                        said = if (wrong == null) true to tr("Sent. Thank you") else false to wrong
+                        if (wrong == null) { act.onSkipSent(Skip(kind, from, to)); s.marked = null }
+                    } finally { sending = false }
+                }
+            }
+        }
+        said?.let { (ok, text) -> item { Said(text, ok, Modifier.padding(vertical = 6.dp)) } }
     }
 }
 
@@ -252,7 +311,7 @@ private fun Episodes(s: Screen.Play, act: PanelActions) {
         if (pages.size > 1) Margins(24.dp, 24.dp) { val drag = rememberLazyListState(page); LazyRow(Modifier.mouseDrags(drag).padding(top = 12.dp).focusGroup(), drag, PaddingValues(horizontal = 24.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             items(pages.size) { i -> Chip(label(i), i == page) { page = i } }
         } }
-        Margins(24.dp, 24.dp) { LazyColumn(Modifier.weight(1f).padding(top = 8.dp), state, PaddingValues(24.dp, 8.dp, 24.dp, 24.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Margins(24.dp, 24.dp) { LazyColumn(Modifier.weight(1f).padding(top = 8.dp).scrollBar(state), state, PaddingValues(24.dp, 8.dp, 24.dp, 24.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             items(pages[page].size) { k -> val i = pages[page][k]; val e = s.episodes[i]
                 if (looks == null) Pick(e.full(), i == index) { act.onEpisode(i) }
                 else Row(Modifier.fillMaxWidth().pressable(14.dp) { act.onEpisode(i) }.background(if (i == index) Ink.raised else Color.Transparent, RoundedCornerShape(14.dp)).padding(8.dp), Arrangement.spacedBy(14.dp), Alignment.CenterVertically) {
@@ -272,7 +331,7 @@ private fun Episodes(s: Screen.Play, act: PanelActions) {
 
 @Composable
 private fun Rows(content: LazyListScope.() -> Unit) =
-    Margins(24.dp, 40.dp) { LazyColumn(Modifier.fillMaxSize().padding(top = 8.dp), contentPadding = PaddingValues(24.dp, 8.dp, 24.dp, 28.dp), verticalArrangement = Arrangement.spacedBy(8.dp), content = content) }
+    Margins(24.dp, 40.dp) { val barred = rememberLazyListState(); LazyColumn(Modifier.fillMaxSize().padding(top = 8.dp).scrollBar(barred), barred, contentPadding = PaddingValues(24.dp, 8.dp, 24.dp, 28.dp), verticalArrangement = Arrangement.spacedBy(8.dp), content = content) }
 
 private fun LazyListScope.title(text: String) = item { Txt(text, LocalType.current.small, Modifier.padding(top = 10.dp)) }
 private fun LazyListScope.note(text: String) = item { Txt(text, LocalType.current.body, Modifier.padding(vertical = 6.dp), 3) }

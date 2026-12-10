@@ -120,10 +120,10 @@ fun secretKey(name: String) = "SLx|" + md5(name)
 fun secretEntry(name: String, v: String) = plain("name" to JsonPrimitive(name), "v" to JsonPrimitive(v))
 fun secretNames(profiles: List<Profile>, servers: List<MediaServer>) = profiles.map { "trackers-${it.id}" } + servers.map { "server-${it.id}" }
 /** Settings that are the person's rather than the device's: subtitles and how they look, what plays next, history, searching, labels, the readers. */
-private val PERSONAL = listOf("showSubtitles", "subtitleLang", "audio", "size", "ground", "raise", "boost", "autoNext", "speed", "skips", "aniSkip", "introDb", "matchNames",
-    "history", "checkNew", "banner", "autoUpdate", "step", "early", "hints", "elsewhere", "reuseLinks", "reuseHours", "hide", "playFirst", "playLast", "text", "textSolid", "edge", "outline", "bold", "font", "box", "boxTint",
-    "names", "tags", "hiddenTabs", "language", "sayLabels", "exploreAnime", "exploreLanguage", "bullets", "bulletSize", "bulletSpeed", "encoding", "readingOf", "reader", "adult",
-    "bookSize", "bookLines", "paper", "bookSerif", "bookWide", "bookRate", "bookSpeed", "bookAwake", "bookVolumeKeys", "bookVolumeInverted", "bookTint", "bookTintStrength", "onlineVoices", "pauseDetails", "startRating", "directory", "picksClosed", "heroTrailers", "trailerSound", "trailerWait", "deviceNames")
+private val PERSONAL = listOf("showSubtitles", "subtitleLang", "audio", "audioToo", "size", "ground", "raise", "boost", "autoNext", "speed", "skips", "aniSkip", "introDb", "sendSkips", "autoSkip", "matchNames",
+    "history", "checkNew", "banner", "autoUpdate", "step", "early", "hints", "elsewhere", "streamWait", "reuseLinks", "reuseHours", "hide", "playFirst", "playLast", "text", "textSolid", "edge", "outline", "bold", "font", "box", "boxTint",
+    "names", "tags", "posterSizes", "hiddenTabs", "media", "hiddenMedia", "mediaSource", "placed", "mediaOrder", "language", "sayLabels", "exploreAnime", "exploreManga", "exploreLanguage", "bullets", "bulletSize", "bulletSpeed", "encoding", "readingOf", "reader", "adult",
+    "bookSize", "bookLines", "paper", "bookSerif", "bookWide", "bookRate", "bookSpeed", "bookAwake", "bookVolumeKeys", "bookVolumeInverted", "bookTint", "bookTintStrength", "onlineVoices", "pauseDetails", "openingStreams", "startRating", "directory", "picksClosed", "heroTrailers", "trailerSound", "trailerWait", "deviceNames", "liveRound")
 const val PREFS_ENTRY = "SLv|prefs"
 fun personal(p: Prefs): String { val o = whole.encodeToJsonElement(Prefs.serializer(), p).jsonObject; return JsonObject(PERSONAL.mapNotNull { k -> o[k]?.let { k to it } }.toMap()).toString() }
 private val PERSONAL_DEFAULT by lazy { personal(Prefs()) }
@@ -252,7 +252,7 @@ class Sync(private val store: Store, private val server: String = SYNC_SERVER) {
     /** The keys sync carried later than the others (OpenSubtitles' account, debrid): an app before them passed over them. */
     private val LATER_KEYS = listOf("SLk|os_name", "SLk|os_password", "SLk|rd", "SLk|ad", "SLk|torbox").map { "k|$it" }.toSet()
     private fun sealedKeys(k: Keys) = mapOf("tmdb_api_key" to k.tmdb, "player_os_key" to k.osKey, "player_subdl_key" to k.subdl, "player_ss_key" to k.subsource,
-        "SLk|os_name" to k.osName, "SLk|os_password" to k.osPassword, "SLk|rd" to k.rd, "SLk|ad" to k.ad, "SLk|torbox" to k.torbox)
+        "SLk|os_name" to k.osName, "SLk|os_password" to k.osPassword, "SLk|rd" to k.rd, "SLk|ad" to k.ad, "SLk|torbox" to k.torbox, "SLk|introdb" to k.introDb)
     /** What changed from [was] to [now] goes, unless it is what the others said already (it came from them). */
     private fun kitChanged(was: Map<String, String>, now: Map<String, String>) {
         if (!on) return
@@ -338,6 +338,13 @@ class Sync(private val store: Store, private val server: String = SYNC_SERVER) {
     private fun dec(x: String): String { val out = ArrayList<Byte>(); var i = 0; while (i < x.length) { val h = if (x[i] == '%' && i + 2 < x.length) x.substring(i + 1, i + 3).toIntOrNull(16) else null; if (h != null) { out += h.toByte(); i += 3 } else { out += x[i].toString().encodeToByteArray().toList(); i++ } }; return out.toByteArray().decodeToString() }
     private suspend fun ask(path: String, code: String, body: String? = null) = withTimeout(20_000) { platform.send(server + path, headers(code), body) }
 
+    private var lastTurn = 0L
+    /** Its turn while the app is open: at once when there is something to send, else a minute apart (asked every few seconds, a phone's radio never rested). */
+    suspend fun turn() {
+        if (state.pending.isEmpty() && state.kitSent && state.keysSent && platform.now() - lastTurn < 60_000) return
+        lastTurn = platform.now(); run()
+    }
+
     /** Sends what changed here, then takes what changed elsewhere. */
     suspend fun run() {
         if (!on || one.isLocked) return
@@ -422,7 +429,7 @@ class Sync(private val store: Store, private val server: String = SYNC_SERVER) {
                         continue
                     }
                     keys = when (key) { "tmdb_api_key" -> keys.copy(tmdb = v); "player_os_key" -> keys.copy(osKey = v); "player_subdl_key" -> keys.copy(subdl = v); "player_ss_key" -> keys.copy(subsource = v)
-                        "SLk|os_name" -> keys.copy(osName = v); "SLk|os_password" -> keys.copy(osPassword = v); "SLk|rd" -> keys.copy(rd = v); "SLk|ad" -> keys.copy(ad = v); "SLk|torbox" -> keys.copy(torbox = v); else -> keys } }
+                        "SLk|os_name" -> keys.copy(osName = v); "SLk|os_password" -> keys.copy(osPassword = v); "SLk|rd" -> keys.copy(rd = v); "SLk|ad" -> keys.copy(ad = v); "SLk|torbox" -> keys.copy(torbox = v); "SLk|introdb" -> keys.copy(introDb = v); else -> keys } }
             }
         }
         val n = SourceNames(store.saved.installed, learned)

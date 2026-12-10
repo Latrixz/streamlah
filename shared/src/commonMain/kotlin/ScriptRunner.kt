@@ -4,6 +4,8 @@ import com.dokar.quickjs.QuickJs
 import com.dokar.quickjs.binding.AsyncFunctionBinding
 import com.dokar.quickjs.binding.FunctionBinding
 import kotlinx.coroutines.*
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.update
 import kotlinx.serialization.json.*
 
 private val lax = Json { ignoreUnknownKeys = true; isLenient = true }
@@ -21,6 +23,13 @@ interface ScriptWorld {
 class ScriptRunner(private val on: CoroutineDispatcher, private val world: () -> ScriptWorld) {
     /** What scripts write to their console, where someone listens (tests). */
     var heard: ((String) -> Unit)? = null
+    /**
+     * A site's bot check cleared by the app's browser (hidden, else waiting for the person), as CloudStream's are:
+     * the headers that pass it ("Cookie", "User-Agent"), or null where it wasn't. A script's own time stands still meanwhile.
+     */
+    var clearance: (suspend (url: String) -> Map<String, String>?)? = null
+    /** A captcha on a site's page answered in the app's browser: its token, or null where none came. Time stands still meanwhile, as for [clearance]. */
+    var captcha: (suspend (siteKey: String, url: String) -> String?)? = null
     /** What a Nuvio scraper answers: {"streams":[…]}, {"layout":[…]} or {"error":…}. */
     suspend fun nuvio(polyfill: String, code: String, id: String, settings: String, tmdbKey: String, call: String, timeoutMs: Long): String =
         run(listOf(polyfill.replace("__NUVIO_SCRAPER_ID__", quote(id)).replace("__NUVIO_SETTINGS__", settings).replace("__NUVIO_TMDB_KEY__", quote(tmdbKey)), TIMERS,
@@ -42,6 +51,7 @@ class ScriptRunner(private val on: CoroutineDispatcher, private val world: () ->
 
     private suspend fun run(scripts: List<String>, done: String, timeoutMs: Long, other: (channel: String, text: String) -> Any?): String {
         val result = CompletableDeferred<String>()
+        val clearing = kotlinx.coroutines.flow.MutableStateFlow(0)
         val world = world()
         val js = QuickJs.create(on)
         js.memoryLimit = 96L shl 20; js.maxStackSize = 2L shl 20
@@ -57,7 +67,20 @@ class ScriptRunner(private val on: CoroutineDispatcher, private val world: () ->
                 }
             })
             js.defineBinding("__hostFetch", AsyncFunctionBinding<Any?> { a -> world.fetch(obj(a[0].toString())) })
-            js.defineBinding("__sleep", AsyncFunctionBinding<Any?> { a -> delay((a.getOrNull(0) as? Number)?.toLong()?.coerceIn(0, 120_000) ?: 0); null })
+            js.defineBinding("__hostClear", AsyncFunctionBinding<Any?> { a ->
+                val url = (a.getOrNull(0) as? String).orEmpty()
+                val clear = clearance
+                if (clear == null || !url.startsWith("http")) null
+                else { clearing.update { it + 1 }; try { clear(url)?.let { h -> JsonObject(h.mapValues { JsonPrimitive(it.value) }).toString() } } finally { clearing.update { it - 1 } } }
+            })
+            js.defineBinding("__hostCaptcha", AsyncFunctionBinding<Any?> { a ->
+                val o = obj(a[0].toString())
+                val key = o["siteKey"]?.jsonPrimitive?.contentOrNull.orEmpty(); val url = o["url"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                val solve = captcha
+                if (solve == null || key.isBlank() || !url.startsWith("http")) null
+                else { clearing.update { it + 1 }; try { solve(key, url) } finally { clearing.update { it - 1 } } }
+            })
+            js.defineBinding("__sleep", AsyncFunctionBinding<Any?> { a -> delay((a.getOrNull(0) as? Number)?.toLong()?.coerceIn(0, 120_000) ?: 0); clearing.first { it == 0 }; null })
             return coroutineScope {
                 val run = launch(on) {
                     try {
@@ -66,7 +89,14 @@ class ScriptRunner(private val on: CoroutineDispatcher, private val world: () ->
                         result.complete("""{"error":"It gave no answer"}""")
                     } catch (e: CancellationException) { throw e } catch (t: Throwable) { result.complete(buildJsonObject { put("error", t.message ?: t::class.simpleName) }.toString()) }
                 }
-                val out = withTimeoutOrNull(timeoutMs) { result.await() } ?: """{"error":"It took too long"}"""
+                // Its time stands still while a site's check is being cleared for it.
+                var left = timeoutMs
+                var out: String? = null
+                while (out == null && left > 0) {
+                    out = withTimeoutOrNull(minOf(left, 1000)) { result.await() }
+                    if (clearing.value == 0) left -= 1000
+                }
+                out = out ?: """{"error":"It took too long"}"""
                 world.close(); runCatching { js.interruptEvaluation() }
                 withTimeoutOrNull(3000) { run.cancelAndJoin() }
                 out
@@ -86,7 +116,16 @@ globalThis.sendMessage = function (channel, text) {
     __hostFetch(text).then(function (t) { var p = JSON.parse(t); if (p.__nuvioError) __nuvio_settle(id, null, p.__nuvioError); else __nuvio_settle(id, p, null); });
     return null;
   }
-  if (channel === 'nuvio_cf_solve') { var c = JSON.parse(text).id; Promise.resolve().then(function () { __nuvio_settle(c, null, 'Cloudflare check not cleared'); }); return null; }
+  if (channel === 'nuvio_cf_solve') {
+    var c = JSON.parse(text);
+    __hostClear(String(c.url || '')).then(function (t) { if (t) __nuvio_settle(c.id, JSON.parse(t), null); else __nuvio_settle(c.id, null, 'Cloudflare check not cleared'); }, function () { __nuvio_settle(c.id, null, 'Cloudflare check not cleared'); });
+    return null;
+  }
+  if (channel === 'sky_captcha') {
+    var k = JSON.parse(text);
+    __hostCaptcha(text).then(function (t) { if (t) __nuvio_settle(k.id, t, null); else __nuvio_settle(k.id, null, 'The captcha was not answered'); }, function () { __nuvio_settle(k.id, null, 'The captcha was not answered'); });
+    return null;
+  }
   return __host(channel, text);
 };"""
         // The engine keeps the time itself.

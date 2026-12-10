@@ -53,6 +53,8 @@ internal object Index {
                         // 3 is for adults (Mihon's ContentWarning); 2, mixed, is most general sites (MangaDex).
                         put("nsfw", e.contentWarning >= 3)
                         put("lang", if (langs.size == 1) langs.first() else "all")
+                        // The sites its sources read, so Discover finds it by its site too ("readcomicsonline.ru").
+                        putJsonArray("sites") { e.sources.map { it.homeUrl }.filter { it.isNotEmpty() }.distinct().forEach { add(it) } }
                     }
                 }
             }
@@ -80,6 +82,7 @@ internal object Index {
                         put("name", s("name")?.removePrefix("Tachiyomi: ")?.removePrefix("Aniyomi: ")); put("package", s("pkg")); put("apk", "$base/apk/${s("apk")}")
                         put("icon", "$base/icon/${s("pkg")}.png"); put("version", o["code"]?.jsonPrimitive?.longOrNull ?: 0); put("versionName", s("version"))
                         put("nsfw", o["nsfw"]?.jsonPrimitive?.intOrNull == 1); put("lang", s("lang"))
+                        putJsonArray("sites") { (o["sources"] as? JsonArray).orEmpty().mapNotNull { (it as? JsonObject)?.get("baseUrl")?.jsonPrimitive?.contentOrNull?.ifEmpty { null } }.distinct().forEach { add(it) } }
                     }
                 }
             }

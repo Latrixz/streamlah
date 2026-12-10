@@ -6,7 +6,8 @@ import kotlinx.serialization.json.*
 
 /** A person's own accounts with subtitle services. They stay on this device. */
 @Serializable data class Keys(val osKey: String = "", val osName: String = "", val osPassword: String = "", val subdl: String = "", val subsource: String = "", val tmdb: String = "",
-    /** Debrid services: Real-Debrid, AllDebrid, TorBox. */ val rd: String = "", val ad: String = "", val torbox: String = "")
+    /** Debrid services: Real-Debrid, AllDebrid, TorBox. */ val rd: String = "", val ad: String = "", val torbox: String = "",
+    /** A person's own IntroDB key, for skip times sent in their name; without it they go with StreamLah's. */ val introDb: String = "")
 
 class Answer(val code: Int, val bytes: ByteArray) { val ok get() = code in 200..299; val text get() = bytes.decodeToString() }
 
@@ -20,9 +21,12 @@ private fun enc(x: String) = x.encodeToByteArray().joinToString("") { b -> val c
 
 /** A language as each service files it. */
 private fun code(language: String) = languagesOf[language]?.first() ?: "en"
-private fun osLanguages(l: String) = if (code(l) == "zh") "ze,zh-cn,zh-tw" else code(l)
-private fun subdlLanguages(l: String) = if (code(l) == "zh") "zh,zh_bg" else code(l)
-private fun sourceLanguages(l: String) = if (code(l) == "zh") "chinese,chinese_simplified,chinese_traditional,chinese_bg_code,big_5_code,chinese_bilingual" else l.lowercase()
+private fun osLanguages(l: String) = when (code(l)) { "zh" -> "ze,zh-cn,zh-tw"; "pt" -> "pt-br,pt-pt"; else -> code(l) }
+private fun subdlLanguages(l: String) = when (code(l)) { "zh" -> "zh,zh_bg"; "pt" -> "pt,br_pt"; else -> code(l) }
+private fun sourceLanguages(l: String) = when (code(l)) {
+    "zh" -> "chinese,chinese_simplified,chinese_traditional,chinese_bg_code,big_5_code,chinese_bilingual"
+    "pt" -> "portuguese,brazillian_portuguese"; "fa" -> "farsi_persian"; else -> l.lowercase()
+}
 
 /** What a search finds is kept as an address of its own kind ("os:123"); the file is fetched when it is chosen. */
 fun parseOs(text: String, language: String): List<Subtitle> = parse(text).obj()?.get("data").list().mapNotNull { e ->
@@ -143,6 +147,8 @@ class SubtitleServices(private val platform: Platform, private val keys: () -> K
                 "os" -> if (k.osName.isEmpty()) platform.send("$base/subtitles?imdb_id=1375666&languages=en", osHead(), null).let { if (it.ok) null else tr("That key wasn't accepted ({1})", it.code) }
                     else { token = null; login(); if (token != null) null else tr("The key, name or password wasn't accepted") }
                 "subdl" -> { val a = platform.send("https://api.subdl.com/api/v1/subtitles?api_key=${enc(k.subdl)}&film_name=Inception&languages=en", emptyMap(), null); if ((parse(a.text).obj()?.get("status") as? JsonPrimitive)?.booleanOrNull == true) null else tr("That key wasn't accepted ({1})", a.code) }
+                // Nothing to send: a key it knows is asked for what to submit, one it doesn't is turned away first.
+                "introdb" -> platform.send("https://api.introdb.app/submit", mapOf("X-API-Key" to k.introDb, "Content-Type" to "application/json"), "{}", "POST").let { if (it.code == 401 || it.code == 403) tr("That key wasn't accepted") else if (it.code == 400 || it.ok) null else tr("It didn't answer") }
                 "tmdb" -> platform.send("https://api.themoviedb.org/3/configuration?api_key=${enc(k.tmdb)}", emptyMap(), null).let { if (it.ok) null else if (k.tmdb.length > 60) tr("That is the read access token. Use the API key, the shorter one") else tr("That key wasn't accepted") }
                 else -> platform.send("https://api.subsource.net/api/v1/movies/search?searchType=text&q=Inception", mapOf("X-API-Key" to k.subsource), null).let { if (it.ok) null else tr("That key wasn't accepted ({1})", it.code) }
             }

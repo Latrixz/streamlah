@@ -27,3 +27,10 @@ CREATE TABLE IF NOT EXISTS devices (
   via TEXT, -- by which address it last came: "new" (streamlah-sync) or "old" (skystream-sync); added later: ALTER TABLE devices ADD COLUMN via TEXT
   PRIMARY KEY (space, id)
 );
+-- Skip times sent on to IntroDB (skips.js), counted an hour by a hash of the address and the hour; gone after a day.
+-- Added later: run this one on the live database too (npx wrangler d1 execute skystream-sync --remote --command "...").
+CREATE TABLE IF NOT EXISTS skip_sends (
+  who TEXT NOT NULL,
+  at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS skip_sends_at ON skip_sends (at);

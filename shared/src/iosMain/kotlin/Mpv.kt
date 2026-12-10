@@ -17,7 +17,15 @@ import platform.UIKit.UIView
 
 private class OnPicture(val f: () -> Unit)
 
-/** [shown]: its pictures go to the system's [layer]; otherwise each is handed back, as the small ones of other moments are. */
+/** OpenGL ES, for mpv to find its calls in. */
+private val gles = platform.posix.dlopen("/System/Library/Frameworks/OpenGLES.framework/OpenGLES", platform.posix.RTLD_LAZY)
+
+/**
+ * [shown]: its pictures go to the system's [layer]; otherwise each is handed back, as the small ones of other moments are.
+ * Shown, they are made on the graphics chip: VideoToolbox's pictures turned into colours and sized there, into the layer's own buffers.
+ * Made on the processor instead, every picture was copied out, turned and sized by it, and a phone grew hot as it played.
+ * iOS ends an app that draws with OpenGL ES out of sight, so there (in the small window over other apps) they are made on the processor as before.
+ */
 internal class IosMpv private constructor(private val h: CPointer<mpv_handle>, private val shown: Boolean) : MpvCore {
     companion object { fun make(shown: Boolean = true): IosMpv? = mpv_create()?.let { IosMpv(it, shown) } }
     override fun option(name: String, value: String) { mpv_set_option_string(h, name, value) }
@@ -26,15 +34,65 @@ internal class IosMpv private constructor(private val h: CPointer<mpv_handle>, p
     override fun command(vararg a: String): Int = memScoped { val all = allocArray<CPointerVar<ByteVar>>(a.size + 1); a.forEachIndexed { i, s -> all[i] = (if (a[0] == "loadfile" && i == 1) hereNow(s) else s).cstr.getPointer(this) }; all[a.size] = null; mpv_command(h, all.reinterpret()) }
     private var render: CPointer<mpv_render_context>? = null
     private var told: StableRef<OnPicture>? = null
-    override fun start(onPicture: () -> Unit): Boolean = memScoped {
-        mpv_initialize(h); mpv_hook_add(h, 0u, "on_preloaded", 50)
-        val p = allocArray<mpv_render_param>(2); p[0].type = MPV_RENDER_PARAM_API_TYPE; p[0].data = "sw".cstr.getPointer(this); p[1].type = MPV_RENDER_PARAM_INVALID
+    private var gl: platform.EAGL.EAGLContext? = if (shown) platform.EAGL.EAGLContext(platform.EAGL.kEAGLRenderingAPIOpenGLES3) else null
+    /** Whether pictures are made on the graphics chip now; the app on the screen, so that they may be. Both change only with [use] held. */
+    @kotlin.concurrent.Volatile private var onChip = false
+    private var front = platform.UIKit.UIApplication.sharedApplication.applicationState != platform.UIKit.UIApplicationState.UIApplicationStateBackground
+    /** Held by whatever speaks to the render context: the thread that draws, and the app's own as it goes out of sight and comes back. */
+    private val use = NSRecursiveLock()
+    private inline fun <T> held(f: () -> T): T { use.lock(); try { return f() } finally { use.unlock() } }
+    override val hwdec get() = if (onChip) "videotoolbox" else "auto-copy"
+
+    private fun make(chip: Boolean): Boolean = memScoped {
         val out = alloc<CPointerVar<mpv_render_context>>()
-        if (mpv_render_context_create(out.ptr, h, p) != 0) return false
-        render = out.value
-        val r = StableRef.create(OnPicture(onPicture)); told = r
-        mpv_render_context_set_update_callback(out.value, staticCFunction { d -> d!!.asStableRef<OnPicture>().get().f() }, r.asCPointer())
+        val p = allocArray<mpv_render_param>(3)
+        p[0].type = MPV_RENDER_PARAM_API_TYPE; p[0].data = (if (chip) MPV_RENDER_API_TYPE_OPENGL else "sw").cstr.getPointer(this)
+        if (chip) {
+            val init = alloc<mpv_opengl_init_params>(); init.get_proc_address = staticCFunction { _, name -> platform.posix.dlsym(gles, name?.toKString() ?: "") }; init.get_proc_address_ctx = null
+            p[1].type = MPV_RENDER_PARAM_OPENGL_INIT_PARAMS; p[1].data = init.ptr; p[2].type = MPV_RENDER_PARAM_INVALID
+            platform.EAGL.EAGLContext.setCurrentContext(gl)
+        } else p[1].type = MPV_RENDER_PARAM_INVALID
+        val ok = mpv_render_context_create(out.ptr, h, p) == 0
+        if (chip) platform.EAGL.EAGLContext.setCurrentContext(null)
+        if (!ok) return false
+        render = out.value; onChip = chip
+        mpv_render_context_set_update_callback(out.value, staticCFunction { d -> d!!.asStableRef<OnPicture>().get().f() }, told!!.asCPointer())
         true
+    }
+    /** Let go of the render context, and what the graphics chip kept for it. */
+    private fun drop() {
+        val r = render ?: return
+        if (onChip) platform.EAGL.EAGLContext.setCurrentContext(gl)
+        mpv_render_context_set_update_callback(r, null, null); mpv_render_context_free(r); render = null
+        if (onChip) {
+            if (fbo != 0u) memScoped { val f = alloc<UIntVar>(); f.value = fbo; platform.gles3.glDeleteFramebuffers(1, f.ptr) }; fbo = 0u
+            textures?.let { CFRelease(it) }; textures = null
+            platform.EAGL.EAGLContext.setCurrentContext(null)
+        }
+        onChip = false
+    }
+    /** To the graphics chip or away from it, as the player goes on: a render context let go takes the video with it, which is asked back. */
+    private fun turnTo(chip: Boolean) = held { front = chip; moveTo(chip) }
+    private fun moveTo(chip: Boolean) {
+        if (render == null || gl == null || onChip == chip) return
+        val vid = get("vid"); val decoding = get("hwdec")
+        if (decoding != null && decoding != "no") set("hwdec", if (chip) "videotoolbox" else "auto-copy")
+        drop()
+        if (!make(chip)) { if (chip) { gl = null; make(false) } }
+        if (vid != null && vid != "no") set("vid", vid)
+    }
+    private val watching = if (gl == null) emptyList() else listOf(
+        // Out of sight: OpenGL ES may still be spoken to until this returns, and never after.
+        NSNotificationCenter.defaultCenter.addObserverForName(platform.UIKit.UIApplicationDidEnterBackgroundNotification, null, null) { turnTo(false) },
+        NSNotificationCenter.defaultCenter.addObserverForName(platform.UIKit.UIApplicationDidBecomeActiveNotification, null, null) { turnTo(true) },
+    )
+
+    override fun start(onPicture: () -> Unit): Boolean = held {
+        mpv_initialize(h); mpv_hook_add(h, 0u, "on_preloaded", 50)
+        told = StableRef.create(OnPicture(onPicture))
+        if (gl != null && front && make(true)) { if (get("hwdec").let { it != null && it != "no" }) set("hwdec", "videotoolbox"); return@held true }
+        gl = null
+        make(false)
     }
     override fun wait(seconds: Double): MpvCore.Heard {
         val e = mpv_wait_event(h, seconds)!!.pointed; val id = e.event_id.toInt()
@@ -47,7 +105,7 @@ internal class IosMpv private constructor(private val h: CPointer<mpv_handle>, p
     override fun startSound() { mpv_initialize(h) }
     override fun wakeup() = mpv_wakeup(h)
     override fun goOn(hook: Long) { mpv_hook_continue(h, hook.toULong()) }
-    override fun fresh() = mpv_render_context_update(render) and 1uL != 0uL
+    override fun fresh() = held { render?.let { mpv_render_context_update(it) and 1uL != 0uL } ?: false }
     /** Where the system shows them: pictures go to it as they are, past the app's own drawing. */
     val layer = AVSampleBufferDisplayLayer().apply { videoGravity = AVLayerVideoGravityResizeAspect }
     fun stretch(on: Boolean) { layer.videoGravity = if (on) AVLayerVideoGravityResize else AVLayerVideoGravityResizeAspect }
@@ -60,13 +118,19 @@ internal class IosMpv private constructor(private val h: CPointer<mpv_handle>, p
             val about = CFBridgingRetain(mapOf<Any?, Any?>(
                 CFBridgingRelease(CFRetain(kCVPixelBufferPixelFormatTypeKey)) to NSNumber(unsignedInt = kCVPixelFormatType_32BGRA), CFBridgingRelease(CFRetain(kCVPixelBufferWidthKey)) to NSNumber(int = w), CFBridgingRelease(CFRetain(kCVPixelBufferHeightKey)) to NSNumber(int = h),
                 CFBridgingRelease(CFRetain(kCVPixelBufferIOSurfacePropertiesKey)) to emptyMap<Any?, Any?>(), CFBridgingRelease(CFRetain(kCVPixelBufferMetalCompatibilityKey)) to NSNumber(bool = true),
+                CFBridgingRelease(CFRetain(kCVPixelBufferOpenGLESCompatibilityKey)) to NSNumber(bool = true),
+                CFBridgingRelease(CFRetain(kCVPixelBufferOpenGLESTextureCacheCompatibilityKey)) to NSNumber(bool = true),
             ))
             val out = alloc<CVPixelBufferPoolRefVar>()
             @Suppress("UNCHECKED_CAST") CVPixelBufferPoolCreate(null, null, about as CFDictionaryRef?, out.ptr); CFRelease(about)
             pool = out.value; pool
         }
     }
-    override fun picture(w: Int, h: Int): org.jetbrains.skia.Image? = if (shown) toLayer(w, h) else small(w, h)
+    /** The graphics chip couldn't draw into the layer's buffers: the processor does, from then on. */
+    private var broke = false
+    override fun picture(w: Int, h: Int): org.jetbrains.skia.Image? = held {
+        if (render == null) null else if (!shown) small(w, h) else if (onChip) chip(w, h).also { if (broke) { moveTo(false); gl = null } } else toLayer(w, h)
+    }
     /** Into memory of its own, and from there a picture Skia keeps a copy of. */
     private fun small(w: Int, h: Int): org.jetbrains.skia.Image? = memScoped {
         val line = w * 4
@@ -97,6 +161,38 @@ internal class IosMpv private constructor(private val h: CPointer<mpv_handle>, p
         CVPixelBufferRelease(b)
         null
     }
+    private var textures: CVOpenGLESTextureCacheRef? = null
+    private var fbo = 0u
+    /** On the graphics chip, into a buffer of the layer's that OpenGL ES draws into as a texture. */
+    private fun chip(w: Int, h: Int): org.jetbrains.skia.Image? = memScoped {
+        platform.EAGL.EAGLContext.setCurrentContext(gl)
+        try {
+            if (textures == null) { val c = alloc<CVOpenGLESTextureCacheRefVar>(); if (CVOpenGLESTextureCacheCreate(null, null, gl?.objcPtr()?.let { interpretObjCPointer<objcnames.classes.EAGLContext>(it) }, null, c.ptr) != kCVReturnSuccess) return null; textures = c.value }
+            if (fbo == 0u) { val f = alloc<UIntVar>(); platform.gles3.glGenFramebuffers(1, f.ptr); fbo = f.value }
+            val from = pool(w, h) ?: return null
+            val made = alloc<CVPixelBufferRefVar>(); if (CVPixelBufferPoolCreatePixelBuffer(null, from, made.ptr) != kCVReturnSuccess) return null
+            val b = made.value ?: return null
+            try {
+                val tex = alloc<CVOpenGLESTextureRefVar>()
+                if (CVOpenGLESTextureCacheCreateTextureFromImage(null, textures, b, null, platform.gles3.GL_TEXTURE_2D.toUInt(), platform.gles3.GL_RGBA, w, h, 0x80E1u /* GL_BGRA */, platform.gles3.GL_UNSIGNED_BYTE.toUInt(), 0uL, tex.ptr) != kCVReturnSuccess) { broke = true; return null }
+                val t = tex.value ?: return null
+                platform.gles3.glBindFramebuffer(platform.gles3.GL_FRAMEBUFFER.toUInt(), fbo)
+                platform.gles3.glFramebufferTexture2D(platform.gles3.GL_FRAMEBUFFER.toUInt(), platform.gles3.GL_COLOR_ATTACHMENT0.toUInt(), CVOpenGLESTextureGetTarget(t), CVOpenGLESTextureGetName(t), 0)
+                val target = alloc<mpv_opengl_fbo>(); target.fbo = fbo.toInt(); target.w = w; target.h = h; target.internal_format = 0
+                val flip = alloc<IntVar>(); flip.value = 0; val block = alloc<IntVar>(); block.value = 0
+                val p = allocArray<mpv_render_param>(4)
+                fun put(i: Int, k: UInt, d: CPointer<*>?) { p[i].type = k; p[i].data = d?.reinterpret() }
+                put(0, MPV_RENDER_PARAM_OPENGL_FBO, target.ptr); put(1, MPV_RENDER_PARAM_FLIP_Y, flip.ptr); put(2, MPV_RENDER_PARAM_BLOCK_FOR_TARGET_TIME, block.ptr); put(3, MPV_RENDER_PARAM_INVALID, null)
+                val ok = mpv_render_context_render(render, p) >= 0
+                // Drawn to the end before the layer reads it.
+                platform.gles3.glFinish()
+                platform.gles3.glBindFramebuffer(platform.gles3.GL_FRAMEBUFFER.toUInt(), 0u)
+                CFRelease(t); CVOpenGLESTextureCacheFlush(textures, 0uL)
+                if (ok) show(b)
+            } finally { CVPixelBufferRelease(b) }
+            null
+        } finally { platform.EAGL.EAGLContext.setCurrentContext(null) }
+    }
     private fun MemScope.show(b: CVPixelBufferRef) {
         val about = alloc<CMVideoFormatDescriptionRefVar>(); if (CMVideoFormatDescriptionCreateForImageBuffer(null, b, about.ptr) != 0) return
         val timing = alloc<CMSampleTimingInfo>()
@@ -110,7 +206,7 @@ internal class IosMpv private constructor(private val h: CPointer<mpv_handle>, p
         }
         about.value?.let { CFRelease(it) }
     }
-    override fun stopPictures() { render?.let { mpv_render_context_set_update_callback(it, null, null); mpv_render_context_free(it) }; render = null; told?.dispose(); told = null; clear() }
+    override fun stopPictures() { watching.forEach { NSNotificationCenter.defaultCenter.removeObserver(it) }; held { drop(); told?.dispose(); told = null; clear() } }
     override fun end() { mpv_terminate_destroy(h) }
 }
 
@@ -125,7 +221,8 @@ internal class IosHost(private val cache: Path) : MpvHost {
     override val agent get() = AGENT
     override val buffer get() = 96
     override val plain get() = "Helvetica Neue"
-    override val options get() = mapOf("ao" to "audiounit")
+    /** mpv's "fast" profile: colours turned and pictures sized the cheapest way, on the graphics chip and on the processor (sws), for a phone's battery. */
+    override val options get() = mapOf("ao" to "audiounit", "profile" to "fast")
     override fun now() = (NSDate().timeIntervalSince1970 * 1000).toLong()
     override suspend fun load(url: String, headers: Map<String, String>, most: Int): Pair<String, ByteArray>? = try { val g = Net.ask(Net.request(url, headers, seconds = 20.0)); if (g.code in 200..299) g.url to g.data.toBytes().let { if (it.size > most) it.copyOf(most) else it } else null } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (_: Throwable) { null }
     override suspend fun status(url: String, headers: Map<String, String>): Int = try { Net.ask(Net.request(url, headers + ("Range" to "bytes=0-0"), seconds = 15.0)).code } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (_: Throwable) { 0 }

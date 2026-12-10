@@ -1,5 +1,6 @@
 // StreamLah's pages on a Mac: WebKit in a process of its own, told what to do line by line (JSON) and ending with the app.
 import AppKit
+import Network
 import WebKit
 
 func say(_ o: [String: Any]) {
@@ -150,6 +151,17 @@ func heard(_ o: [String: Any]) {
   }
 }
 
+/// The proxy set in StreamLah (host:port, from the app): every page goes through it but this Mac's own and its network's. WebKit has it from macOS 14.
+func proxied() {
+  guard #available(macOS 14.0, *) else { return }
+  guard let at = ProcessInfo.processInfo.environment["STREAMLAH_PROXY"], let colon = at.lastIndex(of: ":"), let port = NWEndpoint.Port(String(at[at.index(after: colon)...])) else { return }
+  let host = String(at[..<colon]).trimmingCharacters(in: CharacterSet(charactersIn: "[]"))
+  var p = ProxyConfiguration(httpCONNECTProxy: .hostPort(host: NWEndpoint.Host(host), port: port))
+  p.excludedDomains = ["localhost", "local", "lan", "127.0.0.1", "::1"]
+  p.allowFailover = false
+  WKWebsiteDataStore.default().proxyConfigurations = [p]
+}
+proxied()
 let app = NSApplication.shared
 app.setActivationPolicy(.accessory)
 // Copy and paste, for a password from elsewhere.

@@ -81,4 +81,4 @@ fun Keys.unlocked() = Keys(tmdb = tmdb)
 
 /** A key set here stays; one only the backup has is taken. */
 fun Keys.filled(b: Keys) = Keys(osKey.ifEmpty { b.osKey }, osName.ifEmpty { b.osName }, osPassword.ifEmpty { b.osPassword }, subdl.ifEmpty { b.subdl },
-    subsource.ifEmpty { b.subsource }, tmdb.ifEmpty { b.tmdb }, rd.ifEmpty { b.rd }, ad.ifEmpty { b.ad }, torbox.ifEmpty { b.torbox })
+    subsource.ifEmpty { b.subsource }, tmdb.ifEmpty { b.tmdb }, rd.ifEmpty { b.rd }, ad.ifEmpty { b.ad }, torbox.ifEmpty { b.torbox }, introDb.ifEmpty { b.introDb })

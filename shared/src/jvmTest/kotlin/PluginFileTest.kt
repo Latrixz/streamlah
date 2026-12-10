@@ -22,7 +22,7 @@ class PluginFileTest {
                 return when {
                     "loadPlugin" in request && path != null && !File(path).exists() -> """{"id":1,"error":{"message":"$path (No such file or directory)"}}"""
                     "loadPlugin" in request -> """{"id":1,"result":{"providers":[{"name":"S","hasMainPage":true,"sections":[]}]}}"""
-                    "loadLinks" in request -> """{"id":1,"result":{"links":[{"name":"A","url":"http://a/v.mp4","quality":1080,"type":"VIDEO"}],"subtitles":[]}}"""
+                    "loadLinks" in request -> """{"id":1,"result":{"links":[{"name":"A","url":"http://a/v.mp4","quality":1080,"type":"VIDEO","audio":[{"url":"http://a/a.m4s","headers":null}]}],"subtitles":[]}}"""
                     else -> """{"id":1,"result":{}}"""
                 }
             }
@@ -45,7 +45,10 @@ class PluginFileTest {
         File(path).delete(); fetched.clear()
         val again = store(); again.start().join()
         val t = Title("A show", "t", again.sources[0].id)
-        assertEquals("A", again.links(t, "d1").links.single().name)
+        val link = again.links(t, "d1").links.single()
+        assertEquals("A", link.name)
+        // Its sound in a file of its own (CloudStream's audioTracks, as Bilibili's): without it, it plays mute.
+        assertEquals(listOf("http://a/a.m4s"), link.audio.map { it.url })
         assertEquals(listOf(File(path).name), fetched); assertTrue(File(path).exists())
     }
 

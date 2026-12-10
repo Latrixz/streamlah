@@ -50,6 +50,23 @@ class CastTest {
         assertEquals(2, pager.items.size); assertTrue(asked.none { "/search/person" in it })
     }
 
+    /** One seen only as themselves (a documentary about them) is shown there, not with nothing; talk shows still aren't theirs. */
+    @Test fun onlyAsThemselves() {
+        val (pager, _) = works(Person("Billy Evans", null, null, id = "9"), false, emptyMap(), mapOf("/person/9/combined_credits" to """{"cast":[
+            {"id":7,"media_type":"movie","title":"You Can See Everything","poster_path":"/y.jpg","vote_count":20,"character":"Self","genre_ids":[99]},
+            {"id":8,"media_type":"tv","name":"Late Night","poster_path":"/l.jpg","vote_count":900,"character":"Self","genre_ids":[10767]}],"crew":[]}"""))
+        assertEquals(listOf("movie/7"), pager.items.map { it.url })
+    }
+
+    /** Among the title's own cast, a middle name more is still them: the source's "Naomi Todd" is TMDB's "Naomi Joy Todd", not asked for by name. */
+    @Test fun aMiddleNameMore() {
+        val (pager, asked) = works(Person("Naomi Todd", null, null), false, mapOf("tmdb" to "12"), mapOf(
+            "/movie/12/credits" to """{"cast":[{"id":5,"name":"Naomi Ackie"},{"id":1967592,"name":"Naomi Joy Todd"}]}""",
+            "/person/1967592/combined_credits" to credits,
+        ))
+        assertEquals(2, pager.items.size); assertTrue(asked.none { "/search/person" in it })
+    }
+
     @Test fun byNameTheOneWhoActs() {
         val (pager, asked) = works(Person("Kim Min", null, null), false, emptyMap(), mapOf(
             "/search/person" to """{"results":[
