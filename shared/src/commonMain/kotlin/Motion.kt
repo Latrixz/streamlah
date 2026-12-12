@@ -11,9 +11,9 @@ import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.TimeSource
 
 /** How much moves: nothing with light graphics; on a television, only what the remote lands on, unless Full is chosen in Settings; on phones and computers, all of it. */
-enum class Motion { None, Light, Full }
+enum class Motion(val word: String) { Full("All of it"), Light("Less"), None("None"); val label get() = tr(word) }
 
-val Store.motion: Motion get() = when { light -> Motion.None; platform.isTv && prefs.graphics != Graphics.Full -> Motion.Light; else -> Motion.Full }
+val Store.motion: Motion get() = when { light -> Motion.None; prefs.moves != null -> prefs.moves!!; platform.isTv && prefs.graphics != Graphics.Full -> Motion.Light; else -> Motion.Full }
 
 /**
  * A page, tab or row that has just come: what is drawn in it in its first moments comes in as a wave, one after another.

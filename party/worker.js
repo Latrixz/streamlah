@@ -12,6 +12,7 @@
 
 import { DurableObject } from 'cloudflare:workers';
 import { due, heard, join, leave, lost, newRoom, nextDue, over, take, view } from './room.js';
+import { teamLook } from './team.js';
 import { notApp } from './apps.js';
 
 const ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
@@ -93,8 +94,11 @@ export class PartyRoom extends DurableObject {
     await this.ctx.storage.setAlarm(Math.max(Date.now() + 250, nextDue(this.room)));
   }
 
-  async fetch() {
+  async fetch(request) {
     if (!this.room || over(this.room, Date.now())) return json({ error: 'unknown' }, 404);
+    // Its own code, which a team frame's proof names.
+    const code = request && new URL(request.url).pathname.match(/^\/v1\/rooms\/([A-Za-z0-9]+)\/ws$/)?.[1]?.toUpperCase();
+    if (code && this.room.code !== code) { this.room.code = code; await this.ctx.storage.put('room', this.room); }
     const { 0: client, 1: server } = new WebSocketPair();
     this.ctx.acceptWebSocket(server);
     return new Response(null, { status: 101, webSocket: client });
@@ -134,6 +138,7 @@ export class PartyRoom extends DurableObject {
       if (tag.id) return;
       if (!SECRET.test(msg.secret ?? '')) return ws.close(4000, 'bad secret');
       const id = await idOf(msg.secret);
+      if (msg.look) msg.look = await teamLook(msg.look, this.room?.code, this.env);
       if (!this.room) return;
       const refused = join(this.room, id, msg, now);
       if (refused) {
@@ -166,6 +171,8 @@ export class PartyRoom extends DurableObject {
     const count = fresh ? 1 : tag.count + 1;
     ws.serializeAttachment({ id: tag.id, since: fresh ? now : tag.since, count });
     if (count > 60) return;
+    if (msg?.t === 'look' && msg.look) msg.look = await teamLook(msg.look, this.room.code, this.env);
+    if (!this.room) return;
     const done = take(this.room, tag.id, msg, now);
     if (done.react) {
       for (const other of this.ctx.getWebSockets()) {

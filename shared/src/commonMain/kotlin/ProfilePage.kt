@@ -8,9 +8,20 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.*
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import kotlin.math.roundToInt
+import androidx.compose.ui.zIndex
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.foundation.text.BasicText
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
@@ -23,7 +34,11 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.graphics.graphicsLayer
 
 /** The picture at the top: with one profile, its page; with more, a choice of its page or another profile. */
@@ -113,7 +128,8 @@ fun ProfilePage(nav: Nav) {
     val me = store.profile; val s = store.saved
     val edge = if (wide) 40.dp else 20.dp
     val first = remember { FocusRequester() }
-    if (store.platform.keys) LaunchedEffect(Unit) { first.take() }
+    // Opened, the picture takes the focus; back from a page opened from it, where it was is kept (the focus would bring the top back into view).
+    if (store.platform.keys) LaunchedEffect(Unit) { if (nav.me.value == 0) first.take() }
     // Videos apart from what is read (manga and novels), which has a row of its own.
     val going = remember(s.history) { store.keepWatching() }
     val watching = remember(going) { going.filter { !it.title.reads() }.take(20) }
@@ -127,36 +143,67 @@ fun ProfilePage(nav: Nav) {
     val ms = store.watchedMs(me.id)
     val glow = Ink.pandan
     Box(Modifier.fillMaxSize().ground()) {
-        Column(Modifier.fillMaxSize().scrolls().drawBehind {
+        Column(Modifier.fillMaxSize().scrolls(nav.me).drawBehind {
             drawRect(Brush.radialGradient(listOf(glow.copy(alpha = .2f), Color.Transparent), Offset(size.width * (if (wide) .2f else .5f), 0f), size.width * (if (wide) .55f else .9f)), size = size.copy(height = minOf(size.height, 900f)))
         }.clearOfTop().padding(top = 16.dp, bottom = 120.dp)) {
-            BackKey(nav, Modifier.padding(start = edge))
-            // Who it is, and what can be done with it.
-            val buttons: @Composable () -> Unit = {
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(10.dp, if (wide) Alignment.Start else Alignment.CenterHorizontally), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Button(tr("Edit profile"), Icons.edit, Look.Primary, Modifier.focusRequester(first)) { nav.push(Screen.EditProfile(me.id)) }
-                    Button(if (store.profiles.size > 1) tr("Switch profile") else tr("Manage profiles"), Icons.people) { nav.push(Screen.Profiles) }
-                    Button(Tab.Settings.label, Icons.settings) { nav.toTab(Tab.Settings) }
+            // The way back; at the other end, other profiles and Settings, as icons.
+            Row(Modifier.fillMaxWidth().padding(horizontal = edge), Arrangement.spacedBy(10.dp), Alignment.CenterVertically) {
+                BackKey(nav)
+                Spacer(Modifier.weight(1f))
+                TopKey(Icons.people, if (store.profiles.size > 1) tr("Switch profile") else tr("Manage profiles")) { nav.push(Screen.Profiles) }
+                TopKey(Icons.settings, Tab.Settings.label) { nav.push(Screen.AllSettings) }
+            }
+            // Who it is: the picture, with a pencil on it, changes it; the handle; friends.
+            val book = store.friends.book()
+            val face: @Composable (Dp) -> Unit = { size ->
+                Box(Modifier.focusRequester(first).pressable(size * .18f) { nav.push(Screen.EditProfile(me.id) ) }.semantics { contentDescription = tr("Edit profile") }) {
+                    Avatar(me, size, moving = true, own = true, grand = !wide)
+                    Box(Modifier.align(Alignment.BottomEnd).offset(6.dp, 6.dp).size(34.dp).background(Ink.base, CircleShape).padding(3.dp).background(Ink.pandan, CircleShape), Alignment.Center) { Icon(Icons.edit, 15.dp, Ink.on) }
+                }
+            }
+            val handle: @Composable () -> Unit = { book.me.handle?.let { Txt("@$it", type.label.copy(color = Ink.mute)) } }
+            val friends: @Composable () -> Unit = {
+                val asked = book.received.size
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Button(if (asked > 0) tr("Friend requests") + " · " + asked else tr("Friends") + " · " + book.friends.size, Icons.people, if (asked > 0) Look.Primary else Look.Plain) { nav.push(Screen.Friends) }
+                    // Frames: those got, and a mark while one got since is unseen.
+                    val look = store.frames.look()
+                    Box { Button(tr("Frames") + " · " + look.earned.size, Icons.sparkle, Look.Plain) { nav.push(Screen.Frames) }
+                        if (look.anyNew) RequestDot(Modifier.align(Alignment.TopEnd)) }
                 }
             }
             if (wide) Row(Modifier.padding(start = edge, end = edge, top = 8.dp), Arrangement.spacedBy(28.dp), Alignment.CenterVertically) {
-                Avatar(me, 132.dp)
-                Column(Modifier.weight(1f), Arrangement.spacedBy(16.dp)) { Txt(me.label, type.hero, maxLines = 2); buttons() }
-            } else Column(Modifier.fillMaxWidth().padding(horizontal = edge), Arrangement.spacedBy(14.dp), Alignment.CenterHorizontally) {
-                Avatar(me, 104.dp)
+                face(132.dp)
+                Column(Modifier.weight(1f), Arrangement.spacedBy(10.dp)) { Txt(me.label, type.hero, maxLines = 2); handle(); friends() }
+            } else Column(Modifier.fillMaxWidth().padding(horizontal = edge), Arrangement.spacedBy(10.dp), Alignment.CenterHorizontally) {
+                face(104.dp)
+                Spacer(Modifier.height(2.dp))
                 Txt(me.label, type.hero.copy(textAlign = TextAlign.Center), maxLines = 2)
-                buttons()
+                handle()
+                Spacer(Modifier.height(2.dp))
+                friends()
             }
             Spacer(Modifier.height(28.dp))
             // How much: time watched (on every device), titles seen to the end, Keep watching, My list.
             val hours = ms >= 3_600_000L
             val stats = listOf(
-                (if (hours) tr("{1} h {2} min", ms / 3_600_000L, ms / 60_000L % 60) else (ms / 60_000L).toString()) to (if (hours) tr("Time watched") else tr("Minutes watched")),
+                // On a phone, hours alone: four numbers side by side have little room.
+                (if (hours && !wide) (ms / 3_600_000L).toString() else if (hours) tr("{1} h {2} min", ms / 3_600_000L, ms / 60_000L % 60) else (ms / 60_000L).toString()) to
+                    (if (hours && !wide) tr("Hours watched") else if (hours) tr("Time watched") else tr("Minutes watched")),
                 titlesWatched(s.marks).toString() to tr("Titles watched"),
                 watching.size.toString() to tr("Watching now"),
                 s.library.size.toString() to tr("In My list"),
             )
-            Row(Modifier.padding(horizontal = edge).widthIn(max = 980.dp).height(IntrinsicSize.Min), Arrangement.spacedBy(if (wide) 12.dp else 8.dp)) {
+            // On a phone, one card with the four in it, a line between each; wider, a card each.
+            if (!wide) Row(Modifier.padding(horizontal = edge).fillMaxWidth().height(IntrinsicSize.Min).background(Ink.raised, RoundedCornerShape(22.dp)).border(1.dp, Ink.line, RoundedCornerShape(22.dp)).padding(vertical = 16.dp)) {
+                stats.forEachIndexed { i, (n, label) ->
+                    if (i > 0) Box(Modifier.width(1.dp).fillMaxHeight().padding(vertical = 4.dp).background(Ink.line))
+                    Column(Modifier.weight(1f).padding(horizontal = 4.dp), Arrangement.spacedBy(3.dp), Alignment.CenterHorizontally) {
+                        Txt(n, type.title.copy(color = if (i == 0) Ink.pandan else Ink.ivory, textAlign = TextAlign.Center), maxLines = 1)
+                        Txt(label, type.small.copy(fontSize = 11.sp, lineHeight = 14.sp, textAlign = TextAlign.Center), maxLines = 2)
+                    }
+                }
+            } else Row(Modifier.padding(horizontal = edge).widthIn(max = 980.dp).height(IntrinsicSize.Min), Arrangement.spacedBy(12.dp)) {
                 stats.forEachIndexed { i, (n, label) -> Stat(n, label, i == 0, Modifier.weight(1f).fillMaxHeight(), wide) }
             }
             Spacer(Modifier.height(28.dp))
@@ -181,6 +228,9 @@ fun ProfilePage(nav: Nav) {
                     } }
                     Spacer(Modifier.height(26.dp))
                 }
+            }
+            // My list and the collections, each a row (wide: on a phone the cards in Lists are them).
+            val shelves: @Composable () -> Unit = {
                 if (s.library.isNotEmpty()) {
                     TitleRow(tr("My list"), s.library.filter(store::opensHere).take(20), cardWidth(true), edge, {}, onAll = { nav.shelf = null; nav.downloadsPart = false; nav.toTab(Tab.Library) }) { nav.push(Screen.DetailsOf(it)) }
                     Spacer(Modifier.height(26.dp))
@@ -190,7 +240,9 @@ fun ProfilePage(nav: Nav) {
                     TitleRow(c.label, items.take(20), cardWidth(true), edge, {}, onAll = { nav.shelf = c.id; nav.downloadsPart = false; nav.toTab(Tab.Library) }) { nav.push(Screen.DetailsOf(it)) }
                     Spacer(Modifier.height(26.dp))
                 }
-                // What each tracker says is being watched.
+            }
+            // What each tracker says is being watched.
+            val tracked: @Composable () -> Unit = {
                 for (t in store.trackers.logins.keys.sortedBy { it.ordinal }) {
                     val on = lists.all[t].orEmpty().filter { it.shelf == OnList.Watching && !it.manga }.sortedByDescending { it.at }
                     if (on.isEmpty()) continue
@@ -200,7 +252,9 @@ fun ProfilePage(nav: Nav) {
                         note = { x -> of[x.key]?.line }, onAll = { nav.shelf = "tracker:" + t.id; nav.downloadsPart = false; nav.toTab(Tab.Library) }) { nav.openListed(store, it) }
                     Spacer(Modifier.height(26.dp))
                 }
-                // Music: played lately, the person's playlists, the artists followed.
+            }
+            // Music: played lately, the person's playlists, the artists followed.
+            val tunes: @Composable () -> Unit = {
                 if (music) {
                     val m = s.music
                     if (m.recent.isNotEmpty()) MusicRow(MusicShelf(tr("Played lately"), tracks = m.recent.take(20)), edge, nav)
@@ -215,43 +269,37 @@ fun ProfilePage(nav: Nav) {
                     if (m.following.isNotEmpty()) MusicRow(MusicShelf(tr("Artists you follow"), items = m.following), edge, nav)
                 }
             }
-            val panels: @Composable (Modifier) -> Unit = { m ->
-                Column(m, Arrangement.spacedBy(14.dp)) {
-                    if (taste.isNotEmpty()) Section(tr("Your taste")) {
-                        for ((kind, share) in taste) Column(Modifier.padding(vertical = 5.dp), Arrangement.spacedBy(6.dp)) {
-                            Txt(typeName(kind), type.label)
-                            Box(Modifier.fillMaxWidth().height(6.dp).background(Ink.line, RoundedCornerShape(3.dp))) {
-                                Box(Modifier.fillMaxWidth(share.coerceIn(.04f, 1f)).fillMaxHeight().background(Ink.pandan, RoundedCornerShape(3.dp)))
-                            }
-                        }
-                    }
-                    Section(tr("Lists")) {
-                        ProfileLine(Icons.heart, tr("My list"), s.library.size.toString()) { nav.shelf = null; nav.downloadsPart = false; nav.toTab(Tab.Library) }
-                        for (c in s.collections) ProfileLine(Icons.library, c.label, c.items.size.toString()) { nav.shelf = c.id; nav.downloadsPart = false; nav.toTab(Tab.Library) }
-                        if (s.music.liked.isNotEmpty() && music) ProfileLine(MusicIcons.note, tr("Liked songs"), s.music.liked.size.toString()) { nav.push(Screen.OwnMusic(LIKED)) }
-                        // What is kept on this device to watch, read or play without a connection, and the room it takes.
-                        if (kept.isNotEmpty()) ProfileLine(Icons.download, Tab.Downloads.label, tr("{1} saved, {2}", kept.size, sizeText(kept.sumOf { maxOf(it.bytes, it.total) }))) { nav.stack.clear(); nav.showDownloads() }
-                    }
-                    Section(tr("Connected")) {
-                        for (t in Tracker.entries) {
-                            val on = t in store.trackers.logins
-                            ProfileLine(null, t.label, if (on) tr("Signed in") else tr("Connect"), if (on) Ink.ivory else Ink.pandan) { nav.push(Screen.Setting(Part.Trackers)) }
-                        }
-                        // The debrid services with a key.
-                        for (d in SubtitlePlace.entries) if (d.debrid != null && d.key(s.keys).isNotBlank()) ProfileLine(null, d.label, tr("Signed in")) { nav.push(Screen.Setting(Part.Services)) }
-                    }
-                }
+            val leaning: @Composable () -> Unit = { if (taste.isNotEmpty()) { Label(tr("Your taste")); Taste(taste) } }
+            val listCards: @Composable () -> Unit = {
+                Label(tr("Lists"), tr("See all")) { nav.shelf = null; nav.downloadsPart = false; nav.toTab(Tab.Library) }
+                Lists(nav, music, kept)
             }
+            val connected: @Composable () -> Unit = { Label(tr("Connected")); Connected(nav) }
             if (wide) Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(8.dp)) {
-                Column(Modifier.weight(1f)) { rows() }
-                panels(Modifier.padding(end = edge).width(340.dp))
-            } else { rows(); panels(Modifier.padding(horizontal = edge)) }
+                Column(Modifier.weight(1f)) { rows(); shelves(); tracked(); tunes() }
+                Column(Modifier.padding(end = edge).width(340.dp)) { leaning(); listCards(); connected() }
+            } else {
+                // A phone: what is going on first, the lists close after it, what it leans to, and what it is signed in to last.
+                val side = Modifier.padding(horizontal = edge)
+                rows()
+                Column(side.padding(bottom = 8.dp)) { listCards() }
+                Spacer(Modifier.height(18.dp))
+                tracked()
+                Column(side.padding(bottom = 26.dp)) { leaning() }
+                tunes()
+                Column(side) { connected() }
+            }
         }
     }
 }
 
+/** A round key at the top of the page, with only an icon; [tip] is what it says to a screen reader. */
 @Composable
-private fun Stat(n: String, label: String, lit: Boolean, modifier: Modifier, wide: Boolean) {
+private fun TopKey(icon: ImageVector, tip: String, onClick: () -> Unit) =
+    Box(Modifier.pressable(20.dp, onClick = onClick).semantics { contentDescription = tip }.size(40.dp).background(Ink.raised, CircleShape), Alignment.Center) { Icon(icon, 19.dp, Ink.ivory) }
+
+@Composable
+internal fun Stat(n: String, label: String, lit: Boolean, modifier: Modifier, wide: Boolean) {
     val type = LocalType.current
     Column(modifier.background(Ink.raised, RoundedCornerShape(16.dp)).border(1.dp, Ink.line, RoundedCornerShape(16.dp)).padding(horizontal = if (wide) 18.dp else 8.dp, vertical = 14.dp),
         Arrangement.spacedBy(2.dp), if (wide) Alignment.Start else Alignment.CenterHorizontally) {
@@ -260,23 +308,6 @@ private fun Stat(n: String, label: String, lit: Boolean, modifier: Modifier, wid
     }
 }
 
-@Composable
-private fun Section(title: String, content: @Composable ColumnScope.() -> Unit) {
-    val type = LocalType.current
-    Column(Modifier.fillMaxWidth().background(Ink.raised, RoundedCornerShape(20.dp)).border(1.dp, Ink.line, RoundedCornerShape(20.dp)).padding(horizontal = 18.dp, vertical = 16.dp)) {
-        Txt(title, type.row, Modifier.padding(bottom = 8.dp)); content()
-    }
-}
-
-@Composable
-private fun ProfileLine(icon: ImageVector?, name: String, value: String, tint: Color = Ink.mute, onClick: () -> Unit) {
-    val type = LocalType.current
-    Row(Modifier.fillMaxWidth().pressable(12.dp, onClick = onClick).padding(vertical = 10.dp, horizontal = 4.dp), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
-        if (icon != null) Box(Modifier.size(32.dp).background(Ink.pandan.copy(alpha = .14f), RoundedCornerShape(10.dp)), Alignment.Center) { Icon(icon, 16.dp, Ink.pandan) }
-        Txt(name, type.label, Modifier.weight(1f))
-        Txt(value, type.small.copy(color = tint))
-    }
-}
 
 
 /** A face in the profile's menu: up after the one before, turned a little, springing straight (where things move freely). */
@@ -289,4 +320,139 @@ private fun Modifier.faceComes(i: Int, count: Int, closing: Boolean, fancy: Bool
     }
     val tilt = if (i % 2 == 0) -8f else 7f
     return graphicsLayer { val p = k.value; alpha = p.coerceIn(0f, 1f); scaleX = .6f + .4f * p; scaleY = scaleX; rotationZ = tilt * (1f - p); translationY = (1f - p) * 14.dp.toPx() }
+}
+
+/** A part's name over it, small and spaced, as the stats' words; [more] at the other end where there is more of it elsewhere. */
+@Composable
+internal fun Label(name: String, more: String? = null, /** Null: [more] only says something. */ onMore: (() -> Unit)? = {}) {
+    val type = LocalType.current
+    Row(Modifier.fillMaxWidth().padding(start = 4.dp, end = 0.dp, top = 26.dp, bottom = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+        Txt(name.uppercase(), type.small.copy(fontSize = 11.sp, letterSpacing = 1.1.sp, fontWeight = FontWeight.SemiBold), Modifier.weight(1f))
+        if (more != null && onMore == null) Txt(more, type.small, Modifier.padding(horizontal = 6.dp))
+        else if (more != null) Row(Modifier.pressable(12.dp, onClick = onMore!!).padding(horizontal = 6.dp, vertical = 4.dp), Arrangement.spacedBy(2.dp), Alignment.CenterVertically) {
+            Txt(more, type.small); Icon(Icons.forward, 13.dp, Ink.mute)
+        }
+    }
+}
+
+/** The colours of the kinds after the first (which is the accent's): fixed, so a kind keeps its colour on every device. */
+private val tasteHues = listOf(Color(0xFF8FD3FF), Color(0xFFF59AD0), Color(0xFFFFB86B), Color(0xFFB69CFF))
+
+/** What it leans to: the most watched kind's share, large; every kind's share as one bar, and as chips. */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+internal fun Taste(taste: List<Pair<String, Float>>, /** Whose: "you" ("{1} of what you watch is {2}"), or a friend's. */ theirs: Boolean = false) {
+    val type = LocalType.current
+    val all = taste.sumOf { it.second.toDouble() }.toFloat().coerceAtLeast(.0001f)
+    val hues = listOf(Ink.pandan) + tasteHues
+    fun pct(share: Float) = "${(share * 100).roundToInt()}%"
+    Column(Modifier.fillMaxWidth().background(Brush.linearGradient(listOf(Ink.pandan.copy(alpha = .09f), Ink.raised), Offset.Zero, Offset(600f, 900f)), RoundedCornerShape(24.dp))
+        .border(1.dp, Ink.line, RoundedCornerShape(24.dp)).padding(18.dp), Arrangement.spacedBy(14.dp)) {
+        val (first, share) = taste[0]
+        // "39% of what you watch is Series": the share large, the kind bright, as the language orders them.
+        val big = pct(share); val kind = typeName(first)
+        val said = if (theirs) tr("{1} of what they watch is {2}", big, kind) else tr("{1} of what you watch is {2}", big, kind)
+        BasicText(buildAnnotatedString {
+            append(said)
+            said.indexOf(big).takeIf { it >= 0 }?.let { addStyle(SpanStyle(color = Ink.pandan, fontSize = 34.sp, fontWeight = FontWeight.ExtraBold), it, it + big.length) }
+            said.indexOf(kind).takeIf { it >= 0 }?.let { addStyle(SpanStyle(color = Ink.ivory, fontWeight = FontWeight.SemiBold), it, it + kind.length) }
+        }, style = type.label.copy(color = Ink.mute, lineHeight = 38.sp))
+        Row(Modifier.fillMaxWidth().height(10.dp), Arrangement.spacedBy(3.dp)) {
+            taste.forEachIndexed { i, (_, sh) -> Box(Modifier.weight(sh / all).fillMaxHeight().background(hues[i % hues.size], RoundedCornerShape(5.dp))) }
+        }
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            taste.forEachIndexed { i, (k, sh) ->
+                Row(Modifier.background(Ink.ivory.copy(alpha = .04f), RoundedCornerShape(16.dp)).border(1.dp, Ink.line, RoundedCornerShape(16.dp)).padding(start = 10.dp, end = 12.dp, top = 6.dp, bottom = 6.dp), Arrangement.spacedBy(7.dp), Alignment.CenterVertically) {
+                    Box(Modifier.size(8.dp).background(hues[i % hues.size], CircleShape))
+                    Txt(typeName(k), type.small.copy(color = Ink.ivory)); Txt(pct(sh), type.small)
+                }
+            }
+        }
+    }
+}
+
+/** The lists, as cards side by side: a few of each one's posters fanned out, its name and how many. */
+@Composable
+private fun Lists(nav: Nav, music: Boolean, kept: List<Download>) {
+    val store = LocalStore.current; val type = LocalType.current; val s = store.saved
+    fun library(shelf: String?) { nav.shelf = shelf; nav.downloadsPart = false; nav.stack.clear(); nav.tab = Tab.Library }
+    // The ring around the picture alone, clear of the words under it; the words open it too, with no stop of their own.
+    @Composable fun Card(name: String, count: String, onClick: () -> Unit, face: @Composable BoxScope.() -> Unit) =
+        Column(Modifier.width(150.dp), Arrangement.spacedBy(2.dp)) {
+            Box(Modifier.fillMaxWidth().height(100.dp).pressable(18.dp, onClick = onClick).semantics { contentDescription = name }, Alignment.Center, content = face)
+            Column(Modifier.fillMaxWidth().focusProperties { canFocus = false }.clickable(remember { MutableInteractionSource() }, null, onClick = onClick)) {
+                Txt(name, type.label, Modifier.padding(top = 8.dp, start = 2.dp)); Txt(count, type.small, Modifier.padding(start = 2.dp))
+            }
+        }
+    @Composable fun Fan(titles: List<Title>) = Box(Modifier.fillMaxSize().background(Ink.raised, RoundedCornerShape(18.dp)).border(1.dp, Ink.line, RoundedCornerShape(18.dp)).clip(RoundedCornerShape(18.dp))) {
+        val three = titles.take(3)
+        three.forEachIndexed { i, t ->
+            val at = when { three.size == 1 -> 0; i == 0 -> -1; i == 1 -> if (three.size == 2) 1 else 0; else -> 1 }
+            Box(Modifier.align(Alignment.Center).offset(x = (at * 34).dp, y = 6.dp).zIndex(if (at == 0) 2f else 1f).rotate(at * 6f)
+                .shadow(8.dp, RoundedCornerShape(9.dp))) { Poster(t, 56.dp, 80.dp, radius = 9.dp) }
+        }
+    }
+    @Composable fun Plain(icon: ImageVector, tint: Color) = Box(Modifier.fillMaxSize().background(tint.copy(alpha = .1f), RoundedCornerShape(18.dp)).border(1.dp, tint.copy(alpha = .22f), RoundedCornerShape(18.dp)), Alignment.Center) {
+        Box(Modifier.size(40.dp).background(tint.copy(alpha = .16f), CircleShape), Alignment.Center) { Icon(icon, 20.dp, tint) }
+    }
+    // Room around the cards for the focus ring, which a row that scrolls would cut off; taken back, so they line up with the rest.
+    Row(Modifier.fillMaxWidth().bleed(8.dp).horizontalScroll(rememberScrollState()).focusGroup().padding(8.dp), Arrangement.spacedBy(12.dp)) {
+        // My list: empty, a word to fill it.
+        Card(tr("My list"), counted(s.library.size, "title"), { library(null) }) {
+            if (s.library.isNotEmpty()) Fan(s.library)
+            else Column(Modifier.fillMaxSize().dashed(Ink.line, 18.dp), Arrangement.spacedBy(6.dp, Alignment.CenterVertically), Alignment.CenterHorizontally) {
+                Box(Modifier.size(30.dp).background(Ink.pandan.copy(alpha = .13f), CircleShape), Alignment.Center) { Icon(Icons.heart, 15.dp, Ink.pandan) }
+                Txt(tr("Add titles to My list"), type.small.copy(textAlign = TextAlign.Center), Modifier.padding(horizontal = 10.dp), 2)
+            }
+        }
+        for (c in s.collections) Card(c.label, counted(c.items.size, "title"), { library(c.id) }) { if (c.items.isNotEmpty()) Fan(c.items) else Plain(Icons.library, Ink.mute) }
+        if (s.music.liked.isNotEmpty() && music) Card(tr("Liked songs"), counted(s.music.liked.size, "track"), { nav.push(Screen.OwnMusic(LIKED)) }) { Plain(MusicIcons.note, Color(0xFFF59AD0)) }
+        // What is kept on this device to watch, read or play without a connection, and the room it takes.
+        if (kept.isNotEmpty()) Card(Tab.Downloads.label, tr("{1} saved, {2}", kept.size, sizeText(kept.sumOf { maxOf(it.bytes, it.total) })), { nav.stack.clear(); nav.showDownloads() }) { Plain(Icons.download, Color(0xFF8FD3FF)) }
+    }
+}
+
+/** A thin dashed edge around it, rounded by [radius]: a place for something not there yet. */
+private fun Modifier.dashed(color: Color, radius: Dp) = drawBehind {
+    val r = radius.toPx()
+    drawRoundRect(color, cornerRadius = androidx.compose.ui.geometry.CornerRadius(r, r),
+        style = androidx.compose.ui.graphics.drawscope.Stroke(1.5.dp.toPx(), pathEffect = androidx.compose.ui.graphics.PathEffect.dashPathEffect(floatArrayOf(6.dp.toPx(), 5.dp.toPx()))))
+}
+
+/** What it is signed in to, each with its mark; the trackers it isn't, together behind one Connect. */
+@Composable
+private fun Connected(nav: Nav) {
+    val store = LocalStore.current; val type = LocalType.current; val s = store.saved
+    val on = Tracker.entries.filter { it in store.trackers.logins }; val off = Tracker.entries - on.toSet()
+    val debrid = SubtitlePlace.entries.filter { it.debrid != null && it.key(s.keys).isNotBlank() }
+    @Composable fun Line(name: String, note: String?, onClick: () -> Unit, logo: @Composable () -> Unit) =
+        Row(Modifier.fillMaxWidth().pressable(16.dp, onClick = onClick).padding(horizontal = 12.dp, vertical = 11.dp), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
+            logo()
+            Column(Modifier.weight(1f)) { Txt(name, type.label); if (note != null) Txt(note, type.small) }
+            Row(Modifier.background(Color(0xFF4ADE80).copy(alpha = .1f), RoundedCornerShape(12.dp)).border(1.dp, Color(0xFF4ADE80).copy(alpha = .25f), RoundedCornerShape(12.dp)).padding(horizontal = 10.dp, vertical = 5.dp), Arrangement.spacedBy(5.dp), Alignment.CenterVertically) {
+                Box(Modifier.size(6.dp).background(Color(0xFF4ADE80), CircleShape)); Txt(tr("Signed in"), type.small.copy(color = Color(0xFF4ADE80), fontWeight = FontWeight.SemiBold))
+            }
+        }
+    Column(Modifier.fillMaxWidth().background(Ink.raised, RoundedCornerShape(24.dp)).border(1.dp, Ink.line, RoundedCornerShape(24.dp)).padding(6.dp), Arrangement.spacedBy(2.dp)) {
+        for (t in on) Line(t.label, t.note, { nav.push(Screen.Setting(Part.Trackers)) }) { TrackerLogo(t, 36.dp) }
+        for (d in debrid) Line(d.label, null, { nav.push(Screen.Setting(Part.Services)) }) { LetterLogo(d.label, Color(0xFF3B3F4A), 36.dp) }
+        if (off.isNotEmpty()) Row(Modifier.fillMaxWidth().pressable(18.dp) { nav.push(Screen.Setting(Part.Trackers)) }.background(Ink.base.copy(alpha = .5f), RoundedCornerShape(18.dp)).padding(12.dp), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
+            // Their marks, overlapping a little.
+            Box(Modifier.width((30 + 17 * (off.size - 1)).dp).height(30.dp)) {
+                off.forEachIndexed { i, t -> TrackerLogo(t, 30.dp, Modifier.offset(x = (17 * i).dp).border(2.dp, Ink.raised, RoundedCornerShape(9.dp))) }
+            }
+            Column(Modifier.weight(1f)) {
+                Txt(tr("{1} more to connect", off.size), type.label, maxLines = 2)
+                Txt(off.joinToString(", ") { it.label }, type.small, maxLines = 2)
+            }
+            Box(Modifier.background(Ink.pandan, RoundedCornerShape(18.dp)).padding(horizontal = 14.dp, vertical = 8.dp)) { Txt(tr("Connect"), type.small.copy(color = Ink.on, fontWeight = FontWeight.Bold)) }
+        }
+    }
+}
+
+/** Laid out [by] larger on every side than the room it is given, and drawn over that edge: for what is drawn around its parts (a focus ring) that a clip at its edge would cut. */
+private fun Modifier.bleed(by: Dp) = layout { m, c ->
+    val px = by.roundToPx()
+    val p = m.measure(c.copy(minWidth = if (c.hasBoundedWidth) c.minWidth + 2 * px else c.minWidth, maxWidth = if (c.hasBoundedWidth) c.maxWidth + 2 * px else c.maxWidth))
+    layout(p.width - 2 * px, p.height - 2 * px) { p.place(-px, -px) }
 }

@@ -158,8 +158,11 @@ class MusicPlayer(
         } } }
     }
 
-    fun about(s: Song, at: Long = positionMs, going: Boolean = playing) = NowPlaying(s.title, s.artist, s.album, s.art, s.ms.takeIf { it > 0 } ?: durationMs, at, going, s.live,
-        queue.nextIndex(true) != null, queue.at > 0 || queue.repeat != Repeat.Off)
+    /** In a private space: the system (lock screen, notification, a computer's now playing) is told no song, artist or picture. */
+    var hushed: () -> Boolean = { false }
+    fun about(s: Song, at: Long = positionMs, going: Boolean = playing) = (if (hushed()) NowPlaying("StreamLah", null, null, null, s.ms.takeIf { it > 0 } ?: durationMs, at, going, s.live,
+        queue.nextIndex(true) != null, queue.at > 0 || queue.repeat != Repeat.Off) else NowPlaying(s.title, s.artist, s.album, s.art, s.ms.takeIf { it > 0 } ?: durationMs, at, going, s.live,
+        queue.nextIndex(true) != null, queue.at > 0 || queue.repeat != Repeat.Off))
 
     /** Plays [list] from [start]. */
     fun play(list: List<Song>, start: Int = 0, shuffle: Boolean = false, from: MusicItem? = null) {

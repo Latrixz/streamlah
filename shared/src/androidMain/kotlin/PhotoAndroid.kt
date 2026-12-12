@@ -5,7 +5,6 @@ import android.graphics.BitmapFactory
 import android.graphics.Canvas
 import android.graphics.Paint
 import android.graphics.RectF
-import androidx.compose.ui.graphics.asImageBitmap
 
 /** Read small (a phone's photo is large), turned as the file says it was held (from Android 7: before, as it is). */
 actual fun squarePhoto(bytes: ByteArray, px: Int, quality: Int): ByteArray? = runCatching {
@@ -29,25 +28,4 @@ actual fun squarePhoto(bytes: ByteArray, px: Int, quality: Int): ByteArray? = ru
     val o = java.io.ByteArrayOutputStream()
     square.compress(Bitmap.CompressFormat.JPEG, quality, o); square.recycle()
     o.toByteArray()
-}.getOrNull()
-
-/** Through Movie, which every Android since the first reads GIFs with: a picture every so often along its time. */
-@Suppress("DEPRECATION")
-actual fun gifFrames(bytes: ByteArray, px: Int): Frames? = runCatching {
-    if (!isGif(bytes)) return null
-    val m = android.graphics.Movie.decodeByteArray(bytes, 0, bytes.size) ?: return null
-    val d = m.duration(); val w = m.width(); val h = m.height()
-    if (d <= 0 || w <= 0 || h <= 0) return null
-    val step = maxOf(60, d / GIF_FRAMES)
-    val side = minOf(w, h); val out = minOf(px, side).coerceAtLeast(1); val scale = out / side.toFloat()
-    val pictures = ArrayList<androidx.compose.ui.graphics.ImageBitmap>(); val ms = ArrayList<Int>()
-    var t = 0
-    while (t < d) {
-        m.setTime(t)
-        val b = Bitmap.createBitmap(out, out, Bitmap.Config.ARGB_8888)
-        val c = Canvas(b); c.scale(scale, scale); m.draw(c, -(w - side) / 2f, -(h - side) / 2f)
-        pictures += b.asImageBitmap(); ms += minOf(step, d - t)
-        t += step
-    }
-    if (pictures.size < 2) null else Frames(pictures, ms)
 }.getOrNull()

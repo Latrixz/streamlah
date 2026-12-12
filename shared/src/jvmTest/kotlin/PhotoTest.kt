@@ -26,26 +26,24 @@ fun gif(vararg frames: BufferedImage): ByteArray {
         return out.toByteArray()
 }
 
-/** A picture chosen for a profile: a photo made a small square, a GIF that moves kept as it is. */
+/** A picture chosen for a profile: a small square that stands still, a GIF's first picture too (what moves is earned in Frames). */
 class PhotoTest {
 
     @Test fun photo() {
         val big = java.io.ByteArrayOutputStream().also { ImageIO.write(picture(3000, 2000, Color.RED), "png", it) }.toByteArray()
         val c = choosePhoto(big)!!
-        assertFalse(c.stillGif); assertTrue(c.text.length <= 24_000)
-        val back = ImageIO.read(Base64.decode(c.text).inputStream())
+        assertTrue(c.length <= 24_000)
+        val back = ImageIO.read(Base64.decode(c).inputStream())
         assertEquals(256, back.width); assertEquals(256, back.height)
         assertNull(choosePhoto("not a picture".encodeToByteArray()))
     }
 
-    @Test fun movingGif() {
+    @Test fun gifStandsStill() {
         val bytes = gif(picture(300, 200, Color.RED), picture(300, 200, Color.BLUE), picture(300, 200, Color.GREEN))
-        val c = choosePhoto(bytes)!!
-        assertFalse(c.stillGif); assertContentEquals(bytes, Base64.decode(c.text))
-        val f = gifFrames(bytes, 192)!!
-        assertEquals(3, f.pictures.size); assertEquals(listOf(100, 100, 100), f.ms); assertEquals(192, f.pictures[0].width)
-        // One picture alone doesn't move: a photo of it.
-        val one = gif(picture(300, 200, Color.RED))
-        assertNull(gifFrames(one, 192)); assertFalse(isGif(Base64.decode(choosePhoto(one)!!.text)))
+        val c = Base64.decode(choosePhoto(bytes)!!)
+        assertFalse(isGif(c))
+        // Its first picture, as a square.
+        val back = ImageIO.read(c.inputStream()); assertEquals(200, back.width); assertEquals(200, back.height)
+        val red = java.awt.Color(back.getRGB(10, 10)); assertTrue(red.red > 200 && red.blue < 60, "$red")
     }
 }

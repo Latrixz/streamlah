@@ -14,13 +14,51 @@ data class Addon(
     val catalogs: List<AddonCatalog> = emptyList(), val resources: List<AddonResource> = emptyList(),
     /** Turned off: kept, but not asked for catalogs, streams or subtitles. */
     val off: Boolean = false,
+    /** Its manifest's id: the same add-on set up again comes back by another address with the same id. */
+    val id: String = "",
+    /** It has a page of its own to change its settings (`<base>/configure`), which gives a new address. */
+    val configurable: Boolean = false,
 ) {
+    /** Nothing to give: an address from before it was set up (AIOStreams', Comet's), whose own page gives the one to add. */
+    val setUpFirst get() = catalogs.isEmpty() && resources.isEmpty()
     fun gives(resource: String, type: String, id: String) = resources.any { r ->
         r.name == resource && (r.types.isEmpty() || type in r.types) && (r.prefixes.isEmpty() || r.prefixes.any(id::startsWith))
     }
 }
 @Serializable @Immutable data class AddonCatalog(val type: String, val id: String, val name: String, val search: Boolean = false, val skip: Boolean = false, /** Only with something asked for. */ val needs: Boolean = false)
 @Serializable @Immutable data class AddonResource(val name: String, val types: List<String> = emptyList(), val prefixes: List<String> = emptyList())
+
+/** The person's own group of add-ons: one source on Home with the rows of all of them, by their addresses. */
+@Serializable @Immutable data class AddonGroup(val id: String, val name: String, val addons: List<String> = emptyList())
+/** What [Source.addon] says for a group: this, then its id. */
+const val ADDON_GROUP = "group:"
+/** A source's rows as the person arranged them ([Prefs.catalogs]): [order] first, by their keys, and those [hidden] not shown. */
+@Serializable @Immutable data class RowsLayout(val order: List<String> = emptyList(), val hidden: Set<String> = emptySet())
+/** One of the rows an add-on or a group shows on Home: its catalog, and its key ([Row.section]). */
+@Immutable data class AddonRow(val addon: Addon, val catalog: AddonCatalog, val key: String) { val name get() = catalog.name.ifEmpty { tr("Titles") } }
+
+/** [all] in the person's order: the ones they placed first, then the rest as the add-ons give them; those hidden left out unless [hidden]. */
+fun arrange(all: List<AddonRow>, l: RowsLayout?, hidden: Boolean = false): List<AddonRow> {
+    if (l == null) return all
+    val at = l.order.withIndex().associate { it.value to it.index }
+    return all.withIndex().sortedWith(compareBy({ at[it.value.key] ?: Int.MAX_VALUE }, { it.index })).map { it.value }.filter { hidden || it.key !in l.hidden }
+}
+/** The add-on at [from] now at [to] (set up again): its groups and its rows' order go with it. */
+fun Prefs.movedAddon(from: String, to: String): Prefs {
+    fun key(k: String) = if (k.startsWith("$from|")) to + k.removePrefix(from) else k
+    return copy(
+        addonGroups = addonGroups.map { g -> g.copy(addons = g.addons.map { if (it == from) to else it }) },
+        catalogs = catalogs.entries.associate { (k, l) -> (if (k == from) to else k) to l.copy(order = l.order.map(::key), hidden = l.hidden.mapTo(HashSet(), ::key)) },
+    )
+}
+/** [l] with the row [key] moved [by] places among [all] (as [arrange] shows them, the hidden too). */
+fun RowsLayout?.moved(all: List<AddonRow>, key: String, by: Int): RowsLayout {
+    val now = arrange(all, this, true).map { it.key }.toMutableList()
+    val i = now.indexOf(key); val j = i + by
+    if (i < 0 || j !in now.indices) return this ?: RowsLayout()
+    now.add(j, now.removeAt(i))
+    return (this ?: RowsLayout()).copy(order = now)
+}
 
 private val lax = Json { ignoreUnknownKeys = true }
 private fun JsonObject.s(k: String) = (this[k] as? JsonPrimitive)?.contentOrNull?.trim()?.ifEmpty { null }
@@ -52,6 +90,8 @@ fun parseAddon(base: String, text: String): Addon? = runCatching {
                 else -> null
             }
         },
+        id = o.s("id") ?: "",
+        configurable = (o["behaviorHints"] as? JsonObject)?.let { h -> listOf("configurable", "configurationRequired").any { (h[it] as? JsonPrimitive)?.booleanOrNull == true } } == true,
     )
 }.getOrNull()
 

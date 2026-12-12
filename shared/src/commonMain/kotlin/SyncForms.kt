@@ -13,6 +13,9 @@ expect fun passwordKey(password: String, salt: ByteArray, rounds: Int): ByteArra
 /** AES-GCM with [key], as [seal]: the nonce first, in Base64. */
 expect fun sealWith(key: ByteArray, plain: String): String
 expect fun unsealWith(key: ByteArray, sealed: String): String?
+/** The same, of bytes: the nonce first, then what is sealed (a private space's extension files). */
+expect fun sealBytes(key: ByteArray, plain: ByteArray): ByteArray
+expect fun unsealBytes(key: ByteArray, sealed: ByteArray): ByteArray?
 expect fun randomBytes(n: Int): ByteArray
 expect fun secureRandom(): kotlin.random.Random
 
@@ -69,6 +72,8 @@ fun form(p: Progress, raw: JsonObject?, names: SourceNames): JsonObject? {
         if (!sameEpisode) { put("lastStreamUrl", JsonNull); put("episodePosterUrl", JsonNull) }
         put("season", p.season?.let(::JsonPrimitive) ?: JsonNull); put("episode", p.number?.let(::JsonPrimitive) ?: JsonNull); put("episodeTitle", p.episode?.let(::JsonPrimitive) ?: JsonNull)
         put("timestamp", p.at); put("status", raw?.text("status") ?: "unknown"); put("caughtUp", p.caughtUp); put("newEpisode", p.newEpisode)
+        // StreamLah's own: the category it was started in from Explore.
+        p.media?.let { put("streamlah", buildJsonObject { put("media", it) }) }
     }
 }
 fun form(t: Title, raw: JsonObject?, names: SourceNames): JsonObject? { val provider = names.provider(t.source) ?: return null; return buildJsonObject { about(t, raw, provider); put("type", raw?.text("type") ?: contentType(t.type)) } }
@@ -80,7 +85,7 @@ fun marksForm(url: String, provider: String, marks: Map<String, Float>, now: Lon
 }.takeIf { it.toString().length < 15_000 }
 fun form(p: Profile): JsonObject = buildJsonObject {
     put("id", p.id); put("name", p.name); put("avatar", p.avatar); p.pin?.let { put("pin", it) }; put("createdAt", p.createdAt); put("updatedAt", p.updatedAt)
-    if (p.room != null && p.accent != null || p.password) put("streamlah", buildJsonObject { p.room?.let { put("room", it.name) }; p.accent?.let { put("accent", it.name) }; if (p.password) put("password", true) })
+    if (p.room != null && p.accent != null || p.password || p.look != null) put("streamlah", buildJsonObject { p.room?.let { put("room", it.name) }; p.accent?.let { put("accent", it.name) }; if (p.password) put("password", true); p.look?.let { put("look", it) } })
 }
 
 private fun title(o: JsonObject, names: SourceNames): Title? = names.source(o.text("provider"))?.let { s -> Title(o.text("title") ?: return null, o.text("url") ?: return null, s.id, o.text("posterUrl")?.ifEmpty { null }, null, typeOf(o.text("contentType") ?: o.text("type"))) }
@@ -90,6 +95,7 @@ fun progress(o: JsonObject, names: SourceNames): Progress? {
     val p = Progress(
         t, untoken(o.text("lastEpisodeUrl")) ?: return null, o.text("episodeTitle"), o.long("position") ?: 0, o.long("duration") ?: 0, o.long("timestamp") ?: 0, o.long("season")?.toInt(), o.long("episode")?.toInt(),
         o.text("episodePosterUrl") ?: o.text("bannerUrl"), backdrop = o.text("bannerUrl"), caughtUp = (o["caughtUp"] as? JsonPrimitive)?.booleanOrNull == true, newEpisode = (o["newEpisode"] as? JsonPrimitive)?.booleanOrNull == true,
+        media = (o["streamlah"] as? JsonObject)?.text("media"),
     )
     return p.takeIf { !(o.text("contentType") == "movie" && finished(p.positionMs, p.durationMs)) }?.let { if (o.text("contentType") == "movie") it.copy(season = null, number = null, episode = null) else it }
 }
@@ -112,6 +118,8 @@ fun profile(o: JsonObject, old: Profile?): Profile? {
         Room.entries.firstOrNull { it.name == look?.text("room") } ?: old?.room, Accent.entries.firstOrNull { it.name == look?.text("accent") } ?: old?.accent,
         // SkyStream Dev knows only PINs and says nothing of a password: one it hasn't changed stays one.
         password = (look?.get("password") as? JsonPrimitive)?.booleanOrNull ?: (old?.password == true && old.pin == o.text("pin")),
+        // The rest of its look (a look code); a version before it says none, and this one's stays.
+        look = look?.text("look")?.takeIf { LookCode.read(it) != null } ?: old?.look,
         ownExtensions = old?.ownExtensions == true,
         // Its own picture goes apart ([photoKey]).
         photo = old?.photo,

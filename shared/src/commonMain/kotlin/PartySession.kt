@@ -77,8 +77,11 @@ class Party(private val platform: Platform, private val scope: CoroutineScope, p
     fun enter(code: String, name: String, avatar: Int, hostKey: String? = null, secret: String? = null) {
         leave()
         problem = null; openedM = -1; openedFor.clear(); follow = PartyFollow(); forgetCut(); lastStream = null; finding = null; missing = null; awayTold = false; leftTold = false
-        val c = PartyClient(platform, scope, code, name, avatar, hostKey, secret, server)
+        look = base
+        val c = PartyClient(platform, scope, code, name, avatar, hostKey, secret, server, look)
         client = c
+        // A team frame is proven for this room, before it says hello where it can.
+        scope.launch { send() }
         c.onRoom = { if (client === c) { val was = room; room = c.room; came(was, c.room); step() } }
         c.onLine = { if (client === c) lineChanged(c) }
         hearing = scope.launch { launch { c.reacted.collect { touched(); reacted.tryEmit(it) } }; launch { c.chats.collect { touched(); chats.tryEmit(it) } } }
@@ -109,8 +112,22 @@ class Party(private val platform: Platform, private val scope: CoroutineScope, p
         player?.let { if (it.local.speed != 1f) it.speed(1f) }
     }
     /** What went wrong, or null. */
-    suspend fun start(name: String, avatar: Int): String? { val (c, k) = PartyClient.create(platform, server) ?: return PartyProblem.Offline.words; enter(c, name, avatar, k); return null }
-    suspend fun join(raw: String, name: String, avatar: Int): String? { val c = partyCode(raw) ?: return PartyProblem.Unknown.words; if (c == code) return null; return when (PartyClient.exists(platform, c, server)) { true -> { enter(c, name, avatar, secret = secretFor(c)); null }; false -> PartyProblem.Unknown.words; null -> PartyProblem.Offline.words } }
+    /** Never from a private space: what plays there would be told the room, and the friends asked. */
+    var hushed: () -> Boolean = { false }
+    suspend fun start(name: String, avatar: Int): String? { if (hushed()) return tr("Not in the private space: lock it first"); val (c, k) = PartyClient.create(platform, server) ?: return PartyProblem.Offline.words; enter(c, name, avatar, k); hosted(c); return null }
+    /** The frame and moving picture worn here, as the room is told them. */
+    var look = PartyLook(); private set
+    private var base = PartyLook()
+    fun wear(l: PartyLook) { base = l; if (client == null) look = l else scope.launch { send() } }
+    /** [base] with what proves a team frame in room [code] (FrameKeeper.proven). */
+    var proven: suspend (code: String, look: PartyLook) -> PartyLook = { _, l -> l }
+    private suspend fun send() { val c = client ?: return; val l = runCatching { proven(c.code, base) }.getOrDefault(base.copy(frame = base.frame.takeIf { !isTeamFrame(it) }))
+        if (client !== c || l == look) return; look = l; c.wear(l) }
+    /** A frame got here: the room says so. */
+    fun earned(id: String) { client?.earned(id) }
+    /** A party started here, by its code (frames count them). */
+    var hosted: (String) -> Unit = {}
+    suspend fun join(raw: String, name: String, avatar: Int): String? { if (hushed()) return tr("Not in the private space: lock it first"); val c = partyCode(raw) ?: return PartyProblem.Unknown.words; if (c == code) return null; return when (PartyClient.exists(platform, c, server)) { true -> { enter(c, name, avatar, secret = secretFor(c)); null }; false -> PartyProblem.Unknown.words; null -> PartyProblem.Offline.words } }
     /**
      * The same secret for the same room each time this device comes into it (the last 30 rooms): the room knows a device by it,
      * so one the host put out stays out, rather than coming back as someone new by entering the code again.

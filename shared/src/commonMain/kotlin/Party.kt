@@ -58,11 +58,24 @@ data class PartyMedia(val title: String, val source: String, val itemUrl: String
         }
     }
 }
-data class PartyMember(val id: String, val name: String, val avatar: Int = 0, val ready: Boolean = false, val away: Boolean = false, val slow: Boolean = false, val watching: Boolean = true)
+data class PartyMember(val id: String, val name: String, val avatar: Int = 0, val ready: Boolean = false, val away: Boolean = false, val slow: Boolean = false, val watching: Boolean = true, val look: PartyLook = PartyLook())
+/** The frame and moving picture a member wears (their ids, Frames.kt), as the room passes them on. */
+/** [key] and [proof]: for a team frame (Founder, Moderator), the profile's friend key and its signature of
+ * "streamlah-team|<room code>|<frame>", which the party server checks against the team list; never passed on to others. */
+data class PartyLook(val frame: String? = null, val picture: String? = null, val key: String? = null, val proof: String? = null) {
+    companion object {
+        private val id = Regex("[a-z]{1,16}")
+        fun of(e: JsonElement?): PartyLook { val o = e as? JsonObject ?: return PartyLook(); return PartyLook(o.str("f")?.takeIf { id.matches(it) }, o.str("p")?.takeIf { id.matches(it) }) }
+    }
+    fun json() = buildJsonObject { frame?.let { put("f", it) }; picture?.let { put("p", it) }; key?.let { put("k", it) }; proof?.let { put("s", it) } }
+}
 /** Which video of a title it is: the same episode comes in versions of different lengths, where the same time isn't the same picture. */
 data class PartyCut(val stream: String, val length: Double) { fun matches(o: PartyCut) = abs(length - o.length) <= 3 }
-data class PartyChat(val n: Int, val from: String, val name: String, val text: String, val avatar: Int = 0) {
-    companion object { fun of(e: JsonElement?): PartyChat? { val o = e as? JsonObject ?: return null; val x = o.str("x")?.ifEmpty { null } ?: return null; return PartyChat(o.num("n")?.toInt() ?: return null, o.str("from") ?: return null, o.str("name").orEmpty(), x, o.num("avatar")?.toInt() ?: 0) } }
+/** A line of the room's chat; [frame]: not words but the room saying [name] got the frame [text]. */
+data class PartyChat(val n: Int, val from: String, val name: String, val text: String, val avatar: Int = 0, val look: PartyLook = PartyLook(), val frame: Boolean = false) {
+    companion object { fun of(e: JsonElement?): PartyChat? { val o = e as? JsonObject ?: return null; val x = o.str("x")?.ifEmpty { null } ?: return null
+        val frame = o.str("k") == "frame"; if (frame && (frameKind(x) == null || isTeamFrame(x))) return null
+        return PartyChat(o.num("n")?.toInt() ?: return null, o.str("from") ?: return null, o.str("name").orEmpty(), x, o.num("avatar")?.toInt() ?: 0, PartyLook.of(o["look"]), frame) } }
 }
 /** A room as the server last told it. [position] in seconds, at [at] of the server's clock. */
 data class PartyRoom(
@@ -80,7 +93,7 @@ data class PartyRoom(
             return PartyRoom(
                 o.str("you") ?: return null, o.str("host"), o.yes("everyone") == true, o.yes("hostIdle") == true, PartyMedia.of(o["media"]), cut, o.num("m")?.toInt() ?: 0, o.yes("playing") == true, o.num("pos") ?: return null, o.num("at")?.toLong() ?: return null,
                 (o["waiting"] as? JsonArray).orEmpty().mapNotNull { (it as? JsonPrimitive)?.contentOrNull }.toSet(),
-                (o["members"] as? JsonArray).orEmpty().mapNotNull { it as? JsonObject }.mapNotNull { p -> PartyMember(p.str("id") ?: return@mapNotNull null, p.str("name").orEmpty(), p.num("avatar")?.toInt() ?: 0, p.yes("ready") == true, p.yes("away") == true, p.yes("slow") == true, p.yes("watching") != false) },
+                (o["members"] as? JsonArray).orEmpty().mapNotNull { it as? JsonObject }.mapNotNull { p -> PartyMember(p.str("id") ?: return@mapNotNull null, p.str("name").orEmpty(), p.num("avatar")?.toInt() ?: 0, p.yes("ready") == true, p.yes("away") == true, p.yes("slow") == true, p.yes("watching") != false, PartyLook.of(p["look"])) },
             )
         }
     }

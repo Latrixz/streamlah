@@ -11,6 +11,8 @@ dependencies {
     // A lifecycle's coroutine scope is a kotlinx CoroutineScope. The engine ships kotlinx.coroutines
     // (app-shims), so the stand-ins only compile against it.
     compileOnly("org.jetbrains.kotlinx:kotlinx-coroutines-core:1.11.0")
+    // WebP pictures read into bitmaps (an extension's own flags, LiveSports'), as engine-manga-jvm reads them.
+    implementation("com.twelvemonkeys.imageio:imageio-webp:3.12.0")
     testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-core:1.11.0")
     testImplementation(kotlin("test"))
     testRuntimeOnly("org.junit.platform:junit-platform-launcher")

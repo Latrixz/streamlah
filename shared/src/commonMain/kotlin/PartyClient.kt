@@ -13,7 +13,7 @@ enum class PartyLine { Connecting, Connected, Lost, Ended }
 enum class PartyProblem(val said: String) { Unknown("That code wasn't found. Check it and try again"), Full("That party is full"), Over("The party is over"), Replaced("This device joined the party elsewhere"), Offline("The watch party server can't be reached. Try again"), Removed("The host kicked you out of this party"); val words get() = tr(said) }
 
 /** The connection to one room: keeps the room as it was last told and the two clocks' difference, and comes back by itself. */
-class PartyClient(private val platform: Platform, private val scope: CoroutineScope, val code: String, val name: String, val avatar: Int, val hostKey: String? = null, secret: String? = null, private val server: String = PARTY_SERVER) {
+class PartyClient(private val platform: Platform, private val scope: CoroutineScope, val code: String, val name: String, val avatar: Int, val hostKey: String? = null, secret: String? = null, private val server: String = PARTY_SERVER, var look: PartyLook = PartyLook()) {
     /** Proves that this is the same device after a dropped line; the others only see a hash of it. */
     val secret = secret ?: newSecret()
     var room by mutableStateOf<PartyRoom?>(null); private set
@@ -35,7 +35,7 @@ class PartyClient(private val platform: Platform, private val scope: CoroutineSc
         var mine: Socket? = null
         val s = platform.socket(server.replaceFirst("http", "ws") + "/v1/rooms/$code/ws", { t -> scope.launch { if (socket === mine) took(t) } }, { c -> scope.launch { if (socket === mine && mine != null) dropped(c) } })
         mine = s; socket = s
-        s.send(buildJsonObject { put("t", "hello"); put("secret", secret); put("name", name); put("avatar", avatar); hostKey?.let { put("hostKey", it) } }.toString())
+        s.send(buildJsonObject { put("t", "hello"); put("secret", secret); put("name", name); put("avatar", avatar); put("look", look.json()); hostKey?.let { put("hostKey", it) } }.toString())
         scope.launch { repeat(4) { ping(); delay(250) } }
         beat?.cancel()
         // Answered without waking the room; the clock now and then.
@@ -93,6 +93,10 @@ class PartyClient(private val platform: Platform, private val scope: CoroutineSc
     fun watching(on: Boolean) = say { put("t", "watching"); put("on", on) }
     fun everyone(on: Boolean) = say { put("t", "control"); put("everyone", on) }
     fun chat(text: String) = say { put("t", "chat"); put("x", text) }
+    /** Now wearing [l]. */
+    fun wear(l: PartyLook) { look = l; say { put("t", "look"); put("look", l.json()) } }
+    /** Got the frame [id]: the room says so. */
+    fun earned(id: String) = say { put("t", "earned"); put("f", id) }
     fun react(e: String) = say { put("t", "react"); put("e", e) }
     /** The host puts [id] out of the room for good. */
     fun kick(id: String) = say { put("t", "kick"); put("id", id) }

@@ -19,6 +19,9 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.contentDescription
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.*
 
@@ -36,7 +39,9 @@ fun ExtensionsScreen(s: Screen.Extensions, nav: Nav) {
     val edge = if (wide) 56.dp else 20.dp
     val first = remember { FocusRequester() }
     val back = remember { FocusRequester() }
-    if (store.platform.keys) LaunchedEffect(Unit) { if (s.opened == null || !back.take()) first.take() }
+    // Beside the list of Settings, only once it is gone into (right or OK), as Settings' own pages.
+    val go = LocalPaneGo.current?.value
+    if (store.platform.keys) LaunchedEffect(go) { if (go == 0) return@LaunchedEffect; if (s.opened == null || !back.take()) first.take() }
     val scope = rememberCoroutineScope()
     LaunchedEffect(Unit) { store.findTips() }
     if (store.platform.keys) { var seen by remember { mutableIntStateOf(nav.closedSheet) }; LaunchedEffect(nav.closedSheet) { if (nav.closedSheet != seen) { seen = nav.closedSheet; if (s.opened != null) back.take() } } }
@@ -56,11 +61,28 @@ fun ExtensionsScreen(s: Screen.Extensions, nav: Nav) {
     val shown = if (s.tab == Pane.Discover) discoverShown(s.find) else emptyList()
     val rows = if (s.tab == Pane.Discover) discoverRows(s.find, shown) else emptyList()
     val columns = if (wide) 2 else 1
+    // Beside the list of Settings: as its pages are, in the middle with their edges, its name and what it is for at the top. Its lines
+    // there (Discover, Installed) are its tabs; Updates, a sign by Installed's name. Gone into, the first thing in it takes the focus.
+    val paned = LocalPaned.current
+    val middle = centred(780.dp, 28.dp)
+    val side = if (paned) middle.side else edge
     Box(Modifier.fillMaxSize()) {
-    Margins(150.dp, 70.dp) { val barred = rememberLazyListState(); LazyColumn(Modifier.fillMaxSize().ground().scrollBar(barred), barred, contentPadding = PaddingValues(edge, 28.dp + barHeight(), edge, 100.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+    Margins(150.dp, 70.dp) { val barred = rememberLazyListState(); LazyColumn(Modifier.fillMaxSize().ground().then(if (paned) middle.modifier.focusRequester(first).focusGroup() else Modifier).scrollBar(barred), barred, contentPadding = PaddingValues(side, 28.dp + barHeight(), side, 100.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         item {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Box(Modifier.weight(1f)) { PageName(tr("Extensions"), nav, onBack = { val c = s.came; if (c != null) { s.tab = c; s.came = null } else nav.pop() }) }
+                if (paned) Box(Modifier.weight(1f)) {
+                    when (s.tab) {
+                        Pane.Discover -> PageHead(tr("Discover"), nav, tr("Extensions from a directory, to install with one press"))
+                        Pane.Installed -> PageHead(tr("Installed"), nav, tr("CloudStream, Stremio, Aniyomi, SkyStream, Nuvio, manga and novels"))
+                        Pane.Updates -> PageHead(Pane.Updates.label, nav)
+                    }
+                }
+                else Box(Modifier.weight(1f)) { PageName(tr("Extensions"), nav, onBack = { val c = s.came; if (c != null) { s.tab = c; s.came = null } else nav.pop() }) }
+                // Beside the list: what is to update, a press away, by Installed's name.
+                if (paned && s.tab == Pane.Installed && store.updates > 0) Box(Modifier.padding(end = 10.dp)) {
+                    Box(Modifier.pressable(22.dp) { s.came = Pane.Installed; s.tab = Pane.Updates }.size(44.dp).background(Ink.raised, RoundedCornerShape(22.dp)).semantics { contentDescription = tr("{1} to update", store.updates) }, Alignment.Center) { Icon(Icons.refresh, 20.dp, Ink.pandan) }
+                    Box(Modifier.align(Alignment.TopEnd).size(18.dp).background(Ink.pandan, RoundedCornerShape(9.dp)), Alignment.Center) { Txt(if (store.updates > 9) "9+" else store.updates.toString(), type.small.copy(color = Ink.on, fontSize = 10.sp)) }
+                }
                 // However many there are, it is at hand: at the top.
                 // A phone has room for its sign alone: the words pushed the page's name onto two lines.
                 // Those found not working, as they were used or checked, are counted on it: there they can be removed.
@@ -74,18 +96,18 @@ fun ExtensionsScreen(s: Screen.Extensions, nav: Nav) {
                 }
             }
         }
-        item { Box(Modifier.padding(top = 12.dp)) { PaneTabs(s, first) } }
+        if (!paned) item { Box(Modifier.padding(top = 12.dp)) { PaneTabs(s, first) } }
         if (s.tab == Pane.Discover) discover(s, nav, shown, rows, columns)
         if (s.tab == Pane.Updates) updates(nav)
         if (s.tab == Pane.Installed) item {
             Margins(24.dp, 24.dp) { val drag = rememberLazyListState(); LazyRow(state = drag, modifier = Modifier.mouseDrags(drag).padding(top = 4.dp, bottom = 8.dp).focusGroup(), horizontalArrangement = Arrangement.spacedBy(10.dp), contentPadding = PaddingValues(6.dp)) {
-                items(Kind.entries.filter { it != Kind.Manga && it != Kind.Aniyomi || store.platform.reads }) { k -> Chip(k.label, s.kind == k) { s.kind = k } }
+                items(Kind.entries.filter { it != Kind.Manga && it != Kind.Aniyomi || store.platform.reads }) { k -> KindChip(k, store.countOf(k), s.kind == k) { s.kind = k } }
             } }
         }
         if (s.tab == Pane.Installed) when (s.kind) {
             Kind.CloudStream, Kind.Manga, Kind.Aniyomi, Kind.SkyStream, Kind.Novels -> {
                 val manga = s.kind == Kind.Manga; val anime = s.kind == Kind.Aniyomi; val sky = s.kind == Kind.SkyStream; val novel = s.kind == Kind.Novels
-                item { AddField(if (manga) tr("Address of a Mihon list") else if (anime) tr("Address of an Aniyomi list") else if (novel) tr("Address of an LNReader list of plugins") else if (sky) tr("Address or short code of a SkyStream list") else tr("Address or short code, such as csasian"), "repo") {
+                item { AddField(if (manga) tr("Address of a Mihon list") else if (anime) tr("Address of an Aniyomi list") else if (novel) tr("Address of an LNReader list of plugins") else if (sky) tr("Address or short code of a SkyStream list") else tr("Address or short code of a CloudStream list"), "repo") {
                     // A Stremio add-on, a Nuvio list, or a list of the other kind given here is added there: on to its tab.
                     val before = Triple(store.saved.addons, store.saved.nuvio, store.saved.repos.map { it.url })
                     val took = store.addRepo(it, sky).await()
@@ -95,8 +117,6 @@ fun ExtensionsScreen(s: Screen.Extensions, nav: Nav) {
                     took
                 } }
                 val repos = store.saved.repos.filter { it.manga == (manga || anime) && it.anime == anime && it.sky == sky && it.novel == novel }
-                // LNReader's own list, a tap away: the one nearly everyone wants.
-                if (novel && repos.none { it.url == NovelParts.LIST }) item { Wide(null, "LNReader", tr("LNReader's own list: hundreds of sites of light novels and web novels, in many languages"), Modifier) { scope.launch { store.addRepo(NovelParts.LIST).await() } } }
                 if (repos.isEmpty()) item { Txt(if (manga) tr("Add a list of manga extensions made for Mihon or Tachiyomi, then choose the sources you want from it.") else if (anime) tr("Add a list of anime extensions made for Aniyomi, then choose the sources you want from it.") else if (novel) tr("Add a list of LNReader's plugins, then choose the sites you want to read from.") else if (sky) tr("Add a list of SkyStream plugins, then choose the ones you want from it.") else tr("Add a list, then choose the extensions you want from it."), type.body, Modifier.padding(top = 10.dp), 3) }
                 else item {
                     Row(Modifier.fillMaxWidth().padding(top = 10.dp), Arrangement.spacedBy(10.dp), Alignment.CenterVertically) {
@@ -105,24 +125,28 @@ fun ExtensionsScreen(s: Screen.Extensions, nav: Nav) {
                         if (store.updates > 0) Button(tr("Update {1}", store.updates), null, Look.Primary) { store.updateAll() }
                     }
                 }
-                items(repos, key = { it.url }) { r ->
+                // The lists as one card: what each has, what of it is added and to update, and the marks of those added.
+                if (repos.isNotEmpty()) item(key = " lists") { Joined(repos) { r ->
                     val mine = store.installedOf(r); val newer = mine.count { store.newer(it, r) != null }
                     val tip = store.tipOf(r)
-                    Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) { Wide(
-                        r.iconUrl, r.name, listOfNotNull(counted(r.plugins.size, "extension"), tr("{1} added", mine.size), if (newer > 0) tr("{1} to update", newer) else null).joinToString("  ·  "),
-                        Modifier.weight(1f).then(if (s.opened == r.url) Modifier.focusRequester(back) else Modifier), r.description,
+                    Wide(
+                        r.iconUrl, r.name, "", if (s.opened == r.url) Modifier.focusRequester(back) else Modifier, r.description,
+                        pills = listOfNotNull(Pill(counted(r.plugins.size, "extension")), if (mine.isNotEmpty()) Pill(tr("{1} added", mine.size), good) else null, if (newer > 0) Pill(tr("{1} to update", newer), Ink.pandan) else null),
+                        end = {
+                            if (wide && mine.isNotEmpty()) Faces(mine.take(3).map { it.info.iconUrl?.replace("%size%", "128") to it.info.name })
+                            // One cup for who keeps the list, however many of its extensions are in.
+                            if (tip != null) { val id = r.url + " tip"; TipButton(if (s.opened == id) Modifier.focusRequester(back) else Modifier) { s.opened = id; scope.launch { if (!store.showSupport(r)) nav.tip = tr("Buy the creator of {1} a coffee", r.name) to tip } } }
+                            Icon(Icons.forward, 18.dp, Ink.mute)
+                        },
                     ) { s.opened = r.url; nav.push(Screen.InList(r.url)) }
-                    // One cup for who keeps the list, however many of its extensions are in.
-                    if (tip != null) { val id = r.url + " tip"; TipButton(Modifier.then(if (s.opened == id) Modifier.focusRequester(back) else Modifier), 74.dp) { s.opened = id; scope.launch { if (!store.showSupport(r)) nav.tip = tr("Buy the creator of {1} a coffee", r.name) to tip } } } }
-                }
-                if (manga || anime) item { val on = store.prefs.adult; Pick(tr("Show extensions for adults"), on, value = if (on) tr("On") else tr("Off"), note = tr("Those marked 18+ by their list")) { store.setPrefs { it.copy(adult = !it.adult) } } }
-                if (repos.isNotEmpty()) item { val on = store.prefs.autoUpdate; Pick(tr("Update extensions by themselves"), on, value = if (on) tr("On") else tr("Off"), note = tr("Each time the app starts, and when a list is opened")) { store.setPrefs { it.copy(autoUpdate = !it.autoUpdate) } } }
+                } }
+                if (repos.isNotEmpty()) item { Joined(listOf(Unit)) { val on = store.prefs.autoUpdate; Pick(tr("Update extensions by themselves"), on, value = if (on) tr("On") else tr("Off"), note = tr("Each time the app starts, and when a list is opened"), lead = { SettingIcon(Icons.refresh, Hue.blue) }) { store.setPrefs { it.copy(autoUpdate = !it.autoUpdate) } } } }
                 // Their list went; they still work.
                 val lone = store.saved.installed.filter { i -> (i.info.tvTypes == listOf(MangaParts.KIND)) == manga && i.info.anime == anime && i.sources.any { it.sky } == sky && i.sources.any { it.novel } == novel && store.saved.repos.none { r -> store.installedOf(r).any { it.key == i.key } } }
                 if (lone.isNotEmpty()) item { Txt(tr("Without a list"), type.row, Modifier.padding(top = 14.dp)) }
-                items(lone, key = { "lone" + it.key }) { i -> Wide(i.info.iconUrl?.replace("%size%", "128"), i.info.name, tr("Its list was removed, so it isn't updated"), Modifier) {
+                if (lone.isNotEmpty()) item(key = " lone") { Joined(lone) { i -> Wide(i.info.iconUrl?.replace("%size%", "128"), i.info.name, tr("Its list was removed, so it isn't updated"), Modifier, dim = true) {
                     nav.sheet = Sheet(i.info.name, null, listOf(tr("Keep it") to {}, tr("Remove it") to { store.forgetExtension(i) }))
-                } }
+                } } }
             }
             Kind.Music -> {
                 val m = store.music
@@ -158,26 +182,48 @@ fun ExtensionsScreen(s: Screen.Extensions, nav: Nav) {
             }
             Kind.Nuvio -> {
                 item { AddField(tr("List address, or a nuvio:// link"), "nuvio") { store.addNuvio(it).await() } }
-                if (store.saved.addons.none { "cinemeta" in it.base }) item { Wide(null, "Cinemeta", tr("Films and series by name. Scrapers find streams for its titles"), Modifier) { store.addAddon("https://v3-cinemeta.strem.io") } }
                 if (store.saved.nuvio.isNotEmpty()) item { Txt(tr("Lists"), type.row, Modifier.padding(top = 10.dp)) }
-                items(store.saved.nuvio, key = { it.url }) { l ->
-                    Wide(null, l.name, listOfNotNull(counted(l.scrapers.size, "scraper"), tr("{1} on", l.scrapers.count { l.on(it) }), l.version.ifEmpty { null }).joinToString("  ·  "), if (s.opened == l.url) Modifier.focusRequester(back) else Modifier) { s.opened = l.url; nav.push(Screen.InNuvio(l.url)) }
-                }
-                item { Txt(tr("Scrapers find streams for Cinemeta's titles. Every one that is on is asked at each Play, so the fewer, the sooner. Some need a TMDB key of your own."), type.small, Modifier.padding(top = 12.dp), 3) }
-                item { Wide(null, tr("TMDB key"), tr("In Services and keys"), Modifier) { nav.push(Screen.Setting(Part.Services)) } }
+                if (store.saved.nuvio.isNotEmpty()) item(key = " nuvio") { Joined(store.saved.nuvio) { l ->
+                    Wide(null, l.name, "", if (s.opened == l.url) Modifier.focusRequester(back) else Modifier,
+                        pills = listOfNotNull(Pill(counted(l.scrapers.size, "scraper")), Pill(tr("{1} on", l.scrapers.count { l.on(it) }), good), l.version.ifEmpty { null }?.let { Pill(it) })) { s.opened = l.url; nav.push(Screen.InNuvio(l.url)) }
+                } }
+                item { Txt(tr("Scrapers find streams for films and series. Every one that is on is asked at each Play, so the fewer, the sooner. Some need a TMDB key of your own."), type.small, Modifier.padding(top = 12.dp), 3) }
+                item { Joined(listOf(Unit)) { Pick(tr("TMDB key"), false, note = tr("In Services and keys"), icon = Icons.forward, lead = { SettingIcon(Icons.key, Hue.amber) }) { nav.push(Screen.Setting(Part.Services)) } } }
             }
             Kind.Stremio -> {
-                item { AddField(tr("Add-on address, or a stremio:// link"), "addon") { store.addAddon(it).await() } }
-                if (store.saved.addons.none { "cinemeta" in it.base }) item { Wide(null, "Cinemeta", tr("Films and series by name. Add-ons with streams need it or one like it"), Modifier) { store.addAddon("https://v3-cinemeta.strem.io") } }
+                item { LaunchedEffect(Unit) { store.learnAddons() }; AddField(tr("Add-on address, or a stremio:// link"), "addon") { store.addAddon(it).await() } }
                 if (store.saved.addons.isNotEmpty()) item { Txt(tr("Added"), type.row, Modifier.padding(top = 10.dp)) }
-                items(store.saved.addons, key = { it.base }) { a ->
-                    val gives = listOfNotNull(if (a.catalogs.isNotEmpty()) counted(a.catalogs.size, "catalog") else null, if (a.resources.any { it.name == "stream" }) "streams" else null, if (a.resources.any { it.name == "subtitles" }) "subtitles" else null)
+                if (store.saved.addons.isNotEmpty()) item(key = " addons") { Joined(store.saved.addons) { a ->
+                    val gives = if (a.setUpFirst) listOf(tr("Needs setting up")) else listOfNotNull(if (a.catalogs.isNotEmpty()) counted(a.catalogs.size, "catalog") else null, if (a.resources.any { it.name == "stream" }) "streams" else null, if (a.resources.any { it.name == "subtitles" }) "subtitles" else null)
                     // Off, it is kept as it is but not asked for anything: its switch is beside it.
-                    Wide(a.logo, a.name, (listOfNotNull(if (a.off) tr("Off") else null) + gives + listOfNotNull(a.version.ifEmpty { null })).joinToString("  ·  "), if (s.opened == a.base) Modifier.focusRequester(back) else Modifier, dim = a.off, end = {
+                    Wide(a.logo, a.name, "", if (s.opened == a.base) Modifier.focusRequester(back) else Modifier, dim = a.off, pills = listOfNotNull(if (a.off) Pill(tr("Off")) else null) + gives.map { Pill(it, if (a.setUpFirst) Ink.chili else null) } + listOfNotNull(a.version.ifEmpty { null }?.let { Pill(it) }), end = {
+                        // Its settings a press away where it has them, as an extension's are.
+                        if (a.configurable) Box(Modifier.background(Ink.base, RoundedCornerShape(20.dp))) { PlayerKey(Icons.settings, tr("Its settings"), 40, Ink.ivory) { s.opened = a.base; store.configureAddon(a) } }
                         Box(Modifier.pressable(16.dp) { store.turnAddon(a) }.padding(8.dp)) { Toggle(!a.off) }
                     }) {
-                        nav.sheet = Sheet(a.name, a.about, listOf(tr("Keep it") to {}, (if (a.off) tr("Turn on") else tr("Turn off")) to { store.turnAddon(a) }, tr("Look for changes") to { store.addAddon(a.base) }, tr("Remove it") to { store.removeAddon(a) }))
+                        nav.sheet = Sheet(a.name, a.about, listOfNotNull(tr("Keep it") to {}, if (a.configurable) tr("Its settings") to { s.opened = a.base; store.configureAddon(a) } else null, (if (a.off) tr("Turn on") else tr("Turn off")) to { store.turnAddon(a) },
+                            if (a.catalogs.any { !it.needs }) tr("Arrange rows") to { s.opened = a.base; nav.push(Screen.Shelves(a.base)) } else null,
+                            tr("Look for changes") to { store.addAddon(a.base) },
+                            // Its address as Stremio gives it (its settings in it), to keep or to add elsewhere.
+                            tr("Copy link") to { store.notice = if (store.platform.copy(a.base + "/manifest.json")) tr("Link copied") else tr("This device can't copy") },
+                            tr("Remove it") to { store.removeAddon(a) }))
                     }
+                } }
+                // The person's groups: add-ons put together as one source on Home.
+                if (store.saved.addons.count { a -> a.catalogs.any { !it.needs } } >= 2 || store.prefs.addonGroups.isNotEmpty()) {
+                    item(key = " groups") {
+                        // The button under the words: on a narrow screen, in a long language, there is no room beside them.
+                        Column(Modifier.fillMaxWidth().padding(top = 10.dp), Arrangement.spacedBy(8.dp)) {
+                            Txt(tr("Groups"), type.row); Txt(tr("Add-ons put together: one source on Home with all their rows, in the order you choose."), type.small, maxLines = 3)
+                            Button(tr("New group of add-ons"), Icons.plus) { nav.naming = Naming(addons = true) }
+                        }
+                    }
+                    if (store.prefs.addonGroups.isNotEmpty()) item(key = " addon groups") { Joined(store.prefs.addonGroups) { g ->
+                        val names = g.addons.mapNotNull { b -> store.saved.addons.firstOrNull { it.base == b }?.name }
+                        Wide(store.saved.addons.firstOrNull { it.base in g.addons }?.logo, g.name, names.joinToString(", ").ifEmpty { tr("No add-ons in it yet") }, if (s.opened == ADDON_GROUP + g.id) Modifier.focusRequester(back) else Modifier) {
+                            s.opened = ADDON_GROUP + g.id; nav.push(Screen.Shelves(ADDON_GROUP + g.id))
+                        }
+                    } }
                 }
                 item { Txt(tr("Torrents play through a debrid service, or with peers once that is on: both under Settings, Services and keys."), type.small, Modifier.padding(top = 12.dp), 2) }
             }
@@ -195,28 +241,85 @@ private fun AddField(hint: String, busy: String, onAdd: suspend (String) -> Bool
     val scope = rememberCoroutineScope()
     // What was typed stays until it has been taken.
     fun add() { val t = text.text.toString(); if (t.isNotBlank() && store.busy[busy] != true) scope.launch { if (onAdd(t) && text.text.toString() == t) text.clearText() } }
-    Row(Modifier.widthIn(max = 760.dp), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
+    // The field and its button as one bar.
+    Row(Modifier.widthIn(max = 760.dp).background(Ink.raised, RoundedCornerShape(28.dp)).padding(end = 5.dp), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
         Field(text, hint, Modifier.weight(1f), ImeAction.Done) { add() }
-        if (store.busy[busy] == true) Busy() else Button(tr("Add"), Icons.plus, Look.Primary) { add() }
+        if (store.busy[busy] == true) Box(Modifier.padding(horizontal = 14.dp)) { Busy() } else Button(tr("Add"), Icons.plus, Look.Primary) { add() }
     }
 }
 
+/** What works, or is in: green, darker in the light room. */
+private val good get() = if (Ink.light) Color(0xFF1E8A5F) else Hue.green
+
+/** A word on a row, in a colour where it says something: added, to update, not working. */
+private class Pill(val text: String, val tone: Color? = null)
+
 @Composable
-private fun Wide(icon: String?, name: String, note: String, modifier: Modifier, about: String? = null, dim: Boolean = false, end: (@Composable () -> Unit)? = null, onClick: () -> Unit) {
-    val type = LocalType.current
-    Row(modifier.fillMaxWidth().pressable(14.dp, onClick = onClick).background(Ink.raised, RoundedCornerShape(14.dp)).padding(14.dp), Arrangement.spacedBy(16.dp), Alignment.CenterVertically) {
+private fun PillTag(p: Pill) {
+    val type = LocalType.current; val c = p.tone
+    Box(Modifier.background((c ?: Ink.ivory).copy(alpha = if (c == null) .08f else .16f), RoundedCornerShape(6.dp)).padding(horizontal = 7.dp, vertical = 2.dp)) {
+        Txt(p.text, type.small.copy(color = c ?: Ink.mute, fontSize = 11.sp, fontWeight = FontWeight.Bold))
+    }
+}
+
+/** Rows one under another as one card, as Settings' are: corners at its ends, a line between. */
+@Composable
+private fun <T> Joined(all: List<T>, row: @Composable (T) -> Unit) = Column {
+    for ((i, x) in all.withIndex()) {
+        val end = if (all.size == 1) End.Only else when (i) { 0 -> End.First; all.lastIndex -> End.Last; else -> End.Middle }
+        Box(Modifier.overNeighboursWhenLit().parted(i > 0)) { CompositionLocalProvider(LocalEnd provides end) { row(x) } }
+    }
+}
+
+/** The marks of a few of what is added, each a little over the one before. */
+@Composable
+private fun Faces(all: List<Pair<String?, String>>) = Row(horizontalArrangement = Arrangement.spacedBy((-7).dp)) {
+    for ((icon, name) in all) Box(Modifier.background(Ink.raised, RoundedCornerShape(9.dp)).padding(2.dp)) { Logo(icon, name, 24.dp) }
+}
+
+@Composable
+private fun Wide(icon: String?, name: String, note: String, modifier: Modifier, about: String? = null, dim: Boolean = false, pills: List<Pill> = emptyList(), end: (@Composable () -> Unit)? = null, onClick: () -> Unit) {
+    val type = LocalType.current; val joined = LocalEnd.current
+    Row(modifier.fillMaxWidth().pressable(14.dp, inside = joined?.ring, onClick = onClick).background(Ink.raised, joined?.shape ?: RoundedCornerShape(14.dp)).padding(14.dp), Arrangement.spacedBy(14.dp), Alignment.CenterVertically) {
         Box(if (dim) Modifier.alpha(.4f) else Modifier) { Logo(icon, name, 46.dp) }
         Column(Modifier.weight(1f).then(if (dim) Modifier.alpha(.55f) else Modifier)) {
-            Txt(name, type.label); Txt(note, type.small, Modifier.padding(top = 2.dp))
-            if (!about.isNullOrBlank()) Txt(about, type.small, Modifier.padding(top = 4.dp), 2)
+            Txt(name, type.label); if (note.isNotEmpty()) Txt(note, type.small, Modifier.padding(top = 2.dp))
+            if (!about.isNullOrBlank()) Txt(about, type.small, Modifier.padding(top = 3.dp), 2)
+            if (pills.isNotEmpty()) FlowRow(Modifier.padding(top = 6.dp), Arrangement.spacedBy(6.dp), Arrangement.spacedBy(4.dp)) { for (p in pills) PillTag(p) }
         }
         if (end != null) end() else Icon(Icons.forward, 18.dp, Ink.mute)
     }
 }
 
+/** A cup for who keeps a list. */
 @Composable
-private fun TipButton(modifier: Modifier, height: androidx.compose.ui.unit.Dp, onClick: () -> Unit) =
-    Box(modifier.pressable(14.dp, onClick = onClick).size(64.dp, height).background(Ink.raised, RoundedCornerShape(14.dp)), Alignment.Center) { Icon(Icons.coffee, 24.dp, if (Ink.light) Color(0xFFA86A00) else Color(0xFFFFDD00)) }
+private fun TipButton(modifier: Modifier, onClick: () -> Unit) =
+    Box(modifier.background(Ink.base, RoundedCornerShape(20.dp))) { PlayerKey(Icons.coffee, tr("Tip the creator"), 40, if (Ink.light) Color(0xFFA86A00) else Color(0xFFFFDD00), onClick) }
+
+/** Each kind's mark, as Settings' pages have theirs. */
+private val Kind.mark get() = when (this) {
+    Kind.CloudStream -> Icons.play to Hue.violet; Kind.Stremio -> Icons.puzzle to Hue.discord; Kind.Nuvio -> Icons.search to Hue.green; Kind.SkyStream -> Icons.cloud to Hue.blue
+    Kind.Manga -> Icons.picture to Hue.orange; Kind.Aniyomi -> Icons.sparkle to Hue.pink; Kind.Novels -> Icons.book to Hue.amber; Kind.Music -> Icons.musicNote to Hue.teal
+}
+
+/** How many of a kind are in: extensions, add-ons, scrapers on, music sources. */
+private fun Store.countOf(k: Kind): Int = when (k) {
+    Kind.Stremio -> saved.addons.size
+    Kind.Nuvio -> saved.nuvio.sumOf { l -> l.scrapers.count { l.on(it) } }
+    Kind.Music -> saved.musicLists.sumOf { l -> l.sources.count { music.pluginOf(l, it) != null } }
+    else -> { val manga = k == Kind.Manga; val anime = k == Kind.Aniyomi; val sky = k == Kind.SkyStream; val novel = k == Kind.Novels
+        saved.installed.count { i -> (i.info.tvTypes == listOf(MangaParts.KIND)) == manga && i.info.anime == anime && i.sources.any { it.sky } == sky && i.sources.any { it.novel } == novel } }
+}
+
+@Composable
+private fun KindChip(k: Kind, n: Int, on: Boolean, onClick: () -> Unit) {
+    val type = LocalType.current; val (icon, hue) = k.mark
+    Row(Modifier.pressable(14.dp, onClick = onClick).background(if (on) Ink.ivory else Ink.raised, RoundedCornerShape(14.dp)).height(40.dp).padding(start = 7.dp, end = 13.dp), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
+        HueTile(icon, hue, 26.dp)
+        Txt(k.label, type.small.copy(color = if (on) Ink.base else Ink.ivory, fontWeight = FontWeight.Bold))
+        if (n > 0) Txt(n.toString(), type.small.copy(color = if (on) Ink.base.copy(alpha = .6f) else Ink.mute, fontSize = 11.sp))
+    }
+}
 
 /** One list: find in it, by name, language and whether it is added. */
 @Composable
@@ -233,8 +336,11 @@ fun ListScreen(s: Screen.InList, nav: Nav) {
     fun code(p: PluginInfo) = p.language?.split('-', '_')?.firstOrNull()?.lowercase()?.ifEmpty { null } ?: "other"
     val codes = remember(repo) { repo.plugins.groupingBy(::code).eachCount().entries.sortedByDescending { it.value }.map { it.key } }
     val q = typed.text.toString().trim().lowercase()
-    val adult = store.prefs.adult
-    val shown = repo.plugins.filter { p -> (adult || !p.nsfw || p.internalName in have) && (language == null || code(p) == language) && (!mine || p.internalName in have) && (q.isEmpty() || q in p.name.lowercase() || q in p.internalName.lowercase()) }
+    val adult = store.adult
+    // What can be had from it here, and how many of each language: said on its chips.
+    val offered = repo.plugins.filter { p -> (Directory.offered(repo.url, p) || p.internalName in have) && (adult || !p.forAdults || p.internalName in have) }
+    val byCode = offered.groupingBy(::code).eachCount()
+    val shown = repo.plugins.filter { p -> (Directory.offered(repo.url, p) || p.internalName in have) && (adult || !p.forAdults || p.internalName in have) && (language == null || code(p) == language) && (!mine || p.internalName in have) && (q.isEmpty() || q in p.name.lowercase() || q in p.internalName.lowercase()) }
     val columns = if (wide) 2 else 1
     val scope = rememberCoroutineScope()
     LaunchedEffect(Unit) { store.findTips() }
@@ -262,7 +368,7 @@ fun ListScreen(s: Screen.InList, nav: Nav) {
                 }
                 val tip = store.tipOf(repo)
                 if (tip != null) Button(tr("Tip the creator"), Icons.coffee) { scope.launch { if (!store.showSupport(repo)) nav.tip = tr("Buy the creator of {1} a coffee", repo.name) to tip } }
-                Button(tr("Remove list"), look = Look.Quiet) {
+                Button(tr("Remove list"), look = Look.Danger) {
                     nav.sheet = Sheet(tr("Remove {1}?", repo.name), if (have.isEmpty()) null else tr("{1} of its extensions are added.", have.size), listOfNotNull(
                         tr("Keep it") to {},
                         if (have.isNotEmpty()) tr("Remove it and its extensions") to { nav.pop(); store.removeRepo(repo, true); Unit } else null,
@@ -285,9 +391,9 @@ fun ListScreen(s: Screen.InList, nav: Nav) {
         item { Field(typed, tr("Find an extension"), Modifier.widthIn(max = 620.dp).fillMaxWidth().focusRequester(first)) {} }
         item {
             Margins(24.dp, 24.dp) { val drag = rememberLazyListState(); LazyRow(state = drag, modifier = Modifier.mouseDrags(drag).padding(vertical = 6.dp).focusGroup(), horizontalArrangement = Arrangement.spacedBy(10.dp), contentPadding = PaddingValues(6.dp)) {
-                item { Chip(tr("All"), language == null && !mine) { language = null; mine = false } }
-                item { Chip(tr("Added"), mine) { mine = !mine } }
-                if (codes.size > 1) items(codes) { c -> Chip(languageName(c), language == c) { language = if (language == c) null else c } }
+                item { Chip(tr("All"), language == null && !mine, count = offered.size) { language = null; mine = false } }
+                item { Chip(tr("Added"), mine, count = have.size) { mine = !mine } }
+                if (codes.size > 1) items(codes) { c -> Chip(languageName(c), language == c, count = byCode[c] ?: 0) { language = if (language == c) null else c } }
             } }
         }
         if (shown.isEmpty()) item { Txt(tr("Nothing matches."), type.body) }
@@ -309,7 +415,7 @@ private fun Extension(p: PluginInfo, repo: Repo, have: Installed?, nav: Nav, mod
         modifier.then(mark(p.internalName)).pressable(14.dp) {
             onPress(p.internalName)
             if (have == null && p.status == 0) store.notice = tr("Its makers marked {1} as down", p.name)
-            else if (have != null) nav.sheet = Sheet(p.name, p.description, listOfNotNull(tr("Keep it") to {}, if (have.hasSettings) tr("Its settings") to { if (repo.manga) nav.push(Screen.SourceSettings(have.key)) else store.openSettings(have); Unit } else null, if (have.path in store.platform.notes) tr("Support") to { store.platform.showNotes(have.path) } else null, if (newer != null) tr("Update it") to { store.updateAll(repo); Unit } else null, tr("Remove it") to { store.toggleInstall(p, repo); Unit }))
+            else if (have != null) nav.sheet = Sheet(p.name, p.description, listOfNotNull(tr("Keep it") to {}, if (have.hasSettings) tr("Its settings") to { if (repo.manga) nav.push(Screen.SourceSettings(have.key)) else store.openSettings(have); Unit } else null, if (have.path in store.platform.notes) tr("Support") to { store.platform.showNotes(have.path) } else null, if (newer != null) tr("Update it") to { store.updateAll(repo); Unit } else null, tr("Remove it") to { have.let(store::removeExtension); Unit }))
             else store.toggleInstall(p, repo)
         }.background(Ink.raised, RoundedCornerShape(14.dp)).height(70.dp).padding(horizontal = 14.dp), Arrangement.spacedBy(14.dp), Alignment.CenterVertically,
     ) {
@@ -318,16 +424,22 @@ private fun Extension(p: PluginInfo, repo: Repo, have: Installed?, nav: Nav, mod
             Txt(p.name, if (p.status == 0) type.label.copy(color = Ink.mute) else type.label)
             // Added, and one of its sources found not working (Check sources): said first, in red.
             val broken = have != null && have.sources.any { x -> store.checks[x.id]?.let { it.health == Store.Health.Broken && !it.running } == true }
-            Txt(listOfNotNull(if (broken) tr("Not working") else null, if (p.status == 0) tr("Down") else if (newer != null) tr("Update") else null, if (p.nsfw) "18+" else null, p.language?.uppercase(), p.tvTypes?.take(3)?.joinToString(", ") { typeName(it) }?.ifEmpty { null }).joinToString("  ·  "), if (broken) type.small.copy(color = Ink.chili) else type.small, Modifier.padding(top = 2.dp))
+            // Checked: a dot before what it is, green where it works, red where it doesn't.
+            val working = !broken && have != null && have.sources.any { x -> store.checks[x.id]?.let { it.health == Store.Health.Working && !it.running } == true }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+            if (broken || working) Box(Modifier.padding(end = 6.dp).size(7.dp).background(if (broken) Ink.chili else good, RoundedCornerShape(4.dp)))
+            Txt(listOfNotNull(if (broken) tr("Not working") else null, if (p.status == 0) tr("Down") else if (newer != null) tr("Update") else null, if (p.forAdults) "NSFW" else null, p.language?.uppercase(), p.tvTypes?.filter { !it.equals("NSFW", true) }?.take(3)?.joinToString(", ") { typeName(it) }?.ifEmpty { null }).joinToString("  ·  "), if (broken) type.small.copy(color = Ink.chili) else type.small, Modifier.padding(top = 2.dp))
+            }
         }
         // Its settings a press away, and seen to be there; removing stays behind the row's own press.
         if (have?.hasSettings == true) Box(Modifier.background(Ink.base, RoundedCornerShape(20.dp))) { PlayerKey(Icons.settings, tr("Its settings"), 40, Ink.ivory) { onPress(p.internalName); if (repo.manga) nav.push(Screen.SourceSettings(have.key)) else store.openSettings(have) } }
         if (store.busy[repo.url + p.internalName] == true) Busy()
-        // Added, it can be taken out from here; asked first, as its settings go with it.
-        else if (have != null) Box(Modifier.background(Ink.base, RoundedCornerShape(20.dp))) {
-            PlayerKey(Icons.bin, tr("Remove it"), 40, Ink.ivory) { onPress(p.internalName); nav.sheet = Sheet(tr("Remove {1}?", p.name), null, listOf(tr("Keep it") to {}, tr("Remove it") to { store.toggleInstall(p, repo); Unit })) }
+        // Added, it can be taken out from here at once: the notice it leaves puts it back, its settings with it.
+        // Added: a tick in the accent, pressed to take it out (the notice it leaves puts it back).
+        else if (have != null) Box(Modifier.background(Ink.pandan, RoundedCornerShape(20.dp))) {
+            PlayerKey(Icons.check, tr("Remove it"), 40, Ink.on) { onPress(p.internalName); store.removeExtension(have) }
         }
-        else Icon(Icons.plus, 20.dp, Ink.mute)
+        else Box(Modifier.size(40.dp).background(Ink.base, RoundedCornerShape(20.dp)), Alignment.Center) { Icon(Icons.plus, 18.dp, Ink.ivory) }
     }
 }
 
@@ -368,8 +480,8 @@ fun NuvioScreen(s: Screen.InNuvio, nav: Nav) {
                             Txt(tried ?: listOfNotNull(x.types.joinToString(", ") { if (it == "movie") tr("Films") else if (it == "tv") tr("Series") else it }, x.languages.take(3).joinToString(", ").ifEmpty { null }).joinToString("  ·  "), type.small, Modifier.padding(top = 2.dp))
                         }
                         val on = l.on(x); Txt(if (on) tr("On") else tr("Off"), type.small.copy(color = if (on) Ink.pandan else Ink.mute))
-                        // Its own settings, and a try of it.
-                        Box(Modifier.pressable(20.dp) { nav.push(Screen.InScraper(l.url, x.id)) }.size(40.dp).background(Ink.base, RoundedCornerShape(20.dp)), Alignment.Center) {
+                        // Its own settings, only where its list says it has them (or some are set), as a Stremio add-on's.
+                        if (x.settings || x.id in l.values) Box(Modifier.pressable(20.dp) { nav.push(Screen.InScraper(l.url, x.id)) }.size(40.dp).background(Ink.base, RoundedCornerShape(20.dp)), Alignment.Center) {
                             Icon(Icons.settings, 18.dp, if (x.id in l.values) Ink.pandan else Ink.mute)
                         }
                     }

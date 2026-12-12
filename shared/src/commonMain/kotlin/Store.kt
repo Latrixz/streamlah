@@ -7,6 +7,7 @@ import androidx.compose.runtime.setValue
 import kotlinx.coroutines.*
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.*
 
@@ -31,6 +32,15 @@ class Store(val platform: Platform, val scope: CoroutineScope) {
     var homeError by mutableStateOf<String?>(null); private set
     val busy = mutableStateMapOf<String, Boolean>()
     var notice by mutableStateOf<String?>(null)
+    /** What a press on the notice that says this does (a friend's request: Friends); none on any other. */
+    var noticeTap by mutableStateOf<Pair<String, () -> Unit>?>(null)
+    /** [text] said, and a press on it does [tap]. */
+    fun tell(text: String, tap: () -> Unit) { if (!entered) { held = Triple(profile.id, text, tap); return }; noticeTap = text to tap; notice = text }
+    /** Told while Who's watching (or a lock) is up: said once that profile is entered, not if another one is. */
+    private var held: Triple<String, String, () -> Unit>? = null
+    fun tellHeld() { val h = held ?: return; if (!entered) return; held = null; if (h.first == profile.id) tell(h.second, h.third) }
+    /** Where the next profile starts, switched to from its page: that page (see App). */
+    var afterTurn: Screen? = null
     /** A notice of something still being done (an install): shown with [Busy] while it is the notice. */
     var doing by mutableStateOf<String?>(null)
 
@@ -46,7 +56,52 @@ class Store(val platform: Platform, val scope: CoroutineScope) {
         if (addonsOn.none { it.gives("stream", type, imdb) }) return null
         return s to Title(t.name, "$type|$imdb", s.id, t.poster, null, if (t.isFilm) "Movie" else "TvSeries", t.year, t.score)
     }
-    private fun addonSources() = addonsOn.filter { it.catalogs.isNotEmpty() }.map { a -> Source(a.name, "stremio", null, a.catalogs.any { !it.needs }, emptyList(), a.logo, a.catalogs.map { it.type }.distinct().map { t -> when (t) { "movie" -> "Movie"; "series" -> "TvSeries"; "tv", "channel" -> "Live"; else -> "Anime" } }, a.base) }
+    private fun typesOf(l: List<AddonCatalog>) = l.map { it.type }.distinct().map { t -> when (t) { "movie" -> "Movie"; "series" -> "TvSeries"; "tv", "channel" -> "Live"; else -> "Anime" } }.distinct()
+    private fun addonSource(a: Addon) = Source(a.name, "stremio", null, a.catalogs.any { !it.needs }, emptyList(), a.logo, typesOf(a.catalogs), a.base)
+    private fun addonSources() = addonsOn.filter { it.catalogs.isNotEmpty() }.map(::addonSource)
+    /** The add-ons in a group of the person's ([Prefs.addonGroups]): on Home in it, not on their own. */
+    private val grouped get() = prefs.addonGroups.flatMapTo(HashSet()) { it.addons }
+    /** The person's groups of add-ons, each one source on Home: those with an add-on that is on and has rows. */
+    private fun groupSources() = prefs.addonGroups.mapNotNull { g ->
+        val all = g.addons.mapNotNull { b -> addonsOn.firstOrNull { it.base == b } }; val rows = all.flatMap { a -> a.catalogs.filter { !it.needs } }
+        if (rows.isEmpty()) null else Source(g.name, "stremio+" + g.id, null, true, emptyList(), all.firstNotNullOfOrNull { it.logo }, typesOf(rows), ADDON_GROUP + g.id)
+    }
+    /** The rows of an add-on, or of a group ([ADDON_GROUP]), by [Source.addon]: as the person arranged them, those hidden too where [hidden]. */
+    fun shelves(key: String, hidden: Boolean = false): List<AddonRow> {
+        val g = if (key.startsWith(ADDON_GROUP)) prefs.addonGroups.firstOrNull { it.id == key.removePrefix(ADDON_GROUP) } ?: return emptyList() else null
+        val from = if (g != null) g.addons.mapNotNull { b -> addonsOn.firstOrNull { it.base == b } } else listOfNotNull(saved.addons.firstOrNull { it.base == key })
+        // A group's rows know their add-on; an add-on's are keyed as they always were, so its kept rows still page.
+        return arrange(from.flatMap { a -> a.catalogs.filter { !it.needs }.map { c -> AddonRow(a, c, (if (g != null) a.base + "|" else "") + c.type + "|" + c.id) } }, prefs.catalogs[key], hidden)
+    }
+    /** Rows moved or shown again or hidden, on the page of [key]'s rows. */
+    fun moveShelf(key: String, row: String, by: Int) { setPrefs { p -> p.copy(catalogs = p.catalogs + (key to p.catalogs[key].moved(shelves(key, true), row, by))) }; if (current?.addon == key) showHome() }
+    fun hideShelf(key: String, row: String, hide: Boolean) {
+        setPrefs { p -> val l = p.catalogs[key] ?: RowsLayout(); p.copy(catalogs = p.catalogs + (key to l.copy(hidden = if (hide) l.hidden + row else l.hidden - row))) }
+        if (current?.addon == key) showHome()
+    }
+    /** As the add-ons give them, all shown. */
+    fun resetShelves(key: String) { setPrefs { it.copy(catalogs = it.catalogs - key) }; if (current?.addon == key) showHome() }
+    /** A new group of add-ons; its id. */
+    fun newAddonGroup(name: String, addons: List<String> = emptyList()): String {
+        val id = "g" + platform.now().toString(36) + (0..999).random()
+        setPrefs { it.copy(addonGroups = it.addonGroups + AddonGroup(id, name.take(40), addons)) }
+        return id
+    }
+    fun renameAddonGroup(id: String, name: String) {
+        val was = groupSources().firstOrNull { it.addon == ADDON_GROUP + id }?.id
+        setPrefs { p -> p.copy(addonGroups = p.addonGroups.map { if (it.id == id) it.copy(name = name.take(40)) else it }) }
+        // Its source is known by its name: Home stays on it, and where it was placed.
+        val now = groupSources().firstOrNull { it.addon == ADDON_GROUP + id }?.id
+        if (was != null && now != null && was != now) {
+            setPrefs { p -> p.copy(mediaSource = p.mediaSource.mapValues { if (it.value == was) now else it.value }, placed = p.placed[was]?.let { p.placed - was + (now to it) } ?: p.placed,
+                mediaOrder = p.mediaOrder.mapValues { (_, l) -> l.map { if (it == was) now else it } }, posterSizes = p.posterSizes[was]?.let { p.posterSizes - was + (now to it) } ?: p.posterSizes) }
+            if (saved.currentSource == was) change { it.copy(currentSource = now) }
+        }
+    }
+    /** [base] put in group [id] at its end, or taken out of it. */
+    fun toggleInGroup(id: String, base: String) { val was = current?.id; setPrefs { p -> p.copy(addonGroups = p.addonGroups.map { g -> if (g.id != id) g else g.copy(addons = if (base in g.addons) g.addons - base else g.addons + base) }) }; if (current?.addon == ADDON_GROUP + id || current?.id != was) showHome() }
+    /** Gone, and its add-ons on Home on their own again. */
+    fun deleteAddonGroup(id: String) { val was = current?.id; setPrefs { p -> p.copy(addonGroups = p.addonGroups.filter { it.id != id }, catalogs = p.catalogs - (ADDON_GROUP + id)) }; if (current?.id != was) showHome() }
     /** The add-ons that are on. */
     private val addonsOn get() = saved.addons.filter { !it.off }
     private fun addonOf(s: Source) = saved.addons.first { it.base == s.addon }
@@ -83,11 +138,20 @@ class Store(val platform: Platform, val scope: CoroutineScope) {
     }
     val homeSources get() = saved.installed.flatMap { i ->
         i.sources.filter { it.hasMainPage && (it.manga == null || platform.reads) }.map { s -> if (s.types.isEmpty()) s.copy(types = i.info.tvTypes.orEmpty()) else s }
-    } + addonSources().filter { it.hasMainPage } + library.sources()
+    } + groupSources() + addonSources().filter { it.hasMainPage && it.addon !in grouped } + library.sources()
     /** Titles already opened or shown in the banner: they open at once. */
     private val known = LinkedHashMap<String, Details>()
+    /** A source's title opened from Explore: Explore's poster and wide picture, which showed there, before the source's own (Cinemeta's for a new show is missing). */
+    private val lent = HashMap<String, Pair<String?, String?>>()
+    fun lend(t: Title, poster: String?, background: String?) { if (poster != null || background != null) lent[t.key] = poster to background }
+    /** [t] with Explore's poster where it was opened from there. */
+    private fun lentTo(t: Title) = lent[t.key]?.first?.let { t.copy(poster = it) } ?: t
+    /** The category Explore was in when [t] was chosen there: it stays in that one's Keep watching, whatever its source. */
+    private val started = HashMap<String, Media>()
+    fun startIn(t: Title, m: Media) { if (prefs.categories) started[t.key] = m }
+    private fun startedIn(t: Title, was: Progress?) = started[t.key]?.name ?: was?.media
     /** Home's sources in the category in use, in the person's order. */
-    val mediaSources get() = prefs.sourcesIn(homeSources, prefs.mediaNow)
+    val mediaSources get() = if (prefs.categories) prefs.sourcesIn(homeSources, prefs.mediaNow) else homeSources
     val current get() = mediaSources.let { l -> l.firstOrNull { it.id == saved.currentSource } ?: l.firstOrNull { it.id == prefs.mediaSource[prefs.mediaNow.name] } ?: l.firstOrNull() }
     fun source(id: String) = sources.firstOrNull { it.id == id }
 
@@ -109,13 +173,17 @@ class Store(val platform: Platform, val scope: CoroutineScope) {
         EngineEvents.onLink = { o -> scope.launch { told[(o["tell"] as? JsonPrimitive)?.contentOrNull]?.invoke(o) } }
         platform.network(prefs)
         Lang.use(language)
-        sync.start(); trackers.start(); downloads.start()
+        sync.start(); friends.start(); trackers.start(); downloads.start()
+        sweepOpened()
+        launch { knowSpaceWay() }
         // Decided once, as it starts: a PIN set later, or a profile that comes from elsewhere, asks nothing in the middle of a film.
         asked = !saved.askProfile || profiles.size < 2
         unlocked = !profile.locked
         ready = true
         showHome()
         checkClock()
+        // Frames: the history read once, seasons, tips, and what is got (FrameKeeper.kt).
+        frames.begin(); scope.launch { frames.run() }
     }
 
     private var clockAsked = 0L
@@ -131,16 +199,23 @@ class Store(val platform: Platform, val scope: CoroutineScope) {
     }
 
     val sync = Sync(this)
-    val party = Party(platform, scope)
-    val trackers = Trackers(platform, scope) { saved.profile }.also { it.onSecret = { n -> sync.secretChanged(n) } }
+    /** Each profile's friends, by its own key (Friends.kt). */
+    val friends = Friends(this)
+    val party = Party(platform, scope).also { p -> p.hosted = { code -> tally { it.copy(hosted = it.hosted + code) } }; p.hushed = { space != null }; p.proven = { code, l -> frames.proven(code, l) } }
+    /** Frames: what is counted, got, worn and told of (FrameKeeper.kt). */
+    val frames = FrameKeeper(this)
+    val trackers = Trackers(platform, scope) { saved.profile }.also { it.onSecret = { n -> sync.secretChanged(n) }; it.hushed = { space != null } }
     /** [quiet]: it came from another device, or isn't theirs to hear. */
     private fun change(quiet: Boolean = false, block: (Saved) -> Saved) {
         val old = saved
         saved = block(saved)
-        if (!quiet) sync.noticed(old, saved)
+        // A private space open: the others hear only what is outside it, and it is sealed into its own file.
+        val sp = space
+        if (!quiet) { if (sp == null) sync.noticed(old, saved) else sync.noticed(outside(old, sp), outside(saved, sp)) }
+        if (sp != null && (old.shelf() != saved.shelf() || old.kit() != saved.kit())) keepSpace()
         scope.launch {
             // Writes whatever is newest when its turn comes, so a burst ends in one correct file.
-            saveLock.withLock { val s = saved; withContext(Dispatchers.Default) { platform.write("saved.json", json.encodeToString(s)) } }
+            saveLock.withLock { val s = outside(saved); withContext(Dispatchers.Default) { platform.write("saved.json", json.encodeToString(s)) } }
         }
     }
 
@@ -151,16 +226,24 @@ class Store(val platform: Platform, val scope: CoroutineScope) {
 
     private suspend fun call(method: String, params: JsonObjectBuilder.() -> Unit): JsonObject = withContext(Dispatchers.Default) {
         val request = buildJsonObject { put("id", 1); put("method", method); put("params", buildJsonObject(params)) }
-        val answer = json.parseToJsonElement(platform.engine(request.toString())).jsonObject
-        (answer["error"] as? JsonObject)?.let { throw EngineError(it.str("message") ?: tr("The source failed")) }
+        val about = if (method in NOTED) "$method ${request["params"]?.jsonObject?.str("path")?.substringAfterLast('/')}" else null
+        about?.let(::noteExtension)
+        val answer = try { json.parseToJsonElement(platform.engine(request.toString())).jsonObject } catch (e: CancellationException) { throw e } catch (t: Throwable) { about?.let { noteExtension("$it failed: ${t.message ?: t::class.simpleName}") }; throw t }
+        (answer["error"] as? JsonObject)?.let { about?.let { a -> noteExtension("$a failed: ${it.str("message")}") }; throw EngineError(it.str("message") ?: tr("The source failed")) }
+        about?.let { noteExtension("$it: done") }
         answer["result"] as? JsonObject ?: JsonObject(emptyMap())
     }
+    /** For the log (Settings → Advanced → Logs), where a crash then has the extension before it; not while a private space is open, whose extensions are its own. */
+    private fun noteExtension(text: String) { if (space == null) platform.note(text) }
 
     /** The manga host's answer: as [call], for Tachiyomi (Mihon) extensions. */
     private suspend fun mangaCall(method: String, params: JsonObjectBuilder.() -> Unit): JsonElement = withContext(Dispatchers.Default) {
         val request = buildJsonObject { put("method", method); put("params", buildJsonObject(params)) }
+        val about = if (method == "load" || method == "unload") "manga $method ${request["params"]?.jsonObject?.str("path")?.substringAfterLast('/')}" else null
+        about?.let(::noteExtension)
         val text = platform.manga(request.toString()) ?: throw EngineError(tr("Manga can't be read on this device"))
         val answer = json.parseToJsonElement(text).jsonObject
+        about?.let { a -> noteExtension(answer.str("error")?.let { "$a failed: $it" } ?: "$a: done") }
         answer.str("error")?.let { e ->
             // A site's bot check the person is to pass (its button beside this): said in their language.
             val check = platform.checks.lastOrNull()?.takeIf { "bot check" in e }
@@ -215,7 +298,15 @@ class Store(val platform: Platform, val scope: CoroutineScope) {
     }
 
     // Home: the last rows show at once from disk, fresh ones replace them section by section.
-    fun choose(source: Source) { change { it.copy(currentSource = source.id, prefs = it.prefs.copy(mediaSource = it.prefs.mediaSource + (it.prefs.mediaNow.name to source.id))) }; showHome() }
+    /** [source] on Home: in a category it is in (one just installed from Discover may be in none of the one in use). */
+    fun choose(source: Source) {
+        change { s ->
+            val m = s.prefs.mediaFor(source); val turned = m != s.prefs.mediaNow
+            val p = if (turned) s.prefs.copy(media = m).let { p -> m.exploring?.let { p.exploring(it) } ?: p } else s.prefs
+            s.copy(currentSource = source.id, prefs = p.copy(mediaSource = p.mediaSource + (m.name to source.id)))
+        }
+        showHome()
+    }
 
     /** Home, Explore and Search turn to [m]: its own source comes back, and Explore shows what it has of it. */
     fun useMedia(m: Media) {
@@ -241,8 +332,10 @@ class Store(val platform: Platform, val scope: CoroutineScope) {
         rowsOf = source.id
         homeJob = scope.launch {
             homeError = null; homeLoading = true
-            val file = "home-${source.id.hashCode()}.json"
-            rows = withContext(Dispatchers.Default) { platform.read(file)?.let { runCatching { json.decodeFromString<List<Row>>(it) }.getOrNull() }.orEmpty() }
+            // In a private space, its own file, sealed with it.
+            val sp = space
+            val file = if (sp == null) "home-${source.id.hashCode()}.json" else spaceHomeFile(sp.file.id, source.id)
+            rows = withContext(Dispatchers.Default) { platform.read(file)?.let { if (sp == null) it else unsealWith(sp.key, it) }?.let { runCatching { json.decodeFromString<List<Row>>(it) }.getOrNull() }.orEmpty() }
             val fresh = ArrayList<Row>()
             // What a section of an extension's home failed with, said when no section had anything.
             var failed: String? = null
@@ -266,10 +359,16 @@ class Store(val platform: Platform, val scope: CoroutineScope) {
                     fresh += library.shelf(source).rows()
                     publish(fresh)
                 } else if (source.addon != null) {
-                    for (c in addonOf(source).catalogs.filter { !it.needs }) {
-                        val page = try { addonPage(source, c, 1) } catch (e: CancellationException) { throw e } catch (_: Throwable) { continue }
-                        val label = c.name.ifEmpty { tr("Titles") }.let { n -> if (fresh.any { it.name == n }) "$n · ${typeName(if (c.type == "movie") tr("Films") else tr("Series"))}" else n }
-                        if (page.items.isNotEmpty() && fresh.none { it.name == label }) { fresh += Row(label, page.items, c.type + "|" + c.id, page.more); if (rows.size <= fresh.size) publish(fresh) }
+                    // Asked a few at a time, as a group's can be many; shown in their order as they come.
+                    val gate = kotlinx.coroutines.sync.Semaphore(6)
+                    val asked = shelves(source.addon).map { sh -> sh to async { gate.withPermit { try { addonPage(addonSource(sh.addon), sh.catalog, 1) } catch (e: CancellationException) { throw e } catch (_: Throwable) { null } } } }
+                    val many = source.addon.startsWith(ADDON_GROUP)
+                    for ((sh, got) in asked) {
+                        val page = got.await() ?: continue
+                        val c = sh.catalog
+                        // The same name twice: in a group, which add-on's; else films' or series'.
+                        val label = sh.name.let { n -> if (fresh.none { it.name == n }) n else if (many) "$n · ${sh.addon.name}" else "$n · ${typeName(if (c.type == "movie") tr("Films") else tr("Series"))}" }
+                        if (page.items.isNotEmpty() && fresh.none { it.name == label }) { fresh += Row(label, page.items, sh.key, page.more); if (rows.size <= fresh.size) publish(fresh) }
                     }
                 } else {
                 val path = ensure(source)
@@ -291,7 +390,7 @@ class Store(val platform: Platform, val scope: CoroutineScope) {
                 }
                 }
                 if (fresh.isEmpty()) { checkClock(); if (rows.isEmpty()) homeError = failed ?: tr("{1} has nothing to show right now.", source.name) }
-                else { publish(fresh); withContext(Dispatchers.Default) { platform.write(file, json.encodeToString<List<Row>>(fresh)) } }
+                else { publish(fresh); withContext(Dispatchers.Default) { json.encodeToString<List<Row>>(fresh).let { platform.write(file, if (sp == null) it else sealWith(sp.key, it)) } } }
             } catch (e: CancellationException) { throw e } catch (t: Throwable) {
                 checkClock(); if (rows.isEmpty()) homeError = t.message ?: tr("Could not load {1}", source.name)
             } finally { if (coroutineContext.isActive) homeLoading = false }
@@ -310,8 +409,8 @@ class Store(val platform: Platform, val scope: CoroutineScope) {
             if (source.sky) return@Pager Page(emptyList(), false)
             if (source.server != null) return@Pager library.shelf(source).page(row.section ?: "", page)
             if (source.addon != null) {
-                val c = addonOf(source).catalogs.first { it.type + "|" + it.id == row.section }
-                return@Pager addonPage(source, c, page)
+                val sh = shelves(source.addon, true).firstOrNull { it.key == row.section } ?: return@Pager Page(emptyList(), false)
+                return@Pager addonPage(addonSource(sh.addon), sh.catalog, page)
             }
             val path = ensure(source)
             withContext(Dispatchers.Default) {
@@ -327,7 +426,8 @@ class Store(val platform: Platform, val scope: CoroutineScope) {
     }
 
     /** Sources with live channels: Live TV's, besides the playlists. */
-    val liveSources get() = homeSources.filter { "Live" in it.types && it.manga == null && it.server == null }
+    val liveSources get() = (homeSources.filter { it.addon?.startsWith(ADDON_GROUP) != true } + addonSources().filter { it.hasMainPage && it.addon in grouped })
+        .filter { "Live" in it.types && it.manga == null && it.server == null }
     /** A source's live channels, each with the row it was in, from the first page of its home: a source of only live channels gives all of it. */
     suspend fun liveChannels(source: Source): List<Pair<String, Title>> {
         val only = source.types.all { it == "Live" }
@@ -367,7 +467,8 @@ class Store(val platform: Platform, val scope: CoroutineScope) {
     suspend fun setMangaSetting(source: Source, key: String, value: JsonElement): List<MangaSetting> {
         ensure(source)
         val now = MangaSetting.of(mangaCall("setting") { put("source", source.manga); put("key", key); put("value", value) } as? JsonArray ?: JsonArray(emptyList()))
-        source.manga?.let { m -> sync.settings(mapOf(settingKey("m", m, key) to settingEntry(source.plugin, m, key, value))) }
+        // In a private space, kept in it (sealed, synced with it), never as the profile's.
+        source.manga?.let { m -> if (space != null) { spaceManga[m] = spaceManga[m].orEmpty() + (key to value); keepSpace() } else sync.settings(mapOf(settingKey("m", m, key) to settingEntry(source.plugin, m, key, value))) }
         return now
     }
     /** Its settings closed: the extension starts anew so that they apply, as CloudStream's do. */
@@ -440,7 +541,9 @@ class Store(val platform: Platform, val scope: CoroutineScope) {
         Page(got, c.skip && got.isNotEmpty())
     }
     private suspend fun addonSearch(source: Source, query: String): Page = coroutineScope {
-        Page(addonOf(source).catalogs.filter { it.search }.map { c -> async(Dispatchers.Default) { runCatching { parseMetas(platform.fetch("${source.addon}/catalog/${enc(c.type)}/${enc(c.id)}/search=${enc(query)}.json"), source.id) }.getOrDefault(emptyList()) } }.awaitAll().let { lists -> (0 until (lists.maxOfOrNull { it.size } ?: 0)).flatMap { i -> lists.mapNotNull { it.getOrNull(i) } } }.distinctBy { it.url }.sortedByDescending { it.name.equals(query.trim(), true) }, false)
+        // A group's: each of its add-ons', each title of its own add-on.
+        val from = source.addon.orEmpty().let { k -> if (k.startsWith(ADDON_GROUP)) prefs.addonGroups.firstOrNull { it.id == k.removePrefix(ADDON_GROUP) }?.addons.orEmpty().mapNotNull { b -> addonsOn.firstOrNull { it.base == b } } else listOf(addonOf(source)) }
+        Page(from.flatMap { a -> a.catalogs.filter { it.search }.map { a to it } }.map { (a, c) -> async(Dispatchers.Default) { runCatching { parseMetas(platform.fetch("${a.base}/catalog/${enc(c.type)}/${enc(c.id)}/search=${enc(query)}.json"), addonSource(a).id) }.getOrDefault(emptyList()) } }.awaitAll().let { lists -> (0 until (lists.maxOfOrNull { it.size } ?: 0)).flatMap { i -> lists.mapNotNull { it.getOrNull(i) } } }.distinctBy { it.url }.sortedByDescending { it.name.equals(query.trim(), true) }, false)
     }
     private suspend fun addonDetails(t: Title): Details = withContext(Dispatchers.Default) {
         val type = t.url.substringBefore('|'); val id = t.url.substringAfter('|')
@@ -635,7 +738,7 @@ class Store(val platform: Platform, val scope: CoroutineScope) {
                 change { s -> s.copy(nuvio = if (had != null) s.nuvio.map { if (it.url == url) l.copy(turned = had.turned, values = had.values.filterKeys { id -> l.scrapers.any { it.id == id } }) else it } else s.nuvio + l) }
                 scripts.clear(); notice = if (had != null) tr("{1} refreshed", l.name) else tr("{1} added, {2} scrapers", l.name, l.scrapers.size)
             }
-        } catch (e: CancellationException) { throw e } catch (_: Throwable) { notice = tr("That list didn't answer") } finally { busy.remove("nuvio") }
+        } catch (e: CancellationException) { throw e } catch (_: Throwable) { notice = if (ownAddress(nuvioAddress(input))) tr("That address is the device's own (127.0.0.1): the list is only on the device where it was made") else tr("That list didn't answer") } finally { busy.remove("nuvio") }
         took
     }
     private suspend fun nuvioPolyfill() = polyfill ?: com.streamlah.res.Res.readBytes("files/nuvio.js").decodeToString().also { polyfill = it }
@@ -733,7 +836,7 @@ class Store(val platform: Platform, val scope: CoroutineScope) {
     fun find(text: String, only: Source?, other: String? = null, everywhere: Boolean = false) {
         val now = current
         val m = prefs.mediaNow
-        val pool = if (everywhere || m == Media.Music) sources else sources.filter { m in prefs.mediaOf(it) }
+        val pool = if (everywhere || m == Media.Music || !prefs.categories) sources else sources.filter { m in prefs.mediaOf(it) }
         finder.run(text, if (only != null) listOf(only) else listOfNotNull(now?.takeIf { n -> pool.any { it.id == n.id } }) + pool.filter { it.id != now?.id }, other)
     }
 
@@ -839,6 +942,8 @@ class Store(val platform: Platform, val scope: CoroutineScope) {
         LinkedHashMap(withContext(Dispatchers.Default) { platform.read("trailers.json")?.let { runCatching { json.decodeFromString<Map<String, String>>(it) }.getOrNull() } }.orEmpty())
     }
     private fun keepTrailer(t: Title, data: String) {
+        // Not what is looked at in a private space.
+        if (space != null) return
         scope.launch {
             val all = trailersKept.await()
             if (all[t.key] == data) return@launch
@@ -910,7 +1015,7 @@ class Store(val platform: Platform, val scope: CoroutineScope) {
             Details(
                 t.copy(name = o.str("name") ?: t.name, poster = o.str("posterUrl") ?: t.poster, posterHeaders = o.map("posterHeaders") ?: t.posterHeaders,
                     year = o.int("year") ?: t.year, score = o.num("score") ?: t.score, type = o.str("type") ?: t.type),
-                o.str("plot")?.trim()?.replace(Regex("\\s*\\n\\s*"), "  "), o.str("backgroundPosterUrl"), o.strings("tags"), o.int("duration"), o.str("dataUrl"),
+                o.str("plot"), o.str("backgroundPosterUrl"), o.strings("tags"), o.int("duration"), o.str("dataUrl"),
                 o.arr("episodes").map { it.jsonObject }.mapNotNull { e ->
                     Episode(e.str("name"), e.int("season"), e.int("episode"), e.str("data") ?: return@mapNotNull null, e.str("posterUrl"), e.str("description"), e.str("dub")?.takeIf { it != "None" })
                 },
@@ -1020,7 +1125,7 @@ class Store(val platform: Platform, val scope: CoroutineScope) {
     }
     /** Its source's, wherever it is kept. */
     suspend fun links(t: Title, data: String) = find(t, data)
-    val lastLinks = LastLinks(platform, scope)
+    val lastLinks = LastLinks(platform, scope).also { it.hushed = { space != null } }
     /**
      * The link [data] last played with, to play again at once, where the person wants it so: not for live channels, files and
      * the person's own servers (found at once anyway), nor where a download of it plays.
@@ -1096,12 +1201,15 @@ class Store(val platform: Platform, val scope: CoroutineScope) {
                     more = own && (o["backups"] as? JsonPrimitive)?.booleanOrNull == true,
                 )
             }
-        } finally { tell?.let { told.remove(it) } }
+        } catch (e: CancellationException) { tell?.let(::stopLinks); throw e } finally { tell?.let { told.remove(it) } }
     }
+    /** The engine's search for links told by [tell] ends now with what it found: nobody waits on the rest. */
+    private fun stopLinks(tell: String) { scope.launch(Dispatchers.Default) { runCatching { call("stopLinks") { put("tell", tell) } } } }
 
     /**
      * A CloudStream source's links to play: each told as it is found, and once one plays at once the rest are given
-     * [STREAM_GRACE] ms more, rather than the whole search's 30 s. What it finds after that comes as [lateScrapers]; whether
+     * [STREAM_GRACE] ms more, rather than the whole search's 30 s (up to two minutes once some are found: the engine's
+     * LINKS_LIMIT_MS); leaving the player stops it (stopLinks). What it finds after that comes as [lateScrapers]; whether
      * it has backups to look in is known only at the end, so until then it is said that it may.
      */
     private suspend fun soonest(source: Source, path: String, data: String): Streams {
@@ -1129,7 +1237,7 @@ class Store(val platform: Platform, val scope: CoroutineScope) {
         try {
             val done = kotlinx.coroutines.selects.select<Boolean> { call.onAwait { true }; first.onAwait { false } }
             if (done || withTimeoutOrNull(STREAM_GRACE) { call.join() } != null || links.isEmpty()) { told.remove(tell); return whole(call.await().getOrThrow()) }
-        } catch (e: CancellationException) { told.remove(tell); call.cancel(); throw e } catch (e: Throwable) { told.remove(tell); throw e }
+        } catch (e: CancellationException) { told.remove(tell); if (!call.isCompleted) stopLinks(tell); call.cancel(); throw e } catch (e: Throwable) { told.remove(tell); throw e }
         // It plays from these; the rest join the list as they are found.
         val now = Streams(links.toList(), subs.distinctBy { it.url }, more = true)
         val known = now.links.map { it.url }.toMutableSet()
@@ -1140,7 +1248,7 @@ class Store(val platform: Platform, val scope: CoroutineScope) {
         val job = scope.launch {
             try {
                 call.await().getOrNull()?.let { o -> val w = whole(o); late += w.links.filter { known.add(it.url) }; lateSubs += w.subtitles; send(w.more) }
-            } finally { told.remove(tell); call.cancel(); if (scraping === coroutineContext[Job]) { scraping = null; lateAsking = null } }
+            } finally { told.remove(tell); if (!call.isCompleted) stopLinks(tell); call.cancel(); if (scraping === coroutineContext[Job]) { scraping = null; lateAsking = null } }
         }
         scraping = job
         return now
@@ -1164,7 +1272,9 @@ class Store(val platform: Platform, val scope: CoroutineScope) {
         change { s ->
             val p = block(s.prefs)
             // Colours are the profile's own.
-            s.copy(prefs = p, profiles = if (p.room == s.prefs.room && p.accent == s.prefs.accent) s.profiles else profiles.map { if (it.id == s.profile) it.copy(room = p.room, accent = p.accent, updatedAt = platform.now()) else it })
+            // Its look too (cards, banner, spacing, letters), as a look code, which is how it goes to the profile's other devices.
+            val look = LookCode.write(p)
+            s.copy(prefs = p, profiles = if (p.room == s.prefs.room && p.accent == s.prefs.accent && look == LookCode.write(s.prefs)) s.profiles else profiles.map { if (it.id == s.profile) it.copy(room = p.room, accent = p.accent, look = look, updatedAt = platform.now()) else it })
         }
         platform.network(prefs)
     }
@@ -1176,7 +1286,7 @@ class Store(val platform: Platform, val scope: CoroutineScope) {
     var asked by mutableStateOf(false); private set
     private var unlocked by mutableStateOf(false)
     val entered get() = asked && unlocked
-    fun askAgain() { asked = false }
+    fun askAgain() { asked = false; scope.launch { lockSpace() } }
     fun askAtStart(on: Boolean) = change { it.copy(askProfile = on) }
     fun lookOf(p: Profile): Pair<Room, Accent> = if (p.id == saved.profile) prefs.room to prefs.accent else (p.room ?: Room.Ink) to (p.accent ?: Accent.Lime)
     private var turning: Job? = null
@@ -1187,6 +1297,7 @@ class Store(val platform: Platform, val scope: CoroutineScope) {
         turning = scope.launch { turnTo(id); asked = true; unlocked = true }
     }
     private suspend fun turnTo(id: String) {
+        lockSpace()
         // Its files are written before the one that says it isn't in use any more.
         val from = saved.profile
         val leaving = profile; val coming = profiles.firstOrNull { it.id == id } ?: return
@@ -1197,15 +1308,272 @@ class Store(val platform: Platform, val scope: CoroutineScope) {
             (platform.read(shelfFile(id))?.takeIf { it.isNotEmpty() }?.let { runCatching { json.decodeFromString<Shelf>(it) }.getOrNull() } ?: Shelf()) to (if (swap) readKit(kitFile(coming)) else null)
         }
         change { s ->
-            val all = profiles.map { if (it.id == from && (it.room == null || it.accent == null)) it.copy(room = s.prefs.room, accent = s.prefs.accent) else it }
+            val leftLook = LookCode.write(s.prefs)
+            val all = profiles.map { if (it.id == from && (it.room == null || it.accent == null || it.look != leftLook)) it.copy(room = it.room ?: s.prefs.room, accent = it.accent ?: s.prefs.accent, look = leftLook, updatedAt = if (it.look != leftLook) platform.now() else it.updatedAt) else it }
             val to = all.first { it.id == id }
-            s.with(mine).let { if (kit != null) it.with(kit) else it }.copy(profiles = all, profile = id, prefs = s.prefs.copy(room = to.room ?: s.prefs.room, accent = to.accent ?: s.prefs.accent))
+            // The one coming has its own look, where it has had one; its theme and colour are its own either way.
+            val looked = to.look?.let { LookCode.read(it) }?.let { LookCode.apply(s.prefs, it) } ?: s.prefs
+            s.with(mine).let { if (kit != null) it.with(kit) else it }.copy(profiles = all, profile = id, prefs = looked.copy(room = to.room ?: s.prefs.room, accent = to.accent ?: s.prefs.accent, timed = if (to.look != null) looked.timed else s.prefs.timed))
         }
         if (swap) turnedKit()
-        takeStanding(); trackers.load()
+        takeStanding(); trackers.load(); knowSpaceWay()
         // Extensions of its own the others haven't heard of, and what they did with them.
         if (sync.on) { sync.kitUnsent((if (swap) kitEntries(saved.kitId(), saved.kit()) else emptyMap()) + (searchKey(id) to searchEntry(saved.searches))); scope.launch { runCatching { takeKit() } } }
     }
+    // Private spaces (Space.kt)
+    /** The profile's private space while it is open; null otherwise, which is nearly always. */
+    var space by mutableStateOf<OpenSpace?>(null); private set
+    /** What is for adults is shown: only inside a private space. */
+    val adult get() = space != null
+    /** What is saved and synced: the profile's own shelf and extensions while a space has taken their place. */
+    private fun outside(s: Saved, sp: OpenSpace? = space) = if (sp == null) s else s.with(sp.outside).with(sp.outsideKit)
+    private val spaceLock = Mutex()
+    private suspend fun spaceIds(): List<String> = withContext(Dispatchers.Default) { platform.read(SPACES)?.let { runCatching { json.decodeFromString<List<String>>(it) }.getOrNull() }.orEmpty() }
+    private suspend fun spaceIds(ids: List<String>) = withContext(Dispatchers.Default) { platform.write(SPACES, json.encodeToString(ids.distinct())) }
+    private suspend fun readSpace(id: String) = withContext(Dispatchers.Default) { spaceOf(platform.read(spaceFileName(id))) }
+    /** The spaces here of [profile]. */
+    private suspend fun spacesOf(profile: String): List<SpaceFile> { val of = spaceOwner(profile); return spaceIds().mapNotNull { readSpace(it) }.filter { it.of == of } }
+    /** How the profile in use opens its spaces: the way of the one changed last, holding the source's name where there is none. */
+    var spaceWay by mutableStateOf(SpaceWay.Hold); private set
+    private suspend fun knowSpaceWay() { spaceWay = spacesOf(saved.profile).maxByOrNull { it.at }?.way ?: SpaceWay.Hold }
+    private suspend fun writeSpace(f: SpaceFile) {
+        val text = spaceText(f)
+        withContext(Dispatchers.Default) { platform.write(spaceFileName(f.id), text) }
+        if (f.id !in spaceIds()) spaceIds(spaceIds() + f.id)
+        sync.spaceChanged(f.id, spaceUrl(f.id, text))
+    }
+    private suspend fun dropSpace(id: String, tell: Boolean = true) {
+        withContext(Dispatchers.Default) { platform.write(spaceFileName(id), ""); platform.write(spaceDownloadsFile(id), "") }
+        sweepSealed(id, emptySet())
+        spaceIds(spaceIds() - id)
+        if (tell) sync.spaceChanged(id, null)
+    }
+
+    /**
+     * The password typed into the box: it opens the profile's space it is the password of, else, typed [again], makes a new one.
+     * False where it opened none (and, typed once, asks for it again: the box says the same either way).
+     */
+    suspend fun openSpace(password: String, again: Boolean = false): Boolean = spaceLock.withLock {
+        if (space != null) return true
+        val mine = spacesOf(saved.profile)
+        for (f in mine) {
+            val key = withContext(Dispatchers.Default) { spaceKeyOf(password, f) }
+            val d = withContext(Dispatchers.Default) { f.open(key) } ?: continue
+            enterSpace(f, key, d); return true
+        }
+        if (!again || password.length < SPACE_SHORTEST) return false
+        val (f, key) = withContext(Dispatchers.Default) { newSpace(saved.profile, password, mine.maxByOrNull { it.at }?.way ?: SpaceWay.Hold, platform.now()) }
+        withContext(Dispatchers.Default) { platform.write(spaceFileName(f.id), spaceText(f)) }
+        spaceIds(spaceIds() + f.id)
+        enterSpace(f, key, SpaceData()); true
+    }
+    /** Search's way in: what was searched for opens a space it is the password of, where the profile's spaces open so. */
+    suspend fun openSpaceBySearch(q: String): Boolean = q.length >= SPACE_SHORTEST && space == null && spaceWay == SpaceWay.Search && spacesOf(saved.profile).isNotEmpty() && openSpace(q)
+    private suspend fun enterSpace(f: SpaceFile, key: ByteArray, d: SpaceData) {
+        val s = saved
+        // Written as it stands first: what is saved from now on is this, until the space is locked.
+        withContext(Dispatchers.Default) { platform.write("saved.json", json.encodeToString(s)) }
+        // Its extensions' files, out of their sealed ones, where this device kept them.
+        unsealPlugins(f.id, key, d.kit.copy(installed = d.kit.installed.map { i -> platform.here(i.path).let { if (it == i.path) i else i.copy(path = it) } }))
+        // Its extensions' own settings, back in the engine before they load; Mihon's once their sources are there.
+        spaceSettings = HashMap(d.settings); spaceManga = HashMap(d.mangaSettings)
+        for ((st, v) in d.settings) runCatching { platform.setExtensionPrefs(st, v) }
+        space = OpenSpace(f, key, s.shelf(), s.kit(), d.lockAfter, d.kept, d.pauseAway)
+        change(quiet = true) { it.with(d.shelf).with(d.kit.copy(installed = d.kit.installed.map { i -> platform.here(i.path).let { p -> if (p == i.path) i else i.copy(path = p) } })) }
+        platform.secure(true)
+        // Pictures aren't kept on disk while it is open; a party under way goes on without this one.
+        SpacePictures.hushed = true
+        if (party.active) party.leave()
+        downloads.keepSpace = ::keepSpaceDownloads
+        downloads.enter(f.id, spaceDownloads(f.id, key))
+        turnedKit()
+        // Its lists, whole again.
+        if (saved.repos.isNotEmpty()) refreshRepos(quiet = true)
+        if (d.mangaSettings.isNotEmpty()) scope.launch { for ((m, keys) in d.mangaSettings) runCatching { val src = sources.firstOrNull { it.manga == m } ?: return@runCatching; ensure(src); for ((k, v) in keys) mangaCall("setting") { put("source", m); put("key", k); put("value", v) } } }
+    }
+    /** Sealed again and put away: the profile's own shelf and extensions back. One that holds nothing goes. */
+    suspend fun lockSpace() = spaceLock.withLock {
+        val sp = space ?: return
+        // Its downloads stop, and their list is sealed away; one with downloads is kept.
+        val got = downloads.leave(); downloads.keepSpace = null
+        // Its extensions' own settings, as they are now, kept in it and taken out of the engine.
+        val prefsNow = if (spaceSettings.isEmpty()) null else runCatching { platform.extensionPrefs() }.getOrNull()
+        for (st in spaceSettings.keys.toList()) { val v = prefsNow?.get(st) ?: continue; spaceSettings[st] = v; runCatching { platform.setExtensionPrefs(st, v.keys.associateWith { null }) } }
+        saveLock.withLock { withContext(Dispatchers.Default) { platform.write(spaceDownloadsFile(sp.file.id), if (got.isEmpty()) "" else sealWith(sp.key, json.encodeToString(got))) } }
+        var d = SpaceData(saved.shelf(), saved.kit().slim(), sp.lockAfter, sp.kept || got.isNotEmpty() || saved.installed.isNotEmpty() || saved.shelf() != Shelf(), sp.pauseAway, spaceSettings.toMap(), spaceManga.toMap())
+        spaceSettings = HashMap(); spaceManga = HashMap()
+        val were = sources.map { it.id }.toSet()
+        change(quiet = true) { it.with(sp.outside).with(sp.outsideKit) }
+        space = null
+        leftSpace(were)
+        // Its extensions' files sealed, now nothing uses them.
+        if (!d.empty) d = d.copy(kit = sealPlugins(sp.file.id, sp.key, d.kit))
+        if (d.empty) dropSpace(sp.file.id, tell = sp.file.id in sync.state.kits.keys.map { it.removePrefix("SLV|") })
+        else writeSpace(withContext(Dispatchers.Default) { sp.file.sealed(sp.key, d, platform.now()) })
+        platform.secure(false)
+        turnedKit()
+    }
+    /** Out of a space: pictures kept on disk again, the links it played with forgotten, and Home's rows of its sources from before
+     *  they were sealed ([were], those the profile hasn't) gone. */
+    private suspend fun leftSpace(were: Set<String>) {
+        SpacePictures.hushed = false
+        // Its music stops: what plays on would be told the lock screen by name now.
+        if (music.player.playing) music.player.stop()
+        lastLinks.dropSpace()
+        val still = sources.map { it.id }.toSet()
+        withContext(Dispatchers.Default) { for (id in were - still) runCatching { if (!platform.read("home-${id.hashCode()}.json").isNullOrEmpty()) platform.write("home-${id.hashCode()}.json", "") } }
+    }
+    /** Its own settings, inside it: how it is opened, and how soon it locks. */
+    fun setSpace(way: SpaceWay? = null, lockAfter: Int? = null, pauseAway: Boolean? = null) {
+        val sp = space ?: return
+        space = OpenSpace(sp.file.copy(way = way ?: sp.file.way), sp.key, sp.outside, sp.outsideKit, lockAfter ?: sp.lockAfter, kept = true, pauseAway = pauseAway ?: sp.pauseAway)
+        if (way != null) spaceWay = way
+        keepSpace()
+    }
+    /** The space as it is now, sealed into its file: on every change while it is open. */
+    private fun keepSpace() {
+        val sp = space ?: return
+        val d = SpaceData(saved.shelf(), saved.kit().slim(), sp.lockAfter, sp.kept || saved.installed.isNotEmpty() || saved.shelf() != Shelf(), sp.pauseAway, spaceSettings.toMap(), spaceManga.toMap())
+        scope.launch { saveLock.withLock { withContext(Dispatchers.Default) { if (space === sp || space?.file?.id == sp.file.id) platform.write(spaceFileName(sp.file.id), spaceText(sp.file.sealed(sp.key, d, platform.now()))) } } }
+    }
+    /** Taken away from inside it, with all it holds; the profile's own come back. */
+    suspend fun removeSpace() {
+        val sp = space ?: return
+        spaceLock.withLock {
+            val had = saved.installed; val were = sources.map { it.id }.toSet()
+            // Its downloads, files and all; its extensions' own settings out of the engine.
+            downloads.forget(downloads.leave()); downloads.keepSpace = null
+            if (spaceSettings.isNotEmpty()) { val now = runCatching { platform.extensionPrefs() }.getOrNull(); for (st in spaceSettings.keys) now?.get(st)?.let { v -> runCatching { platform.setExtensionPrefs(st, v.keys.associateWith { null }) } } }
+            spaceSettings = HashMap(); spaceManga = HashMap()
+            change(quiet = true) { it.with(sp.outside).with(sp.outsideKit) }
+            space = null
+            leftSpace(were)
+            dropSpace(sp.file.id)
+            // Its extensions' files go with it, but those the profile or another has too.
+            for (i in had) if (saved.installed.none { it.path == i.path } && !usedElsewhere(i.path)) runCatching { if (loaded.remove(i.path)) unload(i.path); withContext(Dispatchers.Default) { platform.delete(i.path) } }
+            platform.secure(false)
+            turnedKit()
+        }
+        knowSpaceWay()
+    }
+    /** Changes the password: sealed anew with the new one. */
+    suspend fun respace(password: String) {
+        val sp = space ?: return
+        val (f, key) = withContext(Dispatchers.Default) { newSpace(saved.profile, password, sp.file.way, platform.now()) }
+        space = OpenSpace(f.copy(id = sp.file.id), key, sp.outside, sp.outsideKit, sp.lockAfter, kept = true, pauseAway = sp.pauseAway)
+        keepSpace()
+    }
+    /** Extensions of the profile's own, outside the space: those that can be moved in. */
+    val outsideExtensions get() = space?.outsideKit?.installed.orEmpty()
+    /** Extensions moved from the profile into its space (each with its list): gone from outside, there and on the other devices. */
+    fun moveIn(all: List<Installed>) {
+        val sp = space ?: return
+        if (all.isEmpty()) return
+        val keys = all.map { it.key }.toSet()
+        val k = sp.outsideKit
+        val repos = all.mapNotNull { i -> k.repoOf(i)?.let { u -> k.repos.firstOrNull { it.url == u } } }.distinctBy { it.url }
+        val out = k.copy(installed = k.installed.filter { it.key !in keys },
+            repos = k.repos.filter { r -> r !in repos || k.installed.any { i -> i.key !in keys && k.repoOf(i) == r.url } })
+        val now = OpenSpace(sp.file, sp.key, sp.outside, out, sp.lockAfter, kept = true, pauseAway = sp.pauseAway)
+        // The profile's own kit changed: the others hear it, as though done outside.
+        sync.noticed(outside(saved, sp), outside(saved, now))
+        space = now
+        change(quiet = true) { s -> s.copy(installed = s.installed + all.filter { i -> s.installed.none { it.key == i.key } }, repos = s.repos + repos.filter { r -> s.repos.none { it.url == r.url } }) }
+        scope.launch { saveLock.withLock { val s = outside(saved); withContext(Dispatchers.Default) { platform.write("saved.json", json.encodeToString(s)) } } }
+        showHome()
+    }
+    /** The app was left at [awayAt]: whether the space is to lock now. */
+    /** A space's downloads on this device: their list, sealed with its key; never synced (the files are this device's). */
+    private fun spaceDownloadsFile(id: String) = "space-$id-here.txt"
+    /** The open space's extensions' own settings ([SpaceData.settings], [SpaceData.mangaSettings]). */
+    private var spaceSettings = HashMap<String, Map<String, String>>()
+    private var spaceManga = HashMap<String, Map<String, JsonElement>>()
+    /** Home's rows of a space's source, kept sealed with it. */
+    private fun spaceHomeFile(id: String, source: String) = "space-$id-home-" + sha256("$id:$source").take(16) + ".txt"
+    private fun keepSpaceDownloads(list: List<Download>) {
+        val sp = space ?: return
+        val text = if (list.isEmpty()) "" else sealWith(sp.key, json.encodeToString(list))
+        scope.launch { saveLock.withLock { withContext(Dispatchers.Default) { if (space?.file?.id == sp.file.id) platform.write(spaceDownloadsFile(sp.file.id), text) } } }
+    }
+    private suspend fun spaceDownloads(id: String, key: ByteArray): List<Download> = withContext(Dispatchers.Default) { platform.read(spaceDownloadsFile(id)) }
+        ?.takeIf { it.isNotBlank() }?.let { unsealWith(key, it) }?.let { runCatching { json.decodeFromString<List<Download>>(it) }.getOrNull() }.orEmpty()
+    /** Inside a space that pauses what plays once the app is left. */
+    val pausesAway get() = space?.pauseAway == true
+    fun spaceDue(awayAt: Long) = space?.let { platform.now() - awayAt >= it.lockAfter * 60_000L } == true
+    /** Spaces of a profile taken away go with it. */
+    private suspend fun dropSpacesOf(profile: String) { for (f in spacesOf(profile)) dropSpace(f.id) }
+    /** Its password forgotten: the profile's private spaces taken away, here and on the other devices, without opening them. */
+    suspend fun forgetSpaces() { lockSpace(); dropSpacesOf(saved.profile); knowSpaceWay() }
+    /** For sync: each space here, by the address of its text. */
+    suspend fun spaceEntries(): Map<String, String> = spaceIds().mapNotNull { id -> withContext(Dispatchers.Default) { platform.read(spaceFileName(id)) }?.takeIf { it.isNotBlank() }?.let { spaceKey(id) to spaceUrl(id, it) } }.toMap()
+    /** Each space's text here, for sync's pieces. */
+    suspend fun spaceFiles(): Map<String, String> = spaceIds().mapNotNull { id -> withContext(Dispatchers.Default) { platform.read(spaceFileName(id)) }?.takeIf { it.isNotBlank() }?.let { spaceUrl(id, it) to spaceFileName(id) } }.toMap()
+    /** Spaces from the other devices: taken away, or put together here once all their pieces have come. Not while one is open. */
+    private suspend fun takeSpaces(want: Map<String, String>) {
+        if (space != null) return
+        for ((k, v) in want) {
+            if (!k.startsWith("SLV|")) continue
+            val id = k.removePrefix("SLV|")
+            val here = withContext(Dispatchers.Default) { platform.read(spaceFileName(id)) }?.takeIf { it.isNotBlank() }
+            if (v.isEmpty()) { if (here != null) dropSpace(id, tell = false); continue }
+            if (here != null && spaceUrl(id, here) == v) continue
+            val text = pieced(v)?.takeIf { spaceUrl(id, it) == v && spaceOf(it)?.id == id } ?: continue
+            withContext(Dispatchers.Default) { platform.write(spaceFileName(id), text) }
+            if (id !in spaceIds()) spaceIds(spaceIds() + id)
+        }
+        knowSpaceWay()
+    }
+    /** A locked backup carries the spaces, sealed as they are; one without a password, nothing of them. */
+    private suspend fun spaceBackup(): Map<String, String> = spaceIds().mapNotNull { id -> withContext(Dispatchers.Default) { platform.read(spaceFileName(id)) }?.takeIf { it.isNotBlank() }?.let { spaceFileName(id) to it } }.toMap()
+
+    // A space's extension files: sealed with its key while it is locked, under names that say nothing (its own start, then a hash
+    // of the file's name), and the file itself gone; opened again as the space is. While open, those installed there are named
+    // "sp" and 16 letters, which nothing else is: any of those found as the app starts (it stopped while one was open) go.
+    private fun fileOf(path: String) = path.substring(maxOf(path.lastIndexOf('/'), path.lastIndexOf('\\')) + 1)
+    private fun folderOf(path: String) = path.substring(0, maxOf(path.lastIndexOf('/'), path.lastIndexOf('\\')) + 1)
+    private fun sealedStart(id: String) = "x" + sha256("streamlah-space-files:$id").take(12)
+    private fun sealedPath(id: String, path: String) = folderOf(path) + sealedStart(id) + sha256("streamlah-space-file:$id:${fileOf(path)}").take(20) + ".slp"
+    /** A new extension's file inside a space: a name that says nothing of it. */
+    private fun hiddenPluginName(ext: String) = "sp" + randomBytes(8).joinToString("") { (it.toInt() and 0xff).toString(16).padStart(2, '0') } + ext
+    private val openedFile = Regex("sp[0-9a-f]{16}\\.(cs3|apk|jar|sky|js)")
+    private suspend fun unload(path: String) { if (path.endsWith(".apk") || path.endsWith(".jar")) mangaCall("unload") { put("path", path) } else call("unloadPlugin") { put("path", path) } }
+    /** On locking: each of the space's own extension files sealed and taken away, named anew where its name said what it is. One the
+     *  profile or another has too stays as it is. The kit, with the names they have now. */
+    private suspend fun sealPlugins(id: String, key: ByteArray, k: Kit): Kit {
+        val kept = HashSet<String>()
+        val installed = k.installed.map { i ->
+            if (saved.installed.any { it.path == i.path } || usedElsewhere(i.path)) return@map i
+            try {
+                runCatching { if (loaded.remove(i.path)) unload(i.path) }
+                val bytes = withContext(Dispatchers.Default) { platform.readBytes(i.path) }
+                if (bytes == null) { if (platform.fileThere(sealedPath(id, i.path))) kept += sealedPath(id, i.path); return@map i }
+                val now = if (openedFile.matches(fileOf(i.path))) i.path else folderOf(i.path) + hiddenPluginName("." + fileOf(i.path).substringAfterLast('.'))
+                withContext(Dispatchers.Default) { platform.writeBytes(sealedPath(id, now), sealBytes(key, bytes)); platform.delete(i.path) }
+                kept += sealedPath(id, now)
+                i.copy(path = now)
+            } catch (e: CancellationException) { throw e } catch (_: Throwable) { i }
+        }
+        sweepSealed(id, kept)
+        return k.copy(installed = installed)
+    }
+    /** On opening: each extension file of the space's that isn't here, out of its sealed one. One that can't be is fetched again when used. */
+    private suspend fun unsealPlugins(id: String, key: ByteArray, k: Kit) {
+        for (i in k.installed) if (!platform.fileThere(i.path)) try {
+            val b = withContext(Dispatchers.Default) { platform.readBytes(sealedPath(id, i.path)) } ?: continue
+            unsealBytes(key, b)?.let { withContext(Dispatchers.Default) { platform.writeBytes(i.path, it) } }
+        } catch (e: CancellationException) { throw e } catch (_: Throwable) {}
+    }
+    /** The space's sealed files but those [kept]. */
+    private suspend fun sweepSealed(id: String, kept: Set<String>) {
+        val dir = platform.pluginDir ?: return
+        withContext(Dispatchers.Default) { for (f in platform.filesIn(dir)) if (fileOf(f).startsWith(sealedStart(id)) && f !in kept && kept.none { fileOf(it) == fileOf(f) }) runCatching { platform.delete(f) } }
+    }
+    /** Extension files left open by a space when the app stopped: none is open as it starts. */
+    private suspend fun sweepOpened() {
+        val dir = platform.pluginDir ?: return
+        withContext(Dispatchers.Default) { for (f in platform.filesIn(dir)) if (openedFile.matches(fileOf(f))) runCatching { platform.delete(f) } }
+    }
+
     private suspend fun readKit(file: String): Kit {
         val k = platform.read(file)?.takeIf { it.isNotEmpty() }?.let { runCatching { json.decodeFromString<Kit>(it) }.getOrNull() } ?: return Kit()
         return k.copy(installed = k.installed.map { i -> platform.here(i.path).let { if (it == i.path) i else i.copy(path = it) } })
@@ -1217,13 +1585,14 @@ class Store(val platform: Platform, val scope: CoroutineScope) {
         known.clear()
         val now = saved.installed.map { it.path }.toSet()
         val gone = loaded.filter { it !in now }
-        scope.launch { for (path in gone) runCatching { if (loaded.remove(path)) { if (path.endsWith(".apk") || path.endsWith(".jar")) mangaCall("unload") { put("path", path) } else call("unloadPlugin") { put("path", path) } } } }
+        scope.launch { for (path in gone) runCatching { if (loaded.remove(path)) unload(path) } }
         showHome()
     }
     /** An extension's file is shared by every profile that has it: it goes only with the last. */
     private suspend fun usedElsewhere(path: String): Boolean {
         // Those that share keep theirs in their file even while nobody does.
         val files = profiles.map { kitFile(it) }.toSet() + SHARED_KIT - kitFile(profile)
+        if (space?.outsideKit?.installed?.any { it.path == path } == true) return true
         return withContext(Dispatchers.Default) { files.any { f -> readKit(f).installed.any { it.path == path } } }
     }
     /** Takes away a kit that isn't in use, and the files of extensions nobody else has. */
@@ -1262,9 +1631,11 @@ class Store(val platform: Platform, val scope: CoroutineScope) {
                 var all = profiles
                 for ((id, o) in people) if (o != null) profile(o, all.firstOrNull { it.id == id })?.let { p -> all = all.filter { it.id != p.id } + p } else if (id != MAIN) all = all.filter { it.id != id }
                 val mine = all.firstOrNull { it.id == s.profile }
-                s.copy(profiles = ordered(all), prefs = s.prefs.copy(room = mine?.room ?: s.prefs.room, accent = mine?.accent ?: s.prefs.accent))
+                // Its look, as changed on another device.
+                val looked = mine?.look?.takeIf { it != LookCode.write(s.prefs) }?.let { LookCode.read(it) }?.let { LookCode.apply(s.prefs, it) } ?: s.prefs
+                s.copy(profiles = ordered(all), prefs = looked.copy(room = mine?.room ?: s.prefs.room, accent = mine?.accent ?: s.prefs.accent))
             }
-            for (id in lost) { withContext(Dispatchers.Default) { platform.write(shelfFile(id), "") }; trackers.forgetProfile(id) }
+            for (id in lost) { withContext(Dispatchers.Default) { platform.write(shelfFile(id), "") }; trackers.forgetProfile(id); friends.dropHere(id) }
             for (p in ownKits) dropKit(kitFile(p))
             lostPhotos.forEach(::dropPhoto)
         }
@@ -1304,11 +1675,23 @@ class Store(val platform: Platform, val scope: CoroutineScope) {
         for (p in profiles.distinctBy { kitFile(it) }) out += kitEntries(kitId(p), kitOf(p))
         val s = saved
         val secrets = withContext(Dispatchers.Default) { secretNames(profiles, s.servers).mapNotNull { n -> platform.secret(n)?.let { secretKey(n) to secretEntry(n, it) } } }
-        return out + playlistEntries(s.playlists) + musicListEntries(s.musicLists, s.musicPlugins) + (LIVE_ENTRY to liveEntry(prefs)) + serverEntries(s.servers) + secrets + (PREFS_ENTRY to personal(prefs)) +
-            matchEntries(s.matches) + ownEntries(profiles) + photoEntries(profiles) + (searchKey(s.profile) to searchEntry(s.searches)) + watchEntries(s.watched)
+        return out + playlistEntries(s.playlists) + musicListEntries(s.musicLists, s.musicPlugins) + (LIVE_ENTRY to liveEntry(prefs)) + serverEntries(s.servers) + secrets + (PREFS_ENTRY to personal(prefs)) + nameEntries(prefs.deviceNames) +
+            matchEntries(s.matches) + ownEntries(profiles) + photoEntries(profiles) + (searchKey(s.profile) to searchEntry(s.searches)) + watchEntries(s.watched) + friends.entriesAll() +
+            tallyEntries(s.tallies) + lookEntries(s.looks) + spaceEntries()
     }
     private val kitting = kotlinx.coroutines.sync.Mutex()
     private var kitWaits = false
+    /** Bringing here what the other devices have of extensions and the rest ([takeKit]); and the extension being installed: its name, which, of how many. */
+    var kitTaking by mutableStateOf(false); private set
+    var kitStep by mutableStateOf<Triple<String, Int, Int>?>(null); private set
+    /** A device that has just joined sync: what comes is shown coming ([JoiningScreen]), then who's watching is asked. */
+    var joining by mutableStateOf(false)
+    /** Done with what came: who's watching, unless there is only one, open to all. */
+    fun joined() {
+        joining = false
+        val all = profiles
+        if (all.size == 1 && !all[0].locked) enter(all[0].id) else { asked = false; unlocked = false }
+    }
     /** When something from another device last couldn't be had here: asked again after a while, not at every sync. */
     private val kitFailed = HashMap<String, Long>()
     /**
@@ -1317,9 +1700,9 @@ class Store(val platform: Platform, val scope: CoroutineScope) {
      */
     suspend fun takeKit() {
         // One at a time, and one more after it for what came meanwhile.
-        if (!sync.on || kitWaits) return
+        if (!sync.on || kitWaits || space != null) return
         kitWaits = true
-        kitting.withLock {
+        kitting.withLock { kitTaking = true; try {
             kitWaits = false
             val want = sync.state.kits
             val kit = saved.kitId(); val now = platform.now()
@@ -1344,43 +1727,60 @@ class Store(val platform: Platform, val scope: CoroutineScope) {
                 change(quiet = true) { s -> s.copy(repos = s.repos.filter { r -> repos.any { it.url == r.url } }, addons = s.addons.mapNotNull { a -> addons.firstOrNull { it.base == a.base } },
                     nuvio = s.nuvio.mapNotNull { l -> nuvio.firstOrNull { it.url == l.url } }, playlists = s.playlists.mapNotNull { p -> playlists.firstOrNull { it.url == p.url } }) }
             }
-            // Added elsewhere.
+            // Added elsewhere: fetched several at a time, as each waits on its own server, and kept in the order they came.
+            val gate = kotlinx.coroutines.sync.Semaphore(if (platform.lowMemory) 3 else 6)
             val lists = HashMap<String, Repo?>()
-            suspend fun list(url: String): Repo? = saved.repos.firstOrNull { it.url.trimEnd('/') == url.trimEnd('/') } ?: lists.getOrPut(url) {
-                if (isMangaList(url) && !platform.reads) null else try { fetchRepo(url).copy(url = url) } catch (e: CancellationException) { throw e } catch (_: Throwable) { null } }
-            for ((id, v) in mine("SLr")) {
-                val url = o(v)?.text("url") ?: continue
-                if (saved.repos.any { repoKey(kit, it.url) == id } || !due(id) || isMangaList(url) && !platform.reads) continue
+            fun had(url: String) = saved.repos.firstOrNull { it.url.trimEnd('/') == url.trimEnd('/') }
+            suspend fun fetchLists(urls: Collection<String>) = coroutineScope {
+                urls.distinct().filter { had(it) == null && it !in lists && !(isMangaList(it) && !platform.reads) }
+                    .map { url -> url to async { gate.withPermit { try { fetchRepo(url).copy(url = url) } catch (e: CancellationException) { throw e } catch (_: Throwable) { null } } } }
+                    .forEach { (url, r) -> lists[url] = r.await() }
+            }
+            fun list(url: String): Repo? = had(url) ?: lists[url]
+            val newLists = mine("SLr").mapNotNull { (id, v) -> o(v)?.text("url")?.let { id to it } }
+                .filter { (id, url) -> saved.repos.none { repoKey(kit, it.url) == id } && due(id) && !(isMangaList(url) && !platform.reads) }
+            fetchLists(newLists.map { it.second })
+            for ((id, url) in newLists) {
                 val r = list(url); if (r == null) { kitFailed[id] = now; continue }
                 change(quiet = true) { s -> if (s.repos.any { it.url == r.url }) s else s.copy(repos = s.repos + r) }
             }
             val here = kitEntries(kit, saved.kit()).keys
             val todo = mine("SLe").filter { (id, _) -> id !in here && due(id) }.mapNotNull { (id, v) -> o(v)?.let { x -> Triple(id, x.text("repo") ?: return@mapNotNull null, x.text("name") ?: return@mapNotNull null) } }
-            var got = 0; var told = false
-            for ((n, t) in todo.withIndex()) {
-                val (id, url, name) = t
-                if (isMangaList(url) && !platform.reads) continue
-                val repo = list(url); val info = repo?.plugins?.firstOrNull { it.internalName == name }
-                if (repo == null || info == null) { kitFailed[id] = now; continue }
-                val busyId = repo.url + info.internalName
-                if (busy[busyId] == true || installed(repo, info) != null) continue
-                busy[busyId] = true
-                notice = tr("Installing {1}, {2} of {3}", info.name, n + 1, todo.size).also { doing = it }; told = true
-                try { val made = fetchPlugin(info, repo, keyFor(info, repo)); change(quiet = true) { s -> s.copy(installed = s.installed + made) }; got++ }
-                catch (e: CancellationException) { throw e } catch (_: Throwable) { kitFailed[id] = now } finally { busy.remove(busyId) }
+                .filter { (_, url, _) -> !(isMangaList(url) && !platform.reads) }
+            fetchLists(todo.map { it.second })
+            // Each downloaded beside the others, made ready one at a time (fetchPlugin); counted as each is done.
+            var got = 0; var done = 0; val tally = Mutex()
+            fun show(name: String, n: Int) { notice = tr("Installing {1}, {2} of {3}", name, n, todo.size).also { doing = it }; kitStep = Triple(name, n, todo.size) }
+            coroutineScope {
+                for ((id, url, name) in todo) {
+                    val repo = list(url); val info = repo?.plugins?.firstOrNull { it.internalName == name }
+                    if (repo == null || info == null) { kitFailed[id] = now; done++; continue }
+                    val busyId = repo.url + info.internalName
+                    if (busy[busyId] == true || installed(repo, info) != null) { done++; continue }
+                    busy[busyId] = true
+                    if (kitStep == null) show(info.name, done + 1)
+                    launch {
+                        val made = try { gate.withPermit { fetchPlugin(info, repo, keyFor(info, repo)) } } catch (e: CancellationException) { busy.remove(busyId); throw e } catch (_: Throwable) { null }
+                        tally.withLock {
+                            if (made != null) { change(quiet = true) { s -> s.copy(installed = s.installed + made) }; got++ } else kitFailed[id] = now
+                            busy.remove(busyId); done++; show(info.name, done)
+                        }
+                    }
+                }
             }
-            if (got > 0) { takeStanding(); home = true; notice = tr("{1} added", counted(got, "extension")) } else if (told) notice = null
-            for ((id, v) in mine("SLa")) {
-                val x = o(v) ?: continue; val base = x.text("base") ?: continue
-                if (saved.addons.any { addonKey(kit, it.base) == id } || !due(id)) continue
-                val a = try { withContext(Dispatchers.Default) { parseAddon(base, platform.fetch("$base/manifest.json")) } } catch (e: CancellationException) { throw e } catch (_: Throwable) { null }
+            if (got > 0) { takeStanding(); home = true; notice = tr("{1} added", counted(got, "extension")) } else if (kitStep != null) notice = null
+            // Add-ons and Nuvio lists the same way: each fetched beside the others.
+            val newAddons = mine("SLa").mapNotNull { (id, v) -> o(v)?.let { x -> x.text("base")?.let { Triple(id, it, x) } } }.filter { (id, _, _) -> saved.addons.none { addonKey(kit, it.base) == id } && due(id) }
+            val addonsGot = coroutineScope { newAddons.map { (_, base, _) -> async { gate.withPermit { try { withContext(Dispatchers.Default) { parseAddon(base, platform.fetch("$base/manifest.json")) } } catch (e: CancellationException) { throw e } catch (_: Throwable) { null } } } }.awaitAll() }
+            for ((n, a) in addonsGot.withIndex()) {
+                val (id, _, x) = newAddons[n]
                 if (a == null) { kitFailed[id] = now; continue }
                 change(quiet = true) { s -> if (s.addons.any { it.base == a.base }) s else s.copy(addons = s.addons + a.copy(off = (x["off"] as? JsonPrimitive)?.booleanOrNull == true)) }; home = true
             }
-            for ((id, v) in mine("SLn")) {
-                val x = o(v) ?: continue; val url = x.text("url") ?: continue
-                if (saved.nuvio.any { nuvioKey(kit, it.url) == id } || !due(id)) continue
-                val l = try { withContext(Dispatchers.Default) { parseNuvio(url, platform.fetch(url)) } } catch (e: CancellationException) { throw e } catch (_: Throwable) { null }
+            val newNuvio = mine("SLn").mapNotNull { (id, v) -> o(v)?.let { x -> x.text("url")?.let { Triple(id, it, x) } } }.filter { (id, _, _) -> saved.nuvio.none { nuvioKey(kit, it.url) == id } && due(id) }
+            val nuvioGot = coroutineScope { newNuvio.map { (_, url, _) -> async { gate.withPermit { try { withContext(Dispatchers.Default) { parseNuvio(url, platform.fetch(url)) } } catch (e: CancellationException) { throw e } catch (_: Throwable) { null } } } }.awaitAll() }
+            for ((n, l) in nuvioGot.withIndex()) {
+                val (id, url, x) = newNuvio[n]
                 if (l == null) { kitFailed[id] = now; continue }
                 val turned = (x["turned"] as? JsonArray).orEmpty().mapNotNull { (it as? JsonPrimitive)?.contentOrNull }
                 val values = (x["values"] as? JsonObject).orEmpty().mapNotNull { (k, e) -> (e as? JsonObject)?.let { k to it } }.toMap()
@@ -1402,7 +1802,7 @@ class Store(val platform: Platform, val scope: CoroutineScope) {
             music.takeLists(want, ::due) { kitFailed[it] = now }
             if (takeRest(want)) home = true
             if (home && (rows.isEmpty() || current?.id != saved.currentSource || saved.currentSource == null)) showHome()
-        }
+        } finally { kitTaking = false; kitStep = null } }
     }
     /** Secrets put here from other devices, by entry: each is written once, not read back at every sync. */
     private val secretsTaken = HashMap<String, String>()
@@ -1434,8 +1834,12 @@ class Store(val platform: Platform, val scope: CoroutineScope) {
         }
         if (signIns) trackers.load()
         takeSettings(want)
+        // Friends, requests and blocks, and what each profile says of itself.
+        friends.taking(want)
         // The person's settings.
         want[PREFS_ENTRY]?.takeIf { it.isNotEmpty() && it != personal(prefs) }?.let { p -> change(quiet = true) { s -> s.copy(prefs = withPersonal(s.prefs, p)) } }
+        // What each device is called.
+        if (namesWith(prefs.deviceNames, want) != prefs.deviceNames) change(quiet = true) { s -> s.copy(prefs = s.prefs.copy(deviceNames = namesWith(s.prefs.deviceNames, want))) }
         // What extensions keep of their own.
         val kit = saved.kitId(); val k = saved.kit()
         val kept = saved.installed.map { i -> val r = k.repoOf(i); val v = r?.let { want[pluginKey(kit, it, i.info.internalName)] }
@@ -1447,6 +1851,11 @@ class Store(val platform: Platform, val scope: CoroutineScope) {
         // How long each profile has watched, as the other devices count it: only for profiles that are here (one taken away meanwhile stays away).
         fun counts(s: Saved) = watchedWith(s.watched, want).filterKeys { k -> ordered(s.profiles).any { it.id == k.substringBefore('|') } }
         if (counts(saved) != saved.watched) change(quiet = true) { s -> s.copy(watched = counts(s)) }
+        // What frames count, as the other devices count it, and what each profile wears and has got.
+        fun here(s: Saved, k: String) = ordered(s.profiles).any { it.id == k.substringBefore('|') }
+        fun tallies(s: Saved) = talliesWith(s.tallies, want).filterKeys { here(s, it) }
+        fun looks(s: Saved) = looksWith(s.looks, want).filterKeys { here(s, it) }
+        if (tallies(saved) != saved.tallies || looks(saved) != saved.looks) change(quiet = true) { s -> s.copy(tallies = tallies(s), looks = looks(s)) }
         // Which title a video is.
         val m0 = saved.matches
         val matches = m0.filterKeys { want[matchKey(it)] != "" } + want.filter { (k, v) -> k.startsWith("SLt|") && v.isNotEmpty() }.values.mapNotNull(::matchOf)
@@ -1459,6 +1868,7 @@ class Store(val platform: Platform, val scope: CoroutineScope) {
             val (room, accent) = lookOf(p)
             saveProfile(p, p.name, p.avatar, room, accent, null, p.pin != null, p.password, if (own == "1") Kits.Fresh else Kits.Shared)
         }
+        takeSpaces(want)
         // Profiles' own pictures: taken away, or put together here once all their pieces have come.
         for (p in profiles) {
             val v = want[photoKey(p.id)] ?: continue
@@ -1641,11 +2051,13 @@ class Store(val platform: Platform, val scope: CoroutineScope) {
             if (saved.profile == id) turnTo(MAIN)
             val gone = profiles.firstOrNull { it.id == id }
             sync.profileGone(id)
-            change { s -> s.copy(profiles = s.profiles.filter { it.id != id }, watched = s.watched.filterKeys { it.substringBefore('|') != id }) }
+            change { s -> s.copy(profiles = s.profiles.filter { it.id != id }, watched = s.watched.filterKeys { it.substringBefore('|') != id }, tallies = s.tallies.filterKeys { it.substringBefore('|') != id }, looks = s.looks - id) }
             dropPhoto(gone?.photo)
             withContext(Dispatchers.Default) { platform.write(shelfFile(id), "") }
             if (gone?.ownExtensions == true) dropKit(kitFile(gone))
+            dropSpacesOf(id)
             trackers.forgetProfile(id)
+            friends.forgetProfile(id)
         }
     }
 
@@ -1694,12 +2106,36 @@ class Store(val platform: Platform, val scope: CoroutineScope) {
         val own = d?.ids.orEmpty()
         match(t)?.let { return own + ("imdb" to it.imdb) }
         if ("imdb" in own || "mal" in own || !prefs.matchNames) return own
+        val year = t.year ?: d?.title?.year
+        // Already being matched, as its page opened ([matchSoon]): that answer, unless it found nothing and the details say more.
+        val early = matching[t.key]?.let { m -> try { m.await() } catch (e: CancellationException) { throw e } catch (_: Throwable) { null } }
+        if (early != null) return own + ("imdb" to early.imdb)
         val found = if (t.key in sure) sure[t.key] else try {
-            val year = t.year ?: d?.title?.year
-            val found = matches(lookupName(t.name), film)
-            (surely(t.name, year, film, found) ?: if (foreign(t.name) && year != null) agreed(t.name, year, film, found, firstSuggestion(withTimeoutOrNull(6000) { platform.fetch("https://v3.sg.media-imdb.com/suggestion/x/${enc(t.name.trim())}.json") }.orEmpty())) else null).also { if (it != null || d != null) sure[t.key] = it }
+            matchOf(t, year, film).also { if (it != null || d != null) sure[t.key] = it }
         } catch (e: CancellationException) { throw e } catch (_: Throwable) { null }
         return if (found == null) own else own + ("imdb" to found.imdb)
+    }
+    private suspend fun matchOf(t: Title, year: Int?, film: Boolean): Match? {
+        // Without what a site adds of its version or country: "Buy My Boss (Uncut Version)" is Buy My Boss.
+        val name = untagged(t.name)
+        val found = matches(lookupName(name), film)
+        surely(name, year, film, found)?.let { return it }
+        // Two names in one: each looked up, and they must agree where the year is off by one.
+        val names = otherNames(name)
+        if (names.isNotEmpty() && year != null) coroutineScope { names.map { n -> async { n to runCatching { matches(lookupName(n), film) }.getOrDefault(emptyList()) } }.awaitAll().toMap() }
+            .let { byOtherNames(names, year, film, it) }?.let { return it }
+        return if (foreign(name) && year != null) agreed(name, year, film, found, firstSuggestion(withTimeoutOrNull(6000) { platform.fetch("https://v3.sg.media-imdb.com/suggestion/x/${enc(name)}.json") }.orEmpty())) else null
+    }
+    private val matching = HashMap<String, Deferred<Match?>>()
+    /**
+     * A show's IMDb id looked for by its name and year as its page opens, alongside its source's details rather than after them,
+     * so its episodes' pictures ([findLooks]) can come as soon as its episodes do. Only what is surely a series: a film matched as
+     * one would be wrong.
+     */
+    fun matchSoon(t: Title) {
+        if (t.type !in setOf("TvSeries", "AsianDrama", "Cartoon") || t.year == null || !prefs.matchNames || t.key in sure || t.key in matching || match(t) != null) return
+        if (t.source == DIRECT || t.source == TMDB || t.source == LIVE || source(t.source)?.let { it.addon != null || it.manga != null || it.novel } == true) return
+        matching[t.key] = scope.async { matchOf(t, t.year, false).also { if (it != null) sure[t.key] = it } }.also { j -> j.invokeOnCompletion { matching.remove(t.key) } }
     }
 
     /**
@@ -1817,27 +2253,48 @@ class Store(val platform: Platform, val scope: CoroutineScope) {
             val had = looks[t.key]
             if (t.key in kitsuOf || had?.seasons == false || (t.source != DIRECT && t.source != TMDB && (mal != null || anilist != null))) return animeLooks(t, mal, anilist, near)
             if (had != null && episodes.none { lacks(t, had, it) }) return
-            if (!explore.hasKey || !looking.add(t.key)) return
+            if (!looking.add(t.key)) return
             try {
+                val unnumbered = seasonInName(t.name) ?: 1
+                val imdb = if (t.source == DIRECT) null else (d?.ids?.get("imdb") ?: idsOf(t, d, false)["imdb"])?.takeIf { Regex("^tt\\d+$").matches(it) }
+                // At once by its IMDb id, as Stremio has them: metahub's pictures are TMDB's, with no key and no asking which show
+                // it is. TMDB, where there is a key, then says which have none and gives the names.
+                val quick = if (imdb != null && had == null) metahubLooks(imdb, episodes, unnumbered) else emptyMap()
+                if (quick.isNotEmpty()) { if (explore.hasKey) looks[t.key] = Looks(unnumbered, quick) else keepLooks(t, Looks(unnumbered, quick)) }
+                if (!explore.hasKey) return
                 val show = when {
                     t.source == TMDB -> t.url.takeIf { it.startsWith("tv/") }?.substringAfter('/')
                     t.source == DIRECT -> showOfPack(t.name).let { (name, year) -> explore.lookUp(name, year, true)?.tmdb }
-                    else -> (d?.ids?.get("tmdb")?.takeIf { d.title.source == TMDB } ?: idsOf(t, d, false)["imdb"]?.let { explore.showOfImdb(it) }
+                    else -> (d?.ids?.get("tmdb")?.takeIf { d.title.source == TMDB } ?: imdb?.let { explore.showOfImdb(it) }
                         // A season as a title of its own, without ids: its show, where TMDB's season began the year it says.
-                        ?: seasonInName(t.name)?.let { n -> (t.year ?: d?.title?.year)?.let { y -> explore.showOfSeason(lookupName(t.name), n, y) } })
-                } ?: return
-                val unnumbered = seasonInName(t.name) ?: 1
+                        ?: seasonInName(t.name)?.let { n -> (t.year ?: d?.title?.year)?.let { y -> explore.showOfSeason(lookupName(t.name), n, y) } }
+                        // Not on IMDb (many Chinese dramas), or on TMDB without its IMDb id (new ones): TMDB by its name, or either
+                        // of its two, and its year (one off at most).
+                        ?: (t.year ?: d?.title?.year)?.takeIf { seasonInName(t.name) == null && prefs.matchNames }?.let { y -> untagged(t.name).let { n -> otherNames(n).ifEmpty { listOf(n) } }.firstNotNullOfOrNull { n -> lookupName(n).takeIf { it.isNotBlank() }?.let { runCatching { explore.lookUp(it, y, true)?.tmdb }.getOrNull() } } })
+                // A show TMDB doesn't know by that id has no pictures on metahub either.
+                } ?: run { if (quick.isNotEmpty()) looks.remove(t.key); return }
                 val all = explore.episodesOf(show, episodes.mapNotNull { if (it.number != null) it.season ?: unnumbered else null }.distinct().take(40))
+                    // Those shown at once keep their address (the same picture, already loading); those TMDB has none of, none.
+                    .mapValues { (k, e) -> quick[k]?.let { q -> EpisodeLook(e.name, q.picture?.takeIf { e.picture != null }, e.plot) } ?: e }
                 // A season the source numbers on past TMDB's last episode counts them otherwise (a film in three parts TMDB has
                 // as one): from there on each picture would be another episode's, so that season has none.
-                val past = episodes.mapNotNull { e -> (numberInName(e.name)?.toIntOrNull() ?: e.number)?.let { (e.season ?: unnumbered) to it } }
+                // Counted as pictures are ([Looks.of]): a part ("Episode 40.1", Kisskh's 41) has none, and is no sign of counting otherwise.
+                val past = episodes.mapNotNull { e -> (numberInName(e.name)?.let { it.toIntOrNull() ?: return@mapNotNull null } ?: e.number)?.let { (e.season ?: unnumbered) to it } }
                     .groupBy({ it.first }, { it.second }).filter { (s, ns) -> all.keys.any { it.first == s } && ns.max() > all.keys.filter { it.first == s }.maxOf { it.second } }.keys
                 val by = all.filterKeys { it.first !in past }
                 if (by.isNotEmpty() || past.isNotEmpty() && had != null) keepLooks(t, Looks(unnumbered, had?.by.orEmpty().filterKeys { it.first !in past } + by))
                 else if (had != null) lookedAt[t.key] = platform.now()
+                else if (quick.isNotEmpty()) looks.remove(t.key)
             } finally { looking.remove(t.key) }
         } catch (e: CancellationException) { throw e } catch (_: Throwable) {}
     }
+    /** Pictures of [episodes] as Stremio's Cinemeta gives them, by the show's IMDb id, season and number: TMDB's, through metahub. */
+    private fun metahubLooks(imdb: String, episodes: List<Episode>, unnumbered: Int) = episodes.mapNotNull { e ->
+        val n = numberInName(e.name)?.let { it.toIntOrNull() ?: return@mapNotNull null } ?: e.number ?: return@mapNotNull null
+        val season = e.season ?: unnumbered
+        // Season 0 is the extras, which IMDb and TMDB count otherwise.
+        if (season < 1 || n < 1) null else (season to n) to EpisodeLook(null, "https://episodes.metahub.space/$imdb/$season/$n/${if (platform.lowMemory) "w185" else "w300"}.jpg", null)
+    }.toMap()
     private suspend fun animeLooks(t: Title, mal: String?, anilist: String?, near: List<Episode>) = lookingAnime.withLock {
         val had = looks[t.key] ?: Looks(0, emptyMap(), seasons = false)
         val numbers = near.filter { lacks(t, had, it, unasked = true) }.mapNotNull { e -> numberInName(e.name)?.toIntOrNull() ?: e.number }
@@ -2223,17 +2680,20 @@ class Store(val platform: Platform, val scope: CoroutineScope) {
     // Backup and restore
     /** Signed in to a tracker or a media server in any profile, or a subtitle site's or debrid service's key set: what only a backup with a password keeps. */
     suspend fun signedIn() = saved.keys != saved.keys.unlocked() ||
-        withContext(Dispatchers.Default) { (profiles.map { "trackers-${it.id}" } + saved.servers.map { "server-${it.id}" }).any { platform.secret(it) != null } }
+        withContext(Dispatchers.Default) { secretNames(profiles, saved.servers).any { platform.secret(it) != null } }
     /** Everything kept here, every profile's, as a backup's text (see Backup.kt). With a [password] it is locked, and holds the sign-ins and the subtitle sites' and debrid services' keys too. */
     suspend fun backup(password: String? = null): String {
+        lockSpace()
         val locked = !password.isNullOrEmpty()
         val s = saved.let { if (locked) it else it.copy(keys = it.keys.unlocked()) }
         val shelves = profiles.filter { it.id != s.profile }.associate { it.id to shelfOf(it.id) }
         val kits = withContext(Dispatchers.Default) { (profiles.map { kitFile(it) }.toSet() - kitFile(profile)).associateWith { readKit(it) }.filterValues { it != Kit() } }
-        val files = withContext(Dispatchers.Default) { (s.playlists.filter { it.kept }.map { it.url.removePrefix(KEPT) } + profiles.mapNotNull { it.photo?.let(::photoFile) }).mapNotNull { f -> platform.read(f)?.takeIf { it.isNotEmpty() }?.let { f to it } }.toMap() }
+        val files = withContext(Dispatchers.Default) { (s.playlists.filter { it.kept }.map { it.url.removePrefix(KEPT) } + profiles.mapNotNull { it.photo?.let(::photoFile) }).mapNotNull { f -> platform.read(f)?.takeIf { it.isNotEmpty() }?.let { f to it } }.toMap() } +
+            (if (locked) spaceBackup() else emptyMap())
         val secrets = if (!locked) emptyMap() else withContext(Dispatchers.Default) {
-            (profiles.map { "trackers-${it.id}" } + s.servers.map { "server-${it.id}" }).mapNotNull { n -> platform.secret(n)?.let { n to it } }.toMap() }
-        return withContext(Dispatchers.Default) { json.encodeToString(Backup(version = platform.version, made = platform.now(), saved = s, shelves = shelves, kits = kits, files = files, secrets = secrets)).let { if (locked) lockBackup(it, password!!) else it } }
+            secretNames(profiles, s.servers).mapNotNull { n -> platform.secret(n)?.let { n to it } }.toMap() }
+        val friendBooks = profiles.associate { it.id to friends.book(it.id) }.filterValues { it != FriendBook() }
+        return withContext(Dispatchers.Default) { json.encodeToString(Backup(version = platform.version, made = platform.now(), saved = s, shelves = shelves, kits = kits, files = files, secrets = secrets, friends = friendBooks)).let { if (locked) lockBackup(it, password!!) else it } }
     }
 
     /** A backup read; the extensions of the profile in use there (by the same profile, else the one in use then), and those of them not installed here. */
@@ -2275,6 +2735,7 @@ class Store(val platform: Platform, val scope: CoroutineScope) {
 
     /** What the backup has that isn't here is added: profiles, their lists and history, extensions' lists, media servers and keys. Its settings are taken. */
     suspend fun restore(plan: RestorePlan, install: Boolean): String {
+        lockSpace()
         val b = plan.backup
         val before = saved.shelf(); val repos = saved.repos.size; val servers = saved.servers.size
         // The first one is always here: the backup's name and picture for it, where none was given here. Others as there is room.
@@ -2283,6 +2744,9 @@ class Store(val platform: Platform, val scope: CoroutineScope) {
         val added = newProfiles.count { it.id != MAIN }
         // Playlists kept from a file come with their text; one the backup lacks the text of stays out. So do profiles' own pictures.
         withContext(Dispatchers.Default) { for ((f, text) in b.files) if ((f.startsWith("playlist-") || f.startsWith("photo-")) && '/' !in f && platform.read(f).isNullOrEmpty()) platform.write(f, text) }
+        // Private spaces, from a locked backup: sealed as they were, each where it isn't here.
+        for ((f, text) in b.files) { val sp = spaceOf(text) ?: continue; if (f != spaceFileName(sp.id) || readSpace(sp.id) != null) continue; writeSpace(sp) }
+        knowSpaceWay()
         val whole = b.saved.playlists.filter { !it.kept || it.url.removePrefix(KEPT) in b.files || saved.playlists.any { h -> h.url == it.url } }
         change { s ->
             s.with(s.kit().merged(plan.kit)).with(s.shelf().merged(b.shelfOf(s.profile) ?: Shelf())).copy(
@@ -2294,6 +2758,9 @@ class Store(val platform: Platform, val scope: CoroutineScope) {
                 matches = b.saved.matches + s.matches,
                 // The counts of time watched: the larger of each. The backup's device name isn't this one's.
                 watched = watchedWith(s.watched, watchEntries(b.saved.watched.filterKeys { k -> ordered(s.profiles + newProfiles).any { it.id == k.substringBefore('|') } })),
+                // What frames count, and what each profile wears and has got: put together with what is here.
+                tallies = talliesWith(s.tallies, tallyEntries(b.saved.tallies.filterKeys { k -> ordered(s.profiles + newProfiles).any { it.id == k.substringBefore('|') } })),
+                looks = looksWith(s.looks, lookEntries(b.saved.looks.filterKeys { k -> ordered(s.profiles + newProfiles).any { it.id == k } })),
             )
         }
         platform.network(prefs)
@@ -2313,7 +2780,11 @@ class Store(val platform: Platform, val scope: CoroutineScope) {
         for ((name, v) in b.secrets) {
             val ok = (name.startsWith("trackers-") && profiles.any { "trackers-${it.id}" == name }) || (name.startsWith("server-") && saved.servers.any { "server-${it.id}" == name })
             if (ok && platform.secret(name) == null) { platform.keepSecret(name, v); sync.secretChanged(name); signedIn++ }
+            // A profile's key for friends: where it has none here yet (one made here since stays: friends have that one now).
+            if (profiles.any { friendSecret(it.id) == name } && Identity.of(v) != null && platform.secret(name) == null) { platform.keepSecret(name, v); sync.secretChanged(name) }
         }
+        // Friends, requests and blocks the backup has that aren't here.
+        friends.restoring(b.friends)
         if (install && plan.install.isNotEmpty()) {
             installAll(plan.install)
             // What SkyStream's plugins kept of their own.
@@ -2356,23 +2827,39 @@ class Store(val platform: Platform, val scope: CoroutineScope) {
     fun opened(t: Title, e: Episode) {
         if (!prefs.history || live(t)) return
         val p = progress(t)
-        val q = if (p != null && (p.data == e.data || p.number != null && p.number == e.number && (p.season ?: 1) == (e.season ?: 1))) p.copy(at = platform.now(), newEpisode = false)
-            else Progress(t, e.data, e.name, 0, 0, platform.now(), e.season, e.number, e.poster ?: known[t.key]?.background ?: p?.art, backdrop = known[t.key]?.background ?: p?.backdrop)
+        val wide = lent[t.key]?.second
+        val q = if (p != null && (p.data == e.data || p.number != null && p.number == e.number && (p.season ?: 1) == (e.season ?: 1))) p.copy(title = lentTo(p.title), at = platform.now(), newEpisode = false, art = e.poster ?: wide ?: p.art, backdrop = wide ?: p.backdrop, media = startedIn(t, p))
+            else Progress(lentTo(t), e.data, e.name, 0, 0, platform.now(), e.season, e.number, e.poster ?: wide ?: p?.backdrop ?: known[t.key]?.background ?: p?.art, backdrop = wide ?: p?.backdrop ?: known[t.key]?.background, media = startedIn(t, p))
         change { s -> s.copy(history = (listOf(q) + s.history.filter { it.title.key != t.key }).take(80)) }
     }
-    /** Time spent watching in the profile in use, counted here under this device's own name; not while history is off. */
-    fun addWatched(ms: Long) {
-        if (ms <= 0 || !prefs.history) return
-        change { s -> val here = s.here.ifEmpty { newCode().take(12) }; val k = "${s.profile}|$here"; s.copy(here = here, watched = s.watched + (k to (s.watched[k] ?: 0) + ms)) }
+    /** Time spent watching in the profile in use, counted here under this device's own name; not while history is off. Frames count the day, a late night, and [t]'s source. */
+    fun addWatched(ms: Long, t: Title? = null) {
+        // Not in a private space: the profile's time and frames go to its other devices, and friends may see them.
+        if (ms <= 0 || !prefs.history || space != null) return
+        val now = platform.now(); val day = localDay(now); val night = localHour(now) in 2..4
+        change { s -> val here = s.here.ifEmpty { newCode().take(12) }; val k = "${s.profile}|$here"; val was = s.tallies[k] ?: FrameTally()
+            val t2 = was.copy(days = was.days + day, nights = if (night) was.nights + day else was.nights, sources = if (t != null && t.type != "Live") was.sources + t.source else was.sources)
+            s.copy(here = here, watched = s.watched + (k to (s.watched[k] ?: 0) + ms), tallies = if (t2 == was) s.tallies else s.tallies + (k to t2.trimmed())) }
     }
+    /** What frames count, for the profile in use on this device. */
+    fun tally(f: (FrameTally) -> FrameTally) = if (space != null) Unit else change { s -> val here = s.here.ifEmpty { newCode().take(12) }; val k = "${s.profile}|$here"; val was = s.tallies[k] ?: FrameTally(); val now = f(was).trimmed()
+        if (now == was && here == s.here) s else s.copy(here = here, tallies = s.tallies + (k to now)) }
+    /** The profile in use's [FrameLook], changed. */
+    /** The StreamLah team as the server said, and [profile]'s own friend key (FrameKeeper): this device's, not synced. */
+    fun keepTeam(team: Map<String, String>, profile: String, key: String) = change(quiet = true) { s -> if (s.team == team && s.ownKeys[profile] == key) s else s.copy(team = team, ownKeys = s.ownKeys + (profile to key)) }
+    fun look(f: (FrameLook) -> FrameLook) = change { s -> val was = s.looks[s.profile] ?: FrameLook(); val now = f(was); if (now == was) s else s.copy(looks = s.looks + (s.profile to now)) }
     /** How long [profile] has watched, on every device. */
     fun watchedMs(profile: String) = saved.watched.filterKeys { it.substringBefore('|') == profile }.values.sum()
     fun watched(t: Title, e: Episode, positionMs: Long, durationMs: Long, within: Float = 0f) {
         if (positionMs <= 0 || durationMs <= 0 || !prefs.history || live(t)) return
         val d = known[t.key]
-        val p = Progress(t, e.data, e.name, positionMs, durationMs, platform.now(), e.season, e.number, e.poster ?: d?.background ?: progress(t)?.art, within = within, backdrop = d?.background ?: progress(t)?.backdrop)
+        // The title's wide picture stays the one it was kept with (Explore's, where it came from there).
+        val was = progress(t); val wide = lent[t.key]?.second ?: was?.backdrop
+        val p = Progress(lentTo(t), e.data, e.name, positionMs, durationMs, platform.now(), e.season, e.number, e.poster ?: wide ?: d?.background ?: was?.art, within = within, backdrop = wide ?: d?.background, media = startedIn(t, was))
         val settled = settle(p, d)
         sync.episode(p); if (settled == null) sync.ended(p)
+        // A series watched to its last episode, or as far as it has come: frames count it.
+        if (d != null && d.episodes.size > 1 && (settled == null || settled.caughtUp)) tally { it.copy(finished = it.finished + md5(t.key).take(10)) }
         // The person's own server keeps how far, for its other apps and devices.
         source(t.source)?.takeIf { it.server != null }?.let { s -> scope.launch { runCatching { library.shelf(s).played(e.data, positionMs, durationMs) } } }
         change { s ->
@@ -2404,12 +2891,15 @@ class Store(val platform: Platform, val scope: CoroutineScope) {
     /** Everything kept goes, but what brings titles where [extensions] are kept. */
     fun reset(extensions: Boolean) = scope.launch {
         // Only here: the other devices keep theirs.
+        lockSpace()
         sync.stop()
+        for (id in spaceIds()) dropSpace(id, tell = false)
         // Those of the others go with them; their files too, unless everything goes.
         val kits = profiles.map { kitFile(it) }.toSet() + SHARED_KIT - kitFile(profile)
         if (!extensions) { for (f in kits) for (i in withContext(Dispatchers.Default) { readKit(f) }.installed) runCatching { platform.delete(i.path) }; for (i in saved.installed) remove(i) }
         for (f in kits) withContext(Dispatchers.Default) { platform.write(f, "") }
         for (p in profiles) { platform.write(shelfFile(p.id), ""); trackers.forgetProfile(p.id) }
+        friends.resetHere(profiles.map { it.id })
         change { s -> if (extensions) Saved(addons = s.addons, nuvio = s.nuvio, checkedAt = s.checkedAt, repos = s.repos, installed = s.installed, currentSource = s.currentSource, playlists = s.playlists) else Saved() }
         platform.network(prefs)
         platform.clearPictures(); known.clear(); sure.clear()
@@ -2420,7 +2910,10 @@ class Store(val platform: Platform, val scope: CoroutineScope) {
     fun clearHistory() { for (p in saved.history) sync.gone("h", p.title); sync.placesGone(); change(quiet = true) { it.copy(history = emptyList(), marks = emptyMap()) } }
     fun keepWatching() = platform.now().let { now -> saved.history.filter { !live(it.title) && shows(it, now) && opensHere(it.title) } }
     /** The category [t] is in: its Keep watching is that one's. */
-    fun mediaOf(t: Title) = prefs.mediaOfTitle(t, source(t.source))
+    fun mediaOf(t: Title) = progress(t)?.let(::startedIn) ?: prefs.mediaOfTitle(t, source(t.source))
+    /** The category [p] is in: the one it was started in from Explore, where that is kept; else its title's. */
+    fun mediaOf(p: Progress) = startedIn(p) ?: prefs.mediaOfTitle(p.title, source(p.title.source))
+    private fun startedIn(p: Progress) = if (!prefs.categories) null else p.media?.let(Media::of)?.takeIf { it in prefs.mediaShown() }
     /**
      * What was just watched, where it waits in another category than the one in use (an anime from a source in Movies
      * too): the note says where ([Elsewhere]). Once a title while the app runs; after that Home's card says it.
@@ -2517,6 +3010,7 @@ class Store(val platform: Platform, val scope: CoroutineScope) {
         offered = null
         when (l.gives) { Gives.Party -> party.join(l.address, profile.name, profile.avatar)?.let { notice = it }
             Gives.Sync -> notice = if (sync.on) tr("This device syncs already") else sync.join(l.address)
+            Gives.Friend -> notice = friends.byCode(l.address).let { (f, e) -> e ?: friends.request(f!!) ?: tr("Friend request sent") }
             Gives.Pair -> notice = if (!sync.on) tr("Start syncing here first") else if (sync.approve(l.address)) tr("Added. It syncs in a moment") else tr("That PIN wasn't found, or is over"); Gives.Addon -> addAddon(l.address); Gives.Nuvio -> addNuvio(l.address); Gives.Music -> music.accept(l); Gives.List -> {
             val repo = repoAt(l.address) ?: return@launch
             if (l.plugins.isEmpty()) return@launch
@@ -2599,8 +3093,8 @@ class Store(val platform: Platform, val scope: CoroutineScope) {
 
     // What extensions show by themselves
     private val wordsOfSupport = Regex("buy ?me ?a ?coffee|ko-?fi|patreon|paypal|donat|sponsor|support (us|me|the|this|my)|赞助|贊助|支持|打赏", RegexOption.IGNORE_CASE)
-    /** A word about support: when and how often is its extension's own choice. Other notes wait in the extension's menu. */
-    val noteDue get() = platform.notes.entries.firstOrNull { (path, words) -> wordsOfSupport.containsMatchIn(words) && platform.own?.seen?.contains(path) != true }?.key
+    /** CS Asian's word about support: when and how often is its extensions' own choice. Every other extension's notes, support or not, wait in its menu (Support) and never pop up. Others' support pop-ups were turned off on 2026-12-11 and may come back: drop `ofCsAsian(words) &&` to bring them back. */
+    val noteDue get() = platform.notes.entries.firstOrNull { (path, words) -> ofCsAsian(words) && wordsOfSupport.containsMatchIn(words) && platform.own?.seen?.contains(path) != true }?.key
     /** CS Asian's card, drawn here. */
     var card by mutableStateOf(false)
     fun showNote(path: String) {
@@ -2627,12 +3121,16 @@ class Store(val platform: Platform, val scope: CoroutineScope) {
     }
     /** An extension's own settings; it starts anew once they close, so that they apply. What the person changed there syncs. */
     fun openSettings(i: Installed) = scope.launch {
-        val before = if (sync.on) platform.extensionPrefs() else null
+        val inSpace = space != null
+        val before = if (sync.on || inSpace) platform.extensionPrefs() else null
         try {
             if (i.path !in loaded) { call("loadPlugin") { put("path", i.path); put("url", i.info.url) }; loaded.add(i.path) }
             platform.onSettingsClosed = { path -> if (path == i.path) {
                 platform.onSettingsClosed = null
-                if (before != null) scope.launch { platform.extensionPrefs()?.let { after -> sync.settings(settingsChanged(i.info.internalName, before, after)) } }
+                // In a private space, the stores it changed are kept in it (and out of the engine when it locks), never synced as the profile's.
+                if (before != null) scope.launch { platform.extensionPrefs()?.let { after ->
+                    if (inSpace) { if (space != null) { for (st in before.keys + after.keys) if (before[st] != after[st]) spaceSettings[st] = after[st].orEmpty(); keepSpace() } }
+                    else sync.settings(settingsChanged(i.info.internalName, before, after)) } }
                 scope.launch { runCatching { takeSources(i, call("reloadPlugin") { put("path", i.path); put("url", i.info.url) }) }; known.keys.removeAll { k -> i.sources.any { k.startsWith(it.id + "|") } }; if (i.sources.any { it.id == current?.id }) showHome() }
             } }
             call("openSettings") { put("path", i.path) }
@@ -2655,14 +3153,37 @@ class Store(val platform: Platform, val scope: CoroutineScope) {
     }
 
     fun forgetExtension(i: Installed) = scope.launch { remove(i); showHome() }
+    /**
+     * Taken out at once, as asked (not asked about first); the notice it leaves installs it again from its list, its settings
+     * as they were (they stay when it goes). One whose list is gone can't come back, so it goes as before.
+     */
+    fun removeExtension(i: Installed) = scope.launch {
+        val from = saved.repos.firstNotNullOfOrNull { r -> r.plugins.firstOrNull { p -> installed(r, p)?.key == i.key }?.let { it to r } }
+        if (from == null) { forgetExtension(i).join(); return@launch }
+        val (info, repo) = from
+        toggleInstall(info, repo).join()
+        if (installed(repo, info) == null) tell(tr("{1} removed. Tap to put it back", info.name)) { toggleInstall(info, repo) }
+    }
 
+    /** An extension's file made ready, one at a time. */
+    private val loading = Mutex()
     private suspend fun fetchPlugin(info: PluginInfo, repo: Repo, key: String): Installed {
         // Lists may share names: each list's file is its own.
         // Aniyomi's come only as .apk, which the host makes JVM classes of there.
         val jar = repo.manga && !info.anime && platform.readsJars
-        val file = (info.internalName + "-" + repo.url.hashCode().toUInt().toString(16) + "-" + info.version).filter { it.isLetterOrDigit() || it in "_-" } + if (jar) ".jar" else if (repo.manga) ".apk" else if (repo.sky) ".sky" else if (repo.novel) ".js" else ".cs3"
+        val ext = if (jar) ".jar" else if (repo.manga) ".apk" else if (repo.sky) ".sky" else if (repo.novel) ".js" else ".cs3"
+        // In a private space, a name that says nothing of what it is (its file is sealed when the space locks).
+        val file = if (space != null) hiddenPluginName(ext) else (info.internalName + "-" + repo.url.hashCode().toUInt().toString(16) + "-" + info.version).filter { it.isLetterOrDigit() || it in "_-" } + ext
+        // Fetched while others are (sync installs several at once); made ready one at a time, as the engine and hosts take one.
+        noteExtension("Installing ${info.name} ${info.version} (${info.internalName}) from ${repo.url}")
+        try {
+            val path = platform.download(if (jar) info.jar ?: throw EngineError(tr("{1} isn't made for this device", info.name)) else info.url, file)
+            return loading.withLock { ready(info, repo, key, path) }.also { noteExtension("Installed ${info.name}: ${it.sources.size} sources") }
+        } catch (e: CancellationException) { throw e } catch (t: Throwable) { noteExtension("${info.name} wasn't installed: ${t.message ?: t::class.simpleName}"); throw t }
+    }
+    /** Makes ready an extension's file just fetched: run once, or loaded into its engine, and its sources named. */
+    private suspend fun ready(info: PluginInfo, repo: Repo, key: String, path: String): Installed {
         if (repo.novel) {
-            val path = platform.download(info.url, file)
             novels.forget(path)
             // Run once before it is kept: a file that isn't a plugin goes now, not at its first page.
             val works = try { novels.about(path, info.internalName)["id"] != null } catch (e: CancellationException) { throw e } catch (_: Throwable) { false }
@@ -2670,7 +3191,6 @@ class Store(val platform: Platform, val scope: CoroutineScope) {
             return Installed(info, path, listOf(NovelParts.source(info, key)), repo.url, key, false, "")
         }
         if (repo.sky) {
-            val path = platform.download(info.url, file)
             sky.forget(path)
             val manifest = try { sky.manifestOf(path) } catch (e: CancellationException) { throw e } catch (t: Throwable) { platform.delete(path); throw t }
             // The plugin's own say on what it is; the list's where it says nothing.
@@ -2678,7 +3198,6 @@ class Store(val platform: Platform, val scope: CoroutineScope) {
             if (named != null && named != info.internalName) { platform.delete(path); throw EngineError(tr("{1} isn't what its list says it is", info.name)) }
             return Installed(info, path, listOf(SkyParts.source(info, key, manifest)), repo.url, key, false, "")
         }
-        val path = platform.download(if (jar) info.jar ?: throw EngineError(tr("{1} isn't made for this device", info.name)) else info.url, file)
         if (repo.manga) {
             val o = mangaCall("load") { put("path", path) }.jsonObject.also { loaded.add(path) }
             val configurable = (o["sources"] as? JsonArray).orEmpty().any { ((it as? JsonObject)?.get("settings") as? JsonPrimitive)?.booleanOrNull == true }
@@ -2816,11 +3335,25 @@ class Store(val platform: Platform, val scope: CoroutineScope) {
             val base = addonBase(input)
             val a = withContext(Dispatchers.Default) { parseAddon(base, platform.fetch("$base/manifest.json")) }
             if (a == null) notice = tr("That address is not a Stremio add-on")
+            // Its address before it was set up (AIOStreams', Comet's): it gives nothing, so it is set up on its own page, whose address is the one to add.
+            else if (a.setUpFirst) {
+                notice = if (platform.openPage("$base/configure")) tr("{1} is set up on its own page. Then add it by the address it gives, under Stremio", a.name)
+                    else tr("{1} is set up on its own page first: {2}", a.name, "$base/configure")
+            }
             else {
                 took = true
-                // One already here is changed where it is, and stays on or off.
-                change { s -> s.copy(addons = if (s.addons.none { it.base == base }) s.addons + a else s.addons.map { if (it.base == base) a.copy(off = it.off) else it }) }
-                notice = tr("{1} added", a.name); if (rows.isEmpty()) showHome()
+                // Set up again on its page ([configureAddon]): the address it gave takes the old one's place, its groups and rows with it.
+                val was = reconfiguring?.let { b -> saved.addons.firstOrNull { it.base == b } }?.takeIf { it.base != base && it.id.isNotEmpty() && it.id == a.id && saved.addons.none { o -> o.base == base } }
+                reconfiguring = null
+                if (was != null) {
+                    change { s -> s.copy(addons = s.addons.map { if (it.base == was.base) a.copy(off = it.off) else it }) }
+                    setPrefs { p -> p.movedAddon(was.base, base) }
+                    notice = tr("{1} added", a.name); showHome()
+                } else {
+                    // One already here is changed where it is, and stays on or off.
+                    change { s -> s.copy(addons = if (s.addons.none { it.base == base }) s.addons + a else s.addons.map { if (it.base == base) a.copy(off = it.off) else it }) }
+                    notice = tr("{1} added", a.name); if (rows.isEmpty()) showHome()
+                }
             }
         } catch (e: CancellationException) { throw e } catch (_: Throwable) { notice = tr("That add-on didn't answer") } finally { busy.remove("addon") }
         took
@@ -2835,14 +3368,35 @@ class Store(val platform: Platform, val scope: CoroutineScope) {
         change { x -> x.copy(servers = x.servers.filter { it.id != s.id }, currentSource = x.currentSource.takeIf { it != s.sourceId }) }
         showHome()
     }
+    /** The add-on whose own page was opened to change its settings: the next address of it added takes its place. */
+    private var reconfiguring: String? = null
+    /** Its settings are on its own page, as in Stremio, which gives a new address with them in it. */
+    fun configureAddon(a: Addon) {
+        reconfiguring = a.base
+        notice = if (platform.openPage("${a.base}/configure")) tr("{1} is set up on its own page. Then add it by the address it gives, under Stremio", a.name)
+            else tr("{1} is set up on its own page first: {2}", a.name, "${a.base}/configure")
+    }
+    /** Add-ons added before their manifest's id and settings were kept: asked again for them, once. */
+    fun learnAddons() = scope.launch {
+        for (old in saved.addons.filter { it.id.isEmpty() }) {
+            val a = try { withContext(Dispatchers.Default) { parseAddon(old.base, platform.fetch("${old.base}/manifest.json")) } } catch (e: CancellationException) { throw e } catch (_: Throwable) { null } ?: continue
+            change { s -> s.copy(addons = s.addons.map { if (it.base == old.base) it.copy(id = a.id, configurable = a.configurable) else it }) }
+        }
+    }
     fun turnAddon(a: Addon) { change { s -> s.copy(addons = s.addons.map { if (it.base == a.base) it.copy(off = !it.off) else it }) }; showHome() }
-    fun removeAddon(a: Addon) { change { s -> s.copy(addons = s.addons.filter { it.base != a.base }) }; showHome() }
+    /** Taken out at once, as asked; the notice it leaves puts it back as it was. */
+    fun removeAddon(a: Addon) {
+        change { s -> s.copy(addons = s.addons.filter { it.base != a.base }) }; showHome()
+        tell(tr("{1} removed. Tap to put it back", a.name)) { change { s -> if (s.addons.any { it.base == a.base }) s else s.copy(addons = s.addons + a) }; showHome() }
+    }
 
     /** A list someone's link offers: asked about before it is added. */
     var offered by mutableStateOf<Link?>(null)
 }
 
 /** How long one source may take to be checked. */
+/** The engine's calls on an extension itself, kept in the log with how they went. */
+private val NOTED = setOf("loadPlugin", "reloadPlugin", "unloadPlugin")
 private const val CHECK_MS = 90_000L
 /** How long a source marked not working is left out of the search of other sources. */
 private const val RESTS = 86_400_000L

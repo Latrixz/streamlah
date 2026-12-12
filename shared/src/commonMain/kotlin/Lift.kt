@@ -4,6 +4,7 @@ import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
+import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -18,6 +19,9 @@ import androidx.compose.ui.graphics.TileMode
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -48,6 +52,9 @@ fun LiftLayer(l: Lifter, nav: Nav) {
     val scope = rememberCoroutineScope()
     val first = remember { FocusRequester() }
     var leaving by remember(lift) { mutableStateOf(false) }
+    // Held up with OK: its repeats, and letting go of it, press nothing here (the first button, lit, was pressed by them).
+    val held = remember(lift) { booleanArrayOf(nav.okAt != null) }
+    val last = remember(lift) { arrayOf(nav.okAt) }
     LaunchedEffect(lift) {
         l.k.snapTo(0f)
         if (store.platform.keys) first.take()
@@ -71,7 +78,11 @@ fun LiftLayer(l: Lifter, nav: Nav) {
         Box(Modifier.fillMaxSize().graphicsLayer { alpha = l.k.value.coerceIn(0f, 1f) }.background(Color.Black.copy(alpha = if (still) .7f else .5f)).pointerInput(lift) { detectTapGestures { close() } })
         // Where it comes to: as wide as a phone's poster made larger, and room beneath for its words and lines.
         val ratio = (lift.from.height / lift.from.width).takeIf { it.isFinite() && it > 0f } ?: 1.5f
-        val menuH = 52.dp * (if (lift.keep) 3 else 1) + 12.dp
+        // Its name copied, where there is a clipboard to use (not on a television); its page on the site its source takes it from, where that is known.
+        val copies = !store.platform.isTv
+        val web = store.sitePage(t)
+        val tiles = lift.keep || copies || web != null
+        val menuH = 46.dp + (if (tiles) 10.dp + 96.dp else 0.dp) + 8.dp
         val tw: Dp = minOf(maxWidth * .56f, 300.dp, (maxHeight - menuH - 120.dp) / ratio).coerceAtLeast(80.dp)
         val th = tw * ratio
         val panelW = maxOf(tw + 40.dp, 260.dp).coerceAtMost(maxWidth - 32.dp)
@@ -101,23 +112,37 @@ fun LiftLayer(l: Lifter, nav: Nav) {
             horizontalAlignment = androidx.compose.ui.Alignment.CenterHorizontally,
         ) {
             Txt(t.name, type.label.copy(color = Color.White, textAlign = androidx.compose.ui.text.style.TextAlign.Center), Modifier.widthIn(max = panelW), 2)
-            t.year?.let { Txt("$it", type.small.copy(color = Color.White.copy(alpha = .7f)), Modifier.padding(top = 2.dp)) }
-            Column(Modifier.padding(top = 14.dp).width(panelW).background(Ink.panel, RoundedCornerShape(18.dp)).padding(6.dp).keepsFocus(), Arrangement.spacedBy(2.dp)) {
-                LiftLine(tr("Open its page"), Icons.forward, Modifier.focusRequester(first)) { close(lift.open) }
-                if (lift.keep) {
-                    val saved = store.isSaved(t)
-                    LiftLine(if (saved) tr("In my list") else tr("My list"), if (saved) Icons.check else Icons.plus, lit = saved) { store.toggleSaved(t) }
-                    LiftLine(tr("Save to"), Icons.library) { close { nav.saveTo = t } }
+            // Its year, what it is, and the source it is from (a name, as that source writes it).
+            val kind = t.type?.takeIf { it in setOf("TvSeries", "AsianDrama", "AnimeMovie", "Anime", "Movie", "Cartoon", "Documentary", "Manga", "Novel") }?.let { typeName(it) }
+            val about = listOfNotNull(t.year?.toString(), kind, store.source(t.source)?.let { t.source.substringAfter('/') }).joinToString("  ·  ")
+            if (about.isNotEmpty()) Txt(about, type.small.copy(color = Color.White.copy(alpha = .7f), textAlign = androidx.compose.ui.text.style.TextAlign.Center), Modifier.padding(top = 2.dp).widthIn(max = panelW), 2)
+            // Its page, the big button, lit first; what else it can do, round marks with their names, side by side.
+            Column(Modifier.padding(top = 14.dp).width(panelW).onPreviewKeyEvent { k ->
+                if (!held[0] || !k.isOk) false
+                // Repeats come many times a second: after a gap it is a press of its own.
+                else if (k.type == KeyEventType.KeyDown && last[0]?.let { it.elapsedNow().inWholeMilliseconds > 900 } == true) { held[0] = false; false }
+                else { last[0] = kotlin.time.TimeSource.Monotonic.markNow(); if (k.type == KeyEventType.KeyUp) held[0] = false; true }
+            }.keepsFocus(), Arrangement.spacedBy(10.dp)) {
+                Button(detailsWord(t), Icons.info, Look.Primary, Modifier.fillMaxWidth().focusRequester(first)) { close(lift.open) }
+                if (tiles) Row(Modifier.fillMaxWidth().background(Ink.panel, RoundedCornerShape(18.dp)).padding(horizontal = 4.dp, vertical = 10.dp).focusGroup(), Arrangement.spacedBy(2.dp), androidx.compose.ui.Alignment.Top) {
+                    if (lift.keep) {
+                        val saved = store.isSaved(t)
+                        LiftTile(if (saved) tr("In my list") else tr("My list"), if (saved) Icons.check else Icons.plus, lit = saved) { store.toggleSaved(t) }
+                        LiftTile(tr("Save to"), Icons.library) { close { nav.saveTo = t } }
+                    }
+                    if (copies) LiftTile(tr("Copy the name"), Icons.copy) { close { copyName(store, t.name) } }
+                    web?.let { u -> LiftTile(tr("Open in the browser"), Icons.globe) { close { nav.open(store, t.name, u) } } }
                 }
             }
         }
     }
 }
 
+/** One of what a held poster can do: a round mark, its name under it (two lines where it is long); [lit] in the accent (in My list). */
 @Composable
-private fun LiftLine(name: String, icon: androidx.compose.ui.graphics.vector.ImageVector, modifier: Modifier = Modifier, lit: Boolean = false, onClick: () -> Unit) {
-    Row(modifier.fillMaxWidth().pressable(14.dp, onClick = onClick).height(48.dp).padding(horizontal = 14.dp), Arrangement.spacedBy(12.dp), androidx.compose.ui.Alignment.CenterVertically) {
-        Txt(name, LocalType.current.label, Modifier.weight(1f))
-        Icon(icon, 18.dp, if (lit) Ink.pandan else Ink.mute)
+private fun RowScope.LiftTile(name: String, icon: androidx.compose.ui.graphics.vector.ImageVector, lit: Boolean = false, onClick: () -> Unit) {
+    Column(Modifier.weight(1f).pressable(14.dp, onClick = onClick).padding(vertical = 6.dp, horizontal = 2.dp), Arrangement.spacedBy(7.dp), androidx.compose.ui.Alignment.CenterHorizontally) {
+        Box(Modifier.size(46.dp).background(if (lit) Ink.pandan.copy(alpha = .2f) else Ink.raised, androidx.compose.foundation.shape.CircleShape), androidx.compose.ui.Alignment.Center) { Icon(icon, 19.dp, if (lit) Ink.pandan else Ink.ivory) }
+        Txt(name, LocalType.current.small.copy(color = if (lit) Ink.pandan else Ink.ivory.copy(alpha = .85f), textAlign = androidx.compose.ui.text.style.TextAlign.Center), maxLines = 2)
     }
 }

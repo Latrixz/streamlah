@@ -33,6 +33,16 @@ class LastLinksTest {
         again.forget("S|/ep1").join(); assertNull(again.of("S|/ep1", 72)); assertNull(links().of("S|/ep1", 72))
     }
 
+    /** In a private space: kept while it is open, never in the file, and gone once it locks. */
+    @Test fun privateSpace() = runBlocking<Unit> {
+        var inSpace = true
+        val l = links().also { it.hushed = { inSpace } }
+        l.keep("S|/secret", a, emptyList()).join()
+        assertEquals(a, l.of("S|/secret", 24)!!.links.single()); assertFalse("secret" in files[LastLinks.FILE].orEmpty())
+        l.dropSpace(); assertNull(l.of("S|/secret", 24))
+        inSpace = false; assertNull(l.of("S|/secret", 24))
+    }
+
     @Test fun onlyTheLatest() = runBlocking<Unit> {
         val l = links()
         repeat(LastLinks.MOST + 5) { l.keep("S|/e$it", a.copy(url = "http://a/$it"), emptyList()).join() }

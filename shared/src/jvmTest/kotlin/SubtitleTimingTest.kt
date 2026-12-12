@@ -1,0 +1,166 @@
+package com.streamlah
+
+import kotlinx.coroutines.*
+import java.io.File
+import kotlin.math.abs
+import kotlin.random.Random
+import kotlin.test.*
+
+class SubtitleTimingTest {
+    @Test fun readsLines() {
+        val srt = "1\r\n00:00:23,000 --> 00:00:24,500\r\nYou're a jerk, Thom.\r\n\r\n2\r\n00:00:25,000 --> 00:00:27,000\r\n<i></i>\r\n\r\n3\r\n01:00:27,000 --> 01:00:30,500\r\nA\r\nB\r\n"
+        assertEquals(listOf(Said(23_000, 24_500), Said(3_627_000, 3_630_500)), saidIn(srt))
+        val vtt = "WEBVTT\n\n00:11.011 --> 00:13.263 align:start\nHi\n\nnote\n00:01:14.000 --> 00:01:15.000\n- Yes\n"
+        assertEquals(listOf(Said(11_011, 13_263), Said(74_000, 75_000)), saidIn(vtt))
+        val ass = "[Script Info]\nTitle: x\n[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n" +
+            "Dialogue: 0,0:00:01.50,0:00:02.00,Default,,0,0,0,,Hi, there\nDialogue: 0,0:00:03.00,0:00:04.00,Sign,,0,0,0,,{\\p1}m 0 0 l 10 0{\\p0}\nDialogue: 0,0:01:00.00,0:01:01.25,Default,,0,0,0,,{\\i1}Bye"
+        assertEquals(listOf(Said(1_500, 2_000), Said(60_000, 61_250)), saidIn(ass))
+        assertEquals(listOf(Said(1_000, 2_500)), saidIn("<?xml version='1.0'?><tt xmlns='x'><body><p begin=\"00:00:01.000\" end=\"00:00:02.500\">Hi</p></body></tt>"))
+        assertEquals(emptyList(), saidIn("<html>404</html>"))
+    }
+
+    /** Lines spoken as bursts of syllables over music that comes and goes; a [late] subtitle is found to need [late] taken off. */
+    @Test fun findsTheShift() {
+        val r = Random(7)
+        val lines = ArrayList<Said>(); var t = 20_000L
+        while (t < 600_000) { val len = 800L + r.nextLong(3500); lines += Said(t, t + len); t += len + 200 + r.nextLong(if (r.nextInt(5) == 0) 15_000 else 2500) }
+        val heard = sound(lines, r)
+        for (late in listOf(0L, 2_300L, -4_700L, 31_000L, -55_000L)) {
+            val shifted = lines.map { Said(it.fromMs + late, it.toMs + late) }
+            val found = Timer.time(heard, shifted, 60_000, 420_000)
+            assertNotNull(found, "late $late")
+            assertTrue(abs(found.delayMs + late) <= 60, "late $late: ${found.delayMs}")
+        }
+        // Another video's subtitle (its own lines, nothing like these): nothing is taken.
+        val r2 = Random(99)
+        val other = ArrayList<Said>(); t = 5_000
+        while (t < 600_000) { val len = 800L + r2.nextLong(3500); other += Said(t, t + len); t += len + 200 + r2.nextLong(4000) }
+        assertNull(Timer.time(heard, other, 60_000, 420_000))
+        // Too little heard.
+        assertNull(Timer.time(heard, lines, 60_000, 100_000))
+    }
+
+    private fun sound(lines: List<Said>, r: Random): Heard {
+        val heard = Heard(); val ear = Ear(heard)
+        val rate = 16000; val total = 600 * rate
+        val pcm = FloatArray(rate)
+        var music = 0.0
+        for (sec in 0 until total / rate) {
+            for (i in 0 until rate) {
+                val ms = sec * 1000L + i * 1000L / rate
+                if (i % 800 == 0) music = if ((sec / 20) % 2 == 0) .05 + r.nextDouble() * .05 else .005
+                var v = music * kotlin.math.sin(2 * Math.PI * 440 * i / rate) + music * (r.nextDouble() - .5)
+                val speaking = lines.any { ms in it.fromMs until it.toMs }
+                // Syllables: four or five a second, with short gaps.
+                if (speaking && (ms / 110) % 2 == 0L) v += .2 * kotlin.math.sin(2 * Math.PI * 600 * i / rate) * (r.nextDouble() + .5)
+                pcm[i] = v.toFloat()
+            }
+            ear.hear(pcm, rate, rate, sec * 1_000_000L)
+        }
+        return heard
+    }
+
+    /** Tears of Steel's sound (16 kHz, mono, 16-bit, from tools: `SPEECH=…/tos.pcm SPEECH_SRT=…/TOS-en.srt`), where it is at hand. */
+    @Test fun aRealFilm() {
+        val pcm = System.getenv("SPEECH")?.let(::File)?.takeIf { it.exists() } ?: return
+        val lines = saidIn(File(System.getenv("SPEECH_SRT")).readText())
+        val heard = Heard(); val ear = Ear(heard)
+        val bytes = pcm.readBytes(); val shorts = ShortArray(bytes.size / 2) { ((bytes[2 * it + 1].toInt() shl 8) or (bytes[2 * it].toInt() and 0xff)).toShort() }
+        var at = 0
+        while (at < shorts.size) { val n = minOf(4096, shorts.size - at); ear.hear16(shorts.copyOfRange(at, at + n), n, 1, 16000, at * 1_000_000L / 16000); at += n }
+        val windows = listOf(0L to 240_000L, 120_000L to 420_000L, 0L to 734_000L, 300_000L to 600_000L)
+        for ((a, b) in windows) for (late in listOf(0L, 1_500L, -3_200L, 12_000L, -40_000L)) {
+            val shifted = lines.map { Said(it.fromMs + late, it.toMs + late) }
+            val t0 = System.nanoTime()
+            val found = Timer.time(heard, shifted, a, b)
+            println("window ${a / 1000}-${b / 1000}s late $late: ${found?.delayMs} sure ${found?.sure?.let { "%.1f".format(it) }} (${(System.nanoTime() - t0) / 1_000_000} ms)")
+        }
+        val wrong = lines.map { Said(734_000 - it.toMs, 734_000 - it.fromMs) }.sortedBy { it.fromMs }
+        println("reversed lines: ${Timer.time(heard, wrong, 0, 734_000)}")
+    }
+}
+
+class SubtitleTimingNoise {
+    @Test fun wrongOnes() {
+        val pcm = System.getenv("SPEECH")?.let(::File)?.takeIf { it.exists() } ?: return
+        val lines = saidIn(File(System.getenv("SPEECH_SRT")).readText())
+        val heard = Heard(); val ear = Ear(heard)
+        val bytes = pcm.readBytes(); val shorts = ShortArray(bytes.size / 2) { ((bytes[2 * it + 1].toInt() shl 8) or (bytes[2 * it].toInt() and 0xff)).toShort() }
+        var at = 0
+        while (at < shorts.size) { val n = minOf(4096, shorts.size - at); ear.hear16(shorts.copyOfRange(at, at + n), n, 1, 16000, at * 1_000_000L / 16000); at += n }
+        val r = Random(1)
+        val sures = ArrayList<Double>()
+        repeat(200) {
+            // The same lines' lengths and gaps, in another order: as a subtitle of something else would be.
+            val lens = lines.map { it.toMs - it.fromMs }.shuffled(r); val gaps = lines.zipWithNext { a, b -> b.fromMs - a.toMs }.shuffled(r)
+            var t = lines.first().fromMs; val fake = ArrayList<Said>()
+            for (i in lens.indices) { fake += Said(t, t + lens[i]); t += lens[i] + (gaps.getOrNull(i) ?: 1000) }
+            val (a, b) = listOf(0L to 240_000L, 120_000L to 420_000L, 300_000L to 600_000L, 0L to 734_000L)[it % 4]
+            val found = Timer.time(heard, fake, a, b, least = 0.0)
+            sures += found?.sure ?: 0.0
+        }
+        sures.sort()
+        println("wrong: max ${sures.last()} p99 ${sures[197]} p95 ${sures[190]} median ${sures[100]}")
+        assertTrue(sures.last() < Timer.SURE, "another video's subtitle taken: ${sures.last()}")
+        for ((a, b) in listOf(0L to 240_000L, 120_000L to 420_000L, 300_000L to 600_000L, 0L to 734_000L, 400_000L to 734_000L, 0L to 120_000L)) println("right ${a/1000}-${b/1000}: ${Timer.time(heard, lines, a, b, least = 0.0)}")
+    }
+}
+
+class SubtitleTimingMpv {
+    /** SPEECH_VIDEO=<a film> with SPEECH (its sound, decoded whole) and SPEECH_SRT: what a quiet mpv reads ahead is at the same moments, and times the lines. */
+    @Test fun readsAhead() {
+        val video = System.getenv("SPEECH_VIDEO") ?: return
+        System.setProperty("streamlah.native", File("../desktopApp/native/macos").canonicalPath)
+        val whole = Heard().also { h -> val e = Ear(h); val b = File(System.getenv("SPEECH")).readBytes(); val s = ShortArray(b.size / 2) { ((b[2 * it + 1].toInt() shl 8) or (b[2 * it].toInt() and 0xff)).toShort() }
+            var at = 0; while (at < s.size) { val n = minOf(4096, s.size - at); e.hear16(s.copyOfRange(at, at + n), n, 1, 16000, at * 1_000_000L / 16000); at += n } }
+        val p = mpvVideo(okhttp3.OkHttpClient(), File("/tmp/looks/subs"), 0, false)
+        val heard = Heard()
+        runBlocking(Dispatchers.Main) {
+            p.size(640, 360); p.look(Prefs(volume = 0))
+            p.open(Stream("a", File(video).toURI().toString(), 0, "", emptyMap(), false), emptyList(), 0, false, 0)
+            val t0 = System.currentTimeMillis()
+            while (!p.showing && System.currentTimeMillis() - t0 < 15_000) delay(50)
+            val t1 = System.currentTimeMillis()
+            val ok = p.hearAhead(300_000, 420_000, Ear(heard))
+            println("read ahead: $ok in ${System.currentTimeMillis() - t1} ms, heard ${heard.heardIn(300_000, 420_000) / 100} s")
+            p.release(); delay(1000)
+        }
+        // The same moments: the levels agree best with no shift.
+        fun agree(lag: Int): Double { var s = 0.0; var n = 0; for (b in 30_100 until 41_900) { val x = heard.level(b); val y = whole.level(b + lag); if (!x.isNaN() && !y.isNaN()) { s -= abs(x - y); n++ } }; return s / n }
+        val best = (-50..50).maxBy { agree(it) }
+        println("best lag $best (${agree(best)} vs ${agree(0)} at 0)")
+        assertTrue(abs(best) <= 2, "lag $best")
+        val lines = saidIn(File(System.getenv("SPEECH_SRT")).readText()).map { Said(it.fromMs + 2_500, it.toMs + 2_500) }
+        println("timed: ${Timer.time(heard, lines, 300_000, 420_000)}")
+    }
+}
+
+class SubtitleTimingPlayer {
+    /** SPEECH_VIDEO and SPEECH_SRT: the film with its subtitle three seconds late, Time by speech pressed a minute in: the delay set takes them off. */
+    @Test fun timesInThePlayer() {
+        val video = System.getenv("SPEECH_VIDEO") ?: return
+        System.setProperty("streamlah.native", File("../desktopApp/native/macos").canonicalPath)
+        val late = File("/tmp/looks/late.srt").apply { parentFile.mkdirs(); writeText(File(System.getenv("SPEECH_SRT")).readText().replace(Regex("(\\d\\d):(\\d\\d):(\\d\\d),(\\d{3})")) { m ->
+            val (h, mi, s, ms) = m.destructured; val t = ((h.toLong() * 60 + mi.toLong()) * 60 + s.toLong()) * 1000 + ms.toLong() + 3_000
+            "%02d:%02d:%02d,%03d".format(t / 3_600_000, t / 60_000 % 60, t / 1000 % 60, t % 1000) }) }
+        val p = mpvVideo(okhttp3.OkHttpClient(), File("/tmp/looks/subs"), 0, false)
+        runBlocking(Dispatchers.Main) {
+            var delay = 0L
+            val timing = SpeechTiming(p, this, { delay }) { delay = it; p.delaySubtitles(it) }
+            p.size(640, 360); p.look(Prefs(volume = 0))
+            timing.opened()
+            p.open(Stream("a", File(video).toURI().toString(), 0, "", emptyMap(), false), listOf(Subtitle("English", late.toURI().toString())), 60_000, false, 0)
+            val t0 = System.currentTimeMillis()
+            while (p.subtitleTracks.isEmpty() && System.currentTimeMillis() - t0 < 15_000) delay(50)
+            p.selectSubtitle("s0")
+            while (p.subtitleTracks.none { it.on } && System.currentTimeMillis() - t0 < 15_000) delay(50)
+            timing.shown(p.subtitleTracks.first { it.on }.id)
+            val t1 = System.currentTimeMillis()
+            timing.now()
+            while (timing.state == TimingState.Idle || timing.state == TimingState.Working) delay(50)
+            println("state ${timing.state} in ${System.currentTimeMillis() - t1} ms; delay $delay")
+            p.release(); delay(1000)
+            assertTrue(abs(delay + 3_000) <= 200, "delay $delay")
+        }
+    }
+}

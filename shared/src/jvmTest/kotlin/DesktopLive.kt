@@ -173,15 +173,22 @@ class DesktopLive {
         return find(o)
     }
 
-    /** LINKS=<source> FIND=a|b: what its links are, and what their servers say. */
+    /** LINKS=<source> FIND=a|b [LINKSREPO=<its repo.json>, to install it from]: what its links are, when each came, and what their servers say. */
     @Test fun links() {
         val plugin = System.getenv("LINKS") ?: return
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main); val platform = DesktopPlatform(File("/tmp/sldesk"), File("../engine-desktop/lib").canonicalFile, scope); val store = Store(platform, scope)
         runBlocking(Dispatchers.Main) {
-            store.start().join(); val src = store.sources.first { s -> store.saved.installed.any { it.info.internalName == plugin && s in it.sources } }
+            store.start().join()
+            System.getenv("LINKSREPO")?.takeIf { store.saved.installed.none { it.info.internalName == plugin } }?.let { repo ->
+                store.accept(parseLink("streamlah://install?repo=${java.net.URLEncoder.encode(repo, "UTF-8")}&plugin=$plugin")!!)
+                val t = System.currentTimeMillis(); while (store.saved.installed.none { it.info.internalName == plugin } && System.currentTimeMillis() - t < 120_000) kotlinx.coroutines.delay(200)
+            }
+            val src = store.sources.first { s -> store.saved.installed.any { it.info.internalName == plugin && s in it.sources } }
             for (q in System.getenv("FIND").split('|')) runCatching {
                 val t = store.search(src, q)!!.items.let { a -> a.firstOrNull { it.name == q } ?: a.first() }; val d = store.details(t); println("LINKS == ${t.name} ${d.episodes.size} ${t.url} ${d.episodes.map { e -> "${e.number}:${e.name}" }.let { l -> l.take(12) + "…" + l.drop(96).take(6) + "…" + l.drop(264).take(6) + "…" + l.takeLast(6) }}")
-                val t0 = System.currentTimeMillis(); val got = store.links(t, if (d.episodes.isEmpty()) d.movieData!! else d.episodes[0].data); println("LINKS took ${System.currentTimeMillis() - t0}")
+                val t0 = System.currentTimeMillis(); var heard = 0
+                val got = store.linksAsFound(t, if (d.episodes.isEmpty()) d.movieData!! else d.episodes[0].data) { l, _ -> if (l != null) println("LINKS heard ${++heard} at ${System.currentTimeMillis() - t0} ms: ${l.name}") }
+                println("LINKS took ${System.currentTimeMillis() - t0}, ${got.links.size} links")
                 for (l in got.links) { println("LINKS ${l.name} ${l.quality} ${l.type} ${l.url} ${l.headers} ${platform.reach(l)}") }
             }.onFailure { println("LINKS failed $q $it") }
         }

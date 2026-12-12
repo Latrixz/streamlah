@@ -24,6 +24,18 @@ internal class IosSaver {
         files.createDirectories(dir)
         if (hls) list(url, headers, dir, most, parallel, wants, told) else file(url, headers, dir, name, most, parallel, wants, told)
     }
+    /** How many bytes keeping it would come to (see [keptBytes]), each answer asked for briefly. */
+    suspend fun size(url: String, hls: Boolean, headers: Map<String, String>, most: Int): Long = withContext(Dispatchers.Default) {
+        fun brief(u: String, from: Long = 0, length: Long = -1) = request(u, headers, from, length).apply { setTimeoutInterval(10.0) }
+        keptBytes(url, hls, most, { b, u -> NSURL.URLWithString(u, relativeToURL = NSURL.URLWithString(b))?.absoluteString }, { u -> val g = Net.ask(brief(u)); ok(g.code); g.url to g.text }) { u ->
+            // Its first byte: the answer says how many there are in all, and it is let go of before anything is read.
+            var code = 0; var h = emptyMap<String, String>()
+            Net.stream(brief(u, 0, 1), { c, head -> code = c; h = head; false }) { false }
+            ok(code)
+            if ("mpegurl" in h["content-type"].orEmpty().lowercase()) null
+            else h["content-range"]?.substringAfter('/')?.toLongOrNull() ?: if (code == 200) h["content-length"]?.toLongOrNull() ?: -1 else -1
+        }
+    }
     private fun request(url: String, headers: Map<String, String>, from: Long = 0, length: Long = -1): NSMutableURLRequest {
         val r = Net.request(url, headers.filterKeys { !it.equals("range", true) }, seconds = 25.0)
         if (length >= 0) r.setValue("bytes=$from-${from + length - 1}", forHTTPHeaderField = "Range") else if (from > 0) r.setValue("bytes=$from-", forHTTPHeaderField = "Range")

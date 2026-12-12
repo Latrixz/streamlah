@@ -25,7 +25,8 @@ import kotlinx.serialization.Serializable
 @Serializable @Immutable data class OwnList(val id: String, val name: String, val items: List<Title> = emptyList()) { val label get() = name.ifBlank { tr("New collection") } }
 
 /** A collection to name: a new one (holding [title] if there is one), or [id] renamed. [group]: Live TV's own group of channels, holding [channel]. */
-@Immutable data class Naming(val id: String? = null, val title: Title? = null, val group: Boolean = false, val channel: Channel? = null, /** A device that syncs, by its id, and its own name. */ val device: Pair<String, String>? = null)
+@Immutable data class Naming(val id: String? = null, val title: Title? = null, val group: Boolean = false, val channel: Channel? = null, /** A device that syncs, by its id, and its own name. */ val device: Pair<String, String>? = null,
+    /** A group of Stremio add-ons ([AddonGroup]). */ val addons: Boolean = false)
 
 /** Beside the page, or up from the bottom of a phone; Back closes it. */
 @Composable
@@ -76,22 +77,24 @@ fun BoxScope.NamePanel(n: Naming, nav: Nav, slide: Modifier) {
     val store = LocalStore.current; val type = LocalType.current
     val old = n.id?.takeIf { !n.group }?.let { id -> store.saved.collections.firstOrNull { it.id == id } }
     val oldGroup = n.id?.takeIf { n.group }?.let { id -> store.prefs.liveGroups.firstOrNull { it.id == id } }
+    val oldAddons = n.id?.takeIf { n.addons }?.let { id -> store.prefs.addonGroups.firstOrNull { it.id == id } }
     fun close() { if (nav.naming == n) { nav.naming = null; nav.closedSheet++ } }
-    val name = remember { TextFieldState().apply { (old?.name ?: oldGroup?.name ?: n.device?.let { (id, own) -> store.sync.nameOf(id, own) })?.let { setTextAndPlaceCursorAtEnd(it) } } }
+    val name = remember { TextFieldState().apply { (old?.name ?: oldGroup?.name ?: oldAddons?.name ?: n.device?.let { (id, own) -> store.sync.nameOf(id, own) })?.let { setTextAndPlaceCursorAtEnd(it) } } }
     val field = remember { FocusRequester() }
     LaunchedEffect(Unit) { field.take() }
     fun done() {
         val s = name.text.toString().trim()
         n.device?.let { (id, own) -> store.sync.rename(id, if (s == own) "" else s); close(); return }
         if (s.isEmpty()) return
+        if (n.addons) { if (oldAddons != null) store.renameAddonGroup(oldAddons.id, s) else nav.push(Screen.Shelves(ADDON_GROUP + store.newAddonGroup(s))); close(); return }
         if (n.group) { if (oldGroup != null) store.live.setGroup(oldGroup.id) { it.copy(name = s.take(40)) } else store.live.newGroup(s, n.channel) }
         else if (old != null) store.renameCollection(old.id, s) else nav.shelf = store.newCollection(s, n.title)
         close()
     }
     Panel(::close, slide, nav.naming == n) {
-        Txt(if (old != null || oldGroup != null || n.device != null) tr("Rename") else if (n.group) tr("New group") else tr("New collection"), type.title, Modifier.padding(horizontal = 24.dp))
+        Txt(if (old != null || oldGroup != null || oldAddons != null || n.device != null) tr("Rename") else if (n.addons) tr("New group of add-ons") else if (n.group) tr("New group") else tr("New collection"), type.title, Modifier.padding(horizontal = 24.dp))
         if (n.device != null) Txt(tr("Shown on all your devices. Leave it empty for the name it gives itself."), type.small, Modifier.padding(horizontal = 24.dp), 3)
-        Field(name, if (n.device != null) tr("Device name") else if (n.group) tr("Group name") else tr("Collection name"), Modifier.padding(horizontal = 24.dp).fillMaxWidth().focusRequester(field), ImeAction.Done, ground = Ink.line) { done() }
+        Field(name, if (n.device != null) tr("Device name") else if (n.group || n.addons) tr("Group name") else tr("Collection name"), Modifier.padding(horizontal = 24.dp).fillMaxWidth().focusRequester(field), ImeAction.Done, ground = Ink.line) { done() }
         Button(tr("Save"), null, Look.Primary, Modifier.padding(horizontal = 24.dp).fillMaxWidth()) { done() }
     }
 }

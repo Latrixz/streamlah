@@ -24,6 +24,12 @@ What StreamLah changed in SkyStream's (once patches, now in the code):
   `$stable` number Compose gives each class is read as 0; a method too big to convert is stood in for, not its whole class.
   Methods share the heap by what taking them out of SSA will need (frames of every local at every statement), so a giant
   one (StreamPlay's invokeMovieBox, about 2 GB) is stood in for at once and the small ones beside it (loadFresh) convert.
+- Engine.kt (as engine-android's): a loadLinks that has found some goes on up to two minutes (LINKS_LIMIT_MS), not
+  30 s, as sources that ask many sites give each its own time (MovieFox: 15 to 45 s a server); `stopLinks{tell}` ends
+  one the app no longer waits on.
+- dalvik.system's BaseDexClassLoader, DexClassLoader, InMemoryDexClassLoader and PathClassLoader (DexLoading.java,
+  JvmPluginLoader): code an extension loads itself is converted as a .cs3 is, under the loader it names (MovieFox
+  carries StreamPlay and StreamHubOne so); DEX given in memory is kept by its contents in `dex-loaded`.
 - JvmUiHost.kt: Back that a window takes itself (a Compose screen's BackHandler, a step back within it) leaves the window open.
 - UiTree.kt, UiActions.kt: a switch an extension draws itself (a tapped frame with a track and a knob, StreamHubOne's)
   is read and set as a switch, as is one view of its own class that says whether it is checked (`isChecked` or
@@ -33,6 +39,12 @@ What StreamLah changed in SkyStream's (once patches, now in the code):
   the app's, out of sight (`page` with `hidden`), whose requests reach its shouldInterceptRequest; while it is open the
   call's clock stands still, as for WebViewResolver, and the app closes it after 90 s (Browsing.kt). One in a window
   that isn't on screen still loads nothing.
+- android.graphics (Bitmap, BitmapFactory, Canvas, Paint, Typeface, Shader and its gradients, Matrix, Path, Rect,
+  RectF), Uri.fromFile: an extension draws its own pictures (Eclipsia's LiveSports its posters, saved as JPEG and
+  given as file:// addresses). Pixels are an int[] of the Bitmap's; Java2D.java, the only class naming java.awt,
+  draws, measures text (an extension's own font files), reads (WebP by TwelveMonkeys', as engine-manga-jvm) and
+  saves them. An iPhone's Java has no java.awt: there drawing fails as a LinkageError the callers catch, measuring
+  gives 0, and the rest loads.
 - WebCookies.java: `Max-Age=0` (or less) takes a cookie away, as Android's store does; it was kept as an empty one
   (BatCave's guard clears its cookie so, then took the empty one for a pass).
 - WebView.java, org/chromium/support_lib_glue: `getWebViewClassLoader()` finds a Chromium support library whose factory

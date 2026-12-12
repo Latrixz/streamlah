@@ -53,6 +53,11 @@ fun nuvioAddress(input: String): String {
     val t = input.trim().let { if (it.startsWith("nuvio://")) "https://" + it.removePrefix("nuvio://") else if ("://" in it) it else "https://$it" }.substringBefore('#')
     return if (t.substringBefore('?').endsWith(".json", true)) t else t.substringBefore('?').trimEnd('/') + "/manifest.json"
 }
+/** An address that is the asking device itself (127.0.0.1, localhost): a list someone served on their own phone or computer, which no other reaches. */
+fun ownAddress(url: String): Boolean {
+    val h = url.substringAfter("://").substringBefore('/').substringBefore('?').substringAfterLast('@').let { if (it.startsWith("[")) it.substringBefore(']') + "]" else it.substringBefore(':') }.lowercase()
+    return h == "localhost" || h.endsWith(".localhost") || Regex("127(\\.\\d{1,3}){3}").matches(h) || h == "0.0.0.0" || h == "[::1]"
+}
 fun parseNuvio(url: String, text: String): NuvioList? = runCatching {
     val o = lax.parseToJsonElement(text).jsonObject
     val scrapers = (o["scrapers"] as JsonArray).map { it.jsonObject }.mapNotNull { s ->

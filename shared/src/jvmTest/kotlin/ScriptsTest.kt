@@ -32,6 +32,9 @@ class ScriptsTest {
     }
     @Test fun lists() {
         assertEquals("https://a.b/manifest.json", nuvioAddress("nuvio://a.b/")); assertEquals("https://a.b/c/manifest.json", nuvioAddress("a.b/c")); assertEquals("https://a/x.json?y", nuvioAddress("https://a/x.json?y#z"))
+        // A list served on someone's own device, as a user pasted: said so, rather than that it didn't answer.
+        assertTrue(ownAddress(nuvioAddress("http://127.0.0.1:17410/saved/manifest.json"))); assertTrue(ownAddress("http://localhost/m.json")); assertTrue(ownAddress("http://[::1]:80/m.json"))
+        assertFalse(ownAddress(nuvioAddress("a.b/c"))); assertFalse(ownAddress("https://127.example/manifest.json"))
         assertEquals("https://a/b/providers/x%20y.js", scraperAddress("https://a/b/manifest.json?q", "providers/x y.js"))
         val l = parseNuvio("u", """{"name":"N","version":"1","scrapers":[{"id":"a","name":"A","filename":"a.js","supportedTypes":["series"]},{"id":"b","name":"B","filename":"b.js","enabled":false},{"id":"c"}]}""")!!
         assertEquals(listOf("a", "b"), l.scrapers.map { it.id }); assertEquals(listOf("tv"), l.scrapers[0].types); assertTrue(l.on(l.scrapers[0])); assertFalse(l.on(l.scrapers[1])); assertTrue(l.copy(turned = listOf("b")).on(l.scrapers[1])); assertNull(parseNuvio("u", "<x>"))

@@ -1,5 +1,7 @@
 package com.streamlah
 
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.keyframes
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -16,6 +18,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.focus.*
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.key.*
@@ -35,13 +38,37 @@ import kotlinx.coroutines.withContext
 
 private val pictureBytes = HashMap<Int, ByteArray>()
 
-/** A profile's picture: its own where it has one. */
+/** A profile's picture: its own where it has one, in the frame it wears. [moving]: its frame moves (one's own on Home and its page, or the one speaking); [own]: it is the person's own, which moves with light graphics too. */
 @Composable
-fun Avatar(p: Profile, size: Dp, locked: Boolean = false) = Avatar(p.avatar, size, locked, p.photo)
+fun Avatar(p: Profile, size: Dp, locked: Boolean = false, moving: Boolean = false, own: Boolean = false, grand: Boolean = false) {
+    val look = LocalStore.current.saved.looks[p.id]
+    Avatar(p.avatar, size, locked, p.photo, look?.shownFrame, look?.shownPicture, moving, own, grand)
+}
 
-/** A profile's picture, with rounded corners: [photo], the person's own, in place of the one numbered [n]. */
+/** A profile's picture, with rounded corners: [photo], the person's own, in place of the one numbered [n].
+ * In a [frame], or as a moving [picture], it is round and a little smaller, so the frame's ring fits in [size]. */
 @Composable
-fun Avatar(n: Int, size: Dp, locked: Boolean = false, photo: String? = null) {
+fun Avatar(n: Int, size: Dp, locked: Boolean = false, photo: String? = null, frame: String? = null, picture: String? = null, moving: Boolean = false, own: Boolean = false, grand: Boolean = false, simple: Boolean = false) {
+    if (simple) {
+        // A row of many faces: each the same circle, a frame only a ring of its colour around it, so none reaches over a name or a neighbour.
+        val still = !moving || when (LocalStore.current.motion) { Motion.Full -> false; Motion.None -> !own; Motion.Light -> true }
+        val ring = frameTint(frame)
+        val d = size - size * .1f
+        Box(Modifier.size(size).then(if (ring != null) Modifier.border(size * .035f, ring, CircleShape) else Modifier), Alignment.Center) {
+            FramedFace(null, picture, d, !still) { Avatar(n, d, false, photo) }
+        }
+        return
+    }
+    if (frame != null || picture != null) {
+        // Light graphics keeps others' frames still, but not one's own (one or two at a time); a television's stay still unless Full.
+        val still = !moving || when (LocalStore.current.motion) { Motion.Full -> false; Motion.None -> !own; Motion.Light -> true }
+        Box(Modifier.size(size), Alignment.Center) {
+            val d = if (frame != null) size / 1.18f else size
+            FramedFace(frame, picture, d, !still, grand = grand) { Avatar(n, d, false, photo) }
+            if (locked) Box(Modifier.align(Alignment.BottomEnd).background(Color(0xCC000000), CircleShape).padding(size * .05f)) { Icon(Icons.lock, size * .16f, Color.White) }
+        }
+        return
+    }
     Box(Modifier.size(size)) {
         val shape = RoundedCornerShape(size * .18f)
         if (photo != null) PhotoFace(photo, size, shape, Modifier.fillMaxSize().clip(shape)) else {
@@ -99,7 +126,7 @@ fun ProfilesScreen(nav: Nav, gate: Boolean = false) {
                 ) {
                     if (managing) with(p, p.id != now.id) { nav.push(Screen.EditProfile(p.id)) }
                     else if (!gate && p.id == now.id) nav.pop()
-                    else with(p) { store.enter(p.id) }
+                    else with(p) { if (!gate && Screen.Me in nav.stack) store.afterTurn = Screen.Me; store.enter(p.id) }
                 }
                 if (!gate && all.size < MOST_PROFILES) {
                     var on by remember { mutableStateOf(false) }
@@ -111,7 +138,9 @@ fun ProfilesScreen(nav: Nav, gate: Boolean = false) {
             }
             if (!gate) Button(if (managing) tr("Done") else tr("Manage profiles")) { managing = !managing }
         }
-        Logo(if (wide) 44.dp else 36.dp, Modifier.clearOfTop().padding(start = if (wide) 28.dp else 12.dp, top = if (wide) 20.dp else 10.dp))
+        // Opened from a page: the way back to it (a phone has no back of its own); as the app starts, the logo.
+        if (!gate && nav.stack.isNotEmpty()) BackKey(nav, Modifier.clearOfTop().padding(start = if (wide) 28.dp else 20.dp, top = 16.dp)) { if (managing) managing = false else nav.pop() }
+        else Logo(if (wide) 44.dp else 36.dp, Modifier.clearOfTop().padding(start = if (wide) 28.dp else 12.dp, top = if (wide) 20.dp else 10.dp))
         asking?.let { (p, then) ->
             val cancel = if (gate && store.asked && all.size < 2) null else ({ asking = null; if (gate) store.askAgain() })
             if (p.password) PasswordPad(tr("Enter the password for {1}", p.label), p.avatar, { p.opens(it) }, { asking = null; then() }, cancel, photo = p.photo)
@@ -126,6 +155,8 @@ fun PinPad(title: String, avatar: Int?, check: (String) -> Boolean, onDone: (Str
     val store = LocalStore.current; val type = LocalType.current
     var typed by remember { mutableStateOf("") }
     var wrong by remember { mutableStateOf(false) }
+    var tries by remember { mutableIntStateOf(0) }
+    val shake = shaking(tries)
     val first = remember { FocusRequester() }
     // Typing goes where the focus is: it is brought in here, and again while the profile pressed to open this still holds it
     // (a click leaves it there), so that a keyboard's digits are the PIN's from the start.
@@ -134,14 +165,14 @@ fun PinPad(title: String, avatar: Int?, check: (String) -> Boolean, onDone: (Str
     fun add(d: Char) {
         wrong = false
         if (typed.length < 4) typed += d
-        if (typed.length == 4) { val pin = typed; if (check(pin)) onDone(pin) else { wrong = true; typed = "" } }
+        if (typed.length == 4) { val pin = typed; if (check(pin)) onDone(pin) else { wrong = true; typed = ""; tries++ } }
     }
     fun drop() { typed = typed.dropLast(1) }
     store.platform.BackHandler(onCancel != null) { onCancel?.invoke() }
     Box(Modifier.fillMaxSize().background(Color(0xB3000000)).clickable(null, null) { onCancel?.invoke() }.focusProperties { canFocus = false })
     Box(Modifier.fillMaxSize(), Alignment.Center) {
         Column(
-            Modifier.width(300.dp).background(Ink.panel, RoundedCornerShape(26.dp)).clickable(null, null) {}.focusProperties { canFocus = false }.padding(24.dp).onPreviewKeyEvent { e ->
+            Modifier.width(300.dp).graphicsLayer { translationX = shake.value * density }.background(Ink.panel, RoundedCornerShape(26.dp)).clickable(null, null) {}.focusProperties { canFocus = false }.padding(24.dp).onPreviewKeyEvent { e ->
                 // By the key pressed: a key's own character isn't always with its press (a computer's keyboard), and the number pad's are keys of their own.
                 val c = digitOf(e.key) ?: e.utf16CodePoint.toChar()
                 if (e.type != KeyEventType.KeyDown) false
@@ -151,7 +182,7 @@ fun PinPad(title: String, avatar: Int?, check: (String) -> Boolean, onDone: (Str
         ) {
             if (avatar != null) Avatar(avatar, 64.dp, photo = photo)
             Txt(title, type.row.copy(textAlign = TextAlign.Center), maxLines = 2)
-            Row(Modifier.padding(vertical = 4.dp), Arrangement.spacedBy(16.dp)) { repeat(4) { i -> Box(Modifier.size(14.dp).background(if (i < typed.length) Ink.pandan else Ink.line, CircleShape)) } }
+            Row(Modifier.padding(vertical = 4.dp), Arrangement.spacedBy(16.dp)) { repeat(4) { i -> PinDot(i < typed.length, shake.isRunning) } }
             Txt(if (wrong) tr("Wrong PIN. Try again.") else " ", type.small.copy(color = Ink.chili))
             for (line in listOf("123", "456", "789", "x0<")) Row(Modifier, Arrangement.spacedBy(12.dp)) {
                 for (c in line) Box(
@@ -168,6 +199,8 @@ fun PasswordPad(title: String, avatar: Int?, check: (String) -> Boolean, onDone:
     val store = LocalStore.current; val type = LocalType.current
     val text = remember { TextFieldState() }
     var wrong by remember { mutableStateOf<String?>(null) }
+    var tries by remember { mutableIntStateOf(0) }
+    val shake = shaking(tries)
     val first = remember { FocusRequester() }
     // As the PIN pad's: the field takes the focus from the profile pressed to open this, so typing goes into it.
     var holds by remember { mutableStateOf(false) }
@@ -175,16 +208,16 @@ fun PasswordPad(title: String, avatar: Int?, check: (String) -> Boolean, onDone:
     fun go() {
         val t = text.text.toString()
         when {
-            choosing && t.trim().length < 4 -> wrong = tr("At least four letters or digits")
+            choosing && t.trim().length < 4 -> { wrong = tr("At least four letters or digits"); tries++ }
             check(t) -> onDone(t)
-            else -> { wrong = tr("Wrong password. Try again."); text.edit { replace(0, length, "") } }
+            else -> { wrong = tr("Wrong password. Try again."); text.edit { replace(0, length, "") }; tries++ }
         }
     }
     store.platform.BackHandler(onCancel != null) { onCancel?.invoke() }
     Box(Modifier.fillMaxSize().background(Color(0xB3000000)).clickable(null, null) { onCancel?.invoke() }.focusProperties { canFocus = false })
     Box(Modifier.fillMaxSize().imePadding(), Alignment.Center) {
         Column(
-            Modifier.width(320.dp).background(Ink.panel, RoundedCornerShape(26.dp)).clickable(null, null) {}.focusProperties { canFocus = false }.padding(24.dp).keepsFocus(),
+            Modifier.width(320.dp).graphicsLayer { translationX = shake.value * density }.background(Ink.panel, RoundedCornerShape(26.dp)).clickable(null, null) {}.focusProperties { canFocus = false }.padding(24.dp).keepsFocus(),
             Arrangement.spacedBy(14.dp), Alignment.CenterHorizontally,
         ) {
             if (avatar != null) Avatar(avatar, 64.dp, photo = photo)
@@ -197,6 +230,27 @@ fun PasswordPad(title: String, avatar: Int?, check: (String) -> Boolean, onDone:
             }
         }
     }
+}
+
+/** One of the PIN's four dots: it pops as a digit fills it and fades back as one is taken away; red while the card shakes. */
+@Composable
+private fun PinDot(filled: Boolean, wrong: Boolean) {
+    val grow by androidx.compose.animation.core.animateFloatAsState(if (filled) 1.25f else 1f, androidx.compose.animation.core.spring(dampingRatio = .35f, stiffness = 900f))
+    val colour by androidx.compose.animation.animateColorAsState(if (filled) Ink.pandan else if (wrong) Ink.chili else Ink.line, androidx.compose.animation.core.tween(140))
+    Box(Modifier.size(14.dp).graphicsLayer { scaleX = grow; scaleY = grow }.background(colour, CircleShape))
+}
+
+/** A card's shake from side to side, in dp, each time [tries] goes up: a wrong PIN or password. Drawn only, so nothing under it moves.
+ *  On a phone it is felt too, a firm "no" (Reject), as a phone's own lock does, whether or not taps buzz. */
+@Composable
+private fun shaking(tries: Int): Animatable<Float, *> {
+    val x = remember { Animatable(0f) }
+    val haptic = androidx.compose.ui.platform.LocalHapticFeedback.current
+    LaunchedEffect(tries) {
+        if (tries > 0) haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.Reject)
+        if (tries > 0) x.animateTo(0f, keyframes { durationMillis = 460; 14f at 50; -12f at 130; 9f at 210; -6f at 290; 3f at 370 })
+    }
+    return x
 }
 
 private fun Room.swatch(dark: Boolean) = resolved(dark)
@@ -285,13 +339,13 @@ fun EditProfile(id: String?, nav: Nav) {
                 }
             } }
             item { Txt(tr("Profile picture"), type.row, Modifier.padding(top = 14.dp)) }
-            // One of the person's own: a photo, or a GIF that moves.
+            // One of the person's own: a photo that stands still (a GIF's first picture). What moves is earned in Frames.
             if (!store.platform.isTv) item { FlowRow(Modifier.padding(bottom = 6.dp), Arrangement.spacedBy(12.dp), Arrangement.spacedBy(10.dp)) {
-                Button(tr("Choose a photo or GIF")) {
+                Button(tr("Choose a photo")) {
                     val asked = store.platform.pickPicture { bytes -> scope.launch {
-                        val got = withContext(Dispatchers.Default) { choosePhoto(bytes)?.let { c -> store.keepPhoto(c.text)?.let { it to c.stillGif } } }
+                        val got = withContext(Dispatchers.Default) { choosePhoto(bytes)?.let { store.keepPhoto(it) } }
                         if (got == null) store.notice = tr("This picture can't be read")
-                        else { photo = got.first; if (got.second) store.notice = tr("This GIF is too big to move, so it stands still: one under {1} moves.", "300 KB") }
+                        else photo = got
                     } }
                     if (!asked) store.notice = tr("This device has nothing to choose a picture with")
                 }

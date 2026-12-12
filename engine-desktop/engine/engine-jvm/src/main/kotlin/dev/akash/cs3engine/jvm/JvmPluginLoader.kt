@@ -3,6 +3,7 @@ package dev.akash.cs3engine.jvm
 import android.content.res.Resources
 import dev.akash.cs3engine.PluginLoader
 import dev.akash.cs3engine.PreparedPlugin
+import dev.akash.cs3engine.stubs.DexLoading
 import dev.akash.cs3engine.stubs.FilePreferences
 import java.io.File
 import java.util.concurrent.ConcurrentHashMap
@@ -15,6 +16,24 @@ class JvmPluginLoader(private val cacheDir: File) : PluginLoader {
 
     // The framework classes extensions mention, made once for all of them (see FrameworkClassLoader).
     private val framework = FrameworkClassLoader(javaClass.classLoader)
+
+    private val dexLoaded get() = File(cacheDir.absoluteFile.parentFile, "dex-loaded")
+
+    init {
+        // Code an extension loads itself (dalvik.system's loaders): converted as a .cs3 is, under the loader it names.
+        // DEX given in memory is kept beside the conversions, not among them (Dex2Jar prunes what it doesn't know there).
+        DexLoading.install(object : DexLoading.Loader {
+            override fun load(dex: File, parent: ClassLoader): ClassLoader {
+                val conversion = Dex2Jar.convert(dex, cacheDir)
+                return PluginClassLoader(conversion.jar, dex, parent, conversion.interfaces)
+            }
+
+            override fun folder() = dexLoaded
+        })
+        // Kept until unused for a month (BaseDexClassLoader marks each as it is used).
+        val unused = System.currentTimeMillis() - 30L * 24 * 60 * 60 * 1000
+        dexLoaded.listFiles { file -> file.lastModified() < unused }?.forEach { it.delete() }
+    }
 
     override fun convert(file: File) {
         // Loads of one file at once: keep the result of the one that converted it, for its notes.

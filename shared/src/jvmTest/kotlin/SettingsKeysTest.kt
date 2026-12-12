@@ -1,0 +1,372 @@
+package com.streamlah
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.asSkiaBitmap
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.type
+import androidx.compose.ui.input.key.onKeyEvent
+import androidx.compose.ui.test.*
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.*
+import java.io.File
+import kotlin.test.*
+
+/**
+ * Settings with a remote and a keyboard alone: down the list at the side, into each page (right), down every line of it to its
+ * end, and back (Back) to the list on the same line; the focus never lost, never stuck, never somewhere else. Pictures: LOOKS=<folder>.
+ */
+@OptIn(ExperimentalTestApi::class)
+class SettingsKeysTest {
+    private val scope = CoroutineScope(Dispatchers.Unconfined)
+    /** A television, a computer's window or a phone, as Settings sees it. */
+    private class P(val real: DesktopPlatform, override val isTv: Boolean, override val hasWindow: Boolean, override val hasTouch: Boolean) : Platform by real {
+        override suspend fun read(name: String): String? = null
+        override suspend fun write(name: String, text: String) {}
+        // A television's remote, as on one: the focus always shows.
+        override val keyed get() = isTv
+        // Nothing goes out: the Network page asks the resolvers how fast they are.
+        override suspend fun send(url: String, headers: Map<String, String>, body: String?, method: String?) = Answer(503, ByteArray(0))
+        @Composable override fun BackHandler(enabled: Boolean, onBack: () -> Unit) = real.BackHandler(enabled, onBack)
+    }
+
+    private class Setup(val store: Store, val nav: Nav, val real: DesktopPlatform)
+
+    private fun ComposeUiTest.open(tv: Boolean, window: Boolean, w: Dp, h: Dp, lang: String = "en", content: @Composable (Nav) -> Unit): Setup {
+        val real = DesktopPlatform(File("/tmp/none"), File("/tmp/none"), scope)
+        val store = Store(P(real, tv, window, !tv && !window), scope); val nav = Nav()
+        runBlocking { store.start().join(); Lang.use(lang) }
+        setContent { CompositionLocalProvider(LocalStore provides store, LocalType provides rememberType(window), LocalWide provides (tv || w >= 720.dp), androidx.compose.ui.platform.LocalLayoutDirection provides if (Lang.rtl) androidx.compose.ui.unit.LayoutDirection.Rtl else androidx.compose.ui.unit.LayoutDirection.Ltr) {
+            // As the window does (Main.kt): an arrow nothing took moves the focus; Escape is Back.
+            val moves = androidx.compose.ui.platform.LocalFocusManager.current
+            Box(Modifier.size(w, h).background(Ink.base).onKeyEvent { e ->
+                if (e.type != androidx.compose.ui.input.key.KeyEventType.KeyDown) false
+                else if (e.key == Key.Escape) { real.back(); true }
+                else when (e.key) { Key.DirectionUp -> androidx.compose.ui.focus.FocusDirection.Up; Key.DirectionDown -> androidx.compose.ui.focus.FocusDirection.Down; Key.DirectionLeft -> androidx.compose.ui.focus.FocusDirection.Left; Key.DirectionRight -> androidx.compose.ui.focus.FocusDirection.Right; else -> null }
+                    ?.let { moves.moveFocus(it); true } ?: false
+            }) { content(nav) }
+        } }
+        repeat(6) { Thread.sleep(60); waitForIdle() }
+        return Setup(store, nav, real)
+    }
+
+    private fun ComposeUiTest.shot(name: String) {
+        System.getenv("LOOKS")?.let { dir -> File(dir).mkdirs(); File(dir, "$name.png").writeBytes(org.jetbrains.skia.Image.makeFromBitmap(onRoot().captureToImage().asSkiaBitmap()).encodeToData()!!.bytes) }
+    }
+
+    private fun ComposeUiTest.focused() = onAllNodes(isFocused()).fetchSemanticsNodes().firstOrNull()
+    private fun ComposeUiTest.press(k: Key) { onNode(isFocused()).performKeyInput { pressKey(k) }; repeat(3) { mainClock.advanceTimeBy(120); waitForIdle() } }
+    private fun ComposeUiTest.settle() = repeat(8) { Thread.sleep(40); mainClock.advanceTimeBy(100); waitForIdle() }
+
+    /** The pages the list at the side shows beside it. */
+    private val pages = setOf(Part.Sync, Part.Servers, Part.Player, Part.Manga, Part.Novels, Part.Live, Part.Downloads, Part.Services, Part.Trackers, Part.Watching, Part.Appearance, Part.Network, Part.Backup, Part.Advanced, Part.Licences)
+
+    @Test fun televisionWalksEverything() = runComposeUiTest { walk(tv = true) }
+    @Test fun keyboardWalksEverything() = runComposeUiTest { walk(tv = false) }
+
+    private fun ComposeUiTest.walk(tv: Boolean) {
+        val s = if (tv) open(tv = true, window = false, 960.dp, 540.dp) { SettingsScreen(it) } else open(tv = false, window = true, 1280.dp, 800.dp) { SettingsScreen(it) }
+        val edge = with(density) { (330.dp).toPx() }
+        waitUntil(timeoutMillis = 5000) { focused() != null }
+        val walked = LinkedHashSet<Part>()
+        var steps = 0
+        while (steps++ < 80) {
+            val at = focused() ?: fail("The focus was lost in the list")
+            assertTrue(at.boundsInRoot.left < edge, "The focus left the list")
+            val part = s.nav.pane
+            if (System.getenv("KEYS_SAY") != null) println("KEYS list at=" + at.config.getOrElse(androidx.compose.ui.semantics.SemanticsProperties.Text) { emptyList() }.joinToString() + " pane=$part setting=${s.nav.setting}")
+            if (part != null && part !in walked && part in pages && s.nav.setting == part.label) {
+                walked += part
+                // In: right, the page's first line.
+                press(Key.DirectionRight); settle()
+                val first = focused() ?: fail("Nothing took the focus in ${part.word}")
+                assertTrue(first.boundsInRoot.left >= edge, "Right didn't go into ${part.word}")
+                // Down to its end: always somewhere in the page, until it moves no more.
+                var was = first.id; var lines = 1
+                repeat(120) {
+                    press(Key.DirectionDown)
+                    val now = focused() ?: fail("The focus was lost in ${part.word}, after $lines lines")
+                    assertTrue(now.boundsInRoot.left >= edge, "Down left ${part.word} for the list")
+                    if (now.id == was) return@repeat
+                    was = now.id; lines++
+                }
+                // Back: to the list, on its line, the page still beside it.
+                s.real.back(); settle()
+                val back = focused() ?: fail("Back from ${part.word} lost the focus")
+                assertTrue(back.boundsInRoot.left < edge, "Back from ${part.word} didn't come to the list")
+                assertEquals(part, s.nav.pane, "Back from ${part.word} showed another page")
+                onNode(isFocused()).assert(hasText(part.label, substring = true))
+            }
+            val before = at.id
+            press(Key.DirectionDown)
+            if (focused()?.id == before) break
+        }
+        assertEquals(pages - Part.Space, walked.toSet(), "Pages the list didn't come to with the keys")
+    }
+
+    /** Opened over a page (one column, with the way back): down every line of it, the focus never lost. */
+    @Test fun oneColumnDown() = runComposeUiTest {
+        val s = open(tv = true, window = false, 960.dp, 540.dp) { SettingsScreen(it, back = true) }
+        waitUntil(timeoutMillis = 5000) { focused() != null }
+        var was = focused()!!.id; var lines = 1
+        repeat(80) {
+            press(Key.DirectionDown)
+            val now = focused() ?: fail("The focus was lost in Settings, after $lines lines")
+            if (now.id == was) return@repeat
+            was = now.id; lines++
+        }
+        assertTrue(lines >= 18, "Only $lines lines in Settings")
+        assertFalse(s.nav.paned, "Two panes over a page")
+    }
+
+    /** Each page on a TV, alone: its first line takes the focus, and down goes through every line of it to its end. */
+    @Test fun televisionPages() = runComposeUiTest {
+        val shown = mutableStateOf(Part.Sync)
+        open(tv = true, window = false, 960.dp, 540.dp) { nav -> key(shown.value) { SettingPage(shown.value, nav) } }
+        for (part in pages) {
+            runOnIdle { shown.value = part }; settle()
+            var was = (focused() ?: fail("Nothing took the focus in ${part.word}")).id; var lines = 1
+            repeat(120) {
+                press(Key.DirectionDown)
+                val now = focused() ?: fail("The focus was lost in ${part.word}, after $lines lines")
+                if (now.id == was) return@repeat
+                was = now.id; lines++
+            }
+            if (part == Part.Downloads || part == Part.Player) shot("settings-keys-tv-${part.word}")
+        }
+    }
+
+    @Test fun innerPageAndBack() = runComposeUiTest {
+        val s = open(tv = false, window = true, 1280.dp, 800.dp) { SettingsScreen(it) }
+        val edge = with(density) { (330.dp).toPx() }
+        waitUntil(timeoutMillis = 5000) { focused() != null }
+        runOnIdle { s.nav.pane = Part.Appearance; s.nav.setting = Part.Appearance.label }
+        settle()
+        press(Key.DirectionRight); settle()
+        // Down to Navigation bar, and in.
+        repeat(30) { if (onAllNodes(isFocused() and hasText(tr("Navigation bar"), substring = true)).fetchSemanticsNodes().isEmpty()) press(Key.DirectionDown) }
+        onNode(isFocused()).assert(hasText(tr("Navigation bar"), substring = true))
+        press(Key.DirectionCenter); settle()
+        assertEquals(listOf(Part.Tabs), s.nav.inner.toList())
+        assertTrue((focused() ?: fail("Nothing in focus on Navigation bar")).boundsInRoot.left >= edge)
+        shot("settings-keys-inner")
+        // Back: to Appearance, still in the page; again: to the list.
+        s.real.back(); settle()
+        assertTrue(s.nav.inner.isEmpty())
+        assertTrue((focused() ?: fail("Back from Navigation bar lost the focus")).boundsInRoot.left >= edge)
+        s.real.back(); settle()
+        assertTrue((focused() ?: fail("Back from Appearance lost the focus")).boundsInRoot.left < edge)
+    }
+
+    /** Installed (the extensions) beside the list as Settings' own pages are: shown as its line is come to, gone into with right, Back to its line. */
+    @Test fun extensionsBeside() = runComposeUiTest {
+        val s = open(tv = false, window = true, 1280.dp, 800.dp) { SettingsScreen(it) }
+        val edge = with(density) { (330.dp).toPx() }
+        waitUntil(timeoutMillis = 5000) { focused() != null }
+        repeat(30) { if (onAllNodes(isFocused() and hasText(tr("Installed"), substring = true)).fetchSemanticsNodes().isEmpty()) press(Key.DirectionDown) }
+        onNode(isFocused()).assert(hasText(tr("Installed"), substring = true))
+        settle()
+        assertEquals(tr("Installed"), s.nav.paneScreen?.first, "Installed isn't beside the list")
+        assertTrue(s.nav.stack.isEmpty(), "Installed opened over Settings")
+        assertTrue((focused() ?: fail("lost")).boundsInRoot.left < edge, "Showing Installed took the focus from the list")
+        press(Key.DirectionRight); settle()
+        assertTrue((focused() ?: fail("Nothing took the focus in Installed")).boundsInRoot.left >= edge, "Right didn't go into Installed")
+        shot("settings-keys-installed")
+        s.real.back(); settle()
+        onNode(isFocused()).assert(hasText(tr("Installed"), substring = true))
+    }
+
+    /** The Player's tabs beside the list: left goes back along them; only from the first, to the list. On a TV and on a computer. */
+    @Test fun playerTabsLeft() { for (tv in listOf(true, false)) runComposeUiTest {
+        val s = if (tv) open(tv = true, window = false, 960.dp, 540.dp) { SettingsScreen(it) } else open(tv = false, window = true, 1280.dp, 800.dp) { SettingsScreen(it) }
+        val edge = with(density) { (330.dp).toPx() }
+        waitUntil(timeoutMillis = 5000) { focused() != null }
+        repeat(30) { if (onAllNodes(isFocused() and hasText(Part.Player.label)).fetchSemanticsNodes().isEmpty()) press(Key.DirectionDown) }
+        settle(); press(Key.DirectionRight); settle()
+        onNode(isFocused()).assert(hasText(tr("Playing")))
+        press(Key.DirectionRight); onNode(isFocused()).assert(hasText(tr("Streams")))
+        press(Key.DirectionRight); onNode(isFocused()).assert(hasText(tr("Sound")))
+        press(Key.DirectionLeft); onNode(isFocused()).assert(hasText(tr("Streams")))
+        press(Key.DirectionLeft); onNode(isFocused()).assert(hasText(tr("Playing")))
+        assertTrue((focused() ?: fail("lost")).boundsInRoot.left >= edge, "Left along the tabs went to the list")
+        press(Key.DirectionLeft); settle()
+        assertTrue((focused() ?: fail("lost")).boundsInRoot.left < edge, "Left from the first tab didn't go to the list")
+        onNode(isFocused()).assert(hasText(Part.Player.label, substring = true))
+        assertEquals(Part.Player, s.nav.pane)
+    } }
+
+    /** A computer's mouse: pointing at a line of the list changes nothing; a click shows its page beside it. */
+    @Test fun clickNotHover() = runComposeUiTest {
+        val s = open(tv = false, window = true, 1280.dp, 800.dp) { SettingsScreen(it) }
+        waitUntil(timeoutMillis = 5000) { focused() != null }
+        val was = s.nav.pane
+        onAllNodes(hasScrollToNodeAction())[0].performScrollToNode(hasText(Part.Network.label)); settle()
+        val line = onAllNodesWithText(Part.Network.label)[0]
+        line.performMouseInput { moveTo(center) }; settle()
+        assertEquals(was, s.nav.pane, "Pointing at Network showed it")
+        line.performMouseInput { moveTo(center); click(center) }; settle()
+        assertEquals(Part.Network, s.nav.pane, "A click on Network didn't show it")
+    }
+
+    /** With a mouse: each page opened from a page beside the list (Navigation bar, Title page, Logs) opens there, with a way back to that page. */
+    @Test fun innerPagesByMouse() = runComposeUiTest {
+        val s = open(tv = false, window = true, 1280.dp, 800.dp) { SettingsScreen(it) }
+        waitUntil(timeoutMillis = 5000) { focused() != null }
+        for ((page, line, inner) in listOf(Triple(Part.Appearance, tr("Navigation bar"), Part.Tabs), Triple(Part.Appearance, tr("Title page"), Part.TitlePage), Triple(Part.Advanced, tr("Logs"), Part.Logs))) {
+            onAllNodes(hasScrollToNodeAction())[0].performScrollToNode(hasText(page.label)); settle()
+            onAllNodesWithText(page.label)[0].performClick(); settle()
+            assertEquals(page, s.nav.pane, "A click on ${page.word} didn't show it")
+            onAllNodes(hasScrollToNodeAction()).onLast().performScrollToNode(hasText(line, substring = true)); settle()
+            onAllNodes(hasText(line, substring = true) and hasClickAction()).onLast().performClick(); settle()
+            assertEquals(listOf(inner), s.nav.inner.toList(), "$line didn't open beside the list")
+            assertTrue(s.nav.stack.isEmpty(), "$line opened over Settings")
+            shot("settings-mouse-${inner.word}")
+            onNodeWithContentDescription(tr("Back")).performClick(); settle()
+            assertTrue(s.nav.inner.isEmpty(), "Back on $line didn't go back")
+            assertEquals(page, s.nav.pane)
+            onAllNodes(hasScrollToNodeAction()).onLast().performScrollToNode(hasText(line, substring = true)); settle()
+            onAllNodes(hasText(line, substring = true) and hasClickAction()).onLast().assertExists()
+        }
+    }
+
+    /**
+     * The whole app, as a computer's window: each page opened from a page of Settings (Navigation bar, Title page, Logs, IntroDB's key)
+     * opens beside the list with a click, and with Enter, and its way back goes back to that page. It once closed as it opened: the
+     * focus, back on the list's line, showed that line's page again.
+     */
+    @Test fun innerPagesInTheApp() = runComposeUiTest {
+        val s = open(tv = false, window = true, 1280.dp, 800.dp) { App(LocalStore.current) }
+        waitUntil(timeoutMillis = 8000) { NavHolder.nav != null && s.store.entered }
+        val nav = NavHolder.nav!!
+        runOnIdle { nav.tab = Tab.Settings }; settle()
+        data class Case(val page: Part, val line: String, val inner: Part, val tab: String? = null)
+        for (c in listOf(Case(Part.Appearance, tr("Navigation bar"), Part.Tabs), Case(Part.Appearance, tr("Title page"), Part.TitlePage), Case(Part.Advanced, tr("Logs"), Part.Logs), Case(Part.Player, tr("IntroDB key"), Part.Services, tr("Skipping")))) {
+            fun line() = onAllNodes(hasText(c.line, substring = true) and hasClickAction()).onLast()
+            fun showPage() {
+                onAllNodes(hasScrollToNodeAction())[0].performScrollToNode(hasText(c.page.label)); settle()
+                onAllNodesWithText(c.page.label)[0].performMouseInput { moveTo(center); click(center) }; settle()
+                assertEquals(c.page, nav.pane, "A click on ${c.page.word} didn't show it")
+                c.tab?.let { t -> onAllNodesWithText(t).onLast().performMouseInput { moveTo(center); click(center) }; settle() }
+                onAllNodes(hasScrollToNodeAction()).onLast().performScrollToNode(hasText(c.line, substring = true)); settle()
+            }
+            // The mouse, on the line inside the page's margins (one at the very edge is brought in as it is pressed, and the press slips off it).
+            showPage()
+            onAllNodes(hasScrollToNodeAction()).onLast().performMouseInput { moveTo(center); scroll(3f) }; settle()
+            line().performMouseInput { moveTo(center); click(center) }; settle()
+            assertEquals(listOf(c.inner), nav.inner.toList(), "A click on ${c.line} didn't open it")
+            assertTrue(nav.stack.isEmpty(), "${c.line} opened over Settings")
+            onAllNodesWithContentDescription(tr("Back")).onLast().performMouseInput { moveTo(center); click(center) }; settle()
+            assertTrue(nav.inner.isEmpty(), "Back from ${c.line} didn't go back"); assertEquals(c.page, nav.pane)
+            // The keys: Enter on it, the focus into it; Escape, back.
+            showPage()
+            line().requestFocus(); settle()
+            press(Key.Enter); settle()
+            assertEquals(listOf(c.inner), nav.inner.toList(), "Enter on ${c.line} didn't open it")
+            s.real.back(); settle()
+            assertTrue(nav.inner.isEmpty(), "Escape from ${c.line} didn't go back"); assertEquals(c.page, nav.pane)
+        }
+    }
+
+    @Test fun choiceKeepsLeftAndRight() = runComposeUiTest {
+        val s = open(tv = false, window = true, 1280.dp, 800.dp) { SettingsScreen(it) }
+        val edge = with(density) { (330.dp).toPx() }
+        waitUntil(timeoutMillis = 5000) { focused() != null }
+        runOnIdle { s.nav.pane = Part.Downloads; s.nav.setting = Part.Downloads.label }
+        settle(); press(Key.DirectionRight); settle()
+        repeat(10) { if (onAllNodes(isFocused() and hasText(tr("At once"), substring = true)).fetchSemanticsNodes().isEmpty()) press(Key.DirectionDown) }
+        onNode(isFocused()).assert(hasText(tr("At once"), substring = true))
+        val was = s.store.prefs.downloadsAtOnce
+        press(Key.DirectionRight); assertEquals(was + 1, s.store.prefs.downloadsAtOnce)
+        press(Key.DirectionLeft); press(Key.DirectionLeft); assertEquals(was - 1, s.store.prefs.downloadsAtOnce)
+        // Left on a choice changes it, never leaves the page; at its end, it stays there.
+        repeat(4) { press(Key.DirectionLeft) }
+        assertEquals(1, s.store.prefs.downloadsAtOnce)
+        assertTrue((focused() ?: fail("lost")).boundsInRoot.left >= edge, "Left on a choice went to the list")
+        // On an ordinary line, left goes to the list.
+        press(Key.DirectionUp); press(Key.DirectionLeft)
+        assertTrue((focused() ?: fail("lost")).boundsInRoot.left < edge, "Left on a line didn't go to the list")
+    }
+
+    /** Every page beside the list, whole, and the Player's tabs: pictures to look the whole of Settings over by (ALLPAGES=<folder>). */
+    @Test fun allPagesPictures() {
+        val dir = System.getenv("ALLPAGES") ?: return
+        fun ComposeUiTest.save(name: String) { File(dir).mkdirs(); File(dir, "$name.png").writeBytes(org.jetbrains.skia.Image.makeFromBitmap(onRoot().captureToImage().asSkiaBitmap()).encodeToData()!!.bytes) }
+        runDesktopComposeUiTest(1280, 2600) {
+            val s = open(tv = false, window = true, 1280.dp, 2600.dp) { n -> Box(Modifier.fillMaxSize()) { SettingsScreen(n); n.sheet?.let { SheetPanel(it, n, Modifier) } } }
+            for (part in Part.entries) {
+                runOnIdle { s.nav.inner.clear(); s.nav.paneScreen = null; s.nav.pane = part }; settle(); settle()
+                save(part.name)
+            }
+            runOnIdle { s.nav.pane = Part.Player }; settle()
+            for (tab in listOf("Streams", "Sound", "Subtitles", "Skipping")) {
+                onAllNodesWithText(tr(tab)).fetchSemanticsNodes().let { if (it.isNotEmpty()) onAllNodesWithText(tr(tab))[0].performClick() }
+                settle(); settle(); save("Player-$tab")
+            }
+            for (k in listOf(Kind.CloudStream to "Installed")) { runOnIdle { s.nav.paneScreen = k.second to Screen.Extensions(k.first) }; settle(); settle(); save(k.second) }
+            // A service's key, as it opens from its card.
+            runOnIdle { s.nav.paneScreen = null; s.nav.pane = Part.Services }; settle(); settle()
+            onAllNodesWithText("TMDB")[0].performClick(); settle(); settle(); save("key-TMDB")
+            onAllNodesWithText(tr("Close"))[0].performClick(); settle()
+            // A choice of one, in its sheet.
+            runOnIdle { s.nav.pane = Part.Appearance }; settle(); settle()
+            onAllNodesWithText(tr("Theme"))[0].performClick(); settle(); settle(); save("sheet-Theme")
+        }
+        runDesktopComposeUiTest(390, 2400) {
+            var page by mutableStateOf<Part?>(null)
+            open(tv = false, window = false, 390.dp, 2400.dp) { n -> Box(Modifier.fillMaxSize()) { val p = page; if (p == null) SettingsScreen(n) else SettingPage(p, n); n.sheet?.let { SheetPanel(it, n, Modifier) } } }
+            save("phone-list")
+            for (part in listOf(Part.Trackers, Part.Backup, Part.Network, Part.Sync, Part.Downloads, Part.Appearance, Part.Services)) { runOnIdle { page = part }; settle(); settle(); save("phone-${part.name}") }
+            onAllNodesWithText("TMDB")[0].performClick(); settle(); settle(); save("phone-key-TMDB")
+            onAllNodesWithText(tr("Close"))[0].performClick(); settle()
+            // A question, in its sheet.
+            onAllNodesWithText(tr("Find online"))[0].performClick(); settle(); settle(); save("phone-sheet-online")
+        }
+    }
+
+    /** Network's resolvers are tiles: in, the one in use has the focus; arrows go between them as they lie, OK chooses, Left from the first of a row goes to the list. */
+    @Test fun networkTiles() = listOf(true, false).forEach { tv -> runComposeUiTest {
+        val s = open(tv = tv, window = !tv, 1280.dp, 800.dp) { SettingsScreen(it) }
+        val edge = with(density) { (330.dp).toPx() }
+        waitUntil(timeoutMillis = 5000) { focused() != null }
+        runOnIdle { s.store.setPrefs { it.copy(dns = Resolver.Off) }; s.nav.pane = Part.Network; s.nav.setting = Part.Network.label }
+        settle(); press(Key.DirectionRight); settle()
+        fun on(text: String) = onNode(isFocused()).assert(hasText(text, substring = true))
+        on(tr("The system's"))
+        press(Key.DirectionRight); on("Cloudflare")
+        press(Key.Enter); assertEquals(Resolver.Cloudflare, s.store.prefs.dns, "OK on a tile didn't choose it ($tv)")
+        press(Key.DirectionDown); on("Quad9")
+        press(Key.DirectionRight); on(tr("Another address"))
+        press(Key.Enter); settle(); assertEquals(Resolver.Custom, s.store.prefs.dns)
+        // Its address under the tiles, and Up from the tiles to the test.
+        onNodeWithText("https://…/dns-query").assertExists()
+        press(Key.DirectionUp); press(Key.DirectionUp); on(tr("Test connection"))
+        press(Key.DirectionDown); press(Key.DirectionLeft)
+        assertTrue((focused() ?: fail("lost")).boundsInRoot.left >= edge, "Left between tiles went to the list ($tv)")
+        repeat(2) { if (onAllNodes(isFocused() and hasText(tr("The system's"), substring = true)).fetchSemanticsNodes().isEmpty()) press(Key.DirectionLeft) }
+        on(tr("The system's"))
+        press(Key.DirectionLeft)
+        assertTrue((focused() ?: fail("lost")).boundsInRoot.left < edge, "Left from a row's first tile didn't go to the list ($tv)")
+        shot("network-${if (tv) "tv" else "computer"}")
+    } }
+
+    /** Home rows on a TV: OK picks a row up, Down carries it, OK puts it down; Up and Down are the page's own again after. */
+    @Test fun homeRowsRemote() = runComposeUiTest {
+        val s = open(tv = true, window = false, 1280.dp, 800.dp) { SettingPage(Part.HomeRows, it) }
+        waitUntil(timeoutMillis = 5000) { focused() != null }
+        settle()
+        onNode(isFocused()).assert(hasText(tr("Friends here now"), substring = true))
+        press(Key.Enter); settle()
+        onNodeWithText(tr("Up and down to move it, OK to put it down")).assertExists()
+        press(Key.DirectionDown); settle(); press(Key.Enter); settle()
+        assertEquals(listOf(HomePart.Live, HomePart.Friends), s.store.prefs.homeOrder().take(2), "OK, Down, OK didn't move the first row down")
+        onNode(isFocused()).assert(hasText(tr("Friends here now"), substring = true))
+        press(Key.DirectionDown); settle()
+        onNode(isFocused()).assert(hasText(tr("Keep watching"), substring = true))
+        assertEquals(HomePart.Friends, s.store.prefs.homeOrder()[1], "Down moved a row after it was put down")
+    }
+
+}

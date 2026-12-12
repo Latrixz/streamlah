@@ -14,6 +14,7 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.PathParser
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -23,26 +24,63 @@ import com.streamlah.res.*
 import org.jetbrains.compose.resources.Font
 
 object Ink {
-    private var room by mutableStateOf(Room.Ink)
-    private var accent by mutableStateOf(Accent.Lime)
+    /** The colours in use: a theme's, or the person's own ([Prefs.theme]). */
+    private var pal by mutableStateOf(Room.Ink.palette(Accent.Lime))
+    /** [Room.Glass]: its cards let the lights through by themselves. */
+    private var isGlass by mutableStateOf(false)
+    private var panelColour by mutableStateOf(Color(Room.Ink.panel))
+    private var onColour by mutableStateOf(Color(0xFF0B0C0F))
     /** [night]: over a video it is dark, whatever is set. */
-    fun use(p: Prefs, dark: Boolean = true, night: Boolean = false) { room = p.room.resolved(dark).let { if (night && it.light) Room.Ink else it }; accent = p.accent }
-    val light get() = room.light
-    val base get() = Color(room.base)
-    val raised get() = Color(room.raised)
+    private var bright by mutableStateOf(false)
+    /** Nothing see-through: glass's cards are as solid as what lies over a page. */
+    var solid by mutableStateOf(false); private set
+    /** [Prefs.glassy]: this theme as glass. */
+    private var frosted by mutableStateOf(false)
+    /** [day]: by the clock, where [Prefs.timed] (light by day, the chosen dark theme or Dark at night). */
+    fun use(p: Prefs, dark: Boolean = true, night: Boolean = false, day: Boolean = !dark) {
+        val own = p.theme?.takeIf { p.room == Room.Custom }?.palette()
+        fun lit(r: Room) = if (r == Room.Custom) own?.light == true else r.light
+        val set = if (p.room == Room.Custom && own == null) Room.Ink else p.room
+        val chosen = if (!p.timed) set.resolved(dark) else if (day) (if (lit(set)) set else Room.Light) else (if (set == Room.System || lit(set)) Room.Ink else set)
+        val room = if (night && lit(chosen)) Room.Ink else chosen
+        val now = if (room == Room.Custom && own != null) own else room.palette(p.accent)
+        pal = now; isGlass = room.glass; panelColour = if (room == Room.Custom) now.raised else Color(room.panel)
+        onColour = if (room == Room.Custom) (if (luma(now.accent) > .3f) Color(0xFF0B0C0F) else Color.White) else if (room.light) Color.White else Color(0xFF0B0C0F)
+        bright = p.contrast; solid = p.solid; frosted = p.glassy
+    }
+    val light get() = pal.light
+    val base get() = pal.base
+    /** Another theme as glass: its cards white let through, the lights beneath showing. */
+    private val frost get() = frosted && !isGlass && !solid
+    val raised get() = when { frost -> Color.White.copy(alpha = if (light) .55f else .11f); solid && isGlass -> panelColour; else -> pal.raised }
     /** Over a page: never see-through. */
-    val panel get() = Color(room.panel)
-    val glass get() = room.glass
-    val line get() = Color(room.line)
-    val ivory get() = Color(room.text)
-    val mute get() = Color(room.mute)
-    val pandan get() = Color(if (room.light) accent.deep else accent.argb)
+    val panel get() = panelColour
+    val glass get() = (isGlass || frosted) && !solid
+    /** The two lights the glass is over, besides [pandan]: of the theme's own colour, so Forest stays green and Coffee brown. */
+    val lights get() = pal.glowA to pal.glowB
+    val line get() = (if (frost && !light) Color(0x38FFFFFF) else pal.line).let { if (bright) mix(it, pal.text, if (light) .3f else .22f) else it }
+    val ivory get() = pal.text
+    val mute get() = pal.mute.let { if (bright) mix(it, pal.text, .55f) else it }
+    private fun mix(a: Color, b: Color, k: Float) = Color(a.red + (b.red - a.red) * k, a.green + (b.green - a.green) * k, a.blue + (b.blue - a.blue) * k, maxOf(a.alpha, .9f))
+    val pandan get() = pal.accent
     /** What is written on [pandan]. */
-    val on get() = if (room.light) Color.White else Color(0xFF0B0C0F)
-    val chili get() = if (room.light) Color(0xFFC0392B) else Color(0xFFFF6A4D)
+    val on get() = onColour
+    val chili get() = if (light) Color(0xFFC0392B) else Color(0xFFFF6A4D)
 }
 
-/** What a page lies on: its colour, or in [Room.Glass] soft lights of colour for the glass to be over. Opaque either way. */
+/** A ready-made theme's colours, with [accent]; the lights its glass is over of its own colour. */
+fun Room.palette(accent: Accent): Palette {
+    val (a, b) = when (this) {
+        Room.Navy -> 0x5C3D6CFF to 0x42307EC8; Room.Plum -> 0x5CA04DC8 to 0x42C84D8A
+        Room.Forest -> 0x5C2E9E62 to 0x4256A83A; Room.Coffee -> 0x5CB0743A to 0x42A8552E
+        Room.Ink, Room.Custom -> 0x4D6A7590 to 0x3A4A6A80; Room.Black -> 0x386A7590 to 0x2A4A6A80
+        Room.Light -> 0x4D8AA8FF to 0x3AFFC870; Room.Pink -> 0x5CFF8FC0 to 0x42C890FF
+        else -> 0x5C7B5CFF to 0x4200A6C8
+    }
+    return Palette(Color(base), Color(raised), Color(line), Color(text), Color(mute), Color(if (light) accent.deep else accent.argb), light, Color(a), Color(b))
+}
+
+/** What a page lies on: its colour, or as glass ([Room.Glass], [Prefs.glassy]) soft lights of colour for the glass to be over. Opaque either way. */
 fun Modifier.ground(): Modifier = if (!Ink.glass) background(Ink.base) else drawBehind { glassLight() }
 
 fun DrawScope.glassLight() {
@@ -50,12 +88,14 @@ fun DrawScope.glassLight() {
     val w = size.width; val h = size.height; val r = maxOf(w, h)
     fun glow(c: Color, x: Float, y: Float, k: Float) = drawRect(Brush.radialGradient(listOf(c, c.copy(alpha = 0f)), Offset(x, y), r * k))
     glow(Ink.pandan.copy(alpha = .26f), w * .1f, h * .04f, .62f)
-    glow(Color(0x5C7B5CFF), w * .96f, h * .32f, .72f)
-    glow(Color(0x4200A6C8), w * .28f, h * 1.02f, .7f)
+    val (right, low) = Ink.lights
+    glow(right, w * .96f, h * .32f, .72f)
+    glow(low, w * .28f, h * 1.02f, .7f)
 }
 
 /** Frosted glass: the colour of the room, thick enough that words beneath don't read through (nothing is blurred), lit along its top edge. */
 fun Modifier.glassy(shape: androidx.compose.ui.graphics.Shape): Modifier {
+    if (Ink.solid) return background(Ink.panel, shape).border(1.dp, Ink.line, shape)
     val l = Ink.light
     return background(Ink.base.copy(alpha = if (l) .8f else .78f), shape)
         .background(Brush.verticalGradient(listOf(Color.White.copy(alpha = if (l) .5f else .14f), Color.White.copy(alpha = if (l) .2f else .04f))), shape)
@@ -78,18 +118,93 @@ val LocalStore = staticCompositionLocalOf<Store> { error("no store") }
 val LocalWide = staticCompositionLocalOf { false }
 
 @Composable
-fun rememberType(big: Boolean = false): Type {
-    val display = FontFamily(Font(Res.font.display_bold, FontWeight.Bold))
-    val body = FontFamily(Font(Res.font.body_400, FontWeight.Normal), Font(Res.font.body_600, FontWeight.SemiBold))
+fun rememberType(big: Boolean = false, letters: AppLetters = AppLetters.Own): Type {
+    val ownDisplay = FontFamily(Font(Res.font.display_bold, FontWeight.Bold))
+    val ownBody = FontFamily(Font(Res.font.body_400, FontWeight.Normal), Font(Res.font.body_600, FontWeight.SemiBold))
+    val (display, body) = when (letters) {
+        AppLetters.Own -> ownDisplay to ownBody
+        AppLetters.Device -> FontFamily.Default to FontFamily.Default
+        AppLetters.Serif -> FontFamily.Serif to FontFamily.Serif
+        else -> lettersOf(letters) ?: (ownDisplay to ownBody)
+    }
     val ivory = Ink.ivory; val mute = Ink.mute
     // Chinese, Japanese and Korean share characters that each draws its own way.
     val code = Lang.code
     return remember(display, body, ivory, mute, code, big) { Type(display, body, ivory, mute, if (code == "en") null else androidx.compose.ui.text.intl.LocaleList(when (code) { "zh" -> "zh-Hans"; else -> code }), big) }
 }
 
+/** The fancy letters: titles and the rest. Nunito, Oswald (titles, StreamLah's for the rest), Patrick Hand and Pixelify Sans, all under the OFL. */
+@Composable
+fun lettersOf(letters: AppLetters): Pair<FontFamily, FontFamily>? = when (letters) {
+    AppLetters.Rounded -> FontFamily(Font(Res.font.rounded_bold, FontWeight.Bold)) to FontFamily(Font(Res.font.rounded_400, FontWeight.Normal), Font(Res.font.rounded_600, FontWeight.SemiBold), Font(Res.font.rounded_bold, FontWeight.Bold))
+    AppLetters.Condensed -> FontFamily(Font(Res.font.condensed_bold, FontWeight.Bold)) to FontFamily(Font(Res.font.body_400, FontWeight.Normal), Font(Res.font.body_600, FontWeight.SemiBold))
+    AppLetters.Hand -> FontFamily(Font(Res.font.hand_400, FontWeight.Bold)) to FontFamily(Font(Res.font.hand_400, FontWeight.Normal), Font(Res.font.hand_400, FontWeight.SemiBold))
+    AppLetters.Pixel -> FontFamily(Font(Res.font.pixel_bold, FontWeight.Bold)) to FontFamily(Font(Res.font.pixel_400, FontWeight.Normal), Font(Res.font.pixel_600, FontWeight.SemiBold), Font(Res.font.pixel_bold, FontWeight.Bold))
+    else -> null
+}
+
 @Composable
 fun Txt(text: String, style: TextStyle, modifier: Modifier = Modifier, maxLines: Int = 1) =
     BasicText(text, modifier, style, overflow = TextOverflow.Ellipsis, maxLines = maxLines)
+
+@Composable
+fun Txt(text: androidx.compose.ui.text.AnnotatedString, style: TextStyle, modifier: Modifier = Modifier, maxLines: Int = 1) =
+    BasicText(text, modifier, style, overflow = TextOverflow.Ellipsis, maxLines = maxLines)
+
+private val htmlMark = Regex("<\\s*/?[a-zA-Z][^>]*>|&#?[a-zA-Z0-9]+;")
+private val htmlTag = Regex("<\\s*(/?)\\s*([a-zA-Z][a-zA-Z0-9]*)[^>]*>|<!--.*?-->", RegexOption.DOT_MATCHES_ALL)
+
+/**
+ * A title's or episode's story as its source wrote it. HTML (LiveSports' "Category: Cricket<br>Event: …") shows as a browser shows it:
+ * each <br> a new line, a paragraph or heading set apart by a blank line, a list's items each on a line with a bullet, bold, italic
+ * and underlined as written, spaces and the source's own line breaks run together, entities read, scripts and styles left out.
+ * Plain text shows as it is, its own lines kept.
+ */
+fun story(s: String): androidx.compose.ui.text.AnnotatedString {
+    val t = s.trim()
+    if (!htmlMark.containsMatchIn(t)) return androidx.compose.ui.text.AnnotatedString(t)
+    val out = androidx.compose.ui.text.AnnotatedString.Builder()
+    val text = StringBuilder()
+    var bold = 0; var italic = 0; var under = 0; var hidden = 0
+    fun breaks(n: Int) {
+        if (text.isEmpty()) return
+        var have = 0
+        while (have < text.length && text[text.length - 1 - have] == '\n') have++
+        repeat(n - have) { text.append('\n'); out.append('\n') }
+    }
+    fun words(raw: String) {
+        if (hidden > 0) return
+        var w = entities(raw.replace(Regex("[ \\t\\r\\n\\f]+"), " "))
+        if (text.isEmpty() || text.last() == '\n' || text.last() == ' ') w = w.trimStart(' ')
+        if (w.isEmpty()) return
+        text.append(w)
+        if (bold + italic + under == 0) out.append(w)
+        else out.withStyle(androidx.compose.ui.text.SpanStyle(fontWeight = if (bold > 0) FontWeight.Bold else null,
+            fontStyle = if (italic > 0) androidx.compose.ui.text.font.FontStyle.Italic else null,
+            textDecoration = if (under > 0) androidx.compose.ui.text.style.TextDecoration.Underline else null)) { append(w) }
+    }
+    var at = 0
+    for (m in htmlTag.findAll(t)) {
+        words(t.substring(at, m.range.first)); at = m.range.last + 1
+        val name = m.groupValues[2].lowercase(); if (name.isEmpty()) continue
+        val d = if (m.groupValues[1] == "/") -1 else if (m.value.endsWith("/>")) 0 else 1
+        when (name) {
+            "br" -> if (hidden == 0) { text.append('\n'); out.append('\n') }
+            "b", "strong" -> bold = (bold + d).coerceAtLeast(0)
+            "i", "em", "cite" -> italic = (italic + d).coerceAtLeast(0)
+            "u", "ins" -> under = (under + d).coerceAtLeast(0)
+            "script", "style" -> hidden = (hidden + d).coerceAtLeast(0)
+            "p", "h1", "h2", "h3", "h4", "h5", "h6", "blockquote", "ul", "ol", "table" -> breaks(2)
+            "li" -> { breaks(1); if (d > 0 && hidden == 0) { text.append("• "); out.append("• ") } }
+            "div", "tr", "dt", "dd", "hr" -> breaks(1)
+        }
+    }
+    words(t.substring(at))
+    val a = out.toAnnotatedString()
+    var end = a.length
+    while (end > 0 && a.text[end - 1].isWhitespace()) end--
+    return if (end == 0) androidx.compose.ui.text.AnnotatedString(plainPlot(t)) else a.subSequence(0, end)
+}
 
 object Icons {
     /** Hugeicons' free set (MIT, its notice in MIT-Hugeicons.txt; https://hugeicons.com), Stroke Rounded: lines 1.5 wide on a 24 grid with round ends,
@@ -102,6 +217,10 @@ object Icons {
     val book = huge("M7.99978 3.5H6.60021C4.43183 3.5 3.34764 3.5 2.67399 4.17362C2.00034 4.84724 2.00029 5.93144 2.00021 8.09982L2 13.3998C1.99992 15.5684 1.99987 16.6526 2.67353 17.3263C3.34719 18 4.43146 18 6.6 18H8.95042C10.4329 18 11.7092 19.0464 11.9999 20.5V5.5C11.0556 4.24097 9.99989 3.5 7.99978 3.5Z", "M16.0001 3.5H17.3997C19.5681 3.5 20.6523 3.5 21.3259 4.17362C21.9996 4.84724 21.9996 5.93144 21.9997 8.09982L21.9999 13.3998C22 15.5684 22 16.6526 21.3264 17.3263C20.6527 18 19.5684 18 17.3999 18H15.0495C13.567 18 12.2907 19.0464 12 20.5V5.5C12.9443 4.24097 14 3.5 16.0001 3.5Z") // BookOpen01
     val pulse = huge("M2 12H6L7.5 8L9.5 15L13 6L15.5 18L18 12H22") // Pulse01
     val home = huge("M3 11.9896V14.5C3 17.7998 3 19.4497 4.02513 20.4749C5.05025 21.5 6.70017 21.5 10 21.5H14C17.2998 21.5 18.9497 21.5 19.9749 20.4749C21 19.4497 21 17.7998 21 14.5V11.9896C21 10.3083 21 9.46773 20.6441 8.74005C20.2882 8.01237 19.6247 7.49628 18.2976 6.46411L16.2976 4.90855C14.2331 3.30285 13.2009 2.5 12 2.5C10.7991 2.5 9.76689 3.30285 7.70242 4.90855L5.70241 6.46411C4.37533 7.49628 3.71179 8.01237 3.3559 8.74005C3 9.46773 3 10.3083 3 11.9896Z", "M9.5 18.5V15C9.5 14.2548 9.5 13.8822 9.6148 13.5859C9.78752 13.14 10.14 12.7875 10.5859 12.6148C10.8822 12.5 11.2548 12.5 12 12.5C12.7452 12.5 13.1178 12.5 13.4141 12.6148C13.86 12.7875 14.2125 13.14 14.3852 13.5859C14.5 13.8822 14.5 14.2548 14.5 15V18.5") // Home05
+    /** Three corners of a QR code, and a few of its dots (drawn here in Hugeicons' way). */
+    val qr = huge("M3 6.5C3 4.85 3 4.03 3.51 3.51C4.03 3 4.85 3 6.5 3C8.15 3 8.96 3 9.49 3.51C10 4.03 10 4.85 10 6.5C10 8.15 10 8.96 9.49 9.49C8.96 10 8.15 10 6.5 10C4.85 10 4.03 10 3.51 9.49C3 8.96 3 8.15 3 6.5Z", "M14 6.5C14 4.85 14 4.03 14.51 3.51C15.03 3 15.85 3 17.5 3C19.15 3 19.97 3 20.49 3.51C21 4.03 21 4.85 21 6.5C21 8.15 21 8.96 20.49 9.49C19.97 10 19.15 10 17.5 10C15.85 10 15.03 10 14.51 9.49C14 8.96 14 8.15 14 6.5Z", "M3 17.5C3 15.85 3 15.03 3.51 14.51C4.03 14 4.85 14 6.5 14C8.15 14 8.96 14 9.49 14.51C10 15.03 10 15.85 10 17.5C10 19.15 10 19.97 9.49 20.49C8.96 21 8.15 21 6.5 21C4.85 21 4.03 21 3.51 20.49C3 19.97 3 19.15 3 17.5Z", "M14 14H17V17", "M21 14V14.01", "M17 21H21V17", "M14 21V21.01", "M6.5 6.5V6.51", "M17.5 6.5V6.51", "M6.5 17.5V17.51")
+    /** Two links of a chain (drawn here in Hugeicons' way). */
+    val link = huge("M9.5 14.5L14.5 9.5", "M16.85 13.75L19.1 11.5C20.94 9.66 20.94 6.68 19.1 4.85C17.27 3.02 14.29 3.02 12.46 4.85L10.25 7.1", "M13.75 16.9L11.54 19.15C9.71 20.98 6.73 20.98 4.9 19.15C3.06 17.32 3.06 14.34 4.9 12.5L7.15 10.25")
     val search = huge("M17 17L21 21", "M19 11C19 6.58172 15.4183 3 11 3C6.58172 3 3 6.58172 3 11C3 15.4183 6.58172 19 11 19C15.4183 19 19 15.4183 19 11Z") // Search01
     val library = huge("M4.5 18.212V8.23515C4.5 5.53157 4.5 4.17979 5.32376 3.33989C6.14752 2.5 7.47335 2.5 10.125 2.5H13.875C16.5267 2.5 17.8525 2.5 18.6762 3.33989C19.5 4.17979 19.5 5.53158 19.5 8.23515V18.212C19.5 20.1274 19.5 21.0852 18.8987 21.4076C18.2975 21.7301 17.5234 21.1875 15.9753 20.1024L14.1245 18.805C13.0964 18.0843 12.5824 17.724 12 17.724C11.4176 17.724 10.9036 18.0843 9.87552 18.805L8.02469 20.1024C6.47657 21.1875 5.70252 21.7301 5.10126 21.4076C4.5 21.0852 4.5 20.1274 4.5 18.212Z", "M10 7H14") // Bookmark02
     val sources = huge("M17.25 3V10.5M21 6.75L13.5 6.75", "M13.6903 19.4567C13.5 18.9973 13.5 18.4149 13.5 17.25C13.5 16.0851 13.5 15.5027 13.6903 15.0433C13.944 14.4307 14.4307 13.944 15.0433 13.6903C15.5027 13.5 16.0851 13.5 17.25 13.5C18.4149 13.5 18.9973 13.5 19.4567 13.6903C20.0693 13.944 20.556 14.4307 20.8097 15.0433C21 15.5027 21 16.0851 21 17.25C21 18.4149 21 18.9973 20.8097 19.4567C20.556 20.0693 20.0693 20.556 19.4567 20.8097C18.9973 21 18.4149 21 17.25 21C16.0851 21 15.5027 21 15.0433 20.8097C14.4307 20.556 13.944 20.0693 13.6903 19.4567Z", "M3.1903 19.4567C3 18.9973 3 18.4149 3 17.25C3 16.0851 3 15.5027 3.1903 15.0433C3.44404 14.4307 3.93072 13.944 4.54329 13.6903C5.00272 13.5 5.58515 13.5 6.75 13.5C7.91485 13.5 8.49728 13.5 8.95671 13.6903C9.56928 13.944 10.056 14.4307 10.3097 15.0433C10.5 15.5027 10.5 16.0851 10.5 17.25C10.5 18.4149 10.5 18.9973 10.3097 19.4567C10.056 20.0693 9.56928 20.556 8.95671 20.8097C8.49728 21 7.91485 21 6.75 21C5.58515 21 5.00272 21 4.54329 20.8097C3.93072 20.556 3.44404 20.0693 3.1903 19.4567Z", "M3.1903 8.95671C3 8.49728 3 7.91485 3 6.75C3 5.58515 3 5.00272 3.1903 4.54329C3.44404 3.93072 3.93072 3.44404 4.54329 3.1903C5.00272 3 5.58515 3 6.75 3C7.91485 3 8.49728 3 8.95671 3.1903C9.56928 3.44404 10.056 3.93072 10.3097 4.54329C10.5 5.00272 10.5 5.58515 10.5 6.75C10.5 7.91485 10.5 8.49728 10.3097 8.95671C10.056 9.56928 9.56928 10.056 8.95671 10.3097C8.49728 10.5 7.91485 10.5 6.75 10.5C5.58515 10.5 5.00272 10.5 4.54329 10.3097C3.93072 10.056 3.44404 9.56928 3.1903 8.95671Z") // DashboardSquareAdd
@@ -151,6 +270,9 @@ object Icons {
     val server = huge("M1.99219 7.99988C1.99219 6.11426 1.99219 5.17145 2.57797 4.58566C3.16376 3.99988 4.10657 3.99988 5.99219 3.99988H17.9922C19.8778 3.99988 20.8206 3.99988 21.4064 4.58566C21.9922 5.17145 21.9922 6.11426 21.9922 7.99988C21.9922 9.8855 21.9922 10.8283 21.4064 11.4141C20.8206 11.9999 19.8778 11.9999 17.9922 11.9999H5.99219C4.10657 11.9999 3.16376 11.9999 2.57797 11.4141C1.99219 10.8283 1.99219 9.8855 1.99219 7.99988Z", "M1.99219 16C1.99219 14.1143 1.99219 13.1714 2.57798 12.5856C3.16378 11.9998 4.10659 11.9999 5.99223 11.9999L17.9922 12C19.8778 12 20.8206 12 21.4064 12.5858C21.9922 13.1716 21.9922 14.1144 21.9922 16C21.9922 17.8857 21.9922 18.8285 21.4064 19.4143C20.8206 20.0001 19.8778 20.0001 17.9922 20.0001H5.99219C4.10657 20.0001 3.16376 20.0001 2.57797 19.4143C1.99219 18.8285 1.99219 17.8857 1.99219 16Z", "M6.11719 7.99988H5.99219M6.24219 7.99988C6.24219 8.13795 6.13026 8.24988 5.99219 8.24988C5.85412 8.24988 5.74219 8.13795 5.74219 7.99988C5.74219 7.86181 5.85412 7.74988 5.99219 7.74988C6.13026 7.74988 6.24219 7.86181 6.24219 7.99988Z", "M6.11719 15.9999H5.99219M6.24219 15.9999C6.24219 16.1379 6.13026 16.2499 5.99219 16.2499C5.85412 16.2499 5.74219 16.1379 5.74219 15.9999C5.74219 15.8618 5.85412 15.7499 5.99219 15.7499C6.13026 15.7499 6.24219 15.8618 6.24219 15.9999Z", "M10.1172 7.99988H9.99219M10.2422 7.99988C10.2422 8.13795 10.1303 8.24988 9.99219 8.24988C9.85412 8.24988 9.74219 8.13795 9.74219 7.99988C9.74219 7.86181 9.85412 7.74988 9.99219 7.74988C10.1303 7.74988 10.2422 7.86181 10.2422 7.99988Z", "M10.1172 15.9999H9.99219M10.2422 15.9999C10.2422 16.1379 10.1303 16.2499 9.99219 16.2499C9.85412 16.2499 9.74219 16.1379 9.74219 15.9999C9.74219 15.8618 9.85412 15.7499 9.99219 15.7499C10.1303 15.7499 10.2422 15.8618 10.2422 15.9999Z") // Server
     val key = huge("M15.5 14.5C18.8137 14.5 21.5 11.8137 21.5 8.5C21.5 5.18629 18.8137 2.5 15.5 2.5C12.1863 2.5 9.5 5.18629 9.5 8.5C9.5 9.38041 9.68962 10.2165 10.0303 10.9697L2.5 18.5V21.5H5.5V19.5H7.5V17.5H9.5L13.0303 13.9697C13.7835 14.3104 14.6196 14.5 15.5 14.5Z", "M17.5 6.5L16.5 7.5") // Key01
     val palette = huge("M22 12C22 6.47715 17.5228 2 12 2C6.47715 2 2 6.47715 2 12C2 17.5228 6.47715 22 12 22C12.8417 22 14 22.1163 14 21C14 20.391 13.6832 19.9212 13.3686 19.4544C12.9082 18.7715 12.4523 18.0953 13 17C13.6667 15.6667 14.7778 15.6667 16.4815 15.6667C17.3334 15.6667 18.3334 15.6667 19.5 15.5C21.601 15.1999 22 13.9084 22 12Z", "M8 8.5a1.5 1.5 0 1 0 3 0a1.5 1.5 0 1 0 -3 0z", "M15 9.5a1.5 1.5 0 1 0 3 0a1.5 1.5 0 1 0 -3 0z", "M7.125 15H7M7.25 15C7.25 15.1381 7.13807 15.25 7 15.25C6.86193 15.25 6.75 15.1381 6.75 15C6.75 14.8619 6.86193 14.75 7 14.75C7.13807 14.75 7.25 14.8619 7.25 15Z") // PaintBoard
+    /** Two sheets, one over the other (drawn here in Hugeicons' way). */
+    val copy = huge("M9 15C9 12.17 9 10.76 9.88 9.88C10.76 9 12.17 9 15 9H16C18.83 9 20.24 9 21.12 9.88C22 10.76 22 12.17 22 15V16C22 18.83 22 20.24 21.12 21.12C20.24 22 18.83 22 16 22H15C12.17 22 10.76 22 9.88 21.12C9 20.24 9 18.83 9 16V15Z",
+        "M15 9V8C15 5.17 15 3.76 14.12 2.88C13.24 2 11.83 2 9 2H8C5.17 2 3.76 2 2.88 2.88C2 3.76 2 5.17 2 8V9C2 11.83 2 13.24 2.88 14.12C3.76 15 5.17 15 8 15H9")
     val globe = huge("M2 12a10 10 0 1 0 20 0a10 10 0 1 0 -20 0z", "M8 12C8 18 12 22 12 22C12 22 16 18 16 12C16 6 12 2 12 2C12 2 8 6 8 12Z", "M21 15H3", "M21 9H3") // Globe02
     val picture = huge("M6 7.5a1.5 1.5 0 1 0 3 0a1.5 1.5 0 1 0 -3 0z", "M2.5 12C2.5 7.52166 2.5 5.28249 3.89124 3.89124C5.28249 2.5 7.52166 2.5 12 2.5C16.4783 2.5 18.7175 2.5 20.1088 3.89124C21.5 5.28249 21.5 7.52166 21.5 12C21.5 16.4783 21.5 18.7175 20.1088 20.1088C18.7175 21.5 16.4783 21.5 12 21.5C7.52166 21.5 5.28249 21.5 3.89124 20.1088C2.5 18.7175 2.5 16.4783 2.5 12Z", "M5 21C9.37246 15.775 14.2741 8.88406 21.4975 13.5424") // Image01
     val box = huge("M4.5 8H19.5C19.9647 8 20.197 8 20.3902 7.96157C21.1836 7.80376 21.8038 7.18356 21.9616 6.39018C22 6.19698 22 5.96466 22 5.5C22 5.03534 22 4.80302 21.9616 4.60982C21.8038 3.81644 21.1836 3.19624 20.3902 3.03843C20.197 3 19.9647 3 19.5 3H4.5C4.03534 3 3.80302 3 3.60982 3.03843C2.81644 3.19624 2.19624 3.81644 2.03843 4.60982C2 4.80302 2 5.03534 2 5.5C2 5.96466 2 6.19698 2.03843 6.39018C2.19624 7.18356 2.81644 7.80376 3.60982 7.96157C3.80302 8 4.03534 8 4.5 8Z", "M14 12H10", "M3.5 8H20.5L19.9261 15.4602C19.724 18.0883 19.6229 19.4023 18.7603 20.2012C17.8976 21 16.5797 21 13.9438 21H10.0562C7.42032 21 6.10239 21 5.23974 20.2012C4.3771 19.4023 4.27602 18.0883 4.07386 15.4602L3.5 8Z") // Archive

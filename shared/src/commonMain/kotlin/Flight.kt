@@ -65,5 +65,5 @@ fun FlyingAvatar(nav: Nav) {
         val leaving = !there && nav.settings.firstVisibleItemIndex <= 2
         alpha = if (f.away || f.at.value == 1f && !f.lineHere && leaving && f.line != null && f.corner != null ||f.at.value == 0f && !f.cornerHere && there && f.corner != null && f.line != null) 1f else 0f
         transformOrigin = TransformOrigin(0f, 0f); scaleX = s; scaleY = s
-    }) { Avatar(store.profile, 44.dp) }
+    }) { Avatar(store.profile, 44.dp, moving = true, own = true) }
 }

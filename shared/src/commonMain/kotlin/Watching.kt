@@ -8,6 +8,13 @@ private const val MONTH_MS = 30L * 24 * 60 * 60 * 1000
 val Episode.id get() = if (number != null) "${season ?: 1}:$number" else "d${data.hashCode()}"
 
 /** "S2 E13", "E13" for a show without seasons, or nothing. */
+/** The way to a title's page, said by what is on it: its episodes, its chapters, or (a film, or what it is isn't known) its details. */
+fun detailsWord(t: Title) = when {
+    t.read -> tr("Chapters and details")
+    t.type in setOf("TvSeries", "Anime", "OVA", "AsianDrama", "Cartoon") -> tr("Episodes and details")
+    else -> tr("Details")
+}
+
 fun place(season: Int?, number: Int?): String? = number?.let { if (season != null && season > 0) "S$season E$it" else "E$it" }
 
 fun finished(positionMs: Long, durationMs: Long) = durationMs > 0 && positionMs.toFloat() / durationMs >= FINISHED

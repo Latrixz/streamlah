@@ -19,6 +19,8 @@ data class Profile(
     val id: String, val name: String = "", val avatar: Int = ROBOT, val pin: String? = null, val createdAt: Long = 0, val updatedAt: Long = 1,
     /** Null until this profile has been left or has chosen: then it is as it was. */
     val room: Room? = null, val accent: Accent? = null,
+    /** The rest of its look, as a look code (see LookCode): cards, banner, spacing, letters. Kept as it is left; null until then. */
+    val look: String? = null,
     /** Locked with a password of letters and digits rather than four digits; [pin] holds its hash either way. */
     val password: Boolean = false,
     /** Has extensions, lists and add-ons of its own, kept in [kitFile]; otherwise it shares those of every profile that doesn't. Not synced itself: its extensions sync where it has its own on the other device too. */

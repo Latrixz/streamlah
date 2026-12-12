@@ -29,8 +29,8 @@ internal class WebHelper(private val scope: CoroutineScope, private val data: Fi
 
     @Synchronized private fun process(): Process? = process?.takeIf { it.isAlive } ?: program?.let { f -> runCatching {
         ProcessBuilder(f.path, File(data, "web").path).redirectError(ProcessBuilder.Redirect.DISCARD).apply {
-            // The proxy set in the app: WebView2 is told by its arguments, the Mac's helper reads it itself.
-            Proxying.now?.let { to ->
+            // The proxy set in the app (or the relay of secure DNS): WebView2 is told by its arguments, the Mac's helper reads it itself.
+            Proxying.outside?.let { to ->
                 environment()["STREAMLAH_PROXY"] = to.toString()
                 if (windows) environment()["WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS"] = listOfNotNull(environment()["WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS"], "--proxy-server=${to.url} --proxy-bypass-list=${NEARBY_RULES.joinToString(";")}").joinToString(" ")
             }

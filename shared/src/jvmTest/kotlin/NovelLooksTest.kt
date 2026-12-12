@@ -82,7 +82,9 @@ class NovelLooksTest {
         runBlocking { store.start().join() }
         setContent { CompositionLocalProvider(LocalStore provides store, LocalType provides rememberType(), LocalWide provides false) { Box(Modifier.size(400.dp, 860.dp).background(Ink.base)) { ExtensionsScreen(remember { Screen.Extensions(Kind.Novels) }, nav) } } }
         repeat(10) { Thread.sleep(100); waitForIdle() }
-        onNodeWithText("LNReader").assertExists()
+        // Nothing suggested (180c23a): no LNReader row, only how to add a list.
+        onNodeWithText(tr("Add a list of LNReader's plugins, then choose the sites you want to read from.")).assertExists()
+        onNodeWithText("LNReader").assertDoesNotExist()
         System.getenv("LOOKS")?.let { dir -> File(dir).mkdirs(); File(dir, "novel-extensions.png").writeBytes(org.jetbrains.skia.Image.makeFromBitmap(onRoot().captureToImage().asSkiaBitmap()).encodeToData()!!.bytes) }
     }
     @Test fun settings() = runComposeUiTest {
@@ -90,6 +92,8 @@ class NovelLooksTest {
         runBlocking { store.start().join(); store.toggleInstall(PluginInfo("lnr", "Novel Bin", "u", language = "en", tvTypes = listOf(NovelParts.KIND)), Repo("k", "LNReader", novel = true)).join() }
         setContent { CompositionLocalProvider(LocalStore provides store, LocalType provides rememberType(), LocalWide provides false) { Box(Modifier.size(400.dp, 860.dp).background(Ink.base)) { SettingPage(Part.Novels, nav) } } }
         repeat(10) { Thread.sleep(100); waitForIdle() }
+        // Below the page's preview: scrolled to.
+        onAllNodes(hasScrollToNodeAction())[0].performScrollToNode(hasText("Ava", substring = true)); waitForIdle()
         onNodeWithText("Ava", substring = true).assertExists()
         System.getenv("LOOKS")?.let { dir -> File(dir).mkdirs(); File(dir, "novel-settings.png").writeBytes(org.jetbrains.skia.Image.makeFromBitmap(onRoot().captureToImage().asSkiaBitmap()).encodeToData()!!.bytes) }
     }

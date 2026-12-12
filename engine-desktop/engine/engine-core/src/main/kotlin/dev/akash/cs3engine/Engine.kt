@@ -48,7 +48,8 @@ import java.util.concurrent.TimeoutException
  *     {"id": 1, "result": {...}}   or   {"id": 1, "error": {"type": ..., "message": ..., "trace": ...}}
  *
  * Methods: hello, loadPlugin{path,url?}, unloadPlugin{path}, providers, mainPage{provider,page?,section?},
- * search{provider,query,page?}, load{provider,url}, loadLinks{provider,data,timeoutMs?},
+ * search{provider,query,page?}, load{provider,url}, loadLinks{provider,data,timeoutMs?,backups?,tell?},
+ * stopLinks{tell} (a loadLinks asked with that tell ends now, answering with what it found; false when none runs),
  * setRepositories{repositories}, setClearances{sites: [{site, cookies: {name: value}, userAgent, browserOnly?}],
  * moves?: {host: origin}},
  * webReply{rid, ...the answer}, webCaptured{rid, url, method?}, webScript{rid, result}, webPage{rid, type, ...}.
@@ -272,6 +273,8 @@ class Engine(
                 ui.personCall(plugin) { loadLinks(api, params.text("data"), params.long("timeoutMs", 30_000), plugin, params.optText("backups"), params.optText("tell")) }
             }
         }
+        // The person no longer waits on a loadLinks asked with tell: it ends now with what it found.
+        "stopLinks" -> linkCalls[params.text("tell")]?.let { stoppedLinks += params.text("tell"); it.cancel(); true } ?: false
         "setRepositories" -> setRepositories(params.path("repositories"))
         "setLanguage" -> setLanguage(params.text("language"))
         "setClearances" -> setClearances(params.path("sites"), params.path("moves"))
@@ -531,13 +534,25 @@ class Engine(
     private val given = object : LinkedHashMap<String, Pair<MainAPI, com.lagradost.cloudstream3.utils.ExtractorLink>>() {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Pair<MainAPI, com.lagradost.cloudstream3.utils.ExtractorLink>>?) = size > 400
     }
+    /**
+     * An extension put its own way to a proxy on CloudStream's client (ByeDPI's local proxy, against blocking): a video
+     * goes that way too, through the relay, as in CloudStream, whose player has that client. Not the host's own.
+     */
+    fun extensionProxies(): Boolean = registry.pluginOf(com.lagradost.cloudstream3.app.baseClient.proxySelector.javaClass) != null
+
     fun videoInterceptor(url: String): okhttp3.Interceptor? {
         val (api, link) = synchronized(given) { given[url] } ?: return null
         return try { api.getVideoInterceptor(link) } catch (_: Throwable) { null }
     }
 
+    /** The loadLinks calls asked with tell, by it, for stopLinks; and those it stopped. */
+    private val linkCalls = ConcurrentHashMap<String, Deferred<*>>()
+    private val stoppedLinks: MutableSet<String> = ConcurrentHashMap.newKeySet()
+
     /**
-     * Links arrive through callbacks; whatever arrived before [timeoutMs], or before the plugin failed, is returned. A
+     * Links arrive through callbacks; whatever arrived before [timeoutMs], or before the plugin failed, is returned. Once
+     * some have come it goes on until [LINKS_LIMIT_MS] (or stopLinks): sources that ask many sites at once give each its
+     * own time, as MovieFox does (15 to 45 s a server, a few at a time), and CloudStream waits for them all. A
      * failure with no links is an error. While [plugin]'s full-screen window shows, the call's time stands still, and an
      * answer that came as such a window went (`fullScreen`: within [quietEndMs]) ends a Play with no links quietly in the
      * app (Phase 7c's §4): the window was the call, a game. One the extension went on from, a check before its links,
@@ -555,20 +570,28 @@ class Engine(
             // [tell]: each one is told as it is found (linkFound), for a list that fills while the rest are looked for.
             api.loadLinks(data, false, { val s = Mappers.subtitle(it); subtitles += s; if (tell != null) emit("linkFound", mapOf("tell" to tell, "subtitle" to s)) }, { synchronized(given) { given[it.url] = api to it }; val l = Mappers.link(it); links += l; if (tell != null) emit("linkFound", mapOf("tell" to tell, "link" to l)) })
         }
+        tell?.let { stoppedLinks -= it; linkCalls[it] = call }
         var failure: Throwable? = null
         val finished = try {
-            BrokerClock.shared.await(call, timeoutMs, standStill = standStill(plugin)).also { finished -> if (finished) call.await() }
+            val still = standStill(plugin)
+            (BrokerClock.shared.await(call, timeoutMs, standStill = still) ||
+                (links.isNotEmpty() && timeoutMs < LINKS_LIMIT_MS && BrokerClock.shared.await(call, LINKS_LIMIT_MS - timeoutMs, standStill = still)))
+                .also { finished -> if (finished) call.await() }
         } catch (e: CancellationException) {
-            throw e
+            // Stopped by stopLinks: what it found is the answer. Else this request itself was cancelled.
+            if (tell == null || tell !in stoppedLinks) throw e
+            false
         } catch (t: Throwable) {
             failure = t
             false
         } finally {
             call.cancel()
+            tell?.let { linkCalls.remove(it, call) }
         }
+        val stopped = tell != null && stoppedLinks.remove(tell)
         val found = synchronized(links) { links.toList() }
         // Nothing of its own: the backups are what there is.
-        if (own != null && found.isEmpty()) return loadLinks(api, data, timeoutMs, plugin, "now", tell)
+        if (own != null && found.isEmpty() && !stopped) return loadLinks(api, data, timeoutMs, plugin, "now", tell)
         if (failure != null && found.isEmpty()) throw failure
         val answer = mutableMapOf<String, Any?>(
             "links" to found,
@@ -633,6 +656,8 @@ class Engine(
         /** CloudStream Asian's setting for its search of other sources for backup links. */
         private const val BACKUPS_KEY = "csasian_backup_links"
         private const val MAIN_PAGE_TIMEOUT_MS = 30_000L
+        /** The longest a loadLinks that has found some goes on looking (see [loadLinks]). */
+        const val LINKS_LIMIT_MS = 120_000L
         private const val LOAD_TIMEOUT_MS = 120_000L
 
         /** See [quietEndMs]. */

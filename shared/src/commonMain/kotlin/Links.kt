@@ -1,6 +1,6 @@
 package com.streamlah
 
-enum class Gives { List, Addon, Nuvio, Party, Music, Sync, Pair }
+enum class Gives { List, Addon, Nuvio, Party, Music, Sync, Pair, Friend }
 /** What a link asks for: a list (and extensions of it, "all" for every one), an add-on, or a list of scrapers. */
 data class Link(val gives: Gives, val address: String, val plugins: List<String> = emptyList()) {
     val all get() = plugins.any { it.equals("all", true) }
@@ -8,12 +8,13 @@ data class Link(val gives: Gives, val address: String, val plugins: List<String>
         Gives.Party -> tr("Join this watch party?")
         Gives.Sync -> tr("Sync this device with your others?")
         Gives.Pair -> tr("Let that device sync with this one?")
+        Gives.Friend -> tr("Send a friend request with this code?")
         Gives.Addon -> tr("Add this Stremio add-on?")
         Gives.Nuvio -> tr("Add this Nuvio list?")
         Gives.Music -> if (plugins.isEmpty()) tr("Add this list of music sources?") else tr("Add {1} to Music?", plugins.joinToString(", "))
         Gives.List -> if (all) tr("Install everything in this list?") else if (plugins.isEmpty()) tr("Add this list?") else tr("Install {1}?", plugins.joinToString(", "))
     }
-    val yes get() = if (gives == Gives.Party || gives == Gives.Sync) tr("Join") else if (gives == Gives.Pair) tr("Add") else if (plugins.isEmpty()) tr("Add it") else tr("Install")
+    val yes get() = if (gives == Gives.Party || gives == Gives.Sync) tr("Join") else if (gives == Gives.Pair) tr("Add") else if (gives == Gives.Friend) tr("Send request") else if (plugins.isEmpty()) tr("Add it") else tr("Install")
 }
 
 private fun plain(x: String): String {
@@ -30,6 +31,7 @@ private fun plain(x: String): String {
  * streamlah://repo?url=…, streamlah://install?repo=…&plugin=A,B (or all), streamlah://addon?url=…, streamlah://nuvio?url=…,
  * streamlah://music?url=…&source=A,B (a list of music sources, and those to turn on: by id or name, or all),
  * streamlah://sync?code=123456 (a code a device that syncs shows, for this one to join with), streamlah://pair?pin=123456 (a device asking to be let in),
+ * streamlah://friend?code=123456 or [FRIEND_LINK]123456 (a profile's code to be added as a friend),
  * and the links of others: cloudstreamrepo://, https://cs.repo/, stremio://, nuvio://. Null for anything else.
  */
 fun parseLink(raw: String): Link? {
@@ -41,6 +43,7 @@ fun parseLink(raw: String): Link? {
         scheme in listOf("mihon", "tachiyomi", "aniyomi", "animetail", "anikku") && t.contains("add-repo", true) -> return listAddresses(t).firstOrNull()?.let { Link(Gives.List, it) }
         scheme == "stremio" -> return Link(Gives.Addon, t)
         scheme == "nuvio" -> return Link(Gives.Nuvio, t)
+        t.startsWith(FRIEND_LINK, true) -> return t.substringAfter('#').filter { it.isDigit() }.takeIf { it.length == 6 }?.let { Link(Gives.Friend, it) }
         "/p#" in t && (t.startsWith(PARTY_SERVER) || t.startsWith(OLD_PARTY_SERVER)) || t.startsWith("$ASSISTANT/party/") -> return partyCode(t)?.let { Link(Gives.Party, it) }
         scheme != "streamlah" -> return null
     }
@@ -48,6 +51,7 @@ fun parseLink(raw: String): Link? {
     val what = rest.substringBefore('?').trim('/').lowercase()
     val values = rest.substringAfter('?', "").split('&').filter { '=' in it }.associate { it.substringBefore('=').lowercase() to plain(it.substringAfter('=')).trim() }
     if (what == "party") return partyCode(values["code"])?.let { Link(Gives.Party, it) }
+    if (what == "friend") return values["code"]?.filter { it.isDigit() }?.takeIf { it.length == 6 }?.let { Link(Gives.Friend, it) }
     if (what == "sync" || what == "pair") return (values["code"] ?: values["pin"])?.filter { it.isDigit() }?.takeIf { it.length == 6 }?.let { Link(if (what == "sync") Gives.Sync else Gives.Pair, it) }
     val address = (values["url"] ?: values["repo"])?.takeIf { it.isNotEmpty() } ?: return null
     // Only what can be a list's place: an address or a short code.

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { chatText, CHATS_IN, CHATS_WITHIN_MS, due, EMPTY_MS, hostIdle, GONE_MS, heard, HOLD_MS, KEEP_CHATS, MAX_CHAT, HOLDS_WITHIN_MS, HOST_AWAY_MS, join, leave, lost, MAX_MEMBERS, newRoom, nextDue, over, positionAt, SILENT_MS, take, view } from './room.js';
+import { chatText, EARNED_IN, EARNED_WITHIN_MS, CHATS_IN, CHATS_WITHIN_MS, due, EMPTY_MS, hostIdle, GONE_MS, heard, HOLD_MS, KEEP_CHATS, MAX_CHAT, HOLDS_WITHIN_MS, HOST_AWAY_MS, join, leave, lost, MAX_MEMBERS, newRoom, nextDue, over, positionAt, SILENT_MS, take, view } from './room.js';
 
 const media = (key) => ({ key, title: 'Show' });
 function party() {
@@ -302,4 +302,60 @@ test('the host puts someone out, and they cannot come back', () => {
   assert.equal(join(r, 'guest', { name: 'Again' }, 2), 'removed');
   assert.equal(join(r, 'other', { name: 'Ben' }, 2), null);
   assert.deepEqual(view(r, 3).members.map((m) => m.id), ['host', 'other']);
+});
+
+test('a look comes with hello, is kept for one who returns, and reaches everyone', () => {
+  const r = newRoom('K', 0);
+  join(r, 'host', { hostKey: 'K', name: 'Ann', avatar: 3, look: { f: 'seraph', p: 'cat', x: 'more' } }, 0);
+  join(r, 'guest', { name: 'Bo' }, 0);
+  const [ann, bo] = view(r, 0).members;
+  assert.deepEqual(ann.look, { f: 'seraph', p: 'cat' });
+  assert.equal(bo.look, null);
+  // Anything but a short word of small letters is dropped.
+  join(r, 'odd', { look: { f: 'Seraph', p: 'a'.repeat(17) } }, 0);
+  assert.deepEqual(r.members.odd.look, { f: null, p: null });
+  join(r, 'odder', { look: 'seraph' }, 0);
+  assert.equal(r.members.odder.look, null);
+  join(r, 'oddest', { look: { f: 5, p: ['cat'] } }, 0);
+  assert.deepEqual(r.members.oddest.look, { f: null, p: null });
+  // Back without saying: as before.
+  leave(r, 'host', 1000);
+  join(r, 'host', { hostKey: 'K', name: 'Ann' }, 2000);
+  assert.deepEqual(r.members.host.look, { f: 'seraph', p: 'cat' });
+  // On each chat, next to the picture.
+  const said = take(r, 'host', { t: 'chat', x: 'hi' }, 3000).chat;
+  assert.deepEqual([said.avatar, said.look], [3, { f: 'seraph', p: 'cat' }]);
+  assert.equal(take(r, 'guest', { t: 'chat', x: 'yo' }, 3000).chat.look, null);
+});
+
+test('a new look is told to everyone', () => {
+  const r = party();
+  const seq = r.seq;
+  assert.deepEqual(take(r, 'guest', { t: 'look', look: { f: 'supporter' } }, 0), { room: true });
+  assert.equal(r.seq, seq + 1);
+  assert.deepEqual(view(r, 0).members.find((m) => m.id === 'guest').look, { f: 'supporter', p: null });
+  assert.deepEqual(take(r, 'guest', { t: 'look', look: { f: 'supporter', p: null } }, 0), {}, 'the same again');
+  assert.deepEqual(take(r, 'guest', { t: 'look', look: 'x' }, 0), {});
+  assert.deepEqual(take(r, 'guest', { t: 'look' }, 0), {});
+  assert.deepEqual(take(r, 'guest', { t: 'look', look: null }, 0), { room: true }, 'none');
+  assert.deepEqual(r.members.guest.look, { f: null, p: null });
+  assert.deepEqual(take(r, 'nobody', { t: 'look', look: { f: 'a' } }, 0), {});
+});
+
+test('a frame earned is a line in the chat of its own kind, a few an hour', () => {
+  const r = party();
+  take(r, 'host', { t: 'look', look: { f: 'seraph' } }, 0);
+  take(r, 'guest', { t: 'chat', x: 'hello' }, 0);
+  const said = take(r, 'host', { t: 'earned', f: 'seraph' }, 10).chat;
+  assert.deepEqual(said, { t: 'chat', n: 2, from: 'host', name: 'Ann', avatar: 0, look: { f: 'seraph', p: null }, k: 'frame', x: 'seraph', at: 10 });
+  assert.deepEqual(r.chats.at(-1), { n: 2, from: 'host', name: 'Ann', avatar: 0, look: { f: 'seraph', p: null }, k: 'frame', x: 'seraph', at: 10 });
+  assert.deepEqual(take(r, 'host', { t: 'earned', f: 'Seraph!' }, 10), {});
+  assert.deepEqual(take(r, 'host', { t: 'earned' }, 10), {});
+  for (let i = 1; i < EARNED_IN; i++) assert.ok(take(r, 'host', { t: 'earned', f: 'supporter' }, 20).chat);
+  assert.deepEqual(take(r, 'host', { t: 'earned', f: 'supporter' }, 30), {});
+  assert.equal(r.chatN, 1 + EARNED_IN);
+  assert.ok(take(r, 'guest', { t: 'earned', f: 'supporter' }, 30).chat, 'each their own');
+  assert.ok(take(r, 'host', { t: 'earned', f: 'supporter' }, 10 + EARNED_WITHIN_MS).chat, 'an hour on');
+  // Chat's own pace is apart from it.
+  assert.ok(take(r, 'host', { t: 'chat', x: 'x' }, 10 + EARNED_WITHIN_MS).chat);
 });

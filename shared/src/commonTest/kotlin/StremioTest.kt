@@ -3,6 +3,29 @@ package com.streamlah
 import kotlin.test.*
 
 class StremioTest {
+    /** Rows as the person arranged them: theirs first, the rest as given, the hidden left out; moved among all of them. */
+    @Test fun arranged() {
+        val a = Addon("https://a", "A"); fun r(k: String) = AddonRow(a, AddonCatalog("movie", k, k), k)
+        val all = listOf(r("1"), r("2"), r("3"), r("4"))
+        assertEquals(all, arrange(all, null))
+        val l = RowsLayout(listOf("3", "gone"), setOf("2"))
+        assertEquals(listOf("3", "1", "4"), arrange(all, l).map { it.key }); assertEquals(listOf("3", "1", "2", "4"), arrange(all, l, true).map { it.key })
+        val m = l.moved(all, "4", -1); assertEquals(listOf("3", "1", "4", "2"), m.order); assertEquals(setOf("2"), m.hidden)
+        assertEquals(l, l.moved(all, "3", -1)); assertEquals(listOf("2", "1", "3", "4"), null.moved(all, "2", -1).order)
+    }
+    /** Its settings on its own page: read from the manifest; set up again, its groups and rows follow the new address. */
+    @Test fun settings() {
+        val a = parseAddon("https://a.b/old", """{"id":"aio","name":"AIO","resources":["stream"],"behaviorHints":{"configurable":true}}""")!!
+        assertEquals("aio", a.id); assertTrue(a.configurable)
+        assertFalse(parseAddon("https://c", """{"id":"c","name":"C","resources":["stream"]}""")!!.configurable)
+        assertTrue(parseAddon("https://c", """{"id":"c","name":"C","behaviorHints":{"configurationRequired":true}}""")!!.configurable)
+        val p = Prefs(addonGroups = listOf(AddonGroup("g", "G", listOf("https://x", "https://a.b/old"))),
+            catalogs = mapOf("https://a.b/old" to RowsLayout(listOf("movie|top"), setOf("series|top")), ADDON_GROUP + "g" to RowsLayout(listOf("https://a.b/old|movie|top", "https://x|movie|t"), setOf("https://a.b/old|series|top"))))
+        val m = p.movedAddon("https://a.b/old", "https://a.b/new")
+        assertEquals(listOf("https://x", "https://a.b/new"), m.addonGroups[0].addons)
+        assertEquals(RowsLayout(listOf("movie|top"), setOf("series|top")), m.catalogs["https://a.b/new"]); assertNull(m.catalogs["https://a.b/old"])
+        assertEquals(RowsLayout(listOf("https://a.b/new|movie|top", "https://x|movie|t"), setOf("https://a.b/new|series|top")), m.catalogs[ADDON_GROUP + "g"])
+    }
     @Test fun addresses() {
         for (x in listOf("stremio://a.b/manifest.json", "https://a.b/manifest.json", "a.b", "https://a.b/", " https://a.b/manifest.json?x=1 ")) assertEquals("https://a.b", addonBase(x))
         assertEquals("https://a.b/cfg=x|y", addonBase("https://a.b/cfg=x|y/manifest.json"))

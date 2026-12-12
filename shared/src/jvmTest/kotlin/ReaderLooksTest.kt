@@ -164,7 +164,7 @@ class ReaderLooksTest {
     /** The settings over a phone's pages, in a long language and a short one: the top of them, and the rest scrolled to. */
     @Test fun settingsOnAPhone() { for (lang in listOf("en", "ta", "zh")) shot("reader-settings-$lang", "m", Reading.Right, lang = lang, phone = true) {
         onNodeWithContentDescription(tr("Reader settings")).performClick(); idle()
-        onNodeWithText(tr("Automatic ({1})", Reading.Strip.label)).assertDoesNotExist()
+        // The title's own way is the one set; where the ways are side by side (a short language), Automatic is there too, unlit.
         onNodeWithText(tr("Crop borders")).assertExists(); onNodeWithText(tr("Right to left")).assertExists()
         snap("reader-settings-$lang-top")
         onNodeWithText(tr("Crop borders")).performTouchInput { swipeUp(startY = centerY, endY = centerY - 900f) }; idle()
@@ -201,6 +201,8 @@ class ReaderLooksTest {
     /** The mouse on a line of the panel (the first, one in a group's middle, a dial): its ring lies inside it, whole. */
     @Test fun panelHover() { for ((n, line) in listOf("Pages", "Crop borders", "Brightness").withIndex()) shot("reader-panel-hover-$n", "m", Reading.Pages, phone = n < 2) {
         onNodeWithContentDescription("Reader settings").performClick(); idle()
+        // Brought into the panel first: its colours as swatches and tiles make it longer than the window.
+        onAllNodes(hasScrollToIndexAction()).onLast().performScrollToNode(hasText(line)); idle()
         onNodeWithText(line).performMouseInput { moveTo(center) }; idle()
     } }
     /** The chapter's page or the title's, on the source's own site. */

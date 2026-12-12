@@ -114,6 +114,22 @@ class IosPlatform(private val scope: CoroutineScope) : Platform {
         return withContext(Dispatchers.Default) { val f = root / "plugins" / name; files.createDirectories(f.parent!!); files.write(f) { write(g.data.toBytes()) }; f.toString() }
     }
     override suspend fun delete(path: String) { withContext(Dispatchers.Default) { files.delete(hereNow(path).toPath(), mustExist = false) } }
+    override suspend fun writeBytes(path: String, bytes: ByteArray) { withContext(Dispatchers.Default) { val f = hereNow(path).toPath(); f.parent?.let { files.createDirectories(it) }; val t = "$f.tmp".toPath(); files.write(t) { write(bytes) }; files.atomicMove(t, f) } }
+    override val pluginDir: String get() = (root / "plugins").toString()
+    // While a private space is open: covered as the app is left, so the app switcher's picture of it shows nothing.
+    private var secured = false; private var cover: UIView? = null
+    private val coverWatch by lazy {
+        listOf(NSNotificationCenter.defaultCenter.addObserverForName(UIApplicationWillResignActiveNotification, null, null) { _ -> if (secured) showCover() },
+            NSNotificationCenter.defaultCenter.addObserverForName(UIApplicationDidBecomeActiveNotification, null, null) { _ -> hideCover() })
+    }
+    override fun secure(on: Boolean) { secured = on; coverWatch; if (!on) hideCover() }
+    private fun showCover() {
+        if (cover != null) return
+        val w = UIApplication.sharedApplication.keyWindow ?: (UIApplication.sharedApplication.windows.firstOrNull() as? UIWindow) ?: return
+        cover = UIView(frame = w.bounds).apply { backgroundColor = UIColor.blackColor; autoresizingMask = UIViewAutoresizingFlexibleWidth or UIViewAutoresizingFlexibleHeight }.also { w.addSubview(it) }
+    }
+    private fun hideCover() { cover?.removeFromSuperview(); cover = null }
+    override suspend fun filesIn(dir: String) = withContext(Dispatchers.Default) { files.listOrNull(hereNow(dir).toPath()).orEmpty().filter { files.metadataOrNull(it)?.isRegularFile == true }.map { it.toString() } }
     override suspend fun read(name: String) = withContext(Dispatchers.Default) { (root / name).takeIf { files.exists(it) }?.let { p -> files.read(p) { readUtf8() } } }
     private val writing = Mutex()
     override suspend fun write(name: String, text: String) { withContext(Dispatchers.Default) { writing.withLock { val t = root / "$name.tmp"; files.write(t) { writeUtf8(text) }; files.atomicMove(t, root / name) } } }
@@ -124,6 +140,7 @@ class IosPlatform(private val scope: CoroutineScope) : Platform {
     override val language get() = (NSLocale.preferredLanguages.firstOrNull() as? String) ?: "en"
     override val voice: Voice by lazy { IosVoice() }
     override val hour get() = NSCalendar.currentCalendar.component(NSCalendarUnitHour, NSDate()).toInt()
+    override val battery: Int? get() = UIDevice.currentDevice.let { d -> d.batteryMonitoringEnabled = true; d.batteryLevel.takeIf { it >= 0f }?.let { (it * 100).toInt() } }
     override fun today() = NSDateFormatter().apply { locale = NSLocale("en_US_POSIX"); dateFormat = "yyyy-MM-dd" }.stringFromDate(NSDate())
     override fun todayAt() = NSDateFormatter().apply { locale = NSLocale("en_US_POSIX"); dateFormat = "yyyy-MM-dd-HH-mm-ss" }.stringFromDate(NSDate())
     @OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class)
@@ -140,7 +157,19 @@ class IosPlatform(private val scope: CoroutineScope) : Platform {
     override val playsUnseen get() = floating
     private var pip: Pip? = null
     override fun float() { pip?.tick(); pip?.start() }
-    override fun floats(f: Floats?) { pip?.tell(f) }
+    /** As last told: a player that comes to the front (the next short drama's episode) is told it too. */
+    private var floatsNow: Floats? = null
+    override fun floats(f: Floats?) { floatsNow = f; pip?.tell(f) }
+    /**
+     * Each player's own way into the small window, made once and kept while it is shown: one made again for the same picture as quickly
+     * as a swipe goes (a short drama's episodes) isn't started by the system. Only the one in front ([shown]) is told to float.
+     */
+    private val pips = mutableMapOf<MpvVideo, Pip>()
+    private fun pipToFront() {
+        val front = shown?.let { pips[it] }
+        pips.values.forEach { if (it !== front) it.tell(null) }
+        if (pip !== front) { pip = front; front?.tell(floatsNow) }
+    }
     override fun playElsewhere(stream: Stream, subtitles: List<Subtitle>, title: String, atMs: Long, player: String?, onBack: (Long, Long) -> Unit) = false
     override val hasTouch = true
     private val pictures get() = coil3.SingletonImageLoader.get(coil3.PlatformContext.INSTANCE)
@@ -174,7 +203,32 @@ class IosPlatform(private val scope: CoroutineScope) : Platform {
     override suspend fun unzip(bytes: ByteArray) = withContext(Dispatchers.Default) { runCatching { val t = FileSystem.SYSTEM_TEMPORARY_DIRECTORY / "in${NSUUID().UUIDString}.zip"; files.write(t) { write(bytes) }; try { inside(t, 200, 8L shl 20) { true } } finally { files.delete(t, false) } }.getOrDefault(emptyList()) }
     override suspend fun keep(name: String, bytes: ByteArray) = withContext(Dispatchers.Default) { val d = root / "subtitles"; files.createDirectories(d); val f = d / "${now()}-$name"; files.write(f) { write(bytes) }; NSURL.fileURLWithPath(f.toString()).absoluteString!! }
     override val version = APP_VERSION
-    override suspend fun logs() = emptyList<String>()
+    // An error nothing caught, kept before the app ends (its last 3), for the Logs page and to be saved and sent.
+    private val crashes = root / "crashes"
+    @OptIn(kotlin.experimental.ExperimentalNativeApi::class)
+    private fun watchCrashes() {
+        val before = setUnhandledExceptionHook(null)
+        setUnhandledExceptionHook { e ->
+            runCatching {
+                files.createDirectories(crashes)
+                files.write(crashes / "crash-${now()}.txt") { writeUtf8("StreamLah $APP_VERSION on ${UIDevice.currentDevice.systemName} ${UIDevice.currentDevice.systemVersion}: not caught\n${e.stackTraceToString().take(16_000)}\n") }
+                files.list(crashes).sortedBy { it.name }.dropLast(3).forEach { files.delete(it) }
+            }
+            before?.invoke(e)
+        }
+    }
+    init { watchCrashes() }
+    // What was done with extensions lately (its last 40), in a file, as a crash ends the run that knew it.
+    private val lately get() = root / "lately.txt"
+    private val noting = NSLock()
+    override fun note(text: String) { noting.lock(); try { runCatching {
+        val was = if (files.exists(lately)) files.read(lately) { readUtf8() }.lines() else emptyList()
+        files.write(lately) { writeUtf8((was + "${NSDate()} extension: ${text.take(600)}").takeLast(40).joinToString("\n")) }
+    } } finally { noting.unlock() } }
+    override suspend fun logs() = withContext(Dispatchers.Default) {
+        runCatching { if (files.exists(lately)) files.read(lately) { readUtf8() }.lines() else emptyList() }.getOrDefault(emptyList()) +
+            runCatching { if (!files.exists(crashes)) emptyList() else files.list(crashes).sortedBy { it.name }.flatMap { f -> listOf("—— ${f.name}") + files.read(f) { readUtf8() }.lines() } }.getOrDefault(emptyList())
+    }
     private suspend fun engineAsk(method: String, params: JsonObject): JsonObject = Json.parseToJsonElement(engine(buildJsonObject { put("id", 1); put("method", method); put("params", params) }.toString())).jsonObject
     override val own = OwnScreens(scope, ::engineAsk)
     init { own.onCopy = { copy(it) } }
@@ -347,11 +401,15 @@ class IosPlatform(private val scope: CoroutineScope) : Platform {
         val h = requestHeaders(stream.headers, emptyMap(), AGENT) + (if (stream.type != "M3U8" && stream.type != "DASH") mapOf("Range" to "bytes=0-1023") else emptyMap())
         val g = Net.ask(Net.request(stream.url, h, seconds = 8.0)); reachOf(g.code, g.header("content-type"))
     } catch (e: CancellationException) { throw e } catch (_: Throwable) { Reach.No }
-    private var shown: MpvVideo? = null
+    private var shown by mutableStateOf<MpvVideo?>(null)
+    override fun lead(player: Player) { (player as? MpvVideo)?.let { if (shown !== it) shown = it; pipToFront() } }
     @Composable override fun rememberPlayer(bufferMb: Int, software: Boolean): Player = remember {
         AVAudioSession.sharedInstance().setCategory(AVAudioSessionCategoryPlayback, null); AVAudioSession.sharedInstance().setActive(true, null)
         systemSlider(); loudness = AVAudioSession.sharedInstance().outputVolume
-        MpvVideo(IosHost(root / "subtitles"), IosMpv.make(), bufferMb, software, { 1f }) { u, h, of, always -> relay(u, h, of, always) }.also { shown = it; it.previewCore = { IosMpv.make(shown = false) } }
+        MpvVideo(IosHost(root / "subtitles"), IosMpv.make(), bufferMb, software, { 1f }) { u, h, of, always -> relay(u, h, of, always) }.also { shown = it; it.previewCore = { IosMpv.make(shown = false) }
+            // A player whose video ended lets the app's sound go (mpv's audiounit, as it closes): taken again as another's comes on,
+            // or the next short drama's episode, taking over, would stand still on its first picture.
+            it.onSound = { runCatching { AVAudioSession.sharedInstance().setActive(true, null) } } }
     }
     @Composable override fun Video(player: Player, modifier: Modifier) {
         val p = player as MpvVideo
@@ -372,14 +430,20 @@ class IosPlatform(private val scope: CoroutineScope) : Platform {
         val on = p.playing
         // The screen stays on while a video plays.
         if (canFloat && !p.quiet) {
-            DisposableEffect(p) { val c = p.core as? IosMpv; val made = c?.let { Pip(it.layer, { shown }) { on -> floating = on } }; pip = made; onDispose { made?.end(); if (pip === made) { pip = null; floating = false } } }
-            LaunchedEffect(p) { while (true) { delay(1000); pip?.tick() } }
+            DisposableEffect(p) {
+                val made = (p.core as? IosMpv)?.let { Pip(it.layer, { shown }) { on -> floating = on } }
+                if (made != null) pips[p] = made
+                pip = null; pipToFront()
+                onDispose { made?.end(); pips.remove(p); if (pip === made) { pip = null; floating = false }; pipToFront() }
+            }
+            LaunchedEffect(p) { while (true) { delay(1000); if (pip === pips[p]) pip?.tick() } }
         }
         DisposableEffect(on) { UIApplication.sharedApplication.idleTimerDisabled = on; onDispose { UIApplication.sharedApplication.idleTimerDisabled = false } }
     }
 
     private val saver = IosSaver()
     private suspend fun relay(url: String, headers: Map<String, String>, of: String, always: Boolean = false) = engineRelay(::engine, url, headers, of, always)
+    override suspend fun keptSize(stream: Stream, most: Int) = requestHeaders(stream.headers, emptyMap(), AGENT).let { h -> saver.size(relay(stream.url, h, stream.url) ?: stream.url, stream.type == "M3U8", h, most) }
     override suspend fun save(stream: Stream, dir: String, name: String, most: Int, wants: (String, String) -> Boolean, told: (Long, Long, Float) -> Unit): String {
         val h = requestHeaders(stream.headers, emptyMap(), AGENT)
         return saver.save(relay(stream.url, h, stream.url) ?: stream.url, stream.type == "M3U8", h, hereNow(dir).toPath(), name, most, 4, wants, told).toString()

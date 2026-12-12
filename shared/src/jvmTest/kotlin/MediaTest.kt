@@ -22,6 +22,28 @@ class MediaTest {
         assertEquals(listOf(manga), p.sourcesIn(all, Media.Manga)); assertEquals(listOf(novel), p.sourcesIn(all, Media.Novels)); assertEquals(emptyList(), p.sourcesIn(all, Media.Music))
     }
 
+    /** Short dramas' sources go to Shorts by their names; any other video source can be shown there too, and its titles are Shorts' where it is only there. */
+    @Test fun shorts() {
+        val reels = Source("ReelShort", "x", types = listOf("TvSeries")); val box = Source("DramaBox", "y"); val duanju = Source("短剧", "z")
+        for (s in listOf(reels, box, duanju)) assertEquals(setOf(Media.Shorts), s.mediaDefault(), s.name)
+        assertEquals(listOf(reels, box), Prefs().sourcesIn(all + reels + box, Media.Shorts))
+        assertTrue(Media.Shorts in drama.mediaCan()); assertFalse(Media.Shorts in manga.mediaCan()); assertFalse(Media.Shorts in novel.mediaCan())
+        val p = Prefs().showIn(drama, Media.Shorts, true)
+        assertEquals(listOf(drama), p.sourcesIn(all, Media.Shorts)); assertEquals(setOf(Media.Films, Media.Shorts, Media.Anime), p.mediaOf(drama))
+        assertEquals(Media.Shorts, Prefs().mediaOfTitle(Title("Lucky Strike", "/l", reels.id), reels))
+        assertEquals(Exploring.Shorts, Media.Shorts.exploring)
+    }
+
+    /** A source chosen (Discover's Open it) turns Home to a category it is in, where the one in use isn't one. */
+    @Test fun chosen() {
+        val p = Prefs()
+        assertEquals(Media.Films, p.mediaFor(drama)); assertEquals(Media.Anime, p.mediaFor(anime)); assertEquals(Media.Manga, p.mediaFor(manga)); assertEquals(Media.Novels, p.mediaFor(novel))
+        assertEquals(Media.Anime, p.copy(media = Media.Anime).mediaFor(drama))
+        // Its category put away: Home stays where it is; without categories, there is one Home.
+        assertEquals(Media.Films, p.copy(hiddenMedia = setOf(Media.Anime)).mediaFor(anime))
+        assertEquals(Media.Films, p.copy(categories = false).mediaFor(manga))
+    }
+
     @Test fun asThePersonSays() {
         // Kisskh out of Anime, SuperStream into it; what is as its own again is forgotten.
         var p = Prefs().showIn(drama, Media.Anime, false).showIn(films, Media.Anime, true)
@@ -58,8 +80,23 @@ class MediaTest {
 
     @Test fun putAway() {
         assertEquals(Media.Films, Prefs(media = Media.Music, hiddenTabs = setOf(Tab.Music)).mediaNow)
-        assertEquals(Media.Anime, Prefs(media = Media.Films, hiddenMedia = setOf(Media.Films)).mediaNow)
+        assertEquals(Media.Shorts, Prefs(media = Media.Films, hiddenMedia = setOf(Media.Films)).mediaNow)
+        assertEquals(Media.Anime, Prefs(media = Media.Films, hiddenMedia = setOf(Media.Films, Media.Shorts)).mediaNow)
         assertEquals(listOf(Media.Films), Prefs(hiddenMedia = Media.entries.toSet()).mediaShown())
         assertFalse(Tab.Music in Prefs().tabs(true)); assertTrue(Tab.Home in Prefs().tabs(false))
+    }
+
+    /** Categories turned off: one Home, everything in it, nothing held aside, Music a tab again unless put away. */
+    @Test fun withoutCategories() {
+        val p = Prefs(categories = false, media = Media.Anime)
+        assertEquals(Media.Films, p.mediaNow)
+        fun t(type: String?, s: Source) = Title("A", "/a", s.id, type = type)
+        assertEquals(Media.Films, p.mediaOfTitle(t("Anime", anime), anime)); assertEquals(Media.Films, p.mediaOfTitle(t(MangaParts.KIND, manga), manga))
+        assertEquals(Media.Manga, p.mediaOfTitleAlways(t(MangaParts.KIND, manga), manga))
+        assertFalse(p.aside(t("Anime", drama), drama, Media.Films))
+        assertTrue(Tab.Music in p.tabs(true)); assertFalse(Tab.Music in p.copy(hiddenMedia = setOf(Media.Music)).tabs(true))
+        assertFalse(Tab.Music in p.copy(hiddenTabs = setOf(Tab.Music)).tabs(false))
+        // Turned on again, the category chosen before comes back.
+        assertEquals(Media.Anime, p.copy(categories = true).mediaNow)
     }
 }

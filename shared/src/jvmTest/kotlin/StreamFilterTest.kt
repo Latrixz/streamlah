@@ -19,7 +19,7 @@ class StreamFilterTest {
     private fun line(name: String, from: String?, torrent: Boolean = false) = streamLine(name, Stream(name, "https://x/$name", 0, if (torrent) TORRENT else "VIDEO", emptyMap(), false, from = from))
     private val lines = listOf(
         line("PenguPlay 4K REMUX DV HDR10+ 💾 68.4 GB 🇬🇧", "PenguPlay"),
-        line("Torrentio 1080p WEB-DL x264 💾 2.1 GB 🇮🇹", "Torrentio", torrent = true),
+        line("Torrentio 1080p WEB-DL x264 👤 12 💾 2.1 GB 🇮🇹", "Torrentio", torrent = true),
         line("CNCVerse 4K HDR WEB-DL Multi 💾 8.4 GB", "CNCVerse · Main"),
         line("PenguPlay 720p 💾 900 MB Hindi", "PenguPlay"),
         line("Server 2", "PenguPlay"),
@@ -32,6 +32,9 @@ class StreamFilterTest {
         assertEquals(listOf("PenguPlay" to listOf(0, 3, 4), "Torrentio" to listOf(1), "CNCVerse · Main" to listOf(2), null to listOf(5)), shape(arranged(lines, StreamPick(order = StreamOrder.Provider))))
         assertEquals(listOf(null to listOf(0, 2, 1, 3, 4), null to listOf(5)), shape(arranged(lines, StreamPick(order = StreamOrder.Biggest))))
         assertEquals(listOf(null to listOf(3, 1, 2, 0, 4), null to listOf(5)), shape(arranged(lines, StreamPick(order = StreamOrder.Smallest))))
+        // Most seeders first; those that say none after, as they came.
+        val seeded = lines.take(2) + line("Knaben 4K 👤 340 💾 20 GB", "Knaben", torrent = true) + lines.drop(2)
+        assertEquals(listOf(null to listOf(2, 1, 0, 3, 4, 5), null to listOf(6)), shape(arranged(seeded, StreamPick(order = StreamOrder.Seeders))))
         assertEquals(listOf<Pair<String?, List<Int>>>(null to listOf(5)), shape(arranged(lines, StreamPick(from = "Nobody"))))
     }
     /** What a file was made from, by its name: the first that it says, a camera's before all; and its light range. */
@@ -54,6 +57,8 @@ class StreamFilterTest {
         assertEquals(3, keptOf(lines, StreamPick(from = "PenguPlay")))
         assertEquals(2, keptOf(lines, StreamPick(quality = 2160)))
         assertEquals(1, keptOf(lines, StreamPick(quality = 0)))
+        // Anime's 480p and 360p are choices of their own, not "Other"; what is smaller still is.
+        assertEquals(listOf(1080, 720, 480, 480, 360, 0, 0), listOf(1080, 720, 576, 480, 360, 240, 0).map(::qualityStep))
         assertEquals(1, keptOf(lines, StreamPick(torrent = true)))
         assertEquals(4, keptOf(lines, StreamPick(torrent = false)))
         assertEquals(1, keptOf(lines, StreamPick(size = SizeBand.Small)))

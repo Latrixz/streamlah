@@ -110,14 +110,22 @@ fun soundRank(name: String, wanted: List<String>): Int {
 }
 
 /**
+ * The stream to go on to when the one playing ([on]) has its sound only in other languages: the next untried one whose name
+ * says one of [wanted] ([languagesOf]'s names). Null where none says so: one that says nothing is as likely in another
+ * language as this one, so the one that plays is kept (an English show's streams, for one who chose Japanese for anime).
+ */
+fun soundNext(names: List<String>, on: Int, tried: Set<Int>, wanted: List<String>): Int? =
+    ((on + 1 until names.size) + (0 until on)).firstOrNull { i -> i !in tried && soundRank(names[i], wanted) < wanted.size }
+
+/**
  * Which of [streams] to begin with. [most]: the size the person set, or what the device is given (0 for no limit); within
  * it the largest first, then the smallest beyond it, unknown sizes last. Before size: one cam-filmed goes last, then one
  * from a host that has never played here, then one that must be fetched first. Within a size: a debrid service's ready
  * copy, one this device decodes easily, one not of tens of GB, the host that has played most, then most seeders; else as they came. Before all of
  * that, the person's own words ([wanted]): those it says to play last go last, and those to play first, first. After them and
- * the cam-filmed, the languages chosen for the sound ([sound], see [soundRank]).
+ * the cam-filmed, those of the languages and qualities wanted ([mine]), then the languages chosen for the sound ([sound], see [soundRank]).
  */
-fun ranked(streams: List<Stream>, most: Int, weak: Boolean = false, host: (String) -> HostRecord? = { null }, wanted: Wanted? = null, sound: List<String> = emptyList()): List<Stream> {
+fun ranked(streams: List<Stream>, most: Int, weak: Boolean = false, host: (String) -> HostRecord? = { null }, wanted: Wanted? = null, sound: List<String> = emptyList(), mine: Mine? = null): List<Stream> {
     val tongues = sound.mapNotNull(::languageOf).distinct()
     val hosts = HashMap<String, HostRecord?>()
     fun record(s: Stream) = streamHost(s.url)?.let { h -> hosts.getOrPut(h) { host(h) } }
@@ -126,6 +134,7 @@ fun ranked(streams: List<Stream>, most: Int, weak: Boolean = false, host: (Strin
             { if (wanted?.isLast(it.value) == true) 1 else 0 },
             { wanted?.rank(it.value) ?: 0 },
             { if (isJunk(it.value)) 1 else 0 },
+            { if (mine != null && !mine.fits(it.value)) 1 else 0 },
             { soundRank(it.value.name, tongues) },
             { if (record(it.value)?.failing == true) 1 else 0 },
             { if (readiness(it.value) == 2) 1 else 0 },

@@ -6,6 +6,22 @@ import kotlin.test.*
 
 /** Discover: directories and indexes read, lists merged, what each is for said, and one installed as from its list. */
 class DiscoverTest {
+    /** One add-on on several people's servers is one card, the installed one shown (each, where two are); a fork keeping the id but not the name stays its own. */
+    @Test fun copiesOnce() {
+        fun aio(host: String, name: String = "AIO Metadata") = Collected("https://$host/manifest.json", Addon("https://$host", name, "4.2.3", resources = listOf(AddonResource("meta", listOf("movie")))), id = "com.aio.metadata")
+        val text = """{"addons":[{"transportUrl":"https://a.example/manifest.json","manifest":{"id":"com.aio.metadata","name":"AIO Metadata","version":"1","resources":["meta"],"types":["movie"]}}]}"""
+        assertEquals("com.aio.metadata", Directory.addons(text).single().id)
+        val list = ListRead("https://stremio-addons.net/c.json", "stremio-addons.net", addons = listOf(aio("a.example"), subs, aio("b.example"), aio("c.example"), aio("d.example", "Archive-DZ")))
+        val plain = offersOf(listOf(list))
+        assertEquals(listOf("https://a.example", "https://subs.example", "https://d.example"), plain.map { it.id })
+        assertEquals(listOf("https://b.example", "https://c.example"), plain.first().copies.map { it.id })
+        val mine = offersOf(listOf(list), added = setOf("https://c.example"))
+        assertEquals(listOf("https://c.example", "https://subs.example", "https://d.example"), mine.map { it.id })
+        assertEquals(listOf("https://a.example", "https://b.example"), mine.first().copies.map { it.id })
+        val two = offersOf(listOf(list), added = setOf("https://a.example", "https://c.example"))
+        assertEquals(listOf("https://a.example", "https://c.example", "https://subs.example", "https://d.example"), two.map { it.id })
+    }
+
     private val cs = Repo("https://cs/repo.json", "Asian list", plugins = listOf(
         PluginInfo("Kisskh", "Kisskh", "https://cs/k.cs3", 3, 1, null, "en", null, listOf("AsianDrama", "TvSeries")),
         PluginInfo("Otaku", "Otaku", "https://cs/o.cs3", 1, 1, "Anime from Otaku, subbed and dubbed.", "id", null, listOf("Anime", "AnimeMovie", "Movie")),
@@ -20,25 +36,25 @@ class DiscoverTest {
     private val NOTION = """{"p":{"value":{"value":{"type":"text","properties":{"title":[["here",[["a","https://www.google.com"]]]]}}}},
         "h":{"value":{"value":{"type":"table_row","properties":{"@J":[["Repo",[["b"]]]],"Xz":[["Language",[["b"]]]]}}}},
         "a":{"value":{"value":{"type":"table_row","properties":{"@J":[["Arabic sources",[["a","https://ar.example/nuvio/"]]]],"Xz":[["Arabic"]]}}}},
-        "n":{"value":{"value":{"type":"table_row","properties":{"@J":[["Nuvio",[["a","${Directory.NUVIO}"]]]]}}}},
+        "n":{"value":{"value":{"type":"table_row","properties":{"@J":[["Nuvio",[["a","${Indexes.NUVIO}"]]]]}}}},
         "l":{"value":{"value":{"type":"table_row","properties":{"@J":[["Mine",[["a","http://127.0.0.1:17410/saved/manifest.json"]]]]}}}}}"""
 
     @Test fun directories() {
         assertEquals(listOf(DirList("cloudstream", "https://a/r.json"), DirList("mihon", "https://m/index.pb"), DirList("stremio", "https://s/manifest.json")),
             Directory.read("https://d/x.json", """{"lists":[{"kind":"cloudstream","url":"https://a/r.json"},{"url":"https://m/index.pb"},"https://s/manifest.json",{"kind":"x","url":"ftp://no"}]}"""))
         // An ecosystem's own index given as the directory is that one alone.
-        assertEquals(listOf(DirList("cloudstream", Directory.CLOUDSTREAM)), Directory.read(Directory.CLOUDSTREAM, """[{"url":"https://a/repo.json","verified":true},"https://b/repo.json"]"""))
-        assertEquals(listOf(DirList("stremio", Directory.STREMIO)), Directory.read(Directory.STREMIO, """[{"transportUrl":"https://a/manifest.json","manifest":{}}]"""))
-        assertEquals(listOf(DirList("stremio", Directory.STREMIO_COMMUNITY)), Directory.read(Directory.STREMIO_COMMUNITY, """{"addons":[{"transportUrl":"https://a/manifest.json","manifest":{}}]}"""))
-        assertEquals("stremio", Directory.kindAt(Directory.STREMIO_COMMUNITY))
+        assertEquals(listOf(DirList("cloudstream", Indexes.CLOUDSTREAM)), Directory.read(Indexes.CLOUDSTREAM, """[{"url":"https://a/repo.json","verified":true},"https://b/repo.json"]"""))
+        assertEquals(listOf(DirList("stremio", Indexes.STREMIO)), Directory.read(Indexes.STREMIO, """[{"transportUrl":"https://a/manifest.json","manifest":{}}]"""))
+        assertEquals(listOf(DirList("stremio", Indexes.STREMIO_COMMUNITY)), Directory.read(Indexes.STREMIO_COMMUNITY, """{"addons":[{"transportUrl":"https://a/manifest.json","manifest":{}}]}"""))
+        assertEquals("stremio", Directory.kindAt(Indexes.STREMIO_COMMUNITY))
         assertEquals(listOf("https://b/manifest.json"), Directory.addons("""{"addons":[{"transportUrl":"https://b/manifest.json","manifest":{"id":"b","name":"B","version":"1","resources":["stream"],"types":["movie"]}}]}""").map { it.url })
-        assertEquals(listOf(DirList("nuvio", Directory.NUVIO)), Directory.read(Directory.NUVIO, """{"name":"N","scrapers":[]}"""))
+        assertEquals(listOf(DirList("nuvio", Indexes.NUVIO)), Directory.read(Indexes.NUVIO, """{"name":"N","scrapers":[]}"""))
         // Nuvio's community page: its table's links, a folder's as its manifest, none to a computer's own or outside the table.
-        assertEquals(listOf("https://ar.example/nuvio/manifest.json", Directory.NUVIO), Directory.nuvioLists(NOTION))
-        assertEquals(listOf(DirList("nuvio", Directory.NUVIO_COMMUNITY)), Directory.read(Directory.NUVIO_COMMUNITY, NOTION))
-        assertEquals("nuvio", Directory.kindAt(Directory.NUVIO_COMMUNITY)); assertEquals(emptyList(), Directory.nuvioLists("<html>"))
+        assertEquals(listOf("https://ar.example/nuvio/manifest.json", Indexes.NUVIO), Directory.nuvioLists(NOTION))
+        assertEquals(listOf(DirList("nuvio", Indexes.NUVIO_COMMUNITY)), Directory.read(Indexes.NUVIO_COMMUNITY, NOTION))
+        assertEquals("nuvio", Directory.kindAt(Indexes.NUVIO_COMMUNITY)); assertEquals(emptyList(), Directory.nuvioLists("<html>"))
         assertEquals(listOf(DirList("lnreader", NovelParts.LIST)), Directory.read(NovelParts.LIST, """[{"id":"a","site":"https://a","url":"https://a.js","name":"A"}]"""))
-        assertEquals(listOf(DirList("mihon", Directory.MIHON)), Directory.read(Directory.MIHON, "\u0000binary"))
+        assertEquals(listOf(DirList("mihon", Indexes.MIHON)), Directory.read(Indexes.MIHON, "\u0000binary"))
         assertEquals(listOf(DirList("cloudstream", "https://a/repo.json")), Directory.read("https://a/repo.json", """{"name":"A","pluginLists":[]}"""))
         assertNull(Directory.read("https://a/page", "<html>")); assertNull(Directory.read("https://a/x.json", """{"name":"A"}"""))
         assertEquals(listOf("https://a/repo.json", "https://b/repo.json"), Directory.lists("""[{"url":"https://a/repo.json","verified":true},"https://b/repo.json","http://plain/no.json","https://b/repo.json"]"""))
@@ -143,14 +159,35 @@ class DiscoverTest {
         assertEquals(emptyList(), find("readcomicsonline.com"))
     }
 
-    /** Start here: StreamLah's picks as the lists have them, from their own list first, why with each; those no list has are left out. */
+    /** A directory as Settings shows it, and as its field starts: a short link's code, else the site, or the whole address. */
+    @Test fun directoryShown() {
+        assertNull(Directory.shown("")); assertEquals("streamlah", Directory.shown("https://cutt.ly/streamlah")); assertEquals("!abc", Directory.shown("https://py.md/abc"))
+        assertEquals("dir.example", Directory.shown("https://dir.example/lists.json"))
+        assertEquals("streamlah", Directory.typed("https://cutt.ly/streamlah")); assertEquals("https://dir.example/lists.json", Directory.typed("https://dir.example/lists.json"))
+        assertEquals(listOf("https://cutt.ly/streamlah"), listAddresses(Directory.typed("https://cutt.ly/streamlah")))
+    }
+
+    /** Start here: the directory's picks as the lists have them, from their own list first, why with each; those no list has are left out. */
     @Test fun picks() {
-        val csa = Repo(Directory.CSASIAN, "CS Asian", plugins = listOf(PluginInfo("Kisskh", "Kisskh", "https://a/k.cs3", 1, 1, null, "en", null, listOf("AsianDrama"))))
+        val picks = Directory.picks("""{"lists":[],"picks":[{"kind":"cloudstream","list":"${Indexes.CSASIAN}","id":"Kisskh","why":"Asian dramas the day they air, with subtitles"},
+            {"kind":"CloudStream","list":"${Indexes.CSASIAN}","id":"AniKoto","why":"Most anime, subbed and dubbed"},{"kind":"cloudstream","list":"${Indexes.CSASIAN}","id":"Nobody has it"},{"kind":"nothing","list":"x","id":"y"}]}""")
+        assertEquals(listOf("Kisskh", "AniKoto", "Nobody has it"), picks.map { it.id }); assertEquals(emptyList(), Directory.picks("[]"))
+        val csa = Repo(Indexes.CSASIAN, "CS Asian", plugins = listOf(PluginInfo("Kisskh", "Kisskh", "https://a/k.cs3", 1, 1, null, "en", null, listOf("AsianDrama"))))
         val other = Repo("https://o/repo.json", "Other", plugins = listOf(PluginInfo("Kisskh", "Kisskh", "https://o/k.cs3", 1, 1, null, "en", null, listOf("AsianDrama")), PluginInfo("AniKoto", "AniKoto", "u", 1, 1, null, "en", null, listOf("Anime"))))
-        val got = picked(offersOf(listOf(ListRead(other.url, other.name, other), ListRead(csa.url, csa.name, csa))))
+        val got = picked(picks, offersOf(listOf(ListRead(other.url, other.name, other), ListRead(csa.url, csa.name, csa))))
         assertEquals(listOf("Kisskh", "AniKoto"), got.map { it.first.name })
-        assertEquals(Directory.CSASIAN, got[0].first.list); assertEquals("https://o/repo.json", got[1].first.list)
+        assertEquals(Indexes.CSASIAN, got[0].first.list); assertEquals("https://o/repo.json", got[1].first.list)
         assertEquals("Asian dramas the day they air, with subtitles", got[0].second)
+    }
+
+    /** CloudStream's extensions for adults (of the kind NSFW) are marked so, as Mihon's are; from GizliKeyif, its deepfakes and leaks aren't offered. */
+    @Test fun forAdults() {
+        fun p(name: String, vararg types: String) = PluginInfo(name, name, "https://g/$name.cs3", 1, 1, null, "en", null, types.toList())
+        val g = Repo(Indexes.GIZLIKEYIF, "Cs-GizliKeyif", plugins = listOf(p("Beeg", "NSFW"), p("AdultDeepFakes", "NSFW"), p("HotLeak", "NSFW")))
+        val o = Repo("https://o/repo.json", "Other", plugins = listOf(p("AdultDeepFakes", "Movie"), p("Plain", "Movie")))
+        val got = offersOf(listOf(ListRead(g.url, g.name, g), ListRead(o.url, o.name, o)))
+        assertEquals(listOf("Beeg" to true, "AdultDeepFakes" to false, "Plain" to false), got.map { it.name to it.nsfw })
+        assertTrue(Directory.offered(Indexes.GIZLIKEYIF + "/", p("Beeg")) && !Directory.offered(Indexes.GIZLIKEYIF, p("HotLeak")))
     }
 
     /** What kind each is, said first on its page: a source of its own on Home, or one that works behind the others. */
@@ -180,8 +217,6 @@ class DiscoverTest {
         assertEquals("Anime series and films, in English", whatFor(gg))
         assertTrue(matches(gg, "anime")); assertTrue(matches(gg, "Anime with English subtitles"))
         assertFalse(offersOf(listOf(ListRead(anime.url, anime.name, anime)), reads = false).any())
-        // Read by default, as the owner chose: Aniyomi publishes no list of its own.
-        assertTrue(Directory.usual.contains(DirList("aniyomi", Directory.ANIYOMI)))
         assertEquals(listOf(DirList("aniyomi", "https://a/index.min.json")), Directory.read("https://d/x.json", """{"lists":[{"kind":"aniyomi","url":"https://a/index.min.json"}]}"""))
     }
 
@@ -198,21 +233,28 @@ class DiscoverTest {
     @Test fun installs() = runBlocking<Unit> {
         val scope = CoroutineScope(Dispatchers.Unconfined)
         val web = mapOf(
-            // CS Asian, first of the usual lists.
-            Directory.CSASIAN to """{"name":"CS Asian","pluginLists":["https://csa/plugins.json"]}""",
-            "https://csa/plugins.json" to """[{"internalName":"Dramacool","name":"Dramacool","url":"https://csa/d.cs3","version":1,"tvTypes":["AsianDrama"],"language":"en"}]""",
-            Directory.CLOUDSTREAM to """["https://cs/repo.json","https://dead/repo.json"]""",
+            // The directory a code leads to: its lists, CS Asian first, and its picks.
+            "https://dir.example/streamlah.json" to """{"lists":[{"kind":"cloudstream","url":"${Indexes.CSASIAN}"},{"kind":"cloudstream","url":"${Indexes.CLOUDSTREAM}"},{"kind":"cloudstream","url":"${Indexes.GIZLIKEYIF}"},
+                {"kind":"stremio","url":"${Indexes.STREMIO}"},{"kind":"stremio","url":"${Indexes.STREMIO_COMMUNITY}"},{"kind":"mihon","url":"${Indexes.MIHON}"},{"kind":"aniyomi","url":"${Indexes.ANIYOMI}"},
+                {"kind":"nuvio","url":"${Indexes.NUVIO}"},{"kind":"nuvio","url":"${Indexes.NUVIO_COMMUNITY}"},{"kind":"lnreader","url":"${NovelParts.LIST}"}],
+                "picks":[{"kind":"cloudstream","list":"${Indexes.CSASIAN}","id":"Dramacool","why":"Asian dramas the day they air, with subtitles"}]}""",
+            Indexes.CSASIAN to """{"name":"CS Asian","pluginLists":["https://csa/plugins.json"]}""",
+            "https://csa/plugins.json" to """[{"internalName":"Dramacool","name":"Dramacool","url":"https://csa/d.cs3","version":1,"tvTypes":["AsianDrama"],"language":"en"},{"internalName":"Kisskh","name":"Kisskh","url":"https://csa/k.cs3","version":1,"tvTypes":["AsianDrama"],"language":"en"}]""",
+            Indexes.CLOUDSTREAM to """["https://cs/repo.json","https://dead/repo.json"]""",
             "https://cs/repo.json" to """{"name":"Asian list","pluginLists":["https://cs/plugins.json"]}""",
             "https://cs/plugins.json" to """[{"internalName":"Kisskh","name":"Kisskh","url":"https://cs/k.cs3","version":3,"tvTypes":["AsianDrama"],"language":"en"}]""",
-            Directory.STREMIO to """[{"transportUrl":"https://subs.example/manifest.json","manifest":{"id":"s","name":"Subs","version":"1","resources":["subtitles"],"types":["movie"]}}]""",
+            // Extensions for adults: offered, marked so (the screen shows them only when asked to).
+            Indexes.GIZLIKEYIF to """{"name":"Cs-GizliKeyif","pluginLists":["https://gk/plugins.json"]}""",
+            "https://gk/plugins.json" to """[{"internalName":"Beeg","name":"Beeg","url":"https://gk/b.cs3","version":1,"tvTypes":["NSFW"],"language":"en"}]""",
+            Indexes.STREMIO to """[{"transportUrl":"https://subs.example/manifest.json","manifest":{"id":"s","name":"Subs","version":"1","resources":["subtitles"],"types":["movie"]}}]""",
             // The community's list, an add-on catalog: Subs again (taken from Stremio's) and Torrentio, which Stremio's leaves out.
-            Directory.STREMIO_COMMUNITY to """{"addons":[{"transportUrl":"https://subs.example/manifest.json","manifest":{"id":"s","name":"Subs","version":"1","resources":["subtitles"],"types":["movie"]}},{"transportUrl":"https://torrentio.example/manifest.json","manifest":{"id":"t","name":"Torrentio","version":"0.0.15","description":"Provides torrent streams","resources":["stream"],"types":["movie","series"]}}]}""",
+            Indexes.STREMIO_COMMUNITY to """{"addons":[{"transportUrl":"https://subs.example/manifest.json","manifest":{"id":"s","name":"Subs","version":"1","resources":["subtitles"],"types":["movie"]}},{"transportUrl":"https://torrentio.example/manifest.json","manifest":{"id":"t","name":"Torrentio","version":"0.0.15","description":"Provides torrent streams","resources":["stream"],"types":["movie","series"]}}]}""",
             "https://subs.example/manifest.json" to """{"id":"s","name":"Subs","version":"1","resources":["subtitles"],"types":["movie"]}""",
             "https://own/repo.json" to """{"name":"CS Asian","pluginLists":["https://own/plugins.json"]}""",
             "https://own/plugins.json" to """[{"internalName":"Kissasian","name":"Kissasian","url":"https://own/k.cs3","version":1,"tvTypes":["AsianDrama"],"language":"en"}]""",
-            Directory.NUVIO to """{"name":"Nuvio providers","version":"1","scrapers":[{"id":"uhd","name":"UHDMovies","filename":"uhd.js","description":"4K films","supportedTypes":["movie"],"contentLanguage":["en"]},{"id":"old","name":"Old one","filename":"old.js","enabled":false}]}""",
+            Indexes.NUVIO to """{"name":"Nuvio providers","version":"1","scrapers":[{"id":"uhd","name":"UHDMovies","filename":"uhd.js","description":"4K films","supportedTypes":["movie"],"contentLanguage":["en"]},{"id":"old","name":"Old one","filename":"old.js","enabled":false}]}""",
             // Nuvio's community page: a list of its own, and Nuvio's again (there once).
-            Directory.NUVIO_COMMUNITY to NOTION,
+            Indexes.NUVIO_COMMUNITY to NOTION,
             "https://ar.example/nuvio/manifest.json" to """{"name":"Arabic sources","version":"1","scrapers":[{"id":"cima","name":"Cima","filename":"cima.js","supportedTypes":["movie","tv"],"contentLanguage":["ar"]}]}""",
             "https://v3-cinemeta.strem.io/manifest.json" to """{"id":"c","name":"Cinemeta","version":"3","resources":["catalog","meta"],"types":["movie","series"],"catalogs":[{"type":"movie","id":"top","name":"Popular"}]}""",
             NovelParts.LIST to """[{"id":"royal","name":"Royal Road","site":"https://rr","url":"https://rr.js","version":"1.0.0","lang":"English"}]""",
@@ -233,14 +275,25 @@ class DiscoverTest {
         val d = s.discovery
         // A list the person added, which no index names: theirs, first.
         assertTrue(s.addRepo("https://own/repo.json").await())
+        // No directory given: the app names no lists, so Discover has the person's own alone, and no picks.
         d.open(); withTimeout(10_000) { while (d.loading || d.offers.isEmpty()) delay(20) }
-        assertEquals(listOf("Kissasian", "Dramacool", "Kisskh", "Subs", "Torrentio", "UHDMovies", "Old one", "Cima", "Royal Road"), d.offers.map { it.name }); assertEquals(1, d.unreached)
+        assertEquals(listOf("Kissasian"), d.offers.map { it.name }); assertEquals(emptyList(), d.picks); assertEquals(0, d.unreached)
+        // Its list taken away (or a profile with no extensions of its own chosen): with no directory, Discover is empty again; added back, it's there.
+        s.removeRepo(s.saved.repos[0], false).join(); d.ownChanged(); withTimeout(5000) { while (d.offers.isNotEmpty()) delay(20) }
+        assertTrue(s.addRepo("https://own/repo.json").await()); d.ownChanged(); withTimeout(5000) { while (d.offers.isEmpty()) delay(20) }
+        // A directory given (as its code leads to it): its lists, and its picks.
+        s.setPrefs { it.copy(directory = "https://dir.example/streamlah.json") }; d.reset()
+        withTimeout(10_000) { while (d.loading || d.offers.size < 2) delay(20) }
+        assertEquals(listOf("Dramacool"), d.picks.map { it.id }); assertEquals("Dramacool", d.picksMark)
+        assertEquals(listOf("Kissasian", "Dramacool", "Kisskh", "Kisskh", "Beeg", "Subs", "Torrentio", "UHDMovies", "Old one", "Cima", "Royal Road"), d.offers.map { it.name }); assertEquals(1, d.unreached)
         assertNotNull(files[Discovery.FILE])
-        val k = d.offers.first { it.name == "Kisskh" }
-        assertFalse(d.installed(k)); assertEquals(1, s.saved.repos.size)
+        val k = d.offers.first { it.name == "Kisskh" && it.list == "https://cs/repo.json" }; val other = d.offers.first { it.name == "Kisskh" && it.list == Indexes.CSASIAN }
+        assertFalse(d.installed(k)); assertEquals(1, s.saved.repos.size); assertNull(d.elsewhere(other))
         d.install(k).join()
+        // The same one from another list: not taken as installed, but said where it is installed from.
+        assertFalse(d.installed(other)); assertEquals("Asian list", d.elsewhere(other)); assertNull(d.elsewhere(k))
         assertTrue(d.installed(k)); assertEquals(listOf("https://own/repo.json", "https://cs/repo.json"), s.saved.repos.map { it.url }); assertEquals(listOf("Kisskh"), s.installedOf(s.saved.repos[1]).map { it.info.name })
-        assertEquals(Directory.STREMIO, d.offers.first { it.name == "Subs" }.list)
+        assertEquals(Indexes.STREMIO, d.offers.first { it.name == "Subs" }.list)
         d.offers.first { it.name == "Torrentio" }.let { t -> assertEquals("stremio-addons.net", t.listName); assertTrue(Purpose.Torrents in t.purposes) }
         val a = d.offers.first { it.name == "Subs" }; d.install(a).join(); assertTrue(d.installed(a)); assertEquals(listOf("Subs"), s.saved.addons.map { it.name })
         d.remove(k).join(); assertFalse(d.installed(k)); assertEquals(2, s.saved.repos.size)
@@ -257,6 +310,25 @@ class DiscoverTest {
         d.remove(uhd).join(); assertFalse(d.installed(uhd)); assertEquals(1, s.saved.nuvio.size); d.install(uhd).join()
         // Read again on another start, from what was kept.
         val again = Store(p, scope); again.start().join(); again.discovery.open(); withTimeout(10_000) { while (again.discovery.offers.isEmpty()) delay(20) }
-        assertEquals(10, again.discovery.offers.size)
+        assertEquals(12, again.discovery.offers.size)
+        // What a version before (beta.13) kept with no directory, the catalogue it came with: not shown, and let go.
+        files[Discovery.FILE] = files[Discovery.FILE]!!.replace("\"address\":\"https://dir.example/streamlah.json\"", "\"address\":\"\"")
+        again.setPrefs { it.copy(directory = "") }; withTimeout(5000) { while ("dir.example/streamlah.json" in files["saved.json"].orEmpty()) delay(20) }
+        val old = Store(p, scope); old.start().join(); assertEquals("", old.prefs.directory); old.discovery.open()
+        withTimeout(10_000) { while (files[Discovery.FILE] != "") delay(20) }
+        assertTrue(old.discovery.offers.none { it.name == "Royal Road" || it.name == "Torrentio" }, old.discovery.offers.map { it.name }.toString()); assertTrue(old.discovery.offers.any { it.name == "Kissasian" })
     }
+}
+
+/** The lists a directory may name, as the ecosystems publish them: the app itself names none. */
+private object Indexes {
+    const val CSASIAN = "https://raw.githubusercontent.com/Latrixz/cloudstream-asian/main/repo.json"
+    const val NUVIO = "https://raw.githubusercontent.com/tapframe/nuvio-providers/main/manifest.json"
+    const val NUVIO_COMMUNITY = "https://nuvio-plugin-library.vercel.app/api/notion/326981dcb87e80f6b9f6f23469a00fd3"
+    const val CLOUDSTREAM = "https://raw.githubusercontent.com/recloudstream/cs-repos/master/repos-db.json"
+    const val GIZLIKEYIF = "https://raw.githubusercontent.com/Kraptor123/Cs-GizliKeyif/master/repo.json"
+    const val STREMIO = "https://api.strem.io/addonscollection.json"
+    const val STREMIO_COMMUNITY = "https://stremio-addons.net/api/addon_catalog/all/stremio-addons.net.json"
+    const val MIHON = "https://raw.githubusercontent.com/keiyoushi/extensions/repo/index.pb"
+    const val ANIYOMI = "https://raw.githubusercontent.com/yuzono/anime-repo/repo/index.min.json"
 }

@@ -28,8 +28,8 @@ class RecoveryTest {
     }
     /** The one opening, seen as in a person's report: its server answers nothing while the next ones' do. */
     @Test fun givingUp() {
-        // Nothing come of it, another known to answer: 20 s, not 90.
-        assertFalse(giveUp(19_000, false, Reach.Asking, true)); assertTrue(giveUp(20_000, false, Reach.Asking, true)); assertTrue(giveUp(20_000, false, Reach.Yes, true))
+        // Nothing come of it, another known to answer: 10 s, not 90.
+        assertFalse(giveUp(9_000, false, Reach.Asking, true)); assertTrue(giveUp(10_000, false, Reach.Asking, true)); assertTrue(giveUp(10_000, false, Reach.Yes, true))
         // Its own server doesn't answer, is gone, or gives a page: 8 s, whatever the others do.
         assertTrue(giveUp(8_000, false, Reach.No, false)); assertTrue(giveUp(8_000, false, Reach.Gone, false)); assertTrue(giveUp(8_000, false, Reach.Page, false)); assertFalse(giveUp(7_000, false, Reach.No, true))
         // Bytes have come (a slow proxy's playlists), or none of the others is known to answer: 90 s, as before.

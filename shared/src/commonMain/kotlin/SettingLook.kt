@@ -21,17 +21,36 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.foundation.border
+import androidx.compose.ui.input.key.*
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
 
-/** Where a line of settings lies among those beside it: the group's ends are round, the lines between it nearly square. */
+/** Where a line of settings lies among those beside it: a group is one card, round at its ends, a thin line between its lines. */
 internal enum class End { Only, First, Middle, Last;
-    val shape get() = when (this) { Only -> RoundedCornerShape(20.dp); First -> RoundedCornerShape(20.dp, 20.dp, 6.dp, 6.dp); Middle -> RoundedCornerShape(6.dp); Last -> RoundedCornerShape(6.dp, 6.dp, 20.dp, 20.dp) } }
+    val shape get() = when (this) { Only -> RoundedCornerShape(18.dp); First -> RoundedCornerShape(18.dp, 18.dp, 0.dp, 0.dp); Middle -> RoundedCornerShape(0.dp); Last -> RoundedCornerShape(0.dp, 0.dp, 18.dp, 18.dp) }
+    /** The ring round it in focus or under the mouse: the card's own corners at its ends, softly round between them, where its own are square. */
+    val ring get() = when (this) { Only -> RoundedCornerShape(18.dp); First -> RoundedCornerShape(18.dp, 18.dp, 10.dp, 10.dp); Middle -> RoundedCornerShape(10.dp); Last -> RoundedCornerShape(10.dp, 10.dp, 18.dp, 18.dp) }
+    /** A line above it, where it follows another line of its group. */
+    val after get() = this == Middle || this == Last }
+
+/** The thin line between two lines of a group, drawn over the top of the lower one, from where its words begin. */
+fun Modifier.parted(on: Boolean, start: Dp = 16.dp): Modifier = if (!on) this else drawWithContent {
+    drawContent()
+    val inset = start.toPx(); val w = size.width
+    val rtl = layoutDirection == androidx.compose.ui.unit.LayoutDirection.Rtl
+    drawLine(Ink.line, androidx.compose.ui.geometry.Offset(if (rtl) 0f else inset, 0f), androidx.compose.ui.geometry.Offset(if (rtl) w - inset else w, 0f), 1.dp.toPx())
+}
 
 /** Where the [Pick] or [Dial] being drawn lies in its group; none outside a [grouped] list. */
 internal val LocalEnd = staticCompositionLocalOf<End?> { null }
@@ -39,15 +58,17 @@ internal val LocalEnd = staticCompositionLocalOf<End?> { null }
 /** The kind of an item that is a line of settings: lines one after another make a group. */
 object SettingRow
 
-/** A heading over a group, as on the first page of Settings. */
-fun LazyListScope.heading(name: String) = item { Txt(name, LocalType.current.small.copy(fontSize = 13.sp, letterSpacing = .3.sp), Modifier.padding(start = 6.dp, top = 18.dp)) }
+/** A heading over a group: small, quiet, as on the first page of Settings. */
+fun LazyListScope.heading(name: String) = item { GroupName(name, Modifier.padding(top = 16.dp)) }
 
-/** A word about the lines beside it: lined up with the headings, an "i" before it. */
+/** A group's name: small and quiet, in its own words (not in capitals, which some languages lack and which change what is said). */
+@Composable
+fun GroupName(name: String, modifier: Modifier = Modifier) =
+    Txt(name, LocalType.current.small.copy(fontSize = 12.5.sp, letterSpacing = .4.sp, fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold), modifier.padding(start = 16.dp, end = 16.dp, bottom = 2.dp), 2)
+
+/** A word about the lines above it: grey, under the card, lined up with the words in its lines. */
 fun LazyListScope.aside(text: String, top: Dp = 2.dp, bottom: Dp = 2.dp) = item {
-    Row(Modifier.fillMaxWidth().padding(start = 6.dp, end = 6.dp, top = top, bottom = bottom), Arrangement.spacedBy(8.dp)) {
-        Icon(Icons.info, 15.dp, Ink.mute, Modifier.padding(top = 1.dp))
-        Txt(text, LocalType.current.small, Modifier.weight(1f), 5)
-    }
+    Txt(text, LocalType.current.small.copy(fontWeight = androidx.compose.ui.text.font.FontWeight.Normal, lineHeight = 17.sp), Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = top, bottom = bottom), 6)
 }
 
 /**
@@ -62,7 +83,7 @@ fun LazyListScope.grouped(gap: Dp = 8.dp, build: LazyListScope.() -> Unit) {
         val end = if (!line) null else when { up && down -> End.Middle; up -> End.Last; down -> End.First; else -> End.Only }
         // The list isn't told the kind: it is for the groups alone.
         item(e.key) {
-            Box(Modifier.padding(top = if (i == 0) 0.dp else if (up) 2.dp else gap).overNeighboursWhenLit()) {
+            Box(Modifier.padding(top = if (i == 0) 0.dp else if (up) 0.dp else gap).overNeighboursWhenLit().parted(up)) {
                 CompositionLocalProvider(LocalEnd provides end) { e.content(this@item) }
             }
         }
@@ -85,6 +106,76 @@ private class Recorder : LazyListScope {
     override fun item(key: Any?, contentType: Any?, content: @Composable LazyItemScope.() -> Unit) { all += Entry(key, contentType, content) }
     override fun items(count: Int, key: ((index: Int) -> Any)?, contentType: (index: Int) -> Any?, itemContent: @Composable LazyItemScope.(index: Int) -> Unit) {
         for (j in 0 until count) all += Entry(key?.invoke(j), contentType(j)) { itemContent(j) }
+    }
+}
+
+/**
+ * A choice of a setting: a few short ones picked where they are ([Segments]), more of them, or long ones, in a sheet ([sheet]).
+ * What the sheet would say of them ([about]) goes under its name when they are picked in place.
+ */
+@Composable
+fun <T> ChoiceLine(name: String, all: List<T>, now: T, label: (T) -> String, note: String? = null, about: String? = null, modifier: Modifier = Modifier, sheet: () -> Unit, set: (T) -> Unit, /** A picture before its name ([HueTile]). */ lead: (@Composable () -> Unit)? = null) {
+    val labels = all.map(label)
+    if (all.size in 2..4 && labels.all { it.length <= 16 }) Segments(name, note ?: about, all, now, labels, modifier, set, lead)
+    else androidx.compose.runtime.key(name) { Pick(name, false, value = label(now), note = note, modifier = modifier, lead = lead, onClick = sheet) }
+}
+
+/**
+ * A line with a few choices side by side, the one set lit. A touch picks one; a remote's or keyboard's left and right go to the one
+ * beside it (never out of the line), OK to the next. Beside its name where they fit, under it where they don't (a long language).
+ */
+@Composable
+fun <T> Segments(name: String, note: String?, all: List<T>, now: T, labels: List<String>, modifier: Modifier = Modifier, set: (T) -> Unit, lead: (@Composable () -> Unit)? = null) {
+    val type = LocalType.current
+    val end = LocalEnd.current; val shape = end?.shape ?: RoundedCornerShape(14.dp)
+    val at = all.indexOf(now).coerceAtLeast(0)
+    val rtl = androidx.compose.ui.platform.LocalLayoutDirection.current == androidx.compose.ui.unit.LayoutDirection.Rtl
+    val pick by rememberUpdatedState(set); val here by rememberUpdatedState(at)
+    val gap = 14.dp
+    androidx.compose.ui.layout.Layout(
+        content = {
+            Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                lead?.invoke()
+                androidx.compose.foundation.layout.Column { Txt(name, settingName(type), maxLines = 2); if (note != null) Txt(note, settingNote(type), Modifier.padding(top = 3.dp), 3) }
+            }
+            // One lit pill behind them, sliding to the one chosen (at once with light graphics).
+            val still = LocalStore.current.light
+            val slid by androidx.compose.animation.core.animateFloatAsState(at.toFloat(), if (still) androidx.compose.animation.core.snap() else spring(dampingRatio = .78f, stiffness = 520f))
+            val pill = Ink.ivory.copy(alpha = if (Ink.light) .1f else .14f)
+            Row(Modifier.background(Ink.base, RoundedCornerShape(10.dp)).border(1.dp, Ink.line, RoundedCornerShape(10.dp)).padding(3.dp).drawBehind {
+                val step = 2.dp.toPx(); val w = (size.width - step * (labels.size - 1)) / labels.size
+                val x = slid * (w + step); val left = if (rtl) size.width - x - w else x
+                drawRoundRect(pill, androidx.compose.ui.geometry.Offset(left, 0f), androidx.compose.ui.geometry.Size(w, size.height), androidx.compose.ui.geometry.CornerRadius(8.dp.toPx()))
+            }, Arrangement.spacedBy(2.dp)) {
+                labels.forEachIndexed { i, l ->
+                    val lit = i == at
+                    val ink by animateColorAsState(if (lit) Ink.ivory else Ink.mute)
+                    Box(Modifier.weight(1f).pointerInput(i) { detectTapGestures { pick(all[i]) } }.padding(horizontal = 10.dp, vertical = 6.dp), Alignment.Center) {
+                        // Two lines where a phone's width is shared by four ("Hides, then back"), not cut.
+                        Txt(l, type.small.copy(fontSize = 12.5.sp, color = ink, textAlign = androidx.compose.ui.text.style.TextAlign.Center, fontWeight = if (lit) androidx.compose.ui.text.font.FontWeight.Bold else androidx.compose.ui.text.font.FontWeight.Medium), maxLines = 2)
+                    }
+                }
+            }
+        },
+        modifier = modifier.fillMaxWidth().onPreviewKeyEvent { e ->
+            val left = e.key == Key.DirectionLeft; val right = e.key == Key.DirectionRight
+            if (!left && !right) false
+            else { if (e.type == KeyEventType.KeyDown) { val by = if (left != rtl) -1 else 1; val to = (here + by).coerceIn(0, all.lastIndex); if (to != here) pick(all[to]) }; true }
+        }.pressable(14.dp, inside = end?.ring ?: shape) { pick(all[(here + 1) % all.size]) }.background(Ink.raised, shape).padding(start = 16.dp, end = 12.dp, top = 11.dp, bottom = 11.dp),
+    ) { m, c ->
+        val g = gap.roundToPx(); val least = 120.dp.roundToPx()
+        val want = m[1].maxIntrinsicWidth(c.maxHeight.takeIf { it != androidx.compose.ui.unit.Constraints.Infinity } ?: 200)
+        if (want + g + least <= c.maxWidth) {
+            val seg = m[1].measure(androidx.compose.ui.unit.Constraints(maxWidth = want))
+            val text = m[0].measure(androidx.compose.ui.unit.Constraints(maxWidth = c.maxWidth - want - g))
+            val h = maxOf(text.height, seg.height)
+            layout(c.maxWidth, h) { text.placeRelative(0, (h - text.height) / 2); seg.placeRelative(c.maxWidth - seg.width, (h - seg.height) / 2) }
+        } else {
+            val text = m[0].measure(androidx.compose.ui.unit.Constraints(maxWidth = c.maxWidth))
+            val seg = m[1].measure(androidx.compose.ui.unit.Constraints.fixedWidth(c.maxWidth))
+            val between = 10.dp.roundToPx()
+            layout(c.maxWidth, text.height + between + seg.height) { text.placeRelative(0, 0); seg.placeRelative(0, text.height + between) }
+        }
     }
 }
 
@@ -112,23 +203,23 @@ internal object Hue {
 internal val Part.icon get() = when (this) {
     Part.Player -> Icons.play; Part.Sync -> Icons.cloud; Part.Trackers -> Icons.pulse; Part.Watching -> Icons.clock; Part.Downloads -> Icons.download
     Part.Services -> Icons.key; Part.Appearance -> Icons.palette; Part.Network -> Icons.globe; Part.Advanced -> Icons.options; Part.Logs, Part.Licences -> Icons.paper
-    Part.Servers -> Icons.server; Part.Backup -> Icons.box; Part.Live -> Icons.tv; Part.Novels -> Icons.book; Part.Manga -> Icons.picture; Part.Tabs -> Icons.home; Part.TitlePage -> Icons.film
+    Part.Servers -> Icons.server; Part.Backup -> Icons.box; Part.Live -> Icons.tv; Part.Novels -> Icons.book; Part.Manga -> Icons.picture; Part.Tabs, Part.HomeRows -> Icons.home; Part.TitlePage -> Icons.film; Part.Space -> Icons.lock
 }
 internal val Part.hue get() = when (this) {
     Part.Player, Part.Live -> Hue.red; Part.Sync, Part.Watching, Part.Network -> Hue.blue; Part.Trackers -> Hue.pink; Part.Downloads, Part.Backup -> Hue.green
-    Part.Services, Part.Novels -> Hue.amber; Part.Appearance, Part.Tabs, Part.TitlePage -> Hue.violet; Part.Manga -> Hue.teal
+    Part.Services, Part.Novels -> Hue.amber; Part.Appearance, Part.Tabs, Part.TitlePage, Part.HomeRows, Part.Space -> Hue.violet; Part.Manga -> Hue.teal
     Part.Advanced, Part.Logs, Part.Licences, Part.Servers -> Hue.slate
 }
 /** What a page is for: the words under its line on the first page. */
 internal val Part.about: String? get() = when (this) {
-    Part.Player -> tr("Playing, quality, sound, subtitles and skipping"); Part.Sync -> tr("Keep watching, lists, profiles and extensions on all your devices")
+    Part.Player -> tr("Playing, streams, sound, subtitles and skipping"); Part.Sync -> tr("Keep watching, lists, profiles and extensions on all your devices")
     Part.Trackers -> tr("Trakt, Simkl, AniList and MyAnimeList"); Part.Watching -> tr("What is kept, and the look for new episodes")
     Part.Downloads -> tr("Where they are kept, how large, and over what"); Part.Services -> tr("Subtitles, TMDB for Explore, and torrents")
-    Part.Appearance -> tr("Colours, the home screen, and how much moves"); Part.Network -> tr("Secure DNS, a proxy and the GitHub mirror"); Part.Advanced -> tr("Logs and reset")
+    Part.Appearance -> tr("Colours, the home screen, and how much moves"); Part.Network -> tr("Secure DNS, a proxy and the GitHub mirror"); Part.Advanced -> tr("Logs, kept pictures and reset")
     Part.Logs -> tr("What the app has said lately, for finding faults"); Part.Licences -> tr("Free software under the GPL-3.0. It comes without any sources of its own")
     Part.Servers -> tr("Your own collection: Jellyfin, Emby, Plex, or folders on your NAS"); Part.Backup -> tr("Your lists, profiles and settings in a file, for another device or after installing again")
     Part.Live -> tr("Playlists (.m3u), the live channels of add-ons, and the row on Home"); Part.Novels -> tr("Text, paper, and the voice that reads aloud")
-    Part.Manga -> tr("How pages fit and look, and how they turn"); Part.Tabs, Part.TitlePage -> null
+    Part.Manga -> tr("How pages fit and look, and how they turn"); Part.Space -> tr("A hidden place for NSFW, with a password"); Part.Tabs, Part.TitlePage, Part.HomeRows -> null
 }
 
 /** A picture in its colour on a tile of it, as on the first page of Settings. */
@@ -136,19 +227,41 @@ internal val Part.about: String? get() = when (this) {
 internal fun HueTile(icon: androidx.compose.ui.graphics.vector.ImageVector, hue: Color, size: Dp = 38.dp) =
     Box(Modifier.size(size).background(hue.copy(alpha = if (Ink.light) .14f else .2f), RoundedCornerShape(size * .32f)), Alignment.Center) { Icon(icon, size * .53f, hue) }
 
-/** The top of a page of Settings: the way back, its picture, its name, and what it is for. */
+/** The top of a page of Settings: the way back, its name, and what it is for under it. Beside the list of pages ([LocalPaned]), no way back, the list being there; but for a page opened from a page there, whose way back is to that page. */
 @Composable
-fun SettingHead(part: Part, nav: Nav, about: String? = part.about, modifier: Modifier = Modifier) {
-    val type = LocalType.current
-    // The way back and the picture sit beside the name's first line; what it is for goes under the name, not under them.
-    val line = with(androidx.compose.ui.platform.LocalDensity.current) { type.hero.lineHeight.toDp() }.coerceAtLeast(46.dp)
-    Row(modifier.padding(bottom = 14.dp), Arrangement.spacedBy(14.dp), Alignment.Top) {
-        Row(Modifier.height(line), Arrangement.spacedBy(14.dp), Alignment.CenterVertically) { BackKey(nav); HueTile(part.icon, part.hue, 46.dp) }
+fun SettingHead(part: Part, nav: Nav, about: String? = part.about, modifier: Modifier = Modifier) = PageHead(part.label, nav, about, modifier)
+
+@Composable
+fun PageHead(name: String, nav: Nav, about: String? = null, modifier: Modifier = Modifier, /** A way back; not for a tab's own page (Settings' list). */ back: Boolean = true) {
+    val type = LocalType.current; val paned = LocalPaned.current
+    val big = type.hero.copy(fontSize = (type.hero.fontSize.value * .8f).sp, lineHeight = (type.hero.lineHeight.value * .82f).sp)
+    val line = with(androidx.compose.ui.platform.LocalDensity.current) { big.lineHeight.toDp() }.coerceAtLeast(44.dp)
+    Row(modifier.padding(start = 4.dp, bottom = 18.dp), Arrangement.spacedBy(12.dp), Alignment.Top) {
+        val inner = paned && nav.inner.isNotEmpty()
+        if (!paned && back || inner) Box(Modifier.height(line), contentAlignment = Alignment.Center) { BackKey(nav, onBack = if (inner) ({ nav.inner.removeAt(nav.inner.lastIndex) }) else null) }
         androidx.compose.foundation.layout.Column(Modifier.weight(1f, fill = false)) {
-            Box(Modifier.heightIn(min = line), contentAlignment = Alignment.CenterStart) { Txt(part.label, type.hero, maxLines = 2) }
-            if (about != null) Txt(about, type.body, Modifier.padding(top = 6.dp), 3)
+            Box(Modifier.heightIn(min = line), contentAlignment = Alignment.CenterStart) { Txt(name, big, maxLines = 2) }
+            if (about != null) Txt(about, type.body, Modifier.padding(top = 2.dp), 3)
         }
     }
+}
+
+/** Drawn beside the list of Settings' pages, on a wide screen: Back goes to the list, not out. */
+val LocalPaned = staticCompositionLocalOf { false }
+/** Beside the list: how many times the page was gone into ([Nav.paneGo]). */
+val LocalPaneGo = staticCompositionLocalOf<State<Int>?> { null }
+
+/**
+ * A page's first line takes a remote's or keyboard's focus as the page opens; beside the list of pages, only once it is gone
+ * into (right or OK), so moving down the list shows each page without leaving the list.
+ */
+@Composable
+fun FirstFocus(first: FocusRequester, vararg keys: Any?) {
+    val store = LocalStore.current
+    if (!store.platform.keys) return
+    val go = LocalPaneGo.current
+    if (go == null) LaunchedEffect(*keys) { first.take() }
+    else { val n = go.value; LaunchedEffect(n, *keys) { if (n > 0) first.take() } }
 }
 
 /** What a line is set to, in a pill; one that is on (signed in, a key of its own) in the accent, with a dot. */
@@ -161,7 +274,48 @@ fun ValuePill(value: String, on: Boolean, modifier: Modifier = Modifier) {
     }
 }
 
+/** How a page's state stands, for [StatusCard]'s dot: on and well, waiting, wrong, or off. */
+internal enum class Health { Good, Waiting, Wrong, Off;
+    val color get() = when (this) { Good -> Color(0xFF5FE3B5); Waiting -> Color(0xFFFFB14A); Wrong -> Ink.chili; Off -> Ink.mute } }
+
+/** The top of a page that has a state (Network, Trackers, Services): a dot in its colour, what it is, a word on it, and maybe a button. */
+@Composable
+internal fun StatusCard(title: String, about: String, health: Health, modifier: Modifier = Modifier, action: (@Composable () -> Unit)? = null) {
+    val type = LocalType.current
+    val dot = health.color
+    val shape = RoundedCornerShape(20.dp)
+    Row(
+        modifier.fillMaxWidth().background(Ink.raised, shape).background(androidx.compose.ui.graphics.Brush.horizontalGradient(listOf(dot.copy(alpha = .10f), Color.Transparent)), shape)
+            .border(1.dp, Ink.line, shape).padding(start = 18.dp, end = 14.dp, top = 14.dp, bottom = 14.dp),
+        Arrangement.spacedBy(14.dp), Alignment.CenterVertically,
+    ) {
+        Box(Modifier.size(10.dp).background(dot, CircleShape))
+        androidx.compose.foundation.layout.Column(Modifier.weight(1f)) {
+            Txt(title, type.label.copy(fontSize = 16.sp, fontWeight = androidx.compose.ui.text.font.FontWeight.Bold), maxLines = 2)
+            Txt(about, settingNote(type), Modifier.padding(top = 3.dp), 3)
+        }
+        action?.invoke()
+    }
+}
+
 /** A field and its button as a line of a group: on the line's ground, with its corners for its place there. */
 @Composable
 fun FieldLine(content: @Composable androidx.compose.foundation.layout.RowScope.() -> Unit) =
     Row(Modifier.fillMaxWidth().background(Ink.raised, LocalEnd.current?.shape ?: RoundedCornerShape(20.dp)).padding(10.dp), Arrangement.spacedBy(10.dp), Alignment.CenterVertically, content = content)
+
+/** A setting found by Settings' search ([Nav.found], its name as shown): its page brought down to it, once. Pages are looked through a screen at a time, as only those on screen are known; none found, back to the top. */
+@Composable
+fun SeeksFound(nav: Nav, list: androidx.compose.foundation.lazy.LazyListState) {
+    LaunchedEffect(nav.found) {
+        val name = nav.found ?: return@LaunchedEffect
+        kotlinx.coroutines.delay(120)
+        repeat(40) {
+            val hit = list.layoutInfo.visibleItemsInfo.firstOrNull { it.key == name }
+            if (hit != null) { list.animateScrollToItem(hit.index, -list.layoutInfo.viewportSize.height / 4); nav.found = null; return@LaunchedEffect }
+            if (!list.canScrollForward) { list.scrollToItem(0); nav.found = null; return@LaunchedEffect }
+            list.scrollBy(list.layoutInfo.viewportSize.height * .8f)
+            kotlinx.coroutines.yield()
+        }
+        nav.found = null
+    }
+}

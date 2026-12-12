@@ -32,8 +32,12 @@ fun nearby(host: String): Boolean {
 /** The proxy set on this device (Settings → Network), null for none. Each platform puts it to use in [Platform.network]. */
 object Proxying {
     @Volatile var now: ProxyAt? = null
+    /** Where the player and the browser go when no proxy is set but secure DNS is, on a computer ([DnsRelay]): they look names up themselves. */
+    @Volatile var relay: ProxyAt? = null
+    /** What the player and the browser are told: the proxy, else the relay. */
+    val outside get() = now ?: relay
     /** The proxy [url] goes by, or null where it goes straight. */
-    fun forUrl(url: String): ProxyAt? = now?.takeUnless { !url.startsWith("http", true) || nearby(hostOnly(url)) }
+    fun forUrl(url: String): ProxyAt? = outside?.takeUnless { !url.startsWith("http", true) || nearby(hostOnly(url)) }
 }
 
 /** [url]'s host without its port. */

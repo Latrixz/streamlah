@@ -2,6 +2,9 @@
 // Deployed as streamlah-sync (wrangler.toml) and, while apps with the old address are about, as skystream-sync
 // (wrangler.old.toml): the same code and the same database. SkyStream Dev's apps are turned away (notApp).
 //
+// Friends (friends.js): each profile's own key, its handle, and an inbox of messages sealed for it.
+// Tips (support.js): Buy Me a Coffee's webhook, and how many tips each profile's key has, for its frames.
+//
 // A person's devices share a random sync code. The code is never stored: its
 // SHA-256 names their space. Entries are last-writer-wins by the device's
 // updatedAt; every accepted write gets the space's next sequence number, and a
@@ -12,6 +15,10 @@
 // already syncing sends its code for that PIN (POST /v1/pair/<pin>).
 
 import { introDb, forgetSends } from './skips.js';
+import { friends, forgetFriends } from './friends.js';
+import { support } from './support.js';
+// The wires friends.js opens (Durable Objects, bound as WIRE in wrangler.toml).
+export { FriendWire } from './wire.js';
 
 const KINDS = new Set(['h', 'b', 'p', 'k']); // history, bookmarks, profiles, API keys (encrypted on the device)
 const MAX_ENTRIES = 500;
@@ -39,15 +46,20 @@ function codeFrom(request) {
 /** Which address a device came by: "new" (streamlah-sync) or "old" (skystream-sync), so the old one can go once nobody uses it. */
 export const via = (request) => (new URL(request.url).hostname.startsWith('streamlah-sync') ? 'new' : 'old');
 
-// The device asking, recorded so every device can list the others, and by which address it came.
+/** How stale a device's last_seen may be before it is written again: every pull and push wrote it, a third of the database's writes. */
+export const SEEN_EVERY = 15 * 60 * 1000;
+
+// The device asking, recorded so every device can list the others, and by which address it came:
+// written again only when its name or address changed, or its last_seen is older than SEEN_EVERY.
 function seen(env, space, request) {
   const id = (request.headers.get('x-device-id') || '').slice(0, 40);
   if (!/^[A-Za-z0-9_-]{8,40}$/.test(id)) return null;
   const name = (request.headers.get('x-device-name') || 'Device').slice(0, 60);
   return env.DB.prepare(
     `INSERT INTO devices (space, id, name, last_seen, via) VALUES (?, ?, ?, ?, ?)
-     ON CONFLICT (space, id) DO UPDATE SET name = excluded.name, last_seen = excluded.last_seen, via = excluded.via`,
-  ).bind(space, id, name, Date.now(), via(request));
+     ON CONFLICT (space, id) DO UPDATE SET name = excluded.name, last_seen = excluded.last_seen, via = excluded.via
+     WHERE devices.last_seen < excluded.last_seen - ? OR devices.name IS NOT excluded.name OR devices.via IS NOT excluded.via`,
+  ).bind(space, id, name, Date.now(), via(request), SEEN_EVERY);
 }
 
 async function existing(env, space) {
@@ -61,16 +73,23 @@ async function handle(request, env) {
     return new Response(null, {
       headers: {
         'access-control-allow-origin': '*',
-        'access-control-allow-headers': 'authorization, content-type, x-device-id, x-device-name',
+        'access-control-allow-headers': 'authorization, content-type, x-device-id, x-device-name, x-sig, x-app',
         'access-control-allow-methods': 'GET, POST, DELETE, OPTIONS',
       },
     });
   }
 
   if (path === '/join' || path === '') return joinPage();
+  if (path === '/friend') return friendPage();
 
   // Skip times marked in the player, sent on to IntroDB with StreamLah's key (skips.js).
   if (path === '/v1/introdb' && request.method === 'POST') return introDb(request, env);
+
+  // Friends: handles, codes and an inbox of sealed messages for each profile's key (friends.js).
+  if (path.startsWith('/v1/friends/')) return friends(request, env, path);
+
+  // Tips to the owner: Buy Me a Coffee's webhook, and each profile's tips, claimed by a code or an email (support.js).
+  if (path.startsWith('/v1/support/')) return support(request, env, path);
 
   // Create a space for a new code (the device made the code).
   if (path === '/v1/spaces' && request.method === 'POST') {
@@ -216,6 +235,19 @@ code{display:block;font-size:26px;letter-spacing:2px;margin:18px 0;color:#fff}bu
   return new Response(html, { headers: { 'content-type': 'text/html; charset=utf-8' } });
 }
 
+// The page a friend's QR code or link opens: the code (in the #fragment, which never reaches this server) opens
+// StreamLah to send them a request; where it isn't installed, the code shows, to type in Profile, Friends, Add a friend.
+function friendPage() {
+  const html = `<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>StreamLah · Add a friend</title>
+<style>body{font-family:system-ui;background:#0b0b0f;color:#eee;display:flex;min-height:90vh;align-items:center;justify-content:center;text-align:center}
+code{display:block;font-size:34px;letter-spacing:4px;margin:18px 0;color:#fff}a{display:inline-block;font-size:18px;padding:12px 22px;border-radius:24px;background:#c8f24a;color:#111;text-decoration:none;font-weight:600}</style>
+<div><h2>Add a friend on StreamLah</h2><code id="c">-</code><a id="o" href="#">Open StreamLah</a>
+<p>Or in StreamLah: your profile › Friends › Add friend › Invite code. It works for ten minutes.</p></div>
+<script>const d=(location.hash.slice(1).match(/\\d/g)||[]).join('').slice(0,6);c.textContent=d?d.slice(0,3)+' '+d.slice(3):'-';o.href='streamlah://friend?code='+d</script>`;
+  return new Response(html, { headers: { 'content-type': 'text/html; charset=utf-8' } });
+}
+
 // Once a day: syncs no device has used for six months go, with everything in
 // them (a sync's last use is its devices' newest sync, or when it was made if
 // no device ever reported in). Expired PINs go too.
@@ -238,6 +270,7 @@ async function cleanUp(env) {
   }
   await env.DB.prepare('DELETE FROM pairings WHERE expires_at < ?').bind(Date.now()).run();
   await forgetSends(env);
+  await forgetFriends(env);
   return results.length;
 }
 

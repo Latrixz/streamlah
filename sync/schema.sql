@@ -34,3 +34,69 @@ CREATE TABLE IF NOT EXISTS skip_sends (
   at INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS skip_sends_at ON skip_sends (at);
+-- Friends (friends.js). Added later: run these on the live database too (npx wrangler d1 execute skystream-sync --remote --file schema.sql).
+-- A handle names one profile's key; one given up is held for its key 14 days (released_at), then goes.
+CREATE TABLE IF NOT EXISTS friend_handles (
+  handle TEXT PRIMARY KEY,
+  key TEXT NOT NULL,
+  claimed_at INTEGER NOT NULL, -- the key's first handle: "on StreamLah since"
+  changed_at INTEGER NOT NULL,
+  findable INTEGER NOT NULL DEFAULT 1,
+  released_at INTEGER
+);
+CREATE INDEX IF NOT EXISTS friend_handles_key ON friend_handles (key);
+CREATE TABLE IF NOT EXISTS friend_codes (
+  code TEXT PRIMARY KEY,
+  key TEXT NOT NULL,
+  expires_at INTEGER NOT NULL
+);
+-- Messages sealed on the device for [to_key] alone; gone once read, or after 30 days.
+CREATE TABLE IF NOT EXISTS friend_inbox (
+  to_key TEXT NOT NULL,
+  id TEXT NOT NULL,
+  from_key TEXT NOT NULL,
+  kind TEXT NOT NULL,
+  body TEXT NOT NULL,
+  at INTEGER NOT NULL,
+  PRIMARY KEY (to_key, id)
+);
+CREATE INDEX IF NOT EXISTS friend_inbox_at ON friend_inbox (at);
+CREATE TABLE IF NOT EXISTS friend_blocks (
+  key TEXT NOT NULL,
+  blocked TEXT NOT NULL,
+  PRIMARY KEY (key, blocked)
+);
+-- What a key or an address (a hash of it and the day) did, for the limits; gone after 31 days.
+CREATE TABLE IF NOT EXISTS friend_limits (
+  who TEXT NOT NULL,
+  what TEXT NOT NULL,
+  at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS friend_limits_who ON friend_limits (who, what, at);
+-- Tips through Buy Me a Coffee (support.js). Added later: run these on the live database too (npx wrangler d1 execute skystream-sync --remote --file schema.sql).
+-- One a tip, kept once however often the webhook comes (id: its kind and Buy Me a Coffee's id); the supporter's email only
+-- as a peppered hash; credited to a profile's key by its code in the tip's message, or by the email claimed from the app.
+CREATE TABLE IF NOT EXISTS support_tips (
+  id TEXT PRIMARY KEY,
+  kind TEXT NOT NULL,
+  email_hash TEXT,
+  at INTEGER NOT NULL,
+  key TEXT,
+  credited_at INTEGER
+);
+CREATE INDEX IF NOT EXISTS support_tips_email ON support_tips (email_hash);
+CREATE INDEX IF NOT EXISTS support_tips_key ON support_tips (key);
+-- A profile's claim code ("SL-7K3Q9"), the same for good.
+CREATE TABLE IF NOT EXISTS support_codes (
+  key TEXT PRIMARY KEY,
+  code TEXT NOT NULL UNIQUE,
+  at INTEGER NOT NULL
+);
+
+-- The StreamLah team: a profile's friend key that wears Founder (the owner) or Moderator. Set by the owner in the database
+-- (INSERT OR REPLACE INTO staff VALUES ('<key>', 'moderator', <ms>)); read by GET /v1/support/team.
+CREATE TABLE IF NOT EXISTS staff (
+  key TEXT PRIMARY KEY,
+  role TEXT NOT NULL CHECK (role IN ('founder', 'moderator')),
+  at INTEGER NOT NULL
+);

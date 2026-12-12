@@ -97,10 +97,11 @@ fun ServersPage(nav: Nav) {
     var found by remember { mutableStateOf<List<FoundServer>?>(null) }
     val first = remember { FocusRequester() }; val form = remember { FocusRequester() }
     val list = rememberLazyListState()
+    SeeksFound(nav, list)
     val focus = androidx.compose.ui.platform.LocalFocusManager.current
     // The keyboard's Next goes on to the field below.
     val next = { focus.moveFocus(androidx.compose.ui.focus.FocusDirection.Down); Unit }
-    if (store.platform.keys) LaunchedEffect(Unit) { first.take() }
+    FirstFocus(first)
     fun go(what: String, f: suspend () -> Unit) { if (working == null) scope.launch { working = what; said = null; try { f() } catch (e: CancellationException) { throw e } catch (e: Throwable) { said = bad(e.message ?: tr("That didn't work")) } finally { working = null } } }
     fun clear() { editing = null; listOf(address, user, password, folder).forEach { it.setTextAndPlaceCursorAtEnd("") } }
     fun edit(s: MediaServer) {
@@ -124,8 +125,10 @@ fun ServersPage(nav: Nav) {
     Box(Modifier.fillMaxSize().ground(), Alignment.TopCenter) { Margins(150.dp, 110.dp) { val middle = centred(780.dp, edge); LazyColumn(Modifier.fillMaxSize().then(middle.modifier).focusGroup().scrollBar(list), list, contentPadding = PaddingValues(middle.side, 28.dp + barHeight(), middle.side, 120.dp)) { grouped(10.dp) {
         fun head(name: String) = heading(name)
         item { SettingHead(Part.Servers, nav, tr("Play your own collection: from a Jellyfin, Emby or Plex server, or from folders shared on your NAS.")) }
-        said?.let { s -> item { Said(s) } }
         val servers = store.saved.servers
+        item { StatusCard(if (servers.isEmpty()) tr("None added yet") else counted(servers.size, "server"), if (servers.isEmpty()) tr("Add one below: it becomes a source on Home") else servers.joinToString(listComma()) { it.name },
+            if (servers.isEmpty()) Health.Off else Health.Good, Modifier.padding(top = 4.dp, bottom = 6.dp)) }
+        said?.let { s -> item { Said(s) } }
         if (servers.isNotEmpty()) head(tr("Your servers"))
         // A card each, two side by side where there is room.
         servers.chunked(if (wide) 2 else 1).forEachIndexed { i, row -> item(key = "servers $i") { Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(10.dp)) { for (s in row) {

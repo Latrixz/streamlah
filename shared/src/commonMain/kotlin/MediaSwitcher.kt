@@ -21,6 +21,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.layout
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -29,8 +30,8 @@ import kotlinx.coroutines.delay
 /** A tab's icon; Home's is the category in use, and turns round as another comes (where things move freely). */
 @Composable
 fun TabIcon(t: Tab, size: Dp, tint: Color) {
-    if (t != Tab.Home) return Icon(tabIcon(t), size, tint)
     val store = LocalStore.current
+    if (t != Tab.Home || !store.prefs.categories) return Icon(tabIcon(t), size, tint)
     val m = store.prefs.mediaNow
     val turn = remember { Animatable(0f) }
     var was by remember { mutableStateOf(m) }
@@ -44,12 +45,13 @@ fun TabIcon(t: Tab, size: Dp, tint: Color) {
 
 /** A tab's name; Home's is the category in use. */
 @Composable
-fun tabLabel(t: Tab) = if (t == Tab.Home) LocalStore.current.prefs.mediaNow.shortLabel else t.label
+fun tabLabel(t: Tab) = LocalStore.current.prefs.let { p -> if (t == Tab.Home && p.categories) p.mediaNow.shortLabel else t.label }
 
 /** Home's button pulled sideways goes to the next category, or back to the one before. */
 @Composable
 fun Modifier.mediaSwipe(): Modifier {
     val store = LocalStore.current
+    if (!store.prefs.categories) return this
     return pointerInput(store) {
         var pulled = 0f
         detectHorizontalDragGestures(onDragStart = { pulled = 0f }, onDragEnd = {
@@ -207,7 +209,7 @@ private class MediaFace(val posters: List<Title>, val line: String)
 @Composable
 private fun mediaFace(m: Media): MediaFace {
     val store = LocalStore.current
-    val going = remember(m, store.saved.history) { store.keepWatching().filter { store.prefs.mediaOfTitle(it.title, store.source(it.title.source)) == m } }
+    val going = remember(m, store.saved.history) { store.keepWatching().filter { store.mediaOf(it) == m } }
     val posters = remember(m, going, store.saved.library, store.rows) {
         (going.map { it.title } + store.saved.library.filter { store.prefs.mediaOfTitle(it, store.source(it.source)) == m } + (if (m == store.prefs.mediaNow) store.rows.flatMap { it.items } else emptyList()))
             .filter { it.poster != null }.distinctBy { it.poster }.take(3)
@@ -247,7 +249,7 @@ private fun MediaPreview(m: Media, fancy: Boolean, onClick: () -> Unit) {
 }
 
 /**
- * The categories on a phone: the bar of tabs grown up into them. On top, the five side by side, big enough for a finger,
+ * The categories on a phone: the bar of tabs grown up into them. On top, the six side by side (in two rows where their names don't fit), big enough for a finger,
  * the one in use lit in its colour; under them what waits in it and the way to its sources; at the bottom the bar's own
  * tabs, Home's button now a cross that closes it.
  */
@@ -271,9 +273,22 @@ private fun GrownBar(nav: Nav, editing: Boolean, edit: (Boolean) -> Unit, fancy:
             Txt(tr("Media"), type.small, Modifier.weight(1f))
             Box(Modifier.pressable(14.dp) { edit(!editing) }.padding(horizontal = 10.dp, vertical = 6.dp)) { Txt(if (editing) tr("Done") else tr("Edit"), type.label.copy(color = if (editing) Ink.pandan else Ink.mute)) }
         }
-        Row(Modifier.fillMaxWidth().padding(top = 6.dp), Arrangement.spacedBy(4.dp)) {
-            for ((i, m) in list.withIndex()) GrownTab(m, m == now && !editing, m !in shown, editing, i, fancy, Modifier.weight(1f).then(if (m == now) Modifier.focusRequester(first) else Modifier)) {
-                if (editing) { if (!(m in shown && shown.size == 1)) store.hideMedia(m, m in shown) } else { choose(m); nav.stack.clear(); nav.tab = Tab.Home }
+        // Side by side; in two rows where a name wouldn't fit beside the others (a narrow phone, a long language: German, Tamil).
+        val measurer = androidx.compose.ui.text.rememberTextMeasurer()
+        val style = type.small.copy(fontSize = 12.sp)
+        BoxWithConstraints(Modifier.fillMaxWidth().padding(top = 6.dp)) {
+            val density = LocalDensity.current
+            val widest = remember(list, Lang.code, style) { list.maxOfOrNull { measurer.measure(it.shortLabel, style, maxLines = 1).size.width } ?: 0 }
+            val each = with(density) { ((maxWidth - 4.dp * (list.size - 1)) / list.size - 4.dp).toPx() }
+            val rows = if (widest > each) list.chunked((list.size + 1) / 2) else listOf(list)
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                for (row in rows) Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(4.dp)) {
+                    for (m in row) GrownTab(m, m == now && !editing, m !in shown, editing, list.indexOf(m), fancy, Modifier.weight(1f).then(if (m == now) Modifier.focusRequester(first) else Modifier)) {
+                        if (editing) { if (!(m in shown && shown.size == 1)) store.hideMedia(m, m in shown) } else { choose(m); nav.stack.clear(); nav.tab = Tab.Home }
+                    }
+                    // The last row as wide as the first: its tabs keep their size.
+                    repeat(rows[0].size - row.size) { Spacer(Modifier.weight(1f)) }
+                }
             }
         }
         if (editing) Txt(tr("Touch one to put it away, or to bring it back"), type.small, Modifier.padding(horizontal = 10.dp, vertical = 12.dp), 2)

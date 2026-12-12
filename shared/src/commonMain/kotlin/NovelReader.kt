@@ -141,7 +141,7 @@ fun NovelReaderScreen(r: Screen.Novel, nav: Nav) {
     if (store.platform.tellsDiscord) {
         val since = remember { store.platform.now() }
         DisposableEffect(chapter.data, store.prefs.discord) {
-            store.platform.showing(if (store.prefs.discord) reading(r.title, chapter, since) else null)
+            store.platform.showing(if (store.prefs.discord && !store.adult) reading(r.title, chapter, since) else null)
             onDispose { store.platform.showing(null) }
         }
     }

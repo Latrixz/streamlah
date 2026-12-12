@@ -42,7 +42,11 @@ fun speedLabel(v: Float) = (if (v == v.toInt().toFloat()) v.toInt().toString() e
 
 /** A round button over the video; a mouse resting on it is told what it does. */
 @Composable
-fun PlayerKey(icon: ImageVector, tip: String, size: Int = 40, tint: Color = Color.White, onClick: () -> Unit) {
+fun PlayerKey(icon: ImageVector, tip: String, size: Int = 40, tint: Color = Color.White, onClick: () -> Unit) = PlayerKey(icon, null, tip, size, tint, onClick)
+
+/** [accent] drawn over [icon] in the accent's colour: a mark that stands out (Time by speech's clock). */
+@Composable
+fun PlayerKey(icon: ImageVector, accent: ImageVector?, tip: String, size: Int = 40, tint: Color = Color.White, onClick: () -> Unit) {
     val desk = LocalStore.current.platform.hasWindow
     var over by remember { mutableStateOf(false) }
     Box(
@@ -52,6 +56,7 @@ fun PlayerKey(icon: ImageVector, tip: String, size: Int = 40, tint: Color = Colo
         Alignment.Center,
     ) {
         Icon(icon, (size * .5f).dp, tint)
+        accent?.let { Icon(it, (size * .5f).dp, Ink.pandan) }
         if (over) Tip(tip)
     }
 }

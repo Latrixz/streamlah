@@ -1,0 +1,390 @@
+package com.streamlah
+
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlin.concurrent.Volatile
+import kotlin.math.abs
+import kotlin.math.log10
+import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.sqrt
+
+/*
+ * Subtitles timed by speech: where a video's people speak is heard in its sound (loudness in speech's band, a hundred times a
+ * second), and the subtitle's lines are moved, all together, to where they best fall on it. As ffsubsync does, by how well the
+ * two agree at each shift: the shift where they agree far better than anywhere else is taken, and none where no shift stands out.
+ */
+
+/** A line's time in a subtitle file. */
+data class Said(val fromMs: Long, val toMs: Long)
+
+/** The times of a subtitle file's lines (SubRip, WebVTT, SSA/ASS, TTML); empty where it is none of them. Drawings and empty lines left out. */
+fun saidIn(text: String): List<Said> {
+    val out = ArrayList<Said>()
+    val kind = subtitleKind(text)
+    if (kind == "ssa") {
+        // Its Format line says where Start and End are; Dialogue: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text.
+        val format = Regex("(?m)^Format:\\s*(.*)$").findAll(text).map { it.groupValues[1].split(',').map { f -> f.trim().lowercase() } }.firstOrNull { "start" in it && "text" in it }
+        val start = format?.indexOf("start") ?: 1; val end = format?.indexOf("end") ?: 2; val words = format?.indexOf("text") ?: 9
+        for (line in text.lineSequence()) {
+            if (!line.startsWith("Dialogue:")) continue
+            val f = line.removePrefix("Dialogue:").split(',', limit = words + 1)
+            if (f.size <= words) continue
+            val said = f[words]
+            if (Regex("\\\\p[1-9]").containsMatchIn(said) || said.replace(Regex("\\{[^}]*\\}"), "").isBlank()) continue
+            val a = clock(f[start].trim()) ?: continue; val b = clock(f[end].trim()) ?: continue
+            if (b > a) out += Said(a, b)
+        }
+    } else if (kind == "ttml") {
+        Regex("<p\\b[^>]*?\\bbegin=\"([^\"]+)\"[^>]*?\\bend=\"([^\"]+)\"").findAll(text).forEach { m ->
+            val a = clock(m.groupValues[1]); val b = clock(m.groupValues[2])
+            if (a != null && b != null && b > a) out += Said(a, b)
+        }
+    } else {
+        // SubRip and WebVTT: "00:00:23,000 --> 00:00:24,500", hours left out in WebVTT's short form; then the words, up to a blank line.
+        val time = Regex("((?:\\d+:)?\\d{1,2}:\\d{2}[.,]\\d{1,3})\\s*-->\\s*((?:\\d+:)?\\d{1,2}:\\d{2}[.,]\\d{1,3})")
+        val lines = text.replace("\r\n", "\n").replace('\r', '\n').split('\n')
+        var i = 0
+        while (i < lines.size) {
+            val m = time.find(lines[i])
+            i++
+            if (m == null) continue
+            var words = false
+            while (i < lines.size && lines[i].isNotBlank()) { if (lines[i].replace(Regex("<[^>]*>|\\{[^}]*\\}"), "").isNotBlank()) words = true; i++ }
+            val a = clock(m.groupValues[1]) ?: continue; val b = clock(m.groupValues[2]) ?: continue
+            if (words && b > a) out += Said(a, b)
+        }
+    }
+    return out.sortedBy { it.fromMs }
+}
+
+/** "1:02:03.45", "02:03,450", "3.5s", "1500ms" as milliseconds. */
+private fun clock(t: String): Long? {
+    val s = t.trim()
+    if (s.endsWith("ms")) return s.dropLast(2).toDoubleOrNull()?.toLong()
+    if (s.endsWith("s") && ':' !in s) return s.dropLast(1).toDoubleOrNull()?.let { (it * 1000).toLong() }
+    val parts = s.replace(',', '.').split(':')
+    if (parts.size !in 2..3) return null
+    val h = if (parts.size == 3) parts[0].toLongOrNull() ?: return null else 0
+    val m = parts[parts.size - 2].toLongOrNull() ?: return null
+    val sec = parts.last().toDoubleOrNull() ?: return null
+    return (h * 3600 + m * 60) * 1000 + (sec * 1000 + .5).toLong()
+}
+
+/**
+ * What was heard of a video's sound, by its moments: in each hundredth of a second, how loud it was in speech's band (decibels);
+ * NaN where nothing was heard. Written by one thread (the player's sound, or a reader of it), read by another.
+ */
+class Heard {
+    private val minutes = arrayOfNulls<FloatArray>(MINUTES)
+    /** Hundredths heard, all told. */
+    @Volatile var count = 0; private set
+    /** Changes as more is heard. */
+    @Volatile var heardTo = 0L; private set
+
+    fun level(bin: Int): Float {
+        if (bin < 0) return Float.NaN
+        val m = minutes.getOrNull(bin / PER_MINUTE) ?: return Float.NaN
+        return m[bin % PER_MINUTE]
+    }
+    fun put(bin: Int, db: Float) {
+        if (bin < 0 || bin / PER_MINUTE >= MINUTES) return
+        val m = minutes[bin / PER_MINUTE] ?: FloatArray(PER_MINUTE) { Float.NaN }.also { minutes[bin / PER_MINUTE] = it }
+        if (m[bin % PER_MINUTE].isNaN()) count++
+        m[bin % PER_MINUTE] = db
+        heardTo = bin * 10L
+    }
+    /** How many hundredths from [fromMs] to [toMs] were heard. */
+    fun heardIn(fromMs: Long, toMs: Long): Int { var n = 0; for (b in (fromMs / 10).toInt() until (toMs / 10).toInt()) if (!level(b).isNaN()) n++; return n }
+    /** Where, from [fromMs] on, the first hundredth not yet heard is; [toMs] if all was. */
+    fun gapFrom(fromMs: Long, toMs: Long): Long { var b = (fromMs / 10).toInt(); val end = (toMs / 10).toInt(); while (b < end && !level(b).isNaN()) b++; return b * 10L }
+    fun clear() { minutes.fill(null); count = 0 }
+
+    companion object { const val PER_MINUTE = 6000; const val MINUTES = 12 * 60 }
+}
+
+/**
+ * Hears sound as it comes, in pieces of any size, and puts its loudness in speech's band into [into]. Speech's band: what is under
+ * 200 Hz and over 3.4 kHz taken away (two filters each way), so music's bass and cymbals count for less.
+ */
+class Ear(private val into: Heard) {
+    private var rate = 0
+    /** The next sample's moment, in microseconds; -1 before any. */
+    private var nextUs = -1L
+    private val hp = Biquad(); private val hp2 = Biquad(); private val lp = Biquad(); private val lp2 = Biquad()
+    private var sum = 0.0; private var n = 0; private var bin = -1
+
+    private fun ready(sampleRate: Int) {
+        if (sampleRate == rate) return
+        rate = sampleRate
+        hp.highPass(200.0, sampleRate); hp2.highPass(200.0, sampleRate); lp.lowPass(3400.0, sampleRate); lp2.lowPass(3400.0, sampleRate)
+        reset()
+    }
+    /** Where the sound jumps (a seek, another stream): what was being summed is let go. */
+    fun reset() { hp.clear(); hp2.clear(); lp.clear(); lp2.clear(); sum = 0.0; n = 0; bin = -1; nextUs = -1 }
+
+    /**
+     * [count] samples (one channel's, already as one) from [atUs], each between -1 and 1. Where [atUs] isn't where the last
+     * piece ended (by more than 20 ms), the sound jumped.
+     */
+    fun hear(samples: FloatArray, count: Int, sampleRate: Int, atUs: Long) {
+        ready(sampleRate)
+        if (nextUs >= 0 && abs(atUs - nextUs) > 20_000) reset()
+        val step = 1_000_000.0 / sampleRate
+        for (i in 0 until count) {
+            val t = atUs + (i * step).toLong()
+            val b = (t / 10_000).toInt()
+            if (b != bin) { flush(); bin = b }
+            val y = lp2.go(lp.go(hp2.go(hp.go(samples[i].toDouble()))))
+            sum += y * y; n++
+        }
+        nextUs = atUs + (count * step).toLong()
+    }
+    private fun flush() {
+        // A hundredth that is mostly there counts: the first after a jump may be cut short.
+        if (bin >= 0 && n > rate / 400) into.put(bin, (10 * log10(sum / n + 1e-10)).toFloat())
+        sum = 0.0; n = 0
+    }
+    /** 16-bit samples, [channels] of them interleaved: speech is in the middle channel where there are 5.1 (its third), else all together. */
+    fun hear16(pcm: ShortArray, frames: Int, channels: Int, sampleRate: Int, atUs: Long) {
+        val mono = buffer(frames)
+        for (f in 0 until frames) mono[f] = one(channels) { pcm[f * channels + it] / 32768f }
+        hear(mono, frames, sampleRate, atUs)
+    }
+    fun hearFloat(pcm: FloatArray, frames: Int, channels: Int, sampleRate: Int, atUs: Long) {
+        val mono = buffer(frames)
+        for (f in 0 until frames) mono[f] = one(channels) { pcm[f * channels + it] }
+        hear(mono, frames, sampleRate, atUs)
+    }
+    private inline fun one(channels: Int, sample: (Int) -> Float): Float =
+        if (channels >= 6) sample(2) else { var s = 0f; for (c in 0 until channels) s += sample(c); s / channels }
+    private var scratch = FloatArray(0)
+    private fun buffer(n: Int): FloatArray { if (scratch.size < n) scratch = FloatArray(n); return scratch }
+}
+
+/** One filter of two poles (RBJ's cookbook), Q of 0.707. */
+private class Biquad {
+    private var b0 = 1.0; private var b1 = 0.0; private var b2 = 0.0; private var a1 = 0.0; private var a2 = 0.0
+    private var x1 = 0.0; private var x2 = 0.0; private var y1 = 0.0; private var y2 = 0.0
+    private fun set(f: Double, rate: Int, high: Boolean) {
+        val w = 2 * kotlin.math.PI * min(f, rate * .45) / rate; val cos = kotlin.math.cos(w); val alpha = kotlin.math.sin(w) / (2 * .7071)
+        val a0 = 1 + alpha
+        if (high) { b0 = (1 + cos) / 2 / a0; b1 = -(1 + cos) / a0 } else { b0 = (1 - cos) / 2 / a0; b1 = (1 - cos) / a0 }
+        b2 = b0; a1 = -2 * cos / a0; a2 = (1 - alpha) / a0
+    }
+    fun highPass(f: Double, rate: Int) = set(f, rate, true)
+    fun lowPass(f: Double, rate: Int) = set(f, rate, false)
+    fun clear() { x1 = 0.0; x2 = 0.0; y1 = 0.0; y2 = 0.0 }
+    fun go(x: Double): Double { val y = b0 * x + b1 * x1 + b2 * x2 - a1 * y1 - a2 * y2; x2 = x1; x1 = x; y2 = y1; y1 = y; return y }
+}
+
+/** What timing the lines were found to have: [delayMs] to set (later is positive); [sure], how far it stands out (6 and over is taken). */
+data class Timing(val delayMs: Long, val sure: Double)
+
+object Timer {
+    /** How far lines are looked for either way. */
+    const val MOST_MS = 60_000L
+    /** How much speech's band must have been heard for a timing to be found, and how many lines must fall in it. */
+    const val ENOUGH_MS = 60_000L
+    const val ENOUGH_LINES = 15
+    const val SURE = 6.0
+
+    /** Whether what was heard from [fromMs] to [toMs] is enough to time [lines] by. */
+    fun enough(heard: Heard, lines: List<Said>, fromMs: Long, toMs: Long) =
+        heard.heardIn(fromMs, toMs) * 10L >= ENOUGH_MS && lines.count { it.toMs > fromMs - MOST_MS && it.fromMs < toMs + MOST_MS } >= ENOUGH_LINES
+
+    /**
+     * The delay at which [lines] best fall on the speech heard from [fromMs] to [toMs]; null where none stands out well enough
+     * (too little speech, music all through, or the subtitle of another video).
+     */
+    fun time(heard: Heard, lines: List<Said>, fromMs: Long, toMs: Long, most: Long = MOST_MS, least: Double = SURE): Timing? {
+        if (!enough(heard, lines, fromMs, toMs)) return null
+        val from = (fromMs / 10).toInt(); val n = ((toMs - fromMs) / 10).toInt()
+        if (n <= 0) return null
+        val x = speech(heard, from, n) ?: return null
+        val reach = (most / 10).toInt()
+        // The lines from as far back to as far on as they may be moved: s[k] is the line at bin from - reach + k.
+        val s = FloatArray(n + 2 * reach)
+        val base = from - reach
+        for (l in lines) {
+            val a = max((l.fromMs / 10).toInt() - base, 0); val b = min((l.toMs / 10).toInt() - base, s.size)
+            for (k in a until b) s[k] = 1f
+        }
+        // Coarsely first, in tenths of a second, then to the hundredth near the best.
+        val coarse = 10
+        val xc = squeeze(x, coarse); val sc = squeeze(s, coarse)
+        val shifts = 2 * reach / coarse + 1
+        val score = DoubleArray(shifts)
+        // A delay d puts the line at t at t + d: heard bin i meets the line at i - d, s index i - d + reach.
+        for (k in 0 until shifts) {
+            val d = k - reach / coarse
+            var acc = 0.0
+            for (i in xc.indices) { val j = i - d + reach / coarse; if (j in sc.indices) acc += xc[i] * sc[j] }
+            score[k] = acc
+        }
+        val best = score.indices.maxBy { score[it] }
+        val sorted = score.sortedArray()
+        val median = sorted[shifts / 2]
+        val spread = sorted.map { abs(it - median) }.sorted()[shifts / 2] * 1.4826
+        if (spread <= 0) return null
+        // The best of all the rest, more than a second and a half away: a timing must stand out from that too.
+        val apart = 15
+        val second = score.indices.filter { abs(it - best) > apart }.maxOfOrNull { score[it] } ?: median
+        val sure = (score[best] - median) / spread
+        val ahead = (score[best] - median) / max(second - median, 1e-9)
+        val apartEnough = if (least > 0) 1.15 else 0.0
+        if (sure < least || ahead < apartEnough) return null
+        // Finer, within a tenth either side.
+        val dc = best - reach / coarse
+        var fine = dc * coarse; var top = Double.NEGATIVE_INFINITY
+        for (d in dc * coarse - coarse..dc * coarse + coarse) {
+            var acc = 0.0
+            for (i in 0 until n) { val j = i - d + reach; if (j in s.indices && s[j] > 0f) acc += x[i] }
+            if (acc > top) { top = acc; fine = d }
+        }
+        return Timing(fine * 10L, sure)
+    }
+
+    /**
+     * How much louder than around it each hundredth was (a second and a half either way), so a loud scene counts no more than a
+     * quiet one and what is steady (music, rain) counts little; 0 where nothing was heard. Null where nothing was.
+     */
+    private fun speech(heard: Heard, from: Int, n: Int): FloatArray? {
+        val db = FloatArray(n) { heard.level(from + it) }
+        val have = BooleanArray(n) { !db[it].isNaN() }
+        if (have.none { it }) return null
+        // A floor: nothing quieter than the room's own hush (a fifth of the way up what was heard) counts.
+        val known = db.filter { !it.isNaN() }.sorted()
+        val floor = known[known.size / 5]
+        for (i in 0 until n) if (have[i]) db[i] = max(db[i], floor)
+        val w = 150
+        val sum = DoubleArray(n + 1); val cnt = IntArray(n + 1)
+        for (i in 0 until n) { sum[i + 1] = sum[i] + (if (have[i]) db[i] else 0f); cnt[i + 1] = cnt[i] + (if (have[i]) 1 else 0) }
+        val out = FloatArray(n)
+        for (i in 0 until n) {
+            if (!have[i]) continue
+            val a = max(0, i - w); val b = min(n, i + w + 1)
+            val mean = (sum[b] - sum[a]) / max(1, cnt[b] - cnt[a])
+            out[i] = (db[i] - mean).toFloat().coerceIn(-12f, 12f)
+        }
+        // Each part counted as much as any other: a scale of 1 all through.
+        val sd = sqrt(out.fold(0.0) { a, v -> a + v * v } / max(1, have.count { it }))
+        if (sd > 0) for (i in 0 until n) out[i] = (out[i] / sd).toFloat()
+        return out
+    }
+
+    private fun squeeze(a: FloatArray, by: Int): FloatArray = FloatArray((a.size + by - 1) / by) { k -> var s = 0f; for (i in k * by until min(a.size, k * by + by)) s += a[i]; s / by }
+}
+
+/** What timing by speech has done, for the Subtitles panel to say. */
+sealed interface TimingState {
+    data object Idle : TimingState
+    data object Working : TimingState
+    /** Set to [delayMs]; it was [beforeMs]. [byItself]: as it played, no button pressed. */
+    data class Moved(val delayMs: Long, val beforeMs: Long, val byItself: Boolean) : TimingState
+    /** Already as the speech is. */
+    data object Right : TimingState
+    data class Failed(val why: String) : TimingState
+}
+
+/**
+ * Subtitles timed by speech in a player: Time by speech (the Subtitles panel) reads the sound around where it is and sets the delay;
+ * with [Prefs.timeBySpeech] on, it also does so by itself once a subtitle file is on: as it hears the sound play, where the player
+ * shares it (Android), else reading a few minutes ahead once (mpv). Never over a delay the person set by hand.
+ */
+class SpeechTiming(private val player: Player, private val scope: kotlinx.coroutines.CoroutineScope, private val delay: () -> Long, private val apply: (Long) -> Unit) {
+    var state by androidx.compose.runtime.mutableStateOf<TimingState>(TimingState.Idle); private set
+    private val heard = Heard()
+    private val tap = Ear(heard)
+    /** The player shares its sound as it plays. */
+    private var tapping = false
+    /** The lines of the subtitle on, and which it is. */
+    private var lines: List<Said>? = null
+        set(v) { field = v; canTime = v != null }
+    /** A subtitle file is on, whose lines can be timed. */
+    var canTime by androidx.compose.runtime.mutableStateOf(false); private set
+    private var shown: String? = null
+    private var byHand = false
+    /** When it was last timed by itself (its position); -1 for not yet. */
+    private var timedAt = -1L
+    private var aheadDone = false
+    private var job: kotlinx.coroutines.Job? = null
+
+    /** Another stream opened: what was heard of the last is let go. */
+    fun opened() { job?.cancel(); heard.clear(); tap.reset(); lines = null; shown = null; timedAt = -1; aheadDone = false; state = TimingState.Idle }
+    /** The person moved the delay themselves: left as they set it. */
+    fun byHand() { byHand = true; job?.cancel(); if (state != TimingState.Idle) state = TimingState.Idle }
+    /** [id]: the subtitle track now on (null for none). */
+    suspend fun shown(id: String?) {
+        if (id == shown) return
+        shown = id; lines = null; timedAt = -1; aheadDone = false; byHand = false; job?.cancel(); state = TimingState.Idle
+        if (id == null) return
+        // mpv fetches a file only as it is chosen: given a few seconds to come.
+        repeat(20) { player.subtitleFile()?.let { t -> if (shown == id) lines = saidIn(t).takeIf { it.isNotEmpty() }; return }; kotlinx.coroutines.delay(500) }
+    }
+
+    /** Heard as it plays, and timed by itself where [auto]; until the player goes. */
+    suspend fun follow(auto: () -> Boolean) {
+        tapping = player.listen(tap)
+        try {
+            while (true) {
+                kotlinx.coroutines.delay(15_000)
+                if (!auto() || byHand || lines == null || job?.isActive == true || !player.playing) continue
+                val at = player.positionMs
+                if (tapping) {
+                    // Once there is enough, then again every five minutes (a cut or an advert may have moved it on).
+                    if (timedAt >= 0 && at - timedAt in 0..300_000) continue
+                    val t = timed(lines!!, maxOf(0, at - 480_000), at) ?: continue
+                    val first = timedAt < 0
+                    timedAt = at
+                    if (kotlin.math.abs(t.delayMs - delay()) >= (if (first) 250 else 500)) set(t.delayMs, true)
+                } else if (!aheadDone) { aheadDone = true; go(true) }
+            }
+        } finally { player.listen(null) }
+    }
+
+    /** Time by speech, now. */
+    fun now() { if (job?.isActive != true) go(false) }
+    /** Back to the delay before. */
+    fun undo() { (state as? TimingState.Moved)?.let { apply(it.beforeMs) }; byHand = true; state = TimingState.Idle }
+
+    private fun go(byItself: Boolean) {
+        job = scope.launch {
+            if (!byItself) state = TimingState.Working
+            val said = lines ?: shown?.let { player.subtitleFile() }?.let(::saidIn)?.takeIf { it.isNotEmpty() }?.also { lines = it }
+            if (said == null) { if (!byItself) state = TimingState.Failed(tr("Only subtitles that come as a file can be timed")); return@launch }
+            val at = player.positionMs
+            val end = player.durationMs.takeIf { it > 0 } ?: Long.MAX_VALUE
+            val from = maxOf(0, at - 480_000)
+            // What was heard as it played may do already; else two minutes at a time ahead, up to eight.
+            var found = timed(said, from, at)
+            val ear = Ear(heard)
+            var to = at
+            var read = true
+            while (found == null && to < minOf(at + 480_000, end)) {
+                val next = minOf(to + 120_000, end)
+                val gap = heard.gapFrom(to, next)
+                if (gap < next) {
+                    read = player.hearAhead(gap, next, ear)
+                    if (!read) break
+                }
+                to = next
+                found = timed(said, maxOf(from, to - 600_000), to)
+            }
+            when {
+                found == null -> if (!byItself) state = TimingState.Failed(if (!read && !tapping) tr("Couldn't read this stream's sound") else tr("No clear match with the speech here. Try where people talk"))
+                kotlin.math.abs(found.delayMs - delay()) < 100 -> { timedAt = at; if (!byItself) state = TimingState.Right }
+                else -> { timedAt = at; set(found.delayMs, byItself) }
+            }
+        }
+    }
+    private suspend fun timed(said: List<Said>, fromMs: Long, toMs: Long) = withContext(Dispatchers.Default) { Timer.time(heard, said, fromMs, toMs) }
+    private fun set(ms: Long, byItself: Boolean) {
+        val before = delay()
+        apply(ms)
+        state = TimingState.Moved(ms, before, byItself)
+    }
+}

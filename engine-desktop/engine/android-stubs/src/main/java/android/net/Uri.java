@@ -36,6 +36,18 @@ public class Uri {
 
     public static Uri parse(String uriString) { return new Uri(uriString); }
 
+    /** "file://" and the file's absolute path, encoded as Android's ("Application%20Support"). */
+    public static Uri fromFile(java.io.File file) {
+        if (file == null) throw new NullPointerException("file");
+        String path = file.getAbsolutePath().replace(java.io.File.separatorChar, '/');
+        if (!path.startsWith("/")) path = "/" + path;
+        return new Uri("file://" + encode(path, "/:"));
+    }
+
+    public static Uri fromParts(String scheme, String ssp, String fragment) {
+        return new Uri(scheme + ":" + encode(ssp) + (fragment == null ? "" : "#" + encode(fragment)));
+    }
+
     public String getScheme() { return scheme; }
     public String getAuthority() { return authority; }
     public String getEncodedPath() { return path; }

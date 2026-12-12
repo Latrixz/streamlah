@@ -267,6 +267,28 @@ class Torrents(private val platform: Platform, private val keys: () -> Keys, pri
         return null
     }
 
+    /** When each service's paid time ends, in milliseconds, as it last said ([until]). */
+    val ends = androidx.compose.runtime.mutableStateMapOf<Debrid, Long>()
+
+    /** When [d]'s paid time with [key] ends, in milliseconds; null where it doesn't say, or didn't answer. Kept in [ends]. */
+    suspend fun until(d: Debrid, key: String): Long? = try {
+        withTimeout(15_000) {
+            val a = when (d) {
+                Debrid.RealDebrid -> platform.send("$rd/user", mapOf("Authorization" to "Bearer $key"), null)
+                Debrid.AllDebrid -> platform.send("$ad/v4/user?agent=streamlah", mapOf("Authorization" to "Bearer $key"), null)
+                Debrid.TorBox -> platform.send("$tb/user/me", mapOf("Authorization" to "Bearer $key"), null)
+            }
+            val o = parse(a.text).obj()
+            val at = if (!a.ok) null else when (d) {
+                // Seconds of it left; the date beside it, too.
+                Debrid.RealDebrid -> o?.get("premium").long()?.takeIf { it > 0 }?.let { platform.now() + it * 1000 } ?: isoTime(o?.get("expiration").str()).takeIf { it > 0 }
+                Debrid.AllDebrid -> o?.get("data").obj()?.get("user").obj()?.get("premiumUntil").long()?.takeIf { it > 0 }?.let { it * 1000 }
+                Debrid.TorBox -> isoTime(o?.get("data").obj()?.get("premium_expires_at").str()).takeIf { it > 0 }
+            }
+            at?.also { ends[d] = it }
+        }
+    } catch (x: CancellationException) { throw x } catch (_: Throwable) { null }
+
     /** Null is well; otherwise what is wrong with the key. */
     suspend fun check(d: Debrid, key: String): String? = try {
         withTimeout(15_000) {

@@ -36,7 +36,7 @@ import kotlinx.coroutines.launch
 /** A code shown for a new device: its digits, how many devices there were then, and till when. */
 private data class Offered(val digits: String, val were: Int, val until: Long)
 
-fun ago(ms: Long): String = when { ms < 60_000 -> tr("just now"); ms < 3_600_000 -> tr("{1} min ago", ms / 60_000); ms < 86_400_000 -> tr("{1} h ago", ms / 3_600_000); else -> (ms / 86_400_000).let { if (it == 1L) "yesterday" else tr("{1} days ago", it) } }
+fun ago(ms: Long): String = when { ms < 60_000 -> tr("just now"); ms < 3_600_000 -> tr("{1} min ago", ms / 60_000); ms < 86_400_000 -> tr("{1} h ago", ms / 3_600_000); else -> (ms / 86_400_000).let { if (it == 1L) tr("yesterday") else tr("{1} days ago", it) } }
 
 /** What kind of device it is, by the words its app puts first in its name. */
 private fun deviceIcon(name: String) = when {
@@ -121,9 +121,11 @@ fun SyncPage(nav: Nav) {
     val code = remember { TextFieldState() }; val their = remember { TextFieldState() }
     var devices by remember { mutableStateOf<List<SyncDevice>>(emptyList()) }
     val list = rememberLazyListState()
+    SeeksFound(nav, list)
     fun go(f: suspend () -> Unit) { if (!working) scope.launch { working = true; said = null; try { f() } finally { working = false } } }
     fun newPin() = go { pin = sync.pin(); if (pin == null) said = bad(tr("The server can't be reached")) }
-    LaunchedEffect(on) { list.scrollToItem(0); if (store.platform.keys) first.take() }
+    LaunchedEffect(on) { list.scrollToItem(0) }
+    FirstFocus(first, on)
     LaunchedEffect(on) { pin = null; offer = null; qrOn = false; adding = false; if (on) said = null }
     // A PIN comes as soon as it is the way chosen.
     LaunchedEffect(on, joining) { if (!on && joining == 1 && pin == null) newPin() }
@@ -225,8 +227,8 @@ fun SyncPage(nav: Nav) {
 
     Box(Modifier.fillMaxSize().ground(), Alignment.TopCenter) { Margins(150.dp, 110.dp) { val middle = centred(900.dp, edge); LazyColumn(Modifier.fillMaxSize().then(middle.modifier).focusGroup().scrollBar(list), list, contentPadding = PaddingValues(middle.side, 28.dp + barHeight(), middle.side, 120.dp)) { grouped(14.dp) {
         fun head(name: String) = heading(name)
-        if (on && wide) item { Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(16.dp), Alignment.CenterVertically) { PageName(tr("Sync"), nav, Modifier.weight(1f)); status(true) } }
-        else item { PageName(tr("Sync"), nav) }
+        if (on && wide) item { Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(16.dp), Alignment.CenterVertically) { PageHead(tr("Sync"), nav, Part.Sync.about, Modifier.weight(1f)); status(true) } }
+        else item { PageHead(tr("Sync"), nav, Part.Sync.about) }
         said?.let { s -> item { Said(s) } }
         if (!on) {
             if (wide) item { Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(16.dp)) { hero(Modifier.weight(1.1f)); joinCard(Modifier.weight(1f)) } }

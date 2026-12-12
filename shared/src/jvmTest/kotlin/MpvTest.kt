@@ -49,7 +49,29 @@ class MpvTest {
             p.release(); delay(1500)
         }
     }
-    /** ASSLOOKS=1: an ASS file's dialogue in the person's style, its placed sign (and the shape behind it) as the file drew it; pictures in /tmp/looks/ass-<mode>.png. */
+    /**
+     * PROXYVIDEO=<an https HLS address> [PROXYREFERER=…]: through secure DNS's relay, as a computer with secure DNS on plays it, it is read
+     * as HLS, its whole length: FFmpeg turned the proxy away (httpproxy wasn't among its protocols) and mpv played the list's first piece
+     * alone (AniKoto's One Piece: 11 s of 24 minutes).
+     */
+    @Test fun throughProxy() {
+        val url = System.getenv("PROXYVIDEO") ?: return
+        System.setProperty("streamlah.native", File("../desktopApp/native/macos").canonicalPath)
+        Proxying.relay = DnsRelay.start()
+        val p = mpvVideo(OkHttpClient(), File("/tmp/looks/subs"), 0, false)
+        val pieces = Regex("#EXTINF:([0-9.]+)").findAll(OkHttpClient().newCall(okhttp3.Request.Builder().url(url).apply { System.getenv("PROXYREFERER")?.let { header("Referer", it) } }.build()).execute().body!!.string()).toList()
+        runBlocking(Dispatchers.Main) {
+            p.size(1280, 720); p.look(Prefs(volume = 0))
+            p.open(Stream("proxied", url, 0, "M3U8", System.getenv("PROXYREFERER")?.let { mapOf("Referer" to it) } ?: emptyMap(), false), emptyList(), 0, false, 0)
+            val t0 = System.currentTimeMillis()
+            while ((!p.showing || p.durationMs <= 0) && p.failure == null && System.currentTimeMillis() - t0 < 30_000) delay(50)
+            println("proxied: ${pieces.size} pieces, showing=${p.showing} ${p.durationMs} ms, failure=${p.failure}")
+            assertTrue(p.showing && pieces.size > 1 && p.durationMs > pieces.first().groupValues[1].toDouble() * 1000 * 2, "read as one piece: ${p.durationMs} ms")
+            p.release(); delay(1500)
+        }
+        Proxying.relay = null
+    }
+    /** ASSLOOKS=1:an ASS file's dialogue in the person's style, its placed sign (and the shape behind it) as the file drew it; pictures in /tmp/looks/ass-<mode>.png. */
     @Test fun assLooks() {
         System.getenv("ASSLOOKS") ?: return
         System.getenv("ASSMODE")?.let { System.setProperty("streamlah.assOverride", it) }

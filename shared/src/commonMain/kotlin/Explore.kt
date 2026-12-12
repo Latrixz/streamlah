@@ -17,12 +17,23 @@ private val unaccented: Map<Char, String> = listOf(
 val Title.explored get() = source == TMDB || source == ANILIST
 val Title.isFilm get() = type == "Movie" || type == "AnimeMovie"
 
-/** What Explore shows: films and shows (TMDB's), anime, manga or light novels (AniList's). */
-enum class Exploring { Films, Anime, Manga, Novels }
-val Prefs.exploring get() = if (exploreManga) Exploring.Manga else if (exploreAnime) Exploring.Anime else Exploring.Films
-fun Prefs.exploring(k: Exploring) = copy(exploreAnime = k == Exploring.Anime, exploreManga = k == Exploring.Manga)
+/** What Explore shows: films and shows or short dramas (TMDB's), anime, manga or light novels (AniList's). */
+enum class Exploring { Films, Shorts, Anime, Manga, Novels;
+    /** TMDB's, not AniList's. */
+    val tmdb get() = this == Films || this == Shorts }
+val Prefs.exploring get() = if (exploreNovels) Exploring.Novels else if (exploreManga) Exploring.Manga else if (exploreAnime) Exploring.Anime else if (exploreShorts) Exploring.Shorts else Exploring.Films
+fun Prefs.exploring(k: Exploring) = copy(exploreAnime = k == Exploring.Anime, exploreManga = k == Exploring.Manga, exploreNovels = k == Exploring.Novels, exploreShorts = k == Exploring.Shorts)
 
-@Immutable data class Seek(val genre: String? = null, val year: Int? = null, val rating: Int? = null, val language: String? = null) { val any get() = this != Seek() }
+@Immutable data class Seek(val genre: String? = null, val year: Int? = null, val rating: Int? = null, val language: String? = null, val country: String? = null, val topic: String? = null,
+    /** AniList's alone: its format, status and an anime's season (its codes: TV, RELEASING, WINTER). */ val format: String? = null, val status: String? = null, val season: String? = null) {
+    val any get() = this != Seek()
+    /** With the language and country kept in [p], which only films and shows have; AniList's own for anime and manga. Hentai only in a private space ([adult]). */
+    fun of(k: Exploring, p: Prefs, adult: Boolean = false) = if (k == Exploring.Films) copy(language = p.exploreLanguage, country = p.exploreCountry, format = null, status = null, season = null)
+        // Short dramas are shows, all of one topic: a genre only where shows have it.
+        else if (k == Exploring.Shorts) copy(language = p.exploreLanguage, country = p.exploreCountry, format = null, status = null, season = null, topic = null, genre = genre?.takeIf { it in shortGenres })
+        else copy(language = null, country = null, topic = topic?.takeIf { it in animeTopics }, format = format?.takeIf { k != Exploring.Novels }, season = season?.takeIf { k == Exploring.Anime },
+            genre = genre?.takeUnless { it == HENTAI && !adult })
+}
 class ExploreRow(val name: String, val pager: Pager)
 /** Who one of a title's cast is, as TMDB has it: their picture, what they are known for (TMDB's word), born and died, where they were born, and their story. */
 @Immutable class About(val picture: String?, val known: String?, /** As TMDB writes them: "1977-10-11", or a year alone. */ val born: String?, val died: String?, val place: String?, val story: String?,
@@ -37,11 +48,56 @@ val genres = linkedMapOf(
     "Family" to (10751 to 10751), "Fantasy" to (14 to 10765), "History" to (36 to null), "Horror" to (27 to null), "Kids" to (null to 10762), "Music" to (10402 to null), "Mystery" to (9648 to 9648),
     "Reality" to (null to 10764), "Romance" to (10749 to null), "Sci-Fi" to (878 to 10765), "Thriller" to (53 to null), "War" to (10752 to 10768), "Western" to (37 to 37),
 )
-val animeGenres = listOf("Action", "Adventure", "Comedy", "Drama", "Fantasy", "Horror", "Mahou Shoujo", "Mecha", "Music", "Mystery", "Psychological", "Romance", "Sci-Fi", "Slice of Life", "Sports", "Supernatural", "Thriller")
+/** AniList's genres; Hentai only where what is for adults is shown ([aniGenres]). */
+const val HENTAI = "Hentai"
+val animeGenres = listOf("Action", "Adventure", "Comedy", "Drama", "Ecchi", "Fantasy", HENTAI, "Horror", "Mahou Shoujo", "Mecha", "Music", "Mystery", "Psychological", "Romance", "Sci-Fi", "Slice of Life", "Sports", "Supernatural", "Thriller")
+fun aniGenres(adult: Boolean) = if (adult) animeGenres else animeGenres - HENTAI
+/** AniList's formats, by what they are called here: an anime's, and a manga's (its light novels have a tab of their own). */
+val animeFormats = linkedMapOf("TV" to "TV", "TV_SHORT" to "Short", "MOVIE" to "Film", "OVA" to "OVA", "ONA" to "ONA", "SPECIAL" to "Special")
+val mangaFormats = linkedMapOf("MANGA" to "Manga", "ONE_SHOT" to "One shot")
+/** Where AniList says an anime or a manga stands. */
+val aniStatuses = listOf("RELEASING", "FINISHED", "NOT_YET_RELEASED", "HIATUS", "CANCELLED")
+fun aniStatus(code: String, manga: Boolean) = when (code) { "RELEASING" -> if (manga) "Publishing" else "Airing"; "FINISHED" -> "Finished"; "NOT_YET_RELEASED" -> "Coming soon"; "HIATUS" -> "On hiatus"; else -> "Cancelled" }
+val aniSeasons = linkedMapOf("WINTER" to "Winter", "SPRING" to "Spring", "SUMMER" to "Summer", "FALL" to "Fall")
+/** What an anime or a manga is about: AniList's tags, by what they are called here (as films' topics where the same). */
+val animeTopics = linkedMapOf(
+    "Isekai" to "Isekai", "Reincarnation" to "Reincarnation", "Time travel" to "Time Manipulation", "Time loop" to "Time Loop", "Villainess" to "Villainess",
+    "Boys' love" to "Boys' Love", "Girls' love" to "Yuri", "School life" to "School", "Office life" to "Office", "Idols" to "Idol",
+    "Revenge" to "Revenge", "Survival" to "Survival", "Martial arts" to "Martial Arts", "Cultivation" to "Cultivation", "Kingdom building" to "Kingdom Management", "Military" to "Military",
+    "Magic" to "Magic", "Superpowers" to "Super Power", "Superheroes" to "Superhero", "Dungeons" to "Dungeon", "Video games" to "Video Games", "Post-apocalyptic" to "Post-Apocalyptic",
+    "Demons" to "Demons", "Vampires" to "Vampire", "Zombies" to "Zombie", "Shounen" to "Shounen", "Shoujo" to "Shoujo", "Seinen" to "Seinen", "Josei" to "Josei",
+)
+/** What AniList is asked for with [s] chosen, for [k]: anime, manga (its light novels aside, as they aren't read in a manga reader) or light novels alone.
+ *  A manga's year is the one it began in. Titles for adults only with Hentai chosen. */
+fun aniLimit(s: Seek, k: Exploring) = listOfNotNull(
+    "isAdult:${s.genre == HENTAI}",
+    when (k) { Exploring.Novels -> "format:NOVEL"; Exploring.Manga -> s.format?.let { "format:$it" } ?: "format_not:NOVEL"; else -> s.format?.let { "format:$it" } },
+    s.genre?.let { "genre:${JsonPrimitive(it)}" }, s.topic?.let { animeTopics[it] }?.let { "tag:${JsonPrimitive(it)}" },
+    s.status?.let { "status:$it" }, s.season?.takeIf { k == Exploring.Anime }?.let { "season:$it" }, s.rating?.let { "averageScore_greater:${it * 10 - 1}" },
+    s.year?.let { if (k == Exploring.Anime) "seasonYear:$it" else "startDate_like:\"$it%\"" },
+).joinToString("") { ",$it" }
 /** As they were first made in. */
 val exploreLanguages = linkedMapOf(
     "en" to "English", "zh" to "Chinese", "cn" to "Cantonese", "ko" to "Korean", "ja" to "Japanese", "hi" to "Hindi", "kn" to "Kannada", "ta" to "Tamil", "te" to "Telugu", "ml" to "Malayalam", "bn" to "Bengali", "mr" to "Marathi", "pa" to "Punjabi",
     "th" to "Thai", "vi" to "Vietnamese", "id" to "Indonesian", "ms" to "Malay", "tl" to "Filipino", "es" to "Spanish", "fr" to "French", "de" to "German", "it" to "Italian", "pt" to "Portuguese", "tr" to "Turkish", "ru" to "Russian", "ar" to "Arabic",
+)
+/** Where they were made (TMDB's origin country), which a language doesn't tell: Mandarin is China's, Taiwan's and Singapore's, English many. */
+val exploreCountries = linkedMapOf(
+    "KR" to "South Korea", "JP" to "Japan", "CN" to "China", "TW" to "Taiwan", "HK" to "Hong Kong", "TH" to "Thailand", "PH" to "Philippines", "MY" to "Malaysia", "SG" to "Singapore", "ID" to "Indonesia", "VN" to "Vietnam", "IN" to "India",
+    "US" to "United States", "GB" to "United Kingdom", "CA" to "Canada", "AU" to "Australia", "ES" to "Spain", "FR" to "France", "DE" to "Germany", "IT" to "Italy", "TR" to "Turkey", "MX" to "Mexico", "BR" to "Brazil",
+)
+/** What a story is about: TMDB's keywords (people tag titles with them), any of a topic's. Kept to the ones that bring many and few strays. */
+const val SHORT_DRAMAS = "Short dramas"
+/** The genres shows have on TMDB: the ones Shorts chooses from. */
+val shortGenres get() = genres.filterValues { it.second != null }.keys.toList()
+val exploreTopics = linkedMapOf(
+    // Short dramas: the vertical ones made for phones (ReelShort's, DramaBox's, China's duanju), as TMDB tags them: "vertical drama", "vertical series", "mini drama", "short drama", "microdrama".
+    SHORT_DRAMAS to "356983|381302|384171|370469|381124",
+    "Boys' love" to "289844|384569|365317|363397", "Girls' love" to "280003|383699|356236|359453", "LGBTQ+" to "158718",
+    "Enemies to lovers" to "282986", "Contract marriage" to "297722|4491", "School life" to "6270", "Medical" to "258786",
+    "Based on a webtoon" to "288474", "Based on a web novel" to "318933", "Based on a manga" to "13141", "Based on a true story" to "9672",
+    "Time travel" to "4379", "Reincarnation" to "5484", "Revenge" to "9748", "Heist" to "10051|191845", "Serial killers" to "10714", "Survival" to "10349",
+    "Martial arts" to "779|184656", "Superheroes" to "9715|155030", "Vampires" to "3133", "Zombies" to "12377|186565",
 )
 
 private val loose = Json { ignoreUnknownKeys = true }
@@ -136,7 +192,7 @@ class Explore(private val platform: Platform, private val scope: CoroutineScope,
         job = scope.launch {
             busy = true
             try {
-                try { when (kind) { Exploring.Films -> films(seek); Exploring.Anime -> anime(seek); Exploring.Manga -> manga(seek); Exploring.Novels -> manga(seek, novels = true) }; at = platform.now() } catch (e: TimeoutCancellationException) { failed = tr("It took too long to answer") } catch (e: CancellationException) { throw e } catch (t: Throwable) { if (rows.isEmpty()) failed = if (t.message?.contains("resolve host") == true) tr("There is no connection") else if (kind == Exploring.Films && t.message == "HTTP 401") tr("TMDB didn't accept your key. See Settings, Services and keys") else t.message ?: tr("Couldn't be reached") }
+                try { when (kind) { Exploring.Films -> films(seek); Exploring.Shorts -> shorts(seek); Exploring.Anime -> anime(seek); Exploring.Manga -> manga(seek); Exploring.Novels -> manga(seek, novels = true) }; at = platform.now() } catch (e: TimeoutCancellationException) { failed = tr("It took too long to answer") } catch (e: CancellationException) { throw e } catch (t: Throwable) { if (rows.isEmpty()) failed = if (t.message?.contains("resolve host") == true) tr("There is no connection") else if (kind == Exploring.Films && t.message == "HTTP 401") tr("TMDB didn't accept your key. See Settings, Services and keys") else t.message ?: tr("Couldn't be reached") }
             } finally { if (job === coroutineContext[Job]) busy = false }
         }
     }
@@ -146,18 +202,39 @@ class Explore(private val platform: Platform, private val scope: CoroutineScope,
         val today = platform.today()
         val defs = if (!s.any) listOf(
             Def(tr("Trending films"), "movie", "/trending/movie/week"), Def(tr("Trending shows"), "tv", "/trending/tv/week"), Def(tr("In cinemas"), "movie", "/movie/now_playing"), Def(tr("New episodes today"), "tv", "/tv/airing_today"),
-            Def(tr("Popular films"), "movie", "/movie/popular"), Def(tr("Popular shows"), "tv", "/tv/popular"), Def(tr("Coming soon"), "movie", "/movie/upcoming"), Def(tr("Best films"), "movie", "/movie/top_rated"), Def(tr("Best shows"), "tv", "/tv/top_rated"),
+            Def(tr("Popular films"), "movie", "/movie/popular"), Def(tr("Popular shows"), "tv", "/tv/popular"), Def(tr(SHORT_DRAMAS), "tv", "/discover/tv", "with_keywords" to exploreTopics[SHORT_DRAMAS], "sort_by" to "popularity.desc"),
+            Def(tr("Coming soon"), "movie", "/movie/upcoming"), Def(tr("Best films"), "movie", "/movie/top_rated"), Def(tr("Best shows"), "tv", "/tv/top_rated"),
         ) else {
             val (movie, tv) = s.genre?.let { genres[it] } ?: (null to null)
-            fun of(name: String, kind: String, vararg q: Pair<String, Any?>) = Def(name, kind, "/discover/$kind", "with_genres" to (if (kind == "movie") movie else tv), (if (kind == "movie") "primary_release_year" else "first_air_date_year") to s.year, "vote_average.gte" to s.rating, "with_original_language" to s.language, "vote_count.gte" to (if (s.rating != null) (if (s.language != null && s.language != "en") 20 else 150) else null), *q)
+            val few = s.language != null && s.language != "en" || s.country != null && s.country != "US" || s.topic != null
+            fun of(name: String, kind: String, vararg q: Pair<String, Any?>) = Def(name, kind, "/discover/$kind", "with_genres" to (if (kind == "movie") movie else tv), (if (kind == "movie") "primary_release_year" else "first_air_date_year") to s.year, "vote_average.gte" to s.rating, "with_original_language" to s.language,
+                "with_origin_country" to s.country, "with_keywords" to s.topic?.let { exploreTopics[it] }, "vote_count.gte" to (if (s.rating != null) (if (few) 20 else 150) else null), *q)
             listOf(
                 of(tr("Popular films"), "movie", "sort_by" to "popularity.desc"), of(tr("Popular shows"), "tv", "sort_by" to "popularity.desc"),
                 of(tr("New films"), "movie", "sort_by" to "primary_release_date.desc", "primary_release_date.lte" to today, "vote_count.gte" to 3), of(tr("New shows"), "tv", "sort_by" to "first_air_date.desc", "first_air_date.lte" to today, "vote_count.gte" to 3),
-                of(tr("Best films"), "movie", "sort_by" to "vote_average.desc", "vote_count.gte" to 100), of(tr("Best shows"), "tv", "sort_by" to "vote_average.desc", "vote_count.gte" to 50),
+                of(tr("Best films"), "movie", "sort_by" to "vote_average.desc", "vote_count.gte" to (if (few) 20 else 100)), of(tr("Best shows"), "tv", "sort_by" to "vote_average.desc", "vote_count.gte" to (if (few) 10 else 50)),
                 // One kind may not have the genre.
             ).filter { s.genre == null || (if (it.kind == "movie") movie else tv) != null }
         }
-        suspend fun page(d: Def, n: Int): Page { val q = d.q.associate { it }.toList().toTypedArray(); val o = tmdb(d.path, *q, "page" to n, "language" to "en-US"); return Page(o.all("results").mapNotNull { tmdbTitle(it, d.kind) }.filter { it.poster != null }, n < (o.i("total_pages") ?: 0)) }
+        tmdbRows(defs)
+    }
+    private suspend fun page(d: Def, n: Int): Page { val q = d.q.associate { it }.toList().toTypedArray(); val o = tmdb(d.path, *q, "page" to n, "language" to "en-US"); return Page(o.all("results").mapNotNull { tmdbTitle(it, d.kind) }.filter { it.poster != null }, n < (o.i("total_pages") ?: 0)) }
+    /** Short dramas (Shorts): TMDB's shows with their keywords, the most watched, newest and best, then by where they were made. */
+    private suspend fun shorts(s: Seek) {
+        if (!hasKey) throw EngineError(tr("Films and shows need a TMDB key: add one in Settings, under Services and keys"))
+        val today = platform.today()
+        fun of(name: String, vararg q: Pair<String, Any?>) = Def(name, "tv", "/discover/tv", "with_keywords" to exploreTopics[SHORT_DRAMAS], "with_genres" to s.genre?.let { genres[it]?.second }, "first_air_date_year" to s.year,
+            "vote_average.gte" to s.rating, "vote_count.gte" to (if (s.rating != null) 3 else null), "with_original_language" to s.language, "with_origin_country" to s.country, *q)
+        // Where they come from, while no country is chosen: China makes most, then Korea, Thailand, the US and Japan.
+        val places = if (s.country != null) emptyList() else listOf(tr("From China") to "CN", tr("From Korea") to "KR", tr("From Thailand") to "TH", tr("From the US") to "US", tr("From Japan") to "JP")
+        tmdbRows(listOf(
+            of(tr("Popular short dramas"), "sort_by" to "popularity.desc"),
+            of(tr("Latest short dramas"), "sort_by" to "first_air_date.desc", "first_air_date.lte" to today),
+            of(tr("Top short dramas"), "sort_by" to "vote_average.desc", "vote_count.gte" to 3),
+        ) + places.map { (name, c) -> of(name, "sort_by" to "popularity.desc", "with_origin_country" to c) })
+    }
+    /** [defs]' first pages, all at once, each a row as it comes; the first rows' titles in the banner. */
+    private suspend fun tmdbRows(defs: List<Def>) = coroutineScope {
         val firsts = defs.map { d -> async { runCatching { page(d, 1) } } }
         val out = ArrayList<ExploreRow>()
         var wrong: Throwable? = null
@@ -175,18 +252,19 @@ class Explore(private val platform: Platform, private val scope: CoroutineScope,
         val (y, m) = platform.today().split("-").let { it[0].toInt() to it[1].toInt() }
         val seasons = listOf("WINTER", "SPRING", "SUMMER", "FALL"); val now = (m - 1) / 3
         val last = if (now == 0) seasons[3] to y - 1 else seasons[now - 1] to y
-        val limit = listOfNotNull(s.genre?.let { "genre:\"$it\"" }, s.rating?.let { "averageScore_greater:${it * 10 - 1}" }).joinToString(",").let { if (it.isEmpty()) "" else ",$it" }
-        val year = s.year?.let { ",seasonYear:$it" }.orEmpty()
+        val limit = aniLimit(s, Exploring.Anime)
+        // Rows that choose what is chosen already aren't asked for: AniList takes each only once.
+        val dated = s.year != null || s.season != null; val stands = s.year != null || s.status != null
         val defs = listOfNotNull(
-            tr("Trending") to "sort:TRENDING_DESC$year",
-            if (s.year == null) tr("Airing now") to "status:RELEASING,sort:POPULARITY_DESC" else null,
-            if (s.year == null) tr("Best of this season") to "season:${seasons[now]},seasonYear:$y,sort:SCORE_DESC" else null,
-            if (s.year == null) tr("Best of last season") to "season:${last.first},seasonYear:${last.second},sort:SCORE_DESC" else null,
-            tr("Popular") to "sort:POPULARITY_DESC$year", tr("Films") to "format:MOVIE,sort:POPULARITY_DESC$year",
-            if (s.year == null) tr("Coming soon") to "status:NOT_YET_RELEASED,sort:POPULARITY_DESC" else null,
-            tr("Best rated") to "sort:SCORE_DESC$year",
+            tr("Trending") to "sort:TRENDING_DESC",
+            if (stands) null else tr("Airing now") to "status:RELEASING,sort:POPULARITY_DESC",
+            if (dated || s.status != null) null else tr("Best of this season") to "season:${seasons[now]},seasonYear:$y,sort:SCORE_DESC",
+            if (dated || s.status != null) null else tr("Best of last season") to "season:${last.first},seasonYear:${last.second},sort:SCORE_DESC",
+            tr("Popular") to "sort:POPULARITY_DESC", if (s.format != null) null else tr("Films") to "format:MOVIE,sort:POPULARITY_DESC",
+            if (stands) null else tr("Coming soon") to "status:NOT_YET_RELEASED,sort:POPULARITY_DESC",
+            tr("Best rated") to "sort:SCORE_DESC",
         )
-        fun ask(d: Pair<String, String>, n: Int) = "Page(page:$n,perPage:24){pageInfo{hasNextPage} media(type:ANIME,isAdult:false,${d.second}$limit){$fields}}"
+        fun ask(d: Pair<String, String>, n: Int) = "Page(page:$n,perPage:24){pageInfo{hasNextPage} media(type:ANIME,${d.second}$limit){$fields}}"
         fun page(o: JsonObject?): Page = Page(o?.all("media").orEmpty().mapNotNull { a -> animeTitle(a)?.also { t -> more[t.key] = Found2(animeNames(a), null, null, null) } }, (o?.o("pageInfo")?.get("hasNextPage") as? JsonPrimitive)?.booleanOrNull == true)
         // All in one question: it answers only so many a minute.
         val got = anilist("{" + defs.withIndex().joinToString(" ") { (i, d) -> "r$i:" + ask(d, 1) } + "}")
@@ -194,21 +272,21 @@ class Explore(private val platform: Platform, private val scope: CoroutineScope,
         lead = rows.firstOrNull()?.pager?.items?.take(6).orEmpty()
         if (rows.isEmpty()) failed = tr("Nothing matches these choices")
     }
-    /** AniList's manga: its light novels aside, as they aren't read in a manga reader; or only those ([novels]). A year is the one it began in. */
-    private fun mangaLimit(s: Seek, novels: Boolean = false) = listOfNotNull(if (novels) "format:NOVEL" else "format_not:NOVEL", s.genre?.let { "genre:${JsonPrimitive(it)}" }, s.rating?.let { "averageScore_greater:${it * 10 - 1}" }, s.year?.let { "startDate_like:\"$it%\"" }).joinToString("") { ",$it" }
+    /** AniList's manga, or its light novels alone ([novels]). */
     private suspend fun manga(s: Seek, novels: Boolean = false) {
-        val limit = mangaLimit(s, novels)
+        val limit = aniLimit(s, if (novels) Exploring.Novels else Exploring.Manga)
+        val stands = s.year != null || s.status != null
         val defs = listOfNotNull(
             tr("Trending") to "sort:TRENDING_DESC",
-            if (s.year == null) tr("Publishing now") to "status:RELEASING,sort:POPULARITY_DESC" else null,
+            if (!stands) tr("Publishing now") to "status:RELEASING,sort:POPULARITY_DESC" else null,
             tr("Popular") to "sort:POPULARITY_DESC",
             if (novels) tr("From Japan") to "countryOfOrigin:\"JP\",sort:POPULARITY_DESC" else tr("Manhwa") to "countryOfOrigin:\"KR\",sort:POPULARITY_DESC",
             if (novels) tr("From Korea") to "countryOfOrigin:\"KR\",sort:POPULARITY_DESC" else tr("Manhua") to "countryOfOrigin:\"CN\",sort:POPULARITY_DESC",
             if (novels) tr("From China") to "countryOfOrigin:\"CN\",sort:POPULARITY_DESC" else null,
             tr("Best rated") to "sort:SCORE_DESC",
-            if (s.year == null) tr("Coming soon") to "status:NOT_YET_RELEASED,sort:POPULARITY_DESC" else null,
+            if (!stands) tr("Coming soon") to "status:NOT_YET_RELEASED,sort:POPULARITY_DESC" else null,
         )
-        fun ask(d: Pair<String, String>, n: Int) = "Page(page:$n,perPage:24){pageInfo{hasNextPage} media(type:MANGA,isAdult:false,${d.second}$limit){$fields}}"
+        fun ask(d: Pair<String, String>, n: Int) = "Page(page:$n,perPage:24){pageInfo{hasNextPage} media(type:MANGA,${d.second}$limit){$fields}}"
         fun page(o: JsonObject?): Page = Page(o?.all("media").orEmpty().mapNotNull { a -> animeTitle(a)?.also { t -> more[t.key] = Found2(animeNames(a), null, null, null) } }, (o?.o("pageInfo")?.get("hasNextPage") as? JsonPrimitive)?.booleanOrNull == true)
         val got = anilist("{" + defs.withIndex().joinToString(" ") { (i, d) -> "r$i:" + ask(d, 1) } + "}")
         rows = defs.mapIndexedNotNull { i, d -> page(got.o("r$i")).takeIf { it.items.isNotEmpty() }?.let { p -> ExploreRow(d.first, Pager(scope, p) { n -> page(anilist("{" + ask(d, n) + "}").o("Page")) }) } }
@@ -219,13 +297,15 @@ class Explore(private val platform: Platform, private val scope: CoroutineScope,
     /** What TMDB has by the name [query], films and shows together, or only [kind]'s; or AniList, for anime and manga ([what]). Narrowed by [seek]. A page at a time.
      *  A person's name gives what they are known for, as SkyStream Dev's. TMDB's search has no filters: its pages are sifted here, and read on until something is left. */
     suspend fun find(what: Exploring, query: String, seek: Seek = Seek(), kind: String? = null): Pager {
-        val anime = what != Exploring.Films
+        // Short dramas are films' and shows' search, kept to shows with their keywords.
+        if (what == Exploring.Shorts) return find(Exploring.Films, query, seek.copy(topic = SHORT_DRAMAS), "tv")
+        val anime = !what.tmdb
         if (!anime && !hasKey) throw EngineError(tr("Films and shows need a TMDB key: add one in Settings, under Services and keys"))
         if (anime) {
             val manga = what == Exploring.Manga || what == Exploring.Novels
-            val limit = if (manga) mangaLimit(seek, what == Exploring.Novels) else listOfNotNull(seek.genre?.let { "genre:${JsonPrimitive(it)}" }, seek.rating?.let { "averageScore_greater:${it * 10 - 1}" }, seek.year?.let { "seasonYear:$it" }).joinToString("") { ",$it" }
+            val limit = aniLimit(seek, what)
             suspend fun page(n: Int): Page {
-                val o = anilist("{Page(page:$n,perPage:24){pageInfo{hasNextPage} media(type:${if (manga) "MANGA" else "ANIME"},isAdult:false,search:${JsonPrimitive(query)},sort:SEARCH_MATCH$limit){$fields}}}").o("Page")
+                val o = anilist("{Page(page:$n,perPage:24){pageInfo{hasNextPage} media(type:${if (manga) "MANGA" else "ANIME"},search:${JsonPrimitive(query)},sort:SEARCH_MATCH$limit){$fields}}}").o("Page")
                 return Page(o?.all("media").orEmpty().mapNotNull { a -> animeTitle(a)?.also { t -> more[t.key] = Found2(animeNames(a), null, null, null) } }, (o?.o("pageInfo")?.get("hasNextPage") as? JsonPrimitive)?.booleanOrNull == true)
             }
             return Pager(scope, page(1), ::page)
@@ -240,6 +320,19 @@ class Explore(private val platform: Platform, private val scope: CoroutineScope,
             if (seek.language != null && o.s("original_language") != seek.language) return false
             return true
         }
+        // A topic and a film's country aren't in the search's answer: the title's own page tells them, asked of those left, all at once.
+        val topic = seek.topic?.let { exploreTopics[it] }?.split('|')?.mapNotNull { it.toIntOrNull() }?.toSet()
+        fun from(o: JsonObject?) = (o?.get("origin_country") as? JsonArray).orEmpty().any { (it as? JsonPrimitive)?.contentOrNull == seek.country }
+        suspend fun deeper(o: JsonObject): Boolean {
+            if (topic == null && seek.country == null) return true
+            val k = o.s("media_type"); val id = o.i("id") ?: return false
+            // A show's country is in the answer already.
+            if (seek.country != null && k == "tv" && !from(o)) return false
+            if (topic == null && k == "tv") return true
+            val d = try { tmdb("/$k/$id", "append_to_response" to "keywords") } catch (e: CancellationException) { throw e } catch (_: Throwable) { return false }
+            if (seek.country != null && !from(d)) return false
+            return topic == null || d.o("keywords")?.let { it.all("keywords") + it.all("results") }.orEmpty().any { it.i("id") in topic }
+        }
         var next = 1; var last = Int.MAX_VALUE
         suspend fun page(@Suppress("UNUSED_PARAMETER") n: Int): Page {
             val got = ArrayList<Title>()
@@ -247,9 +340,11 @@ class Explore(private val platform: Platform, private val scope: CoroutineScope,
             repeat(5) {
                 if (next > last || got.isNotEmpty()) return@repeat
                 val o = tmdb("/search/multi", "query" to query, "page" to next, "include_adult" to false, "language" to "en-US")
-                last = o.i("total_pages") ?: 0; next++
+                // Each one asked about besides: no further than the 10 best pages (200 titles).
+                last = (o.i("total_pages") ?: 0).let { if (topic != null || seek.country != null) minOf(it, 10) else it }; next++
                 val all = o.all("results").flatMap { r -> if (r.s("media_type") == "person") r.all("known_for").map { k -> if (k.s("media_type") != null) k else JsonObject(k + ("media_type" to JsonPrimitive("movie"))) } else listOf(r) }
-                got += all.filter(::fits).mapNotNull { tmdbTitle(it, null) }
+                val near = all.filter(::fits)
+                got += coroutineScope { near.map { o -> async { o.takeIf { deeper(it) } } }.awaitAll() }.filterNotNull().mapNotNull { tmdbTitle(it, null) }
             }
             return Page(got.distinctBy { it.url }, next <= last)
         }
@@ -397,6 +492,14 @@ class Explore(private val platform: Platform, private val scope: CoroutineScope,
      * A title's age rating and logo on TMDB, for what its source doesn't say: by its TMDB id (a film's or a show's as [film] says),
      * else its IMDb id. Nulls without a key or where TMDB doesn't know it.
      */
+    private val imdbIds = HashMap<String, String?>()
+    /** The IMDb id of TMDB's film or show [tmdbId], for a source that names a title by TMDB's id alone. Null without a key or where TMDB has none. */
+    suspend fun imdbOf(tmdbId: String, film: Boolean): String? {
+        if (!hasKey) return null
+        val key = "$tmdbId|$film"
+        if (key in imdbIds) return imdbIds[key]
+        return tmdb("/${if (film) "movie" else "tv"}/$tmdbId/external_ids").s("imdb_id")?.takeIf { it.startsWith("tt") }.also { imdbIds[key] = it }
+    }
     suspend fun ratingOf(imdb: String?, tmdbId: String?, film: Boolean): Pair<String?, String?> {
         if (!hasKey || imdb == null && tmdbId == null) return null to null
         val key = "$imdb|$tmdbId|$film"
@@ -405,9 +508,15 @@ class Explore(private val platform: Platform, private val scope: CoroutineScope,
             val films = f.all("movie_results").firstOrNull()?.i("id")?.let { "movie/$it" }; val shows = f.all("tv_results").firstOrNull()?.i("id")?.let { "tv/$it" }
             if (film) films ?: shows else shows ?: films
         }
-        val out = if (at == null) null to null else tmdb("/$at", "append_to_response" to "images," + if (at.startsWith("movie")) "release_dates" else "content_ratings", "include_image_language" to "en,null").let { tmdbRating(it) to tmdbLogo(it) }
+        val out = if (at == null) null to null else tmdb("/$at", "append_to_response" to "images," + if (at.startsWith("movie")) "release_dates" else "content_ratings", "include_image_language" to "en,null").let { o ->
+            o.d("vote_average")?.takeIf { it > 0 }?.let { scored[key] = it to (o.i("vote_count") ?: 0) }
+            tmdbRating(o) to tmdbLogo(o)
+        }
         return out.also { rated[key] = it }
     }
+    private val scored = HashMap<String, Pair<Double, Int>>()
+    /** A title's score on TMDB (of 10) and how many gave one, read with its age rating ([ratingOf]). Null without a key or where TMDB doesn't know it. */
+    suspend fun scoreOf(imdb: String?, tmdbId: String?, film: Boolean): Pair<Double, Int>? { ratingOf(imdb, tmdbId, film); return scored["$imdb|$tmdbId|$film"] }
     private val faces = HashMap<String, List<Person>>()
     /**
      * [cast] with TMDB's pictures, for a source that names them alone (Cinemeta): each one TMDB has in the title's cast by

@@ -53,6 +53,10 @@ interface Platform {
     val language: String
     /** Of the day here, 0 to 23. */
     val hour: Int
+    /** The system's own click, as a remote's press is heard. */
+    fun click() {}
+    /** How full the battery is, 0 to 100; null where there is none or it can't be told. */
+    val battery: Int? get() = null
     /** As 2026-12-01. */
     fun today(): String
     /** As 2026-12-01-14-30-05: in a file's name, so two made the same day are named apart (a picker that finds the name taken puts " (1)" after .json). */
@@ -65,11 +69,18 @@ interface Platform {
     fun audio(): AudioOut? = null
     /** Told to Discord where it runs beside the app; null clears it. */
     fun showing(s: Showing?) {}
+    /** While a private space is open: no picture of the app in the list of recent apps, nor screenshots of it. */
+    fun secure(on: Boolean) {}
     val tellsDiscord: Boolean get() = false
     /** Which of a release's files this device takes; null where it can't put one in place itself. */
     fun updateFile(names: List<String>): String? = null
-    /** Downloads [url] and puts it in this app's place, [told] 0 to 1 on the way. Null when it is done (the app may close); else what went wrong. */
-    suspend fun update(url: String, told: (Float) -> Unit): String? = tr("This device can't update by itself")
+    /**
+     * Downloads [url] and puts it in this app's place: [told] the bytes come and their whole (-1 where it isn't said) on the
+     * way, then [ready] once it is down and being put in place. Null when it is done (the app may close); else what went wrong.
+     */
+    suspend fun update(url: String, told: (got: Long, whole: Long) -> Unit, ready: () -> Unit): String? = tr("This device can't update by itself")
+    /** The system asks the person before the update is put in place (Android), rather than the app restarting into it. */
+    val updateAsks: Boolean get() = false
     /** For testing: where releases are asked of instead of GitHub. */
     val updatesFrom: String? get() = null
     @Composable fun BackHandler(enabled: Boolean, onBack: () -> Unit)
@@ -149,6 +160,10 @@ interface Platform {
     val version: String
     /** What the app has said lately, oldest first. */
     suspend fun logs(): List<String>
+    /** A line for the log: what was done with an extension and how it went, so a crash after it says which one. */
+    fun note(text: String) {}
+    /** All that is kept of it, to save into a file and send: no more than [logs] where nothing more is kept. */
+    suspend fun logText(): String = logs().joinToString("\n")
     /** Extensions with something to say (by path) and its words: shown when it is time, as they draw it. */
     val notes: Map<String, String>
     fun showNotes(path: String)
@@ -215,11 +230,15 @@ interface Platform {
     /** Whether a stream's server answers with something to play: a few bytes are asked for. */
     suspend fun reach(stream: Stream): Reach
     @Composable fun Video(player: Player, modifier: Modifier)
+    /** Of this device's players, the one the person sees: picture in picture and the sound are its. */
+    fun lead(player: Player) {}
     /** The TVs on this Wi-Fi a video can be cast to; null where this device can't cast. */
     val caster: Caster? get() = null
     /** Keeps [stream] in the folder [dir], going on from what is there, and returns the file to play. Throws [SaveError].
      *  A file is named as its source names it, else [name] (the title's). */
     suspend fun save(stream: Stream, dir: String, name: String, most: Int, wants: (type: String, language: String) -> Boolean, told: (bytes: Long, total: Long, part: Float) -> Unit): String
+    /** How many bytes keeping [stream] at [most]'s height would come to, asked of its server before it is kept (see [keptBytes]); -1 where it can't be told. */
+    suspend fun keptSize(stream: Stream, most: Int): Long = -1
     /** A subtitle's file; false where it couldn't be had. */
     suspend fun saveText(text: Subtitle, of: Stream, path: String): Boolean
     suspend fun deleteTree(dir: String)
@@ -234,6 +253,10 @@ interface Platform {
     suspend fun joinSaved(path: String, name: String): String? = null
     /** The files in [dir], their paths. */
     suspend fun filesIn(dir: String): List<String> = emptyList()
+    /** Writes [bytes] to the file at [path] (a private space's extension, opened); throws where it can't. */
+    suspend fun writeBytes(path: String, bytes: ByteArray): Unit = throw UnsupportedOperationException()
+    /** Where extensions' files are kept; null where it isn't known. */
+    val pluginDir: String? get() = null
     /** Asks for a folder of the person's own to keep downloads in (on a computer), which [places] then has (null: it can't be written to); false where none can be chosen. */
     fun pickFolder(onPicked: (KeepPlace?) -> Unit): Boolean = false
     /** Whether [pickFolder] and [showFolder] can be done here: a computer. */
@@ -276,6 +299,8 @@ interface Player {
     val showing: Boolean
     /** [software]: the processor decodes. [maxHeight]: 0 for no limit, where a stream offers several sizes. */
     fun open(stream: Stream, subtitles: List<Subtitle>, startMs: Long, software: Boolean, maxHeight: Int, others: List<Stream> = emptyList())
+    /** Opened from its start as [open] does, but held paused on its first picture, loading on: the next episode of a short drama, waiting under a swipe. */
+    fun ready(stream: Stream, subtitles: List<Subtitle>, software: Boolean, maxHeight: Int, others: List<Stream> = emptyList()) { open(stream, subtitles, 0, software, maxHeight, others); pause() }
     val subtitleTracks: List<Track>
     /** Subtitles whose file wasn't there, by track. */
     val deadSubtitles: Set<String>
@@ -298,8 +323,30 @@ interface Player {
     fun seekExactly(ms: Long) = seekTo(ms)
     /** Without sound, or with it again. */
     fun mute(on: Boolean) {}
+    /** What plays and how, for Stream info; null where this player can't tell. */
+    suspend fun facts(): Facts? = null
+    /** Its sound heard by [ear] as it plays (subtitles timed by speech); null to stop. False where this player can't share it. */
+    fun listen(ear: Ear?): Boolean = false
+    /**
+     * The sound from [fromMs] to [toMs] of what is open, read faster than it plays (by a quiet player of its own) into [ear];
+     * false where it can't be. Cancelled, it stops.
+     */
+    suspend fun hearAhead(fromMs: Long, toMs: Long, ear: Ear): Boolean = false
+    /** The subtitle shown, as its file's text: where it is one of those given with the stream, or added; null for one inside the stream. */
+    suspend fun subtitleFile(): String? = null
     fun release()
 }
+
+/** What a player says of what it plays: 0 and null where it doesn't know. [bitrate] in bits a second. */
+class Facts(
+    val engine: String, val decoder: String? = null, val software: Boolean = false,
+    val codec: String? = null, val width: Int = 0, val height: Int = 0, val bitrate: Long = 0, val fps: Float = 0f,
+    /** HDR10, HLG, Dolby Vision (and its profile); null for SDR. */ val hdr: String? = null,
+    val audioCodec: String? = null, val channels: Int = 0, val sampleRate: Int = 0,
+    /** The HDR this screen shows, as the system says; null where it isn't asked. */ val display: List<String>? = null,
+    /** From opening to the first picture. */ val firstFrameMs: Long = 0,
+    /** Times it stopped to wait once it had begun. */ val rebuffers: Int = 0,
+)
 
 expect fun Image.asSoftwareBitmap(): ImageBitmap
 /** Moved to the GPU here, off the drawing thread. */

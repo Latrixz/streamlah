@@ -26,6 +26,15 @@ kotlin {
         t.compilations.getByName("main").cinterops.create("mpv") { definitionFile.set(rootProject.file("iosApp/mpv.def")); includeDirs(rootProject.file("iosApp/native/mpv/Libmpv.xcframework/ios-arm64/Libmpv.framework/Headers")) }
         t.binaries.framework { baseName = "Shared"; isStatic = true; binaryOption("bundleId", "com.streamlah.shared") }
     }
+    // -PtestPlayer: the simulator's tests carry the player (iosApp/native/mpv), for those that play (TenBitTest).
+    if (project.hasProperty("testPlayer")) iosSimulatorArm64().binaries.getTest("DEBUG").linkerOpts(buildList {
+        rootProject.file("iosApp/native/mpv").listFiles()!!.filter { it.name.endsWith(".xcframework") }.sortedBy { it.name }.forEach { f ->
+            val n = f.name.removeSuffix(".xcframework"); val s = f.resolve("ios-arm64_x86_64-simulator")
+            if (s.resolve("lib$n.a").exists()) add(s.resolve("lib$n.a").path) else addAll(listOf("-F", s.path, "-framework", n))
+        }
+        listOf("AVFoundation", "AudioToolbox", "CoreAudio", "CoreVideo", "CoreMedia", "VideoToolbox", "Metal", "OpenGLES", "IOSurface", "QuartzCore", "Security").forEach { addAll(listOf("-framework", it)) }
+        addAll(listOf("-lc++", "-lz", "-lbz2", "-lexpat", "-liconv", "-lresolv", "-lxml2"))
+    })
     sourceSets {
         // What Android and the desktop share: both run on Java.
         val javaMain by creating { dependsOn(commonMain.get()) }
@@ -56,6 +65,8 @@ kotlin {
         jvmTest.dependencies { implementation("com.google.zxing:core:3.5.3"); implementation(compose.desktop.currentOs); implementation("org.jetbrains.kotlinx:kotlinx-coroutines-swing:1.11.0"); @OptIn(org.jetbrains.compose.ExperimentalComposeLibrary::class) implementation(compose.uiTest) }
         androidMain.dependencies {
             implementation(project(":engine-android")); implementation(project(":engine-manga"))
+            // Manga pages that move (AVIF sequences, GIFs, animated WebP), played as they move: Coil's own (Apache-2.0).
+            implementation("io.coil-kt.coil3:coil-gif:3.6.3")
             implementation("androidx.activity:activity-compose:1.13.0")
             // The proxy set in the app, for its browser too (Apache-2.0).
             implementation("androidx.webkit:webkit:1.14.0")

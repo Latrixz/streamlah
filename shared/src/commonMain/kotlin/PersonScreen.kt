@@ -134,7 +134,7 @@ fun lifeOf(birth: String?, death: String?, now: Long, born: Boolean): String? {
 }
 
 /** Today's year, month and day (UTC) from [ms] since 1970. */
-private fun today(ms: Long): List<Int> {
+internal fun today(ms: Long): List<Int> {
     // Howard Hinnant's days-to-civil.
     val z = ms.floorDiv(86_400_000L) + 719_468; val era = z.floorDiv(146_097L); val doe = z - era * 146_097
     val yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365; val doy = doe - (365 * yoe + yoe / 4 - yoe / 100)
@@ -142,7 +142,7 @@ private fun today(ms: Long): List<Int> {
     return listOf((yoe + era * 400 + if (m <= 2) 1 else 0).toInt(), m.toInt(), d.toInt())
 }
 
-private fun monthName(m: Int): String = when (m) {
+internal fun monthName(m: Int): String = when (m) {
     1 -> tr("January"); 2 -> tr("February"); 3 -> tr("March"); 4 -> tr("April"); 5 -> tr("May"); 6 -> tr("June")
     7 -> tr("July"); 8 -> tr("August"); 9 -> tr("September"); 10 -> tr("October"); 11 -> tr("November"); else -> tr("December")
 }

@@ -14,6 +14,15 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.layout.onPlaced
+import androidx.compose.ui.layout.positionInParent
+import kotlinx.coroutines.launch
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -27,10 +36,11 @@ import androidx.compose.ui.unit.sp
 
 /**
  * How the streams are put in order: by quality (grouped by height, the bigger files first in each), by what gave them
- * (grouped so, in the order the tabs have, each one's own order kept), or all in one list by size.
+ * (grouped so, in the order the tabs have, each one's own order kept), or all in one list by size or by seeders
+ * (offered where some say how many, as a user asked to find a torrent that plays).
  */
 enum class StreamOrder(val word: String) {
-    Quality("By quality"), Provider("By provider"), Biggest("Biggest first"), Smallest("Smallest first");
+    Quality("By quality"), Provider("By provider"), Biggest("Biggest first"), Smallest("Smallest first"), Seeders("Most seeders first");
     val label get() = tr(word)
 }
 
@@ -66,30 +76,62 @@ fun lightName(l: String) = if (l == "DV") "Dolby Vision" else l
 
 /**
  * One row of the list as it is narrowed: how it is shown, what gave it, whether it is a torrent, the languages its name
- * says, what its file was made from and its light range. Not a [stream] ("Torrents not shown"): always kept, and last.
+ * says, what its file was made from, its light range and the seeders it says it has (0: none said). Not a [stream] ("Torrents not shown"): always kept, and last.
  */
-@Immutable class StreamLine(val face: StreamFace, val from: String?, val torrent: Boolean, val langs: Set<String>, val stream: Boolean, val release: String?, val lights: Set<String>)
+@Immutable class StreamLine(val face: StreamFace, val from: String?, val torrent: Boolean, val langs: Set<String>, val stream: Boolean, val release: String?, val lights: Set<String>, val seeds: Int = 0)
 
 fun streamLine(label: String, s: Stream?, stream: Boolean = s != null) = streamFace(label).let { f ->
-    StreamLine(f, s?.from?.trim()?.ifEmpty { null }, s?.torrent == true, languagesIn(s?.name ?: label), stream, releaseOf(s?.name ?: label), lightsOf(f))
+    StreamLine(f, s?.from?.trim()?.ifEmpty { null }, s?.torrent == true, languagesIn(s?.name ?: label), stream, releaseOf(s?.name ?: label), lightsOf(f), seedsIn(s?.name ?: label))
 }
 
-/** A height as the quality switch has it: 8K, 4K, 1080p, 720p, or the rest (0). */
-fun qualityStep(h: Int) = when { h >= 4320 -> 4320; h >= 2160 -> 2160; h >= 1080 -> 1080; h >= 720 -> 720; else -> 0 }
+/** A height as the quality switch has it: 8K, 4K, 1080p, 720p, 480p, 360p (anime's sources give these), or the rest (0). */
+fun qualityStep(h: Int) = when { h >= 4320 -> 4320; h >= 2160 -> 2160; h >= 1080 -> 1080; h >= 720 -> 720; h >= 480 -> 480; h >= 360 -> 360; else -> 0 }
+
+/** The qualities one can want: 4K (8K with it), 1440p, 1080p, 720p, and 480p for all below. */
+val QUALITY_STEPS = listOf(2160, 1440, 1080, 720, 480)
+fun wantedStep(h: Int) = when { h >= 2160 -> 2160; h >= 1440 -> 1440; h >= 1080 -> 1080; h >= 720 -> 720; else -> 480 }
+
+/**
+ * The streams a person wants (Player → Streams): in one of [langs] ([languagesOf]'s names, [MULTI]) and of one of [steps]
+ * ([QUALITY_STEPS]). One whose name says no language, or no quality, is wanted: it may well be. [hide]: the others are kept out of
+ * Which stream?, else put after.
+ */
+@Immutable data class Mine(val langs: Set<String>, val steps: Set<Int>, val hide: Boolean) {
+    fun fits(said: Set<String>, height: Int) = (langs.isEmpty() || said.isEmpty() || said.any { it in langs }) && (steps.isEmpty() || height <= 0 || wantedStep(height) in steps)
+    fun fits(l: StreamLine) = fits(l.langs, l.face.height)
+    fun fits(s: Stream) = fits(languagesIn(s.name), s.quality.takeIf { it > 0 } ?: streamFace(s.name).height)
+    /** What it is, as the tag above the list says it: English, Malay · 1080p–4K. */
+    val label: String get() {
+        val l = (langs.filter { it != MULTI }.map(::languageWord) + listOfNotNull(if (MULTI in langs) tr("Multi-language") else null)).joinToString(", ")
+        val q = QUALITY_STEPS.filter { it in steps }.let { s ->
+            if (s.isEmpty()) "" else if (s.size > 1 && QUALITY_STEPS.indexOf(s.last()) - QUALITY_STEPS.indexOf(s.first()) == s.size - 1) "${heightName(s.last())}–${heightName(s.first())}" else s.joinToString(", ") { heightName(it)!! }
+        }
+        return listOf(l, q).filter { it.isNotEmpty() }.joinToString(" · ")
+    }
+}
+
+/** What [p] says is wanted, or null where nothing is. */
+fun mineOf(p: Prefs): Mine? {
+    val langs = (p.streamLangs + if (p.streamLikeSound) soundLanguages(p).mapNotNull(::languageOf) else emptyList()).toSet()
+    val steps = p.streamQualities.filter { it in QUALITY_STEPS }.toSet().takeIf { it.size < QUALITY_STEPS.size }.orEmpty()
+    return if (langs.isEmpty() && steps.isEmpty()) null else Mine(langs, steps, p.streamHideOthers)
+}
 
 /** What the list of streams is narrowed to, and its order. Nothing chosen keeps them all, by quality. */
 @Immutable data class StreamPick(
     val from: String? = null, val quality: Int? = null, val torrent: Boolean? = null, val size: SizeBand? = null,
     val langs: Set<String> = emptySet(), val releases: Set<String> = emptySet(), val lights: Set<String> = emptySet(), val order: StreamOrder = StreamOrder.Quality,
+    /** The streams wanted in Settings ([mineOf]), while not set aside for this list. */
+    val mine: Mine? = null,
 ) {
     /** How many of the Filters panel's are set: its button says so. */
     val set get() = listOf(torrent != null, size != null, langs.isNotEmpty(), releases.isNotEmpty(), lights.isNotEmpty(), order != StreamOrder.Quality).count { it }
     fun keeps(l: StreamLine) = !l.stream || (
         (from == null || l.from == from) && (quality == null || qualityStep(l.face.height) == quality) && (torrent == null || l.torrent == torrent) &&
         (size == null || (l.face.bytes > 0 && l.face.bytes >= size.least && l.face.bytes < size.most)) && (langs.isEmpty() || l.langs.any { it in langs }) &&
-        (releases.isEmpty() || l.release in releases) && (lights.isEmpty() || l.lights.any { it in lights }))
-    /** Only what the Filters panel sets, taken away; the tab and quality stay. */
-    fun cleared() = StreamPick(from = from, quality = quality)
+        (releases.isEmpty() || l.release in releases) && (lights.isEmpty() || l.lights.any { it in lights }) && (mine == null || !mine.hide || mine.fits(l)))
+    /** Only what the Filters panel sets, taken away; the tab, quality and those wanted stay. */
+    fun cleared() = StreamPick(from = from, quality = quality, mine = mine)
 }
 
 /** A group of the list: its [name] above it (none: no name shown), its rows in their order. */
@@ -112,7 +154,12 @@ fun arranged(lines: List<StreamLine>, pick: StreamPick): List<StreamGroup> {
         // Those that don't say their size last, either way.
         StreamOrder.Biggest -> listOf(StreamGroup("all", null, kept.sortedWith(compareBy({ bytes(it) <= 0 }, { -bytes(it) }))))
         StreamOrder.Smallest -> listOf(StreamGroup("all", null, kept.sortedWith(compareBy({ bytes(it) <= 0 }, { bytes(it) }))))
-    }.filter { it.rows.isNotEmpty() }
+        // Those that don't say last, in the order they came.
+        StreamOrder.Seeders -> listOf(StreamGroup("all", null, kept.sortedByDescending { lines[it].seeds }))
+    }.filter { it.rows.isNotEmpty() }.let { gs ->
+        // Those wanted first in each group, where the others are only put after.
+        val m = pick.mine; if (m == null || m.hide) gs else gs.map { g -> g.copy(rows = g.rows.sortedBy { if (m.fits(lines[it])) 0 else 1 }) }
+    }
     return if (others.isEmpty()) groups else groups + StreamGroup("rest", null, others)
 }
 
@@ -167,7 +214,7 @@ fun languageWord(l: String) = tr(l)
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun StreamBar(lines: List<StreamLine>, pick: StreamPick, onPick: (StreamPick) -> Unit) {
+fun StreamBar(lines: List<StreamLine>, pick: StreamPick, /** What Settings says is wanted, set aside for this list or not. */ wanted: Mine? = null, onPick: (StreamPick) -> Unit) {
     val type = LocalType.current
     val sources = remember(lines) { streamSources(lines) }
     // Rows that scroll clip what is drawn outside them: room within for the ring a choice has under the mouse or a remote (6dp out).
@@ -190,13 +237,44 @@ fun StreamBar(lines: List<StreamLine>, pick: StreamPick, onPick: (StreamPick) ->
         // Each choice as wide as its word: a long language's scrolls rather than being cut. Not there with one quality alone.
         val steps = remember(lines) { lines.filter { it.stream }.map { qualityStep(it.face.height) }.distinct().sortedWith(compareBy({ it == 0 }, { -it })) }
         if (steps.size > 1) Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 24.dp, vertical = 8.dp), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
-            Row(Modifier.height(40.dp).background(Ink.line, RoundedCornerShape(12.dp)).padding(3.dp)) {
-                for (q in listOf<Int?>(null) + steps) {
-                    val on = pick.quality == q
-                    // Side by side, touching: the ring within each, not over its neighbours.
-                    Box(Modifier.widthIn(min = 52.dp).fillMaxHeight().pressable(9.dp, inside = RoundedCornerShape(9.dp)) { onPick(pick.copy(quality = q)) }.background(if (on) Ink.ivory else Ink.line, RoundedCornerShape(9.dp)).padding(horizontal = 12.dp), Alignment.Center) {
-                        Txt(when (q) { null -> tr("Any"); 0 -> tr("Other"); else -> heightName(q)!! }, type.small.copy(fontWeight = FontWeight.Bold, color = if (on) Ink.base else Ink.ivory.copy(alpha = .8f)), maxLines = 1)
+            val all = listOf<Int?>(null) + steps; val at = all.indexOf(pick.quality).coerceAtLeast(0)
+            // Where each choice lies, as laid out (each as wide as its word): one lit pill behind them slides to the one chosen
+            // and takes its width; at once the first time, and with light graphics.
+            val spans = remember(all) { mutableStateMapOf<Int, Pair<Float, Float>>() }
+            val still = LocalStore.current.light
+            val left = remember(all) { androidx.compose.animation.core.Animatable(0f) }; val wide = remember(all) { androidx.compose.animation.core.Animatable(0f) }
+            val span = spans[at]
+            LaunchedEffect(span) {
+                val (x, w) = span ?: return@LaunchedEffect
+                if (still || wide.value == 0f) { left.snapTo(x); wide.snapTo(w) }
+                else { val go = spring<Float>(dampingRatio = .8f, stiffness = 500f); launch { left.animateTo(x, go) }; wide.animateTo(w, go) }
+            }
+            Row(Modifier.height(40.dp).background(Ink.line, RoundedCornerShape(12.dp)).padding(3.dp).drawBehind {
+                if (wide.value > 0f) drawRoundRect(Ink.ivory, Offset(left.value, 0f), Size(wide.value, size.height), CornerRadius(9.dp.toPx()))
+            }) {
+                all.forEachIndexed { i, q ->
+                    val on = i == at
+                    val ink by animateColorAsState(if (on) Ink.base else Ink.ivory.copy(alpha = .7f))
+                    // Side by side, touching: the ring within each, not over its neighbours. None of their own behind them: the pill alone.
+                    Box(Modifier.widthIn(min = 52.dp).fillMaxHeight().onPlaced { c -> spans[i] = c.positionInParent().x to c.size.width.toFloat() }
+                        .pressable(9.dp, inside = RoundedCornerShape(9.dp)) { onPick(pick.copy(quality = q)) }.padding(horizontal = 12.dp), Alignment.Center) {
+                        Txt(when (q) { null -> tr("Any"); 0 -> tr("Other"); else -> heightName(q)!! }, type.small.copy(fontWeight = FontWeight.Bold, color = ink), maxLines = 1)
                     }
+                }
+            }
+        }
+        // The streams wanted in Settings: what they are and how many others aren't shown; tapped, every stream for this list, and back.
+        if (wanted != null) {
+            val off = pick.mine == null
+            val hidden = remember(lines, pick) { if (off || pick.mine?.hide != true) 0 else lines.count { it.stream && !wanted.fits(it) } }
+            val ink = if (off) Ink.mute else Ink.ivory
+            Row(Modifier.padding(horizontal = 24.dp, vertical = 4.dp).pressable(8.dp) { onPick(pick.copy(mine = if (off) wanted else null)) }
+                .background(if (off) Ink.line else Ink.pandan.copy(alpha = .14f), RoundedCornerShape(8.dp)).padding(start = 10.dp, end = 8.dp, top = 6.dp, bottom = 6.dp), Arrangement.spacedBy(6.dp), Alignment.CenterVertically) {
+                if (off) Txt(tr("Only your streams"), type.small.copy(fontWeight = FontWeight.Bold, color = ink), maxLines = 1)
+                else {
+                    Txt(tr("Your streams: {1}", wanted.label), type.small.copy(fontWeight = FontWeight.Bold, color = ink), Modifier.weight(1f, fill = false), maxLines = 2)
+                    if (hidden > 0) Txt(tr("{1} hidden", hidden), type.small.copy(color = Ink.mute), maxLines = 1)
+                    Icon(Icons.close, 11.dp, Ink.pandan)
                 }
             }
         }
@@ -256,7 +334,7 @@ fun ColumnScope.StreamFilters(lines: List<StreamLine>, pick: StreamPick, first: 
     fun <T> Set<T>.flip(x: T) = if (x in this) this - x else this + x
     Margins(60.dp, 60.dp) { val barred = rememberLazyListState(); LazyColumn(Modifier.weight(1f, fill = false).fillMaxWidth().scrollBar(barred), barred, PaddingValues(24.dp, 10.dp, 24.dp, 10.dp)) {
         item("order") { section("order", tr("Sort"), pick.order.takeIf { it != StreamOrder.Quality }?.label, Modifier.focusRequester(first), StreamOrder.Quality.label) {
-            for (o in StreamOrder.entries) choice(o.label, pick.order == o, null) { onPick(pick.copy(order = o)) }
+            for (o in StreamOrder.entries) if (o != StreamOrder.Seeders || pick.order == o || streams.any { it.seeds > 0 }) choice(o.label, pick.order == o, null) { onPick(pick.copy(order = o)) }
         } }
         if (streams.any { it.torrent } && streams.any { !it.torrent }) item("kind") { section("kind", tr("Torrents"), pick.torrent?.let { if (it) tr("Torrent") else tr("Direct") }) {
             choice(tr("Direct"), pick.torrent == false, keptOf(lines, pick.copy(torrent = false))) { onPick(pick.copy(torrent = if (pick.torrent == false) null else false)) }
@@ -272,6 +350,13 @@ fun ColumnScope.StreamFilters(lines: List<StreamLine>, pick: StreamPick, first: 
         if (made.size > 1 || made.isNotEmpty() && streams.any { it.release == null }) item("release") { section("release", tr("Release type"), made.filter { it in pick.releases }.takeIf { it.isNotEmpty() }?.joinToString(", ")) {
             for (r in made) choice(r, r in pick.releases, keptOf(lines, pick.copy(releases = setOf(r)))) { onPick(pick.copy(releases = pick.releases.flip(r))) }
         } }
+        // How each is named: tidied into lines and tags, or whole as its source wrote it. The person's, kept for every list.
+        item("names") { val store = LocalStore.current; val whole = store.prefs.wholeStreamNames
+            section("names", tr("Stream names"), if (whole) tr("As given") else null, none = tr("Tidied")) {
+                choice(tr("Tidied"), !whole, null) { store.setPrefs { it.copy(wholeStreamNames = false) } }
+                choice(tr("As given"), whole, null) { store.setPrefs { it.copy(wholeStreamNames = true) } }
+            }
+        }
         if (lit.size > 1) item("lights") { section("lights", tr("Picture"), lit.filter { it in pick.lights }.takeIf { it.isNotEmpty() }?.joinToString(", ", transform = ::lightName)) {
             for (l in lit) choice(lightName(l), l in pick.lights, keptOf(lines, pick.copy(lights = setOf(l)))) { onPick(pick.copy(lights = pick.lights.flip(l))) }
         } }

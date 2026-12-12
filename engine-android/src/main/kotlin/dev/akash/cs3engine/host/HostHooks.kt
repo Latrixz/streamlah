@@ -30,6 +30,13 @@ object HostHooks {
     @Volatile
     var dns: okhttp3.Dns = okhttp3.Dns.SYSTEM
 
+    /**
+     * What certificates are checked against, where the system's own authorities are too old for today's sites (Android
+     * before 7.1: Let's Encrypt's and others' "Trust anchor for certification path not found"); null where they do.
+     */
+    @Volatile
+    var tls: Pair<javax.net.ssl.SSLSocketFactory, javax.net.ssl.X509TrustManager>? = null
+
     /** Browser that clears Cloudflare challenges, set by hosts that have one; without it, challenges fail. */
     @Volatile
     var webView: WebViewHost? = null

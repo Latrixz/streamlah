@@ -68,6 +68,8 @@ internal fun computerPlaces(os: String, home: File, own: File, chosen: List<Stri
 class DesktopPlatform(private val dir: File, private val engineJars: File, private val scope: CoroutineScope) : Platform {
     override val isTv = false
     override val lowMemory = false
+    // The app as packaged, or asked for (its own test), keeps a log: not in tests, whose output is their own.
+    private val log = if (System.getProperty("compose.application.resources.dir") != null || System.getProperty("streamlah.log") == "1") DesktopLog(dir, APP_VERSION).also { it.start() } else null
     // Before the first client is made: each keeps the way to a proxy there was then.
     init { Proxies.install() }
     private val http = OkHttpClient()
@@ -75,15 +77,19 @@ class DesktopPlatform(private val dir: File, private val engineJars: File, priva
     private fun by(url: String) = if (mirror) mirrored(url) else url
     override fun network(prefs: Prefs) {
         mirror = prefs.mirror
+        // Secure DNS: the app asks it through Java; the engine follows its file as it changes.
+        if (DesktopDns.use(prefs.dns, prefs.dnsUrl) || !proxyTold) DesktopDns.write(File(dir, "engine/dns.txt"), prefs.dns)
         val to = proxyAt(prefs.proxy)
-        if (proxyTold && to == Proxying.now) return
-        val was = proxyTold; proxyTold = true; Proxying.now = to
+        val relay = if (to == null && DesktopDns.on) runCatching { DnsRelay.start() }.getOrNull() else null
+        if (proxyTold && to == Proxying.now && relay == Proxying.relay) return
+        val outside = Proxying.outside
+        val was = proxyTold; proxyTold = true; Proxying.now = to; Proxying.relay = relay
         // The engine follows the file as it changes; the browser is started again with it, where it runs.
         Proxies.write(File(dir, "engine/proxy.txt"), to)
-        if (was) web.proxyChanged()
+        if (was && outside != Proxying.outside) web.proxyChanged()
     }
     private var proxyTold = false
-    override val hasDns = false
+    override val hasDns = true
     override val hasProxy = true
     internal val scripts by lazy { Scripts(http).also { it.clearance = browsing::clear; it.captcha = browsing::captcha } }
     override suspend fun sky(setup: List<String>, code: String, call: String, timeoutMs: Long) = scripts.sky(setup, code, call, timeoutMs)
@@ -148,10 +154,14 @@ class DesktopPlatform(private val dir: File, private val engineJars: File, priva
             // Started as itself, the engine has the app's -Xmx700m from its launcher: _JAVA_OPTIONS comes after it, and wins.
             environment()["_JAVA_OPTIONS"] = listOfNotNull(environment()["_JAVA_OPTIONS"], "-Xmx${heap}m -XX:G1PeriodicGCInterval=60000").joinToString(" ")
         }
-            .redirectError(System.getenv("STREAMLAH_ENGINE_LOG")?.let { ProcessBuilder.Redirect.appendTo(File(it)) } ?: ProcessBuilder.Redirect.DISCARD).start().also { p ->
+            .redirectError(System.getenv("STREAMLAH_ENGINE_LOG")?.let { ProcessBuilder.Redirect.appendTo(File(it)) } ?: if (log != null) ProcessBuilder.Redirect.PIPE else ProcessBuilder.Redirect.DISCARD).start().also { p ->
                 process = p
+                if (System.getenv("STREAMLAH_ENGINE_LOG") == null) log?.engine(p)
                 Runtime.getRuntime().addShutdownHook(Thread { p.destroy() })
-                Thread { p.inputStream.bufferedReader(Charsets.UTF_8).forEachLine(::onLine); waiting.values.forEach { it.completeExceptionally(IOException("The engine stopped")) }; waiting.clear() }.apply { isDaemon = true }.start()
+                Thread { p.inputStream.bufferedReader(Charsets.UTF_8).forEachLine(::onLine)
+                    // Which extension it was at: said before those waiting are told, which forgets it.
+                    asked.values.toList().takeIf { it.isNotEmpty() }?.let { log?.line("The engine ended while: " + it.take(12).joinToString("; ")) }
+                    waiting.values.forEach { it.completeExceptionally(IOException("The engine stopped")) }; waiting.clear() }.apply { isDaemon = true }.start()
             }
     }
     private val idAt = Regex("\"id\":(\\d+)")
@@ -166,10 +176,25 @@ class DesktopPlatform(private val dir: File, private val engineJars: File, priva
     }
     override suspend fun engine(request: String): String = withContext(Dispatchers.IO) {
         val id = ids.getAndIncrement(); val done = CompletableDeferred<String>(); waiting[id] = done
-        val p = process()
-        synchronized(p) { p.outputStream.write((request.replaceFirst("\"id\":1", "\"id\":$id") + "\n").toByteArray(Charsets.UTF_8)); p.outputStream.flush() }
-        done.await()
+        if (log != null && !hidden) asked[id] = asked(request)
+        try {
+            val p = process()
+            synchronized(p) { p.outputStream.write((request.replaceFirst("\"id\":1", "\"id\":$id") + "\n").toByteArray(Charsets.UTF_8)); p.outputStream.flush() }
+            done.await()
+        } finally { asked.remove(id) }
     }
+    /** What the engine is asked and hasn't answered, said in the log should it stop: which extension it was at. */
+    private val asked = java.util.concurrent.ConcurrentHashMap<Int, String>()
+    private fun asked(request: String): String = runCatching {
+        val o = Json.parseToJsonElement(request).jsonObject
+        val params = o["params"] as? JsonObject
+        // Manga's own request is inside.
+        val inner = (params?.get("request") as? JsonPrimitive)?.contentOrNull?.let { runCatching { Json.parseToJsonElement(it).jsonObject }.getOrNull() }
+        val method = inner?.get("method")?.jsonPrimitive?.contentOrNull?.let { "manga $it" } ?: o["method"]?.jsonPrimitive?.contentOrNull.orEmpty()
+        val p = (inner?.get("params") as? JsonObject) ?: params
+        fun str(k: String) = (p?.get(k) as? JsonPrimitive)?.contentOrNull
+        listOfNotNull(method, str("provider") ?: str("source")?.take(60), (str("plugin") ?: str("path"))?.substringAfterLast('/').orEmpty().substringAfterLast('\\').ifEmpty { null }).joinToString(" ")
+    }.getOrDefault("?")
     /** Manga extensions run in the engine's process, where the engine's folder has the manga host (lib/manga). */
     override val reads get() = File(engineJars, "manga").isDirectory
     override val readsJars = true
@@ -182,6 +207,7 @@ class DesktopPlatform(private val dir: File, private val engineJars: File, priva
     private val saver by lazy { Saver(http) { null } }
     override val caster: Caster? by lazy { DesktopCaster(CastRelay { saver.clientFor(it) }) }
     private suspend fun relay(url: String, headers: Map<String, String>, of: String, always: Boolean = false) = engineRelay(::engine, url, headers, of, always)
+    override suspend fun keptSize(stream: Stream, most: Int) = requestHeaders(stream.headers, emptyMap(), AGENT).let { h -> saver.size(relay(stream.url, h, stream.url) ?: stream.url, stream.type == "M3U8", h, most) }
     override suspend fun save(stream: Stream, dir: String, name: String, most: Int, wants: (String, String) -> Boolean, told: (Long, Long, Float) -> Unit) =
         saver.save(relay(stream.url, requestHeaders(stream.headers, emptyMap(), AGENT), stream.url) ?: stream.url, stream.type == "M3U8", requestHeaders(stream.headers, emptyMap(), AGENT), java.io.File(dir), name, most, 4, wants, told).path
     override suspend fun saveText(text: Subtitle, of: Stream, path: String) = withContext(Dispatchers.IO) {
@@ -252,6 +278,8 @@ class DesktopPlatform(private val dir: File, private val engineJars: File, priva
         out.path
     }
     override suspend fun delete(path: String) { withContext(Dispatchers.IO) { File(path).delete() } }
+    override suspend fun writeBytes(path: String, bytes: ByteArray) = withContext(Dispatchers.IO) { val f = File(path); f.parentFile?.mkdirs(); val t = File("$path.tmp"); t.writeBytes(bytes); java.nio.file.Files.move(t.toPath(), f.toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING); Unit }
+    override val pluginDir: String get() = File(dir, "plugins").path
     override suspend fun read(name: String) = withContext(Dispatchers.IO) { File(dir, name).takeIf { it.exists() }?.readText() }
     override suspend fun write(name: String, text: String) = withContext(Dispatchers.IO) { synchronized(writing) {
         dir.mkdirs(); val t = File(dir, "$name.tmp"); t.writeText(text)
@@ -278,6 +306,11 @@ class DesktopPlatform(private val dir: File, private val engineJars: File, priva
     override fun unfloat() { floating = false }
     /** The app's window, for moving it from within (Main.kt sets it). */
     var window: java.awt.Window? = null
+    /** While a private space is open: the window left out of screenshots, recordings and screen sharing (Mac and Windows). */
+    override fun secure(on: Boolean) { hidden = on; macUnshared(on); window?.let { windowsUnshared(it, on) } }
+    // A private space open: what the engine was asked stays out of the log.
+    @Volatile private var hidden = false
+    override fun note(text: String) { log?.line("extension: $text") }
     private var dragFrom: Pair<java.awt.Point, java.awt.Point>? = null
     /** Windows' small window has no frame, so no edges of the system's: these are drawn in it (STREAMLAH_EDGES=1 tries them elsewhere). */
     private val ownEdges = System.getProperty("os.name").startsWith("Win") || System.getenv("STREAMLAH_EDGES") == "1"
@@ -332,7 +365,9 @@ class DesktopPlatform(private val dir: File, private val engineJars: File, priva
         val port = java.net.ServerSocket(0, 1, java.net.InetAddress.getLoopbackAddress()).use { it.localPort }
         val token = ByteArray(32).also { java.security.SecureRandom().nextBytes(it) }.joinToString("") { "%02x".format(it) }
         val keep = File(dir, "torrents").apply { mkdirs() }
-        val p = ProcessBuilder(program.path, "-p", "$port", "-d", keep.path).directory(keep).redirectErrorStream(true).redirectOutput(File(keep, "server.log"))
+        val p = ProcessBuilder(program.path, "-p", "$port", "-d", keep.path).directory(keep).redirectErrorStream(true)
+            // What it says names the torrents played (a private space's too): kept only where asked for (STREAMLAH_TORRENT_LOG), and the old log goes.
+            .redirectOutput(System.getenv("STREAMLAH_TORRENT_LOG")?.let { ProcessBuilder.Redirect.appendTo(File(it)) } ?: ProcessBuilder.Redirect.DISCARD).also { File(keep, "server.log").delete() }
             .apply { environment()["TORRSERVER_AUTH_TOKEN"] = token }.start()
         Runtime.getRuntime().addShutdownHook(Thread { p.destroy() })
         val server = TorrentServer("http://127.0.0.1:$port", token)
@@ -371,16 +406,19 @@ class DesktopPlatform(private val dir: File, private val engineJars: File, priva
     }
     /** The new one comes down beside the app; once this one has closed, a small script puts it in its place and opens it. */
     /** Linux: the new AppImage beside the old one, then in its place (a running file can be replaced there), and opened. */
-    private fun updateAppImage(url: String, told: (Float) -> Unit): String? {
+    private fun updateAppImage(url: String, told: (Long, Long) -> Unit, ready: () -> Unit): String? {
         val now = appImage ?: return cantUpdateHere()
         val dir = now.parentFile ?: return cantUpdateHere()
         if (!dir.canWrite()) return cantWriteHere()
         val next = java.io.File(dir, ".${now.name}.new")
         http.newCall(okhttp3.Request.Builder().url(url).header("User-Agent", "StreamLah/$APP_VERSION").build()).execute().use { r ->
             if (!r.isSuccessful) return tr("The update didn't download")
-            val total = r.body.contentLength(); var got = 0L
-            r.body.byteStream().use { i -> next.outputStream().use { o -> val b = ByteArray(256 * 1024); while (true) { val n = i.read(b); if (n < 0) break; o.write(b, 0, n); got += n; if (total > 0) told(got.toFloat() / total) } } }
+            val total = r.body.contentLength().takeIf { it > 0 } ?: -1L; var got = 0L
+            told(0L, total)
+            try { r.body.byteStream().use { i -> next.outputStream().use { o -> val b = ByteArray(256 * 1024); while (true) { val n = i.read(b); if (n < 0) break; o.write(b, 0, n); got += n; told(got, total) } } } }
+            catch (t: Throwable) { next.delete(); throw t }
         }
+        ready()
         next.setExecutable(true, false)
         if (!next.renameTo(now)) { next.delete(); return cantWriteHere() }
         // The engine and the web helper go first; the new version starts once this one is gone (else it would hand itself to it).
@@ -390,8 +428,8 @@ class DesktopPlatform(private val dir: File, private val engineJars: File, priva
         kotlin.system.exitProcess(0)
     }
 
-    override suspend fun update(url: String, told: (Float) -> Unit): String? = withContext(Dispatchers.IO) {
-        if (onLinux) return@withContext updateAppImage(url, told)
+    override suspend fun update(url: String, told: (Long, Long) -> Unit, ready: () -> Unit): String? = withContext(Dispatchers.IO) {
+        if (onLinux) return@withContext updateAppImage(url, told, ready)
         val self = ProcessHandle.current().info().command().orElse("")
         // Windows: only a folder that is StreamLah's own as it was unpacked (its exe, app\StreamLah.cfg and runtime) is updated.
         val home = if (onMac) self.substringBefore("/Contents/MacOS/", "").takeIf { it.endsWith(".app") }
@@ -402,9 +440,12 @@ class DesktopPlatform(private val dir: File, private val engineJars: File, priva
         val zip = java.io.File(work, "new.zip")
         http.newCall(okhttp3.Request.Builder().url(url).header("User-Agent", "StreamLah/$APP_VERSION").build()).execute().use { r ->
             if (!r.isSuccessful) return@withContext tr("The update didn't download")
-            val total = r.body.contentLength(); var got = 0L
-            r.body.byteStream().use { i -> zip.outputStream().use { o -> val b = ByteArray(256 * 1024); while (true) { val n = i.read(b); if (n < 0) break; o.write(b, 0, n); got += n; if (total > 0) told(got.toFloat() / total) } } }
+            val total = r.body.contentLength().takeIf { it > 0 } ?: -1L; var got = 0L
+            told(0L, total)
+            try { r.body.byteStream().use { i -> zip.outputStream().use { o -> val b = ByteArray(256 * 1024); while (true) { val n = i.read(b); if (n < 0) break; o.write(b, 0, n); got += n; told(got, total) } } } }
+            catch (t: Throwable) { zip.delete(); throw t }
         }
+        ready()
         val out = java.io.File(work, "new").apply { mkdirs() }
         if (onMac) { if (ProcessBuilder("/usr/bin/ditto", "-x", "-k", zip.path, out.path).start().waitFor() != 0) return@withContext tr("The update didn't download") }
         else java.util.zip.ZipInputStream(zip.inputStream()).use { z -> while (true) { val e = z.nextEntry ?: break; val f = java.io.File(out, e.name); if (!f.canonicalPath.startsWith(out.canonicalPath)) continue; if (e.isDirectory) f.mkdirs() else { f.parentFile.mkdirs(); f.outputStream().use { z.copyTo(it) } } } }
@@ -442,9 +483,9 @@ mv "$home" "$home.old" && /usr/bin/ditto "${app.path}" "$home" && rm -rf "$home.
     }
     // A window that stops answering is written down, with what each thread was doing, so a freeze can be found from its report.
     private val hangs get() = File(dir, "hangs")
-    override suspend fun logs() = withContext(Dispatchers.IO) {
-        hangs.listFiles().orEmpty().sortedBy { it.name }.takeLast(3).flatMap { f -> runCatching { f.readLines() }.getOrDefault(emptyList()) }.takeLast(1500)
-    }
+    private fun hangLines() = hangs.listFiles().orEmpty().sortedBy { it.name }.takeLast(3).flatMap { f -> runCatching { f.readLines() }.getOrDefault(emptyList()) }
+    override suspend fun logs() = withContext(Dispatchers.IO) { (hangLines() + log?.text(1500).orEmpty()).takeLast(1500) }
+    override suspend fun logText() = withContext(Dispatchers.IO) { (hangLines() + log?.text().orEmpty()).joinToString("\n") }
     private fun watchWindow() {
         if (java.awt.GraphicsEnvironment.isHeadless()) return
         // The app as packaged, or asked for (its own test): not in tests, whose window is held on purpose.
@@ -595,6 +636,7 @@ mv "$home" "$home.old" && /usr/bin/ditto "${app.path}" "$home" && rm -rf "$home.
     override val sound get() = loudness
     private var shown: MpvVideo? = null
     fun shownNow() = shown
+    override fun lead(player: Player) { (player as? MpvVideo)?.let { shown = it } }
     override fun nudgeVolume(by: Float): Float {
         loudness = ((loudness + by).coerceIn(0f, 1f) * 100).toInt() / 100f
         shown?.loud(); scope.launch(Dispatchers.IO) { runCatching { dir.mkdirs(); soundFile.writeText("$loudness") } }
@@ -739,6 +781,44 @@ fun macButtons(shown: Boolean) {
         onMain.add(job)
         val system = com.sun.jna.NativeLibrary.getInstance("System")
         system.getFunction("dispatch_async_f").invokeVoid(arrayOf(system.getGlobalVariableAddress("_dispatch_main_q"), com.sun.jna.Pointer.NULL, job))
+    }
+}
+
+/** Mac: the window named StreamLah left out of screenshots, recordings and screen sharing (NSWindowSharingNone), or not. */
+fun macUnshared(on: Boolean) {
+    if (!System.getProperty("os.name").startsWith("Mac")) return
+    runCatching {
+        val objc = com.sun.jna.NativeLibrary.getInstance("objc"); val send = objc.getFunction("objc_msgSend")
+        fun sel(n: String) = objc.getFunction("sel_registerName").invokePointer(arrayOf(n))
+        fun cls(n: String) = objc.getFunction("objc_getClass").invokePointer(arrayOf(n))
+        fun p(to: com.sun.jna.Pointer?, s: String, vararg a: Any?) = send.invokePointer(arrayOf(to, sel(s), *a))
+        val job = object : OnMain {
+            override fun invoke(context: com.sun.jna.Pointer?) {
+                runCatching {
+                    val windows = p(p(cls("NSApplication"), "sharedApplication"), "windows")
+                    val count = send.invokeLong(arrayOf(windows, sel("count")))
+                    for (i in 0 until count) {
+                        val w = p(windows, "objectAtIndex:", i)
+                        val title = p(p(w, "title"), "UTF8String")?.getString(0) ?: continue
+                        if (title != "StreamLah") continue
+                        // NSWindowSharingNone 0, NSWindowSharingReadOnly 1 (as windows are).
+                        send.invokeVoid(arrayOf(w, sel("setSharingType:"), if (on) 0L else 1L))
+                    }
+                }
+                onMain.remove(this)
+            }
+        }
+        onMain.add(job)
+        val system = com.sun.jna.NativeLibrary.getInstance("System")
+        system.getFunction("dispatch_async_f").invokeVoid(arrayOf(system.getGlobalVariableAddress("_dispatch_main_q"), com.sun.jna.Pointer.NULL, job))
+    }
+}
+/** Windows: the window left out of screenshots, recordings and screen sharing (WDA_EXCLUDEFROMCAPTURE, Windows 10 2004 and later), or not. */
+fun windowsUnshared(window: java.awt.Window, on: Boolean) {
+    if (!System.getProperty("os.name").startsWith("Win")) return
+    runCatching {
+        val u = com.sun.jna.NativeLibrary.getInstance("user32"); val h = com.sun.jna.Native.getComponentPointer(window)
+        u.getFunction("SetWindowDisplayAffinity").invokeInt(arrayOf(h, if (on) 0x11 else 0))
     }
 }
 

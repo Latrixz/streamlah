@@ -2,6 +2,7 @@ package com.streamlah
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.border
 import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
@@ -13,6 +14,7 @@ import androidx.compose.ui.focus.*
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 
@@ -28,7 +30,7 @@ fun TrackersPage(nav: Nav) {
     var job by remember { mutableStateOf<Job?>(null) }
     val scope = rememberCoroutineScope()
     val edge = if (wide) 28.dp else 20.dp
-    if (store.platform.keys) LaunchedEffect(Unit) { first.take() }
+    FirstFocus(first)
     if (store.platform.keys) { var seen by remember { mutableIntStateOf(nav.closedSheet) }; LaunchedEffect(nav.closedSheet) { if (nav.closedSheet != seen) { seen = nav.closedSheet; back.take() } } }
     fun stop() { job?.cancel(); job = null; invite = null; nav.closedSheet++ }
     fun enter(x: Tracker) {
@@ -40,36 +42,77 @@ fun TrackersPage(nav: Nav) {
         }
     }
     Box(Modifier.fillMaxSize().ground(), Alignment.TopCenter) {
-        Margins(150.dp, 70.dp) { val middle = centred(780.dp, edge); val barred = rememberLazyListState(); LazyColumn(Modifier.fillMaxSize().then(middle.modifier).focusGroup().scrollBar(barred), barred, contentPadding = PaddingValues(middle.side, 28.dp + barHeight(), middle.side, 120.dp)) { grouped {
-            item { SettingHead(Part.Trackers, nav, tr("What {1} watches here is marked there. Each profile has its own logins, and they stay on this device.", store.profile.label), Modifier.padding(bottom = 10.dp)) }
+        Margins(150.dp, 70.dp) { val middle = centred(780.dp, edge); val barred = rememberLazyListState(); SeeksFound(nav, barred); LazyColumn(Modifier.fillMaxSize().then(middle.modifier).focusGroup().scrollBar(barred), barred, contentPadding = PaddingValues(middle.side, 28.dp + barHeight(), middle.side, 120.dp)) { grouped {
+            item { SettingHead(Part.Trackers, nav, tr("Each profile has its own logins, and they stay on this device."), Modifier.padding(bottom = 10.dp)) }
+            item {
+                val on = Tracker.entries.filter { it in t.logins }
+                StatusCard(
+                    if (on.isEmpty()) tr("None connected yet") else tr("{1} of {2} connected", on.size, Tracker.entries.size) + " · " + on.joinToString(listComma()) { it.label },
+                    if (on.isEmpty()) tr("Connect one, and what you watch here is marked there") else tr("What {1} watches here is marked there", store.profile.label),
+                    if (on.isEmpty()) Health.Off else Health.Good, Modifier.padding(bottom = 6.dp),
+                )
+            }
             said?.let { s -> item { Said(s) } }
-            // One with its own choices under it stands apart from the group.
-            items(Tracker.entries.size, contentType = { i -> if (Tracker.entries[i] in t.logins && Tracker.entries[i].choices) null else SettingRow }) { i ->
-                val x = Tracker.entries[i]; val on = x in t.logins
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                // Apart from the group, still a line of it to look at: round, with its pill.
-                CompositionLocalProvider(LocalEnd provides (LocalEnd.current ?: End.Only)) { Pick(
-                    x.label, on, value = if (on) tr("On") else if (pressed == x && job != null) tr("One moment") else tr("Off"), note = x.note, icon = Icons.forward,
-                    modifier = (if (i == 0) Modifier.focusRequester(first) else Modifier).then(if (pressed == x) Modifier.focusRequester(back) else Modifier),
-                ) {
-                    pressed = x
-                    if (x.client.isEmpty()) said = bad(tr("This build has no {1}", x.label))
-                    else if (on) nav.sheet = Sheet(x.label, tr("What is marked there stays."), listOf(tr("Stay signed in") to {}, tr("Sign out") to { t.signOut(x); Unit }))
-                    else enter(x)
-                } }
-                // What it hears of.
-                if (on && x.choices) Row(Modifier.padding(start = 14.dp, top = 4.dp, bottom = 10.dp), Arrangement.spacedBy(10.dp), Alignment.CenterVertically) {
-                    Txt(tr("Send"), type.small)
-                    for (k in Kindof.entries) Chip(k.label, k !in t.logins.getValue(x).not) { t.choose(x, k) }
-                }
+            heading(tr("Your trackers"))
+            item {
+                BoxWithConstraints(Modifier.fillMaxWidth()) {
+                    val cols = if (maxWidth < 560.dp) 1 else 2
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        for (row in Tracker.entries.chunked(cols)) Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min), Arrangement.spacedBy(10.dp)) {
+                            for (x in row) TrackerCard(x, x in t.logins, pressed == x && job != null, t.logins[x]?.not.orEmpty(), t.told[x],
+                                (if (x == Tracker.entries.first()) Modifier.focusRequester(first) else Modifier).then(if (pressed == x) Modifier.focusRequester(back) else Modifier).weight(1f).fillMaxHeight(),
+                                choose = { k -> t.choose(x, k) }) {
+                                pressed = x
+                                if (x.client.isEmpty()) said = bad(tr("This build has no {1}", x.label))
+                                else if (x in t.logins) nav.sheet = Sheet(x.label, tr("What is marked there stays."), listOf(tr("Stay signed in") to {}, tr("Sign out") to { t.signOut(x); Unit }))
+                                else enter(x)
+                            }
+                            repeat(cols - row.size) { Spacer(Modifier.weight(1f)) }
+                        }
+                    }
                 }
             }
-            aside(tr("An episode or film counts as watched at nine tenths. Titles that can't be told apart for certain are left alone."), top = 8.dp)
-            aside(tr("Your lists there show in Library, and what you are partway through comes to Keep watching."))
+            item { Fact("✓", tr("An episode or film counts as watched at nine tenths. Titles that can't be told apart for certain are left alone."), Modifier.padding(top = 12.dp)) }
+            item { Fact("↺", tr("Your lists there show in Library, and what you are partway through comes to Keep watching.")) }
         } } }
         invite?.let { v -> InvitePanel(pressed?.label.orEmpty(), v, ::stop) }
     }
 }
+
+/** A tracker, as a card: its mark, what it knows, and Connect, or that it is connected and what it is sent. */
+@Composable
+private fun TrackerCard(x: Tracker, on: Boolean, waiting: Boolean, not: Set<Kindof>, /** What it was last told of, and when. */ told: Pair<Long, String>?, modifier: Modifier, choose: (Kindof) -> Unit, onClick: () -> Unit) {
+    val type = LocalType.current
+    val shape = RoundedCornerShape(20.dp)
+    Column(modifier.background(Ink.raised, shape).border(1.dp, if (on) Ink.pandan.copy(alpha = .45f) else Ink.line, shape)) {
+        Row(Modifier.fillMaxWidth().pressable(20.dp, inside = shape, onClick = onClick).padding(14.dp), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
+            TrackerLogo(x, 42.dp)
+            Column(Modifier.weight(1f)) { Txt(x.label, settingName(type).copy(fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold), maxLines = 1); Txt(x.note, settingNote(type), Modifier.padding(top = 2.dp), 2) }
+            if (on) ValuePill(tr("Connected"), true)
+            else Box(Modifier.background(if (waiting) Ink.line else Ink.pandan, RoundedCornerShape(50)).padding(horizontal = 14.dp, vertical = 7.dp)) {
+                Txt(if (waiting) tr("One moment") else tr("Connect"), type.small.copy(color = if (waiting) Ink.ivory else Ink.on, fontWeight = androidx.compose.ui.text.font.FontWeight.Bold), maxLines = 1)
+            }
+        }
+        if (on && told != null) Row(Modifier.fillMaxWidth().parted(true, 14.dp).padding(start = 14.dp, end = 14.dp, top = 10.dp, bottom = if (x.choices) 0.dp else 12.dp), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
+            Box(Modifier.size(7.dp).background(Ink.pandan, RoundedCornerShape(50)))
+            Txt(tr("Last told: {1}, {2}", told.second, ago(LocalStore.current.platform.now() - told.first)), type.small, Modifier.weight(1f), 1)
+        }
+        // What it hears of, where it is told of more than anime.
+        if (on && x.choices) Row(Modifier.fillMaxWidth().parted(true, 14.dp).padding(start = 14.dp, end = 14.dp, top = 10.dp, bottom = 12.dp), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
+            Txt(tr("Send"), type.small)
+            for (k in Kindof.entries) Chip(k.label, k !in not) { choose(k) }
+        }
+    }
+}
+
+
+/** A short line of what is so, after a sign: under a page's cards, for what used to be a grey paragraph. */
+@Composable
+internal fun Fact(sign: String, text: String, modifier: Modifier = Modifier) =
+    Row(modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp), Arrangement.spacedBy(10.dp)) {
+        Txt(sign, LocalType.current.small.copy(color = Ink.pandan, fontWeight = androidx.compose.ui.text.font.FontWeight.Bold), maxLines = 1)
+        Txt(text, LocalType.current.small.copy(fontWeight = androidx.compose.ui.text.font.FontWeight.Normal, lineHeight = 17.sp), Modifier.weight(1f), 5)
+    }
 
 @Composable
 private fun BoxScope.InvitePanel(name: String, v: Invite, onClose: () -> Unit) {
@@ -79,7 +122,7 @@ private fun BoxScope.InvitePanel(name: String, v: Invite, onClose: () -> Unit) {
     store.platform.BackHandler(true, onClose)
     Box(Modifier.fillMaxSize().background(Color(0xB3000000)).clickable(null, null) { onClose() }.focusProperties { canFocus = false })
     Row(Modifier.align(Alignment.Center).padding(16.dp).widthIn(max = 640.dp).background(Ink.panel, RoundedCornerShape(26.dp)).padding(28.dp).keepsFocus(), Arrangement.spacedBy(28.dp), Alignment.CenterVertically) {
-        if (wide) QrPicture(v.page, 184.dp)
+        if (wide || store.platform.isTv) QrPicture(v.page, 184.dp)
         Column(Modifier.weight(1f, fill = false), Arrangement.spacedBy(10.dp)) {
             Txt(tr("Sign in to {1}", name), type.title)
             Txt(tr("Scan this with a phone, or open {1}, and enter", v.page.removePrefix("https://").removePrefix("www.")), type.small, maxLines = 3)

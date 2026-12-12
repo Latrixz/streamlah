@@ -16,7 +16,10 @@ data class PluginInfo(
     /** A manga extension's build for computers and iPhones (keiyoushi's .jar). */ val jar: String? = null,
     /** One of Aniyomi's anime extensions: an .apk the manga host runs everywhere (made JVM classes on computers and iPhones). */ val anime: Boolean = false,
     /** The sites it reads, as its list says (manga, anime and novel extensions): Discover finds it by them. */ val sites: List<String> = emptyList(),
-)
+) {
+    /** For adults: marked so by a manga or anime list, or a CloudStream or SkyStream extension of the kind NSFW. */
+    val forAdults get() = nsfw || tvTypes.orEmpty().any { it.equals("NSFW", true) }
+}
 
 /** A provider of an installed plugin, as last seen: shown before the engine runs. */
 @Serializable @Immutable
@@ -70,6 +73,14 @@ data class Title(
     val dub: List<String>? = null,
 ) { val key get() = "$source|$url" }
 
+private val linkIn = Regex("\"(?:url|link|href|page)\"\\s*:\\s*\"(https?://[^\"]+)\"")
+/**
+ * Its page on the site its source takes it from, to open in the browser: its address there, or where an extension keeps that inside more (JSON), the link in it.
+ * Only an extension's titles: see [Store.sitePage].
+ */
+val Title.siteAddress: String? get() = url.takeIf { it.startsWith("https://") || it.startsWith("http://") }
+    ?: linkIn.find(url)?.groupValues?.get(1)?.replace("\\/", "/")
+
 /** CloudStream's names for how good a copy is, as short as it shows them. */
 fun qualityTag(q: String?): String? = when (q) {
     null, "" -> null
@@ -115,11 +126,25 @@ fun dubTag(dub: List<String>?): String? = listOfNotNull("DUB".takeIf { dub?.cont
  */
 fun plainLabel(s: String): String {
     if ('<' !in s && '&' !in s) return s.trim()
-    val text = s.replace(Regex("<[^>]*>"), " ")
-        .replace(Regex("&(nbsp|#160|#xa0);", RegexOption.IGNORE_CASE), " ")
-        .replace("&amp;", "&").replace("&quot;", "\"").replace("&#39;", "'").replace("&apos;", "'").replace("&lt;", "<").replace("&gt;", ">")
-        .replace(Regex("&#(\\d+);")) { m -> m.groupValues[1].toIntOrNull()?.takeIf { it in 32..0xFFFF }?.toChar()?.toString() ?: "" }
+    val text = entities(s.replace(Regex("<[^>]*>"), " "))
     return text.replace(Regex("\\s+"), " ").trim().ifEmpty { s.trim() }
+}
+
+/** HTML's commonest entities read: &amp; as &, &nbsp; as a space, &#233; as é. */
+fun entities(s: String): String = if ('&' !in s) s else s
+    .replace(Regex("&(nbsp|#160|#xa0);", RegexOption.IGNORE_CASE), " ")
+    .replace("&quot;", "\"").replace("&#39;", "'").replace("&apos;", "'").replace("&lt;", "<").replace("&gt;", ">")
+    .replace(Regex("&#(\\d+);")) { m -> m.groupValues[1].toIntOrNull()?.takeIf { it in 32..0xFFFF }?.toChar()?.toString() ?: "" }
+    .replace("&amp;", "&")
+
+/**
+ * A title's story as an extension gives it, HTML as CloudStream reads it: a line break ("<br>", a paragraph) as one,
+ * kept as a new line (blank ones and the spaces around it gone); other tags go and entities are read
+ * (LiveSports' "Category: Cricket<br>Event: …" shows Category and Event on lines of their own).
+ */
+fun plainPlot(s: String): String {
+    val lines = if ('<' in s || '&' in s) s.replace(Regex("<\\s*(br|/p|/div|/li)\\s*/?>", RegexOption.IGNORE_CASE), "\n").split('\n').joinToString("\n") { plainLabel(it) } else s
+    return lines.trim().replace(Regex("[ \\t]*\\n\\s*"), "\n")
 }
 
 @Serializable @Immutable data class Subtitle(val lang: String, val url: String, val headers: Map<String, String> = emptyMap(), val kind: String? = null, val note: String? = null,
@@ -135,7 +160,9 @@ data class Progress(val title: Title, val data: String, val episode: String? = n
     /** A manga's page taller than the screen: how far down it (0 to 1) it was left. */
     val within: Float = 0f,
     /** The title's own wide picture (its page's background), beside [art], the episode's, which comes first where there is one. */
-    val backdrop: String? = null)
+    val backdrop: String? = null,
+    /** The category it was started in from Explore ([Media]'s name): its Keep watching is that one's, whatever its source's ([Store.mediaOf]). */
+    val media: String? = null)
 
 @Serializable
 data class Saved(
@@ -168,4 +195,11 @@ data class Saved(
     val here: String = "",
     /** How long each profile has watched, in milliseconds, by "profile|device": each device counts its own, so none overwrites another's. */
     val watched: Map<String, Long> = emptyMap(),
+    /** What each profile has done that frames count, by "profile|device", as [watched] (Frames.kt). */
+    val tallies: Map<String, FrameTally> = emptyMap(),
+    /** Each profile's frame and moving picture, and those it has got and been told of, by profile. */
+    val looks: Map<String, FrameLook> = emptyMap(),
+    /** The StreamLah team as the server last said (a friend key to "founder" or "moderator"), and each profile's own key here:
+     * a cache of this device's, not synced, for team frames to be checked without the network. */
+    val team: Map<String, String> = emptyMap(), val ownKeys: Map<String, String> = emptyMap(),
 )

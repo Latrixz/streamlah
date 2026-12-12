@@ -25,6 +25,8 @@ export const KEEP_CHATS = 50;
 export const MAX_CHAT = 120;
 export const CHATS_IN = 5;
 export const CHATS_WITHIN_MS = 10_000;
+export const EARNED_IN = 5;
+export const EARNED_WITHIN_MS = 60 * 60_000;
 const MAX_MEDIA = 24 * 1024;
 const REACTIONS = new Set(['❤️', '😂', '😮', '😢', '👏', '🔥', '👍', '👀']);
 
@@ -44,6 +46,18 @@ export function chatText(s) {
 
 const text = (s, max) => (typeof s === 'string' ? s.trim().slice(0, max) : '');
 
+/** The team's frames (Founder, Moderator): worn only when proven (worker.js, teamLook); never told as just earned. */
+export const TEAM = new Set(['founder', 'moderator']);
+
+// How someone looks beside their picture: a frame (f) and a moving picture (p), each by its id in the app, or none.
+const LOOK_ID = /^[a-z]{1,16}$/;
+const lookId = (s) => (typeof s === 'string' && LOOK_ID.test(s) ? s : null);
+/** A look as sent, cleaned; null when it isn't one at all. */
+export function cleanLook(look) {
+  if (typeof look !== 'object' || look === null || Array.isArray(look)) return null;
+  return { f: lookId(look.f), p: lookId(look.p) };
+}
+
 export function newRoom(hostKey, now) {
   return {
     hostKey,
@@ -57,7 +71,7 @@ export function newRoom(hostKey, now) {
     pos: 0, // seconds, at [at]
     at: now,
     seq: 0,
-    members: {}, // id -> { name, avatar, online, ready, joined, seen, away, silent, slow, holds }
+    members: {}, // id -> { name, avatar, look, online, ready, joined, seen, away, silent, slow, holds }
     waiting: {}, // id -> since
     chats: [], // the last few, for whoever joins late
     chatN: 0,
@@ -94,7 +108,7 @@ export function view(room, now) {
     waiting: Object.keys(room.waiting),
     members: Object.entries(room.members)
       .filter(([, p]) => p.online)
-      .map(([id, p]) => ({ id, name: p.name, avatar: p.avatar, ready: p.ready, away: isAway(p), slow: p.slow === true, watching: p.watching !== false })),
+      .map(([id, p]) => ({ id, name: p.name, avatar: p.avatar, look: p.look ?? null, ready: p.ready, away: isAway(p), slow: p.slow === true, watching: p.watching !== false })),
   };
 }
 
@@ -113,6 +127,7 @@ export function join(room, id, hello, now) {
   room.members[id] = {
     name: text(hello.name, 30) || known?.name || `Guest ${n}`,
     avatar: Number.isInteger(hello.avatar) ? hello.avatar : known?.avatar ?? 0,
+    look: cleanLook(hello.look) ?? known?.look ?? null,
     online: true,
     ready: false,
     joined: known?.joined ?? now,
@@ -122,6 +137,7 @@ export function join(room, id, hello, now) {
     slow: known?.slow ?? false,
     holds: known?.holds ?? [],
     chatted: known?.chatted ?? [],
+    earned: known?.earned ?? [],
   };
   // The key makes the first host, and the same one again after a restart, but
   // takes nothing back from whoever has taken over since.
@@ -271,10 +287,25 @@ export function take(room, id, msg, now) {
       me.chatted = (me.chatted ?? []).filter((at) => now - at < CHATS_WITHIN_MS);
       if (me.chatted.length >= CHATS_IN) return { error: 'fast' };
       me.chatted.push(now);
-      const chat = { n: ++room.chatN, from: id, name: me.name, avatar: me.avatar, x, at: now };
-      room.chats.push(chat);
-      if (room.chats.length > KEEP_CHATS) room.chats.splice(0, room.chats.length - KEEP_CHATS);
-      return { chat: { t: 'chat', ...chat } };
+      return said(room, { n: ++room.chatN, from: id, name: me.name, avatar: me.avatar, look: me.look ?? null, x, at: now });
+    }
+    // A new look: everyone sees it beside the name.
+    case 'look': {
+      const look = msg.look === null ? { f: null, p: null } : cleanLook(msg.look);
+      if (!look) return {};
+      if (me.look?.f === look.f && me.look?.p === look.p) return {};
+      me.look = look;
+      room.seq++;
+      return { room: true };
+    }
+    // A frame just earned, told to the room as a line of its own kind (an app from before shows it as a chat saying [f]).
+    case 'earned': {
+      const f = lookId(msg.f);
+      if (!f || TEAM.has(f)) return {};
+      me.earned = (me.earned ?? []).filter((at) => now - at < EARNED_WITHIN_MS);
+      if (me.earned.length >= EARNED_IN) return {};
+      me.earned.push(now);
+      return said(room, { n: ++room.chatN, from: id, name: me.name, avatar: me.avatar, look: me.look ?? null, k: 'frame', x: f, at: now });
     }
     case 'react':
       return REACTIONS.has(msg.e) ? { react: { t: 'react', from: id, e: msg.e } } : {};
@@ -289,6 +320,13 @@ export function take(room, id, msg, now) {
     default:
       return {};
   }
+}
+
+/** [chat] kept for whoever joins late, and to be sent to everyone. */
+function said(room, chat) {
+  room.chats.push(chat);
+  if (room.chats.length > KEEP_CHATS) room.chats.splice(0, room.chats.length - KEEP_CHATS);
+  return { chat: { t: 'chat', ...chat } };
 }
 
 /** A device checked in at [at]. Returns whether that changes what others see. */

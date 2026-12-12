@@ -42,4 +42,13 @@ actual fun unsealWith(key: ByteArray, sealed: String): String? = runCatching {
     val c = javax.crypto.Cipher.getInstance("AES/GCM/NoPadding").apply { init(javax.crypto.Cipher.DECRYPT_MODE, javax.crypto.spec.SecretKeySpec(key, "AES"), javax.crypto.spec.GCMParameterSpec(128, b.copyOfRange(0, 12))) }
     c.doFinal(b.copyOfRange(12, b.size)).decodeToString()
 }.getOrNull()
+actual fun sealBytes(key: ByteArray, plain: ByteArray): ByteArray {
+    val nonce = randomBytes(12)
+    val c = javax.crypto.Cipher.getInstance("AES/GCM/NoPadding").apply { init(javax.crypto.Cipher.ENCRYPT_MODE, javax.crypto.spec.SecretKeySpec(key, "AES"), javax.crypto.spec.GCMParameterSpec(128, nonce)) }
+    return nonce + c.doFinal(plain)
+}
+actual fun unsealBytes(key: ByteArray, sealed: ByteArray): ByteArray? = runCatching {
+    val c = javax.crypto.Cipher.getInstance("AES/GCM/NoPadding").apply { init(javax.crypto.Cipher.DECRYPT_MODE, javax.crypto.spec.SecretKeySpec(key, "AES"), javax.crypto.spec.GCMParameterSpec(128, sealed.copyOfRange(0, 12))) }
+    c.doFinal(sealed, 12, sealed.size - 12)
+}.getOrNull()
 actual fun randomBytes(n: Int): ByteArray = ByteArray(n).also { java.security.SecureRandom().nextBytes(it) }

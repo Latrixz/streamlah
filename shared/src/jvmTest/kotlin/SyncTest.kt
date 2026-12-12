@@ -7,6 +7,33 @@ import java.io.File
 import kotlin.test.*
 
 class SyncTest {
+    /** A profile's look goes with it to its other devices, and one from a version that says none leaves the look here as it was. */
+    @Test fun profileLookTravels() {
+        val look = LookCode.write(Prefs().copy(compact = true, corners = Corners.Round, names = Names.On))
+        val p = Profile("p1", "Ann", room = Room.Ink, accent = Accent.Lime, look = look)
+        val back = profile(form(p), null)
+        assertEquals(look, back?.look)
+        val bare = buildJsonObject { form(p).forEach { (k, v) -> if (k != "streamlah") put(k, v) } }
+        assertEquals(look, profile(bare, p)?.look)
+        // Glass on another theme is in the look: it goes with the profile, and a code from before it reads as none.
+        assertEquals(true, LookCode.read(LookCode.write(Prefs().copy(room = Room.Navy, glassy = true)))?.glassy)
+        assertEquals(false, LookCode.read(look)?.glassy)
+        // A theme of their own, with any of its colours set by hand, and the newer letters: a longer code; a plain look keeps the short one.
+        val own = OwnTheme("t1", "Sakura", 0x2A1030, 0xFF7EB6, mute = 0x7A5A74, glowB = 0x123456)
+        val long = LookCode.write(Prefs().copy(room = Room.Custom, theme = own, letters = AppLetters.Hand, glassy = true))
+        assertTrue(long.length > 9); assertEquals(9, look.length)
+        val got = LookCode.read(long.lowercase().replace("-", " "))!!
+        assertEquals(Room.Custom, got.room); assertTrue(got.theme!!.sameAs(own)); assertEquals(AppLetters.Hand, got.letters); assertTrue(got.glassy)
+        assertEquals(AppLetters.Rounded, LookCode.read(LookCode.write(Prefs().copy(letters = AppLetters.Rounded)))?.letters)
+        assertEquals(AppLetters.Pixel, LookCode.read(LookCode.write(Prefs().copy(letters = AppLetters.Pixel)))?.letters)
+        assertNull(LookCode.read(long.dropLast(1) + (if (long.last() == 'A') 'B' else 'A')))
+        // Kept among Your themes: it comes back as it is kept there, named.
+        assertEquals("Sakura", LookCode.apply(Prefs(themes = listOf(own)), got).theme?.name)
+        // The look's settings aren't in the settings that go to every profile sharing extensions.
+        val sent = Json.parseToJsonElement(personal(Prefs().copy(compact = true, names = Names.On))).jsonObject
+        assertFalse("compact" in sent || "names" in sent)
+    }
+
     /** As sync-worker/worker.js does it. */
     private class Server {
         class E(val kind: String, val key: String, val at: Long, val deleted: Boolean, val data: JsonElement?, val seq: Long)
@@ -38,11 +65,30 @@ class SyncTest {
         val secrets = HashMap<String, String>()
         override suspend fun secret(name: String) = secrets[name]
         override suspend fun keepSecret(name: String, text: String?) { if (text == null) secrets.remove(name) else secrets[name] = text }
-        override suspend fun engine(request: String) = """{"id":1,"result":{"providers":[{"name":"Kisskh Asia","hasMainPage":true,"sections":[]}]}}"""
-        override suspend fun download(url: String, name: String) = if (url.startsWith("https://m/")) "m:$url" else if (url == anime) anime else "p"
+        /** How long a download takes, where a test wants it slow; how many went at once, and how many the engine was given at once. */
+        var downloadWait = 0L
+        val downloading = java.util.concurrent.atomic.AtomicInteger(); val mostDownloading = java.util.concurrent.atomic.AtomicInteger()
+        val loading = java.util.concurrent.atomic.AtomicInteger(); val mostLoading = java.util.concurrent.atomic.AtomicInteger()
+        override suspend fun engine(request: String): String {
+            val load = "loadPlugin" in request
+            if (load) mostLoading.accumulateAndGet(loading.incrementAndGet(), ::maxOf)
+            try { if (load && downloadWait > 0) delay(5); return """{"id":1,"result":{"providers":[{"name":"Kisskh Asia","hasMainPage":true,"sections":[]}]}}""" } finally { if (load) loading.decrementAndGet() }
+        }
+        /** Files kept as bytes, where a test wants them (an extension from "https://x/", in "/disk/plugins"). */
+        val disk = HashMap<String, ByteArray>()
+        override suspend fun download(url: String, name: String): String {
+            mostDownloading.accumulateAndGet(downloading.incrementAndGet(), ::maxOf)
+            try { if (downloadWait > 0) delay(downloadWait); return downloaded(url, name) } finally { downloading.decrementAndGet() }
+        }
+        private fun downloaded(url: String, name: String) = if (url.startsWith("https://x/")) "/disk/plugins/$name".also { disk[it] = "PLUGIN $url".encodeToByteArray() } else if (url.startsWith("https://m/")) "m:$url" else if (url == anime) anime else "p"
         /** A music source's file: docs/music's example, whatever its address. */
-        override suspend fun readBytes(path: String) = if (path.startsWith("m:")) java.io.File("../docs/music/archive.js").readBytes() else null
-        override suspend fun delete(path: String) {}
+        override suspend fun readBytes(path: String) = if (path.startsWith("m:")) java.io.File("../docs/music/archive.js").readBytes() else disk[path]
+        override suspend fun writeBytes(path: String, bytes: ByteArray) { disk[path] = bytes }
+        override suspend fun delete(path: String) { disk.remove(path) }
+        override val pluginDir = "/disk/plugins"
+        override suspend fun filesIn(dir: String) = disk.keys.filter { it.startsWith("$dir/") }
+        override fun fileThere(path: String) = path in disk
+        override suspend fun deleteTree(dir: String) { disk.keys.removeAll { it.startsWith("$dir/") } }
         override suspend fun tip(path: String) = ""
         // A manga extension with one source.
         var canRead = true
@@ -119,6 +165,27 @@ class SyncTest {
         assertFalse(b.saved.music.lists.any { it.id == road })
     }
 
+    /** A device that joins shows what comes, and then asks who's watching: a profile with a PIN isn't simply opened. One open to all is entered at once. */
+    @Test fun joiningAsksWho() = runBlocking<Unit> {
+        val server = Server(); val (a, _) = device(server); val (b, _) = device(server, install = false)
+        a.watched(t, ep(3), 300_000, 1_000_000); a.toggleSaved(t); a.saveProfile(null, "Ann", 5, Room.Pink, Accent.Pink, "1234", true)
+        assertNull(a.sync.create())
+        b.enter(b.profile.id); assertTrue(b.entered); assertFalse(b.joining)
+        assertNull(b.sync.join(a.sync.state.code!!))
+        assertTrue(b.joining); assertEquals(2, b.profiles.size); assertTrue(b.profiles.any { it.locked })
+        assertTrue(b.sync.came.profiles >= 1, "${b.sync.came}"); assertTrue(b.sync.came.titles >= 1, "${b.sync.came}")
+        // Its extension, brought here as the screen waits.
+        b.takeKit(); repeat(20) { if (b.kitTaking) delay(50) }
+        assertFalse(b.kitTaking); assertNull(b.kitStep); assertEquals(listOf("Kisskh"), b.saved.installed.map { it.info.internalName })
+        b.joined(); assertFalse(b.joining); assertFalse(b.entered)
+        // Creating a sync is no joining.
+        val (c, _) = device(Server(), install = false); assertNull(c.sync.create()); assertFalse(c.joining)
+        // One profile, open to all: straight in.
+        val s2 = Server(); val (d, _) = device(s2); val (e, _) = device(s2, install = false)
+        assertNull(d.sync.create()); assertNull(e.sync.join(d.sync.state.code!!)); assertTrue(e.joining)
+        e.joined(); assertTrue(e.entered)
+    }
+
     @Test fun twoDevices() = runBlocking<Unit> {
         val server = Server(); val (a, da) = device(server); val (b, db) = device(server)
         a.watched(t, ep(3), 300_000, 1_000_000); a.toggleSaved(t); a.saveProfile(null, "Ann", 5, Room.Pink, Accent.Pink, "1234", true); a.setKeys { it.copy(subdl = "secret-key") }
@@ -139,9 +206,12 @@ class SyncTest {
         // Removed on one, gone on both; nothing sent for nothing.
         db.clock = da.clock + 1000; b.forget(t); b.toggleSaved(t); b.sync.run(); a.sync.run(); assertTrue(a.saved.history.isEmpty()); assertFalse(a.isSaved(t))
         val asked = server.asked; a.sync.run(); assertEquals(asked + 1, server.asked)
-        // While the app is open: a minute apart when there is nothing to send, at once when there is.
+        // While the app is open: a minute apart when there is nothing to send, at once when there is; a place in what plays waits two minutes.
         a.sync.turn(); val turned = server.asked; da.clock += 20_000; a.sync.turn(); assertEquals(turned, server.asked)
-        a.watched(t, ep(2), 10_000, 1_000_000); a.sync.turn(); assertTrue(server.asked > turned); assertTrue(a.sync.state.pending.isEmpty())
+        a.watched(t, ep(2), 10_000, 1_000_000); a.sync.turn(); assertEquals(turned, server.asked); assertTrue(a.sync.state.pending.isNotEmpty())
+        da.clock += PLACES_EVERY - 20_000; a.sync.turn(); assertTrue(server.asked > turned); assertTrue(a.sync.state.pending.isEmpty())
+        val kept = server.asked; da.clock += 1000; a.toggleSaved(t); a.sync.turn(); assertTrue(server.asked > kept); assertTrue(a.sync.state.pending.isEmpty())
+        a.toggleSaved(t); a.sync.run()
         val sent = server.asked; da.clock += 61_000; a.sync.turn(); assertEquals(sent + 1, server.asked)
         a.forget(t); a.sync.run()
         // Another profile's things go to that profile.
@@ -217,6 +287,23 @@ class SyncTest {
         // Put back on the other, back here too.
         db.clock = da.clock + 1000; val r = b.saved.repos.single(); b.toggleInstall(r.plugins.single(), r).join(); b.sync.run(); a.sync.run(); a.takeKit(); assertEquals(listOf("Kisskh"), a.saved.installed.map { it.info.internalName })
     }
+    /** Many extensions come at once: downloaded several at a time, given to the engine one at a time, all installed and counted. */
+    @Test fun manyExtensions() = runBlocking<Unit> {
+        val server = Server(); val (a, da) = device(server, install = false); val (b, db) = device(server, install = false)
+        val plugins = (1..12).joinToString(",", "[", "]") { """{"internalName":"P$it","name":"P$it","url":"u$it","version":1}""" }
+        for (d in listOf(da, db)) { d.pages["https://z/repo.json"] = """{"name":"Z","pluginLists":["https://z/p.json"]}"""; d.pages["https://z/p.json"] = plugins }
+        assertTrue(a.addRepo("https://z/repo.json").await()); val repo = a.saved.repos.single()
+        for (p in repo.plugins) a.toggleInstall(p, repo).join()
+        assertEquals(12, a.saved.installed.size)
+        assertNull(a.sync.create()); db.downloadWait = 40
+        val steps = ArrayList<Int>(); val watch = launch(Dispatchers.Default) { while (true) { b.kitStep?.second?.let { if (steps.lastOrNull() != it) steps += it }; delay(2) } }
+        assertNull(b.sync.join(a.sync.state.code!!)); b.takeKit(); repeat(100) { if (b.kitTaking) delay(50) }; watch.cancel()
+        assertEquals((1..12).map { "P$it" }.toSet(), b.saved.installed.map { it.info.internalName }.toSet())
+        assertTrue(db.mostDownloading.get() > 1, "downloads went one at a time"); assertTrue(db.mostDownloading.get() <= 6)
+        assertEquals(1, db.mostLoading.get()); assertTrue(b.busy.isEmpty())
+        assertTrue(steps.isNotEmpty()); assertEquals(steps.sorted(), steps)
+        assertEquals("12 extensions added", b.notice)
+    }
     /** Live TV: a playlist kept from a file goes in pieces and is put together whole; the row on Home, its order and what is left out, as last set. */
     @Test fun live() = runBlocking<Unit> {
         val server = Server(); val (a, da) = device(server, install = false); val (b, db) = device(server, install = false)
@@ -238,6 +325,12 @@ class SyncTest {
         // Round channels are the person's look: chosen on one, the same on the other, and in a backup.
         db.clock += 1000; b.setPrefs { it.copy(liveRound = true) }; b.sync.run(); a.sync.run(); a.takeKit()
         assertTrue(a.prefs.liveRound); assertTrue(parseBackup(b.backup())!!.saved.prefs.liveRound)
+        // A theme of their own, in use and among Your themes, with fancy letters: the same on the other, and in a backup.
+        val mine = OwnTheme("t1", "Sakura", 0x2A1030, 0xFF7EB6, text = 0xFFEEDD)
+        db.clock += 1000; b.setPrefs { it.copy(room = Room.Custom, theme = mine, themes = listOf(mine), letters = AppLetters.Pixel, glassy = true) }; b.sync.run(); a.sync.run(); a.takeKit()
+        assertEquals(Room.Custom, a.prefs.room); assertTrue(a.prefs.theme!!.sameAs(mine)); assertEquals(listOf(mine), a.prefs.themes); assertEquals(AppLetters.Pixel, a.prefs.letters); assertTrue(a.prefs.glassy)
+        assertEquals(listOf(mine), parseBackup(b.backup())!!.saved.prefs.themes)
+        db.clock += 1000; b.setPrefs { it.copy(room = Room.Ink, letters = AppLetters.Own, glassy = false) }; b.sync.run(); a.sync.run(); a.takeKit()
         // A group of the person's own, chosen for the row: there on the other, the row its channels in its order.
         da.clock = db.clock + 1000; a.live.start(); while (a.live.channels.isEmpty() || a.live.loading) delay(20)
         val ch = a.live.channels.first { it.title.name == "Channel 7 中文" }; val id = a.live.newGroup("My fave channels", ch)
@@ -322,6 +415,46 @@ class SyncTest {
         assertEquals(220_000, c.watchedMs(MAIN)); assertNotEquals(a.saved.here, c.saved.here)
         c.addWatched(1_000); assertEquals(221_000, c.watchedMs(MAIN)); assertEquals(220_000, a.watchedMs(MAIN))
     }
+    /**
+     * Frames: what each device counts of a profile (days, sources, parties hosted) goes to the others and adds up, none counted twice;
+     * what a profile wears and has got is the newest choice and all that either got; a rank got is put on; a profile taken away takes its own; a backup carries them.
+     */
+    @Test fun frames() = runBlocking<Unit> {
+        val server = Server(); val (a, da) = device(server, install = false); val (b, db) = device(server, install = false)
+        assertNull(a.sync.create()); val code = a.sync.state.code!!
+        assertNull(b.sync.join(code)); b.takeKit()
+        // Watched on two days here and one there, from two sources; a party hosted on each.
+        a.addWatched(60_000, t); da.clock += 86_400_000L; a.addWatched(60_000, t.copy(source = "Other/Other"))
+        db.clock = da.clock; b.addWatched(60_000, t); a.tally { it.copy(hosted = it.hosted + "P1") }; b.tally { it.copy(hosted = it.hosted + "P2") }
+        a.sync.run(); b.sync.run(); b.takeKit(); a.sync.run(); a.takeKit()
+        for (s in listOf(a, b)) { val f = s.frames.facts(); assertEquals(2, f.days); assertEquals(2, f.sources); assertEquals(2, f.hosted) }
+        // Ten hours: Bronze is got, and put on, as nothing was chosen; then told of.
+        a.addWatched(10 * 3_600_000L, t); a.frames.earn()
+        assertTrue("bronze" in a.frames.look().earned); assertEquals("bronze", a.frames.look().shownFrame); assertEquals("bronze", a.frames.putOn)
+        assertEquals(listOf("bronze"), a.frames.untold.map { it.id }.filter { it == "bronze" })
+        a.frames.told(listOf("bronze")); assertTrue(a.frames.untold.none { it.id == "bronze" })
+        // There: the same frame worn, got and told of.
+        a.sync.run(); b.sync.run(); b.takeKit()
+        assertEquals("bronze", b.frames.look().shownFrame); assertTrue("bronze" in b.frames.look().seen)
+        // Chosen there later (none): that stands here; what either got stays got.
+        db.clock = da.clock + 5000; b.frames.wear(""); b.look { it.copy(earned = it.earned + ("host" to db.clock)) }
+        b.sync.run(); a.sync.run(); a.takeKit()
+        assertNull(a.frames.look().shownFrame); assertEquals(setOf("bronze", "host"), a.frames.look().earned.keys.filter { it == "bronze" || it == "host" }.toSet())
+        // A higher rank isn't put on over none chosen.
+        a.addWatched(40 * 3_600_000L, t); a.frames.earn(); assertTrue("silver" in a.frames.look().earned); assertNull(a.frames.look().shownFrame)
+        // A backup carries them.
+        val (c, _) = device(server, install = false)
+        c.restore(c.planRestore(a.backup())!!, false)
+        assertEquals(2, c.frames.facts().hosted); assertTrue("silver" in c.frames.look().earned)
+        // Another profile's are its own, and go with it.
+        a.saveProfile(null, "Kid", 7, Room.Ink, Accent.Lime, null, false); withTimeout(3000) { while (a.profiles.none { it.name == "Kid" }) delay(5) }; val kid = a.profiles.first { it.name == "Kid" }
+        a.enter(kid.id); withTimeout(3000) { while (a.saved.profile != kid.id) delay(5) }; a.tally { it.copy(hosted = it.hosted + "K") }; a.look { it.copy(frame = "") }
+        assertEquals(1, a.frames.facts(kid.id).hosted); assertEquals(2, a.frames.facts(MAIN).hosted)
+        // (A switch asked while the last is still going is let be: asked again.)
+        withTimeout(5000) { while (a.saved.profile != MAIN) { a.enter(MAIN); delay(20) } }
+        da.clock += 1000; a.removeProfile(kid.id); withTimeout(3000) { while (a.profiles.any { it.id == kid.id }) delay(5) }
+        assertTrue(a.saved.tallies.keys.none { it.startsWith(kid.id + "|") }); assertNull(a.saved.looks[kid.id])
+    }
     /** A backup carries a playlist kept from a file with its text, and the row on Home as it was. */
     @Test fun backup() = runBlocking<Unit> {
         val server = Server(); val (a, _) = device(server, install = false); val (c, dc) = device(server, install = false)
@@ -355,6 +488,17 @@ class SyncTest {
         c.enter(theirs.id); withTimeout(3000) { while (c.profile.id != theirs.id) delay(5) }
         assertEquals(listOf("Kisskh"), c.saved.installed.map { it.info.internalName })
     }
+    /** The category a title was started in from Explore goes with where it was left: in SkyStream Dev's form and in StreamLah's own. */
+    @Test fun startedIn() = runBlocking<Unit> {
+        val server = Server(); val (a, _) = device(server); val (b, _) = device(server)
+        val film = Title("A film", "movie|tt0133093", "stremio/Cinemeta", "p.jpg", type = "Movie")
+        a.startIn(t, Media.Anime); a.startIn(film, Media.Anime)
+        a.watched(t, ep(3), 300_000, 1_000_000); a.watched(film, Episode(null, null, null, "tt0133093", null, null, null), 60_000, 600_000)
+        assertEquals("Anime", a.progress(t)!!.media)
+        assertNull(a.sync.create()); assertNull(b.sync.join(a.sync.state.code!!))
+        assertEquals("Anime", b.progress(t)!!.media); assertEquals("Anime", b.progress(film)!!.media)
+        assertEquals(Media.Anime, b.mediaOf(t)); assertEquals(Media.Anime, b.mediaOf(film))
+    }
     /** Titles of what SkyStream Dev has no name for (a Stremio add-on, a media server) go whole in StreamLah's own entries: where it was left, My list, episodes' marks. */
     @Test fun otherSources() = runBlocking<Unit> {
         val server = Server(); val (a, da) = device(server); val (b, db) = device(server)
@@ -372,11 +516,11 @@ class SyncTest {
     /** The rest goes between StreamLah devices too: media servers and their passwords, sign-ins, the person's settings, extensions' own, searches, matches, own extensions. */
     @Test fun pauseDetailsAndRating() = runBlocking<Unit> {
         val server = Server(); val (a, _) = device(server); val (b, _) = device(server)
-        a.setPrefs { it.copy(pauseDetails = false, openingStreams = false, startRating = false, heroTrailers = false, trailerSound = true, trailerWait = 5) }
+        a.setPrefs { it.copy(pauseDetails = false, openingStreams = false, startRating = false, startAdvice = false, heroTrailers = false, trailerSound = true, trailerWait = 5) }
         assertNull(a.sync.create()); assertNull(b.sync.join(a.sync.state.code!!)); b.takeKit()
-        assertFalse(b.prefs.pauseDetails); assertFalse(b.prefs.openingStreams); assertFalse(b.prefs.startRating); assertFalse(b.prefs.heroTrailers); assertTrue(b.prefs.trailerSound); assertEquals(5, b.prefs.trailerWait)
+        assertFalse(b.prefs.pauseDetails); assertFalse(b.prefs.openingStreams); assertFalse(b.prefs.startRating); assertFalse(b.prefs.startAdvice); assertFalse(b.prefs.heroTrailers); assertTrue(b.prefs.trailerSound); assertEquals(5, b.prefs.trailerWait)
         val kept = parseBackup(a.backup())!!.saved.prefs
-        assertFalse(kept.pauseDetails); assertFalse(kept.openingStreams); assertFalse(kept.startRating); assertFalse(kept.heroTrailers); assertTrue(kept.trailerSound); assertEquals(5, kept.trailerWait)
+        assertFalse(kept.pauseDetails); assertFalse(kept.openingStreams); assertFalse(kept.startRating); assertFalse(kept.startAdvice); assertFalse(kept.heroTrailers); assertTrue(kept.trailerSound); assertEquals(5, kept.trailerWait)
     }
     /** How manga are read (fit, background, filters, margins cut, volume keys, brightness…) is the person's: it goes to their other devices, and into a backup. */
     @Test fun readerLook() = runBlocking<Unit> {
@@ -405,13 +549,27 @@ class SyncTest {
         val server = Server(); val (a, _) = device(server); val (b, db) = device(server); val (c, _) = device(server, install = false)
         a.setPrefs { it.copy(playFirst = "RD+, /\\b2160p\\b/", playLast = "CAM") }
         assertNull(a.sync.create()); val code = a.sync.state.code!!
-        assertFalse(server.spaces[code]!!.values.any { "RD+" in it.data.toString() })
+        // Sealed, never as written: "RD+" alone can come up by chance in sealed letters, a comma and a space can't.
+        assertFalse(server.spaces[code]!!.values.any { "RD+, " in it.data.toString() })
         assertNull(b.sync.join(code)); b.takeKit()
         assertEquals("RD+, /\\b2160p\\b/", b.prefs.playFirst); assertEquals("CAM", b.prefs.playLast)
         // Cleared on one, cleared on the other.
         db.clock += 1000; b.setPrefs { it.copy(playLast = "") }; b.sync.run(); a.sync.run(); a.takeKit()
         assertEquals("", a.prefs.playLast); assertEquals("RD+, /\\b2160p\\b/", a.prefs.playFirst)
         c.restore(c.planRestore(a.backup())!!, false); assertEquals("RD+, /\\b2160p\\b/", c.prefs.playFirst)
+    }
+    /** The languages and qualities streams are wanted in are the person's: they go to their other devices, and into a backup. */
+    @Test fun streamsWanted() = runBlocking<Unit> {
+        val server = Server(); val (a, _) = device(server); val (b, db) = device(server); val (c, _) = device(server, install = false)
+        a.setPrefs { it.copy(streamLangs = listOf("Malay", MULTI), streamLikeSound = true, streamQualities = listOf(2160, 1080), streamHideOthers = false) }
+        assertNull(a.sync.create()); val code = a.sync.state.code!!
+        assertNull(b.sync.join(code)); b.takeKit()
+        assertEquals(listOf("Malay", MULTI), b.prefs.streamLangs); assertTrue(b.prefs.streamLikeSound)
+        assertEquals(listOf(2160, 1080), b.prefs.streamQualities); assertFalse(b.prefs.streamHideOthers)
+        // Cleared on one, cleared on the other.
+        db.clock += 1000; b.setPrefs { it.copy(streamQualities = emptyList()) }; b.sync.run(); a.sync.run(); a.takeKit()
+        assertEquals(emptyList(), a.prefs.streamQualities); assertEquals(listOf("Malay", MULTI), a.prefs.streamLangs)
+        c.restore(c.planRestore(a.backup())!!, false); assertEquals(listOf("Malay", MULTI), c.prefs.streamLangs); assertTrue(c.prefs.streamLikeSound)
     }
     /** The speed videos start at is the person's: it goes to their other devices, and into a backup. */
     @Test fun startSpeed() = runBlocking<Unit> {
@@ -422,14 +580,56 @@ class SyncTest {
         assertEquals(1.5f, parseBackup(a.backup())!!.saved.prefs.speed)
         assertEquals(1f, withPersonal(Prefs(), "{}").speed)
     }
+    /** Streams' names whole, as their sources write them, is the person's choice: it goes to their other devices, and into a backup. */
+    @Test fun wholeStreamNames() = runBlocking<Unit> {
+        val server = Server(); val (a, _) = device(server); val (b, _) = device(server)
+        a.setPrefs { it.copy(wholeStreamNames = true) }
+        assertNull(a.sync.create()); assertNull(b.sync.join(a.sync.state.code!!)); b.takeKit()
+        assertTrue(b.prefs.wholeStreamNames)
+        assertTrue(parseBackup(a.backup())!!.saved.prefs.wholeStreamNames)
+        assertFalse(withPersonal(Prefs(), "{}").wholeStreamNames)
+    }
+    /** Names on the player's buttons is the person's choice: it goes to their other devices, and into a backup. Off unless chosen. */
+    @Test fun buttonNames() = runBlocking<Unit> {
+        val server = Server(); val (a, _) = device(server); val (b, _) = device(server)
+        a.setPrefs { it.copy(buttonNames = true) }
+        assertNull(a.sync.create()); assertNull(b.sync.join(a.sync.state.code!!)); b.takeKit()
+        assertTrue(b.prefs.buttonNames)
+        assertTrue(parseBackup(a.backup())!!.saved.prefs.buttonNames)
+        assertFalse(withPersonal(Prefs(), "{}").buttonNames)
+    }
+    /** Private space's line in Settings, shown outside it, is the person's: on their other devices too, and in a backup. */
+    @Test fun spaceLine() = runBlocking<Unit> {
+        val server = Server(); val (a, _) = device(server); val (b, _) = device(server)
+        a.setPrefs { it.copy(spaceLine = true) }
+        assertNull(a.sync.create()); assertNull(b.sync.join(a.sync.state.code!!)); b.takeKit()
+        assertTrue(b.prefs.spaceLine)
+        assertTrue(parseBackup(a.backup())!!.saved.prefs.spaceLine)
+        assertFalse(withPersonal(Prefs(), "{}").spaceLine)
+    }
+    /** Groups of Stremio add-ons and how their rows are arranged are the person's: on every device, and in a backup. */
+    @Test fun addonGroups() = runBlocking<Unit> {
+        val server = Server(); val (a, _) = device(server); val (b, db) = device(server); val (c, _) = device(server, install = false)
+        val id = a.newAddonGroup("Asian dramas", listOf("https://a.x", "https://b.x"))
+        a.setPrefs { it.copy(catalogs = mapOf(ADDON_GROUP + id to RowsLayout(listOf("https://b.x|movie|top"), setOf("https://a.x|movie|new")))) }
+        assertNull(a.sync.create()); val code = a.sync.state.code!!
+        assertFalse(server.spaces[code]!!.values.any { "Asian dramas" in it.data.toString() })
+        assertNull(b.sync.join(code)); b.takeKit()
+        assertEquals(a.prefs.addonGroups, b.prefs.addonGroups); assertEquals(a.prefs.catalogs, b.prefs.catalogs)
+        // Deleted on one, gone on the other.
+        db.clock += 1000; b.deleteAddonGroup(id); b.sync.run(); a.sync.run(); a.takeKit()
+        assertTrue(a.prefs.addonGroups.isEmpty()); assertTrue(a.prefs.catalogs.isEmpty())
+        a.newAddonGroup("Films", listOf("https://a.x"))
+        c.restore(c.planRestore(a.backup())!!, false); assertEquals(listOf("Films"), c.prefs.addonGroups.map { it.name })
+    }
     /** Discover's directory is the person's choice: it goes to their other devices, and into a backup. */
     @Test fun directory() = runBlocking<Unit> {
         val server = Server(); val (a, _) = device(server); val (b, db) = device(server); val (c, _) = device(server, install = false)
-        a.setPrefs { it.copy(directory = "https://dir.example/lists.json", picksClosed = picksMark) }
+        a.setPrefs { it.copy(directory = "https://dir.example/lists.json", picksClosed = "Kisskh,AniKoto") }
         assertNull(a.sync.create()); val code = a.sync.state.code!!
         assertFalse(server.spaces[code]!!.values.any { "dir.example" in it.data.toString() })
         assertNull(b.sync.join(code)); b.takeKit()
-        assertEquals("https://dir.example/lists.json", b.prefs.directory); assertEquals(picksMark, b.prefs.picksClosed)
+        assertEquals("https://dir.example/lists.json", b.prefs.directory); assertEquals("Kisskh,AniKoto", b.prefs.picksClosed)
         // Back to the usual on one, the usual on the other.
         db.clock += 1000; b.setPrefs { it.copy(directory = "") }; b.sync.run(); a.sync.run(); a.takeKit()
         assertEquals("", a.prefs.directory)
@@ -465,7 +665,7 @@ class SyncTest {
     }
     /** The category in use, those put away, each one's source, where a source shows and which come first: the person's, on every device and in a backup. */
     @Test fun categories() = runBlocking<Unit> {
-        val server = Server(); val (a, _) = device(server); val (b, _) = device(server)
+        val server = Server(); val (a, da) = device(server); val (b, _) = device(server)
         a.setPrefs { it.copy(media = Media.Anime, hiddenMedia = setOf(Media.Novels), mediaSource = mapOf("Anime" to "x/HiAnime", "Films" to "x/Kisskh"),
             placed = mapOf("x/Kisskh" to listOf("Anime", "Films")), mediaOrder = mapOf("Anime" to listOf("x/Gogo", "x/HiAnime"))) }
         assertNull(a.sync.create()); val code = a.sync.state.code!!
@@ -474,6 +674,40 @@ class SyncTest {
         assertEquals(a.prefs.mediaSource, b.prefs.mediaSource); assertEquals(a.prefs.placed, b.prefs.placed); assertEquals(a.prefs.mediaOrder, b.prefs.mediaOrder)
         val back = parseBackup(a.backup())!!.saved.prefs
         assertEquals(Media.Anime, back.media); assertEquals(a.prefs.placed, back.placed); assertEquals(a.prefs.mediaOrder, back.mediaOrder)
+        // Categories turned off (one Home, as before them) goes too.
+        da.clock += 1000; a.setPrefs { it.copy(categories = false) }; a.sync.run(); b.sync.run(); b.takeKit()
+        assertFalse(b.prefs.categories); assertFalse(parseBackup(a.backup())!!.saved.prefs.categories)
+    }
+    /** Explore's language and country, kept as the person chose them: on every device and in a backup. */
+    /** Shorts, a category newer than some apps that sync: chosen and hidden it goes to the others and into a backup, and what versions before it read
+     *  says Movies & Dramas and never Shorts (an unknown one and they'd take none of these settings). From them, Shorts hidden or not stays. */
+    @Test fun shortsCategory() = runBlocking<Unit> {
+        val server = Server(); val (a, da) = device(server); val (b, _) = device(server)
+        a.setPrefs { it.copy(media = Media.Shorts, hiddenMedia = setOf(Media.Novels)).exploring(Exploring.Shorts) }
+        assertNull(a.sync.create()); val code = a.sync.state.code!!
+        assertNull(b.sync.join(code)); b.takeKit()
+        assertEquals(Media.Shorts, b.prefs.media); assertEquals(setOf(Media.Novels), b.prefs.hiddenMedia); assertEquals(Exploring.Shorts, b.prefs.exploring)
+        assertEquals(Media.Shorts, parseBackup(a.backup())!!.saved.prefs.media)
+        da.clock += 1000; a.setPrefs { it.copy(hiddenMedia = setOf(Media.Shorts)) }; a.sync.run(); b.sync.run(); b.takeKit()
+        assertEquals(setOf(Media.Shorts), b.prefs.hiddenMedia)
+        // What an older version reads: no Shorts where it looks.
+        val sent = Json.parseToJsonElement(personal(Prefs(media = Media.Shorts, hiddenMedia = setOf(Media.Shorts, Media.Music)))).jsonObject
+        assertEquals(JsonPrimitive("Films"), sent["media"]); assertEquals(JsonArray(listOf(JsonPrimitive("Music"))), sent["hiddenMedia"])
+        withPersonal(Prefs(), sent.toString()).let { assertEquals(Media.Shorts, it.media); assertEquals(setOf(Media.Shorts, Media.Music), it.hiddenMedia) }
+        // An older version's: Anime chosen, Music hidden; Shorts stays hidden here.
+        val old = JsonObject(sent + ("media" to JsonPrimitive("Anime")) - "mediaNew" - "hiddenMediaNew").toString()
+        withPersonal(Prefs(media = Media.Shorts, hiddenMedia = setOf(Media.Shorts)), old).let { assertEquals(Media.Anime, it.media); assertEquals(setOf(Media.Music, Media.Shorts), it.hiddenMedia) }
+    }
+    @Test fun exploreMadeIn() = runBlocking<Unit> {
+        val server = Server(); val (a, _) = device(server); val (b, _) = device(server)
+        a.setPrefs { it.copy(exploreLanguage = "th", exploreCountry = "TH") }
+        assertNull(a.sync.create()); val code = a.sync.state.code!!
+        assertNull(b.sync.join(code)); b.takeKit()
+        assertEquals("th", b.prefs.exploreLanguage); assertEquals("TH", b.prefs.exploreCountry)
+        assertEquals("TH", parseBackup(a.backup())!!.saved.prefs.exploreCountry)
+        // Asking for Thai BL: the country and topic go to TMDB, anime's AniList has neither.
+        val s = Seek(topic = "Boys' love").of(Exploring.Films, b.prefs)
+        assertEquals(Seek(language = "th", country = "TH", topic = "Boys' love"), s); assertEquals(Seek(topic = "Boys' love"), s.of(Exploring.Anime, b.prefs)) // AniList tags Boys' Love too
     }
     /** A source's poster size beside the others' is the person's, on every device; how big posters are on this screen stays here. Both in a backup. */
     @Test fun posterSizes() = runBlocking<Unit> {
@@ -489,15 +723,15 @@ class SyncTest {
         val server = Server(); val (a, da) = device(server); val (b, db) = device(server)
         val jelly = MediaServer("abc", ServerKind.entries.first(), "Home", "http://192.168.1.5:8096", "me")
         a.keepServer(jelly, "pa55"); da.secrets["trackers-main"] = "{\"trakt\":1}"
-        a.setPrefs { it.copy(subtitleLang = "Malay", size = 130, bookSize = 22, hiddenTabs = setOf(Tab.Explore), readingOf = mapOf("asura|/x" to Reading.entries.last()), quality = 720, reuseLinks = false, reuseHours = 168, streamWait = 3, sendSkips = true, autoSkip = setOf(SkipKind.Intro, SkipKind.Credits)).exploring(Exploring.Manga) }
+        a.setPrefs { it.copy(subtitleLang = "Malay", timeBySpeech = false, size = 130, bookSize = 22, hiddenTabs = setOf(Tab.Explore), readingOf = mapOf("asura|/x" to Reading.entries.last()), quality = 720, reuseLinks = false, reuseHours = 168, streamWait = 3, sendSkips = true, autoSkip = setOf(SkipKind.Intro, SkipKind.Credits)).exploring(Exploring.Novels) }
         a.sky.keep("Kisskh", mapOf("domain" to "kisskh.co")); a.searched("Moving"); a.setMatch(t, Match("tt123", "A drama"))
         assertNull(a.sync.create()); val code = a.sync.state.code!!
         assertFalse(server.spaces[code]!!.values.any { "pa55" in it.data.toString() || "Malay" in it.data.toString() || "192.168" in it.data.toString() })
         assertNull(b.sync.join(code)); b.takeKit()
         assertEquals(listOf(jelly), b.saved.servers); assertEquals("pa55", db.secrets["server-abc"]); assertEquals("{\"trakt\":1}", db.secrets["trackers-main"])
-        assertEquals("Malay", b.prefs.subtitleLang); assertEquals(130, b.prefs.size); assertEquals(22, b.prefs.bookSize); assertEquals(setOf(Tab.Explore), b.prefs.hiddenTabs); assertEquals(a.prefs.readingOf, b.prefs.readingOf)
-        assertFalse(b.prefs.reuseLinks); assertEquals(168, b.prefs.reuseHours); assertEquals(3, b.prefs.streamWait); assertEquals(Exploring.Manga, b.prefs.exploring); assertTrue(b.prefs.sendSkips); assertEquals(setOf(SkipKind.Intro, SkipKind.Credits), b.prefs.autoSkip)
-        assertEquals(Exploring.Manga, parseBackup(a.backup())!!.saved.prefs.exploring)
+        assertEquals("Malay", b.prefs.subtitleLang); assertFalse(b.prefs.timeBySpeech); assertEquals(130, b.prefs.size); assertEquals(22, b.prefs.bookSize); assertEquals(setOf(Tab.Explore), b.prefs.hiddenTabs); assertEquals(a.prefs.readingOf, b.prefs.readingOf)
+        assertFalse(b.prefs.reuseLinks); assertEquals(168, b.prefs.reuseHours); assertEquals(3, b.prefs.streamWait); assertEquals(Exploring.Novels, b.prefs.exploring); assertTrue(b.prefs.sendSkips); assertEquals(setOf(SkipKind.Intro, SkipKind.Credits), b.prefs.autoSkip)
+        assertEquals(Exploring.Novels, parseBackup(a.backup())!!.saved.prefs.exploring)
         assertEquals(0, b.prefs.quality)
         assertEquals(mapOf("domain" to "kisskh.co"), b.saved.installed.single().prefs); assertEquals(listOf("Moving"), b.saved.searches); assertEquals("tt123", b.saved.matches[t.key]?.imdb)
         // Changed and taken away on the other, the same here.
@@ -508,6 +742,45 @@ class SyncTest {
         // A profile given extensions of its own on one has them on the other.
         da.clock = db.clock + 1000; a.saveProfile(null, "Kid", 7, Room.Ink, Accent.Lime, null, false, kits = Kits.Fresh); withTimeout(3000) { while (a.profiles.none { it.name == "Kid" }) delay(5) }
         a.sync.run(); b.sync.run(); b.takeKit(); withTimeout(3000) { while (b.profiles.firstOrNull { it.name == "Kid" }?.ownExtensions != true) { delay(20); b.takeKit() } }
+    }
+    /** Friends: a profile's key (a secret), its handle and settings, its friends, requests and blocks, on every device; a backup has them, the key only when locked. */
+    @Test fun friends() = runBlocking<Unit> {
+        val server = Server(); val (a, da) = device(server, install = false); val (b, db) = device(server, install = false)
+        val me = a.friends.identity(make = true)!!
+        a.friends.change { it.copy(me = FriendMe("dan.k", "anime at 2am", findable = false, showWatching = false), contacts = listOf(Contact("k1", Bond.Friend, "mei", "Mei", 3, since = 9), Contact("k2", Bond.Received, "kai"))) }
+        assertNull(a.sync.create()); val code = a.sync.state.code!!
+        assertFalse(server.spaces[code]!!.values.any { "anime at 2am" in it.data.toString() || "mei" in it.data.toString() || me.secret() in it.data.toString() }, "sealed")
+        assertNull(b.sync.join(code)); b.takeKit()
+        assertEquals(me.key, b.friends.identity()!!.key, "the same key: the same person")
+        assertEquals(a.friends.book(), b.friends.book())
+        // Changed on one: a nickname, a request accepted, someone blocked; the other has it.
+        db.clock = da.clock + 1000
+        b.friends.change { bk -> bk.copy(contacts = listOf(Contact("k1", Bond.Friend, "mei", "Mei", 3, nickname = "Mei-mei", since = 9), Contact("k2", Bond.Friend, "kai", since = 10), Contact("k3", Bond.Blocked))) }
+        b.sync.run(); a.sync.run(); a.takeKit()
+        assertEquals(b.friends.book(), a.friends.book())
+        // Removed there: gone here, and not sent back.
+        da.clock = db.clock + 1000; a.friends.change { bk -> bk.copy(contacts = bk.contacts.filter { it.key != "k2" }) }
+        a.sync.run(); b.sync.run(); b.takeKit()
+        assertEquals(listOf("k1", "k3"), b.friends.book().contacts.map { it.key }.sorted())
+        val asked = server.asked; b.sync.run(); assertEquals(asked + 1, server.asked)
+        // A profile taken away on one: its friends and key go from the other too.
+        a.saveProfile(null, "Kid", 7, Room.Ink, Accent.Lime, null, false); withTimeout(3000) { while (a.profiles.none { it.name == "Kid" }) delay(5) }; val kid = a.profiles.first { it.name == "Kid" }
+        a.friends.identity(kid.id, make = true); a.friends.change(kid.id) { it.copy(contacts = listOf(Contact("k9", Bond.Friend))) }
+        a.sync.run(); b.sync.run(); b.takeKit(); assertEquals(1, b.friends.book(kid.id).contacts.size); assertNotNull(db.secrets[friendSecret(kid.id)])
+        da.clock += 1000; a.removeProfile(kid.id); withTimeout(3000) { while (a.profiles.any { it.id == kid.id }) delay(5) }; delay(50)
+        assertNull(da.secrets[friendSecret(kid.id)]); a.sync.run(); b.sync.run(); b.takeKit()
+        assertNull(db.secrets[friendSecret(kid.id)]); assertEquals(FriendBook(), b.friends.book(kid.id))
+        // A backup: the friends; the key only in one locked with a password.
+        val (c, dc) = device(server, install = false)
+        val open = a.backup(); assertFalse(me.secret() in open); assertTrue(a.signedIn())
+        c.restore(c.planRestore(open)!!, false)
+        assertEquals(a.friends.book(), c.friends.book()); assertNull(dc.secrets[friendSecret(MAIN)])
+        val (e, de) = device(server, install = false)
+        e.restore(e.planRestore(unlockBackup(a.backup("pw"), "pw")!!)!!, false)
+        assertEquals(me.secret(), de.secrets[friendSecret(MAIN)]); assertEquals(a.friends.book(), e.friends.book())
+        // A key made here since stays: friends have that one now.
+        val (f, df) = device(server, install = false); val own = f.friends.identity(make = true)!!
+        f.restore(f.planRestore(unlockBackup(a.backup("pw"), "pw")!!)!!, false); assertEquals(own.secret(), df.secrets[friendSecret(MAIN)])
     }
     /** A person's own IntroDB key, for the skip times they send: sealed, on every device, and taken away from all. */
     @Test fun introDbKey() = runBlocking<Unit> {
@@ -669,6 +942,16 @@ class SyncTest {
         a.sync.rename(tv, ""); assertEquals("Android", a.sync.nameOf(tv, "Android"))
         a.sync.rename(tv, "TV"); a.sync.forget(tv); assertTrue(a.prefs.deviceNames.isEmpty())
     }
+    /** A name given on one stays when another, which hadn't heard of it yet, changes a setting of its own: it came undone before. */
+    @Test fun renameStays() = runBlocking<Unit> {
+        val server = Server(); val (a, _) = device(server); val (b, db) = device(server)
+        assertNull(a.sync.create()); assertNull(b.sync.join(a.sync.state.code!!))
+        val tv = b.sync.state.device; a.sync.rename(tv, "Living room TV"); a.sync.run()
+        db.clock += 5000; b.setPrefs { it.copy(autoNext = !it.autoNext) }; b.sync.run(); b.takeKit(); a.sync.run(); a.takeKit()
+        assertEquals("Living room TV", a.sync.nameOf(tv, "Android TV")); assertEquals("Living room TV", b.sync.nameOf(tv, "Android TV"))
+        assertEquals(b.prefs.autoNext, a.prefs.autoNext)
+        db.clock += 5000; b.sync.rename(tv, ""); b.sync.run(); a.sync.run(); a.takeKit(); assertEquals("Android TV", a.sync.nameOf(tv, "Android TV"))
+    }
     @Test fun offered() = runBlocking<Unit> {
         val server = Server(); val (a, _) = device(server); val (b, _) = device(server); val (c, _) = device(server)
         assertNull(c.sync.offer()); a.sync.create()
@@ -681,5 +964,120 @@ class SyncTest {
         val c = newCode(); assertEquals("héllo", unseal(c, seal(c, "héllo"))); assertNull(unseal(newCode(), seal(c, "x")))
         assertEquals("h", syncKey("h")); assertEquals(32, syncKey("x".repeat(251)).length); assertEquals("""{"a":"中"}""", untoken(token("""{"a":"中"}"""))); assertNull(untoken("https://x")); assertEquals("a" to "https://x/y", split("@a/https://x/y")); assertEquals(MAIN to "https://x", split("https://x"))
         assertEquals("ABCD2345", plainCode("https://skystream-sync.airroom.workers.dev/join#abcd-2345")); assertEquals("a9993e3647", sha1("abc").take(10))
+    }
+
+    /**
+     * A private space: made by its password typed twice, opened by it alone; inside, its own extensions and My list, and nothing
+     * of it in the saved file, nor sent as itself (sync waits while it is open). Locked, the profile's own come back; it goes to the
+     * other devices sealed, and opens there with the same password. One left empty goes; a backup without a password has none.
+     */
+    @Test fun privateSpace() = runBlocking<Unit> {
+        val server = Server(); val (a, da) = device(server); val (b, db) = device(server)
+        assertNull(a.sync.create()); assertNull(b.sync.join(a.sync.state.code!!))
+        val secret = Title("A secret show", "https://k/9", "Kisskh/Kisskh Asia", poster = "p.jpg", type = "AsianDrama")
+        // Typed once, a password that opens nothing asks again; too short, it makes nothing.
+        assertFalse(a.openSpace("hunter22")); assertNull(a.space)
+        assertFalse(a.openSpace("short", again = true)); assertNull(a.space)
+        assertTrue(a.openSpace("hunter22", again = true)); assertTrue(a.adult); assertTrue(a.trackers.hushed())
+        // Its own extensions: none yet, the profile's Kisskh waits outside.
+        assertTrue(a.saved.installed.isEmpty())
+        a.toggleInstall(PluginInfo("Kisskh", "Kisskh", "u"), list).join(); a.toggleSaved(secret)
+        delay(50)
+        assertFalse("A secret show" in da.files["saved.json"].orEmpty()); assertTrue(da.files["saved.json"].orEmpty().contains("Kisskh"))
+        val file = da.files.entries.single { it.key.startsWith("space-") }
+        assertFalse("A secret show" in file.value)
+        // Sync waits while it is open.
+        da.clock += 5000; a.sync.run()
+        assertTrue(server.spaces.values.single().values.none { it.key.startsWith("SLV|") })
+        a.lockSpace(); delay(50)
+        assertNull(a.space); assertFalse(a.adult); assertFalse(a.trackers.hushed())
+        assertTrue(a.saved.library.none { it.key == secret.key }); assertEquals(listOf("Kisskh"), a.saved.installed.map { it.info.internalName })
+        assertFalse("A secret show" in da.files.values.joinToString())
+        // To the other device, sealed; opened there with its password only.
+        da.clock += 5000; a.sync.run(); b.sync.run()
+        assertTrue(server.spaces.values.single().values.any { it.key.startsWith("SLV|") })
+        assertFalse(server.spaces.values.single().values.any { "A secret show" in it.data.toString() })
+        b.takeKit()
+        assertTrue(db.files.keys.any { it.startsWith("space-") })
+        assertFalse(b.openSpace("wrong-one")); assertNull(b.space)
+        assertTrue(b.openSpace("hunter22")); assertTrue(b.saved.library.any { it.key == secret.key })
+        b.lockSpace()
+        // One that holds nothing goes when it locks.
+        val before = da.files.count { it.key.startsWith("space-") && it.value.isNotEmpty() }
+        assertTrue(a.openSpace("another1", again = true)); a.lockSpace()
+        assertEquals(before, da.files.count { it.key.startsWith("space-") && it.value.isNotEmpty() })
+        // A backup without a password has nothing of it; one with, the space, sealed.
+        assertFalse("space-" in a.backup()); assertTrue(unlockBackup(a.backup("pw"), "pw")!!.contains("space-"))
+        // Switching profiles, or going back to choose one, locks it.
+        assertTrue(a.openSpace("hunter22")); a.askAgain(); delay(50); assertNull(a.space)
+        // Opened by searching for its password, once that is its way: not before, nor by another word; and the way stays when it locks.
+        assertFalse(a.openSpaceBySearch("hunter22"))
+        assertTrue(a.openSpace("hunter22")); a.setSpace(way = SpaceWay.Search); a.lockSpace()
+        assertEquals(SpaceWay.Search, a.spaceWay)
+        assertFalse(a.openSpaceBySearch("frieren")); assertNull(a.space)
+        assertTrue(a.openSpaceBySearch("hunter22")); assertNotNull(a.space); a.lockSpace()
+        // One with nothing in it yet, but its way in chosen: kept, and opened by that way.
+        assertTrue(b.openSpace("emptyone", again = true)); b.setSpace(way = SpaceWay.Search); b.lockSpace()
+        assertTrue(b.openSpaceBySearch("emptyone")); b.lockSpace()
+        // Pausing what plays when the app is left: on at first, and kept turned off once turned off (in its sealed file).
+        assertTrue(b.openSpace("emptyone")); assertTrue(b.pausesAway); b.setSpace(pauseAway = false); b.lockSpace(); assertFalse(b.pausesAway)
+        assertTrue(b.openSpace("emptyone")); assertFalse(b.pausesAway); b.lockSpace()
+    }
+    /** A private space's extension files are sealed while it is locked, named so they say nothing, and opened with it; its downloads
+     *  are listed only inside it, their list sealed and kept here (not synced); taken away with the space. */
+    @Test fun spaceFiles() = runBlocking<Unit> {
+        val server = Server(); val (a, da) = device(server)
+        assertTrue(a.openSpace("hunter22", again = true)); val id = a.space!!.file.id
+        a.toggleInstall(PluginInfo("Hentai Haven", "HentaiHaven", "https://x/hen"), list).join()
+        val path = a.saved.installed.single { it.info.url == "https://x/hen" }.path
+        assertFalse("Hentai" in path); assertTrue(Regex("/disk/plugins/sp[0-9a-f]{16}\\.cs3").matches(path))
+        // A download inside: listed there, its file as any download's.
+        val dl = Download("d1", t, "Ep 1", 1, 1, "x", state = Saved2.Done, dir = "/disk/dl/d1", path = "/disk/dl/d1/A drama S01E01.mp4")
+        a.downloads.enter(id, listOf(dl)); assertEquals(listOf("d1"), a.downloads.all.map { it.id })
+        a.lockSpace()
+        // Locked: no extension file to read, only a sealed one whose name and bytes say nothing; no download listed, nor in downloads.json.
+        assertFalse(da.fileThere(path))
+        val sealed = da.disk.keys.filter { it.endsWith(".slp") }; assertEquals(1, sealed.size)
+        assertFalse("PLUGIN" in da.disk[sealed[0]]!!.decodeToString(throwOnInvalidSequence = false))
+        assertTrue(a.downloads.all.isEmpty()); assertFalse("A drama" in da.files["downloads.json"].orEmpty())
+        assertTrue(da.files.filterKeys { it.startsWith("space-") }.values.none { "A drama" in it || "Hentai" in it })
+        // Opened: the file as it was, and the download.
+        assertFalse(SpacePictures.hushed)
+        assertTrue(a.openSpace("hunter22")); assertEquals("PLUGIN https://x/hen", da.disk[path]!!.decodeToString())
+        // While open: pictures not written to disk, and no watch party.
+        assertTrue(SpacePictures.hushed); assertEquals(tr("Not in the private space: lock it first"), a.party.start("A", 0))
+        assertEquals(listOf("d1"), a.downloads.all.map { it.id })
+        // Taken away: its extension's files and its downloads go with it.
+        da.disk["/disk/dl/d1/A drama S01E01.mp4"] = byteArrayOf(1)
+        a.removeSpace(); delay(50)
+        assertFalse(da.fileThere(path)); assertTrue(da.disk.keys.none { it.endsWith(".slp") }); assertTrue(da.disk.keys.none { it.startsWith("/disk/dl/") })
+        assertTrue(a.openSpace("hunter22", again = true)); assertTrue(a.downloads.all.isEmpty()); a.lockSpace(); assertFalse(SpacePictures.hushed)
+    }
+
+    /** In a private space: its extensions' settings are its own (gone from the engine when it locks, back when it opens, never synced), watch time isn't counted, and a forgotten password takes the profile's spaces away unopened. */
+    @Test fun spaceKeepsItsOwn() = runBlocking<Unit> {
+        val server = Server(); val (a, da) = device(server); val (b, db) = device(server)
+        assertNull(a.sync.create()); assertNull(b.sync.join(a.sync.state.code!!))
+        assertTrue(a.openSpace("hunter22", again = true))
+        a.toggleInstall(PluginInfo("Hentai Haven", "HentaiHaven", "https://x/hen"), list).join()
+        val i = a.saved.installed.single { it.info.url == "https://x/hen" }
+        a.openSettings(i).join(); da.prefs["HentaiHaven"] = mapOf("quality" to "s:1080"); da.onSettingsClosed!!.invoke(i.path); delay(50)
+        val watched = a.saved.watched; a.addWatched(60_000); assertEquals(watched, a.saved.watched)
+        a.lockSpace(); assertNull(da.prefs["HentaiHaven"]?.get("quality"))
+        a.sync.run(); b.sync.run(); b.takeKit(); assertNull(db.prefs["HentaiHaven"])
+        assertTrue(a.openSpace("hunter22")); assertEquals("s:1080", da.prefs["HentaiHaven"]!!["quality"]); a.lockSpace()
+        // Out of it, time counts again.
+        a.addWatched(60_000); assertTrue(a.saved.watched.values.sum() >= 60_000)
+        // Forgotten: gone, and the password makes a new, empty one.
+        a.forgetSpaces(); delay(50)
+        assertFalse(a.openSpace("hunter22")); assertTrue(a.openSpace("hunter22", again = true)); assertTrue(a.saved.installed.none { it.info.url == "https://x/hen" }); a.lockSpace()
+    }
+    /** A TMDB sign-in goes with the profile's other sign-ins, and is read there with its account's number. */
+    @Test fun tmdbSignIn() = runBlocking<Unit> {
+        val server = Server(); val (a, da) = device(server); val (b, db) = device(server)
+        da.secrets["trackers-main"] = """{"Tmdb":{"token":"S1","user":"42"}}"""
+        assertNull(a.sync.create()); assertNull(b.sync.join(a.sync.state.code!!)); b.takeKit()
+        b.trackers.load(); assertEquals("42", b.trackers.logins.getValue(Tracker.Tmdb).user); assertEquals("S1", b.trackers.logins.getValue(Tracker.Tmdb).token)
+        val back = parseBackup(unlockBackup(a.backup("pw"), "pw")!!)!!; assertEquals(da.secrets["trackers-main"], back.secrets["trackers-main"])
     }
 }

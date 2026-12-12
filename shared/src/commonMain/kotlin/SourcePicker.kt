@@ -24,6 +24,11 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.foundation.hoverable
+import androidx.compose.foundation.interaction.collectIsHoveredAsState
+import androidx.compose.ui.unit.sp
 
 private val languages = mapOf(
     "zh" to "中文 Chinese", "en" to "English", "ko" to "한국어 Korean", "ja" to "日本語 Japanese", "th" to "ไทย Thai", "vi" to "Tiếng Việt",
@@ -70,7 +75,8 @@ fun SourcePill(nav: Nav, modifier: Modifier = Modifier, glass: Boolean = false) 
     val open = !glass || named
     val end by animateDpAsState(if (open) (if (glass) 12.dp else 16.dp) else 8.dp, tween(if (open) 420 else 280, easing = FastOutSlowInEasing))
     Row(
-        modifier.pressable(22.dp) { nav.push(Screen.PickSource) }.then(if (glass) Modifier.glassy(shape) else Modifier.background(Ink.raised, shape)).height(44.dp).padding(start = 8.dp, end = end),
+        // Held for 3 seconds, where that is how the profile's private space opens: its password box.
+        modifier.held(on = store.spaceWay == SpaceWay.Hold && store.space == null) { nav.spaceAsk = false }.pressable(22.dp) { nav.push(Screen.PickSource) }.then(if (glass) Modifier.glassy(shape) else Modifier.background(Ink.raised, shape)).height(44.dp).padding(start = 8.dp, end = end),
         Arrangement.Start, Alignment.CenterVertically,
     ) {
         Logo(s.iconUrl, s.name, 28.dp)
@@ -94,12 +100,16 @@ fun SourcePicker(nav: Nav) {
     // The category's own: those shown in it, in the person's order; and those that could be and were taken out.
     val media = store.prefs.mediaNow
     val all = store.mediaSources
-    val hidden = store.prefs.hiddenIn(store.homeSources, media)
-    val pinned = store.prefs.mediaOrder[media.name].orEmpty()
+    // Without categories, every source, as it comes.
+    val split = store.prefs.categories
+    val hidden = if (split) store.prefs.hiddenIn(store.homeSources, media) else emptyList()
+    val pinned = if (split) store.prefs.mediaOrder[media.name].orEmpty() else emptyList()
     val typed = remember { androidx.compose.foundation.text.input.TextFieldState() }
     val query = typed.text.toString()
     var kind by remember { mutableStateOf<String?>(null) }
     var language by remember { mutableStateOf<String?>(null) }
+    // Those hidden here stay folded away until asked for.
+    var showHidden by remember { mutableStateOf(false) }
     val codes = remember(all) { all.groupingBy(::languageOf).eachCount().entries.sortedByDescending { it.value }.map { it.key } }
     val present = remember(all) { kinds.map { it.first }.filter { k -> all.any { k in kindsOf(it) } } }
     val groups = remember(all, query, kind, language, pinned) {
@@ -124,59 +134,81 @@ fun SourcePicker(nav: Nav) {
         }
         Column(Modifier.fillMaxSize().padding(top = 28.dp)) {
             val search = @Composable { m: Modifier -> Field(typed, tr("Find a source"), m, ImeAction.Search) {} }
-            if (wide) Row(Modifier.fillMaxWidth().padding(horizontal = edge), Arrangement.SpaceBetween, Alignment.CenterVertically) {
-                PageName(tr("Sources"), nav); search(Modifier.width(320.dp))
-            } else Column(Modifier.padding(horizontal = edge)) { PageName(tr("Sources"), nav, Modifier.padding(bottom = 14.dp)); search(Modifier.fillMaxWidth()) }
+            // Which category these are for, in its colour, and how many: beneath the name.
+            val about = @Composable { m: Modifier -> Row(m, Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
+                if (split) HueTile(media.icon, media.color, 24.dp)
+                Txt(if (split) media.label + "  ·  " + counted(all.size, "source") else counted(all.size, "source"), type.small, Modifier.weight(1f, fill = false), 2)
+            } }
+            if (wide) Row(Modifier.fillMaxWidth().padding(horizontal = edge), Arrangement.spacedBy(20.dp), Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) { PageName(tr("Sources"), nav); about(Modifier.padding(start = 2.dp, top = 8.dp)) }
+                search(Modifier.width(320.dp))
+            } else Column(Modifier.padding(horizontal = edge)) { PageName(tr("Sources"), nav); about(Modifier.padding(start = 2.dp, top = 6.dp, bottom = 14.dp)); search(Modifier.fillMaxWidth()) }
             Margins(edge, edge) { val drag = rememberLazyListState(); LazyRow(state = drag, modifier = Modifier.mouseDrags(drag).padding(top = 16.dp, bottom = 8.dp).focusGroup(), contentPadding = PaddingValues(horizontal = edge), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                item { Chip(tr("All"), kind == null && language == null) { kind = null; language = null } }
-                items(present) { k -> Chip(tr(k), kind == k) { kind = if (kind == k) null else k } }
+                item { Chip(tr("All"), kind == null && language == null, count = all.size) { kind = null; language = null } }
+                items(present) { k -> Chip(tr(k), kind == k, count = all.count { k in kindsOf(it) }) { kind = if (kind == k) null else k } }
                 if (codes.size > 1) {
                     item { Box(Modifier.padding(horizontal = 4.dp, vertical = 6.dp).size(1.dp, 24.dp).background(Ink.line)) }
-                    items(codes) { c -> Chip(languageName(c), language == c) { language = if (language == c) null else c } }
+                    items(codes) { c -> Chip(languageName(c), language == c, count = all.count { languageOf(it) == c }) { language = if (language == c) null else c } }
                 }
             } }
             // Those found not working (as they were used, or checked), asked about together: as on Check sources.
             LaunchedEffect(Unit) { store.readChecks() }
             val broken = all.filter { x -> store.checks[x.id]?.let { it.health == Store.Health.Broken && !it.running } == true }
             if (broken.isNotEmpty()) {
-                val said = @Composable { m: Modifier -> Column(m) {
-                    Txt(tr("{1} not working", counted(broken.size, "source")), type.label)
-                    Txt(tr("They are left out when other sources are looked in. Remove them to keep only those that work."), type.small, Modifier.padding(top = 2.dp), 4)
+                val said = @Composable { m: Modifier -> Row(m, Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
+                    HueTile(Icons.info, Ink.chili, if (wide) 40.dp else 34.dp)
+                    Column(Modifier.weight(1f)) {
+                        Txt(tr("{1} not working", counted(broken.size, "source")), type.label)
+                        Txt(tr("They are left out when other sources are looked in. Remove them to keep only those that work."), type.small, Modifier.padding(top = 2.dp), 4)
+                    }
                 } }
-                val remove = @Composable { Button(tr("Remove them"), Icons.bin) { askRemoval(broken, store, nav) } }
-                val card = Modifier.padding(start = edge, end = edge, top = 4.dp, bottom = 6.dp).fillMaxWidth().background(Ink.raised, RoundedCornerShape(12.dp)).padding(12.dp)
-                if (wide) Row(card, Arrangement.spacedBy(12.dp), Alignment.CenterVertically) { said(Modifier.weight(1f)); remove() }
-                else Column(card, Arrangement.spacedBy(8.dp)) { said(Modifier); remove() }
+                val remove = @Composable { m: Modifier -> Button(tr("Remove them"), Icons.bin, Look.Danger, m) { askRemoval(broken, store, nav) } }
+                val shape = RoundedCornerShape(16.dp)
+                val card = Modifier.padding(start = edge, end = edge, top = 4.dp, bottom = 6.dp).fillMaxWidth().background(Ink.chili.copy(alpha = if (Ink.light) .08f else .1f), shape)
+                    .border(1.dp, Ink.chili.copy(alpha = .28f), shape).padding(12.dp)
+                if (wide) Row(card, Arrangement.spacedBy(12.dp), Alignment.CenterVertically) { said(Modifier.weight(1f)); remove(Modifier) }
+                else Column(card, Arrangement.spacedBy(10.dp)) { said(Modifier); remove(Modifier.fillMaxWidth()) }
             }
             val twins = store.twins
             if (groups.isEmpty()) Txt(tr("No source matches."), type.body, Modifier.padding(horizontal = edge, vertical = 20.dp))
             Margins(24.dp, 64.dp) { LazyColumn(Modifier.weight(1f).fillMaxWidth().scrollBar(list), list, PaddingValues(edge, 10.dp, edge, 40.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 for (g in groups) {
                     if (g.language != null) item(key = "lang:${g.language}", contentType = 0) {
-                        Row(Modifier.padding(top = 12.dp, bottom = 2.dp), Arrangement.spacedBy(10.dp), Alignment.CenterVertically) { Txt(languageName(g.language), type.row); Txt("${g.sources.size}", type.small) }
+                        Row(Modifier.padding(top = 12.dp, bottom = 2.dp), Arrangement.spacedBy(10.dp), Alignment.CenterVertically) { Txt(languageName(g.language), type.row); CountPill(g.sources.size) }
                     }
                     items(g.sources.chunked(columns), key = { it[0].id }, contentType = { 1 }) { line ->
                         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                             for (s in line) SourceCard(s, s.id == store.current?.id, Modifier.weight(1f).then(if (s.id == store.current?.id) Modifier.focusRequester(on) else Modifier),
-                                if (s in broken) tr("Not working") else if (s.id in twins) tr("Added twice") else null, onLong = { offerPlaces(s, media, store, nav) }) {
+                                if (s in broken) tr("Not working") else if (s.id in twins) tr("Added twice") else null, settingsOf(s, store, nav), onLong = { if (split) offerPlaces(s, media, store, nav) else offerChoices(s, store, nav) }) {
                                 nav.pop(); if (s.id != store.current?.id) { nav.banner = 0; nav.opened = null; nav.lead = null; nav.stage = true; nav.homeTop++; store.choose(s) }
                             }
                             repeat(columns - line.size) { Spacer(Modifier.weight(1f)) }
                         }
                     }
                 }
-                // Taken out of this category: a touch shows one here again.
+                // Taken out of this category: folded into one line until asked for (or found by a search); a touch shows one here again.
                 val away = hidden.filter { query.isBlank() || query.trim().lowercase() in it.name.lowercase() }
+                val unfolded = showHidden || query.isNotBlank()
                 if (away.isNotEmpty()) {
                     item(key = " hidden", contentType = 0) {
-                        Column(Modifier.padding(top = 18.dp, bottom = 2.dp)) { Txt(tr("Hidden here"), type.row); Txt(tr("Touch one to show it here again"), type.small, Modifier.padding(top = 2.dp)) }
+                        Column(Modifier.padding(top = 18.dp, bottom = 2.dp)) {
+                            Row(Modifier.pressable(10.dp) { showHidden = !showHidden }.padding(vertical = 6.dp), Arrangement.spacedBy(10.dp), Alignment.CenterVertically) {
+                                Txt(tr("Hidden here"), type.row); CountPill(away.size)
+                                if (query.isBlank()) Txt(if (showHidden) tr("Hide") else tr("Show"), type.label.copy(color = Ink.pandan))
+                            }
+                            if (unfolded) Txt(tr("Touch one to show it here again"), type.small, Modifier.padding(top = 2.dp))
+                        }
                     }
-                    items(away.chunked(columns), key = { " h" + it[0].id }, contentType = { 1 }) { line ->
-                        Row(Modifier.graphicsLayer { alpha = .6f }, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                            for (s in line) SourceCard(s, false, Modifier.weight(1f), null, onLong = { offerPlaces(s, media, store, nav) }) { store.showIn(s, media, true) }
+                    if (unfolded) items(away.chunked(columns), key = { " h" + it[0].id }, contentType = { 1 }) { line ->
+                        Row(Modifier.graphicsLayer { alpha = .6f; compositingStrategy = androidx.compose.ui.graphics.CompositingStrategy.ModulateAlpha }, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            for (s in line) SourceCard(s, false, Modifier.weight(1f), null, null, onLong = { offerPlaces(s, media, store, nav) }) { store.showIn(s, media, true) }
                             repeat(columns - line.size) { Spacer(Modifier.weight(1f)) }
                         }
                     }
+                }
+                // A remote has no dots: it is told what holding OK does.
+                if (store.platform.keyed && all.isNotEmpty()) item(key = " hint", contentType = 2) {
+                    Txt(tr("Hold OK on a source for where it shows, its poster size and more"), type.small, Modifier.padding(top = 14.dp), 3)
                 }
             } }
         }
@@ -187,15 +219,43 @@ fun SourcePicker(nav: Nav) {
 private fun offerPlaces(s: Source, here: Media, store: Store, nav: Nav) {
     val now = store.prefs.mediaOf(s)
     val others = (s.mediaCan() - here).sortedBy { it.ordinal }
-    nav.sheet = Sheet(s.name, null, buildList {
-        for (m in others) add((if (m in now) tr("Hide in {1}", m.label) else tr("Also show in {1}", m.label)) to { store.showIn(s, m, m !in now) })
+    val size = store.prefs.posterSizes[s.id] ?: 100
+    // In groups, each with its picture: the other categories; here; its rows and settings; removing it.
+    val rows = buildList {
+        for (m in others) add(HeldChoice(if (m in now) tr("Hide in {1}", m.label) else tr("Also show in {1}", m.label), SheetMark(m.icon, m.color, 0)) { store.showIn(s, m, m !in now) })
         if (here in now) {
-            add(tr("Move to top") to { store.toTop(s, here) })
-            add(tr("Hide here") to { store.showIn(s, here, false) })
-        } else add(tr("Show it here") to { store.showIn(s, here, true) })
-        add(tr("Poster size") to { offerSize(s, store, nav) })
-        add(tr("Remove it") to { offerRemoval(s, store, nav) })
-    })
+            add(HeldChoice(tr("Move to top"), SheetMark(Icons.pin, Hue.green, 1)) { store.toTop(s, here) })
+            add(HeldChoice(tr("Hide here"), SheetMark(Icons.close, Hue.slate, 1)) { store.showIn(s, here, false) })
+        } else add(HeldChoice(tr("Show it here"), SheetMark(Icons.plus, Hue.green, 1)) { store.showIn(s, here, true) })
+        add(HeldChoice(tr("Poster size"), SheetMark(Icons.picture, Hue.blue, 1), if (size == 100) tr("As the others") else tr("{1}%", size)) { offerSize(s, store, nav) })
+        // The one on Home now: its rows, and Live TV and Keep watching among them, dragged into order.
+        if (store.current?.id == s.id) add(HeldChoice(tr("Home rows"), SheetMark(Icons.home, Hue.amber, 2)) { nav.push(Screen.Setting(Part.HomeRows)) })
+        // A Stremio add-on's rows, or a group's: their order, and which show.
+        s.addon?.takeIf { it != ADDON_STREAMS }?.let { k -> add(HeldChoice(tr("Arrange rows"), SheetMark(Icons.options, Hue.amber, 2)) { nav.push(Screen.Shelves(k)) }) }
+        settingsOf(s, store, nav)?.let { add(HeldChoice(tr("Its settings"), SheetMark(Icons.settings, Hue.slate, 2), run = it)) }
+        add(HeldChoice(tr("Remove it"), SheetMark(Icons.bin, Ink.chili, 3, danger = true)) { offerRemoval(s, store, nav) })
+    }
+    nav.sheet = choices(s.name, rows)
+}
+
+/** Held, without categories: its settings where it has them, and removing it. */
+private fun offerChoices(s: Source, store: Store, nav: Nav) {
+    nav.sheet = choices(s.name, listOfNotNull(
+        s.addon?.takeIf { it != ADDON_STREAMS }?.let { k -> HeldChoice(tr("Arrange rows"), SheetMark(Icons.options, Hue.amber, 0)) { nav.push(Screen.Shelves(k)) } },
+        settingsOf(s, store, nav)?.let { HeldChoice(tr("Its settings"), SheetMark(Icons.settings, Hue.slate, 0), run = it) },
+        HeldChoice(tr("Remove it"), SheetMark(Icons.bin, Ink.chili, 1, danger = true)) { offerRemoval(s, store, nav) },
+    ))
+}
+
+/** One of a source's choices: its words, its picture, what is set (Poster size's) at its end. */
+private class HeldChoice(val label: String, val mark: SheetMark, val aside: String? = null, val run: () -> Unit)
+private fun choices(title: String, rows: List<HeldChoice>) =
+    Sheet(title, null, rows.map { it.label to it.run }, marks = { rows.getOrNull(it)?.mark }, aside = { rows.getOrNull(it)?.aside })
+
+/** Its extension's own settings, a press away from Home, where it has them: a Mihon source's page of its own, else the extension's screen. */
+private fun settingsOf(s: Source, store: Store, nav: Nav): (() -> Unit)? {
+    val ext = store.saved.installed.firstOrNull { i -> i.sources.any { it.id == s.id } }?.takeIf { it.hasSettings } ?: return null
+    return { if (s.manga != null) nav.push(Screen.SourceSettings(ext.key).also { it.source = s.id }) else store.openSettings(ext) }
 }
 
 /** How big its posters are beside the others' ([Prefs.posterSizes]): a manga's smaller than a film's. */
@@ -206,36 +266,69 @@ private fun offerSize(s: Source, store: Store, nav: Nav) {
     }, posterSizes.indexOf(now).coerceAtLeast(0))
 }
 
-/** Held: it can be removed here, as in Settings. What goes is its extension (or add-on), so the other sources in it go too. */
+/**
+ * Held: it can be removed here, as in Settings, at once (the notice puts it back). What goes is its extension (or add-on), so
+ * the other sources in it go too: that alone is asked about first.
+ */
 private fun offerRemoval(s: Source, store: Store, nav: Nav) {
     val ext = store.saved.installed.firstOrNull { i -> i.sources.any { it.id == s.id } }
+    // A group of add-ons: only the group goes.
+    s.addon?.takeIf { it.startsWith(ADDON_GROUP) }?.let { k ->
+        nav.sheet = Sheet(tr("Delete {1}?", s.name), tr("Only the group goes. Its add-ons stay, each on Home on its own again."), listOf(tr("Keep it") to {}, tr("Delete it") to {
+            val wasOn = store.current?.id == s.id
+            store.deleteAddonGroup(k.removePrefix(ADDON_GROUP))
+            if (wasOn) { nav.banner = 0; nav.opened = null; nav.lead = null; nav.stage = true; nav.homeTop++ }
+        }))
+        return
+    }
     val addon = if (ext == null) s.addon?.let { a -> store.saved.addons.firstOrNull { it.base == a } } else null
     if (ext == null && addon == null) return
     val others = ext?.sources.orEmpty().map { it.name }.distinct().filter { it != s.name }
-    val note = if (ext != null && others.isNotEmpty()) tr("It comes in {1}, which is removed with {2}", ext.info.name, others.joinToString(", ")) else null
-    nav.sheet = Sheet(tr("Remove {1}?", s.name), note, listOf(tr("Keep it") to {}, tr("Remove it") to {
+    val remove = {
         val wasOn = store.current?.id == s.id || ext?.sources?.any { it.id == store.current?.id } == true
-        if (ext != null) store.forgetExtension(ext) else if (addon != null) store.removeAddon(addon)
+        if (ext != null) store.removeExtension(ext) else if (addon != null) store.removeAddon(addon)
         // Home starts again on whichever source is now first.
         if (wasOn) { nav.banner = 0; nav.opened = null; nav.lead = null; nav.stage = true; nav.homeTop++ }
-    }))
+    }
+    if (ext != null && others.isNotEmpty()) nav.sheet = Sheet(tr("Remove {1}?", s.name), tr("It comes in {1}, which is removed with {2}", ext.info.name, others.joinToString(", ")), listOf(tr("Keep it") to {}, tr("Remove it") to { remove(); Unit }))
+    else remove()
 }
 
 @Composable
-private fun SourceCard(s: Source, on: Boolean, modifier: Modifier, /** Not working, or there twice: said in red, with a bin. */ trouble: String?, onLong: () -> Unit, onClick: () -> Unit) {
-    val type = LocalType.current
+private fun SourceCard(s: Source, on: Boolean, modifier: Modifier, /** Not working, or there twice: said in red, with a bin. */ trouble: String?, /** Its extension's settings, where it has them: a key of its own. */ settings: (() -> Unit)?, onLong: () -> Unit, onClick: () -> Unit) {
+    val type = LocalType.current; val platform = LocalStore.current.platform
+    val shape = RoundedCornerShape(14.dp)
+    // What holding does, as a key of its own: always on a phone; on a computer under the mouse, or where the keys are on it; a
+    // remote holds OK, and is told so at the foot.
+    val more = trouble == null && !platform.isTv
+    val hover = remember { androidx.compose.foundation.interaction.MutableInteractionSource() }
+    val hovered by hover.collectIsHoveredAsState()
+    var inside by remember { mutableStateOf(false) }
+    val shown = platform.mobile || hovered || inside
     Row(
-        modifier.pressable(14.dp, onLong = onLong, onClick = onClick).background(if (on) Ink.line else Ink.raised, RoundedCornerShape(14.dp)).height(64.dp).padding(horizontal = 12.dp),
-        Arrangement.spacedBy(12.dp), Alignment.CenterVertically,
+        modifier.hoverable(hover).onFocusChanged { inside = it.hasFocus }.pressable(14.dp, onLong = onLong, onClick = onClick)
+            .then(if (on) Modifier.background(Brush.horizontalGradient(listOf(Ink.pandan.copy(alpha = if (Ink.light) .16f else .13f), Ink.raised)), shape).border(1.dp, Ink.pandan.copy(alpha = .4f), shape) else Modifier.background(Ink.raised, shape))
+            .height(64.dp).padding(start = 12.dp, end = 10.dp),
+        Arrangement.spacedBy(10.dp), Alignment.CenterVertically,
     ) {
         Logo(s.iconUrl, s.name, 40.dp)
-        Column(Modifier.weight(1f)) {
-            Txt(s.name, type.label)
-            if (trouble != null) Txt(trouble, type.small.copy(color = Ink.chili), Modifier.padding(top = 2.dp))
-            else kindsOf(s).takeIf { it.isNotEmpty() }?.let { Txt(it.joinToString(" · ") { k -> tr(k) }, type.small, Modifier.padding(top = 2.dp)) }
+        Column(Modifier.weight(1f).padding(start = 2.dp)) {
+            Txt(s.name, type.label, maxLines = 1)
+            if (trouble != null) Txt(trouble, type.small.copy(color = Ink.chili, fontWeight = androidx.compose.ui.text.font.FontWeight.Bold), Modifier.padding(top = 2.dp), 1)
+            else kindsOf(s).takeIf { it.isNotEmpty() }?.let { Txt(it.joinToString(" · ") { k -> tr(k) }, type.small, Modifier.padding(top = 2.dp), 1) }
         }
-        if (on) Icon(Icons.check, 18.dp, Ink.pandan)
-        // Removed from here as when held, asked first.
+        // The one in use: a filled mark.
+        if (on) Box(Modifier.size(22.dp).background(Ink.pandan, CircleShape), Alignment.Center) { Icon(Icons.check, 13.dp, Ink.on) }
+        if (settings != null) Box(Modifier.background(Ink.base, RoundedCornerShape(18.dp))) { PlayerKey(Icons.settings, tr("Its settings"), 36, Ink.ivory, settings) }
+        // Removed from here as when held.
         if (trouble != null) Box(Modifier.background(Ink.base, RoundedCornerShape(18.dp))) { PlayerKey(Icons.bin, tr("Remove it"), 36, Ink.ivory, onLong) }
+        // Its place kept while it is hidden, so that the name doesn't move under the mouse.
+        if (more) Box(Modifier.graphicsLayer { alpha = if (shown) 1f else 0f }.background(Ink.base, RoundedCornerShape(18.dp))) { PlayerKey(Icons.dots, tr("More"), 36, Ink.ivory, onLong) }
     }
+}
+
+/** How many, in a quiet pill beside a heading. */
+@Composable
+private fun CountPill(n: Int) = Box(Modifier.background(Ink.ivory.copy(alpha = .08f), RoundedCornerShape(10.dp)).padding(horizontal = 8.dp, vertical = 2.dp)) {
+    Txt("$n", LocalType.current.small.copy(fontSize = 11.sp, fontWeight = androidx.compose.ui.text.font.FontWeight.Bold), maxLines = 1)
 }

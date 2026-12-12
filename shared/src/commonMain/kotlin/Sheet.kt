@@ -4,6 +4,7 @@ import androidx.compose.foundation.background
 import androidx.compose.ui.draw.clip
 import androidx.compose.foundation.border
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.animation.core.animateFloat
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.CornerRadius
@@ -11,6 +12,7 @@ import androidx.compose.ui.draw.drawBehind
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.focusable
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -59,7 +61,9 @@ fun BoxScope.SheetPanel(sheet: Sheet, nav: Nav, slide: Modifier) {
     fun backTo() = if (heldAt >= 0 && runCatching { again.requestFocus() }.getOrDefault(false)) true else runCatching { first.requestFocus() }.getOrDefault(false)
     fun unhold() { opened = null; about = false }
     // A long list of streams narrowed: what it is narrowed to, and the panel of filters open in its place.
-    var pick by remember(sheet) { mutableStateOf(StreamPick()) }
+    // Those wanted in Settings (Player → Streams) to begin with.
+    val wanted = remember(sheet) { mineOf(store.prefs) }
+    var pick by remember(sheet) { mutableStateOf(StreamPick(mine = wanted)) }
     var filtering by remember(sheet) { mutableStateOf(false) }
     val filtersFirst = remember { FocusRequester() }
     // Each row read once, as they come: a source that answers late adds to them.
@@ -71,10 +75,14 @@ fun BoxScope.SheetPanel(sheet: Sheet, nav: Nav, slide: Modifier) {
         read.toList()
     }
     val streamsIn = remember(lines) { lines.count { it.stream } }
-    val faces = remember(lines) { lines.map { it.face } }
+    val named = remember(lines) { lines.map { it.face } }
+    // A size found out after the list was read, where its name says none.
+    val faces = if (sheet.aside == null) named else named.mapIndexed { i, f -> if (f.size != null) f else sheet.aside.invoke(i)?.let { f.copy(size = it) } ?: f }
     // Narrowed where there are enough to look through, and their streams are known.
     val barred = sheet.stream != null && streamsIn >= STREAMS_TO_NARROW
-    val groups = remember(lines, pick, barred) { arranged(lines, if (barred) pick else StreamPick()) }
+    // Where none of them is one wanted, all are shown: the wanted only put first.
+    val shown = remember(lines, pick) { pick.mine?.takeIf { m -> m.hide && lines.none { it.stream && m.fits(it) } }?.let { pick.copy(mine = it.copy(hide = false)) } ?: pick }
+    val groups = remember(lines, shown, barred) { arranged(lines, if (barred) shown else StreamPick(mine = shown.mine)) }
     store.platform.BackHandler(here) { if (about) about = false else if (opened != null) unhold() else if (filtering) { filtering = false } else close() }
     // The panel open, a remote starts on its first choice; closed, back on the list.
     val wasFiltering = remember(sheet) { booleanArrayOf(false) }
@@ -90,19 +98,56 @@ fun BoxScope.SheetPanel(sheet: Sheet, nav: Nav, slide: Modifier) {
     // A page that finishes loading beneath it takes the focus for itself: it comes back here.
     var has by remember { mutableStateOf(false) }
     if (store.platform.keys) LaunchedEffect(sheet, has, here) { while (!has && here) { kotlinx.coroutines.delay(120); backTo() } }
-    val line = @Composable { i: Int ->
+    // A choice of one (a setting) shows a mark before each, the one set filled in; a list of things to do doesn't.
+    val choosing = sheet.chosen >= 0
+    val line = @Composable { i: Int, at: Int, of: Int, before: Int?, after: Int? ->
         val (label, run) = sheet.actions[i]
+        val set = i == sheet.chosen
+        // Marked rows are cards of their own groups, a gap between them.
+        val mark = sheet.marks?.invoke(i)
+        val starts = if (sheet.marks == null) at == 0 else before == null || sheet.marks.invoke(before)?.group != mark?.group
+        val stops = if (sheet.marks == null) at == of - 1 else after == null || sheet.marks.invoke(after)?.group != mark?.group
+        val end = when { starts && stops -> End.Only; starts -> End.First; stops -> End.Last; else -> End.Middle }
         Row(
-            Modifier.fillMaxWidth().then(if (i == sheet.chosen.coerceAtLeast(0)) Modifier.focusRequester(first) else Modifier).pressable(14.dp) { if (nav.sheet == sheet) { close(); run() } }
-                .background(Ink.line, RoundedCornerShape(14.dp)).padding(16.dp), Arrangement.SpaceBetween, Alignment.CenterVertically,
-        ) { Txt(label, type.label, Modifier.weight(1f), 2); if (i == sheet.chosen) Icon(Icons.check, 16.dp, Ink.pandan) }
+            Modifier.fillMaxWidth().padding(top = if (sheet.marks != null && starts && at > 0) 10.dp else 0.dp).then(if (i == sheet.chosen.coerceAtLeast(0)) Modifier.focusRequester(first) else Modifier).overNeighboursWhenLit().parted(end.after, if (mark != null) 58.dp else 16.dp)
+                .pressable(14.dp, inside = end.ring) { if (nav.sheet == sheet) { close(); run() } }
+                .background(if (set) Ink.pandan.copy(alpha = if (Ink.light) .12f else .08f) else if (mark != null) groupCard() else Ink.raised, end.shape).padding(horizontal = 16.dp, vertical = 14.dp),
+            Arrangement.spacedBy(12.dp), Alignment.CenterVertically,
+        ) {
+            if (mark != null) HueTile(mark.icon, mark.hue, 30.dp)
+            if (choosing) Box(Modifier.size(20.dp).then(if (set) Modifier.background(Ink.pandan, androidx.compose.foundation.shape.CircleShape) else Modifier.border(2.dp, Ink.mute.copy(alpha = .6f), androidx.compose.foundation.shape.CircleShape)), Alignment.Center) {
+                if (set) Icon(Icons.check, 12.dp, Ink.on)
+            }
+            Txt(label, type.label.copy(fontWeight = if (set || mark != null) FontWeight.Bold else FontWeight.Medium, color = if (mark?.danger == true) Ink.chili else if (set) Ink.ivory else Ink.ivory.copy(alpha = .92f)), Modifier.weight(1f), 2)
+            sheet.aside?.invoke(i)?.let { Txt(it, type.small, maxLines = 2) }
+        }
     }
-    Drawer(::close, slide, if (sheet.notes != null) 420.dp else 340.dp, fit = true, modifier = Modifier.padding(bottom = 24.dp).onPreviewKeyEvent { k ->
+    // A question with a few answers: each a button, the first lit, rather than rows of a list.
+    val asking = sheet.looks != null || !choosing && !sheet.streams && sheet.find == null && sheet.coming == null && sheet.actions.size in 1..3 && (sheet.note != null || sheet.notes != null)
+    val answers = @Composable {
+        Column(Modifier.fillMaxWidth().padding(horizontal = 24.dp).padding(top = 10.dp), Arrangement.spacedBy(8.dp)) {
+            sheet.actions.forEachIndexed { i, (label, run) ->
+                val look = sheet.looks?.invoke(i) ?: if (i == 0) Look.Primary else Look.Plain
+                val main = look == Look.Primary
+                val ink = when (look) { Look.Primary -> Ink.on; Look.Danger -> Ink.chili; else -> Ink.ivory }
+                Box(Modifier.fillMaxWidth().then(if (i == 0) Modifier.focusRequester(first) else Modifier).pressable(14.dp, ring = if (main) Ink.ivory else Ink.pandan) { if (nav.sheet == sheet) { close(); run() } }
+                    .background(when (look) { Look.Primary -> Ink.pandan; Look.Danger, Look.Quiet -> Color.Transparent; Look.Plain -> Ink.line }, RoundedCornerShape(14.dp)).padding(15.dp), Alignment.Center) {
+                    val aside = sheet.aside?.invoke(i)
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        Txt(label, type.label.copy(color = ink, fontWeight = if (main || look == Look.Danger) FontWeight.Bold else FontWeight.SemiBold), maxLines = 2)
+                        if (aside != null) Txt(aside, type.small.copy(color = ink.copy(alpha = .8f)), maxLines = 2)
+                    }
+                }
+            }
+        }
+    }
+    // Streams' rows have their badges side by side, and a file's name on a line or two, as wide as most of the window allows.
+    Drawer(::close, slide, if (sheet.streams) 640.dp else if (sheet.notes != null) 420.dp else 340.dp, share = if (sheet.streams) .62f else 1f, fit = true, modifier = Modifier.padding(bottom = 24.dp).onPreviewKeyEvent { k ->
         if (!held[0] || !k.isOk) false
         // Repeats come many times a second: after a gap it is a press of its own.
         else if (k.type == KeyEventType.KeyDown && last[0]?.let { it.elapsedNow().inWholeMilliseconds > 900 } == true) { held[0] = false; false }
         else { last[0] = kotlin.time.TimeSource.Monotonic.markNow(); if (k.type == KeyEventType.KeyUp) held[0] = false; true }
-    }.onFocusChanged { has = it.hasFocus }, arrangement = Arrangement.spacedBy(8.dp, Alignment.CenterVertically)) {
+    }.onFocusChanged { has = it.hasFocus }, arrangement = if (sheet.streams) Arrangement.spacedBy(8.dp) else Arrangement.spacedBy(8.dp, Alignment.CenterVertically)) {
         val h = opened
         if (h != null) {
             Row(Modifier.padding(horizontal = 18.dp), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
@@ -130,44 +175,63 @@ fun BoxScope.SheetPanel(sheet: Sheet, nav: Nav, slide: Modifier) {
             } }
         } else if (filtering) StreamFilters(lines, pick, filtersFirst, { pick = it }) { filtering = false }
         else {
-        // Filters beside the title, where the switch beneath can't push it out of sight.
-        Row(Modifier.fillMaxWidth().padding(horizontal = 24.dp), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
+        // What the streams are for: its picture, its whole name (never cut), its year or episode.
+        sheet.about?.let { t -> Row(Modifier.fillMaxWidth().padding(horizontal = 24.dp), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
+            Poster(t, 30.dp, 45.dp, radius = 6.dp)
+            Column(Modifier.weight(1f), Arrangement.spacedBy(2.dp)) {
+                Txt(t.name, type.label.copy(fontWeight = FontWeight.Bold), maxLines = 4)
+                sheet.aboutNote?.let { Txt(it, type.small, maxLines = 3) }
+            }
+        } }
+        val seeking = sheet.coming?.invoke() == true
+        // Filters beside the title, where the switch beneath can't push it out of sight. While streams are asked for, in its
+        // place, dimmed: nothing moves when it can be used.
+        // Its picture and its buttons scroll together: on a low window (a phone on its side) the last ones are still reached.
+        sheet.watched?.let { Column(Modifier.weight(1f, fill = false).verticalScroll(androidx.compose.foundation.rememberScrollState())) { WatchedHead(it, sheet.title, sheet.note); answers() } }
+        if (sheet.watched == null) Row(Modifier.fillMaxWidth().padding(horizontal = 24.dp), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
             Txt(sheet.title, type.title, Modifier.weight(1f), maxLines = 3)
             if (barred) FiltersKey(pick) { filtering = true }
+            else if (sheet.streams && sheet.stream != null && seeking) Box(Modifier.size(44.dp).background(Ink.line.copy(alpha = .5f), RoundedCornerShape(12.dp)), Alignment.Center) { Icon(Icons.options, 18.dp, Ink.ivory.copy(alpha = .35f)) }
         }
         if (sheet.notes != null) {
             NotesList(sheet.notes, Modifier.weight(1f, fill = false))
-            Column(Modifier.fillMaxWidth().padding(horizontal = 24.dp).padding(top = 6.dp), Arrangement.spacedBy(8.dp)) {
-                sheet.actions.forEachIndexed { i, (label, run) ->
-                    val main = i == 0
-                    Box(Modifier.fillMaxWidth().then(if (i == 0) Modifier.focusRequester(first) else Modifier).pressable(14.dp, ring = if (main) Ink.ivory else Ink.pandan) { if (nav.sheet == sheet) { close(); run() } }
-                        .background(if (main) Ink.pandan else Ink.line, RoundedCornerShape(14.dp)).padding(15.dp), Alignment.Center) {
-                        Txt(label, type.label.copy(color = if (main) Ink.on else Ink.ivory, fontWeight = if (main) FontWeight.Bold else FontWeight.SemiBold), maxLines = 2)
-                    }
-                }
-            }
+            answers()
         } else {
-        // Still asking: the blob beside it, as everywhere something is waited for.
-        sheet.note?.takeIf { sheet.coming?.invoke() != false }?.let { Row(Modifier.padding(horizontal = 24.dp), Arrangement.spacedBy(10.dp), Alignment.CenterVertically) {
+        // Still asking: the blob beside it, as everywhere something is waited for; streams say how many so far, and once all
+        // are in, how many from how many sources.
+        if (sheet.streams && sheet.coming != null) Row(Modifier.padding(horizontal = 24.dp), Arrangement.spacedBy(10.dp), Alignment.CenterVertically) {
+            if (seeking) Busy(width = 18.dp, blob = 18.dp) else if (streamsIn > 0) Box(Modifier.size(18.dp), Alignment.Center) { Icon(Icons.check, 14.dp, Ink.pandan) }
+            val from = remember(lines) { streamSources(lines).size }
+            val said = when { seeking && streamsIn == 0 -> sheet.note; seeking -> tr("{1} found, still asking", streamsIn); streamsIn == 0 -> null
+                from > 1 -> counted(streamsIn, "stream") + "  ·  " + counted(from, "source"); else -> counted(streamsIn, "stream") }
+            if (said != null) Txt(said, type.small, Modifier.weight(1f, fill = false), 3)
+        }
+        else sheet.note?.takeIf { sheet.watched == null && sheet.coming?.invoke() != false }?.let { Row(Modifier.padding(horizontal = 24.dp), Arrangement.spacedBy(10.dp), Alignment.CenterVertically) {
             if (sheet.coming != null) Busy(width = 18.dp, blob = 18.dp)
-            Txt(it, type.small, Modifier.weight(1f, fill = false), 4)
+            Txt(it, if (sheet.coming != null) type.small else type.body, Modifier.weight(1f, fill = false), 6)
         } }
-        // A remote has no dots to see: it is told what holding does, as everywhere holding does something.
-        if (sheet.streams && sheet.held != null && store.platform.keyed) Txt(tr("Hold OK on a stream to copy its link, play it in another app or see its details"), type.small, Modifier.padding(horizontal = 24.dp), 3)
+        // Nothing yet: the shapes of what comes, where it will be.
+        if (sheet.streams && sheet.stream != null && seeking && streamsIn == 0) StreamsComing()
         if (barred) {
-            val kept = keptOf(lines, pick)
+            val kept = keptOf(lines, shown)
             if (kept < streamsIn) Txt(tr("Streams shown: {1} of {2}", kept, streamsIn), type.small, Modifier.padding(horizontal = 24.dp), 2)
-            StreamBar(lines, pick, { pick = it })
+            StreamBar(lines, shown, wanted, { p -> pick = if (shown !== pick && p.mine == shown.mine) p.copy(mine = pick.mine) else p })
             if (kept == 0) Column(Modifier.fillMaxWidth().padding(24.dp), Arrangement.spacedBy(12.dp), Alignment.CenterHorizontally) {
                 Txt(tr("No stream is left with these filters"), type.small, maxLines = 3)
                 Box(Modifier.pressable(18.dp) { pick = StreamPick() }.background(Ink.line, RoundedCornerShape(18.dp)).padding(horizontal = 18.dp, vertical = 10.dp)) { Txt(tr("Clear all"), type.label) }
             }
         }
-        if (sheet.streams) StreamChoices(faces, groups, first, Modifier.weight(1f, fill = false), scrolled, heldAt, again, sheet.held?.let { of -> { i: Int -> of(i)?.let {
+        if (asking) { if (sheet.watched == null) answers() }
+        else if (sheet.streams) {
+            if (!(sheet.stream != null && seeking && streamsIn == 0)) StreamChoices(faces, groups, first, Modifier.weight(1f, fill = false), scrolled, heldAt, again, sheet.stream != null && seeking, sheet.held?.let { of -> { i: Int -> of(i)?.let {
             // Held with OK: letting go of it doesn't choose the first of its actions.
             if (nav.okAt != null) { held[0] = true; last[0] = nav.okAt }
             heldAt = i; opened = it
         } } }) { i -> if (nav.sheet == sheet) { close(); sheet.actions[i].second() } }
+            // A remote has no dots to see: it is told what holding does, as everywhere holding does something; at the foot, where
+            // it doesn't push the list down.
+            if (sheet.held != null && store.platform.keyed && streamsIn > 0) Txt(tr("Hold OK on a stream to copy its link, play it in another app or see its details"), type.small, Modifier.padding(horizontal = 24.dp), 3)
+        }
         else {
             // Narrowed as it is typed in: a number finds those with it, a word those named so.
             val asked = remember(sheet) { androidx.compose.foundation.text.input.TextFieldState() }
@@ -177,14 +241,17 @@ fun BoxScope.SheetPanel(sheet: Sheet, nav: Nav, slide: Modifier) {
                 shown.singleOrNull()?.let { i -> if (nav.sheet == sheet) { close(); sheet.actions[i].second() } }
             }
             if (sheet.find != null && shown.isEmpty()) Txt(tr("Nothing found"), type.small, Modifier.padding(horizontal = 24.dp, vertical = 10.dp))
-            Margins(60.dp, 60.dp) { val barred = rememberLazyListState((sheet.chosen - 2).coerceAtLeast(0)); LazyColumn(Modifier.weight(1f, fill = false).fillMaxWidth().scrollBar(barred), barred, PaddingValues(24.dp, 10.dp, 24.dp, 10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                items(shown.size, key = { shown[it] }) { line(shown[it]) }
+            Margins(60.dp, 60.dp) { val barred = rememberLazyListState((sheet.chosen - 2).coerceAtLeast(0)); LazyColumn(Modifier.weight(1f, fill = false).fillMaxWidth().scrollBar(barred), barred, PaddingValues(24.dp, 10.dp, 24.dp, 10.dp)) {
+                items(shown.size, key = { shown[it] }) { j -> line(shown[j], j, shown.size, shown.getOrNull(j - 1), shown.getOrNull(j + 1)) }
             } }
         }
         }
         }
     }
 }
+
+/** A row's picture in its colour, and its [group] (rows of one group are one card); [danger]: it takes something away, its words in red. */
+@Immutable data class SheetMark(val icon: androidx.compose.ui.graphics.vector.ImageVector, val hue: Color, val group: Int, val danger: Boolean = false)
 
 /** A new version's notes: what they begin with, then each part (New, Fixed) and its points, the name of each in bold. */
 @Composable
@@ -224,7 +291,7 @@ private fun NotesList(notes: ReleaseNotes, modifier: Modifier) {
  * of picture and file it is, and the rest of what it says. Every part of the name is in one of these, once.
  * Names of sources' streams aren't translated: none of this is either.
  */
-@Immutable data class StreamFace(val head: String, val size: String?, val tags: List<String>, val rest: List<String>, /** Its picture's height, 0 where it doesn't say. */ val height: Int = 0) {
+@Immutable data class StreamFace(val head: String, val size: String?, val tags: List<String>, val rest: List<String>, /** Its picture's height, 0 where it doesn't say. */ val height: Int = 0, /** Its name whole, as its source wrote it. */ val given: String = "") {
     /** Its height as it is said: 4K, 1080p. */
     val quality get() = heightName(height)
     /** Its size in bytes, roughly, to compare by: 0 where it doesn't say. */
@@ -234,6 +301,33 @@ private fun NotesList(notes: ReleaseNotes, modifier: Modifier) {
 fun heightName(h: Int) = when { h <= 0 -> null; h >= 4320 -> "8K"; h >= 2160 -> "4K"; else -> "${h}p" }
 
 private val sizeIn = Regex("""(?<![\w.])(\d{1,4}(?:[.,]\d{1,2})?)\s?(TB|GB|MB|TiB|GiB|MiB)(?![a-z])""", RegexOption.IGNORE_CASE)
+/** A group of marked rows' card: apart from the sheet behind it, which in most rooms is the colour rows are, so the groups showed as nothing. */
+@Composable
+private fun groupCard(): Color = if (Ink.light) Ink.base else Ink.base.copy(alpha = .55f)
+
+/** Where one stopped in a title, over its choices: its wide picture (a manga's or a novel's poster) with how far, its name and [note] beneath. */
+@Composable
+private fun WatchedHead(p: Progress, name: String, note: String?) {
+    val type = LocalType.current
+    BoxWithConstraints(Modifier.fillMaxWidth().padding(horizontal = 24.dp), contentAlignment = Alignment.TopCenter) {
+        val tall = p.title.read
+        val w = if (tall) 110.dp else minOf(maxWidth, 360.dp); val h = if (tall) 165.dp else w * .5625f
+        val part = if (p.durationMs > 0 && !p.caughtUp && p.title.type != "Live") (p.positionMs.toFloat() / p.durationMs).coerceIn(0f, 1f) else 0f
+        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            Box {
+                val order = if (tall) listOf(p.title.poster, p.art, p.backdrop) else listOf(p.backdrop, p.art, p.title.poster)
+                Poster(p.title, w, h, url = order.firstOrNull { it != null }, radius = 14.dp, or = order)
+                if (part > 0f) Box(Modifier.align(Alignment.BottomStart).padding(10.dp).size(w - 20.dp, 4.dp).drawBehind {
+                    val r = CornerRadius(size.height / 2)
+                    drawRoundRect(Color(0xB3000000), cornerRadius = r); drawRoundRect(Ink.pandan, size = Size(size.width * part, size.height), cornerRadius = r)
+                })
+            }
+            Txt(name, type.title.copy(fontSize = 19.sp, lineHeight = 24.sp, textAlign = androidx.compose.ui.text.style.TextAlign.Center), Modifier.padding(top = 12.dp), 3)
+            note?.let { Txt(it, type.small.copy(textAlign = androidx.compose.ui.text.style.TextAlign.Center), Modifier.padding(top = 3.dp), 2) }
+        }
+    }
+}
+
 /** What is said of the file and its sound, on its own between marks: a tag. */
 private val techWord = Regex("""(hls|m3u8|mkv|mp4|avi|webm|blu-?ray|bdrip|brrip|remux|web-?dl|web-?rip|web|hdtv|hdrip|dvdrip|10 ?-?bit|8 ?-?bit|12 ?-?bit|atmos|truehd|dts(-?hd)?( ?ma)?|dts-?x|ddp?\+? ?\d\.\d|dd\+|eac3|ac3|aac( ?\d\.\d)?|opus|flac|imax|sdr|hlg|multi|dual audio)""", RegexOption.IGNORE_CASE)
 
@@ -313,8 +407,8 @@ fun streamFace(given: String): StreamFace {
     val words = rest.firstOrNull()?.split(' ')?.filter { it.isNotEmpty() }.orEmpty()
     val file = words.filter { w -> w.count { it == '.' } >= 2 && w.length > 12 }
     val head = words.filter { w -> w !in file && key(w) !in tags.map(::key) }.joinToString(" ")
-    if (file.isEmpty() || head.isEmpty()) return StreamFace(rest.firstOrNull() ?: name.trim(), size, tags, rest.drop(1), height)
-    return StreamFace(head, size, tags, file + rest.drop(1), height)
+    if (file.isEmpty() || head.isEmpty()) return StreamFace(rest.firstOrNull() ?: name.trim(), size, tags, rest.drop(1), height, given.trim())
+    return StreamFace(head, size, tags, file + rest.drop(1), height, given.trim())
 }
 
 /**
@@ -323,8 +417,9 @@ fun streamFace(given: String): StreamFace {
  * beside the biggest of them all. Nothing is cut short. [first] is what a remote starts on.
  */
 @Composable
-fun StreamChoices(faces: List<StreamFace>, groups: List<StreamGroup>, first: FocusRequester, modifier: Modifier, state: androidx.compose.foundation.lazy.LazyListState, held: Int, again: FocusRequester, hold: ((Int) -> Unit)? = null, pick: (Int) -> Unit) {
+fun StreamChoices(faces: List<StreamFace>, groups: List<StreamGroup>, first: FocusRequester, modifier: Modifier, state: androidx.compose.foundation.lazy.LazyListState, held: Int, again: FocusRequester, /** More may come: the shape of one more at the end. */ more: Boolean, hold: ((Int) -> Unit)? = null, pick: (Int) -> Unit) {
     val type = LocalType.current
+    val whole = LocalStore.current.prefs.wholeStreamNames
     val biggest = faces.maxOfOrNull { it.bytes } ?: 0.0
     val top = groups.firstOrNull()?.rows?.firstOrNull()
     Margins(60.dp, 60.dp) { LazyColumn(modifier.fillMaxWidth().scrollBar(state), state, PaddingValues(24.dp, 0.dp, 24.dp, 10.dp)) {
@@ -337,33 +432,73 @@ fun StreamChoices(faces: List<StreamFace>, groups: List<StreamGroup>, first: Foc
             }
             item(key = "g" + g.key) {
                 Column(Modifier.fillMaxWidth().padding(top = if (g.name == null) 12.dp else 0.dp).clip(RoundedCornerShape(16.dp)).background(Ink.line)) {
-                    g.rows.forEachIndexed { n, i -> StreamRow(faces[i], biggest, n > 0, (if (i == top) Modifier.focusRequester(first) else Modifier).then(if (i == held) Modifier.focusRequester(again) else Modifier), hold?.let { { it(i) } }) { pick(i) } }
+                    g.rows.forEachIndexed { n, i -> StreamRow(faces[i], whole, biggest, n > 0, (if (i == top) Modifier.focusRequester(first) else Modifier).then(if (i == held) Modifier.focusRequester(again) else Modifier), hold?.let { { it(i) } }) { pick(i) } }
                 }
             }
         }
+        if (more) item(key = "more") { Column(Modifier.fillMaxWidth().padding(top = 12.dp).clip(RoundedCornerShape(16.dp)).background(Ink.line.copy(alpha = .6f))) { RowComing() } }
     } }
+}
+
+/** A gentle light passing over the shape of what is still to come; still with light graphics. */
+@Composable
+private fun Modifier.shining(shape: androidx.compose.ui.graphics.Shape = RoundedCornerShape(6.dp)): Modifier {
+    val base = Ink.ivory.copy(alpha = .07f); val lit = Ink.ivory.copy(alpha = .16f)
+    if (LocalStore.current.light) return background(base, shape)
+    val at by androidx.compose.animation.core.rememberInfiniteTransition().animateFloat(-1f, 2f, androidx.compose.animation.core.infiniteRepeatable(androidx.compose.animation.core.tween(1600, easing = androidx.compose.animation.core.LinearEasing)))
+    return clip(shape).drawBehind {
+        val x = at * size.width
+        drawRect(Brush.linearGradient(listOf(base, lit, base), Offset(x - size.width * .6f, 0f), Offset(x + size.width * .6f, 0f)))
+    }
+}
+
+/** One stream's shape: its name, a line of facts, its badges, its size. */
+@Composable
+private fun RowComing() = Row(Modifier.fillMaxWidth().padding(14.dp), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
+    Column(Modifier.weight(1f), Arrangement.spacedBy(8.dp)) {
+        Box(Modifier.fillMaxWidth(.4f).height(13.dp).shining())
+        Box(Modifier.fillMaxWidth(.75f).height(9.dp).shining())
+        Box(Modifier.fillMaxWidth(.55f).height(11.dp).shining())
+    }
+    Box(Modifier.width(56.dp).height(14.dp).shining())
+}
+
+/** Before any stream has come: the shapes of the tabs, the quality switch and a few streams, where they will be. */
+@Composable
+private fun ColumnScope.StreamsComing() {
+    Row(Modifier.padding(horizontal = 26.dp, vertical = 12.dp), Arrangement.spacedBy(18.dp)) { for (w in listOf(40, 84, 72, 96)) Box(Modifier.width(w.dp).height(14.dp).shining()) }
+    Box(Modifier.padding(horizontal = 24.dp).width(220.dp).height(40.dp).shining(RoundedCornerShape(12.dp)))
+    Column(Modifier.padding(horizontal = 24.dp).padding(top = 14.dp).fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(Ink.line.copy(alpha = .6f))) {
+        repeat(4) { n -> if (n > 0) Box(Modifier.fillMaxWidth().height(1.dp).background(Ink.panel)); RowComing() }
+    }
 }
 
 /** One stream: its name, all it says and what it is, and its size with how it stands to the biggest. */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun StreamRow(f: StreamFace, biggest: Double, ruled: Boolean, modifier: Modifier, onHold: (() -> Unit)?, onClick: () -> Unit) {
+private fun StreamRow(f: StreamFace, /** Its name as given, rather than tidied ([Prefs.wholeStreamNames]). */ whole: Boolean, biggest: Double, ruled: Boolean, modifier: Modifier, onHold: (() -> Unit)?, onClick: () -> Unit) {
     val type = LocalType.current; val rule = Ink.panel; val accent = Ink.pandan; val track = Ink.ivory.copy(alpha = .1f)
-    // A remote holds OK for them; a finger or a mouse has the dots too.
-    val dots = onHold != null && !LocalStore.current.platform.keyed
+    // A television's remote holds OK for them; a finger or a mouse has the dots too. A computer keeps them while its keys are
+    // used: the mouse is still at hand, and the row doesn't change its width under the arrows.
+    val dots = onHold != null && !LocalStore.current.platform.isTv
+    // The one a remote or the arrows are on: lit whole and ringed within, as the card around the rows would cut a ring outside
+    // it down to a line.
+    var lit by remember { mutableStateOf(false) }
+    val card = RoundedCornerShape(16.dp)
     Row(
-        modifier.fillMaxWidth().pressable(0.dp, onLong = onHold, onClick = onClick)
+        modifier.fillMaxWidth().onFocusChanged { lit = it.hasFocus }.then(if (lit) Modifier.background(accent.copy(alpha = if (Ink.light) .14f else .12f), card) else Modifier)
+            .pressable(0.dp, inside = card, onLong = onHold, onClick = onClick)
             .drawBehind { if (ruled) drawRect(rule, Offset.Zero, Size(size.width, 1.dp.toPx())) }
             .padding(start = 14.dp, end = 14.dp, top = 12.dp, bottom = 12.dp),
         Arrangement.spacedBy(12.dp), Alignment.CenterVertically,
     ) {
-        Column(Modifier.weight(1f), Arrangement.spacedBy(3.dp)) {
+        if (whole && f.given.isNotEmpty()) Txt(f.given, type.label.copy(fontSize = 14.5.sp, lineHeight = 20.sp), Modifier.weight(1f), maxLines = 12)
+        else Column(Modifier.weight(1f), Arrangement.spacedBy(3.dp)) {
             Txt(f.head, type.label.copy(fontSize = 14.5.sp, fontWeight = FontWeight.Bold, lineHeight = 19.sp), maxLines = 6)
-            if (f.rest.isNotEmpty()) Txt(f.rest.joinToString("  ·  "), type.small.copy(lineHeight = 16.sp), maxLines = 10)
-            val tags = f.tags.filter { it != f.quality }
-            if (tags.isNotEmpty()) FlowRow(Modifier.padding(top = 4.dp), horizontalArrangement = Arrangement.spacedBy(5.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                for (t in tags) StreamTag(t)
-            }
+            // What the badges don't say, in a line; then the badges.
+            val facts = remember(f) { factsOf(f) }; val badges = remember(f) { badgesOf(f) }
+            if (facts.isNotEmpty()) Txt(facts.joinToString("  ·  "), type.small.copy(lineHeight = 16.sp), maxLines = 10)
+            StreamBadges(badges, Modifier.padding(top = 5.dp))
         }
         if (f.size != null) Column(horizontalAlignment = Alignment.End) {
             Txt(f.size, type.label.copy(fontSize = 15.sp, fontWeight = FontWeight.Bold))
@@ -387,19 +522,6 @@ fun streamDetails(s: Stream): List<Pair<String, String>> = listOfNotNull(
     s.headers.takeIf { it.isNotEmpty() }?.let { h -> tr("Headers") to h.entries.joinToString("\n") { "${it.key}: ${it.value}" } },
     if (s.drm) tr("Protection") to tr("Copy protected") else null,
 )
-
-/** What a stream is, as its name says it: its light range coloured, its codec filled, its file and sound only outlined. */
-@Composable
-private fun StreamTag(t: String) {
-    val type = LocalType.current; val shape = RoundedCornerShape(5.dp)
-    val style = type.small.copy(fontSize = 10.5.sp, fontWeight = FontWeight.Bold, letterSpacing = .3.sp)
-    when {
-        t == "DV" -> Txt(t, style.copy(color = Ink.base), Modifier.background(Ink.ivory, shape).padding(horizontal = 6.dp, vertical = 2.dp))
-        t.startsWith("HDR") -> Txt(t, style.copy(color = Color(0xFF3A1D00)), Modifier.background(Brush.horizontalGradient(listOf(Color(0xFFF6D365), Color(0xFFFDA085))), shape).padding(horizontal = 6.dp, vertical = 2.dp))
-        techWord.matches(t) -> Txt(t, style.copy(color = Ink.mute), Modifier.border(1.dp, Ink.mute.copy(alpha = .45f), shape).padding(horizontal = 6.dp, vertical = 2.dp))
-        else -> Txt(t, style.copy(color = Ink.ivory), Modifier.background(Ink.ivory.copy(alpha = .1f), shape).padding(horizontal = 6.dp, vertical = 2.dp))
-    }
-}
 
 @Composable
 fun ListingScreen(s: Screen.Listing, nav: Nav) {

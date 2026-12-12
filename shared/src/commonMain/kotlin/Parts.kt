@@ -1,5 +1,7 @@
 package com.streamlah
 
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.graphics.drawscope.scale
 import kotlin.math.abs
 import kotlin.math.PI
@@ -35,6 +37,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.composed
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.focus.*
@@ -57,6 +60,7 @@ import androidx.compose.foundation.gestures.waitForUpOrCancellation
 import androidx.compose.foundation.gestures.verticalDrag
 import androidx.compose.animation.core.animateDecay
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.layout.onPlaced
 import androidx.compose.ui.layout.onGloballyPositioned
@@ -83,6 +87,10 @@ fun Modifier.pressable(radius: Dp = 10.dp, ring: Color = Ink.pandan, onFocus: ((
     // 0 plain, 1 hovered, 2 focused. Plain state rather than interaction flows: a row builds eight of these in one frame.
     val state = remember { mutableIntStateOf(0) }
     val store = LocalStore.current; val platform = store.platform; val tv = platform.isTv
+    // Easier to see: a ring twice as thick. A press felt: a click on a television, a key's buzz on a phone (VirtualKey: a text handle's tick was too faint to feel on many phones).
+    val thick = if (store.prefs.thickRing) 2f else 1f
+    val haptic = androidx.compose.ui.platform.LocalHapticFeedback.current
+    val pressed: () -> Unit = if (!store.prefs.feel) onClick else ({ if (tv) platform.click() else haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.VirtualKey); onClick() })
     val long by rememberUpdatedState(onLong)
     val me = remember { FocusRequester() }; val modes = androidx.compose.ui.platform.LocalInputModeManager.current
     // How it moves (see Motion.kt): pressed, it gives and springs back; a poster grows where it is pointed at. Drawn, never recomposed.
@@ -119,7 +127,8 @@ fun Modifier.pressable(radius: Dp = 10.dp, ring: Color = Ink.pandan, onFocus: ((
         drawContent()
         val now = state.intValue
         if (now == 1 && hoverRing || now == 2 && platform.keyed) {
-            val w = 3.dp.toPx(); val gap = 3.dp.toPx(); val color = if (now == 2) ring else ring.copy(alpha = .5f)
+            // Thick enough to be seen across a room on a TV; elsewhere a fine line, the same for the keys as for the mouse.
+            val w = (if (tv) 3.dp else 1.5.dp).toPx() * thick; val gap = (if (tv) 3.dp else 2.dp).toPx() + (thick - 1f) * 1.dp.toPx(); val color = if (now == 2) ring else ring.copy(alpha = .5f)
             if (inside != null) translate(w / 2, w / 2) { drawOutline(inside.createOutline(Size(size.width - w, size.height - w), layoutDirection, this), color, style = Stroke(w)) }
             else drawRoundRect(color, Offset(-gap, -gap), Size(size.width + gap * 2, size.height + gap * 2), CornerRadius(radius.toPx() + gap), Stroke(w))
         }
@@ -157,7 +166,7 @@ fun Modifier.pressable(radius: Dp = 10.dp, ring: Color = Ink.pandan, onFocus: ((
                 } }
             }
         })
-        .then(if (onLong == null) Modifier.clickable(null, indication = null, onClick = onClick) else Modifier.combinedClickable(null, indication = null, onLongClick = onLong, onClick = onClick))
+        .then(if (onLong == null) Modifier.clickable(null, indication = null, onClick = pressed) else Modifier.combinedClickable(null, indication = null, onLongClick = onLong, onClick = pressed))
 }
 
 /** A row with a mouse's way along it: dragged as a finger drags it, and an arrow at each end there is more at while the mouse is over it. */
@@ -230,24 +239,26 @@ private val arrivals = kotlinx.coroutines.sync.Mutex()
  * layer per card, which is most of a frame on a small box. Loading is read while drawing, so a picture arriving composes nothing.
  */
 @Composable
-fun Poster(t: Title, w: Dp, h: Dp, modifier: Modifier = Modifier, url: String? = t.poster, radius: Dp = 10.dp) {
+fun Poster(t: Title, w: Dp, h: Dp, modifier: Modifier = Modifier, url: String? = t.poster, radius: Dp = 10.dp, /** Tried in turn where [url] won't load (an episode's picture a site lacks: the title's). */ or: List<String?> = emptyList()) {
+    val tries = remember(url, or) { listOfNotNull(url).plus(or.filterNotNull()).distinct() }
     val context = LocalPlatformContext.current
     val density = LocalDensity.current
     // The picture, and the size it was fitted to.
     val shown = remember(url) { mutableStateOf<Pair<ShaderBrush, Size>?>(null) }
     val fade = remember(url) { mutableFloatStateOf(1f) }
     // No picture to be had (none given, or it wouldn't load twice): our own stands in, with the title's name.
-    val missing = remember(url) { mutableStateOf(url == null) }
+    val missing = remember(url) { mutableStateOf(tries.isEmpty()) }
     val store = LocalStore.current
     val pw = with(density) { w.toPx() }; val ph = with(density) { h.toPx() }
     // A window that grows or shrinks changes them, too.
-    LaunchedEffect(url, pw, ph) {
-        if (url == null) return@LaunchedEffect
+    LaunchedEffect(tries, pw, ph) {
+        if (tries.isEmpty()) return@LaunchedEffect
         if (shown.value != null) delay(180)
-        val request = ImageRequest.Builder(context).poster(t, url).size(pw.toInt(), ph.toInt()).scale(Scale.FILL).lean().build()
+        val requests = tries.map { ImageRequest.Builder(context).poster(t, it).size(pw.toInt(), ph.toInt()).scale(Scale.FILL).lean().build() }
+        suspend fun any() = requests.firstNotNullOfOrNull { SingletonImageLoader.get(context).execute(it) as? SuccessResult }
         // A site that turns away many pictures at once often gives one a moment later: one more try.
-        val result = SingletonImageLoader.get(context).execute(request) as? SuccessResult
-            ?: run { delay(3_000); SingletonImageLoader.get(context).execute(request) as? SuccessResult }
+        val result = any()
+            ?: run { delay(3_000); any() }
             ?: run { if (shown.value == null) missing.value = true; return@LaunchedEffect }
         missing.value = false
         val image = result.image
@@ -327,14 +338,14 @@ fun PosterCard(t: Title, w: Dp, modifier: Modifier = Modifier, progress: Float? 
     val grown = remember { androidx.compose.animation.core.Animatable(0f) }
     Column(modifier.arrives().width(w)) {
         Box(Modifier.onPlaced { at[0] = it }.graphicsLayer { alpha = if (lifter?.now?.token === at) 0f else 1f }
-            .focusRequester(back).pressable(onFocus = onFocus, onLong = hold, grows = true, grown = grown, onClick = onClick)) {
-            Poster(t, w, w * tall)
+            .focusRequester(back).pressable(prefs.corners.dp.dp, onFocus = onFocus, onLong = hold, grows = true, grown = grown, onClick = onClick)) {
+            Poster(t, w, w * tall, radius = prefs.corners.dp.dp)
             if (prefs.tags) {
                 dubTag(t.dub)?.let { Tag(it, Modifier.align(Alignment.TopStart)) }
                 qualityTag(t.quality)?.let { Tag(it, Modifier.align(Alignment.TopEnd), warn = "CAM" in it) }
             }
             if (names == Names.On) Txt(t.name, type.small.copy(color = Color.White), Modifier.align(Alignment.BottomStart).width(w).drawBehind {
-                drawRoundRect(Brush.verticalGradient(listOf(Color.Transparent, Color(0xE6000000))), Offset(0f, -18.dp.toPx()), Size(size.width, size.height + 18.dp.toPx()), CornerRadius(10.dp.toPx()))
+                drawRoundRect(Brush.verticalGradient(listOf(Color.Transparent, Color(0xE6000000))), Offset(0f, -18.dp.toPx()), Size(size.width, size.height + 18.dp.toPx()), CornerRadius(prefs.corners.dp.dp.toPx()))
             }.padding(start = 9.dp, end = 9.dp, top = 6.dp, bottom = 9.dp), 2)
             if (progress != null) Box(Modifier.align(Alignment.BottomStart).padding(8.dp).width(w - 16.dp).height(4.dp).drawWithContent {
                 val r = CornerRadius(size.height / 2)
@@ -352,16 +363,16 @@ fun PosterCard(t: Title, w: Dp, modifier: Modifier = Modifier, progress: Float? 
     }
 }
 
-enum class Look { Primary, Plain, Quiet }
+enum class Look { Primary, Plain, Quiet, /** What takes something away: its words in red. */ Danger }
 
 @Composable
 fun Button(text: String, icon: ImageVector? = null, look: Look = Look.Plain, modifier: Modifier = Modifier, enabled: Boolean = true, onLong: (() -> Unit)? = null, onClick: () -> Unit) {
     val type = LocalType.current
     // Disabled keeps the focus: a remote waiting on it is not thrown elsewhere when it wakes.
-    val fg = if (!enabled) Ink.mute else if (look == Look.Primary) Ink.on else Ink.ivory
+    val fg = if (!enabled) Ink.mute else if (look == Look.Primary) Ink.on else if (look == Look.Danger) Ink.chili else Ink.ivory
     Row(
         modifier.pressable(24.dp, if (look == Look.Primary) Ink.ivory else Ink.pandan, onLong = onLong?.let { l -> { if (enabled) l() } }, onClick = { if (enabled) onClick() })
-            .background(if (!enabled) Ink.line else when (look) { Look.Primary -> Ink.pandan; Look.Plain -> Ink.raised; Look.Quiet -> Color.Transparent }, RoundedCornerShape(24.dp))
+            .background(if (!enabled) Ink.line else when (look) { Look.Primary -> Ink.pandan; Look.Plain -> Ink.raised; Look.Quiet, Look.Danger -> Color.Transparent }, RoundedCornerShape(24.dp))
             .height(46.dp).padding(horizontal = 20.dp),
         Arrangement.spacedBy(9.dp, Alignment.CenterHorizontally), Alignment.CenterVertically,
     ) {
@@ -372,10 +383,11 @@ fun Button(text: String, icon: ImageVector? = null, look: Look = Look.Plain, mod
 
 /** Beside the page; on a phone held upright, up from its edge. */
 @Composable
-fun BoxScope.panel(width: Dp, tall: Float): Modifier = if (LocalWide.current) Modifier.align(Alignment.CenterEnd).fillMaxHeight().width(width) else Modifier.align(Alignment.BottomCenter).fillMaxWidth().fillMaxHeight(tall)
+fun BoxScope.panel(width: Dp, tall: Float): Modifier = if (LocalWide.current) Modifier.align(Alignment.CenterEnd).fillMaxHeight().width(width) else Modifier.align(Alignment.BottomCenter).fillMaxWidth().imePadding().fillMaxHeight(tall)
 
 /** How far [list]'s first thing has gone, between [from] and [to] of it: 0 to 1. */
-private fun gone(list: androidx.compose.foundation.lazy.LazyListState, from: Float, to: Float) = if (list.firstVisibleItemIndex > 0) 1f else ((list.firstVisibleItemScrollOffset - from) / (to - from)).coerceIn(0f, 1f)
+/** How far [list]'s first item is scrolled from [from] to [to] pixels, 0 to 1. */
+fun gone(list: androidx.compose.foundation.lazy.LazyListState, from: Float, to: Float) = if (list.firstVisibleItemIndex > 0) 1f else ((list.firstVisibleItemScrollOffset - from) / (to - from)).coerceIn(0f, 1f)
 /** Beneath what stays at the top: what scrolls goes dark there, the further the darker, and softly at its edge. */
 fun Modifier.headShade(list: androidx.compose.foundation.lazy.LazyListState, from: Dp, to: Dp) = drawBehind {
     val a = gone(list, from.toPx(), to.toPx())
@@ -383,11 +395,41 @@ fun Modifier.headShade(list: androidx.compose.foundation.lazy.LazyListState, fro
 }
 /** Goes as it is scrolled away. */
 fun Modifier.fadesAway(list: androidx.compose.foundation.lazy.LazyListState, by: Dp) = graphicsLayer { alpha = 1f - gone(list, 0f, by.toPx()) }
-/** What stays at the top of a list on a phone. Once it is dark, what lies beneath isn't pressed through it. */
+/**
+ * What stays at the top of a list on a phone, as the person chose ([TopBar]): dark once scrolled (Fades in), always dark
+ * (Always solid), away while scrolling down and back on the way up, or gone up with the page. Once it is dark, what lies
+ * beneath isn't pressed through it.
+ */
 @Composable
 fun HeadBar(list: androidx.compose.foundation.lazy.LazyListState, edge: Dp, content: @Composable RowScope.() -> Unit) {
-    val solid by remember(list) { derivedStateOf { list.firstVisibleItemIndex > 0 || list.firstVisibleItemScrollOffset > 300 } }
-    Row(Modifier.fillMaxWidth().headShade(list, 30.dp, 300.dp).then(if (solid) Modifier.pointerInput(Unit) { detectTapGestures { } } else Modifier).clearOfTop().padding(start = edge, end = edge, top = 10.dp, bottom = 6.dp), Arrangement.spacedBy(12.dp), Alignment.CenterVertically, content)
+    val how = LocalStore.current.prefs.topBar
+    val solid by remember(list, how) { derivedStateOf { how == TopBar.Fixed || how != TopBar.Scrolls && (list.firstVisibleItemIndex > 0 || list.firstVisibleItemScrollOffset > 300) } }
+    var tall by remember { mutableIntStateOf(0) }
+    // Hides: down a little puts it away, up a little brings it back; near the top it is always there.
+    val away = remember { androidx.compose.animation.core.Animatable(0f) }
+    if (how == TopBar.Hides) LaunchedEffect(list) {
+        var was = list.firstVisibleItemIndex to list.firstVisibleItemScrollOffset
+        snapshotFlow { list.firstVisibleItemIndex to list.firstVisibleItemScrollOffset }.collect { now ->
+            val down = now.first > was.first || now.first == was.first && now.second > was.second
+            val top = now.first == 0 && now.second < 200
+            val want = if (top || !down) 0f else 1f
+            if (want != away.targetValue) launch { away.animateTo(want, androidx.compose.animation.core.tween(220)) }
+            was = now
+        }
+    } else LaunchedEffect(Unit) { away.snapTo(0f) }
+    val shade = when (how) {
+        TopBar.Fixed -> Modifier.background(Ink.base.copy(alpha = .97f))
+        TopBar.Scrolls -> Modifier
+        else -> Modifier.headShade(list, 30.dp, 300.dp)
+    }
+    Row(Modifier.fillMaxWidth().onSizeChanged { tall = it.height }.graphicsLayer {
+            translationY = when (how) {
+                TopBar.Hides -> -away.value * tall
+                // With the page: as far up as the page has gone, and gone once its first part is.
+                TopBar.Scrolls -> if (list.firstVisibleItemIndex > 0) -tall.toFloat() else -minOf(list.firstVisibleItemScrollOffset.toFloat(), tall.toFloat())
+                else -> 0f
+            }
+        }.then(shade).then(if (solid) Modifier.pointerInput(Unit) { detectTapGestures { } } else Modifier).clearOfTop().padding(start = edge, end = edge, top = 10.dp, bottom = 6.dp), Arrangement.spacedBy(12.dp), Alignment.CenterVertically, content)
 }
 /** The way back, staying where it is over [list]; [end] (given its modifier) across from it, at its height. */
 @Composable
@@ -404,29 +446,31 @@ fun BackBar(nav: Nav, list: androidx.compose.foundation.lazy.LazyListState, end:
  *  there, it sat half off the glass, and was hard to press. */
 @Composable
 fun BackKey(nav: Nav, modifier: Modifier = Modifier, onBack: (() -> Unit)? = null) {
-    if (!LocalStore.current.platform.isTv) Box(modifier.windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Start)).pressable(20.dp) { onBack?.invoke() ?: nav.pop() }.size(40.dp).background(Ink.raised, RoundedCornerShape(20.dp)), Alignment.Center) { Icon(Icons.back, 18.dp, Ink.ivory) }
+    if (!LocalStore.current.platform.isTv) Box(modifier.windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Start)).semantics { contentDescription = tr("Back") }.pressable(20.dp) { onBack?.invoke() ?: nav.pop() }.size(40.dp).background(Ink.raised, RoundedCornerShape(20.dp)), Alignment.Center) { Icon(Icons.back, 18.dp, Ink.ivory) }
 }
 
 /** What a page is called, with the way back. */
 @Composable
 fun PageName(text: String, nav: Nav, modifier: Modifier = Modifier, onBack: (() -> Unit)? = null) =
-    Row(modifier, Arrangement.spacedBy(14.dp), Alignment.CenterVertically) { BackKey(nav, onBack = onBack); Txt(text, LocalType.current.hero, maxLines = 2) }
+    Row(modifier, Arrangement.spacedBy(14.dp), Alignment.CenterVertically) { if (!LocalPaned.current) BackKey(nav, onBack = onBack); Txt(text, LocalType.current.hero, maxLines = 2) }
 
 @Composable
-fun Chip(text: String, selected: Boolean, modifier: Modifier = Modifier, onLong: (() -> Unit)? = null, icon: ImageVector? = null, iconTint: Color? = null, onClick: () -> Unit) {
+fun Chip(text: String, selected: Boolean, modifier: Modifier = Modifier, onLong: (() -> Unit)? = null, icon: ImageVector? = null, iconTint: Color? = null, /** After the words: a list to open, one to take away. */ after: ImageVector? = null, /** How many it holds, quietly after its name. */ count: Int? = null, onClick: () -> Unit) {
     val type = LocalType.current
     Row(
-        modifier.pressable(18.dp, onLong = onLong, onClick = onClick).background(if (selected) Ink.ivory else Ink.raised, RoundedCornerShape(18.dp)).height(36.dp).padding(start = if (icon != null) 12.dp else 15.dp, end = 15.dp),
+        modifier.pressable(18.dp, onLong = onLong, onClick = onClick).background(if (selected) Ink.ivory else Ink.raised, RoundedCornerShape(18.dp)).height(36.dp).padding(start = if (icon != null) 12.dp else 15.dp, end = if (after != null) 11.dp else 15.dp),
         Arrangement.spacedBy(7.dp), Alignment.CenterVertically,
     ) {
         if (icon != null) Icon(icon, 15.dp, iconTint ?: if (selected) Ink.base else Ink.ivory)
         Txt(text, type.small.copy(color = if (selected) Ink.base else Ink.ivory))
+        if (count != null) Txt(count.toString(), type.small.copy(color = (if (selected) Ink.base else Ink.ivory).copy(alpha = .55f), fontSize = 11.sp))
+        if (after != null) Icon(after, 14.dp, (if (selected) Ink.base else Ink.ivory).copy(alpha = .7f))
     }
 }
 
 /** Enter opens the keyboard's action; up and down leave the field on a remote. */
 @Composable
-fun Field(text: TextFieldState, hint: String, modifier: Modifier = Modifier, action: ImeAction = ImeAction.Search, numeric: Boolean = false, most: Int = 5, hidden: Boolean = false, icon: ImageVector? = null, onClear: (() -> Unit)? = null, onPress: (() -> Unit)? = null, ground: Color = Ink.raised, /** Examples the empty field goes through after its hint, one at a time, as a ticker. */ ticker: List<String> = emptyList(),
+fun Field(text: TextFieldState, hint: String, modifier: Modifier = Modifier, action: ImeAction = ImeAction.Search, numeric: Boolean = false, most: Int = 5, hidden: Boolean = false, /** Hidden while it is typed in, too: a private space's password. */ secret: Boolean = false, icon: ImageVector? = null, onClear: (() -> Unit)? = null, onPress: (() -> Unit)? = null, ground: Color = Ink.raised, /** Examples the empty field goes through after its hint, one at a time, as a ticker. */ ticker: List<String> = emptyList(), /** Where it searches, a small tag at its end (a service's name). */ badge: String? = null,
     /** Where Down goes, where the next row's place isn't found by looking below (a row of chips that scrolls). */ down: FocusRequester? = null, onSubmit: () -> Unit) {
     val type = LocalType.current
     val focus = LocalFocusManager.current
@@ -463,7 +507,7 @@ fun Field(text: TextFieldState, hint: String, modifier: Modifier = Modifier, act
         },
         inputTransformation = if (numeric) InputTransformation.maxLength(most).then { if (!asCharSequence().all { it.isDigit() }) revertAllChanges() } else null,
         // Dots, but for while it is typed into.
-        outputTransformation = if (hidden && !on) OutputTransformation { replace(0, length, "•".repeat(length)) } else null,
+        outputTransformation = if (secret || hidden && !on) OutputTransformation { replace(0, length, "•".repeat(length)) } else null,
         textStyle = type.label.copy(fontSize = type.row.fontSize), lineLimits = TextFieldLineLimits.SingleLine, cursorBrush = SolidColor(Ink.pandan),
         keyboardOptions = KeyboardOptions(keyboardType = if (numeric) androidx.compose.ui.text.input.KeyboardType.Number else androidx.compose.ui.text.input.KeyboardType.Text, imeAction = action, showKeyboardOnFocus = !tv || wanted),
         onKeyboardAction = { keyboard?.hide(); onSubmit() },
@@ -474,6 +518,7 @@ fun Field(text: TextFieldState, hint: String, modifier: Modifier = Modifier, act
                     if (text.text.isEmpty()) { if (ticker.isEmpty()) Txt(hint, type.label.copy(color = Ink.mute)) else Ticker(listOf(hint) + ticker) }
                     inner()
                 }
+                if (badge != null) Txt(badge, type.small.copy(color = Ink.mute), Modifier.border(1.dp, Ink.line, RoundedCornerShape(10.dp)).padding(horizontal = 9.dp, vertical = 3.dp))
                 if (onClear != null && text.text.isNotEmpty()) Box(
                     Modifier.focusRequester(cross).onFocusChanged { onCross = it.isFocused; if (!it.isFocused) reach = false }.focusProperties { canFocus = reach }.pressable(18.dp) { me.requestFocus(); onClear() }.size(36.dp), Alignment.Center,
                 ) { Icon(Icons.close, 17.dp, Ink.mute) }
@@ -503,7 +548,7 @@ fun typeName(t: String) = when (t) {
 /** How wide a poster is: a computer is looked at from nearer than a TV, but its window is measured in more and smaller points. */
 @Composable
 fun cardWidth(row: Boolean = false, /** The one source whose titles these are, for its own size. */ source: String? = null): Dp =
-    (if (LocalStore.current.platform.hasWindow) (if (LocalWide.current) 180.dp else 136.dp) else if (row && !LocalWide.current) 118.dp else 112.dp) * (LocalStore.current.prefs.posterSize / 100f) * sourceScale(source)
+    (if (LocalStore.current.platform.hasWindow) (if (LocalWide.current) 180.dp else 136.dp) else if (row && !LocalWide.current) 118.dp else 112.dp) * (LocalStore.current.prefs.posterSize / 100f) * (if (LocalStore.current.prefs.compact) .9f else 1f) * sourceScale(source)
 
 /** How big a source's posters are beside the others' ([Prefs.posterSizes]). */
 @Composable
@@ -541,9 +586,11 @@ fun TitleRow(name: String, items: List<Title>, cardW: Dp, edge: Dp, onFocus: (Ti
         snapshotFlow { (state.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0) to pager.items.size }.collect { (last, size) -> if (pager.failed == null && last >= size - 5) pager.next() }
     }
     // A row seen for the first time on its page comes in as a wave of its own.
+    // Compact (Settings → Appearance → Home): rows and cards closer together, so more fits.
+    val tight = LocalStore.current.prefs.compact
     Arrives(on = { it?.first(name) == true }) {
-    Column(Modifier.padding(bottom = 22.dp)) {
-        Row(Modifier.fillMaxWidth().padding(start = edge, end = edge, bottom = 10.dp).height(32.dp), Arrangement.SpaceBetween, Alignment.CenterVertically) {
+    Column(Modifier.padding(bottom = if (tight) 10.dp else 22.dp)) {
+        Row(Modifier.fillMaxWidth().padding(start = edge, end = edge, bottom = if (tight) 6.dp else 10.dp).height(32.dp), Arrangement.SpaceBetween, Alignment.CenterVertically) {
             Txt(said(name), type.row, Modifier.weight(1f))
             // At the right edge, so a remote moving up and down the rows passes it by.
             if (onAll != null) Row(Modifier.pressable(16.dp, onClick = onAll).padding(horizontal = 10.dp, vertical = 6.dp), Arrangement.spacedBy(4.dp), Alignment.CenterVertically) { Txt(tr("View more"), type.small); Icon(Icons.forward, 14.dp, Ink.mute) }
@@ -553,7 +600,7 @@ fun TitleRow(name: String, items: List<Title>, cardW: Dp, edge: Dp, onFocus: (Ti
         val across = Shapes.of(items.firstOrNull()); val w = if (across) wideCard(cardW) else cardW; val tall = if (across) .5625f else 1.5f
         Sideways(state, cardW * .75f) { Margins(edge, edge) { LazyRow(
             Modifier.focusRestorer(first ?: FocusRequester.Default).focusGroup(), state,
-            contentPadding = PaddingValues(horizontal = edge), horizontalArrangement = Arrangement.spacedBy(14.dp),
+            contentPadding = PaddingValues(horizontal = edge), horizontalArrangement = Arrangement.spacedBy(if (tight) 9.dp else 14.dp),
         ) {
             items(items.size, key = { items[it].url }, contentType = { 0 }) { i ->
                 val t = items[i]
@@ -652,9 +699,10 @@ fun WatchCard(p: Progress, w: Dp, now: Long, modifier: Modifier = Modifier, onFo
     // Under the mouse or a remote it grows a little, as a poster does, and the words beneath move down with it.
     val grown = remember { androidx.compose.animation.core.Animatable(0f) }
     Column(modifier.width(w)) {
-        Box(Modifier.pressable(12.dp, onFocus = onFocus, onLong = onLong, grows = true, grown = grown, onClick = onClick)) {
+        Box(Modifier.pressable(LocalStore.current.prefs.corners.dp.dp + 2.dp, onFocus = onFocus, onLong = onLong, grows = true, grown = grown, onClick = onClick)) {
             // A poster is tall: the episode's wide picture would be cut to a strip of it.
-            Poster(p.title, w, h, url = if (posters) p.title.poster ?: p.art else if (backdrops) p.backdrop ?: p.art ?: p.title.poster else p.art ?: p.title.poster, radius = if (posters) 10.dp else 12.dp)
+            val order = if (posters) listOf(p.title.poster, p.art, p.backdrop) else if (backdrops) listOf(p.backdrop, p.art, p.title.poster) else listOf(p.art, p.backdrop, p.title.poster)
+            Poster(p.title, w, h, url = order.firstOrNull { it != null }, radius = LocalStore.current.prefs.corners.dp.dp + if (posters) 0.dp else 2.dp, or = order)
             // On a narrow poster it keeps within it, a long word cut rather than over the edge.
             if (p.newEpisode || p.caughtUp) Box(
                 Modifier.align(Alignment.TopStart).padding(if (posters) 6.dp else 8.dp).widthIn(max = w - if (posters) 12.dp else 16.dp).background(if (p.newEpisode) Ink.pandan else Color(0xD9000000), RoundedCornerShape(9.dp)).padding(horizontal = if (posters) 7.dp else 9.dp, vertical = 4.dp),
@@ -749,11 +797,12 @@ fun <T : Any> BoxScope.Slides(value: T?, content: @Composable BoxScope.(T, Modif
  * A drawer: beside the page, or up from the bottom of a phone held upright. Put it in [Slides] and give it the slide.
  * On a phone it has a handle: held by it, it follows the finger exactly; let go, it springs back, or goes on down from
  * there and only then closes (closing at once while it sprang back jerked it). With [grows] it also goes up to the whole
- * screen, as it does for the keyboard. [fit]: only as tall as what it holds, up to [tall] of the screen.
+ * screen, as it does for the keyboard. [fit]: only as tall as what it holds, up to [tall] of the screen. Beside the page it is
+ * [width] wide, or [share] of the window where that is less.
  */
 @Composable
 fun BoxScope.Drawer(
-    close: () -> Unit, slide: Modifier, width: Dp, tall: Float = .8f, fit: Boolean = false, grows: Boolean = false,
+    close: () -> Unit, slide: Modifier, width: Dp, share: Float = 1f, tall: Float = .8f, fit: Boolean = false, grows: Boolean = false,
     ground: Color = Ink.panel, edge: Color? = null, scrim: Color = Color(0x99000000), outside: (() -> Unit)? = close, modifier: Modifier = Modifier, arrangement: Arrangement.Vertical = Arrangement.Top,
     content: @Composable ColumnScope.() -> Unit,
 ) {
@@ -766,7 +815,10 @@ fun BoxScope.Drawer(
     val moves = rememberCoroutineScope()
     var tallPx by remember { mutableIntStateOf(0) }
     val high by androidx.compose.animation.core.animateFloatAsState(if (grows && (full || typing)) 1f else tall)
-    val place = if (wide) Modifier.align(Alignment.CenterEnd).fillMaxHeight().width(width)
+    val place = if (wide) Modifier.align(Alignment.CenterEnd).fillMaxHeight().layout { m, c ->
+            val w = minOf(width.roundToPx(), (c.maxWidth * share).toInt()).coerceAtLeast(minOf(width, 360.dp).roundToPx()).coerceIn(c.minWidth, c.maxWidth)
+            val p = m.measure(c.copy(minWidth = w, maxWidth = w)); layout(w, p.height) { p.place(0, 0) }
+        }
         else Modifier.align(Alignment.BottomCenter).fillMaxWidth().windowInsetsPadding(WindowInsets.statusBars.only(WindowInsetsSides.Top)).padding(top = 36.dp).fillMaxHeight(high)
             .then(if (fit) Modifier.wrapContentHeight(Alignment.Bottom) else Modifier).onSizeChanged { tallPx = it.height }.offset { androidx.compose.ui.unit.IntOffset(0, pull.value.coerceAtLeast(0f).toInt()) }
     Column(
@@ -920,10 +972,20 @@ fun bad(text: String) = Outcome(text, false)
 @Composable
 fun Said(told: Outcome, modifier: Modifier = Modifier) = Said(told.text, told.ok, modifier)
 
+/** Scrolled to as [key] comes or changes while a keyboard is open: the answer to what was typed is never left under the keys, nor above the page's top. */
+@Composable
+fun Modifier.seenWhileTyping(key: Any?): Modifier {
+    val seen = remember { androidx.compose.foundation.relocation.BringIntoViewRequester() }
+    val typing by rememberUpdatedState(WindowInsets.ime.getBottom(androidx.compose.ui.platform.LocalDensity.current) > 0)
+    // A moment first, for the page to lay out what came with it.
+    LaunchedEffect(key) { if (key != null) { delay(80); if (typing) seen.bringIntoView() } }
+    return this.then(Modifier.bringIntoViewRequester(seen))
+}
+
 @Composable
 fun Said(text: String, ok: Boolean, modifier: Modifier = Modifier) {
     val tone = if (ok) Ink.pandan else Ink.chili
-    Row(modifier.fillMaxWidth().background(tone.copy(alpha = .12f), RoundedCornerShape(14.dp)).border(1.dp, tone.copy(alpha = .35f), RoundedCornerShape(14.dp)).padding(horizontal = 14.dp, vertical = 11.dp),
+    Row(modifier.seenWhileTyping(text).fillMaxWidth().background(tone.copy(alpha = .12f), RoundedCornerShape(14.dp)).border(1.dp, tone.copy(alpha = .35f), RoundedCornerShape(14.dp)).padding(horizontal = 14.dp, vertical = 11.dp),
         Arrangement.spacedBy(10.dp), Alignment.CenterVertically) {
         Box(Modifier.size(22.dp).background(tone, CircleShape), Alignment.Center) { Icon(if (ok) Icons.check else Icons.close, 14.dp, Color(0xFF0B0C0F)) }
         Txt(text, LocalType.current.small.copy(color = Ink.ivory), Modifier.weight(1f), 4)

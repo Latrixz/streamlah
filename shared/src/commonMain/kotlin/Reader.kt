@@ -39,6 +39,7 @@ import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
 import coil3.compose.AsyncImage
+import androidx.compose.ui.graphics.FilterQuality
 import coil3.compose.LocalPlatformContext
 import coil3.request.ImageRequest
 import coil3.size.Scale
@@ -131,7 +132,7 @@ fun ReaderScreen(r: Screen.Read, nav: Nav) {
     if (store.platform.tellsDiscord) {
         val since = remember { store.platform.now() }
         DisposableEffect(chapter.data, store.prefs.discord) {
-            store.platform.showing(if (store.prefs.discord) reading(r.title, chapter, since) else null)
+            store.platform.showing(if (store.prefs.discord && !store.adult) reading(r.title, chapter, since) else null)
             onDispose { store.platform.showing(null) }
         }
     }
@@ -723,17 +724,35 @@ private fun PagePicture(file: String?, failed: String?, strip: Boolean, modifier
         val w = with(density) { maxWidth.toPx().toInt().coerceAtLeast(1) }
         val known = file?.let { shapes?.get(it) }
         val tall = if (strip) (if (known != null) maxWidth / known else maxWidth * 1.4f) else with(density) { if (constraints.hasBoundedHeight) maxHeight else constraints.minHeight.toDp() }
+        // Its size, read from its file first where it is shown as wide as its room: too long to be one picture, it is read in pieces.
+        var broken by remember(file) { mutableStateOf(false) }
+        val dims by produceState<Pair<Int, Int>?>(null, file, fit, cutting) { value = if (fit || cutting || file.isNullOrEmpty()) null else runCatching { pageDims(file) }.getOrNull() ?: (0 to 0) }
+        val cuts = dims?.let { (iw, ih) -> pieces(iw, ih, w) }
         when {
             failed != null -> Column(Modifier.fillMaxWidth().height(if (strip) 320.dp else tall).padding(24.dp), Arrangement.spacedBy(12.dp, Alignment.CenterVertically), Alignment.CenterHorizontally) {
                 Txt(failed, type.small.copy(color = look.ink), maxLines = 3); Button(tr("Try again"), null, Look.Plain) { again() }
             }
             file.isNullOrEmpty() -> Box(Modifier.fillMaxWidth().height(tall), Alignment.Center) { Busy() }
+            // Shown as wide as its room and longer than one picture may be: read in pieces ([TallPage]), as sharp as it is.
+            !fit && !cutting && !broken && (dims == null || cuts != null) -> {
+                val d = dims; val c = cuts
+                if (d == null || c == null) Box(Modifier.fillMaxWidth().height(tall))
+                else {
+                    LaunchedEffect(d) { raw = d.first.toFloat() / d.second }
+                    TallPage(file, d, c, w, look.filter, Modifier.fillMaxWidth()) { broken = true }
+                }
+            }
             else -> {
-                // A webtoon's page may be very long: never more than six widths tall, so it can be drawn.
-                val request = remember(file, w) { ImageRequest.Builder(context).data("file://$file").size(w, w * 6).scale(Scale.FIT).build() }
+                // A webtoon's page may be very long: as wide as it is shown, however tall, up to what a picture can be and still be
+                // drawn (Android's 100 MB). Six widths at most, as it was, shrank a long manhwa slice and blew it up again: blurred.
+                // Not a hardware picture: one taller than the graphics chip's largest can't be made, where an ordinary one is drawn in tiles.
+                val request = remember(file, w) { ImageRequest.Builder(context).data("file://$file").size(w, tallest(w)).scale(Scale.FIT).software().moving().build() }
                 // Its room is kept until it is drawn: a strip of pages with none would seem read to its end.
                 var drawn by remember(file) { mutableStateOf(false) }
-                @Composable fun picture(m: Modifier, scale: ContentScale) = AsyncImage(request, null, m, contentScale = scale, colorFilter = look.filter, onError = { drawn = true }, onSuccess = { got ->
+                // One that moves (an AVIF sequence, a GIF): its pictures in turn, once read, over the first.
+                val moves by produceState<Frames?>(null, file, w) { value = runCatching { pageFrames(file, w) }.getOrNull() }
+                LaunchedEffect(moves) { moves?.pictures?.firstOrNull()?.let { p -> if (p.width > 0 && p.height > 0) raw = p.width.toFloat() / p.height }; if (moves != null) drawn = true }
+                @Composable fun picture(m: Modifier, scale: ContentScale) = moves?.let { f -> Moving(f, m, scale, look.filter) } ?: AsyncImage(request, null, m, contentScale = scale, colorFilter = look.filter, filterQuality = FilterQuality.High, onError = { drawn = true }, onSuccess = { got ->
                     drawn = true
                     val size = got.painter.intrinsicSize
                     if (size.width > 0f && size.height > 0f) raw = size.width / size.height
@@ -748,6 +767,17 @@ private fun PagePicture(file: String?, failed: String?, strip: Boolean, modifier
         }
     }
 }
+
+/** A page's pictures in turn, each as long as it says, round and round. */
+@Composable
+private fun Moving(f: Frames, modifier: Modifier, scale: ContentScale, filter: androidx.compose.ui.graphics.ColorFilter?) {
+    var i by remember(f) { mutableIntStateOf(0) }
+    LaunchedEffect(f) { while (true) { kotlinx.coroutines.delay(f.ms[i].coerceAtLeast(20).toLong()); i = (i + 1) % f.pictures.size } }
+    androidx.compose.foundation.Image(f.pictures[i], null, modifier, contentScale = scale, colorFilter = filter, filterQuality = FilterQuality.High)
+}
+
+/** How tall a page [w] wide may be decoded: 20 million pixels (80 MB), and never past 16384, the most a picture's side may be on many devices. */
+internal fun tallest(w: Int) = (20_000_000 / w.coerceAtLeast(1)).coerceIn(w * 6, 16_384.coerceAtLeast(w * 6))
 
 @Composable
 private fun ChapterEnd(next: Episode?, onNext: () -> Unit) {

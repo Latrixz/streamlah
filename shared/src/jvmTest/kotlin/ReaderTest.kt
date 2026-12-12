@@ -9,6 +9,18 @@ class ReaderTest {
     /** A page [w] by [h], [ground] around a drawing from [l],[t] to [r],[b] (exclusive). */
     private fun page(w: Int, h: Int, ground: Int, ink: Int, l: Int, t: Int, r: Int, b: Int): (Int, Int) -> Int = { x, y -> if (x in l until r && y in t until b) ink else ground }
 
+    /** A long manhwa page is read in pieces where read whole it would be shrunk: the 800 by 30000 of a user's, on a phone 1080 across. */
+    @Test fun longPagesInPieces() {
+        val cuts = pieces(800, 30_000, 1080)!!
+        // Each piece no taller than 4096 shown (800 across, as it is), together every row once.
+        assertEquals(8, cuts.size); assertEquals(0, cuts.first().first); assertEquals(29_999, cuts.last().last)
+        cuts.zipWithNext().forEach { (a, b) -> assertEquals(a.last + 1, b.first) }
+        // What fits whole stays whole: an ordinary page, a slice up to 16384 shown, one shown narrower than it is.
+        assertEquals(null, pieces(800, 1200, 1080)); assertEquals(null, pieces(1080, 16_384, 1080)); assertEquals(null, pieces(800, 0, 1080))
+        assertTrue(pieces(1080, 16_385, 1080) != null)
+        assertEquals(null, pieces(2000, 20_000, 1080))
+        assertEquals(800, pieceWidth(800, 1080)); assertEquals(1080, pieceWidth(2000, 1080)); assertEquals(5000, pieceHeight(800, 5000, 800))
+    }
     @Test fun whiteMargins() {
         val c = bordersOf(400, 600, page(400, 600, 0xFFFFFFFF.toInt(), 0xFF202020.toInt(), 40, 60, 360, 540))
         // What is left is the drawing, with a sliver (1/200) of margin kept.

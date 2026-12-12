@@ -6,3 +6,4 @@ actual fun countryName(code: String, lang: String): String? =
 actual fun localeCountry(): String? = java.util.Locale.getDefault().country.takeIf { it.length == 2 }
 
 actual fun deviceZone(): String? = runCatching { java.util.TimeZone.getDefault().id }.getOrNull()
+actual fun zoneOffsetMs(at: Long): Long = runCatching { java.util.TimeZone.getDefault().getOffset(at).toLong() }.getOrDefault(0L)

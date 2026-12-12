@@ -12,37 +12,45 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.sync.withPermit
 
 /**
- * Discover: every extension that could be installed, from every ecosystem's own public list, in one place. Where they come from is
- * a directory, a list of lists ([DirList]); by default the ecosystems' own indexes and their communities' ([Directory.usual]), so StreamLah picks no sources itself, but for CS Asian, its maker's own.
+ * Discover: every extension that could be installed, from the lists of a directory, in one place. Where they come from is
+ * a directory, a list of lists ([DirList]), whose code or address the person gives (Discover asks for one). The app names no lists
+ * itself: without a directory, Discover has only the person's own. Giving one installs nothing; each extension is installed as chosen.
  * Installing one adds its list quietly and goes the usual way ([Store.toggleInstall], [Store.addAddon]): updates, removal, sync and backup
  * are as for any other.
  */
 object Directory {
-    /** CloudStream's community index: recloudstream's list of lists. */
-    /** CS Asian, by StreamLah's maker: first, as no index names it. */
-    const val CSASIAN = "https://raw.githubusercontent.com/Latrixz/cloudstream-asian/main/repo.json"
-    /** Nuvio's own list of scrapers, by its makers (tapframe). */
-    const val NUVIO = "https://raw.githubusercontent.com/tapframe/nuvio-providers/main/manifest.json"
     /**
-     * Nuvio's community page of lists (wolf knight's, nuvio-plugin-library.vercel.app), as its site reads it: a Notion page whose table
-     * names each list (Arabic, Spanish, Turkish, Portuguese and more). After Nuvio's own; read by [nuvioLists].
+     * What StreamLah doesn't offer from a list for adults (Kraptor123's Cs-GizliKeyif), whichever directory names it: deepfakes, and
+     * leaked or "exposed" (ifşa) nudes of real people, whose consent nobody asked. Not in Discover, nor in the list once added; one
+     * installed stays as it is.
      */
-    const val NUVIO_COMMUNITY = "https://nuvio-plugin-library.vercel.app/api/notion/326981dcb87e80f6b9f6f23469a00fd3"
-    const val CLOUDSTREAM = "https://raw.githubusercontent.com/recloudstream/cs-repos/master/repos-db.json"
-    /** Stremio's own collection of add-ons, as its apps show it. */
-    const val STREMIO = "https://api.strem.io/addonscollection.json"
-    /**
-     * stremio-addons.net's community list of add-ons, in Stremio's own form (an add-on catalog): what Stremio's collection leaves
-     * out, Torrentio, Comet and MediaFusion among them. After Stremio's, so one in both is taken from Stremio's.
-     */
-    const val STREMIO_COMMUNITY = "https://stremio-addons.net/api/addon_catalog/all/stremio-addons.net.json"
-    /** keiyoushi's list of Mihon (Tachiyomi) extensions. */
-    const val MIHON = "https://raw.githubusercontent.com/keiyoushi/extensions/repo/index.pb"
-    /** yuzono's list of Aniyomi's anime extensions: Aniyomi publishes none of its own, so the owner chose this one. */
-    const val ANIYOMI = "https://raw.githubusercontent.com/yuzono/anime-repo/repo/index.min.json"
-    /** The lists read where the person has chosen no directory of their own. */
-    val usual = listOf(DirList("cloudstream", CSASIAN), DirList("cloudstream", CLOUDSTREAM), DirList("stremio", STREMIO), DirList("stremio", STREMIO_COMMUNITY), DirList("mihon", MIHON), DirList("aniyomi", ANIYOMI), DirList("nuvio", NUVIO), DirList("nuvio", NUVIO_COMMUNITY), DirList("lnreader", NovelParts.LIST))
+    private val leftOut = mapOf("kraptor123/cs-gizlikeyif/" to setOf(
+        "AdultDeepFakes", "ThotDeep", "Coomer", "SimpCity", "DirtyShip", "EroThots", "HotLeak", "RouVideo", "İnfluencerChicks",
+        "TurkifsaBlog", "TurkIfsalar", "Turkifsahub", "TurkPorno",
+    ))
+    /** A directory as the person gave it: its code where it is a short link, else its site; null for none. */
+    fun shown(address: String): String? = when {
+        address.isBlank() -> null
+        address.startsWith("https://cutt.ly/") -> address.removePrefix("https://cutt.ly/")
+        address.startsWith("https://py.md/") -> "!" + address.removePrefix("https://py.md/")
+        else -> address.substringAfter("://").substringBefore('/')
+    }
+    /** What the field to change it starts with: its code, else its whole address. */
+    fun typed(address: String): String = if (address.startsWith("https://cutt.ly/") || address.startsWith("https://py.md/")) shown(address)!! else address
+    /** [p] of the list at [list] is one StreamLah offers. */
+    fun offered(list: String, p: PluginInfo) = leftOut.entries.none { (l, names) -> l in list.lowercase() && p.internalName in names }
 
+    /**
+     * The few a directory puts first for a newcomer ("Start here"): {"picks":[{"kind":"cloudstream","list":"…","id":"…","why":"…"}]}
+     * beside its lists. The why is said in the app's language where it is one of [pickWords], else as the directory wrote it.
+     */
+    fun picks(text: String): List<Pick> = runCatching {
+        ((lax.parseToJsonElement(text) as? JsonObject)?.get("picks") as? JsonArray).orEmpty().mapNotNull { e ->
+            val o = e as? JsonObject ?: return@mapNotNull null
+            val eco = Ecosystem.entries.firstOrNull { it.name.equals(o.s("kind"), true) } ?: return@mapNotNull null
+            Pick(eco, o.s("list") ?: return@mapNotNull null, o.s("id") ?: return@mapNotNull null, o.s("why").orEmpty())
+        }
+    }.getOrDefault(emptyList())
     private val lax = Json { ignoreUnknownKeys = true; isLenient = true }
     private fun JsonObject.s(k: String) = (this[k] as? JsonPrimitive)?.takeIf { it !is JsonNull }?.contentOrNull?.trim()?.ifEmpty { null }
 
@@ -90,7 +98,7 @@ object Directory {
     }
 
     /**
-     * The Nuvio lists a Notion page's table links ([NUVIO_COMMUNITY]): each row's link, as its site reads it (an address ending in "/"
+     * The Nuvio lists a Notion page's table links (Nuvio's community page): each row's link, as its site reads it (an address ending in "/"
      * is its manifest's folder). Only https to a host of the web: anyone can add a row, and one there was a computer's own (127.0.0.1).
      */
     fun nuvioLists(text: String): List<String> = runCatching {
@@ -135,7 +143,7 @@ object Directory {
             val setup = (hints?.get("configurationRequired") as? JsonPrimitive)?.booleanOrNull == true
             val adult = (hints?.get("adult") as? JsonPrimitive)?.booleanOrNull == true
             val types = (m["types"] as? JsonArray).orEmpty().mapNotNull { (it as? JsonPrimitive)?.contentOrNull }
-            Collected(url, a, setup, types, adult)
+            Collected(url, a, setup, types, adult, m.s("id"))
         }.distinctBy { it.addon.base }
     }.getOrDefault(emptyList())
 }
@@ -144,7 +152,8 @@ object Directory {
 @Serializable data class DirList(val kind: String, val url: String)
 
 /** A Stremio add-on as a collection lists it. */
-@Serializable data class Collected(val url: String, val addon: Addon, val setup: Boolean = false, val types: List<String> = emptyList(), val adult: Boolean = false)
+@Serializable data class Collected(val url: String, val addon: Addon, val setup: Boolean = false, val types: List<String> = emptyList(), val adult: Boolean = false,
+    /** Its manifest's id: the same add-on on others' servers says the same. */ val id: String? = null)
 
 /** One list as Discover read it: a list of extensions, or a collection of add-ons. */
 @Serializable data class ListRead(val url: String, val name: String, val repo: Repo? = null, val addons: List<Collected> = emptyList(), /** A Nuvio list of scrapers. */ val nuvio: NuvioList? = null)
@@ -187,6 +196,7 @@ enum class Ecosystem(val tag: String) { CloudStream("CloudStream"), Stremio("Str
     /** Set up on its own site before it is added (a Stremio add-on that asks for it). */ val setup: Boolean = false,
     val plugin: PluginInfo? = null, /** A Stremio add-on's address and what its manifest says. */ val addon: Collected? = null,
     /** A Nuvio scraper, of the list at [list]. */ val scraper: Scraper? = null,
+    /** The same Stremio add-on on others' servers, shown once: those not shown, each to be chosen on its page. */ val copies: List<Offer> = emptyList(),
 ) {
     val key get() = eco.name + "|" + list + "|" + id
 }
@@ -226,7 +236,26 @@ fun spokenLanguage(code: String) = spokenLanguages[code]?.let { tr(it) } ?: code
  * Everything the lists offer, as one: the same extension in a list twice once. A device that can't read manga
  * ([Platform.reads]) has none of Mihon's.
  */
-fun offersOf(found: List<ListRead>, reads: Boolean = true): List<Offer> {
+fun offersOf(found: List<ListRead>, reads: Boolean = true, added: Set<String> = emptySet()): List<Offer> = once(listed(found, reads), added)
+
+/**
+ * The same Stremio add-on put up on several people's servers (AIO Metadata ten times) is one card: its manifest's id and
+ * name say so (a fork that keeps the id has a name of its own). The one shown is one installed (each, where several are),
+ * else the first listed, Stremio's collection being first; the others are [Offer.copies], chosen on its page.
+ */
+fun once(offers: List<Offer>, added: Set<String>): List<Offer> {
+    fun same(o: Offer) = o.addon?.id?.let { id -> id + "|" + o.name.substringBefore('|').filter { it.isLetterOrDigit() }.lowercase() }
+    val groups = offers.groupBy { same(it) ?: it.key }
+    val placed = HashSet<String>()
+    return offers.flatMap { o ->
+        val g = same(o)?.let { groups[it] }?.takeIf { it.size > 1 } ?: return@flatMap listOf(o)
+        if (!placed.add(same(o)!!)) return@flatMap emptyList()
+        val shown = g.filter { it.addon!!.addon.base in added }.ifEmpty { listOf(g.first()) }
+        shown.map { s -> s.copy(copies = g.filter { it !== s }) }
+    }
+}
+
+private fun listed(found: List<ListRead>, reads: Boolean): List<Offer> {
     val out = ArrayList<Offer>()
     for (f in found) {
         val r = f.repo
@@ -235,6 +264,7 @@ fun offersOf(found: List<ListRead>, reads: Boolean = true): List<Offer> {
             // Aniyomi's lists are of the manga host too ([Repo.manga]), told apart by [Repo.anime].
             val eco = if (r.anime) Ecosystem.Aniyomi else if (r.manga) Ecosystem.Mihon else if (r.novel) Ecosystem.LNReader else Ecosystem.CloudStream
             for (p in r.plugins) {
+                if (!Directory.offered(r.url, p)) continue
                 val types = p.tvTypes.orEmpty()
                 out += Offer(
                     eco, r.url, r.name, p.internalName, p.name,
@@ -243,7 +273,7 @@ fun offersOf(found: List<ListRead>, reads: Boolean = true): List<Offer> {
                     p.iconUrl?.replace("%size%", "128"), languageCodeOf(p.language),
                     if (r.manga) p.description ?: p.version.toString() else if (r.novel) versionName(p.version) else p.version.toString(),
                     if (eco == Ecosystem.CloudStream) p.status != 0 else null,
-                    purposesOf(types), types, p.nsfw || types.any { it.equals("NSFW", true) }, plugin = p,
+                    purposesOf(types), types, p.forAdults, plugin = p,
                 )
             }
         }
@@ -375,6 +405,8 @@ class Finding {
     /** With no language chosen: only the app's language and English (and those that say none), as a newcomer would want. */
     var mine by androidx.compose.runtime.mutableStateOf(true)
     var working by androidx.compose.runtime.mutableStateOf(true)
+    /** In a private space: only those marked 18+. */
+    var adultOnly by androidx.compose.runtime.mutableStateOf(false)
     var order by androidx.compose.runtime.mutableStateOf(Order.Updated)
     /** Which app's only; null for all. */
     var from by androidx.compose.runtime.mutableStateOf<Ecosystem?>(null)
@@ -387,7 +419,7 @@ class Finding {
 }
 
 /** What [Discovery] keeps between runs: the lists as last read, and when each extension was seen new. */
-@Serializable class DiscoverCache(val address: String, val at: Long, val found: List<ListRead>, val seen: Map<String, Pair<String, Long>> = emptyMap())
+@Serializable class DiscoverCache(val address: String, val at: Long, val found: List<ListRead>, val seen: Map<String, Pair<String, Long>> = emptyMap(), val picks: List<Pick> = emptyList())
 
 /** Reads the directory's lists (off the screen's thread, a few at once, kept for some hours) and installs from them the usual way. */
 class Discovery(private val store: Store) {
@@ -403,6 +435,10 @@ class Discovery(private val store: Store) {
     private var of: String? = null
     /** How many lists it came from. */
     val lists get() = found.size
+    /** What the directory puts first for a newcomer: Start here. */
+    var picks by androidx.compose.runtime.mutableStateOf<List<Pick>>(emptyList()); private set
+    /** Which picks these are: closing Start here hides these, and new ones show it again. */
+    val picksMark get() = picks.joinToString(",") { it.id }
     /** The lists the person added themselves, by address: Discover's "From your lists". */
     var own by androidx.compose.runtime.mutableStateOf<Set<String>>(emptySet()); private set
     /** Just installed from Discover: what happens next is said, with a way there. */
@@ -415,12 +451,13 @@ class Discovery(private val store: Store) {
     fun open() {
         if (job?.isActive == true) return
         job = store.scope.launch {
-            if (!read) { read = true; kept()?.let { c -> if (c.address == key()) { take(c.found, c.seen, c.at); of = c.address } } }
+            // Kept with no directory is what the app came with before it named no lists (beta.13 and before): never shown again.
+            if (!read) { read = true; kept()?.let { c -> if (c.address.isNotBlank() && c.address == key()) { take(c.found, c.seen, c.at); picks = c.picks; of = c.address } } }
             if (offers.isEmpty() || of != key() || platform.now() - at > 6 * 3_600_000L) fetch()
         }
     }
-    /** What was read is of: the directory chosen, or the usual lists as they are now (a list added to them is read at once). */
-    private fun key() = store.prefs.directory.ifBlank { Directory.usual.joinToString(" ") { it.url } }
+    /** What was read is of: the directory chosen; none, the person's own lists alone. */
+    private fun key() = store.prefs.directory
     /** Read anew, whatever was kept. */
     fun refresh() { job?.cancel(); job = store.scope.launch { fetch() } }
     /** Another directory: what it has is all as old as anything, the first time. */
@@ -431,12 +468,15 @@ class Discovery(private val store: Store) {
     }
     /** What the directory's lists gave, without the person's own. */
     private var listed: List<ListRead> = emptyList()
+    /** Something was read (or kept), even nothing from no directory: the person's own can be put with it again. */
+    private var taken = false
     private suspend fun take(f: List<ListRead>, before: Map<String, Pair<String, Long>>, when_: Long) {
         // A list two of them name (Nuvio's own, on its community's page too) is there once, where it came first.
         listed = f.distinctBy { it.url.trimEnd('/') }
         val all = withOwn(listed)
-        val o = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) { offersOf(all, platform.reads) }
-        found = all; offers = o; seen = seenAt(before, o, when_); at = when_
+        val added = store.saved.addons.map { it.base }.toSet()
+        val o = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) { offersOf(all, platform.reads, added) }
+        found = all; offers = o; seen = seenAt(before, o, when_); at = when_; taken = true
     }
     /**
      * The lists the person added themselves come first, as they are here: a list no index names (CS Asian, a friend's) is in
@@ -451,8 +491,15 @@ class Discovery(private val store: Store) {
         this.own = own.map { it.url }.toSet()
         return own + f.filter { l -> own.none { same(it.url, l.url) } }
     }
-    /** The person's lists changed (one added here, or by sync): Discover has them as they are now. */
-    fun ownChanged() { if (listed.isNotEmpty()) store.scope.launch { take(listed, seen, at) } }
+    /** One by its key: shown, or another server's copy of one shown. */
+    fun offer(key: String): Offer? = offers.firstOrNull { it.key == key } ?: offers.firstNotNullOfOrNull { o -> o.copies.firstOrNull { it.key == key } }
+    /** The servers of an add-on put up by several people, the one shown first; just it where there are no others. */
+    fun servers(o: Offer): List<Offer> = offers.firstOrNull { it.key == o.key || it.copies.any { c -> c.key == o.key } }?.let { listOf(it) + it.copies } ?: listOf(o)
+    /**
+     * The person's lists changed (one added here, by sync, or another profile with extensions of its own): Discover has them as
+     * they are now, with no directory too (where they are all it has).
+     */
+    fun ownChanged() { if (taken) store.scope.launch { take(listed, seen, at) } }
 
     /** The lists the directory names, each read as it comes; what was there stays until the new ones are in. */
     private suspend fun fetch() = kotlinx.coroutines.coroutineScope {
@@ -461,10 +508,16 @@ class Discovery(private val store: Store) {
         val base = seen
         try {
             val address = store.prefs.directory
-            val lists = if (address.isBlank()) Directory.usual else {
-                val text = try { platform.fetch(address) } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (_: Throwable) { null }
-                text?.let { Directory.read(address, it) } ?: run { store.notice = tr("The directory didn't answer. Its lists are as they were"); return@coroutineScope }
+            // No directory: the person's own lists alone, and nothing picked.
+            if (address.isBlank()) {
+                take(emptyList(), base, platform.now()); picks = emptyList(); unreached = 0; of = key()
+                // What was kept goes with it: the catalogue an older version came with, or a directory taken away.
+                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) { platform.write(FILE, "") }
+                return@coroutineScope
             }
+            val text = try { platform.fetch(address) } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (_: Throwable) { null }
+            val lists = text?.let { Directory.read(address, it) } ?: run { store.notice = tr("The directory didn't answer. Its lists are as they were"); return@coroutineScope }
+            val chosen = Directory.picks(text)
             val room = kotlinx.coroutines.sync.Semaphore(6)
             suspend fun <T> one(block: suspend () -> T): T? = room.withPermit {
                 try { kotlinx.coroutines.withTimeout(45_000) { block() } } catch (e: kotlinx.coroutines.TimeoutCancellationException) { null } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (_: Throwable) { null }
@@ -506,12 +559,24 @@ class Discovery(private val store: Store) {
             val f = done.mapNotNull { it.second }
             if (f.isEmpty()) { store.notice = tr("The lists didn't answer. Try again in a moment"); return@coroutineScope }
             val now = platform.now()
-            take(f, base, now); of = key()
-            val keep = DiscoverCache(key(), now, f, seen)
+            take(f, base, now); picks = chosen; of = key()
+            val keep = DiscoverCache(key(), now, f, seen, chosen)
             kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) { platform.write(FILE, json.encodeToString(DiscoverCache.serializer(), keep)) }
         } finally { loading = false }
     }
 
+    /**
+     * The list's name where an extension of the same kind and id is installed from another list: offered still, as the two may
+     * differ (a fork, an older one), but said on its card and page so that it isn't installed twice by mistake.
+     */
+    fun elsewhere(o: Offer): String? {
+        if (o.plugin == null || installed(o)) return null
+        fun same(a: String?, b: String) = a?.trimEnd('/') == b.trimEnd('/')
+        val repos = store.saved.repos
+        val i = store.saved.installed.firstOrNull { i -> i.info.internalName == o.id && !same(i.repo, o.list) &&
+            repos.firstOrNull { same(i.repo, it.url) }?.let { r -> (if (r.anime) Ecosystem.Aniyomi else if (r.manga) Ecosystem.Mihon else if (r.novel) Ecosystem.LNReader else if (r.sky) null else Ecosystem.CloudStream) == o.eco } == true } ?: return null
+        return repos.first { same(i.repo, it.url) }.name
+    }
     /** Installed already: from this list, or the add-on at this address. */
     fun installed(o: Offer): Boolean = when {
         o.addon != null -> store.saved.addons.any { it.base == o.addon.addon.base }
@@ -568,27 +633,19 @@ class Discovery(private val store: Store) {
         if (o.scraper != null) { nuvioOf(o)?.let { n -> n.scrapers.firstOrNull { it.id == o.id }?.let { x -> if (n.on(x)) store.turn(n, x) } }; return@launch }
         val repo = store.saved.repos.firstOrNull { it.url.trimEnd('/') == o.list.trimEnd('/') } ?: return@launch
         val info = repo.plugins.firstOrNull { it.internalName == o.id } ?: o.plugin ?: return@launch
-        store.toggleInstall(info, repo).join()
+        store.installed(repo, info)?.let { store.removeExtension(it).join() }
     }
 
     companion object { const val FILE = "discover.json" }
 }
 
-/** One of the few Discover puts first for a newcomer ("Start here"), with why in a few words. */
-class Pick(val eco: Ecosystem, val list: String, val id: String, val why: String)
-/** StreamLah's picks: a good one for each thing a newcomer comes for. Those a device can't run, or the lists don't have, are left out. */
-val picks = listOf(
-    Pick(Ecosystem.CloudStream, Directory.CSASIAN, "Kisskh", "Asian dramas the day they air, with subtitles"),
-    Pick(Ecosystem.CloudStream, Directory.CSASIAN, "AniKoto", "Most anime, subbed and dubbed"),
-    Pick(Ecosystem.CloudStream, Directory.CSASIAN, "StreamPlay", "Films and series from many sites at once"),
-    Pick(Ecosystem.CloudStream, Directory.CSASIAN, "LiveTv", "News and sport channels, live"),
-    Pick(Ecosystem.Mihon, Directory.MIHON, "eu.kanade.tachiyomi.extension.all.mangadex", "Manga in many languages, free to read"),
-    Pick(Ecosystem.LNReader, NovelParts.LIST, "royalroad", "Web novels, free to read"),
-)
-/** Which picks these are: closing Start here hides these, and new ones show it again. */
-val picksMark get() = picks.joinToString(",") { it.id }
+/** One of the few a directory puts first for a newcomer ("Start here"), with why in a few words. */
+@Serializable class Pick(val eco: Ecosystem, val list: String, val id: String, val why: String)
+/** The whys directories have given, said in every language: one a directory gives that isn't here is shown as it wrote it. */
+val pickWords = listOf("Asian dramas the day they air, with subtitles", "Most anime, subbed and dubbed", "Films and series from many sites at once",
+    "News and sport channels, live", "Manga in many languages, free to read", "Web novels, free to read")
 /** The picks Discover has, in their order, each with why: from its own list where that is there, else any list that has it. */
-fun picked(offers: List<Offer>): List<Pair<Offer, String>> = picks.mapNotNull { p ->
+fun picked(picks: List<Pick>, offers: List<Offer>): List<Pair<Offer, String>> = picks.mapNotNull { p ->
     val same = offers.filter { it.eco == p.eco && it.id == p.id }
     (same.firstOrNull { it.list.trimEnd('/') == p.list.trimEnd('/') } ?: same.firstOrNull())?.let { it to tr(p.why) }
 }

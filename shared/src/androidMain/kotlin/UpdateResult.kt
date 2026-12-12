@@ -23,6 +23,7 @@ class UpdateResult : BroadcastReceiver() {
 class Updated : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         if (intent.action != Intent.ACTION_MY_PACKAGE_REPLACED) return
+        runCatching { updateApk(context).let { it.delete(); java.io.File(it.parentFile, "update.from").delete() } }
         val open = context.packageManager.getLaunchIntentForPackage(context.packageName)?.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) ?: return
         runCatching { context.startActivity(open) }
         runCatching {

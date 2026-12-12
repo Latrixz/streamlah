@@ -44,6 +44,8 @@ object EngineLoader {
     fun run(lib: File, data: String) {
         // The proxy set in the app, before the engine makes its first client.
         Proxies.follow(File(data, "proxy.txt"))
+        // And secure DNS, which Java asks for each name (DnsProvider).
+        DesktopDns.follow(File(data, "dns.txt"))
         val loader = load(lib)
         Thread.currentThread().contextClassLoader = loader
         val manga = Manga(lib, loader)

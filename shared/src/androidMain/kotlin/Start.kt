@@ -35,7 +35,7 @@ object Shared {
         SingletonImageLoader.setSafe {
             // Pictures wait for drawing, not the other way round: few at once, and below it in priority.
             val decoders = quiet(if (platform.lowMemory) (if (Probe.on(8)) 2 else 3) else 4); val fetchers = quiet(8)
-            ImageLoader.Builder(app).components { add(PlexPictureMapper); add(OkHttpNetworkFetcherFactory({ platform.pictures })) }
+            ImageLoader.Builder(app).components { add(PlexPictureMapper); add(SmallerPictureMapper); add(OkHttpNetworkFetcherFactory({ platform.pictures })); add(SpacePictures) }
                 .memoryCache { MemoryCache.Builder().maxSizeBytes((if (platform.lowMemory) 28L else 90L) * 1024 * 1024).build() }
                 .diskCache { DiskCache.Builder().directory(app.cacheDir.resolve("pictures").toOkioPath()).maxSizeBytes(120L * 1024 * 1024).build() }
                 .decoderCoroutineContext(decoders).fetcherCoroutineContext(fetchers).build()
@@ -52,6 +52,12 @@ object Shared {
         s.offer(link, if (link.startsWith("content:")) platform.nameOf(android.net.Uri.parse(link)) else null)
     }
     fun settleBars() { if (store != null) platform.settleBars() }
+    /** A remote's or a keyboard's arrows show the focus; a touch puts it away again (see AndroidPlatform.keyed). */
+    fun key(e: android.view.KeyEvent) {
+        if (store == null || e.action != android.view.KeyEvent.ACTION_DOWN) return
+        when (e.keyCode) { android.view.KeyEvent.KEYCODE_DPAD_UP, android.view.KeyEvent.KEYCODE_DPAD_DOWN, android.view.KeyEvent.KEYCODE_DPAD_LEFT, android.view.KeyEvent.KEYCODE_DPAD_RIGHT, android.view.KeyEvent.KEYCODE_TAB -> platform.arrowsUsed(true) }
+    }
+    fun touched(e: android.view.MotionEvent) { if (store != null && e.actionMasked == android.view.MotionEvent.ACTION_DOWN && e.getToolType(0) == android.view.MotionEvent.TOOL_TYPE_FINGER) platform.arrowsUsed(false) }
     internal fun floating(on: Boolean) { platform.floating = on }
     internal fun left() = platform.left()
     internal fun back() = platform.back()

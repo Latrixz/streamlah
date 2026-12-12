@@ -1,0 +1,87 @@
+package com.streamlah
+
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.Json
+
+/*
+ * A private space: a profile's own hidden place for what is for adults. Nothing outside it says it is there: no profile,
+ * no lock, no setting. It is opened by a way only its owner knows (holding the source's name on Home for three seconds,
+ * by default) and its password; inside, its own extensions, Keep watching, history, lists and searches, and 18+ shown.
+ *
+ * Kept in a file of its own, sealed (AES-GCM) with a key made from its password (PBKDF2, as a locked backup's): what it holds
+ * can't be read without it, and a forgotten password can't be got round. A profile may have more than one: a password that
+ * opens none, typed twice, makes another, so the box can't tell anyone whether there is one already.
+ */
+
+private val spaceJson = Json { ignoreUnknownKeys = true; coerceInputValues = true }
+
+const val SPACE_ROUNDS = 210_000
+/** A password shorter than this is guessed too soon by whoever has the file. */
+const val SPACE_SHORTEST = 6
+/** A space goes to the other devices up to this, in text: what is in it is the person's own, not a playlist's. */
+const val SPACE_MOST = 2_000_000
+/** Locked once the app has been left this long, by default: at once. */
+const val SPACE_LOCK_AFTER = 0
+
+/** How a profile's space is opened: shown to nobody but its owner, inside it. */
+enum class SpaceWay(val word: String) {
+    Hold("Hold the source's name on Home for 3 seconds"),
+    Version("Tap Version in Settings 7 times"),
+    Search("Search for its password");
+    val label get() = tr(word)
+}
+
+/** What a space holds, sealed: the profile's shelf and extensions while it is open, and how soon it locks. */
+@Serializable
+data class SpaceData(val shelf: Shelf = Shelf(), val kit: Kit = Kit(), /** Minutes away from the app before it locks; 0 at once. */ val lockAfter: Int = SPACE_LOCK_AFTER,
+    /** Its owner has made it theirs: a setting changed, or something moved in. Kept then, even with nothing in it. */ val kept: Boolean = false,
+    /** What plays (a video, music) pauses when the app is left: another window chosen (Alt+Tab, ⌘Tab), or the app put away. */ val pauseAway: Boolean = true,
+    /** Its CloudStream extensions' own settings, by their store (as [Platform.extensionPrefs] gives them): kept here, out of the engine while it is locked. */
+    val settings: Map<String, Map<String, String>> = emptyMap(),
+    /** Its Mihon sources' settings the person changed, by source and key: kept here, not synced as the profile's. */
+    val mangaSettings: Map<String, Map<String, kotlinx.serialization.json.JsonElement>> = emptyMap()) {
+    /** Nothing in it, and never made theirs: one made by a mistyped password, or by someone trying, goes when it locks. */
+    val empty get() = !kept && shelf == Shelf() && kit.repos.isEmpty() && kit.installed.isEmpty() && kit.addons.isEmpty() && kit.nuvio.isEmpty()
+}
+
+/** Its lists of extensions keep only what is installed from them: the rest is fetched again when it opens. */
+fun Kit.slim() = copy(repos = repos.map { r -> r.copy(plugins = r.plugins.filter { p -> installed.any { it.info.internalName == p.internalName } }) })
+
+/** A space as it is kept here and synced: whose (a hash of the profile's id), how it opens, and the rest sealed. */
+@Serializable
+data class SpaceFile(val id: String, val of: String, val way: SpaceWay = SpaceWay.Hold, val salt: String, val rounds: Int = SPACE_ROUNDS, val data: String, val at: Long = 0)
+
+/** Whose a space is, without saying which profile to whoever reads the file. */
+fun spaceOwner(profile: String) = sha256("streamlah-space:$profile").take(24)
+fun spaceFileName(id: String) = "space-$id.txt"
+/** The spaces here, by id. */
+const val SPACES = "spaces.json"
+/** Sync's entry for a space: the address of its text, which goes in pieces ([spaceUrl]); "" when it was taken away. */
+fun spaceKey(id: String) = "SLV|$id"
+/** What sync calls a space's text: changed, it is another. */
+fun spaceUrl(id: String, text: String) = "space:$id:" + md5(text).take(16)
+
+fun spaceKeyOf(password: String, f: SpaceFile): ByteArray = passwordKey(password, kotlin.io.encoding.Base64.decode(f.salt), f.rounds.coerceIn(1, 10_000_000))
+
+/** A new space for [profile], sealed with [password]; its key with it, so it is sealed again without the password. */
+fun newSpace(profile: String, password: String, way: SpaceWay, now: Long, rounds: Int = SPACE_ROUNDS): Pair<SpaceFile, ByteArray> {
+    val salt = randomBytes(16)
+    val key = passwordKey(password, salt, rounds)
+    val id = newProfileId(secureRandom()) + newProfileId(secureRandom()).take(6)
+    return SpaceFile(id, spaceOwner(profile), way, kotlin.io.encoding.Base64.encode(salt), rounds, sealWith(key, spaceJson.encodeToString(SpaceData.serializer(), SpaceData())), now) to key
+}
+fun SpaceFile.sealed(key: ByteArray, d: SpaceData, now: Long) = copy(data = sealWith(key, spaceJson.encodeToString(SpaceData.serializer(), d)), at = now)
+/** What it holds; null for a wrong key. */
+fun SpaceFile.open(key: ByteArray): SpaceData? = unsealWith(key, data)?.let { runCatching { spaceJson.decodeFromString(SpaceData.serializer(), it) }.getOrNull() }
+fun spaceText(f: SpaceFile) = spaceJson.encodeToString(SpaceFile.serializer(), f)
+fun spaceOf(text: String?): SpaceFile? = text?.takeIf { it.isNotBlank() }?.let { runCatching { spaceJson.decodeFromString(SpaceFile.serializer(), it) }.getOrNull() }
+
+/** A space that is open: the profile's own shelf and extensions wait in memory meanwhile, and are what is saved and synced. */
+class OpenSpace(val file: SpaceFile, val key: ByteArray, val outside: Shelf, val outsideKit: Kit, val lockAfter: Int, val kept: Boolean = false, val pauseAway: Boolean = true)
+
+/** While a private space is open, pictures aren't written to the disk's cache: those there already are read, the rest kept in memory only. */
+object SpacePictures : coil3.intercept.Interceptor {
+    @kotlin.concurrent.Volatile var hushed = false
+    override suspend fun intercept(chain: coil3.intercept.Interceptor.Chain): coil3.request.ImageResult =
+        if (!hushed) chain.proceed() else chain.withRequest(chain.request.newBuilder().diskCachePolicy(coil3.request.CachePolicy.READ_ONLY).build()).proceed()
+}

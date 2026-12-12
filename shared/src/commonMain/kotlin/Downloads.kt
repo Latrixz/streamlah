@@ -16,6 +16,8 @@ enum class Saved2 { Waiting, Running, Paused, Failed, Done }
     /** A manga chapter's pictures, in order. */ val pages: List<String> = emptyList(),
     /** A song of Music's, kept to play offline. */ val song: Song? = null,
     /** Its sound, where the stream's is in a file of its own beside the picture (Bilibili's, Aniyomi's audio tracks): played with it. */ val audio: List<String> = emptyList(),
+    /** The private space it was downloaded in: listed only there (its list sealed in it), its files as any other's. */ val space: String? = null,
+    /** Streams that failed it, by name, not tried again (Try another stream). */ val skip: List<String> = emptyList(),
 ) {
     val manga get() = title.type == MangaParts.KIND
     val episode get() = Episode(name, season, number, data, null, null, dub)
@@ -70,7 +72,14 @@ internal fun videoName(source: String?, fallback: String, ext: String): String =
 fun sizeText(b: Long): String = when { b < 0 -> ""; b < 1_000_000 -> "${b / 1000} KB"; b < 1_000_000_000 -> "${b / 1_000_000} MB"; else -> "${b / 100_000_000 / 10.0} GB" }
 
 class Downloads(private val store: Store, private val platform: Platform, private val scope: CoroutineScope) {
-    var all by mutableStateOf<List<Download>>(emptyList()); private set
+    /** Every download known now: the device's, and an open private space's. */
+    private var every by mutableStateOf<List<Download>>(emptyList())
+    /** The private space open now, whose downloads are those shown; null outside. */
+    var inSpace by mutableStateOf<String?>(null); private set
+    /** Told the space's list whenever it changes, to keep it sealed in the space. */
+    var keepSpace: ((List<Download>) -> Unit)? = null
+    /** Those shown here: outside a private space the device's, inside it the space's own. */
+    val all get() = every.filter { it.space == inSpace }
     private val jobs = HashMap<String, Job>()
     private val json = Json { ignoreUnknownKeys = true }
     private var ready = false; private var writing = false; private var dirty = false; private var written = 0L
@@ -78,11 +87,14 @@ class Downloads(private val store: Store, private val platform: Platform, privat
     val open get() = all.count { it.state != Saved2.Done }
     fun of(t: Title, data: String) = all.firstOrNull { it.data == data && it.title.key == t.key }
 
+    /** Tests: these, as if read from disk. */
+    internal fun seed(list: List<Download>) { every = list; ready = true }
+
     suspend fun start() {
         val text = withContext(Dispatchers.Default) { platform.read("downloads.json") }
-        all = text?.let { runCatching { json.decodeFromString(ListSerializer(Download.serializer()), it) }.getOrNull() }.orEmpty().map { if (it.state == Saved2.Running) it.copy(state = Saved2.Waiting) else it }
+        every = text?.let { runCatching { json.decodeFromString(ListSerializer(Download.serializer()), it) }.getOrNull() }.orEmpty().map { if (it.state == Saved2.Running) it.copy(state = Saved2.Waiting) else it }
         ready = true
-        if (all.any { it.state == Saved2.Waiting }) scope.launch { delay(6000); pump() }
+        if (every.any { it.state == Saved2.Waiting }) scope.launch { delay(6000); pump() }
         // Kept before as a list of pieces: made one file, as those kept from now on are.
         val lists = all.filter { it.state == Saved2.Done && it.path?.endsWith("index.m3u8") == true }
         if (lists.isNotEmpty()) scope.launch {
@@ -108,9 +120,57 @@ class Downloads(private val store: Store, private val platform: Platform, privat
         // One writer, which goes on until what it wrote is the newest.
         if (writing) return
         writing = true
-        scope.launch { try { while (dirty) { dirty = false; val list = all; withContext(Dispatchers.Default) { platform.write("downloads.json", json.encodeToString(ListSerializer(Download.serializer()), list)) } } } finally { writing = false } }
+        scope.launch { try { while (dirty) { dirty = false; val list = every.filter { it.space == null }; keepSpace?.invoke(every.filter { it.space != null && it.space == inSpace }); withContext(Dispatchers.Default) { platform.write("downloads.json", json.encodeToString(ListSerializer(Download.serializer()), list)) } } } finally { writing = false } }
     }
-    private fun change(id: String, now: Boolean = true, f: (Download) -> Download) { all = all.map { if (it.id == id) f(it) else it }; keep(now) }
+    private fun change(id: String, now: Boolean = true, f: (Download) -> Download) { every = every.map { if (it.id == id) f(it) else it }; keep(now); pace(id) }
+    /** How fast each one that runs comes now, in bytes a second, smoothed over the last several seconds; not kept. */
+    private val rates = mutableStateMapOf<String, Long>()
+    private val samples = HashMap<String, Pair<Long, Long>>()
+    private fun pace(id: String) {
+        val d = d(id); val now = platform.now()
+        if (d == null || d.state != Saved2.Running) { rates.remove(id); samples.remove(id); return }
+        val (at, had) = samples[id] ?: run { samples[id] = now to d.bytes; return }
+        val dt = now - at
+        // Gone back (another stream begun), or a long gap (a wait between tries): counted again from here.
+        if (d.bytes < had || dt > 15_000) { samples[id] = now to d.bytes; rates.remove(id); return }
+        if (dt < 1000) return
+        val r = (d.bytes - had) * 1000 / dt
+        rates[id] = rates[id]?.let { (it * .7 + r * .3).toLong() } ?: r
+        samples[id] = now to d.bytes
+    }
+    /** How fast [d] comes, in bytes a second; 0 where it isn't running or it isn't known yet. */
+    fun rate(d: Download): Long = if (d.state == Saved2.Running) rates[d.id] ?: 0 else 0
+    /** About how long until [d] is in, in milliseconds; -1 where that can't be told yet. */
+    fun left(d: Download): Long {
+        val r = rate(d); if (r <= 0) return -1
+        val rest = if (d.total > 0) d.total - d.bytes else if (d.part in .01f..<1f) (d.bytes * (1 - d.part) / d.part).toLong() else return -1
+        return (rest.coerceAtLeast(0) * 1000 / r)
+    }
+    /** A private space opened: its downloads, from its sealed list, shown and gone on with. */
+    fun enter(space: String, list: List<Download>) {
+        every = every.filter { it.space == null } + list.map { (if (it.state == Saved2.Running) it.copy(state = Saved2.Waiting) else it).copy(space = space) }
+        inSpace = space; pump()
+    }
+    /** The space locked: its downloads stop (to go on when it opens again) and go from the list; what it had, to keep sealed. */
+    fun leave(): List<Download> {
+        val sp = inSpace ?: return emptyList()
+        val mine = every.filter { it.space == sp }
+        for (d in mine) jobs.remove(d.id)?.cancel()
+        every = every.filter { it.space == null }; inSpace = null; tell(); pump()
+        return mine.map { if (it.state == Saved2.Running) it.copy(state = Saved2.Waiting) else it }
+    }
+    /** A private space's own after its folder's name where others see them ("Title [3fa2]"): never the same folder as one made
+     *  outside it, or in another space, whose list can't be seen from here to tell them apart; nothing said of what it is. */
+    private fun spaceMark() = inSpace?.let { " [" + sha256("streamlah-space-folder:$it").take(4) + "]" }.orEmpty()
+    /** A private space's folder where others see them: marked so gallery apps (Photos, Gallery) leave it out. Its files stay as
+     *  any others are, to copy and play elsewhere. */
+    private fun hideFromGalleries(base: String, dir: String) {
+        if (inSpace == null) return
+        val top = "$base/" + dir.removePrefix("$base/").substringBefore('/')
+        scope.launch { runCatching { if (!platform.fileThere("$top/.nomedia")) platform.writeBytes("$top/.nomedia", ByteArray(0)) } }
+    }
+    /** Downloads taken away with their space: their files too. */
+    fun forget(list: List<Download>) { scope.launch { for (d in list) platform.deleteTree(d.dir) } }
 
     /** [size] 0 for the best there is; [from] names one stream and no other. */
     fun add(t: Title, episodes: List<Episode>, film: Boolean, art: String?, size: Int, from: String? = null) {
@@ -119,19 +179,20 @@ class Downloads(private val store: Store, private val platform: Platform, privat
         val base = place.path
         platform.mayNotify(); platform.mayKeep(place)
         val new = episodes.filter { of(t, it.data).let { d -> d == null || d.state == Saved2.Failed } }
-        val kept = all.filter { d -> new.none { it.data == d.data && d.title.key == t.key } }
+        val kept = every.filter { d -> d.space != inSpace || new.none { it.data == d.data && d.title.key == t.key } }
         val taken = kept.map { it.dir }.toMutableSet()
-        all = kept + new.map { e ->
-            val id = fold(t.key + "|" + e.data)
+        every = kept + new.map { e ->
+            val id = fold(inSpace.orEmpty() + t.key + "|" + e.data)
             // Where others see them: a folder for the title, and one in it for each episode, named as people would.
             val dir = if (!place.shared) "$base/$id" else {
-                val top = "$base/" + fileName(t.name, 80).ifEmpty { id }; val tag = fileName(fileTag(t, e.season, e.number, e.name), 80).ifEmpty { id }
+                val top = "$base/" + fileName(t.name, 80).ifEmpty { id } + spaceMark(); val tag = fileName(fileTag(t, e.season, e.number, e.name), 80).ifEmpty { id }
                 // Never one inside another's: removing that one would take this with it.
                 fun clash(a: String, b: String) = a == b || a.startsWith("$b/") || b.startsWith("$a/")
                 generateSequence(1) { it + 1 }.map { n -> (if (n == 1) top else "$top ($n)").let { if (film) it else "$it/$tag" } }.first { c -> taken.none { clash(c, it) } }
             }
             taken += dir
-            Download(id, t, e.name, e.season, e.number, e.data, e.dub, art, dir = dir, size = size, from = from, only = from != null, at = platform.now(), film = film)
+            if (place.shared) hideFromGalleries(base, dir)
+            Download(id, t, e.name, e.season, e.number, e.data, e.dub, art, dir = dir, size = size, from = from, only = from != null, at = platform.now(), film = film, space = inSpace)
         }
         keep(); pump()
         val manga = t.type == MangaParts.KIND
@@ -147,12 +208,17 @@ class Downloads(private val store: Store, private val platform: Platform, privat
     }
     private fun fold(x: String): String { var h = 1125899906842597L; for (c in x) h = 31 * h + c.code; return h.toULong().toString(36) }
     fun pause(id: String) { jobs.remove(id)?.cancel(); change(id) { if (it.state == Saved2.Done) it else it.copy(state = Saved2.Paused) }; pump() }
+    /** Over mobile data after all, for now (until the app is opened again), where Only over Wi-Fi holds them. */
+    var overMobile by mutableStateOf(false); private set
+    fun useMobile() { overMobile = true; for (d in all) if (d.state == Saved2.Waiting && jobs[d.id] != null) { jobs.remove(d.id)?.cancel(); change(d.id) { it.copy(why = null) } }; pump() }
+    /** A failed one tried again with another stream than the one that failed it, and any before it. */
+    fun another(id: String) { change(id) { d -> if (d.state != Saved2.Failed) d else d.copy(state = Saved2.Waiting, why = null, skip = (d.skip + listOfNotNull(d.from)).distinct(), from = null, only = false) }; d(id)?.let { d -> scope.launch { platform.deleteTree(d.dir); pump() } } }
     fun resume(id: String) { change(id) { if (it.state == Saved2.Done || it.state == Saved2.Running) it else it.copy(state = Saved2.Waiting, why = null) }; pump() }
     fun pauseAll() { for (d in all) if (d.state == Saved2.Running || d.state == Saved2.Waiting) { jobs.remove(d.id)?.cancel(); change(d.id) { it.copy(state = Saved2.Paused) } }; pump() }
-    fun resumeAll() { all = all.map { if (it.state == Saved2.Paused || it.state == Saved2.Failed) it.copy(state = Saved2.Waiting, why = null) else it }; keep(); pump() }
+    fun resumeAll() { every = every.map { if (it.space == inSpace && (it.state == Saved2.Paused || it.state == Saved2.Failed)) it.copy(state = Saved2.Waiting, why = null) else it }; keep(); pump() }
     fun remove(ids: Collection<String>) {
         val gone = all.filter { it.id in ids }; val running = gone.mapNotNull { jobs.remove(it.id) }
-        all = all.filter { it.id !in ids }; keep()
+        every = every.filter { it !in gone }; keep()
         val places = platform.places().map { it.path }.toSet()
         scope.launch {
             running.forEach { it.cancelAndJoin() }
@@ -167,20 +233,21 @@ class Downloads(private val store: Store, private val platform: Platform, privat
         if (!ready) return
         val most = store.prefs.downloadsAtOnce.coerceIn(1, 4)
         while (jobs.size < most) {
-            val d = all.firstOrNull { it.state == Saved2.Waiting && it.id !in jobs } ?: break
+            val d = every.firstOrNull { it.state == Saved2.Waiting && it.id !in jobs } ?: break
             jobs[d.id] = scope.launch { try { run(d.id) } finally { if (jobs[d.id] === currentCoroutineContext()[Job]) jobs.remove(d.id); scope.launch { pump() } } }
         }
         tell()
     }
     private fun tell() {
-        val r = running
-        platform.busy(if (r.isEmpty()) null else if (r.size == 1) (if (r[0].film) r[0].title.name else r[0].title.name + "  " + (place(r[0].season, r[0].number) ?: "")) else tr("{1} downloads", r.size), (r.sumOf { it.part.toDouble() } / r.size.coerceAtLeast(1)).toFloat())
+        // The system's notification: every one going, the device's and a space's; one of a space's names no title.
+        val r = every.filter { it.state == Saved2.Running }
+        platform.busy(if (r.isEmpty()) null else if (r.any { it.space != null }) (if (r.size == 1) tr("Downloading") else tr("{1} downloads", r.size)) else if (r.size == 1) (if (r[0].film) r[0].title.name else r[0].title.name + "  " + (place(r[0].season, r[0].number) ?: "")) else tr("{1} downloads", r.size), (r.sumOf { it.part.toDouble() } / r.size.coerceAtLeast(1)).toFloat())
     }
-    private fun d(id: String) = all.firstOrNull { it.id == id }
+    private fun d(id: String) = every.firstOrNull { it.id == id }
 
     private suspend fun run(id: String) {
         // Until the connection is one it may use.
-        while (store.prefs.downloadWifi && platform.metered) { change(id, false) { it.copy(why = tr("Waiting for Wi-Fi")) }; delay(10_000) }
+        while (store.prefs.downloadWifi && platform.metered && !overMobile) { change(id, false) { it.copy(why = tr("Waiting for Wi-Fi")) }; delay(10_000) }
         change(id) { it.copy(state = Saved2.Running, why = null) }; tell()
         var rounds = 0
         while (true) {
@@ -217,11 +284,12 @@ class Downloads(private val store: Store, private val platform: Platform, privat
         if (able.isEmpty()) { store.notice = tr("Its maker doesn't let it be downloaded"); return }
         platform.mayNotify(); platform.mayKeep(place)
         val new = able.filter { s -> song(s)?.let { it.state == Saved2.Failed } ?: true }
-        all = all.filter { d -> new.none { it.key == d.song?.key } } + new.map { s ->
+        every = every.filter { d -> d.space != inSpace || new.none { it.key == d.song?.key } } + new.map { s ->
             val t = Title(s.album ?: s.artist ?: s.title, "music:" + (s.albumId ?: s.artistId ?: s.id), s.source, s.art, type = MUSIC)
-            val id = fold("music|" + s.key)
-            val dir = if (!place.shared) "${place.path}/$id" else "${place.path}/" + fileName(s.artist ?: tr("Music"), 80).ifEmpty { id } + "/" + fileName(s.title, 80).ifEmpty { id }
-            Download(id, t, s.title, null, null, s.key, null, s.art, dir = dir, at = platform.now(), song = s)
+            val id = fold(inSpace.orEmpty() + "music|" + s.key)
+            val dir = if (!place.shared) "${place.path}/$id" else "${place.path}/" + fileName(s.artist ?: tr("Music"), 80).ifEmpty { id } + spaceMark() + "/" + fileName(s.title, 80).ifEmpty { id }
+            if (place.shared) hideFromGalleries(place.path, dir)
+            Download(id, t, s.title, null, null, s.key, null, s.art, dir = dir, at = platform.now(), song = s, space = inSpace)
         }
         keep(); pump()
         store.notice = if (new.isEmpty()) tr("Already there") else if (new.size == 1) tr("Downloading {1}", new[0].title) else tr("Downloading {1} songs", new.size) + if (able.size < songs.size) " " + tr("({1} can't be downloaded)", songs.size - able.size) else ""
@@ -249,7 +317,7 @@ class Downloads(private val store: Store, private val platform: Platform, privat
         val able = got.links.filter { it.type != "DASH" && (if (it.torrent) store.torrents.saveable(it) else it.url.startsWith("http")) }
         if (able.isEmpty()) throw SaveError(if (got.links.isEmpty()) tr("No streams found") else if (got.links.any { it.torrent }) store.torrents.unsaveable() else tr("This source's streams can't be saved"), stale = got.links.isEmpty())
         // The one it began with, so what is there can be gone on with; then the size asked for.
-        val order = if (d.only) able.filter { it.name == d.from }.ifEmpty { throw SaveError(tr("That stream isn't there any more")) } else ranked(able, size, sound = soundsOf(store.prefs)).let { r -> r.filter { it.name == d.from } + r.filter { it.name != d.from } }
+        val order = if (d.only) able.filter { it.name == d.from }.ifEmpty { throw SaveError(tr("That stream isn't there any more")) } else ranked(able.filter { it.name !in d.skip }.ifEmpty { throw SaveError(tr("No other stream to try")) }, size, sound = soundsOf(store.prefs), mine = mineOf(store.prefs)).let { r -> r.filter { it.name == d.from } + r.filter { it.name != d.from } }
         var last: Throwable? = null
         for (s in order.take(6)) {
             // Another stream's pieces are of no use to this one.
@@ -307,5 +375,14 @@ class Downloads(private val store: Store, private val platform: Platform, privat
         return Screen.Play(d.title, if (d.film) listOf(Episode(d.title.name, null, null, d.data, null, null, null)) else line.map { it.episode }, if (d.film) 0 else line.indexOfFirst { it.id == d.id }.coerceAtLeast(0), at, d.art)
     }
     /** Watched to the end, and not wanted any more. */
-    fun watched(t: Title, data: String) { if (store.prefs.downloadsGo) of(t, data)?.takeIf { it.state == Saved2.Done }?.let { remove(listOf(it.id)) } }
+    /** [data] of [t] watched to its end: taken away where the person wants it so, and the next few of [after] downloaded where it was and they want that. */
+    fun watched(t: Title, data: String, after: List<Episode> = emptyList()) {
+        val had = of(t, data)
+        if (store.prefs.downloadsGo) had?.takeIf { it.state == Saved2.Done }?.let { remove(listOf(it.id)) }
+        // Kept ahead: the next ones that aren't here yet, at the size it was asked at.
+        val ahead = store.prefs.downloadsAhead
+        if (ahead <= 0 || had == null || had.film || had.manga || had.song != null) return
+        val next = after.take(ahead).filter { of(t, it.data) == null }
+        if (next.isNotEmpty()) add(t, next, false, had.art, had.size)
+    }
 }

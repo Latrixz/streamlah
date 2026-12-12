@@ -21,6 +21,7 @@ import androidx.compose.ui.focus.focusRestorer
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.zIndex
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.input.key.*
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.foundation.gestures.awaitEachGesture
@@ -33,6 +34,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import coil3.compose.AsyncImage
 import kotlinx.coroutines.*
 import kotlinx.serialization.Serializable
@@ -57,7 +59,13 @@ private val logoHeaders = mapOf("User-Agent" to "StreamLah (https://github.com/L
 
 /** A live channel; [feed] is the playlist's address or the source's id it came from, [from] what that is called. */
 /** What Live TV's page shows: the playlists and sources (key and name), the groups, and the channels. */
-@Immutable class LivePage(val feeds: List<Pair<String, String>>, val groups: List<String>, val shown: List<Channel>)
+@Immutable class LivePage(val feeds: List<Pair<String, String>>, val groups: List<String>, val shown: List<Channel>,
+    /** Each feed's name without its flag, and how many channels it has; how many there are in all. */
+    val names: Map<String, String> = emptyMap(), val counts: Map<String, Int> = emptyMap(), val total: Int = 0,
+    /** How many channels each of [groups] holds, in its order; how many of each of the person's own groups' are here, by id. */
+    val sizes: List<Int> = emptyList(), val owned: Map<String, Int> = emptyMap(),
+    /** Whether [shown] comes from more than one feed: each tile then says which. */
+    val mixed: Boolean = false)
 
 /** A group of channels the person made, in their order: by title key. */
 @Serializable @Immutable data class LiveGroup(val id: String, val name: String, val keys: List<String> = emptyList())
@@ -140,6 +148,8 @@ fun deviceCountry(): String? = (deviceZone()?.let(::zoneCountry) ?: localeCountr
 expect fun localeCountry(): String?
 /** This device's time zone, by its name ("Asia/Singapore"). */
 expect fun deviceZone(): String?
+/** How far this device's clock is ahead of UTC at [at], in milliseconds (summer time counted). */
+expect fun zoneOffsetMs(at: Long): Long
 
 /** Live TV: the channels of the playlists and of the sources with live channels, kept for showing at once. */
 class LiveTv(private val store: Store) {
@@ -216,9 +226,13 @@ class LiveTv(private val store: Store) {
         val mine = if (feed == null) all else all.filter { it.feed == feed }
         // One of the person's own groups: its channels in its order, once each, from whichever playlist.
         val kept = own?.let { g -> val by = all.distinctBy { it.title.key }.associateBy { it.title.key }; g.keys.mapNotNull { by[it] } }
-        return LivePage(from.map { (f, by) -> f to flaggedOf(f, by) }, mine.mapTo(LinkedHashSet(), ::groupOf).toList(),
-            kept?.filter { query.isEmpty() || it.title.name.contains(query, true) }
-                ?: mine.filter { (group == null || groupOf(it) == group) && (query.isEmpty() || it.title.name.contains(query, true)) })
+        val shown = kept?.filter { query.isEmpty() || it.title.name.contains(query, true) }
+            ?: mine.filter { (group == null || groupOf(it) == group) && (query.isEmpty() || it.title.name.contains(query, true)) }
+        val sizes = LinkedHashMap<String, Int>(); for (c in mine) groupOf(c).let { sizes[it] = (sizes[it] ?: 0) + 1 }
+        val keys = all.mapTo(HashSet()) { it.title.key }
+        return LivePage(from.map { (f, by) -> f to flaggedOf(f, by) }, sizes.keys.toList(), shown,
+            from.mapValues { (f, by) -> nameOf(f, by) }, all.groupingBy { it.feed }.eachCount(), all.size, sizes.values.toList(),
+            allGroups().associate { g -> g.id to g.keys.count { it in keys } }, shown.asSequence().map { it.feed }.distinct().take(2).count() > 1)
     }
 
     /** What a playlist or source is called, by its key. */
@@ -355,7 +369,7 @@ class LiveTv(private val store: Store) {
 
 /** A channel: its logo whole on a square, its name below. */
 @Composable
-fun ChannelTile(c: Channel, size: Dp, modifier: Modifier = Modifier, pinned: Boolean = false, ring: Boolean = false, onFocus: (() -> Unit)? = null, onLong: (() -> Unit)? = null, onClick: () -> Unit) {
+fun ChannelTile(c: Channel, size: Dp, modifier: Modifier = Modifier, pinned: Boolean = false, ring: Boolean = false, onFocus: (() -> Unit)? = null, onLong: (() -> Unit)? = null, /** The playlist it is from, small under its name, where the channels shown come from more than one. */ from: String? = null, onClick: () -> Unit) {
     val type = LocalType.current
     // Round where the person chose it (Settings, Live TV): the logo kept inside the circle, the name under it centred.
     val round = LocalStore.current.prefs.liveRound
@@ -373,7 +387,11 @@ fun ChannelTile(c: Channel, size: Dp, modifier: Modifier = Modifier, pinned: Boo
             // In Favourites: a small heart in its corner.
             if (pinned) Icon(Icons.heart, 13.dp, Ink.chili, Modifier.align(Alignment.TopEnd).padding(if (round) size * .12f else 7.dp))
         }
-        Txt(c.title.name, if (round) type.small.copy(textAlign = androidx.compose.ui.text.style.TextAlign.Center) else type.small, Modifier.fillMaxWidth().graphicsLayer { translationY = grown.value * (size.toPx() * .03f + 4.dp.toPx()) }.padding(top = 8.dp, start = 2.dp, end = 2.dp))
+        Column(Modifier.fillMaxWidth().graphicsLayer { translationY = grown.value * (size.toPx() * .03f + 4.dp.toPx()) }.padding(top = 8.dp, start = 2.dp, end = 2.dp)) {
+            val centred = androidx.compose.ui.text.style.TextAlign.Center
+            Txt(c.title.name, if (round) type.small.copy(textAlign = centred) else type.small, Modifier.fillMaxWidth())
+            if (from != null) Txt(from, type.small.copy(color = Ink.mute.copy(alpha = .8f), fontWeight = FontWeight.Normal, fontSize = (type.small.fontSize.value - 1).sp, textAlign = if (round) centred else androidx.compose.ui.text.style.TextAlign.Start), Modifier.fillMaxWidth().padding(top = 1.dp))
+        }
     }
 }
 
@@ -391,6 +409,7 @@ fun LiveMark() {
 @Composable
 fun LiveRow(nav: Nav, edge: Dp, first: FocusRequester? = null) {
     val store = LocalStore.current; val type = LocalType.current; val wide = LocalWide.current
+    val haptic = androidx.compose.ui.platform.LocalHapticFeedback.current // A hold felt, as a held poster is (combinedClickable buzzes its own).
     val live = store.live
     val row = remember(live.channels, store.prefs.liveOff, store.prefs.livePinned, store.prefs.liveHidden, store.prefs.liveGroups, store.prefs.liveRowFrom, store.saved.playlists, store.homeSources) { live.row() }
     // One of the person's own groups in the row: its name for the row's. (No heart on Favourites here: the row is a group's, all alike.)
@@ -439,6 +458,8 @@ fun LiveRow(nav: Nav, edge: Dp, first: FocusRequester? = null) {
         if (i == fi || j == fi) along.requestScrollToItem(fi, fo)
         order = order.toMutableList().also { l -> l.removeAt(i); l.add(j, k) }
         dragDx -= by * gap * ahead
+        // Each place passed is felt, a light tick.
+        haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.SegmentTick)
     }
     /** Into each place it is more than half over. */
     fun follow() {
@@ -527,7 +548,7 @@ fun LiveRow(nav: Nav, edge: Dp, first: FocusRequester? = null) {
                                     gone = ch == null || !ch.pressed || (ch.position - down.position).getDistance() > slop }
                             }
                             if (gone) return@awaitEachGesture
-                            hold(c); heldNow = true
+                            hold(c); heldNow = true; haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.LongPress)
                         }
                         var started = false
                         while (true) {
@@ -559,14 +580,16 @@ fun LiveRow(nav: Nav, edge: Dp, first: FocusRequester? = null) {
     }
 }
 
-/** Every channel: by group, and found by name. */
+/**
+ * Every channel: by group, and found by name. On a computer or a TV wide enough, where they come from is a list beside them
+ * (All channels, then each playlist and source with its flag and how many channels it has), with the free channels by country
+ * and Live TV's settings under it; on a phone, and in a narrow window, they are chips after the groups.
+ */
 @Composable
 fun LiveScreen(s: Screen.LiveChannels, nav: Nav) {
     val store = LocalStore.current; val type = LocalType.current; val wide = LocalWide.current
     val live = store.live
     LaunchedEffect(Unit) { live.start() }
-    val edge = if (wide) 56.dp else 20.dp
-    val size = if (store.platform.hasWindow && wide) 132.dp else if (wide) 118.dp else 96.dp
     val first = remember { FocusRequester() }
     if (store.platform.keys) LaunchedEffect(Unit) { first.take() }
     val query = s.query.text.toString().trim()
@@ -576,46 +599,143 @@ fun LiveScreen(s: Screen.LiveChannels, nav: Nav) {
     // The person's own groups; one gone (deleted on another device) is let go of.
     val mine = live.allGroups(); val own = mine.firstOrNull { it.id == s.own }
     LaunchedEffect(own) { if (own == null) s.own = null }
-    val page by produceState<LivePage?>(null, live.channels, store.prefs.liveOff, store.saved.playlists, store.homeSources, Lang.code, Labels.called, feed, group, query, own) {
+    val page by produceState<LivePage?>(null, live.channels, store.prefs.liveOff, store.saved.playlists, store.homeSources, Lang.code, Labels.called, feed, group, query, own, store.prefs.livePinned, store.prefs.liveGroups) {
         value = withContext(Dispatchers.Default) { live.page(feed, group, query, own) }
     }
     val feeds = page?.feeds.orEmpty(); val groups = page?.groups.orEmpty(); val shown = page?.shown.orEmpty()
-    Column(Modifier.fillMaxSize().ground().clearOfTop().padding(top = 28.dp)) {
-        Row(Modifier.padding(horizontal = edge), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) { Box(Modifier.weight(1f)) { PageName(tr("Live TV"), nav) }; LiveMark() }
-        if (!live.any) {
+    BoxWithConstraints(Modifier.fillMaxSize().ground()) {
+        // Beside each other where there is room for the list and four channels across.
+        val split = wide && maxWidth >= 760.dp
+        val edge = if (wide) 56.dp else 20.dp
+        val size = if (store.platform.hasWindow && wide) 132.dp else if (wide) 118.dp else 96.dp
+        val grid = remember { FocusRequester() }
+        // The line of the list chosen, where a remote's Left from the channels' first column goes.
+        val chosen = remember { FocusRequester() }
+        val focus = androidx.compose.ui.platform.LocalFocusManager.current
+        val toList = if (Lang.rtl) Key.DirectionRight else Key.DirectionLeft
+        val toListWay = if (Lang.rtl) androidx.compose.ui.focus.FocusDirection.Right else androidx.compose.ui.focus.FocusDirection.Left
+        // Where the channels' side begins and ends: beside the list, a little in from it, for the rings of what is lit.
+        val start = if (split) 8.dp else edge
+        @Composable fun Find(modifier: Modifier) =
+            Field(s.query, tr("Find a channel"), modifier.fillMaxWidth().focusRequester(first), ImeAction.Search, icon = Icons.search, onClear = { s.query.edit { replace(0, length, "") } }) {}
+        // All, Favourites and the person's own groups (held: shown on Home, renamed, deleted), a new one; on a phone each playlist and source too.
+        // A group can hold channels of any of them, so it is chosen here rather than among a playlist's groups.
+        @Composable fun Groups() = Margins(start, edge) { val drag = rememberLazyListState(); LazyRow(Modifier.padding(top = 12.dp).mouseDrags(drag).focusGroup(), drag, PaddingValues(start = start, end = edge), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            item(key = " all") { Chip(tr("All"), own == null && (split || s.feed == null)) { if (!split) s.feed = null; s.group = null; s.own = null } }
+            items(mine.size, key = { "own " + mine[it].id }) { i -> val g = mine[i]
+                // Favourites a heart (red), the person's own a folder.
+                Chip(g.name, own?.id == g.id, onLong = { live.heldGroup(g, nav) }, icon = if (g.id == FAVOURITES) Icons.heart else Icons.folder, iconTint = if (g.id == FAVOURITES) Ink.chili else null, count = page?.owned?.get(g.id)) { s.own = if (own?.id == g.id) null else g.id; s.feed = null; s.group = null } }
+            item(key = " new") { Chip(tr("New group"), false, icon = Icons.plus) { nav.naming = Naming(group = true) } }
+            if (!split && feeds.size > 1) items(feeds.size, key = { "feed " + feeds[it].first }) { i -> val (key, name) = feeds[i]
+                Chip(name, s.feed == key && own == null, count = page?.counts?.get(key)) { s.feed = if (s.feed == key && own == null) null else key; s.group = null; s.own = null } }
+        } }
+        // The groups of the playlist chosen (or of them all); none while one of the person's own is.
+        @Composable fun Kinds() { if (own == null && groups.size > 1) { val drag = rememberLazyListState(); Margins(start, edge) { LazyRow(Modifier.padding(top = 10.dp).mouseDrags(drag).focusGroup(), drag, PaddingValues(start = start, end = edge), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            item { Chip(tr("All"), s.group == null) { s.group = null } }
+            items(groups.size) { i -> Chip(groups[i], s.group == groups[i], count = page?.sizes?.getOrNull(i)) { s.group = if (s.group == groups[i]) null else groups[i] } }
+        } } } }
+        // What is shown, and how many.
+        @Composable fun Heading() { if (shown.isNotEmpty()) FlowRow(Modifier.fillMaxWidth().padding(start = start + 2.dp, end = edge, top = 18.dp), Arrangement.spacedBy(10.dp), Arrangement.spacedBy(2.dp)) {
+            Txt(own?.name ?: group ?: feed?.let { page?.names?.get(it) ?: live.nameOf(it) } ?: tr("All channels"), type.row, Modifier.alignByBaseline(), 2)
+            Txt(counted(shown.size, "channel"), type.small.copy(fontWeight = FontWeight.Normal, fontSize = 12.5.sp), Modifier.alignByBaseline())
+            if (split) Txt(tr("Hold one to add it to Favourites or a group"), type.small.copy(fontWeight = FontWeight.Normal, fontSize = 12.5.sp), Modifier.alignByBaseline(), 2)
+        } }
+        @Composable fun ColumnScope.Channels() {
+            if (shown.isEmpty()) {
+                if (live.loading || page == null) Row(Modifier.padding(start, 24.dp, edge, 0.dp), Arrangement.spacedBy(14.dp)) { repeat(if (wide) 7 else 3) { Bone(Modifier.size(size), if (store.prefs.liveRound) size / 2 else 18.dp) } }
+                else if (own != null && own.keys.isEmpty()) Txt(tr("Hold a channel to add it to this group."), type.body, Modifier.padding(start, 24.dp, edge, 0.dp), 3)
+                else Txt(tr("Nothing matches."), type.body, Modifier.padding(start, 24.dp, edge, 0.dp))
+            }
+            else Margins(14.dp, 70.dp) { val barred = rememberAheadGrid(); var lit by remember { mutableIntStateOf(0) }; LazyVerticalGrid(GridCells.Adaptive(size), Modifier.weight(1f).fillMaxWidth().focusRequester(grid).focusRestorer().focusGroup().onPreviewKeyEvent { e ->
+                // Up from the first row to the chips above, which the grid doesn't let a remote out to by itself; Left (beside the list)
+                // from the first column to the line chosen in the list (the nearest line, where that one isn't drawn).
+                if (e.type != KeyEventType.KeyDown) false
+                else if (e.key == Key.DirectionUp) focus.moveFocus(androidx.compose.ui.focus.FocusDirection.Up)
+                else if (split && e.key == toList) (barred.layoutInfo.visibleItemsInfo.firstOrNull { it.index == lit }?.column == 0 && runCatching { chosen.requestFocus() }.getOrDefault(false)) || focus.moveFocus(toListWay)
+                else false
+            }.scrollBar(barred), barred, PaddingValues(start, 12.dp, edge, 60.dp), horizontalArrangement = Arrangement.spacedBy(14.dp), verticalArrangement = Arrangement.spacedBy(18.dp)) {
+                val mixed = page?.mixed == true && feed == null; val names = page?.names.orEmpty()
+                items(shown.size, key = { shown[it].feed + "|" + shown[it].title.key }, contentType = { 0 }) { i ->
+                    val c = shown[i]
+                    // As wide as its column: the columns are at least [size], and a tile of [size] in a wider one left a gap beside it.
+                    BoxWithConstraints { ChannelTile(c, maxWidth, pinned = c.title.key in store.prefs.livePinned, onFocus = { lit = i }, onLong = { live.held(c, nav) }, from = if (mixed) names[c.feed] ?: live.nameOf(c.feed, c.from) else null) { live.open(c, nav) } }
+                }
+            } }
+        }
+        if (!live.any) Column(Modifier.fillMaxSize().clearOfTop().padding(top = 28.dp)) {
+            Row(Modifier.padding(horizontal = edge), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) { Box(Modifier.weight(1f)) { PageName(tr("Live TV"), nav) }; LiveMark() }
             Column(Modifier.padding(edge, 30.dp), Arrangement.spacedBy(16.dp)) {
                 Txt(tr("Add a playlist (.m3u), or an extension or add-on with live channels."), type.body, maxLines = 3)
                 Button(tr("Live TV settings"), Icons.settings, Look.Primary, Modifier.focusRequester(first)) { nav.push(Screen.Setting(Part.Live)) }
             }
-            return@Column
         }
-        Field(s.query, tr("Find a channel"), Modifier.padding(start = edge, end = edge, top = 14.dp).fillMaxWidth().focusRequester(first), ImeAction.Search, icon = Icons.search, onClear = { s.query.edit { replace(0, length, "") } }) {}
-        // Where the channels come from: all, Favourites and the person's own groups (held: shown on Home, renamed, deleted), a new one, each playlist and source.
-        // A group can hold channels of any of them, so it is chosen here rather than among a playlist's groups.
-        Margins(edge, edge) { val drag = rememberLazyListState(); LazyRow(Modifier.padding(top = 12.dp).mouseDrags(drag).focusGroup(), drag, PaddingValues(horizontal = edge), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            item(key = " all") { Chip(tr("All"), s.feed == null && own == null) { s.feed = null; s.group = null; s.own = null } }
-            items(mine.size, key = { "own " + mine[it].id }) { i -> val g = mine[i]
-                // Favourites a heart (red), the person's own a folder.
-                Chip(g.name, own?.id == g.id, onLong = { live.heldGroup(g, nav) }, icon = if (g.id == FAVOURITES) Icons.heart else Icons.folder, iconTint = if (g.id == FAVOURITES) Ink.chili else null) { s.own = if (own?.id == g.id) null else g.id; s.feed = null; s.group = null } }
-            item(key = " new") { Chip(tr("New group"), false, icon = Icons.plus) { nav.naming = Naming(group = true) } }
-            if (feeds.size > 1) items(feeds.size, key = { "feed " + feeds[it].first }) { i -> val (key, name) = feeds[i]; Chip(name, s.feed == key && own == null) { s.feed = if (s.feed == key && own == null) null else key; s.group = null; s.own = null } }
-        } }
-        // The groups of the playlist chosen (or of them all); none while one of the person's own is.
-        if (own == null && groups.size > 1) { val drag = rememberLazyListState(); Margins(edge, edge) { LazyRow(Modifier.padding(top = 12.dp).mouseDrags(drag).focusGroup(), drag, PaddingValues(horizontal = edge), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            item { Chip(tr("All"), s.group == null) { s.group = null } }
-            items(groups.size) { i -> Chip(groups[i], s.group == groups[i]) { s.group = if (s.group == groups[i]) null else groups[i] } }
-        } } }
-        if (shown.isEmpty()) {
-            if (live.loading || page == null) Row(Modifier.padding(edge, 24.dp), Arrangement.spacedBy(14.dp)) { repeat(if (wide) 7 else 3) { Bone(Modifier.size(size), if (store.prefs.liveRound) size / 2 else 18.dp) } }
-            else if (own != null && own.keys.isEmpty()) Txt(tr("Hold a channel to add it to this group."), type.body, Modifier.padding(edge, 24.dp), 3)
-            else Txt(tr("Nothing matches."), type.body, Modifier.padding(edge, 24.dp))
+        else if (!split) Column(Modifier.fillMaxSize().clearOfTop().padding(top = 28.dp)) {
+            Row(Modifier.padding(horizontal = edge), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) { Box(Modifier.weight(1f)) { PageName(tr("Live TV"), nav) }; LiveMark() }
+            Find(Modifier.padding(start = edge, end = edge, top = 14.dp))
+            Groups(); Kinds(); Heading(); Channels()
         }
-        else Margins(14.dp, 70.dp) { val barred = rememberAheadGrid(); LazyVerticalGrid(GridCells.Adaptive(size), Modifier.weight(1f).fillMaxWidth().scrollBar(barred), barred, PaddingValues(edge, 16.dp, edge, 60.dp), horizontalArrangement = Arrangement.spacedBy(14.dp), verticalArrangement = Arrangement.spacedBy(18.dp)) {
-            items(shown.size, key = { shown[it].feed + "|" + shown[it].title.key }, contentType = { 0 }) { i ->
-                val c = shown[i]
-                ChannelTile(c, size, pinned = c.title.key in store.prefs.livePinned, onLong = { live.held(c, nav) }) { live.open(c, nav) }
+        else Row(Modifier.fillMaxSize().clearOfTop().padding(top = 28.dp), Arrangement.spacedBy(20.dp)) {
+            // Where they come from: a remote's Right goes back to the channels (where it was in them), as Left from their first column comes here.
+            val across = if (Lang.rtl) Key.DirectionLeft else Key.DirectionRight
+            Margins(20.dp, 70.dp) { val barred = androidx.compose.foundation.lazy.rememberLazyListState(); androidx.compose.foundation.lazy.LazyColumn(Modifier.width(280.dp + edge).fillMaxHeight().focusGroup()
+                .onPreviewKeyEvent { e -> e.type == KeyEventType.KeyDown && e.key == across && shown.isNotEmpty() && runCatching { grid.requestFocus() }.getOrDefault(false) },
+                barred, PaddingValues(start = edge, bottom = 60.dp), verticalArrangement = Arrangement.spacedBy(0.dp)) {
+                item { Row(Modifier.padding(bottom = 18.dp), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) { Box(Modifier.weight(1f, fill = false)) { PageName(tr("Live TV"), nav) }; LiveMark() } }
+                item { GroupName(tr("Where they come from"), Modifier.padding(bottom = 6.dp)) }
+                val all = listOf<String?>(null) + feeds.map { it.first }
+                items(all.size, key = { "feed " + (all[it] ?: " all") }) { i -> val key = all[i]
+                    val end = if (all.size == 1) End.Only else when (i) { 0 -> End.First; all.lastIndex -> End.Last; else -> End.Middle }
+                    Box(Modifier.overNeighboursWhenLit().parted(i > 0, 58.dp)) { CompositionLocalProvider(LocalEnd provides end) {
+                        val on = own == null && s.feed == key
+                        // Where Left from the channels lands: the one chosen, else All channels.
+                        val lands = if (on || (key == null && own != null)) Modifier.focusRequester(chosen) else Modifier
+                        if (key == null) FeedLine(tr("All channels"), page?.total, on, { FeedMark(Icons.tv, null) }, lands) { s.feed = null; s.group = null; s.own = null }
+                        else {
+                            val source = store.liveSources.any { it.id == key }
+                            FeedLine(page?.names?.get(key) ?: live.nameOf(key), page?.counts?.get(key), on, { FeedMark(if (source) Icons.puzzle else Icons.musicNote, iptvCountry(key)?.let(::flagOf)) }, lands) { s.feed = key; s.group = null; s.own = null }
+                        }
+                    } }
+                }
+                item { Spacer(Modifier.height(12.dp)) }
+                item { QuietButton(tr("Free channels by country"), Icons.plus, Modifier.padding(bottom = 8.dp)) { nav.push(Screen.LiveCountries()) } }
+                item { QuietButton(tr("Live TV settings"), Icons.settings) { nav.push(Screen.Setting(Part.Live)) } }
+            } }
+            Column(Modifier.weight(1f).fillMaxHeight()) {
+                Find(Modifier.padding(start = start, end = edge, top = 4.dp))
+                Groups(); Kinds(); Heading(); Channels()
             }
-        } }
+        }
+    }
+}
+
+/** One of the places channels come from, in the list beside them: its mark, its name and how many it has; the one chosen in the accent. */
+@Composable
+private fun FeedLine(name: String, count: Int?, on: Boolean, mark: @Composable () -> Unit, modifier: Modifier = Modifier, onClick: () -> Unit) {
+    val type = LocalType.current; val end = LocalEnd.current
+    val shape = end?.shape ?: RoundedCornerShape(14.dp)
+    Row(modifier.fillMaxWidth().pressable(14.dp, inside = end?.ring, onClick = onClick).background(Ink.raised, shape).then(if (on) Modifier.background(Ink.pandan.copy(alpha = .1f), shape) else Modifier).padding(horizontal = 14.dp, vertical = 11.dp),
+        Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
+        mark()
+        Txt(name, settingName(type).copy(color = if (on) Ink.pandan else Ink.ivory, fontWeight = FontWeight.SemiBold), Modifier.weight(1f), 2)
+        if (count != null) Txt(count.toString(), type.small.copy(color = if (on) Ink.pandan.copy(alpha = .8f) else Ink.mute))
+    }
+}
+
+/** A country's flag, or the mark of a playlist or a source, on a small square. */
+@Composable
+private fun FeedMark(icon: androidx.compose.ui.graphics.vector.ImageVector, flag: String?) =
+    Box(Modifier.size(30.dp).background(Ink.ivory.copy(alpha = .07f), RoundedCornerShape(9.dp)), Alignment.Center) {
+        if (!flag.isNullOrEmpty()) Txt(flag, LocalType.current.label.copy(fontSize = 16.sp)) else Icon(icon, 16.dp, Ink.ivory)
+    }
+
+/** A way elsewhere that stays quiet under the list: a dashed edge, its words grey. */
+@Composable
+private fun QuietButton(text: String, icon: androidx.compose.ui.graphics.vector.ImageVector, modifier: Modifier = Modifier, onClick: () -> Unit) {
+    val type = LocalType.current; val line = Ink.line
+    Row(modifier.fillMaxWidth().pressable(16.dp, onClick = onClick).drawBehind {
+        drawRoundRect(line, cornerRadius = androidx.compose.ui.geometry.CornerRadius(16.dp.toPx()), style = androidx.compose.ui.graphics.drawscope.Stroke(1.dp.toPx(), pathEffect = androidx.compose.ui.graphics.PathEffect.dashPathEffect(floatArrayOf(5.dp.toPx(), 4.dp.toPx()))))
+    }.padding(horizontal = 14.dp, vertical = 12.dp), Arrangement.spacedBy(10.dp), Alignment.CenterVertically) {
+        Icon(icon, 15.dp, Ink.mute); Txt(text, type.small.copy(fontSize = 13.sp, fontWeight = FontWeight.Bold), Modifier.weight(1f), 2)
     }
 }
 

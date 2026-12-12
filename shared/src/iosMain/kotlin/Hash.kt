@@ -72,4 +72,6 @@ actual fun passwordKey(password: String, salt: ByteArray, rounds: Int): ByteArra
 }
 actual fun sealWith(key: ByteArray, plain: String): String { val nonce = random(12); return kotlin.io.encoding.Base64.encode(nonce + Gcm(key).seal(nonce, plain.encodeToByteArray())) }
 actual fun unsealWith(key: ByteArray, sealed: String): String? = runCatching { val b = kotlin.io.encoding.Base64.decode(sealed); Gcm(key).open(b.copyOf(12), b.copyOfRange(12, b.size))?.decodeToString(throwOnInvalidSequence = true) }.getOrNull()
+actual fun sealBytes(key: ByteArray, plain: ByteArray): ByteArray { val nonce = random(12); return nonce + Gcm(key).seal(nonce, plain) }
+actual fun unsealBytes(key: ByteArray, sealed: ByteArray): ByteArray? = runCatching { Gcm(key).open(sealed.copyOf(12), sealed.copyOfRange(12, sealed.size)) }.getOrNull()
 actual fun randomBytes(n: Int): ByteArray = random(n)

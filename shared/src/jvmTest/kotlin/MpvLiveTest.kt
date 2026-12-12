@@ -11,9 +11,11 @@ class MpvLiveTest {
     private class Core : MpvCore {
         val said = LinkedBlockingQueue<MpvCore.Heard>()
         val opened = CopyOnWriteArrayList<String>()
+        /** What it was set to, as mpv 0.41 (iPhone's) keeps it: its shadow colour is its back colour. */
+        val props = java.util.concurrent.ConcurrentHashMap<String, String>()
         override fun option(name: String, value: String) {}
         override fun get(name: String): String? = null
-        override fun set(name: String, value: String) {}
+        override fun set(name: String, value: String) { props[if (name == "sub-shadow-color") "sub-back-color" else name] = value }
         override fun command(vararg a: String): Int { if (a.firstOrNull() == "loadfile") opened += a[1]; return 0 }
         override fun start(onPicture: () -> Unit) = true
         override fun startSound() {}
@@ -45,6 +47,19 @@ class MpvLiveTest {
         core.said.put(MpvCore.Heard(6)); core.said.put(MpvCore.Heard(21))
         until("showing") { video.showing }
         return core to video
+    }
+
+    /** A subtitle background asked for is a box behind them on iPhone's mpv too (a user saw none); without one the shadow keeps its colour. */
+    @Test fun subtitleBox() {
+        val (core, video) = playing("MP4")
+        try {
+            video.look(Prefs(box = 100, edge = Edge.Outline))
+            until("boxed") { core.props["sub-border-style"] == "background-box" }
+            assertEquals("#ff000000", core.props["sub-back-color"]?.lowercase())
+            video.look(Prefs(box = 0, edge = Edge.Shadow))
+            until("not boxed") { core.props["sub-border-style"] == "outline-and-shadow" }
+            assertEquals("#E6000000", core.props["sub-back-color"]); assertEquals("2", core.props["sub-shadow-offset"])
+        } finally { video.release() }
     }
 
     @Test fun liveCarriesOn() {

@@ -38,7 +38,7 @@ internal fun ReaderPanel(r: Screen.Read, nav: Nav, guessed: Reading, mode: Readi
     val first = remember { FocusRequester() }
     if (store.platform.keys) LaunchedEffect(Unit) { first.take() }
     fun <T> LazyListScope.choice(name: String, all: List<T>, now: T, label: (T) -> String, modifier: Modifier = Modifier, f: (T) -> Unit) = item(name, SettingRow) {
-        Pick(name, false, value = label(now), modifier = modifier) { nav.sheet = Sheet(name, null, all.map { x -> label(x) to { f(x) } }, all.indexOf(now).coerceAtLeast(0)) }
+        ChoiceLine(name, all, now, label, modifier = modifier, sheet = { nav.sheet = Sheet(name, null, all.map { x -> label(x) to { f(x) } }, all.indexOf(now).coerceAtLeast(0)) }, set = f)
     }
     val paged = mode != Reading.Strip
     Box(Modifier.fillMaxSize().pointerInput(Unit) { detectTapGestures { onClose() } }, if (tall) Alignment.BottomCenter else Alignment.CenterEnd) {
@@ -186,41 +186,51 @@ internal class Auto(val on: Boolean, val turn: (Boolean) -> Unit)
 internal fun LazyListScope.mangaLook(store: Store, nav: Nav, paged: Boolean?, twoHere: Boolean, auto: Auto?, first: Modifier = Modifier) {
     val p = store.prefs; val look = p.reader
     fun set(f: (ReaderLook) -> ReaderLook) = store.setPrefs { it.copy(reader = f(it.reader)) }
-    fun LazyListScope.switch(name: String, on: Boolean, note: String? = null, f: (ReaderLook) -> ReaderLook) = item(name, SettingRow) { Pick(name, on, value = if (on) tr("On") else tr("Off"), note = note) { set(f) } }
-    fun <T> LazyListScope.choice(name: String, all: List<T>, now: T, label: (T) -> String, note: String? = null, about: String? = null, modifier: Modifier = Modifier, f: (T) -> Unit) = item(name, SettingRow) {
-        Pick(name, false, value = label(now), note = note, modifier = modifier) { nav.sheet = Sheet(name, about, all.map { x -> label(x) to { f(x) } }, all.indexOf(now).coerceAtLeast(0)) }
+    // Each line with its picture on a tile of its colour, as on Settings' first page.
+    fun tile(icon: androidx.compose.ui.graphics.vector.ImageVector, hue: Color): @Composable () -> Unit = { SettingIcon(icon, hue) }
+    fun LazyListScope.switch(name: String, on: Boolean, note: String? = null, icon: androidx.compose.ui.graphics.vector.ImageVector, hue: Color, f: (ReaderLook) -> ReaderLook) =
+        item(name, SettingRow) { Pick(name, on, value = if (on) tr("On") else tr("Off"), note = note, lead = tile(icon, hue)) { set(f) } }
+    fun <T> LazyListScope.choice(name: String, all: List<T>, now: T, label: (T) -> String, note: String? = null, about: String? = null, modifier: Modifier = Modifier, icon: androidx.compose.ui.graphics.vector.ImageVector, hue: Color, f: (T) -> Unit) = item(name, SettingRow) {
+        ChoiceLine(name, all, now, label, note, about, modifier, { nav.sheet = Sheet(name, about, all.map { x -> label(x) to { f(x) } }, all.indexOf(now).coerceAtLeast(0)) }, f, tile(icon, hue))
     }
     val pages = paged != false
-    if (pages) choice(tr("Page fit"), PageFit.entries, look.fit, { it.label }, modifier = first, about = tr("Automatic shows a book's page whole in a wide window, and as wide as a phone's screen, scrolling down")) { x -> set { it.copy(fit = x) } }
+    // In Settings: the pages as they will look, above what makes them so.
+    if (auto == null) item("preview") { MangaPreview(look, pages && twoHere && p.twoPages && LocalWide.current, Modifier.padding(top = 6.dp, bottom = 4.dp)) }
+    if (auto == null) heading(tr("Pages"))
+    // Page fit as a picture of each: the screen, and the page in it.
+    if (pages) item("fit", SettingRow) { PictureTiles(tr("Page fit"), PageFit.entries, look.fit, { it.label }, note = tr("Automatic shows a book's page whole in a wide window, and as wide as a phone's screen, scrolling down"), focus = first,
+        picture = { x, on -> FitPicture(x, on) }) { x -> set { it.copy(fit = x) } } }
     // In a wide window, page by page: one page or two side by side. This screen's.
-    if (pages && twoHere) item("two", SettingRow) { Pick(tr("Two pages side by side"), p.twoPages, value = if (p.twoPages) tr("On") else tr("Off"), note = tr("In a wide window, as a book lies open")) { store.setPrefs { it.copy(twoPages = !it.twoPages) } } }
-    if (pages) switch(tr("Crop borders"), look.crop, tr("The plain white or black margins around a scanned page")) { it.copy(crop = !it.crop) }
-    switch(tr("Long strip for long pages"), look.stripWhenLong, tr("When a chapter's pages are a webtoon's tall slices")) { it.copy(stripWhenLong = !it.stripWhenLong) }
+    if (pages && twoHere) item("two", SettingRow) { Pick(tr("Two pages side by side"), p.twoPages, value = if (p.twoPages) tr("On") else tr("Off"), note = tr("In a wide window, as a book lies open"), lead = tile(Icons.book, Hue.violet)) { store.setPrefs { it.copy(twoPages = !it.twoPages) } } }
+    if (pages) switch(tr("Crop borders"), look.crop, tr("The plain white or black margins around a scanned page"), Icons.fit, Hue.green) { it.copy(crop = !it.crop) }
+    switch(tr("Long strip for long pages"), look.stripWhenLong, tr("When a chapter's pages are a webtoon's tall slices"), Icons.phone, Hue.blue) { it.copy(stripWhenLong = !it.stripWhenLong) }
     // A long strip in a window: how wide its pages are. Its scroll bar is the app's (Appearance, Always show scroll bars).
     if (paged != true && store.platform.hasWindow) {
         choice(tr("Page width"), listOf(0, 600, 700, 800, 900, 1000, 1200, -1), look.width, { if (it == 0) tr("Automatic") else if (it < 0) tr("As wide as the window") else "$it" },
-            about = tr("How wide a long strip's pages are. Automatic is narrower than a wide window, as a webtoon's site has it")) { x -> set { it.copy(width = x) } }
+            about = tr("How wide a long strip's pages are. Automatic is narrower than a wide window, as a webtoon's site has it"), icon = Icons.full, hue = Hue.slate) { x -> set { it.copy(width = x) } }
     }
-    choice(tr("Background"), PageGround.entries, look.ground, { it.label }) { x -> set { it.copy(ground = x) } }
-    choice(tr("Colour filter"), PageFilter.entries, look.filter, { it.label }) { x -> set { it.copy(filter = x) } }
-    choice(tr("Tint"), PageTint.entries, look.tint, { it.label }, tr("A colour over the pages, as a night light")) { x -> set { it.copy(tint = x) } }
+    heading(tr("Look"))
+    // Colours as swatches; the filter as a small page through each.
+    item("ground", SettingRow) { Swatches(tr("Background"), PageGround.entries, look.ground, { it.label }, { if (it == PageGround.Theme) Ink.base else Color(it.colour) }, lead = tile(Icons.palette, Hue.violet)) { x -> set { it.copy(ground = x) } } }
+    item("filter", SettingRow) { PictureTiles(tr("Colour filter"), PageFilter.entries, look.filter, { it.label }, lead = tile(Icons.picture, Hue.teal), height = 48.dp, picture = { x, _ -> FilterPicture(x) }) { x -> set { it.copy(filter = x) } } }
+    item("tint", SettingRow) { Swatches(tr("Tint"), PageTint.entries, look.tint, { it.label }, { if (it == PageTint.None) null else Color(it.colour) }, note = tr("A colour over the pages, as a night light"), lead = tile(Icons.sparkle, Hue.amber)) { x -> set { it.copy(tint = x) } } }
     if (look.tint != PageTint.None) item("tint strength", SettingRow) { NumberDial(tr("Tint strength"), look.tintStrength, 10..80, 10) { v -> set { it.copy(tintStrength = v) } } }
     item("light", SettingRow) {
         Dial(tr("Brightness"), listOf(-1) + (1..10).map { it * 10 }, look.light, { if (it < 0) tr("As the system") else "$it%" },
-            note = if (store.platform.hasWindow) tr("Darkens the pages; the screen itself is the system's") else null) { v -> set { it.copy(light = v) } }
+            note = if (store.platform.hasWindow) tr("Darkens the pages; the screen itself is the system's") else null, lead = tile(Icons.fill, Hue.slate)) { v -> set { it.copy(light = v) } }
     }
     heading(tr("While reading"))
-    switch(tr("Page number"), look.pageNumber, tr("At the bottom while the bars are hidden")) { it.copy(pageNumber = !it.pageNumber) }
-    switch(tr("Load the whole chapter at once"), look.loadAll, tr("Every page is fetched as the chapter opens, so none waits as you scroll")) { it.copy(loadAll = !it.loadAll) }
-    switch(tr("Pull to change chapter"), look.pull, tr("Pulled on past the last page, the next chapter opens; before the first, the one before")) { it.copy(pull = !it.pull) }
-    auto?.let { a -> item("auto", SettingRow) { Pick(tr("Scroll by itself"), a.on, value = if (a.on) tr("On") else tr("Off"), note = tr("Until the end of the chapter, or until you turn it off")) { a.turn(!a.on) } } }
-    item("speed", SettingRow) { NumberDial(if (auto == null) tr("Speed of scrolling by itself") else tr("Speed"), look.speed, 1..10, 1, { "$it" }) { v -> set { it.copy(speed = v) } } }
+    switch(tr("Page number"), look.pageNumber, tr("At the bottom while the bars are hidden"), Icons.tag, Hue.slate) { it.copy(pageNumber = !it.pageNumber) }
+    switch(tr("Load the whole chapter at once"), look.loadAll, tr("Every page is fetched as the chapter opens, so none waits as you scroll"), Icons.download, Hue.green) { it.copy(loadAll = !it.loadAll) }
+    switch(tr("Pull to change chapter"), look.pull, tr("Pulled on past the last page, the next chapter opens; before the first, the one before"), Icons.down, Hue.blue) { it.copy(pull = !it.pull) }
+    auto?.let { a -> item("auto", SettingRow) { Pick(tr("Scroll by itself"), a.on, value = if (a.on) tr("On") else tr("Off"), note = tr("Until the end of the chapter, or until you turn it off"), lead = tile(Icons.play, Hue.red)) { a.turn(!a.on) } } }
+    item("speed", SettingRow) { NumberDial(if (auto == null) tr("Speed of scrolling by itself") else tr("Speed"), look.speed, 1..10, 1, { "$it" }, lead = tile(Icons.speed, Hue.red)) { v -> set { it.copy(speed = v) } } }
     if (store.platform.volumeKeys) {
-        switch(tr("Volume keys turn pages"), look.volumeKeys, tr("Down for the next page")) { it.copy(volumeKeys = !it.volumeKeys) }
-        if (look.volumeKeys) switch(tr("The other way round"), look.volumeInverted, tr("Up for the next page")) { it.copy(volumeInverted = !it.volumeInverted) }
+        switch(tr("Volume keys turn pages"), look.volumeKeys, tr("Down for the next page"), Icons.sound, Hue.amber) { it.copy(volumeKeys = !it.volumeKeys) }
+        if (look.volumeKeys) switch(tr("The other way round"), look.volumeInverted, tr("Up for the next page"), Icons.turn, Hue.amber) { it.copy(volumeInverted = !it.volumeInverted) }
     }
-    switch(tr("Keep the screen on"), look.awake) { it.copy(awake = !it.awake) }
+    switch(tr("Keep the screen on"), look.awake, null, Icons.sparkle, Hue.teal) { it.copy(awake = !it.awake) }
     // A computer's window fills the screen or not, as it does anywhere in the app; a phone hides its bars.
-    if (store.platform.hasWindow) { if (auto != null) item("full", SettingRow) { Pick(tr("Full screen"), store.platform.full, value = if (store.platform.full) tr("On") else tr("Off")) { store.platform.toggleFull() } } }
-    else switch(tr("Full screen"), look.fullScreen, tr("The system's bars are hidden while reading")) { it.copy(fullScreen = !it.fullScreen) }
+    if (store.platform.hasWindow) { if (auto != null) item("full", SettingRow) { Pick(tr("Full screen"), store.platform.full, value = if (store.platform.full) tr("On") else tr("Off"), lead = tile(Icons.full, Hue.slate)) { store.platform.toggleFull() } } }
+    else switch(tr("Full screen"), look.fullScreen, tr("The system's bars are hidden while reading"), Icons.full, Hue.slate) { it.copy(fullScreen = !it.fullScreen) }
 }

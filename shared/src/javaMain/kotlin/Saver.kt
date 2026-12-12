@@ -28,6 +28,17 @@ internal class Saver(http: OkHttpClient, private val hook: (String) -> Intercept
         val c = withContext(Dispatchers.IO) { clientFor(url) }
         return if (hls) list(c, url, headers, dir, name, most, parallel, wants, told) else file(c, url, headers, dir, name, most, parallel, wants, told)
     }
+    /** How many bytes keeping it would come to (see [keptBytes]), each answer asked for briefly. */
+    suspend fun size(url: String, hls: Boolean, headers: Map<String, String>, most: Int): Long {
+        val c = withContext(Dispatchers.IO) { clientFor(url) }.newBuilder().callTimeout(10, java.util.concurrent.TimeUnit.SECONDS).build()
+        return keptBytes(url, hls, most, { b, u -> b.toHttpUrl().resolve(u)?.toString() }, { u -> runInterruptible(Dispatchers.IO) { ok(ask(c, u.toHttpUrl(), headers)).use { r -> r.request.url.toString() to r.body.string() } } }) { u ->
+            // Its first byte: the answer says how many there are in all, and nothing more is read.
+            runInterruptible(Dispatchers.IO) { ok(ask(c, u.toHttpUrl(), headers, 0, 1)).use { r ->
+                if ("mpegurl" in r.header("Content-Type").orEmpty().lowercase()) null
+                else r.header("Content-Range")?.substringAfter('/')?.toLongOrNull() ?: if (r.code == 200) r.body.contentLength() else -1
+            } }
+        }
+    }
     private fun ask(c: OkHttpClient, url: HttpUrl, headers: Map<String, String>, from: Long = 0, length: Long = -1): Response {
         val r = Request.Builder().url(url); headers.forEach { (k, v) -> if (!k.equals("range", true)) r.header(k, v) }
         if (length >= 0) r.header("Range", "bytes=$from-${from + length - 1}") else if (from > 0) r.header("Range", "bytes=$from-")

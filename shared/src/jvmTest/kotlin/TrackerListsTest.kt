@@ -134,4 +134,16 @@ class TrackerListsTest {
         println("up next: " + t.lists.upNext(emptyList(), p.now() - 90 * 24 * 3_600_000L).map { "${it.first.label}: ${it.second.title.name} ${place(it.second.season, it.second.number)}" })
         assertTrue(t.lists.failed.isEmpty())
     }
+    /** TMDB's watchlist is planned, in its own order, every page; a film rated there was seen. */
+    @Test fun tmdb() = runBlocking<Unit> {
+        val n = net(); n.secrets["trackers-$MAIN"] = """{"Tmdb":{"token":"S","user":"42"}}"""; val t = Trackers(n, scope) { MAIN }.also { it.start() }
+        n.answers["account/42/watchlist/movies?sort_by=created_at.desc&page=1"] = """{"page":1,"total_pages":2,"results":[{"id":1,"title":"Newest","poster_path":"/a.jpg","release_date":"2026-01-01"}]}"""
+        n.answers["account/42/watchlist/movies?sort_by=created_at.desc&page=2"] = """{"page":2,"total_pages":2,"results":[{"id":2,"title":"Older"}]}"""
+        n.answers["account/42/watchlist/tv"] = """{"total_pages":1,"results":[{"id":3,"name":"A show","first_air_date":"2025-05-05"}]}"""
+        n.answers["account/42/rated/movies"] = """{"total_pages":1,"results":[{"id":4,"title":"Seen","rating":8},{"id":1,"title":"Newest"}]}"""
+        val got = t.pulled().getValue(Tracker.Tmdb)
+        assertEquals(listOf("Newest", "Older", "A show", "Seen"), got.map { it.title.name }); assertTrue(n.asked.all { "session_id=S" in it })
+        assertEquals(listOf(OnList.Planning, OnList.Planning, OnList.Planning, OnList.Completed), got.map { it.shelf })
+        assertEquals("movie/1", got[0].title.url); assertEquals("tv/3", got[2].title.url); assertEquals(2026, got[0].title.year); assertTrue(got[0].at > got[1].at)
+    }
 }

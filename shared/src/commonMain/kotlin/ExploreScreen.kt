@@ -2,10 +2,6 @@ package com.streamlah
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.focusGroup
-import androidx.compose.foundation.horizontalScroll
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.relocation.BringIntoViewRequester
-import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
@@ -14,13 +10,7 @@ import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.focus.*
-import androidx.compose.ui.graphics.BlendMode
-import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.CompositingStrategy
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CancellationException
@@ -35,9 +25,11 @@ import kotlinx.coroutines.launch
 fun ExploreScreen(nav: Nav) {
     val store = LocalStore.current; val type = LocalType.current; val wide = LocalWide.current
     val media = store.prefs.mediaNow
-    val what = media.exploring ?: return NothingToExplore(nav, media)
-    val x = store.explore; val anime = what != Exploring.Films
-    val seek = nav.seek.copy(language = if (anime) null else store.prefs.exploreLanguage)
+    // Without categories, Explore's own tabs choose, as before there were categories.
+    val split = store.prefs.categories
+    val what = if (split) media.exploring ?: return NothingToExplore(nav, media) else store.prefs.exploring
+    val x = store.explore; val anime = !what.tmdb; val shorts = what == Exploring.Shorts
+    val seek = nav.seek.of(what, store.prefs, store.adult)
     LaunchedEffect(what, seek, Lang.code) { x.load(what, seek) }
     val rows = x.rows; val shown = if (store.prefs.banner) x.lead else emptyList()
     val edge = if (wide) 28.dp else 20.dp; val cardW = cardWidth(true)
@@ -51,29 +43,49 @@ fun ExploreScreen(nav: Nav) {
     LaunchedEffect(bannered, rows.isEmpty()) { if (!bannered) rows.firstOrNull()?.pager?.items?.firstOrNull()?.let { nav.lead = it } }
     val onFocus = remember { { t: Title -> if (!nav.stage) nav.lead = t } }
     // Which of the choices was opened: the focus goes back to it.
-    val drops = remember { List(4) { FocusRequester() } }; var drop by remember { mutableIntStateOf(-1) }
+    val drops = remember { List(8) { FocusRequester() } }; var drop by remember { mutableIntStateOf(-1) }
     if (store.platform.keys) {
         var had by remember { mutableStateOf(false) }
         LaunchedEffect(rows.isNotEmpty()) { if (rows.isNotEmpty() && !had) { had = true; if (nav.opened == null || !back.take()) first.take() } }
         LaunchedEffect(nav.closedSheet) { if (drop >= 0) { drops[drop].take(); drop = -1 } }
     }
     store.platform.BackHandler(!top) { scope.launch { list.scrollToItem(0); first.take() } }
-    fun pick(n: Int, name: String, all: List<Pair<String, () -> Unit>>, at: Int) { drop = n; nav.sheet = Sheet(name, null, all, at) }
-    val kinds = if (anime) animeGenres else genres.keys.toList()
-    val genreNow = seek.genre?.let { tr(it) } ?: tr("Genre"); val yearNow = seek.year?.toString() ?: tr("Year"); val ratingNow = seek.rating?.let { tr("★ {1} and up", it) } ?: tr("Rating"); val languageNow = seek.language?.let { tr(exploreLanguages.getValue(it)) } ?: tr("Language")
+    fun pick(n: Int, name: String, all: List<Pair<String, () -> Unit>>, at: Int) { drop = if (wide && n != 4) 7 else n; nav.sheet = Sheet(name, null, all, at) }
+    val kinds = if (anime) aniGenres(store.adult) else if (shorts) shortGenres else genres.keys.toList()
+    val ani = AniFilters(what, seek, { name, all, at -> pick(7, name, all, at) }) { f -> nav.seek = f(nav.seek) }
     fun pickGenre() = pick(0, tr("Genre"), listOf(tr("All") to { nav.seek = nav.seek.copy(genre = null) }) + kinds.map { g -> tr(g) to { nav.seek = nav.seek.copy(genre = g) } }, seek.genre?.let { kinds.indexOf(it) + 1 } ?: 0)
     fun pickYear() { val years = (store.platform.today().take(4).toInt() downTo 1960).toList(); pick(1, tr("Year"), listOf(tr("Any") to { nav.seek = nav.seek.copy(year = null) }) + years.map { y -> "$y" to { nav.seek = nav.seek.copy(year = y) } }, seek.year?.let { years.indexOf(it) + 1 } ?: 0) }
     fun pickRating() { val marks = listOf(9, 8, 7, 6, 5); pick(2, tr("Rating"), listOf(tr("Any") to { nav.seek = nav.seek.copy(rating = null) }) + marks.map { r -> tr("★ {1} and up", r) to { nav.seek = nav.seek.copy(rating = r) } }, seek.rating?.let { marks.indexOf(it) + 1 } ?: 0) }
     fun pickLanguage() { val codes = exploreLanguages.keys.toList(); pick(3, tr("Made in"), listOf(tr("Any language") to { store.setPrefs { it.copy(exploreLanguage = null) } }) + codes.map { c -> tr(exploreLanguages.getValue(c)) to { store.setPrefs { it.copy(exploreLanguage = c) } } }, seek.language?.let { codes.indexOf(it) + 1 } ?: 0) }
-    fun reset() { nav.seek = Seek(); store.setPrefs { it.copy(exploreLanguage = null) } }
+    fun pickCountry() { val codes = exploreCountries.keys.toList(); pick(5, tr("Made where"), listOf(tr("Any country") to { store.setPrefs { it.copy(exploreCountry = null) } }) + codes.map { c -> tr(exploreCountries.getValue(c)) to { store.setPrefs { it.copy(exploreCountry = c) } } }, seek.country?.let { codes.indexOf(it) + 1 } ?: 0) }
+    fun pickTopic() { val all = exploreTopics.keys.toList(); pick(6, tr("Topic"), listOf(tr("Any topic") to { nav.seek = nav.seek.copy(topic = null) }) + all.map { t -> tr(t) to { nav.seek = nav.seek.copy(topic = t) } }, seek.topic?.let { all.indexOf(it) + 1 } ?: 0) }
+    fun reset() { nav.seek = Seek(); store.setPrefs { it.copy(exploreLanguage = null, exploreCountry = null) } }
+    // Another category without leaving Explore (Home's button goes to Home): of those Explore has something for.
+    val explorable = if (split) store.prefs.mediaShown().filter { it.exploring != null } else emptyList()
     // On a phone's picture one button stands for them all.
-    fun filters() { nav.sheet = Sheet(tr("Filters"), null, listOfNotNull(
-        (tr("Genre") + seek.genre?.let { "  ·  " + tr(it) }.orEmpty()) to { pickGenre() }, (tr("Year") + seek.year?.let { "  ·  $it" }.orEmpty()) to { pickYear() }, (tr("Rating") + seek.rating?.let { "  ·  " + tr("★ {1} and up", it) }.orEmpty()) to { pickRating() },
-        if (anime) null else (tr("Language") + seek.language?.let { "  ·  " + tr(exploreLanguages.getValue(it)) }.orEmpty()) to { pickLanguage() }, if (seek.any) tr("Reset") to { reset() } else null)) }
+    fun filters() { drop = 7; nav.sheet = Sheet(tr("Filters"), null, listOfNotNull(
+        (tr("Genre") + seek.genre?.let { "  ·  " + tr(it) }.orEmpty()) to { pickGenre() }) +
+        (if (anime) ani.lines() else if (shorts) emptyList() else listOf((tr("Topic") + seek.topic?.let { "  ·  " + tr(it) }.orEmpty()) to { pickTopic() })) + listOfNotNull(
+        (tr("Year") + seek.year?.let { "  ·  $it" }.orEmpty()) to { pickYear() }, (tr("Rating") + seek.rating?.let { "  ·  " + tr("★ {1} and up", it) }.orEmpty()) to { pickRating() },
+        if (anime) null else (tr("Language") + seek.language?.let { "  ·  " + tr(exploreLanguages.getValue(it)) }.orEmpty()) to { pickLanguage() },
+        if (anime) null else (tr("Origin") + seek.country?.let { "  ·  " + tr(exploreCountries.getValue(it)) }.orEmpty()) to { pickCountry() }, if (seek.any) tr("Reset") to { reset() } else null)) }
     val open: (Title) -> Unit = { nav.push(Screen.DetailsOf(it)) }
     fun find() = nav.push(Screen.ExploreFind(what))
     val (pulls, pullMark) = rememberPull(x.busy) { x.load(what, seek, again = true) }
     // Another category, other filters.
+    val tabs = if (split) emptyList() else listOf(Exploring.Films to tr("Films & shows"), Exploring.Shorts to Media.Shorts.label, Exploring.Anime to tr("Anime"), Exploring.Manga to tr("Manga"), Exploring.Novels to Media.Novels.label)
+    fun go(k: Exploring) { if (k != what) store.setPrefs { it.exploring(k) } }
+    // A phone's pill for them: the category (the tabs' choice, without categories), a touch choosing another.
+    fun pickMedia() = if (split) pick(4, tr("Categories"), explorable.map { m -> m.label to { store.useMedia(m) } }, explorable.indexOf(media))
+        else pick(4, tr("Explore"), tabs.map { (k, name) -> name to { go(k) } }, tabs.indexOfFirst { it.first == what })
+    // The pill: what it explores, a touch choosing another; none where there is nothing else.
+    val pill = if (split) (if (explorable.size > 1) media to media.label else null) else (Media.entries.firstOrNull { it.exploring == what } ?: Media.Films) to (tabs.firstOrNull { it.first == what }?.second ?: "")
+    // The filters in use, in the order Filters lists them, each with how it is taken away.
+    val inUse = listOfNotNull(
+        seek.genre?.let { tr(it) to { nav.seek = nav.seek.copy(genre = null) } }, seek.topic?.let { tr(it) to { nav.seek = nav.seek.copy(topic = null) } },
+        seek.year?.let { "$it" to { nav.seek = nav.seek.copy(year = null) } }, seek.rating?.let { tr("★ {1} and up", it) to { nav.seek = nav.seek.copy(rating = null) } },
+        seek.language?.let { tr(exploreLanguages.getValue(it)) to { store.setPrefs { p -> p.copy(exploreLanguage = null) } } }, seek.country?.let { tr(exploreCountries.getValue(it)) to { store.setPrefs { p -> p.copy(exploreCountry = null) } } },
+    ) + ani.inUse()
     var was by remember { mutableStateOf(what) }
     LaunchedEffect(what) { if (was != what) { was = what; nav.seek = Seek() } }
     Box { Margins(60.dp, 64.dp) { LazyColumn(Modifier.fillMaxSize().then(pulls).scrollBar(list), list, contentPadding = PaddingValues(bottom = 110.dp)) {
@@ -81,12 +93,10 @@ fun ExploreScreen(nav: Nav) {
             Column {
                 val head = @Composable {
                     Margins(edge, edge) { val drag = rememberLazyListState(); LazyRow(state = drag, modifier = Modifier.mouseDrags(drag).clearOfTop().padding(top = if (wide) 18.dp else 10.dp, bottom = if (wide) 0.dp else 14.dp).focusProperties { onEnter = { if (requestedFocusDirection == FocusDirection.Up) tab.requestFocus() } }.focusGroup(), contentPadding = PaddingValues(horizontal = edge), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                        // The category is chosen on Home's button: here only its filters.
-                        item { Chip(genreNow, seek.genre != null, Modifier.focusRequester(drops[0]).focusRequester(tab).then(if (shown.isEmpty()) Modifier.focusRequester(first) else Modifier)) { pickGenre() } }
-                        item { Chip(yearNow, seek.year != null, Modifier.focusRequester(drops[1])) { pickYear() } }
-                        item { Chip(ratingNow, seek.rating != null, Modifier.focusRequester(drops[2])) { pickRating() } }
-                        if (!anime) item { Chip(languageNow, seek.language != null, Modifier.focusRequester(drops[3])) { pickLanguage() } }
-                        if (seek.any) item { Chip(tr("Reset"), false) { reset() } }
+                        // What it explores, one pill as on a phone (the category in use, or Explore's own tabs without categories); then one Filters button, and only the filters in use, each taken away with a press.
+                        pill?.let { (m, name) -> item { Chip(name, false, Modifier.focusRequester(drops[4]).focusRequester(tab).then(if (shown.isEmpty()) Modifier.focusRequester(first) else Modifier), icon = m.icon, iconTint = m.color, after = Icons.down) { pickMedia() } } }
+                        item { Chip(tr("Filters"), seek.any, Modifier.focusRequester(drops[7]).then(if (pill == null) Modifier.focusRequester(tab).then(if (shown.isEmpty()) Modifier.focusRequester(first) else Modifier) else Modifier), icon = Icons.options) { filters() } }
+                        for ((name, off) in inUse) item(key = "off-$name") { Chip(name, true, after = Icons.close) { off(); scope.launch { drops[7].take() } } }
                         item { Spacer(Modifier.width(6.dp)) }
                         item { Box(Modifier.pressable(22.dp) { find() }.size(44.dp).background(Ink.raised, RoundedCornerShape(22.dp)), Alignment.Center) { Icon(Icons.search, 19.dp) } }
                     } }
@@ -94,7 +104,8 @@ fun ExploreScreen(nav: Nav) {
                 if (wide) head()
                 // On a phone they stay at the top, over the picture.
                 else if (!bannered) Spacer(Modifier.clearOfTop().height(68.dp))
-                Box(if (wide) Modifier else Modifier.fadesAway(list, 420.dp)) { if (shown.isNotEmpty()) Banner(shown, nav, edge, Modifier.focusRequester(first), open) else if (bannered) BannerBones(edge) }
+                // The banner goes as it likes as it is scrolled away; its bones only fade.
+                if (shown.isNotEmpty()) Banner(shown, nav, edge, Modifier.focusRequester(first), list, open) else if (bannered) Box(if (wide) Modifier else Modifier.fadesAway(list, 420.dp)) { BannerBones(edge) }
                 Spacer(Modifier.height(if (!bannered) 26.dp else if (wide) 4.dp else 22.dp))
             }
         }
@@ -111,10 +122,15 @@ fun ExploreScreen(nav: Nav) {
         }
     } }
     if (!wide) HeadBar(list, edge) {
-        // What it explores: the category in use, chosen on Home's button.
-        Row(Modifier.weight(1f).padding(start = 4.dp), Arrangement.spacedBy(10.dp), Alignment.CenterVertically) {
-            Icon(media.icon, 20.dp, media.color)
-            Txt(media.label, LocalType.current.row, Modifier.weight(1f, fill = false))
+        // What it explores, a pill as the buttons beside it (to read over the picture), a touch choosing another and staying here:
+        // the category in use (also chosen on Home's button), or without categories Explore's own tabs, which didn't fit beside search and filters.
+        val (pillOf, pillName) = pill ?: (media to media.label)
+        val choices = pill != null
+        Row(Modifier.weight(1f), Arrangement.Start, Alignment.CenterVertically) { Row((if (choices) Modifier.pressable(22.dp) { pickMedia() } else Modifier).height(44.dp).background(Ink.raised, RoundedCornerShape(22.dp)).padding(start = 14.dp, end = if (choices) 12.dp else 16.dp), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
+            Icon(pillOf.icon, 18.dp, pillOf.color)
+            Txt(pillName, LocalType.current.small.copy(color = Ink.ivory), Modifier.weight(1f, fill = false))
+            if (choices) Icon(Icons.down, 16.dp, Ink.ivory.copy(alpha = .7f))
+        }
         }
         Box(Modifier.pressable(22.dp) { find() }.size(44.dp).background(Ink.raised, RoundedCornerShape(22.dp)), Alignment.Center) { Icon(Icons.search, 19.dp) }
         Box(Modifier.pressable(22.dp) { filters() }.size(44.dp).background(if (seek.any) Ink.pandan else Ink.raised, androidx.compose.foundation.shape.RoundedCornerShape(22.dp)), Alignment.Center) { Icon(Icons.options, 20.dp, if (seek.any) Ink.on else Ink.ivory) }
@@ -122,7 +138,48 @@ fun ExploreScreen(nav: Nav) {
     pullMark() }
 }
 
+/** AniList's own filters, for anime and manga: what it is about, its format, where it stands, and an anime's season. [pick] shows a sheet of choices; [set] changes what is chosen. */
+private class AniFilters(val what: Exploring, val seek: Seek, val pick: (String, List<Pair<String, () -> Unit>>, Int) -> Unit, val set: ((Seek) -> Seek) -> Unit) {
+    private val manga get() = what != Exploring.Anime
+    /** None for light novels: they are all one. */
+    private val formats get() = when (what) { Exploring.Anime -> animeFormats; Exploring.Manga -> mangaFormats; else -> null }
+    private fun choose(name: String, any: String, all: List<Pair<String, String>>, now: String?, put: (Seek, String?) -> Seek) =
+        pick(name, listOf(any to { set { put(it, null) } }) + all.map { (k, label) -> label to { set { put(it, k) } } }, now?.let { n -> all.indexOfFirst { it.first == n } + 1 } ?: 0)
+    private fun pickTopic() = choose(tr("Topic"), tr("Any topic"), animeTopics.keys.map { it to tr(it) }, seek.topic) { s, v -> s.copy(topic = v) }
+    private fun pickFormat() = choose(tr("Format"), tr("Any format"), formats.orEmpty().map { (k, v) -> k to tr(v) }, seek.format) { s, v -> s.copy(format = v) }
+    private fun pickStatus() = choose(tr("Status"), tr("Any status"), aniStatuses.map { it to tr(aniStatus(it, manga)) }, seek.status) { s, v -> s.copy(status = v) }
+    private fun pickSeason() = choose(tr("Season"), tr("Any season"), aniSeasons.map { (k, v) -> k to tr(v) }, seek.season) { s, v -> s.copy(season = v) }
+    private fun line(name: String, chosen: String?) = name + chosen?.let { "  ·  $it" }.orEmpty()
+    /** Their lines in Filters, after Genre. */
+    fun lines(): List<Pair<String, () -> Unit>> = listOfNotNull(
+        line(tr("Topic"), seek.topic?.let { tr(it) }) to ::pickTopic,
+        formats?.let { f -> line(tr("Format"), seek.format?.let { f[it] }?.let { tr(it) }) to ::pickFormat },
+        line(tr("Status"), seek.status?.let { tr(aniStatus(it, manga)) }) to ::pickStatus,
+        if (what == Exploring.Anime) line(tr("Season"), seek.season?.let { aniSeasons[it] }?.let { tr(it) }) to ::pickSeason else null,
+    )
+    /** Those in use (Topic is among the others'), each taken away with a press. */
+    fun inUse(): List<Pair<String, () -> Unit>> = listOfNotNull(
+        seek.format?.let { formats?.get(it) }?.let { tr(it) to { set { s -> s.copy(format = null) } } },
+        seek.status?.let { tr(aniStatus(it, manga)) to { set { s -> s.copy(status = null) } } },
+        seek.season?.let { aniSeasons[it] }?.let { tr(it) to { set { s -> s.copy(season = null) } } },
+    )
+}
+
+/** One of a few, side by side in one pill: films, shows or both. */
+@Composable
+private fun Segments(all: List<Pair<String, Boolean>>, onPick: (Int) -> Unit) {
+    val type = LocalType.current
+    Row(Modifier.height(40.dp).background(Ink.raised, RoundedCornerShape(20.dp)).padding(3.dp), Arrangement.spacedBy(2.dp), Alignment.CenterVertically) {
+        all.forEachIndexed { i, (name, on) ->
+            Box(Modifier.pressable(17.dp) { onPick(i) }.fillMaxHeight().background(if (on) Ink.ivory else androidx.compose.ui.graphics.Color.Transparent, RoundedCornerShape(17.dp)).padding(horizontal = 16.dp), Alignment.Center) {
+                Txt(name, type.small.copy(color = if (on) Ink.base else Ink.ivory))
+            }
+        }
+    }
+}
+
 /** Explore's search: titles by name from TMDB, or AniList for anime, as SkyStream Dev's; searched once typing rests. */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun ExploreFindScreen(s: Screen.ExploreFind, nav: Nav) {
     val store = LocalStore.current; val type = LocalType.current; val wide = LocalWide.current
@@ -151,12 +208,29 @@ fun ExploreFindScreen(s: Screen.ExploreFind, nav: Nav) {
     // Explore's filters, its own: a sheet to choose from, as Explore's.
     val seek = s.seek
     fun pick(name: String, all: List<Pair<String, () -> Unit>>, at: Int) { nav.sheet = Sheet(name, null, all, at) }
-    val anime = s.what != Exploring.Films
-    val kinds = if (anime) animeGenres else genres.keys.toList()
+    val anime = !s.what.tmdb; val shorts = s.what == Exploring.Shorts
+    val kinds = if (anime) aniGenres(store.adult) else if (shorts) shortGenres else genres.keys.toList()
+    val ani = AniFilters(s.what, seek, ::pick) { f -> s.seek = f(s.seek) }
     fun pickGenre() = pick(tr("Genre"), listOf(tr("All") to { s.seek = s.seek.copy(genre = null) }) + kinds.map { g -> tr(g) to { s.seek = s.seek.copy(genre = g) } }, seek.genre?.let { kinds.indexOf(it) + 1 } ?: 0)
     fun pickYear() { val years = (store.platform.today().take(4).toInt() + 1 downTo 1960).toList(); pick(tr("Year"), listOf(tr("Any") to { s.seek = s.seek.copy(year = null) }) + years.map { y -> "$y" to { s.seek = s.seek.copy(year = y) } }, seek.year?.let { years.indexOf(it) + 1 } ?: 0) }
     fun pickRating() { val marks = listOf(9, 8, 7, 6, 5); pick(tr("Rating"), listOf(tr("Any") to { s.seek = s.seek.copy(rating = null) }) + marks.map { r -> tr("★ {1} and up", r) to { s.seek = s.seek.copy(rating = r) } }, seek.rating?.let { marks.indexOf(it) + 1 } ?: 0) }
     fun pickLanguage() { val codes = exploreLanguages.keys.toList(); pick(tr("Made in"), listOf(tr("Any language") to { s.seek = s.seek.copy(language = null) }) + codes.map { c -> tr(exploreLanguages.getValue(c)) to { s.seek = s.seek.copy(language = c) } }, seek.language?.let { codes.indexOf(it) + 1 } ?: 0) }
+    fun pickCountry() { val codes = exploreCountries.keys.toList(); pick(tr("Made where"), listOf(tr("Any country") to { s.seek = s.seek.copy(country = null) }) + codes.map { c -> tr(exploreCountries.getValue(c)) to { s.seek = s.seek.copy(country = c) } }, seek.country?.let { codes.indexOf(it) + 1 } ?: 0) }
+    fun pickTopic() { val all = exploreTopics.keys.toList(); pick(tr("Topic"), listOf(tr("Any topic") to { s.seek = s.seek.copy(topic = null) }) + all.map { t -> tr(t) to { s.seek = s.seek.copy(topic = t) } }, seek.topic?.let { all.indexOf(it) + 1 } ?: 0) }
+    fun reset() { s.seek = Seek(); s.kind = null }
+    // As Explore's: one Filters button, and those in use beside it, each taken away with a press.
+    fun filters() { nav.sheet = Sheet(tr("Filters"), null, listOfNotNull(
+        (tr("Genre") + seek.genre?.let { "  ·  " + tr(it) }.orEmpty()) to { pickGenre() }) +
+        (if (anime) ani.lines() else if (shorts) emptyList() else listOf((tr("Topic") + seek.topic?.let { "  ·  " + tr(it) }.orEmpty()) to { pickTopic() })) + listOfNotNull(
+        (tr("Year") + seek.year?.let { "  ·  $it" }.orEmpty()) to { pickYear() }, (tr("Rating") + seek.rating?.let { "  ·  " + tr("★ {1} and up", it) }.orEmpty()) to { pickRating() },
+        if (anime) null else (tr("Language") + seek.language?.let { "  ·  " + tr(exploreLanguages.getValue(it)) }.orEmpty()) to { pickLanguage() },
+        if (anime) null else (tr("Origin") + seek.country?.let { "  ·  " + tr(exploreCountries.getValue(it)) }.orEmpty()) to { pickCountry() },
+        if (seek.any) tr("Reset") to { reset() } else null)) }
+    val inUse = listOfNotNull(
+        seek.genre?.let { tr(it) to { s.seek = s.seek.copy(genre = null) } }, seek.topic?.let { tr(it) to { s.seek = s.seek.copy(topic = null) } }, seek.year?.let { "$it" to { s.seek = s.seek.copy(year = null) } },
+        seek.rating?.let { tr("★ {1} and up", it) to { s.seek = s.seek.copy(rating = null) } }, seek.language?.let { tr(exploreLanguages.getValue(it)) to { s.seek = s.seek.copy(language = null) } },
+        seek.country?.let { tr(exploreCountries.getValue(it)) to { s.seek = s.seek.copy(country = null) } },
+    ) + ani.inUse()
     fun make(q: String) { if (q.isBlank()) return; if (s.query.text.toString() != q) s.query.setTextAndPlaceCursorAtEnd(q); store.searched(q); made++; keys?.hide(); if (!store.platform.keys) focus.clearFocus() }
     if (store.platform.keys) LaunchedEffect(made) { if (made > 0) { snapshotFlow { s.pager?.items?.isNotEmpty() == true }.first { it }; first.take() } }
     LaunchedEffect(grid, s.pager) {
@@ -164,46 +238,49 @@ fun ExploreFindScreen(s: Screen.ExploreFind, nav: Nav) {
         snapshotFlow { (grid.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0) to p.items.size }.collect { (last, size) -> if (p.failed == null && last >= size - 18) p.next() }
     }
     val tall = 1.5f
-    Column(Modifier.fillMaxSize().ground().clearOfTop().padding(top = 28.dp)) {
-        PageName(tr("Search"), nav, Modifier.padding(horizontal = edge))
-        Txt(if (anime) "AniList" else "TMDB", type.small, Modifier.padding(start = edge, top = 4.dp, bottom = 12.dp))
-        Field(s.query, when (s.what) { Exploring.Films -> tr("Name of a film or show"); Exploring.Anime -> tr("Name of an anime"); Exploring.Manga -> tr("Name of a manga"); Exploring.Novels -> tr("Name of a novel") }, Modifier.padding(horizontal = edge).widthIn(max = 760.dp).fillMaxWidth().focusRequester(field), icon = Icons.search, onClear = { s.query.setTextAndPlaceCursorAtEnd("") }) { make(s.query.text.toString().trim()) }
+    Column(Modifier.fillMaxSize().ground().clearOfTop().padding(top = if (wide) 28.dp else 14.dp)) {
+        // The box at the top, beside the way back: what this page is for says itself.
+        Row(Modifier.padding(horizontal = edge), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
+            BackKey(nav)
+            Field(s.query, when (s.what) { Exploring.Films -> tr("Name of a film or show"); Exploring.Shorts -> tr("Name of a short drama"); Exploring.Anime -> tr("Name of an anime"); Exploring.Manga -> tr("Name of a manga"); Exploring.Novels -> tr("Name of a novel") }, Modifier.weight(1f, fill = false).widthIn(max = 760.dp).fillMaxWidth().focusRequester(field), icon = Icons.search, onClear = { s.query.setTextAndPlaceCursorAtEnd("") }, badge = if (anime) "AniList" else "TMDB") { make(s.query.text.toString().trim()) }
+        }
         val drag = rememberLazyListState()
-        LazyRow(Modifier.mouseDrags(drag).padding(top = 14.dp, bottom = 10.dp).focusGroup(), drag, PaddingValues(horizontal = edge), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-            if (!anime) {
-                item { Chip(tr("All"), s.kind == null) { s.kind = null } }
-                item { Chip(tr("Films"), s.kind == "movie") { s.kind = "movie" } }
-                item { Chip(tr("Shows"), s.kind == "tv") { s.kind = "tv" } }
-                item { Spacer(Modifier.width(6.dp)) }
+        LazyRow(Modifier.mouseDrags(drag).padding(top = 16.dp, bottom = 10.dp).focusGroup(), drag, PaddingValues(horizontal = edge), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+            if (!anime && !shorts) {
+                item { Segments(listOf(tr("All") to (s.kind == null), tr("Films") to (s.kind == "movie"), tr("Shows") to (s.kind == "tv"))) { s.kind = listOf(null, "movie", "tv")[it] } }
+                item { Spacer(Modifier.width(4.dp)) }
             }
-            item { Chip(seek.genre?.let { tr(it) } ?: tr("Genre"), seek.genre != null) { pickGenre() } }
-            item { Chip(seek.year?.toString() ?: tr("Year"), seek.year != null) { pickYear() } }
-            item { Chip(seek.rating?.let { tr("★ {1} and up", it) } ?: tr("Rating"), seek.rating != null) { pickRating() } }
-            if (!anime) item { Chip(seek.language?.let { tr(exploreLanguages.getValue(it)) } ?: tr("Language"), seek.language != null) { pickLanguage() } }
-            if (seek.any || s.kind != null) item { Chip(tr("Reset"), false) { s.seek = Seek(); s.kind = null } }
+            item { Chip(tr("Filters"), seek.any, icon = Icons.options) { filters() } }
+            for ((name, off) in inUse) item(key = "off-$name") { Chip(name, true, after = Icons.close) { off() } }
         }
         val p = s.pager; val typed = s.query.text.isBlank()
+        // As many across as fit (three at least on a phone), each widened to fill the row: no gap beside them.
+        BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) { val (cols, w) = filling(maxWidth - edge * 2, cardW, 14.dp, if (wide) 1 else 3)
         Margins(14.dp, 70.dp) { androidx.compose.foundation.lazy.grid.LazyVerticalGrid(
-            androidx.compose.foundation.lazy.grid.GridCells.Adaptive(cardW), Modifier.weight(1f).fillMaxWidth().scrollBar(grid), grid, PaddingValues(edge, 8.dp, edge, 60.dp),
+            androidx.compose.foundation.lazy.grid.GridCells.Fixed(cols), Modifier.fillMaxSize().scrollBar(grid), grid, PaddingValues(edge, 8.dp, edge, 60.dp),
             horizontalArrangement = Arrangement.spacedBy(14.dp), verticalArrangement = Arrangement.spacedBy(20.dp),
         ) {
             if (typed) {
                 // Nothing typed: what was searched before, the Search tab's too.
                 val before = store.saved.searches.take(12)
-                if (before.isNotEmpty()) item(span = { androidx.compose.foundation.lazy.grid.GridItemSpan(maxLineSpan) }) { Txt(tr("Searched before"), type.row) }
-                items(before.size, span = { androidx.compose.foundation.lazy.grid.GridItemSpan(maxLineSpan) }) { i -> Pick(before[i], false, icon = Icons.search) { make(before[i]) } }
+                if (before.isNotEmpty()) item(span = { androidx.compose.foundation.lazy.grid.GridItemSpan(maxLineSpan) }) {
+                    Column(Modifier.padding(top = 10.dp), Arrangement.spacedBy(14.dp)) {
+                        Txt(tr("Searched before"), type.row)
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) { for (q in before) Chip(q, false, icon = Icons.clock) { make(q) } }
+                    }
+                }
             } else if (s.failed != null) item(span = { androidx.compose.foundation.lazy.grid.GridItemSpan(maxLineSpan) }) { Txt(s.failed!!, type.body, maxLines = 4) }
-            else if (p == null) { if (s.busy) items(14, contentType = { 1 }) { Bone(Modifier.size(cardW, cardW * tall), 10.dp) } }
+            else if (p == null) { if (s.busy) items(14, contentType = { 1 }) { Bone(Modifier.size(w, w * tall), 10.dp) } }
             else if (p.items.isEmpty() && !p.more) item(span = { androidx.compose.foundation.lazy.grid.GridItemSpan(maxLineSpan) }) { Txt(tr("Nothing found for “{1}”.", s.asked), type.body) }
             else {
                 val items = p.items
                 items(items.size, key = { items[it].url }, contentType = { 0 }) { i ->
                     val t = items[i]
-                    PosterCard(t, cardW, if (s.opened == t.key) Modifier.focusRequester(back) else if (i == 0) Modifier.focusRequester(first) else Modifier, tall = tall) { store.searched(s.asked); s.opened = t.key; nav.push(Screen.DetailsOf(t)) }
+                    PosterCard(t, w, if (s.opened == t.key) Modifier.focusRequester(back) else if (i == 0) Modifier.focusRequester(first) else Modifier, tall = tall) { store.searched(s.asked); s.opened = t.key; nav.push(Screen.DetailsOf(t)) }
                 }
-                if (p.more) items(7, contentType = { 1 }) { Bone(Modifier.size(cardW, cardW * tall), 10.dp) }
+                if (p.more) items(7, contentType = { 1 }) { Bone(Modifier.size(w, w * tall), 10.dp) }
             }
-        } }
+        } } }
     }
 }
 
@@ -228,7 +305,7 @@ fun ExploredScreen(screen: Screen.DetailsOf, nav: Nav) {
     val hero = remember(t.key) { Hero(!store.prefs.trailerSound) }
     val picture = rememberAmbient { val art = d?.background ?: t.poster; if (art != null) Light(t, art, wide && !hero.showing) else null }
     val edge = if (wide) 56.dp else 20.dp
-    fun watch(at: Title, from: String) { screen.opened = from; nav.push(Screen.DetailsOf(at.copy(poster = at.poster ?: t.poster))) }
+    fun watch(at: Title, from: String) { screen.opened = from; store.lend(at, t.poster, d?.background); store.startIn(at, store.prefs.mediaNow); nav.push(Screen.DetailsOf(at.copy(poster = at.poster ?: t.poster))) }
     fun search() { nav.stack.clear(); nav.query.setTextAndPlaceCursorAtEnd(t.name); nav.foundOpened = null; nav.searchHere = false; nav.tab = Tab.Search; store.find(t.name, null) }
     // The stream add-ons, asked by the title's IMDb id, before the sources that are searched by name.
     val viaAddons = d?.ids?.get("imdb")?.let { store.viaAddons(t, it) }
@@ -250,7 +327,7 @@ fun ExploredScreen(screen: Screen.DetailsOf, nav: Nav) {
             }
             if (error != null) Column(Modifier.padding(top = 14.dp).widthIn(max = 620.dp)) { Said(error!!, false); Spacer(Modifier.height(10.dp)); Button(tr("Try again")) { attempt++ } }
             if (d == null && error == null) Column(Modifier.padding(top = 22.dp).widthIn(max = 620.dp), Arrangement.spacedBy(10.dp)) { for (part in listOf(1f, .94f, .6f)) Bone(Modifier.fillMaxWidth(part).height(13.dp)) }
-            d?.plot?.let { var all by remember { mutableStateOf(false) }; Txt(it, type.body.copy(color = Ink.ivory.copy(alpha = .8f)), Modifier.padding(top = 18.dp).widthIn(max = 620.dp).then(if (store.platform.isTv) Modifier else Modifier.pointerInput(Unit) { detectTapGestures { all = !all } }), if (all) 60 else if (wide) 5 else 4) }
+            d?.plot?.let { var all by remember { mutableStateOf(false) }; Txt(remember(it) { story(it) }, type.body.copy(color = Ink.ivory.copy(alpha = .8f)), Modifier.padding(top = 18.dp).widthIn(max = 620.dp).then(if (store.platform.isTv) Modifier else Modifier.pointerInput(Unit) { detectTapGestures { all = !all } }), if (all) 60 else if (wide) 5 else 4) }
             val line = d?.let { (it.tags.take(4).map { g -> tr(g) } + listOfNotNull(about?.seasons, it.status?.let { s -> tr(s) })).joinToString("   ") }.orEmpty()
             if (line.isNotEmpty()) Txt(line, type.small, Modifier.padding(top = 12.dp), 2)
         }

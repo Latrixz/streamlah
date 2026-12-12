@@ -12,3 +12,4 @@ actual fun countryName(code: String, lang: String): String? = NSLocale(localeIde
 actual fun localeCountry(): String? = NSLocale.currentLocale.countryCode
 
 actual fun deviceZone(): String? = NSTimeZone.localTimeZone.name
+actual fun zoneOffsetMs(at: Long): Long = NSTimeZone.localTimeZone.secondsFromGMTForDate(platform.Foundation.NSDate(timeIntervalSinceReferenceDate = at / 1000.0 - 978_307_200.0)) * 1000L

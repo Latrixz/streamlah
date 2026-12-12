@@ -11,3 +11,9 @@ database_id = "9d022a25-5121-41a3-a835-3d5efbf8a5d9"
 
 [triggers]
 crons = []
+
+# Friends' wires are streamlah-sync's (wrangler.toml): a message sent through either address rings the same apps.
+[[durable_objects.bindings]]
+name = "WIRE"
+class_name = "FriendWire"
+script_name = "streamlah-sync"

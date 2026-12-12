@@ -24,7 +24,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.flow.collectLatest
 
-private enum class Group(val word: String) { Playing("Playing"), Quality("Quality"), Sound("Sound"), Subtitles("Subtitles"), Skipping("Skipping"), Touch("Touch"); val label get() = tr(word) }
+private enum class Group(val word: String) { Playing("Playing"), Streams("Streams"), Sound("Sound"), Subtitles("Subtitles"), Skipping("Skipping"), Touch("Touch"); val label get() = tr(word) }
 
 internal fun playerGroups() = Group.entries.map { it.word }
 
@@ -38,24 +38,26 @@ fun PlayerSettings(nav: Nav) {
     var opened by remember { mutableStateOf<String?>(null) }
     val head = remember { FocusRequester() }; val back = remember { FocusRequester() }
     val others by produceState(emptyList<Pair<String, String>>()) { value = store.platform.players() }
-    if (tv) LaunchedEffect(Unit) { head.take() }
+    if (tv) FirstFocus(head)
     // Back on the line whose choices were open.
     if (tv) { var seen by remember { mutableIntStateOf(nav.closedSheet) }; LaunchedEffect(nav.closedSheet) { if (nav.closedSheet != seen) { seen = nav.closedSheet; if (!back.take()) head.take() } } }
     fun set(f: (Prefs) -> Prefs) { store.setPrefs(f) }
     fun mark(name: String) = if (opened == name) Modifier.focusRequester(back) else Modifier
-    fun LazyListScope.switch(name: String, on: Boolean, note: String? = null, f: (Prefs) -> Prefs) = item(name, SettingRow) { Pick(name, on, value = if (on) tr("On") else tr("Off"), note = note) { set(f) } }
-    fun <T> LazyListScope.choice(name: String, all: List<T>, now: T, label: (T) -> String, note: String? = null, about: String? = null, f: (T) -> Unit) = item(name, SettingRow) {
-        Pick(name, false, value = label(now), note = note, modifier = mark(name)) { opened = name; nav.sheet = Sheet(name, about, all.map { x -> label(x) to { f(x) } }, all.indexOf(now).coerceAtLeast(0)) }
+    // Each line with its picture on a tile of its colour, as on Settings' first page.
+    fun tile(icon: androidx.compose.ui.graphics.vector.ImageVector?, hue: Color): (@Composable () -> Unit)? = icon?.let { { SettingIcon(it, hue) } }
+    fun LazyListScope.switch(name: String, on: Boolean, note: String? = null, icon: androidx.compose.ui.graphics.vector.ImageVector? = null, hue: Color = Hue.slate, f: (Prefs) -> Prefs) =
+        item(name, SettingRow) { Pick(name, on, value = if (on) tr("On") else tr("Off"), note = note, lead = tile(icon, hue)) { set(f) } }
+    fun <T> LazyListScope.choice(name: String, all: List<T>, now: T, label: (T) -> String, note: String? = null, about: String? = null, icon: androidx.compose.ui.graphics.vector.ImageVector? = null, hue: Color = Hue.slate, f: (T) -> Unit) = item(name, SettingRow) {
+        ChoiceLine(name, all, now, label, note, about, mark(name), { opened = name; nav.sheet = Sheet(name, about, all.map { x -> label(x) to { f(x) } }, all.indexOf(now).coerceAtLeast(0)) }, f, tile(icon, hue))
     }
-    // Words typed: kept once typing rests, or at Done.
-    fun LazyListScope.words(name: String, example: String, now: (Prefs) -> String, f: (Prefs, String) -> Prefs) = item(name, SettingRow) {
-        val text = remember { androidx.compose.foundation.text.input.TextFieldState(now(store.prefs)) }
-        fun keep() { val x = text.text.toString().trim(); if (x != now(store.prefs)) set { f(it, x) } }
-        LaunchedEffect(text) { snapshotFlow { text.text.toString() }.collectLatest { kotlinx.coroutines.delay(700); keep() } }
-        Column(Modifier.fillMaxWidth().padding(6.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Txt(name, type.label, Modifier.fillMaxWidth(), 2)
-            Field(text, example, Modifier.fillMaxWidth(), androidx.compose.ui.text.input.ImeAction.Done) { keep() }
-        }
+    // The other languages, in a sheet with a search: one picked there is chosen as a card here.
+    fun moreLanguages(shown: List<String>, pick: (String) -> Unit) {
+        val rest = languagesOf.keys.filter { it !in shown }.sortedBy { languageWord(it) }
+        nav.sheet = Sheet(tr("More languages"), null, rest.map { l -> languageWord(l) to { pick(l) } }, find = tr("Search languages"))
+    }
+    // Words a stream's name says, as chips: one taken away when tapped, one added in the field.
+    fun LazyListScope.words(name: String, example: String, bad: Boolean, now: (Prefs) -> String, f: (Prefs, String) -> Prefs) = item(name, SettingRow) {
+        WordChips(name, example, now(store.prefs), bad) { x -> set { f(it, x) } }
     }
     val sizes = listOf(0, 2160, 1080, 720, 480, 360)
     fun size(q: Int) = when (q) { -1 -> tr("As on Wi-Fi"); 0 -> tr("What suits this device"); 2160 -> tr("Best there is"); else -> tr("Up to {1}p", q) }
@@ -73,80 +75,134 @@ fun PlayerSettings(nav: Nav) {
             key(group) { Margins(20.dp, 70.dp) { val middle = centred(780.dp, edge); val barred = rememberLazyListState(); LazyColumn(Modifier.weight(1f).fillMaxWidth().then(middle.modifier).scrollBar(barred), barred, contentPadding = PaddingValues(middle.side, 12.dp, middle.side, 80.dp)) { grouped {
                 when (group) {
                     Group.Playing -> {
+                        // The player as these make it, changing as they change.
+                        item("preview") { PlayerPreview(p, store.platform.isTv, Modifier.padding(bottom = 4.dp)) }
                         heading(tr("When it starts"))
-                        switch(tr("Play the next episode by itself"), p.autoNext) { it.copy(autoNext = !it.autoNext) }
-                        choice(tr("Speed videos start at"), startSpeeds, p.speed, { if (it == 1f) tr("Normal") else speedLabel(it) }, about = tr("A watch party always plays at normal speed.")) { x -> set { it.copy(speed = x) } }
-                        choice(tr("Left and right move by"), listOf(5, 10, 15, 20, 30, 60, 120), p.step, { if (it < 60) tr("{1} seconds", it) else if (it == 60) tr("1 minute") else tr("{1} minutes", it / 60) }) { x -> set { it.copy(step = x) } }
-                        choice(tr("Picture"), Fit.entries, p.fit, { it.label }) { x -> set { it.copy(fit = x) } }
-                        if (others.isNotEmpty() || p.player != null) choice(tr("Play videos in"), listOf(null, "ask") + others.map { it.first }, p.player, { id -> when (id) { null -> "StreamLah"; "ask" -> tr("Ask each time"); else -> others.firstOrNull { it.first == id }?.second ?: id } },
-                            about = tr("In another app there are no skips, and the next episode isn't played by itself.")) { x -> set { it.copy(player = x) } }
-                        heading(tr("Streams"))
-                        switch(tr("Ask for streams early"), p.early, tr("While you are on a title's page, and near the end for the next episode. Starts sooner")) { it.copy(early = !it.early) }
-                        switch(tr("Look in other sources"), p.elsewhere, tr("When none of a source's own streams plays")) { it.copy(elsewhere = !it.elsewhere) }
-                        choice(tr("Wait for each stream"), (0..10).toList(), p.streamWait, { if (it == 0) tr("Automatic") else if (it == 1) tr("1 second") else tr("{1} seconds", it) },
-                            about = tr("How long a stream that sends nothing is given before the next one is tried. Automatic waits longer for slow servers.")) { x -> set { it.copy(streamWait = x) } }
-                        switch(tr("Play the last link again"), p.reuseLinks, tr("An episode you played before starts at once with the stream it played with. New ones are found if it no longer plays")) { it.copy(reuseLinks = !it.reuseLinks) }
-                        if (p.reuseLinks) choice(tr("Keep the last link for"), listOf(6, 24, 72, 168), p.reuseHours, { if (it < 24) tr("{1} hours", it) else if (it == 24) tr("1 day") else tr("{1} days", it / 24) }, about = tr("A source's links stop working after a while. One that no longer plays only costs a moment.")) { x -> set { it.copy(reuseHours = x) } }
+                        switch(tr("Play the next episode by itself"), p.autoNext, icon = Icons.next, hue = Hue.green) { it.copy(autoNext = !it.autoNext) }
+                        choice(tr("Speed videos start at"), startSpeeds, p.speed, { if (it == 1f) tr("Normal") else speedLabel(it) }, about = tr("A watch party always plays at normal speed."), icon = Icons.speed, hue = Hue.blue) { x -> set { it.copy(speed = x) } }
+                        choice(tr("Left and right move by"), listOf(5, 10, 15, 20, 30, 60, 120), p.step, { if (it < 60) tr("{1} seconds", it) else if (it == 60) tr("1 minute") else tr("{1} minutes", it / 60) }, icon = Icons.ahead, hue = Hue.violet) { x -> set { it.copy(step = x) } }
                         heading(tr("Playback"))
-                        switch(tr("Hardware decoding"), !p.software, tr("Best left on. Off is for boxes whose picture breaks up; large videos may stutter")) { it.copy(software = !it.software) }
-                        if (store.platform.buffers.size > 1) choice(tr("Read ahead"), listOf(0) + store.platform.buffers, p.buffer, { if (it == 0) tr("What suits this device") else "$it MB" }, about = tr("More rides out a bad connection, and takes memory. From the next video.")) { x -> set { it.copy(buffer = x) } }
-                        heading(tr("On screen"))
-                        switch(tr("Previous and next buttons"), p.turnButtons) { it.copy(turnButtons = !it.turnButtons) }
+                        switch(tr("Hardware decoding"), !p.software, tr("Best left on. Off is for boxes whose picture breaks up; large videos may stutter"), icon = Icons.sparkle, hue = Hue.teal) { it.copy(software = !it.software) }
+                        if (store.platform.buffers.size > 1) choice(tr("Read ahead"), listOf(0) + store.platform.buffers, p.buffer, { if (it == 0) tr("What suits this device") else "$it MB" }, about = tr("More rides out a bad connection, and takes memory. From the next video."), icon = Icons.pulse, hue = Hue.amber) { x -> set { it.copy(buffer = x) } }
+                        if (others.isNotEmpty() || p.player != null) choice(tr("Play videos in"), listOf(null, "ask") + others.map { it.first }, p.player, { id -> when (id) { null -> "StreamLah"; "ask" -> tr("Ask each time"); else -> others.firstOrNull { it.first == id }?.second ?: id } },
+                            about = tr("In another app there are no skips, and the next episode isn't played by itself."), icon = Icons.box, hue = Hue.slate) { x -> set { it.copy(player = x) } }
+                        heading(tr("Controls"))
+                        // Minimal: the timeline, play and the choices along the bottom; nothing else over the picture. Not a television's, whose remote has its own.
+                        if (!store.platform.isTv) item("controls", SettingRow) { ControlsTiles(p.minimal) { x -> set { it.copy(minimal = x) } } }
+                        // Only a television has them to hide: a phone has none in the middle, a computer has them in its bar.
+                        if (store.platform.isTv) switch(tr("Previous and next buttons"), p.turnButtons, icon = Icons.next, hue = Hue.violet) { it.copy(turnButtons = !it.turnButtons) }
+                        switch(tr("Names on the buttons"), p.buttonNames, tr("Subtitles, Audio, Streams and the others with their names beside their pictures, where they fit. Off, the pictures alone"), icon = Icons.tag, hue = Hue.green) { it.copy(buttonNames = !it.buttonNames) }
                         // A television has no Touch tab: its mouse holds for speed too.
-                        if (store.platform.isTv) switch(tr("Hold for twice the speed"), p.holdFast, tr("Holding the mouse button on the video")) { it.copy(holdFast = !it.holdFast) }
-                        switch(tr("Show the picture's size"), p.sizeMark, tr("Such as 1080p, above the timeline")) { it.copy(sizeMark = !it.sizeMark) }
-                        if (previewsHere) switch(tr("Previews on the timeline"), p.previews, tr("A picture of the moment under the mouse or finger. Not over mobile data")) { it.copy(previews = !it.previews) }
-                        switch(tr("Streams while it opens"), p.openingStreams, tr("Which stream is being tried, over the picture. Off, only the picture until it plays")) { it.copy(openingStreams = !it.openingStreams) }
-                        switch(tr("Details while paused"), p.pauseDetails, tr("After 5 seconds paused: the title, the episode and what happens in it")) { it.copy(pauseDetails = !it.pauseDetails) }
-                        switch(tr("Age rating as it starts"), p.startRating, tr("For a few seconds at the top, where the title has one")) { it.copy(startRating = !it.startRating) }
+                        if (store.platform.isTv) switch(tr("Hold for twice the speed"), p.holdFast, tr("Holding the mouse button on the video"), icon = Icons.speed, hue = Hue.teal) { it.copy(holdFast = !it.holdFast) }
+                        heading(tr("On screen"))
+                        choice(tr("Picture"), Fit.entries, p.fit, { it.label }, icon = Icons.fit, hue = Hue.slate) { x -> set { it.copy(fit = x) } }
+                        switch(tr("Show the picture's size"), p.sizeMark, tr("Such as 1080p, above the timeline"), icon = Icons.tv, hue = Hue.amber) { it.copy(sizeMark = !it.sizeMark) }
+                        if (previewsHere) switch(tr("Previews on the timeline"), p.previews, tr("A picture of the moment under the mouse or finger. Not over mobile data"), icon = Icons.picture, hue = Hue.blue) { it.copy(previews = !it.previews) }
+                        switch(tr("Streams while it opens"), p.openingStreams, tr("Which stream is being tried, over the picture. Off, only the picture until it plays"), icon = PlayerIcons.streams, hue = Hue.slate) { it.copy(openingStreams = !it.openingStreams) }
+                        switch(tr("Stream names as given"), p.wholeStreamNames, tr("In Which stream?, each name whole as its source writes it, emojis and all. Off, tidied into lines and badges"), icon = Icons.paper, hue = Hue.slate) { it.copy(wholeStreamNames = !it.wholeStreamNames) }
+                        switch(tr("Details while paused"), p.pauseDetails, tr("After 5 seconds paused: the title, the episode and what happens in it"), icon = Icons.info, hue = Hue.blue) { it.copy(pauseDetails = !it.pauseDetails) }
+                        switch(tr("Age rating as it starts"), p.startRating, tr("For a few seconds at the top, where the title has one"), icon = Icons.lock, hue = Hue.red) { it.copy(startRating = !it.startRating) }
+                        if (p.startRating) choice(tr("Show as it starts"), listOf(false, true), p.startAdvice, { if (it) tr("What is in it") else tr("Age rating") },
+                            about = tr("What is in it: violence, nudity, profanity and the like, and how much, from IMDb's parents guide. The age rating where IMDb has none"), icon = Icons.info, hue = Hue.red) { x -> set { it.copy(startAdvice = x) } }
                     }
-                    Group.Quality -> {
-                        choice(tr("Start videos with"), sizes, p.quality, ::size) { x -> set { it.copy(quality = x) } }
-                        if (store.platform.hasMobile) choice(tr("On mobile data"), listOf(-1) + sizes, p.mobileQuality, ::size) { x -> set { it.copy(mobileQuality = x) } }
-                        choice(tr("Streams to hide"), Hide.entries, p.hide, { it.label }, if (p.quality == 0 && p.mobileQuality <= 0) tr("Once a quality is chosen above") else p.hide.note) { x -> set { it.copy(hide = x) } }
-                        words(tr("Play first: streams that say"), tr("Such as RD+, 1080p, Vidcloud"), { it.playFirst }) { q, x -> q.copy(playFirst = x) }
-                        words(tr("Play last: streams that say"), tr("Such as CAM, HEVC"), { it.playLast }) { q, x -> q.copy(playLast = x) }
-                        aside(tr("Words in a stream's name, separated by commas: those with the first come before those with the next. Between slashes, a pattern (regex)."), top = 4.dp)
+                    Group.Streams -> {
+                        heading(tr("Quality"))
+                        choice(tr("Start videos with"), sizes, p.quality, ::size, icon = Icons.tv, hue = Hue.amber) { x -> set { it.copy(quality = x) } }
+                        if (store.platform.hasMobile) choice(tr("On mobile data"), listOf(-1) + sizes, p.mobileQuality, ::size, icon = Icons.phone, hue = Hue.blue) { x -> set { it.copy(mobileQuality = x) } }
+                        choice(tr("Streams to hide"), Hide.entries, p.hide, { it.label }, if (p.quality == 0 && p.mobileQuality <= 0) tr("Once a quality is chosen above") else p.hide.note, icon = Icons.fit, hue = Hue.slate) { x -> set { it.copy(hide = x) } }
+                        // The qualities wanted: none ticked is all of them.
+                        item("qualities", SettingRow) {
+                            Column(Modifier.fillMaxWidth().background(Ink.raised, LocalEnd.current?.shape ?: RoundedCornerShape(18.dp)).padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 14.dp), Arrangement.spacedBy(10.dp)) {
+                                Column { Txt(tr("Qualities I want"), settingName(type)); Txt(tr("Which stream? shows these. None ticked is all of them"), settingNote(type), Modifier.padding(top = 3.dp), 3) }
+                                QualityCards(p.streamQualities.toSet()) { q -> set { it.copy(streamQualities = if (q in it.streamQualities) it.streamQualities - q else (it.streamQualities + q).sortedDescending()) } }
+                            }
+                        }
+                        heading(tr("Languages"))
+                        val sounds = soundLanguages(p).mapNotNull(::languageOf)
+                        switch(tr("Like my sound language"), p.streamLikeSound, if (sounds.isEmpty()) tr("Once a language is chosen in Sound") else sounds.joinToString(", ") { languageWord(it) }, icon = Icons.sound, hue = Hue.violet) { it.copy(streamLikeSound = !it.streamLikeSound) }
+                        item("stream languages", SettingRow) {
+                            val shown = (listOf(MULTI) + commonLanguages.take(if (LocalWide.current) 11 else 7) + p.streamLangs).distinct()
+                            Column(Modifier.fillMaxWidth().background(Ink.raised, LocalEnd.current?.shape ?: RoundedCornerShape(18.dp)).padding(start = 12.dp, end = 12.dp, top = 12.dp, bottom = 12.dp), Arrangement.spacedBy(10.dp)) {
+                                Txt(if (p.streamLikeSound) tr("And these") else tr("Streams in these languages"), settingName(type), Modifier.padding(start = 4.dp))
+                                LanguageCards(shown, p.streamLangs, CardPick.Many) { l -> set { it.copy(streamLangs = if (l in it.streamLangs) it.streamLangs - l else it.streamLangs + l) } }
+                                Pick(tr("More languages"), false, icon = Icons.forward, modifier = Modifier.padding(top = 2.dp)) { moreLanguages(shown) { l -> set { it.copy(streamLangs = (it.streamLangs + l).distinct()) } } }
+                            }
+                        }
+                        if (mineOf(p) != null) choice(tr("Streams in other languages or qualities"), listOf(true, false), p.streamHideOthers, { if (it) tr("Hidden") else tr("Put last") },
+                            about = tr("Played all the same when none of yours plays. Hidden ones are a tap away above the list"), icon = Icons.options, hue = Hue.slate) { x -> set { it.copy(streamHideOthers = x) } }
+                        heading(tr("Which plays first"))
+                        words(tr("Play first: streams that say"), tr("Such as RD+, 1080p, Vidcloud"), false, { it.playFirst }) { q, x -> q.copy(playFirst = x) }
+                        words(tr("Play last: streams that say"), tr("Such as CAM, HEVC"), true, { it.playLast }) { q, x -> q.copy(playLast = x) }
+                        aside(tr("Words in a stream's name: those with the first come before those with the next. Between slashes, a pattern (regex)."), top = 4.dp)
+                        heading(tr("Finding streams"))
+                        switch(tr("Ask for streams early"), p.early, tr("While you are on a title's page, and near the end for the next episode. Starts sooner"), icon = Icons.ahead, hue = Hue.green) { it.copy(early = !it.early) }
+                        switch(tr("Look in other sources"), p.elsewhere, tr("When none of a source's own streams plays"), icon = Icons.search, hue = Hue.blue) { it.copy(elsewhere = !it.elsewhere) }
+                        choice(tr("Wait for each stream"), (0..10).toList(), p.streamWait, { if (it == 0) tr("Automatic") else if (it == 1) tr("1 second") else tr("{1} seconds", it) },
+                            about = tr("How long a stream that sends nothing is given before the next one is tried. Automatic waits longer for slow servers."), icon = Icons.clock, hue = Hue.amber) { x -> set { it.copy(streamWait = x) } }
+                        switch(tr("Play the last link again"), p.reuseLinks, tr("An episode you played before starts at once with the stream it played with. New ones are found if it no longer plays"), icon = Icons.link, hue = Hue.teal) { it.copy(reuseLinks = !it.reuseLinks) }
+                        if (p.reuseLinks) choice(tr("Keep the last link for"), listOf(6, 24, 72, 168), p.reuseHours, { if (it < 24) tr("{1} hours", it) else if (it == 24) tr("1 day") else tr("{1} days", it / 24) }, about = tr("A source's links stop working after a while. One that no longer plays only costs a moment."), icon = Icons.clock, hue = Hue.slate) { x -> set { it.copy(reuseHours = x) } }
                     }
                     Group.Sound -> {
                         item("volume", SettingRow) { NumberDial(tr("Volume"), p.volume, 100..200, 10, { if (it == 100) tr("Normal") else "$it%" }) { v -> set { it.copy(volume = v) } } }
                         switch(tr("Volume levelling"), p.boost, tr("Quiet speech louder, loud scenes softer")) { it.copy(boost = !it.boost) }
-                        choice(tr("Language"), listOf(null) + languagesOf.keys, p.audio?.let { a -> languagesOf.keys.firstOrNull { it == a } ?: a }, { it?.let { l -> tr(l) } ?: tr("As the video has it") }) { x -> set { it.copy(audio = x, audioToo = it.audioToo?.takeIf { t -> x != null && t != x }) } }
-                        // A second, for when the first isn't there: streams with either play before those in another language.
-                        if (p.audio != null) {
-                            val first = languageOf(p.audio)
-                            choice(tr("Second language"), listOf(null) + languagesOf.keys.filter { it != first }, p.audioToo, { it?.let { l -> tr(l) } ?: tr("None") }) { x -> set { it.copy(audioToo = x) } }
-                            aside(tr("Streams with the sound in these play first. One that turns out to be in another language gives way to the next, while there is one."), top = 4.dp)
+                        // A first, and a second for when the first isn't there: streams with either play before those in another language.
+                        heading(tr("Language"))
+                        item("sound languages", SettingRow) {
+                            val chosen = listOfNotNull(p.audio?.let(::languageOf), p.audioToo?.let(::languageOf))
+                            val shown = (commonLanguages.take(if (LocalWide.current) 8 else 5) + chosen).distinct()
+                            fun tap(l: String) = set { q ->
+                                val one = q.audio?.let(::languageOf); val two = q.audioToo?.let(::languageOf)
+                                when (l) { one -> q.copy(audio = q.audioToo, audioToo = null); two -> q.copy(audioToo = null); else -> if (q.audio == null) q.copy(audio = l) else q.copy(audioToo = l) }
+                            }
+                            Column(Modifier.fillMaxWidth().background(Ink.raised, LocalEnd.current?.shape ?: RoundedCornerShape(18.dp)).padding(12.dp), Arrangement.spacedBy(10.dp)) {
+                                Txt(tr("Tap once for first, again for second"), settingNote(type), Modifier.padding(start = 4.dp), 2)
+                                LanguageCards(shown, chosen, CardPick.Two, none = tr("As the video has it"), onNone = { set { it.copy(audio = null, audioToo = null) } }) { tap(it) }
+                                Pick(tr("More languages"), false, icon = Icons.forward) { moreLanguages(shown) { tap(it) } }
+                            }
                         }
+                        if (p.audio != null) aside(tr("Streams with the sound in these play first. One that turns out to be in another language gives way to the next, while there is one."), top = 4.dp)
                     }
                     Group.Subtitles -> {
-                        switch(tr("Show them when a video has some"), p.showSubtitles, tr("Turning them off while watching lasts until the app closes")) { it.copy(showSubtitles = !it.showSubtitles) }
-                        choice(tr("Language"), languagesOf.keys.toList(), p.subtitleLang, { tr(it) }) { x -> set { it.copy(subtitleLang = x) } }
+                        switch(tr("Show them when a video has some"), p.showSubtitles, tr("Turning them off while watching lasts until the app closes"), icon = Icons.captions, hue = Hue.amber) { it.copy(showSubtitles = !it.showSubtitles) }
+                        heading(tr("Language"))
+                        item("subtitle languages", SettingRow) {
+                            val shown = (commonLanguages.take(if (LocalWide.current) 9 else 6) + p.subtitleLang).distinct()
+                            Column(Modifier.fillMaxWidth().background(Ink.raised, LocalEnd.current?.shape ?: RoundedCornerShape(18.dp)).padding(12.dp), Arrangement.spacedBy(10.dp)) {
+                                LanguageCards(shown, listOf(p.subtitleLang), CardPick.One) { l -> set { it.copy(subtitleLang = l) } }
+                                Pick(tr("More languages"), false, icon = Icons.forward) { moreLanguages(shown) { l -> set { it.copy(subtitleLang = l) } } }
+                            }
+                        }
+                        heading(tr("Timing"))
+                        switch(tr("Time them by speech"), p.timeBySpeech, icon = Icons.mic, hue = Hue.violet, note =  tr("A subtitle file that is early or late moves to where people speak, by itself. Also in the player: Subtitles, Time by speech")) { it.copy(timeBySpeech = !it.timeBySpeech) }
+                        choice(tr("Text encoding"), listOf(null) + encodings.values, p.encoding, { e -> encodings.entries.firstOrNull { it.value == e }?.key?.let { k -> tr(k) } ?: tr("Found out") }, about = tr("Only when subtitles show as strange letters. From the next video."), icon = Icons.translate, hue = Hue.blue) { x -> set { it.copy(encoding = x) } }
+                        heading(tr("How they look"))
                         textLook(p, store)
-                        choice(tr("Text encoding"), listOf(null) + encodings.values, p.encoding, { e -> encodings.entries.firstOrNull { it.value == e }?.key?.let { k -> tr(k) } ?: tr("Found out") }, about = tr("Only when subtitles show as strange letters. From the next video.")) { x -> set { it.copy(encoding = x) } }
                         item("reset", SettingRow) { Pick(tr("Back to how they were"), false, note = tr("The look of the text, not the language")) { set { it.plainText() } } }
                     }
                     Group.Skipping -> {
-                        switch(tr("Offer to skip intro, recap and credits"), p.skips, tr("Also marks them on the timeline")) { it.copy(skips = !it.skips) }
+                        item("skip strip", SettingRow) { SkipStrip() }
+                        switch(tr("Offer to skip intro, recap and credits"), p.skips, tr("Also marks them on the timeline"), icon = Icons.next, hue = Hue.green) { it.copy(skips = !it.skips) }
                         if (p.skips) {
-                            switch("AniSkip", p.aniSkip, tr("Times for anime. Told the title and episode you play")) { it.copy(aniSkip = !it.aniSkip) }
-                            switch("IntroDB", p.introDb, tr("Times for series. Told the title and episode you play")) { it.copy(introDb = !it.introDb) }
-                            switch(tr("Look titles up by name"), p.matchNames, tr("Asks Cinemeta, and IMDb for names not in English, where a source doesn't say which title it is")) { it.copy(matchNames = !it.matchNames) }
+                            switch("AniSkip", p.aniSkip, tr("Times for anime. Told the title and episode you play"), icon = Icons.sparkle, hue = Hue.pink) { it.copy(aniSkip = !it.aniSkip) }
+                            switch("IntroDB", p.introDb, tr("Times for series. Told the title and episode you play"), icon = Icons.film, hue = Hue.blue) { it.copy(introDb = !it.introDb) }
+                            switch(tr("Look titles up by name"), p.matchNames, tr("Asks Cinemeta, and IMDb for names not in English, where a source doesn't say which title it is"), icon = Icons.search, hue = Hue.slate) { it.copy(matchNames = !it.matchNames) }
                             heading(tr("Skip without asking"))
                             for ((kind, name, note) in listOf(Triple(SkipKind.Intro, tr("Intro and openings"), tr("Skips intros and anime openings as they start")), Triple(SkipKind.Recap, tr("Recap"), tr("Skips what happened before as it starts")),
                                 Triple(SkipKind.Credits, tr("Credits and endings"), tr("Skips credits and anime endings as they start; to the next episode where it plays by itself"))))
-                                switch(name, kind in p.autoSkip, note) { it.copy(autoSkip = if (kind in it.autoSkip) it.autoSkip - kind else it.autoSkip + kind) }
+                                switch(name, kind in p.autoSkip, note, icon = when (kind) { SkipKind.Intro -> Icons.play; SkipKind.Recap -> Icons.refresh; else -> Icons.next }, hue = when (kind) { SkipKind.Intro -> Hue.blue; SkipKind.Recap -> Hue.violet; else -> Hue.amber }) { it.copy(autoSkip = if (kind in it.autoSkip) it.autoSkip - kind else it.autoSkip + kind) }
                         }
-                        switch(tr("Send skip times"), p.sendSkips, tr("In the player, under More: mark an intro, recap or credits and send it to AniSkip or IntroDB for everyone. They are told the title, the episode and the times")) { it.copy(sendSkips = !it.sendSkips) }
+                        item("introdb key", SettingRow) { Pick(tr("IntroDB key"), false, note = tr("In Services and keys"), icon = Icons.forward) { nav.openSetting(Part.Services) } }
+                        switch(tr("Send skip times"), p.sendSkips, tr("In the player, under More: mark an intro, recap or credits and send it to AniSkip or IntroDB for everyone. They are told the title, the episode and the times"), icon = Icons.cloud, hue = Hue.teal) { it.copy(sendSkips = !it.sendSkips) }
                     }
                     Group.Touch -> {
-                        if (store.platform.canFloat) switch(tr("Small window when I leave"), p.floatAway, tr("The video goes on over other apps")) { it.copy(floatAway = !it.floatAway) }
-                        switch(tr("Turn the phone with the video"), p.turn) { it.copy(turn = !it.turn) }
-                        choice(tr("Swipe on the left"), Swipe.entries, p.leftSwipe, { it.label }) { x -> set { it.copy(leftSwipe = x) } }
-                        choice(tr("Swipe on the right"), Swipe.entries, p.rightSwipe, { it.label }) { x -> set { it.copy(rightSwipe = x) } }
-                        switch(tr("Double tap to move"), p.doubleTap) { it.copy(doubleTap = !it.doubleTap) }
-                        switch(tr("Swipe sideways to seek"), p.swipeSeek) { it.copy(swipeSeek = !it.swipeSeek) }
-                        switch(tr("Hold for twice the speed"), p.holdFast) { it.copy(holdFast = !it.holdFast) }
+                        if (store.platform.canFloat) switch(tr("Small window when I leave"), p.floatAway, tr("The video goes on over other apps"), icon = Icons.float, hue = Hue.violet) { it.copy(floatAway = !it.floatAway) }
+                        switch(tr("Turn the phone with the video"), p.turn, icon = Icons.turn, hue = Hue.blue) { it.copy(turn = !it.turn) }
+                        switch(tr("Time and battery"), p.playerClock, tr("At the top of the player, while its controls show"), icon = Icons.clock, hue = Hue.slate) { it.copy(playerClock = !it.playerClock) }
+                        choice(tr("Swipe on the left"), Swipe.entries, p.leftSwipe, { it.label }, icon = Icons.back, hue = Hue.amber) { x -> set { it.copy(leftSwipe = x) } }
+                        choice(tr("Swipe on the right"), Swipe.entries, p.rightSwipe, { it.label }, icon = Icons.forward, hue = Hue.amber) { x -> set { it.copy(rightSwipe = x) } }
+                        switch(tr("Double tap to move"), p.doubleTap, icon = Icons.ahead, hue = Hue.green) { it.copy(doubleTap = !it.doubleTap) }
+                        switch(tr("Swipe sideways to seek"), p.swipeSeek, icon = Icons.rewind, hue = Hue.teal) { it.copy(swipeSeek = !it.swipeSeek) }
+                        switch(tr("Hold for twice the speed"), p.holdFast, icon = Icons.speed, hue = Hue.teal) { it.copy(holdFast = !it.holdFast) }
                     }
                 }
             } } } }

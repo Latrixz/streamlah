@@ -40,9 +40,9 @@ internal object VideoRelay {
     }
     private fun open(port: Int) = ServerSocket().apply { reuseAddress = true; bind(InetSocketAddress(InetAddress.getByName("127.0.0.1"), port), 32) }
 
-    /** Null where the source does nothing to its requests, unless it is to come this way [always]. */
+    /** Null where the source does nothing to its requests, unless it is to come this way [always] or an extension's proxy is to carry it. */
     fun address(engine: Engine, url: String, of: String, headers: Map<String, String>, always: Boolean): String? {
-        val own = engine.videoInterceptor(of) ?: if (always) okhttp3.Interceptor { it.proceed(it.request()) } else return null
+        val own = engine.videoInterceptor(of) ?: if (always || engine.extensionProxies()) okhttp3.Interceptor { it.proceed(it.request()) } else return null
         val client = app.baseClient.newBuilder().callTimeout(0, TimeUnit.SECONDS).readTimeout(25, TimeUnit.SECONDS).addInterceptor { c -> try { own.intercept(c) } catch (e: java.io.IOException) { throw e } catch (t: Throwable) { throw java.io.IOException(t) } }.build()
         val word = UUID.randomUUID().toString().replace("-", "")
         if (sessions.size > 60) sessions.clear()

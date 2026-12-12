@@ -4,8 +4,11 @@ import androidx.compose.runtime.*
 import kotlinx.coroutines.*
 import kotlinx.serialization.json.*
 
+/** Where putting a new version in place is: coming down, being put in place, asked of the person (Android), or stopped. */
+enum class UpdateStep { Idle, Down, Ready, Asked, Failed }
+
 /** A newer version on GitHub: its file for this device, if it can put that in place itself. */
-@Immutable data class Release(val version: String, val notes: String, val page: String, val url: String?)
+@Immutable data class Release(val version: String, val notes: String, val page: String, val url: String?, /** Its file's size in bytes; -1 where it isn't known. */ val size: Long = -1L)
 
 /** "0.9.0-beta.2" after "0.9.0-beta.1", "0.9.0" after both. */
 fun newerVersion(a: String, b: String): Boolean {
@@ -26,9 +29,29 @@ fun newerVersion(a: String, b: String): Boolean {
 class Updates(private val store: Store, private val platform: Platform, private val scope: CoroutineScope) {
     var found by mutableStateOf<Release?>(null); private set
     var checking by mutableStateOf(false); private set
-    /** 0 to 1 while it comes down; -1 otherwise. */
-    var part by mutableFloatStateOf(-1f); private set
     var said by mutableStateOf<String?>(null); private set
+    /** Where the update being put in place is. */
+    var step by mutableStateOf(UpdateStep.Idle); internal set
+    /** The version being put in place. */
+    var coming by mutableStateOf<Release?>(null); internal set
+    /** Bytes come down, and their whole (-1 where the server doesn't say). */
+    var got by mutableLongStateOf(0L); internal set
+    var whole by mutableLongStateOf(-1L); internal set
+    /** Bytes a second, smoothed: 0 until it is known. */
+    var speed by mutableLongStateOf(0L); internal set
+    /** Why it stopped, once it has. */
+    var failed by mutableStateOf<String?>(null); internal set
+    /** Its panel open; hidden, a pill over the page says how far it is. */
+    var open by mutableStateOf(false)
+    /** A new version offered by itself, in the bar at the top until it is taken or put away. */
+    var offered by mutableStateOf<Release?>(null)
+    private var job: Job? = null
+    /** Coming down or being put in place. */
+    val busy get() = step == UpdateStep.Down || step == UpdateStep.Ready
+    /** 0 to 1 while it comes down and its whole is known; -1 otherwise. */
+    val part get() = if (step == UpdateStep.Down && whole > 0) (got.toFloat() / whole).coerceIn(0f, 1f) else -1f
+    /** Seconds still to wait, roughly; -1 where that can't be told. */
+    val secondsLeft get() = if (step == UpdateStep.Down && whole > 0 && speed > 0) ((whole - got).coerceAtLeast(0) + speed - 1) / speed else -1L
     private val json = Json { ignoreUnknownKeys = true }
 
     /** Null when there is nothing newer; what went wrong comes as [said]. */
@@ -42,25 +65,51 @@ class Updates(private val store: Store, private val platform: Platform, private 
             val best = all.mapNotNull { o -> o["tag_name"]?.jsonPrimitive?.contentOrNull?.removePrefix("v")?.let { it to o } }.filter { newerVersion(it.first, APP_VERSION) }.maxWithOrNull { x, y -> if (newerVersion(x.first, y.first)) 1 else if (newerVersion(y.first, x.first)) -1 else 0 }
             if (best == null) { found = null; said = tr("You have the newest version"); return null }
             val (v, o) = best
-            val files = o["assets"]?.jsonArray.orEmpty().mapNotNull { x -> x.jsonObject.let { (it["name"]?.jsonPrimitive?.contentOrNull ?: return@mapNotNull null) to (it["browser_download_url"]?.jsonPrimitive?.contentOrNull ?: return@mapNotNull null) } }.toMap()
+            val files = o["assets"]?.jsonArray.orEmpty().mapNotNull { x -> x.jsonObject.let { (it["name"]?.jsonPrimitive?.contentOrNull ?: return@mapNotNull null) to ((it["browser_download_url"]?.jsonPrimitive?.contentOrNull ?: return@mapNotNull null) to (it["size"]?.jsonPrimitive?.longOrNull ?: -1L)) } }.toMap()
             val mine = platform.updateFile(files.keys.toList())
-            val r = Release(v, o["body"]?.jsonPrimitive?.contentOrNull.orEmpty(), o["html_url"]?.jsonPrimitive?.contentOrNull ?: "https://github.com/$APP_REPO/releases", mine?.let { files[it] })
+            val r = Release(v, o["body"]?.jsonPrimitive?.contentOrNull.orEmpty(), o["html_url"]?.jsonPrimitive?.contentOrNull ?: "https://github.com/$APP_REPO/releases", mine?.let { files[it]?.first }, mine?.let { files[it]?.second } ?: -1L)
             found = r; said = tr("StreamLah {1} is out", v)
             return r
         } catch (e: CancellationException) { throw e } catch (_: Throwable) { said = tr("GitHub can't be reached"); return null } finally { checking = false }
     }
 
-    /** Downloads it and puts it in place; where that can't be done here, its page. */
-    fun install(r: Release) {
+    /** Downloads it and puts it in place, its panel open ([show]; else the bar at the top says how far); where that can't be done here, its page. */
+    fun install(r: Release, show: Boolean = true) {
         val url = r.url ?: run { platform.openPage(r.page); return }
-        if (part >= 0f) return
-        part = 0f; said = tr("Downloading the update")
-        scope.launch {
-            val error = try { platform.update(url) { p -> scope.launch { part = p } } } catch (e: CancellationException) { throw e } catch (t: Throwable) { t.message ?: tr("The update didn't download") }
-            part = -1f
-            if (error != null) { said = error; store.notice = error } else said = tr("StreamLah {1} is out", r.version)
+        if (busy) { if (show) open = true; return }
+        coming = r; step = UpdateStep.Down; got = 0L; whole = r.size; speed = 0L; failed = null; open = show; offered = null; said = tr("Downloading the update")
+        job = scope.launch {
+            val me = coroutineContext.job
+            // Told from the download's own thread, many times a second: the screen hears of it a few times a second, its speed each second.
+            var shownAt = 0L; var spedAt = platform.now(); var spedGot = 0L
+            val error = try {
+                platform.update(url, { g, w ->
+                    me.ensureActive()
+                    val now = platform.now()
+                    if (now - shownAt >= 150 || g == w) { shownAt = now; scope.launch { if (me.isActive) { got = g; whole = w } } }
+                    if (now - spedAt >= 1000) {
+                        val s = (g - spedGot) * 1000 / (now - spedAt); spedAt = now; spedGot = g
+                        scope.launch { if (me.isActive) speed = if (speed == 0L) s else (speed * 2 + s) / 3 }
+                    }
+                }) { scope.launch { if (me.isActive) step = UpdateStep.Ready } }
+            } catch (e: CancellationException) { throw e } catch (_: Throwable) { tr("The update didn't download") }
+            if (error == null && platform.updateAsks) { step = UpdateStep.Asked; said = tr("StreamLah {1} is out", r.version); return@launch }
+            if (error == null) return@launch // The app closes and opens again as the new one.
+            failed = if (error != tr("The update didn't download")) error
+                else if (whole > 0 && got > 0) tr("The connection stopped at {1}%", (got * 100 / whole).toInt()) else tr("Check the connection and try again")
+            step = UpdateStep.Failed; said = tr("The update didn't finish")
+            if (!open) store.notice = tr("The update didn't finish")
         }
     }
+
+    /** Stopped, and what came down of it thrown away. */
+    fun cancel() {
+        job?.cancel(); job = null
+        step = UpdateStep.Idle; open = false; failed = null; said = coming?.let { tr("StreamLah {1} is out", it.version) }
+    }
+
+    /** Its panel put away: while it goes on, the pill says how far; ended, it is done with. */
+    fun hide() { open = false; if (step == UpdateStep.Failed || step == UpdateStep.Asked) step = UpdateStep.Idle }
 
     /** At most once a day, a while after the app opens; each version is offered once, then waits in Settings. */
     fun quietly(offer: (Release) -> Unit) = scope.launch {

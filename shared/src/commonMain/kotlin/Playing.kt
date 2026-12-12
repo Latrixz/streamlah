@@ -15,6 +15,8 @@ enum class Fit(val word: String) { Fit("Fit"), Zoom("Fill the screen"), Stretch(
 @Serializable @Immutable
 data class Prefs(
     val showSubtitles: Boolean = true, val subtitleLang: String = "English",
+    /** A subtitle file is moved by itself to where people speak, as the video plays ([SpeechTiming]). */
+    val timeBySpeech: Boolean = true,
     val audio: String? = null,
     /** A second language for the sound, when [audio]'s isn't there (Settings → Player → Sound). */
     val audioToo: String? = null,
@@ -42,9 +44,9 @@ data class Prefs(
     /** It begins with its sound on; and how many seconds after the page opens. */
     val trailerSound: Boolean = false, val trailerWait: Int = 1,
     val autoUpdate: Boolean = true,
-    /** Where Discover finds extensions: a directory's address; empty for the ecosystems' own lists ([Directory.usual]). */
+    /** Where Discover finds extensions: a directory's address (where its code led); empty for none, the person's own lists alone. */
     val directory: String = "",
-    /** Discover's Start here, closed for these picks ([picksMark]); new picks show it again. */
+    /** Discover's Start here, closed for these picks ([Discovery.picksMark]); new picks show it again. */
     val picksClosed: String = "",
     /** Seconds that left and right move by. */
     val step: Int = 10,
@@ -66,19 +68,33 @@ data class Prefs(
     val hide: Hide = Hide.None,
     /** Streams whose names say these are played first, and last: words separated by commas, or /patterns/ ([Wanted]). */
     val playFirst: String = "", val playLast: String = "",
+    /** The languages streams are wanted in (Player → Streams): [languagesOf]'s names and [MULTI]; with [streamLikeSound], the sound's ([soundLanguages]) too. None: any. */
+    val streamLangs: List<String> = emptyList(), val streamLikeSound: Boolean = false,
+    /** The qualities wanted ([QUALITY_STEPS]); none: any. */
+    val streamQualities: List<Int> = emptyList(),
+    /** Streams in other languages or qualities: kept out of Which stream? (a tag above it brings them back), else only put last. Played all the same where nothing else is. */
+    val streamHideOthers: Boolean = true,
     /** Torrents are played with peers, through this device's own server. */
     val torrents: Boolean = false,
     /** Another app to play in: null is here, "ask" asks each time. */
     val player: String? = null,
     val turnButtons: Boolean = true, val sizeMark: Boolean = true,
+    /** The player's choices (Subtitles, Sound, Streams…) with their names beside their pictures; off, the pictures alone, each named under the mouse. */
+    val buttonNames: Boolean = false,
+    /** On a TV, a round button's name while the remote is on it (a title's page, the player's bar); off (as it starts), the pictures alone. This screen's, not synced. */
+    val focusNames: Boolean = false,
     /** Pictures of other moments over the timeline, as the mouse or a finger goes along it. */
     val previews: Boolean = true,
     /** After a while paused, the title, the episode and its story over the picture. */
     val pauseDetails: Boolean = true,
     /** While a video opens, the streams being tried and what is being done; off, only the title's picture. */
     val openingStreams: Boolean = true,
+    /** Which stream? shows each stream's name whole, as its source writes it (its emojis, every tag and number), rather than tidied into lines and tags. */
+    val wholeStreamNames: Boolean = false,
     /** Its age rating a moment as a video starts, where it has one. */
     val startRating: Boolean = true,
+    /** As it starts, what IMDb's parents guide says is in it (violence, nudity and the like, and how much) in place of the age rating alone. */
+    val startAdvice: Boolean = true,
     /** The speed every video starts at; a watch party plays at 1. */
     val speed: Float = 1f,
     val leftSwipe: Swipe = Swipe.Brightness, val rightSwipe: Swipe = Swipe.Volume, val doubleTap: Boolean = true, val swipeSeek: Boolean = true, val turn: Boolean = true, val holdFast: Boolean = true,
@@ -96,6 +112,8 @@ data class Prefs(
     val hiddenTabs: Set<Tab> = emptySet(),
     /** The category Home, Explore and Search are about ([Media]), and those put away. */
     val media: Media = Media.Films, val hiddenMedia: Set<Media> = emptySet(),
+    /** Home split into categories; off, one Home of every source, Music a tab of its own and Explore's kinds its own tabs, as before there were categories. */
+    val categories: Boolean = true,
     /** Each category's source on Home, by the category's name. */
     val mediaSource: Map<String, String> = emptyMap(),
     /** Where a source shows, where the person chose otherwise than it says ([mediaOf]): by source id, the categories' names. */
@@ -119,21 +137,51 @@ data class Prefs(
     /** Keep watching's cards: the episode's own wide picture, the title's (its page's background), or its poster; null is what suits the device ([cards]).
      *  This device's, as its screen is: not synced (wide on a television, posters on a phone). */
     val watchCards: WatchCards? = null,
+    /** Easier to see: quiet words and lines brighter; the focus ring twice as thick; nothing see-through (no glass). */
+    val contrast: Boolean = false, val thickRing: Boolean = false, val solid: Boolean = false,
+    /** Any theme as frosted glass over soft lights of colour, as [Room.Glass] is (which always is). */
+    val glassy: Boolean = false,
+    /** The person's own theme in use, where [room] is [Room.Custom]: part of the look (its code), so it goes with the profile. */
+    val theme: OwnTheme? = null,
+    /** The person's own themes, made or kept from a friend: Appearance's Your themes. */
+    val themes: List<OwnTheme> = emptyList(),
+    /** Light by day (7 in the morning to 7 at night), and the theme chosen, or Dark, at night. */
+    val timed: Boolean = false,
+    /** A press clicks on a television and buzzes lightly on a phone. */
+    val feel: Boolean = false,
+    /** Home: the banner big or low; rows and cards closer together; an episode's picture and name hidden until it is watched. */
+    val bannerSize: BannerSize = BannerSize.Big, val compact: Boolean = false, val spoilers: Boolean = false,
+    /** The player's controls: everything, or only the timeline and play. Phones: the time and battery at its top. */
+    val minimal: Boolean = false, val playerClock: Boolean = false,
+    /** Televisions: the app drawn this many hundredths in from each edge, for those that cut them off; a clock on Home; posters drift by after so many minutes untouched (0: never). */
+    val edges: Int = 0, val tvClock: Boolean = false, val screensaver: Int = 0,
+    /** Home's parts in the person's order (those not in it after, as they come), and those hidden ([homeOrder]). */
+    val homeRows: List<HomePart> = emptyList(), val homeOff: Set<HomePart> = emptySet(),
+    /** Each source's Home as the person dragged it ([homeLines]): its rows by name and Home's parts among them; and its rows hidden. By source id. */
+    val homeMix: Map<String, List<String>> = emptyMap(), val rowsOff: Map<String, Set<String>> = emptyMap(),
+    /** The app's letters (its own, the device's, or serif), and how big all its words are, in hundredths. */
+    val letters: AppLetters = AppLetters.Own, val textSize: Int = 100,
+    /** Phones: Home's and Explore's bar at the top as the page scrolls. This phone's, not synced. */
+    val topBar: TopBar = TopBar.Fades,
+    /** How round a poster's corners are. */
+    val corners: Corners = Corners.Soft,
+    /** How much moves; null: what suits the device (see Store.motion). */
+    val moves: Motion? = null,
     val dns: Resolver = Resolver.Off, val dnsUrl: String = "", val mirror: Boolean = false,
     /** An http proxy for everything but this device and its own network ([proxyAt]): "" for none. This device's, as its network is: not synced. */
     val proxy: String = "",
     /** Null: the first there is. [downloadSize] 0: the best. */
-    val downloadPlace: String? = null, val downloadWifi: Boolean = true, val downloadsAtOnce: Int = 2, val downloadSize: Int = 0, val downloadsGo: Boolean = false,
+    val downloadPlace: String? = null, val downloadWifi: Boolean = true, val downloadsAtOnce: Int = 2, val downloadSize: Int = 0, val downloadsGo: Boolean = false, /** As an episode that is downloaded is watched, this many after it download too; 0 for none. */ val downloadsAhead: Int = 0,
     /** Null: the device's. */
     val language: String? = null,
     /** Sources' categories and rows in the app's language. */
     val sayLabels: Boolean = true,
-    /** Explore's tab ([exploring]): anime, manga where [exploreManga], else films and shows. */
-    val exploreAnime: Boolean = false, val exploreManga: Boolean = false, val exploreLanguage: String? = null,
+    /** Explore's tab ([exploring]): anime, manga where [exploreManga], light novels where [exploreNovels], short dramas where [exploreShorts], else films and shows. */
+    val exploreAnime: Boolean = false, val exploreManga: Boolean = false, val exploreNovels: Boolean = false, val exploreShorts: Boolean = false, val exploreLanguage: String? = null, val exploreCountry: String? = null,
     /** A party's messages cross the video: 0, 1, 2 for small to large, and slow to fast. */
     val bullets: Boolean = true, val bulletSize: Int = 1, val bulletSpeed: Int = 1,
-    /** The system's line of time and battery is out of the way. */
-    val noBar: Boolean = true,
+    /** Phones: the system's line of time and battery is out of the way. Off to begin with; once "noBar", on for everyone, left behind so every phone had its bar back. */
+    val hideBar: Boolean = false,
     /** Computers: the window fills the screen. */
     val fullScreen: Boolean = false,
     /** For files that aren't in UTF-8; null is found out. */
@@ -142,6 +190,7 @@ data class Prefs(
     val scrollBars: Boolean = false,
     /** Manga: how each title's pages are laid out where the person chose (else [readingFor] guesses), and whether extensions for adults are shown. */
     val readingOf: Map<String, Reading> = emptyMap(), val adult: Boolean = false,
+    /** Private space's line in Settings, outside it too: turned on and off by tapping the logo at the foot of Settings 7 times. */ val spaceLine: Boolean = false,
     /** Manga read page by page, in a window wider than high: two pages side by side, as an open book. This screen's, not synced. */
     val twoPages: Boolean = true,
     /** Manga: how every title's pages look and are read ([ReaderLook]). */
@@ -159,6 +208,10 @@ data class Prefs(
     val deviceNames: Map<String, String> = emptyMap(),
     /** Microsoft's online voices for reading aloud: off until the person turns them on, as what is read is sent there. */
     val onlineVoices: Boolean = false,
+    /** The person's own groups of Stremio add-ons, each one source on Home. */
+    val addonGroups: List<AddonGroup> = emptyList(),
+    /** Add-ons' and groups' rows on Home as the person arranged them: by the add-on's address, or [ADDON_GROUP] and the group's id. */
+    val catalogs: Map<String, RowsLayout> = emptyMap(),
 ) {
     val boxSolid get() = if (box >= 0) box else if (ground) 70 else 0
     /** Subtitles as they first look. */
@@ -234,6 +287,65 @@ enum class Dock(val word: String) { Classic("Classic"), Compact("Compact"), Adap
 /** Keep watching's cards as chosen, else posters on a phone or tablet and the episode's picture on a television or computer. */
 fun Prefs.cards(platform: Platform) = watchCards ?: if (platform.mobile) WatchCards.Posters else WatchCards.Wide
 enum class WatchCards(val word: String) { Wide("Episode pictures"), Backdrops("Title pictures"), Posters("Posters"); val label get() = tr(word) }
+/** The parts of Home below the banner that can be moved and hidden: friends here now, Live TV, Keep watching, the source's categories, and its rows. */
+enum class HomePart(val word: String) { Friends("Friends here now"), Live("Live TV"), Watching("Keep watching"), Categories("Categories"), Rows("The source's rows"); val label get() = tr(word) }
+fun Prefs.homeOrder(): List<HomePart> = (homeRows + HomePart.entries).distinct()
+
+/** A line of Home below the banner: one of its parts, or one of the source's own rows by its name. */
+sealed interface HomeLine {
+    data class Part(val part: HomePart) : HomeLine
+    data class Of(val name: String) : HomeLine
+    /** One of friends' rows (plans, watched lately, what they like). */
+    data class Friend(val row: FriendRow) : HomeLine
+    /** As kept in [Prefs.homeMix]: a part or a friends' row marked apart from a row of the same name. */
+    val key get() = when (this) { is Part -> "\u0001" + part.name; is Friend -> "\u0002" + row.name; is Of -> name }
+}
+
+/** What Home's lines need of friends: their rows in order, which are on, and where they went before they could be dragged. */
+class FriendLines(val order: List<FriendRow>, val on: Set<FriendRow>, val at: RowsAt) {
+    companion object { val None = FriendLines(emptyList(), emptySet(), RowsAt.AfterWatching) }
+}
+
+/**
+ * [source]'s Home, line by line: as the person dragged it, where they did, with what is new put after what came before it as
+ * it would be without; else the parts in their order, the source's rows where "its rows" is.
+ */
+fun Prefs.homeLines(source: String?, rowNames: List<String>, friends: FriendLines = FriendLines.None): List<HomeLine> {
+    // Friends' rows where they were put before (after Keep watching, after the categories, or at the end).
+    val theirs = friends.order.map { HomeLine.Friend(it) }
+    val plain = homeOrder().flatMap { when (it) {
+        HomePart.Rows -> rowNames.map { n -> HomeLine.Of(n) } + (if (friends.at == RowsAt.End) theirs else emptyList())
+        HomePart.Watching -> listOf(HomeLine.Part(it)) + (if (friends.at == RowsAt.AfterWatching) theirs else emptyList())
+        HomePart.Categories -> listOf(HomeLine.Part(it)) + (if (friends.at == RowsAt.AfterCategories) theirs else emptyList())
+        else -> listOf(HomeLine.Part(it))
+    } }
+    val saved = source?.let { homeMix[it] } ?: return plain
+    val known = plain.associateBy { it.key }
+    val out = saved.mapNotNull { known[it] }.distinct().toMutableList()
+    for ((i, l) in plain.withIndex()) if (l !in out) {
+        val before = (i - 1 downTo 0).map { plain[it] }.firstOrNull { it in out }
+        out.add(if (before == null) 0 else out.indexOf(before) + 1, l)
+    }
+    return out
+}
+
+fun Prefs.hidden(source: String?, l: HomeLine, friends: FriendLines = FriendLines.None) = when (l) {
+    is HomeLine.Part -> l.part in homeOff
+    is HomeLine.Friend -> l.row !in friends.on
+    is HomeLine.Of -> HomePart.Rows in homeOff || source != null && l.name in rowsOff[source].orEmpty()
+}
+
+/** [source]'s Home put as [lines]; rows it has had that aren't loaded now keep their place at the end. */
+fun Prefs.withLines(source: String, lines: List<HomeLine>): Prefs {
+    val keys = lines.map { it.key }
+    val kept = homeMix[source].orEmpty().filter { it !in keys }
+    return copy(homeMix = homeMix + (source to keys + kept), homeRows = (lines.mapNotNull { (it as? HomeLine.Part)?.part } + HomePart.entries).distinct())
+}
+enum class Corners(val word: String, val dp: Int) { Square("Square", 3), Soft("Soft", 10), Round("Round", 20); val label get() = tr(word) }
+enum class TopBar(val word: String) { Fades("Fades in"), Fixed("Always solid"), Hides("Hides, then back"), Scrolls("With the page"); val label get() = tr(word) }
+/** New ones go at the end: a look's code holds the place. The fancy ones are Latin, Cyrillic or Vietnamese letters; others are the device's. */
+enum class AppLetters(val word: String) { Own("StreamLah's"), Device("This device's"), Serif("Serif"), Rounded("Rounded"), Condensed("Bold display"), Hand("Handwritten"), Pixel("Retro"); val label get() = tr(word) }
+enum class BannerSize(val word: String) { Big("Big"), Low("Compact"); val label get() = tr(word) }
 enum class Names(val word: String) { Below("Below the picture"), On("On the picture"), Hidden("Hidden"); val label get() = tr(word) }
 /** [panel]: what lies over a page (sheets, menus), where [raised] would let the page show through. [glass]: see [Modifier.ground]. */
 enum class Room(val word: String, val base: Long, val raised: Long, val line: Long, val text: Long = 0xFFF5F1E8, val mute: Long = 0xFFA4A59F, val light: Boolean = false, val panel: Long = raised, val glass: Boolean = false) {
@@ -243,10 +355,14 @@ enum class Room(val word: String, val base: Long, val raised: Long, val line: Lo
     Ink("Dark", 0xFF0B0C0F, 0xFF17191E, 0xFF2A2D34), Black("Pure black", 0xFF000000, 0xFF101113, 0xFF232528), Navy("Navy", 0xFF090E1A, 0xFF141B2C, 0xFF263149),
     Plum("Plum", 0xFF140A14, 0xFF231523, 0xFF3A273A), Forest("Forest", 0xFF08110D, 0xFF131F19, 0xFF25352C), Coffee("Coffee", 0xFF120D0A, 0xFF201813, 0xFF362A22),
     /** Frosted: cards and rows let the colours of the ground through. */
-    Glass("Glass", 0xFF0B0D1A, 0x1CFFFFFF, 0x38FFFFFF, 0xFFF5F6FA, 0xFFB3B6C6, panel = 0xFF1A1D30, glass = true);
+    Glass("Glass", 0xFF0B0D1A, 0x1CFFFFFF, 0x38FFFFFF, 0xFFF5F6FA, 0xFFB3B6C6, panel = 0xFF1A1D30, glass = true),
+    /** The person's own ([Prefs.theme]); these colours only where it has none. Not among the tiles. */
+    Custom("Your own", 0xFF0B0C0F, 0xFF17191E, 0xFF2A2D34);
     fun resolved(dark: Boolean) = if (this == System) (if (dark) Ink else Light) else this
     val label get() = tr(word)
 }
+/** The themes shown as tiles: all but the person's own. */
+val readyRooms = Room.entries - Room.Custom
 /** [deep] on light backgrounds, where the bright one couldn't be read. */
 enum class Accent(val word: String, val argb: Long, val deep: Long) {
     Lime("Lime", 0xFFC7F24A, 0xFF4E7A00), Pink("Pink", 0xFFFF7EB6, 0xFFC2337A), Blue("Blue", 0xFF6CB8FF, 0xFF1B67B8), Orange("Orange", 0xFFFFB14A, 0xFFA85F00), Violet("Violet", 0xFFB79CFF, 0xFF6846C4), Red("Red", 0xFFFF7A70, 0xFFC0352A), Mint("Mint", 0xFF5FE3B5, 0xFF0B7A57), White("Black or white", 0xFFF5F1E8, 0xFF1B1C20);
@@ -349,6 +465,9 @@ fun original(tracks: List<Track>): Track? = tracks.filter { !it.maybe && !Regex(
 /** The languages chosen for the sound, the first first; none when it is as the video has it. */
 fun soundsOf(p: Prefs): List<String> = listOfNotNull(p.audio, p.audioToo?.takeIf { p.audio != null && !it.equals(p.audio, true) })
 
+/** Of [soundsOf], the languages: a track's own name, picked in the player ("Vega movies 5.1"), is chosen where it is, but says nothing of another video's sound. */
+fun soundLanguages(p: Prefs): List<String> = soundsOf(p).filter { languageOf(it) != null }
+
 /** [wanted] as [languagesOf] names it ("English 2", picked in the player, is English); null for one it doesn't know. */
 fun languageOf(wanted: String): String? = languagesOf.keys.firstOrNull { it.equals(wanted, true) } ?: languagesOf.keys.firstOrNull { wanted.startsWith(it, true) }
 
@@ -370,8 +489,13 @@ fun another(tracks: List<Track>, failed: Set<String>, wanted: String): Track? = 
 
 enum class SkipKind(val word: String) { Intro("Skip intro"), Recap("Skip recap"), Credits("Skip credits"); val label get() = tr(word) }
 @Immutable data class Skip(val kind: SkipKind, val fromMs: Long, val toMs: Long)
-/** Whether [x], playing at [atMs], is skipped by itself: chosen in [auto], not already skipped, and more than 3 s of it left (one about to end is left to end). */
-fun skipsItself(x: Skip, atMs: Long, auto: Set<SkipKind>, skipped: Skip?) = x.kind in auto && x != skipped && x.toMs - atMs > 3000
+/**
+ * Whether [x], playing at [atMs] of [durationMs], is skipped by itself: chosen in [auto], not already skipped, and more than 3 s of it left
+ * (one about to end is left to end). Credits only in the last 40% of a video of known length: times people sent for another cut or
+ * episode can put them in the middle, and skipping them goes on to the next episode, past the rest of this one.
+ */
+fun skipsItself(x: Skip, atMs: Long, durationMs: Long, auto: Set<SkipKind>, skipped: Skip?) = x.kind in auto && x != skipped && x.toMs - atMs > 3000 &&
+    (x.kind != SkipKind.Credits || durationMs > 0 && x.fromMs >= durationMs * 6 / 10)
 
 private val lenient = Json { ignoreUnknownKeys = true }
 private fun JsonElement?.seconds() = (this as? JsonPrimitive)?.doubleOrNull
@@ -580,6 +704,27 @@ fun surely(named: String, given: Int?, film: Boolean, found: List<Match>): Match
     val year = given ?: inName?.groupValues?.get(1)?.toInt()
     if (year == null || plain(name).isEmpty() || lookupName(name) != name.trim()) return null
     return found.filter { it.film == film && plain(it.name) == plain(name) && it.year?.take(4)?.toIntOrNull() == year }.distinctBy { it.imdb }.singleOrNull()
+}
+
+/** A version or a country a site writes after a name in brackets ("(Uncut Ver.)", "(Uncut Version)", "(PH)" for a remake): not the show's name. */
+private val versionTag = Regex("\\s*[(\\[]\\s*(?:uncut|uncensored|director'?s cut|extended|special|ver\\.?|version|thai|korean|chinese|japanese|taiwanese|filipino|[a-z]{2})(?:\\s+(?:ver\\.?|version|cut|edition))?\\s*[)\\]]", RegexOption.IGNORE_CASE)
+fun untagged(name: String): String = name.replace(versionTag, "").replace(Regex("\\s+"), " ").trim().ifEmpty { name.trim() }
+
+/** A name that is two ("Pursuit of Jade - Chasing Jade", as Kisskh writes a show's other name): each; none where it is one. */
+fun otherNames(name: String): List<String> =
+    name.split(Regex("\\s+[-–—|/]\\s+")).map { it.trim() }.filter { plain(it).length >= 3 }.takeIf { it.size >= 2 }.orEmpty()
+
+/**
+ * The title a name that is two ([otherNames]) surely is, by what each was found as ([found], by name): one of them exactly, as
+ * [surely]; else, as a site's year is often the one it listed the show (a year before it came out), a year off is allowed only
+ * where there is a single title of the first name then and the other name's first answer is that same title.
+ */
+fun byOtherNames(names: List<String>, year: Int?, film: Boolean, found: Map<String, List<Match>>): Match? {
+    if (names.size < 2 || year == null) return null
+    for (n in names) surely(n, year, film, found[n].orEmpty())?.let { return it }
+    val first = names[0]
+    val near = found[first].orEmpty().filter { m -> m.film == film && plain(m.name) == plain(first) && m.year?.take(4)?.toIntOrNull()?.let { kotlin.math.abs(it - year) <= 1 } == true }.distinctBy { it.imdb }.singleOrNull() ?: return null
+    return near.takeIf { names.drop(1).any { n -> found[n].orEmpty().firstOrNull { it.film == film }?.imdb == near.imdb } }
 }
 
 private fun bare(name: String) = plain(name.replace(Regex("\\s*[(\\[（](?:19|20)\\d\\d[)\\]）]\\s*$"), "").replace(Regex("(?i)[\\s(\\[]*(?:sub(?:bed)?|dub(?:bed)?)[)\\]]*$"), ""))

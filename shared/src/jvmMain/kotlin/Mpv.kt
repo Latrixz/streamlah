@@ -118,6 +118,10 @@ internal class JvmHost(http: OkHttpClient, private val cache: File) : MpvHost {
     // A download's address is "file://" and its path as it is: spaces on a Mac ("Application Support"), backslashes on Windows.
     override fun path(url: String): String = fileOf(url).path
     override fun local(url: String) = fileOf(url).readBytes()
+    override fun piece(path: String, at: Long, most: Int): ByteArray = runCatching {
+        java.io.RandomAccessFile(path, "r").use { f -> val n = (f.length() - at).coerceIn(0, most.toLong()).toInt(); ByteArray(n).also { f.seek(at); f.readFully(it) } }
+    }.getOrDefault(ByteArray(0))
+    override fun drop(path: String) { File(path).delete() }
     override fun text(bytes: ByteArray, encoding: String?) = readText(bytes, encoding)
     override fun language(code: String): String = java.util.Locale.forLanguageTag(code).getDisplayLanguage(java.util.Locale.ENGLISH)
 }

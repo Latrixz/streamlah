@@ -26,7 +26,7 @@ class MusicStore(private val store: Store) {
     var found by mutableStateOf<MusicFound?>(null); private set
     var searching by mutableStateOf(false); private set
     /** The queue, and what plays. */
-    val player = MusicPlayer(store.scope, { store.platform.audio() }, { sources.of(it) }, { store.downloads.songFile(it) }, ::played, { store.notice = it }, ::toDiscord)
+    val player = MusicPlayer(store.scope, { store.platform.audio() }, { sources.of(it) }, { store.downloads.songFile(it) }, ::played, { store.notice = it }, ::toDiscord).also { it.hushed = { store.space != null } }
 
     /** Songs' words: their source's, else LRCLIB's. */
     val lyrics = MusicLyrics(store.platform) { sources.of(it) }
@@ -40,7 +40,7 @@ class MusicStore(private val store: Store) {
     private var shownToDiscord = false
     private fun toDiscord(n: NowPlaying?) {
         val video = NavHolder.nav?.stack?.lastOrNull() is Screen.Play
-        if (n == null || !store.prefs.discord) { if (shownToDiscord && !video) store.platform.showing(null); shownToDiscord = false; return }
+        if (n == null || !store.prefs.discord || store.adult) { if (shownToDiscord && !video) store.platform.showing(null); shownToDiscord = false; return }
         if (video && !n.playing) return
         store.platform.showing(listening(n, store.platform.now())); shownToDiscord = true
     }

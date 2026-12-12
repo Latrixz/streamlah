@@ -11,3 +11,12 @@ database_id = "9d022a25-5121-41a3-a835-3d5efbf8a5d9"
 
 [triggers]
 crons = ["23 3 * * *"]  # daily clean-up of syncs unused for 6 months
+
+# Friends' wires (wire.js): each key's open apps, told at once when a message comes. The old address uses these too.
+[[durable_objects.bindings]]
+name = "WIRE"
+class_name = "FriendWire"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["FriendWire"]

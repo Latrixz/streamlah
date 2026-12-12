@@ -88,4 +88,12 @@ class RankingTest {
         // None chosen: as before.
         assertEquals(ranked(listOf(tam, plain, eng), 0), ranked(listOf(tam, plain, eng), 0, sound = emptyList()))
     }
+    /** Away from one in another language only to one whose name says a chosen one, as a user's English show hopped to streams that say none. */
+    @Test fun soundNext() {
+        val names = listOf("PenguPlay 1080p 2Peckle", "PenguPlay 1080p Cinejoy", "Server JPN 1080p", "Vidcloud 720p")
+        assertEquals(2, soundNext(names, 0, emptySet(), listOf("Japanese")))
+        assertNull(soundNext(names, 0, setOf(2), listOf("Japanese")))
+        assertNull(soundNext(names, 0, emptySet(), listOf("Hindi")))
+        assertEquals(2, soundNext(names, 3, emptySet(), listOf("Hindi", "Japanese")))
+    }
 }

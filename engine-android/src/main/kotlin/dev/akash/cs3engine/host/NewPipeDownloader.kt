@@ -16,7 +16,7 @@ import java.util.concurrent.TimeUnit
  * extractors in the library fail with "downloader is null" without it.
  */
 object NewPipeDownloader : Downloader() {
-    private val client = OkHttpClient.Builder().readTimeout(30, TimeUnit.SECONDS).build()
+    private val client = OkHttpClient.Builder().readTimeout(30, TimeUnit.SECONDS).apply { HostHooks.tls?.let { (f, t) -> sslSocketFactory(f, t) } }.build()
 
     fun install() {
         NewPipe.init(this)

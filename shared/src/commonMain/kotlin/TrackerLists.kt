@@ -51,7 +51,7 @@ internal fun isoTime(s: String?): Long {
 }
 
 /**
- * What a person has on Trakt, Simkl, AniList and MyAnimeList, read back: what they are partway through comes to Keep
+ * What a person has on Trakt, Simkl, AniList, MyAnimeList and TMDB, read back: what they are partway through comes to Keep
  * watching, and each list shows in Library. Kept for each profile on this device, and asked again now and then.
  */
 class TrackerLists(private val trackers: Trackers, private val platform: Platform, private val scope: CoroutineScope) {
@@ -112,7 +112,7 @@ class TrackerLists(private val trackers: Trackers, private val platform: Platfor
         if (!a.ok) throw EngineError("HTTP ${a.code}")
         return lax.parseToJsonElement(a.text)
     }
-    private suspend fun fetch(t: Tracker): List<Listed> = when (t) { Tracker.Trakt -> trakt(); Tracker.Simkl -> simkl(); Tracker.AniList -> anilist(); Tracker.Mal -> mal() }
+    private suspend fun fetch(t: Tracker): List<Listed> = when (t) { Tracker.Trakt -> trakt(); Tracker.Simkl -> simkl(); Tracker.AniList -> anilist(); Tracker.Mal -> mal(); Tracker.Tmdb -> tmdb() }
 
     private fun traktTitle(o: JsonObject?, film: Boolean): Title? {
         val name = o.s("title") ?: return null; val ids = o?.get("ids").o()
@@ -220,6 +220,18 @@ class TrackerLists(private val trackers: Trackers, private val platform: Platfor
             for (p in d.values) for (m in p.o()?.get("media").a()) { val id = m.i("id"); val idMal = m.i("idMal"); if (id != null && idMal != null) out[idMal] = id }
         }
         return out
+    }
+
+    /** TMDB's watchlist is what is planned, and a film rated there was seen; it gives no dates, so its own order is kept, newest first. */
+    private suspend fun tmdb(): List<Listed> = coroutineScope {
+        val t = Tracker.Tmdb; val user = trackers.logins[t]?.user ?: throw EngineError("no one")
+        suspend fun all(path: String, kind: String): List<Title> { val out = ArrayList<Title>(); var page = 1; var pages = 1
+            while (page <= minOf(pages, 10)) { val o = get(t, "$TMDB_API/account/$user/$path?sort_by=created_at.desc&page=$page").o(); out += o?.get("results").a().mapNotNull { tmdbTitle(it, kind) }; pages = o.i("total_pages") ?: 1; page++ }
+            return out }
+        val films = async { all("watchlist/movies", "movie") }; val shows = async { all("watchlist/tv", "tv") }; val rated = async { all("rated/movies", "movie") }
+        val now = platform.now(); val out = LinkedHashMap<String, Listed>()
+        for ((shelf, list) in listOf(OnList.Planning to films.await() + shows.await(), OnList.Completed to rated.await())) list.forEachIndexed { i, x -> if (x.key !in out) out[x.key] = Listed(x, shelf, at = now - i) }
+        out.values.toList()
     }
 
     private suspend fun simkl(): List<Listed> {

@@ -44,7 +44,9 @@ interface CastPlayer : Player {
  * This device's player, or a TV's while it is cast: the page asks it as it asks any, and what it asks goes to the one that plays.
  * The last stream opened is kept, so the TV takes it up where it is, and this device again where the TV left it.
  */
-class CastAware(val local: Player) : Player {
+class CastAware(first: Player) : Player {
+    /** This device's player: another of them takes over where one waits with the next episode ([takeOver]). */
+    var local by mutableStateOf(first); private set
     var remote by mutableStateOf<CastPlayer?>(null); private set
     private val on: Player get() = remote ?: local
     private class Opened(val stream: Stream, val subtitles: List<Subtitle>, val software: Boolean, val maxHeight: Int, val others: List<Stream>)
@@ -84,6 +86,18 @@ class CastAware(val local: Player) : Player {
         if (goOn && wasGoing && !local.going) local.toggle()
     }
 
+    /**
+     * [next], another of this device's players, already holding [stream] ([Player.ready]), plays in place of the one before, at its speed:
+     * that one is paused (and so silent, its sound ready should it come back) and handed back. Not while cast.
+     */
+    fun takeOver(next: Player, stream: Stream, subtitles: List<Subtitle>, software: Boolean, maxHeight: Int, others: List<Stream>): Player {
+        val was = local
+        was.pause()
+        if (next.speed != was.speed) next.changeSpeed(was.speed)
+        last = Opened(stream, subtitles, software, maxHeight, others); stale = false
+        local = next; next.mute(false); if (!next.going) next.toggle()
+        return was
+    }
     override fun open(stream: Stream, subtitles: List<Subtitle>, startMs: Long, software: Boolean, maxHeight: Int, others: List<Stream>) {
         last = Opened(stream, subtitles, software, maxHeight, others)
         val r = remote
@@ -119,6 +133,11 @@ class CastAware(val local: Player) : Player {
     override fun seekTo(ms: Long) = on.seekTo(ms)
     override fun seekExactly(ms: Long) = on.seekExactly(ms)
     override fun mute(on: Boolean) = this.on.mute(on)
+    override suspend fun facts() = on.facts()
+    // Timed by speech here, from this device's own sound; a TV's player takes no delay.
+    override fun listen(ear: Ear?) = local.listen(ear)
+    override suspend fun hearAhead(fromMs: Long, toMs: Long, ear: Ear) = local.hearAhead(fromMs, toMs, ear)
+    override suspend fun subtitleFile() = on.subtitleFile()
     override fun release() { remote?.release(); remote = null; local.release() }
 }
 

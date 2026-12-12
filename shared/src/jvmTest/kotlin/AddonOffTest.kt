@@ -31,7 +31,7 @@ class AddonOffTest {
         runBlocking { s.addAddon("https://meta.x").await() }; assertTrue(s.saved.addons[0].off); assertEquals("https://meta.x", s.saved.addons[0].base)
         setContent { CompositionLocalProvider(LocalStore provides s, LocalType provides rememberType(), LocalWide provides false) { Box(Modifier.size(390.dp, 700.dp).background(Ink.base)) { ExtensionsScreen(remember { Screen.Extensions(Kind.Stremio) }, nav) } } }
         waitForIdle()
-        onNodeWithText("Off  ·  1 catalog  ·  4.2.3").assertExists()
+        for (w in listOf("Off", "1 catalog", "4.2.3")) onNodeWithText(w).assertExists()
         System.getenv("LOOKS")?.let { dir -> File(dir).mkdirs(); File(dir, "addon-off.png").writeBytes(org.jetbrains.skia.Image.makeFromBitmap(onRoot().captureToImage().asSkiaBitmap()).encodeToData()!!.bytes) }
         s.turnAddon(s.saved.addons[0]); assertTrue(s.sources.any { it.addon == "https://meta.x" })
     }

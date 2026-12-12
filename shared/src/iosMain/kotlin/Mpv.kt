@@ -7,6 +7,7 @@ import com.streamlah.mpv.*
 import kotlinx.cinterop.*
 import okio.FileSystem
 import okio.Path
+import okio.Path.Companion.toPath
 import okio.SYSTEM
 import platform.AVFoundation.*
 import platform.CoreFoundation.*
@@ -221,8 +222,12 @@ internal class IosHost(private val cache: Path) : MpvHost {
     override val agent get() = AGENT
     override val buffer get() = 96
     override val plain get() = "Helvetica Neue"
-    /** mpv's "fast" profile: colours turned and pictures sized the cheapest way, on the graphics chip and on the processor (sws), for a phone's battery. */
-    override val options get() = mapOf("ao" to "audiounit", "profile" to "fast")
+    /**
+     * mpv's "fast" profile: colours turned and pictures sized the cheapest way, on the graphics chip and on the processor (sws), for a phone's battery.
+     * VideoToolbox hands its pictures over in 8 bits (NV12): a 10-bit video's (P010, HEVC Main 10 as most anime torrents are) has no OpenGL ES texture
+     * to be drawn from, and showed mpv's solid blue with the sound playing on.
+     */
+    override val options get() = mapOf("ao" to "audiounit", "profile" to "fast", "hwdec-image-format" to "nv12")
     override fun now() = (NSDate().timeIntervalSince1970 * 1000).toLong()
     override suspend fun load(url: String, headers: Map<String, String>, most: Int): Pair<String, ByteArray>? = try { val g = Net.ask(Net.request(url, headers, seconds = 20.0)); if (g.code in 200..299) g.url to g.data.toBytes().let { if (it.size > most) it.copyOf(most) else it } else null } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (_: Throwable) { null }
     override suspend fun status(url: String, headers: Map<String, String>): Int = try { Net.ask(Net.request(url, headers + ("Range" to "bytes=0-0"), seconds = 15.0)).code } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (_: Throwable) { 0 }
@@ -230,6 +235,11 @@ internal class IosHost(private val cache: Path) : MpvHost {
     override fun keep(name: String, text: String): String { files.createDirectories(cache); val f = cache / name; files.write(f) { writeUtf8(text) }; return f.toString() }
     override fun path(url: String) = hereNow(NSURL.URLWithString(url)?.path ?: url.removePrefix("file://"))
     override fun local(url: String): ByteArray = NSFileManager.defaultManager.contentsAtPath(path(url))?.toBytes() ?: ByteArray(0)
+    override fun piece(path: String, at: Long, most: Int): ByteArray = runCatching {
+        val h = files.openReadOnly(path.toPath())
+        try { val n = (h.size() - at).coerceIn(0, most.toLong()).toInt(); ByteArray(n).also { if (n > 0) h.read(at, it, 0, n) } } finally { h.close() }
+    }.getOrDefault(ByteArray(0))
+    override fun drop(path: String) { runCatching { files.delete(path.toPath()) } }
     override fun text(bytes: ByteArray, encoding: String?) = textOf(bytes, encoding)
     override fun language(code: String) = NSLocale("en").localizedStringForLanguageCode(code).orEmpty()
 }

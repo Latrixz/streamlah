@@ -11,3 +11,8 @@ class_name = "PartyRoom"
 [[migrations]]
 tag = "v1"
 new_sqlite_classes = ["PartyRoom"]
+
+# The team list (who wears Founder and Moderator), read from the sync server (worker.js, teamLook).
+[[services]]
+binding = "SYNC"
+service = "streamlah-sync"

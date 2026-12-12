@@ -1,5 +1,6 @@
 package com.streamlah
 
+import androidx.compose.ui.graphics.Color
 import androidx.compose.foundation.background
 import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.horizontalScroll
@@ -29,15 +30,16 @@ import kotlinx.coroutines.launch
 fun PaneTabs(s: Screen.Extensions, first: FocusRequester) {
     val store = LocalStore.current; val type = LocalType.current
     val counts = mapOf(Pane.Installed to store.saved.installed.size + store.saved.addons.size, Pane.Updates to store.updates)
-    Margins(24.dp, 24.dp) { val drag = rememberLazyListState(); LazyRow(state = drag, modifier = Modifier.mouseDrags(drag).focusGroup(), horizontalArrangement = Arrangement.spacedBy(8.dp), contentPadding = PaddingValues(6.dp), verticalAlignment = Alignment.CenterVertically) {
-        items(Pane.entries) { p ->
+    // One switch of three, each saying how many it holds; it scrolls where a long language needs more room than there is.
+    Box(Modifier.horizontalScroll(rememberScrollState())) { Row(Modifier.padding(vertical = 4.dp).background(Ink.raised, RoundedCornerShape(24.dp)).padding(4.dp).focusGroup(), Arrangement.spacedBy(2.dp), Alignment.CenterVertically) {
+        for (p in Pane.entries) {
             val on = s.tab == p
             Row(
                 Modifier.then(if (on) Modifier.focusRequester(first) else Modifier).pressable(20.dp) { s.tab = p; s.came = null }
-                    .background(if (on) Ink.ivory else Ink.raised, RoundedCornerShape(20.dp)).height(40.dp).padding(horizontal = 16.dp),
+                    .background(if (on) Ink.ivory else Color.Transparent, RoundedCornerShape(20.dp)).height(40.dp).padding(horizontal = 16.dp),
                 Arrangement.spacedBy(8.dp), Alignment.CenterVertically,
             ) {
-                Txt(p.label, type.label.copy(color = if (on) Ink.base else Ink.ivory))
+                Txt(p.label, type.label.copy(color = if (on) Ink.base else Ink.mute))
                 val n = counts[p] ?: 0
                 if (n > 0) Box(Modifier.background(if (p == Pane.Updates) Ink.pandan else if (on) Ink.base.copy(alpha = .14f) else Ink.base, RoundedCornerShape(10.dp)).padding(horizontal = 7.dp, vertical = 1.dp)) {
                     Txt(n.toString(), type.small.copy(color = if (p == Pane.Updates) Ink.on else if (on) Ink.base else Ink.mute))
@@ -58,13 +60,13 @@ fun discoverShown(f: Finding): List<Offer> {
     val store = LocalStore.current; val d = store.discovery
     LaunchedEffect(store.saved.repos, store.saved.nuvio, store.saved.addons.size) { d.ownChanged() }
     val q = f.text.text.toString().trim()
-    val adult = store.prefs.adult
-    return remember(d.offers, d.seen, q, f.purpose, f.language, f.mine, f.from, f.working, f.order, adult, Lang.code) {
+    val adult = store.adult
+    return remember(d.offers, d.seen, q, f.purpose, f.language, f.mine, f.from, f.working, f.adultOnly, f.order, adult, Lang.code) {
         val how = scorer(q)
         // A search that names a language is that language's, whatever the filter says.
         val asksLanguage = q.isNotEmpty() && Asking.asked(q).languages.isNotEmpty()
         val mine = setOf(appLanguage(), "en")
-        val scored = d.offers.filter { o -> (adult || !o.nsfw) && (f.purpose == Purpose.All || f.purpose in o.purposes) && (f.from == null || o.eco == f.from) && (!f.working || o.working != false) &&
+        val scored = d.offers.filter { o -> (adult || !o.nsfw) && (!adult || !f.adultOnly || o.nsfw) && (f.purpose == Purpose.All || f.purpose in o.purposes) && (f.from == null || o.eco == f.from) && (!f.working || o.working != false) &&
             (asksLanguage || if (f.language != null) o.language == f.language else !f.mine || o.language == null || o.language in mine) }
             .map { it to (if (q.isEmpty()) 1 else how(it)) }.filter { it.second > 0 }
         val ordered = if (f.order == Order.Name) scored.sortedBy { it.first.name.lowercase() } else scored.sortedByDescending { d.seen[it.first.key]?.second ?: 0L }
@@ -84,12 +86,12 @@ fun discoverRows(f: Finding, shown: List<Offer>): List<OfferRow> {
     val store = LocalStore.current; val d = store.discovery
     val front = f.text.text.isEmpty() && f.purpose == Purpose.All && f.from == null
     val newcomer = store.saved.installed.size + store.saved.addons.size + store.saved.nuvio.sumOf { l -> l.scrapers.count(l::on) } < 3
-    val closed = store.prefs.picksClosed == picksMark
-    return remember(shown, front, newcomer, closed, d.own, store.saved.installed.size, store.saved.addons.size, Lang.words) {
+    val closed = store.prefs.picksClosed == d.picksMark
+    return remember(shown, front, newcomer, closed, d.own, d.picks, store.saved.installed.size, store.saved.addons.size, Lang.words) {
         if (!front || shown.isEmpty()) return@remember emptyList()
         fun best(l: List<Offer>) = l.sortedByDescending { (if (it.working == true) 4 else 0) + (if (it.icon != null) 2 else 0) - (if (it.setup) 6 else 0) - (if (d.installed(it)) 1 else 0) }
-        val pickedHere = if (closed) emptyList() else picked(shown).filter { !d.installed(it.first) }
-        val start = pickedHere.takeIf { it.isNotEmpty() }?.let { p -> OfferRow("start", if (newcomer) tr("Start here") else tr("Picked by StreamLah"), p.map { it.first }, p.size, start = newcomer, why = p.associate { it.first.key to it.second }) }
+        val pickedHere = if (closed) emptyList() else picked(d.picks, shown).filter { !d.installed(it.first) }
+        val start = pickedHere.takeIf { it.isNotEmpty() }?.let { p -> OfferRow("start", if (newcomer) tr("Start here") else tr("Picked by the directory"), p.map { it.first }, p.size, start = newcomer, why = p.filter { it.second.isNotEmpty() }.associate { it.first.key to it.second }) }
         val mineRow = shown.filter { it.list in d.own }.takeIf { it.isNotEmpty() }?.let { l -> OfferRow("own", tr("From your lists"), best(l).take(12), l.size) }
         val kinds = listOf(Purpose.Asian, Purpose.Anime, Purpose.Live, Purpose.Films, Purpose.Manga, Purpose.Novels, Purpose.Subtitles, Purpose.Torrents, Purpose.Music).mapNotNull { p ->
             val l = shown.filter { p in it.purposes }
@@ -118,7 +120,8 @@ fun LazyListScope.discover(s: Screen.Extensions, nav: Nav, shown: List<Offer>, r
     }
     item(key = "address") { Address(f) }
     item(key = "filters") { Filters(f, nav, shown.size) { s.came = s.tab; s.kind = Kind.CloudStream; s.tab = Pane.Installed } }
-    if (f.changing) item(key = "directory") { DirectoryPanel(f) }
+    // No directory yet: where to give one stays open, as Discover has nothing else.
+    item(key = "directory") { if (f.changing || LocalStore.current.prefs.directory.isBlank()) DirectoryPanel(f) }
     item(key = "state") { Reading(shown.isEmpty(), f) { k -> s.came = s.tab; s.kind = k; s.tab = Pane.Installed } }
     for (r in rows) item(key = "row " + r.key) { Shelf(r, f, nav) }
     if (rows.isNotEmpty()) item(key = "all") {
@@ -142,11 +145,11 @@ private fun Shelf(r: OfferRow, f: Finding, nav: Nav) {
     Column(box) {
         Row(Modifier.fillMaxWidth().padding(horizontal = if (r.start) 16.dp else 0.dp), Arrangement.spacedBy(10.dp), Alignment.CenterVertically) {
             Txt(if (r.start) "✨ " + r.title else r.title, type.row, maxLines = 1)
-            if (r.start) Box(Modifier.background(Ink.pandan, RoundedCornerShape(8.dp)).padding(horizontal = 8.dp, vertical = 2.dp)) { Txt(tr("Picked by StreamLah"), type.small.copy(color = Ink.on, fontSize = TextUnit(11f, TextUnitType.Sp))) }
+            if (r.start) Box(Modifier.background(Ink.pandan, RoundedCornerShape(8.dp)).padding(horizontal = 8.dp, vertical = 2.dp)) { Txt(tr("Picked by the directory"), type.small.copy(color = Ink.on, fontSize = TextUnit(11f, TextUnitType.Sp))) }
             else Txt(counted(r.count, "extension"), type.small)
             Spacer(Modifier.weight(1f))
             if (r.purpose != null) Box(Modifier.pressable(14.dp) { f.purpose = r.purpose }.padding(horizontal = 8.dp, vertical = 6.dp)) { Txt(tr("See all"), type.label.copy(color = Ink.pandan)) }
-            if (r.start) Box(Modifier.pressable(16.dp) { store.setPrefs { it.copy(picksClosed = picksMark) } }.size(32.dp), Alignment.Center) { Icon(Icons.close, 16.dp, Ink.mute) }
+            if (r.start) Box(Modifier.pressable(16.dp) { store.setPrefs { it.copy(picksClosed = store.discovery.picksMark) } }.size(32.dp), Alignment.Center) { Icon(Icons.close, 16.dp, Ink.mute) }
         }
         if (r.start) Txt(tr("A few good ones to begin with"), type.small, Modifier.padding(start = 16.dp, top = 2.dp))
         Margins(24.dp, 24.dp) { val drag = rememberLazyListState(); LazyRow(state = drag, modifier = Modifier.mouseDrags(drag).padding(top = 10.dp).then(if (r.start) Modifier else Modifier.bleed(RING)).focusGroup(), horizontalArrangement = Arrangement.spacedBy(12.dp), contentPadding = PaddingValues(horizontal = if (r.start) 16.dp else RING)) {
@@ -194,6 +197,7 @@ private fun OfferTile(o: Offer, w: androidx.compose.ui.unit.Dp, why: String?, f:
             }
             Txt(whatFor(o), type.small.copy(color = Ink.ivory.copy(alpha = .8f)), Modifier.padding(top = 10.dp).height(34.dp), 2)
             if (why != null) Txt(why, type.small.copy(color = Ink.pandan), Modifier.padding(top = 4.dp), 2)
+            store.discovery.elsewhere(o)?.let { Txt(tr("Installed from {1}", it), type.small.copy(color = Ink.mute), Modifier.padding(top = 4.dp), 1) }
             Row(Modifier.padding(top = 10.dp).height(44.dp), verticalAlignment = Alignment.CenterVertically) {
                 Row(Modifier.weight(1f).clipToBounds(), Arrangement.spacedBy(6.dp)) { Status(o); Tag(o.roleTag, Ink.ivory) }
                 Action(o, false)
@@ -265,6 +269,8 @@ private fun Filters(f: Finding, nav: Nav, count: Int, byAddress: () -> Unit) {
                 nav.sheet = Sheet(tr("Extensions"), null, listOf(tr("All") to { f.from = null }) + ecos.map { e -> e.tag to { f.from = e } }, if (f.from == null) 0 else ecos.indexOf(f.from) + 1)
             }
             Chip(tr("Working only"), f.working) { f.working = !f.working }
+            // In a private space: those marked 18+ alone.
+            if (store.adult) Chip(tr("NSFW only"), f.adultOnly) { f.adultOnly = !f.adultOnly }
             Chip(tr("Sort: {1}", f.order.label), false) { nav.sheet = Sheet(tr("Sort"), null, Order.entries.map { o -> o.label to { f.order = o } }, f.order.ordinal) }
         } }
         // On a phone the counts get a line of their own, above the buttons: beside them they were squeezed to a word a line.
@@ -280,7 +286,8 @@ private fun Filters(f: Finding, nav: Nav, count: Int, byAddress: () -> Unit) {
             // One's own list, add-on or Nuvio list by its address: where the Installed tab takes it.
             @Composable fun Buttons() {
                 Button(tr("Add by address"), Icons.plus, Look.Quiet) { byAddress() }
-                Button(tr("Change directory"), look = Look.Quiet) { f.changing = !f.changing }
+                // Without one, its box is open already.
+                if (LocalStore.current.prefs.directory.isNotBlank()) Button(tr("Change directory"), look = Look.Quiet) { f.changing = !f.changing }
             }
             if (narrow) Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Counts(Modifier.fillMaxWidth())
@@ -292,33 +299,34 @@ private fun Filters(f: Finding, nav: Nav, count: Int, byAddress: () -> Unit) {
     }
 }
 
-/** Where Discover finds extensions, as the person chose; the ecosystems' own lists where they chose none. */
+/** Where Discover finds extensions: a directory's code (a short link, as CloudStream's lists have) or address. Nothing is installed by it. */
 @Composable
 private fun DirectoryPanel(f: Finding) {
     val store = LocalStore.current; val type = LocalType.current; val d = store.discovery
-    val text = remember { TextFieldState(store.prefs.directory) }
+    val text = remember { TextFieldState(Directory.typed(store.prefs.directory)) }
     val scope = rememberCoroutineScope()
     var trying by remember { mutableStateOf(false) }
     fun use() {
-        val a = listAddresses(text.text.toString()).firstOrNull() ?: return
+        // A code is tried as written, then in small letters; an address as it is.
+        val tries = listAddresses(text.text.toString()).ifEmpty { return }
         if (trying) return
         trying = true
         scope.launch {
             try {
-                val got = try { Directory.read(a, store.platform.fetch(a)) } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (_: Throwable) { null }
-                if (got.isNullOrEmpty()) store.notice = tr("That address is not a directory or a list")
-                else { store.setPrefs { it.copy(directory = a) }; d.reset(); f.changing = false; text.setTextAndPlaceCursorAtEnd(a) }
+                val a = tries.firstOrNull { a -> !(try { Directory.read(a, store.platform.fetch(a)) } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (_: Throwable) { null }).isNullOrEmpty() }
+                if (a == null) store.notice = tr("That code or address is not a directory or a list")
+                else { store.setPrefs { it.copy(directory = a) }; d.reset(); f.changing = false; text.setTextAndPlaceCursorAtEnd(Directory.typed(a)) }
             } finally { trying = false }
         }
     }
     Column(Modifier.widthIn(max = 760.dp).fillMaxWidth().background(Ink.raised, RoundedCornerShape(16.dp)).padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Txt(tr("Directory"), type.label)
-        Txt(tr("Discover reads the lists a directory names. Without one, it reads CS Asian and each kind's own: CloudStream's community lists, Stremio's add-on collection, keiyoushi's for Mihon, yuzono's for Aniyomi, Nuvio's scrapers and its community's lists, and LNReader's."), type.small, maxLines = 4)
+        Txt(tr("Discover shows the extensions of a directory: enter its code or its address. Nothing is installed until you choose it."), type.small, maxLines = 4)
         Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(10.dp), Alignment.CenterVertically) {
-            Field(text, tr("Address of a directory or a list"), Modifier.weight(1f), ImeAction.Done, ground = Ink.base) { use() }
+            Field(text, tr("Code or address of a directory"), Modifier.weight(1f), ImeAction.Done, ground = Ink.base) { use() }
             if (trying) Busy() else Button(tr("Use it"), look = Look.Primary) { use() }
         }
-        if (store.prefs.directory.isNotBlank()) Button(tr("Back to each kind's own lists"), look = Look.Quiet) { store.setPrefs { it.copy(directory = "") }; d.reset(); text.setTextAndPlaceCursorAtEnd(""); f.changing = false }
+        if (store.prefs.directory.isNotBlank()) Button(tr("Remove the directory"), look = Look.Quiet) { store.setPrefs { it.copy(directory = "") }; d.reset(); text.setTextAndPlaceCursorAtEnd(""); f.changing = false }
     }
 }
 
@@ -328,6 +336,8 @@ private fun Reading(empty: Boolean, f: Finding, addList: (Kind) -> Unit) {
     val store = LocalStore.current; val type = LocalType.current; val d = store.discovery
     when {
         d.offers.isEmpty() && d.loading -> Row(Modifier.padding(top = 20.dp), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) { Busy(); Txt(tr("Reading the lists…"), type.body) }
+        // No directory and no list of one's own: the directory's box above says what to do.
+        d.offers.isEmpty() && store.prefs.directory.isBlank() -> {}
         d.offers.isEmpty() -> Row(Modifier.padding(top = 20.dp), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
             Txt(tr("The lists didn't answer. Try again in a moment"), type.body, Modifier.weight(1f, false), 2); Button(tr("Try again"), Icons.refresh) { d.refresh() }
         }
@@ -361,7 +371,7 @@ private fun Tags(o: Offer) = FlowRow(horizontalArrangement = Arrangement.spacedB
     if (o.setup) Tag("⚙ " + tr("Needs setting up"), androidx.compose.ui.graphics.Color(0xFFE0A84A))
     // A sentence made from what it's for says that and its language already: only the maker's own words need them beside.
     if (o.about != null) { o.purposes.take(2).forEach { Tag(it.label) }; o.language?.let { Tag(it.uppercase()) } }
-    if (o.nsfw) Tag("18+", Ink.chili)
+    if (o.nsfw) Tag("NSFW", Ink.chili)
     Tag(o.roleTag, Ink.ivory)
     Tag(o.eco.tag)
 }
@@ -380,6 +390,7 @@ private fun OfferCard(o: Offer, modifier: Modifier, f: Finding, onOpen: () -> Un
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Txt(o.name, if (o.working == false) type.label.copy(color = Ink.mute) else type.label)
             Txt(whatFor(o), type.small.copy(color = Ink.ivory.copy(alpha = .8f)), maxLines = 2)
+            store.discovery.elsewhere(o)?.let { Txt(tr("Installed from {1}", it), type.small.copy(color = Ink.mute), maxLines = 1) }
             Box(Modifier.padding(top = 2.dp)) { Tags(o) }
         }
         Action(o, wide)
@@ -431,7 +442,9 @@ fun LazyListScope.updates(nav: Nav) {
 @Composable
 fun OfferScreen(s: Screen.Offered, nav: Nav) {
     val store = LocalStore.current; val type = LocalType.current; val wide = LocalWide.current; val d = store.discovery
-    val o = d.offers.firstOrNull { it.key == s.key } ?: return LaunchedEffect(Unit) { nav.leave(s) }
+    // Another server's copy of the same add-on is chosen here, on the same page.
+    var chosen by remember(s.key) { mutableStateOf(s.key) }
+    val o = d.offer(chosen) ?: d.offer(s.key) ?: return LaunchedEffect(Unit) { nav.leave(s) }
     val edge = if (wide) 56.dp else 20.dp
     val first = remember { FocusRequester() }
     if (store.platform.keys) LaunchedEffect(Unit) { first.take() }
@@ -441,10 +454,11 @@ fun OfferScreen(s: Screen.Offered, nav: Nav) {
             d.busy(o) -> Busy()
             !installed && d.not(o) == null -> if (o.setup) Button(tr("Set up"), Icons.settings, modifier = Modifier.focusRequester(first)) { d.install(o) } else Button(tr("Install"), Icons.plus, Look.Primary, Modifier.focusRequester(first)) { d.install(o) }
             installed -> {
-                val settings = mine?.hasSettings == true || o.scraper != null
-                if (settings) Button(tr("Its settings"), Icons.settings, modifier = Modifier.focusRequester(first)) { if (o.scraper != null) nav.push(Screen.InScraper(o.list, o.id)) else if (o.eco == Ecosystem.Mihon) nav.push(Screen.SourceSettings(mine!!.key)) else store.openSettings(mine!!) }
+                val addon = o.addon?.let { l -> store.saved.addons.firstOrNull { it.base == l.addon.base }?.takeIf { it.configurable || l.addon.configurable } }
+                val settings = mine?.hasSettings == true || o.scraper != null || addon != null
+                if (settings) Button(tr("Its settings"), Icons.settings, modifier = Modifier.focusRequester(first)) { if (addon != null) store.configureAddon(addon) else if (o.scraper != null) nav.push(Screen.InScraper(o.list, o.id)) else if (o.eco == Ecosystem.Mihon) nav.push(Screen.SourceSettings(mine!!.key)) else store.openSettings(mine!!) }
                 Button(tr("Remove it"), look = if (settings) Look.Quiet else Look.Plain, modifier = if (settings) Modifier else Modifier.focusRequester(first)) {
-                    nav.sheet = Sheet(tr("Remove {1}?", o.name), null, listOf(tr("Keep it") to {}, tr("Remove it") to { d.remove(o); Unit }))
+                    d.remove(o)
                 }
             }
             else -> Box(Modifier.focusRequester(first).pressable(16.dp) { store.notice = d.not(o) }.padding(8.dp)) { Txt(tr("Down"), type.label.copy(color = Ink.chili)) }
@@ -454,6 +468,7 @@ fun OfferScreen(s: Screen.Offered, nav: Nav) {
     }
     val about = @Composable {
         Column {
+            d.elsewhere(o)?.let { Txt(tr("{1} from {2} is installed. This one is from {3}: installing it adds a second.", o.name, it, o.listName), type.body.copy(color = Ink.pandan), Modifier.widthIn(max = 760.dp).padding(top = 8.dp), 4) }
             Heading(tr("What it's for"))
             Txt(o.about ?: whatFor(o), type.body, Modifier.widthIn(max = 760.dp), 8)
             Heading(tr("How it works"))
@@ -508,6 +523,7 @@ fun OfferScreen(s: Screen.Offered, nav: Nav) {
                 }
             }
             item { RoleCard(o, Modifier.padding(horizontal = edge).padding(top = 4.dp)) }
+            d.servers(o).takeIf { it.size > 1 }?.let { all -> item { Servers(o, all, Modifier.padding(horizontal = edge)) { chosen = it.key } } }
             item {
                 if (wide) Row(Modifier.padding(horizontal = edge), Arrangement.spacedBy(28.dp)) {
                     Box(Modifier.weight(1.25f)) { about() }
@@ -516,6 +532,19 @@ fun OfferScreen(s: Screen.Offered, nav: Nav) {
             }
         } }
         DoneNote(nav, Modifier.align(Alignment.BottomCenter).padding(16.dp))
+    }
+}
+
+/** The same add-on on others' servers: each by its address, the one installed ticked; one that is slow or down, another tried. */
+@Composable
+private fun Servers(o: Offer, all: List<Offer>, modifier: Modifier, choose: (Offer) -> Unit) {
+    val type = LocalType.current; val d = LocalStore.current.discovery
+    Column(modifier) {
+        Heading(tr("Servers"))
+        Txt(tr("The same add-on, put up by different people. If one is slow or down, try another."), type.small, Modifier.padding(bottom = 10.dp, start = 2.dp), 3)
+        Row(Modifier.horizontalScroll(rememberScrollState()), Arrangement.spacedBy(8.dp)) {
+            for (x in all) Chip(x.addon!!.addon.base.substringAfter("://").substringBefore('/'), x.key == o.key, icon = if (d.installed(x)) Icons.check else null, iconTint = Ink.pandan) { choose(x) }
+        }
     }
 }
 
@@ -574,7 +603,7 @@ private fun facts(o: Offer, mine: Installed?, not: String?): List<Triple<String,
         needs?.let { Triple(tr("Needs"), it, null) },
         mine?.sources?.takeIf { it.isNotEmpty() }?.let { s -> Triple(tr("Inside it"), s.joinToString(", ") { it.name }, null) },
         not?.let { Triple(tr("Status"), it, null) },
-        if (o.nsfw) Triple(tr("Note"), tr("For adults, as its list says"), null) else null,
+        if (o.nsfw) Triple(tr("Note"), tr("NSFW, as its list says"), null) else null,
     )
 }
 

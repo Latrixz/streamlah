@@ -109,6 +109,25 @@ class TrackersTest {
         assertTrue(n.sent.any { "SaveMediaListEntry" in it && "\"mediaId\":41,\"status\":\"CURRENT\",\"progress\":3" in it }, n.sent.joinToString("\n"))
         assertTrue(n.sent.none { "/v2/anime/" in it || "Simkl" in it })
     }
+    /** A title's page shows where it stands on each, and marks what they count as done. */
+    @Test fun standing() = runBlocking<Unit> {
+        val n = net(); val t = made(n, Tracker.Mal, Tracker.AniList, Tracker.Trakt)
+        n.on("query(\$search") { """{"data":{"Page":{"media":[{"id":41,"idMal":141,"format":"MANGA","title":{"romaji":"Overgeared"}}]}}}""" }
+        n.on("Media(id:") { """{"data":{"Media":{"chapters":124,"mediaListEntry":{"status":"CURRENT","progress":45}}}}""" }
+        n.on("api.myanimelist.net/v2/manga/141?") { """{"num_chapters":0}""" }
+        val s = t.standing(Watch("Overgeared", false, false, null, null, null, emptyMap(), manga = true))
+        // MyAnimeList hasn't it on a list: only AniList's; Trakt knows no manga.
+        assertEquals(listOf(Tracker.AniList), s.map { it.tracker }); assertEquals(OnList.Watching, s[0].shelf); assertEquals(45, s[0].at); assertEquals(124, s[0].total)
+        assertTrue(n.sent.none { "trakt" in it || "SaveMedia" in it || "PATCH" in it })
+        assertEquals(OnList.Paused, shelfOf("on_hold")); assertEquals(OnList.Watching, shelfOf("REPEATING")); assertNull(shelfOf(null))
+        // Marked: those up to its place not marked yet; an anime's only where it has one season.
+        fun e(n: Int?, season: Int? = null) = Episode(null, season, n, "d$n$season", null, null, null)
+        val chapters = listOf(e(1), e(2), e(3), e(46), e(null))
+        assertEquals(listOf(e(1), e(3)), behindTracker(chapters, mapOf(e(2).id to 1f, e(3).id to .5f), 3, true))
+        assertEquals(emptyList(), behindTracker(chapters, emptyMap(), 0, true))
+        assertEquals(emptyList(), behindTracker(listOf(e(1, 1), e(1, 2)), emptyMap(), 5, false))
+        assertEquals(listOf(e(1, 1)), behindTracker(listOf(e(1, 1), e(2, 1)), emptyMap(), 1, false))
+    }
     @Test fun simkl() = runBlocking<Unit> {
         val n = net(); val t = made(n, Tracker.Simkl, Tracker.AniList)
         n.on("/search/id") { """[{"type":"anime","ids":{"simkl":77}}]""" }; n.on("/anime/77") { """{"ids":{"simkl":77,"mal":10,"anilist":20}}""" }; n.list(null, 0, 12)
@@ -138,5 +157,20 @@ class TrackersTest {
         assertEquals(listOf("start", "pause", "start", "stop"), did())
         n.sent.clear(); val b = Viewing(t, scope, "b") { film }; repeat(5) { b.playing(95_000L + it, 100_000) }; b.paused(); b.finish(); delay(60); assertEquals(listOf("start", "stop"), did()); assertTrue(""""progress":100""" in n.sent.last())
         n.sent.clear(); Viewing(t, scope, "c") { film }.finish(); val d = Viewing(t, scope, "d") { null }; d.playing(10, 100); d.finish(); delay(40); assertTrue(n.sent.isEmpty())
+    }
+    /** TMDB: signed in on its page to a session and the account's number; a film seen leaves the watchlist, by its IMDb id too; a series' episode isn't told. */
+    @Test fun tmdb() = runBlocking<Unit> {
+        val n = net(); val t = Trackers(n, scope) { MAIN }; t.start()
+        n.on("authentication/token/new") { """{"success":true,"request_token":"RT"}""" }
+        n.back = { u -> assertTrue("themoviedb.org/authenticate/RT" in u); "http://localhost?request_token=RT&denied=true" }; assertEquals("It was declined there", t.byPage(Tracker.Tmdb))
+        n.on("authentication/session/new") { """{"success":true,"session_id":"S1"}""" }; n.on("/3/account?") { """{"id":42,"username":"me"}""" }
+        n.back = { "http://localhost?request_token=RT&approved=true" }; assertNull(t.byPage(Tracker.Tmdb))
+        assertEquals("S1", t.logins.getValue(Tracker.Tmdb).token); assertEquals("42", t.logins.getValue(Tracker.Tmdb).user); assertTrue(n.sent.any { "session/new" in it && "\"request_token\":\"RT\"" in it })
+        n.sent.clear(); t.owe("f", film, true, 1f); delay(60)
+        val off = n.sent.single { "/watchlist" in it }; assertTrue("/account/42/watchlist" in off && "session_id=S1" in off && "\"media_id\":5" in off && "\"watchlist\":false" in off && " - " in off); assertEquals(0, t.waiting)
+        n.sent.clear(); n.on("/find/tt9") { """{"movie_results":[{"id":99}]}""" }; t.owe("g", film.copy(ids = mapOf("imdb" to "tt9")), true, 1f); delay(60); assertTrue(n.sent.any { "\"media_id\":99" in it })
+        n.sent.clear(); t.owe("h", ep, true, 1f); t.now(film, "start", 0f); delay(60); assertTrue(n.sent.none { "themoviedb" in it }); assertEquals(0, t.waiting)
+        // Taken back there: signed out here.
+        n.on("/watchlist", 401) { """{"status_code":3}""" }; t.owe("i", film.copy(title = "Another"), true, 1f); delay(60); assertFalse(Tracker.Tmdb in t.logins)
     }
 }

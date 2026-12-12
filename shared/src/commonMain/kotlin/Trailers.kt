@@ -62,6 +62,21 @@ class Trailers(private val platform: Platform) {
         return t.o("latestTrailer")?.s("id") ?: t.o("primaryVideos")?.all("edges")?.mapNotNull { it.o("node") }?.firstOrNull { it.o("contentType")?.s("id")?.endsWith(".trailer") == true }?.s("id")
     }
 
+    /**
+     * What IMDb's parents guide says of [imdb] (a film's or a show's id): each kind of thing in it (its id: NUDITY, VIOLENCE, PROFANITY,
+     * ALCOHOL, FRIGHTENING) with how much, 1 mild, 2 moderate, 3 severe, in IMDb's order; those it has none of left out. Empty where
+     * nobody has said, null where IMDb didn't answer.
+     */
+    suspend fun advice(imdb: String): List<Pair<String, Int>>? {
+        if (!Regex("tt\\d+").matches(imdb)) return emptyList()
+        val g = imdb("{ title(id: \"$imdb\") { parentsGuide { categories { category { id } severity { id } } } } }")?.o("title") ?: return null
+        return g.o("parentsGuide")?.all("categories").orEmpty().mapNotNull { c ->
+            val kind = c.o("category")?.s("id") ?: return@mapNotNull null
+            val much = when (c.o("severity")?.s("id")) { "mildVotes" -> 1; "moderateVotes" -> 2; "severeVotes" -> 3; else -> return@mapNotNull null }
+            kind to much
+        }
+    }
+
     /** An IMDb video's files: each size of it, and the stream that changes size with the connection. */
     private suspend fun imdbStreams(video: String): List<Stream> {
         if (!Regex("vi\\d+").matches(video)) return emptyList()

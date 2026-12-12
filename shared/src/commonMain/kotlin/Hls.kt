@@ -1,5 +1,8 @@
 package com.streamlah
 
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+
 private val quoted = Regex("""([A-Z0-9-]+)=("[^"]*"|[^,]*)""")
 internal fun attributes(line: String): Map<String, String> = quoted.findAll(line.substringAfter(':')).associate { it.groupValues[1] to it.groupValues[2].trim('"') }
 internal class Variant(val url: String, val height: Int, val bits: Long, val audio: String?, val subs: String?, val line: String)
@@ -129,4 +132,27 @@ internal fun joinVtt(parts: List<String>): String = buildString {
         val body = if (s.startsWith("WEBVTT")) s.substringAfter("\n\n", "") else s
         if (body.isNotBlank()) append(body.trim('\n')).append("\n\n")
     }
+}
+
+/**
+ * How many bytes keeping [url] at [most]'s height comes to, before it is kept: a file's own length; a list's pieces, where
+ * it says how long they are, else a few of each kind asked for (at its start, middle and end) and the rest taken to be as
+ * large. [length]: a file's bytes, -1 where its server doesn't say, null where it is a list. -1 where it can't be told.
+ */
+internal suspend fun keptBytes(url: String, hls: Boolean, most: Int, resolve: (String, String) -> String?, text: suspend (String) -> Pair<String, String>, length: suspend (String) -> Long?): Long = kotlinx.coroutines.coroutineScope {
+    if (!hls) return@coroutineScope length(url) ?: keptBytes(url, true, most, resolve, text, length)
+    val plan = hlsPlan(url, most, { _, _ -> false }, resolve, text)
+    // By list and kind: a key is a few bytes; the picture's start and its pieces, and the sound's, are what it comes to.
+    val kinds = plan.todo.mapNotNull { p -> pieceName.matchEntire(p.name)?.let { p.name.substring(0, it.groupValues[1].length + 1) }?.takeIf { !it.endsWith('k') }?.let { it to p } }.groupBy({ it.first }, { it.second })
+    var sum = 0L
+    for ((_, pieces) in kinds) {
+        val said = pieces.filter { it.length >= 0 }; val unsaid = pieces.filter { it.length < 0 }
+        sum += said.sumOf { it.length }
+        if (unsaid.isEmpty()) continue
+        val asked = listOf(0, unsaid.size / 2, unsaid.size - 1).distinct().map { unsaid[it] }
+        val got = asked.map { p -> async { try { length(p.url) ?: -1 } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (_: Exception) { -1L } } }.awaitAll().filter { it > 0 }
+        if (got.isEmpty()) return@coroutineScope -1L
+        sum += got.sum() / got.size * unsaid.size
+    }
+    sum.takeIf { it > 0 } ?: -1L
 }

@@ -9,3 +9,8 @@ compatibility_date = "2026-11-01"
 name = "ROOMS"
 class_name = "PartyRoom"
 script_name = "skystream-party"
+
+# The team list (who wears Founder and Moderator), read from the sync server (worker.js, teamLook).
+[[services]]
+binding = "SYNC"
+service = "streamlah-sync"

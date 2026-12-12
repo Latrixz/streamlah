@@ -13,6 +13,9 @@ class DownloadsTest {
     @Volatile private var fail: Throwable? = null
     @Volatile private var metered2 = false
     @Volatile private var shared = false
+    /** The clock, where a test sets it; and what the saver tells as it goes, one step a gap of [clock] apart. */
+    @Volatile private var clock = 0L
+    @Volatile private var steps: List<Pair<Long, Long>> = emptyList()
     @Volatile private var links = """[{"name":"A","url":"http://a/v.mp4","quality":1080,"type":"VIDEO"},{"name":"B","url":"http://b/v.m3u8","quality":720,"type":"M3U8"}]"""
     private val names = java.util.Collections.synchronizedList(ArrayList<String>())
     private val dir = File.createTempFile("down", "").let { it.delete(); it.mkdirs(); it }
@@ -22,6 +25,7 @@ class DownloadsTest {
             override suspend fun read(name: String) = files[name]
             override suspend fun write(name: String, text: String) { files[name] = text }
             override val metered get() = metered2
+            override fun now() = if (clock > 0) clock else real.now()
             override fun places() = listOf(KeepPlace(dir.path, "Here", shared))
             override suspend fun engine(request: String) = when {
                 "loadLinks" in request -> """{"id":1,"result":{"links":$links,"subtitles":[]}}"""
@@ -31,7 +35,7 @@ class DownloadsTest {
             override suspend fun download(url: String, name: String) = "p"
             override suspend fun save(stream: Stream, dir: String, name: String, most: Int, wants: (String, String) -> Boolean, told: (Long, Long, Float) -> Unit): String {
                 begun += "${stream.name} ${dir.takeLast(4)}"; names += name; fail?.let { throw it }
-                told(5, 10, .5f); gates.getOrPut(dir) { CompletableDeferred() }.await()
+                if (steps.isEmpty()) told(5, 10, .5f) else for ((ms, b) in steps) { clock = ms; told(b, 1_000_000_000, b / 1e9f); delay(30) }; gates.getOrPut(dir) { CompletableDeferred() }.await()
                 val f = File(dir).also { it.mkdirs() }.resolve(if (dir.endsWith("/audio")) "$name.m4a" else "video.mp4"); f.writeText(stream.url); return f.path
             }
         }
@@ -102,9 +106,58 @@ class DownloadsTest {
         assertEquals(listOf("$dir/A show/S01E01 Ep", "$dir/A show/S01E02 Ep"), d.all.map { it.dir })
         d.add(Title("A show", "f", mine.source), listOf(Episode("A show", null, null, "f", null, null, null)), true, null, 720)
         assertEquals("$dir/A show (2)", d.all[2].dir)
+        // Inside a private space: a folder of its own, marked, never the one outside (whose list it can't see to tell them apart).
+        d.enter("sp1", emptyList()); d.add(mine, listOf(e(1)), false, null, 720)
+        val inside = d.all.single().dir; assertTrue(Regex(Regex.escape("$dir/A show [") + "[0-9a-f]{4}" + Regex.escape("]/S01E01 Ep")).matches(inside), inside)
+        // Its title's folder is left out by gallery apps.
+        until("marked for galleries") { File(inside).parentFile.resolve(".nomedia").exists() }
+        d.leave(); assertEquals(3, d.all.size)
         until("begun") { names.size >= 2 }; assertTrue("A show S01E01 Ep" in names, "$names")
         // The title's folder goes with its last episode, and not before.
         d.remove(listOf(d.all[0].id)); until("one gone") { !File("$dir/A show/S01E01 Ep").exists() }; assertTrue(File("$dir/A show").isDirectory)
         d.remove(listOf(d.all[0].id)); until("the title's folder gone") { !File("$dir/A show").exists() }
+    }
+
+    /** How fast one comes, and how long it has to go, from what the saver tells: smoothed, and only while it runs. */
+    @Test fun pace() = on {
+        val s = ready(); val src = s.sources[0].id; val d = s.downloads
+        clock = 1_000; steps = listOf(1_000L to 0L, 2_000L to 10_000_000L, 3_000L to 20_000_000L, 4_000L to 30_000_000L)
+        d.add(t.copy(source = src), listOf(e(1)), false, null, 720)
+        until("told") { d.all.firstOrNull()?.bytes == 30_000_000L }; delay(100)
+        val one = d.all[0]
+        assertEquals(10_000_000L, d.rate(one)); assertEquals(97_000L, d.left(one))
+        assertEquals("10 MB/s  ·  2 min left", paceText(d, one))
+        d.pause(one.id); until("paused") { d.all[0].state == Saved2.Paused }
+        assertEquals(0L, d.rate(d.all[0])); assertEquals(-1L, d.left(d.all[0])); assertNull(paceText(d, d.all[0]))
+        assertEquals("1 h 5 min left", leftText(3_900_000)); assertEquals("1 min left", leftText(1_000)); assertNull(leftText(-1))
+        assertEquals("8.4 MB/s", paceOf(8_420_000)); assertEquals("640 KB/s", paceOf(640_000))
+    }
+
+    /** An episode that was downloaded, watched to its end: the next ones download too where the person wants it so, at the size it was asked at; not those already there. */
+    @Test fun keptAhead() = on {
+        val s = ready(); val src = s.sources[0].id; val mine = t.copy(source = src); val d = s.downloads
+        d.add(mine, listOf(e(1), e(3)), false, null, 720); until("asked") { d.all.size == 2 }
+        d.watched(mine, "d1", listOf(e(2), e(3), e(4)))
+        assertEquals(2, d.all.size, "none, where it isn't wanted")
+        s.setPrefs { it.copy(downloadsAhead = 2) }
+        d.watched(mine, "d1", listOf(e(2), e(3), e(4)))
+        assertEquals(listOf("d1", "d3", "d2"), d.all.map { it.data }); assertEquals(720, d.all.last().size)
+        // One that wasn't downloaded brings none.
+        d.watched(mine, "d9", listOf(e(10))); assertNull(d.of(mine, "d10"))
+    }
+
+    /** One that stopped, tried again with another stream than those that stopped it; and one held for Wi-Fi let go over mobile data for now. */
+    @Test fun anotherStreamAndMobile() = on {
+        val s = ready(); val src = s.sources[0].id; val mine = t.copy(source = src); val d = s.downloads
+        fail = SaveError("no"); d.add(mine, listOf(e(1)), false, null, 720)
+        until("stopped") { d.all[0].state == Saved2.Failed }
+        val stoppedBy = d.all[0].from!!; begun.clear(); fail = null
+        d.another(d.all[0].id)
+        until("again") { begun.isNotEmpty() }
+        assertTrue(begun.none { it.startsWith(stoppedBy) }, "$begun"); assertEquals(listOf(stoppedBy), d.all[0].skip)
+        // Held for Wi-Fi, then let go.
+        metered2 = true; begun.clear(); d.add(mine, listOf(e(2)), false, null, 720)
+        until("held") { d.of(mine, "d2")?.why == "Waiting for Wi-Fi" }; assertTrue(begun.isEmpty())
+        d.useMobile(); until("let go") { begun.isNotEmpty() }; assertTrue(d.overMobile)
     }
 }

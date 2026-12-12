@@ -2,6 +2,7 @@
 package com.streamlah
 
 import coil3.ImageLoader
+import androidx.compose.ui.graphics.asComposeImageBitmap
 import coil3.asImage
 import coil3.decode.DecodeResult
 import coil3.decode.Decoder
@@ -49,4 +50,54 @@ internal fun readPicture(bytes: ByteArray, w: Int?, h: Int?): org.jetbrains.skia
         CGColorSpaceRelease(space); if (!ok) return null
         return org.jetbrains.skia.Bitmap().apply { installPixels(org.jetbrains.skia.ImageInfo(pw, ph, org.jetbrains.skia.ColorType.RGBA_8888, org.jetbrains.skia.ColorAlphaType.PREMUL), pixels, pw * 4); setImmutable() }
     } finally { CGImageRelease(image) }
+}
+
+internal actual fun fileBytes(path: String): ByteArray? = platform.Foundation.NSFileManager.defaultManager.contentsAtPath(path)?.toBytes()
+
+/** An AVIF sequence's pictures, as the system reads them, each as long as its {AVIS} properties say. Null where it has one. */
+internal actual suspend fun sequenceFrames(bytes: ByteArray, path: String, w: Int): Frames? = withContext(Dispatchers.Default) {
+    val data = CFBridgingRetain(bytes.data()) ?: return@withContext null
+    @Suppress("UNCHECKED_CAST") val from = CGImageSourceCreateWithData(data as CFDataRef, null)
+    CFRelease(data); if (from == null) return@withContext null
+    try {
+        val n = CGImageSourceGetCount(from).toInt(); if (n < 2) return@withContext null
+        val picks = movingPicks(n); var size: Pair<Int, Int>? = null
+        val pictures = ArrayList<androidx.compose.ui.graphics.ImageBitmap>(); val ms = ArrayList<Int>()
+        for (r in picks) {
+            val image = CGImageSourceCreateImageAtIndex(from, r.first.convert(), null) ?: return@withContext null
+            try {
+                val (pw, ph) = size ?: movingSize(CGImageGetWidth(image).toInt(), CGImageGetHeight(image).toInt(), w, picks.size).also { size = it }
+                pictures += (drawn(image, pw, ph) ?: return@withContext null).asComposeImageBitmap()
+            } finally { CGImageRelease(image) }
+            ms += r.sumOf { delayOf(from, it) ?: 100 }
+        }
+        Frames(pictures, ms)
+    } finally { CFRelease(from) }
+}
+
+private fun cfText(t: String) = CFStringCreateWithCString(null, t, kCFStringEncodingUTF8)
+/** How long picture [i] shows, in ms: its {AVIS} delay (a number, or a number written). */
+private fun delayOf(from: CGImageSourceRef, i: Int): Int? {
+    val props = CGImageSourceCopyPropertiesAtIndex(from, i.convert(), null) ?: return null
+    try {
+        val avis = cfText("{AVIS}"); val sub = CFDictionaryGetValue(props, avis); CFRelease(avis); if (sub == null) return null
+        for (k in listOf("UnclampedDelayTime", "DelayTime")) {
+            val key = cfText(k); val v = CFDictionaryGetValue(sub?.reinterpret(), key); CFRelease(key); if (v == null) continue
+            val seconds = if (CFGetTypeID(v) == CFNumberGetTypeID()) memScoped { val d = alloc<DoubleVar>(); CFNumberGetValue(v.reinterpret(), kCFNumberDoubleType, d.ptr); d.value }
+                else CFStringGetDoubleValue(v.reinterpret())
+            if (seconds > 0) return (seconds * 1000).toInt()
+        }
+        return null
+    } finally { CFRelease(props) }
+}
+
+/** [image] drawn [pw] by [ph]. */
+private fun drawn(image: CGImageRef, pw: Int, ph: Int): org.jetbrains.skia.Bitmap? {
+    val pixels = ByteArray(pw * ph * 4); val space = CGColorSpaceCreateDeviceRGB()
+    val ok = pixels.usePinned { p ->
+        val c = CGBitmapContextCreate(p.addressOf(0), pw.convert(), ph.convert(), 8u, (pw * 4).convert(), space, CGImageAlphaInfo.kCGImageAlphaPremultipliedLast.value)
+        if (c == null) false else { CGContextSetInterpolationQuality(c, kCGInterpolationHigh); CGContextDrawImage(c, CGRectMake(0.0, 0.0, pw.toDouble(), ph.toDouble()), image); CGContextRelease(c); true }
+    }
+    CGColorSpaceRelease(space); if (!ok) return null
+    return org.jetbrains.skia.Bitmap().apply { installPixels(org.jetbrains.skia.ImageInfo(pw, ph, org.jetbrains.skia.ColorType.RGBA_8888, org.jetbrains.skia.ColorAlphaType.PREMUL), pixels, pw * 4); setImmutable() }
 }

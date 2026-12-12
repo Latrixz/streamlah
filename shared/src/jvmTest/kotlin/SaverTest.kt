@@ -24,7 +24,7 @@ class SaverTest {
             val t = texts[path]
             if (path == "/gone.mp4") x.sendResponseHeaders(403, -1)
             else if (path == "/page") { x.responseHeaders.set("Content-Type", "text/html"); val b = "<html>".toByteArray(); x.sendResponseHeaders(200, b.size.toLong()); x.responseBody.write(b) }
-            else if (t != null) { val b = t.toByteArray(); x.sendResponseHeaders(200, b.size.toLong()); x.responseBody.write(b) }
+            else if (t != null) { if (path == "/list") x.responseHeaders.set("Content-Type", "application/vnd.apple.mpegurl"); val b = t.toByteArray(); x.sendResponseHeaders(200, b.size.toLong()); x.responseBody.write(b) }
             else {
                 val all = if (path == "/movie.mp4" || path == "/big") bytes else path.toByteArray()
                 val (from, to) = range?.removePrefix("bytes=")?.split('-')?.let { it[0].toInt() to (it[1].toIntOrNull() ?: (all.size - 1)) } ?: (0 to all.size - 1)
@@ -92,5 +92,19 @@ class SaverTest {
     @Test fun stops() = runBlocking<Unit> {
         val job = launch(Dispatchers.Default) { try { Saver(OkHttpClient()) { null }.save("$base/movie.mp4", false, emptyMap(), dir, "A film", 0, 2, { _, _ -> false }) { _, _, _ -> } } catch (e: CancellationException) { throw e } }
         delay(20); withTimeout(3000) { job.cancelAndJoin() }
+    }
+
+    @Test fun sizeBeforeKeeping(): Unit = runBlocking {
+        val saver = Saver(OkHttpClient()) { null }
+        // A file: its first byte asked for, and its length told by the answer.
+        assertEquals(300_000L, saver.size("$base/movie.mp4", false, emptyMap(), 0))
+        assertEquals(listOf("/movie.mp4 bytes=0-0"), asked.toList())
+        // A list at 720: its byte ranges as they say (170), its other pieces asked (7 + 7), and the sound that goes with it, its start (12) and its piece (9); no key.
+        assertEquals(205L, saver.size("$base/m.m3u8", true, emptyMap(), 720))
+        assertTrue(asked.none { "key.bin" in it || "/big" in it || "/au/en" in it }, asked.toString())
+        // A file that is a list after all.
+        texts["/list"] = texts.getValue("/lo.m3u8")
+        assertEquals(184L, saver.size("$base/list", false, emptyMap(), 0))
+        assertFailsWith<SaveError> { saver.size("$base/gone.mp4", false, emptyMap(), 0) }
     }
 }

@@ -45,6 +45,43 @@ class ProxiesTest {
         } finally { Proxying.now = was; p.server.close() }
     }
 
+    /** ByeDPI's way: an extension makes its own the process's, and clients made before (Android's player) go its way too. */
+    @Test fun anExtensionsOwnIsAskedToo() {
+        val p = Proxy(); val was = Proxying.now
+        Proxies.install()
+        val before = java.net.ProxySelector.getDefault()
+        try {
+            Proxying.now = null
+            val c = OkHttpClient.Builder().callTimeout(5, TimeUnit.SECONDS).build()
+            val failed = LinkedBlockingQueue<String>()
+            java.net.ProxySelector.setDefault(object : java.net.ProxySelector() {
+                override fun select(uri: java.net.URI?) = listOf(java.net.Proxy(java.net.Proxy.Type.HTTP, java.net.InetSocketAddress("127.0.0.1", p.server.localPort)))
+                override fun connectFailed(uri: java.net.URI?, sa: java.net.SocketAddress?, ioe: java.io.IOException?) { failed.put(uri.toString()) }
+            })
+            c.newCall(Request.Builder().url("http://films.example/list").build()).execute().use { assertEquals("via proxy", it.body.string()) }
+            assertEquals("GET http://films.example/list HTTP/1.1", p.asked.poll(2, TimeUnit.SECONDS))
+            // Told when its proxy fails, as it would be had the client been made after it (ByeDPI then rests its proxy).
+            Proxies.connectFailed(java.net.URI("https://films.example/"), null, java.io.IOException("refused"))
+            assertEquals("https://films.example/", failed.poll(1, TimeUnit.SECONDS))
+            // The person's own proxy still comes first.
+            Proxying.now = ProxyAt("127.0.0.1", 10000)
+            assertEquals("127.0.0.1:10000", (Proxies.select(java.net.URI("https://films.example/")).single().address() as java.net.InetSocketAddress).let { "${it.hostString}:${it.port}" })
+            // One that throws (an extension taken away) leaves the way straight.
+            Proxying.now = null
+            java.net.ProxySelector.setDefault(object : java.net.ProxySelector() {
+                override fun select(uri: java.net.URI?): List<java.net.Proxy> = throw NoClassDefFoundError("gone")
+                override fun connectFailed(uri: java.net.URI?, sa: java.net.SocketAddress?, ioe: java.io.IOException?) {}
+            })
+            assertEquals(listOf(java.net.Proxy.NO_PROXY), Proxies.select(java.net.URI("https://films.example/")))
+            // One that asks the app's again isn't asked round and round.
+            java.net.ProxySelector.setDefault(object : java.net.ProxySelector() {
+                override fun select(uri: java.net.URI?) = Proxies.select(uri)
+                override fun connectFailed(uri: java.net.URI?, sa: java.net.SocketAddress?, ioe: java.io.IOException?) {}
+            })
+            assertEquals(listOf(java.net.Proxy.NO_PROXY), Proxies.select(java.net.URI("https://films.example/")))
+        } finally { java.net.ProxySelector.setDefault(before); Proxying.now = was; p.server.close() }
+    }
+
     @Test fun theEngineFollowsTheApp() {
         val was = Proxying.now
         val f = File.createTempFile("proxy", ".txt").apply { deleteOnExit() }

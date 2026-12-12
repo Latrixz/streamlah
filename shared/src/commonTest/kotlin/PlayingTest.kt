@@ -3,6 +3,31 @@ package com.streamlah
 import kotlin.test.*
 
 class PlayingTest {
+    /** A name that is two (Kisskh's "Pursuit of Jade - Chasing Jade", listed a year before it came out): both must agree. */
+    /** What sites add of a version or a country is not the show's name; its year and its own words in brackets stay. */
+    @Test fun versionTags() {
+        assertEquals("Buy My Boss", untagged("Buy My Boss (Uncut Version)")); assertEquals("The Chemistry", untagged("The Chemistry (Uncut Ver.)"))
+        assertEquals("Fool in Love", untagged("Fool in Love (Uncut ver.)")); assertEquals("Fight for My Way", untagged("Fight for My Way (PH)"))
+        assertEquals("A Perfect Match", untagged("A Perfect Match (BL)")); assertEquals("Love (2026)", untagged("Love (2026)"))
+        assertEquals("Ai (The Movie)", untagged("Ai (The Movie)")); assertEquals("Spider-Man", untagged("Spider-Man"))
+        val a = Match("tt48811184", "The Chemistry", "2026", false)
+        assertEquals(a, surely(untagged("The Chemistry (Uncut Ver.)"), 2026, false, listOf(a)))
+    }
+    @Test fun twoNames() {
+        assertEquals(listOf("Pursuit of Jade", "Chasing Jade"), otherNames("Pursuit of Jade - Chasing Jade"))
+        assertEquals(emptyList(), otherNames("Spider-Man")); assertEquals(emptyList(), otherNames("Love - X"))
+        val jade = Match("tt35316225", "Pursuit of Jade", "2026", false)
+        val names = otherNames("Pursuit of Jade - Chasing Jade")
+        val found = mapOf("Pursuit of Jade" to listOf(jade), "Chasing Jade" to listOf(jade, Match("tt2", "Jake Chang", null, false)))
+        assertEquals(jade, byOtherNames(names, 2025, false, found))
+        assertEquals(jade, byOtherNames(names, 2026, false, mapOf("Pursuit of Jade" to listOf(jade))))
+        // The other name says another show, the year is two off, or two of that name: none.
+        assertNull(byOtherNames(names, 2025, false, found + ("Chasing Jade" to listOf(Match("tt3", "Chasing Jade", "2019", false)))))
+        assertNull(byOtherNames(names, 2024, false, found))
+        assertNull(byOtherNames(names, 2025, false, found + ("Pursuit of Jade" to listOf(jade, Match("tt4", "Pursuit of Jade", "2024", false)))))
+        assertNull(byOtherNames(names, 2025, true, found)); assertNull(byOtherNames(names, null, false, found))
+    }
+
     private fun t(l: String, lang: String? = null) = Track(l, l, lang, false)
     private fun s(q: Int) = Stream("s$q", "u$q", q, "M3U8", emptyMap(), false)
 
@@ -122,11 +147,16 @@ class PlayingTest {
     @Test fun skippingItself() {
         val intro = Skip(SkipKind.Intro, 10_000, 100_000)
         assertFalse(Prefs().autoSkip.isNotEmpty())
-        assertTrue(skipsItself(intro, 12_000, setOf(SkipKind.Intro), null))
-        assertFalse(skipsItself(intro, 12_000, emptySet(), null))
-        assertFalse(skipsItself(intro, 12_000, setOf(SkipKind.Credits), null))
-        assertFalse(skipsItself(intro, 12_000, setOf(SkipKind.Intro), intro))
-        assertFalse(skipsItself(intro, 98_000, setOf(SkipKind.Intro), null))
+        assertTrue(skipsItself(intro, 12_000, 1_400_000, setOf(SkipKind.Intro), null))
+        assertFalse(skipsItself(intro, 12_000, 1_400_000, emptySet(), null))
+        assertFalse(skipsItself(intro, 12_000, 1_400_000, setOf(SkipKind.Credits), null))
+        assertFalse(skipsItself(intro, 12_000, 1_400_000, setOf(SkipKind.Intro), intro))
+        assertFalse(skipsItself(intro, 98_000, 1_400_000, setOf(SkipKind.Intro), null))
+        // Credits near the end go on to the next episode; ones marked in the middle (another cut's times), or with no length known yet, don't.
+        val credits = Skip(SkipKind.Credits, 1_290_000, 1_380_000)
+        assertTrue(skipsItself(credits, 1_300_000, 1_400_000, setOf(SkipKind.Credits), null))
+        assertFalse(skipsItself(credits, 1_300_000, 2_700_000, setOf(SkipKind.Credits), null))
+        assertFalse(skipsItself(credits, 1_300_000, 0, setOf(SkipKind.Credits), null))
     }
     @Test fun sendingSkips() {
         assertEquals(SkipPlace.AniSkip, skipPlace(mapOf("mal" to "21", "imdb" to "tt0388629")))
@@ -187,5 +217,9 @@ class PlayingTest {
         assertEquals("English", chooseSound(listOf(t("Tamil", "ta"), t("English", "en")), want)?.label)
         assertEquals("Hindi", chooseSound(listOf(t("English", "en"), t("Hindi", "hi")), want)?.label)
         assertEquals(listOf("Hindi"), soundsOf(Prefs(audio = "Hindi", audioToo = "hindi"))); assertEquals(emptyList(), soundsOf(Prefs(audioToo = "English")))
+        // A track's own name picked in the player, as a user's "Vega movies 5.1", turns no stream away: only languages do.
+        assertEquals(emptyList(), soundLanguages(Prefs(audio = "Vega movies 5.1")))
+        assertEquals(listOf("English 2", "Tamil"), soundLanguages(Prefs(audio = "English 2", audioToo = "Tamil")))
+        assertEquals(listOf("Hindi"), soundLanguages(Prefs(audio = "Vega movies 5.1", audioToo = "Hindi")))
     }
 }
