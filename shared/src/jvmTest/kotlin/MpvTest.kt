@@ -71,6 +71,25 @@ class MpvTest {
         }
         Proxying.relay = null
     }
+    /**
+     * READAHEAD=<an https HLS address> [READAHEADREFERER=…]: how far ahead of the moment played the player has read after a minute and a half,
+     * with 800 MB of read ahead set, as a user on Discord saw Multimovies' read ahead stay empty on a computer. Its Vidrift answers each piece
+     * half a second to three seconds late; on the Mac (2026-12-14) the player still read 579 s ahead in 90 s.
+     */
+    @Test fun readsAhead() {
+        val url = System.getenv("READAHEAD") ?: return
+        System.setProperty("streamlah.native", File("../desktopApp/native/macos").canonicalPath)
+        val p = mpvVideo(OkHttpClient(), File("/tmp/looks/subs"), 800, false, previews = false)
+        runBlocking(Dispatchers.Main) {
+            p.size(1280, 720); p.look(Prefs(volume = 0))
+            p.open(Stream("ahead", url, 0, "M3U8", System.getenv("READAHEADREFERER")?.let { mapOf("Referer" to it) } ?: emptyMap(), false), emptyList(), 0, false, 0)
+            val t0 = System.currentTimeMillis()
+            while (System.currentTimeMillis() - t0 < 90_000 && p.failure == null) { delay(15_000); println("ahead: at ${p.positionMs / 1000} s, read to ${p.bufferedMs / 1000} s, ${(p.bufferedMs - p.positionMs) / 1000} s ahead, after ${(System.currentTimeMillis() - t0) / 1000} s") }
+            val ahead = p.bufferedMs - p.positionMs
+            p.release(); delay(1500)
+            assertTrue(ahead > 30_000, "read only ${ahead / 1000} s ahead")
+        }
+    }
     /** ASSLOOKS=1:an ASS file's dialogue in the person's style, its placed sign (and the shape behind it) as the file drew it; pictures in /tmp/looks/ass-<mode>.png. */
     @Test fun assLooks() {
         System.getenv("ASSLOOKS") ?: return

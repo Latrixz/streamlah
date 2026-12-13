@@ -225,13 +225,13 @@ fun DoneNote(nav: Nav, modifier: Modifier) {
     val addon = o.addon?.addon
     val source: Source? = when {
         o.plugin != null -> d.mine(o)?.sources?.firstOrNull()
-        addon != null && addon.catalogs.any { !it.needs } -> store.sources.firstOrNull { it.addon == addon.base }
+        addon != null && (addon.catalogs.any { !it.needs } || addon.browses) -> store.sources.firstOrNull { it.addon == addon.base }
         else -> null
     }
     val title = when { o.scraper != null -> tr("{1} is on", o.name); addon != null -> tr("{1} added", o.name); else -> tr("{1} is installed", o.name) }
     val note = when {
-        o.eco == Ecosystem.Mihon -> tr("It's a source on Home: its manga open in the reader.")
-        o.eco == Ecosystem.LNReader -> tr("It's a source on Home: its novels open in the reader.")
+        o.likeOf == Ecosystem.Mihon -> tr("It's a source on Home: its manga open in the reader.")
+        o.likeOf == Ecosystem.LNReader -> tr("It's a source on Home: its novels open in the reader.")
         o.plugin != null -> tr("It's a source on Home: its rows and its search are there.")
         source != null -> tr("Its rows are on Home, as a source of their own.")
         done.cinemeta -> tr("It's asked when you play a film or series. Cinemeta was added for its titles.")
@@ -456,7 +456,7 @@ fun OfferScreen(s: Screen.Offered, nav: Nav) {
             installed -> {
                 val addon = o.addon?.let { l -> store.saved.addons.firstOrNull { it.base == l.addon.base }?.takeIf { it.configurable || l.addon.configurable } }
                 val settings = mine?.hasSettings == true || o.scraper != null || addon != null
-                if (settings) Button(tr("Its settings"), Icons.settings, modifier = Modifier.focusRequester(first)) { if (addon != null) store.configureAddon(addon) else if (o.scraper != null) nav.push(Screen.InScraper(o.list, o.id)) else if (o.eco == Ecosystem.Mihon) nav.push(Screen.SourceSettings(mine!!.key)) else store.openSettings(mine!!) }
+                if (settings) Button(tr("Its settings"), Icons.settings, modifier = Modifier.focusRequester(first)) { if (addon != null) store.configureAddon(addon) else if (o.scraper != null) nav.push(Screen.InScraper(o.list, o.id)) else if (o.eco == Ecosystem.Mihon || o.eco == Ecosystem.Mangayomi) nav.push(Screen.SourceSettings(mine!!.key)) else store.openSettings(mine!!) }
                 Button(tr("Remove it"), look = if (settings) Look.Quiet else Look.Plain, modifier = if (settings) Modifier else Modifier.focusRequester(first)) {
                     d.remove(o)
                 }
@@ -569,15 +569,15 @@ fun steps(o: Offer): List<String> {
         o.scraper != null -> listOf(tr("You open a film or series from Cinemeta, Explore or another catalog."), tr("Press Play: your Stremio add-ons are asked first."), tr("If they have nothing that plays, {1} is asked, and its links show under its name.", o.name))
         a != null -> listOfNotNull(
             if (o.setup) tr("Set it up on its own page first: Set up opens it.") else null,
-            if (a.catalogs.any { !it.needs }) tr("Its rows show on Home, as a source of their own.") else null,
+            if (a.catalogs.any { !it.needs } || a.browses) tr("Its rows show on Home, as a source of their own.") else null,
             if (a.catalogs.any { it.search }) tr("Search looks in it too.") else null,
             if (a.resources.any { it.name == "stream" }) tr("When you press Play on a film or series, it's asked for links.") else null,
             if (Purpose.Torrents in o.purposes) tr("Its links are torrents: they play with a debrid key, or with peers turned on, in Settings.") else null,
             if (a.resources.any { it.name == "subtitles" }) tr("It adds subtitles to whatever you play, and to Find online.") else null,
             if (a.resources.any { it.name == "meta" }) tr("It gives stories, cast and episodes of titles.") else null,
         )
-        o.eco == Ecosystem.Mihon -> listOf(tr("Pick it as the source on Home."), tr("Browse or search its manga."), tr("Chapters open in StreamLah's reader, where you left off."))
-        o.eco == Ecosystem.LNReader -> listOf(tr("Pick it as the source on Home."), tr("Browse or search its novels."), tr("Chapters open in StreamLah's reader, where you left off."))
+        o.likeOf == Ecosystem.Mihon -> listOf(tr("Pick it as the source on Home."), tr("Browse or search its manga."), tr("Chapters open in StreamLah's reader, where you left off."))
+        o.likeOf == Ecosystem.LNReader -> listOf(tr("Pick it as the source on Home."), tr("Browse or search its novels."), tr("Chapters open in StreamLah's reader, where you left off."))
         else -> listOf(tr("Pick it as the source on Home, with the button at the top."), tr("Its rows show there, and Search looks in it."), tr("Press Play: it finds the links, and they play in StreamLah."))
     }
 }
@@ -586,6 +586,7 @@ fun steps(o: Offer): List<String> {
 private fun facts(o: Offer, mine: Installed?, not: String?): List<Triple<String, String, String?>> {
     val site = when {
         o.eco == Ecosystem.LNReader -> o.plugin?.description?.takeIf { it.startsWith("http") }
+        o.eco == Ecosystem.Mangayomi -> o.plugin?.sites?.firstOrNull()?.takeIf { it.startsWith("http") }
         o.addon != null -> o.addon.addon.base
         else -> null
     }
@@ -633,7 +634,7 @@ private fun gives(o: Offer, mine: Installed?): List<Triple<ImageVector, String, 
             out += Triple(Icons.play, tr("Streams"), tr("Finds streams for Cinemeta's films and series, at each Play"))
             if (o.scraper.languages.isNotEmpty()) out += Triple(Icons.globe, tr("Language"), o.scraper.languages.joinToString(", ") { spokenLanguage(languageCodeOf(it) ?: it) })
         }
-        o.eco == Ecosystem.Mihon || o.eco == Ecosystem.LNReader -> {
+        o.likeOf == Ecosystem.Mihon || o.likeOf == Ecosystem.LNReader -> {
             out += Triple(Icons.book, tr("Read"), tr("Chapters open in StreamLah's reader"))
             out += Triple(Icons.search, tr("Search"), tr("Find titles by name"))
         }
@@ -684,4 +685,4 @@ private fun Modifier.bleed(by: androidx.compose.ui.unit.Dp) = layout { m, c ->
 }
 
 /** Where an app's lists are added, on the Installed tab. */
-val Ecosystem.kind get() = when (this) { Ecosystem.CloudStream -> Kind.CloudStream; Ecosystem.Stremio -> Kind.Stremio; Ecosystem.Nuvio -> Kind.Nuvio; Ecosystem.Aniyomi -> Kind.Aniyomi; Ecosystem.Mihon -> Kind.Manga; Ecosystem.LNReader -> Kind.Novels }
+val Ecosystem.kind get() = when (this) { Ecosystem.CloudStream -> Kind.CloudStream; Ecosystem.Stremio -> Kind.Stremio; Ecosystem.Nuvio -> Kind.Nuvio; Ecosystem.Aniyomi -> Kind.Aniyomi; Ecosystem.Mihon -> Kind.Manga; Ecosystem.LNReader -> Kind.Novels; Ecosystem.Mangayomi -> Kind.Mangayomi }

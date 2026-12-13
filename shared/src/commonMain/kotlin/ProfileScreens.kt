@@ -51,7 +51,7 @@ fun Avatar(p: Profile, size: Dp, locked: Boolean = false, moving: Boolean = fals
 fun Avatar(n: Int, size: Dp, locked: Boolean = false, photo: String? = null, frame: String? = null, picture: String? = null, moving: Boolean = false, own: Boolean = false, grand: Boolean = false, simple: Boolean = false) {
     if (simple) {
         // A row of many faces: each the same circle, a frame only a ring of its colour around it, so none reaches over a name or a neighbour.
-        val still = !moving || when (LocalStore.current.motion) { Motion.Full -> false; Motion.None -> !own; Motion.Light -> true }
+        val still = !moving || LocalStore.current.facesStill || when (LocalStore.current.motion) { Motion.Full -> false; Motion.None -> !own; Motion.Light -> true }
         val ring = frameTint(frame)
         val d = size - size * .1f
         Box(Modifier.size(size).then(if (ring != null) Modifier.border(size * .035f, ring, CircleShape) else Modifier), Alignment.Center) {
@@ -61,7 +61,7 @@ fun Avatar(n: Int, size: Dp, locked: Boolean = false, photo: String? = null, fra
     }
     if (frame != null || picture != null) {
         // Light graphics keeps others' frames still, but not one's own (one or two at a time); a television's stay still unless Full.
-        val still = !moving || when (LocalStore.current.motion) { Motion.Full -> false; Motion.None -> !own; Motion.Light -> true }
+        val still = !moving || LocalStore.current.facesStill || when (LocalStore.current.motion) { Motion.Full -> false; Motion.None -> !own; Motion.Light -> true }
         Box(Modifier.size(size), Alignment.Center) {
             val d = if (frame != null) size / 1.18f else size
             FramedFace(frame, picture, d, !still, grand = grand) { Avatar(n, d, false, photo) }

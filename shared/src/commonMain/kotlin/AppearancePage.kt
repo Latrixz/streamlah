@@ -14,6 +14,8 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.layout.onSizeChanged
@@ -228,6 +230,8 @@ fun HomeRowsList(nav: Nav, lines: List<HomeLine>, hidden: (HomeLine) -> Boolean,
     var step by remember { mutableFloatStateOf(0f) }
     // A remote: OK picks one up, up and down carry it, OK or Back puts it down.
     var carrying by remember { mutableStateOf<HomeLine?>(null) }
+    // A remote reaches a row's Shown or Hidden with Right, and comes back with Left: inside the row, the arrows' own search never finds it.
+    var onPill by remember { mutableStateOf<HomeLine?>(null) }
     val gap = 8.dp
     fun move(x: HomeLine, by: Int): Boolean { val i = order.indexOf(x); val j = i + by; if (j !in order.indices) return false; order = order.toMutableList().also { it[i] = it[j]; it[j] = x }; return true }
     // Past half of the next one, it takes that one's place, and the finger's distance is counted from there.
@@ -240,12 +244,18 @@ fun HomeRowsList(nav: Nav, lines: List<HomeLine>, hidden: (HomeLine) -> Boolean,
             val shown = !hidden(x); val carried = carrying == x; val held = dragging == x || carried; val name = label(x)
             val shape = RoundedCornerShape(18.dp)
             val density = androidx.compose.ui.platform.LocalDensity.current
+            val rowFocus = remember { androidx.compose.ui.focus.FocusRequester() }; val pillFocus = remember { androidx.compose.ui.focus.FocusRequester() }
             Row(Modifier.fillMaxWidth().zIndex(if (held) 1f else 0f).onSizeChanged { step = it.height + with(density) { gap.toPx() } }
                 .graphicsLayer { translationY = if (held) dy else 0f; val k = if (held) 1.02f else 1f; scaleX = k; scaleY = k; shadowElevation = if (held) 18f else 0f; this.shape = shape; clip = false }
-                .then(if (i == 0) first else Modifier)
+                .then(if (i == 0) first else Modifier).focusRequester(rowFocus)
                 .pointerInput(x) { detectDragGesturesAfterLongPress({ haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.LongPress); dragging = x; dy = 0f }, { done() }, { done() }) { c, o -> c.consume(); drag(x, o.y) } }
                 .onPreviewKeyEvent { k ->
-                    if (!carried || k.type != androidx.compose.ui.input.key.KeyEventType.KeyDown) false
+                    if (k.type != androidx.compose.ui.input.key.KeyEventType.KeyDown) false
+                    else if (!carried) when (k.key) {
+                        androidx.compose.ui.input.key.Key.DirectionRight -> if (onPill != x) { pillFocus.requestFocus(); true } else false
+                        androidx.compose.ui.input.key.Key.DirectionLeft -> if (onPill == x) { rowFocus.requestFocus(); true } else false
+                        else -> false
+                    }
                     else when (k.key) {
                         androidx.compose.ui.input.key.Key.DirectionUp -> { move(x, -1); true }
                         androidx.compose.ui.input.key.Key.DirectionDown -> { move(x, 1); true }
@@ -260,7 +270,7 @@ fun HomeRowsList(nav: Nav, lines: List<HomeLine>, hidden: (HomeLine) -> Boolean,
                 }.background(if (held) Ink.panel else Ink.raised, shape).border(1.dp, if (held) Ink.pandan else if (shown) Ink.line else Color.Transparent, shape).padding(start = 14.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
                 Arrangement.spacedBy(10.dp), Alignment.CenterVertically) {
                 // Home's own parts with their picture; the source's rows plain.
-                val icon = if (x is HomeLine.Friend) Icons.heart else when ((x as? HomeLine.Part)?.part) { HomePart.Friends -> Icons.people; HomePart.Live -> Icons.tv; HomePart.Watching -> Icons.clock; HomePart.Categories -> Icons.compass; else -> null }
+                val icon = if (x is HomeLine.Friend) Icons.heart else when ((x as? HomeLine.Part)?.part) { HomePart.Friends -> Icons.people; HomePart.Live -> Icons.tv; HomePart.Watching -> Icons.clock; HomePart.Categories -> Icons.compass; HomePart.JustOut -> Icons.play; HomePart.Coming -> Icons.clock; else -> null }
                 Box(Modifier.size(30.dp).background(if (icon != null) Ink.pandan.copy(alpha = if (shown) .16f else .06f) else Ink.line.copy(alpha = .5f), RoundedCornerShape(9.dp)), Alignment.Center) {
                     if (icon != null) Icon(icon, 16.dp, if (shown) Ink.pandan else Ink.mute) else Txt("${i + 1}", type.small.copy(color = if (shown) Ink.ivory else Ink.mute))
                 }
@@ -268,7 +278,7 @@ fun HomeRowsList(nav: Nav, lines: List<HomeLine>, hidden: (HomeLine) -> Boolean,
                     Txt(name, type.label.copy(color = if (shown) Ink.ivory else Ink.mute), maxLines = 2)
                     if (carried) Txt(tr("Up and down to move it, OK to put it down"), type.small.copy(color = Ink.pandan), maxLines = 2)
                 }
-                ValuePill(if (shown) tr("Shown") else tr("Hidden"), shown, Modifier.pressable(14.dp) { flip(x) })
+                ValuePill(if (shown) tr("Shown") else tr("Hidden"), shown, Modifier.focusRequester(pillFocus).onFocusChanged { if (it.isFocused) onPill = x else if (onPill == x) onPill = null }.pressable(14.dp) { flip(x) })
                 // Pointers and fingers drag by the handle at once; a remote moves them with OK.
                 if (!store.platform.keyed) Box(Modifier.size(44.dp).pointerInput(x) { detectDragGestures({ haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.LongPress); dragging = x; dy = 0f }, { done() }, { done() }) { c, o -> c.consume(); drag(x, o.y) } }, Alignment.Center) {
                     Column(verticalArrangement = Arrangement.spacedBy(3.dp)) { repeat(3) { Box(Modifier.size(16.dp, 2.dp).background(Ink.mute, RoundedCornerShape(1.dp))) } }

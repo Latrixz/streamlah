@@ -52,12 +52,15 @@ export async function support(request, env, path, now = Date.now()) {
   const m = request.method;
 
   // Buy Me a Coffee's webhook.
-  // The StreamLah team (staff): which keys wear Founder and Moderator, for anyone to check a frame against. The owner sets it
-  // in the database itself (no route changes it). Read by apps (a friend's frame) and the party server (a member's).
+  // The StreamLah team (staff): which keys wear Founder and Moderator, for anyone to check a frame against, and the frames
+  // given to keys by hand (given_frames). The owner sets both in the database itself (no route changes them). Read by apps (a friend's frame) and the party server (a member's).
   if (path === '/v1/support/team' && m === 'GET') {
     const { results } = await env.DB.prepare('SELECT key, role FROM staff').all();
     const team = {}; for (const r of results ?? []) if (TEAM_ROLES.has(r.role)) team[r.key] = r.role;
-    return new Response(JSON.stringify({ team }), { headers: { 'content-type': 'application/json', 'access-control-allow-origin': '*', 'cache-control': 'public, max-age=300' } });
+    // Frames the owner gave by hand (a season's, say), each key's in the order given: apps add them to what was got.
+    const { results: gifts } = await env.DB.prepare('SELECT key, frame FROM given_frames ORDER BY at').all();
+    const given = {}; for (const r of gifts ?? []) (given[r.key] ??= []).push(r.frame);
+    return new Response(JSON.stringify({ team, given }), { headers: { 'content-type': 'application/json', 'access-control-allow-origin': '*', 'cache-control': 'public, max-age=300' } });
   }
   if (path === '/v1/support/bmc' && m === 'POST') {
     if (!env.BMC_SECRET) return answer({ error: 'not set up' }, 503);

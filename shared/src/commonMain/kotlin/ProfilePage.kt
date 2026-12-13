@@ -243,7 +243,7 @@ fun ProfilePage(nav: Nav) {
             }
             // What each tracker says is being watched.
             val tracked: @Composable () -> Unit = {
-                for (t in store.trackers.logins.keys.sortedBy { it.ordinal }) {
+                for (t in store.trackers.shown.keys.sortedBy { it.ordinal }) {
                     val on = lists.all[t].orEmpty().filter { it.shelf == OnList.Watching && !it.manga }.sortedByDescending { it.at }
                     if (on.isEmpty()) continue
                     val of = on.associateBy { it.title.key }

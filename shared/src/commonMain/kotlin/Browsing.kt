@@ -247,10 +247,11 @@ class Browsing(
         val done = CompletableDeferred<Unit>()
         val script = o.str("script")?.takeIf { it.isNotBlank() }
         val page = pages.open() ?: return@withPermit
-        // When the page last asked for a Cloudflare check of its own (a Turnstile box): its box is out of the
-        // page's reach (a frame within a closed part), so the asking is what shows that one is there.
+        // When the page first asked for a Cloudflare check of its own (a Turnstile box). Its box may be out of the
+        // page's reach (a frame within a closed part), so the asking shows that one is coming; but a page may ask
+        // long before it puts the box in sight (IDLIX: when Play is pressed, the box after its advert).
         var checkAt = 0L
-        fun seen(url: String, method: String) { if (CHECK.containsMatchIn(url)) checkAt = now(); if (url.startsWith("http")) scope.launch {
+        fun seen(url: String, method: String) { if (CHECK.containsMatchIn(url) && checkAt == 0L) checkAt = now(); if (url.startsWith("http")) scope.launch {
             if (done.isCompleted) return@launch
             val r = reply("webCaptured", buildJsonObject { put("rid", rid); put("url", url); put("method", method) })
             if ((r?.get("result") as? JsonPrimitive)?.booleanOrNull == true) done.complete(Unit)
@@ -273,10 +274,12 @@ class Browsing(
             while (!done.isCompleted && now() < until) {
                 // Shown, and the person no longer waits (they left the video, or it plays): it goes.
                 if (shown && waits == 0) break
-                // A check within the page (a Turnstile box) and still no answer a while on: the person sees the page
-                // and answers it, and has time to (an advert may come first); only while they wait on what it finds,
-                // and not for a site whose check they closed a while ago.
-                if (!shown && waits > 0 && (declined[site] ?: 0) <= now() && now() - start > personAfterMs && (checkAt > 0 || wantsPerson(page))) {
+                // A check within the page (a Turnstile box) in sight and still no answer a while on: the person sees
+                // the page and answers it; only while they wait on what it finds, and not for a site whose check they
+                // closed a while ago. Its box once it is in sight, not while an advert plays first, which would show
+                // them a page with nothing to answer; one asked for that never comes into sight, after a while.
+                if (!shown && waits > 0 && (declined[site] ?: 0) <= now() && now() - start > personAfterMs &&
+                    ((checkAt > 0 && now() - checkAt > UNSEEN_BOX_MS) || wantsPerson(page))) {
                     shown = true
                     page.show(tr("{1} asks whether you are a person", site), inside = true)
                     until = maxOf(until, now() + SHOWN_MS)
@@ -286,16 +289,26 @@ class Browsing(
         } finally { runs?.cancel(); page.onAsk = null; page.onShut = null; page.close() }
     }
 
-    /** A Cloudflare check box in the page that is in sight: one a person answers (one that passes by itself goes, or stays hidden). */
-    private suspend fun wantsPerson(page: WebPage): Boolean = page.eval(
-        "Array.prototype.some.call(document.querySelectorAll('iframe'),function(f){return /challenges\\.cloudflare\\.com/.test(f.src)&&f.offsetWidth>=100&&f.offsetHeight>=40})",
-    )?.trim() == "true"
+    /**
+     * A check box in the page that is in sight: Cloudflare's frame, or what holds a Turnstile box (where its frame is out of
+     * the page's reach, within a closed part); at least the size of one, shown, and not under anything (an advert).
+     * Below the fold counts: the person scrolls to it. One that passes by itself goes, or stays hidden.
+     */
+    private suspend fun wantsPerson(page: WebPage): Boolean = page.eval(BOX_IN_SIGHT)?.trim() == "true"
 
     private companion object {
         /** How long a site whose check the person closed isn't shown to them again. */
         const val DECLINED_MS = 10 * 60_000L
         const val SHOWN_MS = 120_000L
         val CHECK = Regex("""challenges\.cloudflare\.com/(turnstile|cdn-cgi/challenge-platform)""")
+        /** How long after a page asked for a check whose box isn't found in sight it is shown to the person all the same. */
+        const val UNSEEN_BOX_MS = 45_000L
+        const val BOX_IN_SIGHT = "(function(){function seen(e){var r=e.getBoundingClientRect();if(r.width<100||r.height<40)return false;" +
+            "for(var a=e;a&&a.nodeType===1;a=a.parentElement){var s=getComputedStyle(a);if(s.display==='none'||s.visibility==='hidden'||parseFloat(s.opacity)<0.1)return false}" +
+            "var x=r.left+r.width/2,y=r.top+r.height/2;if(x<0||y<0||x>innerWidth||y>innerHeight)return true;" +
+            "var t=document.elementFromPoint(x,y);return !!t&&(t===e||e.contains(t)||t.contains(e))}" +
+            "return Array.prototype.some.call(document.querySelectorAll('iframe'),function(f){return /challenges\\.cloudflare\\.com/.test(f.src)&&seen(f)})||" +
+            "Array.prototype.some.call(document.querySelectorAll('.cf-turnstile,[class*=\"turnstile\"],[id*=\"turnstile\"],[data-sitekey]'),seen)})()"
     }
 
     private class Glance(val onSite: Boolean, val ready: Boolean, val checking: Boolean, val computes: Boolean, val blocked: Boolean)
@@ -332,7 +345,8 @@ class Browsing(
 
     /**
      * [url]'s page to the person, loaded as an extension's own web view would load it ([agent]), until they close it: the
-     * cookies it left then (what a site's own check, as BatCave's, gave them), for the extension's requests.
+     * cookies it left then (what a site's own check, as BatCave's, gave them), for the extension's requests; held too, as a
+     * check's are, for the CloudStream engine's clearance of the site.
      */
     suspend fun visit(url: String, agent: String?): Map<String, String>? {
         val page = pages.open() ?: return null
@@ -340,7 +354,13 @@ class Browsing(
         page.onShut = { shut.complete(Unit) }
         agent?.takeIf { it.isNotBlank() }?.let { page.agent(it) }
         page.load(url, emptyMap()); page.show(siteOf(url) ?: url, inside = true)
-        return try { shut.await(); page.cookies(url) } finally { page.onShut = null; page.close() }
+        return try {
+            shut.await()
+            val cookies = page.cookies(url)
+            // What the site let the person through with, for a CloudStream extension's next check there (its clearance).
+            siteOf(url)?.let { site -> if (cookies.isNotEmpty()) { held[site] = Held(cookies, page.agent(), now()); waiting.removeAll { it.site == site }; wants.remove(site) } }
+            cookies
+        } finally { page.onShut = null; page.close() }
     }
 
     /** A service's own page to sign in on; its way back is taken before it loads, as nothing is there. */

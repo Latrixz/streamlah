@@ -37,7 +37,8 @@ fun TrackersPage(nav: Nav) {
         said = null; job?.cancel()
         job = scope.launch {
             val wrong = if (x.page) { if (store.platform.canSignIn) t.byPage(x) else tr("{1} can't be signed in to on this device yet", x.label) } else t.byCode(x) { invite = it }
-            said = wrong?.let(::bad) ?: good(tr("{1} is on. What you watch from now on is told there", x.label))
+            // Signed in after all (what went wrong came after): it is said as on, never as failing beside Connected.
+            said = wrong?.takeIf { x !in t.logins }?.let(::bad) ?: good(tr("{1} is on. What you watch from now on is told there", x.label))
             invite = null; job = null; nav.closedSheet++
         }
     }
@@ -114,6 +115,7 @@ internal fun Fact(sign: String, text: String, modifier: Modifier = Modifier) =
         Txt(text, LocalType.current.small.copy(fontWeight = androidx.compose.ui.text.font.FontWeight.Normal, lineHeight = 17.sp), Modifier.weight(1f), 5)
     }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun BoxScope.InvitePanel(name: String, v: Invite, onClose: () -> Unit) {
     val store = LocalStore.current; val type = LocalType.current; val wide = LocalWide.current
@@ -121,17 +123,23 @@ private fun BoxScope.InvitePanel(name: String, v: Invite, onClose: () -> Unit) {
     LaunchedEffect(Unit) { first.take() }
     store.platform.BackHandler(true, onClose)
     Box(Modifier.fillMaxSize().background(Color(0xB3000000)).clickable(null, null) { onClose() }.focusProperties { canFocus = false })
-    Row(Modifier.align(Alignment.Center).padding(16.dp).widthIn(max = 640.dp).background(Ink.panel, RoundedCornerShape(26.dp)).padding(28.dp).keepsFocus(), Arrangement.spacedBy(28.dp), Alignment.CenterVertically) {
+    // Where there is a clipboard (not on a television), the code copies: by its button, or by a touch on the code itself.
+    val copies = !store.platform.isTv
+    var copied by remember(v.code) { mutableStateOf(false) }
+    fun copy() { if (store.platform.copy(v.code)) copied = true else store.notice = tr("It couldn't be copied") }
+    // A touch on the panel stays on it: only the dark around it closes it.
+    Row(Modifier.align(Alignment.Center).padding(16.dp).widthIn(max = 640.dp).background(Ink.panel, RoundedCornerShape(26.dp)).focusProperties { canFocus = false }.clickable(null, null) {}.padding(28.dp).keepsFocus(), Arrangement.spacedBy(28.dp), Alignment.CenterVertically) {
         if (wide || store.platform.isTv) QrPicture(v.page, 184.dp)
         Column(Modifier.weight(1f, fill = false), Arrangement.spacedBy(10.dp)) {
             Txt(tr("Sign in to {1}", name), type.title)
             Txt(tr("Scan this with a phone, or open {1}, and enter", v.page.removePrefix("https://").removePrefix("www.")), type.small, maxLines = 3)
-            Txt(v.code, type.hero.copy(color = Ink.pandan, textAlign = TextAlign.Start))
-            Row(Modifier.padding(top = 8.dp), Arrangement.spacedBy(10.dp), Alignment.CenterVertically) {
+            Txt(v.code, type.hero.copy(color = Ink.pandan, textAlign = TextAlign.Start), if (copies) Modifier.focusProperties { canFocus = false }.clickable(null, null) { copy() } else Modifier)
+            FlowRow(Modifier.padding(top = 8.dp), Arrangement.spacedBy(10.dp), Arrangement.spacedBy(10.dp)) {
                 Button(tr("Close"), look = Look.Primary, modifier = Modifier.focusRequester(first), onClick = onClose)
-                if (!store.platform.isTv) Button(tr("Open the page")) { store.platform.openPage(v.page) }
-                Txt(tr("Waiting for you"), type.small)
+                if (copies) Button(tr("Copy code"), Icons.copy) { copy() }
+                if (copies) Button(tr("Open the page")) { store.platform.openPage(v.page) }
             }
+            Txt(if (copied) tr("Code copied") else tr("Waiting for you"), type.small)
         }
     }
 }

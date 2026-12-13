@@ -4,6 +4,8 @@ import android.content.Context
 import android.os.Build
 import dalvik.system.BaseDexClassLoader
 import dev.akash.cs3engine.host.HostHooks
+import dev.akash.cs3engine.host.PageRequest
+import dev.akash.cs3engine.host.WebClearance
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runInterruptible
 import java.io.File
@@ -72,8 +74,16 @@ class MangaRuntime private constructor(private val host: Any) {
 
 /** What the host asks of the app, in Java's own types: it has its own Kotlin coroutines and OkHttp. */
 private fun hooks(version: String): Map<String, Any> = mapOf(
-    "solve" to java.util.function.Function<String, Map<String, String>?> { url ->
-        HostHooks.webView?.solveCloudflare(url)?.let { c -> c.cookies + ("\u0000agent" to c.userAgent) }
+    // The clearance a request just failed with is named, so the browser solves again rather than hand it back.
+    "solve" to java.util.function.BiFunction<String, Map<String, String>?, Map<String, String>?> { url, failed ->
+        HostHooks.webView?.solveCloudflare(url, failed?.takeIf { it.isNotEmpty() }?.let { WebClearance(it, "") })
+            ?.let { c -> c.cookies + ("\u0000agent" to c.userAgent) + ("\u0000earned" to c.earned.toString()) }
+    },
+    // From inside one of the site's pages, for a site that lets only its browser through.
+    "fetch" to java.util.function.Function<Map<String, Any?>, Map<String, Any?>?> { r ->
+        @Suppress("UNCHECKED_CAST")
+        HostHooks.webView?.fetchInPage(PageRequest(r["url"] as String, r["method"] as String, r["headers"] as Map<String, String>, r["body"] as String?))
+            ?.let { a -> mapOf("status" to a.status, "url" to a.url, "headers" to a.headers, "body" to a.body) }
     },
     "dns" to java.util.function.Function<String, List<java.net.InetAddress>> { host -> HostHooks.dns.lookup(host) },
     "agent" to java.util.function.Supplier<String?> { HostHooks.browserAgent() },

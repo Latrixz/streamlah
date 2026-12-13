@@ -182,13 +182,15 @@ class FriendsTest {
         fun a(s: String, c: Int = 200) = Answer(c, s.encodeToByteArray())
         /** Who wears Founder and Moderator (GET /v1/support/team). */
         val team = HashMap<String, String>()
+        /** Frames given by hand (GET /v1/support/team's "given"). */
+        val given = HashMap<String, List<String>>()
         fun answer(url: String, h: Map<String, String>, text: String?): Answer {
             if (down) throw java.io.IOException("down")
             val path = url.substringAfter("workers.dev")
             if (text == null) {
                 path.removePrefix("/v1/friends/handle/").takeIf { it != path }?.let { x -> val k = handles[x]; return a(if (k == null && x in held) """{"state":"taken"}""" else if (k == null) """{"state":"free"}""" else """{"state":"found","handle":"$x","key":"$k","since":1}""") }
                 path.removePrefix("/v1/friends/code/").takeIf { it != path }?.let { c -> val k = codes[c] ?: return a("{}", 404); return a("""{"key":"$k","handle":${handles.entries.firstOrNull { it.value == k }?.key?.let { "\"$it\"" } ?: "null"}}""") }
-                if (path == "/v1/support/team") return a(buildJsonObject { put("team", buildJsonObject { for ((k, v) in team) put(k, v) }) }.toString())
+                if (path == "/v1/support/team") return a(buildJsonObject { put("team", buildJsonObject { for ((k, v) in team) put(k, v) }); put("given", buildJsonObject { for ((k, v) in given) put(k, JsonArray(v.map { JsonPrimitive(it) })) }) }.toString())
                 return a("{}", 404)
             }
             val b = Json.parseToJsonElement(text).jsonObject; val key = b.text("key")!!
@@ -252,6 +254,24 @@ class FriendsTest {
         // Off the list: it goes, and comes off.
         server.team.remove(me.key); amy.frames.tips(now = true); amy.frames.earn()
         assertNull(amy.frames.look().shownFrame); assertFalse("founder" in amy.frames.look().earned)
+    }
+
+    /** A frame given by hand (a season's, out of its season): got as the server's list says, kept once got, worn only when
+     * chosen; a team frame or one there isn't can't be given that way. */
+    @Test fun given() = runBlocking<Unit> {
+        val server = Server(); val (amy, _) = person(server, "Amy")
+        val me = amy.friends.identity(make = true)!!
+        amy.frames.tips(now = true); amy.frames.earn()
+        assertFalse("sakura" in amy.frames.look().earned)
+        server.given[me.key] = listOf("sakura", "founder", "nosuch"); server.given["SOMEONE"] = listOf("christmas")
+        amy.frames.tips(now = true); amy.frames.earn()
+        val l = amy.frames.look()
+        assertTrue("sakura" in l.earned); assertFalse("christmas" in l.earned, "another's")
+        assertFalse("founder" in l.earned, "not a team frame"); assertFalse("nosuch" in l.earned)
+        assertNotEquals("sakura", l.shownFrame, "not put on by itself"); assertTrue(amy.frames.untold.any { it.id == "sakura" }, "said as got")
+        // Taken off the list: still got.
+        server.given.clear(); amy.frames.tips(now = true); amy.frames.earn()
+        assertTrue("sakura" in amy.frames.look().earned)
     }
 
     /** Said only in a profile: at Who's watching, a planned party starting and a friend's notice wait until it is entered. */

@@ -32,7 +32,7 @@ class TrailersTest {
         val real = DesktopPlatform(File("/tmp/none"), File("/tmp/none"), scope)
         return object : Platform by real {
             @Composable override fun rememberPreview(): Player? = quiet
-            @Composable override fun Video(player: Player, modifier: Modifier) { Box(modifier.background(Brush.linearGradient(listOf(Color(0xFF38506B), Color(0xFFC0884F), Color(0xFF1B2A38))))) }
+            @Composable override fun Video(player: Player, modifier: Modifier, zoom: Zoom) { Box(modifier.background(Brush.linearGradient(listOf(Color(0xFF38506B), Color(0xFFC0884F), Color(0xFF1B2A38))))) }
             override suspend fun read(name: String): String? = files[name]
             override suspend fun write(name: String, text: String) { files[name] = text }
             override suspend fun fetch(url: String): String { asked += url; throw java.io.IOException("HTTP 404") }

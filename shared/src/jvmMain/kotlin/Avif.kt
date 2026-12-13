@@ -42,7 +42,7 @@ private fun fill(iw: Int, ih: Int, w: Int?, h: Int?): Pair<Int, Int> {
 }
 
 /** A Mac's own reading of pictures, from macOS 13 for these. */
-private object ApplePictures {
+internal object ApplePictures {
     @Structure.FieldOrder("x", "y", "w", "h") class Rect(@JvmField var x: Double = 0.0, @JvmField var y: Double = 0.0, @JvmField var w: Double = 0.0, @JvmField var h: Double = 0.0) : Structure(), Structure.ByValue
     private fun lib(n: String) = NativeLibrary.getInstance("/System/Library/Frameworks/$n.framework/$n")
     private val mac = System.getProperty("streamlah.noapple") == null && System.getProperty("os.name").startsWith("Mac")

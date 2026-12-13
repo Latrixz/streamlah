@@ -187,7 +187,8 @@ fun BoxScope.SheetPanel(sheet: Sheet, nav: Nav, slide: Modifier) {
         // Filters beside the title, where the switch beneath can't push it out of sight. While streams are asked for, in its
         // place, dimmed: nothing moves when it can be used.
         // Its picture and its buttons scroll together: on a low window (a phone on its side) the last ones are still reached.
-        sheet.watched?.let { Column(Modifier.weight(1f, fill = false).verticalScroll(androidx.compose.foundation.rememberScrollState())) { WatchedHead(it, sheet.title, sheet.note); answers() } }
+        // Room at its foot for the last button's ring, which is drawn outside it: the scroll cuts off what passes its edge.
+        sheet.watched?.let { Column(Modifier.weight(1f, fill = false).verticalScroll(androidx.compose.foundation.rememberScrollState()).padding(bottom = 12.dp)) { WatchedHead(it, sheet.title, sheet.note); answers() } }
         if (sheet.watched == null) Row(Modifier.fillMaxWidth().padding(horizontal = 24.dp), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
             Txt(sheet.title, type.title, Modifier.weight(1f), maxLines = 3)
             if (barred) FiltersKey(pick) { filtering = true }

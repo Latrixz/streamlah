@@ -2,8 +2,19 @@ package com.streamlah
 
 enum class Failure { Decode, Other }
 
-/** What a stream's server says before it is played. [Page]: a web page, where a video should be. */
-enum class Reach(val word: String) { Asking("Checking"), Yes("Reachable"), No("No answer"), Gone("Gone"), Page("Not a video"); val label get() = tr(word) }
+/**
+ * What a stream's server says before it is played. [Page]: a web page, where a video should be. [Slow]: nothing yet after
+ * [REACH_SLOW_MS], as a resolver that works out the file first (one that takes 7 to 12 s, then plays) does; it may still answer.
+ * [No]: refused, not found, or an error.
+ */
+enum class Reach(val word: String) { Asking("Checking"), Yes("Reachable"), Slow("Slow to answer"), No("No answer"), Gone("Gone"), Page("Not a video"); val label get() = tr(word) }
+
+/** After this long without an answer a stream's server is [Reach.Slow]: as long as the check waited before, so streams give way as soon as they did. */
+const val REACH_SLOW_MS = 7_000L
+/** How long a stream's server is asked in all: a slow one that answers by then is shown [Reach.Yes], and may be come back to ([comeBack]). */
+const val REACH_MS = 20_000L
+/** How long one given up on for its slowness, whose server answered after all, is given when it is come back to: enough for a resolver and its first bytes. */
+const val COMEBACK_MS = 30_000L
 fun reachOf(code: Int, kind: String?): Reach = when {
     code in 200..299 -> if (kind?.startsWith("text/html", true) == true) Reach.Page else Reach.Yes
     // Past the end of a small playlist: it is there.
@@ -17,17 +28,29 @@ fun reachOf(code: Int, kind: String?): Reach = when {
  * is gone or gave a page, and nothing has come ([answered]: a length or bytes in hand): after 8 s. Nothing at all has come while
  * another stream's server is known to answer ([othersAnswer]): after 10 s, as a source with many links (4KHDHub's, MoviesDrive's) has
  * many that answer but never send, and the next is likely to play. Otherwise after 90 s, as a slow proxy's playlists
- * come one at a time and can take most of a minute. Where the person set a time for each stream ([limitMs], over 0), one that has
- * sent nothing by then gives way, whatever else is known.
+ * come one at a time and can take most of a minute. Where the person set a time for each stream ([limitMs], over 0), what its server
+ * says leads, as a person found 1 s passed over streams that played a moment later and 10 s waited on servers known to be down:
+ * one whose server doesn't answer, is gone or gave a page gives way at once (a second, or the time set if shorter); one whose
+ * server answers is given at least 5 s to start (10 s was found long); one not yet known about, the time set.
  */
 fun giveUp(waitedMs: Long, answered: Boolean, own: Reach?, othersAnswer: Boolean, limitMs: Long = 0): Boolean = when {
     waitedMs >= 90_000 -> true
     answered -> false
-    limitMs > 0 -> waitedMs >= limitMs
-    own == Reach.No || own == Reach.Gone || own == Reach.Page -> waitedMs >= 8_000
+    limitMs > 0 -> waitedMs >= when (own) { Reach.Slow, Reach.No, Reach.Gone, Reach.Page -> minOf(limitMs, 1_000); Reach.Yes -> maxOf(limitMs, 5_000); else -> limitMs }
+    own == Reach.Slow || own == Reach.No || own == Reach.Gone || own == Reach.Page -> waitedMs >= 8_000
     othersAnswer -> waitedMs >= 10_000
     else -> false
 }
+
+/**
+ * After a stream failed: one given up on earlier for its slowness ([slow], not yet come back to: not in [patient]) whose server has
+ * since answered ([Reach.Yes]), to try next with [COMEBACK_MS], before the streams not yet tried, as a person found a resolver's
+ * links (8 to 12 s before they answer) passed over, marked as not answering, then playing when tapped. Null where there is none.
+ */
+fun comeBack(slow: Set<Int>, patient: Set<Int>, reach: Map<Int, Reach>, now: Int): Int? = slow.firstOrNull { it != now && it !in patient && reach[it] == Reach.Yes }
+
+/** One come back to after its server answered ([comeBack]): given [COMEBACK_MS] to start, or 90 s once bytes have come. */
+fun giveUpAgain(waitedMs: Long, answered: Boolean): Boolean = waitedMs >= if (answered) 90_000 else COMEBACK_MS
 
 /** One way to play: a stream, and whether the processor decodes it instead of the video chip. */
 data class Attempt(val stream: Int, val software: Boolean)

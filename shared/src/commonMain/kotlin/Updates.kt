@@ -8,7 +8,12 @@ import kotlinx.serialization.json.*
 enum class UpdateStep { Idle, Down, Ready, Asked, Failed }
 
 /** A newer version on GitHub: its file for this device, if it can put that in place itself. */
-@Immutable data class Release(val version: String, val notes: String, val page: String, val url: String?, /** Its file's size in bytes; -1 where it isn't known. */ val size: Long = -1L)
+@Immutable data class Release(val version: String, val notes: String, val page: String, val url: String?, /** Its file's size in bytes; -1 where it isn't known. */ val size: Long = -1L, /** GitHub's copy of it, where [url] is StreamLah's own and it fails. */ val github: String? = null)
+
+/** A release's file at StreamLah's downloads, for GitHub's [github] address of it; null when it isn't a plain release file. */
+fun mirrored(tag: String, name: String, github: String): String? =
+    if (github == "https://github.com/$APP_REPO/releases/download/$tag/$name" && Regex("""v\d+\.\d+\.\d+(-[0-9A-Za-z.]+)?""").matches(tag) && Regex("""[0-9A-Za-z][0-9A-Za-z._-]*""").matches(name) && ".." !in name)
+        "$DOWNLOADS/$tag/$name" else null
 
 /** "0.9.0-beta.2" after "0.9.0-beta.1", "0.9.0" after both. */
 fun newerVersion(a: String, b: String): Boolean {
@@ -67,7 +72,10 @@ class Updates(private val store: Store, private val platform: Platform, private 
             val (v, o) = best
             val files = o["assets"]?.jsonArray.orEmpty().mapNotNull { x -> x.jsonObject.let { (it["name"]?.jsonPrimitive?.contentOrNull ?: return@mapNotNull null) to ((it["browser_download_url"]?.jsonPrimitive?.contentOrNull ?: return@mapNotNull null) to (it["size"]?.jsonPrimitive?.longOrNull ?: -1L)) } }.toMap()
             val mine = platform.updateFile(files.keys.toList())
-            val r = Release(v, o["body"]?.jsonPrimitive?.contentOrNull.orEmpty(), o["html_url"]?.jsonPrimitive?.contentOrNull ?: "https://github.com/$APP_REPO/releases", mine?.let { files[it]?.first }, mine?.let { files[it]?.second } ?: -1L)
+            val github = mine?.let { files[it]?.first }
+            // From StreamLah's own downloads, GitHub's copy only where they fail; a test's own releases (updatesFrom) as they say.
+            val own = if (platform.updatesFrom == null && mine != null && github != null) o["tag_name"]?.jsonPrimitive?.contentOrNull?.let { mirrored(it, mine, github) } else null
+            val r = Release(v, o["body"]?.jsonPrimitive?.contentOrNull.orEmpty(), o["html_url"]?.jsonPrimitive?.contentOrNull ?: "https://github.com/$APP_REPO/releases", own ?: github, mine?.let { files[it]?.second } ?: -1L, github.takeIf { own != null })
             found = r; said = tr("StreamLah {1} is out", v)
             return r
         } catch (e: CancellationException) { throw e } catch (_: Throwable) { said = tr("GitHub can't be reached"); return null } finally { checking = false }
@@ -82,9 +90,10 @@ class Updates(private val store: Store, private val platform: Platform, private 
             val me = coroutineContext.job
             // Told from the download's own thread, many times a second: the screen hears of it a few times a second, its speed each second.
             var shownAt = 0L; var spedAt = platform.now(); var spedGot = 0L
-            val error = try {
-                platform.update(url, { g, w ->
+            var came = false
+            suspend fun from(url: String) = platform.update(url, { g, w ->
                     me.ensureActive()
+                    if (g > 0) came = true
                     val now = platform.now()
                     if (now - shownAt >= 150 || g == w) { shownAt = now; scope.launch { if (me.isActive) { got = g; whole = w } } }
                     if (now - spedAt >= 1000) {
@@ -92,7 +101,10 @@ class Updates(private val store: Store, private val platform: Platform, private 
                         scope.launch { if (me.isActive) speed = if (speed == 0L) s else (speed * 2 + s) / 3 }
                     }
                 }) { scope.launch { if (me.isActive) step = UpdateStep.Ready } }
-            } catch (e: CancellationException) { throw e } catch (_: Throwable) { tr("The update didn't download") }
+            suspend fun tried(url: String) = try { from(url) } catch (e: CancellationException) { throw e } catch (_: Throwable) { tr("The update didn't download") }
+            var error = tried(url)
+            // StreamLah's own downloads unreachable or refusing before a byte came: GitHub's copy, as before them.
+            if (error == tr("The update didn't download") && r.github != null && !came) error = tried(r.github)
             if (error == null && platform.updateAsks) { step = UpdateStep.Asked; said = tr("StreamLah {1} is out", r.version); return@launch }
             if (error == null) return@launch // The app closes and opens again as the new one.
             failed = if (error != tr("The update didn't download")) error

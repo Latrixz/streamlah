@@ -25,6 +25,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
@@ -75,7 +76,8 @@ fun ReaderScreen(r: Screen.Read, nav: Nav) {
         if (!r.partial) return@LaunchedEffect
         val d = try { store.details(r.title) } catch (e: CancellationException) { throw e } catch (_: Throwable) { null } ?: return@LaunchedEffect
         val at = d.episodes.indexOfFirst { it.data == chapter.data }.takeIf { it >= 0 } ?: d.episodes.indexOfFirst { it.number != null && it.number == chapter.number }
-        if (at >= 0) { r.chapters = d.episodes; r.index = at }
+        // Where its chapters are from more than one group, it goes on with this one's.
+        if (at >= 0) { val e = d.episodes[at]; val line = if (e.dub == null) d.episodes else d.episodes.filter { it.dub == e.dub }; r.chapters = line; r.index = line.indexOf(e) }
     }
     var pages by remember(chapter.data) { mutableStateOf<List<MangaPage>?>(null) }
     var error by remember(chapter.data) { mutableStateOf<String?>(null) }
@@ -146,8 +148,14 @@ fun ReaderScreen(r: Screen.Read, nav: Nav) {
         dim = if (look.light < 0 || set) 0f else (1f - look.light / 100f).coerceAtMost(.85f)
         onDispose { store.platform.brightness(null) }
     }
-    // Pictures as files, the ones ahead asked for first.
-    val files = remember(chapter.data) { mutableStateMapOf<Int, String>() }
+    // Translated as read, where the person asked (and this device reads words off pictures): into which language.
+    val into = if (store.prefs.mangaTranslate && store.platform.readsPictures) translateTarget(store.prefs) else null
+    // By whom: Google, or the person's own AI (another chosen, the pages are asked for again, as it translates them).
+    val by = ownAiOf(store.prefs, store.saved.keys)
+    val spoken = store.source(r.title.source)?.lang
+    // Pictures as files, the ones ahead asked for first: each shown as it comes, then translated in its place.
+    val files = remember(chapter.data, into, by) { mutableStateMapOf<Int, String>() }
+    var untranslated by remember(chapter.data, into, by) { mutableStateOf(false) }
     // Each page's width over its height, once drawn: a page that comes back into sight keeps its room, so the strip
     // doesn't jump under the finger as one scrolls back up.
     val shapes = remember(chapter.data) { mutableStateMapOf<String, Float>() }
@@ -159,13 +167,23 @@ fun ReaderScreen(r: Screen.Read, nav: Nav) {
         if (files.containsKey(i)) return
         failed.remove(i); files[i] = ""
         scope.launch {
-            try { val f = room.withPermit { store.mangaImage(r.title, p) }; files[i] = f }
-            catch (e: CancellationException) { files.remove(i); throw e } catch (t: Throwable) { files.remove(i); failed[i] = t.message ?: tr("This page could not be loaded") }
+            try {
+                val f = room.withPermit { store.mangaImage(r.title, p) }
+                val done = into?.let { translatedFile(f, it) }?.takeIf { pageDims(it) != null }
+                files[i] = done ?: f
+                if (into != null && done == null) {
+                    val t = translatePage(store.platform, f, into, spoken)
+                    if (t != null) files[i] = t
+                    else if (!untranslated) { untranslated = true; store.notice = tr("Some pages couldn't be translated") }
+                }
+            }
+            catch (e: CancellationException) { if (files[i].isNullOrEmpty()) files.remove(i); throw e } catch (t: Throwable) { files.remove(i); failed[i] = t.message ?: tr("This page could not be loaded") }
         }
     }
-    LaunchedEffect(pages, at) { if (pages != null) for (i in at until at + 5) want(i) }
+    // Translation turned on or off: the pages in sight asked for again, as they are now to be.
+    LaunchedEffect(pages, at, into, by) { if (pages != null) for (i in (at - 1).coerceAtLeast(0) until at + 5) want(i) }
     // Asked for: the whole chapter as it opens, from where it is read on, then those before.
-    LaunchedEffect(pages, look.loadAll) { val all = pages; if (all != null && look.loadAll) for (i in (at until all.size) + (0 until at)) want(i) }
+    LaunchedEffect(pages, look.loadAll, into, by) { val all = pages; if (all != null && look.loadAll) for (i in (at until all.size) + (0 until at)) want(i) }
     // As the person chose for this title, else as its kind is read.
     val guessed = readingFor(store.known(r.title)?.tags.orEmpty(), store.source(r.title.source)?.lang)
     val chosen = store.prefs.readingOf[r.title.key] ?: guessed
@@ -200,10 +218,22 @@ fun ReaderScreen(r: Screen.Read, nav: Nav) {
     val ground = groundOf(look.ground, Ink.base); val ink = inkOn(ground)
     val crops = remember { mutableStateMapOf<String, Crop>() }
     val pageLook = remember(ground, look.filter, look.crop) { PageLook(ground, ink, filterOf(look.filter), look.crop, crops) }
+    // A remote's way onto the bars: OK shows them with the focus on them, its arrows going from key to key and OK pressing one;
+    // Back hides them, and the arrows turn pages again.
+    var topIn by remember { mutableStateOf(false) }; var bottomIn by remember { mutableStateOf(false) }
+    val barFirst = remember { FocusRequester() }
+    var toBar by remember { mutableIntStateOf(0) }
+    LaunchedEffect(toBar) { if (toBar > 0 && shown) barFirst.take() }
+    LaunchedEffect(shown) { if (!shown && store.platform.keyed) focus.take() }
     Box(Modifier.fillMaxSize().background(ground).drawWithContent { drawContent(); if (dim > 0f) drawRect(Color.Black.copy(alpha = dim)) }
         .onSizeChanged { wide = it.width > it.height }.focusRequester(focus).focusable().onPreviewKeyEvent { k ->
         // The panel's own keys, while it is open.
         if (panel) return@onPreviewKeyEvent false
+        if (shown && (topIn || bottomIn)) {
+            if (k.key != Key.Back && k.key != Key.Escape) return@onPreviewKeyEvent false
+            if (k.type == KeyEventType.KeyDown) shown = false
+            return@onPreviewKeyEvent true
+        }
         // Volume keys turn pages where the person asked: down the next, up the one before (or the other way round).
         if (k.key == Key.VolumeUp || k.key == Key.VolumeDown) {
             if (!look.volumeKeys || !store.platform.volumeKeys) return@onPreviewKeyEvent false
@@ -213,7 +243,7 @@ fun ReaderScreen(r: Screen.Read, nav: Nav) {
         if (k.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
         // A remote's menu key: the settings, as its arrows turn pages.
         if (k.key == Key.Menu) { panel = true; return@onPreviewKeyEvent true }
-        if (k.isOk) { shown = !shown; true } else keys.value?.invoke(k.key) == true
+        if (k.isOk) { shown = !shown; if (shown && store.platform.keyed) toBar++; true } else keys.value?.invoke(k.key) == true
     }) {
         val list = pages
         val stop = { auto = false }
@@ -249,10 +279,10 @@ fun ReaderScreen(r: Screen.Read, nav: Nav) {
         if (!shown && !panel && look.pageNumber && count > 0) Txt("${minOf(at + 1, count)} / $count", type.small.copy(color = Color.White),
             Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = 6.dp).background(Color(0x99000000), RoundedCornerShape(10.dp)).padding(horizontal = 10.dp, vertical = 3.dp))
         if (shown) {
-            Row(Modifier.fillMaxWidth().background(Color(0xCC000000)).clearOfTop().padding(horizontal = 16.dp, vertical = 10.dp), Arrangement.spacedBy(14.dp), Alignment.CenterVertically) {
+            Row(Modifier.fillMaxWidth().onFocusChanged { topIn = it.hasFocus }.background(Color(0xCC000000)).clearOfTop().padding(horizontal = 16.dp, vertical = 10.dp), Arrangement.spacedBy(14.dp), Alignment.CenterVertically) {
                 BackKey(nav)
                 // The chapter's name opens the list of them, to go to any.
-                Box(Modifier.weight(1f)) { Row(Modifier.pressable(10.dp) {
+                Box(Modifier.weight(1f)) { Row(Modifier.focusRequester(barFirst).pressable(10.dp) {
                     chapters()
                 }.padding(horizontal = 6.dp, vertical = 2.dp), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
                     Column(Modifier.weight(1f, fill = false)) {
@@ -264,6 +294,8 @@ fun ReaderScreen(r: Screen.Read, nav: Nav) {
                 // The chapter's (or the title's) own page on the source's site, where its comments are.
                 // The chapters to go to, plainly: the name beside opens them too.
                 if (r.chapters.size > 1) PlayerKey(Icons.book, tr("Chapters"), 40, Color.White) { chapters() }
+                // Translated as read (lit while it is), where this device reads words off pictures.
+                if (store.platform.readsPictures) PlayerKey(PlayerIcons.translate, tr("Translate"), 40, if (store.prefs.mangaTranslate) Ink.pandan else Color.White) { turnTranslate(store, nav, true) }
                 PlayerKey(Icons.globe, tr("Open in the browser"), 40, Color.White) { openOnSite(store, nav, scope, r.title, chapter) }
             }
             Column(Modifier.align(Alignment.BottomCenter).fillMaxWidth()) {
@@ -276,7 +308,7 @@ fun ReaderScreen(r: Screen.Read, nav: Nav) {
                         Txt(if (other && label != null) tr("Back to {1}, page {2}", label, b.page + 1) else tr("Back to page {1}", b.page + 1), type.small.copy(color = Color.White))
                     }
                 }
-                Column(Modifier.fillMaxWidth().background(Color(0xCC000000)).navigationBarsPadding().padding(horizontal = 16.dp, vertical = 10.dp), Arrangement.spacedBy(2.dp)) {
+                Column(Modifier.fillMaxWidth().onFocusChanged { bottomIn = it.hasFocus }.background(Color(0xCC000000)).navigationBarsPadding().padding(horizontal = 16.dp, vertical = 10.dp), Arrangement.spacedBy(2.dp)) {
                     // Dragged or tapped along, it goes to that page; for manga read from the right, it fills from the right.
                     if (count > 1) PageBar(at, count, mode == Reading.Right, held, Modifier.fillMaxWidth().padding(horizontal = 8.dp), ::toPage)
                     Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(10.dp), Alignment.CenterVertically) {

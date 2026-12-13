@@ -41,14 +41,50 @@ fun CheckButton(modifier: Modifier = Modifier, again: () -> Unit) {
 /** Whether a source's failure asks for its site in a web view first (Mihon's extensions say so in their words). */
 fun wantsSite(error: String?) = error != null && Regex("web ?view", RegexOption.IGNORE_CASE).containsMatchIn(error)
 
-/** Where a manga or anime source asked to be opened in a web view: its page ([t]'s, else the site's) to the person, then [again]. */
+/**
+ * Whether [t]'s page on its source's site can be opened in the app's own browser ([visitSite]): a Mihon or Aniyomi
+ * source's, as its extension names it, or a CloudStream one's from the title; not where it has none or this device no browser.
+ */
+fun Store.visitable(t: Title?): Boolean {
+    val source = t?.let { source(it.source) } ?: return false
+    if (!platform.visits) return false
+    return source.manga != null || (source.addon == null && source.server == null && !source.sky && !source.novel && sitePage(t) != null)
+}
+
+/**
+ * [t]'s page on its source's site ([page], else its own), in the app's own browser (as Mihon's and CloudStream's Open in WebView), until the
+ * person closes it: what the site's check gave them (Cloudflare's, a site's own) then goes with the source's requests,
+ * and a page that wouldn't load may load. True once they have been there.
+ */
+suspend fun Store.visitSite(t: Title, page: String? = null): Boolean {
+    val source = source(t.source) ?: return false
+    if (source.manga != null) return openSite(source, t)
+    val url = page ?: sitePage(t) ?: return false
+    val agent = source.headers?.entries?.firstOrNull { it.key.equals("User-Agent", true) }?.value
+    return platform.visit(url, agent) != null
+}
+
+/** Where a source's page failed: its site in the app's own browser ([visitSite]), then [again]. First where its extension asked for that (Mihon's say so). */
 @Composable
 fun SiteButton(error: String?, sourceId: String?, t: Title?, modifier: Modifier = Modifier, look: Look = Look.Primary, again: () -> Unit) {
     val store = LocalStore.current
-    val source = sourceId?.let { store.source(it) }?.takeIf { it.manga != null } ?: return
-    if (!wantsSite(error)) return
+    if (error == null) return
+    val source = sourceId?.let { store.source(it) } ?: return
+    // A manga source's own site, where it has no title yet (Home), is named by its extension.
+    val title = t ?: if (source.manga != null) null else return
+    if (title != null && !store.visitable(title)) return
+    if (title == null && !store.platform.visits) return
     val scope = rememberCoroutineScope()
-    Button(tr("Open in the browser"), Icons.globe, look, modifier) { scope.launch { if (store.openSite(source, t)) again() } }
+    Button(tr("Open the site in the app"), Icons.globe, if (wantsSite(error)) look else Look.Plain, modifier) { scope.launch { if (if (title != null) store.visitSite(title) else store.openSite(source, null)) again() } }
+}
+
+/** A title's page on its site, to the person: in the app's own browser (its check's cookies kept for the source), or the device's. */
+fun Nav.openSite(store: Store, scope: kotlinx.coroutines.CoroutineScope, t: Title, web: String, again: () -> Unit) {
+    if (!store.visitable(t)) return open(store, t.name, web)
+    sheet = Sheet(tr("Open the site"), tr("In the app, a check you pass there counts for the source too"), listOf(
+        tr("In the app") to { scope.launch { if (store.visitSite(t, web)) again() }; Unit },
+        tr("In the browser") to { open(store, t.name, web) },
+    ))
 }
 
 /**

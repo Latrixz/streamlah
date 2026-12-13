@@ -128,7 +128,7 @@ interface Platform {
     /** Runs a Nuvio scraper; its answer as JSON. */
     suspend fun nuvio(polyfill: String, code: String, id: String, settings: String, tmdbKey: String, call: String, timeoutMs: Long): String
     /** Runs one call of a SkyStream plugin ([ScriptRunner.sky]); its answer as JSON. */
-    suspend fun sky(setup: List<String>, code: String, call: String, timeoutMs: Long): String
+    suspend fun sky(setup: List<String>, code: String, call: String, timeoutMs: Long, ask: ScriptAsk? = null): String
     /** A file's bytes, by its whole path; null where it isn't there. */
     suspend fun readBytes(path: String): ByteArray?
     /** The system's own signs, dark on a [light] screen, or not there at all. */
@@ -138,12 +138,24 @@ interface Platform {
     suspend fun openCheck(check: Check): Boolean
     /** [url]'s page to the person, as an extension's web view with [agent] would load it, until they close it: its cookies then; null where there is no browser. */
     suspend fun visit(url: String, agent: String?): Map<String, String>? = null
+    /** It has a browser of its own to show a site's page in ([visit]), as where one signs in. */
+    val visits: Boolean get() = canSignIn
     /** A check drawn in StreamLah's own window while the person answers it (a Mac's). */
     val inside: PageInside? get() = null
     /** The person waits on what the sources find (a video opening), or no longer does: a site's check is shown to them only meanwhile. */
     fun personWaits(on: Boolean) {}
+    /** The words on a picture (a manga page), read on this device, [lang] the source's ("ko"): null where it can't read them. */
+    suspend fun pageWords(path: String, lang: String?): List<PageWords>? = null
+    /** [path] with each of [words] covered over and what it [said] in another language lettered in its place, written to [out] as JPEG: false where it couldn't be. */
+    suspend fun letterPage(path: String, out: String, words: List<PageWords>, said: List<String>): Boolean = false
+    /** The picture at [path] in grey, for vertical writing to be found on it ([verticalColumns]); null where it can't be read. */
+    suspend fun pageGrey(path: String): Grey? = null
+    /** Words can be read off pictures here: a manga's pages can be translated. */
+    val readsPictures: Boolean get() = false
     /** Asks, with [body] as JSON where there is one. Any answer is an answer. */
     suspend fun send(url: String, headers: Map<String, String>, body: String?, method: String? = null): Answer
+    /** As [send], posted, waiting as long as two minutes for its answer: a person's own AI, thinking on their own computer. */
+    suspend fun sendLong(url: String, headers: Map<String, String>, body: String): Answer = send(url, headers, body, "POST")
     fun socket(url: String, onText: (String) -> Unit, onEnd: (code: Int) -> Unit): Socket
     /** Kept where other apps can't read it. */
     suspend fun secret(name: String): String?
@@ -229,7 +241,8 @@ interface Platform {
     suspend fun torrentServer(): TorrentServer? = null
     /** Whether a stream's server answers with something to play: a few bytes are asked for. */
     suspend fun reach(stream: Stream): Reach
-    @Composable fun Video(player: Player, modifier: Modifier)
+    /** [zoom]: the picture made larger by hand, where it plays. */
+    @Composable fun Video(player: Player, modifier: Modifier, zoom: Zoom = Zoom())
     /** Of this device's players, the one the person sees: picture in picture and the sound are its. */
     fun lead(player: Player) {}
     /** The TVs on this Wi-Fi a video can be cast to; null where this device can't cast. */
@@ -253,6 +266,8 @@ interface Platform {
     suspend fun joinSaved(path: String, name: String): String? = null
     /** The files in [dir], their paths. */
     suspend fun filesIn(dir: String): List<String> = emptyList()
+    /** Where a page's picture read online is kept a while (a Mangayomi source's): [name] in a folder whose oldest go; null where there is none. */
+    fun pagePath(name: String): String? = null
     /** Writes [bytes] to the file at [path] (a private space's extension, opened); throws where it can't. */
     suspend fun writeBytes(path: String, bytes: ByteArray): Unit = throw UnsupportedOperationException()
     /** Where extensions' files are kept; null where it isn't known. */
@@ -310,6 +325,8 @@ interface Player {
     val chosenHeight: Int
     val speed: Float
     fun selectSubtitle(id: String?)
+    /** [s] added to what plays and put on, the video going on as it was: false where this player must open it again for that. */
+    fun addSubtitle(s: Subtitle): Boolean = false
     fun selectAudio(id: String)
     fun selectHeight(height: Int)
     fun changeSpeed(to: Float)
@@ -334,6 +351,17 @@ interface Player {
     suspend fun hearAhead(fromMs: Long, toMs: Long, ear: Ear): Boolean = false
     /** The subtitle shown, as its file's text: where it is one of those given with the stream, or added; null for one inside the stream. */
     suspend fun subtitleFile(): String? = null
+    /** The subtitle shown is one inside the stream, of words (not pictures), that [readAhead] can read: else false. */
+    suspend fun readsInside(): Boolean = false
+    /**
+     * The lines of the subtitle shown (one inside the stream) from [fromMs] to [toMs], read faster than it plays by a quiet player
+     * of its own: null where they can't be. Cancelled, it stops.
+     */
+    suspend fun readAhead(fromMs: Long, toMs: Long): List<Cue>? = null
+    /** The subtitle chosen kept on but not shown ([hidden]), its lines read by [shownLine], or shown again. */
+    fun hideSubtitles(hidden: Boolean) {}
+    /** The line of the subtitle chosen at this moment, shown or [hidden][hideSubtitles], with when it starts and ends; null for none. */
+    suspend fun shownLine(): Cue? = null
     fun release()
 }
 

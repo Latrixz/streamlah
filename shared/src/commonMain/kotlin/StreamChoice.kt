@@ -96,6 +96,9 @@ const val QUALITY_TRY_MS = 20_000L
 /** A quality being tried since [began]: [back], what played before, where it was ([backAt]), the quality chosen then ([was]) and the size it showed ([shown]). */
 class QualityTry(val step: Int, val back: Attempt, val backAt: Long, val was: Int?, val shown: String?, val began: Long)
 
+/** A stream picked in Sources while another played: should it not play, that one comes back where it was ([back], at [backAt]), named [shown]. */
+class StreamTry(val back: Attempt, val backAt: Long, val shown: String, val began: Long)
+
 /**
  * What the player's buttons say of what plays: its quality ("1080p"), the source it is from and whether that is still
  * [loading]; and the dubs of this episode ([dubs], "Sub", "Dub"), [dub] the one playing, which [onDub] turns to another.

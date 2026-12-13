@@ -13,10 +13,13 @@ class MpvLiveTest {
         val opened = CopyOnWriteArrayList<String>()
         /** What it was set to, as mpv 0.41 (iPhone's) keeps it: its shadow colour is its back colour. */
         val props = java.util.concurrent.ConcurrentHashMap<String, String>()
+        /** What it says when asked. */
+        val says = java.util.concurrent.ConcurrentHashMap<String, String>()
+        val commands = CopyOnWriteArrayList<List<String>>()
         override fun option(name: String, value: String) {}
-        override fun get(name: String): String? = null
+        override fun get(name: String): String? = says[name]
         override fun set(name: String, value: String) { props[if (name == "sub-shadow-color") "sub-back-color" else name] = value }
-        override fun command(vararg a: String): Int { if (a.firstOrNull() == "loadfile") opened += a[1]; return 0 }
+        override fun command(vararg a: String): Int { commands += a.toList(); if (a.firstOrNull() == "loadfile") opened += a[1]; return 0 }
         override fun start(onPicture: () -> Unit) = true
         override fun startSound() {}
         override fun wait(seconds: Double) = said.poll((seconds * 1000).toLong(), TimeUnit.MILLISECONDS) ?: MpvCore.Heard(0)
@@ -93,6 +96,62 @@ class MpvLiveTest {
             until("showing") { video.showing }
             assertNull(video.failure)
         } finally { video.release() }
+    }
+
+    /**
+     * A file whose connection is slower than it plays (Google's downloads draw a slow one at random, a user's seek loaded for ever): asked
+     * for again from where it is, on a new connection. Never where the server is this device's own (TorrServer, the relay).
+     */
+    @Test fun aSlowConnectionIsRedialled() {
+        for (url in listOf("https://video-downloads.example/film.mkv", "http://127.0.0.1:8090/stream/film.mkv?play")) {
+            val clock = object : MpvHost by Host { @Volatile var at = 1_000_000L; override fun now() = at }
+            val core = Core(); val video = MpvVideo(clock, core, 64, false)
+            try {
+                video.open(Stream("Film", url, 2160, "VIDEO", emptyMap(), false), emptyList(), 1_500_000, false, 0, emptyList())
+                until("opened") { core.opened.size == 1 }
+                core.said.put(MpvCore.Heard(6)); core.said.put(MpvCore.Heard(21))
+                until("showing") { video.showing }
+                // 1 GB in 1000 seconds: 1 MB/s to play, 0.4 coming, a second ahead, waiting for it.
+                core.says += mapOf("time-pos" to "1500.0", "duration" to "1000.0", "file-size" to "1000000000", "cache-speed" to "400000", "demuxer-cache-time" to "1501.0", "paused-for-cache" to "yes", "pause" to "no", "seeking" to "no")
+                fun redialled() = core.commands.any { it.firstOrNull() == "drop-buffers" }
+                // Under 5 seconds: not yet.
+                repeat(12) { clock.at += 300; Thread.sleep(60) }
+                assertFalse(redialled(), url)
+                repeat(20) { clock.at += 300; Thread.sleep(60) }
+                if (url.contains("127.0.0.1")) { assertFalse(redialled(), url); continue }
+                until("redialled") { redialled() }
+                val i = core.commands.indexOfFirst { it.firstOrNull() == "drop-buffers" }
+                assertEquals(listOf("seek", "1500.0", "absolute+exact"), core.commands.getOrNull(i + 1))
+                // Fast enough again: no more.
+                core.says["cache-speed"] = "15000000"; val n = core.commands.size
+                repeat(25) { clock.at += 300; Thread.sleep(60) }
+                assertTrue(core.commands.drop(n).none { it.firstOrNull() == "drop-buffers" })
+            } finally { video.release() }
+        }
+    }
+
+    /**
+     * Another sound track chosen while a file plays: read again from where it is, as mpv doesn't for a file it holds unseekable (Google's
+     * downloads), and the new sound began only minutes on. Not where the server sends only the whole file: that seek would land minutes on.
+     */
+    @Test fun anotherSoundIsReadFromHere() {
+        for (parts in listOf(true, false)) {
+            val host = object : MpvHost by Host { override suspend fun ranges(url: String, headers: Map<String, String>) = parts }
+            val core = Core(); val video = MpvVideo(host, core, 64, false)
+            try {
+                video.open(Stream("Film", "https://video-downloads.example/film.mkv", 2160, "VIDEO", emptyMap(), false), emptyList(), 0, false, 0, emptyList())
+                until("opened") { core.opened.size == 1 }
+                core.said.put(MpvCore.Heard(6)); core.said.put(MpvCore.Heard(21))
+                until("showing") { video.showing }
+                Thread.sleep(200)
+                core.says += mapOf("time-pos" to "61.5", "seeking" to "no")
+                video.selectAudio("3")
+                until("chosen") { core.props["aid"] == "3" }
+                Thread.sleep(200)
+                val after = core.commands.dropWhile { it.firstOrNull() != "drop-buffers" }
+                if (parts) assertEquals(listOf("seek", "61.5", "absolute+exact"), after.getOrNull(1)) else assertTrue(after.isEmpty(), "no seek where it can't jump")
+            } finally { video.release() }
+        }
     }
 
     @Test fun aRecordingStillFails() {

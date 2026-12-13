@@ -47,6 +47,8 @@ class FramesTest {
         assertEquals(2026, f.firstYear(Season.Christmas))
         // A team frame only as the server's list gives it.
         assertEquals(listOf("founder"), earnedBy(FrameFacts(team = "founder"))); assertEquals(listOf("moderator"), earnedBy(FrameFacts(team = "moderator"))); assertTrue(earnedBy(FrameFacts(team = "admin")).isEmpty())
+        // Given by hand: any frame but a team one.
+        assertEquals(listOf("sakura"), earnedBy(FrameFacts(given = setOf("sakura", "founder", "nosuch"))))
     }
 
     @Test fun twoDevices() {

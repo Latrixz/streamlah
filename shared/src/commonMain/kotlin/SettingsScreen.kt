@@ -20,6 +20,8 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import androidx.compose.foundation.text.input.clearText
@@ -72,12 +74,14 @@ private fun SettingsPanes(nav: Nav) {
     val focus = androidx.compose.ui.platform.LocalFocusManager.current
     // Its line may be out of sight: scrolled to first, so it is there to take the focus.
     fun toList() { out.launch { nav.setting?.let { nav.rowAt[it] }?.let { i -> if (nav.settings.layoutInfo.visibleItemsInfo.none { it.index == i }) nav.settings.scrollToItem((i - 2).coerceAtLeast(0)) }; nav.entry.take() } }
-    fun enter() { nav.paneGo.intValue++ }
+    // The page of the line the focus rests on: built once it has stayed there a moment, not for each line passed (see [PaneWait]).
+    val settle = remember { PaneWait() }
+    fun enter() { settle.now(); nav.paneGo.intValue++ }
     // Back: from a page opened from a page, to that page; from a page, to the list.
     store.platform.BackHandler(nav.inner.isNotEmpty() || inPage) { if (nav.inner.isNotEmpty()) { nav.inner.removeAt(nav.inner.lastIndex); enter() } else toList() }
     fun KeyEvent.toward(page: Boolean) = type == KeyEventType.KeyDown && key == (if (page != rtl) Key.DirectionRight else Key.DirectionLeft)
     Row(Modifier.fillMaxSize()) {
-        Box(Modifier.width(330.dp).fillMaxHeight().onKeyEvent { e -> if (e.toward(true)) { enter(); true } else false }) { SettingsList(nav, false, true) }
+        Box(Modifier.width(330.dp).fillMaxHeight().onKeyEvent { e -> if (e.toward(true)) { enter(); true } else false }) { SettingsList(nav, false, true, settle) }
         Box(Modifier.fillMaxHeight().width(1.dp).background(Ink.line))
         BoxWithConstraints(Modifier.weight(1f).fillMaxHeight().onFocusChanged { inPage = it.hasFocus }.onKeyEvent { e ->
             if (!e.toward(false)) false
@@ -86,7 +90,7 @@ private fun SettingsPanes(nav: Nav) {
         }
             // Never straight across to whichever line of the list is beside it: to the page's own line, above.
             .focusProperties { onExit = { if (requestedFocusDirection == (if (rtl) androidx.compose.ui.focus.FocusDirection.Right else androidx.compose.ui.focus.FocusDirection.Left)) cancelFocusChange() } }.focusGroup()) {
-            CompositionLocalProvider(LocalPaned provides true, LocalWide provides (maxWidth >= 720.dp), LocalPaneGo provides nav.paneGo) {
+            CompositionLocalProvider(LocalPaned provides true, LocalWide provides (maxWidth >= 720.dp), LocalPaneGo provides nav.paneGo, LocalRoom provides maxWidth) {
                 val ext = nav.paneScreen?.second
                 if (nav.inner.isEmpty() && ext != null) key(ext) { ExtensionsScreen(ext, nav) } else key(part) { SettingPage(part, nav) }
             }
@@ -95,7 +99,7 @@ private fun SettingsPanes(nav: Nav) {
 }
 
 @Composable
-private fun SettingsList(nav: Nav, back: Boolean, paned: Boolean) {
+private fun SettingsList(nav: Nav, back: Boolean, paned: Boolean, settle: PaneWait? = null) {
     val store = LocalStore.current; val type = LocalType.current; val wide = LocalWide.current
     val p = store.prefs
     val edge = if (wide) 28.dp else 20.dp
@@ -119,10 +123,10 @@ private fun SettingsList(nav: Nav, back: Boolean, paned: Boolean) {
             }
             val chosen = if (part != null) nav.paneScreen == null && part == shown else target is Screen.Extensions && nav.paneScreen?.first == name && nav.inner.isEmpty()
             // Its page shown as the line takes the focus (a remote, the arrow keys); a mouse only pointing at it changes nothing: a click does.
-            SettingLine(icon, hue, name, e, value, note, modifier = mark(name, entry).then(if (besides) Modifier.onFocusChanged { if (it.isFocused) { show(); nav.setting = name } } else Modifier), chosen = chosen, narrow = paned) {
+            SettingLine(icon, hue, name, e, value, note, modifier = mark(name, entry).then(if (besides) Modifier.onFocusChanged { if (it.isFocused) { nav.setting = name; if (settle != null) settle.later(scope, ::show) else show() } } else Modifier), chosen = chosen, narrow = paned) {
                 nav.setting = name
                 // Chosen with OK or Enter, gone into; touched or clicked, shown beside the list, the list keeping the focus.
-                if (besides) { show(); if (modes.inputMode == androidx.compose.ui.input.InputMode.Keyboard) nav.paneGo.intValue++ else nav.paneGo.intValue = 0 } else nav.push(to())
+                if (besides) { settle?.drop(); show(); if (modes.inputMode == androidx.compose.ui.input.InputMode.Keyboard) nav.paneGo.intValue++ else nav.paneGo.intValue = 0 } else nav.push(to())
             }
         }
     val open = { name: String, url: String -> nav.setting = name; nav.open(store, name, url) }
@@ -163,7 +167,7 @@ private fun SettingsList(nav: Nav, back: Boolean, paned: Boolean) {
             val added = store.saved.installed.size + store.saved.addons.size + store.saved.nuvio.size
             go(Icons.puzzle, Hue.blue, tr("Installed"), if (store.updates > 0) tr("{1} to update", store.updates) else if (added > 0) tr("{1} added", added) else null, tr("CloudStream, Stremio, Aniyomi, SkyStream, Nuvio, manga and novels")) { if (paned) Screen.Extensions(Kind.CloudStream) else Screen.Extensions(if (store.updates > 0) null else Kind.CloudStream).also { if (store.updates > 0) it.tab = Pane.Updates } }
             go(Icons.server, Hue.slate, tr("Media servers"), store.saved.servers.size.let { if (it > 0) tr("{1} added", it) else null }, tr("Your own collection: Jellyfin, Emby, Plex, or folders on your NAS")) { Screen.Setting(Part.Servers) }
-            go(Icons.key, Hue.amber, tr("Services and keys"), null, tr("Subtitles, TMDB for Explore, and torrents")) { Screen.Setting(Part.Services) }
+            go(Icons.key, Hue.amber, tr("Services and keys"), null, tr("Subtitles, TMDB, torrents and translation")) { Screen.Setting(Part.Services) }
         }
         group(tr("Watching"), count, nav.rowAt) {
             go(Icons.play, Hue.red, tr("Player"), null, tr("Playing, streams, sound, subtitles and skipping")) { Screen.Setting(Part.Player) }
@@ -274,6 +278,7 @@ fun SettingPage(page: Part, nav: Nav) {
     val first = remember { FocusRequester() }
     FirstFocus(first)
     var place by remember { mutableStateOf<SubtitlePlace?>(null) }
+    var aiOpen by remember { mutableStateOf(false) }
     var opened by remember { mutableStateOf<String?>(null) }
     // Backup and restore: the password a backup is locked with, and one picked that is locked.
     val backupPass = remember { TextFieldState() }; val unlockPass = remember { TextFieldState() }
@@ -489,7 +494,8 @@ fun SettingPage(page: Part, nav: Nav) {
                             scope.launch {
                                 val plan = store.planMihon(bytes)
                                 if (plan == null) { store.notice = null; nav.sheet = Sheet(tr("Import from Mihon"), tr("That isn't a Mihon backup"), listOf(tr("Done") to {})); return@launch }
-                                fun finish(install: Boolean) = scope.launch {
+                                // In the app's own scope: leaving Settings while pages are opened doesn't stop it.
+                                fun finish(install: Boolean) = store.scope.launch {
                                     if (install) store.installAll(plan.install)
                                     store.notice = tr("Importing…")
                                     val said = store.importMihon(plan)
@@ -507,6 +513,22 @@ fun SettingPage(page: Part, nav: Nav) {
                         }
                         if (!picking) store.notice = tr("This device has nothing to choose a file with")
                     } }
+                    item(contentType = SettingRow) {
+                        LaunchedEffect(store.saved.profile) { store.loadNuvio() }
+                        val have = store.nuvio
+                        Pick(tr("Import a Nuvio collection"), false, value = if (have.isEmpty()) null else tr("{1} rows", have.size), modifier = mark("nuvio"), note = tr("Rows of folders from a collection file of Nuvio's, as Kaptain's Collection makes them. They show in Explore, among films and shows")) {
+                            opened = "nuvio"
+                            fun pick() { if (!store.platform.pickText { text -> scope.launch {
+                                store.notice = tr("Importing…")
+                                val rows = store.importNuvio(text)
+                                store.notice = null
+                                nav.sheet = Sheet(tr("Import a Nuvio collection"), if (rows == null) tr("That isn't a Nuvio collection") else nuvioSaid(store, rows), listOf(tr("Done") to {}))
+                            } }) store.notice = tr("This device has nothing to choose a file with") }
+                            if (have.isEmpty()) pick()
+                            else nav.sheet = Sheet(tr("Nuvio collection"), tr("{1} rows and {2} folders, in Explore among films and shows.", have.size, have.folders()), listOf(
+                                tr("Import another") to { pick() }, tr("Remove it") to { scope.launch { store.dropNuvio() } }))
+                        }
+                    }
             }
             Part.Appearance -> {
                     val tv = store.platform.isTv
@@ -584,6 +606,7 @@ fun SettingPage(page: Part, nav: Nav) {
                     if (others.size > 1) item(contentType = SettingRow) { Pick(tr("Source"), false, value = store.current?.name ?: tr("None"), modifier = Modifier.padding(bottom = 8.dp)) {
                         nav.sheet = Sheet(tr("Source"), tr("Its rows are arranged here, and it is put on Home"), others.map { s -> s.name to { if (s.id != src) store.choose(s) } }, chosen = others.indexOfFirst { it.id == src })
                     } }
+                    switch(tr("Out today in the banner"), HomePart.Banner !in p.homeOff, tr("Its first slides, when something of yours is out today"), icon = Icons.sparkle, hue = Hue.amber) { x -> x.copy(homeOff = if (HomePart.Banner in x.homeOff) x.homeOff - HomePart.Banner else x.homeOff + HomePart.Banner) }
                     item { HomeRowsList(nav, p.homeLines(src, store.rows.map { it.name }, theirs), { p.hidden(src, it, theirs) }, Modifier.focusRequester(first), { lines -> store.setPrefs { x -> if (src == null) x.copy(homeRows = (lines.mapNotNull { (it as? HomeLine.Part)?.part } + HomePart.entries).distinct()) else x.withLines(src, lines) } }) { l ->
                         store.setPrefs { x -> when (l) {
                             is HomeLine.Part -> x.copy(homeOff = if (l.part in x.homeOff) x.homeOff - l.part else x.homeOff + l.part)
@@ -762,6 +785,22 @@ fun SettingPage(page: Part, nav: Nav) {
                     }
                     heading(tr("Explore and skip times"))
                     item { ServiceCards(listOf(card(SubtitlePlace.Tmdb, tr("For Explore. A key of your own takes the place of the one built in")), card(SubtitlePlace.IntroDb))) }
+                    // What translates manga pages, novels and subtitles: Google, free, or the person's own AI.
+                    heading(tr("Translation"))
+                    item {
+                        val ready = keys.aiAddress.isNotBlank() && keys.aiModel.isNotBlank()
+                        val mine = ready && p.translator == "ai"
+                        ServiceCards(listOf(
+                            ServiceCard(tr("Google Translate"), Color(0xFF4285F4), tr("Free, without an account"), KeyState.Given, if (mine) tr("Free") else tr("In use"), mark("google")) {
+                                opened = "google"; store.setPrefs { it.copy(translator = "") }
+                            },
+                            ServiceCard(tr("Your own AI"), Color(0xFF7C5CFF), if (ready) (AiKind.of(keys.aiAddress)?.takeIf { it != AiKind.Other }?.label ?: keys.aiAddress.removePrefix("http://").removePrefix("https://").substringBefore('/')) + "  ·  " + keys.aiModel else tr("Ollama, LM Studio, DeepSeek, OpenRouter or OpenAI. With your key, or none on your own computer"),
+                                if (ready) KeyState.Own else KeyState.Missing, if (mine) tr("In use") else if (ready) tr("Use it") else tr("Add"), mark("ai")) {
+                                opened = "ai"; if (ready && !mine) store.setPrefs { it.copy(translator = "ai") } else aiOpen = true
+                            },
+                        ))
+                    }
+                    aside(tr("Manga pages, novels and subtitles are translated by the one in use. Keys stay on your devices."), top = 6.dp)
             }
             Part.Network -> {
                     if (store.platform.hasDns) {
@@ -886,6 +925,7 @@ fun SettingPage(page: Part, nav: Nav) {
         }
     } } }
         place?.let { ServicePanel(it) { place = null; nav.closedSheet++ } }
+        if (aiOpen) AiPanel(nav) { aiOpen = false; nav.closedSheet++ }
     }
 }
 
@@ -963,3 +1003,133 @@ private fun BoxScope.ServicePanel(x: SubtitlePlace, onClose: () -> Unit) {
         }
     }
 }
+
+/**
+ * The person's own AI, as anyone sets it up: which one (a row of them, each saying what it costs), its key pasted (none for one on
+ * their own computer), a model picked from those it has. Saved and checked, it translates from then on.
+ */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun BoxScope.AiPanel(nav: Nav, onClose: () -> Unit) {
+    val store = LocalStore.current; val type = LocalType.current; val wide = LocalWide.current || store.platform.isTv
+    val k = store.saved.keys
+    var kind by remember { mutableStateOf(AiKind.of(k.aiAddress)) }
+    val address = remember { TextFieldState(k.aiAddress) }
+    val key = remember { TextFieldState(k.aiKey) }
+    val model = remember { TextFieldState(k.aiModel) }
+    val scope = rememberCoroutineScope()
+    val first = remember { FocusRequester() }
+    var busy by remember { mutableStateOf(false) }
+    var listing by remember { mutableStateOf(false) }
+    var said by remember { mutableStateOf<Pair<Boolean, String>?>(null) }
+    if (!store.platform.hasTouch) LaunchedEffect(Unit) { first.take() }
+    store.platform.BackHandler(true, onClose)
+    fun choose(x: AiKind) {
+        if (x == kind) return
+        kind = x; said = null
+        address.setTextAndPlaceCursorAtEnd(x.address)
+        model.setTextAndPlaceCursorAtEnd(x.models.firstOrNull().orEmpty())
+        key.clearText()
+    }
+    fun where(x: AiKind) = if (x.local || x == AiKind.Other) address.text.toString().trim() else x.address
+    // Its models as it lists them, those to start with first; on one's own computer, only those it has.
+    fun pickModel() {
+        val x = kind ?: return
+        if (listing) return
+        scope.launch {
+            listing = true; said = null
+            val got = try { aiModels(store.platform, where(x), key.text.toString()) } finally { listing = false }
+            val all = (x.models.filter { got == null || !x.local || it in got } + got.orEmpty()).distinct()
+            if (all.isEmpty()) { said = false to (if (got == null) tr("It didn't answer") else if (x == AiKind.Ollama) tr("None downloaded yet. In Terminal: ollama pull qwen3:8b") else tr("It has no models yet")); return@launch }
+            nav.sheet = Sheet(tr("Model"), if (got == null) tr("It didn't list its models: these are the usual ones") else null,
+                all.take(80).map { m -> m to { model.setTextAndPlaceCursorAtEnd(m) } }, all.indexOf(model.text.toString().trim()))
+        }
+    }
+    fun save() {
+        val x = kind ?: run { said = false to tr("Pick one first"); return }
+        val a = where(x); val m = model.text.toString().trim(); val s = key.text.toString().trim()
+        if (a.isEmpty()) { said = false to tr("It needs an address and a model"); return }
+        if (s.isEmpty() && !x.local && x != AiKind.Other) { said = false to tr("Paste its key"); return }
+        if (m.isEmpty()) { said = false to tr("Pick a model"); return }
+        store.setKeys { it.copy(aiAddress = a, aiModel = m, aiKey = s) }
+        if (!busy) scope.launch {
+            busy = true; said = null
+            try {
+                val wrong = aiCheck(store.platform, OwnAi(a, m, s))
+                said = if (wrong == null) true to tr("{1} translates", m) else false to wrong
+                if (wrong == null) store.setPrefs { it.copy(translator = "ai") }
+            } finally { busy = false }
+        }
+    }
+    val x = kind
+    val page = x?.page?.takeIf { !x.local || !store.platform.isTv }
+    val pageName = page?.removePrefix("https://")?.removePrefix("www.")?.substringBefore('/')
+    Box(Modifier.fillMaxSize().background(Color(0xB3000000)).clickable(null, null) { onClose() }.focusProperties { canFocus = false })
+    Column(Modifier.align(Alignment.Center).imePadding().padding(16.dp).widthIn(max = if (wide) 760.dp else 560.dp).background(Ink.panel, RoundedCornerShape(28.dp)).border(1.dp, Ink.line, RoundedCornerShape(28.dp)).clickable(null, null) {}.focusProperties { canFocus = false }) {
+        Row(Modifier.padding(start = 24.dp, end = 24.dp, top = 24.dp), Arrangement.spacedBy(24.dp), Alignment.Top) {
+            Column(Modifier.weight(1f).then(if (store.platform.hasTouch) Modifier.verticalScroll(androidx.compose.foundation.rememberScrollState()) else Modifier).focusProperties { canFocus = true }.keepsFocus(), Arrangement.spacedBy(12.dp)) {
+                Row(Modifier.padding(bottom = 4.dp), Arrangement.spacedBy(14.dp), Alignment.CenterVertically) {
+                    Box(Modifier.size(46.dp).background(Color(0xFF7C5CFF), RoundedCornerShape(14.dp)), Alignment.Center) { Icon(Icons.sparkle, 22.dp, Color.White) }
+                    Column(Modifier.weight(1f)) {
+                        Txt(tr("Your own AI"), type.title, maxLines = 1)
+                        Txt(tr("Pick one, paste its key, and it's ready"), settingNote(type), Modifier.padding(top = 3.dp), 2)
+                    }
+                }
+                // Which one: each a chip; the one chosen says what it costs, and what it needs.
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    AiKind.entries.forEach { a -> Chip(a.shown, a == x, if (a == (x ?: AiKind.entries.first())) Modifier.focusRequester(first) else Modifier) { choose(a) } }
+                }
+                if (x != null) {
+                    Txt(x.note, settingNote(type), Modifier.padding(start = 4.dp), 3)
+                    if (x.local || x == AiKind.Other) Field(address, tr("Address"), Modifier.fillMaxWidth(), ImeAction.Next, ground = Ink.base) { save() }
+                    if (x.local) Txt(tr("From a phone or TV: your computer's address on your network, like {1}", "http://192.168.1.5:" + x.address.substringAfterLast(':')), settingNote(type), Modifier.padding(start = 4.dp), 2)
+                    if (!x.local) Field(key, if (x == AiKind.Other) tr("Key (none on your own computer)") else tr("Key"), Modifier.fillMaxWidth(), ImeAction.Done, hidden = true, ground = Ink.base) { save() }
+                    if (x == AiKind.Other) Field(model, tr("Model"), Modifier.fillMaxWidth(), ImeAction.Done, ground = Ink.base) { save() }
+                    else Pick(tr("Model"), false, value = if (listing) tr("Checking") else model.text.toString().ifEmpty { tr("Pick a model") }) { pickModel() }
+                    if (busy) Row(Modifier.padding(start = 6.dp), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) { Box(Modifier.size(7.dp).background(Color(0xFFFFB14A), androidx.compose.foundation.shape.CircleShape)); Txt(tr("Checking"), settingNote(type), maxLines = 1) }
+                    else said?.let { s -> Said(s.second, s.first) }
+                    // Where a key (or the app itself) comes from: a line of its own on a phone; a code beside, where there is room.
+                    if (page != null && (!wide || x.local)) Row(Modifier.fillMaxWidth().pressable(16.dp) { store.platform.openPage(page) }.background(Ink.base, RoundedCornerShape(16.dp)).border(1.dp, Ink.line, RoundedCornerShape(16.dp)).padding(horizontal = 14.dp, vertical = 12.dp), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
+                        Box(Modifier.size(32.dp).background(Ink.line, RoundedCornerShape(10.dp)), Alignment.Center) { Icon(if (x.local) Icons.download else Icons.key, 16.dp, Ink.pandan) }
+                        Column(Modifier.weight(1f)) { Txt(if (x.local) tr("Get {1}", x.label) else tr("Get a key"), settingName(type), maxLines = 1); Txt(pageName.orEmpty(), settingNote(type), maxLines = 1) }
+                        Icon(Icons.forward, 16.dp, Ink.mute)
+                    }
+                } else said?.let { s -> Said(s.second, s.first) }
+            }
+            if (page != null && wide && x != null && !x.local) Column(Modifier.width(184.dp).background(Ink.base, RoundedCornerShape(20.dp)).border(1.dp, Ink.line, RoundedCornerShape(20.dp)).padding(12.dp), Arrangement.spacedBy(10.dp), Alignment.CenterHorizontally) {
+                val opens = !store.platform.isTv
+                val open = if (opens) Modifier.pointerHoverIcon(PointerIcon.Hand).clickable { store.platform.openPage(page) } else Modifier
+                QrPicture(page, 156.dp, open)
+                Txt(if (x.local) tr("Get {1}", x.label) else tr("Get a key with your phone"), type.label.copy(textAlign = androidx.compose.ui.text.style.TextAlign.Center), maxLines = 2)
+                Txt(pageName.orEmpty(), type.small.copy(textAlign = androidx.compose.ui.text.style.TextAlign.Center).let { if (opens) it.copy(color = Ink.pandan, textDecoration = androidx.compose.ui.text.style.TextDecoration.Underline) else it }, Modifier.focusProperties { canFocus = false }.then(open), 2)
+            }
+        }
+        Row(Modifier.fillMaxWidth().padding(top = 20.dp).parted(true, 0.dp).padding(horizontal = 24.dp, vertical = 16.dp).focusProperties { canFocus = true }.keepsFocus(), Arrangement.spacedBy(10.dp), Alignment.CenterVertically) {
+            if (k.aiAddress.isNotEmpty() || k.aiModel.isNotEmpty()) Button(tr("Take it out"), look = Look.Quiet) {
+                store.setKeys { it.copy(aiAddress = "", aiModel = "", aiKey = "") }; store.setPrefs { it.copy(translator = "") }
+                kind = null; listOf(address, key, model).forEach { it.clearText() }; said = null; first.requestFocus()
+            }
+            Spacer(Modifier.weight(1f))
+            Button(tr("Close"), look = Look.Quiet, onClick = onClose)
+            Button(if (busy) tr("Checking") else tr("Save and check"), look = Look.Primary) { save() }
+        }
+    }
+}
+
+/**
+ * The page beside Settings' list waits till the focus has stayed on a line a moment: pressed quickly up or down the list (a remote),
+ * each page was built as its line was passed, and on a TV's slow processor the frames fell seconds behind the key presses.
+ */
+private class PaneWait {
+    private var job: Job? = null
+    private var pending: (() -> Unit)? = null
+    fun later(scope: kotlinx.coroutines.CoroutineScope, show: () -> Unit) {
+        job?.cancel(); pending = show
+        job = scope.launch { delay(SETTLE_MS); pending = null; show() }
+    }
+    /** What waits, at once: right or OK goes into the page of the line in focus. */
+    fun now() { job?.cancel(); pending?.invoke(); pending = null }
+    fun drop() { job?.cancel(); pending = null }
+}
+
+private const val SETTLE_MS = 250L

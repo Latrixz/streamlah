@@ -3,6 +3,8 @@ package com.streamlah
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.focusGroup
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -22,7 +24,119 @@ import androidx.compose.ui.unit.dp
 import kotlinx.serialization.Serializable
 
 /** A list of the person's own, besides My list. */
-@Serializable @Immutable data class OwnList(val id: String, val name: String, val items: List<Title> = emptyList()) { val label get() = name.ifBlank { tr("New collection") } }
+@Serializable @Immutable data class OwnList(val id: String, val name: String, val items: List<Title> = emptyList(),
+    /** Its Up next, as the person put it: the titles' keys, md5'd as sync names them ([orderKey]). Those not in it follow, the first saved first. */
+    val order: List<String> = emptyList(),
+    /** Opened as its posters (All titles), not as a planner. */
+    val grid: Boolean = false,
+    /** What it fills itself with ([fills]): a country's shows (KR), anime or films; what is saved from there goes in, now and later. */
+    val fill: String? = null,
+    /** Taken out of it by the person while it fills itself, by md5 of the title's key: not put back. */
+    val left: List<String> = emptyList(),
+    /** What the person means to watch of it: episodes a week, a day to finish by ([Goal]). */
+    val goal: Goal? = null,
+) {
+    val label get() = name.ifBlank { tr("New collection") }
+    /** Its titles as Up next has them: the person's order, then the rest as they were saved, a new one last. */
+    val planned: List<Title> get() {
+        if (order.isEmpty()) return items.asReversed()
+        val at = order.withIndex().associate { it.value to it.index }
+        val (put, rest) = items.partition { md5(it.key) in at }
+        return put.sortedBy { at[md5(it.key)] } + rest.asReversed()
+    }
+    /** [t] moved [by] places along Up next (one earlier is -1), kept there as the order. */
+    fun moved(t: Title, by: Int): OwnList {
+        val l = planned.toMutableList(); val i = l.indexOfFirst { it.key == t.key }
+        if (i < 0) return this
+        val j = (i + by).coerceIn(0, l.lastIndex); if (i == j) return this
+        l.add(j, l.removeAt(i))
+        return copy(order = l.map { md5(it.key) })
+    }
+}
+
+/**
+ * A collection's goal: [perWeek] episodes a week (0 none), and [by], the day to have watched it all by (days since 1970, 0 none).
+ * [seen]: the episodes of it watched to the end in the week from Monday [week], md5 of "title key|episode", to count against [perWeek].
+ */
+@Serializable data class Goal(val perWeek: Int = 0, val by: Long = 0, val week: Long = 0, val seen: List<String> = emptyList()) {
+    val on get() = perWeek > 0 || by > 0
+    /** How many watched in the week from [monday]. */
+    fun seenIn(monday: Long) = if (week == monday) seen.size else 0
+    /** [episode] watched to the end in the week from [monday]: counted once. */
+    fun counted(episode: String, monday: Long) = if (week != monday) copy(week = monday, seen = listOf(episode)) else if (episode in seen) this else copy(seen = (seen + episode).takeLast(200))
+}
+/** The Monday of [day]'s week (both days since 1970). */
+fun mondayOf(day: Long) = day - weekday(day)
+/** Episodes a week a goal can ask for. */
+val goalPaces = listOf(3, 5, 7, 10, 14, 21)
+/** How a week's goal stands on [day]: met, on track (as many as the days gone ask), or how many short of where it should be by now. */
+fun goalBehind(g: Goal, day: Long): Int {
+    val seen = g.seenIn(mondayOf(day)); if (seen >= g.perWeek) return 0
+    val due = (g.perWeek * (weekday(day) + 1) + 6) / 7
+    return maxOf(0, due - seen)
+}
+
+/** Where a show is from ([c], a country's code, "" where TMDB didn't say), as asked at [at]. */
+@Serializable data class Origin(val c: String, val at: Long)
+
+const val FILL_ANIME = "anime"
+const val FILL_FILMS = "films"
+/** What a collection can fill itself with: a country's shows (as TMDB says where a show is from), anime, films. */
+val fills = listOf("KR", "CN", "TW", "JP", "TH", "PH", FILL_ANIME, FILL_FILMS)
+fun fillLabel(code: String) = when (code) { FILL_ANIME -> tr("Anime"); FILL_FILMS -> tr("Films"); else -> trackerFill(code)?.let { (t, shelf) -> tr("{1} on {2}", shelf.label(false), t.label) } ?: exploreCountries[code]?.let { tr(it) } ?: code }
+/** A collection filled from a tracker's list: "tracker:<its id>:<the list>" (tracker:anilist:Watching). */
+fun trackerFillCode(t: Tracker, shelf: OnList) = "tracker:${t.id}:${shelf.name}"
+fun trackerFill(code: String): Pair<Tracker, OnList>? {
+    if (!code.startsWith("tracker:")) return null
+    val (id, shelf) = code.removePrefix("tracker:").split(':').takeIf { it.size == 2 } ?: return null
+    return (Tracker.entries.firstOrNull { it.id == id } ?: return null) to (OnList.entries.firstOrNull { it.name == shelf } ?: return null)
+}
+/** A tracker's lists a collection can be filled from. */
+val trackerFillShelves = listOf(OnList.Watching, OnList.Planning, OnList.Paused)
+/** A tracker's titles on [shelf] that a collection can hold: not manga, nor what Explore can't open. */
+fun trackerFillTitles(all: List<Listed>, shelf: OnList) = all.filter { it.shelf == shelf && !it.manga && it.title.source != TRACKED }.map { it.title }
+/** What Explore finds for a collection filling itself with [fill]: AniList's for anime (and an anime tracker's list), else TMDB's films and shows. */
+fun fillFinds(fill: String?) = if (fill == FILL_ANIME || trackerFill(fill.orEmpty())?.first.let { it == Tracker.AniList || it == Tracker.Mal }) Exploring.Anime else Exploring.Films
+/** What popular titles a collection's picker shows ([Explore.popular]): anime, a country's shows or films as it fills, else this week's. */
+fun fillPopular(fill: String?) = if (fillFinds(fill) == Exploring.Anime) FILL_ANIME else fill?.takeIf { it in fills }
+/** The collections offered once, ready made, each filling itself. */
+val readyFills = listOf("KR" to "Korean dramas", "CN" to "Chinese shows", FILL_ANIME to "Anime", "TH" to "Thai shows")
+/** [all] that [c] would take in, filling itself, and doesn't hold yet ([fillOf] says what each fills). */
+fun OwnList.toFill(all: List<Title>, fillOf: (Title) -> String?, tracked: (Tracker) -> List<Listed>? = { null }): List<Title> {
+    val f = fill ?: return emptyList()
+    val have = items.map { it.key }.toHashSet(); val gone = left.toHashSet()
+    // From a tracker's list: what is on it, where its lists are here (signed in).
+    val from = trackerFill(f)?.let { (t, shelf) -> trackerFillTitles(tracked(t) ?: return emptyList(), shelf) } ?: all.filter { fillOf(it) == f }
+    return from.filter { it.key !in have && md5(it.key) !in gone }.distinctBy { it.key }
+}
+
+/** My list's All as a planner; a category's is "$MY_PLAN:<Media>", a tracker's "tracker:<id>". */
+const val MY_PLAN = "mine"
+/** A planner of [Saved.plans] (My list's, a tracker's), not a collection's (whose ids begin "c"). */
+fun isPlan(id: String) = id == MY_PLAN || id.startsWith("$MY_PLAN:") || id.startsWith("tracker:")
+
+/** A tracker's titles for its planner: what is being watched (the latest first), then what is planned; not manga, nor what Explore can't open. */
+fun trackerNext(all: List<Listed>): List<Listed> = all.filter { !it.manga && it.title.source != TRACKED }.let { l ->
+    l.filter { it.shelf == OnList.Watching }.sortedByDescending { it.at } + l.filter { it.shelf == OnList.Planning }.sortedByDescending { it.at } }
+
+/** [mine] and the trackers' shows still on their lists ([trackerNext], on hold too), each once: a show in both by the same name is [mine]'s. */
+fun withTracked(mine: List<Title>, lists: Collection<List<Listed>>): List<Title> {
+    val names = mine.map { plainName(it.name) }.toHashSet()
+    val more = lists.flatMap { l -> trackerNext(l).map { it.title } + l.filter { !it.manga && it.title.source != TRACKED && it.shelf == OnList.Paused }.map { it.title } }
+    return mine + more.filter { names.add(plainName(it.name)) }
+}
+
+/**
+ * My list's Next to watch: [titles] in the person's [order], then those partway (the latest watched first), then those not started (the first saved first).
+ * What was watched to the end is left out (no place in Keep watching, its episodes marked), and what isn't watched: manga, live, music.
+ */
+fun myNext(titles: List<Title>, order: List<String>, progress: (Title) -> Progress?, watchedAny: (Title) -> Boolean): List<Title> {
+    val open = titles.filter { t -> !t.read && t.type != "Live" && t.type != "Music" && (progress(t) != null || !watchedAny(t)) }
+    val at = order.withIndex().associate { it.value to it.index }
+    val (put, rest) = open.partition { md5(it.key) in at }
+    val (going, fresh) = rest.partition { progress(it) != null }
+    return put.sortedBy { at[md5(it.key)] } + going.sortedByDescending { progress(it)!!.at } + fresh.asReversed()
+}
 
 /** A collection to name: a new one (holding [title] if there is one), or [id] renamed. [group]: Live TV's own group of channels, holding [channel]. */
 @Immutable data class Naming(val id: String? = null, val title: Title? = null, val group: Boolean = false, val channel: Channel? = null, /** A device that syncs, by its id, and its own name. */ val device: Pair<String, String>? = null,
@@ -48,9 +162,10 @@ fun BoxScope.SaveToPanel(t: Title, nav: Nav, slide: Modifier) {
     Panel(::close, slide, nav.saveTo == t) {
         Txt(tr("Save to"), type.title, Modifier.padding(horizontal = 24.dp))
         Margins(60.dp, 60.dp) { val barred = androidx.compose.foundation.lazy.rememberLazyListState(); LazyColumn(Modifier.weight(1f, fill = false).fillMaxWidth().scrollBar(barred), barred, contentPadding = PaddingValues(24.dp, 6.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            // My list goes by what a title is: under Movies, Series, Anime or Live by itself.
-            val kind = kinds.firstOrNull { t.type in it.second }
-            item(key = " mine") { Choice(kind?.let { tr(it.first) } ?: tr("My list"), kind?.let { k -> store.saved.library.count { it.type in k.second } } ?: store.saved.library.size, store.isSaved(t), Modifier.focusRequester(first), if (kind != null) tr("Automatic") else null) { store.toggleSaved(t) } }
+            // My list goes by its category by itself, named and counted as the Library's chip of it is (Movies & Dramas, Anime, Manga).
+            val media = store.prefs.mediaOfTitleAlways(t, store.source(t.source))
+            val inIt = store.saved.library.count { store.opensHere(it) && store.prefs.mediaOfTitleAlways(it, store.source(it.source)) == media }
+            item(key = " mine") { Choice(media.label, inIt, store.isSaved(t), Modifier.focusRequester(first), tr("Automatic")) { store.toggleSaved(t) } }
             items(store.saved.collections, key = { it.id }) { c -> Choice(c.label, c.items.size, c.items.any { it.key == t.key }) { store.toggleIn(c.id, t) } }
         } }
         Row(Modifier.padding(horizontal = 24.dp), Arrangement.spacedBy(10.dp), Alignment.CenterVertically) {
@@ -68,6 +183,143 @@ private fun Choice(name: String, count: Int, on: Boolean, modifier: Modifier = M
     Row(modifier.fillMaxWidth().pressable(14.dp, onClick = onClick).background(Ink.line, RoundedCornerShape(14.dp)).padding(16.dp), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
         Column(Modifier.weight(1f)) { Txt(name, type.label, maxLines = 2); Txt(listOfNotNull(note, counted(count, word)).joinToString("  ·  "), type.small, Modifier.padding(top = 2.dp)) }
         Box(Modifier.size(24.dp).then(if (on) Modifier.background(Ink.pandan, RoundedCornerShape(7.dp)) else Modifier.border(2.dp, Ink.mute, RoundedCornerShape(7.dp))), Alignment.Center) { if (on) Icon(Icons.check, 15.dp, Ink.on) }
+    }
+}
+
+/**
+ * Titles put in [id] from the Library's planner, each in or out at once (a new one goes to the end of Up next): what is popular now
+ * (as the collection fills itself: anime, a country's shows, films), what is saved elsewhere and not in it yet, and, typed, a search
+ * of those and of Explore's (TMDB's, or AniList's for anime).
+ */
+@Composable
+fun BoxScope.AddToPanel(id: String, nav: Nav, slide: Modifier) {
+    val store = LocalStore.current; val type = LocalType.current
+    fun close() { if (nav.addingTo == id) { nav.addingTo = null; nav.closedSheet++ } }
+    val c = store.saved.collections.firstOrNull { it.id == id }
+    // Those that were out of it as it opened: one put in stays listed, ticked, to take out again.
+    val those = remember(id) { c?.items.orEmpty().map { it.key }.toHashSet().let { had -> libraryAll(store).filter { it.key !in had } } }
+    val finds = remember(id) { fillFinds(c?.fill) }
+    val query = remember { TextFieldState() }
+    val q = query.text.toString().trim()
+    var popular by remember { mutableStateOf<List<Title>>(emptyList()) }
+    LaunchedEffect(id) { popular = try { store.explore.popular(fillPopular(c?.fill)) } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (_: Throwable) { emptyList() } }
+    // What Explore finds by the name typed, asked a moment after the typing stops; null while it is asked.
+    var found by remember { mutableStateOf<List<Title>?>(emptyList()) }; var failed by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(q) {
+        failed = null
+        if (q.length < 2) { found = emptyList(); return@LaunchedEffect }
+        found = null; kotlinx.coroutines.delay(450)
+        found = try { store.explore.find(finds, q).items } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (e: Throwable) { failed = e.message; emptyList() }
+    }
+    val mine = remember(q, those) { if (q.isEmpty()) those else those.filter { it.name.contains(q, ignoreCase = true) } }
+    val more = remember(mine, found) { val have = mine.map { it.key }.toHashSet(); found.orEmpty().filter { have.add(it.key) } }
+    val first = remember { FocusRequester() }
+    LaunchedEffect(Unit) { first.take() }
+    fun inIt(t: Title) = c?.items?.any { it.key == t.key } == true
+    Panel(::close, slide, nav.addingTo == id) {
+        Column(Modifier.padding(horizontal = 24.dp)) {
+            Txt(tr("Add to {1}", c?.label.orEmpty()), type.title, maxLines = 2)
+            Txt(tr("Goes to the end of Next to watch"), type.small, Modifier.padding(top = 4.dp), 2)
+        }
+        Field(query, if (finds == Exploring.Anime) tr("Search anime") else tr("Search films and shows"), Modifier.padding(horizontal = 24.dp).fillMaxWidth(), ImeAction.Search, ground = Ink.line,
+            onClear = { query.clearText() }) { }
+        Margins(60.dp, 60.dp) { val barred = androidx.compose.foundation.lazy.rememberLazyListState(); LazyColumn(Modifier.weight(1f, fill = false).fillMaxWidth().scrollBar(barred), barred, contentPadding = PaddingValues(24.dp, 6.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            var firstGiven = false
+            fun mark(): Modifier = if (firstGiven) Modifier else { firstGiven = true; Modifier.focusRequester(first) }
+            if (q.isEmpty() && popular.isNotEmpty()) item(key = " popular") {
+                val m = mark()
+                Column(Modifier.padding(bottom = 6.dp)) {
+                    Txt(tr("Popular now"), type.label, Modifier.padding(bottom = 8.dp))
+                    androidx.compose.foundation.lazy.LazyRow(Modifier.focusGroup(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        items(popular, key = { it.key }) { t -> PickPoster(t, inIt(t), if (t === popular[0]) m else Modifier) { store.toggleIn(id, t) } }
+                    }
+                }
+            }
+            if (q.isEmpty() && those.isNotEmpty()) item(key = " saved") { Txt(tr("From what you've saved"), type.label, Modifier.padding(top = 4.dp)) }
+            items(mine, key = { "s" + it.key }) { t -> PickRow(t, inIt(t), if (t === mine[0]) mark() else Modifier) { store.toggleIn(id, t) } }
+            items(more, key = { "f" + it.key }) { t -> PickRow(t, inIt(t), if (t === more[0] && mine.isEmpty()) mark() else Modifier) { store.toggleIn(id, t) } }
+            val said = when {
+                q.isEmpty() && those.isEmpty() -> tr("Everything you've saved is in here already. Search to find more.")
+                q.length >= 2 && found == null -> tr("Searching")
+                failed != null -> failed
+                q.length >= 2 && mine.isEmpty() && more.isEmpty() -> tr("Nothing found")
+                else -> null
+            }
+            if (said != null) item(key = " said") { Txt(said, type.body, maxLines = 3) }
+        } }
+        Button(tr("Done"), null, Look.Primary, Modifier.padding(horizontal = 24.dp).fillMaxWidth()) { close() }
+    }
+}
+
+/** A title to put in a collection or take out: its picture, name and year, and whether it is in. */
+@Composable
+private fun PickRow(t: Title, on: Boolean, modifier: Modifier, onClick: () -> Unit) {
+    val type = LocalType.current
+    Row(modifier.fillMaxWidth().pressable(14.dp, onClick = onClick).background(Ink.line, RoundedCornerShape(14.dp)).padding(10.dp), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
+        Poster(t, 36.dp, 54.dp, radius = 7.dp)
+        Column(Modifier.weight(1f)) { Txt(t.name, type.label, maxLines = 2); t.year?.let { Txt(it.toString(), type.small, Modifier.padding(top = 2.dp)) } }
+        Tick(on)
+    }
+}
+
+/** One of what is popular: its picture with a tick on it where it is in, its name under it. */
+@Composable
+private fun PickPoster(t: Title, on: Boolean, modifier: Modifier, onClick: () -> Unit) {
+    val type = LocalType.current
+    Column(modifier.width(92.dp).pressable(10.dp, onClick = onClick)) {
+        Box { Poster(t, 92.dp, 138.dp, radius = 10.dp); Box(Modifier.align(Alignment.TopEnd).padding(6.dp)) { Tick(on, ground = true) } }
+        Txt(t.name, type.small, Modifier.padding(top = 6.dp), 2)
+    }
+}
+
+/** In or not: a ticked box, or an empty one ([ground]: on a picture, a dark ground under the empty one). */
+@Composable
+private fun Tick(on: Boolean, ground: Boolean = false) =
+    Box(Modifier.size(24.dp).then(if (on) Modifier.background(Ink.pandan, RoundedCornerShape(7.dp)) else if (ground) Modifier.background(Ink.base.copy(alpha = .6f), RoundedCornerShape(7.dp)).border(2.dp, Ink.ivory, RoundedCornerShape(7.dp)) else Modifier.border(2.dp, Ink.mute, RoundedCornerShape(7.dp))), Alignment.Center) { if (on) Icon(Icons.check, 15.dp, Ink.on) }
+
+/**
+ * A collection's goal: episodes a week (none, or 3 to 21), and a day to have watched it all by (none, this Sunday, in two weeks,
+ * in a month). Each is set at once; the planner shows how it stands.
+ */
+@Composable
+fun BoxScope.GoalPanel(id: String, nav: Nav, slide: Modifier) {
+    val store = LocalStore.current; val type = LocalType.current
+    fun close() { if (nav.goalFor == id) { nav.goalFor = null; nav.closedSheet++ } }
+    val c = store.saved.collections.firstOrNull { it.id == id }
+    val g = c?.goal ?: Goal()
+    val today = store.thisDay()
+    // The days to finish by, as they fall from today: this Sunday (next week's, on a Sunday), two weeks on, four.
+    val sunday = mondayOf(today) + 6 + (if (weekday(today) == 6) 7 else 0)
+    val days = listOf(0L, sunday, today + 14, today + 30)
+    val first = remember { FocusRequester() }
+    LaunchedEffect(Unit) { first.take() }
+    Panel(::close, slide, nav.goalFor == id) {
+        Column(Modifier.padding(horizontal = 24.dp)) {
+            Txt(tr("A goal for {1}", c?.label.orEmpty()), type.title, maxLines = 2)
+            Txt(tr("The planner shows how you're doing"), type.small, Modifier.padding(top = 4.dp), 2)
+        }
+        Column(Modifier.padding(horizontal = 24.dp), Arrangement.spacedBy(8.dp)) {
+            Txt(tr("Episodes a week"), type.label)
+            val paces = listOf(0) + goalPaces
+            Box(Modifier.horizontalScroll(androidx.compose.foundation.rememberScrollState())) {
+                SlidingChoice(paces.map { if (it == 0) tr("Off") else it.toString() }, paces.indexOf(g.perWeek).coerceAtLeast(0), Modifier.focusRequester(first), ground = Ink.line) { store.setGoal(id, paces[it], g.by) }
+            }
+        }
+        // The days to finish by, each with its date: too long for one pill, a line each.
+        Column(Modifier.padding(horizontal = 24.dp), Arrangement.spacedBy(8.dp)) {
+            Txt(tr("Watch it all by"), type.label)
+            listOf(tr("No date"), tr("This Sunday"), tr("In two weeks"), tr("In a month")).forEachIndexed { i, name ->
+                val on = g.by == days[i] || i == 0 && g.by == 0L
+                Row(Modifier.fillMaxWidth().pressable(14.dp) { store.setGoal(id, g.perWeek, days[i]) }.background(Ink.line, RoundedCornerShape(14.dp)).padding(horizontal = 14.dp, vertical = 10.dp),
+                    Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) { Txt(name, type.label, maxLines = 2); if (i > 0) Txt(dayText(days[i].toInt()), type.small, Modifier.padding(top = 2.dp)) }
+                    Tick(on)
+                }
+            }
+            // A day chosen before, that the choices have moved on from: said, as it stands.
+            if (g.by > 0 && g.by !in days) Txt(tr("Set for {1}", dayText(g.by.toInt())), type.small)
+        }
+        Button(tr("Done"), null, Look.Primary, Modifier.padding(horizontal = 24.dp).fillMaxWidth()) { close() }
     }
 }
 

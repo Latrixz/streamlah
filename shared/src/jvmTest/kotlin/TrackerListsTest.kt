@@ -117,6 +117,10 @@ class TrackerListsTest {
         assertEquals(listOf("Same name!"), next.map { it.second.title.name }); assertEquals(Tracker.Trakt, next[0].first)
         t.lists.hide(next[0].first, next[0].second)
         assertEquals(listOf("Same Name"), t.lists.upNext(listOf(Title("Mine Already", "x", "src")), since).map { it.second.title.name })
+        // In a private space the profile's lists are nowhere: not in Library, nor Keep watching, nor a title's page; back once it locks.
+        var inSpace = true; t.hushed = { inSpace }
+        assertTrue(t.shown.isEmpty()); assertTrue(t.lists.upNext(emptyList(), since).isEmpty()); assertTrue(t.lists.all.isNotEmpty())
+        inSpace = false; assertEquals(setOf(Tracker.Trakt, Tracker.AniList), t.shown.keys); assertEquals(listOf("Same Name"), t.lists.upNext(listOf(Title("Mine Already", "x", "src")), since).map { it.second.title.name })
         // Kept for the next start, and gone with the login.
         val again = Trackers(n, scope) { MAIN }.also { it.start() }
         assertEquals(setOf(Tracker.Trakt, Tracker.AniList), again.lists.all.keys); assertEquals(1, again.lists.hidden.size)

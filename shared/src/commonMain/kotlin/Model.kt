@@ -6,7 +6,8 @@ import kotlinx.serialization.Serializable
 @Serializable @Immutable
 data class Repo(val url: String, val name: String, val iconUrl: String? = null, val plugins: List<PluginInfo> = emptyList(), /** What the list says it is. */ val description: String? = null,
     /** Of Tachiyomi (Mihon) manga extensions, or Aniyomi's anime ones ([anime]): the manga host runs both. */ val manga: Boolean = false, /** Of SkyStream's plugins. */ val sky: Boolean = false, /** Of LNReader's plugins (novels). */ val novel: Boolean = false,
-    /** Of Aniyomi's anime extensions. */ val anime: Boolean = false)
+    /** Of Aniyomi's anime extensions. */ val anime: Boolean = false,
+    /** Of Mangayomi's extensions (manga, anime and novels in one list). */ val myo: Boolean = false)
 
 @Serializable @Immutable
 data class PluginInfo(
@@ -16,6 +17,8 @@ data class PluginInfo(
     /** A manga extension's build for computers and iPhones (keiyoushi's .jar). */ val jar: String? = null,
     /** One of Aniyomi's anime extensions: an .apk the manga host runs everywhere (made JVM classes on computers and iPhones). */ val anime: Boolean = false,
     /** The sites it reads, as its list says (manga, anime and novel extensions): Discover finds it by them. */ val sites: List<String> = emptyList(),
+    /** A Mangayomi extension's source, as its list gives it (JSON): what its MProvider is told it is. */ val myo: String? = null,
+    /** A Mangayomi extension written in Dart: listed, but it can't be run here. */ val dart: Boolean = false,
 ) {
     /** For adults: marked so by a manga or anime list, or a CloudStream or SkyStream extension of the kind NSFW. */
     val forAdults get() = nsfw || tvTypes.orEmpty().any { it.equals("NSFW", true) }
@@ -26,7 +29,8 @@ data class PluginInfo(
 data class Source(val name: String, val plugin: String, val lang: String? = null, val hasMainPage: Boolean = false, val sections: List<String> = emptyList(), val iconUrl: String? = null, val types: List<String> = emptyList(), /** A Stremio add-on's address. */ val addon: String? = null,
     /** A Tachiyomi (Mihon) source's id, or an Aniyomi one's ([anime]). */ val manga: String? = null, /** What its pictures are asked with. */ val headers: Map<String, String>? = null,
     /** A SkyStream plugin's. */ val sky: Boolean = false, /** One of the person's own media servers, by its id. */ val server: String? = null, /** An LNReader plugin's (novels). */ val novel: Boolean = false,
-    /** An Aniyomi source's: its titles are played, not read. */ val anime: Boolean = false) {
+    /** An Aniyomi source's: its titles are played, not read. */ val anime: Boolean = false,
+    /** A Mangayomi extension's: what it is (manga, anime or novels) is in [types]. */ val myo: Boolean = false) {
     val id get() = "$plugin/$name"
 }
 
@@ -110,6 +114,10 @@ fun dubTag(dub: List<String>?): String? = listOfNotNull("DUB".takeIf { dub?.cont
     val rating: String? = null, val logo: String? = null,
     /** Its trailers where its source names them: YouTube's pages, or videos' own addresses. */
     val trailers: List<String> = emptyList(),
+    /** More that is known of it, each said as it is shown ("Studios" to "MAPPA"): AniList's, of an anime or a manga. */
+    val facts: List<Pair<String, String>> = emptyList(),
+    /** Its own other parts and stories (a sequel, a prequel, what it was made from), each with how it is related. */
+    val family: List<Pair<String, Title>> = emptyList(),
 ) {
     /** The source says it is over, and announces nothing more. */
     val ended get() = status == "Completed" && !airsNext
@@ -172,6 +180,8 @@ data class Saved(
     val library: List<Title> = emptyList(), val history: List<Progress> = emptyList(),
     /** The person's own lists, besides My list. */
     val collections: List<OwnList> = emptyList(),
+    /** My list's planners: All ("mine") and each category ("mine:Films"), its order and how it opens, once the person chose ([myPlan]). */
+    val plans: List<OwnList> = emptyList(),
     /** How far into each episode, by title and episode: 1 is watched. */
     val marks: Map<String, Map<String, Float>> = emptyMap(),
     /** What was searched for, newest first. */
@@ -193,6 +203,8 @@ data class Saved(
     val musicLists: List<MusicList> = emptyList(), val musicPlugins: List<MusicPlugin> = emptyList(),
     /** This device's own name for what it counts of watching ([watched]): made here, never taken from a backup. */
     val here: String = "",
+    /** The stream each title last played with, by "profile|title key", for the next episode to go for ([sameAs]): its name and quality, never its link. */
+    val picks: Map<String, Picked> = emptyMap(),
     /** How long each profile has watched, in milliseconds, by "profile|device": each device counts its own, so none overwrites another's. */
     val watched: Map<String, Long> = emptyMap(),
     /** What each profile has done that frames count, by "profile|device", as [watched] (Frames.kt). */
@@ -202,4 +214,15 @@ data class Saved(
     /** The StreamLah team as the server last said (a friend key to "founder" or "moderator"), and each profile's own key here:
      * a cache of this device's, not synced, for team frames to be checked without the network. */
     val team: Map<String, String> = emptyMap(), val ownKeys: Map<String, String> = emptyMap(),
+    /** Frames the server says were given by hand (a friend key to their ids), as last heard: this device's, not synced;
+     * once got they are in [looks], which is. */
+    val given: Map<String, List<String>> = emptyMap(),
 )
+
+/** A stream a title played with, as the next episode looks for it on any device ([Saved.picks]): what its name and quality say, and when. */
+@Serializable data class Picked(val name: String, val quality: Int = 0, val torrent: Boolean = false, val at: Long = 0) {
+    /** To be matched against a list ([sameAs]): it has no address of its own. */
+    fun stream() = Stream(name, "", quality, if (torrent) TORRENT else "VIDEO", emptyMap(), false)
+}
+/** The most [Saved.picks] kept: the newest. */
+const val PICKS_MOST = 400

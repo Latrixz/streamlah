@@ -55,7 +55,7 @@ internal fun isoTime(s: String?): Long {
  * watching, and each list shows in Library. Kept for each profile on this device, and asked again now and then.
  */
 class TrackerLists(private val trackers: Trackers, private val platform: Platform, private val scope: CoroutineScope) {
-    var all by mutableStateOf<Map<Tracker, List<Listed>>>(emptyMap()); private set
+    var all by mutableStateOf<Map<Tracker, List<Listed>>>(emptyMap()); internal set
     /** Being asked now, and those that couldn't be. */
     var busy by mutableStateOf<Set<Tracker>>(emptySet()); private set
     var failed by mutableStateOf<Set<Tracker>>(emptySet()); private set
@@ -78,7 +78,7 @@ class TrackerLists(private val trackers: Trackers, private val platform: Platfor
 
     /** Asks each tracker that wasn't asked lately; [force] asks all. */
     fun pull(force: Boolean = false) = scope.launch {
-        if (pulling.isLocked) return@launch
+        if (pulling.isLocked || trackers.hushed()) return@launch
         pulling.withLock {
             val who = of
             for (t in trackers.logins.keys.toList()) {
@@ -97,6 +97,7 @@ class TrackerLists(private val trackers: Trackers, private val platform: Platfor
     fun upNext(local: List<Title>, since: Long): List<Pair<Tracker, Listed>> {
         val mine = local.map { plainName(it.name) }.toHashSet()
         val seen = HashSet<String>()
+        if (trackers.hushed()) return emptyList()
         return all.flatMap { (t, l) -> l.map { t to it } }
             .filter { (t, x) -> x.shelf == OnList.Watching && (x.part != null || x.number != null) && x.at >= since && hideKey(t, x) !in hidden }
             .sortedWith(compareByDescending<Pair<Tracker, Listed>> { it.second.at }.thenBy { it.first.ordinal })

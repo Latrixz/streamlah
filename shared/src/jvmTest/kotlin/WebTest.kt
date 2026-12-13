@@ -72,6 +72,10 @@ class WebTest {
         delay(100); assertFalse(got.isCompleted, "it stays until the person closes it")
         page!!.onShut!!()
         assertEquals(mapOf("__guard_trust" to "t1"), withTimeout(2000) { got.await() }); assertTrue(closed)
+        // What the person was let through with is the site's clearance for a CloudStream extension too, with no hidden page.
+        val opened = page
+        assertEquals(headersOf(mapOf("__guard_trust" to "t1"), "Mozilla/5.0 Ext"), withTimeout(2000) { b.clear("https://www.batcave.biz/page/2") })
+        assertTrue(page === opened, "no page was opened for it")
         scope.cancel()
     }
 
@@ -152,6 +156,41 @@ class WebTest {
         assertFalse(page("https://a.test/3")[0], "the person closed a.test's check: not shown again for a while")
         resolve(4, "https://b.test/1")
         withTimeout(3000) { while (made.none { it.first == "https://b.test/1" } || !page("https://b.test/1")[0]) delay(10) }
+        b.personWaits(false)
+        scope.cancel()
+    }
+
+    /**
+     * A page that asks for Turnstile long before its box is in sight (IDLIX: when Play is pressed, the box after its advert)
+     * isn't shown to the person until the box is: they would see an advert and nothing to answer.
+     */
+    @Test fun checkOnceBoxInSight() = runBlocking {
+        var inSight = false
+        var shown = false
+        var page: WebPage? = null
+        val pages = object : WebPages {
+            override suspend fun open(): WebPage = object : WebPage {
+                override var stopAt: String? = null; override var onGo: ((String) -> Unit)? = null
+                override var onAsk: ((String, String) -> Unit)? = null; override var onShut: (() -> Unit)? = null
+                override fun load(url: String, headers: Map<String, String>) { page = this }
+                override suspend fun eval(script: String): String? = inSight.toString()
+                override suspend fun cookies(url: String) = emptyMap<String, String>()
+                override suspend fun agent() = "a"; override fun agent(name: String) {}
+                override fun show(title: String, inside: Boolean) { shown = true }
+                override fun close() {}
+            }
+            override suspend fun forget(site: String) {}
+        }
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val b = Browsing(pages, scope, System::currentTimeMillis, personAfterMs = 100) { _, _ -> null }
+        b.personWaits(true)
+        b.event(buildJsonObject { put("rid", 1); put("op", "resolve"); put("url", "https://idlix.test/movie/a"); put("timeoutMs", 60000) })
+        withTimeout(2000) { while (page?.onAsk == null) delay(10) }
+        page!!.onAsk!!("https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit", "GET")
+        delay(2500)
+        assertFalse(shown, "Turnstile asked for, its box not in sight (an advert first): not shown")
+        inSight = true
+        withTimeout(3000) { while (!shown) delay(10) }
         b.personWaits(false)
         scope.cancel()
     }

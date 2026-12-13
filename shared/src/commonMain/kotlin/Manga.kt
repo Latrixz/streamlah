@@ -57,6 +57,15 @@ internal object MangaParts {
 
     fun page(o: JsonObject, source: Source) = Page((o["items"] as? JsonArray).orEmpty().mapNotNull { (it as? JsonObject)?.let { m -> title(m, source) } }.distinctBy { it.url }, (o["more"] as? JsonPrimitive)?.booleanOrNull == true)
 
+    /** Whether [chapters] are of more than one group, and some chapter is there from two of them: then they are chosen between. */
+    internal fun scanlations(chapters: List<JsonObject>): Boolean {
+        fun by(c: JsonObject) = c.s("scanlator")?.trim()?.takeIf { it.isNotEmpty() }
+        if (chapters.mapTo(HashSet()) { by(it) }.size < 2) return false
+        // A number below 0 is a source's way of saying it has none.
+        val numbered = chapters.mapNotNull { c -> (c["number"] as? JsonPrimitive)?.doubleOrNull?.takeIf { it >= 0 }?.let { it to by(c) } }
+        return numbered.groupBy({ it.first }, { it.second }).values.any { it.toSet().size > 1 }
+    }
+
     fun details(t: Title, o: JsonObject, source: Source): Details {
         val m = o["manga"] as? JsonObject ?: JsonObject(emptyMap())
         val chapters = (o["chapters"] as? JsonArray).orEmpty().mapNotNull { it as? JsonObject }
@@ -66,10 +75,15 @@ internal object MangaParts {
             m.s("description")?.replace(Regex("\\s*\\n\\s*"), "  "), null,
             (m["genres"] as? JsonArray).orEmpty().mapNotNull { (it as? JsonPrimitive)?.contentOrNull },
             null, null,
-            // The source lists the newest first.
-            chapters.reversed().map { c ->
-                val n = (c["number"] as? JsonPrimitive)?.doubleOrNull
-                Episode(c.s("name") ?: n?.let { tr("Chapter {1}", number(it)) }, null, n?.takeIf { it >= 0 && it == kotlin.math.floor(it) }?.toInt(), c.toString(), null, c.s("scanlator"), null)
+            // The source lists the newest first. Where it has a chapter from more than one group (each group's scanlation), each
+            // chapter carries its group, which the page chooses between, and a chapter read goes on to the next one of its group.
+            chapters.reversed().let { all ->
+                val groups = scanlations(all)
+                all.map { c ->
+                    val n = (c["number"] as? JsonPrimitive)?.doubleOrNull
+                    val by = c.s("scanlator")?.trim()?.takeIf { it.isNotEmpty() }
+                    Episode(c.s("name") ?: n?.let { tr("Chapter {1}", number(it)) }, null, n?.takeIf { it >= 0 && it == kotlin.math.floor(it) }?.toInt(), c.toString(), null, by, if (groups) by ?: tr("Unknown group") else null)
+                }
             },
             emptyList(), people,
             when ((m["status"] as? JsonPrimitive)?.intOrNull) { 1 -> "Ongoing"; 2, 4 -> "Completed"; else -> null },

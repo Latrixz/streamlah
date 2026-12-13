@@ -1,0 +1,100 @@
+package com.streamlah
+
+import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.builtins.serializer
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlin.test.AfterTest
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
+
+class TranslateAiTest {
+    @AfterTest fun google() { ownAi = { null } }
+
+    @Test fun addresses() {
+        assertEquals("http://localhost:11434/v1/chat/completions", aiUrl("http://localhost:11434"))
+        assertEquals("http://localhost:11434/v1/chat/completions", aiUrl("localhost:11434/"))
+        assertEquals("https://openrouter.ai/api/v1/chat/completions", aiUrl("https://openrouter.ai/api/v1"))
+        assertEquals("https://api.deepseek.com/v1/chat/completions", aiUrl("https://api.deepseek.com"))
+        assertEquals("https://generativelanguage.googleapis.com/v1beta/openai/chat/completions", aiUrl("https://generativelanguage.googleapis.com/v1beta/openai"))
+        assertEquals("https://x.y/chat/completions", aiUrl("https://x.y/chat/completions"))
+        assertTrue(aiNearby("http://192.168.1.20:11434")); assertTrue(aiNearby("localhost:1234")); assertTrue(aiNearby("http://172.20.0.2"))
+        assertFalse(aiNearby("https://api.deepseek.com")); assertFalse(aiNearby("http://172.40.0.2"))
+    }
+
+    @Test fun answers() {
+        assertEquals(listOf("Bonjour", "Merci"), aiArray("<think>\nhm, French.\n</think>\n```json\n[\"Bonjour\", \"Merci\"]\n```"))
+        assertNull(aiArray("Bonjour"))
+        assertEquals(listOf("a"), aiAnswer("""{"choices":[{"message":{"role":"assistant","content":"[\"a\"]"}}]}"""))
+    }
+
+    @Test fun kinds() {
+        assertEquals(AiKind.OpenAi, AiKind.of("https://api.openai.com/v1")); assertEquals(AiKind.DeepSeek, AiKind.of("https://api.deepseek.com/"))
+        assertEquals(AiKind.Ollama, AiKind.of("http://192.168.1.5:11434")); assertEquals(AiKind.LmStudio, AiKind.of("localhost:1234"))
+        assertEquals(AiKind.Other, AiKind.of("https://api.groq.com/openai/v1")); assertNull(AiKind.of(""))
+        // Each known one's address is asked where it answers.
+        assertEquals("https://api.openai.com/v1/models", aiUrl(AiKind.OpenAi.address).removeSuffix("/chat/completions") + "/models")
+        assertEquals("https://generativelanguage.googleapis.com/v1beta/openai/models", aiUrl(AiKind.Gemini.address).removeSuffix("/chat/completions") + "/models")
+        assertEquals(listOf("gemini-2.5-flash", "gpt-4.1-mini", "qwen3:8b"), aiModelList("""{"data":[{"id":"gpt-4.1-mini"},{"id":"text-embedding-3-small"},{"id":"whisper-1"},{"id":"models/gemini-2.5-flash"},{"id":"qwen3:8b"},{"id":"dall-e-3"}]}"""))
+    }
+
+    @Test fun chosen() {
+        val k = Keys(aiAddress = "http://localhost:11434", aiModel = "qwen3:8b")
+        assertNull(ownAiOf(Prefs(), k))
+        assertEquals("qwen3:8b", ownAiOf(Prefs(translator = "ai"), k)?.model)
+        assertNull(ownAiOf(Prefs(translator = "ai"), Keys(aiAddress = "http://localhost:11434")))
+    }
+
+    /** A fake AI: each string upper-cased, its key checked; [short] answers one fewer than asked where more than one is. */
+    private class Fake(val short: Boolean = false, val key: String = "") : Platform by DesktopPlatform(java.io.File("/tmp/none"), java.io.File("/tmp/none"), kotlinx.coroutines.GlobalScope) {
+        val asked = mutableListOf<List<String>>(); val urls = mutableListOf<String>(); var told = ""
+        override suspend fun send(url: String, headers: Map<String, String>, body: String?, method: String?): Answer = error("Google asked: $url")
+        override suspend fun sendLong(url: String, headers: Map<String, String>, body: String): Answer {
+            urls += url
+            if (key.isNotEmpty() && headers["Authorization"] != "Bearer $key") return Answer(401, "{}".encodeToByteArray())
+            val o = Json.parseToJsonElement(body).jsonObject
+            val msgs = o["messages"]!!.jsonArray
+            told = (msgs[0].jsonObject["content"] as JsonPrimitive).content
+            val texts = Json.parseToJsonElement((msgs[1].jsonObject["content"] as JsonPrimitive).content).jsonArray.map { (it as JsonPrimitive).content }
+            asked += texts
+            val out = texts.map { it.uppercase() }.let { if (short && it.size > 1) it.drop(1) else it }
+            val content = Json.encodeToString(kotlinx.serialization.builtins.ListSerializer(String.serializer()), out)
+            return Answer(200, """{"choices":[{"message":{"content":${JsonPrimitive(content)}}}]}""".encodeToByteArray())
+        }
+        override fun note(text: String) {}
+    }
+
+    @Test fun translatesWithIt() = runBlocking<Unit> {
+        val p = Fake()
+        ownAi = { OwnAi("http://localhost:11434", "qwen3:8b", "") }
+        val texts = (1..70).map { "line $it" } + "..."
+        val got = translateAll(p, texts, "zh-Hant", "ko")!!
+        assertEquals(texts.dropLast(1).map { it.uppercase() } + "...", got)
+        // A few dozen at a time, what has no letters not asked; told the languages, and Qwen 3 not to think aloud.
+        assertEquals(listOf(30, 30, 10), p.asked.map { it.size })
+        assertTrue("from Korean (ko) into Traditional Chinese (zh-TW)" in p.told, p.told); assertTrue(p.told.endsWith("/no_think"))
+        assertEquals("http://localhost:11434/v1/chat/completions", p.urls.first())
+    }
+
+    /** As many not coming back: asked again, then in halves, down to one. */
+    @Test fun halves() = runBlocking<Unit> {
+        val p = Fake(short = true)
+        val got = aiAll(p, OwnAi("https://api.example.com/v1", "m", ""), listOf("a", "b", "c", "d"), "en", null)
+        assertEquals(listOf("A", "B", "C", "D"), got)
+        assertEquals(listOf(4, 4, 2, 2, 1, 1, 2, 2, 1, 1), p.asked.map { it.size })
+    }
+
+    /** A wrong key: turned away once, nothing else asked, and said so. */
+    @Test fun wrongKey() = runBlocking<Unit> {
+        val p = Fake(key = "right")
+        assertNull(aiAll(p, OwnAi("https://api.example.com/v1", "m", "wrong"), (1..70).map { "x$it" }, "en", null))
+        assertTrue(p.urls.size <= 3, "${p.urls.size}")
+        assertEquals(tr("That key wasn't accepted"), aiCheck(p, OwnAi("https://api.example.com/v1", "m", "wrong")))
+        assertNull(aiCheck(p, OwnAi("https://api.example.com/v1", "m", "right")))
+    }
+}

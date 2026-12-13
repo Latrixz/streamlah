@@ -9,7 +9,9 @@ import coil3.request.ImageRequest
 import coil3.toBitmap
 
 actual fun Image.asSoftwareBitmap(): ImageBitmap = toBitmap().asComposeImageBitmap()
-actual fun ImageBitmap.uploaded() = this
+// Done with: Skia then draws its pixels as they are and keeps them on the graphics chip. Changeable, each frame copied them
+// whole (a screen's 14 MB) and sent them again: a background behind a moving circle stuttered, and memory grew until a crash.
+actual fun ImageBitmap.uploaded() = also { it.asSkiaBitmap().setImmutable() }
 actual fun ImageRequest.Builder.software() = this
 actual fun ImageRequest.Builder.lean() = this
 actual fun pictureShader(bitmap: ImageBitmap, matrix: androidx.compose.ui.graphics.Matrix): androidx.compose.ui.graphics.Shader {

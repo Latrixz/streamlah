@@ -52,7 +52,20 @@ class Identity(val seed: ByteArray) {
     fun sign(text: String): String = b64u(Curve.sign(text.encodeToByteArray(), seed))
     companion object {
         fun new() = Identity(randomBytes(32))
-        fun of(secret: String?) = secret?.let(::unb64u)?.takeIf { it.size == 32 }?.let(::Identity)
+        /**
+         * Kept once made: its public key is curve arithmetic, in Kotlin, slow on a TV's processor, and [Friends.identity] is
+         * asked for many times a minute (each turn, each profile, the frames). Made each time, on the main thread, a projector
+         * spent seconds a minute on it and the remote waited.
+         */
+        // Replaced whole, never changed in place: two threads at once at worst make the same one twice.
+        @kotlin.concurrent.Volatile private var made = emptyMap<String, Identity>()
+        fun of(secret: String?): Identity? {
+            secret ?: return null
+            made[secret]?.let { return it }
+            val id = unb64u(secret)?.takeIf { it.size == 32 }?.let(::Identity) ?: return null
+            made = (if (made.size >= 32) emptyMap() else made) + (secret to id)
+            return id
+        }
     }
 }
 fun Identity.secret() = b64u(seed)
@@ -370,7 +383,7 @@ class Friends(private val store: Store, private val server: String = SYNC_SERVER
     /** [profile]'s key; made (and kept, and synced) where there is none and [make]. */
     suspend fun identity(profile: String = this.profile, make: Boolean = false): Identity? {
         val name = friendSecret(profile)
-        Identity.of(withContext(Dispatchers.Default) { platform.secret(name) })?.let { return it }
+        withContext(Dispatchers.Default) { Identity.of(platform.secret(name)) }?.let { return it }
         if (!make) return null
         val id = withContext(Dispatchers.Default) { Identity.new() }
         withContext(Dispatchers.Default) { platform.keepSecret(name, id.secret()) }
@@ -393,11 +406,18 @@ class Friends(private val store: Store, private val server: String = SYNC_SERVER
         val a = tried { post(me, "/v1/support/tips") }.getOrNull()?.takeIf { it.ok } ?: return null
         return o(a)?.long("tips")?.toInt()
     }
-    /** The StreamLah team: a friend key to the team frame it wears ("founder", "moderator"); null where it can't be told. */
-    suspend fun team(): Map<String, String>? {
+    /** The StreamLah team: a friend key to the team frame it wears ("founder", "moderator"), and the frames given to keys by
+     * hand (only frames there are, never a team one); null where it can't be told. */
+    suspend fun team(): Pair<Map<String, String>, Map<String, List<String>>>? {
         val a = tried { get("/v1/support/team") }.getOrNull()?.takeIf { it.ok } ?: return null
-        val t = o(a)?.get("team") as? JsonObject ?: return null
-        return t.mapNotNull { (k, v) -> (v as? JsonPrimitive)?.contentOrNull?.takeIf { isTeamFrame(it) }?.let { k to it } }.toMap()
+        val all = o(a) ?: return null
+        val t = all["team"] as? JsonObject ?: return null
+        val roles = t.mapNotNull { (k, v) -> (v as? JsonPrimitive)?.contentOrNull?.takeIf { isTeamFrame(it) }?.let { k to it } }.toMap()
+        val given = (all["given"] as? JsonObject).orEmpty().mapNotNull { (k, v) ->
+            (v as? JsonArray).orEmpty().mapNotNull { (it as? JsonPrimitive)?.contentOrNull?.takeIf { id -> frameKind(id) != null && !isTeamFrame(id) } }
+                .distinct().takeIf { it.isNotEmpty() }?.let { k to it }
+        }.toMap()
+        return roles to given
     }
     /** The code to put in a tip's message so the tip comes to the profile in use, or what went wrong. */
     suspend fun tipCode(): Pair<String?, String?> {

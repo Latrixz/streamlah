@@ -60,6 +60,8 @@ class Trackers(private val platform: Platform, private val scope: CoroutineScope
     private var queue = listOf<Due>()
     private val refreshing = Mutex(); private val sending = Mutex(); private val saving = Mutex()
     val any get() = logins.isNotEmpty()
+    /** The logins whose lists and marks are shown: none in a private space, where the profile's own lists don't belong. */
+    val shown get() = if (hushed()) emptyMap() else logins
     /** Their lists, read back. */
     val lists = TrackerLists(this, platform, scope)
 
@@ -74,8 +76,11 @@ class Trackers(private val platform: Platform, private val scope: CoroutineScope
         logins = if (l == null) logins - t else logins + (t to l)
         if (l == null) lists.forget(t) else if (new) lists.stale()
         val now = logins; val who = of
-        withContext(Dispatchers.Default) { platform.keepSecret("trackers-$who", if (now.isEmpty()) null else lax.encodeToString(now)) }
-        onSecret("trackers-$who")
+        // The sign-in is made by now: a failure to write it down is said in the log, not taken for the service failing to answer (it said Trakt can't be reached, Connected beside it).
+        try {
+            withContext(Dispatchers.Default) { platform.keepSecret("trackers-$who", if (now.isEmpty()) null else lax.encodeToString(now)) }
+            onSecret("trackers-$who")
+        } catch (e: CancellationException) { throw e } catch (e: Throwable) { println("Trackers: the sign-ins couldn't be kept: $e") }
     }
     suspend fun forgetProfile(id: String) { platform.keepSecret("trackers-$id", null); lists.forgetProfile(id); onSecret("trackers-$id") }
     /** A profile's sign-ins changed here: told to sync. */
@@ -112,7 +117,7 @@ class Trackers(private val platform: Platform, private val scope: CoroutineScope
             }
             said
         }
-    } catch (e: TimeoutCancellationException) { tr("{1} didn't answer", t.label) } catch (e: CancellationException) { throw e } catch (_: Throwable) { tr("{1} can't be reached", t.label) }
+    } catch (e: TimeoutCancellationException) { tr("{1} didn't answer", t.label) } catch (e: CancellationException) { throw e } catch (e: Throwable) { println("Trackers: signing in to ${t.label}: $e"); tr("{1} can't be reached", t.label) }
     private fun login(o: JsonObject, old: Login?): Login {
         val from = o.n("created_at")?.let { it * 1000 } ?: platform.now()
         return Login(o.s("access_token")!!, o.s("refresh_token")?.ifEmpty { null } ?: old?.refresh, o.n("expires_in")?.takeIf { it > 0 }?.let { from + it * 1000 }, old?.not.orEmpty())
@@ -131,7 +136,7 @@ class Trackers(private val platform: Platform, private val scope: CoroutineScope
             if (v["state"] != state || v["code"].isNullOrEmpty()) tr("MyAnimeList didn't let it through")
             else { val (c, o) = post("https://myanimelist.net/v1/oauth2/token", form("client_id" to TrackerIds.mal, "grant_type" to "authorization_code", "code" to v["code"], "code_verifier" to verifier, "redirect_uri" to SIGN_IN_AT), FORM, agent); if (o.s("access_token") == null) tr("MyAnimeList refused ({1})", c) else { keep(t, login(o!!, null)); null } }
         }
-    } catch (e: TimeoutCancellationException) { tr("{1} didn't answer", t.label) } catch (e: CancellationException) { throw e } catch (_: Throwable) { tr("{1} can't be reached", t.label) }
+    } catch (e: TimeoutCancellationException) { tr("{1} didn't answer", t.label) } catch (e: CancellationException) { throw e } catch (e: Throwable) { println("Trackers: signing in to ${t.label}: $e"); tr("{1} can't be reached", t.label) }
 
     /** TMDB's: a token it gives, allowed on its own page, made a session that doesn't run out. */
     private suspend fun tmdbSignIn(): String? = try {
@@ -332,7 +337,7 @@ class Trackers(private val platform: Platform, private val scope: CoroutineScope
     }
     /** Where [w] stands on AniList's and MyAnimeList's lists, as they say: what a title's page shows, and where its marks are brought up to. */
     suspend fun standing(w: Watch): List<Standing> {
-        val on = logins.keys.filter { it == Tracker.AniList || it == Tracker.Mal }.sortedBy { it.ordinal }
+        val on = shown.keys.filter { it == Tracker.AniList || it == Tracker.Mal }.sortedBy { it.ordinal }
         if (on.isEmpty()) return emptyList()
         val ids = resolve(w)
         return on.filter { theirs(it, w, ids) }.mapNotNull { t ->

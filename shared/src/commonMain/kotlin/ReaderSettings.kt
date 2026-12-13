@@ -219,6 +219,13 @@ internal fun LazyListScope.mangaLook(store: Store, nav: Nav, paged: Boolean?, tw
         Dial(tr("Brightness"), listOf(-1) + (1..10).map { it * 10 }, look.light, { if (it < 0) tr("As the system") else "$it%" },
             note = if (store.platform.hasWindow) tr("Darkens the pages; the screen itself is the system's") else null, lead = tile(Icons.fill, Hue.slate)) { v -> set { it.copy(light = v) } }
     }
+    // Translated as read: their words read on this device, sent to Google Translate (asked first), lettered over them.
+    if (store.platform.readsPictures) {
+        heading(tr("Translation"))
+        item("translate", SettingRow) { Pick(tr("Translate pages"), p.mangaTranslate, value = if (p.mangaTranslate) tr("On") else tr("Off"), note = tr("Their words, with {1}", translatorName(store)), lead = tile(PlayerIcons.translate, Hue.blue)) { if (p.mangaTranslate) store.setPrefs { it.copy(mangaTranslate = false) } else turnTranslate(store, nav, true) } }
+        item("translate into", SettingRow) { Pick(tr("Translate into"), false, value = targetName(p), lead = tile(Icons.globe, Hue.blue)) { chooseTarget(store, nav) } }
+        item("translate with", SettingRow) { Pick(tr("Translate with"), false, value = translatorName(store), lead = tile(Icons.sparkle, Hue.blue)) { chooseTranslator(store, nav) } }
+    }
     heading(tr("While reading"))
     switch(tr("Page number"), look.pageNumber, tr("At the bottom while the bars are hidden"), Icons.tag, Hue.slate) { it.copy(pageNumber = !it.pageNumber) }
     switch(tr("Load the whole chapter at once"), look.loadAll, tr("Every page is fetched as the chapter opens, so none waits as you scroll"), Icons.download, Hue.green) { it.copy(loadAll = !it.loadAll) }

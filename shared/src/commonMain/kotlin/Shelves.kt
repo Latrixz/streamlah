@@ -80,7 +80,7 @@ fun ShelvesScreen(s: Screen.Shelves, nav: Nav) {
                     Row(Modifier.weight(1f).pressable(14.dp) { store.hideShelf(s.key, sh.key, on) }.background(Ink.raised, RoundedCornerShape(14.dp)).padding(horizontal = 14.dp, vertical = 12.dp), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
                         Column(Modifier.weight(1f).then(if (on) Modifier else Modifier.alpha(.55f))) {
                             Txt(said(sh.name), type.label, maxLines = 2)
-                            val kind = when (sh.catalog.type) { "movie" -> tr("Films"); "series" -> tr("Series"); "anime" -> tr("Anime"); "tv", "channel" -> tr("Live TV"); else -> said(sh.catalog.type) }
+                            val kind = catalogKind(sh.catalog.type)
                             Txt(listOfNotNull(if (group != null) sh.addon.name else null, kind).joinToString("  ·  "), type.small, Modifier.padding(top = 2.dp))
                         }
                         Toggle(on)

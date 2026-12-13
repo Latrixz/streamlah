@@ -16,6 +16,47 @@ class TorrentsTest {
         assertEquals("3", pickFile(listOf(f(3, "a.iso", 4000)), null, null)?.id)
         assertNull(pickFile(emptyList<TorrentFile>(), null, null))
     }
+    /** A pack sent without its file named or placed (Knaben's "The Mentalist S01-S08"): the episode asked for, by its file's name. */
+    @Test fun theEpisodeAskedFor() {
+        val pack = listOf(f(0, "M/Season 1/M.S01E01.mkv", 900), f(1, "M/Season 1/M.S01E05.mkv", 900), f(2, "M/Season 2/M.S02E05.mkv", 900), f(3, "M/Season 2/M.2x06.mkv", 900))
+        assertEquals("1", pickFile(pack, null, null, 1, 5)?.id)
+        assertEquals("2", pickFile(pack, null, null, 2, 5)?.id)
+        assertEquals("3", pickFile(pack, null, null, 2, 6)?.id)
+        // Files that name no season ("Season 1/05.mkv" aside): by the number alone; an episode with no season, the first of that number.
+        assertEquals("1", pickFile(listOf(f(0, "A/Episode 01.mkv", 500), f(1, "A/Episode 02.mkv", 500)), null, null, 1, 2)?.id)
+        assertEquals("1", pickFile(pack, null, null, null, 5)?.id)
+        // What the source named or placed still wins; one not in the pack, its first.
+        assertEquals("0", pickFile(pack, "M.S01E01.mkv", null, 1, 5)?.id)
+        assertEquals("0", pickFile(pack, null, 0, 1, 5)?.id)
+        assertEquals("0", pickFile(pack, null, null, 3, 1)?.id)
+    }
+    /** The next episode, or the next season, goes on in the pack that played the one before, where it holds it. */
+    @Test fun theSamePackGoesOn() {
+        val files = listOf(f(0, "M/Season 1/M.S01E01.mkv", 900), f(1, "M/Season 1/M.S01E02.mkv", 900), f(2, "M/Season 2/M.S02E01.mkv", 900))
+        val hash = "abc0123456789abcdef0123456789abcdef01234"
+        val played = Stream("Torrentio M.S01 · M.S01E01.mkv", magnetOf(hash, null, listOf("tracker:udp://t:1"), 0), 1080, TORRENT, emptyMap(), false, "M.S01E01.mkv", from = "Torrentio")
+        val l = Torrents.Listed(hash, files, files[0])
+        val next = samePack(played, l, 1, 2)!!
+        // Its file by the episode: not the one the source named for the other, nor its place.
+        assertNull(next.file); assertNull(soOf(next.url)); assertEquals(hash, hashOf(next.url)); assertTrue("&tr=" in next.url)
+        assertEquals("1", pickFile(files, next.file, soOf(next.url), 1, 2)?.id)
+        assertEquals("2", pickFile(files, next.file, soOf(next.url), 2, 1)?.id)
+        assertNotNull(samePack(played, l, 2, 1))
+        // Not in the pack, the one that played, another torrent's files, or not a magnet: none.
+        assertNull(samePack(played, l, 3, 1)); assertNull(samePack(played, l, 1, 1)); assertNull(samePack(played, l, null, null))
+        assertNull(samePack(played, Torrents.Listed("ff".repeat(20), files, files[0]), 1, 2))
+        assertNull(samePack(played.copy(url = "https://x/a.torrent"), l, 1, 2))
+    }
+    /** Stream info: the whole pack's size and the file playing's, as a source says only one of them. */
+    @Test fun sizesOfAPack() {
+        val files = listOf(f(0, "M/Season 1/M.S01E01.mkv", 150), f(1, "M/Season 1/M.S01E02.mkv", 150), f(2, "M/Season 2/M.S02E01.mkv", 700))
+        val hash = "abc0123456789abcdef0123456789abcdef01234"
+        val s = Stream("Torrentio", magnetOf(hash, null, emptyList(), 0), 360, TORRENT, emptyMap(), false)
+        assertEquals("1.0 GB" to "157 MB · M.S01E01.mkv", packSizes(s, Torrents.Listed(hash, files, files[0])))
+        // Another torrent's files, none known, or not a torrent: nothing to say.
+        assertNull(packSizes(s, Torrents.Listed("ff".repeat(20), files, files[0]))); assertNull(packSizes(s, null))
+        assertNull(packSizes(s.copy(type = "VIDEO", url = "https://x/a.mp4"), Torrents.Listed(hash, files, files[0])))
+    }
     @Test fun seeds() {
         assertEquals(12, seedsIn("Torrentio 4k X 👤 12 💾 7 GB")); assertEquals(3, seedsIn("Seeders: 3")); assertEquals(0, seedsIn("Comet 1080p"))
     }

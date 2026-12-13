@@ -1,0 +1,10 @@
+# StreamLah's downloads (worker.js): the release's files from R2, nearer and quicker than GitHub's (issue 13).
+# A file not there is sent on to GitHub's copy. tools/publish-release.sh puts each release here.
+# npx wrangler deploy here; node --test worker.test.mjs
+name = "streamlah-get"
+main = "worker.js"
+compatibility_date = "2026-11-01"
+
+[[r2_buckets]]
+binding = "FILES"
+bucket_name = "streamlah-downloads"

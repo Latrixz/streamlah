@@ -13,3 +13,4 @@ iosApp/native/
 .deps/
 dist/
 tools/lnreader/node_modules/
+tools/mangayomi/node_modules/

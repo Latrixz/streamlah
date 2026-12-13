@@ -96,4 +96,21 @@ class RankingTest {
         assertNull(soundNext(names, 0, emptySet(), listOf("Hindi")))
         assertEquals(2, soundNext(names, 3, emptySet(), listOf("Hindi", "Japanese")))
     }
+
+    /** The next episode goes for the stream the one before played with: by its name, or its name but for the episode in it; of its quality. */
+    @Test fun theSameStreamAsBefore() {
+        val cno = s("Cno • 1080p", 1080); val cno4k = s("Cno • 2160p", 2160); val kiss = s("KissKH", 720)
+        assertEquals(1, sameAs(listOf(cno4k, cno, kiss), s("Cno • 1080p", 1080, "https://old.example/ep1")))
+        assertEquals(-1, sameAs(listOf(cno4k, kiss), s("Cno • 1080p", 1080)))
+        // The episode's place in the name differs; the rest is the same server.
+        val e6 = s("VidCloud Episode 6", 1080)
+        assertEquals(1, sameAs(listOf(kiss, e6), s("VidCloud Episode 5", 1080)))
+        assertEquals(0, sameAs(listOf(s("Upcloud S01E06 720p", 720)), s("upcloud s01e05 720p", 720)))
+        // Another quality of it isn't the one that played; a quality not said fits.
+        assertEquals(-1, sameAs(listOf(s("VidCloud Episode 6", 720)), s("VidCloud Episode 5", 1080)))
+        assertEquals(0, sameAs(listOf(s("VidCloud", 0)), s("VidCloud", 1080)))
+        // A torrent by its whole name only: another pack named for another episode is another torrent.
+        val t5 = s("Show S01E05 1080p", 1080, "magnet:?xt=urn:btih:a", TORRENT); val t6 = s("Show S01E06 1080p", 1080, "magnet:?xt=urn:btih:b", TORRENT)
+        assertEquals(-1, sameAs(listOf(t6), t5))
+    }
 }

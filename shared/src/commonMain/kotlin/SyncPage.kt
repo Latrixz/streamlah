@@ -5,6 +5,8 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.animation.core.animateFloat
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -88,6 +90,16 @@ private fun Linked(modifier: Modifier = Modifier) {
 }
 
 /** A device that syncs: what it is, what it is called, when it was last seen. */
+/** Where something from the server will be, till it comes: its shape, softly pulsing (still where things don't move). */
+@Composable
+private fun Ghost(modifier: Modifier, shape: androidx.compose.ui.graphics.Shape = RoundedCornerShape(8.dp)) {
+    if (LocalStore.current.motion == Motion.None) return Box(modifier.background(Ink.raised.copy(alpha = .7f), shape))
+    val a = androidx.compose.animation.core.rememberInfiniteTransition(label = "ghost").animateFloat(.45f, .9f,
+        androidx.compose.animation.core.infiniteRepeatable(androidx.compose.animation.core.tween(800), androidx.compose.animation.core.RepeatMode.Reverse), label = "ghost")
+    // Read as it is drawn: the pulse doesn't compose the page again each frame.
+    Box(modifier.graphicsLayer { alpha = a.value }.background(Ink.raised, shape))
+}
+
 @Composable
 private fun DeviceTile(name: String, kind: String, seen: String, mine: Boolean, modifier: Modifier, onClick: () -> Unit) {
     val type = LocalType.current; val shape = RoundedCornerShape(18.dp)
@@ -108,7 +120,7 @@ fun SyncPage(nav: Nav) {
     val edge = if (wide) 28.dp else 20.dp
     var working by remember { mutableStateOf(false) }; var starting by remember { mutableStateOf(false) }
     var said by remember { mutableStateOf<Outcome?>(null) }
-    var pin by remember { mutableStateOf<String?>(null) }
+    var pin by remember { mutableStateOf(sync.shownPin?.takeIf { it.second > store.platform.now() }?.first) }
     // Joining: by typing a code from a device that syncs (0), or by showing a PIN for it (1), first on a television, where typing is slow.
     var joining by remember { mutableIntStateOf(if (store.platform.isTv) 1 else 0) }
     // Adding a device, here where it syncs: by showing a code (0), or by the PIN the other shows (1).
@@ -119,22 +131,25 @@ fun SyncPage(nav: Nav) {
     var left by remember { mutableStateOf(0L) }
     val again = remember { FocusRequester() }; var pressed by remember { mutableStateOf(false) }
     val code = remember { TextFieldState() }; val their = remember { TextFieldState() }
-    var devices by remember { mutableStateOf<List<SyncDevice>>(emptyList()) }
+    var devices by remember { mutableStateOf(sync.knownDevices.orEmpty()) }
+    // Not heard from the server yet, with none known from before: shapes where the devices will be.
+    var heard by remember { mutableStateOf(sync.knownDevices != null) }
     val list = rememberLazyListState()
     SeeksFound(nav, list)
     fun go(f: suspend () -> Unit) { if (!working) scope.launch { working = true; said = null; try { f() } finally { working = false } } }
-    fun newPin() = go { pin = sync.pin(); if (pin == null) said = bad(tr("The server can't be reached")) }
-    LaunchedEffect(on) { list.scrollToItem(0) }
+    fun newPin() = go { pin = sync.pin(); sync.shownPin = pin?.let { it to store.platform.now() + PIN_MS }; if (pin == null) said = bad(tr("The server can't be reached")) }
+    // Only when syncing starts or stops here: drawn again, the page stays as it was.
+    var was by remember { mutableStateOf(on) }
     FirstFocus(first, on)
-    LaunchedEffect(on) { pin = null; offer = null; qrOn = false; adding = false; if (on) said = null }
+    LaunchedEffect(on) { if (on == was) return@LaunchedEffect; was = on; list.scrollToItem(0); pin = null; sync.shownPin = null; offer = null; qrOn = false; adding = false; if (on) said = null }
     // A PIN comes as soon as it is the way chosen.
     LaunchedEffect(on, joining) { if (!on && joining == 1 && pin == null) newPin() }
-    LaunchedEffect(on, sync.state.lastAt / 15_000) { if (on) sync.devices().let { if (it.isNotEmpty()) devices = it } }
-    LaunchedEffect(pin) { val p = pin ?: return@LaunchedEffect; while (true) { delay(3000); val got = sync.checkPin(p); if (got == true) break; if (got == null) { pin = null; said = bad(tr("The PIN is over. Show a new one")); break } } }
+    LaunchedEffect(on, sync.state.lastAt / 15_000) { if (on) sync.devices().let { if (it.isNotEmpty()) { devices = it; sync.knownDevices = it }; heard = true } }
+    LaunchedEffect(pin) { val p = pin ?: return@LaunchedEffect; while (true) { delay(3000); val got = sync.checkPin(p); if (got == true) break; if (got == null) { pin = null; sync.shownPin = null; said = bad(tr("The PIN is over. Show a new one")); break } } }
     // Till another device has come with it, or it is over.
     LaunchedEffect(offer) { val o = offer ?: return@LaunchedEffect
         launch { while (true) { left = (o.until - store.platform.now()).coerceAtLeast(0); if (left == 0L) { offer = null; said = bad(tr("The code is over. Show a new one")); break }; delay(1000 - left % 1000) } }
-        while (true) { delay(4000); val now = sync.devices(); if (now.size > o.were) { devices = now; offer = null; adding = false; said = good(tr("Added. It syncs in a moment")); break } } }
+        while (true) { delay(4000); val now = sync.devices(); if (now.size > o.were) { devices = now; sync.knownDevices = now; offer = null; adding = false; said = good(tr("Added. It syncs in a moment")); break } } }
     // The focus stays on the button pressed, where it comes and goes with the code.
     LaunchedEffect(offer != null) { if (pressed && store.platform.keys) again.take() }
     fun join() = go { if (code.text.isNotBlank()) said = sync.join(code.text.toString())?.let(::bad) }
@@ -166,6 +181,9 @@ fun SyncPage(nav: Nav) {
                         Column(Modifier.weight(1f), Arrangement.spacedBy(6.dp)) { Txt(p.take(3) + " " + p.drop(3), type.hero); Txt(tr("On a device that already syncs, open Settings, then Sync, and enter this PIN under Add a device. Or scan this with a phone that syncs."), type.small, maxLines = 6) }
                     }
                     Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) { Button(if (working) tr("One moment") else tr("Show another PIN"), Icons.refresh) { newPin() }; Txt(tr("One is good for ten minutes"), type.small, Modifier.weight(1f), 2) }
+                } else if (working && said == null) Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(18.dp), Alignment.CenterVertically) {
+                    Ghost(Modifier.size(if (wide) 132.dp else 112.dp), RoundedCornerShape(12.dp))
+                    Column(Modifier.weight(1f), Arrangement.spacedBy(10.dp)) { Ghost(Modifier.width(150.dp).height(34.dp)); Ghost(Modifier.fillMaxWidth().height(12.dp)); Ghost(Modifier.fillMaxWidth(.7f).height(12.dp)) }
                 } else {
                     Txt(tr("Easiest on a television: then enter it on a device that already syncs"), type.small, maxLines = 3)
                     Button(if (working) tr("One moment") else tr("Show a PIN"), null, Look.Primary) { newPin() }
@@ -247,7 +265,8 @@ fun SyncPage(nav: Nav) {
                     Txt(tr("Add a device"), type.label.copy(textAlign = TextAlign.Center), maxLines = 2)
                 }
             }
-            (devices + listOf<SyncDevice?>(null)).chunked(cols).forEachIndexed { i, row -> item(key = "tiles$i") { Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(12.dp)) { row.forEach { tile(it, Modifier.weight(1f)) }; repeat(cols - row.size) { Spacer(Modifier.weight(1f)) } } } }
+            if (!heard && devices.isEmpty()) item(key = "ghosts") { Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(12.dp)) { repeat(cols) { Ghost(Modifier.weight(1f).height(118.dp), RoundedCornerShape(18.dp)) } } }
+            else (devices + listOf<SyncDevice?>(null)).chunked(cols).forEachIndexed { i, row -> item(key = "tiles$i") { Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(12.dp)) { row.forEach { tile(it, Modifier.weight(1f)) }; repeat(cols - row.size) { Spacer(Modifier.weight(1f)) } } } }
             item { Box(Modifier.padding(top = 8.dp)) { Button(tr("Stop syncing on this device"), null, Look.Quiet) { nav.sheet = Sheet(tr("Stop syncing here?"), tr("What is here stays, and your other devices go on."), listOf(tr("Go on syncing") to {}, tr("Stop") to { sync.stop() })) } } }
         }
     } } } }

@@ -22,6 +22,7 @@ internal interface LibMpv : Library {
     fun mpv_command(h: Pointer, args: Array<String?>): Int
     fun mpv_command_async(h: Pointer, id: Long, args: Array<String?>): Int
     fun mpv_wait_event(h: Pointer, timeout: Double): Pointer
+    fun mpv_observe_property(h: Pointer, userdata: Long, name: String, format: Int): Int
     fun mpv_wakeup(h: Pointer)
     fun mpv_hook_add(h: Pointer, id: Long, name: String, priority: Int): Int
     fun mpv_hook_continue(h: Pointer, id: Long): Int
@@ -75,8 +76,15 @@ internal class JvmMpv private constructor(private val lib: LibMpv, private val h
     }
     override fun wait(seconds: Double): MpvCore.Heard {
         val e = lib.mpv_wait_event(h, seconds)
-        return when (val id = e.getInt(0)) { 7 -> e.getPointer(16).let { MpvCore.Heard(id, it.getInt(0), it.getInt(4)) }; 25 -> MpvCore.Heard(id, hook = e.getPointer(16).getLong(8)); else -> MpvCore.Heard(id) }
+        return when (val id = e.getInt(0)) {
+            7 -> e.getPointer(16).let { MpvCore.Heard(id, it.getInt(0), it.getInt(4)) }
+            25 -> MpvCore.Heard(id, hook = e.getPointer(16).getLong(8))
+            // mpv_event_property: its name, its format (1 is text), and a pointer to the text's pointer.
+            22 -> e.getPointer(16).let { p -> MpvCore.Heard(id, name = p.getPointer(0)?.getString(0, "UTF-8"), value = if (p.getInt(8) == 1) p.getPointer(16)?.getPointer(0)?.getString(0, "UTF-8") else null) }
+            else -> MpvCore.Heard(id)
+        }
     }
+    override fun observe(name: String) { lib.mpv_observe_property(h, 0, name, 1) }
     override fun wakeup() = lib.mpv_wakeup(h)
     override fun goOn(hook: Long) { lib.mpv_hook_continue(h, hook) }
     override fun fresh() = lib.mpv_render_context_update(render!!) and 1L != 0L
@@ -113,6 +121,12 @@ internal class JvmHost(http: OkHttpClient, private val cache: File) : MpvHost {
     override suspend fun status(url: String, headers: Map<String, String>) = withContext(Dispatchers.IO) { runCatching {
         client.newCall(Request.Builder().url(url).apply { headers.forEach { (k, v) -> header(k, v) }; header("Range", "bytes=0-0") }.build()).execute().use { it.code }
     }.getOrDefault(0) }
+    // HTTP/1.1, as FFmpeg asks: Google's downloads answered HTTP/2's ranges with the whole file even while they sent FFmpeg's parts.
+    private val parts by lazy { client.newBuilder().protocols(listOf(okhttp3.Protocol.HTTP_1_1)).build() }
+    override suspend fun ranges(url: String, headers: Map<String, String>) = withContext(Dispatchers.IO) { runCatching {
+        // A MB in, as a seek asks; the answer let go once its first line is read, before the file.
+        parts.newCall(Request.Builder().url(url).apply { headers.forEach { (k, v) -> header(k, v) }; header("Range", "bytes=1048576-") }.build()).execute().use { it.code == 206 }
+    }.getOrNull() }
     override fun resolve(base: String, url: String) = base.toHttpUrlOrNull()?.resolve(url)?.toString()
     override fun keep(name: String, text: String): String = File(cache.apply { mkdirs() }, name).apply { writeText(text) }.path
     // A download's address is "file://" and its path as it is: spaces on a Mac ("Application Support"), backslashes on Windows.

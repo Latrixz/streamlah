@@ -46,6 +46,9 @@ class PanelActions(
     /** A quality, from whichever source has it; null: Auto. */ val onQuality: (QualityChoice?) -> Unit = {},
     /** The same episode in another dub (Sub, Dub), from where it is. */ val onDub: (Episode) -> Unit = {},
     /** Time by speech ([SpeechTiming]), and back to the delay before. */ val onTime: () -> Unit = {}, val onUndoTime: () -> Unit = {},
+    /** The subtitle shown, translated into another language (asked first: its words go to Google). */ val onTranslate: () -> Unit = {},
+    /** The name of the one inside the video translated as it plays, shown on in place of the one it is read from; null for none. */ val translatedInside: String? = null, /** Its first line not in yet. */ val translatingInside: Boolean = false,
+    /** The picture made larger by hand, and made so here (a remote has no fingers). */ val zoom: () -> Zoom = { Zoom() }, val onZoom: (Zoom) -> Unit = {},
 )
 
 @Composable
@@ -53,7 +56,7 @@ fun PlayerPanel(
     tab: Panel, onTab: (Panel) -> Unit, s: Screen.Play, player: Player, looking: Boolean, more: Boolean, streams: Streams?, pick: Int, software: Boolean, delayMs: Long, match: Match?, film: Boolean,
     act: PanelActions, modifier: Modifier,
     /** Where each stream came from ([bySource]); the places of those that didn't play; the quality chosen in this player, if any; this episode in its other dubs. */
-    sourceOf: (Stream) -> String = { s.title.source }, failed: Set<Int> = emptySet(), want: Int? = null, dubs: List<Episode> = emptyList(),
+    sourceOf: (Stream) -> String = { s.title.source }, failed: Set<Int> = emptySet(), slow: Set<Int> = emptySet(), want: Int? = null, dubs: List<Episode> = emptyList(),
     /** What timing by speech has done. */ timing: TimingState = TimingState.Idle,
 ) {
     val store = LocalStore.current; val prefs = store.prefs
@@ -140,7 +143,7 @@ fun PlayerPanel(
                             }
                         }
                         if (open == g.name) lines(g.rows, { "r$it" }) { i ->
-                            Pick(links[i].name, i == pick, note = if (i in failed && i != pick) tr("Didn't play") else null, lead = { Spacer(Modifier.width(6.dp)) },
+                            Pick(links[i].name, i == pick, note = if (i == pick) null else if (i in slow) tr("Slow to start") else if (i in failed) tr("Didn't play") else null, lead = { Spacer(Modifier.width(6.dp)) },
                                 trail = { Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) { heightName(links[i].quality)?.let { QualityTag(it, i == pick) }; if (i == pick) Icon(Icons.check, 16.dp, Ink.pandan) } }) { act.onStream(i) }
                         }
                     }
@@ -148,7 +151,9 @@ fun PlayerPanel(
                     val off = store.leftOutOf(s.episodes[s.index].data)
                     if (off > 0) { item(key = "gap torrents") { Spacer(Modifier.height(0.dp)) }; line { Pick(tr("Torrents not shown ({1})", off), false, note = store.leftOutWhy(), opens = false, lead = tile(Icons.close, Hue.slate)) {} } }
                     if (looking) { item(key = "gap looking") { Spacer(Modifier.height(0.dp)) }; line { Pick(store.asking ?: tr("Looking in other sources"), false, lead = { Busy(Modifier.width(30.dp)) }) {} } }
-                    else if (store.lateAsking != null) { item(key = "gap late") { Spacer(Modifier.height(0.dp)) }; line { Pick(store.lateAsking.orEmpty(), false) {} } }
+                    // Its sources still asked: said while it waits on them, not once it plays (what they find joins the list quietly), as a person
+                    // read it as the video still being looked for. Said while the person chooses (pick -1), the episode before still on the screen.
+                    else if (store.lateAsking != null) { if (!player.showing || pick < 0) { item(key = "gap late") { Spacer(Modifier.height(0.dp)) }; line { Pick(store.lateAsking.orEmpty(), false) {} } } }
                     else if (more && streams != null) item(key = "more") {
                         Column(Modifier.fillMaxWidth().padding(top = 14.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                             Button(tr("Look in other sources"), Icons.search, Look.Primary, Modifier.fillMaxWidth(), onClick = act.onMore)
@@ -161,6 +166,9 @@ fun PlayerPanel(
                     // How it plays.
                     line { Few(tr("Speed"), (listOf(.5f, .75f, 1f, 1.25f, 1.5f, 2f) + player.speed).distinct().sorted(), player.speed, ::speedLabel, { v -> if (v == 1f) tr("Normal") else "${v.toString().removeSuffix(".0")}x" }, tile(Icons.speed, Hue.blue)) { store.chooseSpeed(player, it) } }
                     line { Few(tr("Picture"), Fit.entries, prefs.fit, { it.label }, lead = tile(Icons.fit, Hue.slate)) { f -> store.setPrefs { it.copy(fit = f) } } }
+                    // Larger by steps, about the middle; two fingers or the wheel with Ctrl choose any size and move it about.
+                    val zoomed = act.zoom()
+                    line { Few(tr("Zoom"), (Zoom.steps + kotlin.math.round(zoomed.scale * 20) / 20f).distinct().sorted(), kotlin.math.round(zoomed.scale * 20) / 20f, { "${kotlin.math.round(it * 100).toInt()}%" }, lead = tile(Icons.search, Hue.slate)) { act.onZoom(Zoom(it)) } }
                     line { Pick(tr("Software decoding"), software, value = if (software) tr("On") else tr("Off"), lead = tile(Icons.sparkle, Hue.teal), onClick = act.onSoftware) }
                     // Skipping, and what comes next.
                     item(key = "gap skips") { Spacer(Modifier.height(0.dp)) }
@@ -220,13 +228,16 @@ private fun Subtitles(player: Player, delayMs: Long, timing: TimingState, act: P
     Rows {
         if (player.subtitleTracks.all { it.maybe }) note(tr("This stream brings none of its own. Any you can see are part of the picture and can't be turned off."))
         if (player.subtitleTracks.isNotEmpty()) {
-            val none = player.subtitleTracks.none { it.on }
+            val translated = act.translatedInside
+            val none = translated == null && player.subtitleTracks.none { it.on }
             line("off") { Pick(tr("Off"), none, lead = { ChoiceDot(none) }, trail = {}) { act.onSubtitle(null) } }
+            // Drawn by the app over the video, read from the one picked (kept on, hidden): it shows as on, that one as not.
+            if (translated != null) line("translated inside") { Pick(translated, true, note = if (act.translatingInside) tr("Translating…") else null, lead = { ChoiceDot(true) }, trail = {}) {} }
             // The language that is set comes first, then the others as the source has them, and last those it doesn't name.
             val (unnamed, rest) = player.subtitleTracks.partition { it.unnamed }
             val mine = rest.filter { choose(listOf(it), prefs.subtitleLang, or = false) != null }
             fun LazyListScope.tracks(tracks: List<Track>) = lines(tracks, { it.id }) { t ->
-                val on = t.on && t.id !in player.deadSubtitles
+                val on = translated == null && t.on && t.id !in player.deadSubtitles
                 Pick(t.label, on, note = if (t.id in player.deadSubtitles) tr("Didn't load") else if (t.maybe) tr("Often empty") else null, lead = { ChoiceDot(on) }, trail = {}) { act.onSubtitle(t) }
             }
             tracks(mine + (rest - mine.toSet()))
@@ -235,6 +246,8 @@ private fun Subtitles(player: Player, delayMs: Long, timing: TimingState, act: P
         heading(tr("Add"))
         line { Pick(tr("Find online"), false, icon = Icons.forward, lead = tile(Icons.search, Hue.blue), onClick = onFind) }
         line { Pick(tr("Load a file"), false, icon = Icons.forward, lead = tile(Icons.folder, Hue.orange), onClick = act.onFile) }
+        // The one shown, its words translated (Google Translate, free, or the person's own AI): where it is a file, not one inside the video.
+        if (player.subtitleTracks.any { it.on }) line { Pick(tr("Translate these subtitles"), false, note = tr("Into {1}, with {2}", targetName(prefs), translatorName(LocalStore.current)), icon = Icons.forward, lead = tile(PlayerIcons.translate, Hue.blue), onClick = act.onTranslate) }
         if (player.subtitleTracks.isNotEmpty()) {
             heading(tr("Text"))
             line { Dial(tr("Timing"), delayLabel(delayMs), lead = tile(Icons.clock, Hue.teal), less = { act.onDelay(delayMs - 100) }) { act.onDelay(delayMs + 100) } }
@@ -439,6 +452,8 @@ private fun StreamInfo(s: Screen.Play, player: Player, stream: Stream?, software
             stream?.from?.takeIf { it.isNotBlank() }?.let { tr("Given by") to it },
             stream?.let { tr("Server") to none(hostOf(it.url)) },
         ),
+        // A torrent whose files are known: the whole of it (a season's or a show's pack) and the one file that plays, as a source tells only one of them.
+        packSizes(stream, store.torrents.listed).let { p -> tr("Torrent") to listOfNotNull(p?.let { tr("Whole torrent") to it.first }, p?.let { tr("This file") to it.second }) },
         tr("Player") to listOfNotNull(
             tr("Engine") to none(f?.engine),
             tr("Decoder") to (f?.decoder?.let { d -> d + " · " + if (f.software) tr("Software") else tr("Hardware") } ?: tr("Not known")),
@@ -469,7 +484,7 @@ private fun StreamInfo(s: Screen.Play, player: Player, stream: Stream?, software
             tr("First picture") to (f?.firstFrameMs?.takeIf { it > 0 }?.let { tr("{1} s", ((it / 100) / 10.0).toString()) } ?: tr("Not yet")),
             tr("Waits for the stream") to (f?.rebuffers ?: 0).toString(),
         ),
-    )
+    ).filter { it.second.isNotEmpty() }
     Column {
         BackLine(tr("Back"), first, onBack)
         Rows(Modifier.weight(1f)) {
@@ -487,6 +502,12 @@ private fun StreamInfo(s: Screen.Play, player: Player, stream: Stream?, software
             Txt(if (copied == true) tr("Copied") else if (copied == false) tr("Nothing here can copy") else tr("All of the above as text, to paste into a message. No link is in it"), LocalType.current.small.copy(textAlign = TextAlign.Center), Modifier.padding(top = 8.dp), 2)
         }
     }
+}
+
+/** The torrent [stream] plays from, where its files are known ([l]): the whole torrent's size, and the file playing's, with its name. */
+fun packSizes(stream: Stream?, l: Torrents.Listed?): Pair<String, String>? {
+    if (stream == null || l == null || !stream.torrent || hashOf(stream.url) != l.hash) return null
+    return sizeText(l.files.sumOf { it.bytes }) to sizeText(l.chosen.bytes) + " · " + l.chosen.path.substringAfterLast('/')
 }
 
 /** One thing Stream info says: what it is, and what it is here. Focusable, so a remote scrolls through them. */

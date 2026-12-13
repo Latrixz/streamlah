@@ -5,6 +5,9 @@ plugins {
     id("org.jetbrains.compose")
 }
 // The trackers' public client ids (and Discord's application id), from a file of one's own that git leaves out. Without it, trackers are off.
+val tesseractVersion: String by project
+val leptonicaVersion: String by project
+val javacppVersion: String by project
 val trackerIds = tasks.register("trackerIds") {
     val from = rootProject.file("trackers.local.json"); val to = layout.buildDirectory.dir("generated/trackers")
     inputs.files(from).optional(); outputs.dir(to)
@@ -68,6 +71,8 @@ kotlin {
             // Manga pages that move (AVIF sequences, GIFs, animated WebP), played as they move: Coil's own (Apache-2.0).
             implementation("io.coil-kt.coil3:coil-gif:3.6.3")
             implementation("androidx.activity:activity-compose:1.13.0")
+            // The update's baseline profile put in this Android's own form, for the installer (UpdateResult.kt): Apache-2.0, as the app's.
+            implementation("androidx.profileinstaller:profileinstaller:1.4.1")
             // The proxy set in the app, for its browser too (Apache-2.0).
             implementation("androidx.webkit:webkit:1.14.0")
             implementation("androidx.media3:media3-exoplayer:1.11.1")
@@ -81,9 +86,16 @@ kotlin {
             // FFmpeg decoders (GPL-3.0), for what the video chip refuses.
             implementation("io.github.anilbeesetti:nextlib-media3ext:1.11.1-0.19.0")
             implementation("com.squareup.okhttp3:okhttp:5.3.2")
+            // Words read off manga pages, to translate them: Google's ML Kit, its models inside the app (free to use, not open source).
+            implementation("com.google.mlkit:text-recognition:16.0.1")
+            implementation("com.google.mlkit:text-recognition-korean:16.0.1")
+            implementation("com.google.mlkit:text-recognition-japanese:16.0.1")
+            implementation("com.google.mlkit:text-recognition-chinese:16.0.1")
         }
         iosMain.dependencies { implementation("com.squareup.okio:okio:3.16.4"); implementation("org.jetbrains.compose.ui:ui-backhandler:1.12.2"); implementation("com.fleeksoft.ksoup:ksoup:0.2.6") }
-        jvmMain.dependencies { implementation("com.squareup.okhttp3:okhttp:5.3.2"); implementation("net.java.dev.jna:jna:5.19.1"); implementation("org.jmdns:jmdns:3.6.5") }
+        jvmMain.dependencies { implementation("com.squareup.okhttp3:okhttp:5.3.2"); implementation("net.java.dev.jna:jna:5.19.1"); implementation("org.jmdns:jmdns:3.6.5"); implementation("org.bytedeco:tesseract:$tesseractVersion") }
+        // Tesseract's parts for this Mac in the tests only (TesseractTest), as Windows and Linux carry theirs.
+        jvmTest.dependencies { for (a in listOf("tesseract:$tesseractVersion", "leptonica:$leptonicaVersion", "javacpp:$javacppVersion")) implementation("org.bytedeco:$a:macosx-arm64") }
     }
 }
 compose.resources { packageOfResClass = "com.streamlah.res"; publicResClass = true }

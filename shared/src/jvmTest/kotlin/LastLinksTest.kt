@@ -43,11 +43,34 @@ class LastLinksTest {
         inSpace = false; assertNull(l.of("S|/secret", 24))
     }
 
+    /** An extension updated, removed or set otherwise: its sources' links go, others' stay (also in a private space). */
+    @Test fun ofSources() = runBlocking<Unit> {
+        var inSpace = false
+        val l = links().also { it.hushed = { inSpace } }
+        l.keep("Kisskh|/ep1", a, emptyList()).join(); l.keep("Kisskh2|/ep1", a, emptyList()).join(); l.keep("Other|/ep1", a, emptyList()).join()
+        inSpace = true; l.keep("Kisskh|/hidden", a, emptyList()).join()
+        l.forgetSources(listOf("Kisskh")).join()
+        assertNull(l.of("Kisskh|/hidden", 24))
+        inSpace = false
+        assertNull(l.of("Kisskh|/ep1", 24)); assertNotNull(l.of("Kisskh2|/ep1", 24)); assertNotNull(l.of("Other|/ep1", 24))
+        // Read again as the app opens anew.
+        assertNull(links().of("Kisskh|/ep1", 24)); assertNotNull(links().of("Other|/ep1", 24))
+    }
+
     @Test fun onlyTheLatest() = runBlocking<Unit> {
         val l = links()
         repeat(LastLinks.MOST + 5) { l.keep("S|/e$it", a.copy(url = "http://a/$it"), emptyList()).join() }
         assertNull(l.of("S|/e0", 24)); assertNull(l.of("S|/e4", 24)); assertEquals("http://a/5", l.of("S|/e5", 24)!!.links.single().url)
         // Played again, it is the newest.
         l.keep("S|/e5", a, emptyList()).join(); l.keep("S|/new", a, emptyList()).join(); assertNotNull(l.of("S|/e5", 24)); assertNull(l.of("S|/e6", 24))
+    }
+
+    /** Continue watching, the source asked again: the one watched comes first, by its address or else its name (its address new). */
+    @Test fun playedComesFirst() {
+        val b = Stream("Server B 4K", "http://b/1", 2160, "MKV", emptyMap(), false)
+        val c = Stream("Server C 1080p", "http://c/fresh-signed", 1080, "MKV", emptyMap(), false)
+        assertEquals(listOf(c, b, a), playedFirst(listOf(b, c, a), c.copy(url = "http://c/old-signed")))
+        assertEquals(listOf(a, b, c), playedFirst(listOf(b, a, c), a))
+        assertEquals(listOf(b, c), playedFirst(listOf(b, c), Stream("Gone", "http://x", 0, "MKV", emptyMap(), false)))
     }
 }

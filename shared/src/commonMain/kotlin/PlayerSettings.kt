@@ -131,6 +131,7 @@ fun PlayerSettings(nav: Nav) {
                         if (mineOf(p) != null) choice(tr("Streams in other languages or qualities"), listOf(true, false), p.streamHideOthers, { if (it) tr("Hidden") else tr("Put last") },
                             about = tr("Played all the same when none of yours plays. Hidden ones are a tap away above the list"), icon = Icons.options, hue = Hue.slate) { x -> set { it.copy(streamHideOthers = x) } }
                         heading(tr("Which plays first"))
+                        switch(tr("Choose the stream myself"), p.chooseStream, tr("Play lists the streams as they are found and waits for you to pick one. If it doesn't play, the list comes back"), icon = PlayerIcons.streams, hue = Hue.violet) { it.copy(chooseStream = !it.chooseStream) }
                         words(tr("Play first: streams that say"), tr("Such as RD+, 1080p, Vidcloud"), false, { it.playFirst }) { q, x -> q.copy(playFirst = x) }
                         words(tr("Play last: streams that say"), tr("Such as CAM, HEVC"), true, { it.playLast }) { q, x -> q.copy(playLast = x) }
                         aside(tr("Words in a stream's name: those with the first come before those with the next. Between slashes, a pattern (regex)."), top = 4.dp)
@@ -138,7 +139,7 @@ fun PlayerSettings(nav: Nav) {
                         switch(tr("Ask for streams early"), p.early, tr("While you are on a title's page, and near the end for the next episode. Starts sooner"), icon = Icons.ahead, hue = Hue.green) { it.copy(early = !it.early) }
                         switch(tr("Look in other sources"), p.elsewhere, tr("When none of a source's own streams plays"), icon = Icons.search, hue = Hue.blue) { it.copy(elsewhere = !it.elsewhere) }
                         choice(tr("Wait for each stream"), (0..10).toList(), p.streamWait, { if (it == 0) tr("Automatic") else if (it == 1) tr("1 second") else tr("{1} seconds", it) },
-                            about = tr("How long a stream that sends nothing is given before the next one is tried. Automatic waits longer for slow servers."), icon = Icons.clock, hue = Hue.amber) { x -> set { it.copy(streamWait = x) } }
+                            about = tr("How long a stream that sends nothing is given before the next one is tried. One whose server doesn't answer is passed at once; one whose server answers gets at least 5 seconds. Automatic waits longer for slow servers."), icon = Icons.clock, hue = Hue.amber) { x -> set { it.copy(streamWait = x) } }
                         switch(tr("Play the last link again"), p.reuseLinks, tr("An episode you played before starts at once with the stream it played with. New ones are found if it no longer plays"), icon = Icons.link, hue = Hue.teal) { it.copy(reuseLinks = !it.reuseLinks) }
                         if (p.reuseLinks) choice(tr("Keep the last link for"), listOf(6, 24, 72, 168), p.reuseHours, { if (it < 24) tr("{1} hours", it) else if (it == 24) tr("1 day") else tr("{1} days", it / 24) }, about = tr("A source's links stop working after a while. One that no longer plays only costs a moment."), icon = Icons.clock, hue = Hue.slate) { x -> set { it.copy(reuseHours = x) } }
                     }
@@ -239,5 +240,25 @@ private fun TextPreview(p: Prefs, modifier: Modifier) {
             if (p.edge == Edge.Outline) Txt(tr("This is how subtitles look"), style.copy(color = if (p.text == Tint.Black) Color.White else Color.Black, drawStyle = Stroke(5f * p.outline / 100)))
             Txt(tr("This is how subtitles look"), style)
         }
+    }
+}
+
+/** The letters of a subtitle as [p] would have them, for a picture this tall (a twentieth of its height at the usual size). */
+internal fun subtitleStyle(p: Prefs, tall: Float) = TextStyle(
+    Color(p.text.at(p.textSolid)), (tall * .0533f * p.size / 100).sp, if (p.bold) FontWeight.Bold else FontWeight.Normal,
+    fontFamily = when (p.font) { Letters.Plain -> FontFamily.SansSerif; Letters.Serif -> FontFamily.Serif; Letters.Mono -> FontFamily.Monospace },
+    shadow = if (p.edge == Edge.Shadow) Shadow(Color.Black, Offset(3f, 3f), 4f) else null,
+    textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+)
+
+/** A subtitle line the app draws itself over the video (one translated as it plays), where and as the player would. */
+@Composable
+internal fun DrawnSubtitle(text: String, p: Prefs, modifier: Modifier) = BoxWithConstraints(modifier) {
+    val tall = maxHeight.value
+    val style = subtitleStyle(p, tall)
+    Box(Modifier.align(Alignment.BottomCenter).padding(bottom = (tall * (p.raise - 3).coerceAtLeast(0) / 100f).dp, start = 32.dp, end = 32.dp)
+        .background(Color(p.boxTint.at(p.boxSolid))).padding(horizontal = 4.dp)) {
+        if (p.edge == Edge.Outline) Txt(text, style.copy(color = if (p.text == Tint.Black) Color.White else Color.Black, drawStyle = Stroke(5f * p.outline / 100)), maxLines = 4)
+        Txt(text, style, maxLines = 4)
     }
 }

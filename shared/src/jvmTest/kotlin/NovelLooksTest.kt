@@ -35,7 +35,7 @@ class NovelLooksTest {
         override suspend fun write(name: String, text: String) {}
         override suspend fun download(url: String, name: String) = "/tmp/none/p.js"
         override suspend fun readBytes(path: String) = "exports.default = {}".encodeToByteArray()
-        override suspend fun sky(setup: List<String>, code: String, call: String, timeoutMs: Long): String {
+        override suspend fun sky(setup: List<String>, code: String, call: String, timeoutMs: Long, ask: ScriptAsk?): String {
             val v: JsonElement = when {
                 "\"about\"" in call -> buildJsonObject { put("id", "lnr") }
                 "\"chapter\"" in call -> JsonPrimitive("<h3>Chapter 1: The Road Home</h3>$html")

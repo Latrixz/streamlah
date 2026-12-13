@@ -21,7 +21,8 @@ class FrameKeeper(private val store: Store) {
     /** What [profile] has done, on all its devices. */
     fun facts(profile: String = saved.profile): FrameFacts {
         val mine = saved.tallies.filterKeys { it.substringBefore('|') == profile }.values
-        return factsOf(mine, store.watchedMs(profile), store.friends.book(profile).contacts.count { it.bond == Bond.Friend }, role(profile))
+        return factsOf(mine, store.watchedMs(profile), store.friends.book(profile).contacts.count { it.bond == Bond.Friend }, role(profile),
+            saved.ownKeys[profile]?.let { saved.given[it] }.orEmpty().toSet())
     }
     /** The team frame the server's list gives [profile], as last heard. */
     fun role(profile: String = saved.profile): String? = saved.ownKeys[profile]?.let { saved.team[it] }
@@ -71,8 +72,9 @@ class FrameKeeper(private val store: Store) {
         if (!now && t - (tipsAsked[p] ?: 0L) < 6 * 3_600_000L) return
         val me = store.friends.identity(p) ?: return
         tipsAsked[p] = t
-        // The team too: who wears Founder and Moderator, and this profile's key, kept for checking frames without the network.
-        store.friends.team()?.let { team -> store.keepTeam(team, p, me.key); teamHeard = true }
+        // The team too: who wears Founder and Moderator, and this profile's key, kept for checking frames without the network;
+        // and the frames given by hand, which earn() adds to what was got.
+        store.friends.team()?.let { (team, given) -> store.keepTeam(team, p, me.key, given); teamHeard = true }
         val n = store.friends.tips(p) ?: return
         if (n > facts(p).tips) store.tally { it.copy(tips = maxOf(it.tips, n)) }
     }

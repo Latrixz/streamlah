@@ -10,6 +10,17 @@ class UpdatesTest {
         assertTrue(newerVersion("v0.9.1-beta.1", "0.9.0")); assertTrue(newerVersion("1.0.0", "0.9.9")); assertFalse(newerVersion("0.9.0", "0.9.0")); assertFalse(newerVersion("0.9.0-beta.1", "0.9.0-beta.1"))
     }
 
+    /** A release's file comes from StreamLah's own downloads; only GitHub's own addresses of plain release files are mirrored. */
+    @Test fun mirror() {
+        val gh = "https://github.com/$APP_REPO/releases/download/v1.0.0/streamlah-android-arm64-v8a-v1.0.0.apk"
+        assertEquals("$DOWNLOADS/v1.0.0/streamlah-android-arm64-v8a-v1.0.0.apk", mirrored("v1.0.0", "streamlah-android-arm64-v8a-v1.0.0.apk", gh))
+        assertEquals("$DOWNLOADS/v0.9.0-beta.13/a.zip", mirrored("v0.9.0-beta.13", "a.zip", "https://github.com/$APP_REPO/releases/download/v0.9.0-beta.13/a.zip"))
+        assertNull(mirrored("v1.0.0", "a.apk", "https://example.com/a.apk"))
+        assertNull(mirrored("v1.0.0", "b.apk", "https://github.com/$APP_REPO/releases/download/v1.0.0/a.apk"))
+        assertNull(mirrored("nightly", "a.apk", "https://github.com/$APP_REPO/releases/download/nightly/a.apk"))
+        assertNull(mirrored("v1.0.0", "a b.apk", "https://github.com/$APP_REPO/releases/download/v1.0.0/a b.apk"))
+    }
+
     /** The notes as the app shows them: what changed, without the downloads, links or marks, and every release's NOTES.md reads. */
     @Test fun notes() {
         val n = releaseNotes(java.io.File("../dist/v0.9.0-beta.6/NOTES.md").takeIf { it.exists() }?.readText() ?: SIX)

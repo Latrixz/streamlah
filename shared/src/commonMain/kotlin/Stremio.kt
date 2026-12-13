@@ -21,11 +21,25 @@ data class Addon(
 ) {
     /** Nothing to give: an address from before it was set up (AIOStreams', Comet's), whose own page gives the one to add. */
     val setUpFirst get() = catalogs.isEmpty() && resources.isEmpty()
+    /**
+     * Streams of films or series by their IMDb ids, and no rows of its own (PlavioHD, Torrentio): on Home it browses Cinemeta's
+     * ([CINEMETA_ROWS]), as Stremio does, and plays what is opened there.
+     */
+    val browses get() = catalogs.none { !it.needs } && resources.any { r ->
+        r.name == "stream" && (r.types.isEmpty() || "movie" in r.types || "series" in r.types) && (r.prefixes.isEmpty() || r.prefixes.any { it.startsWith("tt") })
+    }
     fun gives(resource: String, type: String, id: String) = resources.any { r ->
         r.name == resource && (r.types.isEmpty() || type in r.types) && (r.prefixes.isEmpty() || r.prefixes.any(id::startsWith))
     }
 }
-@Serializable @Immutable data class AddonCatalog(val type: String, val id: String, val name: String, val search: Boolean = false, val skip: Boolean = false, /** Only with something asked for. */ val needs: Boolean = false)
+@Serializable @Immutable data class AddonCatalog(val type: String, val id: String, val name: String, val search: Boolean = false, val skip: Boolean = false, /** Only with something asked for. */ val needs: Boolean = false,
+    /** Asked of this address, not its add-on's (Cinemeta's rows of an add-on that [Addon.browses]); never kept. */ @kotlinx.serialization.Transient val at: String? = null)
+const val CINEMETA = "https://v3-cinemeta.strem.io"
+/** Cinemeta's rows, as its manifest has them: those of an add-on that [Addon.browses]. */
+val CINEMETA_ROWS = listOf(
+    AddonCatalog("movie", "top", "Popular", search = true, skip = true, at = CINEMETA), AddonCatalog("series", "top", "Popular", search = true, skip = true, at = CINEMETA),
+    AddonCatalog("movie", "imdbRating", "Featured", skip = true, at = CINEMETA), AddonCatalog("series", "imdbRating", "Featured", skip = true, at = CINEMETA),
+)
 @Serializable @Immutable data class AddonResource(val name: String, val types: List<String> = emptyList(), val prefixes: List<String> = emptyList())
 
 /** The person's own group of add-ons: one source on Home with the rows of all of them, by their addresses. */
@@ -36,6 +50,25 @@ const val ADDON_GROUP = "group:"
 @Serializable @Immutable data class RowsLayout(val order: List<String> = emptyList(), val hidden: Set<String> = emptySet())
 /** One of the rows an add-on or a group shows on Home: its catalog, and its key ([Row.section]). */
 @Immutable data class AddonRow(val addon: Addon, val catalog: AddonCatalog, val key: String) { val name get() = catalog.name.ifEmpty { tr("Titles") } }
+
+/** What kind of titles a catalog has, as a row says it. */
+fun catalogKind(type: String) = when (type) { "movie" -> tr("Films"); "series" -> tr("Series"); "anime" -> tr("Anime"); "tv", "channel" -> tr("Live TV"); else -> said(type) }
+
+/**
+ * [sh]'s name on Home, which none of the rows already [shown] (each with its name) has, as rows are known by their names: the first
+ * of a name as it is; another says whose (in a group of add-ons, [many]) or of what kind, or both, as much as tells it apart, and a
+ * number when even that doesn't. None is left out (an add-on's "Popular" of films, series and anime, beside another's, all show).
+ */
+fun rowName(sh: AddonRow, shown: List<Pair<AddonRow, String>>, many: Boolean): String {
+    val n = sh.name; val before = shown.filter { it.first.name == n }.map { it.first }
+    if (before.isEmpty() && shown.none { it.second == n }) return n
+    val kind = catalogKind(sh.catalog.type)
+    val other = many && before.any { it.addon.base != sh.addon.base }
+    val same = !many || before.any { it.addon.base == sh.addon.base }
+    val tries = listOfNotNull(if (many && !same) "$n · ${sh.addon.name}" else null, if (!other) "$n · $kind" else null, if (many) "$n · ${sh.addon.name} · $kind" else null)
+    val taken = shown.mapTo(HashSet()) { it.second }
+    return tries.firstOrNull { it !in taken } ?: generateSequence(2) { it + 1 }.map { "${tries.last()} · $it" }.first { it !in taken }
+}
 
 /** [all] in the person's order: the ones they placed first, then the rest as the add-ons give them; those hidden left out unless [hidden]. */
 fun arrange(all: List<AddonRow>, l: RowsLayout?, hidden: Boolean = false): List<AddonRow> {
@@ -111,6 +144,8 @@ fun parseMeta(text: String, t: Title): Details? = runCatching {
         Episode(v.s("title") ?: v.s("name"), v.whole("season"), v.whole("episode") ?: v.whole("number"), type + "|" + (v.s("id") ?: return@mapNotNull null), v.s("thumbnail"), v.s("overview") ?: v.s("description"), null)
     // Season 0 is the extras: after the story.
     }.sortedWith(compareBy({ if ((it.season ?: 1) == 0) Int.MAX_VALUE else it.season ?: 1 }, { it.number ?: 0 }))
+        // A film given as its one video (Anime Kitsu's) is the film.
+        .let { e -> if (type == "movie" && e.size == 1) emptyList() else e }
     Details(
         t.copy(name = m.s("name") ?: t.name, poster = m.s("poster") ?: t.poster, year = m.s("releaseInfo")?.take(4)?.toIntOrNull() ?: t.year, score = m.s("imdbRating")?.toDoubleOrNull() ?: t.score),
         m.s("description"), m.s("background"), m.words("genres").ifEmpty { m.words("genre") }, Regex("\\d+").find(m.s("runtime").orEmpty())?.value?.toIntOrNull(),
@@ -154,7 +189,8 @@ fun qualityIn(text: String): Int {
 }
 
 /** Streams that can be played straight, and [torrents]: played only as they are chosen, where this device can. */
-class AddonStreams(val links: List<Stream>, val torrents: List<Stream>, /** Those given with a stream, each knowing which. */ val subtitles: List<Subtitle> = emptyList())
+class AddonStreams(val links: List<Stream>, val torrents: List<Stream>, /** Those given with a stream, each knowing which. */ val subtitles: List<Subtitle> = emptyList(),
+    /** What went wrong, as the add-on says it in a stream that isn't one (AIOStreams' "[❌]" ones): its own words. */ val errors: List<String> = emptyList())
 fun parseStreams(text: String, addon: String): AddonStreams = runCatching {
     val all = lax.parseToJsonElement(text).jsonObject.list("streams").map { it.jsonObject }
     // A stream's own subtitles (Stremio's "subtitles" in a stream): made for its file, not for another's.
@@ -182,8 +218,25 @@ fun parseStreams(text: String, addon: String): AddonStreams = runCatching {
         val words = words(s)
         keepSubtitles(s, magnet)
         Stream(words.ifEmpty { addon }, magnet, qualityIn(words), TORRENT, emptyMap(), false, (s["behaviorHints"] as? JsonObject)?.s("filename"), from = addon)
-    }.distinctBy { it.url }, given.distinctBy { it.url })
+    }.distinctBy { it.url }, given.distinctBy { it.url }, all.mapNotNull(::errorIn).distinct())
 }.getOrDefault(AddonStreams(emptyList(), emptyList()))
+
+/**
+ * A stream that only says something went wrong: AIOStreams' (marked an error in its streamData, a link to its page and no video),
+ * or another's with nothing to play and "❌" in its name. Its name and description, as it wrote them.
+ */
+private fun errorIn(s: JsonObject): String? {
+    val marked = (s["streamData"] as? JsonObject)?.s("type") == "error"
+    val nothing = s.s("url") == null && s.s("infoHash") == null && s.s("ytId") == null
+    if (!marked && !(nothing && "❌" in s.s("name").orEmpty())) return null
+    val name = s.s("name")?.replace(Regex("\\[?❌]?"), "")?.trim()?.ifEmpty { null }
+    return listOfNotNull(name, s.s("description") ?: s.s("title")).joinToString(": ").replace(Regex("\\s+"), " ").ifEmpty { null }
+}
+
+/** The Kitsu id ("kitsu:12") that Kitsu's mapping of an AniList anime answers with: the one anime stream add-ons know it by. */
+fun kitsuIdIn(text: String): String? = runCatching {
+    lax.parseToJsonElement(text).jsonObject.list("included").map { it.jsonObject }.firstOrNull { it.s("type") == "anime" }?.s("id")?.takeIf { it.all(Char::isDigit) }?.let { "kitsu:$it" }
+}.getOrNull()
 
 fun parseAddonSubtitles(text: String): List<Subtitle> = runCatching {
     lax.parseToJsonElement(text).jsonObject.list("subtitles").map { it.jsonObject }.mapNotNull { s -> Subtitle(plainLabel(languageNamed(s.s("lang") ?: return@mapNotNull null)), s.s("url") ?: return@mapNotNull null) }

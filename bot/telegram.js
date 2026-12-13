@@ -75,7 +75,9 @@ const NAMES = {
   flatpakArm: (v) => `streamlah-linux-arm64-v${v}.flatpak`,
   iphone: (v) => `streamlah-ios-unsigned-v${v}.ipa`,
 };
-export const linkOf = (tag, key) => (tag ? `${PAGE}/releases/download/${tag}/${NAMES[key](decodeURIComponent(tag).replace(/^v/, ""))}` : `${PAGE}/releases/latest`);
+/** StreamLah's own copy of the files (get/): quicker than GitHub's, and it sends a file it lacks on to GitHub's. */
+export const GET = "https://streamlah-get.airroom.workers.dev";
+export const linkOf = (tag, key) => (tag ? `${GET}/${tag}/${NAMES[key](decodeURIComponent(tag).replace(/^v/, ""))}` : `${PAGE}/releases/latest`);
 
 export function menu() {
   return {

@@ -287,7 +287,8 @@ class Browser(private val app: Context, private val activity: () -> Activity?, l
 
     /**
      * [url]'s page to the person ([Browsing.visit]), as the extension's own web view would load it ([agent]), until they
-     * leave it: its cookies then. They are already the manga host's, as both are this app's web view.
+     * leave it: its cookies then. They are already the manga host's, as both are this app's web view, and are held for the
+     * CloudStream engine's clearance of the site as a check's are.
      */
     suspend fun visit(url: String, agent: String?): Map<String, String>? = withContext(Dispatchers.Main) {
         val a = activity() ?: return@withContext null
@@ -315,6 +316,8 @@ class Browser(private val app: Context, private val activity: () -> Activity?, l
         shut.await()
         val cookies = CookieManager.getInstance().getCookie(url).orEmpty().split(';').mapNotNull { p -> p.indexOf('=').takeIf { it > 0 }?.let { p.substring(0, it).trim() to p.substring(it + 1).trim() } }.toMap()
         CookieManager.getInstance().flush()
+        // What the site let the person through with, for a CloudStream extension's next check there (its clearance).
+        siteOf(url)?.let { site -> if (cookies.isNotEmpty()) { held[site] = Held(cookies, page.settings.userAgentString, now()); waiting.removeAll { it.site == site }; wants.remove(site) } }
         close(page)
         cookies
     }

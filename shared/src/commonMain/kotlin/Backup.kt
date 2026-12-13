@@ -63,7 +63,7 @@ fun Shelf.merged(b: Shelf): Shelf {
         b.collections.filter { o -> collections.none { it.id == o.id } }
     val m = LinkedHashMap(marks)
     for ((k, got) in b.marks) { val own = m[k].orEmpty(); m[k] = own + got.mapValues { (e, v) -> maxOf(v, own[e] ?: 0f) } }
-    return Shelf(library + b.library.filter { it.key !in keys }, history, m, (searches + b.searches).distinctBy { it.lowercase() }.take(50), lists, music.merged(b.music))
+    return Shelf(library + b.library.filter { it.key !in keys }, history, m, (searches + b.searches).distinctBy { it.lowercase() }.take(50), lists, music.merged(b.music), plans + b.plans.filter { o -> plans.none { it.id == o.id } })
 }
 
 /** How much more [after] holds than [before]: titles in My list, in Keep watching, in the other lists. */
@@ -83,4 +83,5 @@ fun Keys.unlocked() = Keys(tmdb = tmdb)
 
 /** A key set here stays; one only the backup has is taken. */
 fun Keys.filled(b: Keys) = Keys(osKey.ifEmpty { b.osKey }, osName.ifEmpty { b.osName }, osPassword.ifEmpty { b.osPassword }, subdl.ifEmpty { b.subdl },
-    subsource.ifEmpty { b.subsource }, tmdb.ifEmpty { b.tmdb }, rd.ifEmpty { b.rd }, ad.ifEmpty { b.ad }, torbox.ifEmpty { b.torbox }, introDb.ifEmpty { b.introDb })
+    subsource.ifEmpty { b.subsource }, tmdb.ifEmpty { b.tmdb }, rd.ifEmpty { b.rd }, ad.ifEmpty { b.ad }, torbox.ifEmpty { b.torbox }, introDb.ifEmpty { b.introDb },
+    aiAddress.ifEmpty { b.aiAddress }, aiModel.ifEmpty { b.aiModel }, aiKey.ifEmpty { b.aiKey })

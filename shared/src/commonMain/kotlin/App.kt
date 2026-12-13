@@ -70,6 +70,8 @@ fun resume(p: Progress): Screen = if (p.title.type == NovelParts.KIND) Screen.No
 sealed interface Screen {
     /** One row in full. */
     class Listing(val name: String, val from: String, val pager: Pager, /** A person's name, as it is written. */ val named: Boolean = false) : Screen { var opened by mutableStateOf<String?>(null) }
+    /** A folder of a Nuvio collection, a row for each of its searches ([Nav.openFolder]). */
+    class Folder(val folder: NuvioFolder, val rows: List<FolderRow>) : Screen { var opened by mutableStateOf<String?>(null) }
     /** All of Keep watching in category [media]. */
     class Watching(val media: Media) : Screen { var opened by mutableStateOf<String?>(null) }
     /** One of a title's cast: who they are, and what else they were in. */
@@ -85,6 +87,8 @@ sealed interface Screen {
     class InScraper(val url: String, val id: String) : Screen
     /** The rows of a Stremio add-on, or of a group of them ([ADDON_GROUP]), by [Source.addon]: their order, and which show. */
     class Shelves(val key: String) : Screen
+    /** A planner's Next to watch in full, to arrange anywhere in it ([PlanAllScreen]): the planner's id. */
+    class PlanAll(val id: String) : Screen
     class Setting(val page: Part) : Screen
     class InCategory(val source: Source, val category: Category) : Screen {
         var filters by mutableStateOf(mapOf<String, String>())
@@ -246,6 +250,10 @@ class Nav {
     /** A channel being put in the person's groups, or taken out. */
     var groupFor by mutableStateOf<Channel?>(null)
     var naming by mutableStateOf<Naming?>(null)
+    /** A collection being added to from the Library's planner ([AddToPanel]): its id. */
+    var addingTo by mutableStateOf<String?>(null)
+    /** A collection whose goal is being set ([GoalPanel]): its id. */
+    var goalFor by mutableStateOf<String?>(null)
     val flight = Flight()
     /** What Explore is narrowed to. */
     var seek by mutableStateOf(Seek())
@@ -394,12 +402,14 @@ fun App(store: Store) {
                     is Screen.InNuvio -> kept.SaveableStateProvider("nuvio:" + top.url) { NuvioScreen(top, nav) }
                     is Screen.InScraper -> kept.SaveableStateProvider("scraper:" + top.url + "|" + top.id) { ScraperScreen(top, nav) }
                     is Screen.Shelves -> kept.SaveableStateProvider("shelves:" + top.key) { ShelvesScreen(top, nav) }
+                    is Screen.PlanAll -> kept.SaveableStateProvider("planall:" + top.id) { PlanAllScreen(top, nav) }
                     is Screen.Setting -> kept.SaveableStateProvider("setting:" + top.page) { SettingPage(top.page, nav) }
                     is Screen.MakeTheme -> ThemeMaker(top, nav)
                     is Screen.Downloaded -> kept.SaveableStateProvider("downloaded:" + top.title.key) { DownloadedScreen(top, nav) }
                     Screen.PickSource -> SourcePicker(nav)
                     Screen.CheckSources -> SourceCheckScreen(nav)
                     is Screen.Listing -> kept.SaveableStateProvider("list:$d:${top.name}") { ListingScreen(top, nav) }
+                    is Screen.Folder -> kept.SaveableStateProvider("folder:$d:${top.folder.id}") { NuvioFolderScreen(top, nav) }
                     is Screen.Watching -> kept.SaveableStateProvider("watching:$d:${top.media}") { WatchingScreen(top, nav) }
                     is Screen.PersonOf -> kept.SaveableStateProvider("person:$d:${top.person.actor}") { PersonScreen(top, nav) }
                     is Screen.InCategory -> kept.SaveableStateProvider("category:$d:${top.category.id}") { CategoryScreen(top, nav) }
@@ -461,6 +471,8 @@ fun App(store: Store) {
                 if (nav.stack.lastOrNull() is Screen.Play) { nav.pop(); delay(300) }
                 nav.push(play)
             } }
+            // Collections that fill themselves take in what is saved of theirs: as the app opens, and as titles are saved.
+            LaunchedEffect(store.entered, store.saved.library.size, store.saved.collections.count { it.fill != null }, store.trackers.lists.all) { if (store.entered) { delay(3000); store.fillSoon() } }
             // A newer StreamLah: offered once, a while after it opens.
             LaunchedEffect(store.entered) { if (store.entered) store.selfUpdate.quietly { r -> store.selfUpdate.offered = r } }
             // An extension's word about support, as it draws it: not over a video, nor over a question.
@@ -497,6 +509,8 @@ fun App(store: Store) {
             Slides(nav.downloadAsk) { a, slide -> key(a) { DownloadPanel(a, nav, slide) } }
             Slides(nav.groupFor) { c, slide -> key(c) { GroupPanel(c, nav, slide) } }
             Slides(nav.naming) { n, slide -> key(n) { NamePanel(n, nav, slide) } }
+            Slides(nav.addingTo) { id, slide -> key(id) { AddToPanel(id, nav, slide) } }
+            Slides(nav.goalFor) { id, slide -> key(id) { GoalPanel(id, nav, slide) } }
             Slides(nav.profileMenu) { _, slide -> ProfileMenu(nav, slide) }
             if (nav.developer) DeveloperPanel(nav)
             // A party plays here what the room does.
@@ -540,6 +554,10 @@ fun App(store: Store) {
             nav.link?.let { (name, url) -> LinkPanel(name, url) { nav.link = null; nav.closedSheet++ } }
             nav.spaceAsk?.let { changing -> SpaceBox(changing) { nav.spaceAsk = null; nav.closedSheet++ } }
             if (nav.stack.lastOrNull() !is Screen.Play) Elsewhere(store, nav, Modifier.align(Alignment.BottomCenter))
+            // New episodes since last time, once, on Home: after the update's notice, a support note and a sheet, and not over another card.
+            val calm = store.entered && nav.stack.isEmpty() && nav.tab == Tab.Home && store.selfUpdate.offered == null && !store.card && store.noteDue == null && store.platform.own?.shown == null &&
+                nav.sheet == null && nav.party == null && store.elsewhere == null && nav.saveTo == null
+            NewSince(store, nav, calm, Modifier.align(Alignment.BottomCenter))
             // A television's clock on Home, and its screensaver (not over a video, or music that plays).
             if (store.platform.isTv && store.entered && store.prefs.tvClock && nav.stack.isEmpty() && nav.tab == Tab.Home && nav.sheet == null) TvClock(Modifier.align(Alignment.TopEnd).padding(top = 22.dp, end = 30.dp))
             if (store.platform.isTv && store.entered) Screensaver(nav.stack.lastOrNull() !is Screen.Play && !store.music.player.playing)
@@ -596,7 +614,7 @@ private fun Tabs(nav: Nav, wide: Boolean, kept: SaveableStateHolder) {
         Column(Modifier.fillMaxHeight().width(76.dp).clearOfTop().padding(top = if (low) 54.dp else 76.dp, bottom = if (low) 4.dp else 0.dp).focusProperties { onEnter = { rail.getValue(nav.tab).requestFocus() } }.focusGroup(), Arrangement.spacedBy(if (low) 2.dp else 12.dp, Alignment.CenterVertically), Alignment.CenterHorizontally) {
             RailDock(shownTabs, nav, low, { t -> Modifier.then(if (t == Tab.Home) Modifier.onGloballyPositioned { nav.mediaAt = it.positionInRoot().y } else Modifier).focusRequester(rail.getValue(t)).focusProperties { if (t == Tab.entries[0]) up = me } }) { t -> if (t == Tab.Home) nav.homeButton() else { if (t == Tab.Search && nav.tab != t) nav.searchHere = false; nav.mediaOpen = false; nav.tab = t } }
         }
-        Box(Modifier.align(Alignment.TopCenter).clearOfTop().padding(top = if (low) 8.dp else 20.dp).focusProperties { canFocus = nav.tab != Tab.Settings }.focusRequester(me).focusProperties { down = rail.getValue(Tab.entries[0]) }.avatarSpot(nav.flight, false).pressable(8.dp) { if (nav.tab != Tab.Settings) nav.openProfile(store) }) { Avatar(store.profile, 40.dp, moving = true, own = true); RequestDot(Modifier.align(Alignment.TopEnd)) }
+        Box(Modifier.align(Alignment.TopCenter).clearOfTop().padding(top = if (low) 8.dp else 20.dp).focusProperties { canFocus = nav.tab != Tab.Settings }.focusRequester(me).focusProperties { down = rail.getValue(Tab.entries[0]) }.avatarSpot(nav.flight, false).pressable(8.dp) { if (nav.tab != Tab.Settings) nav.openProfile(store) }) { Avatar(store.profile, 40.dp, moving = store.cornerMoves); RequestDot(Modifier.align(Alignment.TopEnd)) }
         }
         Box(Modifier.weight(1f).fillMaxHeight().focusRestorer(nav.entry).focusGroup()) { content() }
     } else {

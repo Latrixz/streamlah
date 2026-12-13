@@ -100,9 +100,13 @@ internal class IosMpv private constructor(private val h: CPointer<mpv_handle>, p
         return when (id) {
             7 -> e.data!!.reinterpret<mpv_event_end_file>().pointed.let { MpvCore.Heard(id, it.reason.toInt(), it.error) }
             25 -> MpvCore.Heard(id, hook = e.data!!.reinterpret<mpv_event_hook>().pointed.id.toLong())
+            22 -> e.data!!.reinterpret<mpv_event_property>().pointed.let { p ->
+                MpvCore.Heard(id, name = p.name?.toKString(), value = if (p.format == MPV_FORMAT_STRING) p.data?.reinterpret<CPointerVar<ByteVar>>()?.pointed?.value?.toKString() else null)
+            }
             else -> MpvCore.Heard(id)
         }
     }
+    override fun observe(name: String) { mpv_observe_property(h, 0u, name, MPV_FORMAT_STRING) }
     override fun startSound() { mpv_initialize(h) }
     override fun wakeup() = mpv_wakeup(h)
     override fun goOn(hook: Long) { mpv_hook_continue(h, hook.toULong()) }
@@ -213,8 +217,19 @@ internal class IosMpv private constructor(private val h: CPointer<mpv_handle>, p
 
 /** The layer, as large as its place. */
 internal class VideoView(private val video: AVSampleBufferDisplayLayer) : UIView(platform.CoreGraphics.CGRectZero.readValue()) {
-    init { layer.addSublayer(video); userInteractionEnabled = false; backgroundColor = platform.UIKit.UIColor.blackColor }
-    override fun layoutSubviews() { super.layoutSubviews(); platform.QuartzCore.CATransaction.begin(); platform.QuartzCore.CATransaction.setDisableActions(true); video.frame = bounds; platform.QuartzCore.CATransaction.commit() }
+    init { layer.addSublayer(video); userInteractionEnabled = false; clipsToBounds = true; backgroundColor = platform.UIKit.UIColor.blackColor }
+    /** Made larger by hand: the picture's layer, about the view's middle, moved by a share of its width and height. */
+    var zoom = Zoom()
+        set(z) { if (z != field) { field = z; setNeedsLayout() } }
+    override fun layoutSubviews() {
+        super.layoutSubviews(); platform.QuartzCore.CATransaction.begin(); platform.QuartzCore.CATransaction.setDisableActions(true)
+        val (w, h) = bounds.useContents { size.width to size.height }
+        video.setAffineTransform(platform.CoreGraphics.CGAffineTransformIdentity.readValue())
+        video.frame = bounds
+        video.position = platform.CoreGraphics.CGPointMake(w / 2 + zoom.x * w, h / 2 + zoom.y * h)
+        video.setAffineTransform(platform.CoreGraphics.CGAffineTransformMakeScale(zoom.scale.toDouble(), zoom.scale.toDouble()))
+        platform.QuartzCore.CATransaction.commit()
+    }
 }
 
 internal class IosHost(private val cache: Path) : MpvHost {

@@ -7,7 +7,9 @@ import kotlinx.serialization.json.*
 /** A person's own accounts with subtitle services. They stay on this device. */
 @Serializable data class Keys(val osKey: String = "", val osName: String = "", val osPassword: String = "", val subdl: String = "", val subsource: String = "", val tmdb: String = "",
     /** Debrid services: Real-Debrid, AllDebrid, TorBox. */ val rd: String = "", val ad: String = "", val torbox: String = "",
-    /** A person's own IntroDB key, for skip times sent in their name; without it they go with StreamLah's. */ val introDb: String = "")
+    /** A person's own IntroDB key, for skip times sent in their name; without it they go with StreamLah's. */ val introDb: String = "",
+    /** A person's own AI, translating in Google's place where they chose it ([Prefs.translator]): its address (OpenAI's way of asking: Ollama, LM Studio, DeepSeek, OpenRouter…), model and key (none for one on their own computer). */
+    val aiAddress: String = "", val aiModel: String = "", val aiKey: String = "")
 
 class Answer(val code: Int, val bytes: ByteArray) { val ok get() = code in 200..299; val text get() = bytes.decodeToString() }
 

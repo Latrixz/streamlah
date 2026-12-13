@@ -82,6 +82,7 @@ object Directory {
         val objects = items.mapNotNull { it as? JsonObject }
         return when {
             objects.isNotEmpty() && objects.all { it["transportUrl"] != null } -> listOf(DirList("stremio", url))
+            objects.isNotEmpty() && MangayomiParts.isList(objects) -> listOf(DirList("mangayomi", url))
             objects.isNotEmpty() && NovelParts.isList(objects) -> listOf(DirList("lnreader", url))
             objects.isNotEmpty() && objects.all { it["pkg"] != null && it["apk"] != null } -> listOf(DirList("mihon", url))
             items.isNotEmpty() && items.all { it is JsonPrimitive || (it as? JsonObject)?.get("url") != null } -> listOf(DirList("cloudstream", url))
@@ -92,6 +93,7 @@ object Directory {
     fun kindAt(u: String) = when {
         isMangaList(u) -> "mihon"
         "lnreader" in u.lowercase() -> "lnreader"
+        "mangayomi" in u.lowercase() -> "mangayomi"
         "nuvio" in u.lowercase() -> "nuvio"
         u.endsWith("manifest.json") || "addonscollection" in u || "/addon_catalog/" in u -> "stremio"
         else -> "cloudstream"
@@ -183,7 +185,9 @@ enum class Purpose(val word: String) {
 }
 
 /** Which app's extension it is: a name, shown small. */
-enum class Ecosystem(val tag: String) { CloudStream("CloudStream"), Stremio("Stremio"), Nuvio("Nuvio"), Aniyomi("Aniyomi"), Mihon("Mihon"), LNReader("LNReader") }
+enum class Ecosystem(val tag: String) { CloudStream("CloudStream"), Stremio("Stremio"), Nuvio("Nuvio"), Aniyomi("Aniyomi"), Mihon("Mihon"), LNReader("LNReader"), Mangayomi("Mangayomi") }
+/** A Mangayomi extension's offer as the app's own kind of it is: read as manga (as Mihon's), as novels (as LNReader's), or played. */
+val Offer.likeOf get() = if (eco != Ecosystem.Mangayomi) eco else when (plugin?.tvTypes?.firstOrNull()) { MangaParts.KIND -> Ecosystem.Mihon; NovelParts.KIND -> Ecosystem.LNReader; else -> Ecosystem.CloudStream }
 
 /** One extension that may be installed, from whichever list. */
 @Immutable data class Offer(
@@ -262,16 +266,18 @@ private fun listed(found: List<ListRead>, reads: Boolean): List<Offer> {
         if (r != null) {
             if (r.manga && !reads) continue
             // Aniyomi's lists are of the manga host too ([Repo.manga]), told apart by [Repo.anime].
-            val eco = if (r.anime) Ecosystem.Aniyomi else if (r.manga) Ecosystem.Mihon else if (r.novel) Ecosystem.LNReader else Ecosystem.CloudStream
+            val eco = if (r.myo) Ecosystem.Mangayomi else if (r.anime) Ecosystem.Aniyomi else if (r.manga) Ecosystem.Mihon else if (r.novel) Ecosystem.LNReader else Ecosystem.CloudStream
             for (p in r.plugins) {
                 if (!Directory.offered(r.url, p)) continue
+                // A Mangayomi extension in Dart can't be run here: not offered.
+                if (p.dart) continue
                 val types = p.tvTypes.orEmpty()
                 out += Offer(
                     eco, r.url, r.name, p.internalName, p.name,
                     // Mihon's lists put the version's name where a description would be.
-                    if (r.manga || r.novel) null else p.description?.let(::plainLabel)?.takeIf { it.length > 3 },
+                    if (r.manga || r.novel || r.myo) null else p.description?.let(::plainLabel)?.takeIf { it.length > 3 },
                     p.iconUrl?.replace("%size%", "128"), languageCodeOf(p.language),
-                    if (r.manga) p.description ?: p.version.toString() else if (r.novel) versionName(p.version) else p.version.toString(),
+                    if (r.manga) p.description ?: p.version.toString() else if (r.novel || r.myo) versionName(p.version) else p.version.toString(),
                     if (eco == Ecosystem.CloudStream) p.status != 0 else null,
                     purposesOf(types), types, p.forAdults, plugin = p,
                 )
@@ -531,7 +537,7 @@ class Discovery(private val store: Store) {
             suspend fun repo(place: Int, u: String) { val r = one { store.readList(u) }; put(place, r?.takeIf { !it.sky }?.let { ListRead(it.url, it.name, it) }) }
             for (l in lists) when (l.kind) {
                 "mihon", "aniyomi" -> if (platform.reads) { val p = n++; jobs += async { repo(p, l.url) } }
-                "lnreader" -> { val p = n++; jobs += async { repo(p, l.url) } }
+                "lnreader", "mangayomi" -> { val p = n++; jobs += async { repo(p, l.url) } }
                 // A Nuvio list, or a page of them (its community's): each list read as one.
                 "nuvio" -> { val p = n; n += 1000; jobs += async {
                     suspend fun nuvio(place: Int, u: String, text: String?) =
@@ -574,7 +580,7 @@ class Discovery(private val store: Store) {
         fun same(a: String?, b: String) = a?.trimEnd('/') == b.trimEnd('/')
         val repos = store.saved.repos
         val i = store.saved.installed.firstOrNull { i -> i.info.internalName == o.id && !same(i.repo, o.list) &&
-            repos.firstOrNull { same(i.repo, it.url) }?.let { r -> (if (r.anime) Ecosystem.Aniyomi else if (r.manga) Ecosystem.Mihon else if (r.novel) Ecosystem.LNReader else if (r.sky) null else Ecosystem.CloudStream) == o.eco } == true } ?: return null
+            repos.firstOrNull { same(i.repo, it.url) }?.let { r -> (if (r.myo) Ecosystem.Mangayomi else if (r.anime) Ecosystem.Aniyomi else if (r.manga) Ecosystem.Mihon else if (r.novel) Ecosystem.LNReader else if (r.sky) null else Ecosystem.CloudStream) == o.eco } == true } ?: return null
         return repos.first { same(i.repo, it.url) }.name
     }
     /** Installed already: from this list, or the add-on at this address. */
@@ -665,7 +671,7 @@ val Offer.roleTag get() = when (role) { Role.Source -> "🏠 " + tr("On Home"); 
 /** Its kind, said plainly: at the head of its page. */
 val Offer.roleTitle get() = when (role) { Role.Source -> tr("A source on Home"); Role.Behind -> tr("Works behind the scenes"); Role.Subtitles -> tr("Adds subtitles") }
 val Offer.roleSaid get() = when (role) {
-    Role.Source -> if (eco == Ecosystem.Mihon || eco == Ecosystem.LNReader) tr("Pick it on Home to browse and search, and read in StreamLah's reader.") else tr("Pick it on Home to browse its own rows, search it and play its titles.")
+    Role.Source -> if (likeOf == Ecosystem.Mihon || likeOf == Ecosystem.LNReader) tr("Pick it on Home to browse and search, and read in StreamLah's reader.") else tr("Pick it on Home to browse its own rows, search it and play its titles.")
     Role.Behind -> tr("It has no page of its own: when you play a film or series from another source, it finds more streams.")
     Role.Subtitles -> tr("It has no page of its own: it adds subtitles to whatever you play.")
 }

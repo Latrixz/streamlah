@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import worker from "./worker.js";
-import { handleProblem, cleanHandle, LIMITS, CODE_TTL, KEEP, HOLD, forgetFriends, KINDS } from "./friends.js";
+import { handleProblem, cleanHandle, LIMITS, CODE_TTL, KEEP, HOLD, forgetFriends, KINDS, allowed, SLICES } from "./friends.js";
 import { FriendWire } from "./wire.js";
 
 /** D1's calls, over SQLite. */
@@ -220,6 +220,24 @@ test("friend requests are limited a day; the daily clean-up", async () => {
   env.DB.db.prepare("UPDATE friend_inbox SET at = ? WHERE id = 'r000000000'").run(now - KEEP - 1);
   await forgetFriends(env, now);
   assert.equal(env.DB.db.prepare("SELECT COUNT(*) AS n FROM friend_inbox").get().n, LIMITS.request[0] - 1);
+});
+
+test("limits count in a row a slice, and let go once their window has passed", async () => {
+  const env = { DB: d1() };
+  const [most, window] = LIMITS.send;
+  const t0 = Math.floor(Date.now() / window) * window + 1000;
+  for (let i = 0; i < most; i++) assert.equal(await allowed(env, "k", "send", t0 + i), true);
+  assert.equal(await allowed(env, "k", "send", t0 + most), false);
+  assert.equal(await allowed(env, "other", "send", t0 + most), true); // another key, its own count
+  assert.equal(await allowed(env, "k", "mkcode", t0 + most), true); // another limit, its own count
+  // One row for all of them, in one slice: a row each time was two rows written.
+  assert.equal(env.DB.db.prepare("SELECT COUNT(*) AS n FROM friend_counts WHERE who = 'k' AND what = 'send'").get().n, 1);
+  // Still full within the window; free once it, and the slice it began in, have passed.
+  assert.equal(await allowed(env, "k", "send", t0 + window - 2000), false);
+  assert.equal(await allowed(env, "k", "send", t0 + window + window / SLICES), true);
+  // The clean-up takes counts older than any window.
+  await forgetFriends(env, t0 + 32 * 24 * 3600 * 1000);
+  assert.equal(env.DB.db.prepare("SELECT COUNT(*) AS n FROM friend_counts").get().n, 0);
 });
 
 test("the page a friend's QR code opens hands the code to the app", async () => {

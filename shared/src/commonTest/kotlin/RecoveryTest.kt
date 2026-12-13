@@ -34,9 +34,38 @@ class RecoveryTest {
         assertTrue(giveUp(8_000, false, Reach.No, false)); assertTrue(giveUp(8_000, false, Reach.Gone, false)); assertTrue(giveUp(8_000, false, Reach.Page, false)); assertFalse(giveUp(7_000, false, Reach.No, true))
         // Bytes have come (a slow proxy's playlists), or none of the others is known to answer: 90 s, as before.
         assertFalse(giveUp(60_000, true, Reach.No, true)); assertFalse(giveUp(60_000, false, Reach.Asking, false)); assertTrue(giveUp(90_000, true, Reach.Yes, true))
-        // A time the person set: nothing by then gives way, whatever is known; bytes that came still wait.
-        assertFalse(giveUp(2_900, false, Reach.Asking, false, 3_000)); assertTrue(giveUp(3_000, false, Reach.Asking, false, 3_000)); assertTrue(giveUp(1_000, false, Reach.Yes, false, 1_000))
+        // A time the person set: one not yet known about gives way by then; bytes that came still wait.
+        assertFalse(giveUp(2_900, false, Reach.Asking, false, 3_000)); assertTrue(giveUp(3_000, false, Reach.Asking, false, 3_000)); assertTrue(giveUp(3_000, false, null, false, 3_000))
         assertFalse(giveUp(60_000, true, Reach.No, true, 1_000))
+        // Its server answers: at least 5 s to start, though 1 s was set (as a person found, those played a moment later); longer where set.
+        assertFalse(giveUp(1_000, false, Reach.Yes, true, 1_000)); assertFalse(giveUp(4_900, false, Reach.Yes, true, 1_000)); assertTrue(giveUp(5_000, false, Reach.Yes, true, 1_000))
+        assertFalse(giveUp(10_000, false, Reach.Yes, false, 15_000)); assertTrue(giveUp(15_000, false, Reach.Yes, false, 15_000))
+        // Its server down, gone or a page: passed at once, not after the 10 s set.
+        assertFalse(giveUp(900, false, Reach.No, false, 10_000)); assertTrue(giveUp(1_000, false, Reach.No, false, 10_000)); assertTrue(giveUp(1_000, false, Reach.Gone, false, 5_000)); assertTrue(giveUp(1_000, false, Reach.Page, false, 10_000))
+    }
+    /**
+     * A resolver's links, as a person on Discord found (pengu.uk's: 7 to 12 s before they answer, then playing when tapped): one with
+     * nothing yet is Slow, and gives way as soon as one that didn't answer did, so a faster stream is reached no later than before.
+     */
+    @Test fun slowGivesWayAsBefore() {
+        assertFalse(giveUp(7_000, false, Reach.Slow, false)); assertTrue(giveUp(8_000, false, Reach.Slow, false))
+        assertEquals(giveUp(8_000, false, Reach.No, true), giveUp(8_000, false, Reach.Slow, true))
+        assertTrue(giveUp(1_000, false, Reach.Slow, false, 10_000))
+        // Bytes come: it is playing, as for any other.
+        assertFalse(giveUp(60_000, true, Reach.Slow, true))
+        // It waits on as long as the old check did before it calls it Slow.
+        assertEquals(7_000L, REACH_SLOW_MS); assertTrue(REACH_MS > 12_000)
+    }
+    /** One passed over as slow whose server answered after all: tried next, once, before the rest; not one still slow, nor gone. */
+    @Test fun slowThatAnsweredComesBack() {
+        assertEquals(0, comeBack(setOf(0), emptySet(), mapOf(0 to Reach.Yes), now = 1))
+        assertNull(comeBack(setOf(0), emptySet(), mapOf(0 to Reach.Slow), now = 1))
+        assertNull(comeBack(setOf(0), emptySet(), mapOf(0 to Reach.No), now = 1))
+        assertNull(comeBack(setOf(0), setOf(0), mapOf(0 to Reach.Yes), now = 1))
+        assertNull(comeBack(setOf(1), emptySet(), mapOf(1 to Reach.Yes), now = 1))
+        assertNull(comeBack(emptySet(), emptySet(), mapOf(0 to Reach.Yes), now = 1))
+        // Given half a minute, or 90 s once bytes have come.
+        assertFalse(giveUpAgain(29_000, false)); assertTrue(giveUpAgain(COMEBACK_MS, false)); assertFalse(giveUpAgain(60_000, true)); assertTrue(giveUpAgain(90_000, true))
     }
     @Test fun emptyEnds() = assertNull(nextAttempt(listOf(s(0)), Attempt(0, true), Failure.Other, setOf(Attempt(0, true)), true))
 

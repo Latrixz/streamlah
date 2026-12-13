@@ -31,6 +31,8 @@ object Shared {
         val app = context.applicationContext
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
         Probe.bits = runCatching { Class.forName("android.os.SystemProperties").getMethod("get", String::class.java).invoke(null, "debug.streamlah") as String }.getOrNull()?.toIntOrNull() ?: 0
+        // The hidden pages (ours and extensions') to chrome://inspect, for finding one left running: `adb shell setprop debug.streamlah 32`.
+        if (Probe.on(32)) runCatching { android.webkit.WebView.setWebContentsDebuggingEnabled(true) }
         platform = AndroidPlatform(app, scope)
         SingletonImageLoader.setSafe {
             // Pictures wait for drawing, not the other way round: few at once, and below it in priority.

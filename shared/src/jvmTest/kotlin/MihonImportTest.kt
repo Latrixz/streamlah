@@ -76,7 +76,7 @@ class MihonImportTest {
     }
 
     private val scope = CoroutineScope(Dispatchers.Unconfined)
-    private class Fake(real: Platform) : Platform by real {
+    private class Fake(real: Platform, /** Pages answer once it is done. */ val hold: CompletableDeferred<Unit>? = null) : Platform by real {
         override suspend fun read(name: String): String? = null
         override suspend fun write(name: String, text: String) {}
         override suspend fun download(url: String, name: String) = "p"
@@ -84,6 +84,7 @@ class MihonImportTest {
         override val readsJars = false
         override suspend fun manga(request: String): String {
             val o = Json.parseToJsonElement(request).jsonObject
+            if (o["method"]!!.jsonPrimitive.content == "details") hold?.await()
             val result: JsonElement = when (o["method"]!!.jsonPrimitive.content) {
                 "load" -> buildJsonObject { putJsonArray("sources") { addJsonObject { put("id", "9"); put("name", "Asura Scans"); put("lang", "en") } } }
                 "details" -> buildJsonObject {
@@ -120,5 +121,25 @@ class MihonImportTest {
         // Again: nothing new.
         assertTrue("already" in store.importMihon(plan))
         assertEquals(2, store.saved.collections.size)
+    }
+
+    /** What needs nothing from the sources is kept before their pages are opened: they may take minutes, and the app be left meanwhile. */
+    @Test fun keepsBeforePagesOpen() = runBlocking {
+        val hold = CompletableDeferred<Unit>()
+        val store = Store(Fake(DesktopPlatform(File("/tmp/none"), File("/tmp/none"), scope), hold), scope)
+        store.start().join()
+        store.toggleInstall(PluginInfo("asura", "Asura", "a.apk", tvTypes = listOf("Manga")), Repo("k", "K", manga = true)).join()
+        val going = scope.async { store.importMihon(Store.MihonPlan(parseMihonBackup(gzip(backup))!!, emptyList(), 0)) }
+        val t = store.saved.library.single()
+        assertEquals("Damn Reincarnation", t.name)
+        assertEquals(setOf("Reading", "Later"), store.saved.collections.map { it.name }.toSet())
+        // By their numbers: 1 and 2 (2.5 waits for its page).
+        assertEquals(setOf("1:1", "1:2"), store.saved.marks[t.key].orEmpty().filterValues { it == 1f }.keys)
+        assertTrue(store.saved.history.isEmpty())
+        hold.complete(Unit)
+        val said = going.await()
+        assertEquals(3, store.saved.marks[t.key].orEmpty().values.count { it == 1f })
+        assertEquals(3, store.saved.history.first { it.title.key == t.key }.number)
+        assertTrue("1 to Keep reading" in said, said)
     }
 }

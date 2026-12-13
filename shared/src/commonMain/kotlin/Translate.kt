@@ -1,0 +1,526 @@
+package com.streamlah
+
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.cancelChildren
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.sync.withPermit
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.builtins.serializer
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.jsonArray
+
+/**
+ * Translation as one reads: a novel's chapter, and the words on a manga's pages, with Google's free translator (the one
+ * its web page uses: no key, no account, nothing to pay). Only words are sent: of a manga page, what this device read off
+ * it ([Platform.pageWords]); the page itself stays here. What it says is lettered over the page ([Platform.letterPage]),
+ * a picture of its own beside the original, shown in its place.
+ */
+
+/** Words on a page, read on the device: where they are (in the picture's pixels), what they say, and in how many lines. */
+class PageWords(val x: Int, val y: Int, val w: Int, val h: Int, val text: String, val lines: Int)
+
+/** A line of words read off a page, in pixels from its top left. */
+class PageLine(val x: Double, val y: Double, val w: Double, val h: Double, val text: String)
+
+/**
+ * [lines] as the blocks they make, one a balloon: one under another, overlapping across and close down. Joined with spaces where
+ * the language is [spaced] (not Japanese or Chinese); a block without a letter in it (a number, a mark) left out.
+ */
+fun pageBlocks(lines: List<PageLine>, spaced: Boolean): List<PageWords> {
+    class Block(var x: Double, var y: Double, var r: Double, var b: Double, val lines: MutableList<PageLine>)
+    val blocks = ArrayList<Block>()
+    for (l in lines.sortedBy { it.y }) {
+        val k = blocks.lastOrNull { k ->
+            val gap = l.y - k.b; val lh = k.lines.last().h
+            val across = minOf(k.r, l.x + l.w) - maxOf(k.x, l.x)
+            gap < lh * 0.9 && gap > -lh * 0.5 && across > minOf(l.w, k.r - k.x) * 0.3
+        }
+        if (k != null) { k.x = minOf(k.x, l.x); k.r = maxOf(k.r, l.x + l.w); k.b = maxOf(k.b, l.y + l.h); k.lines += l }
+        else blocks += Block(l.x, l.y, l.x + l.w, l.y + l.h, mutableListOf(l))
+    }
+    return blocks.mapNotNull { k ->
+        val text = k.lines.joinToString(if (spaced) " " else "") { it.text }
+        if (text.none { it.isLetter() }) null else PageWords(k.x.toInt(), k.y.toInt(), (k.r - k.x).toInt(), (k.b - k.y).toInt(), text, k.lines.size)
+    }
+}
+
+/** Pieces a tall page is read in, top and bottom, overlapping: a webtoon slice's words not shrunk to nothing. */
+fun pagePieces(w: Int, h: Int): List<Pair<Int, Int>> {
+    val step = maxOf(1200, (w * 1.5).toInt()); val overlap = minOf(step / 4, 400)
+    val out = ArrayList<Pair<Int, Int>>()
+    var top = 0
+    while (top < h) { val bottom = minOf(h, top + step); out += top to bottom; if (bottom >= h) break; top = bottom - overlap }
+    return out
+}
+
+/** [l] read again where pieces overlap: its middle inside one already read. */
+fun readTwice(l: PageLine, had: List<PageLine>): Boolean {
+    val cx = l.x + l.w / 2; val cy = l.y + l.h / 2
+    return had.any { cx >= it.x && cx <= it.x + it.w && cy >= it.y && cy <= it.y + it.h }
+}
+
+/** The language translated into: the one chosen, else the app's. */
+fun translateTarget(p: Prefs) = p.translateTo.takeIf { it in appLanguages } ?: Lang.code
+
+/** An app language's code as Google's translator knows it. */
+internal fun googleCode(lang: String) = when (lang) { "zh" -> "zh-CN"; "zh-Hant" -> "zh-TW"; "fil" -> "tl"; else -> lang }
+
+/** A source's language as Google's knows it, or "auto" where it isn't one language. */
+internal fun googleFrom(lang: String?) = when (val l = lang?.lowercase()) { null, "", "all", "multi", "other", "und" -> "auto"; "zh-hant", "zh-tw", "zh-hk" -> "zh-TW"; "zh", "zh-hans", "zh-cn" -> "zh-CN"; else -> l.substringBefore('-') }
+
+private const val GOOGLE = "https://translate.googleapis.com/translate_a/single?client=gtx&dt=t"
+/** As much as one question carries: Google's answers a few thousand letters at a time. */
+private const val CHUNK = 3800
+private val lax = Json { ignoreUnknownKeys = true; isLenient = true }
+
+private fun form(s: String) = buildString {
+    for (b in s.encodeToByteArray()) {
+        val c = b.toInt() and 0xFF
+        if (c in 'a'.code..'z'.code || c in 'A'.code..'Z'.code || c in '0'.code..'9'.code || c == '-'.code || c == '_'.code || c == '.'.code || c == '~'.code) append(c.toChar())
+        else { append('%'); append("0123456789ABCDEF"[c shr 4]); append("0123456789ABCDEF"[c and 15]) }
+    }
+}
+
+/** One question: [text] (lines kept apart) into [to]. Its pieces put together again; null where it didn't answer. */
+internal suspend fun googleOnce(platform: Platform, text: String, from: String, to: String): String? {
+    val a = platform.send("$GOOGLE&sl=$from&tl=$to", mapOf("Content-Type" to "application/x-www-form-urlencoded;charset=utf-8"), "q=" + form(text), "POST")
+    if (!a.ok) { platform.note("translate: Google said ${a.code}"); return null }
+    return parseGoogle(a.text)
+}
+
+/** Google's other free address (its Chrome extension's), asked where the first turns one away: each text a q of its own, answered in turn. */
+private const val GOOGLE_MANY = "https://clients5.google.com/translate_a/t?client=dict-chrome-ex"
+
+internal suspend fun googleMany(platform: Platform, texts: List<String>, from: String, to: String): List<String>? {
+    val a = platform.send("$GOOGLE_MANY&sl=$from&tl=$to", mapOf("Content-Type" to "application/x-www-form-urlencoded;charset=utf-8"), texts.joinToString("&") { "q=" + form(it) }, "POST")
+    if (!a.ok) { platform.note("translate: Google (extension) said ${a.code}"); return null }
+    return parseMany(a.text)?.takeIf { it.size == texts.size } ?: run { platform.note("translate: Google (extension) answered ${a.text.take(200)}"); null }
+}
+
+/** ["translated",…] where the language was given, [["translated","en"],…] where Google told it. */
+internal fun parseMany(text: String): List<String>? = runCatching {
+    lax.parseToJsonElement(text).jsonArray.map { e -> ((e as? JsonArray)?.getOrNull(0) ?: e).let { (it as JsonPrimitive).content } }
+}.getOrNull()
+
+/** [[["translated","original",…],…],null,"ko",…]: the translated pieces in turn. */
+internal fun parseGoogle(text: String): String? = runCatching {
+    val parts = lax.parseToJsonElement(text).jsonArray[0] as? JsonArray ?: return null
+    parts.joinToString("") { ((it as? JsonArray)?.getOrNull(0) as? JsonPrimitive)?.content.orEmpty() }
+}.getOrNull()
+
+/**
+ * Each of [texts] into [to] (an app language's code), from [from] (a source's; null is told apart by Google). As few
+ * questions as fit, a line each: where the lines that come back aren't as many, each is asked on its own. A text that
+ * can't be translated comes back as it was; null where none could (no connection).
+ */
+suspend fun translateAll(platform: Platform, texts: List<String>, to: String, from: String? = null, progress: (Float) -> Unit = {}): List<String>? {
+    if (texts.isEmpty()) return texts
+    // The person's own AI, where they chose it: it alone, as they chose it rather than Google.
+    ownAi()?.let { return aiAll(platform, it, texts, to, from, progress) }
+    val tl = googleCode(to); val sl = googleFrom(from)
+    val flat = texts.map { it.replace('\n', ' ').trim() }
+    val out = flat.toMutableList()
+    // In pieces of up to CHUNK letters, a few asked at once (a film's subtitles are a hundred pieces).
+    val parts = ArrayList<IntRange>()
+    var i = 0
+    while (i < flat.size) {
+        var j = i; var size = 0
+        while (j < flat.size && (j == i || size + flat[j].length + 1 <= CHUNK)) { size += flat[j].length + 1; j++ }
+        parts += i until j; i = j
+    }
+    // Two asked at once, no more: Google's free service turns away (429) one that asks too much, for a while.
+    val gate = Semaphore(2)
+    val count = Mutex()
+    var done = 0
+    var refused = false
+    // Each text answered on its own first (the Chrome extension's address), as they can't come back out of place. Else all as
+    // lines of one, taken only where as many come back and none empty that wasn't: that one can join two lines and leave one
+    // empty, as many still, putting each after on the line before.
+    suspend fun once(texts: List<String>): List<String>? {
+        val many = try { googleMany(platform, texts, sl, tl) } catch (e: CancellationException) { throw e } catch (_: Throwable) { null }
+        if (many != null) return many
+        val lines = try { googleOnce(platform, texts.joinToString("\n"), sl, tl) } catch (e: CancellationException) { throw e } catch (_: Throwable) { null }?.split('\n')
+        return lines?.takeIf { it.size == texts.size && it.indices.none { i -> it[i].isBlank() && texts[i].isNotBlank() } }
+    }
+    suspend fun ask(texts: List<String>): List<String>? {
+        for (wait in listOf(0L, 2000L, 6000L)) {
+            if (refused) return null
+            if (wait > 0) kotlinx.coroutines.delay(wait)
+            val got = once(texts)?.toMutableList() ?: continue
+            // A few that came back empty (the extension's address does, now and then, in a long list): those asked again on their
+            // own, twice; any still empty stay as they were, where the whole was turned away.
+            repeat(2) {
+                val empty = got.indices.filter { got[it].isBlank() && texts[it].isNotBlank() }
+                if (empty.isEmpty()) return got
+                platform.note("translate: ${empty.size} came back empty, asked again: ${texts[empty[0]].take(80)}")
+                once(empty.map { texts[it] })?.forEachIndexed { k, t -> if (t.isNotBlank()) got[empty[k]] = t }
+            }
+            return got.mapIndexed { i, t -> if (t.isBlank() && texts[i].isNotBlank()) texts[i] else t }
+        }
+        // Turned away three times: the rest isn't asked either.
+        refused = true
+        return null
+    }
+    val worked = coroutineScope {
+        parts.map { r ->
+            async {
+                gate.withPermit {
+                    val part = flat.subList(r.first, r.last + 1)
+                    val asked = part.indices.filter { part[it].any(Char::isLetter) }
+                    var any = false
+                    if (asked.isNotEmpty() && !refused) {
+                        val lines = ask(asked.map { part[it] })
+                        if (lines != null) { any = true; asked.forEachIndexed { k, at -> out[r.first + at] = lines[k].trim() } }
+                    }
+                    count.withLock { done++; progress(done.toFloat() / parts.size) }
+                    any
+                }
+            }
+        }.awaitAll().any { it }
+    }
+    if (refused) return null
+    return if (worked || flat.none { t -> t.any(Char::isLetter) }) out else null
+}
+
+/** Which translates now, as translations are told apart by it: "" Google, else the person's own AI and model. */
+fun translatorMark() = ownAi()?.let { ".ai" + md5(it.address + "|" + it.model).take(6) } ?: ""
+
+/** Chapters translated, by chapter, language and translator: going back to one doesn't ask again. */
+private val chapters = LinkedHashMap<String, List<Passage>>()
+
+/**
+ * A chapter translated, kept on this device (novel-N.json, [MOST_CHAPTERS] at most, the oldest giving way): read again after
+ * the app is opened again, it isn't asked again (a person's own AI may be paid by the word). Told apart by its chapter, its words,
+ * the language and the translator.
+ */
+@kotlinx.serialization.Serializable
+data class KeptChapter(val id: String, val slot: Int, val at: Long)
+private const val MOST_CHAPTERS = 200
+private val chaptersLock = Mutex()
+private var chaptersKept: MutableList<KeptChapter>? = null
+private suspend fun chaptersKept(platform: Platform) = chaptersKept ?: (
+    platform.read("novels.json")?.let { runCatching { lax.decodeFromString<List<KeptChapter>>(it) }.getOrNull() }.orEmpty().toMutableList()
+).also { chaptersKept = it }
+
+/** A novel's chapter into [to]: its words, paragraph by paragraph; its pictures as they are. Null where it couldn't be translated. */
+suspend fun translateChapter(platform: Platform, key: String, text: List<Passage>, to: String, from: String?): List<Passage>? {
+    val words = text.filterIsInstance<Passage.Text>()
+    val id = md5("$key|$to${translatorMark()}|" + sourceOf(words.joinToString("\n") { it.text }))
+    fun put(said: List<String>): List<Passage> { var k = 0; return text.map { p -> if (p is Passage.Text) p.copy(text = said[k++]) else p } }
+    chapters[id]?.let { return it }
+    val kept = chaptersLock.withLock { chaptersKept(platform).firstOrNull { it.id == id } }?.let { k ->
+        platform.read("novel-${k.slot}.json")?.let { runCatching { lax.decodeFromString<List<String>>(it) }.getOrNull() }?.takeIf { it.size == words.size }
+    }
+    val said = kept ?: translateAll(platform, words.map { it.text }, to, from) ?: return null
+    val out = put(said)
+    chapters[id] = out
+    while (chapters.size > 40) chapters.remove(chapters.keys.first())
+    if (kept == null) chaptersLock.withLock {
+        val all = chaptersKept(platform)
+        val used = all.map { it.slot }.toSet()
+        val slot = (0 until MOST_CHAPTERS).firstOrNull { it !in used } ?: all.minBy { it.at }.also { all.remove(it) }.slot
+        platform.write("novel-$slot.json", Json.encodeToString(kotlinx.serialization.builtins.ListSerializer(String.serializer()), said))
+        all += KeptChapter(id, slot, platform.now())
+        platform.write("novels.json", Json.encodeToString(kotlinx.serialization.builtins.ListSerializer(KeptChapter.serializer()), all))
+    }
+    return out
+}
+
+/** A page at a time per picture, two at once: reading words off a page is heavy. */
+private val lettering = Semaphore(2)
+private val pageLocks = HashMap<String, Mutex>()
+
+/** The translated picture of a page, beside it. */
+internal fun translatedFile(file: String, to: String) = "$file.$to${translatorMark()}.tr.jpg"
+
+/**
+ * [file] (a manga page's picture) with its words read here, translated into [to] and lettered over it: the new
+ * picture's path; [file] itself where it has no words; null where it couldn't be done (this device can't read words
+ * off pictures, or there is no connection).
+ */
+suspend fun translatePage(platform: Platform, file: String, to: String, from: String?): String? {
+    val out = translatedFile(file, to)
+    val lock = pageLocks.getOrPut(out) { Mutex() }
+    return try {
+        lock.withLock {
+            if (pageDims(out) != null) return@withLock out
+            lettering.withPermit {
+                val across = withContext(Dispatchers.Default) { platform.pageWords(file, from) } ?: return@withPermit null
+                // Written down the page (Japanese, traditional Chinese): its columns read as lines, in their place.
+                val words = if (!writtenDown(from)) across else withContext(Dispatchers.Default) {
+                    runCatching { withVertical(platform, file, from, across) { platform.pageWords(it, from) } }.getOrDefault(across)
+                }
+                if (words.isEmpty()) return@withPermit file
+                val said = translateAll(platform, words.map { it.text }, to, from) ?: return@withPermit null
+                if (withContext(Dispatchers.Default) { platform.letterPage(file, out, words, said) }) out else null
+            }
+        }
+    } finally { if (!lock.isLocked) pageLocks.remove(out) }
+}
+
+/** What a subtitle line says, without its styling ({\i1}, <i>, \N): what is translated. */
+internal fun plainLine(s: String) = s.replace(Regex("\\{[^}]*\\}"), "").replace(Regex("<[^>]+>"), "").replace("\\N", " ").replace("\\n", " ").replace(Regex("\\s+"), " ").trim()
+
+/** Its form, as [translateSubtitles] reads it: SubRip, WebVTT (one that lost its first line too) or ASS; null for another. */
+internal fun subtitleForm(text: String) = subtitleKind(text)?.takeIf { it in setOf("srt", "vtt", "ssa") } ?: if (Regex("\\d\\d:\\d\\d\\.\\d{3}\\s*-->").containsMatchIn(text.take(4000))) "vtt" else null
+
+/**
+ * A subtitle file's words into [to], from [from] (null: told apart by Google): its times, numbers, styles and form as
+ * they were, each line's text replaced (its own styling inside it gone). SubRip, WebVTT and ASS; null for another form,
+ * or where nothing could be translated (no connection). The same line said again is asked once.
+ */
+/** Subtitles translated, by their text and language: choosing it again doesn't ask again. */
+private val subtitlesDone = LinkedHashMap<Pair<Int, String>, String>()
+
+suspend fun translateSubtitles(platform: Platform, text: String, to: String, from: String? = null, progress: (Float) -> Unit = {}): String? {
+    val key = text.hashCode() to to
+    subtitlesDone[key]?.let { return it }
+    val kind = subtitleForm(text) ?: return null
+    val lines = text.replace("\r\n", "\n").replace('\r', '\n').split('\n')
+    // Each piece of text to translate: where it begins in the file, how many lines it takes, and what comes before it on its line (ASS).
+    class Piece(val at: Int, val count: Int, val said: String, val head: String = "")
+    val pieces = ArrayList<Piece>()
+    if (kind == "ssa") {
+        // Dialogue: Layer,Start,End,Style,Name,MarginL,MarginR,MarginV,Effect,Text: the text is after the ninth comma. Drawings (\p1) aren't words.
+        for ((i, l) in lines.withIndex()) {
+            if (!l.startsWith("Dialogue:")) continue
+            var commas = 0; var k = 0
+            while (k < l.length && commas < 9) { if (l[k] == ',') commas++; k++ }
+            if (commas < 9 || Regex("\\\\p[1-9]").containsMatchIn(l.substring(k))) continue
+            val said = plainLine(l.substring(k))
+            if (said.isNotEmpty()) pieces += Piece(i, 1, said, l.substring(0, k))
+        }
+    } else {
+        var i = 0
+        while (i < lines.size) {
+            if (!lines[i].contains("-->")) { i++; continue }
+            var j = i + 1
+            while (j < lines.size && lines[j].isNotBlank()) j++
+            val said = plainLine(lines.subList(i + 1, j).joinToString(" "))
+            if (j > i + 1 && said.isNotEmpty()) pieces += Piece(i + 1, j - i - 1, said)
+            i = j
+        }
+    }
+    if (pieces.isEmpty()) return null
+    val unique = pieces.map { it.said }.distinct()
+    val got = translateAll(platform, unique, to, from, progress) ?: return null
+    val of = unique.zip(got).toMap()
+    val out = lines.toMutableList<String?>()
+    for (p in pieces) {
+        val t = of[p.said] ?: p.said
+        out[p.at] = if (kind == "ssa") p.head + t else t
+        for (k in 1 until p.count) out[p.at + k] = null
+    }
+    return out.filterNotNull().joinToString("\n").also { subtitlesDone[key] = it; while (subtitlesDone.size > 4) subtitlesDone.remove(subtitlesDone.keys.first()) }
+}
+
+/**
+ * A subtitle translated, kept on this device (translated-N.txt beside the app's data, [MOST_KEPT] at most, the oldest giving way):
+ * the same subtitles in the same language aren't sent again, and the episode played again has it among its subtitles.
+ * [source] tells the subtitles it was made from apart; [lang] is the language's own name, as the list shows it.
+ */
+@kotlinx.serialization.Serializable
+data class KeptTranslation(val episode: String, val to: String, val source: String, val lang: String, val form: String, val slot: Int, val at: Long)
+
+private const val MOST_KEPT = 40
+private val keptLock = Mutex()
+private var keptIndex: MutableList<KeptTranslation>? = null
+
+/** What tells subtitles apart: their length and their hash, as the same on every device. */
+internal fun sourceOf(text: String) = "${text.length}-${text.hashCode().toUInt().toString(16)}"
+
+private suspend fun kept(platform: Platform): MutableList<KeptTranslation> = keptIndex ?: (
+    platform.read("translated.json")?.let { runCatching { lax.decodeFromString<List<KeptTranslation>>(it) }.getOrNull() }.orEmpty().toMutableList()
+).also { keptIndex = it }
+
+/** [text] translated into [to] before, as it was: null where it wasn't, or its file is gone. */
+suspend fun keptTranslation(platform: Platform, text: String, to: String): String? = keptLock.withLock {
+    val k = kept(platform).lastOrNull { it.source == sourceOf(text) && it.to == to } ?: return null
+    platform.read("translated-${k.slot}.txt")
+}
+
+/** [out], [text] translated into [to] for [episode], kept for next time. */
+suspend fun keepTranslation(platform: Platform, episode: String, text: String, to: String, lang: String, form: String, out: String) = keptLock.withLock {
+    val all = kept(platform)
+    val source = sourceOf(text)
+    all.removeAll { it.source == source && it.to == to && it.episode == episode }
+    val used = all.map { it.slot }.toSet()
+    val slot = (0 until MOST_KEPT).firstOrNull { it !in used } ?: all.minBy { it.at }.also { all.remove(it) }.slot
+    platform.write("translated-$slot.txt", out)
+    all += KeptTranslation(episode, to, source, lang, form, slot, platform.now())
+    platform.write("translated.json", Json.encodeToString(kotlinx.serialization.builtins.ListSerializer(KeptTranslation.serializer()), all))
+}
+
+/** Those kept for [episode], the latest of each language, with their words. */
+suspend fun keptFor(platform: Platform, episode: String): List<Pair<KeptTranslation, String>> = keptLock.withLock {
+    kept(platform).filter { it.episode == episode }.sortedByDescending { it.at }.distinctBy { it.to }
+        .mapNotNull { k -> platform.read("translated-${k.slot}.txt")?.let { k to it } }
+}
+
+/** A line of a subtitle inside the video, and what it was translated to. */
+@kotlinx.serialization.Serializable
+data class InsideLine(val fromMs: Long, val toMs: Long, val text: String, val said: String)
+
+/**
+ * A subtitle inside the video translated as it plays, kept on this device so far as it went (inside-N.json, [MOST_INSIDE] at
+ * most, the oldest giving way): [track] is the name of the one it is read from; [on] while it was shown when last left, so the
+ * episode opened again has it on again.
+ */
+@kotlinx.serialization.Serializable
+data class InsideKept(val episode: String, val to: String, val track: String, val slot: Int, val at: Long, val on: Boolean = true)
+
+private const val MOST_INSIDE = 20
+private val insideLock = Mutex()
+private var insideIndex: MutableList<InsideKept>? = null
+
+private suspend fun insideAll(platform: Platform): MutableList<InsideKept> = insideIndex ?: (
+    platform.read("inside.json")?.let { runCatching { lax.decodeFromString<List<InsideKept>>(it) }.getOrNull() }.orEmpty().toMutableList()
+).also { insideIndex = it }
+
+private suspend fun insideWrite(platform: Platform, all: List<InsideKept>) =
+    platform.write("inside.json", Json.encodeToString(kotlinx.serialization.builtins.ListSerializer(InsideKept.serializer()), all))
+
+/** The one inside [episode] that was on when it was last left: the language and the subtitle it is read from. Null for none. */
+suspend fun insideOn(platform: Platform, episode: String): InsideKept? = insideLock.withLock {
+    insideAll(platform).filter { it.episode == episode }.maxByOrNull { it.at }?.takeIf { it.on }
+}
+
+/** Its lines translated so far, for [episode]'s [track] into [to]. */
+suspend fun insideLines(platform: Platform, episode: String, track: String, to: String): List<InsideLine> = insideLock.withLock {
+    val k = insideAll(platform).firstOrNull { it.episode == episode && it.track == track && it.to == to } ?: return emptyList()
+    platform.read("inside-${k.slot}.json")?.let { runCatching { lax.decodeFromString<List<InsideLine>>(it) }.getOrNull() }.orEmpty()
+}
+
+/** [lines] kept for [episode]'s [track] into [to], and whether it is on. */
+suspend fun keepInside(platform: Platform, episode: String, track: String, to: String, lines: List<InsideLine>, on: Boolean) = insideLock.withLock {
+    val all = insideAll(platform)
+    val had = all.firstOrNull { it.episode == episode && it.track == track && it.to == to }
+    if (had != null) all.remove(had)
+    val used = all.map { it.slot }.toSet()
+    val slot = had?.slot ?: (0 until MOST_INSIDE).firstOrNull { it !in used } ?: all.minBy { it.at }.also { all.remove(it) }.slot
+    platform.write("inside-$slot.json", Json.encodeToString(kotlinx.serialization.builtins.ListSerializer(InsideLine.serializer()), lines))
+    all += InsideKept(episode, to, track, slot, platform.now(), on)
+    insideWrite(platform, all)
+}
+
+/** None inside [episode] on again when it opens (another subtitle picked): its lines stay for next time. */
+suspend fun insideOff(platform: Platform, episode: String) = insideLock.withLock {
+    val all = insideAll(platform)
+    if (all.none { it.episode == episode && it.on }) return
+    for (i in all.indices) if (all[i].episode == episode) all[i] = all[i].copy(on = false)
+    insideWrite(platform, all)
+}
+
+/** [ms] as SRT writes a time: 01:02:03,456. */
+internal fun srtTime(ms: Long): String {
+    val h = ms / 3_600_000; val m = ms / 60_000 % 60; val sec = ms / 1000 % 60; val milli = ms % 1000
+    return "${h.toString().padStart(2, '0')}:${m.toString().padStart(2, '0')}:${sec.toString().padStart(2, '0')},${milli.toString().padStart(3, '0')}"
+}
+
+/** [cues] as an SRT file, in their order in time. */
+internal fun srtOf(cues: Collection<Cue>) = cues.sortedBy { it.fromMs }.withIndex().joinToString("\n") { (i, c) -> "${i + 1}\n${srtTime(c.fromMs)} --> ${srtTime(c.toMs)}\n${c.text}\n" }
+
+/**
+ * The subtitle shown, one inside the video, translated into [to] as it plays, each line given to [show] (all so far, the app
+ * draws them) while the player's own is [hidden][Player.hideSubtitles]. Two ways at once: read a few minutes ahead by a quiet
+ * player ([Player.readAhead]), half a minute first and then two at a time, from wherever it is moved to; and, where that can't
+ * be (a server that lets one connection play at a time), each line as the player comes to it ([Player.shownLine]), translated
+ * then. Until another subtitle is picked; read whole from the start, it is kept as any translated subtitle is
+ * ([keepTranslation]). False where none could be shown.
+ */
+suspend fun translateInside(platform: Platform, player: Player, episode: String, to: String, lang: String, show: (List<Cue>) -> Unit): Boolean = coroutineScope {
+    val track = player.subtitleTracks.firstOrNull { it.on }?.id
+    val named = player.subtitleTracks.firstOrNull { it.on }?.label.orEmpty()
+    val said = HashMap<String, String>()
+    val original = LinkedHashMap<Long, Cue>()
+    val asking = HashSet<String>()
+    var on = false
+    var dirty = false
+    fun put() { show(original.values.filter { it.text in said }.map { it.copy(text = said.getValue(it.text)) }); on = true; dirty = true }
+    // What was translated of it before, on at once; what comes, kept as it comes (a few seconds apart) for next time.
+    fun lines() = original.values.filter { it.text in said }.sortedBy { it.fromMs }.map { InsideLine(it.fromMs, it.toMs, it.text, said.getValue(it.text)) }
+    val before = insideLines(platform, episode, named, to)
+    before.forEach { said[it.text] = it.said; original[it.fromMs] = Cue(it.fromMs, it.toMs, it.text) }
+    if (before.isNotEmpty()) put()
+    keepInside(platform, episode, named, to, lines(), true); dirty = false
+    launch { while (true) { delay(5000); if (dirty) { dirty = false; keepInside(platform, episode, named, to, lines(), true) } } }
+    platform.note("translate: inside, subtitle $track at ${player.positionMs / 1000} s")
+    val ahead = launch {
+        var from = maxOf(0L, player.positionMs - 2000)
+        var read = from
+        var first = true
+        var kept = false
+        var empty = 0
+        while (true) {
+            val at = player.positionMs
+            if (at < from - 1000 || at > read + 2000) { from = maxOf(0L, at - 2000); read = from }
+            val end = player.durationMs.takeIf { it > 0 } ?: Long.MAX_VALUE
+            if (read >= end || read - at > 300_000) {
+                if (read >= end && from == 0L && !kept) {
+                    kept = true
+                    val words = original.values.sortedBy { it.fromMs }
+                    try { keepTranslation(platform, episode, srtOf(words), to, lang, "srt", srtOf(words.map { it.copy(text = said[it.text] ?: it.text) })) } catch (e: CancellationException) { throw e } catch (_: Throwable) {}
+                }
+                delay(1000); continue
+            }
+            val span = if (first) 30_000L else 120_000L
+            // Can't be read ahead here: the lines come as it plays instead. So too where it reads slowly (it takes from what
+            // plays: the sound stopped, the picture froze) or finds nothing twice over.
+            val began = platform.now()
+            val got = player.readAhead(read, read + span) ?: run { platform.note("translate: can't read ahead, as it plays instead"); return@launch }
+            if (platform.now() - began > span / 2) { platform.note("translate: read ahead too slow, as it plays instead"); return@launch }
+            empty = if (got.isEmpty()) empty + 1 else 0
+            if (empty >= 2) { platform.note("translate: read ahead found none, as it plays instead"); return@launch }
+            val ask = got.map { it.text }.filter { it !in said }.distinct()
+            if (ask.isNotEmpty()) {
+                val t = translateAll(platform, ask.map(::plainLine), to) ?: run { platform.note("translate: read ahead not translated, as it plays instead"); return@launch }
+                ask.zip(t).forEach { (a, b) -> said[a] = b }
+            }
+            got.forEach { original[it.fromMs] = it }
+            read += span; first = false
+            put()
+        }
+    }
+    // Another picked, or the stream opened again without it, for two seconds: done.
+    var off = 0
+    var seen = 0
+    var quiet = platform.now()
+    // Left (the player closed, the episode changed): what came since last kept, kept, on again next time.
+    try { while (off < 13) {
+        off = if (player.subtitleTracks.any { it.id == track && it.on }) 0 else off + 1
+        val line = player.shownLine()
+        if (line == null && platform.now() - quiet > 30_000) { quiet = platform.now(); platform.note("translate: no line on in half a minute, at ${player.positionMs / 1000} s") }
+        if (line != null) quiet = platform.now()
+        if (line != null && original[line.fromMs]?.text != line.text) {
+            if (seen < 3) { seen++; platform.note("translate: line on at ${line.fromMs / 1000} s") }
+            if (line.text in said) { original[line.fromMs] = line; put() }
+            else if (asking.add(line.text)) launch {
+                // Not translated (Google said no): asked again while it is on, a few seconds on; not kept untranslated.
+                translateAll(platform, listOf(plainLine(line.text)), to)?.single()?.let { said[line.text] = it }
+                asking.remove(line.text)
+                if (line.text in said) { original[line.fromMs] = line; put() }
+            }
+        }
+        delay(150)
+    } } catch (e: CancellationException) {
+        if (dirty) withContext(kotlinx.coroutines.NonCancellable) { keepInside(platform, episode, named, to, lines(), true) }
+        throw e
+    }
+    ahead.cancel()
+    coroutineContext.cancelChildren()
+    // Left by another picked: not on again next time, its lines kept.
+    withContext(kotlinx.coroutines.NonCancellable) { keepInside(platform, episode, named, to, lines(), false) }
+    platform.note("translate: inside stopped (subtitles now ${player.subtitleTracks.firstOrNull { it.on }?.id}), ${original.size} lines")
+    on
+}
+

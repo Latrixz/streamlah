@@ -167,6 +167,9 @@ fun main(args: Array<String>) {
             else window.placement = before[0]
         }
         LaunchedEffect(window) { snapshotFlow { window.size to window.placement }.collectLatest { (s, p) -> delay(800); if (p == WindowPlacement.Floating && s.width.value > 0 && !platform.full && !store.prefs.fullScreen && !platform.floating) withContext(Dispatchers.IO) { runCatching { dir.mkdirs(); sized.writeText("${s.width.value}x${s.height.value}") } } } }
+        // A layer of Compose's own (a tooltip's) found already gone as the mouse moves ("RootNodeOwner is already disposed", Compose's
+        // fault) is noted and passed over: Compose's own way put up an error box and closed the window.
+        @OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class) CompositionLocalProvider(LocalWindowExceptionHandlerFactory provides SteadyWindows) {
         Window({ if (mac) { platform.shownNow()?.pause(); showing.value = false } else exitApplication() }, window, visible = showing.value, title = "StreamLah", icon = icon, onPreviewKeyEvent = { e ->
             if (e.type == KeyEventType.KeyDown && e.key in setOf(Key.DirectionUp, Key.DirectionDown, Key.DirectionLeft, Key.DirectionRight, Key.Tab)) platform.keyed = true
             false
@@ -284,6 +287,20 @@ fun main(args: Array<String>) {
                     }) { Box(Modifier.fillMaxSize()) }
                 }
             }
+        } }
+    }
+}
+
+/** Compose's error box for what can't be passed over; a layer of its own already disposed, only into the log. */
+@OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class)
+private object SteadyWindows : WindowExceptionHandlerFactory {
+    override fun exceptionHandler(window: java.awt.Window): WindowExceptionHandler = object : WindowExceptionHandler {
+        override fun onException(throwable: Throwable) {
+            if (passable(throwable)) System.err.println("Passed over: ${throwable.stackTraceToString().take(4000)}")
+            else DefaultWindowExceptionHandlerFactory.exceptionHandler(window).onException(throwable)
         }
     }
 }
+
+/** Compose's own stale layer: nothing of the app's is lost by going on. */
+internal fun passable(e: Throwable) = e is IllegalArgumentException && e.message?.endsWith("is already disposed") == true

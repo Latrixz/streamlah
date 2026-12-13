@@ -148,3 +148,18 @@ fun ranked(streams: List<Stream>, most: Int, weak: Boolean = false, host: (Strin
             .thenBy { it.index },
     ).map { it.value }
 }
+
+/** An episode's place in a stream's name (S01E05, 1x05, E05, Ep 5, Episode 5), which differs from one episode to the next. */
+private val episodeMark = Regex("""(?i)(?<![a-z0-9])(s\d{1,2}\s*e\d{1,4}|\d{1,2}x\d{1,4}|e(?:p(?:isode)?)?\s*\.?\s*\d{1,4})(?![a-z0-9])""")
+private fun bare(name: String) = episodeMark.replace(name.lowercase(), " ").replace(Regex("\\s+"), " ").trim()
+
+/**
+ * Which of [links] is the stream the episode before played with ([before]): the same name (as written, else but for the episode's
+ * place in it), of the same quality where both say one; -1 where none is. A torrent of another pack isn't the same one.
+ */
+fun sameAs(links: List<Stream>, before: Stream): Int {
+    fun fits(l: Stream) = l.torrent == before.torrent && (l.quality <= 0 || before.quality <= 0 || l.quality == before.quality)
+    links.indexOfFirst { fits(it) && it.name.trim().equals(before.name.trim(), true) }.let { if (it >= 0) return it }
+    val b = bare(before.name).ifEmpty { return -1 }
+    return links.indexOfFirst { fits(it) && !it.torrent && bare(it.name) == b }
+}

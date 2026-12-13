@@ -52,15 +52,35 @@ object Entry {
     }
 
     /** The engine's own browser solves a site's bot check; reached by name, as the engine's classes are its own. */
-    private fun hooks(engine: ClassLoader): Map<String, Any> = mapOf(
-        "solve" to java.util.function.Function<String, Map<String, String>?> { url ->
-            runCatching {
-                val hooks = engine.loadClass("dev.akash.cs3engine.host.HostHooks").getField("INSTANCE").get(null)
-                val web = hooks.javaClass.getMethod("getWebView").invoke(hooks) ?: return@runCatching null
-                val c = web.javaClass.methods.first { it.name == "solveCloudflare" && it.parameterCount == 2 }.invoke(web, url, null) ?: return@runCatching null
-                @Suppress("UNCHECKED_CAST") val cookies = c.javaClass.getMethod("getCookies").invoke(c) as Map<String, String>
-                cookies + ("\u0000agent" to (c.javaClass.getMethod("getUserAgent").invoke(c) as String))
-            }.getOrNull()
-        },
-    )
+    private fun hooks(engine: ClassLoader): Map<String, Any> {
+        fun web(): Any? {
+            val hooks = engine.loadClass("dev.akash.cs3engine.host.HostHooks").getField("INSTANCE").get(null)
+            return hooks.javaClass.getMethod("getWebView").invoke(hooks)
+        }
+        return mapOf(
+            // The clearance a request just failed with is named, so the browser solves again rather than hand it back.
+            "solve" to java.util.function.BiFunction<String, Map<String, String>?, Map<String, String>?> { url, failed ->
+                runCatching {
+                    val web = web() ?: return@runCatching null
+                    val named = failed?.takeIf { it.isNotEmpty() }?.let {
+                        engine.loadClass("dev.akash.cs3engine.host.WebClearance").getConstructor(Map::class.java, String::class.java, Boolean::class.javaPrimitiveType, Boolean::class.javaPrimitiveType).newInstance(it, "", false, true)
+                    }
+                    val c = web.javaClass.methods.first { it.name == "solveCloudflare" && it.parameterCount == 2 }.invoke(web, url, named) ?: return@runCatching null
+                    @Suppress("UNCHECKED_CAST") val cookies = c.javaClass.getMethod("getCookies").invoke(c) as Map<String, String>
+                    cookies + ("\u0000agent" to (c.javaClass.getMethod("getUserAgent").invoke(c) as String)) + ("\u0000earned" to c.javaClass.getMethod("getEarned").invoke(c).toString())
+                }.getOrNull()
+            },
+            // From inside one of the site's pages, for a site that lets only its browser through.
+            "fetch" to java.util.function.Function<Map<String, Any?>, Map<String, Any?>?> { r ->
+                runCatching {
+                    val web = web() ?: return@runCatching null
+                    val asked = engine.loadClass("dev.akash.cs3engine.host.PageRequest").getConstructor(String::class.java, String::class.java, Map::class.java, String::class.java)
+                        .newInstance(r["url"], r["method"], r["headers"], r["body"])
+                    val a = web.javaClass.methods.first { it.name == "fetchInPage" && it.parameterCount == 1 }.invoke(web, asked) ?: return@runCatching null
+                    fun get(name: String) = a.javaClass.getMethod(name).invoke(a)
+                    mapOf("status" to get("getStatus"), "url" to get("getUrl"), "headers" to get("getHeaders"), "body" to get("getBody"))
+                }.getOrNull()
+            },
+        )
+    }
 }

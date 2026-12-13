@@ -36,7 +36,7 @@ internal fun behindTracker(episodes: List<Episode>, marks: Map<String, Float>, a
 @Composable
 fun TrackedBand(nav: Nav, start: Title, d: Details?, modifier: Modifier) {
     val store = LocalStore.current; val type = LocalType.current
-    val on = store.trackers.logins.keys.any { it == Tracker.AniList || it == Tracker.Mal }
+    val on = store.trackers.shown.keys.any { it == Tracker.AniList || it == Tracker.Mal }
     var shown by remember(start.key) { mutableStateOf<List<Standing>>(emptyList()) }
     LaunchedEffect(start.key, d != null, on) {
         if (d == null || !on) { shown = emptyList(); return@LaunchedEffect }

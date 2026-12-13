@@ -224,7 +224,13 @@ private fun offerPlaces(s: Source, here: Media, store: Store, nav: Nav) {
     val rows = buildList {
         for (m in others) add(HeldChoice(if (m in now) tr("Hide in {1}", m.label) else tr("Also show in {1}", m.label), SheetMark(m.icon, m.color, 0)) { store.showIn(s, m, m !in now) })
         if (here in now) {
-            add(HeldChoice(tr("Move to top"), SheetMark(Icons.pin, Hue.green, 1)) { store.toTop(s, here) })
+            // Pinned: above the rest, in the order pinned. Pinned already, it can be put first among them, or unpinned.
+            val pins = store.prefs.mediaOrder[here.name].orEmpty()
+            if (s.id !in pins) add(HeldChoice(tr("Pin to top"), SheetMark(Icons.pin, Hue.green, 1)) { store.toTop(s, here) })
+            else {
+                if (pins.first() != s.id) add(HeldChoice(tr("First among pinned"), SheetMark(Icons.pin, Hue.green, 1)) { store.toTop(s, here) })
+                add(HeldChoice(tr("Unpin from top"), SheetMark(Icons.pin, Hue.slate, 1)) { store.offTop(s, here) })
+            }
             add(HeldChoice(tr("Hide here"), SheetMark(Icons.close, Hue.slate, 1)) { store.showIn(s, here, false) })
         } else add(HeldChoice(tr("Show it here"), SheetMark(Icons.plus, Hue.green, 1)) { store.showIn(s, here, true) })
         add(HeldChoice(tr("Poster size"), SheetMark(Icons.picture, Hue.blue, 1), if (size == 100) tr("As the others") else tr("{1}%", size)) { offerSize(s, store, nav) })
@@ -255,7 +261,7 @@ private fun choices(title: String, rows: List<HeldChoice>) =
 /** Its extension's own settings, a press away from Home, where it has them: a Mihon source's page of its own, else the extension's screen. */
 private fun settingsOf(s: Source, store: Store, nav: Nav): (() -> Unit)? {
     val ext = store.saved.installed.firstOrNull { i -> i.sources.any { it.id == s.id } }?.takeIf { it.hasSettings } ?: return null
-    return { if (s.manga != null) nav.push(Screen.SourceSettings(ext.key).also { it.source = s.id }) else store.openSettings(ext) }
+    return { if (s.manga != null || s.myo) nav.push(Screen.SourceSettings(ext.key).also { it.source = s.id }) else store.openSettings(ext) }
 }
 
 /** How big its posters are beside the others' ([Prefs.posterSizes]): a manga's smaller than a film's. */

@@ -114,6 +114,8 @@ class IosPlatform(private val scope: CoroutineScope) : Platform {
         return withContext(Dispatchers.Default) { val f = root / "plugins" / name; files.createDirectories(f.parent!!); files.write(f) { write(g.data.toBytes()) }; f.toString() }
     }
     override suspend fun delete(path: String) { withContext(Dispatchers.Default) { files.delete(hereNow(path).toPath(), mustExist = false) } }
+    // Among the caches, which the system empties when it is short of room.
+    override fun pagePath(name: String) = ((NSSearchPathForDirectoriesInDomains(NSCachesDirectory, NSUserDomainMask, true).first() as String) + "/manga-pages/" + name)
     override suspend fun writeBytes(path: String, bytes: ByteArray) { withContext(Dispatchers.Default) { val f = hereNow(path).toPath(); f.parent?.let { files.createDirectories(it) }; val t = "$f.tmp".toPath(); files.write(t) { write(bytes) }; files.atomicMove(t, f) } }
     override val pluginDir: String get() = (root / "plugins").toString()
     // While a private space is open: covered as the app is left, so the app switcher's picture of it shows nothing.
@@ -130,6 +132,13 @@ class IosPlatform(private val scope: CoroutineScope) : Platform {
     }
     private fun hideCover() { cover?.removeFromSuperview(); cover = null }
     override suspend fun filesIn(dir: String) = withContext(Dispatchers.Default) { files.listOrNull(hereNow(dir).toPath()).orEmpty().filter { files.metadataOrNull(it)?.isRegularFile == true }.map { it.toString() } }
+    // A manga's pages read with Apple's Vision here, as on a Mac.
+    override val readsPictures get() = true
+    override suspend fun pageGrey(path: String) = withContext(Dispatchers.Default) {
+        runCatching { fileBytes(path)?.let { raw -> (pagePixels(raw) ?: readPicture(raw, null, null))?.let(::greyOf) } }.getOrNull()
+    }
+    override suspend fun pageWords(path: String, lang: String?) = IosPageWords.words(path, lang)
+    override suspend fun letterPage(path: String, out: String, words: List<PageWords>, said: List<String>) = IosPageWords.letter(path, out, words, said)
     override suspend fun read(name: String) = withContext(Dispatchers.Default) { (root / name).takeIf { files.exists(it) }?.let { p -> files.read(p) { readUtf8() } } }
     private val writing = Mutex()
     override suspend fun write(name: String, text: String) { withContext(Dispatchers.Default) { writing.withLock { val t = root / "$name.tmp"; files.write(t) { writeUtf8(text) }; files.atomicMove(t, root / name) } } }
@@ -176,7 +185,7 @@ class IosPlatform(private val scope: CoroutineScope) : Platform {
     override suspend fun pictureBytes() = withContext(Dispatchers.Default) { pictures.diskCache?.size ?: 0L }
     override suspend fun clearPictures() { withContext(Dispatchers.Default) { pictures.diskCache?.clear(); pictures.memoryCache?.clear() } }
     private val scripts by lazy { scripts().also { it.clearance = browsing::clear; it.captcha = browsing::captcha } }
-    override suspend fun sky(setup: List<String>, code: String, call: String, timeoutMs: Long) = scripts.sky(setup, code, call, timeoutMs)
+    override suspend fun sky(setup: List<String>, code: String, call: String, timeoutMs: Long, ask: ScriptAsk?) = scripts.sky(setup, code, call, timeoutMs, ask)
     override suspend fun readBytes(path: String) = withContext(Dispatchers.Default) { hereNow(path).toPath().let { p -> if (files.exists(p)) files.read(p) { readByteArray() } else null } }
     override suspend fun nuvio(polyfill: String, code: String, id: String, settings: String, tmdbKey: String, call: String, timeoutMs: Long) = scripts.nuvio(polyfill, code, id, settings, tmdbKey, call, timeoutMs)
 
@@ -191,6 +200,7 @@ class IosPlatform(private val scope: CoroutineScope) : Platform {
     override suspend fun openCheck(check: Check) = browsing.show(check)
     override suspend fun visit(url: String, agent: String?) = browsing.visit(url, agent)
     override fun personWaits(on: Boolean) = browsing.personWaits(on)
+    override suspend fun sendLong(url: String, headers: Map<String, String>, body: String): Answer { val g = Net.ask(Net.request(url, headers, "POST", body.encodeToByteArray(), 120.0)); return Answer(g.code, g.data.toBytes()) }
     override suspend fun send(url: String, headers: Map<String, String>, body: String?, method: String?): Answer { val g = Net.ask(Net.request(url, headers, method, body?.encodeToByteArray())); return Answer(g.code, g.data.toBytes()) }
     override fun socket(url: String, onText: (String) -> Unit, onEnd: (Int) -> Unit) = Net.socket(url, onText, onEnd)
     override val canSignIn = true
@@ -383,23 +393,35 @@ class IosPlatform(private val scope: CoroutineScope) : Platform {
     override fun nudgeBrightness(by: Float): Float {
         val s = UIScreen.mainScreen
         if (now() - lightAt > 1500) swiped = s.brightness
-        swiped = (swiped + by).coerceIn(0.0, 1.0); lightAt = now(); s.brightness = swiped
+        if (ownLight == null) ownLight = s.brightness
+        swiped = (swiped + by).coerceIn(0.0, 1.0); lightAt = now(); s.brightness = swiped; setLight = swiped
+        lightWatch
         return swiped.toFloat()
     }
-    /** The system's brightness before the reader set its own: given back as it closes. */
+    /** The system's brightness before the reader or the player's swipe set its own: given back as they close. */
     private var ownLight: Double? = null
+    /** What the app set, put back as it comes back from the background (where the phone had its own again). */
+    private var setLight: Double? = null
     override fun brightness(level: Float?): Boolean {
         val s = UIScreen.mainScreen
-        if (level == null) { ownLight?.let { s.brightness = it }; ownLight = null; return true }
+        if (level == null) { ownLight?.let { s.brightness = it }; ownLight = null; setLight = null; return true }
         if (ownLight == null) ownLight = s.brightness
-        s.brightness = level.toDouble().coerceIn(.01, 1.0)
+        s.brightness = level.toDouble().coerceIn(.01, 1.0); setLight = s.brightness
+        lightWatch
         return true
+    }
+    // iOS's brightness is the whole phone's: left as the app set it, the home screen and other apps would have it too.
+    private val lightWatch by lazy {
+        listOf(NSNotificationCenter.defaultCenter.addObserverForName(platform.UIKit.UIApplicationDidEnterBackgroundNotification, null, null) { _ -> ownLight?.let { UIScreen.mainScreen.brightness = it } },
+            NSNotificationCenter.defaultCenter.addObserverForName(platform.UIKit.UIApplicationWillEnterForegroundNotification, null, null) { _ ->
+                val to = setLight ?: return@addObserverForName
+                ownLight = UIScreen.mainScreen.brightness; UIScreen.mainScreen.brightness = to })
     }
     override fun keepAwake(on: Boolean) { UIApplication.sharedApplication.idleTimerDisabled = on }
     override val caster: Caster? by lazy { IosCaster() }
     override suspend fun reach(stream: Stream): Reach = try {
         val h = requestHeaders(stream.headers, emptyMap(), AGENT) + (if (stream.type != "M3U8" && stream.type != "DASH") mapOf("Range" to "bytes=0-1023") else emptyMap())
-        val g = Net.ask(Net.request(stream.url, h, seconds = 8.0)); reachOf(g.code, g.header("content-type"))
+        val g = Net.ask(Net.request(stream.url, h, seconds = 25.0)); reachOf(g.code, g.header("content-type"))
     } catch (e: CancellationException) { throw e } catch (_: Throwable) { Reach.No }
     private var shown by mutableStateOf<MpvVideo?>(null)
     override fun lead(player: Player) { (player as? MpvVideo)?.let { if (shown !== it) shown = it; pipToFront() } }
@@ -411,13 +433,13 @@ class IosPlatform(private val scope: CoroutineScope) : Platform {
             // or the next short drama's episode, taking over, would stand still on its first picture.
             it.onSound = { runCatching { AVAudioSession.sharedInstance().setActive(true, null) } } }
     }
-    @Composable override fun Video(player: Player, modifier: Modifier) {
+    @Composable override fun Video(player: Player, modifier: Modifier, zoom: Zoom) {
         val p = player as MpvVideo
         // Pictures of the video's own shape, as the small window takes its shape from them.
         var room by remember { mutableStateOf(androidx.compose.ui.unit.IntSize.Zero) }
         val fit = p.looks.fit; val ratio = p.ratio; val tall = p.height
         LaunchedEffect(room, fit, ratio, tall) {
-            (p.core as? IosMpv)?.stretch(fit == Fit.Stretch)
+            (p.core as? IosMpv)?.stretch(fit.stretches)
             if (room.width > 0 && room.height > 0) {
                 val (w, h) = if (fit != Fit.Fit) room.width to room.height else if (room.width > room.height * ratio) (room.height * ratio).toInt() to room.height else room.width to (room.width / ratio).toInt()
                 // No larger than the video itself: the layer enlarges it on the graphics chip, where the processor would for every picture.
@@ -426,7 +448,7 @@ class IosPlatform(private val scope: CoroutineScope) : Platform {
             }
         }
         @OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class)
-        (p.core as? IosMpv)?.let { c -> androidx.compose.ui.viewinterop.UIKitView({ VideoView(c.layer) }, modifier.onSizeChanged { room = it }, properties = androidx.compose.ui.viewinterop.UIKitInteropProperties(interactionMode = null)) }
+        (p.core as? IosMpv)?.let { c -> androidx.compose.ui.viewinterop.UIKitView({ VideoView(c.layer) }, modifier.onSizeChanged { room = it }, update = { it.zoom = zoom }, properties = androidx.compose.ui.viewinterop.UIKitInteropProperties(interactionMode = null)) }
         val on = p.playing
         // The screen stays on while a video plays.
         if (canFloat && !p.quiet) {

@@ -60,7 +60,7 @@ private val Settle = CubicBezierEasing(.2f, .7f, .2f, 1f)
  * banner its first item), a phone's picture goes up at half the pace, nearer and darker, and the words go first.
  */
 @Composable
-fun Banner(titles: List<Title>, nav: Nav, edge: Dp, modifier: Modifier = Modifier, list: LazyListState? = null, onOpen: (Title) -> Unit) {
+fun Banner(titles: List<Title>, nav: Nav, edge: Dp, modifier: Modifier = Modifier, list: LazyListState? = null, /** A slide's mark over its name, by title: Out today. */ tags: Map<String, String> = emptyMap(), onOpen: (Title) -> Unit) {
     val store = LocalStore.current; val type = LocalType.current; val wide = LocalWide.current
     val page = nav.banner.coerceIn(0, titles.size - 1)
     // What is said follows what is shown: the words go out, then the next ones come.
@@ -112,7 +112,9 @@ fun Banner(titles: List<Title>, nav: Nav, edge: Dp, modifier: Modifier = Modifie
     val waited = remember { Animatable(0f) }
     LaunchedEffect(page, nav.stage, focused.value, hidden) {
         waited.snapTo(0f)
-        if (nav.stage && titles.size > 1 && !hidden) { val ms = if (focused.value) 12_000 else 8_000; if (store.light) delay(ms.toLong()) else waited.animateTo(1f, tween(ms, easing = LinearEasing)); turn(1) }
+        // Timed by the clock, the bar only shows it: with Android's animations off (power saving, or the developer setting) an
+        // animation ends at once, and timed by the bar it turned as soon as each page had come.
+        if (nav.stage && titles.size > 1 && !hidden) { val ms = if (focused.value) 12_000 else 8_000; if (!store.light) launch { waited.animateTo(1f, tween(ms, easing = LinearEasing)) }; delay(ms.toLong()); turn(1) }
     }
     // On a phone the picture drifts in a little while it stays; the one going keeps where it had got to.
     val drift = remember { Animatable(1f) }
@@ -188,6 +190,7 @@ fun Banner(titles: List<Title>, nav: Nav, edge: Dp, modifier: Modifier = Modifie
     val leaving = Modifier.graphicsLayer { val p = away(); alpha = (1f - p * 1.9f).coerceIn(0f, 1f); translationY = -p * by * .18f }
     val tv = store.platform.isTv; val press = if (tv) 46.dp else 34.dp
     if (wide) Column(modifier.then(keys).fillMaxWidth().height(wideBannerHeight()).then(leaving).padding(start = edge, end = edge, bottom = 14.dp), Arrangement.Bottom, Alignment.CenterHorizontally) {
+        tags[t.key]?.let { BannerTag(it, line(0).padding(bottom = 12.dp)) }
         // A computer's smaller than a TV's, which is looked at from across the room.
         Evened(name, (if (tv) type.hero else type.hero.copy(fontSize = 34.sp, lineHeight = 37.sp)).copy(textAlign = TextAlign.Center, lineBreak = LineBreak.Heading), line(0).widthIn(max = if (tv) 820.dp else 620.dp).fillMaxWidth())
         Meta(details?.title ?: t, details?.minutes, line(1).padding(top = 10.dp), details?.rating)
@@ -237,6 +240,7 @@ fun Banner(titles: List<Title>, nav: Nav, edge: Dp, modifier: Modifier = Modifie
         // For what lies over it.
         Box(Modifier.size(w, h).drawBehind { drawRect(Brush.verticalGradient(0f to Ink.base.copy(alpha = .55f), .22f to Color.Transparent, .5f to Color.Transparent, .88f to Ink.base.copy(alpha = .6f), 1f to Color.Transparent)) })
         Column(Modifier.size(w, h).then(leaving).padding(start = edge, end = edge, bottom = 4.dp), Arrangement.Bottom, Alignment.CenterHorizontally) {
+            tags[t.key]?.let { BannerTag(it, line(0).padding(bottom = 10.dp)) }
             // A phone's screen is narrow: the name smaller, so a long one keeps to two lines and leaves the picture seen; its lines evened out.
             Evened(name, type.hero.copy(fontSize = 27.sp, lineHeight = 30.sp, letterSpacing = (-0.5).sp, textAlign = TextAlign.Center, lineBreak = LineBreak.Heading), line(0).fillMaxWidth())
             // What it is, on one quiet line: its genres as the source says them, in the reader's words, and its year. The pill above says the source.

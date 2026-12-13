@@ -190,6 +190,18 @@ class DesktopLive {
                 val got = store.linksAsFound(t, if (d.episodes.isEmpty()) d.movieData!! else d.episodes[0].data) { l, _ -> if (l != null) println("LINKS heard ${++heard} at ${System.currentTimeMillis() - t0} ms: ${l.name}") }
                 println("LINKS took ${System.currentTimeMillis() - t0}, ${got.links.size} links")
                 for (l in got.links) { println("LINKS ${l.name} ${l.quality} ${l.type} ${l.url} ${l.headers} ${platform.reach(l)}") }
+                // LINKSPLAY=1: each played in the desktop's player, how long it took to show and what it said.
+                if (System.getenv("LINKSPLAY") != null) {
+                    System.setProperty("streamlah.native", File("../desktopApp/native/macos").canonicalPath)
+                    for (l in got.links) {
+                        val p = mpvVideo(okhttp3.OkHttpClient(), File("/tmp/sldesk/check"), 0, false, relay = { u, h, o, a -> engineRelay(platform::engine, u, h, o, a) }); p.size(1280, 720); p.look(Prefs(volume = 0))
+                        val from = System.currentTimeMillis(); p.open(l, emptyList(), 0, false, 0, got.links)
+                        var known = 0L
+                        while (System.currentTimeMillis() - from < 60_000 && !p.showing && p.failure == null) { kotlinx.coroutines.delay(100); if (known == 0L && (p.durationMs > 0 || p.bufferedMs > 0)) known = System.currentTimeMillis() - from }
+                        println("PLAY ${l.name} | ${if (p.showing) "shows" else if (p.failure != null) "fails ${p.failure}" else "nothing"} after ${System.currentTimeMillis() - from} ms, length known at $known ms")
+                        p.release(); kotlinx.coroutines.delay(500)
+                    }
+                }
             }.onFailure { println("LINKS failed $q $it") }
         }
         scope.cancel()

@@ -23,6 +23,13 @@ final class Page: NSObject, WKNavigationDelegate, WKUIDelegate, WKScriptMessageH
     c.mediaTypesRequiringUserActionForPlayback = .all
     if !watch.isEmpty { c.userContentController.addUserScript(WKUserScript(source: watch, injectionTime: .atDocumentStart, forMainFrameOnly: false)) }
     view = WKWebView(frame: NSRect(x: 0, y: 0, width: 980, height: 720), configuration: c)
+    // Out of sight, macOS counts its window as covered and WebKit then tells the page it is hidden, stopping its
+    // animation frames: a countdown drawn by them (IDLIX's picture advert before its check) never ends. A page here
+    // runs as one in view does, whether or not anyone sees it.
+    let occlusion = NSSelectorFromString("_setWindowOcclusionDetectionEnabled:")
+    if view.responds(to: occlusion), let f = view.method(for: occlusion) {
+      unsafeBitCast(f, to: (@convention(c) (AnyObject, Selector, Bool) -> Void).self)(view, occlusion, false)
+    }
     // Drawn, so that it runs as a page in view does, but nowhere to be seen.
     window = NSWindow(contentRect: NSRect(x: -20000, y: -20000, width: 980, height: 720), styleMask: [.titled, .closable, .resizable], backing: .buffered, defer: false)
     super.init()

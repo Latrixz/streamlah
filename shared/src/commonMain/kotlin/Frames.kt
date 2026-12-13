@@ -210,7 +210,9 @@ data class FrameLook(
 data class FrameFacts(val hours: Int = 0, val days: Int = 0, val nights: Int = 0, val sources: Int = 0, val hosted: Int = 0, val finished: Int = 0,
     val friends: Int = 0, val tips: Int = 0, val seasons: Set<String> = emptySet(), val dayOne: Boolean = false,
     /** The team frame the server's list gives this profile ("founder", "moderator"), if any. */
-    val team: String? = null) {
+    val team: String? = null,
+    /** Frames the owner gave this profile by hand (a season's out of its season, say): got as if done. Never a team frame. */
+    val given: Set<String> = emptySet()) {
     fun count(k: FrameKind): Int = when (k.measure) {
         Measure.Hours -> hours; Measure.Days -> days; Measure.Nights -> nights; Measure.Sources -> sources; Measure.Hosted -> hosted
         Measure.Finished -> finished; Measure.Friends -> friends; Measure.Tips -> tips
@@ -219,15 +221,15 @@ data class FrameFacts(val hours: Int = 0, val days: Int = 0, val nights: Int = 0
         Measure.DayOne -> if (dayOne) 1 else 0
         Measure.Team -> if (team == k.id) 1 else 0
     }
-    fun has(k: FrameKind) = count(k) >= k.need
+    fun has(k: FrameKind) = count(k) >= k.need || (!k.team && k.id in given)
     /** The first year a season's frame was got. */
     fun firstYear(s: Season) = seasons.filter { it.startsWith(s.id + "-") }.mapNotNull { it.substringAfterLast('-').toIntOrNull() }.minOrNull()
 }
 
 /** A profile's facts from all its devices' tallies, the time counted, and its friends. */
-fun factsOf(tallies: Collection<FrameTally>, watchedMs: Long, friends: Int, team: String? = null): FrameFacts {
+fun factsOf(tallies: Collection<FrameTally>, watchedMs: Long, friends: Int, team: String? = null, given: Set<String> = emptySet()): FrameFacts {
     val t = tallies.fold(FrameTally()) { a, b -> a + b }
-    return FrameFacts(((watchedMs + t.baseMs) / 3_600_000L).toInt(), t.days.size, t.nights.size, t.sources.size, t.hosted.size, t.finished.size, friends, t.tips, t.seasons, t.dayOne, team)
+    return FrameFacts(((watchedMs + t.baseMs) / 3_600_000L).toInt(), t.days.size, t.nights.size, t.sources.size, t.hosted.size, t.finished.size, friends, t.tips, t.seasons, t.dayOne, team, given)
 }
 
 /** What the history already says a profile did, read once on each device when frames came: days and nights it watched, sources, finished shows, and about how long. */

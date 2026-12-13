@@ -67,6 +67,16 @@ class AddonGroupTest {
         s.hideShelf("https://a.x", "movie|popular", true); assertEquals(listOf("New"), home(s.homeSources[0]).map { it.name })
     }
     /** Its page and the Stremio tab on a phone, in a long language and in Chinese: nothing cut. */
+    /** Rows of the same name all show, as a user found half of theirs gone from a group (an add-on's "Popular" of films, series and anime, beside another's). */
+    @Test fun sameNames() {
+        val a = Addon("https://a.x", "Alpha"); val b = Addon("https://b.x", "Beta")
+        fun names(many: Boolean, vararg rows: AddonRow): List<String> { val shown = ArrayList<Pair<AddonRow, String>>(); for (r in rows) shown += r to rowName(r, shown, many); return shown.map { it.second } }
+        fun row(of: Addon, type: String, name: String = "Popular") = AddonRow(of, AddonCatalog(type, name.lowercase(), name), of.base + "|" + type + "|" + name)
+        assertEquals(listOf("Popular", "Popular · Series", "Popular · Anime", "Popular · Beta", "Popular · Beta · Series", "Popular · Beta · Anime", "New"),
+            names(true, row(a, "movie"), row(a, "series"), row(a, "anime"), row(b, "movie"), row(b, "series"), row(b, "anime"), row(b, "movie", "New")))
+        // On its own, an add-on's as it was; one of a kind twice is numbered.
+        assertEquals(listOf("Popular", "Popular · Series", "Popular · Films", "Popular · Films · 2"), names(false, row(a, "movie"), row(a, "series"), row(a, "movie"), row(a, "movie")))
+    }
     @Test fun looks() { for (lang in listOf("en", "ta", "zh")) runComposeUiTest {
         val s = Store(platform(), scope); val nav = Nav()
         runBlocking { s.start().join(); s.addAddon("https://a.x").await(); s.addAddon("https://b.x").await(); Lang.use(lang) }

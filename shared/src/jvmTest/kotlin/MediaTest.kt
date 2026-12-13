@@ -55,6 +55,10 @@ class MediaTest {
         // First where it was put first, the rest as they were.
         p = Prefs().toTop(aniyomi, Media.Anime).toTop(anime, Media.Anime)
         assertEquals(listOf(anime, aniyomi, drama), p.sourcesIn(all, Media.Anime))
+        // Unpinned: back among the others; the last unpinned leaves nothing behind.
+        p = p.offTop(anime, Media.Anime)
+        assertEquals(listOf(aniyomi.id), p.mediaOrder["Anime"]); assertEquals(aniyomi, p.sourcesIn(all, Media.Anime).first())
+        assertFalse("Anime" in p.offTop(aniyomi, Media.Anime).mediaOrder)
     }
 
     @Test fun titles() {

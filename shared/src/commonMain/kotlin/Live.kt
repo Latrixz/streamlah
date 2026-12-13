@@ -409,98 +409,19 @@ fun LiveMark() {
 @Composable
 fun LiveRow(nav: Nav, edge: Dp, first: FocusRequester? = null) {
     val store = LocalStore.current; val type = LocalType.current; val wide = LocalWide.current
-    val haptic = androidx.compose.ui.platform.LocalHapticFeedback.current // A hold felt, as a held poster is (combinedClickable buzzes its own).
     val live = store.live
     val row = remember(live.channels, store.prefs.liveOff, store.prefs.livePinned, store.prefs.liveHidden, store.prefs.liveGroups, store.prefs.liveRowFrom, store.saved.playlists, store.homeSources) { live.row() }
     // One of the person's own groups in the row: its name for the row's. (No heart on Favourites here: the row is a group's, all alike.)
     val group = live.rowGroup().takeIf { g -> g.id != FAVOURITES && row.any { it.title.key in g.keys } }
     if (row.isEmpty() && !(live.loading && live.channels.isEmpty())) return
     val size = if (store.platform.hasWindow && wide) 132.dp else if (wide) 118.dp else 96.dp
-    // Held, the row is arranged as a television's home is: the one held lifts, and goes where it is dragged or the arrows take it.
-    var moving by remember { mutableStateOf<String?>(null) }
-    var order by remember { mutableStateOf<List<String>>(emptyList()) }
-    val shown = if (moving == null) row else row.associateBy { it.title.key }.let { by -> order.mapNotNull { by[it] } }
-    val along = rememberAheadState(); val scope = rememberCoroutineScope()
-    val held = remember { FocusRequester() }
-    fun done() { if (moving != null) { live.arrange(order); moving = null } }
-    fun hold(c: Channel) { if (moving == null) order = row.map { it.title.key }; moving = c.title.key }
-    fun step(by: Int) {
-        val k = moving ?: return; val l = order.toMutableList(); val i = l.indexOf(k); val j = (i + by).coerceIn(0, l.lastIndex)
-        if (i == j) return
-        l.removeAt(i); l.add(j, k); order = l
-        scope.launch { val seen = along.layoutInfo.visibleItemsInfo; if (seen.none { it.index == j } || j <= (seen.firstOrNull()?.index ?: 0) || j >= (seen.lastOrNull()?.index ?: 0)) along.animateScrollToItem((j - 1).coerceAtLeast(0)) }
-    }
-    fun takeOff() {
-        val k = moving ?: return; val i = order.indexOf(k); order = order - k
-        live.arrange(order, k)
-        if (order.isEmpty()) moving = null else moving = order[i.coerceAtMost(order.lastIndex)]
-    }
-    store.platform.BackHandler(moving != null) { done() }
-    // Left mid-way (another page, another tab): what was arranged stays.
-    DisposableEffect(Unit) { onDispose { done() } }
-    LaunchedEffect(moving) { if (moving != null) runCatching { held.requestFocus() } }
-    // Left and right are the other way round where the page reads from the right.
-    val ahead = if (Lang.rtl) -1 else 1
-    // A drag: the one dragged follows the pointer, and takes each place it passes, the others gliding out of its way.
-    // Near an end of the row, the row goes along under it, to the places out of view.
-    val gap = with(androidx.compose.ui.platform.LocalDensity.current) { (size + 14.dp).toPx() }
-    var dragKey by remember { mutableStateOf<String?>(null) }
-    var dragging by remember { mutableStateOf(false) }
-    /** How far it is drawn from its place, along the screen. */
-    var dragDx by remember { mutableFloatStateOf(0f) }
-    var settling by remember { mutableStateOf<Job?>(null) }
-    var pushing by remember { mutableStateOf(false) }
-    fun dragStep(by: Int) {
-        val k = dragKey ?: return; val i = order.indexOf(k); val j = i + by
-        if (i < 0 || j !in order.indices) return
-        // The row keeps its place by its first item: when that is the one moving, it is held where it was.
-        val fi = along.firstVisibleItemIndex; val fo = along.firstVisibleItemScrollOffset
-        if (i == fi || j == fi) along.requestScrollToItem(fi, fo)
-        order = order.toMutableList().also { l -> l.removeAt(i); l.add(j, k) }
-        dragDx -= by * gap * ahead
-        // Each place passed is felt, a light tick.
-        haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.SegmentTick)
-    }
-    /** Into each place it is more than half over. */
-    fun follow() {
-        while (dragDx * ahead > gap / 2 && order.indexOf(dragKey) < order.lastIndex) dragStep(1)
-        while (dragDx * ahead < -gap / 2 && order.indexOf(dragKey) > 0) dragStep(-1)
-    }
-    fun dragStart(k: String) { settling?.cancel(); moving = k; dragKey = k; dragDx = 0f; dragging = true }
-    fun dragEnd() {
-        if (!dragging) return
-        dragging = false; pushing = false; val rest = dragDx
-        settling = scope.launch {
-            try { androidx.compose.animation.core.animate(rest, 0f, animationSpec = androidx.compose.animation.core.spring(.8f, androidx.compose.animation.core.Spring.StiffnessMedium)) { v, _ -> dragDx = v } }
-            finally { if (!dragging) { dragKey = null; dragDx = 0f } }
-        }
-    }
-    /** How fast the row is to go along under it, in places a second: only while it is at an end, and there is more that way;
-     *  slowly at the zone's start, faster the further in (eased, so it doesn't leap), never more than about three places a second. */
-    fun edge(): Float {
-        val info = along.layoutInfo
-        val it = info.visibleItemsInfo.firstOrNull { it.key == dragKey } ?: return 0f
-        // Where it is drawn, along the row (from its start, whichever side that is).
-        val at = it.offset + dragDx * ahead; val zone = gap * .6f; val most = gap * 3f
-        fun eased(depth: Float) = depth.coerceIn(.12f, 1f).let { d -> d * d }
-        return when {
-            at < info.viewportStartOffset + zone && along.canScrollBackward -> -most * eased(1 - (at - info.viewportStartOffset) / zone)
-            at + it.size > info.viewportEndOffset - zone && along.canScrollForward -> most * eased(1 - (info.viewportEndOffset - at - it.size) / zone)
-            else -> 0f
-        }
-    }
-    LaunchedEffect(pushing) {
-        // By the time between frames, so a 120 Hz phone goes as fast as a 60 Hz one.
-        var last = withFrameNanos { it }
-        while (pushing && dragging) {
-            val now = withFrameNanos { it }; val dt = ((now - last) / 1e9f).coerceAtMost(.05f); last = now
-            // Slowest, it is under a pixel a frame: the row takes it in on the next, so nothing gone along isn't an end.
-            val went = along.scrollBy((edge().takeIf { it != 0f } ?: break) * dt)
-            // The row went along under it: it stays under the pointer, and takes the places it now passes.
-            dragDx += went * ahead; follow()
-        }
-        pushing = false
-    }
+    // Held, the row is arranged as a television's home is: the one held lifts, and goes where it is dragged or the arrows take it (Arrange.kt).
+    val along = rememberAheadState()
+    val arr = rememberRowArranging(along, size, 14.dp, { row.map { it.title.key } }) { live.arrange(it) }
+    val moving = arr.moving
+    val shown = arr.shown(row) { it.title.key }
+    fun done() = arr.done()
+    fun takeOff() { val k = moving ?: return; arr.without(k); live.arrange(arr.order, k) }
     Column(Modifier.padding(bottom = 22.dp)) {
         Row(Modifier.fillMaxWidth().padding(start = edge, end = edge, bottom = 10.dp).height(36.dp), Arrangement.spacedBy(10.dp), Alignment.CenterVertically) {
             Icon(Icons.tv, 22.dp)
@@ -522,58 +443,12 @@ fun LiveRow(nav: Nav, edge: Dp, first: FocusRequester? = null) {
         else Sideways(along, size / 2 + 8.dp) { Margins(edge, edge) { LazyRow(Modifier.focusRestorer(first ?: FocusRequester.Default).focusGroup(), along, PaddingValues(horizontal = edge, vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(14.dp)) {
             items(shown.size, key = { shown[it].title.key }, contentType = { 0 }) { i ->
                 val c = shown[i]; val me = c.title.key == moving
-                val lift by androidx.compose.animation.core.animateFloatAsState(if (me) 1.1f else 1f)
-                val carried = c.title.key == dragKey
-                val look = Modifier.animateItem(fadeInSpec = null, fadeOutSpec = null, placementSpec = if (carried) null else androidx.compose.animation.core.spring(stiffness = androidx.compose.animation.core.Spring.StiffnessMediumLow))
-                    .zIndex(if (carried) 2f else if (me) 1f else 0f)
-                    .graphicsLayer { scaleX = lift; scaleY = lift; translationX = if (carried) dragDx else 0f; }
-                    .then(if (!me) Modifier else Modifier.focusRequester(held)
-                        .onPreviewKeyEvent { e ->
-                            if (e.type != KeyEventType.KeyDown) return@onPreviewKeyEvent e.key == Key.DirectionLeft || e.key == Key.DirectionRight || e.key == Key.Enter || e.key == Key.DirectionCenter
-                            when (e.key) { Key.DirectionLeft -> { step(-ahead); true }; Key.DirectionRight -> { step(ahead); true }; Key.Enter, Key.NumPadEnter, Key.DirectionCenter, Key.Escape -> { done(); true }; else -> false }
-                        })
-                    // Held and dragged in one go, as a television's home is on a phone: the finger that held it carries it on, rather than the row
-                    // scrolling under it. While arranging, any of them is dragged at once: one after another, without holding each.
-                    .pointerInput(c.title.key, row) { awaitEachGesture {
-                        // Seen before the tile's own press (Initial): after a hold that one keeps every touch to itself until the finger lifts.
-                        val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
-                        val slop = viewConfiguration.touchSlop
-                        // Held now: this finger carries it, whichever way it goes, and the page doesn't scroll under it.
-                        var heldNow = false
-                        if (moving == null) {
-                            // Not held long enough (lifted, or moved: the row scrolls as ever): not an arranging.
-                            var gone = false
-                            withTimeoutOrNull(viewConfiguration.longPressTimeoutMillis) {
-                                while (!gone) { val ch = awaitPointerEvent(PointerEventPass.Initial).changes.firstOrNull { it.id == down.id }
-                                    gone = ch == null || !ch.pressed || (ch.position - down.position).getDistance() > slop }
-                            }
-                            if (gone) return@awaitEachGesture
-                            hold(c); heldNow = true; haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.LongPress)
-                        }
-                        var started = false
-                        while (true) {
-                            val ch = awaitPointerEvent(PointerEventPass.Initial).changes.firstOrNull { it.id == down.id } ?: break
-                            if (!ch.pressed) { if (heldNow) ch.consume(); break }
-                            if (!started) {
-                                val d = ch.position - down.position
-                                if (abs(d.x) > slop) { started = true; dragStart(c.title.key); dragDx += d.x; follow() }
-                                // Up or down first, when it wasn't just held: the page scrolls, or it is a tap.
-                                else if (!heldNow && abs(d.y) > slop) break
-                            } else { dragDx += ch.position.x - ch.previousPosition.x; follow(); if (!pushing && edge() != 0f) pushing = true }
-                            if (started || heldNow) ch.consume()
-                        }
-                        if (started) dragEnd()
-                    } }
+                val look = arranged(arr, c.title.key, row)
                 Box(look) {
                     ChannelTile(c, size, if (i == 0 && first != null && moving == null) Modifier.focusRequester(first) else Modifier, ring = me,
-                        onLong = { hold(c) }) { if (moving == null) live.open(c, nav) else if (me) done() else moving = c.title.key }
+                        onLong = { arr.hold(c.title.key) }) { if (moving == null) live.open(c, nav) else if (me) done() else arr.moving = c.title.key }
                     // Over it: the arrows that move it, beside it as a television's home has them.
-                    if (me && !dragging) {
-                        @Composable fun Side(icon: androidx.compose.ui.graphics.vector.ImageVector, at: Alignment, by: Int, x: Dp) =
-                            Box(Modifier.align(at).offset(x = x, y = -(14.dp)).zIndex(3f).pressable(15.dp) { step(by) }.size(30.dp).background(Ink.pandan, CircleShape), Alignment.Center) { Icon(icon, 15.dp, Ink.on) }
-                        if (order.indexOf(c.title.key) > 0) Side(Icons.back, Alignment.CenterStart, -1, (-6).dp)
-                        if (order.indexOf(c.title.key) < order.lastIndex) Side(Icons.forward, Alignment.CenterEnd, 1, 6.dp)
-                    }
+                    ArrangeArrows(arr, c.title.key, -(14.dp))
                 }
             }
         } } }

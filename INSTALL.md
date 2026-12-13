@@ -16,6 +16,8 @@ Once StreamLah is installed, it tells you when a new version is out and updates 
 
 Short links that always lead to the newest file: `streamlah-assistant.airroom.workers.dev/android`, `/tv`, `/mac`, `/windows`, `/linux`, `/iphone`.
 
+**Checking a download.** Each release has `SHA256SUMS.txt`: a file's SHA-256 should match its line there. The Android APKs are built by GitHub from this repository's source (`.github/workflows/android.yml`), from version 1.0.1 on, and GitHub attests to it: with the [GitHub CLI](https://cli.github.com), `gh attestation verify streamlah-android-arm64-v8a-<version>.apk -R Latrixz/streamlah` says which commit and workflow run built it. (They are signed with StreamLah's key, which stays secret, as every Android app's does.)
+
 ---
 
 ## Android phone or tablet

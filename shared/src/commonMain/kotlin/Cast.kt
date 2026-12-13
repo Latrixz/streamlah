@@ -123,6 +123,17 @@ class CastAware(first: Player) : Player {
     override val chosenHeight get() = on.chosenHeight
     override val speed get() = on.speed
     override fun selectSubtitle(id: String?) { subtitle = id; on.selectSubtitle(id) }
+    // Read and shown here only, not on a TV cast to.
+    override suspend fun readsInside() = remote == null && local.readsInside()
+    override suspend fun readAhead(fromMs: Long, toMs: Long) = if (remote == null) local.readAhead(fromMs, toMs) else null
+    override fun hideSubtitles(hidden: Boolean) { local.hideSubtitles(hidden) }
+    override suspend fun shownLine() = if (remote == null) local.shownLine() else null
+    // Here only: a TV cast to is sent it again.
+    override fun addSubtitle(s: Subtitle): Boolean {
+        if (remote != null || !local.addSubtitle(s)) return false
+        last = last?.let { Opened(it.stream, it.subtitles + s, it.software, it.maxHeight, it.others) }
+        return true
+    }
     override fun selectAudio(id: String) = on.selectAudio(id)
     override fun selectHeight(height: Int) = on.selectHeight(height)
     override fun changeSpeed(to: Float) = on.changeSpeed(to)

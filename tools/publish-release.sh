@@ -1,12 +1,41 @@
 #!/bin/sh
 # The GitHub release for AppVersion.kt's version: dist/v<version>/ (tools/release.sh), its screenshots
-# and NOTES.md. Marked latest: that is what the app's updater and StreamLah Assistant read.
+# and NOTES.md. Marked latest: that is what the app's updater and StreamLah Assistant read. Its files go to
+# streamlah-get's R2 too (get/), where they are downloaded from.
 #   sh tools/publish-release.sh
 set -eu
 cd "$(dirname "$0")/.."
 V=$(sed -n 's/.*APP_VERSION = "\([^"]*\)".*/\1/p' shared/src/commonMain/kotlin/AppVersion.kt)
 D="dist/v$V"
 [ -f "$D/NOTES.md" ] || { echo "write $D/NOTES.md first" >&2; exit 1; }
+# Android's APKs are GitHub's own, built from the published commit and attested (.github/workflows/android.yml, issue 13),
+# in place of those built here; signed with the same key, which is checked. ANDROID_CI=0 keeps the ones built here.
+if [ "${ANDROID_CI:-1}" != 0 ] && ls "$D"/streamlah-android-*.apk >/dev/null 2>&1; then
+  git fetch -q https://github.com/Latrixz/streamlah.git main
+  C=$(git rev-parse FETCH_HEAD)
+  [ "$(git rev-parse FETCH_HEAD^{tree})" = "$(git rev-parse HEAD^{tree})" ] || { echo "GitHub's main isn't this commit: sh tools/publish.sh first" >&2; exit 1; }
+  AT=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+  gh workflow run android.yml --repo Latrixz/streamlah --ref main -f version="$V" -f commit="$C"
+  RUN=""; i=0
+  while [ -z "$RUN" ] && [ $i -lt 30 ]; do
+    sleep 4; i=$((i + 1))
+    RUN=$(gh run list --repo Latrixz/streamlah --workflow android.yml --limit 10 --json databaseId,displayTitle,createdAt -q "[.[] | select(.displayTitle == \"Android $V\" and .createdAt >= \"$AT\")][0].databaseId // empty")
+  done
+  [ -n "$RUN" ] || { echo "the Android build didn't start on GitHub" >&2; exit 1; }
+  echo "Android on GitHub: https://github.com/Latrixz/streamlah/actions/runs/$RUN"
+  gh run watch "$RUN" --repo Latrixz/streamlah --exit-status --interval 30 >/dev/null || { echo "the Android build failed on GitHub (ANDROID_CI=0 uses the ones built here)" >&2; exit 1; }
+  T=$(mktemp -d); gh run download "$RUN" --repo Latrixz/streamlah -n apks -D "$T"
+  for s in "${ANDROID_HOME:-$HOME/Library/Android/sdk}"/build-tools/*/apksigner; do SIGNER=$s; done
+  cert() { "$SIGNER" verify --print-certs "$1" | grep -m1 'certificate SHA-256 digest'; }
+  for f in "$T"/streamlah-android-*.apk; do
+    n=$(basename "$f"); [ -f "$D/$n" ] || { echo "GitHub made $n, which isn't here" >&2; exit 1; }
+    [ -n "$(cert "$f")" ] && [ "$(cert "$f")" = "$(cert "$D/$n")" ] || { echo "$n from GitHub isn't signed with StreamLah's key" >&2; exit 1; }
+    gh attestation verify "$f" --repo Latrixz/streamlah >/dev/null
+    mv "$f" "$D/$n"
+  done
+  rm -rf "$T"
+  (cd "$D" && shasum -a 256 streamlah-* > SHA256SUMS.txt)
+fi
 TITLE="StreamLah $(echo "$V" | sed 's/-beta\./ beta /; s/-rc\./ RC /')"
 # Screenshots only where the release has some (a fixes-only one may not).
 set -- "$D"/streamlah-* "$D"/SHA256SUMS.txt
@@ -18,5 +47,15 @@ for f in "$@"; do
   gh release view "v$V" --repo Latrixz/streamlah --json assets -q ".assets[].name" | grep -qx "$n" || gh release upload "v$V" "$f" --repo Latrixz/streamlah --clobber
 done
 gh release view "v$V" --repo Latrixz/streamlah --json assets -q '.assets[] | "\(.name) \(.state)"'
+# StreamLah's own copy of the files (get/, streamlah-get), where the app and the links download from: quicker than
+# GitHub's, which it sends on to for a file it lacks, so a failure here only leaves GitHub's. The last two releases are
+# kept there (about 3.5 GB, under R2's free 10 GB): the third newest's files go.
+for f in "$@"; do
+  (cd get && npx wrangler r2 object put "streamlah-downloads/v$V/$(basename "$f")" --file "../$f" --remote >/dev/null) || echo "not on streamlah-get: $(basename "$f") (GitHub's copy is used)" >&2
+done
+OLD=$(gh release list --repo Latrixz/streamlah --limit 3 --json tagName,createdAt -q 'sort_by(.createdAt) | reverse | .[2].tagName // empty')
+[ -n "$OLD" ] && gh release view "$OLD" --repo Latrixz/streamlah --json assets -q '.assets[].name' | while read -r n; do
+  (cd get && npx wrangler r2 object delete "streamlah-downloads/$OLD/$n" --remote >/dev/null 2>&1) || true
+done
 # The notes as Discord messages, beside NOTES.md: one, or several cut between sections when long.
 python3 tools/discord.py "$D/NOTES.md"

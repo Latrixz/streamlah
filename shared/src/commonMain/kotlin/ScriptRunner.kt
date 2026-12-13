@@ -19,6 +19,9 @@ interface ScriptWorld {
     fun close()
 }
 
+/** What a script asks of the app ([what], with [payload]): the answer it is given as text, or null for none. */
+typealias ScriptAsk = suspend (what: String, payload: JsonElement) -> String?
+
 /** Runs scripts people add: in an engine of their own, with the web and nothing of this device. */
 class ScriptRunner(private val on: CoroutineDispatcher, private val world: () -> ScriptWorld) {
     /** What scripts write to their console, where someone listens (tests). */
@@ -37,11 +40,12 @@ class ScriptRunner(private val on: CoroutineDispatcher, private val world: () ->
 
     /**
      * A SkyStream plugin's answer to one call: {"value":…} or {"error":…}, with "prefs", what it set of its own
-     * (a key to null where it was taken away). [setup] is nuvio.js and sky.js, ready to run.
+     * (a key to null where it was taken away). [setup] is nuvio.js and sky.js, ready to run. What it asks of the
+     * app itself (sky_ask) goes to [ask].
      */
-    suspend fun sky(setup: List<String>, code: String, call: String, timeoutMs: Long): String {
+    suspend fun sky(setup: List<String>, code: String, call: String, timeoutMs: Long, ask: ScriptAsk? = null): String {
         val set = LinkedHashMap<String, JsonElement>()
-        val answer = run(setup + TIMERS + wrap(code) + call, "sky_result", timeoutMs) { channel, text ->
+        val answer = run(setup + TIMERS + wrap(code) + call, "sky_result", timeoutMs, ask) { channel, text ->
             if (channel == "sky_pref") { val o = obj(text); o["key"]?.jsonPrimitive?.contentOrNull?.let { set[it] = o["value"] ?: JsonNull } }
             null
         }
@@ -49,7 +53,7 @@ class ScriptRunner(private val on: CoroutineDispatcher, private val world: () ->
         return JsonObject(o + ("prefs" to JsonObject(set))).toString()
     }
 
-    private suspend fun run(scripts: List<String>, done: String, timeoutMs: Long, other: (channel: String, text: String) -> Any?): String {
+    private suspend fun run(scripts: List<String>, done: String, timeoutMs: Long, ask: ScriptAsk? = null, other: (channel: String, text: String) -> Any?): String {
         val result = CompletableDeferred<String>()
         val clearing = kotlinx.coroutines.flow.MutableStateFlow(0)
         val world = world()
@@ -79,6 +83,13 @@ class ScriptRunner(private val on: CoroutineDispatcher, private val world: () ->
                 val solve = captcha
                 if (solve == null || key.isBlank() || !url.startsWith("http")) null
                 else { clearing.update { it + 1 }; try { solve(key, url) } finally { clearing.update { it - 1 } } }
+            })
+            // What a script asks of the app itself (a Mangayomi extension's extractor): its answer as text, or null.
+            js.defineBinding("__hostAsk", AsyncFunctionBinding<Any?> { a ->
+                val o = obj(a[0].toString())
+                val on = ask
+                if (on == null) null
+                else { clearing.update { it + 1 }; try { on(o["what"]?.jsonPrimitive?.contentOrNull.orEmpty(), o["payload"] ?: JsonNull) } finally { clearing.update { it - 1 } } }
             })
             js.defineBinding("__sleep", AsyncFunctionBinding<Any?> { a -> delay((a.getOrNull(0) as? Number)?.toLong()?.coerceIn(0, 120_000) ?: 0); clearing.first { it == 0 }; null })
             return coroutineScope {
@@ -124,6 +135,11 @@ globalThis.sendMessage = function (channel, text) {
   if (channel === 'sky_captcha') {
     var k = JSON.parse(text);
     __hostCaptcha(text).then(function (t) { if (t) __nuvio_settle(k.id, t, null); else __nuvio_settle(k.id, null, 'The captcha was not answered'); }, function () { __nuvio_settle(k.id, null, 'The captcha was not answered'); });
+    return null;
+  }
+  if (channel === 'sky_ask') {
+    var q = JSON.parse(text);
+    __hostAsk(text).then(function (t) { if (t != null) __nuvio_settle(q.id, t, null); else __nuvio_settle(q.id, null, 'It was not answered'); }, function (e) { __nuvio_settle(q.id, null, String(e)); });
     return null;
   }
   return __host(channel, text);

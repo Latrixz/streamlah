@@ -89,12 +89,17 @@ export async function address(request, now) {
   const d = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(`friends|${Math.floor(now / DAY)}|${ip}`));
   return 'ip:' + [...new Uint8Array(d)].slice(0, 12).map((b) => b.toString(16).padStart(2, '0')).join('');
 }
-/** Whether [who] may do [what] once more; counted when it may. */
+/** A limit's window is counted in [SLICES] slices: one row a slice, its count going up, where a row each time was two rows written (with its index) and up to 400 read. */
+export const SLICES = 12;
+/** Whether [who] may do [what] once more; counted when it may. The window is its slices since the one it began in: up to a slice longer, never shorter. */
 export async function allowed(env, who, what, now) {
   const [most, window] = LIMITS[what];
-  const row = await env.DB.prepare('SELECT COUNT(*) AS n FROM friend_limits WHERE who = ? AND what = ? AND at > ?').bind(who, what, now - window).first();
+  const slice = window / SLICES;
+  const row = await env.DB.prepare('SELECT SUM(n) AS n FROM friend_counts WHERE who = ? AND what = ? AND b >= ?')
+    .bind(who, what, Math.floor((now - window) / slice) * slice).first();
   if ((row?.n || 0) >= most) return false;
-  await env.DB.prepare('INSERT INTO friend_limits (who, what, at) VALUES (?, ?, ?)').bind(who, what, now).run();
+  await env.DB.prepare('INSERT INTO friend_counts (who, what, b, n) VALUES (?, ?, ?, 1) ON CONFLICT (who, what, b) DO UPDATE SET n = n + 1')
+    .bind(who, what, Math.floor(now / slice) * slice).run();
   return true;
 }
 const tooMany = (what) => answer({ error: 'too many', what }, 429);
@@ -255,6 +260,6 @@ export async function forgetFriends(env, now = Date.now()) {
     env.DB.prepare('DELETE FROM friend_codes WHERE expires_at < ?').bind(now),
     env.DB.prepare('DELETE FROM friend_inbox WHERE at < ?').bind(now - KEEP),
     env.DB.prepare('DELETE FROM friend_handles WHERE released_at IS NOT NULL AND released_at < ?').bind(now - HOLD),
-    env.DB.prepare('DELETE FROM friend_limits WHERE at < ?').bind(now - 31 * DAY),
+    env.DB.prepare('DELETE FROM friend_counts WHERE b < ?').bind(now - 31 * DAY),
   ]);
 }

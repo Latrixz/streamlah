@@ -4,8 +4,17 @@ kotlin { compilerOptions { jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarg
 java { sourceCompatibility = JavaVersion.VERSION_17; targetCompatibility = JavaVersion.VERSION_17 }
 // The engine and the player go into the packaged app as files. The engine is not called .jar there: the packager would put it on
 // the app.s own classpath, where its classes clash. tools/native.sh fetches the player.
+// A Mac's reader of words on manga pages (Apple's Vision), to translate them: built from desktopApp/vision with the system's Swift.
+val pageWords = tasks.register<Exec>("pageWords") {
+    val from = file("vision/pagewords.swift"); val to = layout.buildDirectory.file("vision/pagewords")
+    inputs.file(from); outputs.file(to)
+    onlyIf { System.getProperty("os.name").startsWith("Mac") }
+    doFirst { to.get().asFile.parentFile.mkdirs() }
+    commandLine("swiftc", "-O", "-o", to.get().asFile.path, from.path)
+}
 val resourcesFor = tasks.register<Copy>("appFiles") {
     into(layout.buildDirectory.dir("appFiles"))
+    from(pageWords) { into("macos/native"); filePermissions { unix("rwxr-xr-x") } }
     from(rootProject.file("engine-desktop/lib")) { into("common/engine"); rename { it.removeSuffix(".jar") + ".part" } }
     from("native/macos") { into("macos/native") }
     from("native/windows") { into("windows/native") }
@@ -32,7 +41,9 @@ compose.desktop { application {
 
 // Windows, put together on a Mac: tools/windows.sh takes these.
 val windowsOnly by configurations.creating
-dependencies { windowsOnly("org.jetbrains.compose.desktop:desktop-jvm-windows-x64:${org.jetbrains.compose.ComposeBuildConfig.composeVersion}") }
+// Tesseract's own parts for each (reads a manga page's words there; a Mac has Vision).
+fun tesseractParts(os: String) = listOf("tesseract:${property("tesseractVersion")}", "leptonica:${property("leptonicaVersion")}", "javacpp:${property("javacppVersion")}").map { "org.bytedeco:$it:$os" }
+dependencies { windowsOnly("org.jetbrains.compose.desktop:desktop-jvm-windows-x64:${org.jetbrains.compose.ComposeBuildConfig.composeVersion}"); tesseractParts("windows-x86_64").forEach { windowsOnly(it) } }
 tasks.register<Sync>("windowsJars") {
     into(layout.buildDirectory.dir("windows/jars"))
     from(tasks.named("jar"))
@@ -47,7 +58,7 @@ tasks.register<Sync>("windowsJars") {
 // Linux, put together on a Mac too: tools/linux.sh takes these (-Parch=x64 or arm64).
 val linuxArch = (findProperty("arch") as String?) ?: "x64"
 val linuxOnly by configurations.creating
-dependencies { linuxOnly("org.jetbrains.compose.desktop:desktop-jvm-linux-$linuxArch:${org.jetbrains.compose.ComposeBuildConfig.composeVersion}") }
+dependencies { linuxOnly("org.jetbrains.compose.desktop:desktop-jvm-linux-$linuxArch:${org.jetbrains.compose.ComposeBuildConfig.composeVersion}"); tesseractParts(if (linuxArch == "x64") "linux-x86_64" else "linux-arm64").forEach { linuxOnly(it) } }
 tasks.register<Sync>("linuxJars") {
     into(layout.buildDirectory.dir("linux-$linuxArch/jars"))
     from(tasks.named("jar"))

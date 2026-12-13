@@ -47,10 +47,11 @@ data class Shelf(
     val marks: Map<String, Map<String, Float>> = emptyMap(), val searches: List<String> = emptyList(),
     val collections: List<OwnList> = emptyList(),
     val music: MusicSaved = MusicSaved(),
+    val plans: List<OwnList> = emptyList(),
 )
 fun shelfFile(id: String) = "shelf-$id.json"
-fun Saved.shelf() = Shelf(library, history, marks, searches, collections, music)
-fun Saved.with(s: Shelf) = copy(library = s.library, history = s.history, marks = s.marks, searches = s.searches, collections = s.collections, music = s.music)
+fun Saved.shelf() = Shelf(library, history, marks, searches, collections, music, plans)
+fun Saved.with(s: Shelf) = copy(library = s.library, history = s.history, marks = s.marks, searches = s.searches, collections = s.collections, music = s.music, plans = s.plans)
 
 /** What brings titles: the extensions, their lists, the add-ons and Nuvio lists. That of the profile in use is in [Saved]; the others' are in files. */
 @Serializable

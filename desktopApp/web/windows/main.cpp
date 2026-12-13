@@ -228,6 +228,10 @@ int WINAPI wWinMain(HINSTANCE self, HINSTANCE, LPWSTR, int) {
   HMODULE lib = LoadLibraryW((wstring(here) + L"\\WebView2Loader.dll").c_str());
   typedef HRESULT(STDMETHODCALLTYPE * Make)(PCWSTR, PCWSTR, ICoreWebView2EnvironmentOptions *, ICoreWebView2CreateCoreWebView2EnvironmentCompletedHandler *);
   auto make = lib ? (Make)(void *)GetProcAddress(lib, "CreateCoreWebView2EnvironmentWithOptions") : nullptr;
+  // Off every screen, Windows counts its windows as covered and the browser then tells their pages they are hidden,
+  // stopping their animation frames: a countdown drawn by them (IDLIX's picture advert before its check) never ends.
+  // A page here runs as one in view does, whether or not anyone sees it.
+  SetEnvironmentVariableW(L"WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS", L"--disable-features=CalculateNativeWinOcclusion --disable-backgrounding-occluded-windows --disable-renderer-backgrounding");
   auto go = [](ICoreWebView2Environment *e) { if (e) { e->AddRef(); env = e; } else failed = true; auto all = std::move(early); early.clear(); for (auto &f : all) f(); };
   if (!make || FAILED(make(nullptr, data.c_str(), nullptr, call<ICoreWebView2CreateCoreWebView2EnvironmentCompletedHandler>([go](HRESULT, ICoreWebView2Environment *e) -> HRESULT { go(e); return S_OK; })))) go(nullptr);
   MSG m;

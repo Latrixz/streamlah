@@ -44,9 +44,9 @@ fun LibraryScreen(nav: Nav, under: Boolean = false) {
     val list = shown?.items?.filter(store::opensHere) ?: kind?.let { k -> sorted.firstOrNull { it.first == k }?.second } ?: all
     // A tracker's lists: "tracker:<id>", then which kind and which shelf.
     val lists = store.trackers.lists
-    val on = nav.shelf?.takeIf { it.startsWith("tracker:") }?.split(':')?.let { p -> Tracker.entries.firstOrNull { it.id == p.getOrNull(1) }?.takeIf { it in store.trackers.logins }?.let { t -> Triple(t, p.getOrNull(2), p.getOrNull(3)) } }
+    val on = nav.shelf?.takeIf { it.startsWith("tracker:") }?.split(':')?.let { p -> Tracker.entries.firstOrNull { it.id == p.getOrNull(1) }?.takeIf { it in store.trackers.shown }?.let { t -> Triple(t, p.getOrNull(2), p.getOrNull(3)) } }
     val onAll = shown == null && on == null && (kind == null || sorted.none { it.first == kind })
-    val trackers = store.trackers.logins.keys.sortedBy { it.ordinal }
+    val trackers = store.trackers.shown.keys.sortedBy { it.ordinal }
     Column(if (under) Modifier.fillMaxSize() else Modifier.fillMaxSize().clearOfTop().padding(top = 28.dp)) {
         // One row a remote goes along: All, the categories, the trackers, the collections, a new one; a thin line between each kind of chip.
         Margins(edge, edge) { val drag = rememberLazyListState(); LazyRow(state = drag, modifier = Modifier.mouseDrags(drag).focusGroup(), contentPadding = PaddingValues(start = edge, end = edge, bottom = 14.dp), horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -61,9 +61,23 @@ fun LibraryScreen(nav: Nav, under: Boolean = false) {
             }
             item(key = " new") { NewChip { nav.naming = Naming() } }
         } }
+        // Offered once, on My list: the ready-made collections that fill themselves, for what there are three or more of.
+        if (shown == null && on == null && !store.prefs.fillOffered) {
+            val offer = remember(all, mine, store.origins, store.prefs.placed) { readyFills.filter { (code, _) -> mine.none { it.fill == code } }.map { (code, name) -> Triple(code, name, all.count { store.fillOf(it) == code }) }.filter { it.third >= 3 } }
+            if (offer.isNotEmpty()) FillOffer(store, offer, Modifier.padding(start = edge, end = edge, bottom = 14.dp))
+        }
         if (on != null) return@Column TrackerShelves(nav, on.first, on.second, on.third, edge)
         // A collection chosen: its name, how many, and what holding its chip does, for a mouse and for those who never hold.
         if (shown != null) CollectionStrip(store, nav, shown, list.size, Modifier.padding(start = edge, end = edge, bottom = 4.dp))
+        // Opened as a planner (Up next, This week), unless All titles was chosen for it.
+        if (shown != null && !shown.grid && list.isNotEmpty()) return@Column CollectionPlanner(nav, shown, edge)
+        // My list's All, or a category of it (not Manga, which has no episodes to plan): its posters, or as a planner, the switch where all can see it.
+        val planId = when { shown != null || list.isEmpty() -> null; onAll -> MY_PLAN; kind != null && kind != Media.Manga -> "$MY_PLAN:${kind.name}"; else -> null }
+        if (planId != null) {
+            val grid = store.myPlan(planId).grid
+            PlanSwitch(grid, Modifier.padding(start = edge, end = edge, bottom = 4.dp)) { store.showMyGrid(planId, it) }
+            if (!grid) return@Column MyListPlanner(nav, planId, list, edge)
+        }
         if (list.isEmpty()) Empty(if (shown != null) tr("Titles you save to {1} show up here.", shown.label) else tr("Titles you save show up here."), Modifier.padding(start = edge, end = edge, top = 8.dp))
         // As many across as fit (three at least on a phone), each widened to fill the row: no gap beside them.
         else BoxWithConstraints(Modifier.fillMaxWidth()) { val (cols, w) = filling(maxWidth - edge * 2, cardWidth(), 14.dp, if (wide) 1 else 3)
@@ -124,24 +138,69 @@ private fun NewChip(onClick: () -> Unit) {
     }
 }
 
+/** What a collection fills itself with: the countries, anime, films, a list on a tracker signed in (Watching on AniList), or nothing. */
+private fun fillSheet(store: Store, nav: Nav, c: OwnList) {
+    val lists = store.trackers.lists.all
+    val tracked = lists.entries.flatMap { (t, l) -> trackerFillShelves.filter { trackerFillTitles(l, it).isNotEmpty() }.map { trackerFillCode(t, it) } }
+    // One filled from a list no longer here (signed out there) stays chosen, by its name.
+    val codes = fills + tracked + listOfNotNull(c.fill?.takeIf { it !in fills && it !in tracked && trackerFill(it) != null })
+    nav.sheet = Sheet(tr("Fill {1} with", c.label), tr("What you save from there, or what is on that list, goes in by itself, now and later"),
+        codes.map { code -> fillLabel(code) to { store.setFill(c.id, code) } } + (tr("Nothing: I add them") to { store.setFill(c.id, null) }),
+        chosen = c.fill?.let { codes.indexOf(it) } ?: codes.size)
+}
+
+/** Sort what you've saved? The ready-made collections, each with how many it would hold; made all at once, or put away. Once. */
+@OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
+@Composable
+private fun FillOffer(store: Store, offer: List<Triple<String, String, Int>>, modifier: Modifier) {
+    val type = LocalType.current
+    Column(modifier.widthIn(max = 900.dp).fillMaxWidth().background(Ink.raised, RoundedCornerShape(16.dp)).padding(16.dp), Arrangement.spacedBy(10.dp)) {
+        Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
+            HueTile(Icons.sparkle, Ink.pandan, 36.dp)
+            Column(Modifier.weight(1f)) {
+                Txt(tr("Sort what you've saved?"), type.label, maxLines = 2)
+                Txt(tr("Collections that fill themselves by country, each with its planner"), type.small, Modifier.padding(top = 2.dp), 3)
+            }
+        }
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            for ((_, name, n) in offer) Row(Modifier.background(Ink.line, RoundedCornerShape(14.dp)).padding(horizontal = 12.dp, vertical = 6.dp), Arrangement.spacedBy(6.dp), Alignment.CenterVertically) {
+                Txt(tr(name), type.small.copy(color = Ink.ivory)); Txt(n.toString(), type.small.copy(color = Ink.ivory.copy(alpha = .55f), fontSize = 11.sp))
+            }
+        }
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Button(tr("Make them"), Icons.plus, Look.Primary) { store.makeFilled(offer.map { it.first }) }
+            Button(tr("Not now")) { store.setPrefs { it.copy(fillOffered = true) } }
+        }
+    }
+}
+
 /** The collection chosen: its mark, name and how many, then Rename and Delete. */
 @Composable
 private fun CollectionStrip(store: Store, nav: Nav, c: OwnList, n: Int, modifier: Modifier) {
     val type = LocalType.current; val wide = LocalWide.current
-    Row(modifier.widthIn(max = 900.dp).fillMaxWidth().background(Ink.raised, RoundedCornerShape(16.dp)).padding(start = 12.dp, end = 8.dp, top = 8.dp, bottom = 8.dp), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
+    Column(modifier) {
+    Row(Modifier.widthIn(max = 900.dp).fillMaxWidth().background(Ink.raised, RoundedCornerShape(16.dp)).padding(start = 12.dp, end = 8.dp, top = 8.dp, bottom = 8.dp), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
         HueTile(Icons.library, Ink.pandan, 36.dp)
         Column(Modifier.weight(1f)) {
             Txt(c.label, type.label, maxLines = 1)
-            Txt(counted(n, "title"), type.small, maxLines = 1)
+            Txt(c.fill?.let { tr("{1}, filling itself with {2}", counted(n, "title"), fillLabel(it)) } ?: counted(n, "title"), type.small, maxLines = 2)
         }
         // On a phone their marks alone, named for those who can't see them; beside a page of room, their words too.
+        // Planner or All titles: beside them where there is room, under the strip on a phone.
+        if (wide && n > 0) PlanSwitch(c)
         if (wide) {
+            Button(tr("Fill it"), Icons.sparkle) { fillSheet(store, nav, c) }
+            Button(tr("Goal"), Icons.fire) { nav.goalFor = c.id }
             Button(tr("Rename"), Icons.edit) { nav.naming = Naming(c.id) }
             Button(tr("Delete"), null, Look.Danger) { deleteCollection(store, nav, c) }
         } else {
+            PlayerKey(Icons.sparkle, tr("Fill it"), 40, Ink.ivory) { fillSheet(store, nav, c) }
+            PlayerKey(Icons.fire, tr("Goal"), 40, if (c.goal != null) Ink.pandan else Ink.ivory) { nav.goalFor = c.id }
             PlayerKey(Icons.edit, tr("Rename"), 40, Ink.ivory) { nav.naming = Naming(c.id) }
             PlayerKey(Icons.bin, tr("Delete"), 40, Ink.chili) { deleteCollection(store, nav, c) }
         }
+    }
+    if (!wide && n > 0) PlanSwitch(c, Modifier.padding(top = 8.dp))
     }
 }
 
@@ -171,14 +230,21 @@ private fun TrackerShelves(nav: Nav, t: Tracker, kindWord: String?, shelfWord: S
     val shelf = shelves.firstOrNull { it.name == shelfWord } ?: shelves.firstOrNull()
     val shown = remember(ofKind, shelf) { ofKind.filter { it.shelf == shelf }.sortedByDescending { it.at } }
     fun go(k: String?, s: OnList?) { nav.shelf = "tracker:${t.id}:${k.orEmpty()}:${s?.name.orEmpty()}" }
-    Margins(edge, edge) { val drag = rememberLazyListState(); LazyRow(state = drag, modifier = Modifier.mouseDrags(drag).focusGroup(), contentPadding = PaddingValues(start = edge, end = edge, bottom = 14.dp), horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
-        // Trakt and Simkl hold films and series, which aren't anime here: one kind, no choice.
-        if (t == Tracker.AniList || t == Tracker.Mal) if (kinds.size > 1) {
-            items(kinds, key = { "k$it" }) { k -> Chip(tr(k), k == kind) { go(k, null) } }
-            item(key = " line") { Parting() }
+    // Its anime, films and series as a planner, or its shelves: the switch under its chips, as My list's is. Manga has no episodes to plan.
+    val plan = "tracker:" + t.id
+    val planned = kind != "Manga" && trackerNext(all).isNotEmpty()
+    val grid = !planned || store.myPlan(plan).grid
+    // Trakt and Simkl hold films and series, which aren't anime here: one kind, no choice.
+    val choose = (t == Tracker.AniList || t == Tracker.Mal) && kinds.size > 1
+    if (choose || grid) Margins(edge, edge) { val drag = rememberLazyListState(); LazyRow(state = drag, modifier = Modifier.mouseDrags(drag).focusGroup(), contentPadding = PaddingValues(start = edge, end = edge, bottom = 14.dp), horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+        if (choose) items(kinds, key = { "k$it" }) { k -> Chip(tr(k), k == kind) { go(k, null) } }
+        if (grid) {
+            if (choose) item(key = " line") { Parting() }
+            items(shelves, key = { "s" + it.name }) { s -> Chip(s.label(kind == "Manga"), s == shelf, count = ofKind.count { it.shelf == s }) { go(kind, s) } }
         }
-        items(shelves, key = { "s" + it.name }) { s -> Chip(s.label(kind == "Manga"), s == shelf, count = ofKind.count { it.shelf == s }) { go(kind, s) } }
     } }
+    if (planned) PlanSwitch(grid, Modifier.padding(start = edge, end = edge, bottom = 4.dp)) { store.showMyGrid(plan, it) }
+    if (!grid) return TrackerPlanner(nav, t, edge)
     val busy = t in lists.busy
     // Pulled down, or its chip pressed again: asked now.
     val (pulls, pullMark) = rememberPull(busy) { lists.pull(true) }

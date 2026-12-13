@@ -49,5 +49,16 @@ class LastLinks(private val platform: Platform, private val scope: CoroutineScop
         writing.withLock { if (hushed()) { inSpace.remove(key); return@withLock }; val m = read(); if (m.remove(key) != null) runCatching { platform.write(FILE, json.encodeToString(m.toMap())) } }
     }
 
+    /** Those of these sources ([Source.id]): their extension was updated, removed or set otherwise. */
+    fun forgetSources(ids: Collection<String>) = scope.launch(Dispatchers.Default) {
+        if (ids.isEmpty()) return@launch
+        fun of(k: String) = ids.any { k.startsWith("$it|") }
+        writing.withLock {
+            inSpace.keys.removeAll(::of)
+            val m = read()
+            if (m.keys.removeAll(::of)) runCatching { platform.write(FILE, json.encodeToString(m.toMap())) }
+        }
+    }
+
     companion object { const val FILE = "links.json"; const val MOST = 300 }
 }

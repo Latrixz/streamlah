@@ -2,6 +2,8 @@ package com.streamlah
 
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.input.pointer.pointerInput
@@ -31,7 +33,9 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
 
 actual fun Image.asSoftwareBitmap(): ImageBitmap = toBitmap().asComposeImageBitmap()
-actual fun ImageBitmap.uploaded() = this
+// Done with: Skia then draws its pixels as they are and keeps them on the graphics chip. Changeable, each frame copied them
+// whole (a screen's 14 MB) and sent them again: a background behind a moving circle stuttered, and memory grew until a crash.
+actual fun ImageBitmap.uploaded() = also { it.asSkiaBitmap().setImmutable() }
 actual fun ImageRequest.Builder.software() = this
 actual fun ImageRequest.Builder.lean() = this
 actual fun pictureShader(bitmap: ImageBitmap, matrix: androidx.compose.ui.graphics.Matrix): androidx.compose.ui.graphics.Shader {
@@ -92,7 +96,7 @@ class DesktopPlatform(private val dir: File, private val engineJars: File, priva
     override val hasDns = true
     override val hasProxy = true
     internal val scripts by lazy { Scripts(http).also { it.clearance = browsing::clear; it.captcha = browsing::captcha } }
-    override suspend fun sky(setup: List<String>, code: String, call: String, timeoutMs: Long) = scripts.sky(setup, code, call, timeoutMs)
+    override suspend fun sky(setup: List<String>, code: String, call: String, timeoutMs: Long, ask: ScriptAsk?) = scripts.sky(setup, code, call, timeoutMs, ask)
     override suspend fun readBytes(path: String) = withContext(Dispatchers.IO) { File(path).takeIf { it.isFile }?.readBytes() }
     override suspend fun nuvio(polyfill: String, code: String, id: String, settings: String, tmdbKey: String, call: String, timeoutMs: Long) = scripts.nuvio(polyfill, code, id, settings, tmdbKey, call, timeoutMs)
     override fun bars(light: Boolean, hidden: Boolean) {}
@@ -103,9 +107,22 @@ class DesktopPlatform(private val dir: File, private val engineJars: File, priva
     override suspend fun visit(url: String, agent: String?) = browsing.visit(url, agent)
     override val inside get() = web.inside
     override fun personWaits(on: Boolean) = browsing.personWaits(on)
+    // A Mac reads a page's words with Vision; Windows and Linux with Tesseract, its language's data fetched the first time.
+    private val tesseract = TesseractPageWords(File(dir, "tessdata")) { url -> runCatching { send(url, emptyMap(), null).takeIf { it.ok }?.bytes }.getOrNull() }
+    override val readsPictures get() = DesktopPageWords.here || tesseract.here
+    override suspend fun pageGrey(path: String) = withContext(Dispatchers.IO) {
+        runCatching { val raw = File(path).readBytes(); (pagePixels(raw) ?: ApplePictures.read(raw, null, null))?.let(::greyOf) }.getOrNull()
+    }
+    override suspend fun pageWords(path: String, lang: String?) = if (DesktopPageWords.here) DesktopPageWords.words(path, lang) else tesseract.words(path, lang)
+    override suspend fun letterPage(path: String, out: String, words: List<PageWords>, said: List<String>) = DesktopPageWords.letter(path, out, words, said)
     override suspend fun send(url: String, headers: Map<String, String>, body: String?, method: String?) = withContext(Dispatchers.IO) {
         val r = Request.Builder().url(url).apply { headers.forEach { (k, v) -> header(k, v) }; val b = body?.let { okhttp3.RequestBody.create(null, it.encodeToByteArray()) }; if (method != null) method(method, b) else if (b != null) post(b) }.build()
         http.newCall(r).execute().use { Answer(it.code, it.body.bytes()) }
+    }
+    private val patient by lazy { http.newBuilder().readTimeout(120, java.util.concurrent.TimeUnit.SECONDS).callTimeout(180, java.util.concurrent.TimeUnit.SECONDS).build() }
+    override suspend fun sendLong(url: String, headers: Map<String, String>, body: String) = withContext(Dispatchers.IO) {
+        val r = Request.Builder().url(url).apply { headers.forEach { (k, v) -> header(k, v) } }.post(okhttp3.RequestBody.create(null, body.encodeToByteArray())).build()
+        patient.newCall(r).execute().use { Answer(it.code, it.body.bytes()) }
     }
     override suspend fun secret(name: String) = withContext(Dispatchers.IO) { File(dir, "$name.secret").takeIf { it.exists() }?.readText() }
     override suspend fun keepSecret(name: String, text: String?) { withContext(Dispatchers.IO) { val f = File(dir, "$name.secret"); if (text == null) f.delete() else { dir.mkdirs(); f.createNewFile(); f.setReadable(false, false); f.setReadable(true, true); f.writeText(text) } } }
@@ -278,6 +295,7 @@ class DesktopPlatform(private val dir: File, private val engineJars: File, priva
         out.path
     }
     override suspend fun delete(path: String) { withContext(Dispatchers.IO) { File(path).delete() } }
+    override fun pagePath(name: String) = pageIn(File(dir, "manga-pages"), name)
     override suspend fun writeBytes(path: String, bytes: ByteArray) = withContext(Dispatchers.IO) { val f = File(path); f.parentFile?.mkdirs(); val t = File("$path.tmp"); t.writeBytes(bytes); java.nio.file.Files.move(t.toPath(), f.toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING); Unit }
     override val pluginDir: String get() = File(dir, "plugins").path
     override suspend fun read(name: String) = withContext(Dispatchers.IO) { File(dir, name).takeIf { it.exists() }?.readText() }
@@ -386,7 +404,8 @@ class DesktopPlatform(private val dir: File, private val engineJars: File, priva
             runInterruptible { call.execute() }.use { reachOf(it.code, it.header("Content-Type")) }
         } catch (e: CancellationException) { throw e } catch (_: Throwable) { Reach.No }
     }
-    private val asking by lazy { http.newBuilder().callTimeout(8, java.util.concurrent.TimeUnit.SECONDS).build() }
+    // As long as the check waits in all (REACH_MS), not OkHttp's 10 s between bytes: a resolver's answer comes after 6 to 14 s.
+    private val asking by lazy { http.newBuilder().callTimeout(25, java.util.concurrent.TimeUnit.SECONDS).readTimeout(25, java.util.concurrent.TimeUnit.SECONDS).build() }
     override val hasMobile = false
     override suspend fun players() = emptyList<Pair<String, String>>()
     override val hasTouch = false
@@ -647,9 +666,10 @@ mv "$home" "$home.old" && /usr/bin/ditto "${app.path}" "$home" && rm -rf "$home.
     override fun nudgeBrightness(by: Float) = 1f
     @Composable override fun rememberPlayer(bufferMb: Int, software: Boolean): Player = remember { mpvVideo(http, File(dir, "subtitles"), bufferMb, software, { loudness }, ::relay).also { shown = it } }
     @Composable override fun rememberPreview(): Player? = remember { mpvVideo(http, File(dir, "subtitles"), 16, false, { loudness }, ::relay, previews = false).also { it.quiet = true; it.mute(true) } }
-    @Composable override fun Video(player: Player, modifier: Modifier) {
+    @Composable override fun Video(player: Player, modifier: Modifier, zoom: Zoom) {
         val p = player as MpvVideo
-        MpvPicture(p, modifier, fill = floating)
+        // Made larger as it is drawn: mpv makes the picture the window's size all the same.
+        MpvPicture(p, if (!zoom.on) modifier else modifier.clipToBounds().graphicsLayer { scaleX = zoom.scale; scaleY = zoom.scale; translationX = zoom.x * size.width; translationY = zoom.y * size.height }, fill = floating)
         val playing = p.playing
         DisposableEffect(playing) { val awake = if (playing) stayAwake() else null; onDispose { awake?.descendants()?.forEach { it.destroy() }; awake?.destroy() } }
     }

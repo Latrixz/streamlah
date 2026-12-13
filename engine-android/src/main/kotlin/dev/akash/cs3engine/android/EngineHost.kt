@@ -75,7 +75,7 @@ class EngineHost(context: Context, private val onNotes: (path: String, words: Li
         ui = host
         Engine(AndroidPluginLoader(app), { CommonActivity.activity ?: app }, "android", host).also { made ->
             engine = made
-            PluginCrashGuard.install(made::pluginIn)
+            PluginCrashGuard.install { e -> made.pluginIn(e) ?: InjectedCode.of(e, app) }
             RestartGuard.start(extensionCalling = { made.pluginFileIn(Throwable()) != null })
             WindowHook.install(host)
         }

@@ -60,19 +60,23 @@ CREATE TABLE IF NOT EXISTS friend_inbox (
   at INTEGER NOT NULL,
   PRIMARY KEY (to_key, id)
 );
-CREATE INDEX IF NOT EXISTS friend_inbox_at ON friend_inbox (at);
+-- An index on [at] made every message a third row written, for the daily clean-up alone, which reads the few hundred waiting without it.
+DROP INDEX IF EXISTS friend_inbox_at;
 CREATE TABLE IF NOT EXISTS friend_blocks (
   key TEXT NOT NULL,
   blocked TEXT NOT NULL,
   PRIMARY KEY (key, blocked)
 );
--- What a key or an address (a hash of it and the day) did, for the limits; gone after 31 days.
-CREATE TABLE IF NOT EXISTS friend_limits (
+-- What a key or an address (a hash of it and the day) did, for the limits: how many times in each slice of a limit's window
+-- (b, when the slice began: friends.js allowed); gone after 31 days. One row a slice, counted up, where friend_limits had a row each time.
+CREATE TABLE IF NOT EXISTS friend_counts (
   who TEXT NOT NULL,
   what TEXT NOT NULL,
-  at INTEGER NOT NULL
-);
-CREATE INDEX IF NOT EXISTS friend_limits_who ON friend_limits (who, what, at);
+  b INTEGER NOT NULL,
+  n INTEGER NOT NULL,
+  PRIMARY KEY (who, what, b)
+) WITHOUT ROWID;
+DROP TABLE IF EXISTS friend_limits;
 -- Tips through Buy Me a Coffee (support.js). Added later: run these on the live database too (npx wrangler d1 execute skystream-sync --remote --file schema.sql).
 -- One a tip, kept once however often the webhook comes (id: its kind and Buy Me a Coffee's id); the supporter's email only
 -- as a peppered hash; credited to a profile's key by its code in the tip's message, or by the email claimed from the app.
@@ -99,4 +103,15 @@ CREATE TABLE IF NOT EXISTS staff (
   key TEXT PRIMARY KEY,
   role TEXT NOT NULL CHECK (role IN ('founder', 'moderator')),
   at INTEGER NOT NULL
+);
+
+-- Frames the owner gives a profile by hand (a season's frame out of its season, say): a friend key and a frame's id, as the
+-- app names it (Frames.kt: "sakura", "christmas"…). Set in the database (INSERT OR IGNORE INTO given_frames VALUES ('<key>',
+-- '<frame>', <ms>)); read by GET /v1/support/team, and the app adds it to what the profile got. A frame got stays got: a row
+-- taken away gives it to nobody new. Team frames aren't given here (staff).
+CREATE TABLE IF NOT EXISTS given_frames (
+  key TEXT NOT NULL,
+  frame TEXT NOT NULL,
+  at INTEGER NOT NULL,
+  PRIMARY KEY (key, frame)
 );

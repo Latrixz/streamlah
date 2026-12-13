@@ -15,8 +15,11 @@ interface MpvCore {
     fun start(onPicture: () -> Unit): Boolean
     /** Started for sound alone (music, a voice reading aloud): no pictures to draw. */
     fun startSound()
-    class Heard(val id: Int, val reason: Int = 0, val error: Int = 0, val hook: Long = 0)
+    /** [value]: a property watched ([observe]) as it changed to (id 22), as text; null for none. */
+    class Heard(val id: Int, val reason: Int = 0, val error: Int = 0, val hook: Long = 0, val name: String? = null, val value: String? = null)
     fun wait(seconds: Double): Heard
+    /** Told of [name] each time it changes, as text (a [Heard] of id 22); where this core can't, never. */
+    fun observe(name: String) {}
     fun wakeup()
     fun goOn(hook: Long)
     fun fresh(): Boolean
@@ -40,6 +43,8 @@ interface MpvHost {
     suspend fun load(url: String, headers: Map<String, String>, most: Int): Pair<String, ByteArray>?
     /** What the server answers to the first byte: its HTTP code, 0 where nothing came. */
     suspend fun status(url: String, headers: Map<String, String>): Int = 0
+    /** Whether the server sends a file from a point in it, as a seek asks (206); null where that isn't known. */
+    suspend fun ranges(url: String, headers: Map<String, String>): Boolean? = null
     fun resolve(base: String, url: String): String?
     /** A file beside the others of the player's; its path. */
     fun keep(name: String, text: String): String
@@ -228,6 +233,7 @@ class MpvVideo(private val host: MpvHost, private val mpv: MpvCore?, private val
                 val paused = get("pause") == "yes"; val idle = get("core-idle") == "yes"; val starved = get("paused-for-cache") == "yes"; val waits = starved || get("seeking") == "yes"
                 val tall = get("video-params/h")?.toIntOrNull() ?: 0; val aspect = get("video-params/aspect")?.toDoubleOrNull()
                 val asked = host.now()
+                if (mine == opened && begun == mine) redial(mine, pos, dur, ahead, paused, asked)
                 scope.launch {
                     if (mine != opened) return@launch
                     if (!ended) { if (seekTo < 0) { positionMs = pos; toldAt = asked }; if (dur > 0) durationMs = dur }
@@ -236,7 +242,7 @@ class MpvVideo(private val host: MpvHost, private val mpv: MpvCore?, private val
                     if (tall > 0) height = tall
                     if (starved && !wasStarved && showing) rebuffers++; wasStarved = starved
                     // Played on steadily for half a minute: a live channel's next hiccup is forgiven afresh.
-                    if (!playing) steadySince = 0 else if (steadySince == 0L) steadySince = asked else if (asked - steadySince > 30_000) reopened = 0
+                    if (!playing) steadySince = 0 else if (steadySince == 0L) steadySince = asked else if (asked - steadySince > 30_000) { reopened = 0; redials = 0 }
                 }
             }
         }
@@ -297,7 +303,7 @@ class MpvVideo(private val host: MpvHost, private val mpv: MpvCore?, private val
         failure = null; ended = false; showing = false; height = 0; buffering = false; positionMs = startMs; durationMs = 0; bufferedMs = 0; seekTo = -1
         chosenHeight = 0; deadSubtitles = emptySet(); subtitleTracks = emptyList(); audioTracks = emptyList(); heights = emptyList()
         own = subtitles.mapIndexed { i, s -> Own("s$i", s, subtitleHeaders(s.headers, stream.headers, others.map { it.headers })) }
-        liveKind = stream.type == "M3U8"; relaying = false; reopened = 0; steadySince = 0; loadedUrl = null
+        liveKind = stream.type == "M3U8"; relaying = false; reopened = 0; redials = 0; steadySince = 0; loadedUrl = null
         openedAt = host.now(); firstFrameMs = 0; rebuffers = 0; wasStarved = false
         wanted = maxHeight; opened++; begun = -1; shape = null; going = !holding; master = null; veil = null; aside = null; thumbs?.forget()
         if (mpv == null || drawing == null) { failure = Failure.Other; return }
@@ -363,6 +369,44 @@ class MpvVideo(private val host: MpvHost, private val mpv: MpvCore?, private val
         scope.launch { delay(wait); if (mine == opened) go { set("start", "none"); command("loadfile", url, "replace") } }
         return true
     }
+    /**
+     * A file whose server sends it more slowly than it plays: asked for again from where it is, on a connection of its own, as a seek
+     * there asks. Google's downloads give each connection one of two speeds, about 15 MB/s or 0.4 MB/s, the slow one below a 4K film's
+     * rate: a seek or a resume that drew it loaded for ever. Running short (under 10 seconds ahead) and slower than the file plays for
+     * 5 seconds; 8 times, counted afresh once it has played on for half a minute. Not HLS (each piece is a connection of its own), nor
+     * this device's own servers (TorrServer, the relay), whose speed is their peers' or their source's.
+     */
+    @Volatile private var redials = 0
+    private var slowSince = 0L; private var slowOf = 0
+    /** A file (not HLS) from a server elsewhere: the one mpv reads as it comes, from one connection. */
+    private fun far(url: String? = loadedUrl): Boolean { val h = url?.let(::hostOf).orEmpty(); return !liveKind && url != null && url.startsWith("http") && !h.startsWith("127.") && !h.startsWith("localhost") && !h.startsWith("[::1]") }
+    /**
+     * Whether its server sends it from a point in it ([MpvHost.ranges]); null until known, or where it can't be. Google's downloads at
+     * times send the whole file whatever is asked: mpv then reaches a later point only by reading up to it, and an earlier one not at all.
+     */
+    @Volatile private var jumps: Boolean? = null
+    /**
+     * Another sound, picture or subtitle track chosen while it plays: read again from [at]. A file mpv holds unseekable (a server that
+     * doesn't say it sends parts, as Google's downloads) isn't read again for it by mpv itself, and the new track began only where it had
+     * read up to, minutes on: the sound was gone. What it holds is let go, as it holds nothing of the new track. Not where its server
+     * can't send it from there: the seek would land where it had read up to.
+     */
+    private fun reread(at: String?) {
+        if (at == null || !far() || jumps == false || get("seeking") == "yes") return
+        command("drop-buffers"); command("seek", at, "absolute+exact")
+    }
+    private fun redial(mine: Int, pos: Long, dur: Long, ahead: Long, paused: Boolean, now: Long) {
+        if (slowOf != mine) { slowOf = mine; slowSince = 0 }
+        // In bytes a second: what it plays at, what comes.
+        val need = if (far() && jumps != false && dur > 0) (get("file-size")?.toLongOrNull() ?: 0L) * 1000 / dur else 0L
+        val speed = if (need > 0) get("cache-speed")?.toLongOrNull() ?: 0L else 0L
+        if (need <= 0 || paused || pos <= 0 || ahead - pos >= 10_000 || speed >= need * 6 / 5 || redials >= 8 || get("seeking") == "yes") { slowSince = 0; return }
+        if (slowSince == 0L) { slowSince = now; return }
+        if (now - slowSince < 5_000) return
+        slowSince = 0; redials++
+        println("mpv: too slow (${speed / 1000} of ${need / 1000} kB/s), asked again at $pos ms ($redials)")
+        go { if (mine == opened) { command("drop-buffers"); command("seek", "${pos / 1000.0}", "absolute+exact") } }
+    }
     private fun failed(mine: Int) {
         if (again()) return
         val p = asPlayer; asPlayer = null
@@ -383,7 +427,8 @@ class MpvVideo(private val host: MpvHost, private val mpv: MpvCore?, private val
             // The proxy set, unless it is this device's or its network's (the relay, TorrServer, a server at home).
             set("http-proxy", Proxying.forUrl(plain)?.url ?: "")
             val url = master?.let { one(it) } ?: plain
-            loadedUrl = url; relaying = false
+            loadedUrl = url; relaying = false; jumps = null
+            if (far(url)) scope.launch { val r = host.ranges(url, headers); if (mine == opened) jumps = r }
             command("loadfile", url, "replace")
     }
     /** A list of sizes: mpv would read each of them before it plays one, so it is given the one. */
@@ -402,17 +447,46 @@ class MpvVideo(private val host: MpvHost, private val mpv: MpvCore?, private val
         val lines = with.mapNotNull { x -> host.resolve(m.base, x.url)?.let { u -> x.line.replace(Regex("URI=\"[^\"]*\""), "URI=\"" + Regex.escapeReplacement(u) + "\"") } }
         return host.keep(name, "#EXTM3U\n" + lines.joinToString("") { "$it\n" } + v.line + "\n" + url + "\n")
     }
+    override fun addSubtitle(s: Subtitle): Boolean {
+        if (mpv == null || over) return false
+        val o = Own("s${own.size}", s, subtitleHeaders(s.headers, askedWith, emptyList()))
+        own = own + o
+        selectSubtitle(o.id)
+        return true
+    }
+    /** The subtitle last picked: one fetched or added later than another picked after it is added, not put on. */
+    @Volatile private var wantedSub: String? = null
     override fun selectSubtitle(id: String?) {
+        wantedSub = id
         val mine = opened
         val o = own.firstOrNull { it.id == id }
-        if (o == null || o.sid != null) { go { set("sid", o?.sid ?: id?.removePrefix("m") ?: "no"); readTracks() }; return }
+        // The file's own (not one added): read again from here, or it would show only from where mpv had read up to.
+        if (o == null || o.sid != null) { go { val at = if (o == null && id != null) get("time-pos") else null; set("sid", o?.sid ?: id?.removePrefix("m") ?: "no"); reread(at); readTracks() }; return }
         // Fetched only now, with whichever headers its server takes.
         scope.launch {
             val by = relay(o.subtitle.url, requestHeaders(o.asks.firstOrNull().orEmpty(), emptyMap(), host.agent), from, false)
             val file = withContext(Dispatchers.Default) { runCatching { read(o, by) }.getOrNull() }
             if (mine != opened) return@launch
             if (file == null) { deadSubtitles = deadSubtitles + o.id; return@launch }
-            go { if (mine == opened) { command("sub-add", file, "select", o.subtitle.lang); o.sid = get("sid"); readTracks() } }
+            go {
+                // Its track found by its file: the one shown can still be the one before ("no" for none) as mpv answers, and a
+                // file taken for "no" was turned off each time it was picked.
+                fun found() = tracks().lastOrNull { it.str("type") == "sub" && it.str("external") == "true" && it.str("external-filename").let { f -> f == file || f?.let(host::path) == file } }?.str("id")
+                var sid = found()
+                // While the video is still opening mpv has no tracks and takes none: added once it has (up to 15 s).
+                for (n in 0 until 100) {
+                    if (sid != null || mine != opened) break
+                    if (tracks().isEmpty()) { kotlinx.coroutines.delay(150); continue }
+                    command("sub-add", file, if (wantedSub == o.id) "select" else "auto", o.subtitle.lang)
+                    for (k in 0 until 10) { sid = found(); if (sid != null) break; kotlinx.coroutines.delay(100) }
+                    break
+                }
+                if (mine != opened) return@go
+                o.sid = sid
+                if (sid != null) { if (wantedSub == o.id && get("sid") != sid) set("sid", sid); scope.launch { if (mine == opened && o.id in deadSubtitles) deadSubtitles = deadSubtitles - o.id } }
+                else scope.launch { if (mine == opened) deadSubtitles = deadSubtitles + o.id }
+                readTracks()
+            }
         }
     }
     private suspend fun read(o: Own, by: String?): String? {
@@ -422,7 +496,7 @@ class MpvVideo(private val host: MpvHost, private val mpv: MpvCore?, private val
         o.text = text
         return host.keep("$opened-${o.id}.${if (kind == "ssa") "ass" else kind}", text)
     }
-    override fun selectAudio(id: String) = go { set("aid", id); readTracks() }
+    override fun selectAudio(id: String) = go { val at = get("time-pos"); set("aid", id); reread(at); readTracks() }
     override fun selectHeight(height: Int) {
         chosenHeight = height
         val m = master
@@ -433,7 +507,7 @@ class MpvVideo(private val host: MpvHost, private val mpv: MpvCore?, private val
             if (on != null) scope.launch { delay(1200); if (mine == opened) selectSubtitle(on.id) }
             return
         }
-        go { if (height == 0 && wanted == 0) tracks().filter { it.str("type") == "video" }.maxByOrNull { it.str("demux-h")?.toIntOrNull() ?: 0 }?.let(::take) else pickSize(); readTracks() }
+        go { val at = get("time-pos"); if (height == 0 && wanted == 0) tracks().filter { it.str("type") == "video" }.maxByOrNull { it.str("demux-h")?.toIntOrNull() ?: 0 }?.let(::take) else pickSize(); reread(at); readTracks() }
     }
     override fun changeSpeed(to: Float) { speed = to; go { set("speed", "$to") } }
     override fun delaySubtitles(ms: Long) = go { set("sub-delay", "${ms / 1000.0}") }
@@ -451,7 +525,7 @@ class MpvVideo(private val host: MpvHost, private val mpv: MpvCore?, private val
             set("sub-border-style", if (box) "background-box" else "outline-and-shadow")
             set("sub-back-color", if (box) colour(prefs.boxTint, prefs.boxSolid) else "#00000000")
             if (!box) set("sub-shadow-color", "#E6000000")
-            set("keepaspect", if (prefs.fit == Fit.Stretch) "no" else "yes"); set("panscan", if (prefs.fit == Fit.Zoom) "1" else "0")
+            set("keepaspect", if (prefs.fit.stretches) "no" else "yes"); set("panscan", if (prefs.fit == Fit.Zoom) "1" else "0")
         }
     }
     /** mpv's volume is by ear: its cube is the loudness asked for. */
@@ -508,7 +582,7 @@ class MpvVideo(private val host: MpvHost, private val mpv: MpvCore?, private val
         val headers = askedWith; val audio = sides
         val aid = withContext(work) { get("aid") }?.takeIf { it != "no" } ?: "auto"
         val core = withContext(Dispatchers.Default) { make() } ?: return false
-        val file = host.keep("$mine-sound.pcm", "")
+        val file = withContext(Dispatchers.Default) { host.keep("$mine-sound.pcm", "") }
         fun opt(k: String, v: String) = core.option(k, v)
         listOf("config" to "no", "terminal" to "no", "msg-level" to "all=no", "vid" to "no", "video" to "no", "vo" to "null", "sid" to "no", "sub-auto" to "no", "audio-file-auto" to "no",
             "ytdl" to "no", "load-scripts" to "no", "input-default-bindings" to "no", "osc" to "no", "idle" to "yes", "keep-open" to "no", "audio-display" to "no",
@@ -535,16 +609,20 @@ class MpvVideo(private val host: MpvHost, private val mpv: MpvCore?, private val
             var left: Byte? = null
             while (true) {
                 val finished = flags.done
-                val bytes = host.piece(file, at, 1 shl 20)
-                if (bytes.isNotEmpty()) {
+                // Read, turned into samples and heard away from the window's thread: on it, a file still being written
+                // (Windows, its virus scan) held the window 6 s.
+                val got = withContext(Dispatchers.Default) {
+                    val bytes = host.piece(file, at, 1 shl 20)
+                    if (bytes.isEmpty()) return@withContext 0
                     at += bytes.size
-                    val all = if (left != null) byteArrayOf(left) + bytes else bytes
+                    val all = if (left != null) byteArrayOf(left!!) + bytes else bytes
                     val n = all.size / 2; left = if (all.size % 2 == 1) all.last() else null
                     val pcm = ShortArray(n) { ((all[2 * it + 1].toInt() shl 8) or (all[2 * it].toInt() and 0xff)).toShort() }
                     val heardUs = fromMs * 1000 + (at / 2 - n) * 1_000_000L / RATE
-                    withContext(Dispatchers.Default) { ear.hear16(pcm, n, 1, RATE, heardUs) }
-                    continue
+                    ear.hear16(pcm, n, 1, RATE, heardUs)
+                    bytes.size
                 }
+                if (got > 0) continue
                 if (finished || mine != opened || over) break
                 delay(150)
             }
@@ -556,7 +634,88 @@ class MpvVideo(private val host: MpvHost, private val mpv: MpvCore?, private val
         return whole && at > 0
     }
     private class Flags { @Volatile var done = false; @Volatile var stop = false }
-    private companion object { const val RATE = 16000 }
+    private class Read { @Volatile var cues: List<Cue> = emptyList(); @Volatile var failed = false }
+    private companion object {
+        const val RATE = 16000
+        /** Subtitles that are pictures (Blu-ray's, DVD's, DVB's): no words to read. */
+        val PICTURES = setOf("hdmv_pgs_subtitle", "dvd_subtitle", "dvb_subtitle", "xsub", "dvb_teletext")
+    }
+
+    override suspend fun readsInside(): Boolean = previewCore != null && withContext(work) {
+        val sid = get("sid") ?: return@withContext false
+        val t = tracks().firstOrNull { it.str("type") == "sub" && it.str("id") == sid } ?: return@withContext false
+        t.str("external") != "true" && t.str("codec") !in PICTURES
+    }
+
+    override suspend fun readAhead(fromMs: Long, toMs: Long): List<Cue>? {
+        val make = previewCore ?: return null
+        val mine = opened
+        val m = master
+        // The smallest of a list of sizes, with the same subtitles.
+        val url = (m?.all?.filter { it.height > 0 }?.minByOrNull { it.height }?.let { one(m, it, "$mine-words.m3u8") }) ?: loadedUrl ?: return null
+        val headers = askedWith; val audio = sides
+        val sid = withContext(work) { get("sid") }?.takeIf { it != "no" } ?: return null
+        val core = withContext(Dispatchers.Default) { make() } ?: return null
+        fun opt(k: String, v: String) = core.option(k, v)
+        // No picture and a sound that isn't heard, sixteen times as fast: its subtitle's words as each comes. Faster, mpv shows
+        // some lines for less than it looks (at 40 times, one in four went by unseen); as fast as it reads, none.
+        listOf("config" to "no", "terminal" to "no", "msg-level" to "all=no", "vid" to "no", "video" to "no", "vo" to "null", "sub-auto" to "no", "audio-file-auto" to "no",
+            "ytdl" to "no", "load-scripts" to "no", "input-default-bindings" to "no", "osc" to "no", "idle" to "yes", "keep-open" to "no", "audio-display" to "no",
+            "ao" to "null", "speed" to "16", "demuxer-max-bytes" to "32MiB", "demuxer-readahead-secs" to "20",
+            "hr-seek" to "yes", "cache" to "yes", "network-timeout" to "15", "force-seekable" to "yes", "demuxer-lavf-o" to LAVF_OPTIONS, "stream-lavf-o" to "reconnect=1,reconnect_streamed=1,reconnect_delay_max=5",
+            "user-agent" to (headers.entries.firstOrNull { it.key.equals("User-Agent", true) }?.value ?: host.agent),
+            "referrer" to (headers.entries.firstOrNull { it.key.equals("Referer", true) }?.value ?: ""),
+            "http-proxy" to (Proxying.forUrl(url)?.url ?: "")).forEach { (k, v) -> opt(k, v) }
+        core.startSound()
+        val flags = Flags()
+        // Given over once the reading ends: read here only after.
+        val read = Read()
+        val reading = inThread("subtitles") {
+            runCatching {
+                headers.forEach { (k, v) -> if (!k.equals("User-Agent", true) && !k.equals("Referer", true) && !k.equals("Range", true)) core.command("change-list", "http-header-fields", "append", "$k: $v") }
+                audio.forEach { core.command("change-list", "audio-files", "append", it.url) }
+                core.observe("sub-text")
+                core.set("sid", sid); core.set("start", "${fromMs / 1000.0}"); core.set("end", "${toMs / 1000.0 + 1}")
+                core.command("loadfile", if (url.startsWith("file:")) host.path(url) else url, "replace")
+                // A server that lets one connection play at a time gives this one nothing: given up on after eight seconds still.
+                var moved = host.now(); var where: String? = null
+                val got = ArrayList<Cue>()
+                var last: Cue? = null
+                while (!flags.stop) {
+                    val e = core.wait(.25)
+                    val now = core.get("time-pos")
+                    if (now != where) { where = now; moved = host.now() } else if (host.now() - moved > (if (where == null) 15_000 else 8000)) { println("read ahead: no further than ${now} s"); read.failed = true; break }
+                    if (e.id == 1) break
+                    if (e.id == 7) { read.failed = e.reason == 4 && got.isEmpty(); break }
+                    if (e.id != 22 || e.name != "sub-text") continue
+                    val text = e.value?.trim()?.takeIf { it.isNotEmpty() } ?: continue
+                    val from = core.get("sub-start")?.toDoubleOrNull() ?: continue
+                    val to = core.get("sub-end")?.toDoubleOrNull() ?: (from + 3)
+                    val c = Cue((from * 1000).toLong(), (to * 1000).toLong(), text)
+                    if (c != last && c.fromMs < toMs) { got += c; last = c }
+                }
+                read.cues = got
+            }.onFailure { read.failed = true }
+            flags.done = true
+            core.end()
+        }
+        try {
+            while (!flags.done && mine == opened && !over) delay(150)
+        } finally {
+            flags.stop = true
+            withContext(NonCancellable + Dispatchers.Default) { reading.join(3000) }
+        }
+        return if (read.failed || mine != opened) null else read.cues
+    }
+
+    override fun hideSubtitles(hidden: Boolean) = go { set("sub-visibility", if (hidden) "no" else "yes") }
+
+    // Hidden or not, mpv says the line on and its times.
+    override suspend fun shownLine(): Cue? = withContext(work) {
+        val text = get("sub-text")?.trim()?.takeIf { it.isNotEmpty() } ?: return@withContext null
+        val from = get("sub-start")?.toDoubleOrNull() ?: return@withContext null
+        Cue((from * 1000).toLong(), ((get("sub-end")?.toDoubleOrNull() ?: (from + 3)) * 1000).toLong(), text)
+    }
 
     override fun release() {
         if (over) return

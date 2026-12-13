@@ -274,6 +274,8 @@ class Engine(
             }
         }
         // The person no longer waits on a loadLinks asked with tell: it ends now with what it found.
+        // A video host's link, its videos found by CloudStream's own extractors: StreamLah's Mangayomi extensions ask so.
+        "extract" -> timed { extract(params.text("url"), params.optText("referer")) }
         "stopLinks" -> linkCalls[params.text("tell")]?.let { stoppedLinks += params.text("tell"); it.cancel(); true } ?: false
         "setRepositories" -> setRepositories(params.path("repositories"))
         "setLanguage" -> setLanguage(params.text("language"))
@@ -531,6 +533,16 @@ class Engine(
     }
 
     // StreamLah: whose each link is, for what its source wants done to the requests of it and its subtitles.
+    /** [url]'s videos and subtitles, as CloudStream's extractors find them (none where none knows its host), in 45 s at most. */
+    private suspend fun extract(url: String, referer: String?): Map<String, Any?> {
+        val links = Collections.synchronizedList(mutableListOf<Map<String, Any?>>())
+        val subtitles = Collections.synchronizedList(mutableListOf<Map<String, Any?>>())
+        kotlinx.coroutines.withTimeoutOrNull(45_000) {
+            com.lagradost.cloudstream3.utils.loadExtractor(url, referer, { subtitles += Mappers.subtitle(it) }, { links += Mappers.link(it) })
+        }
+        return mapOf("links" to synchronized(links) { links.toList() }, "subtitles" to synchronized(subtitles) { subtitles.toList() })
+    }
+
     private val given = object : LinkedHashMap<String, Pair<MainAPI, com.lagradost.cloudstream3.utils.ExtractorLink>>() {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Pair<MainAPI, com.lagradost.cloudstream3.utils.ExtractorLink>>?) = size > 400
     }

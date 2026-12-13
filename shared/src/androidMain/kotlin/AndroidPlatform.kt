@@ -100,7 +100,7 @@ class AndroidPlatform(private val context: Context, scope: CoroutineScope) : Pla
     private fun by(url: String) = if (mirror) mirrored(url) else url
     override val hasDns = true
     private val scripts by lazy { Scripts(http).also { it.clearance = browser::clear; it.captcha = browser::captcha } }
-    override suspend fun sky(setup: List<String>, code: String, call: String, timeoutMs: Long) = scripts.sky(setup, code, call, timeoutMs)
+    override suspend fun sky(setup: List<String>, code: String, call: String, timeoutMs: Long, ask: ScriptAsk?) = scripts.sky(setup, code, call, timeoutMs, ask)
     override suspend fun readBytes(path: String) = withContext(Dispatchers.IO) { File(path).takeIf { it.isFile }?.readBytes() }
     override suspend fun nuvio(polyfill: String, code: String, id: String, settings: String, tmdbKey: String, call: String, timeoutMs: Long) = scripts.nuvio(polyfill, code, id, settings, tmdbKey, call, timeoutMs)
     private var hidden = true
@@ -120,9 +120,18 @@ class AndroidPlatform(private val context: Context, scope: CoroutineScope) : Pla
             if (playing) hide(under) else show(under)
         }
     }
+    override val readsPictures get() = true
+    override suspend fun pageWords(path: String, lang: String?) = withContext(Dispatchers.IO) { PageWordsAndroid.words(path, lang) }
+    override suspend fun pageGrey(path: String) = withContext(Dispatchers.IO) { PageWordsAndroid.grey(path) }
+    override suspend fun letterPage(path: String, out: String, words: List<PageWords>, said: List<String>) = withContext(Dispatchers.IO) { PageWordsAndroid.letter(path, out, words, said) }
     override suspend fun send(url: String, headers: Map<String, String>, body: String?, method: String?) = withContext(Dispatchers.IO) {
         val r = Request.Builder().url(url).apply { headers.forEach { (k, v) -> header(k, v) }; val b = body?.let { okhttp3.RequestBody.create(null, it.encodeToByteArray()) }; if (method != null) method(method, b) else if (b != null) post(b) }.build()
         http.newCall(r).execute().use { Answer(it.code, it.body.bytes()) }
+    }
+    private val patient by lazy { http.newBuilder().readTimeout(120, java.util.concurrent.TimeUnit.SECONDS).callTimeout(180, java.util.concurrent.TimeUnit.SECONDS).build() }
+    override suspend fun sendLong(url: String, headers: Map<String, String>, body: String) = withContext(Dispatchers.IO) {
+        val r = Request.Builder().url(url).apply { headers.forEach { (k, v) -> header(k, v) } }.post(okhttp3.RequestBody.create(null, body.encodeToByteArray())).build()
+        patient.newCall(r).execute().use { Answer(it.code, it.body.bytes()) }
     }
     // With a key the system keeps and doesn't hand out; where there is none, the app's own folder has to do.
     private fun vault() = runCatching {
@@ -399,7 +408,8 @@ class AndroidPlatform(private val context: Context, scope: CoroutineScope) : Pla
     private val music by lazy { AndroidAudio(context) }
     override fun audio(): AudioOut? = music
     override val buffers: List<Int> = (Runtime.getRuntime().maxMemory() / 1_048_576).let { heap -> listOf(16, 32, 64, 128, 256, 512).filter { it <= heap / 2 } }
-    private val asking = http.newBuilder().callTimeout(7, java.util.concurrent.TimeUnit.SECONDS).build()
+    // As long as the check waits in all (REACH_MS), not OkHttp's 10 s between bytes: a resolver's answer comes after 6 to 14 s.
+    private val asking = http.newBuilder().callTimeout(25, java.util.concurrent.TimeUnit.SECONDS).readTimeout(25, java.util.concurrent.TimeUnit.SECONDS).build()
     // TorrServer's Android build (gomobile), in the app where tools/torrserver.sh put it: reached by name, so the app builds
     // without it. It listens on 8090 of this device's own; any app may knock there, so what matters is asked with a key.
     private val torrClass by lazy { runCatching { Class.forName("torrServer.TorrServer") }.getOrNull() }
@@ -492,7 +502,9 @@ class AndroidPlatform(private val context: Context, scope: CoroutineScope) : Pla
     override val volumeKeys get() = !isTv
     override fun nudgeBrightness(by: Float): Float {
         val w = activity?.get()?.window ?: return 1f
-        val now = w.attributes.screenBrightness.takeIf { it >= 0 } ?: .5f
+        // From the system's level the first time (the window's own is unset until then), not from half.
+        val now = w.attributes.screenBrightness.takeIf { it >= 0 }
+            ?: runCatching { android.provider.Settings.System.getInt(context.contentResolver, android.provider.Settings.System.SCREEN_BRIGHTNESS) / 255f }.getOrNull()?.coerceIn(.01f, 1f) ?: .5f
         val next = (now + by).coerceIn(.01f, 1f)
         w.attributes = w.attributes.apply { screenBrightness = next }
         return next
@@ -598,6 +610,7 @@ class AndroidPlatform(private val context: Context, scope: CoroutineScope) : Pla
         out.path
     }
     override suspend fun delete(path: String) { withContext(Dispatchers.IO) { File(path).delete() } }
+    override fun pagePath(name: String) = pageIn(File(context.cacheDir, "manga-pages"), name)
     override suspend fun writeBytes(path: String, bytes: ByteArray) = withContext(Dispatchers.IO) { val f = File(path); f.parentFile?.mkdirs(); val t = File("$path.tmp"); t.writeBytes(bytes); if (!t.renameTo(f)) { t.delete(); throw IOException("Not written") } }
     override val pluginDir: String get() = File(context.filesDir, "plugins").path
     override suspend fun read(name: String) = withContext(Dispatchers.IO) { File(context.filesDir, name).takeIf { it.exists() }?.readText() }
@@ -650,32 +663,22 @@ class AndroidPlatform(private val context: Context, scope: CoroutineScope) : Pla
         try { install(apk) } catch (e: IOException) { android.util.Log.w("StreamLah", "update: $e"); return@withContext tr("Android couldn't start installing the update. Try again") }
         null
     }
-    private fun install(apk: File) {
-        val installer = context.packageManager.packageInstaller
-        val params = android.content.pm.PackageInstaller.SessionParams(android.content.pm.PackageInstaller.SessionParams.MODE_FULL_INSTALL).apply {
-            setAppPackageName(context.packageName)
-            if (android.os.Build.VERSION.SDK_INT >= 31) setRequireUserAction(android.content.pm.PackageInstaller.SessionParams.USER_ACTION_NOT_REQUIRED)
-        }
-        val id = installer.createSession(params)
-        installer.openSession(id).use { session ->
-            session.openWrite("streamlah.apk", 0, apk.length()).use { out -> apk.inputStream().use { it.copyTo(out) }; session.fsync(out) }
-            val flags = android.app.PendingIntent.FLAG_UPDATE_CURRENT or (if (android.os.Build.VERSION.SDK_INT >= 31) android.app.PendingIntent.FLAG_MUTABLE else 0)
-            session.commit(android.app.PendingIntent.getBroadcast(context, id, android.content.Intent(context, UpdateResult::class.java), flags).intentSender)
-        }
-    }
+    private fun install(apk: File) = installUpdate(context, apk, profile = true)
     @Composable override fun BackHandler(enabled: Boolean, onBack: () -> Unit) = SystemBack(enabled, onBack)
     @Composable override fun rememberPlayer(bufferMb: Int, software: Boolean): Player { val c = LocalContext.current; return remember { ExoVideo(c, http, if (bufferMb > 0) bufferMb.coerceAtMost(buffers.lastOrNull() ?: 16) else if (lowMemory) 24 else 96, bufferMb > 0, software, host::videoInterceptor) } }
     @Composable override fun rememberPreview(): Player? { val c = LocalContext.current; return remember { ExoVideo(c, http, 16, false, false, host::videoInterceptor, preview = true) } }
 
     @OptIn(UnstableApi::class)
-    @Composable override fun Video(player: Player, modifier: Modifier) {
+    @Composable override fun Video(player: Player, modifier: Modifier, zoom: Zoom) {
         val exo = (player as ExoVideo).exo
         // A page's quiet one draws as the page does, so that it fades in under a picture (a SurfaceView is a black hole until its first frame).
         if (player.preview) { AndroidView({ c -> android.view.TextureView(c) }, modifier, onRelease = { exo.clearVideoTextureView(it) }) { v -> exo.setVideoTextureView(v) }; return }
         val p = player.looks
         AndroidView({ c -> PlayerView(c).apply { useController = false; isFocusable = false; keepScreenOn = true } }, modifier, onRelease = { it.player = null }) { v ->
             v.player = exo
-            v.resizeMode = when (p.fit) { Fit.Fit -> AspectRatioFrameLayout.RESIZE_MODE_FIT; Fit.Zoom -> AspectRatioFrameLayout.RESIZE_MODE_ZOOM; Fit.Stretch -> AspectRatioFrameLayout.RESIZE_MODE_FILL }
+            v.resizeMode = when { p.fit == Fit.Zoom -> AspectRatioFrameLayout.RESIZE_MODE_ZOOM; p.fit.stretches -> AspectRatioFrameLayout.RESIZE_MODE_FILL; else -> AspectRatioFrameLayout.RESIZE_MODE_FIT }
+            // Made larger by hand: the picture's own surface, its middle the screen's (the subtitles stay as they are).
+            v.videoSurfaceView?.apply { scaleX = zoom.scale; scaleY = zoom.scale; translationX = zoom.x * v.width; translationY = zoom.y * v.height }
             v.subtitleView?.apply {
                 setFractionalTextSize(SubtitleView.DEFAULT_TEXT_SIZE_FRACTION * p.size / 100f)
                 setBottomPaddingFraction(p.raise / 100f)
@@ -734,7 +737,13 @@ private class ExoVideo(private val context: Context, http: OkHttpClient, private
     private val client = http.newBuilder().readTimeout(8, java.util.concurrent.TimeUnit.SECONDS).addInterceptor { chain ->
         // The torrent server answers once the piece asked for is in, which can be half a minute: it is waited for.
         val r = chain.request()
-        if (r.url.host == "127.0.0.1" && r.url.port == 8090) chain.withReadTimeout(60, java.util.concurrent.TimeUnit.SECONDS).proceed(r) else chain.proceed(r)
+        if (r.url.host == "127.0.0.1" && r.url.port == 8090) return@addInterceptor chain.withReadTimeout(60, java.util.concurrent.TimeUnit.SECONDS).proceed(r)
+        // The stream's own address is given 20 s to answer, as mpv gives on computers and iPhones, as a resolver that works out the
+        // file first (pengu.uk's: 6 to 14 s, on opening and on each seek) timed out at 8 s every time it was opened by itself, and
+        // played only when tapped and asked again and again. What it sends once it has answered, and every other address (a
+        // playlist's pieces), 8 s, so a server that stalls mid-film is asked again as soon.
+        if (opened != r.url) chain.proceed(r)
+        else chain.withReadTimeout(20, java.util.concurrent.TimeUnit.SECONDS).proceed(r).also { a -> runCatching { a.body.source().timeout().timeout(8, java.util.concurrent.TimeUnit.SECONDS) } }
     }.addInterceptor { chain ->
         // Some servers turn browsers away (403, 428) and let players in, as Nuvio's player finds: asked again as one, and so from then on.
         val r = chain.request()
@@ -766,6 +775,8 @@ private class ExoVideo(private val context: Context, http: OkHttpClient, private
     }.build()
     private val web = OkHttpDataSource.Factory(client)
     private var headers: Map<String, String> = emptyMap()
+    /** The address of the stream playing: given longer to answer ([client]). */
+    @Volatile private var opened: okhttp3.HttpUrl? = null
     @Volatile private var sourceHook: Lazy<okhttp3.Interceptor?>? = null
     @Volatile private var subtitleAsks: Map<String, List<Map<String, String>>> = emptyMap()
     /** Each address gets its own headers: a subtitle's server refuses the video's. */
@@ -1018,6 +1029,7 @@ private class ExoVideo(private val context: Context, http: OkHttpClient, private
         if (software != this.software) { val old = exo; this.software = software; exo = build(software); old.release(); exo.setPlaybackSpeed(speed); applyBoost() }
         chosenHeight = 0; deadSubtitles = emptySet(); subtitleTracks = emptyList(); audioTracks = emptyList(); heights = emptyList()
         sourceHook = lazy { hook(stream.url) }
+        opened = stream.url.toHttpUrlOrNull()
         nearSubtitles = subtitles.withIndex().filter { it.value.near }.map { "s${it.index}" }.toSet()
         headers = stream.headers; subtitleAsks = subtitles.associate { it.url to subtitleHeaders(it.headers, stream.headers, others.map { o -> o.headers }) }
         // Decoded by the processor, no more than 1080p of a stream that has several: a larger one works it hard and warms the phone.

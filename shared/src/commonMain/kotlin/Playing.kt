@@ -4,12 +4,48 @@ import androidx.compose.runtime.Immutable
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.*
 
+/** A subtitle's line: shown from [fromMs] to [toMs] into the video. */
+data class Cue(val fromMs: Long, val toMs: Long, val text: String)
+
 @Immutable data class Track(val id: String, val label: String, val lang: String?, val on: Boolean, /** Announced inside the picture, often with nothing in it: never chosen for a person. */ val maybe: Boolean = false) {
     /** The source doesn't say its language ([named]). */
     val unnamed get() = Regex("Other(?: \\d+)?").matches(label)
 }
 
-enum class Fit(val word: String) { Fit("Fit"), Zoom("Fill the screen"), Stretch("Stretch"); val label get() = tr(word) }
+/** How the picture lies on the screen: as it is, filling it, stretched to it, or in a shape of its own ([shape], wide over high), whatever the video's. */
+enum class Fit(val word: String, val shape: Float? = null) {
+    Fit("Fit"), Zoom("Fill the screen"), Stretch("Stretch"), Wide("16:9", 16f / 9), Classic("4:3", 4f / 3), Cinema("21:9", 21f / 9);
+    val label get() = tr(word)
+    /** The picture is made to fill what it is given, whatever its own shape: Stretch, or a box of [shape]. */
+    val stretches get() = this == Stretch || shape != null
+}
+
+/**
+ * The picture made larger by hand (two fingers, the wheel with Ctrl, or the player's Zoom): [scale] times, about the screen's middle,
+ * then moved by [x] of the screen's width and [y] of its height. Never so far that an edge of the screen shows past the picture's.
+ */
+@Immutable data class Zoom(val scale: Float = 1f, val x: Float = 0f, val y: Float = 0f) {
+    val on get() = scale > 1f
+    /**
+     * Larger by [k] about the point [cx],[cy] (from the middle, in the screen's widths and heights), which stays where it is under the fingers,
+     * and moved by [dx],[dy]. Nearly as it was is as it was.
+     */
+    fun by(k: Float, cx: Float = 0f, cy: Float = 0f, dx: Float = 0f, dy: Float = 0f): Zoom {
+        val s = (scale * k).coerceIn(1f, MOST)
+        if (s < 1.04f) return Zoom()
+        val r = s / scale
+        return Zoom(s, cx - r * (cx - x) + dx, cy - r * (cy - y) + dy).held()
+    }
+    /** Moved by [dx],[dy], as far as its edges let it. */
+    fun moved(dx: Float, dy: Float) = copy(x = x + dx, y = y + dy).held()
+    private fun held(): Zoom { val most = (scale - 1) / 2; return copy(x = x.coerceIn(-most, most), y = y.coerceIn(-most, most)) }
+    val percent get() = kotlin.math.round(scale * 100).toInt()
+    companion object {
+        const val MOST = 4f
+        /** The steps offered to choose, and taken by a key. */
+        val steps = listOf(1f, 1.25f, 1.5f, 2f, 3f)
+    }
+}
 
 /** What a person chose in the player, kept for every video. */
 @Serializable @Immutable
@@ -66,6 +102,8 @@ data class Prefs(
     /** Over mobile data; -1 is as elsewhere. */
     val mobileQuality: Int = -1,
     val hide: Hide = Hide.None,
+    /** Play lists the streams as they are found and waits for one to be picked; one that fails brings the list back. */
+    val chooseStream: Boolean = false,
     /** Streams whose names say these are played first, and last: words separated by commas, or /patterns/ ([Wanted]). */
     val playFirst: String = "", val playLast: String = "",
     /** The languages streams are wanted in (Player → Streams): [languagesOf]'s names and [MULTI]; with [streamLikeSound], the sound's ([soundLanguages]) too. None: any. */
@@ -159,6 +197,8 @@ data class Prefs(
     val homeRows: List<HomePart> = emptyList(), val homeOff: Set<HomePart> = emptySet(),
     /** Each source's Home as the person dragged it ([homeLines]): its rows by name and Home's parts among them; and its rows hidden. By source id. */
     val homeMix: Map<String, List<String>> = emptyMap(), val rowsOff: Map<String, Set<String>> = emptyMap(),
+    /** The ready-made collections that fill themselves were offered (made, or put away): not again. */
+    val fillOffered: Boolean = false,
     /** The app's letters (its own, the device's, or serif), and how big all its words are, in hundredths. */
     val letters: AppLetters = AppLetters.Own, val textSize: Int = 100,
     /** Phones: Home's and Explore's bar at the top as the page scrolls. This phone's, not synced. */
@@ -178,6 +218,7 @@ data class Prefs(
     val sayLabels: Boolean = true,
     /** Explore's tab ([exploring]): anime, manga where [exploreManga], light novels where [exploreNovels], short dramas where [exploreShorts], else films and shows. */
     val exploreAnime: Boolean = false, val exploreManga: Boolean = false, val exploreNovels: Boolean = false, val exploreShorts: Boolean = false, val exploreLanguage: String? = null, val exploreCountry: String? = null,
+    /** What Explore shows, of those this device has: "nuvio" (a Nuvio collection's rows, among films and shows while no filter is chosen), "addons" (the Stremio add-ons' catalogs), "explore" (its own); "" for the collection where there is one, else its own. */ val exploreFrom: String = "",
     /** A party's messages cross the video: 0, 1, 2 for small to large, and slow to fast. */
     val bullets: Boolean = true, val bulletSize: Int = 1, val bulletSpeed: Int = 1,
     /** Phones: the system's line of time and battery is out of the way. Off to begin with; once "noBar", on for everyone, left behind so every phone had its bar back. */
@@ -200,6 +241,9 @@ data class Prefs(
     /** Novels: how fast they scroll by themselves (1 to 10), the screen kept on, the volume keys scrolling them (down goes on, or the other way round), and a colour over the page. */
     val bookSpeed: Int = 4, val bookAwake: Boolean = true, val bookVolumeKeys: Boolean = false, val bookVolumeInverted: Boolean = false,
     val bookTint: PageTint = PageTint.None, val bookTintStrength: Int = 30,
+    /** Translation: manga pages and novels' chapters translated as they are read (with Google's free translator), and into which language (an app language's code; "" the app's own). */
+    val mangaTranslate: Boolean = false, val novelTranslate: Boolean = false, val translateTo: String = "",
+    /** What translates: "" Google (free), "ai" the person's own AI ([Keys.aiAddress]). */ val translator: String = "",
     /** How fast a novel is read aloud: 1 is the voice's own pace. */
     val bookRate: Float = 1f,
     /** The voice chosen for each language a novel is in ("en" → its id); none is the best there is. */
@@ -288,8 +332,17 @@ enum class Dock(val word: String) { Classic("Classic"), Compact("Compact"), Adap
 fun Prefs.cards(platform: Platform) = watchCards ?: if (platform.mobile) WatchCards.Posters else WatchCards.Wide
 enum class WatchCards(val word: String) { Wide("Episode pictures"), Backdrops("Title pictures"), Posters("Posters"); val label get() = tr(word) }
 /** The parts of Home below the banner that can be moved and hidden: friends here now, Live TV, Keep watching, the source's categories, and its rows. */
-enum class HomePart(val word: String) { Friends("Friends here now"), Live("Live TV"), Watching("Keep watching"), Categories("Categories"), Rows("The source's rows"); val label get() = tr(word) }
-fun Prefs.homeOrder(): List<HomePart> = (homeRows + HomePart.entries).distinct()
+/** [Banner]: the banner's first slides are what of the person's is out today; where it is in the order doesn't matter. */
+enum class HomePart(val word: String) { Banner("Out today in the banner"), Friends("Friends here now"), Live("Live TV"), Watching("Keep watching"), JustOut("Just out for you"), Coming("Coming this week"), Categories("Categories"), Rows("The source's rows"); val label get() = tr(word) }
+/** The parts in the person's order; one new since it was put in order goes after the part it follows here (Just out for you after Keep watching), not at the end. */
+fun Prefs.homeOrder(): List<HomePart> {
+    val out = homeRows.distinct().toMutableList()
+    for ((i, p) in HomePart.entries.withIndex()) if (p !in out) {
+        val before = (i - 1 downTo 0).map { HomePart.entries[it] }.firstOrNull { it in out }
+        out.add(if (before == null) 0 else out.indexOf(before) + 1, p)
+    }
+    return out
+}
 
 /** A line of Home below the banner: one of its parts, or one of the source's own rows by its name. */
 sealed interface HomeLine {
@@ -313,7 +366,8 @@ class FriendLines(val order: List<FriendRow>, val on: Set<FriendRow>, val at: Ro
 fun Prefs.homeLines(source: String?, rowNames: List<String>, friends: FriendLines = FriendLines.None): List<HomeLine> {
     // Friends' rows where they were put before (after Keep watching, after the categories, or at the end).
     val theirs = friends.order.map { HomeLine.Friend(it) }
-    val plain = homeOrder().flatMap { when (it) {
+    // The banner's slides are switched on and off on their own: where they are in the order says nothing.
+    val plain = homeOrder().filter { it != HomePart.Banner }.flatMap { when (it) {
         HomePart.Rows -> rowNames.map { n -> HomeLine.Of(n) } + (if (friends.at == RowsAt.End) theirs else emptyList())
         HomePart.Watching -> listOf(HomeLine.Part(it)) + (if (friends.at == RowsAt.AfterWatching) theirs else emptyList())
         HomePart.Categories -> listOf(HomeLine.Part(it)) + (if (friends.at == RowsAt.AfterCategories) theirs else emptyList())
@@ -792,4 +846,13 @@ fun subtitleKind(text: String): String? {
         Regex("\\d\\d:\\d\\d\\.\\d{3}\\s*-->").containsMatchIn(start) -> null
         else -> null
     }
+}
+
+/**
+ * [fresh], a source's links asked for again, with the one [played] before first: by its address, else its name (a source's address
+ * for the same file changes each time, its name doesn't). Continue watching goes on with what was watched, not the source's first.
+ */
+fun playedFirst(fresh: List<Stream>, played: Stream): List<Stream> {
+    val same = fresh.firstOrNull { it.url == played.url } ?: fresh.firstOrNull { it.name.isNotBlank() && it.name == played.name } ?: return fresh
+    return listOf(same) + fresh.filter { it != same }
 }

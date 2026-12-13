@@ -41,15 +41,37 @@ fun seedsIn(words: String): Int = Regex("(?:👤|👥|[Ss]eed(?:er)?s?:?)\\s*(\\
 class TorrentFile(val id: String, val path: String, val bytes: Long)
 /**
  * Which of a torrent's files to play: the one the add-on named, else the one at the place it gave ([index], counted in the
- * torrent's own order); else, of a pack of episodes, the first; else the largest video that isn't a sample.
+ * torrent's own order); else, of a pack, the episode asked for ([season], [number]) by its file's name ("S01E05", "1x05",
+ * "Season 1/Episode 5"), as a source that sends a whole season without saying which file is which; else, of a pack of
+ * episodes, the first; else the largest video that isn't a sample.
  */
-fun pickFile(files: List<TorrentFile>, name: String?, index: Int?): TorrentFile? {
+fun pickFile(files: List<TorrentFile>, name: String?, index: Int?, season: Int? = null, number: Int? = null): TorrentFile? {
     if (files.isEmpty()) return null
     name?.lowercase()?.let { n -> files.firstOrNull { it.path.lowercase().substringAfterLast('/') == n }?.let { return it } }
     index?.let { i -> files.getOrNull(i)?.takeIf { isVideoFile(it.path) }?.let { return it } }
+    episodeFile(files, season, number)?.let { return it }
     val order = packOrder(files).map { it.value }
     order.filter { placeOfFile(it.path).second != null }.takeIf { it.size >= 2 }?.let { return it.first() }
     return order.maxByOrNull { it.bytes } ?: files.maxByOrNull { it.bytes }
+}
+
+/** Of a torrent's files, episode [number] of [season] by its file's name; its season where both say one, a file that names none or an episode that has none by its number alone. Null where no file is that episode. */
+fun episodeFile(files: List<TorrentFile>, season: Int?, number: Int?): TorrentFile? {
+    val n = number ?: return null
+    val places = packOrder(files).map { it.value to placeOfFile(it.value.path) }.filter { it.second.second == n }
+    return (places.firstOrNull { season != null && it.second.first == season } ?: places.firstOrNull { season == null || it.second.first == null })?.first
+}
+
+/**
+ * The torrent that played ([played], its files [l]) as the stream of episode [number] of [season], where it holds that episode
+ * and it isn't the file that played: a season's or a whole show's pack goes on with its next episode, its peers or the debrid
+ * service's copy already found. Its file is chosen by the episode ([pickFile]), not by the one the source named for the other.
+ */
+fun samePack(played: Stream, l: Torrents.Listed, season: Int?, number: Int?): Stream? {
+    if (!played.url.startsWith("magnet:") || hashOf(played.url) != l.hash) return null
+    val f = episodeFile(l.files, season, number) ?: return null
+    if (f.path == l.chosen.path) return null
+    return played.copy(url = played.url.replace(Regex("&(?:so|index)=\\d+"), ""), file = null)
 }
 
 /** Torrents made playable: through a debrid service where there is a key for one, else through this device's own server with peers. */
@@ -74,7 +96,7 @@ class Torrents(private val platform: Platform, private val keys: () -> Keys, pri
     val can get() = debrid != null || withPeers
 
     /** A torrent [s] as a stream the player opens. Throws [EngineError] with what went wrong. */
-    suspend fun playable(s: Stream): Stream {
+    suspend fun playable(s: Stream, season: Int? = null, number: Int? = null): Stream {
         if (!s.torrent) return s
         listed = null
         try {
@@ -82,13 +104,13 @@ class Torrents(private val platform: Platform, private val keys: () -> Keys, pri
             val magnet = s.url.startsWith("magnet:")
             if (d != null && magnet) {
                 doing = tr("Asking {1}", d.first.label)
-                val url = try { withTimeout(45_000) { viaDebrid(d.first, d.second, s) } } catch (e: TimeoutCancellationException) { null }
+                val url = try { withTimeout(45_000) { viaDebrid(d.first, d.second, s, season, number) } } catch (e: TimeoutCancellationException) { null }
                 if (url != null) return s.copy(url = url, type = typeOf(url), headers = emptyMap())
                 if (!withPeers) throw EngineError(tr("{1} doesn't have this one ready. Try another", d.first.label))
             }
             if (!withPeers) throw EngineError(if (platform.torrents) tr("Torrents are off. Turn them on in Settings, under Services and keys") else tr("This device plays torrents only through a debrid service"))
             doing = tr("Finding peers")
-            return viaServer(s)
+            return viaServer(s, season, number)
         } finally { doing = null }
     }
 
@@ -97,16 +119,16 @@ class Torrents(private val platform: Platform, private val keys: () -> Keys, pri
     /** Why a torrent isn't downloaded here. */
     fun unsaveable() = tr("Torrents are downloaded only through a debrid service. Add one in Settings, under Services and keys")
     /** A torrent [s] as a link to download, through the debrid service. Throws [EngineError] with what went wrong. */
-    suspend fun forSaving(s: Stream): Stream {
+    suspend fun forSaving(s: Stream, season: Int? = null, number: Int? = null): Stream {
         if (!s.torrent) return s
         val d = debrid?.takeIf { s.url.startsWith("magnet:") } ?: throw EngineError(unsaveable())
-        val url = try { withTimeout(45_000) { viaDebrid(d.first, d.second, s) } } catch (e: TimeoutCancellationException) { null }
+        val url = try { withTimeout(45_000) { viaDebrid(d.first, d.second, s, season, number) } } catch (e: TimeoutCancellationException) { null }
         return s.copy(url = url ?: throw EngineError(tr("{1} doesn't have this one ready. Try another", d.first.label)), type = typeOf(url), headers = emptyMap())
     }
 
     private fun typeOf(url: String) = url.substringBefore('?').lowercase().let { if (it.endsWith(".m3u8")) "M3U8" else "VIDEO" }
 
-    private suspend fun viaServer(s: Stream): Stream {
+    private suspend fun viaServer(s: Stream, season: Int?, number: Int?): Stream {
         val server = platform.torrentServer() ?: throw EngineError(tr("The torrent server didn't start"))
         val head = mapOf("X-TorrServer-Token" to server.token, "Content-Type" to "application/json")
         // It answers once it knows the torrent's files, and peers have to be found for that: longer than a request is waited for.
@@ -123,7 +145,7 @@ class Torrents(private val platform: Platform, private val keys: () -> Keys, pri
         }
         val files = o!!["file_stats"].list().mapNotNull { f -> f.obj()?.let { TorrentFile(it["id"].long()?.toString() ?: "0", it["path"].str() ?: return@mapNotNull null, it["length"].long() ?: 0) } }
         // The server counts its files from 0 or 1, as it was built: the place in its list is what the add-on means.
-        val file = pickFile(files, s.file, soOf(s.url)) ?: throw EngineError(tr("This torrent has nothing to play"))
+        val file = pickFile(files, s.file, soOf(s.url), season, number) ?: throw EngineError(tr("This torrent has nothing to play"))
         playing?.takeIf { it != hash }?.let { old -> drop(server, old) }
         playing = hash; playingFile = file
         listed = Listed(hash, files, file)
@@ -190,10 +212,10 @@ class Torrents(private val platform: Platform, private val keys: () -> Keys, pri
 
     // ---- Debrid services. Each takes the magnet, has the file chosen, and hands back a link once it holds it; one it would first have to fetch is not waited for.
 
-    private suspend fun viaDebrid(d: Debrid, key: String, s: Stream): String? = when (d) {
-        Debrid.RealDebrid -> realDebrid(key, s)
-        Debrid.AllDebrid -> allDebrid(key, s)
-        Debrid.TorBox -> torBox(key, s)
+    private suspend fun viaDebrid(d: Debrid, key: String, s: Stream, season: Int?, number: Int?): String? = when (d) {
+        Debrid.RealDebrid -> realDebrid(key, s, season, number)
+        Debrid.AllDebrid -> allDebrid(key, s, season, number)
+        Debrid.TorBox -> torBox(key, s, season, number)
     }
     private val form = "application/x-www-form-urlencoded"
     private suspend fun ask(url: String, key: String, body: String? = null, method: String? = null, type: String = form): JsonElement? {
@@ -203,12 +225,12 @@ class Torrents(private val platform: Platform, private val keys: () -> Keys, pri
     }
 
     private val rd = "https://api.real-debrid.com/rest/1.0"
-    private suspend fun realDebrid(key: String, s: Stream): String? {
+    private suspend fun realDebrid(key: String, s: Stream, season: Int?, number: Int?): String? {
         val id = ask("$rd/torrents/addMagnet", key, "magnet=" + enc(s.url)).obj()?.get("id").str() ?: throw EngineError(tr("{1} didn't take this torrent", "Real-Debrid"))
         var done = false
         try {
             val files = ask("$rd/torrents/info/$id", key).obj()?.get("files").list().mapNotNull { f -> f.obj()?.let { TorrentFile(it["id"].str() ?: return@mapNotNull null, it["path"].str() ?: "", it["bytes"].long() ?: 0) } }
-            val file = pickFile(files, s.file, soOf(s.url))
+            val file = pickFile(files, s.file, soOf(s.url), season, number)
             list(s, files, file)
             ask("$rd/torrents/selectFiles/$id", key, "files=" + (file?.id ?: "all"))
             repeat(8) { i ->
@@ -228,7 +250,7 @@ class Torrents(private val platform: Platform, private val keys: () -> Keys, pri
     }
 
     private val ad = "https://api.alldebrid.com"
-    private suspend fun allDebrid(key: String, s: Stream): String? {
+    private suspend fun allDebrid(key: String, s: Stream, season: Int?, number: Int?): String? {
         fun data(e: JsonElement?): JsonObject? = e.obj()?.let { o -> if (o["status"].str() == "success") o["data"].obj() else throw EngineError(o["error"].obj()?.get("message").str() ?: tr("{1} didn't take this torrent", "AllDebrid")) }
         val m = data(ask("$ad/v4/magnet/upload?agent=streamlah", key, "magnets[]=" + enc(s.url)))?.get("magnets").list().firstOrNull().obj() ?: return null
         val id = m["id"].str() ?: return null
@@ -241,7 +263,7 @@ class Torrents(private val platform: Platform, private val keys: () -> Keys, pri
             fun walk(nodes: List<JsonElement>, at: String) { for (n in nodes) { val o = n.obj() ?: continue; val name = o["n"].str() ?: continue
                 if ("e" in o) walk(o["e"].list(), "$at$name/") else o["l"].str()?.let { files += TorrentFile("${files.size}", at + name, o["s"].long() ?: 0) to it } } }
             walk(data(ask("$ad/v4/magnet/files?agent=streamlah", key, "id[]=$id"))?.get("magnets").list().firstOrNull().obj()?.get("files").list(), "")
-            val file = pickFile(files.map { it.first }, s.file, soOf(s.url)) ?: return null
+            val file = pickFile(files.map { it.first }, s.file, soOf(s.url), season, number) ?: return null
             list(s, files.map { it.first }, file)
             val link = files.first { it.first === file }.second
             return data(ask("$ad/v4/link/unlock?agent=streamlah", key, "link=" + enc(link)))?.get("link").str()?.also { done = true }
@@ -249,7 +271,7 @@ class Torrents(private val platform: Platform, private val keys: () -> Keys, pri
     }
 
     private val tb = "https://api.torbox.app/v1/api"
-    private suspend fun torBox(key: String, s: Stream): String? {
+    private suspend fun torBox(key: String, s: Stream, season: Int?, number: Int?): String? {
         val bound = "streamlah" + platform.now()
         val body = "--$bound\r\nContent-Disposition: form-data; name=\"magnet\"\r\n\r\n${s.url}\r\n--$bound\r\nContent-Disposition: form-data; name=\"add_only_if_cached\"\r\n\r\ntrue\r\n--$bound--\r\n"
         val made = ask("$tb/torrents/createtorrent", key, body, type = "multipart/form-data; boundary=$bound").obj()
@@ -259,7 +281,7 @@ class Torrents(private val platform: Platform, private val keys: () -> Keys, pri
             val o = ask("$tb/torrents/mylist?id=$id&bypass_cache=true", key).obj()?.get("data").obj()
             if (o?.get("download_present")?.let { (it as? JsonPrimitive)?.booleanOrNull } == true) {
                 val files = o["files"].list().mapNotNull { f -> f.obj()?.let { TorrentFile(it["id"].str() ?: return@mapNotNull null, it["name"].str() ?: "", it["size"].long() ?: 0) } }
-                val file = pickFile(files, s.file, soOf(s.url)) ?: return null
+                val file = pickFile(files, s.file, soOf(s.url), season, number) ?: return null
                 list(s, files, file)
                 return ask("$tb/torrents/requestdl?token=${enc(key)}&torrent_id=$id&file_id=${file.id}", key).obj()?.get("data").str()
             }

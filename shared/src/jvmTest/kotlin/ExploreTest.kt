@@ -41,4 +41,32 @@ class ExploreTest {
         assertNull(Seek(topic = "Heist").of(Exploring.Anime, Prefs()).topic); assertEquals("Heist", Seek(topic = "Heist").of(Exploring.Films, Prefs()).topic)
         assertNull(chosen.of(Exploring.Films, Prefs()).format)
     }
+    /** What AniList's page shows beside the story, as a user asked on Telegram: studios, when it aired, who made it, how it ranks, its other names; a manga's makers. */
+    @Test fun aniFacts() {
+        val anime = o("""{"type":"ANIME","format":"TV","season":"FALL","seasonYear":2023,"status":"FINISHED","startDate":{"year":2023,"month":9,"day":29},"endDate":{"year":2024,"month":3,"day":22},"source":"MANGA","countryOfOrigin":"JP","popularity":507115,"favourites":57867,
+            "title":{"romaji":"Sousou no Frieren","english":"Frieren: Beyond Journey's End","native":"葬送のフリーレン"},"synonyms":["Frieren at the Funeral","Frieren: Beyond Journey's End"],
+            "studios":{"edges":[{"isMain":false,"node":{"name":"Toho"}},{"isMain":true,"node":{"name":"MADHOUSE"}},{"isMain":false,"node":{"name":"Aniplex"}}]},
+            "staff":{"edges":[{"role":"Original Story","node":{"name":{"full":"Kanehito Yamada"}}},{"role":"Director","node":{"name":{"full":"Keiichirou Saitou"}}},{"role":"Key Animation (ep 3)","node":{"name":{"full":"Someone"}}}]},
+            "rankings":[{"rank":50,"type":"POPULAR","allTime":true},{"rank":1,"type":"RATED","allTime":false,"year":2023,"season":"FALL"},{"rank":1,"type":"RATED","allTime":true},{"rank":2,"type":"POPULAR","allTime":false,"year":2023}],
+            "tags":[{"name":"Magic","rank":80,"isMediaSpoiler":false},{"name":"Time Loop","rank":90,"isMediaSpoiler":true},{"name":"Elf","rank":95,"isMediaSpoiler":false}]}""")
+        val f = aniFacts(anime, false, "Frieren: Beyond Journey's End").toMap()
+        assertEquals("TV", f["Format"]); assertEquals("September 29, 2023 to March 22, 2024", f["Aired"]); assertEquals("Fall 2023", f["Premiered"])
+        assertEquals("MADHOUSE", f["Studios"]); assertEquals("Toho, Aniplex", f["Producers"]); assertEquals("Manga", f["Based on"])
+        assertEquals("Keiichirou Saitou", f["Director"]); assertEquals("Kanehito Yamada", f["Original creator"]); assertEquals("Japan", f["Country of origin"])
+        assertEquals("507,115", f["Popularity"]); assertEquals("57,867", f["Favourited by"])
+        // Its two best: of all time before a year's; a season's isn't one.
+        assertEquals("#1 highest rated of all time\n#2 most popular of 2023", f["Ranked"])
+        // Only the themes known here, and none that tells what happens.
+        assertEquals("Magic", f["Themes"])
+        assertEquals("Sousou no Frieren", f["Romaji"]); assertEquals("葬送のフリーレン", f["Native title"]); assertEquals("Frieren at the Funeral", f["Also known as"])
+        assertNull(f["Story & art"]); assertNull(f["Volumes"])
+        // A manga still coming out: since when, its volumes and who wrote and drew it.
+        val manga = o("""{"type":"MANGA","format":"MANGA","status":"RELEASING","volumes":42,"startDate":{"year":1989,"month":8,"day":25},"endDate":{"year":null},"source":"ORIGINAL","countryOfOrigin":"KR",
+            "title":{"romaji":"Berserk","english":"Berserk","native":"ベルセルク"},"staff":{"edges":[{"role":"Story & Art (vols 1-41)","node":{"name":{"full":"Kentarou Miura"}}},{"role":"Translator (French)","node":{"name":{"full":"X"}}},{"role":"Director","node":{"name":{"full":"Y"}}}]}}""")
+        val m = aniFacts(manga, true, "Berserk").toMap()
+        assertEquals("Manga", m["Format"]); assertEquals("42", m["Volumes"]); assertEquals("Since August 25, 1989", m["Published"]); assertEquals("Original", m["Based on"])
+        assertEquals("Kentarou Miura", m["Story & art"]); assertNull(m["Director"]); assertNull(m["Premiered"]); assertEquals("South Korea", m["Country of origin"]); assertNull(m["Romaji"])
+        // Not yet out, with no day: its year alone.
+        assertEquals("2026", aniFacts(o("""{"format":"TV","status":"NOT_YET_RELEASED","startDate":{"year":2026,"month":4}}"""), false, null).toMap()["Aired"])
+    }
 }

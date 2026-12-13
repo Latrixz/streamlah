@@ -153,11 +153,21 @@ test("emails can't be guessed: claims are limited for a key and from an address"
 test("the team: who wears Founder and Moderator, for anyone to read; only the database sets it", async () => {
   const env = fresh();
   const get = async () => { const r = await worker.fetch(new Request("https://s/v1/support/team", { headers: { "x-app": "streamlah" } }), env); return [r.status, await r.json()]; };
-  assert.deepEqual(await get(), [200, { team: {} }]);
+  assert.deepEqual(await get(), [200, { team: {}, given: {} }]);
   env.DB.db.prepare("INSERT INTO staff VALUES (?, ?, ?)").run("KEY_OWNER", "founder", 1);
   env.DB.db.prepare("INSERT INTO staff VALUES (?, ?, ?)").run("KEY_MOD", "moderator", 2);
   assert.throws(() => env.DB.db.prepare("INSERT INTO staff VALUES (?, ?, ?)").run("KEY_X", "admin", 3), "no other role");
-  assert.deepEqual(await get(), [200, { team: { KEY_OWNER: "founder", KEY_MOD: "moderator" } }]);
+  assert.deepEqual(await get(), [200, { team: { KEY_OWNER: "founder", KEY_MOD: "moderator" }, given: {} }]);
   const post = await worker.fetch(new Request("https://s/v1/support/team", { method: "POST", headers: { "x-app": "streamlah" }, body: "{}" }), env);
   assert.notEqual(post.status, 200, "nothing changes it from outside");
+});
+
+test("frames given by hand: each key's, in the order given, beside the team; only the database sets them", async () => {
+  const env = fresh();
+  const get = async () => (await (await worker.fetch(new Request("https://s/v1/support/team", { headers: { "x-app": "streamlah" } }), env)).json()).given;
+  const give = (key, frame, at) => env.DB.db.prepare("INSERT OR IGNORE INTO given_frames VALUES (?, ?, ?)").run(key, frame, at);
+  give("KEY_A", "sakura", 2); give("KEY_A", "christmas", 1); give("KEY_B", "sakura", 3); give("KEY_A", "sakura", 9);
+  assert.deepEqual(await get(), { KEY_A: ["christmas", "sakura"], KEY_B: ["sakura"] });
+  env.DB.db.prepare("DELETE FROM given_frames WHERE key = ?").run("KEY_B");
+  assert.deepEqual(await get(), { KEY_A: ["christmas", "sakura"] });
 });

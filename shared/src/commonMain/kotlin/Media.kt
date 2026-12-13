@@ -27,13 +27,15 @@ private val animeTypes = setOf("Anime", "AnimeMovie", "OVA")
 /** Where a source can go at all: a video's source among the videos, a manga's or a novel's where it is read. */
 fun Source.mediaCan(): Set<Media> = when {
     manga != null && !anime -> setOf(Media.Manga)
+    myo && MangaParts.KIND in types -> setOf(Media.Manga)
+    myo && NovelParts.KIND in types -> setOf(Media.Novels)
     novel -> setOf(Media.Novels)
     else -> setOf(Media.Films, Media.Shorts, Media.Anime)
 }
 
 /** A source of short dramas, the vertical ones for phones, by its name: ReelShort, DramaBox, ShortMax, NetShort, FlickReels, DramaWave, Melolo, 短剧… */
 private val shortsNamed = Regex("short|reel|dramabox|drama ?box|dramawave|melolo|micro ?drama|mini ?drama|duanju|短剧|短劇|숏드라마|ショートドラマ", RegexOption.IGNORE_CASE)
-val Source.shorts get() = manga == null && !novel && !anime && shortsNamed.containsMatchIn(name)
+val Source.shorts get() = manga == null && !novel && !anime && !(myo && MangaParts.ANIME !in types) && shortsNamed.containsMatchIn(name)
 
 /** Where it goes unless the person says otherwise: by the kinds it says it has; one that says none is a film's. */
 fun Source.mediaDefault(): Set<Media> {
@@ -68,8 +70,13 @@ fun Prefs.showIn(s: Source, m: Media, on: Boolean): Prefs {
  *  shown it is in; the one in use where it is in none shown. */
 fun Prefs.mediaFor(s: Source): Media = if (!categories || mediaNow in mediaOf(s)) mediaNow else mediaShown().firstOrNull { it in mediaOf(s) } ?: mediaNow
 
-/** [s] first among [m]'s sources. */
+/** [s] pinned first among [m]'s sources. */
 fun Prefs.toTop(s: Source, m: Media) = copy(mediaOrder = mediaOrder + (m.name to (listOf(s.id) + mediaOrder[m.name].orEmpty().filter { it != s.id })))
+/** [s] no longer pinned in [m]: back among the others, as they come. */
+fun Prefs.offTop(s: Source, m: Media): Prefs {
+    val left = mediaOrder[m.name].orEmpty().filter { it != s.id }
+    return copy(mediaOrder = if (left.isEmpty()) mediaOrder - m.name else mediaOrder + (m.name to left))
+}
 
 /** The categories the person keeps; Music too where its tab was left out before there were categories. */
 fun Prefs.mediaShown() = Media.entries.filter { it !in hiddenMedia && !(it == Media.Music && Tab.Music in hiddenTabs) }.ifEmpty { listOf(Media.Films) }

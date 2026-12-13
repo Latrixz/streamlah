@@ -195,6 +195,68 @@ export default {
       if (!allowed(req, env)) return json({ error: "no" }, 403);
       return json(await tg(env, "setWebhook", { url: `${url.origin}/telegram`, secret_token: await hookSecret(env), allowed_updates: ["message", "callback_query", "chat_member"] }));
     }
+    // A text channel made in a category of the server, found by its name (same token): POST /channel?name=tutorial&category=important.
+    // The same name already there in that category is given back, not made twice. The bot needs Manage Channels.
+    if (url.pathname === "/channel" && req.method === "POST") {
+      if (!allowed(req, env)) return json({ error: "no" }, 403);
+      const name = (url.searchParams.get("name") || "").trim().toLowerCase().replace(/\s+/g, "-"), cat = (url.searchParams.get("category") || "").trim().toLowerCase();
+      const call = (path, method = "GET", body) => fetch(`https://discord.com/api/v10${path}`, { method, headers: { authorization: `Bot ${env.STREAMLAH_DISCORD_BOT_TOKEN}`, "content-type": "application/json" }, body: body && JSON.stringify(body) });
+      // With id: that channel renamed instead (an emoji before its name, as "📖┃tutorial").
+      const id = (url.searchParams.get("id") || "").replace(/\D/g, "");
+      if (id && name) { const r = await call(`/channels/${id}`, "PATCH", { name }); const c = await r.json().catch(() => ({})); return r.ok ? json({ ok: true, id, name: c.name }) : json({ error: r.status, why: c }, 502); }
+      if (!name || !cat) return json({ error: "name and category" }, 400);
+      const plain = (s) => (s || "").toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim();
+      for (const g of await call("/users/@me/guilds").then((r) => (r.ok ? r.json() : []))) {
+        const all = await call(`/guilds/${g.id}/channels`).then((r) => (r.ok ? r.json() : []));
+        const parent = all.find((c) => c.type === 4 && plain(c.name) === plain(cat)) || all.find((c) => c.type === 4 && plain(c.name).includes(plain(cat)));
+        if (!parent) continue;
+        const had = all.find((c) => c.parent_id === parent.id && c.name === name);
+        if (had) return json({ ok: true, already: true, id: had.id, name: had.name, category: parent.name });
+        const r = await call(`/guilds/${g.id}/channels`, "POST", { name, type: 0, parent_id: parent.id });
+        const made = await r.json().catch(() => ({}));
+        return r.ok ? json({ ok: true, id: made.id, name: made.name, category: parent.name }) : json({ error: r.status, why: made }, 502);
+      }
+      return json({ error: "no such category" }, 404);
+    }
+    // A message posted in a channel as the bot (same token): POST /post?channel=<id>[&message=<id> to edit one], its text the body (up to 2000 characters, Discord's).
+    if (url.pathname === "/post" && req.method === "POST") {
+      if (!allowed(req, env)) return json({ error: "no" }, 403);
+      const ch = (url.searchParams.get("channel") || "").replace(/\D/g, ""), content = (await req.text()).trim();
+      if (!ch || !content) return json({ error: "channel and text" }, 400);
+      if (content.length > 2000) return json({ error: "longer than 2000", length: content.length }, 400);
+      // With message: that message of the bot's edited to this text instead.
+      const mid = (url.searchParams.get("message") || "").replace(/\D/g, "");
+      const r = await fetch(`https://discord.com/api/v10/channels/${ch}/messages${mid ? `/${mid}` : ""}`, { method: mid ? "PATCH" : "POST", headers: { authorization: `Bot ${env.STREAMLAH_DISCORD_BOT_TOKEN}`, "content-type": "application/json" }, body: JSON.stringify({ content, allowed_mentions: { parse: [] }, flags: 4 }) });
+      const m = await r.json().catch(() => ({}));
+      return r.ok ? json({ ok: true, id: m.id }) : json({ error: r.status, why: m }, 502);
+    }
+    // A role's permissions given (same token): POST /role?name=Moderator&add=create-expressions,manage-expressions; without add, the role and the bot's own roles are shown.
+    // Only the permissions named here can be given. The bot needs Manage Roles, a role above that one, and the permissions it gives (Discord's rule).
+    if (url.pathname === "/role" && req.method === "POST") {
+      if (!allowed(req, env)) return json({ error: "no" }, 403);
+      const BITS = { "create-expressions": 1n << 43n, "manage-expressions": 1n << 30n, "manage-messages": 1n << 13n, "manage-threads": 1n << 34n, "moderate-members": 1n << 40n };
+      const want = (url.searchParams.get("name") || "").trim().toLowerCase(), add = (url.searchParams.get("add") || "").split(",").map((s) => s.trim().toLowerCase()).filter(Boolean);
+      const bad = add.filter((a) => !BITS[a]);
+      if (!want || bad.length) return json({ error: "name, and add of: " + Object.keys(BITS).join(", "), bad }, 400);
+      const call = (path, method = "GET", body) => fetch(`https://discord.com/api/v10${path}`, { method, headers: { authorization: `Bot ${env.STREAMLAH_DISCORD_BOT_TOKEN}`, "content-type": "application/json" }, body: body && JSON.stringify(body) });
+      const plain = (s) => (s || "").toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim();
+      const has = (p) => Object.keys(BITS).filter((k) => (BigInt(p) & BITS[k]) !== 0n);
+      const me = await call("/users/@me").then((r) => r.json()).catch(() => ({}));
+      for (const g of await call("/users/@me/guilds").then((r) => (r.ok ? r.json() : []))) {
+        const roles = await call(`/guilds/${g.id}/roles`).then((r) => (r.ok ? r.json() : []));
+        const role = roles.find((x) => plain(x.name) === plain(want)) || roles.find((x) => plain(x.name).includes(plain(want)));
+        if (!role) continue;
+        const mine = await call(`/guilds/${g.id}/members/${me.id}`).then((r) => r.json()).catch(() => ({}));
+        const botRoles = roles.filter((x) => (mine.roles || []).includes(x.id)).map((x) => ({ name: x.name, position: x.position, admin: (BigInt(x.permissions) & 8n) !== 0n, manageRoles: (BigInt(x.permissions) & (1n << 28n)) !== 0n }));
+        const shown = { server: g.name, role: role.name, position: role.position, has: has(role.permissions), bot: botRoles };
+        if (!add.length) return json(shown);
+        const perms = add.reduce((p, a) => p | BITS[a], BigInt(role.permissions));
+        const r = await call(`/guilds/${g.id}/roles/${role.id}`, "PATCH", { permissions: perms.toString() });
+        const done = await r.json().catch(() => ({}));
+        return r.ok ? json({ ok: true, ...shown, has: has(done.permissions) }) : json({ error: r.status, why: done, ...shown }, 502);
+      }
+      return json({ error: "no such role" }, 404);
+    }
     // A thread or channel read back, oldest first (same token): a bug's conversation, for whoever works on it.
     if (url.pathname === "/read" && req.method === "GET") {
       if (!allowed(req, env)) return json({ error: "no" }, 403);
@@ -204,7 +266,12 @@ export default {
       const info = await call(`/channels/${ch}`).then((r) => r.json()).catch(() => null);
       const r = await call(`/channels/${ch}/messages?limit=100`);
       if (!r.ok) return json({ error: r.status, why: await r.text() }, 502);
-      const messages = (await r.json()).reverse().map((m) => ({ at: m.timestamp, by: m.author?.global_name || m.author?.username, text: m.content, files: (m.attachments || []).map((x) => x.url), embeds: (m.embeds || []).map((e) => [e.title, e.description].filter(Boolean).join(": ")) }));
+      // A forwarded message carries its text and files in message_snapshots; a sticker or a reply is said too, so no message reads blank.
+      const one = (m) => ({ text: m.content, files: (m.attachments || []).map((x) => x.url), embeds: (m.embeds || []).map((e) => [e.title, e.description, e.url, e.image?.url, e.video?.url].filter(Boolean).join(": ")) });
+      const messages = (await r.json()).reverse().map((m) => {
+        const own = one(m), fwd = (m.message_snapshots || []).map((x) => one(x.message || {}));
+        return { at: m.timestamp, by: m.author?.global_name || m.author?.username, ...own, ...(fwd.length && { forwarded: fwd }), ...(m.sticker_items?.length && { stickers: m.sticker_items.map((x) => x.name) }), ...(m.referenced_message && { replyTo: m.referenced_message.content }), ...(m.type && { type: m.type }), ...(!own.text && !own.files.length && !own.embeds.length && !fwd.length && { holds: Object.keys(m).filter((k) => m[k] && (!Array.isArray(m[k]) || m[k].length) && typeof m[k] === "object" && !["author", "mentions", "mention_roles"].includes(k)) }) };
+      });
       // Its text comes only with the Message Content intent (flags 1<<18 or 1<<19): said, so a blank read is understood.
       const app = await call("/applications/@me").then((r) => r.json()).catch(() => null);
       return json({ name: info?.name, app: app && { name: app.name, content: ((app.flags ?? 0) & (3 << 18)) !== 0 }, messages });

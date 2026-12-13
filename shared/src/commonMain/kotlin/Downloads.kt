@@ -325,7 +325,7 @@ class Downloads(private val store: Store, private val platform: Platform, privat
             change(d.id) { it.copy(from = s.name, quality = s.quality) }
             try {
                 // A torrent: the debrid service's link to it, asked for each time (they don't last).
-                val link = store.torrents.forSaving(s)
+                val link = store.torrents.forSaving(s, d.season, d.number)
                 val want = languagesOf[store.prefs.subtitleLang].orEmpty(); val sound = soundsOf(store.prefs).flatMap { languagesOf[languageOf(it) ?: it].orEmpty() }
                 fun of(l: String, codes: List<String>) = codes.any { l.equals(it, true) || l.startsWith("$it-", true) || l.contains(it, true) && it.length > 3 }
                 val stem = fileStem(d.title, d.season, d.number, d.name, d.film)

@@ -17,6 +17,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.key.*
 import androidx.compose.ui.input.pointer.pointerInput
@@ -58,17 +59,34 @@ fun NovelReaderScreen(r: Screen.Novel, nav: Nav) {
         val at = d.episodes.indexOfFirst { it.data == chapter.data }.takeIf { it >= 0 } ?: d.episodes.indexOfFirst { it.number != null && it.number == chapter.number }
         if (at >= 0) { r.chapters = d.episodes; r.index = at }
     }
-    var text by remember(chapter.data) { mutableStateOf<List<Passage>?>(null) }
+    var raw by remember(chapter.data) { mutableStateOf<List<Passage>?>(null) }
     var error by remember(chapter.data) { mutableStateOf<String?>(null) }
     var attempt by remember { mutableIntStateOf(0) }
     val next = r.chapters.getOrNull(r.index + 1); val before = r.chapters.getOrNull(r.index - 1)
     LaunchedEffect(chapter.data, attempt) {
         error = null
-        try { text = store.novelChapter(r.title, chapter); store.opened(r.title, chapter) }
+        try { raw = store.novelChapter(r.title, chapter); store.opened(r.title, chapter) }
         catch (e: CancellationException) { throw e } catch (t: Throwable) { error = t.message ?: tr("This chapter could not be opened") }
         // The next one ready by the time this one ends.
-        if (text != null && next != null) runCatching { store.novelChapter(r.title, next) }
+        if (raw != null && next != null) runCatching { store.novelChapter(r.title, next) }
     }
+    // Translated, where the person asked: the original shown meanwhile, and where it can't be.
+    val source = store.source(r.title.source)?.lang
+    val into = if (store.prefs.novelTranslate) translateTarget(store.prefs) else null
+    val by = ownAiOf(store.prefs, store.saved.keys)
+    var translated by remember(chapter.data, into, by) { mutableStateOf<List<Passage>?>(null) }
+    var translating by remember(chapter.data, into, by) { mutableStateOf(false) }
+    LaunchedEffect(raw, into, by) {
+        val got = raw ?: return@LaunchedEffect
+        if (into == null) return@LaunchedEffect
+        translating = true
+        translated = try { translateChapter(store.platform, r.title.key + "|" + chapter.data, got, into, source) } catch (e: CancellationException) { throw e } catch (_: Throwable) { null }
+        translating = false
+        if (translated == null) store.notice = tr("This chapter couldn't be translated")
+        // The next one translated too, by the time this one ends.
+        else if (next != null) runCatching { translateChapter(store.platform, r.title.key + "|" + next.data, store.novelChapter(r.title, next), into, source) }
+    }
+    val text = if (into != null) translated ?: raw else raw
     var shown by remember { mutableStateOf(true) }
     var panel by remember { mutableStateOf(false) }
     // Read aloud: the passage and sentence being said, and the word where the voice tells it. A chapter gone to is read from its top.
@@ -102,7 +120,8 @@ fun NovelReaderScreen(r: Screen.Novel, nav: Nav) {
         if (item != null && item.offset < h * .08f && item.offset + item.size > h * .45f) return
         list.animateScrollToItem(i + 1); list.animateScrollBy(-h * .2f)
     }
-    val lang = store.source(r.title.source)?.lang
+    // Read aloud in the language it is shown in.
+    val lang = if (into != null && translated != null) into else source
     LaunchedEffect(aloud, chapter.data, count, restart) {
         val v = voice ?: return@LaunchedEffect
         val all = text ?: return@LaunchedEffect
@@ -171,7 +190,19 @@ fun NovelReaderScreen(r: Screen.Novel, nav: Nav) {
     LaunchedEffect(Unit) { focus.take() }
     val scope = rememberCoroutineScope()
     fun by(screens: Float) = scope.launch { list.animateScrollBy(screens * (list.layoutInfo.viewportEndOffset - list.layoutInfo.viewportStartOffset) * .85f) }
+    // A remote's way onto the bars: OK shows them with the focus on them, its arrows going from key to key and OK pressing one;
+    // Back hides them, and the arrows scroll again.
+    var topIn by remember { mutableStateOf(false) }; var bottomIn by remember { mutableStateOf(false) }
+    val barFirst = remember { FocusRequester() }
+    var toBar by remember { mutableIntStateOf(0) }
+    LaunchedEffect(toBar) { if (toBar > 0 && shown) barFirst.take() }
+    LaunchedEffect(shown) { if (!shown && store.platform.keyed) focus.take() }
     Box(Modifier.fillMaxSize().background(paper).focusRequester(focus).focusable().onPreviewKeyEvent { k ->
+        if (shown && (topIn || bottomIn)) {
+            if (k.key != Key.Back && k.key != Key.Escape) return@onPreviewKeyEvent false
+            if (k.type == KeyEventType.KeyDown) { shown = false; panel = false }
+            return@onPreviewKeyEvent true
+        }
         // Volume keys scroll a screen where the person asked: down onward, up back (or the other way round).
         if ((k.key == Key.VolumeUp || k.key == Key.VolumeDown) && p.bookVolumeKeys && store.platform.volumeKeys) {
             if (k.type == KeyEventType.KeyDown) by(if ((k.key == Key.VolumeDown) != p.bookVolumeInverted) 1f else -1f)
@@ -179,7 +210,7 @@ fun NovelReaderScreen(r: Screen.Novel, nav: Nav) {
         }
         if (k.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
         when {
-            k.isOk -> { shown = !shown; if (!shown) panel = false; true }
+            k.isOk -> { shown = !shown; if (!shown) panel = false; if (shown && store.platform.keyed) toBar++; true }
             panel || shown -> false
             k.key == Key.DirectionDown || k.key == Key.PageDown || k.key == Key.Spacebar -> { by(1f); true }
             k.key == Key.DirectionUp || k.key == Key.PageUp -> { by(-1f); true }
@@ -257,10 +288,10 @@ fun NovelReaderScreen(r: Screen.Novel, nav: Nav) {
             PlayerKey(Icons.close, tr("Stop reading aloud"), 44, Color.White) { aloud = false; spot = null; word = null }
         }
         if (shown) {
-            Row(Modifier.fillMaxWidth().background(Color(0xE6000000)).clearOfTop().padding(horizontal = 16.dp, vertical = 10.dp), Arrangement.spacedBy(14.dp), Alignment.CenterVertically) {
+            Row(Modifier.fillMaxWidth().onFocusChanged { topIn = it.hasFocus }.background(Color(0xE6000000)).clearOfTop().padding(horizontal = 16.dp, vertical = 10.dp), Arrangement.spacedBy(14.dp), Alignment.CenterVertically) {
                 BackKey(nav)
                 // The chapter's name opens the list of them, to go to any.
-                Row(Modifier.weight(1f, fill = false).pressable(10.dp) {
+                Row(Modifier.weight(1f, fill = false).focusRequester(barFirst).pressable(10.dp) {
                     nav.sheet = Sheet(tr("Chapters"), null, r.chapters.mapIndexed { i, c -> c.label to { go(i) } }, r.index)
                 }.padding(horizontal = 6.dp, vertical = 2.dp), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
                     Column(Modifier.weight(1f, fill = false)) {
@@ -270,7 +301,7 @@ fun NovelReaderScreen(r: Screen.Novel, nav: Nav) {
                     if (r.chapters.size > 1) Icon(Icons.down, 18.dp, Color.White.copy(alpha = .7f))
                 }
             }
-            Column(Modifier.align(Alignment.BottomCenter).fillMaxWidth().background(Color(0xE6000000)).navigationBarsPadding().padding(horizontal = 16.dp, vertical = 10.dp), Arrangement.spacedBy(8.dp)) {
+            Column(Modifier.align(Alignment.BottomCenter).fillMaxWidth().onFocusChanged { bottomIn = it.hasFocus }.background(Color(0xE6000000)).navigationBarsPadding().padding(horizontal = 16.dp, vertical = 10.dp), Arrangement.spacedBy(8.dp)) {
                 if (panel) Box(Modifier.fillMaxWidth(), Alignment.Center) { Box(Modifier.widthIn(max = 560.dp)) { Looks(nav, lang, auto, { auto = it; if (it) { panel = false; shown = false } }) { if (aloud) restart++ } } }
                 Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(10.dp), Alignment.CenterVertically) {
                     PlayerKey(Icons.previous, tr("Chapter before"), 40, if (before != null) Color.White else Color.White.copy(alpha = .3f)) { go(r.index - 1) }
@@ -280,6 +311,7 @@ fun NovelReaderScreen(r: Screen.Novel, nav: Nav) {
                     Box(Modifier.pressable(18.dp) { panel = !panel }.background(Color.White.copy(alpha = if (panel) .3f else .14f), RoundedCornerShape(18.dp)).padding(horizontal = 14.dp, vertical = 8.dp)) {
                         Txt(tr("Text"), type.small.copy(color = Color.White))
                     }
+                    PlayerKey(PlayerIcons.translate, if (translating) tr("Translating…") else tr("Translate"), 40, if (into != null) Ink.pandan else Color.White) { turnTranslate(store, nav, false) }
                     PlayerKey(Icons.next, tr("Next chapter"), 40, if (next != null) Color.White else Color.White.copy(alpha = .3f)) { go(r.index + 1) }
                 }
             }
