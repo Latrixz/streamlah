@@ -32,7 +32,6 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with: { go-version: "1.27.4", cache: false }
       - uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
-        with: { cache-read-only: true }
       - name: TorrServer (torrserver/, GPL-3.0)
         run: |
           yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;27.0.12077973" >/dev/null
@@ -48,7 +47,13 @@ jobs:
           { printf '%s\n' "$KEYSTORE" | grep -v '^storeFile='; echo "storeFile=$RUNNER_TEMP/release.jks"; } > keystore.properties
           [ -z "$TRACKERS" ] || printf '%s' "$TRACKERS" > trackers.local.json
       - name: Build
-        run: ./gradlew --no-daemon -q -Pkotlin.incremental=false :androidApp:assembleRelease
+        # Maven Central can turn GitHub's machines away for a while (429): tried again, what came down kept.
+        run: |
+          for i in 1 2 3; do
+            ./gradlew --no-daemon -q -Pkotlin.incremental=false :androidApp:assembleRelease && exit 0
+            echo "try $i failed"; sleep $((i * 90))
+          done
+          exit 1
       - name: Name them
         env: { V: "${{ inputs.version }}" }
         run: |
