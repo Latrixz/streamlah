@@ -1,0 +1,63 @@
+# The Android APKs of a release, built here from the public source and attested (issue 13): anyone can check that a
+# downloaded APK came from this workflow at that commit, with
+#   gh attestation verify streamlah-android-arm64-v8a-v<version>.apk -R Latrixz/streamlah
+# Started by tools/publish-release.sh (gh workflow run android.yml -f version=… -f commit=…), which takes its APKs into the
+# release. Secrets: STREAMLAH_JKS (the release key, base64), STREAMLAH_KEYSTORE (keystore.properties without storeFile),
+# STREAMLAH_TRACKERS (trackers.local.json).
+name: Android
+run-name: Android ${{ inputs.version }}
+on:
+  workflow_dispatch:
+    inputs:
+      version: { description: "The version, as AppVersion.kt says it (1.0.1)", required: true }
+      commit: { description: "The commit to build (main's, by default)", required: false }
+permissions:
+  contents: read
+  id-token: write
+  attestations: write
+jobs:
+  apk:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { ref: "${{ inputs.commit || github.sha }}", persist-credentials: false }
+      - name: The version is the commit's
+        env: { WANT: "${{ inputs.version }}" }
+        run: |
+          V=$(sed -n 's/.*APP_VERSION = "\([^"]*\)".*/\1/p' shared/src/commonMain/kotlin/AppVersion.kt)
+          [ "$V" = "$WANT" ] || { echo "AppVersion.kt says $V, not $WANT" >&2; exit 1; }
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with: { distribution: zulu, java-version: "21" }
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with: { go-version: "1.27.4", cache: false }
+      - uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
+        with: { cache-read-only: true }
+      - name: TorrServer (torrserver/, GPL-3.0)
+        run: |
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;27.0.12077973" >/dev/null
+          ANDROID_NDK_HOME="$ANDROID_HOME/ndk/27.0.12077973" sh tools/torrserver.sh
+      - name: Keys
+        env:
+          JKS: ${{ secrets.STREAMLAH_JKS }}
+          KEYSTORE: ${{ secrets.STREAMLAH_KEYSTORE }}
+          TRACKERS: ${{ secrets.STREAMLAH_TRACKERS }}
+        run: |
+          [ -n "$JKS" ] && [ -n "$KEYSTORE" ] || { echo "STREAMLAH_JKS and STREAMLAH_KEYSTORE must be set" >&2; exit 1; }
+          printf '%s' "$JKS" | base64 -d > "$RUNNER_TEMP/release.jks"
+          { printf '%s\n' "$KEYSTORE" | grep -v '^storeFile='; echo "storeFile=$RUNNER_TEMP/release.jks"; } > keystore.properties
+          [ -z "$TRACKERS" ] || printf '%s' "$TRACKERS" > trackers.local.json
+      - name: Build
+        run: ./gradlew --no-daemon -q -Pkotlin.incremental=false :androidApp:assembleRelease
+      - name: Name them
+        env: { V: "${{ inputs.version }}" }
+        run: |
+          mkdir out; A=androidApp/build/outputs/apk/release
+          cp $A/androidApp-arm64-v8a-release.apk "out/streamlah-android-arm64-v8a-v$V.apk"
+          cp $A/androidApp-armeabi-v7a-release.apk "out/streamlah-android-armeabi-v7a-v$V.apk"
+          rm -f keystore.properties trackers.local.json "$RUNNER_TEMP/release.jks"
+          cd out && sha256sum *.apk
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with: { subject-path: "out/*.apk" }
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with: { name: apks, path: out/*.apk, retention-days: 14, if-no-files-found: error }
