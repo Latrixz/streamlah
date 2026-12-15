@@ -43,6 +43,12 @@ internal class IosMpv private constructor(private val h: CPointer<mpv_handle>, p
     private val use = NSRecursiveLock()
     private inline fun <T> held(f: () -> T): T { use.lock(); try { return f() } finally { use.unlock() } }
     override val hwdec get() = if (onChip) "videotoolbox" else "auto-copy"
+    /** The player's video effects: a shader file of mpv's, drawn over each picture on the graphics chip (on the processor, while out of sight, none). */
+    override fun shader(glsl: String?) {
+        if (glsl == null) { set("glsl-shaders", ""); return }
+        val path = NSTemporaryDirectory().toPath() / "streamlah-effects-${glsl.hashCode().toUInt()}.glsl"
+        runCatching { if (!FileSystem.SYSTEM.exists(path)) FileSystem.SYSTEM.write(path) { writeUtf8(glsl) }; set("glsl-shaders", path.toString()) }
+    }
 
     private fun make(chip: Boolean): Boolean = memScoped {
         val out = alloc<CPointerVar<mpv_render_context>>()

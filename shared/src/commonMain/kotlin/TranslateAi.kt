@@ -23,12 +23,28 @@ import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonArray
 
 /** A person's own AI, asked the way OpenAI's is (Ollama, LM Studio, DeepSeek, OpenRouter, OpenAI…): where, which model, and its key (none for one on their own computer). */
-data class OwnAi(val address: String, val model: String, val key: String)
+data class OwnAi(val address: String, val model: String, val key: String, val style: AiStyle = AiStyle.Natural, val told: String = "")
+
+/** As much of the person's own instructions as is told ([Prefs.aiPrompt]). */
+const val AI_PROMPT_MOST = 1000
+
+/** How the person's own AI writes a translation ([Prefs.aiStyle]): what it is told, and how freely ([temperature]). Google has one way only. */
+enum class AiStyle(val key: String, val word: String, val about: String, val told: String, val temperature: Double) {
+    Natural("", "Natural", "Smooth, as people speak",
+        "Keep it natural, as people speak, and about as short as the original.", 0.2),
+    Literal("literal", "Literal", "Close to the original's words and order",
+        "Keep as close as you can to the original: word for word, in its order, its idioms translated as they are said rather than by what they mean, while still grammatical.", 0.1),
+    Literary("literary", "Literary", "Rich and expressive, as a novel is written",
+        "Write it as a published novel's translation: rich, expressive and vivid, the characters' voices, feelings and idioms kept, honorifics and terms of a genre (cultivation, ranks, titles) as its readers know them.", 0.5);
+    val label get() = tr(word)
+    val note get() = tr(about)
+    companion object { fun of(key: String) = entries.firstOrNull { it.key == key } ?: Natural }
+}
 
 /** The person's own AI, where they chose it to translate and said where it is; else null, and Google translates. Set by the [Store]. */
 var ownAi: () -> OwnAi? = { null }
 
-fun ownAiOf(p: Prefs, k: Keys) = if (p.translator == "ai" && k.aiAddress.isNotBlank() && k.aiModel.isNotBlank()) OwnAi(k.aiAddress.trim(), k.aiModel.trim(), k.aiKey.trim()) else null
+fun ownAiOf(p: Prefs, k: Keys) = if (p.translator == "ai" && k.aiAddress.isNotBlank() && k.aiModel.isNotBlank()) OwnAi(k.aiAddress.trim(), k.aiModel.trim(), k.aiKey.trim(), AiStyle.of(p.aiStyle), p.aiPrompt.trim().take(AI_PROMPT_MOST)) else null
 
 /** Where it is asked: an address as it is given (a server's, "…/v1", the whole "…/chat/completions") to the one that translates. */
 internal fun aiUrl(address: String): String {
@@ -48,7 +64,7 @@ internal fun aiNearby(address: String): Boolean {
 }
 
 /** A language as an AI is told it: its English name and code. */
-internal fun aiLanguage(code: String) = when (code) { "zh" -> "Simplified Chinese (zh-CN)"; "zh-Hant" -> "Traditional Chinese (zh-TW)"; "fil" -> "Filipino (fil)"; "ms" -> "Malay (ms)"; "id" -> "Indonesian (id)"; else -> "${languageNamed(code)} ($code)" }
+internal fun aiLanguage(code: String) = when (code) { "zh" -> "Simplified Chinese (zh-CN)"; "zh-Hant" -> "Traditional Chinese (zh-TW)"; "fil" -> "Filipino (fil)"; "ms" -> "Malay (ms)"; "id" -> "Indonesian (id)"; else -> "${tongueOf(code)?.english ?: languageNamed(code)} ($code)" }
 
 private val aiJson = Json { ignoreUnknownKeys = true; isLenient = true }
 
@@ -58,11 +74,13 @@ internal fun aiAsk(ai: OwnAi, texts: List<String>, to: String, from: String?): S
     val system = "You translate for a reading and watching app: manga speech balloons, subtitles and novel paragraphs. " +
         "The user sends a JSON array of strings. Translate each one " + (fromName?.let { "from $it " } ?: "") + "into ${aiLanguage(to)}. " +
         "Answer with only a JSON array of exactly ${texts.size} strings, in the same order, each the translation of the string in its place: no notes, no explanations, no code fences. " +
-        "Keep names as they are. Keep it natural, as people speak, and about as short as the original. A string with nothing to translate comes back as it was." +
+        "Keep names as they are. " + ai.style.told + " A string with nothing to translate comes back as it was." +
+        // The person's own words, followed so far as the answer stays a list of as many.
+        (if (ai.told.isNotBlank()) " The reader also asks this of the translation; follow it, but always answer with the JSON array as said: ${ai.told.replace('\n', ' ').trim()}" else "") +
         // Qwen 3 thinks aloud first unless told not to: slow, and nothing to do with a translation.
         (if ("qwen3" in ai.model.lowercase()) " /no_think" else "")
     return buildJsonObject {
-        put("model", ai.model); put("temperature", 0.2); put("stream", false)
+        put("model", ai.model); put("temperature", ai.style.temperature); put("stream", false)
         putJsonArray("messages") {
             addJsonObject { put("role", "system"); put("content", system) }
             addJsonObject { put("role", "user"); put("content", buildJsonArray { texts.forEach { add(it) } }.toString()) }

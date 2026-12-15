@@ -109,7 +109,7 @@ class AiringTest {
     /** Home's new parts go after the ones they follow, for one who put Home in order before they were there: not at the end, under the source's rows. */
     @Test fun newHomePartsComeInPlace() {
         val old = Prefs(homeRows = listOf(HomePart.Watching, HomePart.Friends, HomePart.Live, HomePart.Categories, HomePart.Rows))
-        assertEquals(listOf(HomePart.Banner, HomePart.Watching, HomePart.JustOut, HomePart.Coming, HomePart.Friends, HomePart.Live, HomePart.Categories, HomePart.Rows), old.homeOrder())
+        assertEquals(listOf(HomePart.Banner, HomePart.Watching, HomePart.JustOut, HomePart.Coming, HomePart.ForYou, HomePart.Because, HomePart.Friends, HomePart.Live, HomePart.Categories, HomePart.Rows), old.homeOrder())
         assertEquals(HomePart.entries, Prefs().homeOrder())
     }
 }

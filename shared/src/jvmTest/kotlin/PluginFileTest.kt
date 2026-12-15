@@ -57,7 +57,11 @@ class PluginFileTest {
         File(s.saved.installed.single().path).delete(); fetched.clear(); reachable = false
         val again = store(); again.start().join()
         val t = Title("A show", "t", again.sources[0].id)
+        // Fetched once a try: one that couldn't be fetched (offline) is fetched again at Try again (0127fa21).
         repeat(2) { assertFails { again.links(t, "d1") } }
-        assertEquals(1, fetched.size)
+        assertEquals(2, fetched.size)
+        // Fetched, it is not fetched again in this run, whether or not it then loads.
+        reachable = true; runCatching { again.links(t, "d1") }; val was = fetched.size; runCatching { again.links(t, "d1") }
+        assertEquals(was, fetched.size)
     }
 }

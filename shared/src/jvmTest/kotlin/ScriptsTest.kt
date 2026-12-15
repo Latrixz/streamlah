@@ -73,15 +73,15 @@ class ScriptsTest {
         val l = parseNuvio("https://h/manifest.json", """{"scrapers":[{"id":"a","name":"A","filename":"a.js","supportedTypes":["movie","series"]},{"id":"b","name":"B","filename":"b.js","supportedTypes":["tv"]}]}""")!!
         assertEquals(listOf(true, false), l.scrapers.map { it.series }); assertEquals(listOf("movie", "tv"), l.scrapers[0].types)
     }
-    /** Real lists, only with LIVE (NUVIO_ONLY=a,b for some of them, NUVIO_LOG=1 for what they said, NUVIO_TMDB for a key): what each scraper makes of one film and one episode. */
+    /** Real lists, only with LIVE (NUVIO_ONLY=a,b for some of them, NUVIO_LOG=1 for what they said, NUVIO_TMDB for a key, NUVIO_FILM for another film by its TMDB number): what each scraper makes of one film and one episode. */
     @Test fun real() = runBlocking {
         val url = System.getenv("LIVE_NUVIO") ?: return@runBlocking
         val http = OkHttpClient(); fun get(u: String) = http.newCall(okhttp3.Request.Builder().url(u).build()).execute().use { if (it.isSuccessful) it.body.string() else "" }
         val list = parseNuvio(url, get(url))!!; val room = kotlinx.coroutines.sync.Semaphore(8); val s = Scripts(http)
-        coroutineScope { for (x in list.scrapers.filter { it.enabled && "movie" in it.types && (System.getenv("NUVIO_ONLY")?.split(",")?.contains(it.id) ?: true) }) launch(Dispatchers.IO) { room.acquire(); try {
+        coroutineScope { for (x in list.scrapers.filter { (it.enabled || System.getenv("NUVIO_ONLY") != null) && "movie" in it.types && (System.getenv("NUVIO_ONLY")?.split(",")?.let { o -> it.id in o || "all" in o } ?: true) }) launch(Dispatchers.IO) { room.acquire(); try {
             val t = System.currentTimeMillis(); val code = get(scraperAddress(url, x.file))
             val spy = if (System.getenv("NUVIO_LOG") != null) code + "\n;(function(){var L=[];var w=function(){L.push([].map.call(arguments,function(a){return typeof a==='object'?JSON.stringify(a):String(a)}).join(' '))};console.log=console.info=console.warn=console.error=console.debug=w;var m=(module.exports&&module.exports.getStreams)?module.exports:globalThis;var g=m.getStreams;m.getStreams=async function(){try{var r=await g.apply(null,arguments)}catch(e){L.push('THROW '+e)};return [{url:'LOG',log:L.join('\\n').slice(0,2500)}]}})();" else code
-            val r = if (code.isEmpty()) "{\"error\":\"no file\"}" else s.nuvio(poly, spy, x.id, "{}", System.getenv("NUVIO_TMDB") ?: "", nuvioCall("27205", "movie", null, null), 60_000)
+            val r = if (code.isEmpty()) "{\"error\":\"no file\"}" else s.nuvio(poly, spy, x.id, "{}", System.getenv("NUVIO_TMDB") ?: "", nuvioCall(System.getenv("NUVIO_FILM") ?: "27205", "movie", null, null), 60_000)
             val n = parseNuvioStreams(r, x.name); println("NUVIO ${x.id} ${(System.currentTimeMillis() - t) / 1000}s ${n.size} ${n.map { it.quality }.distinct()} " + if (n.isEmpty()) r.take(if (System.getenv("NUVIO_LOG") != null) 3000 else 90) else n[0].url.take(60))
         } finally { room.release() } } }
     }

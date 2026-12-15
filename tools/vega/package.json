@@ -1,0 +1,13 @@
+{
+  "name": "streamlah-vega-env",
+  "private": true,
+  "description": "What Vega's providers are written against, bundled by build.sh into shared/src/commonMain/composeResources/files/vega.js (and vega-tidy.js, run as one is installed)",
+  "license": "GPL-3.0",
+  "dependencies": {
+    "cheerio": "1.0.0",
+    "acorn": "8.14.0"
+  },
+  "devDependencies": {
+    "esbuild": "0.24.2"
+  }
+}

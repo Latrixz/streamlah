@@ -127,6 +127,14 @@ class TrackersTest {
         assertEquals(emptyList(), behindTracker(chapters, emptyMap(), 0, true))
         assertEquals(emptyList(), behindTracker(listOf(e(1, 1), e(1, 2)), emptyMap(), 5, false))
         assertEquals(listOf(e(1, 1)), behindTracker(listOf(e(1, 1), e(2, 1)), emptyMap(), 1, false))
+        // A source that numbers none (Weeb Central): by their names, the half ones below its place too.
+        fun c(name: String) = Episode(name, null, null, "d$name", null, null, null)
+        val named = listOf(c("Chapter 1"), c("Chapter 98.5"), c("Ch. 102"), c("Chapter 102.5"), c("Chapter 112"), c("Extra"))
+        assertEquals(named.take(3), behindTracker(named, emptyMap(), 102, true))
+        assertEquals(112.5, MangaParts.numberIn("Vol. 12 Chapter 112.5: The sea")); assertEquals(45.0, MangaParts.numberIn("45 - Beach")); assertNull(MangaParts.numberIn("Extra"))
+        // Read so off the source's chapters, whose -1 says it has no number.
+        val d = MangaParts.details(Title("Grand Blue", "/m", "mihon/wc", type = MangaParts.KIND), Json.parseToJsonElement("""{"manga":{"title":"Grand Blue"},"chapters":[{"url":"/b","name":"Chapter 2","number":-1},{"url":"/a","name":"Chapter 1.5","number":-1}]}""").jsonObject, Source("Weeb Central", "mihon"))
+        assertEquals(listOf(null, 2), d.episodes.map { it.number })
     }
     @Test fun simkl() = runBlocking<Unit> {
         val n = net(); val t = made(n, Tracker.Simkl, Tracker.AniList)

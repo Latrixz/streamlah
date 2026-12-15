@@ -40,10 +40,14 @@ private val pictureBytes = HashMap<Int, ByteArray>()
 
 /** A profile's picture: its own where it has one, in the frame it wears. [moving]: its frame moves (one's own on Home and its page, or the one speaking); [own]: it is the person's own, which moves with light graphics too. */
 @Composable
-fun Avatar(p: Profile, size: Dp, locked: Boolean = false, moving: Boolean = false, own: Boolean = false, grand: Boolean = false) {
-    val look = LocalStore.current.saved.looks[p.id]
+fun Avatar(p: Profile, size: Dp, locked: Boolean = false, moving: Boolean = false, own: Boolean = false, grand: Boolean = false, plain: Boolean = false) {
+    val look = if (plain) null else LocalStore.current.saved.looks[p.id]
     Avatar(p.avatar, size, locked, p.photo, look?.shownFrame, look?.shownPicture, moving, own, grand)
 }
+
+/** A television's corner shows the profile's own picture without its frame, as before frames came: drawn on every frame of
+ * a screen a TV repaints whole, a frame was much of what each press cost there. Its frame is on its page. */
+val Store.plainCorner get() = platform.isTv
 
 /** A profile's picture, with rounded corners: [photo], the person's own, in place of the one numbered [n].
  * In a [frame], or as a moving [picture], it is round and a little smaller, so the frame's ring fits in [size]. */
@@ -271,6 +275,7 @@ fun EditProfile(id: String?, nav: Nav) {
     var newPin by remember { mutableStateOf<String?>(null) }
     var pinned by remember { mutableStateOf(old?.locked == true) }
     var password by remember { mutableStateOf(old?.password == true) }
+    var lockAgain by remember { mutableStateOf(old?.lockAgain ?: 0) }
     var choosing by remember { mutableStateOf(false) }
     var choosingWord by remember { mutableStateOf(false) }
     // A new one shares by itself; one that is, stays as it is until another way is picked.
@@ -283,7 +288,7 @@ fun EditProfile(id: String?, nav: Nav) {
     DisposableEffect(Unit) { onDispose { nav.peek = null } }
     val dark = androidx.compose.foundation.isSystemInDarkTheme()
     val edge = if (wide) 28.dp else 20.dp
-    fun save() { store.saveProfile(old, name.text.toString().trim().take(24), avatar, room, accent, newPin, pinned, password, kits, photo); nav.pop() }
+    fun save() { store.saveProfile(old, name.text.toString().trim().take(24), avatar, room, accent, newPin, pinned, password, kits, photo, lockAgain); nav.pop() }
     BoxWithConstraints(Modifier.fillMaxSize().ground(), Alignment.TopCenter) {
         // As many as fit, each as large as fills the row from edge to edge.
         val across = minOf(maxWidth, 780.dp) - edge * 2 + 16.dp
@@ -319,7 +324,15 @@ fun EditProfile(id: String?, nav: Nav) {
                         Button(tr("Change PIN"), modifier = Modifier.focusRequester(pinButton)) { choosing = true }
                         Button(tr("Use a password instead")) { choosingWord = true }
                     }
-                    if (pinned) Button(tr("Remove lock")) { pinned = false; password = false; newPin = null; pinButton.requestFocus() }
+                    if (pinned) Button(tr("Remove lock")) { pinned = false; password = false; newPin = null; lockAgain = 0; pinButton.requestFocus() }
+                }
+                // Asked again when the app is come back to, not only as it starts: off unless chosen, as it would be asked often.
+                if (pinned) {
+                    Txt(tr("Lock again when I leave the app"), type.label, Modifier.padding(top = 10.dp))
+                    Txt(tr("Asked again when you come back to the app after this long"), type.small, maxLines = 3)
+                    FlowRow(Modifier.padding(top = 4.dp).focusGroup(), Arrangement.spacedBy(10.dp), Arrangement.spacedBy(10.dp)) {
+                        for (m in lockAgainChoices) Chip(if (m == 0) tr("Never") else tr("After {1} minutes", m), lockAgain == m) { lockAgain = m }
+                    }
                 }
             } }
             item { Column(Modifier.padding(top = 14.dp), Arrangement.spacedBy(8.dp)) {

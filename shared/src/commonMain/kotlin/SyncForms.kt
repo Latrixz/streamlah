@@ -85,7 +85,7 @@ fun marksForm(url: String, provider: String, marks: Map<String, Float>, now: Lon
 }.takeIf { it.toString().length < 15_000 }
 fun form(p: Profile): JsonObject = buildJsonObject {
     put("id", p.id); put("name", p.name); put("avatar", p.avatar); p.pin?.let { put("pin", it) }; put("createdAt", p.createdAt); put("updatedAt", p.updatedAt)
-    if (p.room != null && p.accent != null || p.password || p.look != null) put("streamlah", buildJsonObject { p.room?.let { put("room", it.name) }; p.accent?.let { put("accent", it.name) }; if (p.password) put("password", true); p.look?.let { put("look", it) } })
+    if (p.room != null && p.accent != null || p.password || p.look != null || p.pin != null) put("streamlah", buildJsonObject { p.room?.let { put("room", it.name) }; p.accent?.let { put("accent", it.name) }; if (p.password) put("password", true); p.look?.let { put("look", it) }; if (p.pin != null) put("again", p.lockAgain) })
 }
 
 private fun title(o: JsonObject, names: SourceNames): Title? = names.source(o.text("provider"))?.let { s -> Title(o.text("title") ?: return null, o.text("url") ?: return null, s.id, o.text("posterUrl")?.ifEmpty { null }, null, typeOf(o.text("contentType") ?: o.text("type"))) }
@@ -121,6 +121,8 @@ fun profile(o: JsonObject, old: Profile?): Profile? {
         // The rest of its look (a look code); a version before it says none, and this one's stays.
         look = look?.text("look")?.takeIf { LookCode.read(it) != null } ?: old?.look,
         ownExtensions = old?.ownExtensions == true,
+        // When it locks again; a version before it says nothing, and this one's stays. Without a lock, never.
+        lockAgain = if (o.text("pin") == null) 0 else look?.long("again")?.toInt()?.takeIf { it in lockAgainChoices } ?: old?.lockAgain ?: 0,
         // Its own picture goes apart ([photoKey]).
         photo = old?.photo,
     )

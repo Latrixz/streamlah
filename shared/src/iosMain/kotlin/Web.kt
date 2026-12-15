@@ -28,7 +28,7 @@ internal class IosPage : WebPage {
         override fun webView(webView: WKWebView, decidePolicyForNavigationAction: WKNavigationAction, decisionHandler: (WKNavigationActionPolicy) -> Unit) {
             val u = decidePolicyForNavigationAction.request.URL?.absoluteString.orEmpty()
             onGo?.invoke(u)
-            val stop = stopAt?.let { under(u, it) } == true || !(u.startsWith("http") || u.startsWith("about:") || u.startsWith("blob:") || u.startsWith("data:"))
+            val stop = stopAt?.let { under(u, it) } == true || !(u.startsWith("http") || u.startsWith("about:") || u.startsWith("blob:") || u.startsWith("data:") || u.startsWith(PAGE_SCHEME + ":"))
             decisionHandler(if (stop) WKNavigationActionPolicy.WKNavigationActionPolicyCancel else WKNavigationActionPolicy.WKNavigationActionPolicyAllow)
         }
         override fun webViewWebContentProcessDidTerminate(webView: WKWebView) { onShut?.invoke() }
@@ -39,6 +39,7 @@ internal class IosPage : WebPage {
         val c = WKWebViewConfiguration().apply {
             allowsInlineMediaPlayback = true; mediaTypesRequiringUserActionForPlayback = WKAudiovisualMediaTypeAll
             userContentController.addScriptMessageHandler(told, "sl")
+            setURLSchemeHandler(pageScheme, PAGE_SCHEME)
             userContentController.addUserScript(WKUserScript(watchScript("webkit.messageHandlers.sl.postMessage([u, m]);"), WKUserScriptInjectionTime.WKUserScriptInjectionTimeAtDocumentStart, false))
         }
         view = WKWebView(CGRectMake(0.0, 0.0, 390.0, 760.0), c).apply { navigationDelegate = goes; alpha = .01 }
@@ -57,11 +58,20 @@ internal class IosPage : WebPage {
     override suspend fun agent() = eval("navigator.userAgent")?.trim('"')?.replace("\\/", "/") ?: AGENT
     override fun agent(name: String) { view.customUserAgent = name }
     private val shutter = object : NSObject(), UIAdaptivePresentationControllerDelegateProtocol { override fun presentationControllerDidDismiss(presentationController: UIPresentationController) { onShut?.invoke() } }
-    private val doneAction = Action { onShut?.invoke() }
-    override fun show(title: String, inside: Boolean) {
+    // Closed by the person: it goes from the screen at once, whatever waits on it is told.
+    private val doneAction = Action { shown?.dismissViewControllerAnimated(true, null); shown = null; onShut?.invoke() }
+    override fun show(title: String, inside: Boolean) = present(title, false)
+    override fun showWhole(title: String) = present(title, true)
+    private fun present(title: String, whole: Boolean) {
         view.removeFromSuperview(); view.alpha = 1.0
         val c = UIViewController().apply { setTitle(title); setView(this@IosPage.view); navigationItem.rightBarButtonItem = UIBarButtonItem(UIBarButtonSystemItem.UIBarButtonSystemItemClose, doneAction, NSSelectorFromString("go")) }
-        val n = UINavigationController(c); n.presentationController?.delegate = shutter
+        val n = UINavigationController(c)
+        // A game's: the whole screen, not a sheet a swipe down would close mid-game. Before its presentation controller is
+        // asked for, which settles how it is shown.
+        if (whole) n.modalPresentationStyle = UIModalPresentationFullScreen
+        // Its bar solid, the page below it: a game's own buttons at its top stay clear of the close button.
+        if (whole) n.navigationBar.translucent = false
+        n.presentationController?.delegate = shutter
         shown = n; topController()?.presentViewController(n, true, null)
     }
     override fun close() {
@@ -71,8 +81,70 @@ internal class IosPage : WebPage {
 }
 internal class Action(private val f: () -> Unit) : NSObject() { @ObjCAction fun go() = f() }
 
+/**
+ * Extensions' own pages (a game they unpacked into their files), served to their web views as `streamlah-page://<name>/…`,
+ * as WebKit loads no file's page here: the folder's files, each HTML page with its bridge first, and the bridge's calls
+ * (posted to `__sl`) answered by what the extension says.
+ */
+internal class PageScheme : NSObject(), WKURLSchemeHandlerProtocol {
+    class Served(val folder: String, val bridge: String, val call: suspend (String) -> String)
+    val served = HashMap<String, Served>()
+    /** Tasks WebKit has let go of: never answered after (WebKit would throw). */
+    private val stopped = HashSet<WKURLSchemeTaskProtocol>()
+    private val scope = MainScope()
+
+    @ObjCSignatureOverride
+    override fun webView(webView: WKWebView, startURLSchemeTask: WKURLSchemeTaskProtocol) {
+        val task = startURLSchemeTask
+        val url = task.request.URL ?: return answer(task, null, 400, "", ByteArray(0))
+        val s = served[url.host.orEmpty()] ?: return answer(task, url, 404, "", ByteArray(0))
+        val rest = url.path.orEmpty().removePrefix("/").ifEmpty { "index.html" }
+        if (rest == "__sl") {
+            val body = (task.request.HTTPBody?.toBytes() ?: task.request.HTTPBodyStream?.let(::readAll) ?: ByteArray(0)).decodeToString()
+            scope.launch {
+                val said = try { withContext(Dispatchers.Default) { s.call(body) } } catch (e: CancellationException) { throw e } catch (_: Throwable) { "{}" }
+                answer(task, url, 200, "application/json; charset=utf-8", said.encodeToByteArray())
+            }
+            return
+        }
+        val folder = (NSURL.fileURLWithPath(s.folder).URLByStandardizingPath?.path ?: s.folder).trimEnd('/')
+        val path = NSURL.fileURLWithPath("$folder/$rest").URLByStandardizingPath?.path.orEmpty()
+        val data = if (path.startsWith("$folder/")) NSData.dataWithContentsOfFile(path) else null
+        if (data == null) return answer(task, url, 404, "", ByteArray(0))
+        val type = pageType(path)
+        val bytes = data.toBytes().let { if (type.startsWith("text/html")) withBridge(it.decodeToString(), s.bridge, "/__sl").encodeToByteArray() else it }
+        answer(task, url, 200, type, bytes)
+    }
+    @ObjCSignatureOverride
+    override fun webView(webView: WKWebView, stopURLSchemeTask: WKURLSchemeTaskProtocol) { stopped += stopURLSchemeTask }
+
+    private fun answer(task: WKURLSchemeTaskProtocol, url: NSURL?, code: Int, type: String, bytes: ByteArray) {
+        if (task in stopped) { stopped -= task; return }
+        runCatching {
+            val heads = buildMap<Any?, Any?> { put("Cache-Control", "no-store"); if (type.isNotEmpty()) put("Content-Type", type); put("Content-Length", bytes.size.toString()) }
+            val r = NSHTTPURLResponse(url ?: task.request.URL ?: NSURL(string = "about:blank"), code.toLong(), "HTTP/1.1", heads)
+            task.didReceiveResponse(r)
+            if (bytes.isNotEmpty()) task.didReceiveData(bytes.data())
+            task.didFinish()
+        }
+    }
+    private fun readAll(stream: NSInputStream): ByteArray {
+        val out = ArrayList<Byte>(); val chunk = ByteArray(16384)
+        stream.open()
+        try { while (true) { val n = chunk.usePinned { stream.read(it.addressOf(0).reinterpret(), chunk.size.convert()) }.toInt(); if (n <= 0) break; for (i in 0 until n) out += chunk[i] } } finally { stream.close() }
+        return out.toByteArray()
+    }
+}
+internal val pageScheme = PageScheme()
+internal const val PAGE_SCHEME = "streamlah-page"
+
 internal object IosPages : WebPages {
     override suspend fun open(): WebPage? = IosPage()
+    override fun serve(name: String, folder: String, bridge: String, call: suspend (String) -> String): String? {
+        val key = name.filter { it.isLetterOrDigit() }.lowercase().ifEmpty { return null }
+        pageScheme.served[key] = PageScheme.Served(folder, bridge, call)
+        return "${PAGE_SCHEME}://$key/"
+    }
     override suspend fun forget(site: String) = suspendCancellableCoroutine<Unit> { go ->
         val jar = WKWebsiteDataStore.defaultDataStore().httpCookieStore
         jar.getAllCookies { all -> all.orEmpty().mapNotNull { it as? NSHTTPCookie }.filter { it.domain.removePrefix(".").let { d -> d == site || d.endsWith(".$site") } }.forEach { jar.deleteCookie(it, null) }; go.resume(Unit) }

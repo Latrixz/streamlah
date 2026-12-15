@@ -114,7 +114,7 @@ fun Banner(titles: List<Title>, nav: Nav, edge: Dp, modifier: Modifier = Modifie
         waited.snapTo(0f)
         // Timed by the clock, the bar only shows it: with Android's animations off (power saving, or the developer setting) an
         // animation ends at once, and timed by the bar it turned as soon as each page had come.
-        if (nav.stage && titles.size > 1 && !hidden) { val ms = if (focused.value) 12_000 else 8_000; if (!store.light) launch { waited.animateTo(1f, tween(ms, easing = LinearEasing)) }; delay(ms.toLong()); turn(1) }
+        if (nav.stage && titles.size > 1 && !hidden && !store.light) { val ms = if (focused.value) 12_000 else 8_000; if (!store.light) launch { waited.animateTo(1f, tween(ms, easing = LinearEasing)) }; delay(ms.toLong()); turn(1) }
     }
     // On a phone the picture drifts in a little while it stays; the one going keeps where it had got to.
     val drift = remember { Animatable(1f) }
@@ -189,7 +189,30 @@ fun Banner(titles: List<Title>, nav: Nav, edge: Dp, modifier: Modifier = Modifie
     // The words as it is scrolled away: gone before the picture, going up a little faster than the page.
     val leaving = Modifier.graphicsLayer { val p = away(); alpha = (1f - p * 1.9f).coerceIn(0f, 1f); translationY = -p * by * .18f }
     val tv = store.platform.isTv; val press = if (tv) 46.dp else 34.dp
-    if (wide) Column(modifier.then(keys).fillMaxWidth().height(wideBannerHeight()).then(leaving).padding(start = edge, end = edge, bottom = 14.dp), Arrangement.Bottom, Alignment.CenterHorizontally) {
+    if (wide && store.oldTvBanner) Column(modifier.then(keys).fillMaxWidth().height(wideBannerHeight()).padding(start = edge, end = edge, bottom = 22.dp), Arrangement.Bottom) {
+        // A television's as it was until 0.9.0-beta.13: the name at the start, what it is about under it, Watch and the dots.
+        val story = details?.plot
+        tags[t.key]?.let { BannerTag(it, line(0).padding(bottom = 12.dp)) }
+        Txt(name, type.hero, line(0).fillMaxWidth(.6f), 2)
+        Meta(details?.title ?: t, details?.minutes, line(1).padding(top = 10.dp), details?.rating)
+        // Room for it while it is asked for: the name stays where it is.
+        if (details == null || story != null) Box(line(2).padding(top = 10.dp).fillMaxWidth(.5f).height(44.dp)) { if (story != null) Txt(story, type.body.copy(color = Ink.ivory.copy(alpha = .78f)), maxLines = 2) }
+        Row(Modifier.padding(top = 16.dp), Arrangement.spacedBy(20.dp), Alignment.CenterVertically) {
+            Row(
+                Modifier.drawWithContent {
+                    if (focused.value && store.platform.keyed) drawRoundRect(Ink.ivory, Offset(-6.dp.toPx(), -6.dp.toPx()), Size(size.width + 12.dp.toPx(), size.height + 12.dp.toPx()), CornerRadius(30.dp.toPx()), Stroke(3.dp.toPx()))
+                    drawContent()
+                }.background(Ink.pandan, RoundedCornerShape(24.dp)).height(46.dp).padding(horizontal = 20.dp),
+                Arrangement.spacedBy(9.dp), Alignment.CenterVertically,
+            ) { val read = t.read; Icon(if (read) Icons.book else Icons.play, 18.dp, Ink.on); Txt(if (read) tr("Read") else tr("Watch"), type.label.copy(color = Ink.on)) }
+            // Small dots, the one shown long. No stop for a remote: left and right turn the pages.
+            Row(Modifier.offset(x = (-3).dp)) {
+                for (i in titles.indices) Box(Modifier.semantics { contentDescription = "${i + 1} / ${titles.size}" }.pointerInput(titles) { detectTapGestures { if (i != nav.banner) turn(i - nav.banner.coerceIn(0, titles.size - 1)) } }.padding(horizontal = 3.dp, vertical = 14.dp)) {
+                    Box(Modifier.size(if (i == page) 22.dp else 8.dp, 8.dp).background(if (i == page) Ink.pandan else Ink.ivory.copy(alpha = .4f), RoundedCornerShape(4.dp)))
+                }
+            }
+        }
+    } else if (wide) Column(modifier.then(keys).fillMaxWidth().height(wideBannerHeight()).then(leaving).padding(start = edge, end = edge, bottom = 14.dp), Arrangement.Bottom, Alignment.CenterHorizontally) {
         tags[t.key]?.let { BannerTag(it, line(0).padding(bottom = 12.dp)) }
         // A computer's smaller than a TV's, which is looked at from across the room.
         Evened(name, (if (tv) type.hero else type.hero.copy(fontSize = 34.sp, lineHeight = 37.sp)).copy(textAlign = TextAlign.Center, lineBreak = LineBreak.Heading), line(0).widthIn(max = if (tv) 820.dp else 620.dp).fillMaxWidth())
@@ -261,7 +284,11 @@ fun Banner(titles: List<Title>, nav: Nav, edge: Dp, modifier: Modifier = Modifie
 private fun Evened(text: String, style: androidx.compose.ui.text.TextStyle, modifier: Modifier, lines: Int = 2) = BoxWithConstraints(modifier, contentAlignment = Alignment.TopCenter) {
     val measurer = androidx.compose.ui.text.rememberTextMeasurer()
     val full = constraints.maxWidth
-    val px = remember(text, style, full) {
+    // With light graphics, as wide as it has: Android balances the lines itself (LineBreak.Heading), and the search measured the name
+    // eight to ten times as each page came, on a weak TV's one thread for the screen.
+    val light = LocalStore.current.light
+    val px = remember(text, style, full, light) {
+        if (light) return@remember full
         fun at(w: Int) = measurer.measure(text, style, maxLines = lines, constraints = androidx.compose.ui.unit.Constraints(maxWidth = w))
         val whole = at(full)
         if (whole.lineCount < 2 || whole.hasVisualOverflow) full else {
@@ -272,6 +299,9 @@ private fun Evened(text: String, style: androidx.compose.ui.text.TextStyle, modi
     }
     Txt(text, style, Modifier.width(with(androidx.compose.ui.platform.LocalDensity.current) { px.toDp() }), lines)
 }
+
+/** A television's banner as it was until 0.9.0-beta.13 (BannerBones too), as the owner chose. */
+val Store.oldTvBanner get() = platform.isTv
 
 /** On a phone, with the system's signs above it. */
 @Composable
@@ -285,7 +315,11 @@ private fun wideBannerHeight(): Dp { val store = LocalStore.current; val low = s
 /** Where the banner will be, of its very size: nothing below moves when it comes. */
 @Composable
 fun BannerBones(edge: Dp) {
-    if (LocalWide.current) Column(Modifier.fillMaxWidth().height(wideBannerHeight()).padding(start = edge, end = edge, bottom = 14.dp), Arrangement.Bottom, Alignment.CenterHorizontally) {
+    if (LocalWide.current && LocalStore.current.oldTvBanner) Column(Modifier.fillMaxWidth().height(wideBannerHeight()).padding(start = edge, end = edge, bottom = 22.dp), Arrangement.Bottom) {
+        Bone(Modifier.fillMaxWidth(.42f).height(40.dp)); Spacer(Modifier.height(14.dp)); Bone(Modifier.width(190.dp).height(13.dp)); Spacer(Modifier.height(14.dp))
+        Bone(Modifier.fillMaxWidth(.5f).height(13.dp)); Spacer(Modifier.height(9.dp)); Bone(Modifier.fillMaxWidth(.4f).height(13.dp)); Spacer(Modifier.height(16.dp))
+        Bone(Modifier.size(118.dp, 46.dp), 23.dp)
+    } else if (LocalWide.current) Column(Modifier.fillMaxWidth().height(wideBannerHeight()).padding(start = edge, end = edge, bottom = 14.dp), Arrangement.Bottom, Alignment.CenterHorizontally) {
         Bone(Modifier.fillMaxWidth(.42f).height(40.dp)); Spacer(Modifier.height(14.dp)); Bone(Modifier.width(190.dp).height(13.dp)); Spacer(Modifier.height(18.dp))
         Bone(Modifier.size(110.dp, 34.dp), 17.dp); Spacer(Modifier.height(24.dp)); Bone(Modifier.width(150.dp).height(4.dp), 2.dp); Spacer(Modifier.height(18.dp))
     } else BoxWithConstraints(Modifier.fillMaxWidth()) {

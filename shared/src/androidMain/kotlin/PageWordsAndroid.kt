@@ -54,6 +54,27 @@ internal object PageWordsAndroid {
         process(InputImage.fromBitmap(b, 0)).addOnSuccessListener { c.resume(it) }.addOnFailureListener { c.resumeWithException(it) }
     }
 
+    /**
+     * Languages ML Kit can't read, written in letters other than its Latin, Chinese, Japanese and Korean: Arabic's (a
+     * Team X reader's pages, Discord 2026-12-15), Cyrillic, Thai, India's, and others. Those are read online ([lensWords]).
+     */
+    private val unread = setOf(
+        "ar", "fa", "ur", "ps", "ku", "he", "yi", "ru", "uk", "bg", "sr", "mk", "be", "kk", "ky", "mn", "tg", "th", "lo", "km", "my",
+        "hi", "mr", "ne", "bn", "as", "ta", "te", "kn", "ml", "gu", "pa", "or", "si", "ka", "hy", "el", "am", "bo", "dv",
+    )
+    fun reads(lang: String?) = lang?.lowercase()?.substringBefore('-')?.substringBefore('_') !in unread
+
+    /** Rows [top] to [bottom] of a page as a JPEG, [most] across at most: a slice sent to Google Lens. */
+    @Suppress("DEPRECATION")
+    fun jpeg(path: String, top: Int, bottom: Int, most: Int): ByteArray? = runCatching {
+        val d = BitmapRegionDecoder.newInstance(path, false) ?: return@runCatching null
+        try {
+            val b = d.decodeRegion(Rect(0, top, d.width, min(bottom, d.height)), BitmapFactory.Options()) ?: return@runCatching null
+            val s = if (b.width <= most) b else Bitmap.createScaledBitmap(b, most, max(1, (b.height.toLong() * most / b.width).toInt()), true).also { if (it !== b) b.recycle() }
+            java.io.ByteArrayOutputStream().also { s.compress(Bitmap.CompressFormat.JPEG, 85, it); s.recycle() }.toByteArray()
+        } finally { d.recycle() }
+    }.getOrNull()
+
     /** Joined without spaces where the language writes without them. */
     private fun joined(lines: List<String>, lang: String?) = if (lang?.lowercase()?.substringBefore('-') in setOf("ja", "zh")) lines.joinToString("") else lines.joinToString(" ")
 

@@ -49,11 +49,16 @@ export async function latest() {
   const un = (x) => x.replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&amp;/g, "&");
   const entry = feed.split("<entry>").slice(1).find((e) => e.includes(`href="${url}"`)) || "";
   const html = un(/<content[^>]*>([\s\S]*?)<\/content>/.exec(entry)?.[1] || "");
-  const list = /<ul>([\s\S]*?)<\/ul>/.exec(html)?.[1] || "";
-  const body = "**New**\n" + [...list.matchAll(/<li>([\s\S]*?)<\/li>/g)].map((m) => "- " + un(m[1].replace(/<strong>([\s\S]*?)<\/strong>/g, "**$1**").replace(/<code>([\s\S]*?)<\/code>/g, "`$1`").replace(/<[^>]+>/g, "")).replace(/\s+/g, " ").trim()).join("\n");
+  // The notes whole again, as Markdown (their opening line, New, Fixed and the rest), as the API would give them:
+  // with New alone, Discord's post took that list for its opening line and listed it twice (1.1.0).
+  const md = (x) => un(x.replace(/<strong>([\s\S]*?)<\/strong>/g, "**$1**").replace(/<code>([\s\S]*?)<\/code>/g, "`$1`").replace(/<a [^>]*href="([^"]+)"[^>]*>([\s\S]*?)<\/a>/g, "[$2]($1)").replace(/<[^>]+>/g, "")).replace(/\s+/g, " ").trim();
+  const body = [...html.matchAll(/<(p|ul)[^>]*>([\s\S]*?)<\/\1>/g)].map((m) => m[1] === "p" ? md(m[2])
+    : [...m[2].matchAll(/<li>([\s\S]*?)<\/li>/g)].map((l) => "- " + md(l[1])).join("\n"))
+    .reduce((out, b) => (/^- /.test(b) && /^\*\*[^*]+\*\*$/.test(out.at(-1) || "") ? [...out.slice(0, -1), out.at(-1) + "\n" + b] : [...out, b]), []).join("\n\n");
   const assets = [...new Set([...files.matchAll(/href="\/[^"]+\/releases\/download\/[^/"]+\/([^"]+)"/g)].map((m) => m[1]))]
     .map((name) => ({ name: decodeURIComponent(name), browser_download_url: `${PAGE}/releases/download/${tag}/${name}` }));
-  return { tag_name: decodeURIComponent(tag), html_url: url, body, assets };
+  const published_at = /<updated>([^<]+)<\/updated>/.exec(entry)?.[1];
+  return { tag_name: decodeURIComponent(tag), html_url: url, body, assets, published_at };
 }
 export const fileOf = (rel, re) => rel?.assets?.find((a) => re.test(a.name))?.browser_download_url;
 

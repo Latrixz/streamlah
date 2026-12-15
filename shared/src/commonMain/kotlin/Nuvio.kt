@@ -6,7 +6,8 @@ import kotlinx.serialization.json.*
 
 /** A list of Nuvio scrapers: scripts that find streams for a film or an episode by its TMDB number. */
 @Serializable @Immutable data class NuvioList(val url: String, val name: String, val version: String, val scrapers: List<Scraper>, /** Turned the other way than the list has them. */ val turned: List<String> = emptyList(),
-    /** What was set in each scraper's own settings, by its id: handed to it as SCRAPER_SETTINGS. */ val values: Map<String, JsonObject> = emptyMap()) {
+    /** What was set in each scraper's own settings, by its id: handed to it as SCRAPER_SETTINGS. */ val values: Map<String, JsonObject> = emptyMap(),
+    /** Scrapers the person put first, in their order, by id: asked before the rest, which go as they have done ([Store.scraperOrder]). */ val pinned: List<String> = emptyList()) {
     fun on(s: Scraper) = s.enabled != (s.id in turned)
     fun settingsOf(s: Scraper) = values[s.id]?.toString() ?: "{}"
 }
@@ -78,6 +79,9 @@ fun scraperAddress(list: String, file: String): String = if ("://" in file) file
 }
 
 /** Streams a scraper found, each under one of several names; torrents are left out, and so is a Range of its own (it would be asked of every piece). */
+/** What a scraper said went wrong, where it answered with {"error": …} in place of streams. */
+fun nuvioError(text: String): String? = runCatching { Json.parseToJsonElement(text).jsonObject["error"]?.jsonPrimitive?.contentOrNull }.getOrNull()
+
 fun parseNuvioStreams(text: String, scraper: String): List<Stream> = runCatching {
     (lax.parseToJsonElement(text).jsonObject["streams"] as? JsonArray).orEmpty().mapNotNull { it as? JsonObject }.mapNotNull { o ->
         val inner = listOf("url", "link", "stream", "file").firstNotNullOfOrNull { o[it] as? JsonObject }

@@ -92,7 +92,7 @@ private fun UpdateBar(part: Float, modifier: Modifier = Modifier) {
             val shown by animateFloatAsState(part, tween(250))
             Box(Modifier.fillMaxHeight().fillMaxWidth(shown).background(Ink.pandan, shape))
         } else {
-            val along by rememberInfiniteTransition().animateFloat(-.35f, 1f, infiniteRepeatable(tween(1100, easing = LinearEasing)))
+            val along by rememberLoop(-.35f, 1f, 1100)
             BoxWithConstraints(Modifier.fillMaxSize()) { Box(Modifier.offset(x = maxWidth * along).fillMaxHeight().width(maxWidth * .35f).background(Ink.pandan, shape)) }
         }
     }
@@ -138,7 +138,7 @@ fun UpdatePill(store: Store, modifier: Modifier) {
     Row(modifier.pressable(24.dp) { u.open = true }.background(Color(0xF21E2027), RoundedCornerShape(24.dp)).border(1.dp, Color.White.copy(alpha = .14f), RoundedCornerShape(24.dp))
         .padding(start = 8.dp, end = 16.dp, top = 8.dp, bottom = 8.dp), Arrangement.spacedBy(10.dp), Alignment.CenterVertically) {
         val ring = if (failed) Ink.chili else Ink.pandan
-        val spin by rememberInfiniteTransition().animateFloat(0f, 360f, infiniteRepeatable(tween(1200, easing = LinearEasing)))
+        val spin by rememberLoop(0f, 360f, 1200)
         val part = u.part
         Canvas(Modifier.size(28.dp)) {
             val w = 3.dp.toPx(); val inset = w / 2; val box = androidx.compose.ui.geometry.Size(size.width - w, size.height - w)
@@ -205,7 +205,7 @@ fun UpdateBanner(store: Store, nav: Nav, modifier: Modifier) {
         // How far it has come, along its foot; running along while that can't be told.
         if (u.step == UpdateStep.Down || u.step == UpdateStep.Ready) Box(Modifier.fillMaxWidth().height(3.dp).background(Ink.line)) {
             if (part >= 0f) Box(Modifier.fillMaxHeight().fillMaxWidth(shown).background(Ink.pandan))
-            else { val along by rememberInfiniteTransition().animateFloat(-.35f, 1f, infiniteRepeatable(tween(1100, easing = LinearEasing)))
+            else { val along by rememberLoop(-.35f, 1f, 1100)
                 BoxWithConstraints(Modifier.fillMaxSize()) { Box(Modifier.offset(x = maxWidth * along).fillMaxHeight().width(maxWidth * .35f).background(Ink.pandan)) } }
         }
     }

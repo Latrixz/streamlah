@@ -37,7 +37,7 @@ private fun Card(c: ServiceCard, modifier: Modifier) {
     val shape = RoundedCornerShape(20.dp)
     val own = c.state == KeyState.Own
     Row(
-        c.modifier.then(modifier).then(if (c.onClick != null) Modifier.pressable(20.dp, inside = shape, onClick = c.onClick) else Modifier)
+        c.modifier.then(modifier).foundHere(c.name, shape).then(if (c.onClick != null) Modifier.pressable(20.dp, inside = shape, onClick = c.onClick) else Modifier)
             .background(Ink.raised, shape).border(1.dp, if (own) Ink.pandan.copy(alpha = .45f) else Ink.line, shape).padding(14.dp),
         Arrangement.spacedBy(12.dp), Alignment.CenterVertically,
     ) {

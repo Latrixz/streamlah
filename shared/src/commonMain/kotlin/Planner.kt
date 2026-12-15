@@ -66,7 +66,9 @@ fun rememberNextOf(nav: Nav, id: String, shown: List<Title>? = null): NextOf? {
         val all = store.trackers.lists.all[t].orEmpty()
         val next = remember(all) { trackerNext(all) }
         val lines = remember(next) { next.associate { it.title.key to it.line } }
-        return remember(next) { NextOf(t.label, next.map { it.title }, null, null, { false }, { lines[it.key] }, { nav.openListed(store, it) }) }
+        // Held, one is taken off the tracker's list (asked first where what was watched goes with it).
+        val off = tr("Remove from {1}", t.label) to { x: Title -> next.firstOrNull { it.title.key == x.key }?.let { nav.offTracker(store, t, it) }; Unit }
+        return remember(next) { NextOf(t.label, next.map { it.title }, null, off, { x -> next.any { it.title.key == x.key && it.ref != null } }, { lines[it.key] }, { nav.openListed(store, it) }) }
     }
     if (isPlan(id)) {
         val titles = shown ?: remember(store.saved.library, store.saved.collections, store.prefs.placed, id) { myPlanTitles(store, id) }
@@ -250,7 +252,7 @@ private fun UpNext(nav: Nav, id: String, next: NextOf, edge: Dp, add: (() -> Uni
 private fun HeldBar(t: Title, wide: Boolean, edge: Dp, details: () -> Unit, remove: Pair<String, () -> Unit>?, done: () -> Unit) {
     val round = RoundedCornerShape(18.dp)
     Row(Modifier.fillMaxWidth().padding(start = edge, end = edge, bottom = 6.dp), Arrangement.spacedBy(10.dp), Alignment.CenterVertically) {
-        Row(Modifier.weight(1f).horizontalScroll(rememberScrollState()), Arrangement.spacedBy(10.dp), Alignment.CenterVertically) {
+        Row(Modifier.weight(1f).scrollsAcross(), Arrangement.spacedBy(10.dp), Alignment.CenterVertically) {
             if (wide) Button(detailsWord(t), Icons.info, onClick = details) else Box(Modifier.pressable(18.dp, onClick = details).size(36.dp).background(Ink.raised, round), Alignment.Center) { Icon(Icons.info, 16.dp) }
             remove?.let { (word, go) -> if (wide) Button(word, Icons.bin, Look.Danger, onClick = go) else Box(Modifier.pressable(18.dp, onClick = go).size(36.dp).background(Ink.raised, round), Alignment.Center) { Icon(Icons.bin, 16.dp, Ink.chili) } }
         }

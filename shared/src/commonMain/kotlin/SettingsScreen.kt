@@ -22,6 +22,7 @@ import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import androidx.compose.foundation.text.input.clearText
@@ -75,15 +76,16 @@ private fun SettingsPanes(nav: Nav) {
     // Its line may be out of sight: scrolled to first, so it is there to take the focus.
     fun toList() { out.launch { nav.setting?.let { nav.rowAt[it] }?.let { i -> if (nav.settings.layoutInfo.visibleItemsInfo.none { it.index == i }) nav.settings.scrollToItem((i - 2).coerceAtLeast(0)) }; nav.entry.take() } }
     // The page of the line the focus rests on: built once it has stayed there a moment, not for each line passed (see [PaneWait]).
-    val settle = remember { PaneWait() }
+    val light = store.light
+    val settle = remember(light) { PaneWait(if (light) LIGHT_SETTLE_MS else SETTLE_MS) }
     fun enter() { settle.now(); nav.paneGo.intValue++ }
     // Back: from a page opened from a page, to that page; from a page, to the list.
     store.platform.BackHandler(nav.inner.isNotEmpty() || inPage) { if (nav.inner.isNotEmpty()) { nav.inner.removeAt(nav.inner.lastIndex); enter() } else toList() }
     fun KeyEvent.toward(page: Boolean) = type == KeyEventType.KeyDown && key == (if (page != rtl) Key.DirectionRight else Key.DirectionLeft)
     Row(Modifier.fillMaxSize()) {
-        Box(Modifier.width(330.dp).fillMaxHeight().onKeyEvent { e -> if (e.toward(true)) { enter(); true } else false }) { SettingsList(nav, false, true, settle) }
+        Box(Modifier.width(330.dp).fillMaxHeight().ownLayer().onKeyEvent { e -> if (e.toward(true)) { enter(); true } else false }) { SettingsList(nav, false, true, settle) }
         Box(Modifier.fillMaxHeight().width(1.dp).background(Ink.line))
-        BoxWithConstraints(Modifier.weight(1f).fillMaxHeight().onFocusChanged { inPage = it.hasFocus }.onKeyEvent { e ->
+        BoxWithConstraints(Modifier.weight(1f).fillMaxHeight().ownLayer().onFocusChanged { inPage = it.hasFocus }.onKeyEvent { e ->
             if (!e.toward(false)) false
             // Toward the list: first to what is beside it in the page (the Player's tabs, a row of buttons); from its edge, to the list, on the page's line.
             else { if (!focus.moveFocus(if (rtl) androidx.compose.ui.focus.FocusDirection.Right else androidx.compose.ui.focus.FocusDirection.Left)) toList(); true }
@@ -106,11 +108,15 @@ private fun SettingsList(nav: Nav, back: Boolean, paned: Boolean, settle: PaneWa
     val scope = rememberCoroutineScope()
     // Back from a page: on the line that led there, which is the way in to this screen from then on.
     if (store.platform.keys) LaunchedEffect(nav.closedSheet) { nav.entry.take() }
-    fun mark(name: String, entry: Boolean = false) = if (nav.setting?.let { it == name } ?: entry) Modifier.focusRequester(nav.entry) else Modifier
+    // Each line asks only whether it is the one: the line in focus changing (each press of the remote) composes the two lines it
+    // went between, not every line of the list, which on a TV's slow processor was most of each press's frame.
+    @Composable fun mark(name: String, entry: Boolean = false): Modifier {
+        val me by remember(name, entry) { derivedStateOf { nav.setting?.let { it == name } ?: entry } }
+        return if (me) Modifier.focusRequester(nav.entry) else Modifier
+    }
     // Beside the page (two panes): a page of Settings is shown there as its line is come to, and gone into as it is chosen.
-    val shown = nav.pane ?: Part.Sync
     val modes = androidx.compose.ui.platform.LocalInputModeManager.current
-    fun Lines.go(icon: ImageVector, hue: Color, name: String, value: String?, note: String, entry: Boolean = false, to: () -> Screen) =
+    fun Lines.go(icon: ImageVector, hue: Color, name: String, value: String?, note: String, entry: Boolean = false, /** A setting Settings' search found: its page is opened at it ([Nav.found]) once chosen. */ found: String? = null, to: () -> Screen) =
         row(name) { e: End ->
             val target = if (paned) to() else null
             val part = (target as? Screen.Setting)?.page
@@ -121,10 +127,12 @@ private fun SettingsList(nav: Nav, back: Boolean, paned: Boolean, settle: PaneWa
                 if (part != null) { if (nav.pane != part || nav.paneScreen != null) { nav.inner.clear(); nav.paneScreen = null; nav.pane = part; nav.paneGo.intValue = 0 } }
                 else if (nav.paneScreen?.first != name) { nav.inner.clear(); nav.paneScreen = name to (to() as Screen.Extensions); nav.paneGo.intValue = 0 }
             }
-            val chosen = if (part != null) nav.paneScreen == null && part == shown else target is Screen.Extensions && nav.paneScreen?.first == name && nav.inner.isEmpty()
+            val chosen by remember(part, name) { derivedStateOf { if (part != null) nav.paneScreen == null && part == (nav.pane ?: Part.Sync) else target is Screen.Extensions && nav.paneScreen?.first == name && nav.inner.isEmpty() } }
             // Its page shown as the line takes the focus (a remote, the arrow keys); a mouse only pointing at it changes nothing: a click does.
             SettingLine(icon, hue, name, e, value, note, modifier = mark(name, entry).then(if (besides) Modifier.onFocusChanged { if (it.isFocused) { nav.setting = name; if (settle != null) settle.later(scope, ::show) else show() } } else Modifier), chosen = chosen, narrow = paned) {
                 nav.setting = name
+                // Not as it is drawn or come to: to() is asked for the page beside the list then.
+                if (found != null) nav.found = found
                 // Chosen with OK or Enter, gone into; touched or clicked, shown beside the list, the list keeping the focus.
                 if (besides) { settle?.drop(); show(); if (modes.inputMode == androidx.compose.ui.input.InputMode.Keyboard) nav.paneGo.intValue++ else nav.paneGo.intValue = 0 } else nav.push(to())
             }
@@ -139,9 +147,9 @@ private fun SettingsList(nav: Nav, back: Boolean, paned: Boolean, settle: PaneWa
         val q = nav.settingsFind.text.toString().trim()
         if (q.isNotEmpty()) {
             val hits = (Part.entries.filter { it != Part.Space || store.space != null || p.spaceLine }.filter { it.label.contains(q, true) || it.word.contains(q, true) }.map { it to null } +
-                settingsIndex.filter { (part, w) -> (part != Part.Space || store.space != null || p.spaceLine) && (tr(w).contains(q, true) || w.contains(q, true)) }).distinctBy { (part, w) -> part to (w?.let { tr(it) }) }.take(60)
+                settingsIndex.filter { (part, w) -> (part != Part.Space || store.space != null || p.spaceLine) && (w !in deskOnlySettings || store.platform.hasWindow) && (w !in touchOnlySettings || store.platform.hasTouch) && (tr(w).contains(q, true) || w.contains(q, true)) }).distinctBy { (part, w) -> part to (w?.let { tr(it) }) }.take(60)
             if (hits.isEmpty()) item { Txt(tr("No setting is called that"), type.small, Modifier.padding(start = 4.dp, top = 20.dp)) }
-            else group(tr("Found")) { hits.forEach { (part, w) -> go(part.icon, part.hue, w?.let { tr(it) } ?: part.label, null, if (w == null) part.about ?: "" else part.label) { nav.found = w?.takeIf { part != Part.Player }?.let { tr(it) }; Screen.Setting(part) } } }
+            else group(tr("Found")) { hits.forEach { (part, w) -> go(part.icon, part.hue, w?.let { tr(it) } ?: part.label, null, if (w == null) part.about ?: "" else part.label, found = w?.let { tr(it) }) { Screen.Setting(part) } } }
             return@LazyColumn
         }
         val count = intArrayOf(2)
@@ -221,7 +229,7 @@ private fun SettingsList(nav: Nav, back: Boolean, paned: Boolean, settle: PaneWa
 
 /** A line in a group: a little apart from the one above, and over its neighbours while in focus or under the mouse, so the ring around it shows whole. */
 @Composable
-private fun Modifier.lineOf(e: End): Modifier = overNeighboursWhenLit().parted(e.after, 60.dp)
+private fun Modifier.lineOf(e: End): Modifier = overNeighboursWhenLit().parted(e.after, 60.dp).ownLayer()
 
 /** The line of the page shown beside the list: a bar of the accent at its start. */
 private fun Modifier.chosenEdge(): Modifier = drawWithContent {
@@ -568,11 +576,12 @@ fun SettingPage(page: Part, nav: Nav) {
                     choice(tr("Titles"), Names.entries, p.names, { it.label }) { x -> store.setPrefs { it.copy(names = x) } }
                     choice(tr("Keep watching"), WatchCards.entries, p.cards(store.platform), { it.label }) { x -> store.setPrefs { it.copy(watchCards = x) } }
                     switch(tr("Tags on posters"), p.tags, tr("HD, 4K, CAM, DUB and SUB, where the source tells")) { it.copy(tags = !it.tags) }
+                    switch(tr("Sharper posters"), p.hdCovers, tr("Titles in My list take TMDB's or AniList's poster where it is surely the same title. Hold a poster to keep its source's own")) { it.copy(hdCovers = !it.hdCovers) }
                     switch(tr("Channels in circles"), p.liveRound, tr("Live TV's channels round rather than square, on Home and on its page")) { it.copy(liveRound = !it.liveRound) }
                     heading(tr("Share a look"))
                     item { ShareLookCard(p, if (store.friends.book().friends.isNotEmpty()) ({ sendLook(store, nav) }) else null) { look -> store.setPrefs { LookCode.apply(it, look) }; store.notice = tr("Look changed") } }
                     heading(tr("Letters"))
-                    item { GroupName(tr("Font"), Modifier.padding(top = 4.dp)) }
+                    item { GroupName(tr("Font"), Modifier.padding(top = 4.dp).foundHere(tr("Font"), RoundedCornerShape(8.dp))) }
                     item { FontTiles(p.letters) { x -> store.setPrefs { it.copy(letters = x) } } }
                     aside(tr("Fancy letters are for Latin, Cyrillic and Vietnamese writing; other writing keeps this device's"))
                     choice(tr("Text size"), listOf(85, 100, 115, 130), p.textSize, { tr("{1}%", it) }, about = tr("Every word in the app, bigger or smaller")) { x -> store.setPrefs { it.copy(textSize = x) } }
@@ -607,7 +616,8 @@ fun SettingPage(page: Part, nav: Nav) {
                         nav.sheet = Sheet(tr("Source"), tr("Its rows are arranged here, and it is put on Home"), others.map { s -> s.name to { if (s.id != src) store.choose(s) } }, chosen = others.indexOfFirst { it.id == src })
                     } }
                     switch(tr("Out today in the banner"), HomePart.Banner !in p.homeOff, tr("Its first slides, when something of yours is out today"), icon = Icons.sparkle, hue = Hue.amber) { x -> x.copy(homeOff = if (HomePart.Banner in x.homeOff) x.homeOff - HomePart.Banner else x.homeOff + HomePart.Banner) }
-                    item { HomeRowsList(nav, p.homeLines(src, store.rows.map { it.name }, theirs), { p.hidden(src, it, theirs) }, Modifier.focusRequester(first), { lines -> store.setPrefs { x -> if (src == null) x.copy(homeRows = (lines.mapNotNull { (it as? HomeLine.Part)?.part } + HomePart.entries).distinct()) else x.withLines(src, lines) } }) { l ->
+                    val fyOn = store.forYouOn
+                    item { HomeRowsList(nav, p.homeLines(src, store.rows.map { it.name }, theirs), { p.hidden(src, it, theirs) }, Modifier.focusRequester(first), off = { !fyOn && (it as? HomeLine.Part)?.part in FOR_YOU_PARTS }, save = { lines -> store.setPrefs { x -> if (src == null) x.copy(homeRows = (lines.mapNotNull { (it as? HomeLine.Part)?.part } + HomePart.entries).distinct()) else x.withLines(src, lines) } }) { l ->
                         store.setPrefs { x -> when (l) {
                             is HomeLine.Part -> x.copy(homeOff = if (l.part in x.homeOff) x.homeOff - l.part else x.homeOff + l.part)
                             // Kept with friends' own settings, as their page sets them.
@@ -616,6 +626,20 @@ fun SettingPage(page: Part, nav: Nav) {
                         } }
                     } }
                     aside(if (store.rows.isEmpty()) tr("This source's own rows come here once Home has them") else if (store.platform.keyed) tr("Press OK on one to move it. For {1}; another source has its own order", store.current?.name.orEmpty()) else tr("Drag by the handle, or hold one and drag it. For {1}; another source has its own order", store.current?.name.orEmpty()))
+                    // For you: on or off, what it sees, what it was told, and starting over. Its rows are hidden in the list above.
+                    heading(tr("For you"))
+                    item(contentType = SettingRow) { Pick(tr("Suggest titles for me"), fyOn, value = if (fyOn) tr("On") else tr("Off"), note = if (fyOn) tr("Worked out on this device from what this profile watches. TMDB and AniList are asked what's like it") else tr("Off: nothing is suggested and TMDB and AniList aren't asked"), lead = tile(Icons.sparkle, Hue.amber)) { store.setForYou(!fyOn) } }
+                    val taste = store.forYou.films.taste.ifEmpty { store.forYou.anime.taste }
+                    if (!fyOn) aside(tr("What it learned is kept: turned on again, it starts where it left off"))
+                    else if (taste.isNotEmpty()) aside(tr("What it sees in your taste: {1}", taste.take(6).joinToString(listComma()) { (g, share) -> tr(g) + " " + tr("{1}%", (share * 100).toInt().coerceAtLeast(1)) }))
+                    val nots = store.notInterested()
+                    item(contentType = SettingRow) { Pick(tr("Not interested"), false, value = counted(nots.size, "title"), note = tr("What For you won't suggest. Hold one to take it back")) {
+                        nav.push(Screen.Listing(tr("Not interested"), tr("For you won't suggest these"), Pager(store.scope, Page(nots, false)) { Page(emptyList(), false) }))
+                    } }
+                    item(contentType = SettingRow) { Pick(tr("Start over"), false, note = tr("Forgets what you said of its suggestions. What you watched stays"), opens = false) {
+                        nav.sheet = Sheet(tr("Start over?"), tr("What you weren't interested in is forgotten on all your devices"), listOf(tr("Start over") to { store.forgetTaste() }, tr("Keep it") to {}))
+                    } }
+                    aside(tr("Worked out on this device from what this profile finished, saved and watched, with TMDB's and AniList's suggestions"))
             }
             Part.TitlePage -> {
                     item { StatusCard(if (p.heroTrailers) tr("Trailers play at the top") else tr("Trailers are off"), if (!p.heroTrailers) tr("A title's page shows its picture, still") else if (p.trailerSound) tr("With sound, after {1}", if (p.trailerWait == 0) tr("Right away") else if (p.trailerWait == 1) tr("1 second") else tr("{1} seconds", p.trailerWait)) else tr("Without sound, after {1}", if (p.trailerWait == 0) tr("Right away") else if (p.trailerWait == 1) tr("1 second") else tr("{1} seconds", p.trailerWait)),
@@ -674,13 +698,17 @@ fun SettingPage(page: Part, nav: Nav) {
                     item(contentType = SettingRow) { Swatches(tr("Tint"), PageTint.entries, p.bookTint, { it.label }, { if (it == PageTint.None) null else Color(it.colour) }, note = tr("A colour over the pages, as a night light"), lead = tile(Icons.sparkle, Hue.amber)) { x -> store.setPrefs { it.copy(bookTint = x) } } }
                     if (p.bookTint != PageTint.None) item(contentType = SettingRow) { NumberDial(tr("Tint strength"), p.bookTintStrength, 10..80, 10) { v -> store.setPrefs { it.copy(bookTintStrength = v) } } }
                     heading(tr("While reading"))
+                    // Scrolled down, or a page at a time turned as a book's (two side by side in a wide window, as manga's).
+                    item(contentType = SettingRow) { Pick(tr("How chapters are read"), p.bookPages, value = if (p.bookPages) tr("Page by page") else tr("Scrolling"), lead = tile(Icons.book, Hue.violet)) { store.setPrefs { it.copy(bookPages = !it.bookPages) } } }
+                    if (p.bookPages && wide) item(contentType = SettingRow) { Pick(tr("Two pages side by side"), p.twoPages, value = if (p.twoPages) tr("On") else tr("Off"), note = tr("In a wide window, as a book lies open"), lead = tile(Icons.book, Hue.violet)) { store.setPrefs { it.copy(twoPages = !it.twoPages) } } }
                     item(contentType = SettingRow) { NumberDial(tr("Speed of scrolling by itself"), p.bookSpeed, 1..10, 1, { "$it" }, lead = tile(Icons.speed, Hue.red)) { v -> store.setPrefs { it.copy(bookSpeed = v) } } }
                     switch(tr("Keep the screen on"), p.bookAwake, icon = Icons.sparkle, hue = Hue.teal) { it.copy(bookAwake = !it.bookAwake) }
+                    item(contentType = SettingRow) { PictureTiles(tr("Tap zones"), TapZones.entries, p.bookTapZones, { it.label }, note = tr("Where a tap goes back or on; in the middle it shows the bars"), lead = tile(Icons.turn, Hue.blue), height = 56.dp, picture = { x, on -> TapZonesPicture(x, on) }) { x -> store.setPrefs { it.copy(bookTapZones = x) } } }
                     if (store.platform.volumeKeys) {
                         switch(tr("Volume keys turn pages"), p.bookVolumeKeys, tr("Down for the next page"), icon = Icons.sound, hue = Hue.amber) { it.copy(bookVolumeKeys = !it.bookVolumeKeys) }
                         if (p.bookVolumeKeys) switch(tr("The other way round"), p.bookVolumeInverted, tr("Up for the next page"), icon = Icons.turn, hue = Hue.amber) { it.copy(bookVolumeInverted = !it.bookVolumeInverted) }
                     }
-                    aside(tr("Scrolling by itself is turned on in the reader, under Text"))
+                    aside(tr("Scrolling by itself is turned on in the reader, under Reader settings"))
                     heading(tr("Read aloud"))
                     val voice = store.voice
                     if (voice == null) aside(tr("This device has no voice to read with"))
@@ -801,6 +829,25 @@ fun SettingPage(page: Part, nav: Nav) {
                         ))
                     }
                     aside(tr("Manga pages, novels and subtitles are translated by the one in use. Keys stay on your devices."), top = 6.dp)
+                    if (p.translator == "ai" && keys.aiAddress.isNotBlank() && keys.aiModel.isNotBlank()) item(contentType = SettingRow) {
+                        val style = AiStyle.of(p.aiStyle)
+                        Pick(tr("Translation style"), false, value = style.label, note = style.note) { chooseStyle(store, nav) }
+                    }
+                    // The person's own words to their AI besides the style's: kept as typed, a moment after the last key.
+                    if (p.translator == "ai" && keys.aiAddress.isNotBlank() && keys.aiModel.isNotBlank()) {
+                        item {
+                            val told = remember { TextFieldState(p.aiPrompt) }
+                            LaunchedEffect(told) {
+                                snapshotFlow { told.text.toString() }.collectLatest { t ->
+                                    delay(600); val v = t.take(AI_PROMPT_MOST); if (v != store.prefs.aiPrompt) store.setPrefs { it.copy(aiPrompt = v) }
+                                }
+                            }
+                            Field(told, tr("Your own instructions"), Modifier.fillMaxWidth().padding(top = 8.dp), ImeAction.Done, ground = Ink.base, onClear = { told.clearText() }) {
+                                store.setPrefs { it.copy(aiPrompt = told.text.toString().take(AI_PROMPT_MOST)) }
+                            }
+                        }
+                        aside(tr("Told to your own AI besides the style, in your own words: names to keep, honorifics, how a character speaks."), top = 6.dp)
+                    }
             }
             Part.Network -> {
                     if (store.platform.hasDns) {
@@ -938,7 +985,8 @@ enum class SubtitlePlace(val label: String, val id: String, val more: String, va
     AllDebrid("AllDebrid", "ad", "Torrents it holds play at once, as plain links", "https://alldebrid.com/apikeys"),
     TorBox("TorBox", "torbox", "Torrents it holds play at once, as plain links", "https://torbox.app/settings"),
     IntroDb("IntroDB", "introdb", "Skip times you send go in your name. Without a key they go as StreamLah's", "https://introdb.app/account");
-    val note get() = tr(more)
+    // StreamLah comes with a TMDB key: said so, as people read "an API key is free" as one being needed (Nuvio's scrapers have it too).
+    val note get() = if (this == Tmdb && TrackerIds.tmdb.isNotEmpty()) tr("Films and shows in Explore, and Nuvio's scrapers. One comes built in: your own is needed only should it stop working") else tr(more)
     val debrid get() = Debrid.entries.firstOrNull { it.id == id }
     fun key(k: Keys) = when (this) { OpenSubtitles -> k.osKey; SubDL -> k.subdl; SubSource -> k.subsource; Tmdb -> k.tmdb; RealDebrid -> k.rd; AllDebrid -> k.ad; TorBox -> k.torbox; IntroDb -> k.introDb }
 }
@@ -1120,12 +1168,12 @@ private fun BoxScope.AiPanel(nav: Nav, onClose: () -> Unit) {
  * The page beside Settings' list waits till the focus has stayed on a line a moment: pressed quickly up or down the list (a remote),
  * each page was built as its line was passed, and on a TV's slow processor the frames fell seconds behind the key presses.
  */
-private class PaneWait {
+private class PaneWait(private val wait: Long) {
     private var job: Job? = null
     private var pending: (() -> Unit)? = null
     fun later(scope: kotlinx.coroutines.CoroutineScope, show: () -> Unit) {
         job?.cancel(); pending = show
-        job = scope.launch { delay(SETTLE_MS); pending = null; show() }
+        job = scope.launch { delay(wait); pending = null; show() }
     }
     /** What waits, at once: right or OK goes into the page of the line in focus. */
     fun now() { job?.cancel(); pending?.invoke(); pending = null }
@@ -1133,3 +1181,7 @@ private class PaneWait {
 }
 
 private const val SETTLE_MS = 250L
+/** With light graphics (a TV's weak chip): a page took 0.3 to 0.6 s to build on a projector, Installed 2 s, so at 250 ms one was
+ * built between nearly every two presses of a remote walking the list, and the presses waited behind it; at 700 ms still between
+ * presses a second apart. Built once the remote rests. */
+private const val LIGHT_SETTLE_MS = 1200L

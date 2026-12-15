@@ -37,7 +37,9 @@ object Shared {
         SingletonImageLoader.setSafe {
             // Pictures wait for drawing, not the other way round: few at once, and below it in priority.
             val decoders = quiet(if (platform.lowMemory) (if (Probe.on(8)) 2 else 3) else 4); val fetchers = quiet(8)
-            ImageLoader.Builder(app).components { add(PlexPictureMapper); add(SmallerPictureMapper); add(OkHttpNetworkFetcherFactory({ platform.pictures })); add(SpacePictures) }
+            ImageLoader.Builder(app).components { add(PlexPictureMapper); add(SmallerPictureMapper); add(OkHttpNetworkFetcherFactory({ platform.pictures })); add(SpacePictures); add(PassedPictures)
+                // AVIF (Kisskh's posters) where Android reads none.
+                if (Build.VERSION.SDK_INT < 31) add(AvifPicture.Factory()) }
                 .memoryCache { MemoryCache.Builder().maxSizeBytes((if (platform.lowMemory) 28L else 90L) * 1024 * 1024).build() }
                 .diskCache { DiskCache.Builder().directory(app.cacheDir.resolve("pictures").toOkioPath()).maxSizeBytes(120L * 1024 * 1024).build() }
                 .decoderCoroutineContext(decoders).fetcherCoroutineContext(fetchers).build()
@@ -73,7 +75,8 @@ fun ComponentActivity.showStreamLah() {
     addOnUserLeaveHintListener { Shared.left() }
     lifecycle.addObserver(androidx.lifecycle.LifecycleEventObserver { _, e -> if (e == androidx.lifecycle.Lifecycle.Event.ON_RESUME) Shared.back() })
     enableEdgeToEdge()
-    setContent { App(store) }
+    // On a TV, Compose's animations go as fast as StillMotion says: not at all with light graphics.
+    if (store.platform.isTv) setContent(stillOnTv(store)) { App(store) } else setContent { App(store) }
     // A mouse pressed outside what has the focus takes it away. An older television then hands it to the first thing on
     // the page, which scrolls there under the mouse and loses the click. There, what is clicked takes it instead (pressable).
     if (store.platform.isTv) composeView(window.decorView)?.autoClearFocusBehavior = androidx.compose.ui.platform.AutoClearFocusBehavior.None
@@ -85,4 +88,36 @@ private fun composeView(v: android.view.View): androidx.compose.ui.platform.Abst
     is androidx.compose.ui.platform.AbstractComposeView -> v
     is android.view.ViewGroup -> (0 until v.childCount).firstNotNullOfOrNull { composeView(v.getChildAt(it)) }
     else -> null
+}
+
+/**
+ * How fast Compose's own animations go on a TV: as Android is set (its animator duration scale) and, with light graphics, not
+ * at all: each ends at once, as with Android's animations turned off. A row slides to the card the remote lands on by an
+ * animation of its own that our margins can't change (a lazy list keeps where its row stops, not how it gets there): 400 ms
+ * for a press that moved a row, eight to twenty frames on the owner's projector, each drawing the whole screen. What else
+ * moves there already goes by Motion, which light graphics stills; what must move (loading signs, the screensaver) goes by
+ * rememberLoop, by the frame's own clock.
+ */
+private class StillMotion(private val store: Store, private val system: Float) : androidx.compose.ui.MotionDurationScale {
+    override val scaleFactor: Float get() = if (store.light) 0f else system
+}
+
+/** The activity's own recomposer, as Android's would be (paused while it is out of sight, gone with it), with [StillMotion]. */
+private fun ComponentActivity.stillOnTv(store: Store): androidx.compose.runtime.Recomposer {
+    val system = runCatching { android.provider.Settings.Global.getFloat(contentResolver, android.provider.Settings.Global.ANIMATOR_DURATION_SCALE, 1f) }.getOrDefault(1f)
+    val ui = androidx.compose.ui.platform.AndroidUiDispatcher.CurrentThread
+    val clock = androidx.compose.runtime.PausableMonotonicFrameClock(ui[androidx.compose.runtime.MonotonicFrameClock]!!).apply { pause() }
+    val context = ui + clock + StillMotion(store, system)
+    val recomposer = androidx.compose.runtime.Recomposer(context)
+    val job = SupervisorJob()
+    CoroutineScope(context + job).launch(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) { recomposer.runRecomposeAndApplyChanges() }
+    lifecycle.addObserver(androidx.lifecycle.LifecycleEventObserver { _, e ->
+        when (e) {
+            androidx.lifecycle.Lifecycle.Event.ON_START -> clock.resume()
+            androidx.lifecycle.Lifecycle.Event.ON_STOP -> clock.pause()
+            androidx.lifecycle.Lifecycle.Event.ON_DESTROY -> { recomposer.cancel(); job.cancel() }
+            else -> {}
+        }
+    })
+    return recomposer
 }

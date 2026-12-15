@@ -43,6 +43,7 @@ import coil3.compose.AsyncImage
 import androidx.compose.ui.graphics.FilterQuality
 import coil3.compose.LocalPlatformContext
 import coil3.request.ImageRequest
+import coil3.request.maxBitmapSize
 import coil3.size.Scale
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -124,7 +125,7 @@ fun ReaderScreen(r: Screen.Read, nav: Nav) {
     // AniList and MyAnimeList: reading as a chapter opens, its number once its last page is reached.
     val told = remember(chapter.data) { mutableStateOf(false) }
     LaunchedEffect(chapter.data, count) {
-        val n = chapter.number ?: return@LaunchedEffect
+        val n = chapter.number ?: MangaParts.numberIn(chapter.name)?.takeIf { it == kotlin.math.floor(it) }?.toInt() ?: return@LaunchedEffect
         if (count == 0 || !store.trackers.any) return@LaunchedEffect
         val w = Watch(r.title.name, false, false, null, null, n, emptyMap(), manga = true)
         store.trackers.now(w, "start", 0f)
@@ -149,13 +150,24 @@ fun ReaderScreen(r: Screen.Read, nav: Nav) {
         onDispose { store.platform.brightness(null) }
     }
     // Translated as read, where the person asked (and this device reads words off pictures): into which language.
-    val into = if (store.prefs.mangaTranslate && store.platform.readsPictures) translateTarget(store.prefs) else null
+    val asked = if (store.prefs.mangaTranslate && store.platform.readsPictures) translateTarget(store.prefs) else null
     // By whom: Google, or the person's own AI (another chosen, the pages are asked for again, as it translates them).
     val by = ownAiOf(store.prefs, store.saved.keys)
     val spoken = store.source(r.title.source)?.lang
+    // Their words read online by Google Lens, where the person chose it and this device can send the pictures.
+    val online = store.prefs.pagesOnline && store.platform.readsOnline
+    // Already in that language (Team X's Arabic, read in Arabic): nothing to translate. In one this device can't read
+    // (Arabic on Android): only online, offered, where each page failed (Discord, 2026-12-15).
+    val already = asked != null && sameLanguage(spoken, asked)
+    val unreadable = asked != null && !already && !online && !store.platform.readsWordsIn(spoken)
+    val into = asked.takeIf { !already && !unreadable }
+    LaunchedEffect(already, unreadable) {
+        if (already) store.notice = tr("These pages are already in {1}", translateLanguages[asked] ?: asked.orEmpty())
+        else if (unreadable) offerLens(store, nav)
+    }
     // Pictures as files, the ones ahead asked for first: each shown as it comes, then translated in its place.
-    val files = remember(chapter.data, into, by) { mutableStateMapOf<Int, String>() }
-    var untranslated by remember(chapter.data, into, by) { mutableStateOf(false) }
+    val files = remember(chapter.data, into, by, online) { mutableStateMapOf<Int, String>() }
+    var untranslated by remember(chapter.data, into, by, online) { mutableStateOf(false) }
     // Each page's width over its height, once drawn: a page that comes back into sight keeps its room, so the strip
     // doesn't jump under the finger as one scrolls back up.
     val shapes = remember(chapter.data) { mutableStateMapOf<String, Float>() }
@@ -169,10 +181,10 @@ fun ReaderScreen(r: Screen.Read, nav: Nav) {
         scope.launch {
             try {
                 val f = room.withPermit { store.mangaImage(r.title, p) }
-                val done = into?.let { translatedFile(f, it) }?.takeIf { pageDims(it) != null }
+                val done = into?.let { translatedFile(f, it, online) }?.takeIf { pageDims(it) != null }
                 files[i] = done ?: f
                 if (into != null && done == null) {
-                    val t = translatePage(store.platform, f, into, spoken)
+                    val t = translatePage(store.platform, f, into, spoken, online)
                     if (t != null) files[i] = t
                     else if (!untranslated) { untranslated = true; store.notice = tr("Some pages couldn't be translated") }
                 }
@@ -181,9 +193,9 @@ fun ReaderScreen(r: Screen.Read, nav: Nav) {
         }
     }
     // Translation turned on or off: the pages in sight asked for again, as they are now to be.
-    LaunchedEffect(pages, at, into, by) { if (pages != null) for (i in (at - 1).coerceAtLeast(0) until at + 5) want(i) }
+    LaunchedEffect(pages, at, into, by, online) { if (pages != null) for (i in (at - 1).coerceAtLeast(0) until at + 5) want(i) }
     // Asked for: the whole chapter as it opens, from where it is read on, then those before.
-    LaunchedEffect(pages, look.loadAll, into, by) { val all = pages; if (all != null && look.loadAll) for (i in (at until all.size) + (0 until at)) want(i) }
+    LaunchedEffect(pages, look.loadAll, into, by, online) { val all = pages; if (all != null && look.loadAll) for (i in (at until all.size) + (0 until at)) want(i) }
     // As the person chose for this title, else as its kind is read.
     val guessed = readingFor(store.known(r.title)?.tags.orEmpty(), store.source(r.title.source)?.lang)
     val chosen = store.prefs.readingOf[r.title.key] ?: guessed
@@ -258,9 +270,9 @@ fun ReaderScreen(r: Screen.Read, nav: Nav) {
                     }
                     list == null -> Busy(Modifier.align(Alignment.Center))
                     list.isEmpty() -> Txt(tr("This chapter has no pages"), type.body.copy(color = ink), Modifier.align(Alignment.Center))
-                    mode == Reading.Strip -> Strip(list, from.page, from.within, goTo, files, failed, ::want, next, shapes, ::onAt, keys, auto, look.speed, look.width, stop, { shown = !shown }) { next?.let { go(r.index + 1) } }
-                    two -> Spreads(list, from.page, goTo, mode == Reading.Right, files, failed, ::want, next, shapes, ::onAt, keys, auto, look.speed, stop, { shown = !shown }) { next?.let { go(r.index + 1) } }
-                    else -> Paged(list, from.page, from.within, goTo, mode == Reading.Right, look.fit, files, failed, ::want, next, shapes, ::onAt, keys, auto, look.speed, stop, { shown = !shown }) { next?.let { go(r.index + 1) } }
+                    mode == Reading.Strip -> Strip(list, from.page, from.within, goTo, files, failed, ::want, next, shapes, ::onAt, keys, auto, look.speed, look.width, look.tapZones, stop, { shown = !shown }) { next?.let { go(r.index + 1) } }
+                    two -> Spreads(list, from.page, goTo, mode == Reading.Right, files, failed, ::want, next, shapes, ::onAt, keys, auto, look.speed, look.tapZones, stop, { shown = !shown }) { next?.let { go(r.index + 1) } }
+                    else -> Paged(list, from.page, from.within, goTo, mode == Reading.Right, look.fit, files, failed, ::want, next, shapes, ::onAt, keys, auto, look.speed, look.tapZones, stop, { shown = !shown }) { next?.let { go(r.index + 1) } }
                 }
             }
         }
@@ -291,12 +303,10 @@ fun ReaderScreen(r: Screen.Read, nav: Nav) {
                     }
                     if (r.chapters.size > 1) Icon(Icons.down, 18.dp, Color.White.copy(alpha = .7f))
                 } }
-                // The chapter's (or the title's) own page on the source's site, where its comments are.
-                // The chapters to go to, plainly: the name beside opens them too.
-                if (r.chapters.size > 1) PlayerKey(Icons.book, tr("Chapters"), 40, Color.White) { chapters() }
                 // Translated as read (lit while it is), where this device reads words off pictures.
                 if (store.platform.readsPictures) PlayerKey(PlayerIcons.translate, tr("Translate"), 40, if (store.prefs.mangaTranslate) Ink.pandan else Color.White) { turnTranslate(store, nav, true) }
-                PlayerKey(Icons.globe, tr("Open in the browser"), 40, Color.White) { openOnSite(store, nav, scope, r.title, chapter) }
+                // The chapter's (or the title's) own page on the source's site, where its comments are.
+                PlayerKey(Icons.globe,tr("Open in the browser"), 40, Color.White) { openOnSite(store, nav, scope, r.title, chapter) }
             }
             Column(Modifier.align(Alignment.BottomCenter).fillMaxWidth()) {
                 back?.let { b ->
@@ -319,7 +329,8 @@ fun ReaderScreen(r: Screen.Read, nav: Nav) {
                         nav.sheet = Sheet(tr("Go to page"), null, (0 until count).map { p -> tr("Page {1}", p + 1) to { toPage(p) } }, at.coerceAtMost(count - 1))
                     }.padding(horizontal = 6.dp, vertical = 4.dp))
                 }
-                if (auto) PlayerKey(Icons.pause, tr("Stop scrolling"), 40, Color.White) { auto = false }
+                // Scrolling by itself, at hand: started here (the bars hiding, as from Reader settings), stopped here.
+                if (count > 0) PlayerKey(if (auto) Icons.pause else Icons.play, if (auto) tr("Stop scrolling") else tr("Scroll by itself"), 40, Color.White) { auto = !auto; if (auto) shown = false }
                 // How pages are read (this title's way, two side by side, how they look): its own panel.
                 PlayerKey(Icons.settings, tr("Reader settings"), 40, Color.White) { panel = true }
                 PlayerKey(Icons.next, tr("Next chapter"), 40, if (next != null) Color.White else Color.White.copy(alpha = .3f)) { go(r.index + 1) }
@@ -346,11 +357,12 @@ private fun openOnSite(store: Store, nav: Nav, scope: kotlinx.coroutines.Corouti
 @Composable
 private fun Strip(
     pages: List<MangaPage>, start: Int, startWithin: Float, jump: Spot?, files: Map<Int, String>, failed: Map<Int, String>, want: (Int) -> Unit, next: Episode?,
-    shapes: MutableMap<String, Float>, onAt: (Int, Float) -> Unit, keys: MutableState<((Key) -> Boolean)?>, auto: Boolean, speed: Int, /** [ReaderLook.width]. */ width: Int, onAutoEnd: () -> Unit, onTap: () -> Unit, onNext: () -> Unit,
+    shapes: MutableMap<String, Float>, onAt: (Int, Float) -> Unit, keys: MutableState<((Key) -> Boolean)?>, auto: Boolean, speed: Int, /** [ReaderLook.width]. */ width: Int, zones: TapZones, onAutoEnd: () -> Unit, onTap: () -> Unit, onNext: () -> Unit,
 ) {
     val list = rememberLazyListState(start)
-    // By itself: a little each frame, faster with the speed; a finger on it holds it a moment. It stops at the chapter's end.
+    // By itself: a little each frame, faster with the speed; a finger resting on it holds it until it is lifted. It stops at the chapter's end.
     val density = LocalDensity.current
+    var held by remember { mutableStateOf(false) }
     LaunchedEffect(auto, speed) {
         if (!auto) return@LaunchedEffect
         val perSecond = with(density) { (18 * speed).dp.toPx() }
@@ -358,6 +370,7 @@ private fun Strip(
         while (true) {
             val now = withFrameNanos { it }
             val by = perSecond * (now - last) / 1e9f; last = now
+            if (held || list.isScrollInProgress) continue
             try { list.scrollBy(by) } catch (e: CancellationException) { if (!isActive) throw e }
             if (!list.canScrollForward) { onAutoEnd(); break }
         }
@@ -406,7 +419,10 @@ private fun Strip(
         if (by != 0f) scope.launch { list.animateScrollBy(by * height) }
         by != 0f
     }
-    Zoomed(Modifier.fillMaxSize(), onTap) { BoxWithConstraints(Modifier.fillMaxSize()) {
+    // A tap where the person chose goes a screen up or down, as the arrows do; elsewhere it shows the bars.
+    // A finger (or a mouse's button) down anywhere on the strip, seen before the taps and drags take it: [held].
+    Zoomed(Modifier.fillMaxSize().pointerInput(Unit) { awaitPointerEventScope { while (true) { held = awaitPointerEvent(PointerEventPass.Initial).changes.any { it.pressed } } } },
+        { x, y -> zones.at(x, y).let { if (it != 0) scope.launch { list.animateScrollBy(.8f * it * height) } else onTap() } }) { BoxWithConstraints(Modifier.fillMaxSize()) {
         val column = if (width < 0) maxWidth else if (width > 0) minOf(maxWidth, width.dp) else readingColumn(maxWidth, maxHeight)
         LazyColumn(Modifier.fillMaxSize().onSizeKnown { height = it }.scrollBar(list), list, horizontalAlignment = Alignment.CenterHorizontally) {
             items(pages.size, key = { it }) { i -> LaunchedEffect(Unit) { want(i) }; PagePicture(files[i], failed[i], true, Modifier.width(column), shapes) { want(i) } }
@@ -426,7 +442,7 @@ private fun readingColumn(width: androidx.compose.ui.unit.Dp, height: androidx.c
 @Composable
 private fun Paged(
     pages: List<MangaPage>, start: Int, startWithin: Float, jump: Spot?, backwards: Boolean, fit: PageFit, files: Map<Int, String>, failed: Map<Int, String>, want: (Int) -> Unit, next: Episode?,
-    shapes: MutableMap<String, Float>, onAt: (Int, Float) -> Unit, keys: MutableState<((Key) -> Boolean)?>, auto: Boolean, speed: Int, onAutoEnd: () -> Unit, onTap: () -> Unit, onNext: () -> Unit,
+    shapes: MutableMap<String, Float>, onAt: (Int, Float) -> Unit, keys: MutableState<((Key) -> Boolean)?>, auto: Boolean, speed: Int, zones: TapZones, onAutoEnd: () -> Unit, onTap: () -> Unit, onNext: () -> Unit,
 ) {
     val pager = rememberPagerState(start) { pages.size + 1 }
     val ground = LocalPageLook.current.ground
@@ -542,8 +558,8 @@ private fun Paged(
         if (i == pages.size) Box(turned.fillMaxSize().background(ground), Alignment.Center) { ChapterEnd(next, onNext) }
         else {
             LaunchedEffect(Unit) { want(i) }
-            // The sides turn the page, the middle shows what is over it.
-            Zoomed(turned.fillMaxSize().background(ground), { x -> when { x < width / 3f -> turn(if (backwards) 1 else -1); x > width * 2 / 3f -> turn(if (backwards) -1 else 1); else -> onTap() } }) {
+            // Where the person chose ([TapZones]) turns the page, the middle shows what is over it.
+            Zoomed(turned.fillMaxSize().background(ground), { x, y -> zones.at(x, y, backwards).let { if (it != 0) turn(it) else onTap() } }) {
                 if (wholeAt(i)) { if (i == start) LaunchedEffect(Unit) { placed = true }; PagePicture(files[i], failed[i], false, Modifier.fillMaxSize(), shapes, fit = true) { want(i) } }
                 // As high as the window: one wider than it is moved across, from its right for manga read from the right.
                 else if (fit == PageFit.Height) BoxWithConstraints(Modifier.fillMaxSize(), Alignment.Center) {
@@ -600,7 +616,7 @@ internal fun spreadsOf(count: Int, aloneAt: (Int) -> Boolean): List<List<Int>> {
 @Composable
 private fun Spreads(
     pages: List<MangaPage>, start: Int, jump: Spot?, backwards: Boolean, files: Map<Int, String>, failed: Map<Int, String>, want: (Int) -> Unit, next: Episode?,
-    shapes: MutableMap<String, Float>, onAt: (Int, Float) -> Unit, keys: MutableState<((Key) -> Boolean)?>, auto: Boolean, speed: Int, onAutoEnd: () -> Unit, onTap: () -> Unit, onNext: () -> Unit,
+    shapes: MutableMap<String, Float>, onAt: (Int, Float) -> Unit, keys: MutableState<((Key) -> Boolean)?>, auto: Boolean, speed: Int, zones: TapZones, onAutoEnd: () -> Unit, onTap: () -> Unit, onNext: () -> Unit,
 ) {
     val ground = LocalPageLook.current.ground
     fun shapeAt(i: Int) = files[i]?.let { shapes[it] }
@@ -639,7 +655,6 @@ private fun Spreads(
         if (by != 0) turn(by)
         by != 0
     }
-    var width by remember { mutableIntStateOf(1) }
     // A trackpad's swipe or a wheel's turn, across or down, is one turn.
     val turns = Modifier.pointerInput(backwards) {
         var last = 0L; var across = 0f; var down = 0f; var turned = false
@@ -658,11 +673,11 @@ private fun Spreads(
             }
         }
     }
-    HorizontalPager(pager, Modifier.fillMaxSize().onSizeChanged { width = it.width }.then(turns), reverseLayout = backwards, beyondViewportPageCount = 1,
+    HorizontalPager(pager, Modifier.fillMaxSize().then(turns), reverseLayout = backwards, beyondViewportPageCount = 1,
         flingBehavior = androidx.compose.foundation.pager.PagerDefaults.flingBehavior(pager, pagerSnapDistance = androidx.compose.foundation.pager.PagerSnapDistance.atMost(1))) { s ->
         val pair = spreads.getOrNull(s)
         if (pair == null) Box(Modifier.fillMaxSize().background(ground), Alignment.Center) { ChapterEnd(next, onNext) }
-        else Zoomed(Modifier.fillMaxSize().background(ground), { x -> when { x < width / 3f -> turn(if (backwards) 1 else -1); x > width * 2 / 3f -> turn(if (backwards) -1 else 1); else -> onTap() } }) {
+        else Zoomed(Modifier.fillMaxSize().background(ground), { x, y -> zones.at(x, y, backwards).let { if (it != 0) turn(it) else onTap() } }) {
             // Left to right as they lie: from the right, the first page is on the right.
             val laid = if (backwards) pair.reversed() else pair
             BoxWithConstraints(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -717,22 +732,22 @@ private fun PageBar(at: Int, count: Int, backwards: Boolean, held: MutableState<
         })
 }
 
-/** Pinched larger, moved about, a double tap back; a plain tap is [onTap]'s, with where it was across. */
+/** Pinched larger, moved about, a double tap back; a plain tap is [onTap]'s, with where it was across and down (0 to 1). */
 @Composable
-private fun Zoomed(modifier: Modifier, onTap: (Float) -> Unit, content: @Composable () -> Unit) {
+private fun Zoomed(modifier: Modifier, onTap: (Float, Float) -> Unit, content: @Composable () -> Unit) {
     var scale by remember { mutableFloatStateOf(1f) }
     var offset by remember { mutableStateOf(Offset.Zero) }
+    // The tap as it is now: the tap zones may be changed while reading.
+    val tap by rememberUpdatedState(onTap)
     val state = rememberTransformableState { zoom, pan, _ ->
         scale = (scale * zoom).coerceIn(1f, 4f)
         offset = if (scale == 1f) Offset.Zero else offset + pan
     }
     Box(modifier
-        .pointerInput(Unit) { detectTapGestures(onDoubleTap = { scale = if (scale > 1f) 1f else 2f; offset = Offset.Zero }) { onTap(it.x) } }
+        .pointerInput(Unit) { detectTapGestures(onDoubleTap = { scale = if (scale > 1f) 1f else 2f; offset = Offset.Zero }) { tap(it.x / size.width.coerceAtLeast(1), it.y / size.height.coerceAtLeast(1)) } }
         .transformable(state, lockRotationOnZoomPan = true, canPan = { scale > 1f })
         .graphicsLayer { scaleX = scale; scaleY = scale; translationX = offset.x; translationY = offset.y }) { content() }
 }
-@Composable
-private fun Zoomed(modifier: Modifier, onTap: () -> Unit, content: @Composable () -> Unit) = Zoomed(modifier, { _: Float -> onTap() }, content)
 
 @Composable
 private fun PagePicture(file: String?, failed: String?, strip: Boolean, modifier: Modifier, shapes: MutableMap<String, Float>?, fit: Boolean = false, again: () -> Unit) {
@@ -758,7 +773,9 @@ private fun PagePicture(file: String?, failed: String?, strip: Boolean, modifier
         val tall = if (strip) (if (known != null) maxWidth / known else maxWidth * 1.4f) else with(density) { if (constraints.hasBoundedHeight) maxHeight else constraints.minHeight.toDp() }
         // Its size, read from its file first where it is shown as wide as its room: too long to be one picture, it is read in pieces.
         var broken by remember(file) { mutableStateOf(false) }
-        val dims by produceState<Pair<Int, Int>?>(null, file, fit, cutting) { value = if (fit || cutting || file.isNullOrEmpty()) null else runCatching { pageDims(file) }.getOrNull() ?: (0 to 0) }
+        // Its margins cut too (Crop borders, page by page): one too long for a picture is read in pieces as it is, uncut, where
+        // it was shrunk to be cut and blown up again, still a blur in 1.1.0 (the same Discord thread, 2026-12-15).
+        val dims by produceState<Pair<Int, Int>?>(null, file, fit) { value = if (fit || file.isNullOrEmpty()) null else runCatching { pageDims(file) }.getOrNull() ?: (0 to 0) }
         val cuts = dims?.let { (iw, ih) -> pieces(iw, ih, w) }
         when {
             failed != null -> Column(Modifier.fillMaxWidth().height(if (strip) 320.dp else tall).padding(24.dp), Arrangement.spacedBy(12.dp, Alignment.CenterVertically), Alignment.CenterHorizontally) {
@@ -766,7 +783,7 @@ private fun PagePicture(file: String?, failed: String?, strip: Boolean, modifier
             }
             file.isNullOrEmpty() -> Box(Modifier.fillMaxWidth().height(tall), Alignment.Center) { Busy() }
             // Shown as wide as its room and longer than one picture may be: read in pieces ([TallPage]), as sharp as it is.
-            !fit && !cutting && !broken && (dims == null || cuts != null) -> {
+            !fit && !broken && (dims == null || cuts != null) -> {
                 val d = dims; val c = cuts
                 if (d == null || c == null) Box(Modifier.fillMaxWidth().height(tall))
                 else {
@@ -778,7 +795,8 @@ private fun PagePicture(file: String?, failed: String?, strip: Boolean, modifier
                 // A webtoon's page may be very long: as wide as it is shown, however tall, up to what a picture can be and still be
                 // drawn (Android's 100 MB). Six widths at most, as it was, shrank a long manhwa slice and blew it up again: blurred.
                 // Not a hardware picture: one taller than the graphics chip's largest can't be made, where an ordinary one is drawn in tiles.
-                val request = remember(file, w) { ImageRequest.Builder(context).data("file://$file").size(w, tallest(w)).scale(Scale.FIT).software().moving().build() }
+                // Nor held to Coil's 4096 a side, which shrank an 800 by 9000 page (Shinigami's) to a third and blew it up again (Discord).
+                val request = remember(file, w) { ImageRequest.Builder(context).data("file://$file").size(w, tallest(w)).maxBitmapSize(pageMost(w)).scale(Scale.FIT).software().moving().build() }
                 // Its room is kept until it is drawn: a strip of pages with none would seem read to its end.
                 var drawn by remember(file) { mutableStateOf(false) }
                 // One that moves (an AVIF sequence, a GIF): its pictures in turn, once read, over the first.
@@ -800,13 +818,28 @@ private fun PagePicture(file: String?, failed: String?, strip: Boolean, modifier
     }
 }
 
-/** A page's pictures in turn, each as long as it says, round and round. */
+/** A page's pictures in turn, each as long as it says, round and round: read as they come where it has too many to keep. */
 @Composable
 private fun Moving(f: Frames, modifier: Modifier, scale: ContentScale, filter: androidx.compose.ui.graphics.ColorFilter?) {
-    var i by remember(f) { mutableIntStateOf(0) }
-    LaunchedEffect(f) { while (true) { kotlinx.coroutines.delay(f.ms[i].coerceAtLeast(20).toLong()); i = (i + 1) % f.pictures.size } }
-    androidx.compose.foundation.Image(f.pictures[i], null, modifier, contentScale = scale, colorFilter = filter, filterQuality = FilterQuality.High)
+    var shown by remember(f) { mutableStateOf(f.pictures[0]) }
+    DisposableEffect(f) { onDispose { f.close() } }
+    LaunchedEffect(f) {
+        val read = f.read
+        if (read == null) { var i = 0; while (true) { kotlinx.coroutines.delay(f.ms[i].coerceAtLeast(20).toLong()); i = (i + 1) % f.pictures.size; shown = f.pictures[i] } }
+        // The next read while this one shows: shown when its time is up, or once read where reading it takes longer.
+        var i = 0
+        while (true) {
+            val from = kotlin.time.TimeSource.Monotonic.markNow(); val next = (i + 1) % f.ms.size
+            val p = withContext(Dispatchers.Default) { read(next) } ?: return@LaunchedEffect
+            kotlinx.coroutines.delay((f.ms[i].coerceAtLeast(20) - from.elapsedNow().inWholeMilliseconds).coerceAtLeast(0))
+            shown = p; i = next
+        }
+    }
+    androidx.compose.foundation.Image(shown, null, modifier, contentScale = scale, colorFilter = filter, filterQuality = FilterQuality.High)
 }
+
+/** The most Coil may decode a page [w] wide to: no less than it is asked for ([tallest]), where its own 4096 a side would shrink a long page. */
+internal fun pageMost(w: Int) = coil3.size.Size(maxOf(w, 4096), maxOf(tallest(w), 4096))
 
 /** How tall a page [w] wide may be decoded: 20 million pixels (80 MB), and never past 16384, the most a picture's side may be on many devices. */
 internal fun tallest(w: Int) = (20_000_000 / w.coerceAtLeast(1)).coerceIn(w * 6, 16_384.coerceAtLeast(w * 6))

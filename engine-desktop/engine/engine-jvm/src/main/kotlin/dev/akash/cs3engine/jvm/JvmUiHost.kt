@@ -222,8 +222,13 @@ class JvmUiHost(
             }
             when (val sorting = popups.sort(plugin, window.root.holdsPage(), window.unseen())) {
                 is Sorting.Show -> {
-                    screens[plugin.absolutePath] = Screen(sorting.session)
-                    take(window, sorting.session)
+                    // The person waits on it: shown at once, but for a word about support, which can wait for them, as
+                    // on Android (Phisher's donation dialog, shown as its home page loads, came up as a title opened).
+                    if (UiTree(NodeIds()).wordsOf(window.root).any { support.containsMatchIn(it) }) { sorting.session.end("kept"); keep(window, plugin, popups) }
+                    else {
+                        screens[plugin.absolutePath] = Screen(sorting.session)
+                        take(window, sorting.session)
+                    }
                 }
                 Sorting.Drop -> drop(window, plugin, popups)
                 Sorting.Keep -> keep(window, plugin, popups)
@@ -407,6 +412,8 @@ class JvmUiHost(
     }
 
     private companion object {
+        /** Words about support, Android's own: a window with them waits under Support even while its extension is waited on. */
+        val support = Regex("buy ?me ?a ?coffee|ko-?fi|patreon|paypal|donat|sponsor|support (us|me|the|this|my)|赞助|贊助|支持|打赏", RegexOption.IGNORE_CASE)
         const val READ_MS = 50L
         const val END_GRACE_MS = 300L
         const val FORCE_AFTER_MS = 400L

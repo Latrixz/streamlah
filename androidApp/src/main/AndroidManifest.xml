@@ -15,7 +15,7 @@
     <queries><intent><action android:name="android.intent.action.VIEW" /><category android:name="android.intent.category.BROWSABLE" /><data android:scheme="https" /></intent><intent><action android:name="android.intent.action.VIEW" /><data android:mimeType="video/*" /></intent><intent><action android:name="android.intent.action.TTS_SERVICE" /></intent></queries>
     <uses-feature android:name="android.software.leanback" android:required="false" />
     <uses-feature android:name="android.hardware.touchscreen" android:required="false" />
-    <application android:name="dev.akash.cs3engine.android.ExtensionHostApplication" android:label="StreamLah" android:icon="@mipmap/ic_launcher" android:banner="@drawable/banner"
+    <application android:name="dev.akash.cs3engine.android.ExtensionHostApplication" android:label="${appLabel}" android:icon="@mipmap/ic_launcher" android:banner="@drawable/banner"
         android:theme="@style/App" android:usesCleartextTraffic="true" android:allowBackup="false" android:requestLegacyExternalStorage="true">
         <activity android:name=".AppActivity" android:exported="true" android:launchMode="singleTask" android:supportsPictureInPicture="true" android:resizeableActivity="true"
             android:configChanges="orientation|keyboardHidden|keyboard|screenSize|smallestScreenSize|locale|layoutDirection|fontScale|screenLayout|density|uiMode|navigation">

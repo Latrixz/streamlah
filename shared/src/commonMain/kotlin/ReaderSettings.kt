@@ -1,6 +1,7 @@
 package com.streamlah
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -26,8 +27,7 @@ import kotlin.math.abs
 import kotlin.math.roundToInt
 
 /**
- * The manga reader's settings, over the pages: on a phone from the bottom, in a wide window at the side, as the player's
- * are. This title's way of reading first (as its kind is read, or as chosen), then how pages look and are read, for
+ * The manga reader's settings, in the frame both readers' are in ([ReaderSheet]). This title's way of reading first (as its kind is read, or as chosen), then how pages look and are read, for
  * every title. [auto] is scrolling by itself, for now; [onAuto] turns it on or off.
  */
 @Composable
@@ -41,26 +41,44 @@ internal fun ReaderPanel(r: Screen.Read, nav: Nav, guessed: Reading, mode: Readi
         ChoiceLine(name, all, now, label, modifier = modifier, sheet = { nav.sheet = Sheet(name, null, all.map { x -> label(x) to { f(x) } }, all.indexOf(now).coerceAtLeast(0)) }, set = f)
     }
     val paged = mode != Reading.Strip
-    Box(Modifier.fillMaxSize().pointerInput(Unit) { detectTapGestures { onClose() } }, if (tall) Alignment.BottomCenter else Alignment.CenterEnd) {
-        val shape = if (tall) RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp) else RoundedCornerShape(0.dp)
-        Column((if (tall) Modifier.fillMaxWidth().fillMaxHeight(.72f) else Modifier.width(420.dp).fillMaxHeight()).background(Ink.base, shape).pointerInput(Unit) { detectTapGestures { } }
-            .then(if (tall) Modifier else Modifier.clearOfTop()).padding(top = 18.dp).keepsFocus()) {
-            Row(Modifier.fillMaxWidth().padding(start = 24.dp, end = 12.dp), Arrangement.spacedBy(10.dp), Alignment.CenterVertically) {
+    ReaderSheet(onClose, androidx.compose.foundation.lazy.rememberLazyListState()) { _ ->
+        heading(tr("This title"))
+        // As its kind is read (removing what was chosen), or one of the ways.
+        val chosen = p.readingOf[r.title.key]
+        val ways = listOf<Reading?>(null) + Reading.entries
+        choice(tr("Pages"), ways, chosen, { it?.label ?: tr("Automatic ({1})", guessed.label) }, modifier = Modifier.focusRequester(first)) { x ->
+            store.setPrefs { it.copy(readingOf = if (x == null) it.readingOf - r.title.key else it.readingOf + (r.title.key to x)) }
+        }
+        heading(tr("For every title"))
+        mangaLook(store, nav, paged, wide && !slices, Auto(auto, onAuto))
+    }
+}
+
+/**
+ * Both readers' settings, in one frame: solid, over the pages dimmed. Where the window is wide enough for the pages
+ * beside it, a card at the side; else from the bottom, as high whatever is shown (it doesn't jump). [top] is what goes
+ * between its name and its lines (the novel reader's parts); Back, its key or a tap beside it closes it.
+ */
+@Composable
+internal fun ReaderSheet(onClose: () -> Unit, list: androidx.compose.foundation.lazy.LazyListState, top: @Composable ColumnScope.() -> Unit = {}, /** Given whether it is at the side, in a wide window. */ items: LazyListScope.(Boolean) -> Unit) {
+    val store = LocalStore.current; val type = LocalType.current
+    store.platform.BackHandler(true, onClose)
+    BoxWithConstraints(Modifier.fillMaxSize().background(Color.Black.copy(alpha = .45f)).pointerInput(Unit) { detectTapGestures { onClose() } }) {
+        val side = maxWidth > maxHeight && maxWidth >= 720.dp
+        val shape = if (side) RoundedCornerShape(24.dp) else RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp)
+        Column((if (side) Modifier.align(Alignment.CenterEnd).padding(12.dp).clearOfTop().navigationBarsPadding().width(420.dp).fillMaxHeight()
+                else Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(maxHeight * .74f))
+            .background(Ink.base, shape).border(1.dp, Ink.line, shape).pointerInput(Unit) { detectTapGestures { } }.padding(top = 16.dp).keepsFocus()) {
+            if (!side) Box(Modifier.align(Alignment.CenterHorizontally).padding(bottom = 6.dp).size(40.dp, 5.dp).background(Ink.line, RoundedCornerShape(3.dp)))
+            Row(Modifier.fillMaxWidth().padding(start = 22.dp, end = 12.dp), Arrangement.spacedBy(10.dp), Alignment.CenterVertically) {
                 Txt(tr("Reader settings"), type.row, Modifier.weight(1f))
                 PlayerKey(Icons.close, tr("Close"), 40, Ink.ivory, onClose)
             }
+            top()
             // A narrow panel, even in a wide window: its lines' notes wrap as a phone's do.
-            CompositionLocalProvider(LocalWide provides false) { val barred = androidx.compose.foundation.lazy.rememberLazyListState(); LazyColumn(Modifier.weight(1f).fillMaxWidth().scrollBar(barred), barred, contentPadding = PaddingValues(20.dp, 4.dp, 20.dp, 28.dp)) { grouped {
-                heading(tr("This title"))
-                // As its kind is read (removing what was chosen), or one of the ways.
-                val chosen = p.readingOf[r.title.key]
-                val ways = listOf<Reading?>(null) + Reading.entries
-                choice(tr("Pages"), ways, chosen, { it?.label ?: tr("Automatic ({1})", guessed.label) }, modifier = Modifier.focusRequester(first)) { x ->
-                    store.setPrefs { it.copy(readingOf = if (x == null) it.readingOf - r.title.key else it.readingOf + (r.title.key to x)) }
-                }
-                heading(tr("For every title"))
-                mangaLook(store, nav, paged, wide && !slices, Auto(auto, onAuto))
-            } } }
+            CompositionLocalProvider(LocalWide provides false) {
+                LazyColumn(Modifier.weight(1f).fillMaxWidth().scrollBar(list), list, contentPadding = PaddingValues(16.dp, 2.dp, 16.dp, 24.dp)) { grouped { items(side) } }
+            }
         }
     }
 }
@@ -225,6 +243,9 @@ internal fun LazyListScope.mangaLook(store: Store, nav: Nav, paged: Boolean?, tw
         item("translate", SettingRow) { Pick(tr("Translate pages"), p.mangaTranslate, value = if (p.mangaTranslate) tr("On") else tr("Off"), note = tr("Their words, with {1}", translatorName(store)), lead = tile(PlayerIcons.translate, Hue.blue)) { if (p.mangaTranslate) store.setPrefs { it.copy(mangaTranslate = false) } else turnTranslate(store, nav, true) } }
         item("translate into", SettingRow) { Pick(tr("Translate into"), false, value = targetName(p), lead = tile(Icons.globe, Hue.blue)) { chooseTarget(store, nav) } }
         item("translate with", SettingRow) { Pick(tr("Translate with"), false, value = translatorName(store), lead = tile(Icons.sparkle, Hue.blue)) { chooseTranslator(store, nav) } }
+        // Read here, or online by Google Lens: more languages (Arabic on Android), the pictures sent.
+        if (store.platform.readsOnline) choice(tr("Read the pages"), listOf(false, true), p.pagesOnline, ::pagesReaderName, tr("Google Lens reads more languages, Arabic among them; each page's picture is sent to Google"),
+            icon = Icons.picture, hue = Hue.blue) { x -> store.setPrefs { it.copy(pagesOnline = x) } }
     }
     heading(tr("While reading"))
     switch(tr("Page number"), look.pageNumber, tr("At the bottom while the bars are hidden"), Icons.tag, Hue.slate) { it.copy(pageNumber = !it.pageNumber) }
@@ -232,6 +253,7 @@ internal fun LazyListScope.mangaLook(store: Store, nav: Nav, paged: Boolean?, tw
     switch(tr("Pull to change chapter"), look.pull, tr("Pulled on past the last page, the next chapter opens; before the first, the one before"), Icons.down, Hue.blue) { it.copy(pull = !it.pull) }
     auto?.let { a -> item("auto", SettingRow) { Pick(tr("Scroll by itself"), a.on, value = if (a.on) tr("On") else tr("Off"), note = tr("Until the end of the chapter, or until you turn it off"), lead = tile(Icons.play, Hue.red)) { a.turn(!a.on) } } }
     item("speed", SettingRow) { NumberDial(if (auto == null) tr("Speed of scrolling by itself") else tr("Speed"), look.speed, 1..10, 1, { "$it" }, lead = tile(Icons.speed, Hue.red)) { v -> set { it.copy(speed = v) } } }
+    item("tap zones", SettingRow) { PictureTiles(tr("Tap zones"), TapZones.entries, look.tapZones, { it.label }, note = tr("Where a tap goes back or on; in the middle it shows the bars"), lead = tile(Icons.turn, Hue.blue), height = 56.dp, picture = { x, on -> TapZonesPicture(x, on) }) { x -> set { it.copy(tapZones = x) } } }
     if (store.platform.volumeKeys) {
         switch(tr("Volume keys turn pages"), look.volumeKeys, tr("Down for the next page"), Icons.sound, Hue.amber) { it.copy(volumeKeys = !it.volumeKeys) }
         if (look.volumeKeys) switch(tr("The other way round"), look.volumeInverted, tr("Up for the next page"), Icons.turn, Hue.amber) { it.copy(volumeInverted = !it.volumeInverted) }

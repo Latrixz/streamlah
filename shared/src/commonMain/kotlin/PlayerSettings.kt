@@ -24,7 +24,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.flow.collectLatest
 
-private enum class Group(val word: String) { Playing("Playing"), Streams("Streams"), Sound("Sound"), Subtitles("Subtitles"), Skipping("Skipping"), Touch("Touch"); val label get() = tr(word) }
+private enum class Group(val word: String) { Playing("Playing"), Streams("Streams"), Sound("Sound"), Subtitles("Subtitles"), Skipping("Skipping"), Touch("Touch"), Keys("Mouse and keys"); val label get() = tr(word) }
 
 internal fun playerGroups() = Group.entries.map { it.word }
 
@@ -35,6 +35,10 @@ fun PlayerSettings(nav: Nav) {
     val p = store.prefs; val tv = store.platform.keys
     val edge = if (wide) 28.dp else 20.dp
     var group by remember { mutableStateOf(Group.Playing) }
+    val groups = Group.entries.filter { (it != Group.Touch || store.platform.hasTouch) && (it != Group.Keys || store.platform.hasWindow) }
+    // Found by Settings' search: looked for from the first tab, each in turn, until the one that has it (SeeksFound).
+    LaunchedEffect(nav.found) { if (nav.found != null) group = groups.first() }
+    val nextTab = { groups.getOrNull(groups.indexOf(group) + 1)?.let { group = it; true } ?: false }
     var opened by remember { mutableStateOf<String?>(null) }
     val head = remember { FocusRequester() }; val back = remember { FocusRequester() }
     val others by produceState(emptyList<Pair<String, String>>()) { value = store.platform.players() }
@@ -66,13 +70,13 @@ fun PlayerSettings(nav: Nav) {
         Column(Modifier.fillMaxWidth()) { Column(Modifier.widthIn(max = 780.dp).fillMaxWidth().align(Alignment.CenterHorizontally)) {
             SettingHead(Part.Player, nav, modifier = Modifier.padding(start = edge, end = edge, top = 24.dp))
             Margins(edge, edge) { val drag = rememberLazyListState(); LazyRow(state = drag, modifier = Modifier.mouseDrags(drag).padding(top = 10.dp).focusProperties { onEnter = { head.requestFocus() } }.focusGroup(), contentPadding = PaddingValues(edge, 6.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                items(Group.entries.filter { it != Group.Touch || store.platform.hasTouch }) { g ->
+                items(groups) { g ->
                     Chip(g.label, g == group, (if (g == group) Modifier.focusRequester(head) else Modifier).onFocusChanged { if (it.isFocused && tv) group = g }) { group = g }
                 }
             } }
             if (group == Group.Subtitles) TextPreview(p, Modifier.padding(start = edge, end = edge, top = 10.dp))
             }
-            key(group) { Margins(20.dp, 70.dp) { val middle = centred(780.dp, edge); val barred = rememberLazyListState(); LazyColumn(Modifier.weight(1f).fillMaxWidth().then(middle.modifier).scrollBar(barred), barred, contentPadding = PaddingValues(middle.side, 12.dp, middle.side, 80.dp)) { grouped {
+            key(group) { Margins(20.dp, 70.dp) { val middle = centred(780.dp, edge); val barred = rememberLazyListState(); SeeksFound(nav, barred, nextTab); LazyColumn(Modifier.weight(1f).fillMaxWidth().then(middle.modifier).scrollBar(barred), barred, contentPadding = PaddingValues(middle.side, 12.dp, middle.side, 80.dp)) { grouped {
                 when (group) {
                     Group.Playing -> {
                         // The player as these make it, changing as they change.
@@ -173,6 +177,16 @@ fun PlayerSettings(nav: Nav) {
                                 Pick(tr("More languages"), false, icon = Icons.forward) { moreLanguages(shown) { l -> set { it.copy(subtitleLang = l) } } }
                             }
                         }
+                        // Another under them, in another language (SecondSubtitles.kt): two people each reading their own.
+                        heading(tr("Subtitle 2"))
+                        item("second subtitle languages", SettingRow) {
+                            val shown = (commonLanguages.take(if (LocalWide.current) 8 else 5) + listOfNotNull(p.subtitleToo)).distinct()
+                            Column(Modifier.fillMaxWidth().background(Ink.raised, LocalEnd.current?.shape ?: RoundedCornerShape(18.dp)).padding(12.dp), Arrangement.spacedBy(10.dp)) {
+                                LanguageCards(shown, listOfNotNull(p.subtitleToo), CardPick.One, none = tr("Off"), onNone = { set { it.copy(subtitleToo = null) } }) { l -> set { it.copy(subtitleToo = l) } }
+                                Pick(tr("More languages"), false, icon = Icons.forward) { moreLanguages(shown) { l -> set { it.copy(subtitleToo = l) } } }
+                            }
+                        }
+                        aside(tr("Shown underneath Subtitle 1, so two people can each read their own language. Off unless you choose one. In the player: Subtitles, Subtitle 2"), top = 4.dp)
                         heading(tr("Timing"))
                         switch(tr("Time them by speech"), p.timeBySpeech, icon = Icons.mic, hue = Hue.violet, note =  tr("A subtitle file that is early or late moves to where people speak, by itself. Also in the player: Subtitles, Time by speech")) { it.copy(timeBySpeech = !it.timeBySpeech) }
                         choice(tr("Text encoding"), listOf(null) + encodings.values, p.encoding, { e -> encodings.entries.firstOrNull { it.value == e }?.key?.let { k -> tr(k) } ?: tr("Found out") }, about = tr("Only when subtitles show as strange letters. From the next video."), icon = Icons.translate, hue = Hue.blue) { x -> set { it.copy(encoding = x) } }
@@ -205,6 +219,16 @@ fun PlayerSettings(nav: Nav) {
                         switch(tr("Swipe sideways to seek"), p.swipeSeek, icon = Icons.rewind, hue = Hue.teal) { it.copy(swipeSeek = !it.swipeSeek) }
                         switch(tr("Hold for twice the speed"), p.holdFast, icon = Icons.speed, hue = Hue.teal) { it.copy(holdFast = !it.holdFast) }
                     }
+                    // A computer's: what the mouse does, and every key the player answers (as asked on Discord: the keys weren't written anywhere).
+                    Group.Keys -> {
+                        heading(tr("Mouse"))
+                        choice(tr("Hover or click for the controls"), listOf(false, true), p.clickControls, { if (it) tr("On a click") else tr("On hover") },
+                            about = tr("On a click: a click shows or hides them, as a tap does on a phone, and the mouse can rest on the picture. Space plays and pauses, a double click fills the screen."), icon = Icons.options, hue = Hue.blue) { x -> set { it.copy(clickControls = x) } }
+                        heading(tr("Keyboard shortcuts"))
+                        val ctrl = if (store.platform.deviceName.startsWith("Mac")) "⌘" else tr("Ctrl")
+                        val step = p.step.let { if (it < 60) tr("{1} seconds", it) else if (it == 60) tr("1 minute") else tr("{1} minutes", it / 60) }
+                        playerKeys(ctrl, step, p.clickControls).forEach { (caps, what, note) -> item("key $what", SettingRow) { Pick(what, false, note = note, opens = false, trail = { KeyCaps(caps) }) {} } }
+                    }
                 }
             } } } }
         }
@@ -222,17 +246,30 @@ fun LazyListScope.textLook(p: Prefs, store: Store) {
     if (p.edge == Edge.Outline) item("look outline", SettingRow) { NumberDial(tr("Outline thickness"), p.outline, 50..400, 25) { v -> set { it.copy(outline = v) } } }
     item("look box", SettingRow) { NumberDial(tr("Background"), p.boxSolid, 0..100, 10, { if (it == 0) tr("None") else "$it%" }) { v -> set { it.copy(box = v) } } }
     if (p.boxSolid > 0) item("look box tint", SettingRow) { Dial(tr("Background colour"), listOf(Tint.Black, Tint.Grey, Tint.White), p.boxTint, { it.label }) { v -> set { it.copy(boxTint = v) } } }
-    item("look font", SettingRow) { Dial(tr("Letters"), Letters.entries, p.font, { it.label }) { v -> set { it.copy(font = v) } } }
+    item("look font", SettingRow) { Dial(tr("Letters"), subtitleLetters(store, p.font), p.font, { it.label }) { v -> set { it.copy(font = v) } } }
+    item("look own font", SettingRow) { OwnFontRow(p, store) }
     item("look bold", SettingRow) { Pick(tr("Bold"), p.bold, value = if (p.bold) tr("On") else tr("Off")) { set { it.copy(bold = !it.bold) } } }
+}
+
+/** The letters of a subtitle as [p] has them, for what the app draws itself: StreamLah's own fonts, the person's own file where it is ready ([Store.subFont]). */
+@Composable
+internal fun subtitleFamily(p: Prefs): FontFamily {
+    appLettersOf(p.font)?.let { l -> lettersOf(l)?.let { return it.second } }
+    val store = LocalStore.current
+    val file = store.subFont?.regular?.takeIf { p.font == Letters.Own }
+    val own by produceState<FontFamily?>(null, file) { value = file?.let { f -> kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) { store.platform.readBytes(f)?.let { subFontFamily(f, it) } } } }
+    return own ?: when (p.font) { Letters.Serif -> FontFamily.Serif; Letters.Mono -> FontFamily.Monospace; else -> FontFamily.SansSerif }
 }
 
 /** The lower part of a picture, at two thirds of its size on a television. */
 @Composable
 private fun TextPreview(p: Prefs, modifier: Modifier) {
+    val store = LocalStore.current
+    LaunchedEffect(p.font, store.ownFont) { store.readySubFont(p.font) }
     val tall = 360
     val style = TextStyle(
         Color(p.text.at(p.textSolid)), (tall * .0533f * p.size / 100).sp, if (p.bold) FontWeight.Bold else FontWeight.Normal,
-        fontFamily = when (p.font) { Letters.Plain -> FontFamily.SansSerif; Letters.Serif -> FontFamily.Serif; Letters.Mono -> FontFamily.Monospace },
+        fontFamily = subtitleFamily(p),
         shadow = if (p.edge == Edge.Shadow) Shadow(Color.Black, Offset(3f, 3f), 4f) else null,
     )
     Box(modifier.fillMaxWidth().height(116.dp).background(remember { Brush.linearGradient(listOf(Color(0xFF34506A), Color(0xFF9A7B58), Color(0xFF22313F))) }, RoundedCornerShape(14.dp))) {
@@ -244,21 +281,46 @@ private fun TextPreview(p: Prefs, modifier: Modifier) {
 }
 
 /** The letters of a subtitle as [p] would have them, for a picture this tall (a twentieth of its height at the usual size). */
-internal fun subtitleStyle(p: Prefs, tall: Float) = TextStyle(
+internal fun subtitleStyle(p: Prefs, tall: Float, family: FontFamily) = TextStyle(
     Color(p.text.at(p.textSolid)), (tall * .0533f * p.size / 100).sp, if (p.bold) FontWeight.Bold else FontWeight.Normal,
-    fontFamily = when (p.font) { Letters.Plain -> FontFamily.SansSerif; Letters.Serif -> FontFamily.Serif; Letters.Mono -> FontFamily.Monospace },
+    fontFamily = family,
     shadow = if (p.edge == Edge.Shadow) Shadow(Color.Black, Offset(3f, 3f), 4f) else null,
     textAlign = androidx.compose.ui.text.style.TextAlign.Center,
 )
+
+/** An outline as thick as the player's own: mpv's is 2.6 (at its usual thickness) on a 720 high picture, and grows with it; a stroke is half hidden under the letters, so twice that. */
+internal fun outlinePx(p: Prefs, tallDp: Float, density: Float) = 2f * 2.6f * p.outline / 100f * tallDp * density / 720f
 
 /** A subtitle line the app draws itself over the video (one translated as it plays), where and as the player would. */
 @Composable
 internal fun DrawnSubtitle(text: String, p: Prefs, modifier: Modifier) = BoxWithConstraints(modifier) {
     val tall = maxHeight.value
-    val style = subtitleStyle(p, tall)
+    val style = subtitleStyle(p, tall, subtitleFamily(p))
     Box(Modifier.align(Alignment.BottomCenter).padding(bottom = (tall * (p.raise - 3).coerceAtLeast(0) / 100f).dp, start = 32.dp, end = 32.dp)
         .background(Color(p.boxTint.at(p.boxSolid))).padding(horizontal = 4.dp)) {
-        if (p.edge == Edge.Outline) Txt(text, style.copy(color = if (p.text == Tint.Black) Color.White else Color.Black, drawStyle = Stroke(5f * p.outline / 100)), maxLines = 4)
+        if (p.edge == Edge.Outline) Txt(text, style.copy(color = if (p.text == Tint.Black) Color.White else Color.Black, drawStyle = Stroke(outlinePx(p, tall, androidx.compose.ui.platform.LocalDensity.current.density))), maxLines = 4)
         Txt(text, style, maxLines = 4)
+    }
+}
+
+/** The keys the player answers on a computer (see keys() in PlayerScreen): what is pressed, what it does, and a word more. */
+internal fun playerKeys(ctrl: String, step: String, click: Boolean): List<Triple<List<String>, String, String?>> = listOf(
+    Triple(listOf(tr("Space")), tr("Play or pause"), if (click) tr("Enter too") else tr("Enter too, or a click on the picture")),
+    Triple(listOf("←", "→"), tr("Back or ahead"), tr("{1} at a time", step)),
+    Triple(listOf("↑", "↓"), tr("Louder or quieter"), tr("The mouse wheel too")),
+    Triple(listOf("M"), tr("Sound off or on"), null),
+    Triple(listOf("F"), tr("Full screen"), tr("A double click too")),
+    Triple(listOf(tr("Esc")), tr("Leave full screen, or go back"), null),
+    Triple(listOf("N"), tr("Next episode"), null),
+    Triple(listOf("+", "−", "0"), tr("Larger, smaller, or as it was"), tr("{1} and the mouse wheel too, about the mouse", ctrl)),
+    Triple(listOf("L"), tr("Lock or unlock"), tr("Locked, the mouse and the other keys do nothing")),
+)
+
+/** Keys as they look on a keyboard: each in a small raised box. */
+@Composable
+internal fun KeyCaps(caps: List<String>) = Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+    val type = LocalType.current
+    for (c in caps) Box(Modifier.widthIn(min = 30.dp).height(30.dp).background(Ink.line, RoundedCornerShape(7.dp)).padding(horizontal = 9.dp), Alignment.Center) {
+        Txt(c, type.small.copy(color = Ink.ivory, fontWeight = FontWeight.SemiBold, fontSize = 13.sp), maxLines = 1)
     }
 }

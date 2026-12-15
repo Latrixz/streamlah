@@ -94,7 +94,13 @@ fun NovelReaderScreen(r: Screen.Novel, nav: Nav) {
     var aloud by remember { mutableStateOf(false) }
     var fromTop by remember { mutableStateOf(false) }
     var restart by remember { mutableIntStateOf(0) }
-    fun go(to: Int) { if (to in r.chapters.indices) { r.index = to; shown = false; panel = false; fromTop = true } }
+    // Page by page, the chapter before is opened at its last page.
+    var openAtEnd by remember { mutableStateOf(false) }
+    fun go(to: Int, atEnd: Boolean = false) { if (to in r.chapters.indices) { r.index = to; shown = false; panel = false; fromTop = true; openAtEnd = atEnd } }
+    val paged = store.prefs.bookPages
+    val turns = remember(chapter.data) { BookTurns() }
+    // Where it is, as the passage and the character at the top of what is shown: kept from scrolling to pages and back.
+    var mark by remember(chapter.data) { mutableStateOf<Pair<Int, Int>?>(null) }
     var spot by remember(chapter.data) { mutableStateOf<Pair<Int, Int>?>(null) }
     var word by remember(chapter.data) { mutableStateOf<IntRange?>(null) }
     val opening = remember(r) { r.chapters[r.index].data }
@@ -102,7 +108,14 @@ fun NovelReaderScreen(r: Screen.Novel, nav: Nav) {
     val list = rememberLazyListState()
     val count = text?.size ?: 0
     // Back to where it was left, by the passage that far down.
-    LaunchedEffect(chapter.data, count) { if (count > 0) list.scrollToItem(if (startWithin > 0f) 1 + (startWithin * count).toInt().coerceIn(0, count - 1) else 0) }
+    LaunchedEffect(chapter.data, count) { if (count > 0 && !paged) list.scrollToItem(if (startWithin > 0f) 1 + (startWithin * count).toInt().coerceIn(0, count - 1) else 0) }
+    // Scrolled again after pages: where they were. Scrolling, the passage at the top is where it is.
+    LaunchedEffect(paged, count) {
+        if (paged || count == 0) return@LaunchedEffect
+        mark?.let { list.scrollToItem(it.first + 1) }
+        snapshotFlow { list.firstVisibleItemIndex }.collect { mark = (it - 1).coerceAtLeast(0) to 0 }
+    }
+    var bookWithin by remember(chapter.data) { mutableFloatStateOf(startWithin) }
     // How far down: the passage at the top of the screen, of all of them; the end shown is the whole of it.
     fun place(): Float {
         val l = list.layoutInfo
@@ -122,13 +135,16 @@ fun NovelReaderScreen(r: Screen.Novel, nav: Nav) {
     }
     // Read aloud in the language it is shown in.
     val lang = if (into != null && translated != null) into else source
-    LaunchedEffect(aloud, chapter.data, count, restart) {
+    // The words the spot is in: translated (or shown as the original again) while it is read, it goes on in the new words from as far.
+    var spoken by remember(chapter.data) { mutableStateOf<List<Passage>?>(null) }
+    LaunchedEffect(aloud, chapter.data, count, restart, text) {
         val v = voice ?: return@LaunchedEffect
         val all = text ?: return@LaunchedEffect
         if (!aloud) { word = null; return@LaunchedEffect }
         // One voice at a time: music that plays waits.
         if (store.music.player.playing) store.music.player.pause()
-        val start = spot ?: if (fromTop) 0 to 0 else (list.firstVisibleItemIndex - 1).coerceIn(0, all.lastIndex) to 0
+        val was = spoken; spoken = all
+        val start = spot?.let { (i, k) -> if (was == null || was === all) i to k else i to sameSentence(was.getOrNull(i), all.getOrNull(i), k) } ?: if (fromTop) 0 to 0 else if (store.prefs.bookPages) (mark?.first ?: 0).coerceIn(0, all.lastIndex) to 0 else (list.firstVisibleItemIndex - 1).coerceIn(0, all.lastIndex) to 0
         fromTop = false
         for (i in start.first until all.size) {
             val x = all[i] as? Passage.Text ?: continue
@@ -136,7 +152,7 @@ fun NovelReaderScreen(r: Screen.Novel, nav: Nav) {
             for ((k, s) in parts.withIndex()) {
                 if (i == start.first && k < start.second) continue
                 spot = i to k; word = null
-                follow(i)
+                if (store.prefs.bookPages) turns.show(i, s.first) else follow(i)
                 // The next sentence asked for while this one is said: an online voice takes a moment to answer.
                 val after = parts.getOrNull(k + 1)?.let { x.text.substring(it.first, it.last + 1) }
                     ?: all.drop(i + 1).firstNotNullOfOrNull { (it as? Passage.Text)?.text?.let { t -> sentences(t).firstOrNull()?.let { r -> t.substring(r.first, r.last + 1) } } }
@@ -153,7 +169,7 @@ fun NovelReaderScreen(r: Screen.Novel, nav: Nav) {
     DisposableEffect(Unit) { onDispose { voice?.stop() } }
     val voices by produceState(emptyList<VoiceChoice>(), voice, store.prefs.onlineVoices) { value = runCatching { voice?.voices() }.getOrNull().orEmpty() }
     var within by remember(chapter.data) { mutableFloatStateOf(startWithin) }
-    LaunchedEffect(chapter.data, count) { if (count > 0) snapshotFlow { place() }.collectLatest { w -> within = w; delay(800); store.watched(r.title, chapter, (w * WHOLE).toLong().coerceIn(1, WHOLE), WHOLE, w) } }
+    LaunchedEffect(chapter.data, count, paged) { if (count > 0) snapshotFlow { if (paged) bookWithin else place() }.collectLatest { w -> within = w; delay(800); store.watched(r.title, chapter, (w * WHOLE).toLong().coerceIn(1, WHOLE), WHOLE, w) } }
     DisposableEffect(chapter.data, count) { onDispose { if (count > 0) store.watched(r.title, chapter, (within * WHOLE).toLong().coerceIn(1, WHOLE), WHOLE, within) } }
     // What is read hides what is over it.
     LaunchedEffect(list) { snapshotFlow { list.isScrollInProgress }.collect { if (it && !panel) shown = false } }
@@ -170,8 +186,16 @@ fun NovelReaderScreen(r: Screen.Novel, nav: Nav) {
     // Scrolling by itself, for now (not kept): a little each frame, faster with the speed; it stops at the chapter's end.
     var auto by remember { mutableStateOf(false) }
     val density = LocalDensity.current
-    LaunchedEffect(auto, store.prefs.bookSpeed, chapter.data, count) {
+    LaunchedEffect(auto, store.prefs.bookSpeed, chapter.data, count, paged) {
         if (!auto || count == 0) return@LaunchedEffect
+        // Page by page: a page turned at a time, sooner the faster it is, until the chapter's last.
+        if (paged) {
+            while (true) {
+                delay((16 - store.prefs.bookSpeed) * 1000L)
+                if (turns.last() || !turns.turn(1)) { auto = false; break }
+            }
+            return@LaunchedEffect
+        }
         val perSecond = with(density) { (6 * store.prefs.bookSpeed).dp.toPx() }
         var last = withFrameNanos { it }
         while (true) {
@@ -186,10 +210,38 @@ fun NovelReaderScreen(r: Screen.Novel, nav: Nav) {
     val paper = Color(p.paper.ground); val ink = Color(p.paper.ink)
     val letters = if (p.bookSerif) FontFamily.Serif else type.body.fontFamily
     val words = TextStyle(color = ink, fontSize = p.bookSize.sp, lineHeight = (p.bookSize * p.bookLines).sp, fontFamily = letters)
+    val heading = words.copy(fontWeight = FontWeight.Bold, fontSize = (p.bookSize * 1.15f).sp)
+    // A colour over the page, as a night light, as chosen.
+    val tint = Modifier.fillMaxSize().drawWithContent { drawContent(); if (p.bookTint != PageTint.None) drawRect(Color(p.bookTint.colour), alpha = p.bookTintStrength / 100f, blendMode = BlendMode.Multiply) }
+    // The chapter's end: the next one's name and the way to it.
+    val ending: @Composable () -> Unit = {
+        Column(Modifier.fillMaxWidth(), Arrangement.spacedBy(12.dp), Alignment.CenterHorizontally) {
+            Box(Modifier.fillMaxWidth(.3f).height(1.dp).background(ink.copy(alpha = .25f)))
+            if (next != null) {
+                Txt(next.label, type.label.copy(color = ink), maxLines = 2)
+                Button(tr("Next chapter"), Icons.next, Look.Primary) { go(r.index + 1) }
+            } else Txt(tr("The last chapter there is, for now"), type.body.copy(color = ink.copy(alpha = .7f)), maxLines = 2)
+        }
+    }
+    // Page by page, the part of a passage on a page with the sentence being said and its word lit.
+    fun lit(at: Int, from: Int, to: Int): AnnotatedString? {
+        val here = spot?.takeIf { it.first == at } ?: return null
+        val x = text?.getOrNull(at) as? Passage.Text ?: return null
+        val part = x.text.substring(from.coerceAtMost(x.text.length), to.coerceIn(from, x.text.length)).trimEnd('\n')
+        return buildAnnotatedString {
+            append(part)
+            fun light(a: Int, b: Int, alpha: Float) { val s = (a - from).coerceIn(0, part.length); val e = (b - from).coerceIn(s, part.length); if (e > s) addStyle(SpanStyle(background = Ink.pandan.copy(alpha = alpha)), s, e) }
+            sentences(x.text).getOrNull(here.second)?.let { light(it.first, it.last + 1, .3f) }
+            word?.let { light(it.first, it.last + 1, .7f) }
+        }
+    }
     val focus = remember { FocusRequester() }
     LaunchedEffect(Unit) { focus.take() }
     val scope = rememberCoroutineScope()
     fun by(screens: Float) = scope.launch { list.animateScrollBy(screens * (list.layoutInfo.viewportEndOffset - list.layoutInfo.viewportStartOffset) * .85f) }
+    // A page on or back; past the chapter's ends, the next or the one before.
+    fun page(by: Int) { if (!turns.turn(by) && by > 0 && next != null && turns.last()) go(r.index + 1) }
+    val rtl = androidx.compose.ui.platform.LocalLayoutDirection.current == androidx.compose.ui.unit.LayoutDirection.Rtl
     // A remote's way onto the bars: OK shows them with the focus on them, its arrows going from key to key and OK pressing one;
     // Back hides them, and the arrows scroll again.
     var topIn by remember { mutableStateOf(false) }; var bottomIn by remember { mutableStateOf(false) }
@@ -198,6 +250,8 @@ fun NovelReaderScreen(r: Screen.Novel, nav: Nav) {
     LaunchedEffect(toBar) { if (toBar > 0 && shown) barFirst.take() }
     LaunchedEffect(shown) { if (!shown && store.platform.keyed) focus.take() }
     Box(Modifier.fillMaxSize().background(paper).focusRequester(focus).focusable().onPreviewKeyEvent { k ->
+        // The panel's own keys (its Back closes it).
+        if (panel) return@onPreviewKeyEvent false
         if (shown && (topIn || bottomIn)) {
             if (k.key != Key.Back && k.key != Key.Escape) return@onPreviewKeyEvent false
             if (k.type == KeyEventType.KeyDown) { shown = false; panel = false }
@@ -205,13 +259,16 @@ fun NovelReaderScreen(r: Screen.Novel, nav: Nav) {
         }
         // Volume keys scroll a screen where the person asked: down onward, up back (or the other way round).
         if ((k.key == Key.VolumeUp || k.key == Key.VolumeDown) && p.bookVolumeKeys && store.platform.volumeKeys) {
-            if (k.type == KeyEventType.KeyDown) by(if ((k.key == Key.VolumeDown) != p.bookVolumeInverted) 1f else -1f)
+            if (k.type == KeyEventType.KeyDown) (if ((k.key == Key.VolumeDown) != p.bookVolumeInverted) 1 else -1).let { if (paged) page(it) else by(it.toFloat()) }
             return@onPreviewKeyEvent true
         }
         if (k.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
         when {
             k.isOk -> { shown = !shown; if (!shown) panel = false; if (shown && store.platform.keyed) toBar++; true }
             panel || shown -> false
+            // Page by page, every way turns a page (from the right, Left goes on).
+            paged && (k.key == Key.DirectionDown || k.key == Key.PageDown || k.key == Key.Spacebar || k.key == (if (rtl) Key.DirectionLeft else Key.DirectionRight)) -> { page(1); true }
+            paged && (k.key == Key.DirectionUp || k.key == Key.PageUp || k.key == (if (rtl) Key.DirectionRight else Key.DirectionLeft)) -> { page(-1); true }
             k.key == Key.DirectionDown || k.key == Key.PageDown || k.key == Key.Spacebar -> { by(1f); true }
             k.key == Key.DirectionUp || k.key == Key.PageUp -> { by(-1f); true }
             k.key == Key.DirectionRight -> { if (next != null) go(r.index + 1); true }
@@ -227,9 +284,19 @@ fun NovelReaderScreen(r: Screen.Novel, nav: Nav) {
             }
             got == null -> Busy(Modifier.align(Alignment.Center))
             got.isEmpty() -> Txt(tr("This chapter has no words"), type.body.copy(color = ink), Modifier.align(Alignment.Center))
+            paged -> Box(tint) {
+                val said = (got.firstOrNull() as? Passage.Text)?.text?.contains(chapter.label, ignoreCase = true) == true
+                BookPagesView(got, r.title.name, chapter.label.takeIf { !said }, words, heading, (p.bookSize * .9f).dp, ink,
+                    start = { mark ?: ((startWithin * count).toInt().coerceIn(0, count - 1) to 0) }, atEnd = openAtEnd, turns = turns, next = next, spot = spot, highlight = ::lit,
+                    onAt = { a, c, last -> mark = a to c; bookWithin = if (last) 1f else ((a + c.toFloat() / ((got.getOrNull(a) as? Passage.Text)?.text?.length ?: 1).coerceAtLeast(1)) / count).coerceIn(0f, 1f) },
+                    zones = p.bookTapZones, onMove = { if (!panel) shown = false }, onTap = { shown = !shown; if (!shown) panel = false },
+                    onBefore = { if (before != null) go(r.index - 1, atEnd = true) }, onNext = { if (next != null) go(r.index + 1) },
+                    onReadFrom = { i -> spot = i to 0; aloud = true; restart++ }, endBlock = ending)
+            }
             else -> LazyColumn(
                 // A colour over the page, as a night light, as chosen.
-                Modifier.fillMaxSize().drawWithContent { drawContent(); if (p.bookTint != PageTint.None) drawRect(Color(p.bookTint.colour), alpha = p.bookTintStrength / 100f, blendMode = BlendMode.Multiply) }.pointerInput(Unit) { detectTapGestures { shown = !shown; if (!shown) panel = false } }
+                // A tap where the person chose goes a screen up or down, as the arrows do; elsewhere it shows the bars.
+                tint.pointerInput(p.bookTapZones) { detectTapGestures { o -> p.bookTapZones.at(o.x / size.width, o.y / size.height).let { if (it != 0) by(it.toFloat()) else { shown = !shown; if (!shown) panel = false } } } }
                 .scrollBar(list), list, PaddingValues(horizontal = if (wide) 40.dp else 22.dp, vertical = 0.dp), horizontalAlignment = Alignment.CenterHorizontally,
             ) {
                 item(key = "top") {
@@ -252,19 +319,13 @@ fun NovelReaderScreen(r: Screen.Novel, nav: Nav) {
                                 sentences(x.text).getOrNull(here.second)?.let { addStyle(SpanStyle(background = Ink.pandan.copy(alpha = .3f)), it.first, it.last + 1) }
                                 word?.let { w -> val a = w.first.coerceIn(0, x.text.length); val b = (w.last + 1).coerceIn(a, x.text.length); if (b > a) addStyle(SpanStyle(background = Ink.pandan.copy(alpha = .7f)), a, b) }
                             }
-                            androidx.compose.foundation.text.BasicText(said, m, if (x.heading) words.copy(fontWeight = FontWeight.Bold, fontSize = (p.bookSize * 1.15f).sp) else words)
+                            androidx.compose.foundation.text.BasicText(said, m, if (x.heading) heading else words)
                         }
                         is Passage.Picture -> AsyncImage(x.url, null, m, contentScale = ContentScale.FillWidth)
                     }
                 }
                 item(key = "end") {
-                    Column(Modifier.widthIn(max = p.bookWide.dp).fillMaxWidth().padding(top = 30.dp, bottom = 140.dp).navigationBarsPadding(), Arrangement.spacedBy(12.dp), Alignment.CenterHorizontally) {
-                        Box(Modifier.fillMaxWidth(.3f).height(1.dp).background(ink.copy(alpha = .25f)))
-                        if (next != null) {
-                            Txt(next.label, type.label.copy(color = ink), maxLines = 2)
-                            Button(tr("Next chapter"), Icons.next, Look.Primary) { go(r.index + 1) }
-                        } else Txt(tr("The last chapter there is, for now"), type.body.copy(color = ink.copy(alpha = .7f)), maxLines = 2)
-                    }
+                    Box(Modifier.widthIn(max = p.bookWide.dp).fillMaxWidth().padding(top = 30.dp, bottom = 140.dp).navigationBarsPadding()) { ending() }
                 }
             }
         }
@@ -292,7 +353,7 @@ fun NovelReaderScreen(r: Screen.Novel, nav: Nav) {
                 BackKey(nav)
                 // The chapter's name opens the list of them, to go to any.
                 Row(Modifier.weight(1f, fill = false).focusRequester(barFirst).pressable(10.dp) {
-                    nav.sheet = Sheet(tr("Chapters"), null, r.chapters.mapIndexed { i, c -> c.label to { go(i) } }, r.index)
+                    nav.sheet = Sheet(tr("Chapters"), null, r.chapters.mapIndexed { i, c -> c.label to { go(i) } }, r.index, find = if (r.chapters.size > 12) tr("Search chapters") else null)
                 }.padding(horizontal = 6.dp, vertical = 2.dp), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
                     Column(Modifier.weight(1f, fill = false)) {
                         Txt(r.title.name, type.label.copy(color = Color.White))
@@ -302,76 +363,20 @@ fun NovelReaderScreen(r: Screen.Novel, nav: Nav) {
                 }
             }
             Column(Modifier.align(Alignment.BottomCenter).fillMaxWidth().onFocusChanged { bottomIn = it.hasFocus }.background(Color(0xE6000000)).navigationBarsPadding().padding(horizontal = 16.dp, vertical = 10.dp), Arrangement.spacedBy(8.dp)) {
-                if (panel) Box(Modifier.fillMaxWidth(), Alignment.Center) { Box(Modifier.widthIn(max = 560.dp)) { Looks(nav, lang, auto, { auto = it; if (it) { panel = false; shown = false } }) { if (aloud) restart++ } } }
                 Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(10.dp), Alignment.CenterVertically) {
                     PlayerKey(Icons.previous, tr("Chapter before"), 40, if (before != null) Color.White else Color.White.copy(alpha = .3f)) { go(r.index - 1) }
                     Txt(if (count > 0) tr("{1}% read", (within * 100).toInt()) else "", type.label.copy(color = Color.White), Modifier.weight(1f))
                     if (auto) PlayerKey(Icons.pause, tr("Stop scrolling"), 40, Color.White) { auto = false }
                     if (voice != null) PlayerKey(if (aloud) Icons.pause else Icons.sound, if (aloud) tr("Pause") else tr("Read aloud"), 40, Color.White) { aloud = !aloud }
-                    Box(Modifier.pressable(18.dp) { panel = !panel }.background(Color.White.copy(alpha = if (panel) .3f else .14f), RoundedCornerShape(18.dp)).padding(horizontal = 14.dp, vertical = 8.dp)) {
-                        Txt(tr("Text"), type.small.copy(color = Color.White))
-                    }
+                    // The reader's settings, as the manga reader's: a gear.
+                    PlayerKey(Icons.settings, tr("Reader settings"), 40, Color.White) { panel = true }
                     PlayerKey(PlayerIcons.translate, if (translating) tr("Translating…") else tr("Translate"), 40, if (into != null) Ink.pandan else Color.White) { turnTranslate(store, nav, false) }
                     PlayerKey(Icons.next, tr("Next chapter"), 40, if (next != null) Color.White else Color.White.copy(alpha = .3f)) { go(r.index + 1) }
                 }
             }
         }
-    }
-}
-
-/** The words' size, the room between lines, the paper, the letters and how wide the column is: for every novel. */
-@Composable
-private fun Looks(nav: Nav, lang: String?, auto: Boolean, onAuto: (Boolean) -> Unit, onVoice: () -> Unit) {
-    val store = LocalStore.current; val type = LocalType.current; val wide = LocalWide.current
-    val p = store.prefs
-    @Composable
-    fun Step(name: String, value: String, less: () -> Unit, more: () -> Unit) = Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(10.dp), Alignment.CenterVertically) {
-        Txt(name, type.label.copy(color = Color.White), Modifier.weight(1f))
-        PlayerKey(Icons.less, tr("Decrease"), 36, Color.White, less)
-        Txt(value, type.label.copy(color = Color.White), Modifier.widthIn(min = 44.dp))
-        PlayerKey(Icons.plus, tr("Increase"), 36, Color.White, more)
-    }
-    Column(Modifier.fillMaxWidth().padding(bottom = 6.dp), Arrangement.spacedBy(6.dp)) {
-        Step(tr("Text size"), "${p.bookSize}", { store.setPrefs { it.copy(bookSize = (it.bookSize - 1).coerceAtLeast(12)) } }) { store.setPrefs { it.copy(bookSize = (it.bookSize + 1).coerceAtMost(34)) } }
-        Step(tr("Line spacing"), MangaParts.number((p.bookLines * 10 + .5f).toInt() / 10.0), { store.setPrefs { it.copy(bookLines = ((it.bookLines - .1f) * 10).toInt().div(10f).coerceAtLeast(1.2f)) } }) { store.setPrefs { it.copy(bookLines = ((it.bookLines + .1f) * 10 + .5f).toInt().div(10f).coerceAtMost(2.4f)) } }
-        if (wide) Step(tr("Column width"), "${p.bookWide}", { store.setPrefs { it.copy(bookWide = (it.bookWide - 60).coerceAtLeast(440)) } }) { store.setPrefs { it.copy(bookWide = (it.bookWide + 60).coerceAtMost(1200)) } }
-        Row(Modifier.fillMaxWidth().padding(top = 4.dp), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
-            for (x in Paper.entries) Box(Modifier.pressable(16.dp) { store.setPrefs { it.copy(paper = x) } }.background(Color(x.ground), RoundedCornerShape(16.dp)).border(1.dp, Color.White.copy(alpha = if (p.paper == x) .8f else .25f), RoundedCornerShape(16.dp))
-                .padding(horizontal = 12.dp, vertical = 7.dp)) {
-                Txt(x.label + if (p.paper == x) " ✓" else "", type.small.copy(color = Color(x.ink)))
-            }
-        }
-        Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
-            Chip(Letters.Serif.label, p.bookSerif) { store.setPrefs { it.copy(bookSerif = true) } }
-            Chip(Letters.Plain.label, !p.bookSerif) { store.setPrefs { it.copy(bookSerif = false) } }
-        }
-        // A colour over the page, as a night light, and how strong.
-        Txt(tr("Tint"), type.small.copy(color = Color.White.copy(alpha = .7f)), Modifier.padding(top = 4.dp))
-        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
-            for (x in PageTint.entries) Chip(x.label, p.bookTint == x) { store.setPrefs { it.copy(bookTint = x) } }
-        }
-        if (p.bookTint != PageTint.None) Step(tr("Tint strength"), "${p.bookTintStrength}%", { store.setPrefs { it.copy(bookTintStrength = (it.bookTintStrength - 10).coerceAtLeast(10)) } }) { store.setPrefs { it.copy(bookTintStrength = (it.bookTintStrength + 10).coerceAtMost(80)) } }
-        // Scrolling by itself (for now), and how fast; the screen kept on; the volume keys.
-        Row(Modifier.fillMaxWidth().padding(top = 4.dp).horizontalScroll(rememberScrollState()), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
-            Chip(tr("Scroll by itself"), auto) { onAuto(!auto) }
-            Chip(tr("Keep the screen on"), p.bookAwake) { store.setPrefs { it.copy(bookAwake = !it.bookAwake) } }
-            if (store.platform.volumeKeys) Chip(tr("Volume keys turn pages"), p.bookVolumeKeys) { store.setPrefs { it.copy(bookVolumeKeys = !it.bookVolumeKeys) } }
-        }
-        Step(tr("Speed of scrolling by itself"), "${p.bookSpeed}", { store.setPrefs { it.copy(bookSpeed = (it.bookSpeed - 1).coerceAtLeast(1)) } }) { store.setPrefs { it.copy(bookSpeed = (it.bookSpeed + 1).coerceAtMost(10)) } }
-        // Who reads it aloud: the system's voices for the novel's language, the best first.
-        val voice = store.voice
-        if (voice != null && lang != null) {
-            val all by produceState(emptyList<VoiceChoice>(), voice, store.prefs.onlineVoices) { value = runCatching { voice.voices() }.getOrDefault(emptyList()) }
-            val mine = voicesFor(all, lang, store.platform.language)
-            if (mine.isNotEmpty()) {
-                val chosen = voiceFor(all, p.bookVoices[lang], lang, store.platform.language)
-                Row(Modifier.fillMaxWidth().padding(top = 4.dp).pressable(12.dp) { chooseVoice(store, nav, voice, lang, all, reading = false, onVoice) }.padding(vertical = 6.dp), Arrangement.spacedBy(10.dp), Alignment.CenterVertically) {
-                    Txt(tr("Voice"), type.label.copy(color = Color.White), Modifier.weight(1f))
-                    Txt(mine.firstOrNull { it.id == chosen }?.let(::voiceLabel) ?: tr("The system's"), type.small.copy(color = Color.White.copy(alpha = .8f)))
-                    Icon(Icons.down, 16.dp, Color.White.copy(alpha = .7f))
-                }
-            }
-        }
+        // Text: over everything, the page dimmed behind it. What starts moving or speaking closes it, to be seen.
+        if (panel) NovelPanel(nav, lang, auto, { auto = it; if (it) { panel = false; shown = false } }, aloud, { aloud = it; if (it) { panel = false; shown = false } }, { if (aloud) restart++ }) { panel = false }
     }
 }
 
@@ -405,3 +410,15 @@ fun chooseVoice(store: Store, nav: Nav, voice: Voice, lang: String, all: List<Vo
 
 /** "Ava · Female · Premium · en-US": what the system says of it. */
 fun voiceLabel(v: VoiceChoice) = listOfNotNull(v.name, v.female?.let { if (it) tr("Female") else tr("Male") }, when (v.quality) { 3 -> tr("Online"); 2 -> tr("Premium"); 1 -> tr("Enhanced"); else -> null }, v.language.replace('_', '-')).joinToString("  ·  ")
+
+
+/**
+ * The sentence of [now] that is as far into it as sentence [k] was into [was]: the same passage, translated (or back to the
+ * original), may be cut into more or fewer sentences.
+ */
+internal fun sameSentence(was: Passage?, now: Passage?, k: Int): Int {
+    val a = (was as? Passage.Text)?.text?.let(::sentences)?.size ?: return 0
+    val b = (now as? Passage.Text)?.text?.let(::sentences)?.size ?: return 0
+    if (a == b || a <= 1 || b == 0) return k.coerceIn(0, (b - 1).coerceAtLeast(0))
+    return (k * b / a).coerceIn(0, b - 1)
+}

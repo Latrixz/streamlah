@@ -177,9 +177,10 @@ fun SourcePicker(nav: Nav) {
                         Row(Modifier.padding(top = 12.dp, bottom = 2.dp), Arrangement.spacedBy(10.dp), Alignment.CenterVertically) { Txt(languageName(g.language), type.row); CountPill(g.sources.size) }
                     }
                     items(g.sources.chunked(columns), key = { it[0].id }, contentType = { 1 }) { line ->
-                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                            for (s in line) SourceCard(s, s.id == store.current?.id, Modifier.weight(1f).then(if (s.id == store.current?.id) Modifier.focusRequester(on) else Modifier),
-                                if (s in broken) tr("Not working") else if (s.id in twins) tr("Added twice") else null, settingsOf(s, store, nav), onLong = { if (split) offerPlaces(s, media, store, nav) else offerChoices(s, store, nav) }) {
+                        // Side by side, as tall as the tallest (one whose list's name goes over two lines).
+                        Row(Modifier.height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            for (s in line) SourceCard(s, s.id == store.current?.id, Modifier.weight(1f).fillMaxHeight().then(if (s.id == store.current?.id) Modifier.focusRequester(on) else Modifier),
+                                if (s in broken) tr("Not working") else if (s.id in twins) twinSaid(s, twins[s.id].orEmpty(), store) else null, settingsOf(s, store, nav), onLong = { if (split) offerPlaces(s, media, store, nav) else offerChoices(s, store, nav) }) {
                                 nav.pop(); if (s.id != store.current?.id) { nav.banner = 0; nav.opened = null; nav.lead = null; nav.stage = true; nav.homeTop++; store.choose(s) }
                             }
                             repeat(columns - line.size) { Spacer(Modifier.weight(1f)) }
@@ -237,7 +238,7 @@ private fun offerPlaces(s: Source, here: Media, store: Store, nav: Nav) {
         // The one on Home now: its rows, and Live TV and Keep watching among them, dragged into order.
         if (store.current?.id == s.id) add(HeldChoice(tr("Home rows"), SheetMark(Icons.home, Hue.amber, 2)) { nav.push(Screen.Setting(Part.HomeRows)) })
         // A Stremio add-on's rows, or a group's: their order, and which show.
-        s.addon?.takeIf { it != ADDON_STREAMS }?.let { k -> add(HeldChoice(tr("Arrange rows"), SheetMark(Icons.options, Hue.amber, 2)) { nav.push(Screen.Shelves(k)) }) }
+        s.addon?.takeIf { !s.byId }?.let { k -> add(HeldChoice(tr("Arrange rows"), SheetMark(Icons.options, Hue.amber, 2)) { nav.push(Screen.Shelves(k)) }) }
         settingsOf(s, store, nav)?.let { add(HeldChoice(tr("Its settings"), SheetMark(Icons.settings, Hue.slate, 2), run = it)) }
         add(HeldChoice(tr("Remove it"), SheetMark(Icons.bin, Ink.chili, 3, danger = true)) { offerRemoval(s, store, nav) })
     }
@@ -247,7 +248,7 @@ private fun offerPlaces(s: Source, here: Media, store: Store, nav: Nav) {
 /** Held, without categories: its settings where it has them, and removing it. */
 private fun offerChoices(s: Source, store: Store, nav: Nav) {
     nav.sheet = choices(s.name, listOfNotNull(
-        s.addon?.takeIf { it != ADDON_STREAMS }?.let { k -> HeldChoice(tr("Arrange rows"), SheetMark(Icons.options, Hue.amber, 0)) { nav.push(Screen.Shelves(k)) } },
+        s.addon?.takeIf { !s.byId }?.let { k -> HeldChoice(tr("Arrange rows"), SheetMark(Icons.options, Hue.amber, 0)) { nav.push(Screen.Shelves(k)) } },
         settingsOf(s, store, nav)?.let { HeldChoice(tr("Its settings"), SheetMark(Icons.settings, Hue.slate, 0), run = it) },
         HeldChoice(tr("Remove it"), SheetMark(Icons.bin, Ink.chili, 1, danger = true)) { offerRemoval(s, store, nav) },
     ))
@@ -261,7 +262,7 @@ private fun choices(title: String, rows: List<HeldChoice>) =
 /** Its extension's own settings, a press away from Home, where it has them: a Mihon source's page of its own, else the extension's screen. */
 private fun settingsOf(s: Source, store: Store, nav: Nav): (() -> Unit)? {
     val ext = store.saved.installed.firstOrNull { i -> i.sources.any { it.id == s.id } }?.takeIf { it.hasSettings } ?: return null
-    return { if (s.manga != null || s.myo) nav.push(Screen.SourceSettings(ext.key).also { it.source = s.id }) else store.openSettings(ext) }
+    return { if (s.manga != null || s.myo || s.vega) nav.push(Screen.SourceSettings(ext.key).also { it.source = s.id }) else store.openSettings(ext) }
 }
 
 /** How big its posters are beside the others' ([Prefs.posterSizes]): a manga's smaller than a film's. */
@@ -300,6 +301,12 @@ private fun offerRemoval(s: Source, store: Store, nav: Nav) {
     else remove()
 }
 
+/** One added from more than one list: which list this one came from, so that the one to keep can be told apart ("Added twice" where that can't be said). */
+private fun twinSaid(s: Source, others: List<Installed>, store: Store): String {
+    val from = listName(store, store.extensionOf(s))
+    return if (from.isBlank() || others.any { listName(store, it) == from }) tr("Added twice") else tr("From {1}", from)
+}
+
 @Composable
 private fun SourceCard(s: Source, on: Boolean, modifier: Modifier, /** Not working, or there twice: said in red, with a bin. */ trouble: String?, /** Its extension's settings, where it has them: a key of its own. */ settings: (() -> Unit)?, onLong: () -> Unit, onClick: () -> Unit) {
     val type = LocalType.current; val platform = LocalStore.current.platform
@@ -314,13 +321,14 @@ private fun SourceCard(s: Source, on: Boolean, modifier: Modifier, /** Not worki
     Row(
         modifier.hoverable(hover).onFocusChanged { inside = it.hasFocus }.pressable(14.dp, onLong = onLong, onClick = onClick)
             .then(if (on) Modifier.background(Brush.horizontalGradient(listOf(Ink.pandan.copy(alpha = if (Ink.light) .16f else .13f), Ink.raised)), shape).border(1.dp, Ink.pandan.copy(alpha = .4f), shape) else Modifier.background(Ink.raised, shape))
-            .height(64.dp).padding(start = 12.dp, end = 10.dp),
+            .heightIn(min = 64.dp).padding(start = 12.dp, end = 10.dp, top = 8.dp, bottom = 8.dp),
         Arrangement.spacedBy(10.dp), Alignment.CenterVertically,
     ) {
         Logo(s.iconUrl, s.name, 40.dp)
         Column(Modifier.weight(1f).padding(start = 2.dp)) {
             Txt(s.name, type.label, maxLines = 1)
-            if (trouble != null) Txt(trouble, type.small.copy(color = Ink.chili, fontWeight = androidx.compose.ui.text.font.FontWeight.Bold), Modifier.padding(top = 2.dp), 1)
+            // Which list it came from can be long ("From CS Asian (test build)"): a little smaller, over two lines if it must.
+            if (trouble != null) Txt(trouble, type.small.copy(color = Ink.chili, fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold, fontSize = type.small.fontSize * .92f, lineHeight = type.small.fontSize * 1.15f), Modifier.padding(top = 2.dp), 2)
             else kindsOf(s).takeIf { it.isNotEmpty() }?.let { Txt(it.joinToString(" · ") { k -> tr(k) }, type.small, Modifier.padding(top = 2.dp), 1) }
         }
         // The one in use: a filled mark.

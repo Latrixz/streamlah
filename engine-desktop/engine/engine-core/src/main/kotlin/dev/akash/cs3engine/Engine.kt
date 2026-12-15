@@ -377,10 +377,20 @@ class Engine(
             "providers" to loaded.providers.map(::describe),
             "extractors" to loaded.extractors,
             "hasSettings" to ((loaded.plugin as? Plugin)?.openSettings != null),
+            "network" to waysOut(loaded),
             "notes" to loaded.notes,
             "ms" to elapsedMs(started),
         )
     }
+
+    /**
+     * StreamLah: [loaded] made its own the way out of every request (ByeDPI's local proxy, against blocking): Java's proxy
+     * chooser or CloudStream's client's. CloudStream loads every extension as it starts, so such a one works from then
+     * on; the app loads only those as it starts, told by this, as the rest wait to be used.
+     */
+    private fun waysOut(loaded: LoadedPlugin): Boolean =
+        listOfNotNull(java.net.ProxySelector.getDefault(), runCatching { com.lagradost.cloudstream3.app.baseClient.proxySelector }.getOrNull())
+            .any { registry.pluginOf(it.javaClass) == loaded.file }
 
     /**
      * Loads [file], giving up after [LOAD_TIMEOUT_MS]: loads hold [loadLock], and a plugin stuck in

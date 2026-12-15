@@ -18,7 +18,8 @@ enum class OnList(val word: String) {
 }
 /** A title on a tracker's list. [number]: the episode or chapter next, if there is one to go on to; [part]: how far into it, where it was stopped there. */
 @Serializable data class Listed(val title: Title, val shelf: OnList, val manga: Boolean = false, val season: Int? = null, val number: Int? = null,
-    val seen: Int? = null, val total: Int? = null, val part: Float? = null, val minutes: Int? = null, val at: Long = 0, val art: String? = null) {
+    val seen: Int? = null, val total: Int? = null, val part: Float? = null, val minutes: Int? = null, val at: Long = 0, val art: String? = null,
+    /** Its own number there, to move it or take it off (see TrackerMoves.kt): "movies:1" on Simkl, "show:1|5" on Trakt (with what was stopped partway), "entry:media" on AniList. */ val ref: String? = null) {
     /** As Keep watching shows one: no source yet, so nothing to play straight away. */
     fun asProgress(): Progress {
         val length = if (part == null) 0L else (minutes ?: 0).takeIf { it > 0 }?.let { it * 60_000L } ?: 100_000L
@@ -73,6 +74,20 @@ class TrackerLists(private val trackers: Trackers, private val platform: Platfor
     private fun save() { val who = of; val k = Kept(all, hidden); scope.launch(Dispatchers.Default) { platform.write(file(who), lax.encodeToString(k)) } }
     fun forget(t: Tracker) { all = all - t; asked.remove(t); failed = failed - t; save() }
     suspend fun forgetProfile(id: String) { platform.write(file(id), "") }
+    /**
+     * [x] moved to the list [to] on [t], or taken off it ([to] null): shown so at once, and put back where [t] refused;
+     * [done] says which. Its lists are asked again at the next chance, so that what it made of it shows.
+     */
+    fun change(t: Tracker, x: Listed, to: OnList?, done: (Boolean) -> Unit) = scope.launch {
+        val who = of
+        fun swap(f: (List<Listed>) -> List<Listed>) { all[t]?.let { all = all + (t to f(it)) } }
+        val moved = to?.let { s -> x.copy(shelf = s, at = platform.now()).let { m -> if (s == OnList.Completed) m.copy(seen = x.total ?: x.seen, season = null, number = null, part = null) else m } }
+        swap { l -> if (moved == null) l.filter { it.title.key != x.title.key } else l.map { if (it.title.key == x.title.key) moved else it } }
+        val ok = trackers.move(t, x, to)
+        if (of != who) return@launch
+        if (ok) asked.remove(t) else swap { l -> l.filter { it.title.key != x.title.key } + x }
+        save(); done(ok)
+    }
     /** Something was marked there: asked again at the next chance. */
     fun stale() { asked.clear() }
 
@@ -121,6 +136,7 @@ class TrackerLists(private val trackers: Trackers, private val platform: Platfor
         val tmdb = ids.i("tmdb")
         return Title(name, if (tmdb != null) (if (film) "movie/" else "tv/") + tmdb else "trakt/" + (ids.i("trakt") ?: return null), if (tmdb != null) TMDB else TRACKED, poster, null, if (film) "Movie" else "TvSeries", o.i("year"))
     }
+    private fun traktRef(o: JsonObject?, film: Boolean) = o?.get("ids").o().s("trakt")?.let { (if (film) "movie:" else "show:") + it }
     private fun traktArt(o: JsonObject?) = (o?.get("images").o()?.get("fanart") as? JsonArray)?.firstOrNull()?.let { (it as? JsonPrimitive)?.contentOrNull }?.let { "https://$it" }
     private suspend fun trakt(): List<Listed> = coroutineScope {
         val t = Tracker.Trakt; val api = "https://api.trakt.tv"
@@ -134,7 +150,7 @@ class TrackerLists(private val trackers: Trackers, private val platform: Platfor
             val film = p.s("type") == "movie"; val of = if (film) p["movie"].o() else p["show"].o(); val ep = p["episode"].o()
             val title = traktTitle(of, film) ?: continue
             if (title.key in out) continue
-            out[title.key] = Listed(title, OnList.Watching, false, ep.i("season"), ep.i("number"), part = (p.d("progress") ?: 0.0).toFloat().div(100f).coerceIn(0f, 1f), minutes = (if (film) of else ep).i("runtime"), at = isoTime(p.s("paused_at")), art = traktArt(of))
+            out[title.key] = Listed(title, OnList.Watching, false, ep.i("season"), ep.i("number"), part = (p.d("progress") ?: 0.0).toFloat().div(100f).coerceIn(0f, 1f), minutes = (if (film) of else ep).i("runtime"), at = isoTime(p.s("paused_at")), art = traktArt(of), ref = traktRef(of, film)?.let { r -> p.s("id")?.let { "$r|$it" } ?: r })
         }
         // The next episode of shows watched lately, but for those hidden there.
         val gone = hidden.await().mapNotNull { it["show"].o()?.get("ids").o().i("trakt") }.toSet()
@@ -148,17 +164,18 @@ class TrackerLists(private val trackers: Trackers, private val platform: Platfor
             val (p0, pictured) = pr.await(); val of = pictured ?: s["show"].o(); val title = traktTitle(of, false) ?: continue; val p = p0 ?: continue
             val aired = p.i("aired"); val done = p.i("completed"); val next = p["next_episode"].o(); val at = isoTime(p.s("last_watched_at") ?: s.s("last_watched_at"))
             val paused = out[title.key]
-            val listed = if (next == null) Listed(title, if (aired != null && done != null && done >= aired) OnList.Completed else OnList.Watching, false, seen = done, total = aired, at = at, art = traktArt(of))
-                else Listed(title, OnList.Watching, false, next.i("season"), next.i("number"), done, aired, minutes = next.i("runtime"), at = at, art = traktArt(of))
+            val ref = traktRef(of, false)
+            val listed = if (next == null) Listed(title, if (aired != null && done != null && done >= aired) OnList.Completed else OnList.Watching, false, seen = done, total = aired, at = at, art = traktArt(of), ref = ref)
+                else Listed(title, OnList.Watching, false, next.i("season"), next.i("number"), done, aired, minutes = next.i("runtime"), at = at, art = traktArt(of), ref = ref)
             // Stopped partway into the episode that is next: that place. Stopped in one before what was watched since: the next.
             out[title.key] = if (paused != null && (paused.season == listed.season && paused.number == listed.number || paused.at > at)) paused.copy(seen = done, total = aired) else listed
         }
         for (w in planned.await()) {
             val film = w.s("type") == "movie"; if (!film && w.s("type") != "show") continue
             val of = if (film) w["movie"].o() else w["show"].o(); val title = traktTitle(of, film) ?: continue
-            if (title.key !in out) out[title.key] = Listed(title, OnList.Planning, at = isoTime(w.s("listed_at")), art = traktArt(of))
+            if (title.key !in out) out[title.key] = Listed(title, OnList.Planning, at = isoTime(w.s("listed_at")), art = traktArt(of), ref = traktRef(of, film))
         }
-        for (f in films.await()) { val of = f["movie"].o(); val title = traktTitle(of, true) ?: continue; if (title.key !in out) out[title.key] = Listed(title, OnList.Completed, at = isoTime(f.s("last_watched_at")), art = traktArt(of)) }
+        for (f in films.await()) { val of = f["movie"].o(); val title = traktTitle(of, true) ?: continue; if (title.key !in out) out[title.key] = Listed(title, OnList.Completed, at = isoTime(f.s("last_watched_at")), art = traktArt(of), ref = traktRef(of, true)) }
         out.values.toList()
     }
 
@@ -167,7 +184,7 @@ class TrackerLists(private val trackers: Trackers, private val platform: Platfor
         fun ask(q: String, v: JsonObject = JsonObject(emptyMap())) = buildJsonObject { put("query", q); put("variables", v) }.toString()
         val me = get(t, graph, ask("query{Viewer{id}}")).o()?.get("data").o()?.get("Viewer").o().i("id") ?: throw EngineError("no one")
         val media = "id idMal format title{english romaji native} coverImage{extraLarge large} bannerImage seasonYear startDate{year}"
-        val d = get(t, graph, ask("query(\$u:Int){a:MediaListCollection(userId:\$u,type:ANIME){lists{entries{status progress updatedAt media{$media episodes nextAiringEpisode{episode}}}}} m:MediaListCollection(userId:\$u,type:MANGA){lists{entries{status progress updatedAt media{$media chapters}}}}}", buildJsonObject { put("u", me) })).o()?.get("data").o()
+        val d = get(t, graph, ask("query(\$u:Int){a:MediaListCollection(userId:\$u,type:ANIME){lists{entries{id status progress updatedAt media{$media episodes nextAiringEpisode{episode}}}}} m:MediaListCollection(userId:\$u,type:MANGA){lists{entries{id status progress updatedAt media{$media chapters}}}}}", buildJsonObject { put("u", me) })).o()?.get("data").o()
         fun shelf(s: String?) = when (s) { "CURRENT", "REPEATING" -> OnList.Watching; "PLANNING" -> OnList.Planning; "PAUSED" -> OnList.Paused; "COMPLETED" -> OnList.Completed; "DROPPED" -> OnList.Dropped; else -> null }
         val out = ArrayList<Listed>()
         for (manga in listOf(false, true)) for (e in d?.get(if (manga) "m" else "a").o()?.get("lists").a().orEmpty().flatMap { it["entries"].a() }) {
@@ -177,7 +194,7 @@ class TrackerLists(private val trackers: Trackers, private val platform: Platfor
             // Next, where it is out: not past the end, nor an episode still to air.
             val aired = m["nextAiringEpisode"].o().i("episode")?.let { it - 1 }
             val next = (at + 1).takeIf { (total == null || it <= total) && (aired == null || it <= aired) }
-            out += Listed(title, shelf, manga, null, next, at, total, at = e.i("updatedAt")?.let { it * 1000L } ?: 0, art = m.s("bannerImage"))
+            out += Listed(title, shelf, manga, null, next, at, total, at = e.i("updatedAt")?.let { it * 1000L } ?: 0, art = m.s("bannerImage"), ref = e.s("id")?.let { "$it:${m.s("id")}" })
         }
         return out.distinctBy { it.title.key }
     }
@@ -206,7 +223,7 @@ class TrackerLists(private val trackers: Trackers, private val platform: Platfor
             val title = if (!manga && ani[id] != null) Title(name, "${ani[id]}", ANILIST, poster, null, if (n.s("media_type") == "movie") "AnimeMovie" else "Anime", year)
                 else Title(name, (if (manga) "mal-manga/" else "mal/") + id, TRACKED, poster, null, if (manga) MangaParts.KIND else if (n.s("media_type") == "movie") "AnimeMovie" else "Anime", year)
             val at = st.i(if (manga) "num_chapters_read" else "num_episodes_watched") ?: 0; val total = n.i(if (manga) "num_chapters" else "num_episodes")?.takeIf { it > 0 }
-            out += Listed(title, shelf, manga, null, (at + 1).takeIf { total == null || it <= total }, at, total, at = isoTime(st.s("updated_at")))
+            out += Listed(title, shelf, manga, null, (at + 1).takeIf { total == null || it <= total }, at, total, at = isoTime(st.s("updated_at")), ref = "$id")
         }
         out.distinctBy { it.title.key }
     }
@@ -231,7 +248,7 @@ class TrackerLists(private val trackers: Trackers, private val platform: Platfor
             return out }
         val films = async { all("watchlist/movies", "movie") }; val shows = async { all("watchlist/tv", "tv") }; val rated = async { all("rated/movies", "movie") }
         val now = platform.now(); val out = LinkedHashMap<String, Listed>()
-        for ((shelf, list) in listOf(OnList.Planning to films.await() + shows.await(), OnList.Completed to rated.await())) list.forEachIndexed { i, x -> if (x.key !in out) out[x.key] = Listed(x, shelf, at = now - i) }
+        for ((shelf, list) in listOf(OnList.Planning to films.await() + shows.await(), OnList.Completed to rated.await())) list.forEachIndexed { i, x -> if (x.key !in out) out[x.key] = Listed(x, shelf, at = now - i, ref = x.url) }
         out.values.toList()
     }
 
@@ -252,7 +269,7 @@ class TrackerLists(private val trackers: Trackers, private val platform: Platfor
             }
             // "S01E04", or "E4" where it counts without seasons.
             val next = x.s("next_to_watch")?.let { Regex("(?:S(\\d+))?E(\\d+)", RegexOption.IGNORE_CASE).find(it) }
-            out += Listed(title, shelf, false, next?.groupValues?.get(1)?.toIntOrNull(), next?.groupValues?.get(2)?.toIntOrNull(), x.i("watched_episodes_count"), x.i("total_episodes_count")?.takeIf { it > 0 }, at = isoTime(x.s("last_watched_at") ?: x.s("added_to_watchlist_at")))
+            out += Listed(title, shelf, false, next?.groupValues?.get(1)?.toIntOrNull(), next?.groupValues?.get(2)?.toIntOrNull(), x.i("watched_episodes_count"), x.i("total_episodes_count")?.takeIf { it > 0 }, at = isoTime(x.s("last_watched_at") ?: x.s("added_to_watchlist_at")), ref = ids.s("simkl")?.let { (if (film) "movies:" else "shows:") + it })
         }
         return out.distinctBy { it.title.key }
     }

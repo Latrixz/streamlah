@@ -18,7 +18,11 @@ import kotlin.io.encoding.Base64
 
 /** A photo's square, as JPEG: [px] across at most, the middle of the picture, held the way it was taken. Null where it can't be read. */
 expect fun squarePhoto(bytes: ByteArray, px: Int, quality: Int): ByteArray?
-class Frames(val pictures: List<ImageBitmap>, val ms: List<Int>)
+/**
+ * A moving picture's pictures and how long each shows. One too large to keep them all ([read] given: Android's AVIF) keeps its
+ * first in [pictures] and reads each in turn as it plays, one ahead; [close] lets go of what reads them.
+ */
+class Frames(val pictures: List<ImageBitmap>, val ms: List<Int>, val read: (suspend (Int) -> ImageBitmap?)? = null, val close: () -> Unit = {})
 
 fun isGif(b: ByteArray) = b.size > 6 && b[0] == 'G'.code.toByte() && b[1] == 'I'.code.toByte() && b[2] == 'F'.code.toByte()
 /** A GIF kept by an app from before pictures of one's own stood still went to the other devices as it was: no bigger than a playlist file does ([FILE_MOST] in text). */

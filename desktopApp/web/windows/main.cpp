@@ -1,6 +1,13 @@
 // StreamLah's pages on Windows: WebView2 in a process of its own, told what to do line by line (JSON) and ending with the app.
 #define UNICODE
 #define _UNICODE
+// Windows 10 and later (WebView2, and the window's DPI), whatever the compiler takes by default.
+#ifndef _WIN32_WINNT
+#define _WIN32_WINNT 0x0A00
+#endif
+#ifndef WINVER
+#define WINVER 0x0A00
+#endif
 #include <windows.h>
 #include <objbase.h>
 #include <shlwapi.h>
@@ -27,7 +34,7 @@ static CRITICAL_SECTION outLock;
 static void say(const string &l) { EnterCriticalSection(&outLock); string t = l + "\n"; DWORD n; WriteFile(GetStdHandle(STD_OUTPUT_HANDLE), t.data(), (DWORD)t.size(), &n, nullptr); LeaveCriticalSection(&outLock); }
 
 // What the app says: an object of words, numbers and one object of words.
-struct Line { std::map<string, wstring> s; std::map<string, long> n; std::map<string, std::map<wstring, wstring>> o; };
+struct Line { std::map<string, wstring> s; std::map<string, long> n; std::map<string, double> d; std::map<string, std::map<wstring, wstring>> o; };
 struct Parser {
   const string &t; size_t i = 0; explicit Parser(const string &x) : t(x) {}
   void ws() { while (i < t.size() && (t[i] == ' ' || t[i] == '\t')) i++; }
@@ -55,7 +62,7 @@ struct Parser {
   bool line(Line &l) { return object([&](const string &k) {
     if (t[i] == '"') l.s[k] = wide(str());
     else if (t[i] == '{') { auto &m = l.o[k]; object([&](const string &q) { if (t[i] == '"') m[wide(q)] = wide(str()); else while (i < t.size() && t[i] != ',' && t[i] != '}') i++; }); }
-    else { size_t b = i; while (i < t.size() && t[i] != ',' && t[i] != '}') i++; l.n[k] = atol(t.substr(b, i - b).c_str()); }
+    else { size_t b = i; while (i < t.size() && t[i] != ',' && t[i] != '}') i++; l.n[k] = atol(t.substr(b, i - b).c_str()); l.d[k] = atof(t.substr(b, i - b).c_str()); }
   }); }
 };
 
@@ -80,6 +87,7 @@ CALLBACK_OF(ICoreWebView2PermissionRequestedEventHandler, (ICoreWebView2 *a, ICo
 CALLBACK_OF(ICoreWebView2ProcessFailedEventHandler, (ICoreWebView2 *a, ICoreWebView2ProcessFailedEventArgs *b), (a, b))
 CALLBACK_OF(ICoreWebView2ExecuteScriptCompletedHandler, (HRESULT a, LPCWSTR b), (a, b))
 CALLBACK_OF(ICoreWebView2GetCookiesCompletedHandler, (HRESULT a, ICoreWebView2CookieList *b), (a, b))
+CALLBACK_OF(ICoreWebView2CapturePreviewCompletedHandler, (HRESULT a), (a))
 template <class I, class F> static I *call(F f) { return new Call<I>(f); }
 template <class T> static T *as(IUnknown *u, REFIID id) { T *o = nullptr; if (u) u->QueryInterface(id, (void **)&o); return o; }
 static wstring take(LPWSTR p) { wstring w = p ? p : L""; CoTaskMemFree(p); return w; }
@@ -91,15 +99,73 @@ static std::vector<std::function<void()>> early;
 
 struct Page {
   long n; HWND window = nullptr; ICoreWebView2Controller *control = nullptr; ICoreWebView2 *view = nullptr; wstring stopAt; bool shown = false, gone = false, dead = false;
+  // Drawn in StreamLah's window: its pictures sent there as they change, while this runs.
+  bool mirrored = false, capturing = false; string lastFrame;
   std::vector<std::function<void()>> early;
   void when(std::function<void()> f) { if (dead) f(); else if (view) f(); else early.push_back(f); }
   void fit() { if (!control) return; RECT r; GetClientRect(window, &r); control->put_Bounds(r); }
 };
 static std::map<long, std::shared_ptr<Page>> pages;
 
+static string base64(const string &b) {
+  static const char *a = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+  string o; o.reserve((b.size() + 2) / 3 * 4);
+  for (size_t i = 0; i < b.size(); i += 3) {
+    unsigned v = (unsigned char)b[i] << 16 | (i + 1 < b.size() ? (unsigned char)b[i + 1] << 8 : 0) | (i + 2 < b.size() ? (unsigned char)b[i + 2] : 0);
+    o += a[v >> 18 & 63]; o += a[v >> 12 & 63]; o += i + 1 < b.size() ? a[v >> 6 & 63] : '='; o += i + 2 < b.size() ? a[v & 63] : '=';
+  }
+  return o;
+}
+/** A picture of the page as it is now, sent to the app when it changed. */
+static void frame(std::shared_ptr<Page> p) {
+  if (!p->view || p->capturing || p->gone) return;
+  IStream *s = nullptr; if (FAILED(CreateStreamOnHGlobal(nullptr, TRUE, &s)) || !s) return;
+  p->capturing = true;
+  HRESULT r = p->view->CapturePreview(COREWEBVIEW2_CAPTURE_PREVIEW_IMAGE_FORMAT_JPEG, s, call<ICoreWebView2CapturePreviewCompletedHandler>([p, s](HRESULT r) -> HRESULT {
+    p->capturing = false;
+    HGLOBAL g = nullptr; STATSTG st = {};
+    if (SUCCEEDED(r) && p->mirrored && !p->gone && SUCCEEDED(GetHGlobalFromStream(s, &g)) && SUCCEEDED(s->Stat(&st, STATFLAG_NONAME)) && st.cbSize.QuadPart > 0) {
+      void *b = GlobalLock(g);
+      if (b) { string jpeg((const char *)b, (size_t)st.cbSize.QuadPart); GlobalUnlock(g); if (jpeg != p->lastFrame) { p->lastFrame = jpeg; say("{\"p\":" + std::to_string(p->n) + ",\"frame\":\"" + base64(jpeg) + "\"}"); } }
+    }
+    s->Release(); return S_OK; }));
+  if (FAILED(r)) { p->capturing = false; s->Release(); }
+}
+/** Its page drawn in StreamLah's window, [w]×[h] points: it stays out of sight here, its pictures sent as they change. */
+static void mirror(std::shared_ptr<Page> p, double w, double h) {
+  UINT d = GetDpiForWindow(p->window);
+  RECT r = {0, 0, MulDiv((int)w, d, 96), MulDiv((int)h, d, 96)};
+  AdjustWindowRectExForDpi(&r, (DWORD)GetWindowLongW(p->window, GWL_STYLE), FALSE, (DWORD)GetWindowLongW(p->window, GWL_EXSTYLE), d);
+  SetWindowPos(p->window, nullptr, 0, 0, r.right - r.left, r.bottom - r.top, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+  p->fit();
+  if (p->mirrored) return;
+  p->mirrored = true; p->lastFrame.clear();
+  SetTimer(p->window, 1, 150, nullptr);
+}
+/** The browser's own window under the page, which takes its mouse (in WebView2's browser process, a child of this one's). */
+static HWND browserWindow(HWND top) {
+  struct Find { HWND render = nullptr, widget = nullptr; } f;
+  EnumChildWindows(top, [](HWND w, LPARAM l) -> BOOL {
+    auto f = (Find *)l; wchar_t c[64] = {}; GetClassNameW(w, c, 64);
+    if (!wcscmp(c, L"Chrome_RenderWidgetHostHWND")) { f->render = w; return FALSE; }
+    if (!wcscmp(c, L"Chrome_WidgetWin_1")) f->widget = w;
+    return TRUE; }, (LPARAM)&f);
+  return f.render ? f.render : f.widget;
+}
+/** The person's pointer in StreamLah's window, at [x], [y] points from the page's top left. */
+static void pointer(Page &p, const wstring &kind, double x, double y) {
+  HWND to = browserWindow(p.window); if (!to) return;
+  UINT d = GetDpiForWindow(p.window);
+  POINT at = {(LONG)(x * d / 96), (LONG)(y * d / 96)}; MapWindowPoints(p.window, to, &at, 1);
+  UINT m = kind == L"down" ? WM_LBUTTONDOWN : kind == L"up" ? WM_LBUTTONUP : WM_MOUSEMOVE;
+  WPARAM keys = kind == L"down" || kind == L"drag" ? MK_LBUTTON : 0;
+  PostMessageW(to, m, keys, MAKELPARAM((short)at.x, (short)at.y));
+}
+
 static LRESULT CALLBACK proc(HWND w, UINT m, WPARAM a, LPARAM b) {
   Page *p = (Page *)GetWindowLongPtrW(w, GWLP_USERDATA);
   if (p && m == WM_SIZE) p->fit();
+  if (p && m == WM_TIMER) { auto i = pages.find(p->n); if (i != pages.end()) frame(i->second); return 0; }
   if (p && m == WM_CLOSE) { say("{\"p\":" + std::to_string(p->n) + ",\"shut\":true}"); ShowWindow(w, SW_HIDE); return 0; }
   return DefWindowProcW(w, m, a, b);
 }
@@ -204,7 +270,14 @@ static void heard(const Line &l) {
     INPUT k[2] = {}; k[0].type = k[1].type = INPUT_KEYBOARD; k[0].ki.wVk = k[1].ki.wVk = VK_F24; k[1].ki.dwFlags = KEYEVENTF_KEYUP; SendInput(2, k, sizeof(INPUT));
     SetForegroundWindow(p->window);
     p->when([=] { if (p->control) { p->fit(); p->control->MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC); } });
-  } else if (op == L"close") { pages.erase(at); p->gone = true; SetWindowLongPtrW(p->window, GWLP_USERDATA, 0); if (p->control) { p->control->Close(); p->control->Release(); p->control = nullptr; } if (p->view) { p->view->Release(); p->view = nullptr; } DestroyWindow(p->window); p->dead = true; auto all = std::move(p->early); for (auto &f : all) f(); }
+  } else if (op == L"mirror") { auto w = l.d.find("w"), h = l.d.find("h"); double pw = w == l.d.end() ? 980 : w->second, ph = h == l.d.end() ? 720 : h->second; p->when([=] { mirror(p, pw, ph); }); }
+  else if (op == L"pointer") { wstring kind = str("kind"); double x = l.d.count("x") ? l.d.at("x") : 0, y = l.d.count("y") ? l.d.at("y") : 0; p->when([=] { pointer(*p, kind, x, y); }); }
+  else if (op == L"scroll") {
+    auto d = [&](const char *k) { auto i = l.d.find(k); return std::to_wstring(i == l.d.end() ? 0.0 : i->second); };
+    // The nearest part under the pointer that scrolls, else the page.
+    wstring js = L"(function(){var e=document.elementFromPoint(" + d("x") + L"," + d("y") + L");while(e&&e!==document.body&&e!==document.documentElement&&!(e.scrollHeight>e.clientHeight&&/(auto|scroll)/.test(getComputedStyle(e).overflowY)))e=e.parentElement;(e&&e!==document.body&&e!==document.documentElement?e:window).scrollBy(" + d("dx") + L"," + d("dy") + L")})()";
+    p->when([=] { if (p->view) p->view->ExecuteScript(js.c_str(), nullptr); });
+  } else if (op == L"close") { pages.erase(at); p->gone = true; p->mirrored = false; KillTimer(p->window, 1); SetWindowLongPtrW(p->window, GWLP_USERDATA, 0); if (p->control) { p->control->Close(); p->control->Release(); p->control = nullptr; } if (p->view) { p->view->Release(); p->view = nullptr; } DestroyWindow(p->window); p->dead = true; auto all = std::move(p->early); for (auto &f : all) f(); }
 }
 
 static DWORD mainThread;
@@ -231,7 +304,11 @@ int WINAPI wWinMain(HINSTANCE self, HINSTANCE, LPWSTR, int) {
   // Off every screen, Windows counts its windows as covered and the browser then tells their pages they are hidden,
   // stopping their animation frames: a countdown drawn by them (IDLIX's picture advert before its check) never ends.
   // A page here runs as one in view does, whether or not anyone sees it.
-  SetEnvironmentVariableW(L"WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS", L"--disable-features=CalculateNativeWinOcclusion --disable-backgrounding-occluded-windows --disable-renderer-backgrounding");
+  // The app's own arguments (its proxy) are kept beside these.
+  wstring more = L"--disable-features=CalculateNativeWinOcclusion --disable-backgrounding-occluded-windows --disable-renderer-backgrounding";
+  wchar_t had[4096] = {}; DWORD got = GetEnvironmentVariableW(L"WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS", had, 4096);
+  if (got > 0 && got < 4096) more = wstring(had) + L" " + more;
+  SetEnvironmentVariableW(L"WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS", more.c_str());
   auto go = [](ICoreWebView2Environment *e) { if (e) { e->AddRef(); env = e; } else failed = true; auto all = std::move(early); early.clear(); for (auto &f : all) f(); };
   if (!make || FAILED(make(nullptr, data.c_str(), nullptr, call<ICoreWebView2CreateCoreWebView2EnvironmentCompletedHandler>([go](HRESULT, ICoreWebView2Environment *e) -> HRESULT { go(e); return S_OK; })))) go(nullptr);
   MSG m;

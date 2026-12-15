@@ -4,6 +4,8 @@ import kotlinx.serialization.Serializable
 
 const val MAIN = "main"
 const val MOST_PROFILES = 8
+/** How long a locked profile may be away before it asks its PIN again ([Profile.lockAgain]), in minutes; 0, never. */
+val lockAgainChoices = listOf(0, 5, 30, 60)
 /** A number means the same picture here and in SkyStream Dev, as sync carries the number: new ones go at the end. */
 const val PICTURES = 64
 private const val FLAT = 16
@@ -27,6 +29,8 @@ data class Profile(
     val ownExtensions: Boolean = false,
     /** A picture of the person's own in place of [avatar]: the name of its file ([photoFile]), made from its text. Synced apart from the profile, in pieces ([photoKey]). */
     val photo: String? = null,
+    /** Locked: the app put away this many minutes, its PIN or password is asked again as it is come back to; 0, only as the app starts. */
+    val lockAgain: Int = 0,
 ) {
     val locked get() = pin != null
     val label get() = name.trim().ifEmpty { tr("Me") }

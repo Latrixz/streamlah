@@ -50,6 +50,33 @@ class TranslateAiTest {
         assertNull(ownAiOf(Prefs(translator = "ai"), Keys(aiAddress = "http://localhost:11434")))
     }
 
+    /** The style chosen is what the AI is told, and how freely it writes; each kept apart from the others' chapters. */
+    @Test fun styles() {
+        val k = Keys(aiAddress = "http://localhost:11434", aiModel = "m")
+        val literary = ownAiOf(Prefs(translator = "ai", aiStyle = "literary"), k)!!
+        assertEquals(AiStyle.Literary, literary.style); assertEquals(AiStyle.Natural, ownAiOf(Prefs(translator = "ai"), k)!!.style)
+        fun asked(ai: OwnAi) = Json.parseToJsonElement(aiAsk(ai, listOf("x"), "en", null)).jsonObject
+        val o = asked(literary)
+        assertEquals(0.5, (o["temperature"] as JsonPrimitive).content.toDouble())
+        assertTrue("published novel" in o["messages"]!!.jsonArray[0].jsonObject["content"].toString())
+        assertTrue("word for word" in asked(literary.copy(style = AiStyle.Literal))["messages"].toString())
+        ownAi = { literary }; val a = translatorMark(); ownAi = { literary.copy(style = AiStyle.Literal) }
+        assertTrue(a != translatorMark())
+    }
+
+    /** The person's own instructions are told besides the style's, and keep their chapters apart; none, nothing more is told. */
+    @Test fun ownInstructions() {
+        val k = Keys(aiAddress = "http://localhost:11434", aiModel = "m")
+        val plain = ownAiOf(Prefs(translator = "ai"), k)!!
+        val mine = ownAiOf(Prefs(translator = "ai", aiPrompt = "  Keep honorifics\nsuch as -san  "), k)!!
+        assertEquals("Keep honorifics\nsuch as -san", mine.told)
+        fun told(ai: OwnAi) = Json.parseToJsonElement(aiAsk(ai, listOf("x"), "en", null)).jsonObject["messages"]!!.jsonArray[0].jsonObject["content"].toString()
+        assertTrue("Keep honorifics such as -san" in told(mine)); assertTrue("The reader also asks" !in told(plain))
+        assertEquals(AI_PROMPT_MOST, ownAiOf(Prefs(translator = "ai", aiPrompt = "x".repeat(5000)), k)!!.told.length)
+        ownAi = { plain }; val a = translatorMark(); ownAi = { mine }; val b = translatorMark(); ownAi = { mine.copy(told = "Other") }
+        assertTrue(a != b && b != translatorMark()); ownAi = { null }
+    }
+
     /** A fake AI: each string upper-cased, its key checked; [short] answers one fewer than asked where more than one is. */
     private class Fake(val short: Boolean = false, val key: String = "") : Platform by DesktopPlatform(java.io.File("/tmp/none"), java.io.File("/tmp/none"), kotlinx.coroutines.GlobalScope) {
         val asked = mutableListOf<List<String>>(); val urls = mutableListOf<String>(); var told = ""

@@ -17,6 +17,37 @@ private val unaccented: Map<Char, String> = listOf(
 val Title.explored get() = source == TMDB || source == ANILIST
 val Title.isFilm get() = type == "Movie" || type == "AnimeMovie"
 
+/** Where a sharper poster of a source's title is looked for ([Explore.coverFor]): TMDB's films, shows or either; AniList's anime, manga or novels. */
+enum class CoverKind(val anilist: Boolean) { Film(false), Show(false), Either(false), Anime(true), Manga(true), Novel(true) }
+/**
+ * Where [t]'s sharper poster is looked for; null where none is: TMDB's and AniList's own, a link, live TV, adult titles and torrents,
+ * a media server's and an add-on's (they have posters of their own of that kind: [own]).
+ */
+fun coverKind(t: Title, own: Boolean = false): CoverKind? = when {
+    own || t.explored || t.source == DIRECT || t.source == LIVE || t.name.isBlank() -> null
+    else -> when (t.type) {
+        "Movie" -> CoverKind.Film
+        "TvSeries", "AsianDrama", "Cartoon" -> CoverKind.Show
+        "Anime", "AnimeMovie", "OVA" -> CoverKind.Anime
+        "Manga" -> CoverKind.Manga
+        "Novel" -> CoverKind.Novel
+        null, "Documentary", "Others" -> CoverKind.Either
+        else -> null
+    }
+}
+private fun coverName(s: String) = s.replace("&", "and").lowercase().filter { it.isLetterOrDigit() }
+/**
+ * Of [found] (each with its names and year), the one surely called [name]: its year within one of [year] where both say one; where
+ * one of them doesn't, the only one of that name. Null where none is sure.
+ */
+fun <T> surelyNamed(name: String, year: Int?, found: List<T>, names: (T) -> List<String?>, yearOf: (T) -> Int?): T? {
+    // Its name as it is: what a site adds after it may be another title's (a remake's country).
+    val plain = coverName(name).ifEmpty { return null }
+    val same = found.filter { o -> names(o).any { it != null && coverName(it) == plain } }
+    if (year == null) return same.singleOrNull()
+    return same.filter { o -> yearOf(o)?.let { kotlin.math.abs(it - year) <= 1 } == true }.singleOrNull() ?: same.singleOrNull()?.takeIf { yearOf(it) == null }
+}
+
 /** What Explore shows: films and shows or short dramas (TMDB's), anime, manga or light novels (AniList's). */
 enum class Exploring { Films, Shorts, Anime, Manga, Novels;
     /** TMDB's, not AniList's. */
@@ -48,6 +79,8 @@ val genres = linkedMapOf(
     "Family" to (10751 to 10751), "Fantasy" to (14 to 10765), "History" to (36 to null), "Horror" to (27 to null), "Kids" to (null to 10762), "Music" to (10402 to null), "Mystery" to (9648 to 9648),
     "Reality" to (null to 10764), "Romance" to (10749 to null), "Sci-Fi" to (878 to 10765), "Thriller" to (53 to null), "War" to (10752 to 10768), "Western" to (37 to 37),
 )
+/** A genre's name by TMDB's number, among films or shows (the first where two share one). */
+val tmdbGenre: Map<Int, String> = buildMap { for ((name, ids) in genres) { ids.first?.let { if (it !in this) put(it, name) }; ids.second?.let { if (it !in this) put(it, name) } } }
 /** AniList's genres; Hentai only where what is for adults is shown ([aniGenres]). */
 const val HENTAI = "Hentai"
 val animeGenres = listOf("Action", "Adventure", "Comedy", "Drama", "Ecchi", "Fantasy", HENTAI, "Horror", "Mahou Shoujo", "Mecha", "Music", "Mystery", "Psychological", "Romance", "Sci-Fi", "Slice of Life", "Sports", "Supernatural", "Thriller")
@@ -218,6 +251,30 @@ class Explore(private val platform: Platform, private val scope: CoroutineScope,
         val imdb = runCatching { tmdb("/$kind/$id/external_ids").s("imdb_id") }.getOrNull()
         val names = (o["genre_ids"] as? JsonArray).orEmpty().mapNotNull { (it as? JsonPrimitive)?.intOrNull }.mapNotNull { g -> genres.entries.firstOrNull { (if (show) it.value.second else it.value.first) == g }?.key }
         return TmdbHit(id.toString(), o.s("title") ?: o.s("name") ?: name, (o.s("release_date") ?: o.s("first_air_date"))?.take(4)?.toIntOrNull(), o.s("poster_path")?.let { ART + "w342" + it }, o.s("backdrop_path")?.let { ART + "w1280" + it }, o.s("overview"), o.d("vote_average")?.takeIf { it > 0 }, imdb, names)
+    }
+
+    /**
+     * A sharper poster for a source's title of [kind] called [name] ([Store.findCovers]): TMDB's for films and shows, AniList's for
+     * anime, manga and novels; [imdb] where the person said which title it is. Only one surely the same ([surelyNamed]): a wrong
+     * picture is worse than a blurry one. "" where there is none such; null where it couldn't be asked (no TMDB key, no answer).
+     */
+    suspend fun coverFor(name: String, year: Int?, kind: CoverKind, imdb: String? = null): String? {
+        if (kind.anilist) {
+            val q = "{Page(perPage:10){media(search:${JsonPrimitive(name)},type:${if (kind == CoverKind.Anime) "ANIME" else "MANGA"}){seasonYear startDate{year} format title{romaji english native} synonyms coverImage{extraLarge large}}}}"
+            val found = anilist(q).o("Page")?.all("media").orEmpty().filter { m -> when (kind) { CoverKind.Novel -> m.s("format") == "NOVEL"; CoverKind.Manga -> m.s("format") != "NOVEL"; else -> true } }
+            val m = surelyNamed(name, year, found, { listOf(it.o("title")?.s("romaji"), it.o("title")?.s("english"), it.o("title")?.s("native")) + (it["synonyms"] as? JsonArray).orEmpty().map { s -> (s as? JsonPrimitive)?.contentOrNull } }) { it.i("seasonYear") ?: it.o("startDate")?.i("year") }
+            return m?.o("coverImage")?.let { it.s("extraLarge") ?: it.s("large") }.orEmpty()
+        }
+        if (!hasKey || name.isBlank()) return null
+        val size = ART + (if (platform.lowMemory) "w342" else "w500")
+        if (imdb != null) tmdb("/find/$imdb", "external_source" to "imdb_id").let { o -> (o.all("movie_results") + o.all("tv_results")).firstNotNullOfOrNull { it.s("poster_path") } }?.let { return size + it }
+        val found = when (kind) {
+            CoverKind.Film -> tmdb("/search/movie", "query" to name, "language" to "en-US").all("results")
+            CoverKind.Show -> tmdb("/search/tv", "query" to name, "language" to "en-US").all("results")
+            else -> tmdb("/search/multi", "query" to name, "language" to "en-US").all("results").filter { it.s("media_type") == "movie" || it.s("media_type") == "tv" }
+        }
+        val o = surelyNamed(name, year, found, { listOf(it.s("title") ?: it.s("name"), it.s("original_title") ?: it.s("original_name")) }) { (it.s("release_date") ?: it.s("first_air_date"))?.take(4)?.toIntOrNull() }
+        return o?.s("poster_path")?.let { size + it }.orEmpty()
     }
 
     /**
@@ -459,6 +516,39 @@ class Explore(private val platform: Platform, private val scope: CoroutineScope,
             "air_date.gte" to daysAgo(60)), 1).items
         else -> tmdb("/trending/all/week", "language" to "en-US").all("results").mapNotNull { tmdbTitle(it, null) }.filter { it.poster != null }
     }
+    /**
+     * What For you needs of one of TMDB's ("movie/27205", "tv/1396"): its genres and language, and what TMDB recommends after it
+     * (two pages), each with its genres, language and votes. Null without a key.
+     */
+    suspend fun tasteOfTmdb(at: String): Seeded? {
+        if (!hasKey) return null
+        val kind = at.substringBefore('/')
+        val o = tmdb("/$at", "language" to "en-US", "append_to_response" to "recommendations")
+        val more = runCatching { tmdb("/$at/recommendations", "language" to "en-US", "page" to 2).all("results") }.getOrDefault(emptyList())
+        fun named(ids: List<Int>) = ids.mapNotNull { tmdbGenre[it] }.distinct()
+        val recs = (o.o("recommendations")?.all("results").orEmpty() + more).mapNotNull { r ->
+            val t = tmdbTitle(r, kind)?.takeIf { it.poster != null } ?: return@mapNotNull null
+            Cand(t, named((r["genre_ids"] as? JsonArray).orEmpty().mapNotNull { (it as? JsonPrimitive)?.intOrNull }), r.s("original_language"), r["adult"]?.let { (it as? JsonPrimitive)?.contentOrNull } == "true", r.i("vote_count") ?: 0)
+        }.distinctBy { it.title.key }
+        return Seeded(platform.now(), named(o.all("genres").mapNotNull { it.i("id") }), o.s("original_language"), recs)
+    }
+    /** The same for one of AniList's anime, by its id: its genres and country, and what AniList's people recommend after it. */
+    suspend fun tasteOfAnime(id: String): Seeded? {
+        val n = id.toIntOrNull() ?: return null
+        val m = anilist("{Media(id:$n,type:ANIME){genres countryOfOrigin recommendations(sort:RATING_DESC,perPage:25){nodes{rating mediaRecommendation{$fields genres countryOfOrigin isAdult popularity}}}}}").o("Media") ?: return null
+        fun names(o: JsonObject) = (o["genres"] as? JsonArray).orEmpty().mapNotNull { (it as? JsonPrimitive)?.contentOrNull }
+        val recs = m.o("recommendations")?.all("nodes").orEmpty().filter { (it.i("rating") ?: 0) > 0 }.mapNotNull { it.o("mediaRecommendation") }.mapNotNull { r ->
+            val t = animeTitle(r)?.takeIf { it.poster != null } ?: return@mapNotNull null
+            Cand(t, names(r), r.s("countryOfOrigin"), r["isAdult"]?.let { (it as? JsonPrimitive)?.contentOrNull } == "true" || HENTAI in names(r), r.i("popularity") ?: 0)
+        }.distinctBy { it.title.key }
+        return Seeded(platform.now(), names(m), m.s("countryOfOrigin"), recs)
+    }
+    /** TMDB's film or show ("movie/27205") with this IMDb id; null where it has none or there is no key. */
+    suspend fun tmdbOfImdb(imdb: String): String? {
+        if (!hasKey || !imdb.startsWith("tt")) return null
+        val o = tmdb("/find/$imdb", "external_source" to "imdb_id")
+        return o.all("movie_results").firstOrNull()?.i("id")?.let { "movie/$it" } ?: o.all("tv_results").firstOrNull()?.i("id")?.let { "tv/$it" }
+    }
     fun about(t: Title): Found2? = more[t.key]
     /** The YouTube trailer TMDB has for its film or show [id]: a trailer before a teaser, before anything else. */
     suspend fun youTubeOf(id: String, film: Boolean): String? {
@@ -476,7 +566,8 @@ class Explore(private val platform: Platform, private val scope: CoroutineScope,
     suspend fun details(t: Title): Details = if (t.source == TMDB) ofTmdb(t) else ofAnime(t)
     private suspend fun ofTmdb(t: Title): Details {
         val kind = t.url.substringBefore('/')
-        val o = tmdb("/" + t.url, "language" to "en-US", "append_to_response" to "credits,videos,external_ids,alternative_titles,translations,recommendations,images," + if (kind == "movie") "release_dates" else "content_ratings", "include_image_language" to "en,null")
+        val o = tmdb("/" + t.url, "language" to "en-US", "append_to_response" to "credits,videos,external_ids,alternative_titles,translations,recommendations,images," + if (kind == "movie") "release_dates,keywords" else "content_ratings", "include_image_language" to "en,null")
+        if (kind == "movie") noteSeries(t.url, o.o("external_ids")?.s("imdb_id"), o)
         val people = o.o("credits")?.all("cast").orEmpty().take(24).mapNotNull { p -> p.s("name")?.let { Person(it, p.s("profile_path")?.let { x -> ART + "w185" + x }, p.s("character"), p.i("id")?.toString()) } }.distinctBy { it.name }
         val own = o.s("title") ?: o.s("name") ?: t.name
         // Its first name, and those it goes by where the sources are from.
@@ -616,13 +707,67 @@ class Explore(private val platform: Platform, private val scope: CoroutineScope,
             val films = f.all("movie_results").firstOrNull()?.i("id")?.let { "movie/$it" }; val shows = f.all("tv_results").firstOrNull()?.i("id")?.let { "tv/$it" }
             if (film) films ?: shows else shows ?: films
         }
-        val out = if (at == null) null to null else tmdb("/$at", "append_to_response" to "images," + if (at.startsWith("movie")) "release_dates" else "content_ratings", "include_image_language" to "en,null").let { o ->
+        val out = if (at == null) null to null else tmdb("/$at", "append_to_response" to "images," + if (at.startsWith("movie")) "release_dates,keywords" else "content_ratings", "include_image_language" to "en,null").let { o ->
+            if (at.startsWith("movie")) noteSeries(at, imdb, o)
             o.d("vote_average")?.takeIf { it > 0 }?.let { scored[key] = it to (o.i("vote_count") ?: 0) }
             tmdbRating(o) to tmdbLogo(o)
         }
         return out.also { rated[key] = it }
     }
     private val scored = HashMap<String, Pair<Double, Int>>()
+
+    /** The series of TMDB's films ([seriesIn]), by "movie/<id>" and "imdb/<tt…>", as their details or age rating were read. */
+    private val inSeries = HashMap<String, List<FilmSeries>>()
+    private fun noteSeries(at: String, imdb: String?, o: JsonObject) { val l = seriesIn(o, ART); inSeries[at] = l; imdb?.takeIf { it.startsWith("tt") }?.let { inSeries["imdb/$it"] = l } }
+    /**
+     * The series TMDB's film [tmdbId] (else IMDb's [imdb]) is in: its collection, then the universes it is in. Read with its details,
+     * or its age rating ([ratingOf]), once. Empty without a key, or where it is in none.
+     */
+    suspend fun seriesOfFilm(tmdbId: String?, imdb: String?): List<FilmSeries> {
+        if (!hasKey || tmdbId == null && imdb == null) return emptyList()
+        fun known() = tmdbId?.let { inSeries["movie/$it"] } ?: imdb?.let { inSeries["imdb/$it"] }
+        known()?.let { return it }
+        ratingOf(imdb, tmdbId, true)
+        return known().orEmpty()
+    }
+    private val seriesKept = HashMap<String, SeriesFilms>()
+    /**
+     * [s]'s films in the order they came out: a collection's own, or a universe's (the films of its collections, and those of its
+     * keywords an hour long at least, documentaries not: shorts and the making of aren't its films). Kept while the app runs.
+     */
+    suspend fun seriesFilms(s: FilmSeries): SeriesFilms {
+        seriesKept[s.id]?.let { return it }
+        if (!hasKey) throw EngineError(tr("Films and shows need a TMDB key: add one in Settings, under Services and keys"))
+        val (series, parts) = if (s.universe) coroutineScope {
+            val u = universes.firstOrNull { it.series.id == s.id } ?: throw EngineError(tr("It isn't there any more"))
+            val byWords = u.keywords.takeIf { it.isNotEmpty() }?.let { kws -> async {
+                val q = arrayOf<Pair<String, Any?>>("with_keywords" to kws.joinToString("|"), "with_runtime.gte" to 60, "without_genres" to 99, "sort_by" to "primary_release_date.asc", "language" to "en-US")
+                val first = tmdb("/discover/movie", *q, "page" to 1)
+                first.all("results") + (2..minOf(first.i("total_pages") ?: 1, 8)).map { n -> async { tmdb("/discover/movie", *q, "page" to n).all("results") } }.awaitAll().flatten()
+            } }
+            val cols = u.collections.map { c -> async { tmdb("/collection/$c", "language" to "en-US") } }.awaitAll()
+            val all = byWords?.await().orEmpty() + cols.flatMap { it.all("parts") }
+            val art = cols.firstNotNullOfOrNull { it.s("backdrop_path") } ?: all.filter { it.s("backdrop_path") != null }.maxByOrNull { it.i("vote_count") ?: 0 }?.s("backdrop_path")
+            val poster = cols.firstNotNullOfOrNull { it.s("poster_path") } ?: all.filter { it.s("poster_path") != null }.maxByOrNull { it.i("vote_count") ?: 0 }?.s("poster_path")
+            s.copy(poster = poster?.let { ART + "w342" + it }, backdrop = art?.let { ART + "w1280" + it }) to all
+        } else {
+            val o = tmdb("/" + s.id, "language" to "en-US")
+            s.copy(name = o.s("name") ?: s.name, poster = o.s("poster_path")?.let { ART + "w342" + it } ?: s.poster, backdrop = o.s("backdrop_path")?.let { ART + "w1280" + it } ?: s.backdrop) to o.all("parts")
+        }
+        val films = parts.distinctBy { it.i("id") }.filter { it.s("poster_path") != null && (it["adult"] as? JsonPrimitive)?.booleanOrNull != true }
+            .sortedBy { it.s("release_date") ?: "9999" }.mapNotNull { tmdbTitle(it, "movie") }
+        return SeriesFilms(series, films).also { seriesKept[s.id] = it }
+    }
+    /** The series [query] names: the universes first ([universesNamed]), then TMDB's collections by those words ([collectionsNamed]). None without a key. */
+    suspend fun seriesNamed(query: String): List<FilmSeries> {
+        if (!hasKey || query.isBlank()) return emptyList()
+        val found = try {
+            tmdb("/search/collection", "query" to query.trim(), "language" to "en-US").all("results").mapNotNull { o ->
+                FilmSeries("collection/${o.i("id") ?: return@mapNotNull null}", o.s("name") ?: return@mapNotNull null, o.s("poster_path")?.let { ART + "w342" + it }, o.s("backdrop_path")?.let { ART + "w1280" + it })
+            }
+        } catch (e: CancellationException) { throw e } catch (_: Throwable) { emptyList() }
+        return universesNamed(query).map { it.series } + collectionsNamed(query, found)
+    }
     /** A title's score on TMDB (of 10) and how many gave one, read with its age rating ([ratingOf]). Null without a key or where TMDB doesn't know it. */
     suspend fun scoreOf(imdb: String?, tmdbId: String?, film: Boolean): Pair<Double, Int>? { ratingOf(imdb, tmdbId, film); return scored["$imdb|$tmdbId|$film"] }
     private val faces = HashMap<String, List<Person>>()

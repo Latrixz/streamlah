@@ -13,6 +13,20 @@ class RankingTest {
         assertEquals(listOf(uhd, fhd, hd), ranked(listOf(hd, uhd, fhd), mostFor(2160, false)))
     }
 
+    /** As 4K HD gave Tantara: 2160p alone. A download takes, of one quality, the smallest file its name says, or the largest; unknown ones last. */
+    @Test fun fileSizeForADownload() {
+        val atmos = s("4KHD [ATMOS] [8.42 GB] [2160p]", 2160); val ddp = s("4KHD [DDP5.1] [3.01 GB] [2160p]", 2160); val bare = s("4KHD [2160p]", 2160)
+        assertEquals(listOf(ddp, atmos, bare), ranked(listOf(atmos, bare, ddp), 1080, files = -1))
+        assertEquals(listOf(atmos, ddp, bare), ranked(listOf(bare, ddp, atmos), 1080, files = 1))
+        assertEquals(atmos, ranked(listOf(atmos, ddp), 1080).first())
+        assertEquals(atmos, ranked(listOf(ddp, atmos), 0, files = 1).first()); assertEquals(ddp, ranked(listOf(atmos, ddp), 0, files = -1).first())
+        // Quality first: one within the size before any beyond it, whatever its file.
+        val fhd = s("[1080p] [9 GB]", 1080); val fhd2 = s("[1080p] [2 GB]", 1080)
+        assertEquals(fhd2, ranked(listOf(ddp, fhd, fhd2), 1080, files = -1).first()); assertEquals(fhd, ranked(listOf(ddp, fhd2, fhd), 1080, files = 1).first())
+        // Of those beyond, the lowest quality first, then the file.
+        val uhd8 = s("[4320p] [2 GB]", 4320); assertEquals(ddp, ranked(listOf(uhd8, atmos, ddp), 1080, files = -1).first())
+    }
+
     @Test fun readyBeforeSize() {
         // A debrid copy ready to play comes before one the service must fetch first, even a larger one, and before a torrent;
         // between those two, as between torrents, the one with more seeders.

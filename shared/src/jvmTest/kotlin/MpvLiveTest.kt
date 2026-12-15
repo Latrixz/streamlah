@@ -18,7 +18,9 @@ class MpvLiveTest {
         val commands = CopyOnWriteArrayList<List<String>>()
         override fun option(name: String, value: String) {}
         override fun get(name: String): String? = says[name]
-        override fun set(name: String, value: String) { props[if (name == "sub-shadow-color") "sub-back-color" else name] = value }
+        /** The names it was set, in turn. */
+        val sets = CopyOnWriteArrayList<String>()
+        override fun set(name: String, value: String) { sets += name; props[if (name == "sub-shadow-color") "sub-back-color" else name] = value }
         override fun command(vararg a: String): Int { commands += a.toList(); if (a.firstOrNull() == "loadfile") opened += a[1]; return 0 }
         override fun start(onPicture: () -> Unit) = true
         override fun startSound() {}
@@ -65,6 +67,34 @@ class MpvLiveTest {
         } finally { video.release() }
     }
 
+    /** Subtitle 2 from inside the video: mpv's secondary track, kept hidden (the app draws it under Subtitle 1), its line read as it plays; off again with none. */
+    @Test fun secondFromInside() {
+        val (core, video) = playing("MP4")
+        try {
+            video.selectSecond("m2")
+            until("second") { core.props["secondary-sid"] == "2" }
+            assertEquals("no", core.props["secondary-sub-visibility"])
+            core.says["secondary-sub-text"] = "你好"; core.says["secondary-sub-start"] = "1.5"; core.says["secondary-sub-end"] = "3.25"
+            assertEquals(Cue(1500, 3250, "你好"), kotlinx.coroutines.runBlocking { video.secondLine() })
+            core.says["secondary-sub-text"] = ""
+            assertNull(kotlinx.coroutines.runBlocking { video.secondLine() })
+            video.selectSecond(null)
+            until("off") { core.props["secondary-sid"] == "no" }
+        } finally { video.release() }
+    }
+
+    /** A font file's letters: its folder given to libass once (it reads every font again each time), its family asked for; the three every device has without one. */
+    @Test fun subtitleFont() {
+        val (core, video) = playing("MP4")
+        try {
+            video.subFont(SubFont("Patrick Hand", "/d/subfonts/hand_400.ttf", "/d/subfonts/hand_400.ttf", "/d/subfonts")); video.look(Prefs(font = Letters.Hand))
+            until("lettered") { core.props["sub-font"] == "Patrick Hand" }
+            assertEquals("/d/subfonts", core.props["sub-fonts-dir"])
+            video.look(Prefs(font = Letters.Hand, size = 120)); until("bigger") { core.props["sub-font-size"] == "48" }
+            video.subFont(null); video.look(Prefs(font = Letters.Serif)); until("serif") { core.props["sub-font"] == "Georgia" }
+        } finally { video.release() }
+        assertEquals(1, core.sets.count { it == "sub-fonts-dir" })
+    }
     @Test fun liveCarriesOn() {
         val (core, video) = playing("M3U8")
         try {

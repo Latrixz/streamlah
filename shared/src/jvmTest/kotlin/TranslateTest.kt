@@ -5,6 +5,7 @@ import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.runBlocking
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertTrue
 import kotlin.test.assertNull
 
 class TranslateTest {
@@ -16,6 +17,13 @@ class TranslateTest {
     @Test fun codes() {
         assertEquals("zh-TW", googleCode("zh-Hant")); assertEquals("tl", googleCode("fil")); assertEquals("ar", googleCode("ar"))
         assertEquals("auto", googleFrom(null)); assertEquals("auto", googleFrom("all")); assertEquals("ko", googleFrom("ko")); assertEquals("pt", googleFrom("pt-BR"))
+    }
+
+    /** Bengali is translated into, though the app isn't in it: chosen, it stays chosen; Google and an AI are told it by its code. */
+    @Test fun bengali() {
+        assertTrue("bn" in translateLanguages && "bn" !in appLanguages); assertEquals("বাংলা", translateLanguages["bn"])
+        assertTrue(appLanguages.keys.all { it in translateLanguages })
+        assertEquals("bn", translateTarget(Prefs(translateTo = "bn"))); assertEquals("bn", googleCode("bn")); assertEquals("Bengali (bn)", aiLanguage("bn"))
     }
 
     /**

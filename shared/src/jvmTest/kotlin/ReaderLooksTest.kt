@@ -12,6 +12,7 @@ import kotlinx.serialization.json.*
 import java.io.File
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertTrue
 
 /**
  * The reader as a computer's window shows it, with pages read before (MANGA_PAGES=<folder> with w/ a webtoon's and
@@ -194,7 +195,7 @@ class ReaderLooksTest {
         onNodeWithText(tr("Crop borders")).assertExists(); onNodeWithText(tr("Scroll by itself")).assertDoesNotExist()
         snap("reader-settings-page-$lang-top")
         onNodeWithText(tr("Crop borders")).performTouchInput { swipeUp(startY = centerY, endY = centerY - 1100f) }; idle()
-        onNodeWithText(tr("Speed of scrolling by itself")).assertExists()
+        onNodeWithText(tr("Speed of scrolling by itself")).assertExists(); onNodeWithText(tr("Tap zones")).assertExists(); onNodeWithText(TapZones.Ends.label).assertExists()
         snap("reader-settings-page-$lang")
         runBlocking { Lang.use("en") }
     } }
@@ -205,6 +206,23 @@ class ReaderLooksTest {
         onAllNodes(hasScrollToIndexAction()).onLast().performScrollToNode(hasText(line)); idle()
         onNodeWithText(line).performMouseInput { moveTo(center) }; idle()
     } }
+    /** Scrolling by itself starts and stops from the bar, and a finger resting on the strip holds it until it is lifted (Lims, Discord). */
+    @Test fun scrollsByItself() = shot("reader-scrolls-by-itself", "w", Reading.Strip, phone = true) {
+        fun down() = onNode(hasScrollToIndexAction()).fetchSemanticsNode().config[androidx.compose.ui.semantics.SemanticsProperties.VerticalScrollAxisRange].value()
+        fun frames(ms: Long) { mainClock.advanceTimeBy(ms); Thread.sleep(50) }
+        onNodeWithContentDescription("Scroll by itself").performClick()
+        mainClock.autoAdvance = false
+        frames(500); val a = down(); frames(1000); val b = down()
+        assertTrue(b > a + 20, "scrolls: $a, $b")
+        onRoot().performTouchInput { down(center) }; frames(300); val c = down(); frames(1500); val d = down()
+        assertTrue(d - c < 1f, "held: $c, $d")
+        onRoot().performTouchInput { up() }; frames(500); val e = down(); frames(1000)
+        assertTrue(down() > e + 20, "lifted: $e, ${down()}")
+        // The tap showed the bars: stopped from there.
+        onNodeWithContentDescription("Stop scrolling").performClick(); frames(500); val f = down(); frames(1000)
+        assertEquals(f, down()); onNodeWithContentDescription("Scroll by itself").assertExists()
+        mainClock.autoAdvance = true
+    }
     /** The chapter's page or the title's, on the source's own site. */
     @Test fun openInTheBrowser() = shot("reader-browser", "m", Reading.Pages, phone = true) { nav ->
         onNodeWithContentDescription("Open in the browser").performClick(); idle()

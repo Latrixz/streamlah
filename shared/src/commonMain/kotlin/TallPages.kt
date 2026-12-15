@@ -33,14 +33,21 @@ internal expect suspend fun pagePiece(path: String, top: Int, bottom: Int, w: In
 private const val PIECE = 4096
 
 /**
+ * The tallest picture drawn whole: many phones' graphics chips (Mali's, in many Samsung and Xiaomi phones) hold no
+ * picture taller than 8192, and one taller is shrunk to fit as it is drawn. Team X's 750 by 11287 pages were drawn
+ * so, a blur on a phone that the emulator, holding 16384, drew sharp (the same Discord thread, 2026-12-15).
+ */
+internal const val DRAWN = 8192
+
+/**
  * The rows a page [iw] by [ih], shown [w] across, is read in: null where it is read whole without losing any of its
- * sharpness (not wider than it is, it is as tall as [tallest] allows).
+ * sharpness (not wider than it is, it is no taller than [DRAWN] nor [tallest] allows).
  */
 internal fun pieces(iw: Int, ih: Int, w: Int): List<IntRange>? {
     if (iw <= 0 || ih <= 0 || w <= 0) return null
     val across = minOf(iw, w)
     val shown = ih.toLong() * across / iw
-    if (shown <= tallest(w)) return null
+    if (shown <= minOf(DRAWN, tallest(w))) return null
     val n = ((shown + PIECE - 1) / PIECE).toInt()
     return (0 until n).map { k -> (ih.toLong() * k / n).toInt() until (ih.toLong() * (k + 1) / n).toInt() }
 }

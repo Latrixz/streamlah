@@ -57,6 +57,11 @@ class IosPlatform(private val scope: CoroutineScope) : Platform {
     init { files.createDirectories(root) }
     override val isTv = false
     override val lowMemory = NSProcessInfo.processInfo.physicalMemory < 2_900_000_000uL
+    // An app has far less of an iPhone's memory than the phone has: ten scrapers at once, each with pages of several MB copied
+    // as text, base64 and JSON, took an iPhone 17 Pro Max past it (the owner's, loading 123 scrapers' sources).
+    override val scriptsAtOnce = 3
+    // The engine's threads (8 MB of stack each, for its interpreter) came to 220 with four sources asked at once beside them.
+    override val sourcesAtOnce = 2
     private var mirror = false
     private fun by(url: String) = if (mirror) mirrored(url) else url
     override fun network(prefs: Prefs) { mirror = prefs.mirror; SecureDns.use(prefs.dns, prefs.dnsUrl) }
@@ -89,6 +94,7 @@ class IosPlatform(private val scope: CoroutineScope) : Platform {
     /** Manga runs in the engine's Java (Engine.m hands it to manga-entry.jar), where the app carries its host. */
     override val reads by lazy { NSFileManager.defaultManager.fileExistsAtPath((NSBundle.mainBundle.resourcePath ?: "") + "/engine/manga") }
     override val readsJars = true
+    override val keepsInstalled = false
     override suspend fun manga(request: String): String? {
         if (!reads) return null
         val o = Json.parseToJsonElement(engine(buildJsonObject { put("id", 1); put("method", "manga"); putJsonObject("params") { put("request", request) } }.toString())).jsonObject
@@ -139,6 +145,7 @@ class IosPlatform(private val scope: CoroutineScope) : Platform {
     }
     override suspend fun pageWords(path: String, lang: String?) = IosPageWords.words(path, lang)
     override suspend fun letterPage(path: String, out: String, words: List<PageWords>, said: List<String>) = IosPageWords.letter(path, out, words, said)
+    override fun dataPath(name: String): String = (root / name).toString()
     override suspend fun read(name: String) = withContext(Dispatchers.Default) { (root / name).takeIf { files.exists(it) }?.let { p -> files.read(p) { readUtf8() } } }
     private val writing = Mutex()
     override suspend fun write(name: String, text: String) { withContext(Dispatchers.Default) { writing.withLock { val t = root / "$name.tmp"; files.write(t) { writeUtf8(text) }; files.atomicMove(t, root / name) } } }
@@ -369,6 +376,8 @@ class IosPlatform(private val scope: CoroutineScope) : Platform {
     // The phone's own volume, as Android's swipe sets it (it was the player's alone, under the phone's, so 100% wasn't the phone's loudest).
     // Set through the system's volume slider, an MPVolumeView kept off the screen, which also keeps iOS's volume box away while a finger moves it.
     // Read back late as the brightness is: a swipe's steps add to what it set itself, the phone read again after a pause (its buttons may have changed it).
+    // That slider in the window keeps iOS's box away from the phone's buttons too: so the player says the volume they set itself (keyedVolume),
+    // and the slider is taken out as the player closes, the rest of the app having iOS's box again.
     private var volumeView: MPVolumeView? = null
     private fun systemSlider(): UISlider? {
         val v = volumeView ?: run {
@@ -380,6 +389,8 @@ class IosPlatform(private val scope: CoroutineScope) : Platform {
     private var loudness by mutableFloatStateOf(1f)
     private var loudAt = 0L
     override val sound get() = loudness
+    private var buttons by mutableStateOf<Float?>(null)
+    override val keyedVolume get() = buttons
     override fun nudgeVolume(by: Float): Float {
         val slider = systemSlider()
         if (now() - loudAt > 1500) loudness = AVAudioSession.sharedInstance().outputVolume
@@ -425,7 +436,22 @@ class IosPlatform(private val scope: CoroutineScope) : Platform {
     } catch (e: CancellationException) { throw e } catch (_: Throwable) { Reach.No }
     private var shown by mutableStateOf<MpvVideo?>(null)
     override fun lead(player: Player) { (player as? MpvVideo)?.let { if (shown !== it) shown = it; pipToFront() } }
-    @Composable override fun rememberPlayer(bufferMb: Int, software: Boolean): Player = remember {
+    private var players = 0
+    @Composable override fun rememberPlayer(bufferMb: Int, software: Boolean): Player {
+        DisposableEffect(Unit) { players++; onDispose { if (--players == 0) { volumeView?.removeFromSuperview(); volumeView = null; buttons = null } } }
+        // The phone's buttons (or Control Centre) moving the volume, read a few times a second: not a swipe's own steps, which say the volume themselves.
+        LaunchedEffect(Unit) {
+            while (true) {
+                delay(250)
+                val v = AVAudioSession.sharedInstance().outputVolume
+                val since = now() - loudAt
+                // Just after a swipe the phone may settle a little off what it was set to: taken quietly.
+                if (since > 1500 && kotlin.math.abs(v - loudness) > .001f) { loudness = v; if (since > 3000) buttons = v }
+            }
+        }
+        return rememberMpv(bufferMb, software)
+    }
+    @Composable private fun rememberMpv(bufferMb: Int, software: Boolean): Player = remember {
         AVAudioSession.sharedInstance().setCategory(AVAudioSessionCategoryPlayback, null); AVAudioSession.sharedInstance().setActive(true, null)
         systemSlider(); loudness = AVAudioSession.sharedInstance().outputVolume
         MpvVideo(IosHost(root / "subtitles"), IosMpv.make(), bufferMb, software, { 1f }) { u, h, of, always -> relay(u, h, of, always) }.also { shown = it; it.previewCore = { IosMpv.make(shown = false) }
@@ -466,6 +492,13 @@ class IosPlatform(private val scope: CoroutineScope) : Platform {
     private val saver = IosSaver()
     private suspend fun relay(url: String, headers: Map<String, String>, of: String, always: Boolean = false) = engineRelay(::engine, url, headers, of, always)
     override suspend fun keptSize(stream: Stream, most: Int) = requestHeaders(stream.headers, emptyMap(), AGENT).let { h -> saver.size(relay(stream.url, h, stream.url) ?: stream.url, stream.type == "M3U8", h, most) }
+    override suspend fun <T> readingAt(path: String, use: (ReadAt) -> T): T? = withContext(Dispatchers.Default) {
+        runCatching {
+            val h = files.openReadOnly(hereNow(path).toPath())
+            try { use(object : ReadAt { override val size = h.size(); override fun read(at: Long, into: ByteArray, n: Int) = h.read(at, into, 0, n).coerceAtLeast(0) }) } finally { h.close() }
+        }.getOrNull()
+    }
+    override suspend fun fileHead(path: String, most: Int) = withContext(Dispatchers.Default) { runCatching { files.read(hereNow(path).toPath()) { val b = okio.Buffer(); while (b.size < most) { if (read(b, minOf(65_536L, most - b.size)) < 0) break }; b.readByteArray() } }.getOrNull() }
     override suspend fun save(stream: Stream, dir: String, name: String, most: Int, wants: (String, String) -> Boolean, told: (Long, Long, Float) -> Unit): String {
         val h = requestHeaders(stream.headers, emptyMap(), AGENT)
         return saver.save(relay(stream.url, h, stream.url) ?: stream.url, stream.type == "M3U8", h, hereNow(dir).toPath(), name, most, 4, wants, told).toString()
@@ -489,6 +522,7 @@ class IosPlatform(private val scope: CoroutineScope) : Platform {
     override suspend fun deleteTree(dir: String) { withContext(Dispatchers.Default) { files.deleteRecursively(hereNow(dir).toPath(), mustExist = false) } }
     override suspend fun treeBytes(dir: String) = withContext(Dispatchers.Default) { files.listOrNull(hereNow(dir).toPath())?.sumOf { files.metadataOrNull(it)?.size ?: 0L } ?: 0L }
     override fun fileThere(path: String) = (files.metadataOrNull(hereNow(path).toPath())?.size ?: 0L) > 0
+    override fun folderThere(path: String) = files.metadataOrNull(hereNow(path).toPath())?.isDirectory == true
     // Not into the person's iCloud backup.
     private val kept by lazy { (root / "downloads").also { files.createDirectories(it); NSURL.fileURLWithPath(it.toString()).setResourceValue(NSNumber(bool = true), NSURLIsExcludedFromBackupKey, null) } }
     override fun places() = listOf(KeepPlace(kept.toString(), tr("This device")))

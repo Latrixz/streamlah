@@ -128,6 +128,10 @@ class CastAware(first: Player) : Player {
     override suspend fun readAhead(fromMs: Long, toMs: Long) = if (remote == null) local.readAhead(fromMs, toMs) else null
     override fun hideSubtitles(hidden: Boolean) { local.hideSubtitles(hidden) }
     override suspend fun shownLine() = if (remote == null) local.shownLine() else null
+    // Subtitle 2 is drawn here, over this device's picture.
+    override fun canBeSecond(t: Track) = remote == null && local.canBeSecond(t)
+    override fun selectSecond(id: String?) { local.selectSecond(id) }
+    override suspend fun secondLine() = if (remote == null) local.secondLine() else null
     // Here only: a TV cast to is sent it again.
     override fun addSubtitle(s: Subtitle): Boolean {
         if (remote != null || !local.addSubtitle(s)) return false
@@ -139,6 +143,7 @@ class CastAware(first: Player) : Player {
     override fun changeSpeed(to: Float) = on.changeSpeed(to)
     override fun delaySubtitles(ms: Long) = on.delaySubtitles(ms)
     override fun look(prefs: Prefs) = local.look(prefs)
+    override fun subFont(f: SubFont?) = local.subFont(f)
     override fun toggle() = on.toggle()
     override fun pause() = on.pause()
     override fun seekTo(ms: Long) = on.seekTo(ms)

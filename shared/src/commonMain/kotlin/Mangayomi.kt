@@ -86,7 +86,6 @@ object MangayomiParts {
     /** Mangayomi's status: 0 ongoing, 1 completed, 2 on hiatus, 3 cancelled, 4 publishing finished. */
     private fun status(n: Long?) = when (n?.toInt()) { 0, 2 -> "Ongoing"; 1, 3, 4 -> "Completed"; else -> null }
     /** "Chapter 12", "Ep. 3.5", "第12话": the number it has, where it has one. */
-    private val numbered = Regex("""(?i)(?:chapter|chap|ch\.?|episode|ep\.?|第|#)\s*(\d+(?:\.\d+)?)""")
 
     fun details(value: JsonElement?, t: Title, source: Source): Details {
         val o = value as? JsonObject ?: throw EngineError(tr("The source gave nothing for this title"))
@@ -96,7 +95,7 @@ object MangayomiParts {
         val items = (o["chapters"] as? JsonArray).orEmpty().mapNotNull { it as? JsonObject }.reversed()
         val episodes = items.mapIndexed { i, c ->
             val name = c.s("name")?.let(::plainLabel)
-            val n = name?.let { numbered.find(it)?.groupValues?.get(1)?.toDoubleOrNull() }
+            val n = MangaParts.numberIn(name)
             Episode(
                 name ?: if (video) tr("Episode {1}", i + 1) else tr("Chapter {1}", i + 1), null,
                 n?.takeIf { it == kotlin.math.floor(it) }?.toInt(), c.s("url")!!,

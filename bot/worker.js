@@ -2,10 +2,12 @@
  * StreamLah Assistant: announces each new StreamLah release (github.com/Latrixz/streamlah) once, in the
  * StreamLah Telegram group and on Discord, and answers /install and /help in Telegram.
  *
- * Every 20 minutes (cron) it looks at the latest release; a tag it hasn't announced is posted, then
- * remembered in KV (STATE, key "lastTag"). The very first run only remembers what is there.
+ * Every 20 minutes (cron) it looks at the latest release; a tag it hasn't announced is claimed in KV (STATE,
+ * key "lastTag") and posted. The cron leaves a release under 15 minutes old to POST /announce, so the two never
+ * post the same one. The very first run only remembers what is there.
  * POST /announce (Authorization: Bearer ADMIN_TOKEN) posts the latest now; ?force=1 posts it again;
- * ?only=discord posts Discord's again in place of the one there (Telegram's left as it is).
+ * ?only=discord posts Discord's again in place of the one there (Telegram's left as it is); ?only=tidy takes away
+ * a second post of it there.
  * GET /preview (same token) shows what would be posted, and posts nothing.
  * GET /read?channel=<id> (same token) reads a channel or thread back, oldest first.
  * Secrets: STREAMLAH_BOT_TOKEN, STREAMLAH_DISCORD_WEBHOOK, ADMIN_TOKEN; for a pinned post on Discord,
@@ -139,14 +141,39 @@ export async function toDiscord(env, card, again = false) {
   return true;
 }
 
-export async function announce(env, { force = false, only = null } = {}) {
+/** How long the cron leaves a new release to POST /announce, which tools/publish-release.sh's run sends at once:
+ * on 1.1.0 both ran in the same seconds and each posted it. */
+export const CRON_WAIT_MS = 15 * 60 * 1000;
+
+/** A release posted twice on Discord (?only=tidy): the bot's later post of it, and what it posted after, taken away; the first pinned. */
+export async function tidyDiscord(env, card) {
+  const bot = env.STREAMLAH_DISCORD_BOT_TOKEN, ch = env.STREAMLAH_DISCORD_CHANNEL;
+  if (!bot || !ch) return { ok: false, error: "no bot on Discord" };
+  const api = (path, method = "GET") => fetch(`https://discord.com/api/v10/channels/${ch}${path}`, { method, headers: { authorization: `Bot ${bot}`, "user-agent": `DiscordBot (https://github.com/${REPO}, 1)` } });
+  const first = card.contents[0].split("\n")[0];
+  const recent = await api("/messages?limit=50").then((r) => (r.ok ? r.json() : [])).catch(() => []);
+  const posts = recent.filter((x) => x.content?.split("\n")[0] === first).sort((a, b) => (BigInt(a.id) < BigInt(b.id) ? -1 : 1));
+  if (posts.length < 2) return { ok: true, removed: 0, posts: posts.length, channel: ch };
+  const [keep, again] = posts, me = keep.author.id;
+  let removed = 0;
+  for (const x of recent) if (x.author?.id === me && BigInt(x.id) >= BigInt(again.id)) { const r = await api(`/messages/${x.id}`, "DELETE").catch(() => null); if (r?.ok) removed++; }
+  await api(`/pins/${keep.id}`, "PUT").catch(() => {});
+  return { ok: true, removed, kept: keep.id };
+}
+
+export async function announce(env, { force = false, only = null, cron = false, now = Date.now() } = {}) {
   const rel = await latest();
   if (!rel?.tag_name) return { ok: false, error: "GitHub didn't say (no release, or its limit): tried again next time" };
+  if (only === "tidy") return { ...await tidyDiscord(env, messages(rel, env.STREAMLAH_DISCORD_BUGS).discord), tag: rel.tag_name };
   const last = await env.STATE.get("lastTag");
   if (!force) {
     if (last === rel.tag_name) return { ok: true, skipped: "already announced " + last };
     if (!last) { await env.STATE.put("lastTag", rel.tag_name); return { ok: true, skipped: "first run: remembered " + rel.tag_name }; }
+    const age = now - Date.parse(rel.published_at || "");
+    if (cron && age < CRON_WAIT_MS) return { ok: true, skipped: "new, left to /announce for now: " + rel.tag_name };
   }
+  // Claimed before anything is posted, so another run in the meantime sees it taken (given back if nothing went out).
+  if (only !== "discord") await env.STATE.put("lastTag", rel.tag_name);
   const m = messages(rel, env.STREAMLAH_DISCORD_BUGS);
   // Discord's post again (?only=discord): the one there is taken away and posted whole; Telegram left as it is.
   if (only === "discord") return { ok: await toDiscord(env, m.discord, true).catch(() => false), tag: rel.tag_name };
@@ -154,7 +181,7 @@ export async function announce(env, { force = false, only = null } = {}) {
   else if (m.telegram.album.length === 1) await tg(env, "sendPhoto", { chat_id: CHAT, photo: m.telegram.album[0] });
   const t = await tg(env, "sendMessage", { chat_id: CHAT, text: m.telegram.text, parse_mode: "HTML", disable_web_page_preview: true, reply_markup: { inline_keyboard: m.telegram.buttons } });
   const d = await toDiscord(env, m.discord).catch(() => false);
-  if (t.ok || d) await env.STATE.put("lastTag", rel.tag_name);
+  if (!t.ok && !d && last && last !== rel.tag_name) await env.STATE.put("lastTag", last);
   return { ok: !!t.ok && d, telegram: !!t.ok, discord: d, tag: rel.tag_name };
 }
 
@@ -162,7 +189,7 @@ const allowed = (req, env) => env.ADMIN_TOKEN && req.headers.get("authorization"
 
 export default {
   async scheduled(_e, env, ctx) {
-    ctx.waitUntil(announce(env).then((r) => console.log(JSON.stringify(r))));
+    ctx.waitUntil(announce(env, { cron: true }).then((r) => console.log(JSON.stringify(r))));
     // /issues in Discord, set up by itself the first time (what happened is kept in KV "discordReady").
     if (!await env.STATE.get("discordReady")) ctx.waitUntil(register(env, `https://${SHORT}`).catch((e) => ({ ok: false, error: e.message })).then((r) => (r.ok || /already sends/.test(r.error || "")) ? env.STATE.put("discordReady", JSON.stringify({ ...r, at: new Date().toISOString() })) : console.log("discord", JSON.stringify(r))));
   },

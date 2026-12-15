@@ -189,7 +189,8 @@ fun Shown.clean() = copy(v = v.take(20), hours = hours?.coerceIn(0, 1_000_000), 
 /** What a friend shows on their page, as they last sent it: each part only if they turned it on. [v] names this version (the card says the newest). */
 @Serializable
 data class Shown(val v: String = "", val hours: Int? = null, val titles: Int? = null, val taste: List<ShownKind>? = null, val list: List<ShownTitle>? = null, val listCount: Int? = null,
-    /** Watched lately, newest first. */ val recent: List<ShownWatch>? = null)
+    /** Watched lately, newest first. */ val recent: List<ShownWatch>? = null,
+    /** Finished (Completed), newest first, with watched lately; how many in all. */ val done: List<ShownTitle>? = null, val doneCount: Int? = null)
 /** A title watched lately: where in it ("S1 E3"), and about when (to the hour). */
 @Serializable data class ShownWatch(val name: String, val poster: String? = null, val type: String? = null, val place: String? = null, val at: Long = 0)
 @Serializable data class ShownKind(val kind: String, val share: Float)
@@ -552,11 +553,14 @@ class Friends(private val store: Store, private val server: String = SYNC_SERVER
             titles, if (list) s.library.size else null,
             // To the hour, so a video playing doesn't make a new version every few seconds.
             if (me.showRecent) s.history.sortedByDescending { it.at }.distinctBy { it.title.key }.filter { it.title.type != "Live" }.take(8).map { h ->
-                ShownWatch(h.title.name.take(80), h.title.poster?.takeIf { p -> p.startsWith("http") && p.length <= 300 }, h.title.type?.take(30), place(h.season, h.number), h.at / 3_600_000L * 3_600_000L) } else null)
+                ShownWatch(h.title.name.take(80), h.title.poster?.takeIf { p -> p.startsWith("http") && p.length <= 300 }, h.title.type?.take(30), place(h.season, h.number), h.at / 3_600_000L * 3_600_000L) } else null,
+            if (me.showRecent) store.completed().take(8).map { ShownTitle(it.title.name.take(80), it.title.poster?.takeIf { p -> p.startsWith("http") && p.length <= 300 }, it.title.type?.take(30)) } else null,
+            if (me.showRecent) store.completed().size else null)
         // One letter holds it all (the server takes 7000 characters, sealed): without pictures where it would be more.
         var y = x
         if (whole.encodeToString(Shown.serializer(), y).length > 4000) y = y.copy(recent = y.recent?.map { it.copy(poster = null) })
         if (whole.encodeToString(Shown.serializer(), y).length > 4000) y = y.copy(list = y.list?.map { it.copy(poster = null) })
+        if (whole.encodeToString(Shown.serializer(), y).length > 4000) y = y.copy(done = y.done?.map { it.copy(poster = null) })
         return y.copy(v = whole.encodeToString(Shown.serializer(), y).hashCode().toUInt().toString(36))
     }
     /** When each friend's page was last asked for (by profile and their key): not more than every two minutes. */

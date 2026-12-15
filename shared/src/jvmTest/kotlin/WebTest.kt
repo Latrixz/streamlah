@@ -46,6 +46,66 @@ class WebTest {
     }
 
     /**
+     * A game an extension unpacked into its files (2048, Flappy Bird from Discover): its page is served here, as the
+     * system's browser loads no file's page, under its folder's name; its HTML gets the extension's AndroidBridge first,
+     * whose saves reach the extension and whose loads answer with what it returns; its addresses are told as its files'.
+     */
+    @Test fun servedPage() = runBlocking {
+        val folder = kotlin.io.path.createTempDirectory("game").toFile()
+        File(folder, "index.html").writeText("<!DOCTYPE html><html><head><title>2048</title></head><body>game</body></html>")
+        File(folder, "js").mkdirs(); File(folder, "js/main.js").writeText("go()")
+        var loaded = ""; var shownAs = ""; var whole = false; var page: WebPage? = null
+        val pages = object : WebPages {
+            override suspend fun open() = object : WebPage {
+                override var stopAt: String? = null; override var onGo: ((String) -> Unit)? = null
+                override var onAsk: ((String, String) -> Unit)? = null; override var onShut: (() -> Unit)? = null
+                override fun load(url: String, headers: Map<String, String>) { loaded = url }
+                override suspend fun eval(script: String): String? = null
+                override suspend fun cookies(url: String) = emptyMap<String, String>()
+                override suspend fun agent() = "a"; override fun agent(name: String) {}
+                override fun show(title: String, inside: Boolean) { shownAs = title }; override fun close() {}
+                override fun showWhole(title: String) { shownAs = title; whole = true }
+            }.also { page = it }
+            override suspend fun forget(site: String) {}
+            override fun serve(name: String, folder: String, bridge: String, call: suspend (String) -> String) = PageServer.serve(name, File(folder), bridge, call)
+        }
+        val told = java.util.Collections.synchronizedList(ArrayList<JsonObject>())
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val b = Browsing(pages, scope, System::currentTimeMillis) { m, o ->
+            if (m == "webPage") told += o
+            if (o["type"]?.jsonPrimitive?.content == "call") buildJsonObject { put("id", 1); putJsonObject("result") { put("value", "2048") } } else null
+        }
+        val file = "file://" + folder.toURI().rawPath.let { if (it.endsWith("/")) it else "$it/" }
+        b.event(buildJsonObject {
+            put("rid", 9); put("op", "page"); put("url", file + "index.html"); put("session", 1); put("node", 2)
+            putJsonObject("interfaces") { putJsonArray("AndroidBridge") { add("saveData"); add("closeGame") } }
+            putJsonObject("answering") { putJsonArray("AndroidBridge") { add("loadData") } }
+            putJsonObject("serve") { put("name", "abc123"); put("folder", folder.path); put("path", "index.html"); put("file", file) }
+        })
+        withTimeout(2000) { while (loaded.isEmpty()) delay(10) }
+        assertTrue(loaded.startsWith("http://127.0.0.1:") && loaded.endsWith("/abc123/index.html"), loaded)
+        assertEquals(folder.name, shownAs, "its window is named for its folder, not an address")
+        assertTrue(whole, "an extension's own page has the whole screen")
+        val html = java.net.URI(loaded).toURL().readText()
+        assertTrue(html.indexOf("AndroidBridge") in 0 until html.indexOf("<title>"), "its bridge comes before anything of its own")
+        assertTrue("\"loadData\",true" in html && "\"saveData\",false" in html)
+        assertTrue("window.__slAt=\"/abc123/__sl\"" in html, "its calls go beside its own address")
+        assertEquals("go()", java.net.URI(loaded.replace("index.html", "js/main.js")).toURL().readText())
+        fun post(body: String) = (java.net.URI(loaded.replace("index.html", "__sl")).toURL().openConnection() as java.net.HttpURLConnection).run {
+            requestMethod = "POST"; doOutput = true; outputStream.write(body.toByteArray()); inputStream.readBytes().toString(Charsets.UTF_8)
+        }
+        assertEquals("""{"value":"2048"}""", post("""{"k":"call","name":"AndroidBridge","method":"loadData","args":["best"]}"""))
+        assertEquals("{}", post("""{"k":"message","name":"AndroidBridge","method":"saveData","args":["best","4096"]}"""))
+        val message = told.first { it["type"]?.jsonPrimitive?.content == "message" }
+        assertEquals("""{"cs3-js":1,"name":"AndroidBridge","method":"saveData","args":["best","4096"]}""", message["message"]!!.jsonPrimitive.content)
+        assertEquals(404, (java.net.URI(loaded.replace("index.html", "..%2F..%2Fetc%2Fpasswd")).toURL().openConnection() as java.net.HttpURLConnection).responseCode, "nothing outside its folder")
+        page!!.onGo!!(loaded)
+        withTimeout(2000) { while (told.none { it["type"]?.jsonPrimitive?.content == "started" }) delay(10) }
+        assertEquals(file + "index.html", told.first { it["type"]?.jsonPrimitive?.content == "started" }["url"]!!.jsonPrimitive.content, "its address is told as its file's")
+        scope.cancel(); folder.deleteRecursively(); Unit
+    }
+
+    /**
      * A source that asks to be opened in a web view first (BatCave's "Open in WebView to bypass site protection"): its page is shown to the
      * person, loaded with the extension's own User-Agent, until they close it; what it left then is given back, and the page goes.
      */

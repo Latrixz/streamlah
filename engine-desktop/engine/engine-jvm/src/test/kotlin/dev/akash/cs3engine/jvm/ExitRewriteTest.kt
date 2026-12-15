@@ -53,6 +53,21 @@ class ExitRewriteTest {
     }
 
     @Test
+    fun `a conversion that ran out of memory before any class is converted again, not kept`() {
+        val cacheRoot = createTempDirectory("d2j").toFile()
+        val hash = MessageDigest.getInstance("SHA-256").digest(fixture.readBytes()).joinToString("") { "%02x".format(it) }
+        val failed = File(cacheRoot, "v${Dex2Jar.CACHE_VERSION}/$hash").apply { mkdirs() }
+        ZipOutputStream(File(failed, "classes.jar").outputStream()).use { }
+        File(failed, "meta.properties").writeText("dexClasses=5\njvmClasses=0\nfailedMethods=1\nconvertMs=1234\ninterfaces=\n" +
+            "outOfMemoryAt=${Runtime.getRuntime().maxMemory()}\nstandIns=1\nbudget=1\n")
+
+        val result = Dex2Jar.convert(fixture, cacheRoot)
+        assertFalse(result.cached)
+        assertFalse(result.outOfMemory)
+        assertTrue(result.jvmClasses > 0)
+    }
+
+    @Test
     fun `a conversion the previous version cached is carried over with its exits rewritten, not converted again`() {
         val cacheRoot = createTempDirectory("d2j").toFile()
         val hash = MessageDigest.getInstance("SHA-256").digest(fixture.readBytes()).joinToString("") { "%02x".format(it) }

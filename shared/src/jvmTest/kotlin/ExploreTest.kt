@@ -23,6 +23,27 @@ class ExploreTest {
         assertEquals(Exploring.Novels, Prefs().exploring(Exploring.Novels).exploring); assertEquals(Exploring.Anime, Prefs().exploring(Exploring.Novels).exploring(Exploring.Anime).exploring)
         assertEquals("One & two", unmarked("One<br><br> &amp; <i>two</i>"))
     }
+    /** A film's series, as a user asked on Discord: its collection and universes from TMDB's details, which a search names, and where a film is in one. */
+    @Test fun series() {
+        val five = o("""{"id":51497,"belongs_to_collection":{"id":9485,"name":"The Fast and the Furious Collection","poster_path":"/c.jpg"},"keywords":{"keywords":[{"id":7}]}}""")
+        assertEquals(listOf("collection/9485"), seriesIn(five, "https://i/").map { it.id }); assertEquals("https://i/w342/c.jpg", seriesIn(five, "https://i/")[0].poster)
+        // A Marvel film: its own collection, then the universe (by its keyword); a Harry Potter one is in the Wizarding World by its collection.
+        assertEquals(listOf("collection/86311", "universe/mcu"), seriesIn(o("""{"belongs_to_collection":{"id":86311,"name":"The Avengers Collection"},"keywords":{"keywords":[{"id":180547}]}}"""), "").map { it.id })
+        assertEquals(listOf("collection/1241", "universe/wizarding"), seriesIn(o("""{"belongs_to_collection":{"id":1241,"name":"Harry Potter Collection"}}"""), "").map { it.id })
+        assertTrue(seriesIn(o("""{"id":1,"keywords":{"keywords":[]}}"""), "").isEmpty())
+        // Searched: "marvel movies" and "mcu" the MCU, "dc films" both of DC's, "harry pot" the Wizarding World; "fast" or "cat" none.
+        assertEquals(listOf("mcu"), universesNamed("Marvel movies").map { it.slug }); assertEquals(listOf("mcu"), universesNamed("MCU").map { it.slug })
+        assertEquals(listOf("dceu", "dcu"), universesNamed("dc films").map { it.slug }); assertEquals(listOf("wizarding"), universesNamed("harry pot").map { it.slug })
+        assertTrue(universesNamed("fast").isEmpty()); assertTrue(universesNamed("cat").isEmpty()); assertEquals(listOf("x-men"), universesNamed("X-Men").map { it.slug })
+        // TMDB's collections by every word searched for: "fast and furious" isn't Fast Getaway; none without a poster.
+        val found = listOf(FilmSeries("collection/1", "Fast Getaway Collection", "p"), FilmSeries("collection/9485", "The Fast and the Furious Collection", "p"), FilmSeries("collection/2", "Fast & Furious Fan Edits", null))
+        assertEquals(listOf("collection/9485"), collectionsNamed("Fast & Furious movies", found).map { it.id })
+        assertEquals(2, collectionsNamed("fast", found).size); assertTrue(collectionsNamed("the", found).isEmpty())
+        // Where a film is: by TMDB's id, else by its name and year (a source's film matched by IMDb's id).
+        val films = listOf(Title("The Fast and the Furious", "movie/9799", TMDB, year = 2001), Title("Fast Five", "movie/51497", TMDB, year = 2011))
+        assertEquals(2, placeIn(films, "51497", Title("x", "y", "P/S"))); assertEquals(2, placeIn(films, null, Title("Fast Five (2011)", "y", "P/S", year = 2011)))
+        assertEquals(0, placeIn(films, null, Title("Fast Five", "y", "P/S", year = 1990))); assertEquals("2001–2011", yearsOf(films))
+    }
     /** AniList's filters, as a user asked on Discord: Hentai only with what is for adults shown, and each filter asked for as AniList calls it. */
     @Test fun aniFilters() {
         assertEquals(",isAdult:false", aniLimit(Seek(), Exploring.Anime))

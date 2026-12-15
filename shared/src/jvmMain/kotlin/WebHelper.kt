@@ -11,6 +11,11 @@ import java.io.File
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
 
+/** How long Windows' check waits in StreamLah's window for its first picture before it opens in a window of its own. */
+internal const val INSIDE_WAIT = 5000L
+/** How long a docked page waits for the helper to say it is laid over StreamLah's window, before it has a window of its own. */
+internal const val DOCK_WAIT = 2000L
+
 /** The system's own browser, in a small program beside the app: WebKit on a Mac, WebView2 on Windows. */
 internal class WebHelper(private val scope: CoroutineScope, private val data: File) : WebPages {
     private val windows = System.getProperty("os.name").startsWith("Win")
@@ -23,9 +28,14 @@ internal class WebHelper(private val scope: CoroutineScope, private val data: Fi
     private val pages = ConcurrentHashMap<Int, Page>()
     private val waiting = ConcurrentHashMap<Int, CompletableDeferred<JsonElement?>>()
     private var process: Process? = null
-    /** The page drawn in StreamLah's window now (a Mac's): a check the person answers there. */
+    /** The page drawn in StreamLah's window now (a Mac's or Windows'): a check the person answers there. */
     var inside by mutableStateOf<PageInside?>(null)
         private set
+    /** A game's page laid over StreamLah's window now (a Mac's). */
+    var docked by mutableStateOf<DockedPage?>(null)
+        private set
+    /** StreamLah's window, which a docked page is laid over (Desktop sets it). */
+    @Volatile var window: java.awt.Window? = null
 
     @Synchronized private fun process(): Process? = process?.takeIf { it.isAlive } ?: program?.let { f -> runCatching {
         ProcessBuilder(f.path, File(data, "web").path).redirectError(ProcessBuilder.Redirect.DISCARD).apply {
@@ -49,6 +59,7 @@ internal class WebHelper(private val scope: CoroutineScope, private val data: Fi
     private fun heard(o: JsonObject) {
         o["n"]?.jsonPrimitive?.intOrNull?.let { waiting.remove(it)?.complete(o["r"]); return }
         val p = pages[o["p"]?.jsonPrimitive?.intOrNull ?: return] ?: return
+        if ("docked" in o) { p.dockedHere = true; return }
         // A picture of a page drawn in StreamLah's window, read here, off the window's thread.
         o["frame"]?.jsonPrimitive?.contentOrNull?.let { f ->
             val image = runCatching { org.jetbrains.skia.Image.makeFromEncoded(java.util.Base64.getDecoder().decode(f)).toComposeImageBitmap() }.getOrNull() ?: return
@@ -64,7 +75,7 @@ internal class WebHelper(private val scope: CoroutineScope, private val data: Fi
     private fun say(f: JsonObjectBuilder.() -> Unit) { val p = process() ?: return; runCatching { synchronized(p) { p.outputStream.write((buildJsonObject(f).toString() + "\n").toByteArray(Charsets.UTF_8)); p.outputStream.flush() } } }
     private suspend fun ask(ms: Long = 8000, f: JsonObjectBuilder.() -> Unit): JsonElement? { val n = numbers.getAndIncrement(); val d = CompletableDeferred<JsonElement?>(); waiting[n] = d; say { f(); put("n", n) }; return withTimeoutOrNull(ms) { d.await() }.also { waiting.remove(n) } }
 
-    private inner class Page(val n: Int) : WebPage, PageInside {
+    private inner class Page(val n: Int) : WebPage, PageInside, DockedPage {
         override var stopAt: String? = null
             set(v) { field = v; say { put("op", "stop"); put("p", n); put("at", v) } }
         override var onGo: ((String) -> Unit)? = null
@@ -76,21 +87,71 @@ internal class WebHelper(private val scope: CoroutineScope, private val data: Fi
         override suspend fun agent() = eval("navigator.userAgent")?.let { runCatching { Json.parseToJsonElement(it).jsonPrimitive.content }.getOrNull() } ?: AGENT
         override fun agent(name: String) = say { put("op", "agent"); put("p", n); put("name", name) }
         override fun show(title: String, inside: Boolean) {
-            // WebView2 isn't drawn into StreamLah's window yet: Windows shows it in a window of its own.
-            if (inside && !windows) { this.title = title; this@WebHelper.inside = this; size(900, 640) }
+            // Drawn in StreamLah's window (WebKit's on a Mac, WebView2's on Windows), else in a window of its own.
+            if (inside) {
+                this.title = title; this@WebHelper.inside = this; size(900, 640)
+                // A helper that sends no pictures (an older one, or WebView2 that can't): its own window after all, never an empty panel.
+                if (windows) scope.launch { delay(INSIDE_WAIT); if (frame == null && this@WebHelper.inside === this@Page && pages.containsKey(n)) { this@WebHelper.inside = null; say { put("op", "show"); put("p", n); put("title", title) } } }
+            }
             else say { put("op", "show"); put("p", n); put("title", title) }
         }
-        override fun close() { if (this@WebHelper.inside === this) this@WebHelper.inside = null; pages.remove(n); say { put("op", "close"); put("p", n) } }
+        override fun close() { undock(); if (this@WebHelper.inside === this) this@WebHelper.inside = null; pages.remove(n); say { put("op", "close"); put("p", n) } }
+        // A game's page on a Mac: laid over StreamLah's window, where the helper can (one from before docking had: its own window).
+        override fun showWhole(title: String) {
+            val w = window
+            if (windows || w == null) return show(title)
+            this.title = title; docked = this
+            w.addComponentListener(follows); (w as? java.awt.Frame)?.addWindowStateListener(minimised)
+            scope.launch { delay(DOCK_WAIT); if (!dockedHere && docked === this@Page && pages.containsKey(n)) { undock(); say { put("op", "show"); put("p", n); put("title", title) } } }
+        }
+        @Volatile var dockedHere = false
+        /** Where it was last put in StreamLah's window, in its pixels. */
+        private var at: FloatArray? = null
+        override fun place(x: Float, y: Float, width: Float, height: Float) { at = floatArrayOf(x, y, width, height); redock() }
+        /** Laid again where StreamLah's window now puts it: hidden while the window is minimised. */
+        fun redock() {
+            val w = window ?: return; val a = at ?: return
+            if (docked !== this) return
+            val room = (w as? javax.swing.RootPaneContainer)?.contentPane ?: w
+            val o = runCatching { room.locationOnScreen }.getOrNull() ?: return
+            val scale = w.graphicsConfiguration?.defaultTransform?.scaleX?.takeIf { it > 0 } ?: 1.0
+            val shown = w.isShowing && ((w as? java.awt.Frame)?.extendedState?.and(java.awt.Frame.ICONIFIED) ?: 0) == 0
+            // Where in the window too: the helper keeps it there as the window is dragged, a late word of ours on where
+            // the window was never pulling it back.
+            val corner = runCatching { w.locationOnScreen }.getOrNull() ?: return
+            val x = o.x + a[0] / scale; val y = o.y + a[1] / scale
+            say {
+                put("op", "dock"); put("p", n); put("x", x); put("y", y); put("ox", x - corner.x); put("oy", y - corner.y)
+                put("w", a[2] / scale); put("h", a[3] / scale); put("shown", shown)
+            }
+        }
+        private val follows = object : java.awt.event.ComponentAdapter() {
+            override fun componentMoved(e: java.awt.event.ComponentEvent?) = redock()
+            override fun componentResized(e: java.awt.event.ComponentEvent?) = redock()
+            override fun componentHidden(e: java.awt.event.ComponentEvent?) = redock()
+            override fun componentShown(e: java.awt.event.ComponentEvent?) = redock()
+        }
+        private val minimised = java.awt.event.WindowStateListener { redock() }
+        private fun undock() {
+            if (docked !== this) return
+            docked = null
+            window?.let { w -> w.removeComponentListener(follows); (w as? java.awt.Frame)?.removeWindowStateListener(minimised) }
+        }
         override var title = ""
         override var frame by mutableStateOf<ImageBitmap?>(null)
         override fun size(width: Int, height: Int) = say { put("op", "mirror"); put("p", n); put("w", width); put("h", height) }
         override fun pointer(kind: String, x: Float, y: Float) = say { put("op", "pointer"); put("p", n); put("kind", kind); put("x", x); put("y", y) }
         override fun scroll(x: Float, y: Float, dx: Float, dy: Float) = say { put("op", "scroll"); put("p", n); put("x", x); put("y", y); put("dx", dx); put("dy", dy) }
-        override fun shut() { if (this@WebHelper.inside === this) this@WebHelper.inside = null; onShut?.invoke() }
+        override fun shut() {
+            // A docked page has no window of its own to close: it goes with the panel.
+            if (docked === this) { onShut?.invoke(); close(); return }
+            if (this@WebHelper.inside === this) this@WebHelper.inside = null; onShut?.invoke()
+        }
     }
     override suspend fun open(): WebPage? = withContext(Dispatchers.IO) {
         if (process() == null) return@withContext null
         Page(numbers.getAndIncrement()).also { p -> pages[p.n] = p; say { put("op", "open"); put("p", p.n); put("watch", if (windows) "" else watchScript("webkit.messageHandlers.sl.postMessage([u, m]);")) } }
     }
     override suspend fun forget(site: String) { ask { put("op", "forget"); put("site", site) } }
+    override fun serve(name: String, folder: String, bridge: String, call: suspend (String) -> String) = PageServer.serve(name, File(folder), bridge, call)
 }

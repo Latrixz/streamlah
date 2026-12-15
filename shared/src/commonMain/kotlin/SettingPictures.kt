@@ -77,7 +77,7 @@ private fun ChoiceHead(name: String, note: String?, value: String?, lead: (@Comp
 fun <T> PictureTiles(name: String?, all: List<T>, now: T, label: (T) -> String, modifier: Modifier = Modifier, note: String? = null, lead: (@Composable () -> Unit)? = null,
                      height: Dp = 52.dp, /** For the chosen tile: where a remote's focus goes first. */ focus: Modifier = Modifier, picture: @Composable BoxScope.(T, Boolean) -> Unit, set: (T) -> Unit) {
     val type = LocalType.current
-    Column(modifier.then(focus).choosing(all, now, set).padding(12.dp)) {
+    Column((if (name != null && LocalEnd.current != null) modifier.foundHere(name) else modifier).then(focus).choosing(all, now, set).padding(12.dp)) {
         if (name != null) ChoiceHead(name, note, null, lead)
         Row(Modifier.fillMaxWidth().height(IntrinsicSize.Max), Arrangement.spacedBy(8.dp)) {
             for (x in all) {
@@ -95,7 +95,7 @@ fun <T> PictureTiles(name: String?, all: List<T>, now: T, label: (T) -> String, 
 /** Colours to choose from, as round swatches; a choice without one ([colour] null) is an empty ring. */
 @Composable
 fun <T> Swatches(name: String, all: List<T>, now: T, label: (T) -> String, colour: (T) -> Color?, modifier: Modifier = Modifier, note: String? = null, lead: (@Composable () -> Unit)? = null, focus: Modifier = Modifier, set: (T) -> Unit) {
-    Column(modifier.then(focus).choosing(all, now, set).padding(start = 12.dp, end = 12.dp, top = 12.dp, bottom = 14.dp)) {
+    Column((if (LocalEnd.current != null) modifier.foundHere(name) else modifier).then(focus).choosing(all, now, set).padding(start = 12.dp, end = 12.dp, top = 12.dp, bottom = 14.dp)) {
         ChoiceHead(name, note, label(now), lead)
         Row(Modifier.padding(start = 4.dp), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
             for (x in all) {
@@ -116,7 +116,7 @@ fun <T> Swatches(name: String, all: List<T>, now: T, label: (T) -> String, colou
 @Composable
 fun DangerLine(text: String, modifier: Modifier = Modifier, note: String? = null, icon: ImageVector = Icons.bin, onClick: () -> Unit) {
     val type = LocalType.current; val end = LocalEnd.current
-    Row(modifier.fillMaxWidth().pressable(14.dp, inside = end?.ring, onClick = onClick).background(Ink.raised, end?.shape ?: RoundedCornerShape(14.dp))
+    Row((if (end != null) modifier.foundHere(text) else modifier).fillMaxWidth().pressable(14.dp, inside = end?.ring, onClick = onClick).background(Ink.raised, end?.shape ?: RoundedCornerShape(14.dp))
         .padding(horizontal = 16.dp, vertical = if (note != null) 12.dp else 13.dp), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
         SettingIcon(icon, Hue.red)
         Column(Modifier.weight(1f)) {
@@ -321,5 +321,89 @@ fun FilterPicture(f: PageFilter) {
         drawRect(Color(0xFF6FA8DC), Offset(pad, pad), Size(inner, third), colorFilter = filter)
         drawRect(Color(0xFF2B2B2B), Offset(pad, pad * 2 + third), Size(inner, third), colorFilter = filter)
         drawRect(Color(0xFFD9774A), Offset(pad, pad * 3 + third * 2), Size(inner, third), colorFilter = filter)
+    }
+}
+
+/**
+ * A video look as a picture: a small scene (sky, sun, hills) as that look shows it, the colours worked out as its shader
+ * works them ([EffectShader]); the comic's ink, the sketch's pencil and the tape's lines drawn over.
+ */
+@Composable
+fun LookPicture(look: VideoLook) {
+    fun luma(c: Color) = .2126f * c.red + .7152f * c.green + .0722f * c.blue
+    fun rgb(r: Float, g: Float, b: Float) = Color(r.coerceIn(0f, 1f), g.coerceIn(0f, 1f), b.coerceIn(0f, 1f))
+    fun colourful(c: Color, s: Float): Color { val l = luma(c); return rgb(l + (c.red - l) * s, l + (c.green - l) * s, l + (c.blue - l) * s) }
+    fun mix(a: Color, b: Color, k: Float) = rgb(a.red + (b.red - a.red) * k, a.green + (b.green - a.green) * k, a.blue + (b.blue - a.blue) * k)
+    fun through(c: Color): Color = when (look) {
+        VideoLook.None -> c
+        VideoLook.Enhance -> colourful(c, 1.35f)
+        VideoLook.Vivid -> colourful(c, 1.65f).let { rgb((it.red - .5f) * 1.1f + .5f, (it.green - .5f) * 1.1f + .5f, (it.blue - .5f) * 1.1f + .5f) }
+        VideoLook.Brighter -> colourful(rgb(c.red.raised(.68f), c.green.raised(.68f), c.blue.raised(.68f)), 1.15f)
+        VideoLook.Warm -> rgb(c.red * 1.08f + .02f, c.green + .01f, c.blue * .86f)
+        VideoLook.Cool -> rgb(c.red * .88f, c.green * .99f, c.blue * 1.1f + .02f)
+        VideoLook.Mono -> luma(c).let { rgb(it, it, it) }
+        VideoLook.Sepia -> rgb(.393f * c.red + .769f * c.green + .189f * c.blue, .349f * c.red + .686f * c.green + .168f * c.blue, .272f * c.red + .534f * c.green + .131f * c.blue)
+        VideoLook.NightVision -> (luma(c).raised(.6f) * 1.35f).let { rgb(.12f * it, it, .22f * it) }
+        VideoLook.Thermal -> luma(c).let { l -> listOf(0f to Color(0xFF00001F), .22f to Color(0xFF261AD9), .42f to Color(0xFFB31ABF), .6f to Color(0xFFFF261A), .82f to Color(0xFFFFD90D), 1f to Color.White)
+            .zipWithNext().firstOrNull { l <= it.second.first }?.let { (a, b) -> mix(a.second, b.second, ((l - a.first) / (b.first - a.first)).coerceIn(0f, 1f)) } ?: Color.White }
+        VideoLook.Comic -> colourful(c, 1.4f).let { rgb(kotlin.math.round(it.red * 4) / 4, kotlin.math.round(it.green * 4) / 4, kotlin.math.round(it.blue * 4) / 4) }
+        VideoLook.Sketch -> Color(0xFFFFFAED)
+        VideoLook.Vhs -> colourful(c, .8f).let { rgb(it.red * 1.03f + .02f, it.green + .02f, it.blue * .96f + .02f) }
+    }
+    val sky = through(Color(0xFF6EA8D8)); val sun = through(Color(0xFFFFC94A)); val far = through(Color(0xFF4E8A6A)); val near = through(Color(0xFF2F6B3A))
+    Canvas(Modifier.size(40.dp, 30.dp).clip(RoundedCornerShape(8.dp))) {
+        val w = size.width; val h = size.height
+        drawRect(Brush.verticalGradient(listOf(sky, mix(sky, sun, .35f))))
+        val sunAt = Offset(w * .7f, h * .34f); val sunR = h * .17f
+        drawCircle(sun, sunR, sunAt)
+        val hill = androidx.compose.ui.graphics.Path().apply { moveTo(0f, h * .66f); quadraticTo(w * .3f, h * .38f, w * .62f, h * .7f); lineTo(w, h * .6f); lineTo(w, h); lineTo(0f, h); close() }
+        val front = androidx.compose.ui.graphics.Path().apply { moveTo(0f, h * .86f); quadraticTo(w * .55f, h * .66f, w, h * .84f); lineTo(w, h); lineTo(0f, h); close() }
+        drawPath(hill, far); drawPath(front, near)
+        when (look) {
+            VideoLook.Comic -> { val ink = Stroke(1.4.dp.toPx()); drawCircle(Color.Black, sunR, sunAt, style = ink); drawPath(hill, Color.Black, style = ink); drawPath(front, Color.Black, style = ink)
+                for (x in 0..6) for (y in 0..1) drawCircle(Color.Black.copy(alpha = .35f), 1.dp.toPx(), Offset(w * (x + .5f) / 7, h * (.9f + y * .07f))) }
+            VideoLook.Sketch -> { val pencil = Stroke(1.dp.toPx()); val grey = Color(0xFF55524C); drawCircle(grey, sunR, sunAt, style = pencil); drawPath(hill, grey, style = pencil); drawPath(front, grey, style = pencil)
+                for (i in 0..7) { val x = w * i / 7; drawLine(grey.copy(alpha = .45f), Offset(x, h), Offset(x + h * .2f, h * .8f), .7.dp.toPx()) } }
+            VideoLook.NightVision -> for (y in 0 until 10) drawLine(Color.Black.copy(alpha = .22f), Offset(0f, h * y / 10), Offset(w, h * y / 10), .6.dp.toPx())
+            VideoLook.Vhs -> { for (y in 0 until 10) drawLine(Color.Black.copy(alpha = .15f), Offset(0f, h * y / 10), Offset(w, h * y / 10), .6.dp.toPx())
+                drawCircle(Color(0x66FF2020), sunR, sunAt + Offset(2.dp.toPx(), 0f)); drawCircle(Color(0x662040FF), sunR, sunAt - Offset(2.dp.toPx(), 0f))
+                drawRect(Color.White.copy(alpha = .22f), Offset(0f, h * .52f), Size(w, h * .07f)) }
+            else -> {}
+        }
+    }
+}
+private fun Float.raised(e: Float) = kotlin.math.exp(kotlin.math.ln(kotlin.math.max(this, 1e-6f)) * e)
+
+/**
+ * A page with its tap zones ([TapZones]): the third that goes back and the one that goes on shaded, each with its arrow,
+ * the middle (the bars) plain; [on] for the one set.
+ */
+@Composable
+internal fun TapZonesPicture(zones: TapZones, on: Boolean) {
+    val edge = if (on) Ink.pandan else Ink.line; val lit = Ink.pandan.copy(alpha = if (on) .32f else .18f); val mark = if (on) Ink.pandan else Ink.mute
+    Canvas(Modifier.size(34.dp, 50.dp)) {
+        val w = size.width; val h = size.height; val r = CornerRadius(5.dp.toPx())
+        drawRoundRect(Ink.raised, cornerRadius = r)
+        fun arrow(c: Offset, dx: Float, dy: Float) {
+            val s = 4.dp.toPx(); val p = androidx.compose.ui.graphics.Path()
+            p.moveTo(c.x + dx * s, c.y + dy * s); p.lineTo(c.x - dx * s - dy * s, c.y - dy * s - dx * s); p.lineTo(c.x - dx * s + dy * s, c.y - dy * s + dx * s); p.close()
+            drawPath(p, mark)
+        }
+        clipRect {
+            when (zones) {
+                TapZones.Sides -> {
+                    drawRect(lit, Offset.Zero, Size(w / 3, h)); drawRect(lit, Offset(w * 2 / 3, 0f), Size(w / 3, h))
+                    arrow(Offset(w / 6, h / 2), -1f, 0f); arrow(Offset(w * 5 / 6, h / 2), 1f, 0f)
+                }
+                TapZones.Ends -> {
+                    drawRect(lit, Offset.Zero, Size(w, h / 3)); drawRect(lit, Offset(0f, h * 2 / 3), Size(w, h / 3))
+                    arrow(Offset(w / 2, h / 6), 0f, -1f); arrow(Offset(w / 2, h * 5 / 6), 0f, 1f)
+                }
+                TapZones.Off -> Unit
+            }
+        }
+        // The middle, where a tap shows the bars.
+        drawCircle(mark.copy(alpha = .8f), 2.5.dp.toPx(), Offset(w / 2, h / 2))
+        drawRoundRect(edge, cornerRadius = r, style = Stroke(1.dp.toPx()))
     }
 }

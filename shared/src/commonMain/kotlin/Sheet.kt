@@ -216,7 +216,7 @@ fun BoxScope.SheetPanel(sheet: Sheet, nav: Nav, slide: Modifier) {
         if (barred) {
             val kept = keptOf(lines, shown)
             if (kept < streamsIn) Txt(tr("Streams shown: {1} of {2}", kept, streamsIn), type.small, Modifier.padding(horizontal = 24.dp), 2)
-            StreamBar(lines, shown, wanted, { p -> pick = if (shown !== pick && p.mine == shown.mine) p.copy(mine = pick.mine) else p })
+            StreamBar(lines, shown, wanted, seeking, { p -> pick = if (shown !== pick && p.mine == shown.mine) p.copy(mine = pick.mine) else p })
             if (kept == 0) Column(Modifier.fillMaxWidth().padding(24.dp), Arrangement.spacedBy(12.dp), Alignment.CenterHorizontally) {
                 Txt(tr("No stream is left with these filters"), type.small, maxLines = 3)
                 Box(Modifier.pressable(18.dp) { pick = StreamPick() }.background(Ink.line, RoundedCornerShape(18.dp)).padding(horizontal = 18.dp, vertical = 10.dp)) { Txt(tr("Clear all"), type.label) }
@@ -546,7 +546,7 @@ fun ListingScreen(s: Screen.Listing, nav: Nav) {
             val items = s.pager.items
             items(items.size, key = { items[it].url }, contentType = { 0 }) { i ->
                 val t = items[i]
-                PosterCard(t, w, if (s.opened == t.key) Modifier.focusRequester(back) else if (i == 0) Modifier.focusRequester(first) else Modifier, tall = tall) { s.opened = t.key; nav.push(Screen.DetailsOf(t)) }
+                PosterCard(t, w, if (s.opened == t.key) Modifier.focusRequester(back) else if (i == 0) Modifier.focusRequester(first) else Modifier, note = s.note?.invoke(t), tall = tall) { s.opened = t.key; nav.push(Screen.DetailsOf(t)) }
             }
             if (s.pager.more && s.pager.failed == null) items(7, contentType = { 1 }) { Bone(Modifier.size(w, w * tall), 10.dp) }
             else if (items.isEmpty()) item(span = { GridItemSpan(maxLineSpan) }, contentType = { 2 }) { Txt(s.pager.failed ?: tr("Nothing found"), type.small, Modifier.padding(top = 20.dp)) }

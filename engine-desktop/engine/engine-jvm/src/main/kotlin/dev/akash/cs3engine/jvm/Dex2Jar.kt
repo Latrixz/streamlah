@@ -203,8 +203,11 @@ internal object Dex2Jar {
         val outOfMemoryAt = count("outOfMemoryAt")
         // Before methods short of memory were stood in for, such a conversion lost whole classes; before they shared
         // the heap by size (budget), small ones beside a giant were lost with it: done again.
+        // Short of memory before a single class was had (reading the plugin, while others converted beside it): nothing
+        // there to keep, and the next try may have the memory, as an iPhone's fixed heap never grows. Kept, an update to it
+        // failed on every press (the owner's Idlix 7 and Dramadunyam 9).
         if (outOfMemoryAt != null && (Runtime.getRuntime().maxMemory() > outOfMemoryAt || props.getProperty("standIns") == null ||
-                props.getProperty("budget") == null)) {
+                props.getProperty("budget") == null || jvm == 0L && !fresh)) {
             dir.deleteRecursively()
             return null
         }

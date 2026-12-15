@@ -21,6 +21,9 @@ class Finder(private val scope: CoroutineScope, private val atOnce: Int, private
     val busy get() = answered < total
     private var job: Job? = null
 
+    /** Forgotten, and stopped where it runs: another profile, or a private space opened or locked, doesn't see what this one searched. */
+    fun clear() { job?.cancel(); job = null; query = ""; results = emptyList(); total = 0; answered = 0; failed = 0 }
+
     /** [other]: the same title in other letters, for sources that list it so. */
     fun run(text: String, sources: List<Source>, other: String? = null) {
         val q = text.trim()

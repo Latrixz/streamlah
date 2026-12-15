@@ -106,6 +106,7 @@ class DesktopPlatform(private val dir: File, private val engineJars: File, priva
     override suspend fun openCheck(check: Check) = browsing.show(check)
     override suspend fun visit(url: String, agent: String?) = browsing.visit(url, agent)
     override val inside get() = web.inside
+    override val docked get() = web.docked
     override fun personWaits(on: Boolean) = browsing.personWaits(on)
     // A Mac reads a page's words with Vision; Windows and Linux with Tesseract, its language's data fetched the first time.
     private val tesseract = TesseractPageWords(File(dir, "tessdata")) { url -> runCatching { send(url, emptyMap(), null).takeIf { it.ok }?.bytes }.getOrNull() }
@@ -117,6 +118,12 @@ class DesktopPlatform(private val dir: File, private val engineJars: File, priva
     override suspend fun letterPage(path: String, out: String, words: List<PageWords>, said: List<String>) = DesktopPageWords.letter(path, out, words, said)
     override suspend fun send(url: String, headers: Map<String, String>, body: String?, method: String?) = withContext(Dispatchers.IO) {
         val r = Request.Builder().url(url).apply { headers.forEach { (k, v) -> header(k, v) }; val b = body?.let { okhttp3.RequestBody.create(null, it.encodeToByteArray()) }; if (method != null) method(method, b) else if (b != null) post(b) }.build()
+        http.newCall(r).execute().use { Answer(it.code, it.body.bytes()) }
+    }
+    override val readsOnline get() = true
+    override suspend fun pageJpeg(path: String, top: Int, bottom: Int, most: Int) = pageJpegSkia(path, top, bottom, most)
+    override suspend fun sendBytes(url: String, headers: Map<String, String>, body: ByteArray) = withContext(Dispatchers.IO) {
+        val r = Request.Builder().url(url).apply { headers.forEach { (k, v) -> header(k, v) } }.post(okhttp3.RequestBody.create(null, body)).build()
         http.newCall(r).execute().use { Answer(it.code, it.body.bytes()) }
     }
     private val patient by lazy { http.newBuilder().readTimeout(120, java.util.concurrent.TimeUnit.SECONDS).callTimeout(180, java.util.concurrent.TimeUnit.SECONDS).build() }
@@ -169,7 +176,7 @@ class DesktopPlatform(private val dir: File, private val engineJars: File, priva
         ProcessBuilder(line).apply {
             fresh()
             // Started as itself, the engine has the app's -Xmx700m from its launcher: _JAVA_OPTIONS comes after it, and wins.
-            environment()["_JAVA_OPTIONS"] = listOfNotNull(environment()["_JAVA_OPTIONS"], "-Xmx${heap}m -XX:G1PeriodicGCInterval=60000").joinToString(" ")
+            environment()["_JAVA_OPTIONS"] = listOfNotNull(environment()["_JAVA_OPTIONS"], engineJavaOptions(heap)).joinToString(" ")
         }
             .redirectError(System.getenv("STREAMLAH_ENGINE_LOG")?.let { ProcessBuilder.Redirect.appendTo(File(it)) } ?: if (log != null) ProcessBuilder.Redirect.PIPE else ProcessBuilder.Redirect.DISCARD).start().also { p ->
                 process = p
@@ -225,6 +232,9 @@ class DesktopPlatform(private val dir: File, private val engineJars: File, priva
     override val caster: Caster? by lazy { DesktopCaster(CastRelay { saver.clientFor(it) }) }
     private suspend fun relay(url: String, headers: Map<String, String>, of: String, always: Boolean = false) = engineRelay(::engine, url, headers, of, always)
     override suspend fun keptSize(stream: Stream, most: Int) = requestHeaders(stream.headers, emptyMap(), AGENT).let { h -> saver.size(relay(stream.url, h, stream.url) ?: stream.url, stream.type == "M3U8", h, most) }
+    override suspend fun streamHead(stream: Stream, most: Int) = requestHeaders(stream.headers, emptyMap(), AGENT).let { h -> saver.head(relay(stream.url, h, stream.url) ?: stream.url, h, most) }
+    override suspend fun <T> readingAt(path: String, use: (ReadAt) -> T) = fileAt(path, use)
+    override suspend fun fileHead(path: String, most: Int) = withContext(Dispatchers.IO) { runCatching { java.io.File(path).inputStream().use { it.readNBytes(most) } }.getOrNull() }
     override suspend fun save(stream: Stream, dir: String, name: String, most: Int, wants: (String, String) -> Boolean, told: (Long, Long, Float) -> Unit) =
         saver.save(relay(stream.url, requestHeaders(stream.headers, emptyMap(), AGENT), stream.url) ?: stream.url, stream.type == "M3U8", requestHeaders(stream.headers, emptyMap(), AGENT), java.io.File(dir), name, most, 4, wants, told).path
     override suspend fun saveText(text: Subtitle, of: Stream, path: String) = withContext(Dispatchers.IO) {
@@ -240,6 +250,7 @@ class DesktopPlatform(private val dir: File, private val engineJars: File, priva
     override suspend fun deleteIfEmpty(dir: String) { withContext(Dispatchers.IO) { java.io.File(dir).let { if (it.isDirectory && it.list().isNullOrEmpty()) it.delete() } } }
     override suspend fun treeBytes(dir: String) = withContext(Dispatchers.IO) { java.io.File(dir).listFiles()?.sumOf { it.length() } ?: 0L }
     override fun fileThere(path: String) = java.io.File(path).let { it.isFile && it.length() > 0 }
+    override fun folderThere(path: String) = java.io.File(path).isDirectory
     // A download's folder is made as it begins; a place only offered (in Downloads, Videos) isn't until something is kept in it: the nearest folder there is tells.
     override fun freeBytes(path: String) = runCatching { File(path).let { f -> if (places().none { it.path == path }) f.mkdirs(); generateSequence(f.absoluteFile) { it.parentFile }.first { it.isDirectory }.usableSpace } }.getOrDefault(-1L)
     /** The folders of the person's own that were chosen, the last first. */
@@ -298,6 +309,7 @@ class DesktopPlatform(private val dir: File, private val engineJars: File, priva
     override fun pagePath(name: String) = pageIn(File(dir, "manga-pages"), name)
     override suspend fun writeBytes(path: String, bytes: ByteArray) = withContext(Dispatchers.IO) { val f = File(path); f.parentFile?.mkdirs(); val t = File("$path.tmp"); t.writeBytes(bytes); java.nio.file.Files.move(t.toPath(), f.toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING); Unit }
     override val pluginDir: String get() = File(dir, "plugins").path
+    override fun dataPath(name: String): String = File(dir, name).path
     override suspend fun read(name: String) = withContext(Dispatchers.IO) { File(dir, name).takeIf { it.exists() }?.readText() }
     override suspend fun write(name: String, text: String) = withContext(Dispatchers.IO) { synchronized(writing) {
         dir.mkdirs(); val t = File(dir, "$name.tmp"); t.writeText(text)
@@ -324,6 +336,7 @@ class DesktopPlatform(private val dir: File, private val engineJars: File, priva
     override fun unfloat() { floating = false }
     /** The app's window, for moving it from within (Main.kt sets it). */
     var window: java.awt.Window? = null
+        set(v) { field = v; web.window = v }
     /** While a private space is open: the window left out of screenshots, recordings and screen sharing (Mac and Windows). */
     override fun secure(on: Boolean) { hidden = on; macUnshared(on); window?.let { windowsUnshared(it, on) } }
     // A private space open: what the engine was asked stays out of the log.
@@ -512,8 +525,13 @@ mv "$home" "$home.old" && /usr/bin/ditto "${app.path}" "$home" && rm -rf "$home.
         val answered = java.util.concurrent.atomic.AtomicLong(System.currentTimeMillis())
         Thread({
             var written = false
+            var ticked = System.currentTimeMillis()
             while (true) {
                 runCatching { Thread.sleep(1000) }
+                val now = System.currentTimeMillis()
+                // This thread woke much later than asked: the computer was asleep (or held as a whole), not the window.
+                if (slept(now - ticked)) answered.set(now)
+                ticked = now
                 java.awt.EventQueue.invokeLater { answered.set(System.currentTimeMillis()) }
                 val held = System.currentTimeMillis() - answered.get()
                 if (held < 6000) { written = false; continue }
@@ -892,6 +910,16 @@ fun darkTitle(window: java.awt.Window) {
  * the device by it (StreamPlay, at 700 MB, a weak one that looks in fewer places at once). Idle, it gives memory back.
  */
 internal fun engineHeapMb(computer: Long): Long = (computer / 4 shr 20).coerceIn(700, 4096)
+
+/**
+ * The engine's Java settings beside its heap: G1 takes more time collecting before it grows (GCTimeRatio 4, 20% of
+ * its time rather than 8%) and gives back what it holds free above 30%, so it holds about what it uses. With hundreds
+ * of extensions, a heap grown to its 4 GB at once ran a 15 GB Windows laptop out of memory as they loaded.
+ */
+internal fun engineJavaOptions(heap: Long) = "-Xmx${heap}m -XX:G1PeriodicGCInterval=60000 -XX:GCTimeRatio=4 -XX:MinHeapFreeRatio=10 -XX:MaxHeapFreeRatio=30"
+
+/** The window watch's second took [gapMs]: much more and the computer slept, which isn't the window not answering. */
+internal fun slept(gapMs: Long) = gapMs > 5000
 
 /** The computer's memory in bytes; 0 where the JVM doesn't tell. */
 private fun computerMemory(): Long = (java.lang.management.ManagementFactory.getOperatingSystemMXBean() as? com.sun.management.OperatingSystemMXBean)?.totalMemorySize ?: 0

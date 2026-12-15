@@ -29,7 +29,7 @@ import kotlinx.coroutines.launch
 @Composable
 fun PaneTabs(s: Screen.Extensions, first: FocusRequester) {
     val store = LocalStore.current; val type = LocalType.current
-    val counts = mapOf(Pane.Installed to store.saved.installed.size + store.saved.addons.size, Pane.Updates to store.updates)
+    val counts = mapOf(Pane.Installed to store.saved.installed.size + store.saved.addons.size + store.saved.nuvio.size, Pane.Updates to store.updates)
     // One switch of three, each saying how many it holds; it scrolls where a long language needs more room than there is.
     Box(Modifier.horizontalScroll(rememberScrollState())) { Row(Modifier.padding(vertical = 4.dp).background(Ink.raised, RoundedCornerShape(24.dp)).padding(4.dp).focusGroup(), Arrangement.spacedBy(2.dp), Alignment.CenterVertically) {
         for (p in Pane.entries) {
@@ -291,7 +291,7 @@ private fun Filters(f: Finding, nav: Nav, count: Int, byAddress: () -> Unit) {
             }
             if (narrow) Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Counts(Modifier.fillMaxWidth())
-                Row(Modifier.horizontalScroll(rememberScrollState()), Arrangement.spacedBy(10.dp), Alignment.CenterVertically) { Buttons() }
+                Row(Modifier.scrollsAcross(), Arrangement.spacedBy(10.dp), Alignment.CenterVertically) { Buttons() }
             } else Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(10.dp), Alignment.CenterVertically) {
                 Counts(Modifier.weight(1f)); Buttons()
             }
@@ -519,7 +519,7 @@ fun OfferScreen(s: Screen.Offered, nav: Nav) {
                         }
                         if (wide) Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) { buttons() }
                     }
-                    if (!wide) Row(Modifier.padding(top = 16.dp).horizontalScroll(rememberScrollState()), Arrangement.spacedBy(10.dp), Alignment.CenterVertically) { buttons() }
+                    if (!wide) Row(Modifier.padding(top = 16.dp).scrollsAcross(), Arrangement.spacedBy(10.dp), Alignment.CenterVertically) { buttons() }
                 }
             }
             item { RoleCard(o, Modifier.padding(horizontal = edge).padding(top = 4.dp)) }
@@ -542,7 +542,7 @@ private fun Servers(o: Offer, all: List<Offer>, modifier: Modifier, choose: (Off
     Column(modifier) {
         Heading(tr("Servers"))
         Txt(tr("The same add-on, put up by different people. If one is slow or down, try another."), type.small, Modifier.padding(bottom = 10.dp, start = 2.dp), 3)
-        Row(Modifier.horizontalScroll(rememberScrollState()), Arrangement.spacedBy(8.dp)) {
+        Row(Modifier.scrollsAcross(), Arrangement.spacedBy(8.dp)) {
             for (x in all) Chip(x.addon!!.addon.base.substringAfter("://").substringBefore('/'), x.key == o.key, icon = if (d.installed(x)) Icons.check else null, iconTint = Ink.pandan) { choose(x) }
         }
     }
@@ -685,4 +685,4 @@ private fun Modifier.bleed(by: androidx.compose.ui.unit.Dp) = layout { m, c ->
 }
 
 /** Where an app's lists are added, on the Installed tab. */
-val Ecosystem.kind get() = when (this) { Ecosystem.CloudStream -> Kind.CloudStream; Ecosystem.Stremio -> Kind.Stremio; Ecosystem.Nuvio -> Kind.Nuvio; Ecosystem.Aniyomi -> Kind.Aniyomi; Ecosystem.Mihon -> Kind.Manga; Ecosystem.LNReader -> Kind.Novels; Ecosystem.Mangayomi -> Kind.Mangayomi }
+val Ecosystem.kind get() = when (this) { Ecosystem.CloudStream -> Kind.CloudStream; Ecosystem.Stremio -> Kind.Stremio; Ecosystem.Nuvio -> Kind.Nuvio; Ecosystem.Aniyomi -> Kind.Aniyomi; Ecosystem.Mihon -> Kind.Manga; Ecosystem.LNReader -> Kind.Novels; Ecosystem.Mangayomi -> Kind.Mangayomi; Ecosystem.Vega -> Kind.Vega }

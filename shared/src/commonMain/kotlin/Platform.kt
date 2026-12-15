@@ -12,6 +12,10 @@ interface Platform {
     /** Moved about in with keys, so something always has the focus; and whether it shows, as keys were used last. */
     val keys: Boolean get() = isTv || hasWindow
     val keyed: Boolean get() = isTv
+    /** Whether a mouse may be pointed with here: always but on a TV, where only once one is plugged in or seen moving. */
+    val mouse: Boolean get() = true
+    /** A mouse's pointer moved over the app: a TV's air mouse that never said it was one. */
+    fun mouseSeen() {}
     /** What moves the focus for a computer's arrow keys. */
     var onArrow: ((androidx.compose.ui.focus.FocusDirection) -> Unit)?
         get() = null
@@ -24,6 +28,12 @@ interface Platform {
     val topBar: androidx.compose.ui.unit.Dp get() = androidx.compose.ui.unit.Dp(0f)
     /** Little memory: smaller pictures and fewer kept. */
     val lowMemory: Boolean
+    /** How many Nuvio scrapers run at once, each a script engine of its own with what it fetched. */
+    val scriptsAtOnce: Int get() = if (lowMemory) 4 else 10
+    /** How many of the person's other sources are asked at once for a title ([Store.elsewhere]): each runs requests of its own in the engine. */
+    val sourcesAtOnce: Int get() = if (lowMemory) 2 else 4
+    /** An extension stays loaded in the engine once installed; false where the engine's memory is small (an iPhone's 512 MB), loaded at first use there. */
+    val keepsInstalled: Boolean get() = true
     suspend fun engine(request: String): String
     /** Runs Tachiyomi (Mihon) manga extensions: asked and answered as JSON; null where this device has none. */
     suspend fun manga(request: String): String? = null
@@ -142,6 +152,8 @@ interface Platform {
     val visits: Boolean get() = canSignIn
     /** A check drawn in StreamLah's own window while the person answers it (a Mac's). */
     val inside: PageInside? get() = null
+    /** An extension's own full-screen page (a game) laid over StreamLah's window, where a computer can. */
+    val docked: DockedPage? get() = null
     /** The person waits on what the sources find (a video opening), or no longer does: a site's check is shown to them only meanwhile. */
     fun personWaits(on: Boolean) {}
     /** The words on a picture (a manga page), read on this device, [lang] the source's ("ko"): null where it can't read them. */
@@ -152,6 +164,14 @@ interface Platform {
     suspend fun pageGrey(path: String): Grey? = null
     /** Words can be read off pictures here: a manga's pages can be translated. */
     val readsPictures: Boolean get() = false
+    /** Words in [lang] (a source's, "ar") can be read off pictures here ([pageWords]); else only online ([lensWords]). */
+    fun readsWordsIn(lang: String?): Boolean = readsPictures
+    /** Rows [top] to [bottom] (exclusive) of the picture at [path] as a JPEG, [most] across at most: a slice sent to Google Lens ([lensWords]); null where it can't be. */
+    suspend fun pageJpeg(path: String, top: Int, bottom: Int, most: Int): ByteArray? = null
+    /** Posts [body] as it is, bytes rather than text (Google Lens's question); null where this device can't. */
+    suspend fun sendBytes(url: String, headers: Map<String, String>, body: ByteArray): Answer? = null
+    /** A manga's pages can be read online by Google Lens here ([pageJpeg], [sendBytes]). */
+    val readsOnline: Boolean get() = false
     /** Asks, with [body] as JSON where there is one. Any answer is an answer. */
     suspend fun send(url: String, headers: Map<String, String>, body: String?, method: String? = null): Answer
     /** As [send], posted, waiting as long as two minutes for its answer: a person's own AI, thinking on their own computer. */
@@ -222,6 +242,8 @@ interface Platform {
     val full: Boolean get() = false
     fun toggleFull() {}
     val sound: Float get() = 1f
+    /** The phone's volume (0 to 1) as its own buttons set it, where the player shows it itself (an iPhone, whose own box the player's swipe keeps away); null elsewhere. */
+    val keyedVolume: Float? get() = null
     /** The mouse's arrow, gone while nothing is to be pointed at. */
     fun pointer(hidden: Boolean): Modifier = Modifier
     /** Turns a phone, until null gives it back. */
@@ -252,6 +274,12 @@ interface Platform {
     suspend fun save(stream: Stream, dir: String, name: String, most: Int, wants: (type: String, language: String) -> Boolean, told: (bytes: Long, total: Long, part: Float) -> Unit): String
     /** How many bytes keeping [stream] at [most]'s height would come to, asked of its server before it is kept (see [keptBytes]); -1 where it can't be told. */
     suspend fun keptSize(stream: Stream, most: Int): Long = -1
+    /** The first [most] bytes of [stream] at most, to see what is inside it; null where they can't be had (not asked for here). */
+    suspend fun streamHead(stream: Stream, most: Int): ByteArray? = null
+    /** The first [most] bytes of the file at [path] at most; null where it isn't there. */
+    suspend fun fileHead(path: String, most: Int): ByteArray? = null
+    /** [use] given the file at [path] to read where it asks (off the main thread); null where it isn't there or can't be read so. */
+    suspend fun <T> readingAt(path: String, use: (ReadAt) -> T): T? = null
     /** A subtitle's file; false where it couldn't be had. */
     suspend fun saveText(text: Subtitle, of: Stream, path: String): Boolean
     suspend fun deleteTree(dir: String)
@@ -259,6 +287,8 @@ interface Platform {
     suspend fun deleteIfEmpty(dir: String) {}
     suspend fun treeBytes(dir: String): Long
     fun fileThere(path: String): Boolean
+    /** Whether the folder [path] is there now (a drive unplugged, a card taken out: not). */
+    fun folderThere(path: String): Boolean = true
     fun places(): List<KeepPlace>
     /** Asks to write to [place], where that has to be asked (Android before 10, for its Download folder). */
     fun mayKeep(place: KeepPlace) {}
@@ -272,6 +302,8 @@ interface Platform {
     suspend fun writeBytes(path: String, bytes: ByteArray): Unit = throw UnsupportedOperationException()
     /** Where extensions' files are kept; null where it isn't known. */
     val pluginDir: String? get() = null
+    /** The whole path of [name] among the app's own files (as [read] and [write] have them), for a file a player is given; null where there is none. */
+    fun dataPath(name: String): String? = null
     /** Asks for a folder of the person's own to keep downloads in (on a computer), which [places] then has (null: it can't be written to); false where none can be chosen. */
     fun pickFolder(onPicked: (KeepPlace?) -> Unit): Boolean = false
     /** Whether [pickFolder] and [showFolder] can be done here: a computer. */
@@ -333,6 +365,8 @@ interface Player {
     /** Later is positive. */
     fun delaySubtitles(ms: Long)
     fun look(prefs: Prefs)
+    /** The font file for subtitles where [Prefs.font] is one ([Store.subFont]); null for the three every device has. Before [look]. */
+    fun subFont(f: SubFont?) {}
     fun toggle()
     fun pause()
     fun seekTo(ms: Long)
@@ -362,6 +396,12 @@ interface Player {
     fun hideSubtitles(hidden: Boolean) {}
     /** The line of the subtitle chosen at this moment, shown or [hidden][hideSubtitles], with when it starts and ends; null for none. */
     suspend fun shownLine(): Cue? = null
+    /** [t], one of [subtitleTracks] inside the stream, can be Subtitle 2 here ([selectSecond]): a player that keeps two on at once (mpv's). */
+    fun canBeSecond(t: Track): Boolean = false
+    /** A track inside the stream kept on as Subtitle 2, unshown, its lines read by [secondLine]; null for none. */
+    fun selectSecond(id: String?) {}
+    /** The line of Subtitle 2 ([selectSecond]) at this moment, with when it starts and ends; null for none. */
+    suspend fun secondLine(): Cue? = null
     fun release()
 }
 

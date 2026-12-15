@@ -3,11 +3,6 @@ package com.streamlah
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.core.LinearEasing
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
@@ -81,7 +76,6 @@ fun Saver(modifier: Modifier = Modifier) {
     val titles = remember(store.saved.library, store.saved.history) {
         (store.saved.library + store.saved.history.map { it.title }).filter { !it.poster.isNullOrEmpty() }.distinctBy { it.key }.take(40)
     }
-    val drift = rememberInfiniteTransition()
     BoxWithConstraints(modifier.fillMaxSize().background(Color.Black).clipToBounds()) {
         val columns = if (maxWidth > 900.dp) 6 else if (maxWidth > 600.dp) 4 else 3
         val w = (maxWidth - 24.dp * (columns + 1)) / columns; val h = w * 1.5f
@@ -90,7 +84,7 @@ fun Saver(modifier: Modifier = Modifier) {
                 val mine = titles.filterIndexed { i, _ -> i % columns == c }.ifEmpty { titles }
                 val tall = (h + 24.dp) * mine.size
                 // Each column its own pace, half of them going the other way.
-                val v by drift.animateFloat(0f, 1f, infiniteRepeatable(tween(90_000 + c * 17_000, easing = LinearEasing), RepeatMode.Restart))
+                val v by rememberLoop(0f, 1f, 90_000 + c * 17_000)
                 Column(Modifier.width(w).fillMaxHeight().graphicsLayer { translationY = -((if (c % 2 == 0) v else 1f - v) * tall.toPx()) }.wrapContentHeight(Alignment.Top, unbounded = true), Arrangement.spacedBy(24.dp)) {
                     // Twice over, so the end runs into the beginning.
                     for (round in 0..1) for (t in mine) Poster(t, w, h, Modifier.graphicsLayer { alpha = .62f }, radius = 14.dp)

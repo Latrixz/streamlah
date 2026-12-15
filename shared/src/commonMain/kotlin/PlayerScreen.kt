@@ -52,6 +52,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.contentDescription
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.async
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -208,7 +209,20 @@ fun PlayerScreen(s: Screen.Play, nav: Nav) {
     /** Every stream so far failed, this way, while scrapers were still answering: theirs are waited for. */
     var waitingLate by remember { mutableStateOf<Failure?>(null) }
     val scope = rememberCoroutineScope()
-    LaunchedEffect(prefs, player) { player.look(prefs) }
+    LaunchedEffect(prefs.font, store.ownFont) { store.readySubFont(prefs.font) }
+    // Second subtitles (SecondSubtitles.kt): the one shown under the first, picked here or by its language; its lines; its own timing beside the first's.
+    var secondSub by remember(episode.data) { mutableStateOf<Subtitle?>(null) }
+    var secondPicked by remember(episode.data) { mutableStateOf(false) }
+    var secondCues by remember { mutableStateOf(emptyList<Cue>()) }
+    var secondDelayMs by remember(episode.data) { mutableLongStateOf(0L) }
+    // Or a track inside the stream, kept on by the player unshown ([Player.selectSecond]), its line read as it plays.
+    var secondTrack by remember(episode.data) { mutableStateOf<String?>(null) }
+    var secondLine by remember { mutableStateOf<Cue?>(null) }
+    // Subtitle 1 being translated for it: how far (0 to 1), null while it isn't.
+    var secondProgress by remember { mutableStateOf<Float?>(null) }
+    // The lines kept for it under the first, which are raised by as much.
+    val underRows = if (secondTrack != null) 2 else if (secondCues.isEmpty()) 0 else remember(secondCues) { secondRows(secondCues) }
+    LaunchedEffect(prefs, player, store.subFont, underRows) { player.subFont(store.subFont?.takeIf { prefs.font != Letters.Plain && prefs.font != Letters.Serif && prefs.font != Letters.Mono }); player.look(prefs.raisedFor(underRows)) }
     var attempt by remember { mutableStateOf(Attempt(0, false)) }
     /** The first stream of this episode that played in another language than those chosen for the sound, and where; how many were passed over so. */
     var spare by remember { mutableStateOf<Attempt?>(null) }
@@ -416,17 +430,18 @@ fun PlayerScreen(s: Screen.Play, nav: Nav) {
                 val got = try { store.streams(s.title, episode.data) } catch (e: CancellationException) { throw e } catch (_: Throwable) { null }
                 fromLast = false
                 val had = streams ?: return@LaunchedEffect
-                // Nothing shown yet: the kept link may have aged and be waiting out its time, so the source's own, fresh, play now.
-                // The one it played with first among them, fresh (a source's address for it changes each time, its name doesn't):
-                // the person goes on with what they watched, not the source's first.
+                // Nothing shown yet: the kept link goes on opening, the source's own, fresh, after it; where it failed meanwhile,
+                // the one it played with first among them (a source's address for it changes each time, its name doesn't): the
+                // person goes on with what they watched, not the source's first.
                 val fresh = playedFirst(got?.let { rank(kept(it.links, asked, prefs.hide), most) }.orEmpty(), had.links[0])
                 if (fresh.isNotEmpty() && loaded != s.episodes[s.index].id) {
                     val was = had.links[0]
                     // The same stream, still opening: left to go on (opened again it starts over, a large file a minute or more),
                     // the source's fresh link for it next, should the kept one have aged.
-                    val same = fresh[0].url == was.url || fresh[0].name == was.name
-                    if (!lastFailed && same) {
-                        streams = got!!.copy(links = listOf(was) + fresh.filter { it.url != was.url }, subtitles = (got.subtitles + had.subtitles).distinctBy { it.url })
+                    // Not among the source's own by its name (one found in another source, a scraper's, a name that changes): it
+                    // goes on all the same, as Jeckson found it never did, the source's after it should it fail or stall ([giveUp]).
+                    if (!lastFailed) {
+                        streams = got!!.copy(links = listOf(was) + fresh.filter { it.url != was.url && (it.name.isBlank() || it.name != was.name) }, subtitles = (got.subtitles + had.subtitles).distinctBy { it.url })
                         attempt = Attempt(0, attempt.software); pick = 0
                         return@LaunchedEffect
                     }
@@ -444,13 +459,21 @@ fun PlayerScreen(s: Screen.Play, nav: Nav) {
             }
             fromLast = false
             val before = if (given != null || refresh > 0) null else playedBefore ?: store.picked(s.title)?.stream()
-            val got = given?.first ?: store.streams(s.title, episode.data)
-            if (given == null && got.links.isNotEmpty()) store.used(s.title.source, null)
+            // It played from another of the person's sources: that one is asked for this episode too, beside its own, and goes first.
+            val from = if (before == null) null else store.picked(s.title)?.from?.takeIf { it != s.title.source && lookAround }
+            val there = from?.let { f -> val e = episode; scope.async { try { store.stillFrom(s.title, details, e, film, f) } catch (x: CancellationException) { throw x } catch (_: Throwable) { null } } }
+            val own = given?.first ?: if (there == null) store.streams(s.title, episode.data)
+                else try { store.streams(s.title, episode.data) } catch (x: CancellationException) { there.cancel(); throw x } catch (_: Throwable) { Streams(emptyList(), emptyList()) }
+            if (given == null && own.links.isNotEmpty()) store.used(s.title.source, null)
+            val afar = there?.await()?.takeIf { s.episodes[s.index].data == episode.data }
+            val theirs = afar?.let { a -> rank(kept(a.links, asked, prefs.hide), most).also { l -> from?.let { f -> l.forEach { origin[it.url] = f } } } }.orEmpty()
+            val ownList = rank(kept(own.links, asked, prefs.hide), most).filter { o -> theirs.none { it.url == o.url } }
             // The stream the episode before played with goes first where it is here (the same server, as its name says).
-            val list = rank(kept(got.links, asked, prefs.hide), most).let { l -> if (given == null) l else listOf(given.second) + l.filter { it.url != given.second.url } }
+            val list = (theirs + ownList).let { l -> if (given == null) l else listOf(given.second) + l.filter { it.url != given.second.url } }
                 .let { l -> val i = before?.let { sameAs(l, it) } ?: -1; if (i > 0) listOf(l[i]) + l.filterIndexed { j, _ -> j != i } else l }
+            val got = if (afar == null) own else own.copy(subtitles = (afar.subtitles + own.subtitles).distinctBy { it.url })
             val sameFirst = before != null && list.isNotEmpty() && sameAs(list.take(1), before) == 0
-            if (list.isEmpty()) { streams = got; if (lookElsewhere()) streams?.let { playOrHold(it, 0, begin) } else error = store.onlyTorrents(episode.data) ?: tr("No streams found, here or in your other sources.") }
+            if (list.isEmpty()) { streams = got; if (lookElsewhere()) streams?.let { playOrHold(it, 0, begin) } else error = store.onlyTorrents(episode.data) ?: store.scrapersWhy(episode.data) ?: tr("No streams found, here or in your other sources.") }
             else {
                 // Where its own server says it was left, in another of its apps, unless it was watched here.
                 val at = if (carried >= 0) carried else if (refresh > 0) lastAt else if (episode.data == s.opening && s.startMs > 0) s.startMs else if (got.resumeMs > 0 && store.progress(s.title)?.data != episode.data) got.resumeMs else if (episode.data == s.opening) s.startMs else 0
@@ -557,7 +580,7 @@ fun PlayerScreen(s: Screen.Play, nav: Nav) {
             // A stream picked while another played: that one again, where it was, rather than every other stream in turn.
             switched?.takeIf { attempt != it.back }?.let { t ->
                 switched = null; quietly = null
-                store.notice = tr("{1} didn't play. Back to {2}", list.links.getOrNull(attempt.stream)?.name ?: "", t.shown)
+                store.notice = tr("{1} didn't play. Back to {2}", list.links.getOrNull(attempt.stream)?.name?.let(::brief) ?: "", t.shown)
                 start(list, t.back, t.backAt, chosen = true); return@collect
             }
             // A quality being tried: its next stream, else back to what played before, where it was.
@@ -574,7 +597,7 @@ fun PlayerScreen(s: Screen.Play, nav: Nav) {
             // The person chooses (always, or this once: held Play, or picked from the list as it opened): the list again, not the next
             // stream nor other sources. A link that played and has only aged is asked for afresh first.
             if ((chooseHere || picked) && !fromLast && !(why == Failure.Other && refresh == 0 && loaded != null && loaded == s.episodes[s.index].id)) {
-                store.notice = tr("{1} didn't play. Choose another", list.links.getOrNull(attempt.stream)?.name ?: "")
+                store.notice = tr("{1} didn't play. Choose another", list.links.getOrNull(attempt.stream)?.name?.let(::brief) ?: "")
                 hold(at); return@collect
             }
             val next = nextAttempt(list.links, attempt, why, tried, weak)
@@ -719,7 +742,7 @@ fun PlayerScreen(s: Screen.Play, nav: Nav) {
         if (it && !store.party.followsOnly && cutShort(player.durationMs, details?.minutes, s.episodes[s.index].number != null, player.shape == Way.Tall || store.mediaOf(s.title) == Media.Shorts)) { unopened++; return@collect }
         if (it && store.party.followsOnly) store.watched(s.title, s.episodes[s.index], player.durationMs, player.durationMs) else if (it) { store.watched(s.title, s.episodes[s.index], player.durationMs, player.durationMs); store.downloads.watched(s.title, s.episodes[s.index].data, s.episodes.drop(s.index + 1)); if (s.index + 1 < s.episodes.size && store.prefs.autoNext && !noNext) { if (store.platform.hasTouch && player.shape == Way.Tall) slideOn++ else go(s.index + 1) } else nav.pop() } } }
     // In Keep watching once it has loaded: one that won't play never is. Until then the time is the last video's.
-    LaunchedEffect(player) { snapshotFlow { player.showing to player.local }.collect { (on, _) -> if (on) { if (trying?.back != attempt) trying = null; if (switched?.back != attempt) switched = null; quietly = null; error = null; waitingLate = null; val e = s.episodes[s.index]; loaded = e.id; store.opened(s.title, e); streams?.let { l -> l.links.getOrNull(attempt.stream)?.let { playedLast = it; store.pickedFor(s.title, it); store.playedWith(s.title, e.data, it, l.subtitles); judge(it, true); origin.remove(it.url)?.let { from -> store.worked.played(from, kindOf(s.title.type ?: details?.title?.type)) } } } } } }
+    LaunchedEffect(player) { snapshotFlow { player.showing to player.local }.collect { (on, _) -> if (on) { if (trying?.back != attempt) trying = null; if (switched?.back != attempt) switched = null; quietly = null; error = null; waitingLate = null; val e = s.episodes[s.index]; loaded = e.id; store.opened(s.title, e); streams?.let { l -> l.links.getOrNull(attempt.stream)?.let { playedLast = it; store.pickedFor(s.title, it, origin[it.url]); store.playedWith(s.title, e.data, it, l.subtitles); judge(it, true); store.streamPlayed(it, s.title.type ?: details?.title?.type); origin.remove(it.url)?.let { from -> store.worked.played(from, kindOf(s.title.type ?: details?.title?.type)) } } } } } }
     LaunchedEffect(Unit) { while (true) { delay(10_000); if (player.playing && loaded == s.episodes[s.index].id) store.watched(s.title, s.episodes[s.index], player.positionMs, player.durationMs) } }
     // Time spent watching, for the profile's page: added a minute at a time, and what is left of it on leaving.
     val seen = remember { longArrayOf(0) }
@@ -794,9 +817,15 @@ fun PlayerScreen(s: Screen.Play, nav: Nav) {
     val desk = store.platform.hasWindow
     fun louder(by: Float) { hint = tr("Volume {1}%", (store.platform.nudgeVolume(by) * 100).roundToInt()) }
     var before by remember { mutableFloatStateOf(1f) }
+    // The phone's own buttons, where the player says the volume itself (an iPhone keeps its box away while the player is open).
+    LaunchedEffect(Unit) { snapshotFlow { store.platform.keyedVolume }.drop(1).collect { v -> if (v != null) hint = tr("Volume {1}%", (v * 100).roundToInt()) } }
     fun mute() { val s = store.platform.sound; if (s > 0f) { before = s; louder(-s) } else louder(before) }
     if (desk) DisposableEffect(Unit) { onDispose { store.platform.unfloat(); if (store.platform.full && !store.prefs.fullScreen) store.platform.toggleFull() } }
     var locked by remember { mutableStateOf(false) }
+    // A click brings the controls (Prefs.clickControls): the mouse moving shows the pointer for a while, not them.
+    var stirred by remember { mutableIntStateOf(0) }
+    var stirring by remember { mutableStateOf(false) }
+    LaunchedEffect(stirred) { if (stirred > 0) { stirring = true; delay(2500); stirring = false } }
     // Casting: the TVs on this Wi-Fi are looked for while the page is open; the list of them, where the person chooses one.
     var castList by remember { mutableStateOf(false) }
     fun castAbout() = s.episodes[s.index].let { e -> CastAbout(s.title.name, if (e.number != null) e.full() else null, s.art ?: details?.background ?: s.title.poster, player.subtitleTracks.firstOrNull { it.on }?.lang) }
@@ -914,7 +943,7 @@ fun PlayerScreen(s: Screen.Play, nav: Nav) {
     }
     LaunchedEffect(inside, episode.data) {
         val to = inside ?: return@LaunchedEffect
-        val lang = appLanguages[to] ?: to
+        val lang = translateLanguages[to] ?: to
         store.notice = tr("Translating ahead as it plays…")
         // The player's own kept on, hidden, for its lines; the translation drawn over the video in its place.
         val ok = try {
@@ -944,12 +973,12 @@ fun PlayerScreen(s: Screen.Play, nav: Nav) {
             fun put(to: String, out: String) = scope.launch {
                 val url = store.platform.keep("translated-$to.$form", out.encodeToByteArray())
                 store.notice = null
-                add(Subtitle(appLanguages[to] ?: to, url, emptyMap(), form), tr("Translated"))
+                add(Subtitle(translateLanguages[to] ?: to, url, emptyMap(), form), tr("Translated"))
             }
+            val first = translateTarget(store.prefs)
             // Translated before into this language: put on at once, nothing sent.
-            keptTranslation(store.platform, text, translateTarget(store.prefs))?.let { put(translateTarget(store.prefs), it); return@launch }
-            fun go() = scope.launch {
-                val to = translateTarget(store.prefs)
+            keptTranslation(store.platform, text, first)?.let { put(first, it); return@launch }
+            fun go(to: String = translateTarget(store.prefs)) = scope.launch {
                 keptTranslation(store.platform, text, to)?.let { put(to, it); return@launch }
                 translating = true; panel = null; store.notice = tr("Translating subtitles…")
                 // How far it is, kept up (a notice goes in a few seconds; a film's can take some).
@@ -957,12 +986,66 @@ fun PlayerScreen(s: Screen.Play, nav: Nav) {
                 val out = try { translateSubtitles(store.platform, text, to) { f -> val n = (f * 100).toInt() / 5 * 5; if (n > shown && n < 100) { shown = n; store.notice = tr("Translating subtitles… {1}%", n) } } } catch (e: CancellationException) { throw e } catch (e: Throwable) { store.platform.note("translate: $e"); null } finally { translating = false }
                 if (out == null) { store.notice = tr("The subtitles couldn't be translated"); return@launch }
                 // Kept for next time: the same subtitles aren't sent again, and the episode played again has it.
-                try { keepTranslation(store.platform, episode.data, text, to, appLanguages[to] ?: to, form, out) } catch (e: CancellationException) { throw e } catch (_: Throwable) {}
+                try { keepTranslation(store.platform, episode.data, text, to, translateLanguages[to] ?: to, form, out) } catch (e: CancellationException) { throw e } catch (_: Throwable) {}
                 put(to, out)
             }
             nav.sheet = Sheet(tr("Translate these subtitles?"), tr("Their words are sent to Google Translate, free and without an account; it takes a few seconds."),
-                listOf(tr("Translate into {1}", targetName(store.prefs)) to { go(); Unit }, tr("Another language") to { chooseTarget(store, nav) { go() } }))
+                listOf(tr("Translate into {1}", targetName(store.prefs)) to { go(first); Unit }, tr("Another language") to { chooseTarget(store, nav) { go() } }))
         }
+    }
+    /** A file as Subtitle 2, or none; picked by the person, it stays for this episode. */
+    fun putSecond(x: Subtitle?, picked: Boolean = true) { secondSub = x; secondTrack = null; if (picked) secondPicked = true }
+    /**
+     * Subtitle 1, a file, translated into [to] (a [googleLanguages] code) as Subtitle 2, which shows under it: told how far it is,
+     * kept for next time (asked once), and its language kept as Subtitle 2's for the next videos.
+     */
+    fun translateSecond(to: String) {
+        if (secondProgress != null) return
+        scope.launch {
+            val text = player.subtitleFile()
+            if (text == null) { store.notice = if (player.subtitleTracks.none { it.on }) tr("Turn on Subtitle 1 first: it is what is translated.") else tr("Subtitle 1 is part of the video here and can't be translated for Subtitle 2. Find Subtitle 1 online first"); return@launch }
+            val form = subtitleForm(text) ?: run { store.notice = tr("Subtitles of this kind can't be translated"); return@launch }
+            val name = tongueName(to)
+            fun put(out: String) = scope.launch {
+                val url = store.platform.keep("translated-$to.$form", out.encodeToByteArray())
+                putSecond(Subtitle("$name (${tr("Translated")})", url, emptyMap(), form)); panel = null
+                val lang = languagesOf.keys.firstOrNull { tongueFor(it) == to } ?: tongueOf(to)?.english
+                store.setPrefs { it.copy(translateTo = to, subtitleToo = lang ?: it.subtitleToo) }
+            }
+            keptTranslation(store.platform, text, to)?.let { put(it); return@launch }
+            secondProgress = 0f
+            val out = try { translateSubtitles(store.platform, text, to) { f -> secondProgress = f } } catch (e: CancellationException) { throw e } catch (e: Throwable) { store.platform.note("translate: $e"); null } finally { secondProgress = null }
+            if (out == null) { store.notice = tr("The subtitles couldn't be translated"); return@launch }
+            try { keepTranslation(store.platform, episode.data, text, to, name, form, out) } catch (e: CancellationException) { throw e } catch (_: Throwable) {}
+            put(out)
+        }
+    }
+    // The second, of its language where none was picked: once what this stream brings is known, and as more come.
+    val secondFrom = secondChoices(keptHere, streams?.subtitles.orEmpty(), streams?.links?.getOrNull(pick))
+    // Those inside the stream this player can keep on as Subtitle 2.
+    val secondTracks = player.subtitleTracks.filter { player.canBeSecond(it) }
+    LaunchedEffect(secondFrom, secondTracks, prefs.subtitleToo, secondPicked) {
+        if (secondPicked) return@LaunchedEffect
+        val lang = prefs.subtitleToo
+        if (lang == null) { secondSub = null; secondTrack = null; return@LaunchedEffect }
+        // A file in its language, else a track inside in it (not the one Subtitle 1 shows).
+        secondIn(secondFrom, lang)?.let { if (it.url != secondSub?.url) putSecond(it, false); return@LaunchedEffect }
+        choose(secondTracks.filter { !it.on }, lang, or = false)?.let { if (it.id != secondTrack) { secondSub = null; secondTrack = it.id } }
+    }
+    // A track inside: kept on by the player, again as the stream opens again; its line read as it plays.
+    LaunchedEffect(secondTrack, player, opens) {
+        secondLine = null
+        val id = secondTrack ?: run { player.selectSecond(null); return@LaunchedEffect }
+        snapshotFlow { player.subtitleTracks.any { it.id == id } }.first { it }
+        player.selectSecond(id)
+        while (true) { secondLine = player.secondLine(); delay(120) }
+    }
+    LaunchedEffect(secondSub) {
+        secondCues = emptyList()
+        val x = secondSub ?: return@LaunchedEffect
+        val cues = subtitleText(store.platform, x, streams?.links?.getOrNull(pick))?.let(::cuesIn).orEmpty()
+        if (cues.isEmpty()) { store.notice = tr("Subtitle 2 couldn't be read"); if (secondPicked) secondSub = null; return@LaunchedEffect }
+        secondCues = cues
     }
     fun take(x: Skip) { if (x.kind == SkipKind.Credits && s.index + 1 < s.episodes.size) finish() else if (mine()) { skipped = x; aim = -1; seek(x.toMs) } }
     // Kinds chosen to skip without asking: once each, as playing reaches it; one gone back into stays. Credits go on to the next episode only where it plays by itself. Not for those following a party's host.
@@ -1102,19 +1185,20 @@ fun PlayerScreen(s: Screen.Play, nav: Nav) {
             if (e.type == KeyEventType.KeyDown) party.touched(); if (inBar && !menu && e.type == KeyEventType.KeyDown && e.key != Key.Back) touched++
             // A computer's space plays and pauses, whatever button a click left the focus on (it would press that one).
             if (desk && e.key == Key.Spacebar && e.type == KeyEventType.KeyDown && !menu && error == null && !locked && player.showing) { toggle(); touched++; true } else false }.focusRequester(root).onKeyEvent { keys(it) }
-.focusable().pointerInput(prefs.doubleTap, prefs.holdFast, locked) {
+.focusable().pointerInput(prefs.doubleTap, prefs.holdFast, prefs.clickControls, locked) {
             detectTapGestures(
                 onDoubleTap = if (desk && locked) null else if (desk) { _ -> if (small) store.platform.unfloat() else store.platform.toggleFull() } else if (!store.prefs.doubleTap || locked) null else { o -> val by = (if (o.x < size.width / 2) -1L else 1L) * store.prefs.step; step(by * 1000); if (player.durationMs > 0) hint = if (by < 0) "$by s" else "+$by s" },
                 // Held for twice the speed: a finger, or a television's mouse (its only presses here: a remote's are keys).
                 onLongPress = if (!store.prefs.holdFast || locked || !(store.platform.hasTouch || store.platform.isTv)) null else { _ -> if (player.playing && !store.party.active) { haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.LongPress); fast = true; player.changeSpeed(2f) } },
                 onPress = { val before = player.speed; tryAwaitRelease(); if (fast) { fast = false; player.changeSpeed(before) } },
-            ) { if (panel != null) panel = null else if (desk && locked) touched++ else if (desk) { if (player.showing) { toggle(); touched++ } } else if (controls) controls = false else touched++ }
-        }.then(store.platform.pointer(desk && !small && !controls && !menu && nav.party == null && player.showing)).then(if (!desk && !store.platform.isTv) Modifier else Modifier.pointerInput(Unit) {
+            ) { if (panel != null) panel = null else if (desk && locked) touched++ else if (desk && !prefs.clickControls) { if (player.showing) { toggle(); touched++ } } else if (controls) controls = false else touched++ }
+        }.then(store.platform.pointer(desk && !small && !controls && !menu && nav.party == null && player.showing && !(prefs.clickControls && stirring))).then(if (!desk && !store.platform.isTv) Modifier else Modifier.pointerInput(Unit) {
             // On a computer a mouse moving keeps the controls up; on a television it lies anywhere (a bed), so only its click shows and hides them. Its wheel is the sound on both, but not while a menu is open (that wheel scrolls it): the panels are read as they are now, as this listens as long as the player is open.
             // A move counts where the mouse did move: the window sends one of its own when what is under a still mouse changes (the line of time of a seek appearing).
+            // Where a click brings them (Settings, Player, Mouse and keys), a move only keeps them up while they show (not gone from under the mouse), and shows the pointer.
             var was: Offset? = null
             awaitPointerEventScope { while (true) { val e = awaitPointerEvent(); if (!desk && e.changes.none { it.type == androidx.compose.ui.input.pointer.PointerType.Mouse }) continue; when (e.type) {
-                androidx.compose.ui.input.pointer.PointerEventType.Move -> if (desk) { val at = e.changes.firstOrNull()?.position; if (at != was) { was = at; touched++ } }
+                androidx.compose.ui.input.pointer.PointerEventType.Move -> if (desk) { val at = e.changes.firstOrNull()?.position; if (at != was) { was = at; if (!store.prefs.clickControls || controls) touched++ else stirred++ } }
                 androidx.compose.ui.input.pointer.PointerEventType.Scroll -> { val y = e.changes.firstOrNull()?.scrollDelta?.y ?: 0f; if (panel == null && quick == null && nav.party == null && !locked && !openingNow && y != 0f) {
                     // With Ctrl (or ⌘) held, the wheel makes the picture larger or smaller about the mouse.
                     if (desk && !small && player.showing && (e.keyboardModifiers.isCtrlPressed || e.keyboardModifiers.isMetaPressed)) {
@@ -1203,9 +1287,10 @@ fun PlayerScreen(s: Screen.Play, nav: Nav) {
             Icon(PlayerIcons.captions, 16.dp, Color.White)
             Txt(tr("Translating subtitles…"), type.label.copy(color = Color.White))
         }
-        if (insideLines.isNotEmpty() && flip == 0f) {
-            val at = player.positionMs
-            insideLines.lastOrNull { at in it.fromMs until it.toMs }?.let { DrawnSubtitle(it.text, prefs, Modifier.matchParentSize()) }
+        if (insideLines.isNotEmpty() && flip == 0f) LinesOver(insideLines, player, 0) { DrawnSubtitle(it, prefs.raisedFor(underRows), Modifier.matchParentSize()) }
+        if (flip == 0f && !small) {
+            if (secondTrack != null) secondLine?.text?.let { SecondSubtitle(it, prefs, underRows, Modifier.matchParentSize()) }
+            else if (secondCues.isNotEmpty()) LinesOver(secondCues, player, delayMs + secondDelayMs) { SecondSubtitle(it, prefs, underRows, Modifier.matchParentSize()) }
         }
         player.remote?.let { CastShown(it, s.art ?: details?.background) }
         if ((flip > 0f && !beforeShown) || (flip < 0f && !nextShown)) Flipping(flip)
@@ -1230,11 +1315,11 @@ fun PlayerScreen(s: Screen.Play, nav: Nav) {
         else if ((store.platform.hasTouch || desk) && player.showing && controls && (!menu || (quick != null && panel == null)) && error == null) TouchControls(
             s.title, episode, player, { if (aim >= 0) aim else player.positionMs }, skips, s.index > 0, hasNext, prefs.step,
             onBack = { nav.pop() }, onSeek = { aim = -1; seek(it); touched++ }, onStep = { step(it) }, onToggle = { toggle(); touched++ }, onTurn = { if (mine()) go(s.index + it) }, onHold = { touched++ },
-            onParty = { nav.partyPlay = null; nav.party = it }, onFloat = { controls = false; store.platform.float() }, onRotate = { held = true; way = if (way == Way.Wide) Way.Tall else Way.Wide; touched++ }, onLock = { locked = true; touched++ }, desk = desk, statsOn = showStats, onStats = toggleStats, onQuick = { quick = it }, onFit = fitNext, episodes = s.episodes.size > 1, onCast = castButton, casting = player.casting,
+            onParty = { nav.partyPlay = null; nav.party = it }, onFloat = { controls = false; store.platform.float() }, onRotate = { held = true; way = if (way == Way.Wide) Way.Tall else Way.Wide; touched++ }, onLock = { locked = true; touched++ }, desk = desk, statsOn = showStats, onStats = toggleStats, onQuick = { quick = it }, onFit = fitNext, episodes = s.episodes.size > 1, onCast = castButton, casting = player.casting, waiting = waitingAWhile,
         ) { panel = it; lastPanel = it; openedFrom = it }
         else if (!store.platform.hasTouch && !desk && player.showing && (controls || menu || error != null)) Controls(
             s.title, episode, player, { if (aim >= 0) aim else player.positionMs }, skips, s.index > 0, hasNext, bar, { if (it) inBar = true }, onSeek = { aim = -1; seek(it); touched++ }, onToggle = { toggle(); touched++ }, onTurn = { if (mine()) go(s.index + it) }, onParty = { nav.partyPlay = null; nav.party = it },
-            statsOn = showStats, onStats = toggleStats, episodes = s.episodes.size > 1, onFit = fitNext,
+            statsOn = showStats, onStats = toggleStats, episodes = s.episodes.size > 1, onFit = fitNext, waiting = waitingAWhile,
         ) { panel = it; lastPanel = it; openedFrom = it }
         }
         if (glancing && !controls && !menu && !locked && !small && !resting && player.showing && error == null) SeekGlance(player, { if (sliding >= 0) sliding else if (aim >= 0) aim else player.positionMs }, skips)
@@ -1334,7 +1419,15 @@ fun PlayerScreen(s: Screen.Play, nav: Nav) {
                     onSubtitle = { t -> chosenSubtitle = true; if (inside != null) { inside = null; scope.launch { insideOff(store.platform, episode.data) } }; player.selectSubtitle(t?.id); nav.subtitle = t?.label ?: "" },
                     onOnline = { add(it, "online") },
                     onTranslate = { translateShown() },
-                    translatedInside = inside?.let { "${appLanguages[it] ?: it} (${tr("Translated")})" },
+                    seconds = (listOfNotNull(secondSub) + secondFrom).distinctBy { it.url }, secondTracks = secondTracks,
+                    second = secondSub?.lang ?: secondTrack?.let { id -> secondTracks.firstOrNull { it.id == id }?.label }, secondUrl = secondSub?.url, secondTrack = secondTrack,
+                    // Picked here: its language is kept for the next videos, as Subtitle 1's is.
+                    onSecond = { x -> putSecond(x); panel = null; store.setPrefs { it.copy(subtitleToo = x?.let { s -> spokenIn(s.lang) ?: it.subtitleToo }) } },
+                    onSecondTrack = { t -> secondSub = null; secondTrack = t.id; secondPicked = true; panel = null; (spokenIn(t.label) ?: t.lang?.let(::spokenIn))?.let { l -> store.setPrefs { it.copy(subtitleToo = l) } } },
+                    onSecondOnline = { o -> putSecond(o); panel = null; spokenIn(o.lang)?.let { l -> store.setPrefs { it.copy(subtitleToo = l) } } },
+                    onSecondTranslate = ::translateSecond, secondProgress = secondProgress,
+                    secondDelayMs = secondDelayMs, onSecondDelay = { secondDelayMs = it.coerceIn(-60_000, 60_000) },
+                    translatedInside = inside?.let { "${translateLanguages[it] ?: it} (${tr("Translated")})" },
                     translatingInside = inside != null && insideLines.isEmpty(),
                     onFile = { if (!store.platform.pickSubtitle { f -> add(f, "file") }) store.notice = tr("This device has nothing to choose a file with") },
                     onAudio = { t -> chosenAudio = true; player.selectAudio(t.id); store.setPrefs { it.copy(audio = t.label) } },
@@ -1362,6 +1455,17 @@ fun PlayerScreen(s: Screen.Play, nav: Nav) {
             )
         }
     }
+}
+
+/**
+ * The line of [cues] on as it plays ([lateMs] later), drawn by [draw]: one translated inside the video, Subtitle 2's. Of its own,
+ * as the player's place moves five times a second and read in the player's screen it drew all of that again each time, the
+ * video jerking: here it is drawn again only as the line changes.
+ */
+@Composable
+private fun LinesOver(cues: List<Cue>, player: Player, lateMs: Long, draw: @Composable (String) -> Unit) {
+    val text by remember(cues, player, lateMs) { derivedStateOf { saidAt(cues, player.positionMs - lateMs) } }
+    text?.let { draw(it) }
 }
 
 @Composable
@@ -1530,7 +1634,7 @@ private fun StreamLine(l: Stream, on: Boolean, gone: Boolean, slow: Boolean, rea
 @Composable
 private fun BoxScope.Controls(
     title: Title, e: Episode, player: Player, at: () -> Long, skips: List<Skip>, hasPrevious: Boolean, hasNext: Boolean, bar: FocusRequester, onBar: (Boolean) -> Unit,
-    onSeek: (Long) -> Unit, onToggle: () -> Unit, onTurn: (Int) -> Unit, onParty: (PartyView) -> Unit, statsOn: Boolean = false, onStats: (() -> Unit)? = null, episodes: Boolean, onFit: () -> Unit, onPanel: (Panel) -> Unit,
+    onSeek: (Long) -> Unit, onToggle: () -> Unit, onTurn: (Int) -> Unit, onParty: (PartyView) -> Unit, statsOn: Boolean = false, onStats: (() -> Unit)? = null, episodes: Boolean, onFit: () -> Unit, waiting: Boolean, onPanel: (Panel) -> Unit,
 ) {
     val type = LocalType.current; val wide = LocalWide.current
     Box(Modifier.fillMaxWidth().height(250.dp).align(Alignment.BottomCenter).background(remember { Brush.verticalGradient(listOf(Color.Transparent, Color(0xE6000000))) }))
@@ -1545,7 +1649,7 @@ private fun BoxScope.Controls(
         Timeline(player, at, skips, onSeek = onSeek)
         // Seeking stays with left and right until a remote comes down here.
         Row(Modifier.fillMaxWidth().padding(top = 8.dp, start = 4.dp, end = 4.dp, bottom = 4.dp).onFocusChanged { if (it.hasFocus) onBar(true) }.focusGroup(), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
-            Group { Key(if (player.playing) PlayerIcons.pause else PlayerIcons.play, Modifier.focusRequester(bar), onClick = onToggle) }
+            Group { Key(if (player.going && !player.ended) PlayerIcons.pause else PlayerIcons.play, Modifier.focusRequester(bar), onClick = onToggle) }
             if (LocalStore.current.prefs.turnButtons && (hasPrevious || hasNext)) Group {
                 if (hasPrevious) Key(PlayerIcons.previous) { onTurn(-1) }
                 if (hasNext) Key(PlayerIcons.next) { onTurn(1) }
@@ -1558,14 +1662,14 @@ private fun BoxScope.Controls(
             ChoiceBar(episodes, onFit, onPanel)
         }
     }
-    if (!player.playing && !player.buffering) Icon(PlayerIcons.pause, 60.dp, modifier = Modifier.align(Alignment.Center))
+    if (!(player.going && !player.ended) && !waiting) Icon(PlayerIcons.pause, 60.dp, modifier = Modifier.align(Alignment.Center))
 }
 
 /** For fingers: the way out on top, playing in the middle, the line of time below. */
 @Composable
 private fun BoxScope.TouchControls(
     title: Title, e: Episode, player: Player, at: () -> Long, skips: List<Skip>, hasPrevious: Boolean, hasNext: Boolean, step: Int, onBack: () -> Unit, onSeek: (Long) -> Unit, onStep: (Long) -> Unit, onToggle: () -> Unit, onTurn: (Int) -> Unit, onHold: () -> Unit,
-    onParty: (PartyView) -> Unit, onFloat: () -> Unit, onRotate: () -> Unit, onLock: () -> Unit, desk: Boolean, statsOn: Boolean, onStats: (() -> Unit)?, onQuick: (Quick) -> Unit, onFit: () -> Unit, episodes: Boolean, onCast: (() -> Unit)?, casting: Boolean, onPanel: (Panel) -> Unit,
+    onParty: (PartyView) -> Unit, onFloat: () -> Unit, onRotate: () -> Unit, onLock: () -> Unit, desk: Boolean, statsOn: Boolean, onStats: (() -> Unit)?, onQuick: (Quick) -> Unit, onFit: () -> Unit, episodes: Boolean, onCast: (() -> Unit)?, casting: Boolean, waiting: Boolean, onPanel: (Panel) -> Unit,
 ) {
     val store = LocalStore.current; val type = LocalType.current; val wide = LocalWide.current
     // Only the timeline, play and the choices along the bottom (Settings → Player): no seeking or episode buttons in the middle, nothing more at the top.
@@ -1601,12 +1705,12 @@ private fun BoxScope.TouchControls(
     if (apart) Row(Modifier.fillMaxWidth().padding(top = 2.dp), Arrangement.spacedBy(2.dp, Alignment.End), Alignment.CenterVertically) { Keys() }
     }
     // With a mouse they are in the bar below, as players on a computer have them; the picture stays clear but for a paused one's sign.
-    if (desk) { if (!player.playing && !player.buffering) Box(Modifier.align(Alignment.Center).background(Color(0x66000000), androidx.compose.foundation.shape.CircleShape).size(72.dp), Alignment.Center) { Icon(PlayerIcons.play, 40.dp, Color.White) } }
+    if (desk) { if (!(player.going && !player.ended) && !waiting) Box(Modifier.align(Alignment.Center).background(Color(0x66000000), androidx.compose.foundation.shape.CircleShape).size(72.dp), Alignment.Center) { Icon(PlayerIcons.play, 40.dp, Color.White) } }
     else Row(Modifier.align(Alignment.Center), Arrangement.spacedBy(if (wide) 30.dp else 10.dp), Alignment.CenterVertically) {
         // A phone: play and ten seconds either side, nothing more; another episode is in Episodes, or a swipe in a short drama.
         if (!minimal) Round(PlayerIcons.rewind(step), tr("{1} seconds back", step), 54) { onStep(-step * 1000L) }
         // While it loads, the dots are there.
-        Box(Modifier.size(76.dp), Alignment.Center) { if (!player.buffering) Box(Modifier.pressable(36.dp, onClick = onToggle).background(Color(0x66000000), androidx.compose.foundation.shape.CircleShape).size(72.dp), Alignment.Center) { Icon(if (player.playing) PlayerIcons.pause else PlayerIcons.play, 40.dp, Color.White) } }
+        Box(Modifier.size(76.dp), Alignment.Center) { if (!waiting) Box(Modifier.pressable(36.dp, onClick = onToggle).background(Color(0x66000000), androidx.compose.foundation.shape.CircleShape).size(72.dp), Alignment.Center) { Icon(if (player.going && !player.ended) PlayerIcons.pause else PlayerIcons.play, 40.dp, Color.White) } }
         if (!minimal) Round(PlayerIcons.ahead(step), tr("{1} seconds ahead", step), 54) { onStep(step * 1000L) }
     }
     held?.let { Txt(clock(it), type.title.copy(color = Color.White), Modifier.align(Alignment.Center).offset(y = (-78).dp)) }
@@ -1621,7 +1725,7 @@ private fun BoxScope.TouchControls(
             if (onStats != null) PlayerKey(PlayerIcons.info, tr("Torrent details"), 36, if (statsOn) Ink.pandan else Color.White, onClick = onStats)
         } else Row(Modifier.fillMaxWidth().padding(top = 2.dp), Arrangement.spacedBy(2.dp), Alignment.CenterVertically) {
             // A computer: the same one line, as players there have it; playing on the left, choosing on the right, speed in More.
-            Round(if (player.playing) PlayerIcons.pause else PlayerIcons.play, if (player.playing) tr("Pause") else tr("Play"), 40, onClick = onToggle)
+            Round(if (player.going && !player.ended) PlayerIcons.pause else PlayerIcons.play, if (player.going && !player.ended) tr("Pause") else tr("Play"), 40, onClick = onToggle)
             if (!minimal) {
             if (hasPrevious) Round(PlayerIcons.previous, tr("Previous episode"), 40) { onTurn(-1) }
             Round(PlayerIcons.rewind(step), tr("{1} seconds back", step), 40) { onStep(-step * 1000L) }
@@ -1832,7 +1936,7 @@ private fun BoxScope.SmallControls(player: Player, onToggle: () -> Unit, onBack:
                 PlayerKey(Icons.close, tr("Close"), 36, onClick = onClose)
             }
             Box(Modifier.align(Alignment.Center).background(Color(0x99000000), androidx.compose.foundation.shape.CircleShape)) {
-                PlayerKey(if (player.playing) PlayerIcons.pause else PlayerIcons.play, if (player.playing) tr("Pause") else tr("Play"), 52, onClick = onToggle)
+                PlayerKey(if (player.going && !player.ended) PlayerIcons.pause else PlayerIcons.play, if (player.going && !player.ended) tr("Pause") else tr("Play"), 52, onClick = onToggle)
             }
         }
     }
@@ -1871,4 +1975,10 @@ private fun BoxScope.CastList(targets: List<CastTarget>, onClose: () -> Unit, on
             Txt(tr("The video goes from this device to the TV: keep it on this Wi-Fi meanwhile."), type.small.copy(color = Ink.mute), Modifier.padding(horizontal = 22.dp, vertical = 10.dp), maxLines = 3)
         }
     }
+}
+
+/** A stream's name as a note says it: its first line, cut short. Some are a paragraph of tags and would cover the screen. */
+internal fun brief(name: String, max: Int = 48): String {
+    val line = name.lineSequence().map { it.trim() }.firstOrNull { it.isNotEmpty() } ?: return name.trim()
+    return if (line.length <= max) line else line.take(max).let { if (it.last().isHighSurrogate()) it.dropLast(1) else it }.trimEnd(' ', '|', '-', '·') + "…"
 }

@@ -6,6 +6,12 @@ import kotlinx.serialization.json.*
 
 /** The one source that stands for every add-on with streams ([Source.addon]), by its name. */
 const val ADDON_STREAMS = "*"; const val STREMIO = "Stremio"
+/** Watch on's Nuvio: the scrapers that are on, asked by a title's IMDb id as the stream add-ons are (Stremio's, [ADDON_STREAMS]). */
+const val NUVIO_STREAMS = "#"; const val NUVIO = "Nuvio"
+/** Watch on's two that ask by a title's id rather than search by its name: their ids, as [Source.id] makes them. */
+const val STREMIO_ID = "stremio/$STREMIO"; const val NUVIO_ID = "nuvio/$NUVIO"
+/** One of those two: neither has pages, rows or a search of its own. */
+val Source.byId get() = addon == ADDON_STREAMS || addon == NUVIO_STREAMS
 
 /** A Stremio add-on: a web address that answers with catalogs, titles, streams and subtitles. */
 @Serializable @Immutable
@@ -51,6 +57,11 @@ const val ADDON_GROUP = "group:"
 /** One of the rows an add-on or a group shows on Home: its catalog, and its key ([Row.section]). */
 @Immutable data class AddonRow(val addon: Addon, val catalog: AddonCatalog, val key: String) { val name get() = catalog.name.ifEmpty { tr("Titles") } }
 
+/**
+ * Explore's kind of a catalog's type: films, series, anime and live TV as they are; an add-on's own word (HdHub's "HdHub", whose
+ * rows are of films and series, or Stremio's "other") is with films and series, as Explore has no tab of its own for it.
+ */
+fun exploredAs(type: String) = if (type in setOf("movie", "series", "anime", "tv", "channel")) type else "movie"
 /** What kind of titles a catalog has, as a row says it. */
 fun catalogKind(type: String) = when (type) { "movie" -> tr("Films"); "series" -> tr("Series"); "anime" -> tr("Anime"); "tv", "channel" -> tr("Live TV"); else -> said(type) }
 

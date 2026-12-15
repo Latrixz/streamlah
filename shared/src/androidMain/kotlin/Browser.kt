@@ -33,6 +33,15 @@ class Browser(private val app: Context, private val activity: () -> Activity?, l
     private val room = Semaphore(if (low) 1 else 2)
     private class Held(val cookies: Map<String, String>, val agent: String, val at: Long)
     private val held = HashMap<String, Held>()
+    private val agent by lazy { runCatching { android.webkit.WebSettings.getDefaultUserAgent(app) }.getOrNull() }
+    init {
+        // Cloudflare's pass from an earlier run is still in the web view's cookies: that site's pictures go with it (and its agent).
+        SitePasses.lasting = { url ->
+            CookieManager.getInstance().getCookie(url)?.takeIf { "cf_clearance=" in it }?.let { c ->
+                headersOf(c.split(';').mapNotNull { p -> p.indexOf('=').takeIf { it > 0 }?.let { p.substring(0, it).trim() to p.substring(it + 1).trim() } }.toMap(), agent)
+            }
+        }
+    }
     /** Sites whose check wanted a person: not tried hidden again for a while. */
     private val wants = HashMap<String, Long>()
     private val solving = HashMap<String, Deferred<Held?>>()
@@ -98,7 +107,7 @@ class Browser(private val app: Context, private val activity: () -> Activity?, l
     private fun keep(site: String, url: String, page: WebView): Held? {
         val cookies = CookieManager.getInstance().getCookie(url).orEmpty().split(';').mapNotNull { p -> p.indexOf('=').takeIf { it > 0 }?.let { p.substring(0, it).trim() to p.substring(it + 1).trim() } }.toMap()
         waiting.removeAll { it.site == site }; wants.remove(site)
-        return if (cookies.isEmpty()) null else Held(cookies, page.settings.userAgentString, now()).also { held[site] = it }
+        return if (cookies.isEmpty()) null else Held(cookies, page.settings.userAgentString, now()).also { held[site] = it; SitePasses.keep(site, cookies, it.agent) }
     }
 
     // A request from inside one of the site's own pages.
@@ -317,7 +326,7 @@ class Browser(private val app: Context, private val activity: () -> Activity?, l
         val cookies = CookieManager.getInstance().getCookie(url).orEmpty().split(';').mapNotNull { p -> p.indexOf('=').takeIf { it > 0 }?.let { p.substring(0, it).trim() to p.substring(it + 1).trim() } }.toMap()
         CookieManager.getInstance().flush()
         // What the site let the person through with, for a CloudStream extension's next check there (its clearance).
-        siteOf(url)?.let { site -> if (cookies.isNotEmpty()) { held[site] = Held(cookies, page.settings.userAgentString, now()); waiting.removeAll { it.site == site }; wants.remove(site) } }
+        siteOf(url)?.let { site -> if (cookies.isNotEmpty()) { held[site] = Held(cookies, page.settings.userAgentString, now()); SitePasses.keep(site, cookies, page.settings.userAgentString); waiting.removeAll { it.site == site }; wants.remove(site) } }
         close(page)
         cookies
     }

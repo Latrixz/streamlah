@@ -52,7 +52,7 @@ fun ShelvesScreen(s: Screen.Shelves, nav: Nav) {
             }
             if (wide) buttons()
         }
-        if (!wide) Row(Modifier.padding(start = edge, end = edge, bottom = 6.dp).horizontalScroll(rememberScrollState()), Arrangement.spacedBy(10.dp)) { buttons() }
+        if (!wide) Row(Modifier.padding(start = edge, end = edge, bottom = 6.dp).scrollsAcross(), Arrangement.spacedBy(10.dp)) { buttons() }
         Margins(70.dp, 70.dp) { val barred = rememberLazyListState(); LazyColumn(Modifier.weight(1f).fillMaxWidth().scrollBar(barred), barred, contentPadding = PaddingValues(edge, 8.dp, edge, 100.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             if (group != null) {
                 item(key = " in") { Txt(tr("Add-ons in it"), type.row, Modifier.padding(top = 4.dp)) }

@@ -11,6 +11,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
@@ -45,7 +46,10 @@ fun LibraryScreen(nav: Nav, under: Boolean = false) {
     // A tracker's lists: "tracker:<id>", then which kind and which shelf.
     val lists = store.trackers.lists
     val on = nav.shelf?.takeIf { it.startsWith("tracker:") }?.split(':')?.let { p -> Tracker.entries.firstOrNull { it.id == p.getOrNull(1) }?.takeIf { it in store.trackers.shown }?.let { t -> Triple(t, p.getOrNull(2), p.getOrNull(3)) } }
-    val onAll = shown == null && on == null && (kind == null || sorted.none { it.first == kind })
+    // Completed: what the profile finished, films and shows ([Saved.done]).
+    val finished = store.completed()
+    val atDone = nav.shelf == DONE_SHELF
+    val onAll = !atDone && shown == null && on == null && (kind == null || sorted.none { it.first == kind })
     val trackers = store.trackers.shown.keys.sortedBy { it.ordinal }
     Column(if (under) Modifier.fillMaxSize() else Modifier.fillMaxSize().clearOfTop().padding(top = 28.dp)) {
         // One row a remote goes along: All, the categories, the trackers, the collections, a new one; a thin line between each kind of chip.
@@ -53,6 +57,9 @@ fun LibraryScreen(nav: Nav, under: Boolean = false) {
             item(key = " all") { Chip(tr("All"), onAll, if (onAll && list.isEmpty()) Modifier.focusRequester(nav.entry) else Modifier, count = all.size) { nav.shelf = null } }
             if (sorted.isNotEmpty()) item(key = " line media") { Parting() }
             items(sorted, key = { "media:" + it.first.name }) { (k, titles) -> TileChip(k.label, on == null && kind == k, titles.size, tile = { HueTile(k.icon, k.color, 24.dp) }) { nav.shelf = "media:" + k.name } }
+            // What was finished, films and shows: after what is saved, before the trackers' lists.
+            item(key = " line done") { Parting() }
+            item(key = " done") { TileChip(tr("Completed"), atDone, finished.size, if (atDone && finished.isEmpty()) Modifier.focusRequester(nav.entry) else Modifier, tile = { HueTile(Icons.check, Ink.pandan, 24.dp) }) { nav.shelf = DONE_SHELF } }
             if (trackers.isNotEmpty()) item(key = " line trackers") { Parting() }
             items(trackers, key = { "tracker:" + it.id }) { t -> TileChip(t.label, on?.first == t, null, tile = { Initial(t) }) { if (on?.first == t) lists.pull(true) else { nav.shelf = "tracker:" + t.id; lists.pull() } } }
             item(key = " line mine") { Parting() }
@@ -66,6 +73,7 @@ fun LibraryScreen(nav: Nav, under: Boolean = false) {
             val offer = remember(all, mine, store.origins, store.prefs.placed) { readyFills.filter { (code, _) -> mine.none { it.fill == code } }.map { (code, name) -> Triple(code, name, all.count { store.fillOf(it) == code }) }.filter { it.third >= 3 } }
             if (offer.isNotEmpty()) FillOffer(store, offer, Modifier.padding(start = edge, end = edge, bottom = 14.dp))
         }
+        if (atDone) return@Column CompletedShelf(nav, finished, edge)
         if (on != null) return@Column TrackerShelves(nav, on.first, on.second, on.third, edge)
         // A collection chosen: its name, how many, and what holding its chip does, for a mouse and for those who never hold.
         if (shown != null) CollectionStrip(store, nav, shown, list.size, Modifier.padding(start = edge, end = edge, bottom = 4.dp))
@@ -82,9 +90,56 @@ fun LibraryScreen(nav: Nav, under: Boolean = false) {
         // As many across as fit (three at least on a phone), each widened to fill the row: no gap beside them.
         else BoxWithConstraints(Modifier.fillMaxWidth()) { val (cols, w) = filling(maxWidth - edge * 2, cardWidth(), 14.dp, if (wide) 1 else 3)
         Margins(14.dp, 70.dp) { val barred = androidx.compose.foundation.lazy.grid.rememberLazyGridState(); LazyVerticalGrid(GridCells.Fixed(cols), Modifier.scrollBar(barred), barred, contentPadding = PaddingValues(edge, 12.dp, edge, 110.dp), horizontalArrangement = Arrangement.spacedBy(14.dp), verticalArrangement = Arrangement.spacedBy(20.dp)) {
-            items(list, key = { it.key }) { t -> PosterCard(t, w, if (t === list[0]) Modifier.focusRequester(nav.entry) else Modifier) { nav.push(Screen.DetailsOf(t)) } }
+            items(list, key = { it.key }) { t -> PosterCard(t, w, if (t === list[0]) Modifier.focusRequester(nav.entry) else Modifier, done = store.done(t) != null) { nav.push(Screen.DetailsOf(t)) } }
         } } }
     }
+}
+
+/** The library's Completed ([Nav.shelf]). */
+const val DONE_SHELF = "done"
+
+/** How Completed is in order ([Prefs.doneSort]). */
+enum class DoneSort(val word: String) { Newest("Newest first"), Oldest("Oldest first"), Name("Title"), Score("Rating"); val label get() = tr(word) }
+
+/**
+ * Completed: films and shows finished, All | Films | Shows, in the person's order (newest finished first unless chosen); each with a tick,
+ * the day, a show's episodes, Up to date where it still airs, and how many times where more than once.
+ */
+@Composable
+private fun CompletedShelf(nav: Nav, all: List<Done>, edge: Dp) {
+    val store = LocalStore.current; val type = LocalType.current; val wide = LocalWide.current
+    if (all.isEmpty()) return Row(Modifier.padding(start = edge, end = edge, top = 8.dp).widthIn(max = 900.dp).fillMaxWidth().background(Ink.raised, RoundedCornerShape(16.dp)).padding(horizontal = 16.dp, vertical = 14.dp), Arrangement.spacedBy(14.dp), Alignment.CenterVertically) {
+        HueTile(Icons.check, Ink.pandan, 36.dp)
+        Column(Modifier.weight(1f)) {
+            Txt(tr("Nothing finished yet"), type.label, maxLines = 3)
+            Txt(tr("Films and shows you watch to the end come here. Or mark one on its page with the tick button."), type.small, Modifier.padding(top = 3.dp), 4)
+        }
+    }
+    var kind by rememberSaveable { mutableIntStateOf(0) }
+    val sort = store.prefs.doneSort
+    val shown = remember(all, kind, sort) {
+        val some = when (kind) { 1 -> all.filter { it.film }; 2 -> all.filter { !it.film }; else -> all }
+        when (sort) { DoneSort.Newest -> some; DoneSort.Oldest -> some.asReversed(); DoneSort.Name -> some.sortedBy { it.title.name.lowercase() }; DoneSort.Score -> some.sortedByDescending { it.title.score ?: -1.0 } }
+    }
+    SlidingChoice(listOf(tr("All"), tr("Films"), tr("Shows")), kind, Modifier.padding(start = edge, end = edge, bottom = 4.dp).then(if (wide) Modifier.width(360.dp) else Modifier.fillMaxWidth()), fill = true) { kind = it }
+    // How many, and the order they are in.
+    Row(Modifier.padding(start = edge, end = edge, top = 6.dp).then(if (wide) Modifier.width(360.dp) else Modifier.fillMaxWidth()), Arrangement.SpaceBetween, Alignment.CenterVertically) {
+        Txt(tr("{1} finished", counted(shown.size, "title")), type.small, Modifier.weight(1f, fill = false).padding(end = 12.dp), 1)
+        Row(Modifier.pressable(18.dp) {
+            nav.sheet = Sheet(tr("Order"), null, DoneSort.entries.map { o -> o.label to { store.setPrefs { it.copy(doneSort = o) } } }, chosen = sort.ordinal)
+        }.background(Ink.raised, RoundedCornerShape(18.dp)).height(36.dp).padding(horizontal = 14.dp), Arrangement.spacedBy(6.dp), Alignment.CenterVertically) {
+            Txt(sort.label, type.small.copy(color = Ink.ivory), maxLines = 1); Icon(Icons.down, 14.dp, Ink.ivory.copy(alpha = .7f))
+        }
+    }
+    BoxWithConstraints(Modifier.fillMaxWidth()) { val (cols, w) = filling(maxWidth - edge * 2, cardWidth(), 14.dp, if (wide) 1 else 3)
+    Margins(14.dp, 70.dp) { val barred = androidx.compose.foundation.lazy.grid.rememberLazyGridState(); LazyVerticalGrid(GridCells.Fixed(cols), Modifier.scrollBar(barred), barred, contentPadding = PaddingValues(edge, 12.dp, edge, 110.dp), horizontalArrangement = Arrangement.spacedBy(14.dp), verticalArrangement = Arrangement.spacedBy(20.dp)) {
+        items(shown, key = { it.title.key }) { x ->
+            val day = dayText(localDay(x.at))
+            val note = if (x.film) day else listOf(counted(x.episodes, "episode"), day).joinToString("  ·  ")
+            val badge = listOfNotNull(if (x.airing) tr("Up to date") else null, if (x.times > 1) tr("{1}×", x.times) else null).joinToString("  ·  ").ifEmpty { null }
+            PosterCard(x.title, w, if (x === shown[0]) Modifier.focusRequester(nav.entry) else Modifier, note = note, badge = badge, done = true) { nav.push(Screen.DetailsOf(x.title)) }
+        }
+    } } }
 }
 
 /** Everything saved that opens here: My list and every collection, a title once. What All and the switch's My list count. */
@@ -253,7 +308,7 @@ private fun TrackerShelves(nav: Nav, t: Tracker, kindWord: String?, shelfWord: S
     Margins(14.dp, 70.dp) { val barred = androidx.compose.foundation.lazy.grid.rememberLazyGridState(); LazyVerticalGrid(GridCells.Fixed(cols), Modifier.then(pulls).scrollBar(barred), barred, contentPadding = PaddingValues(edge, 12.dp, edge, 110.dp), horizontalArrangement = Arrangement.spacedBy(14.dp), verticalArrangement = Arrangement.spacedBy(20.dp)) {
         items(shown, key = { it.title.key }) { x ->
             PosterCard(x.title, w, if (x === shown[0]) Modifier.focusRequester(nav.entry) else Modifier, progress = if (x.total != null && x.seen != null && x.shelf != OnList.Completed) (x.seen.toFloat() / x.total).coerceIn(0f, 1f) else null,
-                note = x.line, keep = x.title.explored) { nav.openListed(store, x.title) }
+                note = x.line, keep = x.title.explored, tracked = t to x) { nav.openListed(store, x.title) }
         }
     } }; pullMark() }
 }

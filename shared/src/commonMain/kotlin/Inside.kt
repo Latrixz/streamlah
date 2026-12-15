@@ -14,11 +14,15 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInWindow
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 
 /**
- * A page of the system's browser drawn in StreamLah's own window (a Mac's): a site's check that wants a person, answered
+ * A page of the system's browser drawn in StreamLah's own window (a Mac's, Windows'): a site's check that wants a person, answered
  * here, as CloudStream shows its own, rather than in a window of its own. The page stays out of sight in the browser;
  * its pictures come here as they change, and the person's pointer goes back to it.
  */
@@ -70,5 +74,31 @@ fun InsidePanel(page: PageInside) {
                 page.frame?.let { Image(it, null, Modifier.fillMaxSize(), contentScale = ContentScale.FillBounds) } ?: Busy()
             }
         }
+    }
+}
+
+/**
+ * An extension's own page with the whole screen its own (a game), on a computer: the browser's window laid over this
+ * part of StreamLah's window, so it runs as a page in view does, its keyboard and sound its own, and moves with it.
+ */
+interface DockedPage {
+    val title: String
+    /** Where it is in StreamLah's window, in its pixels from the top left. */
+    fun place(x: Float, y: Float, width: Float, height: Float)
+    /** The person closed it. */
+    fun shut()
+}
+
+@Composable
+fun DockedPanel(page: DockedPage) {
+    val store = LocalStore.current; val type = LocalType.current
+    store.platform.BackHandler(true) { page.shut() }
+    Column(Modifier.fillMaxSize().background(Color.Black).pointerInput(Unit) { detectTapGestures {} }) {
+        // Clear of a Mac's window buttons, at its top left.
+        Row(Modifier.fillMaxWidth().height(52.dp).padding(start = 84.dp, end = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+            Txt(page.title, type.label, Modifier.weight(1f), 1)
+            Box(Modifier.size(40.dp).pressable(20.dp) { page.shut() }.semantics { contentDescription = tr("Close") }, Alignment.Center) { Icon(Icons.close, 18.dp) }
+        }
+        Box(Modifier.fillMaxSize().testTag("docked page").onGloballyPositioned { c -> val at = c.positionInWindow(); page.place(at.x, at.y, c.size.width.toFloat(), c.size.height.toFloat()) }, Alignment.Center) { Busy() }
     }
 }

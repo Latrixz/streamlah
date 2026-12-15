@@ -117,7 +117,11 @@ static NSString *StartVM(NSString *engineDir, NSString *dataDir) {
     @"-Dfile.encoding=UTF-8",
     @"-Djava.awt.headless=true",
     @"-XX:+UseSerialGC",
-    @"-Xss8m",
+    // An app has a few GB of an iPhone at most: 8 MB of stack for each of 220 threads took the owner's iPhone 17 Pro Max past it
+    // as sources were asked. 4 MB is still four times a computer's Java; idle I/O threads go after 10 s rather than 60, at most 24.
+    @"-Xss4m",
+    @"-Dkotlinx.coroutines.scheduler.keep.alive.sec=10",
+    @"-Dkotlinx.coroutines.io.parallelism=24",
     @"-Xms64m",
     @"-Xmx512m",
   ];

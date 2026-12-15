@@ -23,12 +23,42 @@ interface WebPage {
     fun agent(name: String)
     /** To the person: in a window of its own, or [inside] StreamLah's own where it can be drawn there (a Mac). */
     fun show(title: String, inside: Boolean = false)
+    /** To the person, the whole screen its own where the device has one to give (an extension's full-screen window: a game). */
+    fun showWhole(title: String) = show(title)
     fun close()
 }
 interface WebPages {
     suspend fun open(): WebPage?
     /** So that the person chooses the account. */
     suspend fun forget(site: String)
+    /**
+     * [folder], an extension's own page's (a game it unpacked), served under an address of its own named [name], each
+     * HTML page with [bridge] run first; what it posts to `__sl` below that address goes to [call]. Null where pages
+     * can't be served: the page's file is loaded as it is.
+     */
+    fun serve(name: String, folder: String, bridge: String, call: suspend (String) -> String): String? = null
+}
+
+/**
+ * An extension page's JavaScript interfaces, as Android's web view gives them: `window.<name>.<method>(…)`. One-way
+ * methods ([interfaces]) give undefined; those of [answering] wait for the extension's answer. Each posts
+ * `{k: "message" | "call", name, method, args}` to the address [withBridge] gives it.
+ */
+fun pageBridge(interfaces: Map<String, List<String>>, answering: Map<String, List<String>>): String {
+    val all = buildJsonObject {
+        for (name in interfaces.keys + answering.keys) putJsonArray(name) {
+            interfaces[name].orEmpty().forEach { addJsonArray { add(it); add(false) } }
+            answering[name].orEmpty().forEach { addJsonArray { add(it); add(true) } }
+        }
+    }
+    if (all.isEmpty()) return ""
+    return "(function(){var at=window.__slAt||'__sl';" +
+        "function c(k,n,m,a){var x=new XMLHttpRequest();x.open('POST',at,false);x.setRequestHeader('Content-Type','text/plain');" +
+        "x.send(JSON.stringify({k:k,name:n,method:m,args:a}));var r;try{r=JSON.parse(x.responseText)}catch(e){return undefined}" +
+        "if(r&&r.error!==undefined)throw new Error(r.error);return r&&('value' in r)?r.value:undefined}" +
+        "var all=$all;Object.keys(all).forEach(function(n){var o={};all[n].forEach(function(p){" +
+        "o[p[0]]=function(){var v=c(p[1]?'call':'message',n,p[0],Array.prototype.slice.call(arguments));return p[1]?v:undefined}});" +
+        "window[n]=o})})();"
 }
 
 /**
@@ -70,7 +100,8 @@ class Browsing(
                 // A page in an extension's own screen (its web view): shown to the person in a window of its own; or,
                 // "hidden", one no screen holds, the extension's own browser, loaded out of sight.
                 "page" -> open(rid, o)
-                "navigate" -> shown[rid]?.load(o.str("url").orEmpty(), sendable(o.strings("headers")))
+                "navigate" -> navigations[rid]?.invoke(o.str("url").orEmpty(), sendable(o.strings("headers")), o["serve"] as? JsonObject)
+                    ?: shown[rid]?.load(o.str("url").orEmpty(), sendable(o.strings("headers")))
                 "closePage" -> shown.remove(rid)?.close()
                 "eval" -> answer(rid, buildJsonObject { put("result", o.str("page")?.toLongOrNull()?.let { shown[it] }?.eval(o.str("script").orEmpty()) ?: "null") })
                 else -> answer(rid, null)
@@ -92,26 +123,58 @@ class Browsing(
         val page = pages.open() ?: return tell(rid, "closed", url)
         shown[rid] = page
         var at = url
-        page.onGo = { u -> at = u; scope.launch { tell(rid, "started", u) } }
+        // A page of the extension's own files, served here: what its script calls goes to the extension, and its
+        // addresses are told as the files' own, as Android's web view tells them.
+        val bridge = pageBridge(o.objects("interfaces"), o.objects("answering"))
+        fun served(s: JsonObject?): Pair<String, String>? {
+            val serve = s ?: return null
+            val base = pages.serve(serve.str("name") ?: return null, serve.str("folder") ?: return null, bridge) { body -> called(rid, url, body) } ?: return null
+            return base to (serve.str("file") ?: return null)
+        }
+        var serving = served(o["serve"] as? JsonObject)
+        fun own(u: String) = serving?.let { (base, file) -> if (u.startsWith(base)) file + u.removePrefix(base) else null } ?: u
+        fun address(u: String, s: JsonObject?) = serving?.let { (base, _) -> base + s?.str("path").orEmpty() } ?: u
+        page.onGo = { u -> at = own(u); scope.launch { tell(rid, "started", own(u)) } }
         page.onShut = { if (shown.remove(rid) != null) scope.launch { tell(rid, "closed", at) } }
         page.onAsk = { u, m -> if (u.startsWith("http")) scope.launch { reply("webPage", buildJsonObject { put("rid", rid); put("type", "request"); put("url", u); put("method", m) }) } }
         o.str("userAgent")?.takeIf { it.isNotBlank() }?.let { page.agent(it) }
-        page.load(url, sendable(o.strings("headers")))
+        navigations[rid] = { u, h, s -> served(s)?.let { serving = it }; page.load(if (s != null && serving != null) address(u, s) else u, h) }
+        page.load(address(url, o["serve"] as? JsonObject), sendable(o.strings("headers")))
         if (hidden) scope.launch { delay(hiddenMs); if (shown.remove(rid) === page) { page.close(); tell(rid, "closed", at) } }
-        else page.show(siteOf(url) ?: url)
+        // An extension's own page (a game) is its whole screen, as is one it says is: such a game loads its page before
+        // putting it in its full-screen window, so the engine can't always tell.
+        else if (serving != null || (o["fullScreen"] as? JsonPrimitive)?.booleanOrNull == true) page.showWhole(if (serving != null) titleOf(url) else siteOf(url) ?: url)
+        else page.show(if (serving != null) titleOf(url) else siteOf(url) ?: url)
         scope.launch {
             var was = ""; var kept = emptyMap<String, String>()
             while (shown[rid] === page) {
                 delay(700)
-                val a = runCatching { Json.parseToJsonElement(page.eval("[location.href,document.readyState,document.title]") ?: "null").jsonArray.map { it.jsonPrimitive.content } }.getOrNull() ?: continue
-                if (!a[0].startsWith("http")) continue
+                val a = runCatching { Json.parseToJsonElement(page.eval("[location.href,document.readyState,document.title]") ?: "null").jsonArray.map { it.jsonPrimitive.content } }.getOrNull()?.toMutableList() ?: continue
+                if (!a[0].startsWith("http") && serving?.first?.let { a[0].startsWith(it) } != true) continue
+                a[0] = own(a[0])
                 val cookies = page.cookies(a[0])
                 // Loaded: once each time it comes to be; the cookies whenever they change (a check passed, a sign-in).
                 if (a[1] == "complete" && was != "complete") { kept = cookies; tell(rid, "finished", a[0], a[2], cookies) }
                 else if (cookies != kept) { kept = cookies; tell(rid, "cookies", a[0], null, cookies) }
                 was = a[1]
             }
+            navigations.remove(rid)
         }
+    }
+    /** How each shown page loads again (`navigate`): its address, headers and what is served for it. */
+    private val navigations = HashMap<Long, (String, Map<String, String>, JsonObject?) -> Unit>()
+    private fun JsonObject.objects(k: String) = (this[k] as? JsonObject)?.mapValues { (_, v) -> (v as? JsonArray)?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull }.orEmpty() }.orEmpty()
+    /** A served page's window: named for its folder ("game2048"), not the computer's own address. */
+    private fun titleOf(url: String) = url.substringBefore('?').substringBefore('#').trimEnd('/').split('/').dropLast(1).lastOrNull()?.ifBlank { null } ?: "StreamLah"
+
+    /** What page [rid]'s script asked of the extension's interface ([pageBridge]'s post): its answer, as JSON. */
+    private suspend fun called(rid: Long, url: String, body: String): String {
+        val o = runCatching { Json.parseToJsonElement(body).jsonObject }.getOrNull() ?: return "{}"
+        val message = buildJsonObject { put("cs3-js", 1); o["name"]?.let { put("name", it) }; o["method"]?.let { put("method", it) }; put("args", o["args"] as? JsonArray ?: JsonArray(emptyList())) }.toString()
+        val call = o.str("k") == "call"
+        val answer = reply("webPage", buildJsonObject { put("rid", rid); put("type", if (call) "call" else "message"); put("url", url); put("message", message); putJsonArray("cookies") {} })
+        if (!call) return "{}"
+        return ((answer?.get("result") as? JsonObject) ?: answer?.takeUnless { "id" in it } ?: JsonObject(emptyMap())).toString()
     }
     private suspend fun tell(rid: Long, type: String, url: String, title: String? = null, cookies: Map<String, String> = emptyMap()) {
         val host = siteOf(url).orEmpty()
@@ -213,7 +276,7 @@ class Browsing(
     private suspend fun keep(site: String, url: String, page: WebPage): Held? {
         val cookies = page.cookies(url)
         waiting.removeAll { it.site == site }; wants.remove(site)
-        return if (cookies.isEmpty()) null else Held(cookies, page.agent(), now()).also { held[site] = it }
+        return if (cookies.isEmpty()) null else Held(cookies, page.agent(), now()).also { held[site] = it; SitePasses.keep(site, cookies, it.agent) }
     }
 
     /** A request from inside one of the site's own pages. */
@@ -358,7 +421,7 @@ class Browsing(
             shut.await()
             val cookies = page.cookies(url)
             // What the site let the person through with, for a CloudStream extension's next check there (its clearance).
-            siteOf(url)?.let { site -> if (cookies.isNotEmpty()) { held[site] = Held(cookies, page.agent(), now()); waiting.removeAll { it.site == site }; wants.remove(site) } }
+            siteOf(url)?.let { site -> if (cookies.isNotEmpty()) { held[site] = Held(cookies, page.agent(), now()).also { SitePasses.keep(site, cookies, it.agent) }; waiting.removeAll { it.site == site }; wants.remove(site) } }
             cookies
         } finally { page.onShut = null; page.close() }
     }
@@ -394,3 +457,27 @@ fun watchScript(tell: String) = """
   new MutationObserver(function(l) { l.forEach(function(m) { m.addedNodes.forEach(function(n) { if (n.tagName === 'IFRAME' || n.tagName === 'VIDEO' || n.tagName === 'SOURCE') { if (n.src) T(n.src, 'GET'); } }); }); }).observe(document, { childList: true, subtree: true });
 })();
 """
+
+/** [html] with [bridge] run before any script of its own: at the top of its head, or its very start. Its calls go to [at] (`/…/__sl`). */
+fun withBridge(html: String, bridge: String, at: String): String {
+    if (bridge.isEmpty()) return html
+    val tag = "<script>window.__slAt=${JsonPrimitive(at)};$bridge</script>"
+    val head = Regex("<head(\\s[^>]*)?>", RegexOption.IGNORE_CASE).find(html) ?: return tag + html
+    return html.substring(0, head.range.last + 1) + tag + html.substring(head.range.last + 1)
+}
+
+/** What a served page's file is, by its name. */
+fun pageType(name: String) = when (name.substringAfterLast('.', "").lowercase()) {
+    "html", "htm" -> "text/html; charset=utf-8"
+    "js", "mjs" -> "text/javascript; charset=utf-8"
+    "css" -> "text/css; charset=utf-8"
+    "json", "map" -> "application/json; charset=utf-8"
+    "txt" -> "text/plain; charset=utf-8"
+    "svg" -> "image/svg+xml"
+    "png" -> "image/png"; "jpg", "jpeg" -> "image/jpeg"; "gif" -> "image/gif"; "webp" -> "image/webp"; "ico" -> "image/x-icon"
+    "mp3" -> "audio/mpeg"; "ogg" -> "audio/ogg"; "wav" -> "audio/wav"; "m4a" -> "audio/mp4"
+    "mp4" -> "video/mp4"; "webm" -> "video/webm"
+    "woff" -> "font/woff"; "woff2" -> "font/woff2"; "ttf" -> "font/ttf"; "otf" -> "font/otf"
+    "wasm" -> "application/wasm"; "xml" -> "application/xml"
+    else -> "application/octet-stream"
+}

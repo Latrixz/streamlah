@@ -190,21 +190,23 @@ fun ProfilePage(nav: Nav) {
                 // On a phone, hours alone: four numbers side by side have little room.
                 (if (hours && !wide) (ms / 3_600_000L).toString() else if (hours) tr("{1} h {2} min", ms / 3_600_000L, ms / 60_000L % 60) else (ms / 60_000L).toString()) to
                     (if (hours && !wide) tr("Hours watched") else if (hours) tr("Time watched") else tr("Minutes watched")),
-                titlesWatched(s.marks).toString() to tr("Titles watched"),
+                store.completed().size.toString() to tr("Completed"),
                 watching.size.toString() to tr("Watching now"),
                 s.library.size.toString() to tr("In My list"),
             )
+            // Completed, pressed: the library's own page of it.
+            val toDone = { nav.shelf = DONE_SHELF; nav.downloadsPart = false; nav.toTab(Tab.Library) }
             // On a phone, one card with the four in it, a line between each; wider, a card each.
             if (!wide) Row(Modifier.padding(horizontal = edge).fillMaxWidth().height(IntrinsicSize.Min).background(Ink.raised, RoundedCornerShape(22.dp)).border(1.dp, Ink.line, RoundedCornerShape(22.dp)).padding(vertical = 16.dp)) {
                 stats.forEachIndexed { i, (n, label) ->
                     if (i > 0) Box(Modifier.width(1.dp).fillMaxHeight().padding(vertical = 4.dp).background(Ink.line))
-                    Column(Modifier.weight(1f).padding(horizontal = 4.dp), Arrangement.spacedBy(3.dp), Alignment.CenterHorizontally) {
+                    Column(Modifier.weight(1f).then(if (i == 1) Modifier.pressable(14.dp) { toDone() } else Modifier).padding(horizontal = 4.dp), Arrangement.spacedBy(3.dp), Alignment.CenterHorizontally) {
                         Txt(n, type.title.copy(color = if (i == 0) Ink.pandan else Ink.ivory, textAlign = TextAlign.Center), maxLines = 1)
                         Txt(label, type.small.copy(fontSize = 11.sp, lineHeight = 14.sp, textAlign = TextAlign.Center), maxLines = 2)
                     }
                 }
             } else Row(Modifier.padding(horizontal = edge).widthIn(max = 980.dp).height(IntrinsicSize.Min), Arrangement.spacedBy(12.dp)) {
-                stats.forEachIndexed { i, (n, label) -> Stat(n, label, i == 0, Modifier.weight(1f).fillMaxHeight(), wide) }
+                stats.forEachIndexed { i, (n, label) -> Stat(n, label, i == 0, Modifier.weight(1f).fillMaxHeight().then(if (i == 1) Modifier.pressable(16.dp) { toDone() } else Modifier), wide) }
             }
             Spacer(Modifier.height(28.dp))
             val rows: @Composable () -> Unit = {
@@ -226,6 +228,12 @@ fun ProfilePage(nav: Nav) {
                             WatchCard(p, cardWidth(true), 0, onFocus = {}, onLong = { nav.push(Screen.DetailsOf(p.title)) }, posters = true) { if (p.caughtUp) nav.push(Screen.DetailsOf(p.title)) else nav.push(resume(p)) }
                         }
                     } }
+                    Spacer(Modifier.height(26.dp))
+                }
+                // What the profile finished, newest first: the library's Completed in full.
+                val done = store.completed()
+                if (done.isNotEmpty()) {
+                    TitleRow(tr("Completed"), done.take(20).map { it.title }, cardWidth(true), edge, {}, onAll = toDone) { nav.push(Screen.DetailsOf(it)) }
                     Spacer(Modifier.height(26.dp))
                 }
             }

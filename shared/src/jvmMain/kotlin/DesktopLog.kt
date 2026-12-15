@@ -11,7 +11,7 @@ import java.io.PrintStream
  * In `logs/` of the app's folder: app.txt, app.old.txt before it (each up to [MOST]), and the last crash reports.
  * Nothing of it leaves the computer unless it is saved and sent.
  */
-class DesktopLog(dir: File, private val version: String) {
+class DesktopLog(private val dir: File, private val version: String) {
     private val logs = File(dir, "logs")
     private val now get() = File(logs, "app.txt")
     private val old get() = File(logs, "app.old.txt")
@@ -25,9 +25,10 @@ class DesktopLog(dir: File, private val version: String) {
         if (now.length() > MOST / 2) turn()
         open()
         val lastRan = running.takeIf { it.exists() }?.lastModified()
-        line("StreamLah $version started on ${System.getProperty("os.name")} ${System.getProperty("os.version")} (${System.getProperty("os.arch")}), Java ${System.getProperty("java.version")}, up to ${Runtime.getRuntime().maxMemory() shr 20} MB")
+        line("StreamLah $version started on ${System.getProperty("os.name")} ${System.getProperty("os.version")} (${System.getProperty("os.arch")}), Java ${System.getProperty("java.version")}, up to ${Runtime.getRuntime().maxMemory() shr 20} MB, process ${ProcessHandle.current().pid()}, from ${ProcessHandle.current().info().command().orElse("?")}, its data in $dir")
         if (lastRan != null) line("The last time, StreamLah didn't close as it should: it crashed, froze and was ended, or the computer went off")
         crashes(lastRan ?: (System.currentTimeMillis() - 7 * 86_400_000L))
+        if (lastRan != null) windowsSaid(lastRan)
         runCatching { running.writeText("") }
         Runtime.getRuntime().addShutdownHook(Thread { runCatching { running.delete() }; line("StreamLah closed") })
         val err = System.err
@@ -77,6 +78,23 @@ class DesktopLog(dir: File, private val version: String) {
         }
         reports().dropLast(REPORTS).forEach { it.delete() }
     }
+    /**
+     * On Windows, what its own event log says of how the last run ended: a crash in native code (the player, graphics, Windows'
+     * own parts, a fast fail) leaves no report of Java's, but Windows names the module it was in and its code (Application Error),
+     * and a window it ended for not answering (Application Hang). Read in the background, the app's and its engine's since [since].
+     */
+    private fun windowsSaid(since: Long) {
+        if (System.getProperty("os.name")?.startsWith("Windows") != true) return
+        Thread({
+            val ms = System.currentTimeMillis() - since + 60_000
+            val q = "*[System[Provider[@Name='Application Error' or @Name='Application Hang'] and (EventID=1000 or EventID=1002) and TimeCreated[timediff(@SystemTime) <= $ms]]]"
+            val xml = runCatching {
+                val p = ProcessBuilder("wevtutil", "qe", "Application", "/q:$q", "/c:10", "/rd:true", "/f:xml").redirectErrorStream(true).start()
+                p.inputStream.bufferedReader(Charsets.UTF_8).readText().also { p.waitFor(10, java.util.concurrent.TimeUnit.SECONDS) }
+            }.getOrNull() ?: return@Thread
+            windowsEvents(xml).forEach { line(it) }
+        }, "windows-events").apply { isDaemon = true; start() }
+    }
     private fun reports() = logs.listFiles { f -> f.name.startsWith("crash-") }.orEmpty().sortedBy { it.lastModified() }
     /** A crash report's own one line: what went wrong, and in what. */
     private fun problem(text: String) = text.lineSequence().filter { it.startsWith("# ") && (it.contains("EXCEPTION") || it.contains("Problematic frame", true) || it.startsWith("# C ") || it.startsWith("# j ") || it.startsWith("# Out of Memory", true) || it.contains("native memory", true)) }
@@ -108,5 +126,27 @@ class DesktopLog(dir: File, private val version: String) {
         // A crash report's first part says what happened; its rest is the machine's state.
         const val REPORT_LINES = 120
         val FAULT = Regex("Exception|Error|FATAL|SEVERE|OutOfMemory|StackOverflow")
+        private val EVENT = Regex("<Event[ >].*?</Event>", RegexOption.DOT_MATCHES_ALL)
+        private val DATA = Regex("<Data(?:\\s[^>]*)?(?:/>|>([^<]*)</Data>)")
+
+        /**
+         * Windows' events (wevtutil's XML, newest first) of StreamLah's crashes and hangs, a line each. Their values are read by
+         * place, as Windows' words around them are in the computer's language: a crash's module is the 4th, its code the 7th.
+         */
+        fun windowsEvents(xml: String): List<String> = EVENT.findAll(xml).mapNotNull { m ->
+            val e = m.value
+            val id = Regex("<EventID[^>]*>(\\d+)</EventID>").find(e)?.groupValues?.get(1)
+            val at = Regex("SystemTime=['\"]([^'\"]+)['\"]").find(e)?.groupValues?.get(1)?.substringBefore('.')?.let { "$it UTC" } ?: "?"
+            val d = DATA.findAll(e).map { unxml(it.groupValues[1]) }.toList()
+            val app = d.getOrNull(0).orEmpty()
+            if (!app.contains("streamlah", true)) return@mapNotNull null
+            when (id) {
+                "1000" -> "Windows: $app ${d.getOrNull(1).orEmpty()} crashed, $at, in ${d.getOrNull(3)} ${d.getOrNull(4).orEmpty()} " +
+                    "(exception ${d.getOrNull(6)}, at ${d.getOrNull(7)}${d.getOrNull(11)?.takeIf { it.isNotBlank() }?.let { ", $it" }.orEmpty()}), process ${d.getOrNull(8)?.removePrefix("0x")?.toLongOrNull(16) ?: d.getOrNull(8)}, from ${d.getOrNull(10)}"
+                "1002" -> "Windows: $app ${d.getOrNull(1).orEmpty()} stopped answering and was ended, $at"
+                else -> null
+            }
+        }.toList()
+        private fun unxml(s: String) = s.replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"").replace("&apos;", "'").replace("&amp;", "&")
     }
 }

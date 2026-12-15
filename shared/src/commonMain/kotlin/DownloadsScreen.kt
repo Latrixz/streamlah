@@ -58,7 +58,9 @@ fun sizeName(s: Int) = if (s == 0) tr("The best there is") else "${s}p"
  */
 @Immutable class DownloadAsk(val t: Title, val choices: List<Pair<String, List<Episode>>>, val chosen: Int, val film: Boolean, val art: String?, val reading: Boolean, /** Said under the choices: how to download just one. */ val hint: String? = null, /** Some of it is downloaded already: a way to it. */ val seeKept: Boolean = false,
     /** All there are to choose from one by one (Choose…), where there are several. */ val pool: List<Episode> = emptyList(),
-    /** How large one comes to at each size, and the room left, where they are known already rather than found out (a test's). */ val known: Map<Int, Long>? = null, val knownFree: Long? = null)
+    /** How large one comes to at each size, and the room left, where they are known already rather than found out (a test's). */ val known: Map<Int, Long>? = null, val knownFree: Long? = null,
+    /** The stream each size would be downloaded from, where known already (a test's). */ val knownFrom: Map<Int, Stream>? = null,
+    /** The subtitles' languages inside its video, where known already (a test's): its source then has none apart. */ val knownInside: List<String>? = null)
 
 /** Asks which, how large, and whether it fits, and begins. */
 fun askDownload(store: Store, nav: Nav, t: Title, choices: List<Pair<String, List<Episode>>>, film: Boolean, art: String?, reading: Boolean, chosen: Int = 0, hint: String? = null, seeKept: Boolean = false, pool: List<Episode> = emptyList()) {
@@ -107,7 +109,18 @@ fun BoxScope.DownloadPanel(a: DownloadAsk, nav: Nav, slide: Modifier) {
     fun close() { if (nav.downloadAsk === a) { nav.downloadAsk = null; nav.closedSheet++ } }
     // Choosing them one by one, in the panel's place: Back goes back to it.
     var picking by remember { mutableStateOf(false) }
-    store.platform.BackHandler(nav.downloadAsk === a && nav.sheet == null) { if (picking) picking = false else close() }
+    // The subtitles' languages, chosen in the panel's place too.
+    var choosingSubs by remember { mutableStateOf(false) }
+    var langs by remember { mutableStateOf(downloadLangs(store.prefs)) }
+    var translate by remember { mutableStateOf(store.prefs.downloadTranslate) }
+    var translateFrom by remember { mutableStateOf(store.prefs.downloadTranslateFrom) }
+    // Those its source has for the first one, by language, once its streams are found.
+    var offered by remember { mutableStateOf<List<String>?>(a.knownInside?.let { emptyList() }) }
+    // Those inside the video it would download (a Matroska file's tracks, read from its first bytes): none known where it can't be told.
+    var inVideo by remember { mutableStateOf<List<String>?>(if (a.reading) emptyList() else a.knownInside) }
+    // Those its source has, apart or in its video; null until both are known.
+    val has = offered?.let { o -> inVideo?.let { (o + it).distinct() } }
+    store.platform.BackHandler(nav.downloadAsk === a && nav.sheet == null) { if (picking) picking = false else if (choosingSubs) choosingSubs = false else close() }
     var pick by remember { mutableIntStateOf(a.chosen) }
     // Fewer than the choice holds, to fit.
     var most by remember { mutableStateOf<Int?>(null) }
@@ -117,20 +130,44 @@ fun BoxScope.DownloadPanel(a: DownloadAsk, nav: Nav, slide: Modifier) {
     var wanted by remember { mutableIntStateOf(store.prefs.downloadSize.takeIf { it in sizes } ?: 0) }
     // How large one comes to at each size (the first one's), or a chapter; found out meanwhile.
     val each = remember { mutableStateMapOf<Int, Long>() }
+    // The stream each size would be downloaded from, as [Downloads] picks it.
+    val from = remember { mutableStateMapOf<Int, Stream>() }
+    // Which file each size leads to is known (or can't be): until then no rows, rather than four that become two.
+    var sorted by remember { mutableStateOf(a.reading) }
+    // The sizes given a row: one that leads to the file the size above it does is that row's (a source of 2160p alone has one
+    // row, or two where a smaller file of it is there), and is shown chosen with it. A list of streams (HLS) has its sizes
+    // inside it, the size choosing among them: each keeps its row.
+    val rows = sizes.filterIndexed { i, s -> i == 0 || from[s].let { it == null || it.type == "M3U8" || it.url != from[sizes[i - 1]]?.url || it.name != from[sizes[i - 1]]?.name } }
+    fun rowOf(s: Int) = rows.lastOrNull { sizes.indexOf(it) <= sizes.indexOf(s) } ?: s
+    // A size that would download one of a higher quality than itself says which (a source of 2160p and 1440p alone: 1080p is 1440p).
+    fun rowName(s: Int) = from[s]?.takeIf { it.type != "M3U8" }?.quality?.takeIf { s > 0 && it > s }?.let { "${it}p" } ?: sizeName(s)
+    // Of a source's files of one quality, the smallest or the largest: asked only where a quality has files of different sizes.
+    var larger by remember { mutableStateOf(store.prefs.downloadLarger) }
+    var sizesDiffer by remember { mutableStateOf(false) }
+    fun differ(l: List<Stream>) = l.filter { !it.torrent && it.type != "M3U8" }.groupBy { it.quality }.values.any { g -> g.mapNotNull { gigabytesIn(it.name) }.distinct().size > 1 }
     var measured by remember { mutableStateOf(false) }
     val first = a.choices[a.chosen].second[0]
-    val found = remember { if (a.reading) null else store.scope.async { try { store.linksSoon(a.t, first.data).links } catch (e: CancellationException) { throw e } catch (_: Throwable) { emptyList() } } }
-    LaunchedEffect(Unit) {
-        a.known?.let { each.putAll(it); measured = true; return@LaunchedEffect }
+    val found = remember { if (a.reading) null else store.scope.async { try { store.linksSoon(a.t, first.data).also { got -> offered = got.subtitles.mapNotNull { spokenIn(it.lang) }.distinct() }.links } catch (e: CancellationException) { throw e } catch (_: Throwable) { offered = emptyList(); emptyList() } } }
+    LaunchedEffect(larger) {
+        a.known?.let { each.putAll(it); a.knownFrom?.let { f -> from.putAll(f); sizesDiffer = differ(f.values.toList()) }; sorted = true; measured = true; return@LaunchedEffect }
+        if (!a.reading) { sorted = false; measured = false; from.clear(); each.clear() }
         try {
             if (a.reading) withTimeoutOrNull(40_000) { store.chapterBytes(a.t, first) }?.takeIf { it > 0 }?.let { each[0] = it }
             else {
                 val able = found!!.await().filter { it.type != "DASH" && (if (it.torrent) store.torrents.saveable(it) else it.url.startsWith("http")) }
                 // The stream each size would be downloaded from (as [Downloads] picks it), at that size.
-                kotlinx.coroutines.coroutineScope { for (s in sizes) launch { ranked(able, s, sound = soundsOf(store.prefs)).firstOrNull()?.let { store.streamBytes(it, s) }?.takeIf { it > 0 }?.let { each[s] = it } } }
+                sizesDiffer = differ(able)
+                for (s in sizes) ranked(able, s, sound = soundsOf(store.prefs), files = if (larger) 1 else -1).firstOrNull()?.let { from[s] = it }
+                sorted = true
+                kotlinx.coroutines.coroutineScope { for (s in sizes) from[s]?.let { f -> launch { store.streamBytes(f, s).takeIf { it > 0 }?.let { each[s] = it } } } }
             }
         } catch (e: CancellationException) { throw e } catch (_: Throwable) {}
-        measured = true
+        sorted = true; measured = true
+    }
+    LaunchedEffect(Unit) {
+        if (a.reading || a.knownInside != null) return@LaunchedEffect
+        val s = try { ranked(found!!.await().filter { it.type == "VIDEO" && !it.torrent && it.url.startsWith("http") }, wanted, sound = soundsOf(store.prefs), files = if (larger) 1 else -1).firstOrNull() } catch (e: CancellationException) { throw e } catch (_: Throwable) { null }
+        inVideo = if (s == null) emptyList() else try { withTimeoutOrNull(20_000) { store.platform.streamHead(s, 2_000_000) }?.let(::mkvSubtitles).orEmpty() } catch (e: CancellationException) { throw e } catch (_: Throwable) { emptyList() }
     }
     var choosing by remember { mutableStateOf(false) }
     DisposableEffect(Unit) { onDispose { if (!choosing) found?.cancel() } }
@@ -148,13 +185,18 @@ fun BoxScope.DownloadPanel(a: DownloadAsk, nav: Nav, slide: Modifier) {
     val go = remember { FocusRequester() }
     LaunchedEffect(Unit) { go.take() }
     fun begin() {
-        if (!a.reading) store.setPrefs { it.copy(downloadSize = wanted) }
+        if (!a.reading) store.setPrefs { it.copy(downloadSize = wanted, downloadLarger = larger) }
         if (list.isEmpty()) return
-        store.downloads.add(a.t, list, a.film, a.art, if (a.reading) 0 else wanted)
+        store.downloads.add(a.t, list, a.film, a.art, if (a.reading) 0 else wanted, langs = if (a.reading) null else langs, translate = translate, larger = larger, translateFrom = translateFrom)
         close()
     }
     Drawer(::close, slide, 420.dp, .85f, fit = true, modifier = Modifier.padding(bottom = 24.dp), arrangement = Arrangement.spacedBy(10.dp)) {
         if (picking) EpisodePicker(a.pool, custom.orEmpty(), a.reading, { e -> all.of(a.t, e.data) != null }, { e -> store.marks(a.t)[e.id] == 1f }, { custom = it }) { picking = false }
+        else if (choosingSubs) SubtitleChooser(nav, langs, has, inVideo.orEmpty(), sourceName(store, a.t), translate, translateFrom, { langs = it }, { translate = !translate }, { translateFrom = it }) {
+            // Remembered for the next download on this device; as the person's own language says while it is that and English.
+            store.setPrefs { p -> p.copy(downloadSubs = langs.takeIf { it != downloadLangs(p.copy(downloadSubs = null)) }, downloadTranslate = translate, downloadTranslateFrom = translateFrom) }
+            choosingSubs = false
+        }
         else {
         Row(Modifier.padding(horizontal = 24.dp), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
             Poster(a.t, 42.dp, 62.dp, radius = 8.dp)
@@ -191,8 +233,8 @@ fun BoxScope.DownloadPanel(a: DownloadAsk, nav: Nav, slide: Modifier) {
                     Txt(tr("There isn't room for all of it"), type.label.copy(color = Ink.chili))
                     Txt(tr("It would stop partway. Any of these makes it fit:"), type.small, maxLines = 3)
                 }
-                if (!a.reading) sizes.drop(sizes.indexOf(wanted) + 1).firstOrNull { s -> need(s)?.let { it <= room } == true }?.let { s ->
-                    Fix(tr("At {1} instead", sizeName(s)), tr("About {1}", sizeText(need(s)!!))) { wanted = s }
+                if (!a.reading) rows.drop(rows.indexOf(rowOf(wanted)) + 1).firstOrNull { s -> need(s)?.let { it <= room } == true }?.let { s ->
+                    Fix(tr("At {1} instead", rowName(s)), tr("About {1}", sizeText(need(s)!!))) { wanted = s }
                 }
                 val one = each[key]
                 if (one != null && one > 0 && list.size > 1) (room / one).toInt().coerceAtMost(list.size - 1).takeIf { it >= 1 }?.let { k ->
@@ -206,15 +248,17 @@ fun BoxScope.DownloadPanel(a: DownloadAsk, nav: Nav, slide: Modifier) {
             val qualityPart = @Composable {
             if (!a.reading) {
                 Txt(tr("Quality"), type.small.copy(fontWeight = FontWeight.Bold), Modifier.padding(top = 4.dp))
+                if (sizesDiffer) SlidingChoice(listOf(tr("Smaller file"), tr("Larger file")), if (larger) 1 else 0, Modifier.fillMaxWidth(), fill = true) { larger = it == 1 }
                 Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(Ink.raised, RoundedCornerShape(14.dp))) {
-                    sizes.forEachIndexed { n, s ->
-                        val set = s == wanted
-                        val edge = RoundedCornerShape(if (n == 0) 14.dp else 0.dp, if (n == 0) 14.dp else 0.dp, if (n == sizes.lastIndex) 14.dp else 0.dp, if (n == sizes.lastIndex) 14.dp else 0.dp)
+                    if (!sorted) Txt(tr("Finding out how large it is"), type.small, Modifier.padding(horizontal = 16.dp, vertical = 15.dp))
+                    else rows.forEachIndexed { n, s ->
+                        val set = s == rowOf(wanted)
+                        val edge = RoundedCornerShape(if (n == 0) 14.dp else 0.dp, if (n == 0) 14.dp else 0.dp, if (n == rows.lastIndex) 14.dp else 0.dp, if (n == rows.lastIndex) 14.dp else 0.dp)
                         Row(Modifier.fillMaxWidth().pressable(0.dp, inside = edge) { wanted = s }.background(if (set) Ink.pandan.copy(alpha = if (Ink.light) .12f else .08f) else Color.Transparent)
                             .then(if (n > 0) Modifier.drawBehind { drawRect(Ink.panel, Offset.Zero, Size(size.width, 1.dp.toPx())) } else Modifier).padding(horizontal = 16.dp, vertical = 13.dp),
                             Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
                             Box(Modifier.size(20.dp).then(if (set) Modifier.background(Ink.pandan, CircleShape) else Modifier.border(2.dp, Ink.mute.copy(alpha = .6f), CircleShape)), Alignment.Center) { if (set) Icon(Icons.check, 12.dp, Ink.on) }
-                            Txt(sizeName(s), type.label.copy(fontWeight = if (set) FontWeight.Bold else FontWeight.Medium), Modifier.weight(1f), 2)
+                            Txt(rowName(s), type.label.copy(fontWeight = if (set) FontWeight.Bold else FontWeight.Medium), Modifier.weight(1f), 2)
                             each[s]?.let { Txt(if (list.size > 1) tr("About {1} each", sizeText(it)) else tr("About {1}", sizeText(it)), type.small, maxLines = 2) }
                         }
                     }
@@ -222,6 +266,7 @@ fun BoxScope.DownloadPanel(a: DownloadAsk, nav: Nav, slide: Modifier) {
             }
             }
             if (short) { roomPart(); qualityPart() } else { qualityPart(); roomPart() }
+            if (!a.reading) SubtitleLine(langs, has, sourceName(store, a.t)) { choosingSubs = true }
             // Over mobile data or not, where this device has it.
             if (store.platform.hasMobile) Row(Modifier.fillMaxWidth().pressable(14.dp) { store.setPrefs { it.copy(downloadWifi = !it.downloadWifi) } }.padding(vertical = 6.dp), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
                 Txt(tr("Only over Wi-Fi"), type.label, Modifier.weight(1f))
@@ -296,6 +341,105 @@ private fun Fix(name: String, note: String, onClick: () -> Unit) {
     }
 }
 
+/** A source's name, as its subtitles are said to be from it. */
+fun sourceName(store: Store, t: Title) = store.source(t.source)?.name ?: t.source.substringAfter('/')
+
+/** The subtitles a download keeps, in one line that opens where they are chosen. */
+@Composable
+private fun SubtitleLine(langs: List<String>, offered: List<String>?, source: String, onClick: () -> Unit) {
+    val type = LocalType.current
+    Row(Modifier.fillMaxWidth().pressable(14.dp, onClick = onClick).background(Ink.raised, RoundedCornerShape(14.dp)).padding(horizontal = 14.dp, vertical = 12.dp), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
+        Icon(Icons.captions, 20.dp, Ink.mute)
+        Column(Modifier.weight(1f)) {
+            Txt(if (langs.isEmpty()) tr("No subtitles") else tr("Subtitles: {1}", langs.joinToString(", ") { tr(it) }), type.label, maxLines = 2)
+            // What the source has, by name (those inside its video too), then those it hasn't, looked for online.
+            val missing = offered?.let { o -> langs.filter { it !in o } }.orEmpty()
+            val notes = when {
+                langs.isEmpty() -> emptyList()
+                offered == null -> listOf(tr("Finding which this source has"))
+                offered.isEmpty() -> listOf(tr("{1} has none: looked for online", source))
+                else -> listOfNotNull(tr("{1} has: {2}", source, offered.joinToString(", ") { tr(it) }), missing.takeIf { it.isNotEmpty() }?.let { m -> tr("Looked for online: {1}", m.joinToString(", ") { tr(it) }) })
+            }
+            notes.forEach { Txt(it, type.small, Modifier.padding(top = 2.dp), 2) }
+        }
+        Icon(Icons.forward, 16.dp, Ink.mute)
+    }
+}
+
+/**
+ * The subtitles' languages to keep, in the download panel's place. First what will be downloaded, each saying where it comes from
+ * (its source, inside its video, or looked for online and else translated); then, where one isn't its source's, translating those
+ * not found and what from; then the source's others to add, and any other language.
+ */
+@Composable
+private fun ColumnScope.SubtitleChooser(nav: Nav, langs: List<String>, offered: List<String>?, inVideo: List<String>, source: String, translate: Boolean, from: String?, change: (List<String>) -> Unit, flip: () -> Unit, pickFrom: (String) -> Unit, done: () -> Unit) {
+    val store = LocalStore.current; val type = LocalType.current
+    val first = remember { FocusRequester() }
+    LaunchedEffect(Unit) { first.take() }
+    val has = offered.orEmpty()
+    val missing = if (offered == null) emptyList() else langs.filter { it !in has }
+    val base = translateBase(has, from)
+    fun said(l: String) = tr(l)
+    Row(Modifier.padding(horizontal = 24.dp), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
+        Box(Modifier.size(36.dp).pressable(18.dp) { done() }.background(Ink.raised, CircleShape), Alignment.Center) { Icon(Icons.back, 16.dp, Ink.ivory) }
+        Txt(tr("Subtitles"), type.title.copy(fontSize = 20.sp, lineHeight = 25.sp))
+    }
+    Margins(40.dp, 40.dp) { val scroll = rememberScrollState(); Column(Modifier.weight(1f, fill = false).fillMaxWidth().verticalScroll(scroll).padding(horizontal = 24.dp, vertical = RING), Arrangement.spacedBy(10.dp)) {
+        Txt(tr("Downloaded with it"), type.small.copy(fontWeight = FontWeight.Bold))
+        Column(Modifier.fillMaxWidth().focusGroup(), Arrangement.spacedBy(6.dp)) {
+            if (langs.isEmpty()) Pick(tr("No subtitles"), false, opens = false, modifier = Modifier.focusRequester(first)) {}
+            langs.forEachIndexed { i, l ->
+                val note = when {
+                    offered == null -> tr("Finding which this source has")
+                    l in inVideo -> tr("Inside its video")
+                    l in has -> tr("From {1}", source)
+                    translate && base != null -> tr("Looked for online, else translated from {1}", said(base))
+                    translate -> tr("Looked for online, else translated from one found")
+                    else -> tr("Looked for online")
+                }
+                Pick(said(l), false, note = note, noteLines = 4, icon = Icons.close, lead = { LangCode(l, if (l in missing) Hue.amber else Ink.pandan) }, modifier = if (i == 0) Modifier.focusRequester(first) else Modifier) { change(langs - l) }
+            }
+            // The one translated from, kept though not chosen.
+            if (translate && missing.isNotEmpty() && base != null && base !in langs)
+                Pick(said(base), false, note = if (base in inVideo) tr("Inside its video, kept to translate from") else tr("From {1}, kept to translate from", source), opens = false, lead = { LangCode(base, Ink.mute) }) {}
+        }
+        // Translating, only where one may not be found.
+        if (missing.any { translateCode(it) != null }) {
+            Row(Modifier.fillMaxWidth().pressable(14.dp, onClick = flip).background(Hue.blue.copy(alpha = if (translate) .1f else .04f), RoundedCornerShape(14.dp)).border(1.dp, Hue.blue.copy(alpha = if (translate) .3f else .15f), RoundedCornerShape(14.dp)).padding(horizontal = 14.dp, vertical = 12.dp), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
+                Icon(Icons.translate, 20.dp, Hue.blue)
+                Column(Modifier.weight(1f)) {
+                    Txt(tr("Translate those not found online"), type.label, maxLines = 2)
+                    Txt(if (base != null) tr("From {1}, with {2}", said(base), translatorName(store)) else tr("From one found online, with {1}", translatorName(store)), type.small, Modifier.padding(top = 2.dp), 2)
+                }
+                Toggle(translate)
+            }
+            // What from: the source's languages; the one chosen, English and a few, the rest in a list.
+            if (translate && base != null && has.size > 1) FlowRow(Modifier.focusGroup(), Arrangement.spacedBy(8.dp), Arrangement.spacedBy(8.dp), itemVerticalAlignment = Alignment.CenterVertically) {
+                Txt(tr("Translate from"), type.small.copy(fontWeight = FontWeight.Bold))
+                val few = (listOf(base) + listOfNotNull("English".takeIf { it in has }) + has.sortedBy { tr(it) }).distinct().take(3)
+                for (l in few) Chip(said(l), l == base) { pickFrom(l) }
+                if (has.size > few.size) Chip(tr("More…"), false) {
+                    nav.sheet = Sheet(tr("Translate from"), null, has.filter { it !in few }.sortedBy { tr(it) }.map { l -> said(l) to { pickFrom(l) } })
+                }
+            }
+        }
+        val more = has.filter { it !in langs }.sortedBy { tr(it) }
+        if (more.isNotEmpty()) {
+            Txt(tr("Also in {1}", source), type.small.copy(fontWeight = FontWeight.Bold), Modifier.padding(top = 4.dp))
+            FlowRow(Modifier.focusGroup(), Arrangement.spacedBy(8.dp), Arrangement.spacedBy(8.dp)) {
+                for (l in more) Chip(said(l), false, icon = Icons.plus) { change(langs + l) }
+            }
+        } else if (offered != null && offered.isEmpty()) Txt(tr("{1} has no subtitles of its own.", source), type.small, Modifier.padding(top = 4.dp), 2)
+        FlowRow(Modifier.focusGroup(), Arrangement.spacedBy(8.dp), Arrangement.spacedBy(8.dp)) {
+            Chip(tr("Another language…"), false) {
+                nav.sheet = Sheet(tr("Another language"), null, languagesOf.keys.filter { it !in langs && it !in has }.sortedBy { tr(it) }.map { l -> tr(l) to { change(langs + l) } })
+            }
+            if (langs.isNotEmpty()) Chip(tr("None"), false) { change(emptyList()) }
+        }
+    } }
+    Button(tr("Done"), null, Look.Primary, Modifier.padding(horizontal = 24.dp).fillMaxWidth()) { done() }
+}
+
 /** Shows [sheet] and does [work] while it is open; closed, [work] is stopped and [after] done. */
 private fun whileShown(nav: Nav, scope: CoroutineScope, sheet: Sheet, after: () -> Unit = {}, work: suspend CoroutineScope.() -> Unit) {
     nav.sheet = sheet
@@ -324,6 +468,7 @@ fun downloadSheet(store: Store, nav: Nav, d: Download) {
     val all = store.downloads
     nav.sheet = Sheet(if (d.film) d.title.name else d.label, d.title.name.takeIf { !d.film }, listOfNotNull(
         if (d.state == Saved2.Done) tr("Play") to { all.play(d)?.let { nav.push(it) } } else null,
+        if (d.state == Saved2.Done && !d.manga && d.song == null) tr("Subtitles") to { nav.push(Screen.DownloadSubtitles(d.id)) } else null,
         if (d.state == Saved2.Running || d.state == Saved2.Waiting) tr("Pause") to { all.pause(d.id) } else null,
         if (d.state == Saved2.Paused) tr("Go on") to { all.resume(d.id) } else null,
         if (d.state == Saved2.Failed) tr("Try again") to { all.resume(d.id) } else null,
@@ -513,6 +658,8 @@ fun DownloadRow(d: Download, named: Boolean, nav: Nav, modifier: Modifier = Modi
                 Txt(said(d), type.small.copy(color = if (d.state == Saved2.Failed) Ink.chili else Ink.mute), Modifier.weight(1f), 2)
                 paceText(all, d)?.let { Txt(it, type.small, maxLines = 2) }
             }
+            // Its subtitles, pressed to see and change them.
+            if (done && !d.manga && d.song == null) TextsLine(d) { onPress(); nav.push(Screen.DownloadSubtitles(d.id)) }
             // Stopped: another stream than the one that stopped it, which is what most often brings it in.
             if (d.state == Saved2.Failed && d.from != null && !d.manga && d.song == null) Chip(tr("Try another stream"), false, Modifier.padding(top = 8.dp).border(1.dp, Ink.line, RoundedCornerShape(18.dp)), icon = Icons.refresh, iconTint = Ink.pandan) { onPress(); all.another(d.id) }
         }
@@ -520,6 +667,35 @@ fun DownloadRow(d: Download, named: Boolean, nav: Nav, modifier: Modifier = Modi
             if (!done) Box(Modifier.pressable(20.dp) { if (d.state == Saved2.Running || d.state == Saved2.Waiting) all.pause(d.id) else all.resume(d.id) }.size(40.dp), Alignment.Center) { Icon(if (d.state == Saved2.Running || d.state == Saved2.Waiting) Icons.pause else Icons.play, 16.dp, Ink.ivory) }
             Box(Modifier.pressable(20.dp) { nav.sheet = Sheet(tr("Remove {1}?", if (d.film) t.name else d.label), null, listOf(tr("Keep it") to {}, tr("Remove it") to { all.remove(listOf(d.id)) })) }.size(40.dp), Alignment.Center) { Icon(Icons.bin, 17.dp, Ink.mute) }
         }
+    }
+}
+
+/** A stream whose subtitles are drawn into its picture, as its name says ("Hardsub"). */
+fun hardSubbed(name: String?) = name != null && Regex("(?i)hard\\W?subs?\\b|hardcoded").containsMatchIn(name)
+
+/** What subtitles a downloaded one has, in a line that opens them; none, in amber. */
+@Composable
+private fun TextsLine(d: Download, onClick: () -> Unit) {
+    val type = LocalType.current; val store = LocalStore.current
+    // Those chosen (a language kept only to translate from isn't said), else all it has.
+    val names = (d.texts.map { it.lang } + d.inside.orEmpty()).distinct().let { all -> d.langs?.let { c -> all.filter { it in c }.ifEmpty { all } } ?: all }
+    val burnt = names.isEmpty() && hardSubbed(d.from)
+    val doing = store.downloads.translating[d.id]
+    // What couldn't be had, and what is being made: in amber after them.
+    val short = d.missing.filter { it !in names && it != doing?.first }
+    val hue = if (names.isEmpty() && !burnt) Hue.amber else Ink.ivory
+    if (names.isNotEmpty() && (short.isNotEmpty() || doing != null)) Row(Modifier.padding(top = 8.dp).pressable(9.dp, onClick = onClick).background(Ink.ivory.copy(alpha = .08f), RoundedCornerShape(9.dp)).padding(horizontal = 9.dp, vertical = 5.dp), Arrangement.spacedBy(7.dp), Alignment.CenterVertically) {
+        Icon(Icons.captions, 15.dp, Ink.ivory)
+        Txt(androidx.compose.ui.text.buildAnnotatedString {
+            append(names.joinToString("  ·  ") { tr(it) })
+            pushStyle(androidx.compose.ui.text.SpanStyle(color = Hue.amber)); run {
+                for (l in short) append("  ·  " + tr("{1} not found", tr(l)))
+                doing?.let { (l, p) -> append("  ·  " + tr("{1}: translating, {2}%", tr(l), (p * 100).toInt())) }
+            }; pop()
+        }, type.small.copy(color = Ink.ivory), maxLines = 1)
+    } else Row(Modifier.padding(top = 8.dp).pressable(9.dp, onClick = onClick).background(hue.copy(alpha = if (hue == Ink.ivory) .08f else .14f), RoundedCornerShape(9.dp)).padding(horizontal = 9.dp, vertical = 5.dp), Arrangement.spacedBy(7.dp), Alignment.CenterVertically) {
+        Icon(Icons.captions, 15.dp, hue)
+        Txt(when { names.isNotEmpty() -> names.joinToString("  ·  ") { tr(it) }; burnt -> tr("Subtitles in the picture"); else -> tr("No subtitles") }, type.small.copy(color = hue), maxLines = 1)
     }
 }
 

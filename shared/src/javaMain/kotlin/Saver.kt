@@ -39,6 +39,17 @@ internal class Saver(http: OkHttpClient, private val hook: (String) -> Intercept
             } }
         }
     }
+    /** Its first [most] bytes at most (a video's head, to see what is in it), asked for briefly; null where it can't be had. A server that sends all of it is read no further. */
+    suspend fun head(url: String, headers: Map<String, String>, most: Int): ByteArray? = try {
+        val c = withContext(Dispatchers.IO) { clientFor(url) }.newBuilder().callTimeout(15, java.util.concurrent.TimeUnit.SECONDS).build()
+        runInterruptible(Dispatchers.IO) { ask(c, url.toHttpUrl(), headers, 0, most.toLong()).use { r ->
+            if (!r.isSuccessful) null else {
+                val from = r.body.source(); val got = okio.Buffer()
+                while (got.size < most) { if (from.read(got, minOf(65_536L, most - got.size)) < 0) break }
+                got.readByteArray()
+            }
+        } }
+    } catch (e: CancellationException) { throw e } catch (_: Throwable) { null }
     private fun ask(c: OkHttpClient, url: HttpUrl, headers: Map<String, String>, from: Long = 0, length: Long = -1): Response {
         val r = Request.Builder().url(url); headers.forEach { (k, v) -> if (!k.equals("range", true)) r.header(k, v) }
         if (length >= 0) r.header("Range", "bytes=$from-${from + length - 1}") else if (from > 0) r.header("Range", "bytes=$from-")
@@ -174,4 +185,9 @@ internal fun joinKept(dir: File, name: String): File? {
         for (f in dir.listFiles().orEmpty()) if (f.isFile && (f.extension == "m3u8" || f.name == "plan" || pieceName.matches(f.name))) f.delete()
         out
     } catch (e: Exception) { part.delete(); null }
+}
+
+/** [use] given the file at [path] to read where it asks, off the main thread; null where it isn't there or can't be read. */
+suspend fun <T> fileAt(path: String, use: (ReadAt) -> T): T? = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+    runCatching { java.io.RandomAccessFile(path, "r").use { r -> use(object : ReadAt { override val size = r.length(); override fun read(at: Long, into: ByteArray, n: Int): Int { r.seek(at); return r.read(into, 0, n).coerceAtLeast(0) } }) } }.getOrNull()
 }

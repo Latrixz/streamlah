@@ -69,8 +69,17 @@ fun readTwice(l: PageLine, had: List<PageLine>): Boolean {
     return had.any { cx >= it.x && cx <= it.x + it.w && cy >= it.y && cy <= it.y + it.h }
 }
 
+/** What can be translated into: the app's languages, and a few more that the app isn't in (Bengali, as someone asked), by their own names. */
+val translateLanguages: Map<String, String> = appLanguages + linkedMapOf("bn" to "বাংলা")
+
+/** A source's language ([from], "zh-hant") is the one translated into ([to], an app language's code, "zh-Hant"). */
+internal fun sameLanguage(from: String?, to: String): Boolean {
+    val f = from?.lowercase() ?: return false
+    return googleFrom(f) == googleCode(to) || (to != "zh" && f.substringBefore('-').substringBefore('_') == to.lowercase())
+}
+
 /** The language translated into: the one chosen, else the app's. */
-fun translateTarget(p: Prefs) = p.translateTo.takeIf { it in appLanguages } ?: Lang.code
+fun translateTarget(p: Prefs) = p.translateTo.takeIf { it in translateLanguages } ?: Lang.code
 
 /** An app language's code as Google's translator knows it. */
 internal fun googleCode(lang: String) = when (lang) { "zh" -> "zh-CN"; "zh-Hant" -> "zh-TW"; "fil" -> "tl"; else -> lang }
@@ -193,7 +202,7 @@ suspend fun translateAll(platform: Platform, texts: List<String>, to: String, fr
 }
 
 /** Which translates now, as translations are told apart by it: "" Google, else the person's own AI and model. */
-fun translatorMark() = ownAi()?.let { ".ai" + md5(it.address + "|" + it.model).take(6) } ?: ""
+fun translatorMark() = ownAi()?.let { ".ai" + md5(it.address + "|" + it.model).take(6) + it.style.key + (if (it.told.isBlank()) "" else "." + md5(it.told).take(6)) } ?: ""
 
 /** Chapters translated, by chapter, language and translator: going back to one doesn't ask again. */
 private val chapters = LinkedHashMap<String, List<Passage>>()
@@ -240,24 +249,24 @@ suspend fun translateChapter(platform: Platform, key: String, text: List<Passage
 private val lettering = Semaphore(2)
 private val pageLocks = HashMap<String, Mutex>()
 
-/** The translated picture of a page, beside it. */
-internal fun translatedFile(file: String, to: String) = "$file.$to${translatorMark()}.tr.jpg"
+/** The translated picture of a page, beside it; one read [online] by Google Lens apart, as its words may differ. */
+internal fun translatedFile(file: String, to: String, online: Boolean = false) = "$file.$to${if (online) ".lens" else ""}${translatorMark()}.tr.jpg"
 
 /**
- * [file] (a manga page's picture) with its words read here, translated into [to] and lettered over it: the new
- * picture's path; [file] itself where it has no words; null where it couldn't be done (this device can't read words
- * off pictures, or there is no connection).
+ * [file] (a manga page's picture) with its words read here, or [online] by Google Lens ([lensWords]), translated into
+ * [to] and lettered over it: the new picture's path; [file] itself where it has no words; null where it couldn't be
+ * done (this device can't read words off pictures, or there is no connection).
  */
-suspend fun translatePage(platform: Platform, file: String, to: String, from: String?): String? {
-    val out = translatedFile(file, to)
+suspend fun translatePage(platform: Platform, file: String, to: String, from: String?, online: Boolean = false): String? {
+    val out = translatedFile(file, to, online)
     val lock = pageLocks.getOrPut(out) { Mutex() }
     return try {
         lock.withLock {
             if (pageDims(out) != null) return@withLock out
             lettering.withPermit {
-                val across = withContext(Dispatchers.Default) { platform.pageWords(file, from) } ?: return@withPermit null
-                // Written down the page (Japanese, traditional Chinese): its columns read as lines, in their place.
-                val words = if (!writtenDown(from)) across else withContext(Dispatchers.Default) {
+                val across = withContext(Dispatchers.Default) { if (online) lensWords(platform, file, from) else platform.pageWords(file, from) } ?: return@withPermit null
+                // Written down the page (Japanese, traditional Chinese): its columns read as lines, in their place. Lens reads them so itself.
+                val words = if (online || !writtenDown(from)) across else withContext(Dispatchers.Default) {
                     runCatching { withVertical(platform, file, from, across) { platform.pageWords(it, from) } }.getOrDefault(across)
                 }
                 if (words.isEmpty()) return@withPermit file

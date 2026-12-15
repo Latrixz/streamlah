@@ -29,6 +29,8 @@ interface MpvCore {
     fun end()
     /** The hardware decoding whose pictures it takes as they are. */
     val hwdec: String get() = "auto-copy"
+    /** Where mpv draws the pictures itself (an iPhone's graphics chip): this GLSL over them as they are drawn ([EffectShader.mpv]), or none. Where Skia draws them, [MpvPicture] does instead. */
+    fun shader(glsl: String?) {}
 }
 /** What the player asks of where it runs. */
 interface MpvHost {
@@ -288,6 +290,7 @@ class MpvVideo(private val host: MpvHost, private val mpv: MpvCore?, private val
         val real = inside.filter { (it.str("title") ?: language(it.str("lang"))) !in given }
         val names = named(near.map { it.subtitle.lang } + real.map { it.str("title") ?: language(it.str("lang")) } + far.map { it.subtitle.lang }, "Other")
         fun file(o: Own, i: Int) = Track(o.id, names[i], o.subtitle.lang, o.sid != null && o.sid == on)
+        pictureSubs = inside.filter { it.str("codec") in PICTURES }.map { "m" + it.str("id") }.toSet()
         val subs = near.mapIndexed { i, o -> file(o, i) } + real.mapIndexed { i, t -> Track("m" + t.str("id"), names[near.size + i], t.str("lang"), t.str("id") == on, t.str("codec") == "eia_608") } +
             far.mapIndexed { i, o -> file(o, near.size + real.size + i) }
         val audio = sounds.mapIndexed { i, t -> Track(t.str("id")!!, soundNames[i], t.str("lang"), t.str("selected") == "true") }
@@ -317,7 +320,7 @@ class MpvVideo(private val host: MpvHost, private val mpv: MpvCore?, private val
             if (code == 403 || code == 428) { scope.launch { playerHosts += site; if (mine == opened) begin(stream, subtitles, startMs, software, maxHeight, others) }; true } else false
         }
         go {
-            set("pause", if (holding) "yes" else "no"); set("hwdec", if (software) "no" else mpv.hwdec); set("sid", "no"); set("vid", "auto"); set("aid", if (muted && !holding) "no" else "auto"); set("mute", if (holding && muted) "yes" else "no")
+            set("pause", if (holding) "yes" else "no"); set("hwdec", if (software) "no" else mpv.hwdec); set("sid", "no"); set("secondary-sid", "no"); set("vid", "auto"); set("aid", if (muted && !holding) "no" else "auto"); set("mute", if (holding && muted) "yes" else "no")
             set("user-agent", headers.entries.first { it.key.equals("User-Agent", true) }.value)
             set("referrer", headers.entries.firstOrNull { it.key.equals("Referer", true) }?.value ?: "")
             command("change-list", "http-header-fields", "clr", "")
@@ -511,12 +514,21 @@ class MpvVideo(private val host: MpvHost, private val mpv: MpvCore?, private val
     }
     override fun changeSpeed(to: Float) { speed = to; go { set("speed", "$to") } }
     override fun delaySubtitles(ms: Long) = go { set("sub-delay", "${ms / 1000.0}") }
+    /** The font file subtitles are lettered in ([Player.subFont]): its folder is libass's, and its family the one asked for. */
+    @Volatile private var font: SubFont? = null
+    /** The folder libass was given: each time it is given one, it is set up again and reads every font there, so only when it changes. */
+    private var fontsDir: String? = null
+    override fun subFont(f: SubFont?) { font = f }
     override fun look(prefs: Prefs) {
+        val effects = prefs.effects != looks.effects
         looks = prefs
+        val font = font
+        if (effects) { val e = prefs.effects; go { mpv?.shader(if (e.none) null else EffectShader.mpv(e)) } }
         fun colour(t: Tint, solid: Int) = "#" + t.at(solid).toUInt().toString(16).padStart(8, '0')
         go {
             loud()
-            set("sub-font", when (prefs.font) { Letters.Plain -> host.plain; Letters.Serif -> "Georgia"; Letters.Mono -> "Courier New" })
+            if (font != null && font.dir != fontsDir) { fontsDir = font.dir; set("sub-fonts-dir", font.dir) }
+            set("sub-font", font?.family ?: when (prefs.font) { Letters.Serif -> "Georgia"; Letters.Mono -> "Courier New"; else -> host.plain })
             set("sub-font-size", "${40 * prefs.size / 100}"); set("sub-bold", if (prefs.bold) "yes" else "no"); set("sub-color", colour(prefs.text, prefs.textSolid)); set("sub-pos", "${(103 - prefs.raise).coerceIn(0, 100)}"); set("sub-scale", "1")
             set("sub-border-size", if (prefs.edge == Edge.Outline) "${2.6f * prefs.outline / 100}" else "0"); set("sub-border-color", if (prefs.text == Tint.Black) "#FFFFFFFF" else "#FF000000")
             set("sub-shadow-offset", if (prefs.edge == Edge.Shadow) "2" else "0")
@@ -709,6 +721,17 @@ class MpvVideo(private val host: MpvHost, private val mpv: MpvCore?, private val
     }
 
     override fun hideSubtitles(hidden: Boolean) = go { set("sub-visibility", if (hidden) "no" else "yes") }
+
+    /** Subtitles inside the stream that are pictures, by their tracks' ids: not Subtitle 2, which the app draws from their words. */
+    @Volatile private var pictureSubs = emptySet<String>()
+    // mpv keeps a second track on (secondary-sid), unshown: its words read and drawn by the app under the first.
+    override fun canBeSecond(t: Track) = t.id.startsWith("m") && !t.maybe && t.id !in pictureSubs
+    override fun selectSecond(id: String?) = go { set("secondary-sid", id?.removePrefix("m") ?: "no"); set("secondary-sub-visibility", "no") }
+    override suspend fun secondLine(): Cue? = withContext(work) {
+        val text = get("secondary-sub-text")?.trim()?.takeIf { it.isNotEmpty() } ?: return@withContext null
+        val from = get("secondary-sub-start")?.toDoubleOrNull() ?: 0.0
+        Cue((from * 1000).toLong(), ((get("secondary-sub-end")?.toDoubleOrNull() ?: (from + 3)) * 1000).toLong(), text)
+    }
 
     // Hidden or not, mpv says the line on and its times.
     override suspend fun shownLine(): Cue? = withContext(work) {

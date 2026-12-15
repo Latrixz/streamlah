@@ -9,7 +9,7 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.*
 
-enum class Tracker(val label: String, val more: String, val id: String, /** A page of its own to sign in on, instead of a code. */ val page: Boolean) {
+@Serializable enum class Tracker(val label: String, val more: String, val id: String, /** A page of its own to sign in on, instead of a code. */ val page: Boolean) {
     Trakt("Trakt", "Films and series", "trakt", false), Simkl("Simkl", "Films, series and anime", "simkl", false),
     AniList("AniList", "Anime and manga", "anilist", true), Mal("MyAnimeList", "Anime and manga", "mal", true),
     /** It keeps no "watched": a film seen leaves the watchlist, and its watchlist and ratings are read back. */

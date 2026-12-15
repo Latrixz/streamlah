@@ -62,7 +62,7 @@ internal class Web {
             if (!jar.isNullOrEmpty() && headers.none { it.first.equals("cookie", true) }) all["Cookie"] = jar
             // As Nuvio's: a form when a POST doesn't say, JSON for the others.
             if (method != "GET" && method != "HEAD" && headers.none { it.first.equals("content-type", true) }) all["Content-Type"] = if (method == "POST") "application/x-www-form-urlencoded" else "application/json"
-            val b = okio.Buffer(); var code = 0; var got: Map<String, String> = emptyMap(); var most = 8L shl 20
+            val b = okio.Buffer(); var code = 0; var got: Map<String, String> = emptyMap(); var most = 4L shl 20 /* half a computer's: each is copied as text, base64 and JSON, several scrapers at once */
             Net.stream(Net.request(url, all, method, if (method == "GET" || method == "HEAD") null else bytes ?: (body ?: "").encodeToByteArray(), 40.0), { c, h ->
                 code = c; got = h
                 val type = h["content-type"].orEmpty().substringBefore(';').trim().lowercase()

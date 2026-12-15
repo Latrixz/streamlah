@@ -221,7 +221,7 @@ fun PaperPreview(p: Prefs, modifier: Modifier = Modifier) {
  * on one asks: up, down, hide or show.
  */
 @Composable
-fun HomeRowsList(nav: Nav, lines: List<HomeLine>, hidden: (HomeLine) -> Boolean, first: Modifier, save: (List<HomeLine>) -> Unit, flip: (HomeLine) -> Unit) {
+fun HomeRowsList(nav: Nav, lines: List<HomeLine>, hidden: (HomeLine) -> Boolean, first: Modifier, off: (HomeLine) -> Boolean = { false }, save: (List<HomeLine>) -> Unit, flip: (HomeLine) -> Unit) {
     val type = LocalType.current; val store = LocalStore.current
     val haptic = androidx.compose.ui.platform.LocalHapticFeedback.current // A row picked up felt, held or by its handle, as a held poster is.
     var order by remember(lines) { mutableStateOf(lines) }
@@ -241,7 +241,8 @@ fun HomeRowsList(nav: Nav, lines: List<HomeLine>, hidden: (HomeLine) -> Boolean,
     @Composable fun label(l: HomeLine) = when (l) { is HomeLine.Part -> l.part.label; is HomeLine.Friend -> l.row.label; is HomeLine.Of -> said(l.name) }
     Column(verticalArrangement = Arrangement.spacedBy(gap)) {
         for ((i, x) in order.withIndex()) key(x.key) {
-            val shown = !hidden(x); val carried = carrying == x; val held = dragging == x || carried; val name = label(x)
+            // Off with what it belongs to (For you): greyed, saying so; its own Shown or Hidden kept for when that is on again.
+            val gone = off(x); val shown = !hidden(x) && !gone; val carried = carrying == x; val held = dragging == x || carried; val name = label(x)
             val shape = RoundedCornerShape(18.dp)
             val density = androidx.compose.ui.platform.LocalDensity.current
             val rowFocus = remember { androidx.compose.ui.focus.FocusRequester() }; val pillFocus = remember { androidx.compose.ui.focus.FocusRequester() }
@@ -277,8 +278,9 @@ fun HomeRowsList(nav: Nav, lines: List<HomeLine>, hidden: (HomeLine) -> Boolean,
                 Column(Modifier.weight(1f)) {
                     Txt(name, type.label.copy(color = if (shown) Ink.ivory else Ink.mute), maxLines = 2)
                     if (carried) Txt(tr("Up and down to move it, OK to put it down"), type.small.copy(color = Ink.pandan), maxLines = 2)
+                    else if (gone) Txt(tr("For you is off"), type.small.copy(color = Ink.mute), maxLines = 2)
                 }
-                ValuePill(if (shown) tr("Shown") else tr("Hidden"), shown, Modifier.focusRequester(pillFocus).onFocusChanged { if (it.isFocused) onPill = x else if (onPill == x) onPill = null }.pressable(14.dp) { flip(x) })
+                ValuePill(if (gone) tr("Off") else if (shown) tr("Shown") else tr("Hidden"), shown, Modifier.focusRequester(pillFocus).onFocusChanged { if (it.isFocused) onPill = x else if (onPill == x) onPill = null }.pressable(14.dp) { if (!gone) flip(x) })
                 // Pointers and fingers drag by the handle at once; a remote moves them with OK.
                 if (!store.platform.keyed) Box(Modifier.size(44.dp).pointerInput(x) { detectDragGestures({ haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.LongPress); dragging = x; dy = 0f }, { done() }, { done() }) { c, o -> c.consume(); drag(x, o.y) } }, Alignment.Center) {
                     Column(verticalArrangement = Arrangement.spacedBy(3.dp)) { repeat(3) { Box(Modifier.size(16.dp, 2.dp).background(Ink.mute, RoundedCornerShape(1.dp))) } }

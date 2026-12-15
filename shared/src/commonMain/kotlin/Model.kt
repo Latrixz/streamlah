@@ -7,7 +7,8 @@ import kotlinx.serialization.Serializable
 data class Repo(val url: String, val name: String, val iconUrl: String? = null, val plugins: List<PluginInfo> = emptyList(), /** What the list says it is. */ val description: String? = null,
     /** Of Tachiyomi (Mihon) manga extensions, or Aniyomi's anime ones ([anime]): the manga host runs both. */ val manga: Boolean = false, /** Of SkyStream's plugins. */ val sky: Boolean = false, /** Of LNReader's plugins (novels). */ val novel: Boolean = false,
     /** Of Aniyomi's anime extensions. */ val anime: Boolean = false,
-    /** Of Mangayomi's extensions (manga, anime and novels in one list). */ val myo: Boolean = false)
+    /** Of Mangayomi's extensions (manga, anime and novels in one list). */ val myo: Boolean = false,
+    /** Of Vega's providers (a manifest.json). */ val vega: Boolean = false)
 
 @Serializable @Immutable
 data class PluginInfo(
@@ -30,13 +31,15 @@ data class Source(val name: String, val plugin: String, val lang: String? = null
     /** A Tachiyomi (Mihon) source's id, or an Aniyomi one's ([anime]). */ val manga: String? = null, /** What its pictures are asked with. */ val headers: Map<String, String>? = null,
     /** A SkyStream plugin's. */ val sky: Boolean = false, /** One of the person's own media servers, by its id. */ val server: String? = null, /** An LNReader plugin's (novels). */ val novel: Boolean = false,
     /** An Aniyomi source's: its titles are played, not read. */ val anime: Boolean = false,
-    /** A Mangayomi extension's: what it is (manga, anime or novels) is in [types]. */ val myo: Boolean = false) {
+    /** A Mangayomi extension's: what it is (manga, anime or novels) is in [types]. */ val myo: Boolean = false,
+    /** A Vega provider's. */ val vega: Boolean = false) {
     val id get() = "$plugin/$name"
 }
 
 @Serializable data class Installed(val info: PluginInfo, val path: String, val sources: List<Source> = emptyList(), /** The list it came from; null for ones from before lists were kept apart. */ val repo: String? = null, val key: String = info.internalName, /** It has a settings screen of its own. */ val hasSettings: Boolean = false,
     /** Where its maker takes tips: empty for nowhere, null until it was looked for. */ val tip: String? = null,
-    /** What a SkyStream plugin keeps of its own (its getPreference and setPreference). */ val prefs: Map<String, String> = emptyMap())
+    /** What a SkyStream plugin keeps of its own (its getPreference and setPreference). */ val prefs: Map<String, String> = emptyMap(),
+    /** A CloudStream extension that makes its own the way out of every request (ByeDPI's proxy): loaded as the app starts, as CloudStream does. */ val network: Boolean = false)
 
 /**
  * Where a list may be: an address, a cloudstreamrepo:// or cs.repo link, or a CloudStream code (cutt.ly, or py.md with "!").
@@ -193,6 +196,10 @@ data class Saved(
     val prefs: Prefs = Prefs(), val keys: Keys = Keys(),
     /** Which title a person said this is, by title key: for its subtitles and skips. */
     val matches: Map<String, Match> = emptyMap(),
+    /** Sharper posters found for titles of My list ([Store.findCovers]), by title key: TMDB's or AniList's; "" where none is surely the same title. This device's. */
+    val covers: Map<String, String> = emptyMap(),
+    /** Titles whose source's own poster the person keeps, by title key, rather than a sharper one. */
+    val ownCovers: Set<String> = emptySet(),
     /** The person's own media servers (Jellyfin, Emby, Plex, shares): each a source. Their passwords are kept apart. */
     val servers: List<MediaServer> = emptyList(),
     /** Live TV's playlists (.m3u), by address or kept from a file. */
@@ -205,6 +212,12 @@ data class Saved(
     val here: String = "",
     /** The stream each title last played with, by "profile|title key", for the next episode to go for ([sameAs]): its name and quality, never its link. */
     val picks: Map<String, Picked> = emptyMap(),
+    /** What each profile has finished (Completed), by "profile|title key": films seen to the end or marked watched, shows to their last episode or marked completed. */
+    val done: Map<String, Done> = emptyMap(),
+    /** What each profile said of a title For you suggested ([ForYou]), by "profile|title key": not interested, or more like it. */
+    val taste: Map<String, Taste> = emptyMap(),
+    /** The profiles that turned For you off (Settings, Home rows): nothing is suggested to them, nor TMDB and AniList asked. On by default. */
+    val forYouOff: Set<String> = emptySet(),
     /** How long each profile has watched, in milliseconds, by "profile|device": each device counts its own, so none overwrites another's. */
     val watched: Map<String, Long> = emptyMap(),
     /** What each profile has done that frames count, by "profile|device", as [watched] (Frames.kt). */
@@ -220,9 +233,23 @@ data class Saved(
 )
 
 /** A stream a title played with, as the next episode looks for it on any device ([Saved.picks]): what its name and quality say, and when. */
-@Serializable data class Picked(val name: String, val quality: Int = 0, val torrent: Boolean = false, val at: Long = 0) {
+/** [from]: the other source it was found in ([Store.elsewhere]), where it wasn't the title's own; asked first for the next episode. */
+@Serializable data class Picked(val name: String, val quality: Int = 0, val torrent: Boolean = false, val at: Long = 0, val from: String? = null) {
     /** To be matched against a list ([sameAs]): it has no address of its own. */
     fun stream() = Stream(name, "", quality, if (torrent) TORRENT else "VIDEO", emptyMap(), false)
 }
+/**
+ * A title finished ([Saved.done]): itself as it was, so it shows where it is in no list; when it was last finished, how many times,
+ * how many episodes it had (0 for a film), and whether the show was still airing then (caught up: Up to date).
+ */
+@Serializable data class Done(val title: Title, val at: Long, val times: Int = 1, val episodes: Int = 0, val airing: Boolean = false) {
+    val film get() = episodes == 0
+}
+/** A title For you suggested and what the profile said of it ([Saved.taste]): [like] more like it, else not interested; when. */
+@Serializable data class Taste(val title: Title, val at: Long, val like: Boolean = false)
+/** The most [Saved.taste] kept: the newest. */
+const val TASTE_MOST = 2000
+/** The most [Saved.done] kept: the newest. */
+const val DONE_MOST = 3000
 /** The most [Saved.picks] kept: the newest. */
 const val PICKS_MOST = 400

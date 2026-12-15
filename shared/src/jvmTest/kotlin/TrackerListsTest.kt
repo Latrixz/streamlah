@@ -15,7 +15,7 @@ class TrackerListsTest {
         override suspend fun read(name: String) = files[name]; override suspend fun write(name: String, text: String) { files[name] = text }
         override suspend fun secret(name: String) = secrets[name]; override suspend fun keepSecret(name: String, text: String?) { if (text == null) secrets.remove(name) else secrets[name] = text }
         override suspend fun send(url: String, headers: Map<String, String>, body: String?, method: String?): Answer {
-            asked += url + " " + body.orEmpty()
+            asked += (if (method != null) "$method " else "") + url + " " + body.orEmpty()
             // The longest key that fits: "watched/shows" before "shows/".
             val hit = answers.entries.filter { it.key in url + " " + body }.maxByOrNull { it.key.length }
             return Answer(if (hit == null) 404 else 200, (hit?.value ?: "").encodeToByteArray())
@@ -149,5 +149,58 @@ class TrackerListsTest {
         assertEquals(listOf("Newest", "Older", "A show", "Seen"), got.map { it.title.name }); assertTrue(n.asked.all { "session_id=S" in it })
         assertEquals(listOf(OnList.Planning, OnList.Planning, OnList.Planning, OnList.Completed), got.map { it.shelf })
         assertEquals("movie/1", got[0].title.url); assertEquals("tv/3", got[2].title.url); assertEquals(2026, got[0].title.year); assertTrue(got[0].at > got[1].at)
+    }
+    /** Held on a tracker's shelf: moved to another of its lists, or off it, each by its own number there; put back where it refuses. */
+    @Test fun moves() = runBlocking<Unit> {
+        val n = net()
+        n.answers["sync/all-items"] = """{"shows":[{"status":"watching","show":{"title":"A show","ids":{"simkl":1,"tmdb":"11"}}}],
+            "movies":[{"status":"plantowatch","movie":{"title":"A film","ids":{"simkl":3,"tmdb":"44"}}}]}"""
+        n.answers["Viewer"] = """{"data":{"Viewer":{"id":1}}}"""
+        n.answers["MediaListCollection"] = """{"data":{"a":{"lists":[{"entries":[{"id":900,"status":"CURRENT","progress":3,"updatedAt":1,"media":{"id":5,"title":{"english":"Ani"},"episodes":12}}]}]},"m":{"lists":[]}}}"""
+        n.answers["/animelist"] = """{"data":[{"node":{"id":6,"title":"Mal one","num_episodes":12},"list_status":{"status":"watching","num_episodes_watched":3}}],"paging":{}}"""
+        n.answers["/mangalist"] = """{"data":[],"paging":{}}"""
+        n.answers["sync/playback"] = """[{"id":77,"progress":10,"paused_at":"2026-12-01T00:00:00Z","type":"movie","movie":{"title":"Paused film","ids":{"trakt":9,"tmdb":980431}}}]"""
+        n.answers["sync/watchlist"] = """[{"type":"show","listed_at":"2026-11-28T15:08:27.000Z","show":{"title":"Planned show","ids":{"trakt":8,"tmdb":81}}}]"""
+        for (k in listOf("sync/watched/shows", "users/hidden", "sync/watched/movies")) n.answers[k] = "[]"
+        val t = made(n, Tracker.Simkl, Tracker.AniList, Tracker.Mal, Tracker.Trakt); t.pulled()
+        fun on(k: Tracker, name: String) = t.lists.all.getValue(k).first { it.title.name == name }
+        suspend fun change(k: Tracker, name: String, to: OnList?): Boolean { var ok: Boolean? = null; n.asked.clear(); t.lists.change(k, on(k, name), to) { ok = it }.join(); return ok!! }
+
+        // A film on Simkl has no Watching or On hold; Trakt's lists only take Completed; TMDB's none.
+        assertEquals(listOf(OnList.Completed, OnList.Dropped), movesOn(Tracker.Simkl, on(Tracker.Simkl, "A film")))
+        assertEquals(listOf(OnList.Planning, OnList.Paused, OnList.Completed, OnList.Dropped), movesOn(Tracker.Simkl, on(Tracker.Simkl, "A show")))
+        assertEquals(listOf(OnList.Completed), movesOn(Tracker.Trakt, on(Tracker.Trakt, "Planned show")))
+        assertTrue(movesOn(Tracker.Tmdb, Listed(Title("x", "movie/1", TMDB), OnList.Planning, ref = "movie/1")).isEmpty())
+        assertTrue(movesOn(Tracker.Simkl, on(Tracker.Simkl, "A film").copy(ref = null)).isEmpty())
+
+        n.answers["add-to-list"] = "{}"
+        assertTrue(change(Tracker.Simkl, "A film", OnList.Completed))
+        assertTrue(n.asked.single().startsWith("https://api.simkl.com/sync/add-to-list?")); assertTrue(""""movies":[{"to":"completed","ids":{"simkl":3}}]""" in n.asked.single())
+        assertEquals(OnList.Completed, on(Tracker.Simkl, "A film").shelf)
+        n.answers["history/remove"] = "{}"
+        assertTrue(change(Tracker.Simkl, "A show", null)); assertTrue(""""shows":[{"ids":{"simkl":1}}]""" in n.asked.single())
+        assertTrue(t.lists.all.getValue(Tracker.Simkl).none { it.title.name == "A show" })
+        // Kept so for the next start.
+        assertEquals(listOf("A film"), Trackers(n, scope) { MAIN }.also { it.start() }.lists.all.getValue(Tracker.Simkl).map { it.title.name })
+
+        // AniList: refused (no answer), it is put back; done, every episode with it; off it, by its entry's number.
+        assertFalse(change(Tracker.AniList, "Ani", OnList.Completed)); assertEquals(OnList.Watching, on(Tracker.AniList, "Ani").shelf)
+        n.answers["SaveMediaListEntry"] = """{"data":{"SaveMediaListEntry":{"id":900}}}"""
+        assertTrue(change(Tracker.AniList, "Ani", OnList.Completed)); assertTrue(""""mediaId":5,"status":"COMPLETED","progress":12""" in n.asked.single())
+        assertEquals(12, on(Tracker.AniList, "Ani").seen); assertNull(on(Tracker.AniList, "Ani").number)
+        n.answers["DeleteMediaListEntry"] = """{"data":{"DeleteMediaListEntry":{"deleted":true}}}"""
+        assertTrue(change(Tracker.AniList, "Ani", null)); assertTrue(""""id":900""" in n.asked.single())
+
+        n.answers["anime/6/my_list_status"] = "{}"
+        assertTrue(change(Tracker.Mal, "Mal one", OnList.Paused)); assertEquals("PATCH https://api.myanimelist.net/v2/anime/6/my_list_status status=on_hold", n.asked.single())
+        assertTrue(change(Tracker.Mal, "Mal one", null)); assertEquals("DELETE https://api.myanimelist.net/v2/anime/6/my_list_status ", n.asked.single())
+
+        // Trakt: a film stopped partway loses its place there and keeps its history; a planned show leaves the watchlist, or is watched.
+        assertTrue(change(Tracker.Trakt, "Paused film", null)); assertEquals(listOf("DELETE https://api.trakt.tv/sync/playback/77 "), n.asked)
+        n.answers["sync/history"] = "{}"
+        assertTrue(change(Tracker.Trakt, "Planned show", OnList.Completed))
+        assertEquals(listOf("sync/history ", "sync/watchlist/remove "), n.asked.map { it.substringAfter("api.trakt.tv/").substringBefore("{") }); assertTrue(n.asked.all { """"shows":[{"ids":{"trakt":8}}]""" in it })
+        assertNull(lostWithIt(Tracker.Trakt, on(Tracker.Trakt, "Planned show")))
+        assertNotNull(lostWithIt(Tracker.Simkl, on(Tracker.Simkl, "A film")))
     }
 }

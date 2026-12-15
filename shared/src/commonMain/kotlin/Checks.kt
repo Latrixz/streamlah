@@ -2,6 +2,7 @@ package com.streamlah
 
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
+import coil3.network.httpHeaders
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.JsonPrimitive
 
@@ -42,13 +43,14 @@ fun CheckButton(modifier: Modifier = Modifier, again: () -> Unit) {
 fun wantsSite(error: String?) = error != null && Regex("web ?view", RegexOption.IGNORE_CASE).containsMatchIn(error)
 
 /**
- * Whether [t]'s page on its source's site can be opened in the app's own browser ([visitSite]): a Mihon or Aniyomi
- * source's, as its extension names it, or a CloudStream one's from the title; not where it has none or this device no browser.
+ * Whether [t]'s page on its source's site ([page], else its own) can be opened in the app's own browser ([visitSite]): a
+ * Mihon or Aniyomi source's, as its extension names it, a CloudStream one's from the title, an LNReader one's as its plugin
+ * gives it; not where it has none or this device no browser.
  */
-fun Store.visitable(t: Title?): Boolean {
+fun Store.visitable(t: Title?, page: String? = null): Boolean {
     val source = t?.let { source(it.source) } ?: return false
     if (!platform.visits) return false
-    return source.manga != null || (source.addon == null && source.server == null && !source.sky && !source.novel && sitePage(t) != null)
+    return source.manga != null || (source.addon == null && source.server == null && !source.sky && (page?.takeIf { it.startsWith("http") } ?: sitePage(t)) != null)
 }
 
 /**
@@ -80,7 +82,7 @@ fun SiteButton(error: String?, sourceId: String?, t: Title?, modifier: Modifier 
 
 /** A title's page on its site, to the person: in the app's own browser (its check's cookies kept for the source), or the device's. */
 fun Nav.openSite(store: Store, scope: kotlinx.coroutines.CoroutineScope, t: Title, web: String, again: () -> Unit) {
-    if (!store.visitable(t)) return open(store, t.name, web)
+    if (!store.visitable(t, web)) return open(store, t.name, web)
     sheet = Sheet(tr("Open the site"), tr("In the app, a check you pass there counts for the source too"), listOf(
         tr("In the app") to { scope.launch { if (store.visitSite(t, web)) again() }; Unit },
         tr("In the browser") to { open(store, t.name, web) },
@@ -117,3 +119,35 @@ fun captchaScript(siteKey: String): String {
 
 /** What a page with [captchaScript] has come to: a token, "!" where the box can't be had there, else null. */
 const val CAPTCHA_TOKEN = "(function(){var c=window.__slCap;return !c?null:c.token?c.token:c.failed?'!':null})()"
+
+/**
+ * What the app's browser was let through a site's check with (its cookies and the user agent it went as), for the
+ * pictures of that site: covers on a site behind Cloudflare (an LNReader plugin's, as SakuraNovel's) are turned away
+ * without them as its pages are, when the source's own requests had them.
+ */
+object SitePasses {
+    @kotlin.concurrent.Volatile private var held: Map<String, Map<String, String>> = emptyMap()
+    /** What the platform keeps of a site's check between runs (Android's web view's cookies), where it has one. */
+    @kotlin.concurrent.Volatile var lasting: ((url: String) -> Map<String, String>?)? = null
+
+    fun keep(site: String, cookies: Map<String, String>, agent: String?) { headersOf(cookies, agent)?.let { h -> held = held + (site to h) } }
+
+    /** The headers [url] is asked for with: its site's pass where the request has no cookie of its own, else none. */
+    fun of(url: String, own: (String) -> String? = { null }): Map<String, String>? {
+        if (!url.startsWith("http", true) || own("Cookie") != null) return null
+        val site = siteOf(url) ?: return null
+        return held[site] ?: runCatching { lasting?.invoke(url) }.getOrNull()
+    }
+}
+
+/** A picture of a site whose check the app's browser passed is asked for as that browser was let through ([SitePasses]). */
+object PassedPictures : coil3.intercept.Interceptor {
+    override suspend fun intercept(chain: coil3.intercept.Interceptor.Chain): coil3.request.ImageResult {
+        val r = chain.request
+        val url = (r.data as? String) ?: (r.data as? coil3.Uri)?.toString() ?: return chain.proceed()
+        val own = r.httpHeaders
+        val pass = SitePasses.of(url) { own[it] } ?: return chain.proceed()
+        val headers = own.newBuilder().apply { pass.forEach { (k, v) -> set(k, v) } }.build()
+        return chain.withRequest(r.newBuilder().httpHeaders(headers).build()).proceed()
+    }
+}

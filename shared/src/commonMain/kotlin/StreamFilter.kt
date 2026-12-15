@@ -164,7 +164,8 @@ fun arranged(lines: List<StreamLine>, pick: StreamPick): List<StreamGroup> {
 }
 
 /** What gave the streams, in the order they came, where more than one did. */
-fun streamSources(lines: List<StreamLine>): List<String> = lines.filter { it.stream }.mapNotNull { it.from }.distinct().takeIf { it.size > 1 }.orEmpty()
+/** What gave the streams, as tabs: none where one alone did, unless more are still asked ([still]): who answered first is shown, the rest joining it. */
+fun streamSources(lines: List<StreamLine>, still: Boolean = false): List<String> = lines.filter { it.stream }.mapNotNull { it.from }.distinct().takeIf { it.size > 1 || still && it.isNotEmpty() }.orEmpty()
 
 /** How many streams [pick] keeps. */
 fun keptOf(lines: List<StreamLine>, pick: StreamPick) = lines.count { it.stream && pick.keeps(it) }
@@ -214,9 +215,9 @@ fun languageWord(l: String) = tr(l)
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun StreamBar(lines: List<StreamLine>, pick: StreamPick, /** What Settings says is wanted, set aside for this list or not. */ wanted: Mine? = null, onPick: (StreamPick) -> Unit) {
+fun StreamBar(lines: List<StreamLine>, pick: StreamPick, /** What Settings says is wanted, set aside for this list or not. */ wanted: Mine? = null, /** Others still asked. */ still: Boolean = false, onPick: (StreamPick) -> Unit) {
     val type = LocalType.current
-    val sources = remember(lines) { streamSources(lines) }
+    val sources = remember(lines, still) { streamSources(lines, still) }
     // Rows that scroll clip what is drawn outside them: room within for the ring a choice has under the mouse or a remote (6dp out).
     Column(Modifier.fillMaxWidth(), Arrangement.spacedBy(2.dp)) {
         if (sources.isNotEmpty()) {

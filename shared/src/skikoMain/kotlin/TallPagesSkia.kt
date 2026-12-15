@@ -21,6 +21,24 @@ internal actual suspend fun pageDims(path: String): Pair<Int, Int>? = withContex
 private val lock = Mutex()
 private var last: Pair<String, Image>? = null
 
+/** Rows [top] to [bottom] of a page as a JPEG, [most] across at most: a slice sent to Google Lens ([lensWords]). */
+internal suspend fun pageJpegSkia(path: String, top: Int, bottom: Int, most: Int): ByteArray? = withContext(Dispatchers.Default) {
+    runCatching {
+        val bytes = fileBytes(path) ?: return@runCatching null
+        val image = Image.makeFromEncoded(bytes)
+        try {
+            val iw = image.width; val b = minOf(bottom, image.height)
+            val pw = minOf(iw, most).coerceAtLeast(1); val ph = ((b - top).toLong() * pw / iw).toInt().coerceAtLeast(1)
+            val surface = Surface.makeRasterN32Premul(pw, ph)
+            try {
+                surface.canvas.drawImageRect(image, Rect.makeLTRB(0f, top.toFloat(), iw.toFloat(), b.toFloat()), Rect.makeWH(pw.toFloat(), ph.toFloat()), SamplingMode.MITCHELL, null, true)
+                val snap = surface.makeImageSnapshot()
+                try { snap.encodeToData(EncodedImageFormat.JPEG, 85)?.bytes } finally { snap.close() }
+            } finally { surface.close() }
+        } finally { image.close() }
+    }.getOrNull()
+}
+
 internal actual suspend fun pagePiece(path: String, top: Int, bottom: Int, w: Int): ImageBitmap? = withContext(Dispatchers.Default) {
     runCatching {
         lock.withLock {

@@ -57,26 +57,38 @@ private class Params(vararg pairs: Pair<Int, Pointer?>) {
 
 internal class JvmMpv private constructor(private val lib: LibMpv, private val h: Pointer) : MpvCore {
     companion object { fun make(): MpvCore? = LibMpv.it?.let { l -> l.mpv_create()?.let { JvmMpv(l, it) } } }
-    override fun option(name: String, value: String) { lib.mpv_set_option_string(h, name, value) }
-    override fun get(name: String): String? { val p = lib.mpv_get_property_string(h, name) ?: return null; return try { p.getString(0, "UTF-8") } finally { lib.mpv_free(p) } }
-    override fun set(name: String, value: String) { lib.mpv_set_property_string(h, name, value) }
-    override fun command(vararg a: String) = lib.mpv_command(h, arrayOf(*a, null))
+    /**
+     * Each call into mpv holds this to read, its end to write: a command still on its way from another thread (a seek, a
+     * property read for the stats or the subtitles, the next stream's loadfile) as a stream is let go isn't made on a player
+     * already destroyed. On Windows that wrote into freed memory and the app was ended with no report of Java's.
+     */
+    private val alive = java.util.concurrent.locks.ReentrantReadWriteLock()
+    @Volatile private var ended = false
+    private inline fun <T> live(otherwise: T, f: () -> T): T {
+        val l = alive.readLock(); l.lock()
+        try { return if (ended) otherwise else f() } finally { l.unlock() }
+    }
+    override fun option(name: String, value: String) { live(Unit) { lib.mpv_set_option_string(h, name, value) } }
+    override fun get(name: String): String? = live(null) { val p = lib.mpv_get_property_string(h, name) ?: return@live null; try { p.getString(0, "UTF-8") } finally { lib.mpv_free(p) } }
+    override fun set(name: String, value: String) { live(Unit) { lib.mpv_set_property_string(h, name, value) } }
+    override fun command(vararg a: String) = live(-1) { lib.mpv_command(h, arrayOf(*a, null)) }
     private var render: Pointer? = null
     // Held here: the library calls it for as long as it lives.
     private var onUpdate: LibMpv.Update? = null
-    override fun start(onPicture: () -> Unit): Boolean {
+    override fun start(onPicture: () -> Unit): Boolean = live(false) {
         lib.mpv_initialize(h); lib.mpv_hook_add(h, 0, "on_preloaded", 50)
         val out = PointerByReference(); val api = Memory(3).apply { setString(0, "sw") }
-        if (lib.mpv_render_context_create(out, h, Params(1 to api).at) != 0) return false
+        if (lib.mpv_render_context_create(out, h, Params(1 to api).at) != 0) return@live false
         render = out.value
         onUpdate = object : LibMpv.Update { override fun invoke(data: Pointer?) = onPicture() }
         lib.mpv_render_context_set_update_callback(out.value, onUpdate, null)
         org.jetbrains.skia.impl.Library.staticLoad()
-        return true
+        true
     }
-    override fun wait(seconds: Double): MpvCore.Heard {
+    // The event is mpv's own memory, good until the next wait: read inside.
+    override fun wait(seconds: Double): MpvCore.Heard = live(MpvCore.Heard(1)) {
         val e = lib.mpv_wait_event(h, seconds)
-        return when (val id = e.getInt(0)) {
+        when (val id = e.getInt(0)) {
             7 -> e.getPointer(16).let { MpvCore.Heard(id, it.getInt(0), it.getInt(4)) }
             25 -> MpvCore.Heard(id, hook = e.getPointer(16).getLong(8))
             // mpv_event_property: its name, its format (1 is text), and a pointer to the text's pointer.
@@ -84,29 +96,41 @@ internal class JvmMpv private constructor(private val lib: LibMpv, private val h
             else -> MpvCore.Heard(id)
         }
     }
-    override fun observe(name: String) { lib.mpv_observe_property(h, 0, name, 1) }
-    override fun wakeup() = lib.mpv_wakeup(h)
-    override fun goOn(hook: Long) { lib.mpv_hook_continue(h, hook) }
-    override fun fresh() = lib.mpv_render_context_update(render!!) and 1L != 0L
-    // Several in turn: one that is on the screen, or on its way there, isn't written into.
+    override fun observe(name: String) { live(Unit) { lib.mpv_observe_property(h, 0, name, 1) } }
+    // From the window's thread as it closes: never kept waiting while the player ends (it is ending then anyway).
+    override fun wakeup() { val l = alive.readLock(); if (l.tryLock()) try { if (!ended) lib.mpv_wakeup(h) } finally { l.unlock() } }
+    override fun goOn(hook: Long) { live(Unit) { lib.mpv_hook_continue(h, hook) } }
+    override fun fresh() = live(false) { render?.let { lib.mpv_render_context_update(it) and 1L != 0L } ?: false }
+    // Several in turn: one that is on the screen, or on its way there, isn't written into. A picture is mpv's buffer itself,
+    // not a copy: those of the last two sizes are kept as the size changes, as the picture on the screen may still be one of them.
     private val ring = arrayOfNulls<Pointer>(4); private var turn = 0; private var bw = 0; private var bh = 0
+    private var before = emptyList<Pointer?>(); private var longBefore = emptyList<Pointer?>()
     private val size = Memory(8); private val stride = Memory(8); private val format = Memory(8).apply { setString(0, "bgr0") }; private val block = Memory(4).apply { setInt(0, 0) }
-    override fun picture(w: Int, h: Int): org.jetbrains.skia.Image? {
+    override fun picture(w: Int, h: Int): org.jetbrains.skia.Image? = live(null) {
+        val c = render ?: return@live null
         val line = (w * 4 + 63) / 64 * 64
-        if (bw != w || bh != h) { ring.fill(null); bw = w; bh = h }
+        if (bw != w || bh != h) { longBefore = before; before = ring.toList(); ring.fill(null); bw = w; bh = h }
         turn = (turn + 1) % ring.size
         val buffer = ring[turn] ?: Memory(line.toLong() * h + 64).align(64).also { ring[turn] = it }
         size.setInt(0, w); size.setInt(4, h); stride.setLong(0, line.toLong())
         // Size, format, stride, where to; and no waiting for the time a picture is due.
         val p = Params(17 to size, 18 to format, 19 to stride, 20 to buffer, 12 to block)
-        if (lib.mpv_render_context_render(render!!, p.at) < 0) return null
+        if (lib.mpv_render_context_render(c, p.at) < 0) return@live null
         val info = org.jetbrains.skia.ImageInfo(w, h, org.jetbrains.skia.ColorType.BGRA_8888, org.jetbrains.skia.ColorAlphaType.OPAQUE)
-        return org.jetbrains.skia.Pixmap.make(info, Pointer.nativeValue(buffer), line).let { m -> org.jetbrains.skia.Image.makeFromPixmap(m).also { m.close() } }
+        org.jetbrains.skia.Pixmap.make(info, Pointer.nativeValue(buffer), line).let { m -> org.jetbrains.skia.Image.makeFromPixmap(m).also { m.close() } }
     }
     /** Started for sound alone (a voice reading aloud): no pictures to draw. */
-    override fun startSound() { lib.mpv_initialize(h) }
-    override fun stopPictures() { render?.let { lib.mpv_render_context_set_update_callback(it, null, null); lib.mpv_render_context_free(it) }; render = null }
-    override fun end() { lib.mpv_terminate_destroy(h) }
+    override fun startSound() { live(Unit) { lib.mpv_initialize(h) } }
+    override fun stopPictures() { live(Unit) { render?.let { lib.mpv_render_context_set_update_callback(it, null, null); lib.mpv_render_context_free(it) }; render = null } }
+    override fun end() {
+        val l = alive.writeLock(); l.lock()
+        try {
+            if (ended) return
+            render?.let { lib.mpv_render_context_set_update_callback(it, null, null); lib.mpv_render_context_free(it) }; render = null
+            ended = true
+            lib.mpv_terminate_destroy(h)
+        } finally { l.unlock() }
+    }
 }
 internal class JvmHost(http: OkHttpClient, private val cache: File) : MpvHost {
     private val client = http.newBuilder().callTimeout(20, java.util.concurrent.TimeUnit.SECONDS).build()

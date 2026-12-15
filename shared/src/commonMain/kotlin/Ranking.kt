@@ -14,6 +14,8 @@ fun mostFor(asked: Int, weak: Boolean) = if (asked > 0) asked else if (weak) 720
 
 /** To play, once a stream that plays at once is found, how long others are given to answer before it starts: one better may come. */
 const val STREAM_GRACE = 2500L
+/** How long the one first in Watch on's order (Nuvio's scrapers, else Stremio's add-ons) is given to have a stream that plays, before the other's plays. */
+const val FIRST_GRACE = 8000L
 
 /**
  * A debrid service's copy that is ready: Torrentio's "[RD+]", Comet's "[RD⚡]", MediaFusion's "⚡", "cached". Not "Instant": StreamPlay
@@ -81,7 +83,7 @@ class Wanted(first: String, last: String) {
     companion object {
         private fun textOf(s: Stream) = if (s.file == null) s.name else s.name + " " + s.file
         /** By the commas, but not those inside a /pattern/. */
-        private fun split(words: String): List<String> {
+        internal fun split(words: String): List<String> {
             val out = ArrayList<String>(); val now = StringBuilder(); var pattern = false
             for (c in words) {
                 if (c == ',' && !pattern) { out += now.toString(); now.clear(); continue }
@@ -124,8 +126,9 @@ fun soundNext(names: List<String>, on: Int, tried: Set<Int>, wanted: List<String
  * copy, one this device decodes easily, one not of tens of GB, the host that has played most, then most seeders; else as they came. Before all of
  * that, the person's own words ([wanted]): those it says to play last go last, and those to play first, first. After them and
  * the cam-filmed, those of the languages and qualities wanted ([mine]), then the languages chosen for the sound ([sound], see [soundRank]).
+ * [files], for a download: of those of one quality, the smallest file its name says first (-1), or the largest (1); 0 for neither.
  */
-fun ranked(streams: List<Stream>, most: Int, weak: Boolean = false, host: (String) -> HostRecord? = { null }, wanted: Wanted? = null, sound: List<String> = emptyList(), mine: Mine? = null): List<Stream> {
+fun ranked(streams: List<Stream>, most: Int, weak: Boolean = false, host: (String) -> HostRecord? = { null }, wanted: Wanted? = null, sound: List<String> = emptyList(), mine: Mine? = null, files: Int = 0): List<Stream> {
     val tongues = sound.mapNotNull(::languageOf).distinct()
     val hosts = HashMap<String, HostRecord?>()
     fun record(s: Stream) = streamHost(s.url)?.let { h -> hosts.getOrPut(h) { host(h) } }
@@ -140,6 +143,7 @@ fun ranked(streams: List<Stream>, most: Int, weak: Boolean = false, host: (Strin
             { if (readiness(it.value) == 2) 1 else 0 },
             { if (most <= 0 || it.value.quality in 1..most) 0 else 1 },
         ).thenByDescending { val q = it.value.quality; if (most <= 0 || q <= most) q else -q }
+            .thenBy { if (files == 0) 0.0 else gigabytesIn(it.value.name)?.let { g -> g * -files } ?: Double.MAX_VALUE }
             .thenBy { readiness(it.value) }
             .thenBy { if (isHeavy(it.value, weak)) 1 else 0 }
             .thenBy { if (isHuge(it.value, weak)) 1 else 0 }

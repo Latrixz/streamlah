@@ -103,6 +103,21 @@ fun FriendPage(nav: Nav, key: String) {
                     Column(Modifier.weight(1f)) { Txt(w.name, type.row, maxLines = 1); Txt(listOfNotNull(w.place, agoText(w.at, store.platform.now())).joinToString(" · "), type.small, maxLines = 1) }
                 } }
             } } }
+            // What they finished (Completed), newest first: shown with what they watched lately.
+            shown.done?.takeIf { it.isNotEmpty() }?.let { l -> item { ShownCard(Modifier, PaddingValues(top = 16.dp, bottom = 16.dp)) {
+                Row(Modifier.fillMaxWidth().padding(horizontal = 18.dp), Arrangement.spacedBy(10.dp), Alignment.CenterVertically) {
+                    Chip(Icons.check); Txt(tr("Completed"), type.row, Modifier.weight(1f), 1)
+                    shown.doneCount?.let { Txt(tr("{1} titles", it), type.small, maxLines = 1) }
+                }
+                LazyRow(Modifier.padding(top = 14.dp), contentPadding = PaddingValues(horizontal = 18.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    items(l.size) { i -> val x = l[i]
+                        Column(Modifier.width(104.dp).pressable(12.dp) { openSent(store, nav, SentTitle(x.name, poster = x.poster, type = x.type)) }, Arrangement.spacedBy(6.dp)) {
+                            Poster(Title(x.name, "", "", x.poster, type = x.type), 104.dp, 150.dp)
+                            if (x.poster != null) Txt(x.name, type.small.copy(color = Ink.ivory), maxLines = 2)
+                        }
+                    }
+                }
+            } } }
             shown.list?.let { l -> item { ShownCard(Modifier, PaddingValues(top = 16.dp, bottom = 16.dp)) {
                 Row(Modifier.fillMaxWidth().padding(horizontal = 18.dp), Arrangement.spacedBy(10.dp), Alignment.CenterVertically) {
                     Chip(Icons.library); Txt(tr("My list"), type.row, Modifier.weight(1f), 1)

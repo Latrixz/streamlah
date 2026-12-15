@@ -22,6 +22,10 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.foundation.relocation.bringIntoViewRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.drawOutline
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.foundation.border
 import androidx.compose.ui.input.key.*
@@ -59,7 +63,7 @@ internal val LocalEnd = staticCompositionLocalOf<End?> { null }
 object SettingRow
 
 /** A heading over a group: small, quiet, as on the first page of Settings. */
-fun LazyListScope.heading(name: String) = item { GroupName(name, Modifier.padding(top = 16.dp)) }
+fun LazyListScope.heading(name: String) = item { GroupName(name, Modifier.padding(top = 16.dp).foundHere(name, RoundedCornerShape(8.dp))) }
 
 /** A group's name: small and quiet, in its own words (not in capitals, which some languages lack and which change what is said). */
 @Composable
@@ -157,7 +161,7 @@ fun <T> Segments(name: String, note: String?, all: List<T>, now: T, labels: List
                 }
             }
         },
-        modifier = modifier.fillMaxWidth().onPreviewKeyEvent { e ->
+        modifier = (if (end != null) modifier.foundHere(name, shape) else modifier).fillMaxWidth().onPreviewKeyEvent { e ->
             val left = e.key == Key.DirectionLeft; val right = e.key == Key.DirectionRight
             if (!left && !right) false
             else { if (e.type == KeyEventType.KeyDown) { val by = if (left != rtl) -1 else 1; val to = (here + by).coerceIn(0, all.lastIndex); if (to != here) pick(all[to]) }; true }
@@ -303,19 +307,59 @@ internal fun StatusCard(title: String, about: String, health: Health, modifier: 
 fun FieldLine(content: @Composable androidx.compose.foundation.layout.RowScope.() -> Unit) =
     Row(Modifier.fillMaxWidth().background(Ink.raised, LocalEnd.current?.shape ?: RoundedCornerShape(20.dp)).padding(10.dp), Arrangement.spacedBy(10.dp), Alignment.CenterVertically, content = content)
 
-/** A setting found by Settings' search ([Nav.found], its name as shown): its page brought down to it, once. Pages are looked through a screen at a time, as only those on screen are known; none found, back to the top. */
+/** The app's places, for what is drawn deep in a page: a setting found by Settings' search ([foundHere]). */
+val LocalNav = staticCompositionLocalOf<Nav?> { null }
+
+/** A line of a page of Settings that Settings' search found: how to bring it into sight and give it the focus, and its size. */
+class FoundLine(val name: String, val sight: androidx.compose.foundation.relocation.BringIntoViewRequester, val focus: androidx.compose.ui.focus.FocusRequester) { var size = androidx.compose.ui.unit.IntSize.Zero }
+
+/**
+ * A setting's line or heading, by its name as shown: where it is the one Settings' search found ([Nav.found]), it tells its page it is drawn
+ * ([Nav.reached]), for the page to bring it into sight; then it is lit a moment ([Nav.lit]) in the accent.
+ */
 @Composable
-fun SeeksFound(nav: Nav, list: androidx.compose.foundation.lazy.LazyListState) {
+fun Modifier.foundHere(name: String, shape: androidx.compose.ui.graphics.Shape = LocalEnd.current?.shape ?: RoundedCornerShape(14.dp)): Modifier {
+    val nav = LocalNav.current ?: return this
+    val sight = remember { androidx.compose.foundation.relocation.BringIntoViewRequester() }; val focus = remember { androidx.compose.ui.focus.FocusRequester() }
+    val line = remember(name) { FoundLine(name, sight, focus) }
+    if (nav.found == name) androidx.compose.runtime.SideEffect { if (nav.reached?.name != name) nav.reached = line }
+    val lit = nav.lit == name
+    val glow by androidx.compose.animation.core.animateFloatAsState(if (lit) 1f else 0f, androidx.compose.animation.core.tween(if (lit) 250 else 900))
+    val ink = Ink.pandan
+    return this.onSizeChanged { line.size = it }.bringIntoViewRequester(sight).focusRequester(focus).drawWithContent {
+        drawContent()
+        if (glow > 0f) {
+            val o = shape.createOutline(size, layoutDirection, this)
+            drawOutline(o, ink.copy(alpha = .16f * glow))
+            drawOutline(o, ink.copy(alpha = glow), style = androidx.compose.ui.graphics.drawscope.Stroke(2.dp.toPx()))
+        }
+    }
+}
+
+/**
+ * A setting found by Settings' search ([Nav.found], its name as shown): its page brought to its line, which takes the focus on a remote
+ * or keyboard and is lit a moment. Only lines drawn are known, so the page goes down a screen at a time until the line says it is drawn;
+ * none found, back to the top, or on to the page's next tab where it has tabs ([next] true: it turned to it, where this is looked for again).
+ */
+@Composable
+fun SeeksFound(nav: Nav, list: androidx.compose.foundation.lazy.LazyListState, next: (() -> Boolean)? = null) {
+    val keys = LocalStore.current.platform.keys
     LaunchedEffect(nav.found) {
         val name = nav.found ?: return@LaunchedEffect
         kotlinx.coroutines.delay(120)
         repeat(40) {
-            val hit = list.layoutInfo.visibleItemsInfo.firstOrNull { it.key == name }
-            if (hit != null) { list.animateScrollToItem(hit.index, -list.layoutInfo.viewportSize.height / 4); nav.found = null; return@LaunchedEffect }
-            if (!list.canScrollForward) { list.scrollToItem(0); nav.found = null; return@LaunchedEffect }
+            val line = nav.reached?.takeIf { it.name == name }
+            if (line != null) {
+                val pad = list.layoutInfo.viewportSize.height / 4f
+                runCatching { line.sight.bringIntoView(androidx.compose.ui.geometry.Rect(0f, -pad, line.size.width.toFloat(), line.size.height + pad)) }
+                if (keys) runCatching { line.focus.requestFocus() }
+                nav.lit = name; nav.reached = null; nav.found = null; return@LaunchedEffect
+            }
+                if (!list.canScrollForward) { if (next?.invoke() == true) return@LaunchedEffect; list.scrollToItem(0); nav.found = null; return@LaunchedEffect }
             list.scrollBy(list.layoutInfo.viewportSize.height * .8f)
-            kotlinx.coroutines.yield()
+            kotlinx.coroutines.delay(16)
         }
         nav.found = null
     }
+    LaunchedEffect(nav.lit) { if (nav.lit != null) { kotlinx.coroutines.delay(2500); nav.lit = null } }
 }

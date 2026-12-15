@@ -64,3 +64,15 @@ fun Modifier.arrives(): Modifier {
         val s = .94f + .06f * v; scaleX = s; scaleY = s
     }
 }
+
+/**
+ * From [from] to [to] over [ms], again and again, by the frame's own clock: it moves however fast Compose's animations are set
+ * to go. On a TV with light graphics they end at once (see [StillMotion]), as with Android's animations turned off; what shows
+ * that something is under way (a loading sign, an update coming down) and the screensaver's drift must still be seen to move.
+ */
+@Composable
+fun rememberLoop(from: Float, to: Float, ms: Int): State<Float> = produceState(from, from, to, ms) {
+    // As an endless animation, which a screen waiting to settle (a test's) doesn't wait for.
+    val start = androidx.compose.animation.core.withInfiniteAnimationFrameNanos { it }
+    while (true) androidx.compose.animation.core.withInfiniteAnimationFrameNanos { t -> value = from + (to - from) * (((t - start) / 1_000_000L) % ms).toFloat() / ms }
+}

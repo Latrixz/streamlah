@@ -313,6 +313,15 @@ class JvmUiHostTest {
     }
 
     @Test
+    fun `a word about support while the person waits on its extension is kept under Support, not shown`() {
+        runBlocking { ui.personCall(plugin) { onMain { dialog("Support Phisher Repo · Donate via UPI") } } }
+        drainMain()
+        kept(listOf("Support Phisher Repo · Donate via UPI"))
+        val opened = await { it.first == "uiOpened" }["session"] as Int
+        closed(opened, "kept")
+    }
+
+    @Test
     fun `Support opens the kept windows in a screen, the newest on top, and closing puts them back behind it`() {
         // The spec's §7 (the owner, 2026-10-08): Support keeps its pop-ups for the run; the extension is never told.
         val older = onMain { dialog("Old news") }

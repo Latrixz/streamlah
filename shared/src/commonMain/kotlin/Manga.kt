@@ -61,8 +61,8 @@ internal object MangaParts {
     internal fun scanlations(chapters: List<JsonObject>): Boolean {
         fun by(c: JsonObject) = c.s("scanlator")?.trim()?.takeIf { it.isNotEmpty() }
         if (chapters.mapTo(HashSet()) { by(it) }.size < 2) return false
-        // A number below 0 is a source's way of saying it has none.
-        val numbered = chapters.mapNotNull { c -> (c["number"] as? JsonPrimitive)?.doubleOrNull?.takeIf { it >= 0 }?.let { it to by(c) } }
+        // A number below 0 is a source's way of saying it has none: then its name's.
+        val numbered = chapters.mapNotNull { c -> numberOf(c)?.let { it to by(c) } }
         return numbered.groupBy({ it.first }, { it.second }).values.any { it.toSet().size > 1 }
     }
 
@@ -80,7 +80,7 @@ internal object MangaParts {
             chapters.reversed().let { all ->
                 val groups = scanlations(all)
                 all.map { c ->
-                    val n = (c["number"] as? JsonPrimitive)?.doubleOrNull
+                    val n = numberOf(c)
                     val by = c.s("scanlator")?.trim()?.takeIf { it.isNotEmpty() }
                     Episode(c.s("name") ?: n?.let { tr("Chapter {1}", number(it)) }, null, n?.takeIf { it >= 0 && it == kotlin.math.floor(it) }?.toInt(), c.toString(), null, by, if (groups) by ?: tr("Unknown group") else null)
                 }
@@ -108,7 +108,7 @@ internal object MangaParts {
             null, null,
             // The source lists the newest first.
             episodes.reversed().map { c ->
-                val n = (c["number"] as? JsonPrimitive)?.doubleOrNull?.takeIf { it >= 0 }
+                val n = numberOf(c)
                 Episode(c.s("name") ?: n?.let { tr("Episode {1}", number(it)) }, null, n?.takeIf { it == kotlin.math.floor(it) }?.toInt(), c.toString(), c.s("preview"), c.s("summary"), null)
             },
             seasons, people,
@@ -167,6 +167,17 @@ internal object MangaParts {
     }
 
     fun number(n: Double) = if (n == kotlin.math.floor(n)) n.toLong().toString() else n.toString()
+
+    private val labelled = Regex("""(?i)(?:chapter|chap|ch\.?|episode|ep\.?|第|#)\s*(\d+(?:\.\d+)?)""")
+    private val leading = Regex("""^\s*(\d+(?:\.\d+)?)(?!\S)""")
+    /**
+     * A chapter's number as its name says it ("Chapter 112.5", "Ch. 3", "45"), for a source that gives none (a Mihon one's -1,
+     * as Weeb Central's are): Mihon reads it from the name so, and without it nothing is marked from a tracker or told to one.
+     */
+    fun numberIn(name: String?): Double? = name?.let { labelled.find(it) ?: leading.find(it) }?.groupValues?.get(1)?.toDoubleOrNull()
+
+    /** A chapter's number where the source gives it, else as its name says it. */
+    fun numberOf(c: JsonObject): Double? = (c["number"] as? JsonPrimitive)?.doubleOrNull?.takeIf { it >= 0 } ?: numberIn(c.s("name"))
 }
 
 /** One of a manga source's own settings, as the host reads them off its screen; a group's are in [items]. */

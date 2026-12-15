@@ -51,5 +51,8 @@ class AddonSetupTest {
         // Wide: never under the six widths it was.
         assertEquals(15_360, tallest(2560))
         assertEquals(16_384, tallest(400))
+        // Coil holds what it decodes to 4096 a side unless told: a page 800 by 9025 (Shinigami's) was a third as sharp.
+        assertEquals(coil3.size.Size(4096, 16_384), pageMost(1080))
+        assertEquals(coil3.size.Size(5120, 30_720), pageMost(5120))
     }
 }

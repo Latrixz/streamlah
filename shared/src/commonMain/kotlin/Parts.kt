@@ -4,6 +4,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.graphics.drawscope.scale
 import kotlin.math.abs
+import kotlin.math.roundToInt
 import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.sin
@@ -25,6 +26,8 @@ import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.interaction.collectIsHoveredAsState
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
 import androidx.compose.foundation.shape.CircleShape
@@ -82,6 +85,35 @@ import coil3.request.ImageRequest
 
 val CardShape = RoundedCornerShape(10.dp)
 
+/**
+ * On a TV, a row kept as a picture of its own, drawn again only when something in it changes. A TV draws its whole screen
+ * for every frame (the owner's projector allows nothing less), so each row's every card, tile and line was drawn again for a
+ * focus ring moving in another; kept, a row still is one picture. Elsewhere only what changed is drawn: nothing is gained.
+ * What it holds stays inside it (a focus ring, a card that grows): the row's name above and its room below hold them.
+ */
+@Composable
+fun Modifier.kept(): Modifier = if (!LocalStore.current.platform.isTv) this else graphicsLayer { compositingStrategy = androidx.compose.ui.graphics.CompositingStrategy.Offscreen }
+
+/**
+ * Drawn into a picture of its own, on a TV only: what changes inside it (a line taking the focus) is drawn again by itself, not with
+ * all that is beside it. Without one, a press in Settings' list drew the whole screen again, the page beside it too, 150 ms a frame
+ * on a projector. Unlike [kept], nothing is drawn offscreen: its own drawing is only kept until it changes.
+ */
+@Composable
+fun Modifier.ownLayer(): Modifier = if (!LocalStore.current.platform.isTv) this else graphicsLayer()
+
+/**
+ * What a card or anything pressed reads of the settings: only these, so a change to anything else kept (a place in a video saved,
+ * a sync's turn) composes none of the sixty cards on a page again. Each read the whole of the settings before, and every change
+ * to them built every card once more, on a weak TV in the middle of the remote's presses. Worked out once, at the top ([App]).
+ */
+@Immutable
+data class CardLook(val corners: Dp, val tags: Boolean, val names: Names, val thickRing: Boolean, val feel: Boolean, val motion: Motion)
+fun Store.cardLook() = prefs.let { CardLook(it.corners.dp.dp, it.tags, it.names, it.thickRing, it.feel, motion) }
+val LocalCardLook = compositionLocalOf<CardLook?> { null }
+/** The settings a card reads (see [CardLook]). */
+val cardLook: CardLook @Composable get() = LocalCardLook.current ?: LocalStore.current.cardLook()
+
 /** A press target whose ring is drawn, never recomposed: moving focus redraws two outlines and nothing else. */
 @Composable
 fun Modifier.pressable(radius: Dp = 10.dp, ring: Color = Ink.pandan, onFocus: (() -> Unit)? = null, onLong: (() -> Unit)? = null, /** Grows a little under the mouse, or a remote's focus: a poster. */ grows: Boolean = false, /** How far it has grown, 0 to 1, for what is beneath it to make room. */ grown: androidx.compose.animation.core.Animatable<Float, androidx.compose.animation.core.AnimationVector1D>? = null, /** The ring just inside this shape, rather than around it: a line of a group, whose neighbours lie too close for one outside to show whole. */ inside: Shape? = null, /** The faint ring under the mouse; off where the thing lights up its own way. */ hoverRing: Boolean = true, onClick: () -> Unit): Modifier {
@@ -89,13 +121,14 @@ fun Modifier.pressable(radius: Dp = 10.dp, ring: Color = Ink.pandan, onFocus: ((
     val state = remember { mutableIntStateOf(0) }
     val store = LocalStore.current; val platform = store.platform; val tv = platform.isTv
     // Easier to see: a ring twice as thick. A press felt: a click on a television, a key's buzz on a phone (VirtualKey: a text handle's tick was too faint to feel on many phones).
-    val thick = if (store.prefs.thickRing) 2f else 1f
+    val look = cardLook
+    val thick = if (look.thickRing) 2f else 1f
     val haptic = androidx.compose.ui.platform.LocalHapticFeedback.current
-    val pressed: () -> Unit = if (!store.prefs.feel) onClick else ({ if (tv) platform.click() else haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.VirtualKey); onClick() })
+    val pressed: () -> Unit = if (!look.feel) onClick else ({ if (tv) platform.click() else haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.VirtualKey); onClick() })
     val long by rememberUpdatedState(onLong)
     val me = remember { FocusRequester() }; val modes = androidx.compose.ui.platform.LocalInputModeManager.current
     // How it moves (see Motion.kt): pressed, it gives and springs back; a poster grows where it is pointed at. Drawn, never recomposed.
-    val motion = store.motion
+    val motion = look.motion
     val moves = rememberCoroutineScope()
     val push = remember { androidx.compose.animation.core.Animatable(0f) }; val lift = grown ?: remember { androidx.compose.animation.core.Animatable(0f) }
     val growing = grows && (motion == Motion.Full || motion == Motion.Light && tv)
@@ -134,7 +167,8 @@ fun Modifier.pressable(radius: Dp = 10.dp, ring: Color = Ink.pandan, onFocus: ((
             else drawRoundRect(color, Offset(-gap, -gap), Size(size.width + gap * 2, size.height + gap * 2), CornerRadius(radius.toPx() + gap), Stroke(w))
         }
     }.onFocusChanged { if (it.isFocused) { state.intValue = 2; onFocus?.invoke(); if (platform.keyed) grow(true) } else if (state.intValue == 2) { state.intValue = 0; grow(false) } }
-        .then(if (tv) Modifier.focusRequester(me).pointerInput(Unit) {
+        // On a TV, a mouse's own ways only once there is one (Platform.mouse): a remote alone needs none of them, and a row built twelve.
+        .then(if (tv && !platform.mouse) Modifier else if (tv) Modifier.focusRequester(me).pointerInput(Unit) {
             // A mouse on a television: what it clicks takes the focus, as a remote's OK would, and the remote goes on from there.
             awaitEachGesture {
                 var press = awaitPointerEvent(PointerEventPass.Initial)
@@ -241,48 +275,61 @@ private val arrivals = kotlinx.coroutines.sync.Mutex()
  */
 @Composable
 fun Poster(t: Title, w: Dp, h: Dp, modifier: Modifier = Modifier, url: String? = t.poster, radius: Dp = 10.dp, /** Tried in turn where [url] won't load (an episode's picture a site lacks: the title's). */ or: List<String?> = emptyList()) {
-    val tries = remember(url, or) { listOfNotNull(url).plus(or.filterNotNull()).distinct() }
+    val store = LocalStore.current
+    // Its sharper poster first where one was found (TMDB's or AniList's: [Store.findCovers]), its source's own if that won't load.
+    val hd = if (url != null && url == t.poster) store.coverOf(t) else null
+    val tries = remember(hd, url, or) { listOfNotNull(hd, url).plus(or.filterNotNull()).distinct() }
     val context = LocalPlatformContext.current
     val density = LocalDensity.current
+    val pw = with(density) { w.toPx() }; val ph = with(density) { h.toPx() }
+    // Kept by its address and the size it was fitted to, so a card built again (a row scrolled back, a page come back to) finds
+    // it as it composes: there at once, with no frame of its own. Asked for, each kept one arrived a frame later, alone, and
+    // on a TV each such frame drew the whole screen again: eight frames a press where a row moved, on the owner's projector.
+    fun keyOf(u: String) = coil3.memory.MemoryCache.Key("$u#${pw.toInt()}x${ph.toInt()}")
+    fun fitted(image: coil3.Image): Pair<ShaderBrush, Size> {
+        val bitmap = image.asSoftwareBitmap()
+        val k = maxOf(pw / bitmap.width, ph / bitmap.height)
+        val matrix = Matrix().apply { translate((pw - bitmap.width * k) / 2, (ph - bitmap.height * k) / 2); scale(k, k) }
+        return ShaderBrush(pictureShader(bitmap, matrix)) to Size(pw, ph)
+    }
+    val kept = remember(tries, pw, ph) { SingletonImageLoader.get(context).memoryCache?.let { cache -> tries.firstNotNullOfOrNull { cache[keyOf(it)]?.image } }?.let(::fitted) }
     // The picture, and the size it was fitted to.
-    val shown = remember(url) { mutableStateOf<Pair<ShaderBrush, Size>?>(null) }
+    val shown = remember(url) { mutableStateOf(kept) }
     val fade = remember(url) { mutableFloatStateOf(1f) }
     // No picture to be had (none given, or it wouldn't load twice): our own stands in, with the title's name.
     val missing = remember(url) { mutableStateOf(tries.isEmpty()) }
-    val store = LocalStore.current
-    val pw = with(density) { w.toPx() }; val ph = with(density) { h.toPx() }
     // A window that grows or shrinks changes them, too.
     LaunchedEffect(tries, pw, ph) {
-        if (tries.isEmpty()) return@LaunchedEffect
+        if (tries.isEmpty() || kept != null) return@LaunchedEffect
         if (shown.value != null) delay(180)
-        val requests = tries.map { ImageRequest.Builder(context).poster(t, it).size(pw.toInt(), ph.toInt()).scale(Scale.FILL).lean().build() }
+        // The source's headers are for its own pictures only.
+        val requests = tries.map { ImageRequest.Builder(context).let { b -> if (it == hd) b.data(it) else b.poster(t, it) }.memoryCacheKey(keyOf(it)).size(pw.toInt(), ph.toInt()).scale(Scale.FILL).lean().build() }
         suspend fun any() = requests.firstNotNullOfOrNull { SingletonImageLoader.get(context).execute(it) as? SuccessResult }
         // A site that turns away many pictures at once often gives one a moment later: one more try.
         val result = any()
             ?: run { delay(3_000); any() }
             ?: run { if (shown.value == null) missing.value = true; return@LaunchedEffect }
         missing.value = false
-        val image = result.image
-        val bitmap = image.asSoftwareBitmap()
-        val k = maxOf(pw / bitmap.width, ph / bitmap.height)
-        val matrix = Matrix().apply { translate((pw - bitmap.width * k) / 2, (ph - bitmap.height * k) / 2); scale(k, k) }
+        val picture = fitted(result.image)
         // One that was kept shows at once; one that comes late eases in, drawn with its own alpha and no layer.
         val late = result.dataSource != coil3.decode.DataSource.MEMORY_CACHE
         // 1: no fade. 2: pictures arrive one to a frame.
         val ease = late && !store.light && !Probe.on(1)
         if (late && Probe.on(2)) arrivals.withLock { withFrameNanos { } }
         if (ease && shown.value == null) fade.floatValue = 0f
-        shown.value = ShaderBrush(pictureShader(bitmap, matrix)) to Size(pw, ph)
+        shown.value = picture
         if (ease) {
             val start = withFrameNanos { it }
             while (fade.floatValue < 1f) withFrameNanos { fade.floatValue = ((it - start) / 180_000_000f).coerceAtMost(1f) }
         }
     }
-    val none = missing.value && shown.value == null
+    // One kept at this very size goes up at once, whatever was shown before: a card that changed size (a page laid out turned, as the
+    // player was left, and again upright) found its picture kept but showed nothing, the fetch at the other size given up.
+    val none = kept == null && missing.value && shown.value == null
     Box(modifier.size(w, h).drawBehind {
         val r = CornerRadius(radius.toPx())
-        val (brush, of) = shown.value ?: (null to size)
-        val a = fade.floatValue
+        val (brush, of) = kept ?: shown.value ?: (null to size)
+        val a = if (kept != null) 1f else fade.floatValue
         if (none) drawRoundRect(placeholderBrush(t.name, size), cornerRadius = r)
         else if (brush == null || a < 1f) drawRoundRect(if (Ink.light) Ink.line else Ink.raised, cornerRadius = r)
         if (brush == null) {}
@@ -327,30 +374,33 @@ private fun Tag(text: String, modifier: Modifier, warn: Boolean = false) = Txt(
 
 @Composable
 fun PosterCard(t: Title, w: Dp, modifier: Modifier = Modifier, progress: Float? = null, onFocus: (() -> Unit)? = null, onLong: (() -> Unit)? = null, note: String? = null, /** Height over width. */ tall: Float = 1.5f, /** Whether a held one offers My list and Save to. */ keep: Boolean = true,
-    /** Its mark at the corner, in the accent: an episode just out (New · E10), the day one is due (Fri 18). */ badge: String? = null, onClick: () -> Unit) {
+    /** Its mark at the corner, in the accent: an episode just out (New · E10), the day one is due (Fri 18). */ badge: String? = null,
+    /** Finished (Completed): a tick at its other corner. */ done: Boolean = false, /** On a tracker's list: held, it can be moved there. */ tracked: Pair<Tracker, Listed>? = null, onClick: () -> Unit) {
     val type = LocalType.current
-    val store = LocalStore.current; val prefs = store.prefs; val names = prefs.names
+    val look = cardLook; val names = look.names
     // Held, it lifts out of its row (see Lift.kt), unless the page has something else for a long press.
     val lifter = LocalLifter.current
     val at = remember { arrayOfNulls<androidx.compose.ui.layout.LayoutCoordinates>(1) }
     val back = remember { FocusRequester() }
     val open by rememberUpdatedState(onClick)
-    val hold = onLong ?: lifter?.let { l -> { at[0]?.takeIf { it.isAttached }?.let { c -> l.now = Lift(t, c.boundsInRoot(), { open() }, keep, back, at) }; Unit } }
+    val hold = onLong ?: lifter?.let { l -> { at[0]?.takeIf { it.isAttached }?.let { c -> l.now = Lift(t, c.boundsInRoot(), { open() }, keep, back, at, tracked) }; Unit } }
     // Pressed, it gives (see pressable); under the mouse or a remote, it grows a little, and its name beneath moves down with it.
     val grown = remember { androidx.compose.animation.core.Animatable(0f) }
     Column(modifier.arrives().width(w)) {
-        Box(Modifier.onPlaced { at[0] = it }.graphicsLayer { alpha = if (lifter?.now?.token === at) 0f else 1f }
-            .focusRequester(back).pressable(prefs.corners.dp.dp, onFocus = onFocus, onLong = hold, grows = true, grown = grown, onClick = onClick)) {
-            Poster(t, w, w * tall, radius = prefs.corners.dp.dp)
-            if (badge != null) Box(Modifier.align(Alignment.TopStart).padding(7.dp).widthIn(max = w - 14.dp).background(Ink.pandan, RoundedCornerShape(9.dp)).padding(horizontal = 8.dp, vertical = 4.dp)) {
+        // Lifted out of its row, it isn't drawn here: read while drawing, so nothing composes, and no layer of its own (one a card, sixty on Home, cost a weak TV its frames).
+        Box(Modifier.onPlaced { at[0] = it }.drawWithContent { if (lifter?.now?.token !== at) drawContent() }
+            .focusRequester(back).pressable(look.corners, onFocus = onFocus, onLong = hold, grows = true, grown = grown, onClick = onClick)) {
+            Poster(t, w, w * tall, radius = look.corners)
+            if (badge != null) Box(Modifier.align(Alignment.TopStart).padding(7.dp).widthIn(max = w - if (done) 44.dp else 14.dp).background(Ink.pandan, RoundedCornerShape(9.dp)).padding(horizontal = 8.dp, vertical = 4.dp)) {
                 Txt(badge, type.small.copy(color = Ink.on, fontWeight = FontWeight.Black), maxLines = 1)
             }
-            if (prefs.tags) {
+            if (look.tags) {
                 if (badge == null) dubTag(t.dub)?.let { Tag(it, Modifier.align(Alignment.TopStart)) }
-                qualityTag(t.quality)?.let { Tag(it, Modifier.align(Alignment.TopEnd), warn = "CAM" in it) }
+                if (!done) qualityTag(t.quality)?.let { Tag(it, Modifier.align(Alignment.TopEnd), warn = "CAM" in it) }
             }
+            if (done) Box(Modifier.align(Alignment.TopEnd).padding(7.dp).size(22.dp).background(Ink.pandan, CircleShape).semantics { contentDescription = tr("Completed") }, Alignment.Center) { Icon(Icons.check, 13.dp, Ink.on) }
             if (names == Names.On) Txt(t.name, type.small.copy(color = Color.White), Modifier.align(Alignment.BottomStart).width(w).drawBehind {
-                drawRoundRect(Brush.verticalGradient(listOf(Color.Transparent, Color(0xE6000000))), Offset(0f, -18.dp.toPx()), Size(size.width, size.height + 18.dp.toPx()), CornerRadius(prefs.corners.dp.dp.toPx()))
+                drawRoundRect(Brush.verticalGradient(listOf(Color.Transparent, Color(0xE6000000))), Offset(0f, -18.dp.toPx()), Size(size.width, size.height + 18.dp.toPx()), CornerRadius(look.corners.toPx()))
             }.padding(start = 9.dp, end = 9.dp, top = 6.dp, bottom = 9.dp), 2)
             if (progress != null) Box(Modifier.align(Alignment.BottomStart).padding(8.dp).width(w - 16.dp).height(4.dp).drawWithContent {
                 val r = CornerRadius(size.height / 2)
@@ -358,9 +408,9 @@ fun PosterCard(t: Title, w: Dp, modifier: Modifier = Modifier, progress: Float? 
                 drawRoundRect(Ink.pandan, size = Size(size.width * progress, size.height), cornerRadius = r)
             })
         }
-        if (names == Names.Below || note != null) Column(Modifier.graphicsLayer {
-            // The poster grows from its middle: half its growth below it, and a little more for the ring.
-            translationY = grown.value * ((w * tall).toPx() * .03f + 4.dp.toPx())
+        if (names == Names.Below || note != null) Column(Modifier.offset {
+            // The poster grows from its middle: half its growth below it, and a little more for the ring. Moved as it is placed: no layer.
+            androidx.compose.ui.unit.IntOffset(0, (grown.value * ((w * tall).toPx() * .03f + 4.dp.toPx())).roundToInt())
         }) {
             if (names == Names.Below) Txt(t.name, type.small.copy(color = Ink.ivory), Modifier.padding(top = 9.dp))
             if (note != null) Txt(note, type.small)
@@ -463,6 +513,19 @@ fun BackKey(nav: Nav, modifier: Modifier = Modifier, onBack: (() -> Unit)? = nul
 fun PageName(text: String, nav: Nav, modifier: Modifier = Modifier, onBack: (() -> Unit)? = null) =
     Row(modifier, Arrangement.spacedBy(14.dp), Alignment.CenterVertically) { if (!LocalPaned.current) BackKey(nav, onBack = onBack); Txt(text, LocalType.current.hero, maxLines = 2) }
 
+/**
+ * A row of chips or buttons that scrolls across: room around it for the ring the one in focus has (a TV's, thick, the
+ * widest), which the scrolling would cut off at its ends, while what is in it stays in line with what is above it.
+ */
+@Composable
+fun Modifier.scrollsAcross(state: androidx.compose.foundation.ScrollState = androidx.compose.foundation.rememberScrollState()): Modifier =
+    layout { m, c ->
+        val px = RING_ROOM.roundToPx()
+        val p = m.measure(if (c.hasBoundedWidth) c.copy(minWidth = c.minWidth + 2 * px, maxWidth = c.maxWidth + 2 * px) else c)
+        layout(p.width - 2 * px, p.height - 2 * px) { p.place(-px, -px) }
+    }.horizontalScroll(state).focusGroup().padding(RING_ROOM)
+private val RING_ROOM = 10.dp
+
 @Composable
 fun Chip(text: String, selected: Boolean, modifier: Modifier = Modifier, onLong: (() -> Unit)? = null, icon: ImageVector? = null, iconTint: Color? = null, /** After the words: a list to open, one to take away. */ after: ImageVector? = null, /** How many it holds, quietly after its name. */ count: Int? = null, onClick: () -> Unit) {
     val type = LocalType.current
@@ -540,7 +603,7 @@ fun Field(text: TextFieldState, hint: String, modifier: Modifier = Modifier, act
 fun Meta(t: Title, minutes: Int? = null, modifier: Modifier = Modifier, /** Its age rating, in a box of its own. */ rating: String? = null) {
     val type = LocalType.current
     val parts = listOfNotNull(
-        t.year?.toString(), t.type?.let { typeName(it) }, minutes?.takeIf { it > 0 }?.let { if (it >= 60) "${it / 60}h ${it % 60}m" else "${it}m" },
+        t.year?.toString(), t.type?.takeIf { it != OWN_PLAY }?.let { typeName(it) }, minutes?.takeIf { it > 0 }?.let { if (it >= 60) "${it / 60}h ${it % 60}m" else "${it}m" },
         qualityTag(t.quality), dubTag(t.dub), t.source.substringAfter('/').takeUnless { t.explored },
     )
     Row(modifier, Arrangement.spacedBy(10.dp), Alignment.CenterVertically) {
@@ -549,6 +612,9 @@ fun Meta(t: Title, minutes: Int? = null, modifier: Modifier = Modifier, /** Its 
         Txt(parts.joinToString("   "), type.small.copy(color = Ink.ivory.copy(alpha = .72f)))
     }
 }
+
+/** CloudStream's kind of a title its extension plays itself, not the player (a game): no kind it is said to be. */
+const val OWN_PLAY = "CustomMedia"
 
 fun typeName(t: String) = when (t) {
     "TvSeries" -> tr("Series"); "AsianDrama" -> tr("Drama"); "AnimeMovie" -> tr("Anime film"); "OVA" -> "OVA"; "Live" -> tr("Live"); "Anime" -> tr("Anime"); "Movie" -> tr("Movie"); "Cartoon" -> tr("Cartoon"); "Documentary" -> tr("Documentary"); "Manga" -> tr("Manga"); "Novel" -> tr("Novel"); else -> t
@@ -587,7 +653,7 @@ fun wideCard(w: Dp) = w * 1.55f
 
 @OptIn(ExperimentalComposeUiApi::class)
 @Composable
-fun TitleRow(name: String, items: List<Title>, cardW: Dp, edge: Dp, onFocus: (Title) -> Unit, first: FocusRequester? = null, progress: ((Title) -> Float?)? = null, back: Pair<String?, FocusRequester>? = null, pager: Pager? = null, note: ((Title) -> String?)? = null, onLong: ((Title) -> Unit)? = null, /** Each one's mark at its corner ([PosterCard]). */ badge: ((Title) -> String?)? = null, onAll: (() -> Unit)? = null, /** Whose the row is, small after its name (an add-on's, in Explore). */ whose: String? = null, onOpen: (Title) -> Unit) {
+fun TitleRow(name: String, items: List<Title>, cardW: Dp, edge: Dp, onFocus: (Title) -> Unit, first: FocusRequester? = null, progress: ((Title) -> Float?)? = null, back: Pair<String?, FocusRequester>? = null, pager: Pager? = null, note: ((Title) -> String?)? = null, onLong: ((Title) -> Unit)? = null, /** Each one's mark at its corner ([PosterCard]). */ badge: ((Title) -> String?)? = null, onAll: (() -> Unit)? = null, /** Whose the row is, small after its name (an add-on's, in Explore). */ whose: String? = null, /** Finished: a tick at its corner ([PosterCard]). */ done: ((Title) -> Boolean)? = null, onOpen: (Title) -> Unit) {
     val type = LocalType.current
     val state = rememberAheadState()
     // Titles that come after the row showed (its first page asked for as it opened): it starts at the first of them. A list keeps
@@ -618,7 +684,7 @@ fun TitleRow(name: String, items: List<Title>, cardW: Dp, edge: Dp, onFocus: (Ti
         ) {
             items(items.size, key = { items[it].url }, contentType = { 0 }) { i ->
                 val t = items[i]
-                PosterCard(t, w, (if (i == 0 && first != null) Modifier.focusRequester(first) else Modifier).then(if (back != null && back.first == name + t.key) Modifier.focusRequester(back.second) else Modifier), progress?.invoke(t), { onFocus(t) }, onLong?.let { { it(t) } }, note?.invoke(t), tall, badge = badge?.invoke(t)) { onOpen(t) }
+                PosterCard(t, w, (if (i == 0 && first != null) Modifier.focusRequester(first) else Modifier).then(if (back != null && back.first == name + t.key) Modifier.focusRequester(back.second) else Modifier), progress?.invoke(t), { onFocus(t) }, onLong?.let { { it(t) } }, note?.invoke(t), tall, badge = badge?.invoke(t), done = done?.invoke(t) == true) { onOpen(t) }
             }
             if (pager != null && pager.more) item(key = " more", contentType = 1) { Bone(Modifier.size(w, w * tall), 10.dp) }
         } } }
@@ -630,9 +696,7 @@ fun TitleRow(name: String, items: List<Title>, cardW: Dp, edge: Dp, onFocus: (Ti
 fun Busy(modifier: Modifier = Modifier, on: Color = Ink.pandan, width: Dp = 54.dp, blob: Dp = 26.dp) {
     // A blob that turns and changes shape, one to the next; the only animation that runs while waiting.
     // Drawn as big as the smaller side of its box allows, so a caller's size(18.dp) makes it small.
-    val phase = androidx.compose.animation.core.rememberInfiniteTransition().animateFloat(
-        0f, BLOBS.size.toFloat(), androidx.compose.animation.core.infiniteRepeatable(androidx.compose.animation.core.tween(BLOBS.size * 700, easing = androidx.compose.animation.core.LinearEasing)),
-    )
+    val phase = rememberLoop(0f, BLOBS.size.toFloat(), BLOBS.size * 700)
     val path = remember { Path() }
     Canvas(modifier.size(width, blob)) {
         val p = phase.value; val k = p.toInt() % BLOBS.size; val f = p - p.toInt()
@@ -714,10 +778,11 @@ fun WatchCard(p: Progress, w: Dp, now: Long, modifier: Modifier = Modifier, onFo
     // Under the mouse or a remote it grows a little, as a poster does, and the words beneath move down with it.
     val grown = remember { androidx.compose.animation.core.Animatable(0f) }
     Column(modifier.width(w)) {
-        Box(Modifier.pressable(LocalStore.current.prefs.corners.dp.dp + 2.dp, onFocus = onFocus, onLong = onLong, grows = true, grown = grown, onClick = onClick)) {
+        val look = cardLook
+        Box(Modifier.pressable(look.corners + 2.dp, onFocus = onFocus, onLong = onLong, grows = true, grown = grown, onClick = onClick)) {
             // A poster is tall: the episode's wide picture would be cut to a strip of it.
             val order = if (posters) listOf(p.title.poster, p.art, p.backdrop) else if (backdrops) listOf(p.backdrop, p.art, p.title.poster) else listOf(p.art, p.backdrop, p.title.poster)
-            Poster(p.title, w, h, url = order.firstOrNull { it != null }, radius = LocalStore.current.prefs.corners.dp.dp + if (posters) 0.dp else 2.dp, or = order)
+            Poster(p.title, w, h, url = order.firstOrNull { it != null }, radius = look.corners + if (posters) 0.dp else 2.dp, or = order)
             // On a narrow poster it keeps within it, a long word cut rather than over the edge.
             if (fresh != null || p.newEpisode || p.caughtUp) Box(
                 Modifier.align(Alignment.TopStart).padding(if (posters) 6.dp else 8.dp).widthIn(max = w - if (posters) 12.dp else 16.dp).background(if (fresh != null || p.newEpisode) Ink.pandan else Color(0xD9000000), RoundedCornerShape(9.dp)).padding(horizontal = if (posters) 7.dp else 9.dp, vertical = 4.dp),
@@ -727,7 +792,7 @@ fun WatchCard(p: Progress, w: Dp, now: Long, modifier: Modifier = Modifier, onFo
                 drawRoundRect(Color(0xB3000000), cornerRadius = r); drawRoundRect(Ink.pandan, size = Size(size.width * part, size.height), cornerRadius = r)
             })
         }
-        Column(Modifier.graphicsLayer { translationY = grown.value * (h.toPx() * .03f + 4.dp.toPx()) }) {
+        Column(Modifier.offset { androidx.compose.ui.unit.IntOffset(0, (grown.value * (h.toPx() * .03f + 4.dp.toPx())).roundToInt()) }) {
         Txt(p.title.name, type.small.copy(color = Ink.ivory), Modifier.padding(top = 9.dp))
         val left = (p.durationMs - p.positionMs) / 60_000
         // A manga's place is in pages read, of pages.

@@ -24,6 +24,8 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
@@ -180,18 +182,20 @@ fun LazyItemScope.arranged(a: RowArranging, key: String, restart: Any?): Modifie
                 a.hold(key); heldNow = true; haptic.performHapticFeedback(HapticFeedbackType.LongPress)
             }
             var started = false
-            while (true) {
-                val ch = awaitPointerEvent(PointerEventPass.Initial).changes.firstOrNull { it.id == down.id } ?: break
-                if (!ch.pressed) { if (heldNow) ch.consume(); break }
-                if (!started) {
-                    val d = ch.position - down.position
-                    if (abs(d.x) > slop) { started = true; a.dragStart(key); a.dragDx += d.x; a.follow() }
-                    // Up or down first, when it wasn't just held: the page scrolls, or it is a tap.
-                    else if (!heldNow && abs(d.y) > slop) break
-                } else { a.dragDx += ch.position.x - ch.previousPosition.x; a.follow(); if (!a.pushing && a.edge() != 0f) a.pushing = true }
-                if (started || heldNow) ch.consume()
-            }
-            if (started) a.dragEnd()
+            // Cut off (the row changed under it, the page went): it still settles into its place, never left where the finger was.
+            try {
+                while (true) {
+                    val ch = awaitPointerEvent(PointerEventPass.Initial).changes.firstOrNull { it.id == down.id } ?: break
+                    if (!ch.pressed) { if (heldNow) ch.consume(); break }
+                    if (!started) {
+                        val d = ch.position - down.position
+                        if (abs(d.x) > slop) { started = true; a.dragStart(key); a.dragDx += d.x; a.follow() }
+                        // Up or down first, when it wasn't just held: the page scrolls, or it is a tap.
+                        else if (!heldNow && abs(d.y) > slop) break
+                    } else { a.dragDx += ch.position.x - ch.previousPosition.x; a.follow(); if (!a.pushing && a.edge() != 0f) a.pushing = true }
+                    if (started || heldNow) ch.consume()
+                }
+            } finally { if (started) a.dragEnd() }
         } }
 }
 
@@ -351,9 +355,11 @@ fun androidx.compose.foundation.lazy.grid.LazyGridItemScope.arranged(a: GridArra
                 if (!ch.pressed) { if (heldNow) ch.consume(); break }
                 if (!started) {
                     val d = ch.position - down.position
-                    // Held, it goes any way at once; not just held (arranging another), a drag up or down first is the page's scroll.
-                    if (heldNow && d.getDistance() > slop || !heldNow && abs(d.x) > slop) { started = true; a.dragStart(key); a.dragAt += d; a.follow() }
-                    else if (!heldNow && abs(d.y) > slop) break
+                    // Held (just now, or the one already lifted, let go and taken again), it goes any way at once: a list of one column
+                    // is arranged up and down. Another, while arranging, a drag up or down first is the page's scroll.
+                    val mine = heldNow || key == a.moving
+                    if (mine && d.getDistance() > slop || !mine && abs(d.x) > slop) { started = true; a.dragStart(key); a.dragAt += d; a.follow() }
+                    else if (!mine && abs(d.y) > slop) break
                 } else { a.dragAt += ch.position - ch.previousPosition; a.follow(); if (!a.pushing && a.edge() != 0f) a.pushing = true }
                 if (started || heldNow) ch.consume()
             }
@@ -361,12 +367,25 @@ fun androidx.compose.foundation.lazy.grid.LazyGridItemScope.arranged(a: GridArra
         } }
 }
 
-/** Over the one held in a grid ([key]) while it isn't dragged: the arrows that move it a place back or on, as a row's are. */
+/**
+ * Over the one held in a grid ([key]) while it isn't dragged: the arrows that move it a place back or on, as a row's are; a grid of one
+ * column (a list, one under another, as a Nuvio list's scrapers are on a phone) has them above and below it, pointing up and down.
+ */
 @Composable
 fun BoxScope.ArrangeArrows(a: GridArranging, key: String, y: Dp = 0.dp) {
     if (key != a.moving || a.dragging) return
+    val at = a.order.indexOf(key)
+    if (a.columns == 1) {
+        @Composable fun End(up: Boolean) = androidx.compose.foundation.layout.Box(Modifier.align(if (up) Alignment.TopCenter else Alignment.BottomCenter).offset(y = if (up) (-12).dp else 12.dp).zIndex(3f)
+            .pressable(15.dp) { a.step(if (up) -1 else 1) }.semantics { contentDescription = if (up) tr("Move up") else tr("Move down") }.size(30.dp).background(Ink.pandan, CircleShape), Alignment.Center) {
+            Icon(Icons.down, 15.dp, Ink.on, if (up) Modifier.graphicsLayer { rotationZ = 180f } else Modifier)
+        }
+        if (at > 0) End(true)
+        if (at < a.order.lastIndex) End(false)
+        return
+    }
     @Composable fun Side(icon: androidx.compose.ui.graphics.vector.ImageVector, at: Alignment, by: Int, x: Dp) =
         androidx.compose.foundation.layout.Box(Modifier.align(at).offset(x = x, y = y).zIndex(3f).pressable(15.dp) { a.step(by) }.size(30.dp).background(Ink.pandan, CircleShape), Alignment.Center) { Icon(icon, 15.dp, Ink.on) }
-    if (a.order.indexOf(key) > 0) Side(Icons.back, Alignment.CenterStart, -1, (-6).dp)
-    if (a.order.indexOf(key) < a.order.lastIndex) Side(Icons.forward, Alignment.CenterEnd, 1, 6.dp)
+    if (at > 0) Side(Icons.back, Alignment.CenterStart, -1, (-6).dp)
+    if (at < a.order.lastIndex) Side(Icons.forward, Alignment.CenterEnd, 1, 6.dp)
 }

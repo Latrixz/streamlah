@@ -1,7 +1,7 @@
 package com.streamlah
 
 /** The language chosen to translate into, as written in it ("العربية"); the app's own says so. */
-fun targetName(p: Prefs) = if (p.translateTo in appLanguages) appLanguages[p.translateTo]!! else tr("As the app ({1})", appLanguages[Lang.code] ?: Lang.code)
+fun targetName(p: Prefs) = if (p.translateTo in translateLanguages) translateLanguages[p.translateTo]!! else tr("As the app ({1})", appLanguages[Lang.code] ?: Lang.code)
 
 /** What translates, as the person chose it: Google Translate, or their own AI (its model's name). */
 fun translatorName(store: Store) = ownAiOf(store.prefs, store.saved.keys)?.model ?: tr("Google Translate")
@@ -21,13 +21,37 @@ fun chooseTranslator(store: Store, nav: Nav) {
         if (store.prefs.translator == "ai" && ready) 1 else 0)
 }
 
+/** How the person's own AI translates: natural, literal, or as a novel is written. */
+fun chooseStyle(store: Store, nav: Nav) {
+    nav.sheet = Sheet(tr("Translation style"), tr("How your own AI writes what it translates"),
+        AiStyle.entries.map { s -> s.label to { store.setPrefs { it.copy(aiStyle = s.key) } } },
+        AiStyle.of(store.prefs.aiStyle).ordinal)
+}
+
 /** Which language to translate into: as the app, or any of its languages, each written in itself. */
 fun chooseTarget(store: Store, nav: Nav, then: () -> Unit = {}) {
-    val all = appLanguages.keys.toList()
+    val all = translateLanguages.keys.toList()
     nav.sheet = Sheet(tr("Translate into"), null,
         listOf(tr("As the app ({1})", appLanguages[Lang.code] ?: Lang.code) to { store.setPrefs { it.copy(translateTo = "") }; then() }) +
-            all.map { code -> appLanguages[code]!! to { store.setPrefs { it.copy(translateTo = code) }; then() } },
-        if (store.prefs.translateTo in appLanguages) 1 + all.indexOf(store.prefs.translateTo) else 0)
+            all.map { code -> translateLanguages[code]!! to { store.setPrefs { it.copy(translateTo = code) }; then() } },
+        if (store.prefs.translateTo in translateLanguages) 1 + all.indexOf(store.prefs.translateTo) else 0)
+}
+
+/** How a manga's pages are read: on this device, or online by Google Lens ([Prefs.pagesOnline]). */
+fun pagesReaderName(online: Boolean) = if (online) tr("Online with Google Lens") else tr("On this device")
+
+/** Where a manga's words are read: this device, or Google Lens online (their pictures sent to Google, so said first). */
+fun choosePagesReader(store: Store, nav: Nav) {
+    nav.sheet = Sheet(tr("Read the pages"), tr("Google Lens reads more languages than this device, Arabic among them. Each page's picture is sent to Google, free and without an account."),
+        listOf(pagesReaderName(false) to { store.setPrefs { it.copy(pagesOnline = false) } }, pagesReaderName(true) to { store.setPrefs { it.copy(pagesOnline = true) } }),
+        if (store.prefs.pagesOnline) 1 else 0)
+}
+
+/** Pages in a language this device can't read (Arabic on Android): read online by Google Lens, where the person agrees. */
+fun offerLens(store: Store, nav: Nav) {
+    if (!store.platform.readsOnline) { store.notice = tr("This device can't read this title's language"); return }
+    nav.sheet = Sheet(tr("Read these pages with Google Lens?"), tr("This device can't read this title's language. Google Lens can, online: each page's picture is sent to Google, free and without an account."),
+        listOf(tr("Not now") to {}, tr("Read them with Google Lens") to { store.setPrefs { it.copy(pagesOnline = true) } }))
 }
 
 /**
@@ -38,17 +62,23 @@ fun turnTranslate(store: Store, nav: Nav, manga: Boolean) {
     val on = if (manga) store.prefs.mangaTranslate else store.prefs.novelTranslate
     fun set(v: Boolean) = store.setPrefs { if (manga) it.copy(mangaTranslate = v) else it.copy(novelTranslate = v) }
     if (on) {
+        val styled = ownAiOf(store.prefs, store.saved.keys) != null
         nav.sheet = Sheet(tr("Translation"), tr("Translated into {1}", targetName(store.prefs)),
-            listOf(tr("Show the original") to { set(false) }, tr("Translate into") to { chooseTarget(store, nav) }, tr("Translate with") to { chooseTranslator(store, nav) }))
+            listOf(tr("Show the original") to { set(false) }, tr("Translate into") to { chooseTarget(store, nav) }, tr("Translate with") to { chooseTranslator(store, nav) }) +
+                (if (styled) listOf(tr("Style: {1}", AiStyle.of(store.prefs.aiStyle).label) to { chooseStyle(store, nav) }) else emptyList()))
         return
     }
     val ai = ownAiOf(store.prefs, store.saved.keys)
+    // Read by Google Lens: the pages themselves are sent, and said to be.
+    val lens = manga && store.prefs.pagesOnline && store.platform.readsOnline
     nav.sheet = if (ai != null) Sheet(tr("Translate with your own AI?"),
-        if (manga) tr("The words on each page are read on this device and sent to your own AI at {1}; the pages themselves aren't sent. A translated page is ready a moment after the original.", aiPlace(ai))
+        if (lens) tr("Each page's picture is sent to Google Lens, which reads its words, and the words to your own AI at {1}. A translated page is ready a moment after the original.", aiPlace(ai))
+        else if (manga) tr("The words on each page are read on this device and sent to your own AI at {1}; the pages themselves aren't sent. A translated page is ready a moment after the original.", aiPlace(ai))
         else tr("Each chapter's words are sent to your own AI at {1}.", aiPlace(ai)),
         listOf(tr("Leave it off") to {}, tr("Translate into {1}", targetName(store.prefs)) to { set(true) }, tr("Another language") to { chooseTarget(store, nav) { set(true) } }, tr("Translate with") to { chooseTranslator(store, nav) }))
     else Sheet(tr("Translate with Google?"),
-        if (manga) tr("The words on each page are read on this device and sent to Google Translate, free and without an account; the pages themselves aren't sent. A translated page is ready a moment after the original.")
+        if (lens) tr("Each page's picture is sent to Google Lens, which reads its words, and the words to Google Translate, free and without an account. A translated page is ready a moment after the original.")
+        else if (manga) tr("The words on each page are read on this device and sent to Google Translate, free and without an account; the pages themselves aren't sent. A translated page is ready a moment after the original.")
         else tr("Each chapter's words are sent to Google Translate, free and without an account."),
         listOf(tr("Leave it off") to {}, tr("Translate into {1}", targetName(store.prefs)) to { set(true) }, tr("Another language") to { chooseTarget(store, nav) { set(true) } }))
 }

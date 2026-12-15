@@ -49,6 +49,9 @@ class HlsJoinTest {
         put("vs1", "<html>".toByteArray()); put("vs0", "<html>".toByteArray()); assertNull(joinKept(dir, "Ep"))
         // A second beginning (two maps).
         assertNull(hlsJoin { if (it == "index.m3u8") "#EXT-X-MAP:URI=\"vi0\"\n#EXTINF:4,\nvs0\n#EXT-X-MAP:URI=\"vi1\"\n#EXTINF:4,\nvs1\n" else null })
+        // Its time starting again after a clip: one file would stall there. Before the first piece it changes nothing.
+        assertNull(hlsJoin { if (it == "index.m3u8") "#EXTINF:3,\nvs0\n#EXT-X-DISCONTINUITY\n#EXTINF:4,\nvs1\n" else null })
+        assertEquals(2, hlsJoin { if (it == "index.m3u8") "#EXT-X-DISCONTINUITY-SEQUENCE:0\n#EXT-X-DISCONTINUITY\n#EXTINF:3,\nvs0\n#EXTINF:4,\nvs1\n" else null }?.pieces?.size)
         assertTrue(dir.list()!!.none { it.endsWith(".ts") || it.endsWith(".part") })
     }
 }

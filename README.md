@@ -55,27 +55,30 @@
 **🎬 A player that gets out of your way**
 - The best stream starts first, and a broken one gives way to the next by itself
 - Skip intro, recap and credits, and roll straight on to the next episode
-- Subtitles from anywhere, restyled how you like, **timed to speech** automatically and **translated** live
+- Subtitles from anywhere, restyled how you like (in your own font too), **timed to speech** automatically and **translated** live, and two at once: **Subtitle 2** in another language under Subtitle 1 (from the video, found online or translated into any language), for two people watching together
 - Torrents through Real-Debrid, AllDebrid or TorBox, or straight from peers
 - Cast to Chromecast or AirPlay, picture in picture on phones, offline downloads with subtitles
+- **Video effects**: Enhance, Vivid or Brighter for faded old anime and dark HDR, or Night vision, Thermal, Comic book, Sketch and VHS for fun, with brightness, contrast, saturation and gamma
 
 **🔎 Always something to watch**
 - **Explore** what's trending on TMDB and AniList, and see which of your sources has it
 - Trailers that play right on the title's page
 - **Live TV** from your own playlists, or free channels from your country
 - New episodes of your shows land on Home the day they're out
+- **Completed**: every film and show you finish, or mark as finished, in one place in your library and on your profile
+- **For you**: suggestions worked out on your device from what each profile finished, saved and watched, with TMDB's and AniList's recommendations. They appear on Home (For you, Because you watched…), first in Explore, and first in a title's More like this. Hold one and choose Not interested to stop seeing it; that syncs, and so does each profile's switch to turn For you off (Settings → Home rows)
 
 **📖 Manga, translated as you read**
 - Manga from Mihon (Tachiyomi) extensions, as pages or a long strip, right to left where it should be
 - A reader you can tune to the last detail: fit, margins, background, night tint, auto-scroll
 - Bring your library over with **Import from Mihon**
-- **Translate** pages on your device, the translation lettered right over the speech bubbles
+- **Translate** pages on your device, the translation lettered right over the speech bubbles; pages in a language your phone can't read (Arabic, Russian, Thai, Hindi) can be read online with Google Lens
 
 **📚 A real novel reader**
 - Light novels and web novels from hundreds of sites, through LNReader's plugins, and popular light novels to discover in Explore
-- Read your way: text size, line spacing, fonts, page width, and night, black, sepia or day paper
+- Read your way: scrolling or page by page (turned as a book's, two side by side on a wide screen), text size, line spacing, fonts, page width, and night, black, sepia or day paper
 - **Read aloud** in a natural voice, each sentence and word lit up as it's spoken, on to the next chapter by itself
-- Auto-scroll at your speed, volume keys to scroll on Android, and your place kept in Keep reading
+- Auto-scroll at your speed from the bar, held while your finger rests on the page, volume keys to scroll on Android, tap zones (left and right, or top and bottom) to go back or on, and your place kept in Keep reading
 - **Translate** chapters into your language as you read
 
 **🎵 Music, too**
@@ -106,6 +109,7 @@
 | Manga (Mihon extensions) | ✅ ¹ | ✅ ¹ | ✅ | ✅ | ✅ | ✅ |
 | Novels (LNReader plugins) | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
 | Mangayomi's JavaScript extensions (manga, anime, novels) | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
+| Vega's providers | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
 | Music: Audius, radio, Subsonic/Navidrome | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
 | Downloads for offline viewing | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
 | Torrents through a debrid service | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
@@ -206,6 +210,7 @@ StreamLah stands on the work of others.
 - **[LNReader](https://github.com/LNReader/lnreader-plugins)**'s plugins and the libraries they run on (cheerio, htmlparser2, dayjs), for novels, and **[edge-tts](https://github.com/rany2/edge-tts)**, whose way of asking for Microsoft's online voices is ported for reading them aloud.
 - **[Mihon](https://github.com/mihonapp/mihon)** and **[Aniyomi](https://github.com/aniyomiorg/aniyomi)**: their extension APIs, which StreamLah runs so that their manga and anime extensions work here.
 - **[Mangayomi](https://github.com/mangayomi-forked/mangayomi-forked)** (Apache-2.0): its JavaScript extension API, written again in StreamLah so that its extensions work here.
+- **[Vega](https://github.com/vega-org/vega-app)**: what its providers are given (their `providerContext`: axios, cheerio, Crypto, kvStore), written again in StreamLah so that its providers work here; none of Vega's own code is in StreamLah.
 - **[TorrServer](https://github.com/YouROK/TorrServer)** and **[anacrolix/torrent](https://github.com/anacrolix/torrent)** for torrents with peers, and **[Mangatan](https://github.com/1Selxo/Mangatan)** and **[openjdk-mobile](https://github.com/openjdk-mobile)** for Java on the iPhone.
 - **[mpv](https://mpv.io/)** and **[MPVKit](https://github.com/mpvkit/MPVKit)**, **[Media3 / ExoPlayer](https://github.com/androidx/media)**, **[FFmpeg](https://ffmpeg.org/)**, **[Compose Multiplatform](https://www.jetbrains.com/compose-multiplatform/)**, **[Coil](https://coil-kt.github.io/coil/)**, **[OkHttp](https://square.github.io/okhttp/)**, and the **OpenJDK** project.
 - **[Audius](https://audius.co)**, **[Radio Browser](https://www.radio-browser.info)**, **[LRCLIB](https://lrclib.net)**, **[MusicBrainz](https://musicbrainz.org)** and the **[Cover Art Archive](https://coverartarchive.org)** for music, its words and its pictures.

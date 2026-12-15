@@ -28,7 +28,8 @@ import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.launch
 
 /** A poster held: it lifts out of its row to the middle, over the page gone soft, with what can be done with its title beneath. */
-class Lift(val title: Title, val from: Rect, val open: () -> Unit, val keep: Boolean, val back: FocusRequester, val token: Any)
+class Lift(val title: Title, val from: Rect, val open: () -> Unit, val keep: Boolean, val back: FocusRequester, val token: Any,
+    /** On a tracker's list (Library's shelves of one): moved to another of its lists, or off it, from here. */ val tracked: Pair<Tracker, Listed>? = null)
 
 /** The poster lifted now, and how far it has come (0 in its row, 1 in the middle). */
 class Lifter {
@@ -81,8 +82,14 @@ fun LiftLayer(l: Lifter, nav: Nav) {
         // Its name copied, where there is a clipboard to use (not on a television); its page on the site its source takes it from, where that is known.
         val copies = !store.platform.isTv
         val web = store.sitePage(t)
-        val tiles = lift.keep || copies || web != null
-        val menuH = 46.dp + (if (tiles) 10.dp + 96.dp else 0.dp) + 8.dp
+        // A sharper poster was found for it: shown (lit), or its source's own kept.
+        val cover = store.hasCover(t)
+        val finishes = !t.read && t.type != "Live" && t.source != LIVE && t.source != DIRECT
+        // One of TMDB's or AniList's: For you can be told it isn't wanted (and it can be taken back).
+        val tells = t.explored && store.space == null
+        val tiles = lift.keep || copies || web != null || cover || finishes || tells
+        val tracked = lift.tracked?.takeIf { (_, x) -> x.ref != null }
+        val menuH = 46.dp + (if (tracked != null) 56.dp else 0.dp) + (if (tiles) 10.dp + 96.dp else 0.dp) + 8.dp
         val tw: Dp = minOf(maxWidth * .56f, 300.dp, (maxHeight - menuH - 120.dp) / ratio).coerceAtLeast(80.dp)
         val th = tw * ratio
         val panelW = maxOf(tw + 40.dp, 260.dp).coerceAtMost(maxWidth - 32.dp)
@@ -124,12 +131,27 @@ fun LiftLayer(l: Lifter, nav: Nav) {
                 else { last[0] = kotlin.time.TimeSource.Monotonic.markNow(); if (k.type == KeyEventType.KeyUp) held[0] = false; true }
             }.keepsFocus(), Arrangement.spacedBy(10.dp)) {
                 Button(detailsWord(t), Icons.info, Look.Primary, Modifier.fillMaxWidth().focusRequester(first)) { close(lift.open) }
+                // Where it is on the tracker's lists: pressed, the lists it can go to and off it.
+                tracked?.let { (tk, x) -> Button(tr("{1} on {2}", x.shelf.label(x.manga), tk.label), Icons.edit, Look.Plain, Modifier.fillMaxWidth()) { close { nav.trackedSheet(store, tk, x) } } }
                 if (tiles) Row(Modifier.fillMaxWidth().background(Ink.panel, RoundedCornerShape(18.dp)).padding(horizontal = 4.dp, vertical = 10.dp).focusGroup(), Arrangement.spacedBy(2.dp), androidx.compose.ui.Alignment.Top) {
                     if (lift.keep) {
                         val saved = store.isSaved(t)
                         LiftTile(if (saved) tr("In my list") else tr("My list"), if (saved) Icons.check else Icons.plus, lit = saved) { store.toggleSaved(t) }
                         LiftTile(tr("Save to"), Icons.library) { close { nav.saveTo = t } }
                     }
+                    // Finished, or marked so from here; taking it back asks first (a show's every mark goes).
+                    if (finishes) {
+                        val done = store.done(t) != null
+                        LiftTile(if (done) tr("Completed") else if (t.isFilm) tr("Mark as watched") else tr("Mark as completed"), Icons.check, lit = done) {
+                            if (!done) close { store.markDone(t, true) }
+                            else close { nav.sheet = Sheet(tr("Mark as not watched?"), tr("It leaves Completed"), listOf(tr("Mark as not watched") to { store.markDone(t, false) }, tr("Keep it") to {})) }
+                        }
+                    }
+                    if (tells) {
+                        val not = store.taste(t)?.like == false
+                        LiftTile(tr("Not interested"), Icons.close, lit = not) { if (not) store.setTaste(t, null) else close { store.setTaste(t, false); store.notice = tr("For you won't suggest it again") } }
+                    }
+                    if (cover) { val sharp = t.key !in store.saved.ownCovers; LiftTile(tr("Sharper poster"), if (sharp) Icons.check else Icons.picture, lit = sharp) { store.keepOwnCover(t, sharp) } }
                     if (copies) LiftTile(tr("Copy the name"), Icons.copy) { close { copyName(store, t.name) } }
                     web?.let { u -> LiftTile(tr("Open in the browser"), Icons.globe) { close { nav.open(store, t.name, u) } } }
                 }

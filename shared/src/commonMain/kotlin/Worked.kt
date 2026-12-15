@@ -44,6 +44,9 @@ class Worked(private val platform: Platform, private val scope: CoroutineScope) 
         ids.associateWith { id -> val of = m[id]; (of?.get(kind)?.takeIf { it.asked >= 3 } ?: of?.get("") ?: Tally()).score }
     }
 
+    /** How each of [ids] has done, of every kind: what a scraper's line says of it. */
+    suspend fun tallies(ids: List<String>): Map<String, Tally> = writing.withLock { val m = read(); ids.mapNotNull { id -> m[id]?.get("")?.let { id to it } }.toMap() }
+
     /** By host, what [hostRecord] reads without waiting: kept up as hosts are tried, once the file has been read. */
     private var hosts: Map<String, Tally> = emptyMap()
     private fun seen(m: Map<String, MutableMap<String, Tally>>) { hosts = m.filterKeys { it.startsWith(HOST) }.mapNotNull { (k, v) -> v[""]?.let { k.removePrefix(HOST) to it } }.toMap() }

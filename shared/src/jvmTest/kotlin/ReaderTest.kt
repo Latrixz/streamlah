@@ -15,10 +15,12 @@ class ReaderTest {
         // Each piece no taller than 4096 shown (800 across, as it is), together every row once.
         assertEquals(8, cuts.size); assertEquals(0, cuts.first().first); assertEquals(29_999, cuts.last().last)
         cuts.zipWithNext().forEach { (a, b) -> assertEquals(a.last + 1, b.first) }
-        // What fits whole stays whole: an ordinary page, a slice up to 16384 shown, one shown narrower than it is.
-        assertEquals(null, pieces(800, 1200, 1080)); assertEquals(null, pieces(1080, 16_384, 1080)); assertEquals(null, pieces(800, 0, 1080))
-        assertTrue(pieces(1080, 16_385, 1080) != null)
-        assertEquals(null, pieces(2000, 20_000, 1080))
+        // What fits whole stays whole: an ordinary page, a slice up to 8192 shown, one shown narrower than it is.
+        assertEquals(null, pieces(800, 1200, 1080)); assertEquals(null, pieces(1080, 8192, 1080)); assertEquals(null, pieces(800, 0, 1080))
+        assertTrue(pieces(1080, 8193, 1080) != null)
+        assertEquals(null, pieces(2000, 15_000, 1080))
+        // Team X's 750 by 11287, blurred on a phone whose graphics hold 8192: in pieces, each as sharp as the page.
+        assertEquals(3, pieces(750, 11_287, 1080)!!.size); assertTrue(pieces(2000, 20_000, 1080) != null)
         assertEquals(800, pieceWidth(800, 1080)); assertEquals(1080, pieceWidth(2000, 1080)); assertEquals(5000, pieceHeight(800, 5000, 800))
     }
     @Test fun whiteMargins() {
@@ -40,6 +42,15 @@ class ReaderTest {
         assertEquals(Crop.None, bordersOf(200, 300, page(200, 300, 0xFF3366CC.toInt(), 0xFF000000.toInt(), 20, 20, 180, 280)))
         assertEquals(Crop.None, bordersOf(200, 300) { _, _ -> 0xFFFFFFFF.toInt() })
         assertEquals(Crop.None, bordersOf(200, 300, page(200, 300, 0xFFFFFFFF.toInt(), 0xFF000000.toInt(), 90, 100, 110, 200)))
+    }
+    /** A tap's zone: back or on at the sides (swapped when read from the right) or at the top and bottom; the middle, and everywhere when off, shows the bars. */
+    @Test fun tapZones() {
+        assertEquals(listOf(-1, 0, 1), listOf(.1f, .5f, .9f).map { TapZones.Sides.at(it, .5f) })
+        assertEquals(listOf(1, 0, -1), listOf(.1f, .5f, .9f).map { TapZones.Sides.at(it, .1f, backwards = true) })
+        assertEquals(listOf(-1, 0, 1), listOf(.1f, .5f, .9f).map { TapZones.Ends.at(.1f, it) })
+        assertEquals(-1, TapZones.Ends.at(.9f, .1f, backwards = true), "Up is back whichever way pages are read")
+        assertEquals(listOf(0, 0, 0), listOf(.1f, .5f, .9f).map { TapZones.Off.at(it, it) })
+        assertEquals(TapZones.Sides, ReaderLook().tapZones); assertEquals(TapZones.Sides, Prefs().bookTapZones)
     }
     @Test fun wordsOnTheGround() {
         assertEquals(androidx.compose.ui.graphics.Color.White, inkOn(groundOf(PageGround.Black, androidx.compose.ui.graphics.Color.Red)))

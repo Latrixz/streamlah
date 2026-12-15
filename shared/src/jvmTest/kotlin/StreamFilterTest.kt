@@ -74,5 +74,7 @@ class StreamFilterTest {
         assertEquals(6, p.set); assertEquals(StreamPick(from = "PenguPlay", quality = 720), p.cleared())
         // One source alone has no tabs.
         assertEquals(emptyList(), streamSources(lines.filter { it.from == "PenguPlay" }))
+        // Others still asked: the one that answered first is a tab already.
+        assertEquals(listOf("PenguPlay"), streamSources(lines.filter { it.from == "PenguPlay" }, still = true))
     }
 }

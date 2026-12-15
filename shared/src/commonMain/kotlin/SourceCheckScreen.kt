@@ -62,7 +62,7 @@ fun SourceCheckScreen(nav: Nav) {
             }
             if (wide) buttons()
         }
-        if (!wide) Row(Modifier.padding(start = edge, end = edge, bottom = 6.dp).horizontalScroll(rememberScrollState()), Arrangement.spacedBy(10.dp), Alignment.CenterVertically) { buttons() }
+        if (!wide) Row(Modifier.padding(start = edge, end = edge, bottom = 6.dp).scrollsAcross(), Arrangement.spacedBy(10.dp), Alignment.CenterVertically) { buttons() }
         // How they stand, at a glance.
         Row(Modifier.padding(start = edge, end = edge, bottom = 8.dp).horizontalScroll(rememberScrollState()), Arrangement.spacedBy(18.dp)) {
             for ((h, label) in listOf(Store.Health.Working to tr("Working"), Store.Health.Partly to tr("Partly working"), Store.Health.Broken to tr("Not working"), Store.Health.Unchecked to tr("Not checked"))) {
@@ -119,7 +119,7 @@ fun SourceCheckScreen(nav: Nav) {
 }
 
 /** The list an extension came from, by its name; the extension's own where the list is gone. */
-private fun listName(store: Store, i: Installed?): String =
+internal fun listName(store: Store, i: Installed?): String =
     i?.repo?.let { r -> store.saved.repos.firstOrNull { it.url == r }?.name } ?: i?.info?.name ?: ""
 
 /**

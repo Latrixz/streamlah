@@ -19,6 +19,7 @@ class StreamAddonHomeTest {
             override suspend fun fetch(url: String): String { asked += url; return when {
                 url.endsWith("manifest.json") && "plavio" in url -> streams("plavio", "PlavioHD")
                 url.endsWith("manifest.json") && "pengu" in url -> streams("pengu", "Pengu")
+                url.endsWith("manifest.json") && "hdhub" in url -> """{"id":"hdhub","name":"HdHub","version":"1","resources":["stream","catalog"],"types":["movie","series","HdHub"],"idPrefixes":["tt"],"catalogs":[{"type":"HdHub","id":"hdhub-featured-movies","name":"Featured Movies","extraSupported":["search"]},{"type":"HdHub","id":"hdhub-popular-series","name":"Popular Series"}]}"""
                 url.endsWith("manifest.json") && "subs" in url -> """{"id":"subs","name":"Subs","version":"1","resources":["subtitles"],"types":["movie"],"catalogs":[]}"""
                 url.startsWith("$CINEMETA/catalog/") -> { val row = url.removePrefix("$CINEMETA/catalog/").substringBefore(".json")
                     """{"metas":[{"id":"tt${row.hashCode() and 0xffff}","type":"${row.substringBefore('/')}","name":"$row"}]}""" }
@@ -59,5 +60,12 @@ class StreamAddonHomeTest {
         val page = runBlocking { s.addonShelfPage(films[1], 1) }
         assertEquals("stremio/PlavioHD", page.items.single().source)
         assertTrue(asked.any { it == "$CINEMETA/catalog/series/top.json" })
+    }
+    /** An add-on whose catalogs are of its own kind (HdHub's "HdHub", of films and series) is among Explore's films and series, as a user found it missing. */
+    @Test fun ownKindInExplore() {
+        val s = Store(platform(ArrayList()), scope)
+        runBlocking { s.start().join(); assertTrue(s.addAddon("https://hdhub.x").await()) }
+        assertEquals(listOf("hdhub-featured-movies", "hdhub-popular-series"), s.addonShelves(setOf("movie", "series")).map { it.catalog.id })
+        assertTrue(s.addonShelves(setOf("anime")).isEmpty())
     }
 }

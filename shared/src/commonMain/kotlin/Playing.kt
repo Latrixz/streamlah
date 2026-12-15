@@ -51,6 +51,8 @@ enum class Fit(val word: String, val shape: Float? = null) {
 @Serializable @Immutable
 data class Prefs(
     val showSubtitles: Boolean = true, val subtitleLang: String = "English",
+    /** Second subtitles in this language ([languagesOf]'s name), drawn under the first: two people reading each their own. Null for none. */
+    val subtitleToo: String? = null,
     /** A subtitle file is moved by itself to where people speak, as the video plays ([SpeechTiming]). */
     val timeBySpeech: Boolean = true,
     val audio: String? = null,
@@ -58,12 +60,16 @@ data class Prefs(
     val audioToo: String? = null,
     val size: Int = 100, val ground: Boolean = false, val raise: Int = 8,
     val boost: Boolean = false, val fit: Fit = Fit.Fit,
+    /** A look over the picture and its dials (brightness, contrast, saturation, gamma): the player's Video effects. */
+    val effects: VideoEffects = VideoEffects(),
     /** 0: what suits the device. */
     val quality: Int = 0,
     val autoNext: Boolean = true,
     /** Intro, recap and credits are looked up and offered. */
     val skips: Boolean = true,
     val aniSkip: Boolean = true, val introDb: Boolean = true, val matchNames: Boolean = true,
+    /** Titles of My list show TMDB's or AniList's poster, where one is surely the same title, rather than their source's ([Store.findCovers]). */
+    val hdCovers: Boolean = true,
     /** The player offers to mark an intro, recap or credits and send them to AniSkip or IntroDB, for everyone. */
     val sendSkips: Boolean = false,
     /** Kinds skipped as soon as they start, with no button pressed: none unless chosen. */
@@ -136,6 +142,8 @@ data class Prefs(
     /** The speed every video starts at; a watch party plays at 1. */
     val speed: Float = 1f,
     val leftSwipe: Swipe = Swipe.Brightness, val rightSwipe: Swipe = Swipe.Volume, val doubleTap: Boolean = true, val swipeSeek: Boolean = true, val turn: Boolean = true, val holdFast: Boolean = true,
+    /** On a computer, a click shows and hides the controls, as a tap does on a phone; off, moving the mouse brings them up. */
+    val clickControls: Boolean = false,
     /** Leaving the app in the middle of a video leaves it in a small window. */
     val floatAway: Boolean = true,
     val text: Tint = Tint.White, val textSolid: Int = 100, val edge: Edge = Edge.Outline, /** How thick the outline is, in hundredths of the usual. */ val outline: Int = 100, val bold: Boolean = true, val font: Letters = Letters.Plain,
@@ -158,6 +166,8 @@ data class Prefs(
     val placed: Map<String, List<String>> = emptyMap(),
     /** Sources a person put first in a category, in their order: by the category's name. */
     val mediaOrder: Map<String, List<String>> = emptyMap(),
+    /** Watch on's sources as the person arranged them (by source id): its first plays at Watch, and other sources are looked in in this order. */
+    val watchOrder: List<String> = emptyList(),
     /** Live TV's row on Home, and the playlists and sources left out of it (by address or source id). */
     val liveHome: Boolean = true, val liveOff: Set<String> = emptySet(),
     /** Favourites (channels kept on Home before there were groups), in their order, and those taken out of the row: by title key. */
@@ -199,6 +209,8 @@ data class Prefs(
     val homeMix: Map<String, List<String>> = emptyMap(), val rowsOff: Map<String, Set<String>> = emptyMap(),
     /** The ready-made collections that fill themselves were offered (made, or put away): not again. */
     val fillOffered: Boolean = false,
+    /** How Completed is in order: newest finished first, oldest, by name, by score ([DoneSort]). */
+    val doneSort: DoneSort = DoneSort.Newest,
     /** The app's letters (its own, the device's, or serif), and how big all its words are, in hundredths. */
     val letters: AppLetters = AppLetters.Own, val textSize: Int = 100,
     /** Phones: Home's and Explore's bar at the top as the page scrolls. This phone's, not synced. */
@@ -211,7 +223,7 @@ data class Prefs(
     /** An http proxy for everything but this device and its own network ([proxyAt]): "" for none. This device's, as its network is: not synced. */
     val proxy: String = "",
     /** Null: the first there is. [downloadSize] 0: the best. */
-    val downloadPlace: String? = null, val downloadWifi: Boolean = true, val downloadsAtOnce: Int = 2, val downloadSize: Int = 0, val downloadsGo: Boolean = false, /** As an episode that is downloaded is watched, this many after it download too; 0 for none. */ val downloadsAhead: Int = 0,
+    val downloadPlace: String? = null, val downloadWifi: Boolean = true, val downloadsAtOnce: Int = 2, val downloadSize: Int = 0, val downloadsGo: Boolean = false, /** The subtitles' languages a download keeps ([languagesOf]'s names; empty: none), as last chosen; null: the person's own and English ([downloadLangs]). */ val downloadSubs: List<String>? = null, /** One of them found nowhere is translated from another. */ val downloadTranslate: Boolean = false, /** Of a source's files of one quality, a download takes the largest rather than the smallest. */ val downloadLarger: Boolean = false, /** The language a download's subtitles are translated from where its source has it ([languagesOf]'s name); null: English, else the first it has ([translateBase]). */ val downloadTranslateFrom: String? = null, /** As an episode that is downloaded is watched, this many after it download too; 0 for none. */ val downloadsAhead: Int = 0,
     /** Null: the device's. */
     val language: String? = null,
     /** Sources' categories and rows in the app's language. */
@@ -241,9 +253,16 @@ data class Prefs(
     /** Novels: how fast they scroll by themselves (1 to 10), the screen kept on, the volume keys scrolling them (down goes on, or the other way round), and a colour over the page. */
     val bookSpeed: Int = 4, val bookAwake: Boolean = true, val bookVolumeKeys: Boolean = false, val bookVolumeInverted: Boolean = false,
     val bookTint: PageTint = PageTint.None, val bookTintStrength: Int = 30,
+    /** Novels: where a tap goes back or on ([TapZones]), page by page or scrolling. */
+    val bookTapZones: TapZones = TapZones.Sides,
+    /** Novels: read page by page, each turned as a book's (else scrolled down). */
+    val bookPages: Boolean = false,
     /** Translation: manga pages and novels' chapters translated as they are read (with Google's free translator), and into which language (an app language's code; "" the app's own). */
     val mangaTranslate: Boolean = false, val novelTranslate: Boolean = false, val translateTo: String = "",
     /** What translates: "" Google (free), "ai" the person's own AI ([Keys.aiAddress]). */ val translator: String = "",
+    /** A manga's pages read online by Google Lens ([lensWords]), their pictures sent to Google, rather than on this device: for languages it can't read (Arabic on Android). */ val pagesOnline: Boolean = false,
+    /** How the person's own AI translates: "" natural, "literal", "literary" ([AiStyle]). */ val aiStyle: String = "",
+    /** What the person tells their own AI besides, in their words ("Keep honorifics"): added to the style's instruction. */ val aiPrompt: String = "",
     /** How fast a novel is read aloud: 1 is the voice's own pace. */
     val bookRate: Float = 1f,
     /** The voice chosen for each language a novel is in ("en" → its id); none is the best there is. */
@@ -302,7 +321,24 @@ data class ReaderLook(
     val loadAll: Boolean = false,
     /** How wide a long strip's pages are, in points: 0 as suits the window ([readingColumn]), -1 the window's whole width. */
     val width: Int = 0,
+    /** Where a tap goes back or on, page by page or in a long strip ([TapZones]). */
+    val tapZones: TapZones = TapZones.Sides,
 )
+
+/**
+ * Where a tap on a manga's or a novel's page goes back (a page, or a screen up a long strip or a scrolled novel) or on,
+ * as Lims asked on Discord: the left and right thirds, the top and bottom thirds, or nowhere. The middle shows the bars.
+ */
+enum class TapZones(val word: String) {
+    Sides("Left and right"), Ends("Top and bottom"), Off("Off");
+    val label get() = tr(word)
+    /** A tap at [x] across and [y] down (0 to 1): -1 back, 1 on, 0 the bars. [backwards]: read from the right, its sides swapped. */
+    fun at(x: Float, y: Float, backwards: Boolean = false): Int = when (this) {
+        Sides -> (if (x < 1 / 3f) -1 else if (x > 2 / 3f) 1 else 0) * (if (backwards) -1 else 1)
+        Ends -> if (y < 1 / 3f) -1 else if (y > 2 / 3f) 1 else 0
+        Off -> 0
+    }
+}
 
 /** Page by page: [Auto] shows a book's page whole in a wide window and as wide as the screen on a phone, scrolling down. */
 enum class PageFit(val word: String) { Auto("Automatic"), Whole("Whole page"), Width("Fit width"), Height("Fit height"); val label get() = tr(word) }
@@ -333,7 +369,7 @@ fun Prefs.cards(platform: Platform) = watchCards ?: if (platform.mobile) WatchCa
 enum class WatchCards(val word: String) { Wide("Episode pictures"), Backdrops("Title pictures"), Posters("Posters"); val label get() = tr(word) }
 /** The parts of Home below the banner that can be moved and hidden: friends here now, Live TV, Keep watching, the source's categories, and its rows. */
 /** [Banner]: the banner's first slides are what of the person's is out today; where it is in the order doesn't matter. */
-enum class HomePart(val word: String) { Banner("Out today in the banner"), Friends("Friends here now"), Live("Live TV"), Watching("Keep watching"), JustOut("Just out for you"), Coming("Coming this week"), Categories("Categories"), Rows("The source's rows"); val label get() = tr(word) }
+enum class HomePart(val word: String) { Banner("Out today in the banner"), Friends("Friends here now"), Live("Live TV"), Watching("Keep watching"), JustOut("Just out for you"), Coming("Coming this week"), ForYou("For you"), Because("Because you watched"), Categories("Categories"), Rows("The source's rows"); val label get() = tr(word) }
 /** The parts in the person's order; one new since it was put in order goes after the part it follows here (Just out for you after Keep watching), not at the end. */
 fun Prefs.homeOrder(): List<HomePart> {
     val out = homeRows.distinct().toMutableList()
@@ -431,7 +467,8 @@ enum class Tint(val word: String, val argb: Long) {
     val label get() = tr(word)
 }
 enum class Edge(val word: String) { None("None"), Outline("Outline"), Shadow("Shadow"); val label get() = tr(word) }
-enum class Letters(val word: String) { Plain("Plain"), Serif("Serif"), Mono("Typewriter"); val label get() = tr(word) }
+/** A subtitle's letters: the three every device has, StreamLah's own fonts ([bundledSubFont]), and the person's own font file ([SUB_FONT_FILE]). */
+enum class Letters(val word: String) { Plain("Plain"), Serif("Serif"), Mono("Typewriter"), Rounded("Rounded"), Condensed("Bold display"), Hand("Handwritten"), Pixel("Retro"), Own("Your own font"); val label get() = tr(word) }
 val encodings: Map<String, String> = linkedMapOf(
     "Chinese, simplified" to "GB18030", "Chinese, traditional" to "Big5", "Japanese" to "Shift_JIS", "Korean" to "EUC-KR", "Thai" to "windows-874", "Vietnamese" to "windows-1258", "Western European" to "windows-1252",
     "Central European" to "windows-1250", "Cyrillic" to "windows-1251", "Greek" to "windows-1253", "Turkish" to "windows-1254", "Hebrew" to "windows-1255", "Arabic" to "windows-1256", "Baltic" to "windows-1257",

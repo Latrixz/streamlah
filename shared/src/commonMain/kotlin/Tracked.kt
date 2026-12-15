@@ -22,11 +22,14 @@ internal suspend fun standingOf(store: Store, t: Title, d: Details): Watch? {
 
 /**
  * The episodes or chapters a tracker says are done ([at] of them) and that aren't marked here yet. An anime's numbers only
- * where it has one season, as the tracker's entry is one season's.
+ * where it has one season, as the tracker's entry is one season's. A chapter's number is its name's where it has none
+ * (a source that gives none), and a half one (98.5) below [at] is done too, as Mihon has them.
  */
 internal fun behindTracker(episodes: List<Episode>, marks: Map<String, Float>, at: Int, manga: Boolean): List<Episode> {
     if (at <= 0 || (!manga && episodes.any { (it.season ?: 1) != 1 })) return emptyList()
-    return episodes.filter { e -> e.number?.let { it in 1..at } == true && marks[e.id] != 1f }
+    return episodes.filter { e ->
+        marks[e.id] != 1f && if (manga) (e.number?.toDouble() ?: MangaParts.numberIn(e.name))?.let { it > 0 && it <= at } == true else e.number?.let { it in 1..at } == true
+    }
 }
 
 /**

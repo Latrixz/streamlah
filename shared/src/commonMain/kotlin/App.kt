@@ -69,7 +69,7 @@ fun resume(p: Progress): Screen = if (p.title.type == NovelParts.KIND) Screen.No
 
 sealed interface Screen {
     /** One row in full. */
-    class Listing(val name: String, val from: String, val pager: Pager, /** A person's name, as it is written. */ val named: Boolean = false) : Screen { var opened by mutableStateOf<String?>(null) }
+    class Listing(val name: String, val from: String, val pager: Pager, /** A person's name, as it is written. */ val named: Boolean = false, /** Under each poster (For you's Like Arrival). */ val note: ((Title) -> String?)? = null) : Screen { var opened by mutableStateOf<String?>(null) }
     /** A folder of a Nuvio collection, a row for each of its searches ([Nav.openFolder]). */
     class Folder(val folder: NuvioFolder, val rows: List<FolderRow>) : Screen { var opened by mutableStateOf<String?>(null) }
     /** All of Keep watching in category [media]. */
@@ -80,6 +80,8 @@ sealed interface Screen {
     class Extensions(kind: Kind? = null) : Screen { var kind by mutableStateOf(kind ?: Kind.CloudStream); var tab by mutableStateOf(if (kind == null) Pane.Discover else Pane.Installed); var opened by mutableStateOf<String?>(null); val find = Finding()
         /** The tab a button on another took the person from (Add by address): Back goes there, not out of the page. */
         var came by mutableStateOf<Pane?>(null) }
+    /** A film series in full: a collection's or a universe's films, in the order they came out (SeriesScreen.kt). */
+    class SeriesOf(val series: FilmSeries) : Screen { var films by mutableStateOf<SeriesFilms?>(null); var failed by mutableStateOf<String?>(null); var opened by mutableStateOf<String?>(null) }
     /** One extension Discover offers, in full. */
     class Offered(val key: String) : Screen
     class InList(val url: String) : Screen
@@ -98,6 +100,8 @@ sealed interface Screen {
     }
     /** One title's downloads. */
     class Downloaded(val title: Title) : Screen { var opened by mutableStateOf<String?>(null) }
+    /** A downloaded episode's subtitles, by its download's id. */
+    class DownloadSubtitles(val id: String) : Screen
     data object PickSource : Screen
     /** Each source tried: home page, a title, its links. */
     data object CheckSources : Screen
@@ -235,6 +239,9 @@ class Nav {
     /** The watch party's panel, and what it would start. */
     var party by mutableStateOf<PartyView?>(null)
     var partyPlay by mutableStateOf<(() -> Unit)?>(null)
+    /** The add-on Explore's Add-ons show (its base), null for all; with their rows' pages as loaded: kept while a title opened from them is shown, so back is where it was. */
+    var addonPicked by mutableStateOf<String?>(null)
+    var addonPagers: Pair<List<AddonRow>, Map<String, Pager>>? = null
     /** The collection Library shows; null is My list. */
     var shelf by mutableStateOf<String?>(null)
     /** The category the Library last opened on: another one, and it opens on that one's titles. */
@@ -275,6 +282,10 @@ class Nav {
     val settingsFind = androidx.compose.foundation.text.input.TextFieldState()
     /** A setting found there, by its name as shown, for its page to be brought down to (see SeeksFound). */
     var found by mutableStateOf<String?>(null)
+    /** The line by that name, once its page has drawn it ([foundHere]). */
+    var reached: FoundLine? = null
+    /** The line found, lit a moment once brought into sight. */
+    var lit by mutableStateOf<String?>(null)
     /** Settings in two panes (a wide screen): the page beside the list, and the pages opened from it, over it ([openSetting]). */
     var pane by mutableStateOf<Part?>(null)
     /** Beside the list of Settings, in place of a page of its own: the extensions (Discover, Installed), by the name of the line that shows them. */
@@ -338,6 +349,20 @@ fun App(store: Store) {
             else if (awayAt > 0L) { val due = store.spaceDue(awayAt); awayAt = 0L; if (due) { if (nav.stack.lastOrNull() is Screen.Play) { nav.pop(); delay(600) }; store.lockSpace() } }
         }
     }
+    // Put away and come back to (a phone or a television keeps the app, so it doesn't start again): the PIN of the locked profile
+    // in use asked again once it was away as long as it says (Store.cameBack). Not while away: a video may play on.
+    LaunchedEffect(store.ready, life) {
+        if (!store.ready) return@LaunchedEffect
+        var awayAt = 0L
+        life.currentStateFlow.collectLatest { st ->
+            if (!st.isAtLeast(androidx.lifecycle.Lifecycle.State.STARTED)) { if (awayAt == 0L) awayAt = store.platform.now(); return@collectLatest }
+            if (awayAt == 0L) return@collectLatest
+            val away = store.platform.now() - awayAt; awayAt = 0L
+            if (!store.locksBack(away)) return@collectLatest
+            if (nav.stack.lastOrNull() is Screen.Play) { nav.pop(); delay(600) }
+            store.cameBack(away)
+        }
+    }
     // Inside a private space that says so, music pauses once the app is left: another window chosen, or the app put away.
     // (A video pauses itself: PlayerScreen.)
     val focused = androidx.compose.ui.platform.LocalWindowInfo.current.isWindowFocused
@@ -351,11 +376,13 @@ fun App(store: Store) {
     // Words bigger or smaller everywhere (Settings → Appearance → Text size), as the system's own text size makes them.
     val near = androidx.compose.ui.platform.LocalDensity.current
     val sized = remember(near, store.prefs.textSize) { if (store.prefs.textSize == 100) near else androidx.compose.ui.unit.Density(near.density, near.fontScale * store.prefs.textSize / 100f) }
-    CompositionLocalProvider(LocalStore provides store, LocalType provides rememberType(store.platform.hasWindow, store.prefs.letters), LocalLifter provides nav.lifter, androidx.compose.ui.platform.LocalDensity provides sized) {
+    // What the cards read of the settings, worked out here once: a change to the rest composes none of them (CardLook).
+    val cards by remember(store) { derivedStateOf { store.cardLook() } }
+    CompositionLocalProvider(LocalStore provides store, LocalNav provides nav, LocalType provides rememberType(store.platform.hasWindow, store.prefs.letters), LocalLifter provides nav.lifter, LocalCardLook provides cards, androidx.compose.ui.platform.LocalDensity provides sized) {
         // One opaque layer per screen: each paints its own ground, and nothing is painted beneath it.
         BoxWithConstraints((if (store.ready) Modifier.fillMaxSize() else Modifier.fillMaxSize().ground()).inset(if (store.platform.isTv) store.prefs.edges else 0).pointerInput(Unit) {
             // Anything touched or clicked: not idle; the screensaver put away, and the touch goes no further.
-            awaitPointerEventScope { while (true) { val e = awaitPointerEvent(androidx.compose.ui.input.pointer.PointerEventPass.Initial); Idle.at = store.platform.now(); if (Idle.saver) { Idle.saver = false; e.changes.forEach { it.consume() } } } }
+            awaitPointerEventScope { while (true) { val e = awaitPointerEvent(androidx.compose.ui.input.pointer.PointerEventPass.Initial); Idle.at = store.platform.now(); if (e.changes.any { it.type == androidx.compose.ui.input.pointer.PointerType.Mouse }) store.platform.mouseSeen(); if (Idle.saver) { Idle.saver = false; e.changes.forEach { it.consume() } } } }
         }.onPreviewKeyEvent { k ->
             Idle.at = store.platform.now()
             if (Idle.saver) { Idle.saver = false; return@onPreviewKeyEvent true }
@@ -406,9 +433,11 @@ fun App(store: Store) {
                     is Screen.Setting -> kept.SaveableStateProvider("setting:" + top.page) { SettingPage(top.page, nav) }
                     is Screen.MakeTheme -> ThemeMaker(top, nav)
                     is Screen.Downloaded -> kept.SaveableStateProvider("downloaded:" + top.title.key) { DownloadedScreen(top, nav) }
+                    is Screen.DownloadSubtitles -> DownloadSubtitlesScreen(top, nav)
                     Screen.PickSource -> SourcePicker(nav)
                     Screen.CheckSources -> SourceCheckScreen(nav)
                     is Screen.Listing -> kept.SaveableStateProvider("list:$d:${top.name}") { ListingScreen(top, nav) }
+                    is Screen.SeriesOf -> kept.SaveableStateProvider("series:$d:${top.series.id}") { SeriesScreen(top, nav) }
                     is Screen.Folder -> kept.SaveableStateProvider("folder:$d:${top.folder.id}") { NuvioFolderScreen(top, nav) }
                     is Screen.Watching -> kept.SaveableStateProvider("watching:$d:${top.media}") { WatchingScreen(top, nav) }
                     is Screen.PersonOf -> kept.SaveableStateProvider("person:$d:${top.person.actor}") { PersonScreen(top, nav) }
@@ -482,6 +511,8 @@ fun App(store: Store) {
             store.platform.own?.let { own -> Slides(own.shown) { sh, slide -> OwnScreen(own, sh, slide) } }
             // A site's check that wants a person, drawn here.
             store.platform.inside?.let { InsidePanel(it) }
+            // A game's page, in the window.
+            store.platform.docked?.let { DockedPanel(it) }
             // CS Asian's card waits while a video plays: it shows when the player is left.
             if (store.card && nav.stack.lastOrNull() !is Screen.Play) SupportCard { store.card = false; nav.closedSheet++ }
             // Music: the small player while it plays, over every page but a video or a reader; paused, on Music's own pages
@@ -554,6 +585,7 @@ fun App(store: Store) {
             nav.link?.let { (name, url) -> LinkPanel(name, url) { nav.link = null; nav.closedSheet++ } }
             nav.spaceAsk?.let { changing -> SpaceBox(changing) { nav.spaceAsk = null; nav.closedSheet++ } }
             if (nav.stack.lastOrNull() !is Screen.Play) Elsewhere(store, nav, Modifier.align(Alignment.BottomCenter))
+            if (nav.stack.lastOrNull() !is Screen.Play) Finished(store, Modifier.align(Alignment.BottomCenter))
             // New episodes since last time, once, on Home: after the update's notice, a support note and a sheet, and not over another card.
             val calm = store.entered && nav.stack.isEmpty() && nav.tab == Tab.Home && store.selfUpdate.offered == null && !store.card && store.noteDue == null && store.platform.own?.shown == null &&
                 nav.sheet == null && nav.party == null && store.elsewhere == null && nav.saveTo == null
@@ -614,7 +646,7 @@ private fun Tabs(nav: Nav, wide: Boolean, kept: SaveableStateHolder) {
         Column(Modifier.fillMaxHeight().width(76.dp).clearOfTop().padding(top = if (low) 54.dp else 76.dp, bottom = if (low) 4.dp else 0.dp).focusProperties { onEnter = { rail.getValue(nav.tab).requestFocus() } }.focusGroup(), Arrangement.spacedBy(if (low) 2.dp else 12.dp, Alignment.CenterVertically), Alignment.CenterHorizontally) {
             RailDock(shownTabs, nav, low, { t -> Modifier.then(if (t == Tab.Home) Modifier.onGloballyPositioned { nav.mediaAt = it.positionInRoot().y } else Modifier).focusRequester(rail.getValue(t)).focusProperties { if (t == Tab.entries[0]) up = me } }) { t -> if (t == Tab.Home) nav.homeButton() else { if (t == Tab.Search && nav.tab != t) nav.searchHere = false; nav.mediaOpen = false; nav.tab = t } }
         }
-        Box(Modifier.align(Alignment.TopCenter).clearOfTop().padding(top = if (low) 8.dp else 20.dp).focusProperties { canFocus = nav.tab != Tab.Settings }.focusRequester(me).focusProperties { down = rail.getValue(Tab.entries[0]) }.avatarSpot(nav.flight, false).pressable(8.dp) { if (nav.tab != Tab.Settings) nav.openProfile(store) }) { Avatar(store.profile, 40.dp, moving = store.cornerMoves); RequestDot(Modifier.align(Alignment.TopEnd)) }
+        Box(Modifier.align(Alignment.TopCenter).clearOfTop().padding(top = if (low) 8.dp else 20.dp).focusProperties { canFocus = nav.tab != Tab.Settings }.focusRequester(me).focusProperties { down = rail.getValue(Tab.entries[0]) }.avatarSpot(nav.flight, false).pressable(8.dp) { if (nav.tab != Tab.Settings) nav.openProfile(store) }) { Avatar(store.profile, 40.dp, moving = store.cornerMoves, plain = store.plainCorner); RequestDot(Modifier.align(Alignment.TopEnd)) }
         }
         Box(Modifier.weight(1f).fillMaxHeight().focusRestorer(nav.entry).focusGroup()) { content() }
     } else {
@@ -695,7 +727,8 @@ private fun Tabs(nav: Nav, wide: Boolean, kept: SaveableStateHolder) {
                     (androidx.compose.animation.slideInHorizontally(move) { way * it / 5 } + androidx.compose.animation.fadeIn(fade)) togetherWith
                         (androidx.compose.animation.slideOutHorizontally(move) { -way * it / 5 } + androidx.compose.animation.fadeOut(fade))
                 }
-            }) { t -> Box(Modifier.fillMaxSize().imePadding()) { page(t) } }
+            // Only the tab come to makes room for a keyboard: the one leaving isn't laid out again at each step of it rising.
+            }) { t -> Box(Modifier.fillMaxSize().then(if (t == nav.tab) Modifier.imePadding() else Modifier)) { page(t) } }
             // What scrolls under the tabs goes dark there; under glass, less, so the page shows through it.
             Box(Modifier.align(Alignment.BottomCenter).then(sunk).fillMaxWidth().height(130.dp).background(Brush.verticalGradient(listOf(Ink.base.copy(alpha = 0f), Ink.base.copy(alpha = if (dock == Dock.Classic) .92f else .75f)))))
             // A dock chosen in Settings rises in as the one before sinks away.
@@ -919,7 +952,7 @@ private fun Notice(store: Store, modifier: Modifier) {
     if (tap != null && !store.entered) return // A friend's, not at Who's watching: the next profile may not be theirs.
     // Over the tabs on a phone, wherever its own bar at the bottom puts them; just above the keyboard while one is open, as what was typed is answered.
     val typing = WindowInsets.ime.getBottom(androidx.compose.ui.platform.LocalDensity.current) > 0
-    Row((if (typing) modifier.imePadding().padding(bottom = 12.dp) else modifier.navigationBarsPadding().padding(bottom = 84.dp)).then(if (tap != null) Modifier.pressable(22.dp) { store.notice = null; tap() } else Modifier).background(Ink.ivory, RoundedCornerShape(22.dp)).padding(horizontal = 20.dp, vertical = 12.dp), Arrangement.spacedBy(10.dp), Alignment.CenterVertically) {
+    Row((if (typing) modifier.imePadding().padding(bottom = 12.dp) else modifier.navigationBarsPadding().padding(bottom = 84.dp)).padding(horizontal = 16.dp).widthIn(max = 520.dp).then(if (tap != null) Modifier.pressable(22.dp) { store.notice = null; tap() } else Modifier).background(Ink.ivory, RoundedCornerShape(22.dp)).padding(horizontal = 20.dp, vertical = 12.dp), Arrangement.spacedBy(10.dp), Alignment.CenterVertically) {
         // Something still being done (an install) waits with the blob, as everywhere.
         if (text == store.doing) Busy(on = Ink.base, width = 20.dp, blob = 20.dp)
         // A friend's: who, and the way to them.
@@ -947,6 +980,26 @@ internal fun Elsewhere(store: Store, nav: Nav, modifier: Modifier) {
             Txt(tr("Go there"), type.label.copy(color = Color.White), maxLines = 1)
         }
         Box(Modifier.pressable(16.dp) { store.elsewhere = null }.size(32.dp), Alignment.Center) { Icon(Icons.close, 16.dp, Color(0xFFA4A59F)) }
+    }
+}
+
+/** A title just finished in the player gone into Completed, and out of Keep watching: Undo puts it back. Over the bar, a while. */
+@Composable
+internal fun Finished(store: Store, modifier: Modifier) {
+    val f = store.finishedNote ?: return
+    val type = LocalType.current
+    LaunchedEffect(f) { delay(9000); if (store.finishedNote === f) store.finishedNote = null }
+    Row(modifier.padding(start = 16.dp, end = 16.dp, bottom = 96.dp).widthIn(max = 460.dp).fillMaxWidth().background(Color(0xF71E2027), RoundedCornerShape(20.dp)).border(1.dp, Color.White.copy(alpha = .16f), RoundedCornerShape(20.dp)).padding(10.dp),
+        Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
+        Box(Modifier.size(34.dp).background(Ink.pandan, androidx.compose.foundation.shape.CircleShape), Alignment.Center) { Icon(Icons.check, 17.dp, Ink.on) }
+        Column(Modifier.weight(1f)) {
+            Txt(tr("{1} is in Completed", f.title.name), type.label.copy(color = Color(0xFFF5F1E8)), maxLines = 3)
+            if (store.progress(f.title) == null) Txt(tr("It left Keep watching"), type.small.copy(color = Color(0xFFA4A59F)), maxLines = 1)
+        }
+        Box(Modifier.pressable(18.dp) { store.undoFinish(f) }.background(Ink.raised, RoundedCornerShape(18.dp)).padding(horizontal = 14.dp, vertical = 9.dp)) {
+            Txt(tr("Undo"), type.label.copy(color = Ink.pandan), maxLines = 1)
+        }
+        Box(Modifier.pressable(16.dp) { store.finishedNote = null }.size(32.dp), Alignment.Center) { Icon(Icons.close, 16.dp, Color(0xFFA4A59F)) }
     }
 }
 

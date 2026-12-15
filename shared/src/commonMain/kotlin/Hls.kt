@@ -118,6 +118,8 @@ internal fun hlsJoin(read: (String) -> String?): HlsJoin? {
             l.startsWith("#EXT-X-MEDIA-SEQUENCE:") -> seq = l.substringAfter(':').trim().toLongOrNull() ?: 0
             l.startsWith("#EXT-X-KEY") -> { val a = attributes(l); if (a["METHOD"] == "NONE") { key = null; iv = null } else { key = a["URI"] ?: return null; iv = a["IV"]?.let { runCatching { hex(it) }.getOrNull() ?: return null } } }
             l.startsWith("#EXT-X-MAP") -> { val u = attributes(l)["URI"] ?: return null; if (init != null && init.name != u) return null; if (init == null) init = JoinPiece(u, key, iv ?: numbered(seq + n)) }
+            // Its time starting again (a clip before the episode, an advert): as one file, a player stalls there (a user on Discord, at 0:03); as a list, it goes on.
+            l.startsWith("#EXT-X-DISCONTINUITY") && !l.startsWith("#EXT-X-DISCONTINUITY-SEQUENCE") && pieces.isNotEmpty() -> return null
             l.isEmpty() || l.startsWith("#") -> {}
             else -> { pieces += JoinPiece(l, key, iv ?: numbered(seq + n)); n++ }
         }

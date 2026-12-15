@@ -29,6 +29,11 @@ fun MpvPicture(p: MpvVideo, modifier: Modifier, fill: Boolean = false) {
         if (!fill || ratio <= 0f) p.size(w, h)
         else if (w.toFloat() / h > ratio) p.size(w, (w / ratio).toInt()) else p.size((h * ratio).toInt(), h)
     }
+    // A look that moves by itself (grain, a tape's wobble) is drawn anew with the screen, the picture held or not.
+    val effects = p.looks.effects
+    var clock by androidx.compose.runtime.remember { androidx.compose.runtime.mutableFloatStateOf(0f) }
+    if (effects.look.moves) androidx.compose.runtime.LaunchedEffect(Unit) { val from = androidx.compose.runtime.withFrameMillis { it }; while (true) androidx.compose.runtime.withFrameMillis { clock = (it - from) / 1000f } }
+    val shading = androidx.compose.runtime.remember(effects.look) { if (effects.none) null else runCatching { org.jetbrains.skia.RuntimeEffect.makeForShader(EffectShader.skia(effects.look)) }.getOrNull() }
     androidx.compose.foundation.Canvas(modifier.background(Color.Black).onSizeChanged { room = it }) {
         val f = p.frame ?: return@Canvas
         val iw = f.width.toFloat(); val ih = f.height.toFloat()
@@ -36,6 +41,16 @@ fun MpvPicture(p: MpvVideo, modifier: Modifier, fill: Boolean = false) {
             val k = maxOf(size.width / iw, size.height / ih); val dw = iw * k; val dh = ih * k
             org.jetbrains.skia.Rect.makeXYWH((size.width - dw) / 2, (size.height - dh) / 2, dw, dh)
         }
-        clipRect { drawIntoCanvas { c -> c.nativeCanvas.drawImageRect(f, org.jetbrains.skia.Rect.makeWH(iw, ih), to, org.jetbrains.skia.SamplingMode.LINEAR, null, true) } }
+        if (shading == null || effects.none) { clipRect { drawIntoCanvas { c -> c.nativeCanvas.drawImageRect(f, org.jetbrains.skia.Rect.makeWH(iw, ih), to, org.jetbrains.skia.SamplingMode.LINEAR, null, true) } }; return@Canvas }
+        // Through the look and its dials: the picture read in its own pixels, laid where it goes.
+        val time = if (effects.look.moves) clock else 0f
+        val (bri, con, sat, gam) = effects.dials.toList()
+        val image = f.makeShader(org.jetbrains.skia.FilterTileMode.CLAMP, org.jetbrains.skia.FilterTileMode.CLAMP, org.jetbrains.skia.SamplingMode.LINEAR, null)
+        val build = org.jetbrains.skia.RuntimeShaderBuilder(shading)
+        build.child("image", image)
+        build.uniform("px", 1f / iw, 1f / ih); build.uniform("t", time); build.uniform("bri", bri); build.uniform("con", con); build.uniform("sat", sat); build.uniform("gam", gam)
+        val shader = build.makeShader(org.jetbrains.skia.Matrix33.makeTranslate(to.left, to.top).makeConcat(org.jetbrains.skia.Matrix33.makeScale(to.width / iw, to.height / ih)))
+        val paint = org.jetbrains.skia.Paint().apply { this.shader = shader }
+        try { clipRect { drawIntoCanvas { c -> c.nativeCanvas.drawRect(to, paint) } } } finally { paint.close(); shader.close(); build.close(); image.close() }
     }
 }

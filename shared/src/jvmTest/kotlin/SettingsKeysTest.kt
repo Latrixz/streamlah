@@ -13,6 +13,7 @@ import androidx.compose.ui.test.*
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.*
+import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
 import java.io.File
 import kotlin.test.*
 
@@ -31,6 +32,9 @@ class SettingsKeysTest {
         override val keyed get() = isTv
         // Nothing goes out: the Network page asks the resolvers how fast they are.
         override suspend fun send(url: String, headers: Map<String, String>, body: String?, method: String?) = Answer(503, ByteArray(0))
+        override suspend fun sendBytes(url: String, headers: Map<String, String>, body: ByteArray) = Answer(503, ByteArray(0))
+        // Reads a manga's words, as a phone and a Mac do: its translation is in Manga reader.
+        override val readsPictures get() = true
         @Composable override fun BackHandler(enabled: Boolean, onBack: () -> Unit) = real.BackHandler(enabled, onBack)
     }
 
@@ -40,7 +44,7 @@ class SettingsKeysTest {
         val real = DesktopPlatform(File("/tmp/none"), File("/tmp/none"), scope)
         val store = Store(P(real, tv, window, !tv && !window), scope); val nav = Nav()
         runBlocking { store.start().join(); Lang.use(lang) }
-        setContent { CompositionLocalProvider(LocalStore provides store, LocalType provides rememberType(window), LocalWide provides (tv || w >= 720.dp), androidx.compose.ui.platform.LocalLayoutDirection provides if (Lang.rtl) androidx.compose.ui.unit.LayoutDirection.Rtl else androidx.compose.ui.unit.LayoutDirection.Ltr) {
+        setContent { CompositionLocalProvider(LocalStore provides store, LocalNav provides nav, LocalType provides rememberType(window), LocalWide provides (tv || w >= 720.dp), androidx.compose.ui.platform.LocalLayoutDirection provides if (Lang.rtl) androidx.compose.ui.unit.LayoutDirection.Rtl else androidx.compose.ui.unit.LayoutDirection.Ltr) {
             // As the window does (Main.kt): an arrow nothing took moves the focus; Escape is Back.
             val moves = androidx.compose.ui.platform.LocalFocusManager.current
             Box(Modifier.size(w, h).background(Ink.base).onKeyEvent { e ->
@@ -211,6 +215,89 @@ class SettingsKeysTest {
         line.performMouseInput { moveTo(center); click(center) }; settle()
         assertEquals(Part.Network, s.nav.pane, "A click on Network didn't show it")
     }
+
+    /**
+     * A setting found by Settings' search opens its page at it, as a user asked (Poster size opened Appearance at its top): its line
+     * brought into sight and lit, and on a remote or keyboard the focus on it, not on the page's first line.
+     */
+    @Test fun foundSettingOpensAtIt() { for (tv in listOf(true, false)) runComposeUiTest {
+        val (w, h) = if (tv) 960.dp to 540.dp else 1280.dp to 800.dp
+        val s = open(tv = tv, window = !tv, w, h) { SettingsScreen(it) }
+        waitUntil(timeoutMillis = 5000) { focused() != null }
+        for (name in listOf(tr("Poster size"), tr("Font"), tr("High contrast"))) {
+            runOnIdle { s.nav.settingsFind.setTextAndPlaceCursorAtEnd(name) }; settle()
+            onAllNodes(hasText(name) and hasClickAction() and !hasSetTextAction())[0].performClick()
+            waitUntil(timeoutMillis = 5000) { s.nav.lit == name }; settle()
+            assertEquals(Part.Appearance, s.nav.pane, "$name didn't open Appearance")
+            val line = onAllNodes(hasText(name)).fetchSemanticsNodes().last()
+            val bottom = with(density) { h.toPx() }
+            assertTrue(line.boundsInRoot.top >= 0f && line.boundsInRoot.bottom <= bottom, "$name isn't in sight: ${line.boundsInRoot}")
+            // A heading (Font) can't take the focus; a line can.
+            if (tv && name != tr("Font")) assertTrue(focused()?.let { f -> f.boundsInRoot.contains(line.boundsInRoot.center) } == true, "$name hasn't the focus")
+            shot("settings-found-${if (tv) "tv" else "window"}-$name")
+        }
+    } }
+
+    /** Lines of Player's tabs are found by the words a person types, and open Player on their tab, at them, in sight: a computer's Mouse and keys
+     *  ("hover", "click", "mouse", "keyboard", "shortcut", a key's job) and Streams'. A television isn't offered a computer's lines, nor a computer a touch screen's. */
+    @Test fun playerTabsFound() {
+        val asked = listOf("hover" to "Hover or click for the controls", "click" to "Hover or click for the controls", "mouse" to "Mouse", "keyboard" to "Keyboard shortcuts", "shortcut" to "Keyboard shortcuts",
+            "Lock" to "Lock or unlock", "quieter" to "Louder or quieter", "skip times" to "Send skip times")
+        for ((typed, line) in asked) runComposeUiTest {
+            val h = 800.dp; val name = tr(line)
+            val s = open(tv = false, window = true, 1280.dp, h) { SettingsScreen(it) }
+            waitUntil(timeoutMillis = 5000) { focused() != null }
+            runOnIdle { s.nav.settingsFind.setTextAndPlaceCursorAtEnd(typed) }; settle()
+            assertTrue(onAllNodes(hasText(name) and hasClickAction() and !hasSetTextAction()).fetchSemanticsNodes().isNotEmpty(), "\"$typed\" doesn't find $line")
+            onAllNodes(hasText(name) and hasClickAction() and !hasSetTextAction())[0].performClick()
+            runCatching { waitUntil(timeoutMillis = 15000) { s.nav.lit == name } }.onFailure { fail("$name not lit: pane ${s.nav.pane}, found ${s.nav.found}") }; settle()
+            assertEquals(Part.Player, s.nav.pane, "$name didn't open Player")
+            val shown = onAllNodes(hasText(name)).fetchSemanticsNodes().last()
+            assertTrue(shown.boundsInRoot.top >= 0f && shown.boundsInRoot.bottom <= with(density) { h.toPx() }, "$name isn't in sight: ${shown.boundsInRoot}")
+            shot("settings-found-window-$typed")
+        }
+        for ((typed, line, tv) in listOf(Triple("keyboard", "Keyboard shortcuts", true), Triple("Swipe", "Swipe on the left", false))) runComposeUiTest {
+            val s = open(tv = tv, window = !tv, 1280.dp, 800.dp) { SettingsScreen(it) }
+            waitUntil(timeoutMillis = 5000) { focused() != null }
+            runOnIdle { s.nav.settingsFind.setTextAndPlaceCursorAtEnd(typed) }; settle()
+            assertTrue(onAllNodes(hasText(tr(line)) and hasClickAction() and !hasSetTextAction()).fetchSemanticsNodes().isEmpty(), "$line offered where it isn't")
+        }
+    }
+
+    /** For you's switch is found by its name and by "For you", and opens Home rows at it, in sight (with a remote, with the focus). */
+    @Test fun forYouFound() { for (tv in listOf(true, false)) runComposeUiTest {
+        val (w, h) = if (tv) 960.dp to 540.dp else 1280.dp to 800.dp
+        val s = open(tv = tv, window = !tv, w, h) { SettingsScreen(it) }
+        waitUntil(timeoutMillis = 5000) { focused() != null }
+        runOnIdle { s.nav.settingsFind.setTextAndPlaceCursorAtEnd(tr("For you")) }; settle()
+        assertTrue(onAllNodes(hasText(tr("For you")) and hasClickAction() and !hasSetTextAction()).fetchSemanticsNodes().isNotEmpty(), "For you isn't found")
+        val name = tr("Suggest titles for me")
+        runOnIdle { s.nav.settingsFind.setTextAndPlaceCursorAtEnd(name) }; settle()
+        onAllNodes(hasText(name) and hasClickAction() and !hasSetTextAction())[0].performClick()
+        waitUntil(timeoutMillis = 5000) { s.nav.lit == name }; settle()
+        assertEquals(Part.HomeRows, s.nav.pane, "$name didn't open Home rows")
+        val line = onAllNodes(hasText(name)).fetchSemanticsNodes().last()
+        assertTrue(line.boundsInRoot.top >= 0f && line.boundsInRoot.bottom <= with(density) { h.toPx() }, "$name isn't in sight: ${line.boundsInRoot}")
+        if (tv) assertTrue(focused()?.let { f -> f.boundsInRoot.contains(line.boundsInRoot.center) } == true, "$name hasn't the focus")
+        shot("settings-found-${if (tv) "tv" else "window"}-for-you")
+    } }
+
+    /** Read the pages (on this device, or online by Google Lens) is found, and opens Manga reader at it, in sight, the focus on it with a remote. */
+    @Test fun readPagesFound() { for (tv in listOf(true, false)) runComposeUiTest {
+        val (w, h) = if (tv) 960.dp to 540.dp else 1280.dp to 800.dp
+        val s = open(tv = tv, window = !tv, w, h) { SettingsScreen(it) }
+        waitUntil(timeoutMillis = 5000) { focused() != null }
+        val name = tr("Read the pages")
+        runOnIdle { s.nav.settingsFind.setTextAndPlaceCursorAtEnd(name) }; settle()
+        onAllNodes(hasText(name) and hasClickAction() and !hasSetTextAction())[0].performClick()
+        waitUntil(timeoutMillis = 5000) { s.nav.lit == name }; settle()
+        assertEquals(Part.Manga, s.nav.pane, "$name didn't open Manga reader")
+        val line = onAllNodes(hasText(name)).fetchSemanticsNodes().last()
+        assertTrue(line.boundsInRoot.top >= 0f && line.boundsInRoot.bottom <= with(density) { h.toPx() }, "$name isn't in sight: ${line.boundsInRoot}")
+        if (tv) assertTrue(focused()?.let { f -> f.boundsInRoot.contains(line.boundsInRoot.center) } == true, "$name hasn't the focus")
+        assertTrue(onAllNodes(hasText(tr("On this device"))).fetchSemanticsNodes().isNotEmpty())
+        shot("settings-found-${if (tv) "tv" else "window"}-read-pages")
+    } }
 
     /** With a mouse: each page opened from a page beside the list (Navigation bar, Title page, Logs) opens there, with a way back to that page. */
     @Test fun innerPagesByMouse() = runComposeUiTest {

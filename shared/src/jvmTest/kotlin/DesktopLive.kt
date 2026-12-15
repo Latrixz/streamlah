@@ -88,7 +88,7 @@ class DesktopLive {
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
         val platform = DesktopPlatform(File("/tmp/slown"), File("../engine-desktop/lib").canonicalFile, scope); val store = Store(platform, scope)
         fun ask(m: String, p: String) = runBlocking { platform.engine("""{"id":1,"method":"$m","params":$p}""") }
-        println("OWN " + ask("loadPlugin", """{"path":"$file"}""").take(300)); println("OWN " + ask("openSettings", """{"path":"$file"}""").take(200))
+        println("OWN " + ask("loadPlugin", """{"path":"$file"}""").take(400)); println("OWN " + ask("openSettings", """{"path":"$file"}""").take(200))
         runComposeUiTest {
             setContent { CompositionLocalProvider(LocalStore provides store, LocalType provides rememberType(true), LocalWide provides true) { Box(Modifier.size(1000.dp, 700.dp).background(Ink.base)) { platform.own.shown?.let { OwnScreen(platform.own, it, Modifier) } } } }
             fun run(ms: Int) { mainClock.autoAdvance = false; val t = System.currentTimeMillis(); while (System.currentTimeMillis() - t < ms) { mainClock.advanceTimeByFrame(); Thread.sleep(16) } }
@@ -190,6 +190,16 @@ class DesktopLive {
                 val got = store.linksAsFound(t, if (d.episodes.isEmpty()) d.movieData!! else d.episodes[0].data) { l, _ -> if (l != null) println("LINKS heard ${++heard} at ${System.currentTimeMillis() - t0} ms: ${l.name}") }
                 println("LINKS took ${System.currentTimeMillis() - t0}, ${got.links.size} links")
                 for (l in got.links) { println("LINKS ${l.name} ${l.quality} ${l.type} ${l.url} ${l.headers} ${platform.reach(l)}") }
+                for (x in got.subtitles) println("LINKS subtitle ${x.lang} ${x.kind} ${x.url} ${x.headers} of=${x.of}")
+                // LINKSHEAD=1: as the download panel finds them, too.
+                if (System.getenv("LINKSHEAD") != null) {
+                    val e0 = if (d.episodes.isEmpty()) d.movieData!! else d.episodes[0].data
+                    val soon = store.linksSoon(t, e0); println("LINKS panel soon ${soon.links.size} links, ${soon.subtitles.size} subtitles")
+                    for (w in listOf(0, 1080, 720, 480)) { val s = ranked(soon.links.filter { it.type == "VIDEO" && !it.torrent && it.url.startsWith("http") }, w, sound = soundsOf(store.prefs), files = -1).firstOrNull()
+                        println("LINKS panel $w -> ${s?.name} ${s?.type} inside ${s?.let { kotlinx.coroutines.withTimeoutOrNull(20_000) { platform.streamHead(it, 2_000_000) } }?.let(::mkvSubtitles)}") }
+                }
+                // LINKSHEAD=1: the subtitles inside each, from its first 2 MB, as the download panel reads them.
+                if (System.getenv("LINKSHEAD") != null) for (l in got.links) { val t1 = System.currentTimeMillis(); val h = platform.streamHead(l, 2_000_000); println("LINKS head ${l.name}: ${h?.size} bytes in ${System.currentTimeMillis() - t1} ms, inside ${h?.let(::mkvSubtitles)}") }
                 // LINKSPLAY=1: each played in the desktop's player, how long it took to show and what it said.
                 if (System.getenv("LINKSPLAY") != null) {
                     System.setProperty("streamlah.native", File("../desktopApp/native/macos").canonicalPath)

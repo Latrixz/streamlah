@@ -4,6 +4,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.graphics.asSkiaBitmap
 import androidx.compose.ui.test.*
 import androidx.compose.ui.unit.dp
@@ -11,6 +12,7 @@ import kotlinx.coroutines.*
 import kotlinx.serialization.json.*
 import java.io.File
 import kotlin.test.Test
+import kotlin.test.assertEquals
 import kotlin.test.assertTrue
 
 /** A novel's chapter as a window shows it, and its text's looks opened over it. Pictures: LOOKS=<folder>. */
@@ -29,12 +31,18 @@ class NovelLooksTest {
         override fun stop() {}
         override suspend fun voices() = listOf(VoiceChoice("a", "Ava", "en-US", true, 2), VoiceChoice("e", "Evan", "en-US", false, 1), VoiceChoice("s", "Samantha", "en-US", true, 0))
     }
-    private class Fake(real: Platform, val html: String) : Platform by real {
+    private class Fake(real: Platform, val html: String, val browser: Boolean = false) : Platform by real {
         override val voice: Voice = Quiet
+        override val visits get() = browser
         override suspend fun read(name: String): String? = null
         override suspend fun write(name: String, text: String) {}
         override suspend fun download(url: String, name: String) = "/tmp/none/p.js"
         override suspend fun readBytes(path: String) = "exports.default = {}".encodeToByteArray()
+        /** Google's translator, as capitals. */
+        override suspend fun send(url: String, headers: Map<String, String>, body: String?, method: String?): Answer {
+            val qs = body.orEmpty().split('&').map { java.net.URLDecoder.decode(it.removePrefix("q="), "UTF-8") }
+            return Answer(200, qs.joinToString(",", "[", "]") { "\"${it.uppercase()}\"" }.encodeToByteArray())
+        }
         override suspend fun sky(setup: List<String>, code: String, call: String, timeoutMs: Long, ask: ScriptAsk?): String {
             val v: JsonElement = when {
                 "\"about\"" in call -> buildJsonObject { put("id", "lnr") }
@@ -45,18 +53,20 @@ class NovelLooksTest {
         }
     }
 
-    private fun shot(name: String, lang: String, wide: Boolean, more: ComposeUiTest.() -> Unit = {}) = runComposeUiTest {
+    private fun shot(name: String, lang: String, wide: Boolean, pages: Boolean = false, light: Boolean = pages, more: ComposeUiTest.(Store) -> Unit = {}) = runComposeUiTest {
         val store = Store(Fake(DesktopPlatform(File("/tmp/none"), File("/tmp/none"), scope), words), scope); val nav = Nav()
         runBlocking {
             store.start().join()
             store.toggleInstall(PluginInfo("lnr", "Novel Bin", "u", language = "en", tvTypes = listOf(NovelParts.KIND)), Repo("k", "LNReader", novel = true)).join()
+            // Pages slid, not turned, to be told apart by where they are.
+            store.setPrefs { it.copy(bookPages = pages, graphics = if (light) Graphics.Light else it.graphics) }
             Lang.use(lang)
         }
         val t = Title("Martial Peak", "/n/peak", "lnr/Novel Bin", type = NovelParts.KIND)
         val chapters = (1..3).map { n -> Episode("Chapter $n", null, n, "/c/$n", null, null, null) }
-        setContent { CompositionLocalProvider(LocalStore provides store, LocalType provides rememberType(), LocalWide provides wide) { Box(Modifier.size(if (wide) 1440.dp else 400.dp, if (wide) 900.dp else 860.dp).background(Ink.base)) { NovelReaderScreen(remember { Screen.Novel(t, chapters, 0) }, nav) } } }
+        setContent { CompositionLocalProvider(LocalStore provides store, LocalType provides rememberType(), LocalWide provides wide) { Box(Modifier.size(if (wide) 1440.dp else 400.dp, if (wide) 900.dp else 860.dp).background(Ink.base).testTag("reader")) { NovelReaderScreen(remember { Screen.Novel(t, chapters, 0) }, nav) } } }
         repeat(20) { Thread.sleep(100); waitForIdle() }
-        more()
+        more(store)
         repeat(10) { Thread.sleep(100); waitForIdle() }
         System.getenv("LOOKS")?.let { dir -> File(dir).mkdirs(); File(dir, "$name.png").writeBytes(org.jetbrains.skia.Image.makeFromBitmap(onRoot().captureToImage().asSkiaBitmap()).encodeToData()!!.bytes) }
         runBlocking { Lang.use("en") }
@@ -67,16 +77,32 @@ class NovelLooksTest {
     }
     /** Read aloud from a paragraph tapped: its sentence and word lit, its own small bar. */
     @Test fun aloud() = shot("novel-aloud", "en", true) {
-        // Read aloud is the key just before Text.
-        val b = onNodeWithText("Text").fetchSemanticsNode().boundsInRoot
+        // Read aloud is the key just before the gear.
+        val b = onNodeWithContentDescription(tr("Reader settings")).fetchSemanticsNode().boundsInRoot
         onRoot().performTouchInput { click(androidx.compose.ui.geometry.Offset(b.left - 30.dp.toPx(), b.center.y)) }
         repeat(10) { Thread.sleep(100); waitForIdle() }
         onAllNodesWithText("Paragraph 2.", substring = true).onFirst().performClick()
         repeat(10) { Thread.sleep(100); waitForIdle() }
         assertTrue(Quiet.heard.last().startsWith("Paragraph 2."), Quiet.heard.toString())
     }
-    @Test fun looks() = shot("novel-looks", "en", true) { onNodeWithText("Text").performClick() }
-    @Test fun phoneTamil() = shot("novel-ta", "ta", false) { onNodeWithText(tr("Text")).performClick() }
+    /** Translated while it is read aloud (Discord): the voice went on in English, and on screen too, until stopped; now both go on translated from the same sentence. */
+    @Test fun translatedWhileAloud() = shot("novel-aloud-translated", "en", true) {
+        val b = onNodeWithContentDescription(tr("Reader settings")).fetchSemanticsNode().boundsInRoot
+        onRoot().performTouchInput { click(androidx.compose.ui.geometry.Offset(b.left - 30.dp.toPx(), b.center.y)) }
+        repeat(10) { Thread.sleep(100); waitForIdle() }
+        onAllNodesWithText("Paragraph 2.", substring = true).onFirst().performClick()
+        repeat(10) { Thread.sleep(100); waitForIdle() }
+        assertTrue(Quiet.heard.last().startsWith("Paragraph 2."), Quiet.heard.toString())
+        // Translation turned on mid-way, into German.
+        runBlocking { it.setPrefs { p -> p.copy(translateTo = "de", novelTranslate = true) } }
+        repeat(20) { Thread.sleep(100); waitForIdle() }
+        assertTrue(Quiet.heard.last().startsWith("PARAGRAPH 2."), Quiet.heard.toString())
+        onAllNodesWithText("PARAGRAPH 2.", substring = true).onFirst().assertExists()
+        onAllNodesWithText("Paragraph 2.", substring = true).fetchSemanticsNodes().let { n -> assertTrue(n.isEmpty(), "still the original on screen") }
+        runBlocking { it.setPrefs { p -> p.copy(novelTranslate = false) } }
+    }
+    @Test fun looks() = shot("novel-looks", "en", true) { onNodeWithContentDescription(tr("Reader settings")).performClick() }
+    @Test fun phoneTamil() = shot("novel-ta", "ta", false) { onNodeWithContentDescription(tr("Reader settings")).performClick() }
     @Test fun extensions() = runComposeUiTest {
         val store = Store(Fake(DesktopPlatform(File("/tmp/none"), File("/tmp/none"), scope), words), scope); val nav = Nav()
         runBlocking { store.start().join() }
@@ -97,11 +123,92 @@ class NovelLooksTest {
         onNodeWithText("Ava", substring = true).assertExists()
         System.getenv("LOOKS")?.let { dir -> File(dir).mkdirs(); File(dir, "novel-settings.png").writeBytes(org.jetbrains.skia.Image.makeFromBitmap(onRoot().captureToImage().asSkiaBitmap()).encodeToData()!!.bytes) }
     }
-    @Test fun phoneChinese() = shot("novel-zh", "zh", false) { onNodeWithText(tr("Text")).performClick() }
-    /** The night tint and its strength, scrolling by itself and the screen kept on, in the Text panel; turned on, it scrolls and says how to stop. */
+    /** A novel's Open the site asks whether in the app or the browser, as a manga's does (Lims, on Discord): it went to the browser at once. */
+    @Test fun openSiteAsks() {
+        val store = Store(Fake(DesktopPlatform(File("/tmp/none"), File("/tmp/none"), scope), words, browser = true), scope); val nav = Nav()
+        runBlocking { store.start().join(); store.toggleInstall(PluginInfo("lnr", "Novel Bin", "u", language = "en", tvTypes = listOf(NovelParts.KIND)), Repo("k", "LNReader", novel = true)).join() }
+        val t = Title("Martial Peak", "/n/peak", "lnr/Novel Bin", type = NovelParts.KIND)
+        assertTrue(store.visitable(t, "https://novelbin.test/n/peak"))
+        nav.openSite(store, scope, t, "https://novelbin.test/n/peak") {}
+        assertEquals(listOf(tr("In the app"), tr("In the browser")), nav.sheet?.actions?.map { it.first })
+        assertTrue(!store.visitable(t), "with no address of its own and none given, nothing to open in the app")
+    }
+    @Test fun phoneChinese() = shot("novel-zh", "zh", false) { onNodeWithContentDescription(tr("Reader settings")).performClick() }
+    /** The Text panel's three parts on a phone, in a long language and in Chinese: Look (size, paper, tint), Reading mode (scrolling by itself, the screen kept on), Read aloud. */
     @Test fun tintAndScrolling() { for (lang in listOf("ta", "zh")) shot("novel-tint-$lang", lang, false) {
-        onNodeWithText(tr("Text")).performClick(); repeat(5) { Thread.sleep(100); waitForIdle() }
-        onNodeWithText(PageTint.Warm.label).performClick(); repeat(5) { Thread.sleep(100); waitForIdle() }
-        onNodeWithText(tr("Tint strength")).assertExists(); onNodeWithText(tr("Keep the screen on")).assertExists(); onNodeWithText(tr("Speed of scrolling by itself")).assertExists()
+        onNodeWithContentDescription(tr("Reader settings")).performClick(); settle()
+        onNodeWithText(tr("Text size")).assertExists(); onNodeWithText(tr("Paper")).assertExists(); onNodeWithText(tr("Tint")).assertExists()
+        onNodeWithText(NovelTab.Mode.label).performClick(); settle()
+        onNodeWithText(tr("Keep the screen on")).assertExists(); onNodeWithText(tr("Speed of scrolling by itself")).assertExists()
+        onNodeWithText(tr("How chapters are read")).assertExists()
+    } }
+    /** Read aloud's part: turned on there, it reads, and the panel closes to show the words. */
+    @Test fun panelAloud() = shot("novel-panel-aloud", "en", false) {
+        onNodeWithContentDescription(tr("Reader settings")).performClick(); settle()
+        onNodeWithText(NovelTab.Aloud.label).performClick(); settle()
+        System.getenv("LOOKS")?.let { dir -> File(dir).mkdirs(); File(dir, "novel-panel-aloud-tab.png").writeBytes(org.jetbrains.skia.Image.makeFromBitmap(onRoot().captureToImage().asSkiaBitmap()).encodeToData()!!.bytes) }
+        onNodeWithText(tr("Speed")).assertExists()
+        val before = Quiet.heard.size
+        onAllNodesWithText(tr("Read aloud")).fetchSemanticsNodes().size.let { assertTrue(it >= 2, "tab and line: $it") }
+        onAllNodesWithText(tr("Read aloud"))[1].performClick(); settle()
+        assertTrue(Quiet.heard.size > before, Quiet.heard.toString()); onNodeWithText(tr("Speed")).assertDoesNotExist()
+    }
+
+    private fun ComposeUiTest.settle() = repeat(6) { Thread.sleep(100); waitForIdle() }
+    /** Which pages say so under them ("Page 2 of 9", in the language it is in). */
+    private fun ComposeUiTest.pageSaid(): List<Int> {
+        val said = Regex(Regex.escape(tr("Page {1} of {2}", "\u0001", "\u0002")).replace("\u0001", "\\E(\\d+)\\Q").replace("\u0002", "\\E\\d+\\Q"))
+        // Only those in the window: the pages either side are there too, beyond its edges.
+        val w = onNodeWithTag("reader").fetchSemanticsNode().size.width
+        return onAllNodes(hasText("", substring = true)).fetchSemanticsNodes().filter { it.positionInRoot.x >= 0f && it.positionInRoot.x + it.size.width <= w }
+            .flatMap { n -> n.config.getOrElseNullable(androidx.compose.ui.semantics.SemanticsProperties.Text) { null }.orEmpty() }
+            .mapNotNull { said.matchEntire(it.text)?.groupValues?.get(1)?.toInt() }
+    }
+
+    /** Page by page on a phone: the first page with the chapter's name, which of how many; its right side turns on, its left back, as a remote's arrows do. */
+    @Test fun pagesPhone() = shot("novel-pages", "en", false, pages = true) {
+        assertTrue(onAllNodesWithText("Paragraph 1.", substring = true).fetchSemanticsNodes().isNotEmpty())
+        assertTrue(onAllNodesWithText("Paragraph 40.", substring = true).fetchSemanticsNodes().isEmpty())
+        assertEquals(listOf(1), pageSaid())
+        // Its bars away first: a tap in the middle shows and hides them.
+        onNodeWithTag("reader").performTouchInput { click(androidx.compose.ui.geometry.Offset(width * .9f, height * .5f)) }; settle()
+        assertEquals(listOf(2), pageSaid())
+        onNodeWithTag("reader").performTouchInput { click(androidx.compose.ui.geometry.Offset(width * .1f, height * .5f)) }; settle()
+        assertEquals(listOf(1), pageSaid())
+        // The bars hidden (a tap in the middle), a remote's Right turns on and Left back.
+        onNodeWithTag("reader").performTouchInput { click(center) }; settle()
+        onRoot().performKeyInput { pressKey(androidx.compose.ui.input.key.Key.DirectionRight) }; settle()
+        assertEquals(listOf(2), pageSaid())
+        onRoot().performKeyInput { pressKey(androidx.compose.ui.input.key.Key.DirectionRight) }; settle()
+        onRoot().performKeyInput { pressKey(androidx.compose.ui.input.key.Key.DirectionLeft) }; settle()
+        assertEquals(listOf(2), pageSaid())
+    }
+    /** Read aloud page by page: a paragraph tapped at the page's side turns it (as on Mac, where it read from there instead), in its middle is read from. */
+    @Test fun pagesAloud() = shot("novel-pages-aloud", "en", false, pages = true) {
+        val b = onNodeWithContentDescription(tr("Reader settings")).fetchSemanticsNode().boundsInRoot
+        onRoot().performTouchInput { click(androidx.compose.ui.geometry.Offset(b.left - 30.dp.toPx(), b.center.y)) }; settle()
+        assertTrue(Quiet.heard.last().startsWith("Chapter 1"), Quiet.heard.toString())
+        onNodeWithTag("reader").performTouchInput { click(androidx.compose.ui.geometry.Offset(width * .9f, height * .5f)) }; settle()
+        assertEquals(listOf(2), pageSaid())
+        val p = onAllNodesWithText("Paragraph", substring = true).fetchSemanticsNodes().first { it.positionInRoot.x >= 0f && it.positionInRoot.x < onNodeWithTag("reader").fetchSemanticsNode().size.width }
+        val said = p.config.getOrElseNullable(androidx.compose.ui.semantics.SemanticsProperties.Text) { null }!!.joinToString().substringBefore(".") + "."
+        onRoot().performTouchInput { click(p.boundsInRoot.center) }; settle()
+        assertTrue(Quiet.heard.last().startsWith(said), Quiet.heard.toString() + " " + said)
+        assertEquals(listOf(2), pageSaid())
+    }
+    /** A wide window: two pages side by side, as a book lies open. */
+    @Test fun pagesWide() = shot("novel-pages-wide", "en", true, pages = true) {
+        assertEquals(listOf(1, 2), pageSaid().sorted().take(2))
+    }
+    /** Chosen in the reader's Text: Scrolling | Page by page, where it was kept. */
+    @Test fun pagesChosen() { for (lang in listOf("en", "ta", "zh")) shot("novel-pages-choice-$lang", lang, false, light = true) {
+        onNodeWithContentDescription(tr("Reader settings")).performClick(); settle()
+        onNodeWithText(NovelTab.Mode.label).performClick(); settle()
+        onNodeWithText(tr("Keep the screen on")).performTouchInput { swipeUp(startY = centerY, endY = centerY - 500f) }; settle()
+        onNodeWithText(tr("Tap zones")).assertExists(); onNodeWithText(TapZones.Sides.label).assertExists()
+        System.getenv("LOOKS")?.let { dir -> File(dir).mkdirs(); File(dir, "novel-tap-zones-$lang.png").writeBytes(org.jetbrains.skia.Image.makeFromBitmap(onRoot().captureToImage().asSkiaBitmap()).encodeToData()!!.bytes) }
+        onNodeWithText(tr("Page by page")).performClick(); settle()
+        onNodeWithContentDescription(tr("Close")).performClick(); settle()
+        assertTrue(pageSaid().isNotEmpty(), pageSaid().toString())
     } }
 }

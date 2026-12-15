@@ -19,6 +19,8 @@ class MovingPagesTest {
         assertTrue(isAvifSequence(file("four.avif").readBytes())); assertTrue(mayMove(file("four.avif").readBytes()))
         assertFalse(isAvifSequence(file("still.avif").readBytes())); assertFalse(mayMove(file("still.avif").readBytes()))
         assertTrue(mayMove(file("four.gif").readBytes()))
+        // AVIF, moving or still, for Android's own reading of it; a GIF isn't.
+        assertTrue(isAvif(file("four.avif").readBytes())); assertTrue(isAvif(file("still.avif").readBytes())); assertFalse(isAvif(file("four.gif").readBytes()))
         // An animated WebP says so in its VP8X chunk.
         val webp = "RIFF\u0000\u0000\u0000\u0000WEBPVP8X\u000a\u0000\u0000\u0000\u0002".map { it.code.toByte() }.toByteArray() + ByteArray(12)
         assertTrue(isMovingWebp(webp)); assertFalse(isMovingWebp(webp.copyOf().also { it[20] = 0 }))
@@ -34,6 +36,14 @@ class MovingPagesTest {
     @Test fun gif() = runBlocking {
         val f = assertNotNull(pageFrames(file("four.gif").path, 32))
         assertEquals(4, f.pictures.size); assertEquals(32, f.pictures[0].width); assertEquals(48, f.pictures[0].height)
+    }
+
+    @Test fun avifSizes() {
+        // A webtoon's page 1440 by 2120 on a phone 1080 across; a poster cut to its frame covers it; never larger than it is.
+        assertEquals(1080 to 1590, avifSize(1440, 2120, 1080, null))
+        assertEquals(1080 to 1590, avifSize(1440, 2120, 1080, 16384))
+        assertEquals(300 to 441, avifSize(1440, 2120, 300, 300, fills = true)); assertEquals(203 to 300, avifSize(1440, 2120, 300, 300))
+        assertEquals(1440 to 2120, avifSize(1440, 2120, 4000, null)); assertEquals(1440 to 2120, avifSize(1440, 2120, null, null))
     }
 
     @Test fun budget() {

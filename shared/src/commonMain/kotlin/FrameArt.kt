@@ -38,6 +38,7 @@ import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.graphics.vector.PathParser
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.runtime.remember
 import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.sin
@@ -56,15 +57,41 @@ fun FramedFace(frame: String?, picture: String?, size: Dp, moving: Boolean, modi
     val time: State<Float>? = if (moving && (art?.moves == true || pic != null)) {
         rememberInfiniteTransition().animateFloat(0f, LOOP, infiniteRepeatable(tween((LOOP * 1000).toInt(), easing = LinearEasing)))
     } else null
-    val drawn = if (art == null) modifier.size(size) else modifier.size(size).drawWithContent {
+    // Still, a frame is drawn once into a picture of its own, ornaments and all, and that picture is what each frame draws: a
+    // TV draws its whole screen again for every frame (the owner's projector allows it no less), and the frame in the corner,
+    // dozens of curves and gradients, was a third of the time each of those frames took to draw.
+    // Kept with the face itself, not with this drawing: the face composed again (a Settings list composes again for each press
+    // of the remote) would otherwise draw it afresh, in software, each time.
+    val bakedArt = remember(art, frame) { Baked() }
+    val drawn = if (art == null) modifier.size(size) else if (time == null) modifier.size(size).drawWithContent {
+        if (bakedArt.at != this.size) {
+            val spread = SPREADS[frame]
+            val pad = this.size.width * (maxOf(art.reach, spread?.side ?: 0f, spread?.up ?: 0f, spread?.down ?: 0f) + .1f)
+            bakedArt.at = this.size; bakedArt.pad = pad
+            bakedArt.behind = art.behind?.let { b -> baked(pad) { inSpace { b(null) } } }
+            bakedArt.front = art.front?.let { f -> baked(pad) { inSpace { f(null) } } }
+        }
+        val pad = bakedArt.pad
+        bakedArt.behind?.let { drawImage(it, Offset(-pad, -pad)) }
+        drawContent()
+        bakedArt.front?.let { drawImage(it, Offset(-pad, -pad)) }
+    } else modifier.size(size).drawWithContent {
         val t = time?.value
         art.behind?.let { b -> inSpace { b(t) } }
         drawContent()
         art.front?.let { f -> inSpace { f(t) } }
     }
+    val bakedPic = remember(pic) { Baked() }
     Box(drawn) {
         Box(Modifier.matchParentSize().clip(CircleShape)) {
-            if (pic != null) Spacer(Modifier.matchParentSize().drawBehind { val t = time?.value; inSpace { pic(t) } }) else face()
+            if (pic != null) Spacer(Modifier.matchParentSize().then(
+                // Still, drawn once into a picture, as a still frame is.
+                if (time == null) Modifier.drawBehind {
+                    if (bakedPic.at != this.size) { bakedPic.at = this.size; bakedPic.behind = baked(0f) { inSpace { pic(null) } } }
+                    bakedPic.behind?.let { drawImage(it) }
+                }
+                else Modifier.drawBehind { val t = time.value; inSpace { pic(t) } },
+            )) else face()
         }
     }
 }
@@ -142,6 +169,18 @@ private fun rad(deg: Float) = deg * PI.toFloat() / 180f
 private inline fun DrawScope.inSpace(block: DrawScope.() -> Unit) {
     val k = size.width / 100f
     withTransform({ translate(-size.width / 2f, -size.height / 2f); scale(k, k, Offset.Zero) }) { block() }
+}
+
+/** What [draw] draws at this size, with [pad] of room all round for what reaches beyond it, as one picture. */
+/** What a still frame or picture was drawn into, and at what size. */
+private class Baked { var at = Size.Unspecified; var pad = 0f; var behind: androidx.compose.ui.graphics.ImageBitmap? = null; var front: androidx.compose.ui.graphics.ImageBitmap? = null }
+
+private fun DrawScope.baked(pad: Float, draw: DrawScope.() -> Unit): androidx.compose.ui.graphics.ImageBitmap {
+    val image = androidx.compose.ui.graphics.ImageBitmap(kotlin.math.ceil(size.width + 2 * pad).toInt().coerceAtLeast(1), kotlin.math.ceil(size.height + 2 * pad).toInt().coerceAtLeast(1))
+    val canvas = androidx.compose.ui.graphics.Canvas(image)
+    canvas.translate(pad, pad)
+    androidx.compose.ui.graphics.drawscope.CanvasDrawScope().draw(this, layoutDirection, canvas, size) { draw() }
+    return image
 }
 
 private fun svg(d: String): Path = PathParser().parsePathString(d).toPath()
