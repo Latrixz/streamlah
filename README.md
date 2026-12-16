@@ -29,6 +29,9 @@
   <a href="https://buymeacoffee.com/latrixz">☕ Support the project</a>
 </p>
 
+> [!IMPORTANT]
+> **StreamLah is a media player. It comes with no media.** Installed, it is empty: no films, shows, anime, manga, music, channels or extensions, and it hosts none. It only plays and shows what you add yourself, from extensions, add-ons and sources you choose. What they bring is theirs and their sites', not StreamLah's.
+
 ![StreamLah on a computer](docs/screenshots/desktop-home.jpg)
 
 <p align="center">
