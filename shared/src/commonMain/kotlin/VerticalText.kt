@@ -108,7 +108,13 @@ fun verticalColumns(page: Grey): List<TextColumn> {
         val w = r - l; val h = b - t
         // Tall and narrow, and characters fill its width: a column. (A drawing's stack of lines is seldom as even.)
         if (w < 8 || w > most || h < w * 2.2) continue
-        if (gr.maxOf { ms[it].w } < w * 0.6) continue
+        // Its widest character: the marks side by side at one height together (媽's 女 and 馬, each half of it).
+        val widest = gr.maxOf { i ->
+            val a = ms[i]
+            val row = gr.filter { j -> min(a.b, ms[j].b) - max(a.t, ms[j].t) >= min(a.h, ms[j].h) * 0.5 }
+            row.maxOf { ms[it].r } - row.minOf { ms[it].l }
+        }
+        if (widest < w * 0.6) continue
         var dark = 0
         for (y in t until b) for (x in l until r) if (g.at(x, y) < DARK) dark++
         val fill = dark.toDouble() / (w * h)
@@ -118,10 +124,29 @@ fun verticalColumns(page: Grey): List<TextColumn> {
         var light = 0; var all = 0
         for (y in t until b) for (x in (l - side until l) + (r until r + side)) if (x in 0 until g.w) { all++; if (g.at(x, y) >= DARK) light++ }
         if (all == 0 || light < all * 0.85) continue
-        out += column(g, PageBox(l, t, r, b))
+        out += column(g, whole(ms, PageBox(l, t, r, b)))
     }
     // Back to the page's own size.
     return out.map { c -> TextColumn(c.box.times(k, page), c.chars.map { it.times(k, page) }) }
+}
+
+/**
+ * [box] widened by the marks all but touching its sides within its height: a character's parts beside those stacked down
+ * (媽's 女 beside its 馬), which were left out, and 媽 read as 馬. Columns are further apart than that.
+ */
+private fun whole(ms: List<PageBox>, box: PageBox): PageBox {
+    var l = box.l; var r = box.r
+    val near = max(2, box.w / 8)
+    var grew = true
+    while (grew) {
+        grew = false
+        for (m in ms) {
+            if (m.t < box.t - near || m.b > box.b + near || m.r <= l - near - 1 || m.l >= r + near + 1 || (m.l >= l && m.r <= r)) continue
+            if (min(m.l, l) < box.l - box.w || max(m.r, r) > box.r + box.w) continue
+            l = min(l, m.l); r = max(r, m.r); grew = true
+        }
+    }
+    return PageBox(l, box.t, r, box.b)
 }
 
 private fun PageBox.times(k: Int, page: Grey) = if (k == 1) this else PageBox(l * k, t * k, min(page.w, r * k), min(page.h, b * k))
@@ -144,7 +169,14 @@ private fun column(g: Grey, box: PageBox): TextColumn {
         cur = if (k != null && k[1] - k[0] < c * 0.8 && p[1] - k[0] <= c * 1.15) intArrayOf(k[0], p[1]) else { k?.let { chars += PageBox(box.l, it[0], box.r, it[1]) }; p }
     }
     cur?.let { chars += PageBox(box.l, it[0], box.r, it[1]) }
-    return TextColumn(box, chars)
+    // A long dash drawn down after the words (爸爸——), laid across a line, is read as other characters: left out. A
+    // character's own height (Japanese ー) is kept.
+    fun inkWide(p: PageBox): Int {
+        var l = p.r; var r = p.l
+        for (yy in p.t until p.b) for (x in p.l until p.r) if (g.at(x, yy) < DARK) { l = min(l, x); r = max(r, x + 1) }
+        return max(0, r - l)
+    }
+    return TextColumn(box, chars.filterNot { it.h > c * 1.4 && inkWide(it) < c * 0.3 })
 }
 
 /** [cols] as balloons: columns side by side, close across, overlapping down and as wide; each right to left. */
@@ -240,7 +272,9 @@ suspend fun withVertical(platform: Platform, path: String, lang: String?, words:
     val strips = stripsOf(page, cols)
     val file = "$path.down.bmp"
     try { platform.writeBytes(file, bmpOf(strips.picture)) } catch (_: Throwable) { return words }
-    val got = read(file) ?: return words
+    // Not read: the page's words without its columns aren't kept as all it says.
+    val got = read(file) ?: return words.map { it.unsure() }
+    val sure = got.all { it.sure }
     // Each line read to the row it lies in.
     val said = Array(cols.size) { StringBuilder() }
     for (blk in got.sortedBy { it.x }) {
@@ -254,11 +288,13 @@ suspend fun withVertical(platform: Platform, path: String, lang: String?, words:
         // A drawing's lines taken for a column read as nothing, or a few marks: kept only where it reads as the language's writing.
         if (Regex("[\\u3040-\\u30ff\\u3400-\\u9fff]").findAll(t).count() < 2) return@mapNotNull null
         val l = b.minOf { it.box.l }; val top = b.minOf { it.box.t }; val r = b.maxOf { it.box.r }; val bot = b.maxOf { it.box.b }
-        PageWords(l, top, r - l, bot - top, t, b.size)
+        PageWords(l, top, r - l, bot - top, t, b.size, sure)
     }
     fun covered(w: PageWords) = down.any { d ->
         val across = min(w.x + w.w, d.x + d.w) - max(w.x, d.x); val dn = min(w.y + w.h, d.y + d.h) - max(w.y, d.y)
         across > 0 && dn > 0 && across.toLong() * dn > w.w.toLong() * w.h * 0.3
     }
-    return words.filterNot(::covered) + down
+    return words.filterNot(::covered).map { if (sure) it else it.unsure() } + down
 }
+
+private fun PageWords.unsure() = PageWords(x, y, w, h, text, lines, false)

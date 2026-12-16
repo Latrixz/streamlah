@@ -23,6 +23,16 @@ class ZoomTest {
         assertTrue(!Zoom().on && Zoom(1.25f).on)
     }
 
+    /** A pinch is two fingers both moving apart or together; a thumb resting while the other finger swipes is none (Shorts zoomed as they were swiped). */
+    @Test fun onlyAPinch() {
+        fun o(x: Float, y: Float) = androidx.compose.ui.geometry.Offset(x, y)
+        val slop = 18f
+        assertTrue(pinches(o(100f, 400f), o(40f, 300f), o(200f, 500f), o(260f, 600f), slop), "apart")
+        assertTrue(pinches(o(40f, 300f), o(100f, 400f), o(260f, 600f), o(200f, 500f), slop), "together")
+        assertTrue(!pinches(o(10f, 400f), o(11f, 401f), o(200f, 700f), o(200f, 200f), slop), "a resting thumb and a swipe")
+        assertTrue(!pinches(o(100f, 700f), o(100f, 300f), o(250f, 700f), o(250f, 320f), slop), "two fingers swiping up together")
+    }
+
     /** The shapes of their own stretch the picture into a box of that shape; Fit and Fill the screen keep the video's. */
     @Test fun shapes() {
         assertEquals(listOf(Fit.Stretch, Fit.Wide, Fit.Classic, Fit.Cinema), Fit.entries.filter { it.stretches })

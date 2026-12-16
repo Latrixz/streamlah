@@ -57,7 +57,7 @@ internal class Web {
             if (ofThisNetwork(host)) throw NetError("$host is of this network")
             lock.lock(); val jar = cookies[host]?.entries?.joinToString("; ") { "${it.key}=${it.value}" }; lock.unlock()
             val all = LinkedHashMap<String, String>(); headers.forEach { (k, v) -> all[k] = v }
-            if (headers.none { it.first.equals("user-agent", true) }) all["User-Agent"] = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
+            if (headers.none { it.first.equals("user-agent", true) }) all["User-Agent"] = SCRIPT_AGENT
             if (headers.none { it.first.equals("accept", true) }) all["Accept"] = "*/*"
             if (!jar.isNullOrEmpty() && headers.none { it.first.equals("cookie", true) }) all["Cookie"] = jar
             // As Nuvio's: a form when a POST doesn't say, JSON for the others.
@@ -99,7 +99,7 @@ internal class Pages {
     private fun arr(x: List<String>) = JsonArray(x.map(::JsonPrimitive)).toString()
 
     fun handle(op: String, o: JsonObject): String {
-        if (op == "load") { val id = "d${pages.size + 1}"; pages[id] = Page(Ksoup.parse(o.s("html").orEmpty()).apply { outputSettings().prettyPrint(false) }); return id }
+        if (op == "load") { val id = "d${pages.size + 1}"; pages[id] = Page(Ksoup.parse(o.s("html").orEmpty(), o.s("base").orEmpty()).apply { outputSettings().prettyPrint(false) }); return id }
         val p = pages[o.s("doc").orEmpty()]
         val nodes = o.ids("nodes")
         return when (op) {
@@ -116,8 +116,33 @@ internal class Pages {
             "html" -> o.s("node").orEmpty().let { n -> if (p == null) "" else if (n.isEmpty()) p.doc.outerHtml() else p.nodes[n]?.html().orEmpty() }
             "attr" -> p?.nodes?.get(o.s("node").orEmpty())?.let { e -> e.attr(o.s("name").orEmpty()) }.orEmpty()
             "outer" -> o.s("node").orEmpty().let { n -> if (p == null) "" else if (n.isEmpty()) p.doc.outerHtml() else p.nodes[n]?.outerHtml().orEmpty() }
+            "y" -> yorin(p, o)
             else -> ""
         }
+    }
+    /** A Yorin extension's element asked of, as Jsoup answers ("" the page itself; "!" before what went wrong). */
+    private fun yorin(p: Page?, o: JsonObject): String {
+        if (p == null) return "!The page is gone"
+        val n = o.s("node").orEmpty()
+        val e: Element = if (n.isEmpty()) p.doc else p.nodes[n] ?: return "!The element is gone"
+        val arg = o.s("arg").orEmpty()
+        fun one(x: Element?) = if (x == null || x is Document) "" else p.name(x)
+        fun all(x: List<Element>) = arr(x.filter { it !is Document }.map(p::name))
+        return try {
+            when (o.s("fn")) {
+                "select" -> all(e.select(arg))
+                "selectFirst" -> one(e.selectFirst(arg))
+                "text" -> e.text(); "ownText" -> e.ownText(); "wholeText" -> e.wholeText()
+                "html" -> e.html(); "outerHtml" -> e.outerHtml()
+                "attr" -> e.attr(arg); "hasAttr" -> if (e.hasAttr(arg)) "1" else ""; "absUrl" -> e.absUrl(arg)
+                "tagName" -> e.tagName(); "id" -> e.id(); "hasClass" -> if (e.hasClass(arg)) "1" else ""
+                "data" -> e.data(); "val" -> e.value()
+                "parent" -> one(e.parent()); "children" -> all(e.children())
+                "next" -> one(e.nextElementSibling()); "prev" -> one(e.previousElementSibling())
+                "location" -> (e.ownerDocument() ?: p.doc).location()
+                else -> "!No such call"
+            } ?: ""
+        } catch (t: Throwable) { "!" + (t.message ?: "It failed") }
     }
     private fun relation(p: Page, ids: List<String>, kind: String, selector: String?): String {
         val set = selector?.ifEmpty { null }?.let(p::select)

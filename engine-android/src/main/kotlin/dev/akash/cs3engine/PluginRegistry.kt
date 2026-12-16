@@ -134,6 +134,7 @@ class PluginRegistry(private val loader: PluginLoader, private val context: () -
         Event.removeObserversFrom(classLoader)
         loader.forget(classLoader)
         JacksonCaches.clear(com.lagradost.cloudstream3.mapper)
+        KotlinCaches.forget(classLoader)
         // Desktop and iOS class loaders hold the converted jar open (a locked file on Windows).
         (classLoader as? java.io.Closeable)?.close()
     }

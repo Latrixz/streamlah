@@ -57,6 +57,20 @@ class WaysOutTest {
         assertEquals(1, asked.count { it == "ByeDPI" })
     }
 
+    /** Its source is only a page of its own: never checked, nor said not working and offered for removal, as a user on Discord found. */
+    @Test fun neverCheckedNorMarked() = on {
+        proxies = true
+        val s = store(); s.start().join()
+        s.toggleInstall(PluginInfo("Films", "Films", "u2", 1), Repo("r", "R")).join()
+        s.toggleInstall(PluginInfo("ByeDPI", "ByeDPI", "u1", 6), Repo("r", "R")).join()
+        saved("\"network\":true")
+        val bye = s.sources.first { it.name == "ByeDPI" }; val films = s.sources.first { it.name == "Films" }
+        assertEquals(listOf("Films"), s.checkable.map { it.name })
+        for (x in listOf(bye, films)) s.checks[x.id] = Store.SourceCheck(Store.Health.Broken, "Its home page is empty", at = s.platform.now())
+        assertFalse(s.notWorking(bye.id)); assertFalse(s.resting(bye.id))
+        assertTrue(s.notWorking(films.id)); assertTrue(s.resting(films.id))
+    }
+
     @Test fun learntWhenUsed() = on {
         // Installed before the engine said so: learnt the first time it loads, and loaded at each start after.
         // Another first: Home's source loads as it shows, whichever it is.

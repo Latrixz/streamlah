@@ -26,7 +26,7 @@ class MusicStore(private val store: Store) {
     var found by mutableStateOf<MusicFound?>(null); private set
     var searching by mutableStateOf(false); private set
     /** The queue, and what plays. */
-    val player = MusicPlayer(store.scope, { store.platform.audio() }, { sources.of(it) }, { store.downloads.songFile(it) }, ::played, { store.notice = it }, ::toDiscord).also { it.hushed = { store.space != null } }
+    val player = MusicPlayer(store.scope, { store.platform.audio() }, { if (it == Books.SOURCE) store.books else sources.of(it) }, { store.downloads.songFile(it) }, ::played, { store.notice = it }, ::toDiscord).also { it.hushed = { store.space != null } }
 
     /** Songs' words: their source's, else LRCLIB's. */
     val lyrics = MusicLyrics(store.platform) { sources.of(it) }
@@ -157,6 +157,8 @@ class MusicStore(private val store: Store) {
     // The person's own music
 
     private fun played(s: Song) {
+        // An audiobook's part: kept where films are, not among songs.
+        if (s.source == Books.SOURCE) { store.books.started(s); return }
         addRecent(s)
         if (s.art == null || s.album == null) store.scope.launch { facts.fill(s)?.let { better -> player.replace(s, better); store.changeMusic(quiet = true) { m -> m.copy(recent = m.recent.map { if (it.key == s.key) better else it }) } } }
         // Its words asked for ahead, so they are there when looked for.

@@ -27,6 +27,11 @@ class LangTest {
         assertTrue(wrong.isEmpty(), wrong.joinToString("\n"))
     }
     private fun labels(n: String) = Json.decodeFromString<Map<String, String>>(File("src/commonMain/composeResources/files/labels/$n.json").readText())
+    /** Settings' search finds only what a page says: a name left in settingsIndex after its line went has no words in the other languages. */
+    @Test fun searchedSaid() {
+        val gone = settingsIndex.map { it.second }.filter { it !in keys }
+        assertTrue(gone.isEmpty(), "settingsIndex names no line says: $gone")
+    }
     @Test fun labelled() {
         val means = labels("meant").values.toSet()
         for (l in appLanguages.keys - "en") assertEquals(means, labels(l).filter { it.value.isNotBlank() }.keys, l)

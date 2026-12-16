@@ -103,8 +103,14 @@ fun discoverRows(f: Finding, shown: List<Offer>): List<OfferRow> {
 }
 
 /** Discover: a search, what it's for, a few filters, then rows on its front, and every extension as cards. */
-fun LazyListScope.discover(s: Screen.Extensions, nav: Nav, shown: List<Offer>, rows: List<OfferRow>, columns: Int) {
+fun LazyListScope.discover(s: Screen.Extensions, nav: Nav, shown: List<Offer>, rows: List<OfferRow>, columns: Int, bare: Boolean = false) {
     val f = s.find
+    // Nothing to search yet (no directory, no list of one's own): the directory's box is the page's one field, as two boxes, one above the other, lost people.
+    if (bare) {
+        item(key = "directory") { DirectoryPanel(f) { s.came = s.tab; s.kind = Kind.CloudStream; s.tab = Pane.Installed } }
+        item(key = "state") { Reading(shown.isEmpty(), f) { k -> s.came = s.tab; s.kind = k; s.tab = Pane.Installed } }
+        return
+    }
     item(key = "find") {
         val d = LocalStore.current.discovery
         // Searches people make, of a language and a kind, as a ticker; those Discover has nothing for are left out.
@@ -265,7 +271,7 @@ private fun Filters(f: Finding, nav: Nav, count: Int, byAddress: () -> Unit) {
             // Which app's: a quiet filter, for one who knows what they are after.
             Chip(tr("From: {1}", f.from?.tag ?: tr("All")), f.from != null) {
                 // Every kind this device runs, those with nothing yet too: choosing one says how to add its lists.
-                val ecos = Ecosystem.entries.filter { e -> store.platform.reads || (e != Ecosystem.Mihon && e != Ecosystem.Aniyomi) }
+                val ecos = Ecosystem.entries.filter { e -> store.platform.reads || (e != Ecosystem.Mihon && e != Ecosystem.Aniyomi && e != Ecosystem.Aidoku) }
                 nav.sheet = Sheet(tr("Extensions"), null, listOf(tr("All") to { f.from = null }) + ecos.map { e -> e.tag to { f.from = e } }, if (f.from == null) 0 else ecos.indexOf(f.from) + 1)
             }
             Chip(tr("Working only"), f.working) { f.working = !f.working }
@@ -301,7 +307,7 @@ private fun Filters(f: Finding, nav: Nav, count: Int, byAddress: () -> Unit) {
 
 /** Where Discover finds extensions: a directory's code (a short link, as CloudStream's lists have) or address. Nothing is installed by it. */
 @Composable
-private fun DirectoryPanel(f: Finding) {
+private fun DirectoryPanel(f: Finding, byAddress: (() -> Unit)? = null) {
     val store = LocalStore.current; val type = LocalType.current; val d = store.discovery
     val text = remember { TextFieldState(Directory.typed(store.prefs.directory)) }
     val scope = rememberCoroutineScope()
@@ -326,6 +332,8 @@ private fun DirectoryPanel(f: Finding) {
             Field(text, tr("Code or address of a directory"), Modifier.weight(1f), ImeAction.Done, ground = Ink.base) { use() }
             if (trying) Busy() else Button(tr("Use it"), look = Look.Primary) { use() }
         }
+        // Alone on the page: one's own list, add-on or Nuvio list by its address, as the filters' line offers when there is one.
+        if (byAddress != null) Button(tr("Add by address"), Icons.plus, Look.Quiet) { byAddress() }
         if (store.prefs.directory.isNotBlank()) Button(tr("Remove the directory"), look = Look.Quiet) { store.setPrefs { it.copy(directory = "") }; d.reset(); text.setTextAndPlaceCursorAtEnd(""); f.changing = false }
     }
 }
@@ -456,7 +464,7 @@ fun OfferScreen(s: Screen.Offered, nav: Nav) {
             installed -> {
                 val addon = o.addon?.let { l -> store.saved.addons.firstOrNull { it.base == l.addon.base }?.takeIf { it.configurable || l.addon.configurable } }
                 val settings = mine?.hasSettings == true || o.scraper != null || addon != null
-                if (settings) Button(tr("Its settings"), Icons.settings, modifier = Modifier.focusRequester(first)) { if (addon != null) store.configureAddon(addon) else if (o.scraper != null) nav.push(Screen.InScraper(o.list, o.id)) else if (o.eco == Ecosystem.Mihon || o.eco == Ecosystem.Mangayomi) nav.push(Screen.SourceSettings(mine!!.key)) else store.openSettings(mine!!) }
+                if (settings) Button(tr("Its settings"), Icons.settings, modifier = Modifier.focusRequester(first)) { if (addon != null) store.configureAddon(addon) else if (o.scraper != null) nav.push(Screen.InScraper(o.list, o.id)) else if (o.eco == Ecosystem.Mihon || o.eco == Ecosystem.Mangayomi || o.eco == Ecosystem.Yorin) nav.push(Screen.SourceSettings(mine!!.key)) else store.openSettings(mine!!) }
                 Button(tr("Remove it"), look = if (settings) Look.Quiet else Look.Plain, modifier = if (settings) Modifier else Modifier.focusRequester(first)) {
                     d.remove(o)
                 }
@@ -586,7 +594,7 @@ fun steps(o: Offer): List<String> {
 private fun facts(o: Offer, mine: Installed?, not: String?): List<Triple<String, String, String?>> {
     val site = when {
         o.eco == Ecosystem.LNReader -> o.plugin?.description?.takeIf { it.startsWith("http") }
-        o.eco == Ecosystem.Mangayomi -> o.plugin?.sites?.firstOrNull()?.takeIf { it.startsWith("http") }
+        o.eco == Ecosystem.Mangayomi || o.eco == Ecosystem.Yorin || o.eco == Ecosystem.Aidoku -> o.plugin?.sites?.firstOrNull()?.takeIf { it.startsWith("http") }
         o.addon != null -> o.addon.addon.base
         else -> null
     }
@@ -612,7 +620,7 @@ private fun facts(o: Offer, mine: Installed?, not: String?): List<Triple<String,
 private fun devices(o: Offer) = when {
     o.eco == Ecosystem.Mihon && o.plugin?.jar != null -> tr("Android 8 and newer, Mac, Windows and iPhone")
     // Aniyomi's .apk is made the computers' and iPhone's own by their engine, as Android 8 and newer runs it.
-    o.eco == Ecosystem.Aniyomi -> tr("Android 8 and newer, Mac, Windows and iPhone")
+    o.eco == Ecosystem.Aniyomi || o.eco == Ecosystem.Aidoku -> tr("Android 8 and newer, Mac, Windows and iPhone")
     o.eco == Ecosystem.Mihon -> tr("Android 8 and newer")
     else -> tr("Android, Mac, Windows and iPhone")
 }
@@ -685,4 +693,4 @@ private fun Modifier.bleed(by: androidx.compose.ui.unit.Dp) = layout { m, c ->
 }
 
 /** Where an app's lists are added, on the Installed tab. */
-val Ecosystem.kind get() = when (this) { Ecosystem.CloudStream -> Kind.CloudStream; Ecosystem.Stremio -> Kind.Stremio; Ecosystem.Nuvio -> Kind.Nuvio; Ecosystem.Aniyomi -> Kind.Aniyomi; Ecosystem.Mihon -> Kind.Manga; Ecosystem.LNReader -> Kind.Novels; Ecosystem.Mangayomi -> Kind.Mangayomi; Ecosystem.Vega -> Kind.Vega }
+val Ecosystem.kind get() = when (this) { Ecosystem.CloudStream -> Kind.CloudStream; Ecosystem.Stremio -> Kind.Stremio; Ecosystem.Nuvio -> Kind.Nuvio; Ecosystem.Aniyomi -> Kind.Aniyomi; Ecosystem.Mihon -> Kind.Manga; Ecosystem.LNReader -> Kind.Novels; Ecosystem.Mangayomi -> Kind.Mangayomi; Ecosystem.Vega -> Kind.Vega; Ecosystem.Yorin -> Kind.Yorin; Ecosystem.Aidoku -> Kind.Aidoku }

@@ -1,8 +1,6 @@
 package com.streamlah
 
 import kotlinx.coroutines.*
-import kotlinx.coroutines.sync.Semaphore
-import kotlinx.coroutines.sync.withPermit
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.Interceptor
@@ -56,12 +54,13 @@ internal class Saver(http: OkHttpClient, private val hook: (String) -> Intercept
         return c.newCall(r.build()).execute()
     }
     /** Over again a few times, with waits: a connection drops more often than a server does. */
-    private suspend fun <T> tries(f: () -> T): T {
+    private suspend fun <T> tries(failed: suspend (IOException) -> Unit = {}, f: () -> T): T {
         var wait = 600L
         for (n in 0..5) {
             try { return runInterruptible(Dispatchers.IO) { f() } } catch (e: SaveError) { throw e } catch (e: IOException) {
                 if (full(e)) throw SaveError(tr("There is no room left"), full = true)
                 if (n == 5) throw e
+                failed(e)
             }
             delay(wait); wait = minOf(wait * 2, 8000)
         }
@@ -126,11 +125,11 @@ internal class Saver(http: OkHttpClient, private val hook: (String) -> Intercept
         val lock = Any()
         fun tell(n: Long) = synchronized(lock) { bytes += n; count++; val now = System.currentTimeMillis(); if (now - last > 400 || count == todo.size) { last = now; told(bytes, if (count > 0) bytes / count * todo.size else -1, count.toFloat() / todo.size) } }
         told(bytes, -1, count.toFloat() / todo.size)
-        val gate = Semaphore(parallel)
+        val gate = PieceGate(parallel, this)
         for (p in todo) if (!File(dir, p.name).exists()) { gate.acquire(); launch {
             try {
                 val tmp = File(dir, p.name + ".part")
-                tries {
+                tries({ e -> if (tooFast(e)) gate.slower() }) {
                     ok(ask(c, p.url.toHttpUrl(), headers, p.from, p.length)).use { r ->
                         tmp.outputStream().use { o ->
                             if (p.length >= 0 && r.code == 200) { val s = r.body.byteStream(); s.skip(p.from); var left = p.length; val b = ByteArray(64 * 1024); while (left > 0) { val n = s.read(b, 0, minOf(left, b.size.toLong()).toInt()); if (n < 0) break; o.write(b, 0, n); left -= n } }

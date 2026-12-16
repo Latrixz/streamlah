@@ -1,7 +1,27 @@
 package com.streamlah
 
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withLock
+
+/** How many pieces of a download are asked for at once where the person hasn't chosen ([Prefs.downloadParts] 0). */
+fun downloadParts(chosen: Int, lowMemory: Boolean) = if (chosen > 0) chosen else if (lowMemory) 2 else 4
+/** A server saying it is read too fast: some sites stop a download that asks for many pieces at once. */
+internal fun tooFast(e: Throwable) = e.message == "HTTP 429" || e.message == "HTTP 503"
+/** [parallel] pieces at once, one fewer for good each time the server says it is read too fast ([tooFast]), down to one, so a site that limits it doesn't stop the download. */
+internal class PieceGate(parallel: Int, private val scope: CoroutineScope) {
+    private val gate = Semaphore(parallel.coerceAtLeast(1)); private val lock = Mutex(); private var allowed = parallel.coerceAtLeast(1)
+    suspend fun acquire() = gate.acquire()
+    fun release() = gate.release()
+    /** A place taken and never given back, once one is free. */
+    suspend fun slower() { val take = lock.withLock { if (allowed > 1) { allowed--; true } else false }; if (take) scope.launch { gate.acquire() } }
+    /** How many at once now. */
+    suspend fun now() = lock.withLock { allowed }
+}
 
 private val quoted = Regex("""([A-Z0-9-]+)=("[^"]*"|[^,]*)""")
 internal fun attributes(line: String): Map<String, String> = quoted.findAll(line.substringAfter(':')).associate { it.groupValues[1] to it.groupValues[2].trim('"') }

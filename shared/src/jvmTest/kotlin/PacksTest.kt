@@ -1,0 +1,81 @@
+package com.streamlah
+
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.runBlocking
+import java.io.File
+import kotlin.test.*
+
+/** Shared sets of extensions (Settings, Share extensions): what goes in one, its links and codes, and StreamLah Assistant's answers. */
+class PacksTest {
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+
+    @Test fun codesAndLinks() {
+        assertEquals("ABC234", packCode("abc 234")); assertEquals("ABC234", packCode("$ASSISTANT/pack/ABC234")); assertEquals("ABC234", packCode("streamlah://pack?code=abc-234"))
+        assertNull(packCode("csasian")); assertNull(packCode("ABC10O")); assertNull(packCode(""))
+        assertEquals(Link(Gives.Pack, "ABC234"), parseLink("streamlah://pack?code=ABC234"))
+        assertEquals(Link(Gives.Pack, "Q6QDH4"), parseLink("$ASSISTANT/pack/Q6QDH4"))
+        assertNull(parseLink("streamlah://pack?code=nope")); assertNull(parseLink("$ASSISTANT/pack/"))
+        // A party's page is still a party's.
+        assertEquals(Gives.Party, parseLink("$ASSISTANT/party/Q6QDH4")?.gives)
+        assertEquals("$ASSISTANT/pack/Q6QDH4", Packs.link("Q6QDH4"))
+    }
+
+    @Test fun keysAreLeftOut() {
+        for (u in listOf("https://torrentio.strem.fun/realdebrid=ABC123|sort=size/manifest.json", "https://aio.example/stremio/0b6a7c1e-2f3d-4e5a-9b8c-7d6e5f4a3b2c/eyJhbGciOiJIUzI1NiJ9xYz12AbCdEfGh/manifest.json",
+            "http://iptv.example/get.php?username=me&password=secret&type=m3u", "https://me:pw@host.example/list.m3u", "https://comet.example/eyJpbmRleGVycyI6WyJiaXRzZWFyY2giXSwiZGVicmlkU2VydmljZSI6InJlYWxkZWJyaWQifQ==/manifest.json"))
+            assertTrue(mayHoldKeys(u), u)
+        for (u in listOf("https://raw.githubusercontent.com/Latrixz/cloudstream-asian/main/repo.json", "https://raw.githubusercontent.com/someone/cloudstream-extensions-multilingual/builds/repo.json",
+            "https://v3-cinemeta.strem.io/manifest.json", "https://torrentio.strem.fun/manifest.json", "https://iptv-org.github.io/iptv/index.m3u", "https://keiyoushi.github.io/extensions/index.min.json"))
+            assertFalse(mayHoldKeys(u), u)
+    }
+
+    private val repo = Repo("https://r.example/repo.json", "Asian", plugins = listOf(PluginInfo("Kisskh", "Kisskh", "https://r.example/k.cs3"), PluginInfo("Dramacool", "Dramacool", "https://r.example/d.cs3")))
+    private val manga = Repo("https://m.example/index.min.json", "Keiyoushi", manga = true)
+    private val saved = Saved(
+        repos = listOf(repo, manga),
+        installed = listOf(Installed(PluginInfo("Kisskh", "Kisskh", "u"), "/k", repo = repo.url)),
+        addons = listOf(Addon("https://v3-cinemeta.strem.io", "Cinemeta"), Addon("https://torrentio.strem.fun/realdebrid=KEY", "Torrentio RD")),
+        playlists = listOf(Playlist("https://iptv-org.github.io/iptv/index.m3u", "iptv-org"), Playlist("kept:playlist-1.m3u", "Mine")),
+    )
+
+    @Test fun whatIsShared() {
+        val p = saved.pack { r -> saved.installed.filter { it.repo == r.url } }
+        assertEquals(listOf("CloudStream", "Manga"), p.lists.map { it.kind })
+        assertEquals(listOf(PackName("Kisskh", "Kisskh")), p.lists[0].plugins, "only what is installed from it")
+        assertEquals(listOf("https://iptv-org.github.io/iptv/index.m3u"), p.live.map { it.url }, "a playlist kept from a file has no address to share")
+        assertEquals("https://v3-cinemeta.strem.io/manifest.json", p.addons[0].url)
+        // At first: everything but the add-on that holds a key.
+        val first = p.shareFirst()
+        assertTrue(packAddonKey("https://torrentio.strem.fun/realdebrid=KEY/manifest.json") !in first)
+        val shared = p.chosen(first)
+        assertEquals(1, shared.addons.size); assertEquals(2, shared.lists.size); assertEquals(1, shared.live.size)
+        assertEquals("3 lists, 2 extensions", shared.says)
+        // A list chosen without its extensions goes as a list alone; one not chosen takes its extensions with it.
+        val some = p.chosen(setOf(packListKey(repo.url), packExtensionKey(manga.url, "x")))
+        assertEquals(listOf(repo.url), some.lists.map { it.url }); assertTrue(some.lists[0].plugins.isEmpty())
+        assertTrue(p.chosen(emptySet()).empty)
+    }
+
+    @Test fun madeAndRead() = runBlocking<Unit> {
+        var answer = Answer(200, """{"code":"Q6QDH4","link":"x"}""".encodeToByteArray()); val sent = ArrayList<Pair<String, String?>>()
+        val net = object : Platform by DesktopPlatform(File("/tmp/none"), File("/tmp/none"), scope) {
+            override suspend fun send(url: String, headers: Map<String, String>, body: String?, method: String?): Answer { sent += url to body; return answer }
+        }
+        val p = Pack("Family", lists = listOf(PackItem("https://r.example/repo.json", "Asian", "CloudStream", listOf(PackName("Kisskh", "Kisskh")))))
+        assertEquals("Q6QDH4" to null, Packs.make(net, p))
+        assertEquals("$ASSISTANT/pack", sent.last().first)
+        val body = sent.last().second!!
+        assertTrue("\"Kisskh\"" in body && "\"code\"" !in body, body)
+        answer = Answer(429, """{"error":"many"}""".encodeToByteArray()); assertEquals(null to "Too many links made from here. Try again in an hour", Packs.make(net, p))
+        answer = Answer(502, "<html>".encodeToByteArray()); assertEquals(null to "The link couldn't be made. Try again", Packs.make(net, p))
+        // Read: what the Assistant keeps, with its code.
+        answer = Answer(200, """{"code":"Q6QDH4","v":1,"name":"Family","lists":[{"url":"https://r.example/repo.json","name":"Asian","kind":"CloudStream","plugins":[{"id":"Kisskh","name":"Kisskh"}]}],"addons":[],"nuvio":[],"music":[],"live":[]}""".encodeToByteArray())
+        val (got, why) = Packs.read(net, "Q6QDH4")
+        assertNull(why); assertEquals("Family", got!!.name); assertEquals("Kisskh", got.lists[0].plugins[0].id); assertEquals("$ASSISTANT/pack/Q6QDH4.json", sent.last().first)
+        answer = Answer(404, """{"error":"gone"}""".encodeToByteArray()); assertEquals(null to "That code wasn't found. Check it and try again", Packs.read(net, "Q6QDH4"))
+        answer = Answer(200, "{}".encodeToByteArray()); assertEquals(null to "The set can't be reached. Try again", Packs.read(net, "Q6QDH4"))
+        assertTrue(Packs.message(p, "Q6QDH4").endsWith("\n$ASSISTANT/pack/Q6QDH4"))
+    }
+}

@@ -86,6 +86,8 @@ class PartyClient(private val platform: Platform, private val scope: CoroutineSc
 
     fun state(position: Double, playing: Boolean) = sayM("state") { put("pos", position); put("playing", playing) }
     fun media(m: PartyMedia, position: Double, ready: Boolean) = say { put("t", "media"); put("media", m.json()); put("pos", position); put("playing", true); put("ready", ready) }
+    /** Lends the host's link to the room for what plays now; null takes it back. */
+    fun link(l: PartyLink?) = sayM("link") { put("link", l?.json() ?: JsonNull) }
     fun cut(c: PartyCut) = sayM("cut") { put("stream", c.stream); put("length", c.length) }
     fun ready() = sayM("ready")
     fun hold() = sayM("wait")

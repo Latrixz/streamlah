@@ -112,5 +112,14 @@ class MusicLooksTest {
         onAllNodes(hasClickAction()).fetchSemanticsNodes().size.takeIf { it > 3 }?.let { onAllNodes(hasClickAction())[3].performMouseInput { moveTo(center) } }
     } }
     @Test fun appearance() = shot("settings-appearance", "en", true, { SettingPage(Part.Appearance, it) }) { onAllNodesWithText("Dark")[0].performMouseInput { moveTo(center) } }
+    /** Appearance's tabs on a phone, in the longest words (Tamil) and in Chinese: each tab shows its own lines, with a tap. */
+    @Test fun appearanceTabs() { for (lang in listOf("en", "ta", "zh")) shot("settings-appearance-tabs-$lang", lang, false, { SettingPage(Part.Appearance, it) }) {
+        onAllNodesWithText(tr("High contrast")).assertCountEquals(0)
+        onNodeWithText(tr("Text")).performMouseInput { moveTo(center); click(center) }; repeat(5) { Thread.sleep(100); waitForIdle() }
+        onAllNodes(hasScrollToNodeAction()).onLast().performScrollToNode(hasText(tr("High contrast"))); waitForIdle()
+        onNodeWithText(tr("High contrast")).assertExists()
+        onAllNodes(hasScrollToNodeAction()).onLast().performScrollToIndex(0); waitForIdle()
+        onAllNodesWithText(tr("Colour")).assertCountEquals(0)
+    } }
     @Test fun queue() = shot("music-queue", "zh", false, { NowPlayingScreen() }) { s -> playing(s, true); waitForIdle(); onNodeWithContentDescription(tr("Queue")).performClick(); waitForIdle(); onAllNodesWithText("Paper Lanterns").onFirst().assertExists() }
 }

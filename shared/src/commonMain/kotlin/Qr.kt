@@ -16,12 +16,12 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 
-/** A QR code of [text]: true is dark. Bytes, middling error correction, up to some 210 letters. */
+/** A QR code of [text]: true is dark. Bytes, middling error correction, up to some 2,300 letters ([QR_MOST] bytes). */
 fun qr(text: String): Array<BooleanArray> {
     val data = text.encodeToByteArray()
-    val perBlock = intArrayOf(0, 10, 16, 26, 18, 24, 16, 18, 22, 22, 26); val blocksOf = intArrayOf(0, 1, 1, 1, 2, 2, 4, 4, 4, 5, 5)
+    val perBlock = QR_ECC; val blocksOf = QR_BLOCKS
     fun raw(v: Int): Int { var n = (16 * v + 128) * v + 64; if (v >= 2) { val a = v / 7 + 2; n -= (25 * a - 10) * a - 55; if (v >= 7) n -= 36 }; return n / 8 }
-    val v = (1..10).first { val bits = 4 + (if (it < 10) 8 else 16) + data.size * 8; bits <= (raw(it) - perBlock[it] * blocksOf[it]) * 8 }
+    val v = (1..40).first { val bits = 4 + (if (it < 10) 8 else 16) + data.size * 8; bits <= (raw(it) - perBlock[it] * blocksOf[it]) * 8 }
     val room = raw(v) - perBlock[v] * blocksOf[v]
     val bits = ArrayList<Boolean>()
     fun put(value: Int, n: Int) { for (i in n - 1 downTo 0) bits += (value shr i) and 1 == 1 }
@@ -83,6 +83,12 @@ fun qr(text: String): Array<BooleanArray> {
     format(best)
     return masked(best)
 }
+
+/** Error correction's bytes in each block, and how many blocks, by the QR code's size (1 to 40), at the middling level. */
+private val QR_ECC = intArrayOf(0, 10, 16, 26, 18, 24, 16, 18, 22, 22, 26, 30, 22, 22, 24, 24, 28, 28, 26, 26, 26, 26, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28)
+private val QR_BLOCKS = intArrayOf(0, 1, 1, 1, 2, 2, 4, 4, 4, 5, 5, 5, 8, 9, 9, 10, 10, 11, 13, 14, 16, 17, 17, 18, 20, 21, 23, 25, 26, 28, 29, 31, 33, 35, 37, 38, 40, 43, 45, 47, 49)
+/** The most bytes a QR code holds here (the largest, at the middling level). */
+const val QR_MOST = 2331
 
 @Composable
 fun QrPicture(text: String, size: Dp, modifier: Modifier = Modifier) {

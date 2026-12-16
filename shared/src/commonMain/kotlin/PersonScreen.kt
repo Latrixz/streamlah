@@ -12,6 +12,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.PointerEventType
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -47,7 +51,17 @@ fun PersonScreen(s: Screen.PersonOf, nav: Nav) {
     val art = about?.backdrop
     // The room lit by what they are best known for (wide, as a title's page is: the picture itself at the side), else by their face.
     val glow = rememberAmbient { (art ?: about?.picture ?: s.person.picture)?.let { Light(me, it, wide && art != null) } }
-    androidx.compose.foundation.lazy.LazyColumn(Modifier.fillMaxSize().ambient(glow).scrollBar(list), list, PaddingValues(bottom = 60.dp)) {
+    // Opened afresh, the page stays at its top (their picture and name) while it fills, unless it is touched, scrolled or a key is
+    // pressed: the first film's focus, and their story and films coming in after, had left it scrolled down to the films. A TV's
+    // keeps that card in view.
+    var held by remember { mutableStateOf(s.opened == null && !store.platform.isTv) }
+    val filled = about != null && (works.isNotEmpty() || !s.works.more || s.works.failed != null)
+    if (held) LaunchedEffect(Unit) { snapshotFlow { list.firstVisibleItemIndex to list.firstVisibleItemScrollOffset }.collect { if (it != 0 to 0 && held) list.scrollToItem(0) } }
+    // Filled, and the focus given (FocusRequester.take tries for a second): from then on it goes where it is taken.
+    if (held && filled) LaunchedEffect(Unit) { kotlinx.coroutines.delay(1200); held = false }
+    val hands = Modifier.pointerInput(Unit) { awaitPointerEventScope { while (true) { val e = awaitPointerEvent(PointerEventPass.Initial); if (e.type == PointerEventType.Press || e.type == PointerEventType.Scroll) held = false } } }
+        .onPreviewKeyEvent { held = false; false }
+    androidx.compose.foundation.lazy.LazyColumn(Modifier.fillMaxSize().then(hands).ambient(glow).scrollBar(list), list, PaddingValues(bottom = 60.dp)) {
         item(key = "who") {
             val a = about
             val photo = if (wide) 190.dp else 132.dp

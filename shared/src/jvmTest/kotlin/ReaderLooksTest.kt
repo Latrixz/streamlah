@@ -22,11 +22,21 @@ import kotlin.test.assertTrue
 class ReaderLooksTest {
     private val scope = CoroutineScope(Dispatchers.Unconfined)
     private class Fake(real: Platform) : Platform by real {
+        /** The words read off any page, where it is translated; never done reading where [stuck]. */
+        var words: List<PageWords>? = null; var stuck = false
+        override val readsPictures get() = words != null
+        override suspend fun pageWords(path: String, lang: String?, rows: IntRange?): List<PageWords>? { if (stuck) awaitCancellation(); return words }
+        override suspend fun pageGrounds(path: String, words: List<PageWords>) = words.map { if (it.y > 700) 0xFFC83C3C.toInt() else -1 }
+        override suspend fun send(url: String, headers: Map<String, String>, body: String?, method: String?): Answer {
+            val qs = body.orEmpty().split('&').map { java.net.URLDecoder.decode(it.removePrefix("q="), "UTF-8") }
+            return Answer(200, qs.joinToString(",", "[", "]") { "\"Traduit : ${it.uppercase()}\"" }.encodeToByteArray())
+        }
         override suspend fun read(name: String): String? = null
         override suspend fun write(name: String, text: String) {}
         override suspend fun download(url: String, name: String) = "p"
         override val reads = true
         override val readsJars = false
+        override val visits = true
         override suspend fun manga(request: String): String {
             val o = Json.parseToJsonElement(request).jsonObject
             val p = o["params"]!!.jsonObject
@@ -43,8 +53,10 @@ class ReaderLooksTest {
         }
     }
 
-    private fun shot(name: String, kind: String, reading: Reading, chapters: Int = 1, lang: String = "en", phone: Boolean = false, look: (ReaderLook) -> ReaderLook = { it }, more: ComposeUiTest.(Nav) -> Unit = {}) = runComposeUiTest {
-        val store = Store(Fake(DesktopPlatform(File("/tmp/none"), File("/tmp/none"), scope)), scope); val nav = Nav()
+    private fun shot(name: String, kind: String, reading: Reading, chapters: Int = 1, lang: String = "en", phone: Boolean = false, look: (ReaderLook) -> ReaderLook = { it },
+                     words: List<PageWords>? = null, stuck: Boolean = false, more: ComposeUiTest.(Nav) -> Unit = {}) = runComposeUiTest {
+        val fake = Fake(DesktopPlatform(File("/tmp/none"), File("/tmp/none"), scope)).also { it.words = words; it.stuck = stuck }
+        val store = Store(fake, scope); val nav = Nav()
         runBlocking {
             Lang.use(lang)
             store.start().join()
@@ -52,7 +64,9 @@ class ReaderLooksTest {
             Lang.use(lang)
         }
         val t = Title("Damn Reincarnation", "/s", "asura/Asura Scans", type = "Manga")
-        store.setPrefs { it.copy(readingOf = mapOf(t.key to reading), reader = look(it.reader)) }
+        store.setPrefs { it.copy(readingOf = mapOf(t.key to reading), reader = look(it.reader), mangaTranslate = words != null, translateTo = "fr") }
+        // Translated afresh: none kept from a run before.
+        pagesDir.walk().filter { it.name.endsWith(".words.json") || it.name.endsWith(".said.json") }.forEach { it.delete() }
         val chapters = (1..chapters).map { n -> Episode("Chapter $n", null, n, JsonPrimitive(kind).toString().let { if (n == 1) """{"url":$it}""" else """{"url":$it,"n":$n}""" }, null, null, null) }
         setContent { CompositionLocalProvider(LocalStore provides store, LocalType provides rememberType(), LocalWide provides !phone) { Box(Modifier.size(if (phone) 390.dp else 1440.dp, if (phone) 760.dp else 900.dp).background(Ink.base)) { ReaderScreen(remember { Screen.Read(t, chapters, 0, 0) }, nav) } } }
         repeat(30) { Thread.sleep(100); waitForIdle() }
@@ -89,6 +103,17 @@ class ReaderLooksTest {
         }
     }
 
+    /** Lims's bookmarks: the key in the top bar keeps the page, lit once kept; B on a keyboard takes it away again. A phone, in English and Tamil. */
+    @Test fun bookmark() { for (lang in listOf("en", "ta")) shot("reader-bookmark-$lang", "m", Reading.Pages, lang = lang, phone = true) {
+        onNodeWithContentDescription(tr("Bookmark")).performClick(); repeat(5) { Thread.sleep(100); waitForIdle() }
+        onNodeWithContentDescription(tr("Remove bookmark")).assertExists()
+        // The mouse off the key, its name gone with it.
+        fun away() { onAllNodes(isRoot()).onFirst().performMouseInput { moveTo(androidx.compose.ui.geometry.Offset(10f, 400f)) }; repeat(5) { Thread.sleep(100); waitForIdle() } }
+        away(); onAllNodes(isRoot()).onFirst().performKeyInput { pressKey(androidx.compose.ui.input.key.Key.B) }; repeat(5) { Thread.sleep(100); waitForIdle() }
+        onNodeWithContentDescription(tr("Bookmark")).assertExists()
+        // Kept again, for the picture: lit, its line on the bar of pages.
+        onNodeWithContentDescription(tr("Bookmark")).performClick(); away()
+    } }
     /** A trackpad's scroll down a tall page wobbles sideways at its end: no page turns. A clear swipe turns one, each way. */
     @Test fun swipes() { if (System.getenv("MANGA_PAGES") != null) shot("reader-swipes", "w", Reading.Pages) {
         fun at(n: Int) = onNodeWithText("Page $n of 4").assertExists()
@@ -159,6 +184,27 @@ class ReaderLooksTest {
     @Test fun mangaStrip() { if (System.getenv("MANGA_PAGES") != null) shot("reader-manga-strip", "m", Reading.Strip) }
     @Test fun mangaPages() { if (System.getenv("MANGA_PAGES") != null) shot("reader-manga-pages", "m", Reading.Pages) }
 
+    /** Words on the page: on the white margin and the red box (the colour around them each covered in), across the face; a column written down (its room widened to hold its longest word). */
+    private val balloons = listOf(PageWords(300, 40, 300, 60, "what happened?", 1), PageWords(220, 860, 460, 160, "does this mean I have to stay like this until my body recovers?", 3), PageWords(60, 300, 64, 272, "爸爸", 1))
+
+    /**
+     * A page translated: what it says drawn over it, in the colour around each balloon, as large as fits, centred, sharp at the
+     * screen's size, no new picture made of it. On a computer, a phone (its words smaller), and the page's margins cut.
+     */
+    @Test fun translated() {
+        for ((n, phone) in listOf("wide" to false, "phone" to true)) shot("reader-translated-$n", "m", Reading.Pages, phone = phone, words = balloons) {
+            assertEquals(0, onAllNodesWithText("Translating…").fetchSemanticsNodes().size)
+        }
+        shot("reader-translated-cropped", "m", Reading.Pages, phone = true, look = { it.copy(crop = true) }, words = balloons)
+        shot("reader-translated-strip", "m", Reading.Strip, words = balloons)
+    }
+
+
+    /** The page in sight still being translated: said, at its top, shown as it is meanwhile. */
+    @Test fun translating() = shot("reader-translating", "m", Reading.Pages, words = balloons, stuck = true) {
+        onNodeWithText("Translating…").assertExists()
+    }
+
     /** The window as it is (not a mouse's tip over it). */
     private fun ComposeUiTest.snap(name: String) { System.getenv("LOOKS")?.let { dir -> File(dir).mkdirs(); File(dir, "$name.png").writeBytes(org.jetbrains.skia.Image.makeFromBitmap(onAllNodes(isRoot()).onFirst().captureToImage().asSkiaBitmap()).encodeToData()!!.bytes) } }
     private fun ComposeUiTest.idle() = repeat(8) { Thread.sleep(100); waitForIdle() }
@@ -223,9 +269,38 @@ class ReaderLooksTest {
         assertEquals(f, down()); onNodeWithContentDescription("Scroll by itself").assertExists()
         mainClock.autoAdvance = true
     }
-    /** The chapter's page or the title's, on the source's own site. */
+    /**
+     * The long strip on a phone zooms only when pinched (the owner: it zoomed as it was swiped): a thumb resting at the edge
+     * while a finger swipes scrolls it; a double tap still zooms, as a pinch does.
+     */
+    @Test fun stripZoomsOnlyWhenPinched() = shot("reader-strip-zoom", "w", Reading.Strip, phone = true) {
+        val strip = onNode(hasScrollToIndexAction())
+        fun left() = strip.fetchSemanticsNode().layoutInfo.coordinates.localToRoot(androidx.compose.ui.geometry.Offset.Zero).x
+        fun down() = strip.fetchSemanticsNode().config[androidx.compose.ui.semantics.SemanticsProperties.VerticalScrollAxisRange].value()
+        val a = down()
+        onRoot().performTouchInput {
+            down(0, center); repeat(3) { moveBy(0, androidx.compose.ui.geometry.Offset(0f, -40f)) }
+            down(1, androidx.compose.ui.geometry.Offset(8f, centerY)); repeat(10) { moveBy(0, androidx.compose.ui.geometry.Offset(0f, -40f)) }; up(0); up(1)
+        }; idle()
+        assertTrue(down() > a + 100, "scrolled: $a, ${down()}")
+        assertEquals(0f, left(), .5f, "not zoomed by a thumb and a swipe")
+        // The thumb resting first, then the swipe.
+        onRoot().performTouchInput {
+            down(1, androidx.compose.ui.geometry.Offset(8f, centerY))
+            down(0, center); repeat(10) { moveBy(0, androidx.compose.ui.geometry.Offset(0f, -40f)) }; up(0); up(1)
+        }; idle()
+        assertEquals(0f, left(), .5f, "not zoomed by a resting thumb, then a swipe")
+        onRoot().performTouchInput { doubleClick(center) }; idle()
+        assertTrue(left() < -10f, "a double tap zooms: ${left()}")
+        onRoot().performTouchInput { doubleClick(center) }; idle()
+        assertEquals(0f, left(), .5f, "and back")
+        onRoot().performTouchInput { pinch(center - androidx.compose.ui.geometry.Offset(20f, 0f), center - androidx.compose.ui.geometry.Offset(200f, 0f), center + androidx.compose.ui.geometry.Offset(20f, 0f), center + androidx.compose.ui.geometry.Offset(200f, 0f)) }; idle()
+        assertTrue(left() < -10f, "a pinch zooms: ${left()}")
+    }
+    /** The chapter's page or the title's, on the source's own site; the chapter's in the app's own browser too, where there is one (Lims, Discord: Open in WebView). */
     @Test fun openInTheBrowser() = shot("reader-browser", "m", Reading.Pages, phone = true) { nav ->
-        onNodeWithContentDescription("Open in the browser").performClick(); idle()
-        assertEquals(listOf("This chapter", "The title's page"), nav.sheet!!.actions.map { it.first })
+        onNodeWithContentDescription("Open the site").performClick(); idle()
+        val inApp = listOf("This chapter in the app", "This chapter in the browser", "The title's page")
+        assertEquals(inApp, nav.sheet!!.actions.map { it.first })
     }
 }

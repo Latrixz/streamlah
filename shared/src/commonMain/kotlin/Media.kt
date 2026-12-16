@@ -11,13 +11,13 @@ import kotlinx.serialization.Serializable
 @Serializable
 enum class Media(val word: String, val short: String, val tint: Long) {
     Films("Movies & Dramas", "Movies", 0xFFFF6A4D), Shorts("Shorts", "Shorts", 0xFF2FCFC0), Anime("Anime", "Anime", 0xFFB25CFF), Manga("Manga", "Manga", 0xFFFF5D8F),
-    Novels("Novels", "Novels", 0xFFFFB84D), Music("Music", "Music", 0xFFC7F24A);
+    Novels("Novels", "Novels", 0xFFFFB84D), Audiobooks("Audiobooks", "Audiobooks", 0xFF5AA9FF), Music("Music", "Music", 0xFFC7F24A);
     val label get() = tr(word)
     val shortLabel get() = tr(short)
     val color get() = Color(tint)
-    val icon: ImageVector get() = when (this) { Films -> Icons.film; Shorts -> Icons.phone; Anime -> Icons.sparkle; Manga -> Icons.book; Novels -> Icons.paper; Music -> MusicIcons.note }
+    val icon: ImageVector get() = when (this) { Films -> Icons.film; Shorts -> Icons.phone; Anime -> Icons.sparkle; Manga -> Icons.book; Novels -> Icons.paper; Audiobooks -> BookIcons.headphones; Music -> MusicIcons.note }
     /** What Explore shows for it; null where Explore has nothing of its own yet. */
-    val exploring get() = when (this) { Films -> Exploring.Films; Shorts -> Exploring.Shorts; Anime -> Exploring.Anime; Manga -> Exploring.Manga; Novels -> Exploring.Novels; Music -> null }
+    val exploring get() = when (this) { Films -> Exploring.Films; Shorts -> Exploring.Shorts; Anime -> Exploring.Anime; Manga -> Exploring.Manga; Novels -> Exploring.Novels; Audiobooks, Music -> null }
     companion object { fun of(name: String) = entries.firstOrNull { it.name == name } }
 }
 
@@ -30,17 +30,23 @@ fun Source.mediaCan(): Set<Media> = when {
     myo && MangaParts.KIND in types -> setOf(Media.Manga)
     myo && NovelParts.KIND in types -> setOf(Media.Novels)
     novel -> setOf(Media.Novels)
-    else -> setOf(Media.Films, Media.Shorts, Media.Anime)
+    else -> setOf(Media.Films, Media.Shorts, Media.Anime, Media.Audiobooks)
 }
 
 /** A source of short dramas, the vertical ones for phones, by its name: ReelShort, DramaBox, ShortMax, NetShort, FlickReels, DramaWave, Melolo, 短剧… */
 private val shortsNamed = Regex("short|reel|dramabox|drama ?box|dramawave|melolo|micro ?drama|mini ?drama|duanju|短剧|短劇|숏드라마|ショートドラマ", RegexOption.IGNORE_CASE)
 val Source.shorts get() = manga == null && !novel && !anime && !(myo && MangaParts.ANIME !in types) && shortsNamed.containsMatchIn(name)
 
+/** A source of audiobooks, by its name (GoldenAudiobooks, LibriVox, AudioBookBay, Hörbuch…) or by CloudStream's kinds for sound. */
+private val booksNamed = Regex("audio ?books?|librivox|audible|h[öo]rb[üu]ch|livres? audio|audiolibr|audiolivro|audioboek|有声|有聲|오디오북|オーディオブック", RegexOption.IGNORE_CASE)
+private val soundTypes = setOf("AudioBook", "Audio", "Podcast")
+val Source.audiobooks get() = manga == null && !novel && !anime && !myo && (booksNamed.containsMatchIn(name) || types.isNotEmpty() && types.all { it in soundTypes })
+
 /** Where it goes unless the person says otherwise: by the kinds it says it has; one that says none is a film's. */
 fun Source.mediaDefault(): Set<Media> {
     val can = mediaCan()
     if (can.size == 1) return can
+    if (audiobooks) return setOf(Media.Audiobooks)
     if (shorts) return setOf(Media.Shorts)
     if (anime) return setOf(Media.Anime)
     val a = types.any { it in animeTypes }; val f = types.isEmpty() || types.any { it !in animeTypes }
@@ -79,7 +85,9 @@ fun Prefs.offTop(s: Source, m: Media): Prefs {
 }
 
 /** The categories the person keeps; Music too where its tab was left out before there were categories. */
-fun Prefs.mediaShown() = Media.entries.filter { it !in hiddenMedia && !(it == Media.Music && Tab.Music in hiddenTabs) }.ifEmpty { listOf(Media.Films) }
+fun Prefs.mediaShown() = Media.entries.filter { it !in hiddenMedia && !(it == Media.Music && Tab.Music in hiddenTabs) && (it != Media.Audiobooks || Books.here()) }.ifEmpty { listOf(Media.Films) }
+/** The categories to choose among (Settings, editing the switcher): Audiobooks only once a source is in it. */
+fun mediaChoices() = Media.entries.filter { it != Media.Audiobooks || Books.here() }
 /** The one in use, never one put away; with no categories ([Prefs.categories]) Home is of everything, and the rest goes as for films. */
 val Prefs.mediaNow get() = if (!categories) Media.Films else media.takeIf { it in mediaShown() } ?: mediaShown().first()
 
@@ -95,6 +103,24 @@ fun Prefs.mediaOfTitleAlways(t: Title, source: Source?): Media = when {
     t.source.startsWith(MangaParts.ANIYOMI) -> Media.Anime
     else -> source?.let { mediaOf(it) }?.takeIf { it.size == 1 }?.first()
         ?: if (t.type in animeTypes || t.source == ANILIST) Media.Anime else Media.Films
+}
+
+/** The words a source's tags give for anime, and for animation (as many sites tag anime: IDLIX's "Animation"). */
+private val animeTags = setOf("anime", "animes")
+private val animationTags = setOf("animation", "animasi", "animación", "animação", "animated", "animé")
+
+/**
+ * [t] as it is kept when saved from its page ([d]): from a source in both Movies and Anime, saying nothing of anime of itself
+ * (IDLIX's shows are TvSeries), it is an anime where its tags say anime, or animation while the person is in Anime;
+ * so My list puts it with Anime, not Movies & Dramas. Toy Story saved from Movies stays a film's.
+ */
+fun Prefs.keptAs(t: Title, d: Details?, s: Source?): Title {
+    if (d == null || s == null || t.type in animeTypes) return t
+    val kinds = mediaOf(s)
+    if (Media.Films !in kinds || Media.Anime !in kinds) return t
+    val tags = d.tags.map { it.trim().lowercase() }
+    val anime = tags.any { it in animeTags } || mediaNow == Media.Anime && tags.any { it in animationTags }
+    return if (!anime) t else t.copy(type = if (t.isFilm) "AnimeMovie" else "Anime")
 }
 
 /** A title found in [s] that belongs elsewhere: anime from a source that also has films, searched for films, and the other way. */

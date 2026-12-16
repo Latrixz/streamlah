@@ -49,14 +49,16 @@ internal class TesseractPageWords(private val dir: File, private val fetch: susp
         dir.mkdirs(); val part = File(dir, "$code.traineddata.part"); part.writeBytes(bytes); return part.renameTo(f)
     }
 
-    suspend fun words(path: String, lang: String?): List<PageWords>? = lock.withLock {
-        if (!here) return@withLock null
-        val codes = codes(lang).filter { data(it) }
+    /** [rows] only where given: a band of a long page ([readBands]). */
+    suspend fun words(path: String, lang: String?, rows: IntRange? = null, say: (String) -> Unit = {}): List<PageWords>? = lock.withLock {
+        if (!here) { say("translate: Tesseract isn't here"); return@withLock null }
+        val codes = codes(lang).filter { c -> data(c).also { if (!it) say("translate: Tesseract's data for $c couldn't be fetched") } }
         if (codes.isEmpty()) return@withLock null
         withContext(Dispatchers.IO) {
             runCatching {
                 val raw = File(path).readBytes()
-                val pixels = pagePixels(raw) ?: ApplePictures.read(raw, null, null) ?: return@runCatching null
+                val pixels = pagePixels(raw) ?: ApplePictures.read(raw, null, null)
+                    ?: run { say("translate: the page's picture couldn't be read: ${File(path).name}"); return@runCatching null }
                 val png = Image.makeFromBitmap(pixels).encodeToData(EncodedImageFormat.PNG)?.bytes ?: return@runCatching null
                 // Grey, as Tesseract reads best (a colour page with its alpha read as nothing but marks).
                 val colour = leptonica.pixReadMem(png, png.size.toLong()) ?: return@runCatching null
@@ -64,7 +66,7 @@ internal class TesseractPageWords(private val dir: File, private val fetch: susp
                 if (pix == null) return@runCatching null
                 val api = TessBaseAPI()
                 try {
-                    if (api.Init(dir.path, codes.joinToString("+")) != 0) return@runCatching null
+                    if (api.Init(dir.path, codes.joinToString("+")) != 0) { say("translate: Tesseract couldn't start with ${codes.joinToString("+")}"); return@runCatching null }
                     // Its chatter ("Estimating resolution") not in the app's log.
                     api.SetVariable("debug_file", if (File.separatorChar == '\\') "NUL" else "/dev/null")
                     // Words anywhere, in no order: a page of balloons, not a column of text.
@@ -72,7 +74,7 @@ internal class TesseractPageWords(private val dir: File, private val fetch: susp
                     val w = pixels.width; val h = pixels.height
                     val read = ArrayList<PageLine>()
                     val level = tesseract.RIL_TEXTLINE
-                    for ((top, bottom) in pagePieces(w, h)) {
+                    for ((top, bottom) in pagePieces(w, h, rows)) {
                         // Each piece a picture of its own (Tesseract's rectangle within one read the first piece's marks each time).
                         val box = leptonica.boxCreate(0, top, w, bottom - top)
                         val piece = leptonica.pixClipRectangle(pix, box, null as org.bytedeco.leptonica.BOX?); leptonica.boxDestroy(box)
@@ -98,7 +100,7 @@ internal class TesseractPageWords(private val dir: File, private val fetch: susp
                     val spaced = !(lang.orEmpty().startsWith("ja") || lang.orEmpty().startsWith("zh"))
                     pageBlocks(read, spaced)
                 } finally { api.End(); api.deallocate(); leptonica.pixDestroy(pix) }
-            }.getOrNull()
+            }.onFailure { say("translate: the page's words couldn't be read: $it") }.getOrNull()
         }
     }
 }

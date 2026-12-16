@@ -22,6 +22,12 @@ interface PartyPlayer {
     fun speed(to: Float)
     /** Opens what the room plays; false when this player can't. */
     fun open(m: PartyMedia): Boolean
+    /** The link playing, where it may be lent to others ([lendable]; [PartyLink.m] left 0). */
+    val link: PartyLink? get() = null
+    /** The address of the link playing or being opened; null while there is none yet. */
+    val playingUrl: String? get() = null
+    /** Plays the host's link [l] where it is; null goes back to this device's own. */
+    fun useLink(l: PartyLink?) {}
 }
 
 /** The watch party this device is in, if any. */
@@ -34,6 +40,13 @@ class Party(private val platform: Platform, private val scope: CoroutineScope, p
     var finding by mutableStateOf<String?>(null); private set
     var missing by mutableStateOf<String?>(null); private set
     var muted by mutableStateOf<Set<String>>(emptySet()); private set
+    /** The host lends their link to the room (Share my stream link): on from the start, the host may turn it off; this party alone. */
+    var lending by mutableStateOf(true); private set
+    /** A guest plays the host's link where it is lent, rather than their own; this party alone. */
+    var hostsLink by mutableStateOf(false); private set
+    /** Lending, but what plays here isn't to be lent (a debrid service's, a torrent). */
+    var unlendable by mutableStateOf(false); private set
+    private var linkTold: PartyLink? = null; private var linkToldAt = 0L; private var linkTried: String? = null
     val chats = MutableSharedFlow<PartyChat>(extraBufferCapacity = 64)
     val reacted = MutableSharedFlow<Pair<String, String>>(extraBufferCapacity = 64)
     /** Someone came into the room or left it, to be said for a moment. */
@@ -44,6 +57,8 @@ class Party(private val platform: Platform, private val scope: CoroutineScope, p
     val code get() = client?.code
     val line get() = client?.line
     val hasPlayer get() = player != null
+    /** What plays here is nothing the others can have (live TV, a file of this device's). */
+    val unshared get() = player.let { it != null && it.media == null }
     val log get() = client?.log.orEmpty().filter { it.from !in muted }
     /** A guest who only follows: what plays isn't theirs to change. */
     val followsOnly get() = active && room?.mayControl == false
@@ -76,7 +91,7 @@ class Party(private val platform: Platform, private val scope: CoroutineScope, p
 
     fun enter(code: String, name: String, avatar: Int, hostKey: String? = null, secret: String? = null) {
         leave()
-        problem = null; openedM = -1; openedFor.clear(); follow = PartyFollow(); forgetCut(); lastStream = null; finding = null; missing = null; awayTold = false; leftTold = false
+        problem = null; lending = true; hostsLink = false; unlendable = false; linkTold = null; linkTried = null; openedM = -1; openedFor.clear(); follow = PartyFollow(); forgetCut(); lastStream = null; finding = null; missing = null; awayTold = false; leftTold = false
         look = base
         val c = PartyClient(platform, scope, code, name, avatar, hostKey, secret, server, look)
         client = c
@@ -154,6 +169,8 @@ class Party(private val platform: Platform, private val scope: CoroutineScope, p
     fun react(e: String) { client?.react(e) }
     fun mute(id: String, on: Boolean) { muted = if (on) muted + id else muted - id }
     fun everyone(on: Boolean) { client?.everyone(on) }
+    fun lend(on: Boolean) { lending = on; step() }
+    fun useHostsLink(on: Boolean) { hostsLink = on; step() }
     /** Puts [id] out of the party, for good (the host's to do). */
     fun kick(id: String) { client?.kick(id) }
     fun shiftTo(s: Double) { shift = s.coerceIn(-600.0, 600.0); step() }
@@ -259,6 +276,7 @@ class Party(private val platform: Platform, private val scope: CoroutineScope, p
         if (away != awayTold) { awayTold = away; c.away(away) }
         if (away) { loadingSince = null; return }
         checkAsleep(r, p)
+        if (links(c, r, p, now)) return
         val looking = checkCut(r, p, now)
         if (cutDone && matching) matching = false
         val local = p.local
@@ -282,6 +300,28 @@ class Party(private val platform: Platform, private val scope: CoroutineScope, p
         s.play?.let { tell(p, it) }
         // Showing, and close enough to start with the rest.
         if (!local.loading && !local.seeking && s.seekTo == null && !looking && drift < PartyFollow.FAR && (!ready || r.you in r.waiting)) c.ready()
+    }
+    /**
+     * The host lends the link playing, or takes it back; a guest who chose the host's plays it once it is lent (where it fails, the
+     * player goes back to its own, and it isn't tried again until the host lends another), and their own again when they choose so.
+     * Whether this device's player was just moved.
+     */
+    private fun links(c: PartyClient, r: PartyRoom, p: PartyPlayer, now: Long): Boolean {
+        if (r.isHost) {
+            val mine = if (lending && !p.local.loading) p.link?.copy(m = r.m) else null
+            unlendable = lending && p.playingUrl != null && !p.local.loading && mine == null
+            if (lending && mine == null && p.local.loading) return false
+            val lent = r.link?.takeIf { it.m == r.m }
+            if (mine?.url != lent?.url && (mine != linkTold || now - linkToldAt > 5000)) { linkTold = mine; linkToldAt = now; c.link(mine) }
+            return false
+        }
+        unlendable = false
+        val lent = r.link?.takeIf { it.m == r.m }
+        val on = p.playingUrl ?: return false
+        if (hostsLink && lent != null && on != lent.url && linkTried != lent.url) { linkTried = lent.url; p.useLink(lent); return true }
+        if (!hostsLink && linkTried != null && on == linkTried) { linkTried = null; p.useLink(null); return true }
+        if (!hostsLink) linkTried = null
+        return false
     }
     /** The host offers what plays to a room with nothing yet, once it shows. */
     private fun offer(r: PartyRoom, p: PartyPlayer?) {

@@ -1,7 +1,7 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android" xmlns:tools="http://schemas.android.com/tools">
     <!-- Material 3 is there only for extensions that draw their settings with it (StreamPlay's); the app still runs on
          Android 6, where those settings alone may not open. -->
-    <uses-sdk tools:overrideLibrary="androidx.compose.material3,androidx.compose.material3.ripple" />
+    <uses-sdk tools:overrideLibrary="androidx.compose.material3,androidx.compose.material3.ripple,io.github.charlietap.chasm,io.github.charlietap.chasm.ast,io.github.charlietap.chasm.cir,io.github.charlietap.chasm.compiler.backend.chasm,io.github.charlietap.chasm.compiler.frontend,io.github.charlietap.chasm.config,io.github.charlietap.chasm.declarations,io.github.charlietap.chasm.decoder,io.github.charlietap.chasm.embedding.api,io.github.charlietap.chasm.embedding.module,io.github.charlietap.chasm.embedding.runtime,io.github.charlietap.chasm.executor.callcore,io.github.charlietap.chasm.executor.dispatch,io.github.charlietap.chasm.executor.instantiator,io.github.charlietap.chasm.executor.interpreter,io.github.charlietap.chasm.gc,io.github.charlietap.chasm.host,io.github.charlietap.chasm.memory,io.github.charlietap.chasm.module,io.github.charlietap.chasm.parallel,io.github.charlietap.chasm.runtime,io.github.charlietap.chasm.runtime.address,io.github.charlietap.chasm.runtime.encoding,io.github.charlietap.chasm.runtime.operations,io.github.charlietap.chasm.runtime.resource,io.github.charlietap.chasm.runtime.type,io.github.charlietap.chasm.runtime.value,io.github.charlietap.chasm.sse2,io.github.charlietap.chasm.stack,io.github.charlietap.chasm.stream,io.github.charlietap.chasm.type,io.github.charlietap.chasm.validator" />
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
@@ -15,8 +15,11 @@
     <queries><intent><action android:name="android.intent.action.VIEW" /><category android:name="android.intent.category.BROWSABLE" /><data android:scheme="https" /></intent><intent><action android:name="android.intent.action.VIEW" /><data android:mimeType="video/*" /></intent><intent><action android:name="android.intent.action.TTS_SERVICE" /></intent></queries>
     <uses-feature android:name="android.software.leanback" android:required="false" />
     <uses-feature android:name="android.hardware.touchscreen" android:required="false" />
-    <application android:name="dev.akash.cs3engine.android.ExtensionHostApplication" android:label="${appLabel}" android:icon="@mipmap/ic_launcher" android:banner="@drawable/banner"
-        android:theme="@style/App" android:usesCleartextTraffic="true" android:allowBackup="false" android:requestLegacyExternalStorage="true">
+    <application android:name=".StreamLahApp" android:label="${appLabel}" android:icon="@mipmap/ic_launcher" android:banner="@drawable/banner"
+        android:theme="@style/App" android:usesCleartextTraffic="true" android:allowBackup="false" android:requestLegacyExternalStorage="true"
+        android:largeHeap="true">
+        <!-- largeHeap: a TV box of 2 GB gives an app 160 MB of Java memory unless it asks; StreamLah reached 150 there on Home and stood
+             still 10 to 15 seconds at a time freeing it, till the box restarted (a Mi Box 4, Android 9). -->
         <activity android:name=".AppActivity" android:exported="true" android:launchMode="singleTask" android:supportsPictureInPicture="true" android:resizeableActivity="true"
             android:configChanges="orientation|keyboardHidden|keyboard|screenSize|smallestScreenSize|locale|layoutDirection|fontScale|screenLayout|density|uiMode|navigation">
             <intent-filter>
@@ -67,6 +70,10 @@
                 <data android:mimeType="application/x-bittorrent" />
             </intent-filter>
         </activity>
+        <!-- A download handed to another player (Play videos in): Android won't let a file:// go to another app. -->
+        <provider android:name="androidx.core.content.FileProvider" android:authorities="${applicationId}.files" android:exported="false" android:grantUriPermissions="true">
+            <meta-data android:name="android.support.FILE_PROVIDER_PATHS" android:resource="@xml/handed_files" />
+        </provider>
         <service android:name="com.streamlah.SaveService" android:exported="false" android:foregroundServiceType="dataSync" />
         <!-- Music going on out of sight: its notification, lock screen and buttons (Media3's media session). -->
         <service android:name="com.streamlah.MusicService" android:exported="true" android:foregroundServiceType="mediaPlayback">
@@ -74,5 +81,7 @@
         </service>
             <receiver android:name="com.streamlah.UpdateResult" android:exported="false" />
         <receiver android:name="com.streamlah.Updated" android:exported="true"><intent-filter><action android:name="android.intent.action.MY_PACKAGE_REPLACED" /></intent-filter></receiver>
+        <!-- Its speed can be measured on a TV (simpleperf, Perfetto) as it is released: nothing else is opened by it. -->
+        <profileable android:shell="true" tools:targetApi="29" />
     </application>
 </manifest>

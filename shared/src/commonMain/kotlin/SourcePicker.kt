@@ -113,7 +113,7 @@ fun SourcePicker(nav: Nav) {
     val codes = remember(all) { all.groupingBy(::languageOf).eachCount().entries.sortedByDescending { it.value }.map { it.key } }
     val present = remember(all) { kinds.map { it.first }.filter { k -> all.any { k in kindsOf(it) } } }
     val groups = remember(all, query, kind, language, pinned) {
-        val first = if (query.isBlank() && kind == null && language == null) pinned.mapNotNull { id -> all.firstOrNull { it.id == id } } else emptyList()
+        val first = if (query.isBlank() && kind == null && language == null) pinned.distinct().mapNotNull { id -> all.firstOrNull { it.id == id } } else emptyList()
         (if (first.isEmpty()) emptyList() else listOf(SourceGroup(null, first))) + groupSources(all - first.toSet(), query, kind, language)
     }
     val edge: Dp = if (wide) 56.dp else 20.dp
@@ -153,7 +153,7 @@ fun SourcePicker(nav: Nav) {
             } }
             // Those found not working (as they were used, or checked), asked about together: as on Check sources.
             LaunchedEffect(Unit) { store.readChecks() }
-            val broken = all.filter { x -> store.checks[x.id]?.let { it.health == Store.Health.Broken && !it.running } == true }
+            val broken = all.filter { x -> store.notWorking(x.id) }
             if (broken.isNotEmpty()) {
                 val said = @Composable { m: Modifier -> Row(m, Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
                     HueTile(Icons.info, Ink.chili, if (wide) 40.dp else 34.dp)

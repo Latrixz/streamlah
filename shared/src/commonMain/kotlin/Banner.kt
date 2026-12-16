@@ -110,16 +110,16 @@ fun Banner(titles: List<Title>, nav: Nav, edge: Dp, modifier: Modifier = Modifie
     val hidden by remember(list) { derivedStateOf { away() > .5f } }
     // How far it is through its wait to turn, for the bar that fills.
     val waited = remember { Animatable(0f) }
-    LaunchedEffect(page, nav.stage, focused.value, hidden) {
+    LaunchedEffect(page, nav.stage, focused.value, hidden, store.away) {
         waited.snapTo(0f)
         // Timed by the clock, the bar only shows it: with Android's animations off (power saving, or the developer setting) an
         // animation ends at once, and timed by the bar it turned as soon as each page had come.
-        if (nav.stage && titles.size > 1 && !hidden && !store.light) { val ms = if (focused.value) 12_000 else 8_000; if (!store.light) launch { waited.animateTo(1f, tween(ms, easing = LinearEasing)) }; delay(ms.toLong()); turn(1) }
+        if (nav.stage && titles.size > 1 && !hidden && !store.still) { val ms = if (focused.value) 12_000 else 8_000; if (!store.light) launch { waited.animateTo(1f, tween(ms, easing = LinearEasing)) }; delay(ms.toLong()); turn(1) }
     }
     // On a phone the picture drifts in a little while it stays; the one going keeps where it had got to.
     val drift = remember { Animatable(1f) }
     val drifted = remember(page) { drift.value }
-    if (!wide) LaunchedEffect(page) { drift.snapTo(1f); if (!store.light) drift.animateTo(1.07f, tween(9_000, easing = LinearEasing)) }
+    if (!wide) LaunchedEffect(page, store.away) { if (store.away) return@LaunchedEffect; drift.snapTo(1f); if (!store.light) drift.animateTo(1.07f, tween(9_000, easing = LinearEasing)) }
 
     val pointed = wide && !store.platform.keyed
     val keys = Modifier.onPreviewKeyEvent { e ->

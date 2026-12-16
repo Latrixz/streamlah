@@ -23,6 +23,16 @@ class ExploreTest {
         assertEquals(Exploring.Novels, Prefs().exploring(Exploring.Novels).exploring); assertEquals(Exploring.Anime, Prefs().exploring(Exploring.Novels).exploring(Exploring.Anime).exploring)
         assertEquals("One & two", unmarked("One<br><br> &amp; <i>two</i>"))
     }
+    /** Which sources an explored title is looked for in: an anime in those of films and shows too, as a user found One Piece "Not on your sources" with Eclipsia's AniList. */
+    @Test fun seeksAnimeInShowsSources() {
+        val anime = Title("One Piece", "21", ANILIST, type = "TvSeries", year = 1999); val show = Title("Dark", "tv/70523", TMDB, type = "TvSeries")
+        val manga = Title("One Piece", "30013", ANILIST, type = "Manga"); val novel = Title("Lord of the Mysteries", "n", ANILIST, type = NovelParts.KIND)
+        val shows = Source("EclipsiaAnilist", "Eclipsia", types = listOf("Movie", "TvSeries")); val animes = Source("HiAnime", "h", types = listOf("Anime", "OVA"))
+        val live = Source("TV", "t", types = listOf("Live")); val mangas = Source("MangaDex", "m", types = listOf("Manga")); val untold = Source("Some", "s")
+        assertTrue(seeks(anime, shows)); assertTrue(seeks(anime, animes)); assertTrue(seeks(anime, untold)); assertFalse(seeks(anime, live)); assertFalse(seeks(anime, mangas))
+        assertTrue(seeks(show, shows)); assertFalse(seeks(show, animes)); assertFalse(seeks(show, live))
+        assertTrue(seeks(manga, mangas)); assertFalse(seeks(manga, shows)); assertFalse(seeks(novel, mangas)); assertTrue(seeks(novel, Source("LN", "l", novel = true)))
+    }
     /** A film's series, as a user asked on Discord: its collection and universes from TMDB's details, which a search names, and where a film is in one. */
     @Test fun series() {
         val five = o("""{"id":51497,"belongs_to_collection":{"id":9485,"name":"The Fast and the Furious Collection","poster_path":"/c.jpg"},"keywords":{"keywords":[{"id":7}]}}""")

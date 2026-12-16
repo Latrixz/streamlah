@@ -32,6 +32,7 @@ internal interface LibMpv : Library {
     fun mpv_render_context_render(c: Pointer, params: Pointer): Int
     fun mpv_render_context_free(c: Pointer)
     interface Update : Callback { fun invoke(data: Pointer?) }
+    interface GetProc : Callback { fun invoke(ctx: Pointer?, name: String?): Pointer? }
 
     companion object {
         /** Null where the library isn't there. */
@@ -77,14 +78,83 @@ internal class JvmMpv private constructor(private val lib: LibMpv, private val h
     private var onUpdate: LibMpv.Update? = null
     override fun start(onPicture: () -> Unit): Boolean = live(false) {
         lib.mpv_initialize(h); lib.mpv_hook_add(h, 0, "on_preloaded", 50)
-        val out = PointerByReference(); val api = Memory(3).apply { setString(0, "sw") }
-        if (lib.mpv_render_context_create(out, h, Params(1 to api).at) != 0) return@live false
-        render = out.value
         onUpdate = object : LibMpv.Update { override fun invoke(data: Pointer?) = onPicture() }
-        lib.mpv_render_context_set_update_callback(out.value, onUpdate, null)
+        if (!make(false)) return@live false
         org.jetbrains.skia.impl.Library.staticLoad()
         true
     }
+
+    /*
+     * Anime upscaling ([Upscale]): mpv's shaders are drawn only where mpv draws on the graphics chip. While some are given, the pictures
+     * are made there, into a texture of an OpenGL context of the player's own ([OffscreenGl]), and read back; with none, on the processor
+     * as ever. Both are only ever spoken to from the thread that makes the pictures, which moves between them ([picture]).
+     */
+    /** Pictures are made on the graphics chip now. */
+    @Volatile private var onChip = false
+    /** Whether they should be: shaders were given. */
+    @Volatile private var wantChip = false
+    /** The graphics chip couldn't be had or drawn on: the processor from then on. */
+    @Volatile private var chipBroken = false
+    private var gl: OffscreenGl? = null; private var calls: GlCalls? = null
+    private var target = 0 to 0; private var tw = 0; private var th = 0
+    // Held: mpv calls it while the render context lives.
+    private val getProc = object : LibMpv.GetProc { override fun invoke(ctx: Pointer?, name: String?): Pointer? = name?.let { gl?.proc(it) } }
+    override val looksAlone get() = false
+    override val shaded get() = onChip
+    override fun shaders(glsl: List<String>) {
+        if (!OffscreenGl.can || chipBroken) return
+        live(Unit) {
+            // Written as files beside the others of the app's for a while; a list set one by one, as Windows' paths have ':' in them.
+            val dir = File(System.getProperty("java.io.tmpdir"), "streamlah-shaders").apply { mkdirs() }
+            val paths = glsl.map { g -> File(dir, "${g.hashCode().toUInt()}-${g.length}.glsl").also { if (!it.exists()) it.writeText(g) }.path }
+            lib.mpv_command(h, arrayOf("change-list", "glsl-shaders", "clr", "", null))
+            for (p in paths) lib.mpv_command(h, arrayOf("change-list", "glsl-shaders", "append", p, null))
+        }
+        wantChip = glsl.isNotEmpty()
+        // The thread that makes pictures moves to it with the next one, asked for now.
+        onUpdate?.invoke(null)
+    }
+
+    private fun make(chip: Boolean): Boolean {
+        val out = PointerByReference()
+        val ok = if (!chip) {
+            val api = Memory(3).apply { setString(0, "sw") }
+            lib.mpv_render_context_create(out, h, Params(1 to api).at) == 0
+        } else {
+            val g = gl ?: OffscreenGl.make()?.also { gl = it; calls = GlCalls(it) } ?: return false
+            if (!g.current()) return false
+            // OpenGL drawn by the processor would make Anime4K crawl: as if there were none.
+            val who = calls?.renderer()
+            if (OffscreenGl.software(who)) { System.err.println("mpv: OpenGL is drawn by the processor here ($who)"); return false }
+            val api = Memory(7).apply { setString(0, "opengl") }
+            // mpv_opengl_init_params: where OpenGL's functions are, and nothing more.
+            val init = Memory(24).apply { clear(); setPointer(0, CallbackReference.getFunctionPointer(getProc)) }
+            lib.mpv_render_context_create(out, h, Params(1 to api, 2 to init).at) == 0
+        }
+        if (!ok || out.value == null) return false
+        render = out.value; onChip = chip
+        lib.mpv_render_context_set_update_callback(out.value, onUpdate, null)
+        return true
+    }
+    /** Let go of the render context, and what the graphics chip kept for it. */
+    private fun drop() {
+        val r = render ?: return
+        if (onChip) gl?.current()
+        lib.mpv_render_context_set_update_callback(r, null, null); lib.mpv_render_context_free(r); render = null
+        if (onChip) { runCatching { calls?.drop(target.first, target.second) }; target = 0 to 0; tw = 0; th = 0 }
+        onChip = false
+    }
+    /** To the graphics chip or away from it: a render context let go takes the video with it, which is asked back. */
+    private fun moveTo(chip: Boolean) {
+        if (render == null || onChip == chip) return
+        // The video taken off first: a render context let go under it is a failed video output, which ends a file with no sound.
+        val vid = get("vid")
+        if (vid != null && vid != "no") { set("vid", "no"); val t0 = System.currentTimeMillis(); while (get("current-vo") != null && System.currentTimeMillis() - t0 < 1000) Thread.sleep(5) }
+        drop()
+        if (!make(chip) && chip) { System.err.println("mpv: no OpenGL, anime upscaling left out"); chipBroken = true; wantChip = false; make(false) }
+        if (vid != null && vid != "no") set("vid", vid)
+    }
+    private fun letGoOfChip() { gl?.let { runCatching { it.close() } }; gl = null; calls = null }
     // The event is mpv's own memory, good until the next wait: read inside.
     override fun wait(seconds: Double): MpvCore.Heard = live(MpvCore.Heard(1)) {
         val e = lib.mpv_wait_event(h, seconds)
@@ -100,33 +170,59 @@ internal class JvmMpv private constructor(private val lib: LibMpv, private val h
     // From the window's thread as it closes: never kept waiting while the player ends (it is ending then anyway).
     override fun wakeup() { val l = alive.readLock(); if (l.tryLock()) try { if (!ended) lib.mpv_wakeup(h) } finally { l.unlock() } }
     override fun goOn(hook: Long) { live(Unit) { lib.mpv_hook_continue(h, hook) } }
-    override fun fresh() = live(false) { render?.let { lib.mpv_render_context_update(it) and 1L != 0L } ?: false }
+    // A move to the graphics chip or away from it is a picture to make too (with the video paused, the next would never come).
+    override fun fresh() = live(false) { render?.let { (lib.mpv_render_context_update(it) and 1L != 0L) || wantChip != onChip } ?: false }
     // Several in turn: one that is on the screen, or on its way there, isn't written into. A picture is mpv's buffer itself,
     // not a copy: those of the last two sizes are kept as the size changes, as the picture on the screen may still be one of them.
     private val ring = arrayOfNulls<Pointer>(4); private var turn = 0; private var bw = 0; private var bh = 0
     private var before = emptyList<Pointer?>(); private var longBefore = emptyList<Pointer?>()
     private val size = Memory(8); private val stride = Memory(8); private val format = Memory(8).apply { setString(0, "bgr0") }; private val block = Memory(4).apply { setInt(0, 0) }
     override fun picture(w: Int, h: Int): org.jetbrains.skia.Image? = live(null) {
+        if (wantChip != onChip && render != null) moveTo(wantChip)
         val c = render ?: return@live null
         val line = (w * 4 + 63) / 64 * 64
         if (bw != w || bh != h) { longBefore = before; before = ring.toList(); ring.fill(null); bw = w; bh = h }
         turn = (turn + 1) % ring.size
         val buffer = ring[turn] ?: Memory(line.toLong() * h + 64).align(64).also { ring[turn] = it }
         size.setInt(0, w); size.setInt(4, h); stride.setLong(0, line.toLong())
-        // Size, format, stride, where to; and no waiting for the time a picture is due.
-        val p = Params(17 to size, 18 to format, 19 to stride, 20 to buffer, 12 to block)
-        if (lib.mpv_render_context_render(c, p.at) < 0) return@live null
+        if (onChip) {
+            if (onTheChip(c, w, h, line, buffer)) failed = 0
+            // A graphics chip that can't draw it: on the processor again, without Anime4K, rather than no picture at all.
+            else { if (++failed >= 3) { System.err.println("mpv: OpenGL failed, anime upscaling left out"); chipBroken = true; wantChip = false }; return@live null }
+        }
+        else {
+            // Size, format, stride, where to; and no waiting for the time a picture is due.
+            val p = Params(17 to size, 18 to format, 19 to stride, 20 to buffer, 12 to block)
+            if (lib.mpv_render_context_render(c, p.at) < 0) return@live null
+        }
         val info = org.jetbrains.skia.ImageInfo(w, h, org.jetbrains.skia.ColorType.BGRA_8888, org.jetbrains.skia.ColorAlphaType.OPAQUE)
         org.jetbrains.skia.Pixmap.make(info, Pointer.nativeValue(buffer), line).let { m -> org.jetbrains.skia.Image.makeFromPixmap(m).also { m.close() } }
     }
+    // mpv_opengl_fbo (framebuffer, width, height, its format: mpv's choice). Not flipped: mpv's top row lands in the texture's first,
+    // which OpenGL reads back first.
+    private val fboAt = Memory(16)
+    /** Pictures the graphics chip failed to make, one after another. */
+    private var failed = 0
+    /** Drawn on the graphics chip into the texture, at [w]×[h], and read back into [to]. */
+    private fun onTheChip(c: Pointer, w: Int, h: Int, line: Int, to: Pointer): Boolean {
+        val g = gl ?: return false; val calls = calls ?: return false
+        if (!g.current()) return false
+        return runCatching {
+            if (tw != w || th != h) { calls.drop(target.first, target.second); target = 0 to 0; target = calls.target(w, h); tw = w; th = h }
+            fboAt.setInt(0, target.first); fboAt.setInt(4, w); fboAt.setInt(8, h); fboAt.setInt(12, 0)
+            if (lib.mpv_render_context_render(c, Params(3 to fboAt, 12 to block).at) < 0) return false
+            calls.read(target.first, w, h, line, to)
+            true
+        }.getOrElse { System.err.println("mpv on OpenGL: $it"); false }
+    }
     /** Started for sound alone (a voice reading aloud): no pictures to draw. */
     override fun startSound() { live(Unit) { lib.mpv_initialize(h) } }
-    override fun stopPictures() { live(Unit) { render?.let { lib.mpv_render_context_set_update_callback(it, null, null); lib.mpv_render_context_free(it) }; render = null } }
+    override fun stopPictures() { live(Unit) { drop(); letGoOfChip() } }
     override fun end() {
         val l = alive.writeLock(); l.lock()
         try {
             if (ended) return
-            render?.let { lib.mpv_render_context_set_update_callback(it, null, null); lib.mpv_render_context_free(it) }; render = null
+            drop(); letGoOfChip()
             ended = true
             lib.mpv_terminate_destroy(h)
         } finally { l.unlock() }

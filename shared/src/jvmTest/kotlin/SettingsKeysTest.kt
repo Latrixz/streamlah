@@ -40,10 +40,13 @@ class SettingsKeysTest {
 
     private class Setup(val store: Store, val nav: Nav, val real: DesktopPlatform)
 
-    private fun ComposeUiTest.open(tv: Boolean, window: Boolean, w: Dp, h: Dp, lang: String = "en", content: @Composable (Nav) -> Unit): Setup {
+    /** [full]: a TV with Graphics at Full, the list and its page side by side; at what suits it (Calm), one page at a time. */
+    private fun ComposeUiTest.open(tv: Boolean, window: Boolean, w: Dp, h: Dp, lang: String = "en", full: Boolean = true, /** A TV that hasn't been asked which look it is to have (LookChoice.kt). */ unasked: Boolean = false, content: @Composable (Nav) -> Unit): Setup {
         val real = DesktopPlatform(File("/tmp/none"), File("/tmp/none"), scope)
         val store = Store(P(real, tv, window, !tv && !window), scope); val nav = Nav()
         runBlocking { store.start().join(); Lang.use(lang) }
+        if (full) store.setPrefs { it.copy(graphics = Graphics.Full) }
+        if (!unasked) store.setPrefs { it.copy(lookAsked = true) }
         setContent { CompositionLocalProvider(LocalStore provides store, LocalNav provides nav, LocalType provides rememberType(window), LocalWide provides (tv || w >= 720.dp), androidx.compose.ui.platform.LocalLayoutDirection provides if (Lang.rtl) androidx.compose.ui.unit.LayoutDirection.Rtl else androidx.compose.ui.unit.LayoutDirection.Ltr) {
             // As the window does (Main.kt): an arrow nothing took moves the focus; Escape is Back.
             val moves = androidx.compose.ui.platform.LocalFocusManager.current
@@ -67,7 +70,7 @@ class SettingsKeysTest {
     private fun ComposeUiTest.settle() = repeat(8) { Thread.sleep(40); mainClock.advanceTimeBy(100); waitForIdle() }
 
     /** The pages the list at the side shows beside it. */
-    private val pages = setOf(Part.Sync, Part.Servers, Part.Player, Part.Manga, Part.Novels, Part.Live, Part.Downloads, Part.Services, Part.Trackers, Part.Watching, Part.Appearance, Part.Network, Part.Backup, Part.Advanced, Part.Licences)
+    private val pages = setOf(Part.Sync, Part.Servers, Part.Player, Part.Manga, Part.Novels, Part.Live, Part.Downloads, Part.Services, Part.Trackers, Part.Watching, Part.Appearance, Part.Network, Part.Backup, Part.Advanced, Part.Licences, Part.Share)
 
     @Test fun televisionWalksEverything() = runComposeUiTest { walk(tv = true) }
     @Test fun keyboardWalksEverything() = runComposeUiTest { walk(tv = false) }
@@ -112,6 +115,122 @@ class SettingsKeysTest {
         assertEquals(pages - Part.Space, walked.toSet(), "Pages the list didn't come to with the keys")
     }
 
+    /**
+     * A TV asked once which look it is to have, before anything else (LookChoice.kt), with a remote: the focus on Smooth, Right to
+     * Full look, OK chooses it and Home comes; Back on Smooth keeps what suits a TV (light). Never asked again, nor where one was chosen.
+     */
+    @Test fun lookChoiceWithARemote() = runComposeUiTest {
+        val s = open(tv = true, window = false, 960.dp, 540.dp, full = false, unasked = true) { App(LocalStore.current) }
+        waitUntil(timeoutMillis = 8000) { onAllNodesWithText(tr("How should StreamLah look on this TV?")).fetchSemanticsNodes().isNotEmpty() }
+        waitUntil(timeoutMillis = 5000) { focused() != null }
+        onNode(isFocused()).assert(hasText(tr("Smooth"), substring = true))
+        shot("look-choice-keys")
+        press(Key.DirectionRight); settle()
+        onNode(isFocused()).assert(hasText(tr("Full look"), substring = true))
+        press(Key.DirectionLeft); settle()
+        onNode(isFocused()).assert(hasText(tr("Smooth"), substring = true))
+        press(Key.DirectionRight); settle()
+        press(Key.Enter); settle()
+        assertEquals(Graphics.Full, s.store.prefs.graphics); assertTrue(s.store.prefs.lookAsked)
+        assertFalse(s.store.light, "Full look chosen, still light")
+        waitUntil(timeoutMillis = 5000) { s.store.entered }
+        assertTrue(onAllNodesWithText(tr("How should StreamLah look on this TV?")).fetchSemanticsNodes().isEmpty(), "Asked again")
+    }
+    @Test fun lookChoiceBackKeepsSmooth() = runComposeUiTest {
+        val s = open(tv = true, window = false, 960.dp, 540.dp, full = false, unasked = true) { App(LocalStore.current) }
+        waitUntil(timeoutMillis = 8000) { onAllNodesWithText(tr("How should StreamLah look on this TV?")).fetchSemanticsNodes().isNotEmpty() }
+        s.real.back(); settle()
+        assertEquals(Graphics.Auto, s.store.prefs.graphics); assertTrue(s.store.prefs.lookAsked); assertTrue(s.store.light, "Back didn't keep the light look")
+        waitUntil(timeoutMillis = 5000) { s.store.entered }
+        assertTrue(onAllNodesWithText(tr("How should StreamLah look on this TV?")).fetchSemanticsNodes().isEmpty(), "Still asking after Back")
+    }
+    /** Not asked: a TV whose Graphics was chosen in Settings, a phone, a computer. */
+    @Test fun lookChoiceOnlyOnAnUnchosenTv() {
+        for ((tv, window, chosen) in listOf(Triple(true, false, true), Triple(false, false, false), Triple(false, true, false))) runComposeUiTest {
+            val s = open(tv = tv, window = window, 960.dp, 540.dp, full = chosen, unasked = true) { App(LocalStore.current) }
+            waitUntil(timeoutMillis = 8000) { s.store.entered }
+            assertFalse(s.store.asksLook)
+            assertTrue(onAllNodesWithText(tr("How should StreamLah look on this TV?")).fetchSemanticsNodes().isEmpty(), "Asked: tv=$tv window=$window chosen=$chosen")
+        }
+    }
+
+    /**
+     * A TV at what suits it (Calm): Settings one page at a time. Each page from its line: OK opens it full size, its first line
+     * takes the focus, Down goes to its end never losing it, and Back comes to the list on that line.
+     */
+    @Test fun calmTelevisionOnePageAtATime() = runComposeUiTest {
+        val s = open(tv = true, window = false, 960.dp, 540.dp, full = false) { App(LocalStore.current) }
+        waitUntil(timeoutMillis = 8000) { NavHolder.nav != null && s.store.entered }
+        val nav = NavHolder.nav!!
+        assertTrue(s.store.light, "A TV isn't light at what suits it")
+        runOnIdle { nav.tab = Tab.Settings }; settle()
+        assertFalse(nav.paned, "Two panes on a calm TV")
+        for (part in listOf(Part.Sync, Part.Player, Part.Appearance, Part.Network, Part.Advanced)) {
+            onAllNodes(hasScrollToNodeAction())[0].performScrollToNode(hasText(part.label)); settle()
+            onAllNodes(hasText(part.label) and hasClickAction())[0].requestFocus(); settle()
+            press(Key.Enter); settle()
+            assertEquals(part, (nav.stack.lastOrNull() as? Screen.Setting)?.page, "OK on ${part.word} didn't open it")
+            waitUntil(timeoutMillis = 5000) { focused() != null }
+            var was = focused()!!.id; var lines = 1
+            repeat(120) {
+                press(Key.DirectionDown)
+                val now = focused() ?: fail("The focus was lost in ${part.word}, after $lines lines")
+                if (now.id == was) return@repeat
+                was = now.id; lines++
+            }
+            assertTrue(lines >= 2, "Only $lines lines in ${part.word}")
+            shot("settings-calm-tv-${part.word}")
+            s.real.back(); settle()
+            assertTrue(nav.stack.isEmpty(), "Back from ${part.word} didn't come to the list")
+            onNode(isFocused()).assert(hasText(part.label, substring = true))
+        }
+        // Found by search: its page opens at it, the focus on it, though the page was left at its end above (High contrast is above).
+        val name = tr("High contrast")
+        runOnIdle { nav.settingsFind.setTextAndPlaceCursorAtEnd(name) }; settle()
+        onAllNodes(hasText(name) and hasClickAction() and !hasSetTextAction())[0].performClick()
+        waitUntil(timeoutMillis = 5000) { nav.lit == name }; settle()
+        assertEquals(Part.Appearance, (nav.stack.lastOrNull() as? Screen.Setting)?.page, "$name didn't open Appearance")
+        val line = onAllNodes(hasText(name)).fetchSemanticsNodes().last()
+        assertTrue(line.boundsInRoot.top >= 0f && line.boundsInRoot.bottom <= with(density) { 540.dp.toPx() }, "$name isn't in sight: ${line.boundsInRoot}")
+        assertTrue(focused()?.let { f -> f.boundsInRoot.contains(line.boundsInRoot.center) } == true, "$name hasn't the focus")
+        shot("settings-calm-tv-found")
+    }
+
+    /**
+     * A page opened from a page (Appearance's Navigation bar and Home rows, as a tester found on a TV): Back comes to the line that
+     * opened it, in the middle of the page, not to its first line at the top. Calm (one page at a time) and Full (two panes).
+     */
+    @Test fun backToTheLineThatOpenedCalm() = runComposeUiTest { backToTheLine(full = false) }
+    @Test fun backToTheLineThatOpenedFull() = runComposeUiTest { backToTheLine(full = true) }
+
+    private fun ComposeUiTest.backToTheLine(full: Boolean) {
+        val s = open(tv = true, window = false, 960.dp, 540.dp, full = full) { App(LocalStore.current) }
+        waitUntil(timeoutMillis = 8000) { NavHolder.nav != null && s.store.entered }
+        val nav = NavHolder.nav!!
+        runOnIdle { nav.tab = Tab.Settings }; settle()
+        assertEquals(full, nav.paned, "Two panes or one")
+        onAllNodes(hasScrollToNodeAction())[0].performScrollToNode(hasText(Part.Appearance.label)); settle()
+        onAllNodes(hasText(Part.Appearance.label) and hasClickAction())[0].requestFocus(); settle()
+        press(if (full) Key.DirectionRight else Key.Enter); settle()
+        waitUntil(timeoutMillis = 5000) { focused() != null }
+        fun shown() = if (full) nav.inner.lastOrNull() ?: nav.pane else (nav.stack.lastOrNull() as? Screen.Setting)?.page
+        // Appearance's tabs come first: Right to Home, and OK shows it.
+        onNode(isFocused()).assert(hasText(tr("Theme")))
+        press(Key.DirectionRight); onNode(isFocused()).assert(hasText(tr("Home"))); press(Key.Enter); settle()
+        for (line in listOf(Part.Tabs, Part.HomeRows)) {
+            // Down from where it is to its line, with the remote.
+            repeat(60) { if (onAllNodes(isFocused() and hasText(line.label, substring = true)).fetchSemanticsNodes().isEmpty()) press(Key.DirectionDown) }
+            onNode(isFocused()).assert(hasText(line.label, substring = true))
+            press(Key.Enter); settle()
+            assertEquals(line, shown(), "${line.word} didn't open")
+            s.real.back(); settle()
+            waitUntil(timeoutMillis = 5000) { focused() != null }
+            assertEquals(Part.Appearance, shown(), "Back from ${line.word} didn't come to Appearance")
+            onNode(isFocused()).assert(hasText(line.label, substring = true))
+            shot("settings-back-to-${line.word}-" + (if (full) "full" else "calm"))
+        }
+    }
+
     /** Opened over a page (one column, with the way back): down every line of it, the focus never lost. */
     @Test fun oneColumnDown() = runComposeUiTest {
         val s = open(tv = true, window = false, 960.dp, 540.dp) { SettingsScreen(it, back = true) }
@@ -151,6 +270,9 @@ class SettingsKeysTest {
         runOnIdle { s.nav.pane = Part.Appearance; s.nav.setting = Part.Appearance.label }
         settle()
         press(Key.DirectionRight); settle()
+        // Appearance's tabs first: Right to Home, and in to it.
+        onNode(isFocused()).assert(hasText(tr("Theme")))
+        press(Key.DirectionRight); press(Key.Enter); settle()
         // Down to Navigation bar, and in.
         repeat(30) { if (onAllNodes(isFocused() and hasText(tr("Navigation bar"), substring = true)).fetchSemanticsNodes().isEmpty()) press(Key.DirectionDown) }
         onNode(isFocused()).assert(hasText(tr("Navigation bar"), substring = true))
@@ -192,9 +314,9 @@ class SettingsKeysTest {
         repeat(30) { if (onAllNodes(isFocused() and hasText(Part.Player.label)).fetchSemanticsNodes().isEmpty()) press(Key.DirectionDown) }
         settle(); press(Key.DirectionRight); settle()
         onNode(isFocused()).assert(hasText(tr("Playing")))
+        press(Key.DirectionRight); onNode(isFocused()).assert(hasText(tr("Controls")))
         press(Key.DirectionRight); onNode(isFocused()).assert(hasText(tr("Streams")))
-        press(Key.DirectionRight); onNode(isFocused()).assert(hasText(tr("Sound")))
-        press(Key.DirectionLeft); onNode(isFocused()).assert(hasText(tr("Streams")))
+        press(Key.DirectionLeft); onNode(isFocused()).assert(hasText(tr("Controls")))
         press(Key.DirectionLeft); onNode(isFocused()).assert(hasText(tr("Playing")))
         assertTrue((focused() ?: fail("lost")).boundsInRoot.left >= edge, "Left along the tabs went to the list")
         press(Key.DirectionLeft); settle()
@@ -238,6 +360,81 @@ class SettingsKeysTest {
         }
     } }
 
+    /** A subtitle colour (hues, then the chosen one's shades) found by search opens the Player page at it, in sight; on a TV its hues take the focus,
+     *  Right is the next hue, Down goes to its shades and Left is a darker one. */
+    @Test fun subtitleColoursFound() { for (tv in listOf(true, false)) runComposeUiTest {
+        val (w, h) = if (tv) 960.dp to 540.dp else 1280.dp to 800.dp
+        val s = open(tv = tv, window = !tv, w, h) { SettingsScreen(it) }
+        waitUntil(timeoutMillis = 5000) { focused() != null }
+        val name = tr("Edge colour")
+        runOnIdle { s.nav.settingsFind.setTextAndPlaceCursorAtEnd(name) }; settle()
+        onAllNodes(hasText(name) and hasClickAction() and !hasSetTextAction())[0].performClick()
+        waitUntil(timeoutMillis = 5000) { s.nav.lit == name }; settle()
+        assertEquals(Part.Player, s.nav.pane)
+        val line = onAllNodes(hasText(name)).fetchSemanticsNodes().last()
+        assertTrue(line.boundsInRoot.top >= 0f && line.boundsInRoot.bottom <= with(density) { h.toPx() }, "$name isn't in sight: ${line.boundsInRoot}")
+        if (tv) {
+            assertEquals(-1, s.store.prefs.edgeRgb)
+            press(Key.DirectionRight); assertEquals(SubHue.Red to 1, SubHue.of(s.store.prefs.edgeColour))
+            press(Key.DirectionDown); press(Key.DirectionRight); assertEquals(SubHue.Red to 2, SubHue.of(s.store.prefs.edgeColour))
+            press(Key.DirectionLeft); press(Key.DirectionLeft); assertEquals(SubHue.Red to 0, SubHue.of(s.store.prefs.edgeColour))
+            // Down again leaves the line for the next.
+            press(Key.DirectionDown); assertTrue((focused()?.config?.getOrElse(androidx.compose.ui.semantics.SemanticsProperties.Text) { emptyList() }?.joinToString().orEmpty().contains(tr("Edge opacity"))), "Down didn't go on to Edge opacity")
+        }
+        shot("subtitle-colours-found-${if (tv) "tv" else "window"}")
+    } }
+
+    /** Share extensions with lists to share, and a shared set opened: on a TV the first line takes the focus, and Down goes through every line to the end, never losing it. */
+    @Test fun sharedSetsWalked() { for (page in listOf("share", "take")) runComposeUiTest {
+        val take = Screen.TakePack("Q6QDH4").also { it.pack = Pack("Family", lists = listOf(PackItem("r", "R", "CloudStream", listOf(PackName("P", "P"))), PackItem("https://x.example/repo.json", "Asian", "CloudStream", listOf(PackName("Kisskh", "Kisskh"), PackName("Dramacool", "Dramacool")))),
+            addons = listOf(PackItem("https://v3-cinemeta.strem.io/manifest.json", "Cinemeta"))) }
+        // What is here comes before the page, as in the app.
+        val ready = mutableStateOf(false)
+        val s = open(tv = true, window = false, 960.dp, 540.dp) { nav ->
+            val store = LocalStore.current
+            if (!ready.value) LaunchedEffect(Unit) {
+                store.changeForTests { it.copy(repos = listOf(Repo("r", "R", plugins = listOf(PluginInfo("P", "P", "u"), PluginInfo("Q", "Q", "u")))), installed = listOf(Installed(PluginInfo("P", "P", "u"), "/p", repo = "r"), Installed(PluginInfo("Q", "Q", "u"), "/q", repo = "r")),
+                    playlists = listOf(Playlist("https://iptv-org.github.io/iptv/index.m3u", "iptv-org"))) }
+                ready.value = true
+            } else if (page == "share") SharePackPage(nav) else TakePackPage(take, nav)
+        }
+        settle()
+        waitUntil(timeoutMillis = 5000) { focused() != null }
+        var was = focused()!!.id; var lines = 1
+        repeat(40) {
+            press(Key.DirectionDown)
+            val now = focused() ?: fail("The focus was lost on $page, after $lines lines")
+            if (now.id != was) { was = now.id; lines++ }
+        }
+        // Share: R, P, Q, the playlist and the code's field (Open beside it); a set: Install, Asian, Kisskh, Dramacool, Cinemeta.
+        assertTrue(lines >= 5, "Only $lines lines on $page")
+        // Up again, past where the page began: on Share, to Make a link and the set's name above the lines.
+        var up = 1
+        repeat(40) {
+            press(Key.DirectionUp)
+            val now = focused() ?: fail("The focus was lost going up on $page, after $up lines")
+            if (now.id != was) { was = now.id; up++ }
+        }
+        assertTrue(up >= lines + (if (page == "share") 2 else 0), "Up came to $up lines of $page, down to $lines")
+        shot("pack-keys-$page")
+    } }
+
+    /** Share extensions is found by its own lines' names, and opens at them, in sight: on a TV and with a mouse. */
+    @Test fun shareFound() { for (tv in listOf(true, false)) runComposeUiTest {
+        val (w, h) = if (tv) 960.dp to 540.dp else 1280.dp to 800.dp
+        val s = open(tv = tv, window = !tv, w, h) { SettingsScreen(it) }
+        waitUntil(timeoutMillis = 5000) { focused() != null }
+        for (name in listOf(tr("Share extensions"), tr("Open a shared set"))) {
+            runOnIdle { s.nav.settingsFind.setTextAndPlaceCursorAtEnd(name) }; settle()
+            onAllNodes(hasText(name) and hasClickAction() and !hasSetTextAction())[0].performClick()
+            settle(); if (name != tr("Share extensions")) waitUntil(timeoutMillis = 5000) { s.nav.lit == name }; settle()
+            assertEquals(Part.Share, s.nav.pane, "$name didn't open Share extensions")
+            val line = onAllNodes(hasText(name)).fetchSemanticsNodes().last()
+            assertTrue(line.boundsInRoot.top >= 0f && line.boundsInRoot.bottom <= with(density) { h.toPx() }, "$name isn't in sight: ${line.boundsInRoot}")
+            shot("settings-found-${if (tv) "tv" else "window"}-$name")
+        }
+    } }
+
     /** Lines of Player's tabs are found by the words a person types, and open Player on their tab, at them, in sight: a computer's Mouse and keys
      *  ("hover", "click", "mouse", "keyboard", "shortcut", a key's job) and Streams'. A television isn't offered a computer's lines, nor a computer a touch screen's. */
     @Test fun playerTabsFound() {
@@ -263,6 +460,40 @@ class SettingsKeysTest {
             assertTrue(onAllNodes(hasText(tr(line)) and hasClickAction() and !hasSetTextAction()).fetchSemanticsNodes().isEmpty(), "$line offered where it isn't")
         }
     }
+
+    /** Player's Controls tab (PlayerLook.kt): its lines are found and open it at them, in sight, the focus on a line with a remote; a remote goes down through
+     *  every bar's buttons without losing the focus, and OK on one asks which bar it goes on. */
+    @Test fun controlsTabFound() { for (tv in listOf(true, false)) for (name in listOf(tr("Shading behind the controls"), tr("Button background"), tr("Where the buttons go"))) runComposeUiTest {
+        val (w, h) = if (tv) 960.dp to 540.dp else 1280.dp to 800.dp
+        val s = open(tv = tv, window = !tv, w, h) { n -> Box(Modifier.fillMaxSize()) { SettingsScreen(n); n.sheet?.let { SheetPanel(it, n, Modifier) } } }
+        waitUntil(timeoutMillis = 5000) { focused() != null }
+        run {
+            runOnIdle { s.nav.settingsFind.setTextAndPlaceCursorAtEnd(name) }; settle()
+            onAllNodes(hasText(name) and hasClickAction() and !hasSetTextAction())[0].performClick()
+            runCatching { waitUntil(timeoutMillis = 15000) { s.nav.lit == name } }.onFailure { fail("$name not lit: pane ${s.nav.pane}, found ${s.nav.found}") }; settle()
+            assertEquals(Part.Player, s.nav.pane, "$name didn't open Player")
+            val line = onAllNodes(hasText(name)).fetchSemanticsNodes().last()
+            assertTrue(line.boundsInRoot.top >= 0f && line.boundsInRoot.bottom <= with(density) { h.toPx() }, "$name isn't in sight: ${line.boundsInRoot}")
+            shot("settings-found-${if (tv) "tv" else "window"}-controls-${name.take(12)}")
+            if (tv && name != tr("Where the buttons go")) assertTrue(focused()?.let { f -> f.boundsInRoot.contains(line.boundsInRoot.center) } == true, "$name hasn't the focus: ${focused()?.let { it.boundsInRoot.toString() + it.config }} line ${line.boundsInRoot}")
+        }
+        if (tv && name == tr("Shading behind the controls")) {
+            // From the shading's line down to the bar: one of its buttons is come to, the focus never lost; Left goes along it to Play.
+            val onBar = listOf(Ctl.Play, Ctl.Previous, Ctl.Next, Ctl.Time, Ctl.Bookmark, Ctl.Party, Ctl.Episodes, Ctl.Subtitles).map { it.label(10) }
+            fun atBar() = onBar.any { l -> onAllNodes(isFocused() and hasText(l)).fetchSemanticsNodes().isNotEmpty() }
+            var reached = false
+            repeat(12) { if (!reached) { press(Key.DirectionDown); focused() ?: fail("The focus was lost going down Controls"); reached = atBar() } }
+            shot("settings-controls-tv-walked")
+            assertTrue(reached, "A remote didn't come to the bar's buttons: ${focused()?.config}")
+            fun onPlay() = onAllNodes(isFocused() and hasText(tr("Play"))).fetchSemanticsNodes().isNotEmpty()
+            repeat(8) { if (!onPlay()) press(Key.DirectionLeft) }
+            assertTrue(onAllNodes(isFocused() and hasText(tr("Play"))).fetchSemanticsNodes().isNotEmpty(), "Left didn't go along the bar to Play")
+            press(Key.DirectionCenter); settle()
+            assertEquals(tr("Play"), s.nav.sheet?.title, "OK on Play didn't ask which bar")
+            assertTrue(s.nav.sheet!!.actions.none { it.first == tr("Not shown") }, "Play can be hidden")
+            shot("settings-controls-tv-which-bar")
+        }
+    } }
 
     /** For you's switch is found by its name and by "For you", and opens Home rows at it, in sight (with a remote, with the focus). */
     @Test fun forYouFound() { for (tv in listOf(true, false)) runComposeUiTest {
@@ -307,7 +538,11 @@ class SettingsKeysTest {
             onAllNodes(hasScrollToNodeAction())[0].performScrollToNode(hasText(page.label)); settle()
             onAllNodesWithText(page.label)[0].performClick(); settle()
             assertEquals(page, s.nav.pane, "A click on ${page.word} didn't show it")
+            // Appearance's lines that open a page are in its Home tab.
+            if (page == Part.Appearance) { onAllNodes(hasScrollToNodeAction()).onLast().performScrollToNode(hasText(tr("Home")) and hasClickAction()); settle(); onAllNodes(hasText(tr("Home")) and hasClickAction()).onLast().performMouseInput { moveTo(center); click(center) }; settle() }
             onAllNodes(hasScrollToNodeAction()).onLast().performScrollToNode(hasText(line, substring = true)); settle()
+            // Off the very edge, where a press slips off the line brought in.
+            onAllNodes(hasScrollToNodeAction()).onLast().performMouseInput { moveTo(center); scroll(3f) }; settle()
             onAllNodes(hasText(line, substring = true) and hasClickAction()).onLast().performClick(); settle()
             assertEquals(listOf(inner), s.nav.inner.toList(), "$line didn't open beside the list")
             assertTrue(s.nav.stack.isEmpty(), "$line opened over Settings")
@@ -331,13 +566,13 @@ class SettingsKeysTest {
         val nav = NavHolder.nav!!
         runOnIdle { nav.tab = Tab.Settings }; settle()
         data class Case(val page: Part, val line: String, val inner: Part, val tab: String? = null)
-        for (c in listOf(Case(Part.Appearance, tr("Navigation bar"), Part.Tabs), Case(Part.Appearance, tr("Title page"), Part.TitlePage), Case(Part.Advanced, tr("Logs"), Part.Logs), Case(Part.Player, tr("IntroDB key"), Part.Services, tr("Skipping")))) {
+        for (c in listOf(Case(Part.Appearance, tr("Navigation bar"), Part.Tabs, tr("Home")), Case(Part.Appearance, tr("Title page"), Part.TitlePage, tr("Home")), Case(Part.Advanced, tr("Logs"), Part.Logs), Case(Part.Player, tr("IntroDB key"), Part.Services, tr("Skipping")))) {
             fun line() = onAllNodes(hasText(c.line, substring = true) and hasClickAction()).onLast()
             fun showPage() {
                 onAllNodes(hasScrollToNodeAction())[0].performScrollToNode(hasText(c.page.label)); settle()
                 onAllNodesWithText(c.page.label)[0].performMouseInput { moveTo(center); click(center) }; settle()
                 assertEquals(c.page, nav.pane, "A click on ${c.page.word} didn't show it")
-                c.tab?.let { t -> onAllNodesWithText(t).onLast().performMouseInput { moveTo(center); click(center) }; settle() }
+                c.tab?.let { t -> if (c.page == Part.Appearance) { onAllNodes(hasScrollToNodeAction()).onLast().performScrollToNode(hasText(t) and hasClickAction()); settle() }; onAllNodes(hasText(t) and hasClickAction()).onLast().performMouseInput { moveTo(center); click(center) }; settle() }
                 onAllNodes(hasScrollToNodeAction()).onLast().performScrollToNode(hasText(c.line, substring = true)); settle()
             }
             // The mouse, on the line inside the page's margins (one at the very edge is brought in as it is pressed, and the press slips off it).

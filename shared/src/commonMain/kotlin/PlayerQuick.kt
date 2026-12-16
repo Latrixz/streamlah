@@ -52,9 +52,12 @@ fun PlayerKey(icon: ImageVector, accent: ImageVector?, tip: String, size: Int = 
     Box(
         Modifier.then(if (!desk) Modifier else Modifier.pointerInput(Unit) {
             awaitPointerEventScope { while (true) { val e = awaitPointerEvent(); when (e.type) { PointerEventType.Enter -> over = true; PointerEventType.Exit, PointerEventType.Press -> over = false } } }
-        }).pressable((size / 2).dp) { over = false; onClick() }.semantics { contentDescription = tip }.size(size.dp),
+        }).pressable((size / 2).dp) { over = false; onClick() }.semantics { contentDescription = tip }.size(size.dp)
+            // Its own glass where the player's buttons are each on one (Settings → Player → Controls).
+            .then(if (LocalGround.current == ButtonGround.Separate) Modifier.glass() else Modifier),
         Alignment.Center,
     ) {
+        KeyShadow(size.dp)
         Icon(icon, (size * .5f).dp, tint)
         accent?.let { Icon(it, (size * .5f).dp, Ink.pandan) }
         if (over) Tip(tip)

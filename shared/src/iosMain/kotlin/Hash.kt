@@ -12,6 +12,7 @@ private inline fun <R> ByteArray.pinned(f: (CPointer<ByteVar>) -> R): R = (if (i
 private fun sha256Of(b: ByteArray): ByteArray { val out = UByteArray(32); b.pinned { p -> out.usePinned { o -> CC_SHA256(p, b.size.convert(), o.addressOf(0)) } }; return out.asByteArray() }
 
 actual fun sha256(text: String): String = hex(sha256Of(text.encodeToByteArray()).asUByteArray())
+actual fun sha256Hex(bytes: ByteArray): String = hex(sha256Of(bytes).asUByteArray())
 actual fun md5(text: String): String { val b = text.encodeToByteArray(); val out = UByteArray(16); b.pinned { p -> out.usePinned { o -> @Suppress("DEPRECATION") CC_MD5(p, b.size.convert(), o.addressOf(0)) } }; return hex(out) }
 actual fun sha1(text: String): String { val b = text.encodeToByteArray(); val out = UByteArray(20); b.pinned { p -> out.usePinned { o -> CC_SHA1(p, b.size.convert(), o.addressOf(0)) } }; return hex(out) }
 

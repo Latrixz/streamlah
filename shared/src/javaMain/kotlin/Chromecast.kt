@@ -260,7 +260,7 @@ class ChromecastPlayer(override val target: CastTarget, private val host: String
     override fun delaySubtitles(ms: Long) {}
     override fun look(prefs: Prefs) {}
     override fun toggle() { if (playing || state == "BUFFERING") pause() else play() }
-    private fun play() { atTime = System.currentTimeMillis(); state = "PLAYING"; work.execute { runCatching { ask("PLAY") } } }
+    override fun play() { atTime = System.currentTimeMillis(); state = "PLAYING"; work.execute { runCatching { ask("PLAY") } } }
     override fun pause() { atMs = positionMs; atTime = System.currentTimeMillis(); state = "PAUSED"; work.execute { runCatching { ask("PAUSE") } } }
     override fun seekTo(ms: Long) { atMs = ms; atTime = System.currentTimeMillis(); ended = false; work.execute { runCatching { ask("SEEK") { put("currentTime", ms / 1000.0); put("resumeState", if (state == "PAUSED") "PLAYBACK_PAUSE" else "PLAYBACK_START") } } } }
     override fun mute(on: Boolean) { work.execute { runCatching { send(CastV2.receiver, CastV2.receiverNs, buildJsonObject { put("type", "SET_VOLUME"); put("requestId", next++); putJsonObject("volume") { put("muted", on) } }) } } }

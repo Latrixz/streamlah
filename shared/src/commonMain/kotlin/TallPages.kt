@@ -62,7 +62,7 @@ internal fun TallPage(file: String, dims: Pair<Int, Int>, cuts: List<IntRange>, 
             // Near the screen (one above it, one below): read; further, let go.
             var near by remember(rows) { mutableStateOf(false) }
             val picture by produceState<ImageBitmap?>(null, file, rows, w, near) {
-                value = if (!near) null else runCatching { pagePiece(file, rows.first, rows.last + 1, w) }.getOrNull().also { if (it == null) failed() }
+                value = if (!near) null else pieceOr(failed) { pagePiece(file, rows.first, rows.last + 1, w) }
             }
             Box(Modifier.onGloballyPositioned { val b = it.boundsInWindow(); near = b.bottom > -screen && b.top < 2f * screen }) {
                 picture?.let { Image(it, null, Modifier.fillMaxSize(), contentScale = ContentScale.FillBounds, colorFilter = filter, filterQuality = FilterQuality.High) }
@@ -76,6 +76,19 @@ internal fun TallPage(file: String, dims: Pair<Int, Int>, cuts: List<IntRange>, 
         val placeables = measurables.mapIndexed { k, m -> val h = (at[k + 1] - at[k]).coerceAtLeast(0); m.measure(androidx.compose.ui.unit.Constraints.fixed(width, h)) }
         layout(width, height) { placeables.forEachIndexed { k, p -> p.place(0, at[k]) } }
     }
+}
+
+/**
+ * A piece [read], [failed] where it can't be: not where it was let go before it was read (scrolled past, out of sight).
+ * That was taken for a broken page, and the page was read whole instead, shrunk to fit and blown up again: a long page
+ * blurred on a Mac where its site showed it sharp (the owner's Aqua Manga, 2026-12-16). [read] may answer null as it is
+ * let go (pagePiece keeps nothing from failing), so whether it was is asked after.
+ */
+internal suspend fun pieceOr(failed: () -> Unit, read: suspend () -> ImageBitmap?): ImageBitmap? {
+    val got = try { read() } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (_: Throwable) { null }
+    kotlinx.coroutines.currentCoroutineContext().let { if (it[kotlinx.coroutines.Job]?.isActive == false) throw kotlinx.coroutines.CancellationException("let go") }
+    if (got == null) failed()
+    return got
 }
 
 /** How wide a piece is read, from a page [iw] across, to be shown [w] across: never wider than it is. */

@@ -24,6 +24,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.focusProperties
+import androidx.compose.foundation.focusGroup
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.ui.graphics.drawOutline
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.draw.drawBehind
@@ -207,11 +210,11 @@ internal object Hue {
 internal val Part.icon get() = when (this) {
     Part.Player -> Icons.play; Part.Sync -> Icons.cloud; Part.Trackers -> Icons.pulse; Part.Watching -> Icons.clock; Part.Downloads -> Icons.download
     Part.Services -> Icons.key; Part.Appearance -> Icons.palette; Part.Network -> Icons.globe; Part.Advanced -> Icons.options; Part.Logs, Part.Licences -> Icons.paper
-    Part.Servers -> Icons.server; Part.Backup -> Icons.box; Part.Live -> Icons.tv; Part.Novels -> Icons.book; Part.Manga -> Icons.picture; Part.Tabs, Part.HomeRows -> Icons.home; Part.TitlePage -> Icons.film; Part.Space -> Icons.lock
+    Part.Servers -> Icons.server; Part.Share -> Icons.link; Part.Backup -> Icons.box; Part.Live -> Icons.tv; Part.Novels -> Icons.book; Part.Manga -> Icons.picture; Part.Tabs, Part.HomeRows -> Icons.home; Part.TitlePage -> Icons.film; Part.Space -> Icons.lock
 }
 internal val Part.hue get() = when (this) {
     Part.Player, Part.Live -> Hue.red; Part.Sync, Part.Watching, Part.Network -> Hue.blue; Part.Trackers -> Hue.pink; Part.Downloads, Part.Backup -> Hue.green
-    Part.Services, Part.Novels -> Hue.amber; Part.Appearance, Part.Tabs, Part.TitlePage, Part.HomeRows, Part.Space -> Hue.violet; Part.Manga -> Hue.teal
+    Part.Services, Part.Novels -> Hue.amber; Part.Share -> Hue.teal; Part.Appearance, Part.Tabs, Part.TitlePage, Part.HomeRows, Part.Space -> Hue.violet; Part.Manga -> Hue.teal
     Part.Advanced, Part.Logs, Part.Licences, Part.Servers -> Hue.slate
 }
 /** What a page is for: the words under its line on the first page. */
@@ -223,7 +226,7 @@ internal val Part.about: String? get() = when (this) {
     Part.Logs -> tr("What the app has said lately, for finding faults"); Part.Licences -> tr("Free software under the GPL-3.0. It comes without any sources of its own")
     Part.Servers -> tr("Your own collection: Jellyfin, Emby, Plex, or folders on your NAS"); Part.Backup -> tr("Your lists, profiles and settings in a file, for another device or after installing again")
     Part.Live -> tr("Playlists (.m3u), the live channels of add-ons, and the row on Home"); Part.Novels -> tr("Text, paper, and the voice that reads aloud")
-    Part.Manga -> tr("How pages fit and look, and how they turn"); Part.Space -> tr("A hidden place for NSFW, with a password"); Part.Tabs, Part.TitlePage, Part.HomeRows -> null
+    Part.Manga -> tr("How pages fit and look, and how they turn"); Part.Share -> tr("One link that installs your extensions, add-ons and playlists elsewhere"); Part.Space -> tr("A hidden place for NSFW, with a password"); Part.Tabs, Part.TitlePage, Part.HomeRows -> null
 }
 
 /** A picture in its colour on a tile of it, as on the first page of Settings. */
@@ -260,12 +263,12 @@ val LocalPaneGo = staticCompositionLocalOf<State<Int>?> { null }
  * into (right or OK), so moving down the list shows each page without leaving the list.
  */
 @Composable
-fun FirstFocus(first: FocusRequester, vararg keys: Any?) {
+fun FirstFocus(first: FocusRequester, vararg keys: Any?, /** Somewhere else to take it, coming back to the page (the line that opened a page over it); false where it isn't. */ instead: (suspend () -> Boolean)? = null) {
     val store = LocalStore.current
     if (!store.platform.keys) return
     val go = LocalPaneGo.current
-    if (go == null) LaunchedEffect(*keys) { first.take() }
-    else { val n = go.value; LaunchedEffect(n, *keys) { if (n > 0) first.take() } }
+    if (go == null) LaunchedEffect(*keys) { if (instead?.invoke() != true) first.take() }
+    else { val n = go.value; LaunchedEffect(n, *keys) { if (n > 0 && instead?.invoke() != true) first.take() } }
 }
 
 /** What a line is set to, in a pill; one that is on (signed in, a key of its own) in the accent, with a dot. */
@@ -284,7 +287,7 @@ internal enum class Health { Good, Waiting, Wrong, Off;
 
 /** The top of a page that has a state (Network, Trackers, Services): a dot in its colour, what it is, a word on it, and maybe a button. */
 @Composable
-internal fun StatusCard(title: String, about: String, health: Health, modifier: Modifier = Modifier, action: (@Composable () -> Unit)? = null) {
+internal fun StatusCard(title: String, about: String, health: Health, modifier: Modifier = Modifier, aboutLines: Int = 3, titleLines: Int = 2, action: (@Composable () -> Unit)? = null) {
     val type = LocalType.current
     val dot = health.color
     val shape = RoundedCornerShape(20.dp)
@@ -295,8 +298,8 @@ internal fun StatusCard(title: String, about: String, health: Health, modifier: 
     ) {
         Box(Modifier.size(10.dp).background(dot, CircleShape))
         androidx.compose.foundation.layout.Column(Modifier.weight(1f)) {
-            Txt(title, type.label.copy(fontSize = 16.sp, fontWeight = androidx.compose.ui.text.font.FontWeight.Bold), maxLines = 2)
-            Txt(about, settingNote(type), Modifier.padding(top = 3.dp), 3)
+            Txt(title, type.label.copy(fontSize = 16.sp, fontWeight = androidx.compose.ui.text.font.FontWeight.Bold), maxLines = titleLines)
+            Txt(about, settingNote(type), Modifier.padding(top = 3.dp), aboutLines)
         }
         action?.invoke()
     }
@@ -347,7 +350,9 @@ fun SeeksFound(nav: Nav, list: androidx.compose.foundation.lazy.LazyListState, n
     LaunchedEffect(nav.found) {
         val name = nav.found ?: return@LaunchedEffect
         kotlinx.coroutines.delay(120)
-        repeat(40) {
+        // A page kept where it was left (gone down before) is looked through from its top too, once its end is reached.
+        var fromTop = !list.canScrollBackward
+        repeat(80) {
             val line = nav.reached?.takeIf { it.name == name }
             if (line != null) {
                 val pad = list.layoutInfo.viewportSize.height / 4f
@@ -355,11 +360,28 @@ fun SeeksFound(nav: Nav, list: androidx.compose.foundation.lazy.LazyListState, n
                 if (keys) runCatching { line.focus.requestFocus() }
                 nav.lit = name; nav.reached = null; nav.found = null; return@LaunchedEffect
             }
-                if (!list.canScrollForward) { if (next?.invoke() == true) return@LaunchedEffect; list.scrollToItem(0); nav.found = null; return@LaunchedEffect }
+            if (!list.canScrollForward) {
+                if (!fromTop) { fromTop = true; list.scrollToItem(0); kotlinx.coroutines.delay(16); return@repeat }
+                if (next?.invoke() == true) return@LaunchedEffect; list.scrollToItem(0); nav.found = null; return@LaunchedEffect
+            }
             list.scrollBy(list.layoutInfo.viewportSize.height * .8f)
             kotlinx.coroutines.delay(16)
         }
         nav.found = null
     }
     LaunchedEffect(nav.lit) { if (nav.lit != null) { kotlinx.coroutines.delay(2500); nav.lit = null } }
+}
+
+/**
+ * A page of Settings in tabs (Player, Appearance): the sliding pill ([SlidingChoice]), each tab as wide as its words, along where
+ * they don't fit (a mouse drags it). The focus comes into it on the tab shown; with a remote or keys, the tab the focus comes to is
+ * shown. Every page of Settings with tabs has these, never a tab bar of its own (CLAUDE.md).
+ */
+@Composable
+fun SettingTabs(names: List<String>, chosen: Int, modifier: Modifier = Modifier, focus: androidx.compose.ui.focus.FocusRequester = remember { androidx.compose.ui.focus.FocusRequester() }, pick: (Int) -> Unit) {
+    val keys = LocalStore.current.platform.keys
+    val along = androidx.compose.foundation.rememberScrollState()
+    Box(modifier.fillMaxWidth().mouseDrags(along).horizontalScroll(along).focusProperties { onEnter = { runCatching { focus.requestFocus() } } }.focusGroup()) {
+        SlidingChoice(names, chosen, focus = focus, onFocus = if (keys) ({ i -> if (i != chosen) pick(i) }) else null, pick = pick)
+    }
 }

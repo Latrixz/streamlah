@@ -20,6 +20,17 @@ class PrefsTest {
         assertEquals(0, back.boxSolid); assertEquals(100, back.size); assertEquals(Tint.White, back.text); assertEquals("Korean", back.subtitleLang); assertEquals(720, back.quality)
         assertEquals(back, json.decodeFromString(Prefs.serializer(), Json.encodeToString(Prefs.serializer(), back)))
     }
+    // Issue 21: Live TV in its own player, or as videos are.
+    @Test fun livePlayer() {
+        val vlc = Prefs(player = "org.videolan.vlc")
+        assertEquals("org.videolan.vlc", vlc.playerFor(true)); assertEquals("org.videolan.vlc", vlc.playerFor(false))
+        assertNull(vlc.copy(livePlayer = LIVE_HERE).playerFor(true)); assertEquals("org.videolan.vlc", vlc.copy(livePlayer = LIVE_HERE).playerFor(false))
+        val just = Prefs(livePlayer = "com.brouken.player")
+        assertEquals("com.brouken.player", just.playerFor(true)); assertNull(just.playerFor(false))
+        assertEquals("ask", Prefs(livePlayer = "ask").playerFor(true))
+        // Settings from before it: Live TV goes as videos do.
+        assertEquals("", Json { ignoreUnknownKeys = true }.decodeFromString(Prefs.serializer(), """{"player":"ask"}""").livePlayer)
+    }
     @Test fun answers() { assertEquals(listOf(Reach.Yes, Reach.Page, Reach.Yes, Reach.Gone, Reach.No, Reach.Yes), listOf(reachOf(206, "video/mp4"), reachOf(200, "text/html; charset=utf-8"), reachOf(200, null), reachOf(404, null), reachOf(403, null), reachOf(416, null))) }
     @Test fun oneOfEach() {
         assertEquals(mapOf("user-agent" to "theirs", "Range" to "b"), requestHeaders(mapOf("user-agent" to "theirs", "range" to "a"), mapOf("Range" to "b"), "ours"))
@@ -43,6 +54,20 @@ class PrefsTest {
     @Test fun mirror() {
         assertEquals("https://cdn.jsdelivr.net/gh/u/r@main/a/b.json", mirrored("https://raw.githubusercontent.com/u/r/main/a/b.json")); assertEquals("https://cdn.jsdelivr.net/gh/u/r@builds/p.cs3", mirrored("https://raw.githubusercontent.com/u/r/refs/heads/builds/p.cs3?x=1"))
         assertEquals("https://x.y/z", mirrored("https://x.y/z"))
+    }
+    /** GitHub refused here (India's Vega lists): the same file by jsDelivr, mirror on or off; others fail as they did. */
+    @Test fun mirrorWhenGitHubRefuses() {
+        val raw = "https://raw.githubusercontent.com/vega-org/vega-providers/main/manifest.json"; val cdn = mirrored(raw)
+        fun refusing(bad: String): (String) -> String = { u -> if (u == bad) throw IllegalStateException("HTTP 451 $u") else "got $u" }
+        assertEquals("got $cdn", orMirror(raw, false, refusing(raw)))
+        assertEquals("got $raw", orMirror(raw, true, refusing(cdn)))
+        assertEquals("got $raw", orMirror(raw, false, refusing("none")))
+        val asked = ArrayList<String>()
+        assertEquals("HTTP 451 $raw", assertFailsWith<IllegalStateException> { orMirror(raw, false) { u -> asked += u; throw IllegalStateException("HTTP 451 $u") } }.message)
+        assertEquals(listOf(raw, cdn), asked)
+        asked.clear()
+        assertFailsWith<IllegalStateException> { orMirror("https://x.y/z", false) { u -> asked += u; throw IllegalStateException(u) } }
+        assertEquals(listOf("https://x.y/z"), asked)
     }
     @Test fun checks() {
         assertEquals(listOf("b.co.uk", "b.com", "b.com", "1.2.3.4", "x.co", null), listOf("https://a.b.co.uk/x", "http://u@w.b.com:8/q", "https://B.com", "http://1.2.3.4:80/", "https://www.x.co", "nothing").map(::siteOf))

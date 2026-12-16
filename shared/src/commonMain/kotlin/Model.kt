@@ -8,7 +8,9 @@ data class Repo(val url: String, val name: String, val iconUrl: String? = null, 
     /** Of Tachiyomi (Mihon) manga extensions, or Aniyomi's anime ones ([anime]): the manga host runs both. */ val manga: Boolean = false, /** Of SkyStream's plugins. */ val sky: Boolean = false, /** Of LNReader's plugins (novels). */ val novel: Boolean = false,
     /** Of Aniyomi's anime extensions. */ val anime: Boolean = false,
     /** Of Mangayomi's extensions (manga, anime and novels in one list). */ val myo: Boolean = false,
-    /** Of Vega's providers (a manifest.json). */ val vega: Boolean = false)
+    /** Of Vega's providers (a manifest.json). */ val vega: Boolean = false,
+    /** Of Yorin's extensions (its index.json of manga and media.json of anime, as one list). */ val yorin: Boolean = false,
+    /** Of Aidoku's sources (WebAssembly). */ val aidoku: Boolean = false)
 
 @Serializable @Immutable
 data class PluginInfo(
@@ -20,6 +22,8 @@ data class PluginInfo(
     /** The sites it reads, as its list says (manga, anime and novel extensions): Discover finds it by them. */ val sites: List<String> = emptyList(),
     /** A Mangayomi extension's source, as its list gives it (JSON): what its MProvider is told it is. */ val myo: String? = null,
     /** A Mangayomi extension written in Dart: listed, but it can't be run here. */ val dart: Boolean = false,
+    /** One of Yorin's: run as a Mangayomi extension is ([myo] says which kind, and its file's SHA-256). */ val yorin: Boolean = false,
+    /** One of Aidoku's: its .aix, run on WebAssembly; its source shown as a Yorin manga source is. */ val aidoku: Boolean = false,
 ) {
     /** For adults: marked so by a manga or anime list, or a CloudStream or SkyStream extension of the kind NSFW. */
     val forAdults get() = nsfw || tvTypes.orEmpty().any { it.equals("NSFW", true) }
@@ -32,7 +36,8 @@ data class Source(val name: String, val plugin: String, val lang: String? = null
     /** A SkyStream plugin's. */ val sky: Boolean = false, /** One of the person's own media servers, by its id. */ val server: String? = null, /** An LNReader plugin's (novels). */ val novel: Boolean = false,
     /** An Aniyomi source's: its titles are played, not read. */ val anime: Boolean = false,
     /** A Mangayomi extension's: what it is (manga, anime or novels) is in [types]. */ val myo: Boolean = false,
-    /** A Vega provider's. */ val vega: Boolean = false) {
+    /** A Vega provider's. */ val vega: Boolean = false,
+    /** A Yorin extension's source ([myo] too): its place among its extension's sources. */ val yorin: Int? = null) {
     val id get() = "$plugin/$name"
 }
 
@@ -214,6 +219,8 @@ data class Saved(
     val picks: Map<String, Picked> = emptyMap(),
     /** What each profile has finished (Completed), by "profile|title key": films seen to the end or marked watched, shows to their last episode or marked completed. */
     val done: Map<String, Done> = emptyMap(),
+    /** Each profile's bookmarks, by "profile|title key|place" ([bookmarkPlace]): a manga's page, a novel's paragraph, a moment of a video. */
+    val bookmarks: Map<String, Bookmark> = emptyMap(),
     /** What each profile said of a title For you suggested ([ForYou]), by "profile|title key": not interested, or more like it. */
     val taste: Map<String, Taste> = emptyMap(),
     /** The profiles that turned For you off (Settings, Home rows): nothing is suggested to them, nor TMDB and AniList asked. On by default. */
@@ -249,6 +256,26 @@ data class Saved(
 @Serializable data class Taste(val title: Title, val at: Long, val like: Boolean = false)
 /** The most [Saved.taste] kept: the newest. */
 const val TASTE_MOST = 2000
+/**
+ * A place kept ([Saved.bookmarks]): the title as it was, the chapter or episode ([data], its [name], [season] and [number]) and where in it:
+ * a manga's [page] (0 the first) and how far down it ([within]); a novel's paragraph ([page]), how far into the chapter that is ([within]) and its first [words];
+ * a video's moment ([ms]). The person's own [note]; when it was made ([at]) and last changed ([changed]: the newest wins).
+ */
+@Serializable data class Bookmark(
+    val title: Title, val data: String, val name: String? = null, val season: Int? = null, val number: Int? = null,
+    val page: Int = 0, val within: Float = 0f, val ms: Long = 0, val words: String? = null,
+    val note: String = "", val at: Long = 0, val changed: Long = 0,
+) {
+    val manga get() = title.type == MangaParts.KIND
+    val novel get() = title.type == NovelParts.KIND
+    val video get() = !manga && !novel
+    /** Its chapter or episode, to be opened. */
+    fun episode() = Episode(name, season, number, data, null, null, null)
+}
+/** Where a bookmark is, within its title: its chapter or episode and its page, paragraph or second. Two kept at the same place are one. */
+fun bookmarkPlace(b: Bookmark) = md5(b.data).take(12) + "@" + if (b.video) "${b.ms / 1000}s" else "${b.page}"
+/** The most [Saved.bookmarks] kept: the newest. */
+const val BOOKMARKS_MOST = 3000
 /** The most [Saved.done] kept: the newest. */
 const val DONE_MOST = 3000
 /** The most [Saved.picks] kept: the newest. */

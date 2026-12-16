@@ -51,21 +51,22 @@ fun listKey(profile: String, id: String) = "SLc|$profile|$id"
 fun itemKey(profile: String, id: String, t: Title) = "SLi|$profile|$id|" + md5(t.key)
 /** A collection's Up next and how it opens ([OwnList.order], [OwnList.grid]): an entry of its own beside its name and titles, newest wins. */
 fun orderKey(profile: String, id: String) = "SLN|$profile|$id"
-fun orderEntries(profile: String, all: List<OwnList>) = all.filter { it.order.isNotEmpty() || it.grid || it.fill != null || it.left.isNotEmpty() || it.goal != null }.associate { c ->
+fun orderEntries(profile: String, all: List<OwnList>) = all.filter { it.order.isNotEmpty() || it.grid || it.fill != null || it.left.isNotEmpty() || it.goal != null || it.hidden }.associate { c ->
     orderKey(profile, c.id) to JsonObject(mapOf("o" to JsonArray(c.order.map(::JsonPrimitive)), "g" to JsonPrimitive(c.grid)) +
-        (if (c.fill != null) mapOf("f" to JsonPrimitive(c.fill)) else emptyMap()) + (if (c.left.isNotEmpty()) mapOf("x" to JsonArray(c.left.map(::JsonPrimitive))) else emptyMap()) +
+        (if (c.fill != null) mapOf("f" to JsonPrimitive(c.fill)) else emptyMap()) + (if (c.left.isNotEmpty()) mapOf("x" to JsonArray(c.left.map(::JsonPrimitive))) else emptyMap()) + (if (c.hidden) mapOf("h" to JsonPrimitive(true)) else emptyMap()) +
         // Its goal, and what of it was watched this week.
         (c.goal?.let { g -> mapOf("w" to JsonObject(mapOf("n" to JsonPrimitive(g.perWeek), "b" to JsonPrimitive(g.by), "k" to JsonPrimitive(g.week), "s" to JsonArray(g.seen.map(::JsonPrimitive))))) } ?: emptyMap())).toString() }
 /** [cs] as sync's entries ([want]) order them and open them; one taken away ("") is back to the order they were saved in. */
 fun ordersWith(profile: String, cs: List<OwnList>, want: Map<String, String>): List<OwnList> = cs.map { c ->
     val v = want[orderKey(profile, c.id)] ?: return@map c
-    if (v.isEmpty()) return@map c.copy(order = emptyList(), grid = false, fill = null, left = emptyList(), goal = null)
+    if (v.isEmpty()) return@map c.copy(order = emptyList(), grid = false, fill = null, left = emptyList(), goal = null, hidden = false)
     val o = runCatching { Json.parseToJsonElement(v).jsonObject }.getOrNull() ?: return@map c
     val w = o["w"] as? JsonObject
     c.copy(order = (o["o"] as? JsonArray).orEmpty().mapNotNull { (it as? JsonPrimitive)?.contentOrNull }, grid = (o["g"] as? JsonPrimitive)?.booleanOrNull ?: false,
         fill = (o["f"] as? JsonPrimitive)?.contentOrNull, left = (o["x"] as? JsonArray).orEmpty().mapNotNull { (it as? JsonPrimitive)?.contentOrNull },
         goal = w?.let { Goal((it["n"] as? JsonPrimitive)?.intOrNull ?: 0, (it["b"] as? JsonPrimitive)?.longOrNull ?: 0, (it["k"] as? JsonPrimitive)?.longOrNull ?: 0,
-            (it["s"] as? JsonArray).orEmpty().mapNotNull { e -> (e as? JsonPrimitive)?.contentOrNull }) }?.takeIf { it.on })
+            (it["s"] as? JsonArray).orEmpty().mapNotNull { e -> (e as? JsonPrimitive)?.contentOrNull }) }?.takeIf { it.on },
+        hidden = (o["h"] as? JsonPrimitive)?.booleanOrNull ?: false)
 }
 /** My list's planners ([Saved.plans]) as sync's entries: each once chosen, as a collection's order is ([orderKey]). */
 fun planEntries(profile: String, all: List<OwnList>) = all.associate { c ->
@@ -94,6 +95,8 @@ fun bookKey(profile: String, t: Title) = "SLb|$profile|" + md5(t.key)
 fun pagesKey(profile: String, key: String) = "SLm|$profile|" + md5(key)
 /** How long a place in what is playing or read waits to go up, while nothing else is waiting. */
 const val PLACES_EVERY = 120_000L
+/** How long sync goes without taking what it has again (Sync.run), where nothing came: what failed to install is tried again. */
+const val TAKE_AGAIN = 10 * 60_000L
 /**
  * While the player is open, places wait this long instead: leaving the player (or the app) sends them at once, and they are kept on the device
  * (sync.json) till then, so this only matters to a device that is cut off mid-play and never opened again. Sent every minute or two, playback was
@@ -112,7 +115,7 @@ private val json = Json { ignoreUnknownKeys = true; explicitNulls = false }
  */
 fun kitId(p: Profile) = if (p.ownExtensions) p.id else "s"
 fun Saved.kitId() = kitId(ordered(profiles).firstOrNull { it.id == profile } ?: Profile(MAIN))
-private val kitKinds = setOf("SLr", "SLe", "SLa", "SLn", "SLl", "SLv", "SLs", "SLx", "SLq", "SLw", "SLt", "SLo", "SLg", "SLu", "SLy", "SLp", "SLz", "SLd", "SLj", "SLC", "SLP", "SLW", "SLV", "SLN", "SLS", "SLM", "SLO", "SLF", "SLY")
+private val kitKinds = setOf("SLr", "SLe", "SLa", "SLn", "SLl", "SLv", "SLs", "SLx", "SLq", "SLw", "SLt", "SLo", "SLg", "SLu", "SLy", "SLp", "SLz", "SLd", "SLj", "SLC", "SLB", "SLP", "SLW", "SLV", "SLN", "SLS", "SLM", "SLO", "SLF", "SLY")
 fun repoKey(kit: String, url: String) = "SLr|$kit|" + md5(url.trimEnd('/'))
 fun extKey(kit: String, repo: String, name: String) = "SLe|$kit|" + md5(repo.trimEnd('/') + "|" + name)
 fun addonKey(kit: String, base: String) = "SLa|$kit|" + md5(base.trimEnd('/'))
@@ -189,10 +192,10 @@ fun secretKey(name: String) = "SLx|" + md5(name)
 fun secretEntry(name: String, v: String) = plain("name" to JsonPrimitive(name), "v" to JsonPrimitive(v))
 fun secretNames(profiles: List<Profile>, servers: List<MediaServer>) = profiles.map { "trackers-${it.id}" } + servers.map { "server-${it.id}" } + profiles.map { friendSecret(it.id) }
 /** Settings that are the person's rather than the device's (the look, cards, banner and spacing go with the profile instead: Profile.look): subtitles and how they look, what plays next, history, searching, labels, the readers. */
-private val PERSONAL = listOf("doneSort", "showSubtitles", "subtitleLang", "subtitleToo", "timeBySpeech", "audio", "audioToo", "size", "ground", "raise", "boost", "effects", "autoNext", "speed", "skips", "aniSkip", "introDb", "sendSkips", "autoSkip", "matchNames", "hdCovers",
-    "history", "checkNew", "autoUpdate", "step", "early", "hints", "elsewhere", "streamWait", "reuseLinks", "reuseHours", "hide", "chooseStream", "playFirst", "playLast", "streamLangs", "streamLikeSound", "streamQualities", "streamHideOthers", "text", "textSolid", "edge", "outline", "bold", "font", "box", "boxTint",
-    "posterSizes", "hiddenTabs", "media", "hiddenMedia", "categories", "mediaSource", "placed", "mediaOrder", "watchOrder", "language", "sayLabels", "exploreAnime", "exploreManga", "exploreNovels", "exploreShorts", "exploreLanguage", "exploreCountry", "exploreFrom", "bullets", "bulletSize", "bulletSpeed", "encoding", "readingOf", "reader", "adult", "spaceLine",
-    "bookSize", "bookLines", "paper", "bookSerif", "bookWide", "bookRate", "bookSpeed", "bookAwake", "bookVolumeKeys", "bookVolumeInverted", "bookTint", "bookTintStrength", "bookTapZones", "bookPages", "mangaTranslate", "novelTranslate", "translateTo", "translator", "pagesOnline", "aiStyle", "aiPrompt", "onlineVoices", "pauseDetails", "openingStreams", "wholeStreamNames", "buttonNames", "startRating", "startAdvice", "directory", "picksClosed", "heroTrailers", "trailerSound", "trailerWait", "addonGroups", "catalogs", "spoilers", "minimal", "homeRows", "homeOff", "homeMix", "rowsOff", "themes", "fillOffered")
+private val PERSONAL = listOf("doneSort", "librarySort", "libraryOnly", "showSubtitles", "subtitleLang", "subtitleToo", "timeBySpeech", "audio", "audioToo", "size", "ground", "raise", "boost", "effects", "autoNext", "speed", "listenSpeed", "skips", "aniSkip", "introDb", "sendSkips", "autoSkip", "matchNames", "hdCovers",
+    "history", "downloadsBar", "downloadsSay", "checkNew", "autoUpdate", "step", "early", "hints", "elsewhere", "streamWait", "reuseLinks", "reuseHours", "hide", "chooseStream", "playFirst", "playLast", "streamLangs", "streamLikeSound", "streamQualities", "streamHideOthers", "text", "textSolid", "edge", "outline", "bold", "font", "box", "boxTint", "textRgb", "edgeRgb", "edgeSolid", "boxRgb",
+    "posterSizes", "hiddenTabs", "media", "hiddenMedia", "categories", "mediaSource", "placed", "mediaOrder", "watchOrder", "language", "sayLabels", "exploreAnime", "exploreManga", "exploreNovels", "exploreShorts", "exploreLanguage", "exploreCountry", "exploreFrom", "swipeOne", "bullets", "bulletSize", "bulletSpeed", "encoding", "readingOf", "reader", "adult", "spaceLine",
+    "bookSize", "bookLines", "paper", "bookSerif", "bookWide", "bookRate", "bookSpeed", "bookAwake", "bookVolumeKeys", "bookVolumeInverted", "bookTint", "bookTintStrength", "bookTapZones", "bookPages", "bookSides", "bookEnds", "mangaTranslate", "novelTranslate", "translateTo", "translator", "pagesOnline", "aiStyle", "aiPrompt", "onlineVoices", "pauseDetails", "openingStreams", "wholeStreamNames", "buttonNames", "startRating", "startAdvice", "directory", "picksClosed", "heroTrailers", "trailerSound", "trailerWait", "homeStyle", "addonGroups", "catalogs", "spoilers", "minimal", "controlShade", "shadeLevel", "buttonGround", "controlBars", "homeRows", "homeOff", "homeMix", "rowsOff", "themes", "fillOffered")
 const val PREFS_ENTRY = "SLv|prefs"
 /**
  * What the person called a device, as an entry of its own for each: in the settings' entry, a device that changed any other setting
@@ -208,7 +211,7 @@ fun namesWith(here: Map<String, String>, came: Map<String, String>): Map<String,
 }
 /** Categories that versions before them can't read (one unknown to them and none of these settings would be taken there): "media" and "hiddenMedia"
  *  say Movies & Dramas and leave them out, and "mediaNew" and "hiddenMediaNew" say them, for the versions that know them. */
-private val newMedia = setOf(Media.Shorts.name)
+private val newMedia = setOf(Media.Shorts.name, Media.Audiobooks.name)
 private const val MEDIA_NEW = "mediaNew"; private const val HIDDEN_NEW = "hiddenMediaNew"
 fun personal(p: Prefs): String {
     val o = whole.encodeToJsonElement(Prefs.serializer(), p).jsonObject
@@ -305,6 +308,20 @@ fun doneWith(here: Map<String, Done>, came: Map<String, String>): Map<String, Do
         if (d.at > (out[key]?.at ?: -1)) out[key] = d }
     return if (out.size <= DONE_MOST) out else out.entries.sortedByDescending { it.value.at }.take(DONE_MOST).associate { it.key to it.value }
 }
+/** A profile's bookmarks ([Saved.bookmarks], by "profile|title key|place"): each its own entry, the newest change wins, one taken away ("") goes. */
+fun bookmarkKey(key: String) = "SLB|" + md5(key)
+fun bookmarkEntries(all: Map<String, Bookmark>) = all.entries.associate { (k, b) -> bookmarkKey(k) to plain("key" to JsonPrimitive(k), "mark" to whole.encodeToJsonElement(Bookmark.serializer(), b)) }
+/** [here]'s with those of [came] (sync's entries, or a backup's): the newer of each; one taken away elsewhere ("") goes. The newest [BOOKMARKS_MOST]. */
+fun bookmarksWith(here: Map<String, Bookmark>, came: Map<String, String>): Map<String, Bookmark> {
+    val out = LinkedHashMap(here)
+    val gone = here.keys.associateBy(::bookmarkKey)
+    for ((k, v) in came) { if (!k.startsWith("SLB|")) continue
+        if (v.isEmpty()) { gone[k]?.let(out::remove); continue }
+        val o = runCatching { Json.parseToJsonElement(v).jsonObject }.getOrNull() ?: continue
+        val key = o.text("key") ?: continue; val b = runCatching { whole.decodeFromJsonElement(Bookmark.serializer(), o["mark"]!!) }.getOrNull() ?: continue
+        if (b.changed > (out[key]?.changed ?: -1)) out[key] = b }
+    return if (out.size <= BOOKMARKS_MOST) out else out.entries.sortedByDescending { it.value.changed }.take(BOOKMARKS_MOST).associate { it.key to it.value }
+}
 /** What a profile said of a title For you suggested ([Saved.taste], by "profile|title key"): newest wins, one taken away goes. */
 fun tasteKey(key: String) = "SLN|" + md5(key)
 /** Whether a profile has For you on ("0") or turned off ("1"): [Saved.forYouOff]. */
@@ -368,6 +385,8 @@ class Sync(private val store: Store, private val server: String = SYNC_SERVER) {
     var came by mutableStateOf(Came()); private set
     val on get() = state.code != null
     private val one = Mutex()
+    /** Until a turn under way has ended: a private space opening waits for it. */
+    suspend fun waited() = one.withLock { }
     private val saving = Mutex()
 
     suspend fun start() {
@@ -417,6 +436,7 @@ class Sync(private val store: Store, private val server: String = SYNC_SERVER) {
         if (old.watched !== now.watched) kitChanged(watchEntries(old.watched), watchEntries(now.watched))
         if (old.picks !== now.picks) kitChanged(pickEntries(old.picks), pickEntries(now.picks))
         if (old.done !== now.done) kitChanged(doneEntries(old.done), doneEntries(now.done))
+        if (old.bookmarks !== now.bookmarks) kitChanged(bookmarkEntries(old.bookmarks), bookmarkEntries(now.bookmarks))
         if (old.taste !== now.taste) kitChanged(tasteEntries(old.taste), tasteEntries(now.taste))
         if (old.forYouOff != now.forYouOff || old.profiles !== now.profiles) kitChanged(forYouEntries(old.profiles, old.forYouOff), forYouEntries(now.profiles, now.forYouOff))
         if (old.tallies !== now.tallies) kitChanged(tallyEntries(old.tallies), tallyEntries(now.tallies))
@@ -566,7 +586,7 @@ class Sync(private val store: Store, private val server: String = SYNC_SERVER) {
     /** Sends what changed here (unless [send] is false: places waiting their turn), then takes what changed elsewhere. */
     suspend fun run(send: Boolean = true) {
         // Not while a private space is open: what comes would land in it, and it is sent once it is locked.
-        if (!on || one.isLocked || store.space != null) return
+        if (!on || one.isLocked || store.space != null || store.spaceComing) return
         one.withLock {
             busy = true
             try {
@@ -585,11 +605,18 @@ class Sync(private val store: Store, private val server: String = SYNC_SERVER) {
             catch (e: Throwable) { error = if (e is EngineError) e.message else if (e.message?.contains("resolve host") == true) tr("There is no connection") else tr("The server can't be reached") }
             finally { busy = false }
         }
+        // Taken again only when something came or changed, or a while after the last time (what couldn't be installed then is
+        // tried again): every entry is read and weighed against what is here, on the main thread, and a TV's remote waited on it
+        // each turn (a fifth of a projector's main thread as Home was moved along).
+        val kits = state.kits; val now = platform.now()
+        if (!on || kits.isEmpty() || (kits == takenKits && now - takenAt < TAKE_AGAIN)) return
+        takenKits = kits; takenAt = now
         // What needs nothing installed (friends, handles, frames, sign-ins, settings): taken in this turn, as each turn ends.
-        if (on && state.kits.isNotEmpty()) try { store.takeNow() } catch (e: CancellationException) { throw e } catch (_: Throwable) {}
+        try { store.takeNow() } catch (e: CancellationException) { throw e } catch (_: Throwable) {}
         // What the others added or took away: brought here, apart from sync's own turn, as it fetches and installs.
-        if (on && state.kits.isNotEmpty()) store.scope.launch { runCatching { store.takeKit() } }
+        store.scope.launch { runCatching { store.takeKit() } }
     }
+    private var takenKits: Map<String, String>? = null; private var takenAt = 0L
     private suspend fun push() {
         while (true) {
             val code = state.code ?: return

@@ -24,7 +24,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.flow.collectLatest
 
-private enum class Group(val word: String) { Playing("Playing"), Streams("Streams"), Sound("Sound"), Subtitles("Subtitles"), Skipping("Skipping"), Touch("Touch"), Keys("Mouse and keys"); val label get() = tr(word) }
+private enum class Group(val word: String) { Playing("Playing"), Controls("Controls"), Streams("Streams"), Sound("Sound"), Subtitles("Subtitles"), Skipping("Skipping"), Touch("Touch"), Keys("Mouse and keys"); val label get() = tr(word) }
 
 internal fun playerGroups() = Group.entries.map { it.word }
 
@@ -69,11 +69,7 @@ fun PlayerSettings(nav: Nav) {
         // Its head and its groups in the middle; the list as wide as the window, its rows in the middle, so its scroll bar is at the edge.
         Column(Modifier.fillMaxWidth()) { Column(Modifier.widthIn(max = 780.dp).fillMaxWidth().align(Alignment.CenterHorizontally)) {
             SettingHead(Part.Player, nav, modifier = Modifier.padding(start = edge, end = edge, top = 24.dp))
-            Margins(edge, edge) { val drag = rememberLazyListState(); LazyRow(state = drag, modifier = Modifier.mouseDrags(drag).padding(top = 10.dp).focusProperties { onEnter = { head.requestFocus() } }.focusGroup(), contentPadding = PaddingValues(edge, 6.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                items(groups) { g ->
-                    Chip(g.label, g == group, (if (g == group) Modifier.focusRequester(head) else Modifier).onFocusChanged { if (it.isFocused && tv) group = g }) { group = g }
-                }
-            } }
+            SettingTabs(groups.map { it.label }, groups.indexOf(group).coerceAtLeast(0), Modifier.padding(start = edge, end = edge, top = 14.dp, bottom = 4.dp), head) { group = groups[it] }
             if (group == Group.Subtitles) TextPreview(p, Modifier.padding(start = edge, end = edge, top = 10.dp))
             }
             key(group) { Margins(20.dp, 70.dp) { val middle = centred(780.dp, edge); val barred = rememberLazyListState(); SeeksFound(nav, barred, nextTab); LazyColumn(Modifier.weight(1f).fillMaxWidth().then(middle.modifier).scrollBar(barred), barred, contentPadding = PaddingValues(middle.side, 12.dp, middle.side, 80.dp)) { grouped {
@@ -90,12 +86,10 @@ fun PlayerSettings(nav: Nav) {
                         if (store.platform.buffers.size > 1) choice(tr("Read ahead"), listOf(0) + store.platform.buffers, p.buffer, { if (it == 0) tr("What suits this device") else "$it MB" }, about = tr("More rides out a bad connection, and takes memory. From the next video."), icon = Icons.pulse, hue = Hue.amber) { x -> set { it.copy(buffer = x) } }
                         if (others.isNotEmpty() || p.player != null) choice(tr("Play videos in"), listOf(null, "ask") + others.map { it.first }, p.player, { id -> when (id) { null -> "StreamLah"; "ask" -> tr("Ask each time"); else -> others.firstOrNull { it.first == id }?.second ?: id } },
                             about = tr("In another app there are no skips, and the next episode isn't played by itself."), icon = Icons.box, hue = Hue.slate) { x -> set { it.copy(player = x) } }
-                        heading(tr("Controls"))
-                        // Minimal: the timeline, play and the choices along the bottom; nothing else over the picture. Not a television's, whose remote has its own.
-                        if (!store.platform.isTv) item("controls", SettingRow) { ControlsTiles(p.minimal) { x -> set { it.copy(minimal = x) } } }
-                        // Only a television has them to hide: a phone has none in the middle, a computer has them in its bar.
-                        if (store.platform.isTv) switch(tr("Previous and next buttons"), p.turnButtons, icon = Icons.next, hue = Hue.violet) { it.copy(turnButtons = !it.turnButtons) }
-                        switch(tr("Names on the buttons"), p.buttonNames, tr("Subtitles, Audio, Streams and the others with their names beside their pictures, where they fit. Off, the pictures alone"), icon = Icons.tag, hue = Hue.green) { it.copy(buttonNames = !it.buttonNames) }
+                        // Live TV's own (issue 21): a channel in this player, films in another, or the other way round.
+                        if (others.isNotEmpty() || p.livePlayer.isNotEmpty()) choice(tr("Play Live TV in"), listOf("", LIVE_HERE, "ask") + others.map { it.first }, p.livePlayer,
+                            { id -> when (id) { "" -> tr("Same as videos"); LIVE_HERE -> "StreamLah"; "ask" -> tr("Ask each time"); else -> others.firstOrNull { it.first == id }?.second ?: id } },
+                            icon = Icons.tv, hue = Hue.red) { x -> set { it.copy(livePlayer = x) } }
                         // A television has no Touch tab: its mouse holds for speed too.
                         if (store.platform.isTv) switch(tr("Hold for twice the speed"), p.holdFast, tr("Holding the mouse button on the video"), icon = Icons.speed, hue = Hue.teal) { it.copy(holdFast = !it.holdFast) }
                         heading(tr("On screen"))
@@ -108,6 +102,22 @@ fun PlayerSettings(nav: Nav) {
                         switch(tr("Age rating as it starts"), p.startRating, tr("For a few seconds at the top, where the title has one"), icon = Icons.lock, hue = Hue.red) { it.copy(startRating = !it.startRating) }
                         if (p.startRating) choice(tr("Show as it starts"), listOf(false, true), p.startAdvice, { if (it) tr("What is in it") else tr("Age rating") },
                             about = tr("What is in it: violence, nudity, profanity and the like, and how much, from IMDb's parents guide. The age rating where IMDb has none"), icon = Icons.info, hue = Hue.red) { x -> set { it.copy(startAdvice = x) } }
+                    }
+                    // How the controls look (PlayerLook.kt): the app's, Minimal's or the person's own buttons on each bar, the shading behind them, glass behind the buttons.
+                    Group.Controls -> {
+                        val kind = if (store.platform.hasWindow) BarsKind.Desk else if (store.platform.hasTouch) BarsKind.Touch else BarsKind.Tv
+                        val canFloat = store.platform.canFloat
+                        // The player as these make it, changing as they change.
+                        item("controls preview") { ControlsPreview(p, kind, canFloat, Modifier.padding(bottom = 4.dp)) }
+                        item("controls", SettingRow) { ControlsTiles(controlsKindOf(p, kind), kind == BarsKind.Tv) { x -> set { it.withControls(x, kind, canFloat) } } }
+                        // A television's, while its buttons are the app's: with its own they are among the others.
+                        if (kind == BarsKind.Tv && controlsKindOf(p, kind) != ControlsKind.Own) switch(tr("Previous and next buttons"), p.turnButtons, icon = Icons.next, hue = Hue.violet) { it.copy(turnButtons = !it.turnButtons) }
+                        switch(tr("Names on the buttons"), p.buttonNames, tr("Subtitles, Audio, Streams and the others with their names beside their pictures, where they fit. Off, the pictures alone"), icon = Icons.tag, hue = Hue.green) { it.copy(buttonNames = !it.buttonNames) }
+                        heading(tr("Behind the controls"))
+                        choice(tr("Shading behind the controls"), Shade.entries, p.controlShade, { it.label }, about = tr("How dark the picture goes while the controls show"), icon = PlayerIcons.fit, hue = Hue.slate) { x -> set { it.copy(controlShade = x) } }
+                        if (p.controlShade == Shade.Own) item("shade level", SettingRow) { NumberDial(tr("Darkness"), p.shadeLevel, 0..100, 5, track = true) { v -> set { it.copy(shadeLevel = v) } } }
+                        choice(tr("Button background"), ButtonGround.entries, p.buttonGround, { it.label }, about = tr("Grouped: one glass pill behind each row of buttons. Separate: one behind each button"), icon = Icons.options, hue = Hue.blue) { x -> set { it.copy(buttonGround = x) } }
+                        buttonBars(p, kind, canFloat, nav) { f -> set(f) }
                     }
                     Group.Streams -> {
                         heading(tr("Quality"))
@@ -216,6 +226,7 @@ fun PlayerSettings(nav: Nav) {
                         choice(tr("Swipe on the left"), Swipe.entries, p.leftSwipe, { it.label }, icon = Icons.back, hue = Hue.amber) { x -> set { it.copy(leftSwipe = x) } }
                         choice(tr("Swipe on the right"), Swipe.entries, p.rightSwipe, { it.label }, icon = Icons.forward, hue = Hue.amber) { x -> set { it.copy(rightSwipe = x) } }
                         switch(tr("Double tap to move"), p.doubleTap, icon = Icons.ahead, hue = Hue.green) { it.copy(doubleTap = !it.doubleTap) }
+                        switch(tr("Double tap the middle to pause"), p.tapMiddle, icon = Icons.play, hue = Hue.green) { it.copy(tapMiddle = !it.tapMiddle) }
                         switch(tr("Swipe sideways to seek"), p.swipeSeek, icon = Icons.rewind, hue = Hue.teal) { it.copy(swipeSeek = !it.swipeSeek) }
                         switch(tr("Hold for twice the speed"), p.holdFast, icon = Icons.speed, hue = Hue.teal) { it.copy(holdFast = !it.holdFast) }
                     }
@@ -240,12 +251,14 @@ fun LazyListScope.textLook(p: Prefs, store: Store) {
     fun set(f: (Prefs) -> Prefs) { store.setPrefs(f) }
     item("look size", SettingRow) { NumberDial(tr("Size"), p.size, 60..220, 10) { v -> set { it.copy(size = v) } } }
     item("look raise", SettingRow) { NumberDial(tr("Height"), p.raise, 0..40, 2) { v -> set { it.copy(raise = v) } } }
-    item("look tint", SettingRow) { Dial(tr("Colour"), Tint.entries, p.text, { it.label }) { v -> set { it.copy(text = v) } } }
+    item("look tint", SettingRow) { ColourLine(tr("Colour"), p.textColour) { v -> set { it.withText(v) } } }
     item("look solid", SettingRow) { NumberDial(tr("Opacity"), p.textSolid, 20..100, 10) { v -> set { it.copy(textSolid = v) } } }
     item("look edge", SettingRow) { Dial(tr("Edge"), Edge.entries, p.edge, { it.label }) { v -> set { it.copy(edge = v) } } }
     if (p.edge == Edge.Outline) item("look outline", SettingRow) { NumberDial(tr("Outline thickness"), p.outline, 50..400, 25) { v -> set { it.copy(outline = v) } } }
+    if (p.edge != Edge.None) item("look edge tint", SettingRow) { ColourLine(tr("Edge colour"), p.edgeColour) { v -> set { it.copy(edgeRgb = v) } } }
+    if (p.edge != Edge.None) item("look edge solid", SettingRow) { NumberDial(tr("Edge opacity"), p.edgeSolid, 10..100, 10) { v -> set { it.copy(edgeSolid = v) } } }
     item("look box", SettingRow) { NumberDial(tr("Background"), p.boxSolid, 0..100, 10, { if (it == 0) tr("None") else "$it%" }) { v -> set { it.copy(box = v) } } }
-    if (p.boxSolid > 0) item("look box tint", SettingRow) { Dial(tr("Background colour"), listOf(Tint.Black, Tint.Grey, Tint.White), p.boxTint, { it.label }) { v -> set { it.copy(boxTint = v) } } }
+    if (p.boxSolid > 0) item("look box tint", SettingRow) { ColourLine(tr("Background colour"), p.boxColour) { v -> set { it.withBox(v) } } }
     item("look font", SettingRow) { Dial(tr("Letters"), subtitleLetters(store, p.font), p.font, { it.label }) { v -> set { it.copy(font = v) } } }
     item("look own font", SettingRow) { OwnFontRow(p, store) }
     item("look bold", SettingRow) { Pick(tr("Bold"), p.bold, value = if (p.bold) tr("On") else tr("Off")) { set { it.copy(bold = !it.bold) } } }
@@ -268,13 +281,13 @@ private fun TextPreview(p: Prefs, modifier: Modifier) {
     LaunchedEffect(p.font, store.ownFont) { store.readySubFont(p.font) }
     val tall = 360
     val style = TextStyle(
-        Color(p.text.at(p.textSolid)), (tall * .0533f * p.size / 100).sp, if (p.bold) FontWeight.Bold else FontWeight.Normal,
+        Color(p.textArgb), (tall * .0533f * p.size / 100).sp, if (p.bold) FontWeight.Bold else FontWeight.Normal,
         fontFamily = subtitleFamily(p),
-        shadow = if (p.edge == Edge.Shadow) Shadow(Color.Black, Offset(3f, 3f), 4f) else null,
+        shadow = if (p.edge == Edge.Shadow) Shadow(Color(p.edgeArgb), Offset(3f, 3f), 4f) else null,
     )
     Box(modifier.fillMaxWidth().height(116.dp).background(remember { Brush.linearGradient(listOf(Color(0xFF34506A), Color(0xFF9A7B58), Color(0xFF22313F))) }, RoundedCornerShape(14.dp))) {
-        Box(Modifier.align(Alignment.BottomCenter).padding(bottom = (tall * p.raise / 100f).coerceAtMost(116f - 24f - tall * .06f * p.size / 100).coerceAtLeast(0f).dp).background(Color(p.boxTint.at(p.boxSolid))).padding(horizontal = 4.dp)) {
-            if (p.edge == Edge.Outline) Txt(tr("This is how subtitles look"), style.copy(color = if (p.text == Tint.Black) Color.White else Color.Black, drawStyle = Stroke(5f * p.outline / 100)))
+        Box(Modifier.align(Alignment.BottomCenter).padding(bottom = (tall * p.raise / 100f).coerceAtMost(116f - 24f - tall * .06f * p.size / 100).coerceAtLeast(0f).dp).background(Color(p.boxArgb)).padding(horizontal = 4.dp)) {
+            if (p.edge == Edge.Outline) Txt(tr("This is how subtitles look"), style.copy(color = Color(p.edgeArgb), drawStyle = Stroke(5f * p.outline / 100)))
             Txt(tr("This is how subtitles look"), style)
         }
     }
@@ -282,9 +295,9 @@ private fun TextPreview(p: Prefs, modifier: Modifier) {
 
 /** The letters of a subtitle as [p] would have them, for a picture this tall (a twentieth of its height at the usual size). */
 internal fun subtitleStyle(p: Prefs, tall: Float, family: FontFamily) = TextStyle(
-    Color(p.text.at(p.textSolid)), (tall * .0533f * p.size / 100).sp, if (p.bold) FontWeight.Bold else FontWeight.Normal,
+    Color(p.textArgb), (tall * .0533f * p.size / 100).sp, if (p.bold) FontWeight.Bold else FontWeight.Normal,
     fontFamily = family,
-    shadow = if (p.edge == Edge.Shadow) Shadow(Color.Black, Offset(3f, 3f), 4f) else null,
+    shadow = if (p.edge == Edge.Shadow) Shadow(Color(p.edgeArgb), Offset(3f, 3f), 4f) else null,
     textAlign = androidx.compose.ui.text.style.TextAlign.Center,
 )
 
@@ -297,8 +310,8 @@ internal fun DrawnSubtitle(text: String, p: Prefs, modifier: Modifier) = BoxWith
     val tall = maxHeight.value
     val style = subtitleStyle(p, tall, subtitleFamily(p))
     Box(Modifier.align(Alignment.BottomCenter).padding(bottom = (tall * (p.raise - 3).coerceAtLeast(0) / 100f).dp, start = 32.dp, end = 32.dp)
-        .background(Color(p.boxTint.at(p.boxSolid))).padding(horizontal = 4.dp)) {
-        if (p.edge == Edge.Outline) Txt(text, style.copy(color = if (p.text == Tint.Black) Color.White else Color.Black, drawStyle = Stroke(outlinePx(p, tall, androidx.compose.ui.platform.LocalDensity.current.density))), maxLines = 4)
+        .background(Color(p.boxArgb)).padding(horizontal = 4.dp)) {
+        if (p.edge == Edge.Outline) Txt(text, style.copy(color = Color(p.edgeArgb), drawStyle = Stroke(outlinePx(p, tall, androidx.compose.ui.platform.LocalDensity.current.density))), maxLines = 4)
         Txt(text, style, maxLines = 4)
     }
 }
@@ -314,6 +327,7 @@ internal fun playerKeys(ctrl: String, step: String, click: Boolean): List<Triple
     Triple(listOf("N"), tr("Next episode"), null),
     Triple(listOf("+", "−", "0"), tr("Larger, smaller, or as it was"), tr("{1} and the mouse wheel too, about the mouse", ctrl)),
     Triple(listOf("L"), tr("Lock or unlock"), tr("Locked, the mouse and the other keys do nothing")),
+    Triple(listOf("B"), tr("Bookmark, or remove it"), tr("The manga and novel readers too")),
 )
 
 /** Keys as they look on a keyboard: each in a small raised box. */

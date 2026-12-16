@@ -58,32 +58,6 @@ fun PlayerPreview(p: Prefs, tv: Boolean, modifier: Modifier = Modifier) {
     }
 }
 
-/** The two kinds of controls side by side, each drawn small: Full, with seeking in the middle and a top bar; Minimal, only the timeline and play. */
-@Composable
-fun ControlsTiles(minimal: Boolean, modifier: Modifier = Modifier, set: (Boolean) -> Unit) {
-    val type = LocalType.current
-    Row(modifier.fillMaxWidth().background(Ink.raised, LocalEnd.current?.shape ?: RoundedCornerShape(18.dp)).padding(12.dp), Arrangement.spacedBy(10.dp)) {
-        for (few in listOf(false, true)) {
-            val on = few == minimal; val shape = RoundedCornerShape(14.dp)
-            Column(Modifier.weight(1f).pressable(14.dp) { set(few) }.background(Ink.base, shape).border(1.5.dp, if (on) Ink.pandan else Ink.line, shape).padding(8.dp), Arrangement.spacedBy(8.dp)) {
-                Box(Modifier.fillMaxWidth().height(66.dp).clip(RoundedCornerShape(9.dp)).background(screenBrush)) {
-                    if (!few) {
-                        Box(Modifier.align(Alignment.TopCenter).padding(horizontal = 8.dp, vertical = 6.dp).fillMaxWidth().height(3.dp).background(Color.White.copy(alpha = .3f), CircleShape))
-                        Row(Modifier.align(Alignment.Center), Arrangement.spacedBy(10.dp), Alignment.CenterVertically) {
-                            Box(Modifier.size(11.dp).background(Color.White.copy(alpha = .45f), CircleShape)); Box(Modifier.size(17.dp).background(Color.White.copy(alpha = .8f), CircleShape)); Box(Modifier.size(11.dp).background(Color.White.copy(alpha = .45f), CircleShape))
-                        }
-                    }
-                    Box(Modifier.align(Alignment.BottomCenter).padding(8.dp).fillMaxWidth().height(3.dp).background(Color.White.copy(alpha = .3f), CircleShape)) { Box(Modifier.fillMaxWidth(.4f).fillMaxHeight().background(Ink.pandan, CircleShape)) }
-                }
-                Column(Modifier.padding(horizontal = 2.dp)) {
-                    Txt(if (few) tr("Minimal") else tr("Full"), type.label.copy(fontSize = 14.sp, fontWeight = FontWeight.Bold))
-                    Txt(if (few) tr("Just the timeline and play") else tr("Seeking buttons and the top bar"), settingNote(type), maxLines = 2)
-                }
-            }
-        }
-    }
-}
-
 /** A timeline with what may be skipped on it: the intro and recap near the start, the credits at the end. */
 @Composable
 fun SkipStrip(modifier: Modifier = Modifier) {

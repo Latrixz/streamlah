@@ -17,12 +17,20 @@ class SaverTest {
         "/live.m3u8" to "#EXTM3U\n#EXTINF:4,\n1.ts\n", "/drm.m3u8" to "#EXTM3U\n#EXT-X-KEY:METHOD=SAMPLE-AES,URI=\"skd://x\"\n#EXTINF:4,\n1.ts\n#EXT-X-ENDLIST\n",
     )
     @Volatile private var cut = 0
+    private val busy = java.util.concurrent.atomic.AtomicInteger(); private val refusals = java.util.concurrent.atomic.AtomicInteger()
     private val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0).apply {
         executor = java.util.concurrent.Executors.newCachedThreadPool()
         createContext("/") { x ->
             val path = x.requestURI.path; val range = x.requestHeaders.getFirst("Range"); asked += path + (range?.let { " $it" } ?: "")
             val t = texts[path]
-            if (path == "/gone.mp4") x.sendResponseHeaders(403, -1)
+            // A site that limits how fast it is read: more than two pieces at once, it says too many.
+            if (path.startsWith("/r/") && path.endsWith(".ts")) {
+                val n = busy.incrementAndGet(); try {
+                    if (n > 2) { refusals.incrementAndGet(); x.sendResponseHeaders(429, -1) }
+                    else { Thread.sleep(40); val b = ("G" + path).toByteArray(); x.sendResponseHeaders(200, b.size.toLong()); x.responseBody.write(b) }
+                } finally { busy.decrementAndGet() }
+            }
+            else if (path == "/gone.mp4") x.sendResponseHeaders(403, -1)
             else if (path == "/page") { x.responseHeaders.set("Content-Type", "text/html"); val b = "<html>".toByteArray(); x.sendResponseHeaders(200, b.size.toLong()); x.responseBody.write(b) }
             else if (t != null) { if (path == "/list") x.responseHeaders.set("Content-Type", "application/vnd.apple.mpegurl"); val b = t.toByteArray(); x.sendResponseHeaders(200, b.size.toLong()); x.responseBody.write(b) }
             else {
@@ -39,7 +47,7 @@ class SaverTest {
     }
     private val base = "http://127.0.0.1:${server.address.port}"
     private val dir = File.createTempFile("save", "").let { it.delete(); File(it.path) }
-    private fun get(path: String, hls: Boolean, most: Int = 720, wants: (String, String) -> Boolean = { _, _ -> false }) = runBlocking { Saver(OkHttpClient()) { null }.save(base + path, hls, mapOf("Referer" to "r"), dir, "A show S01E02", most, 3, wants) { _, _, p -> assertTrue(p in 0f..1f) } }
+    private fun get(path: String, hls: Boolean, most: Int = 720, parts: Int = 3, wants: (String, String) -> Boolean = { _, _ -> false }) = runBlocking { Saver(OkHttpClient()) { null }.save(base + path, hls, mapOf("Referer" to "r"), dir, "A show S01E02", most, parts, wants) { _, _, p -> assertTrue(p in 0f..1f) } }
     @AfterTest fun end() { server.stop(0); dir.deleteRecursively() }
 
     /** A list whose sound is in its picture is kept as one file, named for the episode, its subtitles beside it; once made, it isn't fetched again. */
@@ -53,6 +61,26 @@ class SaverTest {
         assertEquals(listOf("A show S01E02.en.vtt", "A show S01E02.ts"), dir.list()!!.sorted())
         assertEquals("WEBVTT\n\n00:00:01.000 --> 00:00:02.000\nHello\n\n00:00:05.000 --> 00:00:06.000\nAgain\n\n", File(dir, "A show S01E02.en.vtt").readText())
         asked.clear(); assertEquals(f, get("/j.m3u8", true)); assertEquals(emptyList(), asked.toList())
+    }
+    /** Many parts at once, as the person may choose: where the site says too many (429), it is all kept still. */
+    @Test fun slowsWhereTooFast() {
+        texts["/r.m3u8"] = "#EXTM3U\n" + (1..30).joinToString("") { "#EXTINF:4,\nr/$it.ts\n" } + "#EXT-X-ENDLIST\n"
+        val f = get("/r.m3u8", true, parts = 8)
+        assertEquals("A show S01E02.ts", f.name); assertEquals((1..30).joinToString("") { "G/r/$it.ts" }, f.readText())
+        assertTrue(refusals.get() > 0)
+        assertEquals(2, downloadParts(0, true)); assertEquals(4, downloadParts(0, false)); assertEquals(16, downloadParts(16, true))
+    }
+    /** Each time a site says too fast, one fewer at once, never fewer than one. */
+    @Test fun gateSlows() = runBlocking {
+        var most = 0
+        coroutineScope {
+            val g = PieceGate(4, this)
+            g.slower(); assertEquals(3, g.now()); repeat(5) { g.slower() }; assertEquals(1, g.now())
+            yield()
+            var busy = 0
+            repeat(6) { g.acquire(); launch { busy++; most = maxOf(most, busy); delay(10); busy--; g.release() } }
+        }
+        assertEquals(1, most)
     }
     @Test fun lists() {
         val f = get("/m.m3u8", true) { _, l -> l == "en" }

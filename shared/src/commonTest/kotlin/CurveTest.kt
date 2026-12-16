@@ -16,6 +16,25 @@ class CurveTest {
         val a = hex("77076d0a7318a57d3c16c17251b26645df4c2f87ebc0992ab177fba51db92c2a"); val b = hex("5dab087e624a8a4b79e17f8b83800ee66f3bb1292618b6fd1c2f8b27ff88e0eb")
         assertEquals("4a5d9d5ba4ce2de1728e3bf480350f25e07e21c947d19e3376f09b3c1e161742", Curve.x25519(a, Curve.x25519Base(b)).hex())
     }
+    /** The platform's own (Bouncy Castle on Android and computers) answers as Curve's own does, and each takes the other's. */
+    @Test fun sameAsOwn() {
+        val fast = Curve.fast ?: return
+        val r = kotlin.random.Random(7)
+        try {
+            repeat(12) { i ->
+                val seed = r.nextBytes(32); val other = r.nextBytes(32); val msg = r.nextBytes(i * 37)
+                Curve.fast = null
+                val pk = Curve.publicKey(seed); val sig = Curve.sign(msg, seed); val x = Curve.x25519(seed, Curve.x25519Base(other))
+                val bad = sig.copyOf().also { it[i] = (it[i] + 1).toByte() }
+                Curve.fast = fast
+                assertEquals(pk.hex(), Curve.publicKey(seed).hex()); assertEquals(sig.hex(), Curve.sign(msg, seed).hex())
+                assertEquals(x.hex(), Curve.x25519(seed, Curve.x25519Base(other)).hex())
+                assertTrue(Curve.verify(msg, sig, pk)); assertFalse(Curve.verify(msg, bad, pk))
+                val theirs = Curve.sign(msg, seed); Curve.fast = null
+                assertTrue(Curve.verify(msg, theirs, pk)); assertFalse(Curve.verify(msg, theirs, Curve.publicKey(other)))
+            }
+        } finally { Curve.fast = fast }
+    }
     @Test fun sealedBetweenTwo() {
         val dan = Identity.new(); val mei = Identity.new()
         val l = letter(dan, mei.key, "request", "m1aaaaaaaa", 1, emptyMap())!!

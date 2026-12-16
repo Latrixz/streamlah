@@ -131,8 +131,8 @@ internal fun BookPagesView(
     val rtl = LocalLayoutDirection.current == LayoutDirection.Rtl
     val small = type.small.copy(color = ink.copy(alpha = .6f))
     val big = words.copy(fontSize = words.fontSize * 1.35f, lineHeight = words.fontSize * 1.8f, fontWeight = androidx.compose.ui.text.font.FontWeight.Bold)
-    BoxWithConstraints(Modifier.fillMaxSize().clearOfTop().navigationBarsPadding().padding(top = 20.dp, bottom = 6.dp)) {
-        val side = if (wide) 40.dp else 22.dp
+    BoxWithConstraints(Modifier.fillMaxSize().clearOfTop().navigationBarsPadding().padding(top = 20.dp + p.bookEnds.dp, bottom = 6.dp + p.bookEnds.dp)) {
+        val side = p.bookSidesOf(wide).dp
         // Two side by side in a window wider than high, where both have room enough.
         val two = p.twoPages && maxWidth > maxHeight && maxWidth >= 360.dp * 2 + side * 3
         val per = if (two) 2 else 1

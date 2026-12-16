@@ -89,6 +89,8 @@ class Torrents(private val platform: Platform, private val keys: () -> Keys, pri
     /** A torrent plays through this device's own server: there is something to tell of it ([stats]). */
     val live get() = playing != null
 
+    /** The debrid services' keys set here: never in a link lent to others. */
+    val secrets get() = keys().let { listOf(it.rd, it.ad, it.torbox) }.filter { it.isNotBlank() }
     val debrid: Pair<Debrid, String>? get() = keys().let { k -> listOf(Debrid.RealDebrid to k.rd, Debrid.AllDebrid to k.ad, Debrid.TorBox to k.torbox).firstOrNull { it.second.isNotEmpty() } }
     /** Peers are asked here: it is on, and this device runs a server. */
     val withPeers get() = peers() && platform.torrents

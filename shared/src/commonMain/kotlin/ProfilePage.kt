@@ -240,12 +240,12 @@ fun ProfilePage(nav: Nav) {
             // My list and the collections, each a row (wide: on a phone the cards in Lists are them).
             val shelves: @Composable () -> Unit = {
                 if (s.library.isNotEmpty()) {
-                    TitleRow(tr("My list"), s.library.filter(store::opensHere).take(20), cardWidth(true), edge, {}, onAll = { nav.shelf = null; nav.downloadsPart = false; nav.toTab(Tab.Library) }) { nav.push(Screen.DetailsOf(it)) }
+                    TitleRow(tr("My list"), s.library.filter(store::opensHere).take(20), cardWidth(true), edge, {}, marks = false, onAll = { nav.shelf = null; nav.downloadsPart = false; nav.toTab(Tab.Library) }) { nav.push(Screen.DetailsOf(it)) }
                     Spacer(Modifier.height(26.dp))
                 }
                 // The person's own collections, each a row.
                 for (c in s.collections) { val items = c.items.filter(store::opensHere); if (items.isEmpty()) continue
-                    TitleRow(c.label, items.take(20), cardWidth(true), edge, {}, onAll = { nav.shelf = c.id; nav.downloadsPart = false; nav.toTab(Tab.Library) }) { nav.push(Screen.DetailsOf(it)) }
+                    TitleRow(c.label, items.take(20), cardWidth(true), edge, {}, marks = false, onAll = { nav.shelf = c.id; nav.downloadsPart = false; nav.toTab(Tab.Library) }) { nav.push(Screen.DetailsOf(it)) }
                     Spacer(Modifier.height(26.dp))
                 }
             }
@@ -257,7 +257,7 @@ fun ProfilePage(nav: Nav) {
                     val of = on.associateBy { it.title.key }
                     TitleRow(tr("Watching on {1}", t.label), on.take(20).map { it.title }, cardWidth(true), edge, {},
                         progress = { x -> of[x.key]?.let { if (it.total != null && it.seen != null) (it.seen.toFloat() / it.total).coerceIn(0f, 1f) else null } },
-                        note = { x -> of[x.key]?.line }, onAll = { nav.shelf = "tracker:" + t.id; nav.downloadsPart = false; nav.toTab(Tab.Library) }) { nav.openListed(store, it) }
+                        note = { x -> of[x.key]?.line }, marks = false, onAll = { nav.shelf = "tracker:" + t.id; nav.downloadsPart = false; nav.toTab(Tab.Library) }) { nav.openListed(store, it) }
                     Spacer(Modifier.height(26.dp))
                 }
             }

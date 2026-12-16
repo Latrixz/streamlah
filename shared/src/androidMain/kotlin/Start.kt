@@ -37,7 +37,7 @@ object Shared {
         SingletonImageLoader.setSafe {
             // Pictures wait for drawing, not the other way round: few at once, and below it in priority.
             val decoders = quiet(if (platform.lowMemory) (if (Probe.on(8)) 2 else 3) else 4); val fetchers = quiet(8)
-            ImageLoader.Builder(app).components { add(PlexPictureMapper); add(SmallerPictureMapper); add(OkHttpNetworkFetcherFactory({ platform.pictures })); add(SpacePictures); add(PassedPictures)
+            ImageLoader.Builder(app).components { add(PlexPictureMapper); add(SmallerPictureMapper); add(OkHttpNetworkFetcherFactory({ platform.pictures })); add(SpacePictures); add(PassedPictures); add(PictureAgent)
                 // AVIF (Kisskh's posters) where Android reads none.
                 if (Build.VERSION.SDK_INT < 31) add(AvifPicture.Factory()) }
                 .memoryCache { MemoryCache.Builder().maxSizeBytes((if (platform.lowMemory) 28L else 90L) * 1024 * 1024).build() }
@@ -70,6 +70,9 @@ object Shared {
 
 fun ComponentActivity.showStreamLah() {
     val store = Shared.store(this)
+    // A start that fails, on purpose, to see what the next shows (StartTrouble): `adb shell setprop debug.streamlah 128`.
+    AndroidCrashes.step("store")
+    if (Probe.on(128)) throw IllegalStateException("A start failed on purpose (debug.streamlah 128)")
     Shared.attach(this)
     addOnPictureInPictureModeChangedListener { Shared.floating(it.isInPictureInPictureMode) }
     addOnUserLeaveHintListener { Shared.left() }
@@ -80,6 +83,7 @@ fun ComponentActivity.showStreamLah() {
     // A mouse pressed outside what has the focus takes it away. An older television then hands it to the first thing on
     // the page, which scrolls there under the mouse and loses the click. There, what is clicked takes it instead (pressable).
     if (store.platform.isTv) composeView(window.decorView)?.autoClearFocusBehavior = androidx.compose.ui.platform.AutoClearFocusBehavior.None
+    if (store.platform.isTv) QuietAccessibility.keep(this, window.decorView)
     // The app paints every pixel; the window's own ground would be painted beneath all of them.
     window.setBackgroundDrawable(null)
 }

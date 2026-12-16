@@ -77,8 +77,8 @@ fun HomeScreen(nav: Nav) {
     // Its own first, then what the trackers say is partway through, newest first; a title once.
     // Only the category's: films and dramas, anime, manga or novels.
     val media = store.prefs.mediaNow
-    // Live TV is a film and drama thing: its row only there.
-    val liveHere = store.prefs.liveHome && media == Media.Films
+    // Live TV is a film and drama thing: its row only there. Never in a private space: the playlists are the profile's, outside it.
+    val liveHere = store.prefs.liveHome && media == Media.Films && store.space == null
     val kept = remember(saved, tracked.all, tracked.hidden, media, store.prefs.placed) { store.watchingIn(media, false) }
     // New episodes of the person's shows (NewEpisodes.kt): the minute, again each minute, for what is out by now.
     var clock by remember { mutableLongStateOf(store.platform.now()) }
@@ -103,7 +103,11 @@ fun HomeScreen(nav: Nav) {
     LaunchedEffect(store.current?.id) { if (store.current != null && store.rowsOf != store.current?.id) store.showHome() }
     val first = nav.entry
     val edge = if (wide) 28.dp else 20.dp
-    val cardW = cardWidth(true)
+    // Spotlight (Settings › Appearance › Home style): the title in focus fills the top, the rows stepping up under it.
+    val spot = wide && store.prefs.homeStyle == HomeStyle.Spotlight && store.platform.spotlights
+    // There a row's posters, names under them and the next row's name below fit under the top, however low the window.
+    val windowH = with(androidx.compose.ui.platform.LocalDensity.current) { androidx.compose.ui.platform.LocalWindowInfo.current.containerSize.height.toDp() }
+    val cardW = cardWidth(true).let { if (spot && windowH > 0.dp) minOf(it, (spotRowsRoom(windowH, store.platform.isTv) / 1.5f).coerceAtLeast(84.dp)) else it }
     val open: (Title) -> Unit = { nav.push(Screen.DetailsOf(it)) }
     val back = remember { FocusRequester() }
     val shown = remember(rows, store.prefs.banner, today) { if (store.prefs.banner) (today.map { it.title } + featured(rows)).distinctBy { it.key } else emptyList() }
@@ -133,10 +137,11 @@ fun HomeScreen(nav: Nav) {
     val top by remember { derivedStateOf { list.firstVisibleItemIndex == 0 && list.firstVisibleItemScrollOffset < 260 } }
     // Without a banner there is no art to show sharp: the card in focus lights the room, the first one to begin with.
     val bannered = shown.isNotEmpty() || (rows.isEmpty() && store.prefs.banner && store.homeError == null)
-    LaunchedEffect(top, bannered) { nav.stage = top && bannered; if (!bannered) nav.art = null }
-    LaunchedEffect(bannered, store.current?.id, rows.isEmpty()) { if (!bannered) rows.firstOrNull()?.items?.firstOrNull()?.let { nav.lead = it } }
+    LaunchedEffect(top, bannered, spot) { if (!spot) { nav.stage = top && bannered; if (!bannered) nav.art = null } }
+    LaunchedEffect(bannered, store.current?.id, rows.isEmpty(), spot) { if (!bannered && !spot) rows.firstOrNull()?.items?.firstOrNull()?.let { nav.lead = it } }
     // Rows below the banner light the room with the card in focus.
-    val onFocus = remember { { t: Title -> if (!nav.stage) nav.lead = t } }
+    // Lighter graphics (a TV's own): the picture behind the page stays the banner's, not turning to each poster reached.
+    val onFocus = remember(store.light, spot) { { t: Title -> if (spot || !nav.stage && !store.light) nav.lead = t } }
     var homeTop by androidx.compose.runtime.saveable.rememberSaveable { mutableIntStateOf(nav.homeTop) }
     LaunchedEffect(nav.homeTop) { if (homeTop != nav.homeTop) { homeTop = nav.homeTop; list.scrollToItem(0) } }
     if (store.platform.keys) LaunchedEffect(rows.isNotEmpty(), store.current?.id) { if (rows.isNotEmpty()) { if (nav.opened == null || !back.take()) first.take() } }
@@ -153,8 +158,6 @@ fun HomeScreen(nav: Nav) {
             Box(m.pressable(22.dp) { store.showHome(); store.trackers.lists.pull(true); if (liveHere) store.live.load() }, Alignment.Center) { if (store.homeLoading) Busy(width = 22.dp, blob = 22.dp) else Icon(Icons.refresh, 19.dp) } }
         if (wide) Row(Modifier, Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
             SourcePill(nav, if (shown.isEmpty()) Modifier.focusRequester(first) else Modifier)
-            // Searches this source; a phone has Search in its bar below.
-            Box(Modifier.pressable(22.dp) { nav.searchHere = true; nav.tab = Tab.Search }.size(44.dp).background(Ink.raised, round), Alignment.Center) { Icon(Icons.search, 19.dp) }
             if (store.platform.keys) Refresh(Modifier.size(44.dp).background(Ink.raised, round))
             Box(Modifier.pressable(22.dp) { toParty() }.size(44.dp).background(if (party) Ink.pandan else Ink.raised, round), Alignment.Center) { Icon(Icons.people, 20.dp, if (party) Ink.on else Ink.ivory) }
             SpaceButton(nav, Modifier.size(44.dp).background(Ink.raised, round))
@@ -176,105 +179,95 @@ fun HomeScreen(nav: Nav) {
     // Up and down keep a row's header above it and its titles below.
     // The trackers' lists too, for what they add to Keep watching.
     val (pulls, pullMark) = rememberPull(store.homeLoading) { store.showHome(); store.trackers.lists.pull(true); if (liveHere) store.live.load() }
-    Box { Margins(60.dp, 64.dp) { LazyColumn(Modifier.fillMaxSize().then(pulls).scrollBar(list), list, contentPadding = PaddingValues(bottom = 110.dp)) {
-        item(key = "banner", contentType = 1) {
-            Column {
-                if (wide) Row(Modifier.clearOfTop().padding(start = edge, end = edge, top = 18.dp), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) { buttons() }
-                // On a phone they stay at the top, over the picture.
-                else if (!bannered) Spacer(Modifier.clearOfTop().height(68.dp))
-                // The banner goes as it likes as it is scrolled away; its bones only fade.
-                if (shown.isNotEmpty()) Banner(shown, nav, edge, Modifier.focusRequester(first), list, bannerTags, open) else if (bannered) Box(if (wide) Modifier else Modifier.fadesAway(list, 420.dp)) { BannerBones(edge) }
-                Spacer(Modifier.height(if (!bannered) 26.dp else if (wide) 4.dp else 22.dp))
-            }
-        }
-        // Friends' other rows, as this profile placed them (FriendsMePage): those on, in their order.
-        val me = store.friends.book().me
-        fun LazyListScope.friendRow(r: FriendRow) { when (r) {
-            FriendRow.Plans -> item(key = " plans", contentType = 12) { PlansRow(nav, edge) }
-            FriendRow.Watched -> item(key = " friends watched", contentType = 11) { FriendsWatched(nav, edge) }
-            FriendRow.Picks -> item(key = " friend picks", contentType = 13) { FriendPicks(nav, edge) }
-        } }
-        fun LazyListScope.friendsNow() {
-            // The profile's friends here now, first under the banner (no row when none is).
-            item(key = " friends", contentType = 10) { FriendsOnline(nav, edge) }
-        }
-        fun LazyListScope.liveRow() {
-            // Live TV under the banner, where there are channels and it is wanted.
-            if (liveHere && store.live.any) item(key = " live", contentType = 9) { Box(Modifier.kept()) { LiveRow(nav, edge) } }
-        }
-        fun LazyListScope.watchingRow() {
-            // Keep watching, the categories, then the source's own rows.
-            if (watching.isNotEmpty()) item(key = " watching", contentType = 4) {
-                Column(Modifier.kept().padding(bottom = 22.dp)) {
-                    Row(Modifier.fillMaxWidth().padding(start = edge, end = edge, bottom = 10.dp).height(32.dp), Arrangement.SpaceBetween, Alignment.CenterVertically) {
-                        Txt(if (media == Media.Manga || media == Media.Novels) tr("Keep reading") else tr("Keep watching"), type.row, Modifier.weight(1f))
-                        // All of it, as a grid (Clear all is there). Right from the last card comes here; down goes back.
-                        if (watching.isNotEmpty()) Row(Modifier.focusRequester(clear).focusProperties { down = starts[0] }.pressable(16.dp) { nav.push(Screen.Watching(media)) }.padding(horizontal = 10.dp, vertical = 6.dp), Arrangement.spacedBy(4.dp), Alignment.CenterVertically) { Txt(tr("View more"), type.small); Icon(Icons.forward, 14.dp, Ink.mute) }
+    // Friends' other rows, as this profile placed them (FriendsMePage): those on, in their order.
+    val me = store.friends.book().me
+    fun HomeRows.friendRow(r: FriendRow) { when (r) {
+        FriendRow.Plans -> item(key = " plans", contentType = 12) { PlansRow(nav, edge) }
+        FriendRow.Watched -> item(key = " friends watched", contentType = 11) { FriendsWatched(nav, edge) }
+        FriendRow.Picks -> item(key = " friend picks", contentType = 13) { FriendPicks(nav, edge) }
+    } }
+    fun HomeRows.friendsNow() {
+        // The profile's friends here now, first under the banner (no row when none is).
+        item(key = " friends", contentType = 10) { FriendsOnline(nav, edge) }
+    }
+    fun HomeRows.liveRow() {
+        // Live TV under the banner, where there are channels and it is wanted.
+        if (liveHere && store.live.any) item(key = " live", contentType = 9) { Box(Modifier.kept()) { LiveRow(nav, edge) } }
+    }
+    fun HomeRows.watchingRow() {
+        // Keep watching, the categories, then the source's own rows.
+        if (watching.isNotEmpty()) item(key = " watching", contentType = 4) {
+            Column(Modifier.kept().padding(bottom = 22.dp)) {
+                Row(Modifier.fillMaxWidth().padding(start = edge, end = edge, bottom = 10.dp).height(32.dp), Arrangement.SpaceBetween, Alignment.CenterVertically) {
+                    Txt(keepWord(media), type.row, Modifier.weight(1f))
+                    // All of it, as a grid (Clear all is there). Right from the last card comes here; down goes back.
+                    if (watching.isNotEmpty()) Row(Modifier.focusRequester(clear).focusProperties { down = starts[0] }.pressable(16.dp) { nav.push(Screen.Watching(media)) }.padding(horizontal = 10.dp, vertical = 6.dp), Arrangement.spacedBy(4.dp), Alignment.CenterVertically) { Txt(tr("View more"), type.small); Icon(Icons.forward, 14.dp, Ink.mute) }
+                }
+                // As posters where the person chose them, unless the source's posters are wide themselves (as any row's, by its first);
+                // manga, novels and audiobooks always so, as their covers are.
+                val reading = media == Media.Manga || media == Media.Novels
+                val cards = store.prefs.cards(store.platform); val posters = reading || media == Media.Audiobooks || cards == WatchCards.Posters && !Shapes.of(watching.first().first.title)
+                val wideW = if (posters) cardW else if (store.platform.hasWindow && wide) 296.dp else if (wide) 206.dp else 190.dp.let { if (spot && !posters) minOf(it, cardW * 1.5f * 16f / 9f) else it }
+                val along = rememberAheadState(); Sideways(along, 82.dp) { Margins(edge, edge) { LazyRow(Modifier.focusRestorer(starts[0]).focusGroup(), along, PaddingValues(horizontal = edge), horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                    items(watching.size, key = { watching[it].first.title.key }, contentType = { 0 }) { i ->
+                        val (p, from) = watching[i]; val t = p.title; val id = " watching" + t.key
+                        WatchCard(p, wideW, 0, (if (i == 0) Modifier.focusRequester(starts[0]) else Modifier).then(if (i == watching.lastIndex) Modifier.focusProperties { right = clear } else Modifier).then(if (nav.opened == id) Modifier.focusRequester(back) else Modifier), { onFocus(t) }, {
+                            nav.opened = id; nav.watchSheet(store, p, from, false)
+                        }, posters, !reading && cards == WatchCards.Backdrops, freshTags[t.key]) { nav.opened = id; nav.playWatched(store, p, from) }
                     }
-                    // As posters where the person chose them, unless the source's posters are wide themselves (as any row's, by its first);
-                    // manga and novels always so, as their covers are.
-                    val reading = media == Media.Manga || media == Media.Novels
-                    val cards = store.prefs.cards(store.platform); val posters = reading || cards == WatchCards.Posters && !Shapes.of(watching.first().first.title)
-                    val wideW = if (posters) cardW else if (store.platform.hasWindow && wide) 296.dp else if (wide) 206.dp else 190.dp
-                    val along = rememberAheadState(); Sideways(along, 82.dp) { Margins(edge, edge) { LazyRow(Modifier.focusRestorer(starts[0]).focusGroup(), along, PaddingValues(horizontal = edge), horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-                        items(watching.size, key = { watching[it].first.title.key }, contentType = { 0 }) { i ->
-                            val (p, from) = watching[i]; val t = p.title; val id = " watching" + t.key
-                            WatchCard(p, wideW, 0, (if (i == 0) Modifier.focusRequester(starts[0]) else Modifier).then(if (i == watching.lastIndex) Modifier.focusProperties { right = clear } else Modifier).then(if (nav.opened == id) Modifier.focusRequester(back) else Modifier), { onFocus(t) }, {
-                                nav.opened = id; nav.watchSheet(store, p, from, false)
-                            }, posters, !reading && cards == WatchCards.Backdrops, freshTags[t.key]) { nav.opened = id; nav.playWatched(store, p, from) }
-                        }
-                    } } }
-                }
+                } } }
             }
         }
-        // Just out's cards wear the episode (New · E1–8) and say when it came out; Coming's wear the day it is due and say which.
-        fun LazyListScope.freshRow(key: String, name: String, all: List<Fresh>, due: Boolean) {
-            if (all.isNotEmpty()) item(key = key, contentType = 14) {
-                val byKey = remember(all) { all.associateBy { it.title.key } }
-                Box(Modifier.kept()) { TitleRow(name, all.map { it.title }, cardW, edge, onFocus, null, null, nav.opened to back, note = { t -> byKey[t.key]?.let { if (due) it.dueLine() else it.outLine(clock) } },
-                    badge = { t -> byKey[t.key]?.let { if (due) it.dueBadge(clock) else it.outBadge() } }) { t -> nav.opened = name + t.key; open(t) } }
+    }
+    // Just out's cards wear the episode (New · E1–8) and say when it came out; Coming's wear the day it is due and say which.
+    fun HomeRows.freshRow(key: String, name: String, all: List<Fresh>, due: Boolean) {
+        if (all.isNotEmpty()) item(key = key, contentType = 14) {
+            val byKey = remember(all) { all.associateBy { it.title.key } }
+            Box(Modifier.kept()) { TitleRow(name, all.map { it.title }, cardW, edge, onFocus, null, null, nav.opened to back, note = { t -> byKey[t.key]?.let { if (due) it.dueLine() else it.outLine(clock) } },
+                badge = { t -> byKey[t.key]?.let { if (due) it.dueBadge(clock) else it.outBadge() } }, marks = false) { t -> nav.opened = name + t.key; open(t) } }
+        }
+    }
+    // For you, and Because you watched: suggestions, each saying which of the profile's titles it is like.
+    fun HomeRows.forYouRow() {
+        val l = fy.all.take(20)
+        if (l.size >= 4) item(key = " for you", contentType = 15) {
+            val name = tr("For you")
+            Box(Modifier.kept()) { TitleRow(name, l.map { it.title }, cardW, edge, onFocus, null, null, nav.opened to back, note = { t -> likeNote(fy.pick(t)) }, onAll = { nav.push(forYouPage(store, fy)) }) { t -> nav.opened = name + t.key; open(t) } }
+        }
+    }
+    fun HomeRows.becauseRows() {
+        for ((seed, l) in fy.rows) item(key = " because $seed", contentType = 16) {
+            val name = tr("Because you watched {1}", seed)
+            Box(Modifier.kept()) { TitleRow(name, l.take(20).map { it.title }, cardW, edge, onFocus, null, null, nav.opened to back) { t -> nav.opened = name + t.key; open(t) } }
+        }
+    }
+    fun HomeRows.categoryRows() {
+        val categories = store.current?.let { store.categories[it.id] }.orEmpty()
+        // Its place is held where the source is known to have them.
+        if (store.homeError == null && store.current?.let { it.id in store.saved.categorised && it.id !in store.silent && (rows.isEmpty() || store.categories[it.id] == null) } == true) item(key = "categories to come", contentType = 8) {
+            Column(Modifier.padding(start = edge, bottom = 26.dp)) { Txt(tr("Categories"), type.row, Modifier.padding(bottom = 12.dp)); Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) { repeat(if (wide) 5 else 3) { Bone(Modifier.size(140.dp, 56.dp), 16.dp) } } }
+        }
+        if (categories.isNotEmpty() && rows.isNotEmpty()) item(key = "categories", contentType = 3) {
+            Column(Modifier.kept().padding(bottom = 26.dp)) {
+                Txt(tr("Categories"), type.row, Modifier.padding(start = edge, bottom = 12.dp))
+                val names = remember(categories, Labels.called, Labels.meant, Labels.on) { saidAll(categories.map { it.name }) }
+                Margins(edge, edge) { val drag = rememberLazyListState(); LazyRow(state = drag, modifier = Modifier.mouseDrags(drag).focusRestorer(starts[1]).focusGroup(), contentPadding = PaddingValues(horizontal = edge), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    items(categories.size, key = { categories[it].id }, contentType = { 0 }) { i ->
+                        CategoryTile(names[i], categories[i].name, if (i == 0) Modifier.focusRequester(starts[1]) else Modifier) { store.current?.let { nav.push(Screen.InCategory(it, categories[i])) } }
+                    }
+                } }
             }
         }
-        // For you, and Because you watched: suggestions, each saying which of the profile's titles it is like.
-        fun LazyListScope.forYouRow() {
-            val l = fy.all.take(20)
-            if (l.size >= 4) item(key = " for you", contentType = 15) {
-                val name = tr("For you")
-                Box(Modifier.kept()) { TitleRow(name, l.map { it.title }, cardW, edge, onFocus, null, null, nav.opened to back, note = { t -> likeNote(fy.pick(t)) }, onAll = { nav.push(forYouPage(store, fy)) }) { t -> nav.opened = name + t.key; open(t) } }
-            }
+    }
+    fun HomeRows.sourceRow(row: Row, lead: Boolean) {
+        item(key = row.name, contentType = 0) {
+            val pager = store.pages(row)
+            Box(Modifier.kept()) { TitleRow(row.name, pager?.items ?: row.items, cardW, edge, onFocus, if (lead) starts[2] else null, null, nav.opened to back, pager,
+                onAll = if (pager == null) null else ({ nav.push(Screen.Listing(row.name, store.current?.name.orEmpty(), pager)) }),
+            ) { t -> nav.opened = row.name + t.key; open(t) } }
         }
-        fun LazyListScope.becauseRows() {
-            for ((seed, l) in fy.rows) item(key = " because $seed", contentType = 16) {
-                val name = tr("Because you watched {1}", seed)
-                Box(Modifier.kept()) { TitleRow(name, l.take(20).map { it.title }, cardW, edge, onFocus, null, null, nav.opened to back) { t -> nav.opened = name + t.key; open(t) } }
-            }
-        }
-        fun LazyListScope.categoryRows() {
-            val categories = store.current?.let { store.categories[it.id] }.orEmpty()
-            // Its place is held where the source is known to have them.
-            if (store.homeError == null && store.current?.let { it.id in store.saved.categorised && it.id !in store.silent && (rows.isEmpty() || store.categories[it.id] == null) } == true) item(key = "categories to come", contentType = 8) {
-                Column(Modifier.padding(start = edge, bottom = 26.dp)) { Txt(tr("Categories"), type.row, Modifier.padding(bottom = 12.dp)); Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) { repeat(if (wide) 5 else 3) { Bone(Modifier.size(140.dp, 56.dp), 16.dp) } } }
-            }
-            if (categories.isNotEmpty() && rows.isNotEmpty()) item(key = "categories", contentType = 3) {
-                Column(Modifier.kept().padding(bottom = 26.dp)) {
-                    Txt(tr("Categories"), type.row, Modifier.padding(start = edge, bottom = 12.dp))
-                    val names = remember(categories, Labels.called, Labels.meant, Labels.on) { saidAll(categories.map { it.name }) }
-                    Margins(edge, edge) { val drag = rememberLazyListState(); LazyRow(state = drag, modifier = Modifier.mouseDrags(drag).focusRestorer(starts[1]).focusGroup(), contentPadding = PaddingValues(horizontal = edge), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                        items(categories.size, key = { categories[it].id }, contentType = { 0 }) { i ->
-                            CategoryTile(names[i], categories[i].name, if (i == 0) Modifier.focusRequester(starts[1]) else Modifier) { store.current?.let { nav.push(Screen.InCategory(it, categories[i])) } }
-                        }
-                    } }
-                }
-            }
-        }
-        fun LazyListScope.sourceRow(row: Row, lead: Boolean) {
-            item(key = row.name, contentType = 0) {
-                val pager = store.pages(row)
-                Box(Modifier.kept()) { TitleRow(row.name, pager?.items ?: row.items, cardW, edge, onFocus, if (lead) starts[2] else null, null, nav.opened to back, pager,
-                    onAll = if (pager == null) null else ({ nav.push(Screen.Listing(row.name, store.current?.name.orEmpty(), pager)) }),
-                ) { t -> nav.opened = row.name + t.key; open(t) } }
-            }
-        }
+    }
+    fun HomeRows.lines() {
         // In the order the person put them for this source (Settings → Appearance → Home rows): Live TV and Keep watching
         // among its own rows where they were dragged; those hidden left out.
         val byName = rows.associateBy { it.name }
@@ -290,7 +283,7 @@ fun HomeScreen(nav: Nav) {
         if (rows.isEmpty()) {
             if (store.homeError != null) item(key = "error") {
                 Column(Modifier.fillMaxWidth().padding(edge, 60.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                    Txt(store.homeError!!, type.body, maxLines = 3); Spacer(Modifier.height(14.dp)); CheckButton(Modifier.padding(bottom = 12.dp)) { store.showHome() }; SiteButton(store.homeError, store.current?.id, null, Modifier.padding(bottom = 12.dp)) { store.showHome() }; if (store.downloads.all.any { it.state == Saved2.Done }) { Button(tr("Watch what is downloaded"), Icons.download, Look.Primary) { nav.showDownloads() }; Spacer(Modifier.height(10.dp)) }; Button(tr("Try again")) { store.showHome() }
+                    Txt(store.homeError!!, type.body, maxLines = 3); Spacer(Modifier.height(14.dp)); CheckButton(store.homeError, Modifier.padding(bottom = 12.dp)) { store.showHome() }; SiteButton(store.homeError, store.current?.id, null, Modifier.padding(bottom = 12.dp)) { store.showHome() }; if (store.downloads.all.any { it.state == Saved2.Done }) { Button(tr("Watch what is downloaded"), Icons.download, Look.Primary) { nav.showDownloads() }; Spacer(Modifier.height(10.dp)) }; Button(tr("Try again")) { store.showHome() }
                 }
             } else item(key = "bones") {
                 Column(Modifier.padding(horizontal = edge)) {
@@ -298,6 +291,21 @@ fun HomeScreen(nav: Nav) {
                 }
             }
         }
+    }
+    if (spot) SpotlightHome(nav, SpotLines().apply { lines() }.all, (today.map { it.title } + featured(rows)).firstOrNull() ?: watching.firstOrNull()?.first?.title ?: rows.firstOrNull()?.items?.firstOrNull(),
+        edge, first, buttons, { t -> watching.firstOrNull { it.first.title.key == t.key }?.let { (p, from) -> { nav.playWatched(store, p, from) } } }, open) else
+    Box { Margins(60.dp, 64.dp) { LazyColumn(Modifier.fillMaxSize().then(pulls).scrollBar(list), list, contentPadding = PaddingValues(bottom = 110.dp)) {
+        item(key = "banner", contentType = 1) {
+            Column {
+                if (wide) Row(Modifier.clearOfTop().padding(start = edge, end = edge, top = 18.dp), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) { buttons() }
+                // On a phone they stay at the top, over the picture.
+                else if (!bannered) Spacer(Modifier.clearOfTop().height(68.dp))
+                // The banner goes as it likes as it is scrolled away; its bones only fade.
+                if (shown.isNotEmpty()) Banner(shown, nav, edge, Modifier.focusRequester(first), list, bannerTags, open) else if (bannered) Box(if (wide) Modifier else Modifier.fadesAway(list, 420.dp)) { BannerBones(edge) }
+                Spacer(Modifier.height(if (!bannered) 26.dp else if (wide) 4.dp else 22.dp))
+            }
+        }
+        ListRows(this).lines()
     } }
     if (!wide) HeadBar(list, edge, content = buttons)
     pullMark() }
@@ -386,7 +394,7 @@ private fun Wall(titles: List<Title>, modifier: Modifier) = BoxWithConstraints(m
     val store = LocalStore.current; val still = store.light
     val w = if (maxWidth < 500.dp) 112.dp else 150.dp; val h = w * 1.5f; val gap = 14.dp
     val columns = (maxWidth / (w + gap)).toInt() + 2; val each = (maxHeight / (h + gap)).toInt() + 2
-    val drift = if (still) null else androidx.compose.animation.core.rememberInfiniteTransition().animateFloat(0f, 1f, androidx.compose.animation.core.infiniteRepeatable(androidx.compose.animation.core.tween(each * 9000, easing = androidx.compose.animation.core.LinearEasing)))
+    val drift = if (store.still) null else androidx.compose.animation.core.rememberInfiniteTransition().animateFloat(0f, 1f, androidx.compose.animation.core.infiniteRepeatable(androidx.compose.animation.core.tween(each * 9000, easing = androidx.compose.animation.core.LinearEasing)))
     val come = remember { androidx.compose.animation.core.Animatable(if (still) 1f else 0f) }
     LaunchedEffect(Unit) { come.animateTo(1f, androidx.compose.animation.core.tween(900)) }
     Row(Modifier.align(Alignment.Center).requiredWidth((w + gap) * columns).graphicsLayer { rotationZ = -7f; scaleX = 1.12f; scaleY = 1.12f; alpha = come.value }, Arrangement.spacedBy(gap)) {
@@ -435,7 +443,9 @@ fun DetailsScreen(screen: Screen.DetailsOf, nav: Nav) {
     val t = d?.title ?: start
     // Wide, its trailer plays behind the page where its art was: the art goes meanwhile.
     val hero = remember(start.key) { Hero(!store.prefs.trailerSound) }
-    val picture = rememberAmbient { val art = d?.background ?: t.poster; if (art != null) Light(t, art, wide && !hero.showing) else null }
+    // Its wide picture: the source's, else TMDB's where it is surely this title (as Spotlight's top has it).
+    val wideArt by produceState(d?.background, d) { if (d != null && d.background == null && store.space == null) value = try { store.explore.backdropFor(t, d) } catch (e: CancellationException) { throw e } catch (_: Throwable) { null } }
+    val picture = rememberAmbient { val art = wideArt ?: t.poster; if (art != null) Light(t, art, wide && !hero.showing) else null }
     val edge = if (wide) 56.dp else 20.dp
     // A manga's chapters from more than one group: all of them first, then each group's.
     val groups = remember(d) { val by = d?.episodes.orEmpty().groupBy { Pair(it.season, it.dub) }; if (reading && !novel && by.size > 1) mapOf(ALL_CHAPTERS to d!!.episodes) + by else by }
@@ -483,8 +493,10 @@ fun DetailsScreen(screen: Screen.DetailsOf, nav: Nav) {
         if (reading) { val all = episodes; val left = progress?.takeIf { it.data == e.data && !finished(it.positionMs, it.durationMs) }; nav.push(Screen.Read(t.copy(url = start.url), all, all.indexOf(e), left?.positionMs?.toInt() ?: 0, startWithin = left?.within ?: 0f)); return }
         val line = queue(d!!.episodes, e); nav.push(Screen.Play(t.copy(url = start.url), line, line.indexOf(e), progress?.takeIf { it.data == e.data }?.positionMs ?: 0, d?.background, chosen = chosen)) }
     val hasTools = episodes.size > 1 || groups.size > 6
+    // Its bookmarks, kept from its page or the one it was opened from elsewhere (the same title by another address).
+    val bookmarked = (store.bookmarks(start) + (if (t.key != start.key) store.bookmarks(t) else emptyList())).sortedByDescending { it.second.at }
     // What comes before the episodes.
-    val before = 1 + (if (d?.cast.isNullOrEmpty()) 0 else 1) + (if (groups.size in 2..6) 1 else 0) + (if (hasTools) 1 else 0)
+    val before = 1 + (if (bookmarked.isEmpty()) 0 else 1) + (if (d?.cast.isNullOrEmpty()) 0 else 1) + (if (groups.size in 2..6) 1 else 0) + (if (hasTools) 1 else 0)
     // Where the lines of episodes really begin in the list: [before] is a guess, as the page above them changes with the title.
     val lineKeys by rememberUpdatedState(lines.map { it[0].data })
     suspend fun toLine(line: Int, offset: Int = 0) {
@@ -563,11 +575,12 @@ fun DetailsScreen(screen: Screen.DetailsOf, nav: Nav) {
                     if (doneWord != null) Row(Modifier.padding(top = 10.dp).background(Ink.pandan.copy(alpha = .14f), RoundedCornerShape(14.dp)).padding(horizontal = 12.dp, vertical = 5.dp), verticalAlignment = Alignment.CenterVertically) {
                         Icon(Icons.check, 14.dp, Ink.pandan); Txt(doneWord, type.small.copy(color = Ink.pandan, fontWeight = FontWeight.SemiBold), Modifier.padding(start = 6.dp), maxLines = 1)
                     }
+                    val where = remember(start.key, store.savedMarks, store.trackers.lists.all) { store.savedWhere(start) }
                     // Down goes to the episode one is at, past what is between.
                     FlowRow((if (wide) Modifier else Modifier.fillMaxWidth()).padding(top = 20.dp).onPreviewKeyEvent { k ->
                         if (k.key != Key.DirectionDown || hereLine < 0) false else { if (k.type == KeyEventType.KeyDown) reach(here!!, hereLine); true }
                     }, Arrangement.spacedBy(12.dp), Arrangement.spacedBy(10.dp)) {
-                        if (error != null) { SiteButton(error, start.source, start) { attempt++ }; Button(tr("Try again"), null, if (wantsSite(error)) Look.Plain else Look.Primary, Modifier.focusRequester(first)) { attempt++ }; CheckButton { attempt++ } }
+                        if (error != null) { SiteButton(error, start.source, start) { attempt++ }; Button(tr("Try again"), null, if (wantsSite(error)) Look.Plain else Look.Primary, Modifier.focusRequester(first)) { attempt++ }; CheckButton(error) { attempt++ } }
                         else {
                             val playable = d != null && (d.movieData != null || d.episodes.isNotEmpty())
                             Button(
@@ -577,8 +590,8 @@ fun DetailsScreen(screen: Screen.DetailsOf, nav: Nav) {
                                 onLong = if (reading) null else ({ if (playable) play(choose = true) }),
                             ) { play() }
                         }
-                        val kept = store.kept(start)
-                        Button(if (store.isSaved(start)) tr("In my list") else if (kept) tr("In a collection") else tr("My list"), if (kept) Icons.check else Icons.plus, modifier = if (wide) Modifier else Modifier.weight(1f)) { nav.saveTo = start }
+                        // Saved already (here, the same title from another source, or on a tracker's list): it says so, and where beneath.
+                        Button(if (where.any) tr("In Library") else tr("My list"), if (where.any) Icons.bookmark else Icons.plus, modifier = if (wide) Modifier else Modifier.weight(1f)) { nav.saveTo = store.prefs.keptAs(start, d, store.source(start.source)) }
                         // The same title on one of the person's own servers.
                         val owned by produceState<Pair<MediaServer, Title>?>(null, d) { if (d != null && !reading && store.saved.servers.isNotEmpty() && store.source(start.source)?.server == null) value = store.library.owned(d.title.name, d.title.year ?: start.year, d.ids).firstOrNull() }
                         owned?.let { (s, at) -> Button(tr("On {1}", s.name), Icons.library, modifier = if (wide) Modifier else Modifier.weight(1f)) { nav.push(Screen.DetailsOf(at)) } }
@@ -629,6 +642,7 @@ fun DetailsScreen(screen: Screen.DetailsOf, nav: Nav) {
                         // Its own page on the site its source takes it from, where its comments are: in the app's own browser (what its check gives kept for the source, as Open in WebView), the device's, or as a code to scan where there is none.
                         (d?.ids?.get("web")?.takeIf { it.startsWith("http") } ?: store.sitePage(start))?.let { web -> NamedBelow(tr("Open the site")) { Box(Modifier.pressable(24.dp) { nav.openSite(store, scope, start, web) { attempt++ } }.semantics { contentDescription = tr("Open the site") }.size(48.dp).background(Ink.raised, RoundedCornerShape(24.dp)), Alignment.Center) { Icon(Icons.globe, 20.dp, Ink.ivory) } } }
                     }
+                    SavedPlaces(where, nav, Modifier.padding(top = 14.dp).widthIn(max = 620.dp))
                     // Watched along with friends: where each of them is, and the next one together.
                     AlongBand(nav, t, Modifier.padding(top = 16.dp).widthIn(max = 620.dp))
                     // Where it stands on AniList and MyAnimeList; what they count as done is marked here too.
@@ -648,11 +662,12 @@ fun DetailsScreen(screen: Screen.DetailsOf, nav: Nav) {
                 head(Modifier.weight(1f)); Poster(t, 208.dp, 312.dp, poster)
             } } else BoxWithConstraints {
                 // Its picture from edge to edge, gone by where the words are; its trailer in it where one plays.
-                val w = maxWidth; val art = d?.background; val h = if (art != null) w * .72f + barHeight() else minOf(w * 1.05f, 440.dp)
+                val w = maxWidth; val art = wideArt; val h = if (art != null) w * .72f + barHeight() else minOf(w * 1.05f, 440.dp)
                 PhoneHero(t.copy(url = start.url), d, w, h, art ?: t.poster, edge)
                 Column(Modifier.padding(start = edge, end = edge, top = h - 64.dp, bottom = 20.dp)) { head(Modifier.fillMaxWidth()) }
             }
         }
+        if (bookmarked.isNotEmpty()) item(key = "bookmarks") { BookmarksRow(bookmarked, nav, edge) }
         if (d == null && error == null) item(key = "bones") {
             Column(Modifier.padding(horizontal = edge), Arrangement.spacedBy(10.dp)) {
                 repeat(3) { Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) { repeat(if (wide) 3 else 1) { Bone(Modifier.weight(1f).height(58.dp), 14.dp) } } }
@@ -770,7 +785,9 @@ private fun EpisodeTile(of: Title, e: Episode, dense: Boolean, /** Its picture a
         if (!current) Box(Modifier.align(Alignment.BottomEnd).padding(5.dp)) { KeptMark(of, e) }
     } else Row(modifier.pressable(14.dp, onLong = onLong, onClick = onClick).background(Ink.raised, shape).then(far).height(if (look != null) 84.dp else 58.dp).padding(start = if (look != null) 6.dp else 16.dp, end = 16.dp), Arrangement.spacedBy(14.dp), Alignment.CenterVertically) {
         if (look != null) {
-            Box(if (hidden) Modifier.blur(16.dp).alpha(.7f) else Modifier) { EpisodePicture(of, look, 128.dp, stand) }
+            // Lighter graphics: a plain cover in place of the blur, which a TV's processor paid for on every press.
+            if (hidden && LocalStore.current.light) Box(Modifier.size(128.dp, 72.dp).background(Ink.base, androidx.compose.foundation.shape.RoundedCornerShape(10.dp)), Alignment.Center) { Icon(Icons.play, 18.dp, Ink.mute) }
+            else Box(if (hidden) Modifier.blur(16.dp).alpha(.7f) else Modifier) { EpisodePicture(of, look, 128.dp, stand) }
             // The number above its name; alone where it has none.
             val named = lookTitle(of, e, look)?.takeIf { !hidden }
             Column(Modifier.weight(1f), Arrangement.spacedBy(2.dp)) {
@@ -825,15 +842,37 @@ private fun Drop(text: String, modifier: Modifier, onClick: () -> Unit) {
     }
 }
 
+/** A title's name as two places would both write it: no season, no year in brackets, only its letters and digits ("Marvel's WandaVision - Season 1" → "marvelswandavision"). */
+/** Kept among what a source found: of the kind and year asked where it says them, and where Explore found it by name ([named], with a filter a source can't answer), or by one of its two ("Capture Her - Captain Han"). */
+internal fun searchFits(t: Title, kind: String?, year: Int?, named: Set<String>?) =
+    (kind == null || t.type == null || t.isFilm == (kind == "movie")) && (year == null || t.year == null || t.year == year) && (named == null || (listOf(t.name) + t.name.split(" - ", " – ", " / ")).any { searchName(it) in named })
+/** The names of what Explore found, and [more] of each (anime's other names), as [searchFits] matches them. */
+internal fun searchNames(found: List<Title>, more: (Title) -> List<String>): Set<String> = found.flatMapTo(HashSet()) { t -> (listOf(t.name) + more(t)).map(::searchName) }
+internal fun searchName(name: String) = name.lowercase().replace(Regex("\\s*[-–:(]?\\s*(season|series|part)\\s*\\d+.*$"), "").replace(Regex("\\(\\d{4}\\)"), "").filter { it.isLetterOrDigit() }
+
+/** What [Nav.foundOpened] says of a title of Search's Explore. */
+private const val EXPLORED = "\u0000explore"
+
 @Composable
 fun SearchScreen(nav: Nav) {
     val store = LocalStore.current; val type = LocalType.current; val wide = LocalWide.current
     val finder = store.finder
-    val here = store.current.takeIf { nav.searchHere }
-    // The category's sources, unless every one is asked; Music has none of its own here.
+    // Explore alone, or one source (chosen here, else the one in use), or many.
     val media = store.prefs.mediaNow
+    // What Explore searches: the category's (TMDB's films and shows, AniList's anime…), else Explore's own choice; Music has none.
+    val explorable = if (media == Media.Music) null else if (store.prefs.categories) media.exploring else store.prefs.exploring
+    val exploreOnly = nav.searchExplore && explorable != null
+    val here = if (exploreOnly || !nav.searchHere) null else nav.searchOne?.let { id -> store.sources.firstOrNull { it.id == id } } ?: store.current
+    // The category's sources, unless every one is asked; Music has none of its own here.
     val all = nav.searchAll || media == Media.Music || !store.prefs.categories
-    val scope = here?.id ?: if (all) "*" else media.name
+    val scope = if (exploreOnly) " explore" else here?.id ?: if (all) "*" else media.name
+    // Explore's titles beside the sources', or alone; none with one source, nor where TMDB has no key (unless asked for alone, to say so).
+    // Its filters are on the page whatever is searched: with one source they narrow its titles (a film or a show, the year).
+    val xf = explorable?.let { nav.searchFind(it) }
+    // What a source doesn't say of its titles (their genre, country, language, rating…) Explore knows: with such a filter, Explore is asked
+    // with one source too, and a source's titles are kept where Explore found them by name.
+    val deep = xf != null && xf.seek.copy(year = null) != Seek()
+    val asksExplore = explorable != null && (here == null || deep) && (exploreOnly || !explorable.tmdb || store.explore.hasKey)
     var aside by remember { mutableStateOf(false) }
     val first = nav.entry
     val found = remember { FocusRequester() }
@@ -852,9 +891,16 @@ fun SearchScreen(nav: Nav) {
     // It searches once typing rests: people also put the keyboard away without pressing its search key.
     // Read outside composition: typing redraws the field and nothing else.
     val asked = remember { mutableStateOf(nav.query.text.toString() to scope) }
-    fun go(other: String? = null) { val q = nav.query.text.toString(); asked.value = q to scope; aside = false; store.find(q, here, other, all) }
+    fun go(other: String? = null) { val q = nav.query.text.toString(); asked.value = q to scope; aside = false; if (!exploreOnly) store.find(q, here, other, all) }
+    // Explore is asked what the sources are, and again as its filters change.
+    if (xf != null && asksExplore) LaunchedEffect(xf) { snapshotFlow { Triple(asked.value.first.trim(), xf.seek, xf.kind) }.collectLatest { (q) -> xf.ask(store, q) } }
     val hint = remember { FocusRequester() }
     val where = remember { FocusRequester() }
+    // A sheet opened from Where or Filters gives the focus back to what opened it as it closes: left to the window, it went to the box, which opened what it suggests.
+    val filtersAt = remember { FocusRequester() }
+    var opener by remember { mutableStateOf<FocusRequester?>(null) }
+    val ui = rememberCoroutineScope()
+    LaunchedEffect(nav.closedSheet) { opener?.let { o -> opener = null; o.take() } }
     // What is suggested shows while typing, and until a search is made.
     var typed by remember { mutableStateOf(nav.query.text.toString()) }
     var open by remember { mutableStateOf(nav.query.text.isBlank()) }
@@ -876,6 +922,8 @@ fun SearchScreen(nav: Nav) {
     val keys = androidx.compose.ui.platform.LocalSoftwareKeyboardController.current
     // Moved to with the arrows, the box shows what it has to suggest; put there by the app itself, it doesn't.
     var quiet by remember { mutableStateOf(true) }
+    // A computer's window gives the box the focus back after a press elsewhere: there it opens what it suggests when pressed or typed in, not as it gets the focus.
+    val mouse = store.platform.hasWindow && !store.platform.isTv
     var entered by remember { mutableStateOf(false) }; var inBox by remember { mutableStateOf(false) }; var inCard by remember { mutableStateOf(false) }
     var spaceTried by remember { mutableStateOf(false) }
     // Moved away from both, the card goes. A moment's wait: between two of its lines neither has the focus.
@@ -902,7 +950,7 @@ fun SearchScreen(nav: Nav) {
     var pressed by remember { mutableIntStateOf(0) }
     LaunchedEffect(pressed) { if (pressed > 0 && typed.isNotBlank()) known = store.known(typed) }
     // On a remote the first title found takes the focus, once.
-    if (store.platform.keys) LaunchedEffect(made) { if (made > 0) { snapshotFlow { finder.results.isNotEmpty() }.first { it }; found.take() } }
+    if (store.platform.keys) LaunchedEffect(made) { if (made > 0) { snapshotFlow { finder.results.isNotEmpty() || xf?.pager?.items?.isNotEmpty() == true }.first { it }; found.take() } }
     val lines = remember(typed, known, open, store.saved.searches) { if (open && settled) hints(typed, store.saved.searches, store.saved.history.map { it.title }, store.saved.library, known) else emptyList() }
     // Gone with the focus in it, it has nothing left to tell that by.
     LaunchedEffect(lines.isEmpty()) { if (lines.isEmpty()) inCard = false }
@@ -923,55 +971,117 @@ fun SearchScreen(nav: Nav) {
         val (columns, eachW) = filling(maxWidth - edge * 2, cardW, 14.dp, if (wide) 1 else 3)
         // Pressing anywhere else puts the card away.
         Column(Modifier.fillMaxSize().pointerInput(Unit) { detectTapGestures { close() } }.clearOfTop().padding(top = 28.dp)) {
-            Field(nav.query, if (here != null) tr("Search {1}", here.name) else if (all) tr("Search every source") else tr("Search {1}", media.label), Modifier.padding(horizontal = edge).widthIn(max = 760.dp).fillMaxWidth().focusRequester(first).onFocusChanged { inBox = it.hasFocus; if (!it.isFocused) quiet = false else if (quiet) quiet = false else if (!open && settled) { open = true; pressed++ } }.focusProperties { canFocus = settled; if (lines.isNotEmpty()) down = hint }, icon = Icons.search, onClear = { nav.query.setTextAndPlaceCursorAtEnd("") }, onPress = { if (!open) { open = true; pressed++ } }) { make(nav.query.text.toString().trim()) }
+            Field(nav.query, if (here != null) tr("Search {1}", here.name) else if (all) tr("Search every source") else tr("Search {1}", media.label), Modifier.padding(horizontal = edge).widthIn(max = 760.dp).fillMaxWidth().focusRequester(first).onFocusChanged { inBox = it.hasFocus; if (!it.isFocused) quiet = false else if (quiet) quiet = false else if (!open && settled && !mouse) { open = true; pressed++ } }.focusProperties { canFocus = settled; if (lines.isNotEmpty()) down = hint }, icon = Icons.search, onClear = { nav.query.setTextAndPlaceCursorAtEnd("") }, onPress = { if (!open) { open = true; pressed++ } }) { make(nav.query.text.toString().trim()) }
             val list = rememberAheadState()
             val results = finder.results
             val blank = typed.isBlank()
+            // The card lies over what is beneath it, which waits until it goes; on a phone or a television, with nothing typed, it has its own room instead.
+            val over = lines.isNotEmpty() && (!blank || mouse)
             Box(Modifier.weight(1f).fillMaxWidth()) {
-            // With nothing typed the card has its own room; after that it lies over what is found, which waits until it goes.
             Margins(56.dp, 64.dp) { LazyColumn(
-                Modifier.fillMaxSize().padding(top = 4.dp).focusProperties { if (lines.isNotEmpty() && !blank) canFocus = false }.focusProperties { onEnter = { if (lines.isNotEmpty() && !blank) cancelFocusChange() } }.focusGroup().scrollBar(list), list,
-                contentPadding = PaddingValues(top = if (lines.isNotEmpty() && blank) hintsHeight(lines.size, true) + 22.dp else 10.dp, bottom = 110.dp),
+                Modifier.fillMaxSize().padding(top = 4.dp).focusProperties { if (over) canFocus = false }.focusProperties { onEnter = { if (over) cancelFocusChange() } }.focusGroup().scrollBar(list), list,
+                contentPadding = PaddingValues(top = if (lines.isNotEmpty() && !over) hintsHeight(lines.size, true) + 22.dp else 10.dp, bottom = 110.dp),
             ) {
             // Searched in a category, what a source that has both films and anime sends of the other is held aside.
-            val held = if (here != null || all) 0 else results.sumOf { r -> r.pager.items.count { store.prefs.aside(it, r.source, media) } }
-            item(key = " where") { FlowRow(Modifier.padding(start = edge, end = edge, top = 6.dp, bottom = 18.dp), horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                if (media != Media.Music && store.prefs.categories) Chip(media.label, here == null && !all, Modifier.focusRequester(where).focusProperties { if (lines.isNotEmpty()) up = hint }) { nav.searchHere = false; nav.searchAll = false }
-                store.current?.let { Chip(it.name, here != null, Modifier.focusProperties { if (lines.isNotEmpty()) up = hint }) { nav.searchHere = true } }
-                Chip(tr("Everywhere"), here == null && all, if (media == Media.Music || !store.prefs.categories) Modifier.focusRequester(where) else Modifier) { nav.searchHere = false; nav.searchAll = true }
-                if (finder.query.isNotEmpty()) Txt(
-                    if (finder.busy) tr("Searching  {1} of {2}", finder.answered, finder.total) else if (finder.total > 1) if (finder.failed > 0) tr("Searched {1} sources, {2} didn't answer", finder.total, finder.failed) else tr("Searched {1} sources", finder.total) else "",
-                    type.small, Modifier.align(Alignment.CenterVertically).padding(start = 8.dp),
-                )
-                if (held > 0) Chip(if (aside) tr("Hide them again") else tr("Show {1} held aside", held), aside) { aside = !aside }
+            // Explore's filters narrow a source's titles too, by what it says of them (a film or a show, its year): one that says nothing stays, after those that fit.
+            val kind = xf?.kind; val year = xf?.seek?.year
+            // Explore's titles for these words and filters, once it has answered; their names (and anime's other names), as a source would write them.
+            val known = xf?.pager?.takeIf { asksExplore && xf.asked.isNotEmpty() && xf.asked == finder.query }
+            val named = if (deep && known != null) searchNames(known.items) { store.explore.about(it)?.names.orEmpty() } else null
+            fun fits(t: Title) = searchFits(t, kind, year, named)
+            fun said(t: Title) = (kind == null || t.type != null) && (year == null || t.year != null)
+            fun shown(r: Found) = if (aside) r.pager.items else r.pager.items.filter { !(here == null && !all && store.prefs.aside(it, r.source, media)) && fits(it) }.sortedBy { if (said(it)) 0 else 1 }
+            val held = if (exploreOnly) 0 else results.sumOf { r -> r.pager.items.size - shown(r).size }
+            val xp = xf?.pager?.takeIf { asksExplore && here == null && (xf.asked.isNotEmpty() && xf.asked == finder.query || exploreOnly) }
+            item(key = " where") { Column(Modifier.padding(start = edge, end = edge, top = 6.dp, bottom = 18.dp), Arrangement.spacedBy(10.dp)) {
+                // Read on a few pages for names to match: a filter sifts Explore's pages thin.
+                if (deep && known != null && known.more && known.items.size < 60) LaunchedEffect(known, known.items.size) { known.next() }
+                // Where, films or shows, and Explore's filters with those in use (each taken away with a press), in one line that wraps:
+                // a row that scrolls would cut the ring of the chip the focus is on.
+                val (filters, inUse) = if (xf != null) findFilters(store, nav, xf) else null to emptyList()
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    // Where it looks, one pill: every source, the category's, Explore alone, or any one source.
+                    val whereName = if (exploreOnly) tr("Explore only") else here?.name ?: if (all) tr("Everywhere") else media.label
+                    Chip(whereName, false, Modifier.focusRequester(where).focusProperties { if (lines.isNotEmpty()) up = hint }, after = Icons.down) {
+                        opener = where
+                        // The source in use first among them, after Explore only.
+                        val pool = (if (all) store.sources else store.sources.filter { media in store.prefs.mediaOf(it) }).sortedBy { it.id != store.current?.id }
+                        val ways = listOfNotNull<Triple<String, Boolean, () -> Unit>>(
+                            Triple(tr("Everywhere"), !exploreOnly && here == null && all) { nav.searchHere = false; nav.searchExplore = false; nav.searchAll = true },
+                            if (media != Media.Music && store.prefs.categories) Triple(media.label, !exploreOnly && here == null && !all) { nav.searchHere = false; nav.searchExplore = false; nav.searchAll = false } else null,
+                            if (explorable != null) Triple(tr("Explore only"), exploreOnly) { nav.searchHere = false; nav.searchExplore = true } else null,
+                        ) + pool.map { src -> Triple(src.name, here?.id == src.id) { nav.searchHere = true; nav.searchOne = src.id; nav.searchExplore = false } }
+                        val leads = listOfNotNull(SheetLead("", icon = Icons.globe), if (media != Media.Music && store.prefs.categories) SheetLead("", icon = media.icon) else null, if (explorable != null) SheetLead("", icon = Icons.compass) else null) +
+                            pool.map { src -> SheetLead(src.name, store.homeSources.firstOrNull { it.id == src.id }?.iconUrl ?: src.iconUrl, tag = if (src.id == store.current?.id) tr("In use") else null) }
+                        nav.sheet = Sheet(tr("Search where"), null, ways.map { (n, _, go) -> n to go }, ways.indexOfFirst { it.second }, leads = { leads.getOrNull(it) })
+                    }
+                    // Films or shows, where Explore has both.
+                    if (xf != null && xf.what == Exploring.Films) SlidingChoice(listOf(tr("All"), tr("Films"), tr("Shows")), listOf(null, "movie", "tv").indexOf(xf.kind), height = 36.dp) { xf.kind = listOf(null, "movie", "tv")[it] }
+                    if (xf != null) {
+                        Chip(tr("Filters"), xf.seek.any, Modifier.focusRequester(filtersAt), icon = Icons.options) { opener = filtersAt; filters?.invoke() }
+                        // Taken away, the chip goes with the focus in it: Filters has it then, not the box.
+                        for ((name, off) in inUse) key("off-$name") { Chip(name, true, after = Icons.close) { off(); ui.launch { filtersAt.take() } } }
+                    }
+                    if (held > 0) Chip(if (aside) tr("Hide them again") else tr("Show {1} left out by filters", held), aside) { aside = !aside }
+                    if (finder.query.isNotEmpty() && !exploreOnly) Txt(
+                        if (finder.busy) tr("Searching  {1} of {2}", finder.answered, finder.total) else if (finder.total > 1) if (finder.failed > 0) tr("Searched {1} sources, {2} didn't answer", finder.total, finder.failed) else tr("Searched {1} sources", finder.total) else "",
+                        type.small, Modifier.align(Alignment.CenterVertically).padding(start = 8.dp),
+                    )
+                }
             } }
-                // The film series the words name, atop what the sources found ("marvel", "fast and furious").
-                if (finder.query.isNotEmpty() && here == null && (all || media == Media.Films)) item(key = " series") { SeriesFound(finder.query, edge, nav) }
+                // The film series the words name, atop what was found ("marvel", "fast and furious").
+                // Not with a filter it can't answer (a film series has no country, genre or language of its own), nor with Shows chosen.
+                if (finder.query.isNotEmpty() && here == null && !exploreOnly && (all || media == Media.Films) && (!deep || aside) && xf?.kind != "tv") item(key = " series") { SeriesFound(finder.query, edge, nav) }
+                if (exploreOnly && xf != null) {
+                    // Explore alone: all it found, as a page, as Explore's search page has it.
+                    val p = xf.pager
+                    if (xf.failed != null) item(key = " failed") { Txt(xf.failed!!, type.body, Modifier.padding(horizontal = edge), 4) }
+                    else if (p == null) { if (xf.busy) item(key = " busy") { Row(Modifier.padding(horizontal = edge), Arrangement.spacedBy(14.dp)) { repeat(if (wide) 7 else 3) { Bone(Modifier.size(cardW, cardW * 1.5f), 10.dp) } } } }
+                    else if (p.items.isEmpty() && !p.more) item(key = " none") { Txt(tr("Nothing found for “{1}”.", xf.asked), type.body, Modifier.padding(horizontal = edge), 2) }
+                    else {
+                        items(p.items.chunked(columns), key = { " x" + it[0].key }, contentType = { 1 }) { line ->
+                            Row(Modifier.padding(start = edge, end = edge, bottom = 20.dp), Arrangement.spacedBy(14.dp)) {
+                                for (t in line) {
+                                    val id = EXPLORED + t.key
+                                    PosterCard(t, eachW, if (nav.foundOpened == id) Modifier.focusRequester(back) else if (t === p.items[0]) Modifier.focusRequester(found) else Modifier) { store.searched(xf.asked); nav.foundOpened = id; nav.push(Screen.DetailsOf(t)) }
+                                }
+                            }
+                        }
+                        if (p.more) item(key = " more") { LaunchedEffect(p.items.size) { p.next() }; Box(Modifier.fillMaxWidth().padding(20.dp), Alignment.Center) { Busy() } }
+                    }
+                } else {
+                // Explore's titles first: each opens its page, which says which sources have it; See all, Explore's search page with the same words and filters.
+                if (xp != null && xp.items.isNotEmpty() && xf != null) item(key = " explore") {
+                    TitleRow(tr("Explore"), xp.items, cardW, edge, {}, found, back = nav.foundOpened?.removePrefix(EXPLORED)?.let { tr("Explore") + it } to back, pager = xp, whose = if (xf.what.tmdb) "TMDB" else "AniList",
+                        onAll = { xf.query.setTextAndPlaceCursorAtEnd(xf.asked); xf.opened = null; nav.push(xf) }) { store.searched(finder.query); nav.foundOpened = EXPLORED + it.key; nav.push(Screen.DetailsOf(it)) }
+                }
+                val firstHere = xp == null || xp.items.isEmpty()
                 if (here != null && results.size == 1) {
                     // One source: all of it, as a page.
-                    val pager = results[0].pager
-                    items(pager.items.chunked(columns), key = { it[0].url }, contentType = { 1 }) { line ->
+                    val pager = results[0].pager; val mine = shown(results[0])
+                    items(mine.chunked(columns), key = { it[0].url }, contentType = { 1 }) { line ->
                         Row(Modifier.padding(start = edge, end = edge, bottom = 20.dp), Arrangement.spacedBy(14.dp)) {
                             for (t in line) {
                                 val id = results[0].source.id + t.key
-                                PosterCard(t, eachW, if (nav.foundOpened == id) Modifier.focusRequester(back) else if (t === pager.items[0]) Modifier.focusRequester(found) else Modifier) { store.searched(finder.query); nav.foundOpened = id; nav.push(Screen.DetailsOf(t)) }
+                                PosterCard(t, eachW, if (nav.foundOpened == id) Modifier.focusRequester(back) else if (t === mine[0]) Modifier.focusRequester(found) else Modifier) { store.searched(finder.query); nav.foundOpened = id; nav.push(Screen.DetailsOf(t)) }
                             }
                         }
                     }
                     if (pager.more) item(key = " more") { LaunchedEffect(pager.items.size) { pager.next() }; Box(Modifier.fillMaxWidth().padding(20.dp), Alignment.Center) { Busy() } }
                 } else items(results.size, key = { results[it].source.id }, contentType = { 0 }) { i ->
                     val r = results[i]
-                    val mine = if (aside || held == 0) r.pager.items else r.pager.items.filterNot { store.prefs.aside(it, r.source, media) }
+                    val mine = shown(r)
                     if (mine.isEmpty()) return@items
-                    TitleRow(r.source.name, mine, cardW, edge, {}, if (i == 0) found else null, back = nav.foundOpened?.removePrefix(r.source.id)?.let { r.source.name + it } to back, pager = r.pager,
+                    TitleRow(r.source.name, mine, cardW, edge, {}, if (i == 0 && firstHere) found else null, back = nav.foundOpened?.removePrefix(r.source.id)?.let { r.source.name + it } to back, pager = r.pager,
                         onAll = { nav.push(Screen.Listing(r.source.name, "“${finder.query}”", r.pager)) }) { store.searched(finder.query); nav.foundOpened = r.source.id + it.key; nav.push(Screen.DetailsOf(it)) }
                 }
                 if (finder.busy && results.isEmpty()) item(key = " busy") { Row(Modifier.padding(horizontal = edge), Arrangement.spacedBy(14.dp)) { repeat(if (wide) 7 else 3) { Bone(Modifier.size(cardW, cardW * 1.5f), 10.dp) } } }
-                else if (finder.query.isNotEmpty() && results.isEmpty()) item(key = " none") {
+                else if (finder.query.isNotEmpty() && results.isEmpty() && firstHere) item(key = " none") {
                     Txt(if (finder.total == 0) tr("Add a source first, then search.") else if (finder.failed == finder.total) tr("{1} didn't answer. Try again in a moment.", if (here != null) here.name else tr("The sources")) else tr("Nothing found for “{1}”.", finder.query), type.body, Modifier.padding(horizontal = edge), 2)
                 }
+                }
             } }
-            if (lines.isNotEmpty() && !blank) Box(Modifier.fillMaxSize().pointerInput(Unit) { detectTapGestures { close() } })
+            if (over) Box(Modifier.fillMaxSize().pointerInput(Unit) { detectTapGestures { close() } })
             if (lines.isNotEmpty()) HintPanel(
                 lines, hint, where, { if (store.platform.isTv) first.requestFocus() }, Modifier.onFocusChanged { inCard = it.hasFocus }.padding(start = edge, end = edge, top = 10.dp).widthIn(max = 760.dp).fillMaxWidth(), if (blank) ({ store.clearSearches(); first.requestFocus(); Unit }) else null,
                 onFill = { nav.query.setTextAndPlaceCursorAtEnd(it.text); first.requestFocus() }, onRemove = { store.forgetSearch(it.text) },
@@ -1022,7 +1132,7 @@ fun whose(store: Store, l: Stream): List<Pair<String, () -> Unit>> {
 /** A title from a tracker: its page where Explore knows it, else a search of the sources by its name. */
 fun Nav.openListed(store: Store, t: Title) {
     if (t.explored) { push(Screen.DetailsOf(t)); return }
-    stack.clear(); query.setTextAndPlaceCursorAtEnd(t.name); foundOpened = null; searchHere = false; tab = Tab.Search; store.find(t.name, null)
+    stack.clear(); query.setTextAndPlaceCursorAtEnd(t.name); foundOpened = null; searchHere = false; searchExplore = false; tab = Tab.Search; store.find(t.name, null)
 }
 
 /**
@@ -1117,7 +1227,7 @@ fun WatchingScreen(s: Screen.Watching, nav: Nav) {
     val tracked = store.trackers.lists
     val all = remember(store.saved.history, tracked.all, tracked.hidden, s.media, store.prefs.placed) { store.watchingIn(s.media, true) }
     val reading = s.media == Media.Manga || s.media == Media.Novels
-    val cards = store.prefs.cards(store.platform); val posters = reading || cards == WatchCards.Posters && all.firstOrNull()?.let { !Shapes.of(it.first.title) } != false
+    val cards = store.prefs.cards(store.platform); val posters = reading || s.media == Media.Audiobooks || cards == WatchCards.Posters && all.firstOrNull()?.let { !Shapes.of(it.first.title) } != false
     val least = if (posters) cardWidth() else if (wide) 240.dp else 160.dp
     val first = remember { FocusRequester() }; val back = remember { FocusRequester() }
     val grid = rememberAheadGrid()
@@ -1126,7 +1236,7 @@ fun WatchingScreen(s: Screen.Watching, nav: Nav) {
     LaunchedEffect(all.isEmpty()) { if (all.isEmpty()) nav.pop() }
     Column(Modifier.fillMaxSize().ground().clearOfTop().padding(top = 28.dp)) {
         Row(Modifier.fillMaxWidth().padding(end = edge), verticalAlignment = Alignment.CenterVertically) {
-            PageName(if (reading) tr("Keep reading") else tr("Keep watching"), nav, Modifier.weight(1f).padding(start = edge))
+            PageName(keepWord(s.media), nav, Modifier.weight(1f).padding(start = edge))
             if (store.saved.history.isNotEmpty()) Row(Modifier.pressable(16.dp) { nav.clearWatching(store, s.media) }.padding(horizontal = 10.dp, vertical = 6.dp)) { Txt(tr("Clear all"), type.small) }
         }
         Txt(counted(all.size, "title"), type.small, Modifier.padding(start = edge, top = 4.dp, bottom = 8.dp))

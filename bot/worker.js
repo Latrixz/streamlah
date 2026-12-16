@@ -15,10 +15,12 @@
  * STREAMLAH_DISCORD_BUGS (a var) is the bug channel the post points at. Nothing about SkyStream comes here.
  * In Discord, /issues lists that channel's posts not tagged done (discord.js).
  * POST /party, from the app, announces a watch party in the server's watch party channel (party.js).
+ * POST /pack, from the app, keeps a shared set of extensions under a code; GET /pack/<code> is its page (pack.js).
  */
 import { REPO, PAGE, GUIDE, SHORT, esc, latest, latestTag, linkOf, tg, hookSecret, update } from "./telegram.js";
 import { interaction, register } from "./discord.js";
 import { party, page } from "./party.js";
+import { make as makePack, show as showPack } from "./pack.js";
 const CHAT = "@streamlah";
 const ICON = `https://raw.githubusercontent.com/${REPO}/main/brand/icon-1024.png`;
 
@@ -210,6 +212,9 @@ export default {
     if (url.pathname === "/party" && req.method === "POST") { const r = await party(env, req); return json(r.body, r.status); }
     // A party's page, from a shared invite: opens the app in the party.
     if (url.pathname.startsWith("/party/") && req.method === "GET") { const html = page(url.pathname.slice(7)); return html ? new Response(html, { headers: { "content-type": "text/html; charset=utf-8" } }) : new Response("No such party code", { status: 404 }); }
+    // A shared set of extensions: kept from the app, and its page (or what the app reads of it, .json).
+    if (url.pathname === "/pack" && req.method === "POST") { const r = await makePack(env, req); return json(r.body, r.status); }
+    if (url.pathname.startsWith("/pack/") && req.method === "GET") return showPack(env, url.pathname.slice(6));
     // Short links to the newest file for a device, e.g. /tv for the Downloader app on a TV.
     const short = { "/android": "android", "/tv": "tv", "/android32": "tv", "/mac": "mac", "/windows": "windows", "/linux": "linux", "/linux-arm": "linuxArm", "/flatpak": "flatpak", "/flatpak-arm": "flatpakArm", "/iphone": "iphone" }[url.pathname.replace(/\/$/, "")];
     if (short) {

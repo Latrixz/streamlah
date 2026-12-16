@@ -8,6 +8,7 @@ import com.streamlah.engine.engine_ask
 import com.streamlah.engine.engine_listen
 import kotlinx.cinterop.*
 import kotlinx.coroutines.*
+import kotlinx.coroutines.IO
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.json.*
@@ -57,15 +58,28 @@ class IosPlatform(private val scope: CoroutineScope) : Platform {
     init { files.createDirectories(root) }
     override val isTv = false
     override val lowMemory = NSProcessInfo.processInfo.physicalMemory < 2_900_000_000uL
+    // mpv draws on the graphics chip here and reads Anime4K's shaders itself (only while the picture is in sight).
+    override val upscales = true
     // An app has far less of an iPhone's memory than the phone has: ten scrapers at once, each with pages of several MB copied
     // as text, base64 and JSON, took an iPhone 17 Pro Max past it (the owner's, loading 123 scrapers' sources).
     override val scriptsAtOnce = 3
     // The engine's threads (8 MB of stack each, for its interpreter) came to 220 with four sources asked at once beside them.
     override val sourcesAtOnce = 2
     private var mirror = false
-    private fun by(url: String) = if (mirror) mirrored(url) else url
     override fun network(prefs: Prefs) { mirror = prefs.mirror; SecureDns.use(prefs.dns, prefs.dnsUrl) }
     override val hasDns = true
+    override suspend fun knownHere(host: String): Boolean? = withTimeoutOrNull(6_000) {
+        withContext(Dispatchers.IO) {
+            memScoped {
+                val found = alloc<CPointerVar<platform.posix.addrinfo>>()
+                when (platform.posix.getaddrinfo(host, null, null, found.ptr)) {
+                    0 -> { platform.posix.freeaddrinfo(found.value); true }
+                    platform.posix.EAI_NONAME -> false
+                    else -> null
+                }
+            }
+        }
+    }
 
     /** CloudStream extensions' settings, as the engine keeps them; what comes from elsewhere is set through it once started, else goes in before it starts. */
     private val prefFiles by lazy {
@@ -100,23 +114,24 @@ class IosPlatform(private val scope: CoroutineScope) : Platform {
         val o = Json.parseToJsonElement(engine(buildJsonObject { put("id", 1); put("method", "manga"); putJsonObject("params") { put("request", request) } }.toString())).jsonObject
         return (o["result"] ?: o["error"]?.let { e -> buildJsonObject { put("error", (e as? JsonObject)?.get("message") ?: e) } })?.toString()
     }
-    override suspend fun fetch(url: String): String { val g = Net.ask(Net.request(by(url))); if (g.code !in 200..299) throw NetError("HTTP ${g.code}"); return withContext(Dispatchers.Default) { g.text } }
+    override suspend fun fetch(url: String): String { val g = orMirror(url, mirror) { u -> Net.ask(Net.request(u)).also { if (it.code !in 200..299) throw NetError("HTTP ${it.code}") } }; return withContext(Dispatchers.Default) { g.text } }
     override suspend fun clockOff(url: String): Long? = runCatching {
-        val g = Net.ask(Net.request(by(url), method = "HEAD", seconds = 10.0))
+        val g = orMirror(url, mirror) { u -> Net.ask(Net.request(u, method = "HEAD", seconds = 10.0)) }
         val f = NSDateFormatter().apply { locale = NSLocale("en_US_POSIX"); dateFormat = "EEE, dd MMM yyyy HH:mm:ss zzz" }
         g.header("date")?.let { f.dateFromString(it) }?.let { now() - (it.timeIntervalSince1970 * 1000).toLong() }
     }.getOrNull()
     override suspend fun follow(url: String): Pair<String, String> {
         var at = url
         repeat(8) {
-            val g = Net.ask(Net.request(by(at), mapOf("User-Agent" to AGENT), seconds = 12.0), follow = false)
-            if (g.code !in 300..399) { if (g.code !in 200..299) throw NetError("HTTP ${g.code}"); return at to g.text }
-            at = g.header("location")?.let { NSURL.URLWithString(it, relativeToURL = NSURL.URLWithString(by(at)))?.absoluteString } ?: throw NetError("HTTP ${g.code}")
+            var asked = at
+            val g = orMirror(at, mirror) { u -> asked = u; Net.ask(Net.request(u, mapOf("User-Agent" to AGENT), seconds = 12.0), follow = false).also { if (it.code !in 200..399) throw NetError("HTTP ${it.code}") } }
+            if (g.code !in 300..399) return at to g.text
+            at = g.header("location")?.let { NSURL.URLWithString(it, relativeToURL = NSURL.URLWithString(asked))?.absoluteString } ?: throw NetError("HTTP ${g.code}")
         }
         throw NetError("HTTP 310")
     }
     override suspend fun download(url: String, name: String): String {
-        val g = Net.ask(Net.request(by(url), seconds = 60.0)); if (g.code !in 200..299) throw NetError("HTTP ${g.code}")
+        val g = orMirror(url, mirror) { u -> Net.ask(Net.request(u, seconds = 60.0)).also { if (it.code !in 200..299) throw NetError("HTTP ${it.code}") } }
         return withContext(Dispatchers.Default) { val f = root / "plugins" / name; files.createDirectories(f.parent!!); files.write(f) { write(g.data.toBytes()) }; f.toString() }
     }
     override suspend fun delete(path: String) { withContext(Dispatchers.Default) { files.delete(hereNow(path).toPath(), mustExist = false) } }
@@ -143,8 +158,8 @@ class IosPlatform(private val scope: CoroutineScope) : Platform {
     override suspend fun pageGrey(path: String) = withContext(Dispatchers.Default) {
         runCatching { fileBytes(path)?.let { raw -> (pagePixels(raw) ?: readPicture(raw, null, null))?.let(::greyOf) } }.getOrNull()
     }
-    override suspend fun pageWords(path: String, lang: String?) = IosPageWords.words(path, lang)
-    override suspend fun letterPage(path: String, out: String, words: List<PageWords>, said: List<String>) = IosPageWords.letter(path, out, words, said)
+    override suspend fun pageWords(path: String, lang: String?, rows: IntRange?) = IosPageWords.words(path, lang, rows)
+    override suspend fun pageGrounds(path: String, words: List<PageWords>) = IosPageWords.grounds(path, words)
     override fun dataPath(name: String): String = (root / name).toString()
     override suspend fun read(name: String) = withContext(Dispatchers.Default) { (root / name).takeIf { files.exists(it) }?.let { p -> files.read(p) { readUtf8() } } }
     private val writing = Mutex()
@@ -206,6 +221,9 @@ class IosPlatform(private val scope: CoroutineScope) : Platform {
     override val checks: List<Check> get() = browsing.waiting
     override suspend fun openCheck(check: Check) = browsing.show(check)
     override suspend fun visit(url: String, agent: String?) = browsing.visit(url, agent)
+    override val runsAidoku get() = true
+    override fun aidokuWorld(keep: (Map<String, String>) -> Unit) = iosAidokuWorld(scripts.newWorld(), keep, scripts.clearance)
+    override suspend fun runPage(o: kotlinx.serialization.json.JsonObject) = browsing.run(o)
     override fun personWaits(on: Boolean) = browsing.personWaits(on)
     override suspend fun sendLong(url: String, headers: Map<String, String>, body: String): Answer { val g = Net.ask(Net.request(url, headers, "POST", body.encodeToByteArray(), 120.0)); return Answer(g.code, g.data.toBytes()) }
     override suspend fun send(url: String, headers: Map<String, String>, body: String?, method: String?): Answer { val g = Net.ask(Net.request(url, headers, method, body?.encodeToByteArray())); return Answer(g.code, g.data.toBytes()) }
@@ -499,9 +517,9 @@ class IosPlatform(private val scope: CoroutineScope) : Platform {
         }.getOrNull()
     }
     override suspend fun fileHead(path: String, most: Int) = withContext(Dispatchers.Default) { runCatching { files.read(hereNow(path).toPath()) { val b = okio.Buffer(); while (b.size < most) { if (read(b, minOf(65_536L, most - b.size)) < 0) break }; b.readByteArray() } }.getOrNull() }
-    override suspend fun save(stream: Stream, dir: String, name: String, most: Int, wants: (String, String) -> Boolean, told: (Long, Long, Float) -> Unit): String {
+    override suspend fun save(stream: Stream, dir: String, name: String, most: Int, parts: Int, wants: (String, String) -> Boolean, told: (Long, Long, Float) -> Unit): String {
         val h = requestHeaders(stream.headers, emptyMap(), AGENT)
-        return saver.save(relay(stream.url, h, stream.url) ?: stream.url, stream.type == "M3U8", h, hereNow(dir).toPath(), name, most, 4, wants, told).toString()
+        return saver.save(relay(stream.url, h, stream.url) ?: stream.url, stream.type == "M3U8", h, hereNow(dir).toPath(), name, most, parts, wants, told).toString()
     }
     override suspend fun saveText(text: Subtitle, of: Stream, path: String): Boolean {
         val ways = subtitleHeaders(text.headers, of.headers, emptyList())

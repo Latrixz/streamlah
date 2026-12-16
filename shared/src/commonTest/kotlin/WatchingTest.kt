@@ -36,5 +36,14 @@ class WatchingTest {
         assertNull(settle(p(e(1, 2)), d(all, "Completed")))
         assertEquals(listOf("d0-1null"), queue(listOf(e(1, 0)), e(1, 0)).map { it.data })
     }
+    // Opened from Keep watching with its episode alone: found among the title's episodes, so there is a next one.
+    @Test fun resumedFindsItsPlace() {
+        val all = (1..5).map { e(it) }
+        assertEquals("d1-3null", placeOf(all, e(3))!!.data)
+        assertEquals("d1-3null", placeOf(all, Episode("Ep 3", 1, 3, "a link that changed", null, null, null))!!.data)
+        assertEquals("d1-3null", placeOf(all, Episode("Ep 3", null, null, "a link that changed", null, null, null))!!.data)
+        assertNull(placeOf(all + Episode("Ep 3", 2, null, "x", null, null, null), Episode("Ep 3", null, null, "gone", null, null, null)))
+        assertNull(placeOf(all, Episode(null, null, null, "gone", null, null, null)))
+    }
     @Test fun places() { assertEquals("S2 E13", place(2, 13)); assertEquals("E13", place(null, 13)); assertNull(place(1, null)) }
 }

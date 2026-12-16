@@ -44,7 +44,7 @@ fun SourceSettingsScreen(s: Screen.SourceSettings, nav: Nav) {
         }
         // An extension with a source for each language has settings for each.
         if (i.sources.size > 1) Margins(edge, edge) { LazyRow(Modifier.padding(vertical = 6.dp).focusGroup(), contentPadding = PaddingValues(horizontal = edge), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            items(i.sources, key = { it.id }) { x -> Chip(x.name, x.id == source.id) { s.source = x.id } }
+            items(i.sources.distinctBy { it.id }, key = { it.id }) { x -> Chip(x.name, x.id == source.id) { s.source = x.id } }
         } }
         val all = settings
         when {

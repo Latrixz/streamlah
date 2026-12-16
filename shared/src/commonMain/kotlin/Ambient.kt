@@ -26,6 +26,18 @@ import kotlinx.coroutines.withContext
  *  DramaBox's (as DramaExpress gives them) failed at 3840, its server taking too long to make one that big. */
 fun smallerPicture(url: String): String? = pictureWidth.find(url)?.takeIf { it.groupValues[1].toInt() > 1080 }?.let { url.replaceRange(it.range, "@w=1080") }
 private val pictureWidth = Regex("@w=(\\d{4,})(?=$|[&,_?])")
+/**
+ * The whole picture a site's small copy was made from, where its address says how: WordPress's "cover-175x238.jpg" (manga sites
+ * built on Madara give those as covers, blurred on any screen), Jetpack's "…jpg?resize=165,225" (asked at 720 wide). Tried first,
+ * the small one where it isn't there. Not a GIF's: those are moving, and many megabytes whole.
+ */
+fun wholePicture(url: String): String? {
+    jetpackSize.find(url)?.takeIf { url.contains(".wp.com/") }?.let { m -> return url.replaceRange(m.groups[1]!!.range, "w=720") }
+    return wpSize.find(url)?.takeIf { it.groupValues[1].toInt() <= 500 }?.let { url.removeRange(it.range) }
+}
+private val wpSize = Regex("-(\\d{2,4})x\\d{2,4}(?=\\.(?:jpe?g|png|webp|avif)(?:$|\\?))", RegexOption.IGNORE_CASE)
+private val jetpackSize = Regex("[?&]((?:resize|fit)=\\d+(?:,|%2C)\\d+)", RegexOption.IGNORE_CASE)
+
 object SmallerPictureMapper : coil3.map.Mapper<String, String> { override fun map(data: String, options: coil3.request.Options): String? = smallerPicture(data) }
 
 fun ImageRequest.Builder.poster(t: Title, url: String? = t.poster) = apply {
@@ -94,7 +106,7 @@ fun sharper(url: String, wide: Int): String? {
     val big = if (wide > 1400) "original" else "w1280"
     tmdbSize.find(url)?.let { m -> return if (m.groupValues[1] == big) null else url.replaceRange(m.groups[1]!!.range, big) }
     metahubEpisode.find(url)?.let { m -> return if (m.groupValues[1] == big) null else url.replaceRange(m.groups[1]!!.range, big) }
-    return null
+    return wholePicture(url)
 }
 private val tmdbSize = Regex("image\\.tmdb\\.org/t/p/(w\\d+|original)/")
 private val metahubEpisode = Regex("episodes\\.metahub\\.space/.+/(w\\d+|original)\\.jpg$")

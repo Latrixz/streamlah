@@ -136,6 +136,8 @@ val exploreCountries = linkedMapOf(
     "KR" to "South Korea", "JP" to "Japan", "CN" to "China", "TW" to "Taiwan", "HK" to "Hong Kong", "TH" to "Thailand", "PH" to "Philippines", "MY" to "Malaysia", "SG" to "Singapore", "ID" to "Indonesia", "VN" to "Vietnam", "IN" to "India",
     "US" to "United States", "GB" to "United Kingdom", "CA" to "Canada", "AU" to "Australia", "ES" to "Spain", "FR" to "France", "DE" to "Germany", "IT" to "Italy", "TR" to "Turkey", "MX" to "Mexico", "BR" to "Brazil",
 )
+/** One of [exploreCountries] as a filter shows it: its flag, then its name in the app's language. */
+fun countryShown(code: String) = (flagOf(code) + " " + tr(exploreCountries.getValue(code))).trim()
 /** What a story is about: TMDB's keywords (people tag titles with them), any of a topic's. Kept to the ones that bring many and few strays. */
 const val SHORT_DRAMAS = "Short dramas"
 /** The genres shows have on TMDB: the ones Shorts chooses from. */
@@ -236,6 +238,31 @@ class Explore(private val platform: Platform, private val scope: CoroutineScope,
             val names = listOfNotNull(m.o("title")?.s("romaji"), m.o("title")?.s("english"), m.o("title")?.s("native")) + (m["synonyms"] as? JsonArray).orEmpty().mapNotNull { (it as? JsonPrimitive)?.contentOrNull }
             names.any { it.lowercase().filter { c -> c.isLetterOrDigit() } == plain } && (year == null || m.i("seasonYear") == null || kotlin.math.abs(m.i("seasonYear")!! - year) <= 1)
         }?.i("id")
+    }
+    /** Wide pictures found for titles whose sources give none, by title; null where TMDB had none that was surely it. */
+    private val backdrops = HashMap<String, String?>()
+    /** A title's wide picture found before, by its name, at once: null where it wasn't looked for or there is none. */
+    fun backdropKnown(t: Title): String? = backdrops[t.key]
+    /**
+     * A wide picture from TMDB for [t], whose source gives none (Spotlight's top, a title's page): by its IMDb id where the source
+     * says it, else by its name and year, only where TMDB has the very name and a year within one of it. Null without a key.
+     */
+    suspend fun backdropFor(t: Title, d: Details?): String? {
+        if (!hasKey || t.read || t.type == "Live" || t.name.isBlank()) return null
+        val imdb = d?.ids?.get("imdb")?.takeIf { it.startsWith("tt") }
+        // Kept by its IMDb id where that is known, else by the title: asked by its name before its details came, by its id after.
+        val kept = imdb ?: t.key
+        if (kept in backdrops) return backdrops[kept]
+        val size = if (platform.lowMemory) "w780" else "w1280"
+        val path = if (imdb != null) tmdb("/find/$imdb", "external_source" to "imdb_id").let { o -> (o.all("movie_results") + o.all("tv_results")).firstNotNullOfOrNull { it.s("backdrop_path") } }
+        else {
+            val plain = t.name.replace("&", "and").lowercase().filter { it.isLetterOrDigit() }
+            fun same(o: JsonObject) = listOf(o.s("title") ?: o.s("name"), o.s("original_title") ?: o.s("original_name")).any { it.orEmpty().replace("&", "and").lowercase().filter { c -> c.isLetterOrDigit() } == plain }
+            fun near(o: JsonObject) = t.year == null || (o.s("release_date") ?: o.s("first_air_date"))?.take(4)?.toIntOrNull()?.let { kotlin.math.abs(it - t.year) <= 1 } ?: false
+            val kinds = when { t.isFilm -> listOf("movie"); t.type == null -> listOf("tv", "movie"); else -> listOf("tv") }
+            kinds.firstNotNullOfOrNull { k -> tmdb("/search/$k", "query" to t.name, "language" to "en-US").all("results").firstOrNull { same(it) && near(it) }?.s("backdrop_path") }
+        }
+        return path?.let { ART + size + it }.also { backdrops[kept] = it }
     }
     /** What a file's name is on TMDB: the best of its search, near the year where one is known. Null without a key or a match. */
     suspend fun lookUp(name: String, year: Int?, show: Boolean): TmdbHit? {
@@ -913,6 +940,17 @@ class Explore(private val platform: Platform, private val scope: CoroutineScope,
     }
 }
 
+/**
+ * Whether [s] is asked for [t] by Explore: a manga in the manga extensions, a novel in the novels', live TV never. An anime
+ * (AniList's) in those of anime and in those of films and shows too, as many of these have anime and say only "Movie, TvSeries"
+ * (Eclipsia's AniList); a film or show from TMDB not in those of anime alone.
+ */
+fun seeks(t: Title, s: Source): Boolean {
+    val k = kindsOf(s); val novel = t.type == NovelParts.KIND; val manga = t.read && !novel; val anime = !t.read && t.source == ANILIST
+    return if (novel) s.novel || "Novels" in k else if (manga) "Manga" in k || s.manga != null && !s.anime
+    else !(s.manga != null && !s.anime) && !s.novel && "Manga" !in k && "Novels" !in k && (k.isEmpty() || k.any { it != "Live" && (anime || it != "Anime") })
+}
+
 /** Which sources have a title: asked a few at a time, and taken up again where it was left. */
 class Seeker(private val store: Store, val title: Title) {
     var found by mutableStateOf<List<Pair<Source, Title>>>(emptyList()); private set
@@ -920,10 +958,10 @@ class Seeker(private val store: Store, val title: Title) {
     private val asked = HashSet<String>()
     val done get() = left == 0
     suspend fun run(names: List<String>, year: Int?) = coroutineScope {
-        val film = title.isFilm; val novel = title.type == NovelParts.KIND; val manga = title.read && !novel; val anime = !title.read && title.source == ANILIST
+        val film = title.isFilm; val anime = !title.read && title.source == ANILIST
         val at = store.order()
-        // Anime is looked for in what has it, manga in the manga extensions.
-        val all = store.sources.filter { it.hasMainPage || it.addon == null }.filter { s -> val k = kindsOf(s); if (novel) s.novel || "Novels" in k else if (manga) "Manga" in k || s.manga != null && !s.anime else !(s.manga != null && !s.anime) && !s.novel && "Manga" !in k && "Novels" !in k && (k.isEmpty() || if (anime) "Anime" in k else k.any { it != "Live" && it != "Anime" }) }.sortedBy { at[it.id] ?: 999 }
+        // An anime: those of anime asked first, the rest after them.
+        val all = store.sources.filter { (it.hasMainPage || it.addon == null) && seeks(title, it) }.sortedWith(compareBy({ if (anime && "Anime" !in kindsOf(it)) 1 else 0 }, { at[it.id] ?: 999 }))
         left = all.count { it.id !in asked }
         val foreignOnes = names.filter { foreign(it) }; val plain = names.filter { !foreign(it) }
         val room = Semaphore(if (store.platform.lowMemory) 2 else 5)

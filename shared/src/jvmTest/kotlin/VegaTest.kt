@@ -14,6 +14,7 @@ class VegaTest {
     private val plugins = VegaPlugins(platform) { k, p -> kept[k] = p }
 
     private val manifest = """[
+        {"type":"source","name":"Zenda-Cross","disabled":true},
         {"display_name":"VMovies","value":"vega","version":"2.52","icon":"https://i/vega.png","type":"india","disabled":false,"hasSettings":true},
         {"display_name":"HiAnime","value":"hiAnime","version":"1.0","icon":"https://i/h.png","type":"anime","disabled":true},
         {"display_name":"Bad","value":"../x","version":"1.0","icon":"","type":"global"},

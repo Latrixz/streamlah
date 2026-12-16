@@ -19,6 +19,7 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import kotlinx.serialization.Serializable
@@ -35,6 +36,8 @@ import kotlinx.serialization.Serializable
     val left: List<String> = emptyList(),
     /** What the person means to watch of it: episodes a week, a day to finish by ([Goal]). */
     val goal: Goal? = null,
+    /** Its titles kept out of the library's All and its categories (as Mihon hides a category): seen only in it. */
+    val hidden: Boolean = false,
 ) {
     val label get() = name.ifBlank { tr("New collection") }
     /** Its titles as Up next has them: the person's order, then the rest as they were saved, a new one last. */
@@ -144,36 +147,109 @@ fun myNext(titles: List<Title>, order: List<String>, progress: (Title) -> Progre
 
 /** Beside the page, or up from the bottom of a phone; Back closes it. */
 @Composable
-private fun BoxScope.Panel(close: () -> Unit, slide: Modifier, here: Boolean, content: @Composable ColumnScope.() -> Unit) {
+internal fun BoxScope.Panel(close: () -> Unit, slide: Modifier, here: Boolean, content: @Composable ColumnScope.() -> Unit) {
     LocalStore.current.platform.BackHandler(here, close)
     Drawer(close, slide, 360.dp, .85f, fit = true, modifier = Modifier.padding(bottom = 24.dp), arrangement = Arrangement.spacedBy(10.dp, Alignment.CenterVertically), content = content)
 }
 
-/** Where a title goes: My list, the person's own collections, or a new one. Each line is in or out at once. */
+/**
+ * Where a title goes: My list, the person's own collections, or a new one. Ticks are kept here until Done, as a person found it saved
+ * when they only looked: Done saves them, Back or closing it otherwise leaves the Library as it was.
+ */
 @Composable
 fun BoxScope.SaveToPanel(t: Title, nav: Nav, slide: Modifier) {
     val store = LocalStore.current; val type = LocalType.current
     fun close() { if (nav.saveTo == t) { nav.saveTo = null; nav.closedSheet++ } }
     val first = remember { FocusRequester() }
-    // One press saves, as My list always did: where it goes by itself is ticked, and can be unticked for a collection alone.
-    LaunchedEffect(Unit) { if (!store.kept(t)) store.toggleSaved(t); first.take() }
+    // Where it goes by itself is ticked, and can be unticked for a collection alone.
+    // Saved already (this one, the same title from another source, or on a tracker's list), it says where, and ticks nothing unasked.
+    val had = remember { store.savedWhere(t) }
+    var mine by remember { mutableStateOf(store.isSaved(t) || !had.any) }
+    val ticked = remember { mutableStateMapOf<String, Boolean>() }
+    fun inIt(c: OwnList) = ticked[c.id] ?: c.items.any { it.key == t.key }
+    // New collections named here: made at Done, those still ticked.
+    val named = remember { mutableStateListOf<Pair<String, Boolean>>() }
+    LaunchedEffect(Unit) { first.take() }
+    val where = remember(t.key, store.savedMarks, store.trackers.lists.all) { store.savedWhere(t) }
     val name = remember { TextFieldState() }
-    fun create() { val n = name.text.toString().trim(); if (n.isNotEmpty()) { store.newCollection(n, t); name.clearText() } }
+    fun create() { val n = name.text.toString().trim(); if (n.isNotEmpty()) { named += n to true; name.clearText() } }
+    fun done() {
+        create()
+        if (mine != store.isSaved(t)) store.toggleSaved(t)
+        for (c in store.saved.collections) ticked[c.id]?.let { on -> if (on != c.items.any { it.key == t.key }) store.toggleIn(c.id, t) }
+        for ((n, on) in named) if (on) store.newCollection(n, t)
+        close()
+    }
     Panel(::close, slide, nav.saveTo == t) {
         Txt(tr("Save to"), type.title, Modifier.padding(horizontal = 24.dp))
+        if (had.any) AlreadySaved(had, Modifier.padding(horizontal = 24.dp))
         Margins(60.dp, 60.dp) { val barred = androidx.compose.foundation.lazy.rememberLazyListState(); LazyColumn(Modifier.weight(1f, fill = false).fillMaxWidth().scrollBar(barred), barred, contentPadding = PaddingValues(24.dp, 6.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             // My list goes by its category by itself, named and counted as the Library's chip of it is (Movies & Dramas, Anime, Manga).
+            // Counted as it will be when Done is pressed.
             val media = store.prefs.mediaOfTitleAlways(t, store.source(t.source))
-            val inIt = store.saved.library.count { store.opensHere(it) && store.prefs.mediaOfTitleAlways(it, store.source(it.source)) == media }
-            item(key = " mine") { Choice(media.label, inIt, store.isSaved(t), Modifier.focusRequester(first), tr("Automatic")) { store.toggleSaved(t) } }
-            items(store.saved.collections, key = { it.id }) { c -> Choice(c.label, c.items.size, c.items.any { it.key == t.key }) { store.toggleIn(c.id, t) } }
+            val count = store.saved.library.count { it.key != t.key && store.opensHere(it) && store.prefs.mediaOfTitleAlways(it, store.source(it.source)) == media } + (if (mine) 1 else 0)
+            item(key = " mine") { Choice(media.label, count, mine, Modifier.focusRequester(first), tr("Automatic")) { mine = !mine } }
+            items(store.saved.collections, key = { it.id }) { c -> val on = inIt(c)
+                Choice(c.label, c.items.count { it.key != t.key } + (if (on) 1 else 0), on) { ticked[c.id] = !on } }
+            items(named.size, key = { " new $it" }) { i -> val (n, on) = named[i]; Choice(n, if (on) 1 else 0, on) { named[i] = n to !on } }
+            // Where it is on the person's trackers: pressed, the lists it can go to there, and off.
+            if (where.tracked.isNotEmpty()) item(key = " trackers") { Txt(tr("On your trackers"), type.small.copy(fontWeight = FontWeight.Bold), Modifier.padding(top = 10.dp, bottom = 2.dp)) }
+            items(where.tracked, key = { " " + it.first.id }) { (tk, x) ->
+                Row(Modifier.fillMaxWidth().pressable(14.dp) { if (x.ref != null) { close(); nav.trackedSheet(store, tk, x) } }.background(Ink.line, RoundedCornerShape(14.dp)).padding(16.dp), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
+                    TrackerLogo(tk, 20.dp)
+                    Column(Modifier.weight(1f)) { Txt(tk.label, type.label, maxLines = 1); Txt(x.shelf.label(x.manga), type.small, Modifier.padding(top = 2.dp), 1) }
+                    if (x.ref != null) Txt(tr("Change"), type.small.copy(color = Ink.pandan, fontWeight = FontWeight.Bold), maxLines = 1)
+                }
+            }
         } }
         Row(Modifier.padding(horizontal = 24.dp), Arrangement.spacedBy(10.dp), Alignment.CenterVertically) {
             Field(name, tr("New collection"), Modifier.weight(1f), ImeAction.Done, ground = Ink.line) { create() }
             Button("", Icons.plus, Look.Primary) { create() }
         }
         // A name typed and left: Done makes that collection too, rather than letting it go.
-        Button(tr("Done"), null, Look.Primary, Modifier.padding(horizontal = 24.dp).fillMaxWidth()) { create(); close() }
+        Button(tr("Done"), null, Look.Primary, Modifier.padding(horizontal = 24.dp).fillMaxWidth()) { done() }
+    }
+}
+
+/** Saying where a title opened in Save to is saved already: so the same one isn't saved twice from another source. */
+@Composable
+private fun AlreadySaved(w: SavedWhere, modifier: Modifier) {
+    val store = LocalStore.current; val type = LocalType.current
+    val shape = RoundedCornerShape(14.dp)
+    val from = w.from?.let { store.source(it.source)?.name }
+    Column(modifier.fillMaxWidth().background(Ink.pandan.copy(alpha = .14f), shape).border(1.dp, Ink.pandan.copy(alpha = .45f), shape).padding(horizontal = 14.dp, vertical = 12.dp), Arrangement.spacedBy(3.dp)) {
+        Txt(if (from != null) tr("Already saved from {1}", from) else tr("Already saved"), type.label, maxLines = 2)
+        Txt(savedPlaces(w).joinToString("  ·  "), type.small, maxLines = 3)
+    }
+}
+
+/** The names of where [w] is: My list, each collection, each tracker's list. */
+fun savedPlaces(w: SavedWhere): List<String> = listOfNotNull(tr("My list").takeIf { w.mine != null }) + w.collections.map { it.first.label } +
+    w.tracked.map { (tk, x) -> tr("{1} on {2}", x.shelf.label(x.manga), tk.label) }
+
+/** Where a title is saved, under the buttons on its page: My list, each collection, each tracker's list. Pressed, Save to, or that tracker's lists. */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun SavedPlaces(w: SavedWhere, nav: Nav, modifier: Modifier) {
+    if (!w.any) return
+    val store = LocalStore.current; val type = LocalType.current
+    Column(modifier, Arrangement.spacedBy(8.dp)) {
+        w.from?.let { f -> store.source(f.source)?.name }?.let { Txt(tr("Saved from {1}", it), type.small, maxLines = 1) }
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            val save = { nav.saveTo = w.of }
+            if (w.mine != null) Place(tr("My list"), null, save)
+            for ((c, _) in w.collections) Place(c.label, null, save)
+            for ((tk, x) in w.tracked) Place(tr("{1} on {2}", x.shelf.label(x.manga), tk.label), tk) { if (x.ref != null) nav.trackedSheet(store, tk, x) else save() }
+        }
+    }
+}
+
+@Composable
+private fun Place(name: String, tracker: Tracker?, onClick: () -> Unit) {
+    val type = LocalType.current; val shape = RoundedCornerShape(14.dp)
+    Row(Modifier.pressable(14.dp, onClick = onClick).background(Ink.raised, shape).border(1.dp, Ink.line, shape).padding(horizontal = 11.dp, vertical = 6.dp), Arrangement.spacedBy(7.dp), Alignment.CenterVertically) {
+        if (tracker != null) TrackerLogo(tracker, 14.dp) else Box(Modifier.size(8.dp).background(Ink.pandan, androidx.compose.foundation.shape.CircleShape))
+        Txt(name, type.small.copy(color = Ink.ivory, fontWeight = FontWeight.SemiBold), maxLines = 1)
     }
 }
 

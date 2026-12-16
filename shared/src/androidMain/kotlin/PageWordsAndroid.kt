@@ -3,15 +3,8 @@ package com.streamlah
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.BitmapRegionDecoder
-import android.graphics.Canvas
 import android.graphics.Color
-import android.graphics.Paint
 import android.graphics.Rect
-import android.graphics.RectF
-import android.graphics.Typeface
-import android.text.Layout
-import android.text.StaticLayout
-import android.text.TextPaint
 import com.google.mlkit.vision.common.InputImage
 import com.google.mlkit.vision.text.Text
 import com.google.mlkit.vision.text.TextRecognition
@@ -21,12 +14,10 @@ import com.google.mlkit.vision.text.japanese.JapaneseTextRecognizerOptions
 import com.google.mlkit.vision.text.korean.KoreanTextRecognizerOptions
 import com.google.mlkit.vision.text.latin.TextRecognizerOptions
 import kotlinx.coroutines.suspendCancellableCoroutine
-import java.io.File
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 import kotlin.math.max
 import kotlin.math.min
-import kotlin.math.roundToInt
 
 /**
  * Words read off a manga's pages with Google's ML Kit, on the phone (its models inside the app: nothing is sent), and
@@ -80,10 +71,11 @@ internal object PageWordsAndroid {
 
     /**
      * A tall webtoon's slice is read a piece at a time (each no taller than one and a half widths, overlapping), so its
-     * words aren't shrunk to nothing; a block found twice where the pieces overlap is kept once.
+     * words aren't shrunk to nothing; a block found twice where the pieces overlap is kept once. Only [rows] where given:
+     * a band of a long page ([readBands]).
      */
     @Suppress("DEPRECATION")
-    suspend fun words(path: String, lang: String?): List<PageWords>? {
+    suspend fun words(path: String, lang: String?, rows: IntRange? = null): List<PageWords>? {
         val d = runCatching { BitmapRegionDecoder.newInstance(path, false) }.getOrNull() ?: return null
         try {
             val w = d.width; val h = d.height
@@ -91,9 +83,10 @@ internal object PageWordsAndroid {
             val step = max(1200, (w * 1.5f).toInt()); val overlap = min(step / 4, 400)
             val reader = reader(lang)
             val out = ArrayList<PageWords>()
-            var top = 0
-            while (top < h) {
-                val bottom = min(h, top + step)
+            val end = min(h, rows?.let { it.last + 1 } ?: h)
+            var top = rows?.first?.coerceIn(0, h) ?: 0
+            while (top < end) {
+                val bottom = min(end, top + step)
                 val piece = d.decodeRegion(Rect(0, top, w, bottom), BitmapFactory.Options()) ?: return null
                 val text = try { reader.read(piece) } finally { piece.recycle() }
                 for (b in text.textBlocks) {
@@ -106,11 +99,11 @@ internal object PageWordsAndroid {
                     if (out.any { cx in it.x..(it.x + it.w) && cy in it.y..(it.y + it.h) }) continue
                     out += PageWords(x, y, r.width(), r.height(), said, lines.size.coerceAtLeast(1))
                 }
-                if (bottom >= h) break
+                if (bottom >= end) break
                 top = bottom - overlap
             }
             return out
-        } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (_: Throwable) { return null }
+        } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (t: Throwable) { AndroidCrashes.note("translate: the page's words couldn't be read: $t"); return null }
         finally { d.recycle() }
     }
 
@@ -145,49 +138,21 @@ internal object PageWordsAndroid {
         } finally { b.recycle() }
     }.getOrNull()
 
-    fun letter(path: String, out: String, words: List<PageWords>, said: List<String>): Boolean = runCatching {
-        val o = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        BitmapFactory.decodeFile(path, o)
-        // Too large to hold whole (some 100 MB): left as it is.
-        if (o.outWidth <= 0 || o.outHeight <= 0 || o.outWidth.toLong() * o.outHeight * 4 > 120_000_000L) return false
-        val b = BitmapFactory.decodeFile(path, BitmapFactory.Options().apply { inMutable = true; inPreferredConfig = Bitmap.Config.ARGB_8888 }) ?: return false
-        val c = Canvas(b)
-        val fill = Paint(Paint.ANTI_ALIAS_FLAG)
-        val ink = TextPaint(Paint.ANTI_ALIAS_FLAG).apply { typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD) }
-        for ((i, wd) in words.withIndex()) {
-            val text = said.getOrNull(i)?.takeIf { it.isNotBlank() } ?: continue
-            val r = Rect(wd.x, wd.y, wd.x + wd.w, wd.y + wd.h)
-            val ground = groundAround(b, r)
-            // Room for it: the words' own, a little more; tall and narrow (written down the page), wider.
-            val line = wd.h.toFloat() / wd.lines
-            val pad = line * .25f
-            var room = RectF(r.left - pad, r.top - pad, r.right + pad, r.bottom + pad)
-            if (room.height() > room.width() * 2f) { val more = (min(room.height() * .5f, room.width() * 3f) - room.width()) / 2f; room = RectF(room.left - more, room.top, room.right + more, room.bottom) }
-            room.intersect(0f, 0f, b.width.toFloat(), b.height.toFloat())
-            fill.color = ground
-            c.drawRoundRect(room, pad, pad, fill)
-            val light = Color.red(ground) * .3f + Color.green(ground) * .59f + Color.blue(ground) * .11f > 140
-            ink.color = if (light) Color.BLACK else Color.WHITE
-            // The largest size it fits at, from a little under the original's line down.
-            val width = max(8, room.width().roundToInt())
-            var size = max(10f, line * .85f)
-            var layout: StaticLayout
-            while (true) {
-                ink.textSize = size
-                layout = StaticLayout.Builder.obtain(text, 0, text.length, ink, width).setAlignment(Layout.Alignment.ALIGN_CENTER).setLineSpacing(0f, 1f).setIncludePad(false).build()
-                // Its longest word whole on a line, not cut in two: smaller rather than "glutto-nous".
-                val longest = text.split(' ').maxOf { Layout.getDesiredWidth(it, ink) }
-                if (layout.height <= room.height() && longest <= width || size <= 10f) break
-                size = max(10f, size * .9f)
-            }
-            c.save()
-            c.translate(room.left, room.top + (room.height() - layout.height) / 2f)
-            layout.draw(c)
-            c.restore()
-        }
-        val f = File(out); val part = File("$out.part")
-        part.outputStream().use { b.compress(Bitmap.CompressFormat.JPEG, 90, it) }
-        b.recycle()
-        part.renameTo(f)
-    }.getOrDefault(false)
+    /**
+     * The colour around each of [words] ([groundAround]): what the translation is drawn over in. Only the rows they are in
+     * are read, at half size, so a long page's band doesn't hold the whole page.
+     */
+    @Suppress("DEPRECATION")
+    fun grounds(path: String, words: List<PageWords>): List<Int>? = runCatching {
+        if (words.isEmpty()) return emptyList()
+        val d = BitmapRegionDecoder.newInstance(path, false) ?: return null
+        try {
+            val pad = 64
+            val top = max(0, words.minOf { it.y } - pad); val bottom = min(d.height, words.maxOf { it.y + it.h } + pad)
+            val b = d.decodeRegion(Rect(0, top, d.width, bottom), BitmapFactory.Options().apply { inSampleSize = 2; inPreferredConfig = Bitmap.Config.RGB_565 }) ?: return null
+            try {
+                words.map { w -> groundAround(b, Rect(w.x / 2, (w.y - top) / 2, (w.x + w.w) / 2, (w.y + w.h - top) / 2)) }
+            } finally { b.recycle() }
+        } finally { d.recycle() }
+    }.getOrElse { AndroidCrashes.note("translate: the page's colours couldn't be read: $it"); null }
 }

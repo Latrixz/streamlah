@@ -6,8 +6,8 @@ import coil3.network.httpHeaders
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.JsonPrimitive
 
-/** A site that wants to see a person before it answers. */
-@Immutable data class Check(val site: String, val url: String)
+/** A site that wants to see a person before it answers; [at] when it last asked (the clock's time). */
+@Immutable data class Check(val site: String, val url: String, val at: Long = 0)
 
 /** The part of an address its owner registers: "a.b.co.uk" is of "b.co.uk". */
 fun siteOf(url: String): String? {
@@ -30,11 +30,19 @@ fun checkOf(title: String): Boolean? {
     }
 }
 
-/** Where something couldn't be reached and a site asks for a person: shows it to them, then [again]. */
+/**
+ * The check [error] came from: one whose site it names, else one asked for while it was being found (in the last few
+ * minutes). Never an older one of another source's: a manga's failure once offered an Arabic films site's check.
+ */
+fun checkFor(checks: List<Check>, error: String?, now: Long): Check? =
+    checks.lastOrNull { error != null && it.site in error } ?: checks.lastOrNull { it.at > 0 && now - it.at in 0..CHECK_FRESH_MS }
+const val CHECK_FRESH_MS = 3 * 60_000L
+
+/** Where something couldn't be reached ([error]) and a site asks for a person: shows it to them, then [again]. */
 @Composable
-fun CheckButton(modifier: Modifier = Modifier, again: () -> Unit) {
+fun CheckButton(error: String?, modifier: Modifier = Modifier, again: () -> Unit) {
     val store = LocalStore.current
-    val check = store.platform.checks.lastOrNull() ?: return
+    val check = checkFor(store.platform.checks, error, store.platform.now()) ?: return
     val scope = rememberCoroutineScope()
     Button(tr("Open {1}'s check", check.site), null, Look.Primary, modifier) { scope.launch { if (store.platform.openCheck(check)) again() } }
 }
@@ -137,6 +145,23 @@ object SitePasses {
         if (!url.startsWith("http", true) || own("Cookie") != null) return null
         val site = siteOf(url) ?: return null
         return held[site] ?: runCatching { lasting?.invoke(url) }.getOrNull()
+    }
+}
+
+/**
+ * What a picture is asked for as where its request names nothing: the app by its name. Picture servers turn away what they
+ * take for a robot, and each takes a different thing for one: Asura Scans' and Weeb Central's OkHttp's own name (what
+ * Android and computers sent), Atsumaru's a browser's without its cookies. The app's own name passed every one of Yorin's
+ * sources' that any name did (79 of 85, 2026-12-16).
+ */
+val PICTURE_AGENT get() = "StreamLah/$APP_VERSION"
+
+/** A picture is asked for by the app's name ([PICTURE_AGENT]) where its request names nothing else. */
+object PictureAgent : coil3.intercept.Interceptor {
+    override suspend fun intercept(chain: coil3.intercept.Interceptor.Chain): coil3.request.ImageResult {
+        val r = chain.request
+        if (r.httpHeaders["User-Agent"] != null) return chain.proceed()
+        return chain.withRequest(r.newBuilder().httpHeaders(r.httpHeaders.newBuilder().set("User-Agent", PICTURE_AGENT).build()).build()).proceed()
     }
 }
 

@@ -144,8 +144,8 @@ internal fun SecondSubtitle(text: String, p: Prefs, rows: Int, modifier: Modifie
     // At the top of the room made for it, just under the player's own: a line shorter than the room leaves the rest below, not between them.
     Box(Modifier.align(Alignment.BottomCenter).padding(bottom = (tall * (p.raise - 3).coerceAtLeast(0) / 100f).dp, start = 32.dp, end = 32.dp)
         .height((tall * p.secondRoom(rows) / 100f).dp).fillMaxWidth().padding(top = 3.dp), Alignment.TopCenter) {
-        Box(Modifier.background(Color(p.boxTint.at(p.boxSolid))).padding(horizontal = 4.dp)) {
-            if (p.edge == Edge.Outline) Txt(text, style.copy(color = if (p.text == Tint.Black) Color.White else Color.Black, drawStyle = Stroke(outlinePx(p, tall, density.density))), maxLines = rows + 1)
+        Box(Modifier.background(Color(p.boxArgb)).padding(horizontal = 4.dp)) {
+            if (p.edge == Edge.Outline) Txt(text, style.copy(color = Color(p.edgeArgb), drawStyle = Stroke(outlinePx(p, tall, density.density))), maxLines = rows + 1)
             Txt(text, style, maxLines = rows + 1)
         }
     }

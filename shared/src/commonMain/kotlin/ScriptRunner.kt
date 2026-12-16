@@ -8,6 +8,9 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.serialization.json.*
 
+/** What a script's requests say they are where they don't say: a browser, as the sites they ask expect. */
+const val SCRIPT_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
+
 private val lax = Json { ignoreUnknownKeys = true; isLenient = true }
 private fun quote(x: String) = JsonPrimitive(x).toString()
 
@@ -24,6 +27,8 @@ typealias ScriptAsk = suspend (what: String, payload: JsonElement) -> String?
 
 /** Runs scripts people add: in an engine of their own, with the web and nothing of this device. */
 class ScriptRunner(private val on: CoroutineDispatcher, private val world: () -> ScriptWorld) {
+    /** The web and pages as a script has them, for a source run elsewhere (an Aidoku one). */
+    fun newWorld(): ScriptWorld = world()
     /** What scripts write to their console, where someone listens (tests). */
     var heard: ((String) -> Unit)? = null
     /**
@@ -120,7 +125,9 @@ class ScriptRunner(private val on: CoroutineDispatcher, private val world: () ->
         /** A plugin's code, as SkyStream runs it: in a function of its own, its four calls taken from it. */
         fun wrap(code: String) = "globalThis.__sky_exports = (function () {\nvar manifest = globalThis.manifest;\n$code\n;return { " +
             listOf("getHome", "search", "load", "loadStreams", "getSettings", "getProviders").joinToString(", ") { "$it: typeof $it !== 'undefined' ? $it : globalThis.$it" } + " };\n})();"
+        // The app's own __host kept here: a Yorin extension's setup puts its host in its place.
         private const val BRIDGE = """
+(function (H) {
 globalThis.sendMessage = function (channel, text) {
   if (channel === 'nuvio_fetch') {
     var id = JSON.parse(text).id;
@@ -142,8 +149,9 @@ globalThis.sendMessage = function (channel, text) {
     __hostAsk(text).then(function (t) { if (t != null) __nuvio_settle(q.id, t, null); else __nuvio_settle(q.id, null, 'It was not answered'); }, function (e) { __nuvio_settle(q.id, null, String(e)); });
     return null;
   }
-  return __host(channel, text);
-};"""
+  return H(channel, text);
+};
+})(__host);"""
         // The engine keeps the time itself.
         private const val TIMERS = """
 (function (G) {

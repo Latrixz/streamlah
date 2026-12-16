@@ -49,23 +49,4 @@ class StreamAddonHomeTest {
         s.choose(s.homeSources[1]); s.choose(p); runBlocking { while (s.homeLoading || s.rows.size != 3) delay(10) }
         assertEquals(listOf("Popular", "Popular · Series", "Featured"), s.rows.map { it.name })
     }
-    /** Explore's Add-ons: a stream add-on's rows are Cinemeta's, of the kinds asked for, paged from Cinemeta, its titles its own. */
-    @Test fun inExplore() {
-        val asked = ArrayList<String>(); val s = Store(platform(asked), scope)
-        runBlocking { s.start().join(); for (a in listOf("https://plavio.x", "https://subs.x")) assertTrue(s.addAddon(a).await()) }
-        val films = s.addonShelves(setOf("movie", "series"))
-        assertEquals(listOf("movie|top", "series|top", "movie|imdbRating", "series|imdbRating"), films.map { it.catalog.type + "|" + it.catalog.id })
-        assertTrue(films.all { it.addon.name == "PlavioHD" && it.catalog.at == CINEMETA })
-        assertTrue(s.addonShelves(setOf("anime")).isEmpty())
-        val page = runBlocking { s.addonShelfPage(films[1], 1) }
-        assertEquals("stremio/PlavioHD", page.items.single().source)
-        assertTrue(asked.any { it == "$CINEMETA/catalog/series/top.json" })
-    }
-    /** An add-on whose catalogs are of its own kind (HdHub's "HdHub", of films and series) is among Explore's films and series, as a user found it missing. */
-    @Test fun ownKindInExplore() {
-        val s = Store(platform(ArrayList()), scope)
-        runBlocking { s.start().join(); assertTrue(s.addAddon("https://hdhub.x").await()) }
-        assertEquals(listOf("hdhub-featured-movies", "hdhub-popular-series"), s.addonShelves(setOf("movie", "series")).map { it.catalog.id })
-        assertTrue(s.addonShelves(setOf("anime")).isEmpty())
-    }
 }

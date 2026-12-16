@@ -4,6 +4,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.graphics.asSkiaBitmap
 import androidx.compose.ui.test.*
@@ -53,13 +54,13 @@ class NovelLooksTest {
         }
     }
 
-    private fun shot(name: String, lang: String, wide: Boolean, pages: Boolean = false, light: Boolean = pages, more: ComposeUiTest.(Store) -> Unit = {}) = runComposeUiTest {
+    private fun shot(name: String, lang: String, wide: Boolean, pages: Boolean = false, light: Boolean = pages, setup: (Prefs) -> Prefs = { it }, more: ComposeUiTest.(Store) -> Unit = {}) = runComposeUiTest {
         val store = Store(Fake(DesktopPlatform(File("/tmp/none"), File("/tmp/none"), scope), words), scope); val nav = Nav()
         runBlocking {
             store.start().join()
             store.toggleInstall(PluginInfo("lnr", "Novel Bin", "u", language = "en", tvTypes = listOf(NovelParts.KIND)), Repo("k", "LNReader", novel = true)).join()
             // Pages slid, not turned, to be told apart by where they are.
-            store.setPrefs { it.copy(bookPages = pages, graphics = if (light) Graphics.Light else it.graphics) }
+            store.setPrefs { setup(it.copy(bookPages = pages, graphics = if (light) Graphics.Light else it.graphics)) }
             Lang.use(lang)
         }
         val t = Title("Martial Peak", "/n/peak", "lnr/Novel Bin", type = NovelParts.KIND)
@@ -75,6 +76,18 @@ class NovelLooksTest {
     @Test fun chapter() = shot("novel", "en", true) {
         assertTrue(onAllNodesWithText("Paragraph 1.", substring = true).fetchSemanticsNodes().isNotEmpty())
     }
+    /** Lims's bookmarks: the key keeps the paragraph at the top, with its first words; a paragraph held is kept too. A phone, in English and Tamil. */
+    @Test fun bookmark() { for (lang in listOf("en", "ta")) shot("novel-bookmark-$lang", lang, false) { s ->
+        onNodeWithContentDescription(tr("Bookmark")).performClick(); repeat(5) { Thread.sleep(100); waitForIdle() }
+        assertEquals(1, s.bookmarks().size); onNodeWithContentDescription(tr("Remove bookmark")).assertExists()
+        onAllNodes(isRoot()).onFirst().performMouseInput { moveTo(androidx.compose.ui.geometry.Offset(10f, 400f)) }; repeat(5) { Thread.sleep(100); waitForIdle() }
+        assertTrue(s.bookmarks().single().second.words.orEmpty().isNotEmpty())
+        onAllNodesWithText("Paragraph 3.", substring = true).onFirst().performTouchInput { longClick() }; repeat(5) { Thread.sleep(100); waitForIdle() }
+        assertEquals(2, s.bookmarks().size); assertTrue(s.bookmarks().any { it.second.words.orEmpty().startsWith("Paragraph 3.") }, s.bookmarks().toString())
+        // Opened again, it is at that paragraph: the bookmark's place in the chapter is that paragraph's.
+        val b = s.bookmarks().first { it.second.words.orEmpty().startsWith("Paragraph 3.") }.second
+        assertTrue(b.within > 0f && b.within < 1f)
+    } }
     /** Read aloud from a paragraph tapped: its sentence and word lit, its own small bar. */
     @Test fun aloud() = shot("novel-aloud", "en", true) {
         // Read aloud is the key just before the gear.
@@ -137,10 +150,32 @@ class NovelLooksTest {
     /** The Text panel's three parts on a phone, in a long language and in Chinese: Look (size, paper, tint), Reading mode (scrolling by itself, the screen kept on), Read aloud. */
     @Test fun tintAndScrolling() { for (lang in listOf("ta", "zh")) shot("novel-tint-$lang", lang, false) {
         onNodeWithContentDescription(tr("Reader settings")).performClick(); settle()
-        onNodeWithText(tr("Text size")).assertExists(); onNodeWithText(tr("Paper")).assertExists(); onNodeWithText(tr("Tint")).assertExists()
+        onNodeWithText(tr("Text size")).assertExists(); onNodeWithText(tr("Paper")).assertExists(); onNode(hasScrollToKeyAction() and hasAnyDescendant(hasText(tr("Text size")))).performScrollToKey("tint"); onNodeWithText(tr("Tint")).assertExists()
         onNodeWithText(NovelTab.Mode.label).performClick(); settle()
         onNodeWithText(tr("Keep the screen on")).assertExists(); onNodeWithText(tr("Speed of scrolling by itself")).assertExists()
         onNodeWithText(tr("How chapters are read")).assertExists()
+    } }
+    /** Margins, as Lims asked: set wide above and below and narrow at the sides, the words move in; the panel's lines drag, step and put them back. Phone, Tamil and Chinese. */
+    @Test fun margins() { for (lang in listOf("ta", "zh")) shot("novel-margins-$lang", lang, false) { store ->
+        fun top() = onAllNodesWithText("Martial Peak")[0].fetchSemanticsNode().boundsInRoot
+        val before = top()
+        runBlocking { store.setPrefs { it.copy(bookSides = 2, bookEnds = 60) } }; settle()
+        val after = top()
+        assertTrue(after.top >= before.top + 50 && after.left <= before.left - 15, "$before -> $after")
+        System.getenv("LOOKS")?.let { dir -> File(dir).mkdirs(); File(dir, "novel-margins-$lang-read.png").writeBytes(org.jetbrains.skia.Image.makeFromBitmap(onRoot().captureToImage().asSkiaBitmap()).encodeToData()!!.bytes) }
+        onNodeWithContentDescription(tr("Reader settings")).performClick(); settle()
+        onNodeWithText(tr("Side margins")).performScrollTo(); onNodeWithText(tr("Top and bottom margins")).performScrollTo().assertExists()
+        onNodeWithText(tr("Reset margins")).performScrollTo(); settle()
+        // Its track dragged to its far end: the most there is.
+        onNodeWithText(tr("Side margins")).performTouchInput { swipe(Offset(centerX, bottom - 20.dp.toPx()), Offset(right + 40f, bottom - 20.dp.toPx())) }; settle()
+        assertEquals(48, store.prefs.bookSides)
+        onNodeWithText(tr("Reset margins")).performClick(); settle()
+        assertEquals(-1, store.prefs.bookSides); assertEquals(0, store.prefs.bookEnds)
+    } }
+    /** Page by page, the same margins: the page's words kept inside them. */
+    @Test fun marginsPaged() { for (lang in listOf("ta", "zh")) shot("novel-margins-$lang-pages", lang, false, pages = true, setup = { it.copy(bookSides = 2, bookEnds = 60) }) {
+        assertEquals(listOf(1), pageSaid())
+        assertTrue(onAllNodesWithText("Martial Peak")[0].fetchSemanticsNode().boundsInRoot.left < 12.dp.value * density.density)
     } }
     /** Read aloud's part: turned on there, it reads, and the panel closes to show the words. */
     @Test fun panelAloud() = shot("novel-panel-aloud", "en", false) {

@@ -20,9 +20,11 @@ import androidx.media3.session.SessionToken
  * app out of sight and shows in the notification, on the lock screen, to headphones' buttons, a watch and a car. Two
  * songs are in the player at once, so one follows the other without a gap. Next and Previous pressed there come to the
  * app's queue. The player is only touched on the main thread; what it says is read there a few times a second.
+ * It reaches songs and stations through the app's own [client]: its Secure DNS, and on Android before 7.1 the newer
+ * certificate authorities (Let's Encrypt's), without which a TV on Android 6 couldn't play many radio stations.
  */
 @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
-class AndroidAudio(private val context: Context) : AudioOut {
+class AndroidAudio(private val context: Context, private val client: okhttp3.OkHttpClient) : AudioOut {
     override var events: AudioEvents? = null
     private val main = Handler(Looper.getMainLooper())
     @Volatile private var pos = 0L; @Volatile private var dur = 0L; @Volatile private var going = false; @Volatile private var waiting = false
@@ -30,8 +32,13 @@ class AndroidAudio(private val context: Context) : AudioOut {
     private var controller: Any? = null
 
     private val exo: ExoPlayer by lazy {
-        val http = androidx.media3.datasource.okhttp.OkHttpDataSource.Factory(okhttp3.OkHttpClient()).setUserAgent("StreamLah/$APP_VERSION")
-        ExoPlayer.Builder(context).setMediaSourceFactory(androidx.media3.exoplayer.source.DefaultMediaSourceFactory(androidx.media3.datasource.DefaultDataSource.Factory(context, http)))
+        val http = androidx.media3.datasource.okhttp.OkHttpDataSource.Factory(client).setUserAgent("StreamLah/$APP_VERSION")
+        // Each one's own headers (an audiobook's Referer), asked with it and with what it leads to (an HLS list's parts).
+        val asked = androidx.media3.datasource.ResolvingDataSource.Factory(androidx.media3.datasource.DefaultDataSource.Factory(context, http)) { spec ->
+            val h = headers[spec.uri.toString()] ?: headers.entries.lastOrNull { spec.uri.host != null && Uri.parse(it.key).host == spec.uri.host }?.value
+            if (h.isNullOrEmpty()) spec else spec.withAdditionalHeaders(h)
+        }
+        ExoPlayer.Builder(context).setMediaSourceFactory(androidx.media3.exoplayer.source.DefaultMediaSourceFactory(asked))
             .setAudioAttributes(AudioAttributes.Builder().setUsage(C.USAGE_MEDIA).setContentType(C.AUDIO_CONTENT_TYPE_MUSIC).build(), true)
             .setHandleAudioBecomingNoisy(true).setWakeMode(C.WAKE_MODE_NETWORK).build().apply {
                 addListener(object : Media3Player.Listener {
@@ -68,7 +75,9 @@ class AndroidAudio(private val context: Context) : AudioOut {
         }, 250)
     }
 
-    private fun item(s: MusicStream, n: NowPlaying?) = MediaItem.Builder().setUri(Uri.parse(s.url)).setMediaMetadata(MediaMetadata.Builder().apply {
+    /** The headers of what was given to play, by its address. */
+    private val headers = java.util.concurrent.ConcurrentHashMap<String, Map<String, String>>()
+    private fun item(s: MusicStream, n: NowPlaying?) = MediaItem.Builder().setUri(Uri.parse(s.url).also { if (s.headers.isNotEmpty()) headers[s.url] = s.headers }).setMediaMetadata(MediaMetadata.Builder().apply {
         n?.let { setTitle(it.title); setArtist(it.artist); setAlbumTitle(it.album); it.art?.let { a -> setArtworkUri(Uri.parse(a)) }; setIsPlayable(true) }
     }.build()).build()
 
@@ -102,6 +111,8 @@ class AndroidAudio(private val context: Context) : AudioOut {
     /** The session shows what the player has: each song's name, artist and picture went with it. */
     override fun show(n: NowPlaying?) {}
     override fun volume(v: Float) = main.post { exo.volume = v }.let {}
+    /** Media3 keeps the voice's pitch as it goes faster; it stays for the songs after. */
+    override fun speed(x: Float) = main.post { exo.setPlaybackSpeed(x) }.let {}
 }
 
 /** Where the music plays from while the app is out of sight: its notification, lock screen and buttons are Media3's. */

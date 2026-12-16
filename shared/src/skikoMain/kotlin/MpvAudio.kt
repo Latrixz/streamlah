@@ -96,6 +96,8 @@ class MpvAudio(private val make: () -> MpvCore?, private val agent: String, priv
     override val buffering get() = waiting
     override fun show(n: NowPlaying?) { controls?.show(n) }
     override fun volume(v: Float) { core?.set("volume", (v * 100).toInt().toString()) }
+    /** mpv keeps the voice's pitch as it goes faster (audio-pitch-correction, on by itself); it stays for the files after. */
+    override fun speed(x: Float) { core?.set("speed", x.toString()) }
 }
 
 expect fun sleepMs(ms: Long)

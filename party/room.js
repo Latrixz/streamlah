@@ -58,6 +58,28 @@ export function cleanLook(look) {
   return { f: lookId(look.f), p: lookId(look.p) };
 }
 
+// The host's own link, lent where the host lets it, for what plays now: an address of the web, its headers and subtitles.
+const MAX_LINK = 16 * 1024;
+const webUrl = (u, max) => (typeof u === 'string' && u.length <= max && /^https?:\/\//.test(u) ? u : null);
+function headersOf(h) {
+  if (typeof h !== 'object' || h === null || Array.isArray(h)) return {};
+  const out = {};
+  for (const [k, v] of Object.entries(h).slice(0, 16)) if (typeof v === 'string' && k.length <= 64 && v.length <= 2000) out[k] = v;
+  return out;
+}
+/** A link as sent, cleaned; null when it isn't one. */
+export function cleanLink(l) {
+  if (typeof l !== 'object' || l === null || Array.isArray(l)) return null;
+  const url = webUrl(l.url, 4000);
+  if (!url) return null;
+  const subs = (Array.isArray(l.subs) ? l.subs : []).slice(0, 12).flatMap((t) => {
+    const u = typeof t === 'object' && t !== null ? webUrl(t.url, 2000) : null;
+    return u ? [{ lang: text(t.lang, 40), url: u, headers: headersOf(t.headers) }] : [];
+  });
+  const link = { name: text(l.name, 80), url, type: text(l.type, 16), quality: Number.isInteger(l.quality) ? l.quality : 0, headers: headersOf(l.headers), subs };
+  return JSON.stringify(link).length <= MAX_LINK ? link : null;
+}
+
 export function newRoom(hostKey, now) {
   return {
     hostKey,
@@ -66,6 +88,7 @@ export function newRoom(hostKey, now) {
     everyone: false, // whether guests control playback too
     media: null,
     cut: null, // which video of [media] the host has, for the others to have the same
+    link: null, // the host's own link for [media], where the host lends it: { m, name, url, type, quality, headers, subs }
     m: 0, // counts media, so a late "ready" for the last one isn't taken for this one
     playing: false,
     pos: 0, // seconds, at [at]
@@ -101,6 +124,7 @@ export function view(room, now) {
     hostIdle: hostIdle(room),
     media: room.media,
     cut: room.cut ?? null,
+    link: room.link && room.link.m === room.m ? room.link : null,
     m: room.m,
     playing: room.playing,
     pos: positionAt(room, now),
@@ -202,6 +226,7 @@ export function take(room, id, msg, now) {
       settle(room, now);
       room.media = media;
       room.cut = null;
+      room.link = null;
       room.m++;
       room.pos = finite(msg.pos) && msg.pos >= 0 ? msg.pos : 0;
       room.playing = msg.playing !== false;
@@ -221,6 +246,17 @@ export function take(room, id, msg, now) {
       const cut = { stream: text(msg.stream, 80), length: msg.length };
       if (room.cut?.stream === cut.stream && room.cut.length === cut.length) return {};
       room.cut = cut;
+      room.seq++;
+      return { room: true };
+    }
+    // The host lends their link for what plays now, or takes it back (null).
+    case 'link': {
+      if (room.host !== id || msg.m !== room.m) return {};
+      const link = msg.link === null ? null : cleanLink(msg.link);
+      if (msg.link !== null && !link) return {};
+      const was = room.link && room.link.m === room.m ? room.link : null;
+      if (JSON.stringify(was) === JSON.stringify(link && { m: room.m, ...link })) return {};
+      room.link = link && { m: room.m, ...link };
       room.seq++;
       return { room: true };
     }
@@ -369,6 +405,8 @@ export function due(room, now) {
     if (next) {
       room.host = next[0];
       room.hostGoneAt = null;
+      // Theirs was lent; the new host's is their own to lend.
+      room.link = null;
       changed = true;
     }
   }

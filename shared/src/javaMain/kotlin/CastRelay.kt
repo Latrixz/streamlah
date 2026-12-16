@@ -16,21 +16,22 @@ import java.util.concurrent.ConcurrentHashMap
  * A video and its subtitles, given to a TV on this Wi-Fi from this device: what a TV can't ask for itself (a site's headers, this device's
  * torrent server or files) it is passed through here, with the leave a TV's player wants (CORS). Each address has a secret word;
  * an HLS list's own addresses are made this relay's too. It listens while something is cast, on this network's address.
+ * [local]: for another app on this device instead (a player handed a download, a file Android won't let it be given), on 127.0.0.1 alone.
  */
-class CastRelay(private val client: (String) -> OkHttpClient) {
+class CastRelay(private val local: Boolean = false, private val client: (String) -> OkHttpClient) {
     private val word = java.util.UUID.randomUUID().toString().replace("-", "")
     private class Item(val url: String, val headers: Map<String, String>, val text: Boolean = false)
     private val items = ConcurrentHashMap<String, Item>()
     private var server: ServerSocket? = null
 
     /** This device's address on its Wi-Fi (or wired network): the first private IPv4 of a working interface. */
-    fun here(): String? = runCatching {
+    fun here(): String? = if (local) "127.0.0.1" else runCatching {
         NetworkInterface.getNetworkInterfaces().toList().filter { it.isUp && !it.isLoopback && !it.isVirtual && !it.name.startsWith("rmnet") && !it.name.startsWith("tun") && !it.name.startsWith("utun") }
             .sortedBy { n -> listOf("wlan", "en", "eth").indexOfFirst { n.name.startsWith(it) }.let { if (it < 0) 9 else it } }
             .flatMap { it.inetAddresses.toList() }.firstOrNull { it is Inet4Address && it.isSiteLocalAddress }?.hostAddress
     }.getOrNull()
 
-    @Synchronized private fun port(): Int = (server ?: ServerSocket(0, 32, InetAddress.getByName("0.0.0.0")).also { s ->
+    @Synchronized private fun port(): Int = (server ?: ServerSocket(0, 32, InetAddress.getByName(if (local) "127.0.0.1" else "0.0.0.0")).also { s ->
         server = s
         Thread({ while (!s.isClosed) runCatching { val c = s.accept(); Thread({ serve(c) }, "cast-relay").apply { isDaemon = true; start() } } }, "cast-relay").apply { isDaemon = true; start() }
     }).localPort

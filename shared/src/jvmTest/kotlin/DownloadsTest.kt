@@ -30,6 +30,7 @@ class DownloadsTest {
             override val metered get() = metered2
             override fun now() = if (clock > 0) clock else real.now()
             override fun places() = listOf(KeepPlace(dir.path, "Here", shared)) + more
+            override fun homePlace() = places().firstOrNull()
             override suspend fun engine(request: String) = when {
                 "loadLinks" in request -> """{"id":1,"result":{"links":$links,"subtitles":$subtitles}}"""
                 "loadPlugin" in request -> """{"id":1,"result":{"providers":[{"name":"S","hasMainPage":true,"sections":[]}]}}"""
@@ -39,7 +40,7 @@ class DownloadsTest {
             override suspend fun send(url: String, headers: Map<String, String>, body: String?, method: String?) = if ("translate" in url) Answer(429, ByteArray(0)) else real.send(url, headers, body, method)
             override suspend fun download(url: String, name: String) = "p"
             override suspend fun saveText(text: Subtitle, of: Stream, path: String): Boolean { File(path).writeText("1\n00:00:01,000 --> 00:00:02,000\n${text.url}\n"); return true }
-            override suspend fun save(stream: Stream, dir: String, name: String, most: Int, wants: (String, String) -> Boolean, told: (Long, Long, Float) -> Unit): String {
+            override suspend fun save(stream: Stream, dir: String, name: String, most: Int, parts: Int, wants: (String, String) -> Boolean, told: (Long, Long, Float) -> Unit): String {
                 begun += "${stream.name} ${dir.takeLast(4)}"; names += name; fail?.let { throw it }
                 if (steps.isEmpty()) told(5, 10, .5f) else for ((ms, b) in steps) { clock = ms; told(b, 1_000_000_000, b / 1e9f); delay(30) }; gates.getOrPut(dir) { CompletableDeferred() }.await()
                 // A Matroska one is the small video with subtitles inside it.

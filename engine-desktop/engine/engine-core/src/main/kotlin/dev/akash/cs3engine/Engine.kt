@@ -388,9 +388,17 @@ class Engine(
      * chooser or CloudStream's client's. CloudStream loads every extension as it starts, so such a one works from then
      * on; the app loads only those as it starts, told by this, as the rest wait to be used.
      */
-    private fun waysOut(loaded: LoadedPlugin): Boolean =
-        listOfNotNull(java.net.ProxySelector.getDefault(), runCatching { com.lagradost.cloudstream3.app.baseClient.proxySelector }.getOrNull())
-            .any { registry.pluginOf(it.javaClass) == loaded.file }
+    private fun waysOut(loaded: LoadedPlugin): Boolean {
+        fun its(p: java.net.ProxySelector?) = p != null && registry.pluginOf(WayOut.of(p)!!.javaClass) == loaded.file
+        // Guarded ([WayOut]): a site failing through its proxy doesn't send every request straight for a while.
+        val default = java.net.ProxySelector.getDefault()
+        if (its(default) && default !is WayOut) java.net.ProxySelector.setDefault(WayOut(default))
+        val client = runCatching { com.lagradost.cloudstream3.app.baseClient.proxySelector }.getOrNull()
+        if (its(client) && client !is WayOut) runCatching {
+            com.lagradost.cloudstream3.app.baseClient = com.lagradost.cloudstream3.app.baseClient.newBuilder().proxySelector(WayOut(client!!)).build()
+        }
+        return its(default) || its(client)
+    }
 
     /**
      * Loads [file], giving up after [LOAD_TIMEOUT_MS]: loads hold [loadLock], and a plugin stuck in
@@ -560,7 +568,7 @@ class Engine(
      * An extension put its own way to a proxy on CloudStream's client (ByeDPI's local proxy, against blocking): a video
      * goes that way too, through the relay, as in CloudStream, whose player has that client. Not the host's own.
      */
-    fun extensionProxies(): Boolean = registry.pluginOf(com.lagradost.cloudstream3.app.baseClient.proxySelector.javaClass) != null
+    fun extensionProxies(): Boolean = registry.pluginOf(WayOut.of(com.lagradost.cloudstream3.app.baseClient.proxySelector)!!.javaClass) != null
 
     fun videoInterceptor(url: String): okhttp3.Interceptor? {
         val (api, link) = synchronized(given) { given[url] } ?: return null

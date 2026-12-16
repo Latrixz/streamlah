@@ -269,7 +269,7 @@ class Browsing(
                 if (g.checking) { checked = true; if (now() - start > (if (g.computes) 55_000 else 15_000)) break; continue }
                 if (g.ready && (checked || now() - start > 2500)) return keep(site, url, page)
             }
-            if (checked) { wants[site] = now() + 5 * 60_000; if (waiting.none { it.site == site }) waiting += Check(site, url) }
+            if (checked) { wants[site] = now() + 5 * 60_000; waiting.removeAll { it.site == site }; waiting += Check(site, url, now()) }
             return null
         } finally { page.close() }
     }
@@ -424,6 +424,13 @@ class Browsing(
             siteOf(url)?.let { site -> if (cookies.isNotEmpty()) { held[site] = Held(cookies, page.agent(), now()).also { SitePasses.keep(site, cookies, it.agent) }; waiting.removeAll { it.site == site }; wants.remove(site) } }
             cookies
         } finally { page.onShut = null; page.close() }
+    }
+
+    private val runs = Semaphore(2)
+    /** A Yorin extension's page ([runPage]): hidden, unless it asks to be seen (a captcha for the person). */
+    suspend fun run(o: JsonObject): JsonObject? = runs.withPermit {
+        val page = pages.open() ?: return null
+        runPage(page, o, now) { p -> p.show(siteOf((o["url"] as? JsonPrimitive)?.contentOrNull.orEmpty()) ?: "", inside = true) }
     }
 
     /** A service's own page to sign in on; its way back is taken before it loads, as nothing is there. */

@@ -1,6 +1,7 @@
 package com.streamlah
 
 import kotlinx.coroutines.*
+import kotlinx.serialization.json.put
 import java.io.File
 import kotlin.math.abs
 import kotlin.test.*
@@ -20,7 +21,11 @@ class PartyTest {
         assertEquals(r, PartyMedia.of(r.json())); assertTrue(r.installable); assertEquals(m.key, r.key); assertFalse(m.installable)
         assertNull(PartyMedia.of(r.copy(repo = "file:///etc/repo.json").json())!!.repo); assertFalse("repo" in m.copy(repo = "https://x/r.json").json())
         assertEquals("github.com/Me/cs-ext", listPlace(r.repo!!)); assertEquals("github.com/Me/ext", listPlace("https://cdn.jsdelivr.net/gh/Me/ext@main/repo.json")); assertEquals("ext.example.com", listPlace("https://ext.example.com/repo.json"))
-        for (bad in listOf("file:///sdcard/a", "/etc/x", "magnet:?x", "content://x", "C:\\a")) { assertNull(PartyMedia.of(m.copy(itemUrl = bad).json())); assertNull(PartyMedia.of(m.copy(videoUrl = bad).json())) }
+        // Nuvio's and the add-ons' by their ids, which others find on theirs; only in that form.
+        val n = PartyMedia("The Odyssey", "Nuvio", "movie|tt33764258", token("movie|tt33764258"), 2026, movie = true, byId = true)
+        assertEquals(n, PartyMedia.of(n.json())); assertEquals("theodyssey|movie", n.key); assertFalse("ids" in m.json())
+        assertTrue(PartyMedia.of(n.copy(itemUrl = "series|kitsu:12").json())!!.byId); assertFalse(PartyMedia.of(n.copy(itemUrl = "https://k/1").json())!!.byId)
+                for (bad in listOf("file:///sdcard/a", "/etc/x", "magnet:?x", "content://x", "C:\\a")) { assertNull(PartyMedia.of(m.copy(itemUrl = bad).json())); assertNull(PartyMedia.of(m.copy(videoUrl = bad).json())) }
     }
     /** Announced on Discord through the Assistant: who and what plays, no source or address of the video; and why not, in words. */
     @Test fun announces() = runBlocking<Unit> {
@@ -35,6 +40,24 @@ class PartyTest {
         answer = Answer(404, "{\"error\":\"gone\"}".encodeToByteArray()); assertEquals(PartyProblem.Over.words, PartyClient.announce(net, "ABC234", "Sam", m))
         answer = Answer(200, "StreamLah Assistant".encodeToByteArray()); assertEquals("Discord can't be reached. Try again", PartyClient.announce(net, "ABC234", "Sam", m))
         answer = Answer(502, "<html>".encodeToByteArray()); assertEquals("Discord can't be reached. Try again", PartyClient.announce(net, "ABC234", "Sam", m))
+    }
+    /** What may be lent to a party: no torrent, debrid service's, add-on with the host's own settings, local address or sign-in. */
+    @Test fun lends() {
+        fun s(url: String, name: String = "Server 1", type: String = "hls", headers: Map<String, String> = emptyMap()) = Stream(name, url, 1080, type, headers, false)
+        val key = "ABCDEF1234567890"; val conf = listOf("https://aio.example/stremio/u-123/")
+        fun ok(st: Stream) = lendable(st, listOf(key), conf)
+        assertTrue(ok(s("https://cdn.example/v.m3u8", headers = mapOf("Referer" to "https://site/"))))
+        assertFalse(ok(s("magnet:?xt=urn:btih:abc", type = TORRENT))); assertFalse(ok(s("https://cdn.example/x.torrent", type = TORRENT)))
+        assertFalse(ok(s("https://12.download.real-debrid.com/d/X/v.mkv"))); assertFalse(ok(s("https://torrentio.strem.fun/realdebrid/$key/abc/1/v.mkv")))
+        assertFalse(ok(s("https://cdn.example/v.mkv", "[RD+] Torrentio 1080p"))); assertFalse(ok(s("https://cdn.example/p/$key/v.mkv")))
+        assertFalse(ok(s("https://aio.example/stremio/u-123/playback/v.mkv"))); assertTrue(ok(s("https://aio.example/other/v.mkv")))
+        for (u in listOf("http://127.0.0.1:8090/stream/v.mkv", "http://192.168.1.4/v.mp4", "http://localhost/x", "file:///sdcard/v.mp4")) assertFalse(ok(s(u)), u)
+        assertFalse(ok(s("https://cdn.example/v.m3u8", headers = mapOf("Authorization" to "Bearer x"))))
+        // As the room passes it on: for what plays now alone.
+        val l = PartyLink(3, "Server 1", "https://cdn.example/v.m3u8", "hls", 1080, mapOf("Referer" to "https://site/"), listOf(Subtitle("English", "https://subs.example/en.vtt")))
+        val sent = kotlinx.serialization.json.buildJsonObject { l.json().forEach { (k, v) -> put(k, v) }; put("m", 3) }
+        assertEquals(l, PartyLink.of(sent, 3)); assertNull(PartyLink.of(sent, 4))
+        assertNull(PartyLink.of(kotlinx.serialization.json.buildJsonObject { put("m", 3); put("url", "http://10.0.0.2/v.mp4") }, 3))
     }
     @Test fun follows() {
         val f = PartyFollow(); fun s(at: Double, target: Double, running: Boolean = true, playing: Boolean = true, speed: Float = 1f, now: Long, loading: Boolean = false) = f.step(PartyLocal(at, playing, loading, speed = speed), target, running, now)
@@ -63,6 +86,10 @@ class PartyTest {
         override fun speed(to: Float) { pos(); rate = to }
         override fun open(m: PartyMedia): Boolean { if (normalTitle(m.title) != normalTitle(this.m!!.title)) return false; opened += m; this.m = m; pos(); at = 0.0; loadingUntil = now() + 300; party.mediaChanged(); return true }
         fun viewer(f: () -> Unit) = f()
+        var url: String? = "https://own.example/v.m3u8"; var lendable = true; val used = ArrayList<String?>()
+        override val link get() = url?.takeIf { lendable }?.let { PartyLink(0, "Server", it) }
+        override val playingUrl get() = url
+        override fun useLink(l: PartyLink?) { used += l?.url; url = l?.url ?: "https://own.example/b.m3u8"; loadingUntil = now() + 200 }
     }
     /** PARTY_E2E=http://127.0.0.1:8799 with the room service running there (npx wrangler dev --port 8799 --local in party/). */
     @Test fun room() = runBlocking<Unit> {
@@ -95,6 +122,13 @@ class PartyTest {
         val got = ArrayList<String>(); val faces = ArrayList<String>(); val j1 = scope.launch { b.chats.collect { got += it.text } }; val j2 = scope.launch { b.reacted.collect { faces += it.second } }
         on { a.say("  好看 so good  "); a.react("🔥"); a.react("🍕") }; until("heard") { "好看 so good" in got && "🔥" in faces }; assertEquals(listOf("🔥"), faces.toList())
         on { b.mute(b.room!!.host!!, true) }; assertTrue(on { b.log.isEmpty() }); on { b.mute(b.room!!.host!!, false) }; assertEquals(1, on { b.log.size })
+        // The host lends their link: nothing until asked for; a guest who chose it plays it, and their own again when they choose so.
+        assertTrue(on { a.lending }, "on from the start")
+        on { pa.url = "https://host.example/a.m3u8" }; until("lent") { b.room?.link?.url == "https://host.example/a.m3u8" }; assertTrue(on { pb.used.isEmpty() })
+        on { b.useHostsLink(true) }; until("plays the host's") { pb.url == "https://host.example/a.m3u8" }
+        on { b.useHostsLink(false) }; until("back to its own") { pb.used.lastOrNull() == null && pb.url == "https://own.example/b.m3u8" }
+        // One that can't be lent is taken back, and the host told.
+        on { pa.lendable = false }; until("taken back") { b.room?.link == null && a.unlendable }; on { a.lend(false); pa.lendable = true }
         // Late, and to someone else's hands when the host goes.
         val told = java.util.Collections.synchronizedList(ArrayList<PartyComing>()); val toasts = scope.launch { b.comings.collect { told += it } }
         // The three share one file store here: c is a device of its own, so it doesn't come with b's secret for this room.

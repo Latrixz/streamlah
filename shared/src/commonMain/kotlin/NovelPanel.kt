@@ -47,6 +47,7 @@ internal fun NovelPanel(nav: Nav, lang: String?, auto: Boolean, onAuto: (Boolean
                             item("size", SettingRow) { Dial(tr("Text size"), listOf(14, 16, 17, 18, 19, 20, 21, 22, 24, 26, 28, 32), p.bookSize, { "$it" }, lead = tile(Icons.edit, Hue.amber)) { x -> store.setPrefs { it.copy(bookSize = x) } } }
                             item("lines", SettingRow) { Dial(tr("Line spacing"), listOf(1.3f, 1.5f, 1.7f, 1.9f, 2.1f, 2.4f), p.bookLines, { MangaParts.number((it * 10 + .5f).toInt() / 10.0) }, lead = tile(Icons.fill, Hue.blue)) { x -> store.setPrefs { it.copy(bookLines = x) } } }
                             if (side) item("wide", SettingRow) { Dial(tr("Column width"), listOf(480, 560, 680, 800, 960, 1200), p.bookWide, { "$it" }, lead = tile(Icons.full, Hue.slate)) { x -> store.setPrefs { it.copy(bookWide = x) } } }
+                            bookMargins(store, side, ::tile)
                             // Paper and letters as what they look like: "Aa" in each.
                             item("paper", SettingRow) { PictureTiles(tr("Paper"), Paper.entries, p.paper, { it.label }, lead = tile(Icons.paper, Hue.amber), height = 44.dp, picture = { x, _ -> LettersPicture(Color(x.ground), Color(x.ink), p.bookSerif) }) { x -> store.setPrefs { it.copy(paper = x) } } }
                             item("letters", SettingRow) { PictureTiles(tr("Letters"), listOf(true, false), p.bookSerif, { if (it) Letters.Serif.label else Letters.Plain.label }, lead = tile(Icons.book, Hue.violet), height = 36.dp, picture = { x, _ -> LettersPicture(Ink.base, Ink.ivory, x) }) { x -> store.setPrefs { it.copy(bookSerif = x) } } }
@@ -107,4 +108,14 @@ private fun ReadWayPicture(pages: Boolean, on: Boolean) {
         Lines(6, Modifier.fillMaxSize().padding(start = 7.dp, end = 12.dp, top = 6.dp))
         Box(Modifier.align(Alignment.TopEnd).padding(top = 8.dp, end = 4.dp).size(3.dp, 20.dp).background(Ink.pandan, RoundedCornerShape(2.dp)))
     }
+}
+
+/**
+ * Novels' margins, in the reader's panel and in Settings: the room left and right of the words (0 to 48) and above and below them (0 to 80), each
+ * a number dragged along its track or stepped with its arrows (left and right on a remote), and a line that puts both back as they were.
+ */
+internal fun LazyListScope.bookMargins(store: Store, wide: Boolean, tile: (androidx.compose.ui.graphics.vector.ImageVector, Color) -> @Composable () -> Unit) {
+    item("book sides", SettingRow) { NumberDial(tr("Side margins"), store.prefs.bookSidesOf(wide), 0..48, 2, { "$it" }, lead = tile(Icons.fit, Hue.slate), track = true) { v -> store.setPrefs { it.copy(bookSides = v) } } }
+    item("book ends", SettingRow) { NumberDial(tr("Top and bottom margins"), store.prefs.bookEnds, 0..80, 4, { "$it" }, lead = tile(Icons.fit, Hue.teal), track = true) { v -> store.setPrefs { it.copy(bookEnds = v) } } }
+    item("book margins back", SettingRow) { Pick(tr("Reset margins"), false, opens = false, lead = tile(Icons.refresh, Hue.slate)) { store.setPrefs { it.copy(bookSides = -1, bookEnds = 0) } } }
 }

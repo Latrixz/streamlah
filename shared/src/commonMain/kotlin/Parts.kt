@@ -42,6 +42,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.composed
 import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.focus.*
 import kotlinx.coroutines.sync.withLock
@@ -68,6 +69,7 @@ import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.layout.onPlaced
 import androidx.compose.ui.layout.positionInParent
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
@@ -114,11 +116,17 @@ val LocalCardLook = compositionLocalOf<CardLook?> { null }
 /** The settings a card reads (see [CardLook]). */
 val cardLook: CardLook @Composable get() = LocalCardLook.current ?: LocalStore.current.cardLook()
 
+/** Where the mouse was last seen in the window, told by the cards it passes over. */
+private object Pointed { var x = -1e9f; var y = -1e9f
+    /** When the keys last moved the focus: a row they slide under the mouse a moment after isn't the mouse's. */
+    var keyed = kotlin.time.TimeSource.Monotonic.markNow() - kotlin.time.Duration.parse("1h") }
+
 /** A press target whose ring is drawn, never recomposed: moving focus redraws two outlines and nothing else. */
 @Composable
 fun Modifier.pressable(radius: Dp = 10.dp, ring: Color = Ink.pandan, onFocus: (() -> Unit)? = null, onLong: (() -> Unit)? = null, /** Grows a little under the mouse, or a remote's focus: a poster. */ grows: Boolean = false, /** How far it has grown, 0 to 1, for what is beneath it to make room. */ grown: androidx.compose.animation.core.Animatable<Float, androidx.compose.animation.core.AnimationVector1D>? = null, /** The ring just inside this shape, rather than around it: a line of a group, whose neighbours lie too close for one outside to show whole. */ inside: Shape? = null, /** The faint ring under the mouse; off where the thing lights up its own way. */ hoverRing: Boolean = true, onClick: () -> Unit): Modifier {
     // 0 plain, 1 hovered, 2 focused. Plain state rather than interaction flows: a row builds eight of these in one frame.
     val state = remember { mutableIntStateOf(0) }
+    val placed = remember { FloatArray(2) }
     val store = LocalStore.current; val platform = store.platform; val tv = platform.isTv
     // Easier to see: a ring twice as thick. A press felt: a click on a television, a key's buzz on a phone (VirtualKey: a text handle's tick was too faint to feel on many phones).
     val look = cardLook
@@ -166,7 +174,7 @@ fun Modifier.pressable(radius: Dp = 10.dp, ring: Color = Ink.pandan, onFocus: ((
             if (inside != null) translate(w / 2, w / 2) { drawOutline(inside.createOutline(Size(size.width - w, size.height - w), layoutDirection, this), color, style = Stroke(w)) }
             else drawRoundRect(color, Offset(-gap, -gap), Size(size.width + gap * 2, size.height + gap * 2), CornerRadius(radius.toPx() + gap), Stroke(w))
         }
-    }.onFocusChanged { if (it.isFocused) { state.intValue = 2; onFocus?.invoke(); if (platform.keyed) grow(true) } else if (state.intValue == 2) { state.intValue = 0; grow(false) } }
+    }.onFocusChanged { if (it.isFocused) { state.intValue = 2; Pointed.keyed = kotlin.time.TimeSource.Monotonic.markNow(); onFocus?.invoke(); if (platform.keyed) grow(true) } else if (state.intValue == 2) { state.intValue = 0; grow(false) } }
         // On a TV, a mouse's own ways only once there is one (Platform.mouse): a remote alone needs none of them, and a row built twelve.
         .then(if (tv && !platform.mouse) Modifier else if (tv) Modifier.focusRequester(me).pointerInput(Unit) {
             // A mouse on a television: what it clicks takes the focus, as a remote's OK would, and the remote goes on from there.
@@ -191,12 +199,18 @@ fun Modifier.pressable(radius: Dp = 10.dp, ring: Color = Ink.pandan, onFocus: ((
                     PointerEventType.Exit -> if (state.intValue == 1) state.intValue = 0
                 } }
             }
-        } else Modifier.pointerInput(Unit) {
+        } else Modifier.onGloballyPositioned { val p = it.positionInWindow(); placed[0] = p.x; placed[1] = p.y }.pointerInput(Unit) {
             awaitPointerEventScope {
                 // Before the click sees it: Control-click is a Mac's right click, and the click mustn't happen as well.
-                while (true) { val e = awaitPointerEvent(PointerEventPass.Initial); when (e.type) {
+                while (true) { val e = awaitPointerEvent(PointerEventPass.Initial)
+                    val mouse = e.changes.firstOrNull { it.type == PointerType.Mouse }
+                    // Where the mouse is in the window: a card coming under a mouse that stays still (a row moved by the keys) isn't pointed at.
+                    val moved = mouse?.let { c -> val x = c.position.x + placed[0]; val y = c.position.y + placed[1]; (abs(x - Pointed.x) > .5f || abs(y - Pointed.y) > .5f).also { Pointed.x = x; Pointed.y = y } } ?: true
+                    when (e.type) {
                     PointerEventType.Press -> if (e.buttons.isSecondaryPressed || e.buttons.isPrimaryPressed && e.keyboardModifiers.isCtrlPressed) long?.let { e.changes.forEach { c -> c.consume() }; it() }
-                    PointerEventType.Enter -> if (state.intValue == 0 || !platform.keyed) { state.intValue = 1; onFocus?.invoke(); if (e.changes.any { it.type == PointerType.Mouse }) grow(true) }
+                    // The one in focus too: the mouse come back to it makes it the one meant again.
+                    PointerEventType.Enter -> { if (state.intValue == 0 || !platform.keyed) state.intValue = 1; if (state.intValue == 1 && mouse != null) grow(true)
+                        if (moved && (mouse != null || state.intValue == 1) && (mouse == null || Pointed.keyed.elapsedNow().inWholeMilliseconds > 900)) onFocus?.invoke() }
                     PointerEventType.Exit -> { if (state.intValue == 1) state.intValue = 0; grow(false) }
                 } }
             }
@@ -278,10 +292,13 @@ fun Poster(t: Title, w: Dp, h: Dp, modifier: Modifier = Modifier, url: String? =
     val store = LocalStore.current
     // Its sharper poster first where one was found (TMDB's or AniList's: [Store.findCovers]), its source's own if that won't load.
     val hd = if (url != null && url == t.poster) store.coverOf(t) else null
-    val tries = remember(hd, url, or) { listOfNotNull(hd, url).plus(or.filterNotNull()).distinct() }
-    val context = LocalPlatformContext.current
     val density = LocalDensity.current
     val pw = with(density) { w.toPx() }; val ph = with(density) { h.toPx() }
+    // Then the whole one a site's small copy was made from ([wholePicture]), that copy where it isn't there: a card's on mobile data
+    // or a weak device stays the small one (whole, some are megabytes), a big picture is always the whole one.
+    val whole = url != null && (pw > 500 || !(store.light || store.platform.metered))
+    val tries = remember(hd, url, or, whole) { listOfNotNull(hd, url?.takeIf { whole }?.let(::wholePicture), url).plus(or.filterNotNull()).distinct() }
+    val context = LocalPlatformContext.current
     // Kept by its address and the size it was fitted to, so a card built again (a row scrolled back, a page come back to) finds
     // it as it composes: there at once, with no frame of its own. Asked for, each kept one arrived a frame later, alone, and
     // on a TV each such frame drew the whole screen again: eight frames a press where a row moved, on the owner's projector.
@@ -365,6 +382,22 @@ private fun PosterStandIn(name: String, w: Dp, h: Dp) {
     }
 }
 
+/**
+ * A saved title's mark: a ribbon in the accent hanging from a poster's top edge, as a bookmark in a book. A soft shadow
+ * beneath keeps it seen on a poster of the accent's own colour, and in a light room.
+ */
+@Composable
+fun Ribbon(modifier: Modifier = Modifier, width: Dp = 17.dp, height: Dp = 24.dp) {
+    val said = tr("In Library")
+    val accent = Ink.pandan
+    Box(modifier.size(width + 2.dp, height + 3.dp).semantics { contentDescription = said }.drawWithCache {
+        val w = width.toPx(); val h = height.toPx()
+        fun ribbon(x: Float, y: Float) = Path().apply { moveTo(x, 0f); lineTo(x + w, 0f); lineTo(x + w, y + h); lineTo(x + w / 2, y + h * .76f); lineTo(x, y + h); close() }
+        val shade = ribbon(1.dp.toPx(), 2.dp.toPx()); val mark = ribbon(0f, 0f)
+        onDrawBehind { drawPath(shade, Color(0x73000000)); drawPath(mark, accent) }
+    })
+}
+
 /** A word on a picture's corner; amber for a copy filmed in a cinema. */
 @Composable
 private fun Tag(text: String, modifier: Modifier, warn: Boolean = false) = Txt(
@@ -375,9 +408,14 @@ private fun Tag(text: String, modifier: Modifier, warn: Boolean = false) = Txt(
 @Composable
 fun PosterCard(t: Title, w: Dp, modifier: Modifier = Modifier, progress: Float? = null, onFocus: (() -> Unit)? = null, onLong: (() -> Unit)? = null, note: String? = null, /** Height over width. */ tall: Float = 1.5f, /** Whether a held one offers My list and Save to. */ keep: Boolean = true,
     /** Its mark at the corner, in the accent: an episode just out (New · E10), the day one is due (Fri 18). */ badge: String? = null,
-    /** Finished (Completed): a tick at its other corner. */ done: Boolean = false, /** On a tracker's list: held, it can be moved there. */ tracked: Pair<Tracker, Listed>? = null, onClick: () -> Unit) {
+    /** Finished (Completed): a tick at its other corner. */ done: Boolean = false, /** On a tracker's list: held, it can be moved there. */ tracked: Pair<Tracker, Listed>? = null,
+    /** Whether a saved one wears its ribbon ([Ribbon]): not where everything shown is saved (Library, My list's rows). */ marks: Boolean = true, onClick: () -> Unit) {
     val type = LocalType.current
     val look = cardLook; val names = look.names
+    // Saved already, here or from another source, or on a tracker's list: its ribbon, and what is at that corner goes beside it.
+    val plain = if (marks) remember(t.name) { plainTitle(t.name) } else ""
+    val saved = marks && LocalStore.current.savedMarks.has(t, plain)
+    val besideRibbon = if (saved) 26.dp else 0.dp
     // Held, it lifts out of its row (see Lift.kt), unless the page has something else for a long press.
     val lifter = LocalLifter.current
     val at = remember { arrayOfNulls<androidx.compose.ui.layout.LayoutCoordinates>(1) }
@@ -391,11 +429,12 @@ fun PosterCard(t: Title, w: Dp, modifier: Modifier = Modifier, progress: Float? 
         Box(Modifier.onPlaced { at[0] = it }.drawWithContent { if (lifter?.now?.token !== at) drawContent() }
             .focusRequester(back).pressable(look.corners, onFocus = onFocus, onLong = hold, grows = true, grown = grown, onClick = onClick)) {
             Poster(t, w, w * tall, radius = look.corners)
-            if (badge != null) Box(Modifier.align(Alignment.TopStart).padding(7.dp).widthIn(max = w - if (done) 44.dp else 14.dp).background(Ink.pandan, RoundedCornerShape(9.dp)).padding(horizontal = 8.dp, vertical = 4.dp)) {
+            if (saved) Ribbon(Modifier.align(Alignment.TopStart).padding(start = 9.dp))
+            if (badge != null) Box(Modifier.align(Alignment.TopStart).padding(start = besideRibbon).padding(7.dp).widthIn(max = w - besideRibbon - if (done) 44.dp else 14.dp).background(Ink.pandan, RoundedCornerShape(9.dp)).padding(horizontal = 8.dp, vertical = 4.dp)) {
                 Txt(badge, type.small.copy(color = Ink.on, fontWeight = FontWeight.Black), maxLines = 1)
             }
             if (look.tags) {
-                if (badge == null) dubTag(t.dub)?.let { Tag(it, Modifier.align(Alignment.TopStart)) }
+                if (badge == null) dubTag(t.dub)?.let { Tag(it, Modifier.align(Alignment.TopStart).padding(start = besideRibbon)) }
                 if (!done) qualityTag(t.quality)?.let { Tag(it, Modifier.align(Alignment.TopEnd), warn = "CAM" in it) }
             }
             if (done) Box(Modifier.align(Alignment.TopEnd).padding(7.dp).size(22.dp).background(Ink.pandan, CircleShape).semantics { contentDescription = tr("Completed") }, Alignment.Center) { Icon(Icons.check, 13.dp, Ink.on) }
@@ -633,10 +672,14 @@ fun sourceScale(source: String?): Float = source?.let { LocalStore.current.prefs
 val posterSizes = listOf(70, 80, 90, 100, 115, 130, 150)
 
 /** Whether a picture is wider than tall, by its address: once known, a row is laid out right from its first frame. */
+/** Its rows stand as books do, whatever shape their pictures are: Audiobooks' Home (its sites' covers are often wide thumbnails). */
+val LocalStanding = androidx.compose.runtime.staticCompositionLocalOf { false }
+
 object Shapes {
     val wide = androidx.compose.runtime.snapshots.SnapshotStateMap<String, Boolean>()
     /** A row's pictures are as wide as its first one is, as SkyStream has it; a channel's are wide until it is known. */
     @Composable fun of(first: Title?): Boolean {
+        if (LocalStanding.current) return false
         val url = first?.poster ?: return false
         val context = LocalPlatformContext.current
         LaunchedEffect(url) {
@@ -653,7 +696,7 @@ fun wideCard(w: Dp) = w * 1.55f
 
 @OptIn(ExperimentalComposeUiApi::class)
 @Composable
-fun TitleRow(name: String, items: List<Title>, cardW: Dp, edge: Dp, onFocus: (Title) -> Unit, first: FocusRequester? = null, progress: ((Title) -> Float?)? = null, back: Pair<String?, FocusRequester>? = null, pager: Pager? = null, note: ((Title) -> String?)? = null, onLong: ((Title) -> Unit)? = null, /** Each one's mark at its corner ([PosterCard]). */ badge: ((Title) -> String?)? = null, onAll: (() -> Unit)? = null, /** Whose the row is, small after its name (an add-on's, in Explore). */ whose: String? = null, /** Finished: a tick at its corner ([PosterCard]). */ done: ((Title) -> Boolean)? = null, onOpen: (Title) -> Unit) {
+fun TitleRow(name: String, items: List<Title>, cardW: Dp, edge: Dp, onFocus: (Title) -> Unit, first: FocusRequester? = null, progress: ((Title) -> Float?)? = null, back: Pair<String?, FocusRequester>? = null, pager: Pager? = null, note: ((Title) -> String?)? = null, onLong: ((Title) -> Unit)? = null, /** Each one's mark at its corner ([PosterCard]). */ badge: ((Title) -> String?)? = null, onAll: (() -> Unit)? = null, /** Whose the row is, small after its name (an add-on's, in Explore). */ whose: String? = null, /** Finished: a tick at its corner ([PosterCard]). */ done: ((Title) -> Boolean)? = null, /** Saved ones wear their ribbon ([PosterCard]): not in a row of what is saved. */ marks: Boolean = true, onOpen: (Title) -> Unit) {
     val type = LocalType.current
     val state = rememberAheadState()
     // Titles that come after the row showed (its first page asked for as it opened): it starts at the first of them. A list keeps
@@ -684,7 +727,7 @@ fun TitleRow(name: String, items: List<Title>, cardW: Dp, edge: Dp, onFocus: (Ti
         ) {
             items(items.size, key = { items[it].url }, contentType = { 0 }) { i ->
                 val t = items[i]
-                PosterCard(t, w, (if (i == 0 && first != null) Modifier.focusRequester(first) else Modifier).then(if (back != null && back.first == name + t.key) Modifier.focusRequester(back.second) else Modifier), progress?.invoke(t), { onFocus(t) }, onLong?.let { { it(t) } }, note?.invoke(t), tall, badge = badge?.invoke(t), done = done?.invoke(t) == true) { onOpen(t) }
+                PosterCard(t, w, (if (i == 0 && first != null) Modifier.focusRequester(first) else Modifier).then(if (back != null && back.first == name + t.key) Modifier.focusRequester(back.second) else Modifier), progress?.invoke(t), { onFocus(t) }, onLong?.let { { it(t) } }, note?.invoke(t), tall, badge = badge?.invoke(t), done = done?.invoke(t) == true, marks = marks) { onOpen(t) }
             }
             if (pager != null && pager.more) item(key = " more", contentType = 1) { Bone(Modifier.size(w, w * tall), 10.dp) }
         } } }
@@ -727,7 +770,7 @@ private val BLOBS = listOf(Blob(10, .09f), Blob(9, .12f), Blob(5, .07f), Blob(2,
 /** A placeholder where something will be. Still on small boxes; elsewhere it breathes, redrawn and never recomposed. */
 @Composable
 fun Bone(modifier: Modifier, radius: Dp = 8.dp) {
-    val still = LocalStore.current.light
+    val still = LocalStore.current.still
     val glow = if (still) null else androidx.compose.animation.core.rememberInfiniteTransition().animateFloat(
         .55f, 1f, androidx.compose.animation.core.infiniteRepeatable(androidx.compose.animation.core.tween(900), androidx.compose.animation.core.RepeatMode.Reverse),
     )
@@ -1083,7 +1126,8 @@ fun Said(text: String, ok: Boolean, modifier: Modifier = Modifier) {
  * goes on each. Every new switch of this kind is one of these (CLAUDE.md).
  */
 @Composable
-fun SlidingChoice(names: List<String>, chosen: Int, modifier: Modifier = Modifier, height: Dp = 40.dp, ground: Color = Ink.raised, fill: Boolean = false, pick: (Int) -> Unit) {
+fun SlidingChoice(names: List<String>, chosen: Int, modifier: Modifier = Modifier, height: Dp = 40.dp, ground: Color = Ink.raised, fill: Boolean = false,
+    /** On the one chosen, for the focus to come to it. */ focus: FocusRequester? = null, /** A choice the focus comes to, with a remote or keys. */ onFocus: ((Int) -> Unit)? = null, pick: (Int) -> Unit) {
     val type = LocalType.current; val density = androidx.compose.ui.platform.LocalDensity.current; val still = LocalStore.current.light
     // Where each choice is, in the pill: measured as it is laid out.
     val spots = remember(names.size) { androidx.compose.runtime.mutableStateListOf<Pair<Float, Float>>().apply { repeat(names.size) { add(0f to 0f) } } }
@@ -1105,6 +1149,7 @@ fun SlidingChoice(names: List<String>, chosen: Int, modifier: Modifier = Modifie
                 // Lit as far as the light has come over it.
                 val lit = if (w.value <= 0f) (if (i == chosen) 1f else 0f) else spots.getOrNull(i)?.let { (sx, sw) -> if (sw <= 0f) 0f else (1f - kotlin.math.abs(x.value - sx) / maxOf(sw, w.value)).coerceIn(0f, 1f) } ?: 0f
                 Box((if (fill) Modifier.weight(1f) else Modifier).onPlaced { c -> val at = c.positionInParent().x to c.size.width.toFloat(); if (spots.getOrNull(i) != at) spots[i] = at }
+                    .then(if (focus != null && i == chosen) Modifier.focusRequester(focus) else Modifier).then(if (onFocus != null) Modifier.onFocusChanged { if (it.isFocused) onFocus(i) } else Modifier)
                     .pressable(inner / 2) { if (i != chosen) pick(i) }.fillMaxHeight().padding(horizontal = 14.dp), Alignment.Center) {
                     Txt(name, type.small.copy(color = androidx.compose.ui.graphics.lerp(Ink.mute, Ink.base, lit), fontWeight = FontWeight.Bold), maxLines = 1)
                 }

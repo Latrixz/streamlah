@@ -58,28 +58,35 @@
 **🎬 A player that gets out of your way**
 - The best stream starts first, and a broken one gives way to the next by itself
 - Skip intro, recap and credits, and roll straight on to the next episode
-- Subtitles from anywhere, restyled how you like (in your own font too), **timed to speech** automatically and **translated** live, and two at once: **Subtitle 2** in another language under Subtitle 1 (from the video, found online or translated into any language), for two people watching together
+- Subtitles from anywhere, restyled how you like (in your own font too, the letters, outline and background in any colour and shade), **timed to speech** automatically and **translated** live, and two at once: **Subtitle 2** in another language under Subtitle 1 (from the video, found online or translated into any language), for two people watching together
 - Torrents through Real-Debrid, AllDebrid or TorBox, or straight from peers
 - Cast to Chromecast or AirPlay, picture in picture on phones, offline downloads with subtitles
 - **Video effects**: Enhance, Vivid or Brighter for faded old anime and dark HDR, or Night vision, Thermal, Comic book, Sketch and VHS for fun, with brightness, contrast, saturation and gamma
+- **Anime upscaling** (Android, iPhone, Mac, Windows and Linux): Anime4K sharpens anime's and cartoons' lines and draws a small video larger, Fast or Best quality, in Video effects; kept on each device, as what one device's graphics chip can draw another's may not
+- **Controls your way**: the shading behind them lighter or gone, buttons on glass pills, and every button on the bar you want in the order you want (seek buttons and +85 s too)
 
 **🔎 Always something to watch**
 - **Explore** what's trending on TMDB and AniList, and see which of your sources has it
+- **Swipe** through short dramas as on TikTok or Reels: the button after Home in the tabs on Home's Shorts plays episode 1 of one title after another, from every Shorts source you have (or the one you choose), a source that fails or a title that won't play passed over; tap its bar to watch that one on, episode by episode
 - Trailers that play right on the title's page
+- **Spotlight** Home on computers and TVs: the title you're on fills the top with its picture and trailer, and the rows step up under it one at a time (Settings → Appearance → Home style)
 - **Live TV** from your own playlists, or free channels from your country
 - New episodes of your shows land on Home the day they're out
 - **Completed**: every film and show you finish, or mark as finished, in one place in your library and on your profile
+- **Bookmarks**: keep a manga page, a novel paragraph or a moment of a video with one press (or B on a keyboard), with a note if you like; a title's bookmarks are on its page, all of them in Library → Bookmarks, and each opens right there. They sync and back up
 - **For you**: suggestions worked out on your device from what each profile finished, saved and watched, with TMDB's and AniList's recommendations. They appear on Home (For you, Because you watched…), first in Explore, and first in a title's More like this. Hold one and choose Not interested to stop seeing it; that syncs, and so does each profile's switch to turn For you off (Settings → Home rows)
 
 **📖 Manga, translated as you read**
 - Manga from Mihon (Tachiyomi) extensions, as pages or a long strip, right to left where it should be
 - A reader you can tune to the last detail: fit, margins, background, night tint, auto-scroll
 - Bring your library over with **Import from Mihon**
-- **Translate** pages on your device, the translation lettered right over the speech bubbles; pages in a language your phone can't read (Arabic, Russian, Thai, Hindi) can be read online with Google Lens
+- A library as Mihon's: new chapters found by themselves or with **Update now**, unread counts on covers, **Updates** by day, new chapters downloaded by themselves if you like, Unread, Downloaded and Started filters and seven orders, and collections hidden from All
+- **Export or import** a list: My list, a category or a collection copied as text or saved as a text file or spreadsheet (films and shows apart), and a list imported from a file (StreamLah's own, Letterboxd's, IMDb's or plain names, found on TMDB); films and shows in the order saved, first saved, by title or by year
+- **Translate** pages on your device, the translation drawn right over the speech bubbles, the top of a long page first, another language in a moment; pages in a language your phone can't read (Arabic, Russian, Thai, Hindi) can be read online with Google Lens
 
 **📚 A real novel reader**
 - Light novels and web novels from hundreds of sites, through LNReader's plugins, and popular light novels to discover in Explore
-- Read your way: scrolling or page by page (turned as a book's, two side by side on a wide screen), text size, line spacing, fonts, page width, and night, black, sepia or day paper
+- Read your way: scrolling or page by page (turned as a book's, two side by side on a wide screen), text size, line spacing, fonts, page width, margins (left and right, top and bottom), and night, black, sepia or day paper
 - **Read aloud** in a natural voice, each sentence and word lit up as it's spoken, on to the next chapter by itself
 - Auto-scroll at your speed from the bar, held while your finger rests on the page, volume keys to scroll on Android, tap zones (left and right, or top and bottom) to go back or on, and your place kept in Keep reading
 - **Translate** chapters into your language as you read
@@ -87,6 +94,7 @@
 **🎵 Music, too**
 - Audius, thousands of internet radio stations, and your own Navidrome or Subsonic server
 - Gapless playback, live lyrics, offline songs, lock-screen and headphone controls
+- **Audiobooks**: extensions of audiobooks get a category of their own (offered once one is installed), and a book plays like music, not as a black video: with the screen off, back and on 30 seconds, its chapters, a speed of its own (synced) and a sleep timer, where you left it in Keep listening
 
 **👥 Better with friends**
 - **Watch parties**: everyone in sync on their own device, with chat
@@ -113,16 +121,21 @@
 | Novels (LNReader plugins) | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
 | Mangayomi's JavaScript extensions (manga, anime, novels) | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
 | Vega's providers | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
+| Yorin's JavaScript extensions (manga, anime) | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
+| Aidoku's sources (manga) | ✅ ² | ✅ ² | ✅ | ✅ | ✅ | ✅ |
 | Music: Audius, radio, Subsonic/Navidrome | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
 | Downloads for offline viewing | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
 | Torrents through a debrid service | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
 | Torrents with peers (TorrServer) | ✅ | ✅ | — | ✅ | ✅ | ✅ |
 | Cast to a TV | ✅ Chromecast | — | ✅ AirPlay | ✅ Chromecast | ✅ Chromecast | — |
 | Picture in picture | ✅ | — | ✅ | — | — | — |
+| Miniplayer inside the app | ✅ | — | ✅ | ✅ | ✅ | ✅ |
 | Sync, profiles, watch party, friends | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
 | Updates itself | ✅ | ✅ | — | ✅ | ✅ | ✅ |
 
 ¹ Android 8 or later. On Android 6 and 7, Aniyomi extensions and manga aren't available, but what you add elsewhere still syncs and stays on your other devices.
+
+² Android 8.1 or later; on older Android they still sync and stay on your other devices.
 
 ## Download
 
@@ -166,6 +179,8 @@ A directory is a JSON file: `{"lists":[{"kind","url"}],"picks":[…]}`.
 | Stremio add-on | Its address. Ones with streams alone (Comet, Torrentio) play Explore's films and shows |
 | SkyStream plugins | The address or short code of their list |
 | Nuvio scrapers | Their address |
+
+**Share extensions** (Settings, or the link button on Installed): tick the lists, extensions, add-ons and playlists you have, press **Make a link**, and send the link or its six-letter code. It opens StreamLah on a page where the other person sees all of it ticked and installs it with one press; on a TV they can type the code under Settings → Share extensions. Only addresses and names are shared, never your keys or sign-ins.
 
 **Torrents** play through a debrid service you have a key for, or with peers once you turn that on: both in **Settings → Services and keys**.
 
@@ -213,6 +228,8 @@ StreamLah stands on the work of others.
 - **[LNReader](https://github.com/LNReader/lnreader-plugins)**'s plugins and the libraries they run on (cheerio, htmlparser2, dayjs), for novels, and **[edge-tts](https://github.com/rany2/edge-tts)**, whose way of asking for Microsoft's online voices is ported for reading them aloud.
 - **[Mihon](https://github.com/mihonapp/mihon)** and **[Aniyomi](https://github.com/aniyomiorg/aniyomi)**: their extension APIs, which StreamLah runs so that their manga and anime extensions work here.
 - **[Mangayomi](https://github.com/mangayomi-forked/mangayomi-forked)** (Apache-2.0): its JavaScript extension API, written again in StreamLah so that its extensions work here.
+- **[Yorin's extensions](https://github.com/harold0011/ext-index)** (Apache-2.0): their hosts (the manga host's `__host`, the media host's `__mediaHost`) written again in StreamLah so that its extensions work here, and its media prelude, which StreamLah carries as it is.
+- **[Aidoku](https://github.com/Aidoku/aidoku-rs)**'s sources: what they ask of their host (from aidoku-rs, MIT) written again in StreamLah, run by **[Chasm](https://github.com/CharlieTap/chasm)** (Apache-2.0 or MIT), a WebAssembly runtime in Kotlin; none of Aidoku's app is in StreamLah.
 - **[Vega](https://github.com/vega-org/vega-app)**: what its providers are given (their `providerContext`: axios, cheerio, Crypto, kvStore), written again in StreamLah so that its providers work here; none of Vega's own code is in StreamLah.
 - **[TorrServer](https://github.com/YouROK/TorrServer)** and **[anacrolix/torrent](https://github.com/anacrolix/torrent)** for torrents with peers, and **[Mangatan](https://github.com/1Selxo/Mangatan)** and **[openjdk-mobile](https://github.com/openjdk-mobile)** for Java on the iPhone.
 - **[mpv](https://mpv.io/)** and **[MPVKit](https://github.com/mpvkit/MPVKit)**, **[Media3 / ExoPlayer](https://github.com/androidx/media)**, **[FFmpeg](https://ffmpeg.org/)**, **[Compose Multiplatform](https://www.jetbrains.com/compose-multiplatform/)**, **[Coil](https://coil-kt.github.io/coil/)**, **[OkHttp](https://square.github.io/okhttp/)**, and the **OpenJDK** project.

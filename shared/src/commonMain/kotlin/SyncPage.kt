@@ -93,7 +93,7 @@ private fun Linked(modifier: Modifier = Modifier) {
 /** Where something from the server will be, till it comes: its shape, softly pulsing (still where things don't move). */
 @Composable
 private fun Ghost(modifier: Modifier, shape: androidx.compose.ui.graphics.Shape = RoundedCornerShape(8.dp)) {
-    if (LocalStore.current.motion == Motion.None) return Box(modifier.background(Ink.raised.copy(alpha = .7f), shape))
+    if (LocalStore.current.motion == Motion.None || LocalStore.current.away) return Box(modifier.background(Ink.raised.copy(alpha = .7f), shape))
     val a = androidx.compose.animation.core.rememberInfiniteTransition(label = "ghost").animateFloat(.45f, .9f,
         androidx.compose.animation.core.infiniteRepeatable(androidx.compose.animation.core.tween(800), androidx.compose.animation.core.RepeatMode.Reverse), label = "ghost")
     // Read as it is drawn: the pulse doesn't compose the page again each frame.

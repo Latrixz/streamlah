@@ -1,0 +1,100 @@
+package com.streamlah
+
+import kotlinx.serialization.Serializable
+
+/*
+ * The library's update, as Mihon's: every manga and novel saved (My list and the collections) is asked for its chapters,
+ * every so many hours while the app is open ([Prefs.libraryEvery]) or by hand (Update, or the library pulled down). What
+ * each had is kept on this device ([ChapterLog], library-chapters.json; a private space's only while it is open): how many
+ * of them are unread shows on its poster, the chapters not there before go to Updates, and they download by themselves
+ * where the person said so ([Prefs.downloadNew]). Nothing here is synced: it is what the sources said, asked again on each
+ * device; what was read, which it is counted against, syncs as ever.
+ */
+
+/** A title one reads, chapter by chapter: a manga or a novel. What the library's update asks for. */
+val Title.forReading get() = type == MangaParts.KIND || type == NovelParts.KIND
+
+/** A saved title as the library's update last found it. */
+@Serializable data class Shelved(
+    /** Its chapters by their ids ([Episode.id]), a chapter once, in the source's order. */
+    val ids: List<String> = emptyList(),
+    /** When it was last asked, and when chapters it hadn't had before were last found. */
+    val at: Long = 0, val newAt: Long = 0,
+    /** Its source says it is finished. */
+    val ended: Boolean = false,
+)
+
+/** A chapter the library's update found that wasn't there before: of the title [key], found [at]. */
+@Serializable data class NewChapter(val key: String, val id: String, val name: String? = null, val season: Int? = null, val number: Int? = null, val data: String, val at: Long) {
+    val episode get() = Episode(name, season, number, data, null, null, null)
+}
+
+/** What the library's update knows: each title by its key, the new chapters found (newest first), and when the whole library was last asked. */
+@Serializable data class ChapterLog(val titles: Map<String, Shelved> = emptyMap(), val news: List<NewChapter> = emptyList(), val at: Long = 0) {
+    /** [t] as just found ([s]), with the chapters new in it. */
+    fun with(t: Title, s: Shelved, fresh: List<Episode>): ChapterLog =
+        copy(titles = titles + (t.key to s), news = if (fresh.isEmpty()) news else (fresh.map { NewChapter(t.key, it.id, it.name, it.season, it.number, it.data, s.at) } + news).take(NEWS_KEPT))
+    /** What hasn't been asked in two months (a title no longer saved) goes, and new chapters older than that. */
+    fun trimmed(now: Long) = ChapterLog(titles.filterValues { now - it.at < KEPT_MS }, news.filter { now - it.at < KEPT_MS }, at)
+    companion object {
+        const val NEWS_KEPT = 600
+        const val KEPT_MS = 60 * 86_400_000L
+    }
+}
+
+/**
+ * [d] against how its title was found before ([was]): how it is now, and its chapters that weren't there. None are new the
+ * first time it is asked, nor where none of the ones before are left (a source that renamed them all).
+ */
+fun shelvedAfter(was: Shelved?, d: Details, now: Long): Pair<Shelved, List<Episode>> {
+    val chapters = d.episodes.distinctBy { it.id }
+    val before = was?.ids.orEmpty().toHashSet()
+    val fresh = if (before.isEmpty()) emptyList() else chapters.filter { it.id !in before }.takeIf { it.size < chapters.size }.orEmpty()
+    return Shelved(chapters.map { it.id }, now, if (fresh.isNotEmpty()) now else was?.newAt ?: 0, d.ended) to fresh
+}
+
+/** Of [s]'s chapters, those not read to the end ([marks] by chapter id). 0 where it hasn't been asked. */
+fun unreadOf(s: Shelved?, marks: Map<String, Float>): Int = s?.ids?.count { marks[it] != 1f } ?: 0
+
+/** How often the library is updated by itself, in hours: 0 only by hand. */
+val libraryEvery = listOf(0, 6, 12, 24, 48, 168)
+fun everyLabel(h: Int): String = when (h) { 0 -> tr("Only by hand"); 24 -> tr("Every day"); 168 -> tr("Every week"); else -> if (h % 24 == 0) tr("Every {1} days", h / 24) else tr("Every {1} hours", h) }
+
+/** Which new chapters download by themselves. */
+enum class NewDownloads(val word: String) { Off("Off"), Reading("Of titles I'm reading"), All("Of every title"); val label get() = tr(word) }
+
+/** The library's order where it holds what is read ([Prefs.librarySort]). */
+enum class LibrarySort(val word: String) {
+    Saved("Last saved"), First("First saved"), Name("Title"), Year("Year"), LastRead("Last read"), Unread("Most unread"), Latest("Latest chapter");
+    val label get() = tr(word)
+}
+
+/** What the library shows only ([Prefs.libraryOnly]): each a chip, together narrowing it. */
+enum class LibraryOnly(val word: String) { Unread("Unread"), Downloaded("Downloaded"), Started("Started"); val label get() = tr(word) }
+
+/**
+ * [list] (newest saved first) narrowed to [only] and put in [sort]'s order. [unread] counts a title's chapters not read,
+ * [downloaded] says whether any of it is kept here, [started] whether any of it was read or watched, [lastAt] when it last was,
+ * [newAt] when its source last had a new chapter.
+ */
+fun arrangeLibrary(list: List<Title>, sort: LibrarySort, only: Set<LibraryOnly>, unread: (Title) -> Int, downloaded: (Title) -> Boolean,
+                   started: (Title) -> Boolean, lastAt: (Title) -> Long, newAt: (Title) -> Long): List<Title> {
+    val some = list.filter { t ->
+        (LibraryOnly.Unread !in only || t.forReading && unread(t) > 0) && (LibraryOnly.Downloaded !in only || downloaded(t)) && (LibraryOnly.Started !in only || started(t))
+    }
+    return when (sort) {
+        LibrarySort.Saved -> some
+        LibrarySort.First -> some.asReversed()
+        LibrarySort.Name -> some.sortedBy { it.name.lowercase() }
+        LibrarySort.Year -> some.sortedByDescending { it.year ?: Int.MIN_VALUE }
+        LibrarySort.LastRead -> some.sortedByDescending { lastAt(it) }
+        LibrarySort.Unread -> some.sortedByDescending { if (it.forReading) unread(it) else -1 }
+        LibrarySort.Latest -> some.sortedByDescending { newAt(it) }
+    }
+}
+
+/** Titles kept in the library's All and its categories: none in a collection hidden from them ([OwnList.hidden]). */
+fun outOfHidden(titles: List<Title>, collections: List<OwnList>): List<Title> {
+    val hidden = collections.filter { it.hidden }.flatMap { c -> c.items.map { it.key } }.toHashSet()
+    return if (hidden.isEmpty()) titles else titles.filter { it.key !in hidden }
+}

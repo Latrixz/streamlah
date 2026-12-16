@@ -26,6 +26,28 @@ class VerticalTextTest {
         assertTrue(balloons.all { b -> b.size == 3 && b.zipWithNext().all { (a, c) -> a.box.r > c.box.r } })
     }
 
+    /** Traditional Chinese down a page as manga letters it (爸爸—— and 媽媽——): 媽 whole (its 女 beside its 馬), the long dash left out. */
+    @Test fun wholeCharactersNoDash() {
+        val font = java.awt.GraphicsEnvironment.getLocalGraphicsEnvironment().availableFontFamilyNames
+            .firstOrNull { it == "Hiragino Sans GB" || it == "Heiti TC" || it == "Noto Sans CJK TC" } ?: run { println("no font: skipped"); return }
+        val img = java.awt.image.BufferedImage(1000, 700, java.awt.image.BufferedImage.TYPE_INT_RGB)
+        val g = img.createGraphics()
+        g.color = java.awt.Color.WHITE; g.fillRect(0, 0, 1000, 700)
+        g.setRenderingHint(java.awt.RenderingHints.KEY_TEXT_ANTIALIASING, java.awt.RenderingHints.VALUE_TEXT_ANTIALIAS_ON)
+        g.color = java.awt.Color.BLACK; g.font = java.awt.Font(font, java.awt.Font.BOLD, 60)
+        for ((x, s) in listOf(300 to "媽", 120 to "爸")) {
+            g.drawString(s, x, 160); g.drawString(s, x, 230)
+            g.fillRect(x + 28, 250, 4, 110)
+        }
+        g.dispose()
+        val grey = Grey(img.width, img.height, ByteArray(img.width * img.height) { i -> (img.getRGB(i % img.width, i / img.width) and 0xFF).toByte() })
+        val cols = verticalColumns(grey).sortedByDescending { it.box.r }
+        println(cols.joinToString("\n") { "${it.box} ${it.chars}" })
+        assertEquals(2, cols.size)
+        assertEquals(listOf(2, 2), cols.map { it.chars.size })
+        assertTrue(cols[0].box.l <= 305 && cols[0].box.r >= 355, "媽 whole: ${cols[0].box}")
+    }
+
     @Test fun laid() {
         assertEquals("ちょっとー…", laidLine("ちょっと|:"))
         assertEquals("すごーい", laidLine("すご1い"))
@@ -44,8 +66,9 @@ class VerticalTextTest {
         val dir = kotlin.io.path.createTempDirectory("down").toFile()
         val page = File(dir, "page.png"); f.copyTo(page)
         val p = DesktopPlatform(dir, dir, kotlinx.coroutines.GlobalScope)
-        val across = p.pageWords(page.path, "ja").orEmpty()
-        val words = withVertical(p, page.path, "ja", across) { p.pageWords(it, "ja") }
+        val lang = System.getenv("PAGE_LANG") ?: "ja"
+        val across = p.pageWords(page.path, lang).orEmpty()
+        val words = withVertical(p, page.path, lang, across) { p.pageWords(it, lang) }
         println("across: ${across.map { it.text }}\ndown: " + words.joinToString(" | ") { "${it.x},${it.y} ${it.w}x${it.h} ${it.lines}: ${it.text}" })
         if (System.getenv("JA_PAGE") == null) {
             assertEquals(listOf("本当にあの攻撃を受けたのか", "無事でいられるはずがない"), words.sortedBy { it.y }.map { it.text })

@@ -47,6 +47,19 @@ enum class Fit(val word: String, val shape: Float? = null) {
     }
 }
 
+/**
+ * Two fingers that pinch, a picture's or a page's: both moved (from [a0] to [a], from [b0] to [b]), apart or together, by more than [slop].
+ * Not a thumb resting at the edge while the other finger swipes, which changes how far apart they are too.
+ */
+fun pinches(a0: androidx.compose.ui.geometry.Offset, a: androidx.compose.ui.geometry.Offset, b0: androidx.compose.ui.geometry.Offset, b: androidx.compose.ui.geometry.Offset, slop: Float): Boolean {
+    val ma = a - a0; val mb = b - b0
+    val spread = kotlin.math.abs((a - b).getDistance() - (a0 - b0).getDistance())
+    return spread > slop * 2 && ma.getDistance() > slop / 2 && mb.getDistance() > slop / 2 && ma.x * mb.x + ma.y * mb.y < 0f
+}
+
+/** [Prefs.livePlayer]: Live TV plays here, whatever other videos do. */
+const val LIVE_HERE = "here"
+
 /** What a person chose in the player, kept for every video. */
 @Serializable @Immutable
 data class Prefs(
@@ -62,6 +75,13 @@ data class Prefs(
     val boost: Boolean = false, val fit: Fit = Fit.Fit,
     /** A look over the picture and its dials (brightness, contrast, saturation, gamma): the player's Video effects. */
     val effects: VideoEffects = VideoEffects(),
+    /**
+     * Anime4K over anime and cartoons ([Upscale]), and over every video with [upscaleAll]. This device's alone, not synced: what one
+     * device's graphics chip draws in time, another's may not.
+     */
+    val upscale: Upscale = Upscale.Off, val upscaleAll: Boolean = false,
+    /** [UpscaleHint] has been shown on this device: never again. */
+    val upscaleHinted: Boolean = false,
     /** 0: what suits the device. */
     val quality: Int = 0,
     val autoNext: Boolean = true,
@@ -122,6 +142,8 @@ data class Prefs(
     val torrents: Boolean = false,
     /** Another app to play in: null is here, "ask" asks each time. */
     val player: String? = null,
+    /** Another app to play Live TV's channels in (issue 21): "" goes as [player] does, [LIVE_HERE] is here, "ask" asks each time. This device's, as [player] is. */
+    val livePlayer: String = "",
     val turnButtons: Boolean = true, val sizeMark: Boolean = true,
     /** The player's choices (Subtitles, Sound, Streams…) with their names beside their pictures; off, the pictures alone, each named under the mouse. */
     val buttonNames: Boolean = false,
@@ -141,7 +163,11 @@ data class Prefs(
     val startAdvice: Boolean = true,
     /** The speed every video starts at; a watch party plays at 1. */
     val speed: Float = 1f,
-    val leftSwipe: Swipe = Swipe.Brightness, val rightSwipe: Swipe = Swipe.Volume, val doubleTap: Boolean = true, val swipeSeek: Boolean = true, val turn: Boolean = true, val holdFast: Boolean = true,
+    /** How fast audiobooks are heard (their player's Speed), the voice's pitch kept. */
+    val listenSpeed: Float = 1f,
+    val leftSwipe: Swipe = Swipe.Brightness, val rightSwipe: Swipe = Swipe.Volume, val doubleTap: Boolean = true,
+    /** A double tap in the middle third plays and pauses (issue 18); the left and right thirds still move back and ahead. */
+    val tapMiddle: Boolean = true, val swipeSeek: Boolean = true, val turn: Boolean = true, val holdFast: Boolean = true,
     /** On a computer, a click shows and hides the controls, as a tap does on a phone; off, moving the mouse brings them up. */
     val clickControls: Boolean = false,
     /** Leaving the app in the middle of a video leaves it in a small window. */
@@ -149,6 +175,11 @@ data class Prefs(
     val text: Tint = Tint.White, val textSolid: Int = 100, val edge: Edge = Edge.Outline, /** How thick the outline is, in hundredths of the usual. */ val outline: Int = 100, val bold: Boolean = true, val font: Letters = Letters.Plain,
     /** How dark the box behind is; -1 is from before it could be set. */
     val box: Int = -1, val boxTint: Tint = Tint.Black,
+    /** The letters', the edge's and the box's colours as picked from a hue and its shade ([SubHue]), 0xRRGGBB; -1: [text]'s, the edge black (white on dark letters), [boxTint]'s.
+     *  [text] and [boxTint] still say the nearest of the old few, for a version before; one changed there (no longer the nearest) stands over these. */
+    val textRgb: Int = -1, val edgeRgb: Int = -1, val edgeSolid: Int = 100, val boxRgb: Int = -1,
+    /** A TV asked once, as it starts, which look it is to have: Smooth or the full one (LookChoice.kt). This device's. */
+    val lookAsked: Boolean = false,
     val graphics: Graphics = Graphics.Auto, val room: Room = Room.Ink, val accent: Accent = Accent.Lime, val start: Tab = Tab.Home, val names: Names = Names.Below,
     /** A phone's tabs at the bottom. */
     val dock: Dock = Dock.Classic,
@@ -199,8 +230,14 @@ data class Prefs(
     val feel: Boolean = false,
     /** Home: the banner big or low; rows and cards closer together; an episode's picture and name hidden until it is watched. */
     val bannerSize: BannerSize = BannerSize.Big, val compact: Boolean = false, val spoilers: Boolean = false,
+    /** Home on a wide screen: as it is, or Spotlight (the title in focus fills the top, the rows stepping up under it one at a time). */
+    val homeStyle: HomeStyle = HomeStyle.Standard,
     /** The player's controls: everything, or only the timeline and play. Phones: the time and battery at its top. */
     val minimal: Boolean = false, val playerClock: Boolean = false,
+    /** Behind the player's controls: how dark the picture goes ([shadeLevel] for [Shade.Own], in hundredths), and the glass behind the buttons (PlayerLook.kt). */
+    val controlShade: Shade = Shade.Strong, val shadeLevel: Int = 50, val buttonGround: ButtonGround = ButtonGround.Picture,
+    /** The player's buttons where the person put them, by the kind of device ([BarsKind]'s name); none for a kind: as the app has them ([standardBars]). */
+    val controlBars: Map<String, ButtonBars> = emptyMap(),
     /** Televisions: the app drawn this many hundredths in from each edge, for those that cut them off; a clock on Home; posters drift by after so many minutes untouched (0: never). */
     val edges: Int = 0, val tvClock: Boolean = false, val screensaver: Int = 0,
     /** Home's parts in the person's order (those not in it after, as they come), and those hidden ([homeOrder]). */
@@ -211,6 +248,12 @@ data class Prefs(
     val fillOffered: Boolean = false,
     /** How Completed is in order: newest finished first, oldest, by name, by score ([DoneSort]). */
     val doneSort: DoneSort = DoneSort.Newest,
+    /** The library's order, and what it shows only (unread, downloaded, started) where a shelf holds what is read: the person's. */
+    val librarySort: LibrarySort = LibrarySort.Saved, val libraryOnly: Set<LibraryOnly> = emptySet(),
+    /** The library's manga and novels asked for new chapters every so many hours while the app is open (0: only by hand), those their source says are finished left out ([Store.updateLibrary]). This device's. */
+    val libraryEvery: Int = 24, val librarySkipEnded: Boolean = true,
+    /** New chapters found by the library's update download by themselves: of titles being read, of all, or none. This device's, as its downloads are. */
+    val downloadNew: NewDownloads = NewDownloads.Off,
     /** The app's letters (its own, the device's, or serif), and how big all its words are, in hundredths. */
     val letters: AppLetters = AppLetters.Own, val textSize: Int = 100,
     /** Phones: Home's and Explore's bar at the top as the page scrolls. This phone's, not synced. */
@@ -223,14 +266,15 @@ data class Prefs(
     /** An http proxy for everything but this device and its own network ([proxyAt]): "" for none. This device's, as its network is: not synced. */
     val proxy: String = "",
     /** Null: the first there is. [downloadSize] 0: the best. */
-    val downloadPlace: String? = null, val downloadWifi: Boolean = true, val downloadsAtOnce: Int = 2, val downloadSize: Int = 0, val downloadsGo: Boolean = false, /** The subtitles' languages a download keeps ([languagesOf]'s names; empty: none), as last chosen; null: the person's own and English ([downloadLangs]). */ val downloadSubs: List<String>? = null, /** One of them found nowhere is translated from another. */ val downloadTranslate: Boolean = false, /** Of a source's files of one quality, a download takes the largest rather than the smallest. */ val downloadLarger: Boolean = false, /** The language a download's subtitles are translated from where its source has it ([languagesOf]'s name); null: English, else the first it has ([translateBase]). */ val downloadTranslateFrom: String? = null, /** As an episode that is downloaded is watched, this many after it download too; 0 for none. */ val downloadsAhead: Int = 0,
+    val downloadPlace: String? = null, val downloadWifi: Boolean = true, val downloadsAtOnce: Int = 2, /** How many pieces of one download are asked for at once; 0: as this device does ([downloadParts]). */ val downloadParts: Int = 0, val downloadSize: Int = 0, val downloadsGo: Boolean = false, /** The subtitles' languages a download keeps ([languagesOf]'s names; empty: none), as last chosen; null: the person's own and English ([downloadLangs]). */ val downloadSubs: List<String>? = null, /** One of them found nowhere is translated from another. */ val downloadTranslate: Boolean = false, /** Of a source's files of one quality, a download takes the largest rather than the smallest. */ val downloadLarger: Boolean = false, /** The language a download's subtitles are translated from where its source has it ([languagesOf]'s name); null: English, else the first it has ([translateBase]). */ val downloadTranslateFrom: String? = null, /** As an episode that is downloaded is watched, this many after it download too; 0 for none. */ val downloadsAhead: Int = 0, /** What is downloading shows as a bar over the tabs' pages. */ val downloadsBar: Boolean = true, /** A download done says so a moment at the foot of the screen. */ val downloadsSay: Boolean = true,
     /** Null: the device's. */
     val language: String? = null,
     /** Sources' categories and rows in the app's language. */
     val sayLabels: Boolean = true,
     /** Explore's tab ([exploring]): anime, manga where [exploreManga], light novels where [exploreNovels], short dramas where [exploreShorts], else films and shows. */
     val exploreAnime: Boolean = false, val exploreManga: Boolean = false, val exploreNovels: Boolean = false, val exploreShorts: Boolean = false, val exploreLanguage: String? = null, val exploreCountry: String? = null,
-    /** What Explore shows, of those this device has: "nuvio" (a Nuvio collection's rows, among films and shows while no filter is chosen), "addons" (the Stremio add-ons' catalogs), "explore" (its own); "" for the collection where there is one, else its own. */ val exploreFrom: String = "",
+    /** What Explore shows of films and shows: "explore" TMDB's catalog; anything else ("", "nuvio", an old "addons") the Nuvio collection where there is one (one comes built in), TMDB's where not. */ val exploreFrom: String = "",
+    /** Swipe (Shorts): titles from the one source Home shows only, not every Shorts source mixed together (as it is unless chosen). Was swipeAll, off then: renamed so every Shorts source became what it does at first. */ val swipeOne: Boolean = false,
     /** A party's messages cross the video: 0, 1, 2 for small to large, and slow to fast. */
     val bullets: Boolean = true, val bulletSize: Int = 1, val bulletSpeed: Int = 1,
     /** Phones: the system's line of time and battery is out of the way. Off to begin with; once "noBar", on for everyone, left behind so every phone had its bar back. */
@@ -257,6 +301,8 @@ data class Prefs(
     val bookTapZones: TapZones = TapZones.Sides,
     /** Novels: read page by page, each turned as a book's (else scrolled down). */
     val bookPages: Boolean = false,
+    /** Novels: the room left and right of the words (dp; -1 the screen's own, [bookSidesOf]) and above and below them (dp, added to what the reader keeps), as the person sets them. */
+    val bookSides: Int = -1, val bookEnds: Int = 0,
     /** Translation: manga pages and novels' chapters translated as they are read (with Google's free translator), and into which language (an app language's code; "" the app's own). */
     val mangaTranslate: Boolean = false, val novelTranslate: Boolean = false, val translateTo: String = "",
     /** What translates: "" Google (free), "ai" the person's own AI ([Keys.aiAddress]). */ val translator: String = "",
@@ -277,8 +323,10 @@ data class Prefs(
     val catalogs: Map<String, RowsLayout> = emptyMap(),
 ) {
     val boxSolid get() = if (box >= 0) box else if (ground) 70 else 0
+    /** The app a title plays in: null here, "ask", or another's package. Live TV's own choice where there is one. */
+    fun playerFor(live: Boolean): String? = if (!live || livePlayer.isEmpty()) player else livePlayer.takeIf { it != LIVE_HERE }
     /** Subtitles as they first look. */
-    fun plainText() = Prefs().let { d -> copy(size = d.size, raise = d.raise, ground = d.ground, text = d.text, textSolid = d.textSolid, edge = d.edge, bold = d.bold, font = d.font, box = d.box, boxTint = d.boxTint, encoding = d.encoding) }
+    fun plainText() = Prefs().let { d -> copy(size = d.size, raise = d.raise, ground = d.ground, text = d.text, textSolid = d.textSolid, edge = d.edge, bold = d.bold, font = d.font, box = d.box, boxTint = d.boxTint, textRgb = d.textRgb, edgeRgb = d.edgeRgb, edgeSolid = d.edgeSolid, boxRgb = d.boxRgb, encoding = d.encoding) }
 }
 
 /** What a novel's page looks like: its ground and its ink. */
@@ -435,6 +483,7 @@ enum class Corners(val word: String, val dp: Int) { Square("Square", 3), Soft("S
 enum class TopBar(val word: String) { Fades("Fades in"), Fixed("Always solid"), Hides("Hides, then back"), Scrolls("With the page"); val label get() = tr(word) }
 /** New ones go at the end: a look's code holds the place. The fancy ones are Latin, Cyrillic or Vietnamese letters; others are the device's. */
 enum class AppLetters(val word: String) { Own("StreamLah's"), Device("This device's"), Serif("Serif"), Rounded("Rounded"), Condensed("Bold display"), Hand("Handwritten"), Pixel("Retro"); val label get() = tr(word) }
+enum class HomeStyle(val word: String) { Standard("Standard"), Spotlight("Spotlight"); val label get() = tr(word) }
 enum class BannerSize(val word: String) { Big("Big"), Low("Compact"); val label get() = tr(word) }
 enum class Names(val word: String) { Below("Below the picture"), On("On the picture"), Hidden("Hidden"); val label get() = tr(word) }
 /** [panel]: what lies over a page (sheets, menus), where [raised] would let the page show through. [glass]: see [Modifier.ground]. */
@@ -465,6 +514,46 @@ enum class Tint(val word: String, val argb: Long) {
     White("White", 0xFFFFFFFF), Yellow("Yellow", 0xFFFFEB3B), Cyan("Cyan", 0xFF4DD0E1), Green("Green", 0xFF81C784), Pink("Pink", 0xFFE040FB), Red("Red", 0xFFEF5350), Grey("Dark grey", 0xFF303030), Black("Black", 0xFF000000);
     fun at(percent: Int): Int = ((argb and 0xFFFFFF) or ((percent.coerceIn(0, 100) * 255L / 100) shl 24)).toInt()
     val label get() = tr(word)
+}
+/** A colour as 0xAARRGGBB, [percent] seen. */
+fun solidOf(rgb: Int, percent: Int): Int = (rgb and 0xFFFFFF) or ((percent.coerceIn(0, 100) * 255 / 100) shl 24)
+private fun Tint.rgb() = (argb and 0xFFFFFF).toInt()
+private fun nearest(rgb: Int, all: List<Tint>) = all.minBy { t -> t.rgb().let { o -> (0..2).sumOf { i -> ((rgb shr i * 8 and 255) - (o shr i * 8 and 255)).let { it * it } } } }
+/** The box's colours before any could be picked. */
+val BOX_TINTS = listOf(Tint.Black, Tint.Grey, Tint.White)
+/** The subtitle letters' colour, 0xRRGGBB: the one picked, unless a version before has changed [Prefs.text] since. */
+val Prefs.textColour: Int get() = if (textRgb >= 0 && nearest(textRgb, Tint.entries) == text) textRgb else text.rgb()
+val Prefs.boxColour: Int get() = if (boxRgb >= 0 && nearest(boxRgb, BOX_TINTS) == boxTint) boxRgb else boxTint.rgb()
+/** The outline's or shadow's: the one picked, else black, or white on letters nearly black. */
+val Prefs.edgeColour: Int get() = if (edgeRgb >= 0) edgeRgb else if (lightness(textColour) < .2f) 0xFFFFFF else 0
+val Prefs.textArgb get() = solidOf(textColour, textSolid)
+val Prefs.edgeArgb get() = solidOf(edgeColour, edgeSolid)
+val Prefs.boxArgb get() = solidOf(boxColour, boxSolid)
+fun Prefs.withText(rgb: Int) = copy(textRgb = rgb, text = nearest(rgb, Tint.entries))
+fun Prefs.withBox(rgb: Int) = copy(boxRgb = rgb, boxTint = nearest(rgb, BOX_TINTS))
+/** How light a colour is, 0 to 1 (HSL's lightness). */
+fun lightness(rgb: Int): Float { val c = listOf(rgb shr 16 and 255, rgb shr 8 and 255, rgb and 255); return (c.max() + c.min()) / 510f }
+/** A colour of [deg] degrees round the wheel, wholly saturated, [light] light (HSL). */
+fun hslRgb(deg: Float, light: Float): Int {
+    val c = (1 - kotlin.math.abs(2 * light - 1)); val h = (deg % 360) / 60f; val x = c * (1 - kotlin.math.abs(h % 2 - 1)); val m = light - c / 2
+    val (r, g, b) = when (h.toInt()) { 0 -> Triple(c, x, 0f); 1 -> Triple(x, c, 0f); 2 -> Triple(0f, c, x); 3 -> Triple(0f, x, c); 4 -> Triple(x, 0f, c); else -> Triple(c, 0f, x) }
+    fun v(f: Float) = ((f + m) * 255 + .5f).toInt().coerceIn(0, 255)
+    return (v(r) shl 16) or (v(g) shl 8) or v(b)
+}
+/** A subtitle colour's hue, and its seven shades from dark to light (as CloudStream's picker has a luminance row: Fallingsky, Discord); grey's run from black to white. */
+enum class SubHue(val word: String, val deg: Float) {
+    Grey("Grey", -1f), Red("Red", 0f), Orange("Orange", 28f), Yellow("Yellow", 52f), Lime("Lime", 85f), Green("Green", 125f), Teal("Teal", 165f),
+    Cyan("Cyan", 188f), Sky("Sky blue", 205f), Blue("Blue", 230f), Purple("Purple", 272f), Pink("Pink", 318f);
+    val shades: List<Int> by lazy { if (deg < 0) GREYS else LIGHTS.map { hslRgb(deg, it) } }
+    /** Its name, a grey's by its shade: black, grey or white. */
+    fun label(rgb: Int) = if (this != Grey) tr(word) else when (rgb) { 0 -> tr("Black"); 0xFFFFFF -> tr("White"); else -> tr(word) }
+    companion object {
+        private val GREYS = listOf(0, 0x303030, 0x5A5A5A, 0x828282, 0xAAAAAA, 0xD4D4D4, 0xFFFFFF)
+        private val LIGHTS = listOf(.2f, .3f, .4f, .5f, .62f, .74f, .86f)
+        /** The hue and shade nearest [rgb]: itself where it is one of them. */
+        fun of(rgb: Int): Pair<SubHue, Int> = entries.flatMap { h -> h.shades.mapIndexed { i, c -> Triple(h, i, c) } }
+            .minBy { (_, _, c) -> (0..2).sumOf { i -> ((rgb shr i * 8 and 255) - (c shr i * 8 and 255)).let { it * it } } }.let { it.first to it.second }
+    }
 }
 enum class Edge(val word: String) { None("None"), Outline("Outline"), Shadow("Shadow"); val label get() = tr(word) }
 /** A subtitle's letters: the three every device has, StreamLah's own fonts ([bundledSubFont]), and the person's own font file ([SUB_FONT_FILE]). */
@@ -824,7 +913,9 @@ fun same(names: List<String>, year: Int?, film: Boolean, other: Title): Boolean 
     val n = bare(other.name)
     if (n.isEmpty() || names.none { bare(it) == n }) return false
     if (year != null && other.year != null && kotlin.math.abs(year - other.year) > 1) return false
-    val isFilm = when (other.type) { "Movie", "AnimeMovie" -> true; "TvSeries", "Anime", "OVA", "AsianDrama", "Cartoon" -> false; else -> null }
+    // "Anime" doesn't tell: CloudStream's newAnimeSearchResponse says it of everything an extension finds unless told otherwise
+    // (Hotstar's, Netflix's and Prime Video's mirrors: their films are all "Anime").
+    val isFilm = when (other.type) { "Movie", "AnimeMovie" -> true; "TvSeries", "OVA", "AsianDrama", "Cartoon" -> false; else -> null }
     return isFilm == null || isFilm == film
 }
 /** The same episode among another source's: by its season and number, dubbed as this one where that is told. */
@@ -893,3 +984,6 @@ fun playedFirst(fresh: List<Stream>, played: Stream): List<Stream> {
     val same = fresh.firstOrNull { it.url == played.url } ?: fresh.firstOrNull { it.name.isNotBlank() && it.name == played.name } ?: return fresh
     return listOf(same) + fresh.filter { it != same }
 }
+
+/** Novels: the room left and right of the words, as set, else the screen's own (more in a wide window). */
+fun Prefs.bookSidesOf(wide: Boolean) = if (bookSides >= 0) bookSides else if (wide) 40 else 22

@@ -96,5 +96,26 @@ class CastingTest {
         } finally { relay.close() }
     }
 
+    /** A download handed to another player on this device (Android's Play videos in): at 127.0.0.1, listening there alone, a downloaded HLS list's pieces too. */
+    @Test fun localRelayGivesFilesOnThisDeviceAlone() {
+        val dir = java.nio.file.Files.createTempDirectory("handed").toFile().apply { deleteOnExit() }
+        File(dir, "v.m3u8").writeText("#EXTM3U\n#EXTINF:4,\nv0.ts\n#EXT-X-ENDLIST\n")
+        File(dir, "v0.ts").writeText("TSDATA")
+        val relay = CastRelay(local = true) { http }
+        try {
+            val list = assertNotNull(relay.video("file://${File(dir, "v.m3u8").path}", emptyMap()))
+            assertTrue(list.startsWith("http://127.0.0.1:") && list.endsWith(".m3u8"), list)
+            val (code, type, text) = get(list)
+            assertEquals(200, code); assertTrue(type.contains("mpegurl"), type)
+            val piece = text.lines().first { it.startsWith("http") }
+            assertTrue(piece.startsWith("http://127.0.0.1:"), text)
+            assertEquals("TSDATA", get(piece).third)
+            // Not on this computer's other addresses: only this device's own apps reach it.
+            val port = list.substringAfter("127.0.0.1:").substringBefore('/').toInt()
+            val other = java.net.NetworkInterface.getNetworkInterfaces().toList().filter { it.isUp && !it.isLoopback }.flatMap { it.inetAddresses.toList() }.firstOrNull { it is java.net.Inet4Address }
+            if (other != null) assertTrue(runCatching { java.net.Socket().use { s -> s.connect(java.net.InetSocketAddress(other, port), 1000) } }.isFailure, "reached at $other")
+        } finally { relay.close() }
+    }
+
     private fun get(url: String): Triple<Int, String, String> = http.newCall(Request.Builder().url(url).build()).execute().use { Triple(it.code, it.header("Content-Type").orEmpty(), it.body.string()) }
 }

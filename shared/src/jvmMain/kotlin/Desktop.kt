@@ -72,13 +72,14 @@ internal fun computerPlaces(os: String, home: File, own: File, chosen: List<Stri
 class DesktopPlatform(private val dir: File, private val engineJars: File, private val scope: CoroutineScope) : Platform {
     override val isTv = false
     override val lowMemory = false
+    // Anime4K: mpv draws it on the graphics chip, in an OpenGL context of its own (OffscreenGl), on a Mac, on Windows and on Linux.
+    override val upscales get() = OffscreenGl.can
     // The app as packaged, or asked for (its own test), keeps a log: not in tests, whose output is their own.
     private val log = if (System.getProperty("compose.application.resources.dir") != null || System.getProperty("streamlah.log") == "1") DesktopLog(dir, APP_VERSION).also { it.start() } else null
     // Before the first client is made: each keeps the way to a proxy there was then.
     init { Proxies.install() }
     private val http = OkHttpClient()
     private var mirror = false
-    private fun by(url: String) = if (mirror) mirrored(url) else url
     override fun network(prefs: Prefs) {
         mirror = prefs.mirror
         // Secure DNS: the app asks it through Java; the engine follows its file as it changes.
@@ -94,6 +95,7 @@ class DesktopPlatform(private val dir: File, private val engineJars: File, priva
     }
     private var proxyTold = false
     override val hasDns = true
+    override suspend fun knownHere(host: String) = javaKnownHere(host)
     override val hasProxy = true
     internal val scripts by lazy { Scripts(http).also { it.clearance = browsing::clear; it.captcha = browsing::captcha } }
     override suspend fun sky(setup: List<String>, code: String, call: String, timeoutMs: Long, ask: ScriptAsk?) = scripts.sky(setup, code, call, timeoutMs, ask)
@@ -105,6 +107,9 @@ class DesktopPlatform(private val dir: File, private val engineJars: File, priva
     override val checks: List<Check> get() = browsing.waiting
     override suspend fun openCheck(check: Check) = browsing.show(check)
     override suspend fun visit(url: String, agent: String?) = browsing.visit(url, agent)
+    override val runsAidoku get() = true
+    override fun aidokuWorld(keep: (Map<String, String>) -> Unit) = javaAidokuWorld(scripts.world(), keep, scripts.clearance)
+    override suspend fun runPage(o: kotlinx.serialization.json.JsonObject) = browsing.run(o)
     override val inside get() = web.inside
     override val docked get() = web.docked
     override fun personWaits(on: Boolean) = browsing.personWaits(on)
@@ -114,8 +119,10 @@ class DesktopPlatform(private val dir: File, private val engineJars: File, priva
     override suspend fun pageGrey(path: String) = withContext(Dispatchers.IO) {
         runCatching { val raw = File(path).readBytes(); (pagePixels(raw) ?: ApplePictures.read(raw, null, null))?.let(::greyOf) }.getOrNull()
     }
-    override suspend fun pageWords(path: String, lang: String?) = if (DesktopPageWords.here) DesktopPageWords.words(path, lang) else tesseract.words(path, lang)
-    override suspend fun letterPage(path: String, out: String, words: List<PageWords>, said: List<String>) = DesktopPageWords.letter(path, out, words, said)
+    override suspend fun pageWords(path: String, lang: String?, rows: IntRange?) = if (DesktopPageWords.here) DesktopPageWords.words(path, lang, rows, ::note) else tesseract.words(path, lang, rows, ::note)
+    // What Skia can't read (AVIF, HEIC), the Mac's own ImageIO does.
+    override suspend fun carefulReading(path: String, lang: String?) { if (DesktopPageWords.here) DesktopPageWords.awaitReady(path, lang, ::note) }
+    override suspend fun pageGrounds(path: String, words: List<PageWords>) = groundsSkia(path, words) { raw -> pagePixels(raw) ?: ApplePictures.read(raw, null, null) }
     override suspend fun send(url: String, headers: Map<String, String>, body: String?, method: String?) = withContext(Dispatchers.IO) {
         val r = Request.Builder().url(url).apply { headers.forEach { (k, v) -> header(k, v) }; val b = body?.let { okhttp3.RequestBody.create(null, it.encodeToByteArray()) }; if (method != null) method(method, b) else if (b != null) post(b) }.build()
         http.newCall(r).execute().use { Answer(it.code, it.body.bytes()) }
@@ -235,8 +242,8 @@ class DesktopPlatform(private val dir: File, private val engineJars: File, priva
     override suspend fun streamHead(stream: Stream, most: Int) = requestHeaders(stream.headers, emptyMap(), AGENT).let { h -> saver.head(relay(stream.url, h, stream.url) ?: stream.url, h, most) }
     override suspend fun <T> readingAt(path: String, use: (ReadAt) -> T) = fileAt(path, use)
     override suspend fun fileHead(path: String, most: Int) = withContext(Dispatchers.IO) { runCatching { java.io.File(path).inputStream().use { it.readNBytes(most) } }.getOrNull() }
-    override suspend fun save(stream: Stream, dir: String, name: String, most: Int, wants: (String, String) -> Boolean, told: (Long, Long, Float) -> Unit) =
-        saver.save(relay(stream.url, requestHeaders(stream.headers, emptyMap(), AGENT), stream.url) ?: stream.url, stream.type == "M3U8", requestHeaders(stream.headers, emptyMap(), AGENT), java.io.File(dir), name, most, 4, wants, told).path
+    override suspend fun save(stream: Stream, dir: String, name: String, most: Int, parts: Int, wants: (String, String) -> Boolean, told: (Long, Long, Float) -> Unit) =
+        saver.save(relay(stream.url, requestHeaders(stream.headers, emptyMap(), AGENT), stream.url) ?: stream.url, stream.type == "M3U8", requestHeaders(stream.headers, emptyMap(), AGENT), java.io.File(dir), name, most, parts, wants, told).path
     override suspend fun saveText(text: Subtitle, of: Stream, path: String) = withContext(Dispatchers.IO) {
         // A source may keep its subtitles unreadable, and make them out as they come.
         val client = saver.clientFor(of.url); val by = relay(text.url, requestHeaders(subtitleHeaders(text.headers, of.headers, emptyList()).first(), emptyMap(), AGENT), of.url) ?: text.url
@@ -283,26 +290,29 @@ class DesktopPlatform(private val dir: File, private val engineJars: File, priva
         ProcessBuilder(when { os.startsWith("Mac") -> listOf("open", f.path); os.startsWith("Win") -> listOf("explorer", f.path); else -> listOf("xdg-open", f.path) }).start(); true
     }.getOrDefault(false)
     override suspend fun clockOff(url: String) = withContext(Dispatchers.IO) {
-        runCatching { http.newBuilder().cache(null).callTimeout(10, java.util.concurrent.TimeUnit.SECONDS).build().newCall(Request.Builder().url(by(url)).head().build()).execute().use { r -> r.headers.getDate("Date")?.let { now() - it.time } } }.getOrNull()
+        runCatching { orMirror(url, mirror) { u -> http.newBuilder().cache(null).callTimeout(10, java.util.concurrent.TimeUnit.SECONDS).build().newCall(Request.Builder().url(u).head().build()).execute().use { r -> r.headers.getDate("Date")?.let { now() - it.time } } } }.getOrNull()
     }
-    override suspend fun fetch(url: String) = withContext(Dispatchers.IO) { http.newCall(Request.Builder().url(by(url)).build()).execute().use { if (!it.isSuccessful) throw IOException("HTTP ${it.code}"); it.body.string() } }
+    override suspend fun fetch(url: String) = withContext(Dispatchers.IO) { orMirror(url, mirror) { u -> http.newCall(Request.Builder().url(u).build()).execute().use { if (!it.isSuccessful) throw IOException("HTTP ${it.code}"); it.body.string() } } }
     override suspend fun follow(url: String) = withContext(Dispatchers.IO) {
         val client = http.newBuilder().callTimeout(12, java.util.concurrent.TimeUnit.SECONDS).followRedirects(false).build()
         var at = url
         // Step by step, so a step that leads to GitHub can go by its mirror; the address stays GitHub's.
         repeat(8) {
             // Short-link sites leave what isn't a browser waiting.
-            client.newCall(Request.Builder().url(by(at)).header("User-Agent", "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/138.0.0.0 Safari/537.36").build()).execute().use { r ->
-                if (!r.isRedirect) { if (!r.isSuccessful) throw IOException("HTTP ${r.code}"); return@withContext at to r.body.string() }
-                val next = r.header("Location")?.let { r.request.url.resolve(it) }?.toString() ?: throw IOException("HTTP ${r.code}")
-                at = next
+            val (done, text) = orMirror(at, mirror) { u ->
+                client.newCall(Request.Builder().url(u).header("User-Agent", "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/138.0.0.0 Safari/537.36").build()).execute().use { r ->
+                    if (!r.isRedirect) { if (!r.isSuccessful) throw IOException("HTTP ${r.code}"); true to r.body.string() }
+                    else false to (r.header("Location")?.let { r.request.url.resolve(it) }?.toString() ?: throw IOException("HTTP ${r.code}"))
+                }
             }
+            if (done) return@withContext at to text
+            at = text
         }
         throw IOException("HTTP 310")
     }
     override suspend fun download(url: String, name: String) = withContext(Dispatchers.IO) {
         val out = File(File(dir, "plugins").apply { mkdirs() }, name)
-        http.newCall(Request.Builder().url(by(url)).build()).execute().use { r -> if (!r.isSuccessful) throw IOException("HTTP ${r.code}"); out.outputStream().use { r.body.byteStream().copyTo(it) } }
+        orMirror(url, mirror) { u -> http.newCall(Request.Builder().url(u).build()).execute().use { r -> if (!r.isSuccessful) throw IOException("HTTP ${r.code}"); out.outputStream().use { r.body.byteStream().copyTo(it) } } }
         out.path
     }
     override suspend fun delete(path: String) { withContext(Dispatchers.IO) { File(path).delete() } }
@@ -505,7 +515,9 @@ mv "$home" "$home.old" && /usr/bin/ditto "${app.path}" "$home" && rm -rf "$home.
                 "robocopy \"${app.path}\\runtime\" \"$home\\runtime\" $copy\r\n" +
                 "copy /y \"${app.path}\\StreamLah.exe\" \"$home\\StreamLah.exe\" >nul\r\n" +
                 "start \"\" \"$home\\StreamLah.exe\"\r\n")
-            ProcessBuilder("cmd", "/c", "start", "\"\"", "/min", script.path).start()
+            // Started with /b: no window of its own. /min opened one (cmd /K) that stayed open, minimised, after the swap;
+            // started as it is, it is no longer the app's child, so the descendants ended below don't take it with them.
+            ProcessBuilder("cmd", "/c", "start", "\"\"", "/b", script.path).start()
         }
         delay(400)
         // Its engine and player go with it; should anything hold the way out, it goes regardless.
@@ -704,7 +716,9 @@ mv "$home" "$home.old" && /usr/bin/ditto "${app.path}" "$home" && rm -rf "$home.
 }
 
 /** Whether what it is packed with works: the engine answers, and the player shows [video]. */
-suspend fun selfCheck(platform: DesktopPlatform, video: String, dir: File): String = withContext(Dispatchers.Main) {
+/** [pictures]: where the last picture is kept, as it played and as anime upscaling drew it (`<pictures>-plain.png`, `-upscaled.png`). */
+suspend fun selfCheck(platform: DesktopPlatform, video: String, dir: File, pictures: String? = null): String = withContext(Dispatchers.Main) {
+    fun keep(name: String, f: org.jetbrains.skia.Image?) { if (pictures != null && f != null) runCatching { File("$pictures-$name.png").writeBytes(f.encodeToData(org.jetbrains.skia.EncodedImageFormat.PNG)!!.bytes) } }
     val engine = withTimeoutOrNull(20_000) { runCatching { platform.engine("""{"id":1,"method":"hello"}""").take(160) }.getOrElse { it.toString() } } ?: "no answer"
     val p = mpvVideo(OkHttpClient(), File(dir, "check"), 0, false)
     var frames = 0; var last: Any? = null; val from = System.currentTimeMillis(); var first = 0L
@@ -712,7 +726,16 @@ suspend fun selfCheck(platform: DesktopPlatform, video: String, dir: File): Stri
     p.open(Stream("check", video, 0, if (".m3u8" in video) "M3U8" else "VIDEO", emptyMap(), false), emptyList(), 0, false, 720)
     while (System.currentTimeMillis() - from < 25_000) { delay(5); if (p.frame !== last) { last = p.frame; frames++; if (first == 0L) first = System.currentTimeMillis() - from }; if (first > 0 && System.currentTimeMillis() - from > first + 5000) break }
     val out = "engine: $engine\nplayer: ${if (LibMpv.it == null) "its library isn't there" else "showing ${p.showing}, first picture after $first ms, $frames pictures, at ${p.positionMs} of ${p.durationMs}, failure ${p.failure}"}"
-    p.release(); delay(1200); out
+    // Anime upscaling, where it is drawn here: the same video through Anime4K's Fast, on the graphics chip.
+    keep("plain", p.frame)
+    val up = if (!platform.upscales || first == 0L) "not here" else {
+        p.upscale(Anime4K.load(Upscale.Fast)); delay(2500)
+        var n = 0; var shaded = 0; val t0 = System.currentTimeMillis()
+        while (System.currentTimeMillis() - t0 < 4000) { delay(5); if (p.frame !== last) { last = p.frame; n++; if (p.frameShaded) shaded++ } }
+        keep("upscaled", p.frame)
+        "$n pictures in 4 s, $shaded drawn by mpv on the graphics chip"
+    }
+    p.release(); delay(1200); "$out\nupscaling: $up"
 }
 
 /** Windows' own title bar as dark as the app. */

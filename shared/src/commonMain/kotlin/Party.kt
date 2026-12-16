@@ -33,9 +33,10 @@ private fun JsonObject.yes(k: String) = (this[k] as? JsonPrimitive)?.booleanOrNu
 /**
  * What a party plays, so that each can find it on their own device. [source]: its name, the same everywhere.
  * [repo] and [plugin]: the list the host's extension came from and its name there, for one who hasn't it to install it (StreamLah's own; SkyStream Dev passes over them).
+ * [byId]: played through Nuvio or a Stremio add-on, [itemUrl] its kind and id there ("movie|tt123"), which any add-on or Nuvio scraper of the others may have.
  */
 data class PartyMedia(val title: String, val source: String, val itemUrl: String, val videoUrl: String, val year: Int? = null, val poster: String? = null, val movie: Boolean = false, val season: Int? = null, val episode: Int? = null, val episodeName: String? = null,
-    val repo: String? = null, val plugin: String? = null) {
+    val repo: String? = null, val plugin: String? = null, val byId: Boolean = false) {
     /** Where its extension can be had, as the host said. */
     val installable get() = repo != null && plugin != null
     /** The same on every source that has it. */
@@ -45,16 +46,18 @@ data class PartyMedia(val title: String, val source: String, val itemUrl: String
         put("key", key); put("title", title); put("source", source); put("itemUrl", itemUrl); put("videoUrl", videoUrl); year?.let { put("year", it) }; poster?.let { put("poster", it) }
         put("movie", movie); season?.let { put("season", it) }; episode?.let { put("episode", it) }; episodeName?.let { put("episodeName", it) }
         if (repo != null && plugin != null) { put("repo", repo); put("plugin", plugin) }
+        if (byId) put("ids", true)
     }
     companion object {
         // Another's word: a file on this device is not theirs to name.
+        private val idForm = Regex("^[a-z]{2,12}\\|[^\\s/|]{1,200}$")
         private fun own(u: String) = u.startsWith("/") || u.startsWith("file:") || u.startsWith("content:") || u.startsWith("magnet:") || Regex("^[A-Za-z]:[\\\\/].*").matches(u)
         fun of(e: JsonElement?): PartyMedia? {
             val o = e as? JsonObject ?: return null
             val item = o.str("itemUrl") ?: return null; val video = o.str("videoUrl") ?: return null
             if (own(item) || own(video)) return null
             return PartyMedia(o.str("title") ?: return null, o.str("source") ?: return null, item, video, o.num("year")?.toInt(), o.str("poster")?.takeIf { it.startsWith("http") }, o.yes("movie") == true, o.num("season")?.toInt(), o.num("episode")?.toInt(), o.str("episodeName"),
-                o.str("repo")?.takeIf { (it.startsWith("https://") || it.startsWith("http://")) && it.length <= 500 }, o.str("plugin")?.takeIf { it.isNotBlank() && it.length <= 200 })
+                o.str("repo")?.takeIf { (it.startsWith("https://") || it.startsWith("http://")) && it.length <= 500 }, o.str("plugin")?.takeIf { it.isNotBlank() && it.length <= 200 }, o.yes("ids") == true && idForm.matches(item))
         }
     }
 }
@@ -71,6 +74,45 @@ data class PartyLook(val frame: String? = null, val picture: String? = null, val
 }
 /** Which video of a title it is: the same episode comes in versions of different lengths, where the same time isn't the same picture. */
 data class PartyCut(val stream: String, val length: Double) { fun matches(o: PartyCut) = abs(length - o.length) <= 3 }
+/**
+ * The host's own link, lent to the room where the host lets it (Share my stream link), for a guest who would rather play it than
+ * find their own; [m]: what the room plays, as it was lent for that alone.
+ */
+data class PartyLink(val m: Int, val name: String, val url: String, val type: String = "", val quality: Int = 0, val headers: Map<String, String> = emptyMap(), val subtitles: List<Subtitle> = emptyList()) {
+    fun stream() = Stream(name, url, quality, type, headers, false)
+    fun json() = buildJsonObject {
+        put("name", name); put("url", url); put("type", type); put("quality", quality)
+        if (headers.isNotEmpty()) put("headers", buildJsonObject { headers.forEach { (k, v) -> put(k, v) } })
+        if (subtitles.isNotEmpty()) put("subs", buildJsonArray { subtitles.forEach { t -> add(buildJsonObject { put("lang", t.lang); put("url", t.url); if (t.headers.isNotEmpty()) put("headers", buildJsonObject { t.headers.forEach { (k, v) -> put(k, v) } }) }) } })
+    }
+    companion object {
+        private fun web(u: String?) = u?.takeIf { (it.startsWith("https://") || it.startsWith("http://")) && it.length <= 4000 && !nearbyUrl(it) }
+        private fun heads(e: JsonElement?) = (e as? JsonObject)?.entries?.take(16)?.mapNotNull { (k, v) -> (v as? JsonPrimitive)?.takeIf { it.isString }?.content?.let { k to it } }?.toMap().orEmpty()
+        fun of(e: JsonElement?, m: Int): PartyLink? {
+            val o = e as? JsonObject ?: return null
+            if (o.num("m")?.toInt() != m) return null
+            val subs = (o["subs"] as? JsonArray).orEmpty().take(12).mapNotNull { it as? JsonObject }.mapNotNull { t -> Subtitle(t.str("lang")?.take(40) ?: return@mapNotNull null, web(t.str("url")) ?: return@mapNotNull null, heads(t["headers"])) }
+            return PartyLink(m, o.str("name").orEmpty().take(80), web(o.str("url")) ?: return null, o.str("type").orEmpty().take(16), o.num("quality")?.toInt() ?: 0, heads(o["headers"]), subs)
+        }
+    }
+}
+/** The host of [url], as [nearby] takes it: on this device or its own network (TorrServer, a relay of the app's), nobody else's to open. */
+fun nearbyUrl(url: String) = nearby(url.substringAfter("://").substringBefore('/').substringBefore('?').substringAfterLast('@').let { h -> if (h.startsWith("[")) h.substringBefore(']') + "]" else h.substringBefore(':') })
+private val debridWords = listOf("debrid", "premiumize", "torbox", "offcloud", "put.io", "easynews", "/rd/", "/ad/", "/pm/", "/tb/")
+private val debridMarks = Regex("""\[(RD|AD|PM|TB|DL|OC|ED|PIO)\b|\b(RD|AD|PM|TB)\+|⚡""", RegexOption.IGNORE_CASE)
+/**
+ * Whether [s] may be lent to a party: an address of the web anybody can open, not a torrent, nor a debrid service's (a link made
+ * for the host's account, and its key in it: [secrets]), nor one through an add-on set up with the host's own settings ([configured]:
+ * the addresses of such add-ons, their key or account in their path), nor one behind the host's sign-in.
+ */
+fun lendable(s: Stream, secrets: List<String>, configured: List<String>): Boolean {
+    if (s.torrent || s.drm || s.audio.isNotEmpty() || s.url.startsWith("magnet:")) return false
+    if (!(s.url.startsWith("https://") || s.url.startsWith("http://")) || nearbyUrl(s.url)) return false
+    val low = s.url.lowercase()
+    if (debridWords.any { it in low } || debridMarks.containsMatchIn(s.name)) return false
+    if (secrets.any { it.length >= 8 && it in s.url } || configured.any { s.url.startsWith(it) }) return false
+    return s.headers.keys.none { it.equals("authorization", true) }
+}
 /** A line of the room's chat; [frame]: not words but the room saying [name] got the frame [text]. */
 data class PartyChat(val n: Int, val from: String, val name: String, val text: String, val avatar: Int = 0, val look: PartyLook = PartyLook(), val frame: Boolean = false) {
     companion object { fun of(e: JsonElement?): PartyChat? { val o = e as? JsonObject ?: return null; val x = o.str("x")?.ifEmpty { null } ?: return null
@@ -81,6 +123,7 @@ data class PartyChat(val n: Int, val from: String, val name: String, val text: S
 data class PartyRoom(
     val you: String, val host: String? = null, val everyone: Boolean = false, val hostIdle: Boolean = false, val media: PartyMedia? = null, val cut: PartyCut? = null, val m: Int = 0,
     val playing: Boolean = false, val position: Double = 0.0, val at: Long = 0, val waiting: Set<String> = emptySet(), val members: List<PartyMember> = emptyList(),
+    /** The host's link, where the host lends it, for what plays now. */ val link: PartyLink? = null,
 ) {
     val isHost get() = you == host
     val mayControl get() = isHost || everyone || hostIdle
@@ -94,6 +137,7 @@ data class PartyRoom(
                 o.str("you") ?: return null, o.str("host"), o.yes("everyone") == true, o.yes("hostIdle") == true, PartyMedia.of(o["media"]), cut, o.num("m")?.toInt() ?: 0, o.yes("playing") == true, o.num("pos") ?: return null, o.num("at")?.toLong() ?: return null,
                 (o["waiting"] as? JsonArray).orEmpty().mapNotNull { (it as? JsonPrimitive)?.contentOrNull }.toSet(),
                 (o["members"] as? JsonArray).orEmpty().mapNotNull { it as? JsonObject }.mapNotNull { p -> PartyMember(p.str("id") ?: return@mapNotNull null, p.str("name").orEmpty(), p.num("avatar")?.toInt() ?: 0, p.yes("ready") == true, p.yes("away") == true, p.yes("slow") == true, p.yes("watching") != false, PartyLook.of(p["look"])) },
+                PartyLink.of(o["link"], o.num("m")?.toInt() ?: 0),
             )
         }
     }

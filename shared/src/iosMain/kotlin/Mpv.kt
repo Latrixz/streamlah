@@ -43,11 +43,15 @@ internal class IosMpv private constructor(private val h: CPointer<mpv_handle>, p
     private val use = NSRecursiveLock()
     private inline fun <T> held(f: () -> T): T { use.lock(); try { return f() } finally { use.unlock() } }
     override val hwdec get() = if (onChip) "videotoolbox" else "auto-copy"
-    /** The player's video effects: a shader file of mpv's, drawn over each picture on the graphics chip (on the processor, while out of sight, none). */
-    override fun shader(glsl: String?) {
-        if (glsl == null) { set("glsl-shaders", ""); return }
-        val path = NSTemporaryDirectory().toPath() / "streamlah-effects-${glsl.hashCode().toUInt()}.glsl"
-        runCatching { if (!FileSystem.SYSTEM.exists(path)) FileSystem.SYSTEM.write(path) { writeUtf8(glsl) }; set("glsl-shaders", path.toString()) }
+    /** Anime upscaling and the player's video effects: shader files of mpv's, drawn over each picture on the graphics chip (on the processor, while out of sight, none). */
+    override fun shaders(glsl: List<String>) {
+        runCatching {
+            val paths = glsl.map { g ->
+                (NSTemporaryDirectory().toPath() / "streamlah-shader-${g.hashCode().toUInt()}-${g.length}.glsl").also { if (!FileSystem.SYSTEM.exists(it)) FileSystem.SYSTEM.write(it) { writeUtf8(g) } }
+            }
+            // A list of files, ':' between them (their folder has none).
+            set("glsl-shaders", paths.joinToString(":"))
+        }
     }
 
     private fun make(chip: Boolean): Boolean = memScoped {
@@ -243,12 +247,16 @@ internal class IosHost(private val cache: Path) : MpvHost {
     override val agent get() = AGENT
     override val buffer get() = 96
     override val plain get() = "Helvetica Neue"
+    /** mpv's AudioUnit turns the app's sound off as it is let go: a player is silenced with its mute, its sound kept open ([MpvHost.muteByTrack]). */
+    override val muteByTrack get() = false
     /**
      * mpv's "fast" profile: colours turned and pictures sized the cheapest way, on the graphics chip and on the processor (sws), for a phone's battery.
      * VideoToolbox hands its pictures over in 8 bits (NV12): a 10-bit video's (P010, HEVC Main 10 as most anime torrents are) has no OpenGL ES texture
      * to be drawn from, and showed mpv's solid blue with the sound playing on.
+     * Its sound kept open from one file to the next (gapless-audio): mpv's AudioUnit, let go, turns the app's sound off, and a player aside opening
+     * the next title in Swipe stopped the one playing, its sound and then its picture (mpv's logs from the owner's phone).
      */
-    override val options get() = mapOf("ao" to "audiounit", "profile" to "fast", "hwdec-image-format" to "nv12")
+    override val options get() = mapOf("ao" to "audiounit", "gapless-audio" to "yes", "profile" to "fast", "hwdec-image-format" to "nv12")
     override fun now() = (NSDate().timeIntervalSince1970 * 1000).toLong()
     override suspend fun load(url: String, headers: Map<String, String>, most: Int): Pair<String, ByteArray>? = try { val g = Net.ask(Net.request(url, headers, seconds = 20.0)); if (g.code in 200..299) g.url to g.data.toBytes().let { if (it.size > most) it.copyOf(most) else it } else null } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (_: Throwable) { null }
     override suspend fun status(url: String, headers: Map<String, String>): Int = try { Net.ask(Net.request(url, headers + ("Range" to "bytes=0-0"), seconds = 15.0)).code } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (_: Throwable) { 0 }

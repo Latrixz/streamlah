@@ -54,6 +54,8 @@ kotlin {
             implementation("org.jsoup:jsoup:1.21.2")
             // Shared folders (SMB) on a NAS: Apache-2.0, with Bouncy Castle (MIT) for its sign-in.
             implementation("com.hierynomus:smbj:0.14.0")
+            // Its Bouncy Castle, reached directly too: friends' keys (Curves.kt). The version smbj brings.
+            implementation("org.bouncycastle:bcprov-jdk18on:1.79")
         }
         commonMain.get().kotlin.srcDir(trackerIds)
         commonMain.dependencies {
@@ -62,6 +64,8 @@ kotlin {
             implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.11.0")
             api("io.coil-kt.coil3:coil-compose:3.6.3")
             implementation("io.github.dokar3:quickjs-kt:1.1.0")
+            // Aidoku's sources (WebAssembly): Chasm, Apache-2.0 or MIT.
+            implementation("io.github.charlietap.chasm:chasm:2.5.0")
             implementation("io.coil-kt.coil3:coil-network-core:3.6.3")
         }
         commonTest.dependencies { implementation(kotlin("test")) }

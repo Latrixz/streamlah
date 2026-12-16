@@ -231,7 +231,7 @@ class Downloads(private val store: Store, private val platform: Platform, privat
 
     /** [size] 0 for the best there is; [from] names one stream and no other. */
     fun add(t: Title, episodes: List<Episode>, film: Boolean, art: String?, size: Int, from: String? = null, langs: List<String>? = null, translate: Boolean = store.prefs.downloadTranslate, larger: Boolean = store.prefs.downloadLarger, translateFrom: String? = store.prefs.downloadTranslateFrom) {
-        val place = store.prefs.downloadPlace?.let { p -> platform.places().firstOrNull { it.path == p } } ?: platform.places().firstOrNull()
+        val place = store.prefs.downloadPlace?.let { p -> platform.places().firstOrNull { it.path == p } } ?: platform.homePlace()
         if (place == null) { store.notice = tr("There is nowhere to keep it"); return }
         val base = place.path
         platform.mayNotify(); platform.mayKeep(place)
@@ -267,6 +267,8 @@ class Downloads(private val store: Store, private val platform: Platform, privat
     fun pause(id: String) { jobs.remove(id)?.cancel(); change(id) { if (it.state == Saved2.Done) it else it.copy(state = Saved2.Paused) }; pump() }
     /** Over mobile data after all, for now (until the app is opened again), where Only over Wi-Fi holds them. */
     var overMobile by mutableStateOf(false); private set
+    /** Those running or waiting as the downloading bar was swiped away: it stays away until another begins (till the app closes). */
+    var away by mutableStateOf<Set<String>>(emptySet())
     fun useMobile() { overMobile = true; for (d in all) if (d.state == Saved2.Waiting && jobs[d.id] != null) { jobs.remove(d.id)?.cancel(); change(d.id) { it.copy(why = null) } }; pump() }
     /** A failed one tried again with another stream than the one that failed it, and any before it. */
     fun another(id: String) { change(id) { d -> if (d.state != Saved2.Failed) d else d.copy(state = Saved2.Waiting, why = null, skip = (d.skip + listOfNotNull(d.from)).distinct(), from = null, only = false) }; d(id)?.let { d -> scope.launch { platform.deleteTree(d.dir); pump() } } }
@@ -295,6 +297,8 @@ class Downloads(private val store: Store, private val platform: Platform, privat
         }
         tell()
     }
+    /** A download done, said a moment where the person wants it said (Settings → Downloads). */
+    private fun sayDone(text: String) { if (store.prefs.downloadsSay) store.notice = text }
     private fun tell() {
         // The system's notification: every one going, the device's and a space's; one of a space's names no title.
         val r = every.filter { it.state == Saved2.Running }
@@ -429,11 +433,11 @@ class Downloads(private val store: Store, private val platform: Platform, privat
         }
         val bytes = platform.treeBytes(d.dir)
         change(d.id) { it.copy(state = Saved2.Done, pages = got, bytes = bytes, total = bytes, part = 1f, why = null, at = platform.now()) }
-        tell(); store.notice = tr("{1} is downloaded", (d.title.name + "  " + d.name.orEmpty()).trim())
+        tell(); sayDone(tr("{1} is downloaded", (d.title.name + "  " + d.name.orEmpty()).trim()))
     }
     /** Songs of Music's, each in a folder of its own, kept as their source lets them be. */
     fun addSongs(songs: List<Song>) {
-        val place = store.prefs.downloadPlace?.let { p -> platform.places().firstOrNull { it.path == p } } ?: platform.places().firstOrNull()
+        val place = store.prefs.downloadPlace?.let { p -> platform.places().firstOrNull { it.path == p } } ?: platform.homePlace()
         if (place == null) { store.notice = tr("There is nowhere to keep it"); return }
         val able = songs.filter { it.keepable && !it.live }
         if (able.isEmpty()) { store.notice = tr("Its maker doesn't let it be downloaded"); return }
@@ -455,14 +459,15 @@ class Downloads(private val store: Store, private val platform: Platform, privat
     private suspend fun saveSong(d: Download) {
         val s = d.song!!
         val st = store.music.sources.of(s.source)?.keep(s) ?: throw SaveError(tr("Its maker doesn't let it be downloaded"))
-        val path = platform.save(Stream(s.title, st.url, 0, "VIDEO", st.headers, false), d.dir, listOfNotNull(s.artist, s.title).joinToString(" - "), 0, { _, _ -> false }) { bytes, total, part -> scope.launch { if (d(d.id)?.state == Saved2.Running) { change(d.id, false) { it.copy(bytes = bytes, total = total, part = part) }; tell() } } }
+        val path = platform.save(Stream(s.title, st.url, 0, "VIDEO", st.headers, false), d.dir, listOfNotNull(s.artist, s.title).joinToString(" - "), 0, parts(), { _, _ -> false }) { bytes, total, part -> scope.launch { if (d(d.id)?.state == Saved2.Running) { change(d.id, false) { it.copy(bytes = bytes, total = total, part = part) }; tell() } } }
         val bytes = platform.treeBytes(d.dir)
         change(d.id) { it.copy(state = Saved2.Done, path = path, bytes = bytes, total = bytes, part = 1f, why = null, at = platform.now()) }
-        tell(); store.notice = tr("{1} is downloaded", s.title)
+        tell(); sayDone(tr("{1} is downloaded", s.title))
     }
     /** A downloaded chapter's pictures, where they are all still here. */
     fun pagesOf(t: Title, data: String): List<String>? = of(t, data)?.takeIf { it.state == Saved2.Done && it.pages.isNotEmpty() }?.pages?.takeIf { it.all(platform::fileThere) }
 
+    private fun parts() = downloadParts(store.prefs.downloadParts, platform.lowMemory)
     private suspend fun save(d: Download) {
         if (d.manga) return saveChapter(d)
         if (d.song != null) return saveSong(d)
@@ -487,11 +492,11 @@ class Downloads(private val store: Store, private val platform: Platform, privat
                 // A picture without its sound (the sound in a file of its own) leaves a little of the way for that.
                 val share = if (s.audio.isEmpty()) 1f else .85f
                 fun told(before: Long, from: Float, of: Float) = { bytes: Long, total: Long, part: Float -> scope.launch { if (d(d.id)?.state == Saved2.Running) { change(d.id, false) { it.copy(bytes = before + bytes, total = if (total < 0) -1 else before + total, part = from + part * of) }; tell() } }; Unit }
-                val path = platform.save(link, d.dir, stem, size, { type, l -> if (type == "AUDIO") sound.isNotEmpty() && of(l, sound) else langs.any { saysLanguage(l, it) } }, told(0, 0f, share))
+                val path = platform.save(link, d.dir, stem, size, parts(), { type, l -> if (type == "AUDIO") sound.isNotEmpty() && of(l, sound) else langs.any { saysLanguage(l, it) } }, told(0, 0f, share))
                 // Its sound, where the picture has none of its own: the person's language, else the first (the best, as sources give them), in a folder of its own,
                 // as the saver goes on from what is in one; played with the picture.
                 val audio = (s.audio.firstOrNull { it.lang.isNotBlank() && of(it.lang, sound) } ?: s.audio.firstOrNull())?.let { a ->
-                    platform.save(Stream(s.name, a.url, 0, "VIDEO", s.headers, false), "${d.dir}/audio", "$stem audio", 0, { _, _ -> false }, told(platform.treeBytes(d.dir), share, 1 - share))
+                    platform.save(Stream(s.name, a.url, 0, "VIDEO", s.headers, false), "${d.dir}/audio", "$stem audio", 0, parts(), { _, _ -> false }, told(platform.treeBytes(d.dir), share, 1 - share))
                 }
                 // Named as the video is, so other players find them beside it.
                 val video = path.substringAfterLast('/').substringBeforeLast('.').takeIf { !path.endsWith(".m3u8") } ?: fileName(stem).ifEmpty { "video" }
@@ -510,7 +515,7 @@ class Downloads(private val store: Store, private val platform: Platform, privat
                 val texts = inside + kept.distinctBy { it.url }.mapIndexedNotNull { i, x -> keepText(d.dir, video, x, link, from) }
                 val bytes = platform.treeBytes(d.dir) + (if (audio != null) platform.treeBytes("${d.dir}/audio") else 0)
                 change(d.id) { it.copy(state = Saved2.Done, path = path, bytes = bytes, total = bytes, part = 1f, texts = texts, why = null, at = platform.now(), audio = listOfNotNull(audio), inside = within) }
-                tell(); store.notice = tr("{1} is downloaded", if (d.film) d.title.name else (d.title.name + "  " + place(d.season, d.number).orEmpty()).trim())
+                tell(); sayDone(tr("{1} is downloaded", if (d.film) d.title.name else (d.title.name + "  " + place(d.season, d.number).orEmpty()).trim()))
                 // Those the source hasn't, once it can be watched: online, then translated, where chosen.
                 val missing = langs.filter { l -> l !in within && texts.none { saysLanguage(it.lang, l) } }
                 if (missing.isNotEmpty()) scope.launch { fillIn(d.id, missing, d.translate) }

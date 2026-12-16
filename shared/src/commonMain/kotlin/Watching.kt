@@ -30,6 +30,15 @@ fun queue(all: List<Episode>, e: Episode): List<Episode> {
     return if (track.all { it.number != null }) track.sortedWith(compareBy({ (it.season ?: 1).let { s -> if (s == 0) Int.MAX_VALUE else s } }, { it.number })) else track
 }
 
+/**
+ * [e], opened by itself (Keep watching, a friend's moment), among its title's episodes: by its data, else its season and number,
+ * else a name only one of them has (a source whose links change and whose episodes have no numbers). Null where none is it.
+ */
+fun placeOf(all: List<Episode>, e: Episode): Episode? =
+    all.firstOrNull { it.data == e.data }
+        ?: e.number?.let { n -> all.filter { it.number == n && (it.season ?: 1) == (e.season ?: 1) }.let { same -> same.firstOrNull { it.dub == e.dub } ?: same.firstOrNull() } }
+        ?: e.name?.takeIf { it.isNotBlank() }?.let { n -> all.singleOrNull { it.name == n } }
+
 private fun locate(all: List<Episode>, p: Progress) =
     all.firstOrNull { it.data == p.data } ?: p.number?.let { n -> all.firstOrNull { (it.season ?: 1) == (p.season ?: 1) && it.number == n } }
 

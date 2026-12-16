@@ -215,7 +215,7 @@ fun openSent(store: Store, nav: Nav, t: SentTitle, moment: Moment? = null) {
     // A moment: played from there, where its source is here.
     if (here && moment != null && moment.data.isNotEmpty()) { nav.push(Screen.Play(title, listOf(Episode(moment.episode, moment.season, moment.number, moment.data, null, null, null)), 0, moment.ms, partial = true)); return }
     if (here) { nav.push(Screen.DetailsOf(title)); return }
-    nav.query.edit { replace(0, length, t.name) }; nav.searchHere = false; nav.stack.clear(); nav.tab = Tab.Search
+    nav.query.edit { replace(0, length, t.name) }; nav.searchHere = false; nav.searchExplore = false; nav.stack.clear(); nav.tab = Tab.Search
 }
 
 /** When a message was sent, as a chat says it: today's time, yesterday, or the day. */

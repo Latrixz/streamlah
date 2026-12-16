@@ -99,7 +99,9 @@ fun BoxScope.MediaSwitcher(nav: Nav, wide: Boolean) {
     }
     // Beside Home's button in the rail, level with it, and inside the window however short it is.
     val at = nav.mediaAt
-    val place = if (wide) Modifier.align(Alignment.TopStart).padding(start = 96.dp).width(440.dp).layout { m, c ->
+    // Wide enough for each name: six as before, wider with seven (Audiobooks among them).
+    val across = (72.dp * mediaChoices().size + 34.dp).coerceAtLeast(440.dp)
+    val place = if (wide) Modifier.align(Alignment.TopStart).padding(start = 96.dp).width(across).layout { m, c ->
             val p = m.measure(c.copy(minHeight = 0))
             val edge = 12.dp.roundToPx(); val room = if (c.hasBoundedHeight) c.maxHeight else p.height
             val y = ((at ?: 76.dp.toPx()) - 10.dp.toPx()).toInt().coerceAtMost(room - p.height - edge).coerceAtLeast(edge)
@@ -128,7 +130,7 @@ fun BoxScope.MediaSwitcher(nav: Nav, wide: Boolean) {
         val shape = RoundedCornerShape(20.dp)
         val now = store.prefs.mediaNow
         val shown = store.prefs.mediaShown()
-        val list = if (editing) Media.entries else shown
+        val list = if (editing) mediaChoices() else shown
         var looked by remember { mutableStateOf(now) }
         var way by remember { mutableIntStateOf(1) }
         val first = remember { FocusRequester() }
@@ -198,10 +200,16 @@ private fun MediaTab(m: Media, on: Boolean, looked: Boolean, hidden: Boolean, ed
         Arrangement.Center, Alignment.CenterHorizontally,
     ) {
         Icon(m.icon, 22.dp, ink)
-        Txt(m.shortLabel, type.small.copy(color = if (on || looked) Ink.ivory else Ink.mute, fontSize = 12.sp, textAlign = androidx.compose.ui.text.style.TextAlign.Center), Modifier.padding(top = 6.dp))
+        TabName(m.shortLabel, type.small.copy(color = if (on || looked) Ink.ivory else Ink.mute, fontSize = 12.sp, textAlign = androidx.compose.ui.text.style.TextAlign.Center))
         if (editing) Txt(if (hidden) tr("Hidden") else tr("Shown"), type.small.copy(fontSize = 10.sp, color = if (hidden) Ink.mute else Ink.pandan), Modifier.padding(top = 2.dp))
     }
 }
+
+/** A category's name under its icon, on one line: one too long for its tab (Audiobooks in Tamil) a little smaller, down to 9 sp, before it is cut. */
+@Composable
+private fun TabName(name: String, style: androidx.compose.ui.text.TextStyle) =
+    androidx.compose.foundation.text.BasicText(name, Modifier.padding(top = 6.dp), style, overflow = androidx.compose.ui.text.style.TextOverflow.Clip, softWrap = false, maxLines = 1,
+        autoSize = androidx.compose.foundation.text.TextAutoSize.StepBased(9.sp, style.fontSize, .5.sp))
 
 /** What a category holds, as its row and its preview say: posters of what is in it (Keep watching, then My list, then its Home), and a line with its source, how many there are and what waits. */
 private class MediaFace(val posters: List<Title>, val line: String)
@@ -258,7 +266,7 @@ private fun GrownBar(nav: Nav, editing: Boolean, edit: (Boolean) -> Unit, fancy:
     val store = LocalStore.current; val type = LocalType.current
     val now = store.prefs.mediaNow
     val shown = store.prefs.mediaShown()
-    val list = if (editing) Media.entries else shown
+    val list = if (editing) mediaChoices() else shown
     val shape = RoundedCornerShape(30.dp)
     val tint by animateColorAsState(now.color, tween(300))
     val first = remember { FocusRequester() }
@@ -317,7 +325,7 @@ private fun GrownBar(nav: Nav, editing: Boolean, edit: (Boolean) -> Unit, fancy:
         Row(Modifier.fillMaxWidth().height(60.dp), Arrangement.SpaceAround, Alignment.CenterVertically) {
             for (t in tabs) {
                 if (t == Tab.Home) Box(Modifier.pressable(24.dp) { nav.mediaOpen = false }.size(48.dp).background(now.color, CircleShape), Alignment.Center) { Icon(Icons.close, 20.dp, Ink.base) }
-                else Box(Modifier.pressable(24.dp) { if (t == Tab.Search && nav.tab != t) nav.searchHere = false; nav.mediaOpen = false; nav.tab = t }.size(48.dp), Alignment.Center) { TabIcon(t, 22.dp, Ink.mute) }
+                else Box(Modifier.pressable(24.dp) { if (t == Tab.Search) nav.openSearch(store); nav.mediaOpen = false; nav.tab = t }.size(48.dp), Alignment.Center) { TabIcon(t, 22.dp, Ink.mute) }
             }
         }
     }
@@ -339,7 +347,7 @@ private fun GrownTab(m: Media, on: Boolean, hidden: Boolean, editing: Boolean, i
         Arrangement.Center, Alignment.CenterHorizontally,
     ) {
         Box(Modifier.size(44.dp).background(c.copy(alpha = if (on) .26f else .14f), RoundedCornerShape(14.dp)), Alignment.Center) { Icon(m.icon, 24.dp, c) }
-        Txt(m.shortLabel, type.small.copy(color = if (on) Ink.ivory else Ink.mute, fontSize = 12.sp, textAlign = androidx.compose.ui.text.style.TextAlign.Center), Modifier.padding(top = 6.dp))
+        TabName(m.shortLabel, type.small.copy(color = if (on) Ink.ivory else Ink.mute, fontSize = 12.sp, textAlign = androidx.compose.ui.text.style.TextAlign.Center))
         if (editing) Txt(if (hidden) tr("Hidden") else tr("Shown"), type.small.copy(fontSize = 10.sp, color = if (hidden) Ink.mute else Ink.pandan), Modifier.padding(top = 2.dp))
     }
 }

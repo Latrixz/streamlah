@@ -34,6 +34,30 @@ class MediaTest {
         assertEquals(Exploring.Shorts, Media.Shorts.exploring)
     }
 
+    /** Audiobooks' sources go there by their names or CloudStream's kinds for sound; any video source can be shown there too.
+     *  The category is offered only once a source is in it. */
+    @Test fun audiobooks() {
+        val golden = Source("GoldenAudiobooks", "x", types = listOf("Others")); val libri = Source("Librivox Audiobook", "y", types = listOf("Others"))
+        val bay = Source("AudioBookBay", "z"); val pods = Source("Pods", "w", types = listOf("Podcast"))
+        for (s in listOf(golden, libri, bay, pods)) assertEquals(setOf(Media.Audiobooks), s.mediaDefault(), s.name)
+        assertEquals(setOf(Media.Films), Source("Audio Movies Hub", "v", types = listOf("Movie")).mediaDefault())
+        assertTrue(Media.Audiobooks in films.mediaCan()); assertFalse(Media.Audiobooks in manga.mediaCan()); assertFalse(Media.Audiobooks in novel.mediaCan())
+        val p = Prefs().showIn(untold, Media.Audiobooks, true).showIn(untold, Media.Films, false)
+        assertEquals(listOf(untold, golden), p.sourcesIn(all + golden, Media.Audiobooks)); assertFalse(untold in p.sourcesIn(all, Media.Films))
+        // GoldenAudiobook says its books are anime: from a source only in Audiobooks, they are books.
+        assertEquals(Media.Audiobooks, Prefs().mediaOfTitle(Title("Becoming Sherlock", "/b", golden.id, type = "Anime"), golden))
+        assertNull(Media.Audiobooks.exploring)
+        val was = Books.here
+        try {
+            Books.here = { false }
+            assertFalse(Media.Audiobooks in Prefs().mediaShown()); assertFalse(Media.Audiobooks in mediaChoices())
+            assertEquals(Media.Films, Prefs(media = Media.Audiobooks).mediaNow)
+            Books.here = { true }
+            assertTrue(Media.Audiobooks in Prefs().mediaShown()); assertTrue(Media.Audiobooks in mediaChoices())
+            assertEquals(Media.Audiobooks, Prefs(media = Media.Audiobooks).mediaNow)
+        } finally { Books.here = was }
+    }
+
     /** A source chosen (Discover's Open it) turns Home to a category it is in, where the one in use isn't one. */
     @Test fun chosen() {
         val p = Prefs()
@@ -72,6 +96,26 @@ class MediaTest {
         assertTrue(p.aside(t("Anime", drama), drama, Media.Films)); assertFalse(p.aside(t("AsianDrama", drama), drama, Media.Films))
         assertTrue(p.aside(t("AsianDrama", drama), drama, Media.Anime)); assertFalse(p.aside(t(null, drama), drama, Media.Anime))
         assertFalse(p.aside(t("TvSeries", anime), anime, Media.Anime))
+    }
+
+    /** IDLIX's anime are TvSeries tagged Animation: saved from the Anime category, they are kept as anime and go to Anime; from Movies, or Toy Story, a film's. */
+    @Test fun savedAsAnimeByItsTags() {
+        val idlix = Source("IDLIX", "x", types = listOf("Movie", "TvSeries", "Anime"))
+        fun d(t: Title, vararg tags: String) = Details(t, null, null, tags.toList(), null, null, emptyList(), emptyList())
+        val violet = Title("Violet Evergarden", "/tv/violet", idlix.id, type = "TvSeries")
+        val inAnime = Prefs(media = Media.Anime); val inFilms = Prefs(media = Media.Films)
+        assertEquals(Media.Films, inAnime.mediaOfTitleAlways(violet, idlix))
+        val kept = inAnime.keptAs(violet, d(violet, "Drama", "Animation", "Fantasy"), idlix)
+        assertEquals("Anime", kept.type); assertEquals(violet.key, kept.key); assertEquals(Media.Anime, inAnime.mediaOfTitleAlways(kept, idlix))
+        val film = Title("Violet Evergarden: The Movie", "/movie/violet", idlix.id, type = "Movie")
+        assertEquals("AnimeMovie", inAnime.keptAs(film, d(film, "Animation"), idlix).type)
+        // Animation from Movies stays a film's; a tag saying anime is enough anywhere.
+        assertSame(violet, inFilms.keptAs(violet, d(violet, "Animation"), idlix))
+        assertEquals("Anime", inFilms.keptAs(violet, d(violet, "Anime"), idlix).type)
+        // Nothing animated, a source in one category, or no page yet: as it was.
+        assertSame(violet, inAnime.keptAs(violet, d(violet, "Drama"), idlix))
+        assertSame(violet, inAnime.keptAs(violet, d(violet, "Animation"), films))
+        assertSame(violet, inAnime.keptAs(violet, null, idlix))
     }
 
     /** AniList's light novels are novels, read on the novel extensions; its manga, manga. */

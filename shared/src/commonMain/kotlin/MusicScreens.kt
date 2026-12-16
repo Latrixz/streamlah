@@ -126,10 +126,10 @@ private fun PlayDisc(size: Dp = 56.dp, enabled: Boolean = true, playing: Boolean
 
 /** A sign that does something, with nothing behind it. */
 @Composable
-private fun Tap(icon: ImageVector, on: Boolean = false, size: Dp = 22.dp, tint: Color? = null, said: String? = null, onClick: () -> Unit) =
+internal fun Tap(icon: ImageVector, on: Boolean = false, size: Dp = 22.dp, tint: Color? = null, said: String? = null, onClick: () -> Unit) =
     Box(Modifier.pressable(22.dp, onClick = onClick).size(44.dp).then(if (said != null) Modifier.semantics { contentDescription = said } else Modifier), Alignment.Center) { Icon(icon, size, tint ?: if (on) Ink.pandan else Ink.ivory) }
 
-private fun length(ms: Long): String { val s = ms / 1000; return if (s >= 3600) "${s / 3600}:${(s / 60 % 60).toString().padStart(2, '0')}:${(s % 60).toString().padStart(2, '0')}" else "${s / 60}:${(s % 60).toString().padStart(2, '0')}" }
+internal fun length(ms: Long): String { val s = ms / 1000; return if (s >= 3600) "${s / 3600}:${(s / 60 % 60).toString().padStart(2, '0')}:${(s % 60).toString().padStart(2, '0')}" else "${s / 60}:${(s % 60).toString().padStart(2, '0')}" }
 
 /** What can be done with a song: play next, queue, like, a playlist, its artist and album. */
 fun songSheet(store: Store, nav: Nav, s: Song, inList: Pair<String, Int>? = null) {
@@ -494,7 +494,7 @@ fun MiniPlayer(modifier: Modifier = Modifier) {
                 Txt(s.artist ?: if (s.live) tr("Live") else "", type.small.copy(color = Ink.ivory.copy(alpha = .7f)))
             }
             val liked = store.music.saved.likes(s)
-            if (!s.live) Tap(if (liked) MusicIcons.heart else MusicIcons.heartLine, liked, 20.dp) { store.music.like(s) }
+            if (!s.live && s.source != Books.SOURCE) Tap(if (liked) MusicIcons.heart else MusicIcons.heartLine, liked, 20.dp) { store.music.like(s) }
             Box(Modifier.pressable(20.dp) { p.toggle() }.size(44.dp), Alignment.Center) { if (p.buffering && p.playing) Busy(Modifier.width(30.dp)) else Icon(if (p.playing) Icons.pause else Icons.play, 24.dp) }
             Tap(Icons.close, size = 18.dp, said = tr("Stop")) { away() }
         }
@@ -506,7 +506,7 @@ fun MiniPlayer(modifier: Modifier = Modifier) {
 
 /** Where in the song, to drag along. */
 @Composable
-private fun SeekBar(position: Long, duration: Long, live: Boolean, onSeek: (Long) -> Unit) {
+internal fun SeekBar(position: Long, duration: Long, live: Boolean, onSeek: (Long) -> Unit) {
     val type = LocalType.current
     var dragging by remember { mutableStateOf<Float?>(null) }
     val part = dragging ?: if (duration > 0) (position.toFloat() / duration).coerceIn(0f, 1f) else 0f
@@ -541,6 +541,8 @@ enum class NowPart { Cover, Queue, Lyrics }
 fun NowPlayingScreen(modifier: Modifier = Modifier) {
     val store = LocalStore.current; val p = store.music.player; val type = LocalType.current; val m = store.music
     val s = p.now ?: run { LaunchedEffect(Unit) { p.open = false }; return }
+    // An audiobook's part: the book's own player.
+    if (s.source == Books.SOURCE) return BookPlayingScreen(modifier)
     val wide = LocalWide.current
     var part by remember { mutableStateOf(NowPart.Cover) }
     store.platform.BackHandler(true) { if (part != NowPart.Cover && !wide) part = NowPart.Cover else p.open = false }

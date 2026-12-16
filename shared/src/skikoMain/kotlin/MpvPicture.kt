@@ -41,7 +41,8 @@ fun MpvPicture(p: MpvVideo, modifier: Modifier, fill: Boolean = false) {
             val k = maxOf(size.width / iw, size.height / ih); val dw = iw * k; val dh = ih * k
             org.jetbrains.skia.Rect.makeXYWH((size.width - dw) / 2, (size.height - dh) / 2, dw, dh)
         }
-        if (shading == null || effects.none) { clipRect { drawIntoCanvas { c -> c.nativeCanvas.drawImageRect(f, org.jetbrains.skia.Rect.makeWH(iw, ih), to, org.jetbrains.skia.SamplingMode.LINEAR, null, true) } }; return@Canvas }
+        // Drawn with Anime4K by mpv, the look is in the picture already.
+        if (shading == null || effects.none || p.frameShaded) { clipRect { drawIntoCanvas { c -> c.nativeCanvas.drawImageRect(f, org.jetbrains.skia.Rect.makeWH(iw, ih), to, org.jetbrains.skia.SamplingMode.LINEAR, null, true) } }; return@Canvas }
         // Through the look and its dials: the picture read in its own pixels, laid where it goes.
         val time = if (effects.look.moves) clock else 0f
         val (bri, con, sat, gam) = effects.dials.toList()

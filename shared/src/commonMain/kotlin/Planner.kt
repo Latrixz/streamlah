@@ -139,7 +139,7 @@ fun MyListPlanner(nav: Nav, id: String, shown: List<Title>, edge: Dp) {
     // All's week has the trackers' shows too, each once.
     val lists = store.trackers.lists.all
     val week = remember(shown, lists, id) { if (id == MY_PLAN) withTracked(shown, lists.values) else shown }
-    Planner(nav, id, next, week, edge) { nav.stack.clear(); nav.searchHere = false; nav.tab = Tab.Search }
+    Planner(nav, id, next, week, edge) { nav.stack.clear(); nav.searchHere = false; nav.searchExplore = false; nav.tab = Tab.Search }
 }
 
 /** A tracker's list as a planner: what is being watched, then what is planned, in the tracker's order (moved there, not here); the week of those and of what is on hold. */
@@ -154,7 +154,7 @@ fun TrackerPlanner(nav: Nav, t: Tracker, edge: Dp) {
 
 /** Next to watch ([next]: held, dragged or moved as Home's Live TV row is, its first [ROW_MOST] here and all on its own page), then This week (of [week]'s shows); the last card adds. */
 @Composable
-private fun Planner(nav: Nav, id: String, next: NextOf, week: List<Title>, edge: Dp, order: String = tr("Your order: hold one to move it"), top: (@Composable () -> Unit)? = null, add: (() -> Unit)?) {
+private fun Planner(nav: Nav, id: String, next: NextOf, week: List<Title>, edge: Dp, /** A word on its order where it isn't the person's (a tracker's); theirs says nothing until one is held. */ order: String? = null, top: (@Composable () -> Unit)? = null, add: (() -> Unit)?) {
     val store = LocalStore.current; val type = LocalType.current; val wide = LocalWide.current
     val titles = remember(week) { week.filter(::airs) }
     // The days' episodes: those not asked today are asked as the planner opens.
@@ -172,7 +172,7 @@ private fun Planner(nav: Nav, id: String, next: NextOf, week: List<Title>, edge:
             UpNext(nav, id, next, edge, add)
         }
         item(key = " week") {
-            Heading(tr("This week"), tr("New episodes from AniList and TMDB"), edge, Modifier.padding(top = 26.dp))
+            Heading(tr("This week"), null, edge, Modifier.padding(top = 26.dp))
             val any = days.any { it.second.isNotEmpty() }
             if (!any) Txt(if (store.airingBusy) tr("Looking for this week's episodes") else tr("Nothing new is due this week"), type.body, Modifier.padding(horizontal = edge, vertical = 4.dp), 2)
             else if (wide) WeekColumns(nav, days, thisDay, now, edge) else WeekList(nav, days, thisDay, now, edge)
@@ -182,17 +182,17 @@ private fun Planner(nav: Nav, id: String, next: NextOf, week: List<Title>, edge:
 
 /** A part's name, and a word on it: beside it where there is room, under it on a phone (a long language's is whole there). */
 @Composable
-private fun Heading(text: String, note: String, edge: Dp, modifier: Modifier = Modifier, see: (() -> Unit)? = null) {
+private fun Heading(text: String, note: String?, edge: Dp, modifier: Modifier = Modifier, see: (() -> Unit)? = null) {
     val type = LocalType.current
     @Composable fun See() = see?.let { go -> Row(Modifier.pressable(16.dp, onClick = go).padding(horizontal = 10.dp, vertical = 6.dp), Arrangement.spacedBy(4.dp), Alignment.CenterVertically) { Txt(tr("See all"), type.small); Icon(Icons.forward, 14.dp, Ink.mute) } }
     if (LocalWide.current) Row(modifier.padding(start = edge, end = edge, bottom = 10.dp), Arrangement.spacedBy(10.dp), Alignment.Bottom) {
         Txt(text, type.row)
-        Txt(note, type.small, Modifier.weight(1f).padding(bottom = 1.dp))
+        if (note != null) Txt(note, type.small, Modifier.weight(1f).padding(bottom = 1.dp)) else Spacer(Modifier.weight(1f))
         See()
     } else Row(modifier.padding(start = edge, end = edge, bottom = 10.dp), verticalAlignment = Alignment.CenterVertically) {
         Column(Modifier.weight(1f)) {
             Txt(text, type.row)
-            Txt(note, type.small, Modifier.padding(top = 2.dp), 2)
+            if (note != null) Txt(note, type.small, Modifier.padding(top = 2.dp), 2)
         }
         See()
     }
@@ -202,7 +202,8 @@ private fun Heading(text: String, note: String, edge: Dp, modifier: Modifier = M
 @Composable
 private fun UpNext(nav: Nav, id: String, next: NextOf, edge: Dp, add: (() -> Unit)?) {
     val store = LocalStore.current; val wide = LocalWide.current; val type = LocalType.current
-    val w = if (store.platform.hasWindow && wide) 280.dp else if (wide) 220.dp else 190.dp
+    // Five or so across a computer's window: smaller than Home's, so This week shows too.
+    val w = if (store.platform.hasWindow && wide) 230.dp else if (wide) 200.dp else 190.dp
     val all = next.titles; val arrange = next.arrange; val remove = next.remove; val removable = next.removable; val note = next.note; val open = next.open
     // Its first ones; the rest are on its own page.
     val titles = all.take(ROW_MOST); val more = all.size - titles.size

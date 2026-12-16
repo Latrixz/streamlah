@@ -29,6 +29,8 @@ class ServersLive {
         val rows = shelf.rows()
         rows.forEach { r -> println("ROW    ${r.name}: ${r.items.joinToString { "${it.name} (${it.type})" }}") }
         assertTrue(rows.isNotEmpty())
+        // Its collections and playlists are rows of their own, where it has them, and open as the others do.
+        rows.filter { it.section!!.startsWith("set:") || it.section!!.startsWith("list:") }.forEach { r -> assertEquals(r.items.map { it.url }, shelf.page(r.section!!, 1).items.map { it.url }) }
         val film = rows.flatMap { it.items }.first { it.type == "Movie" }
         val d = shelf.details(film)
         println("FILM   ${d.title.name} ${d.title.year} plot=${d.plot?.take(40)} data=${d.movieData} ids=${d.ids}")

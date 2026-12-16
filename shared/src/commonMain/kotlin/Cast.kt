@@ -95,7 +95,7 @@ class CastAware(first: Player) : Player {
         was.pause()
         if (next.speed != was.speed) next.changeSpeed(was.speed)
         last = Opened(stream, subtitles, software, maxHeight, others); stale = false
-        local = next; next.mute(false); if (!next.going) next.toggle()
+        local = next; next.mute(false); next.play()
         return was
     }
     override fun open(stream: Stream, subtitles: List<Subtitle>, startMs: Long, software: Boolean, maxHeight: Int, others: List<Stream>) {
@@ -144,8 +144,10 @@ class CastAware(first: Player) : Player {
     override fun delaySubtitles(ms: Long) = on.delaySubtitles(ms)
     override fun look(prefs: Prefs) = local.look(prefs)
     override fun subFont(f: SubFont?) = local.subFont(f)
+    override fun upscale(shaders: List<String>) = local.upscale(shaders)
     override fun toggle() = on.toggle()
     override fun pause() = on.pause()
+    override fun play() = on.play()
     override fun seekTo(ms: Long) = on.seekTo(ms)
     override fun seekExactly(ms: Long) = on.seekExactly(ms)
     override fun mute(on: Boolean) = this.on.mute(on)

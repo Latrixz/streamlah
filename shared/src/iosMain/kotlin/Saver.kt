@@ -3,7 +3,6 @@ package com.streamlah
 
 import kotlinx.cinterop.ExperimentalForeignApi
 import kotlinx.coroutines.*
-import kotlinx.coroutines.sync.Semaphore
 import okio.FileSystem
 import okio.Path
 import okio.SYSTEM
@@ -43,10 +42,10 @@ internal class IosSaver {
     }
     private fun ok(code: Int) { if (code in setOf(401, 403, 404, 410, 451)) throw SaveError(tr("The server refused it ({1})", code), stale = true); if (code !in 200..299) throw NetError("HTTP $code") }
     /** Over again a few times, with waits: a connection drops more often than a server does. */
-    private suspend fun <T> tries(f: suspend () -> T): T {
+    private suspend fun <T> tries(failed: suspend (Exception) -> Unit = {}, f: suspend () -> T): T {
         var wait = 600L
         for (n in 0..5) {
-            try { return f() } catch (e: CancellationException) { throw e } catch (e: SaveError) { throw e } catch (e: Exception) { if (full(e)) throw SaveError(tr("There is no room left"), full = true); if (n == 5) throw e }
+            try { return f() } catch (e: CancellationException) { throw e } catch (e: SaveError) { throw e } catch (e: Exception) { if (full(e)) throw SaveError(tr("There is no room left"), full = true); if (n == 5) throw e; failed(e) }
             delay(wait); wait = minOf(wait * 2, 8000)
         }
         error("")
@@ -112,12 +111,12 @@ internal class IosSaver {
             if (now - last.value > 400 || c == p.todo.size) { last.value = now; told(b, b / c * p.todo.size, c.toFloat() / p.todo.size) }
         }
         told(bytes.value, -1, if (p.todo.isEmpty()) 0f else count.value.toFloat() / p.todo.size)
-        val gate = Semaphore(parallel)
+        val gate = PieceGate(parallel, this)
         val jobs = ArrayList<Job>()
         for (x in p.todo) if (!files.exists(dir / x.name)) { gate.acquire(); jobs += launch {
             try {
                 val tmp = dir / (x.name + ".part")
-                tries {
+                tries({ e -> if (tooFast(e)) gate.slower() }) {
                     val g = Net.ask(request(x.url, headers, x.from, x.length)); ok(g.code)
                     var b = g.data.toBytes()
                     if (x.length >= 0 && g.code == 200) b = b.copyOfRange(x.from.toInt().coerceAtMost(b.size), (x.from + x.length).toInt().coerceAtMost(b.size))

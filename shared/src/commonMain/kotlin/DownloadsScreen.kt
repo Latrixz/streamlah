@@ -174,7 +174,7 @@ fun BoxScope.DownloadPanel(a: DownloadAsk, nav: Nav, slide: Modifier) {
     // The room left where downloads are kept, found again as downloads are taken away.
     var free by remember { mutableLongStateOf(-1L) }
     val done = all.all.count { it.state == Saved2.Done }
-    LaunchedEffect(done) { a.knownFree?.let { free = it; return@LaunchedEffect }; free = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) { (store.platform.places().firstOrNull { it.path == store.prefs.downloadPlace } ?: store.platform.places().firstOrNull())?.let { store.platform.freeBytes(it.path) } ?: -1 } }
+    LaunchedEffect(done) { a.knownFree?.let { free = it; return@LaunchedEffect }; free = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) { (store.platform.places().firstOrNull { it.path == store.prefs.downloadPlace } ?: store.platform.homePlace())?.let { store.platform.freeBytes(it.path) } ?: -1 } }
     val key = if (a.reading) 0 else wanted
     fun need(s: Int, n: Int = list.size) = each[if (a.reading) 0 else s]?.let { it * n }
     val total = need(key)
@@ -497,7 +497,7 @@ fun DownloadsList(nav: Nav, edge: androidx.compose.ui.unit.Dp, entry: Modifier) 
     var kind by remember { mutableStateOf<String?>(null) }; var more by remember { mutableStateOf(false) }
     val shown = kind?.let { k -> kinds.firstOrNull { it.first == k }?.second }?.let { types -> kept.filter { it[0].title.type in types } } ?: kept
     var free by remember { mutableLongStateOf(-1L) }
-    LaunchedEffect(list.count { it.state == Saved2.Done }) { free = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) { store.platform.places().firstOrNull { it.path == store.prefs.downloadPlace }.let { it ?: store.platform.places().firstOrNull() }?.let { store.platform.freeBytes(it.path) } ?: -1 } }
+    LaunchedEffect(list.count { it.state == Saved2.Done }) { free = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) { store.platform.places().firstOrNull { it.path == store.prefs.downloadPlace }.let { it ?: store.platform.homePlace() }?.let { store.platform.freeBytes(it.path) } ?: -1 } }
     val back = remember { FocusRequester() }; var opened by remember { mutableStateOf<String?>(null) }
     if (store.platform.keys) { var seen by remember { mutableIntStateOf(nav.closedSheet) }; LaunchedEffect(nav.closedSheet) { if (nav.closedSheet != seen) { seen = nav.closedSheet; delay(60); if (!back.take()) nav.entry.take() } } }
     if (list.isEmpty()) { Txt(tr("Press the arrow on a title's page, or hold an episode, to keep it for when there is no connection."), type.body, Modifier.padding(horizontal = edge).widthIn(max = 520.dp), 4); return }
@@ -804,15 +804,15 @@ fun leftText(ms: Long): String? {
 
 /**
  * What is downloading, from any of the tabs' pages but Downloads' own: what it is, how far all of it has come, how fast and how
- * long it has to go, a hairline along its foot. Pressed, Downloads open; its button pauses them all. Not a place for a remote to go:
+ * long it has to go, a hairline along its foot. Pressed, Downloads open; its button pauses them all; swiped away, it stays away till another begins. Not a place for a remote to go:
  * Library has them.
  */
 @Composable
 fun DownloadsPill(nav: Nav, modifier: Modifier = Modifier) {
     val all = LocalStore.current.downloads
     val going = all.all.filter { it.state == Saved2.Running || it.state == Saved2.Waiting }
-    if (going.isEmpty()) return
-    DownloadsBar(going, going.sumOf { all.rate(it) }, modifier, { nav.stack.clear(); nav.showDownloads() }) { all.pauseAll() }
+    if (going.isEmpty() || going.all { it.id in all.away }) return
+    DownloadsBar(going, going.sumOf { all.rate(it) }, modifier.swipeAway(Unit) { all.away = going.map { it.id }.toSet() }, { nav.stack.clear(); nav.showDownloads() }) { all.pauseAll() }
 }
 
 /** [DownloadsPill] as it looks: [going], what runs and waits; [rate], how fast all of it comes, in bytes a second. */

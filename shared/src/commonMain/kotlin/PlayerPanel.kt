@@ -5,6 +5,11 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.text.input.clearText
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
 import androidx.compose.foundation.shape.CircleShape
@@ -58,6 +63,7 @@ class PanelActions(
     val seconds: List<Subtitle> = emptyList(), val secondTracks: List<Track> = emptyList(), val second: String? = null, val secondUrl: String? = null, val secondTrack: String? = null,
     val onSecond: (Subtitle?) -> Unit = {}, val onSecondTrack: (Track) -> Unit = {}, val onSecondOnline: (Subtitle) -> Unit = {},
     val onSecondTranslate: (String) -> Unit = {}, val secondProgress: Float? = null, val secondDelayMs: Long = 0, val onSecondDelay: (Long) -> Unit = {},
+    /** The player's buttons the person put on no bar (Settings → Player → Controls): here instead, so each is still a press away. */ val hidden: List<PKey> = emptyList(),
 )
 
 @Composable
@@ -195,8 +201,7 @@ fun PlayerPanel(
                             }
                         }
                         if (open == g.name) lines(g.rows, { "r$it" }) { i ->
-                            Pick(links[i].name, i == pick, note = if (i == pick) null else if (i in slow) tr("Slow to start") else if (i in failed) tr("Didn't play") else null, lead = { Spacer(Modifier.width(6.dp)) },
-                                trail = { Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) { heightName(links[i].quality)?.let { QualityTag(it, i == pick) }; if (i == pick) Icon(Icons.check, 16.dp, Ink.pandan) } }) { act.onStream(i) }
+                            StreamPick(links[i], i == pick, if (i == pick) null else if (i in slow) tr("Slow to start") else if (i in failed) tr("Didn't play") else null, i in failed && i !in slow) { act.onStream(i) }
                         }
                     }
                     // Torrents it gave that can't play here: said, so that they aren't thought missing.
@@ -221,7 +226,8 @@ fun PlayerPanel(
                     // Larger by steps, about the middle; two fingers or the wheel with Ctrl choose any size and move it about.
                     val zoomed = act.zoom()
                     line { Few(tr("Zoom"), (Zoom.steps + kotlin.math.round(zoomed.scale * 20) / 20f).distinct().sorted(), kotlin.math.round(zoomed.scale * 20) / 20f, { "${kotlin.math.round(it * 100).toInt()}%" }, lead = tile(Icons.search, Hue.slate)) { act.onZoom(Zoom(it)) } }
-                    line { Pick(tr("Video effects"), !prefs.effects.none, value = prefs.effects.let { e -> if (e.none) tr("None") else if (e.look != VideoLook.None) e.look.label else tr("Adjusted") }, icon = Icons.forward, lead = tile(Icons.palette, Hue.pink)) { effects = true } }
+                    val upscaling = store.platform.upscales && prefs.upscale != Upscale.Off
+                    line { Pick(tr("Video effects"), !prefs.effects.none || upscaling, value = prefs.effects.let { e -> if (e.none) (if (upscaling) tr("Anime upscaling") else tr("None")) else if (e.look != VideoLook.None) e.look.label else tr("Adjusted") }, icon = Icons.forward, lead = tile(Icons.palette, Hue.pink)) { effects = true } }
                     line { Pick(tr("Software decoding"), software, value = if (software) tr("On") else tr("Off"), lead = tile(Icons.sparkle, Hue.teal), onClick = act.onSoftware) }
                     // Skipping, and what comes next.
                     item(key = "gap skips") { Spacer(Modifier.height(0.dp)) }
@@ -235,6 +241,9 @@ fun PlayerPanel(
                     if (friend) line { Pick(tr("Send this moment"), false, note = tr("To a friend, who plays it from here"), icon = Icons.forward, lead = tile(Icons.chat, Hue.violet)) { NavHolder.nav?.let { sendMoment(store, it, s, player.positionMs) } } }
                     if (store.platform.canFloat) line { Pick(tr("Picture in picture"), false, lead = tile(Icons.float, Hue.teal), onClick = act.onFloat) }
                     if (others) line { Pick(tr("Play in another app"), false, lead = tile(Icons.box, Hue.slate), onClick = act.onElsewhere) }
+                    // The buttons on no bar: each a line, as it would be on the bar.
+                    if (act.hidden.isNotEmpty()) item(key = "gap hidden") { Spacer(Modifier.height(0.dp)) }
+                    for (k in act.hidden) line("hidden " + k.label) { Pick(k.label, false, opens = false, lead = { HueTile(k.icon, if (k.tint == Color.White) Hue.slate else Hue.green) }, onClick = k.go) }
                     item(key = "gap info") { Spacer(Modifier.height(0.dp)) }
                     line { Pick(tr("Stream info"), false, note = tr("What plays and how, and a report to copy"), icon = Icons.forward, lead = tile(Icons.info, Hue.blue)) { info = true } }
                 }
@@ -508,12 +517,14 @@ private fun LazyListScope.look(p: Prefs, store: Store) {
     fun set(f: (Prefs) -> Prefs) { store.setPrefs(f) }
     line("look size") { NumberDial(tr("Size"), p.size, 60..220, 10) { v -> set { it.copy(size = v) } } }
     line("look raise") { NumberDial(tr("Height"), p.raise, 0..40, 2) { v -> set { it.copy(raise = v) } } }
-    line("look tint") { Swatches(tr("Colour"), Tint.entries, p.text) { v -> set { it.copy(text = v) } } }
+    line("look tint") { ColourLine(tr("Colour"), p.textColour) { v -> set { it.withText(v) } } }
     line("look solid") { NumberDial(tr("Opacity"), p.textSolid, 20..100, 10) { v -> set { it.copy(textSolid = v) } } }
     line("look edge") { Few(tr("Edge"), Edge.entries, p.edge, { it.label }) { v -> set { it.copy(edge = v) } } }
     if (p.edge == Edge.Outline) line("look outline") { NumberDial(tr("Outline thickness"), p.outline, 50..400, 25) { v -> set { it.copy(outline = v) } } }
+    if (p.edge != Edge.None) line("look edge tint") { ColourLine(tr("Edge colour"), p.edgeColour) { v -> set { it.copy(edgeRgb = v) } } }
+    if (p.edge != Edge.None) line("look edge solid") { NumberDial(tr("Edge opacity"), p.edgeSolid, 10..100, 10) { v -> set { it.copy(edgeSolid = v) } } }
     line("look box") { NumberDial(tr("Background"), p.boxSolid, 0..100, 10, { if (it == 0) tr("None") else "$it%" }) { v -> set { it.copy(box = v) } } }
-    if (p.boxSolid > 0) line("look box tint") { Swatches(tr("Background colour"), listOf(Tint.Black, Tint.Grey, Tint.White), p.boxTint) { v -> set { it.copy(boxTint = v) } } }
+    if (p.boxSolid > 0) line("look box tint") { ColourLine(tr("Background colour"), p.boxColour) { v -> set { it.withBox(v) } } }
     line("look font") { Few(tr("Letters"), subtitleLetters(store, p.font), p.font, { it.label }) { v -> set { it.copy(font = v) } } }
     line("look own font") { OwnFontRow(p, store) }
     line("look bold") { Pick(tr("Bold"), p.bold, value = if (p.bold) tr("On") else tr("Off")) { set { it.copy(bold = !it.bold) } } }
@@ -659,7 +670,7 @@ private fun MarkSkip(s: Screen.Play, player: Player, film: Boolean, act: PanelAc
     }
 }
 
-/** The player's video effects: a look over the picture, each with its picture, and the four dials; all kept for every video. */
+/** The player's video effects: a look over the picture, each with its picture, and the four dials; all kept for every video. Anime upscaling first, where the player can draw it. */
 @Composable
 private fun Effects(onBack: () -> Unit) {
     val store = LocalStore.current; val e = store.prefs.effects
@@ -670,6 +681,13 @@ private fun Effects(onBack: () -> Unit) {
     Column {
         BackLine(tr("Video effects"), first, onBack)
         Rows(Modifier.weight(1f)) {
+            if (store.platform.upscales) {
+                val up = store.prefs.upscale
+                heading(tr("Anime upscaling"))
+                lines(Upscale.entries, { "upscale " + it.name }) { u -> Pick(u.label, up == u) { store.setPrefs { it.copy(upscale = u) } } }
+                if (up != Upscale.Off) line("upscale all") { Pick(tr("Every video, not only anime"), store.prefs.upscaleAll, value = if (store.prefs.upscaleAll) tr("On") else tr("Off")) { store.setPrefs { it.copy(upscaleAll = !it.upscaleAll) } } }
+                note(tr("Anime4K: sharper lines, and a small video drawn larger. If it stutters, choose Fast."))
+            }
             heading(tr("Look"))
             lines(VideoLook.entries, { "look " + it.name }) { l -> Pick(l.label, e.look == l, lead = { LookPicture(l) }) { set { it.copy(look = l) } } }
             heading(tr("Adjust"))
@@ -888,6 +906,39 @@ private fun QualityTag(text: String, lit: Boolean) = Box(Modifier.border(1.5.dp,
     Txt(text, LocalType.current.small.copy(fontSize = 11.sp, fontWeight = FontWeight.Bold, color = if (lit) Ink.pandan else Ink.ivory))
 }
 
+/**
+ * One stream in the player's Sources, as the list of streams before it plays has it: its name (whole, every line of it, where
+ * the person chose names as given), what else it says, its badges, and its size and quality at its end. [status]: it didn't play,
+ * or was slow to.
+ */
+@Composable
+private fun StreamPick(s: Stream, on: Boolean, status: String?, /** It didn't play: [status] in red. */ down: Boolean, onClick: () -> Unit) {
+    val type = LocalType.current
+    val whole = LocalStore.current.prefs.wholeStreamNames
+    val f = remember(s.name, s.quality) { streamFace(s.name).let { if (it.height <= 0 && s.quality > 0) it.copy(height = s.quality) else it } }
+    val facts = remember(f) { factsOf(f) }
+    // Its quality is at its end, as before: not again among the badges.
+    val badges = remember(f) { badgesOf(f).filter { it.kind != BadgeKind.Quality } }
+    Row(Modifier.fillMaxWidth().pressable(14.dp, onClick = onClick).background(if (on) Ink.line else Ink.raised, RoundedCornerShape(14.dp)).padding(start = 20.dp, end = 14.dp, top = 12.dp, bottom = 12.dp), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
+        Column(Modifier.weight(1f), Arrangement.spacedBy(3.dp)) {
+            if (whole && f.given.isNotEmpty()) Txt(f.given, settingName(type).copy(fontSize = 14.sp, lineHeight = 19.sp), maxLines = 12)
+            else {
+                Txt(f.head, settingName(type).copy(fontWeight = FontWeight.SemiBold, lineHeight = 19.sp), maxLines = 4)
+                if (facts.isNotEmpty()) Txt(facts.joinToString("  ·  "), settingNote(type), maxLines = 8)
+                StreamBadges(badges, Modifier.padding(top = 4.dp), named = false)
+            }
+            if (status != null) Txt(status, settingNote(type).copy(color = if (down) Ink.chili else Ink.mute, fontWeight = FontWeight.SemiBold), Modifier.padding(top = 2.dp), 1)
+        }
+        Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                f.quality?.let { QualityTag(it, on) }
+                if (on) Icon(Icons.check, 16.dp, Ink.pandan)
+            }
+            if (f.size != null) Txt(f.size, type.label.copy(fontSize = 14.sp, fontWeight = FontWeight.Bold))
+        }
+    }
+}
+
 /** A word in a pill of its colour ("Didn't play", in red). */
 @Composable
 private fun Tag(text: String, hue: Color) = Txt(text, LocalType.current.small.copy(color = hue, fontWeight = FontWeight.SemiBold), Modifier.widthIn(max = 150.dp).background(hue.copy(alpha = .14f), RoundedCornerShape(12.dp)).padding(horizontal = 10.dp, vertical = 5.dp))
@@ -935,28 +986,39 @@ private fun <T> Few(name: String, all: List<T>, now: T, short: (T) -> String, lo
 }
 
 /** Colours to choose, as colours: left and right on a remote go through them, a touch takes one. */
+/**
+ * A subtitle colour, as colours: its hues in a row, then the chosen one's shades from dark to light (Fallingsky, Discord).
+ * Two stops for a remote, each Left and Right along its row (OK the next); a tap picks any of them.
+ */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun Swatches(name: String, all: List<Tint>, now: Tint, set: (Tint) -> Unit) {
+fun ColourLine(name: String, rgb: Int, set: (Int) -> Unit) {
     val type = LocalType.current; val end = LocalEnd.current
-    val at = all.indexOf(now).coerceAtLeast(0)
+    val (hue, shade) = SubHue.of(rgb)
     val rtl = androidx.compose.ui.platform.LocalLayoutDirection.current == androidx.compose.ui.unit.LayoutDirection.Rtl
-    val here by rememberUpdatedState(at); val pick by rememberUpdatedState(set)
-    Column(
-        Modifier.fillMaxWidth().onPreviewKeyEvent { e ->
+    val pick by rememberUpdatedState(set)
+    @Composable
+    fun row(all: List<Int>, at: Int, gap: androidx.compose.ui.unit.Dp) {
+        val here by rememberUpdatedState(at); val list by rememberUpdatedState(all)
+        FlowRow(Modifier.padding(top = 8.dp).onPreviewKeyEvent { e ->
             if (e.key != Key.DirectionLeft && e.key != Key.DirectionRight) false
-            else { if (e.type == KeyEventType.KeyDown) { val by = if ((e.key == Key.DirectionLeft) != rtl) -1 else 1; val to = (here + by).coerceIn(0, all.lastIndex); if (to != here) pick(all[to]) }; true }
-        }.pressable(14.dp, inside = end?.ring) { pick(all[(here + 1) % all.size]) }.background(Ink.raised, end?.shape ?: RoundedCornerShape(14.dp)).padding(start = 16.dp, end = 14.dp, top = 12.dp, bottom = 14.dp),
-    ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Txt(name, settingName(type), Modifier.weight(1f), 2)
-            Txt(now.label, type.small.copy(fontSize = 13.sp, fontWeight = FontWeight.Normal))
-        }
-        Row(Modifier.padding(top = 10.dp), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
-            for (t in all) {
-                val on = t == now
-                Box(Modifier.size(28.dp).then(if (on) Modifier.border(2.dp, Ink.pandan, CircleShape) else Modifier).padding(if (on) 4.dp else 2.dp).background(Color(t.argb), CircleShape).border(1.dp, Ink.ivory.copy(alpha = .25f), CircleShape).clip(CircleShape).pointerInput(t) { detectTapGestures { pick(t) } })
+            else { if (e.type == KeyEventType.KeyDown) { val by = if ((e.key == Key.DirectionLeft) != rtl) -1 else 1; val to = (here + by).coerceIn(0, list.lastIndex); if (to != here) pick(list[to]) }; true }
+        }.pressable(12.dp) { pick(list[(here + 1) % list.size]) }.padding(4.dp), Arrangement.spacedBy(gap), Arrangement.spacedBy(8.dp)) {
+            all.forEachIndexed { i, c ->
+                val on = i == at
+                Box(Modifier.size(28.dp).then(if (on) Modifier.border(2.dp, Ink.pandan, CircleShape) else Modifier).padding(if (on) 4.dp else 2.dp)
+                    .background(Color(solidOf(c, 100)), CircleShape).border(1.dp, Ink.ivory.copy(alpha = .25f), CircleShape).clip(CircleShape).pointerInput(c) { detectTapGestures { pick(c) } })
             }
         }
+    }
+    Column((if (end != null) Modifier.foundHere(name) else Modifier).fillMaxWidth().background(Ink.raised, end?.shape ?: RoundedCornerShape(14.dp)).padding(start = 12.dp, end = 10.dp, top = 12.dp, bottom = 10.dp)) {
+        Row(Modifier.padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+            Txt(name, settingName(type), Modifier.weight(1f), 2)
+            Txt(hue.label(rgb), type.small.copy(fontSize = 13.sp, fontWeight = FontWeight.Normal))
+        }
+        // A hue keeps the shade it was at (how light), so stepping along the hues stays as light.
+        row(SubHue.entries.map { it.shades[if (it == hue) shade else shade.coerceIn(1, 5)] }, hue.ordinal, 6.dp)
+        row(hue.shades, shade, 10.dp)
     }
 }
 
@@ -989,16 +1051,16 @@ internal fun settingNote(type: Type) = type.small.copy(fontWeight = FontWeight.N
 
 /** One line for a thing with steps: left and right change it on a remote, its arrows on a touch screen. */
 @Composable
-fun Dial(name: String, value: String, note: String? = null, modifier: Modifier = Modifier, /** A picture before its name ([HueTile]). */ lead: (@Composable () -> Unit)? = null, less: () -> Unit, more: () -> Unit) {
+fun Dial(name: String, value: String, note: String? = null, modifier: Modifier = Modifier, /** A picture before its name ([HueTile]). */ lead: (@Composable () -> Unit)? = null, less: () -> Unit, /** Where it is between its ends (0 to 1), drawn as a track under it that a finger or mouse drags; null: none. */ at: Float? = null, /** Set from the track: where it was dragged or tapped, 0 to 1. */ slide: ((Float) -> Unit)? = null, more: () -> Unit) {
     val type = LocalType.current
     val back by rememberUpdatedState(less); val on by rememberUpdatedState(more)
     val rtl = androidx.compose.ui.platform.LocalLayoutDirection.current == androidx.compose.ui.unit.LayoutDirection.Rtl
-    Row(
+    Column(
         (if (LocalEnd.current != null) modifier.foundHere(name) else modifier).fillMaxWidth().onPreviewKeyEvent { e ->
             if (e.key != Key.DirectionLeft && e.key != Key.DirectionRight) false
             else { if (e.type == KeyEventType.KeyDown) { if ((e.key == Key.DirectionLeft) != (rtl)) back() else on() }; true }
-        }.pressable(14.dp, inside = LocalEnd.current?.ring) { on() }.background(Ink.raised, LocalEnd.current?.shape ?: RoundedCornerShape(14.dp)).padding(start = if (LocalEnd.current != null) 16.dp else 14.dp, end = 4.dp, top = 4.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically,
-    ) {
+        }.pressable(14.dp, inside = LocalEnd.current?.ring) { on() }.background(Ink.raised, LocalEnd.current?.shape ?: RoundedCornerShape(14.dp)).padding(start = if (LocalEnd.current != null) 16.dp else 14.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+    ) { Row(verticalAlignment = Alignment.CenterVertically) {
         if (lead != null) { lead(); Spacer(Modifier.width(12.dp)) }
         Column(Modifier.weight(1f).padding(vertical = 10.dp)) { Txt(name, settingName(type)); if (note != null) Txt(note, settingNote(type), Modifier.padding(top = 3.dp), 2) }
         // A stepper: less, the value, more, in one outlined piece.
@@ -1007,19 +1069,42 @@ fun Dial(name: String, value: String, note: String? = null, modifier: Modifier =
             Box(Modifier.height(34.dp).background(Ink.line.copy(alpha = .55f)).widthIn(min = 54.dp, max = 130.dp).padding(horizontal = 8.dp), Alignment.Center) { Txt(value, type.small.copy(color = Ink.ivory, textAlign = TextAlign.Center, fontWeight = FontWeight.Bold), maxLines = 1) }
             Box(Modifier.size(36.dp, 34.dp).pointerInput(Unit) { detectTapGestures { on() } }, Alignment.Center) { Txt("+", type.label.copy(fontSize = 17.sp)) }
         }
+        }
+        if (at != null && slide != null) DialTrack(at, rtl, Modifier.padding(end = 10.dp, bottom = 2.dp), slide)
     }
+}
+
+/** A dial's track: filled in the accent as far as it is set, its knob dragged or the line tapped (from the right in a language read so). */
+@Composable
+private fun DialTrack(at: Float, rtl: Boolean, modifier: Modifier, set: (Float) -> Unit) {
+    val to by rememberUpdatedState(set)
+    fun of(x: Float, w: Int) = ((if (rtl) w - x else x) / w).coerceIn(0f, 1f)
+    Box(modifier.fillMaxWidth().height(30.dp)
+        .pointerInput(rtl) { detectTapGestures { to(of(it.x, size.width)) } }
+        .pointerInput(rtl) { detectHorizontalDragGestures { c, _ -> c.consume(); to(of(c.position.x, size.width)) } }
+        .drawBehind {
+            val h = 4.dp.toPx(); val k = 8.dp.toPx(); val w = size.width - k * 2; val y = size.height / 2
+            val x = k + w * (if (rtl) 1f - at.coerceIn(0f, 1f) else at.coerceIn(0f, 1f))
+            drawRoundRect(Ink.line, Offset(k, y - h / 2), Size(w, h), CornerRadius(h / 2))
+            if (rtl) drawRoundRect(Ink.pandan, Offset(x, y - h / 2), Size(k + w - x, h), CornerRadius(h / 2))
+            else drawRoundRect(Ink.pandan, Offset(k, y - h / 2), Size(x - k, h), CornerRadius(h / 2))
+            drawCircle(Ink.ivory, k, Offset(x, y))
+        })
 }
 
 /** A dial over a few named things; it stops at either end. */
 @Composable
 fun <T> Dial(name: String, all: List<T>, now: T, label: (T) -> String, note: String? = null, modifier: Modifier = Modifier, lead: (@Composable () -> Unit)? = null, set: (T) -> Unit) {
     val at = all.indexOf(now).coerceAtLeast(0)
-    Dial(name, label(now), note, modifier, lead, { if (at > 0) set(all[at - 1]) }) { if (at < all.lastIndex) set(all[at + 1]) }
+    Dial(name, label(now), note, modifier, lead, less = { if (at > 0) set(all[at - 1]) }) { if (at < all.lastIndex) set(all[at + 1]) }
 }
 
 @Composable
-fun NumberDial(name: String, now: Int, range: IntRange, by: Int, label: (Int) -> String = { "$it%" }, modifier: Modifier = Modifier, lead: (@Composable () -> Unit)? = null, set: (Int) -> Unit) =
-    Dial(name, label(now), null, modifier, lead, { set((now - by).coerceIn(range)) }) { set((now + by).coerceIn(range)) }
+fun NumberDial(name: String, now: Int, range: IntRange, by: Int, label: (Int) -> String = { "$it%" }, modifier: Modifier = Modifier, lead: (@Composable () -> Unit)? = null, /** A track under it, dragged to any number in its range ([by] still its arrows' step). */ track: Boolean = false, set: (Int) -> Unit) =
+    Dial(name, label(now), null, modifier, lead,
+        at = if (track) (now - range.first).toFloat() / (range.last - range.first).coerceAtLeast(1) else null,
+        slide = if (track) { f -> set((range.first + f * (range.last - range.first) + .5f).toInt().coerceIn(range)) } else null,
+        less = { set((now - by).coerceIn(range)) }) { set((now + by).coerceIn(range)) }
 
 /** The player's open panel, where an arrow goes first when the focus is anywhere but in it: [take] puts it on the panel's tab (true) or, the focus already in it, does nothing (false). */
 object PanelArrows { var take: (() -> Boolean)? = null }

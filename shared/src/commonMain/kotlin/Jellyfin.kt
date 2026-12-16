@@ -1,5 +1,8 @@
 package com.streamlah
 
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.serialization.json.*
 
 /** Signed in to a Jellyfin or Emby server: its token, and who the person is there. */
@@ -24,7 +27,7 @@ suspend fun jellyfinSignIn(platform: Platform, address: String, user: String, pa
 
 /**
  * A Jellyfin or Emby server's library, which it has already named and pictured: its own rows (Recently added, then each
- * library), its search, and each title's page and file. The file is played as it is, the server converting nothing.
+ * library, collection and playlist), its search, and each title's page and file. The file is played as it is, the server converting nothing.
  */
 class JellyfinShelf(private val platform: Platform, private val s: MediaServer, private val token: String, private val device: String) : ServerShelf {
     private val base = s.address.trimEnd('/')
@@ -53,23 +56,43 @@ class JellyfinShelf(private val platform: Platform, private val s: MediaServer, 
     private fun titles(e: JsonElement) = ((e as? JsonObject)?.get("Items") as? JsonArray ?: e as? JsonArray).orEmpty().mapNotNull { (it as? JsonObject)?.let(::title) }.distinctBy { it.url }
 
     private val size = 40
-    override suspend fun rows(): List<Row> {
-        val out = ArrayList<Row>()
-        runCatching { titles(ask("/Users/$user/Items?SortBy=DateCreated&SortOrder=Descending&IncludeItemTypes=Movie,Series&Recursive=true&Limit=$size&Fields=$fields")) }.getOrNull()?.takeIf { it.isNotEmpty() }?.let { out += Row(tr("Recently added"), it, "latest", it.size >= size) }
+    /** At most so many of the server's collections, and of its playlists, each a row of its own. */
+    private val sets = 30
+    override suspend fun rows(): List<Row> = coroutineScope {
+        val latest = async { runCatching { titles(ask("/Users/$user/Items?SortBy=DateCreated&SortOrder=Descending&IncludeItemTypes=Movie,Series&Recursive=true&Limit=$size&Fields=$fields")) }.getOrNull() }
         val views = (ask("/Users/$user/Views") as? JsonObject)?.jObjs("Items").orEmpty()
-        for (v in views) {
-            val kind = v.jStr("CollectionType")
-            if (kind != null && kind !in setOf("movies", "tvshows", "homevideos", "mixed", "musicvideos")) continue
-            val id = v.jStr("Id") ?: continue
-            val p = runCatching { page("view:$id", 1) }.getOrNull() ?: continue
-            if (p.items.isNotEmpty()) out += Row(v.jStr("Name") ?: tr("Titles"), p.items, "view:$id", p.more)
-        }
-        return out
+        // Each library a row; its collections (boxsets) and playlists each one of their own, where the server puts them.
+        val parts = views.map { v -> async {
+            val id = v.jStr("Id") ?: return@async emptyList()
+            when (val kind = v.jStr("CollectionType")) {
+                "boxsets", "playlists" -> {
+                    val type = if (kind == "boxsets") "BoxSet" else "Playlist"
+                    val each = runCatching { (ask("/Users/$user/Items?ParentId=${encodePart(id)}&IncludeItemTypes=$type&Recursive=true&SortBy=SortName&Limit=$sets") as? JsonObject)?.jObjs("Items") }.getOrNull().orEmpty()
+                        .filter { it.jStr("MediaType") != "Audio" }
+                    each.map { c -> async {
+                        val cid = c.jStr("Id") ?: return@async null
+                        val section = (if (type == "BoxSet") "set:" else "list:") + cid
+                        runCatching { page(section, 1) }.getOrNull()?.takeIf { it.items.isNotEmpty() }?.let { p -> Row(c.jStr("Name") ?: return@async null, p.items, section, p.more) }
+                    } }.awaitAll().filterNotNull()
+                }
+                null, "movies", "tvshows", "homevideos", "mixed", "musicvideos" ->
+                    listOfNotNull(runCatching { page("view:$id", 1) }.getOrNull()?.takeIf { it.items.isNotEmpty() }?.let { p -> Row(v.jStr("Name") ?: tr("Titles"), p.items, "view:$id", p.more) })
+                else -> emptyList()
+            }
+        } }.awaitAll().flatten()
+        val first = latest.await()?.takeIf { it.isNotEmpty() }?.let { listOf(Row(tr("Recently added"), it, "latest", it.size >= size)) }.orEmpty()
+        // Home knows a row by its name: a collection named as a library is left out.
+        (first + parts).distinctBy { it.name }
     }
     override suspend fun page(section: String, page: Int): Page {
         val start = (page - 1) * size
-        val e = if (section == "latest") ask("/Users/$user/Items?SortBy=DateCreated&SortOrder=Descending&IncludeItemTypes=Movie,Series&Recursive=true&StartIndex=$start&Limit=$size&Fields=$fields")
-            else ask("/Users/$user/Items?ParentId=${encodePart(section.removePrefix("view:"))}&SortBy=DateCreated,SortName&SortOrder=Descending&IncludeItemTypes=Movie,Series,Video&Recursive=true&StartIndex=$start&Limit=$size&Fields=$fields")
+        val e = when {
+            section == "latest" -> ask("/Users/$user/Items?SortBy=DateCreated&SortOrder=Descending&IncludeItemTypes=Movie,Series&Recursive=true&StartIndex=$start&Limit=$size&Fields=$fields")
+            // A collection in the order its films came out; a playlist in its own.
+            section.startsWith("set:") -> ask("/Users/$user/Items?ParentId=${encodePart(section.removePrefix("set:"))}&SortBy=ProductionYear,PremiereDate,SortName&SortOrder=Ascending&StartIndex=$start&Limit=$size&Fields=$fields")
+            section.startsWith("list:") -> ask("/Playlists/${encodePart(section.removePrefix("list:"))}/Items?UserId=$user&StartIndex=$start&Limit=$size&Fields=$fields")
+            else -> ask("/Users/$user/Items?ParentId=${encodePart(section.removePrefix("view:"))}&SortBy=DateCreated,SortName&SortOrder=Descending&IncludeItemTypes=Movie,Series,Video&Recursive=true&StartIndex=$start&Limit=$size&Fields=$fields")
+        }
         val total = (e as? JsonObject)?.jInt("TotalRecordCount") ?: 0
         return Page(titles(e), start + size < total)
     }

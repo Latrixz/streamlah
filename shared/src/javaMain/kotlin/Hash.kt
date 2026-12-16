@@ -1,5 +1,6 @@
 package com.streamlah
 
+actual fun sha256Hex(bytes: ByteArray): String = java.security.MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { b -> (b.toInt() and 0xff).toString(16).padStart(2, '0') }
 actual fun sha256(text: String): String = java.security.MessageDigest.getInstance("SHA-256").digest(text.encodeToByteArray()).joinToString("") { b -> (b.toInt() and 0xff).toString(16).padStart(2, '0') }
 
 private fun hex(b: ByteArray) = b.joinToString("") { x -> (x.toInt() and 0xff).toString(16).padStart(2, '0') }

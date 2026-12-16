@@ -119,7 +119,7 @@ fun main(args: Array<String>) {
     val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     val dir = home()
     val platform = DesktopPlatform(dir, engineJars, scope)
-    if (args.firstOrNull() == "--check") { runBlocking(Dispatchers.Default) { val t = selfCheck(platform, args.getOrNull(1) ?: "https://test-streams.mux.dev/x36xhzz/x36xhzz.m3u8", dir); println(t); args.getOrNull(2)?.let { File(it).writeText(t) } }; kotlin.system.exitProcess(0) }
+    if (args.firstOrNull() == "--check") { runBlocking(Dispatchers.Default) { val t = selfCheck(platform, args.getOrNull(1) ?: "https://test-streams.mux.dev/x36xhzz/x36xhzz.m3u8", dir, args.getOrNull(3)); println(t); args.getOrNull(2)?.let { File(it).writeText(t) } }; kotlin.system.exitProcess(0) }
     val mac = System.getProperty("os.name").startsWith("Mac")
     val linux = System.getProperty("os.name").startsWith("Linux")
     // A video opened with the app (Windows' and Linux's "Open with") comes as its path: played as a file's address.
@@ -130,7 +130,7 @@ fun main(args: Array<String>) {
     val store = Store(platform, scope)
     val called = kotlinx.coroutines.flow.MutableStateFlow(0)
     if (!mac) { Only.listen(dir) { l -> scope.launch { called.value++; if ("://" in l || l.startsWith("magnet:")) store.offer(l) } }; scope.launch(Dispatchers.IO) { takeLinks() } }
-    coil3.SingletonImageLoader.setSafe { c -> coil3.ImageLoader.Builder(c).components { add(com.streamlah.PlexPictureMapper); add(com.streamlah.SmallerPictureMapper); add(AvifDecoder.Factory()); add(com.streamlah.SpacePictures); add(com.streamlah.PassedPictures) }.memoryCache { coil3.memory.MemoryCache.Builder().maxSizeBytes(160L * 1024 * 1024).build() }.diskCache { coil3.disk.DiskCache.Builder().directory(okio.Path.Companion.run { File(dir, "pictures").toOkioPath() }).maxSizeBytes(200L * 1024 * 1024).build() }.build() }
+    coil3.SingletonImageLoader.setSafe { c -> coil3.ImageLoader.Builder(c).components { add(com.streamlah.PlexPictureMapper); add(com.streamlah.SmallerPictureMapper); add(AvifDecoder.Factory()); add(com.streamlah.SpacePictures); add(com.streamlah.PassedPictures); add(com.streamlah.PictureAgent) }.memoryCache { coil3.memory.MemoryCache.Builder().maxSizeBytes(160L * 1024 * 1024).build() }.diskCache { coil3.disk.DiskCache.Builder().directory(okio.Path.Companion.run { File(dir, "pictures").toOkioPath() }).maxSizeBytes(200L * 1024 * 1024).build() }.build() }
     store.start()
     // Links to lists and parties: the Mac hands them over, Windows starts the app with them.
     runCatching { java.awt.Desktop.getDesktop().setOpenURIHandler { e -> scope.launch { called.value++; store.offer(e.uri.toString()) } } }
@@ -179,12 +179,26 @@ fun main(args: Array<String>) {
             else if (e.key != Key.Escape && platform.loose?.invoke(e) == true) true
             else if (e.key == Key.Escape && platform.floating) { platform.unfloat(); true }
             else if (e.key == Key.Escape) { if (platform.full && !store.prefs.fullScreen) platform.toggleFull() else platform.back(); true }
+            // The app's own (Cmd+L locks a private space), where nothing had the focus to take them.
+            else if (AppKeys.take?.invoke(e) == true) true
             else {
                 val d = when (e.key) { Key.DirectionUp -> FocusDirection.Up; Key.DirectionDown -> FocusDirection.Down; Key.DirectionLeft -> FocusDirection.Left; Key.DirectionRight -> FocusDirection.Right; else -> null }
                 if (d != null) { platform.onArrow?.invoke(d); true } else false
             }
         }) {
             val w = this.window
+            // Another app in front, or the window put away: what moves for ever stands still meanwhile (Store.away).
+            androidx.compose.runtime.DisposableEffect(w) {
+                val seen = object : java.awt.event.WindowAdapter() {
+                    fun now() { store.away = !w.isActive || w.extendedState and java.awt.Frame.ICONIFIED != 0 }
+                    override fun windowActivated(e: java.awt.event.WindowEvent?) = now()
+                    override fun windowDeactivated(e: java.awt.event.WindowEvent?) = now()
+                    override fun windowIconified(e: java.awt.event.WindowEvent?) = now()
+                    override fun windowDeiconified(e: java.awt.event.WindowEvent?) = now()
+                }
+                w.addWindowListener(seen); seen.now()
+                onDispose { w.removeWindowListener(seen); store.away = false }
+            }
             LaunchedEffect(Unit) {
                 w.minimumSize = java.awt.Dimension(420, 560); w.background = java.awt.Color(0x0B, 0x0C, 0x0F)
                 // The page goes up under the Mac's own buttons.

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { chatText, EARNED_IN, EARNED_WITHIN_MS, CHATS_IN, CHATS_WITHIN_MS, due, EMPTY_MS, hostIdle, GONE_MS, heard, HOLD_MS, KEEP_CHATS, MAX_CHAT, HOLDS_WITHIN_MS, HOST_AWAY_MS, join, leave, lost, MAX_MEMBERS, newRoom, nextDue, over, positionAt, SILENT_MS, take, view } from './room.js';
+import { chatText, EARNED_IN, EARNED_WITHIN_MS, CHATS_IN, CHATS_WITHIN_MS, due, EMPTY_MS, hostIdle, GONE_MS, heard, HOLD_MS, KEEP_CHATS, MAX_CHAT, HOLDS_WITHIN_MS, HOST_AWAY_MS, join, leave, cleanLink, lost, MAX_MEMBERS, newRoom, nextDue, over, positionAt, SILENT_MS, take, view } from './room.js';
 
 const media = (key) => ({ key, title: 'Show' });
 function party() {
@@ -358,4 +358,35 @@ test('a frame earned is a line in the chat of its own kind, a few an hour', () =
   assert.ok(take(r, 'host', { t: 'earned', f: 'supporter' }, 10 + EARNED_WITHIN_MS).chat, 'an hour on');
   // Chat's own pace is apart from it.
   assert.ok(take(r, 'host', { t: 'chat', x: 'x' }, 10 + EARNED_WITHIN_MS).chat);
+});
+
+test('the host lends a link for what plays now, and only the host', () => {
+  const r = party();
+  const link = { name: 'Server 1', url: 'https://cdn.example/v.m3u8', type: 'hls', quality: 1080, headers: { Referer: 'https://site/' }, subs: [{ lang: 'English', url: 'https://subs/en.vtt' }, { lang: 'x', url: 'file:///etc/passwd' }] };
+  assert.deepEqual(take(r, 'guest', { t: 'link', m: 1, link }, 1), {});
+  assert.deepEqual(take(r, 'host', { t: 'link', m: 0, link }, 1), {});
+  assert.deepEqual(take(r, 'host', { t: 'link', m: 1, link }, 1), { room: true });
+  const v = view(r, 2).link;
+  assert.equal(v.url, link.url); assert.equal(v.m, 1); assert.equal(v.subs.length, 1); assert.equal(v.headers.Referer, 'https://site/');
+  // The same again changes nothing; null takes it back.
+  assert.deepEqual(take(r, 'host', { t: 'link', m: 1, link }, 3), {});
+  assert.deepEqual(take(r, 'host', { t: 'link', m: 1, link: null }, 4), { room: true });
+  assert.equal(view(r, 5).link, null);
+  // Lent for one title: the next has none until lent again.
+  take(r, 'host', { t: 'link', m: 1, link }, 6);
+  take(r, 'host', { t: 'media', media: media('b') }, 7);
+  assert.equal(view(r, 8).link, null);
+  // Only addresses of the web.
+  assert.equal(cleanLink({ url: 'magnet:?xt=1' }), null);
+  assert.equal(cleanLink({ url: 'https://' + 'a'.repeat(5000) }), null);
+  assert.deepEqual(take(r, 'host', { t: 'link', m: 2, link: { url: 'file:///x' } }, 9), {});
+});
+
+test('a new host does not lend the last one\'s link', () => {
+  const r = party();
+  take(r, 'host', { t: 'link', m: 1, link: { url: 'https://cdn/v.mp4' } }, 0);
+  leave(r, 'host', 1000);
+  due(r, 1000 + HOST_AWAY_MS);
+  assert.equal(r.host, 'guest');
+  assert.equal(view(r, 1000 + HOST_AWAY_MS).link, null);
 });

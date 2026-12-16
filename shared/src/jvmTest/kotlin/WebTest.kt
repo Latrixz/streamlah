@@ -11,6 +11,20 @@ import java.io.File
 import kotlin.test.*
 
 class WebTest {
+    /** A failure offers the check it came from: one whose site it names, or one just asked for; never another source's older one (a manga's failure offered fasel-hd.co's). */
+    @Test fun checkOfTheFailure() {
+        val now = 1_800_000_000_000L
+        val old = Check("fasel-hd.co", "https://www.fasel-hd.co/", now - 20 * 60_000)
+        val fresh = Check("atsu.moe", "https://atsu.moe/", now - 30_000)
+        val e = "No static method toJavaInstant(Lkotlin/time/Instant;)Ljava/time/Instant; in class Lkotlin/time/jdk8/InstantConversionsJDK8Kt;"
+        assertNull(checkFor(listOf(old), e, now))
+        assertNull(checkFor(listOf(Check("fasel-hd.co", "https://www.fasel-hd.co/")), e, now), "one from before times were kept")
+        assertEquals(old, checkFor(listOf(old), "fasel-hd.co asks whether you are a person", now))
+        assertEquals(fresh, checkFor(listOf(old, fresh), e, now))
+        assertEquals(old, checkFor(listOf(fresh, old), "HTTP 403 from fasel-hd.co", now))
+        assertNull(checkFor(listOf(old), null, now))
+    }
+
     /** A page the engine asks for as "hidden" (an extension's own browser, no screen holds it) is never shown, tells the engine what it asks for, and goes in time. */
     @Test fun hiddenPage() = runBlocking {
         class Fake : WebPage {

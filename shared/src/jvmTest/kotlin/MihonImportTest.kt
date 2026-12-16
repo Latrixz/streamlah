@@ -77,6 +77,8 @@ class MihonImportTest {
 
     private val scope = CoroutineScope(Dispatchers.Unconfined)
     private class Fake(real: Platform, /** Pages answer once it is done. */ val hold: CompletableDeferred<Unit>? = null) : Platform by real {
+        /** The chapters its page lists, newest first. */
+        var chapters = listOf("/c/3" to 3.0, "/c/2.5" to 2.5, "/c/2" to 2.0, "/c/1" to 1.0)
         override suspend fun read(name: String): String? = null
         override suspend fun write(name: String, text: String) {}
         override suspend fun download(url: String, name: String) = "p"
@@ -90,7 +92,7 @@ class MihonImportTest {
                 "details" -> buildJsonObject {
                     putJsonObject("manga") { put("title", "Damn Reincarnation"); put("status", 1) }
                     // Newest first, as sources list them.
-                    putJsonArray("chapters") { for ((u, n) in listOf("/c/3" to 3.0, "/c/2.5" to 2.5, "/c/2" to 2.0, "/c/1" to 1.0)) addJsonObject { put("url", u); put("name", "Chapter $n"); put("number", n) } }
+                    putJsonArray("chapters") { for ((u, n) in chapters) addJsonObject { put("url", u); put("name", "Chapter $n"); put("number", n) } }
                 }
                 else -> JsonObject(emptyMap())
             }
@@ -121,6 +123,39 @@ class MihonImportTest {
         // Again: nothing new.
         assertTrue("already" in store.importMihon(plan))
         assertEquals(2, store.saved.collections.size)
+    }
+
+    /**
+     * The library's update, as Mihon's: the first time it learns the chapters there are (none new); a chapter added at the
+     * source is then found, goes to Updates, and counts as unread on the poster with the one left unread before.
+     */
+    @Test fun updatesTheLibrary() = runBlocking {
+        val fake = Fake(DesktopPlatform(File("/tmp/none"), File("/tmp/none"), scope))
+        val store = Store(fake, scope)
+        store.start().join()
+        store.toggleInstall(PluginInfo("asura", "Asura", "a.apk", tvTypes = listOf("Manga")), Repo("k", "K", manga = true)).join()
+        store.importMihon(Store.MihonPlan(parseMihonBackup(gzip(backup))!!, emptyList(), 0))
+        val t = store.saved.library.single()
+        store.updateLibrary(byHand = true)
+        assertTrue(store.chapterLog.news.isEmpty()); assertEquals(1, store.unread(t)); assertEquals("No new chapters", store.notice)
+        assertTrue(store.chapterLog.at > 0)
+        fake.chapters = listOf("/c/4" to 4.0) + fake.chapters
+        store.updateLibrary(byHand = false)
+        assertEquals(listOf("Chapter 4.0"), store.chapterLog.news.map { it.name }); assertEquals(t.key, store.chapterLog.news[0].key)
+        assertEquals(2, store.unread(t)); assertEquals("New chapters: 1", store.notice)
+        // Asked again with nothing new: Updates stays as it was.
+        store.updateLibrary(byHand = true)
+        assertEquals(1, store.chapterLog.news.size)
+    }
+
+    /** Outside a private space, titles from an extension for adults are left out of the import and it says so: their place is the space. */
+    @Test fun nsfwStaysInTheSpace() = runBlocking {
+        val store = Store(Fake(DesktopPlatform(File("/tmp/none"), File("/tmp/none"), scope)), scope)
+        store.start().join()
+        store.toggleInstall(PluginInfo("asura", "Asura", "a.apk", tvTypes = listOf("Manga"), nsfw = true), Repo("k", "K", manga = true)).join()
+        val said = store.importMihon(Store.MihonPlan(parseMihonBackup(gzip(backup))!!, emptyList(), 0))
+        assertTrue(store.saved.library.isEmpty())
+        assertTrue("NSFW" in said, said)
     }
 
     /** What needs nothing from the sources is kept before their pages are opened: they may take minutes, and the app be left meanwhile. */

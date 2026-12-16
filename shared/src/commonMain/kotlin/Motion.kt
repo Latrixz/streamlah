@@ -21,10 +21,10 @@ val Store.motion: Motion get() = when { light -> Motion.None; prefs.moves != nul
  * graphics (any device under 2.3 GB, most TVs) one's own frame moved, and a projector spent its time on it, the remote waiting
  * (about 400 frames in 6 s with nothing touched; none now). It moves on its own pages (Profile, Frames), but never on a TV ([facesStill]).
  */
-val Store.cornerMoves: Boolean get() = motion == Motion.Full
+val Store.cornerMoves: Boolean get() = motion == Motion.Full && !away
 
 /** On a TV no frame or picture moves, anywhere (the owner asked): each moving one drew the whole window again and again. */
-val Store.facesStill: Boolean get() = platform.isTv
+val Store.facesStill: Boolean get() = platform.isTv || away
 
 /**
  * A page, tab or row that has just come: what is drawn in it in its first moments comes in as a wave, one after another.

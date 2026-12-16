@@ -28,6 +28,8 @@ interface Platform {
     val topBar: androidx.compose.ui.unit.Dp get() = androidx.compose.ui.unit.Dp(0f)
     /** Little memory: smaller pictures and fewer kept. */
     val lowMemory: Boolean
+    /** The player can draw anime upscaling ([Upscale]): its pictures go through the graphics chip, which is strong enough. */
+    val upscales: Boolean get() = false
     /** How many Nuvio scrapers run at once, each a script engine of its own with what it fetched. */
     val scriptsAtOnce: Int get() = if (lowMemory) 4 else 10
     /** How many of the person's other sources are asked at once for a title ([Store.elsewhere]): each runs requests of its own in the engine. */
@@ -133,6 +135,8 @@ interface Platform {
     /** How it reaches out, as set. */
     fun network(prefs: Prefs)
     val hasDns: Boolean
+    /** Whether this network's own DNS (the system's, not Secure DNS) knows [host]: false where it says there is none, null where it can't be told. */
+    suspend fun knownHere(host: String): Boolean? = null
     /** [Prefs.proxy] is put to use here. */
     val hasProxy: Boolean get() = false
     /** Runs a Nuvio scraper; its answer as JSON. */
@@ -148,6 +152,12 @@ interface Platform {
     suspend fun openCheck(check: Check): Boolean
     /** [url]'s page to the person, as an extension's web view with [agent] would load it, until they close it: its cookies then; null where there is no browser. */
     suspend fun visit(url: String, agent: String?): Map<String, String>? = null
+    /** What an Aidoku source is given (the web, pages taken apart); [keep] told of its settings as they change. Null where none can run. */
+    fun aidokuWorld(keep: (Map<String, String>) -> Unit): AidokuWorld? = null
+    /** Aidoku's sources run here (their WebAssembly runtime wants Android 8.1 or newer). */
+    val runsAidoku: Boolean get() = false
+    /** A Yorin extension's page run hidden ([runPage]): its WebViewResult; null where there is no browser. */
+    suspend fun runPage(o: kotlinx.serialization.json.JsonObject): kotlinx.serialization.json.JsonObject? = null
     /** It has a browser of its own to show a site's page in ([visit]), as where one signs in. */
     val visits: Boolean get() = canSignIn
     /** A check drawn in StreamLah's own window while the person answers it (a Mac's). */
@@ -156,10 +166,16 @@ interface Platform {
     val docked: DockedPage? get() = null
     /** The person waits on what the sources find (a video opening), or no longer does: a site's check is shown to them only meanwhile. */
     fun personWaits(on: Boolean) {}
-    /** The words on a picture (a manga page), read on this device, [lang] the source's ("ko"): null where it can't read them. */
-    suspend fun pageWords(path: String, lang: String?): List<PageWords>? = null
-    /** [path] with each of [words] covered over and what it [said] in another language lettered in its place, written to [out] as JPEG: false where it couldn't be. */
-    suspend fun letterPage(path: String, out: String, words: List<PageWords>, said: List<String>): Boolean = false
+    /**
+     * The words on a picture (a manga page), read on this device, [lang] the source's ("ko"): null where it can't read them.
+     * Only those of [rows] where given: a long page is read a band at a time ([readBands]).
+     */
+    suspend fun pageWords(path: String, lang: String?, rows: IntRange? = null): List<PageWords>? = null
+    /** The colour around each of [words] on the picture at [path] (a balloon's white, a box's colour), as ARGB: what they are drawn over in. Null where it can't be read. */
+    suspend fun pageGrounds(path: String, words: List<PageWords>): List<Int>? = null
+    /** Back once pages are read carefully here: at once where they always are; a Mac's Vision readies its careful reading
+     *  when the app opens (a minute or so), reading pages quickly and roughly meanwhile, read again after this. */
+    suspend fun carefulReading(path: String, lang: String?) {}
     /** The picture at [path] in grey, for vertical writing to be found on it ([verticalColumns]); null where it can't be read. */
     suspend fun pageGrey(path: String): Grey? = null
     /** Words can be read off pictures here: a manga's pages can be translated. */
@@ -270,8 +286,8 @@ interface Platform {
     /** The TVs on this Wi-Fi a video can be cast to; null where this device can't cast. */
     val caster: Caster? get() = null
     /** Keeps [stream] in the folder [dir], going on from what is there, and returns the file to play. Throws [SaveError].
-     *  A file is named as its source names it, else [name] (the title's). */
-    suspend fun save(stream: Stream, dir: String, name: String, most: Int, wants: (type: String, language: String) -> Boolean, told: (bytes: Long, total: Long, part: Float) -> Unit): String
+     *  A file is named as its source names it, else [name] (the title's). [parts]: how many of a list's pieces are asked for at once ([downloadParts]). */
+    suspend fun save(stream: Stream, dir: String, name: String, most: Int, parts: Int, wants: (type: String, language: String) -> Boolean, told: (bytes: Long, total: Long, part: Float) -> Unit): String
     /** How many bytes keeping [stream] at [most]'s height would come to, asked of its server before it is kept (see [keptBytes]); -1 where it can't be told. */
     suspend fun keptSize(stream: Stream, most: Int): Long = -1
     /** The first [most] bytes of [stream] at most, to see what is inside it; null where they can't be had (not asked for here). */
@@ -290,6 +306,8 @@ interface Platform {
     /** Whether the folder [path] is there now (a drive unplugged, a card taken out: not). */
     fun folderThere(path: String): Boolean = true
     fun places(): List<KeepPlace>
+    /** Where downloads go while none was chosen: the first of [places], unless the device has a better one (Android's Download folder). */
+    fun homePlace(): KeepPlace? = places().firstOrNull()
     /** Asks to write to [place], where that has to be asked (Android before 10, for its Download folder). */
     fun mayKeep(place: KeepPlace) {}
     /** A stream kept as a list of pieces ([path], its index.m3u8) made one file named [name]: that file's path, or null where it can't be. */
@@ -367,8 +385,12 @@ interface Player {
     fun look(prefs: Prefs)
     /** The font file for subtitles where [Prefs.font] is one ([Store.subFont]); null for the three every device has. Before [look]. */
     fun subFont(f: SubFont?) {}
+    /** Anime4K's shaders over the picture ([Upscale]), as [Anime4K.load] read them; none while empty. Only where [Platform.upscales]. */
+    fun upscale(shaders: List<String>) {}
     fun toggle()
     fun pause()
+    /** Plays, whatever it was: one taken over ([CastAware.takeOver]) is told so, not toggled on what may be an old word of its state. */
+    fun play() { if (!going) toggle() }
     fun seekTo(ms: Long)
     /** To this very place, where [seekTo] may go to the nearest one that shows at once. */
     fun seekExactly(ms: Long) = seekTo(ms)

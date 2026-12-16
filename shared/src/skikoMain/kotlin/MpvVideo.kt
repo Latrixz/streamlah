@@ -29,8 +29,18 @@ interface MpvCore {
     fun end()
     /** The hardware decoding whose pictures it takes as they are. */
     val hwdec: String get() = "auto-copy"
-    /** Where mpv draws the pictures itself (an iPhone's graphics chip): this GLSL over them as they are drawn ([EffectShader.mpv]), or none. Where Skia draws them, [MpvPicture] does instead. */
-    fun shader(glsl: String?) {}
+    /**
+     * Where mpv draws the pictures itself (an iPhone's graphics chip): these shader files of mpv's over them as they are drawn, in
+     * order (Anime4K's, then the look's, [EffectShader.mpv]), or none. Where Skia draws them, [MpvPicture] draws the look instead.
+     */
+    fun shaders(glsl: List<String>) {}
+    /**
+     * Given the look's shader alone too. False on a computer: there mpv draws on the graphics chip only for Anime4K, and the look
+     * alone is Skia's ([MpvPicture]); given Anime4K, mpv draws the look after it.
+     */
+    val looksAlone: Boolean get() = true
+    /** The last picture ([picture]) has the shaders given drawn into it already: Skia draws no look over it. */
+    val shaded: Boolean get() = false
 }
 /** What the player asks of where it runs. */
 interface MpvHost {
@@ -40,6 +50,11 @@ interface MpvHost {
     val buffer: Int get() = 160
     val plain: String get() = "sans-serif"
     val options: Map<String, String> get() = emptyMap()
+    /**
+     * Silenced by taking its sound track away (no sound made at all). Not on an iPhone: there mpv's AudioUnit, let go, turns the app's sound
+     * off, and the video playing stopped as a player aside was silenced to ready the next (Swipe); silenced there with mpv's mute instead.
+     */
+    val muteByTrack: Boolean get() = true
     fun now(): Long
     /** Where it led and what was there; null where it couldn't be had. */
     suspend fun load(url: String, headers: Map<String, String>, most: Int): Pair<String, ByteArray>?
@@ -99,6 +114,8 @@ class MpvVideo(private val host: MpvHost, private val mpv: MpvCore?, private val
     var looks by mutableStateOf(Prefs()); private set
     /** The picture to draw now. */
     var frame by mutableStateOf<org.jetbrains.skia.Image?>(null); private set
+    /** [frame] has the look drawn into it already, with Anime4K, by mpv ([MpvCore.shaded]). */
+    var frameShaded by mutableStateOf(false); private set
 
     val core get() = mpv
     /** A second mpv for pictures of other moments; null where there are none. */
@@ -117,6 +134,7 @@ class MpvVideo(private val host: MpvHost, private val mpv: MpvCore?, private val
         if (on == muted && !hushed) return
         muted = on
         if (hushed) { if (!on) { hushed = false; go { set("mute", "no") } }; return }
+        if (!host.muteByTrack) { go { set("mute", if (on) "yes" else "no") }; return }
         go { set("aid", if (on) "no" else "auto") }
     }
     private var thumbs: MpvThumbs? = null
@@ -183,7 +201,8 @@ class MpvVideo(private val host: MpvHost, private val mpv: MpvCore?, private val
             if (!fresh && !resized) continue
             resized = false
             val image = mpv.picture(width, tall) ?: continue
-            scope.launch { val old = frame; frame = image; old?.close() }
+            val shaded = mpv.shaded
+            scope.launch { val old = frame; frame = image; frameShaded = shaded; old?.close() }
         }
         mpv.stopPictures()
         listening?.join(3000)
@@ -232,6 +251,7 @@ class MpvVideo(private val host: MpvHost, private val mpv: MpvCore?, private val
                 told = now
                 fun ms(name: String) = ((get(name)?.toDoubleOrNull() ?: 0.0) * 1000).toLong()
                 val pos = ms("time-pos"); val dur = ms("duration"); val ahead = ms("demuxer-cache-time")
+                val saidThen = said
                 val paused = get("pause") == "yes"; val idle = get("core-idle") == "yes"; val starved = get("paused-for-cache") == "yes"; val waits = starved || get("seeking") == "yes"
                 val tall = get("video-params/h")?.toIntOrNull() ?: 0; val aspect = get("video-params/aspect")?.toDoubleOrNull()
                 val asked = host.now()
@@ -240,7 +260,7 @@ class MpvVideo(private val host: MpvHost, private val mpv: MpvCore?, private val
                     if (mine != opened) return@launch
                     if (!ended) { if (seekTo < 0) { positionMs = pos; toldAt = asked }; if (dur > 0) durationMs = dur }
                     bufferedMs = maxOf(ahead, pos)
-                    playing = !paused && !idle; going = !paused && !ended; if (aspect != null && aspect > 0) ratio = aspect.toFloat(); if (aspect != null && aspect > 0) shape = if (aspect >= 1) Way.Wide else Way.Tall; buffering = waits && !paused
+                    if (bidden == said && said == saidThen) { playing = !paused && !idle; going = !paused && !ended }; if (aspect != null && aspect > 0) ratio = aspect.toFloat(); if (aspect != null && aspect > 0) shape = if (aspect >= 1) Way.Wide else Way.Tall; buffering = waits && !paused
                     if (tall > 0) height = tall
                     if (starved && !wasStarved && showing) rebuffers++; wasStarved = starved
                     // Played on steadily for half a minute: a live channel's next hiccup is forgiven afresh.
@@ -300,6 +320,9 @@ class MpvVideo(private val host: MpvHost, private val mpv: MpvCore?, private val
 
     /** Opened by [ready]: held paused on its first picture until it is played. */
     private var holding = false
+    /** Plays and pauses asked for, and done: mpv's word of its pause counts only once they are the same and none was done since it was read. */
+    @Volatile private var bidden = 0
+    @Volatile private var said = 0
     override fun open(stream: Stream, subtitles: List<Subtitle>, startMs: Long, software: Boolean, maxHeight: Int, others: List<Stream>) { holding = false; hushed = false; begin(stream, subtitles, startMs, software, maxHeight, others) }
     override fun ready(stream: Stream, subtitles: List<Subtitle>, software: Boolean, maxHeight: Int, others: List<Stream>) { holding = true; hushed = muted; begin(stream, subtitles, 0, software, maxHeight, others) }
     private fun begin(stream: Stream, subtitles: List<Subtitle>, startMs: Long, software: Boolean, maxHeight: Int, others: List<Stream>) {
@@ -320,7 +343,7 @@ class MpvVideo(private val host: MpvHost, private val mpv: MpvCore?, private val
             if (code == 403 || code == 428) { scope.launch { playerHosts += site; if (mine == opened) begin(stream, subtitles, startMs, software, maxHeight, others) }; true } else false
         }
         go {
-            set("pause", if (holding) "yes" else "no"); set("hwdec", if (software) "no" else mpv.hwdec); set("sid", "no"); set("secondary-sid", "no"); set("vid", "auto"); set("aid", if (muted && !holding) "no" else "auto"); set("mute", if (holding && muted) "yes" else "no")
+            set("pause", if (holding) "yes" else "no"); set("hwdec", if (software) "no" else mpv.hwdec); set("sid", "no"); set("secondary-sid", "no"); set("vid", "auto"); set("aid", if (muted && !holding && host.muteByTrack) "no" else "auto"); set("mute", if (muted && (holding || !host.muteByTrack)) "yes" else "no")
             set("user-agent", headers.entries.first { it.key.equals("User-Agent", true) }.value)
             set("referrer", headers.entries.firstOrNull { it.key.equals("Referer", true) }?.value ?: "")
             command("change-list", "http-header-fields", "clr", "")
@@ -519,24 +542,31 @@ class MpvVideo(private val host: MpvHost, private val mpv: MpvCore?, private val
     /** The folder libass was given: each time it is given one, it is set up again and reads every font there, so only when it changes. */
     private var fontsDir: String? = null
     override fun subFont(f: SubFont?) { font = f }
+    /** Anime4K's shaders ([Player.upscale]), drawn before the look. */
+    @kotlin.concurrent.Volatile private var upscaling: List<String> = emptyList()
+    override fun upscale(shaders: List<String>) { if (shaders != upscaling) { upscaling = shaders; drawOver() } }
+    private fun drawOver() {
+        val e = looks.effects; val up = upscaling
+        go { mpv?.let { m -> m.shaders(if (up.isEmpty() && !m.looksAlone) emptyList() else up + listOfNotNull(if (e.none) null else EffectShader.mpv(e))) } }
+    }
     override fun look(prefs: Prefs) {
         val effects = prefs.effects != looks.effects
         looks = prefs
         val font = font
-        if (effects) { val e = prefs.effects; go { mpv?.shader(if (e.none) null else EffectShader.mpv(e)) } }
-        fun colour(t: Tint, solid: Int) = "#" + t.at(solid).toUInt().toString(16).padStart(8, '0')
+        if (effects) drawOver()
+        fun colour(argb: Int) = "#" + argb.toUInt().toString(16).padStart(8, '0')
         go {
             loud()
             if (font != null && font.dir != fontsDir) { fontsDir = font.dir; set("sub-fonts-dir", font.dir) }
             set("sub-font", font?.family ?: when (prefs.font) { Letters.Serif -> "Georgia"; Letters.Mono -> "Courier New"; else -> host.plain })
-            set("sub-font-size", "${40 * prefs.size / 100}"); set("sub-bold", if (prefs.bold) "yes" else "no"); set("sub-color", colour(prefs.text, prefs.textSolid)); set("sub-pos", "${(103 - prefs.raise).coerceIn(0, 100)}"); set("sub-scale", "1")
-            set("sub-border-size", if (prefs.edge == Edge.Outline) "${2.6f * prefs.outline / 100}" else "0"); set("sub-border-color", if (prefs.text == Tint.Black) "#FFFFFFFF" else "#FF000000")
+            set("sub-font-size", "${40 * prefs.size / 100}"); set("sub-bold", if (prefs.bold) "yes" else "no"); set("sub-color", colour(prefs.textArgb)); set("sub-pos", "${(103 - prefs.raise).coerceIn(0, 100)}"); set("sub-scale", "1")
+            set("sub-border-size", if (prefs.edge == Edge.Outline) "${2.6f * prefs.outline / 100}" else "0"); set("sub-border-color", colour(prefs.edgeArgb))
             set("sub-shadow-offset", if (prefs.edge == Edge.Shadow) "2" else "0")
             // mpv 0.36 (Mac, Windows) boxes when the back colour is seen; from 0.40 (iPhone's) only by its border style, and its shadow colour is the back colour (set last there).
             val box = prefs.boxSolid > 0
             set("sub-border-style", if (box) "background-box" else "outline-and-shadow")
-            set("sub-back-color", if (box) colour(prefs.boxTint, prefs.boxSolid) else "#00000000")
-            if (!box) set("sub-shadow-color", "#E6000000")
+            set("sub-back-color", if (box) colour(prefs.boxArgb) else "#00000000")
+            if (!box) set("sub-shadow-color", if (prefs.edgeRgb < 0 && prefs.edgeSolid == 100) "#E6000000" else colour(prefs.edgeArgb))
             set("keepaspect", if (prefs.fit.stretches) "no" else "yes"); set("panscan", if (prefs.fit == Fit.Zoom) "1" else "0")
         }
     }
@@ -544,8 +574,12 @@ class MpvVideo(private val host: MpvHost, private val mpv: MpvCore?, private val
     fun loud() = set("volume", "${100 * kotlin.math.cbrt(looks.volume / 100.0 * sound())}")
     @Volatile private var seekTo = -1L
     override fun seekExactly(ms: Long) { positionMs = ms; seekTo = ms; go { command("seek", "${ms / 1000.0}", "absolute+exact") }; scope.launch { delay(600); if (seekTo == ms) seekTo = -1 } }
-    override fun toggle() { going = !going; go { command("cycle", "pause") } }
-    override fun pause() { going = false; go { set("pause", "yes") } }
+    // Told to play or pause: what mpv said of it before that was done is let go ([said]), as it would undo it on the screen
+    // (a title swiped away from, its pause then taken back by a word from before it, was swiped back to and stayed paused).
+    override fun toggle() { if (going) pause() else play() }
+    override fun pause() { going = false; bidden++; go { set("pause", "yes"); said++ } }
+    /** Plays; one readied ([ready]) is readied no more: opened again (a server that wants a player's name), it plays. */
+    override fun play() { going = true; holding = false; bidden++; go { set("pause", "no"); said++ } }
     override fun seekTo(ms: Long) {
         positionMs = ms; seekTo = ms
         go { command("seek", "${ms / 1000.0}", "absolute+keyframes") }

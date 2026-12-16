@@ -57,6 +57,8 @@ class RowArranging internal constructor(private val along: LazyListState, privat
     internal var dragDx by mutableFloatStateOf(0f)
     private var settling: Job? = null
     internal var pushing by mutableStateOf(false)
+    /** A mouse takes one and drags it at once, without holding it first, and it is put where it is let go (a row of a page of its own, not one a mouse drags along). */
+    internal var grabs = false
     /** Left and right are the other way round where the page reads from the right. */
     internal val ahead get() = if (Lang.rtl) -1 else 1
 
@@ -131,10 +133,10 @@ class RowArranging internal constructor(private val along: LazyListState, privat
 
 /** A row ([along]) to arrange, each [width] wide with [space] between; [keys] its order now, [save] keeps the one arranged. */
 @Composable
-fun rememberRowArranging(along: LazyListState, width: Dp, space: Dp, keys: () -> List<String>, save: (List<String>) -> Unit): RowArranging {
+fun rememberRowArranging(along: LazyListState, width: Dp, space: Dp, keys: () -> List<String>, grabs: Boolean = false, save: (List<String>) -> Unit): RowArranging {
     val scope = rememberCoroutineScope()
     val a = remember(along) { RowArranging(along, scope) }
-    a.keys = keys; a.save = save; a.haptic = androidx.compose.ui.platform.LocalHapticFeedback.current
+    a.grabs = grabs; a.keys = keys; a.save = save; a.haptic = androidx.compose.ui.platform.LocalHapticFeedback.current
     a.gap = with(androidx.compose.ui.platform.LocalDensity.current) { (width + space).toPx() }
     LocalStore.current.platform.BackHandler(a.moving != null) { a.done() }
     // Left mid-way (another page, another tab): what was arranged stays.
@@ -171,7 +173,20 @@ fun LazyItemScope.arranged(a: RowArranging, key: String, restart: Any?): Modifie
             val slop = viewConfiguration.touchSlop
             // Held now: this finger carries it, whichever way it goes, and the page doesn't scroll under it.
             var heldNow = false
-            if (a.moving == null) {
+            // Grabbed with a mouse: taken at once as it moves along, let go where it is.
+            var grabbed = false
+            if (a.moving == null && a.grabs && down.type == androidx.compose.ui.input.pointer.PointerType.Mouse) {
+                while (true) {
+                    val ch = awaitPointerEvent(PointerEventPass.Initial).changes.firstOrNull { it.id == down.id } ?: return@awaitEachGesture
+                    if (!ch.pressed) return@awaitEachGesture
+                    val d = ch.position - down.position
+                    // Taken here, so the row doesn't start going along under it.
+                    if (abs(d.x) > slop) { ch.consume(); break }
+                    if (abs(d.y) > slop) return@awaitEachGesture
+                }
+                a.hold(key); heldNow = true; grabbed = true
+            }
+            else if (a.moving == null) {
                 // Not held long enough (lifted, or moved: the row scrolls as ever): not an arranging.
                 var gone = false
                 withTimeoutOrNull(viewConfiguration.longPressTimeoutMillis) {
@@ -195,7 +210,7 @@ fun LazyItemScope.arranged(a: RowArranging, key: String, restart: Any?): Modifie
                     } else { a.dragDx += ch.position.x - ch.previousPosition.x; a.follow(); if (!a.pushing && a.edge() != 0f) a.pushing = true }
                     if (started || heldNow) ch.consume()
                 }
-            } finally { if (started) a.dragEnd() }
+            } finally { if (started) a.dragEnd(); if (grabbed) a.done() }
         } }
 }
 

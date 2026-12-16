@@ -116,6 +116,12 @@ fun NovelReaderScreen(r: Screen.Novel, nav: Nav) {
         snapshotFlow { list.firstVisibleItemIndex }.collect { mark = (it - 1).coerceAtLeast(0) to 0 }
     }
     var bookWithin by remember(chapter.data) { mutableFloatStateOf(startWithin) }
+    // Kept as a bookmark: the paragraph at the top of what is shown, or one held; the key is lit where one is kept at it.
+    fun here(i: Int = mark?.first ?: 0): Bookmark {
+        val words = (text?.getOrNull(i) as? Passage.Text)?.text?.trim()?.let { if (it.length > 90) it.take(90).trimEnd() + "…" else it }
+        return Bookmark(r.title, chapter.data, chapter.name, chapter.season, chapter.number, page = i, within = ((i + .5f) / count.coerceAtLeast(1)).coerceIn(0f, 1f), words = words)
+    }
+    val keptHere = store.space == null && count > 0 && store.bookmarks(r.title).any { it.second.data == chapter.data && it.second.page == (mark?.first ?: 0) }
     // How far down: the passage at the top of the screen, of all of them; the end shown is the whole of it.
     fun place(): Float {
         val l = list.layoutInfo
@@ -252,6 +258,8 @@ fun NovelReaderScreen(r: Screen.Novel, nav: Nav) {
     Box(Modifier.fillMaxSize().background(paper).focusRequester(focus).focusable().onPreviewKeyEvent { k ->
         // The panel's own keys (its Back closes it).
         if (panel) return@onPreviewKeyEvent false
+        // B, on a keyboard: a bookmark at the paragraph at the top, or taken away; from the bars too.
+        if (k.key == Key.B) { if (k.type == KeyEventType.KeyDown && count > 0 && store.space == null) markHere(store, nav, here()); return@onPreviewKeyEvent true }
         if (shown && (topIn || bottomIn)) {
             if (k.key != Key.Back && k.key != Key.Escape) return@onPreviewKeyEvent false
             if (k.type == KeyEventType.KeyDown) { shown = false; panel = false }
@@ -296,8 +304,11 @@ fun NovelReaderScreen(r: Screen.Novel, nav: Nav) {
             else -> LazyColumn(
                 // A colour over the page, as a night light, as chosen.
                 // A tap where the person chose goes a screen up or down, as the arrows do; elsewhere it shows the bars.
-                tint.pointerInput(p.bookTapZones) { detectTapGestures { o -> p.bookTapZones.at(o.x / size.width, o.y / size.height).let { if (it != 0) by(it.toFloat()) else { shown = !shown; if (!shown) panel = false } } } }
-                .scrollBar(list), list, PaddingValues(horizontal = if (wide) 40.dp else 22.dp, vertical = 0.dp), horizontalAlignment = Alignment.CenterHorizontally,
+                tint.pointerInput(p.bookTapZones) { detectTapGestures(onLongPress = { o ->
+                    // Held, the paragraph under the finger is kept as a bookmark (or taken away).
+                    list.layoutInfo.visibleItemsInfo.firstOrNull { o.y >= it.offset && o.y < it.offset + it.size && it.index >= 1 && it.index <= count }?.let { markHere(store, nav, here(it.index - 1)) }
+                }) { o -> p.bookTapZones.at(o.x / size.width, o.y / size.height).let { if (it != 0) by(it.toFloat()) else { shown = !shown; if (!shown) panel = false } } } }
+                .scrollBar(list).padding(vertical = p.bookEnds.dp), list, PaddingValues(horizontal = p.bookSidesOf(wide).dp, vertical = 0.dp), horizontalAlignment = Alignment.CenterHorizontally,
             ) {
                 item(key = "top") {
                     Column(Modifier.widthIn(max = p.bookWide.dp).fillMaxWidth().clearOfTop().padding(top = 72.dp, bottom = 26.dp)) {
@@ -352,7 +363,7 @@ fun NovelReaderScreen(r: Screen.Novel, nav: Nav) {
             Row(Modifier.fillMaxWidth().onFocusChanged { topIn = it.hasFocus }.background(Color(0xE6000000)).clearOfTop().padding(horizontal = 16.dp, vertical = 10.dp), Arrangement.spacedBy(14.dp), Alignment.CenterVertically) {
                 BackKey(nav)
                 // The chapter's name opens the list of them, to go to any.
-                Row(Modifier.weight(1f, fill = false).focusRequester(barFirst).pressable(10.dp) {
+                Box(Modifier.weight(1f)) { Row(Modifier.focusRequester(barFirst).pressable(10.dp) {
                     nav.sheet = Sheet(tr("Chapters"), null, r.chapters.mapIndexed { i, c -> c.label to { go(i) } }, r.index, find = if (r.chapters.size > 12) tr("Search chapters") else null)
                 }.padding(horizontal = 6.dp, vertical = 2.dp), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
                     Column(Modifier.weight(1f, fill = false)) {
@@ -360,7 +371,9 @@ fun NovelReaderScreen(r: Screen.Novel, nav: Nav) {
                         Txt(chapter.label, type.small.copy(color = Color.White.copy(alpha = .7f)))
                     }
                     if (r.chapters.size > 1) Icon(Icons.down, 18.dp, Color.White.copy(alpha = .7f))
-                }
+                } }
+                // A bookmark at the paragraph at the top (lit where there is one), or taken away.
+                if (count > 0 && store.space == null) PlayerKey(Icons.bookmark, if (keptHere) tr("Remove bookmark") else tr("Bookmark"), 40, if (keptHere) Ink.pandan else Color.White) { markHere(store, nav, here()) }
             }
             Column(Modifier.align(Alignment.BottomCenter).fillMaxWidth().onFocusChanged { bottomIn = it.hasFocus }.background(Color(0xE6000000)).navigationBarsPadding().padding(horizontal = 16.dp, vertical = 10.dp), Arrangement.spacedBy(8.dp)) {
                 Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(10.dp), Alignment.CenterVertically) {

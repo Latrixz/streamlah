@@ -31,6 +31,7 @@ import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.serialization.json.*
 
 private const val LINK = "buymeacoffee.com/latrixz"
@@ -55,6 +56,9 @@ fun BoxScope.SupportCard(onClose: () -> Unit) {
     val later = remember { FocusRequester() }
     store.platform.BackHandler(true, onClose)
     if (store.platform.keys) LaunchedEffect(Unit) { later.take() }
+    // It comes by itself: with a remote, presses meant for the page beneath can still be on their way. Its link waits a moment.
+    var armed by remember { mutableStateOf(!store.platform.keys) }
+    if (!armed) LaunchedEffect(Unit) { delay(1500); armed = true }
     fun style(size: Float, colour: Color, bold: Boolean = false, at: TextAlign = TextAlign.Start) = TextStyle(colour, size.sp, if (bold) FontWeight.Bold else FontWeight.Normal, fontFamily = body.fontFamily, lineHeight = (size * 1.3f).sp, textAlign = at)
     @Composable fun say(s: String, size: Float, colour: Color, bold: Boolean = false, at: TextAlign = TextAlign.Start, modifier: Modifier = Modifier) = Txt(s, style(size, colour, bold, at), modifier, 6)
     @Composable fun Press(s: String, main: Boolean, modifier: Modifier = Modifier, onClick: () -> Unit) = Box(
@@ -90,7 +94,7 @@ fun BoxScope.SupportCard(onClose: () -> Unit) {
                 say("✈️  Telegram: t.me/csasian", 12f, dim, modifier = Modifier.padding(top = 14.dp))
                 // Side by side when both fit whole, else one above the other across the card: never one squeezed beside the other.
                 Layout({
-                    Press("☕ 打开支持页面 Open support page", true) { if (!store.platform.openPage("https://$LINK")) onClose() }
+                    Press("☕ 打开支持页面 Open support page", true) { if (armed && !store.platform.openPage("https://$LINK")) onClose() }
                     Press("稍后 Later", false, Modifier.focusRequester(later), onClose)
                 }, Modifier.padding(top = 18.dp).fillMaxWidth()) { (open, then), c ->
                     val gap = 10.dp.roundToPx(); val h = 44.dp.roundToPx()

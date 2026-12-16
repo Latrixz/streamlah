@@ -185,7 +185,7 @@ fun edgesWord(n: Int) = if (n == 0) tr("None") else tr("{1}%", n)
 fun KindChips(on: Collection<Media>, flip: (Media) -> Unit) {
     val type = LocalType.current
     FlowRow(Modifier.fillMaxWidth(), Arrangement.spacedBy(10.dp), Arrangement.spacedBy(10.dp)) {
-        for (m in Media.entries) {
+        for (m in mediaChoices()) {
             val shown = m in on; val hue = Color(m.tint)
             val shape = RoundedCornerShape(50)
             Row(Modifier.pressable(22.dp) { flip(m) }.background(if (shown) hue.copy(alpha = .16f) else Ink.raised, shape).border(1.5.dp, if (shown) hue.copy(alpha = .7f) else Ink.line, shape).padding(start = 10.dp, end = 16.dp, top = 9.dp, bottom = 9.dp),

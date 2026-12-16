@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Downloads, as another player on this device is given them to read (Play videos in): only while it is let, and only these folders. -->
+<paths>
+    <files-path name="kept" path="downloads/" />
+    <external-files-path name="kept-out" path="downloads/" />
+    <external-path name="kept-public" path="Download/StreamLah/" />
+</paths>

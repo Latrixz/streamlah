@@ -6,6 +6,12 @@ package com.streamlah
  * Friends use them (Friends.kt): a profile's key is its friend id. Not quick, but a message is signed or sealed in milliseconds.
  */
 object Curve {
+    /**
+     * The platform's own, where it has a quick one (Bouncy Castle on Android and computers): this one makes an array for each
+     * multiplication, and a 32-bit TV spent half its processor on it and a quarter on clearing those away, as friends' letters
+     * were sealed and opened. The same answers (CurveTest.sameAsOwn); null: this one, as on the iPhone.
+     */
+    internal var fast: CurveOps? = platformCurve
     private fun gf(vararg init: Long) = LongArray(16).also { init.copyInto(it) }
     private val gf0 = gf()
     private val gf1 = gf(1)
@@ -69,6 +75,7 @@ object Curve {
     /** X25519: [scalar] times the point [point] (both 32 bytes). */
     fun x25519(scalar: ByteArray, point: ByteArray): ByteArray {
         require(scalar.size == 32 && point.size == 32)
+        fast?.let { return it.x25519(scalar, point) }
         val z = scalar.copyOf(); z[31] = ((z[31].toInt() and 127) or 64).toByte(); z[0] = (z[0].toInt() and 248).toByte()
         val x = gf(); unpack(x, point)
         val a = gf(1); val b = x.copyOf(); val c = gf(); val d = gf(1); val e = gf(); val f = gf()
@@ -134,11 +141,13 @@ object Curve {
     /** The public key of a 32-byte secret [seed]. */
     fun publicKey(seed: ByteArray): ByteArray {
         require(seed.size == 32)
+        fast?.let { return it.publicKey(seed) }
         val p = point(); scalarbase(p, expand(seed))
         return ByteArray(32).also { packPoint(it, p) }
     }
     /** [message] signed with the secret [seed] (64 bytes). */
     fun sign(message: ByteArray, seed: ByteArray): ByteArray {
+        fast?.let { return it.sign(message, seed) }
         val d = expand(seed); val pk = publicKey(seed)
         val r = Sha512.of(d.copyOfRange(32, 64) + message); reduce(r)
         val p = point(); scalarbase(p, r.copyOf(32))
@@ -163,6 +172,7 @@ object Curve {
     /** Whether [sig] is [message] signed by the owner of [publicKey]. */
     fun verify(message: ByteArray, sig: ByteArray, publicKey: ByteArray): Boolean {
         if (sig.size != 64 || publicKey.size != 32) return false
+        fast?.let { return it.verify(message, sig, publicKey) }
         // S under L, as every other Ed25519 asks: no second signature from the first.
         for (i in 31 downTo 0) { val s = u(sig[32 + i]); if (s < L[i]) break; if (s > L[i] || i == 0) return false }
         val q = point(); if (!unpackneg(q, publicKey)) return false
@@ -182,6 +192,15 @@ object Curve {
         return ByteArray(32).also { pack(it, a) }
     }
 }
+
+/** What [Curve] can have done by the platform's own: the same in and out as its own functions of these names. */
+internal interface CurveOps {
+    fun x25519(scalar: ByteArray, point: ByteArray): ByteArray
+    fun publicKey(seed: ByteArray): ByteArray
+    fun sign(message: ByteArray, seed: ByteArray): ByteArray
+    fun verify(message: ByteArray, sig: ByteArray, publicKey: ByteArray): Boolean
+}
+internal expect val platformCurve: CurveOps?
 
 /** SHA-512 (FIPS 180-4), for Ed25519 and for sealing between friends. */
 @OptIn(ExperimentalUnsignedTypes::class)

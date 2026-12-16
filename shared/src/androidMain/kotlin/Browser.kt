@@ -18,6 +18,7 @@ import android.widget.TextView
 import kotlinx.coroutines.*
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
+import kotlinx.serialization.json.contentOrNull
 import org.json.JSONArray
 import org.json.JSONObject
 import kotlin.coroutines.resume
@@ -100,7 +101,7 @@ class Browser(private val app: Context, private val activity: () -> Activity?, l
                 if (g.checking) { checked = true; if (now() - start > (if (g.computes) 55_000 else 15_000)) break; continue }
                 if (g.ready && (checked || now() - start > 2500)) return keep(site, url, page)
             }
-            if (checked) { wants[site] = now() + 5 * 60_000; if (waiting.none { it.site == site }) waiting += Check(site, url) }
+            if (checked) { wants[site] = now() + 5 * 60_000; waiting.removeAll { it.site == site }; waiting += Check(site, url, System.currentTimeMillis()) }
             return null
         } finally { close(page) }
     }
@@ -198,6 +199,28 @@ class Browser(private val app: Context, private val activity: () -> Activity?, l
         return page
     }
     private fun close(page: WebView) { runCatching { (page.parent as? ViewGroup)?.removeView(page); page.stopLoading(); page.destroy() } }
+
+    private val runs = Semaphore(if (low) 1 else 2)
+    /** A Yorin extension's page ([runPage]), out of sight; pictures only where it wants them. */
+    suspend fun run(o: kotlinx.serialization.json.JsonObject): kotlinx.serialization.json.JsonObject? = withContext(Dispatchers.Main) {
+        runs.withPermit {
+            val v = open() ?: return@withPermit null
+            if ((o["loadImages"] as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull == "false") v.settings.loadsImagesAutomatically = false
+            runPage(object : WebPage {
+                override var stopAt: String? = null
+                override var onGo: ((String) -> Unit)? = null
+                override var onAsk: ((String, String) -> Unit)? = null
+                override var onShut: (() -> Unit)? = null
+                override fun load(url: String, headers: Map<String, String>) { v.loadUrl(url, headers) }
+                override suspend fun eval(script: String) = withContext(Dispatchers.Main) { eval(v, script) }
+                override suspend fun cookies(url: String) = emptyMap<String, String>()
+                override suspend fun agent(): String = withContext(Dispatchers.Main) { v.settings.userAgentString }
+                override fun agent(name: String) { v.settings.userAgentString = name }
+                override fun show(title: String, inside: Boolean) {}
+                override fun close() { close(v) }
+            }, o, ::now)
+        }
+    }
 
     /**
      * A SkyStream plugin's captcha ([siteKey] on [url]'s page): its token ([Browsing.captcha]). Out of sight first; one

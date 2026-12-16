@@ -118,8 +118,15 @@ fun BoxScope.SheetPanel(sheet: Sheet, nav: Nav, slide: Modifier) {
             if (choosing) Box(Modifier.size(20.dp).then(if (set) Modifier.background(Ink.pandan, androidx.compose.foundation.shape.CircleShape) else Modifier.border(2.dp, Ink.mute.copy(alpha = .6f), androidx.compose.foundation.shape.CircleShape)), Alignment.Center) {
                 if (set) Icon(Icons.check, 12.dp, Ink.on)
             }
+            sheet.leads?.invoke(i)?.let { l ->
+                if (l.icon != null) Box(Modifier.size(28.dp).background(Ink.line, RoundedCornerShape(7.dp)), Alignment.Center) { Icon(l.icon, 16.dp, Ink.ivory) }
+                else Logo(l.url, l.name, 28.dp)
+            }
             Txt(label, type.label.copy(fontWeight = if (set || mark != null) FontWeight.Bold else FontWeight.Medium, color = if (mark?.danger == true) Ink.chili else if (set) Ink.ivory else Ink.ivory.copy(alpha = .92f)), Modifier.weight(1f), 2)
             sheet.aside?.invoke(i)?.let { Txt(it, type.small, maxLines = 2) }
+            sheet.leads?.invoke(i)?.tag?.let { Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                Box(Modifier.size(6.dp).background(Ink.pandan, androidx.compose.foundation.shape.CircleShape)); Txt(it, type.small.copy(color = Ink.pandan, fontWeight = FontWeight.SemiBold), maxLines = 1)
+            } }
         }
     }
     // A question with a few answers: each a button, the first lit, rather than rows of a list.
@@ -252,6 +259,9 @@ fun BoxScope.SheetPanel(sheet: Sheet, nav: Nav, slide: Modifier) {
 }
 
 /** A row's picture in its colour, and its [group] (rows of one group are one card); [danger]: it takes something away, its words in red. */
+/** A row's logo: a source's picture (its first letter where it has none), or [icon] on a tile for a choice that isn't a source. */
+@Immutable class SheetLead(val name: String, val url: String? = null, val icon: androidx.compose.ui.graphics.vector.ImageVector? = null, /** Said at the row's end in the accent ("In use"). */ val tag: String? = null)
+
 @Immutable data class SheetMark(val icon: androidx.compose.ui.graphics.vector.ImageVector, val hue: Color, val group: Int, val danger: Boolean = false)
 
 /** A new version's notes: what they begin with, then each part (New, Fixed) and its points, the name of each in bold. */
@@ -445,7 +455,7 @@ fun StreamChoices(faces: List<StreamFace>, groups: List<StreamGroup>, first: Foc
 @Composable
 private fun Modifier.shining(shape: androidx.compose.ui.graphics.Shape = RoundedCornerShape(6.dp)): Modifier {
     val base = Ink.ivory.copy(alpha = .07f); val lit = Ink.ivory.copy(alpha = .16f)
-    if (LocalStore.current.light) return background(base, shape)
+    if (LocalStore.current.still) return background(base, shape)
     val at by androidx.compose.animation.core.rememberInfiniteTransition().animateFloat(-1f, 2f, androidx.compose.animation.core.infiniteRepeatable(androidx.compose.animation.core.tween(1600, easing = androidx.compose.animation.core.LinearEasing)))
     return clip(shape).drawBehind {
         val x = at * size.width

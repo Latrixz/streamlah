@@ -88,14 +88,16 @@ internal fun lensBlocks(answer: ByteArray): List<LensBlock>? {
     }
 }
 
-/** How a page [w] by [h] is sent: rows in slices of no more than [LENS_AREA] as sent ([LENS_WIDTH] across at most), overlapping. */
-internal fun lensSlices(w: Int, h: Int): List<IntRange> {
+/** How a page [w] by [h] is sent ([rows] of it only, where given): rows in slices of no more than [LENS_AREA] as sent ([LENS_WIDTH] across at most), overlapping. */
+internal fun lensSlices(w: Int, h: Int, rows: IntRange? = null): List<IntRange> {
     if (w <= 0 || h <= 0) return emptyList()
     val across = minOf(w, LENS_WIDTH); val k = across.toDouble() / w
     val step = (LENS_AREA / (across * k)).toInt().coerceAtLeast(200)
     val overlap = minOf(step / 4, 400)
-    val out = ArrayList<IntRange>(); var top = 0
-    while (true) { val bottom = minOf(h, top + step); out += top until bottom; if (bottom >= h) break; top = bottom - overlap }
+    val end = minOf(h, rows?.let { it.last + 1 } ?: h)
+    val out = ArrayList<IntRange>(); var top = rows?.first?.coerceIn(0, h) ?: 0
+    if (top >= end) return out
+    while (true) { val bottom = minOf(end, top + step); out += top until bottom; if (bottom >= end) break; top = bottom - overlap }
     return out
 }
 
@@ -104,14 +106,14 @@ internal fun lensSlices(w: Int, h: Int): List<IntRange> {
  * whole page; [lang] the source's ("ja": lines joined without spaces). Null where it couldn't be read (no connection,
  * Lens turned it away, or this device can't send it).
  */
-suspend fun lensWords(platform: Platform, path: String, lang: String?): List<PageWords>? {
+suspend fun lensWords(platform: Platform, path: String, lang: String?, rows: IntRange? = null): List<PageWords>? {
     val (w, h) = pageDims(path) ?: return null
     val across = minOf(w, LENS_WIDTH)
     val joined = if (lang?.lowercase()?.substringBefore('-') in setOf("ja", "zh")) "" else " "
     val out = ArrayList<PageWords>()
-    for (rows in lensSlices(w, h)) {
-        val top = rows.first; val tall = rows.last + 1 - top
-        val jpeg = platform.pageJpeg(path, top, rows.last + 1, across) ?: return null
+    for (slice in lensSlices(w, h, rows)) {
+        val top = slice.first; val tall = slice.last + 1 - top
+        val jpeg = platform.pageJpeg(path, top, slice.last + 1, across) ?: return null
         val sent = maxOf(1, (tall.toLong() * across / w).toInt())
         val answer = try { platform.sendBytes(LENS, LENS_HEADERS, lensRequest(jpeg, across, sent, Random.nextLong() ushr 1, platform.now() * 1000)) } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (_: Throwable) { null } ?: return null
         if (!answer.ok) { platform.note("lens: Google said ${answer.code} ${answer.text.take(200)}"); return null }

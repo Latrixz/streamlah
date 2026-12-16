@@ -74,6 +74,8 @@ enum class Kits { Shared, Fresh, Copy }
 fun pinHash(id: String, pin: String) = sha256("skystream-profile:$id:$pin")
 /** In hexadecimal. */
 expect fun sha256(text: String): String
+/** A file's, in hexadecimal. */
+expect fun sha256Hex(bytes: ByteArray): String
 
 fun newProfileId(random: kotlin.random.Random = kotlin.random.Random) = (1..10).map { "abcdefghjkmnpqrstuvwxyz23456789".random(random) }.joinToString("")
 /** The first picture nobody wears. */

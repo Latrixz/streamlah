@@ -31,7 +31,7 @@ import platform.Vision.VNRequestTextRecognitionLevelAccurate
 
 /**
  * A manga page's words read with Apple's Vision, on the iPhone itself (nothing is sent), as the Mac reads them (pagewords): a tall
- * slice in overlapping pieces, lines close together one balloon; the translation lettered over each with Skia.
+ * slice in overlapping pieces, lines close together one balloon.
  */
 internal object IosPageWords {
     private fun languages(lang: String?): List<String> {
@@ -45,7 +45,8 @@ internal object IosPageWords {
         }
     }
 
-    suspend fun words(path: String, lang: String?): List<PageWords>? = withContext(Dispatchers.Default) {
+    /** [rows] only where given: a band of a long page ([readBands]). */
+    suspend fun words(path: String, lang: String?, rows: IntRange? = null): List<PageWords>? = withContext(Dispatchers.Default) {
         val bytes = fileBytes(path) ?: return@withContext null
         val data = CFBridgingRetain(bytes.data()) ?: return@withContext null
         @Suppress("UNCHECKED_CAST") val from = CGImageSourceCreateWithData(data as CFDataRef, null)
@@ -55,7 +56,7 @@ internal object IosPageWords {
         try {
             val w = CGImageGetWidth(image).toInt(); val h = CGImageGetHeight(image).toInt()
             val read = ArrayList<PageLine>()
-            for ((top, bottom) in pagePieces(w, h)) {
+            for ((top, bottom) in pagePieces(w, h, rows)) {
                 val piece = CGImageCreateWithImageInRect(image, CGRectMake(0.0, top.toDouble(), w.toDouble(), (bottom - top).toDouble())) ?: break
                 try {
                     val request = VNRecognizeTextRequest()
@@ -82,15 +83,8 @@ internal object IosPageWords {
         } catch (_: Throwable) { null } finally { CGImageRelease(image) }
     }
 
-    suspend fun letter(path: String, out: String, words: List<PageWords>, said: List<String>): Boolean = withContext(Dispatchers.Default) {
-        runCatching {
-            val raw = fileBytes(path) ?: return@runCatching false
-            // What Skia can't read (AVIF, HEIC), the system does.
-            val pixels = pagePixels(raw) ?: readPicture(raw, null, null) ?: return@runCatching false
-            val bytes = letterSkia(pixels, words, said) ?: return@runCatching false
-            val part = "$out.part"
-            if (!bytes.data().writeToFile(part, true)) return@runCatching false
-            platform.Foundation.NSFileManager.defaultManager.let { fm -> fm.removeItemAtPath(out, null); fm.moveItemAtPath(part, out, null) }
-        }.getOrDefault(false)
+    /** The colour around each of [words]: what the translation is drawn over in. What Skia can't read (AVIF, HEIC), the system does. */
+    suspend fun grounds(path: String, words: List<PageWords>): List<Int>? = withContext(Dispatchers.Default) {
+        groundsSkia(path, words) { raw -> pagePixels(raw) ?: readPicture(raw, null, null) }
     }
 }

@@ -4,7 +4,10 @@
 // The app is made for Android 6, so its own copy of those libraries has them moved out (desugared), and an extension
 // meets an "abstract method". So the host and the libraries only extensions use (kotlinx.serialization above all) are
 // made again for Android 8 into a DEX of their own (mangaRuntime), which the app carries and loads beside itself on
-// Android 8 and later (MangaRuntime). What both share (Kotlin, coroutines, OkHttp, jsoup) is the app's.
+// Android 8 and later (MangaRuntime). What both share (Kotlin, coroutines, OkHttp, jsoup) is the app's, but for Kotlin's
+// conversions to Java's time (kotlinTime).
+import java.util.zip.ZipFile
+
 plugins { id("com.android.library"); kotlin("plugin.serialization") }
 android {
     namespace = "com.streamlah.manga"
@@ -50,6 +53,19 @@ val mangaDex = files(provider {
     }.files
 })
 
+/**
+ * Kotlin's own conversions to Java's time (toJavaInstant, toJavaDuration), as Kotlin made them. The app's copy is
+ * desugared, so its toJavaInstant gives j$.time.Instant, and an extension asking for one that gives java.time.Instant
+ * failed with "No static method toJavaInstant… in class InstantConversionsJDK8Kt" (Atsumaru): the runtime carries these
+ * classes as they are, and MangaRuntime gives an extension them before the app's.
+ */
+val kotlinTime = files(provider {
+    configurations.getByName("releaseRuntimeClasspath").incoming.artifactView {
+        attributes { attribute(Attribute.of("artifactType", String::class.java), "android-classes-jar") }
+        componentFilter { it is ModuleComponentIdentifier && it.group == "org.jetbrains.kotlin" && it.module == "kotlin-stdlib" }
+    }.files
+})
+
 /** D8 of a version that reads Kotlin 2.4's metadata. */
 val d8: Configuration by configurations.creating
 dependencies { d8("com.android.tools:r8:9.5.34") }
@@ -60,12 +76,25 @@ val mangaRuntime by tasks.registering(JavaExec::class) {
     val hostJar = layout.buildDirectory.file("intermediates/runtime_library_classes_jar/release/bundleLibRuntimeToJarRelease/classes.jar")
     val out = layout.buildDirectory.dir("generated/mangaRuntime")
     val androidJar = androidComponents.sdkComponents.bootClasspath.map { it.first().asFile }
-    inputs.files(hostJar, mangaDex, rhino); outputs.dir(out)
+    inputs.files(hostJar, mangaDex, rhino, kotlinTime); outputs.dir(out)
     classpath = d8; mainClass.set("com.android.tools.r8.D8")
-    doFirst { out.get().asFile.apply { deleteRecursively(); mkdirs() } }
+    val timeDir = layout.buildDirectory.dir("kotlinTime")
+    doFirst {
+        out.get().asFile.apply { deleteRecursively(); mkdirs() }
+        // Only those classes of Kotlin's (kotlinTime), as class files D8 is given.
+        val dir = timeDir.get().asFile.apply { deleteRecursively(); mkdirs() }
+        kotlinTime.files.forEach { jar ->
+            val z = ZipFile(jar)
+            try {
+                for (e in z.entries().toList()) if (Regex("kotlin/time/jdk8/[A-Za-z]+ConversionsJDK8Kt\\.class").matches(e.name))
+                    File(dir, e.name).apply { parentFile.mkdirs() }.writeBytes(z.getInputStream(e).readBytes())
+            } finally { z.close() }
+        }
+        check(dir.walk().count { it.isFile } == 2) { "Kotlin's InstantConversionsJDK8Kt and DurationConversionsJDK8Kt weren't found" }
+    }
     argumentProviders.add(CommandLineArgumentProvider {
         listOf("--release", "--min-api", "26", "--lib", androidJar.get().absolutePath, "--classpath", rhino.singleFile.absolutePath, "--output", out.get().file("manga-runtime.jar").asFile.absolutePath) +
-            hostJar.get().asFile.absolutePath + mangaDex.files.map { it.absolutePath }
+            hostJar.get().asFile.absolutePath + mangaDex.files.map { it.absolutePath } + timeDir.get().asFile.walk().filter { it.isFile }.map { it.absolutePath }.toList()
     })
 }
 // Whatever reads the assets: their merge, packaging and lint.

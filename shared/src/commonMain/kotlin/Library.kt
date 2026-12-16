@@ -88,9 +88,14 @@ class MediaLibrary(private val platform: Platform, private val lookUp: suspend (
 }
 
 /** Two names of the same title, as people write them: case, marks and "The" aside. */
-fun sameName(a: String, b: String): Boolean {
-    fun plain(x: String) = x.lowercase().replace("&", "and").replace(Regex("^the\\s+"), "").filter { it.isLetterOrDigit() }
-    return plain(a).isNotEmpty() && plain(a) == plain(b)
+fun sameName(a: String, b: String): Boolean = plainTitle(a).let { it.isNotEmpty() && it == plainTitle(b) }
+/** A title's name as [sameName] compares it: lower case, "&" as "and", no "The" first, letters and digits only. No patterns: every poster asks it. */
+fun plainTitle(x: String): String {
+    val l = x.lowercase().trimStart()
+    val from = if (l.startsWith("the") && l.length > 3 && l[3].isWhitespace()) 4 else 0
+    val b = StringBuilder(l.length)
+    for (i in from until l.length) { val c = l[i]; if (c == '&') b.append("and") else if (c.isLetterOrDigit()) b.append(c) }
+    return b.toString()
 }
 fun sameTitle(t: Title, name: String, year: Int?) = sameName(t.name, name) && (year == null || t.year == null || kotlin.math.abs(t.year - year) <= 1)
 
@@ -112,4 +117,31 @@ fun serverAddress(input: String, kind: ServerKind): String {
     if ("://" in t) return t
     // A port of its own says which: Jellyfin's, Emby's and Plex's are plain http on a home network.
     return "http://$t" + when { Regex(":\\d+").containsMatchIn(t) -> ""; kind == ServerKind.Jellyfin || kind == ServerKind.Emby -> ":8096"; kind == ServerKind.Plex -> ":32400"; kind == ServerKind.Subsonic -> ":4533"; else -> "" }
+}
+
+/** What is saved, for its marks ([Store.savedMarks]): titles' keys, and their plain names ([plainTitle], [named]) with their years. */
+@androidx.compose.runtime.Immutable
+class SavedMarks(private val keys: Set<String>, private val names: Map<String, List<Int?>>) {
+    /** Whether [t] is saved, or the same title from another source; [plain] is its [plainTitle], worked out once by the one asking. */
+    fun has(t: Title, plain: String = plainTitle(t.name)): Boolean =
+        t.key in keys || plain.isNotEmpty() && names[named(plain, reads(t))]?.any { years(it, t.year) } == true
+    // The same as before (anything else in what is kept changed, a place in Keep watching): the posters reading it aren't drawn again.
+    override fun equals(other: Any?) = other is SavedMarks && other.keys == keys && other.names == names
+    override fun hashCode() = keys.hashCode()
+    companion object {
+        /** Manga and novels apart from what plays: One Piece the manga isn't One Piece the anime. */
+        fun reads(t: Title) = t.type == MangaParts.KIND || t.type == NovelParts.KIND
+        fun named(plain: String, reads: Boolean) = if (reads) "r:$plain" else plain
+        /** The same year, near enough (a year apart, where one source counts its release and another its first showing), or one not known. */
+        fun years(a: Int?, b: Int?) = a == null || b == null || kotlin.math.abs(a - b) <= 1
+    }
+}
+
+/** Where a title is saved ([Store.savedWhere]): in My list ([mine], this title or the same from elsewhere), in collections, and on trackers' lists. */
+class SavedWhere(val of: Title, val mine: Title?, val collections: List<Pair<OwnList, Title>>, val tracked: List<Pair<Tracker, Listed>>) {
+    val any get() = mine != null || collections.isNotEmpty() || tracked.isNotEmpty()
+    /** Saved here only as the same title from another source (or only on a tracker): this one isn't in any of them. */
+    val elsewhere get() = any && mine?.key != of.key && collections.none { it.second.key == of.key }
+    /** The source it is saved from, where that isn't this one's. */
+    val from: Title? get() = (listOfNotNull(mine) + collections.map { it.second }).firstOrNull { it.key != of.key && it.source != of.source }
 }

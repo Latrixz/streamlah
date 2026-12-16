@@ -12,12 +12,12 @@ RUN mkdir -p /tmp/b && cd /tmp/b && curl -fsSL https://ffmpeg.org/releases/ffmpe
        --disable-autodetect --enable-zlib --enable-openssl --enable-version3 --enable-libdav1d --enable-pthreads \
        --disable-encoders --enable-encoder=png,mjpeg --disable-muxers --disable-indevs --disable-outdevs --disable-debug \
     && make -j"$(nproc)" && make install && rm -rf /tmp/b
-# mpv (LGPL) as a library only, drawing into the app (its software renderer) and playing sound through PulseAudio or ALSA.
+# mpv (LGPL) as a library only, drawing into the app (its software renderer, or OpenGL for anime upscaling, the context the app's own) and playing sound through PulseAudio or ALSA.
 ENV PKG_CONFIG_PATH=/opt/mpv/lib/pkgconfig LD_LIBRARY_PATH=/opt/mpv/lib
 RUN apt-get update && apt-get install -y --no-install-recommends python3-pip && pip3 install --no-cache-dir meson==1.4.1 && rm -rf /var/lib/apt/lists/*
 RUN mkdir -p /tmp/b && cd /tmp/b && curl -fsSL https://github.com/mpv-player/mpv/archive/refs/tags/v0.36.0.tar.gz | tar xz && cd mpv-0.36.0 \
     && meson setup build --prefix=/opt/mpv --libdir=lib --buildtype=release -Dlibmpv=true -Dcplayer=false -Dgpl=false --auto-features=disabled \
-       -Diconv=enabled -Dzlib=enabled -Duchardet=enabled -Dpulse=enabled -Dalsa=enabled -Dgl=disabled -Dvulkan=disabled \
+       -Diconv=enabled -Dzlib=enabled -Duchardet=enabled -Dpulse=enabled -Dalsa=enabled -Dgl=enabled -Dplain-gl=enabled -Dvulkan=disabled \
     && ninja -C build && ninja -C build install && rm -rf /tmp/b
 RUN A=$(uname -m); J=$([ "$A" = aarch64 ] && echo aarch64 || echo x64) \
     && mkdir -p /opt/jdk && curl -fsSL "https://api.adoptium.net/v3/binary/latest/21/ga/linux/$J/jdk/hotspot/normal/eclipse" | tar xz -C /opt/jdk --strip-components=1 \

@@ -196,4 +196,4 @@ internal object MangaParts {
 }
 
 /** One page of a chapter, as the source gives it: its picture is asked for separately (MangaHost "image"). */
-data class MangaPage(val index: Int, val url: String, val image: String?)
+data class MangaPage(val index: Int, val url: String, val image: String?, /** A scrambled one's page as its Yorin extension gave it (JSON), to ask how it goes back together ([Untangle]). */ val tiles: String? = null)

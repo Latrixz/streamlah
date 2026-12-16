@@ -143,6 +143,12 @@ private fun RoomView(nav: Nav, onClose: () -> Unit) {
                     Column(Modifier.weight(1f)) { Txt(media.label, type.label.copy(color = ivory), maxLines = 2); Txt(media.source, type.small.copy(color = mute), Modifier.padding(top = 2.dp), 1) }
                 } }
                 else item { Txt(if (r.isHost) (if (nav.partyPlay != null) tr("Share the code, then start when you are ready.") else tr("Open a title and press Play to start.")) else tr("Waiting for the host to start."), type.label.copy(color = ivory), Modifier.padding(horizontal = 4.dp, vertical = 4.dp), 2) }
+                // The host lends their link: each guest plays it, or finds their own.
+                if (!r.isHost && r.link != null && media != null) {
+                    item { SlidingChoice(listOf(tr("Host's link"), tr("My sources")), if (p.hostsLink) 0 else 1, Modifier.fillMaxWidth(), fill = true) { p.useHostsLink(it == 0) } }
+                    note(if (p.hostsLink) tr("Playing the link the host shared. If it doesn't play here, your own sources take over.") else tr("The host shared their stream link. Choose Host's link to play the same one."))
+                }
+                if (r.isHost && p.unshared) note(tr("What you are playing can't be shared with the party, such as live TV or a file on this device."), Ink.chili)
                 val play = nav.partyPlay
                 // The host's extension isn't here: one press installs it from the host's list and plays along (it is code, so it is asked for, not done unasked).
                 val get = media?.takeIf { p.missing == it.key && it.installable && store.sources.none { s -> s.name == it.source } }
@@ -222,6 +228,9 @@ private fun RoomView(nav: Nav, onClose: () -> Unit) {
                 if (r.isHost) {
                     item { Section(tr("Playback")) }
                     item(contentType = SettingRow) { Pick(tr("Everyone can control playback"), r.everyone, if (r.everyone) tr("On") else tr("Off"), lead = { HueTile(Icons.play, Hue.blue, 32.dp) }) { p.everyone(!r.everyone) } }
+                    item(contentType = SettingRow) { Pick(tr("Share my stream link"), p.lending, if (p.lending) tr("On") else tr("Off"), lead = { HueTile(Icons.link, Hue.green, 32.dp) }) { p.lend(!p.lending) } }
+                    if (p.lending && p.unlendable) note(tr("The link you are playing can't be shared: it comes from a debrid service, a torrent or an add-on set up with your account."), Ink.chili)
+                    else note(tr("Guests can play the same link as you. Links from a debrid service, a torrent or an add-on set up with your account are never shared."))
                 } else if (!r.mayControl) note(tr("The host controls playback."))
             }
             item { Section(tr("Over the video")) }

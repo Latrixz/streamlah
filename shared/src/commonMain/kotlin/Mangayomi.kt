@@ -73,6 +73,8 @@ object MangayomiParts {
         myo = true,
     )
     val Source.kind get() = types.firstOrNull() ?: MangaParts.KIND
+    /** Its titles are played (anime, a Yorin source's films and series), not read. */
+    val Source.played get() = kind != MangaParts.KIND && kind != NovelParts.KIND
 
     fun title(o: JsonObject, source: Source): Title? =
         Title(plainLabel(o.s("name") ?: return null), o.s("link") ?: return null, source.id, o.s("imageUrl")?.takeIf { it.startsWith("http") }, source.headers, source.kind)
@@ -90,14 +92,16 @@ object MangayomiParts {
     fun details(value: JsonElement?, t: Title, source: Source): Details {
         val o = value as? JsonObject ?: throw EngineError(tr("The source gave nothing for this title"))
         val kind = source.kind
-        val video = kind == MangaParts.ANIME
+        val video = source.played
         // The source lists the newest first, as Mangayomi's do.
         val items = (o["chapters"] as? JsonArray).orEmpty().mapNotNull { it as? JsonObject }.reversed()
         val episodes = items.mapIndexed { i, c ->
             val name = c.s("name")?.let(::plainLabel)
-            val n = MangaParts.numberIn(name)
+            // Its own number where it gives one (Yorin's), else the one in its name.
+            val n = (c["number"] as? JsonPrimitive)?.doubleOrNull ?: MangaParts.numberIn(name)
+            val said = n?.let { if (it == kotlin.math.floor(it)) it.toInt().toString() else it.toString() }
             Episode(
-                name ?: if (video) tr("Episode {1}", i + 1) else tr("Chapter {1}", i + 1), null,
+                name ?: if (video) tr("Episode {1}", said ?: (i + 1)) else tr("Chapter {1}", said ?: (i + 1)), null,
                 n?.takeIf { it == kotlin.math.floor(it) }?.toInt(), c.s("url")!!,
                 // A chapter's group where it says, as a Mihon chapter's.
                 c.s("thumbnailUrl")?.takeIf { video && it.startsWith("http") }, if (video) c.s("description") else c.s("scanlator"), null,
@@ -111,14 +115,15 @@ object MangayomiParts {
             o.s("description")?.let(::plainPlot)?.replace("\n", "  "), null,
             (o["genre"] as? JsonArray).orEmpty().mapNotNull { (it as? JsonPrimitive)?.contentOrNull?.let(::plainLabel)?.ifEmpty { null } }.distinct(),
             null, null, shown, emptyList(), people, status(o.i("status")),
-            ids = listOfNotNull((o.s("link") ?: t.url.takeIf { it.startsWith("http") })?.let { "web" to it }).toMap(),
+            // A Yorin anime's MyAnimeList and AniList ids where it gives them: its trackers and skip times by them.
+            ids = listOfNotNull((o.s("link") ?: t.url.takeIf { it.startsWith("http") })?.let { "web" to it }, o.i("malId")?.let { "mal" to "$it" }, o.i("anilistId")?.let { "anilist" to "$it" }).toMap(),
         )
     }
     /** A chapter's pages: each picture's address, and in [MangaPage.image] what it is asked with (JSON), where it says. */
     fun pages(value: JsonElement?): List<MangaPage> = (value as? JsonArray).orEmpty().mapIndexedNotNull { i, x ->
         val o = x as? JsonObject ?: return@mapIndexedNotNull null
         val url = o.s("url") ?: return@mapIndexedNotNull null
-        MangaPage(i, url, (o["headers"] as? JsonObject)?.takeIf { it.isNotEmpty() }?.toString())
+        MangaPage(i, url, (o["headers"] as? JsonObject)?.takeIf { it.isNotEmpty() }?.toString(), (o["page"] as? JsonObject)?.toString())
     }
 
     private val height = Regex("""(\d{3,4})\s*[pP]\b""")
@@ -131,6 +136,8 @@ object MangayomiParts {
             val plain = url.substringBefore('?').lowercase()
             val type = when {
                 url.startsWith("magnet:") || plain.endsWith(".torrent") -> TORRENT
+                // What a Yorin source says it is.
+                v.s("container") == "hls" -> "M3U8"
                 plain.endsWith(".m3u8") || "m3u8" in url.lowercase() -> "M3U8"
                 plain.endsWith(".mpd") -> "DASH"
                 else -> "VIDEO"
@@ -153,7 +160,9 @@ object MangayomiParts {
  * Runs installed Mangayomi extensions: a call at a time each, in an engine of its own ([Platform.sky]). What an extension
  * keeps (its preferences) is handed to [keep]; what it asks of the app (an extractor's links) to [asked].
  */
-class MangayomiPlugins(private val platform: Platform, private val keep: (key: String, prefs: Map<String, String>) -> Unit, private val asked: ScriptAsk) {
+class MangayomiPlugins(private val platform: Platform, private val keep: (key: String, prefs: Map<String, String>) -> Unit, private val reads: () -> Set<String> = { setOf("en") }, private val asked: ScriptAsk) {
+    /** Aidoku's sources: asked as a Yorin manga source is. */
+    val aidoku by lazy { AidokuPlugins(platform, reads, keep) }
     private val lax = Json { ignoreUnknownKeys = true; isLenient = true }
     private var nuvioJs: String? = null; private var env: String? = null
     private val code = HashMap<String, String>()
@@ -163,25 +172,41 @@ class MangayomiPlugins(private val platform: Platform, private val keep: (key: S
     private suspend fun codeOf(path: String): String = lock.withLock {
         code[path] ?: (platform.readBytes(path)?.decodeToString()?.takeIf { it.isNotBlank() } ?: throw EngineError(tr("Its extension is not installed"))).also { code[path] = it }
     }
-    fun forget(path: String) { code.remove(path) }
+    fun forget(path: String) { code.remove(path); aidoku.forget(path) }
 
-    /** What [fn] answered. */
-    suspend fun call(i: Installed, fn: String, args: JsonArray, timeoutMs: Long): JsonElement? = run(i.path, i.key, i.info, i.prefs, fn, args, timeoutMs)
+    /** What [fn] answered; [at]: which of a Yorin extension's sources is asked. */
+    suspend fun call(i: Installed, fn: String, args: JsonArray, timeoutMs: Long, at: Int = 0): JsonElement? =
+        if (i.info.aidoku) aidoku.call(i, fn, args) else run(i.path, i.key, i.info, i.prefs, fn, args, timeoutMs, at)
 
-    /** An extension's file tried before it is installed: whether it starts, its headers, and whether it has settings. */
+    /** An extension's file tried before it is installed: whether it starts, its headers, and whether it has settings (a Yorin extension's: its sources too). */
     suspend fun about(path: String, info: PluginInfo): JsonObject = run(path, null, info, emptyMap(), "about", JsonArray(emptyList()), 30_000) as? JsonObject ?: throw EngineError(tr("The source failed"))
 
-    private suspend fun run(path: String, key: String?, info: PluginInfo, prefs: Map<String, String>, fn: String, args: JsonArray, timeoutMs: Long): JsonElement? {
+    private var yorinJs: String? = null; private var yorinMedia: String? = null
+
+    private suspend fun run(path: String, key: String?, info: PluginInfo, prefs: Map<String, String>, fn: String, args: JsonArray, timeoutMs: Long, at: Int = 0): JsonElement? {
         val js = codeOf(path)
         val nuvio = nuvioJs ?: com.streamlah.res.Res.readBytes("files/nuvio.js").decodeToString().also { nuvioJs = it }
-        val my = env ?: com.streamlah.res.Res.readBytes("files/mangayomi.js").decodeToString().also { env = it }
-        val setup = listOf(
-            nuvio.replace("__NUVIO_SCRAPER_ID__", JsonPrimitive(info.internalName).toString()).replace("__NUVIO_SETTINGS__", "{}").replace("__NUVIO_TMDB_KEY__", "\"\""),
-            "globalThis.__MYO_SOURCE__ = ${info.myo ?: "{}"};\nglobalThis.__MYO_STORE__ = ${JsonObject(prefs.mapValues { JsonPrimitive(it.value) })};",
-            my,
-            // As Mangayomi loads one: its code, then its DefaultExtension made (the name is Mangayomi's, misspelt).
-            "$js\n;var extention = new DefaultExtension();",
-        )
+        val store = JsonObject(prefs.mapValues { JsonPrimitive(it.value) })
+        val start = nuvio.replace("__NUVIO_SCRAPER_ID__", JsonPrimitive(info.internalName).toString()).replace("__NUVIO_SETTINGS__", "{}").replace("__NUVIO_TMDB_KEY__", "\"\"")
+        val setup = if (info.yorin) {
+            val media = YorinParts.kindOf(info) == YorinParts.MEDIA
+            val y = yorinJs ?: com.streamlah.res.Res.readBytes("files/yorin.js").decodeToString().also { yorinJs = it }
+            val about = buildJsonObject { put("kind", if (media) YorinParts.MEDIA else YorinParts.MANGA); put("index", at); YorinParts.idOf(info)?.let { put("id", it) } }
+            listOfNotNull(
+                start, "globalThis.__YORIN__ = $about;\nglobalThis.__MYO_STORE__ = $store;", y,
+                if (media) yorinMedia ?: com.streamlah.res.Res.readBytes("files/yorin-media.js").decodeToString().also { yorinMedia = it } else null,
+                // As Yorin loads one: its bundle, which names what it gives (an SDK's) or leaves its functions about (Zangetsu's).
+                "$js\n;globalThis.__yorin_ext = typeof __extension !== 'undefined' ? __extension : null;" +
+                    "if (typeof __mediaExtension !== 'undefined') globalThis.__mediaExtension = __mediaExtension;",
+            )
+        } else {
+            val my = env ?: com.streamlah.res.Res.readBytes("files/mangayomi.js").decodeToString().also { env = it }
+            listOf(
+                start, "globalThis.__MYO_SOURCE__ = ${info.myo ?: "{}"};\nglobalThis.__MYO_STORE__ = $store;", my,
+                // As Mangayomi loads one: its code, then its DefaultExtension made (the name is Mangayomi's, misspelt).
+                "$js\n;var extention = new DefaultExtension();",
+            )
+        }
         val call = "__myo_call(${JsonPrimitive(fn)}, $args);"
         val text = room.withPermit { platform.sky(setup, "", call, timeoutMs, asked) }
         val o = runCatching { lax.parseToJsonElement(text).jsonObject }.getOrNull() ?: throw EngineError(tr("The source failed"))
@@ -195,7 +220,7 @@ class MangayomiPlugins(private val platform: Platform, private val keep: (key: S
     }
     /** What mangayomi.js says it can't do, in the person's words; an extension's own error as it wrote it. */
     private fun said(error: String) = when (error.substringAfter("Error: ").trim()) {
-        "streamlah:webview" -> tr("This source needs its site opened in a browser, which StreamLah doesn't do for Mangayomi sources yet")
+        "streamlah:webview" -> tr("This source needs its site opened in a browser, which StreamLah doesn't do for these sources yet")
         "streamlah:epub" -> tr("This source gives its books as EPUB files, which StreamLah doesn't read yet")
         "streamlah:unsupported" -> tr("This source asks for something StreamLah doesn't do yet")
         else -> error

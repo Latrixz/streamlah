@@ -25,8 +25,12 @@ object VegaParts {
     private fun JsonObject.b(k: String) = (this[k] as? JsonPrimitive)?.booleanOrNull == true
     private fun JsonElement?.objects() = (this as? JsonArray).orEmpty().mapNotNull { it as? JsonObject }
 
-    /** A list of Vega's: its providers each have a value (their folder), a display_name and a version. */
-    fun isList(entries: List<JsonObject>) = entries.isNotEmpty() && entries.all { it.s("value") != null && it.s("display_name") != null && it["version"] != null }
+    /**
+     * A list of Vega's: its providers each have a value (their folder), a display_name and a version. Other entries may be
+     * beside them, as the one naming the list's maker ({"type":"source","name":…}) that Zenda-Cross's begins with now.
+     */
+    fun isList(entries: List<JsonObject>) = entries.any(::isProvider)
+    private fun isProvider(o: JsonObject) = o.s("value") != null && o.s("display_name") != null && o["version"] != null
 
     /**
      * What was typed on the Vega tab as the address of its list: Vega's add-source link, a GitHub repository, or a folder

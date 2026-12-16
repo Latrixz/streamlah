@@ -22,12 +22,15 @@ import kotlinx.serialization.json.jsonArray
 /**
  * Translation as one reads: a novel's chapter, and the words on a manga's pages, with Google's free translator (the one
  * its web page uses: no key, no account, nothing to pay). Only words are sent: of a manga page, what this device read off
- * it ([Platform.pageWords]); the page itself stays here. What it says is lettered over the page ([Platform.letterPage]),
- * a picture of its own beside the original, shown in its place.
+ * it ([Platform.pageWords]); the page itself stays here. What it says is drawn over the page as it is shown
+ * ([Lettered], drawn by the reader), in boxes the colour around the words ([Platform.pageGrounds]).
  */
 
-/** Words on a page, read on the device: where they are (in the picture's pixels), what they say, and in how many lines. */
-class PageWords(val x: Int, val y: Int, val w: Int, val h: Int, val text: String, val lines: Int)
+/**
+ * Words on a page, read on the device: where they are (in the picture's pixels), what they say, and in how many lines.
+ * Not [sure] where they were read roughly (a Mac's quick reading, its careful one failing): shown, not kept as the page's.
+ */
+class PageWords(val x: Int, val y: Int, val w: Int, val h: Int, val text: String, val lines: Int, val sure: Boolean = true)
 
 /** A line of words read off a page, in pixels from its top left. */
 class PageLine(val x: Double, val y: Double, val w: Double, val h: Double, val text: String)
@@ -54,12 +57,16 @@ fun pageBlocks(lines: List<PageLine>, spaced: Boolean): List<PageWords> {
     }
 }
 
-/** Pieces a tall page is read in, top and bottom, overlapping: a webtoon slice's words not shrunk to nothing. */
-fun pagePieces(w: Int, h: Int): List<Pair<Int, Int>> {
+/**
+ * Pieces a tall page is read in, top and bottom, overlapping: a webtoon slice's words not shrunk to nothing. Only those
+ * of [rows] where it is read a band at a time ([readBands]).
+ */
+fun pagePieces(w: Int, h: Int, rows: IntRange? = null): List<Pair<Int, Int>> {
     val step = maxOf(1200, (w * 1.5).toInt()); val overlap = minOf(step / 4, 400)
     val out = ArrayList<Pair<Int, Int>>()
-    var top = 0
-    while (top < h) { val bottom = minOf(h, top + step); out += top to bottom; if (bottom >= h) break; top = bottom - overlap }
+    val end = minOf(h, rows?.let { it.last + 1 } ?: h)
+    var top = rows?.first?.coerceIn(0, h) ?: 0
+    while (top < end) { val bottom = minOf(end, top + step); out += top to bottom; if (bottom >= end) break; top = bottom - overlap }
     return out
 }
 
@@ -249,33 +256,123 @@ suspend fun translateChapter(platform: Platform, key: String, text: List<Passage
 private val lettering = Semaphore(2)
 private val pageLocks = HashMap<String, Mutex>()
 
-/** The translated picture of a page, beside it; one read [online] by Google Lens apart, as its words may differ. */
-internal fun translatedFile(file: String, to: String, online: Boolean = false) = "$file.$to${if (online) ".lens" else ""}${translatorMark()}.tr.jpg"
+/** Words read off a page: where (in its picture's pixels), what they say, in how many lines, and the colour around them. */
+@kotlinx.serialization.Serializable
+class WordBlock(val x: Int, val y: Int, val w: Int, val h: Int, val text: String, val lines: Int, val ground: Int)
+
+/** A page's words, as they are kept beside it ([wordsFile]): whatever it is translated into, they aren't read again. */
+@kotlinx.serialization.Serializable
+class ReadPage(val w: Int, val h: Int, val blocks: List<WordBlock>)
+
+/** A page [iw] by [ih] and what each of its [blocks] [said] in another language: drawn over it as it is shown. */
+class Lettered(val iw: Int, val ih: Int, val blocks: List<WordBlock>, val said: List<String>, val rough: Boolean = false)
+
+/** Where a page's words are kept, read here or [online] by Google Lens (whose may differ), in the source's language [from]. */
+internal fun wordsFile(file: String, from: String?, online: Boolean) = "$file.${from?.lowercase() ?: "-"}${if (online) ".lens" else ""}.words.json"
+/** Where what they say in [to] is kept, by the translator that said it. */
+internal fun saidFile(file: String, from: String?, to: String, online: Boolean) =
+    "$file.${from?.lowercase() ?: "-"}.$to${if (online) ".lens" else ""}${translatorMark()}.said.json"
+
+/** How tall a band of a long page is read at once ([readBands]): three of the pieces it is read in. */
+internal fun bandOf(w: Int) = 3 * maxOf(1200, (w * 1.5).toInt())
+/** How far up a band's bottom a balloon is left for the next band, which reads it whole: as far as pieces overlap. */
+private const val BAND_EDGE = 400
 
 /**
- * [file] (a manga page's picture) with its words read here, or [online] by Google Lens ([lensWords]), translated into
- * [to] and lettered over it: the new picture's path; [file] itself where it has no words; null where it couldn't be
- * done (this device can't read words off pictures, or there is no connection).
+ * The words of a page [w] by [h] read by [read] a band at a time from its top (unless read [whole]), each band's given to [got] as it is read,
+ * so the top of a long webtoon page is translated while the rest is read; a page no taller than a band and a half, at
+ * once. A balloon at a band's bottom, maybe cut off, is left for the next band, which starts above it; one found again
+ * where bands overlap is kept once. Null where a band couldn't be read.
  */
-suspend fun translatePage(platform: Platform, file: String, to: String, from: String?, online: Boolean = false): String? {
-    val out = translatedFile(file, to, online)
-    val lock = pageLocks.getOrPut(out) { Mutex() }
+internal suspend fun readBands(w: Int, h: Int, whole: Boolean, read: suspend (IntRange?) -> List<PageWords>?, got: suspend (List<PageWords>) -> Unit): List<PageWords>? {
+    val band = bandOf(w)
+    if (whole || h <= band * 3 / 2) return read(null)?.also { got(it) }
+    val kept = ArrayList<PageWords>()
+    var top = 0
+    while (top < h) {
+        val bottom = minOf(h, top + band); val last = bottom >= h
+        val found = read(top until bottom) ?: return null
+        val fresh = found.filter { b -> kept.none { overlapping(it, b) } }
+        // Running into the band's last rows: read again, whole, by the next one (one as tall as the band itself kept now).
+        val left = if (last) emptyList() else fresh.filter { it.y + it.h > bottom - BAND_EDGE && it.y > top }
+        val now = fresh - left.toSet()
+        kept += now
+        if (now.isNotEmpty()) got(now)
+        if (last) break
+        top = maxOf(top + 1, minOf(bottom - BAND_EDGE, (left.minOfOrNull { it.y } ?: bottom) - 20))
+    }
+    return kept
+}
+
+/**
+ * [file] (a manga page's picture) with its words read here, or [online] by Google Lens ([lensWords]), and translated
+ * into [to]: what is drawn over it ([Lettered]), given to [shown] a band at a time as a long page is read; with no
+ * blocks where it has no words; null where it couldn't be done (this device can't read words off pictures, or there is
+ * no connection). Its words are kept beside it ([wordsFile]), and what they say in [to] ([saidFile]): another language
+ * asks only for that, and a page seen before is shown at once.
+ */
+suspend fun translatePage(platform: Platform, file: String, to: String, from: String?, online: Boolean = false, shown: (Lettered) -> Unit = {}): Lettered? {
+    val key = "$file|$to|$online"
+    val lock = pageLocks.getOrPut(key) { Mutex() }
     return try {
-        lock.withLock {
-            if (pageDims(out) != null) return@withLock out
-            lettering.withPermit {
-                val across = withContext(Dispatchers.Default) { if (online) lensWords(platform, file, from) else platform.pageWords(file, from) } ?: return@withPermit null
-                // Written down the page (Japanese, traditional Chinese): its columns read as lines, in their place. Lens reads them so itself.
-                val words = if (online || !writtenDown(from)) across else withContext(Dispatchers.Default) {
-                    runCatching { withVertical(platform, file, from, across) { platform.pageWords(it, from) } }.getOrDefault(across)
-                }
-                if (words.isEmpty()) return@withPermit file
-                val said = translateAll(platform, words.map { it.text }, to, from) ?: return@withPermit null
-                if (withContext(Dispatchers.Default) { platform.letterPage(file, out, words, said) }) out else null
+        lock.withLock { lettered(platform, file, to, from, online, shown) }
+    } finally { if (!lock.isLocked) pageLocks.remove(key) }
+}
+
+private val keptJson = Json { ignoreUnknownKeys = true }
+
+private suspend fun lettered(platform: Platform, file: String, to: String, from: String?, online: Boolean, shown: (Lettered) -> Unit): Lettered? {
+    val wordsAt = wordsFile(file, from, online); val saidAt = saidFile(file, from, to, online)
+    suspend fun <T> kept(path: String, read: (String) -> T): T? = runCatching { platform.readBytes(path)?.decodeToString()?.let(read) }.getOrNull()
+    val page = kept(wordsAt) { keptJson.decodeFromString(ReadPage.serializer(), it) }
+    if (page != null) {
+        val said = kept(saidAt) { keptJson.decodeFromString(kotlinx.serialization.builtins.ListSerializer(String.serializer()), it) }
+            ?.takeIf { it.size == page.blocks.size }
+            ?: (if (page.blocks.isEmpty()) emptyList() else translateAll(platform, page.blocks.map { it.text }, to, from) ?: return null)
+                .also { keep(platform, saidAt, keptJson.encodeToString(kotlinx.serialization.builtins.ListSerializer(String.serializer()), it)) }
+        return Lettered(page.w, page.h, page.blocks, said).also(shown)
+    }
+    val (iw, ih) = pageDims(file) ?: return null
+    return lettering.withPermit {
+        val blocks = ArrayList<WordBlock>(); val said = ArrayList<String>()
+        // Written down the page (Japanese, traditional Chinese): read whole, its columns read as lines in their place. Lens reads them so itself.
+        val down = !online && writtenDown(from)
+        suspend fun read(rows: IntRange?): List<PageWords>? = withContext(Dispatchers.Default) {
+            if (online) lensWords(platform, file, from, rows) else {
+                val across = platform.pageWords(file, from, rows) ?: return@withContext null
+                if (!down) across else runCatching { withVertical(platform, file, from, across) { platform.pageWords(it, from) } }.getOrDefault(across)
             }
         }
-    } finally { if (!lock.isLocked) pageLocks.remove(out) }
+        var failed = false; var rough = false
+        // Each band translated as the next is read: shown in turn, from the top.
+        val all = coroutineScope {
+            var before: kotlinx.coroutines.Job? = null
+            readBands(iw, ih, down, { read(it) }) { now ->
+                val after = before
+                before = launch {
+                    val grounds = withContext(Dispatchers.Default) { platform.pageGrounds(file, now) }
+                    val told = translateAll(platform, now.map { it.text }, to, from)
+                    after?.join()
+                    if (failed || told == null) { failed = true; return@launch }
+                    now.forEachIndexed { k, b -> blocks += WordBlock(b.x, b.y, b.w, b.h, b.text, b.lines, grounds?.getOrNull(k) ?: WHITE) }
+                    said += told
+                    if (now.any { !it.sure }) rough = true
+                    shown(Lettered(iw, ih, blocks.toList(), said.toList(), rough))
+                }
+            }.also { before?.join() }
+        } ?: return@withPermit null
+        if (failed || all.size != blocks.size) return@withPermit null
+        if (all.all { it.sure }) {
+            keep(platform, wordsAt, keptJson.encodeToString(ReadPage.serializer(), ReadPage(iw, ih, blocks)))
+            keep(platform, saidAt, keptJson.encodeToString(kotlinx.serialization.builtins.ListSerializer(String.serializer()), said))
+        }
+        Lettered(iw, ih, blocks.toList(), said.toList(), !all.all { it.sure }).also { if (blocks.isEmpty()) shown(it) }
+    }
 }
+
+private const val WHITE = -1
+
+private suspend fun keep(platform: Platform, path: String, text: String) { runCatching { platform.writeBytes(path, text.encodeToByteArray()) } }
 
 /** What a subtitle line says, without its styling ({\i1}, <i>, \N): what is translated. */
 internal fun plainLine(s: String) = s.replace(Regex("\\{[^}]*\\}"), "").replace(Regex("<[^>]+>"), "").replace("\\N", " ").replace("\\n", " ").replace(Regex("\\s+"), " ").trim()

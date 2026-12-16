@@ -35,7 +35,10 @@ import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.input.key.*
 
-enum class Part(val word: String) { Player("Player"), Sync("Sync"), Trackers("Trackers"), Watching("Watching and history"), Downloads("Downloads"), Services("Services and keys"), Appearance("Appearance"), Network("Network"), Advanced("Advanced"), Logs("Logs"), Licences("Licences"), Servers("Media servers"), Backup("Backup and restore"), Live("Live TV"), Novels("Novel reader"), Manga("Manga reader"), Tabs("Navigation bar"), TitlePage("Title page"), Space("Private space"), HomeRows("Home rows"); val label get() = tr(word) }
+enum class Part(val word: String) { Player("Player"), Sync("Sync"), Trackers("Trackers"), Watching("Watching and history"), Downloads("Downloads"), Services("Services and keys"), Appearance("Appearance"), Network("Network"), Advanced("Advanced"), Logs("Logs"), Licences("Licences"), Servers("Media servers"), Backup("Backup and restore"), Live("Live TV"), Novels("Novel reader"), Manga("Manga reader"), Tabs("Navigation bar"), TitlePage("Title page"), Space("Private space"), HomeRows("Home rows"), Share("Share extensions"); val label get() = tr(word) }
+
+/** Appearance's tabs: Theme, Home, Text, This device. */
+private const val LOOK_TABS = 4
 
 /** A line of the logs that says something went wrong. */
 private val FAULT = Regex("(?i)\\b(error|failed|fail|exception|crash|couldn't|can't)\\b")
@@ -45,6 +48,7 @@ private val licences = listOf(
     "SkyStream's CloudStream engine, by Akash" to "GPL-3.0", "CloudStream" to "GPL-3.0", "NextLib" to "GPL-3.0", "FFmpeg" to "LGPL-2.1", "TorrServer" to "GPL-3.0", "anacrolix/torrent" to "MPL-2.0", "mpv" to "LGPL", "OpenJDK" to "GPL-2.0 WITH Classpath-exception-2.0", "openjdk-mobile ios-tools" to "AGPL-3.0", "libffi" to "MIT", "NewPipeExtractor" to "GPL-3.0", "Media3" to "Apache-2.0", "Compose and Compose Multiplatform" to "Apache-2.0",
     "Kotlin, coroutines, serialization" to "Apache-2.0", "OkHttp and Okio" to "Apache-2.0", "Coil" to "Apache-2.0", "NiceHttp" to "Apache-2.0", "Jackson" to "Apache-2.0", "Gson" to "Apache-2.0", "jsoup" to "MIT", "AndroidX" to "Apache-2.0", "smbj" to "Apache-2.0", "Bouncy Castle" to "MIT",
     "cheerio, htmlparser2, dayjs, noble-ciphers" to "MIT", "edge-tts (its Read aloud stamp, ported)" to "LGPL-3.0",
+    "Yorin's media prelude" to "Apache-2.0",
     "Bricolage Grotesque" to "OFL-1.1", "Figtree" to "OFL-1.1", "Hugeicons (the free set)" to "MIT",
 )
 
@@ -56,7 +60,10 @@ private val licences = listOf(
 fun SettingsScreen(nav: Nav, /** Opened over a page, with the way back to it. */ back: Boolean = false) {
     val store = LocalStore.current
     BoxWithConstraints(Modifier.fillMaxSize()) {
-        if (!back && (store.platform.isTv || maxWidth >= 900.dp)) SettingsPanes(nav) else SettingsList(nav, back, false)
+        // A TV with lighter graphics (its own): one page at a time, the list and then the page chosen, full size, as a phone's;
+        // the page beside the list redrew both on each press.
+        val oneAtATime = store.platform.isTv && store.light
+        if (!back && !oneAtATime && (store.platform.isTv || maxWidth >= 900.dp)) SettingsPanes(nav) else SettingsList(nav, back, false)
     }
 }
 
@@ -68,7 +75,10 @@ fun SettingsScreen(nav: Nav, /** Opened over a page, with the way back to it. */
 private fun SettingsPanes(nav: Nav) {
     val store = LocalStore.current
     DisposableEffect(nav) { nav.paned = true; nav.paneGo.intValue = 0; onDispose { nav.paned = false; nav.inner.clear() } }
-    val part = nav.inner.lastOrNull() ?: nav.pane ?: Part.Sync
+    // Private space's page beside the list goes with its line: hidden again by the logo's 7 taps (or the space locked), Sync's shows.
+    val spaceGone = store.space == null && !store.prefs.spaceLine
+    if (spaceGone && (nav.pane == Part.Space || Part.Space in nav.inner)) SideEffect { nav.inner.clear(); nav.pane = null; nav.paneGo.intValue = 0 }
+    val part = (nav.inner.lastOrNull() ?: nav.pane ?: Part.Sync).let { if (spaceGone && it == Part.Space) Part.Sync else it }
     var inPage by remember { mutableStateOf(false) }
     val rtl = androidx.compose.ui.platform.LocalLayoutDirection.current == androidx.compose.ui.unit.LayoutDirection.Rtl
     val out = rememberCoroutineScope()
@@ -94,7 +104,10 @@ private fun SettingsPanes(nav: Nav) {
             .focusProperties { onExit = { if (requestedFocusDirection == (if (rtl) androidx.compose.ui.focus.FocusDirection.Right else androidx.compose.ui.focus.FocusDirection.Left)) cancelFocusChange() } }.focusGroup()) {
             CompositionLocalProvider(LocalPaned provides true, LocalWide provides (maxWidth >= 720.dp), LocalPaneGo provides nav.paneGo, LocalRoom provides maxWidth) {
                 val ext = nav.paneScreen?.second
-                if (nav.inner.isEmpty() && ext != null) key(ext) { ExtensionsScreen(ext, nav) } else key(part) { SettingPage(part, nav) }
+                // A page's state (how far down, the line that opened another) kept while a page opened from it is shown, for Back to
+                // come to that line; each page chosen in the list anew.
+                val kept = key(nav.pane, ext) { androidx.compose.runtime.saveable.rememberSaveableStateHolder() }
+                if (nav.inner.isEmpty() && ext != null) key(ext) { ExtensionsScreen(ext, nav) } else key(part) { kept.SaveableStateProvider(part.name) { SettingPage(part, nav) } }
             }
         }
     }
@@ -174,6 +187,7 @@ private fun SettingsList(nav: Nav, back: Boolean, paned: Boolean, settle: PaneWa
             // Every kind in one: their chips are on the page itself.
             val added = store.saved.installed.size + store.saved.addons.size + store.saved.nuvio.size
             go(Icons.puzzle, Hue.blue, tr("Installed"), if (store.updates > 0) tr("{1} to update", store.updates) else if (added > 0) tr("{1} added", added) else null, tr("CloudStream, Stremio, Aniyomi, SkyStream, Nuvio, manga and novels")) { if (paned) Screen.Extensions(Kind.CloudStream) else Screen.Extensions(if (store.updates > 0) null else Kind.CloudStream).also { if (store.updates > 0) it.tab = Pane.Updates } }
+            go(Part.Share.icon, Part.Share.hue, Part.Share.label, null, Part.Share.about.orEmpty()) { Screen.Setting(Part.Share) }
             go(Icons.server, Hue.slate, tr("Media servers"), store.saved.servers.size.let { if (it > 0) tr("{1} added", it) else null }, tr("Your own collection: Jellyfin, Emby, Plex, or folders on your NAS")) { Screen.Setting(Part.Servers) }
             go(Icons.key, Hue.amber, tr("Services and keys"), null, tr("Subtitles, TMDB, torrents and translation")) { Screen.Setting(Part.Services) }
         }
@@ -279,21 +293,25 @@ fun SettingPage(page: Part, nav: Nav) {
     if (page == Part.Sync) return SyncPage(nav)
     if (page == Part.Trackers) return TrackersPage(nav)
     if (page == Part.Servers) return ServersPage(nav)
+    if (page == Part.Share) return SharePackPage(nav)
     val store = LocalStore.current; val type = LocalType.current; val wide = LocalWide.current
     val p = store.prefs
     val edge = if (wide) 28.dp else 20.dp
     val scope = rememberCoroutineScope()
     val first = remember { FocusRequester() }
-    FirstFocus(first)
+    // The line that opened a page over this one (Appearance's Navigation bar, Home rows): kept while that page is shown, so Back
+    // comes to it, in the middle of the page, not to the page's first line at its top.
+    var opened by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf<String?>(null) }
+    var coming by remember { mutableStateOf(opened != null) }
+    val back = remember { FocusRequester() }
+    FirstFocus(first, instead = { coming && back.take().also { coming = false } })
     var place by remember { mutableStateOf<SubtitlePlace?>(null) }
     var aiOpen by remember { mutableStateOf(false) }
-    var opened by remember { mutableStateOf<String?>(null) }
     // Backup and restore: the password a backup is locked with, and one picked that is locked.
     val backupPass = remember { TextFieldState() }; val unlockPass = remember { TextFieldState() }
     val licenceFind = remember { TextFieldState() }; val logFind = remember { TextFieldState() }
     var onlyFaults by remember { mutableStateOf(false) }
     var locked by remember { mutableStateOf<String?>(null) }; var opening by remember { mutableStateOf(false) }
-    val back = remember { FocusRequester() }
     if (store.platform.keys) { var seen by remember { mutableIntStateOf(nav.closedSheet) }; LaunchedEffect(nav.closedSheet) { if (nav.closedSheet != seen) { seen = nav.closedSheet; if (!back.take()) first.take() } } }
     fun mark(name: String) = if (opened == name) Modifier.focusRequester(back) else Modifier
     // A line's picture on a tile of its colour, as on Settings' first page.
@@ -327,10 +345,17 @@ fun SettingPage(page: Part, nav: Nav) {
     if (page == Part.Logs) LaunchedEffect(looks) { lines = store.platform.logs() }
     fun LazyListScope.switch(name: String, on: Boolean, note: String? = null, modifier: Modifier = Modifier, icon: androidx.compose.ui.graphics.vector.ImageVector? = null, hue: Color = Hue.slate, set: (Prefs) -> Prefs) =
         item(contentType = SettingRow) { Pick(name, on, value = if (on) tr("On") else tr("Off"), note = note, modifier = modifier, lead = tile(icon, hue)) { store.setPrefs(set) } }
-    Box(Modifier.fillMaxSize().ground(), Alignment.TopCenter) { Margins(150.dp, 70.dp) { val middle = centred(780.dp, edge); val barred = rememberLazyListState(); SeeksFound(nav, barred); LazyColumn(Modifier.fillMaxSize().then(middle.modifier).focusGroup().scrollBar(barred), barred, contentPadding = PaddingValues(middle.side, 28.dp + barHeight(), middle.side, 120.dp)) { grouped {
+    // Appearance in tabs, as the Player's page: its look, Home, text, and this device. Kept while a page opened from it is shown, for Back.
+    var lookTab by androidx.compose.runtime.saveable.rememberSaveable { mutableIntStateOf(0) }
+    // Found by Settings' search: looked for from the first tab, each in turn, until the one that has it (SeeksFound).
+    if (page == Part.Appearance) LaunchedEffect(nav.found) { if (nav.found != null) lookTab = 0 }
+    Box(Modifier.fillMaxSize().ground(), Alignment.TopCenter) { Margins(150.dp, 70.dp) { val middle = centred(780.dp, edge); val barred = rememberLazyListState()
+        fun toTab(i: Int) { lookTab = i; scope.launch { barred.scrollToItem(0) } }
+        key(lookTab) { SeeksFound(nav, barred, if (page != Part.Appearance) null else ({ if (lookTab < LOOK_TABS - 1) { toTab(lookTab + 1); true } else false })) }
+        LazyColumn(Modifier.fillMaxSize().then(middle.modifier).focusGroup().scrollBar(barred), barred, contentPadding = PaddingValues(middle.side, 28.dp + barHeight(), middle.side, 120.dp)) { grouped {
         item { SettingHead(page, nav) }
         when (page) {
-            Part.Player, Part.Sync, Part.Trackers, Part.Servers -> {}
+            Part.Player, Part.Sync, Part.Trackers, Part.Servers, Part.Share -> {}
             Part.Live -> {
                     val live = store.live
                     // Which channels the row has: Favourites, or one of the person's own groups, all of it.
@@ -399,6 +424,10 @@ fun SettingPage(page: Part, nav: Nav) {
                     heading(tr("History"))
                     switch(tr("Keep what I watch"), p.history, tr("Keep watching, and the marks on episodes"), Modifier.focusRequester(first), Icons.clock, Hue.green) { it.copy(history = !it.history) }
                     switch(tr("Look for new episodes"), p.checkNew, tr("Of shows you are caught up with, at most every six hours"), icon = Icons.refresh, hue = Hue.blue) { it.copy(checkNew = !it.checkNew) }
+                    // The library's update (LibraryUpdate.kt): this device's, as it asks the sources.
+                    heading(tr("New chapters"))
+                    choice(tr("Update the library"), libraryEvery, p.libraryEvery, ::everyLabel, about = tr("Saved manga and novels are checked for new chapters while the app is open. Their unread count shows on their poster, the new chapters under Library, Updates."), icon = Icons.book, hue = Hue.pink) { x -> store.setPrefs { it.copy(libraryEvery = x) } }
+                    switch(tr("Skip finished titles"), p.librarySkipEnded, tr("Those their source says are complete"), icon = Icons.check, hue = Hue.green) { it.copy(librarySkipEnded = !it.librarySkipEnded) }
                     heading(tr("Search"))
                     switch(tr("Suggest titles while I type"), p.hints, tr("Asks IMDb with what is in the search box"), icon = Icons.sparkle, hue = Hue.amber) { it.copy(hints = !it.hints) }
                     if (store.saved.searches.isNotEmpty()) item(contentType = SettingRow) { Pick(tr("Clear my searches"), false, value = "${store.saved.searches.size}", lead = tile(Icons.search, Hue.slate)) { store.clearSearches(); store.notice = tr("Cleared") } }
@@ -540,11 +569,15 @@ fun SettingPage(page: Part, nav: Nav) {
             }
             Part.Appearance -> {
                     val tv = store.platform.isTv
+                    // Its tabs: the page was long. They take the focus first.
+                    item { SettingTabs(listOf(tr("Theme"), tr("Home"), tr("Text"), tr("This device")), lookTab, Modifier.padding(top = 6.dp), first) { toTab(it) } }
+                    when (lookTab) {
+                    0 -> {
                     // How it looks with what is set, as each is chosen.
-                    item { LookPreview(p, Modifier.padding(top = 6.dp)) }
+                    item { LookPreview(p, Modifier.padding(top = 10.dp)) }
                     if (store.profiles.size > 1) aside(tr("This is {1}'s look. Each profile keeps its own", store.profile.label), top = 8.dp)
                     heading(tr("Theme"))
-                    item { ThemeTiles(p.room, p.accent, p.glassy, Modifier.focusRequester(first).then(mark("theme"))) { x -> opened = "theme"; store.setPrefs { it.copy(room = x, accent = if (x == Room.Pink && it.accent == Accent.Lime) Accent.Pink else it.accent) } } }
+                    item { ThemeTiles(p.room, p.accent, p.glassy, mark("theme")) { x -> opened = "theme"; store.setPrefs { it.copy(room = x, accent = if (x == Room.Pink && it.accent == Accent.Lime) Accent.Pink else it.accent) } } }
                     heading(tr("Your themes"))
                     item { OwnThemeTiles(p, nav) }
                     if (p.themes.isNotEmpty() || p.room == Room.Custom) aside(tr("Press the one in use again, or hold one, to change it"))
@@ -555,6 +588,11 @@ fun SettingPage(page: Part, nav: Nav) {
                     heading(tr("Colour"))
                     // With a theme of their own, its accent: the dot is its colour from then on.
                     item { ColourDots(p.accent) { x -> store.setPrefs { s -> s.withAccent(x) } } }
+                    heading(tr("Share a look"))
+                    item { ShareLookCard(p, if (store.friends.book().friends.isNotEmpty()) ({ sendLook(store, nav) }) else null) { look -> store.setPrefs { LookCode.apply(it, look) }; store.notice = tr("Look changed") } }
+                    }
+                    1 -> {
+                    item { LookPreview(p, Modifier.padding(top = 10.dp)) }
                     heading(tr("Home"))
                     // The bar's own page: where the app starts, how the bar looks, and which tabs are in it.
                     item(contentType = SettingRow) { Pick(tr("Navigation bar"), false, value = p.tabs(store.platform.mobile).filter { it != Tab.Settings }.joinToString(", ") { it.label }, modifier = mark("tabs")) { opened = "tabs"; nav.openSetting(Part.Tabs) } }
@@ -562,9 +600,11 @@ fun SettingPage(page: Part, nav: Nav) {
                     item(contentType = SettingRow) { Pick(tr("Home rows"), false, value = store.friendLines().let { f -> p.homeLines(store.current?.id, store.rows.map { it.name }, f).let { all -> tr("{1} of {2} shown", all.count { !p.hidden(store.current?.id, it, f) }, all.size) } }, modifier = mark("home rows")) { opened = "home rows"; nav.openSetting(Part.HomeRows) } }
                     // A phone's bar at the top of Home and Explore, as the page scrolls.
                     if (store.platform.mobile && !wide && !tv) choice(tr("Top bar"), TopBar.entries, p.topBar, { it.label }, about = tr("The bar with your profile and the source at the top of Home and Explore, as you scroll")) { x -> store.setPrefs { it.copy(topBar = x) } }
+                    // Wide screens: Home as it is, or the title in focus filling its top (Spotlight), where the banner has no place.
+                    if (wide && store.platform.spotlights) choice(tr("Home style"), HomeStyle.entries, p.homeStyle, { it.label }, about = tr("Spotlight: the title you are on fills the top of Home, and the rows step up under it one at a time")) { x -> store.setPrefs { it.copy(homeStyle = x) } }
                     // Big, low, or none.
                     val bannerNow = if (!p.banner) null else p.bannerSize
-                    choice(tr("Banner"), listOf(BannerSize.Big, BannerSize.Low, null), bannerNow, { it?.label ?: tr("Off") }, about = tr("The large pictures at the top of Home")) { x -> store.setPrefs { it.copy(banner = x != null, bannerSize = x ?: it.bannerSize) } }
+                    if (!wide || !store.platform.spotlights || p.homeStyle != HomeStyle.Spotlight) choice(tr("Banner"), listOf(BannerSize.Big, BannerSize.Low, null), bannerNow, { it?.label ?: tr("Off") }, about = tr("The large pictures at the top of Home")) { x -> store.setPrefs { it.copy(banner = x != null, bannerSize = x ?: it.bannerSize) } }
                     choice(tr("Spacing"), listOf(false, true), p.compact, { if (it) tr("Compact") else tr("Comfortable") }, about = tr("Compact puts rows and cards closer together, so more fits on the screen")) { x -> store.setPrefs { it.copy(compact = x) } }
                     if (tv) switch(tr("Names of round buttons"), p.focusNames, tr("Shown while the remote is on one, on a title's page and in the player's bar")) { it.copy(focusNames = !it.focusNames) }
                     switch(tr("Hide spoilers"), p.spoilers, tr("Episodes you haven't watched have their picture blurred and only their number for a name")) { it.copy(spoilers = !it.spoilers) }
@@ -578,8 +618,8 @@ fun SettingPage(page: Part, nav: Nav) {
                     switch(tr("Tags on posters"), p.tags, tr("HD, 4K, CAM, DUB and SUB, where the source tells")) { it.copy(tags = !it.tags) }
                     switch(tr("Sharper posters"), p.hdCovers, tr("Titles in My list take TMDB's or AniList's poster where it is surely the same title. Hold a poster to keep its source's own")) { it.copy(hdCovers = !it.hdCovers) }
                     switch(tr("Channels in circles"), p.liveRound, tr("Live TV's channels round rather than square, on Home and on its page")) { it.copy(liveRound = !it.liveRound) }
-                    heading(tr("Share a look"))
-                    item { ShareLookCard(p, if (store.friends.book().friends.isNotEmpty()) ({ sendLook(store, nav) }) else null) { look -> store.setPrefs { LookCode.apply(it, look) }; store.notice = tr("Look changed") } }
+                    }
+                    2 -> {
                     heading(tr("Letters"))
                     item { GroupName(tr("Font"), Modifier.padding(top = 4.dp).foundHere(tr("Font"), RoundedCornerShape(8.dp))) }
                     item { FontTiles(p.letters) { x -> store.setPrefs { it.copy(letters = x) } } }
@@ -594,6 +634,8 @@ fun SettingPage(page: Part, nav: Nav) {
                     heading(tr("Language"))
                     choice(tr("Language"), listOf(null) + appLanguages.keys, p.language, key = "language", label = { c -> c?.let { appLanguages[it] } ?: tr("As this device") }) { x -> store.setPrefs { it.copy(language = x) } }
                     switch(tr("Categories in this language"), p.sayLabels, tr("The rows, categories and filters of sources. Off is as they write them")) { it.copy(sayLabels = !it.sayLabels) }
+                    }
+                    else -> {
                     if (tv) {
                         heading(tr("Television"))
                         choice(tr("Screen edges"), listOf(0, 2, 3, 4, 5), p.edges, ::edgesWord, about = tr("For televisions that cut off the edges: the app is drawn this far in from each")) { x -> store.setPrefs { it.copy(edges = x) } }
@@ -601,10 +643,12 @@ fun SettingPage(page: Part, nav: Nav) {
                         choice(tr("Screensaver"), listOf(0, 5, 10, 15, 30), p.screensaver, ::minutesWord, about = tr("After this long with nothing pressed, posters from My list drift by with the time. Any button brings you back")) { x -> store.setPrefs { it.copy(screensaver = x) } }
                     }
                     heading(tr("This device"))
-                    choice(tr("Graphics"), Graphics.entries, p.graphics, { it.label }, about = tr("Lighter leaves out fades and moving backgrounds, for slow boxes.")) { x -> store.setPrefs { it.copy(graphics = x) } }
+                    choice(tr("Graphics"), Graphics.entries, p.graphics, { it.label }, about = tr("Lighter leaves out fades, moving backgrounds and growing posters, as suits a TV or a slow box. Full brings them back.")) { x -> store.setPrefs { it.copy(graphics = x) } }
                     if (!store.platform.hasWindow && !tv) switch(tr("Hide the status bar"), p.hideBar, tr("The time, battery and signal at the top")) { it.copy(hideBar = !it.hideBar) }
                     if (store.platform.hasWindow) switch(tr("Full screen"), p.fullScreen) { it.copy(fullScreen = !it.fullScreen) }
                     if (store.platform.hasWindow) switch(tr("Always show scroll bars"), p.scrollBars, tr("Off, they show only while you scroll or the mouse is near")) { it.copy(scrollBars = !it.scrollBars) }
+                    }
+                    }
             }
             Part.HomeRows -> {
                     // Home's parts and this source's own rows in one list, dragged into the order wanted.
@@ -657,7 +701,7 @@ fun SettingPage(page: Part, nav: Nav) {
                     // Home in categories, or one Home of every source as before them (Music a tab of its own again): the two side by side.
                     heading(tr("Home layout"))
                     item { BigTiles(
-                        BigTile(Icons.sparkle, tr("A Home for each kind"), tr("{1}: each with its own Home", Media.entries.joinToString(listComma()) { it.label }), p.categories, null, Modifier.focusRequester(first).then(mark("split"))) { opened = "split"; if (!p.categories) store.setPrefs { it.copy(categories = true) } },
+                        BigTile(Icons.sparkle, tr("A Home for each kind"), tr("{1}: each with its own Home", mediaChoices().joinToString(listComma()) { it.label }), p.categories, null, Modifier.focusRequester(first).then(mark("split"))) { opened = "split"; if (!p.categories) store.setPrefs { it.copy(categories = true) } },
                         BigTile(Icons.home, tr("One Home for everything"), tr("One Home for every source; Music has a tab of its own"), !p.categories, null, mark("one")) { opened = "one"; if (p.categories) store.setPrefs { it.copy(categories = false) } },
                     ) }
                     // The categories on Home's button, as its Edit puts them away; one always stays.
@@ -676,6 +720,9 @@ fun SettingPage(page: Part, nav: Nav) {
                     // Without categories, Music's tab: put away as its category is, so the two agree.
                     if (!p.categories) switch(Tab.Music.label, p.musicTab) { x -> if (x.musicTab) x.copy(hiddenMedia = x.hiddenMedia + Media.Music) else x.copy(hiddenMedia = x.hiddenMedia - Media.Music, hiddenTabs = x.hiddenTabs - Tab.Music) }
                     aside(if (mobile) tr("Home, Search, Library and Settings are always there") else tr("Home, Library and Settings are always there"))
+                    // Explore's films and shows: the Nuvio collection (one comes built in), or TMDB's own catalog.
+                    heading(tr("Explore"))
+                    choice(tr("Films and shows in Explore"), listOf("nuvio", "explore"), if (p.exploreFrom == "explore") "explore" else "nuvio", { if (it == "explore") tr("TMDB catalog") else tr("Nuvio collection") }) { x -> store.setPrefs { it.copy(exploreFrom = x) } }
                     if (phone) {
                         heading(tr("The bar"))
                         choice(tr("Style"), Dock.entries, p.dock, { it.label }, about = tr("Adaptive gets small while you scroll down and grows back when you scroll up.")) { x -> store.setPrefs { it.copy(dock = x) } }
@@ -695,6 +742,7 @@ fun SettingPage(page: Part, nav: Nav) {
                     item(contentType = SettingRow) { PictureTiles(tr("Paper"), Paper.entries, p.paper, { it.label }, lead = tile(Icons.paper, Hue.amber), height = 48.dp, picture = { x, _ -> LettersPicture(Color(x.ground), Color(x.ink), p.bookSerif) }) { x -> store.setPrefs { it.copy(paper = x) } } }
                     item(contentType = SettingRow) { PictureTiles(tr("Letters"), listOf(true, false), p.bookSerif, { if (it) Letters.Serif.label else Letters.Plain.label }, lead = tile(Icons.book, Hue.violet), height = 40.dp, picture = { x, _ -> LettersPicture(Ink.base, Ink.ivory, x) }) { x -> store.setPrefs { it.copy(bookSerif = x) } } }
                     if (wide) item(contentType = SettingRow) { Dial(tr("Column width"), listOf(480, 560, 680, 800, 960, 1200), p.bookWide, { "$it" }, lead = tile(Icons.full, Hue.slate)) { x -> store.setPrefs { it.copy(bookWide = x) } } }
+                    bookMargins(store, wide) { icon, hue -> tile(icon, hue)!! }
                     item(contentType = SettingRow) { Swatches(tr("Tint"), PageTint.entries, p.bookTint, { it.label }, { if (it == PageTint.None) null else Color(it.colour) }, note = tr("A colour over the pages, as a night light"), lead = tile(Icons.sparkle, Hue.amber)) { x -> store.setPrefs { it.copy(bookTint = x) } } }
                     if (p.bookTint != PageTint.None) item(contentType = SettingRow) { NumberDial(tr("Tint strength"), p.bookTintStrength, 10..80, 10) { v -> store.setPrefs { it.copy(bookTintStrength = v) } } }
                     heading(tr("While reading"))
@@ -744,7 +792,7 @@ fun SettingPage(page: Part, nav: Nav) {
             }
             Part.Downloads -> {
                     val places = store.platform.places()
-                    val here = places.firstOrNull { it.path == p.downloadPlace } ?: places.firstOrNull()
+                    val here = places.firstOrNull { it.path == p.downloadPlace } ?: store.platform.homePlace()?.let { h -> places.firstOrNull { it.path == h.path } } ?: places.firstOrNull()
                     // How many are kept and how much room they take, beside what is left: pressed, what is downloaded.
                     item {
                         val done = store.downloads.all.filter { it.state == Saved2.Done }
@@ -767,8 +815,13 @@ fun SettingPage(page: Part, nav: Nav) {
                     switch(tr("Only over Wi-Fi"), p.downloadWifi, tr("Not over mobile data, or a connection that counts it")) { it.copy(downloadWifi = !it.downloadWifi) }
                     choice(tr("Size"), listOf(0, 1080, 720, 480), p.downloadSize, ::sizeName, about = tr("What is chosen to begin with. It is asked each time.")) { x -> store.setPrefs { it.copy(downloadSize = x) } }
                     choice(tr("At once"), listOf(1, 2, 3, 4), p.downloadsAtOnce, { "$it" }) { x -> store.setPrefs { it.copy(downloadsAtOnce = x) }; store.downloads.pump() }
+                    choice(tr("Parts at once"), listOf(0, 2, 4, 8, 16), p.downloadParts, { if (it == 0) tr("Auto") else "$it" }, about = tr("Of one download. More is faster on a fast connection; where a site says it is too fast, fewer go by themselves.")) { x -> store.setPrefs { it.copy(downloadParts = x) } }
                     switch(tr("Remove what is watched"), p.downloadsGo, tr("As the next episode begins, or at its end")) { it.copy(downloadsGo = !it.downloadsGo) }
+                    choice(tr("Download new chapters"), NewDownloads.entries, p.downloadNew, { it.label }, about = tr("As the library's update finds them. Of titles you're reading: one with a chapter read.")) { x -> store.setPrefs { it.copy(downloadNew = x) } }
                     choice(tr("Keep the next ones ready"), listOf(0, 1, 2, 3, 5), p.downloadsAhead, { if (it == 0) tr("Off") else "$it" }, about = tr("As an episode you downloaded is watched, this many after it download too")) { x -> store.setPrefs { it.copy(downloadsAhead = x) } }
+                    heading(tr("While they download"))
+                    switch(tr("Downloading bar"), p.downloadsBar, tr("What is downloading, over the pages. Downloads in Library still show it.")) { it.copy(downloadsBar = !it.downloadsBar) }
+                    switch(tr("Say when one is done"), p.downloadsSay, tr("A moment at the foot of the screen")) { it.copy(downloadsSay = !it.downloadsSay) }
             }
             Part.Services -> {
                     val keys = store.saved.keys

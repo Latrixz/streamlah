@@ -1,5 +1,9 @@
 package com.streamlah
 
+import kotlinx.coroutines.withTimeoutOrNull
+import kotlin.io.encoding.Base64
+import kotlin.io.encoding.ExperimentalEncodingApi
+
 /** Who to ask for addresses over https, and where they are without asking anyone. */
 enum class Resolver(val word: String, val url: String, val at: List<String>) {
     Off("The system's", "", emptyList()),
@@ -48,4 +52,63 @@ fun mirrored(url: String): String {
     val m = Regex("^https://raw\\.githubusercontent\\.com/([^/]+)/([^/]+)/(?:refs/heads/)?([^/]+)/([^?#]+)").find(url) ?: return url
     val (user, repo, branch, path) = m.destructured
     return "https://cdn.jsdelivr.net/gh/$user/$repo@$branch/$path"
+}
+
+/**
+ * What [get] gives for [url] (by jsDelivr where [mirror] is on), else, where that fails and it is GitHub's file, what it
+ * gives by the other way. Some places can't reach GitHub's files (an ISP blocking raw.githubusercontent.com), or GitHub keeps
+ * a repository from a country: in India, Vega's lists failed ("vega-org", the directory's Zenda-Cross), even though their
+ * jsDelivr address worked, and nobody knew to turn the mirror on. The first failure is the one told.
+ */
+inline fun <T> orMirror(url: String, mirror: Boolean, get: (String) -> T): T {
+    val first = if (mirror) mirrored(url) else url
+    return try { get(first) } catch (e: Exception) {
+        if (e is kotlin.coroutines.cancellation.CancellationException) throw e
+        val other = if (mirror) url else mirrored(url)
+        if (other == first) throw e
+        try { get(other) } catch (again: Exception) { if (again is kotlin.coroutines.cancellation.CancellationException) throw again; throw e }
+    }
+}
+
+/** The server's name in [url], without its port; null where it names none. */
+private fun nameOfServer(url: String): String? = hostOf(url.trim()).substringBefore(':').takeIf { it.isNotEmpty() }
+
+/** The addresses an HLS playlist names in full (its streams, pieces and keys), in its order. */
+internal fun namedIn(playlist: String): List<String> = playlist.lineSequence().map { it.trim() }.flatMap { l ->
+    if (l.startsWith("#")) Regex("URI=\"(https?://[^\"]+)\"").findAll(l).map { it.groupValues[1] }
+    else sequenceOf(l).filter { it.startsWith("http://") || it.startsWith("https://") }
+}.toList()
+
+/** Whether a resolver over https (Cloudflare's, else AdGuard's) finds [host]: it exists, wherever this network says it doesn't. */
+@OptIn(ExperimentalEncodingApi::class)
+private suspend fun Platform.foundSecurely(host: String): Boolean {
+    val q = Base64.UrlSafe.encode(dnsQuestion(host, 1)).trimEnd('=')
+    for (r in listOf(Resolver.Cloudflare, Resolver.AdGuard)) {
+        val a = runCatching { send(r.url + "?dns=" + q, mapOf("Accept" to "application/dns-message"), null) }.getOrNull() ?: continue
+        if (a.ok) return dnsAnswer(a.bytes, 1)?.addresses?.isNotEmpty() == true
+    }
+    return false
+}
+
+/**
+ * A server [streams] need whose name this network's own DNS says doesn't exist where a resolver over https finds it: the
+ * network blocks it by name, which Secure DNS gets around (a mobile network blocked a live channel's third server so: it
+ * played on a computer with AdGuard set, not on the phone). HLS playlists are read, so the servers they name are asked of
+ * too. Null where none is, Secure DNS is on already, or it can't be told.
+ */
+suspend fun Platform.blockedByName(streams: List<Stream>, dns: Resolver): String? = if (!hasDns || dns != Resolver.Off) null else withTimeoutOrNull(20_000) {
+    val hosts = LinkedHashSet<String>()
+    for (s in streams.take(3)) {
+        nameOfServer(s.url)?.let(hosts::add)
+        if (s.type != "M3U8") continue
+        // The list, the list of one size it names first, and its pieces: their servers may differ from the first's.
+        var at = s.url
+        for (step in 0..1) {
+            val list = runCatching { send(at, s.headers, null) }.getOrNull()?.takeIf { it.ok }?.text?.takeIf { it.trimStart().startsWith("#EXTM3U") } ?: break
+            val named = namedIn(list)
+            named.mapNotNullTo(hosts, ::nameOfServer)
+            at = named.firstOrNull() ?: break
+        }
+    }
+    hosts.firstOrNull { knownHere(it) == false && foundSecurely(it) }
 }
