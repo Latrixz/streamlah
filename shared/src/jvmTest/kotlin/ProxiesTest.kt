@@ -98,4 +98,13 @@ class ProxiesTest {
             assertNull(Proxying.now)
         } finally { Proxies.unfollow(); Proxying.now = was }
     }
+
+    /** The system's answers, IPv6 first as a phone on an IPv6 network has them: IPv4 goes first, each kind in its order, none dropped. */
+    @Test fun fourFirstKeepsSix() {
+        val a = { s: String -> java.net.InetAddress.getByName(s) }
+        val found = listOf(a("2606:4700:20::681a:96e"), a("104.26.9.110"), a("2606:4700:20::ac43:456d"), a("172.67.69.109"))
+        assertEquals(listOf(found[1], found[3], found[0], found[2]), fourFirst(found))
+        // Only IPv6 (a network without IPv4, or a server without it): as it was.
+        assertEquals(listOf(found[0], found[2]), fourFirst(listOf(found[0], found[2])))
+    }
 }

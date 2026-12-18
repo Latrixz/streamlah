@@ -196,9 +196,16 @@ class SyncTest {
         // Explore's own chosen on one, in place of the collection: the same on the other.
         da.clock += 1000; a.setPrefs { it.copy(exploreFrom = "explore") }; a.sync.run(); b.sync.run(); b.takeNow()
         assertEquals("explore", b.prefs.exploreFrom)
+        // The add-ons' catalogs chosen: the same.
+        da.clock += 1000; a.setPrefs { it.copy(exploreFrom = "addons") }; a.sync.run(); b.sync.run(); b.takeNow()
+        assertEquals("addons", b.prefs.exploreFrom)
         // The collection chosen again: the same.
         da.clock += 1000; a.setPrefs { it.copy(exploreFrom = "nuvio") }; a.sync.run(); b.sync.run(); b.takeNow()
         assertEquals("nuvio", b.prefs.exploreFrom)
+        // The switch at the top of Explore turned on on one: the same on the other.
+        assertFalse(b.prefs.exploreSwitch)
+        da.clock += 1000; a.setPrefs { it.copy(exploreSwitch = true) }; a.sync.run(); b.sync.run(); b.takeNow()
+        assertTrue(b.prefs.exploreSwitch)
         // Swipe through every Shorts source at first; Home's only chosen on one, the same on the other, and every one again.
         assertFalse(b.prefs.swipeOne)
         da.clock += 1000; a.setPrefs { it.copy(swipeOne = true) }; a.sync.run(); b.sync.run(); b.takeNow()
@@ -432,6 +439,31 @@ class SyncTest {
         // A category of My list taken out at once, on both.
         db.clock += 1000; b.toggleSaved(t); b.toggleSaved(t3); b.sync.run(); a.sync.run(); assertTrue(a.isSaved(t) && a.isSaved(t3))
         db.clock += 1000; b.unsave(listOf(t, t3)); b.sync.run(); a.sync.run(); assertFalse(a.isSaved(t) || a.isSaved(t3))
+    }
+    /** Many chosen in the Library at once (Select): added to, moved to, removed from here or from everywhere, on both devices. */
+    @Test fun manyAtOnce() = runBlocking<Unit> {
+        val server = Server(); val (a, da) = device(server); val (b, db) = device(server)
+        val t2 = t.copy(name = "Two", url = "https://k/2"); val t3 = t.copy(name = "Three", url = "https://k/3")
+        for (x in listOf(t, t2, t3)) a.toggleSaved(x)
+        val k = a.newCollection("Korean"); val w = a.newCollection("Weekend", t3)
+        assertNull(a.sync.create()); assertNull(b.sync.join(a.sync.state.code!!))
+        fun Store.inIt(id: String) = saved.collections.first { it.id == id }.items.map { it.key }.toSet()
+        // Added: still in My list, now in Korean too; one already there not twice.
+        da.clock += 1000; a.addTitles(k, listOf(t, t2)); a.addTitles(k, listOf(t2)); a.sync.run(); b.sync.run()
+        assertEquals(setOf(t.key, t2.key), b.inIt(k)); assertTrue(b.isSaved(t) && b.isSaved(t2)); assertEquals(2, b.saved.collections.first { it.id == k }.items.size)
+        // Moved to Weekend: out of My list and Korean, only there.
+        da.clock += 1000; a.moveTo(w, listOf(t, t2)); a.sync.run(); b.sync.run()
+        assertFalse(b.isSaved(t) || b.isSaved(t2)); assertTrue(b.inIt(k).isEmpty()); assertEquals(setOf(t.key, t2.key, t3.key), b.inIt(w))
+        // Moved back to My list: out of every collection.
+        da.clock += 1000; a.moveTo(null, listOf(t)); a.sync.run(); b.sync.run()
+        assertTrue(b.isSaved(t)); assertFalse(t.key in b.inIt(w))
+        // Out of Weekend alone; then out of everywhere.
+        da.clock += 1000; a.removeFrom(w, listOf(t2)); a.sync.run(); b.sync.run(); assertEquals(setOf(t3.key), b.inIt(w)); assertTrue(b.isSaved(t3))
+        da.clock += 1000; a.removeEverywhere(listOf(t, t3)); a.sync.run(); b.sync.run()
+        assertFalse(b.isSaved(t) || b.isSaved(t3)); assertTrue(b.inIt(w).isEmpty())
+        // One that fills itself keeps out those taken out of it.
+        da.clock += 1000; val f = a.newCollection("Filled"); a.setFill(f, FILL_ANIME); a.addTitles(f, listOf(t2)); a.removeFrom(f, listOf(t2))
+        assertTrue(md5(t2.key) in a.saved.collections.first { it.id == f }.left)
     }
     /** A collection's Up next (the person's order) and how it opens (Planner or All titles) go between devices too, and into a backup. */
     @Test fun collectionOrder() = runBlocking<Unit> {
@@ -920,6 +952,9 @@ class SyncTest {
         // There: the same frame worn, got and told of.
         a.sync.run(); b.sync.run(); b.takeKit()
         assertEquals("bronze", b.frames.look().shownFrame); assertTrue("bronze" in b.frames.look().seen)
+        // A new device: what it got from the hours that came isn't told of before the others' word of it has come, and then isn't told.
+        val (n, _) = device(server, install = false); assertFalse(n.framesHeard)
+        assertNull(n.sync.join(code)); n.takeKit(); assertTrue(n.framesHeard); n.frames.earn(); assertTrue(n.frames.untold.none { it.id == "bronze" })
         // Chosen there later (none): that stands here; what either got stays got.
         db.clock = da.clock + 5000; b.frames.wear(""); b.look { it.copy(earned = it.earned + ("host" to db.clock)) }
         b.sync.run(); a.sync.run(); a.takeKit()
@@ -1054,6 +1089,37 @@ class SyncTest {
         a.setPrefs { it.copy(homeStyle = HomeStyle.Standard) }; a.sync.run(); b.sync.run(); b.takeKit()
         assertEquals(HomeStyle.Standard, b.prefs.homeStyle)
     }
+    /** Snow at Christmas is the person's: turned off on one device, off on the others too, and in a backup. */
+    @Test fun snow() = runBlocking<Unit> {
+        val server = Server(); val (a, _) = device(server); val (b, _) = device(server)
+        assertTrue(a.prefs.snow)
+        a.setPrefs { it.copy(snow = false) }
+        assertNull(a.sync.create()); assertNull(b.sync.join(a.sync.state.code!!)); b.takeKit()
+        assertFalse(b.prefs.snow)
+        assertFalse(parseBackup(a.backup())!!.saved.prefs.snow)
+        a.setPrefs { it.copy(snow = true) }; a.sync.run(); b.sync.run(); b.takeKit()
+        assertTrue(b.prefs.snow)
+    }
+    /** Christmas is the person's: the touches turned off, the look offered and the greeting said sync and back up; a look of the season steps back on the 26th. */
+    @Test fun christmas() = runBlocking<Unit> {
+        val server = Server(); val (a, _) = device(server); val (b, _) = device(server)
+        assertTrue(a.prefs.christmas)
+        a.tryChristmasLook(christmasLooks[1])
+        assertEquals(Room.Cranberry, a.prefs.room); assertEquals(Accent.Orange, a.prefs.accent)
+        assertEquals(Room.Ink, a.prefs.roomBack); assertEquals(Accent.Lime, a.prefs.accentBack); assertTrue(a.prefs.christmasOffered)
+        a.setPrefs { it.copy(christmas = false, greetedYear = 2026) }
+        assertNull(a.sync.create()); assertNull(b.sync.join(a.sync.state.code!!)); b.takeKit()
+        assertFalse(b.prefs.christmas); assertTrue(b.prefs.christmasOffered); assertEquals(2026, b.prefs.greetedYear)
+        assertEquals(Room.Ink, b.prefs.roomBack)
+        val kept = parseBackup(a.backup())!!.saved.prefs
+        assertFalse(kept.christmas); assertEquals(2026, kept.greetedYear); assertEquals(Room.Ink, kept.roomBack)
+        // The 26th: the look from before comes back, and nothing is held to go back to.
+        a.endChristmasLook()
+        assertEquals(Room.Ink, a.prefs.room); assertEquals(Accent.Lime, a.prefs.accent); assertNull(a.prefs.roomBack); assertNull(a.prefs.accentBack)
+        // Nothing of the season on: going back changes nothing.
+        a.setPrefs { it.copy(accent = Accent.Blue) }; a.endChristmasLook(); assertEquals(Accent.Blue, a.prefs.accent)
+    }
+
     /** How manga are read (fit, background, filters, margins cut, volume keys, tap zones, brightness…) is the person's: it goes to their other devices, and into a backup. */
     @Test fun readerLook() = runBlocking<Unit> {
         val server = Server(); val (a, _) = device(server); val (b, db) = device(server); val (c, _) = device(server, install = false)
@@ -1506,6 +1572,20 @@ class SyncTest {
         da.clock = db.clock + 1000; a.saveProfile(null, "Kid", 7, Room.Ink, Accent.Lime, null, false, kits = Kits.Fresh); withTimeout(3000) { while (a.profiles.none { it.name == "Kid" }) delay(5) }
         a.sync.run(); b.sync.run(); b.takeKit(); withTimeout(3000) { while (b.profiles.firstOrNull { it.name == "Kid" }?.ownExtensions != true) { delay(20); b.takeKit() } }
     }
+    /** A website added by its address (what was found on it, its pop-ups let through) and the fallback's switch go to the other device and into a backup. */
+    @Test fun websites() = runBlocking<Unit> {
+        val server = Server(); val (a, da) = device(server); val (b, db) = device(server)
+        val site = MediaServer("site-1", ServerKind.Website, "watchsite.example", "https://watchsite.example/", site = SiteMap(search = "https://watchsite.example/?s={q}", rows = listOf(SiteRow("Latest", "https://watchsite.example/#0")), works = true, popups = true))
+        a.keepServer(site, null); a.setPrefs { it.copy(lookOnPage = false) }
+        assertNull(a.sync.create()); val code = a.sync.state.code!!
+        assertNull(b.sync.join(code)); b.takeKit()
+        assertEquals(listOf(site), b.saved.servers); assertEquals(listOf(site), b.websites.all); assertFalse(b.prefs.lookOnPage)
+        assertEquals(listOf(site), parseBackup(a.backup())!!.saved.servers)
+        // Removed on one, gone from the other.
+        db.clock += 1000; b.websites.remove(site); delay(50)
+        b.sync.run(); a.sync.run(); a.takeKit()
+        assertTrue(a.websites.all.isEmpty())
+    }
     /** Friends, a handle and the key come at each sync, not after the extensions are installed: a phone put away mid-install (iPhone) began them again each time and showed one friend of three. */
     @Test fun friendsBeforeExtensions() = runBlocking<Unit> {
         val server = Server(); val (a, da) = device(server); val (b, db) = device(server, install = false)
@@ -1758,9 +1838,13 @@ class SyncTest {
         assertTrue(a.sources.none { it.id.startsWith("Cableav/") }); assertTrue(a.homeSources.none { it.id.startsWith("Cableav/") })
         assertTrue(a.homeSources.any { it.id.startsWith("Kisskh/") })
         assertTrue(a.openSpace("hunter22", again = true))
+        assertTrue(a.adultSources.isEmpty())
         a.moveIn(a.outsideExtensions.filter { it.info.forAdults }); delay(50)
         assertTrue(a.homeSources.any { it.id.startsWith("Cableav/") })
+        // Its rows lead Explore in the space: it alone, not the space's others.
+        assertEquals(listOf("Cableav"), a.adultSources.map { it.plugin }.distinct())
         a.lockSpace(); delay(50)
+        assertTrue(a.adultSources.isEmpty())
         assertTrue(a.homeSources.none { it.id.startsWith("Cableav/") }); assertTrue(a.current?.id?.startsWith("Kisskh/") == true)
         // Installed in the profile again: kept there through a space opened and locked, and still not shown.
         a.toggleInstall(PluginInfo("Cableav", "CableAV", "c", tvTypes = listOf("NSFW")), list).join()
@@ -1815,6 +1899,20 @@ class SyncTest {
         a.lockSpace(); delay(100)
         for (text in sealed) { val d = spaceOf(text)!!.open(key)!!; assertTrue(d.shelf.library.none { it.key == mine.key }, "the profile's title was sealed into the space") }
         assertTrue(a.openSpace("hunter22")); assertEquals(listOf(secret.key), a.saved.library.map { it.key })
+    }
+    /** The profile's Completed and bookmarks aren't shown in its private space (Discord: Cruezxsp), and unmarking there takes nothing from them; locked, they are all there. */
+    @Test fun spaceHidesCompleted() = runBlocking<Unit> {
+        val (a, _) = device(Server())
+        val film = Title("Dune: Part Two", "d", "P/S", type = "Movie")
+        a.setFilmWatched(film, "m1", true)
+        assertEquals(true, a.toggleBookmark(Bookmark(film, "m1", film.name, null, null, ms = 60_000)))
+        assertEquals(1, a.completed().size); assertEquals(1, a.bookmarks().size)
+        assertTrue(a.openSpace("hunter22", again = true))
+        assertTrue(a.completed().isEmpty()); assertNull(a.done(film)); assertFalse(a.filmWatched(film))
+        assertTrue(a.bookmarks().isEmpty()); assertTrue(a.bookmarks(film).isEmpty())
+        a.setFilmWatched(film, "m1", false); delay(20)
+        a.lockSpace(); delay(50)
+        assertEquals(listOf("Dune: Part Two"), a.completed().map { it.title.name }); assertEquals(1, a.bookmarks().size)
     }
     @Test fun privateSpace() = runBlocking<Unit> {
         val server = Server(); val (a, da) = device(server); val (b, db) = device(server)

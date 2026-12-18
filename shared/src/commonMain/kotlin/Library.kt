@@ -8,11 +8,15 @@ import kotlinx.serialization.json.*
 @Serializable enum class ServerKind(val word: String) {
     Jellyfin("Jellyfin"), Emby("Emby"), Plex("Plex"), WebDav("WebDAV"), Smb("Shared folder (SMB)"),
     /** A music server (Navidrome and the like): a source of Music's, not of films. */
-    Subsonic("Subsonic");
-    val label get() = if (this == Smb) tr(word) else word
+    Subsonic("Subsonic"),
+    /** A website, added by its address (Extensions › Websites): its titles read off its pages ([WebsiteShelf]). */
+    Website("Website");
+    val label get() = if (this == Smb || this == Website) tr(word) else word
     /** Its titles are what the app made of its files. */
     val files get() = this == WebDav || this == Smb
     val music get() = this == Subsonic
+    /** A website's, not a server's: under Extensions, not Media servers. */
+    val web get() = this == Website
 }
 
 /**
@@ -24,7 +28,13 @@ data class MediaServer(
     val id: String, val kind: ServerKind, val name: String, val address: String, val user: String = "",
     /** Jellyfin's and Emby's number for the person; Plex's machine. */ val userId: String? = null,
     /** The folder its videos are in, on a share. */ val path: String = "",
-) { val sourceId get() = "$SERVER_PLUGIN/$name" }
+    /** A website's: what was found of it when it was looked at. */ val site: SiteMap? = null,
+    /** A website's name as the person renamed it; [name] stays what its titles are kept under. */ val label: String? = null,
+) {
+    val sourceId get() = "$SERVER_PLUGIN/$name"
+    /** The name it shows: the person's, else a website added under its address by the site's own word ("luciferdonghua"). */
+    val shown get() = label ?: if (kind == ServerKind.Website && name == hostIn(address)?.removePrefix("www.")) siteName(address) else name
+}
 
 const val SERVER_PLUGIN = "server"
 
@@ -37,6 +47,10 @@ interface ServerShelf {
     suspend fun streams(data: String): Streams
     /** Told how far it was watched (to the end, or where it was left), where the server keeps that for its other apps. */
     suspend fun played(data: String, positionMs: Long, durationMs: Long) {}
+    /** Its categories, each with its filters, where it has any (a website's lists, with the site's own filters). */
+    suspend fun categories(): List<Category> = emptyList()
+    /** A page of [category] as [filters] choose (each filter's key to an option's value), or of [query] where one is typed. */
+    suspend fun categoryPage(category: Category, filters: Map<String, String>, query: String, page: Int): Page = Page(emptyList(), false)
 }
 
 class ServerError(message: String) : Exception(message)
@@ -45,7 +59,12 @@ class ServerError(message: String) : Exception(message)
 class MediaLibrary(private val platform: Platform, private val lookUp: suspend (String, Int?, Boolean) -> TmdbHit?, private val servers: () -> List<MediaServer>) {
     private val shelves = HashMap<String, Pair<String, ServerShelf>>()
 
-    fun sources(): List<Source> = servers().filter { !it.kind.music }.map { s -> Source(s.name, SERVER_PLUGIN, null, true, emptyList(), null, listOf("Movie", "TvSeries"), server = s.id) }
+    fun sources(): List<Source> = servers().filter { !it.kind.music && (!it.kind.web || it.site?.works == true) }.map { s ->
+        if (s.kind.web) Source(s.shown, SERVER_PLUGIN, null, s.site?.rows.orEmpty().isNotEmpty(), emptyList(), s.site?.icon, (s.site ?: SiteMap()).types, server = s.id, key = s.sourceId)
+        else Source(s.name, SERVER_PLUGIN, null, true, emptyList(), null, listOf("Movie", "TvSeries"), server = s.id)
+    }
+    /** A website's titles, rows and pages ([WebsiteShelf]): the store makes it, as it has what catches a video. */
+    var website: ((MediaServer) -> ServerShelf?)? = null
     fun serverOf(source: Source) = servers().firstOrNull { it.id == source.server } ?: throw ServerError(tr("This server was removed"))
 
     suspend fun secretOf(s: MediaServer): String? = platform.secret("server-${s.id}")
@@ -66,6 +85,7 @@ class MediaLibrary(private val platform: Platform, private val lookUp: suspend (
             ServerKind.WebDav -> FileShelf(platform, s, WebDavFolders(platform, s.address, s.path, s.user, secret), lookUp)
             ServerKind.Smb -> FileShelf(platform, s, platform.share(s.address, s.path, s.user, secret) ?: throw ServerError(tr("This kind of server can't be read here yet")), lookUp)
             ServerKind.Subsonic -> throw ServerError(tr("This kind of server can't be read here yet"))
+            ServerKind.Website -> website?.invoke(s) ?: throw ServerError(tr("This kind of server can't be read here yet"))
             else -> throw ServerError(tr("This kind of server can't be read here yet"))
         }
         shelves[s.id] = (secret + s.hashCode()) to made
@@ -78,7 +98,7 @@ class MediaLibrary(private val platform: Platform, private val lookUp: suspend (
     /** All that a server has, for finding a title on it: those of shares at once, the others by a search. */
     suspend fun owned(name: String, year: Int?, ids: Map<String, String>): List<Pair<MediaServer, Title>> {
         val out = ArrayList<Pair<MediaServer, Title>>()
-        for (s in servers()) {
+        for (s in servers().filter { !it.kind.web && !it.kind.music }) {
             val shelf = runCatching { shelf(s) }.getOrNull() ?: continue
             val found = runCatching { kotlinx.coroutines.withTimeout(8000) { if (shelf is FileShelf) shelf.find(name, year, ids) else shelf.search(name).filter { sameTitle(it, name, year) } } }.getOrDefault(emptyList())
             found.firstOrNull()?.let { out += s to it }
@@ -123,15 +143,35 @@ fun serverAddress(input: String, kind: ServerKind): String {
 @androidx.compose.runtime.Immutable
 class SavedMarks(private val keys: Set<String>, private val names: Map<String, List<Int?>>) {
     /** Whether [t] is saved, or the same title from another source; [plain] is its [plainTitle], worked out once by the one asking. */
-    fun has(t: Title, plain: String = plainTitle(t.name)): Boolean =
-        t.key in keys || plain.isNotEmpty() && names[named(plain, reads(t))]?.any { years(it, t.year) } == true
+    fun has(t: Title, plain: String = plainTitle(t.name)): Boolean = t.key in keys ||
+        plain.isNotEmpty() && kinds(t).any { k -> names[named(plain, k)]?.any { years(it, t.year) } == true }
     // The same as before (anything else in what is kept changed, a place in Keep watching): the posters reading it aren't drawn again.
     override fun equals(other: Any?) = other is SavedMarks && other.keys == keys && other.names == names
     override fun hashCode() = keys.hashCode()
     companion object {
         /** Manga and novels apart from what plays: One Piece the manga isn't One Piece the anime. */
         fun reads(t: Title) = t.type == MangaParts.KIND || t.type == NovelParts.KIND
-        fun named(plain: String, reads: Boolean) = if (reads) "r:$plain" else plain
+        /**
+         * The kind a name is kept under, so one name worn by different things doesn't mark them all (Primal the film of
+         * 2019 isn't Primal the series of 2019): manga "r", novels "n" (Wu Dong Qian Kun the novel isn't its manhua: Discord,
+         * Dusht), films "f", music "m", live channels "l", series "t", and "" where the source doesn't say which (null,
+         * Documentary, Others, Torrent).
+         */
+        fun kind(t: Title): String = when {
+            t.type == NovelParts.KIND -> "n"
+            reads(t) -> "r"
+            t.isFilm -> "f"
+            t.type == "Music" || t.type == "Audio" || t.type == "AudioBook" || t.type == "Podcast" -> "m"
+            t.type == "Live" -> "l"
+            t.type == null || t.type == "Documentary" || t.type == "Others" || t.type == "CustomMedia" || t.type == "Torrent" -> ""
+            else -> "t"
+        }
+        /** The kinds [t] counts the same as: its own and the unsaid, every played one where its own isn't said; manga and novels worlds of their own. */
+        fun kinds(t: Title): List<String> = when (val k = kind(t)) { "r" -> manga; "n" -> novels; "" -> unsaid; else -> listOf(k, "") }
+        /** What a tracker's list has to read: its manga list holds novels too, and doesn't always say which. */
+        const val TRACKED_READ = "rt"
+        private val manga = listOf("r", TRACKED_READ); private val novels = listOf("n", TRACKED_READ); private val unsaid = listOf("", "f", "t", "m", "l")
+        fun named(plain: String, kind: String) = if (kind.isEmpty()) plain else "$kind:$plain"
         /** The same year, near enough (a year apart, where one source counts its release and another its first showing), or one not known. */
         fun years(a: Int?, b: Int?) = a == null || b == null || kotlin.math.abs(a - b) <= 1
     }

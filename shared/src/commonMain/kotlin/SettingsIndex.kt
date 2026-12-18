@@ -36,6 +36,8 @@ val settingsIndex: List<Pair<Part, String>> = listOf(
     Part.Backup to "Import a Nuvio collection",
     Part.Appearance to "Theme",
     Part.Appearance to "Light by day, dark at night",
+    Part.Appearance to "Snow at Christmas",
+    Part.Appearance to "Christmas touches",
     Part.Appearance to "Colour",
     Part.Appearance to "Home",
     Part.Appearance to "Navigation bar",
@@ -87,6 +89,7 @@ val settingsIndex: List<Pair<Part, String>> = listOf(
     Part.Tabs to "Tabs",
     Part.Tabs to "Start on",
     Part.Tabs to "Films and shows in Explore",
+    Part.Tabs to "Switch in Explore",
     Part.Tabs to "The bar",
     Part.Tabs to "Style",
     Part.Tabs to "Hide while scrolling",
@@ -182,6 +185,7 @@ val settingsIndex: List<Pair<Part, String>> = listOf(
     Part.Player to "Finding streams",
     Part.Player to "Ask for streams early",
     Part.Player to "Look in other sources",
+    Part.Player to "Look on the page when a source finds nothing",
     Part.Player to "Wait for each stream",
     Part.Player to "Play the last link again",
     Part.Player to "Keep the last link for",
@@ -246,5 +250,9 @@ val settingsIndex: List<Pair<Part, String>> = listOf(
 
 /** Player's lines only a computer has (its Mouse and keys tab): not offered by search elsewhere, where it couldn't open at them. */
 val deskOnlySettings = setOf("Mouse", "Hover or click for the controls", "Keyboard shortcuts", "Play or pause", "Back or ahead", "Louder or quieter", "Sound off or on", "Leave full screen, or go back", "Larger, smaller, or as it was", "Lock or unlock", "Bookmark, or remove it")
+/** Lines a TV hasn't: not offered by search there. */
+val notTvSettings = setOf("Snow at Christmas")
+/** Lines only from 1 to 25 December ([snowSeason]): not offered by search the rest of the year, as they aren't there. */
+val christmasSettings = setOf("Snow at Christmas", "Christmas touches")
 /** Player's lines only a touch screen has (its Touch tab). */
 val touchOnlySettings = setOf("Small window when I leave", "Turn the phone with the video", "Time and battery", "Swipe on the left", "Swipe on the right", "Double tap to move", "Double tap the middle to pause", "Swipe sideways to seek")

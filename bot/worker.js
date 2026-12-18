@@ -263,11 +263,12 @@ export default {
       return r.ok ? json({ ok: true, id: m.id }) : json({ error: r.status, why: m }, 502);
     }
     // A role's permissions given (same token): POST /role?name=Moderator&add=create-expressions,manage-expressions; without add, the role and the bot's own roles are shown.
-    // Only the permissions named here can be given. The bot needs Manage Roles, a role above that one, and the permissions it gives (Discord's rule).
+    // make=1 makes it where it isn't (no permissions); give=<member's name> gives it to them; color, hoist and top dress it. // Only the permissions named here can be given. The bot needs Manage Roles, a role above that one, and the permissions it gives (Discord's rule).
     if (url.pathname === "/role" && req.method === "POST") {
       if (!allowed(req, env)) return json({ error: "no" }, 403);
       const BITS = { "create-expressions": 1n << 43n, "manage-expressions": 1n << 30n, "manage-messages": 1n << 13n, "manage-threads": 1n << 34n, "moderate-members": 1n << 40n };
       const want = (url.searchParams.get("name") || "").trim().toLowerCase(), add = (url.searchParams.get("add") || "").split(",").map((s) => s.trim().toLowerCase()).filter(Boolean);
+      const make = url.searchParams.get("make") === "1", give = (url.searchParams.get("give") || "").trim();
       const bad = add.filter((a) => !BITS[a]);
       if (!want || bad.length) return json({ error: "name, and add of: " + Object.keys(BITS).join(", "), bad }, 400);
       const call = (path, method = "GET", body) => fetch(`https://discord.com/api/v10${path}`, { method, headers: { authorization: `Bot ${env.STREAMLAH_DISCORD_BOT_TOKEN}`, "content-type": "application/json" }, body: body && JSON.stringify(body) });
@@ -276,8 +277,40 @@ export default {
       const me = await call("/users/@me").then((r) => r.json()).catch(() => ({}));
       for (const g of await call("/users/@me/guilds").then((r) => (r.ok ? r.json() : []))) {
         const roles = await call(`/guilds/${g.id}/roles`).then((r) => (r.ok ? r.json() : []));
-        const role = roles.find((x) => plain(x.name) === plain(want)) || roles.find((x) => plain(x.name).includes(plain(want)));
+        let role = roles.find((x) => plain(x.name) === plain(want)) || (!make && roles.find((x) => plain(x.name).includes(plain(want))));
+        // make=1: a role of that exact name made where none is, with no permissions (a name to wear, as the server's fun roles).
+        if (!role && make) {
+          const r = await call(`/guilds/${g.id}/roles`, "POST", { name: url.searchParams.get("name").trim(), permissions: "0", mentionable: false, hoist: false });
+          role = await r.json().catch(() => ({}));
+          if (!r.ok) return json({ error: r.status, why: role }, 502);
+          role.made = true;
+        }
         if (!role) continue;
+        // give=<name>: that member (found by their name on the server) given the role.
+        if (give) {
+          const found = await call(`/guilds/${g.id}/members/search?query=${encodeURIComponent(give)}&limit=10`).then((r) => (r.ok ? r.json() : []));
+          const who = found.find((m) => [m.nick, m.user?.global_name, m.user?.username].some((n) => plain(n) === plain(give))) || (found.length === 1 && found[0]);
+          if (!who) return json({ error: "no such member", give, found: found.map((m) => m.user?.global_name || m.user?.username) }, 404);
+          const r = await call(`/guilds/${g.id}/members/${who.user.id}/roles/${role.id}`, "PUT");
+          return r.ok || r.status === 204 ? json({ ok: true, role: role.name, made: !!role.made, given: who.user.global_name || who.user.username }) : json({ error: r.status, why: await r.text() }, 502);
+        }
+        // color=<hex>, hoist=1|0 (its own section in the member list), top=1 (just under the bot's own role, the highest it may place one).
+        const color = (url.searchParams.get("color") || "").replace(/[^0-9a-f]/gi, ""), hoist = url.searchParams.get("hoist"), top = url.searchParams.get("top") === "1";
+        if (color || hoist) {
+          const r = await call(`/guilds/${g.id}/roles/${role.id}`, "PATCH", { ...(color && { color: parseInt(color, 16) }), ...(hoist && { hoist: hoist === "1" }) });
+          if (!r.ok) return json({ error: r.status, why: await r.text() }, 502);
+        }
+        if (top) {
+          const mine = await call(`/guilds/${g.id}/members/${me.id}`).then((r) => r.json()).catch(() => ({}));
+          const highest = Math.max(...roles.filter((x) => (mine.roles || []).includes(x.id)).map((x) => x.position));
+          const r = await call(`/guilds/${g.id}/roles`, "PATCH", [{ id: role.id, position: highest - 1 }]);
+          if (!r.ok) return json({ error: r.status, why: await r.text() }, 502);
+        }
+        if (color || hoist || top) {
+          const now = await call(`/guilds/${g.id}/roles`).then((r) => r.json());
+          return json({ ok: true, role: role.name, roles: now.sort((x, y) => y.position - x.position).map((x) => `${x.position} ${x.name}${x.color ? " #" + x.color.toString(16).padStart(6, "0") : ""}${x.hoist ? " (own section)" : ""}`) });
+        }
+        if (role.made && !add.length) return json({ ok: true, made: true, role: role.name, id: role.id });
         const mine = await call(`/guilds/${g.id}/members/${me.id}`).then((r) => r.json()).catch(() => ({}));
         const botRoles = roles.filter((x) => (mine.roles || []).includes(x.id)).map((x) => ({ name: x.name, position: x.position, admin: (BigInt(x.permissions) & 8n) !== 0n, manageRoles: (BigInt(x.permissions) & (1n << 28n)) !== 0n }));
         const shown = { server: g.name, role: role.name, position: role.position, has: has(role.permissions), bot: botRoles };
@@ -290,19 +323,21 @@ export default {
       return json({ error: "no such role" }, 404);
     }
     // A thread or channel read back, oldest first (same token): a bug's conversation, for whoever works on it.
+    // With before=<message id>: the 100 before that one, to read further back.
     if (url.pathname === "/read" && req.method === "GET") {
       if (!allowed(req, env)) return json({ error: "no" }, 403);
       const ch = (url.searchParams.get("channel") || "").replace(/\D/g, "");
       if (!ch) return json({ error: "channel" }, 400);
       const call = (path) => fetch(`https://discord.com/api/v10${path}`, { headers: { authorization: `Bot ${env.STREAMLAH_DISCORD_BOT_TOKEN}` } });
       const info = await call(`/channels/${ch}`).then((r) => r.json()).catch(() => null);
-      const r = await call(`/channels/${ch}/messages?limit=100`);
+      const before = (url.searchParams.get("before") || "").replace(/\D/g, "");
+      const r = await call(`/channels/${ch}/messages?limit=100${before ? `&before=${before}` : ""}`);
       if (!r.ok) return json({ error: r.status, why: await r.text() }, 502);
       // A forwarded message carries its text and files in message_snapshots; a sticker or a reply is said too, so no message reads blank.
       const one = (m) => ({ text: m.content, files: (m.attachments || []).map((x) => x.url), embeds: (m.embeds || []).map((e) => [e.title, e.description, e.url, e.image?.url, e.video?.url].filter(Boolean).join(": ")) });
       const messages = (await r.json()).reverse().map((m) => {
         const own = one(m), fwd = (m.message_snapshots || []).map((x) => one(x.message || {}));
-        return { at: m.timestamp, by: m.author?.global_name || m.author?.username, ...own, ...(fwd.length && { forwarded: fwd }), ...(m.sticker_items?.length && { stickers: m.sticker_items.map((x) => x.name) }), ...(m.referenced_message && { replyTo: m.referenced_message.content }), ...(m.type && { type: m.type }), ...(!own.text && !own.files.length && !own.embeds.length && !fwd.length && { holds: Object.keys(m).filter((k) => m[k] && (!Array.isArray(m[k]) || m[k].length) && typeof m[k] === "object" && !["author", "mentions", "mention_roles"].includes(k)) }) };
+        return { id: m.id, at: m.timestamp, by: m.author?.global_name || m.author?.username, ...own, ...(fwd.length && { forwarded: fwd }), ...(m.sticker_items?.length && { stickers: m.sticker_items.map((x) => x.name) }), ...(m.referenced_message && { replyTo: m.referenced_message.content }), ...(m.type && { type: m.type }), ...(!own.text && !own.files.length && !own.embeds.length && !fwd.length && { holds: Object.keys(m).filter((k) => m[k] && (!Array.isArray(m[k]) || m[k].length) && typeof m[k] === "object" && !["author", "mentions", "mention_roles"].includes(k)) }) };
       });
       // Its text comes only with the Message Content intent (flags 1<<18 or 1<<19): said, so a blank read is understood.
       const app = await call("/applications/@me").then((r) => r.json()).catch(() => null);

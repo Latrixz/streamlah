@@ -69,10 +69,13 @@ fun LookPreview(p: Prefs, modifier: Modifier = Modifier) {
 /** The themes as tiles, each in its own colours with a card and the colour chosen on it; the one set ringed. */
 @Composable
 fun ThemeTiles(now: Room, accent: Accent, /** [Prefs.glassy]: each theme shown as glass. */ glassy: Boolean, first: Modifier, pick: (Room) -> Unit) {
+    val store = LocalStore.current
+    // Christmas's own tiles come with the season and go on the 26th, unless one is still worn.
+    val rooms = readyRooms.filter { !it.seasonal || it == now || snowSeason(store.platform.today()) }
     BoxWithConstraints(Modifier.fillMaxWidth()) {
         val cols = when { maxWidth < 380.dp -> 3; maxWidth < 560.dp -> 4; else -> 5 }
         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            for ((r, row) in readyRooms.chunked(cols).withIndex()) Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(10.dp)) {
+            for ((r, row) in rooms.chunked(cols).withIndex()) Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(10.dp)) {
                 for ((i, room) in row.withIndex()) ThemeTile(room, accent, room == now, glassy, Modifier.weight(1f).then(if (r == 0 && i == 0) first else Modifier)) { pick(room) }
                 repeat(cols - row.size) { Spacer(Modifier.weight(1f)) }
             }

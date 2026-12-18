@@ -1,0 +1,27 @@
+name: Website recipes
+on:
+  pull_request:
+    paths:
+      - "website-recipes/**"
+      - "tools/validate-website-recipes.py"
+      - ".github/workflows/website-recipes.yml"
+  push:
+    branches: [main]
+    paths:
+      - "website-recipes/**"
+      - "tools/validate-website-recipes.py"
+permissions:
+  contents: read
+jobs:
+  validate:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - name: Validate recipe schema and safety policy
+        run: python3 tools/validate-website-recipes.py
+      - name: Recipes never include executable files
+        run: |
+          bad=$(find website-recipes -type f ! -name '*.json' ! -name 'README.md' ! -name '.gitkeep' -print)
+          [ -z "$bad" ] || { printf 'Unexpected recipe files:\n%s\n' "$bad" >&2; exit 1; }

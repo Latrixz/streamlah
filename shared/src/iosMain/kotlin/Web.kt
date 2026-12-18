@@ -8,6 +8,8 @@ import platform.Foundation.*
 import platform.UIKit.*
 import platform.WebKit.*
 import platform.darwin.NSObject
+import platform.darwin.dispatch_async
+import platform.darwin.dispatch_get_main_queue
 import kotlin.coroutines.resume
 
 internal fun topController(): UIViewController? {
@@ -16,7 +18,7 @@ internal fun topController(): UIViewController? {
     while (true) c = c.presentedViewController ?: return c
 }
 
-internal class IosPage : WebPage {
+internal class IosPage(extra: String? = null, plays: Boolean = false) : WebPage {
     override var stopAt: String? = null
     override var onGo: ((String) -> Unit)? = null
     override var onAsk: ((String, String) -> Unit)? = null
@@ -37,10 +39,11 @@ internal class IosPage : WebPage {
     private var shown: UIViewController? = null
     init {
         val c = WKWebViewConfiguration().apply {
-            allowsInlineMediaPlayback = true; mediaTypesRequiringUserActionForPlayback = WKAudiovisualMediaTypeAll
+            allowsInlineMediaPlayback = true; mediaTypesRequiringUserActionForPlayback = if (plays) WKAudiovisualMediaTypeNone else WKAudiovisualMediaTypeAll
             userContentController.addScriptMessageHandler(told, "sl")
             setURLSchemeHandler(pageScheme, PAGE_SCHEME)
             userContentController.addUserScript(WKUserScript(watchScript("webkit.messageHandlers.sl.postMessage([u, m]);"), WKUserScriptInjectionTime.WKUserScriptInjectionTimeAtDocumentStart, false))
+            if (extra != null) { userContentController.addUserScript(WKUserScript(extra, WKUserScriptInjectionTime.WKUserScriptInjectionTimeAtDocumentStart, false)); adRules(userContentController) }
         }
         view = WKWebView(CGRectMake(0.0, 0.0, 390.0, 760.0), c).apply { navigationDelegate = goes; alpha = .01 }
         // Beneath the app: it draws and runs as a page in view does.
@@ -140,6 +143,7 @@ internal const val PAGE_SCHEME = "streamlah-page"
 
 internal object IosPages : WebPages {
     override suspend fun open(): WebPage? = IosPage()
+    override suspend fun openWith(script: String): WebPage? = IosPage(script, plays = true)
     override fun serve(name: String, folder: String, bridge: String, call: suspend (String) -> String): String? {
         val key = name.filter { it.isLetterOrDigit() }.lowercase().ifEmpty { return null }
         pageScheme.served[key] = PageScheme.Served(folder, bridge, call)
@@ -149,4 +153,17 @@ internal object IosPages : WebPages {
         val jar = WKWebsiteDataStore.defaultDataStore().httpCookieStore
         jar.getAllCookies { all -> all.orEmpty().mapNotNull { it as? NSHTTPCookie }.filter { it.domain.removePrefix(".").let { d -> d == site || d.endsWith(".$site") } }.forEach { jar.deleteCookie(it, null) }; go.resume(Unit) }
     }
+}
+
+/** Ads' servers, never asked by a page that has these rules: compiled once, then given to each page as it opens. */
+private var adList: WKContentRuleList? = null
+private val adWaiting = ArrayList<WKUserContentController>()
+internal fun adRules(c: WKUserContentController) {
+    adList?.let { c.addContentRuleList(it); return }
+    adWaiting += c
+    if (adWaiting.size > 1) return
+    val rules = AdShield.hosts.joinToString(",", "[", "]") { h -> "{\"trigger\":{\"url-filter\":\"^https?://([^/]*\\\\.)?" + h.replace(".", "\\\\.") + "[:/]\"},\"action\":{\"type\":\"block\"}}" }
+    WKContentRuleListStore.defaultStore()?.compileContentRuleListForIdentifier("streamlah-ads-" + AdShield.hosts.size, rules) { list, _ ->
+        dispatch_async(dispatch_get_main_queue()) { adList = list; if (list != null) adWaiting.forEach { it.addContentRuleList(list) }; adWaiting.clear() }
+    } ?: adWaiting.clear()
 }

@@ -152,6 +152,7 @@ fun PlayerSettings(nav: Nav) {
                         heading(tr("Finding streams"))
                         switch(tr("Ask for streams early"), p.early, tr("While you are on a title's page, and near the end for the next episode. Starts sooner"), icon = Icons.ahead, hue = Hue.green) { it.copy(early = !it.early) }
                         switch(tr("Look in other sources"), p.elsewhere, tr("When none of a source's own streams plays"), icon = Icons.search, hue = Hue.blue) { it.copy(elsewhere = !it.elsewhere) }
+                        switch(tr("Look on the page when a source finds nothing"), p.lookOnPage, tr("Opens the title's page out of sight and catches its video"), icon = Icons.globe, hue = Hue.teal) { it.copy(lookOnPage = !it.lookOnPage) }
                         choice(tr("Wait for each stream"), (0..10).toList(), p.streamWait, { if (it == 0) tr("Automatic") else if (it == 1) tr("1 second") else tr("{1} seconds", it) },
                             about = tr("How long a stream that sends nothing is given before the next one is tried. One whose server doesn't answer is passed at once; one whose server answers gets at least 5 seconds. Automatic waits longer for slow servers."), icon = Icons.clock, hue = Hue.amber) { x -> set { it.copy(streamWait = x) } }
                         switch(tr("Play the last link again"), p.reuseLinks, tr("An episode you played before starts at once with the stream it played with. New ones are found if it no longer plays"), icon = Icons.link, hue = Hue.teal) { it.copy(reuseLinks = !it.reuseLinks) }

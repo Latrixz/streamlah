@@ -105,6 +105,7 @@ object MangayomiParts {
                 n?.takeIf { it == kotlin.math.floor(it) }?.toInt(), c.s("url")!!,
                 // A chapter's group where it says, as a Mihon chapter's.
                 c.s("thumbnailUrl")?.takeIf { video && it.startsWith("http") }, if (video) c.s("description") else c.s("scanlator"), null,
+                uploadedAt(c.s("dateUpload")),
             )
         }.distinctBy { it.data }
         // Numbered only where that tells them all apart.

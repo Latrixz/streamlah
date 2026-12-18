@@ -78,7 +78,7 @@ class DesktopPlatform(private val dir: File, private val engineJars: File, priva
     private val log = if (System.getProperty("compose.application.resources.dir") != null || System.getProperty("streamlah.log") == "1") DesktopLog(dir, APP_VERSION).also { it.start() } else null
     // Before the first client is made: each keeps the way to a proxy there was then.
     init { Proxies.install() }
-    private val http = OkHttpClient()
+    private val http = OkHttpClient.Builder().oneWayAtATime().build()
     private var mirror = false
     override fun network(prefs: Prefs) {
         mirror = prefs.mirror
@@ -110,6 +110,12 @@ class DesktopPlatform(private val dir: File, private val engineJars: File, priva
     override val runsAidoku get() = true
     override fun aidokuWorld(keep: (Map<String, String>) -> Unit) = javaAidokuWorld(scripts.world(), keep, scripts.clearance)
     override suspend fun runPage(o: kotlinx.serialization.json.JsonObject) = browsing.run(o)
+    override val dom: AidokuDom get() = JsoupDom
+    override suspend fun hiddenPage(script: String) = web.openWith(script)
+    override suspend fun siteView(url: String, popups: Boolean): SiteView? {
+        val page = web.openSite(AdShield.script(DesktopSiteView.TELL, popups), popups) ?: return null
+        return DesktopSiteView(page, url, popups, own = System.getProperty("os.name").startsWith("Win"))
+    }
     override val inside get() = web.inside
     override val docked get() = web.docked
     override fun personWaits(on: Boolean) = browsing.personWaits(on)

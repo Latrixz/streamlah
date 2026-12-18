@@ -197,24 +197,25 @@ class AndroidPlatform(private val context: Context, scope: CoroutineScope) : Pla
     override fun network(prefs: Prefs) {
         mirror = prefs.mirror; dns.use(prefs.dns, prefs.dnsUrl)
         val to = proxyAt(prefs.proxy)
-        if (proxyTold && to == Proxying.now) return
-        // No proxy now nor before: nothing to tell the browser, and asking it starts all of WebView, seconds and some 100 MB
-        // of a start on a TV box (as a Mi Box 4 of 2 GB closed on opening).
+        // Secure DNS for web pages too: WebView looks names up itself, so where no proxy is set it goes by a relay on this
+        // device that asks secure DNS (TMDB's sign-in page stayed black on a network that blocks its name, the app's own
+        // asking of TMDB going through).
+        DnsRelay.lookup = dns::lookup
+        val relay = if (to == null && prefs.dns != Resolver.Off) runCatching { DnsRelay.start() }.getOrNull() else null
+        if (proxyTold && to == Proxying.now && relay == Proxying.relay) return
         val before = Proxying.now
-        proxyTold = true; Proxying.now = to
-        if (to == null && before == null) return
-        // The browser (bot checks, sign-ins) goes the same way, or a check it clears would be for another address.
-        runCatching { if (androidx.webkit.WebViewFeature.isFeatureSupported(androidx.webkit.WebViewFeature.PROXY_OVERRIDE)) {
-            val c = androidx.webkit.ProxyController.getInstance()
-            if (to == null) c.clearProxyOverride({ it.run() }, {})
-            else c.setProxyOverride(androidx.webkit.ProxyConfig.Builder().addProxyRule(to.url).apply { NEARBY_RULES.forEach(::addBypassRule) }.build(), { it.run() }, {})
-        } }.onFailure { android.util.Log.w("StreamLah", "The browser keeps its way to the network", it) }
+        proxyTold = true; Proxying.now = to; Proxying.relay = relay
+        // The browser (bot checks, sign-ins) goes the same way, or a check it clears would be for another address. A proxy
+        // set or taken away is told at once; the relay when a page is made, as asking WebView starts all of it, seconds and
+        // some 100 MB of a start on a TV box (as a Mi Box 4 of 2 GB closed on opening).
+        browser.way = to ?: relay
+        if (to != null || before != null) browser.tell()
     }
     @Volatile private var proxyTold = false
     override val hasProxy = true
     /** Android before 7.1: today's certificate authorities beside its own, for the app and for its extensions alike. */
     private val trust = oldAndroidTrust(context)
-    val http = OkHttpClient.Builder().dns(dns).apply { trust?.let { (f, t) -> sslSocketFactory(f, t) } }.build()
+    val http = OkHttpClient.Builder().oneWayAtATime().dns(dns).apply { trust?.let { (f, t) -> sslSocketFactory(f, t) } }.build()
     /** A page of posters mostly comes from one host, where OkHttp allows five at a time. */
     val pictures = http.newBuilder().dispatcher(okhttp3.Dispatcher().apply { maxRequests = 32; maxRequestsPerHost = if (Probe.on(8)) 6 else 14 }).callTimeout(20, java.util.concurrent.TimeUnit.SECONDS).build()
     override val notes = androidx.compose.runtime.mutableStateMapOf<String, String>()
@@ -255,10 +256,27 @@ class AndroidPlatform(private val context: Context, scope: CoroutineScope) : Pla
             p.inputStream.bufferedReader().useLines { l -> l.filter { x -> Regex("[WEF]/|StreamLah|cs3").containsMatchIn(x) && !Regex("/(BufferQueue|Surface|OpenGL|Choreographer|MediaCodec|CCodec|BpBinder|ViewRoot|InputMethod|hw-Process)").containsMatchIn(x) }.toList().takeLast(400) }
         }.getOrDefault(emptyList())
     override val version: String = runCatching { context.packageManager.getPackageInfo(context.packageName, 0).versionName }.getOrNull() ?: ""
+    /** System pages open to choose a file or picture ([chooser]): the app is left for them, but not left (a private space stays open). */
+    private val choosingNow = java.util.concurrent.atomic.AtomicInteger()
+    override val choosing: Boolean get() = choosingNow.get() > 0
+    /** [androidx.activity.result.ActivityResultRegistry.register], counted in [choosing] from its launch to its answer (a choice or none). */
+    private fun <I, O> androidx.activity.ComponentActivity.chooser(key: String, contract: androidx.activity.result.contract.ActivityResultContract<I, O>, onAnswer: (O) -> Unit): androidx.activity.result.ActivityResultLauncher<I> {
+        var open = false
+        fun shut() { if (open) { open = false; choosingNow.decrementAndGet() } }
+        val l = activityResultRegistry.register(key, contract) { o -> shut(); onAnswer(o) }
+        return object : androidx.activity.result.ActivityResultLauncher<I>() {
+            override fun launch(input: I, options: androidx.core.app.ActivityOptionsCompat?) {
+                if (!open) { open = true; choosingNow.incrementAndGet() }
+                try { l.launch(input, options) } catch (e: Throwable) { shut(); throw e }
+            }
+            override fun unregister() { shut(); l.unregister() }
+            override val contract get() = l.contract
+        }
+    }
     override fun pickSubtitle(onPicked: (Subtitle) -> Unit): Boolean = runCatching {
         val a = activity!!.get() as androidx.activity.ComponentActivity
         var launcher: androidx.activity.result.ActivityResultLauncher<Array<String>>? = null
-        launcher = a.activityResultRegistry.register("subtitle${System.nanoTime()}", androidx.activity.result.contract.ActivityResultContracts.OpenDocument()) { uri ->
+        launcher = a.chooser("subtitle${System.nanoTime()}", androidx.activity.result.contract.ActivityResultContracts.OpenDocument()) { uri ->
             launcher?.unregister()
             if (uri != null) {
                 val name = runCatching { context.contentResolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)?.use { if (it.moveToFirst()) it.getString(0) else null } }.getOrNull() ?: tr("File")
@@ -278,7 +296,7 @@ class AndroidPlatform(private val context: Context, scope: CoroutineScope) : Pla
                     android.provider.DocumentsContract.buildDocumentUri("com.android.externalstorage.documents", "primary:Download"))
             }
         }
-        launcher = a.activityResultRegistry.register("text${System.nanoTime()}", inDownloads) { uri ->
+        launcher = a.chooser("text${System.nanoTime()}", inDownloads) { uri ->
             launcher?.unregister()
             if (uri != null) CoroutineScope(Dispatchers.IO).launch {
                 val text = runCatching { context.contentResolver.openInputStream(uri)?.use { s -> s.readBytes().takeIf { it.size < 20_000_000 }?.decodeToString() } }.getOrNull()
@@ -297,7 +315,7 @@ class AndroidPlatform(private val context: Context, scope: CoroutineScope) : Pla
                     android.provider.DocumentsContract.buildDocumentUri("com.android.externalstorage.documents", "primary:Download"))
             }
         }
-        launcher = a.activityResultRegistry.register("save${System.nanoTime()}", inDownloads) { uri ->
+        launcher = a.chooser("save${System.nanoTime()}", inDownloads) { uri ->
             launcher?.unregister()
             if (uri != null) CoroutineScope(Dispatchers.IO).launch {
                 val done = runCatching { context.contentResolver.openOutputStream(uri, "wt")?.use { it.write(text.encodeToByteArray()) } != null }.getOrDefault(false)
@@ -309,7 +327,7 @@ class AndroidPlatform(private val context: Context, scope: CoroutineScope) : Pla
     override fun pickVideo(onPicked: (String, String) -> Unit): Boolean = runCatching {
         val a = activity!!.get() as androidx.activity.ComponentActivity
         var launcher: androidx.activity.result.ActivityResultLauncher<Array<String>>? = null
-        launcher = a.activityResultRegistry.register("video${System.nanoTime()}", androidx.activity.result.contract.ActivityResultContracts.OpenDocument()) { uri ->
+        launcher = a.chooser("video${System.nanoTime()}", androidx.activity.result.contract.ActivityResultContracts.OpenDocument()) { uri ->
             launcher?.unregister()
             if (uri != null) {
                 // Kept, so Keep watching opens it again after the app was closed.
@@ -322,7 +340,7 @@ class AndroidPlatform(private val context: Context, scope: CoroutineScope) : Pla
     override fun pickTorrent(onPicked: (String, ByteArray) -> Unit): Boolean = runCatching {
         val a = activity!!.get() as androidx.activity.ComponentActivity
         var launcher: androidx.activity.result.ActivityResultLauncher<Array<String>>? = null
-        launcher = a.activityResultRegistry.register("torrent${System.nanoTime()}", androidx.activity.result.contract.ActivityResultContracts.OpenDocument()) { uri ->
+        launcher = a.chooser("torrent${System.nanoTime()}", androidx.activity.result.contract.ActivityResultContracts.OpenDocument()) { uri ->
             launcher?.unregister()
             if (uri != null) CoroutineScope(Dispatchers.IO).launch { torrentAt(uri)?.let { (n, b) -> withContext(Dispatchers.Main) { onPicked(n, b) } } }
         }
@@ -332,7 +350,7 @@ class AndroidPlatform(private val context: Context, scope: CoroutineScope) : Pla
     override fun pickBytes(ends: Set<String>, onPicked: (ByteArray) -> Unit): Boolean = runCatching {
         val a = activity!!.get() as androidx.activity.ComponentActivity
         var launcher: androidx.activity.result.ActivityResultLauncher<Array<String>>? = null
-        launcher = a.activityResultRegistry.register("file${System.nanoTime()}", androidx.activity.result.contract.ActivityResultContracts.OpenDocument()) { uri ->
+        launcher = a.chooser("file${System.nanoTime()}", androidx.activity.result.contract.ActivityResultContracts.OpenDocument()) { uri ->
             launcher?.unregister()
             if (uri != null) CoroutineScope(Dispatchers.IO).launch {
                 val b = runCatching { context.contentResolver.openInputStream(uri)?.use { s -> s.readBytes().takeIf { it.size < 200_000_000 } } }.getOrNull()
@@ -346,7 +364,7 @@ class AndroidPlatform(private val context: Context, scope: CoroutineScope) : Pla
         val a = activity!!.get() as androidx.activity.ComponentActivity
         var launcher: androidx.activity.result.ActivityResultLauncher<androidx.activity.result.PickVisualMediaRequest>? = null
         // The system's photo picker, which asks for no permission; before it, the files' own.
-        launcher = a.activityResultRegistry.register("picture${System.nanoTime()}", androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia()) { uri ->
+        launcher = a.chooser("picture${System.nanoTime()}", androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia()) { uri ->
             launcher?.unregister()
             if (uri != null) CoroutineScope(Dispatchers.IO).launch {
                 val b = runCatching { context.contentResolver.openInputStream(uri)?.use { s -> s.readBytes().takeIf { it.size < 60_000_000 } } }.getOrNull()
@@ -577,6 +595,9 @@ class AndroidPlatform(private val context: Context, scope: CoroutineScope) : Pla
     override val runsAidoku get() = android.os.Build.VERSION.SDK_INT >= 27
     override fun aidokuWorld(keep: (Map<String, String>) -> Unit) = if (runsAidoku) javaAidokuWorld(scripts.world(), keep, scripts.clearance) else null
     override suspend fun runPage(o: kotlinx.serialization.json.JsonObject) = browser.run(o)
+    override val dom: AidokuDom get() = JsoupDom
+    override suspend fun hiddenPage(script: String) = browser.hiddenPage(script)
+    override suspend fun siteView(url: String, popups: Boolean): SiteView? = kotlinx.coroutines.withContext(Dispatchers.Main) { activity?.get()?.let { a -> runCatching { AndroidSiteView(a, url, popups) }.getOrNull() } }
     override fun personWaits(on: Boolean) = browser.personWaits(on)
     override var onSettingsClosed: ((String) -> Unit)? = null
     private fun onEvent(event: String) {

@@ -251,18 +251,28 @@ class MangaHost(private val app: Application, hooks: Map<String, Any>, private v
         val page = Page(p.i("index"), p.s("url"), p["image"]?.jsonPrimitive?.contentOrNull)
         val dir = (p.s("dir").ifEmpty { null }?.let(::File) ?: File(app.cacheDir, "manga-pages").also(::trim)).apply { mkdirs() }
         val key = md5("${s.id}|${page.url}|${page.imageUrl}")
-        dir.listFiles()?.firstOrNull { it.name.startsWith("$key.") && it.length() > 0 }?.let { return JsonPrimitive(it.absolutePath) }
-        if (page.imageUrl.isNullOrEmpty()) page.imageUrl = timed { http.getImageUrl(page) }
-        val out = File(dir, "$key.part")
-        timed {
-            http.getImage(page).use { r ->
-                if (!r.isSuccessful) error("HTTP ${r.code}")
-                r.body.byteStream().use { input -> out.outputStream().use { input.copyTo(it) } }
-            }
+        val done = File(dir, "$key.img")
+        // Only a whole one: a page still coming (asked for again as the next chapter was read ahead) or cut off on the way
+        // was given half written, or under a name gone a moment later, and stayed a blank page (Discord, 2026-12-17).
+        if (done.length() > 0) return JsonPrimitive(done.absolutePath)
+        return coming.computeIfAbsent(done.absolutePath) { Mutex() }.withLock {
+            if (done.length() > 0) return@withLock JsonPrimitive(done.absolutePath)
+            if (page.imageUrl.isNullOrEmpty()) page.imageUrl = timed { http.getImageUrl(page) }
+            val out = File(dir, "$key.${System.nanoTime()}.part")
+            try {
+                timed {
+                    http.getImage(page).use { r ->
+                        if (!r.isSuccessful) error("HTTP ${r.code}")
+                        r.body.byteStream().use { input -> out.outputStream().use { input.copyTo(it) } }
+                    }
+                }
+                if (!out.renameTo(done)) { out.copyTo(done, overwrite = true) }
+            } finally { out.delete() }
+            JsonPrimitive(done.absolutePath)
         }
-        val done = File(dir, "$key.img"); out.renameTo(done)
-        return JsonPrimitive(done.absolutePath)
     }
+    /** A page being fetched, by where it is kept: asked for twice at once, it is fetched once. */
+    private val coming = ConcurrentHashMap<String, Mutex>()
 
     private var trimmed = 0L
     /** Pages kept for a while: the oldest go past 300 MB, looked at once in ten minutes. */
@@ -272,7 +282,11 @@ class MangaHost(private val app: Application, hooks: Map<String, Any>, private v
         trimmed = now
         val files = dir.listFiles()?.sortedByDescending { it.lastModified() } ?: return
         var total = 0L
-        for (f in files) { total += f.length(); if (total > 300L * 1024 * 1024) f.delete() }
+        for (f in files) {
+            // One left half written (the app closed as it came): never to be finished.
+            if (f.name.endsWith(".part") && now - f.lastModified() > 3_600_000) { f.delete(); continue }
+            total += f.length(); if (total > 300L * 1024 * 1024) f.delete()
+        }
     }
 
     // ---- Filters ----

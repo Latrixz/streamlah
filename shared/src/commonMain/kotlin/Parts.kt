@@ -2,6 +2,7 @@ package com.streamlah
 
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.graphics.drawscope.scale
 import kotlin.math.abs
 import kotlin.math.roundToInt
@@ -31,6 +32,7 @@ import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.border
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.input.*
@@ -297,7 +299,9 @@ fun Poster(t: Title, w: Dp, h: Dp, modifier: Modifier = Modifier, url: String? =
     // Then the whole one a site's small copy was made from ([wholePicture]), that copy where it isn't there: a card's on mobile data
     // or a weak device stays the small one (whole, some are megabytes), a big picture is always the whole one.
     val whole = url != null && (pw > 500 || !(store.light || store.platform.metered))
-    val tries = remember(hd, url, or, whole) { listOfNotNull(hd, url?.takeIf { whole }?.let(::wholePicture), url).plus(or.filterNotNull()).distinct() }
+    // One found in place of a lost one ([Store.standInCover]) first: the lost one isn't asked for again each time the card comes back.
+    val stand = if (url != null && url == t.poster && hd == null) store.standInOf(t) else null
+    val tries = remember(hd, stand, url, or, whole) { listOfNotNull(hd, stand, url?.takeIf { whole }?.let(::wholePicture), url).plus(or.filterNotNull()).distinct() }
     val context = LocalPlatformContext.current
     // Kept by its address and the size it was fitted to, so a card built again (a row scrolled back, a page come back to) finds
     // it as it composes: there at once, with no frame of its own. Asked for, each kept one arrived a frame later, alone, and
@@ -320,11 +324,15 @@ fun Poster(t: Title, w: Dp, h: Dp, modifier: Modifier = Modifier, url: String? =
         if (tries.isEmpty() || kept != null) return@LaunchedEffect
         if (shown.value != null) delay(180)
         // The source's headers are for its own pictures only.
-        val requests = tries.map { ImageRequest.Builder(context).let { b -> if (it == hd) b.data(it) else b.poster(t, it) }.memoryCacheKey(keyOf(it)).size(pw.toInt(), ph.toInt()).scale(Scale.FILL).lean().build() }
+        val requests = tries.map { ImageRequest.Builder(context).let { b -> if (it == hd || it == stand) b.data(it) else b.poster(t, it) }.memoryCacheKey(keyOf(it)).size(pw.toInt(), ph.toInt()).scale(Scale.FILL).lean().build() }
         suspend fun any() = requests.firstNotNullOfOrNull { SingletonImageLoader.get(context).execute(it) as? SuccessResult }
         // A site that turns away many pictures at once often gives one a moment later: one more try.
         val result = any()
             ?: run { delay(3_000); any() }
+            // Its source's own lost (the site has no such file): another of the same title, AniList's or TMDB's.
+            ?: url?.takeIf { it == t.poster && hd == null && stand == null && shown.value == null }?.let { store.standInCover(t) }?.let { u ->
+                SingletonImageLoader.get(context).execute(ImageRequest.Builder(context).data(u).memoryCacheKey(keyOf(u)).size(pw.toInt(), ph.toInt()).scale(Scale.FILL).lean().build()) as? SuccessResult
+            }
             ?: run { if (shown.value == null) missing.value = true; return@LaunchedEffect }
         missing.value = false
         val picture = fitted(result.image)
@@ -409,19 +417,22 @@ private fun Tag(text: String, modifier: Modifier, warn: Boolean = false) = Txt(
 fun PosterCard(t: Title, w: Dp, modifier: Modifier = Modifier, progress: Float? = null, onFocus: (() -> Unit)? = null, onLong: (() -> Unit)? = null, note: String? = null, /** Height over width. */ tall: Float = 1.5f, /** Whether a held one offers My list and Save to. */ keep: Boolean = true,
     /** Its mark at the corner, in the accent: an episode just out (New · E10), the day one is due (Fri 18). */ badge: String? = null,
     /** Finished (Completed): a tick at its other corner. */ done: Boolean = false, /** On a tracker's list: held, it can be moved there. */ tracked: Pair<Tracker, Listed>? = null,
-    /** Whether a saved one wears its ribbon ([Ribbon]): not where everything shown is saved (Library, My list's rows). */ marks: Boolean = true, onClick: () -> Unit) {
+    /** Whether a saved one wears its ribbon ([Ribbon]): not where everything shown is saved (Library, My list's rows). */ marks: Boolean = true,
+    /** Posters being chosen (the Library's Select): whether this one is, a round mark at its corner saying so; null when not choosing. */ chosen: Boolean? = null, onClick: () -> Unit) {
     val type = LocalType.current
+    val store = LocalStore.current
     val look = cardLook; val names = look.names
     // Saved already, here or from another source, or on a tracker's list: its ribbon, and what is at that corner goes beside it.
     val plain = if (marks) remember(t.name) { plainTitle(t.name) } else ""
-    val saved = marks && LocalStore.current.savedMarks.has(t, plain)
+    val saved = marks && store.savedMarks.has(t, plain)
     val besideRibbon = if (saved) 26.dp else 0.dp
     // Held, it lifts out of its row (see Lift.kt), unless the page has something else for a long press.
     val lifter = LocalLifter.current
     val at = remember { arrayOfNulls<androidx.compose.ui.layout.LayoutCoordinates>(1) }
     val back = remember { FocusRequester() }
     val open by rememberUpdatedState(onClick)
-    val hold = onLong ?: lifter?.let { l -> { at[0]?.takeIf { it.isAttached }?.let { c -> l.now = Lift(t, c.boundsInRoot(), { open() }, keep, back, at, tracked) }; Unit } }
+    val pick = LocalPick.current
+    val hold = onLong ?: lifter?.let { l -> { at[0]?.takeIf { it.isAttached }?.let { c -> l.now = Lift(t, c.boundsInRoot(), { open() }, keep, back, at, tracked, pick?.let { p -> { p(t) } }) }; Unit } }
     // Pressed, it gives (see pressable); under the mouse or a remote, it grows a little, and its name beneath moves down with it.
     val grown = remember { androidx.compose.animation.core.Animatable(0f) }
     Column(modifier.arrives().width(w)) {
@@ -429,15 +440,16 @@ fun PosterCard(t: Title, w: Dp, modifier: Modifier = Modifier, progress: Float? 
         Box(Modifier.onPlaced { at[0] = it }.drawWithContent { if (lifter?.now?.token !== at) drawContent() }
             .focusRequester(back).pressable(look.corners, onFocus = onFocus, onLong = hold, grows = true, grown = grown, onClick = onClick)) {
             Poster(t, w, w * tall, radius = look.corners)
+            if (store.christmasDressed && christmasSnowed(t.key)) ChristmasCardSnow(w, Modifier.align(Alignment.TopStart))
             if (saved) Ribbon(Modifier.align(Alignment.TopStart).padding(start = 9.dp))
             if (badge != null) Box(Modifier.align(Alignment.TopStart).padding(start = besideRibbon).padding(7.dp).widthIn(max = w - besideRibbon - if (done) 44.dp else 14.dp).background(Ink.pandan, RoundedCornerShape(9.dp)).padding(horizontal = 8.dp, vertical = 4.dp)) {
                 Txt(badge, type.small.copy(color = Ink.on, fontWeight = FontWeight.Black), maxLines = 1)
             }
             if (look.tags) {
                 if (badge == null) dubTag(t.dub)?.let { Tag(it, Modifier.align(Alignment.TopStart).padding(start = besideRibbon)) }
-                if (!done) qualityTag(t.quality)?.let { Tag(it, Modifier.align(Alignment.TopEnd), warn = "CAM" in it) }
+                if (!done && chosen == null) qualityTag(t.quality)?.let { Tag(it, Modifier.align(Alignment.TopEnd), warn = "CAM" in it) }
             }
-            if (done) Box(Modifier.align(Alignment.TopEnd).padding(7.dp).size(22.dp).background(Ink.pandan, CircleShape).semantics { contentDescription = tr("Completed") }, Alignment.Center) { Icon(Icons.check, 13.dp, Ink.on) }
+            if (done && chosen == null) Box(Modifier.align(Alignment.TopEnd).padding(7.dp).size(22.dp).background(Ink.pandan, CircleShape).semantics { contentDescription = tr("Completed") }, Alignment.Center) { Icon(Icons.check, 13.dp, Ink.on) }
             if (names == Names.On) Txt(t.name, type.small.copy(color = Color.White), Modifier.align(Alignment.BottomStart).width(w).drawBehind {
                 drawRoundRect(Brush.verticalGradient(listOf(Color.Transparent, Color(0xE6000000))), Offset(0f, -18.dp.toPx()), Size(size.width, size.height + 18.dp.toPx()), CornerRadius(look.corners.toPx()))
             }.padding(start = 9.dp, end = 9.dp, top = 6.dp, bottom = 9.dp), 2)
@@ -446,6 +458,14 @@ fun PosterCard(t: Title, w: Dp, modifier: Modifier = Modifier, progress: Float? 
                 drawRoundRect(Color(0xCC000000), cornerRadius = r)
                 drawRoundRect(Ink.pandan, size = Size(size.width * progress, size.height), cornerRadius = r)
             })
+            // Being chosen: a ring round it and a tick at its corner where it is, an empty round where it isn't.
+            if (chosen != null) {
+                if (chosen) Box(Modifier.matchParentSize().border(3.dp, Ink.pandan, RoundedCornerShape(look.corners)))
+                Box(Modifier.align(Alignment.TopEnd).padding(7.dp).size(26.dp).semantics { selected = chosen }
+                    .background(if (chosen) Ink.pandan else Color(0x66000000), CircleShape).border(2.dp, if (chosen) Ink.pandan else Color.White, CircleShape), Alignment.Center) {
+                    if (chosen) Icon(Icons.check, 15.dp, Ink.on)
+                }
+            }
         }
         if (names == Names.Below || note != null) Column(Modifier.offset {
             // The poster grows from its middle: half its growth below it, and a little more for the ring. Moved as it is placed: no layer.

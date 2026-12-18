@@ -31,25 +31,52 @@ fun ExploreScreen(nav: Nav) {
     val what = if (split) media.exploring ?: return NothingToExplore(nav, media) else store.prefs.exploring
     val x = store.explore; val anime = !what.tmdb; val shorts = what == Exploring.Shorts
     val seek = nav.seek.of(what, store.prefs, store.adult)
+    // Inside a private space, Explore is NSFW alone: its NSFW extensions' rows, then AniList's titles for adults (Explore asks for those alone
+    // there) for anime, manga and novels. Films and shows have only the extensions' rows: TMDB keeps next to none, and the collections and add-ons none.
+    val nsfwOnly = store.adult && what.tmdb
     // A Nuvio collection's rows, among films and shows while no filter is chosen: in place of Explore's own, or not at all, as the person chose (Show in Explore).
     LaunchedEffect(store.saved.profile) { store.loadNuvio() }
-    val collected = remember(store.nuvio, store.saved.addons, store.saved.keys.tmdb, what) { if (what == Exploring.Films) store.nuvioShown() else emptyList() }
-    // Films and shows are the Nuvio collection's rows (one comes built in) while no filter is chosen, unless TMDB's catalog is chosen in Settings;
-    // TMDB's rows where there is no collection, and for a filter, which the collection can't answer. The add-ons' catalogs are their sources' on Home.
-    val view = if (store.prefs.exploreFrom != "explore" && collected.isNotEmpty()) "nuvio" else "explore"
+    val collected = remember(store.nuvio, store.saved.addons, store.saved.keys.tmdb, what, store.adult) { if (what == Exploring.Films && !store.adult) store.nuvioShown() else emptyList() }
+    // The Stremio add-ons' catalogs of what it explores (films and series, or anime), each add-on's as its source on Home has them.
+    val addonTypes = when (what) { Exploring.Films -> setOf("movie", "series"); Exploring.Anime -> setOf("anime"); else -> emptySet() }
+    val addonAll = remember(store.saved.addons, addonTypes, store.adult) { if (addonTypes.isEmpty() || store.adult) emptyList() else store.addonShelves(addonTypes) }
+    // What it shows, of those there are here (Nuvio | Add-ons | Explore), as chosen in Settings: the collection where there is one (one
+    // comes built in), else its own. The switch between them at the top shows only where Settings says so (Switch in Explore).
+    val views = listOfNotNull("nuvio".takeIf { collected.isNotEmpty() }, "addons".takeIf { addonAll.isNotEmpty() }, "explore")
+    val view = store.prefs.exploreFrom.takeIf { it in views } ?: if (collected.isNotEmpty()) "nuvio" else "explore"
+    val addonsView = view == "addons"
+    val switching = store.prefs.exploreSwitch && views.size > 1
     val shelves = if (view == "nuvio" && !seek.any) collected else emptyList()
-    LaunchedEffect(what, seek, Lang.code, shelves.isEmpty()) { if (shelves.isEmpty()) x.load(what, seek) }
+    LaunchedEffect(what, seek, Lang.code, shelves.isEmpty(), addonsView, nsfwOnly) { if (shelves.isEmpty() && !addonsView && !nsfwOnly) x.load(what, seek) }
     // For you first among Explore's own rows, while no filter is chosen: films and shows', or anime's.
     FollowForYou()
     val fyPicks = if (view == "explore" && !seek.any && store.space == null && (what == Exploring.Films || what == Exploring.Anime)) store.forYou.of(what == Exploring.Anime) else Picks.None
     val fyRow = fyPicks.all.take(20).takeIf { it.size >= 4 }.orEmpty()
-    val rows = if (shelves.isEmpty()) x.rows else emptyList(); val shown = if (store.prefs.banner && shelves.isEmpty()) x.lead else emptyList()
+    val rows = if (shelves.isEmpty() && !addonsView && !nsfwOnly) x.rows else emptyList(); val shown = if (store.prefs.banner && shelves.isEmpty() && !addonsView && !nsfwOnly) x.lead else emptyList()
+    // Add-ons: a row of each catalog, each paged as it is seen; all the add-ons' (Cinemeta's rows once, its own before those of an
+    // add-on that only plays) or one add-on's, chosen by its chip. A row that came back empty or failed isn't shown.
+    val addonPagers = remember(addonAll) { nav.addonPagers?.takeIf { it.first == addonAll }?.second ?: addonAll.associate { r -> r.key to Pager(store.scope, null) { n -> store.addonShelfPage(r, n) } }.also { nav.addonPagers = addonAll to it } }
+    val addonsHere = remember(addonAll) { addonAll.map { it.addon }.distinctBy { it.base } }
+    val picked = nav.addonPicked?.takeIf { b -> addonsHere.any { it.base == b } }
+    val addonShown = remember(addonAll, picked, Lang.code) {
+        val keyOf = { r: AddonRow -> (r.catalog.at ?: r.addon.base) + "|" + r.catalog.type + "|" + r.catalog.id }
+        val own = addonAll.filter { it.catalog.at == null }.mapTo(HashSet(), keyOf)
+        val l = if (picked != null) addonAll.filter { it.addon.base == picked } else addonAll.filter { it.catalog.at == null || keyOf(it) !in own }.distinctBy(keyOf)
+        // Its name says of what kind where there are two (films and series), and whose where that isn't enough.
+        val taken = HashSet<String>()
+        l.map { r ->
+            // An add-on's own kind (HdHub's) isn't said: its rows' names say it ("Featured Movies").
+            val n = if (addonTypes.size > 1 && r.catalog.type in addonTypes) "${r.name} · ${catalogKind(r.catalog.type)}" else r.name
+            r to (sequenceOf(n, "$n · ${r.addon.name}") + generateSequence(2) { it + 1 }.map { "$n · ${r.addon.name} · $it" }).first { taken.add(it) }
+        }
+    }
+    val addonRows = if (addonsView) addonShown.filter { (r, _) -> addonPagers.getValue(r.key).let { p -> p.items.isNotEmpty() || p.more && p.failed == null } } else emptyList()
     val edge = if (wide) 28.dp else 20.dp; val cardW = cardWidth(true)
     val tab = remember { FocusRequester() }
     val first = nav.entry; val back = remember { FocusRequester() }; val start = remember { FocusRequester() }
     val list = rememberAheadState(); val scope = rememberCoroutineScope()
     val top by remember { derivedStateOf { list.firstVisibleItemIndex == 0 && list.firstVisibleItemScrollOffset < 260 } }
-    val bannered = shown.isNotEmpty() || rows.isEmpty() && shelves.isEmpty() && store.prefs.banner && x.failed == null
+    val bannered = shown.isNotEmpty() || rows.isEmpty() && shelves.isEmpty() && !addonsView && !nsfwOnly && store.prefs.banner && x.failed == null
     LaunchedEffect(Unit) { nav.banner = 0 }
     LaunchedEffect(top, bannered) { nav.stage = top && bannered; if (!bannered) nav.art = null }
     LaunchedEffect(bannered, rows.isEmpty()) { if (!bannered) rows.firstOrNull()?.pager?.items?.firstOrNull()?.let { nav.lead = it } }
@@ -66,6 +93,23 @@ fun ExploreScreen(nav: Nav) {
     fun pick(n: Int, name: String, all: List<Pair<String, () -> Unit>>, at: Int) { drop = if (wide && n != 4) 7 else n; nav.sheet = Sheet(name, null, all, at) }
     val ani = AniFilters(what, seek) { f -> nav.seek = f(nav.seek) }
     fun reset() { nav.seek = Seek(); store.setPrefs { it.copy(exploreLanguage = null, exploreCountry = null) } }
+    // Inside a private space, its NSFW extensions' own rows first (two of each, as their Home has them; those of the category in use), each
+    // saying whose it is: the catalogue there is what can be played there. Added as each extension answers; one that fails is left out.
+    val adultHere = remember(store.space, store.saved.installed, store.saved.addons, media, split) { if (split) store.prefs.sourcesIn(store.adultSources, media) else store.adultSources }
+    // Nothing is asked where there are none (outside a space, always).
+    var adultAsked by remember(adultHere) { mutableStateOf(adultHere.isEmpty()) }
+    val adultRows = if (adultHere.isEmpty()) emptyList() else produceState(emptyList<Triple<Source, Row, Pager?>>(), adultHere) {
+        value = emptyList()
+        for (s in adultHere) {
+            val got = try { store.rowsFor(s) } catch (e: CancellationException) { throw e } catch (_: Throwable) { emptyList() }
+            value = value + got.filter { it.items.isNotEmpty() }.take(2).map { r -> Triple(s, r, store.pages(r, s, kept = false)) }
+        }
+        adultAsked = true
+    }.value
+    // Turned on in Settings, with a collection or an add-on's catalogs: those or Explore's own, a switch (Nuvio | Add-ons | Explore), one
+    // press from any; in the head beside the category on a computer or television, on a phone a line of its own beneath it, as wide as the screen.
+    val viewNames = views.map { when (it) { "nuvio" -> "Nuvio"; "addons" -> tr("Add-ons"); else -> tr("Explore") } }
+    val show = @Composable { m: Modifier, h: androidx.compose.ui.unit.Dp, fill: Boolean -> SlidingChoice(viewNames, views.indexOf(view), m, h, fill = fill) { i -> store.setPrefs { it.copy(exploreFrom = views[i]) } } }
     // Another category without leaving Explore (Home's button goes to Home): of those Explore has something for.
     val explorable = if (split) store.prefs.mediaShown().filter { it.exploring != null } else emptyList()
     // On a phone's picture one button stands for them all.
@@ -97,19 +141,36 @@ fun ExploreScreen(nav: Nav) {
                     Margins(edge, edge) { val drag = rememberLazyListState(); LazyRow(state = drag, modifier = Modifier.mouseDrags(drag).clearOfTop().padding(top = if (wide) 18.dp else 10.dp, bottom = if (wide) 0.dp else 14.dp).focusProperties { onEnter = { if (requestedFocusDirection == FocusDirection.Up) tab.requestFocus() } }.focusGroup(), contentPadding = PaddingValues(horizontal = edge), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                         // What it explores, one pill as on a phone (the category in use, or Explore's own tabs without categories); then one Filters button, and only the filters in use, each taken away with a press.
                         pill?.let { (m, name) -> item { Chip(name, false, Modifier.focusRequester(drops[4]).focusRequester(tab).then(if (shown.isEmpty()) Modifier.focusRequester(first) else Modifier), icon = m.icon, iconTint = m.color, after = Icons.down) { pickMedia() } } }
-                        item { Chip(tr("Filters"), seek.any, Modifier.focusRequester(drops[7]).then(if (pill == null) Modifier.focusRequester(tab).then(if (shown.isEmpty()) Modifier.focusRequester(first) else Modifier) else Modifier), icon = Icons.options) { filters() } }
-                        for ((name, off) in inUse) item(key = "off-$name") { Chip(name, true, after = Icons.close) { off(); scope.launch { drops[7].take() } } }
+                        // Without Filters (an add-on's catalogs have none of these), the switch is where the head is entered.
+                        if (switching) item { show(if (pill == null && addonsView) Modifier.focusRequester(tab).focusRequester(first) else Modifier, 36.dp, false) }
+                        if (!addonsView && !nsfwOnly) item { Chip(tr("Filters"), seek.any, Modifier.focusRequester(drops[7]).then(if (pill == null) Modifier.focusRequester(tab).then(if (shown.isEmpty()) Modifier.focusRequester(first) else Modifier) else Modifier), icon = Icons.options) { filters() } }
+                        if (!addonsView && !nsfwOnly) for ((name, off) in inUse) item(key = "off-$name") { Chip(name, true, after = Icons.close) { off(); scope.launch { drops[7].take() } } }
                     } }
                 }
                 if (wide) head()
                 // On a phone they stay at the top, over the picture.
-                else if (!bannered) Spacer(Modifier.clearOfTop().height(68.dp))
+                else if (!bannered) Spacer(Modifier.clearOfTop().height(if (switching) 122.dp else 68.dp))
                 // The banner goes as it likes as it is scrolled away; its bones only fade.
                 if (shown.isNotEmpty()) Banner(shown, nav, edge, Modifier.focusRequester(first), list, onOpen = open) else if (bannered) Box(if (wide) Modifier else Modifier.fadesAway(list, 420.dp)) { BannerBones(edge) }
                 Spacer(Modifier.height(if (!bannered) 26.dp else if (wide) 4.dp else 22.dp))
             }
         }
+        items(adultRows.size, key = { "nsfw-" + adultRows[it].first.id + "|" + adultRows[it].second.name }, contentType = { 0 }) { i ->
+            val (src, r, p) = adultRows[i]
+            TitleRow(r.name, p?.items ?: r.items, cardW, edge, onFocus, if (i == 0) start else null, null, nav.opened to back, p, onAll = p?.let { pg -> { nav.push(Screen.Listing(r.name, src.name, pg)) } }, whose = src.name) { t -> nav.opened = src.id + r.name + t.key; open(t) }
+        }
         nuvioRows(shelves, nav, store, cardW, edge, start, back)
+        // Add-ons: a chip for each add-on (all of them first), then the rows, each saying whose it is.
+        if (addonsView && addonsHere.size > 1) item(key = "addon-chips", contentType = 2) {
+            Margins(edge, edge) { val drag = rememberLazyListState(); LazyRow(state = drag, modifier = Modifier.mouseDrags(drag).padding(bottom = 18.dp).focusGroup(), contentPadding = PaddingValues(horizontal = edge), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                item { Chip(tr("All"), picked == null, if (pill == null && !switching) Modifier.focusRequester(tab).focusRequester(first) else Modifier) { nav.addonPicked = null } }
+                items(addonsHere.size, key = { addonsHere[it].base }) { i -> val a = addonsHere[i]; Chip(a.name, picked == a.base) { nav.addonPicked = a.base } }
+            } }
+        }
+        items(addonRows.size, key = { "addon-" + addonRows[it].first.key }, contentType = { 0 }) { i ->
+            val (r, name) = addonRows[i]; val p = addonPagers.getValue(r.key)
+            TitleRow(name, p.items, cardW, edge, onFocus, if (i == 0) start else null, null, nav.opened to back, p, onAll = { nav.push(Screen.Listing(name, r.addon.name, p)) }, whose = if (picked == null) r.addon.name else null) { t -> nav.opened = name + t.key; open(t) }
+        }
         if (fyRow.isNotEmpty() && rows.isNotEmpty()) item(key = " for you", contentType = 0) {
             val name = tr("For you")
             TitleRow(name, fyRow.map { it.title }, cardW, edge, onFocus, if (shelves.isEmpty()) start else null, null, nav.opened to back, note = { t -> likeNote(fyPicks.pick(t)) }, onAll = { nav.push(forYouPage(store, fyPicks)) }) { t -> nav.opened = name + t.key; open(t) }
@@ -118,7 +179,18 @@ fun ExploreScreen(nav: Nav) {
             val r = rows[i]
             TitleRow(r.name, r.pager.items, cardW, edge, onFocus, if (i == 0 && shelves.isEmpty() && fyRow.isEmpty()) start else null, null, nav.opened to back, r.pager, onAll = { nav.push(Screen.Listing(r.name, if (anime) "AniList" else "TMDB", r.pager)) }) { t -> nav.opened = r.name + t.key; open(t) }
         }
-        if (rows.isEmpty() && shelves.isEmpty()) {
+        // Films and shows in a private space: bones while its NSFW extensions answer; with none (or nothing from them), what fills it, a press away.
+        if (nsfwOnly && adultRows.isEmpty()) {
+            if (!adultAsked) item(key = "bones") { Column(Modifier.padding(horizontal = edge)) {
+                Bone(Modifier.padding(bottom = 10.dp).size(150.dp, 20.dp)); Row(Modifier.padding(top = 8.dp), Arrangement.spacedBy(14.dp)) { repeat(if (wide) 7 else 3) { Bone(Modifier.size(cardW, cardW * 1.5f), 10.dp) } }
+            } }
+            else item(key = "add nsfw") { Column(Modifier.padding(horizontal = edge, vertical = 30.dp).widthIn(max = 620.dp)) {
+                Txt(tr("Here in your private space, Explore shows the rows of your NSFW extensions. Add some, and they show here."), type.body, maxLines = 4)
+                Spacer(Modifier.height(16.dp))
+                Button(tr("Add NSFW extensions"), Icons.plus, Look.Primary, Modifier.focusRequester(start)) { nav.push(Screen.Extensions()) }
+            } }
+        }
+        if (rows.isEmpty() && shelves.isEmpty() && !addonsView && !nsfwOnly) {
             val why = x.failed
             if (why != null) item(key = "failed") { Column(Modifier.padding(horizontal = edge, vertical = 30.dp)) { Txt(why, type.body, maxLines = 4); Spacer(Modifier.height(16.dp)); Button(tr("Try again"), null, Look.Primary) { x.load(what, seek, true) } } }
             else item(key = "bones") { Column(Modifier.padding(horizontal = edge)) {
@@ -126,7 +198,7 @@ fun ExploreScreen(nav: Nav) {
             } }
         }
     } }
-    if (!wide) HeadBar(list, edge, null) {
+    if (!wide) HeadBar(list, edge, if (switching) { { show(Modifier.fillMaxWidth(), 44.dp, true) } } else null) {
         // What it explores, a pill as the buttons beside it (to read over the picture), a touch choosing another and staying here:
         // the category in use (also chosen on Home's button), or without categories Explore's own tabs, which didn't fit beside search and filters.
         val (pillOf, pillName) = pill ?: (media to media.label)
@@ -139,6 +211,7 @@ fun ExploreScreen(nav: Nav) {
         }
         Box(Modifier.pressable(22.dp) { filters() }.size(44.dp).background(if (seek.any) Ink.pandan else Ink.raised, androidx.compose.foundation.shape.RoundedCornerShape(22.dp)), Alignment.Center) { Icon(Icons.options, 20.dp, if (seek.any) Ink.on else Ink.ivory) }
     }
+    if (store.christmasDressed) FairyLights(Modifier.align(Alignment.TopCenter).statusBarsPadding())
     pullMark() }
 }
 

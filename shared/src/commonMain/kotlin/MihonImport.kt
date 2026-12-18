@@ -11,10 +11,22 @@ package com.streamlah
  *  - 106 the lists of extensions: their address (1)
  * A chapter: url (1), name (2), read (4), last page read (6, from 0), number (9). History: the chapter's url (1), when (2).
  */
-class MihonBackup(val manga: List<Manga>, val categories: List<String>, val sources: Map<String, String>, val repos: List<String>) {
-    class Chapter(val url: String, val name: String, val read: Boolean, val lastPage: Int, val number: Float)
-    class Manga(val source: String, val url: String, val title: String, val cover: String?, val favorite: Boolean, val added: Long,
-        val chapters: List<Chapter>, /** Names of its categories. */ val categories: List<String>, /** Chapter url to when it was last read. */ val history: Map<String, Long>)
+@kotlinx.serialization.Serializable
+data class MihonBackup(val manga: List<Manga>, val categories: List<String>, val sources: Map<String, String>, val repos: List<String>) {
+    @kotlinx.serialization.Serializable
+    data class Chapter(val url: String, val name: String, val read: Boolean, val lastPage: Int, val number: Float)
+    @kotlinx.serialization.Serializable
+    data class Manga(val source: String, val url: String, val title: String, val cover: String?, val favorite: Boolean, val added: Long,
+        val chapters: List<Chapter>, /** Names of its categories. */ val categories: List<String>, /** Chapter url to when it was last read. */ val history: Map<String, Long>) {
+        /** Only what an import uses of its chapters: those read or in its history, and its last (what the library's update counts from). */
+        fun slim() = copy(chapters = chapters.filter { c -> c.read || c.url in history || c === chapters.maxByOrNull { it.number } })
+    }
+    /** In the library (not kept for history alone). */
+    val library get() = manga.filter { it.favorite }
+    /** Chapters marked read, of all. */
+    val read get() = manga.sumOf { m -> m.chapters.count { it.read } }
+    /** Its categories that the library uses. */
+    val usedCategories get() = categories.filter { c -> library.any { c in it.categories } }
 }
 
 /** Null when [bytes] aren't a Mihon (or Tachiyomi) backup. */

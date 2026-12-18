@@ -37,8 +37,9 @@ data class Source(val name: String, val plugin: String, val lang: String? = null
     /** An Aniyomi source's: its titles are played, not read. */ val anime: Boolean = false,
     /** A Mangayomi extension's: what it is (manga, anime or novels) is in [types]. */ val myo: Boolean = false,
     /** A Vega provider's. */ val vega: Boolean = false,
-    /** A Yorin extension's source ([myo] too): its place among its extension's sources. */ val yorin: Int? = null) {
-    val id get() = "$plugin/$name"
+    /** A Yorin extension's source ([myo] too): its place among its extension's sources. */ val yorin: Int? = null,
+    /** What it is known by where that isn't its name: a website renamed keeps the one its titles are kept under. */ val key: String? = null) {
+    val id get() = key ?: "$plugin/$name"
 }
 
 @Serializable data class Installed(val info: PluginInfo, val path: String, val sources: List<Source> = emptyList(), /** The list it came from; null for ones from before lists were kept apart. */ val repo: String? = null, val key: String = info.internalName, /** It has a settings screen of its own. */ val hasSettings: Boolean = false,
@@ -104,7 +105,9 @@ fun dubTag(dub: List<String>?): String? = listOfNotNull("DUB".takeIf { dub?.cont
 
 @Serializable @Immutable data class Row(val name: String, val items: List<Title>, val section: String? = null, val more: Boolean = false)
 
-@Immutable data class Episode(val name: String?, val season: Int?, val number: Int?, val data: String, val poster: String?, val plot: String?, val dub: String?) {
+@Immutable data class Episode(val name: String?, val season: Int?, val number: Int?, val data: String, val poster: String?, val plot: String?, val dub: String?,
+    /** When its source put it up (ms), where it says: a chapter's, which the library's Latest chapter goes by. */
+    val date: Long? = null) {
     val label get() = name?.takeIf { it.isNotBlank() } ?: number?.let { tr("Episode {1}", it) } ?: tr("Play")
 }
 

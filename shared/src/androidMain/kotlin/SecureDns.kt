@@ -28,9 +28,9 @@ class SecureDns : Dns {
     override fun lookup(hostname: String): List<InetAddress> {
         val to = url.toHttpUrlOrNull()
         // Addresses as they are, and names only this network knows.
-        if (to == null || !hostname.contains('.') || hostname.endsWith(".local") || Regex("[0-9.]+|.*:.*").matches(hostname) || hostname == to.host) return Dns.SYSTEM.lookup(hostname)
+        if (to == null || !hostname.contains('.') || hostname.endsWith(".local") || Regex("[0-9.]+|.*:.*").matches(hostname) || hostname == to.host) return fourFirst(Dns.SYSTEM.lookup(hostname))
         kept[hostname]?.let { if (it.until > System.currentTimeMillis()) return it.found }
-        val four = ask(to.toString(), hostname, 1) ?: return Dns.SYSTEM.lookup(hostname)
+        val four = ask(to.toString(), hostname, 1) ?: return fourFirst(Dns.SYSTEM.lookup(hostname))
         val six = ask(to.toString(), hostname, 28)
         val found = (four.addresses + six?.addresses.orEmpty()).map { InetAddress.getByAddress(hostname, it) }
         if (found.isEmpty()) throw UnknownHostException("$hostname isn't known to the secure DNS")

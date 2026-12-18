@@ -11,6 +11,7 @@ enum class Resolver(val word: String, val url: String, val at: List<String>) {
     Google("Google", "https://dns.google/dns-query", listOf("8.8.8.8", "8.8.4.4")),
     AdGuard("AdGuard", "https://dns.adguard-dns.com/dns-query", listOf("94.140.14.14", "94.140.15.15")),
     Quad9("Quad9", "https://dns.quad9.net/dns-query", listOf("9.9.9.9", "149.112.112.112")),
+    OpenDNS("OpenDNS", "https://doh.opendns.com/dns-query", listOf("146.112.41.2", "2620:119:fc::2")),
     Custom("Another address", "", emptyList());
     val label get() = tr(word)
 }
@@ -111,4 +112,55 @@ suspend fun Platform.blockedByName(streams: List<Stream>, dns: Resolver): String
         }
     }
     hosts.firstOrNull { knownHere(it) == false && foundSecurely(it) }
+}
+
+/**
+ * What a server sent in place of a stream's playlist: a web page ([page], its title, or its status where it has none) or
+ * a refusal ([status]). A phone's player says only that the playlist was malformed (ExoPlayer's 3002), which tells nobody why:
+ * NetMirror's Disney+ Hotstar failed so on a person's phone, in CloudStream too, where its server answers its playlist with a
+ * "404 Not Found" page to a request that doesn't come from its own site. Where it isn't a page, [said] is its first line, as the
+ * server wrote it ("File Has been Removed.", as NetMirror's other server says with HTTP 200 to a link it doesn't take), "" where
+ * it sent nothing.
+ */
+data class Refused(val server: String, val status: Int, val page: String?, val said: String? = null)
+
+/** The first line [text] has, as it is written, where it is words (not a video's bytes): what a server said in place of a playlist. */
+internal fun firstWords(text: String): String? = text.lineSequence().map { it.trim() }.firstOrNull { it.isNotEmpty() }
+    ?.takeIf { l -> l.none { it.code < 32 || it == '\uFFFD' } }?.let { if (it.length > 80) it.take(80) + "…" else it }
+
+/** The title of an HTML page, else its first heading; null where it has neither. */
+internal fun titleOf(html: String): String? = Regex("<(title|h1)[^>]*>([^<]{1,120})<", RegexOption.IGNORE_CASE).find(html)
+    ?.groupValues?.get(2)?.replace(Regex("\\s+"), " ")?.trim()?.ifEmpty { null }
+
+/** [ref] as an address of its own, read from [base]'s place: a playlist may name its others by a path or a name. */
+internal fun againstBase(base: String, ref: String): String = when {
+    ref.startsWith("http://") || ref.startsWith("https://") -> ref
+    ref.startsWith("//") -> base.substringBefore("//") + ref
+    ref.startsWith("/") -> base.substringBefore("://") + "://" + base.substringAfter("://").substringBefore('/') + ref
+    else -> base.substringBefore('?').substringBefore('#').substringBeforeLast('/') + "/" + ref
+}
+
+/**
+ * The first server among [streams]' HLS playlists (each, and the list of one size it names first) that sends something else
+ * than a playlist when asked as the player asks, with the stream's own headers. Null where each sends a playlist, or nothing
+ * can be told (no answer at all is the network's: [blockedByName] says that).
+ */
+suspend fun Platform.refusedBy(streams: List<Stream>): Refused? = withTimeoutOrNull(20_000) {
+    for (s in streams.filter { it.type == "M3U8" && (it.url.startsWith("https://") || it.url.startsWith("http://")) }.take(3)) {
+        var at = s.url
+        for (step in 0..1) {
+            val a = runCatching { send(at, s.headers, null) }.getOrNull() ?: break
+            val text = runCatching { a.text }.getOrDefault("")
+            if (a.ok && text.trimStart().removePrefix("\uFEFF").startsWith("#EXTM3U")) {
+                // Its first list of one size (not a piece), read from where this one is.
+                at = text.lineSequence().map { it.trim() }.firstOrNull { it.isNotEmpty() && !it.startsWith("#") }
+                    ?.takeIf { step == 0 && (".m3u" in it || "#EXT-X-STREAM-INF" in text) }?.let { againstBase(at, it) } ?: break
+                continue
+            }
+            val page = if (text.trimStart().startsWith("<") || "<html" in text.take(500).lowercase()) titleOf(text) ?: "" else null
+            val said = if (page != null) null else if (text.isBlank()) "" else firstWords(text)
+            return@withTimeoutOrNull Refused(nameOfServer(at) ?: at, a.code, page, said)
+        }
+    }
+    null
 }

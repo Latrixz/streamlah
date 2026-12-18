@@ -39,7 +39,9 @@ data class SpaceData(val shelf: Shelf = Shelf(), val kit: Kit = Kit(), /** Minut
     /** Its CloudStream extensions' own settings, by their store (as [Platform.extensionPrefs] gives them): kept here, out of the engine while it is locked. */
     val settings: Map<String, Map<String, String>> = emptyMap(),
     /** Its Mihon sources' settings the person changed, by source and key: kept here, not synced as the profile's. */
-    val mangaSettings: Map<String, Map<String, kotlinx.serialization.json.JsonElement>> = emptyMap()) {
+    val mangaSettings: Map<String, Map<String, kotlinx.serialization.json.JsonElement>> = emptyMap(),
+    /** The secret half of its drop box ([SpaceFile.box]), base64url: what was left for it outside opens with this alone. */
+    val box: String? = null) {
     /** Nothing in it, and never made theirs: one made by a mistyped password, or by someone trying, goes when it locks. */
     val empty get() = !kept && shelf == Shelf() && kit.repos.isEmpty() && kit.installed.isEmpty() && kit.addons.isEmpty() && kit.nuvio.isEmpty()
 }
@@ -47,9 +49,23 @@ data class SpaceData(val shelf: Shelf = Shelf(), val kit: Kit = Kit(), /** Minut
 /** Its lists of extensions keep only what is installed from them: the rest is fetched again when it opens. */
 fun Kit.slim() = copy(repos = repos.map { r -> r.copy(plugins = r.plugins.filter { p -> installed.any { it.info.internalName == p.internalName } }) })
 
-/** A space as it is kept here and synced: whose (a hash of the profile's id), how it opens, and the rest sealed. */
+/**
+ * A space as it is kept here and synced: whose (a hash of the profile's id), how it opens, and the rest sealed. [box] is the
+ * public half of its drop box (X25519, as friends' letters): outside it, what is for it (a Mihon backup's NSFW titles) is sealed
+ * with that into [drops], which only the space can open, and goes into it the next time it is opened. None until it was
+ * opened once since drop boxes came.
+ */
 @Serializable
-data class SpaceFile(val id: String, val of: String, val way: SpaceWay = SpaceWay.Hold, val salt: String, val rounds: Int = SPACE_ROUNDS, val data: String, val at: Long = 0)
+data class SpaceFile(val id: String, val of: String, val way: SpaceWay = SpaceWay.Hold, val salt: String, val rounds: Int = SPACE_ROUNDS, val data: String, val at: Long = 0,
+    val box: String? = null, val drops: List<String> = emptyList())
+
+/** What was left in a space's drop box: one kind for now, a Mihon backup's titles. */
+@Serializable
+data class SpaceDrop(val mihon: MihonBackup? = null, val at: Long = 0)
+/** [d] sealed for the space whose box is [box]; null for a box that is no key. */
+fun dropFor(box: String, d: SpaceDrop): String? = sealFor(box, spaceJson.encodeToString(SpaceDrop.serializer(), d))
+/** A drop opened with the space's own [seed]; null where it isn't its. */
+fun openDrop(seed: ByteArray, sealed: String): SpaceDrop? = openSealed(Identity(seed), sealed)?.let { runCatching { spaceJson.decodeFromString(SpaceDrop.serializer(), it) }.getOrNull() }
 
 /** Whose a space is, without saying which profile to whoever reads the file. */
 fun spaceOwner(profile: String) = sha256("streamlah-space:$profile").take(24)
@@ -77,7 +93,14 @@ fun spaceText(f: SpaceFile) = spaceJson.encodeToString(SpaceFile.serializer(), f
 fun spaceOf(text: String?): SpaceFile? = text?.takeIf { it.isNotBlank() }?.let { runCatching { spaceJson.decodeFromString(SpaceFile.serializer(), it) }.getOrNull() }
 
 /** A space that is open: the profile's own shelf and extensions wait in memory meanwhile, and are what is saved and synced. */
-class OpenSpace(val file: SpaceFile, val key: ByteArray, val outside: Shelf, val outsideKit: Kit, val lockAfter: Int, val kept: Boolean = false, val pauseAway: Boolean = true)
+class OpenSpace(val file: SpaceFile, val key: ByteArray, val outside: Shelf, val outsideKit: Kit, val lockAfter: Int, val kept: Boolean = false, val pauseAway: Boolean = true,
+    /** The secret half of its drop box ([SpaceData.box]). */ val boxSeed: ByteArray? = null) {
+    fun with(file: SpaceFile = this.file, key: ByteArray = this.key, outsideKit: Kit = this.outsideKit, lockAfter: Int = this.lockAfter, kept: Boolean = this.kept, pauseAway: Boolean = this.pauseAway) =
+        OpenSpace(file, key, outside, outsideKit, lockAfter, kept, pauseAway, boxSeed)
+    /** As it is now, to be sealed. */
+    fun data(shelf: Shelf, kit: Kit, kept: Boolean, settings: Map<String, Map<String, String>>, manga: Map<String, Map<String, kotlinx.serialization.json.JsonElement>>) =
+        SpaceData(shelf, kit, lockAfter, kept, pauseAway, settings, manga, boxSeed?.let(::b64u))
+}
 
 /** While a private space is open, pictures aren't written to the disk's cache: those there already are read, the rest kept in memory only. */
 object SpacePictures : coil3.intercept.Interceptor {

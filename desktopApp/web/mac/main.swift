@@ -29,11 +29,18 @@ final class Page: NSObject, WKNavigationDelegate, WKUIDelegate, WKScriptMessageH
   /** Drawn in StreamLah's own window: its pictures sent there, as they change, while this runs. */
   var mirror: Timer?
   var lastFrame: Data?
-  init(_ n: Int, _ watch: String) {
+  /** A website the person browses (StreamLah's Websites): ad servers never asked, pop-ups and jumps to other sites stopped and told. */
+  var site = false
+  var popups = true
+  var blocked: Set<String> = []
+  init(_ n: Int, _ watch: String, plays: Bool = false, block: [String] = [], site: Bool = false, popups: Bool = true) {
     self.n = n
+    self.site = site; self.popups = popups; self.blocked = Set(block)
     let c = WKWebViewConfiguration()
-    c.mediaTypesRequiringUserActionForPlayback = .all
+    // A page a video is looked for on plays it by itself, as a person's press would start it.
+    c.mediaTypesRequiringUserActionForPlayback = plays ? [] : .all
     if !watch.isEmpty { c.userContentController.addUserScript(WKUserScript(source: watch, injectionTime: .atDocumentStart, forMainFrameOnly: false)) }
+    if !block.isEmpty { adRules(block, c.userContentController) }
     view = WKWebView(frame: NSRect(x: 0, y: 0, width: 980, height: 720), configuration: c)
     // Out of sight, macOS counts its window as covered and WebKit then tells the page it is hidden, stopping its
     // animation frames: a countdown drawn by them (IDLIX's picture advert before its check) never ends. A page here
@@ -60,14 +67,29 @@ final class Page: NSObject, WKNavigationDelegate, WKUIDelegate, WKScriptMessageH
   func userContentController(_ c: WKUserContentController, didReceive m: WKScriptMessage) {
     if let a = m.body as? [Any], let u = a.first as? String { say(["p": n, "ask": u, "m": a.count > 1 ? (a[1] as? String ?? "GET") : "GET"]) }
   }
+  /** [host] or a server under it is an ad's. */
+  func isAd(_ host: String) -> Bool {
+    var h = host.lowercased()
+    while true {
+      if blocked.contains(h) { return true }
+      guard let dot = h.firstIndex(of: "."), h[h.index(after: dot)...].contains(".") else { return false }
+      h = String(h[h.index(after: dot)...])
+    }
+  }
+  func siteOf(_ host: String) -> String { host.lowercased().split(separator: ".").suffix(2).joined(separator: ".") }
   func webView(_ w: WKWebView, decidePolicyFor a: WKNavigationAction, decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
     let u = a.request.url?.absoluteString ?? ""
+    // A website's page sent to another site: an ad's never; otherwise only where the person pressed a link to it.
+    if site, a.targetFrame?.isMainFrame ?? true, let host = a.request.url?.host, let from = w.url?.host, siteOf(host) != siteOf(from) {
+      if isAd(host) || (!popups && a.navigationType != .linkActivated && a.navigationType != .backForward && a.navigationType != .reload) { say(["p": n, "stop": "jump", "host": host]); return decisionHandler(.cancel) }
+    }
     if let s = stopAt, u == s || u.hasPrefix(s + "/") || u.hasPrefix(s + "?") || u.hasPrefix(s + "#") { say(["p": n, "go": u]); return decisionHandler(.cancel) }
     if !(u.hasPrefix("http") || u.hasPrefix("about:") || u.hasPrefix("blob:") || u.hasPrefix("data:")) { return decisionHandler(.cancel) }
     say(["p": n, "go": u])
     decisionHandler(.allow)
   }
   func webView(_ w: WKWebView, createWebViewWith c: WKWebViewConfiguration, for a: WKNavigationAction, windowFeatures f: WKWindowFeatures) -> WKWebView? {
+    if site && !popups { say(["p": n, "stop": "popup", "host": a.request.url?.host ?? ""]); return nil }
     if window.alphaValue > 0, a.navigationType == .linkActivated { w.load(a.request) }
     return nil
   }
@@ -207,6 +229,21 @@ final class Page: NSObject, WKNavigationDelegate, WKUIDelegate, WKScriptMessageH
 }
 
 var pages: [Int: Page] = [:]
+/// Requests to ad servers ([hosts]) never made: WebKit's own rules, made once and kept for every page that wants them.
+var adList: WKContentRuleList?
+var adWaiting: [WKUserContentController] = []
+func adRules(_ hosts: [String], _ c: WKUserContentController) {
+  if let l = adList { c.add(l); return }
+  adWaiting.append(c)
+  if adWaiting.count > 1 { return }
+  let rules = hosts.map { h -> String in
+    let e = h.replacingOccurrences(of: ".", with: "\\\\.")
+    return "{\"trigger\":{\"url-filter\":\"^https?://([^/]*\\\\.)?\(e)[:/]\"},\"action\":{\"type\":\"block\"}}"
+  }
+  WKContentRuleListStore.default().compileContentRuleList(forIdentifier: "streamlah-ads-\(hosts.count)", encodedContentRuleList: "[" + rules.joined(separator: ",") + "]") { list, _ in
+    DispatchQueue.main.async { adList = list; if let l = list { adWaiting.forEach { $0.add(l) } }; adWaiting = [] }
+  }
+}
 func cookies(_ url: String, _ f: @escaping ([HTTPCookie]) -> Void) {
   let host = URL(string: url)?.host?.lowercased() ?? ""
   WKWebsiteDataStore.default().httpCookieStore.getAllCookies { all in
@@ -216,7 +253,8 @@ func cookies(_ url: String, _ f: @escaping ([HTTPCookie]) -> Void) {
 func heard(_ o: [String: Any]) {
   let p = o["p"] as? Int ?? 0, n = o["n"] as? Int ?? 0
   switch o["op"] as? String {
-  case "open": pages[p] = Page(p, o["watch"] as? String ?? "")
+  case "open": pages[p] = Page(p, o["watch"] as? String ?? "", plays: o["plays"] as? Bool ?? false, block: o["block"] as? [String] ?? [], site: o["site"] as? Bool ?? false, popups: o["popups"] as? Bool ?? true)
+  case "popups": pages[p]?.popups = o["on"] as? Bool ?? true
   case "load":
     guard let u = URL(string: o["url"] as? String ?? "") else { return }
     var r = URLRequest(url: u)

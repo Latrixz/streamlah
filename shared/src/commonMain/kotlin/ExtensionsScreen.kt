@@ -31,9 +31,9 @@ import kotlinx.serialization.json.*
 
 
 enum class Kind(private val name_: String) {
-    CloudStream("CloudStream"), Stremio("Stremio"), Nuvio("Nuvio"), SkyStream("SkyStream"), Manga("Manga"), Aniyomi("Aniyomi"), Novels("Novels"), Mangayomi("Mangayomi"), Vega("Vega"), Yorin("Yorin"), Aidoku("Aidoku"), Music("Music");
-    /** The others are names; Manga, Novels and Music are words. */
-    val label get() = if (this == Manga) tr("Manga") else if (this == Novels) tr("Novels") else if (this == Music) tr("Music") else name_
+    CloudStream("CloudStream"), Stremio("Stremio"), Nuvio("Nuvio"), SkyStream("SkyStream"), Manga("Manga"), Aniyomi("Aniyomi"), Novels("Novels"), Mangayomi("Mangayomi"), Vega("Vega"), Yorin("Yorin"), Aidoku("Aidoku"), Music("Music"), Websites("Websites");
+    /** The others are names; Manga, Novels, Music and Websites are words. */
+    val label get() = if (this == Manga) tr("Manga") else if (this == Novels) tr("Novels") else if (this == Music) tr("Music") else if (this == Websites) tr("Websites") else name_
 }
 
 /** Lists as cards, each opening on a page of its own: with several, one long page would be no use. */
@@ -109,7 +109,7 @@ fun ExtensionsScreen(s: Screen.Extensions, nav: Nav) {
         if (s.tab == Pane.Updates) updates(nav)
         if (s.tab == Pane.Installed) item {
             Margins(24.dp, 24.dp) { val drag = rememberLazyListState(); LazyRow(state = drag, modifier = Modifier.mouseDrags(drag).padding(top = 4.dp, bottom = 8.dp).focusGroup(), horizontalArrangement = Arrangement.spacedBy(10.dp), contentPadding = PaddingValues(6.dp)) {
-                items(Kind.entries.filter { (it != Kind.Manga && it != Kind.Aniyomi || store.platform.reads) && (it != Kind.Aidoku || store.platform.reads && store.platform.runsAidoku) }) { k -> KindChip(k, store.countOf(k), s.kind == k) { s.kind = k } }
+                items(Kind.entries.filter { (it != Kind.Manga && it != Kind.Aniyomi || store.platform.reads) && (it != Kind.Aidoku || store.platform.reads && store.platform.runsAidoku) && (it != Kind.Websites || store.websites.can) }) { k -> KindChip(k, store.countOf(k), s.kind == k) { s.kind = k } }
             } }
         }
         if (s.tab == Pane.Installed) when (s.kind) {
@@ -204,6 +204,7 @@ fun ExtensionsScreen(s: Screen.Extensions, nav: Nav) {
                     }
                 }
             }
+            Kind.Websites -> websites(nav)
             Kind.Nuvio -> {
                 item { AddField(tr("List address, or a nuvio:// link"), "nuvio") { store.addNuvio(it).await() } }
                 if (store.saved.nuvio.isNotEmpty()) item { Txt(tr("Lists"), type.row, Modifier.padding(top = 10.dp)) }
@@ -323,13 +324,14 @@ private fun TipButton(modifier: Modifier, onClick: () -> Unit) =
 /** Each kind's mark, as Settings' pages have theirs. */
 private val Kind.mark get() = when (this) {
     Kind.CloudStream -> Icons.play to Hue.violet; Kind.Stremio -> Icons.puzzle to Hue.discord; Kind.Nuvio -> Icons.search to Hue.green; Kind.SkyStream -> Icons.cloud to Hue.blue
-    Kind.Manga -> Icons.picture to Hue.orange; Kind.Aniyomi -> Icons.sparkle to Hue.pink; Kind.Novels -> Icons.book to Hue.amber; Kind.Mangayomi -> Icons.box to Hue.red; Kind.Vega -> Icons.film to Hue.slate; Kind.Yorin -> Icons.picture to Hue.telegram; Kind.Aidoku -> Icons.book to Hue.violet; Kind.Music -> Icons.musicNote to Hue.teal
+    Kind.Manga -> Icons.picture to Hue.orange; Kind.Aniyomi -> Icons.sparkle to Hue.pink; Kind.Novels -> Icons.book to Hue.amber; Kind.Mangayomi -> Icons.box to Hue.red; Kind.Vega -> Icons.film to Hue.slate; Kind.Yorin -> Icons.picture to Hue.telegram; Kind.Aidoku -> Icons.book to Hue.violet; Kind.Music -> Icons.musicNote to Hue.teal; Kind.Websites -> Icons.globe to Hue.blue
 }
 
 /** How many of a kind are in: extensions, add-ons, scrapers on, music sources. */
 private fun Store.countOf(k: Kind): Int = when (k) {
     Kind.Stremio -> saved.addons.size
     Kind.Nuvio -> saved.nuvio.sumOf { l -> l.scrapers.count { l.on(it) } }
+    Kind.Websites -> websites.all.size
     Kind.Music -> saved.musicLists.sumOf { l -> l.sources.count { music.pluginOf(l, it) != null } }
     else -> { val manga = k == Kind.Manga; val anime = k == Kind.Aniyomi; val sky = k == Kind.SkyStream; val novel = k == Kind.Novels; val myo = k == Kind.Mangayomi; val vega = k == Kind.Vega; val yorin = k == Kind.Yorin; val aidoku = k == Kind.Aidoku
         saved.installed.count { i -> ((i.info.tvTypes == listOf(MangaParts.KIND)) == manga || myo || yorin || aidoku) && i.info.anime == anime && i.sources.any { it.sky } == sky && i.sources.any { it.novel } == novel && (i.info.myo != null && !i.info.yorin) == myo && i.info.yorin == yorin && i.info.aidoku == aidoku && i.sources.any { it.vega } == vega } }
@@ -354,6 +356,8 @@ fun ListScreen(s: Screen.InList, nav: Nav) {
     val typed = remember { TextFieldState() }
     var language by remember { mutableStateOf<String?>(null) }
     var mine by remember { mutableStateOf(false) }
+    // Inside a private space, only those marked NSFW (Discover's own chip).
+    var nsfwOnly by remember { mutableStateOf(false) }
     val first = remember { FocusRequester() }
     if (store.platform.keys) LaunchedEffect(Unit) { first.take() }
     val have = store.installedOf(repo).associateBy { it.info.internalName }
@@ -364,7 +368,7 @@ fun ListScreen(s: Screen.InList, nav: Nav) {
     // What can be had from it here, and how many of each language: said on its chips.
     val offered = repo.plugins.filter { p -> (Directory.offered(repo.url, p) || p.internalName in have) && (adult || !p.forAdults || p.internalName in have) }
     val byCode = offered.groupingBy(::code).eachCount()
-    val shown = repo.plugins.filter { p -> (Directory.offered(repo.url, p) || p.internalName in have) && (adult || !p.forAdults || p.internalName in have) && (language == null || code(p) == language) && (!mine || p.internalName in have) && (q.isEmpty() || q in p.name.lowercase() || q in p.internalName.lowercase()) }
+    val shown = repo.plugins.filter { p -> (Directory.offered(repo.url, p) || p.internalName in have) && (adult || !p.forAdults || p.internalName in have) && (language == null || code(p) == language) && (!mine || p.internalName in have) && (!adult || !nsfwOnly || p.forAdults) && (q.isEmpty() || q in p.name.lowercase() || q in p.internalName.lowercase()) }
     val columns = if (wide) 2 else 1
     val scope = rememberCoroutineScope()
     LaunchedEffect(Unit) { store.findTips() }
@@ -415,8 +419,10 @@ fun ListScreen(s: Screen.InList, nav: Nav) {
         item { Field(typed, tr("Find an extension"), Modifier.widthIn(max = 620.dp).fillMaxWidth().focusRequester(first)) {} }
         item {
             Margins(24.dp, 24.dp) { val drag = rememberLazyListState(); LazyRow(state = drag, modifier = Modifier.mouseDrags(drag).padding(vertical = 6.dp).focusGroup(), horizontalArrangement = Arrangement.spacedBy(10.dp), contentPadding = PaddingValues(6.dp)) {
-                item { Chip(tr("All"), language == null && !mine, count = offered.size) { language = null; mine = false } }
+                item { Chip(tr("All"), language == null && !mine && !nsfwOnly, count = offered.size) { language = null; mine = false; nsfwOnly = false } }
                 item { Chip(tr("Added"), mine, count = have.size) { mine = !mine } }
+                val adults = offered.count { it.forAdults }
+                if (adult && adults > 0) item { Chip(tr("NSFW only"), nsfwOnly, count = adults) { nsfwOnly = !nsfwOnly } }
                 if (codes.size > 1) items(codes) { c -> Chip(languageName(c), language == c, count = byCode[c] ?: 0) { language = if (language == c) null else c } }
             } }
         }
@@ -668,4 +674,85 @@ private fun Line(name: String, note: String?, modifier: Modifier = Modifier, onC
 @Composable
 private fun Knob(on: Boolean) = Box(Modifier.size(46.dp, 28.dp).background(if (on) Ink.pandan else Ink.line, RoundedCornerShape(14.dp)).padding(3.dp), if (on) Alignment.CenterEnd else Alignment.CenterStart) {
     Box(Modifier.size(22.dp).background(if (on) Ink.on else Ink.mute, RoundedCornerShape(11.dp)))
+}
+/**
+ * Websites by their address: one looked at step by step as it is added (the steps shown as they go, Back stopping it), then
+ * kept as a source where its titles were found, else as a site to open in the app's browser; those added under it.
+ */
+private fun LazyListScope.websites(nav: Nav) {
+    item(key = " site add") {
+        val store = LocalStore.current
+        AddField(tr("Address of a website"), "site") { a -> store.websites.look(a)?.let { store.notice = it; false } ?: true }
+    }
+    item(key = " site looking") {
+        val store = LocalStore.current; val l = store.websites.looking
+        if (l != null) Looking(l, nav)
+    }
+    item(key = " sites") {
+        val store = LocalStore.current; val type = LocalType.current; val all = store.websites.all
+        if (all.isEmpty()) Txt(tr("Paste a site's address: StreamLah looks for its search, rows, episodes and video. Where it finds them, the site is a source as any other; where not, it opens in the app's browser, with its ads and pop-ups blocked. StreamLah doesn't make or check these sites: what they show is their makers' to answer for."), type.body, Modifier.padding(top = 10.dp), 6)
+        else Column(Modifier.padding(top = 10.dp), Arrangement.spacedBy(10.dp)) {
+            Txt(tr("Added"), type.row)
+            Joined(all) { w ->
+                val map = w.site ?: SiteMap()
+                Wide(map.icon, w.shown, hostIn(w.address) ?: w.address, Modifier, pills = listOfNotNull(if (map.works) Pill(tr("Works as a source"), good) else Pill(tr("Browse only")), if (map.rendered) Pill(tr("Read after it loads")) else null),
+                    end = { PlayerKey(Icons.edit, tr("Rename"), 40, Ink.ivory) { nav.naming = Naming(w.id, site = true) } }) {
+                    nav.sheet = Sheet(w.shown, w.address, listOf(
+                        tr("Open the site") to { nav.push(Screen.Site(w.address)) },
+                        tr("Rename") to { nav.naming = Naming(w.id, site = true) },
+                        tr("Look at it again") to { store.websites.look(w.address)?.let { store.notice = it } },
+                        tr("Save diagnostic report") to { store.websites.report(w) },
+                        tr("Remove it") to { store.websites.remove(w) }))
+                }
+            }
+        }
+    }
+}
+
+/** A website as it is looked at: each step, how it stands, and once all are done what it can be kept as. */
+@Composable
+private fun Looking(l: WebsiteKeeper.Looking, nav: Nav) {
+    val store = LocalStore.current; val type = LocalType.current; val scope = rememberCoroutineScope()
+    store.platform.BackHandler(true) { store.websites.stopLooking() }
+    val map = l.map
+    val updating = store.websites.updating(l)
+    Column(Modifier.padding(top = 10.dp).widthIn(max = 760.dp).background(Ink.raised, RoundedCornerShape(18.dp)).padding(18.dp), Arrangement.spacedBy(12.dp)) {
+        Txt(hostIn(l.address) ?: l.address, type.label)
+        // The name it goes by, the site's own to start with: one added already keeps its own (its titles are kept under it).
+        if (!updating) Column(Modifier.widthIn(max = 420.dp), Arrangement.spacedBy(6.dp)) {
+            Txt(tr("Name"), type.small)
+            Field(l.name, siteName(l.address), Modifier.fillMaxWidth(), ImeAction.Done, most = 1) { }
+        }
+        for (step in SiteStep.entries) {
+            val said = l.steps[step] ?: StepSaid(StepState.Waiting)
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                Box(Modifier.size(26.dp), Alignment.Center) {
+                    when (said.state) {
+                        StepState.Running -> Busy(width = 26.dp, blob = 12.dp)
+                        StepState.Done -> Icon(Icons.check, 20.dp, good)
+                        StepState.None -> Icon(Icons.close, 18.dp, Ink.mute)
+                        StepState.Waiting -> Box(Modifier.size(8.dp).background(Ink.mute.copy(alpha = .4f), RoundedCornerShape(4.dp)))
+                    }
+                }
+                Column(Modifier.weight(1f)) {
+                    Txt(step.label, type.body.copy(color = if (said.state == StepState.Waiting) Ink.mute else Ink.ivory))
+                    said.note?.let { Txt(it, type.small, maxLines = 2) }
+                }
+            }
+        }
+        if (map == null) Row { Button(tr("Stop"), Icons.close) { store.websites.stopLooking() } }
+        else {
+            // What it has, as the site says of itself: the person may say otherwise.
+            if (map.works) {
+                val kinds = listOf(null, "Anime", "AsianDrama", "Movie")
+                SlidingChoice(listOf(tr("All"), tr("Anime"), tr("Asian dramas"), tr("Films")), kinds.indexOf(map.kind).coerceAtLeast(0)) { i -> l.map = map.copy(kind = kinds[i]) }
+            }
+            Txt(if (map.works) tr("Works as a source: its titles show on Home and in Search, and play in StreamLah's player.") else tr("Its titles couldn't be read: it opens as a website, its videos played in StreamLah's player."), type.small, maxLines = 4)
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (map.works) Button(if (updating) tr("Update") else tr("Add as a source"), if (updating) Icons.check else Icons.plus, Look.Primary) { scope.launch { store.websites.keep(true) } }
+                Button(tr("Open as a website"), Icons.globe, if (map.works) Look.Plain else Look.Primary) { val a = l.address; scope.launch { store.websites.keep(false); nav.push(Screen.Site(a)) } }
+                Button(tr("Cancel")) { store.websites.stopLooking() }
+            }
+        }
+    }
 }

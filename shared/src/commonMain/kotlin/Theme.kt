@@ -72,7 +72,7 @@ object Ink {
 fun Room.palette(accent: Accent): Palette {
     val (a, b) = when (this) {
         Room.Navy -> 0x5C3D6CFF to 0x42307EC8; Room.Plum -> 0x5CA04DC8 to 0x42C84D8A
-        Room.Forest -> 0x5C2E9E62 to 0x4256A83A; Room.Coffee -> 0x5CB0743A to 0x42A8552E
+        Room.Forest -> 0x5C2E9E62 to 0x4256A83A; Room.Pine -> 0x5C2E9E62 to 0x42C84D4D; Room.Cranberry -> 0x5CE05A4D to 0x42E8B05A; Room.Coffee -> 0x5CB0743A to 0x42A8552E
         Room.Ink, Room.Custom -> 0x4D6A7590 to 0x3A4A6A80; Room.Black -> 0x386A7590 to 0x2A4A6A80
         Room.Light -> 0x4D8AA8FF to 0x3AFFC870; Room.Pink -> 0x5CFF8FC0 to 0x42C890FF
         else -> 0x5C7B5CFF to 0x4200A6C8
@@ -104,9 +104,13 @@ fun Modifier.glassy(shape: androidx.compose.ui.graphics.Shape): Modifier {
 
 @Immutable
 class Type(display: FontFamily, body: FontFamily, ivory: Color, mute: Color, at: androidx.compose.ui.text.intl.LocaleList?, big: Boolean = false) {
-    val hero = TextStyle(ivory, (if (big) 46 else 38).sp, FontWeight.Bold, fontFamily = display, lineHeight = (if (big) 49 else 40).sp, letterSpacing = (-0.8).sp, localeList = at)
-    val title = TextStyle(ivory, 26.sp, FontWeight.Bold, fontFamily = display, lineHeight = 29.sp, letterSpacing = (-0.4).sp, localeList = at)
-    val row = TextStyle(ivory, (if (big) 20 else 17).sp, FontWeight.Bold, fontFamily = display, letterSpacing = (-0.1).sp, localeList = at)
+    // Letters drawn a little closer in titles; not in scripts whose letters join or stack (Arabic, Hindi, Tamil, Thai): there it pulls
+    // them apart, and Android measured the word narrower than it is drawn, so "الإعدادات" broke before its last letter (Discord: Mahdi).
+    private val joined = at?.firstOrNull()?.language in setOf("ar", "hi", "ta", "th")
+    private fun close(by: Double) = if (joined) 0.sp else by.sp
+    val hero = TextStyle(ivory, (if (big) 46 else 38).sp, FontWeight.Bold, fontFamily = display, lineHeight = (if (big) 49 else 40).sp, letterSpacing = close(-0.8), localeList = at)
+    val title = TextStyle(ivory, 26.sp, FontWeight.Bold, fontFamily = display, lineHeight = 29.sp, letterSpacing = close(-0.4), localeList = at)
+    val row = TextStyle(ivory, (if (big) 20 else 17).sp, FontWeight.Bold, fontFamily = display, letterSpacing = close(-0.1), localeList = at)
     val body = TextStyle(mute, 14.sp, FontWeight.Normal, fontFamily = body, lineHeight = 20.sp, localeList = at)
     val label = TextStyle(ivory, 14.sp, FontWeight.SemiBold, fontFamily = body, localeList = at)
     val small = TextStyle(mute, (if (big) 12.5 else 12.0).sp, FontWeight.SemiBold, fontFamily = body, localeList = at)
@@ -231,6 +235,7 @@ object Icons {
     val pause = huge("M4 7C4 5.58579 4 4.87868 4.43934 4.43934C4.87868 4 5.58579 4 7 4C8.41421 4 9.12132 4 9.56066 4.43934C10 4.87868 10 5.58579 10 7V17C10 18.4142 10 19.1213 9.56066 19.5607C9.12132 20 8.41421 20 7 20C5.58579 20 4.87868 20 4.43934 19.5607C4 19.1213 4 18.4142 4 17V7Z", "M14 7C14 5.58579 14 4.87868 14.4393 4.43934C14.8787 4 15.5858 4 17 4C18.4142 4 19.1213 4 19.5607 4.43934C20 4.87868 20 5.58579 20 7V17C20 18.4142 20 19.1213 19.5607 19.5607C19.1213 20 18.4142 20 17 20C15.5858 20 14.8787 20 14.4393 19.5607C14 19.1213 14 18.4142 14 17V7Z", solid = true) // Pause
     val back = huge("M15 6C15 6 9.00001 10.4189 9 12C8.99999 13.5812 15 18 15 18") // ArrowLeft01
     val check = huge("M5 14L8.5 17.5L19 6.5") // Tick02
+    val shield = huge("M18.7 3.5C16.8 2.55 14.5 2 12 2C9.5 2 7.18 2.55 5.29 3.5C4.36 3.96 3.9 4.19 3.45 4.91C3 5.64 3 6.34 3 7.75V11.23C3 16.92 7.54 20.08 10.17 21.41C10.91 21.79 11.28 21.98 12 21.98C12.72 21.98 13.09 21.79 13.83 21.41C16.46 20.08 21 16.92 21 11.23V7.75C21 6.34 21 5.64 20.55 4.91C20.1 4.19 19.64 3.96 18.7 3.5Z", "M9 12L11 14L15 10") // Shield
     val plus = huge("M12.001 4.00101V20.001", "M20.001 12.001L4.00098 12.001") // Add01
     val less = huge("M20 12L4 12") // MinusSign
     val speed = huge("M9 18a3 3 0 1 0 6 0a3 3 0 1 0 -6 0z", "M12 15V10", "M22 13C22 7.47715 17.5228 3 12 3C6.47715 3 2 7.47715 2 13") // DashboardSpeed02

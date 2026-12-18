@@ -23,6 +23,11 @@ const val UPDATES_SHELF = "updates"
 internal fun hideWord(c: OwnList) = if (c.hidden) tr("Show in All") else tr("Hide from All")
 /** What pressing it does: a closed eye hides the collection from All, an open one shows it there again. */
 internal fun hideIcon(c: OwnList) = if (c.hidden) Icons.view else Icons.viewOff
+/** Pressed: hidden from All or shown there again, and said, as from inside the collection nothing else changes (Discord: "the eye does nothing"). */
+internal fun toggleHidden(store: Store, c: OwnList) {
+    store.setHidden(c.id, !c.hidden)
+    store.notice = if (c.hidden) tr("Its titles show in All again") else tr("Hidden from All: its titles show only here")
+}
 
 /** New chapters found of what is saved, not read yet: Updates' count. */
 internal fun newUnread(store: Store): Int {
@@ -37,7 +42,7 @@ internal fun arrangedLibrary(store: Store, list: List<Title>): List<Title> {
     val last = store.saved.history.associate { it.title.key to it.at }
     val kept = if (LibraryOnly.Downloaded in p.libraryOnly) store.downloads.all.filter { it.state == Saved2.Done }.map { it.title.key }.toHashSet() else emptySet()
     return arrangeLibrary(list, p.librarySort, p.libraryOnly, store::unread, { it.key in kept }, { last[it.key] != null || store.marks(it).isNotEmpty() },
-        { last[it.key] ?: 0L }, { store.shelved(it)?.newAt ?: 0L })
+        { last[it.key] ?: 0L }, { store.shelved(it)?.latestAt ?: 0L })
 }
 
 /** A chapter opened in its reader, the others asked for there. */

@@ -61,12 +61,13 @@ fun discoverShown(f: Finding): List<Offer> {
     LaunchedEffect(store.saved.repos, store.saved.nuvio, store.saved.addons.size) { d.ownChanged() }
     val q = f.text.text.toString().trim()
     val adult = store.adult
-    return remember(d.offers, d.seen, q, f.purpose, f.language, f.mine, f.from, f.working, f.adultOnly, f.order, adult, Lang.code) {
+    return remember(d.offers, d.seen, q, f.purpose, f.language, f.mine, f.from, f.working, f.order, adult, Lang.code) {
         val how = scorer(q)
         // A search that names a language is that language's, whatever the filter says.
         val asksLanguage = q.isNotEmpty() && Asking.asked(q).languages.isNotEmpty()
         val mine = setOf(appLanguage(), "en")
-        val scored = d.offers.filter { o -> (adult || !o.nsfw) && (!adult || !f.adultOnly || o.nsfw) && (f.purpose == Purpose.All || f.purpose in o.purposes) && (f.from == null || o.eco == f.from) && (!f.working || o.working != false) &&
+        // In a private space, those marked NSFW alone; outside it, none of them.
+        val scored = d.offers.filter { o -> o.nsfw == adult && (f.purpose == Purpose.All || f.purpose in o.purposes) && (f.from == null || o.eco == f.from) && (!f.working || o.working != false) &&
             (asksLanguage || if (f.language != null) o.language == f.language else !f.mine || o.language == null || o.language in mine) }
             .map { it to (if (q.isEmpty()) 1 else how(it)) }.filter { it.second > 0 }
         val ordered = if (f.order == Order.Name) scored.sortedBy { it.first.name.lowercase() } else scored.sortedByDescending { d.seen[it.first.key]?.second ?: 0L }
@@ -275,8 +276,6 @@ private fun Filters(f: Finding, nav: Nav, count: Int, byAddress: () -> Unit) {
                 nav.sheet = Sheet(tr("Extensions"), null, listOf(tr("All") to { f.from = null }) + ecos.map { e -> e.tag to { f.from = e } }, if (f.from == null) 0 else ecos.indexOf(f.from) + 1)
             }
             Chip(tr("Working only"), f.working) { f.working = !f.working }
-            // In a private space: those marked 18+ alone.
-            if (store.adult) Chip(tr("NSFW only"), f.adultOnly) { f.adultOnly = !f.adultOnly }
             Chip(tr("Sort: {1}", f.order.label), false) { nav.sheet = Sheet(tr("Sort"), null, Order.entries.map { o -> o.label to { f.order = o } }, f.order.ordinal) }
         } }
         // On a phone the counts get a line of their own, above the buttons: beside them they were squeezed to a word a line.

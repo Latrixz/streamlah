@@ -14,9 +14,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.pointerInput
@@ -35,7 +37,9 @@ import androidx.compose.ui.zIndex
 import coil3.compose.AsyncImage
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
+import kotlin.math.PI
 import kotlin.math.abs
+import kotlin.math.sin
 
 /** Part of a page: passage [at]'s words from [from] up to [to] (its lines that fit there), or its picture. */
 internal data class Slice(val at: Int, val from: Int, val to: Int)
@@ -112,10 +116,12 @@ class BookTurns {
     internal var show: (Int, Int) -> Unit = { _, _ -> }
     /** On the chapter's last page (or pages). */
     internal var last: () -> Boolean = { true }
+    /** The spread shown. */
+    internal var page: () -> Int = { 0 }
 }
 
 /**
- * A chapter page by page, as a book's: each turned as the manga reader's are (slid where graphics are light), the
+ * A chapter page by page, as a book's: each curled over as a paper is (slid where graphics are light), the
  * sides of a page turning it and its middle showing what is over it; in a wide window two side by side where the
  * person wants them so. Before the first page is the chapter before (its last page), after the last the next.
  */
@@ -123,7 +129,7 @@ class BookTurns {
 internal fun BookPagesView(
     got: List<Passage>, name: String, label: String?, words: TextStyle, heading: TextStyle, gap: androidx.compose.ui.unit.Dp, ink: Color,
     start: () -> Pair<Int, Int>, atEnd: Boolean, turns: BookTurns, next: Episode?, spot: Pair<Int, Int>?, highlight: (Int, Int, Int) -> AnnotatedString?,
-    onAt: (Int, Int, Boolean) -> Unit, zones: TapZones, onMove: () -> Unit, onTap: () -> Unit, onBefore: () -> Unit, onNext: () -> Unit, onReadFrom: (Int) -> Unit, endBlock: @Composable () -> Unit,
+    onAt: (Int, Int, Boolean) -> Unit, zones: TapZones, onMove: () -> Unit, onTap: () -> Unit, onBefore: () -> Unit, onNext: () -> Unit, onReadFrom: (Int) -> Unit, chosen: ChosenWords, endBlock: @Composable () -> Unit,
 ) {
     val store = LocalStore.current; val type = LocalType.current; val wide = LocalWide.current
     val p = store.prefs; val density = LocalDensity.current
@@ -168,7 +174,7 @@ internal fun BookPagesView(
                 onAt(first?.at ?: 0, first?.from ?: 0, s == spreads - 1)
             }
         }
-        LaunchedEffect(pager) { snapshotFlow { pager.isScrollInProgress }.collect { if (it) onMove() } }
+        LaunchedEffect(pager) { snapshotFlow { pager.isScrollInProgress }.collect { if (it) { onMove(); if (chosen.at != null) chosen.letGo() } } }
         fun turn(by: Int): Boolean { 
             val to = pager.currentPage + by
             if (to < 0) { onBefore(); return false }
@@ -178,6 +184,7 @@ internal fun BookPagesView(
         }
         turns.turn = ::turn
         turns.last = { pager.currentPage >= spreads - 1 }
+        turns.page = { pager.currentPage }
         turns.show = { a, c -> val s = pageOf(pages, a, c) / per; if (s != pager.currentPage) scope.launch { pager.animateScrollToPage(s) } }
         // A trackpad's swipe or a wheel's turn is one page, as in the manga reader: a burst turns once, its tail let go.
         val wheel = Modifier.pointerInput(rtl) {
@@ -199,22 +206,50 @@ internal fun BookPagesView(
         }
         HorizontalPager(pager, Modifier.fillMaxSize().then(wheel), key = { it }, beyondViewportPageCount = 1,
             flingBehavior = PagerDefaults.flingBehavior(pager, pagerSnapDistance = PagerSnapDistance.atMost(1))) { s ->
-            // Turned as a book's page, as the manga reader's: the one left swings over at its edge, the next waits beneath.
+            // Turned as a paper is: a slanted fold sweeps across the page going, what is past it folded over so its
+            // words show through the back faintly, lit along the bend and casting a soft shadow on what it uncovers.
             val turned = if (store.light) Modifier else Modifier.zIndex(((pager.currentPage - s) + pager.currentPageOffsetFraction).coerceIn(-1f, 1f) + 1f).graphicsLayer {
+                // The pager's own slide undone: each page sits still, the one leaving curled over it.
                 val o = ((pager.currentPage - s) + pager.currentPageOffsetFraction).coerceIn(-1f, 1f)
                 translationX = o * size.width * (if (rtl) -1 else 1)
-                if (o > 0f) {
-                    val page = (column * per + side * (per - 1)).toPx().coerceAtMost(size.width)
-                    val edge = (size.width - page) / 2f / size.width
-                    transformOrigin = TransformOrigin(if (rtl) 1f - edge else edge, .5f)
-                    rotationY = o * 90f * (if (rtl) 1 else -1)
-                    cameraDistance = 3f * page / cameraPixels(density.density)
-                }
             }.drawWithContent {
-                drawContent()
                 val o = ((pager.currentPage - s) + pager.currentPageOffsetFraction).coerceIn(-1f, 1f)
-                val shade = if (o > 0f) o * .45f else -o * .55f
-                if (shade > 0.01f) drawRect(Color.Black.copy(alpha = shade))
+                if (o <= 0f) {
+                    // Waiting beneath the page turning: in its shadow until that has gone.
+                    drawContent()
+                    if (o < -0.01f) drawRect(Color.Black.copy(alpha = -o * .35f))
+                } else if (o < 1f) {
+                    val w = size.width; val h = size.height
+                    val c = w * (1f - o)
+                    // Gripped a little below the middle, the fold leaning most mid-turn, square again as it settles.
+                    val lean = -18f * sin(PI.toFloat() * o)
+                    val pivot = Offset(c, h * .55f)
+                    val ground = Color(p.paper.ground)
+                    val middle = Offset(w / 2f, h / 2f)
+                    withTransform({ if (rtl) scale(-1f, 1f, middle) }) {
+                        // What is still to turn, bending away into the fold.
+                        withTransform({ rotate(lean, pivot); clipRect(-w, -h, c, h * 2f) }) {
+                            withTransform({ rotate(-lean, pivot); if (rtl) scale(-1f, 1f, middle) }) { this@drawWithContent.drawContent() }
+                            drawRect(Brush.horizontalGradient(0f to Color.Transparent, 1f to Color.Black.copy(alpha = .26f), startX = c - w * .16f, endX = c),
+                                topLeft = Offset(c - w * .16f, -h), size = Size(w * .16f, h * 3f))
+                        }
+                        // The back of what is folded over: the page's own paper, its words faint through it.
+                        val strip = w - c
+                        if (strip > 0.5f) withTransform({ rotate(lean, pivot); clipRect(c - strip, -h, c, h * 2f) }) {
+                            drawRect(ground, Offset(c - strip, -h), Size(strip, h * 3f))
+                            withTransform({ scale(-1f, 1f, pivot); rotate(-lean, pivot); if (rtl) scale(-1f, 1f, middle) }) { this@drawWithContent.drawContent() }
+                            drawRect(ground.copy(alpha = .72f), Offset(c - strip, -h), Size(strip, h * 3f))
+                            drawRect(Brush.horizontalGradient(0f to Color.Black.copy(alpha = .22f), .3f to Color.Transparent, .85f to Color.Transparent, 1f to Color.White.copy(alpha = .18f), startX = c - strip, endX = c),
+                                topLeft = Offset(c - strip, -h), size = Size(strip, h * 3f))
+                        }
+                        // Its shadow, cast just ahead on what it uncovers.
+                        val cast = w * .12f * (1f - o)
+                        if (cast > 1f) withTransform({ rotate(lean, pivot); clipRect(c, -h, w * 2f, h * 2f) }) {
+                            drawRect(Brush.horizontalGradient(0f to Color.Black.copy(alpha = .3f * (1f - o)), 1f to Color.Transparent, startX = c, endX = c + cast),
+                                topLeft = Offset(c, -h), size = Size(cast, h * 3f))
+                        }
+                    }
+                }
             }
             // Where on the page a press began, across and down it (0 to 1): a paragraph tapped while it is read aloud
             // turns the page as well where the person chose ([TapZones]), and is read from only in the middle.
@@ -222,14 +257,16 @@ internal fun BookPagesView(
             fun side(x: Float, y: Float) = zones.at(x, y, rtl)
             Box(turned.fillMaxSize().background(Color(p.paper.ground)).pointerInput(Unit) {
                 awaitPointerEventScope { while (true) { val e = awaitPointerEvent(PointerEventPass.Initial); if (e.type == PointerEventType.Press) e.changes.first().position.let { pressed[0] = it.x / size.width; pressed[1] = it.y / size.height } } }
-            }.pointerInput(rtl, zones) {
+            }.then(chosen.watch).pointerInput(rtl, zones) {
                 // Where the person chose turns the page, the middle shows what is over it.
-                detectTapGestures { o -> val by = side(o.x / size.width, o.y / size.height); if (by != 0) turn(by) else onTap() }
+                // Words chosen, a tap lets go of them first.
+                detectTapGestures { o -> if (chosen.tapLetsGo()) return@detectTapGestures; val by = side(o.x / size.width, o.y / size.height); if (by != 0) turn(by) else onTap() }
             }) {
+                // Held, words are chosen, to copy or keep a bookmark at.
                 if (s >= spreads) {
                     // The next chapter, coming in as it is turned to.
                     if (next != null) BasicText(next.label, Modifier.align(Alignment.Center).padding(32.dp), big, maxLines = 3)
-                } else Row(Modifier.fillMaxSize(), Arrangement.spacedBy(side, Alignment.CenterHorizontally)) {
+                } else Choosable(chosen) { Row(Modifier.fillMaxSize(), Arrangement.spacedBy(side, Alignment.CenterHorizontally)) {
                     for (k in 0 until per) {
                         val n = s * per + k
                         val page = pages.getOrNull(n)
@@ -245,7 +282,7 @@ internal fun BookPagesView(
                                         is Passage.Text -> {
                                             val said = highlight(x.at, x.from, x.to) ?: AnnotatedString(v.text.substring(x.from, x.to.coerceAtMost(v.text.length)).trimEnd('\n'))
                                             val m = if (spot != null) Modifier.pointerInput(x.at, zones) { detectTapGestures { val by = side(pressed[0], pressed[1]); if (by != 0) turn(by) else onReadFrom(x.at) } } else Modifier
-                                            BasicText(said, m, if (v.heading) heading else words)
+                                            BasicText(said, m.then(chosen.place(s, x.at)), if (v.heading) heading else words)
                                         }
                                     }
                                     if (page.end) Box(Modifier.fillMaxWidth().weight(1f), Alignment.Center) { endBlock() }
@@ -255,7 +292,7 @@ internal fun BookPagesView(
                             if (page != null) Box(Modifier.fillMaxWidth().height(30.dp), Alignment.Center) { BasicText(tr("Page {1} of {2}", n + 1, pages.size), style = type.small.copy(color = ink.copy(alpha = .45f))) }
                         }
                     }
-                }
+                } }
             }
         }
     }

@@ -211,6 +211,8 @@ fun ReaderScreen(r: Screen.Read, nav: Nav) {
     }
     fun want(i: Int) {
         val p = pages?.getOrNull(i) ?: return
+        // Its file gone from under it (an engine's that gave one still coming): fetched again, not left a blank page.
+        files[i]?.takeIf { it.isNotEmpty() && !store.platform.fileThere(it) }?.let { files.remove(i) }
         files[i]?.takeIf { it.isNotEmpty() }?.let { translate(i, it) }
         if (files.containsKey(i)) return
         failed.remove(i); files[i] = ""
@@ -926,9 +928,12 @@ private fun PagePicture(file: String?, failed: String?, strip: Boolean, modifier
         // it was shrunk to be cut and blown up again, still a blur in 1.1.0 (the same Discord thread, 2026-12-15).
         val dims by produceState<Pair<Int, Int>?>(null, file, fit) { value = if (fit || file.isNullOrEmpty()) null else runCatching { pageDims(file) }.getOrNull() ?: (0 to 0) }
         val cuts = dims?.let { (iw, ih) -> pieces(iw, ih, w) }
+        // Its picture couldn't be read: said, with Try again, where it was a blank page (King of Shojo's, Discord, 2026-12-17).
+        var unread by remember(file) { mutableStateOf(false) }
+        val why = failed ?: if (unread) tr("This page could not be loaded") else null
         when {
-            failed != null -> Column(Modifier.fillMaxWidth().height(if (strip) 320.dp else tall).padding(24.dp), Arrangement.spacedBy(12.dp, Alignment.CenterVertically), Alignment.CenterHorizontally) {
-                Txt(failed, type.small.copy(color = look.ink), maxLines = 3); Button(tr("Try again"), null, Look.Plain) { again() }
+            why != null -> Column(Modifier.fillMaxWidth().height(if (strip) 320.dp else tall).padding(24.dp), Arrangement.spacedBy(12.dp, Alignment.CenterVertically), Alignment.CenterHorizontally) {
+                Txt(why, type.small.copy(color = look.ink), maxLines = 3); Button(tr("Try again"), null, Look.Plain) { unread = false; broken = false; again() }
             }
             file.isNullOrEmpty() -> Box(Modifier.fillMaxWidth().height(tall), Alignment.Center) { Busy() }
             // Shown as wide as its room and longer than one picture may be: read in pieces ([TallPage]), as sharp as it is.
@@ -951,7 +956,7 @@ private fun PagePicture(file: String?, failed: String?, strip: Boolean, modifier
                 // One that moves (an AVIF sequence, a GIF): its pictures in turn, once read, over the first.
                 val moves by produceState<Frames?>(null, file, w) { value = runCatching { pageFrames(file, w) }.getOrNull() }
                 LaunchedEffect(moves) { moves?.pictures?.firstOrNull()?.let { p -> if (p.width > 0 && p.height > 0) raw = p.width.toFloat() / p.height }; if (moves != null) drawn = true }
-                @Composable fun picture(m: Modifier, scale: ContentScale) = moves?.let { f -> Moving(f, m, scale, look.filter) } ?: AsyncImage(request, null, m, contentScale = scale, colorFilter = look.filter, filterQuality = FilterQuality.High, onError = { drawn = true }, onSuccess = { got ->
+                @Composable fun picture(m: Modifier, scale: ContentScale) = moves?.let { f -> Moving(f, m, scale, look.filter) } ?: AsyncImage(request, null, m, contentScale = scale, colorFilter = look.filter, filterQuality = FilterQuality.High, onError = { drawn = true; unread = true }, onSuccess = { got ->
                     drawn = true
                     val size = got.painter.intrinsicSize
                     if (size.width > 0f && size.height > 0f) raw = size.width / size.height

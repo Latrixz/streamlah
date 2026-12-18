@@ -64,3 +64,21 @@ object Proxies : ProxySelector() {
         try { runCatching { o.connectFailed(uri, sa, ioe) } } finally { asking.remove() }
     }
 }
+
+/**
+ * One way at a time for the app's clients. OkHttp 5 otherwise starts the next way while one is still connecting (fast
+ * fallback, 250 ms), and behind an extension's proxy (ByeDPI's) the next way is going straight: on the networks such a
+ * proxy is for, straight connects at once, into the block, and wins the race against the proxy's slower, working way.
+ * The player opens a new connection at every seek, so seeking failed on what played. One at a time, as CloudStream's
+ * OkHttp 4 goes, the proxy is given its turn first, and straight stays what it was: the way out when the proxy fails.
+ * [SeekRoutesTest] holds it so.
+ */
+fun okhttp3.OkHttpClient.Builder.oneWayAtATime(): okhttp3.OkHttpClient.Builder = fastFallback(false)
+
+/**
+ * [found] with its IPv4 addresses first, each kind in the order it came: as Secure DNS's own answers come (SecureDns), where
+ * the system's put IPv6 first on a network that has it. NetMirror's Disney+ Hotstar played on a phone in India with any Secure
+ * DNS and not with the phone's own (AdGuard as Android's Private DNS, so not its filter): over IPv6 its second server answered
+ * the playlist with "File Has been Removed.". IPv6 stays: where IPv4 can't be reached it fails at once and the next is tried.
+ */
+fun fourFirst(found: List<java.net.InetAddress>): List<java.net.InetAddress> = found.sortedBy { it !is java.net.Inet4Address }

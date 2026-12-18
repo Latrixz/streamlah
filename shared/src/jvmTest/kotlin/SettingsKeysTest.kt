@@ -36,6 +36,9 @@ class SettingsKeysTest {
         // Reads a manga's words, as a phone and a Mac do: its translation is in Manga reader.
         override val readsPictures get() = true
         @Composable override fun BackHandler(enabled: Boolean, onBack: () -> Unit) = real.BackHandler(enabled, onBack)
+        /** This device's date, where not the real one ("2026-12-20"). */
+        var day: String? = null
+        override fun today() = day ?: real.today()
     }
 
     private class Setup(val store: Store, val nav: Nav, val real: DesktopPlatform)
@@ -360,6 +363,25 @@ class SettingsKeysTest {
         }
     } }
 
+    /** Snow at Christmas and Christmas touches are found, and open Appearance at them, only from 1 to 25 December: from the 26th their lines aren't there.
+     *  A TV has the touches (its films and days), never the snow. */
+    @Test fun snowFoundOnlyAtChristmas() { for ((name, tvToo) in listOf(tr("Snow at Christmas") to false, tr("Christmas touches") to true)) for ((tv, day) in listOf(false to "2026-12-20", false to "2026-12-26", true to "2026-12-20")) runComposeUiTest {
+        val (w, h) = if (tv) 960.dp to 540.dp else 1280.dp to 800.dp
+        val s = open(tv = tv, window = !tv, w, h) { SettingsScreen(it) }
+        (s.store.platform as P).day = day
+        waitUntil(timeoutMillis = 5000) { focused() != null }
+        runOnIdle { s.nav.settingsFind.setTextAndPlaceCursorAtEnd(name) }; settle()
+        val found = onAllNodes(hasText(name) and hasClickAction() and !hasSetTextAction()).fetchSemanticsNodes()
+        if ((tv && !tvToo) || day != "2026-12-20") { assertTrue(found.isEmpty(), "$name found on ${if (tv) "a TV" else day}"); return@runComposeUiTest }
+        assertTrue(found.isNotEmpty(), "$name not found on ${if (tv) "a TV" else day}")
+        onAllNodes(hasText(name) and hasClickAction() and !hasSetTextAction())[0].performClick()
+        waitUntil(timeoutMillis = 5000) { s.nav.lit == name }; settle()
+        assertEquals(Part.Appearance, s.nav.pane)
+        val line = onAllNodes(hasText(name)).fetchSemanticsNodes().last()
+        assertTrue(line.boundsInRoot.top >= 0f && line.boundsInRoot.bottom <= with(density) { h.toPx() }, "$name not in sight: ${line.boundsInRoot}")
+        shot("settings-found-${if (tv) "tv" else "window"}-$name")
+    } }
+
     /** A subtitle colour (hues, then the chosen one's shades) found by search opens the Player page at it, in sight; on a TV its hues take the focus,
      *  Right is the next hue, Down goes to its shades and Left is a darker one. */
     @Test fun subtitleColoursFound() { for (tv in listOf(true, false)) runComposeUiTest {
@@ -661,11 +683,13 @@ class SettingsKeysTest {
         press(Key.DirectionRight); on("Cloudflare")
         press(Key.Enter); assertEquals(Resolver.Cloudflare, s.store.prefs.dns, "OK on a tile didn't choose it ($tv)")
         press(Key.DirectionDown); on("Quad9")
-        press(Key.DirectionRight); on(tr("Another address"))
+        press(Key.DirectionRight); on("OpenDNS")
+        press(Key.Enter); assertEquals(Resolver.OpenDNS, s.store.prefs.dns, "OK on OpenDNS didn't choose it ($tv)")
+        press(Key.DirectionDown); on(tr("Another address"))
         press(Key.Enter); settle(); assertEquals(Resolver.Custom, s.store.prefs.dns)
         // Its address under the tiles, and Up from the tiles to the test.
         onNodeWithText("https://…/dns-query").assertExists()
-        press(Key.DirectionUp); press(Key.DirectionUp); on(tr("Test connection"))
+        press(Key.DirectionUp); press(Key.DirectionUp); press(Key.DirectionUp); on(tr("Test connection"))
         press(Key.DirectionDown); press(Key.DirectionLeft)
         assertTrue((focused() ?: fail("lost")).boundsInRoot.left >= edge, "Left between tiles went to the list ($tv)")
         repeat(2) { if (onAllNodes(isFocused() and hasText(tr("The system's"), substring = true)).fetchSemanticsNodes().isEmpty()) press(Key.DirectionLeft) }

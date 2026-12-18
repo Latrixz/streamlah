@@ -121,6 +121,10 @@ fun NovelReaderScreen(r: Screen.Novel, nav: Nav) {
         val words = (text?.getOrNull(i) as? Passage.Text)?.text?.trim()?.let { if (it.length > 90) it.take(90).trimEnd() + "…" else it }
         return Bookmark(r.title, chapter.data, chapter.name, chapter.season, chapter.number, page = i, within = ((i + .5f) / count.coerceAtLeast(1)).coerceIn(0f, 1f), words = words)
     }
+    // Words chosen to copy (or bookmark at): the reader's own bar over them.
+    val chosen = remember(chapter.data) { ChosenWords() }
+    OwnWordsBar()
+    var origin by remember { mutableStateOf(androidx.compose.ui.geometry.Offset.Zero) }
     val keptHere = store.space == null && count > 0 && store.bookmarks(r.title).any { it.second.data == chapter.data && it.second.page == (mark?.first ?: 0) }
     // How far down: the passage at the top of the screen, of all of them; the end shown is the whole of it.
     fun place(): Float {
@@ -255,7 +259,7 @@ fun NovelReaderScreen(r: Screen.Novel, nav: Nav) {
     var toBar by remember { mutableIntStateOf(0) }
     LaunchedEffect(toBar) { if (toBar > 0 && shown) barFirst.take() }
     LaunchedEffect(shown) { if (!shown && store.platform.keyed) focus.take() }
-    Box(Modifier.fillMaxSize().background(paper).focusRequester(focus).focusable().onPreviewKeyEvent { k ->
+    Box(Modifier.fillMaxSize().background(paper).origin { origin = it }.focusRequester(focus).focusable().onPreviewKeyEvent { k ->
         // The panel's own keys (its Back closes it).
         if (panel) return@onPreviewKeyEvent false
         // B, on a keyboard: a bookmark at the paragraph at the top, or taken away; from the bars too.
@@ -299,15 +303,14 @@ fun NovelReaderScreen(r: Screen.Novel, nav: Nav) {
                     onAt = { a, c, last -> mark = a to c; bookWithin = if (last) 1f else ((a + c.toFloat() / ((got.getOrNull(a) as? Passage.Text)?.text?.length ?: 1).coerceAtLeast(1)) / count).coerceIn(0f, 1f) },
                     zones = p.bookTapZones, onMove = { if (!panel) shown = false }, onTap = { shown = !shown; if (!shown) panel = false },
                     onBefore = { if (before != null) go(r.index - 1, atEnd = true) }, onNext = { if (next != null) go(r.index + 1) },
-                    onReadFrom = { i -> spot = i to 0; aloud = true; restart++ }, endBlock = ending)
+                    onReadFrom = { i -> spot = i to 0; aloud = true; restart++ }, chosen = chosen, endBlock = ending)
             }
-            else -> LazyColumn(
+            // Held, words are chosen, to copy or keep a bookmark at (their own bar, over them).
+            else -> Choosable(chosen) { LazyColumn(
                 // A colour over the page, as a night light, as chosen.
                 // A tap where the person chose goes a screen up or down, as the arrows do; elsewhere it shows the bars.
-                tint.pointerInput(p.bookTapZones) { detectTapGestures(onLongPress = { o ->
-                    // Held, the paragraph under the finger is kept as a bookmark (or taken away).
-                    list.layoutInfo.visibleItemsInfo.firstOrNull { o.y >= it.offset && o.y < it.offset + it.size && it.index >= 1 && it.index <= count }?.let { markHere(store, nav, here(it.index - 1)) }
-                }) { o -> p.bookTapZones.at(o.x / size.width, o.y / size.height).let { if (it != 0) by(it.toFloat()) else { shown = !shown; if (!shown) panel = false } } } }
+                // Words chosen, a tap lets go of them first.
+                tint.then(chosen.watch).pointerInput(p.bookTapZones) { detectTapGestures { o -> if (!chosen.tapLetsGo()) p.bookTapZones.at(o.x / size.width, o.y / size.height).let { if (it != 0) by(it.toFloat()) else { shown = !shown; if (!shown) panel = false } } } }
                 .scrollBar(list).padding(vertical = p.bookEnds.dp), list, PaddingValues(horizontal = p.bookSidesOf(wide).dp, vertical = 0.dp), horizontalAlignment = Alignment.CenterHorizontally,
             ) {
                 item(key = "top") {
@@ -330,7 +333,7 @@ fun NovelReaderScreen(r: Screen.Novel, nav: Nav) {
                                 sentences(x.text).getOrNull(here.second)?.let { addStyle(SpanStyle(background = Ink.pandan.copy(alpha = .3f)), it.first, it.last + 1) }
                                 word?.let { w -> val a = w.first.coerceIn(0, x.text.length); val b = (w.last + 1).coerceIn(a, x.text.length); if (b > a) addStyle(SpanStyle(background = Ink.pandan.copy(alpha = .7f)), a, b) }
                             }
-                            androidx.compose.foundation.text.BasicText(said, m, if (x.heading) heading else words)
+                            androidx.compose.foundation.text.BasicText(said, m.then(chosen.place(0, i)), if (x.heading) heading else words)
                         }
                         is Passage.Picture -> AsyncImage(x.url, null, m, contentScale = ContentScale.FillWidth)
                     }
@@ -338,8 +341,10 @@ fun NovelReaderScreen(r: Screen.Novel, nav: Nav) {
                 item(key = "end") {
                     Box(Modifier.widthIn(max = p.bookWide.dp).fillMaxWidth().padding(top = 30.dp, bottom = 140.dp).navigationBarsPadding()) { ending() }
                 }
-            }
+            } }
         }
+        // Over words chosen: Copy, Select all, and a bookmark at their paragraph.
+        ChosenBar(chosen, origin, if (count > 0 && store.space == null) { { chosen.passage(if (paged) turns.page() else 0)?.let { markHere(store, nav, here(it)) } } } else null)
         // Reading aloud: its own small bar, over the words or above the others.
         if (voice != null && (aloud || spot != null)) Row(
             Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = if (shown) 84.dp else 22.dp)

@@ -79,6 +79,33 @@ class DesktopDnsTest {
         } finally { site.stop(0) }
     }
 
+    /** Android's: the relay asks the lookup it is given (its secure DNS), where the system's DNS doesn't know the name (a network blocking a sign-in page by it). */
+    @Test fun relayByLookup() {
+        val site = HttpServer.create(InetSocketAddress(InetAddress.getByName("127.0.0.1"), 0), 0).apply {
+            createContext("/") { x -> val b = "page".toByteArray(); x.sendResponseHeaders(200, b.size.toLong()); x.responseBody.use { it.write(b) } }
+            start()
+        }
+        try {
+            DnsRelay.lookup = { host -> if (host == "blocked.streamlah.test") listOf(InetAddress.getByName("127.0.0.1")) else throw java.net.UnknownHostException(host) }
+            val at = DnsRelay.start()
+            // Where it is said to be: as a web view is told.
+            assertEquals("127.0.0.1", at.host)
+            Socket(at.host, at.port).use { s ->
+                s.getOutputStream().write("CONNECT blocked.streamlah.test:${site.address.port} HTTP/1.1\r\n\r\n".toByteArray())
+                val r = s.getInputStream()
+                val head = StringBuilder(); while (!head.endsWith("\r\n\r\n")) head.append(r.read().toChar())
+                assertTrue(head.startsWith("HTTP/1.1 200"), head.toString())
+                s.getOutputStream().write("GET / HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n".toByteArray())
+                assertTrue(r.readBytes().decodeToString().endsWith("page"))
+            }
+            // What the lookup doesn't know: refused, not asked of the system.
+            Socket(at.host, at.port).use { s ->
+                s.getOutputStream().write("CONNECT localhost:${site.address.port} HTTP/1.1\r\n\r\n".toByteArray())
+                assertTrue(s.getInputStream().readBytes().decodeToString().startsWith("HTTP/1.1 502"))
+            }
+        } finally { DnsRelay.lookup = null; site.stop(0) }
+    }
+
     @Test fun playerGoesByIt() {
         val was = Proxying.now to Proxying.relay
         try {

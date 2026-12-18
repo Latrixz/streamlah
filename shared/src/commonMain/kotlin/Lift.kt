@@ -29,7 +29,11 @@ import kotlinx.coroutines.launch
 
 /** A poster held: it lifts out of its row to the middle, over the page gone soft, with what can be done with its title beneath. */
 class Lift(val title: Title, val from: Rect, val open: () -> Unit, val keep: Boolean, val back: FocusRequester, val token: Any,
-    /** On a tracker's list (Library's shelves of one): moved to another of its lists, or off it, from here. */ val tracked: Pair<Tracker, Listed>? = null)
+    /** On a tracker's list (Library's shelves of one): moved to another of its lists, or off it, from here. */ val tracked: Pair<Tracker, Listed>? = null,
+    /** In the Library's posters: Select, choosing this one and then others, to do something with all at once ([LocalPick]). */ val pick: (() -> Unit)? = null)
+
+/** Where posters can be chosen many at once (the Library's): what a held one's Select does with its title. */
+val LocalPick = staticCompositionLocalOf<((Title) -> Unit)?> { null }
 
 /** The poster lifted now, and how far it has come (0 in its row, 1 in the middle). */
 class Lifter {
@@ -89,7 +93,7 @@ fun LiftLayer(l: Lifter, nav: Nav) {
         val tells = t.explored && store.space == null
         val tiles = lift.keep || copies || web != null || cover || finishes || tells
         val tracked = lift.tracked?.takeIf { (_, x) -> x.ref != null }
-        val menuH = 46.dp + (if (tracked != null) 56.dp else 0.dp) + (if (tiles) 10.dp + 96.dp else 0.dp) + 8.dp
+        val menuH = 46.dp + (if (tracked != null) 56.dp else 0.dp) + (if (lift.pick != null) 56.dp else 0.dp) + (if (tiles) 10.dp + 96.dp else 0.dp) + 8.dp
         val tw: Dp = minOf(maxWidth * .56f, 300.dp, (maxHeight - menuH - 120.dp) / ratio).coerceAtLeast(80.dp)
         val th = tw * ratio
         val panelW = maxOf(tw + 40.dp, 260.dp).coerceAtMost(maxWidth - 32.dp)
@@ -133,6 +137,8 @@ fun LiftLayer(l: Lifter, nav: Nav) {
                 Button(detailsWord(t), Icons.info, Look.Primary, Modifier.fillMaxWidth().focusRequester(first)) { close(lift.open) }
                 // Where it is on the tracker's lists: pressed, the lists it can go to and off it.
                 tracked?.let { (tk, x) -> Button(tr("{1} on {2}", x.shelf.label(x.manga), tk.label), Icons.edit, Look.Plain, Modifier.fillMaxWidth()) { close { nav.trackedSheet(store, tk, x) } } }
+                // Chosen, the Library's posters can be chosen with it, to be marked, moved or removed together.
+                lift.pick?.let { p -> Button(tr("Select"), Icons.check, Look.Plain, Modifier.fillMaxWidth()) { close { p() } } }
                 if (tiles) Row(Modifier.fillMaxWidth().background(Ink.panel, RoundedCornerShape(18.dp)).padding(horizontal = 4.dp, vertical = 10.dp).focusGroup(), Arrangement.spacedBy(2.dp), androidx.compose.ui.Alignment.Top) {
                     if (lift.keep) {
                         val saved = store.isSaved(t)

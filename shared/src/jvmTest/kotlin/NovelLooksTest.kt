@@ -82,11 +82,38 @@ class NovelLooksTest {
         assertEquals(1, s.bookmarks().size); onNodeWithContentDescription(tr("Remove bookmark")).assertExists()
         onAllNodes(isRoot()).onFirst().performMouseInput { moveTo(androidx.compose.ui.geometry.Offset(10f, 400f)) }; repeat(5) { Thread.sleep(100); waitForIdle() }
         assertTrue(s.bookmarks().single().second.words.orEmpty().isNotEmpty())
+        // Held, its words are chosen: their bar keeps a bookmark at the paragraph.
         onAllNodesWithText("Paragraph 3.", substring = true).onFirst().performTouchInput { longClick() }; repeat(5) { Thread.sleep(100); waitForIdle() }
+        onNodeWithTag("chosen-bookmark").performClick(); repeat(5) { Thread.sleep(100); waitForIdle() }
+        onNodeWithTag("chosen-bookmark").assertDoesNotExist()
         assertEquals(2, s.bookmarks().size); assertTrue(s.bookmarks().any { it.second.words.orEmpty().startsWith("Paragraph 3.") }, s.bookmarks().toString())
         // Opened again, it is at that paragraph: the bookmark's place in the chapter is that paragraph's.
         val b = s.bookmarks().first { it.second.words.orEmpty().startsWith("Paragraph 3.") }.second
         assertTrue(b.within > 0f && b.within < 1f)
+    } }
+    /** Lims: words held are chosen, with the reader's own bar over them (Copy, Select all, Bookmark), scrolling and page by page; a tap lets go. A phone, in Tamil and Chinese. */
+    @Test fun chooseWords() { for (lang in listOf("ta", "zh")) for (pages in listOf(false, true)) shot("novel-chosen-$lang" + if (pages) "-pages" else "", lang, false, pages = pages) { s ->
+        // The bars away first: a tap in the middle.
+        onNodeWithTag("reader").performTouchInput { click(center) }; repeat(5) { Thread.sleep(100); waitForIdle() }
+        onNodeWithContentDescription(tr("Reader settings")).assertDoesNotExist()
+        val p = onAllNodesWithText("Paragraph 2.", substring = true).fetchSemanticsNodes().first { it.positionInRoot.x >= 0f && it.positionInRoot.x < onNodeWithTag("reader").fetchSemanticsNode().size.width }
+        onRoot().performTouchInput { longClick(p.boundsInRoot.center) }; repeat(5) { Thread.sleep(100); waitForIdle() }
+        for (t in listOf("chosen-copy", "chosen-all", "chosen-bookmark")) onNodeWithTag(t).assertExists()
+        onNodeWithContentDescription(tr("Reader settings")).assertDoesNotExist()
+        // Over the words, inside the window.
+        val bar = onNodeWithTag("chosen-copy").fetchSemanticsNode().boundsInRoot
+        assertTrue(bar.bottom <= p.boundsInRoot.bottom && bar.left >= 0f, "$bar ${p.boundsInRoot}")
+        if (System.getenv("LOOKS") != null) File(System.getenv("LOOKS")).also { it.mkdirs() }.resolve("novel-chosen-$lang${if (pages) "-pages" else ""}-bar.png").writeBytes(org.jetbrains.skia.Image.makeFromBitmap(onAllNodes(isRoot()).onFirst().captureToImage().asSkiaBitmap()).encodeToData()!!.bytes)
+        onNodeWithTag("chosen-copy").performClick(); repeat(5) { Thread.sleep(100); waitForIdle() }
+        onNodeWithTag("chosen-copy").assertDoesNotExist()
+        assertEquals(tr("Copied"), s.notice)
+        // Held again, then a tap elsewhere: let go, the page not turned nor the bars shown.
+        onRoot().performTouchInput { longClick(p.boundsInRoot.center) }; repeat(5) { Thread.sleep(100); waitForIdle() }
+        onNodeWithTag("chosen-copy").assertExists()
+        onNodeWithTag("reader").performTouchInput { click(androidx.compose.ui.geometry.Offset(width * .5f, height * .5f)) }; repeat(5) { Thread.sleep(100); waitForIdle() }
+        onNodeWithTag("chosen-copy").assertDoesNotExist()
+        onNodeWithContentDescription(tr("Reader settings")).assertDoesNotExist()
+        if (pages) assertEquals(listOf(1), pageSaid())
     } }
     /** Read aloud from a paragraph tapped: its sentence and word lit, its own small bar. */
     @Test fun aloud() = shot("novel-aloud", "en", true) {
@@ -230,6 +257,13 @@ class NovelLooksTest {
         onRoot().performTouchInput { click(p.boundsInRoot.center) }; settle()
         assertTrue(Quiet.heard.last().startsWith(said), Quiet.heard.toString() + " " + said)
         assertEquals(listOf(2), pageSaid())
+    }
+    /** Lims's smoother turn: a page held mid-turn is curled over along a slanted fold, its words faint through the back, not tilted flat. */
+    @Test fun pagesCurl() = shot("novel-curl", "en", false, pages = true, light = false) {
+        onNodeWithTag("reader").performTouchInput { down(androidx.compose.ui.geometry.Offset(width * .92f, height * .5f)); repeat(9) { moveBy(androidx.compose.ui.geometry.Offset(-width * .05f, 0f)) } }
+        settle()
+        // Held mid-way: the page beneath has come into the window, the one leaving still over it.
+        assertTrue(pageSaid().contains(2), pageSaid().toString())
     }
     /** A wide window: two pages side by side, as a book lies open. */
     @Test fun pagesWide() = shot("novel-pages-wide", "en", true, pages = true) {

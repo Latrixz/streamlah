@@ -22,7 +22,17 @@ val Title.forReading get() = type == MangaParts.KIND || type == NovelParts.KIND
     val at: Long = 0, val newAt: Long = 0,
     /** Its source says it is finished. */
     val ended: Boolean = false,
+    /** Not asked here yet, but brought from a Mihon backup, whose chapters went up to this number: those after it are new. */
+    val upTo: Float? = null,
+    /** When its newest chapter was put up, as its source says (ms); 0 where it says of none. */
+    val latest: Long = 0,
 )
+
+/** A chapter's date as a source gives it, in ms (Mihon's and Mangayomi's are, some are in seconds); none where it is 0 or isn't a number. */
+fun uploadedAt(s: String?): Long? {
+    val n = s?.trim()?.toDoubleOrNull()?.toLong()?.takeIf { it > 0 } ?: return null
+    return if (n < 100_000_000_000L) n * 1000 else n
+}
 
 /** A chapter the library's update found that wasn't there before: of the title [key], found [at]. */
 @Serializable data class NewChapter(val key: String, val id: String, val name: String? = null, val season: Int? = null, val number: Int? = null, val data: String, val at: Long) {
@@ -44,14 +54,24 @@ val Title.forReading get() = type == MangaParts.KIND || type == NovelParts.KIND
 
 /**
  * [d] against how its title was found before ([was]): how it is now, and its chapters that weren't there. None are new the
- * first time it is asked, nor where none of the ones before are left (a source that renamed them all).
+ * first time it is asked, nor where none of the ones before are left (a source that renamed them all); but brought from a
+ * Mihon backup ([Shelved.upTo]), those numbered after the last it had are, as Mihon would have found them.
  */
 fun shelvedAfter(was: Shelved?, d: Details, now: Long): Pair<Shelved, List<Episode>> {
     val chapters = d.episodes.distinctBy { it.id }
     val before = was?.ids.orEmpty().toHashSet()
-    val fresh = if (before.isEmpty()) emptyList() else chapters.filter { it.id !in before }.takeIf { it.size < chapters.size }.orEmpty()
-    return Shelved(chapters.map { it.id }, now, if (fresh.isNotEmpty()) now else was?.newAt ?: 0, d.ended) to fresh
+    val upTo = was?.upTo
+    // One had before under the id it had then ([Episode.formerId]) isn't new.
+    val fresh = (if (before.isEmpty()) { if (upTo == null) emptyList() else chapters.filter { (it.number ?: return@filter false) > upTo } }
+        else chapters.filter { it.id !in before && it.formerId?.let { f -> f in before } != true })
+        .takeIf { it.size < chapters.size }.orEmpty()
+    // A date more than a day ahead is a source's mistake, which would put it above all the rest.
+    val latest = chapters.mapNotNull { e -> e.date?.takeIf { it <= now + 86_400_000L } }.maxOrNull() ?: 0
+    return Shelved(chapters.map { it.id }, now, if (fresh.isNotEmpty()) now else was?.newAt ?: 0, d.ended, latest = latest) to fresh
 }
+
+/** What Latest chapter goes by: when its newest chapter was put up, else, where its source dates none, when new ones were last found. */
+val Shelved.latestAt get() = latest.takeIf { it > 0 } ?: newAt
 
 /** Of [s]'s chapters, those not read to the end ([marks] by chapter id). 0 where it hasn't been asked. */
 fun unreadOf(s: Shelved?, marks: Map<String, Float>): Int = s?.ids?.count { marks[it] != 1f } ?: 0
@@ -75,7 +95,7 @@ enum class LibraryOnly(val word: String) { Unread("Unread"), Downloaded("Downloa
 /**
  * [list] (newest saved first) narrowed to [only] and put in [sort]'s order. [unread] counts a title's chapters not read,
  * [downloaded] says whether any of it is kept here, [started] whether any of it was read or watched, [lastAt] when it last was,
- * [newAt] when its source last had a new chapter.
+ * [newAt] when its source last had a new chapter: when that was put up, as Mihon's Latest chapter goes, else when it was found.
  */
 fun arrangeLibrary(list: List<Title>, sort: LibrarySort, only: Set<LibraryOnly>, unread: (Title) -> Int, downloaded: (Title) -> Boolean,
                    started: (Title) -> Boolean, lastAt: (Title) -> Long, newAt: (Title) -> Long): List<Title> {

@@ -7,6 +7,8 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.geometry.isSpecified
 import androidx.compose.ui.graphics.painter.BitmapPainter
 import androidx.compose.ui.graphics.toComposeImageBitmap
@@ -155,6 +157,26 @@ fun main(args: Array<String>) {
     val picture = javax.imageio.ImageIO.read(Store::class.java.getResourceAsStream("/icon.png"))
     val sized = File(dir, "window")
     val last = runCatching { sized.readText().split("x").map { it.toFloat() } }.getOrNull()?.takeIf { it.size == 2 && it.all { v -> v in 500f..6000f } }
+    // What stopped the window, shown in the app's own page (Fault.kt); [round] makes the window anew, back at the start.
+    val fault = androidx.compose.runtime.mutableStateOf<Fault?>(null)
+    val round = androidx.compose.runtime.mutableIntStateOf(0)
+    val about = "StreamLah $APP_VERSION · ${System.getProperty("os.name")} ${System.getProperty("os.version")} · ${System.getProperty("os.arch")} · Java ${System.getProperty("java.version")}"
+    var steadySince = System.currentTimeMillis()
+    val replaced = java.util.Collections.newSetFromMap(java.util.WeakHashMap<java.awt.Window, Boolean>())
+    val steady = SteadyWindows { w, e ->
+        // The window put aside already: what it says as it goes is only noted.
+        if (w in replaced) { System.err.println("After it stopped: ${e.stackTraceToString().take(2000)}"); return@SteadyWindows }
+        // The page of it failed as well.
+        check(fault.value == null)
+        System.err.println("The window stopped: ${e.stackTraceToString().take(8000)}")
+        val kind = faultKind(e); val report = faultReport(e, about); val now = System.currentTimeMillis()
+        // Once in a while, a page that failed as it was drawn: the window anew, at the start, and a word of it. Again soon after
+        // (or just after starting), it isn't one page: the page that says so.
+        if (kind == FaultKind.Wrong && now - steadySince > 30_000) {
+            steadySince = now; replaced.add(w); round.intValue++
+            scope.launch { delay(1500); tellRecovered(store, report) }
+        } else { replaced.add(w); fault.value = Fault(kind, report) }
+    }
     application {
         val window = rememberWindowState(width = (last?.get(0) ?: 1240f).dp, height = (last?.get(1) ?: 780f).dp)
         // Out of the full screen it goes back to what it was: filling the screen, or a window.
@@ -169,7 +191,21 @@ fun main(args: Array<String>) {
         LaunchedEffect(window) { snapshotFlow { window.size to window.placement }.collectLatest { (s, p) -> delay(800); if (p == WindowPlacement.Floating && s.width.value > 0 && !platform.full && !store.prefs.fullScreen && !platform.floating) withContext(Dispatchers.IO) { runCatching { dir.mkdirs(); sized.writeText("${s.width.value}x${s.height.value}") } } } }
         // A layer of Compose's own (a tooltip's) found already gone as the mouse moves ("RootNodeOwner is already disposed", Compose's
         // fault) is noted and passed over: Compose's own way put up an error box and closed the window.
-        @OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class) CompositionLocalProvider(LocalWindowExceptionHandlerFactory provides SteadyWindows) {
+        @OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class) CompositionLocalProvider(LocalWindowExceptionHandlerFactory provides steady) {
+        val stopped = fault.value
+        if (stopped != null) Window({ kotlin.system.exitProcess(0) }, window, title = "StreamLah", icon = icon) {
+            val w = this.window
+            LaunchedEffect(Unit) {
+                w.minimumSize = java.awt.Dimension(420, 560); w.background = java.awt.Color(0x0B, 0x0C, 0x0F)
+                // As the app's own window: the page up under the Mac's buttons, no light bar above it.
+                if (mac) { w.rootPane.putClientProperty("apple.awt.fullWindowContent", true); w.rootPane.putClientProperty("apple.awt.transparentTitleBar", true); w.rootPane.putClientProperty("apple.awt.windowTitleVisible", false) }
+                darkTitle(w); w.toFront()
+            }
+            platform.window = w
+            val d = LocalDensity.current
+            val k = minOf(window.size.width.value / 1080f, window.size.height.value / 680f).takeIf { it.isFinite() }?.coerceIn(1f, 1.7f) ?: 1f
+            CompositionLocalProvider(LocalDensity provides Density(d.density * k, d.fontScale)) { FaultScreen(store, stopped, restart = { restart(dir) }, close = { kotlin.system.exitProcess(0) }) }
+        } else androidx.compose.runtime.key(round.intValue) {
         Window({ if (mac) { platform.shownNow()?.pause(); showing.value = false } else exitApplication() }, window, visible = showing.value, title = "StreamLah", icon = icon, onPreviewKeyEvent = { e ->
             if (e.type == KeyEventType.KeyDown && e.key in setOf(Key.DirectionUp, Key.DirectionDown, Key.DirectionLeft, Key.DirectionRight, Key.Tab)) platform.keyed = true
             false
@@ -229,6 +265,13 @@ fun main(args: Array<String>) {
                 onDispose { java.awt.Toolkit.getDefaultToolkit().removeAWTEventListener(back) }
             }
             platform.window = w
+            // STREAMLAH_FAULT=wrong, updated or page: the first window stops on purpose a few seconds in (page: once it has been
+            // steady a while, so it is made anew), to see what follows. Not passed on to the app restarted.
+            System.getenv("STREAMLAH_FAULT")?.takeIf { round.intValue == 0 }?.let { how ->
+                var stop by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(false) }
+                LaunchedEffect(Unit) { delay(if (how == "page") 35_000 else 4000); stop = true }
+                if (stop) { if (how == "updated") throw NoClassDefFoundError("com/streamlah/ChristmasKt\$FairyLights\$1\$1") else error("STREAMLAH_FAULT: stopped on purpose") }
+            }
             // Picture in picture: the window itself, small and over the others in a corner, then back as it was.
             val was = remember { arrayOfNulls<Any>(3) }
             LaunchedEffect(platform.floating) {
@@ -301,17 +344,38 @@ fun main(args: Array<String>) {
                     }) { Box(Modifier.fillMaxSize()) }
                 }
             }
-        } }
+        } } }
     }
 }
 
-/** Compose's error box for what can't be passed over; a layer of its own already disposed, only into the log. */
+/**
+ * StreamLah started again, as it was started (the Mac's app through `open`, so it is the app; an AppImage by its own file, as
+ * where it runs from goes with it), then this one goes. Windows' and Linux's second start would hand itself to this one, still
+ * here: its note of where it listens goes first.
+ */
+private fun restart(dir: File): Nothing {
+    runCatching {
+        File(dir, "open").delete()
+        val me = ProcessHandle.current().info(); val cmd = me.command().orElse(null)
+        val line = when {
+            System.getenv("APPIMAGE") != null -> listOf(System.getenv("APPIMAGE"))
+            cmd != null && ".app/Contents/MacOS/" in cmd -> listOf("open", "-n", cmd.substringBefore(".app/Contents/MacOS/") + ".app")
+            cmd != null -> listOf(cmd) + me.arguments().orElse(emptyArray())
+            else -> null
+        }
+        if (line != null) ProcessBuilder(line).also { it.environment().remove("STREAMLAH_FAULT") }.redirectOutput(ProcessBuilder.Redirect.DISCARD).redirectError(ProcessBuilder.Redirect.DISCARD).start()
+    }
+    kotlin.system.exitProcess(0)
+}
+
+/** What stops a window goes to StreamLah's own page of it ([Fault]); a layer of Compose's own already disposed, only into the log. */
 @OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class)
-private object SteadyWindows : WindowExceptionHandlerFactory {
+private class SteadyWindows(private val stopped: (java.awt.Window, Throwable) -> Unit) : WindowExceptionHandlerFactory {
     override fun exceptionHandler(window: java.awt.Window): WindowExceptionHandler = object : WindowExceptionHandler {
         override fun onException(throwable: Throwable) {
             if (passable(throwable)) System.err.println("Passed over: ${throwable.stackTraceToString().take(4000)}")
-            else DefaultWindowExceptionHandlerFactory.exceptionHandler(window).onException(throwable)
+            // StreamLah's own page of it; should that fail as well, Compose's box after all.
+            else runCatching { stopped(window, throwable) }.onFailure { DefaultWindowExceptionHandlerFactory.exceptionHandler(window).onException(throwable) }
         }
     }
 }

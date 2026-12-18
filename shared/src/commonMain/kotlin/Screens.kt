@@ -142,6 +142,8 @@ fun HomeScreen(nav: Nav) {
     // Rows below the banner light the room with the card in focus.
     // Lighter graphics (a TV's own): the picture behind the page stays the banner's, not turning to each poster reached.
     val onFocus = remember(store.light, spot) { { t: Title -> if (spot || !nav.stage && !store.light) nav.lead = t } }
+    // Christmas, 1 to 25 December: the films behind the row and the days (fetched once a run; nothing without a TMDB key).
+    LaunchedEffect(store.christmasNow) { if (store.christmasNow) store.explore.loadChristmas() }
     var homeTop by androidx.compose.runtime.saveable.rememberSaveable { mutableIntStateOf(nav.homeTop) }
     LaunchedEffect(nav.homeTop) { if (homeTop != nav.homeTop) { homeTop = nav.homeTop; list.scrollToItem(0) } }
     if (store.platform.keys) LaunchedEffect(rows.isNotEmpty(), store.current?.id) { if (rows.isNotEmpty()) { if (nav.opened == null || !back.take()) first.take() } }
@@ -161,10 +163,12 @@ fun HomeScreen(nav: Nav) {
             if (store.platform.keys) Refresh(Modifier.size(44.dp).background(Ink.raised, round))
             Box(Modifier.pressable(22.dp) { toParty() }.size(44.dp).background(if (party) Ink.pandan else Ink.raised, round), Alignment.Center) { Icon(Icons.people, 20.dp, if (party) Ink.on else Ink.ivory) }
             SpaceButton(nav, Modifier.size(44.dp).background(Ink.raised, round))
+            ChristmasChip(nav, small = false)
         } else {
             // A phone: the source as a pill that says which it is, and the party and the profile together in one.
             Box(Modifier.weight(1f)) { SourcePill(nav, if (shown.isEmpty()) Modifier.focusRequester(first) else Modifier, glass = true) }
             Row(Modifier.glassy(round).padding(3.dp), Arrangement.spacedBy(2.dp), Alignment.CenterVertically) {
+                ChristmasChip(nav, small = true)
                 if (store.platform.keys) Refresh(Modifier.size(38.dp))
                 SpaceButton(nav, Modifier.size(38.dp))
                 Box(Modifier.pressable(19.dp) { toParty() }.size(38.dp).background(if (party) Ink.pandan else Color.Transparent, CircleShape), Alignment.Center) {
@@ -172,7 +176,9 @@ fun HomeScreen(nav: Nav) {
                 }
                 Box(Modifier.padding(horizontal = 4.dp).size(1.dp, 20.dp).background(Ink.ivory.copy(alpha = .22f)))
                 // A phone has no rail to carry the picture.
-                Box { Box(Modifier.avatarSpot(nav.flight, false).pressable(19.dp) { nav.openProfile(store) }) { Avatar(store.profile, 38.dp, moving = store.cornerMoves) }; RequestDot(Modifier.align(Alignment.TopEnd)) }
+                Box { Box(Modifier.avatarSpot(nav.flight, false).pressable(19.dp) { nav.openProfile(store) }) { Avatar(store.profile, 38.dp, moving = store.cornerMoves) }
+                    if (store.christmasDressed) SantaHat(38.dp, Modifier.align(Alignment.TopStart).offset((-7).dp, (-8).dp))
+                    RequestDot(Modifier.align(Alignment.TopEnd)) }
             }
         }
     }
@@ -219,6 +225,17 @@ fun HomeScreen(nav: Nav) {
             }
         }
     }
+    // Christmas films, 1 to 25 December, after Keep watching (at the end where that is hidden): TMDB's, with the whole on its own page.
+    var christmased = false
+    fun HomeRows.christmasRow() {
+        val l = store.explore.christmasTitles
+        if (christmased || !store.christmasNow || l.size < 4) return
+        christmased = true
+        item(key = " christmas", contentType = 17) {
+            val name = tr("Christmas films")
+            Box(Modifier.kept()) { TitleRow(name, l.take(20), cardW, edge, onFocus, null, null, nav.opened to back, onAll = { nav.push(christmasPage(store)) }) { t -> nav.opened = name + t.key; open(t) } }
+        }
+    }
     // Just out's cards wear the episode (New · E1–8) and say when it came out; Coming's wear the day it is due and say which.
     fun HomeRows.freshRow(key: String, name: String, all: List<Fresh>, due: Boolean) {
         if (all.isNotEmpty()) item(key = key, contentType = 14) {
@@ -263,7 +280,12 @@ fun HomeScreen(nav: Nav) {
         item(key = row.name, contentType = 0) {
             val pager = store.pages(row)
             Box(Modifier.kept()) { TitleRow(row.name, pager?.items ?: row.items, cardW, edge, onFocus, if (lead) starts[2] else null, null, nav.opened to back, pager,
-                onAll = if (pager == null) null else ({ nav.push(Screen.Listing(row.name, store.current?.name.orEmpty(), pager)) }),
+                onAll = if (pager == null) null else ({
+                    // A website's list with filters: its category, the site's filters with it.
+                    val src = store.current
+                    val c = src?.takeIf { it.server != null }?.let { s -> store.categories[s.id]?.firstOrNull { it.name == row.name } }
+                    if (src != null && c != null) nav.push(Screen.InCategory(src, c)) else nav.push(Screen.Listing(row.name, src?.name.orEmpty(), pager))
+                }),
             ) { t -> nav.opened = row.name + t.key; open(t) } }
         }
     }
@@ -275,11 +297,12 @@ fun HomeScreen(nav: Nav) {
         val theirs = store.friendLines()
         for (l in store.prefs.homeLines(store.current?.id, rows.map { it.name }, theirs)) if (!store.prefs.hidden(store.current?.id, l, theirs)) when (l) {
             is HomeLine.Friend -> friendRow(l.row)
-            is HomeLine.Part -> when (l.part) { HomePart.Friends -> friendsNow(); HomePart.Live -> liveRow(); HomePart.Watching -> watchingRow(); HomePart.Categories -> categoryRows(); HomePart.Rows, HomePart.Banner -> {}
+            is HomeLine.Part -> when (l.part) { HomePart.Friends -> friendsNow(); HomePart.Live -> liveRow(); HomePart.Watching -> { watchingRow(); christmasRow() }; HomePart.Categories -> categoryRows(); HomePart.Rows, HomePart.Banner -> {}
                 HomePart.JustOut -> freshRow(" just out", tr("Just out for you"), out, false); HomePart.Coming -> freshRow(" coming", tr("Coming this week"), coming, true)
                 HomePart.ForYou -> forYouRow(); HomePart.Because -> becauseRows() }
             is HomeLine.Of -> byName[l.name]?.let { sourceRow(it, leadRow); leadRow = false }
         }
+        christmasRow()
         if (rows.isEmpty()) {
             if (store.homeError != null) item(key = "error") {
                 Column(Modifier.fillMaxWidth().padding(edge, 60.dp), horizontalAlignment = Alignment.CenterHorizontally) {
@@ -292,8 +315,9 @@ fun HomeScreen(nav: Nav) {
             }
         }
     }
-    if (spot) SpotlightHome(nav, SpotLines().apply { lines() }.all, (today.map { it.title } + featured(rows)).firstOrNull() ?: watching.firstOrNull()?.first?.title ?: rows.firstOrNull()?.items?.firstOrNull(),
-        edge, first, buttons, { t -> watching.firstOrNull { it.first.title.key == t.key }?.let { (p, from) -> { nav.playWatched(store, p, from) } } }, open) else
+    if (spot) Box { SpotlightHome(nav, SpotLines().apply { lines() }.all, (today.map { it.title } + featured(rows)).firstOrNull() ?: watching.firstOrNull()?.first?.title ?: rows.firstOrNull()?.items?.firstOrNull(),
+        edge, first, buttons, { t -> watching.firstOrNull { it.first.title.key == t.key }?.let { (p, from) -> { nav.playWatched(store, p, from) } } }, open)
+        if (store.christmasDressed) FairyLights(Modifier.align(Alignment.TopCenter).statusBarsPadding()) } else
     Box { Margins(60.dp, 64.dp) { LazyColumn(Modifier.fillMaxSize().then(pulls).scrollBar(list), list, contentPadding = PaddingValues(bottom = 110.dp)) {
         item(key = "banner", contentType = 1) {
             Column {
@@ -307,6 +331,7 @@ fun HomeScreen(nav: Nav) {
         }
         ListRows(this).lines()
     } }
+    if (store.christmasDressed) FairyLights(Modifier.align(Alignment.TopCenter).statusBarsPadding())
     if (!wide) HeadBar(list, edge, content = buttons)
     pullMark() }
 }
@@ -330,7 +355,7 @@ private fun Welcome(nav: Nav) {
             else drawRect(Brush.verticalGradient(0f to Ink.base.copy(alpha = .45f), .16f to Color.Transparent, .28f to Ink.base.copy(alpha = .15f), .44f to Ink.base.copy(alpha = .72f), .55f to Ink.base))
         })
         Column(if (wide) Modifier.align(Alignment.CenterStart).padding(start = 48.dp).widthIn(max = 460.dp) else Modifier.align(Alignment.BottomStart).navigationBarsPadding().padding(start = 24.dp, end = 24.dp, bottom = 120.dp)) {
-            Logo(30.dp, Modifier.padding(bottom = 26.dp))
+            Row(verticalAlignment = Alignment.Top) { Logo(30.dp, Modifier.padding(bottom = 26.dp)); if (store.christmasDressed) Holly(20.dp, Modifier.padding(start = 6.dp).offset(y = (-6).dp)) }
             Txt(if (store.platform.hour in 5..16) tr("What are you\nwatching today?") else tr("What are you\nwatching tonight?"), type.hero, maxLines = 3)
             Txt(tr("Add extensions to fill this screen."), type.body, Modifier.padding(top = 14.dp, bottom = 24.dp), 2)
             FlowRow(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -360,7 +385,7 @@ private fun SpaceWelcome(nav: Nav) {
             // What to do, in order, each a way to do it: a remote goes down them.
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 var n = 0
-                StepLine(++n, tr("Add NSFW extensions"), Icons.plus, Modifier.focusRequester(first), main = true) { nav.push(Screen.Extensions().also { it.find.adultOnly = true }) }
+                StepLine(++n, tr("Add NSFW extensions"), Icons.plus, Modifier.focusRequester(first), main = true) { nav.push(Screen.Extensions()) }
                 if (store.outsideExtensions.isNotEmpty()) StepLine(++n, tr("Or move yours in from your profile"), Icons.puzzle) { nav.push(Screen.Setting(Part.Space)) }
                 StepLine(++n, tr("Lock it when you're done"), Icons.lock) { leaveSpace(store, nav) }
             }
@@ -654,7 +679,7 @@ fun DetailsScreen(screen: Screen.DetailsOf, nav: Nav) {
                     d?.plot?.let { var all by remember { mutableStateOf(false) }; Txt(remember(it) { story(it) }, type.body.copy(color = Ink.ivory.copy(alpha = .8f)), Modifier.padding(top = 18.dp).widthIn(max = 620.dp).then(if (store.platform.isTv) Modifier else Modifier.pointerInput(Unit) { detectTapGestures { all = !all } }), if (all) 60 else if (wide) 5 else 4) }
                     // Its kinds as pills.
                     if (!d?.tags.isNullOrEmpty()) FlowRow(Modifier.padding(top = 14.dp).widthIn(max = 620.dp), Arrangement.spacedBy(8.dp), Arrangement.spacedBy(8.dp)) {
-                        for (g in d.tags.take(6)) Box(Modifier.background(Ink.ivory.copy(alpha = .08f), RoundedCornerShape(14.dp)).padding(horizontal = 12.dp, vertical = 5.dp)) { Txt(g, type.small.copy(color = Ink.ivory.copy(alpha = .85f), fontWeight = FontWeight.SemiBold)) }
+                        for (g in saidAll(d.tags.take(6))) Box(Modifier.background(Ink.ivory.copy(alpha = .08f), RoundedCornerShape(14.dp)).padding(horizontal = 12.dp, vertical = 5.dp)) { Txt(g, type.small.copy(color = Ink.ivory.copy(alpha = .85f), fontWeight = FontWeight.SemiBold)) }
                     }
                 }
             }

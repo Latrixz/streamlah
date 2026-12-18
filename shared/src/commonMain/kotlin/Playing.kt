@@ -121,6 +121,8 @@ data class Prefs(
     val hints: Boolean = true,
     /** Where none of a source's own plays, the other sources are searched for the title. */
     val elsewhere: Boolean = true,
+    /** Where a source finds no streams, the title's own page on its site is opened out of sight and its video caught ([catchVideos]). */
+    val lookOnPage: Boolean = true,
     /** Seconds a stream that has sent nothing is given before the next is tried; 0 is as it needs ([giveUp]). */
     val streamWait: Int = 0,
     /** An episode plays again with the link it last played with, while it is younger than [reuseHours]; new ones are found where it no longer plays. */
@@ -226,6 +228,16 @@ data class Prefs(
     val themes: List<OwnTheme> = emptyList(),
     /** Light by day (7 in the morning to 7 at night), and the theme chosen, or Dark, at night. */
     val timed: Boolean = false,
+    /** A few faint snowflakes drifting down over the pages from 1 to 25 December ([Snow]): never over a video or a reader, nor with light graphics, nor on a TV. */
+    val snow: Boolean = true,
+    /** The other Christmas touches, 1 to 25 December ([christmasNow]): the hat, holly, fairy lights and snow on the tabs (never on a TV), the Christmas films and the days to the 25th. */
+    val christmas: Boolean = true,
+    /** The theme and colour to go back to on the 26th, where a look of the season was taken ([christmasLooks]). */
+    val roomBack: Room? = null, val accentBack: Accent? = null,
+    /** The looks of the season have been offered on Home, once ([ChristmasCards]); they stay in Appearance. */
+    val christmasOffered: Boolean = false,
+    /** The year whose Merry Christmas was said on the 25th, so it is said once. */
+    val greetedYear: Int = 0,
     /** A press clicks on a television and buzzes lightly on a phone. */
     val feel: Boolean = false,
     /** Home: the banner big or low; rows and cards closer together; an episode's picture and name hidden until it is watched. */
@@ -273,7 +285,8 @@ data class Prefs(
     val sayLabels: Boolean = true,
     /** Explore's tab ([exploring]): anime, manga where [exploreManga], light novels where [exploreNovels], short dramas where [exploreShorts], else films and shows. */
     val exploreAnime: Boolean = false, val exploreManga: Boolean = false, val exploreNovels: Boolean = false, val exploreShorts: Boolean = false, val exploreLanguage: String? = null, val exploreCountry: String? = null,
-    /** What Explore shows of films and shows: "explore" TMDB's catalog; anything else ("", "nuvio", an old "addons") the Nuvio collection where there is one (one comes built in), TMDB's where not. */ val exploreFrom: String = "",
+    /** What Explore shows, of those this device has: "explore" TMDB's catalog, "addons" the Stremio add-ons' catalogs; anything else ("", "nuvio") the Nuvio collection where there is one (one comes built in), TMDB's where not. */ val exploreFrom: String = "",
+    /** The switch at the top of Explore (Nuvio | Add-ons | Explore), to flip between them there; off to begin with, the choice made in Settings. */ val exploreSwitch: Boolean = false,
     /** Swipe (Shorts): titles from the one source Home shows only, not every Shorts source mixed together (as it is unless chosen). Was swipeAll, off then: renamed so every Shorts source became what it does at first. */ val swipeOne: Boolean = false,
     /** A party's messages cross the video: 0, 1, 2 for small to large, and slow to fast. */
     val bullets: Boolean = true, val bulletSize: Int = 1, val bulletSpeed: Int = 1,
@@ -496,8 +509,12 @@ enum class Room(val word: String, val base: Long, val raised: Long, val line: Lo
     /** Frosted: cards and rows let the colours of the ground through. */
     Glass("Glass", 0xFF0B0D1A, 0x1CFFFFFF, 0x38FFFFFF, 0xFFF5F6FA, 0xFFB3B6C6, panel = 0xFF1A1D30, glass = true),
     /** The person's own ([Prefs.theme]); these colours only where it has none. Not among the tiles. */
-    Custom("Your own", 0xFF0B0C0F, 0xFF17191E, 0xFF2A2D34);
+    Custom("Your own", 0xFF0B0C0F, 0xFF17191E, 0xFF2A2D34),
+    /** Christmas's own ([christmasLooks]), after Custom so look codes keep their places: among the tiles only in the season, and left on the 26th ([endChristmasLook]). */
+    Pine("Pine", 0xFF071410, 0xFF102219, 0xFF22382D), Cranberry("Cranberry", 0xFF160A0D, 0xFF261318, 0xFF3F2229);
     fun resolved(dark: Boolean) = if (this == System) (if (dark) Ink else Light) else this
+    /** Christmas's own: shown and kept only in the season. */
+    val seasonal get() = this == Pine || this == Cranberry
     val label get() = tr(word)
 }
 /** The themes shown as tiles: all but the person's own. */

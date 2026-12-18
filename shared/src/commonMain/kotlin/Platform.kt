@@ -124,6 +124,8 @@ interface Platform {
     val floating: Boolean get() = false
     /** The small window goes on with the app itself out of sight. */
     val playsUnseen: Boolean get() = false
+    /** The system's page for choosing a file or picture is open over the app (Android): the app left for it isn't the app left. */
+    val choosing: Boolean get() = false
     /** What the small window needs to know, while a video is up; null when none is. */
     fun floats(f: Floats?) {}
     /** In another player; false when there is none. */
@@ -156,6 +158,15 @@ interface Platform {
     fun aidokuWorld(keep: (Map<String, String>) -> Unit): AidokuWorld? = null
     /** Aidoku's sources run here (their WebAssembly runtime wants Android 8.1 or newer). */
     val runsAidoku: Boolean get() = false
+    /** HTML taken apart, as this device does it (Jsoup, Ksoup): what a website's pages are read with. Null where it can't. */
+    val dom: AidokuDom? get() = null
+    /**
+     * A page out of sight where a website's video is looked for ([catchVideos]): [script] put into it and each of its frames as
+     * they begin, its videos playing without a press, what it asks for told to its [WebPage.onAsk]. Null where there is no browser.
+     */
+    suspend fun hiddenPage(script: String): WebPage? = null
+    /** A website shown to the person in StreamLah's own page ([SiteBrowser]); null where there is no browser to show one in. */
+    suspend fun siteView(url: String, popups: Boolean): SiteView? = null
     /** A Yorin extension's page run hidden ([runPage]): its WebViewResult; null where there is no browser. */
     suspend fun runPage(o: kotlinx.serialization.json.JsonObject): kotlinx.serialization.json.JsonObject? = null
     /** It has a browser of its own to show a site's page in ([visit]), as where one signs in. */

@@ -64,6 +64,9 @@ class ExploreTest {
         assertEquals(",isAdult:false,format:ONE_SHOT", aniLimit(Seek(format = "ONE_SHOT"), Exploring.Manga))
         assertEquals(",isAdult:false,format:NOVEL", aniLimit(Seek(format = "MANGA"), Exploring.Novels))
         assertEquals(",isAdult:true,genre:\"Hentai\"", aniLimit(Seek(genre = HENTAI), Exploring.Anime))
+        // Inside a private space: titles for adults alone, whatever genre narrows them.
+        assertEquals(",isAdult:true", aniLimit(Seek(), Exploring.Anime, adult = true))
+        assertEquals(",isAdult:true,format_not:NOVEL,genre:\"Romance\"", aniLimit(Seek(genre = "Romance"), Exploring.Manga, adult = true))
         assertFalse(HENTAI in aniGenres(false)); assertTrue(HENTAI in aniGenres(true)); assertTrue("Ecchi" in aniGenres(false))
         // Hentai goes with what is for adults turned off; a film's topic, format and season aren't an anime's.
         val chosen = Seek(genre = HENTAI, topic = "Isekai", format = "OVA", season = "FALL")

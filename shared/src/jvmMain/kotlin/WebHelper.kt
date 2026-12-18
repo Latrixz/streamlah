@@ -67,6 +67,7 @@ internal class WebHelper(private val scope: CoroutineScope, private val data: Fi
             return
         }
         scope.launch {
+            o["stop"]?.jsonPrimitive?.contentOrNull?.let { k -> p.onStop?.invoke(k, o["host"]?.jsonPrimitive?.contentOrNull.orEmpty()) }
             o["ask"]?.jsonPrimitive?.contentOrNull?.let { p.onAsk?.invoke(it, o["m"]?.jsonPrimitive?.contentOrNull ?: "GET") }
             o["go"]?.jsonPrimitive?.contentOrNull?.let { p.onGo?.invoke(it) }
             if ("shut" in o) p.onShut?.invoke()
@@ -75,12 +76,16 @@ internal class WebHelper(private val scope: CoroutineScope, private val data: Fi
     private fun say(f: JsonObjectBuilder.() -> Unit) { val p = process() ?: return; runCatching { synchronized(p) { p.outputStream.write((buildJsonObject(f).toString() + "\n").toByteArray(Charsets.UTF_8)); p.outputStream.flush() } } }
     private suspend fun ask(ms: Long = 8000, f: JsonObjectBuilder.() -> Unit): JsonElement? { val n = numbers.getAndIncrement(); val d = CompletableDeferred<JsonElement?>(); waiting[n] = d; say { f(); put("n", n) }; return withTimeoutOrNull(ms) { d.await() }.also { waiting.remove(n) } }
 
-    private inner class Page(val n: Int) : WebPage, PageInside, DockedPage {
+    inner class Page(val n: Int) : WebPage, PageInside, DockedPage {
         override var stopAt: String? = null
             set(v) { field = v; say { put("op", "stop"); put("p", n); put("at", v) } }
         override var onGo: ((String) -> Unit)? = null
         override var onAsk: ((String, String) -> Unit)? = null
         override var onShut: (() -> Unit)? = null
+        /** A website's shield stopped something ("popup", "jump"), going to [host]. */
+        var onStop: ((kind: String, host: String) -> Unit)? = null
+        override fun tap(x: Float, y: Float) { pointer("down", x, y); pointer("up", x, y) }
+        fun popups(on: Boolean) = say { put("op", "popups"); put("p", n); put("on", on) }
         override fun load(url: String, headers: Map<String, String>) = say { put("op", "load"); put("p", n); put("url", url); putJsonObject("headers") { headers.forEach { (k, v) -> put(k, v) } } }
         override suspend fun eval(script: String) = ask { put("op", "eval"); put("p", n); put("js", script) }?.jsonPrimitive?.contentOrNull
         override suspend fun cookies(url: String) = (ask { put("op", "cookies"); put("p", n); put("url", url) } as? JsonObject)?.mapValues { it.value.jsonPrimitive.content }.orEmpty()
@@ -105,17 +110,29 @@ internal class WebHelper(private val scope: CoroutineScope, private val data: Fi
             scope.launch { delay(DOCK_WAIT); if (!dockedHere && docked === this@Page && pages.containsKey(n)) { undock(); say { put("op", "show"); put("p", n); put("title", title) } } }
         }
         @Volatile var dockedHere = false
+        /** Laid over the part of StreamLah's window a page of its own holds (a website's), not the whole window as a game's is. */
+        @Volatile var placedHere = false
+        /** Out of sight a while where it is laid (what plays, or a sheet, is over its part of the window). */
+        @Volatile var hiddenHere = false
+        /** Laid where [place] says, in StreamLah's window; on Windows, which can't, a window of its own. */
+        fun dockHere(title: String) {
+            val w = window
+            if (windows || w == null) return show(title)
+            this.title = title; placedHere = true
+            w.addComponentListener(follows); (w as? java.awt.Frame)?.addWindowStateListener(minimised)
+        }
+        fun hideHere(on: Boolean) { if (hiddenHere != on) { hiddenHere = on; redock() } }
         /** Where it was last put in StreamLah's window, in its pixels. */
         private var at: FloatArray? = null
         override fun place(x: Float, y: Float, width: Float, height: Float) { at = floatArrayOf(x, y, width, height); redock() }
         /** Laid again where StreamLah's window now puts it: hidden while the window is minimised. */
         fun redock() {
             val w = window ?: return; val a = at ?: return
-            if (docked !== this) return
+            if (docked !== this && !placedHere) return
             val room = (w as? javax.swing.RootPaneContainer)?.contentPane ?: w
             val o = runCatching { room.locationOnScreen }.getOrNull() ?: return
             val scale = w.graphicsConfiguration?.defaultTransform?.scaleX?.takeIf { it > 0 } ?: 1.0
-            val shown = w.isShowing && ((w as? java.awt.Frame)?.extendedState?.and(java.awt.Frame.ICONIFIED) ?: 0) == 0
+            val shown = !hiddenHere && w.isShowing && ((w as? java.awt.Frame)?.extendedState?.and(java.awt.Frame.ICONIFIED) ?: 0) == 0
             // Where in the window too: the helper keeps it there as the window is dragged, a late word of ours on where
             // the window was never pulling it back.
             val corner = runCatching { w.locationOnScreen }.getOrNull() ?: return
@@ -133,8 +150,9 @@ internal class WebHelper(private val scope: CoroutineScope, private val data: Fi
         }
         private val minimised = java.awt.event.WindowStateListener { redock() }
         private fun undock() {
-            if (docked !== this) return
-            docked = null
+            if (docked !== this && !placedHere) return
+            if (docked === this) docked = null
+            placedHere = false
             window?.let { w -> w.removeComponentListener(follows); (w as? java.awt.Frame)?.removeWindowStateListener(minimised) }
         }
         override var title = ""
@@ -151,6 +169,18 @@ internal class WebHelper(private val scope: CoroutineScope, private val data: Fi
     override suspend fun open(): WebPage? = withContext(Dispatchers.IO) {
         if (process() == null) return@withContext null
         Page(numbers.getAndIncrement()).also { p -> pages[p.n] = p; say { put("op", "open"); put("p", p.n); put("watch", if (windows) "" else watchScript("webkit.messageHandlers.sl.postMessage([u, m]);")) } }
+    }
+    /** A page whose videos play by themselves, ad servers never asked, [script] in each frame as it begins (a Mac's; Windows' takes what it can). */
+    override suspend fun openWith(script: String): WebPage? = opened(script, plays = true, site = false, popups = true)
+    /** A website the person browses: ads blocked, its pop-ups and jumps to other sites stopped and told ([Page.onStop]). */
+    suspend fun openSite(script: String, popups: Boolean): Page? = opened(script, plays = false, site = true, popups = popups)
+    private suspend fun opened(script: String, plays: Boolean, site: Boolean, popups: Boolean): Page? = withContext(Dispatchers.IO) {
+        if (process() == null) return@withContext null
+        Page(numbers.getAndIncrement()).also { p -> pages[p.n] = p; say {
+            put("op", "open"); put("p", p.n); put("watch", if (windows) "" else watchScript("webkit.messageHandlers.sl.postMessage([u, m]);") + script)
+            put("plays", plays); put("site", site); put("popups", popups)
+            putJsonArray("block") { AdShield.hosts.forEach { add(it) } }
+        } }
     }
     override suspend fun forget(site: String) { ask { put("op", "forget"); put("site", site) } }
     override fun serve(name: String, folder: String, bridge: String, call: suspend (String) -> String) = PageServer.serve(name, File(folder), bridge, call)

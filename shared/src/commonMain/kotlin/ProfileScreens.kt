@@ -302,7 +302,7 @@ fun EditProfile(id: String?, nav: Nav) {
                 Button(tr("Save"), null, Look.Primary) { save() }
             } }
             item { Txt(tr("Background"), type.row, Modifier.padding(top = 14.dp)) }
-            item { Swatches(Room.entries, room, { it.label }, { r ->
+            item { Swatches(Room.entries.filter { !it.seasonal || it == room || snowSeason(store.platform.today()) }, room, { it.label }, { r ->
                 val c = Color(r.swatch(dark).base); val other = Color(r.swatch(dark).line)
                 if (r == Room.System) drawBehindHalves(Color(Room.Ink.base), Color(Room.Light.base))
                 else if (r.glass) { drawCircle(androidx.compose.ui.graphics.Brush.linearGradient(listOf(Color(0xFF7B5CFF), Color(0xFF00A6C8)))); drawArc(Color(0x55FFFFFF), -45f, 180f, true) }

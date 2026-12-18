@@ -1,5 +1,6 @@
 package com.streamlah
 
+import kotlinx.serialization.json.jsonObject
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue
@@ -19,6 +20,15 @@ class LibraryUpdateTest {
         assertTrue(again.isEmpty()); assertEquals(200, third.newAt); assertTrue(third.ended)
         val renamed = Details(details().title, null, null, emptyList(), null, null, (1..5).map { Episode("Chapter $it", null, null, "other$it", null, null, null) }, emptyList())
         assertTrue(shelvedAfter(third, renamed, 400).second.isEmpty())
+    }
+
+    /** Brought from a Mihon backup ([Shelved.upTo]): asked the first time, the chapters numbered after its last are new. */
+    @Test fun afterMihon() {
+        val (s, fresh) = shelvedAfter(Shelved(at = 50, upTo = 3f), details(1, 2, 3, 4, 5), 100)
+        assertEquals(listOf(4, 5), fresh.map { it.number }); assertEquals(100, s.newAt); assertEquals(null, s.upTo)
+        assertTrue(shelvedAfter(Shelved(at = 50, upTo = 5f), details(1, 2, 3, 4, 5), 100).second.isEmpty())
+        // A backup that had none of them (another source's numbering): not all of them new.
+        assertTrue(shelvedAfter(Shelved(at = 50, upTo = 0f), details(1, 2), 100).second.isEmpty())
     }
 
     /** Unread: chapters not read to the end, a chapter of two groups once; what was never asked has none. */
@@ -57,6 +67,28 @@ class LibraryUpdateTest {
         assertEquals(listOf("Beta", "Alpha", "Gamma", "Film"), go(LibrarySort.Latest))
         assertEquals(listOf("Gamma", "Alpha"), go(LibrarySort.Saved, setOf(LibraryOnly.Unread)))
         assertEquals(listOf("Gamma"), go(LibrarySort.Saved, setOf(LibraryOnly.Unread, LibraryOnly.Downloaded)))
+    }
+
+    /**
+     * Latest chapter goes by when the newest chapter was put up, as Mihon's (and Yugen's) does, not by when this device happened
+     * to find it (Discord: "Sorting manga is not correct"); a source that dates none, by when new ones were found.
+     */
+    @Test fun latestChapter() {
+        assertEquals(1_700_000_000_000, uploadedAt("1700000000000")); assertEquals(1_700_000_000_000, uploadedAt("1700000000"))
+        assertEquals(null, uploadedAt("0")); assertEquals(null, uploadedAt("3 days ago")); assertEquals(null, uploadedAt(null))
+        val mihon = MangaParts.details(Title("Solo", "/s", "mihon/a", type = MangaParts.KIND), kotlinx.serialization.json.Json.parseToJsonElement(
+            """{"manga":{"title":"Solo"},"chapters":[{"url":"/3","name":"Chapter 3","number":3,"date":1700000500000},{"url":"/2","name":"Chapter 2","number":2,"date":1700000400000},{"url":"/1","name":"Chapter 1","number":1,"date":0}]}""").jsonObject,
+            Source("Asura", "mihon"))
+        assertEquals(listOf(null, 1_700_000_400_000, 1_700_000_500_000), mihon.episodes.map { it.date })
+        val now = 1_800_000_000_000
+        val (s, _) = shelvedAfter(null, mihon, now)
+        assertEquals(1_700_000_500_000, s.latest); assertEquals(1_700_000_500_000, s.latestAt)
+        // A date ahead of now (a source's mistake) isn't the newest.
+        val ahead = mihon.copy(episodes = mihon.episodes + ch(4).copy(date = now + 10 * 86_400_000L))
+        assertEquals(1_700_000_500_000, shelvedAfter(s, ahead, now).first.latest)
+        // Undated: when new chapters were found.
+        val (u, _) = shelvedAfter(Shelved(listOf("1:1"), 10), details(1, 2), 500)
+        assertEquals(0, u.latest); assertEquals(500, u.latestAt)
     }
 
     /** A collection hidden from All keeps its titles out of it, even those also in My list; shown, they are back. */

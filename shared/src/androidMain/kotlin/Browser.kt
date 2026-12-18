@@ -166,7 +166,27 @@ class Browser(private val app: Context, private val activity: () -> Activity?, l
 
     private suspend fun eval(page: WebView, script: String): String? = withTimeoutOrNull(8000) { suspendCancellableCoroutine { c -> runCatching { page.evaluateJavascript(script) { if (c.isActive) c.resume(it) } }.onFailure { if (c.isActive) c.resume(null) } } }
 
+    /** Where web pages go: the proxy set, else secure DNS's relay ([DnsRelay]), else straight. */
+    @Volatile var way: ProxyAt? = null
+    private var told: ProxyAt? = null
+    private var toldOnce = false
+    /** Tells WebView [way] where it changed; [done] once its pages go so. Nothing is told while there is nothing to tell. */
+    @Synchronized fun tell(done: () -> Unit = {}) {
+        val to = way
+        if (to == told && (toldOnce || to == null)) return done()
+        toldOnce = true; told = to
+        runCatching {
+            if (!androidx.webkit.WebViewFeature.isFeatureSupported(androidx.webkit.WebViewFeature.PROXY_OVERRIDE)) return done()
+            val c = androidx.webkit.ProxyController.getInstance()
+            if (to == null) c.clearProxyOverride({ it.run() }, done)
+            else c.setProxyOverride(androidx.webkit.ProxyConfig.Builder().addProxyRule(to.url).apply { NEARBY_RULES.forEach(::addBypassRule) }.build(), { it.run() }, done)
+        }.onFailure { android.util.Log.w("StreamLah", "The browser keeps its way to the network", it); done() }
+    }
+    /** [tell], waited for: a page shown to the person loads by the way set from its first request. */
+    private suspend fun wayTold() { withTimeoutOrNull(3_000) { suspendCancellableCoroutine<Unit> { k -> tell { if (k.isActive) k.resume(Unit) } } } }
+
     private fun make(context: Context, seen: ((String, String) -> Unit)?): WebView? = runCatching {
+        tell()
         WebView(context).apply {
             settings.javaScriptEnabled = true; settings.domStorageEnabled = true; settings.mediaPlaybackRequiresUserGesture = true
             // Pages of the web, and nothing of this device.
@@ -199,6 +219,47 @@ class Browser(private val app: Context, private val activity: () -> Activity?, l
         return page
     }
     private fun close(page: WebView) { runCatching { (page.parent as? ViewGroup)?.removeView(page); page.stopLoading(); page.destroy() } }
+
+    /**
+     * A page out of sight for a website's video ([Platform.hiddenPage]): [script] in it and each of its frames as they begin
+     * (where this device's web view can), its videos played without a press, ad servers never asked, what it asks for told.
+     */
+    suspend fun hiddenPage(script: String): WebPage? = withContext(Dispatchers.Main) {
+        var told: ((String, String) -> Unit)? = null
+        val v = open(seen = { u, m -> told?.invoke(u, m) }) ?: return@withContext null
+        v.settings.mediaPlaybackRequiresUserGesture = false
+        v.settings.loadsImagesAutomatically = false
+        val keep = v.webViewClient
+        v.webViewClient = object : WebViewClient() {
+            override fun shouldOverrideUrlLoading(w: WebView, r: WebResourceRequest) = keep.shouldOverrideUrlLoading(w, r) || (r.isForMainFrame && !r.hasGesture() && siteOf(r.url.toString()) != siteOf(w.url ?: r.url.toString()) && AdShield.blocks(r.url.host.orEmpty()))
+            override fun shouldInterceptRequest(w: WebView, r: WebResourceRequest): WebResourceResponse? {
+                if (AdShield.blocks(r.url.host.orEmpty())) return WebResourceResponse("text/plain", "utf-8", java.io.ByteArrayInputStream(ByteArray(0)))
+                return keep.shouldInterceptRequest(w, r)
+            }
+            override fun onRenderProcessGone(w: WebView, d: RenderProcessGoneDetail): Boolean { close(w); return true }
+        }
+        if (script.isNotBlank() && androidx.webkit.WebViewFeature.isFeatureSupported(androidx.webkit.WebViewFeature.DOCUMENT_START_SCRIPT))
+            runCatching { androidx.webkit.WebViewCompat.addDocumentStartJavaScript(v, script, setOf("*")) }
+        val d = v.resources.displayMetrics.density
+        object : WebPage {
+            override var stopAt: String? = null
+            override var onGo: ((String) -> Unit)? = null
+            override var onAsk: ((String, String) -> Unit)? = null
+                set(f) { field = f; told = f?.let { g -> { u: String, m: String -> scope.launch { g(u, m) } } } }
+            override var onShut: (() -> Unit)? = null
+            override fun load(url: String, headers: Map<String, String>) { v.loadUrl(url, headers) }
+            override suspend fun eval(script: String) = withContext(Dispatchers.Main) { eval(v, script) }
+            override suspend fun cookies(url: String) = CookieManager.getInstance().getCookie(url).orEmpty().split(';').mapNotNull { p -> p.indexOf('=').takeIf { it > 0 }?.let { p.substring(0, it).trim() to p.substring(it + 1).trim() } }.toMap()
+            override suspend fun agent(): String = withContext(Dispatchers.Main) { v.settings.userAgentString }
+            override fun agent(name: String) { v.settings.userAgentString = name }
+            override fun show(title: String, inside: Boolean) {}
+            override fun close() { scope.launch { close(v) } }
+            override fun tap(x: Float, y: Float) { scope.launch {
+                val t = SystemClock.uptimeMillis()
+                for ((a, at) in listOf(MotionEvent.ACTION_DOWN to t, MotionEvent.ACTION_UP to t + 60)) { val m = MotionEvent.obtain(t, at, a, x * d, y * d, 0); v.dispatchTouchEvent(m); m.recycle() }
+            } }
+        }
+    }
 
     private val runs = Semaphore(if (low) 1 else 2)
     /** A Yorin extension's page ([runPage]), out of sight; pictures only where it wants them. */
@@ -324,6 +385,7 @@ class Browser(private val app: Context, private val activity: () -> Activity?, l
      */
     suspend fun visit(url: String, agent: String?): Map<String, String>? = withContext(Dispatchers.Main) {
         val a = activity() ?: return@withContext null
+        wayTold()
         val page = make(a, null) ?: return@withContext null
         agent?.takeIf { it.isNotBlank() }?.let { page.settings.userAgentString = it }
         val shut = CompletableDeferred<Unit>()
@@ -357,13 +419,26 @@ class Browser(private val app: Context, private val activity: () -> Activity?, l
     /** A service's own page to sign in on; its way back is taken before it loads, as nothing is there. */
     suspend fun signIn(name: String, url: String, back: String): String? = withContext(Dispatchers.Main) {
         val a = activity() ?: return@withContext null
+        wayTold()
         val page = make(a, null) ?: return@withContext null
         val done = CompletableDeferred<String?>()
+        val d = a.resources.displayMetrics.density
+        val said = TextView(a).apply { text = tr("Sign in to {1}. Move the pointer with the arrows and press OK, on a box to type in it. Back leaves.", name); setTextColor(0xFFF5F1E8.toInt()); textSize = 14f; setPadding((24 * d).toInt(), (14 * d).toInt(), (24 * d).toInt(), (14 * d).toInt()) }
+        // A page that doesn't come is said so, not left black: a network may block the service's page by its name.
+        var shown = false
+        fun stuck() {
+            if (shown || done.isCompleted) return
+            // Secure DNS or a proxy already on: what is left is another way to the internet.
+            said.text = if (way == null) tr("{1}'s page isn't loading. This network may block it: Secure DNS in Settings, under Network, gets around that. Back leaves.", name)
+                else tr("{1}'s page isn't loading. This network may block it: another network or a VPN gets around that. Back leaves.", name)
+        }
         fun theirs(u: String) = u == back || u.startsWith("$back/") || u.startsWith("$back?") || u.startsWith("$back#")
         page.webViewClient = object : WebViewClient() {
             override fun shouldOverrideUrlLoading(v: WebView, r: WebResourceRequest): Boolean { val u = r.url.toString(); if (theirs(u)) { done.complete(u); return true }; return r.url.scheme !in setOf("http", "https") }
             override fun onPageStarted(v: WebView, u: String, icon: android.graphics.Bitmap?) { if (theirs(u)) { v.stopLoading(); done.complete(u) } }
             override fun onRenderProcessGone(v: WebView, d: RenderProcessGoneDetail): Boolean { done.complete(null); return true }
+            override fun onPageCommitVisible(v: WebView, u: String) { shown = true }
+            override fun onReceivedError(v: WebView, r: WebResourceRequest, e: WebResourceError) { if (r.isForMainFrame && !theirs(r.url.toString())) { shown = false; stuck() } }
         }
         // So that the person chooses the account.
         val jar = CookieManager.getInstance(); jar.getCookie(url)?.split(';')?.forEach { c -> val n = c.substringBefore('=').trim(); jar.setCookie(url, "$n=; Max-Age=0; Path=/"); siteOf(url)?.let { jar.setCookie(url, "$n=; Max-Age=0; Path=/; Domain=.$it") } }
@@ -371,27 +446,29 @@ class Browser(private val app: Context, private val activity: () -> Activity?, l
             lateinit var pointer: Pointer
             override fun dispatchKeyEvent(e: KeyEvent) = if (e.keyCode == KeyEvent.KEYCODE_BACK) super.dispatchKeyEvent(e) else pointer.key(e) || super.dispatchKeyEvent(e)
         }
-        val d = a.resources.displayMetrics.density
         dialog.pointer = Pointer(a, page)
         dialog.setContentView(LinearLayout(a).apply {
             orientation = LinearLayout.VERTICAL; setBackgroundColor(0xFF17191E.toInt())
-            addView(TextView(a).apply { text = tr("Sign in to {1}. Move the pointer with the arrows and press OK, on a box to type in it. Back leaves.", name); setTextColor(0xFFF5F1E8.toInt()); textSize = 14f; setPadding((24 * d).toInt(), (14 * d).toInt(), (24 * d).toInt(), (14 * d).toInt()) })
+            addView(said)
             addView(FrameLayout(a).apply { addView(page, FrameLayout.LayoutParams(-1, -1)); addView(dialog.pointer, FrameLayout.LayoutParams(-1, -1)) }, LinearLayout.LayoutParams(-1, 0, 1f))
         })
         dialog.window?.setSoftInputMode(android.view.WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
         dialog.setOnDismissListener { done.complete(null) }
         dialog.show()
         page.loadUrl(url)
-        try { done.await() } finally { runCatching { dialog.dismiss() }; close(page) }
+        val waited = launch { delay(20_000); stuck() }
+        try { done.await() } finally { waited.cancel(); runCatching { dialog.dismiss() }; close(page) }
     }
 
     /** For a remote: the arrows move it and OK presses where it is. Touch goes straight to the page. */
-    private class Pointer(context: Context, private val page: WebView) : View(context) {
+    internal class Pointer(context: Context, private val page: WebView) : View(context) {
         private val d = resources.displayMetrics.density
         private var x0 = -1f; private var y0 = -1f
         private val ring = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; strokeWidth = 4 * d; color = 0xFF9BD000.toInt() }
         private val dot = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xCC17191E.toInt() }
         private var shown = false
+        /** How far down the page it is, in pixels. */
+        val at get() = y0
         override fun onSizeChanged(w: Int, h: Int, ow: Int, oh: Int) { if (x0 < 0) { x0 = w / 2f; y0 = h / 2f } }
         override fun onTouchEvent(e: MotionEvent) = false
         override fun onDraw(c: Canvas) { if (shown) { c.drawCircle(x0, y0, 5 * d, dot); c.drawCircle(x0, y0, 13 * d, ring) } }

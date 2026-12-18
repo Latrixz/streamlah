@@ -76,11 +76,17 @@ class MihonImportTest {
     }
 
     private val scope = CoroutineScope(Dispatchers.Unconfined)
-    private class Fake(real: Platform, /** Pages answer once it is done. */ val hold: CompletableDeferred<Unit>? = null) : Platform by real {
+    private class Fake(real: Platform, /** Pages answer once it is done. */ val hold: CompletableDeferred<Unit>? = null, /** Its files, where they are kept. */ val files: MutableMap<String, String>? = null) : Platform by real {
         /** The chapters its page lists, newest first. */
         var chapters = listOf("/c/3" to 3.0, "/c/2.5" to 2.5, "/c/2" to 2.0, "/c/1" to 1.0)
-        override suspend fun read(name: String): String? = null
-        override suspend fun write(name: String, text: String) {}
+        /** Its chapters as the host gives them ([chapterAddress]): with their group and date, the date [dateStep] later at each asking, as "3 weeks ago" read on another day. */
+        var asHost = true; var date = 1_000L; var dateStep = 0L
+        fun chapterJson(u: String, n: Double) = buildJsonObject {
+            put("url", u); put("name", "Chapter $n"); put("number", n)
+            if (asHost) { put("scanlator", JsonNull); put("date", date) }
+        }.also { date += dateStep }
+        override suspend fun read(name: String): String? = files?.get(name)
+        override suspend fun write(name: String, text: String) { files?.set(name, text) }
         override suspend fun download(url: String, name: String) = "p"
         override val reads = true
         override val readsJars = false
@@ -92,7 +98,7 @@ class MihonImportTest {
                 "details" -> buildJsonObject {
                     putJsonObject("manga") { put("title", "Damn Reincarnation"); put("status", 1) }
                     // Newest first, as sources list them.
-                    putJsonArray("chapters") { for ((u, n) in chapters) addJsonObject { put("url", u); put("name", "Chapter $n"); put("number", n) } }
+                    putJsonArray("chapters") { for ((u, n) in chapters) add(chapterJson(u, n)) }
                 }
                 else -> JsonObject(emptyMap())
             }
@@ -148,6 +154,196 @@ class MihonImportTest {
         assertEquals(1, store.chapterLog.news.size)
     }
 
+    /**
+     * Discord: after an import, updating found nothing new where Mihon did. What the backup had is kept as known, so the
+     * chapters after it (here 4, the backup's last being 3) are new the first time the title is asked, not only the second.
+     */
+    @Test fun firstUpdateAfterMihon() = runBlocking {
+        val fake = Fake(DesktopPlatform(File("/tmp/none"), File("/tmp/none"), scope))
+        val store = Store(fake, scope)
+        store.start().join()
+        store.toggleInstall(PluginInfo("asura", "Asura", "a.apk", tvTypes = listOf("Manga")), Repo("k", "K", manga = true)).join()
+        fake.chapters = listOf("/c/4" to 4.0) + fake.chapters
+        store.importMihon(Store.MihonPlan(parseMihonBackup(gzip(backup))!!, emptyList(), 0))
+        val t = store.saved.library.single()
+        // Found as its page was opened for Keep reading, or by the update: in Updates either way, once.
+        store.updateLibrary(byHand = true)
+        assertEquals(listOf("Chapter 4.0"), store.chapterLog.news.map { it.name })
+        assertEquals(2, store.unread(t))
+    }
+
+    /** Damn Reincarnation with chapters 1, 2 and 2.5 read and 2.7 and 3 not, nothing in its history: its page isn't opened by the import. */
+    private val pointFive = Msg().msg(1, Msg().num(1, 9).str(2, "/series/damn").str(3, "Damn Reincarnation")
+        .msg(16, chapter("/c/1", 1f, true)).msg(16, chapter("/c/2", 2f, true)).msg(16, chapter("/c/2.5", 2.5f, true)).msg(16, chapter("/c/2.7", 2.7f, false)).msg(16, chapter("/c/3", 3f, false)))
+        .msg(101, Msg().str(1, "Asura Scans").num(2, 9)).out.toByteArray()
+
+    /**
+     * Discord (Dusht): chapters such as 44.5, read in Komikku, filled Updates by the hundred, unread, again at every update. Such a
+     * chapter was known by all its source said of it, its date among it, which changes; and the import marked only whole numbers
+     * read. Now it is known by its address, as Mihon knows it: read from the import on, and new only once, when it is.
+     */
+    @Test fun pointFiveChapters() = runBlocking {
+        val fake = Fake(DesktopPlatform(File("/tmp/none"), File("/tmp/none"), scope)).apply { asHost = true; dateStep = 1 }
+        fake.chapters = listOf("/c/3" to 3.0, "/c/2.7" to 2.7, "/c/2.5" to 2.5, "/c/2" to 2.0, "/c/1" to 1.0)
+        val store = Store(fake, scope)
+        store.start().join()
+        store.toggleInstall(PluginInfo("asura", "Asura", "a.apk", tvTypes = listOf("Manga")), Repo("k", "K", manga = true)).join()
+        store.importMihon(Store.MihonPlan(parseMihonBackup(gzip(pointFive))!!, emptyList(), 0))
+        val t = store.saved.library.single()
+        assertEquals(3, store.marks(t).values.count { it == 1f }, "2.5 read before its source was asked")
+        store.updateLibrary(byHand = true)
+        // Only what was read there is read here: 2.7, a .5 of its kind left unread there, stays unread, as 3 does.
+        val unreadHere = store.details(t).episodes.filter { store.marks(t)[it.id] != 1f }.map { it.name }
+        assertEquals(listOf("Chapter 2.7", "Chapter 3.0"), unreadHere)
+        assertTrue(store.chapterLog.news.isEmpty()); assertEquals(2, store.unread(t))
+        fake.chapters = listOf("/c/3.5" to 3.5) + fake.chapters
+        repeat(3) { store.updateLibrary(byHand = true) }
+        assertEquals(listOf("Chapter 3.5"), store.chapterLog.news.map { it.name })
+        assertEquals(3, store.unread(t), "3.5 new and unread, not taken as read")
+        // Read, it stays read at the next update.
+        store.setWatched(t, store.chapterLog.news.map { it.episode }, true)
+        store.updateLibrary(byHand = true)
+        assertEquals(2, store.unread(t)); assertEquals(1, store.chapterLog.news.size)
+    }
+
+    /**
+     * What the app before kept of such a chapter, under the id it had then ([Episode.formerId]): read stays read, the update
+     * doesn't find it new, and Updates' many entries of it come together as one, read.
+     */
+    @Test fun formerChapterIds() = runBlocking {
+        val files = HashMap<String, String>()
+        val fake = Fake(DesktopPlatform(File("/tmp/none"), File("/tmp/none"), scope), files = files).apply { asHost = true }
+        val data = fake.chapterJson("/c/2.5", 2.5).toString()
+        val was = Episode("Chapter 2.5", null, null, data, null, null, null)
+        val former = was.formerId!!; assertTrue(former.startsWith("d")); assertTrue(was.id.startsWith("u"))
+        val key = "asura/Asura Scans|/series/damn"
+        val ids = listOf("1:1", "1:2", former, "1:3")
+        val now = System.currentTimeMillis()
+        files["library-chapters.json"] = Json.encodeToString(ChapterLog.serializer(), ChapterLog(mapOf(key to Shelved(ids, at = now - 9)),
+            listOf(NewChapter(key, former, "Chapter 2.5", data = data, at = now - 2), NewChapter(key, "d" + (data + " ").hashCode(), "Chapter 2.5", data = "$data ", at = now - 1))))
+        val store = Store(fake, scope)
+        store.start().join()
+        store.toggleInstall(PluginInfo("asura", "Asura", "a.apk", tvTypes = listOf("Manga")), Repo("k", "K", manga = true)).join()
+        store.importMihon(Store.MihonPlan(parseMihonBackup(gzip(pointFive))!!, emptyList(), 0))
+        val t = store.saved.library.single()
+        assertEquals(key, t.key)
+        store.changeForTests { s -> s.copy(marks = s.marks + (key to (s.marks[key].orEmpty() - was.id + (former to 1f)))) }
+        store.updateLibrary(byHand = true)
+        assertEquals(1f, store.marks(t)[was.id]); assertEquals(1, store.unread(t))
+        assertEquals(listOf(was.id), store.chapterLog.news.map { it.id })
+    }
+
+    /**
+     * A private space's update knows what it had last time it was open (sealed with it on this device): locked and opened again,
+     * a chapter come meanwhile is new. Before, the space forgot all at each lock, so its first update after opening found none.
+     */
+    @Test fun spaceKeepsItsChapters() = runBlocking {
+        val files = HashMap<String, String>()
+        val fake = Fake(DesktopPlatform(File("/tmp/none"), File("/tmp/none"), scope), files = files)
+        val store = Store(fake, scope)
+        store.start().join()
+        assertTrue(store.openSpace("hunter22", again = true))
+        store.toggleInstall(PluginInfo("asura", "Asura", "a.apk", tvTypes = listOf("Manga"), nsfw = true), Repo("k", "K", manga = true)).join()
+        store.importMihon(Store.MihonPlan(parseMihonBackup(gzip(backup))!!, emptyList(), 0))
+        val t = store.saved.library.single()
+        store.updateLibrary(byHand = true)
+        assertEquals("No new chapters", store.notice)
+        store.lockSpace()
+        // Nothing of it outside: not in the profile's own file, nor known to the update there.
+        assertTrue(store.chapterLog.titles[t.key] == null)
+        assertTrue(files.filterKeys { "chapters" in it && !it.startsWith("space-") }.values.none { "Damn" in it || t.url in it })
+        assertTrue(files.keys.any { it.startsWith("space-") && it.endsWith("-chapters.txt") })
+        fake.chapters = listOf("/c/4" to 4.0) + fake.chapters
+        assertTrue(store.openSpace("hunter22"))
+        assertEquals(t.key, store.saved.library.single().key)
+        store.updateLibrary(byHand = true)
+        assertEquals(listOf("Chapter 4.0"), store.chapterLog.news.map { it.name }); assertEquals("New chapters: 1", store.notice)
+    }
+
+    /** Waits a little for what goes on by itself (a space's drop box, opened as it opens). */
+    private suspend fun until(done: () -> Boolean) { repeat(200) { if (done()) return; delay(25) } }
+
+    /** A store with its files kept, its private space made (its NSFW Asura inside it, its drop box made as it opened) and locked, and the same NSFW Asura outside. */
+    private suspend fun spaced(files: HashMap<String, String>): Pair<Store, Fake> {
+        val fake = Fake(DesktopPlatform(File("/tmp/none"), File("/tmp/none"), scope), files = files)
+        val store = Store(fake, scope)
+        store.start().join()
+        assertTrue(store.openSpace("hunter22", again = true))
+        store.toggleInstall(PluginInfo("asura", "Asura", "a.apk", tvTypes = listOf("Manga"), nsfw = true), Repo("k", "K", manga = true)).join()
+        store.lockSpace()
+        store.toggleInstall(PluginInfo("asura", "Asura", "a.apk", tvTypes = listOf("Manga"), nsfw = true), Repo("k", "K", manga = true)).join()
+        return store to fake
+    }
+
+    /**
+     * The tester: a backup's NSFW titles should go to the private space by themselves. Read outside one, they are apart in the
+     * plan; kept for the space, they are sealed into its drop box (synced and backed up with it, nothing of them readable
+     * outside), and go into it the next time it opens, its drop box then empty.
+     */
+    @Test fun nsfwKeptForTheSpace() = runBlocking {
+        val files = HashMap<String, String>()
+        val (store, _) = spaced(files)
+        val plan = store.planMihon(gzip(backup))!!
+        assertEquals(listOf("Damn Reincarnation"), plan.nsfw!!.library.map { it.title })
+        assertTrue(plan.backup.manga.none { it.title == "Damn Reincarnation" || it.title == "Old One" })
+        assertTrue(store.canDropForSpace())
+        val m = MihonImport(plan, true)
+        assertEquals(NsfwWay.Keep, m.way)
+        store.runMihon(m, install = false)
+        assertEquals(MihonPhase.Done, m.phase); assertEquals(1, m.kept)
+        assertTrue(store.saved.library.isEmpty())
+        // In the space's file, which sync and a locked backup carry, sealed: no name or address of it to be read.
+        val synced = store.spaceFiles().keys.map { u -> files[store.spaceFiles()[u]!!]!! }
+        assertTrue(synced.single().contains("\"drops\":[\""), synced.single())
+        assertTrue(files.values.none { "Damn" in it || "/series/damn" in it })
+        assertTrue(store.openSpace("hunter22"))
+        until { store.saved.library.isNotEmpty() && store.space!!.file.drops.isEmpty() }
+        assertEquals(listOf("Damn Reincarnation"), store.saved.library.map { it.name })
+        assertEquals(1f, store.saved.marks[store.saved.library[0].key]?.get("1:2"))
+        assertEquals("1 titles from Mihon added".let { tr("{1} titles from Mihon added", 1) }, store.notice)
+        assertTrue(spaceOf(files[spaceFileName(store.space!!.file.id)])!!.drops.isEmpty())
+        store.lockSpace()
+        assertTrue(store.saved.library.isEmpty())
+        // Opened again: nothing taken twice.
+        assertTrue(store.openSpace("hunter22"))
+        delay(300)
+        assertEquals(1, store.saved.library.size)
+    }
+
+    /** "Put them in now": after the rest, the space's password; opened, they go in as it opens, and the page says how many. */
+    @Test fun nsfwPutInNow() = runBlocking {
+        val (store, _) = spaced(HashMap())
+        val m = MihonImport(store.planMihon(gzip(backup))!!, true)
+        m.way = NsfwWay.Now
+        store.mihon = m
+        store.runMihon(m, install = false)
+        assertEquals(MihonPhase.Asking, m.phase)
+        assertTrue(store.saved.library.isEmpty())
+        store.waitForSpace(m.plan.nsfw)
+        assertTrue(store.openSpace("hunter22"))
+        until { m.phase == MihonPhase.Done }
+        assertEquals(MihonPhase.Done, m.phase); assertEquals(1, m.putIn)
+        assertEquals(listOf("Damn Reincarnation"), store.saved.library.map { it.name })
+        // The box closed without opening: kept for it instead.
+        store.lockSpace()
+        val again = MihonImport(store.planMihon(gzip(backup))!!, true).also { it.way = NsfwWay.Now }
+        store.runMihon(again, install = false)
+        store.forSpaceNow(again, opened = false)
+        assertEquals(MihonPhase.Done, again.phase); assertEquals(NsfwWay.Keep, again.way); assertEquals(1, again.kept)
+    }
+
+    /** No space that can be left things: "Keep" isn't offered, "Put them in now" is chosen. */
+    @Test fun nothingToKeepIn() = runBlocking {
+        val store = Store(Fake(DesktopPlatform(File("/tmp/none"), File("/tmp/none"), scope)), scope)
+        store.start().join()
+        store.toggleInstall(PluginInfo("asura", "Asura", "a.apk", tvTypes = listOf("Manga"), nsfw = true), Repo("k", "K", manga = true)).join()
+        val plan = store.planMihon(gzip(backup))!!
+        assertNotNull(plan.nsfw)
+        assertFalse(store.canDropForSpace())
+        assertEquals(NsfwWay.Now, MihonImport(plan, false).way)
+        assertFalse(store.dropForSpace(plan.nsfw!!))
+    }
+
     /** Outside a private space, titles from an extension for adults are left out of the import and it says so: their place is the space. */
     @Test fun nsfwStaysInTheSpace() = runBlocking {
         val store = Store(Fake(DesktopPlatform(File("/tmp/none"), File("/tmp/none"), scope)), scope)
@@ -168,8 +364,9 @@ class MihonImportTest {
         val t = store.saved.library.single()
         assertEquals("Damn Reincarnation", t.name)
         assertEquals(setOf("Reading", "Later"), store.saved.collections.map { it.name }.toSet())
-        // By their numbers: 1 and 2 (2.5 waits for its page).
-        assertEquals(setOf("1:1", "1:2"), store.saved.marks[t.key].orEmpty().filterValues { it == 1f }.keys)
+        // By their numbers, 1 and 2, and 2.5 by its address: none waits for its page.
+        val half = Episode(null, null, null, Fake(DesktopPlatform(File("/tmp/none"), File("/tmp/none"), scope)).chapterJson("/c/2.5", 2.5).toString(), null, null, null).id
+        assertEquals(setOf("1:1", "1:2", half), store.saved.marks[t.key].orEmpty().filterValues { it == 1f }.keys)
         assertTrue(store.saved.history.isEmpty())
         hold.complete(Unit)
         val said = going.await()

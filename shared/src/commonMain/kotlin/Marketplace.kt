@@ -419,7 +419,6 @@ class Finding {
     var mine by androidx.compose.runtime.mutableStateOf(true)
     var working by androidx.compose.runtime.mutableStateOf(true)
     /** In a private space: only those marked 18+. */
-    var adultOnly by androidx.compose.runtime.mutableStateOf(false)
     var order by androidx.compose.runtime.mutableStateOf(Order.Updated)
     /** Which app's only; null for all. */
     var from by androidx.compose.runtime.mutableStateOf<Ecosystem?>(null)

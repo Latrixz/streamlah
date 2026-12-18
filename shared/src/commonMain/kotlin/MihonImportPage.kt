@@ -1,0 +1,164 @@
+package com.streamlah
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.focusGroup
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListScope
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.launch
+
+/*
+ * Import from Mihon, on a page of its own (as Sync's): what the backup holds first, nothing added yet; then the import, step
+ * by step, which goes on when the page is left; then what it did. Outside a private space its NSFW titles have a card of their
+ * own: kept, sealed, for the space (its drop box, Space.kt), put in it now with its password, or left out.
+ */
+
+enum class MihonPhase { Review, Working, Asking, Done }
+/** What becomes of a backup's NSFW titles, outside a private space. */
+enum class NsfwWay { Keep, Now, Out }
+
+/** How far an import is, and what it did ([Store.importMihon]). */
+class MihonCounts {
+    var library by mutableStateOf(false)
+    var mine by mutableIntStateOf(0); var lists by mutableIntStateOf(0); var chapters by mutableIntStateOf(0)
+    var opening by mutableStateOf<Pair<Int, Int>?>(null)
+    var reading by mutableIntStateOf(0); var unopened by mutableIntStateOf(0)
+    var missing by mutableStateOf<List<String>>(emptyList())
+    var done by mutableStateOf(false)
+}
+
+/** A Mihon backup on its page: [canKeep], the profile has a private space that can be left things. */
+class MihonImport(val plan: Store.MihonPlan, val canKeep: Boolean) {
+    var phase by mutableStateOf(MihonPhase.Review)
+    var way by mutableStateOf(if (canKeep) NsfwWay.Keep else NsfwWay.Now)
+    val counts = MihonCounts()
+    var installing by mutableStateOf(false)
+    var installed by mutableStateOf<List<String>>(emptyList())
+    /** NSFW titles kept for the space, put in it now: null until so. */
+    var kept by mutableStateOf<Int?>(null)
+    var putIn by mutableStateOf<Int?>(null)
+    /** Its space's box was shown for "Put them in now". */
+    var asked by mutableStateOf(false)
+    /** What it did, said whole: as the import said it before it had a page. */
+    var said by mutableStateOf("")
+}
+
+@Composable
+fun MihonImportPage(nav: Nav) {
+    val store = LocalStore.current; val type = LocalType.current; val wide = LocalWide.current
+    val m = store.mihon ?: run { LaunchedEffect(Unit) { nav.pop() }; return }
+    val p = m.plan; val b = p.backup; val nsfw = p.nsfw
+    val edge = if (wide) 28.dp else 20.dp
+    val first = remember { FocusRequester() }
+    val list = rememberLazyListState()
+    FirstFocus(first, m.phase)
+    // "Put them in now": the private space's box, as everywhere; closed, the titles go in as it opens, or are kept for it.
+    LaunchedEffect(m.phase) { if (m.phase == MihonPhase.Asking && !m.asked) { m.asked = true; store.waitForSpace(nsfw); nav.spaceAsk = false } }
+    LaunchedEffect(m.phase, nav.spaceAsk) {
+        if (m.phase != MihonPhase.Asking || !m.asked || nav.spaceAsk != null) return@LaunchedEffect
+        if (store.space != null) m.phase = MihonPhase.Working else store.forSpaceNow(m, false)
+    }
+    fun go(install: Boolean) { store.scope.launch { store.runMihon(m, install) } }
+    Box(Modifier.fillMaxSize().ground(), Alignment.TopCenter) { Margins(150.dp, 110.dp) { val middle = centred(780.dp, edge); LazyColumn(Modifier.fillMaxSize().then(middle.modifier).focusGroup().scrollBar(list), list, contentPadding = PaddingValues(middle.side, 28.dp + barHeight(), middle.side, 190.dp)) { grouped(10.dp) {
+        when (m.phase) {
+            MihonPhase.Review -> {
+                item { PageHead(tr("Import from Mihon"), nav, tr("What your backup holds. Nothing is added until you import it")) }
+                library(b, if (store.space != null) tr("Into this private space's My list, its categories as lists of their own") else tr("Into My list, its categories as lists of their own"))
+                if (p.install.isNotEmpty()) {
+                    heading(tr("Sources to install"))
+                    for (x in p.install) item(contentType = SettingRow) { Pick(x.second.name.removePrefix("Tachiyomi: "), false, opens = false) {} }
+                    aside(tr("From the lists of extensions in your backup"))
+                }
+                if (p.missing.isNotEmpty()) {
+                    heading(tr("Not found here"))
+                    for (x in p.missing) item(contentType = SettingRow) { Pick(x, false, opens = false) {} }
+                    aside(tr("Their titles aren't added. Add them in Extensions, then import again"))
+                }
+                if (nsfw != null) {
+                    heading(tr("{1} NSFW titles", nsfw.library.size))
+                    if (m.canKeep) item(contentType = SettingRow) { Pick(tr("Keep them for my private space"), m.way == NsfwWay.Keep, note = tr("Locked here. They're in it the next time you open it")) { m.way = NsfwWay.Keep } }
+                    item(contentType = SettingRow) { Pick(tr("Put them in now"), m.way == NsfwWay.Now, note = tr("Asks for your private space's password, or makes one")) { m.way = NsfwWay.Now } }
+                    item(contentType = SettingRow) { Pick(tr("Leave them out"), m.way == NsfwWay.Out) { m.way = NsfwWay.Out } }
+                    aside(tr("From NSFW sources. They belong in your private space"))
+                }
+            }
+            MihonPhase.Working, MihonPhase.Asking -> {
+                item { PageHead(tr("Importing"), nav, tr("It goes on if you leave this page")) }
+                if (p.install.isNotEmpty() && (m.installing || m.installed.isNotEmpty())) item(contentType = SettingRow) {
+                    Pick(if (m.installing) tr("Installing sources") else tr("Sources installed"), !m.installing, note = p.install.joinToString(", ") { it.second.name.removePrefix("Tachiyomi: ") }, opens = false, trail = if (m.installing) { { Busy(width = 34.dp, blob = 16.dp) } } else null) {}
+                }
+                item(contentType = SettingRow) { step(tr("My list and its lists"), m.counts.library, if (m.counts.library) tr("{1} titles added", m.counts.mine) else null) }
+                item(contentType = SettingRow) {
+                    val o = m.counts.opening
+                    step(tr("Keep reading"), m.counts.done, if (o != null && !m.counts.done) tr("Opening your titles at their sources, {1} of {2}", o.first, o.second) else null)
+                }
+                if (nsfw != null && m.way == NsfwWay.Keep && m.kept != null) item(contentType = SettingRow) { step(tr("Kept for your private space"), true, counted(m.kept ?: 0, "title")) }
+                if (nsfw != null && m.way == NsfwWay.Now && m.counts.done) item(contentType = SettingRow) { step(tr("Putting them in your private space"), false, null) }
+                aside(tr("Your library is kept as soon as its step is done: leave now, and only what is left waits"), top = 6.dp)
+            }
+            MihonPhase.Done -> {
+                val c = m.counts
+                item { PageHead(if (c.mine + c.reading + c.lists + c.chapters + (m.putIn ?: 0) > 0) tr("Your Mihon library is here") else tr("Import from Mihon"), nav, tr("New chapters since your backup show in Updates")) }
+                item(contentType = SettingRow) { Pick(tr("My list"), false, value = c.mine.toString(), opens = false) {} }
+                if (c.lists > 0) item(contentType = SettingRow) { Pick(tr("Lists named as your categories"), false, value = c.lists.toString(), opens = false) {} }
+                item(contentType = SettingRow) { Pick(tr("Keep reading"), false, value = c.reading.toString(), opens = false) {} }
+                item(contentType = SettingRow) { Pick(tr("Chapters marked read"), false, value = c.chapters.toString(), opens = false) {} }
+                if (nsfw != null) item(contentType = SettingRow) {
+                    val n = nsfw.library.size
+                    when {
+                        m.putIn != null -> Pick(tr("Put in your private space"), false, value = (m.putIn ?: 0).toString(), opens = false) {}
+                        m.way == NsfwWay.Keep && (m.kept ?: 0) > 0 -> Pick(tr("Kept for your private space"), false, value = n.toString(), opens = false) {}
+                        else -> Pick(tr("NSFW titles left out"), false, value = n.toString(), opens = false) {}
+                    }
+                }
+                if (c.mine + c.reading + c.lists + c.chapters == 0 && b.library.isNotEmpty()) aside(tr("Everything in that backup is here already."), top = 6.dp)
+                if (c.missing.isNotEmpty()) {
+                    heading(tr("Not found here"))
+                    for (x in c.missing) item(contentType = SettingRow) { Pick(x, false, opens = false) {} }
+                    aside(tr("Their titles aren't added. Add them in Extensions, then import again"))
+                }
+                if (c.unopened > 0) aside(tr("{1} couldn't be opened just now: import again later.", c.unopened), top = 6.dp)
+                if (!store.platform.reads) aside(tr("Manga can't be read on this device. Import it on another, and sync brings it here."), top = 6.dp)
+            }
+        }
+    } } }
+        // Its buttons on a bar of their own at the bottom, in sight however long the page is.
+        Box(Modifier.align(Alignment.BottomCenter).fillMaxWidth().background(androidx.compose.ui.graphics.Brush.verticalGradient(listOf(Ink.base.copy(alpha = 0f), Ink.base, Ink.base))).navigationBarsPadding(), Alignment.Center) {
+            FlowRow(Modifier.widthIn(max = 780.dp).fillMaxWidth().padding(start = edge, end = edge, top = 26.dp, bottom = 18.dp), horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                val fill = if (wide) Modifier else Modifier.fillMaxWidth()
+                when (m.phase) {
+                    MihonPhase.Review -> if (p.install.isNotEmpty()) {
+                        Button(tr("Install {1} and import", p.install.size), Icons.download, Look.Primary, fill.focusRequester(first)) { go(true) }
+                        Button(tr("Import without them"), modifier = fill) { go(false) }
+                    } else Button(tr("Import"), null, Look.Primary, fill.focusRequester(first)) { go(false) }
+                    MihonPhase.Working, MihonPhase.Asking -> Button(tr("Go on in the background"), null, Look.Plain, fill.focusRequester(first)) { nav.pop() }
+                    MihonPhase.Done -> {
+                        Button(tr("Open My list"), Icons.library, Look.Primary, fill.focusRequester(first)) { store.mihon = null; nav.stack.clear(); nav.shelf = null; nav.downloadsPart = false; nav.tab = Tab.Library }
+                        val news = newUnread(store)
+                        if (news > 0) Button(tr("Updates: {1}", news), modifier = fill) { store.mihon = null; nav.stack.clear(); nav.shelf = UPDATES_SHELF; nav.downloadsPart = false; nav.tab = Tab.Library }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/** What the backup's library holds: titles, categories, chapters read. */
+private fun LazyListScope.library(b: MihonBackup, note: String) {
+    heading(tr("Your library"))
+    item(contentType = SettingRow) { Pick(tr("Titles"), false, value = b.library.size.toString(), opens = false) {} }
+    if (b.usedCategories.isNotEmpty()) item(contentType = SettingRow) { Pick(tr("Categories"), false, value = b.usedCategories.size.toString(), opens = false) {} }
+    item(contentType = SettingRow) { Pick(tr("Chapters read"), false, value = b.read.toString(), opens = false) {} }
+    aside(note)
+}
+
+/** A step of the import: done (a tick), under way, or waiting. */
+@Composable
+private fun step(name: String, done: Boolean, note: String?) = Pick(name, done, note = note, opens = false) {}

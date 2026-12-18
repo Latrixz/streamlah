@@ -80,6 +80,8 @@ sealed interface Screen {
     /** One of a title's cast: who they are, and what else they were in. */
     class PersonOf(val person: Person, val works: Pager, val about: suspend () -> About?) : Screen { var opened by mutableStateOf<String?>(null); var open by mutableStateOf(false) }
     /** Without a kind, Discover; with one, what is installed of that kind. */
+    /** A website, opened in StreamLah's own browser ([SiteBrowser]); its page is kept while what it plays is over it. */
+    class Site(val url: String) : Screen { var view: SiteView? = null }
     class Extensions(kind: Kind? = null) : Screen { var kind by mutableStateOf(kind ?: Kind.CloudStream); var tab by mutableStateOf(if (kind == null) Pane.Discover else Pane.Installed); var opened by mutableStateOf<String?>(null); val find = Finding()
         /** The tab a button on another took the person from (Add by address): Back goes there, not out of the page. */
         var came by mutableStateOf<Pane?>(null) }
@@ -88,6 +90,8 @@ sealed interface Screen {
     /** One extension Discover offers, in full. */
     class Offered(val key: String) : Screen
     /** A shared set of extensions, by its code ([TakePackPage]): what of it is chosen, and how its install went. */
+    /** Import from Mihon's page ([Store.mihon]). */
+    data object FromMihon : Screen
     class TakePack(val code: String) : Screen { var pack by mutableStateOf<Pack?>(null); var chosen by mutableStateOf<Set<String>?>(null); var failed by mutableStateOf<String?>(null); var done by mutableStateOf<String?>(null) }
     class InList(val url: String) : Screen
     class InNuvio(val url: String) : Screen
@@ -266,6 +270,9 @@ class Nav {
     /** The watch party's panel, and what it would start. */
     var party by mutableStateOf<PartyView?>(null)
     var partyPlay by mutableStateOf<(() -> Unit)?>(null)
+    /** The add-on Explore's Add-ons show (its base), null for all; with their rows' pages as loaded: kept while a title opened from them is shown, so back is where it was. */
+    var addonPicked by mutableStateOf<String?>(null)
+    var addonPagers: Pair<List<AddonRow>, Map<String, Pager>>? = null
     /** The collection Library shows; null is My list. */
     var shelf by mutableStateOf<String?>(null)
     /** The category the Library last opened on: another one, and it opens on that one's titles. */
@@ -393,18 +400,21 @@ fun App(store: Store) {
     LaunchedEffect(store.ready, life) {
         if (store.ready) life.currentStateFlow.collectLatest { st -> if (st.isAtLeast(androidx.lifecycle.Lifecycle.State.STARTED)) while (true) { store.sync.turn(); store.friends.turn(); store.trackers.send(); store.trackers.lists.pull(); delay(10_000) } else { store.scope.launch { store.friends.away() }; if (store.sync.on) store.scope.launch { store.sync.run() } } }
     }
+    // From the 26th the look from before comes back ([endChristmasLook]); the date looked at now and then, so it happens by itself.
+    LaunchedEffect(store.ready) { if (store.ready) while (true) { if (!snowSeason(store.platform.today())) store.endChristmasLook(); delay(600_000) } }
     // A private space shut, however it was (the lock, its keys, the app left, a profile changed): Home forgets the titles of it it
     // was on (Spotlight's top and the banner kept the one last opened or watched, as the owner found after a video in it).
     val spaceOpen = store.space != null
     LaunchedEffect(spaceOpen) { if (!spaceOpen) nav.forgetPlace() }
     // A private space locks once the app is left: at once, or as long after as it says. Not under a video that plays on
-    // out of sight: that is closed, and the space locked, when the app is come back to.
+    // out of sight: that is closed, and the space locked, when the app is come back to. Nor for the system's file or picture
+    // chooser (Import in My list's menu, a backup, a subtitle): that is still the app (Discord: swiped back, the space was shut).
     LaunchedEffect(store.ready, life) {
         if (!store.ready) return@LaunchedEffect
         var awayAt = 0L
         life.currentStateFlow.collectLatest { st ->
             if (store.space == null) { awayAt = 0L; return@collectLatest }
-            if (!st.isAtLeast(androidx.lifecycle.Lifecycle.State.STARTED)) { awayAt = store.platform.now(); if (store.spaceDue(awayAt) && nav.stack.lastOrNull() !is Screen.Play) { nav.spaceAsk = null; nav.mini = null; store.lockSpace() } }
+            if (!st.isAtLeast(androidx.lifecycle.Lifecycle.State.STARTED)) { if (store.platform.choosing) return@collectLatest; awayAt = store.platform.now(); if (store.spaceDue(awayAt) && nav.stack.lastOrNull() !is Screen.Play) { nav.spaceAsk = null; nav.mini = null; store.lockSpace() } }
             else if (awayAt > 0L) { val due = store.spaceDue(awayAt); awayAt = 0L; if (due) { nav.mini = null; if (nav.stack.lastOrNull() is Screen.Play) { nav.pop(); delay(600) }; store.lockSpace() } }
         }
     }
@@ -485,9 +495,11 @@ fun App(store: Store) {
                     is Screen.SourceSettings -> kept.SaveableStateProvider("source settings:" + top.key) { SourceSettingsScreen(top, nav) }
                     is Screen.DetailsOf -> kept.SaveableStateProvider("title:$d:${top.title.key}") { if (top.title.explored) ExploredScreen(top, nav) else DetailsScreen(top, nav) }
                     is Screen.Extensions -> kept.SaveableStateProvider("extensions") { ExtensionsScreen(top, nav) }
+                    is Screen.Site -> SiteBrowser(top, nav)
                     is Screen.InList -> kept.SaveableStateProvider("list:" + top.url) { ListScreen(top, nav) }
                     is Screen.Offered -> kept.SaveableStateProvider("offered:" + top.key) { OfferScreen(top, nav) }
                     is Screen.TakePack -> kept.SaveableStateProvider("pack:" + top.code) { TakePackPage(top, nav) }
+                    Screen.FromMihon -> kept.SaveableStateProvider("mihon") { MihonImportPage(nav) }
                     is Screen.InNuvio -> kept.SaveableStateProvider("nuvio:" + top.url) { NuvioScreen(top, nav) }
                     is Screen.InScraper -> kept.SaveableStateProvider("scraper:" + top.url + "|" + top.id) { ScraperScreen(top, nav) }
                     is Screen.Shelves -> kept.SaveableStateProvider("shelves:" + top.key) { ShelvesScreen(top, nav) }
@@ -542,6 +554,8 @@ fun App(store: Store) {
                 }
                 } }
                 }
+                // Christmas: a few faint snowflakes over the pages, under the video, the sheets and anything touched (Snow.kt).
+                if (store.ready && store.entered && !store.joining && top !is Screen.Play && top !is Screen.Read && top !is Screen.Novel) Snow(store)
                 // The video, whole over the pages or small in a corner of them: one and the same player, which goes on playing as it changes.
                 if (store.ready && store.entered && !store.joining) PlayerLayer(nav, wide)
             }
@@ -662,6 +676,8 @@ fun App(store: Store) {
             val calm = store.entered && nav.stack.isEmpty() && nav.tab == Tab.Home && store.selfUpdate.offered == null && !store.card && store.noteDue == null && store.platform.own?.shown == null &&
                 nav.sheet == null && nav.party == null && store.elsewhere == null && nav.saveTo == null
             NewSince(store, nav, calm, Modifier.align(Alignment.BottomCenter))
+            // Christmas: the looks of the season offered once, and the greeting on the 25th. Never on a TV.
+            ChristmasCards(nav, calm, Modifier.align(Alignment.BottomCenter))
             // A television's clock on Home, and its screensaver (not over a video, or music that plays).
             if (store.platform.isTv && store.entered && store.prefs.tvClock && nav.stack.isEmpty() && nav.tab == Tab.Home && nav.sheet == null) TvClock(Modifier.align(Alignment.TopEnd).padding(top = 22.dp, end = 30.dp))
             if (store.platform.isTv && store.entered) Screensaver(nav.stack.lastOrNull() !is Screen.Play && !store.music.player.playing)
@@ -719,7 +735,9 @@ private fun Tabs(nav: Nav, wide: Boolean, kept: SaveableStateHolder) {
         Column(Modifier.fillMaxHeight().width(76.dp).clearOfTop().padding(top = if (low) 54.dp else 76.dp, bottom = if (low) 4.dp else 0.dp).focusProperties { onEnter = { rail.getValue(nav.tab).requestFocus() } }.focusGroup(), Arrangement.spacedBy(if (low) 2.dp else 12.dp, Alignment.CenterVertically), Alignment.CenterHorizontally) {
             RailDock(shownTabs, nav, low, { t -> Modifier.then(if (t == Tab.Home) Modifier.onGloballyPositioned { nav.mediaAt = it.positionInRoot().y } else Modifier).focusRequester(rail.getValue(t)).focusProperties { if (t == Tab.entries[0]) up = me } }) { t -> if (t == Tab.Home) nav.homeButton() else { if (t == Tab.Search) nav.openSearch(store); nav.mediaOpen = false; nav.tab = t } }
         }
-        Box(Modifier.align(Alignment.TopCenter).clearOfTop().padding(top = if (low) 8.dp else 20.dp).focusProperties { canFocus = nav.tab != Tab.Settings }.focusRequester(me).focusProperties { down = rail.getValue(Tab.entries[0]) }.avatarSpot(nav.flight, false).pressable(8.dp) { if (nav.tab != Tab.Settings) nav.openProfile(store) }) { Avatar(store.profile, 40.dp, moving = store.cornerMoves, plain = store.plainCorner); RequestDot(Modifier.align(Alignment.TopEnd)) }
+        Box(Modifier.align(Alignment.TopCenter).clearOfTop().padding(top = if (low) 8.dp else 20.dp).focusProperties { canFocus = nav.tab != Tab.Settings }.focusRequester(me).focusProperties { down = rail.getValue(Tab.entries[0]) }.avatarSpot(nav.flight, false).pressable(8.dp) { if (nav.tab != Tab.Settings) nav.openProfile(store) }) { Avatar(store.profile, 40.dp, moving = store.cornerMoves, plain = store.plainCorner)
+            if (store.christmasDressed) SantaHat(40.dp, Modifier.align(Alignment.TopStart).offset((-7).dp, (-8).dp))
+            RequestDot(Modifier.align(Alignment.TopEnd)) }
         }
         Box(Modifier.weight(1f).fillMaxHeight().focusRestorer(nav.entry).focusGroup()) { content() }
     } else {
@@ -841,7 +859,7 @@ private fun BoxScope.TabDock(dock: Dock, small: Boolean, tabs: List<Tab>, nav: N
     // Home on Shorts: Swipe after Home, a tab like the others; beside the open tab where they are small.
     val swiping = swipeShown(store, nav)
     Row(
-        place.then(if (named) Modifier.padding(horizontal = 16.dp).widthIn(max = 520.dp).fillMaxWidth() else Modifier).animateContentSize().then(if (classic) Modifier.background(Ink.panel, shape) else Modifier.glassy(shape)).padding(6.dp)
+        place.then(if (named) Modifier.padding(horizontal = 16.dp).widthIn(max = 520.dp).fillMaxWidth() else Modifier).animateContentSize().then(if (classic) Modifier.background(Ink.panel, shape) else Modifier.glassy(shape)).snowCap(store.christmasDressed).padding(6.dp)
             .drawBehind { if (placed && classic) drawRoundRect(Ink.pandan, Offset(x.value, 0f), Size(w.value, size.height), CornerRadius(minOf(w.value, size.height) / 2))
             else if (placed) {
                 val r = CornerRadius(minOf(w.value, size.height) / 2)
@@ -901,6 +919,7 @@ private fun RailDock(tabs: List<Tab>, nav: Nav, low: Boolean, at: (Tab) -> Modif
     val l = Ink.light
     Column(
         (if (Ink.glass) Modifier.glassy(shape) else Modifier.background(Ink.panel, shape).border(1.dp, Color.White.copy(alpha = if (l) .7f else .07f), shape))
+            .snowCap(LocalStore.current.christmasDressed)
             .padding(if (low) 4.dp else 6.dp)
             .drawBehind { if (placed && open != null) drawRoundRect(Ink.pandan, Offset(0f, y.value), Size(size.width, h.value), CornerRadius(minOf(size.width, h.value) / 2)) },
         Arrangement.spacedBy(if (low) 2.dp else 6.dp), Alignment.CenterHorizontally,

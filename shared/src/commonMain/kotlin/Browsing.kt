@@ -26,9 +26,13 @@ interface WebPage {
     /** To the person, the whole screen its own where the device has one to give (an extension's full-screen window: a game). */
     fun showWhole(title: String) = show(title)
     fun close()
+    /** A press at [x], [y] (the page's points from its top left), as a person's: what a player in a frame of another site hears too. Nothing where it can't be pressed. */
+    fun tap(x: Float, y: Float) {}
 }
 interface WebPages {
     suspend fun open(): WebPage?
+    /** A page with [script] put into it and each of its frames as they begin, where it can be; its videos play without a press. */
+    suspend fun openWith(script: String): WebPage? = open()
     /** So that the person chooses the account. */
     suspend fun forget(site: String)
     /**

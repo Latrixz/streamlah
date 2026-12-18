@@ -70,6 +70,7 @@
 - **Swipe** through short dramas as on TikTok or Reels: the button after Home in the tabs on Home's Shorts plays episode 1 of one title after another, from every Shorts source you have (or the one you choose), a source that fails or a title that won't play passed over; tap its bar to watch that one on, episode by episode
 - Trailers that play right on the title's page
 - **Spotlight** Home on computers and TVs: the title you're on fills the top with its picture and trailer, and the rows step up under it one at a time (Settings → Appearance → Home style)
+- **Websites as sources**: paste a site's address in Extensions → Websites and StreamLah works out its search, rows, episodes and video; where it can't, the site opens in the app's own browser with its ads, pop-ups and jumps to other sites blocked, moved around with a TV remote's pointer, and a video started there plays in StreamLah's player. When a source finds nothing, the title's page can be opened out of sight to catch its video (Settings → Player → Streams). Websites sync and back up
 - **Live TV** from your own playlists, or free channels from your country
 - New episodes of your shows land on Home the day they're out
 - **Completed**: every film and show you finish, or mark as finished, in one place in your library and on your profile
@@ -79,7 +80,7 @@
 **📖 Manga, translated as you read**
 - Manga from Mihon (Tachiyomi) extensions, as pages or a long strip, right to left where it should be
 - A reader you can tune to the last detail: fit, margins, background, night tint, auto-scroll
-- Bring your library over with **Import from Mihon**
+- Bring your library over with **Import from Mihon**: a page shows what your backup holds first, and its NSFW titles can be kept for your private space without opening it
 - A library as Mihon's: new chapters found by themselves or with **Update now**, unread counts on covers, **Updates** by day, new chapters downloaded by themselves if you like, Unread, Downloaded and Started filters and seven orders, and collections hidden from All
 - **Export or import** a list: My list, a category or a collection copied as text or saved as a text file or spreadsheet (films and shows apart), and a list imported from a file (StreamLah's own, Letterboxd's, IMDb's or plain names, found on TMDB); films and shows in the order saved, first saved, by title or by year
 - **Translate** pages on your device, the translation drawn right over the speech bubbles, the top of a long page first, another language in a moment; pages in a language your phone can't read (Arabic, Russian, Thai, Hindi) can be read online with Google Lens
@@ -105,6 +106,8 @@
 - Keep watching, My list, and a **watch planner** with weekly goals for your drama backlog
 - Profiles for the whole family, each with an optional PIN, plus a hidden, encrypted **Private space**
 - Your own themes, frosted glass, fonts, and 18 languages
+- **Snow at Christmas**: a few faint snowflakes drift over the pages from 1 to 25 December on phones, tablets and computers (never on a TV), never over a video or a reader (Settings → Appearance → Theme; it syncs)
+- **Christmas touches**, 1 to 25 December, gone by themselves on the 26th: a Santa hat on the corner picture, holly by the logo, fairy lights over Home, snow resting on the tabs, a row of Christmas films with the days left to the 25th (with a TMDB key; the row and the days are all a TV shows), three looks to try — Pine, Cranberry and Snow — that step back to your own theme on the 26th, and a Merry Christmas on the day (Settings → Appearance → Theme; it syncs)
 - Trakt, Simkl, AniList, MyAnimeList and TMDB keep track for you
 - Updates itself with one press (all but iPhone)
 

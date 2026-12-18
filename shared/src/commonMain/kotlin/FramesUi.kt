@@ -251,6 +251,8 @@ fun SupportBox(modifier: Modifier = Modifier, wide: Boolean = false) {
 @Composable
 fun BoxScope.NewFrameCard(nav: Nav) {
     val store = LocalStore.current; val type = LocalType.current
+    // With sync on, not before what the other devices told of has come (a new device told again of them all).
+    if (store.sync.on && !store.framesHeard) return
     val untold = store.frames.untold
     val k = untold.firstOrNull() ?: return
     val me = store.profile; val look = store.frames.look()

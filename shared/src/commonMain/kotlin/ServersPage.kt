@@ -125,7 +125,7 @@ fun ServersPage(nav: Nav) {
     Box(Modifier.fillMaxSize().ground(), Alignment.TopCenter) { Margins(150.dp, 110.dp) { val middle = centred(780.dp, edge); LazyColumn(Modifier.fillMaxSize().then(middle.modifier).focusGroup().scrollBar(list), list, contentPadding = PaddingValues(middle.side, 28.dp + barHeight(), middle.side, 120.dp)) { grouped(10.dp) {
         fun head(name: String) = heading(name)
         item { SettingHead(Part.Servers, nav, tr("Play your own collection: from a Jellyfin, Emby or Plex server, or from folders shared on your NAS.")) }
-        val servers = store.saved.servers
+        val servers = store.saved.servers.filter { !it.kind.web }
         item { StatusCard(if (servers.isEmpty()) tr("None added yet") else counted(servers.size, "server"), if (servers.isEmpty()) tr("Add one below: it becomes a source on Home") else servers.joinToString(listComma()) { it.name },
             if (servers.isEmpty()) Health.Off else Health.Good, Modifier.padding(top = 4.dp, bottom = 6.dp)) }
         said?.let { s -> item { Said(s) } }
@@ -170,6 +170,7 @@ fun ServersPage(nav: Nav) {
                 ServerKind.WebDav -> tr("Your NAS's WebDAV address, such as http://192.168.1.10:5005, then the folder with your videos. The app names them from their files.")
                 ServerKind.Smb -> tr("Your NAS's name or address, such as 192.168.1.10, and the shared folder with your videos (Videos, or Videos/Films). The app names them from their files.")
                 ServerKind.Subsonic -> tr("Your music server's address (Navidrome, Airsonic, Gonic or another Subsonic server), such as http://192.168.1.10:4533. Then your name and password on it. Its music is under Music.")
+                ServerKind.Website -> ""
             }, type.small, Modifier.padding(start = 2.dp, bottom = 2.dp), maxLines = 4)
             if (kind != ServerKind.Plex) {
                 Field(address, if (kind == ServerKind.Smb) tr("NAS name or address") else tr("Address"), Modifier.fillMaxWidth().focusRequester(form), ImeAction.Next, ground = Ink.base) { next() }
@@ -193,7 +194,7 @@ fun ServersPage(nav: Nav) {
 /** A kind of server at a glance: the first letter of a brand in its colour, or a picture for the rest. */
 @Composable
 private fun KindMark(kind: ServerKind, size: Dp) {
-    val hue = when (kind) { ServerKind.Jellyfin -> Hue.violet; ServerKind.Emby -> Hue.green; ServerKind.Plex -> Hue.amber; ServerKind.WebDav -> Hue.blue; ServerKind.Smb -> Hue.teal; ServerKind.Subsonic -> Hue.pink }
+    val hue = when (kind) { ServerKind.Jellyfin -> Hue.violet; ServerKind.Emby -> Hue.green; ServerKind.Plex -> Hue.amber; ServerKind.WebDav -> Hue.blue; ServerKind.Smb -> Hue.teal; ServerKind.Subsonic -> Hue.pink; ServerKind.Website -> Hue.blue }
     val icon = when (kind) { ServerKind.WebDav -> Icons.cloud; ServerKind.Smb -> Icons.folder; ServerKind.Subsonic -> Icons.sound; else -> null }
     if (icon != null) HueTile(icon, hue, size)
     else Box(Modifier.size(size).background(hue.copy(alpha = if (Ink.light) .14f else .2f), RoundedCornerShape(size * .32f)), Alignment.Center) {

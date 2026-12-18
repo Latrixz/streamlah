@@ -5,7 +5,28 @@ const val CHECK_EVERY_MS = 6L * 60 * 60 * 1000
 private const val MONTH_MS = 30L * 24 * 60 * 60 * 1000
 
 /** The same for an episode's every dub and server: watched is watched. */
-val Episode.id get() = if (number != null) "${season ?: 1}:$number" else "d${data.hashCode()}"
+val Episode.id get() = if (number != null) "${season ?: 1}:$number" else chapterAddress(data)?.let { "u${it.hashCode()}" } ?: "d${data.hashCode()}"
+
+/**
+ * What [Episode.id] was before a chapter of a Mihon extension's was known by its address: where it still is under that
+ * (a mark, what the library's update had), it is the same chapter. Null where the id didn't change.
+ */
+val Episode.formerId get() = if (number == null && chapterAddress(data) != null) "d${data.hashCode()}" else null
+
+/**
+ * A Mihon (or Aniyomi) extension's chapter, as the host gives it (`{"url":…,"name":…,"number":…,"scanlator":…,"date":…}`):
+ * its address, as written there. One without a whole number (44.5) is known by it, as Mihon knows its chapters: the rest
+ * of what its source says of it (a date as "3 weeks ago", a memo) can change from one asking to the next, and such a
+ * chapter came back new and unread at every update (Discord: Dusht, Updates full of them though read in Komikku).
+ */
+internal fun chapterAddress(data: String): String? {
+    if (!data.startsWith("{\"url\":\"") || !data.contains(",\"scanlator\":")) return null
+    var i = 8
+    while (i < data.length) {
+        when (data[i]) { '\\' -> i += 2; '"' -> return data.substring(8, i); else -> i++ }
+    }
+    return null
+}
 
 /** "S2 E13", "E13" for a show without seasons, or nothing. */
 /** The way to a title's page, said by what is on it: its episodes, its chapters, or (a film, or what it is isn't known) its details. */

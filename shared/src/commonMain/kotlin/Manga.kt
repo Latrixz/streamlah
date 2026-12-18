@@ -82,7 +82,8 @@ internal object MangaParts {
                 all.map { c ->
                     val n = numberOf(c)
                     val by = c.s("scanlator")?.trim()?.takeIf { it.isNotEmpty() }
-                    Episode(c.s("name") ?: n?.let { tr("Chapter {1}", number(it)) }, null, n?.takeIf { it >= 0 && it == kotlin.math.floor(it) }?.toInt(), c.toString(), null, by, if (groups) by ?: tr("Unknown group") else null)
+                    Episode(c.s("name") ?: n?.let { tr("Chapter {1}", number(it)) }, null, n?.takeIf { it >= 0 && it == kotlin.math.floor(it) }?.toInt(), c.toString(), null, by, if (groups) by ?: tr("Unknown group") else null,
+                        uploadedAt(c.s("date")))
                 }
             },
             emptyList(), people,

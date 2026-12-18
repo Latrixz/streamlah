@@ -25,6 +25,10 @@ class PartyTest {
         val n = PartyMedia("The Odyssey", "Nuvio", "movie|tt33764258", token("movie|tt33764258"), 2026, movie = true, byId = true)
         assertEquals(n, PartyMedia.of(n.json())); assertEquals("theodyssey|movie", n.key); assertFalse("ids" in m.json())
         assertTrue(PartyMedia.of(n.copy(itemUrl = "series|kitsu:12").json())!!.byId); assertFalse(PartyMedia.of(n.copy(itemUrl = "https://k/1").json())!!.byId)
+        // An add-on's catalogue by TMDB's id: its IMDb id too, for the others' add-ons and Nuvio; only an IMDb id, only by id, not its own again.
+        val t = n.copy(itemUrl = "movie|tmdb:1153714", videoUrl = token("movie|tmdb:1153714"), imdb = "tt30953759")
+        assertEquals(t, PartyMedia.of(t.json())); assertEquals(t.key, n.key)
+        assertNull(PartyMedia.of(t.copy(imdb = "tt1/x").json())!!.imdb); assertNull(PartyMedia.of(t.copy(byId = false).json())!!.imdb); assertNull(PartyMedia.of(n.copy(imdb = "tt33764258").json())!!.imdb)
                 for (bad in listOf("file:///sdcard/a", "/etc/x", "magnet:?x", "content://x", "C:\\a")) { assertNull(PartyMedia.of(m.copy(itemUrl = bad).json())); assertNull(PartyMedia.of(m.copy(videoUrl = bad).json())) }
     }
     /** Announced on Discord through the Assistant: who and what plays, no source or address of the video; and why not, in words. */

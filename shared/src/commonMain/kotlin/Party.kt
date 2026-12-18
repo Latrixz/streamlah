@@ -34,9 +34,10 @@ private fun JsonObject.yes(k: String) = (this[k] as? JsonPrimitive)?.booleanOrNu
  * What a party plays, so that each can find it on their own device. [source]: its name, the same everywhere.
  * [repo] and [plugin]: the list the host's extension came from and its name there, for one who hasn't it to install it (StreamLah's own; SkyStream Dev passes over them).
  * [byId]: played through Nuvio or a Stremio add-on, [itemUrl] its kind and id there ("movie|tt123"), which any add-on or Nuvio scraper of the others may have.
+ * [imdb]: its IMDb id where [itemUrl]'s is another (an add-on's catalogue by TMDB's, "movie|tmdb:123"), for those whose add-ons know it only by that.
  */
 data class PartyMedia(val title: String, val source: String, val itemUrl: String, val videoUrl: String, val year: Int? = null, val poster: String? = null, val movie: Boolean = false, val season: Int? = null, val episode: Int? = null, val episodeName: String? = null,
-    val repo: String? = null, val plugin: String? = null, val byId: Boolean = false) {
+    val repo: String? = null, val plugin: String? = null, val byId: Boolean = false, val imdb: String? = null) {
     /** Where its extension can be had, as the host said. */
     val installable get() = repo != null && plugin != null
     /** The same on every source that has it. */
@@ -47,17 +48,20 @@ data class PartyMedia(val title: String, val source: String, val itemUrl: String
         put("movie", movie); season?.let { put("season", it) }; episode?.let { put("episode", it) }; episodeName?.let { put("episodeName", it) }
         if (repo != null && plugin != null) { put("repo", repo); put("plugin", plugin) }
         if (byId) put("ids", true)
+        imdb?.let { put("imdb", it) }
     }
     companion object {
         // Another's word: a file on this device is not theirs to name.
         private val idForm = Regex("^[a-z]{2,12}\\|[^\\s/|]{1,200}$")
+        private val imdbForm = Regex("^tt\\d{1,12}$")
         private fun own(u: String) = u.startsWith("/") || u.startsWith("file:") || u.startsWith("content:") || u.startsWith("magnet:") || Regex("^[A-Za-z]:[\\\\/].*").matches(u)
         fun of(e: JsonElement?): PartyMedia? {
             val o = e as? JsonObject ?: return null
             val item = o.str("itemUrl") ?: return null; val video = o.str("videoUrl") ?: return null
             if (own(item) || own(video)) return null
             return PartyMedia(o.str("title") ?: return null, o.str("source") ?: return null, item, video, o.num("year")?.toInt(), o.str("poster")?.takeIf { it.startsWith("http") }, o.yes("movie") == true, o.num("season")?.toInt(), o.num("episode")?.toInt(), o.str("episodeName"),
-                o.str("repo")?.takeIf { (it.startsWith("https://") || it.startsWith("http://")) && it.length <= 500 }, o.str("plugin")?.takeIf { it.isNotBlank() && it.length <= 200 }, o.yes("ids") == true && idForm.matches(item))
+                o.str("repo")?.takeIf { (it.startsWith("https://") || it.startsWith("http://")) && it.length <= 500 }, o.str("plugin")?.takeIf { it.isNotBlank() && it.length <= 200 }, o.yes("ids") == true && idForm.matches(item),
+                o.str("imdb")?.takeIf { o.yes("ids") == true && imdbForm.matches(it) && it != item.substringAfter('|') })
         }
     }
 }

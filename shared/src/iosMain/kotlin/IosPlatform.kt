@@ -48,9 +48,11 @@ private object Asked {
     val listening by lazy { engine_listen(staticCFunction { n, t -> done(n, t?.toKString().orEmpty()) }, staticCFunction { t -> onEvent?.invoke(t?.toKString().orEmpty()) }) }
 }
 
-/** An update moves the app's folder: what was kept by its whole path is found where it is now. */
-private val moved = Regex("/[^\"\\\\]*?/Containers/Data/Application/[0-9A-Fa-f-]{36}")
-internal fun hereNow(path: String) = moved.replace(path, Regex.escapeReplacement(NSHomeDirectory()))
+/** An update moves the app's folder: what was kept by its whole path is found where it is now.
+ * Inside LiveContainer the app's home sits a level deeper, …/Containers/Data/Application/<its>/Documents/Data/Application/<this app's>:
+ * matched whole, or a current path grew that level again on every look and a downloaded file was never found where it was written. */
+private val moved = Regex("/[^\"\\\\]*?/Containers/Data/Application/[0-9A-Fa-f-]{36}(?:/Documents/Data/Application/[0-9A-Fa-f-]{36})?")
+internal fun hereNow(path: String, home: String = NSHomeDirectory()) = moved.replace(path, Regex.escapeReplacement(home))
 
 class IosPlatform(private val scope: CoroutineScope) : Platform {
     private val files = FileSystem.SYSTEM
@@ -224,6 +226,9 @@ class IosPlatform(private val scope: CoroutineScope) : Platform {
     override val runsAidoku get() = true
     override fun aidokuWorld(keep: (Map<String, String>) -> Unit) = iosAidokuWorld(scripts.newWorld(), keep, scripts.clearance)
     override suspend fun runPage(o: kotlinx.serialization.json.JsonObject) = browsing.run(o)
+    override val dom: AidokuDom get() = KsoupDom
+    override suspend fun hiddenPage(script: String): WebPage? = withContext(Dispatchers.Main) { IosPages.openWith(script) }
+    override suspend fun siteView(url: String, popups: Boolean): SiteView? = withContext(Dispatchers.Main) { runCatching { IosSiteView(url, popups) }.getOrNull() }
     override fun personWaits(on: Boolean) = browsing.personWaits(on)
     override suspend fun sendLong(url: String, headers: Map<String, String>, body: String): Answer { val g = Net.ask(Net.request(url, headers, "POST", body.encodeToByteArray(), 120.0)); return Answer(g.code, g.data.toBytes()) }
     override suspend fun send(url: String, headers: Map<String, String>, body: String?, method: String?): Answer { val g = Net.ask(Net.request(url, headers, method, body?.encodeToByteArray())); return Answer(g.code, g.data.toBytes()) }

@@ -29,14 +29,14 @@ class FeedItem(val title: Title, val first: Episode, val line: List<Episode>, va
  * gone through, until one is gone into ([inside]): then that title's own episodes, and back out to the next title.
  */
 @Stable
-class Feed(private val store: Store, val all: Boolean) {
+class Feed(private val store: Store, val all: Boolean, /** One short drama opened as any title is (Keep watching, a row): Swipe's player for it alone, already gone into, nothing to swipe on to. */ val solo: Boolean = false) {
     val items = mutableStateListOf<FeedItem>()
     /** In one title, through its episodes: the feed waits, at [from]. */
-    var inside by mutableStateOf(false)
+    var inside by mutableStateOf(solo)
     var from = 0
     /** Still finding more; nothing more to find. */
     var finding by mutableStateOf(false); private set
-    var done by mutableStateOf(false); private set
+    var done by mutableStateOf(solo); private set
     /** Why none could be had, where none was. */
     var why by mutableStateOf<String?>(null); private set
     /** Titles in Keep watching from here: only those gone into (its bar pressed, or played on into its episode 2), never one only swiped through, however long watched. */

@@ -59,7 +59,9 @@ private val licences = listOf(
 @Composable
 fun SettingsScreen(nav: Nav, /** Opened over a page, with the way back to it. */ back: Boolean = false) {
     val store = LocalStore.current
-    BoxWithConstraints(Modifier.fillMaxSize()) {
+    // Opened over a page (the profile's gear), its own ground: as a tab the tabs paint it, but over a page nothing else does, and with
+    // motion off (no fade between them) the page beneath showed through and what was drawn before stayed smeared on (Discord: Mahdi).
+    BoxWithConstraints(if (back) Modifier.fillMaxSize().ground() else Modifier.fillMaxSize()) {
         // A TV with lighter graphics (its own): one page at a time, the list and then the page chosen, full size, as a phone's;
         // the page beside the list redrew both on each press.
         val oneAtATime = store.platform.isTv && store.light
@@ -160,7 +162,7 @@ private fun SettingsList(nav: Nav, back: Boolean, paned: Boolean, settle: PaneWa
         val q = nav.settingsFind.text.toString().trim()
         if (q.isNotEmpty()) {
             val hits = (Part.entries.filter { it != Part.Space || store.space != null || p.spaceLine }.filter { it.label.contains(q, true) || it.word.contains(q, true) }.map { it to null } +
-                settingsIndex.filter { (part, w) -> (part != Part.Space || store.space != null || p.spaceLine) && (w !in deskOnlySettings || store.platform.hasWindow) && (w !in touchOnlySettings || store.platform.hasTouch) && (tr(w).contains(q, true) || w.contains(q, true)) }).distinctBy { (part, w) -> part to (w?.let { tr(it) }) }.take(60)
+                settingsIndex.filter { (part, w) -> (part != Part.Space || store.space != null || p.spaceLine) && (w !in deskOnlySettings || store.platform.hasWindow) && (w !in touchOnlySettings || store.platform.hasTouch) && (w !in notTvSettings || !store.platform.isTv) && (w !in christmasSettings || snowSeason(store.platform.today())) && (tr(w).contains(q, true) || w.contains(q, true)) }).distinctBy { (part, w) -> part to (w?.let { tr(it) }) }.take(60)
             if (hits.isEmpty()) item { Txt(tr("No setting is called that"), type.small, Modifier.padding(start = 4.dp, top = 20.dp)) }
             else group(tr("Found")) { hits.forEach { (part, w) -> go(part.icon, part.hue, w?.let { tr(it) } ?: part.label, null, if (w == null) part.about ?: "" else part.label, found = w?.let { tr(it) }) { Screen.Setting(part) } } }
             return@LazyColumn
@@ -188,7 +190,7 @@ private fun SettingsList(nav: Nav, back: Boolean, paned: Boolean, settle: PaneWa
             val added = store.saved.installed.size + store.saved.addons.size + store.saved.nuvio.size
             go(Icons.puzzle, Hue.blue, tr("Installed"), if (store.updates > 0) tr("{1} to update", store.updates) else if (added > 0) tr("{1} added", added) else null, tr("CloudStream, Stremio, Aniyomi, SkyStream, Nuvio, manga and novels")) { if (paned) Screen.Extensions(Kind.CloudStream) else Screen.Extensions(if (store.updates > 0) null else Kind.CloudStream).also { if (store.updates > 0) it.tab = Pane.Updates } }
             go(Part.Share.icon, Part.Share.hue, Part.Share.label, null, Part.Share.about.orEmpty()) { Screen.Setting(Part.Share) }
-            go(Icons.server, Hue.slate, tr("Media servers"), store.saved.servers.size.let { if (it > 0) tr("{1} added", it) else null }, tr("Your own collection: Jellyfin, Emby, Plex, or folders on your NAS")) { Screen.Setting(Part.Servers) }
+            go(Icons.server, Hue.slate, tr("Media servers"), store.saved.servers.count { !it.kind.web }.let { if (it > 0) tr("{1} added", it) else null }, tr("Your own collection: Jellyfin, Emby, Plex, or folders on your NAS")) { Screen.Setting(Part.Servers) }
             go(Icons.key, Hue.amber, tr("Services and keys"), null, tr("Subtitles, TMDB, torrents and translation")) { Screen.Setting(Part.Services) }
         }
         group(tr("Watching"), count, nav.rowAt) {
@@ -526,26 +528,17 @@ fun SettingPage(page: Part, nav: Nav) {
                     } }
                     item(contentType = SettingRow) { Pick(tr("Import from Mihon"), false, modifier = mark("mihon"), note = tr("Your manga library, its categories and chapters read, from a backup of Mihon or an app made from it. Make one in Mihon: Settings, Data and storage, Create backup")) {
                         opened = "mihon"
+                        // One under way, or waiting for the space's password: its page again.
+                        if (store.mihon?.phase.let { it == MihonPhase.Working || it == MihonPhase.Asking }) { nav.push(Screen.FromMihon); return@Pick }
                         val picking = store.platform.pickBytes(setOf(".tachibk", ".proto.gz")) { bytes ->
-                            store.notice = tr("Importing…")
+                            store.notice = tr("One moment")
                             scope.launch {
                                 val plan = store.planMihon(bytes)
-                                if (plan == null) { store.notice = null; nav.sheet = Sheet(tr("Import from Mihon"), tr("That isn't a Mihon backup"), listOf(tr("Done") to {})); return@launch }
-                                // In the app's own scope: leaving Settings while pages are opened doesn't stop it.
-                                fun finish(install: Boolean) = store.scope.launch {
-                                    if (install) store.installAll(plan.install)
-                                    store.notice = tr("Importing…")
-                                    val said = store.importMihon(plan)
-                                    store.notice = null
-                                    nav.sheet = Sheet(tr("Import from Mihon"), said, listOf(tr("Done") to {}))
-                                }
-                                if (plan.install.isEmpty()) finish(false)
-                                else {
-                                    store.notice = null
-                                    nav.sheet = Sheet(tr("Install the sources it needs?"),
-                                        tr("Your Mihon backup uses sources that aren't installed here yet: {1}", plan.install.joinToString(", ") { it.second.name.removePrefix("Tachiyomi: ") }),
-                                        listOf(tr("Install and import") to { finish(true) }, tr("Import without them") to { finish(false) }))
-                                }
+                                store.notice = null
+                                if (plan == null) { nav.sheet = Sheet(tr("Import from Mihon"), tr("That isn't a Mihon backup"), listOf(tr("Done") to {})); return@launch }
+                                // What it holds, on its own page, before anything is added.
+                                store.mihon = MihonImport(plan, store.canDropForSpace())
+                                nav.push(Screen.FromMihon)
                             }
                         }
                         if (!picking) store.notice = tr("This device has nothing to choose a file with")
@@ -577,13 +570,19 @@ fun SettingPage(page: Part, nav: Nav) {
                     item { LookPreview(p, Modifier.padding(top = 10.dp)) }
                     if (store.profiles.size > 1) aside(tr("This is {1}'s look. Each profile keeps its own", store.profile.label), top = 8.dp)
                     heading(tr("Theme"))
-                    item { ThemeTiles(p.room, p.accent, p.glassy, mark("theme")) { x -> opened = "theme"; store.setPrefs { it.copy(room = x, accent = if (x == Room.Pink && it.accent == Accent.Lime) Accent.Pink else it.accent) } } }
+                    item { ThemeTiles(p.room, p.accent, p.glassy, mark("theme")) { x -> opened = "theme"; store.setPrefs { it.copy(room = x, accent = if (x == Room.Pink && it.accent == Accent.Lime) Accent.Pink else it.accent,
+                        // A Christmas room picked by hand still steps back on the 26th; another look chosen is the person's own word.
+                        roomBack = if (x.seasonal) it.roomBack ?: it.room.takeIf { r -> !r.seasonal } else null, accentBack = if (x.seasonal) it.accentBack ?: it.accent else null) } } }
                     heading(tr("Your themes"))
                     item { OwnThemeTiles(p, nav) }
                     if (p.themes.isNotEmpty() || p.room == Room.Custom) aside(tr("Press the one in use again, or hold one, to change it"))
                     // The Glass theme is glass already.
                     if (p.room != Room.Glass) switch(tr("Glass effect"), p.glassy, tr("Cards and bars as frosted glass over soft lights, in this theme's colours")) { it.copy(glassy = !it.glassy) }
                     switch(tr("Light by day, dark at night"), p.timed, tr("Light from 7 in the morning; at 7 in the evening, the dark theme chosen, or Dark")) { it.copy(timed = !it.timed) }
+                    // Never on a TV: its switch isn't there either; nor after Christmas (from the 26th), as it does nothing until the next.
+                    if (!tv && snowSeason(store.platform.today())) switch(tr("Snow at Christmas"), p.snow, tr("A few faint snowflakes drift down from 1 to 25 December")) { it.copy(snow = !it.snow) }
+                    // The rest of the season, until the 25th; a TV keeps only the films and the days.
+                    if (snowSeason(store.platform.today())) switch(tr("Christmas touches"), p.christmas, tr("A Santa hat, fairy lights, Christmas films and the days to the 25th; gone on the 26th")) { it.copy(christmas = !it.christmas) }
                     aside(tr("Each profile keeps its own theme and colour: switching profile switches the look"))
                     heading(tr("Colour"))
                     // With a theme of their own, its accent: the dot is its colour from then on.
@@ -720,9 +719,10 @@ fun SettingPage(page: Part, nav: Nav) {
                     // Without categories, Music's tab: put away as its category is, so the two agree.
                     if (!p.categories) switch(Tab.Music.label, p.musicTab) { x -> if (x.musicTab) x.copy(hiddenMedia = x.hiddenMedia + Media.Music) else x.copy(hiddenMedia = x.hiddenMedia - Media.Music, hiddenTabs = x.hiddenTabs - Tab.Music) }
                     aside(if (mobile) tr("Home, Search, Library and Settings are always there") else tr("Home, Library and Settings are always there"))
-                    // Explore's films and shows: the Nuvio collection (one comes built in), or TMDB's own catalog.
+                    // Explore's films and shows: the Nuvio collection (one comes built in), the Stremio add-ons' catalogs, or TMDB's own catalog.
                     heading(tr("Explore"))
-                    choice(tr("Films and shows in Explore"), listOf("nuvio", "explore"), if (p.exploreFrom == "explore") "explore" else "nuvio", { if (it == "explore") tr("TMDB catalog") else tr("Nuvio collection") }) { x -> store.setPrefs { it.copy(exploreFrom = x) } }
+                    choice(tr("Films and shows in Explore"), listOf("nuvio", "addons", "explore"), p.exploreFrom.takeIf { it == "explore" || it == "addons" } ?: "nuvio", { when (it) { "explore" -> tr("TMDB catalog"); "addons" -> tr("Add-on catalogs"); else -> tr("Nuvio collection") } }) { x -> store.setPrefs { it.copy(exploreFrom = x) } }
+                    switch(tr("Switch in Explore"), p.exploreSwitch, note = tr("A switch at the top of Explore: the Nuvio collection, the add-ons' catalogs or TMDB's, one press from any")) { it.copy(exploreSwitch = !it.exploreSwitch) }
                     if (phone) {
                         heading(tr("The bar"))
                         choice(tr("Style"), Dock.entries, p.dock, { it.label }, about = tr("Adaptive gets small while you scroll down and grows back when you scroll up.")) { x -> store.setPrefs { it.copy(dock = x) } }

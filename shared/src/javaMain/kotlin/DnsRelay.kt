@@ -9,16 +9,19 @@ import java.net.ServerSocket
 import java.net.Socket
 
 /**
- * A proxy on this computer alone, for what looks names up itself (mpv, the browser) while secure DNS is on and no proxy is set:
- * it reaches each site by the names [DesktopDns] finds. https goes through it untouched (CONNECT), as through any proxy.
+ * A proxy on this device alone, for what looks names up itself (mpv and the browser on a computer, Android's web view) while
+ * secure DNS is on and no proxy is set: it reaches each site by the names secure DNS finds ([DesktopDns] through Java on a
+ * computer, [lookup] where Java doesn't ask it). https goes through it untouched (CONNECT), as through any proxy.
  */
 object DnsRelay {
     @Volatile private var server: ServerSocket? = null
+    /** How names are looked up, where Java's own way isn't secure DNS (Android's [SecureDns]). */
+    @Volatile var lookup: ((String) -> List<InetAddress>)? = null
 
-    /** Where it listens, started the first time. */
+    /** Where it listens, started the first time: 127.0.0.1 as it is told, where Android's loopback is ::1. */
     @Synchronized fun start(): ProxyAt {
         server?.takeUnless { it.isClosed }?.let { return ProxyAt("127.0.0.1", it.localPort) }
-        val s = ServerSocket(0, 64, InetAddress.getLoopbackAddress())
+        val s = ServerSocket(0, 64, InetAddress.getByName("127.0.0.1"))
         server = s
         Thread({ while (!s.isClosed) { val c = runCatching { s.accept() }.getOrNull() ?: break; Thread({ serve(c) }, "dns-relay").apply { isDaemon = true }.start() } }, "dns-relay").apply { isDaemon = true }.start()
         return ProxyAt("127.0.0.1", s.localPort)
@@ -51,7 +54,12 @@ object DnsRelay {
 
     private fun refuse(o: OutputStream) = runCatching { o.write("HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".toByteArray()); o.flush() }.let { }
 
-    private fun reach(host: String, port: Int): Socket? = runCatching { Socket().apply { connect(InetSocketAddress(host, port), 15_000); tcpNoDelay = true } }.getOrNull()
+    private fun reach(host: String, port: Int): Socket? {
+        val found = lookup?.let { l -> runCatching { l(host) }.getOrNull() ?: return null }
+        val to = found?.map { InetSocketAddress(it, port) } ?: listOf(InetSocketAddress(host, port))
+        for (a in to) runCatching { return Socket().apply { connect(a, 15_000); tcpNoDelay = true } }
+        return null
+    }
 
     private fun hostPort(s: String, default: Int): Pair<String, Int>? {
         val m = Regex("^(\\[[0-9a-fA-F:.]+]|[^:\\[\\]]+)(?::(\\d{1,5}))?$").find(s) ?: return null
