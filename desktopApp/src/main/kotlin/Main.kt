@@ -6,6 +6,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
@@ -77,7 +78,7 @@ private fun linuxLinks() {
     val home = System.getenv("XDG_DATA_HOME")?.let(::File) ?: File(System.getProperty("user.home"), ".local/share")
     val apps = File(home, "applications"); val entry = File(apps, "streamlah.desktop")
     val icon = File(home, "icons/hicolor/256x256/apps/streamlah.png")
-    val text = "[Desktop Entry]\nType=Application\nName=StreamLah\nComment=Films, series and anime from the sources you add\nExec=\"$exe\" %u\nIcon=${icon.path}\nTerminal=false\nCategories=AudioVideo;Video;Player;\nMimeType=x-scheme-handler/streamlah;\nStartupWMClass=StreamLah\n"
+    val text = "[Desktop Entry]\nType=Application\nName=Streamlah\nComment=Films, series and anime from the sources you add\nExec=\"$exe\" %u\nIcon=${icon.path}\nTerminal=false\nCategories=AudioVideo;Video;Player;\nMimeType=x-scheme-handler/streamlah;\nStartupWMClass=Streamlah\n"
     runCatching {
         if (entry.isFile && entry.readText() == text) return
         apps.mkdirs(); entry.writeText(text)
@@ -132,7 +133,7 @@ fun main(args: Array<String>) {
     val store = Store(platform, scope)
     val called = kotlinx.coroutines.flow.MutableStateFlow(0)
     if (!mac) { Only.listen(dir) { l -> scope.launch { called.value++; if ("://" in l || l.startsWith("magnet:")) store.offer(l) } }; scope.launch(Dispatchers.IO) { takeLinks() } }
-    coil3.SingletonImageLoader.setSafe { c -> coil3.ImageLoader.Builder(c).components { add(com.streamlah.PlexPictureMapper); add(com.streamlah.SmallerPictureMapper); add(AvifDecoder.Factory()); add(com.streamlah.SpacePictures); add(com.streamlah.PassedPictures); add(com.streamlah.PictureAgent) }.memoryCache { coil3.memory.MemoryCache.Builder().maxSizeBytes(160L * 1024 * 1024).build() }.diskCache { coil3.disk.DiskCache.Builder().directory(okio.Path.Companion.run { File(dir, "pictures").toOkioPath() }).maxSizeBytes(200L * 1024 * 1024).build() }.build() }
+    coil3.SingletonImageLoader.setSafe { c -> coil3.ImageLoader.Builder(c).components { add(com.streamlah.PlexPictureMapper); add(com.streamlah.SmallerPictureMapper); add(AvifDecoder.Factory()); add(com.streamlah.SvgPictures); add(com.streamlah.SpacePictures); add(com.streamlah.PassedPictures); add(com.streamlah.PictureAgent) }.memoryCache { coil3.memory.MemoryCache.Builder().maxSizeBytes(160L * 1024 * 1024).build() }.diskCache { coil3.disk.DiskCache.Builder().directory(okio.Path.Companion.run { File(dir, "pictures").toOkioPath() }).maxSizeBytes(200L * 1024 * 1024).build() }.build() }
     store.start()
     // Links to lists and parties: the Mac hands them over, Windows starts the app with them.
     runCatching { java.awt.Desktop.getDesktop().setOpenURIHandler { e -> scope.launch { called.value++; store.offer(e.uri.toString()) } } }
@@ -153,14 +154,15 @@ fun main(args: Array<String>) {
     }
     if (link.isNotEmpty()) store.offer(link)
     // Windows' title bar and taskbar; the Mac dock takes its icon from the app bundle.
-    val icon = BitmapPainter(org.jetbrains.skia.Image.makeFromEncoded(Store::class.java.getResourceAsStream("/icon.png")!!.readBytes()).toComposeImageBitmap())
-    val picture = javax.imageio.ImageIO.read(Store::class.java.getResourceAsStream("/icon.png"))
+    // The one chosen (Settings › Appearance › App icon), or at Christmas the Reindeer: platform.showIcon sets it.
+    val picture by derivedStateOf { platform.iconPicture(platform.iconShown.value) ?: javax.imageio.ImageIO.read(Store::class.java.getResourceAsStream("/icon.png")) }
+    val icon by derivedStateOf { BitmapPainter(picture.toComposeImageBitmap()) }
     val sized = File(dir, "window")
     val last = runCatching { sized.readText().split("x").map { it.toFloat() } }.getOrNull()?.takeIf { it.size == 2 && it.all { v -> v in 500f..6000f } }
     // What stopped the window, shown in the app's own page (Fault.kt); [round] makes the window anew, back at the start.
     val fault = androidx.compose.runtime.mutableStateOf<Fault?>(null)
     val round = androidx.compose.runtime.mutableIntStateOf(0)
-    val about = "StreamLah $APP_VERSION · ${System.getProperty("os.name")} ${System.getProperty("os.version")} · ${System.getProperty("os.arch")} · Java ${System.getProperty("java.version")}"
+    val about = "Streamlah $APP_VERSION · ${System.getProperty("os.name")} ${System.getProperty("os.version")} · ${System.getProperty("os.arch")} · Java ${System.getProperty("java.version")}"
     var steadySince = System.currentTimeMillis()
     val replaced = java.util.Collections.newSetFromMap(java.util.WeakHashMap<java.awt.Window, Boolean>())
     val steady = SteadyWindows { w, e ->
@@ -193,7 +195,7 @@ fun main(args: Array<String>) {
         // fault) is noted and passed over: Compose's own way put up an error box and closed the window.
         @OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class) CompositionLocalProvider(LocalWindowExceptionHandlerFactory provides steady) {
         val stopped = fault.value
-        if (stopped != null) Window({ kotlin.system.exitProcess(0) }, window, title = "StreamLah", icon = icon) {
+        if (stopped != null) Window({ kotlin.system.exitProcess(0) }, window, title = "Streamlah", icon = icon) {
             val w = this.window
             LaunchedEffect(Unit) {
                 w.minimumSize = java.awt.Dimension(420, 560); w.background = java.awt.Color(0x0B, 0x0C, 0x0F)
@@ -206,7 +208,7 @@ fun main(args: Array<String>) {
             val k = minOf(window.size.width.value / 1080f, window.size.height.value / 680f).takeIf { it.isFinite() }?.coerceIn(1f, 1.7f) ?: 1f
             CompositionLocalProvider(LocalDensity provides Density(d.density * k, d.fontScale)) { FaultScreen(store, stopped, restart = { restart(dir) }, close = { kotlin.system.exitProcess(0) }) }
         } else androidx.compose.runtime.key(round.intValue) {
-        Window({ if (mac) { platform.shownNow()?.pause(); showing.value = false } else exitApplication() }, window, visible = showing.value, title = "StreamLah", icon = icon, onPreviewKeyEvent = { e ->
+        Window({ if (mac) { platform.shownNow()?.pause(); showing.value = false } else exitApplication() }, window, visible = showing.value, title = "Streamlah", icon = icon, onPreviewKeyEvent = { e ->
             if (e.type == KeyEventType.KeyDown && e.key in setOf(Key.DirectionUp, Key.DirectionDown, Key.DirectionLeft, Key.DirectionRight, Key.Tab)) platform.keyed = true
             false
         }, onKeyEvent = { e ->
@@ -321,7 +323,7 @@ fun main(args: Array<String>) {
             // Asked for again: to the front.
             LaunchedEffect(Unit) { called.collect { if (it > 0) { showing.value = true; window.isMinimized = false; w.toFront(); page(w)?.requestFocusInWindow() } } }
             // Windows drops the title bar's picture with the bar.
-            if (!mac) LaunchedEffect(window.placement) { if (window.placement != WindowPlacement.Fullscreen) { delay(300); w.iconImages = listOf(16, 32, 48, 256).map { n -> picture.getScaledInstance(n, n, java.awt.Image.SCALE_SMOOTH) }; darkTitle(w) } }
+            if (!mac) LaunchedEffect(window.placement, picture) { if (window.placement != WindowPlacement.Fullscreen) { delay(300); w.iconImages = listOf(16, 32, 48, 256).map { n -> picture.getScaledInstance(n, n, java.awt.Image.SCALE_SMOOTH) }; darkTitle(w) } }
             // As large as the window has room for.
             val k = minOf(window.size.width.value / 1080f, window.size.height.value / 680f).takeIf { it.isFinite() }?.coerceIn(1f, 1.7f) ?: 1f
             // A Mac's window is moved by its top, under its buttons. Not the small one: it has none, and is moved by any part of it.

@@ -122,6 +122,8 @@ internal class AirPlayer(override val target: CastTarget) : CastPlayer {
 
     override fun open(stream: Stream, subtitles: List<Subtitle>, startMs: Long, software: Boolean, maxHeight: Int, others: List<Stream>) {
         failure = null; ended = false; showing = false; wants = true
+        // Apple's player has no ClearKey: such a stream can't go to the TV.
+        if (stream.drm) { failure = Failure.Other; return }
         // The TV asks for the video itself, without the site's headers (Apple's player doesn't pass them on): such a video goes through
         // this iPhone (AirRelay), which asks with them. One without goes to the TV straight.
         val relayed = if (stream.headers.isNotEmpty() && stream.url.startsWith("http")) AirRelay.video(stream.url, stream.headers) else null

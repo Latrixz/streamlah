@@ -204,7 +204,7 @@ class AidokuPlugins(private val platform: Platform, private val reads: () -> Set
             "settings" -> JsonArray(settingsOf(l).flatMap { flatten(it) }.mapNotNull { settingJson(l, it) })
             "setting" -> { set(l, i, a.str(0).orEmpty(), a.getOrNull(1)); JsonArray(settingsOf(l).flatMap { flatten(it) }.mapNotNull { settingJson(l, it) }) }
             "transform" -> JsonNull
-            else -> throw EngineError(tr("This source asks for something StreamLah doesn't do yet"))
+            else -> throw EngineError(tr("This source asks for something Streamlah doesn't do yet"))
         }
     }
 

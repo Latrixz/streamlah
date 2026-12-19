@@ -118,22 +118,22 @@ private fun RoomView(nav: Nav, onClose: () -> Unit) {
             item { Column(Modifier.fillMaxWidth().background(raised, RoundedCornerShape(18.dp)).padding(12.dp), Arrangement.spacedBy(12.dp)) {
                 Row(horizontalArrangement = Arrangement.spacedBy(14.dp), verticalAlignment = Alignment.CenterVertically) {
                     QrPicture(partyInvite(p.code.orEmpty()), 104.dp)
-                    Column(Modifier.weight(1f)) { Txt(prettyParty(p.code.orEmpty()), type.title.copy(color = ivory, letterSpacing = 2.sp)); Txt(tr("Others enter this in StreamLah, under Watch party in Settings, or open the invite."), type.small.copy(color = mute), Modifier.padding(top = 4.dp), 7) }
+                    Column(Modifier.weight(1f)) { Txt(prettyParty(p.code.orEmpty()), type.title.copy(color = ivory, letterSpacing = 2.sp)); Txt(tr("Others enter this in Streamlah, under Watch party in Settings, or open the invite."), type.small.copy(color = mute), Modifier.padding(top = 4.dp), 7) }
                 }
                 // To a friend: a message with the code and a link that opens the app in the party; or into StreamLah's Discord, for anyone there.
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     PartyButton(tr("Copy invite"), false, icon = Icons.link, hue = Hue.blue, ground = Ink.base) {
                         val code = p.code ?: return@PartyButton; val m = r?.media
                         // Three lines: what, the code, and the link alone, as chat apps make a link of it only so.
-                        val text = listOf(if (m != null) tr("Watch {1} with me on StreamLah.", m.label) else tr("Join my watch party on StreamLah."), tr("Code {1}", prettyParty(code)), partyInvite(code)).joinToString("\n")
-                        told = if (store.platform.copy(text)) true to tr("Invite copied. Send it to a friend: the link opens StreamLah in this party") else false to tr("It couldn't be copied")
+                        val text = listOf(if (m != null) tr("Watch {1} with me on Streamlah.", m.label) else tr("Join my watch party on Streamlah."), tr("Code {1}", prettyParty(code)), partyInvite(code)).joinToString("\n")
+                        told = if (store.platform.copy(text)) true to tr("Invite copied. Send it to a friend: the link opens Streamlah in this party") else false to tr("It couldn't be copied")
                     }
                     PartyButton(tr("Announce on Discord"), false, icon = Icons.discord, hue = Hue.discord, ground = Ink.base, working = telling) {
-                        val code = p.code; if (!telling && code != null) scope.launch { telling = true; try { told = PartyClient.announce(store.platform, code, me.name, r?.media).let { if (it == null) true to tr("Posted in #watch-party on StreamLah's Discord") else false to it } } finally { telling = false } }
+                        val code = p.code; if (!telling && code != null) scope.launch { telling = true; try { told = PartyClient.announce(store.platform, code, me.name, r?.media).let { if (it == null) true to tr("Posted in #watch-party on Streamlah's Discord") else false to it } } finally { telling = false } }
                     }
                 }
             } }
-            told.let { t -> if (t != null) said(t.second, t.first) else note(tr("Posts the code, what is playing and your name in #watch-party on StreamLah's Discord, for anyone there to join.")) }
+            told.let { t -> if (t != null) said(t.second, t.first) else note(tr("Posts the code, what is playing and your name in #watch-party on Streamlah's Discord, for anyone there to join.")) }
             if (r == null) note(if (p.line == PartyLine.Lost) tr("Reconnecting to the party") else tr("Connecting"))
             else {
                 // What is playing: a card with its poster; before anything plays, what to do.

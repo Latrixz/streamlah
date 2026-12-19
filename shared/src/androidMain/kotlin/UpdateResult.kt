@@ -39,7 +39,7 @@ class Updated : BroadcastReceiver() {
             if (android.os.Build.VERSION.SDK_INT >= 26) m.createNotificationChannel(android.app.NotificationChannel("updates", "Updates", android.app.NotificationManager.IMPORTANCE_DEFAULT))
             val tap = android.app.PendingIntent.getActivity(context, 0, open, android.app.PendingIntent.FLAG_IMMUTABLE)
             val b = if (android.os.Build.VERSION.SDK_INT >= 26) android.app.Notification.Builder(context, "updates") else @Suppress("DEPRECATION") android.app.Notification.Builder(context)
-            m.notify(8, b.setSmallIcon(android.R.drawable.stat_sys_download_done).setContentTitle("StreamLah $APP_VERSION").setContentText(updatedNote()).setContentIntent(tap).setAutoCancel(true).build())
+            m.notify(8, b.setSmallIcon(android.R.drawable.stat_sys_download_done).setContentTitle("Streamlah $APP_VERSION").setContentText(updatedNote()).setContentIntent(tap).setAutoCancel(true).build())
         }
     }
 }

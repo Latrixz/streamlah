@@ -12,6 +12,10 @@ internal object MangaParts {
     const val ANIME = "Anime"
     /** What Aniyomi's packages, and so its sources' ids here, begin with. */
     const val ANIYOMI = "eu.kanade.tachiyomi.animeextension."
+    /** What Tsundoku's novel extensions' packages begin with (NovelSourcery's list): Mihon's kind, their titles novels. */
+    const val TSUNDOKU = "eu.kanade.tachiyomi.novelextension."
+    /** What IReader's extensions' packages begin with (ireader.armtl.ar): run by the manga host too, their titles novels. */
+    const val IREADER = "ireader."
     const val POPULAR = "popular"
     const val LATEST = "latest"
 
@@ -23,9 +27,11 @@ internal object MangaParts {
             url, o.s("name") ?: url, o.s("icon"),
             (o["extensions"] as? JsonArray).orEmpty().mapNotNull { e ->
                 val x = e as? JsonObject ?: return@mapNotNull null
+                val novel = !anime && ((x["novel"] as? JsonPrimitive)?.booleanOrNull == true || x.s("package").orEmpty().let { p -> p.startsWith(TSUNDOKU) || p.startsWith(IREADER) })
                 PluginInfo(
                     x.s("package") ?: return@mapNotNull null, x.s("name") ?: x.s("package")!!, x.s("apk") ?: return@mapNotNull null,
-                    (x["version"] as? JsonPrimitive)?.longOrNull?.toInt() ?: 0, 1, x.s("versionName"), x.s("lang"), x.s("icon"), listOf(if (anime) ANIME else KIND),
+                    // A Kotatsu source its makers marked broken is as one marked down.
+                    (x["version"] as? JsonPrimitive)?.longOrNull?.toInt() ?: 0, if ((x["broken"] as? JsonPrimitive)?.booleanOrNull == true) 0 else 1, x.s("versionName"), x.s("lang"), x.s("icon"), listOf(if (anime) ANIME else if (novel) NovelParts.KIND else KIND),
                     (x["nsfw"] as? JsonPrimitive)?.booleanOrNull == true, if (anime) null else x.s("jar"), anime = anime,
                     sites = (x["sites"] as? JsonArray).orEmpty().mapNotNull { (it as? JsonPrimitive)?.contentOrNull?.trim()?.ifEmpty { null } },
                 )
@@ -43,17 +49,18 @@ internal object MangaParts {
             val name = x.s("name") ?: return@mapNotNull null
             val lang = x.s("lang")
             val anime = (x["anime"] as? JsonPrimitive)?.booleanOrNull == true
+            val novel = !anime && ((x["novel"] as? JsonPrimitive)?.booleanOrNull == true || (o["novel"] as? JsonPrimitive)?.booleanOrNull == true)
             Source(
                 if ((names[name] ?: 0) > 1 && lang != null) "$name (${lang.uppercase()})" else name, key, lang, true,
                 listOfNotNull(POPULAR, if ((x["latest"] as? JsonPrimitive)?.booleanOrNull == true) LATEST else null),
-                icon, listOf(if (anime) ANIME else KIND), manga = x.s("id"), headers = (x["headers"] as? JsonObject)?.mapNotNull { (k, v) -> (v as? JsonPrimitive)?.contentOrNull?.let { k to it } }?.toMap(),
+                icon, listOf(if (anime) ANIME else if (novel) NovelParts.KIND else KIND), manga = x.s("id"), headers = (x["headers"] as? JsonObject)?.mapNotNull { (k, v) -> (v as? JsonPrimitive)?.contentOrNull?.let { k to it } }?.toMap(),
                 anime = anime,
             )
         }
     }
 
     fun title(o: JsonObject, source: Source): Title? =
-        Title(o.s("title") ?: return null, o.s("url") ?: return null, source.id, o.s("cover"), source.headers, if (source.anime) ANIME else KIND)
+        Title(o.s("title") ?: return null, o.s("url") ?: return null, source.id, o.s("cover"), source.headers, if (source.anime) ANIME else if (source.hostNovel) NovelParts.KIND else KIND)
 
     fun page(o: JsonObject, source: Source) = Page((o["items"] as? JsonArray).orEmpty().mapNotNull { (it as? JsonObject)?.let { m -> title(m, source) } }.distinctBy { it.url }, (o["more"] as? JsonPrimitive)?.booleanOrNull == true)
 
@@ -71,7 +78,7 @@ internal object MangaParts {
         val chapters = (o["chapters"] as? JsonArray).orEmpty().mapNotNull { it as? JsonObject }
         val people = listOfNotNull(m.s("author")?.let { Person(it, null, tr("Story")) }, m.s("artist")?.takeIf { it != m.s("author") }?.let { Person(it, null, tr("Art")) })
         return Details(
-            t.copy(name = m.s("title") ?: t.name, poster = m.s("cover") ?: t.poster, type = KIND),
+            t.copy(name = m.s("title") ?: t.name, poster = m.s("cover") ?: t.poster, type = if (source.hostNovel) NovelParts.KIND else KIND),
             m.s("description")?.replace(Regex("\\s*\\n\\s*"), "  "), null,
             (m["genres"] as? JsonArray).orEmpty().mapNotNull { (it as? JsonPrimitive)?.contentOrNull },
             null, null,
@@ -150,14 +157,28 @@ internal object MangaParts {
     fun category(filters: JsonArray): Category? {
         val out = ArrayList<CategoryFilter>(); var sorts = emptyList<Choice>()
         fun add(o: JsonObject, path: String) {
-            val name = o.s("name") ?: ""
+            // A Kotatsu source's are named in the app's own words ("own"), some of their choices too ("ownValues"), its languages by their codes ("langs").
+            val own = (o["own"] as? JsonPrimitive)?.booleanOrNull == true; val ownValues = (o["ownValues"] as? JsonPrimitive)?.booleanOrNull == true
+            val langs = (o["langs"] as? JsonPrimitive)?.booleanOrNull == true
+            fun value(v: String) = if (langs) languageNamed(v) else KotatsuParts.said(v, ownValues)
+            val name = (o.s("name") ?: "").let { KotatsuParts.said(it, own) }
             when (o.s("type")) {
                 // The first is the source's own default ("All", "Any"): the page's All, which leaves it be.
-                "select" -> out += CategoryFilter(path, name, (o["values"] as? JsonArray).orEmpty().mapIndexedNotNull { i, v -> (v as? JsonPrimitive)?.contentOrNull?.takeIf { i > 0 }?.let { Choice("$i", it) } })
+                "select" -> out += CategoryFilter(path, name, (o["values"] as? JsonArray).orEmpty().mapIndexedNotNull { i, v -> (v as? JsonPrimitive)?.contentOrNull?.takeIf { i > 0 }?.let { Choice("$i", value(it)) } })
                 "check" -> out += CategoryFilter(path, name, listOf(Choice("1", tr("On"))))
                 "tri" -> out += CategoryFilter(path, name, listOf(Choice("1", tr("Include")), Choice("2", tr("Exclude"))))
-                "sort" -> if (sorts.isEmpty()) sorts = (o["values"] as? JsonArray).orEmpty().mapIndexedNotNull { i, v -> (v as? JsonPrimitive)?.contentOrNull }.flatMapIndexed { i, label ->
-                    listOf(Choice("$path|$i|desc", "$label ↓"), Choice("$path|$i|asc", "$label ↑"))
+                // A Kotatsu source has some only one way (said without an arrow), and names A to Z upwards first.
+                "sort" -> if (sorts.isEmpty()) {
+                    fun at(k: String) = (o[k] as? JsonArray).orEmpty().mapNotNull { (it as? JsonPrimitive)?.intOrNull }.toSet()
+                    val oneWay = at("oneWay"); val upFirst = at("upFirst")
+                    sorts = (o["values"] as? JsonArray).orEmpty().mapIndexedNotNull { i, v -> (v as? JsonPrimitive)?.contentOrNull }.flatMapIndexed { i, word ->
+                        val label = value(word)
+                        when (i) {
+                            in oneWay -> listOf(Choice("$path|$i|${if (i in upFirst) "asc" else "desc"}", label))
+                            in upFirst -> listOf(Choice("$path|$i|asc", "$label ↑"), Choice("$path|$i|desc", "$label ↓"))
+                            else -> listOf(Choice("$path|$i|desc", "$label ↓"), Choice("$path|$i|asc", "$label ↑"))
+                        }
+                    }
                 }
                 "group" -> (o["items"] as? JsonArray).orEmpty().forEachIndexed { i, x -> (x as? JsonObject)?.let { add(it, "$path.$i") } }
             }
@@ -180,6 +201,24 @@ internal object MangaParts {
     /** A chapter's number where the source gives it, else as its name says it. */
     fun numberOf(c: JsonObject): Double? = (c["number"] as? JsonPrimitive)?.doubleOrNull?.takeIf { it >= 0 } ?: numberIn(c.s("name"))
 }
+
+/**
+ * A novel extension the manga host runs: Tsundoku's (Mihon's kind) or IReader's. Its titles are novels, read in the novel
+ * reader, its lists kept with the novels' ones.
+ */
+val PluginInfo.hostNovel get() = internalName.startsWith(MangaParts.TSUNDOKU) || internalName.startsWith(MangaParts.IREADER)
+/** One of IReader's extensions ([PluginInfo.hostNovel]). */
+val PluginInfo.ireader get() = internalName.startsWith(MangaParts.IREADER)
+/** A source of a novel extension the manga host runs ([PluginInfo.hostNovel]). */
+val Source.hostNovel get() = manga != null && NovelParts.KIND in types
+/** A list of IReader's extensions. */
+val Repo.ireader get() = manga && !anime && plugins.isNotEmpty() && plugins.all { it.ireader }
+/** One of a Kotatsu plugin's sources, shown as an extension of its own ([KotatsuParts]): all of the plugin's share its one file. */
+val PluginInfo.kotatsu get() = internalName.startsWith(KotatsuParts.PREFIX)
+/** A Kotatsu plugin's list: its sources, each an extension, run by the manga host as Mihon's are. */
+val Repo.kotatsu get() = manga && !anime && plugins.isNotEmpty() && plugins.all { it.kotatsu }
+/** A list of novel extensions the manga host runs (Tsundoku's, NovelSourcery's; IReader's), kept with the novels' lists. */
+val Repo.hostNovel get() = manga && !anime && plugins.isNotEmpty() && plugins.all { it.hostNovel }
 
 /** One of a manga source's own settings, as the host reads them off its screen; a group's are in [items]. */
 @androidx.compose.runtime.Immutable data class MangaSetting(

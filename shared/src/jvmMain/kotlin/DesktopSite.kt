@@ -32,7 +32,7 @@ internal class DesktopSiteView(private val page: WebHelper.Page, start: String, 
 
     init {
         page.onAsk = { u, _ ->
-            if (u.startsWith(SHIELD)) u.removePrefix(SHIELD).let { k -> if (k.startsWith("popup:")) stopped(BlockKind.Popup, hostIn(k.removePrefix("popup:")).orEmpty()) }
+            if (u.startsWith(SHIELD)) u.removePrefix(SHIELD).let { k -> if (k.startsWith("popup:")) stopped(BlockKind.Popup, hostIn(k.removePrefix("popup:")).orEmpty()) else if (k.startsWith("ad:")) stopped(BlockKind.Request, hostIn(k.removePrefix("ad:")).orEmpty()) }
             else asked(u)
         }
         page.onStop = { k, host -> stopped(if (k == "popup") BlockKind.Popup else BlockKind.Jump, host) }

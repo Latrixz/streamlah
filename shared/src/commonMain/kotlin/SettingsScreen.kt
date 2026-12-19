@@ -153,6 +153,7 @@ private fun SettingsList(nav: Nav, back: Boolean, paned: Boolean, settle: PaneWa
             }
         }
     val open = { name: String, url: String -> nav.setting = name; nav.open(store, name, url) }
+    fun Lines.addLine() = row(tr("Add extensions")) { e: End -> SettingLine(Icons.plus, Hue.teal, tr("Add extensions"), e, note = tr("A link, a short code, or search"), modifier = mark(tr("Add extensions"))) { nav.setting = tr("Add extensions"); nav.adding = Adding() } }
     fun Lines.page(icon: ImageVector, hue: Color, name: String, note: String, url: String) = row { e: End -> SettingLine(icon, hue, name, e, note = note, modifier = mark(name)) { open(name, url) } }
     // Room above what is in focus, so the first line brings the header with it.
     Margins(150.dp, 70.dp) { val middle = centred(780.dp, edge); LazyColumn(if (paned) Modifier.fillMaxSize().focusGroup().scrollBar(nav.settings) else Modifier.fillMaxSize().then(middle.modifier).focusGroup().scrollBar(nav.settings), nav.settings, contentPadding = if (paned) PaddingValues(14.dp, 28.dp + barHeight(), 14.dp, 120.dp) else PaddingValues(middle.side, 28.dp + barHeight(), middle.side, 120.dp)) {
@@ -162,9 +163,11 @@ private fun SettingsList(nav: Nav, back: Boolean, paned: Boolean, settle: PaneWa
         val q = nav.settingsFind.text.toString().trim()
         if (q.isNotEmpty()) {
             val hits = (Part.entries.filter { it != Part.Space || store.space != null || p.spaceLine }.filter { it.label.contains(q, true) || it.word.contains(q, true) }.map { it to null } +
-                settingsIndex.filter { (part, w) -> (part != Part.Space || store.space != null || p.spaceLine) && (w !in deskOnlySettings || store.platform.hasWindow) && (w !in touchOnlySettings || store.platform.hasTouch) && (w !in notTvSettings || !store.platform.isTv) && (w !in christmasSettings || snowSeason(store.platform.today())) && (tr(w).contains(q, true) || w.contains(q, true)) }).distinctBy { (part, w) -> part to (w?.let { tr(it) }) }.take(60)
-            if (hits.isEmpty()) item { Txt(tr("No setting is called that"), type.small, Modifier.padding(start = 4.dp, top = 20.dp)) }
-            else group(tr("Found")) { hits.forEach { (part, w) -> go(part.icon, part.hue, w?.let { tr(it) } ?: part.label, null, if (w == null) part.about ?: "" else part.label, found = w?.let { tr(it) }) { Screen.Setting(part) } } }
+                settingsIndex.filter { (part, w) -> (part != Part.Space || store.space != null || p.spaceLine) && (w !in deskOnlySettings || store.platform.hasWindow) && (w !in touchOnlySettings || store.platform.hasTouch) && (w !in notTvSettings || !store.platform.isTv) && (w !in secondPlayerSettings || store.platform.secondPlayer != null) && (w !in christmasSettings || snowSeason(store.platform.today())) && (tr(w).contains(q, true) || w.contains(q, true) || settingsAlso[w].orEmpty().any { it.contains(q, true) }) }).distinctBy { (part, w) -> part to (w?.let { tr(it) }) }.take(60)
+            // The Add box's line: by its name, what it says, or what people call what it takes.
+            val addHit = listOf(tr("Add extensions"), "Add extensions", tr("A link, a short code, or search"), "repo", "add-on").any { it.contains(q, true) }
+            if (hits.isEmpty() && !addHit) item { Txt(tr("No setting is called that"), type.small, Modifier.padding(start = 4.dp, top = 20.dp)) }
+            else group(tr("Found")) { if (addHit) addLine(); hits.forEach { (part, w) -> go(part.icon, part.hue, w?.let { tr(it) } ?: part.label, null, if (w == null) part.about ?: "" else part.label, found = w?.let { tr(it) }) { Screen.Setting(part) } } }
             return@LazyColumn
         }
         val count = intArrayOf(2)
@@ -184,6 +187,8 @@ private fun SettingsList(nav: Nav, back: Boolean, paned: Boolean, settle: PaneWa
             if (store.space != null || p.spaceLine) go(Icons.lock, Hue.violet, tr("Private space"), null, tr("A hidden place for NSFW, with a password")) { Screen.Setting(Part.Space) }
         }
         group(tr("Extensions"), count, nav.rowAt) {
+            // The one Add box: a link of any kind, a short code, or a search; it opens over Settings.
+            addLine()
             // The directory in use shows here; Discover itself changes it (Change directory) or asks for one while there is none.
             go(Icons.compass, Hue.green, tr("Discover"), Directory.shown(store.prefs.directory) ?: tr("None"), tr("Extensions from a directory, to install with one press")) { Screen.Extensions() }
             // Every kind in one: their chips are on the page itself.
@@ -231,7 +236,8 @@ private fun SettingsList(nav: Nav, back: Boolean, paned: Boolean, settle: PaneWa
             var taps by remember { mutableIntStateOf(0) }; var tappedAt by remember { mutableLongStateOf(0L) }
             // No ring around it on a phone or computer, where it is tapped as a secret; a TV's remote needs one to find it.
             val tv = store.platform.isTv
-            Box(Modifier.fillMaxWidth().padding(top = 28.dp), Alignment.Center) { Box(Modifier.testTag("settings logo").pressable(12.dp, ring = if (tv) Ink.pandan else Color.Transparent, hoverRing = tv) {
+            // Room under it for the notice that counts the taps, which shows just over the tabs at the foot: scrolled to the end, the logo stays above it, all 7 taps reaching it.
+            Box(Modifier.fillMaxWidth().padding(top = 28.dp).navigationBarsPadding().padding(bottom = 80.dp), Alignment.Center) { Box(Modifier.testTag("settings logo").pressable(12.dp, ring = if (tv) Ink.pandan else Color.Transparent, hoverRing = tv) {
                 val t = store.platform.now(); taps = (if (t - tappedAt < 1500) taps else 0) + 1; tappedAt = t
                 val left = 7 - taps; val on = p.spaceLine
                 when {
@@ -406,6 +412,41 @@ fun SettingPage(page: Part, nav: Nav) {
                     val sources = store.liveSources
                     if (sources.isEmpty()) told(Icons.puzzle, Hue.teal, tr("Those with live channels show here, to use or not."))
                     for (x in sources) feed(x.id, x.name, null, Icons.puzzle, Hue.teal)
+                    // Jellyfin and Emby: their Live TV comes by itself, with its own guide.
+                    heading(tr("Live TV from your servers"))
+                    val servers = live.servers.filter { s -> live.channels.any { it.feed == s.sourceId } || live.failed[s.sourceId] != null }
+                    if (servers.isEmpty()) told(Icons.server, Hue.blue, tr("A Jellyfin or Emby server added in Media servers brings its Live TV here by itself."))
+                    for (x in servers) feed(x.sourceId, x.shown, null, Icons.server, Hue.blue)
+                    heading(tr("Guide"))
+                    val guide = live.guide
+                    switch(tr("Programme guide"), p.liveGuide, tr("What is on, under channels and in the player, and Live TV's Guide"), icon = Icons.clock, hue = Hue.amber) { it.copy(liveGuide = !it.liveGuide) }
+                    if (p.liveGuide) {
+                        // Each guide: the playlists' own (named in them) and the person's, with how many channels it has a guide for.
+                        val named = store.saved.playlists.flatMap { pl -> live.listGuides[pl.url].orEmpty().map { it to pl } }.distinctBy { it.first }
+                        val own = p.liveGuides.filter { a -> named.none { it.first == a } }
+                        fun line(a: String, from: Playlist?) = item(contentType = SettingRow) {
+                            val said = guide.said[a]
+                            val note = said?.failed?.let { tr("It didn't load: {1}", it) } ?: listOfNotNull(from?.let { tr("From {1}", it.label) }, said?.let { tr("{1} of {2} channels have a guide", it.matched, it.channels) }).joinToString("  ·  ").ifEmpty { null }
+                            Pick(hostIn(a) ?: a, false, note = note, modifier = mark("guide " + a), lead = { SettingIcon(if (said?.failed != null) Icons.info else Icons.clock, if (said?.failed != null) Hue.red else Hue.amber) }) {
+                                opened = "guide " + a
+                                val again = tr("Try again") to { guide.load(force = true) }
+                                nav.sheet = if (from != null) Sheet(hostIn(a) ?: a, a, listOf(again, tr("Keep it") to {}))
+                                    else Sheet(hostIn(a) ?: a, a, listOf(again, tr("Remove it") to { guide.remove(a) }, tr("Keep it") to {}))
+                            }
+                        }
+                        for ((a, pl) in named) line(a, pl)
+                        for (a in own) line(a, null)
+                        item(contentType = SettingRow) {
+                            val url = remember { TextFieldState() }
+                            var adding by remember { mutableStateOf(false) }
+                            fun add() { if (!adding) scope.launch { adding = true; try { store.notice = guide.add(url.text.toString()); if (url.text.toString().trim() in store.prefs.liveGuides) url.edit { replace(0, length, "") } } finally { adding = false } } }
+                            FieldLine {
+                                Field(url, tr("Guide address (XMLTV, .xml or .xml.gz)"), Modifier.weight(1f), ImeAction.Done, ground = Ink.base, icon = Icons.link) { add() }
+                                Button(if (adding) tr("Checking") else tr("Add"), null, Look.Primary) { add() }
+                            }
+                        }
+                        aside(tr("Your servers' own guides come with their channels. Hold a channel to choose its guide where its name doesn't match."), top = 10.dp)
+                    }
                     heading(tr("Your groups"))
                     // As chips, each with how many channels it has; none yet: how a group is made.
                     if (groups.isEmpty()) item(contentType = SettingRow) { Pick(tr("New group"), false, note = tr("Hold a channel to add it to a group, and show the group on Home"), icon = Icons.plus, modifier = mark("new group")) { opened = "new group"; nav.naming = Naming(group = true) } }
@@ -426,9 +467,20 @@ fun SettingPage(page: Part, nav: Nav) {
                     heading(tr("History"))
                     switch(tr("Keep what I watch"), p.history, tr("Keep watching, and the marks on episodes"), Modifier.focusRequester(first), Icons.clock, Hue.green) { it.copy(history = !it.history) }
                     switch(tr("Look for new episodes"), p.checkNew, tr("Of shows you are caught up with, at most every six hours"), icon = Icons.refresh, hue = Hue.blue) { it.copy(checkNew = !it.checkNew) }
+                    // Notifications of what is new (NewNotices.kt): where the device shows them.
+                    if (store.platform.hasNotifications) switch(tr("Notify me of new episodes"), p.notifyNew,
+                        if (p.notifyNew && !store.platform.notifies) tr("Notifications are off for Streamlah in this device's settings")
+                        else if (store.platform.checksClosed) tr("And chapters, of what you saved or are watching, also while the app is closed")
+                        else tr("And chapters, of what you saved or are watching, while the app is open"), icon = Icons.bell, hue = Hue.amber) { it.copy(notifyNew = !it.notifyNew) }
+                    // Each profile's own settings (how it watches and reads, its Home, its language), or one set for all of them.
+                    heading(tr("Each profile's settings"))
+                    item { SlidingChoice(listOf(tr("Each their own"), tr("Shared")), if (p.profileSettings) 0 else 1, Modifier.fillMaxWidth(), fill = true) { i -> store.setPrefs { it.copy(profileSettings = i == 0) } } }
+                    aside(if (p.profileSettings) tr("Every profile keeps its own sound and subtitle languages, autoplay, speed, reader, Home, app language and NSFW. Each still syncs to all its devices.")
+                        else tr("One set for every profile: a change in any profile changes them all."), top = 6.dp)
                     // The library's update (LibraryUpdate.kt): this device's, as it asks the sources.
                     heading(tr("New chapters"))
-                    choice(tr("Update the library"), libraryEvery, p.libraryEvery, ::everyLabel, about = tr("Saved manga and novels are checked for new chapters while the app is open. Their unread count shows on their poster, the new chapters under Library, Updates."), icon = Icons.book, hue = Hue.pink) { x -> store.setPrefs { it.copy(libraryEvery = x) } }
+                    choice(tr("Update the library"), libraryEvery, p.libraryEvery, ::everyLabel, about = if (store.platform.checksClosed && p.notifyNew) tr("Saved manga and novels are checked for new chapters, also while the app is closed. Their unread count shows on their poster, the new chapters under Library, Updates.")
+                        else tr("Saved manga and novels are checked for new chapters while the app is open. Their unread count shows on their poster, the new chapters under Library, Updates."), icon = Icons.book, hue = Hue.pink) { x -> store.setPrefs { it.copy(libraryEvery = x) } }
                     switch(tr("Skip finished titles"), p.librarySkipEnded, tr("Those their source says are complete"), icon = Icons.check, hue = Hue.green) { it.copy(librarySkipEnded = !it.librarySkipEnded) }
                     heading(tr("Search"))
                     switch(tr("Suggest titles while I type"), p.hints, tr("Asks IMDb with what is in the search box"), icon = Icons.sparkle, hue = Hue.amber) { it.copy(hints = !it.hints) }
@@ -444,7 +496,7 @@ fun SettingPage(page: Part, nav: Nav) {
             Part.Backup -> {
                     val restoreFrom = { text: String ->
                         val plan = store.planRestore(text)
-                        if (plan == null) nav.sheet = Sheet(tr("Restore"), tr("That isn't a StreamLah backup"), listOf(tr("Done") to {}))
+                        if (plan == null) nav.sheet = Sheet(tr("Restore"), tr("That isn't a Streamlah backup"), listOf(tr("Done") to {}))
                         else {
                             fun finish(install: Boolean) = scope.launch {
                                 store.notice = tr("Restoring…")
@@ -465,7 +517,7 @@ fun SettingPage(page: Part, nav: Nav) {
                             if (password.isNotEmpty()) store.notice = tr("Locking it with your password…")
                             val text = store.backup(password)
                             val left = password.isEmpty() && store.signedIn()
-                            val asking = store.platform.saveFile("StreamLah-backup-${store.platform.todayAt()}.json", text) { store.notice = if (password.isNotEmpty()) tr("Backed up, locked with your password") else if (left) tr("Backed up without your sign-ins. Set a password to keep them in it") else tr("Backed up") }
+                            val asking = store.platform.saveFile("Streamlah-backup-${store.platform.todayAt()}.json", text) { store.notice = if (password.isNotEmpty()) tr("Backed up, locked with your password") else if (left) tr("Backed up without your sign-ins. Set a password to keep them in it") else tr("Backed up") }
                             if (!asking) store.notice = tr("This device has nothing to choose a file with")
                         }
                     }
@@ -478,7 +530,7 @@ fun SettingPage(page: Part, nav: Nav) {
                         val withPass = backupPass.text.isNotEmpty()
                         BigTiles(
                             BigTile(Icons.box, tr("Back up"), tr("Saves My list, Keep watching, your lists, profiles, extensions and settings in one file"), true, if (withPass) tr("Locked with your password") else null, Modifier.focusRequester(first).then(mark("backup"))) { backUp() },
-                            BigTile(Icons.refresh, tr("Restore"), tr("From a StreamLah backup. What is here stays, and what the backup has is added"), false, null, mark("restore")) { restore() },
+                            BigTile(Icons.refresh, tr("Restore"), tr("From a Streamlah backup. What is here stays, and what the backup has is added"), false, null, mark("restore")) { restore() },
                         )
                     }
                     locked?.let { text -> item {
@@ -587,6 +639,22 @@ fun SettingPage(page: Part, nav: Nav) {
                     heading(tr("Colour"))
                     // With a theme of their own, its accent: the dot is its colour from then on.
                     item { ColourDots(p.accent) { x -> store.setPrefs { s -> s.withAccent(x) } } }
+                    // The app in the colour of the category in use, each category's colour the person's to choose (Discord: Roni).
+                    if (p.categories) {
+                        switch(tr("Colour by media"), p.mediaColours, tr("Movies, Shorts, Anime and the rest each turn the whole app their own colour when chosen")) { it.copy(mediaColours = !it.mediaColours) }
+                        if (p.mediaColours) item { MediaColours(p) { m, h -> store.setPrefs { s -> s.copy(mediaTints = if (h == m.tint) s.mediaTints - m.name else s.mediaTints + (m.name to h)) } } }
+                    }
+                    // Not a profile's: the app's, on every device of the person's (sync). A TV keeps its banner.
+                    if (store.platform.iconChoice) {
+                        heading(tr("App icon"))
+                        item { AppIconTiles(p.appIcon) { x -> store.setPrefs { it.copy(appIcon = x) } } }
+                        val pl = store.platform
+                        when {
+                            !pl.christmasIcon -> aside(tr("It changes when you leave Streamlah. Some home screens take the old one away: add it again from your apps"))
+                            pl.hasWindow -> aside(tr("Shown in the Dock or taskbar while Streamlah is open"))
+                        }
+                        if (pl.christmasIcon && snowSeason(pl.today())) aside(tr("Classic wears antlers until the 25th"))
+                    }
                     heading(tr("Share a look"))
                     item { ShareLookCard(p, if (store.friends.book().friends.isNotEmpty()) ({ sendLook(store, nav) }) else null) { look -> store.setPrefs { LookCode.apply(it, look) }; store.notice = tr("Look changed") } }
                     }
@@ -614,6 +682,7 @@ fun SettingPage(page: Part, nav: Nav) {
                     choice(tr("Corners"), Corners.entries, p.corners, { it.label }) { x -> store.setPrefs { it.copy(corners = x) } }
                     choice(tr("Titles"), Names.entries, p.names, { it.label }) { x -> store.setPrefs { it.copy(names = x) } }
                     choice(tr("Keep watching"), WatchCards.entries, p.cards(store.platform), { it.label }) { x -> store.setPrefs { it.copy(watchCards = x) } }
+                    switch(tr("Say where a title continues"), p.sayElsewhere, tr("After the player, a note when what you watched waits in another category's Keep watching")) { it.copy(sayElsewhere = !it.sayElsewhere) }
                     switch(tr("Tags on posters"), p.tags, tr("HD, 4K, CAM, DUB and SUB, where the source tells")) { it.copy(tags = !it.tags) }
                     switch(tr("Sharper posters"), p.hdCovers, tr("Titles in My list take TMDB's or AniList's poster where it is surely the same title. Hold a poster to keep its source's own")) { it.copy(hdCovers = !it.hdCovers) }
                     switch(tr("Channels in circles"), p.liveRound, tr("Live TV's channels round rather than square, on Home and on its page")) { it.copy(liveRound = !it.liveRound) }
@@ -687,8 +756,10 @@ fun SettingPage(page: Part, nav: Nav) {
             Part.TitlePage -> {
                     item { StatusCard(if (p.heroTrailers) tr("Trailers play at the top") else tr("Trailers are off"), if (!p.heroTrailers) tr("A title's page shows its picture, still") else if (p.trailerSound) tr("With sound, after {1}", if (p.trailerWait == 0) tr("Right away") else if (p.trailerWait == 1) tr("1 second") else tr("{1} seconds", p.trailerWait)) else tr("Without sound, after {1}", if (p.trailerWait == 0) tr("Right away") else if (p.trailerWait == 1) tr("1 second") else tr("{1} seconds", p.trailerWait)),
                         if (p.heroTrailers) Health.Good else Health.Off, Modifier.padding(bottom = 6.dp)) }
+                    heading(tr("Poster beside the picture"))
+                    switch(tr("Hide the poster"), p.hideSidePoster, tr("Where a title's page has a wide picture and its logo"), Modifier.focusRequester(first)) { it.copy(hideSidePoster = !it.hideSidePoster) }
                     heading(tr("Trailers"))
-                    switch(tr("Trailer in the picture"), p.heroTrailers, tr("A title's trailer plays in the picture at the top of its page, where one is found. Not on mobile data"), Modifier.focusRequester(first)) { it.copy(heroTrailers = !it.heroTrailers) }
+                    switch(tr("Trailer in the picture"), p.heroTrailers, tr("A title's trailer plays in the picture at the top of its page, where one is found. Not on mobile data")) { it.copy(heroTrailers = !it.heroTrailers) }
                     if (p.heroTrailers) {
                         switch(tr("Start with sound"), p.trailerSound, tr("Its speaker button still turns the sound off")) { it.copy(trailerSound = !it.trailerSound) }
                         choice(tr("Wait before it starts"), listOf(0, 1, 2, 3, 5, 10), p.trailerWait, { if (it == 0) tr("Right away") else if (it == 1) tr("1 second") else tr("{1} seconds", it) },
@@ -830,7 +901,7 @@ fun SettingPage(page: Part, nav: Nav) {
                         val (state, word) = when {
                             own -> KeyState.Own to (if (x == SubtitlePlace.Tmdb || x == SubtitlePlace.IntroDb) tr("Your key") else tr("On"))
                             x == SubtitlePlace.Tmdb && TrackerIds.tmdb.isNotEmpty() -> KeyState.Given to tr("Built in")
-                            x == SubtitlePlace.IntroDb -> KeyState.Given to tr("StreamLah's key")
+                            x == SubtitlePlace.IntroDb -> KeyState.Given to tr("Streamlah's key")
                             else -> KeyState.Missing to (if (x == SubtitlePlace.Tmdb) tr("Needs a key") else tr("Add key"))
                         }
                         return ServiceCard(x.label, x.hue, note, state, word, (if (lead) Modifier.focusRequester(first) else Modifier).then(mark(x.label))) { opened = x.label; place = x }
@@ -922,7 +993,7 @@ fun SettingPage(page: Part, nav: Nav) {
                     item(contentType = SettingRow) { Pick(tr("GitHub mirror"), p.mirror, value = if (p.mirror) tr("On") else tr("Off"), note = tr("Lists and extensions by way of jsDelivr, where GitHub is blocked. They can be half a day behind"), modifier = if (store.platform.hasDns || store.platform.hasProxy) Modifier else Modifier.focusRequester(first)) { store.setPrefs { it.copy(mirror = !it.mirror) } } }
             }
             Part.Advanced -> {
-                    item { StatusCard(tr("StreamLah {1}", APP_VERSION), tr("If something goes wrong, the logs say what happened. A reset can't be undone"), Health.Good, Modifier.padding(bottom = 6.dp)) }
+                    item { StatusCard(tr("Streamlah {1}", APP_VERSION), tr("If something goes wrong, the logs say what happened. A reset can't be undone"), Health.Good, Modifier.padding(bottom = 6.dp)) }
                     heading(tr("Finding faults"))
                     item(contentType = SettingRow) { Pick(tr("Logs"), false, note = tr("What the app has said lately, for finding faults"), modifier = Modifier.focusRequester(first), icon = Icons.paper) { nav.openSetting(Part.Logs) } }
                     heading(tr("Space"))
@@ -955,7 +1026,7 @@ fun SettingPage(page: Part, nav: Nav) {
                                 if (all.isNotEmpty()) Button(tr("Save the log"), look = Look.Primary, modifier = mark("savelog")) {
                                     scope.launch {
                                         val text = store.platform.logText()
-                                        if (!store.platform.saveFile("StreamLah-log-${store.platform.todayAt()}.txt", text) { store.notice = tr("Log saved") }) store.notice = tr("This device has nothing to choose a file with")
+                                        if (!store.platform.saveFile("Streamlah-log-${store.platform.todayAt()}.txt", text) { store.notice = tr("Log saved") }) store.notice = tr("This device has nothing to choose a file with")
                                     }
                                 }
                                 if (all.isNotEmpty() && !store.platform.isTv) Button(tr("Copy")) { store.notice = if (store.platform.copy(all.joinToString("\n"))) tr("Copied") else tr("It couldn't be copied") }
@@ -1012,7 +1083,7 @@ fun SettingPage(page: Part, nav: Nav) {
                     told(Icons.people, Hue.violet, tr("Each profile can have a private space that nobody else can see: its own extensions, Keep watching, lists and searches. NSFW extensions, and Hentai in Explore, are shown only there."))
                     told(Icons.unlock, Hue.blue, tr("To open it, hold the source's name at the top of Home for 3 seconds, then type its password. The first time, the password you choose makes it."))
                     told(Icons.lock, Hue.amber, tr("It locks when you leave the app, and is sealed with its password. A forgotten password can't be got back, and what was in the space is lost."))
-                    told(Icons.cloud, Hue.green, tr("Nothing outside it shows that it's there: not on Discord, to friends or to trackers. It syncs, and is in backups locked with a password, sealed as it is."))
+                    told(Icons.cloud, Hue.green, tr("Nothing outside it shows that it's there: not on Discord, to friends or to trackers. It syncs, and goes in every backup, sealed with its password."))
                     told(Icons.download, Hue.slate, tr("What is downloaded inside it is listed only there. Its files are kept as any download is, where you keep downloads, so they can be copied and played elsewhere."))
             }
             Part.Licences -> {
@@ -1037,7 +1108,7 @@ enum class SubtitlePlace(val label: String, val id: String, val more: String, va
     RealDebrid("Real-Debrid", "rd", "Torrents it holds play at once, as plain links", "https://real-debrid.com/apitoken"),
     AllDebrid("AllDebrid", "ad", "Torrents it holds play at once, as plain links", "https://alldebrid.com/apikeys"),
     TorBox("TorBox", "torbox", "Torrents it holds play at once, as plain links", "https://torbox.app/settings"),
-    IntroDb("IntroDB", "introdb", "Skip times you send go in your name. Without a key they go as StreamLah's", "https://introdb.app/account");
+    IntroDb("IntroDB", "introdb", "Skip times you send go in your name. Without a key they go as Streamlah's", "https://introdb.app/account");
     // StreamLah comes with a TMDB key: said so, as people read "an API key is free" as one being needed (Nuvio's scrapers have it too).
     val note get() = if (this == Tmdb && TrackerIds.tmdb.isNotEmpty()) tr("Films and shows in Explore, and Nuvio's scrapers. One comes built in: your own is needed only should it stop working") else tr(more)
     val debrid get() = Debrid.entries.firstOrNull { it.id == id }

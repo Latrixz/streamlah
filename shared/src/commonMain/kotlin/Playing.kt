@@ -85,6 +85,12 @@ data class Prefs(
     /** 0: what suits the device. */
     val quality: Int = 0,
     val autoNext: Boolean = true,
+    /** Next and Autoplay go past an anime's filler and recap episodes ([EpisodeKind]); one chosen is played all the same. */
+    val skipFiller: Boolean = false,
+    /** After this many episodes in a row that played by themselves with nothing pressed, Still watching? is asked, and the video paused if nobody answers; 0: never. */
+    val stillAsk: Int = 3,
+    /** Each profile has its own settings of how it watches and reads, its Home and language ([own]); off, one set for every profile, as before (Settings › Watching and history). */
+    val profileSettings: Boolean = true,
     /** Intro, recap and credits are looked up and offered. */
     val skips: Boolean = true,
     val aniSkip: Boolean = true, val introDb: Boolean = true, val matchNames: Boolean = true,
@@ -96,13 +102,19 @@ data class Prefs(
     val autoSkip: Set<SkipKind> = emptySet(),
     /** 100 is as the video is; more is louder than it. */
     val volume: Int = 100,
+    /** A computer's: 5.1 and 7.1 sent as they are, to speakers that are really there; else two channels, the rest mixed into them (a laptop that says it has 5.1, and earbuds on it, heard no voices). This device's. */
+    val surround: Boolean = false,
     /** What plays, or is read, shows on Discord where it runs on the computer. */
     val discord: Boolean = true,
     /** A torrent's speed, peers and how much is in, over the video while it plays. */
     val torrentStats: Boolean = false,
     val history: Boolean = true, val checkNew: Boolean = true, val banner: Boolean = true,
+    /** A notification when what is saved or being watched has a new episode or chapter ([Notifier]): while the app is closed too, where the device lets it. */
+    val notifyNew: Boolean = true,
     /** A title's trailer plays without sound in the picture at the top of its page, once found (not on mobile data). */
     val heroTrailers: Boolean = true,
+    /** A wide title page leaves out the poster beside its head where it has a wide picture and its logo: they show the same. */
+    val hideSidePoster: Boolean = true,
     /** It begins with its sound on; and how many seconds after the page opens. */
     val trailerSound: Boolean = false, val trailerWait: Int = 1,
     val autoUpdate: Boolean = true,
@@ -114,7 +126,11 @@ data class Prefs(
     val step: Int = 10,
     /** Megabytes read ahead; 0 is what suits the device. */
     val buffer: Int = 0,
+    /** Seconds of what was just played kept, so going back plays at once; 0 is what suits the device, -1 none. This device's. */
+    val keepBehind: Int = 0,
     val software: Boolean = false,
+    /** Videos play in the second built-in player ([Platform.secondPlayer]: mpv on Android), once it is downloaded; else the first (ExoPlayer). This device's. */
+    val secondPlayer: Boolean = false,
     /** Streams are asked for before Play is pressed. */
     val early: Boolean = true,
     /** Titles are suggested as a search is typed. */
@@ -193,6 +209,10 @@ data class Prefs(
     val media: Media = Media.Films, val hiddenMedia: Set<Media> = emptySet(),
     /** Home split into categories; off, one Home of every source, Music a tab of its own and Explore's kinds its own tabs, as before there were categories. */
     val categories: Boolean = true,
+    /** The app's colour is the category's in use ([Media.color]), and changes as another is chosen (Discord: Roni). */
+    val mediaColours: Boolean = false,
+    /** A category's colour where the person chose another than its own: by the category's name, as 0xAARRGGBB. */
+    val mediaTints: Map<String, Long> = emptyMap(),
     /** Each category's source on Home, by the category's name. */
     val mediaSource: Map<String, String> = emptyMap(),
     /** Where a source shows, where the person chose otherwise than it says ([mediaOf]): by source id, the categories' names. */
@@ -209,8 +229,16 @@ data class Prefs(
     val liveGroups: List<LiveGroup> = emptyList(), val liveRowFrom: String = "",
     /** Channels drawn in circles rather than rounded squares, on Home and on Live TV's page. */
     val liveRound: Boolean = false,
+    /** The programme guide: what is on under channels and in the player, and Live TV's Guide. */
+    val liveGuide: Boolean = true,
+    /** Guides' addresses (XMLTV) the person added, besides those the playlists name. */
+    val liveGuides: List<String> = emptyList(),
+    /** A channel's guide chosen by hand: by its title key, the guide's channel id ("" for none). */
+    val liveGuideOf: Map<String, String> = emptyMap(),
     /** HD, 4K, DUB and the like on posters. */
     val tags: Boolean = true,
+    /** Leaving the player, a note when what was watched waits in another category's Keep watching ([Store.elsewhere]). */
+    val sayElsewhere: Boolean = true,
     /** How big posters are, in hundredths of what suits the device. This device's, as its screen is: not synced. */
     val posterSize: Int = 100,
     /** A source's posters beside the others' (a manga's smaller than a film's), in hundredths: by source id. */
@@ -232,6 +260,8 @@ data class Prefs(
     val snow: Boolean = true,
     /** The other Christmas touches, 1 to 25 December ([christmasNow]): the hat, holly, fairy lights and snow on the tabs (never on a TV), the Christmas films and the days to the 25th. */
     val christmas: Boolean = true,
+    /** The icon on the home screen, the Dock or the taskbar ([AppIcon]); Classic's turns Reindeer at Christmas where it can ([shownIcon]). */
+    val appIcon: AppIcon = AppIcon.Classic,
     /** The theme and colour to go back to on the 26th, where a look of the season was taken ([christmasLooks]). */
     val roomBack: Room? = null, val accentBack: Accent? = null,
     /** The looks of the season have been offered on Home, once ([ChristmasCards]); they stay in Appearance. */
@@ -248,8 +278,9 @@ data class Prefs(
     val minimal: Boolean = false, val playerClock: Boolean = false,
     /** Behind the player's controls: how dark the picture goes ([shadeLevel] for [Shade.Own], in hundredths), and the glass behind the buttons (PlayerLook.kt). */
     val controlShade: Shade = Shade.Strong, val shadeLevel: Int = 50, val buttonGround: ButtonGround = ButtonGround.Picture,
-    /** The player's buttons where the person put them, by the kind of device ([BarsKind]'s name); none for a kind: as the app has them ([standardBars]). */
-    val controlBars: Map<String, ButtonBars> = emptyMap(),
+    /** The player's buttons where the person put them, the same on every device (each shows those it has); none: as the app has them ([standardBars]).
+     *  Not "controlBars", which held each kind of device's own: read as these, those would be empty bars. */
+    val playerBars: ButtonBars? = null,
     /** Televisions: the app drawn this many hundredths in from each edge, for those that cut them off; a clock on Home; posters drift by after so many minutes untouched (0: never). */
     val edges: Int = 0, val tvClock: Boolean = false, val screensaver: Int = 0,
     /** Home's parts in the person's order (those not in it after, as they come), and those hidden ([homeOrder]). */
@@ -495,7 +526,7 @@ fun Prefs.withLines(source: String, lines: List<HomeLine>): Prefs {
 enum class Corners(val word: String, val dp: Int) { Square("Square", 3), Soft("Soft", 10), Round("Round", 20); val label get() = tr(word) }
 enum class TopBar(val word: String) { Fades("Fades in"), Fixed("Always solid"), Hides("Hides, then back"), Scrolls("With the page"); val label get() = tr(word) }
 /** New ones go at the end: a look's code holds the place. The fancy ones are Latin, Cyrillic or Vietnamese letters; others are the device's. */
-enum class AppLetters(val word: String) { Own("StreamLah's"), Device("This device's"), Serif("Serif"), Rounded("Rounded"), Condensed("Bold display"), Hand("Handwritten"), Pixel("Retro"); val label get() = tr(word) }
+enum class AppLetters(val word: String) { Own("Streamlah's"), Device("This device's"), Serif("Serif"), Rounded("Rounded"), Condensed("Bold display"), Hand("Handwritten"), Pixel("Retro"); val label get() = tr(word) }
 enum class HomeStyle(val word: String) { Standard("Standard"), Spotlight("Spotlight"); val label get() = tr(word) }
 enum class BannerSize(val word: String) { Big("Big"), Low("Compact"); val label get() = tr(word) }
 enum class Names(val word: String) { Below("Below the picture"), On("On the picture"), Hidden("Hidden"); val label get() = tr(word) }
@@ -557,19 +588,20 @@ fun hslRgb(deg: Float, light: Float): Int {
     fun v(f: Float) = ((f + m) * 255 + .5f).toInt().coerceIn(0, 255)
     return (v(r) shl 16) or (v(g) shl 8) or v(b)
 }
-/** A subtitle colour's hue, and its seven shades from dark to light (as CloudStream's picker has a luminance row: Fallingsky, Discord); grey's run from black to white. */
+/** A subtitle colour's hue, and its eleven shades from black to white, 0% to 100% light in tens (as CloudStream's picker has a luminance row: Fallingsky, Discord, who asked for all eleven); grey's too. */
 enum class SubHue(val word: String, val deg: Float) {
     Grey("Grey", -1f), Red("Red", 0f), Orange("Orange", 28f), Yellow("Yellow", 52f), Lime("Lime", 85f), Green("Green", 125f), Teal("Teal", 165f),
     Cyan("Cyan", 188f), Sky("Sky blue", 205f), Blue("Blue", 230f), Purple("Purple", 272f), Pink("Pink", 318f);
     val shades: List<Int> by lazy { if (deg < 0) GREYS else LIGHTS.map { hslRgb(deg, it) } }
-    /** Its name, a grey's by its shade: black, grey or white. */
-    fun label(rgb: Int) = if (this != Grey) tr(word) else when (rgb) { 0 -> tr("Black"); 0xFFFFFF -> tr("White"); else -> tr(word) }
+    /** Its name; black or white at either end of its shades, whichever hue. */
+    fun label(rgb: Int) = when (rgb) { 0 -> tr("Black"); 0xFFFFFF -> tr("White"); else -> tr(word) }
     companion object {
-        private val GREYS = listOf(0, 0x303030, 0x5A5A5A, 0x828282, 0xAAAAAA, 0xD4D4D4, 0xFFFFFF)
-        private val LIGHTS = listOf(.2f, .3f, .4f, .5f, .62f, .74f, .86f)
-        /** The hue and shade nearest [rgb]: itself where it is one of them. */
-        fun of(rgb: Int): Pair<SubHue, Int> = entries.flatMap { h -> h.shades.mapIndexed { i, c -> Triple(h, i, c) } }
-            .minBy { (_, _, c) -> (0..2).sumOf { i -> ((rgb shr i * 8 and 255) - (c shr i * 8 and 255)).let { it * it } } }.let { it.first to it.second }
+        private val LIGHTS = (0..10).map { it / 10f }
+        private val GREYS = LIGHTS.map { l -> (l * 255 + .5f).toInt().let { (it shl 16) or (it shl 8) or it } }
+        /** The hue and shade nearest [rgb]: itself where it is one of them. Black and white are every hue's: [was]'s where given, else grey's. */
+        fun of(rgb: Int, was: SubHue? = null): Pair<SubHue, Int> = entries.flatMap { h -> h.shades.mapIndexed { i, c -> Triple(h, i, c) } }
+            .minBy { (_, _, c) -> (0..2).sumOf { i -> ((rgb shr i * 8 and 255) - (c shr i * 8 and 255)).let { it * it } } }
+            .let { (h, i, c) -> if (was != null && (i == 0 || i == LIGHTS.lastIndex) && was.shades[i] == c) was to i else h to i }
     }
 }
 enum class Edge(val word: String) { None("None"), Outline("Outline"), Shadow("Shadow"); val label get() = tr(word) }
@@ -748,7 +780,7 @@ fun introDbBody(imdb: String, film: Boolean, season: Int?, episode: Int?, kind: 
 /** As AniSkip takes it: [sender] is this device's own random id, which it asks for; [provider] the source it played from. */
 fun aniSkipBody(kind: SkipKind, fromMs: Long, toMs: Long, durationMs: Long, provider: String, sender: String): String = JsonObject(mapOf(
     "skipType" to JsonPrimitive(when (kind) { SkipKind.Intro -> "op"; SkipKind.Recap -> "recap"; SkipKind.Credits -> "ed" }),
-    "providerName" to JsonPrimitive(provider.ifBlank { "StreamLah" }.take(60)),
+    "providerName" to JsonPrimitive(provider.ifBlank { "Streamlah" }.take(60)),
     "startTime" to sec(fromMs), "endTime" to sec(toMs), "episodeLength" to sec(durationMs),
     "submitterId" to JsonPrimitive(sender),
 )).toString()
@@ -1004,3 +1036,6 @@ fun playedFirst(fresh: List<Stream>, played: Stream): List<Stream> {
 
 /** Novels: the room left and right of the words, as set, else the screen's own (more in a wide window). */
 fun Prefs.bookSidesOf(wide: Boolean) = if (bookSides >= 0) bookSides else if (wide) 40 else 22
+
+/** How many episodes may play on by themselves before Still watching? is asked ([Prefs.stillAsk]); 0 never. */
+val stillAskChoices = listOf(2, 3, 5, 0)

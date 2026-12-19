@@ -60,7 +60,8 @@ export async function support(request, env, path, now = Date.now()) {
     // Frames the owner gave by hand (a season's, say), each key's in the order given: apps add them to what was got.
     const { results: gifts } = await env.DB.prepare('SELECT key, frame FROM given_frames ORDER BY at').all();
     const given = {}; for (const r of gifts ?? []) (given[r.key] ??= []).push(r.frame);
-    return new Response(JSON.stringify({ team, given }), { headers: { 'content-type': 'application/json', 'access-control-allow-origin': '*', 'cache-control': 'public, max-age=300' } });
+    // The server's time too: apps take a season's frame by it, not by their own clock, which anyone can set to Christmas.
+    return new Response(JSON.stringify({ team, given, now }), { headers: { 'content-type': 'application/json', 'access-control-allow-origin': '*', 'cache-control': 'public, max-age=300' } });
   }
   if (path === '/v1/support/bmc' && m === 'POST') {
     if (!env.BMC_SECRET) return answer({ error: 'not set up' }, 503);

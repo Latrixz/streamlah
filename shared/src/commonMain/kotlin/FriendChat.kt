@@ -267,7 +267,7 @@ fun sendLook(store: Store, nav: Nav) {
     val friends = store.friends.book().friends
     if (friends.isEmpty()) { nav.sheet = Sheet(tr("Send to a friend"), tr("Add friends from your profile's page, then send them what you like."), listOf(tr("OK") to {})); return }
     val code = LookCode.write(store.prefs)
-    nav.sheet = Sheet(tr("Send my look"), code, friends.take(12).map { c -> c.label to { store.scope.launch { store.notice = store.friends.say(c, tr("My look in StreamLah: {1}", code)) ?: tr("Sent to {1}", c.label) }; Unit } })
+    nav.sheet = Sheet(tr("Send my look"), code, friends.take(12).map { c -> c.label to { store.scope.launch { store.notice = store.friends.say(c, tr("My look in Streamlah: {1}", code)) ?: tr("Sent to {1}", c.label) }; Unit } })
 }
 
 /** Sends [t] to a friend, chosen in a sheet; said when sent. */

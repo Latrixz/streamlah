@@ -20,7 +20,7 @@ import kotlinx.coroutines.launch
 /**
  * Each source tried in turn: its home page, a title on it, and that title's links. Those that failed as they were used are marked
  * here too ([Store.used]). One not working, or added twice from two lists, can be removed from its row; all those not working at
- * once; or several chosen.
+ * once; or several chosen, by hand or all of a standing at once (all those partly working), each still showing how it stands.
  */
 @Composable
 fun SourceCheckScreen(nav: Nav) {
@@ -63,8 +63,16 @@ fun SourceCheckScreen(nav: Nav) {
             if (wide) buttons()
         }
         if (!wide) Row(Modifier.padding(start = edge, end = edge, bottom = 6.dp).scrollsAcross(), Arrangement.spacedBy(10.dp), Alignment.CenterVertically) { buttons() }
-        // How they stand, at a glance.
-        Row(Modifier.padding(start = edge, end = edge, bottom = 8.dp).horizontalScroll(rememberScrollState()), Arrangement.spacedBy(18.dp)) {
+        // How they stand, at a glance. While choosing, each standing chooses all of its own at once (all those partly working).
+        if (choosing) Row(Modifier.padding(start = edge, end = edge, bottom = 8.dp).scrollsAcross(), Arrangement.spacedBy(10.dp), Alignment.CenterVertically) {
+            Txt(tr("Choose all"), type.small)
+            for ((h, label) in listOf(Store.Health.Broken to tr("Not working"), Store.Health.Partly to tr("Partly working"), Store.Health.Unchecked to tr("Not checked"), Store.Health.Working to tr("Working"))) {
+                val these = sources.filter { health(it) == h && checks[it.id]?.running != true }.map { it.id }
+                if (these.isEmpty()) continue
+                val all = these.all { it in chosen }
+                Chip(label, all, count = these.size, icon = Icons.check.takeIf { all }) { if (all) chosen.removeAll(these.toSet()) else chosen.addAll(these.filter { it !in chosen }) }
+            }
+        } else Row(Modifier.padding(start = edge, end = edge, bottom = 8.dp).horizontalScroll(rememberScrollState()), Arrangement.spacedBy(18.dp)) {
             for ((h, label) in listOf(Store.Health.Working to tr("Working"), Store.Health.Partly to tr("Partly working"), Store.Health.Broken to tr("Not working"), Store.Health.Unchecked to tr("Not checked"))) {
                 Row(verticalAlignment = Alignment.CenterVertically) { Dot(h); Txt("$label ${count(h)}", type.small, Modifier.padding(start = 6.dp)) }
             }
@@ -102,7 +110,8 @@ fun SourceCheckScreen(nav: Nav) {
                             type.small.copy(color = Ink.chili), Modifier.padding(top = 2.dp), 2)
                         if (c != null && !c.running && c.at > 0) Txt(tr("Checked {1}", ago(store.platform.now() - c.at)), type.small, Modifier.padding(top = 2.dp))
                     }
-                    if (choosing) Box(Modifier.size(24.dp).background(if (on) Ink.pandan else Ink.base, CircleShape), Alignment.Center) { if (on) Icon(Icons.check, 14.dp, Ink.base) }
+                    // How it stands stays in sight while choosing, beside its tick.
+                    if (choosing) { Dot(c?.takeIf { !it.running }?.health ?: Store.Health.Unchecked); Box(Modifier.size(24.dp).background(if (on) Ink.pandan else Ink.base, CircleShape), Alignment.Center) { if (on) Icon(Icons.check, 14.dp, Ink.base) } }
                     else if (c?.running == true) Busy()
                     else {
                         if (c != null && c.ms > 0) Txt(tr("{1} s", ((c.ms + 500) / 1000).toInt()), type.small)

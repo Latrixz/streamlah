@@ -15,7 +15,12 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.serialization.encodeToString
+import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 
 /**
  * The person's websites (Extensions › Websites): added by their address and looked at ([lookAtSite]), each kept as one of
@@ -54,7 +59,8 @@ class WebsiteKeeper(private val store: Store) {
             // One added already keeps the kind it was given.
             try { l.map = lookAtSite(platform, platform.dom!!, address, ::catchOn) { step, said -> l.steps[step] = said }.let { m -> all.firstOrNull { it.id == id }?.site?.kind?.let { m.copy(kind = it) } ?: m } }
             catch (e: CancellationException) { throw e } catch (x: Throwable) { l.map = SiteMap(); l.steps[SiteStep.Opens] = StepSaid(StepState.None, x::class.simpleName ?: "Error") }
-            l.map?.let { saveDiagnostic(l, it) }
+            // Not inside a private space: the file isn't sealed, and would say which site was looked at.
+            if (store.space == null) l.map?.let { saveDiagnostic(l, it) }
         }
         return null
     }
@@ -76,6 +82,20 @@ class WebsiteKeeper(private val store: Store) {
         if (map.works) store.showHome()
     }
 
+    /** Whether one of the person's websites is at [address]'s site. */
+    fun has(address: String) = websiteAddress(address)?.let { a -> all.any { hostIn(it.address) == hostIn(a) } } == true
+    /**
+     * A website from a shared set, kept with what was found of it there ([SiteMap.taken]), so it isn't looked at again; one with
+     * no map is kept to be opened, and can be looked at from Extensions › Websites. False where it isn't an address or is here.
+     */
+    suspend fun take(item: PackItem): Boolean {
+        val address = websiteAddress(item.url) ?: return false
+        if (has(address)) return false
+        val name = uniqueName(item.name.trim().take(40).ifBlank { siteName(address) })
+        store.keepServer(MediaServer("site-" + md5(address).take(12), ServerKind.Website, name, address, site = item.site?.taken() ?: SiteMap()), null)
+        return true
+    }
+
     /** [s] called [name] from now on: its titles stay its own (they are kept under the name it was added with). */
     suspend fun rename(s: MediaServer, name: String) {
         val n = name.trim().take(40)
@@ -93,10 +113,19 @@ class WebsiteKeeper(private val store: Store) {
     fun remove(s: MediaServer) { store.removeServer(s) }
 
     /** Saves a sanitized report through the device's own file picker. Nothing is uploaded by StreamLah. */
-    fun report(s: MediaServer) {
+    fun report(s: MediaServer) = saveReport(s.address) { platform.read(diagnosticFile(s.id)) ?: diagnostic(s.address, s.site ?: SiteMap(), emptyMap()) }
+    /** The site being looked at, as each step went: where it failed is where a report is wanted most. */
+    fun report(l: Looking) = saveReport(l.address) { diagnostic(l.address, l.map ?: SiteMap(), stagesOf(l)) }
+    /** Sends [s]'s report to StreamLah's Discord (#bug-reports, through StreamLah Assistant), asked first: only when the person says so. */
+    fun send(s: MediaServer) = sendReport { platform.read(diagnosticFile(s.id)) ?: diagnostic(s.address, s.site ?: SiteMap(), emptyMap()) }
+    fun send(l: Looking) = sendReport { diagnostic(l.address, l.map ?: SiteMap(), stagesOf(l)) }
+    private fun sendReport(made: suspend () -> String) {
+        store.scope.launch { store.notice = sendReport(platform, made()) }
+    }
+    private fun saveReport(address: String, made: suspend () -> String) {
         store.scope.launch {
-            val text = platform.read(diagnosticFile(s.id)) ?: diagnostic(s.address, s.site ?: SiteMap(), emptyMap())
-            val asked = platform.saveFile("StreamLah-website-report-${siteName(s.address)}-${platform.todayAt()}.json", text) {
+            val text = made()
+            val asked = platform.saveFile("Streamlah-website-report-${siteName(address)}-${platform.todayAt()}.json", text) {
                 store.notice = tr("Diagnostic report saved. Attach it to a GitHub issue or Discord message")
             }
             if (!asked) store.notice = tr("This device has nothing to choose a file with")
@@ -104,18 +133,19 @@ class WebsiteKeeper(private val store: Store) {
     }
 
     private fun diagnosticFile(id: String) = "website-diagnostic-${id.filter { it.isLetterOrDigit() || it == '-' }.take(80)}.json"
+    private fun stagesOf(l: Looking) = l.steps.mapKeys { it.key.word }.mapValues { (_, s) -> s.state.name + (s.note?.let { ": $it" } ?: "") }
     private suspend fun saveDiagnostic(l: Looking, map: SiteMap) {
-        val stages = l.steps.mapKeys { it.key.word }.mapValues { (_, s) -> s.state.name + (s.note?.let { ": $it" } ?: "") }
-        runCatching { platform.write(diagnosticFile(l.id), diagnostic(l.address, map, stages)) }
+        runCatching { platform.write(diagnosticFile(l.id), diagnostic(l.address, map, stagesOf(l))) }
     }
     private suspend fun diagnostic(address: String, map: SiteMap, stages: Map<String, String>): String {
         val page = runCatching { readPage(platform, address, map.rendered) }.getOrNull()
         val fingerprint = page?.let { runCatching { SiteReader.fingerprint(platform.dom!!, it, address) }.getOrNull() }
         val result = linkedMapOf(
             "source" to map.works.toString(), "rendered" to map.rendered.toString(), "search" to (map.search != null).toString(),
-            "rows" to map.rows.size.toString(), "episodes" to map.episodes.toString(), "kind" to (map.kind ?: "mixed or unknown"),
+            "rows" to map.rows.size.toString(), "episodes" to map.episodes.toString(), "kind" to (map.kind ?: "mixed or unknown"), "wall" to map.walled.toString(),
         )
-        return Json { prettyPrint = true }.encodeToString(SiteDiagnostic(site = safeDiagnosticUrl(address), madeAt = platform.todayAt(), appVersion = platform.version, stages = stages, result = result, fingerprint = fingerprint))
+        // Every field written, its format too (the Assistant reads it), even where it is as it always is.
+        return Json { prettyPrint = true; encodeDefaults = true }.encodeToString(SiteDiagnostic(site = safeDiagnosticUrl(address), madeAt = platform.todayAt(), appVersion = platform.version, stages = stages, result = result, fingerprint = fingerprint))
     }
     /** Its pop-ups are let through, or blocked again (the shield's Allow this site's pop-ups). */
     suspend fun popups(s: MediaServer, on: Boolean) { store.keepServer(s.copy(site = (s.site ?: SiteMap()).copy(popups = on)), null) }
@@ -125,6 +155,10 @@ class WebsiteKeeper(private val store: Store) {
     private val room = Semaphore(if (platform.lowMemory) 1 else 2)
     /** What was caught on pages lately, by the page: played again at once (the person's own press caught it, in [SiteBrowser]). */
     private val caught = HashMap<String, Pair<Long, List<Caught>>>()
+    /** By site: how many of its pages running gave no video, and when the last did ([streamsOn]). */
+    private val dry = HashMap<String, Pair<Int, Long>>()
+    private val DRY_MS = 30 * 60_000L
+
     fun remember(page: String, videos: List<Caught>) { if (videos.isNotEmpty()) caught[page] = platform.now() to videos }
 
     /** The videos [url]'s page plays, caught out of sight; none where it has none, or there is no browser here. */
@@ -137,22 +171,28 @@ class WebsiteKeeper(private val store: Store) {
         }.let { playable(it) }.also { remember(url, it) }
     }
 
-    /** Of what was caught, not an HLS list that isn't one (a player's list of its ads, at an address ending .m3u8). */
+    /**
+     * Of what was caught, not an HLS list that isn't one (a player's list of its ads, at an address ending .m3u8), one that isn't
+     * there, nor the parts of a master list also caught ([withoutMastersParts]).
+     */
     private suspend fun playable(caught: List<Caught>): List<Caught> = coroutineScope {
-        caught.map { c ->
+        val read = caught.map { c ->
             async {
-                if (!c.url.substringBefore('?').endsWith(".m3u8", true)) return@async c
-                val head = runCatching { withTimeout(8_000) { platform.send(c.url, c.headers, null, "GET") } }.getOrNull() ?: return@async c
-                c.takeIf { !head.ok || head.text.trimStart().startsWith("#EXTM3U") }
+                if (!c.url.substringBefore('?').endsWith(".m3u8", true)) return@async c to null
+                val head = runCatching { withTimeout(8_000) { platform.send(c.url, c.headers, null, "GET") } }.getOrNull() ?: return@async c to null
+                // Not there (404, 410: q.vidgold.vip's, asked for by cinezo's player and passed over): no stream at all.
+                if (head.code == 404 || head.code == 410) return@async null
+                (c to head.text.takeIf { head.ok }).takeIf { !head.ok || head.text.trimStart().startsWith("#EXTM3U") }
             }
         }.awaitAll().filterNotNull()
+        withoutMastersParts(read)
     }
 
     /** A website's episode's streams: what its page plays. */
     suspend fun streamsOn(url: String): Streams {
         // Each of the page's players (its servers): read by CloudStream's extractors, else the video its page names (OK.ru's),
         // else caught on its own page (as the site's page has it, without the site's ads). All of them, to choose between:
-        // Dailymotion's last, as its servers turn away some players' connections. (The site's page itself would only play
+        // Dailymotion's last, as its first list is read in a page out of sight first ([Dailymotion]). (The site's page itself would only play
         // the same players again, with its ads: caught only where it names none.)
         val page = runCatching { readPage(platform, url, false) }.getOrNull()
         // MacCMS direct lines expose the final media URL in player_aaaa. Read it exactly as the site's player does,
@@ -161,25 +201,56 @@ class WebsiteKeeper(private val store: Store) {
             val headers = mapOf("Referer" to url, "User-Agent" to SCRIPT_AGENT)
             return Streams(listOf(Stream(tr("Caught on {1}", hostIn(url) ?: url), video, qualityOfAddress(video), streamKindOf(video), headers, false, from = PAGE_FROM)), emptyList())
         }
+        // The page's own player names its video (wowxxx.to's 2160p, 720p, 480p): those, not what plays first (its ad).
+        page?.let { SiteReader.ownVideos(platform.dom!!, it, url) }?.takeIf { it.isNotEmpty() }?.let { own ->
+            val headers = mapOf("Referer" to url, "User-Agent" to SCRIPT_AGENT)
+            // Where each leads, asked here as the page was: a tube site's file (KVS's get_file) is let to the address that read the
+            // page only (its IPv6 or its IPv4), and the player may go by the other; the server it leads to lets either.
+            val led = coroutineScope { own.map { (video, _) -> async { runCatching { withTimeout(10_000) { platform.send(video, headers, null, "HEAD") } }.getOrNull()?.takeIf { it.ok }?.at?.takeIf { it.startsWith("http") } ?: video } }.awaitAll() }
+            return Streams(own.mapIndexed { i, (_, q) -> val video = led[i]
+                Stream(if (own.size > 1) tr("Caught on {1}, {2}", hostIn(url) ?: url, i + 1) else tr("Caught on {1}", hostIn(url) ?: url), video, q, streamKindOf(video), headers, false, from = PAGE_FROM) }, emptyList())
+        }
         val players = page?.let { SiteReader.embedsOf(platform.dom!!, it, url) }.orEmpty()
-        if (players.isEmpty()) return caughtStreams(catchOn(url)).also { if (it.links.isEmpty()) throw ServerError(tr("No video was caught on its page")) }
+        val host = hostIn(url) ?: url
+        if (players.isEmpty()) {
+            // A person's or a list's page has no video of its own: what its page would play out of sight is its ads.
+            if (page != null && SiteReader.listedTitles(platform.dom!!, page, url).isNotEmpty()) throw ServerError(tr("No video was caught on its page"))
+            // A site whose pages gave no video twice running (its videos sealed, as vegaplay's): the person's other sources are
+            // asked at once, not after half a minute of its page out of sight; its page is tried again after a while.
+            dry[host]?.let { (n, at) -> if (n >= 2 && platform.now() - at < DRY_MS) throw ServerError(tr("No video was caught on its page")) }
+            val got = caughtStreams(catchOn(url))
+            if (got.links.isEmpty()) { dry[host] = ((dry[host]?.first ?: 0) + 1) to platform.now(); throw ServerError(tr("No video was caught on its page")) }
+            dry.remove(host)
+            return got
+        }
         val found = coroutineScope { players.map { p -> async { runCatching { withTimeout(40_000) { fromPlayer(p, url) } }.getOrNull() } }.awaitAll() }.filterNotNull()
         val links = found.flatMap { it.links }.distinctBy { it.url }.sortedBy { l -> if ((hostIn(l.url) ?: "").contains("dailymotion")) 1 else 0 }
         if (links.isEmpty()) throw ServerError(tr("No video was caught on its page"))
+        dry.remove(host)
         return Streams(links, found.flatMap { it.subtitles }.distinctBy { it.url })
     }
 
     /** What one player in [page] plays: as CloudStream's extractors read it, else as its page names it, else caught on it. */
     private suspend fun fromPlayer(p: String, page: String): Streams {
-        runCatching { withTimeout(20_000) { store.extract(p, page) } }.getOrNull()?.takeIf { it.links.isNotEmpty() }?.let { return it }
+        // Dailymotion's, read as its own player reads it (CloudStream's extractor doesn't know its players of today).
+        Dailymotion.idOf(p)?.let { id -> runCatching { withTimeout(30_000) { Dailymotion.streams(platform, id) } }.getOrNull()?.takeIf { it.links.isNotEmpty() }?.let { return it } }
         val host = hostIn(p) ?: p
+        // A player no extractor knows, whose own page gave its video (cinezo.st's player.cinezo.live): not asked of them again, 1.5 to 3 s each time.
+        val skip = host in ownPlayers
+        suspend fun extracted() = runCatching { withTimeout(20_000) { store.extract(p, page) } }.getOrNull()?.takeIf { it.links.isNotEmpty() }?.let { Dailymotion.opened(platform, it) }
+        if (!skip) extracted()?.let { return it }
         val named = runCatching { platform.send(p, mapOf("User-Agent" to SCRIPT_AGENT, "Referer" to page), null, "GET").takeIf { it.ok }?.text }.getOrNull()?.let { SiteReader.videosInText(it) }.orEmpty()
-        if (named.isNotEmpty()) {
+        val got = if (named.isNotEmpty()) {
             val headers = mapOf("Referer" to (Regex("^https?://[^/?#]+").find(p)?.value.orEmpty() + "/"), "User-Agent" to SCRIPT_AGENT)
-            return Streams(named.mapIndexed { i, v -> Stream(if (named.size > 1) tr("Caught on {1}, {2}", host, i + 1) else tr("Caught on {1}", host), v, 0, streamKindOf(v), headers, false, from = PAGE_FROM) }, emptyList())
-        }
-        return caughtStreams(catchOn(p, page, 15_000))
+            Streams(named.mapIndexed { i, v -> Stream(if (named.size > 1) tr("Caught on {1}, {2}", host, i + 1) else tr("Caught on {1}", host), v, 0, streamKindOf(v), headers, false, from = PAGE_FROM) }, emptyList())
+        } else caughtStreams(catchOn(p, page, 15_000))
+        if (got.links.isNotEmpty()) { if (!skip) ownPlayers += host; return got }
+        // Its page gave nothing this time: the extractors are asked after all.
+        if (skip) { ownPlayers -= host; extracted()?.let { return it } }
+        return got
     }
+    /** Hosts of players whose own pages gave their videos where CloudStream's extractors found none ([fromPlayer]), this run. */
+    @kotlin.concurrent.Volatile private var ownPlayers: Set<String> = emptySet()
 
     /**
      * Where a source found nothing for [t]'s episode ([data]): its page on the site, looked in for its video, where the
@@ -193,3 +264,38 @@ class WebsiteKeeper(private val store: Store) {
         catch (e: CancellationException) { throw e } catch (_: Throwable) { null } finally { store.asking = null }
     }
 }
+
+/**
+ * Of what a page was caught asking for, with each HLS list's text where it was read: not the parts of a master list also caught
+ * (cinezo.st's player asks for its picture's list and its sound's as it plays the master), as streams of their own. Its sound
+ * alone never shows a picture, so "Opening" stayed; its picture alone has no sound. Compared without their queries.
+ */
+internal fun withoutMastersParts(read: List<Pair<Caught, String?>>): List<Caught> {
+    val parts = read.flatMap { (c, text) ->
+        if (text == null || "#EXT-X-STREAM-INF" !in text) emptyList()
+        else text.lines().flatMap { line ->
+            val l = line.trim()
+            when {
+                l.isEmpty() -> emptyList()
+                l.startsWith("#") -> Regex("URI=\"([^\"]+)\"").findAll(l).map { it.groupValues[1] }.toList()
+                else -> listOf(l)
+            }
+        }.mapNotNull { resolveAddress(c.url, it)?.substringBefore('?') }
+    }.toSet()
+    return read.map { it.first }.filter { it.url.substringBefore('?') !in parts }
+}
+
+/** [report] posted in StreamLah's Discord by the Assistant: what to tell the person, sent or not. */
+suspend fun sendReport(platform: Platform, report: String, server: String = ASSISTANT): String = try {
+    val a = withTimeout(20_000) { platform.send("$server/website-report", mapOf("content-type" to "application/json"), report) }
+    // Sent only when it says so: anything else at that address (an older Assistant, a page in between) is not.
+    val o = runCatching { Json.parseToJsonElement(a.text).jsonObject }.getOrNull()
+    if (a.ok && o?.get("ok")?.jsonPrimitive?.booleanOrNull == true) tr("Report sent to Streamlah's Discord")
+    else when (o?.get("error")?.jsonPrimitive?.contentOrNull) {
+        "soon" -> tr("This site was reported a few minutes ago")
+        "many" -> tr("Too many reports from here. Try again in an hour")
+        // Reached, and refused (a report it can't read): not Discord's doing.
+        "big", "shape", "site" -> tr("The report couldn't be sent")
+        else -> tr("Discord can't be reached. Try again")
+    }
+} catch (e: TimeoutCancellationException) { tr("Discord can't be reached. Try again") } catch (e: CancellationException) { throw e } catch (_: Throwable) { tr("Discord can't be reached. Try again") }

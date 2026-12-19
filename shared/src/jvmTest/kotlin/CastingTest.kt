@@ -117,5 +117,53 @@ class CastingTest {
         } finally { relay.close() }
     }
 
+    /**
+     * A DASH list through the relay (Android's mpv asks every stream through it, as it can't ask a site itself): its pieces come
+     * through it too, by a BaseURL of its own, with the site's headers; a BaseURL of another site's address, and one written
+     * relative to the list, are made the relay's as well. SkTech's live DASH found nothing at the relay's address before.
+     */
+    @Test fun relayPassesDashPieces() {
+        val site = ServerSocket(0, 8, InetAddress.getByName("127.0.0.1"))
+        val seen = java.util.concurrent.ConcurrentLinkedQueue<String>()
+        val p = site.localPort
+        Thread {
+            while (!site.isClosed) runCatching {
+                site.accept().use { c ->
+                    val r = c.getInputStream().bufferedReader(); val first = r.readLine(); val head = generateSequence { r.readLine()?.takeIf { it.isNotEmpty() } }.toList()
+                    seen += first + " | " + head.joinToString(";")
+                    val path = first.split(' ')[1]
+                    val (type, body) = when {
+                        head.none { it.equals("User-Agent: Phone", true) } -> "text/plain" to "no"
+                        path == "/live/out/cenc.mpd" -> "application/dash+xml" to """<?xml version="1.0"?><MPD type="dynamic"><Period id="1"><AdaptationSet><SegmentTemplate initialization="v/init.mp4" media="v/${'$'}Number${'$'}.m4s?t=1&amp;u=2"/></AdaptationSet></Period></MPD>"""
+                        path == "/live/out/other.mpd" -> "application/dash+xml" to """<MPD><BaseURL>http://127.0.0.1:$p/cdn/</BaseURL><Period/></MPD>"""
+                        path == "/live/out/rel.mpd" -> "application/dash+xml" to """<MPD><BaseURL>../media/</BaseURL><Period/></MPD>"""
+                        path == "/live/out/v/7.m4s?t=1&u=2" -> "video/iso.segment" to "SEGMENT"
+                        path == "/cdn/x.m4s" -> "video/iso.segment" to "CDN"
+                        path == "/live/media/y.m4s" -> "video/iso.segment" to "REL"
+                        else -> "text/plain" to "?"
+                    }
+                    val code = if (body == "no") "403 Forbidden" else if (body == "?") "404 Not Found" else "200 OK"
+                    c.getOutputStream().write("HTTP/1.1 $code\r\nContent-Type: $type\r\nContent-Length: ${body.toByteArray().size}\r\nConnection: close\r\n\r\n$body".toByteArray())
+                }
+            }
+        }.apply { isDaemon = true; start() }
+        val relay = CastRelay(local = true) { http }
+        try {
+            val headers = mapOf("User-Agent" to "Phone")
+            val list = assertNotNull(relay.video("http://127.0.0.1:$p/live/out/cenc.mpd", headers))
+            val (code, type, text) = get(list)
+            assertEquals(200, code); assertTrue(type.contains("dash+xml"), type)
+            val base = assertNotNull(Regex("<BaseURL>([^<]+)</BaseURL>").find(text)?.groupValues?.get(1), text)
+            assertTrue(base.startsWith("http://127.0.0.1:") && !base.contains(":$p/") && base.endsWith("/"), text)
+            // As FFmpeg makes a piece's address: the BaseURL and the template's (XML's &amp; read as &).
+            assertEquals("SEGMENT", get(base + "v/7.m4s?t=1&u=2").third)
+            val other = Regex("<BaseURL>([^<]+)</BaseURL>").find(get(assertNotNull(relay.video("http://127.0.0.1:$p/live/out/other.mpd", headers))).third)!!.groupValues[1]
+            assertTrue(!other.contains(":$p/"), other); assertEquals("CDN", get(other + "x.m4s").third)
+            val rel = Regex("<BaseURL>([^<]+)</BaseURL>").find(get(assertNotNull(relay.video("http://127.0.0.1:$p/live/out/rel.mpd", headers))).third)!!.groupValues[1]
+            assertTrue(!rel.contains(":$p/"), rel); assertEquals("REL", get(rel + "y.m4s").third)
+            assertTrue(seen.none { "403" in it } && seen.all { "User-Agent: Phone" in it }, seen.joinToString("\n"))
+        } finally { relay.close(); site.close() }
+    }
+
     private fun get(url: String): Triple<Int, String, String> = http.newCall(Request.Builder().url(url).build()).execute().use { Triple(it.code, it.header("Content-Type").orEmpty(), it.body.string()) }
 }

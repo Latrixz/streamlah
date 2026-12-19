@@ -372,12 +372,17 @@ fun ExploredScreen(screen: Screen.DetailsOf, nav: Nav) {
     // The same title on one of the person's own servers, by TMDB's number where a share knows it.
     val owned by produceState<Pair<MediaServer, Title>?>(null, d) { if (d != null && !t.read && store.saved.servers.isNotEmpty()) value = store.library.owned(t.name, t.year, d.ids + listOfNotNull(if (t.source == TMDB) "tmdb" to t.url.substringAfter('/') else null)).firstOrNull() }
     val series = rememberSeries(t, d)
+    // How its name is shown, for the poster beside it ([sidePoster]).
+    var named by remember(t.key) { mutableStateOf(0) }
     val head = @Composable { m: Modifier ->
         Column(m) {
-            Txt(t.name, type.hero, maxLines = 3)
-            Meta(t, d?.minutes, Modifier.padding(top = 12.dp), d?.rating)
+            TitleName(t, d) { named = it }
+            // Its scores on IMDb, Rotten Tomatoes, Metacritic, TMDB and the rest, as a source's title shows them; its own score among them, not beside. Each opens its page in StreamLah's own browser.
+            val scores by produceState(emptyList<Score>(), d) { if (d != null) value = store.scoresOf(t, d) { value = it } }
+            Meta(if (scores.isNotEmpty()) t.copy(score = null) else t, d?.minutes, Modifier.padding(top = 12.dp), d?.rating)
+            ArrivingPart(scores.isNotEmpty()) { Scores(scores, Modifier.padding(top = 10.dp)) { s -> s.page?.let { nav.push(Screen.Site(it)) } } }
             // The series it is in: Part 5 of 10 · its collection, and a universe's.
-            SeriesLines(t, series, nav, Modifier.padding(top = 10.dp).widthIn(max = 620.dp))
+            ArrivingPart(series.second.isNotEmpty()) { SeriesLines(t, series, nav, Modifier.padding(top = 10.dp).widthIn(max = 620.dp)) }
             about?.line?.let { Txt(it, type.label.copy(color = Ink.ivory.copy(alpha = .8f)), Modifier.padding(top = 10.dp), 2) }
             FlowRow((if (wide) Modifier else Modifier.fillMaxWidth()).padding(top = 20.dp), Arrangement.spacedBy(12.dp), Arrangement.spacedBy(10.dp)) {
                 Button(if (best != null) (if (t.read) tr("Read") else tr("Watch")) else if (seeker.done) tr("Not on your sources") else tr("Looking for it"), if (t.read) Icons.book else Icons.play, Look.Primary, (if (wide) Modifier else Modifier.fillMaxWidth()).focusRequester(first), best != null) { best?.let { watch(it.second, "watch") } }
@@ -397,7 +402,7 @@ fun ExploredScreen(screen: Screen.DetailsOf, nav: Nav) {
     val page = androidx.compose.foundation.lazy.rememberLazyListState()
     Box(Modifier.fillMaxSize().ambient(picture)) { if (wide && !t.read) PageTrailer(t, d, hero, page); Margins(200.dp, 110.dp) { LazyColumn(Modifier.fillMaxSize().scrollBar(page), page, contentPadding = PaddingValues(bottom = 60.dp)) {
         item(key = "head") {
-            if (wide) WideHero(hero) { poster -> Row(Modifier.fillMaxWidth().padding(start = edge, end = edge, top = 48.dp, bottom = 30.dp), Arrangement.spacedBy(40.dp), Alignment.Top) { head(Modifier.weight(1f)); Poster(t, 208.dp, 312.dp, poster) } }
+            if (wide) WideHero(hero) { poster -> Row(Modifier.fillMaxWidth().padding(start = edge, end = edge, top = 48.dp, bottom = 30.dp), Arrangement.spacedBy(40.dp), Alignment.Top) { head(Modifier.weight(1f)); SidePoster(t, sidePoster(named, d?.background, d != null), poster) } }
             else BoxWithConstraints {
                 val w = maxWidth; val art = d?.background; val h = if (art != null) w * .72f + barHeight() else minOf(w * 1.05f, 440.dp)
                 PhoneHero(t, d, w, h, art ?: t.poster, edge)

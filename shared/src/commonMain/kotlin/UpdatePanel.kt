@@ -10,6 +10,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.semantics.contentDescription
@@ -33,9 +34,9 @@ fun BoxScope.UpdatePanel(store: Store, slide: Modifier) {
     Drawer({ u.hide() }, slide, 380.dp, fit = true, modifier = Modifier.padding(bottom = 24.dp), arrangement = Arrangement.Center) {
         Column(Modifier.fillMaxWidth().padding(horizontal = 24.dp), Arrangement.spacedBy(10.dp)) {
             val (title, note) = when (u.step) {
-                UpdateStep.Down, UpdateStep.Idle -> tr("Downloading StreamLah {1}", r.version) to tr("You can keep using the app while it comes down")
-                UpdateStep.Ready -> tr("Getting it ready") to (if (store.platform.updateAsks) tr("Android will ask you to install it") else tr("StreamLah will close and open again by itself"))
-                UpdateStep.Asked -> tr("Install StreamLah {1}", r.version) to tr("Android asks you to install it. If its question was closed, install it again")
+                UpdateStep.Down, UpdateStep.Idle -> tr("Downloading Streamlah {1}", r.version) to tr("You can keep using the app while it comes down")
+                UpdateStep.Ready -> tr("Getting it ready") to (if (store.platform.updateAsks) tr("Android will ask you to install it") else tr("Streamlah will close and open again by itself"))
+                UpdateStep.Asked -> tr("Install Streamlah {1}", r.version) to tr("Android asks you to install it. If its question was closed, install it again")
                 UpdateStep.Failed -> tr("The update didn't finish") to null
             }
             Txt(title, type.title.copy(fontSize = 21.sp, lineHeight = 26.sp), maxLines = 3)
@@ -126,16 +127,17 @@ private fun UpdateButton(label: String, main: Boolean, modifier: Modifier, ink: 
 @Composable
 fun UpdatePill(store: Store, modifier: Modifier) {
     val u = store.selfUpdate; val type = LocalType.current
-    if (u.open || u.step == UpdateStep.Idle) return
+    if (u.open || u.away || u.step == UpdateStep.Idle) return
     val r = u.coming ?: return
     val failed = u.step == UpdateStep.Failed
     val text = when (u.step) {
         UpdateStep.Down -> if (u.part >= 0f) tr("Updating · {1}%", (u.part * 100).toInt()) else tr("Downloading the update")
         UpdateStep.Ready -> tr("Getting it ready")
-        UpdateStep.Asked -> tr("Install StreamLah {1}", r.version)
+        UpdateStep.Asked -> tr("Install Streamlah {1}", r.version)
         else -> tr("The update didn't finish")
     }
-    Row(modifier.pressable(24.dp) { u.open = true }.background(Color(0xF21E2027), RoundedCornerShape(24.dp)).border(1.dp, Color.White.copy(alpha = .14f), RoundedCornerShape(24.dp))
+    // Swiped away, it hides while the update goes on (as the card does); a failure or Install brings it back.
+    Row(modifier.swipeAway(u.step) { if (u.busy) u.away = true else u.hide() }.pressable(24.dp) { u.open = true }.background(Color(0xF21E2027), RoundedCornerShape(24.dp)).border(1.dp, Color.White.copy(alpha = .14f), RoundedCornerShape(24.dp))
         .padding(start = 8.dp, end = 16.dp, top = 8.dp, bottom = 8.dp), Arrangement.spacedBy(10.dp), Alignment.CenterVertically) {
         val ring = if (failed) Ink.chili else Ink.pandan
         val spin by rememberLoop(0f, 360f, 1200)
@@ -152,19 +154,22 @@ fun UpdatePill(store: Store, modifier: Modifier) {
 }
 
 /**
- * A new version, in a card at the top of the tabs' pages: its number and size, Update, its notes, and put away. Once it
- * is taken the same card says how far it has come, its line filling beneath; its notes button then opens the panel.
+ * A new version, in a card at the top of the tabs' pages: StreamLah and its number, its size and What's new (pressed, its notes),
+ * Update (Get it where another app puts it in place: an iPhone), and put away. Once it is taken the same card says how far it
+ * has come, its line filling beneath; pressed, the panel with Cancel. Always solid, the theme's own panel: never the picture
+ * showing through it. Swiped up or sideways it goes as ✕ does; while it comes down, it is hidden (the download goes on).
  */
 @Composable
 fun UpdateBanner(store: Store, nav: Nav, modifier: Modifier) {
     val u = store.selfUpdate; val type = LocalType.current
-    val r = (if (u.step == UpdateStep.Idle) u.offered else u.coming.takeIf { !u.open }) ?: return
+    val r = (if (u.step == UpdateStep.Idle) u.offered else u.coming.takeIf { !u.open && !u.away }) ?: return
     val shape = RoundedCornerShape(20.dp)
     val part = u.part; val failed = u.step == UpdateStep.Failed
     val shown by animateFloatAsState(part.coerceAtLeast(0f), tween(250))
-    val act = when (u.step) { UpdateStep.Idle -> tr("Update"); UpdateStep.Failed -> tr("Try again"); UpdateStep.Asked -> tr("Install"); else -> null }
+    val byHand = r.url == null && r.sideload != null
+    val act = when (u.step) { UpdateStep.Idle -> if (byHand) tr("Get it") else tr("Update"); UpdateStep.Failed -> tr("Try again"); UpdateStep.Asked -> tr("Install"); else -> null }
     // A remote (a TV) can't wander up to it: as it comes with something to do (Update, Try again, Install) it takes the
-    // focus, as a friend's invite does; once Update is chosen and goes, the focus goes to ⓘ, the way to Cancel.
+    // focus, as a friend's invite does; once Update is chosen and goes, the focus goes to its words, the way to Cancel.
     val doIt = remember { FocusRequester() }; val about = remember { FocusRequester() }
     val had = remember { arrayOf<Boolean?>(null) }
     if (store.platform.keys) LaunchedEffect(act != null, r.version) {
@@ -173,8 +178,9 @@ fun UpdateBanner(store: Store, nav: Nav, modifier: Modifier) {
     }
     // Put away while it had the focus: the page has it back.
     fun away() { nav.closedSheet++ }
-    Column(modifier.widthIn(max = 560.dp).fillMaxWidth().clip(shape).background(Ink.raised.copy(alpha = .97f), shape).border(1.dp, Ink.line, shape)) {
-        Row(Modifier.fillMaxWidth().padding(start = 10.dp, end = 8.dp, top = 10.dp, bottom = 10.dp), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
+    fun gone() { when (u.step) { UpdateStep.Idle -> u.offered = null; UpdateStep.Down, UpdateStep.Ready -> u.away = true; else -> u.hide() }; away() }
+    Column(modifier.widthIn(max = 560.dp).fillMaxWidth().swipeAway(r.version to u.step, up = true) { gone() }.shadow(16.dp, shape).background(Ink.panel, shape).border(1.dp, Ink.line, shape).clip(shape)) {
+        Row(Modifier.fillMaxWidth().padding(start = 10.dp, end = 8.dp, top = 10.dp, bottom = 10.dp), Arrangement.spacedBy(10.dp), Alignment.CenterVertically) {
             // Its mark: how far, in a ring, as the pill has it; the arrow down while it waits to be taken.
             Box(Modifier.size(40.dp).background((if (failed) Ink.chili else Ink.pandan).copy(alpha = .16f), RoundedCornerShape(20.dp)), Alignment.Center) {
                 if (part >= 0f) Canvas(Modifier.size(28.dp)) {
@@ -183,30 +189,71 @@ fun UpdateBanner(store: Store, nav: Nav, modifier: Modifier) {
                     drawArc(Ink.pandan, -90f, 360f * shown, false, Offset(inset, inset), box, style = Stroke(w, cap = StrokeCap.Round))
                 } else Icon(Icons.download, 20.dp, if (failed) Ink.chili else Ink.pandan)
             }
-            Column(Modifier.weight(1f)) {
-                // The version alone where Update is beside it (a phone has no room for more); its size then beneath.
+            // Its words, pressed: its notes before it is taken; after, the panel with how fast and how long, Cancel and the rest.
+            Column(Modifier.weight(1f).focusRequester(about).pressable(12.dp) { if (u.step == UpdateStep.Idle) nav.sheet = updateSheet(store, r) else u.open = true }.padding(horizontal = 4.dp, vertical = 2.dp)) {
                 val size = r.size.takeIf { it > 0 }?.let(::sizeText)
-                Txt(if (u.step == UpdateStep.Idle || size == null) r.version else "${r.version}  ·  $size", type.label, maxLines = 1)
-                Txt(when (u.step) {
-                    UpdateStep.Idle -> if (size != null) tr("Update available · {1}", size) else tr("Update available")
+                Txt(tr("Streamlah {1}", r.version), type.label.copy(color = Ink.ivory, fontWeight = FontWeight.Bold), maxLines = 1)
+                if (u.step == UpdateStep.Idle) Row(Modifier.padding(top = 2.dp), verticalAlignment = Alignment.CenterVertically) {
+                    if (size != null) Txt("$size  ·  ", type.small.copy(color = Ink.mute), maxLines = 1)
+                    Txt(tr("What's new"), type.small.copy(color = Ink.pandan, fontWeight = FontWeight.SemiBold), Modifier.weight(1f, fill = false), maxLines = 1)
+                    Icon(Icons.forward, 11.dp, Ink.pandan, Modifier.padding(start = 3.dp))
+                } else Txt(when (u.step) {
                     UpdateStep.Down -> if (part >= 0f) tr("Downloading {1}%", (part * 100).toInt()) else tr("Downloading the update")
                     UpdateStep.Ready -> tr("Getting it ready")
                     UpdateStep.Asked -> tr("Android will ask you to install it")
-                    UpdateStep.Failed -> tr("The update didn't finish")
+                    else -> tr("The update didn't finish")
                 }, type.small.copy(color = if (failed) Ink.chili else Ink.mute), Modifier.padding(top = 2.dp), maxLines = 1)
             }
-            // Its notes before it is taken; after, the panel with how fast and how long, Cancel and the rest.
-            Box(Modifier.size(38.dp).focusRequester(about).pressable(19.dp) { if (u.step == UpdateStep.Idle) nav.sheet = updateSheet(store, r) else u.open = true }.semantics { contentDescription = tr("Details") }, Alignment.Center) { Icon(Icons.info, 20.dp, Ink.mute) }
             if (act != null) Box(Modifier.focusRequester(doIt).pressable(18.dp, ring = Ink.ivory) { if (u.step == UpdateStep.Asked) u.hide(); u.install(r, show = false) }.background(Ink.pandan, RoundedCornerShape(18.dp)).padding(horizontal = 16.dp, vertical = 9.dp), Alignment.Center) {
                 Txt(act, type.label.copy(color = Ink.on, fontWeight = FontWeight.Bold), maxLines = 1)
             }
-            if (u.step == UpdateStep.Idle || failed) Box(Modifier.size(38.dp).pressable(19.dp) { if (u.step == UpdateStep.Idle) u.offered = null else u.hide(); away() }.semantics { contentDescription = tr("Not now") }, Alignment.Center) { Icon(Icons.close, 18.dp, Ink.mute) }
+            if (u.step == UpdateStep.Idle || failed) Box(Modifier.size(36.dp).pressable(18.dp) { gone() }.semantics { contentDescription = tr("Not now") }, Alignment.Center) { Icon(Icons.close, 18.dp, Ink.mute) }
         }
         // How far it has come, along its foot; running along while that can't be told.
         if (u.step == UpdateStep.Down || u.step == UpdateStep.Ready) Box(Modifier.fillMaxWidth().height(3.dp).background(Ink.line)) {
             if (part >= 0f) Box(Modifier.fillMaxHeight().fillMaxWidth(shown).background(Ink.pandan))
             else { val along by rememberLoop(-.35f, 1f, 1100)
                 BoxWithConstraints(Modifier.fillMaxSize()) { Box(Modifier.offset(x = maxWidth * along).fillMaxHeight().width(maxWidth * .35f).background(Ink.pandan)) } }
+        }
+    }
+}
+
+/**
+ * An iPhone's update, put in place by the app StreamLah was installed with (SideStore, AltStore, Sideloadly, LiveContainer):
+ * what to do, in three steps, and its .ipa to download (Safari's download, opened from there in that app).
+ */
+@Composable
+fun BoxScope.SideloadPanel(store: Store, r: Release, slide: Modifier) {
+    val u = store.selfUpdate; val type = LocalType.current
+    val first = remember { FocusRequester() }
+    fun close() { u.sideloading = null; NavHolder.nav?.let { it.closedSheet++ } }
+    store.platform.BackHandler(true) { close() }
+    LaunchedEffect(Unit) { first.take() }
+    Drawer({ close() }, slide, 400.dp, fit = true, modifier = Modifier.padding(bottom = 24.dp)) {
+        Column(Modifier.fillMaxWidth().padding(horizontal = 24.dp), Arrangement.spacedBy(6.dp)) {
+            Txt(tr("Install Streamlah {1}", r.version), type.title.copy(fontSize = 21.sp, lineHeight = 26.sp), maxLines = 3)
+            Txt(tr("An iPhone can't update an app installed this way by itself. It takes a minute:"), type.body.copy(color = Ink.mute), maxLines = 4)
+            val name = r.sideload?.substringAfterLast('/')
+            val size = r.size.takeIf { it > 0 }?.let(::sizeText)
+            SideloadStep(1, tr("Download the new .ipa"), listOfNotNull(name, size).joinToString("  ·  ").takeIf { it.isNotEmpty() })
+            SideloadStep(2, tr("Open it with the app you installed Streamlah with"), "SideStore, AltStore, Sideloadly, LiveContainer")
+            SideloadStep(3, tr("Install it over this one"), tr("Your lists and settings stay"))
+            Row(Modifier.fillMaxWidth().padding(top = 16.dp), Arrangement.spacedBy(10.dp)) {
+                Button(tr("What's new"), null, Look.Plain, Modifier.weight(1f)) { u.sideloading = null; NavHolder.nav?.sheet = updateSheet(store, r) }
+                Button(tr("Download .ipa"), null, Look.Primary, Modifier.weight(1f).focusRequester(first)) { r.sideload?.let { store.platform.openPage(it) }; u.offered = null; close() }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SideloadStep(n: Int, what: String, note: String?) {
+    val type = LocalType.current
+    Row(Modifier.fillMaxWidth().padding(top = 10.dp), Arrangement.spacedBy(12.dp)) {
+        Box(Modifier.size(26.dp).background(Ink.pandan.copy(alpha = .16f), RoundedCornerShape(13.dp)), Alignment.Center) { Txt(n.toString(), type.small.copy(color = Ink.pandan, fontWeight = FontWeight.Bold)) }
+        Column(Modifier.weight(1f)) {
+            Txt(what, type.label.copy(color = Ink.ivory), maxLines = 3)
+            if (note != null) Txt(note, type.small.copy(color = Ink.mute), Modifier.padding(top = 2.dp), maxLines = 2)
         }
     }
 }

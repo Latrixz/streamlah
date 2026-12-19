@@ -48,8 +48,8 @@ fun listAsCsv(titles: List<Title>): String = buildString {
 
 private fun cell(s: String) = if (s.any { it == ',' || it == '"' || it == '\n' || it == '\r' } || s != s.trim()) "\"" + s.replace("\"", "\"\"") + "\"" else s
 
-/** One title read from a list: its name, and its year, whether it is a film or a show, and where it came from where the list says. */
-data class ListLine(val name: String, val year: Int? = null, val film: Boolean? = null, val type: String? = null, val source: String? = null, val link: String? = null, val poster: String? = null) {
+/** One title read from a list: its name, and its year, whether it is a film or a show (or [reads] as manga or a novel), and where it came from where the list says. */
+data class ListLine(val name: String, val year: Int? = null, val film: Boolean? = null, val type: String? = null, val source: String? = null, val link: String? = null, val poster: String? = null, val reads: Media? = null) {
     /** As it was, where the list brought its source and link. */
     fun title(): Title? = if (source.isNullOrBlank() || link.isNullOrBlank()) null else Title(name, link, source, poster?.ifBlank { null }, type = type?.ifBlank { null }, year = year)
 }
@@ -66,21 +66,22 @@ fun readTitleList(text: String): List<ListLine> {
         return rows.drop(1).mapNotNull { r ->
             fun get(i: Int) = r.getOrNull(i)?.trim()?.ifEmpty { null }
             val name = get(nameAt) ?: return@mapNotNull null
-            ListLine(name, get(year)?.take(4)?.toIntOrNull(), filmOrShow(get(kind)), get(type).takeIf { source >= 0 }, get(source), get(link), get(poster))
+            ListLine(name, get(year)?.take(4)?.toIntOrNull(), filmOrShow(get(kind)), get(type).takeIf { source >= 0 }, get(source), get(link), get(poster), readingOf(get(kind)) ?: readingOfType(get(type)))
         }.distinctBy { listOf(it.name.lowercase(), it.year, it.source, it.link) }
     }
     // A list of names: a heading of ours (no mark before it, "Films (3)") says what those under it are.
     val lines = body.lines().map { it.trim() }.filter { it.isNotEmpty() }
     val marked = lines.count { mark.containsMatchIn(it) }
     var film: Boolean? = null
+    var reads: Media? = null
     val out = mutableListOf<ListLine>()
     for (line in lines) {
         val isMarked = mark.containsMatchIn(line)
-        if (marked > 0 && !isMarked) { film = filmOrShow(line.replace(countAfter, "")); continue }
+        if (marked > 0 && !isMarked) { val h = line.replace(countAfter, ""); film = filmOrShow(h); reads = readingOf(h); continue }
         val bare = line.replace(mark, "").trim()
         val y = yearAfter.find(bare)
         val name = (if (y != null) bare.substring(0, y.range.first) else bare).trim()
-        if (name.isNotEmpty()) out += ListLine(name, y?.groupValues?.get(1)?.toIntOrNull(), film)
+        if (name.isNotEmpty()) out += ListLine(name, y?.groupValues?.get(1)?.toIntOrNull(), film, reads = reads)
     }
     return out.distinctBy { it.name.lowercase() to it.year }
 }
@@ -97,6 +98,16 @@ private fun filmOrShow(s: String?): Boolean? {
     if (w == ListKind.Shows.label.lowercase() || w in setOf("show", "shows", "series", "tv series", "tv mini series", "tv", "tvseries", "tv show", "tv shows")) return false
     return null
 }
+
+/** Whether a kind or a heading (ours, in English or this language) says manga or novels: those are looked for in the sources of that kind. */
+private fun readingOf(s: String?): Media? {
+    val w = s?.trim()?.lowercase() ?: return null
+    if (w.isEmpty()) return null
+    if (w == ListKind.Manga.label.lowercase() || w in setOf("manga", "manhwa", "manhua", "comics", "webtoons", "webtoon")) return Media.Manga
+    if (w == ListKind.Novels.label.lowercase() || w in setOf("novel", "novels", "light novels", "web novels")) return Media.Novels
+    return null
+}
+private fun readingOfType(type: String?) = when (type) { MangaParts.KIND -> Media.Manga; NovelParts.KIND -> Media.Novels; else -> null }
 
 /** Rows of a CSV, quoted cells (with commas, quotes and lines in them) as they were. */
 private fun csvRows(s: String): List<List<String>> {
@@ -119,9 +130,15 @@ private fun csvRows(s: String): List<List<String>> {
     return rows.filter { r -> r.any { it.isNotBlank() } }
 }
 
-/** [w] as a title here: as it was where its source is here (or it is TMDB's or AniList's), else found on TMDB by its name and year. */
-suspend fun Store.findListed(w: ListLine): Title? {
-    w.title()?.let { t -> if (t.source == TMDB || t.source == ANILIST || source(t.source) != null) return t }
+/**
+ * [w] as a title here: as it was where its source is here (or it is TMDB's or AniList's), else found on TMDB by its name and year.
+ * Manga and novels ([reads], the shelf it goes to, else what the list says) are looked for by name in the sources of that kind
+ * installed here: a list of manga imported into Novels finds their novels (Discord, Dusht: export the manga, import them as novels).
+ */
+suspend fun Store.findListed(w: ListLine, reads: Media? = null): Title? {
+    val kind = reads ?: w.reads
+    w.title()?.let { t -> if ((kind == null || readingOfType(t.type) == kind) && (t.source == TMDB || t.source == ANILIST || source(t.source) != null)) return t }
+    if (kind != null) return findToRead(w.name, kind)
     if (!explore.hasKey) return null
     for (show in w.film?.let { listOf(!it) } ?: listOf(false, true)) {
         val hit = runCatching { explore.lookUp(w.name, w.year, show) }.getOrNull() ?: continue
@@ -130,40 +147,63 @@ suspend fun Store.findListed(w: ListLine): Title? {
     return null
 }
 
+/** The sources installed here of [kind] (manga or novels), as Search has them. */
+fun Store.sourcesToRead(kind: Media) = sources.filter { kind in prefs.mediaOf(it) }
+
+/** A title of [kind] named [name] ([sameName]) in the sources of that kind, asked one after another until one has it; null where none does. */
+suspend fun Store.findToRead(name: String, kind: Media): Title? {
+    for (s in sourcesToRead(kind)) {
+        val hits = runCatching { kotlinx.coroutines.withTimeoutOrNull(40_000) { search(s, name)?.items } }.getOrNull().orEmpty()
+        hits.firstOrNull { sameName(it.name, name) }?.let { return it }
+    }
+    return null
+}
+
 /** [wanted] put in My list, or collection [id] ([Store.addTitles]), each found as [findListed] does: the titles found, and the names of those not. */
-suspend fun Store.takeList(id: String?, wanted: List<ListLine>): Pair<List<Title>, List<String>> {
+suspend fun Store.takeList(id: String?, wanted: List<ListLine>, reads: Media? = null): Pair<List<Title>, List<String>> {
     val gate = kotlinx.coroutines.sync.Semaphore(4)
-    val got = coroutineScope { wanted.map { w -> async { gate.withPermit { w to findListed(w) } } }.awaitAll() }
+    val got = coroutineScope { wanted.map { w -> async { gate.withPermit { w to findListed(w, reads) } } }.awaitAll() }
     val found = got.mapNotNull { it.second }
     if (found.isNotEmpty()) addTitles(id, found)
     return found to got.filter { it.second == null }.map { it.first.name }
 }
 
-/** The titles in [text] put in My list or collection [id] ([takeList]); what came of it said as it ends. */
-fun Store.importList(id: String?, text: String) {
+/** The titles in [text] put in My list or collection [id] ([takeList]), manga or novels where [reads] says (Manga's or Novels' shelf); what came of it said as it ends. */
+fun Store.importList(id: String?, text: String, reads: Media? = null) {
     val wanted = readTitleList(text)
     if (wanted.isEmpty()) { notice = tr("No titles were found in that file"); return }
+    val reading = wanted.mapNotNull { reads ?: it.reads }.toSet()
+    when (reading.firstOrNull { sourcesToRead(it).isEmpty() }) {
+        Media.Novels -> { notice = tr("Install a source of novels first"); return }
+        Media.Manga -> { notice = tr("Install a source of manga first"); return }
+        else -> {}
+    }
     notice = tr("Importing…")
     scope.launch {
-        val (found, missed) = takeList(id, wanted)
+        val (found, missed) = takeList(id, wanted, reads)
         notice = when {
             missed.isEmpty() -> tr("Added {1}", counted(found.size, "title"))
-            !explore.hasKey && found.isEmpty() -> tr("Titles are found by name on TMDB. Add a TMDB key in Settings first")
+            !explore.hasKey && found.isEmpty() && reading.isEmpty() -> tr("Titles are found by name on TMDB. Add a TMDB key in Settings first")
             else -> tr("Added {1}. Not found: {2}", counted(found.size, "title"), missed.take(6).joinToString(", ") + if (missed.size > 6) " +" + (missed.size - 6) else "")
         }
     }
 }
 
 /** A shelf's own: copied as text, kept as a text file or a spreadsheet, or a list imported into it ([id], null for My list). */
-fun exportSheet(store: Store, nav: Nav, name: String, titles: List<Title>, id: String?) {
-    val file = name.filter { it.isLetterOrDigit() || it == ' ' || it == '-' }.trim().replace(' ', '-').ifEmpty { "StreamLah" } + "-" + store.platform.todayAt()
+fun exportSheet(store: Store, nav: Nav, name: String, titles: List<Title>, id: String?, reads: Media? = null) {
+    val file = name.filter { it.isLetterOrDigit() || it == ' ' || it == '-' }.trim().replace(' ', '-').ifEmpty { "Streamlah" } + "-" + store.platform.todayAt()
     fun keep(ext: String, text: String) { if (!store.platform.saveFile("$file.$ext", text) { store.notice = tr("List saved") }) store.notice = tr("This device has nothing to choose a file with") }
     val out = if (titles.isEmpty()) emptyList() else listOfNotNull(
         if (store.platform.isTv) null else tr("Copy as text") to { store.notice = if (store.platform.copy(listAsText(name, titles))) tr("Copied") else tr("It couldn't be copied") },
         tr("Save as a text file") to { keep("txt", listAsText(name, titles)) },
         tr("Save as a spreadsheet (CSV)") to { keep("csv", listAsCsv(titles)) },
     )
-    nav.sheet = Sheet(name, tr("Films and shows apart. A spreadsheet brings each title back here as it was"), out + (tr("Import a list") to {
-        if (!store.platform.pickText { store.importList(id, it) }) store.notice = tr("This device has nothing to choose a file with")
+    val about = when (reads) {
+        Media.Novels -> tr("Names imported here are looked for in your novel sources. A list of your manga finds their novels")
+        Media.Manga -> tr("Names imported here are looked for in your manga sources")
+        else -> tr("Films and shows apart. A spreadsheet brings each title back here as it was")
+    }
+    nav.sheet = Sheet(name, about, out + (tr("Import a list") to {
+        if (!store.platform.pickText { store.importList(id, it, reads) }) store.notice = tr("This device has nothing to choose a file with")
     }))
 }

@@ -11,7 +11,7 @@ private val framesJson = Json { ignoreUnknownKeys = true }
 // The frames are drawn in FrameArt.kt.
 
 enum class Rarity(val word: String) { Common("Common"), Epic("Epic"), Legendary("Legendary"), Mythic("Mythic"), Team("Team"); val label get() = tr(word) }
-enum class FrameGroup(val word: String) { Ranks("Ranks"), Seasons("Seasons"), Deeds("Things you do"), Supporters("Supporters"), Pictures("Moving pictures"), Team("StreamLah team"); val label get() = tr(word) }
+enum class FrameGroup(val word: String) { Ranks("Ranks"), Seasons("Seasons"), Deeds("Things you do"), Supporters("Supporters"), Pictures("Moving pictures"), Team("Streamlah team"); val label get() = tr(word) }
 
 /** What a frame counts. */
 enum class Measure { Hours, Days, Nights, Sources, Hosted, Finished, Friends, Tips, Christmases, Season, DayOne, Team }
@@ -34,14 +34,14 @@ enum class Season(val id: String, val word: String) {
     }
     /** How it is got. */
     val how get() = when (this) {
-        Lunar -> tr("Open StreamLah in the first 15 days of Lunar New Year")
-        Raya -> tr("Open StreamLah in the first week of Hari Raya")
-        Songkran -> tr("Open StreamLah during Songkran, 13 – 15 April")
-        Sakura -> tr("Open StreamLah in spring, in March or April")
-        Moon -> tr("Open StreamLah at the Mid-Autumn Festival")
-        Deepavali -> tr("Open StreamLah in Deepavali week")
-        Halloween -> tr("Open StreamLah in Halloween week, 25 – 31 October")
-        Christmas -> tr("Open StreamLah at Christmas, 20 – 26 December")
+        Lunar -> tr("Open Streamlah in the first 15 days of Lunar New Year")
+        Raya -> tr("Open Streamlah in the first week of Hari Raya")
+        Songkran -> tr("Open Streamlah during Songkran, 13 – 15 April")
+        Sakura -> tr("Open Streamlah in spring, in March or April")
+        Moon -> tr("Open Streamlah at the Mid-Autumn Festival")
+        Deepavali -> tr("Open Streamlah in Deepavali week")
+        Halloween -> tr("Open Streamlah in Halloween week, 25 – 31 October")
+        Christmas -> tr("Open Streamlah at Christmas, 20 – 26 December")
     }
     /** A year it was got in: its tally word ("christmas-2026"). */
     fun mark(year: Int) = "$id-$year"
@@ -96,11 +96,11 @@ class FrameKind(val id: String, val word: String, val group: FrameGroup, val rar
         Measure.Hosted -> if (need == 1) tr("Host a watch party") else tr("Host {1} watch parties", need)
         Measure.Finished -> tr("Finish {1} series to the last episode", need)
         Measure.Friends -> tr("Have {1} friends", need)
-        Measure.Tips -> if (need == 1) tr("Support StreamLah with a tip") else tr("Support StreamLah with {1} tips", need)
-        Measure.Christmases -> tr("Open StreamLah at Christmas in {1} different years", need)
+        Measure.Tips -> if (need == 1) tr("Support Streamlah with a tip") else tr("Support Streamlah with {1} tips", need)
+        Measure.Christmases -> tr("Open Streamlah at Christmas in {1} different years", need)
         Measure.Season -> season!!.how
-        Measure.DayOne -> tr("Had StreamLah before frames came")
-        Measure.Team -> tr("Given by the StreamLah team")
+        Measure.DayOne -> tr("Had Streamlah before frames came")
+        Measure.Team -> tr("Given by the Streamlah team")
     }
     /** Founder or Moderator: worn by those on the server's team list, checked wherever it is shown; not counted among those to get. */
     val team get() = group == FrameGroup.Team
@@ -226,10 +226,21 @@ data class FrameFacts(val hours: Int = 0, val days: Int = 0, val nights: Int = 0
     fun firstYear(s: Season) = seasons.filter { it.startsWith(s.id + "-") }.mapNotNull { it.substringAfterLast('-').toIntOrNull() }.minOrNull()
 }
 
-/** A profile's facts from all its devices' tallies, the time counted, and its friends. */
-fun factsOf(tallies: Collection<FrameTally>, watchedMs: Long, friends: Int, team: String? = null, given: Set<String> = emptySet()): FrameFacts {
+/** The day frames came (2026-12-11): no season was opened in before it. */
+val FRAMES_CAME = epochDay(2026, 12, 11)
+/** Whether a season's tally word ("christmas-2026") could have been got by [today] (the server's day): its season on some day
+ * between frames' coming and [today]. Set to another day, a device's clock gave seasons that weren't (before 1b14b70a). */
+fun seasonHeld(mark: String, today: Int): Boolean {
+    val s = Season.entries.firstOrNull { mark.startsWith(it.id + "-") } ?: return false
+    val y = mark.removePrefix(s.id + "-").toIntOrNull() ?: return false
+    return s.days(y).any { it.first <= today && it.last >= FRAMES_CAME }
+}
+
+/** A profile's facts from all its devices' tallies, the time counted, and its friends; with [today], only the seasons that could be got by it. */
+fun factsOf(tallies: Collection<FrameTally>, watchedMs: Long, friends: Int, team: String? = null, given: Set<String> = emptySet(), today: Int? = null): FrameFacts {
     val t = tallies.fold(FrameTally()) { a, b -> a + b }
-    return FrameFacts(((watchedMs + t.baseMs) / 3_600_000L).toInt(), t.days.size, t.nights.size, t.sources.size, t.hosted.size, t.finished.size, friends, t.tips, t.seasons, t.dayOne, team, given)
+    val seasons = if (today == null) t.seasons else t.seasons.filter { seasonHeld(it, today) }.toSet()
+    return FrameFacts(((watchedMs + t.baseMs) / 3_600_000L).toInt(), t.days.size, t.nights.size, t.sources.size, t.hosted.size, t.finished.size, friends, t.tips, seasons, t.dayOne, team, given)
 }
 
 /** What the history already says a profile did, read once on each device when frames came: days and nights it watched, sources, finished shows, and about how long. */

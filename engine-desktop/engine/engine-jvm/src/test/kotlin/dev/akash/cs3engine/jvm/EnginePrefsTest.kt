@@ -3,6 +3,7 @@ package dev.akash.cs3engine.jvm
 import com.fasterxml.jackson.databind.JsonNode
 import com.fasterxml.jackson.module.kotlin.jacksonObjectMapper
 import android.content.SharedPreferences
+import com.lagradost.cloudstream3.CloudStreamApp
 import dev.akash.cs3engine.Engine
 import dev.akash.cs3engine.stubs.FilePreferences
 import kotlinx.coroutines.runBlocking
@@ -49,5 +50,29 @@ class EnginePrefsTest {
             all.fields().asSequence().associate { it.key to it.value.asText() })
         assertFalse(all.has("gone"))
         held.unregisterOnSharedPreferenceChangeListener(listener)
+    }
+
+    /** Issue 24: CineStream's GramCinema token, saved and read back as nothing (kept bare, it read as no JSON). */
+    @Test
+    fun `strings are kept as JSON, as CloudStream keeps them, and those kept bare before are put in quotes`() {
+        val dataDir = createTempDirectory("engine-strings").toFile()
+        JvmEngine.create(dataDir, "test")
+        val store = FilePreferences.get("rebuild_preference")
+        // As an engine before this kept them: bare. The next engine to start puts them in quotes.
+        store.edit().putString("gramcinema_bearer_token", "abc.def").putString("seen_providers", "p_a,p_b").putString("quoted", "\"x\"").putString("flag", "true").commit()
+        val engine = JvmEngine.create(dataDir, "test")
+        assertEquals("\"abc.def\"", store.getString("gramcinema_bearer_token", null))
+        assertEquals("\"p_a,p_b\"", store.getString("seen_providers", null))
+        assertEquals("\"x\"", store.getString("quoted", null)); assertEquals("true", store.getString("flag", null))
+        // What an extension's own code does: its getKey is compiled into it, and reads JSON.
+        assertEquals("abc.def", CloudStreamApp.getKey<String>("gramcinema_bearer_token"))
+        CloudStreamApp.setKey("token", "TESTTOKEN123")
+        assertEquals("\"TESTTOKEN123\"", store.getString("token", null))
+        assertEquals("TESTTOKEN123", CloudStreamApp.getKey<String>("token"))
+        CloudStreamApp.setKey("count", 3)
+        assertEquals(3, CloudStreamApp.getKey<Int>("count"))
+        // From a device that kept it bare (sync), and from one that didn't.
+        assertTrue(engine.call("setPrefs", "store" to "rebuild_preference", "values" to mapOf("a" to "s:bare one", "b" to "s:\"in quotes\"")).asBoolean())
+        assertEquals("bare one", CloudStreamApp.getKey<String>("a")); assertEquals("in quotes", CloudStreamApp.getKey<String>("b"))
     }
 }

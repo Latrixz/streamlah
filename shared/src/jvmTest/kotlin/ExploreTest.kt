@@ -32,6 +32,12 @@ class ExploreTest {
         assertTrue(seeks(anime, shows)); assertTrue(seeks(anime, animes)); assertTrue(seeks(anime, untold)); assertFalse(seeks(anime, live)); assertFalse(seeks(anime, mangas))
         assertTrue(seeks(show, shows)); assertFalse(seeks(show, animes)); assertFalse(seeks(show, live))
         assertTrue(seeks(manga, mangas)); assertFalse(seeks(manga, shows)); assertFalse(seeks(novel, mangas)); assertTrue(seeks(novel, Source("LN", "l", novel = true)))
+        // A source of anime alone, its anime films with it (a website kept as Anime): Anime only, not Movies, and not asked for TMDB's films.
+        val animeSite = Source("server/vivarium", "v", types = listOf("Anime", "AnimeMovie", "OVA"))
+        assertEquals(listOf("Anime"), kindsOf(animeSite))
+        assertFalse(seeks(Title("Dune", "movie/438631", TMDB, type = "Movie"), animeSite)); assertTrue(seeks(anime, animeSite))
+        // One that has films of its own besides is a source of Movies too.
+        assertEquals(listOf("Movies", "Anime"), kindsOf(Source("Mixed", "m", types = listOf("Anime", "AnimeMovie", "Movie"))))
     }
     /** A film's series, as a user asked on Discord: its collection and universes from TMDB's details, which a search names, and where a film is in one. */
     @Test fun series() {

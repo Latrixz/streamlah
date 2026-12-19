@@ -156,6 +156,9 @@ object SitePasses {
  */
 val PICTURE_AGENT get() = "StreamLah/$APP_VERSION"
 
+/** Pictures drawn as SVG: a website's icon often is one (cinezo's /icon.svg), and nothing read them. Each device's picture loader has it. */
+val SvgPictures: coil3.decode.Decoder.Factory get() = coil3.svg.SvgDecoder.Factory()
+
 /** A picture is asked for by the app's name ([PICTURE_AGENT]) where its request names nothing else. */
 object PictureAgent : coil3.intercept.Interceptor {
     override suspend fun intercept(chain: coil3.intercept.Interceptor.Chain): coil3.request.ImageResult {

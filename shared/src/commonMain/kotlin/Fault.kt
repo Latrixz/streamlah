@@ -55,14 +55,14 @@ fun faultReport(e: Throwable, about: String): String = buildString {
 
 /** The window made anew after a page failed as it was drawn: said, and a press on it copies the report. */
 fun tellRecovered(store: Store, report: String) =
-    store.tell(tr("That page couldn't open, so StreamLah went back to the start. Press here to copy the report.")) { store.notice = if (store.platform.copy(report)) tr("Copied") else tr("It couldn't be copied") }
+    store.tell(tr("That page couldn't open, so Streamlah went back to the start. Press here to copy the report.")) { store.notice = if (store.platform.copy(report)) tr("Copied") else tr("It couldn't be copied") }
 
 /** The page itself, in the window in place of the app, with [store]'s look and letters. */
 @Composable
 fun FaultScreen(store: Store, fault: Fault, restart: () -> Unit, close: () -> Unit) {
     CompositionLocalProvider(LocalStore provides store, LocalType provides rememberType(store.platform.hasWindow, store.prefs.letters)) {
         FaultPage(fault, restart, close, copy = { store.platform.copy(fault.report) }, save = { done ->
-            store.scope.launch { val text = fault.report + "\n\n" + store.platform.logText(); if (!store.platform.saveFile("StreamLah-log-${store.platform.todayAt()}.txt", text, done)) done() }
+            store.scope.launch { val text = fault.report + "\n\n" + store.platform.logText(); if (!store.platform.saveFile("Streamlah-log-${store.platform.todayAt()}.txt", text, done)) done() }
         })
     }
 }
@@ -95,16 +95,16 @@ fun FaultPage(fault: Fault, restart: () -> Unit, close: () -> Unit, copy: () -> 
                     Icon(if (updated) Icons.refresh else Icons.info, 28.dp, tone)
                 }
                 Spacer(Modifier.height(18.dp))
-                Txt(if (updated) tr("StreamLah was updated while it was open") else tr("Something went wrong"), type.title.copy(textAlign = TextAlign.Center), maxLines = 3)
+                Txt(if (updated) tr("Streamlah was updated while it was open") else tr("Something went wrong"), type.title.copy(textAlign = TextAlign.Center), maxLines = 3)
                 Spacer(Modifier.height(10.dp))
                 Txt(
                     if (updated) tr("Its files changed while it was open (an update, a reinstall or a new build), so a part it needed is gone. Nothing of yours was lost: restart it to open the new one.")
-                    else tr("StreamLah ran into a problem it can't carry on from. Your lists, profiles and downloads are safe. Restart it to pick up where you were."),
+                    else tr("Streamlah ran into a problem it can't carry on from. Your lists, profiles and downloads are safe. Restart it to pick up where you were."),
                     type.body.copy(fontSize = 15.sp, lineHeight = 22.sp, textAlign = TextAlign.Center), maxLines = 8,
                 )
                 Spacer(Modifier.height(24.dp))
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterHorizontally), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Button(tr("Restart StreamLah"), Icons.refresh, Look.Primary, Modifier.focusRequester(first).testTag("restart")) { restart() }
+                    Button(tr("Restart Streamlah"), Icons.refresh, Look.Primary, Modifier.focusRequester(first).testTag("restart")) { restart() }
                     if (updated) Button(tr("Close"), modifier = Modifier.testTag("close")) { close() }
                     else {
                         Button(tr("Copy report"), Icons.copy, modifier = Modifier.testTag("copy")) { said = if (copy()) tr("Copied") else tr("It couldn't be copied") }

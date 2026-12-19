@@ -22,6 +22,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.Json
 
 /*
  * How the player's controls look, as each person likes them (Fallingsky on Discord, "Better player ui"): how dark the picture goes
@@ -54,7 +55,9 @@ enum class Ctl(val word: String) {
     Rewind("{1} seconds back"), Play("Play"), Ahead("{1} seconds ahead"),
     /** 85 seconds on, past an anime's opening in one press (asked for): on no bar until put on one. */ Skip("{1} seconds ahead"), Previous("Previous episode"), Next("Next episode"), Time("Time and length"),
     Episodes("Episodes"), Subtitles("Subtitles"), Speech("Time by speech"), Audio("Audio"), Sources("Sources"), Quality("Quality"), More("More"), Fit("Picture"),
-    Volume("Volume"), Full("Full screen");
+    Volume("Volume"), Full("Full screen"),
+    /** A phone's time and how full its battery is (its own bar being hidden): on any bar as the buttons are (asked on Discord), the top's to begin with where [Prefs.playerClock]. */
+    Clock("Time and battery");
     fun label(step: Int) = if (this == Rewind || this == Ahead) tr(word, step) else if (this == Skip) tr(word, SKIP_SECONDS) else tr(word)
     /** Play, and More (which has everything not on a bar), are always somewhere. */
     val kept get() = this == Play || this == More
@@ -65,7 +68,7 @@ enum class Ctl(val word: String) {
         Turn -> PlayerIcons.turn; Lock -> PlayerIcons.lock; Rewind -> PlayerIcons.rewind(step); Play -> PlayerIcons.play; Ahead -> PlayerIcons.ahead(step); Skip -> PlayerIcons.ahead(SKIP_SECONDS)
         Previous -> PlayerIcons.previous; Next -> PlayerIcons.next; Time -> Icons.clock; Episodes -> PlayerIcons.episodes; Subtitles -> PlayerIcons.captions
         Speech -> PlayerIcons.timed; Audio -> PlayerIcons.audio; Sources -> PlayerIcons.streams; Quality -> PlayerIcons.quality; More -> PlayerIcons.more
-        Fit -> PlayerIcons.fit; Volume -> PlayerIcons.sound; Full -> PlayerIcons.full
+        Fit -> PlayerIcons.fit; Volume -> PlayerIcons.sound; Full -> PlayerIcons.full; Clock -> Icons.clock
     }
     /** Whether this kind of device has it at all. */
     fun on(k: BarsKind, canFloat: Boolean) = when (this) {
@@ -73,15 +76,18 @@ enum class Ctl(val word: String) {
         Turn -> k == BarsKind.Touch
         Float -> canFloat && k != BarsKind.Tv
         Volume, Full -> k == BarsKind.Desk
+        Clock -> k == BarsKind.Touch
         else -> true
     }
 }
 
-/** The player's buttons as the app has always had them: everything, or Minimal's few (the timeline and play); a TV's previous and next where [turn]. */
-fun standardBars(k: BarsKind, minimal: Boolean, turn: Boolean): Bars {
+/** The player's buttons as the app has always had them: everything, or Minimal's few (the timeline and play); a TV's previous and next where [turn];
+ *  a phone's time and battery first on the top bar where [clock]. */
+fun standardBars(k: BarsKind, minimal: Boolean, turn: Boolean, clock: Boolean = false): Bars {
+    val time = if (clock) listOf(Ctl.Clock) else emptyList()
     val choices = listOf(Ctl.Episodes, Ctl.Subtitles, Ctl.Speech, Ctl.Audio, Ctl.Sources, Ctl.Quality, Ctl.More, Ctl.Fit)
     return when (k) {
-        BarsKind.Touch -> Bars(if (minimal) listOf(Ctl.Minimise) else listOf(Ctl.Minimise, Ctl.Bookmark, Ctl.Cast, Ctl.Party, Ctl.Float, Ctl.Turn, Ctl.Lock),
+        BarsKind.Touch -> Bars(time + if (minimal) listOf(Ctl.Minimise) else listOf(Ctl.Minimise, Ctl.Bookmark, Ctl.Cast, Ctl.Party, Ctl.Float, Ctl.Turn, Ctl.Lock),
             if (minimal) listOf(Ctl.Play) else listOf(Ctl.Rewind, Ctl.Play, Ctl.Ahead), listOf(Ctl.Time) + choices)
         BarsKind.Desk -> Bars(if (minimal) listOf(Ctl.Minimise) else listOf(Ctl.Minimise, Ctl.Bookmark, Ctl.Cast, Ctl.Party, Ctl.Float, Ctl.Lock), emptyList(),
             listOf(Ctl.Play) + (if (minimal) emptyList() else listOf(Ctl.Previous, Ctl.Rewind, Ctl.Ahead, Ctl.Next)) + Ctl.Time + choices + listOf(Ctl.Volume, Ctl.Full))
@@ -102,10 +108,20 @@ data class Bars(val top: List<Ctl>, val middle: List<Ctl>, val bottom: List<Ctl>
 }
 
 /** What this kind of device draws: the person's own bars, else the app's, made right for it ([Bars]). */
-fun barsOf(p: Prefs, k: BarsKind, canFloat: Boolean): Bars = (p.controlBars[k.name]?.let { own ->
+fun barsOf(p: Prefs, k: BarsKind, canFloat: Boolean): Bars = (p.playerBars?.read()?.clocked(p.playerClock) ?: standardBars(k, p.minimal, p.turnButtons, p.playerClock)).fitted(k, canFloat)
+
+/** The person's own bars with the time and battery first on the top where this phone has it on ([Prefs.playerClock]) and no bar has it yet:
+ *  as it was before it went on any bar, and on bars arranged before it could. */
+private fun Bars.clocked(clock: Boolean) = if (clock && Ctl.Clock !in all) copy(top = listOf(Ctl.Clock) + top) else this
+
+/** [p] with the time and battery shown or not: first on the top bar, or on none. */
+fun Prefs.withClock(on: Boolean): Prefs = if (on) copy(playerClock = true) else copy(playerClock = false, playerBars = playerBars?.read()?.moved(Ctl.Clock, ControlBar.Off)?.stored())
+
+/** The bars as they were stored, every button in them, those this device lacks too. */
+fun ButtonBars.read(): Bars {
     fun l(x: List<String>) = x.mapNotNull { n -> Ctl.entries.firstOrNull { it.name == n } }
-    Bars(l(own.top), l(own.middle), l(own.bottom))
-} ?: standardBars(k, p.minimal, p.turnButtons)).fitted(k, canFloat)
+    return Bars(l(top), l(middle), l(bottom))
+}
 
 private fun Bars.fitted(k: BarsKind, canFloat: Boolean): Bars {
     val seen = HashSet<Ctl>()
@@ -119,6 +135,22 @@ private fun Bars.fitted(k: BarsKind, canFloat: Boolean): Bars {
     return b
 }
 
+/** The player's look as a profile keeps it, the same on every device of the profile (the owner): the shading, the buttons' background and
+ *  names, Full or Minimal, and the bars. It goes with the profile ([Profile.player]) as its colours and look go, not with the device's settings. */
+@Serializable
+data class PlayerStyle(
+    val shade: Shade = Shade.Strong, val level: Int = 50, val ground: ButtonGround = ButtonGround.Picture,
+    val names: Boolean = false, val minimal: Boolean = false, val bars: ButtonBars? = null,
+) {
+    fun code(): String = styleJson.encodeToString(serializer(), this)
+    companion object {
+        fun read(code: String?): PlayerStyle? = code?.let { runCatching { styleJson.decodeFromString(serializer(), it) }.getOrNull() }
+    }
+}
+private val styleJson = Json { ignoreUnknownKeys = true; encodeDefaults = false }
+fun Prefs.playerStyle() = PlayerStyle(controlShade, shadeLevel.coerceIn(0, 100), buttonGround, buttonNames, minimal, playerBars)
+fun Prefs.withStyle(s: PlayerStyle) = copy(controlShade = s.shade, shadeLevel = s.level.coerceIn(0, 100), buttonGround = s.ground, buttonNames = s.names, minimal = s.minimal, playerBars = s.bars)
+
 /** How far the skip button goes: an anime's opening, about a minute and a half. */
 const val SKIP_SECONDS = 85
 
@@ -130,17 +162,31 @@ enum class ControlsKind(val word: String, val note: String) {
     Full("Full", "Seeking buttons and the top bar"), Minimal("Minimal", "Just the timeline and play"), Own("My own", "Every button where you put it");
     val label get() = tr(word)
 }
-fun controlsKindOf(p: Prefs, k: BarsKind) = if (p.controlBars.containsKey(k.name)) ControlsKind.Own else if (p.minimal && k != BarsKind.Tv) ControlsKind.Minimal else ControlsKind.Full
+fun controlsKindOf(p: Prefs, k: BarsKind) = if (p.playerBars != null) ControlsKind.Own else if (p.minimal && k != BarsKind.Tv) ControlsKind.Minimal else ControlsKind.Full
 
-/** [p] with [c] chosen for this kind: the app's again, or the person's own, starting from what was there. */
+/** [p] with [c] chosen, on every device: the app's again, or the person's own, starting from what this one shows. */
 fun Prefs.withControls(c: ControlsKind, k: BarsKind, canFloat: Boolean): Prefs = when (c) {
-    ControlsKind.Own -> if (controlBars.containsKey(k.name)) this else copy(controlBars = controlBars + (k.name to barsOf(this, k, canFloat).stored()))
-    ControlsKind.Full -> copy(controlBars = controlBars - k.name, minimal = false)
-    ControlsKind.Minimal -> copy(controlBars = controlBars - k.name, minimal = true)
+    ControlsKind.Own -> if (playerBars != null) this else copy(playerBars = barsOf(this, k, canFloat).stored())
+    ControlsKind.Full -> copy(playerBars = null, minimal = false)
+    ControlsKind.Minimal -> copy(playerBars = null, minimal = true)
 }
 
-/** [p] with this kind's bars as [b]: the person's own from now on. */
-fun Prefs.withBars(b: Bars, k: BarsKind) = copy(controlBars = controlBars + (k.name to b.stored()))
+/** [p] with the bars this device shows arranged as [b]: one set of bars for every device (the owner). What this one can't show stays where
+ *  another put it; a television, with its bottom bar alone, changes the order of what it shows and leaves each button on the bar it was on. */
+fun Prefs.withBars(b: Bars, k: BarsKind, canFloat: Boolean = true): Prefs {
+    // A phone's time and battery is on as long as it is on a bar; taken off, it stays off.
+    val clock = if (k == BarsKind.Touch) Ctl.Clock in b.all else playerClock
+    val old = playerBars?.read() ?: return copy(playerBars = b.stored(), playerClock = clock)
+    val here = b.all.toSet()
+    fun barFor(c: Ctl) = if (k == BarsKind.Tv) old.barOf(c).takeIf { it != ControlBar.Off } ?: ControlBar.Bottom else b.barOf(c)
+    val bars = listOf(ControlBar.Top, ControlBar.Middle, ControlBar.Bottom).map { x ->
+        val l = b.all.filter { barFor(it) == x }.toMutableList()
+        // Those this device doesn't have, back where they were.
+        old[x].forEachIndexed { i, c -> if (!c.on(k, canFloat) && c !in here && c !in l) l.add(i.coerceAtMost(l.size), c) }
+        l
+    }
+    return copy(playerBars = Bars(bars[0], bars[1], bars[2]).stored(), playerClock = clock)
+}
 
 private fun black(a: Float) = Color.Black.copy(alpha = a.coerceIn(0f, 1f))
 
@@ -229,9 +275,11 @@ fun ControlsPreview(p: Prefs, k: BarsKind, canFloat: Boolean, modifier: Modifier
     val small = type.small.copy(fontSize = 10.5.sp, fontWeight = FontWeight.Bold, color = Color.White)
     val shadow = keyShadowOf(p)
     @Composable fun Mark(c: Ctl, size: Dp = 15.dp) {
-        Box(Modifier.size(size + 12.dp).then(if (ground == ButtonGround.Separate) Modifier.glass() else Modifier), Alignment.Center) {
-            if (shadow) KeyShadow(size + 12.dp)
-            if (c == Ctl.Time) Txt("18:32", small) else Icon(if (c == Ctl.Play) PlayerIcons.pause else c.icon(10), size, Color.White)
+        val words = c == Ctl.Time || c == Ctl.Clock
+        Box((if (words) Modifier.height(size + 12.dp).widthIn(min = size + 12.dp) else Modifier.size(size + 12.dp)).then(if (ground == ButtonGround.Separate) Modifier.glass(if (words) RoundedCornerShape(12.dp) else CircleShape) else Modifier), Alignment.Center) {
+            if (shadow && !words) KeyShadow(size + 12.dp)
+            if (c == Ctl.Clock) Row(Modifier.padding(horizontal = 6.dp), Arrangement.spacedBy(4.dp), Alignment.CenterVertically) { Txt("21:40", small); MiniRing() }
+            else if (words) Txt("18:32", small, Modifier.padding(horizontal = 6.dp)) else Icon(if (c == Ctl.Play) PlayerIcons.pause else c.icon(10), size, Color.White)
         }
     }
     @Composable fun Run(l: List<Ctl>, size: Dp = 15.dp) = CompositionLocalProvider(LocalGround provides ground) { GlassRun { for (c in l) Mark(c, size) } }
@@ -261,7 +309,8 @@ fun ControlsPreview(p: Prefs, k: BarsKind, canFloat: Boolean, modifier: Modifier
             if (bars.middle.isNotEmpty()) Row(Modifier.align(Alignment.Center).offset(y = (-6).dp), Arrangement.spacedBy(14.dp), Alignment.CenterVertically) {
                 CompositionLocalProvider(LocalGround provides if (ground != ButtonGround.Picture) ButtonGround.Separate else ground) {
                     for (c in bars.middle) if (c == Ctl.Play) Box(Modifier.size(42.dp).then(if (ground != ButtonGround.Picture) Modifier.glass() else Modifier.background(Color(0x66000000), CircleShape)), Alignment.Center) { Icon(PlayerIcons.pause, 20.dp, Color.White) }
-                    else Box(Modifier.size(32.dp).then(if (ground != ButtonGround.Picture) Modifier.glass() else Modifier), Alignment.Center) { if (shadow) KeyShadow(32.dp); if (c == Ctl.Time) Txt("18:32", small) else Icon(c.icon(10), 16.dp, Color.White) }
+                    else if (c == Ctl.Time || c == Ctl.Clock) Mark(c, 20.dp)
+                    else Box(Modifier.size(32.dp).then(if (ground != ButtonGround.Picture) Modifier.glass() else Modifier), Alignment.Center) { if (shadow) KeyShadow(32.dp); Icon(c.icon(10), 16.dp, Color.White) }
                 }
             }
         }
@@ -315,11 +364,11 @@ fun LazyListScope.buttonBars(p: Prefs, k: BarsKind, canFloat: Boolean, nav: Nav,
     val bars = barsOf(p, k, canFloat)
     fun choose(c: Ctl) {
         val places = (if (c == Ctl.Minimise) listOf(ControlBar.Top) else k.bars) + (if (c.kept) emptyList() else listOf(ControlBar.Off))
-        nav.sheet = Sheet(c.label(p.step), tr("Which bar it is on"), places.map { b -> b.label to { set { q -> q.withBars(barsOf(q, k, canFloat).moved(c, b), k) } } }, places.indexOf(bars.barOf(c)))
+        nav.sheet = Sheet(c.label(p.step), tr("Which bar it is on"), places.map { b -> b.label to { set { q -> q.withBars(barsOf(q, k, canFloat).moved(c, b), k, canFloat) } } }, places.indexOf(bars.barOf(c)))
     }
     for (b in k.bars + ControlBar.Off) item("bar ${b.name}", SettingRow) {
         val here = if (b == ControlBar.Off) hiddenOf(bars, k, canFloat) else bars[b]
-        BarLine(b, here, p.step, b != ControlBar.Off, ::choose) { l -> set { q -> q.withBars(barsOf(q, k, canFloat).with(b, l), k) } }
+        BarLine(b, here, p.step, b != ControlBar.Off, ::choose) { l -> set { q -> q.withBars(barsOf(q, k, canFloat).with(b, l), k, canFloat) } }
     }
     aside(if (k == BarsKind.Desk) tr("Drag a button to move it along its bar; click it to choose its bar. Back and the title stay at the top. Those not shown are in More.")
         else tr("Hold a button to move it along its bar; press it to choose its bar. Back and the title stay at the top. Those not shown are in More."), top = 4.dp)
@@ -361,3 +410,7 @@ private fun BarLine(bar: ControlBar, here: List<Ctl>, step: Int, arranges: Boole
         }
     }
 }
+
+/** The battery's ring drawn small, for a preview. */
+@Composable
+private fun MiniRing() = Box(Modifier.size(15.dp).border(1.5.dp, Color.White.copy(alpha = .75f), CircleShape))

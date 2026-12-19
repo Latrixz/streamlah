@@ -16,11 +16,13 @@
  * In Discord, /issues lists that channel's posts not tagged done (discord.js).
  * POST /party, from the app, announces a watch party in the server's watch party channel (party.js).
  * POST /pack, from the app, keeps a shared set of extensions under a code; GET /pack/<code> is its page (pack.js).
+ * POST /website-report, from the app when its user presses Send report, posts a website that couldn't be read in #bug-reports (report.js).
  */
 import { REPO, PAGE, GUIDE, SHORT, esc, latest, latestTag, linkOf, tg, hookSecret, update } from "./telegram.js";
 import { interaction, register } from "./discord.js";
 import { party, page } from "./party.js";
 import { make as makePack, show as showPack } from "./pack.js";
+import { report as websiteReport } from "./report.js";
 const CHAT = "@streamlah";
 const ICON = `https://raw.githubusercontent.com/${REPO}/main/brand/icon-1024.png`;
 
@@ -64,7 +66,7 @@ const LIMIT = 2000;
  * or between lines as "(continued)" where a section is longer than one.
  */
 export function post(rel, bugs) {
-  const name = /^streamlah/i.test(rel.name || "") ? rel.name : `StreamLah ${rel.tag_name.replace(/^v/, "")}`;
+  const name = /^streamlah/i.test(rel.name || "") ? rel.name : `Streamlah ${rel.tag_name.replace(/^v/, "")}`;
   const intro = String(rel.body || "").split(/\r?\n\r?\n/)[0].trim();
   const [lead, ...after] = intro.split(/(?<=[.!])\s+(?=Already)/);
   const blocks = [[`🎉 **${name} is out!**`, "", lead].join("\n")];
@@ -94,12 +96,12 @@ export function messages(rel, bugs) {
   const new_ = points(rel.body);
   const shots = (rel.assets || []).filter((x) => /^screenshot.*\.(png|jpe?g)$/i.test(x.name)).sort((x, y) => x.name.localeCompare(y.name)).slice(0, 10);
   const telegram = {
-    text: [`🎬 <b>StreamLah ${esc(v)}</b> is out`, "", ...new_.map((p) => "• " + esc(p).replace(/\*\*(.+?)\*\*/g, "<b>$1</b>").replace(/`([^`]+)`/g, "<code>$1</code>")), "",
-      "Already have StreamLah? It offers the update by itself (Android, Mac, Windows, Linux). New here? Tap Download, or send /install."].join("\n"),
-    buttons: [[{ text: "⬇️ Download StreamLah", url: rel.html_url }], [{ text: "🛠 How to install or update", url: GUIDE }], [{ text: "📖 What it does", url: PAGE + "#readme" }]],
+    text: [`🎬 <b>Streamlah ${esc(v)}</b> is out`, "", ...new_.map((p) => "• " + esc(p).replace(/\*\*(.+?)\*\*/g, "<b>$1</b>").replace(/`([^`]+)`/g, "<code>$1</code>")), "",
+      "Already have Streamlah? It offers the update by itself (Android, Mac, Windows, Linux). New here? Tap Download, or send /install."].join("\n"),
+    buttons: [[{ text: "⬇️ Download Streamlah", url: rel.html_url }], [{ text: "🛠 How to install or update", url: GUIDE }], [{ text: "📖 What it does", url: PAGE + "#readme" }]],
     album: shots.map((x) => x.browser_download_url),
   };
-  const discord = { username: "StreamLah", avatar_url: ICON, contents: post(rel, bugs), allowed_mentions: { parse: [] } };
+  const discord = { username: "Streamlah", avatar_url: ICON, contents: post(rel, bugs), allowed_mentions: { parse: [] } };
   return { tag: rel.tag_name, telegram, discord };
 }
 
@@ -214,6 +216,8 @@ export default {
     if (url.pathname.startsWith("/party/") && req.method === "GET") { const html = page(url.pathname.slice(7)); return html ? new Response(html, { headers: { "content-type": "text/html; charset=utf-8" } }) : new Response("No such party code", { status: 404 }); }
     // A shared set of extensions: kept from the app, and its page (or what the app reads of it, .json).
     if (url.pathname === "/pack" && req.method === "POST") { const r = await makePack(env, req); return json(r.body, r.status); }
+    // A website that couldn't be read, reported from the app: a post of its own in #bug-reports (report.js).
+    if (url.pathname === "/website-report" && req.method === "POST") { const r = await websiteReport(env, req); return json(r.body, r.status); }
     if (url.pathname.startsWith("/pack/") && req.method === "GET") return showPack(env, url.pathname.slice(6));
     // Short links to the newest file for a device, e.g. /tv for the Downloader app on a TV.
     const short = { "/android": "android", "/tv": "tv", "/android32": "tv", "/mac": "mac", "/windows": "windows", "/linux": "linux", "/linux-arm": "linuxArm", "/flatpak": "flatpak", "/flatpak-arm": "flatpakArm", "/iphone": "iphone" }[url.pathname.replace(/\/$/, "")];
@@ -349,6 +353,6 @@ export default {
       const rel = await latest();
       return json(rel ? messages(rel, env.STREAMLAH_DISCORD_BUGS) : { error: "no release yet" });
     }
-    return new Response("StreamLah Assistant", { headers: { "content-type": "text/plain" } });
+    return new Response("Streamlah Assistant", { headers: { "content-type": "text/plain" } });
   },
 };

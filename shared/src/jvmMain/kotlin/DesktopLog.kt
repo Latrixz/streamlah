@@ -26,11 +26,11 @@ class DesktopLog(private val dir: File, private val version: String) {
         open()
         val lastRan = running.takeIf { it.exists() }?.lastModified()
         line("StreamLah $version started on ${System.getProperty("os.name")} ${System.getProperty("os.version")} (${System.getProperty("os.arch")}), Java ${System.getProperty("java.version")}, up to ${Runtime.getRuntime().maxMemory() shr 20} MB, process ${ProcessHandle.current().pid()}, from ${ProcessHandle.current().info().command().orElse("?")}, its data in $dir")
-        if (lastRan != null) line("The last time, StreamLah didn't close as it should: it crashed, froze and was ended, or the computer went off")
+        if (lastRan != null) line("The last time, Streamlah didn't close as it should: it crashed, froze and was ended, or the computer went off")
         crashes(lastRan ?: (System.currentTimeMillis() - 7 * 86_400_000L))
         if (lastRan != null) windowsSaid(lastRan)
         runCatching { running.writeText("") }
-        Runtime.getRuntime().addShutdownHook(Thread { runCatching { running.delete() }; line("StreamLah closed") })
+        Runtime.getRuntime().addShutdownHook(Thread { runCatching { running.delete() }; line("Streamlah closed") })
         val err = System.err
         System.setOut(PrintStream(Both(System.out), true, "UTF-8"))
         System.setErr(PrintStream(Both(err), true, "UTF-8"))
@@ -72,7 +72,7 @@ class DesktopLog(private val dir: File, private val version: String) {
         for (d in places) for (f in d.listFiles { f -> f.isFile && f.name.startsWith("hs_err_pid") && f.name.endsWith(".log") }.orEmpty()) {
             if (f.lastModified() < since) continue
             val text = runCatching { f.readText() }.getOrNull() ?: continue
-            if (!text.contains("com.streamlah", true) && !text.contains("StreamLah", true)) continue
+            if (!text.contains("com.streamlah", true) && !text.contains("Streamlah", true)) continue
             val to = File(logs, "crash-${f.lastModified()}.txt")
             if (runCatching { to.writeText(text) }.isSuccess) { runCatching { f.delete() }; line("Java's report of a crash, ${java.time.Instant.ofEpochMilli(f.lastModified())}: ${problem(text)}") }
         }

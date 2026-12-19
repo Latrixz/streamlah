@@ -5,6 +5,26 @@ import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.serialization.json.*
 
+/** A Jellyfin or Emby channel's [Title.url]: this, then its id on the server. */
+const val JELLYFIN_LIVE = "live:"
+
+private val isoForm = Regex("^(\\d{4})-(\\d{2})-(\\d{2})T(\\d{2}):(\\d{2}):(\\d{2})(?:\\.(\\d+))?(Z|[+-]\\d{2}:?\\d{2})?$")
+/** Jellyfin's times ("2026-12-18T20:00:00.0000000Z") in ms; null where it isn't one. */
+fun isoMs(x: String): Long? {
+    val m = isoForm.find(x.trim()) ?: return null
+    val g = m.groupValues
+    val base = utcMs(g[1].toInt(), g[2].toInt(), g[3].toInt(), g[4].toInt(), g[5].toInt(), g[6].toInt())
+    val zone = g[8].takeIf { it.isNotEmpty() && it != "Z" }?.let { z -> val d = z.replace(":", ""); (if (d[0] == '-') -1 else 1) * (d.substring(1, 3).toInt() * 60 + d.substring(3, 5).toInt()) * 60_000L } ?: 0L
+    return base - zone
+}
+/** [ms] as Jellyfin asks for a time, in UTC. */
+fun isoTime(ms: Long): String {
+    val days = ms.floorDiv(86_400_000L); val rest = ms - days * 86_400_000L
+    val (y, mo, d) = civil(days.toInt())
+    fun two(n: Long) = n.toString().padStart(2, '0')
+    return "$y-${two(mo.toLong())}-${two(d.toLong())}T${two(rest / 3_600_000)}:${two(rest / 60_000 % 60)}:${two(rest / 1000 % 60)}Z"
+}
+
 /** Signed in to a Jellyfin or Emby server: its token, and who the person is there. */
 class JellyfinLogin(val token: String, val userId: String, val serverName: String?)
 
@@ -116,7 +136,66 @@ class JellyfinShelf(private val platform: Platform, private val s: MediaServer, 
         )
     }
 
+    /**
+     * Its Live TV's channels (a server with none answers with none), in the server's order: each plays from the server
+     * ([liveStreams]); radio's in a group of its own.
+     */
+    suspend fun liveChannels(): List<Channel> {
+        val all = (ask("/LiveTv/Channels?UserId=$user&EnableImages=true&ImageTypeLimit=1&EnableUserData=false&AddCurrentProgram=false&EnableFavoriteSorting=false") as? JsonObject)?.jObjs("Items").orEmpty()
+        return all.mapNotNull { c ->
+            val id = c.jStr("Id") ?: return@mapNotNull null
+            val t = Title(c.jStr("Name") ?: return@mapNotNull null, JELLYFIN_LIVE + id, s.sourceId, picture(id, c.jObj("ImageTags")?.jStr("Primary"), width = 300), type = "Live")
+            Channel(t, if (c.jStr("ChannelType") == "Radio") tr("Radio") else "", s.sourceId, s.shown, number = c.jStr("ChannelNumber") ?: c.jStr("Number"))
+        }
+    }
+    /** What its channels show from [from] to [to] (ms), by channel title key: the server's own guide. */
+    suspend fun programmes(from: Long, to: Long): Map<String, List<Programme>> {
+        val out = HashMap<String, ArrayList<Programme>>()
+        var start = 0; val page = 2000
+        while (true) {
+            val e = ask("/LiveTv/Programs?UserId=$user&MinEndDate=${encodePart(isoTime(from))}&MaxStartDate=${encodePart(isoTime(to))}&Fields=Overview&EnableImages=false&EnableUserData=false&EnableTotalRecordCount=false&SortBy=StartDate&StartIndex=$start&Limit=$page") as? JsonObject
+            val items = e?.jObjs("Items").orEmpty()
+            for (o in items) {
+                val ch = o.jStr("ChannelId") ?: continue
+                val a = o.jStr("StartDate")?.let(::isoMs) ?: continue; val b = o.jStr("EndDate")?.let(::isoMs) ?: continue
+                out.getOrPut(Title("", JELLYFIN_LIVE + ch, s.sourceId).key) { ArrayList() } += Programme(a, b, o.jStr("Name") ?: continue, o.jStr("EpisodeTitle")?.takeIf { it.isNotBlank() }, o.jStr("Overview")?.trim()?.takeIf { it.isNotEmpty() })
+            }
+            if (items.size < page || start > 40_000) break
+            start += page
+        }
+        return out.mapValues { (_, l) -> l.sortedBy { it.start } }
+    }
+    /**
+     * A channel opened for watching: the server starts it (AutoOpenLiveStream) and gives its HLS, made by the server from
+     * whatever the tuner has, so every player here takes it; then the tuner's own address, where the server says it may be played as it is.
+     */
+    private suspend fun liveStreams(id: String): Streams {
+        val profile = buildJsonObject { put("DeviceProfile", buildJsonObject {
+            put("MaxStreamingBitrate", 120_000_000)
+            put("DirectPlayProfiles", buildJsonArray { add(buildJsonObject { put("Type", "Video"); put("Container", "ts,mpegts,mp4,mkv,hls,m3u8") }) })
+            put("TranscodingProfiles", buildJsonArray { add(buildJsonObject { put("Type", "Video"); put("Container", "ts"); put("Protocol", "hls"); put("VideoCodec", "h264,hevc"); put("AudioCodec", "aac,mp3,ac3"); put("Context", "Streaming"); put("BreakOnNonKeyFrames", true) }) })
+        }) }
+        if (token.isEmpty()) throw ServerError(tr("Sign in to {1} again in Settings, Media servers", s.name))
+        // Patient: the server opens the tuner first, which can take a while (and longer the first time).
+        val a = try { platform.sendLong("$base/Items/${encodePart(id)}/PlaybackInfo?UserId=$user&AutoOpenLiveStream=true&IsPlayback=true&DeviceId=$device", headers + ("Content-Type" to "application/json"), profile.toString()) }
+            catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (_: Throwable) { throw ServerError(tr("{1} can't be reached. Is this device on the same network?", s.name)) }
+        if (a.code == 401) throw ServerError(tr("Sign in to {1} again in Settings, Media servers", s.name))
+        if (!a.ok) throw ServerError(tr("{1} answered with an error ({2})", s.name, a.code))
+        val m = runCatching { Json.parseToJsonElement(a.text).jsonObject.jObjs("MediaSources").firstOrNull() }.getOrNull() ?: throw ServerError(tr("{1} doesn't have this any more", s.name))
+        val links = ArrayList<Stream>()
+        m.jStr("TranscodingUrl")?.let { links += Stream(s.name, base + it, 0, "M3U8", own, false) }
+        val live = m.jStr("LiveStreamId")
+        if ((m["SupportsDirectStream"] as? JsonPrimitive)?.booleanOrNull == true || links.isEmpty()) links += Stream(s.name + " · " + tr("Direct"), "$base/Videos/${encodePart(id)}/stream?static=true&MediaSourceId=${encodePart(m.jStr("Id") ?: id)}&DeviceId=$device" + (live?.let { "&LiveStreamId=" + encodePart(it) } ?: ""), 0, "VIDEO", own, false)
+        // The tuner's own address, as the server has it: played from here, without the server, where it can be reached.
+        m.jStr("Path")?.takeIf { it.startsWith("http://") || it.startsWith("https://") }?.let { path ->
+            val asks = m.jObj("RequiredHttpHeaders").orEmpty().mapNotNull { (k, v) -> (v as? JsonPrimitive)?.contentOrNull?.let { k to it } }.toMap()
+            links += Stream(nameOfAddress(path), path, 0, if (m.jStr("Container") == "hls" || ".m3u8" in path) "M3U8" else "VIDEO", asks, false)
+        }
+        return Streams(links, emptyList())
+    }
+
     override suspend fun streams(data: String): Streams {
+        if (data.startsWith(JELLYFIN_LIVE)) return liveStreams(data.removePrefix(JELLYFIN_LIVE))
         val o = ask("/Users/$user/Items/${encodePart(data)}?Fields=MediaSources") as? JsonObject ?: throw ServerError(tr("{1} doesn't have this any more", s.name))
         val sources = o.jObjs("MediaSources").ifEmpty { listOf(buildJsonObject { put("Id", data) }) }
         val links = sources.map { m ->
@@ -136,6 +215,7 @@ class JellyfinShelf(private val platform: Platform, private val s: MediaServer, 
     }
 
     override suspend fun played(data: String, positionMs: Long, durationMs: Long) {
+        if (data.startsWith(JELLYFIN_LIVE)) return
         runCatching {
             // At the end, Jellyfin forgets the place by itself, and keeps that it was seen.
             post("/Sessions/Playing/Stopped", buildJsonObject { put("ItemId", data); put("PositionTicks", positionMs * 10_000) })

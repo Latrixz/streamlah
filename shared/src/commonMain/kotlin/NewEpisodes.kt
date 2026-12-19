@@ -191,7 +191,7 @@ fun NewSince(store: Store, nav: Nav, quiet: Boolean, modifier: Modifier) {
     if (all.isEmpty() || !quiet) return
     val type = LocalType.current
     LaunchedEffect(all) { delay(9000); a.said() }
-    Row(modifier.padding(start = 16.dp, end = 16.dp, bottom = 96.dp).widthIn(max = 480.dp).fillMaxWidth().background(Color(0xF71E2027), RoundedCornerShape(20.dp)).border(1.dp, Color.White.copy(alpha = .16f), RoundedCornerShape(20.dp)).padding(10.dp),
+    Row(modifier.padding(start = 16.dp, end = 16.dp, bottom = 96.dp).widthIn(max = 480.dp).fillMaxWidth().swipeAway(all) { a.said() }.background(Color(0xF71E2027), RoundedCornerShape(20.dp)).border(1.dp, Color.White.copy(alpha = .16f), RoundedCornerShape(20.dp)).padding(10.dp),
         Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
         Box(Modifier.size(40.dp).background(Ink.pandan, RoundedCornerShape(12.dp)), Alignment.Center) { Txt(all.size.toString(), type.label.copy(color = Ink.on, fontWeight = FontWeight.Black)) }
         Column(Modifier.weight(1f)) {

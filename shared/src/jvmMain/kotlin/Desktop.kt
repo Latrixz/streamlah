@@ -131,7 +131,7 @@ class DesktopPlatform(private val dir: File, private val engineJars: File, priva
     override suspend fun pageGrounds(path: String, words: List<PageWords>) = groundsSkia(path, words) { raw -> pagePixels(raw) ?: ApplePictures.read(raw, null, null) }
     override suspend fun send(url: String, headers: Map<String, String>, body: String?, method: String?) = withContext(Dispatchers.IO) {
         val r = Request.Builder().url(url).apply { headers.forEach { (k, v) -> header(k, v) }; val b = body?.let { okhttp3.RequestBody.create(null, it.encodeToByteArray()) }; if (method != null) method(method, b) else if (b != null) post(b) }.build()
-        http.newCall(r).execute().use { Answer(it.code, it.body.bytes()) }
+        http.newCall(r).execute().use { Answer(it.code, it.body.bytes(), it.header("Retry-After"), it.request.url.toString()) }
     }
     override val readsOnline get() = true
     override suspend fun pageJpeg(path: String, top: Int, bottom: Int, most: Int) = pageJpegSkia(path, top, bottom, most)
@@ -149,7 +149,7 @@ class DesktopPlatform(private val dir: File, private val engineJars: File, priva
     override val canSignIn get() = web.there
     override suspend fun signIn(name: String, url: String, back: String) = browsing.signIn(name, url, back)
     override fun socket(url: String, onText: (String) -> Unit, onEnd: (Int) -> Unit) = openSocket(http, url, onText, onEnd)
-    override val deviceName = System.getProperty("os.name").let { if (it.startsWith("Mac")) "Mac" else if (it.startsWith("Win")) "Windows" else "Linux" } + " · StreamLah"
+    override val deviceName = System.getProperty("os.name").let { if (it.startsWith("Mac")) "Mac" else if (it.startsWith("Win")) "Windows" else "Linux" } + " · Streamlah"
     override suspend fun unzip(bytes: ByteArray) = withContext(Dispatchers.IO) {
         val out = ArrayList<Pair<String, ByteArray>>()
         runCatching { java.util.zip.ZipInputStream(bytes.inputStream()).use { z ->
@@ -334,6 +334,21 @@ class DesktopPlatform(private val dir: File, private val engineJars: File, priva
     } }
     private val writing = Any()
     override fun now() = System.currentTimeMillis()
+    // The icon: the window's (Windows' and Linux's taskbar) and the Mac's Dock, while it runs; the installed files keep Classic's.
+    override val iconChoice get() = true
+    override val christmasIcon get() = true
+    /** The icon shown ([AppIcon.id] or [CHRISTMAS_ICON]): the window takes its picture from it (Main.kt). */
+    val iconShown = mutableStateOf(AppIcon.Classic.id)
+    override fun showIcon(icon: String) {
+        if (iconShown.value == icon) return
+        iconShown.value = icon
+        if (onMac) runCatching { iconPicture(icon, mac = true)?.let { java.awt.Taskbar.getTaskbar().iconImage = it } }
+    }
+    /** [icon]'s picture (desktopApp's resources): a window's, or the Dock's (with the Mac's margin and shadow). */
+    fun iconPicture(icon: String, mac: Boolean = false): java.awt.image.BufferedImage? = runCatching {
+        val name = if (icon == AppIcon.Classic.id && !mac) "/icon.png" else "/icons/$icon${if (mac) "-mac" else ""}.png"
+        DesktopPlatform::class.java.getResourceAsStream(name)?.use { javax.imageio.ImageIO.read(it) }
+    }.getOrNull()
     override fun today() = java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US).format(java.util.Date())
     override fun todayAt() = java.text.SimpleDateFormat("yyyy-MM-dd-HH-mm-ss", java.util.Locale.US).format(java.util.Date())
     override val language: String get() = java.util.Locale.getDefault().toLanguageTag()
@@ -574,6 +589,7 @@ mv "$home" "$home.old" && /usr/bin/ditto "${app.path}" "$home" && rm -rf "$home.
     init { watchWindow() }
     init { own.onCopy = { copy(it) } }
     override fun copy(text: String) = runCatching { java.awt.Toolkit.getDefaultToolkit().systemClipboard.setContents(java.awt.datatransfer.StringSelection(text), null) }.isSuccess
+    override fun pasted(): String? = runCatching { java.awt.Toolkit.getDefaultToolkit().systemClipboard.getData(java.awt.datatransfer.DataFlavor.stringFlavor) as? String }.getOrNull()?.takeIf { it.isNotBlank() }
     override val notes: Map<String, String> get() = own.notes
     override fun showNotes(path: String) { own.notes.remove(path); own.open(path) }
     override suspend fun showSupport(path: String) = (path in own.notes).also { if (it) showNotes(path) }
@@ -670,7 +686,7 @@ mv "$home" "$home.old" && /usr/bin/ditto "${app.path}" "$home" && rm -rf "$home.
         val pid = ProcessHandle.current().pid().toString()
         awake = when {
             onMac -> runCatching { ProcessBuilder("caffeinate", "-d", "-i", "-w", pid).redirectErrorStream(true).redirectOutput(ProcessBuilder.Redirect.DISCARD).start() }.getOrNull()
-            onLinux -> runCatching { ProcessBuilder("systemd-inhibit", "--what=idle", "--who=StreamLah", "--why=Reading", "tail", "--pid=$pid", "-f", "/dev/null").redirectErrorStream(true).redirectOutput(ProcessBuilder.Redirect.DISCARD).start() }.getOrNull()
+            onLinux -> runCatching { ProcessBuilder("systemd-inhibit", "--what=idle", "--who=Streamlah", "--why=Reading", "tail", "--pid=$pid", "-f", "/dev/null").redirectErrorStream(true).redirectOutput(ProcessBuilder.Redirect.DISCARD).start() }.getOrNull()
             else -> Thread({
                 // ES_CONTINUOUS | ES_DISPLAY_REQUIRED | ES_SYSTEM_REQUIRED, held by this thread until it is let go.
                 val k = runCatching { com.sun.jna.NativeLibrary.getInstance("kernel32").getFunction("SetThreadExecutionState") }.getOrNull() ?: return@Thread
@@ -700,14 +716,20 @@ mv "$home" "$home.old" && /usr/bin/ditto "${app.path}" "$home" && rm -rf "$home.
     private val noArrow by lazy { androidx.compose.ui.input.pointer.PointerIcon(java.awt.Toolkit.getDefaultToolkit().createCustomCursor(java.awt.image.BufferedImage(16, 16, java.awt.image.BufferedImage.TYPE_INT_ARGB), java.awt.Point(0, 0), "none")) }
     override fun pointer(hidden: Boolean): Modifier = if (hidden) Modifier.pointerHoverIcon(noArrow) else Modifier
     override fun nudgeBrightness(by: Float) = 1f
-    @Composable override fun rememberPlayer(bufferMb: Int, software: Boolean): Player = remember { mpvVideo(http, File(dir, "subtitles"), bufferMb, software, { loudness }, ::relay).also { shown = it } }
+    @Composable override fun rememberPlayer(bufferMb: Int, software: Boolean): Player { val behind = LocalStore.current.prefs.keepBehind; return remember { mpvVideo(http, File(dir, "subtitles"), bufferMb, software, { loudness }, ::relay).also { it.behindSecs = behind; shown = it } } }
     @Composable override fun rememberPreview(): Player? = remember { mpvVideo(http, File(dir, "subtitles"), 16, false, { loudness }, ::relay, previews = false).also { it.quiet = true; it.mute(true) } }
     @Composable override fun Video(player: Player, modifier: Modifier, zoom: Zoom) {
         val p = player as MpvVideo
         // Made larger as it is drawn: mpv makes the picture the window's size all the same.
         MpvPicture(p, if (!zoom.on) modifier else modifier.clipToBounds().graphicsLayer { scaleX = zoom.scale; scaleY = zoom.scale; translationX = zoom.x * size.width; translationY = zoom.y * size.height }, fill = floating)
         val playing = p.playing
-        DisposableEffect(playing) { val awake = if (playing) stayAwake() else null; onDispose { awake?.descendants()?.forEach { it.destroy() }; awake?.destroy() } }
+        // Started and stopped away from the window: listing processes (a Linux holder's own children) sat in the system for good once
+        // on a Mac whose list of processes stopped answering (ps did too), and the window froze with the sound going on. A Mac's
+        // caffeinate has none of its own, so they aren't looked for there.
+        DisposableEffect(playing) {
+            val awake = if (playing) java.util.concurrent.CompletableFuture.supplyAsync { stayAwake() } else null
+            onDispose { awake?.thenAcceptAsync { p -> if (p != null && !System.getProperty("os.name").startsWith("Mac")) p.descendants().forEach { it.destroy() }; p?.destroy() } }
+        }
     }
     /** The screen stays on while a video plays. */
     private fun stayAwake(): Process? {
@@ -716,7 +738,7 @@ mv "$home" "$home.old" && /usr/bin/ditto "${app.path}" "$home" && rm -rf "$home.
         if (!System.getProperty("os.name").startsWith("Linux")) return null
         // GNOME's own, else systemd's (KDE and most others), held for as long as the app lives or until stopped.
         val hold = arrayOf("tail", "--pid=$pid", "-f", "/dev/null")
-        return listOf(listOf("gnome-session-inhibit", "--inhibit", "idle", "--reason", "Playing a video", *hold), listOf("systemd-inhibit", "--what=idle", "--who=StreamLah", "--why=Playing a video", *hold))
+        return listOf(listOf("gnome-session-inhibit", "--inhibit", "idle", "--reason", "Playing a video", *hold), listOf("systemd-inhibit", "--what=idle", "--who=Streamlah", "--why=Playing a video", *hold))
             .firstNotNullOfOrNull { c -> runCatching { ProcessBuilder(c).redirectErrorStream(true).redirectOutput(ProcessBuilder.Redirect.DISCARD).start().takeIf { p -> !p.waitFor(400, java.util.concurrent.TimeUnit.MILLISECONDS) } }.getOrNull() }
     }
 }
@@ -838,7 +860,7 @@ fun macButtons(shown: Boolean) {
                     for (i in 0 until count) {
                         val w = p(windows, "objectAtIndex:", i)
                         val title = p(p(w, "title"), "UTF8String")?.getString(0) ?: continue
-                        if (title != "StreamLah") continue
+                        if (title != "Streamlah") continue
                         for (b in 0..2) p(w, "standardWindowButton:", b.toLong())?.let { send.invokeVoid(arrayOf(it, sel("setHidden:"), if (shown) 0.toByte() else 1.toByte())) }
                     }
                 }
@@ -867,7 +889,7 @@ fun macUnshared(on: Boolean) {
                     for (i in 0 until count) {
                         val w = p(windows, "objectAtIndex:", i)
                         val title = p(p(w, "title"), "UTF8String")?.getString(0) ?: continue
-                        if (title != "StreamLah") continue
+                        if (title != "Streamlah") continue
                         // NSWindowSharingNone 0, NSWindowSharingReadOnly 1 (as windows are).
                         send.invokeVoid(arrayOf(w, sel("setSharingType:"), if (on) 0L else 1L))
                     }
@@ -908,7 +930,7 @@ fun macShape(ratio: Double?) {
                     val windows = p(p(objc.getFunction("objc_getClass").invokePointer(arrayOf("NSApplication")), "sharedApplication"), "windows")
                     for (i in 0 until send.invokeLong(arrayOf(windows, sel("count")))) {
                         val w = p(windows, "objectAtIndex:", i)
-                        if (p(p(w, "title"), "UTF8String")?.getString(0) != "StreamLah") continue
+                        if (p(p(w, "title"), "UTF8String")?.getString(0) != "Streamlah") continue
                         // Any shape again is the same as growing a point at a time.
                         if (ratio != null) send.invokeVoid(arrayOf(w, sel("setAspectRatio:"), MacSize.ByValue(ratio, 1.0)))
                         else send.invokeVoid(arrayOf(w, sel("setResizeIncrements:"), MacSize.ByValue(1.0, 1.0)))

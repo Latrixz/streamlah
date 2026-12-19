@@ -14,8 +14,9 @@ binding = "PARTY"
 service = "streamlah-party"
 
 [triggers]
-crons = ["*/20 * * * *"]  # new StreamLah releases
+crons = ["*/20 * * * *"]  # new Streamlah releases
 
 [vars]
 STREAMLAH_DISCORD_BUGS = "1576878707237453824"  # #bug-reports, which Discord's release post points at, and /issues reads
+STREAMLAH_DISCORD_WEBSITES = "1583397140472922182"  # #website-discovery-failure, where the app's website reports go (report.js)
 # STREAMLAH_DISCORD_PARTY: the watch party channel's id, where POST /party posts; unset, the bot finds a channel called "watch party" itself (party.js)

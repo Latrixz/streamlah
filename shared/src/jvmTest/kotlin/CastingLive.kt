@@ -25,9 +25,9 @@ class CastingLive {
 
     @Test fun playsOnTheTv() {
         val host = System.getenv("CAST_HOST") ?: return
-        val srt = File.createTempFile("cast", ".srt").apply { writeText("1\n00:00:29,000 --> 00:00:45,000\nStreamLah cast test\n"); deleteOnExit() }
+        val srt = File.createTempFile("cast", ".srt").apply { writeText("1\n00:00:29,000 --> 00:00:45,000\nStreamlah cast test\n"); deleteOnExit() }
         val p = ChromecastPlayer(CastTarget("live", "TV", CastKind.Chromecast), host, 8009, CastRelay { okhttp3.OkHttpClient() })
-        p.about = CastAbout("StreamLah cast test", "Big Buck Bunny", null, "English")
+        p.about = CastAbout("Streamlah cast test", "Big Buck Bunny", null, "English")
         fun waitFor(what: String, ms: Long, ok: () -> Boolean) { val end = System.currentTimeMillis() + ms; while (!ok()) { assertTrue(System.currentTimeMillis() < end, "$what: state ${p.playing} ${p.positionMs} lost=${p.lost} failure=${p.failure}"); Thread.sleep(250) } }
         try {
             p.open(Stream("test", "https://test-streams.mux.dev/x36xhzz/x36xhzz.m3u8", 0, "M3U8", emptyMap(), false), listOf(Subtitle("English", "file://${srt.path}")), 30_000, false, 0)

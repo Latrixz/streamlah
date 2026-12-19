@@ -37,6 +37,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil3.compose.AsyncImage
 import kotlinx.coroutines.*
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.decodeFromString
@@ -50,9 +51,13 @@ const val LIVE_ROW = 15
 const val FAVOURITES = ""
 /** How long an extension is waited on for its live channels before Live TV goes on without them. */
 const val SOURCE_WAIT = 90_000L
+/** How long after the app starts a device short of memory waits before fetching Live TV's playlists and sources. */
+const val LOW_WAIT = 45_000L
+/** How many channels a device short of memory keeps for its next start ([LiveTv.load]). */
+const val LOW_KEPT = 4_000
 internal const val KEPT = "kept:"
 /** Playlists' logos are mostly on Wikimedia, which turns away Java's own name for itself: they are asked for by the app's. */
-private val logoHeaders = mapOf("User-Agent" to "StreamLah (https://github.com/Latrixz/streamlah)")
+private val logoHeaders = mapOf("User-Agent" to "Streamlah (https://github.com/Latrixz/streamlah)")
 
 /** A playlist (.m3u) of live channels: an address, or a file kept here ("kept:" and its name). */
 @Serializable @Immutable data class Playlist(val url: String, val name: String) { val kept get() = url.startsWith(KEPT) }
@@ -70,14 +75,20 @@ private val logoHeaders = mapOf("User-Agent" to "StreamLah (https://github.com/L
 /** A group of channels the person made, in their order: by title key. */
 @Serializable @Immutable data class LiveGroup(val id: String, val name: String, val keys: List<String> = emptyList())
 
-@Serializable @Immutable data class Channel(val title: Title, val group: String = "", val feed: String, val from: String)
+@Serializable @Immutable data class Channel(val title: Title, val group: String = "", val feed: String, val from: String,
+    /** Its id in the playlist (tvg-id), for finding it in a guide. */ val guide: String? = null,
+    /** Its number, where its server gives one. */ val number: String? = null)
+/** A channel that plays at once (a playlist's, a Jellyfin or Emby server's), rather than opening a page of its source's. */
+val Channel.plays get() = title.source == LIVE || title.url.startsWith(JELLYFIN_LIVE) && title.source.startsWith("$SERVER_PLUGIN/")
 
 private val liveJson = Json { ignoreUnknownKeys = true }
+
+private val channelAddress = Regex("^(https?|rtmp|rtsp|udp)://.+", RegexOption.IGNORE_CASE)
 
 /** A playlist's channels. #EXTINF's tvg-logo and group-title, #EXTGRP, VLC's and Kodi's ways of giving a referer and user agent. */
 fun parseM3u(text: String, feed: String, from: String): List<Channel> {
     val out = ArrayList<Channel>()
-    var name: String? = null; var logo: String? = null; var group = ""; var headers = LinkedHashMap<String, String>()
+    var name: String? = null; var logo: String? = null; var group = ""; var id: String? = null; var headers = LinkedHashMap<String, String>()
     val attr = Regex("([A-Za-z0-9_-]+)=\"([^\"]*)\"")
     for (raw in text.lineSequence()) {
         val line = raw.trim().removePrefix("﻿")
@@ -92,6 +103,7 @@ fun parseM3u(text: String, feed: String, from: String): List<Channel> {
                 name = (if (at >= 0) body.substring(at + 1) else "").trim().ifEmpty { attrs["tvg-name"] }
                 logo = attrs["tvg-logo"]?.takeIf { it.startsWith("http") }
                 group = attrs["group-title"]?.substringBefore(';')?.trim().orEmpty()
+                id = attrs["tvg-id"]?.takeIf { it.isNotBlank() }
                 attrs["http-referrer"]?.let { headers["Referer"] = it }; attrs["http-user-agent"]?.let { headers["User-Agent"] = it }
             }
             line.startsWith("#EXTGRP:", true) -> if (group.isEmpty()) group = line.substringAfter(':').trim()
@@ -104,12 +116,12 @@ fun parseM3u(text: String, feed: String, from: String): List<Channel> {
                 // Kodi's: the address, then | and what to ask with.
                 val url = line.substringBefore('|')
                 line.substringAfter('|', "").split('&').forEach { p -> val kv = p.split('=', limit = 2); if (kv.size == 2 && kv[0].isNotBlank()) headers[kv[0].trim()] = runCatching { decodeAddress(kv[1]) }.getOrDefault(kv[1]) }
-                if (Regex("^(https?|rtmp|rtsp|udp)://.+", RegexOption.IGNORE_CASE).matches(url)) {
+                if (channelAddress.matches(url)) {
                     val referer = headers.remove("Referer")
                     val t = Title(name?.ifBlank { null } ?: nameOfAddress(url), directData(url, referer, headers.toMap(), liveKind(url)), LIVE, logo, null, "Live")
-                    out += Channel(t, group.takeIf { !it.equals("undefined", true) }.orEmpty(), feed, from)
+                    out += Channel(t, group.takeIf { !it.equals("undefined", true) }.orEmpty(), feed, from, id)
                 }
-                name = null; logo = null; group = ""; headers = LinkedHashMap()
+                name = null; logo = null; group = ""; id = null; headers = LinkedHashMap()
             }
         }
     }
@@ -158,11 +170,20 @@ class LiveTv(private val store: Store) {
     /** What a playlist or source failed with, by its key. */
     val failed: SnapshotStateMap<String, String> = mutableStateMapOf()
     private var job: Job? = null
+    /** When the app started, for [LOW_WAIT]. */
+    private val born = store.platform.now()
     private var started = false
 
-    /** Each playlist and source, by key, with its name and whether it is used. */
-    val feeds get() = store.saved.playlists.map { it.url to it.name } + store.liveSources.map { it.id to it.name }
-    val any get() = store.saved.playlists.isNotEmpty() || store.liveSources.isNotEmpty()
+    /** The person's Jellyfin and Emby servers: their Live TV's channels come by themselves. */
+    val servers get() = store.saved.servers.filter { it.kind == ServerKind.Jellyfin || it.kind == ServerKind.Emby }
+    /** Each playlist, source and server, by key, with its name. */
+    val feeds get() = store.saved.playlists.map { it.url to it.name } + store.liveSources.map { it.id to it.name } + servers.map { it.sourceId to it.shown }
+    /** Whether there are channels to show: a server counts once it has some. */
+    val any get() = store.saved.playlists.isNotEmpty() || store.liveSources.isNotEmpty() || channels.any { it.title.url.startsWith(JELLYFIN_LIVE) }
+    /** The guides' addresses each playlist names, by its address ([m3uGuides]). */
+    val listGuides: SnapshotStateMap<String, List<String>> = mutableStateMapOf()
+    /** The programme guide of the channels. */
+    val guide = LiveGuide(store, this)
     /** Those of the feeds in use. */
     fun shown(all: List<Channel> = channels): List<Channel> { val off = store.prefs.liveOff; val keys = feeds.map { it.first }.toSet(); return all.filter { it.feed !in off && it.feed in keys } }
     /**
@@ -221,7 +242,7 @@ class LiveTv(private val store: Store) {
     fun page(feed: String?, group: String?, query: String, own: LiveGroup? = null): LivePage {
         val all = shown()
         val names = HashMap<Pair<String, String>, String>()
-        fun groupOf(c: Channel) = names.getOrPut(c.feed to c.group) { if (c.title.source == LIVE) c.group.ifEmpty { nameOf(c.feed, c.from) } else said(c.group.ifEmpty { c.from }) }
+        fun groupOf(c: Channel) = names.getOrPut(c.feed to c.group) { if (c.plays) c.group.ifEmpty { nameOf(c.feed, c.from) } else said(c.group.ifEmpty { c.from }) }
         val from = LinkedHashMap<String, String>(); for (c in all) from.getOrPut(c.feed) { c.from }
         val mine = if (feed == null) all else all.filter { it.feed == feed }
         // One of the person's own groups: its channels in its order, once each, from whichever playlist.
@@ -236,7 +257,7 @@ class LiveTv(private val store: Store) {
     }
 
     /** What a playlist or source is called, by its key. */
-    fun nameOf(feed: String, or: String = feed) = store.saved.playlists.firstOrNull { it.url == feed }?.label ?: store.liveSources.firstOrNull { it.id == feed }?.name ?: or
+    fun nameOf(feed: String, or: String = feed) = store.saved.playlists.firstOrNull { it.url == feed }?.label ?: store.liveSources.firstOrNull { it.id == feed }?.name ?: servers.firstOrNull { it.sourceId == feed }?.shown ?: or
     /** The same, with a country's flag before it. */
     fun flaggedOf(feed: String, or: String = feed) = store.saved.playlists.firstOrNull { it.url == feed }?.flagged ?: nameOf(feed, or)
 
@@ -285,35 +306,64 @@ class LiveTv(private val store: Store) {
     fun load() {
         job?.cancel()
         job = store.scope.launch {
-            if (channels.isEmpty()) channels = withContext(Dispatchers.Default) { store.platform.read("live.json")?.let { runCatching { liveJson.decodeFromString<List<Channel>>(it) }.getOrNull() }.orEmpty() }
-            val lists = store.saved.playlists; val sources = store.liveSources
-            if (lists.isEmpty() && sources.isEmpty()) return@launch
+            // A device short of memory doesn't take back more than it would have kept (a Mi Box 4's of 24,761 channels, from
+            // before it kept fewer, stayed in its memory with Live TV turned off).
+            if (channels.isEmpty() && !Probe.noLive) channels = withContext(Dispatchers.Default) { store.platform.read("live.json")?.let { runCatching { liveJson.decodeFromString<List<Channel>>(it) }.getOrNull() }.orEmpty() }
+                .let { if (store.platform.lowMemory && it.size > LOW_KEPT) emptyList() else it }
+            val lists = store.saved.playlists; val sources = store.liveSources; val servers = servers
+            if (lists.isEmpty() && sources.isEmpty() && servers.isEmpty() || Probe.noLive) return@launch
+            // A device short of memory fetches them once the app has been up a while: a Mi Box 4 with 190 playlists went down
+            // each time 13 to 20 s in, as they came beside sync's extensions and Home's first rows.
+            if (store.platform.lowMemory) (born + LOW_WAIT - store.platform.now()).takeIf { it > 0 }?.let { delay(it) }
             loading = true
             try {
                 // Each shows as it comes, in the order of the feeds: one slow source (an extension that never answers on this
                 // device) doesn't keep the playlists' channels back, and is given up on after a while. One that failed keeps what it had.
-                val order = (lists.map { it.url } + sources.map { it.id })
+                val order = (lists.map { it.url } + sources.map { it.id } + servers.map { it.sourceId })
                 val by = HashMap(channels.filter { it.feed in order }.groupBy { it.feed })
-                fun show() { channels = order.flatMap { by[it].orEmpty() } }
-                show()
+                // A device short of memory puts them together at most every 3 s: a Mi Box 4 with 190 playlists made its 24,000
+                // channels again after each one, and Home's Live TV row with them.
+                var shownAt = 0L
+                fun show(now: Boolean = false) {
+                    val t = store.platform.now()
+                    if (!now && store.platform.lowMemory && t - shownAt < 3_000) return
+                    shownAt = t; channels = order.flatMap { by[it].orEmpty() }
+                }
+                show(true)
                 suspend fun take(key: String, name: String, ask: suspend () -> List<Channel>) {
                     try { by[key] = ask(); failed.remove(key) }
                     catch (e: CancellationException) { currentCoroutineContext().ensureActive(); failed[key] = tr("Could not load {1}", name) }
                     catch (t: Throwable) { failed[key] = t.message ?: tr("Could not load {1}", name) }
                     show()
                 }
+                // A box short of memory (a Mi Box 4 of 2 GB, its Java's 224 MB full on Home) asks one at a time: each playlist read
+                // whole and each source's extension loaded, all at once, came to more than it has.
+                val one = if (store.platform.lowMemory) kotlinx.coroutines.sync.Semaphore(1) else null
+                suspend fun turn(f: suspend () -> Unit) { if (one != null) one.withPermit { f() } else f() }
                 coroutineScope {
-                    for (p in lists) launch { take(p.url, p.name) { channelsOf(p) } }
-                    for (s in sources) launch { take(s.id, s.name) { withTimeout(SOURCE_WAIT) { store.liveChannels(s).map { (g, t) -> Channel(t, g, s.id, s.name) } } } }
+                    for (p in lists) launch { turn { take(p.url, p.name) { channelsOf(p) } } }
+                    for (s in sources) launch { turn { take(s.id, s.name) { withTimeout(SOURCE_WAIT) { store.liveChannels(s).map { (g, t) -> Channel(t, g, s.id, s.name) } } } } }
+                    // A server's Live TV: one without it (or that can't be reached and never had any) says nothing.
+                    for (s in servers) launch { turn {
+                        val had = by[s.sourceId].orEmpty().isNotEmpty()
+                        try { by[s.sourceId] = withTimeout(SOURCE_WAIT) { (store.library.shelf(s) as? JellyfinShelf)?.liveChannels().orEmpty() }; failed.remove(s.sourceId) }
+                        catch (e: CancellationException) { currentCoroutineContext().ensureActive(); if (had) failed[s.sourceId] = tr("Could not load {1}", s.shown) }
+                        catch (t: Throwable) { if (had) failed[s.sourceId] = t.message ?: tr("Could not load {1}", s.shown) }
+                        show()
+                    } }
                 }
+                show(true)
                 val fresh = channels
-                withContext(Dispatchers.Default) { store.platform.write("live.json", liveJson.encodeToString(fresh)) }
+                // Kept for the next start as one text: there, too many for its memory are not kept (they are asked for again).
+                withContext(Dispatchers.Default) { store.platform.write("live.json", if (store.platform.lowMemory && fresh.size > LOW_KEPT) "" else liveJson.encodeToString(fresh)) }
             } finally { loading = false }
+            guide.load()
         }
     }
 
     private suspend fun channelsOf(p: Playlist): List<Channel> {
         val text = if (p.kept) store.platform.read(p.url.removePrefix(KEPT)) ?: throw EngineError(tr("That isn't a playlist")) else store.platform.fetch(p.url)
+        listGuides[p.url] = m3uGuides(text)
         return withContext(Dispatchers.Default) { parseM3u(text, p.url, p.name) }
     }
 
@@ -352,18 +402,28 @@ class LiveTv(private val store: Store) {
     /** What a channel does: a playlist's plays at once, a source's opens its page. */
     fun open(c: Channel, nav: Nav) {
         val t = c.title
-        if (t.source == LIVE) nav.push(Screen.Play(t, listOf(Episode(t.name, null, null, t.url, null, null, null)), 0, 0))
+        if (c.plays) nav.push(Screen.Play(t, listOf(Episode(t.name, null, null, t.url, null, null, null)), 0, 0))
         else nav.push(Screen.DetailsOf(t))
     }
 
     /** Held on Live TV's page: played, in Favourites or out, put in the person's groups. (Home's row is arranged where it is.) */
     fun held(c: Channel, nav: Nav) {
         val fav = c.title.key in store.prefs.livePinned
-        nav.sheet = Sheet(c.title.name, nameOf(c.feed, c.from), listOf(
+        val shows = if (store.prefs.liveGuide) guide.shows[c.title.key].orEmpty() else emptyList()
+        nav.sheet = Sheet(c.title.name, nameOf(c.feed, c.from), listOfNotNull(
             tr("Play") to { open(c, nav) },
             (if (fav) tr("Remove from Favourites") else tr("Add to Favourites")) to { toggleIn(FAVOURITES, c) },
             tr("Add to a group") to { nav.groupFor = c },
+            if (shows.isNotEmpty()) tr("Today on {1}", c.title.name) to { today(c, nav) } else null,
+            // A server's channels have the server's own guide; the others' is chosen among the guides there are.
+            if (store.prefs.liveGuide && !c.title.url.startsWith(JELLYFIN_LIVE) && guide.channels.isNotEmpty()) tr("Choose its guide") to { nav.push(Screen.LiveGuidePick(c)) } else null,
         ))
+    }
+    /** What [c] shows from now on, each line playing it. */
+    fun today(c: Channel, nav: Nav) {
+        val now = store.platform.now()
+        val left = guide.shows[c.title.key].orEmpty().filter { it.end > now }.take(24)
+        nav.sheet = Sheet(tr("Today on {1}", c.title.name), null, left.map { p -> (clockText(p.start) + "  " + p.name + (p.episode?.let { "  ·  $it" } ?: "")) to { open(c, nav) } })
     }
 }
 
@@ -391,6 +451,8 @@ fun ChannelTile(c: Channel, size: Dp, modifier: Modifier = Modifier, pinned: Boo
             val centred = androidx.compose.ui.text.style.TextAlign.Center
             Txt(c.title.name, if (round) type.small.copy(textAlign = centred) else type.small, Modifier.fillMaxWidth())
             if (from != null) Txt(from, type.small.copy(color = Ink.mute.copy(alpha = .8f), fontWeight = FontWeight.Normal, fontSize = (type.small.fontSize.value - 1).sp, textAlign = if (round) centred else androidx.compose.ui.text.style.TextAlign.Start), Modifier.fillMaxWidth().padding(top = 1.dp))
+            // What is on now, where there is a guide.
+            TileNow(c, round)
         }
     }
 }
@@ -422,7 +484,8 @@ fun LiveRow(nav: Nav, edge: Dp, first: FocusRequester? = null) {
     val shown = arr.shown(row) { it.title.key }
     fun done() = arr.done()
     fun takeOff() { val k = moving ?: return; arr.without(k); live.arrange(arr.order, k) }
-    Column(Modifier.padding(bottom = 22.dp)) {
+    val minute = if (live.guide.any) rememberMinute() else 0L
+    CompositionLocalProvider(LocalMinute provides minute) { Column(Modifier.padding(bottom = 22.dp)) {
         Row(Modifier.fillMaxWidth().padding(start = edge, end = edge, bottom = 10.dp).height(36.dp), Arrangement.spacedBy(10.dp), Alignment.CenterVertically) {
             Icon(Icons.tv, 22.dp)
             // A group's row is called by its name.
@@ -452,7 +515,7 @@ fun LiveRow(nav: Nav, edge: Dp, first: FocusRequester? = null) {
                 }
             }
         } } }
-    }
+    } }
 }
 
 /**
@@ -478,7 +541,12 @@ fun LiveScreen(s: Screen.LiveChannels, nav: Nav) {
         value = withContext(Dispatchers.Default) { live.page(feed, group, query, own) }
     }
     val feeds = page?.feeds.orEmpty(); val groups = page?.groups.orEmpty(); val shown = page?.shown.orEmpty()
-    BoxWithConstraints(Modifier.fillMaxSize().ground()) {
+    // The guide: offered once there is one for some channel; read again as the page opens, should it be old.
+    val guided = live.guide.any
+    LaunchedEffect(Unit) { if (live.channels.isNotEmpty()) live.guide.load() }
+    val showGuide = guided && s.guide
+    val minute = if (guided) rememberMinute() else 0L
+    CompositionLocalProvider(LocalMinute provides minute) { BoxWithConstraints(Modifier.fillMaxSize().ground()) {
         // Beside each other where there is room for the list and four channels across.
         val split = wide && maxWidth >= 760.dp
         val edge = if (wide) 56.dp else 20.dp
@@ -491,8 +559,17 @@ fun LiveScreen(s: Screen.LiveChannels, nav: Nav) {
         val toListWay = if (Lang.rtl) androidx.compose.ui.focus.FocusDirection.Right else androidx.compose.ui.focus.FocusDirection.Left
         // Where the channels' side begins and ends: beside the list, a little in from it, for the rings of what is lit.
         val start = if (split) 8.dp else edge
-        @Composable fun Find(modifier: Modifier) =
+        @Composable fun FindOnly(modifier: Modifier) =
             Field(s.query, tr("Find a channel"), modifier.fillMaxWidth().focusRequester(first), ImeAction.Search, icon = Icons.search, onClear = { s.query.edit { replace(0, length, "") } }) {}
+        // Channels | Guide, where there is a guide: beside the search where there is room, else over it.
+        @Composable fun Choice(modifier: Modifier) = SlidingChoice(listOf(tr("TV channels"), tr("Guide")), if (showGuide) 1 else 0, modifier, height = 44.dp, ground = Ink.raised, fill = !wide) { s.guide = it == 1 }
+        @Composable fun Find(modifier: Modifier) {
+            if (!guided) FindOnly(modifier)
+            else if (wide) Row(modifier.fillMaxWidth(), Arrangement.spacedBy(14.dp), Alignment.CenterVertically) { Choice(Modifier); Box(Modifier.weight(1f)) { FindOnly(Modifier) } }
+            else Column(modifier.fillMaxWidth(), Arrangement.spacedBy(10.dp)) { Choice(Modifier.fillMaxWidth()); FindOnly(Modifier) }
+        }
+        // The guide of the channels shown: a grid where there is room, a list on a phone.
+        @Composable fun ColumnScope.Guide() { Box(Modifier.weight(1f).fillMaxWidth()) { if (wide) GuideGrid(shown, nav, start, edge) else GuideList(shown, nav, edge) } }
         // All, Favourites and the person's own groups (held: shown on Home, renamed, deleted), a new one; on a phone each playlist and source too.
         // A group can hold channels of any of them, so it is chosen here rather than among a playlist's groups.
         @Composable fun Groups() = Margins(start, edge) { val drag = rememberLazyListState(); LazyRow(Modifier.padding(top = 12.dp).mouseDrags(drag).focusGroup(), drag, PaddingValues(start = start, end = edge), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -547,7 +624,7 @@ fun LiveScreen(s: Screen.LiveChannels, nav: Nav) {
         else if (!split) Column(Modifier.fillMaxSize().clearOfTop().padding(top = 28.dp)) {
             Row(Modifier.padding(horizontal = edge), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) { Box(Modifier.weight(1f)) { PageName(tr("Live TV"), nav) }; LiveMark() }
             Find(Modifier.padding(start = edge, end = edge, top = 14.dp))
-            Groups(); Kinds(); Heading(); Channels()
+            Groups(); if (showGuide) Guide() else { Kinds(); Heading(); Channels() }
         }
         else Row(Modifier.fillMaxSize().clearOfTop().padding(top = 28.dp), Arrangement.spacedBy(20.dp)) {
             // Where they come from: a remote's Right goes back to the channels (where it was in them), as Left from their first column comes here.
@@ -566,8 +643,8 @@ fun LiveScreen(s: Screen.LiveChannels, nav: Nav) {
                         val lands = if (on || (key == null && own != null)) Modifier.focusRequester(chosen) else Modifier
                         if (key == null) FeedLine(tr("All channels"), page?.total, on, { FeedMark(Icons.tv, null) }, lands) { s.feed = null; s.group = null; s.own = null }
                         else {
-                            val source = store.liveSources.any { it.id == key }
-                            FeedLine(page?.names?.get(key) ?: live.nameOf(key), page?.counts?.get(key), on, { FeedMark(if (source) Icons.puzzle else Icons.musicNote, iptvCountry(key)?.let(::flagOf)) }, lands) { s.feed = key; s.group = null; s.own = null }
+                            val source = store.liveSources.any { it.id == key }; val server = live.servers.any { it.sourceId == key }
+                            FeedLine(page?.names?.get(key) ?: live.nameOf(key), page?.counts?.get(key), on, { FeedMark(if (server) Icons.server else if (source) Icons.puzzle else Icons.musicNote, iptvCountry(key)?.let(::flagOf)) }, lands) { s.feed = key; s.group = null; s.own = null }
                         }
                     } }
                 }
@@ -577,10 +654,10 @@ fun LiveScreen(s: Screen.LiveChannels, nav: Nav) {
             } }
             Column(Modifier.weight(1f).fillMaxHeight()) {
                 Find(Modifier.padding(start = start, end = edge, top = 4.dp))
-                Groups(); Kinds(); Heading(); Channels()
+                Groups(); if (showGuide) Guide() else { Kinds(); Heading(); Channels() }
             }
         }
-    }
+    } }
 }
 
 /** One of the places channels come from, in the list beside them: its mark, its name and how many it has; the one chosen in the accent. */

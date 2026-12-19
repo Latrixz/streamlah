@@ -131,6 +131,8 @@ fun SyncPage(nav: Nav) {
     var left by remember { mutableStateOf(0L) }
     val again = remember { FocusRequester() }; var pressed by remember { mutableStateOf(false) }
     val code = remember { TextFieldState() }; val their = remember { TextFieldState() }
+    // What syncs: Choose shows its parts, even with all of them on.
+    var choosing by remember { mutableStateOf(sync.state.off.isNotEmpty()) }
     var devices by remember { mutableStateOf(sync.knownDevices.orEmpty()) }
     // Not heard from the server yet, with none known from before: shapes where the devices will be.
     var heard by remember { mutableStateOf(sync.knownDevices != null) }
@@ -236,7 +238,7 @@ fun SyncPage(nav: Nav) {
                     Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) { digits(Modifier.weight(1f)); Button("", Icons.refresh, modifier = another, enabled = !working) { show() } }
                     time()
                     Txt(tr("On the new device, open Settings, then Sync, and type this code. It works once."), type.small, Modifier.padding(top = 4.dp), 5)
-                    if (qrOn) Row(Modifier.fillMaxWidth().padding(top = 6.dp), Arrangement.spacedBy(18.dp), Alignment.CenterVertically) { QrPicture(link, 128.dp); Txt(tr("Or scan this with the new phone's camera, with StreamLah installed on it."), type.small, Modifier.weight(1f), 5) }
+                    if (qrOn) Row(Modifier.fillMaxWidth().padding(top = 6.dp), Arrangement.spacedBy(18.dp), Alignment.CenterVertically) { QrPicture(link, 128.dp); Txt(tr("Or scan this with the new phone's camera, with Streamlah installed on it."), type.small, Modifier.weight(1f), 5) }
                     Box(Modifier.padding(top = 4.dp)) { Button(if (qrOn) tr("Hide the QR code") else tr("Show a QR code")) { qrOn = !qrOn } }
                 }
             }
@@ -254,6 +256,17 @@ fun SyncPage(nav: Nav) {
         } else {
             if (!wide) item { status(false) }
             if (adding) item(key = "add") { addCard() }
+            // What syncs: everything, or the parts chosen (this device's own choice). A part left out neither goes nor comes; back, newest wins.
+            head(tr("What syncs"))
+            val off = sync.state.off
+            item(key = "what") { SlidingChoice(listOf(tr("Everything"), tr("Choose")), if (choosing || off.isNotEmpty()) 1 else 0, Modifier.fillMaxWidth(), fill = true) { i -> if (i == 0) { choosing = false; sync.everything() } else choosing = true } }
+            if (choosing || off.isNotEmpty()) {
+                for (part in SyncPart.entries) item(key = "part-${part.name}", contentType = SettingRow) {
+                    val here = part !in off
+                    Pick(part.label, here, value = if (here) tr("On") else tr("Off"), note = tr(part.about), lead = { SettingIcon(part.icon, part.hue) }) { sync.setPart(part, !here) }
+                }
+                aside(tr("Profiles always sync, so every device knows who's watching. Turned back on, what's here is kept and joined with the others."), top = 6.dp)
+            }
             head(tr("Devices"))
             // Pressed: renamed (this one at once), or taken off the list. Last, a place for one more.
             val now = store.platform.now(); val cols = if (wide) 4 else 2
@@ -271,3 +284,6 @@ fun SyncPage(nav: Nav) {
         }
     } } } }
 }
+
+private val SyncPart.icon get() = when (this) { SyncPart.Settings -> Icons.options; SyncPart.Sources -> Icons.puzzle; SyncPart.Watching -> Icons.clock }
+private val SyncPart.hue get() = when (this) { SyncPart.Settings -> Hue.blue; SyncPart.Sources -> Hue.violet; SyncPart.Watching -> Hue.green }

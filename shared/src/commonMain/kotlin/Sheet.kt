@@ -123,7 +123,7 @@ fun BoxScope.SheetPanel(sheet: Sheet, nav: Nav, slide: Modifier) {
                 else Logo(l.url, l.name, 28.dp)
             }
             Txt(label, type.label.copy(fontWeight = if (set || mark != null) FontWeight.Bold else FontWeight.Medium, color = if (mark?.danger == true) Ink.chili else if (set) Ink.ivory else Ink.ivory.copy(alpha = .92f)), Modifier.weight(1f), 2)
-            sheet.aside?.invoke(i)?.let { Txt(it, type.small, maxLines = 2) }
+            sheet.aside?.invoke(i)?.let { Txt(it, sheet.asideHue?.invoke(i)?.let { h -> type.small.copy(color = h, fontWeight = FontWeight.Bold) } ?: type.small, maxLines = 2) }
             sheet.leads?.invoke(i)?.tag?.let { Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
                 Box(Modifier.size(6.dp).background(Ink.pandan, androidx.compose.foundation.shape.CircleShape)); Txt(it, type.small.copy(color = Ink.pandan, fontWeight = FontWeight.SemiBold), maxLines = 1)
             } }

@@ -1,5 +1,7 @@
 package com.streamlah
 
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import kotlinx.serialization.Serializable
@@ -14,22 +16,35 @@ enum class Media(val word: String, val short: String, val tint: Long) {
     Novels("Novels", "Novels", 0xFFFFB84D), Audiobooks("Audiobooks", "Audiobooks", 0xFF5AA9FF), Music("Music", "Music", 0xFFC7F24A);
     val label get() = tr(word)
     val shortLabel get() = tr(short)
-    val color get() = Color(tint)
+    /** Its colour: the person's own for it ([Prefs.mediaTints]) where they chose one. */
+    val color get() = Color(MediaTints.own[name] ?: tint)
     val icon: ImageVector get() = when (this) { Films -> Icons.film; Shorts -> Icons.phone; Anime -> Icons.sparkle; Manga -> Icons.book; Novels -> Icons.paper; Audiobooks -> BookIcons.headphones; Music -> MusicIcons.note }
     /** What Explore shows for it; null where Explore has nothing of its own yet. */
     val exploring get() = when (this) { Films -> Exploring.Films; Shorts -> Exploring.Shorts; Anime -> Exploring.Anime; Manga -> Exploring.Manga; Novels -> Exploring.Novels; Audiobooks, Music -> null }
     companion object { fun of(name: String) = entries.firstOrNull { it.name == name } }
 }
 
+/** The colours a person chose for the categories ([Prefs.mediaTints]), as [Ink.use] last read them: every [Media.color] reads them. */
+object MediaTints { var own by androidx.compose.runtime.mutableStateOf<Map<String, Long>>(emptyMap()) }
+
+/**
+ * What a category's colour can be: each category's own and green, indigo and ivory, in the rainbow's order, each clearly unlike the rest
+ * (a light blue, salmon, mint and gold were too near Audiobooks', Movies', Shorts' and Novels'; one chosen before stays, [MediaColours]).
+ */
+val mediaHues: List<Long> = listOf(Media.Films.tint, Media.Novels.tint, Media.Music.tint, 0xFF3DDC84, Media.Shorts.tint, Media.Audiobooks.tint, 0xFF7B7CFF, Media.Anime.tint, Media.Manga.tint, 0xFFF5F1E8)
+
 /** CloudStream's kinds that are anime. */
 private val animeTypes = setOf("Anime", "AnimeMovie", "OVA")
 
 /** Where a source can go at all: a video's source among the videos, a manga's or a novel's where it is read. */
 fun Source.mediaCan(): Set<Media> = when {
+    hostNovel -> setOf(Media.Novels)
     manga != null && !anime -> setOf(Media.Manga)
     myo && MangaParts.KIND in types -> setOf(Media.Manga)
     myo && NovelParts.KIND in types -> setOf(Media.Novels)
     novel -> setOf(Media.Novels)
+    // An extension of music (SimpMusic) is Music's, played in its player, or among the videos where the person puts it.
+    music -> setOf(Media.Films, Media.Shorts, Media.Anime, Media.Audiobooks, Media.Music)
     else -> setOf(Media.Films, Media.Shorts, Media.Anime, Media.Audiobooks)
 }
 
@@ -46,12 +61,16 @@ val Source.audiobooks get() = manga == null && !novel && !anime && !myo && (book
 fun Source.mediaDefault(): Set<Media> {
     val can = mediaCan()
     if (can.size == 1) return can
+    if (music) return setOf(Media.Music)
     if (audiobooks) return setOf(Media.Audiobooks)
     if (shorts) return setOf(Media.Shorts)
     if (anime) return setOf(Media.Anime)
     val a = types.any { it in animeTypes }; val f = types.isEmpty() || types.any { it !in animeTypes }
     return buildSet { if (f) add(Media.Films); if (a) add(Media.Anime) }
 }
+
+/** [s] is Music's alone: none of its titles are among the videos. */
+fun Prefs.musicOnly(s: Source) = mediaOf(s) == setOf(Media.Music)
 
 /** Where [s] shows: the person's choice ([Prefs.placed]) where they made one, else its own. */
 fun Prefs.mediaOf(s: Source): Set<Media> = placed[s.id]?.mapNotNull(Media::of)?.toSet()?.intersect(s.mediaCan()) ?: s.mediaDefault()

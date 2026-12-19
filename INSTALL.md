@@ -1,7 +1,7 @@
-# Installing and updating StreamLah
+# Installing and updating Streamlah
 
 Every file is on the [latest release](https://github.com/Latrixz/streamlah/releases/latest).
-Once StreamLah is installed, it tells you when a new version is out and updates itself on Android, Android TV, Mac, Windows and Linux.
+Once Streamlah is installed, it tells you when a new version is out and updates itself on Android, Android TV, Mac, Windows and Linux.
 
 | Your device | File |
 |---|---|
@@ -16,7 +16,7 @@ Once StreamLah is installed, it tells you when a new version is out and updates 
 
 Short links that always lead to the newest file: `streamlah-assistant.airroom.workers.dev/android`, `/tv`, `/mac`, `/windows`, `/linux`, `/iphone`.
 
-**Checking a download.** Each release has `SHA256SUMS.txt`: a file's SHA-256 should match its line there. The Android APKs are built by GitHub from this repository's source (`.github/workflows/android.yml`), from version 1.0.1 on, and GitHub attests to it: with the [GitHub CLI](https://cli.github.com), `gh attestation verify streamlah-android-arm64-v8a-<version>.apk -R Latrixz/streamlah` says which commit and workflow run built it. (They are signed with StreamLah's key, which stays secret, as every Android app's does.)
+**Checking a download.** Each release has `SHA256SUMS.txt`: a file's SHA-256 should match its line there. The Android APKs are built by GitHub from this repository's source (`.github/workflows/android.yml`), from version 1.0.1 on, and GitHub attests to it: with the [GitHub CLI](https://cli.github.com), `gh attestation verify streamlah-android-arm64-v8a-<version>.apk -R Latrixz/streamlah` says which commit and workflow run built it. (They are signed with Streamlah's key, which stays secret, as every Android app's does.)
 
 ---
 
@@ -25,12 +25,12 @@ Short links that always lead to the newest file: `streamlah-assistant.airroom.wo
 **Install**
 1. Download the arm64 `.apk` on the phone (or open the short link `…/android`).
 2. Open it. If Android says installing from this app isn't allowed, tap **Settings**, turn on **Allow from this source**, go back, and tap **Install**.
-3. Open StreamLah.
+3. Open Streamlah.
 
 **Update**
-StreamLah offers new versions by itself. Tap **Update now**, then **Update** when Android asks.
-The first time, Android asks you to allow installs from StreamLah: turn on **Allow from this source**, go back, and tap **Update now** once more (Settings → Version).
-After updating, Android shows "StreamLah updated. Tap to open".
+Streamlah offers new versions by itself. Tap **Update now**, then **Update** when Android asks.
+The first time, Android asks you to allow installs from Streamlah: turn on **Allow from this source**, go back, and tap **Update now** once more (Settings → Version).
+After updating, Android shows "Streamlah updated. Tap to open".
 
 ## Android TV or TV box
 
@@ -43,28 +43,28 @@ Android TV asks once to allow installs from the app you used (Downloader, a file
 Use the 32-bit file (`armeabi-v7a`): it works on every TV. The 64-bit one only installs on 64-bit boxes.
 
 **Update**
-Same as a phone: StreamLah offers it, you press **Update now** and then **Update**. The first time, allow installs from StreamLah when the TV asks, then press **Update now** again in Settings → Version.
+Same as a phone: Streamlah offers it, you press **Update now** and then **Update**. The first time, allow installs from Streamlah when the TV asks, then press **Update now** again in Settings → Version.
 
 ## Mac
 
 **Install**
-1. Open the `.dmg` and drag **StreamLah** onto **Applications**.
+1. Open the `.dmg` and drag **Streamlah** onto **Applications**.
 2. The first time, macOS says it can't check the app (it isn't from the App Store). Open **System Settings → Privacy & Security**, scroll down, and press **Open Anyway**. Or, in Terminal: `xattr -cr /Applications/StreamLah.app`
-3. Open StreamLah.
+3. Open Streamlah.
 
 **Update**
-StreamLah offers new versions by itself. Press **Update now**: it downloads, closes, puts the new version in place and opens again.
-Keep StreamLah in **Applications** (not inside the `.dmg`) so it can update.
+Streamlah offers new versions by itself. Press **Update now**: it downloads, closes, puts the new version in place and opens again.
+Keep Streamlah in **Applications** (not inside the `.dmg`) so it can update.
 
 ## Windows
 
 **Install**
-1. Unzip the `.zip` into a folder of your own, for example **Documents\StreamLah**. Not Program Files: StreamLah can't update itself there.
+1. Unzip the `.zip` into a folder of your own, for example **Documents\StreamLah**. Not Program Files: Streamlah can't update itself there.
 2. Open **StreamLah.exe**. If Windows shows "Windows protected your PC", press **More info → Run anyway**.
 3. For a shortcut, right-click StreamLah.exe → **Show more options → Pin to Start** (or **Send to → Desktop**).
 
 **Update**
-StreamLah offers new versions by itself. Press **Update now**: it downloads, closes, puts the new version in its folder and opens again.
+Streamlah offers new versions by itself. Press **Update now**: it downloads, closes, puts the new version in its folder and opens again.
 
 ## Linux
 
@@ -73,20 +73,20 @@ Works on Ubuntu 22.04 or newer, Linux Mint 21 or newer, Debian 12, Fedora, Arch,
 **Install**
 1. Download the `.AppImage`: `x64` for almost every PC and laptop, `arm64` only for ARM computers. Keep it in a folder of your own, for example `~/Applications`.
 2. Allow it to run: right-click it → **Properties → Permissions → Allow executing file as program**. Or in a terminal: `chmod +x streamlah-linux-*.AppImage`
-3. Open it. StreamLah adds itself to your apps menu, so you can start it from there next time.
+3. Open it. Streamlah adds itself to your apps menu, so you can start it from there next time.
 
 If it doesn't open, your system may lack FUSE, which AppImages use: `sudo apt install fuse3` (Ubuntu, Mint, Debian) or `sudo dnf install fuse3` (Fedora).
 
 **Update**
-StreamLah offers new versions by itself. Press **Update now**: it downloads, puts the new version in place of the old file and opens again.
+Streamlah offers new versions by itself. Press **Update now**: it downloads, puts the new version in place of the old file and opens again.
 
 **Or as a Flatpak**
 If you prefer Flatpak (Fedora, Linux Mint and many others have it already; on Ubuntu: `sudo apt install flatpak`):
 1. Download the `.flatpak`: `x64` for almost every PC, `arm64` for ARM computers.
-2. Install it with your software centre (open the file), or in a terminal: `flatpak install --user streamlah-linux-*.flatpak`. The first time, Flatpak also brings the Freedesktop runtime StreamLah runs on.
-3. Open StreamLah from your apps menu, or `flatpak run com.streamlah.app`.
+2. Install it with your software centre (open the file), or in a terminal: `flatpak install --user streamlah-linux-*.flatpak`. The first time, Flatpak also brings the Freedesktop runtime Streamlah runs on.
+3. Open Streamlah from your apps menu, or `flatpak run com.streamlah.app`.
 
-To update, install the new `.flatpak` the same way: your library, settings and extensions stay. StreamLah tells you when there is one; it can't replace itself inside Flatpak's sandbox. It may save downloads only to your Downloads folder.
+To update, install the new `.flatpak` the same way: your library, settings and extensions stay. Streamlah tells you when there is one; it can't replace itself inside Flatpak's sandbox. It may save downloads only to your Downloads folder.
 
 **Not yet on Linux**: signing in to AniList and MyAnimeList, and the few sources that need a web page opened (for example a site's "I'm not a robot" check). Trakt and Simkl work.
 
@@ -101,8 +101,8 @@ An iPhone only installs apps from the App Store, unless you sideload them yourse
 4. With a free Apple ID, apps stop opening after 7 days: open Sideloadly again with the iPhone connected to refresh it (AltStore does this by itself).
 
 **Update**
-An iPhone can't update StreamLah by itself. When StreamLah says a new version is out, press **Open the download page**, download the new `.ipa`, and install it the same way. Your profiles, list and history stay.
+An iPhone can't update Streamlah by itself. When Streamlah says a new version is out, press **Open the download page**, download the new `.ipa`, and install it the same way. Your profiles, list and history stay.
 
 ---
 
-**Help**: the StreamLah group on Telegram, [t.me/streamlah](https://t.me/streamlah) (send `/install` to the StreamLah Assistant there), or [Discord](https://discord.gg/8nm4Y8nuhu).
+**Help**: the Streamlah group on Telegram, [t.me/streamlah](https://t.me/streamlah) (send `/install` to the Streamlah Assistant there), or [Discord](https://discord.gg/8nm4Y8nuhu).

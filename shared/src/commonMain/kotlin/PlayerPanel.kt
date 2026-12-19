@@ -1,5 +1,13 @@
 package com.streamlah
 
+import androidx.compose.foundation.gestures.draggable
+import androidx.compose.foundation.gestures.rememberDraggableState
+import androidx.compose.foundation.gestures.Orientation
+import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.animation.core.tween
+import kotlin.math.roundToInt
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.focusGroup
@@ -74,6 +82,7 @@ fun PlayerPanel(
     sourceOf: (Stream) -> String = { s.title.source }, failed: Set<Int> = emptySet(), slow: Set<Int> = emptySet(), want: Int? = null, dubs: List<Episode> = emptyList(),
     /** What timing by speech has done. */ timing: TimingState = TimingState.Idle,
     /** The Nuvio list a scraper is from, by its name ([Store.scraperList]); null for any other source. */ listOf: ((String) -> String?)? = null,
+    /** Pulled down off the screen on a phone, as a drawer: it closes. */ onClose: () -> Unit = {},
 ) {
     val store = LocalStore.current; val prefs = store.prefs
     // The source whose streams are shown under it: the one playing until another is opened.
@@ -124,12 +133,44 @@ fun PlayerPanel(
         }
         PanelArrows.take = take; onDispose { if (PanelArrows.take === take) PanelArrows.take = null }
     }
+    // On a phone, a drawer (Discord: More couldn't be hidden): its handle and tabs, or its list once at its top, pulled down take it down with the finger;
+    // let go a third of the way down, or flicked, it closes, else it goes back up. Wide, beside the video, it stays as it is.
+    var pulled by remember { mutableFloatStateOf(0f) }
+    var tallPx by remember { mutableIntStateOf(0) }
+    val drawer = rememberCoroutineScope()
+    fun settle(v: Float) {
+        if (pulled <= 0f) return
+        val shut = v > 900f || pulled > tallPx / 3f
+        drawer.launch { androidx.compose.animation.core.animate(pulled, if (shut) tallPx.toFloat() else 0f, v, tween(if (shut) 160 else 220)) { x, _ -> pulled = x }; if (shut) onClose() }
+    }
+    val pulls = rememberDraggableState { d -> pulled = (pulled + d).coerceIn(0f, tallPx.toFloat()) }
+    val pullsList = remember { object : androidx.compose.ui.input.nestedscroll.NestedScrollConnection {
+        // Pulled down and then up again: the sheet goes back up before the list moves.
+        override fun onPreScroll(available: Offset, source: androidx.compose.ui.input.nestedscroll.NestedScrollSource): Offset {
+            if (available.y >= 0 || pulled <= 0f) return Offset.Zero
+            val by = maxOf(available.y, -pulled); pulled += by; return Offset(0f, by)
+        }
+        // Down at the list's top: what it couldn't scroll takes the sheet down (a finger's, not a fling's).
+        override fun onPostScroll(consumed: Offset, available: Offset, source: androidx.compose.ui.input.nestedscroll.NestedScrollSource): Offset {
+            if (available.y <= 0 || source != androidx.compose.ui.input.nestedscroll.NestedScrollSource.UserInput) return Offset.Zero
+            pulled = minOf(tallPx.toFloat(), pulled + available.y); return Offset(0f, available.y)
+        }
+        override suspend fun onPreFling(available: androidx.compose.ui.unit.Velocity): androidx.compose.ui.unit.Velocity {
+            if (pulled <= 0f) return androidx.compose.ui.unit.Velocity.Zero
+            settle(available.y); return available
+        }
+    } }
     Column(
         // Wide, it fills the window's right from its top to its bottom, as the owner asked, rounded on its left only.
-        modifier.background(Ink.base, shape)
-            .pointerInput(Unit) { detectTapGestures { } }.then(if (wide) Modifier.clearOfTop().padding(top = 20.dp) else Modifier.padding(top = 18.dp)).onFocusChanged { holds = it.hasFocus }.keepsFocus(),
+        modifier.then(if (wide) Modifier else Modifier.offset { IntOffset(0, pulled.roundToInt()) }.onSizeChanged { tallPx = it.height }.nestedScroll(pullsList)).background(Ink.base, shape)
+            .pointerInput(Unit) { detectTapGestures { } }.then(if (wide) Modifier.clearOfTop().padding(top = 20.dp) else Modifier).onFocusChanged { holds = it.hasFocus }.keepsFocus(),
     ) {
-        Tabs(tabs, tab, head) { t -> finding = false; subPage = null; marking = false; info = false; effects = false; onTab(t) }
+        if (wide) Tabs(tabs, tab, head) { t -> finding = false; subPage = null; marking = false; info = false; effects = false; onTab(t) }
+        else Column(Modifier.fillMaxWidth().draggable(pulls, Orientation.Vertical, onDragStopped = { v -> settle(v) })) {
+            // Its handle, in the room above its tabs.
+            Box(Modifier.fillMaxWidth().height(18.dp), Alignment.Center) { Box(Modifier.size(36.dp, 4.dp).background(Ink.line, RoundedCornerShape(2.dp))) }
+            Tabs(tabs, tab, head) { t -> finding = false; subPage = null; marking = false; info = false; effects = false; onTab(t) }
+        }
         Box(Modifier.weight(1f).fillMaxWidth()) {
             when (tab) {
                 Panel.Subtitles -> {
@@ -221,7 +262,13 @@ fun PlayerPanel(
                 Panel.Episodes -> Episodes(s, act)
                 Panel.More -> if (marking) MarkSkip(s, player, film, act) { marking = false } else if (info) StreamInfo(s, player, streams?.links?.getOrNull(pick), software) { info = false } else if (effects) Effects { effects = false } else Rows {
                     // How it plays.
-                    line { Few(tr("Speed"), (listOf(.5f, .75f, 1f, 1.25f, 1.5f, 2f) + player.speed).distinct().sorted(), player.speed, ::speedLabel, { v -> if (v == 1f) tr("Normal") else "${v.toString().removeSuffix(".0")}x" }, tile(Icons.speed, Hue.blue)) { store.chooseSpeed(player, it) } }
+                    // Every speed Settings has (1.75x, 2.5x…, Dusht asked), as a dial with a track to drag: ten side by side don't fit, nor a row to scroll on a computer.
+                    line {
+                        val all = (startSpeeds + player.speed).distinct().sorted(); val at = all.indexOf(player.speed)
+                        Dial(tr("Speed"), if (player.speed == 1f) tr("Normal") else speedLabel(player.speed), lead = tile(Icons.speed, Hue.blue),
+                            less = { if (at > 0) store.chooseSpeed(player, all[at - 1]) }, at = at.toFloat() / all.lastIndex,
+                            slide = { f -> all[kotlin.math.round(f * all.lastIndex).toInt().coerceIn(0, all.lastIndex)].let { v -> if (v != player.speed) store.chooseSpeed(player, v) } }) { if (at < all.lastIndex) store.chooseSpeed(player, all[at + 1]) }
+                    }
                     line { Few(tr("Picture"), Fit.entries, prefs.fit, { it.label }, lead = tile(Icons.fit, Hue.slate)) { f -> store.setPrefs { it.copy(fit = f) } } }
                     // Larger by steps, about the middle; two fingers or the wheel with Ctrl choose any size and move it about.
                     val zoomed = act.zoom()
@@ -229,6 +276,16 @@ fun PlayerPanel(
                     val upscaling = store.platform.upscales && prefs.upscale != Upscale.Off
                     line { Pick(tr("Video effects"), !prefs.effects.none || upscaling, value = prefs.effects.let { e -> if (e.none) (if (upscaling) tr("Anime upscaling") else tr("None")) else if (e.look != VideoLook.None) e.look.label else tr("Adjusted") }, icon = Icons.forward, lead = tile(Icons.palette, Hue.pink)) { effects = true } }
                     line { Pick(tr("Software decoding"), software, value = if (software) tr("On") else tr("Off"), lead = tile(Icons.sparkle, Hue.teal), onClick = act.onSoftware) }
+                    // Android's two (ExoPlayer, mpv): what plays goes on in the other from where it is. Not while it plays on a TV.
+                    val two = store.platform.secondPlayer; val here = (player as? CastAware)?.takeIf { it.remote == null }?.local ?: player.takeIf { it !is CastAware }
+                    if (two != null && here != null) line {
+                        val on = two.plays(here)
+                        Few(tr("Built-in player"), listOf(false, true), on, { if (it) two.name else two.firstName }, lead = tile(Icons.play, Hue.violet)) { x ->
+                            if (x == on) return@Few
+                            fun go() { if (!two.swap(here)) store.notice = tr("mpv couldn't start on this device") }
+                            if (!x || two.here) go() else { store.notice = tr("Downloading mpv… {1}%", 0); two.download { e -> if (e == null) go() else store.notice = e } }
+                        }
+                    }
                     // Skipping, and what comes next.
                     item(key = "gap skips") { Spacer(Modifier.height(0.dp)) }
                     line { Pick(tr("Offer to skip intro and credits"), prefs.skips, value = if (prefs.skips) tr("On") else tr("Off"), lead = tile(Icons.next, Hue.green)) { store.setPrefs { it.copy(skips = !it.skips) } } }
@@ -774,7 +831,7 @@ private fun StreamInfo(s: Screen.Play, player: Player, stream: Stream?, software
         // Kept in view at the foot, wherever the facts are scrolled to.
         Column(Modifier.fillMaxWidth().background(Ink.base).padding(start = 16.dp, end = 16.dp, top = 10.dp, bottom = 14.dp), horizontalAlignment = Alignment.CenterHorizontally) {
             Button(tr("Copy report"), Icons.copy, Look.Primary, Modifier.fillMaxWidth()) {
-                copied = store.platform.copy(sections.joinToString("\n\n", "StreamLah ${store.platform.version}\n\n") { (name, lines) -> name + "\n" + lines.joinToString("\n") { (k, v) -> "$k: $v" } })
+                copied = store.platform.copy(sections.joinToString("\n\n", "Streamlah ${store.platform.version}\n\n") { (name, lines) -> name + "\n" + lines.joinToString("\n") { (k, v) -> "$k: $v" } })
             }
             Txt(if (copied == true) tr("Copied") else if (copied == false) tr("Nothing here can copy") else tr("All of the above as text, to paste into a message. No link is in it"), LocalType.current.small.copy(textAlign = TextAlign.Center), Modifier.padding(top = 8.dp), 2)
         }
@@ -850,23 +907,38 @@ private fun Episodes(s: Screen.Play, act: PanelActions) {
     var page by remember(pages) { mutableIntStateOf(pages.indexOfFirst { index in it }.coerceAtLeast(0)) }
     // The page turned to: its pictures too (anime's are found a page at a time).
     LaunchedEffect(pages, page) { store.findLooks(s.title, store.known(s.title), s.episodes, pages[page].map { s.episodes[it] }) }
+    // Their scores and what each is about, as the title's page has them; a list without pictures shows them too.
+    val marks = store.marks(s.title)
+    val told = looks != null || s.episodes.any { store.episodeScore(s.title, it) != null || store.episodePlot(s.title, it) != null || episodeKind(s.title, it) != null }
     val state = rememberLazyListState()
     // Opens at the episode that plays.
     LaunchedEffect(page) { state.scrollToItem((pages[page].indexOf(index) - 1).coerceAtLeast(0)) }
     Column {
         if (pages.size > 1) Margins(16.dp, 16.dp) { val drag = rememberLazyListState(page); LazyRow(Modifier.mouseDrags(drag).padding(top = 10.dp).focusGroup(), drag, PaddingValues(horizontal = 16.dp, vertical = 6.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            items(pages.size) { i -> Chip(label(i), i == page) { page = i } }
+            items(pages.size) { i -> Chip(label(i), i == page, tail = if (seasons == null) null else store.averageScore(s.title, pages[i].map { s.episodes[it] })?.let { shownScore(it) to scoreInk(it) }) { page = i } }
         } }
         Margins(16.dp, 32.dp) { LazyColumn(Modifier.weight(1f).padding(top = 4.dp).scrollBar(state), state, PaddingValues(16.dp, 8.dp, 16.dp, 24.dp)) { grouped {
             lines(pages[page], { it }) { i -> val e = s.episodes[i]
-                if (looks == null) Pick(e.full(), i == index) { act.onEpisode(i) }
+                if (!told) Pick(e.full(), i == index) { act.onEpisode(i) }
                 else { val end = LocalEnd.current; Row(Modifier.fillMaxWidth().pressable(14.dp, inside = end?.ring) { act.onEpisode(i) }.background(if (i == index) Ink.line else Ink.raised, end?.shape ?: RoundedCornerShape(14.dp)).padding(10.dp), Arrangement.spacedBy(14.dp), Alignment.CenterVertically) {
-                    val look = looks.of(e)
-                    EpisodePicture(s.title, look, 112.dp, stand)
-                    // Its number above its own name; alone where it has none, as its name has it ("Episode 29.1").
+                    val look = looks?.of(e)
+                    if (looks != null) EpisodePicture(s.title, look, 112.dp, stand)
+                    val score = store.episodeScore(s.title, e)
+                    // Not seen yet, where spoilers are hidden: what it is about blurred.
+                    val hidden = store.prefs.spoilers && i != index && (marks[e.id] ?: 0f) < 1f
+                    // Its number above its own name, its score beside the number; alone where it has none, as its name has it ("Episode 29.1").
                     Column(Modifier.weight(1f), Arrangement.spacedBy(3.dp)) {
-                        if (lookTitle(s.title, e, look) != null) shownNumber(e)?.let { n -> Txt(if (e.season != null && e.season > 0) "S${e.season} E$n" else "E$n", LocalType.current.small.copy(color = if (i == index) Ink.pandan else Ink.mute)) }
-                        Txt(lookName(s.title, e, look), LocalType.current.label.copy(color = if (i == index) Ink.pandan else Ink.ivory), maxLines = 2)
+                        val named = lookTitle(s.title, e, look) != null
+                        if (named) Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                            shownNumber(e)?.let { n -> Txt(if (e.season != null && e.season > 0) "S${e.season} E$n" else "E$n", LocalType.current.small.copy(color = if (i == index) Ink.pandan else Ink.mute), Modifier.weight(1f, fill = false)) }
+                            score?.let { EpisodeScoreTag(it) }
+                            episodeKind(s.title, e)?.let { EpisodeKindPill(it) }
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Txt(lookName(s.title, e, look), LocalType.current.label.copy(color = if (i == index) Ink.pandan else Ink.ivory), Modifier.weight(1f, fill = false), maxLines = 2)
+                            if (!named) { score?.let { EpisodeScoreTag(it) }; episodeKind(s.title, e)?.let { EpisodeKindPill(it) } }
+                        }
+                        store.episodePlot(s.title, e)?.let { EpisodePlot(it, hidden, 2) }
                     }
                     if (i == index) Icon(Icons.check, 18.dp, Ink.pandan)
                 } }
@@ -994,21 +1066,28 @@ private fun <T> Few(name: String, all: List<T>, now: T, short: (T) -> String, lo
 @Composable
 fun ColourLine(name: String, rgb: Int, set: (Int) -> Unit) {
     val type = LocalType.current; val end = LocalEnd.current
-    val (hue, shade) = SubHue.of(rgb)
+    // Black and white are every hue's: the hue stays the one it was taken from, so its row of shades stays there to go back along.
+    var was by remember { mutableStateOf<SubHue?>(null) }
+    val (hue, shade) = SubHue.of(rgb, was)
+    SideEffect { was = hue }
     val rtl = androidx.compose.ui.platform.LocalLayoutDirection.current == androidx.compose.ui.unit.LayoutDirection.Rtl
     val pick by rememberUpdatedState(set)
     @Composable
     fun row(all: List<Int>, at: Int, gap: androidx.compose.ui.unit.Dp) {
         val here by rememberUpdatedState(at); val list by rememberUpdatedState(all)
+        // On one line where they can be: smaller on a phone (eleven shades, twelve hues), never less than a finger can take.
+        BoxWithConstraints(Modifier.fillMaxWidth()) {
+        val size = ((maxWidth - 16.dp - gap * (all.size - 1)) / all.size).coerceIn(20.dp, 28.dp)
         FlowRow(Modifier.padding(top = 8.dp).onPreviewKeyEvent { e ->
             if (e.key != Key.DirectionLeft && e.key != Key.DirectionRight) false
             else { if (e.type == KeyEventType.KeyDown) { val by = if ((e.key == Key.DirectionLeft) != rtl) -1 else 1; val to = (here + by).coerceIn(0, list.lastIndex); if (to != here) pick(list[to]) }; true }
         }.pressable(12.dp) { pick(list[(here + 1) % list.size]) }.padding(4.dp), Arrangement.spacedBy(gap), Arrangement.spacedBy(8.dp)) {
             all.forEachIndexed { i, c ->
                 val on = i == at
-                Box(Modifier.size(28.dp).then(if (on) Modifier.border(2.dp, Ink.pandan, CircleShape) else Modifier).padding(if (on) 4.dp else 2.dp)
+                Box(Modifier.size(size).then(if (on) Modifier.border(2.dp, Ink.pandan, CircleShape) else Modifier).padding(if (on) 4.dp else 2.dp)
                     .background(Color(solidOf(c, 100)), CircleShape).border(1.dp, Ink.ivory.copy(alpha = .25f), CircleShape).clip(CircleShape).pointerInput(c) { detectTapGestures { pick(c) } })
             }
+        }
         }
     }
     Column((if (end != null) Modifier.foundHere(name) else Modifier).fillMaxWidth().background(Ink.raised, end?.shape ?: RoundedCornerShape(14.dp)).padding(start = 12.dp, end = 10.dp, top = 12.dp, bottom = 10.dp)) {
@@ -1017,8 +1096,8 @@ fun ColourLine(name: String, rgb: Int, set: (Int) -> Unit) {
             Txt(hue.label(rgb), type.small.copy(fontSize = 13.sp, fontWeight = FontWeight.Normal))
         }
         // A hue keeps the shade it was at (how light), so stepping along the hues stays as light.
-        row(SubHue.entries.map { it.shades[if (it == hue) shade else shade.coerceIn(1, 5)] }, hue.ordinal, 6.dp)
-        row(hue.shades, shade, 10.dp)
+        row(SubHue.entries.map { it.shades[if (it == hue) shade else shade.coerceIn(1, it.shades.lastIndex - 1)] }, hue.ordinal, 4.dp)
+        row(hue.shades, shade, 5.dp)
     }
 }
 

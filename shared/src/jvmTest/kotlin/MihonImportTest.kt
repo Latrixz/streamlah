@@ -10,6 +10,8 @@ import kotlin.test.*
 
 /** A Mihon backup (.tachibk), written here as Mihon writes it: gzipped protobuf, its numbers as Mihon's `Backup`. */
 class MihonImportTest {
+    /** The library less what is kept from sources that aren't here (MangaDex's Solo Leveling). */
+    private val Saved.withSource get() = library.filter { goneMihonId(it.source) == null }
     /** A protobuf message, field by field. */
     private class Msg {
         val out = ByteArrayOutputStream()
@@ -90,10 +92,23 @@ class MihonImportTest {
         override suspend fun download(url: String, name: String) = "p"
         override val reads = true
         override val readsJars = false
+        /** Offline: no list is Aidoku's. */
+        override suspend fun follow(url: String): Pair<String, String> = throw java.io.IOException("offline")
+        /** Lists of manga extensions by their address (an index.pb): its name and its extensions' names. */
+        val lists = HashMap<String, Pair<String, List<String>>>()
+        val asked = ArrayList<String>()
         override suspend fun manga(request: String): String {
             val o = Json.parseToJsonElement(request).jsonObject
             if (o["method"]!!.jsonPrimitive.content == "details") hold?.await()
             val result: JsonElement = when (o["method"]!!.jsonPrimitive.content) {
+                "index" -> {
+                    val url = o["params"]?.jsonObject?.get("url")?.jsonPrimitive?.content ?: o["url"]?.jsonPrimitive?.content ?: ""
+                    asked += url
+                    val (name, exts) = lists[url] ?: return buildJsonObject { put("error", "HTTP 404") }.toString()
+                    buildJsonObject { put("name", name); putJsonArray("extensions") { for (e in exts) addJsonObject {
+                        put("package", "eu.kanade.tachiyomi.extension.en." + e.lowercase().filter { it.isLetterOrDigit() }); put("name", "Tachiyomi: $e"); put("apk", "$e.apk"); put("version", 1); put("lang", "en")
+                    } } }
+                }
                 "load" -> buildJsonObject { putJsonArray("sources") { addJsonObject { put("id", "9"); put("name", "Asura Scans"); put("lang", "en") } } }
                 "details" -> buildJsonObject {
                     putJsonObject("manga") { put("title", "Damn Reincarnation"); put("status", 1) }
@@ -113,12 +128,12 @@ class MihonImportTest {
         val plan = Store.MihonPlan(parseMihonBackup(gzip(backup))!!, emptyList(), 0)
         val said = store.importMihon(plan)
         val s = store.saved
-        // In the library: the one whose source is here; the other is said to be missing.
-        assertEquals(listOf("Damn Reincarnation"), s.library.map { it.name })
-        val t = s.library[0]
+        // In the library: the one whose source is here, and the other kept under its source's Mihon id (below), which is said to be missing.
+        assertEquals(listOf("Damn Reincarnation"), s.withSource.map { it.name })
+        val t = s.withSource[0]
         assertEquals("asura/Asura Scans", t.source); assertEquals("/series/damn", t.url); assertEquals(MangaParts.KIND, t.type)
         assertEquals(setOf("Reading", "Later"), s.collections.map { it.name }.toSet())
-        assertTrue(s.collections.all { c -> c.items.map { it.key } == listOf(t.key) })
+        assertTrue(s.collections.all { c -> c.items.map { it.key }.filter { goneMihonId(it) == null } == listOf(t.key) })
         // Chapters 1, 2 and 2.5 read (2.5 by its place on the page); 3 is where reading goes on, at its 7th page.
         val marks = s.marks[t.key].orEmpty()
         assertEquals(3, marks.values.count { it == 1f }); assertEquals(1f, marks["1:2"])
@@ -126,6 +141,13 @@ class MihonImportTest {
         assertEquals(3, p.number); assertEquals(7L, p.positionMs); assertEquals(5000L, p.at)
         assertEquals(1f, s.marks["asura/Asura Scans|/series/old"]?.get("1:1"))
         assertTrue("MangaDex" in said, said)
+        // Discord: a title whose extension is long gone is kept all the same, under its source's Mihon id and name, in its
+        // category too; it opens at a source of that id installed later (here Asura's 9, as one would be).
+        val solo = s.library.single { it.name == "Solo Leveling" }
+        assertEquals("mihon:77/MangaDex", solo.source); assertEquals(MangaParts.KIND, solo.type); assertEquals("77", goneMihonId(solo.source))
+        assertNull(store.source(solo.source))
+        assertTrue(s.collections.single { it.name == "Reading" }.items.any { it.key == solo.key })
+        assertEquals("asura/Asura Scans", store.source(goneMihonSource("9", "Asura Scans"))?.id)
         // Again: nothing new.
         assertTrue("already" in store.importMihon(plan))
         assertEquals(2, store.saved.collections.size)
@@ -141,7 +163,7 @@ class MihonImportTest {
         store.start().join()
         store.toggleInstall(PluginInfo("asura", "Asura", "a.apk", tvTypes = listOf("Manga")), Repo("k", "K", manga = true)).join()
         store.importMihon(Store.MihonPlan(parseMihonBackup(gzip(backup))!!, emptyList(), 0))
-        val t = store.saved.library.single()
+        val t = store.saved.withSource.single()
         store.updateLibrary(byHand = true)
         assertTrue(store.chapterLog.news.isEmpty()); assertEquals(1, store.unread(t)); assertEquals("No new chapters", store.notice)
         assertTrue(store.chapterLog.at > 0)
@@ -165,7 +187,7 @@ class MihonImportTest {
         store.toggleInstall(PluginInfo("asura", "Asura", "a.apk", tvTypes = listOf("Manga")), Repo("k", "K", manga = true)).join()
         fake.chapters = listOf("/c/4" to 4.0) + fake.chapters
         store.importMihon(Store.MihonPlan(parseMihonBackup(gzip(backup))!!, emptyList(), 0))
-        val t = store.saved.library.single()
+        val t = store.saved.withSource.single()
         // Found as its page was opened for Keep reading, or by the update: in Updates either way, once.
         store.updateLibrary(byHand = true)
         assertEquals(listOf("Chapter 4.0"), store.chapterLog.news.map { it.name })
@@ -189,7 +211,7 @@ class MihonImportTest {
         store.start().join()
         store.toggleInstall(PluginInfo("asura", "Asura", "a.apk", tvTypes = listOf("Manga")), Repo("k", "K", manga = true)).join()
         store.importMihon(Store.MihonPlan(parseMihonBackup(gzip(pointFive))!!, emptyList(), 0))
-        val t = store.saved.library.single()
+        val t = store.saved.withSource.single()
         assertEquals(3, store.marks(t).values.count { it == 1f }, "2.5 read before its source was asked")
         store.updateLibrary(byHand = true)
         // Only what was read there is read here: 2.7, a .5 of its kind left unread there, stays unread, as 3 does.
@@ -225,7 +247,7 @@ class MihonImportTest {
         store.start().join()
         store.toggleInstall(PluginInfo("asura", "Asura", "a.apk", tvTypes = listOf("Manga")), Repo("k", "K", manga = true)).join()
         store.importMihon(Store.MihonPlan(parseMihonBackup(gzip(pointFive))!!, emptyList(), 0))
-        val t = store.saved.library.single()
+        val t = store.saved.withSource.single()
         assertEquals(key, t.key)
         store.changeForTests { s -> s.copy(marks = s.marks + (key to (s.marks[key].orEmpty() - was.id + (former to 1f)))) }
         store.updateLibrary(byHand = true)
@@ -245,7 +267,7 @@ class MihonImportTest {
         assertTrue(store.openSpace("hunter22", again = true))
         store.toggleInstall(PluginInfo("asura", "Asura", "a.apk", tvTypes = listOf("Manga"), nsfw = true), Repo("k", "K", manga = true)).join()
         store.importMihon(Store.MihonPlan(parseMihonBackup(gzip(backup))!!, emptyList(), 0))
-        val t = store.saved.library.single()
+        val t = store.saved.withSource.single()
         store.updateLibrary(byHand = true)
         assertEquals("No new chapters", store.notice)
         store.lockSpace()
@@ -255,7 +277,7 @@ class MihonImportTest {
         assertTrue(files.keys.any { it.startsWith("space-") && it.endsWith("-chapters.txt") })
         fake.chapters = listOf("/c/4" to 4.0) + fake.chapters
         assertTrue(store.openSpace("hunter22"))
-        assertEquals(t.key, store.saved.library.single().key)
+        assertEquals(t.key, store.saved.withSource.single().key)
         store.updateLibrary(byHand = true)
         assertEquals(listOf("Chapter 4.0"), store.chapterLog.news.map { it.name }); assertEquals("New chapters: 1", store.notice)
     }
@@ -291,23 +313,23 @@ class MihonImportTest {
         assertEquals(NsfwWay.Keep, m.way)
         store.runMihon(m, install = false)
         assertEquals(MihonPhase.Done, m.phase); assertEquals(1, m.kept)
-        assertTrue(store.saved.library.isEmpty())
+        assertTrue(store.saved.withSource.isEmpty())
         // In the space's file, which sync and a locked backup carry, sealed: no name or address of it to be read.
         val synced = store.spaceFiles().keys.map { u -> files[store.spaceFiles()[u]!!]!! }
         assertTrue(synced.single().contains("\"drops\":[\""), synced.single())
         assertTrue(files.values.none { "Damn" in it || "/series/damn" in it })
         assertTrue(store.openSpace("hunter22"))
-        until { store.saved.library.isNotEmpty() && store.space!!.file.drops.isEmpty() }
-        assertEquals(listOf("Damn Reincarnation"), store.saved.library.map { it.name })
-        assertEquals(1f, store.saved.marks[store.saved.library[0].key]?.get("1:2"))
+        until { store.saved.withSource.isNotEmpty() && store.space!!.file.drops.isEmpty() }
+        assertEquals(listOf("Damn Reincarnation"), store.saved.withSource.map { it.name })
+        assertEquals(1f, store.saved.marks[store.saved.withSource[0].key]?.get("1:2"))
         assertEquals("1 titles from Mihon added".let { tr("{1} titles from Mihon added", 1) }, store.notice)
         assertTrue(spaceOf(files[spaceFileName(store.space!!.file.id)])!!.drops.isEmpty())
         store.lockSpace()
-        assertTrue(store.saved.library.isEmpty())
+        assertTrue(store.saved.withSource.isEmpty())
         // Opened again: nothing taken twice.
         assertTrue(store.openSpace("hunter22"))
         delay(300)
-        assertEquals(1, store.saved.library.size)
+        assertEquals(1, store.saved.withSource.size)
     }
 
     /** "Put them in now": after the rest, the space's password; opened, they go in as it opens, and the page says how many. */
@@ -318,12 +340,12 @@ class MihonImportTest {
         store.mihon = m
         store.runMihon(m, install = false)
         assertEquals(MihonPhase.Asking, m.phase)
-        assertTrue(store.saved.library.isEmpty())
+        assertTrue(store.saved.withSource.isEmpty())
         store.waitForSpace(m.plan.nsfw)
         assertTrue(store.openSpace("hunter22"))
         until { m.phase == MihonPhase.Done }
         assertEquals(MihonPhase.Done, m.phase); assertEquals(1, m.putIn)
-        assertEquals(listOf("Damn Reincarnation"), store.saved.library.map { it.name })
+        assertEquals(listOf("Damn Reincarnation"), store.saved.withSource.map { it.name })
         // The box closed without opening: kept for it instead.
         store.lockSpace()
         val again = MihonImport(store.planMihon(gzip(backup))!!, true).also { it.way = NsfwWay.Now }
@@ -350,7 +372,7 @@ class MihonImportTest {
         store.start().join()
         store.toggleInstall(PluginInfo("asura", "Asura", "a.apk", tvTypes = listOf("Manga"), nsfw = true), Repo("k", "K", manga = true)).join()
         val said = store.importMihon(Store.MihonPlan(parseMihonBackup(gzip(backup))!!, emptyList(), 0))
-        assertTrue(store.saved.library.isEmpty())
+        assertTrue(store.saved.withSource.isEmpty())
         assertTrue("NSFW" in said, said)
     }
 
@@ -361,7 +383,7 @@ class MihonImportTest {
         store.start().join()
         store.toggleInstall(PluginInfo("asura", "Asura", "a.apk", tvTypes = listOf("Manga")), Repo("k", "K", manga = true)).join()
         val going = scope.async { store.importMihon(Store.MihonPlan(parseMihonBackup(gzip(backup))!!, emptyList(), 0)) }
-        val t = store.saved.library.single()
+        val t = store.saved.withSource.single()
         assertEquals("Damn Reincarnation", t.name)
         assertEquals(setOf("Reading", "Later"), store.saved.collections.map { it.name }.toSet())
         // By their numbers, 1 and 2, and 2.5 by its address: none waits for its page.
@@ -373,5 +395,51 @@ class MihonImportTest {
         assertEquals(3, store.saved.marks[t.key].orEmpty().values.count { it == 1f })
         assertEquals(3, store.saved.history.first { it.title.key == t.key }.number)
         assertTrue("1 to Keep reading" in said, said)
+    }
+
+    /**
+     * Discord (a Komikku backup): it asked to install the sources of titles migrated away from, kept by Mihon for their history
+     * alone, and added Keiyoushi's list again where it was here at another of its addresses. Only the library's sources are
+     * asked for; a list here already, by any of its addresses or (read) by its name and extensions, isn't added twice.
+     */
+    @Test fun onlyTheLibrarysSources() = runBlocking {
+        val fake = Fake(DesktopPlatform(File("/tmp/none"), File("/tmp/none"), scope))
+        val exts = listOf("Asura Scans", "MangaDex", "Manhua Plus")
+        val pb = "https://raw.githubusercontent.com/keiyoushi/extensions/repo/index.pb"
+        fake.lists[pb] = "Keiyoushi" to exts
+        fake.lists["https://mirror.example/keiyoushi/index.pb"] = "Keiyoushi" to exts
+        fake.lists["https://other.example/repo/index.pb"] = "Other" to listOf("Weeb Central")
+        val store = Store(fake, scope)
+        store.start().join()
+        assertTrue(store.addRepo(pb).await(), store.notice)
+        val b = Msg()
+            .msg(1, Msg().num(1, 77).str(2, "/m/solo").str(3, "Solo Leveling").num(13, 1000))
+            .msg(1, Msg().num(1, 5).str(2, "/m/old").str(3, "Migrated from").bool(100, false).msg(16, chapter("/o/1", 1f, true)).msg(104, Msg().str(1, "/o/1").num(2, 50)))
+            .msg(101, Msg().str(1, "MangaDex").num(2, 77)).msg(101, Msg().str(1, "Manhua Plus").num(2, 5))
+            .msg(106, Msg().str(1, "https://raw.githubusercontent.com/keiyoushi/extensions/refs/heads/repo"))
+            .msg(106, Msg().str(1, "https://mirror.example/keiyoushi"))
+            .msg(106, Msg().str(1, "https://other.example/repo/index.pb"))
+            .out.toByteArray()
+        val plan = store.planMihon(gzip(b))!!
+        assertEquals(listOf("Tachiyomi: MangaDex"), plan.install.map { it.second.name })
+        assertTrue(plan.missing.isEmpty(), plan.missing.toString())
+        assertEquals(1, plan.listsAdded)
+        assertEquals(listOf("Keiyoushi", "Other"), store.saved.repos.map { it.name })
+        // The same address put another way isn't even read.
+        assertTrue(fake.asked.none { "refs/heads" in it }, fake.asked.toString())
+        // The title migrated from isn't brought in, nor its source said to be missing.
+        val said = store.importMihon(plan)
+        assertTrue("Manhua Plus" !in said, said)
+        assertTrue(store.saved.library.none { it.name == "Migrated from" })
+    }
+
+    @Test fun listAddressesAlike() {
+        val k = "https://raw.githubusercontent.com/keiyoushi/extensions/repo/index.pb"
+        for (o in listOf("https://raw.githubusercontent.com/keiyoushi/extensions/repo", "https://raw.githubusercontent.com/keiyoushi/extensions/repo/index.min.json",
+            "https://raw.githubusercontent.com/keiyoushi/extensions/refs/heads/repo/", "https://cdn.jsdelivr.net/gh/keiyoushi/extensions@repo/index.min.json",
+            "https://github.com/keiyoushi/extensions/raw/repo/index.pb", "http://RAW.githubusercontent.com/Keiyoushi/extensions/repo/index.pb?x=1"))
+            assertTrue(sameMangaList(k, o), o)
+        assertFalse(sameMangaList(k, "https://raw.githubusercontent.com/yuzono/manga-repo/repo/index.pb"))
+        assertFalse(sameMangaList(k, "https://raw.githubusercontent.com/keiyoushi/extensions/main/index.pb"))
     }
 }

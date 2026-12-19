@@ -14,7 +14,10 @@ class MusicStore(private val store: Store) {
     /** Runs the sources of lists added by address. */
     val runner = MusicPlugins(store.platform)
     private val made = HashMap<String, Pair<MusicPlugin, ScriptSource>>()
-    private fun plugins(): List<MusicSource> = store.saved.musicPlugins.map { p -> made[p.id]?.takeIf { it.first == p }?.second ?: ScriptSource(runner, p).also { made[p.id] = p to it } }
+    private val clouds = HashMap<String, CloudMusic>()
+    private fun plugins(): List<MusicSource> = store.saved.musicPlugins.map { p -> made[p.id]?.takeIf { it.first == p }?.second ?: ScriptSource(runner, p).also { made[p.id] = p to it } } +
+        // Extensions of music (CloudStream's kind Music) where the person keeps them in Music, as they are unless moved.
+        store.sources.filter { it.music && Media.Music in store.prefs.mediaOf(it) }.map { s -> clouds[s.id]?.takeIf { it.source == s } ?: CloudMusic(store, s).also { clouds[s.id] = it } }
     val sources = MusicSources(store.platform, { store.saved.servers }, { deviceCountry() }, ::plugins)
     /** The source Music's home shows, by id; [LIBRARY] for the person's own music. */
     var shown by mutableStateOf(Audius.ID)

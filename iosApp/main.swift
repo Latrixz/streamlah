@@ -1,5 +1,7 @@
+import BackgroundTasks
 import Shared
 import UIKit
+import UserNotifications
 
 /// Holds the app's page, and does what it says of the system's bars and how the phone is held.
 final class Root: UIViewController {
@@ -53,7 +55,24 @@ final class AppScene: UIResponder, UIWindowSceneDelegate {
   }
 }
 
-final class AppDelegate: UIResponder, UIApplicationDelegate {
+final class AppDelegate: UIResponder, UIApplicationDelegate, UNUserNotificationCenterDelegate {
+  func application(_ app: UIApplication, didFinishLaunchingWithOptions options: [UIApplication.LaunchOptionsKey: Any]? = nil) -> Bool {
+    // Notifications of new episodes and chapters: shown over the app too, a tap opening the title's page.
+    UNUserNotificationCenter.current().delegate = self
+    // What is new looked for while the app is closed, when iOS lets it (IosNotes.kt).
+    BGTaskScheduler.shared.register(forTaskWithIdentifier: "com.streamlah.app.new", using: nil) { task in
+      task.expirationHandler = { Shared.shared.stopLooking() }
+      Shared.shared.lookForNew { task.setTaskCompleted(success: true) }
+    }
+    return true
+  }
+  func userNotificationCenter(_ c: UNUserNotificationCenter, willPresent n: UNNotification, withCompletionHandler done: @escaping (UNNotificationPresentationOptions) -> Void) {
+    done([.banner, .list, .sound])
+  }
+  func userNotificationCenter(_ c: UNUserNotificationCenter, didReceive r: UNNotificationResponse, withCompletionHandler done: @escaping () -> Void) {
+    if let key = r.notification.request.content.userInfo["open"] as? String { Shared.shared.openTitle(key: key) }
+    done()
+  }
   func application(_ app: UIApplication, configurationForConnecting s: UISceneSession, options: UIScene.ConnectionOptions) -> UISceneConfiguration {
     let c = UISceneConfiguration(name: nil, sessionRole: s.role)
     c.delegateClass = AppScene.self

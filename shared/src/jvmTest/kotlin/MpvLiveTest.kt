@@ -67,6 +67,26 @@ class MpvLiveTest {
         } finally { video.release() }
     }
 
+    /**
+     * Settings saved that aren't the subtitles' or the picture's (a speed chosen) give mpv nothing again: they gave it every one, and the video
+     * stuttered a moment on a computer. What did change is still given, and the shadow's colour after the box's (one on mpv 0.40).
+     */
+    @Test fun lookGivesOnlyWhatChanged() {
+        val (core, video) = playing("MP4")
+        try {
+            video.look(Prefs()); until("looked") { "panscan" in core.sets }
+            Thread.sleep(200); core.sets.clear()
+            video.look(Prefs(speed = 1.75f)); Thread.sleep(300)
+            assertEquals(listOf("volume"), core.sets.toList())
+            video.look(Prefs(speed = 1.75f, fit = Fit.Zoom)); until("zoomed") { core.props["panscan"] == "1" }
+            assertFalse("sub-font" in core.sets)
+            for (round in 1..2) {
+                video.look(Prefs(box = 100, edge = Edge.Shadow)); until("boxed $round") { core.props["sub-border-style"] == "background-box" }
+                video.look(Prefs(box = 0, edge = Edge.Shadow)); until("shadow again $round") { core.props["sub-back-color"] == "#E6000000" }
+            }
+        } finally { video.release() }
+    }
+
     /** Subtitle 2 from inside the video: mpv's secondary track, kept hidden (the app draws it under Subtitle 1), its line read as it plays; off again with none. */
     @Test fun secondFromInside() {
         val (core, video) = playing("MP4")
@@ -190,6 +210,62 @@ class MpvLiveTest {
             core.said.put(MpvCore.Heard(7, reason = 4))
             until("failed") { video.failure != null }
             assertEquals(Failure.Other, video.failure); assertEquals(1, core.opened.size)
+        } finally { video.release() }
+    }
+
+    /**
+     * Another sound in HLS (MovieBox's ten-second pieces) is sought exactly from where it is, a piece before read: mpv's own going back
+     * for it lost pieces of the picture, shown in blocks. Even while mpv says it is seeking (its own going back); not a live channel.
+     */
+    @Test fun hlsSoundIsSoughtExactly() {
+        for (length in listOf("2700", "0")) {
+            val core = Core(); val video = MpvVideo(Host, core, 64, false)
+            try {
+                video.open(Stream("Show", "https://img.example/hls/1080/index.m3u8", 1080, "M3U8", emptyMap(), false), emptyList(), 0, false, 0, emptyList())
+                until("opened") { core.opened.size == 1 }
+                assertEquals("$HLS_BACK", core.props["hr-seek-demuxer-offset"])
+                core.said.put(MpvCore.Heard(6)); core.said.put(MpvCore.Heard(21))
+                until("showing") { video.showing }
+                Thread.sleep(200)
+                core.says += mapOf("time-pos" to "125.2", "seeking" to "yes", "duration" to length)
+                video.selectAudio("3")
+                until("chosen") { core.props["aid"] == "3" }
+                Thread.sleep(200)
+                assertTrue(core.commands.none { it.firstOrNull() == "drop-buffers" })
+                val seek = core.commands.lastOrNull { it.firstOrNull() == "seek" }
+                if (length != "0") assertEquals(listOf("seek", "125.2", "absolute+exact"), seek) else assertNull(seek, "a live channel isn't sought")
+            } finally { video.release() }
+        }
+        val core = Core(); val video = MpvVideo(Host, core, 64, false)
+        try {
+            video.open(Stream("Film", "https://video.example/film.mkv", 1080, "VIDEO", emptyMap(), false), emptyList(), 0, false, 0, emptyList())
+            until("opened") { core.opened.size == 1 }
+            assertEquals("0", core.props["hr-seek-demuxer-offset"], "a file seeks back to its whole picture itself")
+        } finally { video.release() }
+    }
+
+    /** An HLS stream's sounds that mpv gives without languages are named as its first piece says (Korean, English, Hindi, Tamil, not Audio 1 to 4). */
+    @Test fun hlsSoundsNamedByTheirPiece() {
+        val list = "#EXTM3U\n#EXT-X-TARGETDURATION:10\n#EXTINF:10.4,\n0000.jpg\n#EXTINF:10.4,\n0001.jpg\n#EXT-X-ENDLIST\n"
+        val asked = CopyOnWriteArrayList<String>()
+        val host = object : MpvHost by Host {
+            override suspend fun load(url: String, headers: Map<String, String>, most: Int): Pair<String, ByteArray>? { asked += url; return url to when {
+                url.endsWith("index.m3u8") -> list.encodeToByteArray()
+                url.endsWith("0000.jpg") -> TsLanguagesTest.piece(listOf(0x0f to "kor", 0x0f to "eng", 0x0f to null))
+                else -> return null
+            } }
+            override fun resolve(base: String, url: String) = base.substringBeforeLast('/') + "/" + url
+        }
+        val core = Core(); val video = MpvVideo(host, core, 64, false)
+        try {
+            video.open(Stream("Show", "https://img.example/hls/1080/index.m3u8", 1080, "M3U8", emptyMap(), false), emptyList(), 0, false, 0, emptyList())
+            until("opened") { core.opened.size == 1 }
+            core.says["track-list"] = """[{"id":1,"type":"video","selected":true},{"id":1,"type":"audio","selected":true,"ff-index":1},{"id":2,"type":"audio","ff-index":2},{"id":3,"type":"audio","ff-index":3}]"""
+            core.said.put(MpvCore.Heard(6)); core.said.put(MpvCore.Heard(21))
+            until("showing") { video.showing }
+            until("named") { video.audioTracks.map { it.label } == listOf("kor", "eng", "Audio") }
+            assertEquals(listOf("kor", "eng", null), video.audioTracks.map { it.lang })
+            assertEquals(listOf("https://img.example/hls/1080/index.m3u8", "https://img.example/hls/1080/0000.jpg"), asked.distinct())
         } finally { video.release() }
     }
 }

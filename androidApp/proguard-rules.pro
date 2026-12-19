@@ -28,3 +28,5 @@
 -keep class com.google.android.libraries.vision.** { *; }
 # On a TV with only a launcher's or a remote's accessibility helper on, Compose is told no service is (QuietAccessibility.kt), by this field.
 -keepclassmembers class androidx.compose.ui.platform.AndroidComposeViewAccessibilityDelegateCompat { java.util.List _enabledServices; }
+# mpv's bridge (tools/mpv-android/slmpv.c) finds these by their names: Java_com_streamlah_MpvJni_….
+-keep class com.streamlah.MpvJni { native <methods>; }

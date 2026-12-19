@@ -55,6 +55,50 @@ class ServersLive {
         println("RESUME after the end ${shelf.streams(long).resumeMs}"); assertEquals(0, shelf.streams(long).resumeMs)
     }
 
+    /**
+     * Jellyfin's Live TV (with an M3U tuner and an XMLTV guide): its channels in Live TV, its guide, and a channel playing from it.
+     * SL_GUIDE: a playlist naming its guide (url-tvg), for the XMLTV side, as http://127.0.0.1:8097/tv.m3u.
+     */
+    @Test fun jellyfinLiveTv() = runBlocking {
+        val address = env("SL_JELLYFIN") ?: return@runBlocking
+        val store = store(); store.start().join()
+        val (s, token) = checkServer(store, ServerKind.Jellyfin, "j1", address, env("SL_USER")!!, env("SL_PASS")!!, "")
+        store.keepServer(s, token)
+        val live = store.live
+        live.load()
+        withTimeout(30_000) { while (live.loading || live.channels.none { it.feed == s.sourceId }) delay(200) }
+        val mine = live.channels.filter { it.feed == s.sourceId }
+        mine.forEach { println("CHANNEL ${it.title.name} ${it.title.url} ${it.title.poster} ${it.group}") }
+        assertTrue(mine.isNotEmpty()); assertTrue(mine.all { it.plays })
+        assertEquals(s.shown, live.nameOf(s.sourceId))
+        withTimeout(30_000) { while (live.guide.loading || live.guide.shows.isEmpty()) delay(200) }
+        val now = store.platform.now()
+        for (c in mine) println("NOW     ${c.title.name}: ${live.guide.now(c.title.key, now)?.name} / next ${live.guide.next(c.title.key, now)?.name} (${live.guide.shows[c.title.key]?.size})")
+        assertTrue(mine.all { live.guide.now(it.title.key, now) != null })
+        val st = store.streams(mine[0].title, mine[0].title.url)
+        st.links.forEach { println("LINK    ${it.name} ${it.type} ${it.url.take(140)}") }
+        val hls = st.links.first { it.type == "M3U8" }
+        val a = store.platform.send(hls.url, hls.headers, null, "GET")
+        println("HLS     ${a.code} ${a.text.take(120)}"); assertTrue(a.ok && a.text.startsWith("#EXTM3U"))
+        env("SL_GUIDE")?.let { list ->
+            println("ADD     " + live.add(list))
+            withTimeout(30_000) { while (live.loading || live.channels.none { it.feed == list }) delay(200) }
+            live.guide.load(force = true)
+            delay(300); withTimeout(30_000) { while (live.guide.loading) delay(200) }
+            val ours = live.channels.filter { it.feed == list }
+            println("SAID    ${live.guide.said.toMap()}")
+            for (c in ours) println("XMLTV   ${c.title.name} ${c.guide}: ${live.guide.now(c.title.key, now)?.name}")
+            assertTrue(ours.all { live.guide.now(it.title.key, now) != null })
+            assertTrue(live.guide.channels.isNotEmpty())
+            // The person's own .xml.gz, chosen by hand for a channel.
+            println("OWN     " + live.guide.add(list.substringBeforeLast('/') + "/guide.xml.gz"))
+            live.guide.choose(ours[0], "kids3"); delay(300); withTimeout(30_000) { while (live.guide.loading) delay(200) }
+            println("CHOSEN  ${ours[0].title.name}: ${live.guide.now(ours[0].title.key, now)?.name}")
+            assertTrue(live.guide.now(ours[0].title.key, now)!!.name.startsWith("Cartoon"))
+        }
+        Unit
+    }
+
     @Test fun webdav() = runBlocking {
         val address = env("SL_WEBDAV") ?: return@runBlocking
         val store = store()

@@ -25,6 +25,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
+import kotlin.coroutines.intrinsics.suspendCoroutineUninterceptedOrReturn
 import kotlinx.serialization.json.*
 import uy.kohesive.injekt.Injekt
 import uy.kohesive.injekt.api.addSingleton
@@ -69,8 +70,10 @@ class MangaHost(private val app: Application, hooks: Map<String, Any>, private v
     }
 
     private suspend fun execute(method: String, p: JsonObject): JsonElement = when (method) {
-        "index" -> Index.read(Injekt.get<NetworkHelper>().client, p.s("url"))
-        "load" -> load(File(p.s("path")))
+        // A Kotatsu plugin's address: its sources, each an extension of the list ([Kotatsu.index]).
+        "index" -> if (p["kotatsu"]?.jsonPrimitive?.booleanOrNull == true) timedIo { Kotatsu.index(p.s("url"), Injekt.get<NetworkHelper>().client, File(app.cacheDir, "kotatsu-lists"), ::kotatsuPlugin) }
+            else Index.read(Injekt.get<NetworkHelper>().client, p.s("url"))
+        "load" -> load(File(p.s("path")), (p["only"] as? JsonArray)?.mapNotNull { it.jsonPrimitive.contentOrNull }?.toSet())
         "unload" -> { unload(File(p.s("path"))); JsonNull }
         "popular" -> anime(p)?.let { a -> Anime.page(timed { a.getPopularAnime(p.i("page")) }) } ?: page(timed { catalogue(p).getPopularManga(p.i("page")) })
         "latest" -> anime(p)?.let { a -> Anime.page(timed { a.getLatestUpdates(p.i("page")) }) } ?: page(timed { catalogue(p).getLatestUpdates(p.i("page")) })
@@ -87,6 +90,7 @@ class MangaHost(private val app: Application, hooks: Map<String, Any>, private v
         "details" -> anime(p)?.let { a -> timed { Anime.details(a, p.s("url"), p["memo"] as? JsonObject, p["seasons"]?.jsonPrimitive?.booleanOrNull == true) } } ?: details(source(p), p.s("url"), p["memo"] as? JsonObject)
         "videos" -> { val a = anime(p) ?: error("Not an anime source"); timed { Anime.videos(a, Anime.episodeOf(p["episode"] as? JsonObject ?: buildJsonObject { put("url", p.s("url")) }), HOSTER_MS) } }
         "pages" -> pages(source(p), p["chapter"] as? JsonObject ?: buildJsonObject { put("url", p.s("url")) })
+        "text" -> text(source(p), p["chapter"] as? JsonObject ?: buildJsonObject { put("url", p.s("url")) })
         "image" -> image(source(p), p)
         // A chapter's own page on the source's site, as the extension makes it (for its comments): null where it can't.
         "web" -> JsonPrimitive(runCatching { (source(p) as? HttpSource)?.getChapterUrl(chapterOf(p["chapter"] as? JsonObject ?: buildJsonObject { put("url", p.s("url")) })) }.getOrNull())
@@ -117,16 +121,20 @@ class MangaHost(private val app: Application, hooks: Map<String, Any>, private v
 
     // ---- Extensions ----
 
-    private suspend fun load(file: File): JsonElement = lock.withLock {
+    private suspend fun load(file: File, only: Set<String>? = null): JsonElement = lock.withLock {
         unload(file)
+        if (Kotatsu.isPlugin(file)) return@withLock kotatsu(file, only)
         val o = opener.open(file, MangaHost::class.java.classLoader!!)
         val meta = o.meta
+        IReader.classOf(meta)?.let { c -> return@withLock ireader(file, o, c) }
         val isAnime = meta["tachiyomi.animeextension.class"] != null
+        // Tsundoku's novel extensions (NovelSourcery's): Mihon's, under names of their own, their chapters text ([text]).
+        val isNovel = !isAnime && meta["tachiyomi.novelextension.class"] != null
         // Aniyomi's lib is its versionName's first part (14, 16, 17) where its manifest doesn't say.
         val lib = if (isAnime) (meta["aniyomix.extensionLib"]?.toDoubleOrNull()?.takeIf { it > 0 } ?: o.versionName?.substringBeforeLast('.')?.toDoubleOrNull())
             else meta["tachiyomix.extensionLib"]?.toDoubleOrNull()
         if (lib == null || (if (isAnime) lib < 12 || lib >= 18 else lib < 1.4 || lib >= 2)) error("Made for another version of the app (lib $lib)")
-        val classes = (if (isAnime) meta["tachiyomi.animeextension.class"] else meta["tachiyomi.extension.class"]) ?: error("Not a Tachiyomi extension")
+        val classes = (if (isAnime) meta["tachiyomi.animeextension.class"] else if (isNovel) meta["tachiyomi.novelextension.class"] else meta["tachiyomi.extension.class"]) ?: error("Not a Tachiyomi extension")
         val made: List<Any> = classes.split(";").map { it.trim() }.filter { it.isNotEmpty() }.flatMap { c ->
             val name = if (c.startsWith(".")) o.packageName + c else c
             when (val x = Class.forName(name, false, o.loader).getDeclaredConstructor().newInstance()) {
@@ -139,13 +147,14 @@ class MangaHost(private val app: Application, hooks: Map<String, Any>, private v
         }
         val label = (if (isAnime) meta["aniyomix.name"] else meta["tachiyomix.name"]) ?: o.label?.removePrefix("Tachiyomi: ")?.removePrefix("Aniyomi: ") ?: o.packageName.substringAfterLast('.')
         val warning = if (isAnime) (meta["aniyomix.contentWarning"]?.toIntOrNull() ?: if (meta["tachiyomi.animeextension.nsfw"] == "1") 1 else 0)
-            else meta["tachiyomix.contentWarning"]?.toIntOrNull() ?: if (meta["tachiyomi.extension.nsfw"] == "1") 1 else 0
+            else meta["tachiyomix.contentWarning"]?.toIntOrNull() ?: if (meta["tachiyomi.extension.nsfw"] == "1" || meta["tachiyomi.novelextension.nsfw"] == "1") 1 else 0
         val info = o
         made.forEach { sources[idOf(it)] = it }
         bySource[file.absolutePath] = made.map(::idOf)
         buildJsonObject {
             put("name", label); put("package", info.packageName); put("version", info.versionName ?: ""); put("lib", lib); put("nsfw", warning != 0)
             if (isAnime) put("anime", true)
+            if (isNovel) put("novel", true)
             putJsonArray("sources") {
                 made.forEach { s ->
                     addJsonObject {
@@ -155,6 +164,7 @@ class MangaHost(private val app: Application, hooks: Map<String, Any>, private v
                                 put("latest", (s as? CatalogueSource)?.supportsLatest ?: false)
                                 put("baseUrl", (s as? HttpSource)?.baseUrl)
                                 put("settings", s is ConfigurableSource)
+                                if (isNovel || novelText(s) != null) put("novel", true)
                                 runCatching { (s as? HttpSource)?.headers }.getOrNull()?.let { h -> putJsonObject("headers") { h.forEach { (k, v) -> put(k, v) } } }
                             }
                             is AnimeSource -> {
@@ -165,6 +175,61 @@ class MangaHost(private val app: Application, hooks: Map<String, Any>, private v
                                 runCatching { (s as? AnimeHttpSource)?.headers }.getOrNull()?.let { h -> putJsonObject("headers") { h.forEach { (k, v) -> put(k, v) } } }
                             }
                         }
+                    }
+                }
+            }
+        }
+    }
+
+    /**
+     * One of IReader's extensions ([IReader]): its one source, made as IReader's app makes it, shown as a Mihon source
+     * ([IReaderSource]) whose titles are novels. Its preferences are kept by its package's name, the same on every system.
+     */
+    private fun ireader(file: File, o: Opened, c: String): JsonElement {
+        val meta = o.meta
+        val prefs = o.packageName.filter { it.isLetterOrDigit() }.ifEmpty { file.name.substringBefore('-') }
+        val s = IReaderSource(IReader.make(o.loader, c, prefs), meta["source.nsfw"].let { it == "1" || it == "true" })
+        sources[s.id] = s
+        bySource[file.absolutePath] = listOf(s.id)
+        return buildJsonObject {
+            put("name", meta["source.name"] ?: s.name); put("package", o.packageName); put("version", o.versionName ?: ""); put("lib", 1.5)
+            put("nsfw", s.nsfw); put("novel", true); put("ireader", true)
+            putJsonArray("sources") {
+                addJsonObject {
+                    put("id", s.id.toString()); put("name", s.name); put("lang", s.lang); put("latest", s.supportsLatest)
+                    put("baseUrl", s.baseUrl); put("settings", false); put("novel", true)
+                    putJsonObject("headers") { s.headers.forEach { (k, v) -> put(k, v) } }
+                }
+            }
+        }
+    }
+
+    /** A Kotatsu plugin opened once for each build of it: its sources share it. */
+    private fun kotatsuPlugin(file: File): KotatsuPlugin {
+        val key = file.absolutePath
+        KotatsuContext.plugins[key]?.takeIf { it.stamp == "${file.length()}|${file.lastModified()}" }?.let { return it }
+        return KotatsuPlugin(file, opener.open(file, MangaHost::class.java.classLoader!!).loader).also { KotatsuContext.plugins[key] = it }
+    }
+
+    /**
+     * A Kotatsu plugin: each of its sources is a [KotatsuSource], all of them here (their parsers made when first asked);
+     * those [only] names (their packages, as its list gave them) are said, else all of them.
+     */
+    private fun kotatsu(file: File, only: Set<String>?): JsonElement {
+        val plugin = kotatsuPlugin(file)
+        val made = plugin.entries.map { KotatsuSource(plugin, it) }
+        made.forEach { sources[it.id] = it }
+        bySource[file.absolutePath] = made.map { it.id }
+        val said = if (only == null) made else made.filter { Kotatsu.packageOf(plugin.module, it.entryName) in only }
+        return buildJsonObject {
+            put("name", plugin.module); put("package", "kotatsu.${plugin.module}"); put("version", Kotatsu.versionOf(file).toString()); put("lib", 1.5)
+            put("nsfw", said.isNotEmpty() && said.all { it.nsfw }); put("kotatsu", true)
+            putJsonArray("sources") {
+                said.forEach { s ->
+                    addJsonObject {
+                        put("id", s.id.toString()); put("name", s.name); put("lang", s.lang); put("settings", true)
+                        // Its parser is made only for those said: a plugin has hundreds.
+                        if (only != null) { put("latest", s.supportsLatest); put("baseUrl", runCatching { s.baseUrl }.getOrNull()); runCatching { s.headers }.getOrNull()?.let { h -> putJsonObject("headers") { h.forEach { (k, v) -> put(k, v) } } } }
                     }
                 }
             }
@@ -191,6 +256,8 @@ class MangaHost(private val app: Application, hooks: Map<String, Any>, private v
     // ---- Calls ----
 
     private suspend fun <T> timed(block: suspend () -> T): T = withTimeout(CALL_MS) { block() }
+    /** Work that blocks (a download, a plugin opened), on a thread for it. */
+    private suspend fun <T> timedIo(block: () -> T): T = withTimeout(CALL_MS * 3) { kotlinx.coroutines.runInterruptible(Dispatchers.IO) { block() } }
 
     private fun page(m: MangasPage) = buildJsonObject {
         putJsonArray("items") { m.mangas.forEach { add(manga(it)) } }
@@ -233,6 +300,25 @@ class MangaHost(private val app: Application, hooks: Map<String, Any>, private v
         val list = timed { s.getPageList(chapterOf(c)) }
         return buildJsonArray { list.forEach { pg -> addJsonObject { put("index", pg.index); put("url", pg.url); put("image", pg.imageUrl) } } }
     }
+
+    /**
+     * A novel source's chapter as HTML: its pages' text, each as the source gives it (Tsundoku's NovelSource.fetchPageText,
+     * which the extension carries itself, its interface's name shrunk away: so found by the method's).
+     */
+    private suspend fun text(s: Source, c: JsonObject): JsonElement {
+        if (s is IReaderSource) return JsonPrimitive(timed { s.text(chapterOf(c)) })
+        val fetch = novelText(s) ?: error("Not a novel source")
+        val list = timed { s.getPageList(chapterOf(c)) }
+        val parts = list.map { pg -> timed { suspendCoroutineUninterceptedOrReturn<Any?> { k -> fetch.invoke(s, pg, k) } as? String }.orEmpty() }
+        return JsonPrimitive(parts.filter { it.isNotBlank() }.joinToString("\n"))
+    }
+
+    /** A source's fetchPageText(Page), where it is one of Tsundoku's novel sources. */
+    private fun novelText(s: Any): java.lang.reflect.Method? = runCatching {
+        s.javaClass.methods.firstOrNull { m ->
+            m.name == "fetchPageText" && m.parameterTypes.size == 2 && m.parameterTypes[0] == Page::class.java && m.parameterTypes[1] == kotlin.coroutines.Continuation::class.java
+        }?.takeIf { s.javaClass.methods.firstOrNull { it.name == "isNovelSource" && it.parameterCount == 0 }?.invoke(s) == true }
+    }.getOrNull()
 
     private fun chapterOf(c: JsonObject) = SChapter.create().also {
         it.url = c.s("url"); it.name = c.s("name")
@@ -297,6 +383,11 @@ class MangaHost(private val app: Application, hooks: Map<String, Any>, private v
 
     private fun describe(f: Filter<*>): JsonObject = buildJsonObject {
         put("name", f.name)
+        // A Kotatsu source's: named in the app's own words, its languages by their codes, its sorts some only one way.
+        if (f is KotatsuWords) put("own", true)
+        if (f is KotatsuValues) put("ownValues", true)
+        if (f is KotatsuSource.Locales) put("langs", true)
+        if (f is KotatsuSorts) { putJsonArray("oneWay") { f.oneWay.forEach { add(it) } }; putJsonArray("upFirst") { f.upFirst.forEach { add(it) } } }
         when (f) {
             is Filter.Header -> put("type", "header")
             is Filter.Separator -> put("type", "separator")

@@ -11,6 +11,7 @@ import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.foundation.text.input.clearText
 import androidx.compose.runtime.*
@@ -31,7 +32,7 @@ import kotlinx.serialization.json.*
 
 
 enum class Kind(private val name_: String) {
-    CloudStream("CloudStream"), Stremio("Stremio"), Nuvio("Nuvio"), SkyStream("SkyStream"), Manga("Manga"), Aniyomi("Aniyomi"), Novels("Novels"), Mangayomi("Mangayomi"), Vega("Vega"), Yorin("Yorin"), Aidoku("Aidoku"), Music("Music"), Websites("Websites");
+    CloudStream("CloudStream"), Stremio("Stremio"), Nuvio("Nuvio"), SkyStream("SkyStream"), Manga("Manga"), Aniyomi("Aniyomi"), Novels("Novels"), Mangayomi("Mangayomi"), Vega("Vega"), Yorin("Yorin"), Aidoku("Aidoku"), Kotatsu("Kotatsu"), Music("Music"), Websites("Websites");
     /** The others are names; Manga, Novels, Music and Websites are words. */
     val label get() = if (this == Manga) tr("Manga") else if (this == Novels) tr("Novels") else if (this == Music) tr("Music") else if (this == Websites) tr("Websites") else name_
 }
@@ -91,6 +92,9 @@ fun ExtensionsScreen(s: Screen.Extensions, nav: Nav) {
                 if (s.tab == Pane.Installed && (store.saved.repos.isNotEmpty() || store.saved.addons.isNotEmpty() || store.saved.nuvio.isNotEmpty())) Box(Modifier.padding(end = 10.dp)) {
                     Box(Modifier.pressable(22.dp) { nav.push(Screen.Setting(Part.Share)) }.size(44.dp).background(Ink.raised, RoundedCornerShape(22.dp)).semantics { contentDescription = tr("Share extensions") }, Alignment.Center) { Icon(Icons.link, 20.dp, Ink.ivory) }
                 }
+                // The one Add box: a link of any kind, a code, or a search, from any tab (the tabs have no fields of their own).
+                // Named, not a sign alone: it is the only way to add here. Opened on a kind's tab, what is typed is read as that kind's.
+                Box(Modifier.padding(end = 10.dp)) { Button(tr("Add"), Icons.plus, Look.Primary) { nav.adding = Adding(kind = if (s.tab == Pane.Installed) s.kind else null) } }
                 // However many there are, it is at hand: at the top.
                 // A phone has room for its sign alone: the words pushed the page's name onto two lines.
                 // Those found not working, as they were used or checked, are counted on it: there they can be removed.
@@ -109,24 +113,15 @@ fun ExtensionsScreen(s: Screen.Extensions, nav: Nav) {
         if (s.tab == Pane.Updates) updates(nav)
         if (s.tab == Pane.Installed) item {
             Margins(24.dp, 24.dp) { val drag = rememberLazyListState(); LazyRow(state = drag, modifier = Modifier.mouseDrags(drag).padding(top = 4.dp, bottom = 8.dp).focusGroup(), horizontalArrangement = Arrangement.spacedBy(10.dp), contentPadding = PaddingValues(6.dp)) {
-                items(Kind.entries.filter { (it != Kind.Manga && it != Kind.Aniyomi || store.platform.reads) && (it != Kind.Aidoku || store.platform.reads && store.platform.runsAidoku) && (it != Kind.Websites || store.websites.can) }) { k -> KindChip(k, store.countOf(k), s.kind == k) { s.kind = k } }
+                items(Kind.entries.filter { (it != Kind.Manga && it != Kind.Aniyomi || store.platform.reads) && (it != Kind.Aidoku || store.platform.reads && store.platform.runsAidoku) && (it != Kind.Kotatsu || store.platform.reads) && (it != Kind.Websites || store.websites.can) }) { k -> KindChip(k, store.countOf(k), s.kind == k) { s.kind = k } }
             } }
         }
         if (s.tab == Pane.Installed) when (s.kind) {
-            Kind.CloudStream, Kind.Manga, Kind.Aniyomi, Kind.SkyStream, Kind.Novels, Kind.Mangayomi, Kind.Vega, Kind.Yorin, Kind.Aidoku -> {
-                val manga = s.kind == Kind.Manga; val anime = s.kind == Kind.Aniyomi; val sky = s.kind == Kind.SkyStream; val novel = s.kind == Kind.Novels; val myo = s.kind == Kind.Mangayomi; val vega = s.kind == Kind.Vega; val yorin = s.kind == Kind.Yorin; val aidoku = s.kind == Kind.Aidoku
-                item { AddField(if (aidoku) tr("Address of an Aidoku list") else if (yorin) tr("Address of a Yorin list") else if (vega) tr("Address of a Vega list of providers") else if (myo) tr("Address of a Mangayomi list") else if (manga) tr("Address of a Mihon list") else if (anime) tr("Address of an Aniyomi list") else if (novel) tr("Address of an LNReader list of plugins") else if (sky) tr("Address or short code of a SkyStream list") else tr("Address or short code of a CloudStream list"), "repo") {
-                    // A Stremio add-on, a Nuvio list, or a list of the other kind given here is added there: on to its tab.
-                    val before = Triple(store.saved.addons, store.saved.nuvio, store.saved.repos.map { it.url })
-                    val took = store.addRepo(if (vega) VegaParts.address(it) else it, sky).await()
-                    val added = store.saved.repos.lastOrNull()?.takeIf { r -> r.url !in before.third }
-                    if (store.saved.addons != before.first) s.kind = Kind.Stremio else if (store.saved.nuvio != before.second) s.kind = Kind.Nuvio
-                    else if (added != null) s.kind = if (added.aidoku) Kind.Aidoku else if (added.yorin) Kind.Yorin else if (added.vega) Kind.Vega else if (added.myo) Kind.Mangayomi else if (added.anime) Kind.Aniyomi else if (added.manga) Kind.Manga else if (added.novel) Kind.Novels else if (added.sky) Kind.SkyStream else Kind.CloudStream
-                    took
-                } }
+            Kind.CloudStream, Kind.Manga, Kind.Aniyomi, Kind.SkyStream, Kind.Novels, Kind.Mangayomi, Kind.Vega, Kind.Yorin, Kind.Aidoku, Kind.Kotatsu -> {
+                val manga = s.kind == Kind.Manga; val anime = s.kind == Kind.Aniyomi; val sky = s.kind == Kind.SkyStream; val novel = s.kind == Kind.Novels; val myo = s.kind == Kind.Mangayomi; val vega = s.kind == Kind.Vega; val yorin = s.kind == Kind.Yorin; val aidoku = s.kind == Kind.Aidoku; val kotatsu = s.kind == Kind.Kotatsu
                 // More than a device short of memory holds: said, with those nothing here comes from to take out (Store.crowded, unusedHere).
                 if (s.kind == Kind.CloudStream && store.crowded) {
-                    item { LaunchedEffect(Unit) { store.readUsed(); runCatching { store.readKeptSources() } }; StatusCard(tr("{1} extensions is more than this device can hold", store.cloudStreamCount), tr("Each extension takes some of this device's memory once it is used, and with this many StreamLah can stand still or close. Keep the ones you use: open a list below to remove the others."), Health.Wrong, Modifier.padding(top = 10.dp), aboutLines = 10, titleLines = 3) }
+                    item { LaunchedEffect(Unit) { store.readUsed(); runCatching { store.readKeptSources() } }; StatusCard(tr("{1} extensions is more than this device can hold", store.cloudStreamCount), tr("Each extension takes some of this device's memory once it is used, and with this many Streamlah can stand still or close. Keep the ones you use: open a list below to remove the others."), Health.Wrong, Modifier.padding(top = 10.dp), aboutLines = 10, titleLines = 3) }
                     val unused = store.unusedHere()
                     if (!unused.isNullOrEmpty()) {
                         item {
@@ -140,8 +135,10 @@ fun ExtensionsScreen(s: Screen.Extensions, nav: Nav) {
                         } } }
                     }
                 }
-                val repos = store.saved.repos.filter { it.manga == (manga || anime) && it.anime == anime && it.sky == sky && it.novel == novel && it.myo == myo && it.vega == vega && it.yorin == yorin && it.aidoku == aidoku }
-                if (repos.isEmpty()) item { Txt(if (aidoku) tr("Add an Aidoku list by its index.min.json, then choose the manga sources you want from it.") else if (yorin) tr("Add a Yorin list by its index.json or media.json (the other beside it comes too), then choose the sources you want: manga, and anime to play.") else if (vega) tr("Add a list of Vega's providers by its manifest.json, its GitHub repository or its maker's name, then choose the providers you want.") else if (myo) tr("Add a Mangayomi list by its index.json (those beside it come too), then choose the sources you want. Those in Dart can't run here.") else if (manga) tr("Add a list of manga extensions made for Mihon or Tachiyomi, then choose the sources you want from it.") else if (anime) tr("Add a list of anime extensions made for Aniyomi, then choose the sources you want from it.") else if (novel) tr("Add a list of LNReader's plugins, then choose the sites you want to read from.") else if (sky) tr("Add a list of SkyStream plugins, then choose the ones you want from it.") else tr("Add a list, then choose the extensions you want from it."), type.body, Modifier.padding(top = 10.dp), 5) }
+                // Tsundoku's lists (Mihon's kind, of novels) with the novels' ones.
+                val repos = store.saved.repos.filter { (if (it.hostNovel) novel else if (it.kotatsu) kotatsu else !kotatsu && it.manga == (manga || anime) && it.novel == novel) && it.anime == anime && it.sky == sky && it.myo == myo && it.vega == vega && it.yorin == yorin && it.aidoku == aidoku }
+                if (repos.isEmpty()) item { Txt(if (kotatsu) tr("Add a Kotatsu plugin by its .jar address or its GitHub repository (UMA's, or another fork's), then choose the manga sources you want from it.") else if (aidoku) tr("Add an Aidoku list by its index.min.json, then choose the manga sources you want from it.") else if (yorin) tr("Add a Yorin list by its index.json or media.json (the other beside it comes too), then choose the sources you want: manga, and anime to play.") else if (vega) tr("Add a list of Vega's providers by its manifest.json, its GitHub repository or its maker's name, then choose the providers you want.") else if (myo) tr("Add a Mangayomi list by its index.json (those beside it come too), then choose the sources you want. Those in Dart can't run here.") else if (manga) tr("Add a list of manga extensions made for Mihon or Tachiyomi, then choose the sources you want from it.") else if (anime) tr("Add a list of anime extensions made for Aniyomi, then choose the sources you want from it.") else if (novel) tr("Add a list of LNReader's plugins, or of Tsundoku's or IReader's extensions, then choose the sites you want to read from.") else if (sky) tr("Add a list of SkyStream plugins, then choose the ones you want from it.") else tr("Add a list, then choose the extensions you want from it."), type.body, Modifier.padding(top = 10.dp), 5) }
+                if (repos.isEmpty()) item { AddHere(s.kind, nav) }
                 else item {
                     Row(Modifier.fillMaxWidth().padding(top = 10.dp), Arrangement.spacedBy(10.dp), Alignment.CenterVertically) {
                         Txt(tr("Lists"), type.row, Modifier.weight(1f))
@@ -155,7 +152,7 @@ fun ExtensionsScreen(s: Screen.Extensions, nav: Nav) {
                     val tip = store.tipOf(r)
                     Wide(
                         r.iconUrl, r.name, "", if (s.opened == r.url) Modifier.focusRequester(back) else Modifier, r.description,
-                        pills = listOfNotNull(Pill(counted(r.plugins.size, "extension")), if (mine.isNotEmpty()) Pill(tr("{1} added", mine.size), good) else null, if (newer > 0) Pill(tr("{1} to update", newer), Ink.pandan) else null),
+                        pills = listOfNotNull(Pill(if (r.kotatsu) counted(r.plugins.size, "source") else counted(r.plugins.size, "extension")), if (mine.isNotEmpty()) Pill(tr("{1} added", mine.size), good) else null, if (newer > 0) Pill(tr("{1} to update", newer), Ink.pandan) else null),
                         end = {
                             if (wide && mine.isNotEmpty()) Faces(mine.take(3).map { it.info.iconUrl?.replace("%size%", "128") to it.info.name })
                             // One cup for who keeps the list, however many of its extensions are in.
@@ -166,7 +163,7 @@ fun ExtensionsScreen(s: Screen.Extensions, nav: Nav) {
                 } }
                 if (repos.isNotEmpty()) item { Joined(listOf(Unit)) { val on = store.prefs.autoUpdate; Pick(tr("Update extensions by themselves"), on, value = if (on) tr("On") else tr("Off"), note = tr("Each time the app starts, and when a list is opened"), lead = { SettingIcon(Icons.refresh, Hue.blue) }) { store.setPrefs { it.copy(autoUpdate = !it.autoUpdate) } } } }
                 // Their list went; they still work.
-                val lone = store.saved.installed.filter { i -> ((i.info.tvTypes == listOf(MangaParts.KIND)) == manga || myo || yorin || aidoku) && i.info.aidoku == aidoku && i.info.anime == anime && i.sources.any { it.sky } == sky && i.sources.any { it.novel } == novel && (i.info.myo != null && !i.info.yorin) == myo && i.info.yorin == yorin && i.sources.any { it.vega } == vega && store.saved.repos.none { r -> store.installedOf(r).any { it.key == i.key } } }
+                val lone = store.saved.installed.filter { i -> (if (i.info.hostNovel) novel else if (i.info.kotatsu) kotatsu else !kotatsu && ((i.info.tvTypes == listOf(MangaParts.KIND)) == manga || myo || yorin || aidoku) && i.sources.any { it.novel } == novel) && i.info.aidoku == aidoku && i.info.anime == anime && i.sources.any { it.sky } == sky && (i.info.myo != null && !i.info.yorin) == myo && i.info.yorin == yorin && i.sources.any { it.vega } == vega && store.saved.repos.none { r -> store.installedOf(r).any { it.key == i.key } } }
                 if (lone.isNotEmpty()) item { Txt(tr("Without a list"), type.row, Modifier.padding(top = 14.dp)) }
                 if (lone.isNotEmpty()) item(key = " lone") { Joined(lone) { i -> Wide(i.info.iconUrl?.replace("%size%", "128"), i.info.name, tr("Its list was removed, so it isn't updated"), Modifier, dim = true) {
                     nav.sheet = Sheet(i.info.name, null, listOf(tr("Keep it") to {}, tr("Remove it") to { store.forgetExtension(i) }))
@@ -174,8 +171,8 @@ fun ExtensionsScreen(s: Screen.Extensions, nav: Nav) {
             }
             Kind.Music -> {
                 val m = store.music
-                item { AddField(tr("Address of a list of music sources"), "music") { a -> m.addList(a)?.let { store.notice = it; false } ?: true } }
-                if (store.saved.musicLists.isEmpty()) item { Txt(tr("Add a list of music sources by its address, then turn on the ones you want: they show beside Audius and radio in Music. StreamLah doesn't make or check these sources: what they play is their makers' to answer for."), type.body, Modifier.padding(top = 10.dp), 4) }
+                if (store.saved.musicLists.isEmpty()) item { Txt(tr("Add a list of music sources by its address, then turn on the ones you want: they show beside Audius and radio in Music. Streamlah doesn't make or check these sources: what they play is their makers' to answer for."), type.body, Modifier.padding(top = 10.dp), 4) }
+                if (store.saved.musicLists.isEmpty()) item { AddHere(s.kind, nav) }
                 else item {
                     Row(Modifier.fillMaxWidth().padding(top = 10.dp), Arrangement.spacedBy(10.dp), Alignment.CenterVertically) {
                         Txt(tr("Lists"), type.row, Modifier.weight(1f))
@@ -206,7 +203,7 @@ fun ExtensionsScreen(s: Screen.Extensions, nav: Nav) {
             }
             Kind.Websites -> websites(nav)
             Kind.Nuvio -> {
-                item { AddField(tr("List address, or a nuvio:// link"), "nuvio") { store.addNuvio(it).await() } }
+                if (store.saved.nuvio.isEmpty()) item { AddHere(s.kind, nav) }
                 if (store.saved.nuvio.isNotEmpty()) item { Txt(tr("Lists"), type.row, Modifier.padding(top = 10.dp)) }
                 if (store.saved.nuvio.isNotEmpty()) item(key = " nuvio") { Joined(store.saved.nuvio) { l ->
                     Wide(null, l.name, "", if (s.opened == l.url) Modifier.focusRequester(back) else Modifier,
@@ -216,7 +213,8 @@ fun ExtensionsScreen(s: Screen.Extensions, nav: Nav) {
                 item { Joined(listOf(Unit)) { Pick(tr("TMDB key"), false, note = tr("In Services and keys"), icon = Icons.forward, lead = { SettingIcon(Icons.key, Hue.amber) }) { nav.push(Screen.Setting(Part.Services)) } } }
             }
             Kind.Stremio -> {
-                item { LaunchedEffect(Unit) { store.learnAddons() }; AddField(tr("Add-on address, or a stremio:// link"), "addon") { store.addAddon(it).await() } }
+                item { LaunchedEffect(Unit) { store.learnAddons() } }
+                if (store.saved.addons.isEmpty()) item { AddHere(s.kind, nav) }
                 if (store.saved.addons.isNotEmpty()) item { Txt(tr("Added"), type.row, Modifier.padding(top = 10.dp)) }
                 if (store.saved.addons.isNotEmpty()) item(key = " addons") { Joined(store.saved.addons) { a ->
                     val gives = if (a.setUpFirst) listOf(tr("Needs setting up")) else listOfNotNull(if (a.catalogs.isNotEmpty()) counted(a.catalogs.size, "catalog") else null, if (a.resources.any { it.name == "stream" }) "streams" else null, if (a.resources.any { it.name == "subtitles" }) "subtitles" else null)
@@ -259,19 +257,10 @@ fun ExtensionsScreen(s: Screen.Extensions, nav: Nav) {
     }
 }
 
+/** Where a tab has nothing yet: the Add box, large, as its first step (the + at the top opens it too). */
 @Composable
-private fun AddField(hint: String, busy: String, onAdd: suspend (String) -> Boolean) {
-    val store = LocalStore.current
-    val text = remember { TextFieldState() }
-    val scope = rememberCoroutineScope()
-    // What was typed stays until it has been taken.
-    fun add() { val t = text.text.toString(); if (t.isNotBlank() && store.busy[busy] != true) scope.launch { if (onAdd(t) && text.text.toString() == t) text.clearText() } }
-    // The field and its button as one bar.
-    Row(Modifier.widthIn(max = 760.dp).background(Ink.raised, RoundedCornerShape(28.dp)).padding(end = 5.dp), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
-        Field(text, hint, Modifier.weight(1f), ImeAction.Done) { add() }
-        if (store.busy[busy] == true) Box(Modifier.padding(horizontal = 14.dp)) { Busy() } else Button(tr("Add"), Icons.plus, Look.Primary) { add() }
-    }
-}
+private fun AddHere(kind: Kind, nav: Nav) =
+    Button(tr("Add"), Icons.plus, Look.Primary, Modifier.padding(top = 14.dp).widthIn(max = 420.dp).fillMaxWidth()) { nav.adding = Adding(kind = kind) }
 
 /** What works, or is in: green, darker in the light room. */
 private val good get() = if (Ink.light) Color(0xFF1E8A5F) else Hue.green
@@ -322,9 +311,9 @@ private fun TipButton(modifier: Modifier, onClick: () -> Unit) =
     Box(modifier.background(Ink.base, RoundedCornerShape(20.dp))) { PlayerKey(Icons.coffee, tr("Tip the creator"), 40, if (Ink.light) Color(0xFFA86A00) else Color(0xFFFFDD00), onClick) }
 
 /** Each kind's mark, as Settings' pages have theirs. */
-private val Kind.mark get() = when (this) {
+internal val Kind.mark get() = when (this) {
     Kind.CloudStream -> Icons.play to Hue.violet; Kind.Stremio -> Icons.puzzle to Hue.discord; Kind.Nuvio -> Icons.search to Hue.green; Kind.SkyStream -> Icons.cloud to Hue.blue
-    Kind.Manga -> Icons.picture to Hue.orange; Kind.Aniyomi -> Icons.sparkle to Hue.pink; Kind.Novels -> Icons.book to Hue.amber; Kind.Mangayomi -> Icons.box to Hue.red; Kind.Vega -> Icons.film to Hue.slate; Kind.Yorin -> Icons.picture to Hue.telegram; Kind.Aidoku -> Icons.book to Hue.violet; Kind.Music -> Icons.musicNote to Hue.teal; Kind.Websites -> Icons.globe to Hue.blue
+    Kind.Manga -> Icons.picture to Hue.orange; Kind.Aniyomi -> Icons.sparkle to Hue.pink; Kind.Novels -> Icons.book to Hue.amber; Kind.Mangayomi -> Icons.box to Hue.red; Kind.Vega -> Icons.film to Hue.slate; Kind.Yorin -> Icons.picture to Hue.telegram; Kind.Aidoku -> Icons.book to Hue.violet; Kind.Kotatsu -> Icons.picture to Hue.green; Kind.Music -> Icons.musicNote to Hue.teal; Kind.Websites -> Icons.globe to Hue.blue
 }
 
 /** How many of a kind are in: extensions, add-ons, scrapers on, music sources. */
@@ -333,8 +322,8 @@ private fun Store.countOf(k: Kind): Int = when (k) {
     Kind.Nuvio -> saved.nuvio.sumOf { l -> l.scrapers.count { l.on(it) } }
     Kind.Websites -> websites.all.size
     Kind.Music -> saved.musicLists.sumOf { l -> l.sources.count { music.pluginOf(l, it) != null } }
-    else -> { val manga = k == Kind.Manga; val anime = k == Kind.Aniyomi; val sky = k == Kind.SkyStream; val novel = k == Kind.Novels; val myo = k == Kind.Mangayomi; val vega = k == Kind.Vega; val yorin = k == Kind.Yorin; val aidoku = k == Kind.Aidoku
-        saved.installed.count { i -> ((i.info.tvTypes == listOf(MangaParts.KIND)) == manga || myo || yorin || aidoku) && i.info.anime == anime && i.sources.any { it.sky } == sky && i.sources.any { it.novel } == novel && (i.info.myo != null && !i.info.yorin) == myo && i.info.yorin == yorin && i.info.aidoku == aidoku && i.sources.any { it.vega } == vega } }
+    else -> { val manga = k == Kind.Manga; val anime = k == Kind.Aniyomi; val sky = k == Kind.SkyStream; val novel = k == Kind.Novels; val myo = k == Kind.Mangayomi; val vega = k == Kind.Vega; val yorin = k == Kind.Yorin; val aidoku = k == Kind.Aidoku; val kotatsu = k == Kind.Kotatsu
+        saved.installed.count { i -> (if (i.info.hostNovel) novel else if (i.info.kotatsu) kotatsu else !kotatsu && ((i.info.tvTypes == listOf(MangaParts.KIND)) == manga || myo || yorin || aidoku) && i.sources.any { it.novel } == novel) && i.info.anime == anime && i.sources.any { it.sky } == sky && (i.info.myo != null && !i.info.yorin) == myo && i.info.yorin == yorin && i.info.aidoku == aidoku && i.sources.any { it.vega } == vega } }
 }
 
 @Composable
@@ -353,13 +342,13 @@ fun ListScreen(s: Screen.InList, nav: Nav) {
     val store = LocalStore.current; val type = LocalType.current; val wide = LocalWide.current
     val repo = store.saved.repos.firstOrNull { it.url == s.url } ?: return LaunchedEffect(Unit) { nav.leave(s) }
     val edge = if (wide) 56.dp else 20.dp
-    val typed = remember { TextFieldState() }
-    var language by remember { mutableStateOf<String?>(null) }
-    var mine by remember { mutableStateOf(false) }
+    // Kept on the screen, not remembered: an extension's settings opened over it come back to the same chip, search and place.
+    val typed = s.typed
+    var language by s::language
+    var mine by s::mine
     // Inside a private space, only those marked NSFW (Discover's own chip).
-    var nsfwOnly by remember { mutableStateOf(false) }
+    var nsfwOnly by s::nsfwOnly
     val first = remember { FocusRequester() }
-    if (store.platform.keys) LaunchedEffect(Unit) { first.take() }
     val have = store.installedOf(repo).associateBy { it.info.internalName }
     fun code(p: PluginInfo) = p.language?.split('-', '_')?.firstOrNull()?.lowercase()?.ifEmpty { null } ?: "other"
     val codes = remember(repo) { repo.plugins.groupingBy(::code).eachCount().entries.sortedByDescending { it.value }.map { it.key } }
@@ -375,8 +364,10 @@ fun ListScreen(s: Screen.InList, nav: Nav) {
     LaunchedEffect(Unit) { store.readChecks() }
     LaunchedEffect(Unit) { store.scope.launch { store.look(repo) } }
     // Closing what one of them opened comes back to it.
-    var pressed by remember { mutableStateOf<String?>(null) }
+    var pressed by s::pressed
     val back = remember { FocusRequester() }
+    // Back from the settings of one of them: on it again, else on the search.
+    if (store.platform.keys) LaunchedEffect(Unit) { if (pressed == null || !back.take()) first.take() }
     if (store.platform.keys) { var seen by remember { mutableIntStateOf(nav.closedSheet) }; LaunchedEffect(nav.closedSheet) { if (nav.closedSheet != seen) { seen = nav.closedSheet; back.take() } } }
     Column(Modifier.fillMaxSize().ground().clearOfTop()) {
         // Stays put: only what is below it scrolls.
@@ -415,7 +406,7 @@ fun ListScreen(s: Screen.InList, nav: Nav) {
                 if (wide) buttons()
             }
             if (!wide) Row(Modifier.padding(start = edge, end = edge, bottom = 6.dp).scrollsAcross(), Arrangement.spacedBy(10.dp)) { buttons() }
-        Margins(70.dp, 70.dp) { val barred = rememberLazyListState(); LazyColumn(Modifier.weight(1f).fillMaxWidth().scrollBar(barred), barred, contentPadding = PaddingValues(edge, 8.dp, edge, 100.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Margins(70.dp, 70.dp) { val barred = s.scrolled; LazyColumn(Modifier.weight(1f).fillMaxWidth().scrollBar(barred), barred, contentPadding = PaddingValues(edge, 8.dp, edge, 100.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         item { Field(typed, tr("Find an extension"), Modifier.widthIn(max = 620.dp).fillMaxWidth().focusRequester(first)) {} }
         item {
             Margins(24.dp, 24.dp) { val drag = rememberLazyListState(); LazyRow(state = drag, modifier = Modifier.mouseDrags(drag).padding(vertical = 6.dp).focusGroup(), horizontalArrangement = Arrangement.spacedBy(10.dp), contentPadding = PaddingValues(6.dp)) {
@@ -444,11 +435,11 @@ private fun Extension(p: PluginInfo, repo: Repo, have: Installed?, nav: Nav, mod
     Row(
         modifier.then(mark(p.internalName)).pressable(14.dp) {
             onPress(p.internalName)
-            if (have == null && p.dart) store.notice = tr("{1} is written in Dart, which StreamLah can't run", p.name)
+            if (have == null && p.dart) store.notice = tr("{1} is written in Dart, which Streamlah can't run", p.name)
             else if (have == null && p.status == 0) store.notice = tr("Its makers marked {1} as down", p.name)
-            else if (have != null) nav.sheet = Sheet(p.name, p.description, listOfNotNull(tr("Keep it") to {}, if (have.hasSettings) tr("Its settings") to { if (repo.manga || repo.myo || repo.vega || repo.yorin || repo.aidoku) nav.push(Screen.SourceSettings(have.key)) else store.openSettings(have); Unit } else null, if (have.path in store.platform.notes) tr("Support") to { store.platform.showNotes(have.path) } else null, if (newer != null) tr("Update it") to { store.updateAll(repo); Unit } else null, tr("Remove it") to { have.let(store::removeExtension); Unit }))
+            else if (have != null) nav.sheet = Sheet(p.name, p.description, listOfNotNull(tr("Keep it") to {}, if (store.prefs.categories && store.homeSources.any { s -> have.sources.any { it.id == s.id } }) tr("Where it shows") to { nav.adding = Adding(placing = listOf(have.key)) } else null, if (have.hasSettings) tr("Its settings") to { if (repo.manga || repo.myo || repo.vega || repo.yorin || repo.aidoku) nav.push(Screen.SourceSettings(have.key)) else store.openSettings(have); Unit } else null, if (have.path in store.platform.notes) tr("Support") to { store.platform.showNotes(have.path) } else null, if (newer != null) tr("Update it") to { store.updateAll(repo); Unit } else null, tr("Remove it") to { have.let(store::removeExtension); Unit }))
             else store.toggleInstall(p, repo)
-        }.background(Ink.raised, RoundedCornerShape(14.dp)).height(70.dp).padding(horizontal = 14.dp), Arrangement.spacedBy(14.dp), Alignment.CenterVertically,
+        }.background(Ink.raised, RoundedCornerShape(14.dp)).heightIn(min = 70.dp).padding(horizontal = 14.dp, vertical = 8.dp), Arrangement.spacedBy(14.dp), Alignment.CenterVertically,
     ) {
         Logo(p.iconUrl?.replace("%size%", "128"), p.name, 42.dp)
         Column(Modifier.weight(1f)) {
@@ -460,6 +451,17 @@ private fun Extension(p: PluginInfo, repo: Repo, have: Installed?, nav: Nav, mod
             Row(verticalAlignment = Alignment.CenterVertically) {
             if (broken || working) Box(Modifier.padding(end = 6.dp).size(7.dp).background(if (broken) Ink.chili else good, RoundedCornerShape(4.dp)))
             Txt(listOfNotNull(if (broken) tr("Not working") else null, if (p.dart) tr("Can't run here") else if (p.status == 0) tr("Down") else if (newer != null) tr("Update") else null, if (p.forAdults) "NSFW" else null, p.language?.uppercase(), p.tvTypes?.filter { !it.equals("NSFW", true) }?.take(3)?.joinToString(", ") { typeName(it) }?.ifEmpty { null }).joinToString("  ·  "), if (broken) type.small.copy(color = Ink.chili) else type.small, Modifier.padding(top = 2.dp))
+            }
+            // Installed: the categories it shows in, each in its colour; none, said ("Where it shows" changes it).
+            if (have != null && store.prefs.categories) {
+                val mine = store.homeSources.filter { s -> have.sources.any { it.id == s.id } }
+                if (mine.isNotEmpty()) {
+                    val shows = mine.flatMap { store.prefs.mediaOf(it) }.toSet().sortedBy { it.ordinal }
+                    Row(Modifier.padding(top = 4.dp), Arrangement.spacedBy(5.dp)) {
+                        if (shows.isEmpty()) Txt(tr("Hidden everywhere"), type.small.copy(fontSize = 11.sp, fontWeight = FontWeight.Bold))
+                        for (m in shows.take(3)) Box(Modifier.background(m.color.copy(alpha = .18f), RoundedCornerShape(6.dp)).padding(horizontal = 6.dp, vertical = 1.dp)) { Txt(m.label, type.small.copy(color = m.color, fontSize = 11.sp, fontWeight = FontWeight.Bold)) }
+                    }
+                }
             }
         }
         // Its settings a press away, and seen to be there; removing stays behind the row's own press.
@@ -680,17 +682,14 @@ private fun Knob(on: Boolean) = Box(Modifier.size(46.dp, 28.dp).background(if (o
  * kept as a source where its titles were found, else as a site to open in the app's browser; those added under it.
  */
 private fun LazyListScope.websites(nav: Nav) {
-    item(key = " site add") {
-        val store = LocalStore.current
-        AddField(tr("Address of a website"), "site") { a -> store.websites.look(a)?.let { store.notice = it; false } ?: true }
-    }
     item(key = " site looking") {
         val store = LocalStore.current; val l = store.websites.looking
         if (l != null) Looking(l, nav)
     }
     item(key = " sites") {
         val store = LocalStore.current; val type = LocalType.current; val all = store.websites.all
-        if (all.isEmpty()) Txt(tr("Paste a site's address: StreamLah looks for its search, rows, episodes and video. Where it finds them, the site is a source as any other; where not, it opens in the app's browser, with its ads and pop-ups blocked. StreamLah doesn't make or check these sites: what they show is their makers' to answer for."), type.body, Modifier.padding(top = 10.dp), 6)
+        if (all.isEmpty()) Column { Txt(tr("Paste a site's address: Streamlah looks for its search, rows, episodes and video. Where it finds them, the site is a source as any other; where not, it opens in the app's browser, with its ads and pop-ups blocked. Streamlah doesn't make or check these sites: what they show is their makers' to answer for."), type.body, Modifier.padding(top = 10.dp), 6)
+            if (store.websites.looking == null) AddHere(Kind.Websites, nav) }
         else Column(Modifier.padding(top = 10.dp), Arrangement.spacedBy(10.dp)) {
             Txt(tr("Added"), type.row)
             Joined(all) { w ->
@@ -701,6 +700,7 @@ private fun LazyListScope.websites(nav: Nav) {
                         tr("Open the site") to { nav.push(Screen.Site(w.address)) },
                         tr("Rename") to { nav.naming = Naming(w.id, site = true) },
                         tr("Look at it again") to { store.websites.look(w.address)?.let { store.notice = it } },
+                        tr("Send report") to { askToSend(nav) { store.websites.send(w) } },
                         tr("Save diagnostic report") to { store.websites.report(w) },
                         tr("Remove it") to { store.websites.remove(w) }))
                 }
@@ -709,50 +709,94 @@ private fun LazyListScope.websites(nav: Nav) {
     }
 }
 
-/** A website as it is looked at: each step, how it stands, and once all are done what it can be kept as. */
+/**
+ * A website as it is looked at, in one card: the site's icon and name (the pencil renames it), a thin line of how far it has
+ * come, its steps as lines of one group, and once all are done what it is, said big, with one main button for it.
+ * Reports only where something wasn't found, quiet after it.
+ */
 @Composable
-private fun Looking(l: WebsiteKeeper.Looking, nav: Nav) {
+internal fun Looking(l: WebsiteKeeper.Looking, nav: Nav) {
     val store = LocalStore.current; val type = LocalType.current; val scope = rememberCoroutineScope()
     store.platform.BackHandler(true) { store.websites.stopLooking() }
     val map = l.map
     val updating = store.websites.updating(l)
-    Column(Modifier.padding(top = 10.dp).widthIn(max = 760.dp).background(Ink.raised, RoundedCornerShape(18.dp)).padding(18.dp), Arrangement.spacedBy(12.dp)) {
-        Txt(hostIn(l.address) ?: l.address, type.label)
-        // The name it goes by, the site's own to start with: one added already keeps its own (its titles are kept under it).
-        if (!updating) Column(Modifier.widthIn(max = 420.dp), Arrangement.spacedBy(6.dp)) {
-            Txt(tr("Name"), type.small)
-            Field(l.name, siteName(l.address), Modifier.fillMaxWidth(), ImeAction.Done, most = 1) { }
+    var naming by remember(l) { mutableStateOf(false) }
+    val main = remember { FocusRequester() }
+    if (store.platform.keys) LaunchedEffect(l, map == null) { main.take() }
+    Column(Modifier.padding(top = 10.dp).widthIn(max = 560.dp).fillMaxWidth().background(Ink.panel, RoundedCornerShape(24.dp)).border(1.dp, Ink.line, RoundedCornerShape(24.dp)).padding(20.dp)) {
+        Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
+            val name = l.name.text.toString().ifBlank { siteName(l.address) }
+            Logo(map?.icon, name, 44.dp)
+            Column(Modifier.weight(1f)) {
+                // The name it goes by, the site's own to start with: one added already keeps its own (its titles are kept under it).
+                if (naming && !updating) Field(l.name, siteName(l.address), Modifier.fillMaxWidth(), ImeAction.Done, most = 1) { naming = false }
+                else Txt(name, type.row, maxLines = 2)
+                Txt(hostIn(l.address) ?: l.address, type.small, Modifier.padding(top = 2.dp), 1)
+            }
+            PlayerKey(if (naming) Icons.check else Icons.edit, tr("Rename"), 40, Ink.mute) { if (updating) nav.naming = Naming(l.id, site = true) else naming = !naming }
         }
-        for (step in SiteStep.entries) {
-            val said = l.steps[step] ?: StepSaid(StepState.Waiting)
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                Box(Modifier.size(26.dp), Alignment.Center) {
-                    when (said.state) {
-                        StepState.Running -> Busy(width = 26.dp, blob = 12.dp)
-                        StepState.Done -> Icon(Icons.check, 20.dp, good)
-                        StepState.None -> Icon(Icons.close, 18.dp, Ink.mute)
-                        StepState.Waiting -> Box(Modifier.size(8.dp).background(Ink.mute.copy(alpha = .4f), RoundedCornerShape(4.dp)))
+        val steps = SiteStep.entries.map { it to (l.steps[it] ?: StepSaid(StepState.Waiting)) }
+        if (map == null) {
+            val done = steps.count { (_, s) -> s.state == StepState.Done || s.state == StepState.None }
+            Box(Modifier.padding(top = 16.dp).fillMaxWidth().height(4.dp).background(Ink.raised, RoundedCornerShape(2.dp))) {
+                Box(Modifier.fillMaxWidth((done + .5f) / steps.size).fillMaxHeight().background(Ink.pandan, RoundedCornerShape(2.dp)))
+            }
+        }
+        Column(Modifier.padding(top = 16.dp).fillMaxWidth().background(Ink.raised, RoundedCornerShape(18.dp))) {
+            steps.forEachIndexed { i, (step, said) ->
+                if (i > 0) Box(Modifier.fillMaxWidth().height(1.dp).background(Ink.line))
+                Row(Modifier.padding(horizontal = 16.dp, vertical = 11.dp), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
+                    StepMark(said.state, walled = map?.walled == true && step == SiteStep.Opens)
+                    Column(Modifier.weight(1f)) {
+                        Txt(step.label, type.label.copy(color = if (said.state == StepState.Waiting) Ink.mute else Ink.ivory))
+                        said.note?.let { Txt(it, type.small, Modifier.padding(top = 1.dp), 2) }
                     }
                 }
-                Column(Modifier.weight(1f)) {
-                    Txt(step.label, type.body.copy(color = if (said.state == StepState.Waiting) Ink.mute else Ink.ivory))
-                    said.note?.let { Txt(it, type.small, maxLines = 2) }
-                }
             }
         }
-        if (map == null) Row { Button(tr("Stop"), Icons.close) { store.websites.stopLooking() } }
+        if (map == null) Row(Modifier.padding(top = 14.dp)) { Button(tr("Stop"), look = Look.Quiet, modifier = Modifier.focusRequester(main)) { store.websites.stopLooking() } }
         else {
+            // What it is, said big: a source, or a website (a wall says why).
+            Txt(if (map.works) tr("Works as a source") else tr("Opens as a website"), type.title, Modifier.padding(top = 20.dp), 2)
+            Txt(if (map.works) tr("Its titles show on Home and in Search, and play in Streamlah's player.") else if (map.walled) SiteWalls.says else tr("Its titles couldn't be read: it opens as a website, its videos played in Streamlah's player."),
+                type.body, Modifier.padding(top = 4.dp), 4)
             // What it has, as the site says of itself: the person may say otherwise.
-            if (map.works) {
-                val kinds = listOf(null, "Anime", "AsianDrama", "Movie")
-                SlidingChoice(listOf(tr("All"), tr("Anime"), tr("Asian dramas"), tr("Films")), kinds.indexOf(map.kind).coerceAtLeast(0)) { i -> l.map = map.copy(kind = kinds[i]) }
+            if (map.works) Box(Modifier.padding(top = 14.dp)) {
+                // A series site (kind "AsianDrama" from before is one too): Western shows, dramas, cartoons alike.
+                val kinds = listOf(null, "Anime", "TvSeries", "Movie")
+                SlidingChoice(listOf(tr("All"), tr("Anime"), tr("Series"), tr("Films")), kinds.indexOf(if (map.kind == "AsianDrama") "TvSeries" else map.kind).coerceAtLeast(0)) { i -> l.map = map.copy(kind = kinds[i]) }
             }
-            Txt(if (map.works) tr("Works as a source: its titles show on Home and in Search, and play in StreamLah's player.") else tr("Its titles couldn't be read: it opens as a website, its videos played in StreamLah's player."), type.small, maxLines = 4)
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                if (map.works) Button(if (updating) tr("Update") else tr("Add as a source"), if (updating) Icons.check else Icons.plus, Look.Primary) { scope.launch { store.websites.keep(true) } }
-                Button(tr("Open as a website"), Icons.globe, if (map.works) Look.Plain else Look.Primary) { val a = l.address; scope.launch { store.websites.keep(false); nav.push(Screen.Site(a)) } }
-                Button(tr("Cancel")) { store.websites.stopLooking() }
+            FlowRow(Modifier.padding(top = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (map.works) {
+                    Button(if (updating) tr("Update") else tr("Add as a source"), if (updating) Icons.check else Icons.plus, Look.Primary, Modifier.focusRequester(main)) { scope.launch { store.websites.keep(true) } }
+                    Button(tr("Open as a website"), Icons.globe) { val a = l.address; scope.launch { store.websites.keep(false); nav.push(Screen.Site(a)) } }
+                } else Button(tr("Open as a website"), Icons.globe, Look.Primary, Modifier.focusRequester(main)) { val a = l.address; scope.launch { store.websites.keep(false); nav.push(Screen.Site(a)) } }
+                // Something not found: its report, to StreamLah's Discord or a file, right where it failed.
+                if (steps.any { it.second.state == StepState.None }) {
+                    Button(tr("Send report"), look = Look.Quiet) { askToSend(nav) { store.websites.send(l) } }
+                    Button(tr("Save diagnostic report"), look = Look.Quiet) { store.websites.report(l) }
+                }
+                Button(tr("Cancel"), look = Look.Quiet) { store.websites.stopLooking() }
             }
         }
     }
+}
+
+/** How a step stands, in a small round mark: found, not found (a wall in red), being looked at, still to come. */
+@Composable
+private fun StepMark(state: StepState, walled: Boolean) {
+    val type = LocalType.current
+    val ring = Modifier.size(26.dp)
+    when (state) {
+        StepState.Running -> Box(ring, Alignment.Center) { Busy(width = 26.dp, blob = 12.dp) }
+        StepState.Done -> Box(ring.background(good.copy(alpha = .16f), CircleShape), Alignment.Center) { Icon(Icons.check, 15.dp, good) }
+        StepState.None -> if (walled) Box(ring.background(Ink.chili.copy(alpha = .16f), CircleShape), Alignment.Center) { Txt("!", type.label.copy(color = Ink.chili, fontWeight = FontWeight.Bold)) }
+            else Box(ring.background(Ink.mute.copy(alpha = .14f), CircleShape), Alignment.Center) { Txt("–", type.label.copy(color = Ink.mute, fontWeight = FontWeight.Bold)) }
+        StepState.Waiting -> Box(ring.border(2.dp, Ink.line, CircleShape))
+    }
+}
+
+/** Asked before a website's report goes to StreamLah's Discord: what it says, and that nothing of the person goes. */
+private fun askToSend(nav: Nav, send: () -> Unit) {
+    nav.sheet = Sheet(tr("Send this site's report to Streamlah's Discord?"), tr("It has the site's address and what Streamlah found on it: nothing of you or this device."), listOf(tr("Cancel") to {}, tr("Send") to send))
 }

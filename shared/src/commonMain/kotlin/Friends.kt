@@ -72,7 +72,7 @@ fun Identity.secret() = b64u(seed)
 
 /** Why a handle can't be one. The same rules as the server's (friends.js). */
 enum class HandleProblem(val word: String) {
-    Short("At least 3 letters"), Long("At most 20 letters"), Letters("Only a–z, 0–9, _ and ."), Dots("A dot can't start, end or follow a dot"), Reserved("That handle is kept for StreamLah");
+    Short("At least 3 letters"), Long("At most 20 letters"), Letters("Only a–z, 0–9, _ and ."), Dots("A dot can't start, end or follow a dot"), Reserved("That handle is kept for Streamlah");
     val label get() = tr(word)
 }
 private val RESERVED = setOf("streamlah", "admin", "administrator", "support", "help", "mod", "mods", "moderator", "staff", "team", "official",
@@ -408,8 +408,8 @@ class Friends(private val store: Store, private val server: String = SYNC_SERVER
         return o(a)?.long("tips")?.toInt()
     }
     /** The StreamLah team: a friend key to the team frame it wears ("founder", "moderator"), and the frames given to keys by
-     * hand (only frames there are, never a team one); null where it can't be told. */
-    suspend fun team(): Pair<Map<String, String>, Map<String, List<String>>>? {
+     * hand (only frames there are, never a team one), and the server's time (null from a server before it said it); null where it can't be told. */
+    suspend fun team(): Team? {
         val a = tried { get("/v1/support/team") }.getOrNull()?.takeIf { it.ok } ?: return null
         val all = o(a) ?: return null
         val t = all["team"] as? JsonObject ?: return null
@@ -418,8 +418,9 @@ class Friends(private val store: Store, private val server: String = SYNC_SERVER
             (v as? JsonArray).orEmpty().mapNotNull { (it as? JsonPrimitive)?.contentOrNull?.takeIf { id -> frameKind(id) != null && !isTeamFrame(id) } }
                 .distinct().takeIf { it.isNotEmpty() }?.let { k to it }
         }.toMap()
-        return roles to given
+        return Team(roles, given, (all["now"] as? JsonPrimitive)?.longOrNull)
     }
+    class Team(val roles: Map<String, String>, val given: Map<String, List<String>>, val now: Long?)
     /** The code to put in a tip's message so the tip comes to the profile in use, or what went wrong. */
     suspend fun tipCode(): Pair<String?, String?> {
         val me = identity(make = true) ?: return null to tr("The server can't be reached")
@@ -587,7 +588,7 @@ class Friends(private val store: Store, private val server: String = SYNC_SERVER
         // Showing nothing now: what was kept of their page goes.
         shown = if (x.text("sv") == "") null else shown)
     private suspend fun tell(me: Identity, to: String, kind: String, profile: String, more: Map<String, JsonElement> = emptyMap(), id: String = b64u(randomBytes(12))): String? {
-        val sealed = withContext(Dispatchers.Default) { letter(me, to, kind, id, platform.now(), card(profile) + more) } ?: return tr("That isn't someone StreamLah can reach")
+        val sealed = withContext(Dispatchers.Default) { letter(me, to, kind, id, platform.now(), card(profile) + more) } ?: return tr("That isn't someone Streamlah can reach")
         val a = tried { post(me, "/v1/friends/send", mapOf("to" to JsonPrimitive(to), "id" to JsonPrimitive(id), "kind" to JsonPrimitive(kind), "body" to JsonPrimitive(sealed))) }.getOrElse { return failed(it) }
         return when { a.ok -> null; a.code == 429 -> tr("Too many requests today. Try again tomorrow"); else -> tr("The server answered {1}", a.code) }
     }

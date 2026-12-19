@@ -39,14 +39,21 @@ class SettingsKeysTest {
         /** This device's date, where not the real one ("2026-12-20"). */
         var day: String? = null
         override fun today() = day ?: real.today()
+        /** A second built-in player, as Android has (mpv): not downloaded. */
+        var second: SecondPlayer? = null
+        override val secondPlayer get() = second
+    }
+    private object Mpv : SecondPlayer {
+        override val firstName = "ExoPlayer"; override val name = "mpv"; override val here = false; override val downloading: Float? = null; override val megabytes = 12
+        override fun download(done: (String?) -> Unit) {}; override fun remove() {}; override fun plays(p: Player) = false; override fun swap(p: Player) = false
     }
 
     private class Setup(val store: Store, val nav: Nav, val real: DesktopPlatform)
 
     /** [full]: a TV with Graphics at Full, the list and its page side by side; at what suits it (Calm), one page at a time. */
-    private fun ComposeUiTest.open(tv: Boolean, window: Boolean, w: Dp, h: Dp, lang: String = "en", full: Boolean = true, /** A TV that hasn't been asked which look it is to have (LookChoice.kt). */ unasked: Boolean = false, content: @Composable (Nav) -> Unit): Setup {
+    private fun ComposeUiTest.open(tv: Boolean, window: Boolean, w: Dp, h: Dp, lang: String = "en", full: Boolean = true, /** A TV that hasn't been asked which look it is to have (LookChoice.kt). */ unasked: Boolean = false, /** With a second built-in player (Android's mpv). */ two: Boolean = false, content: @Composable (Nav) -> Unit): Setup {
         val real = DesktopPlatform(File("/tmp/none"), File("/tmp/none"), scope)
-        val store = Store(P(real, tv, window, !tv && !window), scope); val nav = Nav()
+        val store = Store(P(real, tv, window, !tv && !window).also { if (two) it.second = Mpv }, scope); val nav = Nav()
         runBlocking { store.start().join(); Lang.use(lang) }
         if (full) store.setPrefs { it.copy(graphics = Graphics.Full) }
         if (!unasked) store.setPrefs { it.copy(lookAsked = true) }
@@ -124,7 +131,7 @@ class SettingsKeysTest {
      */
     @Test fun lookChoiceWithARemote() = runComposeUiTest {
         val s = open(tv = true, window = false, 960.dp, 540.dp, full = false, unasked = true) { App(LocalStore.current) }
-        waitUntil(timeoutMillis = 8000) { onAllNodesWithText(tr("How should StreamLah look on this TV?")).fetchSemanticsNodes().isNotEmpty() }
+        waitUntil(timeoutMillis = 8000) { onAllNodesWithText(tr("How should Streamlah look on this TV?")).fetchSemanticsNodes().isNotEmpty() }
         waitUntil(timeoutMillis = 5000) { focused() != null }
         onNode(isFocused()).assert(hasText(tr("Smooth"), substring = true))
         shot("look-choice-keys")
@@ -137,15 +144,15 @@ class SettingsKeysTest {
         assertEquals(Graphics.Full, s.store.prefs.graphics); assertTrue(s.store.prefs.lookAsked)
         assertFalse(s.store.light, "Full look chosen, still light")
         waitUntil(timeoutMillis = 5000) { s.store.entered }
-        assertTrue(onAllNodesWithText(tr("How should StreamLah look on this TV?")).fetchSemanticsNodes().isEmpty(), "Asked again")
+        assertTrue(onAllNodesWithText(tr("How should Streamlah look on this TV?")).fetchSemanticsNodes().isEmpty(), "Asked again")
     }
     @Test fun lookChoiceBackKeepsSmooth() = runComposeUiTest {
         val s = open(tv = true, window = false, 960.dp, 540.dp, full = false, unasked = true) { App(LocalStore.current) }
-        waitUntil(timeoutMillis = 8000) { onAllNodesWithText(tr("How should StreamLah look on this TV?")).fetchSemanticsNodes().isNotEmpty() }
+        waitUntil(timeoutMillis = 8000) { onAllNodesWithText(tr("How should Streamlah look on this TV?")).fetchSemanticsNodes().isNotEmpty() }
         s.real.back(); settle()
         assertEquals(Graphics.Auto, s.store.prefs.graphics); assertTrue(s.store.prefs.lookAsked); assertTrue(s.store.light, "Back didn't keep the light look")
         waitUntil(timeoutMillis = 5000) { s.store.entered }
-        assertTrue(onAllNodesWithText(tr("How should StreamLah look on this TV?")).fetchSemanticsNodes().isEmpty(), "Still asking after Back")
+        assertTrue(onAllNodesWithText(tr("How should Streamlah look on this TV?")).fetchSemanticsNodes().isEmpty(), "Still asking after Back")
     }
     /** Not asked: a TV whose Graphics was chosen in Settings, a phone, a computer. */
     @Test fun lookChoiceOnlyOnAnUnchosenTv() {
@@ -153,7 +160,7 @@ class SettingsKeysTest {
             val s = open(tv = tv, window = window, 960.dp, 540.dp, full = chosen, unasked = true) { App(LocalStore.current) }
             waitUntil(timeoutMillis = 8000) { s.store.entered }
             assertFalse(s.store.asksLook)
-            assertTrue(onAllNodesWithText(tr("How should StreamLah look on this TV?")).fetchSemanticsNodes().isEmpty(), "Asked: tv=$tv window=$window chosen=$chosen")
+            assertTrue(onAllNodesWithText(tr("How should Streamlah look on this TV?")).fetchSemanticsNodes().isEmpty(), "Asked: tv=$tv window=$window chosen=$chosen")
         }
     }
 
@@ -399,14 +406,20 @@ class SettingsKeysTest {
             assertEquals(-1, s.store.prefs.edgeRgb)
             press(Key.DirectionRight); assertEquals(SubHue.Red to 1, SubHue.of(s.store.prefs.edgeColour))
             press(Key.DirectionDown); press(Key.DirectionRight); assertEquals(SubHue.Red to 2, SubHue.of(s.store.prefs.edgeColour))
-            press(Key.DirectionLeft); press(Key.DirectionLeft); assertEquals(SubHue.Red to 0, SubHue.of(s.store.prefs.edgeColour))
+            press(Key.DirectionLeft); press(Key.DirectionLeft); assertEquals(0, s.store.prefs.edgeColour)
+            // Black is every hue's: the shades stay red's, to go back along.
+            press(Key.DirectionRight); assertEquals(SubHue.Red to 1, SubHue.of(s.store.prefs.edgeColour)); press(Key.DirectionLeft)
             // Down again leaves the line for the next.
             press(Key.DirectionDown); assertTrue((focused()?.config?.getOrElse(androidx.compose.ui.semantics.SemanticsProperties.Text) { emptyList() }?.joinToString().orEmpty().contains(tr("Edge opacity"))), "Down didn't go on to Edge opacity")
         }
         shot("subtitle-colours-found-${if (tv) "tv" else "window"}")
     } }
 
-    /** Share extensions with lists to share, and a shared set opened: on a TV the first line takes the focus, and Down goes through every line to the end, never losing it. */
+    /**
+     * Share extensions with lists to share, and a shared set opened: on a TV the first line takes the focus, and Down goes through
+     * the page to its end, never losing it. A kind's tile opens its panel with OK, the focus in it and kept there; Back closes it,
+     * the focus back on the tile.
+     */
     @Test fun sharedSetsWalked() { for (page in listOf("share", "take")) runComposeUiTest {
         val take = Screen.TakePack("Q6QDH4").also { it.pack = Pack("Family", lists = listOf(PackItem("r", "R", "CloudStream", listOf(PackName("P", "P"))), PackItem("https://x.example/repo.json", "Asian", "CloudStream", listOf(PackName("Kisskh", "Kisskh"), PackName("Dramacool", "Dramacool")))),
             addons = listOf(PackItem("https://v3-cinemeta.strem.io/manifest.json", "Cinemeta"))) }
@@ -422,22 +435,28 @@ class SettingsKeysTest {
         }
         settle()
         waitUntil(timeoutMillis = 5000) { focused() != null }
+        fun said() = focused()?.config?.getOrElse(androidx.compose.ui.semantics.SemanticsProperties.Text) { emptyList() }?.joinToString().orEmpty()
         var was = focused()!!.id; var lines = 1
-        repeat(40) {
+        repeat(20) {
             press(Key.DirectionDown)
             val now = focused() ?: fail("The focus was lost on $page, after $lines lines")
             if (now.id != was) { was = now.id; lines++ }
         }
-        // Share: R, P, Q, the playlist and the code's field (Open beside it); a set: Install, Asian, Kisskh, Dramacool, Cinemeta.
-        assertTrue(lines >= 5, "Only $lines lines on $page")
-        // Up again, past where the page began: on Share, to Make a link and the set's name above the lines.
-        var up = 1
-        repeat(40) {
-            press(Key.DirectionUp)
-            val now = focused() ?: fail("The focus was lost going up on $page, after $up lines")
-            if (now.id != was) { was = now.id; up++ }
-        }
-        assertTrue(up >= lines + (if (page == "share") 2 else 0), "Up came to $up lines of $page, down to $lines")
+        // Share: the tabs, the set's name, Make a link, the tiles (on one line); a set: Install and its tiles.
+        assertTrue(lines >= (if (page == "share") 4 else 2), "Only $lines lines on $page")
+        repeat(20) { press(Key.DirectionUp); focused() ?: fail("The focus was lost going up on $page") }
+        // To the tile of lists, and into its panel.
+        // The tiles are along a line: down to it, then left to the first.
+        repeat(12) { if (!said().contains(tr("Lists and extensions"))) press(Key.DirectionDown) }
+        repeat(3) { if (!said().contains(tr("Lists and extensions"))) press(Key.DirectionLeft) }
+        assertTrue(said().contains(tr("Lists and extensions")), "Down never came to the tile of lists on $page: ${said()}")
+        press(Key.Enter); settle()
+        assertTrue(said().contains(tr("Choose all")), "The panel didn't take the focus on $page: ${said()}")
+        shot("pack-panel-$page")
+        repeat(14) { press(Key.DirectionDown); focused() ?: fail("The focus was lost in the panel on $page"); onNodeWithText(tr("Choose none")).assertExists() }
+        press(Key.Escape); settle()
+        assertTrue(onAllNodesWithText(tr("Choose none")).fetchSemanticsNodes().isEmpty(), "Back didn't close the panel on $page")
+        assertTrue(said().contains(tr("Lists and extensions")), "The focus didn't come back to the tile on $page: ${said()}")
         shot("pack-keys-$page")
     } }
 
@@ -535,6 +554,44 @@ class SettingsKeysTest {
         shot("settings-found-${if (tv) "tv" else "window"}-for-you")
     } }
 
+    /** Add extensions is found by its name and by "repo", in any language, and opens the Add box: OK on a remote, a click with a mouse. */
+    @Test fun addExtensionsFound() { for (tv in listOf(true, false)) for (q in listOf(tr("Add extensions"), "repo")) runComposeUiTest {
+        val (w, h) = if (tv) 960.dp to 540.dp else 1280.dp to 800.dp
+        val s = open(tv = tv, window = !tv, w, h, lang = if (tv) "ta" else "en") { SettingsScreen(it) }
+        waitUntil(timeoutMillis = 5000) { focused() != null }
+        val name = tr("Add extensions")
+        runOnIdle { s.nav.settingsFind.setTextAndPlaceCursorAtEnd(if (q == "repo") q else name) }; settle()
+        val found = onAllNodes(hasText(name) and hasClickAction() and !hasSetTextAction())
+        assertTrue(found.fetchSemanticsNodes().isNotEmpty(), "Add extensions isn't found by $q")
+        if (tv) { found[0].requestFocus(); settle(); press(Key.Enter) } else found[0].performClick()
+        settle()
+        assertTrue(s.nav.adding != null, "Add extensions didn't open the Add box")
+        shot("settings-found-${if (tv) "tv" else "window"}-add-extensions")
+    } }
+
+    /** Built-in player is found by the players' names, in any language, and opens Player at it, in sight, the focus on it with a remote; not where there is no second player. */
+    @Test fun secondPlayerFound() { for (tv in listOf(true, false)) runComposeUiTest {
+        val (w, h) = if (tv) 960.dp to 540.dp else 1280.dp to 800.dp
+        val s = open(tv = tv, window = !tv, w, h, lang = "ta", two = true) { SettingsScreen(it) }
+        waitUntil(timeoutMillis = 5000) { focused() != null }
+        val name = tr("Built-in player")
+        runOnIdle { s.nav.settingsFind.setTextAndPlaceCursorAtEnd("mpv") }; settle()
+        onAllNodes(hasText(name) and hasClickAction() and !hasSetTextAction())[0].performClick()
+        waitUntil(timeoutMillis = 5000) { s.nav.lit == name }; settle()
+        assertEquals(Part.Player, s.nav.pane, "$name didn't open Player")
+        val line = onAllNodes(hasText(name)).fetchSemanticsNodes().last()
+        assertTrue(line.boundsInRoot.top >= 0f && line.boundsInRoot.bottom <= with(density) { h.toPx() }, "$name isn't in sight: ${line.boundsInRoot}")
+        if (tv) assertTrue(focused()?.let { f -> f.boundsInRoot.contains(line.boundsInRoot.center) } == true, "$name hasn't the focus")
+        assertTrue(onAllNodes(hasText("ExoPlayer")).fetchSemanticsNodes().isNotEmpty() && onAllNodes(hasText("mpv")).fetchSemanticsNodes().isNotEmpty(), "the two players aren't offered")
+        shot("settings-found-${if (tv) "tv" else "window"}-built-in-player")
+    } }
+    @Test fun noSecondPlayerNotFound() = runComposeUiTest {
+        val s = open(tv = false, window = true, 1280.dp, 800.dp) { SettingsScreen(it) }
+        waitUntil(timeoutMillis = 5000) { focused() != null }
+        runOnIdle { s.nav.settingsFind.setTextAndPlaceCursorAtEnd("mpv") }; settle()
+        assertTrue(onAllNodes(hasText(tr("Built-in player"))).fetchSemanticsNodes().isEmpty(), "Built-in player is offered where there is none")
+    }
+
     /** Read the pages (on this device, or online by Google Lens) is found, and opens Manga reader at it, in sight, the focus on it with a remote. */
     @Test fun readPagesFound() { for (tv in listOf(true, false)) runComposeUiTest {
         val (w, h) = if (tv) 960.dp to 540.dp else 1280.dp to 800.dp
@@ -599,7 +656,12 @@ class SettingsKeysTest {
             }
             // The mouse, on the line inside the page's margins (one at the very edge is brought in as it is pressed, and the press slips off it).
             showPage()
-            onAllNodes(hasScrollToNodeAction()).onLast().performMouseInput { moveTo(center); scroll(3f) }; settle()
+            // The wheel, a notch at a time, until the line is well inside the page: brought in, it may sit at its very top, under the page's own heading
+            // and tabs, or at its bottom edge, however long the page is around it.
+            val tall = onAllNodes(hasScrollToNodeAction()).onLast().fetchSemanticsNode().boundsInRoot
+            repeat(12) { val y = line().fetchSemanticsNode().boundsInRoot.center.y
+                val by = when { y < tall.top + tall.height * .3f -> -1f; y > tall.top + tall.height * .7f -> 1f; else -> return@repeat }
+                onAllNodes(hasScrollToNodeAction()).onLast().performMouseInput { moveTo(center); scroll(by) }; settle() }
             line().performMouseInput { moveTo(center); click(center) }; settle()
             assertEquals(listOf(c.inner), nav.inner.toList(), "A click on ${c.line} didn't open it")
             assertTrue(nav.stack.isEmpty(), "${c.line} opened over Settings")

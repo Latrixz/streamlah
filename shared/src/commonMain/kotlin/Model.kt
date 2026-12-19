@@ -57,10 +57,10 @@ fun listAddresses(input: String, sky: Boolean = false): List<String> {
     fun home(u: String) = Regex("^https?://(localhost|10\\.|127\\.|192\\.168\\.|172\\.(1[6-9]|2\\d|3[01])\\.|[^/]+\\.local[:/])").containsMatchIn(u)
     // A list is code the app runs: never over plain http, but for one's own network.
     fun safe(u: String) = (if ("://" in u) u else if (home("http://$u")) "http://$u" else "https://$u").let { if (it.startsWith("http://") && !home(it)) "https://" + it.removePrefix("http://") else it }
-    // Mihon's and Tachiyomi's links to a list of manga extensions, and Aniyomi's (and its forks') to one of anime extensions.
+    // Mihon's and Tachiyomi's links to a list of manga extensions, and Aniyomi's (and its forks') to one of anime extensions; Tsundoku's to one of novel extensions.
     // LNReader's link to a list of its plugins.
     Regex("^lnreader://repo/add\\?url=(.+)$", RegexOption.IGNORE_CASE).find(t)?.let { m -> return listAddresses(m.groupValues[1].replace("%3A", ":").replace("%2F", "/")) }
-    Regex("^(tachiyomi|mihon|aniyomi|animetail|anikku)://add-repo\\?url=(.+)$").find(t)?.let { m -> return listAddresses(m.groupValues[2].replace("%3A", ":").replace("%2F", "/")) }
+    Regex("^(tachiyomi|mihon|aniyomi|animetail|anikku|tsundoku)://add-repo\\?url=(.+)$").find(t)?.let { m -> return listAddresses(m.groupValues[2].replace("%3A", ":").replace("%2F", "/")) }
     Regex("^skystream://(.+)$", RegexOption.IGNORE_CASE).find(t)?.let { m -> return listAddresses("https://" + m.groupValues[1].removePrefix("https://").removePrefix("http://")) }
     val link = Regex("^(cloudstreamrepo://|https?://cs\\.repo/\\??)").find(t)
     if (link != null) return listOf(safe(t.substring(link.range.last + 1)))
@@ -73,6 +73,27 @@ fun listAddresses(input: String, sky: Boolean = false): List<String> {
     // The old list of manga extensions, beside which the new one is.
     if (t.endsWith("/index.min.json")) return listOf(safe(t.removeSuffix("index.min.json") + "index.pb"), safe(t))
     return listOf(safe(t))
+}
+
+/**
+ * Whether two addresses are the same list of manga extensions: its index.pb, its index.min.json or the folder they're in (as a
+ * Mihon backup says it), and GitHub's file by any of its addresses (raw, refs/heads, github.com's raw or blob, jsDelivr).
+ */
+fun sameMangaList(a: String, b: String) = mangaListKey(a) == mangaListKey(b)
+internal fun mangaListKey(url: String): String {
+    var u = url.trim().substringBefore('?').substringBefore('#').substringAfter("://").trimEnd('/').lowercase()
+    for (end in listOf("/index.pb", "/index.min.json", "/index.json")) if (u.endsWith(end)) { u = u.removeSuffix(end); break }
+    val p = u.split('/')
+    fun gh(owner: String, repo: String, rest: List<String>): String {
+        val r = if (rest.firstOrNull() == "refs" && rest.getOrNull(1) == "heads") rest.drop(2) else rest
+        return (listOf("gh", owner, repo) + r).joinToString("/")
+    }
+    return when {
+        p[0] == "raw.githubusercontent.com" && p.size >= 3 -> gh(p[1], p[2], p.drop(3))
+        p[0] == "github.com" && p.size >= 4 && p[3] in setOf("raw", "blob") -> gh(p[1], p[2], p.drop(4))
+        p[0] == "cdn.jsdelivr.net" && p.getOrNull(1) == "gh" && p.size >= 4 -> p[3].split('@').let { gh(p[2], it[0], listOfNotNull(it.getOrNull(1)) + p.drop(4)) }
+        else -> u
+    }
 }
 
 /** A list of Tachiyomi (Mihon) manga extensions, or of Aniyomi's anime ones (named alike), by its address. */
@@ -129,6 +150,8 @@ fun dubTag(dub: List<String>?): String? = listOfNotNull("DUB".takeIf { dub?.cont
     val facts: List<Pair<String, String>> = emptyList(),
     /** Its own other parts and stories (a sequel, a prequel, what it was made from), each with how it is related. */
     val family: List<Pair<String, Title>> = emptyList(),
+    /** Not a title but a list of them (a website's service's, person's or category's page): opened as a page of them, its first page's. */
+    val listing: List<Title>? = null,
 ) {
     /** The source says it is over, and announces nothing more. */
     val ended get() = status == "Completed" && !airsNext
@@ -137,8 +160,31 @@ fun dubTag(dub: List<String>?): String? = listOfNotNull("DUB".takeIf { dub?.cont
 @Serializable @Immutable data class Stream(val name: String, val url: String, val quality: Int, val type: String, val headers: Map<String, String>, val drm: Boolean,
     /** A torrent's file, by its name, where the add-on says which. */ val file: String? = null,
     /** Its sound in files of their own, beside the picture (Aniyomi's audio tracks, CloudStream's audioTracks), asked with the same headers. */ val audio: List<AudioFile> = emptyList(),
-    /** What gave it, as the list of streams is narrowed by: an add-on, a scraper, an extension's server; null where none says. */ val from: String? = null)
+    /** What gave it, as the list of streams is narrowed by: an add-on, a scraper, an extension's server; null where none says. */ val from: String? = null,
+    /** ClearKey's keys of a [drm] stream that comes with them (CloudStream's DrmExtractorLink: SkTech's live DASH), by their KID, both as hex. */ val keys: Map<String, String> = emptyMap())
 @Serializable @Immutable data class AudioFile(val lang: String, val url: String)
+
+private const val CLEARKEY = "e2719d58-a985-b3c9-781a-b030af78d30e"
+/**
+ * A link's ClearKey key by its KID, both as hex, from CloudStream's DrmExtractorLink (kid and key in base64, as its player's
+ * ClearKey asks for them, or hex): played as SkyStream and CloudStream play it. Empty where it has no key or is another kind
+ * (Widevine, PlayReady, from a licence server): no player here asks one.
+ */
+fun clearKeys(kid: String?, key: String?, uuid: String?): Map<String, String> {
+    if (!uuid.isNullOrBlank() && !uuid.equals(CLEARKEY, true)) return emptyMap()
+    val k = key?.let(::keyHex) ?: return emptyMap()
+    return mapOf((kid?.let(::keyHex) ?: "") to k)
+}
+/** 16 bytes, written as hex (with or without dashes, as a UUID) or base64 (URL-safe or not, padded or not), as hex. */
+@OptIn(kotlin.io.encoding.ExperimentalEncodingApi::class)
+internal fun keyHex(s: String): String? {
+    val plain = s.trim().replace("-", "")
+    if (plain.length == 32 && plain.all { it in '0'..'9' || it in 'a'..'f' || it in 'A'..'F' }) return plain.lowercase()
+    val b64 = s.trim().replace('+', '-').replace('/', '_').trimEnd('=')
+    val bytes = runCatching { kotlin.io.encoding.Base64.UrlSafe.withPadding(kotlin.io.encoding.Base64.PaddingOption.ABSENT_OPTIONAL).decode(b64) }.getOrNull() ?: return null
+    if (bytes.size == 32) return bytes.decodeToString().takeIf { h -> h.all { it in '0'..'9' || it in 'a'..'f' || it in 'A'..'F' } }?.lowercase()
+    return bytes.takeIf { it.size == 16 }?.joinToString("") { (it.toInt() and 0xff).toString(16).padStart(2, '0') }
+}
 /**
  * A name as a site wrote it for its own page: "English &nbsp; <i class="fa fa-check"></i> 5" becomes "English 5".
  * Tags go, the commonest entities are read, and spaces are tidied.
@@ -240,6 +286,8 @@ data class Saved(
     /** Frames the server says were given by hand (a friend key to their ids), as last heard: this device's, not synced;
      * once got they are in [looks], which is. */
     val given: Map<String, List<String>> = emptyMap(),
+    /** The other profiles' own settings ([own]: how each watches and reads, its Home, its language), by profile, as each was left; the one in use's are [prefs]. */
+    val ownPrefs: Map<String, String> = emptyMap(),
 )
 
 /** A stream a title played with, as the next episode looks for it on any device ([Saved.picks]): what its name and quality say, and when. */

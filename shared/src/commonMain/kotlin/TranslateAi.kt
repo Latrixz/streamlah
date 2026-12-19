@@ -104,12 +104,16 @@ internal fun aiArray(said: String): List<String>? {
 /** Asked and turned away for good (a wrong key, a model it hasn't): said as it is, not asked again. */
 class AiRefused(val why: String) : Exception(why)
 
+/** Asked too much or too fast (429), or busy (5xx): the same question is asked again a while later, not in pieces, which asks more. */
+class AiBusy(val code: Int) : Exception("busy $code")
+
 /** One question: [texts] into [to]. As many as were asked, or null where it didn't answer so. */
 internal suspend fun aiOnce(platform: Platform, ai: OwnAi, texts: List<String>, to: String, from: String?): List<String>? {
     val head = buildMap { put("Content-Type", "application/json"); if (ai.key.isNotEmpty()) put("Authorization", "Bearer ${ai.key}") }
     val a = platform.sendLong(aiUrl(ai.address), head, aiAsk(ai, texts, to, from))
     if (a.code == 401 || a.code == 403) throw AiRefused(tr("That key wasn't accepted"))
     if (a.code == 404 && "model" in a.text.lowercase()) throw AiRefused(tr("It has no model called {1}", ai.model))
+    if (a.code == 429 || a.code in 500..599) { platform.note("translate: own AI said ${a.code} ${a.text.take(200)}"); throw AiBusy(a.code) }
     if (!a.ok) { platform.note("translate: own AI said ${a.code} ${a.text.take(200)}"); return null }
     val got = aiAnswer(a.text)
     if (got == null || got.size != texts.size) { platform.note("translate: own AI answered ${got?.size ?: "no list"} for ${texts.size}"); return null }
@@ -119,12 +123,14 @@ internal suspend fun aiOnce(platform: Platform, ai: OwnAi, texts: List<String>, 
 /** As many asked at once: a few dozen lines, as a small model on a phone or computer keeps count of. */
 private const val AI_LINES = 30
 private const val AI_LETTERS = 2400
+/** How long a busy AI is given before it is asked again: then three times as long, twice; then the rest is left. */
+internal var AI_BUSY_WAIT = 5_000L
 
 /**
  * [texts] into [to], by the person's own AI: as [translateAll] does with Google. Asked a few dozen at a time; where as many don't
  * come back, in halves, down to one at a time. One it couldn't stays as it was; null where none could be (no answer, turned away).
  */
-suspend fun aiAll(platform: Platform, ai: OwnAi, texts: List<String>, to: String, from: String?, progress: (Float) -> Unit = {}): List<String>? {
+suspend fun aiAll(platform: Platform, ai: OwnAi, texts: List<String>, to: String, from: String?, progress: (Float) -> Unit = {}, missed: (Int) -> Unit = {}): List<String>? {
     if (texts.isEmpty()) return texts
     val flat = texts.map { it.replace('\n', ' ').trim() }
     val out = flat.toMutableList()
@@ -136,12 +142,26 @@ suspend fun aiAll(platform: Platform, ai: OwnAi, texts: List<String>, to: String
         parts += i until j; i = j
     }
     val gate = Semaphore(if (aiNearby(ai.address)) 1 else 3)
-    val count = Mutex(); var done = 0
+    val count = Mutex(); var done = 0; var left = 0
     var refused: AiRefused? = null
+    // Still busy after waiting a minute and more: the rest isn't asked either (a day's limit reached, as Gemini's free one).
+    var tired = false
+    // One question, asked again while it is busy: a while later each time, the others waiting too, as none is sent meanwhile.
+    suspend fun asked(texts: List<String>): List<String>? {
+        var wait = AI_BUSY_WAIT
+        while (true) {
+            if (refused != null || tired) return null
+            try { return aiOnce(platform, ai, texts, to, from) }
+            catch (e: CancellationException) { throw e }
+            catch (e: AiRefused) { refused = e; return null }
+            catch (e: AiBusy) { if (wait > AI_BUSY_WAIT * 9) { tired = true; platform.note("translate: own AI still busy, the rest left as it was"); return null }; kotlinx.coroutines.delay(wait); wait *= 3 }
+            catch (e: Throwable) { platform.note("translate: own AI didn't answer: ${e.message}"); return null }
+        }
+    }
     suspend fun ask(texts: List<String>): List<String>? {
-        if (refused != null) return null
-        val got = try { aiOnce(platform, ai, texts, to, from) ?: aiOnce(platform, ai, texts, to, from) } catch (e: CancellationException) { throw e } catch (e: AiRefused) { refused = e; null } catch (e: Throwable) { platform.note("translate: own AI didn't answer: ${e.message}"); null }
-        if (got != null || texts.size == 1 || refused != null) return got
+        if (refused != null || tired) return null
+        val got = asked(texts) ?: asked(texts)
+        if (got != null || texts.size == 1 || refused != null || tired) return got
         val half = texts.size / 2
         val a = ask(texts.subList(0, half)); val b = ask(texts.subList(half, texts.size))
         return if (a == null && b == null) null else (a ?: texts.subList(0, half)) + (b ?: texts.subList(half, texts.size))
@@ -155,7 +175,11 @@ suspend fun aiAll(platform: Platform, ai: OwnAi, texts: List<String>, to: String
                     var any = false
                     if (asked.isNotEmpty() && refused == null) {
                         val lines = ask(asked.map { part[it] })
-                        if (lines != null) { any = true; asked.forEachIndexed { k, at -> out[r.first + at] = lines[k].trim().ifEmpty { part[at] } } }
+                        if (lines != null) any = true
+                        // Halves that couldn't be are given back as they were: counted, so a chapter with some left isn't kept as translated.
+                        val missing = asked.indices.count { k -> lines == null || lines[k] === part[asked[k]] || lines[k].isBlank() }
+                        if (missing > 0) count.withLock { left += missing }
+                        if (lines != null) asked.forEachIndexed { k, at -> out[r.first + at] = lines[k].trim().ifEmpty { part[at] } }
                     }
                     count.withLock { done++; progress(done.toFloat() / parts.size) }
                     any
@@ -164,6 +188,7 @@ suspend fun aiAll(platform: Platform, ai: OwnAi, texts: List<String>, to: String
         }.awaitAll().any { it }
     }
     refused?.let { platform.note("translate: own AI turned it away: ${it.why}"); return null }
+    if (left > 0) missed(left)
     return if (worked || flat.none { t -> t.any(Char::isLetter) }) out else null
 }
 

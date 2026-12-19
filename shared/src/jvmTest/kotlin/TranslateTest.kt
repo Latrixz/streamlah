@@ -57,6 +57,29 @@ class TranslateTest {
         assertEquals(3, asked.count { it.startsWith("together:") })
     }
 
+    /**
+     * A chapter in English from a source said to be Arabic (an Arabic site's, left untranslated there, its title in Arabic): Google,
+     * told it was Arabic, gave every paragraph back as it was (Telegram, 2026-12-18). Told by Google now; one in Arabic still said so.
+     */
+    @Test fun chapterNotInItsSourcesLanguage() = runBlocking<Unit> {
+        val english = listOf("الفصل الأول: البدء من جديد", "_Translator:Hellscythe", "In the dead of night. At Green Bamboo upper-class area, Jin Hai City.",
+            "Shi Feng held a folder of documents as he sat silently on the leather sofa.")
+        assertNull(fromAsWritten("ar", english)); assertEquals("ar", fromAsWritten("ar", listOf("الفصل الأول: البدء من جديد", "في جوف الليل")))
+        assertEquals("en", fromAsWritten("en", english)); assertEquals("ko", fromAsWritten("ko", listOf("무슨 일이야?", "ok")))
+        assertEquals("xx", fromAsWritten("xx", english)); assertNull(fromAsWritten(null, english))
+        val urls = mutableListOf<String>()
+        val p = object : Platform by DesktopPlatform(java.io.File("/tmp/none"), java.io.File("/tmp/none"), kotlinx.coroutines.GlobalScope) {
+            override suspend fun send(url: String, headers: Map<String, String>, body: String?, method: String?): Answer {
+                urls += url
+                val qs = body!!.split('&').map { java.net.URLDecoder.decode(it.removePrefix("q="), "UTF-8") }
+                return Answer(200, qs.joinToString(",", "[", "]") { kotlinx.serialization.json.JsonPrimitive(it.uppercase()).toString() }.encodeToByteArray())
+            }
+        }
+        val got = translateChapter(p, "t|arabic-site-english-" + System.nanoTime(), english.map { Passage.Text(it) }, "ar", "ar")!!
+        assertEquals(english.map { it.uppercase() }, got.map { (it as Passage.Text).text })
+        assertTrue(urls.all { "sl=auto" in it }, "$urls")
+    }
+
     /** What upper-cases what it is asked: a translator to see what was translated and what was left. */
     private fun shouting(asked: MutableList<String> = mutableListOf()) = object : Platform by DesktopPlatform(java.io.File("/tmp/none"), java.io.File("/tmp/none"), kotlinx.coroutines.GlobalScope) {
         override suspend fun send(url: String, headers: Map<String, String>, body: String?, method: String?): Answer {

@@ -115,7 +115,9 @@ class Feed(private val store: Store, val all: Boolean, /** One short drama opene
      */
     private suspend fun more(): Boolean {
         val waiting = loads ?: run {
-            val sources = if (all) store.prefs.sourcesIn(store.homeSources, Media.Shorts) else listOfNotNull(store.current)
+            // One source, Home's: where Home's isn't a Shorts one (One Home for everything), all of them.
+            val shorts = store.prefs.sourcesIn(store.homeSources, Media.Shorts)
+            val sources = if (all || shorts.none { it.id == store.current?.id }) shorts else listOfNotNull(store.current)
             if (sources.isEmpty()) { why = tr("Add a Shorts source to swipe through"); return false }
             sources.map { s -> store.scope.async { rowsOf(s) } }.toMutableList().also { loads = it }
         }
@@ -173,8 +175,10 @@ val eyeOff by lazy { Icons.huge("M2 12C3.8 7.5 7.6 5 12 5C16.4 5 20.2 7.5 22 12C
 /** Three dots in a row: the rest of what the player has (Swipe's ⋯). */
 val moreDots by lazy { Icons.huge("M4 12a1.6 1.6 0 1 0 3.2 0a1.6 1.6 0 1 0 -3.2 0z", "M10.4 12a1.6 1.6 0 1 0 3.2 0a1.6 1.6 0 1 0 -3.2 0z", "M16.8 12a1.6 1.6 0 1 0 3.2 0a1.6 1.6 0 1 0 -3.2 0z", solid = true) }
 
-/** Swipe's button shows: Home on Shorts. */
-fun swipeShown(store: Store, nav: Nav) = nav.tab == Tab.Home && store.prefs.categories && store.prefs.mediaNow == Media.Shorts
+/** Swipe's button shows: Home on Shorts, or One Home for everything with a Shorts source. */
+fun swipeShown(store: Store, nav: Nav) = nav.tab == Tab.Home &&
+    // One Home for everything: there whenever a Shorts source is.
+    if (store.prefs.categories) store.prefs.mediaNow == Media.Shorts else store.prefs.sourcesIn(store.homeSources, Media.Shorts).isNotEmpty()
 
 /** Swipe's feed opened on its first title, once one is found to play; said where none could be. */
 fun startSwipe(store: Store, nav: Nav) {
@@ -218,7 +222,8 @@ fun switchSwipe(store: Store, nav: Nav, from: Screen.Play) {
 /** What Swipe goes through, chosen over it: one of the Shorts sources (Home's turns to it), or all of them. */
 fun swipeSources(store: Store, nav: Nav, onChosen: () -> Unit) {
     val list = store.prefs.sourcesIn(store.homeSources, Media.Shorts)
-    val now = if (!store.prefs.swipeOne) list.size else list.indexOfFirst { it.id == store.current?.id }
+    // Home's not a Shorts source (One Home for everything): the feed goes through them all.
+    val now = list.indexOfFirst { it.id == store.current?.id }.takeIf { store.prefs.swipeOne && it >= 0 } ?: list.size
     nav.sheet = Sheet(tr("Swipe through"), null,
         list.map { s -> s.name to { store.setPrefs { it.copy(swipeOne = true) }; if (s.id != store.current?.id) store.choose(s); onChosen() } } +
             (tr("All Shorts sources") to { store.setPrefs { it.copy(swipeOne = false) }; onChosen() }),

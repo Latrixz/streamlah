@@ -79,10 +79,10 @@ class ReaderTest {
         q.held = false; q.onPostScroll(androidx.compose.ui.geometry.Offset.Zero, androidx.compose.ui.geometry.Offset(-150f, 0f), finger); assertEquals(listOf(1, -1), went)
         q.onPostScroll(androidx.compose.ui.geometry.Offset.Zero, androidx.compose.ui.geometry.Offset(-60f, 0f), finger); assertEquals(listOf(1, -1, -1), went)
     }
-    /** The reader's settings are the person's: they go with the rest, and a phone's old settings read as the defaults. */
+    /** The reader's settings are each profile's own (OWN): they go with its other settings, and a phone's old settings read as the defaults. */
     @Test fun personal() {
         val mine = Prefs(reader = ReaderLook(fit = PageFit.Height, ground = PageGround.White, filter = PageFilter.Sepia, tint = PageTint.Warm, tintStrength = 50, crop = true, volumeKeys = true, light = 40, pageNumber = false))
-        assertEquals(mine.reader, withPersonal(Prefs(), personal(mine)).reader)
-        assertEquals(ReaderLook(), withPersonal(Prefs(), "{\"bookSize\":20}").reader)
+        assertEquals(mine.reader, withOwn(Prefs(), own(mine)).reader)
+        assertEquals(ReaderLook(), withOwn(Prefs(), "{\"bookSize\":20}").reader)
     }
 }

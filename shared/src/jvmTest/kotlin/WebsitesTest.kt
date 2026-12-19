@@ -1,10 +1,218 @@
 package com.streamlah
 
+import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
 import kotlin.test.*
 
 /** A website by its address: its address as typed, its pages read (rows, search, a title's episodes), the shield, and a video caught as its page asks for it. */
 class WebsitesTest {
+    /** A site that answers with a check for robots (vivarium.st's Anubis) is told as one: open it as a website. */
+    @Test fun aWallIsSaid() = runBlocking<Unit> {
+        val wall = "<!doctype html><html><head><title>Making sure you&#39;re not a bot!</title></head><body>" + "x".repeat(300) + "</body></html>"
+        var answer = wall; var shown: String? = wall
+        val net = object : Platform by DesktopPlatform(java.io.File("/tmp/none"), java.io.File("/tmp/none"), kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Default)) {
+            override suspend fun send(url: String, headers: Map<String, String>, body: String?, method: String?) = Answer(200, answer.encodeToByteArray())
+            override suspend fun runPage(o: kotlinx.serialization.json.JsonObject) = shown?.let { kotlinx.serialization.json.buildJsonObject { put("html", kotlinx.serialization.json.JsonPrimitive(it)) } }
+        }
+        assertNull(readPage(net, "https://walled.example/browse/movie", false))
+        assertTrue(SiteWalls.has("https://walled.example/"))
+        assertEquals("This site blocks automatic reading: open it as a website", SiteWalls.says)
+        // Looked at: it doesn't open, and says why.
+        val said = HashMap<SiteStep, StepSaid>()
+        val map = lookAtSite(net, JsoupDom, "https://walled.example/", { emptyList() }) { step, s -> said[step] = s }
+        assertTrue(map.walled); assertFalse(map.works); assertEquals(SiteWalls.says, said[SiteStep.Opens]?.note)
+        // Its page read after all (a pass from the person's own visit): no longer walled.
+        answer = "<html><head><title>Vivarium</title></head><body>films</body></html>"
+        assertNotNull(readPage(net, "https://walled.example/", false)); assertFalse(SiteWalls.has("https://walled.example/"))
+        // A site that is simply down isn't a wall.
+        shown = null; answer = ""
+        val down = object : Platform by net { override suspend fun send(url: String, headers: Map<String, String>, body: String?, method: String?) = Answer(502, ByteArray(0)) }
+        assertNull(readPage(down, "https://down.example/", false)); assertFalse(SiteWalls.has("https://down.example/"))
+    }
+
+    /** The page's own player names its video in its HTML: those are its video, best first, not the ad its player plays before it, nor other titles' previews. */
+    @Test fun ownVideosNotTheAd() {
+        val base = "https://tube.example/videos/a-film/"
+        val html = """<html><head><script src="/vpaid/videojs_5.vast.vpaid.min.js"></script></head><body>
+            <video id="video-1" class="video-js" poster="https://img.tube.example/1.jpg">
+              <source src="https://tube.example/get_file/0/AAA.mp4/?v-acctoken=x" type="video/mp4" label="2160p">
+              <source src="//tube.example/get_file/0/BBB.mp4/?v-acctoken=y" type="video/mp4" label="720p" selected="true">
+              <source src="/get_file/0/CCC.mp4/?v-acctoken=z" type="video/mp4" label="480p">
+              <track src="/subs/en.vtt" kind="subtitles">
+            </video>
+            <div class="item"><a href="https://tube.example/videos/another/"><div data-preview="https://cast.tube.example/preview/1.mp4"><video src="https://cast.tube.example/clip/1.mp4" muted></video></div></a></div>
+            <video src="https://cast.tube.example/preview/2.mp4"></video>
+            <video src="https://tube.example/trailer/a-film.mp4"></video>
+        </body></html>"""
+        val own = SiteReader.ownVideos(JsoupDom, html, base)
+        assertEquals(listOf(2160, 720, 480), own.map { it.second })
+        assertEquals("https://tube.example/get_file/0/AAA.mp4/?v-acctoken=x", own[0].first)
+        assertEquals("https://tube.example/get_file/0/BBB.mp4/?v-acctoken=y", own[1].first)
+        assertEquals("https://tube.example/get_file/0/CCC.mp4/?v-acctoken=z", own[2].first)
+        // None named: caught as the page plays, as before.
+        assertTrue(SiteReader.ownVideos(JsoupDom, "<html><body><div id=player></div></body></html>", base).isEmpty())
+        // A preview clip caught is never the title.
+        assertFalse(isVideoAddress("https://cast.tube.example/preview/93758898.mp4"))
+        assertTrue(isVideoAddress("https://tube.example/get_file/0/BBB.mp4/?v-acctoken=y"))
+    }
+
+    /** A person's page lists their videos and has no player but an ad's frame: it opens as a list of them, never playing the ad. */
+    @Test fun personPageIsAList() {
+        val card = { n: Int -> """<div class="item"><a href="https://tube.example/videos/clip-$n/" title="Clip $n"><div class="img" data-preview="https://cast.tube.example/preview/$n.mp4"><img src="https://img.tube.example/$n.jpg"></div><strong class="title">Clip $n</strong></a></div>""" }
+        val person = """<html><body><nav><a href="/">Home</a><a href="/models/">Pornstars</a></nav>
+            <iframe src="https://svc.adnet.example/api/iframe?placement=0e81-19c2864f125f" width="300" height="250"></iframe>
+            <h2>Jane Doe's Videos</h2><div class="list-videos">${(1..6).joinToString("") { card(it) }}</div></body></html>"""
+        val base = "https://tube.example/models/jane-doe/"
+        assertTrue(SiteReader.embedsOf(JsoupDom, person, base).isEmpty())
+        val listed = SiteReader.listedTitles(JsoupDom, person, base)
+        assertEquals((1..6).map { "https://tube.example/videos/clip-$it/" }, listed.map { it.url })
+        assertEquals("Clip 1", listed[0].name); assertEquals("https://img.tube.example/1.jpg", listed[0].poster)
+        // A video's own page, with its player, is not a list; nor a film's page at an address of a film.
+        val video = person.replace("<h2>", "<video><source src=\"https://tube.example/get_file/0/A.mp4/\" label=\"720p\"></video><h2>")
+        assertTrue(SiteReader.listedTitles(JsoupDom, video, base).isEmpty())
+        assertTrue(SiteReader.listedTitles(JsoupDom, person, "https://tube.example/videos/clip-9/").isEmpty())
+        // Its next pages' numbers ("2", "3" in a list's box) are pages, not episodes; a show's ".../its-name/2" episode is not a page.
+        val paged = person.replace("</body>", """<div class="pagination"><ul class="list"><li><a href="/models/jane-doe/2/">2</a></li><li><a href="/models/jane-doe/3/">3</a></li></ul></div></body>""")
+        assertTrue(SiteReader.facts(JsoupDom, paged, base).episodes.isEmpty())
+        assertEquals(6, SiteReader.listedTitles(JsoupDom, paged, base).size)
+        assertTrue(SiteReader.pageOfList("https://tube.example/models/jane-doe/2/", base.trimEnd('/')))
+        assertTrue(SiteReader.pageOfList("https://site.example/show/naruto?page=2", "https://site.example/show/naruto"))
+        assertTrue(SiteReader.pageOfList("https://site.example/show/naruto/page/2/", "https://site.example/show/naruto"))
+        assertFalse(SiteReader.pageOfList("https://site.example/show/naruto/2", "https://site.example/show/naruto"))
+        assertTrue(AdShield.blocks("cdn.velvetloom.net"))
+        // Ads' frames by their slot or path; players are not.
+        listOf("https://svc.adnet.example/api/iframe?placement=0e81", "https://x.example/ads/frame.html", "https://a.example/serve?zoneid=123", "https://b.example/banner/300x250.html").forEach { assertTrue(adFrame(it), it) }
+        listOf("https://player.cinezo.live/embed/movie/550", "https://vidsrc.example/embed/tt0137523", "https://ok.ru/videoembed/123", "https://streamtape.com/e/abc", "https://example.com/player?id=5&ep=2").forEach { assertFalse(adFrame(it), it) }
+    }
+
+    /** A service's page (cinezo.st's /platform/netflix) or a person's is opened as a page of its titles, each to its own page; not a title with nothing to play. */
+    @Test fun serviceOpensAsList() = runBlocking<Unit> {
+        val cards = (1..8).joinToString("") { """<a href="/movie/$it"><img src="https://image.tmdb.org/t/p/w500/$it.jpg"><h3>Film $it</h3></a>""" }
+        val page = """<html><head><title>Netflix - Cinezo</title></head><body><nav><a href="/">Home</a></nav><h1>Netflix</h1><h2>Movies on Netflix</h2><div class="grid">$cards</div></body></html>"""
+        val net = object : Platform by DesktopPlatform(java.io.File("/tmp/none"), java.io.File("/tmp/none"), kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Default)) {
+            override suspend fun send(url: String, headers: Map<String, String>, body: String?, method: String?) = Answer(200, page.encodeToByteArray())
+        }
+        val s = MediaServer("site-c", ServerKind.Website, "films.example", "https://films.example/", site = SiteMap(works = true))
+        val d = WebsiteShelf(net, s, JsoupDom) { Streams(emptyList(), emptyList()) }.details(Title("Netflix", "https://films.example/platform/netflix", s.sourceId, "https://image.tmdb.org/t/p/original/logo.png"))
+        assertEquals((1..8).map { "https://films.example/movie/$it" }, d.listing?.map { it.url })
+        assertEquals("Film 1", d.listing?.first()?.name); assertTrue(d.episodes.isEmpty()); assertNull(d.movieData)
+        // A film's page is a title as before.
+        val film = WebsiteShelf(net, s, JsoupDom) { Streams(emptyList(), emptyList()) }.details(Title("Film 1", "https://films.example/movie/1", s.sourceId))
+        assertNull(film.listing)
+    }
+
+    /** A site that says it is asked too much (429) is asked again after a while, as long as it said; then one page at a time. */
+    @Test fun askedTooMuch() = runBlocking<Unit> {
+        tooManyWaits = listOf(30L, 60L, 90L); forgetSlowSites()
+        val page = "<html><head><title>Films</title></head><body>" + "x".repeat(300) + "</body></html>"
+        val asked = java.util.concurrent.atomic.AtomicInteger(); var no = 2; var wait: String? = null; var code = 429
+        val atOnce = java.util.concurrent.atomic.AtomicInteger(); var most = 0
+        val net = object : Platform by DesktopPlatform(java.io.File("/tmp/none"), java.io.File("/tmp/none"), kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Default)) {
+            override suspend fun send(url: String, headers: Map<String, String>, body: String?, method: String?): Answer {
+                asked.incrementAndGet(); val n = atOnce.incrementAndGet(); synchronized(this) { most = maxOf(most, n) }
+                kotlinx.coroutines.delay(20); atOnce.decrementAndGet()
+                return if (no-- > 0) Answer(code, "Too Many Requests".encodeToByteArray(), wait) else Answer(200, page.encodeToByteArray())
+            }
+            override suspend fun runPage(o: kotlinx.serialization.json.JsonObject) = null
+        }
+        // Twice too much, then the page: asked three times.
+        assertEquals(page, readPage(net, "https://busy.example/a", false)); assertEquals(3, asked.get())
+        // Asked too much four times: given up after three waits.
+        asked.set(0); no = 10
+        assertNull(readPage(net, "https://busy2.example/a", false)); assertEquals(4, asked.get())
+        // Said to wait longer than half a minute: not waited for.
+        asked.set(0); no = 1; wait = "120"; forgetSlowSites()
+        assertNull(readPage(net, "https://busy3.example/a", false)); assertEquals(1, asked.get())
+        // Said to wait a second: waited that, not the usual.
+        asked.set(0); no = 1; wait = "1"
+        val t = System.currentTimeMillis(); assertEquals(page, readPage(net, "https://busy4.example/a", false)); assertTrue(System.currentTimeMillis() - t >= 1000)
+        // Busy (503): asked again once only, as a site that is down says it too.
+        asked.set(0); no = 10; wait = null; code = 503
+        assertNull(readPage(net, "https://down.example/a", false)); assertEquals(2, asked.get())
+        // After a 429 its pages are asked one at a time; another site's are not held up.
+        code = 429; no = 1; assertEquals(page, readPage(net, "https://busy.example/b", false))
+        most = 0
+        kotlinx.coroutines.coroutineScope { (1..4).map { async { readPage(net, "https://busy.example/p$it", false) } }.forEach { assertEquals(page, it.await()) } }
+        assertEquals(1, most)
+        most = 0
+        kotlinx.coroutines.coroutineScope { (1..4).map { async { readPage(net, "https://calm.example/p$it", false) } }.forEach { assertEquals(page, it.await()) } }
+        assertTrue(most > 1)
+        // A check for robots answered with 429 is a wall, not asked again.
+        asked.set(0); no = 10; code = 429; forgetSlowSites()
+        val wall = "<html><head><title>Just a moment...</title></head><body>" + "x".repeat(300) + "</body></html>"
+        val walled = object : Platform by net { override suspend fun send(url: String, headers: Map<String, String>, body: String?, method: String?): Answer { asked.incrementAndGet(); return Answer(429, wall.encodeToByteArray()) } }
+        assertNull(readPage(walled, "https://walled2.example/a", false)); assertEquals(1, asked.get()); assertTrue(SiteWalls.has("https://walled2.example/"))
+        tooManyWaits = listOf(2_000L, 5_000L, 10_000L); forgetSlowSites()
+    }
+
+    /**
+     * A site that turns the app's Chrome away (cinezo.st's 403) and answers Safari is read plain as Safari, at once from then
+     * on, not loaded in a browser out of sight (5 to 6 s a page); one that turns Safari away too goes to that browser as before.
+     */
+    @Test fun refusedChromeAskedAsSafari() = runBlocking<Unit> {
+        forgetPlainAsking(); forgetSlowSites()
+        val page = "<html><head><title>Films</title></head><body>" + "x".repeat(300) + "</body></html>"
+        val agents = ArrayList<String>(); var rendered = 0; var safariToo = false
+        val net = object : Platform by DesktopPlatform(java.io.File("/tmp/none"), java.io.File("/tmp/none"), kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Default)) {
+            override suspend fun send(url: String, headers: Map<String, String>, body: String?, method: String?): Answer {
+                val a = headers["User-Agent"].orEmpty(); synchronized(agents) { agents += a }
+                return if ("Chrome/" in a || safariToo) Answer(403, "<p>Please turn on JavaScript</p>".encodeToByteArray()) else Answer(200, page.encodeToByteArray())
+            }
+            override suspend fun runPage(o: kotlinx.serialization.json.JsonObject): kotlinx.serialization.json.JsonObject? { rendered++; return kotlinx.serialization.json.buildJsonObject { put("html", kotlinx.serialization.json.JsonPrimitive(page)) } }
+        }
+        assertEquals(page, readPage(net, "https://refuses.example/a", false))
+        assertEquals(listOf(SCRIPT_AGENT, SAFARI_AGENT), agents); assertEquals(0, rendered)
+        // Its next page: asked as Safari straight away.
+        agents.clear(); assertEquals(page, readPage(net, "https://refuses.example/b", false)); assertEquals(listOf(SAFARI_AGENT), agents); assertEquals(0, rendered)
+        // Another site that answers neither: its page loaded out of sight, and the next one there without asking plain.
+        safariToo = true; agents.clear()
+        assertEquals(page, readPage(net, "https://closed.example/a", false)); assertEquals(listOf(SCRIPT_AGENT, SAFARI_AGENT), agents); assertEquals(1, rendered)
+        agents.clear(); assertEquals(page, readPage(net, "https://closed.example/b", false)); assertEquals(emptyList(), agents); assertEquals(2, rendered)
+        forgetPlainAsking()
+    }
+
+    /**
+     * cinezo.st's player asks for its master list, then its picture's list and its English sound's: only the master is a stream
+     * (its sound alone stayed on "Opening", its picture alone had no sound). Another site's list, and a video, stay.
+     */
+    @Test fun mastersPartsLeftOut() {
+        val base = "https://media.example/s/cb84/"; val q = "?t=1&s=abc"
+        val master = """
+            #EXTM3U
+            #EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="audio",NAME="English",LANGUAGE="en",DEFAULT=YES,URI="28227d7ecd84.m3u8$q"
+            #EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="audio",NAME="Hindi",LANGUAGE="hi",URI="6fb23704b66e.m3u8$q"
+            #EXT-X-STREAM-INF:BANDWIDTH=17884306,RESOLUTION=1920x1080,CODECS="avc1.640028,mp4a.40.2",AUDIO="audio"
+            78e9c395ddc4.m3u8$q
+        """.trimIndent()
+        fun c(u: String) = Caught(u, mapOf("Referer" to "https://player.example/"), 0, "https://player.example/embed/movie/1")
+        val got = withoutMastersParts(listOf(
+            c("${base}index.m3u8$q") to master,
+            c("${base}78e9c395ddc4.m3u8$q") to "#EXTM3U\n#EXT-X-MAP:URI=\"init.jpg\"\n",
+            c("${base}28227d7ecd84.m3u8$q") to "#EXTM3U\n",
+            c("https://other.example/movie/1/index.m3u8") to null,
+            c("https://cdn.example/film.mp4") to null,
+        ))
+        assertEquals(listOf("${base}index.m3u8$q", "https://other.example/movie/1/index.m3u8", "https://cdn.example/film.mp4"), got.map { it.url })
+        // Without a master caught, its parts are what there is: kept.
+        assertEquals(2, withoutMastersParts(listOf(c("${base}78e9c395ddc4.m3u8$q") to "#EXTM3U\n", c("${base}28227d7ecd84.m3u8$q") to "#EXTM3U\n")).size)
+    }
+
+    /** A website's report sent: to the Assistant's /website-report, as JSON, and what the person is told of each answer. */
+    @Test fun reportSent() = runBlocking<Unit> {
+        var answer = Answer(200, """{"ok":true,"thread":"1"}""".encodeToByteArray()); val sent = ArrayList<Triple<String, Map<String, String>, String?>>()
+        val net = object : Platform by DesktopPlatform(java.io.File("/tmp/none"), java.io.File("/tmp/none"), kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Default)) {
+            override suspend fun send(url: String, headers: Map<String, String>, body: String?, method: String?): Answer { sent += Triple(url, headers, body); return answer }
+        }
+        val report = """{"format":1,"site":"https://archive.org/details/feature_films","madeAt":"x","appVersion":"1.3.0","stages":{"Search":"None: None found"},"result":{}}"""
+        assertEquals("Report sent to Streamlah's Discord", sendReport(net, report))
+        assertEquals("$ASSISTANT/website-report", sent.last().first); assertEquals("application/json", sent.last().second["content-type"]); assertEquals(report, sent.last().third)
+        answer = Answer(429, """{"error":"soon"}""".encodeToByteArray()); assertEquals("This site was reported a few minutes ago", sendReport(net, report))
+        answer = Answer(429, """{"error":"many"}""".encodeToByteArray()); assertEquals("Too many reports from here. Try again in an hour", sendReport(net, report))
+        answer = Answer(400, """{"error":"shape"}""".encodeToByteArray()); assertEquals("The report couldn't be sent", sendReport(net, report))
+        // Not the Assistant's answer (a page in between, an older Assistant): not sent.
+        answer = Answer(200, "<html>".encodeToByteArray()); assertEquals("Discord can't be reached. Try again", sendReport(net, report))
+    }
+
     private val base = "https://watchsite.example/"
 
     @Test fun addresses() {
@@ -238,7 +446,11 @@ class WebsitesTest {
         fun kind(title: String, host: String = "https://site.example/") = SiteReader.kindOf(JsoupDom, "<html><head><title>$title</title></head></html>", host)
         assertEquals("Anime", kind("Lucifer Donghua - Watch Donghua/Anime4i Online In English Subtitles"))
         assertEquals(null, kind("ago影院-电影天堂-最新电影", "https://agoys.com/").let { if (it == "Movie") null else it }.let { kind("ago影院 电影 热门电视剧 热播动漫") })
-        assertEquals("AsianDrama", kind("Watch Korean Drama online free"))
+        // Dramas and TV shows alike are a series site (Series, not "Asian dramas").
+        assertEquals("TvSeries", kind("Watch Korean Drama online free"))
+        assertEquals("TvSeries", kind("Watch TV shows online"))
+        // One kept as an Asian drama site before still sorts and names its titles as it did.
+        assertEquals("AsianDrama", SiteMap(kind = "AsianDrama").typeOf(true)); assertEquals("TvSeries", SiteMap(kind = "TvSeries").typeOf(true)); assertEquals("Movie", SiteMap(kind = "TvSeries").typeOf(false))
         assertEquals("Movie", kind("Free movies online"))
     }
 
@@ -394,5 +606,135 @@ class WebsitesTest {
         assertNull(page.onAsk)
         val s = caughtStreams(got).links.single()
         assertEquals(PAGE_FROM, s.from)
+    }
+
+    /** luciferdonghua.org: an episode's page has its show's episodes in its sidebar, and the show's own page none. */
+    @Test fun episodesBesideAnEpisode() {
+        val u = "https://luciferdonghua.org/warriors-brisk-in-snow-episode-4-english-subtitle/"
+        fun ep(n: Int) = """<li><a href="https://luciferdonghua.org/warriors-brisk-in-snow-episode-$n-english-subtitle/"><img src="/p.jpg"><div class="playinfo"><h3>Warriors Brisk in Snow Episode $n English Subtitle</h3><span>Eps $n - December 18, 2026</span></div></a></li>"""
+        val page = """<html><head><title>Warriors Brisk in Snow Episode 4 English Subtitle - Lucifer Donghua</title></head><body>
+            <div class="ts-breadcrumb"><a href="https://luciferdonghua.org/anime/warriors-brisk-in-snow/">Warriors Brisk in Snow</a></div>
+            <h1>Warriors Brisk in Snow Episode 4 English Subtitle</h1>
+            <div class="naveps"><a rel="prev" href="https://luciferdonghua.org/warriors-brisk-in-snow-episode-3-english-subtitle/">Prev</a></div>
+            <div id="sidebar"><div id="mainepisode"><div class="episodelist"><ul>${(4 downTo 1).joinToString("") { ep(it) }}</ul></div></div>
+              <div class="widget"><h3>Popular</h3><a href="https://luciferdonghua.org/anime/the-first-order-season-2/">The First Order Season 2</a>
+                <a href="https://luciferdonghua.org/other-show-episode-9-english-subtitle/">Other Show Episode 9</a></div>
+              <a href="https://luciferdonghua.org/genres/drama/">Drama</a></div></body></html>"""
+        val f = SiteReader.facts(JsoupDom, page, u)
+        assertEquals("Warriors Brisk in Snow Episode 4", f.name)
+        assertEquals(listOf(1, 2, 3, 4), f.episodes.map { it.number })
+        assertEquals(null, f.episodes.first { it.number == 3 }.name)
+        // Its show's page only: not a related show's, nor a genre's.
+        assertEquals(listOf("https://luciferdonghua.org/anime/warriors-brisk-in-snow/"), SiteReader.seriesPages(JsoupDom, page, u, f.name))
+    }
+
+    /**
+     * kubb.tv (an app's pages): its episodes say their number twice (words and title), its videos' pictures say their running
+     * time, and a row's heading sits in a bar of its kinds' links.
+     */
+    @Test fun kubbPages() {
+        val u = "https://www.kubb.tv/play/O3MkOSlztbO"
+        val play = """<html><head><title>凡人修仙传-01-免费在线观看-酷播</title></head><body><div class="playlist-new"><app-list><div class="n-media"><div class="n-media-list">${
+            (1..3).joinToString("") { n -> """<div><app-media-button><div class="media-btn pmb"><a class="media-button" title="0$n" href="/play/O3MkOSlztbO?id=e$n">0$n </a></div></app-media-button></div>""" }
+        }</div></div></app-list></div></body></html>"""
+        assertEquals(listOf(1, 2, 3), SiteReader.facts(JsoupDom, play, u).episodes.map { it.number })
+        val home = """<html><body><div class="container news"><div class="header-news"><h3><a href="/game">游戏</a></h3><div><a class="sub-category" href="/list/game?tag=a"><span>电竞</span></a><a class="sub-category" href="/list/game"><span>更多</span></a></div></div>
+            <div class="items">${(1..4).joinToString("") { n -> """<div class="item"><div class="poster"><a href="/watch?v=v$n"><img src="/p$n.jpg"><span>00:0$n:20</span></a></div><div class="title-box"><a href="/watch?v=v$n">Video $n</a></div></div>""" }}</div></div>
+            <div class="vip"><a href="/vip-center/index?r=1"><img src="/v1.png"><span>4K</span></a><a href="/vip-center/index?r=2"><img src="/v2.png"><span>广告过滤</span></a><a href="/vip-center/index?r=3"><img src="/v3.png"><span>下载</span></a></div></body></html>"""
+        val g = SiteReader.groups(JsoupDom, home, "https://www.kubb.tv/")
+        assertEquals(listOf("游戏"), g.map { it.heading })
+        assertEquals(listOf("Video 1", "Video 2", "Video 3", "Video 4"), g.single().cards.map { it.name })
+    }
+
+    /** cinezo.st: a film's page plays only its trailer (YouTube's, behind it); its Play button, no link, leads to /watch/movie/<id>. */
+    @Test fun trailerNotTheFilm() {
+        val u = "https://www.cinezo.st/movie/550"
+        val page = """<html><head><title>Fight Club — Cinezo</title></head><body><h1>Fight Club</h1><iframe src="https://www.youtube.com/embed/dfeUzm6KF4g?autoplay=1&mute=1&controls=0"></iframe>
+            <button class="btn"><svg></svg> Play</button><button>Read More</button></body></html>"""
+        val f = SiteReader.facts(JsoupDom, page, u)
+        assertNull(f.watch); assertTrue(f.plays)
+        assertEquals("https://www.cinezo.st/watch/movie/550", SiteReader.watchGuesses(u).first())
+        assertEquals(emptyList(), SiteReader.embedsOf(JsoupDom, page, u))
+        assertEquals(listOf("https://player.cinezo.live/embed/movie/550"), SiteReader.embedsOf(JsoupDom, """<iframe src="https://player.cinezo.live/embed/movie/550"></iframe>""", "https://www.cinezo.st/watch/movie/550"))
+        assertFalse(isVideoAddress("https://rr3---sn-abc.googlevideo.com/videoplayback/x.mp4"))
+        // A page whose Play is a link: that link, no guessing.
+        assertFalse(SiteReader.facts(JsoupDom, """<html><body><a href="/watch/movie/550">Play</a></body></html>""", u).plays)
+    }
+
+    /** cinezo.st: a title's cast (links to /person/<id>: picture, name, part), its "More Like This" row, and its player's subtitles named. */
+    @Test fun castAndMoreLikeThis() {
+        val u = "https://www.cinezo.st/movie/550"
+        fun person(id: Int, n: String, r: String) = """<a href="/person/$id"><div><img src="https://image.tmdb.org/t/p/w185/$id.jpg" alt="$n"></div><div><p>$n</p><p>$r</p></div></a>"""
+        fun film(id: Int, n: String) = """<div><a href="/movie/$id"><img src="https://image.tmdb.org/t/p/w342/$id.jpg" alt="$n"></a><h3>$n</h3></div>"""
+        val page = """<html><body><h1>Fight Club</h1><a href="/person/7467">David Fincher</a>
+            <section><h2><span>Cast</span></h2><div>${person(819, "Edward Norton", "Narrator")}${person(287, "Brad Pitt", "Tyler Durden")}</div></section>
+            <section><h2><span>More Like This</span></h2><div>${film(187, "Sin City")}${film(641, "Requiem for a Dream")}${film(550, "Fight Club")}${film(9, "Polar")}</div></section></body></html>"""
+        val f = SiteReader.facts(JsoupDom, page, u)
+        assertEquals(listOf(Person("Edward Norton", "https://image.tmdb.org/t/p/w185/819.jpg", "Narrator"), Person("Brad Pitt", "https://image.tmdb.org/t/p/w185/287.jpg", "Tyler Durden")), f.cast)
+        assertEquals(listOf("Sin City", "Requiem for a Dream", "Polar"), f.related.map { it.name })
+        assertEquals("Czech 2", subtitleName("https://cache.vdrk.site/v1/vtt/movie/550/Czech2.vtt"))
+        assertEquals("English", subtitleName("https://x.example/subs/English.srt?t=1"))
+        assertTrue(isSubtitleAddress("https://cache.vdrk.site/v1/vtt/movie/550/Czech2.vtt"))
+        assertFalse(isSubtitleAddress("https://cdn.example/thumbnails.vtt"))
+        val said = subtitlesSaid(SUBS_SAID + encodePart("""[["English","https://cache.vdrk.site/v1/vtt/movie/550/e98a6a.vtt"],["","https://cache.vdrk.site/v1/vtt/movie/550/Czech2.vtt"],["x","https://cdn.example/thumbs.vtt"]]"""))
+        assertEquals(listOf("English" to "https://cache.vdrk.site/v1/vtt/movie/550/e98a6a.vtt", "" to "https://cache.vdrk.site/v1/vtt/movie/550/Czech2.vtt"), said)
+        val s = caughtStreams(listOf(Caught("https://cdn.example/x.m3u8", mapOf("Referer" to "https://player.cinezo.live/"), 0, u, said.take(1) + listOf("" to "https://x.example/English.vtt"))))
+        assertEquals(listOf("English", "English"), s.subtitles.map { it.lang })
+        assertEquals("https://player.cinezo.live/", s.subtitles.first().headers["Referer"])
+    }
+
+    /** A title keeps its card's name over its page's longer heading; a site made from TMDB's gives its ids, year and every season. */
+    @Test fun namesIdsAndSeasons() {
+        assertEquals("Fight Club", SiteReader.nameOf("Fight Club", "Watch Fight Club (1999) Online Free HD"))
+        assertEquals("Warriors Brisk in Snow", SiteReader.nameOf("Warriors Brisk in Snow Episode 4", "Warriors Brisk in Snow"))
+        assertEquals("Fight Club", SiteReader.nameOf("Fight Club", null))
+        assertEquals("凡人修仙传", SiteReader.nameOf("", "凡人修仙传"))
+        val data = """{\"seasons\":[{\"air_date\":\"2010-12-05\",\"episode_count\":300,\"season_number\":0},{\"episode_count\":10,\"id\":1,\"season_number\":1},{\"episode_count\":7,\"season_number\":2}],\"first_air_date\":\"2011-04-17\"}"""
+        assertEquals(listOf(1 to 10, 2 to 7), SiteReader.tmdbSeasons(data))
+        assertEquals("/watch/tv/1399?season=2&episode=5", SiteReader.seasonWay("/watch/tv/1399?season=1&episode=1")!!(2, 5))
+        assertEquals("https://x.example/show/season/3/episode/4", SiteReader.seasonWay("https://x.example/show/season/1/episode/2")!!(3, 4))
+        assertNull(SiteReader.seasonWay("https://x.example/show/ep-2"))
+        val u = "https://www.cinezo.st/tv/1399"
+        val page = """<html><head><script>self.push("$data")</script></head><body><h1>Game of Thrones</h1><img src="https://image.tmdb.org/t/p/w342/a.jpg">
+            <a href="/watch/tv/1399?season=1&episode=1">Episode 1</a><a href="/watch/tv/1399?season=1&episode=2">Episode 2</a></body></html>"""
+        val f = SiteReader.facts(JsoupDom, page, u)
+        assertEquals(mapOf("tmdb" to "1399"), f.ids)
+        assertEquals(2011, f.year)
+        assertEquals(17, f.episodes.size)
+        assertEquals(2 to 7, f.episodes.last().let { it.season to it.number })
+        assertEquals(mapOf("imdb" to "tt0137523"), SiteReader.idsOf("<a href=\"https://www.imdb.com/title/tt0137523/\">IMDb</a>", "https://site.example/film/fight-club"))
+    }
+
+    /** Dailymotion: its players' addresses read, and its master list given as its qualities, H.264 only, each with its sound. */
+    @Test fun dailymotionQualities() {
+        assertEquals("k1gG5401iIutmONNCMO", Dailymotion.idOf("https://geo.dailymotion.com/player/x1h6z6.html?video=k1gG5401iIutmONNCMO&scaleMode=fit"))
+        assertEquals("x8abc12", Dailymotion.idOf("https://www.dailymotion.com/embed/video/x8abc12"))
+        assertEquals("x8abc12", Dailymotion.idOf("https://dai.ly/x8abc12"))
+        assertEquals(null, Dailymotion.idOf("https://ok.ru/videoembed/123?video=9"))
+        val master = """#EXTM3U
+#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="0_aac_q1",NAME="(original)",AUTOSELECT=YES,DEFAULT=YES,URI="https://vod3.cf.dmcdn.net/a/aac_q1/manifest.m3u8"
+#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="0_aac_q2",NAME="(original)",AUTOSELECT=YES,DEFAULT=YES,URI="https://vod3.cf.dmcdn.net/a/aac_q2/manifest.m3u8"
+#EXT-X-STREAM-INF:BANDWIDTH=6221600,CODECS="mp4a.40.2,avc1.640028",RESOLUTION=1920x816,NAME="1080",SUBTITLES="subtitles",AUDIO="0_aac_q2"
+https://vod3.cf.dmcdn.net/v/h264_fhd/manifest.m3u8#cell=cf3
+#EXT-X-STREAM-INF:BANDWIDTH=460560,CODECS="mp4a.40.2,avc1.42001e",RESOLUTION=512x216,NAME="380",SUBTITLES="subtitles",AUDIO="0_aac_q1"
+https://vod3.cf.dmcdn.net/v/h264_sd/manifest.m3u8#cell=cf3
+#EXT-X-STREAM-INF:BANDWIDTH=11303920,CODECS="mp4a.40.2,av01.0.12H.08",RESOLUTION=3840x1632,NAME="2160",SUBTITLES="subtitles",AUDIO="0_aac_q2"
+https://vod3.cf.dmcdn.net/v/av1_uhd/manifest.m3u8#cell=cf3
+"""
+        val like = Stream("Dailymotion", "https://cdndirector.dailymotion.com/cdn/manifest/video/x.m3u8", 0, "M3U8", emptyMap(), false)
+        val q = Dailymotion.qualities(master, like)
+        assertEquals(listOf(1080, 380), q.map { it.quality })
+        assertEquals(listOf("https://vod3.cf.dmcdn.net/a/aac_q2/manifest.m3u8"), q[0].audio.map { it.url })
+        assertEquals(listOf("https://vod3.cf.dmcdn.net/a/aac_q1/manifest.m3u8"), q[1].audio.map { it.url })
+        assertTrue(Dailymotion.guarded(like.url))
+    }
+
+    /** vegaplay.im: its lists are queries on its front page (/?tag=netflix), and a few tiles lead to some of them. */
+    @Test fun listsByQuery() {
+        assertEquals("?tag" to 1, SiteReader.shape("https://vegaplay.im/?tag=netflix"))
+        assertEquals("?p" to 1, SiteReader.shape("https://blog.example/?p=12"))
+        assertEquals("watch" to 2, SiteReader.shape("https://vegaplay.im/watch/tt27988879"))
+        val page = """<html><body><header><nav><a href="/?cat=latest">Latest</a><a href="/?tag=netflix">Netflix <span>278</span></a><a href="/?industry=korean">Korean (63)</a></nav></header></body></html>"""
+        assertEquals(listOf("Latest", "Netflix", "Korean"), SiteReader.menuPages(JsoupDom, page, "https://vegaplay.im/").map { it.first })
     }
 }

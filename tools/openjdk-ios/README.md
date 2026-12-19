@@ -19,7 +19,7 @@ What goes in, each pinned:
   pages both writable and executable).
 - `symbol_keeper.cpp` (**AGPL-3.0**): from
   [openjdk-mobile/ios-tools](https://github.com/openjdk-mobile/ios-tools/blob/f8524c91c012040e40e7f8af34e7a0f11af0da83/openjdk-ext/src/hotspot/symbol_keeper.cpp)
-  at `f8524c9`, as it is there: it keeps the class libraries' native functions linked in. Combined with StreamLah under
+  at `f8524c9`, as it is there: it keeps the class libraries' native functions linked in. Combined with Streamlah under
   GPL-3.0 section 13 (SOURCES.md).
 - libffi (MIT): ios-tools' release `libffi-build`, fetched and checked.
 - Java's own classes (`lib/modules` and the rest of the Java home): Mangatan's release `embedded-openjdk-ios13-v16`

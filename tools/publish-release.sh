@@ -29,14 +29,14 @@ if [ "${ANDROID_CI:-1}" != 0 ] && ls "$D"/streamlah-android-*.apk >/dev/null 2>&
   cert() { "$SIGNER" verify --print-certs "$1" | grep -m1 'certificate SHA-256 digest'; }
   for f in "$T"/streamlah-android-*.apk; do
     n=$(basename "$f"); [ -f "$D/$n" ] || { echo "GitHub made $n, which isn't here" >&2; exit 1; }
-    [ -n "$(cert "$f")" ] && [ "$(cert "$f")" = "$(cert "$D/$n")" ] || { echo "$n from GitHub isn't signed with StreamLah's key" >&2; exit 1; }
+    [ -n "$(cert "$f")" ] && [ "$(cert "$f")" = "$(cert "$D/$n")" ] || { echo "$n from GitHub isn't signed with Streamlah's key" >&2; exit 1; }
     gh attestation verify "$f" --repo Latrixz/streamlah >/dev/null
     mv "$f" "$D/$n"
   done
   rm -rf "$T"
   (cd "$D" && shasum -a 256 streamlah-* > SHA256SUMS.txt)
 fi
-TITLE="StreamLah $(echo "$V" | sed 's/-beta\./ beta /; s/-rc\./ RC /')"
+TITLE="Streamlah $(echo "$V" | sed 's/-beta\./ beta /; s/-rc\./ RC /')"
 # Screenshots only where the release has some (a fixes-only one may not).
 set -- "$D"/streamlah-* "$D"/SHA256SUMS.txt
 for f in "$D"/screenshot-*; do [ -e "$f" ] && set -- "$@" "$f"; done
@@ -49,11 +49,12 @@ done
 gh release view "v$V" --repo Latrixz/streamlah --json assets -q '.assets[] | "\(.name) \(.state)"'
 # StreamLah's own copy of the files (get/, streamlah-get), where the app and the links download from: quicker than
 # GitHub's, which it sends on to for a file it lacks, so a failure here only leaves GitHub's. The last two releases are
-# kept there (about 3.5 GB, under R2's free 10 GB): the third newest's files go.
+# kept there (about 3.5 GB, under R2's free 10 GB): the third newest's files go. Only the app's releases are counted: test
+# builds and Android's mpv (v…-mpv…, which the app downloads by its tag and is kept) are pre-releases.
 for f in "$@"; do
   (cd get && npx wrangler r2 object put "streamlah-downloads/v$V/$(basename "$f")" --file "../$f" --remote >/dev/null) || echo "not on streamlah-get: $(basename "$f") (GitHub's copy is used)" >&2
 done
-OLD=$(gh release list --repo Latrixz/streamlah --limit 3 --json tagName,createdAt -q 'sort_by(.createdAt) | reverse | .[2].tagName // empty')
+OLD=$(gh release list --repo Latrixz/streamlah --exclude-pre-releases --limit 3 --json tagName,createdAt -q 'sort_by(.createdAt) | reverse | .[2].tagName // empty')
 [ -n "$OLD" ] && gh release view "$OLD" --repo Latrixz/streamlah --json assets -q '.assets[].name' | while read -r n; do
   (cd get && npx wrangler r2 object delete "streamlah-downloads/$OLD/$n" --remote >/dev/null 2>&1) || true
 done

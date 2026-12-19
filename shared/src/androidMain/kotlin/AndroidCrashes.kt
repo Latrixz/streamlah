@@ -52,7 +52,11 @@ object AndroidCrashes {
         val m = context.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
         return runCatching { m.getHistoricalProcessExitReasons(context.packageName, 0, 5) }.getOrDefault(emptyList()).reversed().flatMap { x ->
             val head = "${java.time.Instant.ofEpochMilli(x.timestamp)} ended (${x.processName}): ${reason(x.reason)}${x.description?.let { " — $it" }.orEmpty()}, ${x.pss shr 10} MB"
-            val trace = if (full && x.reason in listOf(5 /* CRASH_NATIVE */, 6 /* ANR */)) runCatching { x.traceInputStream?.bufferedReader()?.useLines { it.take(300).toList() } }.getOrNull().orEmpty() else emptyList()
+            // A native crash's is a tombstone (a protobuf from Android 12), read as such; an ANR's (and Android 11's) is text.
+            val trace = if (full && x.reason in listOf(5 /* CRASH_NATIVE */, 6 /* ANR */)) runCatching {
+                val bytes = x.traceInputStream?.use { it.readBytes() } ?: return@runCatching emptyList()
+                (if (x.reason == 5) Tombstone.read(bytes) else null) ?: bytes.decodeToString().lineSequence().take(300).toList()
+            }.getOrNull().orEmpty() else emptyList()
             listOf(head) + trace
         }
     }
@@ -72,6 +76,8 @@ object AndroidCrashes {
         val restarted get() = boot > 0 && kotlin.math.abs(bootNow() - boot) > 60_000
     }
     private fun bootNow() = System.currentTimeMillis() - android.os.SystemClock.elapsedRealtime()
+    /** One of Android's properties, where an app may read it. */
+    private fun prop(key: String) = runCatching { ProcessBuilder("getprop", key).start().inputStream.bufferedReader().readText().trim().takeIf { it.isNotEmpty() } }.getOrNull()
     /** Watch the whole time the app is shown, not only its start (StreamLah Test: an unplugged TV would look the same). */
     @Volatile var watchOpen = false
     /** Where the person is, for the beats. */
@@ -106,32 +112,54 @@ object AndroidCrashes {
     private var beating: java.util.Timer? = null
     @Volatile private var mainAt = 0L
     private fun secs() = "%.1fs".format(java.util.Locale.ROOT, (System.currentTimeMillis() - markAt) / 1000.0)
-    private fun writeMark() { val f = mark ?: return; runCatching { f.writeText((listOf("${android.os.Process.myPid()} $markAt ${bootNow()}") + steps + beats).joinToString("\n")) } }
+    private fun writeMark() { val f = mark ?: return; runCatching { f.writeText((listOf("${android.os.Process.myPid()} $markAt ${bootNow()}") + steps + beats + listOfNotNull(stuck)).joinToString("\n")) } }
+    /** Where the main thread was the last time it was late (two seconds or more): its calls, inmost first, names as shrunk (read back by the build's mapping). */
+    private var stuck: String? = null
+    private fun stuckAt(late: Long): String? = runCatching {
+        val frames = android.os.Looper.getMainLooper().thread.stackTrace
+        val framework = Regex("^(android\\.|java\\.|javax\\.|sun\\.|dalvik\\.|libcore\\.|com\\.android\\.)")
+        fun short(e: StackTraceElement) = "${e.className}.${e.methodName}:${e.lineNumber}"
+        // The first two whatever they are (waiting on a lock, a file, the collector), then the app's own (Streamlah's, which say
+        // where: a Mi Box 4's held 4 s in kotlinx's JSON had its own cut off behind the library's), else the rest not Android's.
+        val ours = frames.drop(2).filter { it.className.startsWith("com.streamlah") }
+        val shown = frames.take(2).map(::short) + (ours.ifEmpty { frames.drop(2).filter { !framework.containsMatchIn(it.className) } }).take(10).map(::short)
+        "+${secs()} main stuck ${"%.1f".format(java.util.Locale.ROOT, late / 1000.0)}s at " + shown.joinToString(" < ")
+    }.getOrNull()
     private fun begin(context: Context, f: File) = synchronized(this) {
-        if (mark == null) { markAt = System.currentTimeMillis(); steps.clear(); beats.clear(); calm = false }
+        if (mark == null) { markAt = System.currentTimeMillis(); steps.clear(); beats.clear(); stuck = null; calm = false }
         mark = f; writeMark()
         if (beating != null) return@synchronized
         val am = context.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
         val main = android.os.Handler(android.os.Looper.getMainLooper())
         mainAt = System.currentTimeMillis()
         var tick = 0
+        var held = false
         beating = java.util.Timer("start-beat", true).apply {
             schedule(object : java.util.TimerTask() {
                 override fun run() {
                     // The main thread asked each second, written each second or each five.
                     val now = System.currentTimeMillis(); val late = now - mainAt
                     main.post { mainAt = System.currentTimeMillis() }
+                    // The main thread held six seconds once, 15 s in, to see the report say where (debug.streamlah 1024).
+                    if (!held && watchOpen && now - markAt > 15_000 && Probe.on(1024)) { held = true; main.post { Thread.sleep(6_000) } }
+                    // A native crash on purpose, 15 s in, to see the report say its calls (debug.streamlah 2048).
+                    if (watchOpen && now - markAt > 15_000 && Probe.on(2048)) android.os.Process.sendSignal(android.os.Process.myPid(), 11)
+                    // Late two seconds or more: what holds it, kept until it is late again (each second, settled or not).
+                    if (late >= 2_000) stuckAt(late)?.let { held -> synchronized(this@AndroidCrashes) { if (mark != null) { stuck = held; writeMark() } } }
                     if (calm && tick++ % 5 != 0) return
                     val m = runCatching { ActivityManager.MemoryInfo().also(am::getMemoryInfo) }.getOrNull()
                     val rss = runCatching { File("/proc/self/statm").readText().trim().split(' ')[1].toLong() * 4096 shr 20 }.getOrDefault(-1L)
                     val rt = Runtime.getRuntime()
-                    val on = runCatching { where() }.getOrNull()?.let { ", on $it" }.orEmpty()
+                    val on = runCatching { where() }.getOrNull()?.let { ", on $it" }.orEmpty() + runCatching { Shared.doing() }.getOrNull()?.let { "; $it" }.orEmpty()
                     // Extensions loaded now (each its code in the app's memory): their files the process has open.
                     val ext = runCatching { File("/proc/self/maps").useLines { l -> l.mapNotNull { Regex("""/plugins/([^/ ]+)\.cs3""").find(it)?.groupValues?.get(1) }.toSet().size } }.getOrNull()?.let { ", $it extensions" }.orEmpty()
-                    val line = "+${secs()} free ${m?.availMem?.shr(20)} MB${if (m?.lowMemory == true) " (low)" else ""}, app $rss MB (java ${(rt.totalMemory() - rt.freeMemory()) shr 20}/${rt.maxMemory() shr 20}, native ${android.os.Debug.getNativeHeapAllocatedSize() shr 20}), main ${"%.1f".format(java.util.Locale.ROOT, late / 1000.0)}s$ext$on"
-                    synchronized(this@AndroidCrashes) { if (mark == null) { cancel(); return }; beats.addLast(line); while (beats.size > 4) beats.removeFirst(); writeMark() }
-                    // What fills it, once, near the most (StreamLah Test; debug.streamlah 256 at once).
-                    if (calm && watchOpen) HeapLook.maybe(context, if (Probe.on(256)) 0.0 else 0.75)
+                    // What the app's drawing holds of the graphics memory (its textures and screens), which the Java and native counts leave out.
+                    val gfx = runCatching { am.getProcessMemoryInfo(intArrayOf(android.os.Process.myPid()))[0].getMemoryStat("summary.graphics")?.toLong()?.shr(10) }.getOrNull()?.let { ", gfx $it" }.orEmpty()
+                    val line = "+${secs()} free ${m?.availMem?.shr(20)} MB${if (m?.lowMemory == true) " (low)" else ""}, app $rss MB (java ${(rt.totalMemory() - rt.freeMemory()) shr 20}/${rt.maxMemory() shr 20}, native ${android.os.Debug.getNativeHeapAllocatedSize() shr 20}$gfx), main ${"%.1f".format(java.util.Locale.ROOT, late / 1000.0)}s$ext$on"
+                    synchronized(this@AndroidCrashes) { if (mark == null) { cancel(); return }; beats.addLast(line); while (beats.size > 6) beats.removeFirst(); writeMark() }
+                    // What fills it, counted once, only when asked (debug.streamlah 256): writing the count stood a Mi Box 4 still
+                    // for long enough that it never finished, and the app ended with it.
+                    if (calm && watchOpen && Probe.on(256)) HeapLook.maybe(context, 0.0)
                 }
             }, 1000L, 1000L)
         }
@@ -148,8 +176,11 @@ object AndroidCrashes {
         val mem = runCatching { ActivityManager.MemoryInfo().also { (context.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager).getMemoryInfo(it) }.totalMem shr 20 }.getOrDefault(0L)
         val head = listOf(
             "StreamLah $version, Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT}), ${Build.MANUFACTURER} ${Build.MODEL} (${Build.DEVICE}), ${Build.SUPPORTED_ABIS.joinToString("/")}, $mem MB",
-            "start ${java.time.Instant.ofEpochMilli(failed.at)}, storage free ${runCatching { context.filesDir.usableSpace shr 20 }.getOrDefault(-1L)} MB",
-        ) + (if (failed.restarted) listOf("the device itself restarted since (up from ${java.time.Instant.ofEpochMilli(bootNow()).truncatedTo(java.time.temporal.ChronoUnit.SECONDS)})") else emptyList()) + failed.steps.takeLast(16)
+            "start ${java.time.Instant.ofEpochMilli(failed.at)}, installed ${runCatching { java.time.Instant.ofEpochMilli(context.packageManager.getPackageInfo(context.packageName, 0).lastUpdateTime).truncatedTo(java.time.temporal.ChronoUnit.MINUTES) }.getOrNull()}, storage free ${runCatching { context.filesDir.usableSpace shr 20 }.getOrDefault(-1L)} MB",
+        ) + (if (failed.restarted) listOf("the device itself restarted since (up from ${java.time.Instant.ofEpochMilli(bootNow()).truncatedTo(java.time.temporal.ChronoUnit.SECONDS)})") else emptyList()) +
+            // Android alone can start again with the device up (its own start screen shown): its system or screen's process gone.
+            listOf("device up ${android.os.SystemClock.elapsedRealtime() / 60_000} min" + listOf("sys.boot.reason", "sys.system_server.start_count", "sys.system_server.start_elapsed").mapNotNull { k -> prop(k)?.let { "$k $it" } }.joinToString("") { ", $it" }) +
+            failed.steps.takeLast(18)
         // The error of that run: kept as crash-<when>.txt, from its start on.
         val crash = dir?.listFiles().orEmpty().filter { (it.name.removePrefix("crash-").removeSuffix(".txt").toLongOrNull() ?: 0L) >= failed.at }.maxByOrNull { it.name }
             ?.let { f -> runCatching { f.readLines() }.getOrDefault(emptyList()) }?.let(::shortTrace).orEmpty()
@@ -161,12 +192,26 @@ object AndroidCrashes {
             p.inputStream.bufferedReader().useLines { l -> read = 0; l.onEach { read++ }.filter { x -> x.startsWith("F/") || x.contains("Fatal signal") || crash.isEmpty() && (x.startsWith("E/AndroidRuntime") || x.startsWith("E/") && x.contains("Exception") || x.contains("OutOfMemory")) }.toList() }
                 .takeLast(12).map { it.replace(Regex("""\(r8-map-id-[0-9a-f]+:"""), "(:") }
         }.getOrDefault(emptyList())
+        // A native crash's calls: written by Android's crash_dump (a process of its own, so not under that run's pid) to the
+        // crash log, after a line naming the run's pid. Each as its library and function, without the app's folder.
+        val native = runCatching {
+            val p = ProcessBuilder("logcat", "-d", "-b", "crash", "-v", "brief", "-t", "600").redirectErrorStream(true).start()
+            val lines = p.inputStream.bufferedReader().readLines()
+            val at = lines.indexOfLast { it.contains("pid: ${failed.pid},") }
+            if (at < 0) emptyList() else lines.drop(at).filter { Regex("""#\d+ pc """).containsMatchIn(it) }.take(14).map { l ->
+                val f = l.substringAfter("#").trim()
+                "#" + f.substringBefore(" pc ") + " " + f.substringAfter(" pc ").trim().split(Regex("\\s+"), 2).let { parts -> parts.getOrElse(1) { parts[0] } }.replace(Regex("""^\S*/"""), "").replace(Regex("""\(BuildId: [0-9a-f]+\)"""), "").trim().take(110)
+            }
+        }.getOrDefault(emptyList())
         // Nothing in the log is a word too: no native crash (if it could be read).
-        val said = if (log.isNotEmpty()) listOf("log:") + log else listOf(if (read > 0) "log: nothing of a crash in $read lines" else "log: none of that run")
+        val said = (if (log.isNotEmpty()) listOf("log:") + log else listOf(if (read > 0) "log: nothing of a crash in $read lines" else "log: none of that run")) + (if (native.isNotEmpty()) listOf("native:") + native else emptyList())
         val heap = runCatching { HeapLook.kept(context).takeIf { it.isFile && it.lastModified() >= failed.at }?.readLines() }.getOrNull().orEmpty()
-        val all = head + crash.ifEmpty { listOf("no Java error kept") } + ending + heap + said
+        // A native crash's calls matter more than every beat before it: only the last three beats are kept then, so it fits.
+        val beatsSeen = head.filter { " free " in it && " MB, app " in it }
+        val shortHead = if (native.isEmpty()) head else head - beatsSeen.dropLast(3).toSet()
+        val all = shortHead + crash.ifEmpty { listOf("no Java error kept") } + ending + heap + said
         // Cut to what a code holds, whole letters only.
-        val text = all.joinToString("\n") { it.trim().take(300) }
+        val text = all.joinToString("\n") { it.trim().let { l -> l.take(if (" main stuck " in l) 700 else 300) } }
         val bytes = text.encodeToByteArray()
         return if (bytes.size <= most) text else bytes.copyOf(most).decodeToString().trimEnd('\uFFFD')
     }

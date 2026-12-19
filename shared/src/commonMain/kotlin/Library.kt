@@ -41,6 +41,8 @@ const val SERVER_PLUGIN = "server"
 /** What a server gives the app: rows for home, a search, a title's page and its streams. */
 interface ServerShelf {
     suspend fun rows(): List<Row>
+    /** Its rows, [some] told all so far each time more have come (a website's, each a page read in turn). */
+    suspend fun rows(some: (List<Row>) -> Unit): List<Row> = rows().also(some)
     suspend fun page(section: String, page: Int): Page
     suspend fun search(query: String): List<Title>
     suspend fun details(t: Title): Details

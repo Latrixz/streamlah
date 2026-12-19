@@ -22,7 +22,12 @@ val resourcesFor = tasks.register<Copy>("appFiles") {
 // Always copied anew: it didn't see the engine's folder change (lib/manga's new jars), and a Mac app went out with old ones.
 afterEvaluate { tasks.matching { it.name == "prepareAppResources" }.configureEach { dependsOn(resourcesFor); outputs.upToDateWhen { false } } }
 // And the app made anew from them: it too was up to date with an engine changed alone (a stand-in's jar), and kept the old one.
-afterEvaluate { tasks.matching { it.name == "createDistributable" || it.name == "createReleaseDistributable" }.configureEach { outputs.upToDateWhen { false } } }
+afterEvaluate { tasks.matching { it.name == "createDistributable" || it.name == "createReleaseDistributable" }.configureEach {
+    outputs.upToDateWhen { false }
+    // The menu bar says CFBundleName, which Compose takes from packageName (StreamLah, the bundle's file): the name read is Streamlah.
+    doLast { outputs.files.asFileTree.matching { include("StreamLah.app/Contents/Info.plist") }.forEach { plist ->
+        ProcessBuilder("/usr/libexec/PlistBuddy", "-c", "Set :CFBundleName Streamlah", plist.path).inheritIO().start().waitFor() } }
+} }
 compose.desktop { application {
     mainClass = "com.streamlah.MainKt"
     jvmArgs("-Xmx700m", "-Dfile.encoding=UTF-8")
@@ -32,8 +37,9 @@ compose.desktop { application {
         modules("java.se", "jdk.unsupported", "jdk.httpserver", "jdk.zipfs", "jdk.localedata", "jdk.charsets", "jdk.crypto.ec", "jdk.naming.dns", "jdk.management", "jdk.net")
         appResourcesRootDir.set(layout.buildDirectory.dir("appFiles"))
         macOS {
-            iconFile.set(project.file("icons/icon.icns")); bundleID = "com.streamlah.desktop"
-            infoPlist { extraKeysRawXml = "<key>CFBundleURLTypes</key><array><dict><key>CFBundleURLName</key><string>StreamLah</string><key>CFBundleURLSchemes</key><array><string>streamlah</string><string>magnet</string></array></dict></array><key>CFBundleDocumentTypes</key><array><dict><key>CFBundleTypeName</key><string>Video</string><key>CFBundleTypeRole</key><string>Viewer</string><key>LSHandlerRank</key><string>Alternate</string><key>LSItemContentTypes</key><array><string>public.movie</string><string>public.video</string><string>org.matroska.mkv</string></array></dict><dict><key>CFBundleTypeName</key><string>Torrent</string><key>CFBundleTypeRole</key><string>Viewer</string><key>LSHandlerRank</key><string>Alternate</string><key>CFBundleTypeExtensions</key><array><string>torrent</string></array></dict></array><key>NSAppTransportSecurity</key><dict><key>NSAllowsArbitraryLoads</key><true/></dict>" }
+            iconFile.set(project.file("icons/icon.icns")); bundleID = "com.streamlah.desktop"; dockName = "Streamlah"
+            // The name shown (menu bar, Dock) is Streamlah; the bundle and its files keep StreamLah, so updates and data find them.
+            infoPlist { extraKeysRawXml = "<key>CFBundleDisplayName</key><string>Streamlah</string><key>CFBundleURLTypes</key><array><dict><key>CFBundleURLName</key><string>StreamLah</string><key>CFBundleURLSchemes</key><array><string>streamlah</string><string>magnet</string></array></dict></array><key>CFBundleDocumentTypes</key><array><dict><key>CFBundleTypeName</key><string>Video</string><key>CFBundleTypeRole</key><string>Viewer</string><key>LSHandlerRank</key><string>Alternate</string><key>LSItemContentTypes</key><array><string>public.movie</string><string>public.video</string><string>org.matroska.mkv</string></array></dict><dict><key>CFBundleTypeName</key><string>Torrent</string><key>CFBundleTypeRole</key><string>Viewer</string><key>LSHandlerRank</key><string>Alternate</string><key>CFBundleTypeExtensions</key><array><string>torrent</string></array></dict></array><key>NSAppTransportSecurity</key><dict><key>NSAllowsArbitraryLoads</key><true/></dict>" }
         }
         windows { iconFile.set(project.file("icons/icon.ico")) }
     }

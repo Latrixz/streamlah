@@ -3,4 +3,13 @@ Copyright 2015 Javier Tomás and the Mihon Open Source Project, under the Apache
 changed to stand without the rest of Mihon.
 eu/kanade/tachiyomi/animesource/** and eu/kanade/tachiyomi/torrentutils/** are from Aniyomi (https://github.com/aniyomiorg/aniyomi)
 and its extensions-lib, Copyright the Aniyomi Open Source Project, under the Apache License 2.0, changed likewise
-(TorrentUtils reads a torrent itself, without Aniyomi's torrent server). The rest of this module is StreamLah's (GPL-3.0).
+(TorrentUtils reads a torrent itself, without Aniyomi's torrent server).
+eu/kanade/tachiyomi/source/SourceTracker.kt and RateLimited.kt follow Tsundoku's extensions-lib as NovelSourcery's
+extensions-source has it (https://github.com/NovelSourcery/extensions-source, its stub), Copyright 2015 Javier Tomás,
+under the Apache License 2.0. tsuki/** is Tsuki (https://github.com/UsagiApp/Tsuki, at fcacdbf), the host API Kotatsu's plugins are built against
+(Usagi's, from Kotatsu's kotatsu-parsers), Copyright the Kotatsu and Usagi contributors, under the GNU General Public
+License 3.0, as it is there.
+IReader's extensions' API (ireader.*, io.github.ireaderorg:source-api 1.5.3, https://github.com/IReaderorg/IReader),
+Copyright the IReader contributors, under the Apache License 2.0, is carried as it is built (build.gradle.kts), without
+its own copy of Mihon's API; IReader.kt is StreamLah's.
+The rest of this module is StreamLah's (GPL-3.0).

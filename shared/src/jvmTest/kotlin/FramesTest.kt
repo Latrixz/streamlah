@@ -11,6 +11,18 @@ class FramesTest {
         assertEquals(Triple(2024, 2, 29), civil(epochDay(2024, 2, 29)))
     }
 
+    /** A season's tally word counts only where it could have been got: its season on between frames' coming and the server's day. */
+    @Test fun seasonsHeld() {
+        val today = epochDay(2026, 12, 19)
+        assertFalse(seasonHeld("christmas-2026", today), "not on yet"); assertTrue(seasonHeld("christmas-2026", epochDay(2026, 12, 20)))
+        assertFalse(seasonHeld("abyss-2026", today), "before frames came"); assertFalse(seasonHeld("lunar-2027", today), "next year's")
+        assertFalse(seasonHeld("christmas-2025", epochDay(2030, 1, 1))); assertTrue(seasonHeld("lunar-2027", epochDay(2027, 3, 1)))
+        assertFalse(seasonHeld("nosuch-2026", today)); assertFalse(seasonHeld("christmas-x", today))
+        val t = FrameTally(seasons = setOf("christmas-2026", "abyss-2026", "sakura-2027"))
+        assertEquals(emptySet(), factsOf(listOf(t), 0, 0, today = today).seasons)
+        assertEquals(setOf("christmas-2026"), factsOf(listOf(t), 0, 0, today = epochDay(2026, 12, 24)).seasons)
+    }
+
     @Test fun seasons() {
         fun on(y: Int, m: Int, d: Int) = seasonsOn(epochDay(y, m, d)).toSet()
         assertEquals(setOf(Season.Christmas), on(2026, 12, 20)); assertEquals(setOf(Season.Christmas), on(2026, 12, 26)); assertTrue(on(2026, 12, 27).isEmpty())

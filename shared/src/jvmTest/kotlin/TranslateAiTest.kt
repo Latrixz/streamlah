@@ -78,11 +78,13 @@ class TranslateAiTest {
     }
 
     /** A fake AI: each string upper-cased, its key checked; [short] answers one fewer than asked where more than one is. */
-    private class Fake(val short: Boolean = false, val key: String = "") : Platform by DesktopPlatform(java.io.File("/tmp/none"), java.io.File("/tmp/none"), kotlinx.coroutines.GlobalScope) {
+    private class Fake(val short: Boolean = false, val key: String = "", var busy: Int = 0, var answers: Int = -1) : Platform by DesktopPlatform(java.io.File("/tmp/none"), java.io.File("/tmp/none"), kotlinx.coroutines.GlobalScope) {
         val asked = mutableListOf<List<String>>(); val urls = mutableListOf<String>(); var told = ""
         override suspend fun send(url: String, headers: Map<String, String>, body: String?, method: String?): Answer = error("Google asked: $url")
         override suspend fun sendLong(url: String, headers: Map<String, String>, body: String): Answer {
             urls += url
+            if (answers > 0) answers-- else if (answers == 0) busy = -1
+            if (busy != 0) { busy--; return Answer(429, """{"error":{"code":429,"status":"RESOURCE_EXHAUSTED"}}""".encodeToByteArray()) }
             if (key.isNotEmpty() && headers["Authorization"] != "Bearer $key") return Answer(401, "{}".encodeToByteArray())
             val o = Json.parseToJsonElement(body).jsonObject
             val msgs = o["messages"]!!.jsonArray
@@ -114,6 +116,43 @@ class TranslateAiTest {
         val got = aiAll(p, OwnAi("https://api.example.com/v1", "m", ""), listOf("a", "b", "c", "d"), "en", null)
         assertEquals(listOf("A", "B", "C", "D"), got)
         assertEquals(listOf(4, 4, 2, 2, 1, 1, 2, 2, 1, 1), p.asked.map { it.size })
+    }
+
+    /**
+     * Busy (429, as Gemini's free one says asked too fast): the same question asked again a while later, not in halves down to
+     * one a paragraph, which asked so much that only a chapter's first line was translated (Telegram, 2026-12-18, into Arabic).
+     */
+    @Test fun busyWaits() = runBlocking<Unit> {
+        AI_BUSY_WAIT = 1
+        try {
+            val p = Fake(busy = 2)
+            var missed = 0
+            val got = aiAll(p, OwnAi("https://api.example.com/v1", "m", ""), listOf("a", "b", "c", "d"), "ar", "en", missed = { missed = it })
+            assertEquals(listOf("A", "B", "C", "D"), got); assertEquals(0, missed)
+            assertEquals(listOf(4), p.asked.map { it.size }); assertEquals(3, p.urls.size)
+            // Busy for good (a day's limit): a few times, then nothing more asked; none translated, it couldn't be.
+            val q = Fake(busy = -1)
+            assertNull(aiAll(q, OwnAi("https://api.example.com/v1", "m", ""), (1..70).map { "line $it" }, "ar", "en"))
+            assertTrue(q.urls.size <= 12, "${q.urls.size}")
+            // Busy after its first answer: that part translated, the rest left as it was, told, and the chapter not kept.
+            ownAi = { OwnAi("https://api.example.com/v1", "m", "") }
+            val chapter = (1..70).map { Passage.Text("Paragraph $it") }; val key = "t|c1-busy-" + System.nanoTime()
+            var partly = false
+            val r = Fake(answers = 1)
+            val some = translateChapter(r, key, chapter, "ar", "en") { partly = true }!!.map { (it as Passage.Text).text }
+            assertTrue(partly); assertTrue(some.count { it.startsWith("PARAGRAPH") } in listOf(10, 30), "$some")
+            // Not kept: asked again, once it answers, and all of it translated.
+            r.answers = -1; r.busy = 0; partly = false
+            assertEquals(chapter.map { it.text.uppercase() }, translateChapter(r, key, chapter, "ar", "en") { partly = true }?.map { (it as Passage.Text).text })
+            assertFalse(partly)
+        } finally { AI_BUSY_WAIT = 5_000L }
+    }
+
+    /** A chapter kept with paragraphs still as they were (1.3.0 kept it so): not taken, asked again. */
+    @Test fun leftOverNotTaken() {
+        val words = listOf("Chapter 1", "_Editor:Hellscythe", "Shi Feng held a folder of documents as he sat silently on the leather sofa.")
+        assertTrue(leftOver(words, listOf("الفصل 1", "_Editor:Hellscythe", words[2])))
+        assertTrue(!leftOver(words, listOf("الفصل 1", "_Editor:Hellscythe", "جلس شي فنغ")))
     }
 
     /** A wrong key: turned away once, nothing else asked, and said so. */

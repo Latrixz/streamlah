@@ -87,6 +87,8 @@ object Directory {
             objects.isNotEmpty() && MangayomiParts.isList(objects) -> listOf(DirList("mangayomi", url))
             objects.isNotEmpty() && VegaParts.isList(objects) -> listOf(DirList("vega", url))
             objects.isNotEmpty() && NovelParts.isList(objects) -> listOf(DirList("lnreader", url))
+            // IReader's (its packages ireader.*) before Mihon's, whose form it shares.
+            objects.isNotEmpty() && objects.all { it["apk"] != null && (it["pkg"] as? JsonPrimitive)?.contentOrNull?.startsWith(MangaParts.IREADER) == true } -> listOf(DirList("ireader", url))
             objects.isNotEmpty() && objects.all { it["pkg"] != null && it["apk"] != null } -> listOf(DirList("mihon", url))
             items.isNotEmpty() && items.all { it is JsonPrimitive || (it as? JsonObject)?.get("url") != null } -> listOf(DirList("cloudstream", url))
             else -> null
@@ -94,6 +96,8 @@ object Directory {
     }
     /** A list's kind by its address, where a directory doesn't say. */
     fun kindAt(u: String) = when {
+        KotatsuParts.isPlugin(u) -> "kotatsu"
+        "ireader" in u.lowercase() && isMangaList(u) -> "ireader"
         isMangaList(u) -> "mihon"
         "lnreader" in u.lowercase() -> "lnreader"
         "mangayomi" in u.lowercase() -> "mangayomi"
@@ -191,9 +195,9 @@ enum class Purpose(val word: String) {
 }
 
 /** Which app's extension it is: a name, shown small. */
-enum class Ecosystem(val tag: String) { CloudStream("CloudStream"), Stremio("Stremio"), Nuvio("Nuvio"), Aniyomi("Aniyomi"), Mihon("Mihon"), LNReader("LNReader"), Mangayomi("Mangayomi"), Vega("Vega"), Yorin("Yorin"), Aidoku("Aidoku") }
+enum class Ecosystem(val tag: String) { CloudStream("CloudStream"), Stremio("Stremio"), Nuvio("Nuvio"), Aniyomi("Aniyomi"), Mihon("Mihon"), LNReader("LNReader"), Mangayomi("Mangayomi"), Vega("Vega"), Yorin("Yorin"), Aidoku("Aidoku"), Kotatsu("Kotatsu"), IReader("IReader") }
 /** A Mangayomi or Yorin extension's offer as the app's own kind of it is: read as manga (as Mihon's), as novels (as LNReader's), or played. */
-val Offer.likeOf get() = if (eco == Ecosystem.Aidoku) Ecosystem.Mihon else if (eco != Ecosystem.Mangayomi && eco != Ecosystem.Yorin) eco else when (plugin?.tvTypes?.firstOrNull()) { MangaParts.KIND -> Ecosystem.Mihon; NovelParts.KIND -> Ecosystem.LNReader; else -> Ecosystem.CloudStream }
+val Offer.likeOf get() = if (eco == Ecosystem.Aidoku || eco == Ecosystem.Kotatsu) Ecosystem.Mihon else if (eco == Ecosystem.IReader || eco == Ecosystem.Mihon && plugin?.hostNovel == true) Ecosystem.LNReader else if (eco != Ecosystem.Mangayomi && eco != Ecosystem.Yorin) eco else when (plugin?.tvTypes?.firstOrNull()) { MangaParts.KIND -> Ecosystem.Mihon; NovelParts.KIND -> Ecosystem.LNReader; else -> Ecosystem.CloudStream }
 
 /** One extension that may be installed, from whichever list. */
 @Immutable data class Offer(
@@ -273,7 +277,7 @@ private fun listed(found: List<ListRead>, reads: Boolean): List<Offer> {
             if (r.manga && !reads) continue
             // Aniyomi's lists are of the manga host too ([Repo.manga]), told apart by [Repo.anime].
             if (r.aidoku && !reads) continue
-            val eco = if (r.aidoku) Ecosystem.Aidoku else if (r.yorin) Ecosystem.Yorin else if (r.vega) Ecosystem.Vega else if (r.myo) Ecosystem.Mangayomi else if (r.anime) Ecosystem.Aniyomi else if (r.manga) Ecosystem.Mihon else if (r.novel) Ecosystem.LNReader else Ecosystem.CloudStream
+            val eco = if (r.kotatsu) Ecosystem.Kotatsu else if (r.ireader) Ecosystem.IReader else if (r.aidoku) Ecosystem.Aidoku else if (r.yorin) Ecosystem.Yorin else if (r.vega) Ecosystem.Vega else if (r.myo) Ecosystem.Mangayomi else if (r.anime) Ecosystem.Aniyomi else if (r.manga) Ecosystem.Mihon else if (r.novel) Ecosystem.LNReader else Ecosystem.CloudStream
             for (p in r.plugins) {
                 if (!Directory.offered(r.url, p)) continue
                 // A Mangayomi extension in Dart can't be run here: not offered.
@@ -327,7 +331,7 @@ fun whatFor(o: Offer): String = o.about?.lineSequence()?.firstOrNull { it.isNotB
 fun madeFor(purposes: List<Purpose>, language: String?, eco: Ecosystem): String {
     val l = language?.let { spokenLanguages[it] }?.let { tr(it) }
     val p = if (Purpose.Anime in purposes && Purpose.Films in purposes && purposes.none { it in listOf(Purpose.Torrents, Purpose.Subtitles, Purpose.Live, Purpose.Asian) }) null
-        else first.firstOrNull { it in purposes } ?: when (eco) { Ecosystem.Mihon -> Purpose.Manga; Ecosystem.Aniyomi -> Purpose.Anime; Ecosystem.LNReader -> Purpose.Novels; else -> null }
+        else first.firstOrNull { it in purposes } ?: when (eco) { Ecosystem.Mihon -> Purpose.Manga; Ecosystem.Aniyomi -> Purpose.Anime; Ecosystem.LNReader, Ecosystem.IReader -> Purpose.Novels; else -> null }
     if (p == null && Purpose.Anime in purposes) return if (l == null) tr("Anime and films") else tr("Anime and films, in {1}", l)
     return when (p) {
         Purpose.Films -> if (l == null) tr("Films and series to watch") else tr("Films and series, in {1}", l)
@@ -544,6 +548,7 @@ class Discovery(private val store: Store) {
             for (l in lists) when (l.kind) {
                 "mihon", "aniyomi" -> if (platform.reads) { val p = n++; jobs += async { repo(p, l.url) } }
                 "aidoku" -> if (platform.runsAidoku && platform.reads) { val p = n++; jobs += async { repo(p, l.url) } }
+                "kotatsu", "ireader" -> if (platform.reads) { val p = n++; jobs += async { repo(p, l.url) } }
                 "lnreader", "mangayomi", "vega", "yorin" -> { val p = n++; jobs += async { repo(p, l.url) } }
                 // A Nuvio list, or a page of them (its community's): each list read as one.
                 "nuvio" -> { val p = n; n += 1000; jobs += async {
@@ -587,7 +592,7 @@ class Discovery(private val store: Store) {
         fun same(a: String?, b: String) = a?.trimEnd('/') == b.trimEnd('/')
         val repos = store.saved.repos
         val i = store.saved.installed.firstOrNull { i -> i.info.internalName == o.id && !same(i.repo, o.list) &&
-            repos.firstOrNull { same(i.repo, it.url) }?.let { r -> (if (r.aidoku) Ecosystem.Aidoku else if (r.yorin) Ecosystem.Yorin else if (r.vega) Ecosystem.Vega else if (r.myo) Ecosystem.Mangayomi else if (r.anime) Ecosystem.Aniyomi else if (r.manga) Ecosystem.Mihon else if (r.novel) Ecosystem.LNReader else if (r.sky) null else Ecosystem.CloudStream) == o.eco } == true } ?: return null
+            repos.firstOrNull { same(i.repo, it.url) }?.let { r -> (if (r.kotatsu) Ecosystem.Kotatsu else if (r.ireader) Ecosystem.IReader else if (r.aidoku) Ecosystem.Aidoku else if (r.yorin) Ecosystem.Yorin else if (r.vega) Ecosystem.Vega else if (r.myo) Ecosystem.Mangayomi else if (r.anime) Ecosystem.Aniyomi else if (r.manga) Ecosystem.Mihon else if (r.novel) Ecosystem.LNReader else if (r.sky) null else Ecosystem.CloudStream) == o.eco } == true } ?: return null
         return repos.first { same(i.repo, it.url) }.name
     }
     /** Installed already: from this list, or the add-on at this address. */
@@ -678,7 +683,7 @@ val Offer.roleTag get() = when (role) { Role.Source -> "🏠 " + tr("On Home"); 
 /** Its kind, said plainly: at the head of its page. */
 val Offer.roleTitle get() = when (role) { Role.Source -> tr("A source on Home"); Role.Behind -> tr("Works behind the scenes"); Role.Subtitles -> tr("Adds subtitles") }
 val Offer.roleSaid get() = when (role) {
-    Role.Source -> if (likeOf == Ecosystem.Mihon || likeOf == Ecosystem.LNReader) tr("Pick it on Home to browse and search, and read in StreamLah's reader.") else tr("Pick it on Home to browse its own rows, search it and play its titles.")
+    Role.Source -> if (likeOf == Ecosystem.Mihon || likeOf == Ecosystem.LNReader) tr("Pick it on Home to browse and search, and read in Streamlah's reader.") else tr("Pick it on Home to browse its own rows, search it and play its titles.")
     Role.Behind -> tr("It has no page of its own: when you play a film or series from another source, it finds more streams.")
     Role.Subtitles -> tr("It has no page of its own: it adds subtitles to whatever you play.")
 }

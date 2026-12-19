@@ -29,6 +29,12 @@ data class MihonBackup(val manga: List<Manga>, val categories: List<String>, val
     val usedCategories get() = categories.filter { c -> library.any { c in it.categories } }
 }
 
+/** What a title from a Mihon backup is kept under when its source isn't installed: "mihon:<its id>/<its name>". */
+const val MIHON_GONE = "mihon:"
+fun goneMihonSource(id: String, name: String) = "$MIHON_GONE$id/$name"
+/** The Mihon id of a source [goneMihonSource] stood in for, else null. */
+fun goneMihonId(source: String) = source.takeIf { it.startsWith(MIHON_GONE) }?.substring(MIHON_GONE.length)?.substringBefore('/')?.ifEmpty { null }
+
 /** Null when [bytes] aren't a Mihon (or Tachiyomi) backup. */
 fun parseMihonBackup(bytes: ByteArray): MihonBackup? = runCatching {
     val raw = if (bytes.size > 2 && bytes[0] == 0x1f.toByte() && bytes[1] == 0x8b.toByte()) gunzip(bytes) else bytes

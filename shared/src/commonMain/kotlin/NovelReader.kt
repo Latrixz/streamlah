@@ -80,9 +80,12 @@ fun NovelReaderScreen(r: Screen.Novel, nav: Nav) {
         val got = raw ?: return@LaunchedEffect
         if (into == null) return@LaunchedEffect
         translating = true
-        translated = try { translateChapter(store.platform, r.title.key + "|" + chapter.data, got, into, source) } catch (e: CancellationException) { throw e } catch (_: Throwable) { null }
+        var partly = false
+        translated = try { translateChapter(store.platform, r.title.key + "|" + chapter.data, got, into, source) { partly = true } } catch (e: CancellationException) { throw e } catch (_: Throwable) { null }
         translating = false
         if (translated == null) store.notice = tr("This chapter couldn't be translated")
+        // Some paragraphs left as they were (an AI busy or at its limit): said, and asked again when it is opened again.
+        else if (partly) store.notice = tr("Only part of this chapter could be translated. Open it again to try the rest")
         // The next one translated too, by the time this one ends.
         else if (next != null) runCatching { translateChapter(store.platform, r.title.key + "|" + next.data, store.novelChapter(r.title, next), into, source) }
     }
@@ -219,7 +222,8 @@ fun NovelReaderScreen(r: Screen.Novel, nav: Nav) {
     val p = store.prefs
     val paper = Color(p.paper.ground); val ink = Color(p.paper.ink)
     val letters = if (p.bookSerif) FontFamily.Serif else type.body.fontFamily
-    val words = TextStyle(color = ink, fontSize = p.bookSize.sp, lineHeight = (p.bookSize * p.bookLines).sp, fontFamily = letters)
+    // Each paragraph laid out as its own words go: English left to right in an Arabic app, Arabic right to left in an English one.
+    val words = TextStyle(color = ink, fontSize = p.bookSize.sp, lineHeight = (p.bookSize * p.bookLines).sp, fontFamily = letters, textDirection = androidx.compose.ui.text.style.TextDirection.Content)
     val heading = words.copy(fontWeight = FontWeight.Bold, fontSize = (p.bookSize * 1.15f).sp)
     // A colour over the page, as a night light, as chosen.
     val tint = Modifier.fillMaxSize().drawWithContent { drawContent(); if (p.bookTint != PageTint.None) drawRect(Color(p.bookTint.colour), alpha = p.bookTintStrength / 100f, blendMode = BlendMode.Multiply) }

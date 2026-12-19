@@ -25,7 +25,7 @@ cp iosApp/Info.plist "$APP/"
 # The version, as AppVersion.kt says it: "0.9.0" for the store-style number, the whole of it for the build.
 V=$(sed -n 's/.*APP_VERSION = "\([^"]*\)".*/\1/p' shared/src/commonMain/kotlin/AppVersion.kt)
 /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString ${V%%-*}" -c "Set :CFBundleVersion $V" "$APP/Info.plist" 2>/dev/null || /usr/libexec/PlistBuddy -c "Add :CFBundleVersion string $V" "$APP/Info.plist"
-xcrun actool iosApp/Assets.xcassets --compile "$APP" --platform $SDK --minimum-deployment-target 16.0 --app-icon AppIcon --target-device iphone --target-device ipad --output-partial-info-plist $OUT/icons.plist >/dev/null
+xcrun actool iosApp/Assets.xcassets --compile "$APP" --platform $SDK --minimum-deployment-target 16.0 --app-icon AppIcon --alternate-app-icon Ivory --alternate-app-icon Mono --alternate-app-icon Sunset --alternate-app-icon Ocean --alternate-app-icon Reindeer --target-device iphone --target-device ipad --output-partial-info-plist $OUT/icons.plist >/dev/null
 /usr/libexec/PlistBuddy -c "Merge $OUT/icons.plist" "$APP/Info.plist" >/dev/null
 /usr/libexec/PlistBuddy -c "Add :DTPlatformName string $SDK" "$APP/Info.plist"
 cp engine-desktop/lib/*.jar "$APP/engine/"

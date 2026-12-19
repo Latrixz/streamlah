@@ -7,11 +7,15 @@ val settingsIndex: List<Pair<Part, String>> = listOf(
     Part.Share to "Nuvio lists",
     Part.Share to "Music sources",
     Part.Share to "Live TV playlists",
+    Part.Share to "Websites",
     Part.Share to "Open a shared set",
     Part.Live to "Playlists",
     Part.Live to "Free channels by country",
     Part.Live to "From a file",
     Part.Live to "Add-ons and extensions",
+    Part.Live to "Live TV from your servers",
+    Part.Live to "Guide",
+    Part.Live to "Programme guide",
     Part.Live to "Your groups",
     Part.Live to "New group",
     Part.Live to "On Home",
@@ -20,8 +24,10 @@ val settingsIndex: List<Pair<Part, String>> = listOf(
     Part.Live to "Channels in the row",
     Part.Watching to "History",
     Part.Watching to "Keep what I watch",
+    Part.Watching to "Each profile's settings",
     Part.Watching to "Clear what I watched",
     Part.Watching to "Look for new episodes",
+    Part.Watching to "Notify me of new episodes",
     Part.Watching to "New chapters",
     Part.Watching to "Update the library",
     Part.Watching to "Skip finished titles",
@@ -39,6 +45,8 @@ val settingsIndex: List<Pair<Part, String>> = listOf(
     Part.Appearance to "Snow at Christmas",
     Part.Appearance to "Christmas touches",
     Part.Appearance to "Colour",
+    Part.Appearance to "Colour by media",
+    Part.Appearance to "App icon",
     Part.Appearance to "Home",
     Part.Appearance to "Navigation bar",
     Part.Appearance to "Home rows",
@@ -53,6 +61,7 @@ val settingsIndex: List<Pair<Part, String>> = listOf(
     Part.Appearance to "Corners",
     Part.Appearance to "Titles",
     Part.Appearance to "Keep watching",
+    Part.Appearance to "Say where a title continues",
     Part.Appearance to "Tags on posters",
     Part.Appearance to "Channels in circles",
     Part.Appearance to "Share a look",
@@ -75,6 +84,8 @@ val settingsIndex: List<Pair<Part, String>> = listOf(
     Part.Appearance to "Hide the status bar",
     Part.Appearance to "Full screen",
     Part.Appearance to "Always show scroll bars",
+    Part.TitlePage to "Poster beside the picture",
+    Part.TitlePage to "Hide the poster",
     Part.TitlePage to "Trailers",
     Part.TitlePage to "Trailer in the picture",
     Part.TitlePage to "Start with sound",
@@ -154,11 +165,15 @@ val settingsIndex: List<Pair<Part, String>> = listOf(
     Part.Space to "How it works",
     Part.Player to "When it starts",
     Part.Player to "Play the next episode by itself",
+    Part.Player to "Skip filler episodes",
+    Part.Player to "Ask if I'm still watching",
     Part.Player to "Speed videos start at",
     Part.Player to "Left and right move by",
     Part.Player to "Playback",
     Part.Player to "Hardware decoding",
+    Part.Player to "Built-in player",
     Part.Player to "Read ahead",
+    Part.Player to "Rewind buffer",
     Part.Player to "Play videos in",
     Part.Player to "Play Live TV in",
     Part.Player to "On screen",
@@ -190,6 +205,7 @@ val settingsIndex: List<Pair<Part, String>> = listOf(
     Part.Player to "Play the last link again",
     Part.Player to "Keep the last link for",
     Part.Player to "Volume levelling",
+    Part.Player to "Surround sound",
     Part.Player to "Language",
     Part.Player to "Show them when a video has some",
     Part.Player to "Subtitle 2",
@@ -223,6 +239,10 @@ val settingsIndex: List<Pair<Part, String>> = listOf(
     Part.Player to "Edge colour",
     Part.Player to "Edge opacity",
     Part.Player to "Background colour",
+    Part.Sync to "What syncs",
+    Part.Sync to "Settings",
+    Part.Sync to "Extensions and sources",
+    Part.Sync to "Watch history and lists",
     Part.Sync to "Devices",
     Part.Trackers to "Your trackers",
     Part.Servers to "Your servers",
@@ -249,9 +269,13 @@ val settingsIndex: List<Pair<Part, String>> = listOf(
 )
 
 /** Player's lines only a computer has (its Mouse and keys tab): not offered by search elsewhere, where it couldn't open at them. */
-val deskOnlySettings = setOf("Mouse", "Hover or click for the controls", "Keyboard shortcuts", "Play or pause", "Back or ahead", "Louder or quieter", "Sound off or on", "Leave full screen, or go back", "Larger, smaller, or as it was", "Lock or unlock", "Bookmark, or remove it")
+val deskOnlySettings = setOf("Mouse", "Surround sound", "Hover or click for the controls", "Keyboard shortcuts", "Play or pause", "Back or ahead", "Louder or quieter", "Sound off or on", "Leave full screen, or go back", "Larger, smaller, or as it was", "Lock or unlock", "Bookmark, or remove it")
+/** Lines only where there is a second built-in player to choose ([Platform.secondPlayer]: Android). */
+val secondPlayerSettings = setOf("Built-in player")
+/** Names a line is found by too, in any language: what is on it under its own name (the players), not translated. */
+val settingsAlso = mapOf("Built-in player" to listOf("mpv", "ExoPlayer"))
 /** Lines a TV hasn't: not offered by search there. */
-val notTvSettings = setOf("Snow at Christmas")
+val notTvSettings = setOf("Snow at Christmas", "App icon")
 /** Lines only from 1 to 25 December ([snowSeason]): not offered by search the rest of the year, as they aren't there. */
 val christmasSettings = setOf("Snow at Christmas", "Christmas touches")
 /** Player's lines only a touch screen has (its Touch tab). */

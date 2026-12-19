@@ -13,11 +13,14 @@ const set = {
   music: [{ url: "https://m.example/list.json", name: "Tunes", plugins: [{ id: "a", name: "A" }] }],
   live: [{ url: "file:///etc/passwd", name: "no" }],
 };
+const site = { url: "https://cinezo.example/", name: "Cinezo", site: { search: "https://cinezo.example/search?q={q}", works: true, rendered: "yes", popups: true, kind: "Movie", icon: "javascript:x",
+  rows: [{ name: "Films", url: "https://cinezo.example/movies", choices: [{ name: "Action", url: "https://cinezo.example/genre/action" }, { name: "x", url: "data:x" }] }, { name: "bad", url: "javascript:alert(1)" }], extra: "no" } };
 
 test("only addresses are kept, names are plain and kinds known", () => {
   const p = asked(set);
   assert.equal(p.lists.length, 2);
   assert.equal(p.lists[1].kind, "CloudStream");
+  assert.equal(asked({ lists: [{ url: "https://github.com/x/UMA/releases/latest/download/uma.jar", name: "UMA", kind: "Kotatsu", plugins: [] }] }).lists[0].kind, "Kotatsu");
   assert.equal(p.name, "Mark's bset/b");
   assert.equal(p.live.length, 0);
   assert.equal(asked({ lists: [{ url: "ftp://x" }] }).error, "empty");
@@ -60,4 +63,19 @@ test("one address makes at most so many an hour; too large and not JSON are refu
 
 test("what a set has, in a few words", () => {
   assert.equal(says(asked(set)), "3 lists, 2 extensions, 1 Stremio add-on");
+});
+
+test("a website goes with what was found of it, held to web addresses", async () => {
+  const p = asked({ websites: [site, { url: "file:///x", name: "no" }, { url: "https://plain.example", name: "Plain" }] });
+  assert.equal(p.websites.length, 2);
+  const w = p.websites[0].site;
+  assert.deepEqual(w, { rows: [{ name: "Films", url: "https://cinezo.example/movies", choices: [{ name: "Action", url: "https://cinezo.example/genre/action" }] }],
+    search: "https://cinezo.example/search?q={q}", works: true, kind: "Movie" });
+  assert.equal(p.websites[1].site, undefined);
+  assert.equal(says(p), "2 websites");
+  const env = { STATE: kv() };
+  const a = await make(env, req({ websites: [site] }));
+  assert.equal(a.status, 200);
+  assert.match(await (await show(env, a.body.code)).text(), /Cinezo/);
+  assert.equal((await (await show(env, a.body.code + ".json")).json()).websites[0].site.search, "https://cinezo.example/search?q={q}");
 });

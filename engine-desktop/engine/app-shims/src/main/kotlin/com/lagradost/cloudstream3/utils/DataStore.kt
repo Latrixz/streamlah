@@ -3,8 +3,11 @@ package com.lagradost.cloudstream3.utils
 
 import android.content.Context
 import android.content.SharedPreferences
+import com.fasterxml.jackson.databind.DeserializationFeature
+import com.fasterxml.jackson.databind.ObjectMapper
+import com.lagradost.cloudstream3.InternalAPI
 import com.lagradost.cloudstream3.utils.AppUtils.parseJson
-import com.lagradost.cloudstream3.utils.AppUtils.toJson
+import com.lagradost.cloudstream3.utils.AppUtils.toJsonLiteral
 
 const val PREFERENCES_NAME = "rebuild_preference"
 
@@ -47,8 +50,30 @@ object DataStore {
         return keys.size
     }
 
+    /**
+     * As CloudStream's own: as JSON, a string too (in quotes). The getters compiled into extensions read it as JSON:
+     * a string kept bare (as StreamLah did until 1.3.0) read as nothing, a token or a list an extension saved lost.
+     */
+    @OptIn(InternalAPI::class)
     fun <T> Context.setKey(path: String, value: T) {
-        getSharedPrefs().edit().putString(path, value?.toJson()).apply()
+        getSharedPrefs().edit().putString(path, value?.toJsonLiteral()).apply()
+    }
+
+    private val strict = ObjectMapper().enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS)
+
+    /** [value], a string of this store, as JSON: as it is where it reads as JSON already, else (a string kept bare) in quotes. */
+    fun asJson(value: String): String =
+        if (value.isNotBlank() && runCatching { strict.readTree(value) }.isSuccess) value else mapper.writeValueAsString(value)
+
+    /** The strings this store kept bare (StreamLah until 1.3.0) go in quotes, so extensions read them again. How many did. */
+    fun Context.quoteBareStrings(): Int {
+        val prefs = getSharedPrefs()
+        val bare = prefs.all.mapNotNull { (k, v) -> (v as? String)?.let { s -> asJson(s).takeIf { it != s }?.let { k to it } } }
+        if (bare.isEmpty()) return 0
+        val e = prefs.edit()
+        for ((k, v) in bare) e.putString(k, v)
+        e.commit()
+        return bare.size
     }
 
     fun <T : Any> Context.getKey(path: String, valueType: Class<T>): T? = try {

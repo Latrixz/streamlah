@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- A bell: the small icon of a notification of something new (NewJob.kt). -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android" android:width="24dp" android:height="24dp" android:viewportWidth="24" android:viewportHeight="24">
+    <path android:strokeColor="#FFFFFFFF" android:strokeWidth="1.8" android:strokeLineCap="round" android:strokeLineJoin="round"
+        android:pathData="M2.53 14.39C2.32 15.75 3.27 16.69 4.43 17.15C8.89 18.95 15.11 18.95 19.57 17.15C20.73 16.69 21.68 15.75 21.47 14.39C21.34 13.56 20.69 12.87 20.21 12.19C19.59 11.3 19.52 10.32 19.52 9.28C19.52 5.26 16.16 2 12 2C7.84 2 4.48 5.26 4.48 9.28C4.48 10.32 4.41 11.3 3.79 12.19C3.31 12.87 2.66 13.56 2.53 14.39Z" />
+    <path android:strokeColor="#FFFFFFFF" android:strokeWidth="1.8" android:strokeLineCap="round" android:pathData="M9 21C9.8 21.62 10.85 22 12 22C13.15 22 14.2 21.62 15 21" />
+</vector>

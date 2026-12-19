@@ -58,6 +58,33 @@ class MediaTest {
         } finally { Books.here = was }
     }
 
+    /** An extension of music (SimpMusic: CloudStream's Music and Others) is Music's, not a film's; moved to Movies, it is there. */
+    @Test fun musicExtension() {
+        val simp = Source("SimpMusic", "SimpMusic", types = listOf("Music", "Others"))
+        assertTrue(simp.music); assertFalse(films.music); assertFalse(Source("Concerts", "c", types = listOf("Music"), manga = "1").music)
+        assertEquals(setOf(Media.Music), simp.mediaDefault()); assertTrue(Prefs().musicOnly(simp))
+        assertFalse(simp in Prefs().sourcesIn(all + simp, Media.Films)); assertTrue(Media.Music in simp.mediaCan()); assertFalse(Media.Music in films.mediaCan())
+        val moved = Prefs().showIn(simp, Media.Films, true)
+        assertTrue(simp in moved.sourcesIn(all + simp, Media.Films)); assertFalse(moved.musicOnly(simp))
+        assertEquals(setOf(Media.Films), moved.showIn(simp, Media.Music, false).mediaOf(simp))
+        assertEquals(Media.Music, Prefs().mediaOfTitle(Title("晴天", "https://music.youtube.com/watch?v=SJKoWAd5ySo", simp.id, type = "Music"), simp))
+    }
+
+    /** SimpMusic's cards and plots read as music: what a card is by its address and tags, a song's length and artist, a page's words. */
+    @Test fun musicExtensionCards() {
+        assertNull(CloudMusic.kindOf("https://music.youtube.com/watch?v=SJKoWAd5ySo"))
+        assertEquals(MusicKind.Album, CloudMusic.kindOf("https://music.youtube.com/album/MPREb_WJwI6tiy8uO"))
+        assertEquals(MusicKind.Artist, CloudMusic.kindOf("https://music.youtube.com/channel/UCL2MDNdwEtV6aYUgNjFQGZA"))
+        assertEquals(MusicKind.Playlist, CloudMusic.kindOf("https://music.youtube.com/playlist?list=RDCLAK5uy_nDL8K"))
+        assertEquals(MusicKind.Album, CloudMusic.kindOf("https://example.org/x/1", listOf("Music", "Album")))
+        assertEquals(270_000L to "周杰倫", CloudMusic.facts("4 minutes, 30 seconds • 周杰倫 • 210M plays"))
+        assertEquals(0L to "王菲", CloudMusic.facts("王菲 • 199K plays"))
+        assertEquals(225_000L to "Ed Sheeran", CloudMusic.facts("3:45 • Ed Sheeran"))
+        assertEquals(240_000L, CloudMusic.msOf("4 minutes")); assertEquals(3_780_000L, CloudMusic.msOf("1 hour, 3 minutes")); assertNull(CloudMusic.msOf("Jay Chou"))
+        assertEquals("Slow-burning, mellow pop hits", CloudMusic.aboutOf("Playlist • 2026 • 49 songs • 3 hours, 8 minutes • Slow-burning, mellow pop hits"))
+        assertEquals("Jay Chou is a Taiwanese singer", CloudMusic.aboutOf("3.44M subscribers • 16M monthly audience • Jay Chou is a Taiwanese singer"))
+    }
+
     /** A source chosen (Discover's Open it) turns Home to a category it is in, where the one in use isn't one. */
     @Test fun chosen() {
         val p = Prefs()

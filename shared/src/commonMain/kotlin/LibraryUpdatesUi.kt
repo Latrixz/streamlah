@@ -1,6 +1,11 @@
 package com.streamlah
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -93,14 +98,20 @@ internal fun LibraryTools(nav: Nav, list: List<Title>, whole: Boolean, edge: Dp)
 /**
  * Updates, as Mihon's: the new chapters the library's update found of what is saved, the newest first, by the day they were
  * found. Pressed, one opens in its reader; its key downloads it. Read ones are dimmed. Pulled down, the library is updated.
+ * Select (or a line held) chooses many at once, a day's heading all of that day's, to be marked read or not read or downloaded
+ * together (Discord, anandver: bulk selecting as read).
  */
 @Composable
 internal fun UpdatesShelf(nav: Nav, edge: Dp) {
     val store = LocalStore.current; val type = LocalType.current
     val saved = remember(store.saved.library, store.saved.collections) { libraryAll(store).associateBy { it.key } }
     val news = remember(store.chapterLog.news, saved) { store.chapterLog.news.mapNotNull { n -> saved[n.key]?.let { it to n } } }
+    // The chapters chosen, by their lines' keys; null when not choosing. Back stops it.
+    var picked by remember { mutableStateOf<Set<String>?>(null) }
+    store.platform.BackHandler(picked != null) { picked = null }
     Row(Modifier.padding(start = edge, end = edge, bottom = 6.dp), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
         UpdateChip(null, if (news.isEmpty()) Modifier.focusRequester(nav.entry) else Modifier)
+        if (news.isNotEmpty() && picked == null) Chip(tr("Select"), false, icon = Icons.check) { picked = emptySet() }
         UpdatedWhen()
     }
     if (news.isEmpty()) return Row(Modifier.padding(start = edge, end = edge, top = 8.dp).widthIn(max = 900.dp).fillMaxWidth().background(Ink.raised, RoundedCornerShape(16.dp)).padding(horizontal = 16.dp, vertical = 14.dp), Arrangement.spacedBy(14.dp), Alignment.CenterVertically) {
@@ -111,22 +122,76 @@ internal fun UpdatesShelf(nav: Nav, edge: Dp) {
                 else tr("The manga and novels you save are checked for new chapters by themselves. Press Update now to check at once."), type.small, Modifier.padding(top = 3.dp), 4)
         }
     }
+    picked?.let { p -> ChapterPickBar(store, news, p, { picked = it }, Modifier.padding(start = edge, end = edge, top = 4.dp, bottom = 4.dp)) }
+    fun toggle(keys: Collection<String>) { picked = picked?.let { if (keys.all { k -> k in it }) it - keys.toSet() else it + keys } }
     val (pulls, pullMark) = rememberPull(store.updating != null) { store.scope.launch { store.updateLibrary(true) } }
     val days = remember(news) { news.groupBy { localDay(it.second.at) }.toList() }
     Box(Modifier.fillMaxSize()) {
         Margins(14.dp, 70.dp) { val listState = rememberLazyListState(); LazyColumn(Modifier.then(pulls).scrollBar(listState), listState, contentPadding = PaddingValues(edge, 6.dp, edge, 110.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             for ((day, some) in days) {
-                item(key = "d$day") { Txt(dayText(day), type.label, Modifier.padding(top = 12.dp, bottom = 4.dp)) }
-                items(some, key = { (_, n) -> n.key + "|" + n.id }) { (t, n) -> NewChapterLine(nav, t, n, if (n === news[0].second) Modifier.focusRequester(nav.entry) else Modifier) }
+                // Choosing, a day's heading chooses all its chapters, or lets them go.
+                item(key = "d$day") { val keys = some.map { (_, n) -> lineKey(n) }
+                    val all = picked?.let { p -> keys.all { it in p } }
+                    Row(Modifier.padding(top = 12.dp, bottom = 4.dp).then(if (all != null) Modifier.pressable(10.dp) { toggle(keys) } else Modifier), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
+                        if (all != null) PickMark(all, 22.dp)
+                        Txt(dayText(day), type.label)
+                    } }
+                items(some, key = { (_, n) -> lineKey(n) }) { (t, n) -> val chosen = picked?.let { lineKey(n) in it }
+                    NewChapterLine(nav, t, n, if (n === news[0].second) Modifier.focusRequester(nav.entry) else Modifier, chosen,
+                        { if (picked == null) picked = setOf(lineKey(n)) else toggle(listOf(lineKey(n))) }) { toggle(listOf(lineKey(n))) } }
             }
         } }
         pullMark()
     }
 }
 
-/** One new chapter: its title's poster and name, the chapter, and its download (a tick once kept). */
+/** A new chapter's line, by its title and chapter. */
+private fun lineKey(n: NewChapter) = n.key + "|" + n.id
+
+/** Being chosen: a tick on a round where it is, an empty round where it isn't. */
 @Composable
-private fun NewChapterLine(nav: Nav, t: Title, n: NewChapter, modifier: Modifier) {
+private fun PickMark(chosen: Boolean, size: Dp) =
+    Box(Modifier.size(size).semantics { selected = chosen }.background(if (chosen) Ink.pandan else Color(0x33000000), CircleShape)
+        .border(2.dp, if (chosen) Ink.pandan else Ink.ivory.copy(alpha = .7f), CircleShape), Alignment.Center) {
+        if (chosen) Icon(Icons.check, size * .6f, Ink.on)
+    }
+
+/**
+ * Choosing chapters in Updates: how many are chosen, all or none, and what is done with them at once — marked read or not read,
+ * or downloaded (those not kept yet). A remote comes up to it from the lines.
+ */
+@OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
+@Composable
+private fun ChapterPickBar(store: Store, news: List<Pair<Title, NewChapter>>, picked: Set<String>, set: (Set<String>?) -> Unit, modifier: Modifier) {
+    val type = LocalType.current
+    val chosen = news.filter { lineKey(it.second) in picked }; val n = chosen.size
+    val every = n == news.size
+    fun read(t: Title, c: NewChapter) = store.marks(t)[c.id] == 1f
+    val unread = chosen.filter { (t, c) -> !read(t, c) }; val done = chosen.filter { (t, c) -> read(t, c) }
+    val fetch = chosen.filter { (t, c) -> store.downloads.of(t, c.data)?.state.let { it == null || it == Saved2.Failed } }
+    fun each(these: List<Pair<Title, NewChapter>>, act: (Title, List<Episode>) -> Unit) = these.groupBy({ it.first.key }).values.forEach { l -> act(l[0].first, l.map { it.second.episode }) }
+    Column(modifier.widthIn(max = 900.dp).fillMaxWidth().background(Ink.raised, RoundedCornerShape(16.dp)).padding(start = 6.dp, end = 8.dp, top = 6.dp, bottom = 8.dp), Arrangement.spacedBy(6.dp)) {
+        Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
+            PlayerKey(Icons.close, tr("Cancel"), 40, Ink.ivory) { set(null) }
+            Txt(if (n == 0) tr("Choose chapters") else tr("{1} selected", n), type.label, Modifier.weight(1f), 2)
+            Button(if (every) tr("Select none") else tr("Select all")) { set(if (every) emptySet() else news.map { lineKey(it.second) }.toSet()) }
+        }
+        FlowRow(Modifier.padding(start = 2.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Button(tr("Mark as read"), Icons.check, enabled = unread.isNotEmpty()) { each(unread) { t, e -> store.setWatched(t, e, true) }; set(null) }
+            Button(tr("Mark as not read"), enabled = done.isNotEmpty()) { each(done) { t, e -> store.setWatched(t, e, false) }; set(null) }
+            Button(tr("Download"), Icons.download, enabled = fetch.isNotEmpty()) {
+                each(fetch) { t, e -> store.downloads.add(t, e, false, t.poster, store.prefs.downloadSize) }; set(null)
+            }
+        }
+    }
+}
+
+/**
+ * One new chapter: its title's poster and name, the chapter, and its download (a tick once kept). Being [chosen] (null when not
+ * choosing): a round mark in its download's place, pressed chosen or let go; held, it starts choosing ([onLong]).
+ */
+@Composable
+private fun NewChapterLine(nav: Nav, t: Title, n: NewChapter, modifier: Modifier, chosen: Boolean?, onLong: () -> Unit, toggle: () -> Unit) {
     val store = LocalStore.current; val type = LocalType.current
     val e = n.episode
     // Read ones dimmed, with a tick.
@@ -134,7 +199,9 @@ private fun NewChapterLine(nav: Nav, t: Title, n: NewChapter, modifier: Modifier
     val kept = store.downloads.of(t, n.data)
     val dim = if (read) .5f else 1f
     Row(Modifier.widthIn(max = 900.dp).fillMaxWidth(), Arrangement.spacedBy(10.dp), Alignment.CenterVertically) {
-        Row(modifier.weight(1f).pressable(14.dp) { readNew(nav, t, e) }.background(Ink.raised, RoundedCornerShape(14.dp)).padding(8.dp), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
+        Row(modifier.weight(1f).pressable(14.dp, onLong = onLong) { if (chosen != null) toggle() else readNew(nav, t, e) }
+            .background(if (chosen == true) Ink.pandan.copy(alpha = .16f) else Ink.raised, RoundedCornerShape(14.dp))
+            .then(if (chosen == true) Modifier.border(2.dp, Ink.pandan, RoundedCornerShape(14.dp)) else Modifier).padding(8.dp), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
             Poster(t, 40.dp, 58.dp, radius = 8.dp)
             Column(Modifier.weight(1f)) {
                 Txt(t.name, type.label.copy(color = Ink.ivory.copy(alpha = dim)), maxLines = 1)
@@ -143,8 +210,9 @@ private fun NewChapterLine(nav: Nav, t: Title, n: NewChapter, modifier: Modifier
                 Txt(e.label, type.small.copy(color = Ink.ivory.copy(alpha = .7f * dim)), maxLines = 1)
             }
             }
+            if (chosen != null) PickMark(chosen, 26.dp)
         }
-        when (kept?.state) {
+        if (chosen == null) when (kept?.state) {
             Saved2.Done -> Box(Modifier.size(40.dp), Alignment.Center) { Icon(Icons.check, 20.dp, Ink.pandan) }
             null, Saved2.Failed -> PlayerKey(Icons.download, tr("Download"), 40, Ink.ivory) { store.downloads.add(t, listOf(e), false, t.poster, store.prefs.downloadSize) }
             else -> Box(Modifier.size(40.dp), Alignment.Center) { Icon(Icons.download, 20.dp, Ink.ivory.copy(alpha = .4f)) }

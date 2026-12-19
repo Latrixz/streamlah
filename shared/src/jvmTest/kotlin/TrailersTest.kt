@@ -79,6 +79,33 @@ class TrailersTest {
         assertEquals("https://v/a.mp4", t.streams("https://v/a.mp4").links.single().url)
     }
 
+    /** A website's video is caught in a page out of sight, which takes a while: the link it last played with plays again at once, as an extension's does (Continue watching). A media server's is found at once anyway. One no longer added says which it was. */
+    @Test fun websiteKeepsItsLink() = runBlocking<Unit> {
+        val store = Store(platform(), scope); store.start().join()
+        val site = MediaServer("site-1", ServerKind.Website, "cinezo", "https://www.cinezo.st/", site = SiteMap(works = true))
+        val jelly = MediaServer("jf-1", ServerKind.Jellyfin, "Home", "http://192.168.1.5:8096", "me")
+        store.keepServer(site, null); store.keepServer(jelly, null)
+        val film = Title("Inception", "https://www.cinezo.st/movie/27205", site.sourceId, type = "Movie")
+        val data = "https://www.cinezo.st/watch/movie/27205"
+        val stream = Stream("vidgold", "https://q.vidgold.vip/pk/movie/27205/index.m3u8", 1080, "M3U8", mapOf("Referer" to "https://player.cinezo.live/"), false)
+        store.playedWith(film, data, stream, emptyList())
+        var got: Streams? = null
+        repeat(50) { if (got == null) { delay(20); got = store.lastLink(film, data) } }
+        assertEquals(stream.url, got?.links?.single()?.url); assertEquals("https://player.cinezo.live/", got?.links?.single()?.headers?.get("Referer"))
+        // One kept before trailers were told from the film (cinezo's first YouTube trailer): looked for anew, and forgotten.
+        val trailerKept = Stream("Caught on cinezo.st", "https://rr4---sn-nu5gi0c-npoy.googlevideo.com/videoplayback?expire=1&itag=22", 720, "VIDEO", emptyMap(), false, from = PAGE_FROM)
+        store.playedWith(film, "https://www.cinezo.st/movie/617126", trailerKept, emptyList()); delay(200)
+        assertNull(store.lastLink(film, "https://www.cinezo.st/movie/617126"))
+        val own = Title("Inception", "abc", jelly.sourceId, type = "Movie")
+        store.playedWith(own, "abc", stream, emptyList()); delay(200)
+        assertNull(store.lastLink(own, "abc"))
+        // Taken away: a website's says so, a media server's as before.
+        val gone = Title("火场追凶", "https://kubb.tv/play/8Fzrob8Uqr3", "$SERVER_PLUGIN/kubb")
+        assertEquals("kubb is no longer one of your websites. Add it again in Extensions, Websites", assertFailsWith<EngineError> { store.streams(gone, "https://kubb.tv/play/8Fzrob8Uqr3?id=b") }.message)
+        val goneServer = Title("Film", "123", "$SERVER_PLUGIN/NAS")
+        assertEquals("NAS is one of your media servers. Add it on this device in Settings, Media servers", assertFailsWith<EngineError> { store.streams(goneServer, "123") }.message)
+    }
+
     @Test fun chain() = runBlocking<Unit> {
         val store = Store(platform(), scope); store.start().join()
         val film = Title("Some Film", "u", "Nowhere/Nowhere", type = "Movie", year = 2020)

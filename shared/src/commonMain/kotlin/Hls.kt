@@ -46,6 +46,34 @@ internal fun fit(all: List<Variant>, most: Int): Variant? {
     // A tall picture's size is told by its height, too; a little over is the same size cut otherwise.
     return all.filter { it.height in 1..most + most / 12 }.maxWithOrNull(compareBy({ it.height }, { it.bits })) ?: all.filter { it.height > 0 }.minByOrNull { it.height }
 }
+/**
+ * An HLS list of MP4 pieces (one EXT-X-MAP, a recording: its end said, nothing locked, no byte ranges, no breaks) as mpv's own
+ * list of pieces (EDL, mp4_dash): mpv finds the piece a moment is in by their lengths and reads on from it. FFmpeg 6.0's HLS (Mac's
+ * and Windows' mpv) never came out of a seek in cinezo.st's: from a moment on, or sought, it read on for ever without a picture.
+ * Null where it isn't such a list.
+ */
+internal fun mp4Pieces(text: String, resolve: (String) -> String?): String? {
+    if (!text.trimStart().startsWith("#EXTM3U") || "#EXT-X-STREAM-INF" in text) return null
+    if ("#EXT-X-ENDLIST" !in text && "PLAYLIST-TYPE:VOD" !in text) return null
+    if ("#EXT-X-BYTERANGE" in text || "#EXT-X-DISCONTINUITY" in text.replace("#EXT-X-DISCONTINUITY-SEQUENCE", "")) return null
+    fun e(v: String) = "%${v.encodeToByteArray().size}%$v"
+    val out = StringBuilder("# mpv EDL v0\n"); var maps = 0; var length: String? = null; var pieces = 0
+    for (raw in text.lines()) {
+        val l = raw.trim()
+        when {
+            l.isEmpty() -> {}
+            l.startsWith("#EXT-X-KEY") -> if (attributes(l)["METHOD"] != "NONE") return null
+            l.startsWith("#EXT-X-MAP") -> {
+                val a = attributes(l); if (a["BYTERANGE"] != null || ++maps > 1) return null
+                out.append("!mp4_dash,init=").append(e(resolve(a["URI"] ?: return null) ?: return null)).append('\n')
+            }
+            l.startsWith("#EXTINF") -> length = l.substringAfter(':').substringBefore(',').trim().takeIf { it.toDoubleOrNull()?.let { d -> d > 0 } == true }
+            l.startsWith("#") -> {}
+            else -> { if (maps == 0) return null; out.append(e(resolve(l) ?: return null)).append(",length=").append(length ?: return null).append('\n'); length = null; pieces++ }
+        }
+    }
+    return out.toString().takeIf { maps == 1 && pieces > 0 }
+}
 internal class HlsPiece(val url: String, val from: Long, val length: Long, val name: String)
 /** A list of pieces made to be read from a folder: its text with [prefix]ed names in place of addresses, and what to fetch. */
 internal class HlsPieces(val text: String, val all: List<HlsPiece>, val seconds: Double)

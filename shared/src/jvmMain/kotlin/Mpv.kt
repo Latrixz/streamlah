@@ -57,7 +57,14 @@ private class Params(vararg pairs: Pair<Int, Pointer?>) {
 }
 
 internal class JvmMpv private constructor(private val lib: LibMpv, private val h: Pointer) : MpvCore {
-    companion object { fun make(): MpvCore? = LibMpv.it?.let { l -> l.mpv_create()?.let { JvmMpv(l, it) } } }
+    companion object {
+        /**
+         * Windows' sound in two channels, as a Mac's is: a laptop that says it has 5.1 (its driver set to it, or Spatial sound) was given
+         * a film's 5.1 whole, and earbuds then heard only its sides, the voices of its centre lost (very quiet, even at the laptop's most).
+         */
+        private val twoChannels = System.getProperty("os.name").startsWith("Windows")
+        fun make(): MpvCore? = LibMpv.it?.let { l -> l.mpv_create()?.let { h -> JvmMpv(l, h).also { if (twoChannels) it.option("audio-channels", "stereo") } } }
+    }
     /**
      * Each call into mpv holds this to read, its end to write: a command still on its way from another thread (a seek, a
      * property read for the stats or the subtitles, the next stream's loadfile) as a stream is let go isn't made on a player
@@ -232,6 +239,7 @@ internal class JvmHost(http: OkHttpClient, private val cache: File) : MpvHost {
     private val client = http.newBuilder().callTimeout(20, java.util.concurrent.TimeUnit.SECONDS).build()
     override val agent get() = AGENT
     override val log: String? get() = System.getenv("MPVLOG")
+    override val surroundChoice get() = true
     // How an ASS file's lines are styled may be tried another way (MpvTest's ASSMODE): computers only, as the iPhone has no System.
     override val options get() = System.getProperty("streamlah.assOverride")?.let { mapOf("sub-ass-override" to it) }.orEmpty()
     override fun now() = System.currentTimeMillis()

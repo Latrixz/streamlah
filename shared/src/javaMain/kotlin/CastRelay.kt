@@ -15,7 +15,7 @@ import java.util.concurrent.ConcurrentHashMap
 /**
  * A video and its subtitles, given to a TV on this Wi-Fi from this device: what a TV can't ask for itself (a site's headers, this device's
  * torrent server or files) it is passed through here, with the leave a TV's player wants (CORS). Each address has a secret word;
- * an HLS list's own addresses are made this relay's too. It listens while something is cast, on this network's address.
+ * an HLS list's own addresses are made this relay's too, and a DASH list's pieces come through it by a BaseURL of its own. It listens while something is cast, on this network's address.
  * [local]: for another app on this device instead (a player handed a download, a file Android won't let it be given), on 127.0.0.1 alone.
  */
 class CastRelay(private val local: Boolean = false, private val client: (String) -> OkHttpClient) {
@@ -52,6 +52,12 @@ class CastRelay(private val local: Boolean = false, private val client: (String)
         return "http://$host:${port()}/$word/v/${keep(Item(url, headers))}" + (name?.let { ".$it" } ?: "")
     }
 
+    /** [dir] (an address ending in /), at an address under which each of its files is asked for with [headers]: a DASH list's pieces. */
+    private fun under(dir: String, headers: Map<String, String>): String? {
+        val host = here() ?: return null
+        return "http://$host:${port()}/$word/b/${keep(Item(dir, headers))}/"
+    }
+
     /** A subtitle as WebVTT, at an address the TV reaches. */
     fun subtitle(url: String, headers: Map<String, String>): String? {
         val host = here() ?: return null
@@ -72,7 +78,9 @@ class CastRelay(private val local: Boolean = false, private val client: (String)
             out.write(("HTTP/1.1 $code\r\n" + all.joinToString("") { "$it\r\n" } + "\r\n").toByteArray()); if (body != null && method != "HEAD") out.write(body); out.flush()
         }
         if (method == "OPTIONS") return answer("204 No Content", listOf("Access-Control-Allow-Methods: GET, HEAD, OPTIONS"), ByteArray(0))
-        val item = if (bits.getOrNull(0) == word) items[bits.getOrNull(2)?.substringBefore('.')] else null
+        val found = if (bits.getOrNull(0) == word) items[bits.getOrNull(2)?.substringBefore('.')] else null
+        // A file under a DASH list's folder: its own path (and query) after the folder's word.
+        val item = if (found != null && bits.getOrNull(1) == "b") Item(found.url + target.substringAfter("/$word/b/${bits[2]}/"), found.headers) else found
         if (item == null || (method != "GET" && method != "HEAD")) return answer("404 Not Found", emptyList(), ByteArray(0))
         try {
             if (item.text) {
@@ -89,6 +97,10 @@ class CastRelay(private val local: Boolean = false, private val client: (String)
                     val text = r.body.string()
                     if (text.trimStart().startsWith("#EXTM3U")) return answer("${r.code} ${r.message.ifEmpty { "OK" }}", listOf("Content-Type: application/vnd.apple.mpegurl"), hls(text, r.request.url.toString(), item.headers).toByteArray())
                     return answer("${r.code} OK", listOf("Content-Type: ${type.ifEmpty { "application/octet-stream" }}"), text.toByteArray())
+                }
+                if (r.isSuccessful && (type.contains("dash+xml", true) || r.request.url.encodedPath.endsWith(".mpd"))) {
+                    val text = r.body.string()
+                    return answer("${r.code} ${r.message.ifEmpty { "OK" }}", listOf("Content-Type: application/dash+xml"), dash(text, r.request.url.toString(), item.headers).toByteArray())
                 }
                 val head = listOfNotNull(
                     "Content-Type: ${videoType(type, item.url)}",
@@ -119,6 +131,34 @@ class CastRelay(private val local: Boolean = false, private val client: (String)
                 else -> mine(t)
             }
         }
+    }
+
+    /**
+     * A DASH list whose pieces come through this relay too: each BaseURL with an address of its own made this relay's, and the
+     * list's own folder given as the first, as its pieces' addresses are mostly beside it (SkTech's live DASH, Android's mpv: it can't
+     * ask a site itself). A list that names no BaseURL at its top gets one; its relative ones go on from it.
+     */
+    internal fun dash(text: String, base: String, headers: Map<String, String>): String {
+        val from = base.toHttpUrlOrNull() ?: return text
+        fun dir(u: String) = u.substringBefore('?').substringBeforeLast('/') + "/"
+        // An address as the relay's: its folder kept, its file (and query) after it, as a file there is asked for.
+        fun mine(u: String) = under(dir(u), headers)?.let { (it + u.removePrefix(dir(u))).replace("&", "&amp;") }
+        val made = Regex("<BaseURL([^>]*)>\\s*(https?://[^<\\s]+)\\s*</BaseURL>").replace(text) { m ->
+            val u = m.groupValues[2].replace("&amp;", "&")
+            "<BaseURL${m.groupValues[1]}>${mine(u) ?: return@replace m.value}</BaseURL>"
+        }
+        val open = Regex("<MPD\\b[^>]*>").find(made) ?: return made
+        // A BaseURL right under the MPD (before its first Period) is its own: none there, the list's folder is.
+        val head = made.substring(open.range.last + 1, Regex("<Period\\b").find(made, open.range.last)?.range?.first ?: made.length)
+        // Its own, written relative to the list: from the list's address, as the relay's address isn't where it is.
+        Regex("<BaseURL([^>]*)>\\s*([^<\\s]+)\\s*</BaseURL>").find(head)?.let { m ->
+            if (m.groupValues[2].startsWith("http")) return made
+            val u = from.resolve(m.groupValues[2].replace("&amp;", "&"))?.toString() ?: return made
+            val at = open.range.last + 1 + m.range.first
+            return made.substring(0, at) + "<BaseURL${m.groupValues[1]}>${mine(u) ?: return made}</BaseURL>" + made.substring(at + m.value.length)
+        }
+        val folder = under(dir(from.toString()), headers) ?: return made
+        return made.substring(0, open.range.last + 1) + "<BaseURL>$folder</BaseURL>" + made.substring(open.range.last + 1)
     }
 
     private fun file(f: File, range: String?, method: String, out: OutputStream, answer: (String, List<String>, ByteArray?) -> Unit) {

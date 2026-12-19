@@ -239,11 +239,11 @@ code{display:block;font-size:26px;letter-spacing:2px;margin:18px 0;color:#fff}bu
 // StreamLah to send them a request; where it isn't installed, the code shows, to type in Profile, Friends, Add a friend.
 function friendPage() {
   const html = `<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>StreamLah · Add a friend</title>
+<title>Streamlah · Add a friend</title>
 <style>body{font-family:system-ui;background:#0b0b0f;color:#eee;display:flex;min-height:90vh;align-items:center;justify-content:center;text-align:center}
 code{display:block;font-size:34px;letter-spacing:4px;margin:18px 0;color:#fff}a{display:inline-block;font-size:18px;padding:12px 22px;border-radius:24px;background:#c8f24a;color:#111;text-decoration:none;font-weight:600}</style>
-<div><h2>Add a friend on StreamLah</h2><code id="c">-</code><a id="o" href="#">Open StreamLah</a>
-<p>Or in StreamLah: your profile › Friends › Add friend › Invite code. It works for ten minutes.</p></div>
+<div><h2>Add a friend on Streamlah</h2><code id="c">-</code><a id="o" href="#">Open Streamlah</a>
+<p>Or in Streamlah: your profile › Friends › Add friend › Invite code. It works for ten minutes.</p></div>
 <script>const d=(location.hash.slice(1).match(/\\d/g)||[]).join('').slice(0,6);c.textContent=d?d.slice(0,3)+' '+d.slice(3):'-';o.href='streamlah://friend?code='+d</script>`;
   return new Response(html, { headers: { 'content-type': 'text/html; charset=utf-8' } });
 }
@@ -289,7 +289,7 @@ export default {
   },
 
   async fetch(request, env) {
-    if (notApp(request)) return json({ error: 'app', message: 'This sync is StreamLah\'s.' }, 403);
+    if (notApp(request)) return json({ error: 'app', message: 'This sync is Streamlah\'s.' }, 403);
     try {
       return await handle(request, env);
     } catch (e) {

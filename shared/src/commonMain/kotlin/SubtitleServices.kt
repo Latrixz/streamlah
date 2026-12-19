@@ -11,7 +11,8 @@ import kotlinx.serialization.json.*
     /** A person's own AI, translating in Google's place where they chose it ([Prefs.translator]): its address (OpenAI's way of asking: Ollama, LM Studio, DeepSeek, OpenRouter…), model and key (none for one on their own computer). */
     val aiAddress: String = "", val aiModel: String = "", val aiKey: String = "")
 
-class Answer(val code: Int, val bytes: ByteArray) { val ok get() = code in 200..299; val text get() = bytes.decodeToString() }
+/** A server's answer: [wait] is what it said of asking again (Retry-After), where it said; [at] the address it came from at last, where it led elsewhere. */
+class Answer(val code: Int, val bytes: ByteArray, val wait: String? = null, val at: String? = null) { val ok get() = code in 200..299; val text get() = bytes.decodeToString() }
 
 private val lax = Json { ignoreUnknownKeys = true }
 private fun JsonElement?.obj() = this as? JsonObject

@@ -27,5 +27,5 @@ T=$(mktemp -d); "$JAVA_HOME/bin/jmod" extract --dir "$T" "$WINJDK/jmods/jdk.jpac
   echo "java-options=-Xmx700m"
   echo "java-options=-Dfile.encoding=UTF-8"
 } > "$APP/app/StreamLah.cfg"
-rm -rf "$T"; (cd $OUT && rm -f StreamLah-windows-x64.zip && zip -qr StreamLah-windows-x64.zip StreamLah)
+rm -rf "$T"; (cd $OUT && rm -f StreamLah-windows-x64.zip && zip -qr StreamLah-windows-x64.zip Streamlah)
 ls -la $OUT/StreamLah-windows-x64.zip

@@ -62,6 +62,7 @@ fun resume(p: Progress): Screen = if (p.title.type == NovelParts.KIND) Screen.No
     /** A field above [actions] that narrows them to those whose names have what is typed: its hint. */ val find: String? = null,
     /** The stream each of [actions] is, where they are streams: a long list of them is narrowed by what they are (see [StreamBar]). Null for a row that isn't one. */ val stream: ((Int) -> Stream?)? = null,
     /** What shows at the end of each of [actions], read as it comes (from state): how large it is to download. A stream's is its size where its name doesn't say one, as [sizeText] writes it. */ val aside: ((Int) -> String?)? = null,
+    /** The colour of each of [actions]' [aside], where it has one of its own (a season's score). */ val asideHue: ((Int) -> Color?)? = null,
     /** What streams are chosen for: its picture and name above them, and [aboutNote] (its year, the episode) beneath. */ val about: Title? = null, val aboutNote: String? = null,
     /** Each of [actions]' picture in its colour, and the group it is in (a gap between groups): a source's choices, held. Null: plain rows. */ val marks: ((Int) -> SheetMark?)? = null,
     /** Where one stopped in it: its wide picture with how far, the title and [note] under it, in the title's place (Keep watching, held). */ val watched: Progress? = null,
@@ -93,7 +94,11 @@ sealed interface Screen {
     /** Import from Mihon's page ([Store.mihon]). */
     data object FromMihon : Screen
     class TakePack(val code: String) : Screen { var pack by mutableStateOf<Pack?>(null); var chosen by mutableStateOf<Set<String>?>(null); var failed by mutableStateOf<String?>(null); var done by mutableStateOf<String?>(null) }
-    class InList(val url: String) : Screen
+    /** What was chosen and searched on it, and where it was, kept while an extension's settings are over it. */
+    class InList(val url: String) : Screen {
+        val typed = androidx.compose.foundation.text.input.TextFieldState(); val scrolled = androidx.compose.foundation.lazy.LazyListState()
+        var language by mutableStateOf<String?>(null); var mine by mutableStateOf(false); var nsfwOnly by mutableStateOf(false); var pressed by mutableStateOf<String?>(null)
+    }
     class InNuvio(val url: String) : Screen
     class InScraper(val url: String, val id: String) : Screen
     /** The rows of a Stremio add-on, or of a group of them ([ADDON_GROUP]), by [Source.addon]: their order, and which show. */
@@ -153,7 +158,9 @@ sealed interface Screen {
         }
     }
     class LiveCountries : Screen { val query = androidx.compose.foundation.text.input.TextFieldState() }
-    class LiveChannels : Screen { var feed by mutableStateOf<String?>(null); var group by mutableStateOf<String?>(null); /** One of the person's own groups, by id. */ var own by mutableStateOf<String?>(null); val query = androidx.compose.foundation.text.input.TextFieldState() }
+    /** A channel's guide chosen by hand, among the guides' channels. */
+    class LiveGuidePick(val channel: Channel) : Screen { val query = androidx.compose.foundation.text.input.TextFieldState() }
+    class LiveChannels : Screen { /** The programme guide shown rather than the tiles. */ var guide by mutableStateOf(false); var feed by mutableStateOf<String?>(null); var group by mutableStateOf<String?>(null); /** One of the person's own groups, by id. */ var own by mutableStateOf<String?>(null); val query = androidx.compose.foundation.text.input.TextFieldState() }
     class EditProfile(val id: String?) : Screen
     /** One of the person's own themes, made or changed; a new one where [id] is none of theirs (OwnThemes.kt). */
     class MakeTheme(val id: String?) : Screen
@@ -220,6 +227,8 @@ fun Prefs.tabs(mobile: Boolean) = Tab.entries.filter { it != Tab.Downloads && (i
 
 class Nav {
     var tab by mutableStateOf(Tab.Home)
+    /** Its start (the tab the profile starts on) given: not again when the window is made again. */
+    var started = false
     /** Swipe's first title being found ([startSwipe]): its button waits. */
     var swipeStarting by mutableStateOf(false)
     /** The categories, open over the page to choose from ([MediaSwitcher]). */
@@ -290,6 +299,8 @@ class Nav {
     /** A channel being put in the person's groups, or taken out. */
     var groupFor by mutableStateOf<Channel?>(null)
     var naming by mutableStateOf<Naming?>(null)
+    /** The one Add box, open ([AddPanel]). */
+    var adding by mutableStateOf<Adding?>(null)
     /** A bookmark whose note is being written ([NotePanel]): its key. */
     var noting by mutableStateOf<String?>(null)
     /** A collection being added to from the Library's planner ([AddToPanel]): its id. */
@@ -375,6 +386,8 @@ class Nav {
     /** The player [s] closed, whole or small. */
     fun closePlayer(s: Screen.Play) { if (mini === s) mini = null else leave(s) }
     fun pop() { stack.removeLastOrNull() }
+    /** [old] where it is, [new] in its place (a title's page found to be a list of them): Back goes where it would have. */
+    fun replace(old: Screen, new: Screen) { val i = stack.indexOfLast { it === old }; if (i >= 0) stack[i] = new }
     /**
      * [s] goes, where it is the top: a page whose list or extension is gone leaves, once. One still drawn as it fades out
      * (popped already by what removed it) takes nothing else with it.
@@ -387,10 +400,10 @@ internal var shownNav: Nav? = null
 
 @Composable
 fun App(store: Store) {
-    // Another profile starts afresh.
-    val nav = remember(store.saved.profile) { Nav().also { it.listen = store.books::listen } }
+    // Another profile starts afresh; a window made again (Android, while the app was put away) comes back where it was.
+    val nav = remember(store.saved.profile) { store.keptNav?.takeIf { it.first == store.saved.profile }?.second ?: Nav().also { it.listen = store.books::listen; store.keptNav = store.saved.profile to it } }
     SideEffect { shownNav = nav; NavHolder.nav = nav }
-    if (store.ready) remember(nav) { nav.tab = store.prefs.start.takeIf { it in store.prefs.tabs(store.platform.mobile) } ?: Tab.Home; if (store.prefs.start == Tab.Music) { if (store.prefs.musicTab) nav.tab = Tab.Music else store.useMedia(Media.Music) }
+    if (store.ready) remember(nav) { if (nav.started) return@remember; nav.started = true; nav.tab = store.prefs.start.takeIf { it in store.prefs.tabs(store.platform.mobile) } ?: Tab.Home; if (store.prefs.start == Tab.Music) { if (store.prefs.musicTab) nav.tab = Tab.Music else store.useMedia(Media.Music) }
         // Switched to from a page that is the profile's own (its page): the new one's page, not the start.
         store.afterTurn?.let { nav.push(it); store.afterTurn = null } }
     if (store.ready) LaunchedEffect(store.language) { Lang.use(store.language) }
@@ -402,6 +415,9 @@ fun App(store: Store) {
     }
     // From the 26th the look from before comes back ([endChristmasLook]); the date looked at now and then, so it happens by itself.
     LaunchedEffect(store.ready) { if (store.ready) while (true) { if (!snowSeason(store.platform.today())) store.endChristmasLook(); delay(600_000) } }
+    // The icon chosen (from this device or another, by sync), or at Christmas the Reindeer; looked at again now and then for the 26th.
+    val icon = store.prefs.appIcon
+    LaunchedEffect(store.ready, icon) { if (store.ready) while (true) { store.platform.showIcon(store.shownIcon()); delay(600_000) } }
     // A private space shut, however it was (the lock, its keys, the app left, a profile changed): Home forgets the titles of it it
     // was on (Spotlight's top and the banner kept the one last opened or watched, as the owner found after a video in it).
     val spaceOpen = store.space != null
@@ -442,7 +458,7 @@ fun App(store: Store) {
     val look = nav.draft ?: nav.peek?.let { (r, a) -> store.prefs.copy(room = r, accent = a) } ?: store.prefs
     // Light by day, dark at night: the hour looked at each minute while that is chosen.
     val day by produceState(store.platform.hour in 7..18, store.prefs.timed) { while (store.prefs.timed) { value = store.platform.hour in 7..18; delay(60_000) } }
-    remember(look.room, look.accent, look.timed, look.contrast, look.solid, look.glassy, look.theme, day, dark, night, store.prefs.hideBar) { Ink.use(look, dark, night, if (look.timed) day else !dark); store.platform.bars(Ink.light, store.prefs.hideBar) }
+    remember(look.room, look.accent, look.timed, look.contrast, look.solid, look.glassy, look.theme, look.mediaColours, look.mediaTints, look.mediaNow, day, dark, night, store.prefs.hideBar) { Ink.use(look, dark, night, if (look.timed) day else !dark); store.platform.bars(Ink.light, store.prefs.hideBar) }
     // The player gone, whole or small: the bars' look given again once it has let go of the window (on Android its leaving made their icons dark).
     val playerOn = night || nav.mini != null
     LaunchedEffect(playerOn) { if (!playerOn) store.platform.bars(Ink.light, store.prefs.hideBar) }
@@ -473,7 +489,7 @@ fun App(store: Store) {
             CompositionLocalProvider(LocalWide provides wide, androidx.compose.ui.platform.LocalLayoutDirection provides across) {
                 val top = nav.stack.lastOrNull()
                 // A remote's Back is pressed often, and once too many: not out of the app by accident.
-                store.platform.BackHandler(store.platform.isTv && store.entered && top == null && nav.tab == Tab.Home) { nav.sheet = Sheet(tr("Leave StreamLah?"), null, listOf(tr("Stay") to {}, tr("Leave") to { store.platform.leave() })) }
+                store.platform.BackHandler(store.platform.isTv && store.entered && top == null && nav.tab == Tab.Home) { nav.sheet = Sheet(tr("Leave Streamlah?"), null, listOf(tr("Stay") to {}, tr("Leave") to { store.platform.leave() })) }
                 store.platform.BackHandler(store.entered && nav.mediaOpen) { nav.mediaOpen = false }
                 store.platform.BackHandler(store.entered && (top != null || nav.tab != Tab.Home)) { if (nav.stack.isNotEmpty()) nav.pop() else nav.tab = Tab.Home }
                 val kept = key(nav) { rememberSaveableStateHolder() }
@@ -530,6 +546,7 @@ fun App(store: Store) {
                     is Screen.LiveChannels -> kept.SaveableStateProvider("live") { LiveScreen(top, nav) }
                     is Screen.ExploreFind -> kept.SaveableStateProvider("explore find:${top.what}") { ExploreFindScreen(top, nav) }
                     is Screen.LiveCountries -> kept.SaveableStateProvider("live countries") { LiveCountriesScreen(top, nav) }
+                    is Screen.LiveGuidePick -> kept.SaveableStateProvider("live guide pick") { LiveGuidePickScreen(top, nav) }
                     is Screen.EditProfile -> EditProfile(top.id, nav)
                     null -> Tabs(nav, wide, kept)
                 } }
@@ -564,6 +581,8 @@ fun App(store: Store) {
             store.offered?.takeIf { store.entered }?.let { link -> LaunchedEffect(link) {
                 // A shared set of extensions: its own page is where what to take is chosen.
                 if (link.gives == Gives.Pack) { store.offered = null; if ((nav.stack.lastOrNull() as? Screen.TakePack)?.code != link.address) nav.push(Screen.TakePack(link.address)); return@LaunchedEffect }
+                // A list, an add-on or a Nuvio list: the Add box's card says what it is, those it names ticked.
+                if (link.gives == Gives.List || link.gives == Gives.Addon || link.gives == Gives.Nuvio) { store.offered = null; nav.adding = Adding(given = link); return@LaunchedEffect }
                 nav.sheet = Sheet(link.question, link.address, listOf(tr("Not now") to { store.offered = null }, link.yes to {
                     store.accept(link)
                     if (link.gives == Gives.Party) { nav.partyPlay = null; nav.party = PartyView.Room }
@@ -581,6 +600,13 @@ fun App(store: Store) {
                 if (nav.mini != null) { nav.mini = null; delay(300) }
                 nav.push(play)
             } }
+            // A notification of something new, tapped: its title's page. Notifications set up as the person has them.
+            store.openKey?.takeIf { store.entered }?.let { key -> LaunchedEffect(key) {
+                store.openKey = null
+                val t = store.followed(key) ?: return@LaunchedEffect
+                if ((nav.stack.lastOrNull() as? Screen.DetailsOf)?.title?.key != key) nav.push(Screen.DetailsOf(t))
+            } }
+            LaunchedEffect(store.entered, store.prefs.notifyNew) { if (store.entered) store.notifySetUp() }
             // Collections that fill themselves take in what is saved of theirs: as the app opens, and as titles are saved.
             LaunchedEffect(store.entered, store.saved.library.size, store.saved.collections.count { it.fill != null }, store.trackers.lists.all) { if (store.entered) { delay(3000); store.fillSoon() } }
             // A newer StreamLah: offered once, a while after it opens.
@@ -626,6 +652,7 @@ fun App(store: Store) {
             Slides(nav.noting) { k, slide -> key(k) { NotePanel(k, nav, slide) } }
             Slides(nav.addingTo) { id, slide -> key(id) { AddToPanel(id, nav, slide) } }
             Slides(nav.goalFor) { id, slide -> key(id) { GoalPanel(id, nav, slide) } }
+            Slides(nav.adding) { a, slide -> key(a) { AddPanel(a, nav, slide) } }
             Slides(nav.profileMenu) { _, slide -> ProfileMenu(nav, slide) }
             if (nav.developer) DeveloperPanel(nav)
             // A party plays here what the room does.
@@ -651,11 +678,13 @@ fun App(store: Store) {
                 if (PartyClient.exists(store.platform, m.code) == false) { store.party.forget(); return@LaunchedEffect }
                 if (!store.party.active) nav.sheet = Sheet(tr("Back to the watch party?"), tr("You were in {1}.", prettyParty(m.code)), listOf(tr("Rejoin") to { store.party.enter(m.code, store.profile.name, store.profile.avatar, m.hostKey, m.secret) }, tr("Leave it") to { store.party.forget() }))
             }
-            if (store.entered && nav.stack.lastOrNull() !is Screen.Play && nav.party == null) lobby(store.party)?.let { words -> // Not a place for a remote to go: the rail has the way in.
-                Row((if (wide) Modifier.align(Alignment.TopEnd).clearOfTop().padding(top = 20.dp, start = 20.dp, end = 24.dp) else Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(start = 20.dp, end = 20.dp, bottom = 84.dp)).widthIn(max = 420.dp).pointerInput(Unit) { detectTapGestures { nav.partyPlay = null; nav.party = PartyView.Room } }.background(Color(0xF2101319), RoundedCornerShape(24.dp)).padding(horizontal = 20.dp, vertical = 12.dp), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) { Icon(Icons.people, 18.dp, Color(0xFFC7F24A)); Txt(words, LocalType.current.label.copy(color = Color(0xFFF5F1E8)), maxLines = 2) } }
+            // Swiped away, it stays away for this party: the rail and Friends still go to it.
+            var lobbyAway by remember { mutableStateOf<String?>(null) }
+            if (store.entered && nav.stack.lastOrNull() !is Screen.Play && nav.party == null && lobbyAway != store.party.code) lobby(store.party)?.let { words -> // Not a place for a remote to go: the rail has the way in.
+                Row((if (wide) Modifier.align(Alignment.TopEnd).clearOfTop().padding(top = 20.dp, start = 20.dp, end = 24.dp) else Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(start = 20.dp, end = 20.dp, bottom = 84.dp)).widthIn(max = 420.dp).swipeAway(store.party.code, up = wide) { lobbyAway = store.party.code }.pointerInput(Unit) { detectTapGestures { nav.partyPlay = null; nav.party = PartyView.Room } }.background(Color(0xF2101319), RoundedCornerShape(24.dp)).padding(horizontal = 20.dp, vertical = 12.dp), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) { Icon(Icons.people, 18.dp, Color(0xFFC7F24A)); Txt(words, LocalType.current.label.copy(color = Color(0xFFF5F1E8)), maxLines = 2) } }
             // A friend's ask into their watch party: over the tabs on a phone, top right elsewhere; not over a video or the party's panel.
             // Friends asking to be let into the party: over a video too. Above the party's own bar where it shows.
-            if (store.entered && nav.party == null) { val playing = nav.stack.lastOrNull() is Screen.Play; val bar = !playing && lobby(store.party) != null
+            if (store.entered && nav.party == null) { val playing = nav.stack.lastOrNull() is Screen.Play; val bar = !playing && lobby(store.party) != null && lobbyAway != store.party.code
                 InviteCards(if (wide) Modifier.align(Alignment.TopEnd).clearOfTop().padding(top = if (bar) 84.dp else 20.dp, start = 20.dp, end = 24.dp) else Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(start = 14.dp, end = 14.dp, bottom = 84.dp + (if (store.notice != null) 60.dp else 0.dp) + (if (bar) 64.dp else 0.dp)), playing) }
             Slides(nav.party) { v, slide -> PartyDrawer(nav, v, slide) }
             // Over the party's panel too: a question asked from it (Kick …?) is answered there, not hidden under it.
@@ -663,6 +692,8 @@ fun App(store: Store) {
             Slides(nav.filters) { f, slide -> key(f) { FiltersPanel(f, nav, slide) } }
             // The app's own update as it comes down: its panel, or put away, the pill (not over a video).
             Slides(store.selfUpdate.takeIf { it.open && it.coming != null }) { _, slide -> UpdatePanel(store, slide) }
+            // An iPhone's: how to put it in place with the app StreamLah was installed with.
+            Slides(store.selfUpdate.sideloading) { r, slide -> SideloadPanel(store, r, slide) }
             // On the tabs' pages, a card at the top offers it and says how far it is; on any other page (not a video), the pill.
             if (store.entered && nav.stack.isEmpty()) UpdateBanner(store, nav, Modifier.align(Alignment.TopCenter).statusBarsPadding().padding(horizontal = 12.dp, vertical = if (wide) 16.dp else 8.dp))
             else if (store.entered && nav.stack.lastOrNull() !is Screen.Play) UpdatePill(store, if (wide) Modifier.align(Alignment.BottomEnd).navigationBarsPadding().padding(end = 24.dp, bottom = 24.dp)
@@ -1106,24 +1137,33 @@ private fun Notice(store: Store, modifier: Modifier) {
     }
 }
 
-/** What was just watched waits in another category: says which, and goes there. Over the bar, a while; it takes no focus. */
+/**
+ * What was just watched waits in another category: a slim pill over the bar says which (its icon, "Continues in Anime"), and a tap
+ * goes there. It slides up from below, and after a while slides back down; swiped down or sideways, it goes at once. It takes no
+ * focus. Nothing of a poster, a big button or a close: the card those made looked like an ad (a tester), its words cut off by a long name.
+ */
 @Composable
 internal fun Elsewhere(store: Store, nav: Nav, modifier: Modifier) {
-    val (p, m) = store.elsewhere ?: return
-    val type = LocalType.current
-    LaunchedEffect(p.title.key) { delay(9000); store.elsewhere = null }
-    val from = store.source(p.title.source)?.name
-    Row(modifier.padding(start = 16.dp, end = 16.dp, bottom = 96.dp).widthIn(max = 460.dp).fillMaxWidth().background(Color(0xF71E2027), RoundedCornerShape(20.dp)).border(1.dp, Color.White.copy(alpha = .16f), RoundedCornerShape(20.dp)).padding(10.dp),
-        Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
-        Poster(p.title, 40.dp, 56.dp, radius = 8.dp)
-        Column(Modifier.weight(1f)) {
-            Txt(tr("{1} continues in {2}", p.title.name, m.label), type.label.copy(color = Color(0xFFF5F1E8)), maxLines = 3)
-            listOfNotNull(place(p.season, p.number), from?.let { tr("From {1}", it) }).takeIf { it.isNotEmpty() }?.let { Txt(it.joinToString("  ·  "), type.small.copy(color = Color(0xFFA4A59F)), maxLines = 1) }
+    val now = store.elsewhere
+    // What it said is kept as it slides away.
+    var shown by remember { mutableStateOf(now) }
+    if (now != null) shown = now
+    LaunchedEffect(now?.first?.title?.key) { if (now != null) { delay(7000); if (store.elsewhere === now) store.elsewhere = null } }
+    val moves = !store.light; val ease = androidx.compose.animation.core.FastOutSlowInEasing
+    androidx.compose.animation.AnimatedVisibility(now != null, modifier,
+        enter = if (moves) androidx.compose.animation.slideInVertically(androidx.compose.animation.core.tween(320, easing = ease)) { it } + androidx.compose.animation.fadeIn(androidx.compose.animation.core.tween(220)) else androidx.compose.animation.EnterTransition.None,
+        exit = if (moves) androidx.compose.animation.slideOutVertically(androidx.compose.animation.core.tween(300, easing = ease)) { it } + androidx.compose.animation.fadeOut(androidx.compose.animation.core.tween(260)) else androidx.compose.animation.ExitTransition.None) {
+        val (p, m) = shown ?: return@AnimatedVisibility
+        // Its room below is part of it, so sliding down takes it out of sight.
+        Box(Modifier.padding(start = 16.dp, end = 16.dp, bottom = 96.dp)) {
+            Row(Modifier.widthIn(max = 420.dp).swipeAway(p.title.key) { if (store.elsewhere?.first?.title?.key == p.title.key) store.elsewhere = null }
+                .pressable(22.dp) { nav.goTo(store, m, p.title) }.background(Ink.ivory, RoundedCornerShape(22.dp)).padding(horizontal = 18.dp, vertical = 12.dp),
+                Arrangement.spacedBy(10.dp), Alignment.CenterVertically) {
+                Icon(m.icon, 18.dp, Ink.base)
+                Txt(tr("Continues in {1}", m.label), LocalType.current.label.copy(color = Ink.base), Modifier.weight(1f, fill = false), maxLines = 2)
+                Icon(Icons.forward, 14.dp, Ink.base.copy(alpha = .6f))
+            }
         }
-        Box(Modifier.pressable(18.dp) { nav.goTo(store, m, p.title) }.background(m.color, RoundedCornerShape(18.dp)).padding(horizontal = 14.dp, vertical = 9.dp)) {
-            Txt(tr("Go there"), type.label.copy(color = Color.White), maxLines = 1)
-        }
-        Box(Modifier.pressable(16.dp) { store.elsewhere = null }.size(32.dp), Alignment.Center) { Icon(Icons.close, 16.dp, Color(0xFFA4A59F)) }
     }
 }
 
@@ -1133,7 +1173,7 @@ internal fun Finished(store: Store, modifier: Modifier) {
     val f = store.finishedNote ?: return
     val type = LocalType.current
     LaunchedEffect(f) { delay(9000); if (store.finishedNote === f) store.finishedNote = null }
-    Row(modifier.padding(start = 16.dp, end = 16.dp, bottom = 96.dp).widthIn(max = 460.dp).fillMaxWidth().background(Color(0xF71E2027), RoundedCornerShape(20.dp)).border(1.dp, Color.White.copy(alpha = .16f), RoundedCornerShape(20.dp)).padding(10.dp),
+    Row(modifier.padding(start = 16.dp, end = 16.dp, bottom = 96.dp).widthIn(max = 460.dp).fillMaxWidth().swipeAway(f) { if (store.finishedNote === f) store.finishedNote = null }.background(Color(0xF71E2027), RoundedCornerShape(20.dp)).border(1.dp, Color.White.copy(alpha = .16f), RoundedCornerShape(20.dp)).padding(10.dp),
         Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
         Box(Modifier.size(34.dp).background(Ink.pandan, androidx.compose.foundation.shape.CircleShape), Alignment.Center) { Icon(Icons.check, 17.dp, Ink.on) }
         Column(Modifier.weight(1f)) {

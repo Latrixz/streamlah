@@ -93,7 +93,7 @@ async function fetchText(url, init, encoding) {
     return await res.text();
   } catch (e) { return ''; } finally { extra = null; }
 }
-async function fetchProto() { throw new Error('This source asks in a way StreamLah does not speak (protobuf)'); }
+async function fetchProto() { throw new Error('This source asks in a way Streamlah does not speak (protobuf)'); }
 async function fetchViaWebview() { return { ok: false, html: '' }; }
 
 // ---------------------------------------------------------------- storage, kept by the app between calls

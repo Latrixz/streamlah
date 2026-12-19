@@ -156,6 +156,8 @@ class Engine(
     private val pluginScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     init {
+        // Strings extensions saved bare, as this engine did until StreamLah 1.3.0: in quotes, or they read them as nothing.
+        runCatching { with(com.lagradost.cloudstream3.utils.DataStore) { context().quoteBareStrings() } }
         // CloudStream's app does this at startup; the library's YouTube extractors need it.
         NewPipeDownloader.install()
         // CloudStream's app names its id keys at startup too; extensions' addMalId and the like write under them.
@@ -460,7 +462,8 @@ class Engine(
             if (raw == null || raw.length < 2 || raw[1] != ':') { e.remove(k); continue }
             val v = raw.substring(2)
             when (raw[0]) {
-                's' -> e.putString(k, v); 'i' -> v.toIntOrNull()?.let { e.putInt(k, it) }; 'l' -> v.toLongOrNull()?.let { e.putLong(k, it) }
+                // A string of CloudStream's store from a device that kept it bare: in quotes, as extensions read it.
+                's' -> e.putString(k, if (store == com.lagradost.cloudstream3.utils.PREFERENCES_NAME) com.lagradost.cloudstream3.utils.DataStore.asJson(v) else v); 'i' -> v.toIntOrNull()?.let { e.putInt(k, it) }; 'l' -> v.toLongOrNull()?.let { e.putLong(k, it) }
                 'f' -> v.toFloatOrNull()?.let { e.putFloat(k, it) }; 'b' -> e.putBoolean(k, v == "true")
                 'S' -> e.putStringSet(k, if (v.isEmpty()) emptySet() else v.split("\u0000").toSet())
                 else -> e.putString(k, raw)

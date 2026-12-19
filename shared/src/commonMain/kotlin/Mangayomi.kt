@@ -221,9 +221,9 @@ class MangayomiPlugins(private val platform: Platform, private val keep: (key: S
     }
     /** What mangayomi.js says it can't do, in the person's words; an extension's own error as it wrote it. */
     private fun said(error: String) = when (error.substringAfter("Error: ").trim()) {
-        "streamlah:webview" -> tr("This source needs its site opened in a browser, which StreamLah doesn't do for these sources yet")
-        "streamlah:epub" -> tr("This source gives its books as EPUB files, which StreamLah doesn't read yet")
-        "streamlah:unsupported" -> tr("This source asks for something StreamLah doesn't do yet")
+        "streamlah:webview" -> tr("This source needs its site opened in a browser, which Streamlah doesn't do for these sources yet")
+        "streamlah:epub" -> tr("This source gives its books as EPUB files, which Streamlah doesn't read yet")
+        "streamlah:unsupported" -> tr("This source asks for something Streamlah doesn't do yet")
         else -> error
     }
 }

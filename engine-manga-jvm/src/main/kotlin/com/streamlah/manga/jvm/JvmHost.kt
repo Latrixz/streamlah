@@ -21,6 +21,12 @@ class JvmHost(hooks: Map<String, Any>) {
 
     private fun open(file: File, parent: ClassLoader): Opened {
         if (file.extension == "apk") return Apk.open(file, parent)
+        // Kotatsu's plugins are DEX too, made JVM classes the same way.
+        if (com.streamlah.manga.Kotatsu.isPlugin(file)) return Apk.plugin(file, parent)
+        // One of IReader's, built for computers: its classes alone, its class named by IReader's way (com.streamlah.manga.IReader).
+        val ireader = ZipFile(file).use { z -> z.getEntry("AndroidManifest.xml") == null && z.getEntry(com.streamlah.manga.IReader.JAR_CLASS) != null }
+        if (ireader) return Opened(URLClassLoader(arrayOf(file.toURI().toURL()), parent), file.name.substringBefore('-'), null,
+            mapOf("source.class" to com.streamlah.manga.IReader.JAR_CLASS.removeSuffix(".class").replace('/', '.')), null)
         val manifest = ZipFile(file).use { z -> z.getEntry("AndroidManifest.xml")?.let { e -> z.getInputStream(e).readBytes() } } ?: error("Not an extension")
         val text = manifest.decodeToString()
         if (!text.trimStart().startsWith("<")) error("Not an extension made for computers")

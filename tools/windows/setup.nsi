@@ -4,17 +4,17 @@
 Unicode true
 !include "MUI2.nsh"
 
-Name "StreamLah"
+Name "Streamlah"
 OutFile "${OUT}"
 RequestExecutionLevel user
 InstallDir "$LOCALAPPDATA\Programs\StreamLah"
 InstallDirRegKey HKCU "Software\StreamLah" "InstallDir"
 SetCompressor /SOLID lzma
-BrandingText "StreamLah ${VERSION}"
+BrandingText "Streamlah ${VERSION}"
 VIProductVersion "${NUMERIC}.0"
-VIAddVersionKey "ProductName" "StreamLah"
+VIAddVersionKey "ProductName" "Streamlah"
 VIAddVersionKey "ProductVersion" "${VERSION}"
-VIAddVersionKey "FileDescription" "StreamLah setup"
+VIAddVersionKey "FileDescription" "Streamlah setup"
 VIAddVersionKey "FileVersion" "${VERSION}"
 VIAddVersionKey "LegalCopyright" "GPL-3.0"
 
@@ -22,7 +22,7 @@ VIAddVersionKey "LegalCopyright" "GPL-3.0"
 !define MUI_UNICON "${ICON}"
 !define MUI_ABORTWARNING
 !define MUI_FINISHPAGE_RUN "$INSTDIR\StreamLah.exe"
-!define MUI_FINISHPAGE_RUN_TEXT "Open StreamLah"
+!define MUI_FINISHPAGE_RUN_TEXT "Open Streamlah"
 
 !insertmacro MUI_PAGE_WELCOME
 !insertmacro MUI_PAGE_DIRECTORY
@@ -33,7 +33,7 @@ VIAddVersionKey "LegalCopyright" "GPL-3.0"
 !insertmacro MUI_UNPAGE_INSTFILES
 !insertmacro MUI_LANGUAGE "English"
 
-Section "StreamLah" Main
+Section "Streamlah" Main
   SectionIn RO
   ; One open copy would hold its files: it is asked to close first.
   nsExec::Exec 'taskkill /IM StreamLah.exe'
@@ -44,7 +44,7 @@ Section "StreamLah" Main
   CreateShortcut "$SMPROGRAMS\StreamLah.lnk" "$INSTDIR\StreamLah.exe"
   WriteRegStr HKCU "Software\StreamLah" "InstallDir" "$INSTDIR"
   !define UNINST "Software\Microsoft\Windows\CurrentVersion\Uninstall\StreamLah"
-  WriteRegStr HKCU "${UNINST}" "DisplayName" "StreamLah"
+  WriteRegStr HKCU "${UNINST}" "DisplayName" "Streamlah"
   WriteRegStr HKCU "${UNINST}" "DisplayVersion" "${VERSION}"
   WriteRegStr HKCU "${UNINST}" "Publisher" "Latrixz"
   WriteRegStr HKCU "${UNINST}" "URLInfoAbout" "https://github.com/Latrixz/streamlah"

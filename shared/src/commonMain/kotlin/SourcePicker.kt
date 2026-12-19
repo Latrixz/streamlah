@@ -29,6 +29,7 @@ import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.foundation.hoverable
 import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.launch
 
 private val languages = mapOf(
     "zh" to "中文 Chinese", "en" to "English", "ko" to "한국어 Korean", "ja" to "日本語 Japanese", "th" to "ไทย Thai", "vi" to "Tiếng Việt",
@@ -48,7 +49,16 @@ val kinds = listOf(
     "Manga" to setOf("Manga"),
     "Novels" to setOf("Novel"),
 )
-fun kindsOf(s: Source) = kinds.filter { (_, t) -> s.types.any(t::contains) }.map { it.first }
+/**
+ * The broad kinds [s] has. One whose kinds are all anime's (Anime, AnimeMovie, OVA: an anime site, an anime extension) is
+ * Anime alone: its anime films don't make it a source of Movies (the owner: a website kept as Anime showed Movies too),
+ * nor is it asked for TMDB's films ([seeks]).
+ */
+fun kindsOf(s: Source): List<String> {
+    val animeOnly = s.types.isNotEmpty() && s.types.all { it in ANIME_KINDS }
+    return kinds.filter { (k, t) -> s.types.any(t::contains) && !(animeOnly && k == "Movies") }.map { it.first }
+}
+private val ANIME_KINDS = setOf("Anime", "AnimeMovie", "OVA")
 
 data class SourceGroup(val language: String?, val sources: List<Source>)
 
@@ -207,6 +217,16 @@ fun SourcePicker(nav: Nav) {
                         }
                     }
                 }
+                // One more, from the Add box: what it installs shows in this category too.
+                if (query.isBlank()) item(key = " add", contentType = 3) {
+                    Row(Modifier.padding(top = 14.dp).fillMaxWidth().pressable(16.dp) { nav.adding = Adding(if (split) media else null) }.background(Ink.raised, RoundedCornerShape(16.dp)).padding(14.dp), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
+                        HueTile(Icons.plus, Ink.pandan, if (wide) 40.dp else 34.dp)
+                        Column(Modifier.weight(1f)) {
+                            Txt(tr("Add a source"), type.label.copy(color = Ink.pandan))
+                            if (split) Txt(tr("It will show in {1}", media.label), type.small, Modifier.padding(top = 2.dp))
+                        }
+                    }
+                }
                 // A remote has no dots: it is told what holding OK does.
                 if (store.platform.keyed && all.isNotEmpty()) item(key = " hint", contentType = 2) {
                     Txt(tr("Hold OK on a source for where it shows, its poster size and more"), type.small, Modifier.padding(top = 14.dp), 3)
@@ -286,6 +306,18 @@ private fun offerRemoval(s: Source, store: Store, nav: Nav) {
             store.deleteAddonGroup(k.removePrefix(ADDON_GROUP))
             if (wasOn) { nav.banner = 0; nav.opened = null; nav.lead = null; nav.stage = true; nav.homeTop++ }
         }))
+        return
+    }
+    // A website, or one of the person's media servers: it is one of their servers. A website goes at once, the notice putting it
+    // back; a server's sign-in would go with it, so that is asked first.
+    s.server?.let { id -> store.saved.servers.firstOrNull { it.id == id } }?.let { m ->
+        val gone = {
+            val wasOn = store.current?.id == s.id
+            store.removeServer(m)
+            if (wasOn) { nav.banner = 0; nav.opened = null; nav.lead = null; nav.stage = true; nav.homeTop++ }
+        }
+        if (m.kind.web) { gone(); store.tell(tr("{1} removed. Tap to put it back", m.shown)) { store.scope.launch { store.keepServer(m, null); store.showHome() } } }
+        else nav.sheet = Sheet(tr("Remove {1}?", m.shown), m.address, listOf(tr("Keep it") to {}, tr("Remove it") to { gone(); Unit }))
         return
     }
     val addon = if (ext == null) s.addon?.let { a -> store.saved.addons.firstOrNull { it.base == a } } else null

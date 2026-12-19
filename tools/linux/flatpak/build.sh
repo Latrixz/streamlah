@@ -13,7 +13,7 @@ flatpak build-init "$B" "$ID" org.freedesktop.Platform org.freedesktop.Platform 
 cp -a "$W/squashfs-root/bin" "$W/squashfs-root/lib" "$B/files/"
 printf '#!/bin/sh\nexec /app/bin/StreamLah "$@"\n' > "$B/files/bin/streamlah"; chmod +x "$B/files/bin/streamlah"
 mkdir -p "$B/files/share/applications" "$B/files/share/icons/hicolor/256x256/apps" "$B/files/share/metainfo"
-printf '[Desktop Entry]\nType=Application\nName=StreamLah\nComment=Films, series and anime from the sources you add\nExec=streamlah %%u\nIcon=%s\nTerminal=false\nCategories=AudioVideo;Video;Player;\nMimeType=x-scheme-handler/streamlah;\nStartupWMClass=StreamLah\n' "$ID" > "$B/files/share/applications/$ID.desktop"
+printf '[Desktop Entry]\nType=Application\nName=Streamlah\nComment=Films, series and anime from the sources you add\nExec=streamlah %%u\nIcon=%s\nTerminal=false\nCategories=AudioVideo;Video;Player;\nMimeType=x-scheme-handler/streamlah;\nStartupWMClass=Streamlah\n' "$ID" > "$B/files/share/applications/$ID.desktop"
 cp desktopApp/src/main/resources/icon.png "$B/files/share/icons/hicolor/256x256/apps/$ID.png"
 sed "s/@VERSION@/$V/; s/@DATE@/$(date +%Y-%m-%d)/" tools/linux/flatpak/$ID.metainfo.xml > "$B/files/share/metainfo/$ID.metainfo.xml"
 # What it may reach: the network, a screen (X11, which Java draws on), sound, the graphics card, and Downloads.

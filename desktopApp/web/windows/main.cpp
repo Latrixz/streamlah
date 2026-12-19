@@ -174,7 +174,7 @@ static bool under(const wstring &u, const wstring &at) { return !at.empty() && u
 static void open(long n) {
   auto p = std::make_shared<Page>(); p->n = n; pages[n] = p;
   // Drawn, so that it runs as a page in view does, but nowhere to be seen.
-  p->window = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, L"StreamLahWeb", L"StreamLah", WS_OVERLAPPEDWINDOW, -20000, -20000, 1000, 760, nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
+  p->window = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, L"StreamLahWeb", L"Streamlah", WS_OVERLAPPEDWINDOW, -20000, -20000, 1000, 760, nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
   SetWindowLongPtrW(p->window, GWLP_USERDATA, (LONG_PTR)p.get());
   ShowWindow(p->window, SW_SHOWNOACTIVATE);
   auto make = [p] {

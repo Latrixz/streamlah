@@ -55,6 +55,13 @@ private val moved = Regex("/[^\"\\\\]*?/Containers/Data/Application/[0-9A-Fa-f-]
 internal fun hereNow(path: String, home: String = NSHomeDirectory()) = moved.replace(path, Regex.escapeReplacement(home))
 
 class IosPlatform(private val scope: CoroutineScope) : Platform {
+    // Notifications of what is new (IosNotes.kt): local ones, and iOS's background refresh while the app is closed.
+    override val hasNotifications get() = true
+    override val notifies get() = IosNotes.allowed.also { IosNotes.refresh() }
+    override val checksClosed get() = true
+    override fun notify(id: Int, heading: String, text: String, open: String?) = IosNotes.show(id, heading, text, open)
+    override suspend fun allowNotifications() = IosNotes.ask()
+    override fun checkClosed(hours: Int) = IosNotes.every(hours)
     private val files = FileSystem.SYSTEM
     private val root: Path = (NSSearchPathForDirectoriesInDomains(NSApplicationSupportDirectory, NSUserDomainMask, true).first() as String).toPath() / "StreamLah"
     init { files.createDirectories(root) }
@@ -174,6 +181,17 @@ class IosPlatform(private val scope: CoroutineScope) : Platform {
     override val voice: Voice by lazy { IosVoice() }
     override val hour get() = NSCalendar.currentCalendar.component(NSCalendarUnitHour, NSDate()).toInt()
     override val battery: Int? get() = UIDevice.currentDevice.let { d -> d.batteryMonitoringEnabled = true; d.batteryLevel.takeIf { it >= 0f }?.let { (it * 100).toInt() } }
+    // The icon: iOS's alternate icons (Assets.xcassets, named by tools/iphone.sh), Classic the app's own. iOS tells the person each time.
+    override val iconChoice get() = true
+    override val christmasIcon get() = true
+    override fun showIcon(icon: String) {
+        val name = if (icon == AppIcon.Classic.id) null else icon.replaceFirstChar { it.uppercase() }
+        platform.darwin.dispatch_async(platform.darwin.dispatch_get_main_queue()) {
+            val app = UIApplication.sharedApplication
+            if (app.supportsAlternateIcons && app.alternateIconName != name && app.applicationState == UIApplicationState.UIApplicationStateActive)
+                app.setAlternateIconName(name) { e -> if (e != null) NSLog("App icon: ${e.localizedDescription}") }
+        }
+    }
     override fun today() = NSDateFormatter().apply { locale = NSLocale("en_US_POSIX"); dateFormat = "yyyy-MM-dd" }.stringFromDate(NSDate())
     override fun todayAt() = NSDateFormatter().apply { locale = NSLocale("en_US_POSIX"); dateFormat = "yyyy-MM-dd-HH-mm-ss" }.stringFromDate(NSDate())
     @OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class)
@@ -231,11 +249,11 @@ class IosPlatform(private val scope: CoroutineScope) : Platform {
     override suspend fun siteView(url: String, popups: Boolean): SiteView? = withContext(Dispatchers.Main) { runCatching { IosSiteView(url, popups) }.getOrNull() }
     override fun personWaits(on: Boolean) = browsing.personWaits(on)
     override suspend fun sendLong(url: String, headers: Map<String, String>, body: String): Answer { val g = Net.ask(Net.request(url, headers, "POST", body.encodeToByteArray(), 120.0)); return Answer(g.code, g.data.toBytes()) }
-    override suspend fun send(url: String, headers: Map<String, String>, body: String?, method: String?): Answer { val g = Net.ask(Net.request(url, headers, method, body?.encodeToByteArray())); return Answer(g.code, g.data.toBytes()) }
+    override suspend fun send(url: String, headers: Map<String, String>, body: String?, method: String?): Answer { val g = Net.ask(Net.request(url, headers, method, body?.encodeToByteArray())); return Answer(g.code, g.data.toBytes(), g.header("Retry-After"), g.url) }
     override fun socket(url: String, onText: (String) -> Unit, onEnd: (Int) -> Unit) = Net.socket(url, onText, onEnd)
     override val canSignIn = true
     override suspend fun signIn(name: String, url: String, back: String) = browsing.signIn(name, url, back)
-    override val deviceName = (if (UIDevice.currentDevice.userInterfaceIdiom == UIUserInterfaceIdiomPad) "iPad" else "iPhone") + " · StreamLah"
+    override val deviceName = (if (UIDevice.currentDevice.userInterfaceIdiom == UIUserInterfaceIdiomPad) "iPad" else "iPhone") + " · Streamlah"
     private fun inside(zip: Path, most: Int, size: Long, wanted: (Path) -> Boolean): List<Pair<String, ByteArray>> {
         val z = files.openZip(zip)
         return z.listRecursively("/".toPath()).filter { z.metadata(it).isRegularFile && (z.metadata(it).size ?: 0) <= size && wanted(it) }.take(most).map { p -> p.name to z.read(p) { readByteArray() } }.toList()
@@ -273,6 +291,16 @@ class IosPlatform(private val scope: CoroutineScope) : Platform {
     override val own = OwnScreens(scope, ::engineAsk)
     init { own.onCopy = { copy(it) } }
     override fun copy(text: String): Boolean { UIPasteboard.generalPasteboard.string = text; return true }
+    override val sharesText get() = true
+    override fun shareText(text: String): Boolean {
+        val from = topController() ?: return false
+        val sheet = platform.UIKit.UIActivityViewController(activityItems = listOf(text), applicationActivities = null)
+        // An iPad shows it as a bubble, which must be told where it stands.
+        sheet.popoverPresentationController?.let { p -> p.sourceView = from.view; from.view.bounds.useContents { p.sourceRect = platform.CoreGraphics.CGRectMake(size.width / 2, size.height / 2, 1.0, 1.0) } }
+        from.presentViewController(sheet, true, null)
+        return true
+    }
+    override fun pasted(): String? = UIPasteboard.generalPasteboard.string?.takeIf { it.isNotBlank() }
     override val notes: Map<String, String> get() = own.notes
     override fun showNotes(path: String) { own.notes.remove(path); own.open(path) }
     override suspend fun showSupport(path: String) = (path in own.notes).also { if (it) showNotes(path) }
@@ -282,6 +310,8 @@ class IosPlatform(private val scope: CoroutineScope) : Platform {
     override suspend fun tip(path: String) = withContext(Dispatchers.Default) { runCatching { inside(hereNow(path).toPath(), 9, 60L shl 20) { it.name.endsWith(".dex") }.firstNotNullOfOrNull { (_, b) -> tipLink(CharArray(b.size) { (b[it].toInt() and 0xff).toChar() }.concatToString()) } }.getOrNull().orEmpty() }
     override fun here(path: String) = hereNow(path)
     override val hasWindow = false
+    /** The unsigned .ipa a sideloading app (SideStore, AltStore, Sideloadly, LiveContainer) puts in this one's place. */
+    override fun sideloadFile(names: List<String>) = names.firstOrNull { Regex("streamlah-ios-.*\\.ipa").matches(it) }
     override fun openPage(url: String): Boolean { val u = NSURL.URLWithString(url) ?: return false; UIApplication.sharedApplication.openURL(u, emptyMap<Any?, Any>(), null); return true }
     private var picking: NSObject? = null
     override fun pickSubtitle(onPicked: (Subtitle) -> Unit): Boolean {
@@ -474,13 +504,13 @@ class IosPlatform(private val scope: CoroutineScope) : Platform {
         }
         return rememberMpv(bufferMb, software)
     }
-    @Composable private fun rememberMpv(bufferMb: Int, software: Boolean): Player = remember {
+    @Composable private fun rememberMpv(bufferMb: Int, software: Boolean): Player { val behind = LocalStore.current.prefs.keepBehind; return remember {
         AVAudioSession.sharedInstance().setCategory(AVAudioSessionCategoryPlayback, null); AVAudioSession.sharedInstance().setActive(true, null)
         systemSlider(); loudness = AVAudioSession.sharedInstance().outputVolume
-        MpvVideo(IosHost(root / "subtitles"), IosMpv.make(), bufferMb, software, { 1f }) { u, h, of, always -> relay(u, h, of, always) }.also { shown = it; it.previewCore = { IosMpv.make(shown = false) }
+        MpvVideo(IosHost(root / "subtitles"), IosMpv.make(), bufferMb, software, { 1f }) { u, h, of, always -> relay(u, h, of, always) }.also { shown = it; it.behindSecs = behind; it.previewCore = { IosMpv.make(shown = false) }
             // A player whose video ended lets the app's sound go (mpv's audiounit, as it closes): taken again as another's comes on,
             // or the next short drama's episode, taking over, would stand still on its first picture.
-            it.onSound = { runCatching { AVAudioSession.sharedInstance().setActive(true, null) } } }
+            it.onSound = { runCatching { AVAudioSession.sharedInstance().setActive(true, null) } } } }
     }
     @Composable override fun Video(player: Player, modifier: Modifier, zoom: Zoom) {
         val p = player as MpvVideo

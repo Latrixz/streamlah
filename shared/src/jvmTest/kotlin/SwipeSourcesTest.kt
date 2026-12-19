@@ -53,4 +53,21 @@ class SwipeSourcesTest {
         assertTrue(f.items.all { it.title.source.endsWith("ReelShort") })
         f.stop()
     }
+
+    /** One Home for everything with one source chosen to swipe through, Home's being a film source: the Shorts sources, not the films'. */
+    @Test fun oneHomeSwipesShorts() = runBlocking {
+        val store = Store(Fake(DesktopPlatform(File("/tmp/none"), File("/tmp/none"), scope)), scope)
+        store.start().join()
+        for (n in listOf("ReelShort", "Cinema")) store.toggleInstall(PluginInfo(n, n, n, tvTypes = listOf(if (n == "Cinema") "Movie" else "TvSeries")), Repo("r", "R")).join()
+        withTimeout(10_000) { while (store.homeSources.size < 2) delay(20) }
+        val film = store.homeSources.first { it.name == "Cinema" }
+        assertTrue(store.prefs.sourcesIn(store.homeSources, Media.Shorts).none { it.id == film.id })
+        store.setPrefs { it.copy(categories = false, swipeOne = true) }
+        store.choose(film)
+        val f = Feed(store, !store.prefs.swipeOne)
+        f.fill(0)
+        withTimeout(Feed.SOURCE_MS / 2) { while (f.items.size < 3) delay(20) }
+        assertTrue(f.items.all { it.title.source.endsWith("ReelShort") }, "swiped through ${f.items.map { it.title.source }}")
+        f.stop()
+    }
 }

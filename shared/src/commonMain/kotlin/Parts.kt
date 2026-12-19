@@ -290,7 +290,8 @@ private val arrivals = kotlinx.coroutines.sync.Mutex()
  * layer per card, which is most of a frame on a small box. Loading is read while drawing, so a picture arriving composes nothing.
  */
 @Composable
-fun Poster(t: Title, w: Dp, h: Dp, modifier: Modifier = Modifier, url: String? = t.poster, radius: Dp = 10.dp, /** Tried in turn where [url] won't load (an episode's picture a site lacks: the title's). */ or: List<String?> = emptyList()) {
+fun Poster(t: Title, w: Dp, h: Dp, modifier: Modifier = Modifier, url: String? = t.poster, radius: Dp = 10.dp, /** Tried in turn where [url] won't load (an episode's picture a site lacks: the title's). */ or: List<String?> = emptyList(),
+    /** What shows where there is no picture, on a plain tile, in place of the coloured wash and our mark (a source's first letter). */ standIn: (@Composable () -> Unit)? = null) {
     val store = LocalStore.current
     // Its sharper poster first where one was found (TMDB's or AniList's: [Store.findCovers]), its source's own if that won't load.
     val hd = if (url != null && url == t.poster) store.coverOf(t) else null
@@ -355,13 +356,13 @@ fun Poster(t: Title, w: Dp, h: Dp, modifier: Modifier = Modifier, url: String? =
         val r = CornerRadius(radius.toPx())
         val (brush, of) = kept ?: shown.value ?: (null to size)
         val a = if (kept != null) 1f else fade.floatValue
-        if (none) drawRoundRect(placeholderBrush(t.name, size), cornerRadius = r)
+        if (none) { if (standIn != null) drawRoundRect(if (Ink.light) Ink.line else Ink.raised, cornerRadius = r) else drawRoundRect(placeholderBrush(t.name, size), cornerRadius = r) }
         else if (brush == null || a < 1f) drawRoundRect(if (Ink.light) Ink.line else Ink.raised, cornerRadius = r)
         if (brush == null) {}
         else if (abs(of.width - size.width) < 1.5f && abs(of.height - size.height) < 1.5f) drawRoundRect(brush, cornerRadius = r, alpha = a)
         // Stretched, until it is fitted to this size.
         else { val x = size.width / of.width; val y = size.height / of.height; scale(x, y, Offset.Zero) { drawRoundRect(brush, size = of, cornerRadius = CornerRadius(r.x / x, r.y / y), alpha = a) } }
-    }) { if (none) PosterStandIn(t.name, w, h) }
+    }) { if (none) { if (standIn != null) Box(Modifier.size(w, h), Alignment.Center) { standIn() } else PosterStandIn(t.name, w, h) } }
 }
 
 /** A soft two-colour wash, its colour picked by [name], so a row of titles without pictures isn't all one colour. */
@@ -586,7 +587,7 @@ fun Modifier.scrollsAcross(state: androidx.compose.foundation.ScrollState = andr
 private val RING_ROOM = 10.dp
 
 @Composable
-fun Chip(text: String, selected: Boolean, modifier: Modifier = Modifier, onLong: (() -> Unit)? = null, icon: ImageVector? = null, iconTint: Color? = null, /** After the words: a list to open, one to take away. */ after: ImageVector? = null, /** How many it holds, quietly after its name. */ count: Int? = null, onClick: () -> Unit) {
+fun Chip(text: String, selected: Boolean, modifier: Modifier = Modifier, onLong: (() -> Unit)? = null, icon: ImageVector? = null, iconTint: Color? = null, /** After the words: a list to open, one to take away. */ after: ImageVector? = null, /** How many it holds, quietly after its name. */ count: Int? = null, /** Words after its name in a colour of their own: a season's score. */ tail: Pair<String, Color>? = null, onClick: () -> Unit) {
     val type = LocalType.current
     Row(
         modifier.pressable(18.dp, onLong = onLong, onClick = onClick).background(if (selected) Ink.ivory else Ink.raised, RoundedCornerShape(18.dp)).height(36.dp).padding(start = if (icon != null) 12.dp else 15.dp, end = if (after != null) 11.dp else 15.dp),
@@ -595,6 +596,7 @@ fun Chip(text: String, selected: Boolean, modifier: Modifier = Modifier, onLong:
         if (icon != null) Icon(icon, 15.dp, iconTint ?: if (selected) Ink.base else Ink.ivory)
         Txt(text, type.small.copy(color = if (selected) Ink.base else Ink.ivory))
         if (count != null) Txt(count.toString(), type.small.copy(color = (if (selected) Ink.base else Ink.ivory).copy(alpha = .55f), fontSize = 11.sp))
+        if (tail != null) Txt(tail.first, type.small.copy(color = if (selected) Ink.base else tail.second, fontWeight = androidx.compose.ui.text.font.FontWeight.Bold))
         if (after != null) Icon(after, 14.dp, (if (selected) Ink.base else Ink.ivory).copy(alpha = .7f))
     }
 }
@@ -602,7 +604,8 @@ fun Chip(text: String, selected: Boolean, modifier: Modifier = Modifier, onLong:
 /** Enter opens the keyboard's action; up and down leave the field on a remote. */
 @Composable
 fun Field(text: TextFieldState, hint: String, modifier: Modifier = Modifier, action: ImeAction = ImeAction.Search, numeric: Boolean = false, most: Int = 5, hidden: Boolean = false, /** Hidden while it is typed in, too: a private space's password. */ secret: Boolean = false, icon: ImageVector? = null, onClear: (() -> Unit)? = null, onPress: (() -> Unit)? = null, ground: Color = Ink.raised, /** Examples the empty field goes through after its hint, one at a time, as a ticker. */ ticker: List<String> = emptyList(), /** Where it searches, a small tag at its end (a service's name). */ badge: String? = null,
-    /** Where Down goes, where the next row's place isn't found by looking below (a row of chips that scrolls). */ down: FocusRequester? = null, onSubmit: () -> Unit) {
+    /** Where Down goes, where the next row's place isn't found by looking below (a row of chips that scrolls). */ down: FocusRequester? = null,
+    /** At its end, inside its pill and its ring: buttons that go with it (the Add box's Paste and Add). Pressed, not stops for a remote's focus: OK in the field does their work. */ end: (@Composable RowScope.() -> Unit)? = null, onSubmit: () -> Unit) {
     val type = LocalType.current
     val focus = LocalFocusManager.current
     val keyboard = androidx.compose.ui.platform.LocalSoftwareKeyboardController.current
@@ -643,7 +646,7 @@ fun Field(text: TextFieldState, hint: String, modifier: Modifier = Modifier, act
         keyboardOptions = KeyboardOptions(keyboardType = if (numeric) androidx.compose.ui.text.input.KeyboardType.Number else androidx.compose.ui.text.input.KeyboardType.Text, imeAction = action, showKeyboardOnFocus = !tv || wanted),
         onKeyboardAction = { keyboard?.hide(); onSubmit() },
         decorator = { inner ->
-            Row(Modifier.height(54.dp).background(ground, RoundedCornerShape(27.dp)).border(2.dp, if (on) Ink.pandan else if (icon != null) Ink.line else Color.Transparent, RoundedCornerShape(27.dp)).padding(horizontal = 22.dp), Arrangement.spacedBy(14.dp), Alignment.CenterVertically) {
+            Row(Modifier.height(54.dp).background(ground, RoundedCornerShape(27.dp)).border(2.dp, if (on) Ink.pandan else if (icon != null) Ink.line else Color.Transparent, RoundedCornerShape(27.dp)).padding(start = 22.dp, end = if (end != null) 6.dp else 22.dp), Arrangement.spacedBy(14.dp), Alignment.CenterVertically) {
                 if (icon != null) Icon(icon, 20.dp, Ink.mute)
                 Box(Modifier.weight(1f), Alignment.CenterStart) {
                     if (text.text.isEmpty()) { if (ticker.isEmpty()) Txt(hint, type.label.copy(color = Ink.mute)) else Ticker(listOf(hint) + ticker) }
@@ -653,16 +656,20 @@ fun Field(text: TextFieldState, hint: String, modifier: Modifier = Modifier, act
                 if (onClear != null && text.text.isNotEmpty()) Box(
                     Modifier.focusRequester(cross).onFocusChanged { onCross = it.isFocused; if (!it.isFocused) reach = false }.focusProperties { canFocus = reach }.pressable(18.dp) { me.requestFocus(); onClear() }.size(36.dp), Alignment.Center,
                 ) { Icon(Icons.close, 17.dp, Ink.mute) }
+                if (end != null) Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) { end() }
             }
         },
     )
 }
 
+/** How long a film runs, as its page says it: "2h 28m", "45m". */
+fun runTime(minutes: Int) = if (minutes >= 60) "${minutes / 60}h ${minutes % 60}m" else "${minutes}m"
+
 @Composable
 fun Meta(t: Title, minutes: Int? = null, modifier: Modifier = Modifier, /** Its age rating, in a box of its own. */ rating: String? = null) {
     val type = LocalType.current
     val parts = listOfNotNull(
-        t.year?.toString(), t.type?.takeIf { it != OWN_PLAY }?.let { typeName(it) }, minutes?.takeIf { it > 0 }?.let { if (it >= 60) "${it / 60}h ${it % 60}m" else "${it}m" },
+        t.year?.toString(), t.type?.takeIf { it != OWN_PLAY }?.let { typeName(it) }, minutes?.takeIf { it > 0 }?.let(::runTime),
         qualityTag(t.quality), dubTag(t.dub), t.source.substringAfter('/').takeUnless { t.explored },
     )
     Row(modifier, Arrangement.spacedBy(10.dp), Alignment.CenterVertically) {
@@ -823,10 +830,8 @@ fun CastRow(people: List<Person>, of: Title, edge: Dp, onPerson: ((Person) -> Un
 @Composable
 fun Logo(url: String?, name: String, size: Dp) {
     val blank = remember(name) { Title(name, "", "") }
-    Box(contentAlignment = Alignment.Center) {
-        Poster(blank, size, size, url = url, radius = size / 4)
-        if (url == null) Txt(name.take(1).uppercase(), LocalType.current.row.copy(color = Ink.pandan))
-    }
+    // No icon, or one that won't load (twice): the source's first letter, as where it has none, never a picture forever on its way.
+    Poster(blank, size, size, url = url, radius = size / 4) { Txt(name.take(1).uppercase(), LocalType.current.row.copy(color = Ink.pandan)) }
 }
 
 /** Where a person stopped: the episode's own picture (or, [posters], the title's poster), how far, and what is next. */

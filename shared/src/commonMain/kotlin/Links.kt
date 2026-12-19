@@ -42,7 +42,7 @@ fun parseLink(raw: String): Link? {
     when {
         scheme == "cloudstreamrepo" || Regex("^https?://cs\\.repo/.+", RegexOption.IGNORE_CASE).matches(t) -> return if (listAddresses(t).isEmpty()) null else Link(Gives.List, t)
         // Mihon's and Tachiyomi's links to a list of manga extensions.
-        scheme in listOf("mihon", "tachiyomi", "aniyomi", "animetail", "anikku") && t.contains("add-repo", true) -> return listAddresses(t).firstOrNull()?.let { Link(Gives.List, it) }
+        scheme in listOf("mihon", "tachiyomi", "aniyomi", "animetail", "anikku", "tsundoku") && t.contains("add-repo", true) -> return listAddresses(t).firstOrNull()?.let { Link(Gives.List, it) }
         scheme == "stremio" -> return Link(Gives.Addon, t)
         scheme == "nuvio" -> return Link(Gives.Nuvio, t)
         t.startsWith(FRIEND_LINK, true) -> return t.substringAfter('#').filter { it.isDigit() }.takeIf { it.length == 6 }?.let { Link(Gives.Friend, it) }

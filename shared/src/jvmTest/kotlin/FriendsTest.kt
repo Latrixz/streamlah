@@ -184,13 +184,15 @@ class FriendsTest {
         val team = HashMap<String, String>()
         /** Frames given by hand (GET /v1/support/team's "given"). */
         val given = HashMap<String, List<String>>()
+        /** The server's time, said with the team (null: a server from before it said it). */
+        var time: Long? = null
         fun answer(url: String, h: Map<String, String>, text: String?): Answer {
             if (down) throw java.io.IOException("down")
             val path = url.substringAfter("workers.dev")
             if (text == null) {
                 path.removePrefix("/v1/friends/handle/").takeIf { it != path }?.let { x -> val k = handles[x]; return a(if (k == null && x in held) """{"state":"taken"}""" else if (k == null) """{"state":"free"}""" else """{"state":"found","handle":"$x","key":"$k","since":1}""") }
                 path.removePrefix("/v1/friends/code/").takeIf { it != path }?.let { c -> val k = codes[c] ?: return a("{}", 404); return a("""{"key":"$k","handle":${handles.entries.firstOrNull { it.value == k }?.key?.let { "\"$it\"" } ?: "null"}}""") }
-                if (path == "/v1/support/team") return a(buildJsonObject { put("team", buildJsonObject { for ((k, v) in team) put(k, v) }); put("given", buildJsonObject { for ((k, v) in given) put(k, JsonArray(v.map { JsonPrimitive(it) })) }) }.toString())
+                if (path == "/v1/support/team") return a(buildJsonObject { put("team", buildJsonObject { for ((k, v) in team) put(k, v) }); put("given", buildJsonObject { for ((k, v) in given) put(k, JsonArray(v.map { JsonPrimitive(it) })) }); time?.let { put("now", it) } }.toString())
                 return a("{}", 404)
             }
             val b = Json.parseToJsonElement(text).jsonObject; val key = b.text("key")!!
@@ -272,6 +274,47 @@ class FriendsTest {
         // Taken off the list: still got.
         server.given.clear(); amy.frames.tips(now = true); amy.frames.earn()
         assertTrue("sakura" in amy.frames.look().earned)
+    }
+
+    /** A season's frame by the server's time, never the device's: a clock set to Christmas got Christmas's frame. Asked with no
+     * Friends key too, and again soon while no time is heard. */
+    @Test fun seasonByServerTime() = runBlocking<Unit> {
+        val server = Server(); val (amy, d) = person(server, "Amy")
+        val christmas = java.time.LocalDate.of(2027, 12, 24).atTime(12, 0).atZone(java.time.ZoneId.systemDefault()).toInstant().toEpochMilli()
+        val june = java.time.LocalDate.of(2027, 6, 10).atTime(12, 0).atZone(java.time.ZoneId.systemDefault()).toInstant().toEpochMilli()
+        // The device's clock on Christmas, the server's in June: nothing.
+        server.later = christmas - d.real.now(); server.time = june
+        amy.frames.turn()
+        assertFalse("christmas" in amy.frames.look().earned, "the device's clock isn't believed")
+        // A server that says no time: nothing either, whatever the device says.
+        server.time = null; amy.frames.tips(now = true); amy.frames.earn()
+        assertFalse("christmas" in amy.frames.look().earned)
+        // The server's time at Christmas: got, with no Friends key made.
+        server.later = june - d.real.now(); server.time = christmas
+        amy.frames.tips(now = true); amy.frames.earn()
+        assertTrue("christmas" in amy.frames.look().earned, "the server's day is Christmas"); assertNull(amy.friends.identity())
+        assertEquals(setOf("christmas-2027"), amy.frames.facts().seasons)
+    }
+
+    /** Season frames got by a clock set to another day (before the server's time was asked): taken off once the server's day
+     * is heard, and taken off if worn; a given one, a rank and a season the server's day holds stay. */
+    @Test fun cheatedSeasonsGo() = runBlocking<Unit> {
+        val server = Server(); val (amy, d) = person(server, "Amy")
+        fun at(y: Int, m: Int, dd: Int) = java.time.LocalDate.of(y, m, dd).atTime(12, 0).atZone(java.time.ZoneId.systemDefault()).toInstant().toEpochMilli()
+        server.later = at(2026, 12, 19) - d.real.now(); server.time = at(2026, 12, 19)
+        // Got by an app from before: its clock set to each season.
+        amy.tally { it.copy(seasons = setOf("christmas-2026", "abyss-2026", "sakura-2027"), baseMs = 11 * 3_600_000L) }
+        amy.look { it.copy(earned = it.earned + listOf("christmas", "abyss", "sakura", "ghost").associateWith { 1L }) }
+        amy.frames.earn(); assertTrue(listOf("christmas", "abyss", "sakura", "ghost", "bronze").all { it in amy.frames.look().earned }, "kept until the server's day is heard")
+        amy.frames.wear("abyss"); amy.frames.wearPicture("ghost")
+        amy.frames.tips(now = true); amy.frames.earn()
+        val l = amy.frames.look()
+        assertTrue(listOf("christmas", "abyss", "sakura", "ghost").none { it in l.earned }, "the server's day holds none of them"); assertTrue("bronze" in l.earned)
+        assertNull(l.shownFrame); assertNull(l.shownPicture)
+        // At Christmas by the server's day: Christmas's comes back; a season given by hand stays whatever the day.
+        val me = amy.friends.identity(make = true)!!; server.given[me.key] = listOf("sakura")
+        server.time = at(2026, 12, 22); amy.frames.tips(now = true); amy.frames.earn()
+        assertEquals(setOf("bronze", "christmas", "sakura"), amy.frames.look().earned.keys.filter { frameKind(it)?.group != FrameGroup.Deeds && frameKind(it)?.group != FrameGroup.Pictures }.toSet() - setOf("dayone"))
     }
 
     /** Said only in a profile: at Who's watching, a planned party starting and a friend's notice wait until it is entered. */

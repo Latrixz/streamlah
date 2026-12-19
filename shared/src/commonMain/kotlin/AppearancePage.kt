@@ -20,6 +20,7 @@ import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.zIndex
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.foundation.gestures.detectDragGestures
@@ -122,6 +123,58 @@ fun ColourDots(now: Accent, pick: (Accent) -> Unit) {
                 Txt(a.label, type.small.copy(color = if (on) Ink.ivory else Ink.mute, fontSize = 11.sp), Modifier.pointerInput(a) { detectTapGestures { pick(a) } }, maxLines = 2)
             }
         }
+    }
+}
+
+/**
+ * The categories as tiles, each in its colour, and under them one palette for the tile chosen ([Prefs.mediaTints]), its colour ringed with a tick.
+ * A phone has 4 tiles to a line and the colours in two; a wider screen all on one line each. A remote goes down from the tiles to the colours.
+ * (Each category with a dozen dots of its own was a wall of them, two lines each.)
+ */
+@Composable
+fun MediaColours(p: Prefs, pick: (Media, Long) -> Unit) {
+    val shown = p.mediaShown()
+    var chosen by remember { mutableStateOf(shown.firstOrNull()) }
+    val m = chosen?.takeIf { it in shown } ?: shown.firstOrNull() ?: return
+    fun shade(h: Long) = Color(h).let { if (Ink.light) deeper(it) else it }
+    val mine = p.mediaTints[m.name] ?: m.tint
+    // A colour chosen before the palette was trimmed stays, shown last, until another is chosen.
+    val hues = if (mine in mediaHues) mediaHues else mediaHues + mine
+    BoxWithConstraints(Modifier.widthIn(max = 720.dp).fillMaxWidth().padding(top = 6.dp)) {
+        val wide = maxWidth >= 560.dp
+        val cols = if (wide) shown.size else 4
+        val per = if (wide) hues.size else (hues.size + 1) / 2
+        Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                for (row in shown.chunked(cols)) Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(8.dp)) {
+                    for (c in row) MediaTile(c, shade(p.mediaTints[c.name] ?: c.tint), c == m, Modifier.weight(1f)) { chosen = c }
+                    repeat(cols - row.size) { Spacer(Modifier.weight(1f)) }
+                }
+            }
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                for (row in hues.chunked(per)) Row(Modifier.fillMaxWidth()) {
+                    for (h in row) Box(Modifier.weight(1f), Alignment.Center) {
+                        val on = h == mine; val c = shade(h)
+                        Box(Modifier.size(if (wide) 46.dp else 42.dp).testTag("hue ${h.toString(16)}").pressable(23.dp) { pick(m, h) }.border(2.5.dp, if (on) c else Color.Transparent, CircleShape).padding(5.dp).background(c, CircleShape), Alignment.Center) {
+                            if (on) Icon(Icons.check, 15.dp, if (luma(c) > .3f) Color(0xFF0B0C0F) else Color.White)
+                        }
+                    }
+                    repeat(per - row.size) { Spacer(Modifier.weight(1f)) }
+                }
+            }
+        }
+    }
+}
+
+/** A category in [MediaColours]: its icon on its colour, its short name under it; the one chosen ringed and lit in its colour. */
+@Composable
+private fun MediaTile(m: Media, c: Color, on: Boolean, modifier: Modifier, onClick: () -> Unit) {
+    val type = LocalType.current
+    val shape = RoundedCornerShape(14.dp)
+    Column(modifier.pressable(14.dp, inside = shape, onClick = onClick).clip(shape).background(if (on) c.copy(alpha = .18f) else Ink.raised, shape)
+        .border(1.5.dp, if (on) c else Ink.line, shape).padding(horizontal = 4.dp, vertical = 10.dp), Arrangement.spacedBy(6.dp), Alignment.CenterHorizontally) {
+        Box(Modifier.size(32.dp).background(c, CircleShape), Alignment.Center) { Icon(m.icon, 17.dp, if (luma(c) > .3f) Color(0xFF0B0C0F) else Color.White) }
+        Txt(m.shortLabel, type.small.copy(color = if (on) Ink.ivory else Ink.mute, fontSize = 11.sp, fontWeight = if (on) FontWeight.Bold else FontWeight.SemiBold, textAlign = androidx.compose.ui.text.style.TextAlign.Center), maxLines = 2)
     }
 }
 

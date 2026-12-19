@@ -79,7 +79,7 @@ fun MihonImportPage(nav: Nav) {
                 if (p.missing.isNotEmpty()) {
                     heading(tr("Not found here"))
                     for (x in p.missing) item(contentType = SettingRow) { Pick(x, false, opens = false) {} }
-                    aside(tr("Their titles aren't added. Add them in Extensions, then import again"))
+                    aside(tr("Their titles are kept all the same. They open once a source of theirs is installed in Extensions"))
                 }
                 if (nsfw != null) {
                     heading(tr("{1} NSFW titles", nsfw.library.size))
@@ -122,7 +122,7 @@ fun MihonImportPage(nav: Nav) {
                 if (c.missing.isNotEmpty()) {
                     heading(tr("Not found here"))
                     for (x in c.missing) item(contentType = SettingRow) { Pick(x, false, opens = false) {} }
-                    aside(tr("Their titles aren't added. Add them in Extensions, then import again"))
+                    aside(tr("Their titles are kept all the same. They open once a source of theirs is installed in Extensions"))
                 }
                 if (c.unopened > 0) aside(tr("{1} couldn't be opened just now: import again later.", c.unopened), top = 6.dp)
                 if (!store.platform.reads) aside(tr("Manga can't be read on this device. Import it on another, and sync brings it here."), top = 6.dp)

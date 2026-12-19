@@ -30,6 +30,8 @@ interface Platform {
     val lowMemory: Boolean
     /** The player can draw anime upscaling ([Upscale]): its pictures go through the graphics chip, which is strong enough. */
     val upscales: Boolean get() = false
+    /** A second built-in player to choose, downloaded once chosen (mpv on Android, beside ExoPlayer); null where there is only the one. */
+    val secondPlayer: SecondPlayer? get() = null
     /** How many Nuvio scrapers run at once, each a script engine of its own with what it fetched. */
     val scriptsAtOnce: Int get() = if (lowMemory) 4 else 10
     /** How many of the person's other sources are asked at once for a title ([Store.elsewhere]): each runs requests of its own in the engine. */
@@ -69,6 +71,12 @@ interface Platform {
     fun click() {}
     /** How full the battery is, 0 to 100; null where there is none or it can't be told. */
     val battery: Int? get() = null
+    /** Shows [icon] ([AppIcon.id], or [CHRISTMAS_ICON]) on the home screen, the Dock or the taskbar; nothing where it can't change. */
+    fun showIcon(icon: String) {}
+    /** The app's icon can be chosen here ([AppIcon]): not on a TV, whose banner stays. */
+    val iconChoice: Boolean get() = false
+    /** Christmas's Reindeer stands in for Classic here ([shownIcon]): not on Android, where changing it takes the icon off some home screens. */
+    val christmasIcon: Boolean get() = false
     /** As 2026-12-01. */
     fun today(): String
     /** As 2026-12-01-14-30-05: in a file's name, so two made the same day are named apart (a picker that finds the name taken puts " (1)" after .json). */
@@ -84,8 +92,25 @@ interface Platform {
     /** While a private space is open: no picture of the app in the list of recent apps, nor screenshots of it. */
     fun secure(on: Boolean) {}
     val tellsDiscord: Boolean get() = false
+    /**
+     * A notification of what is new ([Notifier]): [id] takes the place of one shown before with it, a tap opens the app at the
+     * title of [open]'s key (Store.openKey). False where the device shows none.
+     */
+    fun notify(id: Int, heading: String, text: String, open: String?): Boolean = false
+    /** Asks the person to let the app show notifications, where the system asks (Android 13 and on, an iPhone); true if it may. */
+    suspend fun allowNotifications(): Boolean = true
+    /** The device shows notifications of what is new (not a TV's). */
+    val hasNotifications: Boolean get() = false
+    /** The app may show notifications here (the person hasn't turned them off in the system's settings). */
+    val notifies: Boolean get() = hasNotifications
+    /** What is new is looked for while the app is closed too ([Store.lookForNew]): Android's job, an iPhone's background refresh. */
+    val checksClosed: Boolean get() = false
+    /** Looking for what is new while the app is closed, every [hours] or so (0: not at all). */
+    fun checkClosed(hours: Int) {}
     /** Which of a release's files this device takes; null where it can't put one in place itself. */
     fun updateFile(names: List<String>): String? = null
+    /** Which of a release's files is put in place by another app (an iPhone's .ipa, by SideStore or AltStore); null where none is. */
+    fun sideloadFile(names: List<String>): String? = null
     /**
      * Downloads [url] and puts it in this app's place: [told] the bytes come and their whole (-1 where it isn't said) on the
      * way, then [ready] once it is down and being put in place. Null when it is done (the app may close); else what went wrong.
@@ -243,6 +268,12 @@ interface Platform {
     fun openPage(url: String): Boolean
     /** Puts [text] where pasting takes it from; false where there is no such place. */
     fun copy(text: String): Boolean = false
+    /** Hands [text] to the device's own way of sending it (a chat app, mail), which the person chooses; false where there is none. */
+    fun shareText(text: String): Boolean = false
+    /** Whether [shareText] can hand anything over here. */
+    val sharesText: Boolean get() = false
+    /** What pasting would put in, where there is a clipboard and it holds words; null otherwise. */
+    fun pasted(): String? = null
     /** Hands a stream's link to an app that downloads (a magnet to a torrent app), which the person chooses; false where there are none. */
     fun downloadElsewhere(stream: Stream, name: String): Boolean = false
     /** Asks for a file of the person's; false when the device has nothing to choose one with. */
@@ -460,7 +491,13 @@ expect fun cameraPixels(density: Float): Float
 
 expect fun pictureShader(bitmap: ImageBitmap, matrix: androidx.compose.ui.graphics.Matrix): androidx.compose.ui.graphics.Shader
 
-object Probe { var bits = 0; fun on(b: Int) = bits and b != 0 }
+object Probe {
+    var bits = 0; fun on(b: Int) = bits and b != 0
+    /** Live TV fetches nothing (StreamLah Test, for a Mi Box 4: is it what brings the box down?). Its playlists stay, and sync. */
+    @kotlin.concurrent.Volatile var noLive = false
+    /** Sync takes in nothing from the other devices (StreamLah Test, for the same box): it still sends and fetches. */
+    @kotlin.concurrent.Volatile var noTake = false
+}
 
 /** Why something couldn't be kept, in words. [stale]: its links may only have aged. */
 class SaveError(message: String, val stale: Boolean = false, /** There is no room. */ val full: Boolean = false) : Exception(message)

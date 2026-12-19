@@ -33,7 +33,7 @@ fun LookChoice() {
         // The question below it, clear of it in a long language too (Tamil takes two lines).
         Logo(40.dp, Modifier.clearOfTop().padding(start = 28.dp, top = 20.dp))
         Column(Modifier.fillMaxSize().scrolls().clearOfTop().padding(start = 32.dp, end = 32.dp, top = 64.dp, bottom = 20.dp), Arrangement.spacedBy(12.dp, Alignment.CenterVertically), Alignment.CenterHorizontally) {
-            Txt(tr("How should StreamLah look on this TV?"), type.hero.copy(fontSize = 32.sp, lineHeight = 36.sp, textAlign = TextAlign.Center), maxLines = 3)
+            Txt(tr("How should Streamlah look on this TV?"), type.hero.copy(fontSize = 32.sp, lineHeight = 36.sp, textAlign = TextAlign.Center), maxLines = 3)
             Txt(tr("Pick the one that feels right. Nothing else changes."), type.body.copy(textAlign = TextAlign.Center), maxLines = 3)
             Row(Modifier.padding(vertical = 14.dp).focusGroup(), Arrangement.spacedBy(28.dp), Alignment.Top) {
                 LookCard(tr("Smooth"), tr("Quick on every TV. A still background, a ring on the poster you're on, rows that jump."), full = false, recommended = true, Modifier.focusRequester(first)) { store.chooseLook(full = false) }

@@ -94,6 +94,6 @@ internal fun activity(s: Showing): JsonObject = buildJsonObject {
     if (s.startMs != null) put("timestamps", buildJsonObject { put("start", s.startMs); if (s.endMs != null) put("end", s.endMs) })
     put("assets", buildJsonObject {
         put("large_image", s.poster ?: "logo"); put("large_text", (s.album ?: s.title).take(128).padEnd(2))
-        if (s.poster != null) { put("small_image", "logo"); put("small_text", "StreamLah") }
+        if (s.poster != null) { put("small_image", "logo"); put("small_text", "Streamlah") }
     })
 }

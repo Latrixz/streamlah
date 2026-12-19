@@ -214,6 +214,8 @@ fun animeTitle(o: JsonObject): Title? {
 class Explore(private val platform: Platform, private val scope: CoroutineScope, private val ownKey: () -> String) {
     /** Inside a private space, where it finds titles for adults alone (AniList's, and TMDB's by name). */
     var adult: () -> Boolean = { false }
+    /** Titles' logos once looked for ([TitleLogos]), for their pages to draw at once. */
+    val logos = TitleLogos(platform, scope)
     var rows by mutableStateOf<List<ExploreRow>>(emptyList()); private set
     /** What its banner shows. */
     var lead by mutableStateOf<List<Title>>(emptyList()); private set
@@ -881,7 +883,7 @@ class Explore(private val platform: Platform, private val scope: CoroutineScope,
             for (n in part) for (e in o.o("season/$n")?.all("episodes").orEmpty()) {
                 val number = e.i("episode_number") ?: continue
                 val name = e.s("name")?.takeUnless { Regex("(?i)^(episode|ep\\.?)\\s*\\d+$").matches(it) }
-                out[n to number] = EpisodeLook(name, e.s("still_path")?.let { ART + (if (platform.lowMemory) "w185" else "w300") + it }, e.s("overview"))
+                out[n to number] = EpisodeLook(name, e.s("still_path")?.let { ART + (if (platform.lowMemory) "w185" else "w300") + it }, e.s("overview"), e.d("vote_average")?.takeIf { it > 0 }, e.i("vote_count") ?: 0)
             }
         }
         return out.also { looked[k] = it }
@@ -932,7 +934,7 @@ class Explore(private val platform: Platform, private val scope: CoroutineScope,
             for (n in part) for (e in o.o("season/$n")?.all("episodes").orEmpty().sortedBy { it.i("episode_number") ?: 0 }) {
                 val aired = e.s("air_date")?.split('-')?.mapNotNull { it.toIntOrNull() }?.takeIf { it.size == 3 }?.let { (y, mo, da) -> dayOf(y, mo, da) }
                 val name = e.s("name")?.takeUnless { Regex("(?i)^(episode|ep\\.?)\\s*\\d+$").matches(it) }
-                all += Triple(aired, e.i("episode_number"), EpisodeLook(name, e.s("still_path")?.let { ART + (if (platform.lowMemory) "w185" else "w300") + it }, e.s("overview")))
+                all += Triple(aired, e.i("episode_number"), EpisodeLook(name, e.s("still_path")?.let { ART + (if (platform.lowMemory) "w185" else "w300") + it }, e.s("overview"), e.d("vote_average")?.takeIf { it > 0 }, e.i("vote_count") ?: 0))
             }
         }
         // The day it began, a day either way; else a season's first episode within a week of it (one put out online first,
@@ -979,7 +981,7 @@ class Explore(private val platform: Platform, private val scope: CoroutineScope,
  */
 fun seeks(t: Title, s: Source): Boolean {
     val k = kindsOf(s); val novel = t.type == NovelParts.KIND; val manga = t.read && !novel; val anime = !t.read && t.source == ANILIST
-    return if (novel) s.novel || "Novels" in k else if (manga) "Manga" in k || s.manga != null && !s.anime
+    return if (novel) s.novel || s.hostNovel || "Novels" in k else if (manga) ("Manga" in k || s.manga != null && !s.anime) && !s.hostNovel
     else !(s.manga != null && !s.anime) && !s.novel && "Manga" !in k && "Novels" !in k && (k.isEmpty() || k.any { it != "Live" && (anime || it != "Anime") })
 }
 
@@ -1010,7 +1012,7 @@ class Seeker(private val store: Store, val title: Title) {
 
 /** An episode as TMDB shows it: its picture, its own name (none where it is only numbered), what happens in it. */
 @androidx.compose.runtime.Immutable
-class EpisodeLook(val name: String?, val picture: String?, val plot: String?)
+class EpisodeLook(val name: String?, val picture: String?, val plot: String?, /** TMDB's score of it out of 10, and how many gave one. */ val vote: Double? = null, val votes: Int = 0)
 
 /** A day as AniList writes it ({year month day}), in the app's words; its year alone where that is all it has. */
 private fun aniDay(d: JsonObject?): String? {

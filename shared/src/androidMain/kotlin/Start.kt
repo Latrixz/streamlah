@@ -37,7 +37,7 @@ object Shared {
         SingletonImageLoader.setSafe {
             // Pictures wait for drawing, not the other way round: few at once, and below it in priority.
             val decoders = quiet(if (platform.lowMemory) (if (Probe.on(8)) 2 else 3) else 4); val fetchers = quiet(8)
-            ImageLoader.Builder(app).components { add(PlexPictureMapper); add(SmallerPictureMapper); add(OkHttpNetworkFetcherFactory({ platform.pictures })); add(SpacePictures); add(PassedPictures); add(PictureAgent)
+            ImageLoader.Builder(app).components { add(PlexPictureMapper); add(SmallerPictureMapper); add(OkHttpNetworkFetcherFactory({ platform.pictures })); add(SvgPictures); add(SpacePictures); add(PassedPictures); add(PictureAgent)
                 // AVIF (Kisskh's posters) where Android reads none.
                 if (Build.VERSION.SDK_INT < 31) add(AvifPicture.Factory()) }
                 .memoryCache { MemoryCache.Builder().maxSizeBytes((if (platform.lowMemory) 28L else 90L) * 1024 * 1024).build() }
@@ -55,6 +55,10 @@ object Shared {
         }
         s.offer(link, if (link.startsWith("content:")) platform.nameOf(android.net.Uri.parse(link)) else null)
     }
+    /** A notification of something new, tapped: its title's page ([Store.openKey]). */
+    fun openTitle(key: String) { store?.openKey = key }
+    /** What the app is doing, for the beats of StreamLah Test's report (AndroidCrashes). */
+    fun doing(): String? = store?.busyNow()?.takeIf { it.isNotEmpty() }
     fun settleBars() { if (store != null) platform.settleBars() }
     /** A remote's or a keyboard's arrows show the focus; a touch puts it away again (see AndroidPlatform.keyed). */
     fun key(e: android.view.KeyEvent) {
@@ -66,6 +70,8 @@ object Shared {
     internal fun left() = platform.left()
     internal fun back() = platform.back()
     fun attach(activity: ComponentActivity?) = platform.attach(activity)
+    /** The screen left: the icon chosen goes on now (AndroidPlatform.iconOnLeaving). */
+    fun leaving() { if (store != null) platform.iconOnLeaving() }
 }
 
 fun ComponentActivity.showStreamLah() {

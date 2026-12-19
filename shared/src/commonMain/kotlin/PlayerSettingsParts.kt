@@ -33,7 +33,7 @@ fun PlayerPreview(p: Prefs, tv: Boolean, modifier: Modifier = Modifier) {
         Box(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(alpha = .7f)), startY = 120f)))
         Txt(tr("Preview"), type.small.copy(fontSize = 10.sp, fontWeight = FontWeight.ExtraBold, letterSpacing = 1.sp, color = white.copy(alpha = .8f)),
             Modifier.padding(12.dp).background(Color.Black.copy(alpha = .35f), CircleShape).padding(horizontal = 8.dp, vertical = 3.dp))
-        if (p.playerClock) Txt("21:40 · 82%", small, Modifier.align(Alignment.TopEnd).padding(14.dp))
+        if (Ctl.Clock in barsOf(p, BarsKind.Touch, true).top) Txt("21:40 · 82%", small, Modifier.align(Alignment.TopEnd).padding(14.dp))
         // In the middle: back, pause, on; not with Minimal (a television always has them).
         if (!p.minimal || tv) Row(Modifier.align(Alignment.Center).offset(y = (-10).dp), Arrangement.spacedBy(28.dp), Alignment.CenterVertically) {
             for ((icon, big) in listOf(PlayerIcons.replay to false, PlayerIcons.pause to true, PlayerIcons.ahead to false))

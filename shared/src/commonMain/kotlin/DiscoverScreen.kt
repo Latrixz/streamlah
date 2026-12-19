@@ -108,8 +108,8 @@ fun LazyListScope.discover(s: Screen.Extensions, nav: Nav, shown: List<Offer>, r
     val f = s.find
     // Nothing to search yet (no directory, no list of one's own): the directory's box is the page's one field, as two boxes, one above the other, lost people.
     if (bare) {
-        item(key = "directory") { DirectoryPanel(f) { s.came = s.tab; s.kind = Kind.CloudStream; s.tab = Pane.Installed } }
-        item(key = "state") { Reading(shown.isEmpty(), f) { k -> s.came = s.tab; s.kind = k; s.tab = Pane.Installed } }
+        item(key = "directory") { DirectoryPanel(f) }
+        item(key = "state") { Reading(shown.isEmpty(), f) { k -> nav.adding = Adding(kind = k) } }
         return
     }
     item(key = "find") {
@@ -126,10 +126,10 @@ fun LazyListScope.discover(s: Screen.Extensions, nav: Nav, shown: List<Offer>, r
         } }
     }
     item(key = "address") { Address(f) }
-    item(key = "filters") { Filters(f, nav, shown.size) { s.came = s.tab; s.kind = Kind.CloudStream; s.tab = Pane.Installed } }
+    item(key = "filters") { Filters(f, nav, shown.size) }
     // No directory yet: where to give one stays open, as Discover has nothing else.
     item(key = "directory") { if (f.changing || LocalStore.current.prefs.directory.isBlank()) DirectoryPanel(f) }
-    item(key = "state") { Reading(shown.isEmpty(), f) { k -> s.came = s.tab; s.kind = k; s.tab = Pane.Installed } }
+    item(key = "state") { Reading(shown.isEmpty(), f) { k -> nav.adding = Adding(kind = k) } }
     for (r in rows) item(key = "row " + r.key) { Shelf(r, f, nav) }
     if (rows.isNotEmpty()) item(key = "all") {
         Row(Modifier.padding(top = 26.dp, bottom = 4.dp), Arrangement.spacedBy(12.dp), Alignment.Bottom) { Txt(tr("All extensions"), LocalType.current.row); Txt(counted(shown.size, "extension"), LocalType.current.small, Modifier.padding(bottom = 2.dp)) }
@@ -172,7 +172,7 @@ val Purpose.hue get() = androidx.compose.ui.graphics.Color(when (this) {
 })
 /** The most particular of what it's for: an Asian drama site is that before it is one of films and series. */
 val Offer.mainly get() = listOf(Purpose.Torrents, Purpose.Subtitles, Purpose.Live, Purpose.Asian, Purpose.Anime, Purpose.Manga, Purpose.Novels, Purpose.Music, Purpose.Films).firstOrNull { it in purposes }
-    ?: when (eco) { Ecosystem.Mihon -> Purpose.Manga; Ecosystem.Aniyomi -> Purpose.Anime; Ecosystem.LNReader -> Purpose.Novels; else -> null }
+    ?: when (eco) { Ecosystem.Mihon -> Purpose.Manga; Ecosystem.Aniyomi -> Purpose.Anime; Ecosystem.LNReader, Ecosystem.IReader -> Purpose.Novels; else -> null }
 /** What an extension's colour is: that of what it's mainly for. */
 val Offer.hue get() = (mainly ?: Purpose.All).hue
 
@@ -259,7 +259,7 @@ fun DoneNote(nav: Nav, modifier: Modifier) {
 }
 
 @Composable
-private fun Filters(f: Finding, nav: Nav, count: Int, byAddress: () -> Unit) {
+private fun Filters(f: Finding, nav: Nav, count: Int) {
     val store = LocalStore.current; val type = LocalType.current; val d = store.discovery
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Margins(24.dp, 24.dp) { Row(Modifier.horizontalScroll(rememberScrollState()).focusGroup().padding(6.dp), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
@@ -272,7 +272,7 @@ private fun Filters(f: Finding, nav: Nav, count: Int, byAddress: () -> Unit) {
             // Which app's: a quiet filter, for one who knows what they are after.
             Chip(tr("From: {1}", f.from?.tag ?: tr("All")), f.from != null) {
                 // Every kind this device runs, those with nothing yet too: choosing one says how to add its lists.
-                val ecos = Ecosystem.entries.filter { e -> store.platform.reads || (e != Ecosystem.Mihon && e != Ecosystem.Aniyomi && e != Ecosystem.Aidoku) }
+                val ecos = Ecosystem.entries.filter { e -> store.platform.reads || (e != Ecosystem.Mihon && e != Ecosystem.Aniyomi && e != Ecosystem.Aidoku && e != Ecosystem.Kotatsu && e != Ecosystem.IReader) }
                 nav.sheet = Sheet(tr("Extensions"), null, listOf(tr("All") to { f.from = null }) + ecos.map { e -> e.tag to { f.from = e } }, if (f.from == null) 0 else ecos.indexOf(f.from) + 1)
             }
             Chip(tr("Working only"), f.working) { f.working = !f.working }
@@ -288,9 +288,8 @@ private fun Filters(f: Finding, nav: Nav, count: Int, byAddress: () -> Unit) {
                     if (d.unreached > 0 && !d.loading) Txt(tr("Not reached this time: {1}", counted(d.unreached, "list")), type.small.copy(color = Ink.mute), maxLines = 2)
                 }
             }
-            // One's own list, add-on or Nuvio list by its address: where the Installed tab takes it.
+            // One's own list, add-on or Nuvio list by its address: the page's + Add, at the top.
             @Composable fun Buttons() {
-                Button(tr("Add by address"), Icons.plus, Look.Quiet) { byAddress() }
                 // Without one, its box is open already.
                 if (LocalStore.current.prefs.directory.isNotBlank()) Button(tr("Change directory"), look = Look.Quiet) { f.changing = !f.changing }
             }
@@ -306,7 +305,7 @@ private fun Filters(f: Finding, nav: Nav, count: Int, byAddress: () -> Unit) {
 
 /** Where Discover finds extensions: a directory's code (a short link, as CloudStream's lists have) or address. Nothing is installed by it. */
 @Composable
-private fun DirectoryPanel(f: Finding, byAddress: (() -> Unit)? = null) {
+private fun DirectoryPanel(f: Finding) {
     val store = LocalStore.current; val type = LocalType.current; val d = store.discovery
     val text = remember { TextFieldState(Directory.typed(store.prefs.directory)) }
     val scope = rememberCoroutineScope()
@@ -331,8 +330,6 @@ private fun DirectoryPanel(f: Finding, byAddress: (() -> Unit)? = null) {
             Field(text, tr("Code or address of a directory"), Modifier.weight(1f), ImeAction.Done, ground = Ink.base) { use() }
             if (trying) Busy() else Button(tr("Use it"), look = Look.Primary) { use() }
         }
-        // Alone on the page: one's own list, add-on or Nuvio list by its address, as the filters' line offers when there is one.
-        if (byAddress != null) Button(tr("Add by address"), Icons.plus, Look.Quiet) { byAddress() }
         if (store.prefs.directory.isNotBlank()) Button(tr("Remove the directory"), look = Look.Quiet) { store.setPrefs { it.copy(directory = "") }; d.reset(); text.setTextAndPlaceCursorAtEnd(""); f.changing = false }
     }
 }
@@ -583,9 +580,9 @@ fun steps(o: Offer): List<String> {
             if (a.resources.any { it.name == "subtitles" }) tr("It adds subtitles to whatever you play, and to Find online.") else null,
             if (a.resources.any { it.name == "meta" }) tr("It gives stories, cast and episodes of titles.") else null,
         )
-        o.likeOf == Ecosystem.Mihon -> listOf(tr("Pick it as the source on Home."), tr("Browse or search its manga."), tr("Chapters open in StreamLah's reader, where you left off."))
-        o.likeOf == Ecosystem.LNReader -> listOf(tr("Pick it as the source on Home."), tr("Browse or search its novels."), tr("Chapters open in StreamLah's reader, where you left off."))
-        else -> listOf(tr("Pick it as the source on Home, with the button at the top."), tr("Its rows show there, and Search looks in it."), tr("Press Play: it finds the links, and they play in StreamLah."))
+        o.likeOf == Ecosystem.Mihon -> listOf(tr("Pick it as the source on Home."), tr("Browse or search its manga."), tr("Chapters open in Streamlah's reader, where you left off."))
+        o.likeOf == Ecosystem.LNReader -> listOf(tr("Pick it as the source on Home."), tr("Browse or search its novels."), tr("Chapters open in Streamlah's reader, where you left off."))
+        else -> listOf(tr("Pick it as the source on Home, with the button at the top."), tr("Its rows show there, and Search looks in it."), tr("Press Play: it finds the links, and they play in Streamlah."))
     }
 }
 
@@ -619,7 +616,7 @@ private fun facts(o: Offer, mine: Installed?, not: String?): List<Triple<String,
 private fun devices(o: Offer) = when {
     o.eco == Ecosystem.Mihon && o.plugin?.jar != null -> tr("Android 8 and newer, Mac, Windows and iPhone")
     // Aniyomi's .apk is made the computers' and iPhone's own by their engine, as Android 8 and newer runs it.
-    o.eco == Ecosystem.Aniyomi || o.eco == Ecosystem.Aidoku -> tr("Android 8 and newer, Mac, Windows and iPhone")
+    o.eco == Ecosystem.Aniyomi || o.eco == Ecosystem.Aidoku || o.eco == Ecosystem.Kotatsu || o.eco == Ecosystem.IReader -> tr("Android 8 and newer, Mac, Windows and iPhone")
     o.eco == Ecosystem.Mihon -> tr("Android 8 and newer")
     else -> tr("Android, Mac, Windows and iPhone")
 }
@@ -633,7 +630,7 @@ private fun gives(o: Offer, mine: Installed?): List<Triple<ImageVector, String, 
             val rows = a.catalogs.count { !it.needs }
             if (rows > 0) out += Triple(Icons.home, tr("Rows on Home"), counted(rows, "catalog"))
             if (a.catalogs.any { it.search }) out += Triple(Icons.search, tr("Search"), tr("Find titles by name"))
-            if (a.resources.any { it.name == "stream" }) out += Triple(Icons.play, tr("Streams"), tr("Plays inside StreamLah"))
+            if (a.resources.any { it.name == "stream" }) out += Triple(Icons.play, tr("Streams"), tr("Plays inside Streamlah"))
             if (a.resources.any { it.name == "subtitles" }) out += Triple(Icons.captions, tr("Subtitles"), tr("Subtitles for what you play"))
             if (a.resources.any { it.name == "meta" }) out += Triple(Icons.info, tr("Details"), tr("Stories, cast and episodes of titles"))
         }
@@ -642,13 +639,13 @@ private fun gives(o: Offer, mine: Installed?): List<Triple<ImageVector, String, 
             if (o.scraper.languages.isNotEmpty()) out += Triple(Icons.globe, tr("Language"), o.scraper.languages.joinToString(", ") { spokenLanguage(languageCodeOf(it) ?: it) })
         }
         o.likeOf == Ecosystem.Mihon || o.likeOf == Ecosystem.LNReader -> {
-            out += Triple(Icons.book, tr("Read"), tr("Chapters open in StreamLah's reader"))
+            out += Triple(Icons.book, tr("Read"), tr("Chapters open in Streamlah's reader"))
             out += Triple(Icons.search, tr("Search"), tr("Find titles by name"))
         }
         else -> {
             if (o.types.isNotEmpty()) out += Triple(Icons.tv, tr("Kinds"), o.types.filter { !it.equals("NSFW", true) }.take(5).joinToString(", ") { typeName(it) })
             out += Triple(Icons.search, tr("Search"), tr("Find titles by name"))
-            out += Triple(Icons.play, tr("Streams"), tr("Plays inside StreamLah"))
+            out += Triple(Icons.play, tr("Streams"), tr("Plays inside Streamlah"))
         }
     }
     if (mine != null) {
@@ -660,7 +657,7 @@ private fun gives(o: Offer, mine: Installed?): List<Triple<ImageVector, String, 
 }
 
 /** What a person pasted is an address rather than a search: a link of the apps', or the web's. */
-fun looksLikeAddress(t: String) = Regex("(?i)^(https?|cloudstreamrepo|stremio|nuvio|lnreader|tachiyomi|mihon|skystream)://\\S+$").matches(t.trim()) ||
+fun looksLikeAddress(t: String) = Regex("(?i)^(https?|cloudstreamrepo|stremio|nuvio|lnreader|tachiyomi|mihon|tsundoku|skystream)://\\S+$").matches(t.trim()) ||
     Regex("(?i)^[a-z0-9-]+(\\.[a-z0-9-]+)+/\\S*$").matches(t.trim())
 
 /** An address in the search: added as what it is (a list of extensions, a Stremio add-on, a Nuvio list), not searched for. */
@@ -692,4 +689,4 @@ private fun Modifier.bleed(by: androidx.compose.ui.unit.Dp) = layout { m, c ->
 }
 
 /** Where an app's lists are added, on the Installed tab. */
-val Ecosystem.kind get() = when (this) { Ecosystem.CloudStream -> Kind.CloudStream; Ecosystem.Stremio -> Kind.Stremio; Ecosystem.Nuvio -> Kind.Nuvio; Ecosystem.Aniyomi -> Kind.Aniyomi; Ecosystem.Mihon -> Kind.Manga; Ecosystem.LNReader -> Kind.Novels; Ecosystem.Mangayomi -> Kind.Mangayomi; Ecosystem.Vega -> Kind.Vega; Ecosystem.Yorin -> Kind.Yorin; Ecosystem.Aidoku -> Kind.Aidoku }
+val Ecosystem.kind get() = when (this) { Ecosystem.CloudStream -> Kind.CloudStream; Ecosystem.Stremio -> Kind.Stremio; Ecosystem.Nuvio -> Kind.Nuvio; Ecosystem.Aniyomi -> Kind.Aniyomi; Ecosystem.Mihon -> Kind.Manga; Ecosystem.LNReader, Ecosystem.IReader -> Kind.Novels; Ecosystem.Mangayomi -> Kind.Mangayomi; Ecosystem.Vega -> Kind.Vega; Ecosystem.Yorin -> Kind.Yorin; Ecosystem.Aidoku -> Kind.Aidoku; Ecosystem.Kotatsu -> Kind.Kotatsu }

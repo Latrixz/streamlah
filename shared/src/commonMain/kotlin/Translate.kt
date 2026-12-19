@@ -85,6 +85,42 @@ internal fun sameLanguage(from: String?, to: String): Boolean {
     return googleFrom(f) == googleCode(to) || (to != "zh" && f.substringBefore('-').substringBefore('_') == to.lowercase())
 }
 
+/** Whether [c] is written in the script of language [lang] (its code); null where its script isn't known here. */
+internal fun inScriptOf(lang: String, c: Char): Boolean? {
+    val n = c.code
+    return when (lang.lowercase().substringBefore('-').substringBefore('_')) {
+        "ar", "fa", "ur", "ps", "ckb" -> n in 0x0600..0x06FF || n in 0x0750..0x077F || n in 0xFB50..0xFDFF || n in 0xFE70..0xFEFF
+        "ru", "uk", "bg", "be", "kk", "mn", "sr", "mk" -> n in 0x0400..0x04FF
+        "ko" -> n in 0xAC00..0xD7AF || n in 0x1100..0x11FF || n in 0x3130..0x318F
+        "ja" -> n in 0x3040..0x30FF || n in 0x4E00..0x9FFF || n in 0x3400..0x4DBF
+        "zh" -> n in 0x4E00..0x9FFF || n in 0x3400..0x4DBF
+        "th" -> n in 0x0E00..0x0E7F
+        "hi", "mr", "ne" -> n in 0x0900..0x097F
+        "ta" -> n in 0x0B80..0x0BFF
+        "bn" -> n in 0x0980..0x09FF
+        "he", "iw" -> n in 0x0590..0x05FF
+        "el" -> n in 0x0370..0x03FF
+        "en", "es", "fr", "de", "pt", "it", "id", "ms", "fil", "tl", "vi", "tr", "pl", "nl", "ro", "cs", "sv", "da", "no", "nb", "fi", "hu" ->
+            c in 'a'..'z' || c in 'A'..'Z' || n in 0x00C0..0x024F || n in 0x1E00..0x1EFF
+        else -> null
+    }
+}
+
+/**
+ * The language a text is said to be in ([from], its source's), or null (Google tells it) where most of its letters aren't written
+ * as that language is: an Arabic site's chapter left in English, told to Google as Arabic, came back as it was, but for its
+ * Arabic title (Telegram, 2026-12-18). A language whose script isn't known here stays as said.
+ */
+internal fun fromAsWritten(from: String?, texts: List<String>): String? {
+    if (from == null) return null
+    var all = 0; var its = 0
+    for (t in texts) for (c in t) if (c.isLetter()) {
+        val fits = inScriptOf(from, c) ?: return from
+        all++; if (fits) its++
+    }
+    return if (all == 0 || its * 2 >= all) from else null
+}
+
 /** The language translated into: the one chosen, else the app's. */
 fun translateTarget(p: Prefs) = p.translateTo.takeIf { it in translateLanguages } ?: Lang.code
 
@@ -139,10 +175,10 @@ internal fun parseGoogle(text: String): String? = runCatching {
  * questions as fit, a line each: where the lines that come back aren't as many, each is asked on its own. A text that
  * can't be translated comes back as it was; null where none could (no connection).
  */
-suspend fun translateAll(platform: Platform, texts: List<String>, to: String, from: String? = null, progress: (Float) -> Unit = {}): List<String>? {
+suspend fun translateAll(platform: Platform, texts: List<String>, to: String, from: String? = null, progress: (Float) -> Unit = {}, missed: (Int) -> Unit = {}): List<String>? {
     if (texts.isEmpty()) return texts
     // The person's own AI, where they chose it: it alone, as they chose it rather than Google.
-    ownAi()?.let { return aiAll(platform, it, texts, to, from, progress) }
+    ownAi()?.let { return aiAll(platform, it, texts, to, from, progress, missed) }
     val tl = googleCode(to); val sl = googleFrom(from)
     val flat = texts.map { it.replace('\n', ' ').trim() }
     val out = flat.toMutableList()
@@ -159,6 +195,7 @@ suspend fun translateAll(platform: Platform, texts: List<String>, to: String, fr
     val count = Mutex()
     var done = 0
     var refused = false
+    var left = 0
     // Each text answered on its own first (the Chrome extension's address), as they can't come back out of place. Else all as
     // lines of one, taken only where as many come back and none empty that wasn't: that one can join two lines and leave one
     // empty, as many still, putting each after on the line before.
@@ -181,7 +218,7 @@ suspend fun translateAll(platform: Platform, texts: List<String>, to: String, fr
                 platform.note("translate: ${empty.size} came back empty, asked again: ${texts[empty[0]].take(80)}")
                 once(empty.map { texts[it] })?.forEachIndexed { k, t -> if (t.isNotBlank()) got[empty[k]] = t }
             }
-            return got.mapIndexed { i, t -> if (t.isBlank() && texts[i].isNotBlank()) texts[i] else t }
+            return got.mapIndexed { i, t -> if (t.isBlank() && texts[i].isNotBlank()) { count.withLock { left++ }; texts[i] } else t }
         }
         // Turned away three times: the rest isn't asked either.
         refused = true
@@ -197,6 +234,7 @@ suspend fun translateAll(platform: Platform, texts: List<String>, to: String, fr
                     if (asked.isNotEmpty() && !refused) {
                         val lines = ask(asked.map { part[it] })
                         if (lines != null) { any = true; asked.forEachIndexed { k, at -> out[r.first + at] = lines[k].trim() } }
+                        else count.withLock { left += asked.size }
                     }
                     count.withLock { done++; progress(done.toFloat() / parts.size) }
                     any
@@ -205,6 +243,7 @@ suspend fun translateAll(platform: Platform, texts: List<String>, to: String, fr
         }.awaitAll().any { it }
     }
     if (refused) return null
+    if (left > 0) missed(left)
     return if (worked || flat.none { t -> t.any(Char::isLetter) }) out else null
 }
 
@@ -228,17 +267,31 @@ private suspend fun chaptersKept(platform: Platform) = chaptersKept ?: (
     platform.read("novels.json")?.let { runCatching { lax.decodeFromString<List<KeptChapter>>(it) }.getOrNull() }.orEmpty().toMutableList()
 ).also { chaptersKept = it }
 
-/** A novel's chapter into [to]: its words, paragraph by paragraph; its pictures as they are. Null where it couldn't be translated. */
-suspend fun translateChapter(platform: Platform, key: String, text: List<Passage>, to: String, from: String?): List<Passage>? {
+/**
+ * Whether a chapter kept as translated has paragraphs still as they were: kept so before a partly translated chapter was
+ * told apart (1.3.0's own AI, busy, left most of a chapter in English and kept it); a long one the same isn't a name.
+ */
+internal fun leftOver(words: List<String>, said: List<String>) =
+    words.indices.any { i -> words[i].length >= 60 && ' ' in words[i] && said.getOrNull(i) == words[i].replace('\n', ' ').trim() }
+
+/**
+ * A novel's chapter into [to]: its words, paragraph by paragraph; its pictures as they are. Null where it couldn't be translated.
+ * Where some paragraphs couldn't be (an AI busy or at its day's limit), they stay as they were, [partly] is told, and it isn't
+ * kept: opened again, it is asked again.
+ */
+suspend fun translateChapter(platform: Platform, key: String, text: List<Passage>, to: String, from: String?, partly: () -> Unit = {}): List<Passage>? {
     val words = text.filterIsInstance<Passage.Text>()
     val id = md5("$key|$to${translatorMark()}|" + sourceOf(words.joinToString("\n") { it.text }))
     fun put(said: List<String>): List<Passage> { var k = 0; return text.map { p -> if (p is Passage.Text) p.copy(text = said[k++]) else p } }
     chapters[id]?.let { return it }
     val kept = chaptersLock.withLock { chaptersKept(platform).firstOrNull { it.id == id } }?.let { k ->
-        platform.read("novel-${k.slot}.json")?.let { runCatching { lax.decodeFromString<List<String>>(it) }.getOrNull() }?.takeIf { it.size == words.size }
+        platform.read("novel-${k.slot}.json")?.let { runCatching { lax.decodeFromString<List<String>>(it) }.getOrNull() }?.takeIf { it.size == words.size && !leftOver(words.map { w -> w.text }, it) }
     }
-    val said = kept ?: translateAll(platform, words.map { it.text }, to, from) ?: return null
+    var left = 0
+    // Said as the source's language only where it is written so: a site's chapter left in another is told by Google.
+    val said = kept ?: translateAll(platform, words.map { it.text }, to, fromAsWritten(from, words.map { it.text }), missed = { left = it }) ?: return null
     val out = put(said)
+    if (left > 0) { platform.note("translate: $left of ${words.size} paragraphs left as they were, not kept"); partly(); return out }
     chapters[id] = out
     while (chapters.size > 40) chapters.remove(chapters.keys.first())
     if (kept == null) chaptersLock.withLock {

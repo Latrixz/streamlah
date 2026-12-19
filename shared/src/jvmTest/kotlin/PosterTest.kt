@@ -35,6 +35,27 @@ class PosterTest {
         k = .8f; repeat(3) { mainClock.advanceTimeByFrame() }; right("as it shrinks"); rest(1500); right("shrunk")
     }
 
+    /**
+     * A source's icon: an SVG (cinezo's, as its site gives it) is drawn, its colour where the picture is; one that won't load is
+     * the source's first letter on a plain tile, as one without an icon (it was our faint mark on a wash, taken for one still on its way).
+     */
+    @Test fun sourceIcons() = runComposeUiTest {
+        val dir = kotlin.io.path.createTempDirectory("icons").toFile()
+        val svg = File(dir, "icon.svg").apply { writeText("""<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><rect width="32" height="32" fill="#ff0000"/></svg>""") }
+        coil3.SingletonImageLoader.setUnsafe(coil3.ImageLoader.Builder(coil3.PlatformContext.INSTANCE).components { add(SvgPictures) }.build())
+        val scope = CoroutineScope(Dispatchers.Unconfined)
+        val store = Store(DesktopPlatform(File("/tmp/none"), File("/tmp/none"), scope), scope)
+        mainClock.autoAdvance = false
+        setContent { CompositionLocalProvider(LocalStore provides store, LocalType provides rememberType(), LocalDensity provides Density(1f)) {
+            Row { Logo(svg.toURI().toString(), "cinezo", 40.dp); Logo(File(dir, "gone.png").toURI().toString(), "Lucifer", 40.dp); Logo(null, "Nothing", 40.dp) }
+        } }
+        fun rest(ms: Int) { val e = System.currentTimeMillis() + ms; while (System.currentTimeMillis() < e) { mainClock.advanceTimeByFrame(); Thread.sleep(8) } }
+        rest(1500); mainClock.advanceTimeBy(4000); rest(800)
+        assertEquals(0xFF0000, onRoot().captureToImage().toAwtImage().getRGB(20, 20) and 0xFFFFFF, "the SVG drawn")
+        assertTrue(onAllNodesWithText("C").fetchSemanticsNodes().isEmpty(), "a drawn icon has no letter")
+        onNodeWithText("L").assertExists(); onNodeWithText("N").assertExists()
+    }
+
     /** A site's small copy of a cover (WordPress's "-175x238", Jetpack's "?resize="): the whole one asked for instead. */
     @Test fun wholeCovers() {
         assertEquals("https://gdscans.com/wp-content/uploads/2024/03/cover-1.jpeg", wholePicture("https://gdscans.com/wp-content/uploads/2024/03/cover-1-175x238.jpeg"))

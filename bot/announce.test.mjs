@@ -55,15 +55,15 @@ test("nothing sent gives the claim back, for the next run", async () => {
 });
 
 test("?only=tidy takes away the second post of a release on Discord and keeps the first pinned", async () => {
-  const card = { contents: ["**StreamLah 1.1.0** is out\nmore", "part 2"] };
+  const card = { contents: ["**Streamlah 1.1.0** is out\nmore", "part 2"] };
   const me = { id: "9" }, other = { id: "5" };
   const msgs = [ // newest first, as Discord gives them
     { id: "108", author: other, content: "nice!" },
     { id: "107", author: me, content: "part 2" },
-    { id: "106", author: me, content: "**StreamLah 1.1.0** is out\nmore" },
+    { id: "106", author: me, content: "**Streamlah 1.1.0** is out\nmore" },
     { id: "105", author: me, content: "part 2" },
-    { id: "104", author: me, content: "**StreamLah 1.1.0** is out\nmore" },
-    { id: "103", author: me, content: "**StreamLah 1.0.0** is out" },
+    { id: "104", author: me, content: "**Streamlah 1.1.0** is out\nmore" },
+    { id: "103", author: me, content: "**Streamlah 1.0.0** is out" },
   ];
   const gone = [], pinned = [];
   globalThis.fetch = async (u, o = {}) => {
@@ -81,7 +81,7 @@ test("?only=tidy takes away the second post of a release on Discord and keeps th
 });
 
 test("read from GitHub's pages (its API turned away), the notes come whole: Discord's post lists New once, and Fixed", async () => {
-  const notes = "<p>StreamLah 9.9: things. It offers the update by itself.</p>\n<p><strong>New</strong></p>\n<ul>\n<li><strong>A:</strong> does <code>a</code></li>\n<li><strong>B:</strong> b</li>\n</ul>\n<p><strong>Fixed</strong></p>\n<ul>\n<li><strong>C</strong> works</li>\n</ul>\n<p><strong>Privacy:</strong> none <a href=\"https://x.example/p\">here</a>.</p>";
+  const notes = "<p>Streamlah 9.9: things. It offers the update by itself.</p>\n<p><strong>New</strong></p>\n<ul>\n<li><strong>A:</strong> does <code>a</code></li>\n<li><strong>B:</strong> b</li>\n</ul>\n<p><strong>Fixed</strong></p>\n<ul>\n<li><strong>C</strong> works</li>\n</ul>\n<p><strong>Privacy:</strong> none <a href=\"https://x.example/p\">here</a>.</p>";
   const esc = (x) => x.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
   const page = "https://github.com/Latrixz/streamlah/releases/tag/v9.9.0";
   globalThis.fetch = async (u) => {
@@ -95,10 +95,10 @@ test("read from GitHub's pages (its API turned away), the notes come whole: Disc
   const { post } = await import("./worker.js");
   const rel = await latest();
   assert.equal(rel.published_at, "2026-12-13T21:54:32Z");
-  assert.match(rel.body, /^StreamLah 9\.9: things\./);
+  assert.match(rel.body, /^Streamlah 9\.9: things\./);
   assert.match(rel.body, /\*\*New\*\*\n- \*\*A:\*\* does `a`\n- \*\*B:\*\* b\n\n\*\*Fixed\*\*\n- \*\*C\*\* works/);
   const text = post(rel, null).join("\n");
   assert.equal(text.match(/\*\*A:\*\*/g).length, 1);
   assert.match(text, /🔧 \*\*Fixed\*\*/);
-  assert.match(text.split("\n")[2], /^StreamLah 9\.9: things\./);
+  assert.match(text.split("\n")[2], /^Streamlah 9\.9: things\./);
 });

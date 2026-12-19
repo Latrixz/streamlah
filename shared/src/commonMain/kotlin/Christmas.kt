@@ -65,11 +65,11 @@ fun Store.endChristmasLook() {
     setPrefs { it.copy(room = it.roomBack ?: if (it.room.seasonal) Room.Ink else it.room, accent = it.accentBack ?: it.accent, roomBack = null, accentBack = null) }
 }
 
-/** Home's chip with the days to the 25th: pressed, the Christmas films. There only while the films are there to open. */
+/** Home's chip with the days to the 25th: pressed, the Christmas films. There only while the films are there to open, and only in Movies (not Anime, Audiobooks…). */
 @Composable
 fun ChristmasChip(nav: Nav, small: Boolean, modifier: Modifier = Modifier) {
     val store = LocalStore.current
-    if (!store.christmasNow || store.explore.christmasTitles.size < 4) return
+    if (!store.christmasNow || store.prefs.mediaNow != Media.Films || store.explore.christmasTitles.size < 4) return
     val days = daysToChristmas(store.platform.today()) ?: return
     val word = when (days) { 0 -> tr("Merry Christmas!"); 1 -> tr("Christmas is tomorrow"); else -> tr("{1} days to Christmas", days) }
     val type = LocalType.current
@@ -100,7 +100,7 @@ fun ChristmasCards(nav: Nav, calm: Boolean, modifier: Modifier) {
     val p = store.prefs
     if (today.endsWith("-12-25") && p.greetedYear < year) {
         val done = { store.setPrefs { it.copy(greetedYear = year) } }
-        Column(modifier.padding(horizontal = 16.dp).padding(bottom = 96.dp).widthIn(max = 440.dp).background(Color(0xF7261318), RoundedCornerShape(22.dp)).border(1.dp, Color(0xFFD9434B).copy(alpha = .5f), RoundedCornerShape(22.dp)).padding(20.dp).testTag("greeting")) {
+        Column(modifier.padding(horizontal = 16.dp).padding(bottom = 96.dp).widthIn(max = 440.dp).swipeAway(year) { done() }.background(Color(0xF7261318), RoundedCornerShape(22.dp)).border(1.dp, Color(0xFFD9434B).copy(alpha = .5f), RoundedCornerShape(22.dp)).padding(20.dp).testTag("greeting")) {
             if (store.motion == Motion.Full) Confetti(Modifier.fillMaxWidth().height(16.dp))
             Txt(tr("Merry Christmas, {1}!", store.profile.label), type.title.copy(color = Color(0xFFF5F1E8)), maxLines = 2)
             Txt(tr("Thanks for watching with us this year."), type.body.copy(color = Color(0xFFCBB3B6)), Modifier.padding(top = 6.dp), maxLines = 2)
@@ -111,7 +111,7 @@ fun ChristmasCards(nav: Nav, calm: Boolean, modifier: Modifier) {
     } else if (!p.christmasOffered) {
         // Unanswered a while, it goes, and stays gone: the looks wait in Appearance.
         LaunchedEffect(Unit) { delay(14_000); store.setPrefs { it.copy(christmasOffered = true) } }
-        Column(modifier.padding(horizontal = 16.dp).padding(bottom = 96.dp).widthIn(max = 440.dp).background(Color(0xF71E2027), RoundedCornerShape(22.dp)).border(1.dp, Color.White.copy(alpha = .16f), RoundedCornerShape(22.dp)).padding(16.dp).testTag("look offer")) {
+        Column(modifier.padding(horizontal = 16.dp).padding(bottom = 96.dp).widthIn(max = 440.dp).swipeAway(Unit) { store.setPrefs { it.copy(christmasOffered = true) } }.background(Color(0xF71E2027), RoundedCornerShape(22.dp)).border(1.dp, Color.White.copy(alpha = .16f), RoundedCornerShape(22.dp)).padding(16.dp).testTag("look offer")) {
             Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween, Alignment.CenterVertically) {
                 Txt(tr("Try the Christmas look?"), type.label.copy(color = Color(0xFFF5F1E8), fontWeight = FontWeight.Bold), maxLines = 1)
                 Box(Modifier.pressable(16.dp) { store.setPrefs { it.copy(christmasOffered = true) } }.size(32.dp).semantics { contentDescription = tr("Not now") }, Alignment.Center) { Icon(Icons.close, 16.dp, Color(0xFFA4A59F)) }

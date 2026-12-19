@@ -42,7 +42,7 @@ class PartyTest {
         assertNull(PartyClient.announce(net, "ABC234", "Sam", m)); assertEquals("$ASSISTANT/party application/json", sent.single())
         answer = Answer(429, "{\"error\":\"soon\"}".encodeToByteArray()); assertEquals("This party was announced a few minutes ago", PartyClient.announce(net, "ABC234", "Sam", m))
         answer = Answer(404, "{\"error\":\"gone\"}".encodeToByteArray()); assertEquals(PartyProblem.Over.words, PartyClient.announce(net, "ABC234", "Sam", m))
-        answer = Answer(200, "StreamLah Assistant".encodeToByteArray()); assertEquals("Discord can't be reached. Try again", PartyClient.announce(net, "ABC234", "Sam", m))
+        answer = Answer(200, "Streamlah Assistant".encodeToByteArray()); assertEquals("Discord can't be reached. Try again", PartyClient.announce(net, "ABC234", "Sam", m))
         answer = Answer(502, "<html>".encodeToByteArray()); assertEquals("Discord can't be reached. Try again", PartyClient.announce(net, "ABC234", "Sam", m))
     }
     /** What may be lent to a party: no torrent, debrid service's, add-on with the host's own settings, local address or sign-in. */

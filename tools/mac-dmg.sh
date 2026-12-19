@@ -13,5 +13,5 @@ STAGE="$(mktemp -d)"; trap 'rm -rf "$STAGE"' EXIT
 ditto "$APP" "$STAGE/StreamLah.app"
 codesign --force --deep -s - "$STAGE/StreamLah.app"
 rm -f "$OUT"
-"$DMGBUILD" -s tools/dmg/settings.py -D app="$STAGE/StreamLah.app" -D background="$BG" -D icon=desktopApp/icons/icon.icns "StreamLah" "$OUT" >/dev/null
+"$DMGBUILD" -s tools/dmg/settings.py -D app="$STAGE/StreamLah.app" -D background="$BG" -D icon=desktopApp/icons/icon.icns "Streamlah" "$OUT" >/dev/null
 echo "made $OUT"

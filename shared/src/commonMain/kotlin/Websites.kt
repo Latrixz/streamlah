@@ -2,6 +2,7 @@ package com.streamlah
 
 import androidx.compose.runtime.Immutable
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
@@ -46,19 +47,21 @@ import kotlinx.serialization.json.put
     val rendered: Boolean = false,
     /** Its titles were found (by a search, or rows): a source. Else it is only opened as a website. */
     val works: Boolean = false,
+    /** It answered with a check for robots and no page ([SiteWalls]): opened as a website only. */
+    val walled: Boolean = false,
     /** A title's page of it had episodes. */
     val episodes: Boolean = false,
     /** The person let it open pop-ups (blocked otherwise). */
     val popups: Boolean = false,
     /** Its logo: the picture its pages name for themselves (an app's icon, else its favicon). */
     val icon: String? = null,
-    /** What it has, where it is one kind: "Anime", "AsianDrama" or "Movie" (as the site says of itself, or the person chose); null for all kinds. */
+    /** What it has, where it is one kind: "Anime", "TvSeries" or "Movie" (as the site says of itself, or the person chose; "AsianDrama" from before is a series site too); null for all kinds. */
     val kind: String? = null,
 ) {
     /** The kinds of title its source has, as Home and Search sort sources. */
-    val types get() = when (kind) { "Anime" -> listOf("Anime", "AnimeMovie", "OVA"); "AsianDrama" -> listOf("AsianDrama", "Movie"); "Movie" -> listOf("Movie"); else -> listOf("Movie", "TvSeries", "Anime") }
+    val types get() = when (kind) { "Anime" -> listOf("Anime", "AnimeMovie", "OVA"); "TvSeries" -> listOf("TvSeries", "AsianDrama", "Movie"); "AsianDrama" -> listOf("AsianDrama", "Movie"); "Movie" -> listOf("Movie"); else -> listOf("Movie", "TvSeries", "Anime") }
     /** A title of it: a show (with episodes) or a film, of its kind. */
-    fun typeOf(show: Boolean): String? = when (kind) { "Anime" -> if (show) "Anime" else "AnimeMovie"; "AsianDrama" -> if (show) "AsianDrama" else "Movie"; "Movie" -> "Movie"; else -> null }
+    fun typeOf(show: Boolean): String? = when (kind) { "Anime" -> if (show) "Anime" else "AnimeMovie"; "TvSeries" -> if (show) "TvSeries" else "Movie"; "AsianDrama" -> if (show) "AsianDrama" else "Movie"; "Movie" -> "Movie"; else -> null }
 }
 
 /** A deliberately small, shareable record of how a website inspection went. It contains no response bodies or request headers. */
@@ -134,12 +137,75 @@ object SiteReader {
     data class Card(val name: String, val url: String, val poster: String?)
     /** Titles shown together on a page, under [heading] where the page names them; [more] the page with the rest. */
     data class Group(val heading: String?, val more: String?, val cards: List<Card>)
-    data class EpisodeLink(val number: Int, val name: String?, val url: String)
+    data class EpisodeLink(val number: Int, val name: String?, val url: String, val season: Int? = null)
     /** What a title's page says of it. */
-    data class Facts(val name: String?, val poster: String?, val plot: String?, val year: Int?, val episodes: List<EpisodeLink>, val watch: String?, val tags: List<String>)
+    data class Facts(val name: String?, val poster: String?, val plot: String?, val year: Int?, val episodes: List<EpisodeLink>, val watch: String?, val tags: List<String>,
+        /** It has a Play or Watch button that isn't a link (a script takes it to its player's page): see [watchGuesses]. */
+        val plays: Boolean = false,
+        /** Who is in it, as its page shows them: their pictures, names and parts. */
+        val cast: List<Person> = emptyList(),
+        /** Its row of others like it ("More like this", "You may also like"). */
+        val related: List<Card> = emptyList(),
+        /** Its seasons and how many episodes each has, where its page carries TMDB's data of them. */
+        val seasons: List<Pair<Int, Int>> = emptyList(),
+        /** Its IMDb and TMDB numbers where its page says them ("imdb" to "tt0137523", "tmdb" to "550"). */
+        val ids: Map<String, String> = emptyMap())
+
+    /** TMDB's seasons in a page's data (sites made from TMDB's carry them): each season after its specials, with its number of episodes. */
+    fun tmdbSeasons(html: String): List<Pair<Int, Int>> {
+        val t = html.replace("\\\"", "\"")
+        return Regex("\\{[^{}]*?\"episode_count\":(\\d+)[^{}]*?\"season_number\":(\\d+)[^{}]*?\\}").findAll(t)
+            .mapNotNull { m -> val n = m.groupValues[1].toInt(); val season = m.groupValues[2].toInt(); if (season > 0 && n in 1..2000) season to n else null }
+            .distinctBy { it.first }.sortedBy { it.first }.toList()
+    }
+
+    /** An episode's address as a way to any other's ("…?season=1&episode=3", "…/season/1/episode/3"): null where it says neither. */
+    fun seasonWay(url: String): ((Int, Int) -> String)? {
+        Regex("([?&](?:amp;)?)season=(\\d+)").find(url)?.let { sm ->
+            val em = Regex("([?&](?:amp;)?)episode=(\\d+)").find(url) ?: return null
+            return { s, e -> url.replaceRange(em.range, "${em.groupValues[1]}episode=$e").let { u -> Regex("([?&](?:amp;)?)season=(\\d+)").replaceFirst(u, "${sm.groupValues[1]}season=$s") } }
+        }
+        Regex("(?i)/season[/-](\\d+)/episode[/-](\\d+)").find(url)?.let { m -> return { s, e -> url.replaceRange(m.range, "/season/$s/episode/$e") } }
+        return null
+    }
+
+    /** A title's own IMDb and TMDB numbers: its links to them, or its address where the site is made from TMDB's ("/movie/550" with TMDB's pictures). */
+    fun idsOf(html: String, base: String): Map<String, String> {
+        val out = LinkedHashMap<String, String>()
+        (Regex("imdb\\.com/title/(tt\\d{5,10})").find(html) ?: Regex("\\\\?\"imdb_id\\\\?\":\\\\?\"(tt\\d{5,10})").find(html))?.let { out["imdb"] = it.groupValues[1] }
+        val path = base.substringAfter("://").substringAfter('/', "").substringBefore('?')
+        val own = Regex("^(?:[a-z]{2}/)?(movie|tv)/(\\d+)(?:[/-]|$)").find(path)
+        when {
+            own != null && "image.tmdb.org" in html -> out["tmdb"] = own.groupValues[2]
+            else -> Regex("themoviedb\\.org/(movie|tv)/(\\d+)").find(html)?.let { out["tmdb"] = it.groupValues[2] }
+        }
+        return out
+    }
+
+    /**
+     * A title's name: as its card said it (Home's, a search's), not its page's longer heading around it ("Watch Fight Club
+     * (1999) Online Free"); the page's where it is the shorter one in the card's (a show's name for its newest episode's card).
+     */
+    fun nameOf(card: String, page: String?): String {
+        val p = page?.trim().orEmpty(); val c = card.trim()
+        return when {
+            p.isEmpty() -> c
+            c.isEmpty() -> p
+            p.length > c.length && p.contains(c, true) -> c
+            c.length > p.length && c.contains(p, true) -> p
+            else -> c
+        }
+    }
+
+    /** Where a title's player's page usually is, where its Play button isn't a link: "/watch/movie/550" for "/movie/550". */
+    fun watchGuesses(url: String): List<String> {
+        val origin = Regex("^https?://[^/?#]+").find(url)?.value ?: return emptyList()
+        val path = url.removePrefix(origin).substringBefore('#').trimEnd('/').ifEmpty { return emptyList() }
+        return listOf("$origin/watch$path", "$origin$path/watch", "$origin/play$path")
+    }
 
     /** Paths of a site that aren't a title's. */
-    private val notTitles = Regex("/(genres?|category|categories|tags?|page|login|register|signup|sign-in|user|profile|contact|about|dmca|privacy|terms|faq|request|az-list|a-z|country|year|release|studio|network|cast|director|actor|search|filter|schedule|blog|news)(/|\\?|$)", RegexOption.IGNORE_CASE)
+    private val notTitles = Regex("/(genres?|category|categories|tags?|page|login|register|signup|sign-in|user|profile|contact|about|dmca|privacy|terms|faq|request|az-list|a-z|country|year|release|studio|network|cast|director|actor|search|filter|schedule|blog|news|vip|vip-center|space)(/|\\?|$)", RegexOption.IGNORE_CASE)
     private val buttonEpisode = Regex("(?i)^\\s*(?:(?:ep\\.?|episode|第)\\s*#?0*(\\d{1,4})(?![0-9])\\s*[集话話回]?|0*(\\d{1,4})\\s*(?:화|話|集|话))")
     private val episodeWord = Regex("(?i)(?:^|[^a-z])(?:episode|ep|eps|epi|episodio|épisode|folge|tập|ตอนที่|bölüm|серия|第)[\\s._#:-]*(\\d{1,4})(?!\\d)")
     private val episodeInPath = Regex("(?i)[/_-](?:episode|ep|eps)[/_-]?(\\d{1,4})(?![0-9])")
@@ -203,6 +269,8 @@ object SiteReader {
         return !notTitles.containsMatchIn("/" + path)
     }
 
+    private val runningTime = Regex("^\\d{1,3}(:\\d{2}){1,2}$")
+
     /** What a picture is called where it doesn't say what it shows. */
     private val generic = Regex("(?i)(video|image|img|poster|cover|thumb|thumbnail|picture|photo|banner|play|icon|logo|preview|loading)?")
 
@@ -222,7 +290,8 @@ object SiteReader {
             dom.text1(a).takeIf { it.length <= 80 },
             item?.let { p -> dom.selectFirst(p, "$heads, [class*=title], [class*=name]")?.let { dom.text1(it) } },
             item?.let { p -> dom.parent(p)?.let { g -> dom.selectFirst(g, "$heads, [class*=title], [class*=name]")?.let { dom.text1(it) } } },
-        ).map { plainLabel(entities(it)).trim() }.firstOrNull { it.length in 1..150 && !it.equals("poster", true) && !it.equals("image", true) } ?: return null
+        // Not a running time on the picture ("00:07:20", kubb.tv's videos).
+        ).map { plainLabel(entities(it)).trim() }.firstOrNull { it.length in 1..150 && !it.equals("poster", true) && !it.equals("image", true) && !runningTime.matches(it) } ?: return null
         return Card(name, url, pic)
     }
 
@@ -264,7 +333,8 @@ object SiteReader {
         fun named(e: Any): Pair<String, String?>? {
             val tag = dom.tagName(e).lowercase()
             if (dom.text(e).length > 160) return null
-            val h = if (tag.length == 2 && tag[0] == 'h' && tag[1].isDigit()) e else dom.selectFirst(e, "$heads, [class*=title], [class*=heading], [class*=header]")
+            // A heading itself before a part named so (kubb.tv's "header-news" bar holds its <h3> and its kinds' links).
+            val h = if (tag.length == 2 && tag[0] == 'h' && tag[1].isDigit()) e else dom.selectFirst(e, heads) ?: dom.selectFirst(e, "[class*=title], [class*=heading], [class*=header]")
             val name = if (h != null) dom.text1(h).trim().takeIf { it.length in 2..60 } ?: return null else {
                 // Words beside a link to the rest ("Popular films  More ›"): those words are its heading.
                 val more = dom.select(e, "a[href]").orEmpty().firstOrNull { a -> saysMore(dom.text1(a), null) } ?: return null
@@ -299,6 +369,9 @@ object SiteReader {
     /** Addresses of shows' pages. */
     private val showsPath = Regex("(?i)/(tv|tvseries|tv-series|tv-shows?|series|serie|shows?|s|t|anime|animes|drama|dramas|kdrama|season|seasons|episodes?|bangumi|cartoons?|dizi)(/|-|_|$)")
 
+    /** A row (its name, its address) or a title's address that is of shows. */
+    fun showsLike(name: String?, url: String) = name?.let { showsHeading.containsMatchIn(it) } == true || showsPath.containsMatchIn("/" + url.substringAfter("://").substringAfter('/', ""))
+
     /** A page's titles, those most likely to be shows first (in a row of them, or at an address of one), then the rest from the largest rows. */
     fun likelyShows(groups: List<Group>): List<Card> {
         val all = groups.sortedByDescending { it.cards.size }.flatMap { it.cards }
@@ -321,6 +394,17 @@ object SiteReader {
      * link with words and no picture in its header, navigation or a menu, or anywhere where its address says it is a
      * listing. The site's own words name them. Not its home, its search, nor its pages that aren't listings.
      */
+    /**
+     * An address's shape, to tell a title's page from a list's: its first part and how many parts ("watch", 2). One that is
+     * only a query on the site's front page by the query's first key ("?tag", 1), as "/?p=12" (a WordPress post) isn't a list
+     * like "/?cat=latest".
+     */
+    fun shape(u: String): Pair<String, Int> {
+        val parts = u.substringBefore('#').substringBefore('?').substringAfter("://").substringAfter('/', "").trim('/').split('/')
+        if (parts.size == 1 && parts[0].isEmpty() && '?' in u) return "?" + u.substringBefore('#').substringAfter('?').substringBefore('=').substringBefore('&') to 1
+        return parts.first() to parts.size
+    }
+
     fun menuPages(dom: AidokuDom, html: String, base: String): List<Pair<String, String>> {
         val doc = dom.parse(html, base, false)
         val home = base.substringBefore('#').substringBefore('?').trimEnd('/')
@@ -329,7 +413,9 @@ object SiteReader {
             if (dom.selectFirst(a, "img") != null) continue
             val url = resolveAddress(base, dom.attr(a, "href"))?.substringBefore('#') ?: continue
             if (siteOf(url) != siteOf(base) || url.trimEnd('/') == home || url.contains("search", true) || url in out) continue
-            val name = dom.text1(a).trim().takeIf { it.length in 2..24 && !it.all { c -> c.isDigit() } && !saysMore(it, null) } ?: continue
+            // Its name without the count a menu puts after it ("Netflix 278").
+            val name = dom.text1(a).trim().let { n -> n.replace(Regex("\\s*\\(?\\d[\\d,.]*\\)?$"), "").takeIf { it.length >= 2 } ?: n }
+                .takeIf { it.length in 2..24 && !it.all { c -> c.isDigit() } && !saysMore(it, null) } ?: continue
             if (notListing.containsMatchIn(name) || notListingPath.containsMatchIn("/" + url.substringAfter("://").substringAfter('/', ""))) continue
             val inMenu = generateSequence(dom.parent(a)) { dom.parent(it) }.take(8).any { p ->
                 dom.tagName(p).lowercase().let { it == "nav" || it == "header" } || menuPlace.containsMatchIn(dom.className(p) + " " + dom.id(p))
@@ -372,7 +458,8 @@ object SiteReader {
         val out = LinkedHashSet<String>()
         fun take(raw: String) {
             val u = resolveAddress(base, raw.trim().let { if (it.startsWith("//")) "https:$it" else it })?.takeIf { it.startsWith("http") } ?: return
-            if (siteOf(u) == siteOf(base) || AdShield.blocks(hostIn(u) ?: return)) return
+            // Not YouTube's: a title's trailer.
+            if (siteOf(u) == siteOf(base) || AdShield.blocks(hostIn(u) ?: return) || youTube(hostIn(u) ?: return) || adFrame(u)) return
             out += u
         }
         fun frameIn(text: String) = Regex("(?i)<iframe[^>]+src\\s*=\\s*[\"']([^\"']+)").find(text)?.groupValues?.get(1)
@@ -401,6 +488,61 @@ object SiteReader {
         val found = Regex("https?://[^\"'\\s<>\\\\]+?\\.(m3u8|mp4|mpd)(\\?[^\"'\\s<>\\\\]*)?").findAll(t).map { it.value }
             .filter { u -> hostIn(u)?.let { !AdShield.blocks(it) } == true }.distinct().toList()
         return found.sortedBy { if (it.substringBefore('?').endsWith(".m3u8", true)) 0 else 1 }.take(4)
+    }
+
+    /** A pager's box, by its class or id ("pagination", "pager", "page-numbers", "wp-pagenavi"). */
+    private val pagerWords = Regex("(?i)pagination|pager|page-?numbers|pagenav|paging|(^|[\\s_-])pages?($|[\\s_-])")
+    /** [url] is the page [here] (an address without its end "/") goes on at: "/page/2", "?page=2", "?p=2", "?from=2"; "/2/" where [here] is a list's ([listPath]). */
+    fun pageOfList(url: String, here: String): Boolean {
+        val u = url.substringBefore('#').trimEnd('/')
+        val bare = here.substringBefore('?').trimEnd('/')
+        // A bare "/2/" only on a person's or a list's page: a show's episode is at ".../its-name/2" on some sites.
+        return Regex("^" + Regex.escape(bare) + "/page/\\d{1,4}$").matches(u) ||
+            (listPath.containsMatchIn("$bare/") && Regex("^" + Regex.escape(bare) + "/\\d{1,4}$").matches(u)) ||
+            (u.substringBefore('?').trimEnd('/') == bare && Regex("(?i)[?&](page|p|pg|from|start|offset)=\\d+").containsMatchIn(u))
+    }
+
+    /** An address of a person's, a channel's, a category's or a list's page: what it shows are titles, not a video of its own. */
+    private val listPath = Regex("(?i)/(models?|pornstars?|stars?|actors?|actress(es)?|performers?|cast|people|person|celebs?|celebrities|channels?|studios?|networks?|platforms?|providers?|services?|brands?|tags?|categor(y|ies)|genres?|collections?|playlists?|lists?)/[^/?#]+/?(\\?.*)?$")
+
+    /** [url] is at an address of a person's, a service's or a list's page. */
+    fun listAddress(url: String) = listPath.containsMatchIn(url.substringBefore('#'))
+
+    /**
+     * The titles a page lists in place of a video of its own: at an address of a person's, a channel's or a list's page
+     * ([listPath]) with no player on it (no video it names, no player of another site, nothing <video>). Its biggest group of
+     * titles, two at least; none otherwise, so a film's page whose player its scripts make keeps its own video.
+     */
+    fun listedTitles(dom: AidokuDom, html: String, base: String): List<Card> {
+        if (!listPath.containsMatchIn(base.substringBefore('#'))) return emptyList()
+        if (Regex("(?i)<video[\\s>]").containsMatchIn(html) || ownVideos(dom, html, base).isNotEmpty() || embedsOf(dom, html, base).isNotEmpty() || macCmsVideo(html) != null) return emptyList()
+        val own = base.substringBefore('#').trimEnd('/')
+        return groups(dom, html, base).maxByOrNull { it.cards.size }?.cards.orEmpty().filter { it.url.trimEnd('/') != own }.takeIf { it.size >= 2 }.orEmpty()
+    }
+
+    /**
+     * The videos the page's own player names in its HTML (`<video src>`, its `<source>`s, "2160p", "720p", "480p"), best first:
+     * the title's video itself, read before anything plays, so the player's ad before it (a VAST pre-roll, asked for by its
+     * scripts) is never what is caught. Not a card's (a video inside a link: another title's), nor a trailer, an ad or a preview.
+     */
+    fun ownVideos(dom: AidokuDom, html: String, base: String): List<Pair<String, Int>> {
+        if (!html.contains("<video", true)) return emptyList()
+        val doc = dom.parse(html, base, false)
+        val out = LinkedHashMap<String, Int>()
+        for (v in dom.select(doc, "video").orEmpty()) {
+            var up: Any? = dom.parent(v); var inCard = false
+            while (up != null && !inCard) { if (dom.tagName(up).equals("a", true) && dom.attr(up, "href").isNotBlank()) inCard = true; up = dom.parent(up) }
+            if (inCard) continue
+            val named = listOf(v) + dom.select(v, "source").orEmpty()
+            for (e in named) {
+                val raw = listOf("src", "data-src").map { dom.attr(e, it).trim() }.firstOrNull { it.isNotEmpty() && !it.startsWith("blob:") } ?: continue
+                val u = resolveAddress(base, if (raw.startsWith("//")) "https:$raw" else raw)?.takeIf { it.startsWith("http") } ?: continue
+                if (!isVideoAddress(u) || Regex("(?i)/previews?/|[_.-]preview[_.-]").containsMatchIn(u)) continue
+                val said = listOf("label", "res", "size", "data-res", "data-quality", "title").firstNotNullOfOrNull { k -> Regex("(\\d{3,4})").find(dom.attr(e, k))?.groupValues?.get(1)?.toIntOrNull() }
+                if (u !in out) out[u] = said ?: qualityOfAddress(u)
+            }
+        }
+        return out.entries.sortedByDescending { it.value }.map { it.key to it.value }
     }
 
     /**
@@ -454,7 +596,7 @@ object SiteReader {
         val shows = Regex("(?i)tv[ -]?shows?|tv[ -]?series|综艺|短剧").containsMatchIn(said)
         return when {
             anime && !drama && !film && !shows -> "Anime"
-            drama && !anime && !film && !shows -> "AsianDrama"
+            (drama || shows) && !anime && !film -> "TvSeries"
             film && !anime && !drama && !shows -> "Movie"
             else -> null
         }
@@ -686,17 +828,30 @@ object SiteReader {
         val plot = dom.meta(doc, "og:description", "description", "twitter:description")
             ?: dom.selectFirst(doc, "[class*=description], [class*=synopsis], [class*=summary], [class*=plot], [itemprop=description]")?.let { dom.text1(it) }
         val year = Regex("\\b(19[3-9]\\d|20[0-4]\\d)\\b").find(dom.selectFirst(doc, "[class*=year], [class*=date], [itemprop=dateCreated], time")?.let { dom.text(it) } ?: "")?.value?.toIntOrNull()
+            // Or as its data says it (TMDB's, a page's own description of it).
+            ?: Regex("\\\\?\"(?:release_date|first_air_date|datePublished|dateCreated)\\\\?\":\\s*\\\\?\"((?:19|20)\\d\\d)-").find(html)?.groupValues?.get(1)?.toIntOrNull()
         val eps = LinkedHashMap<String, EpisodeLink>()
+        val here = base.substringBefore('#').trimEnd('/')
+        // A list of episodes that has this page among them is this title's own, even beside the page (an episode's page
+        // in a WordPress theme lists its show's episodes in its sidebar, luciferdonghua's among them).
+        val ownLists = HashMap<Any, Boolean>()
+        fun ownList(a: Any) = generateSequence(dom.parent(a)) { dom.parent(it) }.take(5).any { p ->
+            Regex("(?i)episode|eplist|chapter").containsMatchIn(dom.className(p) + " " + dom.id(p)) && ownLists.getOrPut(p) {
+                dom.select(p, "a[href]").orEmpty().any { resolveAddress(base, dom.attr(it, "href"))?.substringBefore('#')?.trimEnd('/') == here }
+            }
+        }
         for (a in dom.select(doc, "a[href]").orEmpty()) {
             val url = resolveAddress(base, dom.attr(a, "href")) ?: continue
             if (siteOf(url) != siteOf(base)) continue
+            // Not the page's own next pages ("2", "3": wowxxx.to's /models/<name>/2/), which a list's numbers look like.
+            if (pageOfList(url, here) || generateSequence(dom.parent(a)) { dom.parent(it) }.take(4).any { p -> pagerWords.containsMatchIn(dom.className(p) + " " + dom.id(p)) }) continue
             // Not another title's newest episode in the page's sidebar, menu or footer.
-            if (generateSequence(dom.parent(a)) { dom.parent(it) }.any { p -> dom.tagName(p).lowercase().let { it == "header" || it == "nav" || it == "footer" || it == "aside" } || sideWords.containsMatchIn(dom.id(p) + " " + dom.className(p)) }) continue
+            if (generateSequence(dom.parent(a)) { dom.parent(it) }.any { p -> dom.tagName(p).lowercase().let { it == "header" || it == "nav" || it == "footer" || it == "aside" } || sideWords.containsMatchIn(dom.id(p) + " " + dom.className(p)) } && !ownList(a)) continue
             val words = (dom.attr(a, "title") + " " + dom.text(a)).trim()
             val n = episodeWord.find(words)?.groupValues?.get(1)?.toIntOrNull()
                 ?: episodeInPath.find(url.substringBefore('?'))?.groupValues?.get(1)?.toIntOrNull()
-                // A bare number in a list of episodes.
-                ?: words.trim().toIntOrNull()?.takeIf { it in 0..3000 && generateSequence(dom.parent(a)) { dom.parent(it) }.take(4).any { p -> Regex("(?i)ep|episode|chapter|list").containsMatchIn(dom.className(p) + " " + dom.id(p)) } }
+                // A bare number in a list of episodes (in its words, or its title where it says it again: kubb.tv's "01").
+                ?: (dom.text(a).trim().toIntOrNull() ?: dom.attr(a, "title").trim().toIntOrNull())?.takeIf { it in 0..3000 && generateSequence(dom.parent(a)) { dom.parent(it) }.take(4).any { p -> Regex("(?i)ep|episode|chapter|list").containsMatchIn(dom.className(p) + " " + dom.id(p)) } }
                 ?: continue
             if (url !in eps) eps[url] = EpisodeLink(n, episodeName(plainLabel(dom.selectFirst(a, "[class*=title]")?.let { dom.text(it) } ?: dom.text(a)), name), url)
         }
@@ -708,12 +863,37 @@ object SiteReader {
         // An app's page: its episodes are buttons that say which (data-ep, "EP 5"), or in the data its scripts start with. Each
         // is the page with the episode to press on it after "#sl-ep=", which the page out of sight presses ([playScript]).
         if (episodes.size < 2) episodes = pressedEpisodes(dom, doc, base).ifEmpty { episodes }
-        val watch = dom.select(doc, "a[href]").orEmpty().firstOrNull { a ->
-            Regex("(?i)^\\s*(watch( now| online| movie| film)?|play( now)?|stream( now)?)\\s*$").matches(dom.text(a))
-        }?.let { resolveAddress(base, dom.attr(it, "href")) }?.takeIf { siteOf(it) == siteOf(base) }
+        // Every season's, where its data says how many each has and its episodes' addresses say season and episode (cinezo.st
+        // shows one season's at a time).
+        val seasons = tmdbSeasons(html)
+        if (seasons.isNotEmpty()) episodes.firstNotNullOfOrNull { e -> seasonWay(e.url) }?.let { way ->
+            val named = episodes.associateBy { it.url }
+            episodes = seasons.flatMap { (sn, n) -> (1..n).map { e -> way(sn, e).let { u -> EpisodeLink(e, named[u]?.name, u, sn) } } }
+        }
+        val watch = dom.select(doc, "a[href]").orEmpty().firstOrNull { a -> watchWords.matches(dom.text(a)) }?.let { resolveAddress(base, dom.attr(it, "href")) }?.takeIf { siteOf(it) == siteOf(base) }
         val tags = dom.select(doc, "a[href*=genre], a[href*=/category/], a[rel=tag]").orEmpty().map { dom.text1(it) }.filter { it.length in 2..30 }.distinct().take(8)
-        return Facts(name, poster, plot?.let(::plainPlot), year, if (episodes.size >= 2 || episodes.singleOrNull()?.url != base) episodes else emptyList(), watch, tags)
+        val plays = watch == null && dom.select(doc, "button, [role=button], a:not([href])").orEmpty().any { b -> watchWords.matches(dom.text(b).trim()) }
+        val related = groups(dom, html, base).filter { g -> g.heading?.let { relatedHeading.containsMatchIn(it) } == true }.flatMap { it.cards }
+            .filter { it.url.substringBefore('#').trimEnd('/') != here }.distinctBy { it.url }.take(30)
+        return Facts(name, poster, plot?.let(::plainPlot), year, if (episodes.size >= 2 || episodes.singleOrNull()?.url != base) episodes else emptyList(), watch, tags, plays, castOf(dom, doc, base), related, seasons, idsOf(html, base))
     }
+
+    /** Headings of a title's row of others like it. */
+    private val relatedHeading = Regex("(?i)more like|similar|recommend|related|you (may|might) (also )?like|also like|also watch|people also|猜你喜欢|相关|相關|推荐|推薦|为你推荐|비슷한|추천|関連|おすすめ|serupa|terkait|rekomendasi|tương tự|đề xuất|คล้าย|แนะนำ|similares|recomendad|similaires|recommandé|ähnlich|empfohlen|похож|рекоменд|مشابه|مقترح")
+    /** Addresses of a person's page: an actor, a member of the cast. */
+    private val personPath = Regex("(?i)/(person|people|actor|actors|actress|cast|star|stars|celebrity|celebrities|artist|artists|dien-vien|aktor|pemain)(/|\\?|-)")
+
+    /** Who is in a title, from its page: links to people's pages with their pictures, each named by its picture or its first words, its part by the words after. */
+    fun castOf(dom: AidokuDom, doc: Any, base: String): List<Person> = dom.select(doc, "a[href]").orEmpty().mapNotNull { a ->
+        val url = resolveAddress(base, dom.attr(a, "href")) ?: return@mapNotNull null
+        if (siteOf(url) != siteOf(base) || !personPath.containsMatchIn(url.substringAfter("://").substringAfter('/', "").let { "/$it" })) return@mapNotNull null
+        val img = dom.selectFirst(a, "img") ?: return@mapNotNull null
+        val words = dom.select(a, "p, span, div, h3, h4, h5, strong, small").orEmpty().map { plainLabel(dom.ownText(it)).trim() }.filter { it.length in 1..80 }.distinct()
+        val name = dom.attr(img, "alt").trim().takeIf { it.length in 2..80 && !generic.matches(it) } ?: words.firstOrNull() ?: return@mapNotNull null
+        Person(name, picture(dom, img, base), words.firstOrNull { it != name })
+    }.distinctBy { it.name }.take(40)
+
+    private val watchWords = Regex("(?i)^\\s*(watch( now| online| movie| film)?|play( now)?|stream( now)?)\\s*$")
 
     /**
      * A show's main page linked from an episode page. Some sites put only Previous/Next on the page that plays an
@@ -735,7 +915,8 @@ object SiteReader {
             val saysAll = Regex("(?i)all\\s+(episodes?|chapters?)|episode\\s+list|series\\s+page").containsMatchIn(words)
             val breadcrumb = Regex("(?i)breadcrumb|series|anime|show|detail").containsMatchIn(place)
             val sharesTitle = titleWords.isNotEmpty() && titleWords.count { it in words || it in path.lowercase() } >= minOf(2, titleWords.size)
-            url.takeIf { saysAll || (looksLikeSeries && (breadcrumb || sharesTitle)) }
+            // Another show's page (a related one, a genre) never stands for this one: it shares this one's name.
+            url.takeIf { saysAll || (looksLikeSeries && (sharesTitle || breadcrumb && titleWords.isEmpty())) }
         }.distinct().take(4)
     }
 
@@ -754,6 +935,8 @@ object SiteReader {
             .replace(Regex("\\s+"), " ").trim().trim('-', '–', ':', '|', '·', '.', ',', ' ')
         // A badge's word ("New", "Latest episode") isn't a name.
         if (Regex("(?i)^((new|latest|hot|upcoming|final)\\s*)*(episode|ep)?$").matches(w)) return null
+        // Nor a button's that goes to it ("Prev", "Next episode").
+        if (Regex("(?i)^(prev(ious)?|next)(\\s+(episode|ep))?$").matches(w)) return null
         return w.takeIf { it.length in 2..80 && it.any { c -> c.isLetter() } }
     }
 
@@ -802,25 +985,37 @@ object SiteReader {
         val site = siteOf(base)?.substringBefore('.').orEmpty()
         for (cut in listOf(" | ", " – ", " — ", " - ")) {
             val i = n.lastIndexOf(cut)
-            if (i > 0 && (cut == " | " || site.isNotEmpty() && n.substring(i).contains(site, true))) n = n.substring(0, i)
+            if (i > 0 && (cut == " | " || site.isNotEmpty() && n.substring(i).replace(" ", "").contains(site, true))) n = n.substring(0, i)
         }
-        n = n.replace(Regex("(?i)^watch\\s+"), "").replace(Regex("(?i)\\s+(online|free|online free|in hd|full movie|english sub(bed)?|eng sub)(\\s+(online|free|in hd))*\\s*$"), "")
+        n = n.replace(Regex("(?i)^watch\\s+"), "").replace(Regex("(?i)\\s+(online|free|online free|in hd|full movie|english sub(bed|titles?)?|eng sub)(\\s+(online|free|in hd))*\\s*$"), "")
         return n.trim().ifEmpty { name.trim() }
     }
 }
 
 /** A video's address among what a page asks for: a playlist (HLS, DASH) or a file, never a piece of one. */
+/** YouTube's hosts: its player and its videos. */
+fun youTube(host: String) = Regex("(?i)(^|\\.)(youtube\\.com|youtube-nocookie\\.com|youtu\\.be|googlevideo\\.com|ytimg\\.com)$").containsMatchIn(host)
+
 fun isVideoAddress(url: String): Boolean {
     if (!url.startsWith("http", true)) return false
     val host = hostIn(url) ?: return false
     if (AdShield.blocks(host)) return false
     // A trailer playing on a title's page (often muted, by itself) is never the film.
     if (Regex("(?i)trailer|teaser").containsMatchIn(url.substringBefore('#'))) return false
-    val path = url.substringBefore('#').substringBefore('?').lowercase()
-    if (path.endsWith(".m3u8") || path.endsWith(".mpd") || path.endsWith(".mp4") || path.endsWith(".mkv") || path.endsWith(".webm") || path.endsWith(".m4v")) return !Regex("(?i)(preroll|/ads?/|vast|promo|intro_ad|banner)").containsMatchIn(url)
+    // Nor YouTube's: what a film's or a show's page plays from it is its trailer (cinezo.st's, behind its page).
+    if (youTube(host)) return false
+    // A tube site's file is often at ".../x.mp4/?v-acctoken=…" (KVS's get_file): the same file.
+    val path = url.substringBefore('#').substringBefore('?').lowercase().trimEnd('/')
+    if (path.endsWith(".m3u8") || path.endsWith(".mpd") || path.endsWith(".mp4") || path.endsWith(".mkv") || path.endsWith(".webm") || path.endsWith(".m4v")) return !Regex("(?i)(preroll|/ads?/|vast|promo|intro_ad|banner|/previews?/)").containsMatchIn(url)
     // Playlists named otherwise: "…/playlist.m3u8?…" in the query, "/hls/…/master" and the like.
     return Regex("(?i)\\.m3u8(\\?|$|&)|/m3u8/|master\\.txt$|/hls/.+/(master|index|playlist)(\\.[a-z0-9]+)?$").containsMatchIn(url.substringBefore('#'))
 }
+
+/**
+ * An ad's frame, by its address: an ad slot it names (`?placement=`, `zoneid=`, `spot=`), an ad server's path (`/ads/`,
+ * `/banner`, `/adserve`, `/popunder`). Never a title's player (wowxxx.to's svc.velvetloom.net/api/iframe?placement=…).
+ */
+fun adFrame(url: String): Boolean = Regex("(?i)[?&](placement|placement_?id|zone_?id|zoneid|adzone|ad_?zone|spot_?id|spot|ad_?unit|adslot|banner_?id)=|/(ads?|adserve[rs]?|adserving|banners?|popunders?|popads|vast)(/|\\.|\\?|$)").containsMatchIn(url)
 
 /** How good a caught video is, by its address ("…/1080/…", "720p"); 0 where it doesn't say. */
 fun qualityOfAddress(url: String): Int = Regex("(?i)(?:^|[^0-9])(2160|1440|1080|720|576|480|360|240)p?(?:[^0-9]|$)").findAll(url.substringBefore('?')).mapNotNull { it.groupValues[1].toIntOrNull() }.maxOrNull() ?: 0
@@ -840,7 +1035,7 @@ object AdShield {
         tsyndicate.com adspyglass.com ad-maven.com admaven.com richpush.co pushground.com pushhouse.io onclickads.net onclickperformance.com
         onclkds.com clkrev.com clicksgear.com galaksion.com zeropark.com evadav.com rollerads.com dolohen.com bidvertiser.com revcontent.com mgid.com
         adskeeper.com adskeeper.co.uk ero-advertising.com plugrush.com traffichunt.com realsrv.com go.mobisla.com mobisla.com aclktrk.com
-        pemsrv.com pornhub-ads.com tapjoy.com unityads.unity3d.com applovin.com inmobi.com vungle.com chartboost.com startappservice.com
+        pemsrv.com velvetloom.net pornhub-ads.com tapjoy.com unityads.unity3d.com applovin.com inmobi.com vungle.com chartboost.com startappservice.com
         mopub.com adcolony.com ironsrc.com supersonicads.com yandex.ru/ads an.yandex.ru mc.yandex.ru adfox.ru adriver.ru
         histats.com statcounter.com hotjar.com clarity.ms mixpanel.com segment.io amplitude.com newrelic.com nr-data.net
         disqusads.com tradedoubler.com awin1.com shareasale.com cj.com dpbolvw.net anrdoezrs.net tkqlhce.com jdoqocy.com kqzyfj.com
@@ -893,8 +1088,54 @@ object AdShield {
     } catch (e) {}
   };
   setInterval(hide, 1500);
+  $YOUTUBE
 })();
 """
+
+    /**
+     * YouTube's ads come from YouTube itself, never an ad server's name, so [blocks] can't stop them. On its pages and
+     * players (an embed's too): the ads its player is given are taken out of what it is given (as uBlock Origin's
+     * json-prune does), an ad that plays still is skipped (muted, to its end, its Skip pressed), and the ads among its
+     * videos, its banners and the box asking that ad blockers be turned off are hidden. Each ad stopped is told as "ad".
+     */
+    private const val YOUTUBE = """
+  if (/(^|\.)(youtube\.com|youtube-nocookie\.com)$/i.test(location.hostname)) (function(){
+    var KEYS = ['adPlacements', 'playerAds', 'adSlots', 'adBreakHeartbeatParams'];
+    var prune = function(o) { try { if (o && typeof o === 'object') { var cut = 0;
+      [o, o.playerResponse].forEach(function(p) { if (p && typeof p === 'object') KEYS.forEach(function(k) { if (k in p) { if (p[k]) cut = 1; delete p[k]; } }); });
+      if (cut) T('ad', location.href); } } catch (e) {} return o; };
+    try { var jp = JSON.parse; JSON.parse = function() { return prune(jp.apply(this, arguments)); }; } catch (e) {}
+    try { var rj = Response.prototype.json; Response.prototype.json = function() { return rj.apply(this, arguments).then(prune); }; } catch (e) {}
+    try { var ipr; Object.defineProperty(window, 'ytInitialPlayerResponse', { configurable: true, get: function() { return ipr; }, set: function(v) { ipr = prune(v); } }); } catch (e) {}
+    var css = 'ytd-ad-slot-renderer,ytd-in-feed-ad-layout-renderer,ytd-banner-promo-renderer,ytd-statement-banner-renderer,ytd-display-ad-renderer,'
+      + 'ytd-promoted-sparkles-web-renderer,ytd-promoted-video-renderer,ytd-compact-promoted-video-renderer,ytd-action-companion-ad-renderer,'
+      + 'ytd-player-legacy-desktop-watch-ads-renderer,ytd-merch-shelf-renderer,#player-ads,#masthead-ad,'
+      + 'ytd-engagement-panel-section-list-renderer[target-id="engagement-panel-ads"],ytd-rich-item-renderer:has(ytd-ad-slot-renderer),'
+      + 'ytd-rich-section-renderer:has(ytd-statement-banner-renderer),ad-slot-renderer,ytm-promoted-sparkles-web-renderer,ytm-promoted-video-renderer,'
+      + 'ytm-companion-ad-renderer,ytm-companion-slot,ytm-rich-item-renderer:has(ad-slot-renderer),ytm-item-section-renderer:has(ad-slot-renderer),'
+      + '.ytp-ad-overlay-container,.ytp-ad-image-overlay,.ytp-featured-product,.ytp-suggested-action,'
+      + 'ytd-enforcement-message-view-model,tp-yt-paper-dialog:has(ytd-enforcement-message-view-model){display:none!important}';
+    var styled = function() { try { if (document.getElementById('__slYtShield')) return; var s = document.createElement('style'); s.id = '__slYtShield'; s.textContent = css;
+      (document.head || document.documentElement).appendChild(s); } catch (e) {} };
+    styled(); document.addEventListener('DOMContentLoaded', styled);
+    var skip = function() { try {
+      styled();
+      var bs = document.querySelectorAll('.ytp-ad-skip-button, .ytp-ad-skip-button-modern, .ytp-skip-ad-button, .ytp-ad-skip-button-slot button, .ytp-ad-overlay-close-button');
+      for (var i = 0; i < bs.length; i++) { try { bs[i].click(); } catch (e) {} }
+      var pl = document.querySelector('.html5-video-player.ad-showing, .html5-video-player.ad-interrupting');
+      if (pl) { var v = pl.querySelector('video');
+        if (v) { if (!v.__slAd) { v.__slAd = 1; v.__slMuted = v.muted; v.__slRate = v.playbackRate || 1; T('ad', location.href); }
+          v.muted = true; try { v.playbackRate = 16; } catch (e) {} if (isFinite(v.duration) && v.duration > 0 && v.currentTime < v.duration - 0.1) v.currentTime = v.duration - 0.05; } }
+      else { var w = document.querySelectorAll('video');
+        for (var j = 0; j < w.length; j++) if (w[j].__slAd) { w[j].__slAd = 0; w[j].muted = w[j].__slMuted; try { w[j].playbackRate = w[j].__slRate; } catch (e) {} } }
+      if (document.querySelector('ytd-enforcement-message-view-model')) {
+        var bd = document.querySelectorAll('tp-yt-iron-overlay-backdrop'); for (var b = 0; b < bd.length; b++) bd[b].remove();
+        var m = document.querySelector('#movie_player video'); if (m && m.paused && !m.ended) { try { var p = m.play(); if (p && p.catch) p.catch(function(){}); } catch (e) {} }
+        var d = document.querySelector('ytd-enforcement-message-view-model'); var dlg = d.closest('tp-yt-paper-dialog'); (dlg || d).remove();
+      }
+    } catch (e) {} };
+    setInterval(skip, 250);
+  })();"""
 }
 
 /**
@@ -907,6 +1148,31 @@ object AdShield {
 fun playScript(tell: String) = """
 (function(){ if (window.__slPlay) return; window.__slPlay = 1;
   var T = function(u) { try { u = new URL(String(u), location.href).href; $tell } catch (e) {} };
+  // The subtitles a player is given in what it asks for (a JSON of .vtt files with their names, cinezo.st's): told to
+  // the app in one ask of an address that goes nowhere (SUBS_SAID), each file once, with its name where it has one.
+  var subSeen = {}, subN = 0;
+  var subTell = function(list) { if (!list.length) return; for (var i = 0; i < list.length; i += 25) {
+    try { fetch('${SUBS_SAID}' + encodeURIComponent(JSON.stringify(list.slice(i, i + 25))), { mode: 'no-cors', credentials: 'omit' }).catch(function(){}); } catch (e) {} } };
+  var subOk = function(u) { return typeof u === 'string' && /^https?:/i.test(u) && /\.(vtt|srt|ass|ssa)(\?|#|$)/i.test(u) && !/thumb|sprite|storyboard|preview|seek/i.test(u); };
+  var subScan = function(t) { try {
+    if (!t || typeof t !== 'string' || t.length > 4000000 || !/\.(vtt|srt|ass|ssa)/i.test(t)) return;
+    var got = [];
+    var add = function(u, n) { u = String(u).replace(/\\\//g, '/'); if (!subOk(u) || subSeen[u] || subN >= 200) return; subSeen[u] = 1; subN++; got.push([n ? String(n).slice(0, 60) : '', u]); };
+    var walk = function(o, d) { if (!o || d > 8) return; if (Array.isArray(o)) { for (var i = 0; i < o.length; i++) walk(o[i], d + 1); return; }
+      if (typeof o !== 'object') return; var f = o.file || o.url || o.src || o.path || o.link;
+      if (typeof f === 'string' && subOk(f)) add(f, o.label || o.lang || o.language || o.name || o.srclang || o.display);
+      for (var k in o) if (o[k] && typeof o[k] === 'object') walk(o[k], d + 1); };
+    try { walk(JSON.parse(t), 0); } catch (e) {}
+    var re = /https?:(?:\\?\/){2}[^"'\s<>]+?\.(?:vtt|srt|ass|ssa)(?:\?[^"'\s<>]*)?/gi, m;
+    while ((m = re.exec(t))) add(m[0], '');
+    subTell(got);
+  } catch (e) {} };
+  try { var f0 = window.fetch; if (f0) window.fetch = function() { var p = f0.apply(this, arguments);
+    try { p.then(function(r) { try { if (/json|javascript|text\/plain/i.test(r.headers.get('content-type') || '')) r.clone().text().then(subScan).catch(function(){}); } catch (e) {} }).catch(function(){}); } catch (e) {}
+    return p; }; } catch (e) {}
+  try { var s0 = XMLHttpRequest.prototype.send; XMLHttpRequest.prototype.send = function() { var x = this;
+    try { x.addEventListener('load', function() { try { if (!x.responseType || x.responseType === 'text') subScan(x.responseText); } catch (e) {} }); } catch (e) {}
+    return s0.apply(this, arguments); }; } catch (e) {}
   var tries = 0;
   var go = function() {
     tries++;
@@ -915,6 +1181,7 @@ fun playScript(tell: String) = """
       for (var i = 0; i < vs.length; i++) { var v = vs[i];
         if (v.currentSrc && v.currentSrc.indexOf('blob:') !== 0) T(v.currentSrc);
         var ss = v.querySelectorAll('source[src]'); for (var j = 0; j < ss.length; j++) T(ss[j].src);
+        var ts = v.querySelectorAll('track[src]'), tl = []; for (var q = 0; q < ts.length; q++) if (subOk(ts[q].src) && !subSeen[ts[q].src]) { subSeen[ts[q].src] = 1; tl.push([ts[q].label || ts[q].srclang || '', ts[q].src]); } subTell(tl);
         if (v.paused) { v.muted = true; try { var p = v.play(); if (p && p.catch) p.catch(function(){}); } catch (e) {} }
       }
       if (tries % 4 === 1) {
@@ -952,7 +1219,44 @@ fun playScript(tell: String) = """
 """
 
 /** A video caught on a page: where it plays from, and what it must be asked for with (the page's site, its cookies). */
-data class Caught(val url: String, val headers: Map<String, String>, val quality: Int, val page: String)
+data class Caught(val url: String, val headers: Map<String, String>, val quality: Int, val page: String,
+    /** The subtitles its player was given (each its name, where it has one, and its file's address), as it asked for them or was told them ([playScript]). */
+    val subtitles: List<Pair<String, String>> = emptyList())
+
+/** Where a page's [playScript] tells the subtitles its player was given: an address that goes nowhere, seen as it is asked for. */
+const val SUBS_SAID = "https://streamlah.invalid/subs?d="
+
+/** The subtitles a page told ([SUBS_SAID]): each its name ("" where none) and its file. */
+fun subtitlesSaid(url: String): List<Pair<String, String>> = runCatching {
+    (Json.parseToJsonElement(decodePart(url.removePrefix(SUBS_SAID))) as JsonArray).mapNotNull { e ->
+        val a = e as? JsonArray ?: return@mapNotNull null
+        val u = (a.getOrNull(1) as? JsonPrimitive)?.contentOrNull?.takeIf { isSubtitleAddress(it) } ?: return@mapNotNull null
+        ((a.getOrNull(0) as? JsonPrimitive)?.contentOrNull.orEmpty().trim()) to u
+    }
+}.getOrDefault(emptyList())
+
+/** A subtitle file's address (a player's .vtt, .srt): not a player's row of little pictures (thumbnails.vtt). */
+fun isSubtitleAddress(url: String): Boolean {
+    if (!url.startsWith("http", true)) return false
+    val path = url.substringBefore('#').substringBefore('?').lowercase()
+    return Regex("\\.(vtt|srt|ass|ssa)$").containsMatchIn(path) && !Regex("thumb|sprite|storyboard|preview|seek").containsMatchIn(path)
+}
+
+/** "%20"-written words read back. */
+private fun decodePart(x: String): String {
+    val out = ArrayList<Byte>(); var i = 0
+    while (i < x.length) { val c = x[i]
+        if (c == '%' && i + 2 < x.length && x.substring(i + 1, i + 3).toIntOrNull(16) != null) { out += x.substring(i + 1, i + 3).toInt(16).toByte(); i += 3 }
+        else { out += (if (c == '+') " " else c.toString()).encodeToByteArray().toList(); i++ } }
+    return out.toByteArray().decodeToString()
+}
+
+/** A subtitle's name from its file's ("Czech2.vtt" → "Czech 2", "en.srt" → "en"). */
+fun subtitleName(url: String): String {
+    val file = url.substringBefore('#').substringBefore('?').substringAfterLast('/').substringBeforeLast('.')
+    val plain = runCatching { decodePart(file) }.getOrDefault(file).replace('_', ' ').replace('-', ' ').trim()
+    return Regex("^(\\D+?)\\s*(\\d+)$").find(plain)?.let { "${it.groupValues[1].trim()} ${it.groupValues[2]}" } ?: plain.ifEmpty { "Subtitle" }
+}
 
 /** The script asked of the page each time it is looked at: what its videos play from, and where its biggest player is (as a share of the page). */
 private const val LOOK = """(function(){ var out = { v: [], f: [], r: null, w: innerWidth, h: innerHeight };
@@ -973,8 +1277,16 @@ private const val LOOK = """(function(){ var out = { v: [], f: [], r: null, w: i
 suspend fun catchVideos(page: WebPage, url: String, now: () -> Long, limitMs: Long = 30_000, referer: String? = null): List<Caught> {
     val seen = LinkedHashSet<String>()
     val frames = ArrayList<String>()
+    val subs = LinkedHashMap<String, String>()
     var first = 0L
-    page.onAsk = { u, _ -> if (isVideoAddress(u)) { if (seen.add(u) && first == 0L) first = now() } else if (isFrameAddress(u, url)) frames += u }
+    page.onAsk = { u, _ ->
+        when {
+            u.startsWith(SUBS_SAID) -> subtitlesSaid(u).forEach { (n, f) -> if (subs.size < 200 && (subs[f].isNullOrEmpty())) subs[f] = n }
+            isVideoAddress(u) -> if (seen.add(u) && first == 0L) first = now()
+            isSubtitleAddress(u) -> if (subs.size < 200 && u !in subs) subs[u] = ""
+            isFrameAddress(u, url) -> frames += u
+        }
+    }
     try {
         page.load(url, referer?.let { mapOf("Referer" to it) }.orEmpty())
         val start = now()
@@ -994,7 +1306,7 @@ suspend fun catchVideos(page: WebPage, url: String, now: () -> Long, limitMs: Lo
         }
         if (seen.isEmpty()) return emptyList()
         val agent = runCatching { page.agent() }.getOrNull()
-        return seen.map { v -> caughtFrom(v, frames, url, agent, runCatching { page.cookies(v) }.getOrNull().orEmpty())
+        return seen.map { v -> caughtFrom(v, frames, url, agent, runCatching { page.cookies(v) }.getOrNull().orEmpty()).copy(subtitles = subs.map { (f, n) -> n to f })
         }.sortedWith(compareByDescending<Caught> { it.url.contains(".m3u8", true) && Regex("(?i)master|playlist|index").containsMatchIn(it.url) }.thenByDescending { it.quality })
     } catch (e: CancellationException) { throw e } finally { page.onAsk = null }
 }
@@ -1007,7 +1319,10 @@ private fun unwrap(text: String): JsonObject? = runCatching {
 fun caughtStreams(caught: List<Caught>): Streams = Streams(caught.mapIndexed { i, c ->
     val site = siteOf(c.page) ?: hostIn(c.page) ?: ""
     Stream(if (caught.size > 1) tr("Caught on {1}, {2}", site, i + 1) else tr("Caught on {1}", site), c.url, c.quality, streamKindOf(c.url), c.headers, false, from = PAGE_FROM)
-}, emptyList())
+}, caught.flatMap { c -> c.subtitles.map { it to c } }.distinctBy { it.first.second }.map { (s, c) ->
+    // Named as its player names it, else by its file; asked for as the video was, from its player's page.
+    Subtitle(s.first.ifBlank { subtitleName(s.second) }, s.second, c.headers.filterKeys { it.equals("Referer", true) || it.equals("Origin", true) || it.equals("User-Agent", true) })
+})
 
 /** What a caught stream's [Stream.from] says: found on the page itself (its badge, Page). */
 const val PAGE_FROM = "page"
@@ -1022,11 +1337,20 @@ class WebsiteShelf(private val platform: Platform, private val server: MediaServ
 
     /** A page's HTML: asked for as a browser asks, or read after it loads in one out of sight where the site's are ([SiteMap.rendered]). */
     suspend fun html(url: String): String {
-        lock.withLock { pages[url]?.takeIf { platform.now() - it.first < 5 * 60_000L }?.second }?.let { return it }
-        val t = loads.withPermit { readPage(platform, url, map.rendered) } ?: throw ServerError(tr("{1} didn't answer", hostIn(base) ?: base))
-        lock.withLock { if (pages.size > 60) pages.clear(); pages[url] = platform.now() to t }
-        return t
+        // Being read already (Home's rows and its filters ask for the same pages at once): that reading's.
+        val (reading, mine) = lock.withLock {
+            pages[url]?.takeIf { platform.now() - it.first < 5 * 60_000L }?.second?.let { return it }
+            inFlight[url]?.let { it to false } ?: CompletableDeferred<String?>().also { inFlight[url] = it }.let { it to true }
+        }
+        val t = if (!mine) reading.await() else try {
+            loads.withPermit { readPage(platform, url, map.rendered) }.also { t ->
+                lock.withLock { inFlight.remove(url); if (t != null) { if (pages.size > 60) pages.clear(); pages[url] = platform.now() to t } }
+                reading.complete(t)
+            }
+        } catch (e: Throwable) { lock.withLock { inFlight.remove(url) }; reading.complete(null); throw e }
+        return t ?: throw ServerError(if (SiteWalls.has(url)) SiteWalls.says else tr("{1} didn't answer", hostIn(base) ?: base))
     }
+    private val inFlight = HashMap<String, CompletableDeferred<String?>>()
     private val lock = Mutex()
     /** Pages read at once: a few, as rows load together (and a site read in a browser out of sight loads each in one). */
     private val loads = Semaphore(4)
@@ -1041,11 +1365,16 @@ class WebsiteShelf(private val platform: Platform, private val server: MediaServ
 
     private fun title(c: SiteReader.Card) = Title(c.name, c.url, source, c.poster, siteHeaders(c.url), type = map.kind?.let { map.typeOf(it != "Movie") })
 
-    override suspend fun rows(): List<Row> = coroutineScope {
+    override suspend fun rows(): List<Row> = rows {}
+
+    /** Its rows in its order, Home told each time one more has come (a site read out of sight takes seconds a page). */
+    override suspend fun rows(some: (List<Row>) -> Unit): List<Row> = coroutineScope {
         val m = map
         if (m.rows.isEmpty()) return@coroutineScope emptyList()
+        val done = CompletableDeferred<Unit>().also { rowsReading = it }
+        try {
         val groups = runCatching { SiteReader.groups(dom, html(base), base) }.getOrDefault(emptyList())
-        m.rows.filter { it.choices.isEmpty() }.map { r ->
+        val asked = m.rows.filter { it.choices.isEmpty() }.map { r ->
             async {
                 // A row of the home page: its part of it. A listing of the site's own (a kind its menu leads to): its first page.
                 val g = groups.firstOrNull { it.heading == r.name && ('#' in r.url || it.more == r.url) } ?: r.url.substringAfterLast("#", "").toIntOrNull()?.let { groups.getOrNull(it) }
@@ -1055,8 +1384,14 @@ class WebsiteShelf(private val platform: Platform, private val server: MediaServ
                     else -> runCatching { SiteReader.titlesIn(dom, html(r.url), r.url) }.getOrNull()?.takeIf { it.isNotEmpty() }?.let { Row(r.name, it.map(::title), r.url, more = true) }
                 }
             }
-        }.awaitAll().filterNotNull()
+        }
+        val got = ArrayList<Row>()
+        for (a in asked) { a.await()?.let { got += it; some(got.toList()) } }
+        got
+        } finally { done.complete(Unit) }
     }
+    /** Home's rows being read: its filters' pages wait for them, as they are of the same few pages read at a time. */
+    @kotlin.concurrent.Volatile private var rowsReading: CompletableDeferred<Unit>? = null
 
     override suspend fun page(section: String, page: Int): Page {
         if ('#' in section) {
@@ -1085,6 +1420,7 @@ class WebsiteShelf(private val platform: Platform, private val server: MediaServ
 
     /** Its lists whose pages have filters, each a category with them (the same list's once). */
     override suspend fun categories(): List<Category> = coroutineScope {
+        rowsReading?.await()
         map.rows.filter { '#' !in it.url }.map { r ->
             async {
                 // A kind of list chosen among (its genres): one choice of them.
@@ -1157,17 +1493,44 @@ class WebsiteShelf(private val platform: Platform, private val server: MediaServ
         var f = SiteReader.facts(dom, firstHtml, t.url)
         // A search result can point at the newest episode instead of the show. Follow its series/breadcrumb link and
         // keep the richest episode list, the same way a person inspecting the site would.
+        var show: SiteReader.Facts? = null
         if (f.episodes.size <= 2) {
             for (url in SiteReader.seriesPages(dom, firstHtml, t.url, f.name ?: t.name)) {
                 val candidate = runCatching { SiteReader.facts(dom, html(url), url) }.getOrNull() ?: continue
+                if (show == null) show = candidate
                 if (candidate.episodes.size > f.episodes.size) f = candidate
             }
         }
-        val eps = f.episodes.map { e -> Episode(e.name, null, e.number, e.url, null, null, null) }
+        // An episode's page goes by its show's name ("Warriors Brisk in Snow", not "… Episode 4"), where the show's page says it.
+        show?.name?.takeIf { s -> s.isNotBlank() && f.name?.let { it.contains(s, true) && it.length > s.length } == true }?.let { f = f.copy(name = it) }
+        // A Play button that isn't a link: its player's page where the site keeps it, as one with a player on it says
+        // (cinezo.st's /movie/550 plays at /watch/movie/550; the page itself shows only its trailer). Found once, the same
+        // way for its other titles, not looked at again.
+        val guesses = SiteReader.watchGuesses(t.url)
+        val watch = f.watch ?: if (f.episodes.isEmpty() && f.plays) (watchWay?.let { guesses.getOrNull(it) } ?: guesses.withIndex().firstOrNull { (_, u) ->
+            runCatching { html(u) }.getOrNull()?.let { p -> SiteReader.embedsOf(dom, p, u).isNotEmpty() || SiteReader.macCmsVideo(p) != null || Regex("(?i)<video[\\s>]").containsMatchIn(p) } == true
+        }?.also { watchWay = it.index }?.value) else null
+        // A show whose page names no episode but says its seasons: at its player's page, by season and episode.
+        val links = f.episodes.ifEmpty {
+            if (watch != null && f.seasons.isNotEmpty()) f.seasons.flatMap { (sn, n) -> (1..n).map { e -> SiteReader.EpisodeLink(e, null, watch + (if ('?' in watch) "&" else "?") + "season=$sn&episode=$e", sn) } } else emptyList()
+        }
+        // A person's, a channel's or a list's page (wowxxx.to's /models/<name>/), with no player of its own: its titles are what
+        // plays, each at its own page, not whatever its page would play out of sight (its ads).
+        // Not a title: a page of them, opened as one, each title to its own page (its next pages as it is scrolled).
+        if (links.isEmpty() && watch == null && !f.plays) (SiteReader.listedTitles(dom, firstHtml, t.url).takeIf { it.isNotEmpty() }
+            // Asked plainly, a list's page may be only its frame, its titles put in by its scripts (cinezo.st's /platform/netflix):
+            // read again in a browser out of sight.
+            ?: if (!map.rendered && SiteReader.listAddress(t.url)) runCatching { loads.withPermit { readPage(platform, t.url, true) } }.getOrNull()?.let { SiteReader.listedTitles(dom, it, t.url) }?.takeIf { it.isNotEmpty() } else null)?.let { listed ->
+            return Details(t.copy(name = SiteReader.nameOf(t.name, f.name)), f.plot, null, emptyList(), null, null, emptyList(), emptyList(), listing = listed.map(::title))
+        }
+        val eps = links.map { e -> Episode(e.name, e.season, e.number, e.url, null, null, null) }
         val type = if (eps.isNotEmpty()) "TvSeries" else "Movie"
-        val title = t.copy(name = f.name?.takeIf { it.isNotBlank() } ?: t.name, poster = t.poster ?: f.poster, type = map.typeOf(eps.isNotEmpty()) ?: t.type ?: type, year = t.year ?: f.year)
-        return Details(title, f.plot, f.poster, f.tags, null, if (eps.isEmpty()) (f.watch ?: t.url) else null, eps, emptyList())
+        val title = t.copy(name = SiteReader.nameOf(t.name, f.name), poster = t.poster ?: f.poster, type = map.typeOf(eps.isNotEmpty()) ?: t.type ?: type, year = t.year ?: f.year)
+        return Details(title, f.plot, f.poster, f.tags, null, if (eps.isEmpty()) (watch ?: t.url) else null, eps, f.related.map(::title), cast = f.cast, ids = f.ids)
     }
+
+    /** Which of [SiteReader.watchGuesses] its titles' players are at, once found. */
+    @kotlin.concurrent.Volatile private var watchWay: Int? = null
 
     override suspend fun streams(data: String): Streams = catch(data)
 
@@ -1230,19 +1593,96 @@ class WebsiteShelf(private val platform: Platform, private val server: MediaServ
  * sight until its links with pictures have come. Null where neither gave it.
  */
 suspend fun readPage(platform: Platform, url: String, rendered: Boolean): String? {
-    if (!rendered) {
-        val got = runCatching { platform.send(url, mapOf("User-Agent" to SCRIPT_AGENT, "Accept" to "text/html,application/xhtml+xml") + SitePasses.of(url).orEmpty(), null, "GET") }.getOrNull()
+    var walled = false
+    // A site that turns plain asking away (cinezo.st's 403) is read in a browser out of sight from then on, not asked first each time.
+    val host = hostIn(url)
+    if (!rendered && host !in refusedPlain) {
+        var got = askPolitely(platform, url, host)
         // Not there: a no, not a page for a browser to wait for.
         if (got != null && got.code in setOf(400, 404, 405, 410)) return null
+        // Turned away as a Chrome that doesn't say what a Chrome of today says with it (cinezo.st's 403): asked again as Safari,
+        // which says nothing more, and asked so from then on. Seconds sooner than its page loaded in a browser out of sight.
+        if (got != null && got.code == 403 && host != null && host !in asSafari && !SiteWalls.isWall(got.text) && SitePasses.of(url).isNullOrEmpty()) {
+            val again = askPlain(platform, url, SAFARI_AGENT)
+            if (again != null && again.ok && !SiteWalls.isWall(again.text)) { asSafari = asSafari + host; got = again }
+        }
+        if (got != null && got.code == 403 && host != null && !SiteWalls.isWall(got.text) && SitePasses.of(url).isNullOrEmpty()) refusedPlain = refusedPlain + host
         val text = got?.takeIf { it.ok }?.text
-        if (text != null && checkOf(Regex("<title[^>]*>([^<]*)</title>", RegexOption.IGNORE_CASE).find(text)?.groupValues?.get(1).orEmpty()) == null) return text
+        if (text != null && !SiteWalls.isWall(text)) return text.also { SiteWalls.passed(url) }
+        walled = text != null || got?.code in setOf(403, 429, 503) && got?.text?.let(SiteWalls::isWall) == true
     }
     val o = buildJsonObject {
         put("url", url); put("timeoutMs", 25_000); put("loadImages", "false")
-        put("pollScript", "(document.readyState==='complete'&&document.querySelectorAll('a[href] img').length>5)?'1':null")
+        put("pollScript", SETTLED)
     }
-    val r = runCatching { platform.runPage(o) }.getOrNull() ?: return null
-    return (r["html"] as? JsonPrimitive)?.contentOrNull?.takeIf { it.length > 200 }
+    val r = runCatching { platform.runPage(o) }.getOrNull()
+    val html = (r?.get("html") as? JsonPrimitive)?.contentOrNull?.takeIf { it.length > 200 }
+    // Still the site's check for robots, or nothing after one: the site keeps automatic reading out.
+    if (html != null && !SiteWalls.isWall(html)) return html.also { SiteWalls.passed(url) }
+    if (walled || html != null) SiteWalls.hit(url)
+    return null
+}
+
+/**
+ * A page asked for as a browser asks, again after a while where the site said it was asked too much (429) or is busy
+ * (503) and it isn't its check for robots: as long as it said to wait (Retry-After, up to 30 s; longer is a no for now),
+ * else [tooManyWaits]; a 503 once only, as a site that is down says it too. A site that said 429 is asked one page at a
+ * time for two minutes after, so Home's rows don't each run into the same limit.
+ */
+internal suspend fun askPolitely(platform: Platform, url: String, host: String?): Answer? {
+    var tries = 0
+    while (true) {
+        val slow = host != null && (slowSites[host] ?: 0L) > platform.now()
+        val got = if (slow) slowLane(host!!).withLock { askPlain(platform, url) } else askPlain(platform, url)
+        if (got == null || got.code != 429 && got.code != 503 || SiteWalls.isWall(got.text)) return got
+        if (host != null && got.code == 429) slowSites = slowSites + (host to platform.now() + 2 * 60_000L)
+        val said = got.wait?.trim()?.toLongOrNull()
+        if (said != null && said > 30) return got
+        if (tries >= (if (got.code == 503) 1 else tooManyWaits.size)) return got
+        platform.note("website: ${host ?: url} said ${got.code}, asking again in ${said?.let { "$it s" } ?: "${tooManyWaits[tries] / 1000} s"}")
+        delay(said?.times(1000) ?: tooManyWaits[tries]); tries++
+    }
+}
+private suspend fun askPlain(platform: Platform, url: String, agent: String = if (hostIn(url) in asSafari) SAFARI_AGENT else SCRIPT_AGENT) = try {
+    platform.send(url, mapOf("User-Agent" to agent, "Accept" to "text/html,application/xhtml+xml") + SitePasses.of(url).orEmpty(), null, "GET")
+} catch (e: CancellationException) { throw e } catch (_: Throwable) { null }
+/** How long to wait before asking again, each time, where a site said it was asked too much and not how long. */
+internal var tooManyWaits = listOf(2_000L, 5_000L, 10_000L)
+/** Sites that said they were asked too much, until when they are asked one page at a time. */
+@kotlin.concurrent.Volatile private var slowSites: Map<String, Long> = emptyMap()
+private val lanes = HashMap<String, Mutex>()
+private val lanesLock = Mutex()
+private suspend fun slowLane(host: String) = lanesLock.withLock { lanes.getOrPut(host) { Mutex() } }
+/** Forgets which sites said they were asked too much (tests). */
+internal fun forgetSlowSites() { slowSites = emptyMap() }
+
+/** Sites whose pages answered plain asking with a refusal this run: read in a browser out of sight straight away. */
+@kotlin.concurrent.Volatile private var refusedPlain: Set<String> = emptySet()
+/** Sites that turn the app's Chrome away and answer Safari: asked as Safari this run. */
+@kotlin.concurrent.Volatile private var asSafari: Set<String> = emptySet()
+/** Forgets which sites were asked as Safari, and which refused plain asking (tests). */
+internal fun forgetPlainAsking() { asSafari = emptySet(); refusedPlain = emptySet() }
+/** Safari on a Mac: it sends no client hints, so a site can't find it short of them, as it finds a bare Chrome. */
+const val SAFARI_AGENT = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15"
+
+/**
+ * A page out of sight is read once it has loaded and its links and pictures stopped changing: three polls (1.5 s) the same
+ * with more than five pictures, else eight (4 s). Not as soon as five pictures show: an app's page (kubb.tv) has that many in
+ * its header before its results or episodes come.
+ */
+internal const val SETTLED = "(function(){if(document.readyState!=='complete')return null;var w=window,i=document.querySelectorAll('a[href] img, a[href] [style*=\"background-image\"]').length,k=document.querySelectorAll('a[href]').length+'/'+i;if(w.__slK!==k){w.__slK=k;w.__slS=0;return null}w.__slS++;return (w.__slS>=3&&i>5)||w.__slS>=8?'1':null})()"
+
+/**
+ * Sites that answer automatic reading with a check for robots (Anubis's "Making sure you're not a bot!", Cloudflare's
+ * "Just a moment…"): their pages are a person's to open, in the app's browser, not a source's to read. Kept for the run.
+ */
+object SiteWalls {
+    @kotlin.concurrent.Volatile private var walled: Set<String> = emptySet()
+    fun isWall(html: String) = checkOf(Regex("<title[^>]*>([^<]*)</title>", RegexOption.IGNORE_CASE).find(html)?.groupValues?.get(1).orEmpty()) != null
+    fun hit(url: String) { siteOf(url)?.let { walled = walled + it } }
+    fun passed(url: String) { siteOf(url)?.let { if (it in walled) walled = walled - it } }
+    fun has(url: String) = siteOf(url)?.let { it in walled } == true
+    val says get() = tr("This site blocks automatic reading: open it as a website")
 }
 
 /**
@@ -1299,7 +1739,11 @@ suspend fun lookAtSite(platform: Platform, dom: AidokuDom, address: String, catc
         readPage(platform, address, true)?.let { r -> if (home == null || cardsIn(dom, r, address) > cardsIn(dom, home!!, address)) { home = r; rendered = true } }
     }
     val page = home
-    if (page == null) { told(SiteStep.Opens, StepSaid(StepState.None, tr("It didn't open"))); SiteStep.entries.drop(1).forEach { told(it, StepSaid(StepState.None)) }; return SiteMap() }
+    if (page == null) {
+        val wall = SiteWalls.has(address)
+        told(SiteStep.Opens, StepSaid(StepState.None, if (wall) SiteWalls.says else tr("It didn't open"))); SiteStep.entries.drop(1).forEach { told(it, StepSaid(StepState.None)) }
+        return SiteMap(walled = wall)
+    }
     told(SiteStep.Opens, StepSaid(StepState.Done, if (rendered) tr("Read after it loads") else null))
     val groups = SiteReader.groups(dom, page, address)
 
@@ -1311,13 +1755,17 @@ suspend fun lookAtSite(platform: Platform, dom: AidokuDom, address: String, catc
     val origin = Regex("^https?://[^/?#]+").find(address)?.value ?: address.trimEnd('/')
     var search: String? = null; var found = 0
     val form = SiteReader.searchForm(dom, page, address)
+    val frontHeadings = groups.mapNotNull { it.heading }.toSet()
     for (s in listOfNotNull(form) + SiteReader.searchGuesses.map { origin + it }) {
         // It must find the word (of one title, else of another). The site's own form is its search; a guessed address must
         // also answer a word no title has otherwise: one that gives back the same page whatever is asked isn't a search.
         var got: List<SiteReader.Card> = emptyList()
         for (w in words) {
             val u = s.replace("{q}", encodePart(w))
-            got = readPage(platform, u, rendered)?.let { SiteReader.titlesIn(dom, it, u) }.orEmpty()
+            val text = readPage(platform, u, rendered)
+            // The front page again, its rows under the same headings (kubb.tv's "/?s="): no search, whatever its titles.
+            if (s != form && text != null && frontHeadings.size >= 2 && SiteReader.groups(dom, text, u).mapNotNull { it.heading }.count { it in frontHeadings } >= 2) { got = emptyList(); break }
+            got = text?.let { SiteReader.titlesIn(dom, it, u) }.orEmpty()
             if (got.any { it.name.contains(w, true) }) { word = w; break }
             got = emptyList()
         }
@@ -1339,10 +1787,12 @@ suspend fun lookAtSite(platform: Platform, dom: AidokuDom, address: String, catc
     val had = groups.map { g -> g.cards.take(6).map { it.url }.toSet() }.toMutableList()
     val names = sections.map { it.name }.toMutableSet()
     val addresses = sections.map { it.url }.toMutableSet()
-    // Not a title of its own the menu shows (its newest show): an address shaped as the titles' on the front page.
-    fun shape(u: String) = u.substringBefore('?').substringAfter("://").substringAfter('/', "").trim('/').split('/').let { it.first() to it.size }
-    val titleShapes = groups.flatMap { g -> g.cards.map { shape(it.url) } }.groupingBy { it }.eachCount().filterValues { it >= 3 }.keys
-    val cardUrls = groups.flatMap { g -> g.cards.map { it.url.trimEnd('/') } }.toSet()
+    // Not a title of its own the menu shows (its newest show): an address shaped as the titles' on the front page, as rows
+    // of titles show them (not a few tiles that lead to lists: vegaplay's Netflix, Prime Video… at /?tag=…).
+    fun shape(u: String) = SiteReader.shape(u)
+    val titled = groups.filter { it.cards.size >= 6 }
+    val titleShapes = titled.flatMap { g -> g.cards.map { shape(it.url) } }.groupingBy { it }.eachCount().filterValues { it >= 3 }.keys
+    val cardUrls = titled.flatMap { g -> g.cards.map { it.url.trimEnd('/') } }.toSet()
     val menuAll = SiteReader.menuPages(dom, page, address).filter { (name, url) -> name !in names && url !in addresses && url.trimEnd('/') !in cardUrls && shape(url) !in titleShapes }
     // Four or more of one kind under one place (/genre/action/, /genre/drama/…): its genres, chosen among on a page of
     // their own, not a row each.
@@ -1381,7 +1831,12 @@ suspend fun lookAtSite(platform: Platform, dom: AidokuDom, address: String, catc
     // A title's page: its episodes, and its video caught.
     told(SiteStep.Episodes, StepSaid(StepState.Running))
     // A few titles, shows first (under a heading of series or episodes, or at an address of one): a film has none.
-    val samples = SiteReader.likelyShows(groups).take(if (rendered) 3 else 5)
+    // And the first of a row of shows its menus lead to, where its front page has none (kubb.tv's front page is people's
+    // videos; its dramas are at /drama).
+    val front = SiteReader.likelyShows(groups)
+    val showRow = rows.firstOrNull { r -> '#' !in r.url && SiteReader.showsLike(r.name, r.url) }?.takeIf { front.none { c -> SiteReader.showsLike(null, c.url) } }
+    val fromRow = showRow?.let { r -> runCatching { readPage(platform, r.url, rendered)?.let { SiteReader.titlesIn(dom, it, r.url) } }.getOrNull() }.orEmpty().take(2)
+    val samples = (fromRow + front).distinctBy { it.url }.take(if (rendered) 3 else 5)
     var sample: SiteReader.Card? = null
     var facts: SiteReader.Facts? = null
     for (c in samples) {
@@ -1392,9 +1847,15 @@ suspend fun lookAtSite(platform: Platform, dom: AidokuDom, address: String, catc
     if (sample == null) sample = samples.firstOrNull()
     told(SiteStep.Episodes, if (facts != null && facts.episodes.isNotEmpty()) StepSaid(StepState.Done, tr("{1} on a title's page", facts.episodes.size)) else StepSaid(StepState.None, if (sample == null) null else tr("A film, or none found")))
     told(SiteStep.Video, StepSaid(StepState.Running))
-    val watch = facts?.episodes?.firstOrNull()?.url ?: facts?.watch ?: sample?.url
-    val videos = watch?.let { runCatching { catch(it) }.getOrNull() }.orEmpty()
-    told(SiteStep.Video, if (videos.isNotEmpty()) StepSaid(StepState.Done, videos.first().quality.takeIf { it > 0 }?.let { "${it}p" } ?: tr("Caught on the page")) else StepSaid(StepState.None, tr("Not caught out of sight: it may want a press")))
+    val guessed = if (facts?.watch == null && facts?.episodes.isNullOrEmpty() && facts?.plays == true && sample != null) SiteReader.watchGuesses(sample.url).firstOrNull { u ->
+        runCatching { readPage(platform, u, rendered) }.getOrNull()?.let { p -> SiteReader.embedsOf(dom, p, u).isNotEmpty() || Regex("(?i)<video[\\s>]").containsMatchIn(p) } == true
+    } else null
+    val watch = facts?.episodes?.firstOrNull()?.url ?: facts?.watch ?: guessed ?: sample?.url
+    // Named by the page's own player, as it is played ([SiteReader.ownVideos]): not caught, which would catch its ad first.
+    val own = watch?.let { w -> runCatching { readPage(platform, w, rendered)?.let { SiteReader.ownVideos(dom, it, w) } }.getOrNull() }.orEmpty()
+    val videos = if (own.isNotEmpty()) emptyList() else watch?.let { runCatching { catch(it) }.getOrNull() }.orEmpty()
+    val best = own.firstOrNull()?.second ?: videos.firstOrNull()?.quality
+    told(SiteStep.Video, if (own.isNotEmpty() || videos.isNotEmpty()) StepSaid(StepState.Done, best?.takeIf { it > 0 }?.let { "${it}p" } ?: tr("Caught on the page")) else StepSaid(StepState.None, tr("Not caught out of sight: it may want a press")))
     val icon = runCatching { SiteReader.iconOf(dom, page, address) }.getOrNull()
     val kind = runCatching { SiteReader.kindOf(dom, page, address) }.getOrNull()
     return SiteMap(search = search, rows = rows, rendered = rendered, works = search != null || rows.isNotEmpty(), episodes = facts?.episodes?.isNotEmpty() == true, icon = icon, kind = kind)

@@ -79,4 +79,61 @@ class QuickLooksTest {
         s.findLooks(t, Details(t, null, null, emptyList(), null, null, eps, emptyList(), ids = mapOf("imdb" to "tt1")), eps)
         val l = s.looks(t)!!; assertNotNull(l.of(eps[0])); assertNull(l.of(eps[0])?.picture)
     }
+
+    /** Numbered on past TMDB's season (Hunter x Hunter: 148 where TMDB has 62, 74 and 12): counted on through its next seasons, the pictures kept. */
+    @Test fun countedOn() = runBlocking<Unit> {
+        val hunter = Title("Hunter x Hunter (2011)", "https://kaa/hxh", "KickAssAnime", type = "Anime", year = 2011)
+        val ten = (1..10).map { Episode(null, null, it, "$it", null, null, null) }
+        val real = DesktopPlatform(File("/tmp/none"), File("/tmp/none"), scope)
+        fun season(n: Int, count: Int) = "\"season/$n\":{\"episodes\":[" + (1..count).joinToString(",") { "{\"episode_number\":$it,\"name\":\"S$n-$it\",\"still_path\":\"/$n-$it.jpg\"}" } + "]}"
+        val p = object : Platform by real {
+            override suspend fun read(name: String): String? = null
+            override suspend fun write(name: String, text: String) {}
+            override suspend fun fetch(url: String): String = when {
+                "/find/tt2098220" in url -> """{"tv_results":[{"id":46298}]}"""
+                "/tv/46298" in url -> "{" + season(1, 4) + "," + season(2, 4) + "," + season(3, 2) + "}"
+                else -> throw java.io.IOException("not here: $url")
+            }
+        }
+        val s = Store(p, scope); s.start().join(); s.setKeys { it.copy(tmdb = "k") }
+        s.findLooks(hunter, Details(hunter, null, null, emptyList(), null, null, ten, emptyList(), ids = mapOf("imdb" to "tt2098220")), ten)
+        val l = s.looks(hunter)!!
+        assertEquals("S1-1", l.of(ten[0])?.name); assertEquals("S2-1", l.of(ten[4])?.name); assertEquals("S3-2", l.of(ten[9])?.name)
+        // Those TMDB numbers the same keep metahub's address; past its first season TMDB's own (metahub has none there).
+        assertEquals("https://episodes.metahub.space/tt2098220/1/2/w300.jpg", l.of(ten[1])?.picture)
+        assertTrue(l.of(ten[4])?.picture!!.endsWith("/2-1.jpg"), "${l.of(ten[4])?.picture}")
+    }
+
+    /**
+     * Past TMDB's season by an extra or two, or counted otherwise (Steins;Gate's 25 where TMDB has 24; a film in three parts here,
+     * one there): followed by the names, each the one of TMDB's it is; without names, a short season counted otherwise has none.
+     */
+    @Test fun extraAtTheEnd() = runBlocking<Unit> {
+        val real = DesktopPlatform(File("/tmp/none"), File("/tmp/none"), scope)
+        val p = object : Platform by real {
+            override suspend fun read(name: String): String? = null
+            override suspend fun write(name: String, text: String) {}
+            override suspend fun fetch(url: String): String = when {
+                "/find/tt1910272" in url -> """{"tv_results":[{"id":42509}]}"""
+                "/tv/42509" in url -> "{\"season/1\":{\"episodes\":[" + (1..8).joinToString(",") { "{\"episode_number\":$it,\"name\":\"Name $it\",\"still_path\":\"/$it.jpg\"}" } + "]}}"
+                else -> throw java.io.IOException("not here: $url")
+            }
+        }
+        suspend fun looked(key: String, names: List<String?>): Pair<List<Episode>, Store.Looks?> {
+            val t = Title("Steins;Gate", "https://kaa/sg-$key", "KickAssAnime", type = "Anime", year = 2011)
+            val eps = names.mapIndexed { i, nm -> Episode(nm, null, i + 1, "${i + 1}", null, null, null) }
+            val s = Store(p, scope); s.start().join(); s.setKeys { it.copy(tmdb = "k") }
+            s.findLooks(t, Details(t, null, null, emptyList(), null, null, eps, emptyList(), ids = mapOf("imdb" to "tt1910272")), eps)
+            return eps to s.looks(t)
+        }
+        // One extra at the end: the eight theirs, the ninth none.
+        looked("extra", (1..9).map { "Name $it" }).let { (eps, l) -> assertEquals("Name 8", l!!.of(eps[7])?.name); assertNotNull(l.of(eps[7])?.picture); assertNull(l.of(eps[8])) }
+        // No names, a short season one past: as likely counted otherwise, none.
+        looked("bare", (1..9).map { null }).let { (eps, l) -> assertNull(l?.of(eps[0])?.picture) }
+        // The film in three parts: the first part the film's, the second none, the episodes after it each their own.
+        looked("film", listOf("Name 1 Part One", "Name 1 Part Two", "Name 1 Part Three") + (2..8).map { "Name $it" }).let { (eps, l) ->
+            assertEquals("Name 1", l!!.of(eps[0])?.name); assertNull(l.of(eps[1]))
+            assertEquals("Name 2", l.of(eps[3])?.name); assertTrue(l.of(eps[3])?.picture!!.endsWith("/2.jpg"), "${l.of(eps[3])?.picture}"); assertEquals("Name 8", l.of(eps[9])?.name)
+        }
+    }
 }

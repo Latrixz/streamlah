@@ -70,4 +70,11 @@ class StreamAddonHomeTest {
         assertEquals(listOf("hdhub-featured-movies", "hdhub-popular-series"), s.addonShelves(setOf("movie", "series")).map { it.catalog.id })
         assertTrue(s.addonShelves(setOf("anime")).isEmpty())
     }
+    /** Its source on Home is in Movies & Dramas, not in Anime alone (Telegram 1298: HdHub on, Movies & Dramas said "No sources yet"). */
+    @Test fun ownKindInMovies() {
+        val s = Store(platform(newAsked()), scope)
+        runBlocking { s.start().join(); assertTrue(s.addAddon("https://hdhub.x").await()) }
+        val hd = s.homeSources.single { it.name == "HdHub" }
+        assertEquals(setOf(Media.Films), s.prefs.mediaOf(hd))
+    }
 }

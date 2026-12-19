@@ -13,7 +13,7 @@ object Shared {
         val caches = NSSearchPathForDirectoriesInDomains(NSCachesDirectory, NSUserDomainMask, true).first() as String
         @OptIn(coil3.annotation.ExperimentalCoilApi::class)
         coil3.SingletonImageLoader.setSafe { c ->
-            coil3.ImageLoader.Builder(c).components { add(PlexPictureMapper); add(SmallerPictureMapper); add(coil3.network.NetworkFetcher.Factory({ PictureNet })); add(AvifDecoder.Factory()); add(SpacePictures); add(PassedPictures); add(PictureAgent) }
+            coil3.ImageLoader.Builder(c).components { add(PlexPictureMapper); add(SmallerPictureMapper); add(coil3.network.NetworkFetcher.Factory({ PictureNet })); add(AvifDecoder.Factory()); add(SvgPictures); add(SpacePictures); add(PassedPictures); add(PictureAgent) }
                 .memoryCache { coil3.memory.MemoryCache.Builder().maxSizeBytes(90L * 1024 * 1024).build() }
                 .diskCache { coil3.disk.DiskCache.Builder().directory("$caches/pictures".toPath()).maxSizeBytes(150L * 1024 * 1024).build() }.build()
         }
@@ -21,4 +21,20 @@ object Shared {
     }
     fun controller(): UIViewController = ComposeUIViewController(configure = { enforceStrictPlistSanityCheck = false }) { App(store) }
     fun offer(link: String) { scope.launch { store.offer(link) } }
+    /** A notification of something new, tapped (main.swift): its title's page. */
+    fun openTitle(key: String) { store.openKey = key }
+    private var looking: Job? = null
+    /**
+     * iOS's background refresh (main.swift): what is new looked for in the half minute it gives ([Store.lookForNew]), and the
+     * next asked for; then [done].
+     */
+    fun lookForNew(done: () -> Unit) {
+        IosNotes.refresh()
+        looking = scope.launch {
+            try { withTimeoutOrNull(25_000) { while (!store.ready) delay(200); store.lookForNew() } }
+            finally { store.platform.checkClosed(if (store.prefs.notifyNew) CLOSED_EVERY_HOURS else 0); done() }
+        }
+    }
+    /** Its time is up. */
+    fun stopLooking() { looking?.cancel() }
 }

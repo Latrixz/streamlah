@@ -6,7 +6,7 @@ class MacButtonsTest {
     /** The Mac's three buttons of a window called StreamLah go and come back. */
     @Test fun hidden() {
         if (!System.getProperty("os.name").startsWith("Mac") || java.awt.GraphicsEnvironment.isHeadless()) return
-        val f = javax.swing.JFrame("StreamLah").apply { setSize(400, 300); isVisible = true }
+        val f = javax.swing.JFrame("Streamlah").apply { setSize(400, 300); isVisible = true }
         try {
             fun hiddenNow(): List<Boolean> {
                 val out = java.util.concurrent.CompletableFuture<List<Boolean>>()
@@ -16,7 +16,7 @@ class MacButtonsTest {
                 val job = object : com.sun.jna.Callback { fun invoke(c: com.sun.jna.Pointer?) {
                     val ws = p(p(objc.getFunction("objc_getClass").invokePointer(arrayOf("NSApplication")), "sharedApplication"), "windows")
                     val all = (0 until send.invokeLong(arrayOf(ws, sel("count")))).map { p(ws, "objectAtIndex:", it) }
-                    val w = all.first { p(p(it, "title"), "UTF8String")?.getString(0) == "StreamLah" }
+                    val w = all.first { p(p(it, "title"), "UTF8String")?.getString(0) == "Streamlah" }
                     out.complete((0..2).map { b -> send.invokeInt(arrayOf(p(w, "standardWindowButton:", b.toLong()), sel("isHidden"))) and 0xff != 0 })
                 } }
                 val system = com.sun.jna.NativeLibrary.getInstance("System")
@@ -35,7 +35,7 @@ class MacButtonsTest {
     /** The shape the Mac keeps a window called StreamLah in while it is resized, and none again. */
     @Test fun shape() {
         if (!System.getProperty("os.name").startsWith("Mac") || java.awt.GraphicsEnvironment.isHeadless()) return
-        val f = javax.swing.JFrame("StreamLah").apply { setSize(400, 300); isVisible = true }
+        val f = javax.swing.JFrame("Streamlah").apply { setSize(400, 300); isVisible = true }
         try {
             fun now(what: String): Pair<Double, Double> {
                 val out = java.util.concurrent.CompletableFuture<Pair<Double, Double>>()
@@ -44,7 +44,7 @@ class MacButtonsTest {
                 fun p(to: com.sun.jna.Pointer?, s: String, vararg a: Any?) = send.invokePointer(arrayOf(to, sel(s), *a))
                 val job = object : com.sun.jna.Callback { fun invoke(c: com.sun.jna.Pointer?) {
                     val ws = p(p(objc.getFunction("objc_getClass").invokePointer(arrayOf("NSApplication")), "sharedApplication"), "windows")
-                    val w = (0 until send.invokeLong(arrayOf(ws, sel("count")))).map { p(ws, "objectAtIndex:", it) }.first { p(p(it, "title"), "UTF8String")?.getString(0) == "StreamLah" }
+                    val w = (0 until send.invokeLong(arrayOf(ws, sel("count")))).map { p(ws, "objectAtIndex:", it) }.first { p(p(it, "title"), "UTF8String")?.getString(0) == "Streamlah" }
                     val r = send.invoke(MacSize.ByValue::class.java, arrayOf(w, sel(what))) as MacSize
                     out.complete(r.width to r.height)
                 } }

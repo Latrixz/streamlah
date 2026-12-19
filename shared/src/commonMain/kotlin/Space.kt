@@ -41,9 +41,11 @@ data class SpaceData(val shelf: Shelf = Shelf(), val kit: Kit = Kit(), /** Minut
     /** Its Mihon sources' settings the person changed, by source and key: kept here, not synced as the profile's. */
     val mangaSettings: Map<String, Map<String, kotlinx.serialization.json.JsonElement>> = emptyMap(),
     /** The secret half of its drop box ([SpaceFile.box]), base64url: what was left for it outside opens with this alone. */
-    val box: String? = null) {
+    val box: String? = null,
+    /** Its own websites (Extensions › Websites): those of outside aren't shown in it, nor its own outside. */
+    val sites: List<MediaServer> = emptyList()) {
     /** Nothing in it, and never made theirs: one made by a mistyped password, or by someone trying, goes when it locks. */
-    val empty get() = !kept && shelf == Shelf() && kit.repos.isEmpty() && kit.installed.isEmpty() && kit.addons.isEmpty() && kit.nuvio.isEmpty()
+    val empty get() = !kept && shelf == Shelf() && kit.repos.isEmpty() && kit.installed.isEmpty() && kit.addons.isEmpty() && kit.nuvio.isEmpty() && sites.isEmpty()
 }
 
 /** Its lists of extensions keep only what is installed from them: the rest is fetched again when it opens. */
@@ -94,12 +96,13 @@ fun spaceOf(text: String?): SpaceFile? = text?.takeIf { it.isNotBlank() }?.let {
 
 /** A space that is open: the profile's own shelf and extensions wait in memory meanwhile, and are what is saved and synced. */
 class OpenSpace(val file: SpaceFile, val key: ByteArray, val outside: Shelf, val outsideKit: Kit, val lockAfter: Int, val kept: Boolean = false, val pauseAway: Boolean = true,
-    /** The secret half of its drop box ([SpaceData.box]). */ val boxSeed: ByteArray? = null) {
+    /** The secret half of its drop box ([SpaceData.box]). */ val boxSeed: ByteArray? = null,
+    /** The websites of outside, waiting meanwhile as its shelf and extensions do. */ val outsideSites: List<MediaServer> = emptyList()) {
     fun with(file: SpaceFile = this.file, key: ByteArray = this.key, outsideKit: Kit = this.outsideKit, lockAfter: Int = this.lockAfter, kept: Boolean = this.kept, pauseAway: Boolean = this.pauseAway) =
-        OpenSpace(file, key, outside, outsideKit, lockAfter, kept, pauseAway, boxSeed)
+        OpenSpace(file, key, outside, outsideKit, lockAfter, kept, pauseAway, boxSeed, outsideSites)
     /** As it is now, to be sealed. */
-    fun data(shelf: Shelf, kit: Kit, kept: Boolean, settings: Map<String, Map<String, String>>, manga: Map<String, Map<String, kotlinx.serialization.json.JsonElement>>) =
-        SpaceData(shelf, kit, lockAfter, kept, pauseAway, settings, manga, boxSeed?.let(::b64u))
+    fun data(shelf: Shelf, kit: Kit, kept: Boolean, settings: Map<String, Map<String, String>>, manga: Map<String, Map<String, kotlinx.serialization.json.JsonElement>>, sites: List<MediaServer>) =
+        SpaceData(shelf, kit, lockAfter, kept, pauseAway, settings, manga, boxSeed?.let(::b64u), sites)
 }
 
 /** While a private space is open, pictures aren't written to the disk's cache: those there already are read, the rest kept in memory only. */

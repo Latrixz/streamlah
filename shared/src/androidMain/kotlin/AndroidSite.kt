@@ -46,7 +46,7 @@ internal class AndroidSiteView(activity: Activity, start: String, popups: Boolea
 
     /** What the shield's script in the page says it stopped. */
     private val said = object {
-        @JavascriptInterface fun said(kind: String, u: String) { main.post { if (kind == "popup") stopped(BlockKind.Popup, hostIn(u).orEmpty()) } }
+        @JavascriptInterface fun said(kind: String, u: String) { main.post { if (kind == "popup") stopped(BlockKind.Popup, hostIn(u).orEmpty()) else if (kind == "ad") stopped(BlockKind.Request, hostIn(u).orEmpty()) } }
     }
 
     init {

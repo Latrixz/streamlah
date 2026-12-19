@@ -27,6 +27,7 @@ internal object Index {
         @ProtoNumber(1) val name: String = "", @ProtoNumber(2) val packageName: String = "", @ProtoNumber(3) val resources: Resources? = null,
         @ProtoNumber(4) val extensionLib: String = "", @ProtoNumber(5) val versionCode: Long = 0, @ProtoNumber(6) val versionName: String = "",
         @ProtoNumber(7) val contentWarning: Int = 0, @ProtoNumber(8) val sources: List<Source> = emptyList(),
+        /** Tsundoku's: a novel extension. */ @ProtoNumber(8000) val isNovel: Boolean = false,
     )
     @Serializable class Resources(@ProtoNumber(1) val apkUrl: String = "", @ProtoNumber(2) val iconUrl: String = "", /** keiyoushi's build for the JVM. */ @ProtoNumber(501) val jarUrl: String = "")
     @Serializable class Source(
@@ -48,6 +49,7 @@ internal object Index {
                 list.extensions.forEach { e ->
                     val langs = e.sources.map { it.language }.toSet()
                     addJsonObject {
+                        if (e.isNovel || isNovel(e.packageName)) put("novel", true)
                         put("name", e.name); put("package", e.packageName); put("apk", e.resources?.apkUrl); put("jar", e.resources?.jarUrl?.ifEmpty { null }); put("icon", e.resources?.iconUrl)
                         put("lib", e.extensionLib); put("version", e.versionCode); put("versionName", e.versionName)
                         // 3 is for adults (Mihon's ContentWarning); 2, mixed, is most general sites (MangaDex).
@@ -70,6 +72,7 @@ internal object Index {
     private fun fromJson(url: String, text: String, about: JsonObject? = null): JsonElement {
         val base = url.substringBeforeLast('/')
         val all = Json.parseToJsonElement(text).jsonArray
+        if (all.isNotEmpty() && all.all { isIReader((it as? JsonObject)?.get("pkg")?.jsonPrimitive?.contentOrNull ?: "") }) return ireader(url, all)
         return buildJsonObject {
             put("name", about?.get("name")?.jsonPrimitive?.contentOrNull ?: url.substringAfter("://").substringBefore('/'))
             about?.get("website")?.jsonPrimitive?.contentOrNull?.let { put("website", it) }
@@ -89,8 +92,41 @@ internal object Index {
         }
     }
 
+    /**
+     * IReader's list (IReaderorg/IReader-extensions, its repov2 branch): each extension's .apk in apk/, its build for
+     * computers in jar/ and its picture in icon/, all named as its .apk is; its languages by IReader's own codes.
+     */
+    private fun ireader(url: String, all: JsonArray): JsonElement {
+        val base = url.substringBeforeLast('/')
+        return buildJsonObject {
+            put("name", "IReader"); put("website", "https://github.com/IReaderorg/IReader-extensions")
+            putJsonArray("extensions") {
+                all.forEach { x ->
+                    val o = x.jsonObject
+                    fun s(k: String) = o[k]?.jsonPrimitive?.contentOrNull
+                    val apk = s("apk") ?: return@forEach
+                    // Some are named with a space ("ireader-en-project gutenberg-v2.4.apk").
+                    val stem = apk.removeSuffix(".apk").replace(" ", "%20")
+                    addJsonObject {
+                        put("novel", true); put("name", s("name")); put("package", s("pkg")); put("apk", "$base/apk/$stem.apk"); put("jar", "$base/jar/$stem.jar")
+                        put("icon", "$base/icon/$stem.png"); put("version", o["code"]?.jsonPrimitive?.longOrNull ?: 0); put("versionName", s("version"))
+                        put("nsfw", o["nsfw"]?.jsonPrimitive?.let { it.booleanOrNull ?: (it.intOrNull == 1) } == true)
+                        put("lang", s("lang")?.let { IREADER_LANGS[it] ?: it })
+                    }
+                }
+            }
+        }
+    }
+    /** IReader's codes that aren't the usual ones. */
+    private val IREADER_LANGS = mapOf("tu" to "tr", "in" to "id", "jp" to "ja", "cn" to "zh", "kr" to "ko", "vn" to "vi", "br" to "pt-BR")
+
+    /** IReader's packages: ireader.armtl.ar. */
+    fun isIReader(pkg: String) = pkg.startsWith("ireader.")
+
     /** Aniyomi's packages: eu.kanade.tachiyomi.animeextension.en.allanime. */
     fun isAnime(pkg: String) = pkg.startsWith("eu.kanade.tachiyomi.animeextension.")
+    /** Tsundoku's novel extensions (NovelSourcery's list). */
+    fun isNovel(pkg: String) = pkg.startsWith("eu.kanade.tachiyomi.novelextension.")
 
     private fun get(client: OkHttpClient, url: String): ByteArray =
         client.newCall(Request.Builder().url(url).build()).execute().use { r -> if (!r.isSuccessful) error("HTTP ${r.code}"); r.body.bytes() }

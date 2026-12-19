@@ -6,6 +6,9 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.runBlocking
 import java.io.File
 import kotlin.test.*
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.decodeFromString
 
 /** Shared sets of extensions (Settings, Share extensions): what goes in one, its links and codes, and StreamLah Assistant's answers. */
 class PacksTest {
@@ -56,6 +59,31 @@ class PacksTest {
         val some = p.chosen(setOf(packListKey(repo.url), packExtensionKey(manga.url, "x")))
         assertEquals(listOf(repo.url), some.lists.map { it.url }); assertTrue(some.lists[0].plugins.isEmpty())
         assertTrue(p.chosen(emptySet()).empty)
+    }
+
+    @Test fun websitesGoWithTheirMap() = runBlocking<Unit> {
+        val map = SiteMap(search = "https://cinezo.example/search?q={q}", rows = listOf(SiteRow("Films", "https://cinezo.example/movies", listOf(SiteRow("Action", "https://cinezo.example/genre/action"), SiteRow("x", "javascript:x"))), SiteRow("bad", "data:x")),
+            works = true, popups = true, kind = "Movie")
+        val mine = saved.copy(servers = listOf(MediaServer("site-1", ServerKind.Website, "cinezo.example", "https://cinezo.example/", site = map, label = "Cinezo"), MediaServer("j", ServerKind.Jellyfin, "Home", "http://192.168.1.2:8096", "me")))
+        val p = mine.pack { emptyList() }
+        assertEquals(listOf("https://cinezo.example/"), p.websites.map { it.url }, "a website, never a media server")
+        assertEquals("Cinezo", p.websites[0].name); assertFalse(p.websites[0].site!!.popups, "pop-ups let through stay the person's")
+        assertTrue(packSiteKey("https://cinezo.example/") in p.shareFirst())
+        assertEquals("1 website", Pack(websites = p.websites).says)
+        assertTrue(p.chosen(setOf(packSiteKey("https://cinezo.example/"))).let { it.websites.size == 1 && it.lists.isEmpty() })
+        // Taken: kept with its map (web addresses only), not looked at again; a second time it is here already.
+        val taken = map.taken()
+        assertEquals(listOf("https://cinezo.example/movies"), taken.rows.map { it.url }); assertEquals(1, taken.rows[0].choices.size); assertFalse(taken.popups)
+        val real = DesktopPlatform(File("/tmp/none"), File("/tmp/none"), scope)
+        val store = Store(object : Platform by real { override suspend fun read(name: String): String? = null; override suspend fun write(name: String, text: String) {} }, scope)
+        store.start().join()
+        val shared = Json.decodeFromString<Pack>(Json.encodeToString(Pack(websites = p.websites)))
+        assertTrue(packSiteKey("https://cinezo.example/") !in store.packHas(shared))
+        assertEquals("Added 1 website", store.takePack(shared))
+        val got = store.saved.servers.single { it.kind == ServerKind.Website }
+        assertEquals("Cinezo", got.shown); assertEquals("https://cinezo.example/search?q={q}", got.site?.search); assertTrue(got.site!!.works)
+        assertTrue(packSiteKey("https://cinezo.example/") in store.packHas(shared))
+        assertEquals("They are already here", store.takePack(shared))
     }
 
     @Test fun madeAndRead() = runBlocking<Unit> {

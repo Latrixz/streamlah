@@ -7,7 +7,7 @@ const val DIRECT = "direct/Link"
 
 /** The kind of stream an address is, by its end. */
 fun streamKindOf(url: String): String {
-    val path = url.substringBefore('?').substringBefore('#').lowercase()
+    val path = url.substringBefore('?').substringBefore('#').lowercase().trimEnd('/')
     return when { path.endsWith(".m3u8") || path.endsWith(".m3u") -> "M3U8"; path.endsWith(".mpd") -> "DASH"; else -> "VIDEO" }
 }
 

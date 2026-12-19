@@ -27,7 +27,8 @@ fun CategoryScreen(s: Screen.InCategory, nav: Nav) {
     val first = remember { FocusRequester() }
     val back = remember { FocusRequester() }
     var choosing by remember { mutableStateOf<CategoryFilter?>(null) }
-    fun reload() { s.pager?.stop(); s.opened = null; s.pager = store.categoryPages(s.source, c, s.filters, s.query.text.toString().trim()).also { it.next() } }
+    // Kept a while in the store: back in the category, or back to a filter, the titles show at once. A failed one is asked again.
+    fun reload() { s.opened = null; s.pager = store.keptCategoryPages(s.source, c, s.filters, s.query.text.toString().trim()) }
     fun set(key: String, value: String?) { s.filters = if (value == null) s.filters - key else s.filters + (key to value); reload() }
     LaunchedEffect(Unit) { if (s.pager == null) reload() }
     // Typing rests before it searches.

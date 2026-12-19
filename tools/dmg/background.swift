@@ -18,7 +18,7 @@ func render(scale: CGFloat) -> NSBitmapImageRep {
 
     // Icons are centred at y=150 from the top (Finder); AppKit counts from the bottom.
     let y = size.height - 150
-    let green = NSColor(srgbRed: 0x4E / 255.0, green: 0x7A / 255.0, blue: 0x00 / 255.0, alpha: 1)   // StreamLah lime, deep, for a light ground
+    let green = NSColor(srgbRed: 0x4E / 255.0, green: 0x7A / 255.0, blue: 0x00 / 255.0, alpha: 1)   // Streamlah lime, deep, for a light ground
     green.setStroke()
     let arrow = NSBezierPath()
     arrow.move(to: NSPoint(x: 216, y: y)); arrow.line(to: NSPoint(x: 306, y: y))

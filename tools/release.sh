@@ -9,8 +9,8 @@ export JAVA_HOME="${JAVA_HOME:-$HOME/Library/Java/JavaVirtualMachines/azul-21.0.
 V=$(sed -n 's/.*APP_VERSION = "\([^"]*\)".*/\1/p' shared/src/commonMain/kotlin/AppVersion.kt)
 OUT="dist/v$V"; mkdir -p "$OUT"
 ONLY="${ONLY:-android mac windows linux iphone}"
-[ -f keystore.properties ] || { echo "keystore.properties missing: Android releases must be signed with the StreamLah key (~/.streamlah)" >&2; exit 1; }
-echo "StreamLah $V -> $OUT"
+[ -f keystore.properties ] || { echo "keystore.properties missing: Android releases must be signed with the Streamlah key (~/.streamlah)" >&2; exit 1; }
+echo "Streamlah $V -> $OUT"
 
 for p in $ONLY; do case $p in
 android)

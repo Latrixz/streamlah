@@ -1,7 +1,7 @@
 # Music sources from a list
 
-Music in StreamLah has Audius, Radio Browser and your own Subsonic server built in. Other sources come from lists added
-by address under **Extensions → Music**, as novel plugins do. StreamLah carries none of them: what a list's sources play
+Music in Streamlah has Audius, Radio Browser and your own Subsonic server built in. Other sources come from lists added
+by address under **Extensions → Music**, as novel plugins do. Streamlah carries none of them: what a list's sources play
 is the list's makers' to answer for.
 
 A list is JSON:
@@ -27,7 +27,7 @@ downloaded; a higher `version` updates it when the list is checked.
 
 A link adds a list, and turns on the sources it names (by id or name, or `all`):
 `streamlah://music?url=https%3A%2F%2Fexample.org%2Fmusic%2Flist.json&source=archive`. The app asks first, as lists are code.
-Lists and the sources turned on sync between StreamLah devices; each device fetches them itself.
+Lists and the sources turned on sync between Streamlah devices; each device fetches them itself.
 
 `list.json` and `archive.js` here are an example: the Internet Archive's audio (live concerts, 78s, netlabels), free to
 play and keep.

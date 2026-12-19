@@ -1,4 +1,4 @@
-"""Draws every StreamLah logo and app icon from one shape.
+"""Draws every Streamlah logo and app icon from one shape.
 
 Needs: pip install fonttools; rsvg-convert, magick; iconutil (Mac only, for the .icns).
 Run:   python3 brand/make.py
@@ -86,7 +86,7 @@ def lockup(size, x, cy, ms):
     """Mark and name in a row, centred on cy. Returns the four paths' parts and the width."""
     by = cy + CAP * size / 2
     a, nx = text("Stream", size, x + ms * .69 + size * .17, by)
-    b, nx = text("Lah", size, nx, by)
+    b, nx = text("lah", size, nx, by)
     return (x - X * ms / 1024, cy - ms / 2, ms / 1024), a, b, nx
 
 def logo(ink, accent, low):
@@ -137,3 +137,40 @@ with tempfile.TemporaryDirectory() as t:
     for n in (16, 32, 128, 256, 512):
         png(BRAND / "icon-mac.svg", s / f"icon_{n}x{n}.png", n); png(BRAND / "icon-mac.svg", s / f"icon_{n}x{n}@2x.png", n * 2)
     subprocess.run(["iconutil", "-c", "icns", str(s), "-o", str(DESK / "icons/icon.icns")], check=True)
+
+# --- Other icons: the person's choice (Settings › Appearance › Theme › App icon), and Christmas's Reindeer ---
+# Each is a ground and the mark's two colours; Reindeer (iPhone, Mac, Windows, Linux; Android stays Classic) adds antlers and a nose.
+ANTLER = ('<path d="M0,0 C-20,-90 -10,-170 40,-230" /><path d="M-8,-100 L-80,-150" /><path d="M10,-170 L-40,-240" /><path d="M14,-160 L90,-200" />')
+def antlers(): return "".join(f'<g transform="translate({x} {y}) scale({s} 1.4)" stroke="#9A6A3C" stroke-width="34" stroke-linecap="round" fill="none">{ANTLER}</g>' for x, y, s in ((262, 218, -1.4), (440, 262, 1.4)))
+NOSE = '<circle cx="880" cy="512" r="95" fill="#E8303F"/><circle cx="850" cy="480" r="24" fill="#fff" fill-opacity=".7"/>'
+VARIANTS = {  # name: (ground top, ground bottom, the mark's top, its stream)
+    "ivory": ("#FBF8F1", "#ECE6D8", "#4E7A0B", "#17181C"),
+    "mono": ("#000000", "#000000", IVORY, "#8E8F8A"),
+    "sunset": ("#FF9A4D", "#E2366F", "#FFF1C9", "#FFFFFF"),
+    "ocean": ("#13508F", "#071A33", "#5FE3B5", IVORY),
+    "reindeer": ("#2A3B2E", "#0D1610", PANDAN, IVORY),
+}
+def ground(v, rx=0, inset=0):
+    t, b = VARIANTS[v][:2]; n = 1024 - 2 * inset
+    return (f'<defs><linearGradient id="g{v}" x1="0" y1="0" x2="0" y2="1"><stop stop-color="{t}"/><stop offset="1" stop-color="{b}"/></linearGradient></defs>'
+            f'<rect x="{inset}" y="{inset}" width="{n}" height="{n}" rx="{rx}" fill="url(#g{v})"/>')
+def marked(v, s, p=(UP, LO)):
+    a, b = VARIANTS[v][2:]
+    if v == "reindeer": return f'<g transform="translate(512 548) scale({s * .79:.3f}) translate(-512 -512)">{antlers()}{two(a, b, p)}{NOSE}</g>'
+    return centred(s, two(a, b, p))
+for v in VARIANTS:
+    write(BRAND / f"icon-{v}.svg", svg(1024, 1024, ground(v) + marked(v, .84)))                                   # iPhone (it rounds it)
+    write(BRAND / f"icon-{v}-win.svg", svg(1024, 1024, ground(v, 210) + marked(v, .95)))                         # a window's, Windows' and Linux's
+    write(BRAND / f"icon-{v}-mac.svg", svg(1024, 1024, ground(v, 185, 100) + marked(v, .74)))                    # the Mac's Dock
+    name = v.capitalize()
+    write(ROOT / f"iosApp/Assets.xcassets/{name}.appiconset/Contents.json", '{"images":[{"filename":"icon.png","idiom":"universal","platform":"ios","size":"1024x1024"}],"info":{"author":"xcode","version":1}}')
+    png(BRAND / f"icon-{v}.svg", ROOT / f"iosApp/Assets.xcassets/{name}.appiconset/icon.png", 1024)
+    png(BRAND / f"icon-{v}-win.svg", DESK / f"src/main/resources/icons/{v}.png", 256)
+    png(BRAND / f"icon-{v}-mac.svg", DESK / f"src/main/resources/icons/{v}-mac.png", 512)
+    if v == "reindeer": continue
+    t, b, a, s = VARIANTS[v]
+    write(RES / f"drawable/ic_{v}_fg.xml", vec(108, 108, 108, 108, vg(off, off, S, vp(a, UP) + vp(s, LO))))
+    write(RES / f"drawable/ic_{v}_bg.xml", f'<!-- Made by brand/make.py -->\n<shape xmlns:android="http://schemas.android.com/apk/res/android"><gradient android:angle="270" android:startColor="{t}" android:endColor="{b}"/></shape>\n')
+    write(RES / f"mipmap-anydpi-v26/ic_launcher_{v}.xml", f'<!-- Made by brand/make.py -->\n<adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">\n    <background android:drawable="@drawable/ic_{v}_bg"/>\n    <foreground android:drawable="@drawable/ic_{v}_fg"/>\n    <monochrome android:drawable="@drawable/ic_mono"/>\n</adaptive-icon>\n')
+    for d, n in dict(mdpi=48, hdpi=72, xhdpi=96, xxhdpi=144, xxxhdpi=192).items(): png(BRAND / f"icon-{v}-win.svg", RES / f"mipmap-{d}/ic_launcher_{v}.png", n)
+png(BRAND / "icon-mac.svg", DESK / "src/main/resources/icons/classic-mac.png", 512)

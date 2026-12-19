@@ -40,19 +40,19 @@ export const deep = (code) => `streamlah://party?code=${code}`;
 export function page(raw) {
   const code = String(raw || "").toUpperCase().replace(/[\s-]/g, "");
   if (!CODE.test(code)) return null;
-  const title = "Join my watch party on StreamLah";
+  const title = "Join my watch party on Streamlah";
   const says = `Code ${pretty(code)}. Each of you plays it from your own sources, in step, with chat.`;
   return `<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>${esc(title)}</title>
-<meta property="og:title" content="${esc(title)}"><meta property="og:description" content="${esc(says)}"><meta property="og:site_name" content="StreamLah">
+<meta property="og:title" content="${esc(title)}"><meta property="og:description" content="${esc(says)}"><meta property="og:site_name" content="Streamlah">
 <meta property="og:image" content="https://raw.githubusercontent.com/${REPO}/main/brand/icon-1024.png"><meta name="theme-color" content="#c6f04e">
 <style>body{font:16px system-ui,sans-serif;background:#0b0c0f;color:#f3efe6;display:grid;place-items:center;min-height:100vh;margin:0;text-align:center}
 main{padding:24px;max-width:28em}h1{font-size:1.5rem;margin:0 0 .4em}.c{font-size:2.6rem;font-weight:700;letter-spacing:.25em;margin:.4em 0 .6em}
 a.b{display:inline-block;background:#c6f04e;color:#0b0c0f;font-weight:600;text-decoration:none;padding:14px 26px;border-radius:26px}
 p{color:#a7a9b0;line-height:1.5}p a{color:#c6f04e}</style>
 <main><h1>🍿 Watch party</h1><div class="c">${pretty(code)}</div>
-<a class="b" href="${deep(code)}">Open in StreamLah</a>
-<p>No StreamLah yet? <a href="${GUIDE}">Get it here</a>, then open this page again.<br>In StreamLah you can also enter the code under Settings → Watch party.</p></main></html>`;
+<a class="b" href="${deep(code)}">Open in Streamlah</a>
+<p>No Streamlah yet? <a href="${GUIDE}">Get it here</a>, then open this page again.<br>In Streamlah you can also enter the code under Settings → Watch party.</p></main></html>`;
 }
 
 /** What the app sent, held to what may be posted; or the reason it can't be. */
@@ -72,8 +72,8 @@ export function card(a) {
   const embed = {
     color: 0xc6f04e,
     title: what ? `🍿 ${a.name} is watching ${what}` : `🍿 ${a.name} started a watch party`,
-    description: `Code **${pretty(a.code)}**\nPress Open the party, or in StreamLah: Settings → Watch party, enter the code. Each of you plays it from your own sources.`,
-    footer: { text: "StreamLah watch party" },
+    description: `Code **${pretty(a.code)}**\nPress Open the party, or in Streamlah: Settings → Watch party, enter the code. Each of you plays it from your own sources.`,
+    footer: { text: "Streamlah watch party" },
     timestamp: new Date().toISOString(),
   };
   if (embed.title.length > 256) embed.title = embed.title.slice(0, 255) + "…";

@@ -14,7 +14,7 @@ suspend fun plexPin(platform: Platform, device: String): PlexPin {
     val a = try { platform.send("https://plex.tv/api/v2/pins?strong=true", plexHeaders(device, null), "", "POST") } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (_: Throwable) { throw ServerError(tr("{1} can't be reached. Is this device on the same network?", "plex.tv")) }
     val o = runCatching { Json.parseToJsonElement(a.text).jsonObject }.getOrNull() ?: throw ServerError(tr("{1} answered with an error ({2})", "plex.tv", a.code))
     val id = o.jLong("id") ?: throw ServerError(tr("{1} answered with an error ({2})", "plex.tv", a.code)); val code = o.jStr("code")!!
-    return PlexPin(id, code, "https://app.plex.tv/auth#?clientID=$device&code=$code&context%5Bdevice%5D%5Bproduct%5D=StreamLah")
+    return PlexPin(id, code, "https://app.plex.tv/auth#?clientID=$device&code=$code&context%5Bdevice%5D%5Bproduct%5D=Streamlah")
 }
 /** The account's key once the person signed in on the page; null while they haven't. */
 suspend fun plexToken(platform: Platform, device: String, pin: PlexPin): String? =

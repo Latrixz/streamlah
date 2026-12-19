@@ -152,7 +152,7 @@ test("emails can't be guessed: claims are limited for a key and from an address"
 
 test("the team: who wears Founder and Moderator, for anyone to read; only the database sets it", async () => {
   const env = fresh();
-  const get = async () => { const r = await worker.fetch(new Request("https://s/v1/support/team", { headers: { "x-app": "streamlah" } }), env); return [r.status, await r.json()]; };
+  const get = async () => { const r = await worker.fetch(new Request("https://s/v1/support/team", { headers: { "x-app": "streamlah" } }), env); const o = await r.json(); delete o.now; return [r.status, o]; };
   assert.deepEqual(await get(), [200, { team: {}, given: {} }]);
   env.DB.db.prepare("INSERT INTO staff VALUES (?, ?, ?)").run("KEY_OWNER", "founder", 1);
   env.DB.db.prepare("INSERT INTO staff VALUES (?, ?, ?)").run("KEY_MOD", "moderator", 2);
@@ -170,4 +170,10 @@ test("frames given by hand: each key's, in the order given, beside the team; onl
   assert.deepEqual(await get(), { KEY_A: ["christmas", "sakura"], KEY_B: ["sakura"] });
   env.DB.db.prepare("DELETE FROM given_frames WHERE key = ?").run("KEY_B");
   assert.deepEqual(await get(), { KEY_A: ["christmas", "sakura"] });
+});
+
+test("the team's answer says the server's time, for apps to take a season by", async () => {
+  const env = fresh(); const before = Date.now();
+  const o = await (await worker.fetch(new Request("https://s/v1/support/team", { headers: { "x-app": "streamlah" } }), env)).json();
+  assert.ok(o.now >= before && o.now <= Date.now());
 });

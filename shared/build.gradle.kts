@@ -41,8 +41,11 @@ kotlin {
     sourceSets {
         // What Android and the desktop share: both run on Java.
         val javaMain by creating { dependsOn(commonMain.get()) }
+        // What plays with mpv: the desktop and the iPhone always, Android where the person chose it (its pack downloaded).
+        val mpvMain by creating { dependsOn(commonMain.get()) }
         // What draws with Skia: the desktop and the iPhone.
-        val skikoMain by creating { dependsOn(commonMain.get()) }
+        val skikoMain by creating { dependsOn(mpvMain) }
+        androidMain.get().dependsOn(mpvMain)
         jvmMain.get().dependsOn(skikoMain)
         androidMain.get().dependsOn(javaMain); jvmMain.get().dependsOn(javaMain)
         val iosMain by creating { dependsOn(skikoMain) }
@@ -67,6 +70,8 @@ kotlin {
             // Aidoku's sources (WebAssembly): Chasm, Apache-2.0 or MIT.
             implementation("io.github.charlietap.chasm:chasm:2.5.0")
             implementation("io.coil-kt.coil3:coil-network-core:3.6.3")
+            // Pictures drawn as SVG (a website's icon often is one): Coil's own (Apache-2.0), drawn by Skia's or Android's own SVG.
+            implementation("io.coil-kt.coil3:coil-svg:3.6.3")
         }
         commonTest.dependencies { implementation(kotlin("test")) }
         jvmTest.dependencies { implementation("com.google.zxing:core:3.5.3"); implementation(compose.desktop.currentOs); implementation("org.jetbrains.kotlinx:kotlinx-coroutines-swing:1.11.0"); @OptIn(org.jetbrains.compose.ExperimentalComposeLibrary::class) implementation(compose.uiTest) }

@@ -33,7 +33,7 @@ enum class BlockKind { Popup, Jump, Request }
 @Immutable data class Blocked(val kind: BlockKind, val host: String)
 
 /** An address a player in a frame lives at: an embed's page on another site than [page]'s. */
-fun isFrameAddress(u: String, page: String) = hostIn(u) != hostIn(page) && Regex("(?i)/(e|embed|v|player|watch|stream)[/?]|\\.html?(\\?|$)|/embed-").containsMatchIn(u)
+fun isFrameAddress(u: String, page: String) = hostIn(u) != hostIn(page) && !adFrame(u) && Regex("(?i)/(e|embed|v|player|watch|stream)[/?]|\\.html?(\\?|$)|/embed-").containsMatchIn(u)
 
 /** A video [video] as it is to be asked for: by the site of the frame that played it ([frames], the last of another site), else [page]'s; with the browser's [agent] and [cookies]. */
 fun caughtFrom(video: String, frames: List<String>, page: String, agent: String?, cookies: Map<String, String>): Caught {
@@ -212,7 +212,7 @@ private fun SitePage(s: Screen.Site, nav: Nav, view: SiteView, site: MediaServer
                 if (view.videos.size > 1) Tag(counted(view.videos.size, "stream"), false)
             }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Button(tr("Play in StreamLah"), Icons.play, Look.Primary, Modifier.weight(1f).focusRequester(first)) { play(v) }
+                Button(tr("Play in Streamlah"), Icons.play, Look.Primary, Modifier.weight(1f).focusRequester(first)) { play(v) }
                 Button(tr("Stay here")) { put = v; view.focusPage() }
             }
         }

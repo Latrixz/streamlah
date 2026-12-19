@@ -47,7 +47,7 @@ class MusicLyrics(private val platform: Platform, private val source: suspend (S
     /** Where each one's words came from ("lrclib" for LRCLIB's). */
     val from = HashMap<String, String>()
     private val one = Mutex()
-    private val agent = mapOf("User-Agent" to "StreamLah v$APP_VERSION (https://github.com/Latrixz/streamlah)", "Accept" to "application/json")
+    private val agent = mapOf("User-Agent" to "Streamlah v$APP_VERSION (https://github.com/Latrixz/streamlah)", "Accept" to "application/json")
 
     suspend fun of(s: Song): Lyrics? = one.withLock {
         if (s.live) return null

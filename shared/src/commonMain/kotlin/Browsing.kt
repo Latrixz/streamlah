@@ -169,7 +169,7 @@ class Browsing(
     private val navigations = HashMap<Long, (String, Map<String, String>, JsonObject?) -> Unit>()
     private fun JsonObject.objects(k: String) = (this[k] as? JsonObject)?.mapValues { (_, v) -> (v as? JsonArray)?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull }.orEmpty() }.orEmpty()
     /** A served page's window: named for its folder ("game2048"), not the computer's own address. */
-    private fun titleOf(url: String) = url.substringBefore('?').substringBefore('#').trimEnd('/').split('/').dropLast(1).lastOrNull()?.ifBlank { null } ?: "StreamLah"
+    private fun titleOf(url: String) = url.substringBefore('?').substringBefore('#').trimEnd('/').split('/').dropLast(1).lastOrNull()?.ifBlank { null } ?: "Streamlah"
 
     /** What page [rid]'s script asked of the extension's interface ([pageBridge]'s post): its answer, as JSON. */
     private suspend fun called(rid: Long, url: String, body: String): String {

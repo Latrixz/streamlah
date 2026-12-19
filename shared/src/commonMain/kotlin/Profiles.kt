@@ -31,6 +31,8 @@ data class Profile(
     val photo: String? = null,
     /** Locked: the app put away this many minutes, its PIN or password is asked again as it is come back to; 0, only as the app starts. */
     val lockAgain: Int = 0,
+    /** The player's look, as a [PlayerStyle]'s code: kept as it is left, as [look] is; null until then. */
+    val player: String? = null,
 ) {
     val locked get() = pin != null
     val label get() = name.trim().ifEmpty { tr("Me") }

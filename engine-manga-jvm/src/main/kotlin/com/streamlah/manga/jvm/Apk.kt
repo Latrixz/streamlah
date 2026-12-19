@@ -30,15 +30,22 @@ internal object Apk {
             }
             type = xml.next()
         }
+        return Opened(dex(file, parent), pkg ?: error("Not an extension"), version, meta, label)
+    }
+
+    /** A Kotatsu plugin (DEX in a .jar, no manifest): its DEX made JVM classes as an .apk's are. */
+    fun plugin(file: File, parent: ClassLoader): Opened = Opened(dex(file, parent), "kotatsu", null, mapOf("kotatsu" to "1"), null)
+
+    /** [file]'s DEX made JVM classes (kept by the file's hash), loaded over this host's own classes. */
+    private fun dex(file: File, parent: ClassLoader): ClassLoader {
         val engine = parent
         val converted = dex2jar(engine).let { (o, convert) -> convert.invoke(o, file, File(android.app.Application().cacheDir, "anime-classes")) }
         val jar = converted.javaClass.getMethod("getJar").invoke(converted) as File
         @Suppress("UNCHECKED_CAST") val interfaces = converted.javaClass.getMethod("getInterfaces").invoke(converted) as Set<String>
-        val loader = Class.forName("dev.akash.cs3engine.jvm.PluginClassLoader", true, engine)
+        return Class.forName("dev.akash.cs3engine.jvm.PluginClassLoader", true, engine)
             .getDeclaredConstructor(File::class.java, File::class.java, ClassLoader::class.java, Set::class.java)
             .apply { isAccessible = true }
             .newInstance(jar, file, framework(parent), interfaces) as ClassLoader
-        return Opened(loader, pkg ?: error("Not an extension"), version, meta, label)
     }
 
     private fun dex2jar(engine: ClassLoader): Pair<Any, java.lang.reflect.Method> {

@@ -79,16 +79,35 @@ fun PlayerSettings(nav: Nav) {
                         item("preview") { PlayerPreview(p, store.platform.isTv, Modifier.padding(bottom = 4.dp)) }
                         heading(tr("When it starts"))
                         switch(tr("Play the next episode by itself"), p.autoNext, icon = Icons.next, hue = Hue.green) { it.copy(autoNext = !it.autoNext) }
+                        switch(tr("Skip filler episodes"), p.skipFiller, tr("In anime, the next episode and Up next go past filler and recaps. Mixed ones are played; one you choose always is."), icon = Icons.ahead, hue = Hue.amber) { it.copy(skipFiller = !it.skipFiller) }
+                        choice(tr("Ask if I'm still watching"), stillAskChoices, p.stillAsk, { if (it == 0) tr("Off") else tr("After {1}", counted(it, "episode")) },
+                            about = tr("After this many episodes in a row play by themselves with nothing pressed, it asks. If nobody answers within a minute, it pauses."), icon = Icons.pause, hue = Hue.pink) { x -> set { it.copy(stillAsk = x) } }
                         choice(tr("Speed videos start at"), startSpeeds, p.speed, { if (it == 1f) tr("Normal") else speedLabel(it) }, about = tr("A watch party always plays at normal speed."), icon = Icons.speed, hue = Hue.blue) { x -> set { it.copy(speed = x) } }
                         choice(tr("Left and right move by"), listOf(5, 10, 15, 20, 30, 60, 120), p.step, { if (it < 60) tr("{1} seconds", it) else if (it == 60) tr("1 minute") else tr("{1} minutes", it / 60) }, icon = Icons.ahead, hue = Hue.violet) { x -> set { it.copy(step = x) } }
                         heading(tr("Playback"))
                         switch(tr("Hardware decoding"), !p.software, tr("Best left on. Off is for boxes whose picture breaks up; large videos may stutter"), icon = Icons.sparkle, hue = Hue.teal) { it.copy(software = !it.software) }
+                        // Two built in (Android: ExoPlayer, and mpv downloaded once chosen): for every video; the player's menu switches the one playing.
+                        store.platform.secondPlayer?.let { two ->
+                            val going = two.downloading
+                            choice(tr("Built-in player"), listOf(false, true), p.secondPlayer && two.here, { if (it) two.name else two.firstName },
+                                note = if (going != null) tr("Downloading mpv… {1}%", (going * 100).toInt()) else if (!two.here) tr("mpv downloads once it is chosen, about {1} MB", two.megabytes) else null,
+                                about = tr("Either plays every video. ExoPlayer is Android's own and opens quickest; mpv plays more kinds of video and subtitles, as computers do. The one playing can be switched in the player's menu."),
+                                icon = Icons.play, hue = Hue.violet) { x ->
+                                if (!x) set { it.copy(secondPlayer = false) }
+                                else two.download { e -> if (e == null) { set { it.copy(secondPlayer = true) }; store.notice = tr("Videos play in mpv from now on") } else store.notice = e }
+                            }
+                        }
                         if (store.platform.buffers.size > 1) choice(tr("Read ahead"), listOf(0) + store.platform.buffers, p.buffer, { if (it == 0) tr("What suits this device") else "$it MB" }, about = tr("More rides out a bad connection, and takes memory. From the next video."), icon = Icons.pulse, hue = Hue.amber) { x -> set { it.copy(buffer = x) } }
-                        if (others.isNotEmpty() || p.player != null) choice(tr("Play videos in"), listOf(null, "ask") + others.map { it.first }, p.player, { id -> when (id) { null -> "StreamLah"; "ask" -> tr("Ask each time"); else -> others.firstOrNull { it.first == id }?.second ?: id } },
+                        // Kept of what was played, a megabyte a second at most: no more than the most read ahead this device allows.
+                        val behinds = listOf(0, -1) + listOf(15, 30, 120, 300, 600).filter { it <= (store.platform.buffers.lastOrNull() ?: 0) }
+                        if (behinds.size > 2) choice(tr("Rewind buffer"), behinds, p.keepBehind.takeIf { it in behinds } ?: 0,
+                            { when { it == 0 -> tr("What suits this device"); it < 0 -> tr("Off"); it < 60 -> tr("{1} s", it); else -> tr("{1} minutes", it / 60) } },
+                            about = tr("Keeps what was just played, so going back plays at once instead of loading again. More takes memory. From the next video."), icon = Icons.rewind, hue = Hue.teal) { x -> set { it.copy(keepBehind = x) } }
+                        if (others.isNotEmpty() || p.player != null) choice(tr("Play videos in"), listOf(null, "ask") + others.map { it.first }, p.player, { id -> when (id) { null -> "Streamlah"; "ask" -> tr("Ask each time"); else -> others.firstOrNull { it.first == id }?.second ?: id } },
                             about = tr("In another app there are no skips, and the next episode isn't played by itself."), icon = Icons.box, hue = Hue.slate) { x -> set { it.copy(player = x) } }
                         // Live TV's own (issue 21): a channel in this player, films in another, or the other way round.
                         if (others.isNotEmpty() || p.livePlayer.isNotEmpty()) choice(tr("Play Live TV in"), listOf("", LIVE_HERE, "ask") + others.map { it.first }, p.livePlayer,
-                            { id -> when (id) { "" -> tr("Same as videos"); LIVE_HERE -> "StreamLah"; "ask" -> tr("Ask each time"); else -> others.firstOrNull { it.first == id }?.second ?: id } },
+                            { id -> when (id) { "" -> tr("Same as videos"); LIVE_HERE -> "Streamlah"; "ask" -> tr("Ask each time"); else -> others.firstOrNull { it.first == id }?.second ?: id } },
                             icon = Icons.tv, hue = Hue.red) { x -> set { it.copy(livePlayer = x) } }
                         // A television has no Touch tab: its mouse holds for speed too.
                         if (store.platform.isTv) switch(tr("Hold for twice the speed"), p.holdFast, tr("Holding the mouse button on the video"), icon = Icons.speed, hue = Hue.teal) { it.copy(holdFast = !it.holdFast) }
@@ -161,6 +180,7 @@ fun PlayerSettings(nav: Nav) {
                     Group.Sound -> {
                         item("volume", SettingRow) { NumberDial(tr("Volume"), p.volume, 100..200, 10, { if (it == 100) tr("Normal") else "$it%" }) { v -> set { it.copy(volume = v) } } }
                         switch(tr("Volume levelling"), p.boost, tr("Quiet speech louder, loud scenes softer")) { it.copy(boost = !it.boost) }
+                        if (store.platform.hasWindow) switch(tr("Surround sound"), p.surround, tr("5.1 and 7.1 to speakers that have them. Off: two channels, voices clear on earbuds and laptops")) { it.copy(surround = !it.surround) }
                         // A first, and a second for when the first isn't there: streams with either play before those in another language.
                         heading(tr("Language"))
                         item("sound languages", SettingRow) {
@@ -223,7 +243,7 @@ fun PlayerSettings(nav: Nav) {
                     Group.Touch -> {
                         if (store.platform.canFloat) switch(tr("Small window when I leave"), p.floatAway, tr("The video goes on over other apps"), icon = Icons.float, hue = Hue.violet) { it.copy(floatAway = !it.floatAway) }
                         switch(tr("Turn the phone with the video"), p.turn, icon = Icons.turn, hue = Hue.blue) { it.copy(turn = !it.turn) }
-                        switch(tr("Time and battery"), p.playerClock, tr("At the top of the player, while its controls show"), icon = Icons.clock, hue = Hue.slate) { it.copy(playerClock = !it.playerClock) }
+                        switch(tr("Time and battery"), Ctl.Clock in barsOf(p, BarsKind.Touch, store.platform.canFloat).all, tr("While the controls show. Under Controls, put it on any bar"), icon = Icons.clock, hue = Hue.slate) { it.withClock(Ctl.Clock !in barsOf(it, BarsKind.Touch, store.platform.canFloat).all) }
                         choice(tr("Swipe on the left"), Swipe.entries, p.leftSwipe, { it.label }, icon = Icons.back, hue = Hue.amber) { x -> set { it.copy(leftSwipe = x) } }
                         choice(tr("Swipe on the right"), Swipe.entries, p.rightSwipe, { it.label }, icon = Icons.forward, hue = Hue.amber) { x -> set { it.copy(rightSwipe = x) } }
                         switch(tr("Double tap to move"), p.doubleTap, icon = Icons.ahead, hue = Hue.green) { it.copy(doubleTap = !it.doubleTap) }

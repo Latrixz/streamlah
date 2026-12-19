@@ -33,7 +33,7 @@ enum class Saved2 { Waiting, Running, Paused, Failed, Done }
 /** Where they can be kept; [shared] where other apps see them too (Android's Download folder), so each has a folder named for it. */
 class KeepPlace(val path: String, val label: String, val shared: Boolean = false)
 /** What a computer's folders for downloads are called. */
-enum class Folder(val word: String) { Own("StreamLah's own folder"), Downloads("Download folder"), Videos("Videos folder"), Movies("Movies folder"); val label get() = tr(word) }
+enum class Folder(val word: String) { Own("Streamlah's own folder"), Downloads("Download folder"), Videos("Videos folder"), Movies("Movies folder"); val label get() = tr(word) }
 
 /** What a video's file may end in. */
 internal val videoFileEnds = setOf("mp4", "mkv", "webm", "m4v", "mov", "avi", "ts", "m2ts", "flv", "wmv", "3gp", "mp3", "m4a", "flac", "ogg", "opus", "wav", "aac")
@@ -474,7 +474,7 @@ class Downloads(private val store: Store, private val platform: Platform, privat
         val got = store.links(d.title, d.data)
         val size = if (d.size > 0) d.size else 0
         // A torrent's magnet through the debrid service, which hands back a link to download as any other.
-        val able = got.links.filter { it.type != "DASH" && (if (it.torrent) store.torrents.saveable(it) else it.url.startsWith("http")) }
+        val able = got.links.filter { it.type != "DASH" && !it.drm && (if (it.torrent) store.torrents.saveable(it) else it.url.startsWith("http")) }
         if (able.isEmpty()) throw SaveError(if (got.links.isEmpty()) tr("No streams found") else if (got.links.any { it.torrent }) store.torrents.unsaveable() else tr("This source's streams can't be saved"), stale = got.links.isEmpty())
         // The one it began with, so what is there can be gone on with; then the size asked for.
         val order = if (d.only) able.filter { it.name == d.from }.ifEmpty { throw SaveError(tr("That stream isn't there any more")) } else ranked(able.filter { it.name !in d.skip }.ifEmpty { throw SaveError(tr("No other stream to try")) }, size, sound = soundsOf(store.prefs), files = if (d.larger) 1 else -1, mine = mineOf(store.prefs)).let { r -> r.filter { it.name == d.from } + r.filter { it.name != d.from } }

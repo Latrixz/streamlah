@@ -170,7 +170,7 @@ class PlayingTest {
             introDbBody("tt0371746", true, null, null, SkipKind.Credits, 7_140_000, 7_560_000))
         assertEquals("""{"skipType":"op","providerName":"Kisskh","startTime":88.5,"endTime":178.5,"episodeLength":1420.0,"submitterId":"u"}""",
             aniSkipBody(SkipKind.Intro, 88_500, 178_500, 1_420_000, "Kisskh", "u"))
-        assertTrue(""""providerName":"StreamLah"""" in aniSkipBody(SkipKind.Credits, 0, 90_000, 1_420_000, " ", "u"))
+        assertTrue(""""providerName":"Streamlah"""" in aniSkipBody(SkipKind.Credits, 0, 90_000, 1_420_000, " ", "u"))
         assertNull(skipProblem(SkipKind.Intro, 10_000, 100_000, 1_400_000))
         assertNotNull(skipProblem(SkipKind.Intro, -1, 100_000, 1_400_000))
         assertNotNull(skipProblem(SkipKind.Intro, 100_000, 10_000, 1_400_000))

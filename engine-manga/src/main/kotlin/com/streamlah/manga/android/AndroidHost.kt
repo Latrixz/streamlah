@@ -17,6 +17,12 @@ class AndroidHost(context: Context, hooks: Map<String, Any>) {
     fun ask(request: String): String = host.ask(request)
 
     private fun open(file: java.io.File, parent: ClassLoader): Opened {
+        // A Kotatsu plugin: its DEX alone, with no manifest to read.
+        if (com.streamlah.manga.Kotatsu.isPlugin(file)) {
+            file.setReadOnly()
+            val loader = if (Build.VERSION.SDK_INT >= 27) dalvik.system.DelegateLastClassLoader(file.absolutePath, null, parent) else PathClassLoader(file.absolutePath, null, parent)
+            return Opened(loader, "kotatsu", null, mapOf("kotatsu" to "1"), null)
+        }
         val pm = app.packageManager
         @Suppress("DEPRECATION")
         val info = pm.getPackageArchiveInfo(file.absolutePath, PackageManager.GET_META_DATA or PackageManager.GET_CONFIGURATIONS) ?: error("Not an extension")
