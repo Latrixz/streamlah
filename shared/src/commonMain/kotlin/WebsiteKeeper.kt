@@ -6,6 +6,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
@@ -37,27 +38,90 @@ class WebsiteKeeper(private val store: Store) {
         /** The name it is added under: the person's, else the site's own ([siteName]). Kept as it was for one added already. */
         val name = androidx.compose.foundation.text.input.TextFieldState(siteName(address))
         var job: Job? = null
+        /** The person signed in to it as it was looked at: kept as its secret once it is added (where its titles showed then). */
+        var signIn: SiteSignIn? = null
     }
     var looking by mutableStateOf<Looking?>(null)
         private set
     /** Websites can be read here: the device takes HTML apart. */
     val can get() = platform.dom != null
 
+    /** The websites signed in to, by id ([SiteSignIn], each one's secret). */
+    val signedIn = mutableStateMapOf<String, Boolean>()
+
     init {
-        store.library.website = { s -> platform.dom?.let { dom -> WebsiteShelf(platform, s, dom) { url -> streamsOn(url) } } }
+        store.library.website = { s -> if (s.site?.api == TrpcSite.API) TrpcShelf(platform, s) { url -> streamsOn(url) } else platform.dom?.let { dom -> WebsiteShelf(platform, s, dom) { url -> streamsOn(url) } } }
+        store.library.kept = { s -> if (s.kind.web) store.scope.launch { took(s) } }
+        store.scope.launch { loadSignIns() }
+    }
+
+    /** The sign-ins kept with the websites (here, from another device, or a backup), taken up: their pages are asked for with them. */
+    suspend fun loadSignIns() {
+        val all = all.associateWith { SiteSignIn.of(store.library.secretOf(it)) }
+        SiteSignIns.keep(all.mapNotNull { (s, i) -> i?.let { s.address to it } }.toMap())
+        val now = all.filterValues { it != null }.keys.map { it.id }.toSet()
+        signedIn.keys.retainAll(now); now.forEach { signedIn[it] = true }
+    }
+
+    /** [s]'s sign-in changed (here, or it came): taken up, or forgotten. Its secret is kept before it is among the websites. */
+    private suspend fun took(s: MediaServer) {
+        val i = SiteSignIn.of(store.library.secretOf(s))
+        SiteSignIns.keepOne(s.address, i)
+        if (i != null) signedIn[s.id] = true else signedIn.remove(s.id)
+    }
+
+    /**
+     * [address]'s site shown to the person at [door] (its sign-in page) until they close it: what it gave the browser then, with
+     * the browser's name. Null where nothing was given, or no browser can be shown here.
+     */
+    private suspend fun signInAt(address: String, door: String?): SiteSignIn? {
+        val got = platform.visit(door ?: address, null) ?: run { store.notice = tr("This device has no browser to sign in with"); return null }
+        // Its own pages' cookies too, where it signs in on another of its addresses.
+        val page = platform.hiddenPage("")
+        val (more, agent) = try { (runCatching { page?.cookies(address) }.getOrNull().orEmpty()) to runCatching { page?.agent() }.getOrNull() } finally { runCatching { page?.close() } }
+        val cookies = got + more
+        if (cookies.isEmpty()) { store.notice = tr("Nothing was signed in to"); return null }
+        return SiteSignIn(cookies, agent?.takeIf { it.isNotBlank() })
+    }
+    /** The person signs in to the website being looked at; it is looked at again then, signed in. */
+    fun signIn(l: Looking) {
+        store.scope.launch {
+            val s = signInAt(l.address, l.map?.signIn) ?: return@launch
+            SiteSignIns.signedIn(l.address, s)
+            look(l.address, s)
+        }
+    }
+    /** The person signs in to [w] again (its sign-in ran out, or it was never); it is looked at again then, and kept with Update. */
+    fun signIn(w: MediaServer) {
+        store.scope.launch {
+            val s = signInAt(w.address, w.site?.signIn) ?: return@launch
+            SiteSignIns.signedIn(w.address, s)
+            look(w.address, s)
+        }
+    }
+    /** [w] signed out of, on every device: its sign-in forgotten, and the browser's cookies of it here. */
+    fun signOut(w: MediaServer) {
+        store.scope.launch {
+            SiteSignIns.forget(w.address)
+            siteOf(w.address)?.let { SitePasses.drop(it) }
+            store.library.keepSecret(w, null)
+            runCatching { platform.forgetSite(w.address) }
+            signedIn.remove(w.id)
+            store.notice = tr("Signed out of {1}", w.shown)
+        }
     }
 
     /** Looks at [input]'s site, the steps shown as they go; kept only when [keep] is called. A website already added is looked at again. */
-    fun look(input: String): String? {
+    fun look(input: String, signIn: SiteSignIn? = null): String? {
         val address = websiteAddress(input) ?: return tr("That isn't a website's address")
         if (platform.dom == null) return tr("Websites can't be read on this device")
         looking?.job?.cancel()
         val id = all.firstOrNull { hostIn(it.address) == hostIn(address) }?.id ?: ("site-" + md5(address).take(12))
-        val l = Looking(address, id)
+        val l = Looking(address, id).also { it.signIn = signIn }
         looking = l
         l.job = store.scope.launch {
-            // One added already keeps the kind it was given.
-            try { l.map = lookAtSite(platform, platform.dom!!, address, ::catchOn) { step, said -> l.steps[step] = said }.let { m -> all.firstOrNull { it.id == id }?.site?.kind?.let { m.copy(kind = it) } ?: m } }
+            // One added already keeps the kind it was given ([SiteReader.keptKind]).
+            try { l.map = lookAtSite(platform, platform.dom!!, address, ::catchOn) { step, said -> l.steps[step] = said }.let { m -> m.copy(kind = SiteReader.keptKind(m.kind, all.firstOrNull { it.id == id }?.site?.kind)) } }
             catch (e: CancellationException) { throw e } catch (x: Throwable) { l.map = SiteMap(); l.steps[SiteStep.Opens] = StepSaid(StepState.None, x::class.simpleName ?: "Error") }
             // Not inside a private space: the file isn't sealed, and would say which site was looked at.
             if (store.space == null) l.map?.let { saveDiagnostic(l, it) }
@@ -66,7 +130,12 @@ class WebsiteKeeper(private val store: Store) {
     }
     /** The website being looked at was added already: it is updated, not added. */
     fun updating(l: Looking) = all.any { it.id == l.id }
-    fun stopLooking() { looking?.job?.cancel(); looking = null }
+    fun stopLooking() {
+        val signed = looking?.signIn != null
+        looking?.job?.cancel(); looking = null
+        // A sign-in made as it was looked at and not kept: the one kept (if any) again.
+        if (signed) store.scope.launch { loadSignIns() }
+    }
 
     /** The website looked at, kept: a source where its titles were found ([asSource]), else one to open. */
     suspend fun keep(asSource: Boolean) {
@@ -76,7 +145,9 @@ class WebsiteKeeper(private val store: Store) {
         // Its name is what its titles are kept under: one added already keeps it.
         val name = had?.name ?: uniqueName(l.name.text.toString().trim().take(40).ifBlank { siteName(l.address) })
         val kept = MediaServer(l.id, ServerKind.Website, name, l.address, site = map.copy(popups = had?.site?.popups == true), label = had?.label)
-        store.keepServer(kept, null)
+        // Its sign-in kept with it: the one made as it was looked at, where its titles showed with it; else the one it had.
+        store.keepServer(kept, l.signIn?.takeIf { map.signIn == null }?.text() ?: store.library.secretOf(kept))
+        if (l.signIn != null) loadSignIns()
         looking = null
         store.notice = if (had != null) tr("{1} updated", kept.shown) else tr("{1} added", kept.shown)
         if (map.works) store.showHome()
@@ -100,7 +171,7 @@ class WebsiteKeeper(private val store: Store) {
     suspend fun rename(s: MediaServer, name: String) {
         val n = name.trim().take(40)
         if (n.isEmpty()) return
-        store.keepServer(s.copy(label = n.takeIf { it != s.name }), null)
+        store.keepServer(s.copy(label = n.takeIf { it != s.name }), store.library.secretOf(s))
     }
 
     /** A name no other source has: the site's, with a number after it where one does. */
@@ -142,13 +213,13 @@ class WebsiteKeeper(private val store: Store) {
         val fingerprint = page?.let { runCatching { SiteReader.fingerprint(platform.dom!!, it, address) }.getOrNull() }
         val result = linkedMapOf(
             "source" to map.works.toString(), "rendered" to map.rendered.toString(), "search" to (map.search != null).toString(),
-            "rows" to map.rows.size.toString(), "episodes" to map.episodes.toString(), "kind" to (map.kind ?: "mixed or unknown"), "wall" to map.walled.toString(),
+            "rows" to map.rows.size.toString(), "episodes" to map.episodes.toString(), "kind" to (map.kind ?: "mixed or unknown"), "wall" to map.walled.toString(), "signIn" to (map.signIn != null).toString(),
         )
         // Every field written, its format too (the Assistant reads it), even where it is as it always is.
         return Json { prettyPrint = true; encodeDefaults = true }.encodeToString(SiteDiagnostic(site = safeDiagnosticUrl(address), madeAt = platform.todayAt(), appVersion = platform.version, stages = stages, result = result, fingerprint = fingerprint))
     }
     /** Its pop-ups are let through, or blocked again (the shield's Allow this site's pop-ups). */
-    suspend fun popups(s: MediaServer, on: Boolean) { store.keepServer(s.copy(site = (s.site ?: SiteMap()).copy(popups = on)), null) }
+    suspend fun popups(s: MediaServer, on: Boolean) { store.keepServer(s.copy(site = (s.site ?: SiteMap()).copy(popups = on)), store.library.secretOf(s)) }
     fun of(url: String) = all.firstOrNull { siteOf(it.address) == siteOf(url) }
 
     /** One page looked in at a time (two where there is memory for it): each is a whole browser's work. */
@@ -166,6 +237,7 @@ class WebsiteKeeper(private val store: Store) {
         caught[url]?.takeIf { platform.now() - it.first < 10 * 60_000 }?.let { return it.second }
         val popups = of(url)?.site?.popups == true
         return room.withPermit {
+            SiteSignIns.ready(platform, url)
             val page = platform.hiddenPage(AdShield.script("", popups) + playScript("")) ?: return@withPermit emptyList()
             try { catchVideos(page, url, platform::now, limitMs, referer) } finally { runCatching { page.close() } }
         }.let { playable(it) }.also { remember(url, it) }
@@ -198,21 +270,28 @@ class WebsiteKeeper(private val store: Store) {
         // MacCMS direct lines expose the final media URL in player_aaaa. Read it exactly as the site's player does,
         // before opening a browser or third-party parser.
         page?.let { SiteReader.macCmsVideo(it) }?.let { video ->
-            val headers = mapOf("Referer" to url, "User-Agent" to SCRIPT_AGENT)
+            val headers = mapOf("Referer" to url, "User-Agent" to SCRIPT_AGENT) + SiteSignIns.cookie(url)
             return Streams(listOf(Stream(tr("Caught on {1}", hostIn(url) ?: url), video, qualityOfAddress(video), streamKindOf(video), headers, false, from = PAGE_FROM)), emptyList())
         }
         // The page's own player names its video (wowxxx.to's 2160p, 720p, 480p): those, not what plays first (its ad).
         page?.let { SiteReader.ownVideos(platform.dom!!, it, url) }?.takeIf { it.isNotEmpty() }?.let { own ->
-            val headers = mapOf("Referer" to url, "User-Agent" to SCRIPT_AGENT)
+            val headers = mapOf("Referer" to url, "User-Agent" to SCRIPT_AGENT) + SiteSignIns.cookie(url)
             // Where each leads, asked here as the page was: a tube site's file (KVS's get_file) is let to the address that read the
             // page only (its IPv6 or its IPv4), and the player may go by the other; the server it leads to lets either.
             val led = coroutineScope { own.map { (video, _) -> async { runCatching { withTimeout(10_000) { platform.send(video, headers, null, "HEAD") } }.getOrNull()?.takeIf { it.ok }?.at?.takeIf { it.startsWith("http") } ?: video } }.awaitAll() }
             return Streams(own.mapIndexed { i, (_, q) -> val video = led[i]
                 Stream(if (own.size > 1) tr("Caught on {1}, {2}", hostIn(url) ?: url, i + 1) else tr("Caught on {1}", hostIn(url) ?: url), video, q, streamKindOf(video), headers, false, from = PAGE_FROM) }, emptyList())
         }
-        val players = page?.let { SiteReader.embedsOf(platform.dom!!, it, url) }.orEmpty()
+        // Its download page's mirrors that lead to the file (microtv.cv's): played as they are, before a player that may let nothing out.
+        page?.let { downloadVideos(platform, platform.dom!!, it, url) }?.takeIf { it.isNotEmpty() }?.let { return Streams(it, emptyList()) }
+        // Its players, or those its server buttons post for (m4uhdfree's): not what its page out of sight plays first, its ad.
+        // An episode that is a posting button's: its page's own player is another episode's.
+        val players = if (SiteReader.POSTED in url) page?.let { postedPlayers(url, it) }.orEmpty()
+            else page?.let { SiteReader.embedsOf(platform.dom!!, it, url) }.orEmpty().ifEmpty { page?.let { postedPlayers(url, it) }.orEmpty() }
         val host = hostIn(url) ?: url
         if (players.isEmpty()) {
+            // Its page out of sight would play the episode it opens on, not this one.
+            if (SiteReader.POSTED in url) throw ServerError(tr("No video was caught on its page"))
             // A person's or a list's page has no video of its own: what its page would play out of sight is its ads.
             if (page != null && SiteReader.listedTitles(platform.dom!!, page, url).isNotEmpty()) throw ServerError(tr("No video was caught on its page"))
             // A site whose pages gave no video twice running (its videos sealed, as vegaplay's): the person's other sources are
@@ -228,6 +307,45 @@ class WebsiteKeeper(private val store: Store) {
         if (links.isEmpty()) throw ServerError(tr("No video was caught on its page"))
         dry.remove(host)
         return Streams(links, found.flatMap { it.subtitles }.distinctBy { it.url })
+    }
+
+    /**
+     * The players of [url]'s server buttons, as its own script posts for them ([SiteReader.serverPosts]; m4uhdfree's): its page
+     * loaded out of sight, so its post's token and the cookie it goes with are one session's, and each button's post made with
+     * them, in its buttons' order. An episode's ([SiteReader.POSTED] after the page): its button's post first, then the server
+     * buttons its answer has. None where [plain] (its page as read) has no such buttons.
+     */
+    private suspend fun postedPlayers(url: String, plain: String): List<String> {
+        val dom = platform.dom ?: return emptyList()
+        val address = url.substringBefore('#')
+        val episode = url.substringAfter(SiteReader.POSTED, "").takeIf { it.isNotEmpty() }?.let { runCatching { decodeAddress(it) }.getOrDefault(it) }
+        if (SiteReader.serverPosts(dom, plain, address).isEmpty()) return emptyList()
+        val page = platform.hiddenPage("") ?: return emptyList()
+        try {
+            page.load(address, emptyMap())
+            val html = withTimeoutOrNull(20_000) {
+                var got: String? = null
+                while (got == null) {
+                    delay(400)
+                    got = runCatching { page.eval("document.readyState != 'loading' && document.documentElement ? document.documentElement.outerHTML : ''") }.getOrNull()
+                        ?.let { runCatching { Json.parseToJsonElement(it).jsonPrimitive.contentOrNull }.getOrNull() ?: it }
+                        ?.takeIf { SiteReader.serverPosts(dom, it, address).isNotEmpty() }
+                }
+                got
+            } ?: return emptyList()
+            val cookie = runCatching { page.cookies(address) }.getOrNull().orEmpty().entries.joinToString("; ") { "${it.key}=${it.value}" }
+            val agent = runCatching { page.agent() }.getOrNull()?.takeIf { it.isNotBlank() } ?: SCRIPT_AGENT
+            val origin = Regex("^https?://[^/?#]+").find(address)?.value.orEmpty()
+            val headers = mapOf("Content-Type" to "application/x-www-form-urlencoded; charset=UTF-8", "X-Requested-With" to "XMLHttpRequest", "Referer" to address, "Origin" to origin, "User-Agent" to agent) +
+                (if (cookie.isNotEmpty()) mapOf("Cookie" to cookie) else emptyMap())
+            suspend fun post(p: SiteReader.Posted) = runCatching { withTimeout(15_000) { platform.send(p.to, headers, p.fields.entries.joinToString("&") { "${encodePart(it.key)}=${encodePart(it.value)}" }, "POST") } }.getOrNull()?.takeIf { it.ok }?.text
+            suspend fun players(posts: List<SiteReader.Posted>) = coroutineScope { posts.filter { !it.episode }.take(8).map { async { post(it) } }.awaitAll() }.filterNotNull().flatMap { SiteReader.embedsOf(dom, it, address) }
+            val posts = SiteReader.serverPosts(dom, html, address)
+            if (episode == null) return players(posts).distinct()
+            // The episode's own answer: its player there, or its server buttons'.
+            val answer = posts.firstOrNull { it.episode && it.value == episode }?.let { post(it) } ?: return emptyList()
+            return (SiteReader.embedsOf(dom, answer, address) + players(SiteReader.serverPosts(dom, answer, address))).distinct()
+        } catch (e: CancellationException) { throw e } catch (_: Throwable) { return emptyList() } finally { runCatching { page.close() } }
     }
 
     /** What one player in [page] plays: as CloudStream's extractors read it, else as its page names it, else caught on it. */

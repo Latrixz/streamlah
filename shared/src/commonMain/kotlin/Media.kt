@@ -49,13 +49,16 @@ fun Source.mediaCan(): Set<Media> = when {
 }
 
 /** A source of short dramas, the vertical ones for phones, by its name: ReelShort, DramaBox, ShortMax, NetShort, FlickReels, DramaWave, Melolo, 短剧… */
-private val shortsNamed = Regex("short|reel|dramabox|drama ?box|dramawave|melolo|micro ?drama|mini ?drama|duanju|短剧|短劇|숏드라마|ショートドラマ", RegexOption.IGNORE_CASE)
-val Source.shorts get() = manga == null && !novel && !anime && !(myo && MangaParts.ANIME !in types) && shortsNamed.containsMatchIn(name)
+internal val shortsNamed = Regex("short|reel|dramabox|drama ?box|dramawave|melolo|micro ?drama|mini ?drama|duanju|短剧|短劇|숏드라마|ショートドラマ", RegexOption.IGNORE_CASE)
+/** What a website's source says it is when it is a site of short dramas (its kind, as it said or the person chose). */
+const val SHORTS_KIND = "Shorts"
+val Source.shorts get() = manga == null && !novel && !anime && !(myo && MangaParts.ANIME !in types) && (namedShorts || server != null && SHORTS_KIND in types)
 
 /** A source of audiobooks, by its name (GoldenAudiobooks, LibriVox, AudioBookBay, Hörbuch…) or by CloudStream's kinds for sound. */
-private val booksNamed = Regex("audio ?books?|librivox|audible|h[öo]rb[üu]ch|livres? audio|audiolibr|audiolivro|audioboek|有声|有聲|오디오북|オーディオブック", RegexOption.IGNORE_CASE)
+internal val booksNamed = Regex("audio ?books?|librivox|audible|h[öo]rb[üu]ch|livres? audio|audiolibr|audiolivro|audioboek|有声|有聲|오디오북|オーディオブック", RegexOption.IGNORE_CASE)
 private val soundTypes = setOf("AudioBook", "Audio", "Podcast")
-val Source.audiobooks get() = manga == null && !novel && !anime && !myo && (booksNamed.containsMatchIn(name) || types.isNotEmpty() && types.all { it in soundTypes })
+val Source.audiobooks get() = manga == null && !novel && !anime && !myo && (namedBooks || types.isNotEmpty() && types.all { it in soundTypes })
+
 
 /** Where it goes unless the person says otherwise: by the kinds it says it has; one that says none is a film's. */
 fun Source.mediaDefault(): Set<Media> {

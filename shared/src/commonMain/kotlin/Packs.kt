@@ -56,7 +56,7 @@ fun packLiveKey(url: String) = "t|$url"
 fun packSiteKey(url: String) = "w|$url"
 
 /** The kind of a list, as the Extensions page has them: a list of Tsundoku's novels (Mihon's kind) is with the novels. */
-fun kindOfList(r: Repo) = when { r.kotatsu -> Kind.Kotatsu; r.aidoku -> Kind.Aidoku; r.yorin -> Kind.Yorin; r.vega -> Kind.Vega; r.myo -> Kind.Mangayomi; r.anime -> Kind.Aniyomi; r.hostNovel -> Kind.Novels; r.manga -> Kind.Manga; r.novel -> Kind.Novels; r.sky -> Kind.SkyStream; else -> Kind.CloudStream }
+fun kindOfList(r: Repo) = when { r.kotatsu -> Kind.Kotatsu; r.aidoku -> Kind.Aidoku; r.yorin -> Kind.Yorin; r.sora -> Kind.Sora; r.vega -> Kind.Vega; r.myo -> Kind.Mangayomi; r.anime -> Kind.Aniyomi; r.hostNovel -> Kind.Novels; r.manga -> Kind.Manga; r.novel -> Kind.Novels; r.sky -> Kind.SkyStream; else -> Kind.CloudStream }
 
 /**
  * Everything of this profile's that can be shared: its lists of every kind with the extensions installed from them, its add-ons,
@@ -75,7 +75,7 @@ fun Saved.pack(installedOf: (Repo) -> List<Installed>) = Pack(
 fun SiteMap.taken(): SiteMap {
     fun web(u: String?) = u?.takeIf { it.startsWith("https://", true) || it.startsWith("http://", true) }
     fun row(r: SiteRow): SiteRow? = web(r.url)?.let { SiteRow(r.name.take(80), it, r.choices.take(120).mapNotNull { c -> web(c.url)?.let { u -> SiteRow(c.name.take(80), u) } }) }
-    return copy(search = web(search), rows = rows.take(60).mapNotNull(::row), icon = web(icon), popups = false)
+    return copy(search = web(search), rows = rows.take(60).mapNotNull(::row), icon = web(icon), popups = false, api = api?.takeIf { it == TrpcSite.API })
 }
 
 /**

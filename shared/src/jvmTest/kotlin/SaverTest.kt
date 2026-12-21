@@ -116,6 +116,15 @@ class SaverTest {
         assertTrue(assertFailsWith<SaveError> { get("/gone.mp4", false) }.stale); assertTrue("page" in assertFailsWith<SaveError> { get("/page", false) }.message!!)
         assertTrue("live" in assertFailsWith<SaveError> { get("/live.m3u8", true) }.message!!); assertTrue("protected" in assertFailsWith<SaveError> { get("/drm.m3u8", true) }.message!!)
     }
+    /** A file asked for in pieces (YouTube's, at full speed only so) comes whole, each piece asked for at once after the last, the last no longer than what is left. */
+    @Test fun inPieces() {
+        val f = runBlocking { Saver(OkHttpClient()) { null }.apply { pieceOf = { 64_000 } }.save("$base/big", false, emptyMap(), dir, "A film", 720, 3, { _, _ -> false }) { _, _, _ -> } }
+        assertContentEquals(bytes, f.readBytes())
+        val ranges = asked.filter { it.startsWith("/big") }.map { it.substringAfter("bytes=") }
+        assertEquals(listOf("0-63999", "64000-127999", "128000-191999", "192000-255999", "256000-299999"), ranges)
+        assertEquals(-1, savePiece("https://cdn.example.com/x.mp4"))
+        assertEquals(10L shl 20, savePiece("https://rr3---sn-x.googlevideo.com/videoplayback?itag=137"))
+    }
     @Test fun sizes() { val v = variants(texts.getValue("/m.m3u8")); assertEquals(1080, fit(v, 0)!!.height); assertEquals(720, fit(v, 720)!!.height); assertEquals(720, fit(v, 480)!!.height); assertEquals(1080, fit(v, 1000)!!.height) }
     @Test fun stops() = runBlocking<Unit> {
         val job = launch(Dispatchers.Default) { try { Saver(OkHttpClient()) { null }.save("$base/movie.mp4", false, emptyMap(), dir, "A film", 0, 2, { _, _ -> false }) { _, _, _ -> } } catch (e: CancellationException) { throw e } }

@@ -210,11 +210,11 @@ internal object Hue {
 internal val Part.icon get() = when (this) {
     Part.Player -> Icons.play; Part.Sync -> Icons.cloud; Part.Trackers -> Icons.pulse; Part.Watching -> Icons.clock; Part.Downloads -> Icons.download
     Part.Services -> Icons.key; Part.Appearance -> Icons.palette; Part.Network -> Icons.globe; Part.Advanced -> Icons.options; Part.Logs, Part.Licences -> Icons.paper
-    Part.Servers -> Icons.server; Part.Share -> Icons.link; Part.Backup -> Icons.box; Part.Live -> Icons.tv; Part.Novels -> Icons.book; Part.Manga -> Icons.picture; Part.Tabs, Part.HomeRows -> Icons.home; Part.TitlePage -> Icons.film; Part.Space -> Icons.lock
+    Part.Servers -> Icons.server; Part.Share -> Icons.link; Part.Backup -> Icons.box; Part.Live -> Icons.tv; Part.Novels -> Icons.book; Part.Manga -> Icons.picture; Part.Tabs, Part.HomeRows -> Icons.home; Part.TitlePage -> Icons.film; Part.Space -> Icons.lock; Part.Browser -> Icons.globe
 }
 internal val Part.hue get() = when (this) {
     Part.Player, Part.Live -> Hue.red; Part.Sync, Part.Watching, Part.Network -> Hue.blue; Part.Trackers -> Hue.pink; Part.Downloads, Part.Backup -> Hue.green
-    Part.Services, Part.Novels -> Hue.amber; Part.Share -> Hue.teal; Part.Appearance, Part.Tabs, Part.TitlePage, Part.HomeRows, Part.Space -> Hue.violet; Part.Manga -> Hue.teal
+    Part.Services, Part.Novels -> Hue.amber; Part.Share -> Hue.teal; Part.Appearance, Part.Tabs, Part.TitlePage, Part.HomeRows, Part.Space -> Hue.violet; Part.Manga, Part.Browser -> Hue.teal
     Part.Advanced, Part.Logs, Part.Licences, Part.Servers -> Hue.slate
 }
 /** What a page is for: the words under its line on the first page. */
@@ -226,7 +226,7 @@ internal val Part.about: String? get() = when (this) {
     Part.Logs -> tr("What the app has said lately, for finding faults"); Part.Licences -> tr("Free software under the GPL-3.0. It comes without any sources of its own")
     Part.Servers -> tr("Your own collection: Jellyfin, Emby, Plex, or folders on your NAS"); Part.Backup -> tr("Your lists, profiles and settings in a file, for another device or after installing again")
     Part.Live -> tr("Playlists (.m3u), the live channels of add-ons, and the row on Home"); Part.Novels -> tr("Text, paper, and the voice that reads aloud")
-    Part.Manga -> tr("How pages fit and look, and how they turn"); Part.Share -> tr("One link that installs your extensions, add-ons and playlists elsewhere"); Part.Space -> tr("A hidden place for NSFW, with a password"); Part.Tabs, Part.TitlePage, Part.HomeRows -> null
+    Part.Manga -> tr("How pages fit and look, and how they turn"); Part.Share -> tr("One link that installs your extensions, add-ons and playlists elsewhere"); Part.Space -> tr("A hidden place for NSFW, with a password"); Part.Browser -> tr("Its search engine, suggestions and tab"); Part.Tabs, Part.TitlePage, Part.HomeRows -> null
 }
 
 /** A picture in its colour on a tile of it, as on the first page of Settings. */

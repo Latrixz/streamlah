@@ -70,6 +70,54 @@ class DownloadsTest {
         d.pauseAll(); delay(200)
         val again = ready().downloads; assertEquals(listOf(Saved2.Paused, Saved2.Done, Saved2.Paused), again.all.map { it.state })
         val file = d.all[1].path!!; d.remove(listOf(d.all[1].id)); until("gone") { !File(file).exists() }; assertEquals(2, d.all.size)
+        // A paused one asked for again (the Browser's Download chosen again): begun again at the size chosen now, once.
+        val paused = d.all.first { it.state == Saved2.Paused }
+        d.add(mine, listOf(Episode(paused.name, paused.season, paused.number, paused.data, null, null, null)), false, null, 480)
+        assertEquals(2, d.all.size); assertEquals(480, d.all.first { it.data == paused.data }.size); assertNotEquals("Already there", s.notice)
+    }
+    /** One whose coming in a page in front says itself (the Browser's card) isn't said at the foot of the screen too; another is, as before. */
+    @Test fun doneSaidOnce() = on {
+        val s = ready(); val mine = t.copy(source = s.sources[0].id); val d = s.downloads
+        d.shownElsewhere = setOf("d1")
+        d.add(mine, listOf(e(1), e(2)), false, null, 720)
+        until("both begun") { begun.size == 2 }
+        gates.getValue(d.all[0].dir).complete(Unit); until("done") { d.all[0].state == Saved2.Done }; delay(100)
+        assertNull(s.notice?.takeIf { "is downloaded" in it }, "said by the page's card alone")
+        gates.getValue(d.all[1].dir).complete(Unit); until("done too") { d.all[1].state == Saved2.Done }
+        until("said") { s.notice == tr("{1} is downloaded", "A show  S1:E2") || s.notice?.contains("is downloaded") == true }
+    }
+    /** A YouTube video's sound alone, kept as a song (the Browser's Download, as Music): its source is found by its id, never listed in Music, keeps the AAC file, and is shown in the YouTube folder. */
+    @Test fun youTubeSound() = on {
+        val s = ready()
+        assertTrue(s.music.sources.of(YouTubeSound.SOURCE) is YouTubeSound)
+        assertTrue(s.music.sources.all().none { it.id == YouTubeSound.SOURCE })
+        val v = "https://rr1---sn-x.googlevideo.com/videoplayback?expire=1"
+        assertEquals("$v&itag=140&mime=audio%2Fmp4", YouTubeSound.soundOf(listOf("$v&itag=251&mime=audio%2Fwebm", "$v&itag=1400", "$v&itag=140&mime=audio%2Fmp4")))
+        assertEquals("$v&itag=139&mime=audio%2Fmp4", YouTubeSound.soundOf(listOf("$v&itag=251&mime=audio%2Fwebm", "$v&itag=139&mime=audio%2Fmp4")))
+        assertNull(YouTubeSound.soundOf(emptyList()))
+        // Among Downloads, in Music's one YouTube folder whatever its channel; another source's song in its album's.
+        assertEquals(YOUTUBE_FOLDER, musicFolder(Song("kJQP7kiw5Fk", "Despacito", YouTubeSound.SOURCE, artist = "Luis Fonsi")).url)
+        assertEquals("YouTube", musicFolder(Song("x", "Other", YouTubeSound.SOURCE, artist = "Someone")).name)
+        assertEquals("music:a1", musicFolder(Song("t1", "Track", "audius", album = "Album", albumId = "a1")).url)
+        assertEquals(MUSIC, musicFolder(Song("x", "Other", YouTubeSound.SOURCE)).type)
+        // Its song and artist, as its video's name says them (the owner's), else its channel's.
+        assertEquals("心里永远有个你" to "Dong Zhenni", YouTubeSound.named("Dong Zhenni - 心里永远有个你 | R&B x Soul Pop | 无论岁月如何变迁我的心里，永远有个你。", "Dong Zhenni and Yi Fan"))
+        assertEquals("愛遍體鱗傷" to "藍沐 Blue Mu", YouTubeSound.named("愛遍體鱗傷｜Love Left Me Bruised 💔｜藍沐 Blue Mu｜一聽就愛上的中文歌曲", "藍沐 Blue Mu"))
+        assertEquals("其實我沒有比較勇敢" to "林知夏 Livia Lin", YouTubeSound.named("「你過得不差，我也挺好，這才是最殘忍的。」聽完這首歌，你敢不敢去搜他的名字？《其實我沒有比較勇敢》林知夏 Livia Lin", "林知夏 Livia Lin"))
+        assertEquals("後來你娶的人" to "洋瀾一", YouTubeSound.named("洋瀾一 - 後來你娶的人 | 🎵動態歌詞🎵", "EWwayMusicVEVO"))
+        assertEquals("Despacito ft. Daddy Yankee" to "Luis Fonsi", YouTubeSound.named("Luis Fonsi - Despacito ft. Daddy Yankee (Official Video)", "LuisFonsiVEVO"))
+        assertEquals("Shape of You" to "Ed Sheeran", YouTubeSound.named("Shape of You", "Ed Sheeran - Topic"))
+        // Named so already: the same again.
+        assertEquals("心里永远有个你" to "Dong Zhenni", YouTubeSound.named("心里永远有个你", "Dong Zhenni"))
+    }
+    /** A sound kept from YouTube was only its download: deleted, it leaves Played lately; another source's song stays (it still plays from there). */
+    @Test fun youTubeSoundDeletedLeavesPlayedLately() = on {
+        val s = ready()
+        val yt = Song("kJQP7kiw5Fk", "Despacito", YouTubeSound.SOURCE, artist = "Luis Fonsi", keepable = true); val other = Song("t1", "Track", "audius", keepable = true)
+        s.downloads.addSongs(listOf(yt, other))
+        s.changeMusic { it.copy(recent = listOf(yt, other)) }
+        s.downloads.remove(s.downloads.all.map { it.id })
+        assertEquals(listOf("t1"), s.saved.music.recent.map { it.id })
     }
     /** A picture without its sound (Bilibili's: the sound in a file of its own) is kept with it, and plays with it. */
     @Test fun soundOfItsOwn() = on {
@@ -144,6 +192,39 @@ class DownloadsTest {
         // The title's folder goes with its last episode, and not before.
         d.remove(listOf(d.all[0].id)); until("one gone") { !File("$dir/A show/S01E01 Ep").exists() }; assertTrue(File("$dir/A show").isDirectory)
         d.remove(listOf(d.all[0].id)); until("the title's folder gone") { !File("$dir/A show").exists() }
+    }
+
+    /** Where others see them, a show's episodes end in one folder of its own, named so they come in order; each its own files when taken away. */
+    @Test fun showInOneFolder() = on {
+        shared = true; subtitles = """[{"lang":"English","url":"http://a/en.srt"}]"""
+        links = """[{"name":"A","url":"http://a/v.mp4","quality":720,"type":"VIDEO","audio":[{"url":"http://a/hi.m4s"}]}]"""
+        val s = ready(); s.setPrefs { it.copy(matchNames = false) }; val mine = t.copy(source = s.sources[0].id); val d = s.downloads
+        d.add(mine, listOf(Episode("Episode 9", 1, 9, "d9", null, null, null), e(10)), false, null, 0, langs = listOf("English"), translate = false)
+        for (x in d.all) { until("begun") { gates.containsKey(x.dir) }; gates.getValue(x.dir).complete(Unit); until("its sound") { gates.containsKey(x.dir + "/audio") }; gates.getValue(x.dir + "/audio").complete(Unit) }
+        until("done") { d.all.all { it.state == Saved2.Done } }
+        val show = File(dir, "A show")
+        // "Episode 9" says nothing more than E09.
+        assertEquals(listOf("A show S01E09 audio.m4a", "A show S01E09.0.English.srt", "A show S01E09.mp4", "A show S01E10 Ep audio.m4a", "A show S01E10 Ep.0.English.srt", "A show S01E10 Ep.mp4"), show.list()!!.sorted())
+        assertTrue(d.all.all { it.loose && !File(it.dir).exists() })
+        val nine = d.all[0]
+        assertEquals("$show/A show S01E09.mp4", nine.path); assertEquals(listOf("$show/A show S01E09 audio.m4a"), nine.audio); assertEquals(listOf("$show/A show S01E09.0.English.srt"), nine.texts.map { it.path })
+        assertTrue(d.local(mine, "d9")!!.links[0].url.endsWith("/A show/A show S01E09.mp4"))
+        // A subtitle found later goes beside it.
+        assertTrue(d.addText(nine, Subtitle("Arabic", "http://a/ar.srt"), "S")); assertEquals("$show/A show S01E09.0.Arabic.srt", d.all[0].texts.last().path)
+        // Taken away: its files alone, the folder with the last.
+        d.remove(listOf(nine.id)); until("its files gone") { show.list()!!.none { "S01E09" in it } }; assertEquals(3, show.list()!!.size)
+        d.remove(listOf(d.all[0].id)); until("the folder gone") { !show.exists() }
+    }
+    /** One downloaded in a folder of its own before: moved into its show's when the app opens. */
+    @Test fun keptBeforeMovedUp() = on {
+        shared = true
+        val ep = File(dir, "A show/S01E02 Ep").also { it.mkdirs() }; ep.resolve("source name.mkv").writeText("v"); ep.resolve("source name.0.English.srt").writeText("s")
+        val old = Download("x", t, "Ep", 1, 2, "d2", dir = ep.path, state = Saved2.Done, path = "$ep/source name.mkv", texts = listOf(SavedText("English", "$ep/source name.0.English.srt", "srt")))
+        files["downloads.json"] = kotlinx.serialization.json.Json.encodeToString(kotlinx.serialization.builtins.ListSerializer(Download.serializer()), listOf(old))
+        val d = ready().downloads
+        until("moved") { d.all.single().loose }
+        assertEquals(listOf("A show S01E02 Ep.0.English.srt", "A show S01E02 Ep.mkv"), File(dir, "A show").list()!!.sorted())
+        assertEquals("$dir/A show/A show S01E02 Ep.mkv", d.all.single().path)
     }
 
     /** How fast one comes, and how long it has to go, from what the saver tells: smoothed, and only while it runs. */

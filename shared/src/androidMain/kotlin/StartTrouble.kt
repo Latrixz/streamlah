@@ -53,19 +53,28 @@ object StartTrouble {
             text = s; setTextColor(color); setTextSize(TypedValue.COMPLEX_UNIT_SP, sp); if (bold) typeface = Typeface.DEFAULT_BOLD
             setLineSpacing(0f, 1.15f)
         }
-        val button = TextView(a).apply {
-            text = tr("Open Streamlah"); setTextColor(Color.rgb(0x0B, 0x0C, 0x0F)); setTextSize(TypedValue.COMPLEX_UNIT_SP, 18f); typeface = Typeface.DEFAULT_BOLD
+        fun button(words: String, filled: Boolean, safe: Boolean) = TextView(a).apply {
+            text = words; setTextColor(if (filled) Color.rgb(0x0B, 0x0C, 0x0F) else accent); setTextSize(TypedValue.COMPLEX_UNIT_SP, 18f); typeface = Typeface.DEFAULT_BOLD
             gravity = Gravity.CENTER; setPadding(dp(28), dp(14), dp(28), dp(14)); isFocusable = true; isClickable = true
             // The ring a remote's focus shows, as the app's own buttons have.
-            fun pill(ring: Boolean) = GradientDrawable().apply { setColor(accent); cornerRadius = dp(28).toFloat(); if (ring) setStroke(dp(4), ink) }
+            fun pill(ring: Boolean) = GradientDrawable().apply {
+                cornerRadius = dp(28).toFloat()
+                if (filled) { setColor(accent); if (ring) setStroke(dp(4), ink) } else { setColor(if (ring) Color.argb(0x33, 0xC7, 0xF2, 0x4A) else Color.TRANSPARENT); setStroke(dp(if (ring) 4 else 2), if (ring) ink else accent) }
+            }
             background = StateListDrawable().apply { addState(intArrayOf(android.R.attr.state_focused), pill(true)); addState(intArrayOf(), pill(false)) }
-            setOnClickListener { opened(); open() }
+            setOnClickListener { SafeStart.asked = safe; opened(); open() }
         }
+        val button = button(tr("Open Streamlah"), filled = true, safe = false)
+        // As Magisk's start without its modules (Discord, Du5ht): Home's source isn't opened and no extension loads by itself,
+        // so one that closes the app as it starts can be left out and another chosen.
+        val safely = button(tr("Open safely"), filled = false, safe = true)
         val words = LinearLayout(a).apply {
             orientation = LinearLayout.VERTICAL
             addView(text(if (used) tr("Streamlah closed unexpectedly last time") else tr("Streamlah closed while starting last time"), 26f, ink, bold = true))
             addView(text(tr("Scan this with your phone and send what it shows to Streamlah on Discord or GitHub, so it can be put right. Nothing is sent by itself."), 16f, mute).apply { setPadding(0, dp(12), 0, dp(20)) })
             addView(button, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT))
+            addView(safely, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { topMargin = dp(14) })
+            addView(text(tr("Home's source isn't opened and no extension loads until you choose one."), 14f, mute).apply { setPadding(0, dp(8), 0, 0) })
             addView(text(report, 11f, mute).apply { typeface = Typeface.MONOSPACE; setPadding(0, dp(24), 0, 0); setTextIsSelectable(!wide) })
         }
         val code = ImageView(a).apply { setImageBitmap(picture(qr(report))); setBackgroundColor(Color.WHITE); setPadding(dp(12), dp(12), dp(12), dp(12)); adjustViewBounds = true }

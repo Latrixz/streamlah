@@ -1,0 +1,7 @@
+<resources>
+    <!-- The home screen's widgets, as the system's list of widgets names them. -->
+    <string name="widget_continue">متابعة</string>
+    <string name="widget_continue_about">ما تشاهده وتقرأه: انقر للمتابعة من حيث توقفت</string>
+    <string name="widget_music">الموسيقى</string>
+    <string name="widget_music_about">ما يُشغَّل الآن مع أزراره</string>
+</resources>

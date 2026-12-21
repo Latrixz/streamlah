@@ -32,7 +32,7 @@ import kotlinx.serialization.json.*
 
 
 enum class Kind(private val name_: String) {
-    CloudStream("CloudStream"), Stremio("Stremio"), Nuvio("Nuvio"), SkyStream("SkyStream"), Manga("Manga"), Aniyomi("Aniyomi"), Novels("Novels"), Mangayomi("Mangayomi"), Vega("Vega"), Yorin("Yorin"), Aidoku("Aidoku"), Kotatsu("Kotatsu"), Music("Music"), Websites("Websites");
+    CloudStream("CloudStream"), Stremio("Stremio"), Nuvio("Nuvio"), SkyStream("SkyStream"), Manga("Manga"), Aniyomi("Aniyomi"), Novels("Novels"), Mangayomi("Mangayomi"), Vega("Vega"), Yorin("Yorin"), Sora("Sora"), Aidoku("Aidoku"), Kotatsu("Kotatsu"), Music("Music"), Websites("Websites");
     /** The others are names; Manga, Novels, Music and Websites are words. */
     val label get() = if (this == Manga) tr("Manga") else if (this == Novels) tr("Novels") else if (this == Music) tr("Music") else if (this == Websites) tr("Websites") else name_
 }
@@ -63,6 +63,9 @@ fun ExtensionsScreen(s: Screen.Extensions, nav: Nav) {
     if (s.tab == Pane.Discover) LaunchedEffect(store.prefs.directory) { store.discovery.open() }
     // Taken to another tab by a button (Add by address): Back, or Esc, goes back to where it was.
     store.platform.BackHandler(s.came != null) { s.came?.let { s.tab = it }; s.came = null }
+    // Choosing several installed ones to turn off or on (Select): Back, or Esc, stops choosing.
+    val pick = remember(s.kind, s.tab) { Picking() }
+    store.platform.BackHandler(pick.keys != null) { pick.keys = null }
     val shown = if (s.tab == Pane.Discover) discoverShown(s.find) else emptyList()
     val rows = if (s.tab == Pane.Discover) discoverRows(s.find, shown) else emptyList()
     val columns = if (wide) 2 else 1
@@ -92,24 +95,38 @@ fun ExtensionsScreen(s: Screen.Extensions, nav: Nav) {
                 if (s.tab == Pane.Installed && (store.saved.repos.isNotEmpty() || store.saved.addons.isNotEmpty() || store.saved.nuvio.isNotEmpty())) Box(Modifier.padding(end = 10.dp)) {
                     Box(Modifier.pressable(22.dp) { nav.push(Screen.Setting(Part.Share)) }.size(44.dp).background(Ink.raised, RoundedCornerShape(22.dp)).semantics { contentDescription = tr("Share extensions") }, Alignment.Center) { Icon(Icons.link, 20.dp, Ink.ivory) }
                 }
+                // A phone's Discover: its directory changed from here, a button as the others by the name (on its own line under the
+                // filters it was words floating over a gap, not seen as a button). Pressed again, its box closes.
+                if (!wide && !paned && s.tab == Pane.Discover && store.prefs.directory.isNotBlank()) Box(Modifier.padding(end = 10.dp)) {
+                    val on = s.find.changing
+                    Box(Modifier.pressable(22.dp) { s.find.changing = !on }.size(44.dp).background(if (on) Ink.ivory else Ink.raised, RoundedCornerShape(22.dp)).semantics { contentDescription = tr("Change directory") }, Alignment.Center) { Icon(Icons.compass, 20.dp, if (on) Ink.base else Ink.ivory) }
+                }
                 // The one Add box: a link of any kind, a code, or a search, from any tab (the tabs have no fields of their own).
                 // Named, not a sign alone: it is the only way to add here. Opened on a kind's tab, what is typed is read as that kind's.
-                Box(Modifier.padding(end = 10.dp)) { Button(tr("Add"), Icons.plus, Look.Primary) { nav.adding = Adding(kind = if (s.tab == Pane.Installed) s.kind else null) } }
+                // A phone's has no room for it beside the name (it went onto two lines): its sign alone, by the tabs.
+                if (wide || paned) Box(Modifier.padding(end = 10.dp)) { Button(tr("Add"), Icons.plus, Look.Primary) { nav.adding = Adding(kind = if (s.tab == Pane.Installed) s.kind else null) } }
                 // However many there are, it is at hand: at the top.
                 // A phone has room for its sign alone: the words pushed the page's name onto two lines.
                 // Those found not working, as they were used or checked, are counted on it: there they can be removed.
-                if (s.tab == Pane.Installed && s.kind == Kind.CloudStream && store.checkable.isNotEmpty()) {
+                // CloudStream's sources and Vega's providers, each on its own tab.
+                val checked = if (s.tab != Pane.Installed || (s.kind != Kind.CloudStream && s.kind != Kind.Vega)) emptyList() else store.checkable.filter { it.vega == (s.kind == Kind.Vega) }
+                if (checked.isNotEmpty()) {
                     LaunchedEffect(Unit) { store.readChecks() }
-                    val broken = store.checkable.count { store.checks[it.id]?.let { c -> c.health == Store.Health.Broken && !c.running } == true }
-                    if (LocalWide.current) Button(if (broken > 0) tr("{1} not working", counted(broken, "source")) else tr("Check sources"), if (broken > 0) Icons.pulse else Icons.forward) { nav.push(Screen.CheckSources) }
-                    else Box { Box(Modifier.pressable(22.dp) { nav.push(Screen.CheckSources) }.size(44.dp).background(Ink.raised, RoundedCornerShape(22.dp)), Alignment.Center) { Icon(Icons.pulse, 22.dp, if (broken > 0) Ink.chili else Ink.pandan) }
+                    val broken = checked.count { store.checks[it.id]?.let { c -> c.health == Store.Health.Broken && !c.running } == true }
+                    if (LocalWide.current) Button(if (broken > 0) tr("{1} not working", counted(broken, "source")) else tr("Check sources"), if (broken > 0) Icons.pulse else Icons.forward) { nav.push(Screen.CheckSources(s.kind == Kind.Vega)) }
+                    else Box { Box(Modifier.pressable(22.dp) { nav.push(Screen.CheckSources(s.kind == Kind.Vega)) }.size(44.dp).background(Ink.raised, RoundedCornerShape(22.dp)), Alignment.Center) { Icon(Icons.pulse, 22.dp, if (broken > 0) Ink.chili else Ink.pandan) }
                         if (broken > 0) Box(Modifier.align(Alignment.TopEnd).size(18.dp).background(Ink.chili, RoundedCornerShape(9.dp)), Alignment.Center) { Txt(if (broken > 9) "9+" else broken.toString(), type.small.copy(color = Color.White, fontSize = 10.sp)) }
                     }
                 }
             }
         }
-        if (!paned) item { Box(Modifier.padding(top = 12.dp)) { PaneTabs(s, first) } }
-        if (s.tab == Pane.Discover) discover(s, nav, shown, rows, columns, store.prefs.directory.isBlank() && store.discovery.offers.isEmpty())
+        if (!paned) item { Row(Modifier.fillMaxWidth().padding(top = 12.dp), Arrangement.spacedBy(10.dp), Alignment.CenterVertically) {
+            Box(Modifier.weight(1f)) { PaneTabs(s, first) }
+            if (!wide) {
+                Box(Modifier.pressable(24.dp) { nav.adding = Adding(kind = if (s.tab == Pane.Installed) s.kind else null) }.size(48.dp).background(Ink.pandan, RoundedCornerShape(24.dp)).semantics { contentDescription = tr("Add") }, Alignment.Center) { Icon(Icons.plus, 22.dp, Ink.on) }
+            }
+        } }
+        if (s.tab == Pane.Discover) discover(s, nav, shown, rows, columns, store.prefs.directory.isBlank() && store.discovery.offers.isEmpty(), directoryHere = wide || paned || store.prefs.directory.isBlank())
         if (s.tab == Pane.Updates) updates(nav)
         if (s.tab == Pane.Installed) item {
             Margins(24.dp, 24.dp) { val drag = rememberLazyListState(); LazyRow(state = drag, modifier = Modifier.mouseDrags(drag).padding(top = 4.dp, bottom = 8.dp).focusGroup(), horizontalArrangement = Arrangement.spacedBy(10.dp), contentPadding = PaddingValues(6.dp)) {
@@ -117,8 +134,17 @@ fun ExtensionsScreen(s: Screen.Extensions, nav: Nav) {
             } }
         }
         if (s.tab == Pane.Installed) when (s.kind) {
-            Kind.CloudStream, Kind.Manga, Kind.Aniyomi, Kind.SkyStream, Kind.Novels, Kind.Mangayomi, Kind.Vega, Kind.Yorin, Kind.Aidoku, Kind.Kotatsu -> {
-                val manga = s.kind == Kind.Manga; val anime = s.kind == Kind.Aniyomi; val sky = s.kind == Kind.SkyStream; val novel = s.kind == Kind.Novels; val myo = s.kind == Kind.Mangayomi; val vega = s.kind == Kind.Vega; val yorin = s.kind == Kind.Yorin; val aidoku = s.kind == Kind.Aidoku; val kotatsu = s.kind == Kind.Kotatsu
+            Kind.CloudStream, Kind.Manga, Kind.Aniyomi, Kind.SkyStream, Kind.Novels, Kind.Mangayomi, Kind.Vega, Kind.Yorin, Kind.Sora, Kind.Aidoku, Kind.Kotatsu -> {
+                val manga = s.kind == Kind.Manga; val anime = s.kind == Kind.Aniyomi; val sky = s.kind == Kind.SkyStream; val novel = s.kind == Kind.Novels; val myo = s.kind == Kind.Mangayomi; val vega = s.kind == Kind.Vega; val yorin = s.kind == Kind.Yorin; val sora = s.kind == Kind.Sora; val aidoku = s.kind == Kind.Aidoku; val kotatsu = s.kind == Kind.Kotatsu
+                // Choosing: all of this kind, from every list, each ticked or not; turned off or on at once.
+                val picked = pick.keys
+                if (picked != null) {
+                    val all = store.installedOf(s.kind)
+                    item(key = " turn bar") { TurnBar(false, all.map { it.key to it.off }, picked, { pick.keys = it }) { k, off -> store.turnExtensions(k, off) } }
+                    item(key = " picking") { Joined(all) { i -> PickLine(i.info.iconUrl?.replace("%size%", "128"), i.info.name, store.saved.repos.firstOrNull { r -> store.installedOf(r).any { it.key == i.key } }?.name ?: tr("Without a list"), i.off, i.key in picked) {
+                        pick.keys = if (i.key in picked) picked - i.key else picked + i.key
+                    } } }
+                } else {
                 // More than a device short of memory holds: said, with those nothing here comes from to take out (Store.crowded, unusedHere).
                 if (s.kind == Kind.CloudStream && store.crowded) {
                     item { LaunchedEffect(Unit) { store.readUsed(); runCatching { store.readKeptSources() } }; StatusCard(tr("{1} extensions is more than this device can hold", store.cloudStreamCount), tr("Each extension takes some of this device's memory once it is used, and with this many Streamlah can stand still or close. Keep the ones you use: open a list below to remove the others."), Health.Wrong, Modifier.padding(top = 10.dp), aboutLines = 10, titleLines = 3) }
@@ -136,23 +162,25 @@ fun ExtensionsScreen(s: Screen.Extensions, nav: Nav) {
                     }
                 }
                 // Tsundoku's lists (Mihon's kind, of novels) with the novels' ones.
-                val repos = store.saved.repos.filter { (if (it.hostNovel) novel else if (it.kotatsu) kotatsu else !kotatsu && it.manga == (manga || anime) && it.novel == novel) && it.anime == anime && it.sky == sky && it.myo == myo && it.vega == vega && it.yorin == yorin && it.aidoku == aidoku }
-                if (repos.isEmpty()) item { Txt(if (kotatsu) tr("Add a Kotatsu plugin by its .jar address or its GitHub repository (UMA's, or another fork's), then choose the manga sources you want from it.") else if (aidoku) tr("Add an Aidoku list by its index.min.json, then choose the manga sources you want from it.") else if (yorin) tr("Add a Yorin list by its index.json or media.json (the other beside it comes too), then choose the sources you want: manga, and anime to play.") else if (vega) tr("Add a list of Vega's providers by its manifest.json, its GitHub repository or its maker's name, then choose the providers you want.") else if (myo) tr("Add a Mangayomi list by its index.json (those beside it come too), then choose the sources you want. Those in Dart can't run here.") else if (manga) tr("Add a list of manga extensions made for Mihon or Tachiyomi, then choose the sources you want from it.") else if (anime) tr("Add a list of anime extensions made for Aniyomi, then choose the sources you want from it.") else if (novel) tr("Add a list of LNReader's plugins, or of Tsundoku's or IReader's extensions, then choose the sites you want to read from.") else if (sky) tr("Add a list of SkyStream plugins, then choose the ones you want from it.") else tr("Add a list, then choose the extensions you want from it."), type.body, Modifier.padding(top = 10.dp), 5) }
+                val repos = store.saved.repos.filter { (if (it.hostNovel) novel else if (it.kotatsu) kotatsu else !kotatsu && it.manga == (manga || anime) && it.novel == novel) && it.anime == anime && it.sky == sky && it.myo == myo && it.vega == vega && it.yorin == yorin && it.sora == sora && it.aidoku == aidoku }
+                if (repos.isEmpty()) item { Txt(if (kotatsu) tr("Add a Kotatsu plugin by its .jar address or its GitHub repository (UMA's, or another fork's), then choose the manga sources you want from it.") else if (aidoku) tr("Add an Aidoku list by its index.min.json, then choose the manga sources you want from it.") else if (sora) tr("Add Sora's modules by a library's modules.json, a module's own .json or a sora:// link, then choose the ones you want: anime, films and shows to play, manga and novels to read.") else if (yorin) tr("Add a Yorin list by its index.json or media.json (the other beside it comes too), then choose the sources you want: manga, and anime to play.") else if (vega) tr("Add a list of Vega's providers by its manifest.json, its GitHub repository or its maker's name, then choose the providers you want.") else if (myo) tr("Add a Mangayomi list by its index.json (those beside it come too), then choose the sources you want. Those in Dart can't run here.") else if (manga) tr("Add a list of manga extensions made for Mihon or Tachiyomi, then choose the sources you want from it.") else if (anime) tr("Add a list of anime extensions made for Aniyomi, then choose the sources you want from it.") else if (novel) tr("Add a list of LNReader's plugins, or of Tsundoku's or IReader's extensions, then choose the sites you want to read from.") else if (sky) tr("Add a list of SkyStream plugins, then choose the ones you want from it.") else tr("Add a list, then choose the extensions you want from it."), type.body, Modifier.padding(top = 10.dp), 5) }
                 if (repos.isEmpty()) item { AddHere(s.kind, nav) }
                 else item {
                     Row(Modifier.fillMaxWidth().padding(top = 10.dp), Arrangement.spacedBy(10.dp), Alignment.CenterVertically) {
                         Txt(tr("Lists"), type.row, Modifier.weight(1f))
+                        // Several turned off or on at once, kept installed.
+                        if (store.installedOf(s.kind).isNotEmpty()) Button(tr("Select"), Icons.check) { pick.keys = emptySet() }
                         if (store.busy["refresh"] == true) Busy() else Button(tr("Check for updates")) { store.refreshRepos() }
                         if (store.updates > 0) Button(tr("Update {1}", store.updates), null, Look.Primary) { store.updateAll() }
                     }
                 }
                 // The lists as one card: what each has, what of it is added and to update, and the marks of those added.
                 if (repos.isNotEmpty()) item(key = " lists") { Joined(repos) { r ->
-                    val mine = store.installedOf(r); val newer = mine.count { store.newer(it, r) != null }
+                    val mine = store.installedOf(r); val newer = mine.count { store.newer(it, r) != null }; val offs = mine.count { it.off }
                     val tip = store.tipOf(r)
                     Wide(
                         r.iconUrl, r.name, "", if (s.opened == r.url) Modifier.focusRequester(back) else Modifier, r.description,
-                        pills = listOfNotNull(Pill(if (r.kotatsu) counted(r.plugins.size, "source") else counted(r.plugins.size, "extension")), if (mine.isNotEmpty()) Pill(tr("{1} added", mine.size), good) else null, if (newer > 0) Pill(tr("{1} to update", newer), Ink.pandan) else null),
+                        pills = listOfNotNull(Pill(if (r.kotatsu) counted(r.plugins.size, "source") else counted(r.plugins.size, "extension")), if (mine.isNotEmpty()) Pill(tr("{1} added", mine.size), good) else null, if (offs > 0) Pill(tr("{1} off", offs)) else null, if (newer > 0) Pill(tr("{1} to update", newer), Ink.pandan) else null),
                         end = {
                             if (wide && mine.isNotEmpty()) Faces(mine.take(3).map { it.info.iconUrl?.replace("%size%", "128") to it.info.name })
                             // One cup for who keeps the list, however many of its extensions are in.
@@ -163,11 +191,12 @@ fun ExtensionsScreen(s: Screen.Extensions, nav: Nav) {
                 } }
                 if (repos.isNotEmpty()) item { Joined(listOf(Unit)) { val on = store.prefs.autoUpdate; Pick(tr("Update extensions by themselves"), on, value = if (on) tr("On") else tr("Off"), note = tr("Each time the app starts, and when a list is opened"), lead = { SettingIcon(Icons.refresh, Hue.blue) }) { store.setPrefs { it.copy(autoUpdate = !it.autoUpdate) } } } }
                 // Their list went; they still work.
-                val lone = store.saved.installed.filter { i -> (if (i.info.hostNovel) novel else if (i.info.kotatsu) kotatsu else !kotatsu && ((i.info.tvTypes == listOf(MangaParts.KIND)) == manga || myo || yorin || aidoku) && i.sources.any { it.novel } == novel) && i.info.aidoku == aidoku && i.info.anime == anime && i.sources.any { it.sky } == sky && (i.info.myo != null && !i.info.yorin) == myo && i.info.yorin == yorin && i.sources.any { it.vega } == vega && store.saved.repos.none { r -> store.installedOf(r).any { it.key == i.key } } }
+                val lone = store.saved.installed.filter { i -> (if (i.info.hostNovel) novel else if (i.info.kotatsu) kotatsu else !kotatsu && ((i.info.tvTypes == listOf(MangaParts.KIND)) == manga || myo || yorin || sora || aidoku) && i.sources.any { it.novel } == novel) && i.info.aidoku == aidoku && i.info.anime == anime && i.sources.any { it.sky } == sky && (i.info.myo != null && !i.info.yorin && !i.info.sora) == myo && i.info.yorin == yorin && i.info.sora == sora && i.sources.any { it.vega } == vega && store.saved.repos.none { r -> store.installedOf(r).any { it.key == i.key } } }
                 if (lone.isNotEmpty()) item { Txt(tr("Without a list"), type.row, Modifier.padding(top = 14.dp)) }
-                if (lone.isNotEmpty()) item(key = " lone") { Joined(lone) { i -> Wide(i.info.iconUrl?.replace("%size%", "128"), i.info.name, tr("Its list was removed, so it isn't updated"), Modifier, dim = true) {
-                    nav.sheet = Sheet(i.info.name, null, listOf(tr("Keep it") to {}, tr("Remove it") to { store.forgetExtension(i) }))
+                if (lone.isNotEmpty()) item(key = " lone") { Joined(lone) { i -> Wide(i.info.iconUrl?.replace("%size%", "128"), i.info.name, tr("Its list was removed, so it isn't updated"), Modifier, dim = true, pills = listOfNotNull(if (i.off) Pill(tr("Off")) else null)) {
+                    nav.sheet = Sheet(i.info.name, null, listOf(tr("Keep it") to {}, (if (i.off) tr("Turn on") else tr("Turn off")) to { store.turnExtensions(listOf(i.key), !i.off) }, tr("Remove it") to { store.forgetExtension(i) }))
                 } } }
+                }
             }
             Kind.Music -> {
                 val m = store.music
@@ -201,7 +230,7 @@ fun ExtensionsScreen(s: Screen.Extensions, nav: Nav) {
                     }
                 }
             }
-            Kind.Websites -> websites(nav)
+            Kind.Websites -> websites(nav, pick)
             Kind.Nuvio -> {
                 if (store.saved.nuvio.isEmpty()) item { AddHere(s.kind, nav) }
                 if (store.saved.nuvio.isNotEmpty()) item { Txt(tr("Lists"), type.row, Modifier.padding(top = 10.dp)) }
@@ -256,6 +285,9 @@ fun ExtensionsScreen(s: Screen.Extensions, nav: Nav) {
     DoneNote(nav, Modifier.align(Alignment.BottomCenter).padding(16.dp))
     }
 }
+
+/** Which installed ones are chosen to turn off or on; null while not choosing. */
+private class Picking { var keys by mutableStateOf<Set<String>?>(null) }
 
 /** Where a tab has nothing yet: the Add box, large, as its first step (the + at the top opens it too). */
 @Composable
@@ -313,7 +345,7 @@ private fun TipButton(modifier: Modifier, onClick: () -> Unit) =
 /** Each kind's mark, as Settings' pages have theirs. */
 internal val Kind.mark get() = when (this) {
     Kind.CloudStream -> Icons.play to Hue.violet; Kind.Stremio -> Icons.puzzle to Hue.discord; Kind.Nuvio -> Icons.search to Hue.green; Kind.SkyStream -> Icons.cloud to Hue.blue
-    Kind.Manga -> Icons.picture to Hue.orange; Kind.Aniyomi -> Icons.sparkle to Hue.pink; Kind.Novels -> Icons.book to Hue.amber; Kind.Mangayomi -> Icons.box to Hue.red; Kind.Vega -> Icons.film to Hue.slate; Kind.Yorin -> Icons.picture to Hue.telegram; Kind.Aidoku -> Icons.book to Hue.violet; Kind.Kotatsu -> Icons.picture to Hue.green; Kind.Music -> Icons.musicNote to Hue.teal; Kind.Websites -> Icons.globe to Hue.blue
+    Kind.Manga -> Icons.picture to Hue.orange; Kind.Aniyomi -> Icons.sparkle to Hue.pink; Kind.Novels -> Icons.book to Hue.amber; Kind.Mangayomi -> Icons.box to Hue.red; Kind.Vega -> Icons.film to Hue.slate; Kind.Yorin -> Icons.picture to Hue.telegram; Kind.Sora -> Icons.sparkle to Hue.violet; Kind.Aidoku -> Icons.book to Hue.violet; Kind.Kotatsu -> Icons.picture to Hue.green; Kind.Music -> Icons.musicNote to Hue.teal; Kind.Websites -> Icons.globe to Hue.blue
 }
 
 /** How many of a kind are in: extensions, add-ons, scrapers on, music sources. */
@@ -322,9 +354,46 @@ private fun Store.countOf(k: Kind): Int = when (k) {
     Kind.Nuvio -> saved.nuvio.sumOf { l -> l.scrapers.count { l.on(it) } }
     Kind.Websites -> websites.all.size
     Kind.Music -> saved.musicLists.sumOf { l -> l.sources.count { music.pluginOf(l, it) != null } }
-    else -> { val manga = k == Kind.Manga; val anime = k == Kind.Aniyomi; val sky = k == Kind.SkyStream; val novel = k == Kind.Novels; val myo = k == Kind.Mangayomi; val vega = k == Kind.Vega; val yorin = k == Kind.Yorin; val aidoku = k == Kind.Aidoku; val kotatsu = k == Kind.Kotatsu
-        saved.installed.count { i -> (if (i.info.hostNovel) novel else if (i.info.kotatsu) kotatsu else !kotatsu && ((i.info.tvTypes == listOf(MangaParts.KIND)) == manga || myo || yorin || aidoku) && i.sources.any { it.novel } == novel) && i.info.anime == anime && i.sources.any { it.sky } == sky && (i.info.myo != null && !i.info.yorin) == myo && i.info.yorin == yorin && i.info.aidoku == aidoku && i.sources.any { it.vega } == vega } }
+    else -> installedOf(k).size
 }
+/** The extensions of a kind that are installed, from every list and none. */
+private fun Store.installedOf(k: Kind): List<Installed> { val manga = k == Kind.Manga; val anime = k == Kind.Aniyomi; val sky = k == Kind.SkyStream; val novel = k == Kind.Novels; val myo = k == Kind.Mangayomi; val vega = k == Kind.Vega; val yorin = k == Kind.Yorin; val sora = k == Kind.Sora; val aidoku = k == Kind.Aidoku; val kotatsu = k == Kind.Kotatsu
+    return saved.installed.filter { i -> (if (i.info.hostNovel) novel else if (i.info.kotatsu) kotatsu else !kotatsu && ((i.info.tvTypes == listOf(MangaParts.KIND)) == manga || myo || yorin || sora || aidoku) && i.sources.any { it.novel } == novel) && i.info.anime == anime && i.sources.any { it.sky } == sky && (i.info.myo != null && !i.info.yorin && !i.info.sora) == myo && i.info.yorin == yorin && i.info.sora == sora && i.info.aidoku == aidoku && i.sources.any { it.vega } == vega }
+}
+
+/**
+ * Choosing several extensions or websites (Select on the Installed tab): how many are chosen, all or none, and turned off or on
+ * again at once. Off, one stays installed and synced but shows nowhere and isn't asked at a Play; what was saved from it still opens.
+ */
+@OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
+@Composable
+private fun TurnBar(sites: Boolean, all: List<Pair<String, Boolean>>, picked: Set<String>, set: (Set<String>?) -> Unit, turn: (Set<String>, Boolean) -> Unit) {
+    val type = LocalType.current; val store = LocalStore.current
+    val chosen = all.filter { it.first in picked }; val n = chosen.size; val every = n == all.size
+    val on = chosen.filter { !it.second }.map { it.first }.toSet(); val off = chosen.filter { it.second }.map { it.first }.toSet()
+    fun said(k: Int) = counted(k, if (sites) "website" else "extension")
+    Column(Modifier.padding(top = 10.dp).widthIn(max = 900.dp).fillMaxWidth().background(Ink.panel, RoundedCornerShape(16.dp)).border(1.dp, Ink.line, RoundedCornerShape(16.dp)).padding(start = 6.dp, end = 8.dp, top = 6.dp, bottom = 10.dp), Arrangement.spacedBy(6.dp)) {
+        Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
+            PlayerKey(Icons.close, tr("Cancel"), 40, Ink.ivory) { set(null) }
+            Txt(if (n > 0) tr("{1} selected", n) else if (sites) tr("Choose websites") else tr("Choose extensions"), type.label, Modifier.weight(1f), 2)
+            Button(if (every) tr("Select none") else tr("Select all")) { set(if (every) emptySet() else all.map { it.first }.toSet()) }
+        }
+        FlowRow(Modifier.padding(start = 2.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Button(tr("Turn off"), Icons.close, enabled = on.isNotEmpty()) { turn(on, true); store.notice = tr("{1} turned off", said(on.size)); set(null) }
+            Button(tr("Turn on"), Icons.check, enabled = off.isNotEmpty()) { turn(off, false); store.notice = tr("{1} turned on", said(off.size)); set(null) }
+        }
+        Txt(tr("Off, they stay installed and synced but show nowhere and aren't asked for streams. What you saved from them still opens."), type.small, Modifier.padding(start = 6.dp, end = 6.dp), 3)
+    }
+}
+
+/** A line to choose, while choosing: its mark, its name, and a tick where it is chosen. */
+@Composable
+private fun PickLine(icon: String?, name: String, note: String, off: Boolean, chosen: Boolean, onClick: () -> Unit) =
+    Wide(icon, name, note, Modifier, dim = off, pills = listOfNotNull(if (off) Pill(tr("Off")) else null), end = {
+        Box(Modifier.size(30.dp).background(if (chosen) Ink.pandan else Ink.base, RoundedCornerShape(15.dp)).border(if (chosen) 0.dp else 1.5.dp, Ink.line, RoundedCornerShape(15.dp)), Alignment.Center) {
+            if (chosen) Icon(Icons.check, 16.dp, Ink.on)
+        }
+    }, onClick = onClick)
 
 @Composable
 private fun KindChip(k: Kind, n: Int, on: Boolean, onClick: () -> Unit) {
@@ -437,20 +506,22 @@ private fun Extension(p: PluginInfo, repo: Repo, have: Installed?, nav: Nav, mod
             onPress(p.internalName)
             if (have == null && p.dart) store.notice = tr("{1} is written in Dart, which Streamlah can't run", p.name)
             else if (have == null && p.status == 0) store.notice = tr("Its makers marked {1} as down", p.name)
-            else if (have != null) nav.sheet = Sheet(p.name, p.description, listOfNotNull(tr("Keep it") to {}, if (store.prefs.categories && store.homeSources.any { s -> have.sources.any { it.id == s.id } }) tr("Where it shows") to { nav.adding = Adding(placing = listOf(have.key)) } else null, if (have.hasSettings) tr("Its settings") to { if (repo.manga || repo.myo || repo.vega || repo.yorin || repo.aidoku) nav.push(Screen.SourceSettings(have.key)) else store.openSettings(have); Unit } else null, if (have.path in store.platform.notes) tr("Support") to { store.platform.showNotes(have.path) } else null, if (newer != null) tr("Update it") to { store.updateAll(repo); Unit } else null, tr("Remove it") to { have.let(store::removeExtension); Unit }))
+            else if (have != null) nav.sheet = Sheet(p.name, p.description, listOfNotNull(tr("Keep it") to {}, if (store.prefs.categories && store.homeSources.any { s -> have.sources.any { it.id == s.id } }) tr("Where it shows") to { nav.adding = Adding(placing = listOf(have.key)) } else null, if (have.hasSettings) tr("Its settings") to { if (repo.manga || repo.myo || repo.vega || repo.yorin || repo.aidoku) nav.push(Screen.SourceSettings(have.key)) else store.openSettings(have); Unit } else null, if (have.path in store.platform.notes) tr("Support") to { store.platform.showNotes(have.path) } else null, if (newer != null) tr("Update it") to { store.updateAll(repo); Unit } else null, (if (have.off) tr("Turn on") else tr("Turn off")) to { store.turnExtensions(listOf(have.key), !have.off) }, tr("Remove it") to { have.let(store::removeExtension); Unit }))
             else store.toggleInstall(p, repo)
         }.background(Ink.raised, RoundedCornerShape(14.dp)).heightIn(min = 70.dp).padding(horizontal = 14.dp, vertical = 8.dp), Arrangement.spacedBy(14.dp), Alignment.CenterVertically,
     ) {
-        Logo(p.iconUrl?.replace("%size%", "128"), p.name, 42.dp)
+        // Turned off: dim, and said first.
+        val off = have?.off == true
+        Box(if (off) Modifier.alpha(.4f) else Modifier) { Logo(p.iconUrl?.replace("%size%", "128"), p.name, 42.dp) }
         Column(Modifier.weight(1f)) {
-            Txt(p.name, if (p.status == 0 || p.dart) type.label.copy(color = Ink.mute) else type.label)
+            Txt(p.name, if (p.status == 0 || p.dart || off) type.label.copy(color = Ink.mute) else type.label)
             // Added, and one of its sources found not working (Check sources): said first, in red.
             val broken = have != null && have.sources.any { x -> store.notWorking(x.id) }
             // Checked: a dot before what it is, green where it works, red where it doesn't.
             val working = !broken && have != null && have.sources.any { x -> store.checks[x.id]?.let { it.health == Store.Health.Working && !it.running } == true }
             Row(verticalAlignment = Alignment.CenterVertically) {
             if (broken || working) Box(Modifier.padding(end = 6.dp).size(7.dp).background(if (broken) Ink.chili else good, RoundedCornerShape(4.dp)))
-            Txt(listOfNotNull(if (broken) tr("Not working") else null, if (p.dart) tr("Can't run here") else if (p.status == 0) tr("Down") else if (newer != null) tr("Update") else null, if (p.forAdults) "NSFW" else null, p.language?.uppercase(), p.tvTypes?.filter { !it.equals("NSFW", true) }?.take(3)?.joinToString(", ") { typeName(it) }?.ifEmpty { null }).joinToString("  ·  "), if (broken) type.small.copy(color = Ink.chili) else type.small, Modifier.padding(top = 2.dp))
+            Txt(listOfNotNull(if (off) tr("Off") else null, if (broken) tr("Not working") else null, if (p.dart) tr("Can't run here") else if (p.status == 0) tr("Down") else if (newer != null) tr("Update") else null, if (p.forAdults) "NSFW" else null, p.language?.uppercase(), p.tvTypes?.filter { !it.equals("NSFW", true) }?.take(3)?.joinToString(", ") { typeName(it) }?.ifEmpty { null }).joinToString("  ·  "), if (broken) type.small.copy(color = Ink.chili) else type.small, Modifier.padding(top = 2.dp))
             }
             // Installed: the categories it shows in, each in its colour; none, said ("Where it shows" changes it).
             if (have != null && store.prefs.categories) {
@@ -681,7 +752,7 @@ private fun Knob(on: Boolean) = Box(Modifier.size(46.dp, 28.dp).background(if (o
  * Websites by their address: one looked at step by step as it is added (the steps shown as they go, Back stopping it), then
  * kept as a source where its titles were found, else as a site to open in the app's browser; those added under it.
  */
-private fun LazyListScope.websites(nav: Nav) {
+private fun LazyListScope.websites(nav: Nav, pick: Picking) {
     item(key = " site looking") {
         val store = LocalStore.current; val l = store.websites.looking
         if (l != null) Looking(l, nav)
@@ -691,14 +762,29 @@ private fun LazyListScope.websites(nav: Nav) {
         if (all.isEmpty()) Column { Txt(tr("Paste a site's address: Streamlah looks for its search, rows, episodes and video. Where it finds them, the site is a source as any other; where not, it opens in the app's browser, with its ads and pop-ups blocked. Streamlah doesn't make or check these sites: what they show is their makers' to answer for."), type.body, Modifier.padding(top = 10.dp), 6)
             if (store.websites.looking == null) AddHere(Kind.Websites, nav) }
         else Column(Modifier.padding(top = 10.dp), Arrangement.spacedBy(10.dp)) {
-            Txt(tr("Added"), type.row)
+            val picked = pick.keys
+            if (picked != null) {
+                TurnBar(true, all.map { it.id to it.off }, picked, { pick.keys = it }) { k, off -> store.turnWebsites(k, off) }
+                Joined(all) { w -> PickLine(w.site?.icon, w.shown, hostIn(w.address) ?: w.address, w.off, w.id in picked) { pick.keys = if (w.id in picked) picked - w.id else picked + w.id } }
+                return@Column
+            }
+            Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(10.dp), Alignment.CenterVertically) {
+                Txt(tr("Added"), type.row, Modifier.weight(1f))
+                // Several turned off or on at once, kept.
+                Button(tr("Select"), Icons.check) { pick.keys = emptySet() }
+            }
             Joined(all) { w ->
                 val map = w.site ?: SiteMap()
-                Wide(map.icon, w.shown, hostIn(w.address) ?: w.address, Modifier, pills = listOfNotNull(if (map.works) Pill(tr("Works as a source"), good) else Pill(tr("Browse only")), if (map.rendered) Pill(tr("Read after it loads")) else null),
+                Wide(map.icon, w.shown, hostIn(w.address) ?: w.address, Modifier, dim = w.off, pills = listOfNotNull(if (w.off) Pill(tr("Off")) else null, if (map.works) Pill(tr("Works as a source"), good) else Pill(tr("Browse only")), if (store.websites.signedIn[w.id] == true) Pill(tr("Signed in"), good) else null, if (map.rendered) Pill(tr("Read after it loads")) else null),
                     end = { PlayerKey(Icons.edit, tr("Rename"), 40, Ink.ivory) { nav.naming = Naming(w.id, site = true) } }) {
-                    nav.sheet = Sheet(w.shown, w.address, listOf(
+                    val signed = store.websites.signedIn[w.id] == true
+                    nav.sheet = Sheet(w.shown, w.address, listOfNotNull(
                         tr("Open the site") to { nav.push(Screen.Site(w.address)) },
                         tr("Rename") to { nav.naming = Naming(w.id, site = true) },
+                        (if (w.off) tr("Turn on") else tr("Turn off")) to { store.turnWebsites(listOf(w.id), !w.off) },
+                        // A members' site: signed in to in the app's browser, its titles read as the person's then (on every device).
+                        if (store.platform.visits) (if (signed) tr("Sign in again") else tr("Sign in")) to { store.websites.signIn(w) } else null,
+                        if (signed) tr("Sign out") to { store.websites.signOut(w) } else null,
                         tr("Look at it again") to { store.websites.look(w.address)?.let { store.notice = it } },
                         tr("Send report") to { askToSend(nav) { store.websites.send(w) } },
                         tr("Save diagnostic report") to { store.websites.report(w) },
@@ -746,7 +832,7 @@ internal fun Looking(l: WebsiteKeeper.Looking, nav: Nav) {
             steps.forEachIndexed { i, (step, said) ->
                 if (i > 0) Box(Modifier.fillMaxWidth().height(1.dp).background(Ink.line))
                 Row(Modifier.padding(horizontal = 16.dp, vertical = 11.dp), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
-                    StepMark(said.state, walled = map?.walled == true && step == SiteStep.Opens)
+                    StepMark(said.state, walled = (map?.walled == true || map?.signIn != null) && step == SiteStep.Opens)
                     Column(Modifier.weight(1f)) {
                         Txt(step.label, type.label.copy(color = if (said.state == StepState.Waiting) Ink.mute else Ink.ivory))
                         said.note?.let { Txt(it, type.small, Modifier.padding(top = 1.dp), 2) }
@@ -756,19 +842,27 @@ internal fun Looking(l: WebsiteKeeper.Looking, nav: Nav) {
         }
         if (map == null) Row(Modifier.padding(top = 14.dp)) { Button(tr("Stop"), look = Look.Quiet, modifier = Modifier.focusRequester(main)) { store.websites.stopLooking() } }
         else {
-            // What it is, said big: a source, or a website (a wall says why).
-            Txt(if (map.works) tr("Works as a source") else tr("Opens as a website"), type.title, Modifier.padding(top = 20.dp), 2)
-            Txt(if (map.works) tr("Its titles show on Home and in Search, and play in Streamlah's player.") else if (map.walled) SiteWalls.says else tr("Its titles couldn't be read: it opens as a website, its videos played in Streamlah's player."),
-                type.body, Modifier.padding(top = 4.dp), 4)
+            // What it is, said big: a source, a members' site to sign in to first, or a website (a wall says why).
+            val door = map.signIn != null && !map.works
+            val signs = door && store.platform.visits
+            Txt(if (map.works) tr("Works as a source") else if (door) tr("Sign in first") else tr("Opens as a website"), type.title, Modifier.padding(top = 20.dp), 2)
+            Txt(if (map.works) tr("Its titles show on Home and in Search, and play in Streamlah's player.")
+                else if (door) (if (signs) tr("Its titles are only for its members. Sign in to it in Streamlah's browser, press Done, and it is looked at again as you. Your sign-in syncs to your devices.") else tr("This device has no browser to sign in with"))
+                else if (map.walled) SiteWalls.says else tr("Its titles couldn't be read: it opens as a website, its videos played in Streamlah's player."),
+                type.body, Modifier.padding(top = 4.dp), 5)
             // What it has, as the site says of itself: the person may say otherwise.
-            if (map.works) Box(Modifier.padding(top = 14.dp)) {
-                // A series site (kind "AsianDrama" from before is one too): Western shows, dramas, cartoons alike.
-                val kinds = listOf(null, "Anime", "TvSeries", "Movie")
-                SlidingChoice(listOf(tr("All"), tr("Anime"), tr("Series"), tr("Films")), kinds.indexOf(if (map.kind == "AsianDrama") "TvSeries" else map.kind).coerceAtLeast(0)) { i -> l.map = map.copy(kind = kinds[i]) }
+            // Along where its five don't fit (Tamil on a phone).
+            if (map.works) Box(Modifier.padding(top = 14.dp).horizontalScroll(rememberScrollState())) {
+                // A series site (kind "AsianDrama" from before is one too): Western shows, dramas, cartoons alike. Shorts: short dramas, in Shorts.
+                val kinds = listOf(null, "Anime", "TvSeries", "Movie", SHORTS_KIND)
+                SlidingChoice(listOf(tr("All"), tr("Anime"), tr("Series"), tr("Films"), Media.Shorts.label), kinds.indexOf(if (map.kind == "AsianDrama") "TvSeries" else map.kind).coerceAtLeast(0)) { i -> l.map = map.copy(kind = kinds[i]) }
             }
             FlowRow(Modifier.padding(top = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (map.works) {
                     Button(if (updating) tr("Update") else tr("Add as a source"), if (updating) Icons.check else Icons.plus, Look.Primary, Modifier.focusRequester(main)) { scope.launch { store.websites.keep(true) } }
+                    Button(tr("Open as a website"), Icons.globe) { val a = l.address; scope.launch { store.websites.keep(false); nav.push(Screen.Site(a)) } }
+                } else if (signs) {
+                    Button(tr("Sign in"), Icons.key, Look.Primary, Modifier.focusRequester(main)) { store.websites.signIn(l) }
                     Button(tr("Open as a website"), Icons.globe) { val a = l.address; scope.launch { store.websites.keep(false); nav.push(Screen.Site(a)) } }
                 } else Button(tr("Open as a website"), Icons.globe, Look.Primary, Modifier.focusRequester(main)) { val a = l.address; scope.launch { store.websites.keep(false); nav.push(Screen.Site(a)) } }
                 // Something not found: its report, to StreamLah's Discord or a file, right where it failed.

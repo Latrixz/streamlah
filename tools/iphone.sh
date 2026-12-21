@@ -19,9 +19,22 @@ MPV=""; for f in iosApp/native/mpv/*.xcframework; do n=$(basename $f .xcframewor
 rm -rf "$OUT"; mkdir -p "$APP/Frameworks" "$APP/engine" "$APP/compose-resources/composeResources"
 xcrun --sdk $SDK clang -c -fobjc-arc -O2 -target $TARGET -isysroot "$SYS" -F "$JDK" -I iosApp iosApp/Engine.m -o $OUT/Engine.o
 xcrun --sdk $SDK swiftc $OPT -target $TARGET -sdk "$SYS" -F "$FW" -F "$JDK" iosApp/main.swift $OUT/Engine.o -framework Shared -framework OpenJDKRuntime \
-  $MPV -framework AVFoundation -framework AVKit -framework MediaPlayer -framework WebKit -framework JavaScriptCore -framework AudioToolbox -framework CoreAudio -framework CoreVideo -framework CoreMedia -framework VideoToolbox -framework Metal -framework OpenGLES -framework IOSurface -framework QuartzCore -framework Security \
+  $MPV -framework AVFoundation -framework AVKit -framework MediaPlayer -framework WebKit -framework JavaScriptCore -framework AudioToolbox -framework CoreAudio -framework CoreVideo -framework CoreMedia -framework VideoToolbox -framework Metal -framework OpenGLES -framework IOSurface -framework QuartzCore -framework Security -framework LocalAuthentication \
   -lc++ -lz -lsqlite3 -lbz2 -lexpat -liconv -lresolv -lxml2 -Xlinker -rpath -Xlinker @executable_path/Frameworks -o "$APP/StreamLah"
 cp iosApp/Info.plist "$APP/"
+# What iOS itself says for the app (Face ID's question), in each language the app has: Info.plist's English phrase, from lang/<code>.json.
+python3 - "$APP" <<'PY'
+import json, plistlib, sys, os
+app = sys.argv[1]; info = plistlib.load(open(f"{app}/Info.plist", "rb"))
+keys = {k: info[k] for k in ("NSFaceIDUsageDescription",) if k in info}
+d = "shared/src/commonMain/composeResources/files/lang"
+for f in os.listdir(d):
+    code = f[:-5]; words = json.load(open(f"{d}/{f}"))
+    folder = {"zh": "zh-Hans"}.get(code, code)
+    os.makedirs(f"{app}/{folder}.lproj", exist_ok=True)
+    with open(f"{app}/{folder}.lproj/InfoPlist.strings", "w") as out:
+        for k, en in keys.items(): out.write('"%s" = %s;\n' % (k, json.dumps(words.get(en, en), ensure_ascii=False)))
+PY
 # The version, as AppVersion.kt says it: "0.9.0" for the store-style number, the whole of it for the build.
 V=$(sed -n 's/.*APP_VERSION = "\([^"]*\)".*/\1/p' shared/src/commonMain/kotlin/AppVersion.kt)
 /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString ${V%%-*}" -c "Set :CFBundleVersion $V" "$APP/Info.plist" 2>/dev/null || /usr/libexec/PlistBuddy -c "Add :CFBundleVersion string $V" "$APP/Info.plist"

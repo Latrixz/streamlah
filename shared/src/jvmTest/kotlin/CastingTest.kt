@@ -13,6 +13,56 @@ import kotlin.test.assertTrue
 class CastingTest {
     private val http = OkHttpClient()
 
+    /** AirPlay is given what Apple's player opens: HLS and MP4 (the chosen one first among them) before files of no known kind, never MKV, torrents or protected ones. */
+    @Test fun airplayTakesWhatApplesPlayerOpens() {
+        fun s(name: String, url: String, q: Int = 1080, type: String = "VIDEO", drm: Boolean = false) = Stream(name, url, q, type, emptyMap(), drm)
+        val mkv = s("[TB+] Knaben 1080p 10bit", "https://r2.example/hub/The.Odyssey.2026.1080p.mkv?X-Amz=1")
+        val named = s("Duck Streams 1080p MKV", "https://debrid.example/play/abc")
+        val bare = s("Pixeldrain", "https://pixeldrain.dev/api/file/mMGKt7Lu?download", 720)
+        val hls720 = s("HLS 720", "https://cdn.example/hls/index.m3u8?t=1", 720, "M3U8")
+        val hls1080 = s("HLS 1080", "https://cdn.example/hls/master.m3u8", 1080)
+        val mp4 = s("MP4 480", "https://cdn.example/v.mp4", 480)
+        val torrent = s("Torrent", "magnet:?xt=urn:btih:abc", 2160, TORRENT)
+        val locked = s("ClearKey", "https://cdn.example/live.m3u8", 1080, drm = true)
+        // The chosen one is an MKV: it is left out, and the others that surely play come first, nearest its quality.
+        assertEquals(listOf(hls1080, hls720, mp4, bare), airplayOrder(mkv, listOf(mkv, named, bare, hls720, hls1080, mp4, torrent, locked)))
+        // One of no known kind, chosen (a debrid's address, most often an MKV): after those that surely play.
+        assertEquals(listOf(hls720, hls1080, bare), airplayOrder(bare, listOf(hls1080, hls720, bare)))
+        // One that surely plays, chosen: itself first.
+        assertEquals(listOf(hls720, mp4, hls1080), airplayOrder(hls720, listOf(hls1080, mp4, hls720)))
+        // Nothing it can take: none, so the video stays here.
+        assertEquals(emptyList(), airplayOrder(mkv, listOf(named, torrent, locked)))
+        assertEquals(3, airplayOrder(hls1080, listOf(s("a", "https://x/1.mp4"), s("b", "https://x/2.mp4"), s("c", "https://x/3.mp4")), most = 3).size)
+    }
+
+    /** Subtitles AirPlay shows: named in the stream's list, a list of pieces put in a master of its own, each subtitle a list lined up with the video. */
+    @Test fun subtitlesAddedToHls() {
+        val subs = listOf(HlsSubs.Track("English", "eng", "http://p/s/1.m3u8"), HlsSubs.Track("Bahasa \"Melayu\"", "Malay", "http://p/s/2.m3u8"))
+        val pieces = "#EXTM3U\n#EXT-X-TARGETDURATION:6\n#EXTINF:6.0,\nseg0.ts\n#EXTINF:4.5,\nseg1.ts\n#EXT-X-ENDLIST\n"
+        val wrapped = HlsSubs.add(pieces, subs, "http://p/v/plain.m3u8")
+        assertTrue(wrapped.contains("#EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID=\"sl\",NAME=\"English\",LANGUAGE=\"en\",DEFAULT=NO,AUTOSELECT=NO,URI=\"http://p/s/1.m3u8\""), wrapped)
+        assertTrue(wrapped.contains("NAME=\"Bahasa 'Melayu'\",LANGUAGE=\"ms\""), wrapped)
+        assertTrue(wrapped.trimEnd().endsWith("#EXT-X-STREAM-INF:BANDWIDTH=2000000,SUBTITLES=\"sl\"\nhttp://p/v/plain.m3u8"), wrapped)
+        assertEquals(10.5, HlsSubs.seconds(pieces)); assertEquals("seg0.ts", HlsSubs.firstPiece(pieces))
+        // A master: each stream names the group; one with subtitles of its own is left as it is.
+        val master = "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=800000,RESOLUTION=1280x720\n720.m3u8\n#EXT-X-STREAM-INF:BANDWIDTH=300000\n360.m3u8\n"
+        val m = HlsSubs.add(master, subs, "unused")
+        assertEquals(2, Regex("SUBTITLES=\"sl\"").findAll(m).count()); assertEquals(2, Regex("TYPE=SUBTITLES").findAll(m).count())
+        assertTrue(m.indexOf("TYPE=SUBTITLES") < m.indexOf("#EXT-X-STREAM-INF"))
+        val own = "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1,SUBTITLES=\"x\"\na.m3u8\n"
+        assertEquals(own, HlsSubs.add(own, subs, "unused"))
+        assertEquals(pieces, HlsSubs.add(pieces, emptyList(), "unused"))
+        // A subtitle's list, and its file lined up with pieces that begin at 1.4 s.
+        // Cut as the video is, each piece the cues of its time.
+        assertEquals(listOf(6.0, 4.5), HlsSubs.durations(pieces))
+        assertTrue(HlsSubs.list("http://p/t/1", listOf(6.0, 4.5)).contains("#EXT-X-TARGETDURATION:6\n#EXT-X-MEDIA-SEQUENCE:0\n#EXT-X-PLAYLIST-TYPE:VOD\n#EXTINF:6.0,\nhttp://p/t/1/0.vtt\n#EXTINF:4.5,\nhttp://p/t/1/1.vtt\n#EXT-X-ENDLIST"))
+        val vtt = "WEBVTT\r\n\r\n1\r\n00:00:01.000 --> 00:00:02.000\r\nHi\r\n\r\n00:07.000 --> 00:00:08.500 align:start\r\nThere\r\n\r\n"
+        assertEquals("WEBVTT\nX-TIMESTAMP-MAP=MPEGTS:126000,LOCAL:00:00:00.000\n\n1\n00:00:01.000 --> 00:00:02.000\nHi\n", HlsSubs.piece(vtt, 0.0, 6.0, 126000))
+        assertEquals("WEBVTT\n\n00:07.000 --> 00:00:08.500 align:start\nThere\n", HlsSubs.piece(vtt, 6.0, 10.5, null))
+        assertEquals("WEBVTT\nX-TIMESTAMP-MAP=MPEGTS:126000,LOCAL:00:00:00.000\n\n00:00:01.000 --> 00:00:02.000\nHi", HlsSubs.lined("WEBVTT\r\n\r\n00:00:01.000 --> 00:00:02.000\r\nHi", 126000))
+        assertEquals("WEBVTT\n\nx", HlsSubs.lined("WEBVTT\n\nx", null))
+    }
+
     @Test fun messagesGoAndComeBack() {
         val m = CastV2.Message("sender-0", "receiver-0", CastV2.receiverNs, """{"type":"LAUNCH","appId":"CC1AD845","requestId":1}""" + "é".repeat(100))
         val back = CastV2.decode(CastV2.encode(m))

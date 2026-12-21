@@ -79,7 +79,10 @@ dependencies {
     androidTestImplementation("junit:junit:4.13.2")
 }
 /** Groups whose classes the runtime DEX carries; Kotlin itself and AndroidX stay the app's. */
-val ownGroups = setOf("org.jetbrains.kotlinx", "io.ktor", "com.google.code.gson", "com.fleeksoft.ksoup", "com.fleeksoft.io", "com.fleeksoft.charset", "co.touchlab", "com.squareup.okhttp3", "com.squareup.okio", "com.squareup.zstd", "org.jsoup", "io.reactivex", "uy.kohesive.injekt", "org.brotli", "org.nanohttpd")
+val ownGroups = setOf("org.jetbrains.kotlinx", "io.ktor", "com.google.code.gson", "com.fleeksoft.ksoup", "com.fleeksoft.io", "com.fleeksoft.charset", "co.touchlab", "com.squareup.okhttp3", "com.squareup.okio", "com.squareup.zstd", "org.jsoup", "io.reactivex", "uy.kohesive.injekt", "org.brotli", "org.nanohttpd",
+    // Ktor's own log asks for SLF4J's LoggerFactory (no provider: it logs nothing); the app has none, and without it Ktor's
+    // first request threw on a thread of its own and closed the app as it started (Discord, Du5ht).
+    "org.slf4j")
 val mangaDex = files(provider {
     configurations.getByName("releaseRuntimeClasspath").incoming.artifactView {
         attributes { attribute(Attribute.of("artifactType", String::class.java), "android-classes-jar") }

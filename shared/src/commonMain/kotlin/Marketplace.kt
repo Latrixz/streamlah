@@ -25,8 +25,7 @@ object Directory {
      * installed stays as it is.
      */
     private val leftOut = mapOf("kraptor123/cs-gizlikeyif/" to setOf(
-        "AdultDeepFakes", "ThotDeep", "Coomer", "SimpCity", "DirtyShip", "EroThots", "HotLeak", "RouVideo", "İnfluencerChicks",
-        "TurkifsaBlog", "TurkIfsalar", "Turkifsahub", "TurkPorno",
+        "none"
     ))
     /** A directory as the person gave it: its code where it is a short link, else its site; null for none. */
     fun shown(address: String): String? = when {
@@ -77,6 +76,7 @@ object Directory {
             if ((whole["addons"] as? JsonArray)?.any { (it as? JsonObject)?.get("transportUrl") != null } == true) return listOf(DirList("stremio", url))
             if (nuvioLists(text).isNotEmpty()) return listOf(DirList("nuvio", url))
             if (AidokuParts.isList(whole)) return listOf(DirList("aidoku", url))
+            if (SoraParts.isRegistry(whole) || SoraParts.isModule(whole)) return listOf(DirList("sora", url))
             return null
         }
         val items = (whole as? JsonArray) ?: return null
@@ -84,6 +84,7 @@ object Directory {
         return when {
             objects.isNotEmpty() && objects.all { it["transportUrl"] != null } -> listOf(DirList("stremio", url))
             objects.isNotEmpty() && YorinParts.isList(objects) -> listOf(DirList("yorin", url))
+            objects.isNotEmpty() && SoraParts.isList(objects) -> listOf(DirList("sora", url))
             objects.isNotEmpty() && MangayomiParts.isList(objects) -> listOf(DirList("mangayomi", url))
             objects.isNotEmpty() && VegaParts.isList(objects) -> listOf(DirList("vega", url))
             objects.isNotEmpty() && NovelParts.isList(objects) -> listOf(DirList("lnreader", url))
@@ -103,6 +104,8 @@ object Directory {
         "mangayomi" in u.lowercase() -> "mangayomi"
         "harold0011/ext-index" in u.lowercase() || "yorin" in u.lowercase() -> "yorin"
         "vega-providers" in u.lowercase() -> "vega"
+        // Not "sora" alone: CloudStream's SoraStream is another thing.
+        "sora-modules" in u.lowercase() || u.substringBefore('?').endsWith("/modules.json") -> "sora"
         "aidoku" in u.lowercase() -> "aidoku"
         "nuvio" in u.lowercase() -> "nuvio"
         u.endsWith("manifest.json") || "addonscollection" in u || "/addon_catalog/" in u -> "stremio"
@@ -195,9 +198,9 @@ enum class Purpose(val word: String) {
 }
 
 /** Which app's extension it is: a name, shown small. */
-enum class Ecosystem(val tag: String) { CloudStream("CloudStream"), Stremio("Stremio"), Nuvio("Nuvio"), Aniyomi("Aniyomi"), Mihon("Mihon"), LNReader("LNReader"), Mangayomi("Mangayomi"), Vega("Vega"), Yorin("Yorin"), Aidoku("Aidoku"), Kotatsu("Kotatsu"), IReader("IReader") }
+enum class Ecosystem(val tag: String) { CloudStream("CloudStream"), Stremio("Stremio"), Nuvio("Nuvio"), Aniyomi("Aniyomi"), Mihon("Mihon"), LNReader("LNReader"), Mangayomi("Mangayomi"), Vega("Vega"), Yorin("Yorin"), Sora("Sora"), Aidoku("Aidoku"), Kotatsu("Kotatsu"), IReader("IReader") }
 /** A Mangayomi or Yorin extension's offer as the app's own kind of it is: read as manga (as Mihon's), as novels (as LNReader's), or played. */
-val Offer.likeOf get() = if (eco == Ecosystem.Aidoku || eco == Ecosystem.Kotatsu) Ecosystem.Mihon else if (eco == Ecosystem.IReader || eco == Ecosystem.Mihon && plugin?.hostNovel == true) Ecosystem.LNReader else if (eco != Ecosystem.Mangayomi && eco != Ecosystem.Yorin) eco else when (plugin?.tvTypes?.firstOrNull()) { MangaParts.KIND -> Ecosystem.Mihon; NovelParts.KIND -> Ecosystem.LNReader; else -> Ecosystem.CloudStream }
+val Offer.likeOf get() = if (eco == Ecosystem.Aidoku || eco == Ecosystem.Kotatsu) Ecosystem.Mihon else if (eco == Ecosystem.IReader || eco == Ecosystem.Mihon && plugin?.hostNovel == true) Ecosystem.LNReader else if (eco != Ecosystem.Mangayomi && eco != Ecosystem.Yorin && eco != Ecosystem.Sora) eco else when (plugin?.tvTypes?.firstOrNull()) { MangaParts.KIND -> Ecosystem.Mihon; NovelParts.KIND -> Ecosystem.LNReader; else -> Ecosystem.CloudStream }
 
 /** One extension that may be installed, from whichever list. */
 @Immutable data class Offer(
@@ -277,7 +280,7 @@ private fun listed(found: List<ListRead>, reads: Boolean): List<Offer> {
             if (r.manga && !reads) continue
             // Aniyomi's lists are of the manga host too ([Repo.manga]), told apart by [Repo.anime].
             if (r.aidoku && !reads) continue
-            val eco = if (r.kotatsu) Ecosystem.Kotatsu else if (r.ireader) Ecosystem.IReader else if (r.aidoku) Ecosystem.Aidoku else if (r.yorin) Ecosystem.Yorin else if (r.vega) Ecosystem.Vega else if (r.myo) Ecosystem.Mangayomi else if (r.anime) Ecosystem.Aniyomi else if (r.manga) Ecosystem.Mihon else if (r.novel) Ecosystem.LNReader else Ecosystem.CloudStream
+            val eco = if (r.kotatsu) Ecosystem.Kotatsu else if (r.ireader) Ecosystem.IReader else if (r.aidoku) Ecosystem.Aidoku else if (r.yorin) Ecosystem.Yorin else if (r.sora) Ecosystem.Sora else if (r.vega) Ecosystem.Vega else if (r.myo) Ecosystem.Mangayomi else if (r.anime) Ecosystem.Aniyomi else if (r.manga) Ecosystem.Mihon else if (r.novel) Ecosystem.LNReader else Ecosystem.CloudStream
             for (p in r.plugins) {
                 if (!Directory.offered(r.url, p)) continue
                 // A Mangayomi extension in Dart can't be run here: not offered.
@@ -286,10 +289,10 @@ private fun listed(found: List<ListRead>, reads: Boolean): List<Offer> {
                 out += Offer(
                     eco, r.url, r.name, p.internalName, p.name,
                     // Mihon's lists put the version's name where a description would be.
-                    if (r.manga || r.novel || r.myo || r.vega || r.yorin || r.aidoku) null else p.description?.let(::plainLabel)?.takeIf { it.length > 3 },
+                    if (r.manga || r.novel || r.myo || r.vega || r.yorin || r.sora || r.aidoku) null else p.description?.let(::plainLabel)?.takeIf { it.length > 3 },
                     p.iconUrl?.replace("%size%", "128"), languageCodeOf(p.language),
-                    if (r.manga || r.yorin || r.aidoku) p.description ?: p.version.toString() else if (r.novel || r.myo || r.vega) versionName(p.version) else p.version.toString(),
-                    if (eco == Ecosystem.CloudStream || eco == Ecosystem.Vega) p.status != 0 else null,
+                    if (r.manga || r.yorin || r.aidoku) p.description ?: p.version.toString() else if (r.novel || r.myo || r.vega || r.sora) versionName(p.version) else p.version.toString(),
+                    if (eco == Ecosystem.CloudStream || eco == Ecosystem.Vega || eco == Ecosystem.Sora) p.status != 0 else null,
                     purposesOf(types), types, p.forAdults, plugin = p,
                 )
             }
@@ -444,9 +447,13 @@ class Discovery(private val store: Store) {
     var offers by androidx.compose.runtime.mutableStateOf<List<Offer>>(emptyList()); private set
     var seen by androidx.compose.runtime.mutableStateOf<Map<String, Pair<String, Long>>>(emptyMap()); private set
     var loading by androidx.compose.runtime.mutableStateOf(false); private set
+    /** Its front alone is in (Start here and each row's best), while the whole is still being read. */
+    var partial by androidx.compose.runtime.mutableStateOf(false); private set
     /** Lists that didn't answer, the last time. */
     var unreached by androidx.compose.runtime.mutableStateOf(0); private set
-    private var at = 0L; private var read = false
+    private var at = 0L
+    /** What was kept has been asked for: before that, nothing shown isn't a list that didn't answer. */
+    var read by androidx.compose.runtime.mutableStateOf(false); private set
     /** The directory what is shown came from. */
     private var of: String? = null
     /** How many lists it came from. */
@@ -468,7 +475,17 @@ class Discovery(private val store: Store) {
         if (job?.isActive == true) return
         job = store.scope.launch {
             // Kept with no directory is what the app came with before it named no lists (beta.13 and before): never shown again.
-            if (!read) { read = true; kept()?.let { c -> if (c.address.isNotBlank() && c.address == key()) { take(c.found, c.seen, c.at); picks = c.picks; of = c.address } } }
+            // Its front first (a few KB): the whole is thousands of extensions, seconds to read on a phone, and comes after.
+            if (!read) { read = true; loading = true
+                try {
+                    if (offers.isEmpty()) kept(FRONT)?.let { c -> if (c.address.isNotBlank() && c.address == key()) { take(c.found, c.seen, c.at); picks = c.picks; partial = true } }
+                    val hadFront = partial
+                    kept(FILE)?.let { c -> if (c.address.isNotBlank() && c.address == key()) { take(c.found, c.seen, c.at); picks = c.picks; of = c.address
+                        // Kept by a version before the front was: made now, for the next time.
+                        if (!hadFront) keepFront(c.found, c.picks, c.at)
+                    } }
+                } finally { loading = false; partial = false }
+            }
             if (offers.isEmpty() || of != key() || platform.now() - at > 6 * 3_600_000L) fetch()
         }
     }
@@ -479,8 +496,16 @@ class Discovery(private val store: Store) {
     /** Another directory: what it has is all as old as anything, the first time. */
     fun reset() { seen = emptyMap(); found = emptyList(); offers = emptyList(); refresh() }
 
-    private suspend fun kept(): DiscoverCache? = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
-        platform.read(FILE)?.takeIf { it.isNotEmpty() }?.let { runCatching { json.decodeFromString<DiscoverCache>(it) }.getOrNull() }
+    private suspend fun kept(file: String): DiscoverCache? = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+        platform.read(file)?.takeIf { it.isNotEmpty() }?.let { runCatching { json.decodeFromString<DiscoverCache>(it) }.getOrNull() }
+    }
+    /** Discover's front as it is now, kept beside the whole: read first the next time. */
+    private suspend fun keepFront(f: List<ListRead>, chosen: List<Pick>, when_: Long) {
+        val all = offers; val seenNow = seen; val address = key()
+        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+            val front = frontOf(f, all, chosen); val shows = offersOf(front, platform.reads).map { it.key }.toSet()
+            platform.write(FRONT, json.encodeToString(DiscoverCache.serializer(), DiscoverCache(address, when_, front, seenNow.filterKeys { it in shows }, chosen)))
+        }
     }
     /** What the directory's lists gave, without the person's own. */
     private var listed: List<ListRead> = emptyList()
@@ -528,11 +553,12 @@ class Discovery(private val store: Store) {
             if (address.isBlank()) {
                 take(emptyList(), base, platform.now()); picks = emptyList(); unreached = 0; of = key()
                 // What was kept goes with it: the catalogue an older version came with, or a directory taken away.
-                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) { platform.write(FILE, "") }
+                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) { platform.write(FILE, ""); platform.write(FRONT, "") }
                 return@coroutineScope
             }
-            val text = try { platform.fetch(address) } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (_: Throwable) { null }
-            val lists = text?.let { Directory.read(address, it) } ?: run { store.notice = tr("The directory didn't answer. Its lists are as they were"); return@coroutineScope }
+            // A short link that can't be asked here (cutt.ly blocked by name) is read at its own address where it is the app's own (AIOlist).
+            val text = try { store.fetchOrOwn(address) } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (_: Throwable) { null }
+            val lists = text?.let { Directory.read(address, it) } ?: run { store.notice = store.shortsBlocked(listOf(address)) ?: tr("The directory didn't answer. Its lists are as they were"); return@coroutineScope }
             val chosen = Directory.picks(text)
             val room = kotlinx.coroutines.sync.Semaphore(6)
             suspend fun <T> one(block: suspend () -> T): T? = room.withPermit {
@@ -549,7 +575,7 @@ class Discovery(private val store: Store) {
                 "mihon", "aniyomi" -> if (platform.reads) { val p = n++; jobs += async { repo(p, l.url) } }
                 "aidoku" -> if (platform.runsAidoku && platform.reads) { val p = n++; jobs += async { repo(p, l.url) } }
                 "kotatsu", "ireader" -> if (platform.reads) { val p = n++; jobs += async { repo(p, l.url) } }
-                "lnreader", "mangayomi", "vega", "yorin" -> { val p = n++; jobs += async { repo(p, l.url) } }
+                "lnreader", "mangayomi", "vega", "yorin", "sora" -> { val p = n++; jobs += async { repo(p, l.url) } }
                 // A Nuvio list, or a page of them (its community's): each list read as one.
                 "nuvio" -> { val p = n; n += 1000; jobs += async {
                     suspend fun nuvio(place: Int, u: String, text: String?) =
@@ -580,6 +606,7 @@ class Discovery(private val store: Store) {
             take(f, base, now); picks = chosen; of = key()
             val keep = DiscoverCache(key(), now, f, seen, chosen)
             kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) { platform.write(FILE, json.encodeToString(DiscoverCache.serializer(), keep)) }
+            keepFront(f, chosen, now)
         } finally { loading = false }
     }
 
@@ -592,7 +619,7 @@ class Discovery(private val store: Store) {
         fun same(a: String?, b: String) = a?.trimEnd('/') == b.trimEnd('/')
         val repos = store.saved.repos
         val i = store.saved.installed.firstOrNull { i -> i.info.internalName == o.id && !same(i.repo, o.list) &&
-            repos.firstOrNull { same(i.repo, it.url) }?.let { r -> (if (r.kotatsu) Ecosystem.Kotatsu else if (r.ireader) Ecosystem.IReader else if (r.aidoku) Ecosystem.Aidoku else if (r.yorin) Ecosystem.Yorin else if (r.vega) Ecosystem.Vega else if (r.myo) Ecosystem.Mangayomi else if (r.anime) Ecosystem.Aniyomi else if (r.manga) Ecosystem.Mihon else if (r.novel) Ecosystem.LNReader else if (r.sky) null else Ecosystem.CloudStream) == o.eco } == true } ?: return null
+            repos.firstOrNull { same(i.repo, it.url) }?.let { r -> (if (r.kotatsu) Ecosystem.Kotatsu else if (r.ireader) Ecosystem.IReader else if (r.aidoku) Ecosystem.Aidoku else if (r.yorin) Ecosystem.Yorin else if (r.sora) Ecosystem.Sora else if (r.vega) Ecosystem.Vega else if (r.myo) Ecosystem.Mangayomi else if (r.anime) Ecosystem.Aniyomi else if (r.manga) Ecosystem.Mihon else if (r.novel) Ecosystem.LNReader else if (r.sky) null else Ecosystem.CloudStream) == o.eco } == true } ?: return null
         return repos.first { same(i.repo, it.url) }.name
     }
     /** Installed already: from this list, or the add-on at this address. */
@@ -654,7 +681,33 @@ class Discovery(private val store: Store) {
         store.installed(repo, info)?.let { store.removeExtension(it).join() }
     }
 
-    companion object { const val FILE = "discover.json" }
+    companion object {
+        const val FILE = "discover.json"
+        /** Discover's front alone, read before [FILE]. */
+        const val FRONT = "discover-front.json"
+    }
+}
+
+/**
+ * The lists cut to what Discover's front shows (Start here, and each row's best, of the app's language and English, NSFW
+ * or not), with the other servers of each: a few hundred of thousands, read first so that Discover opens at once.
+ */
+fun frontOf(found: List<ListRead>, offers: List<Offer>, picks: List<Pick>, mine: Set<String> = setOf(appLanguage(), "en"), each: Int = 12): List<ListRead> {
+    val keep = HashSet<String>()
+    fun mark(o: Offer) { keep += o.list.trimEnd('/') + "|" + o.id; for (c in o.copies) keep += c.list.trimEnd('/') + "|" + c.id }
+    picked(picks, offers).forEach { mark(it.first) }
+    for (nsfw in listOf(false, true)) {
+        val shown = offers.filter { it.nsfw == nsfw && (it.language == null || it.language in mine) }
+        for (p in Purpose.entries) if (p != Purpose.All)
+            shown.filter { p in it.purposes }.sortedByDescending { (if (it.working == true) 4 else 0) + (if (it.icon != null) 2 else 0) - (if (it.setup) 6 else 0) }.take(each).forEach(::mark)
+    }
+    fun has(list: String, id: String) = list.trimEnd('/') + "|" + id in keep
+    return found.mapNotNull { l ->
+        val r = l.repo?.let { r -> r.copy(plugins = r.plugins.filter { has(r.url, it.internalName) }) }?.takeIf { it.plugins.isNotEmpty() }
+        val a = l.addons.filter { has(l.url, it.addon.base) }
+        val n = l.nuvio?.let { n -> n.copy(scrapers = n.scrapers.filter { has(n.url, it.id) }) }?.takeIf { it.scrapers.isNotEmpty() }
+        if (r == null && a.isEmpty() && n == null) null else l.copy(repo = r, addons = a, nuvio = n)
+    }
 }
 
 /** One of the few a directory puts first for a newcomer ("Start here"), with why in a few words. */

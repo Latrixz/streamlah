@@ -138,6 +138,8 @@ fun PlayerPanel(
     var pulled by remember { mutableFloatStateOf(0f) }
     var tallPx by remember { mutableIntStateOf(0) }
     val drawer = rememberCoroutineScope()
+    // A stream held (or clicked with the right button): its link or name copied, as in the list before playing (issue 31).
+    val heldNav = LocalNav.current
     fun settle(v: Float) {
         if (pulled <= 0f) return
         val shut = v > 900f || pulled > tallPx / 3f
@@ -242,7 +244,8 @@ fun PlayerPanel(
                             }
                         }
                         if (open == g.name) lines(g.rows, { "r$it" }) { i ->
-                            StreamPick(links[i], i == pick, if (i == pick) null else if (i in slow) tr("Slow to start") else if (i in failed) tr("Didn't play") else null, i in failed && i !in slow) { act.onStream(i) }
+                            StreamPick(links[i], i == pick, if (i == pick) null else if (i in slow) tr("Slow to start") else if (i in failed) tr("Didn't play") else null, i in failed && i !in slow,
+                                onHold = heldNav?.let { n -> { n.sheet = Sheet(links[i].name, null, heldStream(store, drawer, s.title, s.episodes[s.index], links[i], streams?.subtitles.orEmpty(), elsewhere = false).actions) } }) { act.onStream(i) }
                         }
                     }
                     // Torrents it gave that can't play here: said, so that they aren't thought missing.
@@ -267,7 +270,9 @@ fun PlayerPanel(
                         val all = (startSpeeds + player.speed).distinct().sorted(); val at = all.indexOf(player.speed)
                         Dial(tr("Speed"), if (player.speed == 1f) tr("Normal") else speedLabel(player.speed), lead = tile(Icons.speed, Hue.blue),
                             less = { if (at > 0) store.chooseSpeed(player, all[at - 1]) }, at = at.toFloat() / all.lastIndex,
-                            slide = { f -> all[kotlin.math.round(f * all.lastIndex).toInt().coerceIn(0, all.lastIndex)].let { v -> if (v != player.speed) store.chooseSpeed(player, v) } }) { if (at < all.lastIndex) store.chooseSpeed(player, all[at + 1]) }
+                            slide = { f -> all[kotlin.math.round(f * all.lastIndex).toInt().coerceIn(0, all.lastIndex)].let { v -> if (v != player.speed) store.chooseSpeed(player, v) } },
+                            // Back to normal in one tap (asked on Discord: the row of speeds before had 1x a tap away).
+                            reset = if (player.speed != 1f) { { store.chooseSpeed(player, 1f) } } else null, resetName = tr("Normal")) { if (at < all.lastIndex) store.chooseSpeed(player, all[at + 1]) }
                     }
                     line { Few(tr("Picture"), Fit.entries, prefs.fit, { it.label }, lead = tile(Icons.fit, Hue.slate)) { f -> store.setPrefs { it.copy(fit = f) } } }
                     // Larger by steps, about the middle; two fingers or the wheel with Ctrl choose any size and move it about.
@@ -572,7 +577,7 @@ private fun AllTongues(onBack: () -> Unit, onPick: (String) -> Unit) {
 /** How subtitles look, as Settings has it, with a few choices side by side where they fit and the colours as colours. */
 private fun LazyListScope.look(p: Prefs, store: Store) {
     fun set(f: (Prefs) -> Prefs) { store.setPrefs(f) }
-    line("look size") { NumberDial(tr("Size"), p.size, 60..220, 10) { v -> set { it.copy(size = v) } } }
+    line("look size") { NumberDial(tr("Size"), p.size, 30..220, 10) { v -> set { it.copy(size = v) } } }
     line("look raise") { NumberDial(tr("Height"), p.raise, 0..40, 2) { v -> set { it.copy(raise = v) } } }
     line("look tint") { ColourLine(tr("Colour"), p.textColour) { v -> set { it.withText(v) } } }
     line("look solid") { NumberDial(tr("Opacity"), p.textSolid, 20..100, 10) { v -> set { it.copy(textSolid = v) } } }
@@ -984,14 +989,14 @@ private fun QualityTag(text: String, lit: Boolean) = Box(Modifier.border(1.5.dp,
  * or was slow to.
  */
 @Composable
-private fun StreamPick(s: Stream, on: Boolean, status: String?, /** It didn't play: [status] in red. */ down: Boolean, onClick: () -> Unit) {
+private fun StreamPick(s: Stream, on: Boolean, status: String?, /** It didn't play: [status] in red. */ down: Boolean, onHold: (() -> Unit)? = null, onClick: () -> Unit) {
     val type = LocalType.current
     val whole = LocalStore.current.prefs.wholeStreamNames
     val f = remember(s.name, s.quality) { streamFace(s.name).let { if (it.height <= 0 && s.quality > 0) it.copy(height = s.quality) else it } }
     val facts = remember(f) { factsOf(f) }
     // Its quality is at its end, as before: not again among the badges.
     val badges = remember(f) { badgesOf(f).filter { it.kind != BadgeKind.Quality } }
-    Row(Modifier.fillMaxWidth().pressable(14.dp, onClick = onClick).background(if (on) Ink.line else Ink.raised, RoundedCornerShape(14.dp)).padding(start = 20.dp, end = 14.dp, top = 12.dp, bottom = 12.dp), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
+    Row(Modifier.fillMaxWidth().pressable(14.dp, onLong = onHold, onClick = onClick).background(if (on) Ink.line else Ink.raised, RoundedCornerShape(14.dp)).padding(start = 20.dp, end = 14.dp, top = 12.dp, bottom = 12.dp), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
         Column(Modifier.weight(1f), Arrangement.spacedBy(3.dp)) {
             if (whole && f.given.isNotEmpty()) Txt(f.given, settingName(type).copy(fontSize = 14.sp, lineHeight = 19.sp), maxLines = 12)
             else {
@@ -1130,18 +1135,22 @@ internal fun settingNote(type: Type) = type.small.copy(fontWeight = FontWeight.N
 
 /** One line for a thing with steps: left and right change it on a remote, its arrows on a touch screen. */
 @Composable
-fun Dial(name: String, value: String, note: String? = null, modifier: Modifier = Modifier, /** A picture before its name ([HueTile]). */ lead: (@Composable () -> Unit)? = null, less: () -> Unit, /** Where it is between its ends (0 to 1), drawn as a track under it that a finger or mouse drags; null: none. */ at: Float? = null, /** Set from the track: where it was dragged or tapped, 0 to 1. */ slide: ((Float) -> Unit)? = null, more: () -> Unit) {
+fun Dial(name: String, value: String, note: String? = null, modifier: Modifier = Modifier, /** A picture before its name ([HueTile]). */ lead: (@Composable () -> Unit)? = null, less: () -> Unit, /** Where it is between its ends (0 to 1), drawn as a track under it that a finger or mouse drags; null: none. */ at: Float? = null, /** Set from the track: where it was dragged or tapped, 0 to 1. */ slide: ((Float) -> Unit)? = null,
+    /** Back to where it began ([resetName], as a speed's Normal), a tap away while it is elsewhere; OK on a remote does it too. Null: it is there. */ reset: (() -> Unit)? = null, resetName: String = "", more: () -> Unit) {
     val type = LocalType.current
-    val back by rememberUpdatedState(less); val on by rememberUpdatedState(more)
+    val back by rememberUpdatedState(less); val on by rememberUpdatedState(more); val home by rememberUpdatedState(reset)
     val rtl = androidx.compose.ui.platform.LocalLayoutDirection.current == androidx.compose.ui.unit.LayoutDirection.Rtl
     Column(
         (if (LocalEnd.current != null) modifier.foundHere(name) else modifier).fillMaxWidth().onPreviewKeyEvent { e ->
             if (e.key != Key.DirectionLeft && e.key != Key.DirectionRight) false
             else { if (e.type == KeyEventType.KeyDown) { if ((e.key == Key.DirectionLeft) != (rtl)) back() else on() }; true }
-        }.pressable(14.dp, inside = LocalEnd.current?.ring) { on() }.background(Ink.raised, LocalEnd.current?.shape ?: RoundedCornerShape(14.dp)).padding(start = if (LocalEnd.current != null) 16.dp else 14.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+        }.pressable(14.dp, inside = LocalEnd.current?.ring) { home?.invoke() ?: on() }.background(Ink.raised, LocalEnd.current?.shape ?: RoundedCornerShape(14.dp)).padding(start = if (LocalEnd.current != null) 16.dp else 14.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
     ) { Row(verticalAlignment = Alignment.CenterVertically) {
         if (lead != null) { lead(); Spacer(Modifier.width(12.dp)) }
         Column(Modifier.weight(1f).padding(vertical = 10.dp)) { Txt(name, settingName(type)); if (note != null) Txt(note, settingNote(type), Modifier.padding(top = 3.dp), 2) }
+        if (reset != null) Box(Modifier.padding(end = 8.dp).height(34.dp).clip(RoundedCornerShape(10.dp)).background(Ink.pandan.copy(alpha = .18f)).pointerInput(Unit) { detectTapGestures { home?.invoke() } }.padding(horizontal = 10.dp), Alignment.Center) {
+            Txt(resetName, type.small.copy(color = Ink.pandan, fontWeight = FontWeight.Bold), maxLines = 1)
+        }
         // A stepper: less, the value, more, in one outlined piece.
         Row(Modifier.padding(end = 10.dp).border(1.dp, Ink.line, RoundedCornerShape(10.dp)).clip(RoundedCornerShape(10.dp)), verticalAlignment = Alignment.CenterVertically) {
             Box(Modifier.size(36.dp, 34.dp).pointerInput(Unit) { detectTapGestures { back() } }, Alignment.Center) { Txt("−", type.label.copy(fontSize = 17.sp)) }

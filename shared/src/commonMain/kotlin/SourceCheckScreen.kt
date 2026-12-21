@@ -23,14 +23,15 @@ import kotlinx.coroutines.launch
  * once; or several chosen, by hand or all of a standing at once (all those partly working), each still showing how it stands.
  */
 @Composable
-fun SourceCheckScreen(nav: Nav) {
+fun SourceCheckScreen(nav: Nav, vega: Boolean = false) {
     val store = LocalStore.current; val type = LocalType.current; val wide = LocalWide.current
     val edge = if (wide) 28.dp else 20.dp
     val scope = rememberCoroutineScope()
     val first = remember { FocusRequester() }
     if (store.platform.keys) LaunchedEffect(Unit) { first.take() }
     LaunchedEffect(Unit) { store.readChecks() }
-    val sources = store.checkable
+    // The tab's own: CloudStream's sources, or Vega's providers.
+    val sources = store.checkable.filter { it.vega == vega }
     val checks = store.checks
     val twins = store.twins
     val running = sources.any { checks[it.id]?.running == true }
@@ -50,7 +51,7 @@ fun SourceCheckScreen(nav: Nav) {
                 }
                 Button(tr("Cancel"), look = Look.Quiet) { choosing = false; chosen.clear() }
             } else {
-                if (running) Busy() else Button(tr("Check all"), null, Look.Primary, Modifier.focusRequester(first)) { scope.launch { store.checkAll() } }
+                if (running) Busy() else Button(tr("Check all"), null, Look.Primary, Modifier.focusRequester(first)) { scope.launch { store.checkAll(sources) } }
                 if (sources.size > 1) Button(tr("Choose several"), look = Look.Quiet) { choosing = true }
             }
         }

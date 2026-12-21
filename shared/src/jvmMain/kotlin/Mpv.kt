@@ -63,7 +63,11 @@ internal class JvmMpv private constructor(private val lib: LibMpv, private val h
          * a film's 5.1 whole, and earbuds then heard only its sides, the voices of its centre lost (very quiet, even at the laptop's most).
          */
         private val twoChannels = System.getProperty("os.name").startsWith("Windows")
-        fun make(): MpvCore? = LibMpv.it?.let { l -> l.mpv_create()?.let { h -> JvmMpv(l, h).also { if (twoChannels) it.option("audio-channels", "stereo") } } }
+        /**
+         * Windows' mpv (0.42, every decoder) turns each picture into the colours drawn with zimg where it may, which on the
+         * processor made a third of the pictures (8 a second of a 24's); FFmpeg's swscale, as before, makes them all.
+         */
+        fun make(): MpvCore? = LibMpv.it?.let { l -> l.mpv_create()?.let { h -> JvmMpv(l, h).also { if (twoChannels) { it.option("audio-channels", "stereo"); it.option("sws-allow-zimg", "no") } } } }
     }
     /**
      * Each call into mpv holds this to read, its end to write: a command still on its way from another thread (a seek, a
@@ -182,13 +186,12 @@ internal class JvmMpv private constructor(private val lib: LibMpv, private val h
     // Several in turn: one that is on the screen, or on its way there, isn't written into. A picture is mpv's buffer itself,
     // not a copy: those of the last two sizes are kept as the size changes, as the picture on the screen may still be one of them.
     private val ring = arrayOfNulls<Pointer>(4); private var turn = 0; private var bw = 0; private var bh = 0
-    private var before = emptyList<Pointer?>(); private var longBefore = emptyList<Pointer?>()
     private val size = Memory(8); private val stride = Memory(8); private val format = Memory(8).apply { setString(0, "bgr0") }; private val block = Memory(4).apply { setInt(0, 0) }
     override fun picture(w: Int, h: Int): org.jetbrains.skia.Image? = live(null) {
         if (wantChip != onChip && render != null) moveTo(wantChip)
         val c = render ?: return@live null
         val line = (w * 4 + 63) / 64 * 64
-        if (bw != w || bh != h) { longBefore = before; before = ring.toList(); ring.fill(null); bw = w; bh = h }
+        if (bw != w || bh != h) { PictureMemory.retire(ring.toList()); ring.fill(null); bw = w; bh = h }
         turn = (turn + 1) % ring.size
         val buffer = ring[turn] ?: Memory(line.toLong() * h + 64).align(64).also { ring[turn] = it }
         size.setInt(0, w); size.setInt(4, h); stride.setLong(0, line.toLong())
@@ -203,7 +206,7 @@ internal class JvmMpv private constructor(private val lib: LibMpv, private val h
             if (lib.mpv_render_context_render(c, p.at) < 0) return@live null
         }
         val info = org.jetbrains.skia.ImageInfo(w, h, org.jetbrains.skia.ColorType.BGRA_8888, org.jetbrains.skia.ColorAlphaType.OPAQUE)
-        org.jetbrains.skia.Pixmap.make(info, Pointer.nativeValue(buffer), line).let { m -> org.jetbrains.skia.Image.makeFromPixmap(m).also { m.close() } }
+        org.jetbrains.skia.Pixmap.make(info, Pointer.nativeValue(buffer), line).let { m -> org.jetbrains.skia.Image.makeFromPixmap(m).also { m.close(); PictureMemory.lend(it, buffer) } }
     }
     // mpv_opengl_fbo (framebuffer, width, height, its format: mpv's choice). Not flipped: mpv's top row lands in the texture's first,
     // which OpenGL reads back first.
@@ -232,12 +235,49 @@ internal class JvmMpv private constructor(private val lib: LibMpv, private val h
             drop(); letGoOfChip()
             ended = true
             lib.mpv_terminate_destroy(h)
+            PictureMemory.retire(ring.toList()); ring.fill(null)
         } finally { l.unlock() }
     }
+}
+
+/**
+ * The memory a player's pictures are in, kept from being freed while a picture made from it may still be drawn. A picture is
+ * mpv's buffer itself, not a copy (Skia's image of it doesn't own it), and a buffer is JNA's, freed once nothing holds it. Only
+ * the last two sizes' were held as the size changed: a window made larger or smaller (the small window's, full screen), with the
+ * window's thread behind, let a buffer go while the picture on the screen, or Skia's recording of it, was still of it, and on
+ * Windows the app was ended in ntdll (c0000005) with no report of Java's, as a user's log had it after streams failed over one
+ * after another. Now a buffer lives as long as a picture of it (held by the picture, weakly) and a few seconds after it is put
+ * aside, a player ended too.
+ */
+internal object PictureMemory {
+    private const val KEEP_MS = 4000L
+    private val lent = java.util.Collections.synchronizedMap(java.util.WeakHashMap<org.jetbrains.skia.Image, Pointer>())
+    private val aside = ArrayDeque<Pair<Long, List<Pointer?>>>()
+    @Volatile private var sweeping = false
+    fun lend(image: org.jetbrains.skia.Image, buffer: Pointer) { lent[image] = buffer }
+    fun retire(buffers: List<Pointer?>) {
+        if (buffers.all { it == null }) return
+        synchronized(aside) { aside.addLast(System.currentTimeMillis() to buffers) }
+        sweep()
+    }
+    /** Buffers put aside more than [KEEP_MS] ago are let go; looked at again until none are left. */
+    private fun sweep() {
+        synchronized(aside) { val now = System.currentTimeMillis(); while (aside.isNotEmpty() && now - aside.first().first > KEEP_MS) aside.removeFirst(); if (aside.isEmpty() || sweeping) return; sweeping = true }
+        inThread("picture-memory") {
+            while (true) {
+                Thread.sleep(KEEP_MS / 2)
+                synchronized(aside) { val now = System.currentTimeMillis(); while (aside.isNotEmpty() && now - aside.first().first > KEEP_MS) aside.removeFirst(); if (aside.isEmpty()) { sweeping = false; return@inThread } }
+            }
+        }
+    }
+    internal val asideCount get() = synchronized(aside) { aside.size }
+    internal fun lentFor(image: org.jetbrains.skia.Image): Pointer? = lent[image]
 }
 internal class JvmHost(http: OkHttpClient, private val cache: File) : MpvHost {
     private val client = http.newBuilder().callTimeout(20, java.util.concurrent.TimeUnit.SECONDS).build()
     override val agent get() = AGENT
+    /** Five minutes of what was played at a megabyte a second: a computer has the memory. */
+    override val behind get() = 300
     override val log: String? get() = System.getenv("MPVLOG")
     override val surroundChoice get() = true
     // How an ASS file's lines are styled may be tried another way (MpvTest's ASSMODE): computers only, as the iPhone has no System.

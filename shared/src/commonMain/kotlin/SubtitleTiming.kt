@@ -312,6 +312,8 @@ class SpeechTiming(private val player: Player, private val scope: kotlinx.corout
     private var timedAt = -1L
     private var aheadDone = false
     private var job: kotlinx.coroutines.Job? = null
+    /** The one under way was asked for (Time by speech pressed), so says how it went; else it was by itself, and quiet but for a move. */
+    private var asked = false
 
     /** Another stream opened: what was heard of the last is let go. */
     fun opened() { job?.cancel(); heard.clear(); tap.reset(); lines = null; shown = null; timedAt = -1; aheadDone = false; state = TimingState.Idle }
@@ -347,15 +349,19 @@ class SpeechTiming(private val player: Player, private val scope: kotlinx.corout
     }
 
     /** Time by speech, now. */
-    fun now() { if (job?.isActive != true) go(false) }
+    fun now() {
+        // One begun by itself is already reading ahead: pressed, it says how it goes rather than nothing happening.
+        if (job?.isActive == true) { if (!asked) { asked = true; state = TimingState.Working } } else go(false)
+    }
     /** Back to the delay before. */
     fun undo() { (state as? TimingState.Moved)?.let { apply(it.beforeMs) }; byHand = true; state = TimingState.Idle }
 
     private fun go(byItself: Boolean) {
+        asked = !byItself
         job = scope.launch {
-            if (!byItself) state = TimingState.Working
+            if (asked) state = TimingState.Working
             val said = lines ?: shown?.let { player.subtitleFile() }?.let(::saidIn)?.takeIf { it.isNotEmpty() }?.also { lines = it }
-            if (said == null) { if (!byItself) state = TimingState.Failed(tr("Only subtitles that come as a file can be timed")); return@launch }
+            if (said == null) { if (asked) state = TimingState.Failed(tr("Only subtitles that come as a file can be timed")); return@launch }
             val at = player.positionMs
             val end = player.durationMs.takeIf { it > 0 } ?: Long.MAX_VALUE
             val from = maxOf(0, at - 480_000)
@@ -364,20 +370,23 @@ class SpeechTiming(private val player: Player, private val scope: kotlinx.corout
             val ear = Ear(heard)
             var to = at
             var read = true
+            val began = kotlin.time.TimeSource.Monotonic.markNow()
             while (found == null && to < minOf(at + 480_000, end)) {
                 val next = minOf(to + 120_000, end)
                 val gap = heard.gapFrom(to, next)
                 if (gap < next) {
-                    read = player.hearAhead(gap, next, ear)
+                    // A stream that stalls, or comes too slowly to be of use, is given up rather than listened to for ever.
+                    val left = aheadMs - began.elapsedNow().inWholeMilliseconds
+                    read = left > 0 && (kotlinx.coroutines.withTimeoutOrNull(minOf(pieceMs, left)) { player.hearAhead(gap, next, ear) } ?: false)
                     if (!read) break
                 }
                 to = next
                 found = timed(said, maxOf(from, to - 600_000), to)
             }
             when {
-                found == null -> if (!byItself) state = TimingState.Failed(if (!read && !tapping) tr("Couldn't read this stream's sound") else tr("No clear match with the speech here. Try where people talk"))
-                kotlin.math.abs(found.delayMs - delay()) < 100 -> { timedAt = at; if (!byItself) state = TimingState.Right }
-                else -> { timedAt = at; set(found.delayMs, byItself) }
+                found == null -> if (asked) state = TimingState.Failed(if (!read && !tapping) tr("Couldn't read this stream's sound") else tr("No clear match with the speech here. Try where people talk"))
+                kotlin.math.abs(found.delayMs - delay()) < 100 -> { timedAt = at; if (asked) state = TimingState.Right }
+                else -> { timedAt = at; set(found.delayMs, !asked) }
             }
         }
     }
@@ -387,4 +396,7 @@ class SpeechTiming(private val player: Player, private val scope: kotlinx.corout
         apply(ms)
         state = TimingState.Moved(ms, before, byItself)
     }
+    /** The most two minutes of sound read ahead may take to come, and the most all reading ahead may take. */
+    internal var pieceMs = 60_000L
+    internal var aheadMs = 150_000L
 }

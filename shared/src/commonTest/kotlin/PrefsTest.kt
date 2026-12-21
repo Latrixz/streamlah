@@ -20,6 +20,42 @@ class PrefsTest {
         assertEquals(0, back.boxSolid); assertEquals(100, back.size); assertEquals(Tint.White, back.text); assertEquals("Korean", back.subtitleLang); assertEquals(720, back.quality)
         assertEquals(back, json.decodeFromString(Prefs.serializer(), Json.encodeToString(Prefs.serializer(), back)))
     }
+    // "Tags on posters" moved into Prefs.posters (Prefs had no room for "Scores on posters"): one turned off before stays off; a whole Saved's prefs too.
+    @Test fun posterTagsMoved() {
+        val json = Json { ignoreUnknownKeys = true }
+        val old = json.decodeFromString(Prefs.serializer(), """{"tags":false,"size":120}""")
+        assertFalse(old.tags); assertTrue(old.posters.scores); assertEquals(120, old.size)
+        assertTrue(json.decodeFromString(Prefs.serializer(), "{}").let { it.tags && it.posters.scores })
+        val now = old.copy(posters = old.posters.copy(scores = false))
+        val written = Json.encodeToString(Prefs.serializer(), now)
+        assertFalse("\"tags\"" in written.substringBefore("\"posters\"") && "\"tags\"" in written.substringAfter("}"))
+        assertEquals(now, json.decodeFromString(Prefs.serializer(), written))
+        assertFalse(json.decodeFromString(Saved.serializer(), """{"prefs":{"tags":false}}""").prefs.tags)
+    }
+    // Issue 32: "Turn the phone with the video" moved into Prefs.turning beside the way the player opens: one turned off before stays off, both old fields together.
+    @Test fun turningMoved() {
+        val json = Json { ignoreUnknownKeys = true }
+        val old = json.decodeFromString(Prefs.serializer(), """{"turn":false,"tags":false,"size":40}""")
+        assertFalse(old.turn); assertNull(old.turning.opens); assertFalse(old.tags); assertEquals(40, old.size)
+        assertTrue(json.decodeFromString(Prefs.serializer(), "{}").let { it.turn && it.turning.opens == null })
+        val now = old.copy(turning = old.turning.copy(opens = Way.Tall))
+        val written = Json.encodeToString(Prefs.serializer(), now)
+        assertFalse("\"turn\":" in written)
+        assertEquals(now, json.decodeFromString(Prefs.serializer(), written))
+        assertFalse(json.decodeFromString(Saved.serializer(), """{"prefs":{"turn":false}}""").prefs.turn)
+    }
+    // Completed's order moved into Prefs.orders (no room for the title page's Newest first): one chosen before stays chosen; a whole Saved's prefs too.
+    @Test fun doneSortMoved() {
+        val json = Json { ignoreUnknownKeys = true }
+        val old = json.decodeFromString(Prefs.serializer(), """{"doneSort":"Name","tags":false,"size":40}""")
+        assertEquals(DoneSort.Name, old.orders.done); assertEquals(emptySet(), old.orders.newestFirst); assertFalse(old.tags); assertEquals(40, old.size)
+        assertEquals(Orders(), json.decodeFromString(Prefs.serializer(), "{}").orders)
+        val now = old.copy(orders = old.orders.copy(newestFirst = setOf(Media.Manga, Media.Anime)))
+        val written = Json.encodeToString(Prefs.serializer(), now)
+        assertFalse("\"doneSort\"" in written)
+        assertEquals(now, json.decodeFromString(Prefs.serializer(), written))
+        assertEquals(DoneSort.Score, json.decodeFromString(Saved.serializer(), """{"prefs":{"doneSort":"Score"}}""").prefs.orders.done)
+    }
     // Issue 21: Live TV in its own player, or as videos are.
     @Test fun livePlayer() {
         val vlc = Prefs(player = "org.videolan.vlc")

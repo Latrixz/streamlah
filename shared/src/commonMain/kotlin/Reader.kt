@@ -287,7 +287,7 @@ fun ReaderScreen(r: Screen.Read, nav: Nav) {
         // The panel's own keys, while it is open.
         if (panel) return@onPreviewKeyEvent false
         // B, on a keyboard: a bookmark here, or taken away; from the bars too.
-        if (k.key == Key.B) { if (k.type == KeyEventType.KeyDown && count > 0 && store.space == null) markHere(store, nav, here()); return@onPreviewKeyEvent true }
+        if (k.key == Key.B) { if (k.type == KeyEventType.KeyDown && count > 0 && store.space == null) markHere(store, nav, here(), files[at]); return@onPreviewKeyEvent true }
         if (shown && (topIn || bottomIn)) {
             if (k.key != Key.Back && k.key != Key.Escape) return@onPreviewKeyEvent false
             if (k.type == KeyEventType.KeyDown) shown = false
@@ -357,7 +357,7 @@ fun ReaderScreen(r: Screen.Read, nav: Nav) {
                     if (r.chapters.size > 1) Icon(Icons.down, 18.dp, Color.White.copy(alpha = .7f))
                 } }
                 // A bookmark at this page (lit where there is one), or taken away.
-                if (count > 0 && store.space == null) PlayerKey(Icons.bookmark, if (keptHere) tr("Remove bookmark") else tr("Bookmark"), 40, if (keptHere) Ink.pandan else Color.White) { markHere(store, nav, here()) }
+                if (count > 0 && store.space == null) PlayerKey(Icons.bookmark, if (keptHere) tr("Remove bookmark") else tr("Bookmark"), 40, if (keptHere) Ink.pandan else Color.White) { markHere(store, nav, here(), files[at]) }
                 // Translated as read (lit while it is), where this device reads words off pictures.
                 if (store.platform.readsPictures) PlayerKey(PlayerIcons.translate, tr("Translate"), 40, if (store.prefs.mangaTranslate) Ink.pandan else Color.White) { turnTranslate(store, nav, true) }
                 // The chapter's (or the title's) own page on the source's site, where its comments are.

@@ -38,6 +38,9 @@ class HomeActivity : com.lagradost.cloudstream3.MainActivity() {
         intent?.data?.let { Shared.offer(it.toString(), intent.type) }; intent?.data = null
         // A notification of something new: its title's page.
         intent?.getStringExtra("com.streamlah.open")?.let { Shared.openTitle(it); intent.removeExtra("com.streamlah.open") }
+        // The home screen's widgets: a title of Continue's goes on where it was left; Music's opens Music.
+        intent?.getStringExtra(com.streamlah.HomeWidgets.RESUME)?.let { Shared.resumeTitle(it); intent.removeExtra(com.streamlah.HomeWidgets.RESUME) }
+        if (intent?.getBooleanExtra(com.streamlah.HomeWidgets.MUSIC, false) == true) { Shared.openMusic(); intent.removeExtra(com.streamlah.HomeWidgets.MUSIC) }
     }
     override fun onDestroy() { if (isFinishing) Shared.attach(null); super.onDestroy() }
 }

@@ -115,6 +115,7 @@ object AndroidCrashes {
     private fun writeMark() { val f = mark ?: return; runCatching { f.writeText((listOf("${android.os.Process.myPid()} $markAt ${bootNow()}") + steps + beats + listOfNotNull(stuck)).joinToString("\n")) } }
     /** Where the main thread was the last time it was late (two seconds or more): its calls, inmost first, names as shrunk (read back by the build's mapping). */
     private var stuck: String? = null
+    private val pluginFile = Regex("""/plugins/(?:oat/[^/ ]+/)?([^/ ]+)\.(?:cs3|odex|vdex)""")
     private fun stuckAt(late: Long): String? = runCatching {
         val frames = android.os.Looper.getMainLooper().thread.stackTrace
         val framework = Regex("^(android\\.|java\\.|javax\\.|sun\\.|dalvik\\.|libcore\\.|com\\.android\\.)")
@@ -134,6 +135,9 @@ object AndroidCrashes {
         mainAt = System.currentTimeMillis()
         var tick = 0
         var held = false
+        var looked = false
+        var extensions: Int? = null
+        var counted = 0
         beating = java.util.Timer("start-beat", true).apply {
             schedule(object : java.util.TimerTask() {
                 override fun run() {
@@ -144,15 +148,21 @@ object AndroidCrashes {
                     if (!held && watchOpen && now - markAt > 15_000 && Probe.on(1024)) { held = true; main.post { Thread.sleep(6_000) } }
                     // A native crash on purpose, 15 s in, to see the report say its calls (debug.streamlah 2048).
                     if (watchOpen && now - markAt > 15_000 && Probe.on(2048)) android.os.Process.sendSignal(android.os.Process.myPid(), 11)
-                    // Late two seconds or more: what holds it, kept until it is late again (each second, settled or not).
-                    if (late >= 2_000) stuckAt(late)?.let { held -> synchronized(this@AndroidCrashes) { if (mark != null) { stuck = held; writeMark() } } }
+                    // Late two seconds or more: what holds it, looked at once each time it is late, and kept until it is late again.
+                    // Not on Android 9 and before: asking for another thread's calls stops it, and a Mi Box 4 busy freeing memory
+                    // couldn't, so the app stood still for good (Android's own record of a run that doesn't answer says where).
+                    if (late < 2_000) looked = false
+                    else if (!looked && android.os.Build.VERSION.SDK_INT > 28) { looked = true; stuckAt(late)?.let { held -> synchronized(this@AndroidCrashes) { if (mark != null) { stuck = held; writeMark() } } } }
                     if (calm && tick++ % 5 != 0) return
                     val m = runCatching { ActivityManager.MemoryInfo().also(am::getMemoryInfo) }.getOrNull()
                     val rss = runCatching { File("/proc/self/statm").readText().trim().split(' ')[1].toLong() * 4096 shr 20 }.getOrDefault(-1L)
                     val rt = Runtime.getRuntime()
                     val on = runCatching { where() }.getOrNull()?.let { ", on $it" }.orEmpty() + runCatching { Shared.doing() }.getOrNull()?.let { "; $it" }.orEmpty()
-                    // Extensions loaded now (each its code in the app's memory): their files the process has open.
-                    val ext = runCatching { File("/proc/self/maps").useLines { l -> l.mapNotNull { Regex("""/plugins/([^/ ]+)\.cs3""").find(it)?.groupValues?.get(1) }.toSet().size } }.getOrNull()?.let { ", $it extensions" }.orEmpty()
+                    // Extensions loaded now (each its code in the app's memory): their files the process has open, or their compiled code (oat/).
+                    // Counted every sixth line written (half a minute, settled), its lines looked at for "/plugins/" before the pattern: a pattern made for each
+                    // line of thousands, every second, was two minutes of a Mi Box 4's time in 25 minutes.
+                    if (counted++ % 6 == 0) extensions = runCatching { File("/proc/self/maps").useLines { l -> l.filter { "/plugins/" in it }.mapNotNull { pluginFile.find(it)?.groupValues?.get(1) }.toSet().size } }.getOrNull()
+                    val ext = extensions?.let { ", $it extensions" }.orEmpty()
                     // What the app's drawing holds of the graphics memory (its textures and screens), which the Java and native counts leave out.
                     val gfx = runCatching { am.getProcessMemoryInfo(intArrayOf(android.os.Process.myPid()))[0].getMemoryStat("summary.graphics")?.toLong()?.shr(10) }.getOrNull()?.let { ", gfx $it" }.orEmpty()
                     val line = "+${secs()} free ${m?.availMem?.shr(20)} MB${if (m?.lowMemory == true) " (low)" else ""}, app $rss MB (java ${(rt.totalMemory() - rt.freeMemory()) shr 20}/${rt.maxMemory() shr 20}, native ${android.os.Debug.getNativeHeapAllocatedSize() shr 20}$gfx), main ${"%.1f".format(java.util.Locale.ROOT, late / 1000.0)}s$ext$on"

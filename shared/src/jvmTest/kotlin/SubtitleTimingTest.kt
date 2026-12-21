@@ -164,3 +164,33 @@ class SubtitleTimingPlayer {
         }
     }
 }
+
+class SubtitleTimingStalls {
+    /** A stream whose sound never comes (it stalls): read ahead for its subtitle as it plays, every 2 s a line. */
+    private class Stalls : Player {
+        override var positionMs = 60_000L; override val durationMs = 3_600_000L; override val bufferedMs = 0L
+        override val playing = true; override val buffering = false; override val ended = false; override val failure: Failure? = null; override val height = 1080; override val showing = true
+        override fun open(stream: Stream, subtitles: List<Subtitle>, startMs: Long, software: Boolean, maxHeight: Int, others: List<Stream>) {}
+        override fun toggle() {}; override fun pause() {}; override fun seekTo(ms: Long) { positionMs = ms }; override fun release() {}
+        override val deadSubtitles = emptySet<String>(); override val subtitleTracks = listOf(Track("s0", "English", "en", true)); override val audioTracks = emptyList<Track>()
+        override val heights = emptyList<Int>(); override val chosenHeight = 0; override val speed = 1f
+        override fun selectSubtitle(id: String?) {}; override fun selectAudio(id: String) {}; override fun selectHeight(height: Int) {}; override fun changeSpeed(to: Float) {}; override fun delaySubtitles(ms: Long) {}; override fun look(prefs: Prefs) {}
+        var reading = 0
+        override suspend fun subtitleFile() = (0 until 600).joinToString("") { i -> "${i + 1}\n00:%02d:%02d,000 --> 00:%02d:%02d,500\nLine\n\n".format(i * 2 / 60, i * 2 % 60, i * 2 / 60, i * 2 % 60) }
+        override suspend fun hearAhead(fromMs: Long, toMs: Long, ear: Ear): Boolean { reading++; awaitCancellation() }
+    }
+
+    /** Time by speech pressed where the sound read ahead stalls: it gives up and says why, rather than Listening for ever. */
+    @Test fun givesUpOnAStall() = runBlocking {
+        val p = Stalls()
+        val timing = SpeechTiming(p, this, { 0L }) {}
+        timing.pieceMs = 300; timing.aheadMs = 1_000
+        timing.shown("s0")
+        assertTrue(timing.canTime)
+        timing.now(); yield()
+        assertEquals(TimingState.Working, timing.state)
+        withTimeout(5_000) { while (timing.state == TimingState.Working) delay(20) }
+        assertEquals(TimingState.Failed(tr("Couldn't read this stream's sound")), timing.state)
+        assertEquals(1, p.reading)
+    }
+}

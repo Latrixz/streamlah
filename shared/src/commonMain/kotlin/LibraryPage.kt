@@ -46,8 +46,6 @@ fun LibraryScreen(nav: Nav, under: Boolean = false) {
     val own = media.takeIf { m -> store.prefs.categories && (m in libraryKinds || sorted.any { it.first == m }) }
     if (store.prefs.categories) remember(media) { if (nav.libraryFor != media) { nav.libraryFor = media; nav.shelf = own?.let { "media:" + it.name } } }
     val kinds = if (own == null || sorted.any { it.first == own }) sorted else (sorted + (own to emptyList())).sortedBy { it.first.ordinal }
-    // Its collections: those holding something of its kind, an empty one and the one chosen; without its own kind, all of them.
-    val mineHere = if (own == null) mine else mine.filter { c -> c.id == nav.shelf || c.items.isEmpty() || c.items.any { store.prefs.mediaOfTitleAlways(it, store.source(it.source)) == own } }
     val kind = nav.shelf?.takeIf { it.startsWith("media:") }?.let { Media.of(it.removePrefix("media:")) }
     val list = shown?.items?.filter(store::opensHere) ?: kind?.let { k -> kinds.firstOrNull { it.first == k }?.second } ?: all
     // A tracker's lists: "tracker:<id>", then which kind and which shelf.
@@ -64,6 +62,10 @@ fun LibraryScreen(nav: Nav, under: Boolean = false) {
     val atUpdates = nav.shelf == UPDATES_SHELF && reads
     val onAll = !atDone && !atMarks && !atUpdates && shown == null && on == null && (kind == null || kinds.none { it.first == kind })
     val trackers = store.trackers.shown.keys.sortedBy { it.ordinal }
+    // Its collections: those holding something of the kind chosen (its own, or another kind's chip: Discord, Du5ht's manga collections
+    // were gone from Movies' Library with Manga chosen), an empty one and the one chosen; on All, or without its own kind, all of them.
+    val want = if (onAll) null else kind ?: own
+    val mineHere = if (own == null || want == null) mine else mine.filter { c -> c.id == nav.shelf || c.items.isEmpty() || c.items.any { store.prefs.mediaOfTitleAlways(it, store.source(it.source)) == want } }
     // My list's All, or a category of it (not Manga, which has no episodes to plan): its posters, or as a planner, the switch at the chips' end.
     val planId = when { shown != null || on != null || atDone || atMarks || atUpdates || list.isEmpty() -> null; onAll -> MY_PLAN; kind != null && kind != Media.Manga -> "$MY_PLAN:${kind.name}"; else -> null }
     val planner = planId != null && !store.myPlan(planId).grid
@@ -88,7 +90,7 @@ fun LibraryScreen(nav: Nav, under: Boolean = false) {
         // One row a remote goes along: All, the categories, the trackers, the collections, a new one; a thin line between each kind of chip.
         // Quiet words, only the chosen one lit and saying how many it holds — the categories keeping their coloured tiles, as people missed them; Planner | All titles at the row's end where there is room.
         val doneShown = finished.isNotEmpty() || atDone
-        Row(Modifier.padding(end = if (wide && planId != null) edge else 0.dp, bottom = 14.dp), verticalAlignment = Alignment.CenterVertically) {
+        Row(Modifier.goesWithTop().padding(end = if (wide && planId != null) edge else 0.dp, bottom = 14.dp), verticalAlignment = Alignment.CenterVertically) {
         Margins(edge, edge) { val drag = rememberLazyListState(); LazyRow(state = drag, modifier = Modifier.weight(1f).mouseDrags(drag).focusGroup(), contentPadding = PaddingValues(start = edge, end = edge), horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
             item(key = " all") { ShelfChip(tr("All"), onAll, if (onAll && list.isEmpty()) Modifier.focusRequester(nav.entry) else Modifier, count = all.size) { nav.shelf = null } }
             if (kinds.isNotEmpty()) item(key = " line media") { Parting() }
@@ -127,7 +129,7 @@ fun LibraryScreen(nav: Nav, under: Boolean = false) {
         // Without the page's name above it (a test's), ··· where the chips end.
         if (!under && menu != null) Row(Modifier.padding(start = edge, end = edge, bottom = 4.dp)) { Spacer(Modifier.weight(1f)); PlayerKey(Icons.dots, tr("More options"), 36, Ink.ivory, menu) }
         if (planId != null) {
-            if (!wide) PlanSwitch(!planner, Modifier.padding(start = edge, end = edge, bottom = 4.dp)) { store.showMyGrid(planId, it) }
+            if (!wide) PlanSwitch(!planner, Modifier.goesWithTop().padding(start = edge, end = edge, bottom = 4.dp)) { store.showMyGrid(planId, it) }
             if (planner) return@Column MyListPlanner(nav, planId, list, edge)
         }
         // Where it holds manga or novels: Update, what it shows only, and its order, as Mihon's library has them; pulled down, it is updated.
@@ -184,7 +186,7 @@ private fun ShelfBar(nav: Nav, n: Int?, order: Boolean, export: (() -> Unit)?, m
 /** The library's Completed ([Nav.shelf]). */
 const val DONE_SHELF = "done"
 
-/** How Completed is in order ([Prefs.doneSort]). */
+/** How Completed is in order ([Orders.done]). */
 enum class DoneSort(val word: String) { Newest("Newest first"), Oldest("Oldest first"), Name("Title"), Score("Rating"); val label get() = tr(word) }
 
 /**
@@ -202,7 +204,7 @@ private fun CompletedShelf(nav: Nav, all: List<Done>, edge: Dp) {
         }
     }
     var kind by rememberSaveable { mutableIntStateOf(0) }
-    val sort = store.prefs.doneSort
+    val sort = store.prefs.orders.done
     val shown = remember(all, kind, sort) {
         val some = when (kind) { 1 -> all.filter { it.film }; 2 -> all.filter { !it.film }; else -> all }
         when (sort) { DoneSort.Newest -> some; DoneSort.Oldest -> some.asReversed(); DoneSort.Name -> some.sortedBy { it.title.name.lowercase() }; DoneSort.Score -> some.sortedByDescending { it.title.score ?: -1.0 } }
@@ -212,7 +214,7 @@ private fun CompletedShelf(nav: Nav, all: List<Done>, edge: Dp) {
     Row(Modifier.padding(start = edge, end = edge, top = 6.dp).then(if (wide) Modifier.width(360.dp) else Modifier.fillMaxWidth()), Arrangement.SpaceBetween, Alignment.CenterVertically) {
         Txt(tr("{1} finished", counted(shown.size, "title")), type.small, Modifier.weight(1f, fill = false).padding(end = 12.dp), 1)
         Row(Modifier.pressable(18.dp) {
-            nav.sheet = Sheet(tr("Order"), null, DoneSort.entries.map { o -> o.label to { store.setPrefs { it.copy(doneSort = o) } } }, chosen = sort.ordinal)
+            nav.sheet = Sheet(tr("Order"), null, DoneSort.entries.map { o -> o.label to { store.setPrefs { it.copy(orders = it.orders.copy(done = o)) } } }, chosen = sort.ordinal)
         }.background(Ink.raised, RoundedCornerShape(18.dp)).height(36.dp).padding(horizontal = 14.dp), Arrangement.spacedBy(6.dp), Alignment.CenterVertically) {
             Txt(sort.label, type.small.copy(color = Ink.ivory), maxLines = 1); Icon(Icons.down, 14.dp, Ink.ivory.copy(alpha = .7f))
         }

@@ -15,8 +15,10 @@ final class KeyWindow: NSWindow {
 }
 
 /// StreamLah (which started this) or this is the app in front: a docked page is shown only then.
+/// The app that came to the front, as the notice of it said: asked of the workspace at that moment, it can still be the one before.
+var activated: pid_t? = nil
 func ours() -> Bool {
-  let front = NSWorkspace.shared.frontmostApplication?.processIdentifier
+  let front = activated ?? NSWorkspace.shared.frontmostApplication?.processIdentifier
   return front == getppid() || front == getpid()
 }
 
@@ -33,15 +35,31 @@ final class Page: NSObject, WKNavigationDelegate, WKUIDelegate, WKScriptMessageH
   var site = false
   var popups = true
   var blocked: Set<String> = []
-  init(_ n: Int, _ watch: String, plays: Bool = false, block: [String] = [], site: Bool = false, popups: Bool = true) {
+  /** It has the filter lists' servers too (a website the person browses). */
+  var filtered = false
+  init(_ n: Int, _ watch: String, plays: Bool = false, block: [String] = [], site: Bool = false, popups: Bool = true, filters: String? = nil, privately: Bool = false) {
     self.n = n
     self.site = site; self.popups = popups; self.blocked = Set(block)
     let c = WKWebViewConfiguration()
+    // Inside a private space: its own store kept only in memory, apart from the person's, and let go when the space locks ("unprivate").
+    if privately { c.websiteDataStore = privateData() }
     // A page a video is looked for on plays it by itself, as a person's press would start it.
     c.mediaTypesRequiringUserActionForPlayback = plays ? [] : .all
     if !watch.isEmpty { c.userContentController.addUserScript(WKUserScript(source: watch, injectionTime: .atDocumentStart, forMainFrameOnly: false)) }
     if !block.isEmpty { adRules(block, c.userContentController) }
-    view = WKWebView(frame: NSRect(x: 0, y: 0, width: 980, height: 720), configuration: c)
+    if site, let f = filters, f == filterId { filtered = true; filterRules(c.userContentController) }
+    // A video's own picture in picture (the Browser's ⌘⌥P), as Safari's.
+    // A video's own picture in picture (the Browser's ⌘⌥P), as Safari has it: WebKit's own switches, off in an app's.
+    let feature = NSSelectorFromString("_setEnabled:forFeature:")
+    if c.preferences.responds(to: feature), let f = c.preferences.method(for: feature),
+       let all = (WKPreferences.self as AnyObject).perform(NSSelectorFromString("_features"))?.takeUnretainedValue() as? [NSObject] {
+      let set = unsafeBitCast(f, to: (@convention(c) (AnyObject, Selector, Bool, AnyObject) -> Void).self)
+      for x in all where ["AllowsPictureInPictureMediaPlayback", "VideoPresentationManagerEnabled"].contains(x.value(forKey: "key") as? String ?? "") { set(c.preferences, feature, true, x) }
+    }
+    // (Safari's Develop menu lists it, and ⌘⌥I opens its inspector, where pages may be looked inside.)
+    let made = WKWebView(frame: NSRect(x: 0, y: 0, width: 980, height: 720), configuration: c)
+    if #available(macOS 13.3, *) { made.isInspectable = inspectable }
+    view = made
     // Out of sight, macOS counts its window as covered and WebKit then tells the page it is hidden, stopping its
     // animation frames: a countdown drawn by them (IDLIX's picture advert before its check) never ends. A page here
     // runs as one in view does, whether or not anyone sees it.
@@ -71,7 +89,7 @@ final class Page: NSObject, WKNavigationDelegate, WKUIDelegate, WKScriptMessageH
   func isAd(_ host: String) -> Bool {
     var h = host.lowercased()
     while true {
-      if blocked.contains(h) { return true }
+      if blocked.contains(h) || (filtered && (filterAny.contains(h) || filterThird.contains(h))) { return true }
       guard let dot = h.firstIndex(of: "."), h[h.index(after: dot)...].contains(".") else { return false }
       h = String(h[h.index(after: dot)...])
     }
@@ -83,12 +101,15 @@ final class Page: NSObject, WKNavigationDelegate, WKUIDelegate, WKScriptMessageH
     if site, a.targetFrame?.isMainFrame ?? true, let host = a.request.url?.host, let from = w.url?.host, siteOf(host) != siteOf(from) {
       if isAd(host) || (!popups && a.navigationType != .linkActivated && a.navigationType != .backForward && a.navigationType != .reload) { say(["p": n, "stop": "jump", "host": host]); return decisionHandler(.cancel) }
     }
+    // A link opened with ⌘ or the middle button: in a new tab of the Browser's, behind this one, as Chrome's.
+    if site, a.navigationType == .linkActivated, a.targetFrame?.isMainFrame ?? true, a.modifierFlags.contains(.command) || a.buttonNumber == 4, u.hasPrefix("http") { say(["p": n, "tab": u]); return decisionHandler(.cancel) }
     if let s = stopAt, u == s || u.hasPrefix(s + "/") || u.hasPrefix(s + "?") || u.hasPrefix(s + "#") { say(["p": n, "go": u]); return decisionHandler(.cancel) }
     if !(u.hasPrefix("http") || u.hasPrefix("about:") || u.hasPrefix("blob:") || u.hasPrefix("data:")) { return decisionHandler(.cancel) }
     say(["p": n, "go": u])
     decisionHandler(.allow)
   }
   func webView(_ w: WKWebView, createWebViewWith c: WKWebViewConfiguration, for a: WKNavigationAction, windowFeatures f: WKWindowFeatures) -> WKWebView? {
+    if site, a.navigationType == .linkActivated, a.modifierFlags.contains(.command) || a.buttonNumber == 4, let u = a.request.url?.absoluteString, u.hasPrefix("http") { say(["p": n, "tab": u]); return nil }
     if site && !popups { say(["p": n, "stop": "popup", "host": a.request.url?.host ?? ""]); return nil }
     if window.alphaValue > 0, a.navigationType == .linkActivated { w.load(a.request) }
     return nil
@@ -194,18 +215,37 @@ final class Page: NSObject, WKNavigationDelegate, WKUIDelegate, WKScriptMessageH
     // Minimised, or on another Space: not on screen, nor is this.
     if !onScreen { if window.isVisible { window.orderOut(nil) }; return }
     place(CGRect(x: b.origin.x + offset.x, y: b.origin.y + offset.y, width: window.frame.width, height: window.frame.height))
-    if !window.isVisible { window.orderFrontRegardless() }
+    if !window.isVisible { window.orderFrontRegardless(); beneathOurs() }
   }
   /** The keyboard the game's: this app in front, its window key, the page answering keys. */
   func focus() {
     NSApp.activate(ignoringOtherApps: true)
     window.makeKeyAndOrderFront(nil)
+    beneathOurs()
     window.makeFirstResponder(view)
+  }
+  /** Beneath what StreamLah lays over it (a card in a floating window of its own, at this one's level): brought to the front,
+   *  this would cover it. */
+  func beneathOurs() {
+    guard docked, window.isVisible, let l = CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]] else { return }
+    let floating = Int(CGWindowLevelForKey(.floatingWindow))
+    // The list is front to back: the first is StreamLah's frontmost floating window.
+    let mine = window.windowNumber
+    // Only where it is above it now: a page's window laid again (a page changed, the bar's size with it) comes to the front.
+    guard let at = l.firstIndex(where: { ($0[kCGWindowOwnerPID as String] as? Int).map { pid_t($0) } == getppid() && ($0[kCGWindowLayer as String] as? Int) == floating }),
+          let n = l[at][kCGWindowNumber as String] as? Int,
+          let me = l.firstIndex(where: { ($0[kCGWindowNumber as String] as? Int) == mine }), me < at else { return }
+    window.order(.below, relativeTo: n)
   }
   /** Shown while StreamLah or it is in front, hidden while another app is. */
   func follow() {
     guard docked else { return }
-    if dockShown && ours() { window.orderFrontRegardless() } else { window.orderOut(nil) }
+    if dockShown && ours() { window.orderFrontRegardless(); tuck() } else {
+      // Put out of sight beneath something of StreamLah's (a panel) while it had the keyboard: StreamLah has it back, for that panel's keys.
+      let had = window.isKeyWindow && NSApp.isActive
+      window.orderOut(nil)
+      if had && !dockShown { NSRunningApplication(processIdentifier: getppid())?.activate(options: []) }
+    }
   }
   /** The person's pointer in StreamLah's window, at [x], [y] points from the page's top left. */
   func pointer(_ kind: String, _ x: CGFloat, _ y: CGFloat) {
@@ -229,6 +269,18 @@ final class Page: NSObject, WKNavigationDelegate, WKUIDelegate, WKScriptMessageH
 }
 
 var pages: [Int: Page] = [:]
+/** Pages may be looked inside (Settings › Browser › Let pages be inspected): Safari's Develop menu lists them, and ⌘⌥I opens its inspector. */
+var inspectable = false
+extension Page {
+  func letInspect() { if #available(macOS 13.3, *) { view.isInspectable = inspectable } }
+  /** Safari's Web Inspector for this page, in a window of its own (WebKit's own way in; Safari › Develop otherwise). */
+  func openInspector() {
+    guard inspectable else { return }
+    let get = NSSelectorFromString("_inspector")
+    guard view.responds(to: get), let i = view.perform(get)?.takeUnretainedValue() as? NSObject else { return }
+    for name in ["show", "detach"] { let s = NSSelectorFromString(name); if i.responds(to: s) { _ = i.perform(s) } }
+  }
+}
 /// Requests to ad servers ([hosts]) never made: WebKit's own rules, made once and kept for every page that wants them.
 var adList: WKContentRuleList?
 var adWaiting: [WKUserContentController] = []
@@ -244,29 +296,72 @@ func adRules(_ hosts: [String], _ c: WKUserContentController) {
     DispatchQueue.main.async { adList = list; if let l = list { adWaiting.forEach { $0.add(l) } }; adWaiting = [] }
   }
 }
-func cookies(_ url: String, _ f: @escaping ([HTTPCookie]) -> Void) {
+/// The filter lists' servers (EasyList's, EasyPrivacy's), as the app last gave them, and WebKit's rules for them: compiled
+/// in pieces of 25,000 one at a time (kept by WebKit by their id, so only once), given to each website's page as it opens.
+var filterId = ""
+var filterAny: Set<String> = []
+var filterThird: Set<String> = []
+var filterLists: (String, [WKContentRuleList])?
+var filterWaiting: [WKUserContentController] = []
+func filterRules(_ c: WKUserContentController) {
+  let name = "streamlah-filters-" + filterId
+  if let (n, l) = filterLists, n == name { l.forEach { c.add($0) }; return }
+  filterWaiting.append(c)
+  if filterWaiting.count > 1 { return }
+  let all = filterAny.sorted().map { ($0, false) } + filterThird.sorted().map { ($0, true) }
+  let store = WKContentRuleListStore.default()!
+  var got: [WKContentRuleList] = []
+  func piece(_ i: Int) {
+    let from = i * 25000
+    if from >= all.count {
+      DispatchQueue.main.async { filterLists = (name, got); filterWaiting.forEach { w in got.forEach { w.add($0) } }; filterWaiting = [] }
+      return
+    }
+    let id = "\(name)-\(i)"
+    store.lookUpContentRuleList(forIdentifier: id) { found, _ in
+      if let f = found { got.append(f); return piece(i + 1) }
+      let rules = all[from..<min(from + 25000, all.count)].map { (h, third) -> String in
+        let e = h.replacingOccurrences(of: ".", with: "\\\\.")
+        return "{\"trigger\":{\"url-filter\":\"^https?://([^/]*\\\\.)?\(e)[:/]\"" + (third ? ",\"load-type\":[\"third-party\"]" : "") + "},\"action\":{\"type\":\"block\"}}"
+      }
+      store.compileContentRuleList(forIdentifier: id, encodedContentRuleList: "[" + rules.joined(separator: ",") + "]") { l, _ in if let l = l { got.append(l) }; piece(i + 1) }
+    }
+  }
+  // Those of lists before these are let go.
+  store.getAvailableContentRuleListIdentifiers { ids in for i in ids ?? [] where i.hasPrefix("streamlah-filters-") && !i.hasPrefix(name + "-") { store.removeContentRuleList(forIdentifier: i) { _ in } } }
+  piece(0)
+}
+/** A private space's pages' store: in memory only, one for all of them while the space is open. */
+var privateStore: WKWebsiteDataStore?
+func privateData() -> WKWebsiteDataStore { if let s = privateStore { return s }; let s = WKWebsiteDataStore.nonPersistent(); privateStore = s; return s }
+func cookies(_ url: String, in store: WKWebsiteDataStore = .default(), _ f: @escaping ([HTTPCookie]) -> Void) {
   let host = URL(string: url)?.host?.lowercased() ?? ""
-  WKWebsiteDataStore.default().httpCookieStore.getAllCookies { all in
+  store.httpCookieStore.getAllCookies { all in
     f(all.filter { c in let d = c.domain.lowercased().hasPrefix(".") ? String(c.domain.lowercased().dropFirst()) : c.domain.lowercased(); return host == d || host.hasSuffix("." + d) })
   }
 }
 func heard(_ o: [String: Any]) {
   let p = o["p"] as? Int ?? 0, n = o["n"] as? Int ?? 0
   switch o["op"] as? String {
-  case "open": pages[p] = Page(p, o["watch"] as? String ?? "", plays: o["plays"] as? Bool ?? false, block: o["block"] as? [String] ?? [], site: o["site"] as? Bool ?? false, popups: o["popups"] as? Bool ?? true)
+  case "open":
+    if let f = o["filters"] as? String, let a = o["fany"] as? [String] { filterId = f; filterAny = Set(a); filterThird = Set(o["fthird"] as? [String] ?? []) }
+    pages[p] = Page(p, o["watch"] as? String ?? "", plays: o["plays"] as? Bool ?? false, block: o["block"] as? [String] ?? [], site: o["site"] as? Bool ?? false, popups: o["popups"] as? Bool ?? true, filters: o["filters"] as? String, privately: o["private"] as? Bool ?? false)
   case "popups": pages[p]?.popups = o["on"] as? Bool ?? true
   case "load":
     guard let u = URL(string: o["url"] as? String ?? "") else { return }
     var r = URLRequest(url: u)
     for (k, v) in o["headers"] as? [String: String] ?? [:] { r.setValue(v, forHTTPHeaderField: k) }
     pages[p]?.view.load(r)
-  case "eval":
+  case "eval", "pip":
     guard let page = pages[p] else { return say(["n": n, "r": NSNull()]) }
     page.view.evaluateJavaScript(o["js"] as? String ?? "") { r, _ in
       let d = r.flatMap { try? JSONSerialization.data(withJSONObject: $0, options: [.fragmentsAllowed]) }
       say(["n": n, "r": d.flatMap { String(data: $0, encoding: .utf8) } ?? "null"])
     }
-  case "cookies": cookies(o["url"] as? String ?? "") { all in say(["n": n, "r": Dictionary(all.map { ($0.name, $0.value) }, uniquingKeysWith: { a, _ in a })]) }
+  case "unprivate": privateStore = nil
+  case "inspectable": inspectable = o["on"] as? Bool ?? false; for page in pages.values { page.letInspect() }
+  case "inspect": pages[p]?.openInspector()
+  case "cookies": cookies(o["url"] as? String ?? "", in: pages[p]?.view.configuration.websiteDataStore ?? .default()) { all in say(["n": n, "r": Dictionary(all.map { ($0.name, $0.value) }, uniquingKeysWith: { a, _ in a })]) }
   case "forget": cookies("https://" + (o["site"] as? String ?? "")) { _ in
     let site = o["site"] as? String ?? ""
     let jar = WKWebsiteDataStore.default().httpCookieStore
@@ -285,6 +380,8 @@ func heard(_ o: [String: Any]) {
     let x = o["x"] as? Double ?? 0, y = o["y"] as? Double ?? 0, dx = o["dx"] as? Double ?? 0, dy = o["dy"] as? Double ?? 0
     // The nearest part under the pointer that scrolls, else the page.
     pages[p]?.view.evaluateJavaScript("(function(){var e=document.elementFromPoint(\(x),\(y));while(e&&e!==document.body&&e!==document.documentElement&&!(e.scrollHeight>e.clientHeight&&/(auto|scroll)/.test(getComputedStyle(e).overflowY)))e=e.parentElement;(e&&e!==document.body&&e!==document.documentElement?e:window).scrollBy(\(dx),\(dy))})()")
+  // StreamLah showed something over its pages: each beneath it.
+  case "under": tuck()
   case "close":
     pages.removeValue(forKey: p)?.close()
     if !pages.values.contains(where: { $0.window.alphaValue > 0 }) { NSApp.setActivationPolicy(.accessory) }
@@ -304,20 +401,59 @@ func proxied() {
 }
 proxied()
 // Another app came to the front, or StreamLah came back: docked pages follow.
-NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main) { _ in
+NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main) { n in
+  if let app = n.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication { activated = app.processIdentifier }
   for page in pages.values { page.follow() }
+  // What StreamLah lays over a page (a corner card in a window of its own) shows only while it or this is in front, as pages do.
+  // This helper itself came to the front: a page of it was clicked (StreamLah closes what it has open over the page).
+  say(["front": ours(), "page": activated == ProcessInfo.processInfo.processIdentifier])
+  if ours() { tuck() }
 }
+/** Each page beneath what StreamLah lays over it, now and a few times in the next second: StreamLah's window over it comes back
+ *  on screen a moment after this hears (it was hidden while another app was in front), and a hidden one can't be gone beneath. */
+func tuck() {
+  for d in [0, 0.15, 0.4, 0.8, 1.5] { DispatchQueue.main.asyncAfter(deadline: .now() + d) { for page in pages.values { page.beneathOurs() } } }
+}
+// And looked at twice a second, whatever brought a page forward.
+let tucking = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { _ in if ours() { for page in pages.values { page.beneathOurs() } } }
+RunLoop.main.add(tucking, forMode: .common)
 // A click on a docked page gives it the keyboard: it is a window of this app, which StreamLah's is not.
 NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { e in
+  // Told to the app too: what it has open over the page (the Downloads key's drawer) closes, as a click outside it would.
+  if let page = pages.values.first(where: { $0.window === e.window }) {
+    say(["p": page.n, "pressed": true])
+    // Clicked, its window comes to the front, over a card StreamLah still shows: beneath it again at once, not half a second later (a flicker).
+    if page.docked { DispatchQueue.main.async { page.beneathOurs() }; tuck() }
+  }
   if let page = pages.values.first(where: { $0.docked && $0.window === e.window }), !(NSApp.isActive && page.window.isKeyWindow) { page.focus() }
   return e
 }
 let app = NSApplication.shared
 app.setActivationPolicy(.accessory)
 // Copy and paste, for a password from elsewhere.
+/** The page's own keys a browser has: ⌘R and ⌃R reload the page that has the keyboard. */
+final class Keys: NSObject {
+  @objc func reload(_ sender: Any?) { pages.values.first(where: { $0.window.isKeyWindow })?.view.reload() }
+  /** A browser's key pressed while a page has the keyboard: told to the app, whose Browser does it (a new tab, Back, a bookmark…). */
+  @objc func pass(_ sender: NSMenuItem) { if let k = sender.representedObject as? String { say(["key": k]) } }
+}
+let keys = Keys()
 let menu = NSMenu(), edit = NSMenuItem(), items = NSMenu(title: "Edit")
-for (t, s, k) in [("Cut", "cut:", "x"), ("Copy", "copy:", "c"), ("Paste", "paste:", "v"), ("Select All", "selectAll:", "a"), ("Close", "performClose:", "w")] { items.addItem(withTitle: t, action: NSSelectorFromString(s), keyEquivalent: k) }
-menu.addItem(NSMenuItem()); edit.submenu = items; menu.addItem(edit); app.mainMenu = menu
+for (t, s, k) in [("Cut", "cut:", "x"), ("Copy", "copy:", "c"), ("Paste", "paste:", "v"), ("Select All", "selectAll:", "a")] { items.addItem(withTitle: t, action: NSSelectorFromString(s), keyEquivalent: k) }
+menu.addItem(NSMenuItem()); edit.submenu = items; menu.addItem(edit)
+let viewMenu = NSMenuItem(), viewItems = NSMenu(title: "View")
+for mask in [NSEvent.ModifierFlags.command, .control] { let i = NSMenuItem(title: "Reload", action: #selector(Keys.reload(_:)), keyEquivalent: "r"); i.keyEquivalentModifierMask = mask; i.target = keys; viewItems.addItem(i) }
+// The Browser's own keys, as Chrome's: each told to the app ([Keys.pass]), as it is the app's Browser that has the tabs and bookmarks.
+func passed(_ title: String, _ k: String, _ key: String, _ mask: NSEvent.ModifierFlags = .command) { let i = NSMenuItem(title: title, action: #selector(Keys.pass(_:)), keyEquivalent: key); i.keyEquivalentModifierMask = mask; i.representedObject = k; i.target = keys; viewItems.addItem(i) }
+// Said as the app's keys are: a capital for one with Shift ("T": ⌘⇧T), "tab<" for the tab before.
+passed("Inspect", "inspect", "i", [.command, .option]); passed("Picture in Picture", "pip", "p", [.command, .option])
+passed("New Tab", "t", "t"); passed("Reopen Closed Tab", "T", "t", [.command, .shift]); passed("Close Tab", "w", "w")
+passed("Next Tab", "tab", "\t", .control); passed("Previous Tab", "tab<", "\t", [.control, .shift]); passed("Previous Tab", "tab<", "\u{19}", [.control, .shift])
+passed("Next Tab", "tab", String(Character(UnicodeScalar(NSRightArrowFunctionKey)!)), [.command, .option]); passed("Previous Tab", "tab<", String(Character(UnicodeScalar(NSLeftArrowFunctionKey)!)), [.command, .option])
+for d in 1...9 { passed("Tab \(d)", "\(d)", "\(d)") }
+passed("Back", "[", "["); passed("Forward", "]", "]"); passed("Open Location", "l", "l"); passed("Bookmark", "d", "d"); passed("Find", "f", "f")
+passed("Bookmarks Bar", "B", "b", [.command, .shift]); passed("Zoom In", "=", "="); passed("Zoom In", "=", "+"); passed("Zoom Out", "-", "-"); passed("Actual Size", "0", "0")
+viewMenu.submenu = viewItems; menu.addItem(viewMenu); app.mainMenu = menu
 Thread.detachNewThread {
   while let l = readLine() {
     if let o = (try? JSONSerialization.jsonObject(with: Data(l.utf8))) as? [String: Any] { DispatchQueue.main.async { heard(o) } }

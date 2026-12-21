@@ -31,7 +31,7 @@ class AndroidAudio(private val context: Context, private val client: okhttp3.OkH
     private var live = false
     private var controller: Any? = null
 
-    private val exo: ExoPlayer by lazy {
+    private val made = lazy {
         val http = androidx.media3.datasource.okhttp.OkHttpDataSource.Factory(client).setUserAgent("StreamLah/$APP_VERSION")
         // Each one's own headers (an audiobook's Referer), asked with it and with what it leads to (an HLS list's parts).
         val asked = androidx.media3.datasource.ResolvingDataSource.Factory(androidx.media3.datasource.DefaultDataSource.Factory(context, http)) { spec ->
@@ -47,9 +47,14 @@ class AndroidAudio(private val context: Context, private val client: okhttp3.OkH
                     }
                     override fun onPlaybackStateChanged(state: Int) { if (state == Media3Player.STATE_ENDED) events?.ended() }
                     override fun onPlayerError(error: PlaybackException) { events?.failed(null) }
+                    // The home screen's Music widgets: what plays, and whether it plays.
+                    override fun onIsPlayingChanged(isPlaying: Boolean) { told() }
+                    override fun onMediaMetadataChanged(mediaMetadata: MediaMetadata) { told() }
                 })
             }
     }
+    /** Made when something is first played: not for a widget's asking. */
+    private val exo: ExoPlayer by made
 
     /** What the session shows and is pressed: Next and Previous are the app's queue's. */
     internal val shown: Media3Player by lazy {
@@ -100,10 +105,31 @@ class AndroidAudio(private val context: Context, private val client: okhttp3.OkH
         if (s != null && !live) exo.addMediaItem(item(s, about))
     }.let {}
 
+    private fun told() { main.removeCallbacks(tell); main.postDelayed(tell, 300) }
+    private val tell = Runnable { runCatching { HomeWidgets.musicChanged(context) } }
+
+    /** What the Music widget shows; null with nothing in the player. Only on the main thread. */
+    internal class Shown(val title: String, val artist: String?, val art: String?, val playing: Boolean, val live: Boolean)
+    internal fun nowShown(): Shown? = runCatching {
+        if (!made.isInitialized() || exo.mediaItemCount == 0) return null
+        val m = exo.mediaMetadata
+        Shown(m.title?.toString() ?: return null, m.artist?.toString(), m.artworkUri?.toString(), exo.playWhenReady, live)
+    }.getOrNull()
+    /** A Music widget's button pressed: as the notification's. False with nothing in the player. */
+    internal fun widgetPress(what: String): Boolean {
+        if (!made.isInitialized() || exo.mediaItemCount == 0) return false
+        when (what) {
+            "toggle" -> events?.remote(if (exo.playWhenReady) Remote.Pause else Remote.Play)
+            "next" -> events?.remote(Remote.Next)
+            "previous" -> events?.remote(Remote.Previous)
+        }
+        return true
+    }
+
     override fun play() = main.post { exo.play() }.let {}
     override fun pause() = main.post { exo.pause() }.let {}
     override fun seek(ms: Long) = main.post { if (!live) exo.seekTo(ms) }.let {}
-    override fun stop() = main.post { exo.stop(); exo.clearMediaItems() }.let {}
+    override fun stop() = main.post { exo.stop(); exo.clearMediaItems(); told() }.let {}
     override val positionMs get() = pos
     override val durationMs get() = dur
     override val playing get() = going

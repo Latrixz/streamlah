@@ -48,6 +48,8 @@ interface MpvHost {
     val log: String? get() = null
     /** In MB, where the person set none. */
     val buffer: Int get() = 160
+    /** In MB, what is kept of what was played to go back to at once, where the person set none ([MpvVideo.behindSecs]). */
+    val behind: Int get() = 48
     val plain: String get() = "sans-serif"
     val options: Map<String, String> get() = emptyMap()
     /**
@@ -104,7 +106,7 @@ const val LAVF_OPTIONS = "allowed_extensions=ALL,extension_picky=0,http_persiste
 fun lavfOptions(s: Stream): String = s.keys.values.firstOrNull()?.let { "$LAVF_OPTIONS,cenc_decryption_key=$it,decryption_key=$it" } ?: LAVF_OPTIONS
 
 /** A video in this app's own window: mpv decodes and lays subtitles in, the picture is handed over as it comes. */
-class MpvVideo(private val host: MpvHost, private val mpv: MpvCore?, private val bufferMb: Int, private var software: Boolean, private val sound: () -> Float = { 1f }, /** Where a source changes its requests: the address, its headers and whose link it belongs to; the address to ask instead, or null; always, if it is to come that way regardless. */ private val relay: suspend (String, Map<String, String>, String, Boolean) -> String? = { _, _, _, _ -> null }) : Player, Previews {
+class MpvVideo(private val host: MpvHost, private val mpv: MpvCore?, private val bufferMb: Int, private var software: Boolean, private val sound: () -> Float = { 1f }, /** Where a source changes its requests: the address, its headers and whose link it belongs to; the address to ask instead, or null; always, if it is to come that way regardless. */ private val relay: suspend (String, Map<String, String>, String, Boolean) -> String? = { _, _, _, _ -> null }) : Player, Previews, TakesFrames {
     override var positionMs by mutableLongStateOf(0L); private set
     override var durationMs by mutableLongStateOf(0L); private set
     override var bufferedMs by mutableLongStateOf(0L); private set
@@ -137,17 +139,25 @@ class MpvVideo(private val host: MpvHost, private val mpv: MpvCore?, private val
     var previewCore: (() -> MpvCore?)? = null
     /** A page's quiet one ([Platform.rememberPreview]): no picture in picture. */
     var quiet = false
-    /** Seconds of what was played kept to go back to at once ([Prefs.keepBehind]): 0 what suits it (48 MB), -1 none; mpv counts it in bytes, a megabyte a second. */
+    /** Seconds of what was played kept to go back to at once ([Prefs.keepBehind]): 0 what suits it ([MpvHost.behind]), -1 none; mpv counts it in bytes, a megabyte a second. */
     var behindSecs = 0
-        set(v) { field = v; set("demuxer-max-back-bytes", behindBytes(v)) }
+        set(v) { field = v; set("demuxer-max-back-bytes", behindBytes(v, host.behind)) }
     /** Its sound is off: no sound track is played at all. */
     @Volatile private var muted = false
     /** Told as its sound comes on (an iPhone readies its own). */
     var onSound: () -> Unit = {}
     /** Readied ([ready]): its sound is there, only silent, so that it comes on without the pause that putting a track on again makes. */
     private var hushed = false
+    /**
+     * No sound track at all until it is heard ([Platform.rememberQuietPlayer]): an iPhone's AudioUnit, opened even silent, takes the
+     * sound from another app (music playing while Home only shows). Its track is put on as it is heard, as it starts.
+     */
+    @Volatile var soundless = false
+    /** The sound of the size chosen ([take]), for when a soundless one is heard. */
+    @Volatile private var soundOf: String? = null
     override fun mute(on: Boolean) {
         if (!on) onSound()
+        if (soundless) { muted = on; if (!on) { soundless = false; hushed = false; val a = soundOf ?: "auto"; go { set("mute", "no"); set("aid", a) } }; return }
         // As it is already: a track put on again would stop it a moment.
         if (on == muted && !hushed) return
         muted = on
@@ -190,7 +200,7 @@ class MpvVideo(private val host: MpvHost, private val mpv: MpvCore?, private val
             opt("config", "no"); opt("terminal", "no"); host.log?.let { opt("log-file", it) }; opt("vo", "libmpv"); opt("osc", "no"); opt("input-default-bindings", "no"); opt("ytdl", "no"); opt("load-scripts", "no"); opt("osd-level", "0")
             opt("hwdec", if (software) "no" else mpv.hwdec)
             opt("keep-open", "no"); opt("idle", "yes"); opt("sub-auto", "no"); opt("audio-file-auto", "no"); opt("sid", "no"); opt("volume-max", "200")
-            opt("cache", "yes"); opt("demuxer-max-bytes", "${if (bufferMb > 0) bufferMb else host.buffer}MiB"); opt("demuxer-max-back-bytes", behindBytes(0)); opt("demuxer-readahead-secs", if (bufferMb > 0) "600" else "60")
+            opt("cache", "yes"); opt("demuxer-max-bytes", "${if (bufferMb > 0) bufferMb else host.buffer}MiB"); opt("demuxer-max-back-bytes", behindBytes(0, host.behind)); opt("demuxer-readahead-secs", if (bufferMb > 0) "600" else "60")
             opt("network-timeout", "20"); opt("user-agent", host.agent); opt("hls-bitrate", "max"); opt("force-seekable", "yes"); opt("hr-seek", "no")
             opt("demuxer-lavf-o", LAVF_OPTIONS)
             opt("stream-lavf-o", "reconnect=1,reconnect_streamed=1,reconnect_delay_max=5")
@@ -209,7 +219,7 @@ class MpvVideo(private val host: MpvHost, private val mpv: MpvCore?, private val
         val most = if (height > 1200) 2560 else 1920
         val k = minOf(1f, most.toFloat() / w)
         val nw = (w * k).toInt() / 2 * 2; val nh = (h * k).toInt() / 2 * 2
-        if (nw != width || nh != tall) { width = nw.coerceAtLeast(2); tall = nh.coerceAtLeast(2); resized = true; wake.wake() }
+        if (nw != width || nh != tall) { width = nw.coerceAtLeast(2); tall = nh.coerceAtLeast(2); resized = true; wake.wake(); go { fitted() } }
     }
 
     private fun draw() {
@@ -259,11 +269,13 @@ class MpvVideo(private val host: MpvHost, private val mpv: MpvCore?, private val
                         when (reason) {
                             // A server that stops halfway also "ends" the video.
                             0 -> if (carryOn(mine, of)) Unit else if (showing && (of <= 0 || at > of - 60_000)) { playing = false; ended = true } else failed(mine)
-                            4 -> { println("mpv: $error"); if (!carryOn(mine, of)) failed(mine) }
+                            // Broken off in its last seconds (a list of pieces whose last one fails): its end, not a stream to open again
+                            // there, which played those seconds over before the next episode (the owner, in an iPhone's floating window).
+                            4 -> { println("mpv: $error"); if (carryOn(mine, of)) Unit else if (showing && of > 0 && at > of - 6_000) { playing = false; ended = true } else failed(mine) }
                         }
                     }
                 }
-                21 -> { readTracks(); val at = host.now(); scope.launch { if (mine == opened && failure == null) { if (!showing) firstFrameMs = at - openedAt; showing = true } } }
+                21 -> { readTracks(judged = true); val at = host.now(); scope.launch { if (mine == opened && failure == null) { if (!showing) firstFrameMs = at - openedAt; showing = true } } }
                 17, 9 -> readTracks()
             }
             val now = host.now()
@@ -280,7 +292,7 @@ class MpvVideo(private val host: MpvHost, private val mpv: MpvCore?, private val
                     if (mine != opened) return@launch
                     if (!ended) { if (seekTo < 0) { positionMs = pos; toldAt = asked }; if (dur > 0) durationMs = dur }
                     bufferedMs = maxOf(ahead, pos)
-                    if (bidden == said && said == saidThen) { playing = !paused && !idle; going = !paused && !ended }; if (aspect != null && aspect > 0) ratio = aspect.toFloat(); if (aspect != null && aspect > 0) shape = if (aspect >= 1) Way.Wide else Way.Tall; buffering = waits && !paused
+                    if (bidden == said && said == saidThen) { playing = !paused && !idle; going = !paused && !ended }; if (aspect != null && aspect > 0 && ratio != aspect.toFloat()) { ratio = aspect.toFloat(); go { fitted() } }; if (aspect != null && aspect > 0) shape = if (aspect >= 1) Way.Wide else Way.Tall; buffering = waits && !paused
                     if (tall > 0) height = tall
                     if (starved && !wasStarved && showing) rebuffers++; wasStarved = starved
                     // Played on steadily for half a minute: a live channel's next hiccup is forgiven afresh.
@@ -310,7 +322,8 @@ class MpvVideo(private val host: MpvHost, private val mpv: MpvCore?, private val
         set("vid", video.str("id") ?: return)
         val program = video.str("program-id") ?: return
         val sounds = tracks().filter { it.str("type") == "audio" }
-        if (sounds.firstOrNull { it.str("selected") == "true" }?.str("program-id") != program) sounds.firstOrNull { it.str("program-id") == program }?.str("id")?.let { set("aid", it) }
+        if (soundless) { soundOf = sounds.firstOrNull { it.str("program-id") == program }?.str("id"); return }
+        if (sounds.firstOrNull { it.str("selected") == "true" }?.str("program-id") != program) sounds.firstOrNull { it.str("program-id") == program }?.str("id")?.let { soundAsked = it; set("aid", it) }
     }
     private fun language(code: String?) = code?.takeIf { it.isNotBlank() && it != "und" }?.let { host.language(it).ifBlank { it } }
     /** The stream's sound in files of its own, named by it: mpv would call each by its address. */
@@ -323,6 +336,12 @@ class MpvVideo(private val host: MpvHost, private val mpv: MpvCore?, private val
     @Volatile private var listAt: String? = null
     /** Its sound tracks' languages as its first piece says them ([tsSoundLanguages]), for the stream opened then; asked once. */
     @Volatile private var heard: Pair<Int, List<String?>>? = null
+    /**
+     * This stream's sound tracks mpv couldn't decode (it lets go of one, the picture playing on in silence: Windows' TrueHD before
+     * its mpv had every decoder), and the one asked for last, by the person, the language wanted or mpv itself.
+     */
+    @Volatile private var soundFailed = emptySet<String>()
+    @Volatile private var soundAsked: String? = null
     @Volatile private var hearing = -1
     private fun hear(mine: Int) {
         val at = listAt ?: return
@@ -337,12 +356,14 @@ class MpvVideo(private val host: MpvHost, private val mpv: MpvCore?, private val
             if (mine == opened && !langs.isNullOrEmpty() && langs.any { it != null }) { heard = mine to langs; go { if (mine == opened) readTracks() } }
         }
     }
-    private fun readTracks() {
+    /** [judged]: played from here (a playback restart), where a sound chosen has its decoder or has none. */
+    private fun readTracks(judged: Boolean = false) {
         val all = tracks(); val mine = opened
         val videos = all.filter { it.str("type") == "video" }
         val program = videos.firstOrNull { it.str("selected") == "true" }?.str("program-id")
         val sounds = all.filter { it.str("type") == "audio" }.let { a -> a.filter { program == null || it.str("program-id") == null || it.str("program-id") == program }.ifEmpty { a } }
         // An HLS stream's own sounds without their languages (mpv 0.36's FFmpeg drops them): as its first piece says them.
+        heardOrNext(sounds, judged)
         val inner = sounds.filter { it.str("external") != "true" }
         if (inner.size > 1 && inner.all { it.str("lang") == null && it.str("title") == null }) hear(mine)
         val told = heard?.takeIf { it.first == mine }?.second?.takeIf { it.size == inner.size }
@@ -350,7 +371,7 @@ class MpvVideo(private val host: MpvHost, private val mpv: MpvCore?, private val
         val inside = all.filter { it.str("type") == "sub" && it.str("external") != "true" }
         val mineNow = own
         val on = all.firstOrNull { it.str("type") == "sub" && it.str("selected") == "true" }?.str("id")
-        val soundNames = named(sounds.map { s -> (sides.firstOrNull { it.url == s.str("external-filename") }.let { side -> if (side != null) side.lang.ifBlank { null } ?: language(s.str("lang")) /* its file's name is no track's */ else s.str("title") ?: language(s.lang()) })?.let { it + when (s.str("demux-channel-count")) { "6" -> "  5.1"; "8" -> "  7.1"; else -> "" } } }, "Audio")
+        val soundNames = named(sounds.map { s -> (sides.firstOrNull { it.url == s.str("external-filename") }.let { side -> if (side != null) side.lang.ifBlank { null } ?: language(s.str("lang")) /* its file's name is no track's */ else soundName(s.str("title"), language(s.lang())) })?.let { it + when (s.str("demux-channel-count")) { "6" -> "  5.1"; "8" -> "  7.1"; else -> "" } } }, "Audio")
         // The files made for this stream, then the stream's own tracks (timed for it), then the source's others, timed for other copies.
         val (near, far) = mineNow.partition { it.subtitle.near }
         val given = near.map { it.subtitle.lang }
@@ -365,6 +386,23 @@ class MpvVideo(private val host: MpvHost, private val mpv: MpvCore?, private val
         scope.launch { if (mine == opened) { if (subtitleTracks != subs) subtitleTracks = subs; if (audioTracks != audio) audioTracks = audio; if (master == null) heights = if (tall.size > 1) tall else emptyList() } }
     }
 
+    /**
+     * Sound tracks, and as it plays none decoded (mpv lets go of the one it can't: "Audio: no audio", its "aid" then reading no), where
+     * none was turned off (its setting, "options/aid", no: muted by its track, the quiet player): mpv couldn't decode the one chosen. The next
+     * it hasn't failed on is taken, each tried once; none at all where every one fails (no sound out here).
+     */
+    private fun heardOrNext(sounds: List<JsonObject>, judged: Boolean) {
+        val on = sounds.firstOrNull { it.str("selected") == "true" }
+        if (on != null) soundAsked = on.str("id")
+        if (!judged || sounds.isEmpty() || begun != opened || on?.str("decoder-desc") != null || get("options/aid") == "no") return
+        val failed = soundAsked ?: (sounds.firstOrNull { it.str("default") == "true" } ?: sounds.first()).str("id")
+        soundFailed = soundFailed + listOfNotNull(failed)
+        val next = sounds.mapNotNull { it.str("id") }.firstOrNull { it !in soundFailed } ?: return
+        println("mpv: sound $failed not decoded here, $next instead")
+        soundAsked = next
+        selectAudio(next)
+    }
+
     /** Opened by [ready]: held paused on its first picture until it is played. */
     private var holding = false
     /** Plays and pauses asked for, and done: mpv's word of its pause counts only once they are the same and none was done since it was read. */
@@ -373,10 +411,11 @@ class MpvVideo(private val host: MpvHost, private val mpv: MpvCore?, private val
     override fun open(stream: Stream, subtitles: List<Subtitle>, startMs: Long, software: Boolean, maxHeight: Int, others: List<Stream>) { holding = false; hushed = false; begin(stream, subtitles, startMs, software, maxHeight, others) }
     override fun ready(stream: Stream, subtitles: List<Subtitle>, software: Boolean, maxHeight: Int, others: List<Stream>) { holding = true; hushed = muted; begin(stream, subtitles, 0, software, maxHeight, others) }
     private fun begin(stream: Stream, subtitles: List<Subtitle>, startMs: Long, software: Boolean, maxHeight: Int, others: List<Stream>) {
+        soundOf = null
         failure = null; ended = false; showing = false; height = 0; buffering = false; positionMs = startMs; durationMs = 0; bufferedMs = 0; seekTo = -1
         chosenHeight = 0; deadSubtitles = emptySet(); subtitleTracks = emptyList(); audioTracks = emptyList(); heights = emptyList()
         own = subtitles.mapIndexed { i, s -> Own("s$i", s, subtitleHeaders(s.headers, stream.headers, others.map { it.headers })) }
-        liveKind = stream.type == "M3U8"; relaying = false; reopened = 0; redials = 0; steadySince = 0; loadedUrl = null
+        liveKind = stream.type == "M3U8"; relaying = false; soundFailed = emptySet(); soundAsked = null; reopened = 0; redials = 0; steadySince = 0; loadedUrl = null
         openedAt = host.now(); firstFrameMs = 0; rebuffers = 0; wasStarved = false
         wanted = maxHeight; opened++; begun = -1; shape = null; going = !holding; master = null; veil = null; aside = null; thumbs?.forget()
         if (mpv == null || drawing == null) { failure = Failure.Other; return }
@@ -389,8 +428,13 @@ class MpvVideo(private val host: MpvHost, private val mpv: MpvCore?, private val
             val code = host.status(stream.url, headers)
             if (code == 403 || code == 428) { scope.launch { playerHosts += site; if (mine == opened) begin(stream, subtitles, startMs, software, maxHeight, others) }; true } else false
         }
+        // What played before stays paused, its sound off, until the new one is given to mpv ([load]): finding its address (the relay,
+        // a list of sizes) takes seconds, and the one before played on meanwhile, heard under the page a video opens with (one given up
+        // on for its slowness, or in another language, an episode left). mpv's word of its pause counts again once the new one is in.
+        bidden++; playing = false
         go {
-            set("pause", if (holding) "yes" else "no"); set("hwdec", if (software) "no" else mpv.hwdec); set("sid", "no"); set("secondary-sid", "no"); set("vid", "auto"); set("aid", if (muted && !holding && host.muteByTrack) "no" else "auto"); set("mute", if (muted && (holding || !host.muteByTrack)) "yes" else "no")
+            try {
+            set("pause", "yes"); set("hwdec", if (software) "no" else mpv.hwdec); set("sid", "no"); set("secondary-sid", "no"); set("vid", "auto"); set("aid", if (soundless || muted && !holding && host.muteByTrack) "no" else "auto"); set("mute", if (muted && (holding || !host.muteByTrack)) "yes" else "no")
             set("user-agent", headers.entries.first { it.key.equals("User-Agent", true) }.value)
             set("referrer", headers.entries.firstOrNull { it.key.equals("Referer", true) }?.value ?: "")
             command("change-list", "http-header-fields", "clr", "")
@@ -400,11 +444,16 @@ class MpvVideo(private val host: MpvHost, private val mpv: MpvCore?, private val
             sides = stream.audio; ownSounds = stream.audio
             command("change-list", "audio-files", "clr", "")
             stream.audio.forEach { command("change-list", "audio-files", "append", it.url) }
-            val by = relay(stream.url, headers, stream.url, false)
+            // A site's pass through Cloudflare (cf_clearance) holds only for a client it takes for a browser, which mpv's own TLS isn't
+            // (x6.sokuja.uk's files: 403 to mpv with the very cookie and agent the app's client was given 206 with): the app's client fetches it.
+            val by = relay(stream.url, headers, stream.url, cloudflarePassed(headers))
             if (by == null && stream.type == "M3U8" && stream.url.startsWith("http")) veil = { go { relay(stream.url, headers, stream.url, true)?.let { if (mine == opened) load(stream, it, it, headers, mine) else Unit } ?: scope.launch { relaying = false; if (mine == opened) failure = Failure.Other } } }
             load(stream, by, by ?: stream.url, headers, mine)
+            } finally { said++ }
         }
     }
+    /** It carries a site's pass through Cloudflare, which mpv's own requests can't use ([begin]). */
+    internal fun cloudflarePassed(headers: Map<String, String>) = headers.any { (k, v) -> k.equals("Cookie", true) && "cf_clearance=" in v }
     /** Nothing was made of it: its pieces may be under a name that isn't theirs, which the relay sees through. Once. */
     @Volatile private var veil: (() -> Unit)? = null
     /** Waiting for the relay's address: mpv is stopped meanwhile, and what it says of what it was doing is let go. */
@@ -477,7 +526,10 @@ class MpvVideo(private val host: MpvHost, private val mpv: MpvCore?, private val
         // In bytes a second: what it plays at, what comes.
         val need = if (far() && jumps != false && dur > 0) (get("file-size")?.toLongOrNull() ?: 0L) * 1000 / dur else 0L
         val speed = if (need > 0) get("cache-speed")?.toLongOrNull() ?: 0L else 0L
-        if (need <= 0 || paused || pos <= 0 || ahead - pos >= 10_000 || speed >= need * 6 / 5 || redials >= 8 || get("seeking") == "yes") { slowSince = 0; return }
+        // Read to its end: nothing more comes, so none comes slowly. Its last 10 seconds were taken for a slow connection and asked for
+        // again, the sound stopping a moment just before the end (the owner, a short drama on an iPhone).
+        val all = dur > 0 && ahead >= dur - 2_000
+        if (need <= 0 || all || paused || pos <= 0 || ahead - pos >= 10_000 || speed >= need * 6 / 5 || redials >= 8 || get("seeking") == "yes") { slowSince = 0; return }
         if (slowSince == 0L) { slowSince = now; return }
         if (now - slowSince < 5_000) return
         slowSince = 0; redials++
@@ -515,6 +567,8 @@ class MpvVideo(private val host: MpvHost, private val mpv: MpvCore?, private val
             set("hr-seek-demuxer-offset", if (stream.type == "M3U8" && split == null) "$HLS_BACK" else "0")
             if (far(url)) scope.launch { val r = host.ranges(url, headers); if (mine == opened) jumps = r }
             lavf = lavfOptions(stream); set("demuxer-lavf-o", lavf)
+            // Played or paused as asked by now, held ([ready]) or not.
+            set("pause", if (going) "no" else "yes")
             command("loadfile", url, "replace")
     }
     /** A list of sizes: mpv would read each of them before it plays one, so it is given the one. */
@@ -618,7 +672,7 @@ class MpvVideo(private val host: MpvHost, private val mpv: MpvCore?, private val
         o.text = text
         return host.keep("$opened-${o.id}.${if (kind == "ssa") "ass" else kind}", text)
     }
-    override fun selectAudio(id: String) = go { val at = get("time-pos"); set("aid", id); reread(at); readTracks() }
+    override fun selectAudio(id: String) = go { soundAsked = id; val at = get("time-pos"); set("aid", id); reread(at); readTracks() }
     override fun selectHeight(height: Int) {
         chosenHeight = height
         val m = master
@@ -665,14 +719,19 @@ class MpvVideo(private val host: MpvHost, private val mpv: MpvCore?, private val
             tell("sub-font-size", "${40 * prefs.size / 100}"); tell("sub-bold", if (prefs.bold) "yes" else "no"); tell("sub-color", colour(prefs.textArgb)); tell("sub-pos", "${(103 - prefs.raise).coerceIn(0, 100)}"); tell("sub-scale", "1")
             tell("sub-border-size", if (prefs.edge == Edge.Outline) "${2.6f * prefs.outline / 100}" else "0"); tell("sub-border-color", colour(prefs.edgeArgb))
             tell("sub-shadow-offset", if (prefs.edge == Edge.Shadow) "2" else "0")
-            // mpv 0.36 (Mac, Windows) boxes when the back colour is seen; from 0.40 (iPhone's) only by its border style, and its shadow colour is the back colour (set last there).
+            // mpv 0.36 (Mac, Linux) boxes when the back colour is seen; from 0.40 (iPhone's, Windows') only by its border style, and its shadow colour is the back colour (set last there).
             val box = prefs.boxSolid > 0
             tell("sub-border-style", if (box) "background-box" else "outline-and-shadow")
             // On mpv 0.40 the two are one: the back colour given again, so is the shadow's.
             if (tell("sub-back-color", if (box) colour(prefs.boxArgb) else "#00000000")) told.remove("sub-shadow-color")
             if (!box) tell("sub-shadow-color", if (prefs.edgeRgb < 0 && prefs.edgeSolid == 100) "#E6000000" else colour(prefs.edgeArgb))
-            tell("keepaspect", if (prefs.fit.stretches) "no" else "yes"); tell("panscan", if (prefs.fit == Fit.Zoom) "1" else "0")
+            fitted()
         }
+    }
+    /** The picture's fit ([fitHere]): told again as the video's shape or the window's changes. */
+    private fun fitted() {
+        val fit = fitHere(looks.fit, ratio, width.toFloat() / tall)
+        tell("keepaspect", if (fit.stretches) "no" else "yes"); tell("panscan", if (fit == Fit.Zoom) "1" else "0")
     }
     /** mpv's volume is by ear: its cube is the loudness asked for. */
     fun loud() = set("volume", "${100 * kotlin.math.cbrt(looks.volume / 100.0 * sound())}")
@@ -690,6 +749,11 @@ class MpvVideo(private val host: MpvHost, private val mpv: MpvCore?, private val
         // its piece (up to 6 s before) and the sound only where it was asked for, the picture going on without it until then.
         go { command("seek", "${ms / 1000.0}", if (pieced) "absolute+exact" else "absolute+keyframes") }
         scope.launch { delay(600); if (seekTo == ms) seekTo = -1 }
+    }
+    /** A bookmark's picture: the frame as decoded (no subtitles), mpv's own screenshot. */
+    override suspend fun frame(path: String): Boolean {
+        if (mpv == null || !showing) return false
+        return kotlinx.coroutines.withContext(work) { set("screenshot-format", "jpg"); set("screenshot-jpeg-quality", "85"); command("screenshot-to-file", path, "video") >= 0 }
     }
     override suspend fun facts(): Facts? {
         if (mpv == null) return null
@@ -893,4 +957,4 @@ class MpvVideo(private val host: MpvHost, private val mpv: MpvCore?, private val
 }
 
 /** mpv's room for what was played: about a megabyte a second ([MpvVideo.behindSecs]). */
-internal fun behindBytes(secs: Int) = when { secs < 0 -> "0"; secs == 0 -> "48MiB"; else -> "${secs}MiB" }
+internal fun behindBytes(secs: Int, usual: Int = 48) = when { secs < 0 -> "0"; secs == 0 -> "${usual}MiB"; else -> "${secs}MiB" }

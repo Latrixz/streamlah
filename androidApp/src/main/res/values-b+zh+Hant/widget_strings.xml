@@ -1,0 +1,7 @@
+<resources>
+    <!-- The home screen's widgets, as the system's list of widgets names them. -->
+    <string name="widget_continue">繼續</string>
+    <string name="widget_continue_about">正在看和正在讀的內容：輕點即可從上次離開的地方繼續</string>
+    <string name="widget_music">音樂</string>
+    <string name="widget_music_about">正在播放的內容和控制按鈕</string>
+</resources>

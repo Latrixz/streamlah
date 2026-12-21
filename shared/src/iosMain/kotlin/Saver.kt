@@ -56,12 +56,14 @@ internal class IosSaver {
         // The name it will have, told by the first answer: kept, as a later one (a range of it) may not tell it.
         val part = dir / "video.part"; val mark = dir / "size"; val named = dir / "name"
         var ext = "mp4"; var list = false; var total = -1L; var idle = 0
+        // YouTube's in pieces (savePiece, as on Android and computers).
+        val piece = if (hostIn(url)?.let { youTube(it) } == true) 10L shl 20 else -1L
         while (true) {
             val before = size(part)
             try {
                 val have = size(part); var out: okio.BufferedSink? = null; var at = 0L; var last = 0L; var wrong: Throwable? = null; var whole = false
                 try {
-                    Net.stream(request(url, headers, have), { code, h ->
+                    Net.stream(request(url, headers, have, if (piece > 0) (if (total > 0) minOf(piece, total - have) else piece) else -1), { code, h ->
                         try {
                             if (code == 416 && have > 0) { total = have; whole = true; false } else {
                                 ok(code)
@@ -91,6 +93,8 @@ internal class IosSaver {
                 if (list) { files.delete(part, false); files.delete(mark, false); return list(url, headers, dir, most, parallel, wants, told) }
                 if (total < 0 && !whole) total = size(part)
                 if (size(part) >= total) break
+                // A piece in: the next at once.
+                if (piece > 0 && size(part) > before) { idle = 0; continue }
             } catch (e: CancellationException) { throw e } catch (e: SaveError) { throw e } catch (e: Exception) { if (full(e)) throw SaveError(tr("There is no room left"), full = true); if (size(part) > before) idle = 0; if (++idle > 6) throw e }
             delay(minOf(800L shl idle.coerceAtMost(4), 10_000))
         }

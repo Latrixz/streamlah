@@ -69,7 +69,7 @@ class MangaRuntime private constructor(private val host: Any) {
         companion object {
             val OWN = listOf("eu.kanade.tachiyomi.", "tachiyomi.", "mihon.", "com.streamlah.manga.", "kotlinx.serialization.", "rx.", "uy.kohesive.", "kotlinx.coroutines.", "okhttp3.", "okio.", "org.jsoup.", "com.squareup.zstd.", "org.brotli.", "fi.iki.elonen.", "aniyomi.",
                 // IReader's extensions' API and the libraries it carries (build.gradle.kts, ireaderApi).
-                "ireader.", "io.ktor.", "com.google.gson.", "com.fleeksoft.", "co.touchlab.kermit.", "kotlinx.datetime.", "kotlinx.io.",
+                "ireader.", "io.ktor.", "com.google.gson.", "com.fleeksoft.", "co.touchlab.kermit.", "kotlinx.datetime.", "kotlinx.io.", "org.slf4j.",
                 // Kotlin's conversions to java.time, undesugared (build.gradle.kts, kotlinTime).
                 "kotlin.time.jdk8.")
         }

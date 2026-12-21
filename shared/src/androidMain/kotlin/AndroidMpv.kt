@@ -65,9 +65,12 @@ internal object MpvPack {
     fun here(c: Context): Boolean = runCatching { File(dir(c), "done").readText() == made[abi]?.first }.getOrDefault(false) && order.all { File(dir(c), it).isFile }
     @Volatile var loaded = false; private set
     @Volatile private var failed = false
+    /** Removed in this process: what plays in it goes on (its libraries stay mapped), and nothing new starts in mpv. */
+    @Volatile private var removed = false
 
     /** Loaded once a process; false where it isn't here or Android refused it. */
     @Synchronized fun load(c: Context): Boolean {
+        if (removed) return false
         if (loaded) return true
         if (failed || !here(c)) return false
         return try { order.forEach { System.load(File(dir(c), it).path) }; loaded = true; true }
@@ -106,13 +109,16 @@ internal object MpvPack {
             into.deleteRecursively(); if (!fresh.renameTo(into)) return@withContext tr("There isn't room for mpv. Free {1} MB and try again", 40)
             // Other versions' packs.
             root(c).listFiles()?.filter { it.name != TAG }?.forEach { it.deleteRecursively() }
+            back()
             null
         } catch (e: java.io.IOException) { fresh.deleteRecursively(); tr("There isn't room for mpv. Free {1} MB and try again", 40) }
         finally { tmp.delete() }
     }
 
-    /** Let go: ExoPlayer plays again. Only where it isn't loaded in this process. */
-    fun remove(c: Context) { root(c).deleteRecursively() }
+    /** Let go: ExoPlayer plays again. Loaded in this process, its files go all the same (Android keeps what is mapped). */
+    @Synchronized fun remove(c: Context) { removed = true; root(c).deleteRecursively() }
+    /** Downloaded again: in this process too, where it was loaded before (the same [TAG], so the same libraries). */
+    @Synchronized fun back() { removed = false }
 }
 
 /**

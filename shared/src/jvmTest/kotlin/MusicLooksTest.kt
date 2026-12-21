@@ -12,6 +12,7 @@ import kotlinx.coroutines.*
 import java.io.File
 import kotlin.test.Test
 import kotlin.test.assertTrue
+import kotlin.test.assertEquals
 
 /** Music's pages as a window or phone shows them, with a source of stand-ins; in English, Tamil, Chinese and Arabic. Pictures: LOOKS=<folder>. */
 @OptIn(ExperimentalTestApi::class)
@@ -74,6 +75,29 @@ class MusicLooksTest {
         runOnIdle { s.music.like(song(1)); s.music.like(song(2)); s.music.newList("Road trip", listOf(song(3))); s.music.follow(MusicItem(MusicKind.Artist, "a0", "Nadia Rahman", "fake")); s.music.shown = MusicStore.LIBRARY }
         repeat(5) { Thread.sleep(100); waitForIdle() }
         onNodeWithText("Road trip").assertExists()
+    }
+    private fun ComposeUiTest.mine(s: Store) {
+        runOnIdle {
+            s.music.like(song(1)); s.music.newList("Road trip", listOf(song(3), song(4))); s.music.newList("Late night", listOf(song(2)))
+            s.music.follow(MusicItem(MusicKind.Artist, "a0", "Nadia Rahman", "fake")); s.changeMusic { it.copy(recent = (0..6).map(::song)) }; s.music.shown = MusicStore.LIBRARY
+        }
+        repeat(5) { Thread.sleep(100); waitForIdle() }
+    }
+    /** A phone: the last song to pick up, Played lately's covers, the shelves in a pill; Tamil, the longest words. */
+    @Test fun libraryTamil() = shot("music-library-ta", "ta", false, { MusicScreen(it) }) { s ->
+        mine(s); onNodeWithText(tr("Pick up where you left off")).assertExists(); onNodeWithText("Road trip").assertExists()
+        onNodeWithText(tr("Artists")).performClick(); repeat(5) { Thread.sleep(100); waitForIdle() }; assertEquals(2, s.music.shelf)
+    }
+    /** A wide screen: the side bar, and a playlist opened beside it as a table; Played lately's song taken out from its menu. */
+    @Test fun libraryWide() = shot("music-library-wide", "zh", true, { MusicScreen(it) }) { s ->
+        mine(s); onNodeWithText(tr("Pick up where you left off")).assertExists()
+        System.getenv("LOOKS")?.let { dir -> File(dir, "music-library-wide-home.png").writeBytes(org.jetbrains.skia.Image.makeFromBitmap(onRoot().captureToImage().asSkiaBitmap()).encodeToData()!!.bytes) }
+        onAllNodesWithText("Road trip").onFirst().performClick(); repeat(5) { Thread.sleep(100); waitForIdle() }
+        assertEquals(s.saved.music.lists.first { it.name == "Road trip" }.id, s.music.pane)
+        onAllNodesWithText(tr("Played lately")).onFirst().performClick(); repeat(5) { Thread.sleep(100); waitForIdle() }; assertEquals(MUSIC_RECENT, s.music.pane)
+    }
+    @Test fun recentRemove() = shot("music-recent", "en", false, { n -> remember { Screen.OwnMusic(MUSIC_RECENT) }.let { sc -> OwnMusicScreen(sc, n); n.sheet?.let { sh -> Txt(sh.actions.joinToString { it.first }, LocalType.current.small) } } }) { s ->
+        mine(s); onAllNodesWithContentDescription(tr("Clear history")).onFirst().assertExists()
     }
     @Test fun nowPlaying() = shot("music-now", "en", false, { NowPlayingScreen() }) { s -> playing(s, true) }
     @Test fun nowPlayingWide() = shot("music-now-wide", "en", true, { NowPlayingScreen() }) { s -> playing(s, true) }

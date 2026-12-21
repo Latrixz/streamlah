@@ -78,7 +78,7 @@ fun looksLikeCode(t: String) = Regex("^!?[A-Za-z0-9_-]{3,40}$").matches(t.trim()
 /** What the box can take, said under its field: each lights up as a link is typed (a guess) and once it is read (sure). */
 enum class Takes(val kind: Kind?) {
     CloudStream(Kind.CloudStream), Stremio(Kind.Stremio), Nuvio(Kind.Nuvio), Mihon(Kind.Manga), Aniyomi(Kind.Aniyomi), Novels(Kind.Novels), Mangayomi(Kind.Mangayomi),
-    Aidoku(Kind.Aidoku), Kotatsu(Kind.Kotatsu), Yorin(Kind.Yorin), Vega(Kind.Vega), SkyStream(Kind.SkyStream), Music(Kind.Music), Live(null), Websites(Kind.Websites);
+    Aidoku(Kind.Aidoku), Kotatsu(Kind.Kotatsu), Yorin(Kind.Yorin), Sora(Kind.Sora), Vega(Kind.Vega), SkyStream(Kind.SkyStream), Music(Kind.Music), Live(null), Websites(Kind.Websites);
     /** Apps by their names; Mihon's lists by Mihon's, not "Manga"; Live TV's playlists by Live TV. */
     val label get() = when (this) { Mihon -> "Mihon"; Live -> tr("Live TV"); else -> kind!!.label }
 }
@@ -99,6 +99,8 @@ fun guessed(t: String): Takes? {
         "kotatsu" in s || s.substringBefore('?').endsWith(".jar") -> Takes.Kotatsu
         "vega" in s -> Takes.Vega
         "yorin" in s -> Takes.Yorin
+        // Not "sora" alone: CloudStream's SoraStream is another thing.
+        SoraParts.address(s) != null || "sora-modules" in s || s.substringBefore('?').endsWith("/modules.json") -> Takes.Sora
         "keiyoushi" in s || "tachiyomi" in s || "mihon" in s || s.substringBefore('?').endsWith("index.min.json") -> Takes.Mihon
         s.substringBefore('?').let { it.endsWith(".m3u") || it.endsWith(".m3u8") } -> Takes.Live
         s.substringBefore('?').let { it.endsWith("/manifest.json") || it.endsWith("/configure") } -> Takes.Stremio
@@ -150,6 +152,22 @@ suspend fun Store.whatIs(l: Link): LinkIs = withTimeoutOrNull(60_000) { withCont
     }
 } } ?: LinkIs.Unknown(tr("{1} didn't answer. Try again in a moment", hostIs(l.address)))
 
+/**
+ * Why an address gave nothing, where its server said there is nothing (404, 410): a GitHub repository gone (or made private),
+ * else nothing at that address any more. Null where it was something else (no answer, busy).
+ */
+internal suspend fun Store.goneWhy(address: String, t: Throwable?): String? {
+    val code = t?.message?.takeIf { it.startsWith("HTTP ") }?.removePrefix("HTTP ")?.trim()?.toIntOrNull() ?: return null
+    if (code != 404 && code != 410) return null
+    val repo = Regex("^https?://(?:raw\\.githubusercontent\\.com|github\\.com)/([^/?#]+)/([^/?#]+)").find(address.trim())
+    if (repo != null) {
+        val (owner, name) = repo.destructured
+        val gone = try { platform.follow("https://github.com/$owner/$name"); false } catch (e: CancellationException) { throw e } catch (e: Throwable) { e.message == "HTTP 404" }
+        if (gone) return tr("The GitHub repository {1} is gone or private", "$owner/$name")
+    }
+    return tr("Nothing is at that address. The list may have moved or been taken down")
+}
+
 private fun hostIs(u: String) = u.trim().substringAfter("://").substringBefore('/').ifEmpty { u.trim() }
 
 /** A directory, by what its address gave: {"lists":[…]}, naming at least one. */
@@ -171,7 +189,7 @@ private suspend fun Store.read(t: String): LinkIs {
     if (looksLikeCode(t) && !t.contains('.')) {
         val places = listOfNotNull(ownCodes[t.lowercase()]) + listAddresses(t) + listAddresses(t, sky = true)
         // Else a directory's code, as Discover takes one (AIOlist's): given here, it is said so, not "no list".
-        return places.distinct().firstNotNullOfOrNull { asList(it) } ?: places.distinct().firstNotNullOfOrNull { asDirectory(it) } ?: LinkIs.Unknown(tr("No list by the code “{1}”", t))
+        return places.distinct().firstNotNullOfOrNull { asList(it) } ?: places.distinct().firstNotNullOfOrNull { asDirectory(it) } ?: LinkIs.Unknown(shortsBlocked(places) ?: tr("No list by the code “{1}”", t))
     }
     val a = listAddresses(t).firstOrNull() ?: return LinkIs.Unknown(tr("That link isn't one Streamlah knows"))
     // Read by its address alone: a Kotatsu plugin, a Mihon (or Aidoku) list.
@@ -180,10 +198,11 @@ private suspend fun Store.read(t: String): LinkIs {
     KotatsuParts.repository(t)?.let { (owner, name) ->
         val raw = "https://raw.githubusercontent.com/$owner/$name"
         val jar = runCatching { kotatsuAddress(t) }.getOrNull()?.takeIf { it != t }
-        val tries = listOfNotNull(jar, "$raw/main/repo.json", "$raw/master/repo.json", "$raw/repo/index.min.json", "$raw/main/index.min.json", "$raw/main/manifest.json", "$raw/main/plugins.min.json")
+        val tries = listOfNotNull(jar, "$raw/main/repo.json", "$raw/master/repo.json", "$raw/repo/index.pb", "$raw/repo/index.json", "$raw/repo/index.min.json", "$raw/main/index.min.json", "$raw/main/manifest.json", "$raw/main/plugins.min.json", "$raw/main/modules.json")
         return tries.firstNotNullOfOrNull { asList(it) } ?: LinkIs.Unknown(tr("No list was found in that repository"))
     }
-    val text = try { platform.follow(a).second } catch (e: CancellationException) { throw e } catch (_: Throwable) { return LinkIs.Unknown(tr("{1} didn't answer. Try again in a moment", hostIs(a))) }
+    // Nothing there (404) is said so, not "didn't answer": trying again wouldn't help.
+    val text = try { platform.follow(a).second } catch (e: CancellationException) { throw e } catch (t: Throwable) { return LinkIs.Unknown(goneWhy(a, t) ?: tr("{1} didn't answer. Try again in a moment", hostIs(a))) }
     val head = text.trimStart().take(400)
     if (head.startsWith("#EXTM3U")) return LinkIs.OfPlaylist(a, saved.playlists.any { it.url == a })
     MusicLists.parse(a, text)?.let { l -> return LinkIs.OfMusic(l, saved.musicLists.any { it.url == l.url }) }
@@ -365,8 +384,8 @@ private fun Popular(nav: Nav, close: () -> Unit) {
     val store = LocalStore.current; val type = LocalType.current
     LaunchedEffect(Unit) { store.discovery.open() }
     val finding = remember { Finding() }
-    val shown = discoverShown(finding)
-    val rows = discoverRows(finding, shown)
+    val shown = discoverShown(finding).orEmpty()
+    val rows = discoverRows(finding, shown).orEmpty()
     val picks = (rows.firstOrNull()?.offers ?: shown).filter { !store.discovery.installed(it) }.take(8)
     Row(Modifier.padding(start = 24.dp, end = 12.dp, top = 6.dp).fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
         Txt(tr("Popular in Discover"), type.small.copy(fontWeight = FontWeight.Bold), Modifier.weight(1f))
@@ -391,7 +410,7 @@ private fun ColumnScope.Results(q: String, a: Adding, nav: Nav, read: (String) -
     val finding = remember { Finding().apply { mine = false; text.setTextAndPlaceCursorAtEnd(q) } }
     LaunchedEffect(q) { if (finding.text.text.toString() != q) { delay(250); finding.text.setTextAndPlaceCursorAtEnd(q) } }
     val sought = finding.text.text.toString()
-    val offers = discoverShown(finding)
+    val offers = discoverShown(finding).orEmpty()
     // Those of the category it was opened from first.
     val inDiscover = remember(offers, a.media) { offers.sortedBy { o -> if (a.media == null || o.purposes.any { it.name == a.media.name || a.media == Media.Films && it == Purpose.Films }) 0 else 1 }.take(30) }
     val mine = remember(sought, store.saved.installed, store.saved.addons, store.websites.all) {

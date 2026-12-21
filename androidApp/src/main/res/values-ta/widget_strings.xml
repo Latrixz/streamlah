@@ -1,0 +1,7 @@
+<resources>
+    <!-- The home screen's widgets, as the system's list of widgets names them. -->
+    <string name="widget_continue">தொடர்க</string>
+    <string name="widget_continue_about">நீங்கள் பார்ப்பதும் படிப்பதும்: நிறுத்திய இடத்திலிருந்து தொடர தட்டவும்</string>
+    <string name="widget_music">இசை</string>
+    <string name="widget_music_about">இப்போது ஒலிப்பது, அதன் பொத்தான்களுடன்</string>
+</resources>

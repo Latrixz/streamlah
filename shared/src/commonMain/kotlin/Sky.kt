@@ -96,7 +96,7 @@ object SkyParts {
         val type = kind(o.s("type") ?: o.s("contentType")) ?: t.type
         val episodes = o["episodes"].objects().mapNotNull { e ->
             Episode(e.s("name")?.let(::plainLabel), e.n("season")?.toInt()?.takeIf { it > 0 }, e.n("episode")?.toInt()?.takeIf { it > 0 }, e.s("url") ?: return@mapNotNull null,
-                e.s("posterUrl"), e.s("description")?.let(::plainLabel), dub(e.s("dubStatus")))
+                e.s("posterUrl"), e.s("description")?.let(::plainLabel), dub(e.s("dubStatus")), e.n("date")?.toLong()?.let { uploadedAt(it.toString()) })
         }
         val film = type == "Movie" || type == "AnimeMovie" || type == null && episodes.size <= 1
         val movie = if (film && episodes.size <= 1) episodes.firstOrNull()?.data ?: o.s("url") ?: t.url else null

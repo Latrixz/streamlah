@@ -44,6 +44,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.composed
 import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.focus.*
@@ -71,6 +72,7 @@ import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.layout.onPlaced
 import androidx.compose.ui.layout.positionInParent
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.ContentScale
@@ -112,8 +114,8 @@ fun Modifier.ownLayer(): Modifier = if (!LocalStore.current.platform.isTv) this 
  * to them built every card once more, on a weak TV in the middle of the remote's presses. Worked out once, at the top ([App]).
  */
 @Immutable
-data class CardLook(val corners: Dp, val tags: Boolean, val names: Names, val thickRing: Boolean, val feel: Boolean, val motion: Motion)
-fun Store.cardLook() = prefs.let { CardLook(it.corners.dp.dp, it.tags, it.names, it.thickRing, it.feel, motion) }
+data class CardLook(val corners: Dp, val tags: Boolean, val names: Names, val thickRing: Boolean, val feel: Boolean, val motion: Motion, val scores: Boolean = true)
+fun Store.cardLook() = prefs.let { CardLook(it.corners.dp.dp, it.tags, it.names, it.thickRing, it.feel, motion, it.posters.scores) }
 val LocalCardLook = compositionLocalOf<CardLook?> { null }
 /** The settings a card reads (see [CardLook]). */
 val cardLook: CardLook @Composable get() = LocalCardLook.current ?: LocalStore.current.cardLook()
@@ -122,6 +124,22 @@ val cardLook: CardLook @Composable get() = LocalCardLook.current ?: LocalStore.c
 private object Pointed { var x = -1e9f; var y = -1e9f
     /** When the keys last moved the focus: a row they slide under the mouse a moment after isn't the mouse's. */
     var keyed = kotlin.time.TimeSource.Monotonic.markNow() - kotlin.time.Duration.parse("1h") }
+
+/** A tap (a mouse's left click) on words that can be chosen ([Copyable]): seen before the choosing does, so it is never taken from it; a hold or a drag, which choose, isn't one. [onTap] is kept from the first time, so it should change state, not be a new lambda each time. */
+fun Modifier.tappedOver(onTap: () -> Unit) = pointerInput(Unit) {
+    awaitEachGesture {
+        val first = awaitPointerEvent(PointerEventPass.Initial)
+        val down = first.changes.firstOrNull() ?: return@awaitEachGesture
+        if (first.type != PointerEventType.Press || (down.type == PointerType.Mouse && !first.buttons.isPrimaryPressed)) return@awaitEachGesture
+        var held = false
+        while (true) {
+            val e = awaitPointerEvent(PointerEventPass.Initial); val c = e.changes.firstOrNull { it.id == down.id } ?: return@awaitEachGesture
+            if ((c.position - down.position).getDistance() > viewConfiguration.touchSlop) held = true
+            if (!c.pressed) break
+        }
+        if (!held && currentEvent.changes.first().uptimeMillis - down.uptimeMillis < viewConfiguration.longPressTimeoutMillis) onTap()
+    }
+}
 
 /** A press target whose ring is drawn, never recomposed: moving focus redraws two outlines and nothing else. */
 @Composable
@@ -414,6 +432,19 @@ private fun Tag(text: String, modifier: Modifier, warn: Boolean = false) = Txt(
     modifier.padding(6.dp).drawBehind { drawRoundRect(if (warn) Color(0xE6B26A00) else Color(0xBF000000), cornerRadius = CornerRadius(6.dp.toPx())) }.padding(horizontal = 6.dp, vertical = 2.dp),
 )
 
+/** A source's score as a poster shows it, "8.0", none where it gives none (0 is none, as some send that for unscored). */
+fun shownStar(score: Double?): String? = score?.takeIf { it > 0 && it <= 10 }?.let { (kotlin.math.round(it * 10) / 10).toString() }
+
+/** ★ 8.0 at a poster's corner: the star in gold, the number white, on the tags' dark. */
+@Composable
+private fun ScoreTag(score: String, modifier: Modifier) = Txt(
+    androidx.compose.ui.text.buildAnnotatedString {
+        pushStyle(androidx.compose.ui.text.SpanStyle(color = Color(0xFFF5C542))); append("★ "); pop(); append(score)
+    },
+    LocalType.current.small.copy(color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.Bold, letterSpacing = .2.sp),
+    modifier.padding(6.dp).drawBehind { drawRoundRect(Color(0xBF000000), cornerRadius = CornerRadius(6.dp.toPx())) }.padding(horizontal = 6.dp, vertical = 2.dp),
+)
+
 @Composable
 fun PosterCard(t: Title, w: Dp, modifier: Modifier = Modifier, progress: Float? = null, onFocus: (() -> Unit)? = null, onLong: (() -> Unit)? = null, note: String? = null, /** Height over width. */ tall: Float = 1.5f, /** Whether a held one offers My list and Save to. */ keep: Boolean = true,
     /** Its mark at the corner, in the accent: an episode just out (New · E10), the day one is due (Fri 18). */ badge: String? = null,
@@ -446,10 +477,18 @@ fun PosterCard(t: Title, w: Dp, modifier: Modifier = Modifier, progress: Float? 
             if (badge != null) Box(Modifier.align(Alignment.TopStart).padding(start = besideRibbon).padding(7.dp).widthIn(max = w - besideRibbon - if (done) 44.dp else 14.dp).background(Ink.pandan, RoundedCornerShape(9.dp)).padding(horizontal = 8.dp, vertical = 4.dp)) {
                 Txt(badge, type.small.copy(color = Ink.on, fontWeight = FontWeight.Black), maxLines = 1)
             }
-            if (look.tags) {
-                if (badge == null) dubTag(t.dub)?.let { Tag(it, Modifier.align(Alignment.TopStart).padding(start = besideRibbon)) }
-                if (!done && chosen == null) qualityTag(t.quality)?.let { Tag(it, Modifier.align(Alignment.TopEnd), warn = "CAM" in it) }
+            // Its quality, DUB · SUB under it, at the top left (beside a ribbon); its score at the top right: as sites that show both do.
+            val star = if (look.scores && !done && chosen == null) shownStar(t.score) else null
+            if (look.tags && badge == null) {
+                val q = qualityTag(t.quality); val d = dubTag(t.dub)
+                // Only its first line shares the top with the score.
+                val first = Modifier.widthIn(max = w - besideRibbon - if (star != null) 46.dp else 0.dp)
+                if (q != null || d != null) Column(Modifier.align(Alignment.TopStart).padding(start = besideRibbon)) {
+                    q?.let { Tag(it, first, warn = "CAM" in it) }
+                    d?.let { Tag(it, if (q != null) Modifier.widthIn(max = w - besideRibbon).offset(y = (-6).dp) else first) }
+                }
             }
+            if (star != null) ScoreTag(star, Modifier.align(Alignment.TopEnd))
             if (done && chosen == null) Box(Modifier.align(Alignment.TopEnd).padding(7.dp).size(22.dp).background(Ink.pandan, CircleShape).semantics { contentDescription = tr("Completed") }, Alignment.Center) { Icon(Icons.check, 13.dp, Ink.on) }
             if (names == Names.On) Txt(t.name, type.small.copy(color = Color.White), Modifier.align(Alignment.BottomStart).width(w).drawBehind {
                 drawRoundRect(Brush.verticalGradient(listOf(Color.Transparent, Color(0xE6000000))), Offset(0f, -18.dp.toPx()), Size(size.width, size.height + 18.dp.toPx()), CornerRadius(look.corners.toPx()))
@@ -612,6 +651,10 @@ fun Field(text: TextFieldState, hint: String, modifier: Modifier = Modifier, act
     // On a remote, passing over a field must not bring the keyboard: OK does.
     val tv = LocalStore.current.platform.isTv
     var on by remember { mutableStateOf(false) }
+    // Typed into with too little room above the keyboard (a phone held sideways): drawn again along the top (TypingAbove).
+    val typed = remember(text) { Typed(text) }; typed.hint = hint; typed.icon = icon; typed.secret = secret || hidden && !on; typed.onClear = onClear
+    LaunchedEffect(typed, on, tv) { if (on && !tv) TypingAbove.now = typed else if (TypingAbove.now === typed) TypingAbove.now = null }
+    DisposableEffect(typed) { onDispose { if (TypingAbove.now === typed) TypingAbove.now = null } }
     // The field owns its text: a slow box can't put an older text back over newer keystrokes.
     // The system's keyboard comes to a field that takes text in: on a remote that begins with OK.
     var wanted by remember { mutableStateOf(false) }; var found by remember { mutableStateOf("") }
@@ -622,7 +665,7 @@ fun Field(text: TextFieldState, hint: String, modifier: Modifier = Modifier, act
     var reach by remember { mutableStateOf(false) }; var onCross by remember { mutableStateOf(false) }
     BasicTextField(
         text,
-        modifier.focusRequester(me).then(if (!tv) Modifier else Modifier.pointerInput(Unit) {
+        modifier.focusRequester(me).onGloballyPositioned { typed.bottom = it.boundsInWindow().bottom }.then(if (!tv) Modifier else Modifier.pointerInput(Unit) {
             // A click on a television: the keyboard, as OK brings it. A remote's passing over brings none.
             awaitEachGesture { awaitFirstDown(false, PointerEventPass.Initial); if (waitForUpOrCancellation(PointerEventPass.Initial) != null) { runCatching { me.requestFocus() }; open() } }
         }).then(if (onPress != null) Modifier.pointerInput(Unit) { awaitEachGesture { awaitFirstDown(false, PointerEventPass.Initial); onPress() } } else Modifier).onFocusChanged { if (it.isFocused && !on) found = text.text.toString(); if (!it.isFocused) wanted = false; on = it.isFocused }.onPreviewKeyEvent { e ->
@@ -648,9 +691,10 @@ fun Field(text: TextFieldState, hint: String, modifier: Modifier = Modifier, act
         decorator = { inner ->
             Row(Modifier.height(54.dp).background(ground, RoundedCornerShape(27.dp)).border(2.dp, if (on) Ink.pandan else if (icon != null) Ink.line else Color.Transparent, RoundedCornerShape(27.dp)).padding(start = 22.dp, end = if (end != null) 6.dp else 22.dp), Arrangement.spacedBy(14.dp), Alignment.CenterVertically) {
                 if (icon != null) Icon(icon, 20.dp, Ink.mute)
-                Box(Modifier.weight(1f), Alignment.CenterStart) {
+                // Drawn along the top (TypingAbove): its words moved out of its own sight, so its handles, which go where it is, don't show under the bar's.
+                Box(Modifier.weight(1f).then(if (typed.showing) Modifier.clipToBounds() else Modifier), Alignment.CenterStart) {
                     if (text.text.isEmpty()) { if (ticker.isEmpty()) Txt(hint, type.label.copy(color = Ink.mute)) else Ticker(listOf(hint) + ticker) }
-                    inner()
+                    Box(if (typed.showing) Modifier.layout { m, c -> val p = m.measure(c); layout(p.width, p.height) { p.place(-p.width - 64, 0) } } else Modifier) { inner() }
                 }
                 if (badge != null) Txt(badge, type.small.copy(color = Ink.mute), Modifier.border(1.dp, Ink.line, RoundedCornerShape(10.dp)).padding(horizontal = 9.dp, vertical = 3.dp))
                 if (onClear != null && text.text.isNotEmpty()) Box(
@@ -695,8 +739,8 @@ fun cardWidth(row: Boolean = false, /** The one source whose titles these are, f
 @Composable
 fun sourceScale(source: String?): Float = source?.let { LocalStore.current.prefs.posterSizes[it] }?.let { it / 100f } ?: 1f
 
-/** The sizes posters can be, in hundredths. */
-val posterSizes = listOf(70, 80, 90, 100, 115, 130, 150)
+/** The sizes posters can be, in hundredths: eight at most, as a look's code (LookCode) keeps it in 3 bits. */
+val posterSizes = listOf(70, 80, 90, 100, 115, 130, 150, 200)
 
 /** Whether a picture is wider than tall, by its address: once known, a row is laid out right from its first frame. */
 /** Its rows stand as books do, whatever shape their pictures are: Audiobooks' Home (its sites' covers are often wide thumbnails). */
@@ -834,6 +878,22 @@ fun Logo(url: String?, name: String, size: Dp) {
     Poster(blank, size, size, url = url, radius = size / 4) { Txt(name.take(1).uppercase(), LocalType.current.row.copy(color = Ink.pandan)) }
 }
 
+/**
+ * What a Keep watching card says under its title, a line each: where it is and how much is left ([part] of it seen). Also the
+ * home screen's Continue widget's (Widgets.kt).
+ */
+fun watchedLine(p: Progress, part: Float): List<String> {
+    val left = (p.durationMs - p.positionMs) / 60_000
+    // A manga's place is in pages read, of pages.
+    val reading = p.title.read
+    // A manga's place: its chapter by number (names run long), and the page; the page first where the chapter has only a name.
+    // A novel's: how much of the chapter is read.
+    val page = if (reading && part > 0f && !p.caughtUp && p.positionMs < p.durationMs) (if (p.title.type == NovelParts.KIND) tr("{1}% read", p.positionMs * 100 / p.durationMs) else tr("Page {1} of {2}", p.positionMs, p.durationMs)) else null
+    return if (reading) (p.number?.let { listOfNotNull(tr("Chapter {1}", it), page) } ?: listOfNotNull(page, p.episode?.takeIf { it != p.title.name }))
+        .ifEmpty { listOfNotNull(if (!p.caughtUp && !p.newEpisode) tr("Up next") else null) }
+        else listOfNotNull(place(p.season, p.number) ?: p.episode?.takeIf { it != p.title.name }, if (part > 0f && !p.caughtUp && left > 0) tr("{1} min left", left) else if (!p.caughtUp && !p.newEpisode && part == 0f) tr("Up next") else null)
+}
+
 /** Where a person stopped: the episode's own picture (or, [posters], the title's poster), how far, and what is next. */
 @Composable
 fun WatchCard(p: Progress, w: Dp, now: Long, modifier: Modifier = Modifier, onFocus: () -> Unit, onLong: () -> Unit, posters: Boolean = false, /** Wide, the title's own picture before the episode's. */ backdrops: Boolean = false,
@@ -862,15 +922,7 @@ fun WatchCard(p: Progress, w: Dp, now: Long, modifier: Modifier = Modifier, onFo
         }
         Column(Modifier.offset { androidx.compose.ui.unit.IntOffset(0, (grown.value * (h.toPx() * .03f + 4.dp.toPx())).roundToInt()) }) {
         Txt(p.title.name, type.small.copy(color = Ink.ivory), Modifier.padding(top = 9.dp))
-        val left = (p.durationMs - p.positionMs) / 60_000
-        // A manga's place is in pages read, of pages.
-        val reading = p.title.read
-        // A manga's place: its chapter by number (names run long), and the page; the page first where the chapter has only a name.
-        // A novel's: how much of the chapter is read.
-        val page = if (reading && part > 0f && !p.caughtUp && p.positionMs < p.durationMs) (if (p.title.type == NovelParts.KIND) tr("{1}% read", p.positionMs * 100 / p.durationMs) else tr("Page {1} of {2}", p.positionMs, p.durationMs)) else null
-        val line = if (reading) (p.number?.let { listOfNotNull(tr("Chapter {1}", it), page) } ?: listOfNotNull(page, p.episode?.takeIf { it != p.title.name }))
-            .ifEmpty { listOfNotNull(if (!p.caughtUp && !p.newEpisode) tr("Up next") else null) }
-            else listOfNotNull(place(p.season, p.number) ?: p.episode?.takeIf { it != p.title.name }, if (part > 0f && !p.caughtUp && left > 0) tr("{1} min left", left) else if (!p.caughtUp && !p.newEpisode && part == 0f) tr("Up next") else null)
+        val line = watchedLine(p, part)
         if (live) Box(Modifier.padding(top = 4.dp).background(Color(0x33FF3B30), RoundedCornerShape(4.dp)).padding(horizontal = 6.dp, vertical = 2.dp)) { Txt(tr("Live").uppercase(), type.small.copy(color = Color(0xFFFF453A), fontWeight = androidx.compose.ui.text.font.FontWeight.Bold, letterSpacing = androidx.compose.ui.unit.TextUnit(.5f, androidx.compose.ui.unit.TextUnitType.Sp))) }
         // Under a poster there is room for little across: where it is, then how much is left, each a line.
         else if (posters) line.forEach { Txt(it, type.small, Modifier.padding(top = 1.dp)) }

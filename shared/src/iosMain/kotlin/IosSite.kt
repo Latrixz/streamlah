@@ -36,7 +36,7 @@ internal class IosSiteView(start: String, popups: Boolean) : SiteView(start, pop
             val host = a.request.URL?.host.orEmpty()
             if (main && siteOf(u) != siteOf(webView.URL?.absoluteString ?: at)) {
                 val pressed = a.navigationType == WKNavigationTypeLinkActivated || a.navigationType == WKNavigationTypeBackForward || a.navigationType == WKNavigationTypeReload
-                if (AdShield.blocks(host) || (!pressed && !this@IosSiteView.popups)) { stopped(BlockKind.Jump, host); return decisionHandler(WKNavigationActionPolicy.WKNavigationActionPolicyCancel) }
+                if (AdShield.blocks(host) || FilterLists.now?.refuses(host, webView.URL?.absoluteString) == true || (!pressed && !this@IosSiteView.popups)) { stopped(BlockKind.Jump, host); return decisionHandler(WKNavigationActionPolicy.WKNavigationActionPolicyCancel) }
             }
             decisionHandler(WKNavigationActionPolicy.WKNavigationActionPolicyAllow)
         }
@@ -56,12 +56,17 @@ internal class IosSiteView(start: String, popups: Boolean) : SiteView(start, pop
     init {
         val c = WKWebViewConfiguration().apply {
             allowsInlineMediaPlayback = true
+            // Inside a private space: a store kept only in memory, apart from the person's, let go when the space locks.
+            if (PrivatePages.on) websiteDataStore = privateStore()
             userContentController.addScriptMessageHandler(told, "sl")
             userContentController.addUserScript(WKUserScript(watchScript("webkit.messageHandlers.sl.postMessage([u, m]);"), WKUserScriptInjectionTime.WKUserScriptInjectionTimeAtDocumentStart, false))
             userContentController.addUserScript(WKUserScript(AdShield.script(TELL, popups), WKUserScriptInjectionTime.WKUserScriptInjectionTimeAtDocumentStart, false))
             adRules(userContentController)
+            filterRules(userContentController)
         }
         page = WKWebView(CGRectMake(0.0, 0.0, 390.0, 760.0), c).apply { navigationDelegate = goes; UIDelegate = goes; allowsBackForwardNavigationGestures = true }
+        // Looked inside from a Mac's Safari, where the person let pages be (iOS 16.4 and on).
+        if (PagesInspected.on && page.respondsToSelector(platform.objc.sel_registerName("setInspectable:"))) page.setInspectable(true)
         go(start)
     }
 
@@ -69,7 +74,11 @@ internal class IosSiteView(start: String, popups: Boolean) : SiteView(start, pop
     override fun Page(modifier: Modifier, toBar: () -> Unit) { UIKitView({ page }, modifier) }
     override fun focusPage() {}
     override fun back(): Boolean = if (page.canGoBack) { page.goBack(); true } else false
+    override fun forward(): Boolean = if (page.canGoForward) { page.goForward(); true } else false
     override fun reload() { page.reload() }
+    override fun evalQuietly(script: String) { page.evaluateJavaScript(script, null) }
+    // Turned: the page's script fits it again, and the page's own zoom goes back to its least.
+    override fun turned() { super.turned(); page.scrollView.setZoomScale(page.scrollView.minimumZoomScale, false) }
     override fun go(url: String) { NSURL.URLWithString(url)?.let { page.loadRequest(NSURLRequest.requestWithURL(it)) } }
     override fun pause() { page.evaluateJavaScript("document.querySelectorAll('video,audio').forEach(function(v){try{v.pause()}catch(e){}})", null) }
     override fun resume() {}
@@ -100,3 +109,7 @@ internal class IosSiteView(start: String, popups: Boolean) : SiteView(start, pop
         const val TELL = "webkit.messageHandlers.sl.postMessage(['slshield:' + k + ':' + u, 'GET']);"
     }
 }
+
+/** A private space's websites' store: in memory only, one for all its pages while it is open. */
+private var privateData: platform.WebKit.WKWebsiteDataStore? = null
+private fun privateStore(): platform.WebKit.WKWebsiteDataStore = privateData ?: platform.WebKit.WKWebsiteDataStore.nonPersistentDataStore().also { privateData = it; PrivatePages.onForget("ios") { privateData = null } }

@@ -14,6 +14,58 @@ import kotlin.test.*
 /** The whole app as on a computer, unseen: DESK=<source> [FIND=<title>] plays it and leaves pictures in /tmp/looks. */
 @OptIn(ExperimentalTestApi::class)
 class DesktopLive {
+    /** A real website looked at as it is added, in the Mac's browser out of sight: SITE=https://… prints each step and what was found. */
+    @Test fun looksAtSite() {
+        val address = System.getenv("SITE") ?: return
+        System.setProperty("streamlah.native", File("../desktopApp/native/macos").canonicalPath)
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+        val platform = DesktopPlatform(File("/tmp/slsite"), File("../engine-desktop/lib").canonicalFile, scope)
+        val map = runBlocking(Dispatchers.Main) { lookAtSite(platform, platform.dom!!, address, { emptyList() }) { step, s -> println("SITE ${step.word}: ${s.state} ${s.note.orEmpty()}") } }
+        println("SITE map signIn=${map.signIn} works=${map.works} walled=${map.walled} rows=${map.rows.size} search=${map.search} kind=${map.kind}"); map.rows.forEach { println("SITE row ${it.name} ${it.url} ${it.choices.size}") }
+        // Read through its API: a row of each kind, a series' and a film's details, and their files (their first bytes asked for).
+        if (map.api == TrpcSite.API) runBlocking(Dispatchers.Main) {
+            val shelf = TrpcShelf(platform, MediaServer("live", ServerKind.Website, "live", address, site = map)) { Streams(emptyList(), emptyList()) }
+            shelf.rows().forEach { r -> println("SITE got ${r.name}: ${r.items.size} ${r.items.take(3).map { it.name + " " + it.url }}") }
+            shelf.categories().forEach { c -> println("SITE category ${c.name}: ${c.filters.first().options.size} first ${shelf.categoryPage(c, emptyMap(), "", 1).items.size}") }
+            println("SITE search: ${shelf.search("time").map { it.name + " " + it.type }}")
+            val series = shelf.rows().first().items.first(); val film = shelf.page(map.rows.first { it.url.endsWith("/movies") }.url, 1).items.first()
+            for (t in listOf(series, film)) {
+                val d = shelf.details(t)
+                println("SITE details ${d.title.name} ${d.title.type} status=${d.status} episodes=${d.episodes.size} first=${d.episodes.firstOrNull()?.let { it.label + " " + it.data }} plot=${d.plot?.take(40)}")
+                for (s in shelf.streams(d.episodes.firstOrNull()?.data ?: d.movieData!!).links) {
+                    val a = runCatching { platform.send(s.url, s.headers + ("Range" to "bytes=0-1023"), null, "GET") }.getOrNull()
+                    println("SITE stream ${s.name} q${s.quality} ${s.type} ${s.url.take(120)} -> ${a?.code} ${a?.type} ${a?.bytes?.size}")
+                }
+            }
+        }
+    }
+    /** A website's title page asked for its videos as it is played (SITEPLAY=https://…): each stream printed, and whether it answers. */
+    @Test fun sitePlays() {
+        val address = System.getenv("SITEPLAY") ?: return
+        System.setProperty("streamlah.native", File("../desktopApp/native/macos").canonicalPath)
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+        val platform = DesktopPlatform(File("/tmp/slsite"), File("../engine-desktop/lib").canonicalFile, scope); val store = Store(platform, scope)
+        runBlocking(Dispatchers.Main) { store.start().join() }
+        val got = runBlocking(Dispatchers.Main) { runCatching { store.websites.streamsOn(address) } }
+        got.exceptionOrNull()?.let { println("SITEPLAY failed: ${it::class.simpleName} ${it.message}") }
+        for (s in got.getOrNull()?.links.orEmpty()) {
+            val answer = runBlocking { runCatching { platform.send(s.url, s.headers, null, "GET") }.getOrNull() }
+            println("SITEPLAY ${s.name} q${s.quality} ${s.type} ${s.url.take(160)} headers=${s.headers.keys} -> ${answer?.code} ${answer?.text?.take(80)?.replace('\n', ' ')}")
+        }
+        scope.cancel()
+    }
+    /** One player's page caught on out of sight (CATCHON=https://… [CATCHREF=its site's page]): what was caught. */
+    @Test fun catchesOn() {
+        val address = System.getenv("CATCHON") ?: return
+        System.setProperty("streamlah.native", File("../desktopApp/native/macos").canonicalPath)
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+        val platform = DesktopPlatform(File("/tmp/slsite"), File("../engine-desktop/lib").canonicalFile, scope); val store = Store(platform, scope)
+        runBlocking(Dispatchers.Main) { store.start().join() }
+        val got = runBlocking(Dispatchers.Main) { store.websites.catchOn(address, System.getenv("CATCHREF"), 20_000) }
+        println("CATCHON ${got.size} caught")
+        got.forEach { println("CATCHON q${it.quality} ${it.url.take(180)} headers=${it.headers.keys}") }
+        scope.cancel()
+    }
     @Test fun plays() {
         val plugin = System.getenv("DESK") ?: return
         System.setProperty("streamlah.native", File("../desktopApp/native/macos").canonicalPath)

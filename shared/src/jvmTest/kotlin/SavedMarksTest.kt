@@ -9,10 +9,12 @@ import kotlin.test.assertTrue
 class SavedMarksTest {
     private val dune = Title("Dune: Part Three", "/d", "x/Kisskh", type = "Movie", year = 2026)
     private val primal = Title("Primal", "tv/1", TMDB, type = "TvSeries", year = 2019)
+    private val mentalist = Title("The Mentalist", "tv/5920", TMDB, type = "TvSeries", year = 2008)
     private val marks = SavedMarks(setOf(dune.key), mapOf(
-        SavedMarks.named(plainTitle(dune.name), SavedMarks.kind(dune)) to listOf(2026),
-        SavedMarks.named(plainTitle(primal.name), SavedMarks.kind(primal)) to listOf(2019),
-        SavedMarks.named("onepiece", "r") to listOf(null),
+        SavedMarks.named(plainTitle(dune.name), SavedMarks.kind(dune)) to listOf(SavedMarks.Seen(dune)),
+        SavedMarks.named(plainTitle(primal.name), SavedMarks.kind(primal)) to listOf(SavedMarks.Seen(primal)),
+        SavedMarks.named("onepiece", "r") to listOf(SavedMarks.Seen(null, false)),
+        SavedMarks.named(plainTitle(mentalist.name), SavedMarks.kind(mentalist)) to listOf(SavedMarks.Seen(mentalist)),
     ))
 
     @Test fun thisOneAndTheSameFromElsewhere() {
@@ -33,6 +35,18 @@ class SavedMarksTest {
         assertFalse(marks.has(Title("Primal", "/l", "x/Live", type = "Live")), "a channel of that name")
     }
 
+    /**
+     * As reported on Discord (anandver): The Mentalist saved, and StreamPlay's "Mentalist" and NetNaija-box's Arabic one, of
+     * no year, wore its ribbon. With a year on both it decides; without, the name keeps its "The".
+     */
+    @Test fun theMattersWithoutAYear() {
+        assertTrue(marks.has(Title("The Mentalist", "/m", "x/StreamPlay", type = "TvSeries")), "the same name, no year")
+        assertTrue(marks.has(Title("Mentalist", "/m", "x/Other", type = "TvSeries", year = 2008)), "no The, but the same year")
+        assertFalse(marks.has(Title("Mentalist", "/m", "x/StreamPlay", type = "TvSeries")), "no The and no year")
+        assertFalse(marks.has(Title("Mentalist", "/n", "x/NetNaija-box")), "nor of no kind")
+        assertFalse(SavedMarks.same("Mentalist", null, 2008, true), "the title page's match as well")
+    }
+
     @Test fun mangaApartFromWhatPlays() {
         assertTrue(marks.has(Title("One Piece", "/m", "m/MangaDex", type = MangaParts.KIND)))
         assertFalse(marks.has(Title("One Piece", "/a", "x/Anime", type = "Anime", year = 1999)))
@@ -45,10 +59,10 @@ class SavedMarksTest {
      */
     @Test fun novelsApartFromManga() {
         val wu = Title("Wu Dong Qian Kun", "/w", "m/MangaRead.org", type = MangaParts.KIND)
-        val saved = SavedMarks(emptySet(), mapOf(SavedMarks.named(plainTitle(wu.name), SavedMarks.kind(wu)) to listOf(null)))
+        val saved = SavedMarks(emptySet(), mapOf(SavedMarks.named(plainTitle(wu.name), SavedMarks.kind(wu)) to listOf(SavedMarks.Seen(null, false))))
         val novel = Title("Wu Dong Qian Kun", "/n", "n/Wuxia World", type = NovelParts.KIND)
         assertFalse(saved.has(novel)); assertTrue(saved.has(wu.copy(url = "/other", source = "m/Other")))
-        val tracked = SavedMarks(emptySet(), mapOf(SavedMarks.named(plainTitle(wu.name), SavedMarks.TRACKED_READ) to listOf(null)))
+        val tracked = SavedMarks(emptySet(), mapOf(SavedMarks.named(plainTitle(wu.name), SavedMarks.TRACKED_READ) to listOf(SavedMarks.Seen(null, false))))
         assertTrue(tracked.has(novel)); assertTrue(tracked.has(wu))
         assertFalse(tracked.has(Title("Wu Dong Qian Kun", "/a", "x/Anime", type = "Anime")))
     }

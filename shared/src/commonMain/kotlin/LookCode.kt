@@ -16,12 +16,12 @@ object LookCode {
     private const val MIX = 0x2B5E3C97L and ((1L shl 30) - 1)
 
     /** What a look is: only these of [Prefs]. */
-    fun of(p: Prefs): Prefs = Prefs().copy(room = p.room, accent = p.accent, timed = p.timed, names = p.names, watchCards = p.watchCards, posterSize = p.posterSize, tags = p.tags,
+    fun of(p: Prefs): Prefs = Prefs().copy(room = p.room, accent = p.accent, timed = p.timed, names = p.names, watchCards = p.watchCards, posterSize = p.posterSize, posters = PosterLook(tags = p.tags),
         banner = p.banner, bannerSize = p.bannerSize, compact = p.compact, liveRound = p.liveRound, contrast = p.contrast, thickRing = p.thickRing, solid = p.solid, glassy = p.glassy, letters = p.letters, corners = p.corners,
         theme = p.theme?.takeIf { p.room == Room.Custom })
 
     /** [to] with [look]'s look, the rest as it was. */
-    fun apply(to: Prefs, look: Prefs) = to.copy(room = look.room, accent = look.accent, timed = look.timed, names = look.names, watchCards = look.watchCards, posterSize = look.posterSize, tags = look.tags,
+    fun apply(to: Prefs, look: Prefs) = to.copy(room = look.room, accent = look.accent, timed = look.timed, names = look.names, watchCards = look.watchCards, posterSize = look.posterSize, posters = to.posters.copy(tags = look.tags),
         banner = look.banner, bannerSize = look.bannerSize, compact = look.compact, liveRound = look.liveRound, contrast = look.contrast, thickRing = look.thickRing, solid = look.solid, glassy = look.glassy, letters = look.letters, corners = look.corners,
         // One of Your themes comes back as it is kept there, its name and all.
         theme = look.theme?.takeIf { look.room == Room.Custom }?.let { t -> to.themes.firstOrNull { it.sameAs(t) } ?: t } ?: to.theme)
@@ -32,7 +32,7 @@ object LookCode {
         fun put(v: Int, bits: Int) { n = n or (v.toLong() and ((1L shl bits) - 1) shl at); at += bits }
         fun flag(b: Boolean) = put(if (b) 1 else 0, 1)
         put((if (p.room == Room.Custom && own == null) Room.Ink else p.room).ordinal, 5); put(p.accent.ordinal, 4); put(p.names.ordinal, 2); put(p.watchCards?.let { it.ordinal + 1 } ?: 0, 2)
-        put(posterSizes.indexOf(p.posterSize).coerceAtLeast(posterSizes.indexOf(100)), 3)
+        put(posterSizes.indexOf(p.posterSize).takeIf { it >= 0 } ?: posterSizes.indexOf(100), 3)
         flag(p.timed); flag(p.tags); flag(p.banner); flag(p.bannerSize == BannerSize.Low); flag(p.compact); flag(p.liveRound); flag(p.contrast); flag(p.thickRing); flag(p.solid); put(p.letters.ordinal and 3, 2); put(CORNERS.indexOf(p.corners), 2); flag(p.glassy)
         n = n xor MIX
         val longer = own != null || p.letters.ordinal > 3
@@ -76,7 +76,7 @@ object LookCode {
         val names = Names.entries.getOrNull(take(2)) ?: return null
         val cards = take(2).let { if (it == 0) null else WatchCards.entries.getOrNull(it - 1) ?: return null }
         val size = posterSizes.getOrNull(take(3)) ?: return null
-        val look = Prefs().copy(room = room, accent = accent, names = names, watchCards = cards, posterSize = size, timed = flag(), tags = flag(), banner = flag(),
+        val look = Prefs().copy(room = room, accent = accent, names = names, watchCards = cards, posterSize = size, timed = flag(), posters = PosterLook(tags = flag()), banner = flag(),
             bannerSize = if (flag()) BannerSize.Low else BannerSize.Big, compact = flag(), liveRound = flag(), contrast = flag(), thickRing = flag(), solid = flag())
         val low = take(2); val corners = CORNERS.getOrNull(take(2)) ?: return null; val glassy = flag()
         if (version == VERSION) return look.copy(letters = AppLetters.entries.getOrNull(low) ?: return null, corners = corners, glassy = glassy).takeIf { room != Room.Custom }

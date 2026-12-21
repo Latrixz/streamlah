@@ -182,14 +182,18 @@ class MangayomiPlugins(private val platform: Platform, private val keep: (key: S
     /** An extension's file tried before it is installed: whether it starts, its headers, and whether it has settings (a Yorin extension's: its sources too). */
     suspend fun about(path: String, info: PluginInfo): JsonObject = run(path, null, info, emptyMap(), "about", JsonArray(emptyList()), 30_000) as? JsonObject ?: throw EngineError(tr("The source failed"))
 
-    private var yorinJs: String? = null; private var yorinMedia: String? = null
+    private var yorinJs: String? = null; private var yorinMedia: String? = null; private var soraJs: String? = null
 
     private suspend fun run(path: String, key: String?, info: PluginInfo, prefs: Map<String, String>, fn: String, args: JsonArray, timeoutMs: Long, at: Int = 0): JsonElement? {
         val js = codeOf(path)
         val nuvio = nuvioJs ?: com.streamlah.res.Res.readBytes("files/nuvio.js").decodeToString().also { nuvioJs = it }
         val store = JsonObject(prefs.mapValues { JsonPrimitive(it.value) })
         val start = nuvio.replace("__NUVIO_SCRAPER_ID__", JsonPrimitive(info.internalName).toString()).replace("__NUVIO_SETTINGS__", "{}").replace("__NUVIO_TMDB_KEY__", "\"\"")
-        val setup = if (info.yorin) {
+        val setup = if (info.sora) {
+            val host = soraJs ?: com.streamlah.res.Res.readBytes("files/sora.js").decodeToString().also { soraJs = it }
+            // As Sora loads one: its script, its functions left about in the open (its letters beyond ASCII escaped, as QuickJS here wants).
+            listOf(start, "globalThis.__SORA__ = ${SoraParts.setup(info)};\nglobalThis.__MYO_STORE__ = $store;", host, VegaPlugins.script(js.removePrefix("\uFEFF")))
+        } else if (info.yorin) {
             val media = YorinParts.kindOf(info) == YorinParts.MEDIA
             val y = yorinJs ?: com.streamlah.res.Res.readBytes("files/yorin.js").decodeToString().also { yorinJs = it }
             val about = buildJsonObject { put("kind", if (media) YorinParts.MEDIA else YorinParts.MANGA); put("index", at); YorinParts.idOf(info)?.let { put("id", it) } }

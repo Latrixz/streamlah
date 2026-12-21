@@ -10,8 +10,9 @@ import androidx.compose.runtime.snapshotFlow
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.async
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.joinAll
@@ -36,7 +37,7 @@ class Feed(private val store: Store, val all: Boolean, /** One short drama opene
     var from = 0
     /** Still finding more; nothing more to find. */
     var finding by mutableStateOf(false); private set
-    var done by mutableStateOf(solo); private set
+    var done by mutableStateOf(solo); internal set
     /** Why none could be had, where none was. */
     var why by mutableStateOf<String?>(null); private set
     /** Titles in Keep watching from here: only those gone into (its bar pressed, or played on into its episode 2), never one only swiped through, however long watched. */
@@ -71,11 +72,23 @@ class Feed(private val store: Store, val all: Boolean, /** One short drama opene
         job = store.scope.launch {
             finding = true
             try {
-                while (items.size <= want) {
-                    mix()
-                    val batch = take(2)
-                    if (batch.isEmpty()) { if (!more()) { done = true; break } else continue }
-                    coroutineScope { batch.map { t -> async { ready(t) } }.awaitAll() }.filterNotNull().forEach { items += it }
+                coroutineScope {
+                    // Several titles tried at once, each joining the feed the moment it is found to play: the quickest comes first, never
+                    // waiting on a slower one beside it (the owner waited long for the first). More at once for the first, as it is waited for.
+                    val trying = ArrayList<Deferred<FeedItem?>>()
+                    while (true) {
+                        while (items.size <= want && trying.size < (if (items.isEmpty()) FIRST_AT_ONCE else AT_ONCE)) {
+                            mix()
+                            val t = take(1).firstOrNull() ?: break
+                            trying += async { ready(t) }
+                        }
+                        if (trying.isEmpty()) {
+                            if (items.size > want) break
+                            if (!more()) { done = true; break } else continue
+                        }
+                        val (d, got) = select { trying.forEach { d -> d.onAwait { d to it } } }
+                        trying.remove(d); got?.let { items += it }
+                    }
                 }
             } finally { finding = false }
         }
@@ -150,13 +163,21 @@ class Feed(private val store: Store, val all: Boolean, /** One short drama opene
             val line = if (d.episodes.isEmpty()) listOfNotNull(d.movieData?.let { Episode(t.name, null, null, it, null, null, null) }) else queue(d.episodes, d.episodes.first())
             val e = line.firstOrNull() ?: return@withTimeoutOrNull null
             val got = store.streams(t, e.data)
-            if (got.links.none { !it.torrent }) null else FeedItem(t, e, line, got, store.platform.now())
+            // A swipe never lands on one whose server turns it away (DramaExpress gave links its CDN answered 403, the owner saw them
+            // load on the poster and fail): the first few asked a few bytes at once, those that answer nothing to play let go.
+            val tried = got.links.filter { !it.torrent }.take(4)
+            val dead = coroutineScope { tried.map { l -> async { l.takeIf { store.platform.reach(l).let { r -> r == Reach.No || r == Reach.Gone || r == Reach.Page } } } }.awaitAll() }.filterNotNull().toSet()
+            val links = got.links.filter { it !in dead }
+            if (links.none { !it.torrent }) null else FeedItem(t, e, line, got.copy(links = links), store.platform.now())
         }
     } catch (e: CancellationException) { throw e } catch (_: Throwable) { null }
 
     companion object {
-        /** Ready beyond the one playing. */
-        const val AHEAD = 3
+        /** Ready beyond the one playing: as many as a quick thumb gets through while more are found (TikTok and Reels keep several). */
+        const val AHEAD = 6
+        /** Titles tried at once for the first, and after it. */
+        const val FIRST_AT_ONCE = 4
+        const val AT_ONCE = 2
         /** A title given this long to show it plays. */
         const val WAIT_MS = 25_000L
         /** A source given this long to show its rows (or a next page). */
@@ -180,10 +201,116 @@ fun swipeShown(store: Store, nav: Nav) = nav.tab == Tab.Home &&
     // One Home for everything: there whenever a Shorts source is.
     if (store.prefs.categories) store.prefs.mediaNow == Media.Shorts else store.prefs.sourcesIn(store.homeSources, Media.Shorts).isNotEmpty()
 
-/** Swipe's feed opened on its first title, once one is found to play; said where none could be. */
+/** Swipe's feed found ahead ([prepareSwipe]), and what it goes through ([swipeKey]): another source chosen, another is found. */
+internal class SwipeAhead(val key: String, val feed: Feed)
+
+/** The sources Swipe goes through, as [Feed] chooses them: Home's source changed to another (a film's, in One Home) changes nothing. */
+private fun swipeKey(store: Store): String {
+    val shorts = store.prefs.sourcesIn(store.homeSources, Media.Shorts)
+    val one = store.current?.takeIf { c -> store.prefs.swipeOne && shorts.any { it.id == c.id } }
+    return (if (one != null) listOf(one) else shorts).joinToString("|") { it.id }
+}
+
+private const val SWIPED_FILE = "swiped.txt"
+
+/** Its first title's streams too old to play (a source's links don't last), or none was found: found again. */
+private fun Feed.stale(store: Store) = items.firstOrNull()?.let { store.platform.now() - it.at > Feed.FRESH_MS - AHEAD_SPARE_MS } ?: (done && items.isEmpty())
+
+/** A margin before what was found is too old, for the press that comes then. */
+private const val AHEAD_SPARE_MS = 30_000L
+
+/**
+ * Swipe's first titles found to play while Home shows its button, so a press opens the first at once rather than after the source's
+ * pages and streams are asked for (the owner's idea). Found again as they grow old, a few times while Home stays open; not on a device
+ * with little to spare (Store.light), where Home itself comes first. One Home for everything shows the button to all with a Shorts
+ * source, most of them there for other things: there only once Swipe has been used on this device, sparing the sources' servers.
+ */
+suspend fun keepSwipeReady(store: Store) {
+    if (store.light) return
+    // Read in either way of Home: Swipe's first title is readied in a player only where it has been used ([WarmSwipe]).
+    val used = store.swipedHere ?: (runCatching { store.platform.read(SWIPED_FILE) }.getOrNull() != null).also { store.swipedHere = it }
+    if (!store.prefs.categories && !used) return
+    // Home's own rows first.
+    delay(2_000)
+    repeat(4) {
+        prepareSwipe(store)
+        delay(Feed.FRESH_MS - AHEAD_SPARE_MS)
+    }
+}
+
+/** A feed for Swipe begun, unless the one begun already is for the same sources and still fresh. */
+fun prepareSwipe(store: Store) {
+    val k = swipeKey(store)
+    store.swipeAhead?.let { if (it.key == k && !it.feed.stale(store)) return; it.feed.stop() }
+    val f = Feed(store, !store.prefs.swipeOne)
+    store.swipeAhead = SwipeAhead(k, f)
+    f.fill(-Feed.AHEAD)
+}
+
+/** The feed found ahead, taken for Swipe: none where it is for other sources or grown old. */
+private fun takeSwipeAhead(store: Store): Feed? {
+    val a = store.swipeAhead ?: return null
+    store.swipeAhead = null
+    if (a.key == swipeKey(store) && !a.feed.stale(store)) return a.feed
+    a.feed.stop(); return null
+}
+
+/**
+ * Swipe's first title opened paused in a player of its own ([WarmSwipe]); [taken] as Swipe is pressed on it, for Swipe's page to play
+ * and release (Home, gone as the page comes, would let it go first: the owner still saw the page loading).
+ */
+internal class SwipeWarm(val data: String, val player: Player) {
+    var streams: Streams? = null; var at = 0; var taken = false
+}
+
+/**
+ * Swipe's first title found ahead, opened paused on its first picture out of sight while Home shows, so a press shows it playing
+ * at once, as a swipe to the next does (the owner's idea). Only on Wi-Fi, as it downloads the start of a video that may never be
+ * watched; only where Swipe has been used on this device; not where graphics are light, nor where another app plays videos.
+ * It has no sound at all until it is played ([Platform.rememberQuietPlayer]). A fresher title found later is readied in its place.
+ */
+@androidx.compose.runtime.Composable
+internal fun WarmSwipe(store: Store) {
+    if (store.light || store.platform.metered || store.swipedHere != true || store.prefs.playerFor(false) != null) return
+    val item = store.swipeAhead?.feed?.items?.firstOrNull() ?: return
+    androidx.compose.runtime.key(item) {
+        val p = store.platform.rememberQuietPlayer(store.prefs.buffer, store.prefs.software)
+        val w = androidx.compose.runtime.remember(p) { SwipeWarm(item.first.data, p) }
+        androidx.compose.runtime.DisposableEffect(w) { onDispose { if (!w.taken) { if (store.swipeWarm === w) store.swipeWarm = null; p.release() } } }
+        androidx.compose.runtime.LaunchedEffect(w) {
+            val prefs = store.prefs; val weak = store.platform.lowMemory; val most = mostFor(prefs.quality, weak)
+            // As Swipe's page ranks them, so that it plays what it would have chosen.
+            val list = ranked(kept(item.streams.links, prefs.quality, prefs.hide), most, weak, store.worked::hostRecord, Wanted(prefs.playFirst, prefs.playLast).takeIf { !it.none }, soundsOf(prefs), mineOf(prefs))
+            val at = list.indexOfFirst { !it.torrent }.takeIf { it >= 0 } ?: return@LaunchedEffect
+            p.mute(true)
+            p.ready(list[at], forStream(item.streams.subtitles, list[at]), prefs.software, most, list)
+            w.streams = item.streams.copy(links = list); w.at = at
+            store.swipeWarm = w
+        }
+    }
+}
+
+/** The title readied on Home, where Swipe's page opens on it: heard and played, the page's own from now. */
+internal fun takeSwipeWarm(store: Store, s: Screen.Play): SwipeWarm? {
+    // Only one Swipe was pressed on: any other page leaves it to Home, which lets it go.
+    val w = store.swipeWarm?.takeIf { it.taken } ?: return null
+    store.swipeWarm = null
+    if (s.feed == null || s.index != 0 || s.episodes.getOrNull(0)?.data != w.data || w.streams == null || w.player.failure != null) { w.player.release(); return null }
+    store.swipeTaken = w
+    w.player.mute(false); w.player.play()
+    return w
+}
+
+/** Swipe's feed opened on its first title, once one is found to play; said where none could be. At once where it was found ahead. */
 fun startSwipe(store: Store, nav: Nav) {
     if (nav.swipeStarting) return
-    val f = Feed(store, !store.prefs.swipeOne)
+    if (store.swipedHere != true) { store.swipedHere = true; store.scope.launch { runCatching { store.platform.write(SWIPED_FILE, "1") } } }
+    val f = takeSwipeAhead(store) ?: Feed(store, !store.prefs.swipeOne)
+    if (f.items.isNotEmpty()) {
+        // The first title readied in a player on Home: claimed for the page, before Home lets it go.
+        store.swipeWarm?.takeIf { it.data == f.items.first().first.data && it.streams != null }?.taken = true
+        nav.push(Screen.Play(f.items.first().title, f.episodes(), 0, 0, feed = f)); return
+    }
     nav.swipeStarting = true
     store.notice = tr("Finding something to watch…")
     store.scope.launch {

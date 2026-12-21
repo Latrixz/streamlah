@@ -96,6 +96,12 @@ fun PlayerSettings(nav: Nav) {
                                 if (!x) set { it.copy(secondPlayer = false) }
                                 else two.download { e -> if (e == null) { set { it.copy(secondPlayer = true) }; store.notice = tr("Videos play in mpv from now on") } else store.notice = e }
                             }
+                            // Downloaded: it can be let go again, its room given back, and ExoPlayer plays.
+                            if (two.here && going == null) item("Remove mpv", SettingRow) {
+                                Pick(tr("Remove mpv"), false, note = tr("Frees about {1} MB. ExoPlayer plays every video; mpv can be downloaded again", two.megabytes), modifier = mark("Remove mpv"), lead = tile(Icons.bin, Hue.red)) {
+                                    set { it.copy(secondPlayer = false) }; two.remove(); store.notice = tr("mpv removed")
+                                }
+                            }
                         }
                         if (store.platform.buffers.size > 1) choice(tr("Read ahead"), listOf(0) + store.platform.buffers, p.buffer, { if (it == 0) tr("What suits this device") else "$it MB" }, about = tr("More rides out a bad connection, and takes memory. From the next video."), icon = Icons.pulse, hue = Hue.amber) { x -> set { it.copy(buffer = x) } }
                         // Kept of what was played, a megabyte a second at most: no more than the most read ahead this device allows.
@@ -103,10 +109,10 @@ fun PlayerSettings(nav: Nav) {
                         if (behinds.size > 2) choice(tr("Rewind buffer"), behinds, p.keepBehind.takeIf { it in behinds } ?: 0,
                             { when { it == 0 -> tr("What suits this device"); it < 0 -> tr("Off"); it < 60 -> tr("{1} s", it); else -> tr("{1} minutes", it / 60) } },
                             about = tr("Keeps what was just played, so going back plays at once instead of loading again. More takes memory. From the next video."), icon = Icons.rewind, hue = Hue.teal) { x -> set { it.copy(keepBehind = x) } }
-                        if (others.isNotEmpty() || p.player != null) choice(tr("Play videos in"), listOf(null, "ask") + others.map { it.first }, p.player, { id -> when (id) { null -> "Streamlah"; "ask" -> tr("Ask each time"); else -> others.firstOrNull { it.first == id }?.second ?: id } },
+                        if (others.isNotEmpty() || p.player != null) choice(tr("Play videos in"), listOf<String?>(null) + listOfNotNull("ask".takeIf { store.platform.androidHost }) + others.map { it.first }, p.player, { id -> when (id) { null -> "Streamlah"; "ask" -> tr("Ask each time"); else -> others.firstOrNull { it.first == id }?.second ?: id } },
                             about = tr("In another app there are no skips, and the next episode isn't played by itself."), icon = Icons.box, hue = Hue.slate) { x -> set { it.copy(player = x) } }
                         // Live TV's own (issue 21): a channel in this player, films in another, or the other way round.
-                        if (others.isNotEmpty() || p.livePlayer.isNotEmpty()) choice(tr("Play Live TV in"), listOf("", LIVE_HERE, "ask") + others.map { it.first }, p.livePlayer,
+                        if (others.isNotEmpty() || p.livePlayer.isNotEmpty()) choice(tr("Play Live TV in"), listOfNotNull("", LIVE_HERE, "ask".takeIf { store.platform.androidHost }) + others.map { it.first }, p.livePlayer,
                             { id -> when (id) { "" -> tr("Same as videos"); LIVE_HERE -> "Streamlah"; "ask" -> tr("Ask each time"); else -> others.firstOrNull { it.first == id }?.second ?: id } },
                             icon = Icons.tv, hue = Hue.red) { x -> set { it.copy(livePlayer = x) } }
                         // A television has no Touch tab: its mouse holds for speed too.
@@ -242,7 +248,9 @@ fun PlayerSettings(nav: Nav) {
                     }
                     Group.Touch -> {
                         if (store.platform.canFloat) switch(tr("Small window when I leave"), p.floatAway, tr("The video goes on over other apps"), icon = Icons.float, hue = Hue.violet) { it.copy(floatAway = !it.floatAway) }
-                        switch(tr("Turn the phone with the video"), p.turn, icon = Icons.turn, hue = Hue.blue) { it.copy(turn = !it.turn) }
+                        // Issue 32: one who watches standing has it open so every time; the rotate button still turns it.
+                        choice(tr("Open the player"), listOf(null, Way.Tall, Way.Wide), p.turning.opens, { when (it) { null -> tr("As the video has it"); Way.Tall -> tr("Portrait"); Way.Wide -> tr("Landscape") } }, icon = Icons.phone, hue = Hue.blue) { x -> set { it.copy(turning = it.turning.copy(opens = x)) } }
+                        switch(tr("Turn the phone with the video"), p.turn, icon = Icons.turn, hue = Hue.blue) { it.copy(turning = it.turning.copy(withVideo = !it.turn)) }
                         switch(tr("Time and battery"), Ctl.Clock in barsOf(p, BarsKind.Touch, store.platform.canFloat).all, tr("While the controls show. Under Controls, put it on any bar"), icon = Icons.clock, hue = Hue.slate) { it.withClock(Ctl.Clock !in barsOf(it, BarsKind.Touch, store.platform.canFloat).all) }
                         choice(tr("Swipe on the left"), Swipe.entries, p.leftSwipe, { it.label }, icon = Icons.back, hue = Hue.amber) { x -> set { it.copy(leftSwipe = x) } }
                         choice(tr("Swipe on the right"), Swipe.entries, p.rightSwipe, { it.label }, icon = Icons.forward, hue = Hue.amber) { x -> set { it.copy(rightSwipe = x) } }
@@ -270,7 +278,7 @@ fun PlayerSettings(nav: Nav) {
 /** How subtitles look: the same lines here and beside a playing video. */
 fun LazyListScope.textLook(p: Prefs, store: Store) {
     fun set(f: (Prefs) -> Prefs) { store.setPrefs(f) }
-    item("look size", SettingRow) { NumberDial(tr("Size"), p.size, 60..220, 10) { v -> set { it.copy(size = v) } } }
+    item("look size", SettingRow) { NumberDial(tr("Size"), p.size, 30..220, 10) { v -> set { it.copy(size = v) } } }
     item("look raise", SettingRow) { NumberDial(tr("Height"), p.raise, 0..40, 2) { v -> set { it.copy(raise = v) } } }
     item("look tint", SettingRow) { ColourLine(tr("Colour"), p.textColour) { v -> set { it.withText(v) } } }
     item("look solid", SettingRow) { NumberDial(tr("Opacity"), p.textSolid, 20..100, 10) { v -> set { it.copy(textSolid = v) } } }
@@ -343,7 +351,7 @@ internal fun playerKeys(ctrl: String, step: String, click: Boolean): List<Triple
     Triple(listOf("←", "→"), tr("Back or ahead"), tr("{1} at a time", step)),
     Triple(listOf("↑", "↓"), tr("Louder or quieter"), tr("The mouse wheel too")),
     Triple(listOf("M"), tr("Sound off or on"), null),
-    Triple(listOf("F"), tr("Full screen"), tr("A double click too")),
+    Triple(listOf("F", "F11"), tr("Full screen"), tr("A double click too")),
     Triple(listOf(tr("Esc")), tr("Leave full screen, or go back"), null),
     Triple(listOf("N"), tr("Next episode"), null),
     Triple(listOf("+", "−", "0"), tr("Larger, smaller, or as it was"), tr("{1} and the mouse wheel too, about the mouse", ctrl)),

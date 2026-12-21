@@ -97,6 +97,8 @@ interface Platform {
      * title of [open]'s key (Store.openKey). False where the device shows none.
      */
     fun notify(id: Int, heading: String, text: String, open: String?): Boolean = false
+    /** The home screen's widgets ([WidgetShelf]): kept, with their pictures, for them to show while the app is closed. Where there are none, nothing. */
+    fun showWidgets(shelf: WidgetShelf) {}
     /** Asks the person to let the app show notifications, where the system asks (Android 13 and on, an iPhone); true if it may. */
     suspend fun allowNotifications(): Boolean = true
     /** The device shows notifications of what is new (not a TV's). */
@@ -123,6 +125,13 @@ interface Platform {
     @Composable fun BackHandler(enabled: Boolean, onBack: () -> Unit)
     /** [bufferMb] 0 is what suits the device. */
     @Composable fun rememberPlayer(bufferMb: Int, software: Boolean): Player
+    /**
+     * A player readied out of sight (Swipe's first title, on Home): no sound at all, nor the sound taken from another app, until
+     * [Player.mute] gives it some; not the one a picture in picture or the volume keys follow until the page playing it leads it.
+     */
+    @Composable fun rememberQuietPlayer(bufferMb: Int, software: Boolean): Player = rememberPlayer(bufferMb, software)
+    /** [p], made by [rememberQuietPlayer] elsewhere, taken up by the page that plays it as [rememberPlayer]'s own would be. */
+    @Composable fun rememberGiven(p: Player): Player = androidx.compose.runtime.remember { p }
     /**
      * A quiet player for a few moments of a video beside the page (a title's trailer): it begins without sound, takes the sound
      * from no other app until [Player.mute] gives it some, and isn't the one a picture in picture or the volume keys follow.
@@ -179,6 +188,8 @@ interface Platform {
     suspend fun openCheck(check: Check): Boolean
     /** [url]'s page to the person, as an extension's web view with [agent] would load it, until they close it: its cookies then; null where there is no browser. */
     suspend fun visit(url: String, agent: String?): Map<String, String>? = null
+    /** The browser's cookies of [url]'s site gone (a website signed out of). */
+    suspend fun forgetSite(url: String) {}
     /** What an Aidoku source is given (the web, pages taken apart); [keep] told of its settings as they change. Null where none can run. */
     fun aidokuWorld(keep: (Map<String, String>) -> Unit): AidokuWorld? = null
     /** Aidoku's sources run here (their WebAssembly runtime wants Android 8.1 or newer). */
@@ -226,12 +237,23 @@ interface Platform {
     val readsOnline: Boolean get() = false
     /** Asks, with [body] as JSON where there is one. Any answer is an answer. */
     suspend fun send(url: String, headers: Map<String, String>, body: String?, method: String? = null): Answer
+    /** Where asking leads ([send], its redirect not followed nor its answer read): the address its Location names; null where it doesn't lead on. */
+    suspend fun leadsTo(url: String, headers: Map<String, String>, body: String?, method: String? = null): String? = null
     /** As [send], posted, waiting as long as two minutes for its answer: a person's own AI, thinking on their own computer. */
     suspend fun sendLong(url: String, headers: Map<String, String>, body: String): Answer = send(url, headers, body, "POST")
     fun socket(url: String, onText: (String) -> Unit, onEnd: (code: Int) -> Unit): Socket
     /** Kept where other apps can't read it. */
     suspend fun secret(name: String): String?
     suspend fun keepSecret(name: String, text: String?)
+    /** A fingerprint or face set up on this phone, of which kinds ([Biometric]); null where none is (a TV, a computer, nothing set up). Asked each time: one may be set up while the app is open. */
+    fun biometric(): Biometric? = null
+    /** The phone's own prompt for the finger or face, titled [title], [back] its way back (Use PIN): true where it was the person's. */
+    suspend fun askBiometric(title: String, back: String): Boolean = false
+    /** [text] kept as [name] where only a strong finger or face ([Biometric.strong]) gives it back, after the phone's prompt; null forgets it.
+     *  The prompt may come as it is kept too (Android's key asks for it to seal). False where it wasn't kept. */
+    suspend fun keepBehindBiometric(name: String, text: String?, title: String, back: String): Boolean = false
+    /** What [keepBehindBiometric] kept as [name], after the phone's prompt; null where it was cancelled or missed, or nothing is kept (the prompt comes all the same). */
+    suspend fun takeBehindBiometric(name: String, title: String, back: String): String? = null
     /** Shows a page to sign in on, until it leads to [back]: that address, or null where the person left it. */
     suspend fun signIn(name: String, url: String, back: String): String?
     val canSignIn: Boolean
@@ -270,6 +292,8 @@ interface Platform {
     fun copy(text: String): Boolean = false
     /** Hands [text] to the device's own way of sending it (a chat app, mail), which the person chooses; false where there is none. */
     fun shareText(text: String): Boolean = false
+    /** Pages may be looked inside with a developer's tools (Settings › Browser › Let pages be inspected): this device's own. */
+    fun letInspect(on: Boolean) {}
     /** Whether [shareText] can hand anything over here. */
     val sharesText: Boolean get() = false
     /** What pasting would put in, where there is a clipboard and it holds words; null otherwise. */
@@ -341,6 +365,8 @@ interface Platform {
     /** A subtitle's file; false where it couldn't be had. */
     suspend fun saveText(text: Subtitle, of: Stream, path: String): Boolean
     suspend fun deleteTree(dir: String)
+    /** The file at [from] moved to [to] (not over one there): false where it can't be, the file left where it was. */
+    suspend fun moveFile(from: String, to: String): Boolean = false
     /** Takes away the folder [dir] where nothing is left in it. */
     suspend fun deleteIfEmpty(dir: String) {}
     suspend fun treeBytes(dir: String): Long
@@ -493,10 +519,6 @@ expect fun pictureShader(bitmap: ImageBitmap, matrix: androidx.compose.ui.graphi
 
 object Probe {
     var bits = 0; fun on(b: Int) = bits and b != 0
-    /** Live TV fetches nothing (StreamLah Test, for a Mi Box 4: is it what brings the box down?). Its playlists stay, and sync. */
-    @kotlin.concurrent.Volatile var noLive = false
-    /** Sync takes in nothing from the other devices (StreamLah Test, for the same box): it still sends and fetches. */
-    @kotlin.concurrent.Volatile var noTake = false
 }
 
 /** Why something couldn't be kept, in words. [stale]: its links may only have aged. */

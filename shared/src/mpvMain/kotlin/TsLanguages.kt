@@ -2,7 +2,7 @@ package com.streamlah
 
 /**
  * The languages of an HLS stream's sound tracks, from its first piece: each MPEG-TS sound track's ISO 639 code, in the order FFmpeg
- * gives them (its programme's order), null where a track says none. mpv 0.36's FFmpeg (Mac, Windows, Linux) gives an HLS stream's
+ * gives them (its programme's order), null where a track says none. mpv 0.36's FFmpeg (Mac, Linux) gives an HLS stream's
  * tracks without the languages its pieces say, so a stream of four sounds (MovieBox's Korean, English, Hindi, Tamil) showed Audio 1 to 4.
  * Empty where it isn't MPEG-TS or has no programme in [bytes]. A piece behind a picture's bytes (a .jpg that isn't one) is found past them.
  */

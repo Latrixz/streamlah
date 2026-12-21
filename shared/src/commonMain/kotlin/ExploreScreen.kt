@@ -394,7 +394,7 @@ fun ExploredScreen(screen: Screen.DetailsOf, nav: Nav) {
             }
             if (error != null) Column(Modifier.padding(top = 14.dp).widthIn(max = 620.dp)) { Said(error!!, false); Spacer(Modifier.height(10.dp)); Button(tr("Try again")) { attempt++ } }
             if (d == null && error == null) Column(Modifier.padding(top = 22.dp).widthIn(max = 620.dp), Arrangement.spacedBy(10.dp)) { for (part in listOf(1f, .94f, .6f)) Bone(Modifier.fillMaxWidth(part).height(13.dp)) }
-            d?.plot?.let { var all by remember { mutableStateOf(false) }; Txt(remember(it) { story(it) }, type.body.copy(color = Ink.ivory.copy(alpha = .8f)), Modifier.padding(top = 18.dp).widthIn(max = 620.dp).then(if (store.platform.isTv) Modifier else Modifier.pointerInput(Unit) { detectTapGestures { all = !all } }), if (all) 60 else if (wide) 5 else 4) }
+            d?.plot?.let { var all by remember { mutableStateOf(false) }; Copyable { Txt(remember(it) { story(it) }, type.body.copy(color = Ink.ivory.copy(alpha = .8f)), Modifier.padding(top = 18.dp).widthIn(max = 620.dp).then(if (store.platform.isTv) Modifier else Modifier.tappedOver { all = !all }), if (all) 60 else if (wide) 5 else 4) } }
             val line = d?.let { (it.tags.take(4).map { g -> tr(g) } + listOfNotNull(about?.seasons, it.status?.let { s -> tr(if (s == "Completed") "Ended" else s) })).joinToString("   ") }.orEmpty()
             if (line.isNotEmpty()) Txt(line, type.small, Modifier.padding(top = 12.dp), 2)
         }
@@ -465,7 +465,7 @@ fun ExploredScreen(screen: Screen.DetailsOf, nav: Nav) {
     BackBar(nav, page) { m -> if (wide && page.firstVisibleItemIndex == 0) HeroSound(hero, m) } }
 }
 
-/** More that is known of a title (its studio, when it aired, who made it), a few to a line. Each takes the focus, so a remote goes through them. */
+/** More that is known of a title (its studio, when it aired, who made it, its other names), a few to a line. Each takes a remote's focus, so it goes through them; elsewhere they can be chosen and copied. */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun Facts(facts: List<Pair<String, String>>, edge: androidx.compose.ui.unit.Dp) {
@@ -475,12 +475,14 @@ private fun Facts(facts: List<Pair<String, String>>, edge: androidx.compose.ui.u
         BoxWithConstraints(Modifier.fillMaxWidth()) {
             val gap = 10.dp; val across = if (wide) maxOf(2, (maxWidth / 230.dp).toInt()).coerceAtMost(5) else 2
             val w = (maxWidth - gap * (across - 1)) / across
-            FlowRow(Modifier.focusGroup(), Arrangement.spacedBy(gap), Arrangement.spacedBy(gap)) {
-                for ((name, value) in facts) Column(Modifier.width(w).pressable(14.dp) {}.background(Ink.raised, RoundedCornerShape(14.dp)).padding(horizontal = 14.dp, vertical = 11.dp)) {
+            // A remote goes through them one by one; elsewhere their words can be chosen and copied (another of its names, to search by), which a press would take.
+            val tv = LocalStore.current.platform.keyed
+            Copyable { FlowRow(Modifier.focusGroup(), Arrangement.spacedBy(gap), Arrangement.spacedBy(gap)) {
+                for ((name, value) in facts) Column(Modifier.width(w).then(if (tv) Modifier.pressable(14.dp) {} else Modifier).background(Ink.raised, RoundedCornerShape(14.dp)).padding(horizontal = 14.dp, vertical = 11.dp)) {
                     Txt(name, type.small.copy(color = Ink.mute), maxLines = 1)
                     Txt(value, type.label, Modifier.padding(top = 3.dp), 4)
                 }
-            }
+            } }
         }
     }
 }

@@ -102,8 +102,10 @@ fun BoxScope.ProfileMenu(nav: Nav, slide: Modifier) {
             .clickable(null, null) {}.padding(10.dp).keepsFocus(), Arrangement.spacedBy(6.dp), content = content)
     } else Drawer(::close, slide, 360.dp, .85f, fit = true, modifier = Modifier.padding(start = 18.dp, end = 18.dp, bottom = 24.dp), arrangement = Arrangement.spacedBy(8.dp), content = content)
     asking?.let { p ->
-        if (p.password) PasswordPad(tr("Enter the password for {1}", p.label), p.avatar, { p.opens(it) }, { asking = null; go(p) }, { asking = null }, photo = p.photo)
-        else PinPad(tr("Enter the PIN for {1}", p.label), p.avatar, { p.opens(it) }, { asking = null; go(p) }, { asking = null }, photo = p.photo)
+        val bio = store.biometric?.any?.takeIf { p.id in store.bioHere.profiles }
+        val byBio: suspend () -> Unit = { if (store.openProfileByBiometric(p)) { asking = null; go(p) } }
+        if (p.password) PasswordPad(tr("Enter the password for {1}", p.label), p.avatar, { p.opens(it) }, { asking = null; go(p) }, { asking = null }, photo = p.photo, bio = bio, byBio = byBio, bioAtOnce = true)
+        else PinPad(tr("Enter the PIN for {1}", p.label), p.avatar, { p.opens(it) }, { asking = null; go(p); store.pinOpened(p) }, { asking = null }, photo = p.photo, bio = bio, byBio = byBio, bioAtOnce = true)
     }
 }
 

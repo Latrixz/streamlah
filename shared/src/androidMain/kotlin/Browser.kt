@@ -28,6 +28,9 @@ import kotlin.coroutines.resume
  * such a check leaves goes with the extension's requests. A check that wants a person is shown to one, never answered here.
  */
 @SuppressLint("SetJavaScriptEnabled")
+/** The one there is: a website's page asks it where pages go before its first loads. */
+@Volatile internal var shared: Browser? = null
+
 class Browser(private val app: Context, private val activity: () -> Activity?, low: Boolean, private val reply: suspend (method: String, params: JSONObject) -> JSONObject?) {
     val waiting = androidx.compose.runtime.mutableStateListOf<Check>()
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
@@ -36,6 +39,7 @@ class Browser(private val app: Context, private val activity: () -> Activity?, l
     private val held = HashMap<String, Held>()
     private val agent by lazy { runCatching { android.webkit.WebSettings.getDefaultUserAgent(app) }.getOrNull() }
     init {
+        shared = this
         // Cloudflare's pass from an earlier run is still in the web view's cookies: that site's pictures go with it (and its agent).
         SitePasses.lasting = { url ->
             CookieManager.getInstance().getCookie(url)?.takeIf { "cf_clearance=" in it }?.let { c ->
@@ -168,18 +172,22 @@ class Browser(private val app: Context, private val activity: () -> Activity?, l
 
     /** Where web pages go: the proxy set, else secure DNS's relay ([DnsRelay]), else straight. */
     @Volatile var way: ProxyAt? = null
-    private var told: ProxyAt? = null
+    private var told: String? = null
     private var toldOnce = false
-    /** Tells WebView [way] where it changed; [done] once its pages go so. Nothing is told while there is nothing to tell. */
+    /**
+     * Tells WebView where its pages go, where that changed; [done] once they go so. Nothing is told while there is nothing to tell.
+     * The proxy set (or the relay); else, where an extension sends the app's requests (ByeDPI's, against blocking), there too
+     * (a Discord user: sites the network blocks opened nowhere in the browser): pages and what the app fetches go one way.
+     */
     @Synchronized fun tell(done: () -> Unit = {}) {
-        val to = way
+        val to = Proxying.now?.url ?: Proxies.extensionRule() ?: way?.url
         if (to == told && (toldOnce || to == null)) return done()
         toldOnce = true; told = to
         runCatching {
             if (!androidx.webkit.WebViewFeature.isFeatureSupported(androidx.webkit.WebViewFeature.PROXY_OVERRIDE)) return done()
             val c = androidx.webkit.ProxyController.getInstance()
             if (to == null) c.clearProxyOverride({ it.run() }, done)
-            else c.setProxyOverride(androidx.webkit.ProxyConfig.Builder().addProxyRule(to.url).apply { NEARBY_RULES.forEach(::addBypassRule) }.build(), { it.run() }, done)
+            else c.setProxyOverride(androidx.webkit.ProxyConfig.Builder().addProxyRule(to).apply { NEARBY_RULES.forEach(::addBypassRule) }.build(), { it.run() }, done)
         }.onFailure { android.util.Log.w("StreamLah", "The browser keeps its way to the network", it); done() }
     }
     /** [tell], waited for: a page shown to the person loads by the way set from its first request. */

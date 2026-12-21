@@ -30,6 +30,7 @@ data class MediaServer(
     /** The folder its videos are in, on a share. */ val path: String = "",
     /** A website's: what was found of it when it was looked at. */ val site: SiteMap? = null,
     /** A website's name as the person renamed it; [name] stays what its titles are kept under. */ val label: String? = null,
+    /** A website turned off by the person: kept and synced, but not on Home, in Search or in the Browser's sites; what was saved from it still opens. */ val off: Boolean = false,
 ) {
     val sourceId get() = "$SERVER_PLUGIN/$name"
     /** The name it shows: the person's, else a website added under its address by the site's own word ("luciferdonghua"). */
@@ -45,6 +46,8 @@ interface ServerShelf {
     suspend fun rows(some: (List<Row>) -> Unit): List<Row> = rows().also(some)
     suspend fun page(section: String, page: Int): Page
     suspend fun search(query: String): List<Title>
+    /** The [page]th page of [query]'s titles, where it has more than one (a website's search results over pages); else all in the first. */
+    suspend fun searchPage(query: String, page: Int): Page = if (page <= 1) search(query).let { Page(it, false) } else Page(emptyList(), false)
     suspend fun details(t: Title): Details
     suspend fun streams(data: String): Streams
     /** Told how far it was watched (to the end, or where it was left), where the server keeps that for its other apps. */
@@ -61,7 +64,10 @@ class ServerError(message: String) : Exception(message)
 class MediaLibrary(private val platform: Platform, private val lookUp: suspend (String, Int?, Boolean) -> TmdbHit?, private val servers: () -> List<MediaServer>) {
     private val shelves = HashMap<String, Pair<String, ServerShelf>>()
 
-    fun sources(): List<Source> = servers().filter { !it.kind.music && (!it.kind.web || it.site?.works == true) }.map { s ->
+    fun sources(): List<Source> = sourcesOf(servers().filter { !it.off })
+    /** Those turned off ([MediaServer.off]): only for what was saved from them to open. */
+    fun offSources(): List<Source> = sourcesOf(servers().filter { it.off })
+    private fun sourcesOf(all: List<MediaServer>) = all.filter { !it.kind.music && (!it.kind.web || it.site?.works == true) }.map { s ->
         if (s.kind.web) Source(s.shown, SERVER_PLUGIN, null, s.site?.rows.orEmpty().isNotEmpty(), emptyList(), s.site?.icon, (s.site ?: SiteMap()).types, server = s.id, key = s.sourceId)
         else Source(s.name, SERVER_PLUGIN, null, true, emptyList(), null, listOf("Movie", "TvSeries"), server = s.id)
     }
@@ -70,9 +76,11 @@ class MediaLibrary(private val platform: Platform, private val lookUp: suspend (
     fun serverOf(source: Source) = servers().firstOrNull { it.id == source.server } ?: throw ServerError(tr("This server was removed"))
 
     suspend fun secretOf(s: MediaServer): String? = platform.secret("server-${s.id}")
-    suspend fun keepSecret(s: MediaServer, secret: String?) { if (platform.secret("server-${s.id}") != secret) { platform.keepSecret("server-${s.id}", secret); onSecret("server-${s.id}") }; shelves.remove(s.id) }
+    suspend fun keepSecret(s: MediaServer, secret: String?) { if (platform.secret("server-${s.id}") != secret) { platform.keepSecret("server-${s.id}", secret); onSecret("server-${s.id}"); kept(s) }; shelves.remove(s.id) }
     /** A server's password changed here: told to sync. */
     var onSecret: (String) -> Unit = {}
+    /** A server's secret changed (here, or from another device): a website's sign-in is taken up ([WebsiteKeeper]). */
+    var kept: (MediaServer) -> Unit = {}
 
     /** Who this app is to a server: the same for as long as it is installed. */
     suspend fun device(): String = platform.secret("server-device") ?: secureRandom().let { r -> (1..20).map { "abcdefghijklmnopqrstuvwxyz0123456789"[r.nextInt(36)] }.joinToString("") }.also { platform.keepSecret("server-device", it) }
@@ -143,10 +151,15 @@ fun serverAddress(input: String, kind: ServerKind): String {
 
 /** What is saved, for its marks ([Store.savedMarks]): titles' keys, and their plain names ([plainTitle], [named]) with their years. */
 @androidx.compose.runtime.Immutable
-class SavedMarks(private val keys: Set<String>, private val names: Map<String, List<Int?>>) {
+class SavedMarks(private val keys: Set<String>, private val names: Map<String, List<SavedMarks.Seen>>) {
     /** Whether [t] is saved, or the same title from another source; [plain] is its [plainTitle], worked out once by the one asking. */
     fun has(t: Title, plain: String = plainTitle(t.name)): Boolean = t.key in keys ||
-        plain.isNotEmpty() && kinds(t).any { k -> names[named(plain, k)]?.any { years(it, t.year) } == true }
+        plain.isNotEmpty() && kinds(t).any { k -> names[named(plain, k)]?.any { it.same(t.name, t.year) } == true }
+    /** A saved title's year, and whether its name starts with "The" ([articled]). */
+    data class Seen(val year: Int?, val the: Boolean) {
+        constructor(t: Title) : this(t.year, articled(t.name))
+        fun same(name: String, year: Int?) = same(name, year, this.year, the)
+    }
     // The same as before (anything else in what is kept changed, a place in Keep watching): the posters reading it aren't drawn again.
     override fun equals(other: Any?) = other is SavedMarks && other.keys == keys && other.names == names
     override fun hashCode() = keys.hashCode()
@@ -176,6 +189,15 @@ class SavedMarks(private val keys: Set<String>, private val names: Map<String, L
         fun named(plain: String, kind: String) = if (kind.isEmpty()) plain else "$kind:$plain"
         /** The same year, near enough (a year apart, where one source counts its release and another its first showing), or one not known. */
         fun years(a: Int?, b: Int?) = a == null || b == null || kotlin.math.abs(a - b) <= 1
+        /** Whether [name] begins with "The", as [plainTitle] leaves it out. */
+        fun articled(name: String) = name.trimStart().let { it.length > 3 && it.startsWith("the", ignoreCase = true) && it[3].isWhitespace() }
+        /**
+         * Two titles of one plain name ([plainTitle]) and kind, as the same one: a year on both decides; where one isn't known,
+         * the name must have its "The" as the saved one has it (Discord, anandver: The Mentalist saved, and a "Mentalist" of no
+         * year from StreamPlay and an Arabic one from NetNaija-box wore its ribbon).
+         */
+        fun same(name: String, year: Int?, savedYear: Int?, savedThe: Boolean) =
+            if (year != null && savedYear != null) kotlin.math.abs(year - savedYear) <= 1 else articled(name) == savedThe
     }
 }
 

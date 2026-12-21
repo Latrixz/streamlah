@@ -10,6 +10,7 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import platform.Foundation.NSLock
 import platform.Foundation.NSURL
+import okio.SYSTEM
 import platform.Foundation.NSUUID
 import platform.posix.*
 import platform.darwin.freeifaddrs
@@ -21,15 +22,38 @@ import platform.darwin.ifaddrs
  * cookies), and gets nothing. So such a video is passed through here, on this Wi-Fi's address, with its headers; an HLS list's own
  * addresses are made this relay's too. Each address has a secret word. It listens while something is AirPlayed. (CastRelay is Chromecast's.)
  */
+/** The language a subtitle is named by in the list, and chosen by on the phone's player: its code, else "und". */
+internal fun subtitleCode(s: Subtitle) = HlsSubs.code(s.lang) ?: "und"
+
 object AirRelay {
     private val word = NSUUID().UUIDString.replace("-", "").lowercase()
-    private class Item(val url: String, val headers: Map<String, String>)
+    /** [sound]: the one sound kept of those inside its TS pieces ([TsSound]), where one is chosen. */
+    private class Item(val url: String, val headers: Map<String, String>, val sound: Sound? = null, val plain: Boolean = false)
     private val items = HashMap<String, Item>()
+    /** A subtitle added to a list ([HlsSubs]): the file, and the video's list it lines up with. */
+    private class Sub(val sub: Subtitle, val list: String, val headers: Map<String, String>) { var file: Pair<List<HlsSubs.Cue>, Long?>? = null }
+    private val subs = HashMap<String, Sub>()
+    /** A video list's length and its first piece, as its subtitles' lists want them, by its address. */
+    private val facts = HashMap<String, Pair<List<Double>, String?>>()
     private val ids = HashMap<String, String>()
     private val lock = NSLock()
     private var server = -1
     private var port = 0
     private var scope: CoroutineScope? = null
+    /** The sound kept in the pieces from now on, chosen while it plays ([hear]); an item's own until then. */
+    private var heard: Sound? = null
+    /** The subtitles the lists name ([show]), each by the name the phone gives it, and the one shown at first. Not in their addresses. */
+    private var shown = emptyList<Pair<String, Subtitle>>()
+    private var shownAt: Int? = null
+    /** Each subtitle's own list, by its file: the same one each time the list is asked for. */
+    private val subIds = HashMap<String, String>()
+    /**
+     * The lists asked for from now on name all of [subtitles] (by their names), [on] the one shown: the phone then chooses among them
+     * as among sounds, and the TV changes in place (airroom, an Apple TV), without the video loaded again.
+     */
+    fun show(subtitles: List<Pair<String, Subtitle>>, on: Int?) = locked { shown = subtitles; shownAt = on }
+    /** The pieces asked for from now on carry [sound]: the TV goes on with it as the ones it has run out. */
+    fun hear(sound: Sound) = locked { heard = sound }
 
     private inline fun <T> locked(f: () -> T): T { lock.lock(); try { return f() } finally { lock.unlock() } }
 
@@ -84,20 +108,63 @@ object AirRelay {
     /** Stops listening, and forgets what it gave. */
     fun close() = locked {
         if (server >= 0) { shutdown(server, SHUT_RDWR); close(server) }
-        server = -1; port = 0; scope?.cancel(); scope = null; items.clear(); ids.clear()
+        server = -1; port = 0; scope?.cancel(); scope = null; items.clear(); ids.clear(); subs.clear(); facts.clear(); heard = null; shown = emptyList(); shownAt = null; subIds.clear()
     }
 
     private fun keep(item: Item): String = locked {
-        val key = item.url + "\n" + item.headers.entries.sortedBy { it.key }.joinToString("\n")
+        // The sound only as kept or not: which one is the relay's at the time ([hear]), so a list's address stays when another is chosen.
+        val key = item.url + "\n" + item.headers.entries.sortedBy { it.key }.joinToString("\n") + "\n" + (item.sound != null) + "\n" + item.plain
         ids.getOrPut(key) { NSUUID().UUIDString.replace("-", "").lowercase().also { items[it] = item } }
     }
 
     /** [url] (with its [headers]) at an address the TV reaches; null where this iPhone has no address on a network. */
-    fun video(url: String, headers: Map<String, String>): String? {
-        val host = here() ?: return null
-        val p = start().takeIf { it > 0 } ?: return null
+    /** [subtitles]: added to it where it is an HLS list, for AirPlay's player to show and offer them. */
+    fun video(url: String, headers: Map<String, String>, sound: Sound? = null, plain: Boolean = false): String? {
+        val home = home() ?: return null
         val name = url.substringBefore('?').substringAfterLast('/').substringAfterLast('.', "").lowercase().takeIf { it.length in 2..4 && it.all(Char::isLetterOrDigit) }
-        return "http://$host:$p/$word/v/${keep(Item(url, headers))}" + (name?.let { ".$it" } ?: "")
+        return "$home/v/${keep(Item(url, headers, sound, plain))}" + (name?.let { ".$it" } ?: "")
+    }
+
+    /** This relay's address, as the TV reaches it. */
+    private fun home(): String? { val host = here() ?: return null; val p = start().takeIf { it > 0 } ?: return null; return "http://$host:$p/$word" }
+
+    /** [text], a list fetched from [url] (where it was asked: [item]), as the TV is given it: its addresses this relay's, with the subtitles. */
+    private suspend fun listed(item: Item, text: String, url: String): String {
+        val mine = hls(text, url, item.headers, item.sound)
+        val (subsNow, on) = locked { shown to shownAt }
+        if (item.plain || subsNow.isEmpty()) return mine
+        val home = home() ?: return mine
+        val tracks = subsNow.mapIndexed { i, (name, t) ->
+            val id = locked { subIds.getOrPut(t.url + "\n" + url) { NSUUID().UUIDString.replace("-", "").lowercase().also { subs[it] = Sub(t, url, item.headers) } } }
+            HlsSubs.Track(name, subtitleCode(t), "$home/s/$id.m3u8", on = i == on)
+        }
+        // A list of pieces goes inside a master of its own, which names it again without them.
+        return HlsSubs.add(mine, tracks, video(item.url, item.headers, item.sound, plain = true) ?: return mine)
+    }
+
+    /** How long the video of the list at [url] lasts, and its first piece (a master's first stream's). */
+    private suspend fun factsOf(url: String, headers: Map<String, String>): Pair<List<Double>, String?> {
+        locked { facts[url] }?.let { return it }
+        var got = Net.ask(Net.request(url, headers))
+        var base = got.url
+        if (got.text.contains("#EXT-X-STREAM-INF")) {
+            val first = got.text.lines().dropWhile { !it.startsWith("#EXT-X-STREAM-INF") }.drop(1).firstOrNull { it.isNotBlank() && !it.startsWith("#") }?.trim()
+            val whole = first?.let { NSURL.URLWithString(it, relativeToURL = NSURL.URLWithString(base))?.absoluteString }
+            if (whole != null) { got = Net.ask(Net.request(whole, headers)); base = got.url }
+        }
+        val piece = HlsSubs.firstPiece(got.text)?.let { NSURL.URLWithString(it, relativeToURL = NSURL.URLWithString(base))?.absoluteString }
+        return (HlsSubs.durations(got.text) to piece).also { f -> locked { facts[url] = f } }
+    }
+
+    /** A subtitle's file as WebVTT, and the time the video's pieces begin at, to line it up with them (read once). */
+    private suspend fun vttOf(s: Sub): Pair<List<HlsSubs.Cue>, Long?>? {
+        locked { s.file }?.let { return it }
+        val text = if (s.sub.url.startsWith("file://")) runCatching { okio.FileSystem.SYSTEM.read(okio.Path.Companion.run { (NSURL.URLWithString(s.sub.url)?.path ?: s.sub.url.removePrefix("file://")).toPath() }) { readUtf8() } }.getOrNull()
+            else Net.ask(Net.request(s.sub.url, s.sub.headers)).text
+        val vtt = asVtt(text ?: return null) ?: return null
+        val piece = factsOf(s.list, s.headers).second
+        val pts = piece?.let { runCatching { TsSound.firstPts(Net.ask(Net.request(it, s.headers + ("Range" to "bytes=0-262143"))).data.toBytes()) }.getOrNull() }
+        return (HlsSubs.cues(vtt) to pts).also { f -> locked { s.file = f } }
     }
 
     private fun sendAll(c: Int, bytes: ByteArray): Boolean {
@@ -144,15 +211,43 @@ object AirRelay {
             return sendAll(c, ("HTTP/1.1 $code\r\n" + all.joinToString("") { "$it\r\n" } + "\r\n").encodeToByteArray()) && (body == null || method == "HEAD" || sendAll(c, body))
         }
         val bits = target.substringBefore('?').trimStart('/').split('/')
+        
+        // A subtitle's own list, and its file.
+        if (bits.getOrNull(0) == word && bits.getOrNull(1) in setOf("s", "t")) {
+            val id = bits.getOrNull(2)?.substringBefore('.')
+            val sub = locked { subs[id] } ?: run { answer("404 Not Found", emptyList(), ByteArray(0)); return }
+            try {
+                val parts = factsOf(sub.list, sub.headers).first
+                if (bits[1] == "s") answer("200 OK", listOf("Content-Type: application/vnd.apple.mpegurl"), HlsSubs.list("${home()}/t/$id", parts).encodeToByteArray())
+                else {
+                    // The cues of one piece's time, as the TV asks for them.
+                    val n = bits.getOrNull(3)?.substringBefore('.')?.toIntOrNull() ?: 0
+                    val from = parts.take(n).sum(); val to = from + (parts.getOrNull(n) ?: 1e9)
+                    val whole = vttOf(sub)
+                    val piece = whole?.let { (cues, pts) -> HlsSubs.piece(cues, from, to, pts) }
+                    
+                    answer("200 OK", listOf("Content-Type: text/vtt; charset=utf-8"), (piece ?: "WEBVTT\n").encodeToByteArray())
+                }
+            } catch (_: Throwable) { answer("502 Bad Gateway", emptyList(), ByteArray(0)) }
+            return
+        }
         val item = if (bits.getOrNull(0) == word) locked { items[bits.getOrNull(2)?.substringBefore('.')] } else null
         if (item == null || (method != "GET" && method != "HEAD")) { answer("404 Not Found", emptyList(), ByteArray(0)); return }
         try {
             val headers = item.headers + listOfNotNull(asked["range"]?.let { "Range" to it })
             if (isList(item.url)) {
                 val got = Net.ask(Net.request(item.url, item.headers))
-                if (got.text.trimStart().startsWith("#EXTM3U")) answer("${got.code} OK", listOf("Content-Type: application/vnd.apple.mpegurl"), hls(got.text, got.url, item.headers).encodeToByteArray())
+                if (got.text.trimStart().startsWith("#EXTM3U")) answer("${got.code} OK", listOf("Content-Type: application/vnd.apple.mpegurl"), listed(item, got.text, got.url).encodeToByteArray())
                 else answer("${got.code} OK", listOf("Content-Type: ${got.header("content-type") ?: "application/octet-stream"}"), got.data.toBytes())
                 return
+            }
+            // A piece of a list whose sounds are inside it: fetched whole, the one chosen kept.
+            if (item.sound != null) {
+                val got = Net.ask(Net.request(item.url, item.headers))
+                val bytes = got.data.toBytes()
+                if (got.code in 200..299 && !got.text.trimStart().startsWith("#EXTM3U")) { val want = locked { heard } ?: item.sound; val kept = TsSound.keep(bytes, want); answer("200 OK", listOf("Content-Type: video/mp2t", "Cache-Control: no-store"), kept); return }
+                if (got.text.trimStart().startsWith("#EXTM3U")) { answer("200 OK", listOf("Content-Type: application/vnd.apple.mpegurl"), listed(item, got.text, got.url).encodeToByteArray()); return }
+                answer("${got.code} Error", emptyList(), bytes); return
             }
             var list: StringBuilder? = null
             var listCode = 200
@@ -169,25 +264,29 @@ object AirRelay {
                     answer("$code ${if (code == 206) "Partial Content" else if (code in 200..299) "OK" else "Error"}", out) && method == "GET"
                 }
             }) { bytes -> list?.let { it.append(bytes.decodeToString()); true } ?: sendAll(c, bytes) }
-            list?.let { answer("$listCode OK", listOf("Content-Type: application/vnd.apple.mpegurl"), hls(it.toString(), item.url, item.headers).encodeToByteArray()) }
+            list?.let { answer("$listCode OK", listOf("Content-Type: application/vnd.apple.mpegurl"), listed(item, it.toString(), item.url).encodeToByteArray()) }
         } catch (_: Throwable) { answer("502 Bad Gateway", emptyList(), ByteArray(0)) }
     }
 
     private fun isList(url: String) = url.substringBefore('?').endsWith(".m3u8", true)
 
     /** An HLS list with each address it names made this relay's, as the TV can't ask its server itself. */
-    internal fun hls(text: String, base: String, headers: Map<String, String>): String {
+    internal fun hls(text: String, base: String, headers: Map<String, String>, sound: Sound? = null): String {
         val from = NSURL.URLWithString(base)
-        fun mine(u: String): String {
+        // Pieces locked with a key, or cut out of one file by ranges, are passed on as they are: their sounds can't be taken apart here.
+        val apart = sound?.takeIf { !Regex("#EXT-X-KEY:.*METHOD=(AES|SAMPLE)", RegexOption.IGNORE_CASE).containsMatchIn(text) && !text.contains("#EXT-X-BYTERANGE") }
+        fun mine(u: String, piece: Boolean): String {
             val whole = (if (from != null) NSURL.URLWithString(u, relativeToURL = from)?.absoluteString else null) ?: u
-            return video(whole, headers) ?: whole
+            // A list within (a master's) is given the sound to look at itself; a piece only where its sounds can be taken apart.
+            return video(whole, headers, if (isList(whole)) sound else if (piece) apart else null) ?: whole
         }
         return text.lines().joinToString("\n") { l ->
             val t = l.trim()
             when {
                 t.isEmpty() -> l
-                t.startsWith("#") -> Regex("URI=\"([^\"]+)\"").replace(l) { m -> "URI=\"${mine(m.groupValues[1])}\"" }
-                else -> mine(t)
+                // Keys, maps and other lists named in a tag: not pieces with sounds to take apart.
+                t.startsWith("#") -> Regex("URI=\"([^\"]+)\"").replace(l) { m -> "URI=\"${mine(m.groupValues[1], false)}\"" }
+                else -> mine(t, true)
             }
         }
     }

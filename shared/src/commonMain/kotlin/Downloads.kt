@@ -25,6 +25,7 @@ enum class Saved2 { Waiting, Running, Paused, Failed, Done }
     /** Of its source's files of one quality, the largest rather than the smallest. */ val larger: Boolean = false,
     /** The language its subtitles are translated from, where it has it; null: English, else the first ([translateBase]). */ val translateFrom: String? = null,
     /** Languages of [langs] found nowhere, nor translated. */ val missing: List<String> = emptyList(),
+    /** Its files lie in its title's folder with the other episodes' (where others see them), [dir] the folder it was downloaded in, gone since. */ val loose: Boolean = false,
 ) {
     val manga get() = title.type == MangaParts.KIND
     val episode get() = Episode(name, season, number, data, null, null, dub)
@@ -130,8 +131,9 @@ class Downloads(private val store: Store, private val platform: Platform, privat
 
     suspend fun start() {
         val text = withContext(Dispatchers.Default) { platform.read("downloads.json") }
-        every = text?.let { runCatching { json.decodeFromString(ListSerializer(Download.serializer()), it) }.getOrNull() }.orEmpty().map { if (it.state == Saved2.Running) it.copy(state = Saved2.Waiting) else it }
+        every = text?.let { runCatching { json.decodeFromString(ListSerializer(Download.serializer()), it) }.getOrNull() }.orEmpty().map { inFolder(if (it.state == Saved2.Running) it.copy(state = Saved2.Waiting) else it) }
         ready = true
+        runCatching { store.music.nameYouTube() }
         // Their files gone (a phone wiped and its apps' data put back, files deleted in another app): they go from the list.
         val gone = withContext(Dispatchers.Default) { lost(every.filter { it.space == null }) }
         if (gone.isNotEmpty()) { every = every.filter { it.id !in gone }; keep() }
@@ -148,6 +150,8 @@ class Downloads(private val store: Store, private val platform: Platform, privat
                 change(d.id) { it.copy(path = p, texts = more + it.texts, bytes = bytes, total = bytes) }
             }
         }
+        // Downloaded before a show's episodes went into one folder together: moved there now, once.
+        scope.launch { for (d in all.filter { it.state == Saved2.Done && !it.loose && it.path != null }) loosenKept(d) }
     }
     /** The ids of those downloaded whose file is no longer there, where the folder they were kept in is (not those on a drive or card taken out). */
     internal fun lost(list: List<Download>): Set<String> {
@@ -205,8 +209,9 @@ class Downloads(private val store: Store, private val platform: Platform, privat
     }
     /** A private space opened: its downloads, from its sealed list, shown and gone on with. */
     fun enter(space: String, list: List<Download>) {
-        every = every.filter { it.space == null } + list.map { (if (it.state == Saved2.Running) it.copy(state = Saved2.Waiting) else it).copy(space = space) }
+        every = every.filter { it.space == null } + list.map { inFolder((if (it.state == Saved2.Running) it.copy(state = Saved2.Waiting) else it).copy(space = space)) }
         inSpace = space; pump()
+        scope.launch { for (d in all.filter { it.state == Saved2.Done && !it.loose && it.path != null }) loosenKept(d) }
     }
     /** The space locked: its downloads stop (to go on when it opens again) and go from the list; what it had, to keep sealed. */
     fun leave(): List<Download> {
@@ -227,7 +232,7 @@ class Downloads(private val store: Store, private val platform: Platform, privat
         scope.launch { runCatching { if (!platform.fileThere("$top/.nomedia")) platform.writeBytes("$top/.nomedia", ByteArray(0)) } }
     }
     /** Downloads taken away with their space: their files too. */
-    fun forget(list: List<Download>) { scope.launch { for (d in list) platform.deleteTree(d.dir) } }
+    fun forget(list: List<Download>) { scope.launch { for (d in list) { dropLoose(d); platform.deleteTree(d.dir) } } }
 
     /** [size] 0 for the best there is; [from] names one stream and no other. */
     fun add(t: Title, episodes: List<Episode>, film: Boolean, art: String?, size: Int, from: String? = null, langs: List<String>? = null, translate: Boolean = store.prefs.downloadTranslate, larger: Boolean = store.prefs.downloadLarger, translateFrom: String? = store.prefs.downloadTranslateFrom) {
@@ -235,12 +240,13 @@ class Downloads(private val store: Store, private val platform: Platform, privat
         if (place == null) { store.notice = tr("There is nowhere to keep it"); return }
         val base = place.path
         platform.mayNotify(); platform.mayKeep(place)
-        val new = episodes.filter { of(t, it.data).let { d -> d == null || d.state == Saved2.Failed } }
+        // One paused is begun again as now chosen (its size, its subtitles): what it has kept goes on where it is the same file.
+        val new = episodes.filter { of(t, it.data).let { d -> d == null || d.state == Saved2.Failed || d.state == Saved2.Paused } }
         val kept = every.filter { d -> d.space != inSpace || new.none { it.data == d.data && d.title.key == t.key } }
         val taken = kept.map { it.dir }.toMutableSet()
         every = kept + new.map { e ->
             val id = fold(inSpace.orEmpty() + t.key + "|" + e.data)
-            // Where others see them: a folder for the title, and one in it for each episode, named as people would.
+            // Where others see them: a folder for the title, and one in it for each episode while it downloads (its files go up into the title's when done: [loosen]).
             val dir = if (!place.shared) "$base/$id" else {
                 val top = "$base/" + fileName(t.name, 80).ifEmpty { id } + spaceMark(); val tag = fileName(fileTag(t, e.season, e.number, e.name), 80).ifEmpty { id }
                 // Never one inside another's: removing that one would take this with it.
@@ -261,7 +267,9 @@ class Downloads(private val store: Store, private val platform: Platform, privat
     private fun fileTag(t: Title, season: Int?, number: Int?, name: String?): String {
         val own = name?.takeIf { it.isNotBlank() && it != t.name }
         if (t.type == MangaParts.KIND) return own ?: number?.toString().orEmpty()
-        return listOfNotNull(number?.let { n -> (if (season != null && season > 0) "S" + season.toString().padStart(2, '0') else "") + "E" + n.toString().padStart(2, '0') }, own).joinToString(" ")
+        // "Episode 89" says nothing "E89" doesn't.
+        val said = own?.takeIf { number == null || !Regex("(?i)(episode|ep\\.?|e)\\s*0*$number").matches(it.trim()) }
+        return listOfNotNull(number?.let { n -> (if (season != null && season > 0) "S" + season.toString().padStart(2, '0') else "") + "E" + n.toString().padStart(2, '0') }, said).joinToString(" ")
     }
     private fun fold(x: String): String { var h = 1125899906842597L; for (c in x) h = 31 * h + c.code; return h.toULong().toString(36) }
     fun pause(id: String) { jobs.remove(id)?.cancel(); change(id) { if (it.state == Saved2.Done) it else it.copy(state = Saved2.Paused) }; pump() }
@@ -278,11 +286,13 @@ class Downloads(private val store: Store, private val platform: Platform, privat
     fun remove(ids: Collection<String>) {
         val gone = all.filter { it.id in ids }; val running = gone.mapNotNull { jobs.remove(it.id) }
         every = every.filter { it !in gone }; keep()
+        // A sound kept from YouTube was only its download: gone, it leaves Played lately too (other songs still play from their source).
+        gone.mapNotNull { it.song }.filter { it.source == YouTubeSound.SOURCE }.map { it.key }.toSet().takeIf { it.isNotEmpty() }?.let { store.music.forgetRecent(it) }
         val places = platform.places().map { it.path }.toSet()
         scope.launch {
             running.forEach { it.cancelAndJoin() }
             // A title's folder in the Download folder goes with its last episode.
-            for (d in gone) { platform.deleteTree(d.dir); d.dir.substringBeforeLast('/').takeIf { it !in places && places.any { p -> it.startsWith("$p/") } }?.let { platform.deleteIfEmpty(it) } }
+            for (d in gone) { dropLoose(d); platform.deleteTree(d.dir); d.dir.substringBeforeLast('/').takeIf { it !in places && places.any { p -> it.startsWith("$p/") } }?.let { platform.deleteIfEmpty(it) } }
         }
         pump()
     }
@@ -297,8 +307,10 @@ class Downloads(private val store: Store, private val platform: Platform, privat
         }
         tell()
     }
-    /** A download done, said a moment where the person wants it said (Settings → Downloads). */
-    private fun sayDone(text: String) { if (store.prefs.downloadsSay) store.notice = text }
+    /** Downloads (by their data, or a song's key) whose coming in a page in front says of its own (the Browser's card): not said at the foot of the screen too. */
+    @kotlin.concurrent.Volatile var shownElsewhere: Set<String> = emptySet()
+    /** A download done, said a moment where the person wants it said (Settings → Downloads), but where a page in front says it already. */
+    private fun sayDone(d: Download, text: String) { if (store.prefs.downloadsSay && (d.song?.key ?: d.data) !in shownElsewhere) store.notice = text }
     private fun tell() {
         // The system's notification: every one going, the device's and a space's; one of a space's names no title.
         val r = every.filter { it.state == Saved2.Running }
@@ -313,6 +325,41 @@ class Downloads(private val store: Store, private val platform: Platform, privat
     private fun sourceLabel(t: Title) = store.source(t.source)?.name ?: t.source.substringAfter('/')
     /** What [d]'s files are named after: its video's name, or its title's where it is a list of pieces. */
     private fun videoStem(d: Download) = d.path?.takeIf { !it.endsWith(".m3u8") }?.let { nameOf(it).substringBeforeLast('.') } ?: fileName(fileStem(d.title, d.season, d.number, d.name, d.film)).ifEmpty { "video" }
+    /** The folder [d]'s files are in: its title's, once they went up into it ([Download.loose]). */
+    private fun home(d: Download) = if (d.loose) d.dir.substringBeforeLast('/') else d.dir
+    /** [d]'s own files in its title's folder, taken away (its folder holds the other episodes'). */
+    private suspend fun dropLoose(d: Download) { if (d.loose) for (p in listOfNotNull(d.path) + d.audio + d.texts.map { it.path }) platform.delete(p) }
+    /** One downloaded before, moved up as [loosen] says where it may be. */
+    private suspend fun loosenKept(d: Download) {
+        val path = d.path?.takeIf { platform.fileThere(it) } ?: return
+        val up = loosen(d, path, d.audio, d.texts) ?: return
+        change(d.id) { it.copy(path = up.path, audio = up.audio, texts = up.texts, loose = true) }
+    }
+    private class Loosened(val path: String, val audio: List<String>, val texts: List<SavedText>)
+    /**
+     * Where others see them (the Download folder), an episode's files go up from the folder it was downloaded in into its title's, one folder
+     * for the show with every episode in it, named "Title S01E02" so they come in order; that folder goes. Null where it isn't such a one,
+     * or its video can't be moved; one of the rest that can't stays in it, with the folder.
+     */
+    private suspend fun loosen(d: Download, path: String, audio: List<String>, texts: List<SavedText>): Loosened? {
+        if (d.film || d.loose || d.manga || d.song != null || path.endsWith(".m3u8") || !path.startsWith("${d.dir}/")) return null
+        val top = d.dir.substringBeforeLast('/')
+        val places = platform.places()
+        if (places.none { it.shared && top.startsWith(it.path.trimEnd('/', '\\') + "/") } || places.any { it.path.trimEnd('/', '\\') == top }) return null
+        val ext = path.substringAfterLast('.', "").takeIf { '/' !in it && it.isNotEmpty() }?.let { ".$it" }.orEmpty()
+        val stem = fileName(fileStem(d.title, d.season, d.number, d.name, false)).ifEmpty { d.id }
+        // Never over another's (the same episode from a second source): "Title S01E02 (2)".
+        val name = generateSequence(1) { it + 1 }.map { n -> if (n == 1) stem else "$stem ($n)" }.first { c -> !platform.fileThere("$top/$c$ext") && platform.filesIn(top).none { nameOf(it).startsWith("$c.") } }
+        val to = "$top/$name$ext"
+        if (!platform.moveFile(path, to)) return null
+        val old = nameOf(path).substringBeforeLast('.')
+        var left = false
+        fun up(p: String, at: String): String? = if (p.startsWith("${d.dir}/") && !platform.fileThere(at)) at else null
+        val moved = texts.map { x -> val n = nameOf(x.path); up(x.path, "$top/$name" + (if (n.startsWith("$old.")) n.removePrefix(old) else ".$n"))?.takeIf { platform.moveFile(x.path, it) }?.let { x.copy(path = it) } ?: x.also { left = true } }
+        val sound = audio.mapIndexed { i, a -> up(a, "$top/$name audio" + (if (i > 0) " ${i + 1}" else "") + "." + a.substringAfterLast('.', "m4a"))?.takeIf { platform.moveFile(a, it) } ?: a.also { left = true } }
+        if (left) platform.deleteIfEmpty(d.dir) else platform.deleteTree(d.dir)
+        return Loosened(to, sound, moved)
+    }
     /** A file for a subtitle in [lang] beside [video] that isn't there yet ("Name.0.English.srt"). */
     private fun freePath(dir: String, video: String, lang: String, kind: String?) =
         generateSequence(0) { it + 1 }.map { i -> "$dir/$video.$i.${fileName(lang, 24).ifEmpty { "text" }}" + (kind?.let { ".$it" } ?: "") }.first { !platform.fileThere(it) }
@@ -359,7 +406,7 @@ class Downloads(private val store: Store, private val platform: Platform, privat
     val translating = mutableStateMapOf<String, Pair<String, Float>>()
     /** [x] (the source's, or one a search found and fetched) kept with [d], said to be [from] there; false where it couldn't be had. */
     suspend fun addText(d: Download, x: Subtitle, from: String?): Boolean {
-        val t = keepText(d.dir, videoStem(d), x, Stream(from.orEmpty(), x.url, 0, "VIDEO", x.headers, false), from) ?: return false
+        val t = keepText(home(d), videoStem(d), x, Stream(from.orEmpty(), x.url, 0, "VIDEO", x.headers, false), from) ?: return false
         // Taken away meanwhile: nothing to keep it with.
         if (d(d.id) == null) { platform.deleteTree(t.path); return false }
         change(d.id) { it.copy(texts = it.texts + t, missing = it.missing - t.lang) }
@@ -384,7 +431,7 @@ class Downloads(private val store: Store, private val platform: Platform, privat
         if (kept?.lang == b || b !in within || path == null) return kept
         val (text, form) = platform.readingAt(path) { mkvText(it, b) } ?: return kept
         if (d(d.id) == null) return null
-        val p = freePath(d.dir, videoStem(d), b, form)
+        val p = freePath(home(d), videoStem(d), b, form)
         platform.writeBytes(p, text.encodeToByteArray())
         val t = SavedText(b, p, form, sourceLabel(d.title), inside = true)
         change(d.id) { it.copy(texts = it.texts + t) }
@@ -398,7 +445,7 @@ class Downloads(private val store: Store, private val platform: Platform, privat
         val form = subtitleForm(text) ?: return false
         val out = translateSubtitles(platform, text, to, null, progress) ?: return false
         if (d(d.id) == null) return false
-        val p = freePath(d.dir, videoStem(d), lang, form)
+        val p = freePath(home(d), videoStem(d), lang, form)
         platform.writeBytes(p, out.encodeToByteArray())
         change(d.id) { it.copy(texts = it.texts + SavedText(lang, p, form, from.from, from.lang, translatorName(store)), missing = it.missing - lang) }
         return true
@@ -433,7 +480,7 @@ class Downloads(private val store: Store, private val platform: Platform, privat
         }
         val bytes = platform.treeBytes(d.dir)
         change(d.id) { it.copy(state = Saved2.Done, pages = got, bytes = bytes, total = bytes, part = 1f, why = null, at = platform.now()) }
-        tell(); sayDone(tr("{1} is downloaded", (d.title.name + "  " + d.name.orEmpty()).trim()))
+        tell(); sayDone(d, tr("{1} is downloaded", (d.title.name + "  " + d.name.orEmpty()).trim()))
     }
     /** Songs of Music's, each in a folder of its own, kept as their source lets them be. */
     fun addSongs(songs: List<Song>) {
@@ -444,7 +491,7 @@ class Downloads(private val store: Store, private val platform: Platform, privat
         platform.mayNotify(); platform.mayKeep(place)
         val new = able.filter { s -> song(s)?.let { it.state == Saved2.Failed } ?: true }
         every = every.filter { d -> d.space != inSpace || new.none { it.key == d.song?.key } } + new.map { s ->
-            val t = Title(s.album ?: s.artist ?: s.title, "music:" + (s.albumId ?: s.artistId ?: s.id), s.source, s.art, type = MUSIC)
+            val t = musicFolder(s)
             val id = fold(inSpace.orEmpty() + "music|" + s.key)
             val dir = if (!place.shared) "${place.path}/$id" else "${place.path}/" + fileName(s.artist ?: tr("Music"), 80).ifEmpty { id } + spaceMark() + "/" + fileName(s.title, 80).ifEmpty { id }
             if (place.shared) hideFromGalleries(place.path, dir)
@@ -462,7 +509,7 @@ class Downloads(private val store: Store, private val platform: Platform, privat
         val path = platform.save(Stream(s.title, st.url, 0, "VIDEO", st.headers, false), d.dir, listOfNotNull(s.artist, s.title).joinToString(" - "), 0, parts(), { _, _ -> false }) { bytes, total, part -> scope.launch { if (d(d.id)?.state == Saved2.Running) { change(d.id, false) { it.copy(bytes = bytes, total = total, part = part) }; tell() } } }
         val bytes = platform.treeBytes(d.dir)
         change(d.id) { it.copy(state = Saved2.Done, path = path, bytes = bytes, total = bytes, part = 1f, why = null, at = platform.now()) }
-        tell(); sayDone(tr("{1} is downloaded", s.title))
+        tell(); sayDone(d, tr("{1} is downloaded", s.title))
     }
     /** A downloaded chapter's pictures, where they are all still here. */
     fun pagesOf(t: Title, data: String): List<String>? = of(t, data)?.takeIf { it.state == Saved2.Done && it.pages.isNotEmpty() }?.pages?.takeIf { it.all(platform::fileThere) }
@@ -514,8 +561,9 @@ class Downloads(private val store: Store, private val platform: Platform, privat
                 val from = sourceLabel(d.title)
                 val texts = inside + kept.distinctBy { it.url }.mapIndexedNotNull { i, x -> keepText(d.dir, video, x, link, from) }
                 val bytes = platform.treeBytes(d.dir) + (if (audio != null) platform.treeBytes("${d.dir}/audio") else 0)
-                change(d.id) { it.copy(state = Saved2.Done, path = path, bytes = bytes, total = bytes, part = 1f, texts = texts, why = null, at = platform.now(), audio = listOfNotNull(audio), inside = within) }
-                tell(); sayDone(tr("{1} is downloaded", if (d.film) d.title.name else (d.title.name + "  " + place(d.season, d.number).orEmpty()).trim()))
+                val up = loosen(d, path, listOfNotNull(audio), texts)
+                change(d.id) { it.copy(state = Saved2.Done, path = up?.path ?: path, bytes = bytes, total = bytes, part = 1f, texts = up?.texts ?: texts, why = null, at = platform.now(), audio = up?.audio ?: listOfNotNull(audio), inside = within, loose = up != null) }
+                tell(); sayDone(d, tr("{1} is downloaded", if (d.film) d.title.name else (d.title.name + "  " + place(d.season, d.number).orEmpty()).trim()))
                 // Those the source hasn't, once it can be watched: online, then translated, where chosen.
                 val missing = langs.filter { l -> l !in within && texts.none { saysLanguage(it.lang, l) } }
                 if (missing.isNotEmpty()) scope.launch { fillIn(d.id, missing, d.translate) }
@@ -554,3 +602,20 @@ class Downloads(private val store: Store, private val platform: Platform, privat
         if (next.isNotEmpty()) add(t, next, false, had.art, had.size)
     }
 }
+
+/**
+ * Where a song kept is shown among Downloads (in Music): its album's or its artist's, as one title; a sound kept from a YouTube
+ * video in one folder, YouTube, as Music has its playlist (each video's channel a title of its own was a page of one-song folders).
+ */
+fun musicFolder(s: Song): Title =
+    if (s.source == YouTubeSound.SOURCE) Title("YouTube", YOUTUBE_FOLDER, s.source, s.art, type = MUSIC)
+    else Title(s.album ?: s.artist ?: s.title, "music:" + (s.albumId ?: s.artistId ?: s.id), s.source, s.art, type = MUSIC)
+/** The YouTube folder's address among Downloads (its key, with its source). */
+const val YOUTUBE_FOLDER = "music:youtube"
+/** A song kept from YouTube before there was a YouTube folder, or before it was named so: in it, its name and artist as its video's name says them. */
+private fun inFolder(d: Download): Download = d.song?.takeIf { it.source == YouTubeSound.SOURCE }?.let { s ->
+    val (called, by) = YouTubeSound.named(s.title, s.artist)
+    if (d.title.url == YOUTUBE_FOLDER && called == s.title && by == s.artist) return d
+    val named = s.copy(title = called, artist = by)
+    d.copy(title = musicFolder(named), song = named, name = called)
+} ?: d

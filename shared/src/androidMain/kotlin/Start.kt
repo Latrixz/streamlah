@@ -57,6 +57,10 @@ object Shared {
     }
     /** A notification of something new, tapped: its title's page ([Store.openKey]). */
     fun openTitle(key: String) { store?.openKey = key }
+    /** A title on the home screen's Continue widget, tapped: played on where it was left ([Store.resumeKey]). */
+    fun resumeTitle(key: String) { store?.resumeKey = key }
+    /** The home screen's Music widget, tapped with nothing in the player: the app on Music. */
+    fun openMusic() { store?.openMusic = true }
     /** What the app is doing, for the beats of StreamLah Test's report (AndroidCrashes). */
     fun doing(): String? = store?.busyNow()?.takeIf { it.isNotEmpty() }
     fun settleBars() { if (store != null) platform.settleBars() }
@@ -69,9 +73,16 @@ object Shared {
     internal fun floating(on: Boolean) { platform.floating = on }
     internal fun left() = platform.left()
     internal fun back() = platform.back()
-    fun attach(activity: ComponentActivity?) = platform.attach(activity)
+    // Not made yet where the screen closed while it showed only a start's trouble (StartTrouble): nothing to let go of.
+    fun attach(activity: ComponentActivity?) { if (::platform.isInitialized) platform.attach(activity) }
     /** The screen left: the icon chosen goes on now (AndroidPlatform.iconOnLeaving). */
     fun leaving() { if (store != null) platform.iconOnLeaving() }
+}
+
+/** A home screen Continue widget's choices, in a window of their own ([WidgetSetup]). */
+fun ComponentActivity.showWidgetSetup(shows: WidgetShows, posters: Boolean, clear: Boolean, done: (WidgetShows, Boolean, Boolean) -> Unit) {
+    val store = Shared.store(this)
+    setContent { WidgetSetup(store, shows, posters, clear, done) }
 }
 
 fun ComponentActivity.showStreamLah() {
@@ -89,9 +100,39 @@ fun ComponentActivity.showStreamLah() {
     // A mouse pressed outside what has the focus takes it away. An older television then hands it to the first thing on
     // the page, which scrolls there under the mouse and loses the click. There, what is clicked takes it instead (pressable).
     if (store.platform.isTv) composeView(window.decorView)?.autoClearFocusBehavior = androidx.compose.ui.platform.AutoClearFocusBehavior.None
+    if (store.platform.isTv) holdRefocus()
     if (store.platform.isTv) QuietAccessibility.keep(this, window.decorView)
     // The app paints every pixel; the window's own ground would be painted beneath all of them.
     window.setBackgroundDrawable(null)
+}
+
+/**
+ * A TV (not in touch mode) asks for the focus again at once when the thing that had it goes: Compose lets it go in the middle
+ * of a change (a list's item taken away, Extensions' after a source was added), and Android's asking again came back into
+ * that change, where Compose put the focus on an item it was just taking away and crashed ("Pin should not be called on
+ * an already disposed item": a Mi Box 4 of Android 9, every time a source was added). Asked then, the page is asked once
+ * the change is done.
+ */
+private fun ComponentActivity.holdRefocus() {
+    val content = findViewById<android.view.ViewGroup>(android.R.id.content) ?: return
+    val page = content.getChildAt(0) ?: return
+    if (page is RefocusLater) return
+    content.removeView(page)
+    content.addView(RefocusLater(this).apply { addView(page, android.view.ViewGroup.LayoutParams(-1, -1)) }, android.view.ViewGroup.LayoutParams(-1, -1))
+}
+
+private class RefocusLater(context: android.content.Context) : android.widget.FrameLayout(context) {
+    private var letGo = false
+    override fun clearChildFocus(child: android.view.View?) {
+        super.clearChildFocus(child)
+        // Android asks for it again within this call: from here until the next message, a request waits for the change to end.
+        if (!letGo) { letGo = true; post { letGo = false } }
+    }
+    override fun onRequestFocusInDescendants(direction: Int, previouslyFocusedRect: android.graphics.Rect?): Boolean {
+        if (!letGo) return super.onRequestFocusInDescendants(direction, previouslyFocusedRect)
+        post { if (findFocus() == null) super.onRequestFocusInDescendants(direction, null) }
+        return false
+    }
 }
 
 private fun composeView(v: android.view.View): androidx.compose.ui.platform.AbstractComposeView? = when (v) {

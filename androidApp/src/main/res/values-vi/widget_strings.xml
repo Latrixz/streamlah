@@ -1,0 +1,7 @@
+<resources>
+    <!-- The home screen's widgets, as the system's list of widgets names them. -->
+    <string name="widget_continue">Tiếp tục</string>
+    <string name="widget_continue_about">Những gì bạn đang xem và đọc: chạm để tiếp tục từ chỗ đã dừng</string>
+    <string name="widget_music">Nhạc</string>
+    <string name="widget_music_about">Bài đang phát, kèm các nút điều khiển</string>
+</resources>

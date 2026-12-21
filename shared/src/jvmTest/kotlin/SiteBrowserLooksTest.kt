@@ -1,0 +1,475 @@
+package com.streamlah
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asSkiaBitmap
+import androidx.compose.ui.test.*
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.*
+import java.io.File
+import kotlin.test.*
+
+/**
+ * The website browser drawn: a phone's glass dock at the bottom (the cross first among its keys), a computer's and a television's
+ * glass bar along the top (the cross first, set apart), the shield's panel, a video found, and the first open's card while the
+ * ad blockers' lists come. Pictures: LOOKS=<folder> ./gradlew :shared:jvmTest --tests '*SiteBrowserLooksTest*'
+ */
+@OptIn(ExperimentalTestApi::class)
+class SiteBrowserLooksTest {
+    private val scope = CoroutineScope(Dispatchers.Unconfined)
+    private val never = CompletableDeferred<String>()
+
+    /** A page that is only drawn: what a platform's page would tell, told by the test. */
+    private class Fake(start: String, private val lies: Boolean) : SiteView(start, false) {
+        var backs = 0; var forwards = 0
+        init { named("The Daily News: today's headlines"); loaded(true) }
+        fun tell(u: String) = asked(u)
+        fun press() = pressedPage()
+        fun stop(k: BlockKind, h: String) = stopped(k, h)
+        @Composable override fun Page(modifier: Modifier, toBar: () -> Unit) { Box(modifier.background(Color(0xFFF4F1EA))) }
+        override fun focusPage() {}
+        override fun back(): Boolean { backs++; return true }
+        override fun forward(): Boolean { forwards++; return true }
+        override fun reload() {}
+        override fun go(url: String) {}
+        override fun pause() {}
+        override fun resume() {}
+        override fun close() {}
+        /** Its page plays a video ([PLAYING]); floated by [PIP], its inspector opened. */
+        var plays = false; var pipped = 0; var inspected = 0
+        /** The scripts run in it, in order. */
+        val ran = java.util.Collections.synchronizedList(mutableListOf<String>())
+        override suspend fun eval(script: String): String? = also { ran += script }.let { _ -> evalOf(script) }
+        /** What its page says of its language ([PAGE_LANGUAGE]): its label and its words. */
+        var language: Pair<String, String>? = null
+        private fun evalOf(script: String): String? = if (script == PAGE_LANGUAGE) language?.let { (l, t) ->
+            kotlinx.serialization.json.JsonPrimitive(kotlinx.serialization.json.JsonArray(listOf(kotlinx.serialization.json.JsonPrimitive(l), kotlinx.serialization.json.JsonPrimitive(t))).toString()).toString() } else when (script) { PLAYING -> if (plays) "\"p\"" else "\"n\""; PIP -> { pipped++; "\"in\"" }; else -> null }
+        override suspend fun cookies(url: String) = emptyMap<String, String>()
+        override suspend fun agent() = "test"
+        override val above get() = lies
+        override val inspects get() = true
+        override fun inspect() { inspected++ }
+    }
+
+    private fun store(where: String): Store {
+        val real = DesktopPlatform(File("/tmp/none"), File("/tmp/none"), scope)
+        val tv = where == "tv"; val touch = where == "phone"
+        val p = object : Platform by real {
+            override val isTv = tv; override val hasTouch = touch; override val hasWindow = !tv && !touch
+            override val keyed get() = tv
+            override suspend fun read(name: String): String? = null
+            override suspend fun write(name: String, text: String) {}
+            // The lists never come: the first open's card stays.
+            override suspend fun fetch(url: String): String = never.await()
+            override suspend fun siteView(url: String, popups: Boolean): SiteView = Fake(url, false)
+        }
+        return Store(p, scope).also { runBlocking { it.start().join() } }
+    }
+    private fun areaOf(where: String): Pair<Dp, Dp> = when (where) { "phone" -> 390.dp to 844.dp; "tv" -> 960.dp to 540.dp; else -> 1280.dp to 800.dp }
+
+    private fun shot(name: String, where: String, lang: String, view: Fake?, checks: ComposeUiTest.(Store, Nav) -> Unit) = runComposeUiTest {
+        try {
+            val s = store(where)
+            runBlocking { Lang.use(lang) }
+            val nav = Nav()
+            val site = Screen.Site("https://www.dailynews.example/home/index.html").also { it.view = view }
+            nav.push(site)
+            val (w, h) = areaOf(where)
+            setContent { CompositionLocalProvider(LocalStore provides s, LocalType provides rememberType(), LocalWide provides (where != "phone")) {
+                Box(Modifier.size(w, h).background(Ink.base)) { SiteBrowser(site, nav) }
+            } }
+            waitForIdle()
+            mainClock.advanceTimeBy(800); waitForIdle()
+            checks(s, nav)
+            System.getenv("LOOKS")?.let { dir -> File(dir).mkdirs(); File(dir, "browser-$name-$where-$lang.png").writeBytes(org.jetbrains.skia.Image.makeFromBitmap(onRoot().captureToImage().asSkiaBitmap()).encodeToData()!!.bytes) }
+        } finally { runBlocking { Lang.use("en") } }
+    }
+
+    private fun ComposeUiTest.snap(name: String) = System.getenv("LOOKS")?.let { dir -> File(dir, "browser-$name.png").writeBytes(org.jetbrains.skia.Image.makeFromBitmap(onRoot().captureToImage().asSkiaBitmap()).encodeToData()!!.bytes) }
+    private fun ComposeUiTest.bottomOf(said: String) = onNodeWithContentDescription(said).fetchSemanticsNode().boundsInRoot.bottom
+    private fun ComposeUiTest.leftOf(said: String) = onNodeWithContentDescription(said).fetchSemanticsNode().boundsInRoot.left
+
+    /**
+     * The ⋮ menu as each device has it: a computer's dropdown (Zoom's + leaves it open), a phone's sheet (its tiles; Bookmark keeps
+     * it open), a television's panel (no Find, Copy or another browser). Picture in picture only while a video plays, floating the
+     * page's own; Browser settings opens Settings › Browser, and Back comes back to the page.
+     */
+    @Test fun moreMenu() {
+        for (where in listOf("computer", "phone", "tv")) for (lang in listOf("en", "ta")) {
+            val v = Fake("https://www.dailynews.example/home/index.html", false)
+            shot("more", where, lang, v) { s, nav ->
+                fun open() { onAllNodesWithContentDescription(tr("More")).onFirst().performClick(); waitForIdle(); mainClock.advanceTimeBy(600); waitForIdle() }
+                open()
+                onNodeWithText(tr("Translate this page")).assertExists()
+                onNodeWithText(tr("Browser settings")).assertExists()
+                // No video plays: no Picture in picture.
+                onNodeWithText(tr("Picture in picture")).assertDoesNotExist()
+                when (where) {
+                    "computer" -> {
+                        onNodeWithText(keysOf(true, "F")).assertExists()
+                        onNodeWithContentDescription(tr("Larger")).performClick(); waitForIdle()
+                        onNodeWithText("110%").assertExists()
+                        // Into the device's language at first (not subtitles' and books'), and another chosen from the line's own chip.
+                        s.setPrefs { it.copy(translateTo = "th") }; waitForIdle()
+                        assertEquals(deviceTranslateCode(s.platform.language) ?: Lang.code, browserTarget(s)); onNodeWithText(languageOfTranslation(s)).assertExists()
+                        // The language's chip opens the languages beside the menu, the device's first; one pressed is the one.
+                        onNodeWithContentDescription(tr("Translate pages into")).performClick(); waitForIdle(); mainClock.advanceTimeBy(300); waitForIdle()
+                        onNodeWithText(tr("Your device's language")).assertExists()
+                        onNodeWithText("日本語").performScrollTo().performClick(); waitForIdle()
+                        assertEquals("ja", s.prefs.browser.translateTo); assertEquals("ja", browserTarget(s))
+                        // Chosen, the page is translated into it at once (its words read), as Chrome's.
+                        mainClock.advanceTimeBy(500); waitForIdle()
+                        assertTrue(v.ran.any { "createTreeWalker" in it }, "a language chosen translates the page")
+                        open(); onNodeWithText("日本語").assertExists()
+                    }
+                    "phone" -> {
+                        onNodeWithText(tr("Share…")).assertExists()
+                        onNodeWithContentDescription(tr("Bookmark")).performClick(); waitForIdle()
+                        assertTrue(s.marked("https://www.dailynews.example/home/index.html"))
+                        onNodeWithContentDescription(tr("Bookmarked")).assertExists()
+                    }
+                    else -> {
+                        onNodeWithText(tr("Zoom")).assertExists()
+                        onNodeWithText(tr("Find on the page")).assertDoesNotExist(); onNodeWithText(tr("Copy the address")).assertDoesNotExist()
+                    }
+                }
+                snap("menu-$where-$lang")
+                onNodeWithText(tr("Browser settings")).performClick(); waitForIdle()
+                assertEquals(Part.Browser, (nav.stack.last() as Screen.Setting).page)
+                nav.pop(); waitForIdle(); mainClock.advanceTimeBy(600); waitForIdle()
+                assertTrue(nav.stack.last() is Screen.Site)
+                // A video plays: Picture in picture floats it.
+                v.plays = true; mainClock.advanceTimeBy(1600); waitForIdle()
+                open()
+                onNodeWithText(tr("Picture in picture")).performClick(); waitForIdle(); mainClock.advanceTimeBy(300); waitForIdle()
+                assertEquals(1, v.pipped)
+            }
+        }
+    }
+
+    /** Inspect: only where the person lets pages be inspected; ⋮ › Inspect and ⌘⌥I open its inspector, ⌘⌥P floats the video playing. */
+    @Test fun inspectAndPip() {
+        val v = Fake("https://www.dailynews.example/home/index.html", false)
+        shot("inspect", "computer", "en", v) { s, _ ->
+            onAllNodesWithContentDescription(tr("More")).onFirst().performClick(); waitForIdle()
+            onNodeWithText(tr("Inspect")).assertDoesNotExist()
+            BrowserKeys.press(KeyPress("inspect")); waitForIdle(); assertEquals(0, v.inspected)
+            BrowserKeys.press(KeyPress("pip")); waitForIdle(); assertEquals(0, v.pipped)
+            s.setPrefs { it.copy(browser = it.browser.copy(inspect = true)) }; waitForIdle()
+            onNodeWithText(tr("Inspect")).performClick(); waitForIdle()
+            assertEquals(1, v.inspected)
+            BrowserKeys.press(KeyPress("inspect")); waitForIdle(); assertEquals(2, v.inspected)
+            v.plays = true; mainClock.advanceTimeBy(1600); waitForIdle()
+            BrowserKeys.press(KeyPress("pip")); waitForIdle(); mainClock.advanceTimeBy(300); waitForIdle()
+            assertEquals(1, v.pipped)
+        }
+    }
+
+    /** A phone's dock: at the bottom, the address above its keys, the cross the first of them; Forward goes forward. */
+    @Test fun phoneDock() {
+        for (lang in listOf("en", "ta", "zh")) {
+            val v = Fake("https://www.dailynews.example/home/index.html", false)
+            repeat(41) { v.stop(BlockKind.Request, "ads.example") }
+            shot("dock", "phone", lang, v) { _, _ ->
+                val close = bottomOf(tr("Close"))
+                assertTrue(close > 700f, "the dock is at the bottom: $close")
+                assertTrue(leftOf(tr("Close")) < leftOf(tr("Back")), "the cross comes first")
+                assertTrue(onNodeWithContentDescription(tr("{1} ads blocked", 41)).fetchSemanticsNode().boundsInRoot.bottom < close)
+                onNodeWithText("dailynews.example").assertExists()
+                onNodeWithContentDescription(tr("Go forward")).performClick(); waitForIdle()
+                assertEquals(1, v.forwards)
+            }
+        }
+    }
+
+    /** A computer's and a television's bar: along the top, the cross first and the address in the middle. */
+    @Test fun topBar() {
+        for (where in listOf("computer", "tv")) {
+            val v = Fake("https://www.dailynews.example/home/index.html", where == "computer")
+            repeat(7) { v.stop(BlockKind.Request, "ads.example") }
+            shot("bar", where, "en", v) { _, _ ->
+                assertTrue(bottomOf(tr("Close")) < 100f)
+                assertTrue(leftOf(tr("Close")) < leftOf(tr("Back")) && leftOf(tr("Back")) < leftOf(tr("Go forward")))
+                onNodeWithText(tr("{1} ads blocked", 7)).assertExists()
+            }
+        }
+    }
+
+    /** The shield's panel: what was stopped by kind, the lists, pop-ups let through; Back (here Close) puts it away. */
+    @Test fun shieldPanel() {
+        for ((where, lang) in listOf("phone" to "en", "computer" to "en", "phone" to "ta")) {
+            val v = Fake("https://www.dailynews.example/home/index.html", where == "computer")
+            repeat(12) { v.stop(BlockKind.Request, "ads.example") }; v.stop(BlockKind.Popup, "pop.example")
+            shot("shield", where, lang, v) { _, _ ->
+                onNodeWithContentDescription(tr("{1} ads blocked", 13)).performClick(); waitForIdle()
+                onNodeWithText(tr("{1} ad requests", 12)).assertExists()
+                onNodeWithText(tr("{1} pop-up", 1)).assertExists()
+                onNodeWithText(tr("Allow this site's pop-ups")).assertExists()
+            }
+        }
+    }
+
+    /**
+     * A video the page played: offered over the page, above the dock on a phone, beneath the bar's Downloads key on a computer (the
+     * bar one row, the page its whole size); the key there before anything downloads, and while it does it says how many; offered
+     * again with Downloaded before said; the key's drawer says when nothing is downloading.
+     */
+    @Test fun videoFound() {
+        for (where in listOf("phone", "computer")) {
+            val v = Fake("https://www.dailynews.example/home/index.html", false)
+            val video = "https://cdn.example/v/1080/master.m3u8"
+            v.tell(video)
+            shot("video", where, "en", v) { s, _ ->
+                onNodeWithText(tr("Video found")).assertExists()
+                onNodeWithContentDescription(tr("Download")).assertExists()
+                val play = onNodeWithText(tr("Play in Streamlah")).fetchSemanticsNode().boundsInRoot
+                if (where == "phone") assertTrue(play.bottom < bottomOf(tr("Close")), "above the dock")
+                else {
+                    val key = onNodeWithContentDescription(tr("This page has a video to download")).fetchSemanticsNode().boundsInRoot
+                    val card = onNodeWithText(tr("Video found")).fetchSemanticsNode().boundsInRoot
+                    assertTrue(card.top > key.bottom && card.top < key.bottom + 120f && play.right <= key.right && play.left > key.right - 340f, "beneath the key: $card, $play, the key $key")
+                    assertEquals(bottomOf(tr("Close")), bottomOf(tr("Reload")), "one bar")
+                    onNodeWithContentDescription(tr("This page has a video to download")).performClick(); waitForIdle()
+                    onNodeWithText(tr("Nothing is downloading")).assertExists()
+                    // A click on the page, outside it: the drawer closes.
+                    v.press(); waitForIdle(); mainClock.advanceTimeBy(600); waitForIdle()
+                    onNodeWithText(tr("Nothing is downloading")).assertDoesNotExist()
+                    onNodeWithContentDescription(tr("This page has a video to download")).performClick(); waitForIdle()
+                    onNodeWithContentDescription(tr("This page has a video to download")).performClick(); waitForIdle()
+                }
+                if (where == "phone") onNodeWithContentDescription(tr("This page has a video to download")).assertExists()
+                // Put away, it comes back from the Downloads key (marked while the page has it), as long as the page has it.
+                onAllNodesWithContentDescription(tr("Stay here")).onFirst().performClick(); waitForIdle(); mainClock.advanceTimeBy(600); waitForIdle()
+                onNodeWithText(tr("Video found")).assertDoesNotExist()
+                onNodeWithContentDescription(tr("This page has a video to download")).performClick(); waitForIdle(); mainClock.advanceTimeBy(600); waitForIdle()
+                onNodeWithText(tr("Video found")).assertExists()
+                s.downloads.add(directTitle(video, "News"), listOf(Episode("News", null, null, video, null, null, null)), true, null, 0)
+                waitForIdle()
+                onNodeWithContentDescription(tr("Downloading {1}", "News")).assertExists()
+                onNodeWithText(tr("Downloaded before as a video")).assertExists()
+            }
+        }
+    }
+
+    /** A video under DRM (VdoCipher's, a course site's): said protected, with neither Play nor Download, only Stay here. */
+    @Test fun lockedVideo() {
+        assertTrue(lockedVideo("https://cdn03.vdocipher.com/media/EGWd0sKSTVSIA/06b9414a/track.mp4"))
+        assertFalse(lockedVideo("https://notvdocipher.com/a.mp4"))
+        assertFalse(lockedVideo("https://cdn.example/v/1080/master.m3u8"))
+        for (where in listOf("phone", "computer")) for (lang in listOf("en", "ta")) {
+            val v = Fake("https://content.course.example/lesson/1", false)
+            v.tell("https://cdn03.vdocipher.com/media/EGWd0sKSTVSIA/06b9414a/track.mp4")
+            shot("locked", where, lang, v) { _, _ ->
+                onNodeWithText(tr("This video is protected and can't be downloaded")).assertExists()
+                onNodeWithText(tr("Play in Streamlah")).assertDoesNotExist()
+                onNodeWithContentDescription(tr("Download")).assertDoesNotExist()
+                onNodeWithContentDescription(tr("This page has a video to download")).assertDoesNotExist()
+                if (lang == "en") {
+                    onAllNodesWithContentDescription(tr("Stay here")).onFirst().performClick(); waitForIdle(); mainClock.advanceTimeBy(600); waitForIdle()
+                    onNodeWithText(tr("This video is protected and can't be downloaded")).assertDoesNotExist()
+                }
+            }
+        }
+    }
+
+    /**
+     * A YouTube video's own page: offered (YouTube plays no address to catch); Download lists Audio only, then its sizes, in the card, Back to it;
+     * offered again when the page is come back to, what was kept of it said; a sound kept goes in Music's YouTube playlist.
+     */
+    @Test fun youTubeDownload() {
+        val u = "https://www.youtube.com/watch?v=kJQP7kiw5Fk"
+        val v = Fake(u, false)
+        shot("youtube", "computer", "en", v) { s, _ ->
+            mainClock.advanceTimeBy(2000); waitForIdle()
+            onNodeWithText(tr("Play in Streamlah")).assertExists()
+            onNodeWithContentDescription(tr("Download")).performClick(); waitForIdle()
+            // One list: Audio only (into Music) first, staying there as the sizes come in under it; one Download.
+            onNodeWithText(tr("Audio only")).assertExists(); onNodeWithText(tr("Into Music")).assertExists()
+            val audio = onNodeWithText(tr("Audio only")).fetchSemanticsNode().boundsInRoot
+            onAllNodesWithText(tr("Asking for its streams")).fetchSemanticsNodes().firstOrNull()?.let { assertTrue(it.boundsInRoot.top > audio.top) }
+            onNodeWithText(tr("Picture and sound")).assertDoesNotExist()
+            snap("youtube-list")
+            onNodeWithText(tr("Audio only")).performClick(); waitForIdle()
+            onNode(downloadButton).assertExists()
+            onAllNodesWithContentDescription(tr("Back")).onLast().performClick(); waitForIdle()
+            onNodeWithText(tr("Play in Streamlah")).assertExists()
+            s.downloads.addSongs(listOf(Song("kJQP7kiw5Fk", "Despacito", YouTubeSound.SOURCE, keepable = true))); waitForIdle()
+            onNodeWithText(tr("Downloaded before as music")).assertExists()
+            // Another video, then back to this one: offered again, what was kept of it said.
+            v.went("https://www.youtube.com/watch?v=dQw4w9WgXcQ"); mainClock.advanceTimeBy(2000); waitForIdle()
+            onNodeWithText(tr("Downloaded before as music")).assertDoesNotExist()
+            // (The card waits for the video's name and picture: YouTube's page gives its name a moment later.)
+            v.went(u); mainClock.advanceTimeBy(3500); waitForIdle()
+            onNodeWithText(tr("Downloaded before as music")).assertExists()
+            s.music.keptFromYouTube(Song("kJQP7kiw5Fk", "Despacito", YouTubeSound.SOURCE, keepable = true)); s.music.keptFromYouTube(Song("dQw4w9WgXcQ", "Never", YouTubeSound.SOURCE, keepable = true))
+            assertEquals(listOf("kJQP7kiw5Fk", "dQw4w9WgXcQ"), s.music.saved.lists.single { it.id == YOUTUBE_LIST }.songs.map { it.id })
+        }
+    }
+
+    /** A phone's ⋮ drawer: above the dock (the address in sight), pulled up to the screen's height, a short pull down springing back, a long one closing it. */
+    @Test fun phoneDrawer() {
+        val v = Fake("https://www.dailynews.example/home/index.html", false)
+        shot("drawer", "phone", "en", v) { _, _ ->
+            onAllNodesWithContentDescription(tr("More")).onLast().performClick(); waitForIdle(); mainClock.advanceTimeBy(600); waitForIdle()
+            val dockTop = onAllNodesWithContentDescription(tr("More")).onLast().fetchSemanticsNode().boundsInRoot.top
+            val sheet = onNodeWithText(tr("Share…")).fetchSemanticsNode().boundsInRoot
+            assertTrue(sheet.bottom < dockTop, "the drawer is above the dock")
+            val lowWas = onNodeWithText(tr("Downloads")).fetchSemanticsNode().boundsInRoot.top
+            val restTop = onNodeWithText(tr("Share…")).fetchSemanticsNode().boundsInRoot.top
+            // Up, the finger held: it follows the finger, a little at a time, not at once.
+            onNodeWithText(tr("Share…")).performTouchInput { down(center); moveBy(androidx.compose.ui.geometry.Offset(0f, -60f)); moveBy(androidx.compose.ui.geometry.Offset(0f, -60f)) }; waitForIdle()
+            val held = onNodeWithText(tr("Share…")).fetchSemanticsNode().boundsInRoot.top
+            assertTrue(held < restTop - 60f && held > restTop - 200f, "held, it follows the finger ($held from $restTop)")
+            // Let go high: the screen's height.
+            onNodeWithText(tr("Share…")).performTouchInput { moveBy(androidx.compose.ui.geometry.Offset(0f, -300f)); up() }; waitForIdle(); mainClock.advanceTimeBy(1000); waitForIdle()
+            val highest = onNodeWithText(tr("Downloads")).fetchSemanticsNode().boundsInRoot.top
+            assertTrue(highest < lowWas, "pulled up, it rises")
+            snap("drawer-tall")
+            // A little way down: back where it was.
+            onNodeWithText(tr("Share…")).performTouchInput { swipeDown(centerY, centerY + 60f, 300) }; waitForIdle(); mainClock.advanceTimeBy(1000); waitForIdle()
+            assertEquals(highest, onNodeWithText(tr("Downloads")).fetchSemanticsNode().boundsInRoot.top, 2f, "a short pull: the screen's height still")
+            // Far down in one go: closed, going on down from where it was let go (never up again first), behind the dock.
+            onNodeWithText(tr("Share…")).performTouchInput { swipeDown(centerY, centerY + 1500f, 400) }; waitForIdle()
+            var lowest = Float.MIN_VALUE
+            for (i in 0 until 12) { mainClock.advanceTimeBy(40); waitForIdle(); onAllNodesWithText(tr("Share…")).fetchSemanticsNodes().firstOrNull()?.let { n -> val y = n.boundsInRoot.top; assertTrue(y >= lowest - 1f, "it goes on down, not up again ($y after $lowest)"); lowest = y } }
+            mainClock.advanceTimeBy(1000); waitForIdle()
+            onNodeWithText(tr("Share…")).assertDoesNotExist()
+            // Opened again: where it rests.
+            onAllNodesWithContentDescription(tr("More")).onLast().performClick(); waitForIdle(); mainClock.advanceTimeBy(600); waitForIdle()
+            assertTrue(onNodeWithText(tr("Share…")).fetchSemanticsNode().boundsInRoot.bottom < dockTop)
+            assertEquals(restTop, onNodeWithText(tr("Share…")).fetchSemanticsNode().boundsInRoot.top, 2f, "opened again: where it rests")
+        }
+    }
+
+    /** A page in another language: what it is in, told by its label or its letters. */
+    @Test fun pageLanguages() {
+        assertEquals("ja", pageLanguage("ja", "年末の帰省ラッシュ ピーク迎える 新幹線の駅や空港は大きな荷物を持った家族連れなどで混雑しています"))
+        assertEquals("ar", pageLanguage("en", "أحدث الأفلام والمسلسلات المضافة حديثًا ماي سيد مسلسلات مترجمة"))
+        assertEquals("zh-Hant", pageLanguage("zh-TW", "年末返鄉人潮今天達到高峰，車站和機場擠滿了帶著大件行李的家庭"))
+        assertEquals("ko", pageLanguage("", "연말 귀성 행렬이 절정에 이르렀습니다 기차역과 공항은 붐비고 있습니다"))
+        assertEquals("fr", pageLanguage("fr-FR", "Les départs en vacances atteignent leur pic ce week-end"))
+        assertNull(pageLanguage("", "Holiday travel peaks this weekend as stations fill up"))
+        assertTrue(otherLanguage("ja", "en")); assertFalse(otherLanguage("en", "en")); assertFalse(otherLanguage("pt", "pt")); assertTrue(otherLanguage("zh", "zh-Hant"))
+    }
+
+    /**
+     * Every page in another language offers itself, in the card with the download offer: Not now puts it away, the address's sign
+     * brings it back; Always translate Japanese translates it and every Japanese page after; Never on this site is kept.
+     */
+    @Test fun translateOffer() {
+        for (where in listOf("computer", "phone")) {
+            val v = Fake("https://www3.nhk.or.jp/news/", false)
+            v.language = "ja" to "年末の帰省ラッシュ ピーク迎える 新幹線の駅や空港は大きな荷物を持った家族連れなどで混雑しています"
+            shot("translate-$where", where, "en", v) { s, _ ->
+                mainClock.advanceTimeBy(1500); waitForIdle()
+                onNodeWithText(tr("Translate this page?")).assertExists()
+                onNodeWithText(languageSaid("ja")).assertExists()
+                snap("translate-offer-$where")
+                onAllNodesWithText(tr("Not now")).onFirst().performClick(); waitForIdle(); mainClock.advanceTimeBy(600); waitForIdle()
+                onNodeWithText(tr("Translate this page?")).assertDoesNotExist()
+                // The sign in the address: the offer again.
+                onAllNodesWithContentDescription(tr("Translate this page")).onFirst().performClick(); waitForIdle(); mainClock.advanceTimeBy(600); waitForIdle()
+                onNodeWithText(tr("Translate this page?")).assertExists()
+                onAllNodesWithContentDescription(tr("More")).filterToOne(hasAnySibling(hasText(tr("Translate this page?")))).performClick(); waitForIdle()
+                snap("translate-more-$where")
+                onNodeWithText(tr("Always translate {1}", languageSaid("ja"))).performClick(); waitForIdle(); mainClock.advanceTimeBy(600); waitForIdle()
+                assertEquals(listOf("ja"), s.prefs.browser.alwaysTranslate); assertEquals(AutoTranslate.Chosen, s.prefs.browser.autoTranslate)
+                assertTrue(v.ran.any { "createTreeWalker" in it }, "translated")
+            }
+        }
+        // Never offered on its site: no card.
+        val v = Fake("https://nhk.or.jp/news/", false)
+        v.language = "ja" to "年末の帰省ラッシュ ピーク迎える 新幹線の駅や空港は大きな荷物を持った家族連れなどで混雑しています"
+        shot("translate-never", "computer", "en", v) { s, _ ->
+            s.setPrefs { it.copy(browser = it.browser.copy(neverOfferSites = listOf("nhk.or.jp"))) }
+            v.went("https://nhk.or.jp/news/2"); mainClock.advanceTimeBy(1500); waitForIdle()
+            onNodeWithText(tr("Translate this page?")).assertDoesNotExist()
+            // Every page, without asking: translated as it opens.
+            v.ran.clear(); s.setPrefs { it.copy(browser = it.browser.copy(autoTranslate = AutoTranslate.Every)) }
+            v.went("https://nhk.or.jp/news/3"); mainClock.advanceTimeBy(1500); waitForIdle()
+            assertTrue(v.ran.any { "createTreeWalker" in it }, "every page translated as it opens")
+        }
+    }
+
+    /** The list's own Download (its size after it): not the Downloads key, the list's head or a line said Downloaded. */
+    private val downloadButton = hasText(tr("Download"), substring = true) and hasClickAction() and !hasContentDescription(tr("Download")) and !hasContentDescription(tr("Back")) and
+        !hasText(tr("Audio only"), substring = true) and !hasText("p", substring = true).and(hasText(tr("Downloaded"), substring = true))
+
+    /** YouTube Music's: Download lists Audio only first, chosen, and its Download at once; Downloaded said on it once kept. */
+    @Test fun musicSiteDownload() {
+        val u = "https://music.youtube.com/watch?v=kJQP7kiw5Fk"
+        val v = Fake(u, false)
+        shot("youtube-music", "phone", "en", v) { s, _ ->
+            mainClock.advanceTimeBy(2000); waitForIdle()
+            s.downloads.addSongs(listOf(Song("kJQP7kiw5Fk", "Despacito", YouTubeSound.SOURCE, keepable = true))); waitForIdle()
+            onNodeWithContentDescription(tr("Download")).performClick(); waitForIdle()
+            val audio = onNodeWithText(tr("Audio only")).fetchSemanticsNode().boundsInRoot
+            onAllNodesWithText(tr("Asking for its streams")).fetchSemanticsNodes().firstOrNull()?.let { assertTrue(it.boundsInRoot.top > audio.top) }
+            onAllNodesWithText(tr("Downloaded")).onFirst().assertExists()
+            onNode(downloadButton).assertExists()
+            snap("youtube-music-list")
+        }
+    }
+
+    /** The Browser's tab: its box, the sites pinned and the Add tile, the pages opened lately; typed words offer the engine and a search of the sources. */
+    @Test fun startPage() {
+        for ((where, lang) in listOf("phone" to "en", "phone" to "ta", "phone" to "zh", "tv" to "en")) runComposeUiTest {
+            try {
+                val s = store(where); runBlocking { Lang.use(lang) }
+                s.setPrefs { it.copy(browser = it.browser.copy(pins = listOf(SitePin("https://news.example/", "News"), SitePin("https://shop.example/", "Shop")), recent = listOf(SitePin("https://news.example/today", "Today's headlines")))) }
+                val nav = Nav().also { it.tab = Tab.Browser }
+                val (w, h) = areaOf(where)
+                setContent { CompositionLocalProvider(LocalStore provides s, LocalType provides rememberType(), LocalWide provides (where != "phone")) { Box(Modifier.size(w, h).background(Ink.base)) { BrowserScreen(nav) } } }
+                waitForIdle()
+                onNodeWithText(tr("Your websites")).assertExists(); onNodeWithText("News").assertExists(); onNodeWithText(tr("Opened lately")).assertExists()
+                onNodeWithText(tr("Today's headlines").let { "Today's headlines" }).performClick(); waitForIdle()
+                // A phone's opens it in a tab of the Browser's; a television's, the one page it has.
+                assertEquals("https://news.example/today", if (where == "tv") (nav.stack.last() as Screen.Site).url else s.openTabs.front!!.url.also { assertEquals(Screen.Browse, nav.stack.last()) })
+                System.getenv("LOOKS")?.let { dir -> File(dir, "browser-start-$where-$lang.png").writeBytes(org.jetbrains.skia.Image.makeFromBitmap(onRoot().captureToImage().asSkiaBitmap()).encodeToData()!!.bytes) }
+                onNode(hasSetTextAction()).performTextInput("queen of tears"); mainClock.advanceTimeBy(400); waitForIdle()
+                onNodeWithText(tr("Find {1} in your sources", "queen of tears")).assertExists()
+                System.getenv("LOOKS")?.let { dir -> File(dir, "browser-typed-$where-$lang.png").writeBytes(org.jetbrains.skia.Image.makeFromBitmap(onRoot().captureToImage().asSkiaBitmap()).encodeToData()!!.bytes) }
+                assertEquals("https://www.google.com/search?q=queen+of+tears", browserGoes("queen of tears", s.prefs))
+                assertEquals("https://news.example/", browserGoes("news.example", s.prefs))
+            } finally { runBlocking { Lang.use("en") } }
+        }
+    }
+
+    /** The first open: the card while the lists come, Open the site now skipping it. */
+    @Test fun firstOpen() {
+        for ((where, lang) in listOf("phone" to "en", "phone" to "ta", "tv" to "en")) shot("first", where, lang, null) { _, _ ->
+            onNodeWithText(tr("Getting ad blocking ready")).assertExists()
+            onNodeWithText(tr("Only this once: the lists Chrome's ad blockers use")).assertExists()
+            onNodeWithText(tr("Open the site now")).assertExists()
+        }
+    }
+
+    /** The same page opened again is once among those opened lately, however its address came (the owner's YouTube video, eight times over). */
+    @Test fun openedOnce() {
+        assertEquals(pageOf("https://www.youtube.com/watch?v=kJQP7kiw5Fk&list=RD1&index=3&pp=abc"), pageOf("https://www.youtube.com/watch?v=kJQP7kiw5Fk"))
+        assertEquals("https://news.example/today?id=4", pageOf("https://news.example/today?utm_source=x&id=4&fbclid=y#top"))
+        assertNotEquals(pageOf("https://news.example/today?id=4"), pageOf("https://news.example/today?id=5"))
+        runComposeUiTest {
+            val s = store("computer")
+            s.setPrefs { it.copy(history = true) }
+            for (i in 1..8) s.openedPage("https://www.youtube.com/watch?v=kJQP7kiw5Fk&list=RD1&index=$i", "Despacito - YouTube")
+            s.openedPage("https://news.example/", "News")
+            assertEquals(2, s.prefs.browser.recent.size)
+            assertEquals("https://news.example/", s.prefs.browser.recent[0].url)
+        }
+    }
+
+    /** The device's language as the translator's codes have it, first among those offered; the Browser's own, apart from books' and subtitles'. */
+    @Test fun deviceLanguageFirst() {
+        assertEquals("en", deviceTranslateCode("en-SG")); assertEquals("zh", deviceTranslateCode("zh-Hans-SG")); assertEquals("zh-Hant", deviceTranslateCode("zh-Hant-TW"))
+        assertEquals("zh-Hant", deviceTranslateCode("zh-HK")); assertEquals("pt", deviceTranslateCode("pt-BR")); assertEquals("fil", deviceTranslateCode("tl-PH")); assertNull(deviceTranslateCode("xx-YY"))
+        assertEquals("ms", browserLanguages("ms").first().first)
+        val p = Prefs(translateTo = "th")
+        assertEquals("ms", browserTarget(p, "ms")); assertEquals("ja", browserTarget(p.copy(browser = p.browser.copy(translateTo = "ja")), "ms"))
+        assertEquals("th", translateTarget(p.copy(browser = p.browser.copy(translateTo = "ja"))))
+    }
+}

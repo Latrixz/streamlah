@@ -35,6 +35,8 @@ class StremioTest {
         assertTrue(a.gives("stream", "movie", "tt1")); assertFalse(a.gives("stream", "movie", "kitsu:1")); assertTrue(a.gives("meta", "series", "kitsu:1")); assertFalse(a.gives("meta", "movie", "kitsu:1")); assertFalse(a.gives("subtitles", "movie", "tt1"))
         assertEquals(listOf(false, true), a.catalogs.map { it.needs }); assertTrue(a.catalogs[0].skip)
         assertNull(parseAddon("https://a", "<html>")); assertNull(parseAddon("https://a", "{}"))
+        // A website's own manifest.json (a phone's home screen's) isn't an add-on's: QuickPlay's is a website.
+        assertNull(parseAddon("https://www.quickplay.my.id", """{"name":"QuickPlay","short_name":"QuickPlay","description":"Cinematic Streaming Platform","start_url":"/","display":"standalone","icons":[{"src":"/favicon_io/android-chrome-192x192.png","sizes":"192x192","type":"image/png"}],"orientation":"portrait","scope":"/"}"""))
     }
     @Test fun titles() {
         val t = parseMetas("""{"metas":[{"id":"tt1","type":"series","name":"S","poster":"p","releaseInfo":"2020-2024","imdbRating":"8.1"},{"id":"x"}]}""", "stremio/A").single()

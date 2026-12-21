@@ -33,6 +33,21 @@
                 <data android:scheme="stremio" />
                 <data android:scheme="nuvio" />
             </intent-filter>
+            <!-- Other apps' links to a list of extensions (Mihon's tachiyomi://add-repo and mihon://extension-store, Aniyomi's and
+                 their forks', LNReader's): Android asks which app where Mihon is there too. -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="tachiyomi" />
+                <data android:scheme="mihon" />
+                <data android:scheme="aniyomi" />
+                <data android:scheme="animetail" />
+                <data android:scheme="anikku" />
+                <data android:scheme="komikku" />
+                <data android:scheme="tsundoku" />
+                <data android:scheme="lnreader" />
+            </intent-filter>
             <intent-filter>
                 <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />
@@ -112,6 +127,18 @@
             <intent-filter><action android:name="androidx.media3.session.MediaSessionService" /></intent-filter>
         </service>
             <receiver android:name="com.streamlah.UpdateResult" android:exported="false" />
+        <!-- The home screen's widgets (Widgets.kt): Continue watching / reading, with its choices, and Music. -->
+        <receiver android:name=".ContinueWidget" android:exported="true" android:label="@string/widget_continue">
+            <intent-filter><action android:name="android.appwidget.action.APPWIDGET_UPDATE" /></intent-filter>
+            <meta-data android:name="android.appwidget.provider" android:resource="@xml/widget_continue" />
+        </receiver>
+        <receiver android:name=".MusicWidget" android:exported="true" android:label="@string/widget_music">
+            <intent-filter><action android:name="android.appwidget.action.APPWIDGET_UPDATE" /></intent-filter>
+            <meta-data android:name="android.appwidget.provider" android:resource="@xml/widget_music" />
+        </receiver>
+        <activity android:name=".WidgetSetupActivity" android:exported="true" android:theme="@style/App" android:excludeFromRecents="true" android:taskAffinity="">
+            <intent-filter><action android:name="android.appwidget.action.APPWIDGET_CONFIGURE" /></intent-filter>
+        </activity>
         <receiver android:name="com.streamlah.Updated" android:exported="true"><intent-filter><action android:name="android.intent.action.MY_PACKAGE_REPLACED" /></intent-filter></receiver>
         <!-- Its speed can be measured on a TV (simpleperf, Perfetto) as it is released: nothing else is opened by it. -->
         <profileable android:shell="true" tools:targetApi="29" />

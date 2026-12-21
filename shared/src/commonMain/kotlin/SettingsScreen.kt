@@ -35,7 +35,7 @@ import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.input.key.*
 
-enum class Part(val word: String) { Player("Player"), Sync("Sync"), Trackers("Trackers"), Watching("Watching and history"), Downloads("Downloads"), Services("Services and keys"), Appearance("Appearance"), Network("Network"), Advanced("Advanced"), Logs("Logs"), Licences("Licences"), Servers("Media servers"), Backup("Backup and restore"), Live("Live TV"), Novels("Novel reader"), Manga("Manga reader"), Tabs("Navigation bar"), TitlePage("Title page"), Space("Private space"), HomeRows("Home rows"), Share("Share extensions"); val label get() = tr(word) }
+enum class Part(val word: String) { Player("Player"), Sync("Sync"), Trackers("Trackers"), Watching("Watching and history"), Downloads("Downloads"), Services("Services and keys"), Appearance("Appearance"), Network("Network"), Advanced("Advanced"), Logs("Logs"), Licences("Licences"), Servers("Media servers"), Backup("Backup and restore"), Live("Live TV"), Novels("Novel reader"), Manga("Manga reader"), Tabs("Navigation bar"), TitlePage("Title page"), Space("Private space"), HomeRows("Home rows"), Share("Share extensions"), Browser("Browser"); val label get() = tr(word) }
 
 /** Appearance's tabs: Theme, Home, Text, This device. */
 private const val LOOK_TABS = 4
@@ -163,7 +163,7 @@ private fun SettingsList(nav: Nav, back: Boolean, paned: Boolean, settle: PaneWa
         val q = nav.settingsFind.text.toString().trim()
         if (q.isNotEmpty()) {
             val hits = (Part.entries.filter { it != Part.Space || store.space != null || p.spaceLine }.filter { it.label.contains(q, true) || it.word.contains(q, true) }.map { it to null } +
-                settingsIndex.filter { (part, w) -> (part != Part.Space || store.space != null || p.spaceLine) && (w !in deskOnlySettings || store.platform.hasWindow) && (w !in touchOnlySettings || store.platform.hasTouch) && (w !in notTvSettings || !store.platform.isTv) && (w !in secondPlayerSettings || store.platform.secondPlayer != null) && (w !in christmasSettings || snowSeason(store.platform.today())) && (tr(w).contains(q, true) || w.contains(q, true) || settingsAlso[w].orEmpty().any { it.contains(q, true) }) }).distinctBy { (part, w) -> part to (w?.let { tr(it) }) }.take(60)
+                settingsIndex.filter { (part, w) -> (part != Part.Space || store.space != null || p.spaceLine) && (w !in deskOnlySettings || store.platform.hasWindow) && (w !in bioUnlockWords || store.biometric?.strong?.unlockWord == w) && (w !in touchOnlySettings || store.platform.hasTouch) && (w !in notTvSettings || !store.platform.isTv) && (w !in secondPlayerSettings || store.platform.secondPlayer != null) && (w != REMOVE_MPV || store.platform.secondPlayer?.here == true) && (w !in christmasSettings || snowSeason(store.platform.today())) && (tr(w).contains(q, true) || w.contains(q, true) || settingsAlso[w].orEmpty().any { it.contains(q, true) }) }).distinctBy { (part, w) -> part to (w?.let { tr(it) }) }.take(60)
             // The Add box's line: by its name, what it says, or what people call what it takes.
             val addHit = listOf(tr("Add extensions"), "Add extensions", tr("A link, a short code, or search"), "repo", "add-on").any { it.contains(q, true) }
             if (hits.isEmpty() && !addHit) item { Txt(tr("No setting is called that"), type.small, Modifier.padding(start = 4.dp, top = 20.dp)) }
@@ -211,6 +211,7 @@ private fun SettingsList(nav: Nav, back: Boolean, paned: Boolean, settle: PaneWa
         }
         group(tr("App"), count, nav.rowAt) {
             go(Icons.palette, Hue.violet, tr("Appearance"), "${p.room.label}, ${p.accent.label}", tr("Colours, the home screen, and how much moves")) { Screen.Setting(Part.Appearance) }
+            go(Icons.globe, Hue.teal, tr("Browser"), p.engineName(), tr("Its search engine, suggestions and tab")) { Screen.Setting(Part.Browser) }
             go(Icons.globe, Hue.blue, tr("Network"), if (p.proxy.isNotEmpty() && store.platform.hasProxy) tr("Proxy") else if (p.dns == Resolver.Off) null else p.dns.label, tr("Secure DNS, a proxy and the GitHub mirror")) { Screen.Setting(Part.Network) }
             go(Icons.options, Hue.slate, tr("Advanced"), null, tr("Logs, kept pictures and reset")) { Screen.Setting(Part.Advanced) }
         }
@@ -315,6 +316,8 @@ fun SettingPage(page: Part, nav: Nav) {
     FirstFocus(first, instead = { coming && back.take().also { coming = false } })
     var place by remember { mutableStateOf<SubtitlePlace?>(null) }
     var aiOpen by remember { mutableStateOf(false) }
+    // A private space's PIN on this device, being chosen.
+    var spacePin by remember { mutableStateOf(false) }
     // Backup and restore: the password a backup is locked with, and one picked that is locked.
     val backupPass = remember { TextFieldState() }; val unlockPass = remember { TextFieldState() }
     val licenceFind = remember { TextFieldState() }; val logFind = remember { TextFieldState() }
@@ -683,7 +686,8 @@ fun SettingPage(page: Part, nav: Nav) {
                     choice(tr("Titles"), Names.entries, p.names, { it.label }) { x -> store.setPrefs { it.copy(names = x) } }
                     choice(tr("Keep watching"), WatchCards.entries, p.cards(store.platform), { it.label }) { x -> store.setPrefs { it.copy(watchCards = x) } }
                     switch(tr("Say where a title continues"), p.sayElsewhere, tr("After the player, a note when what you watched waits in another category's Keep watching")) { it.copy(sayElsewhere = !it.sayElsewhere) }
-                    switch(tr("Tags on posters"), p.tags, tr("HD, 4K, CAM, DUB and SUB, where the source tells")) { it.copy(tags = !it.tags) }
+                    switch(tr("Tags on posters"), p.tags, tr("HD, 4K, CAM, DUB and SUB, where the source tells")) { it.copy(posters = it.posters.copy(tags = !it.tags)) }
+                    switch(tr("Scores on posters"), p.posters.scores, tr("The star and score at a poster's corner, where the source gives one")) { it.copy(posters = it.posters.copy(scores = !it.posters.scores)) }
                     switch(tr("Sharper posters"), p.hdCovers, tr("Titles in My list take TMDB's or AniList's poster where it is surely the same title. Hold a poster to keep its source's own")) { it.copy(hdCovers = !it.hdCovers) }
                     switch(tr("Channels in circles"), p.liveRound, tr("Live TV's channels round rather than square, on Home and on its page")) { it.copy(liveRound = !it.liveRound) }
                     }
@@ -788,6 +792,7 @@ fun SettingPage(page: Part, nav: Nav) {
                     // One switch a tab, by its own name; what always stays, said once below them.
                     for (t in Tab.entries.filter { it.optional(mobile) }) switch(t.label, t !in p.hiddenTabs) { it.copy(hiddenTabs = if (t in it.hiddenTabs) it.hiddenTabs - t else it.hiddenTabs + t) }
                     // Without categories, Music's tab: put away as its category is, so the two agree.
+                    switch(Tab.Browser.label, p.browser.tab) { it.copy(browser = it.browser.copy(tab = !it.browser.tab)) }
                     if (!p.categories) switch(Tab.Music.label, p.musicTab) { x -> if (x.musicTab) x.copy(hiddenMedia = x.hiddenMedia + Media.Music) else x.copy(hiddenMedia = x.hiddenMedia - Media.Music, hiddenTabs = x.hiddenTabs - Tab.Music) }
                     aside(if (mobile) tr("Home, Search, Library and Settings are always there") else tr("Home, Library and Settings are always there"))
                     // Explore's films and shows: the Nuvio collection (one comes built in), the Stremio add-ons' catalogs, or TMDB's own catalog.
@@ -798,6 +803,8 @@ fun SettingPage(page: Part, nav: Nav) {
                         heading(tr("The bar"))
                         choice(tr("Style"), Dock.entries, p.dock, { it.label }, about = tr("Adaptive gets small while you scroll down and grows back when you scroll up.")) { x -> store.setPrefs { it.copy(dock = x) } }
                         if (p.dock != Dock.Adaptive) switch(tr("Hide while scrolling"), p.dockHides) { it.copy(dockHides = !it.dockHides) }
+                        // Islands: the source and the profile beside the tabs at Home's bottom; its tour once more, on Home.
+                        if (p.dock == Dock.Islands) item(contentType = SettingRow) { Pick(tr("Show how Islands works"), false, note = tr("On Home, the source, the tabs and your profile are at the bottom"), icon = Icons.forward, modifier = mark("islands tour")) { opened = "islands tour"; nav.islandsTour++; nav.stack.clear(); nav.mediaOpen = false; nav.tab = Tab.Home } }
                     }
             }
             // As the reader's own panel sets them, for every title (a title's own way of reading is set in the reader).
@@ -973,6 +980,40 @@ fun SettingPage(page: Part, nav: Nav) {
                         aside(tr("Told to your own AI besides the style, in your own words: names to keep, honorifics, how a character speaks."), top = 6.dp)
                     }
             }
+            Part.Browser -> {
+                    heading(tr("Search engine"))
+                    choice(tr("Search with"), Engine.entries.map { it.id } + "own", if (p.browser.engine == "own") "own" else p.engine.id, { id -> Engine.entries.firstOrNull { it.id == id }?.shown ?: tr("Your own") }, Modifier.focusRequester(first)) { x -> store.setPrefs { it.copy(browser = it.browser.copy(engine = x)) } }
+                    if (p.browser.engine == "own") item {
+                        val url = remember { TextFieldState(p.browser.own) }; var wrong by remember { mutableStateOf<String?>(null) }
+                        AddressLine(url, "https://…?q=%s", wrong, p.ownEngine && url.text.toString().trim() == p.browser.own.trim()) {
+                            val t = url.text.toString().trim()
+                            wrong = if ("%s" !in t || websiteAddress(t.replace("%s", "x")) == null) tr("Its address, with %s where the words go") else { store.setPrefs { it.copy(browser = it.browser.copy(own = t)) }; store.notice = tr("Saved"); null }
+                        }
+                    }
+                    switch(tr("Suggestions while typing"), p.browser.suggest, note = tr("What you type goes to the search engine as you type it")) { it.copy(browser = it.browser.copy(suggest = !it.browser.suggest)) }
+                    heading(tr("Bookmarks"))
+                    switch(tr("Bookmarks bar"), p.browser.marksBar, note = tr("Under the address, on a computer. {1} shows or hides it", if (store.platform.deviceName.startsWith("Mac")) "⌘⇧B" else "Ctrl+Shift+B")) { it.copy(browser = it.browser.copy(marksBar = !it.browser.marksBar)) }
+                    heading(tr("Translate"))
+                    item(contentType = SettingRow) { Pick(tr("Translate pages into"), false, value = languageOfTranslation(store), note = tr("Translate this page, in the Browser's ⋮ menu"), modifier = mark("Translate pages into")) { chooseBrowserTarget(store, nav) } }
+                    switch(tr("Offer to translate pages"), p.browser.offerTranslate, note = tr("A card when a page isn't in the language you translate into")) { it.copy(browser = it.browser.copy(offerTranslate = !it.browser.offerTranslate)) }
+                    item(contentType = SettingRow) { Pick(tr("Translate on their own"), false, value = p.browser.autoTranslate.label, note = if (p.browser.autoTranslate == AutoTranslate.Every) tr("Every page not in {1} is translated as it opens", languageOfTranslation(store)) else null, modifier = mark("Translate on their own")) { chooseAutoTranslate(store, nav) } }
+                    item(contentType = SettingRow) { Pick(tr("Always translated"), false, value = p.browser.alwaysTranslate.joinToString(", ") { languageSaid(it) }.ifEmpty { tr("None") }, modifier = mark("Always translated")) { editLanguages(store, nav, tr("Always translated"), { it.alwaysTranslate }) { b, l -> b.copy(alwaysTranslate = l, autoTranslate = if (l.isNotEmpty() && b.autoTranslate == AutoTranslate.Never) AutoTranslate.Chosen else b.autoTranslate) } } }
+                    item(contentType = SettingRow) { Pick(tr("Never offered"), false, value = p.browser.neverOffer.joinToString(", ") { languageSaid(it) }.ifEmpty { tr("None") }, modifier = mark("Never offered")) { editLanguages(store, nav, tr("Never offered"), { it.neverOffer }) { b, l -> b.copy(neverOffer = l) } } }
+                    item(contentType = SettingRow) { Pick(tr("Never offered on these sites"), false, value = p.browser.neverOfferSites.size.toString(), modifier = mark("Never offered on these sites")) { editSites(store, nav) } }
+                    heading(tr("Navigation bar"))
+                    switch(Tab.Browser.label, p.browser.tab, note = tr("Its tab, to open any site at any time")) { it.copy(browser = it.browser.copy(tab = !it.browser.tab)) }
+                    heading(tr("Opened lately"))
+                    item(contentType = SettingRow) { Pick(tr("Clear the pages opened lately"), false, value = p.browser.recent.size.toString(), modifier = mark("Clear the pages opened lately")) { store.setPrefs { it.copy(browser = it.browser.copy(recent = emptyList())) }; store.notice = tr("Cleared") } }
+                    aside(tr("Ads and trackers are blocked on every site, with EasyList and EasyPrivacy. Pages opened in a private space aren't kept"), top = 4.dp)
+                    heading(tr("For developers"))
+                    val d = store.platform.deviceName
+                    switch(tr("Let pages be inspected"), p.browser.inspect, note = when {
+                        d.startsWith("Mac") -> tr("⌘⌥I or ⋮ › Inspect opens Safari's Web Inspector for the page, on this device only")
+                        d.startsWith("Windows") || d.startsWith("Linux") -> tr("F12 or ⋮ › Inspect opens Chrome's DevTools for the page, on this device only")
+                        d.startsWith("iP") -> tr("Safari's Develop menu on a Mac sees the pages, with the device on a cable; on this device only")
+                        else -> tr("Chrome's chrome://inspect on a computer sees the pages, with the device on a cable; on this device only")
+                    }) { it.copy(browser = it.browser.copy(inspect = !it.browser.inspect)) }
+            }
             Part.Network -> {
                     if (store.platform.hasDns) {
                         item { DnsCard(p.dns, p.dnsUrl, dnsTimes) { dnsRound++ } }
@@ -1062,6 +1103,19 @@ fun SettingPage(page: Part, nav: Nav) {
                             if (store.platform.hasWindow) tr("Or tap the lock on Home, or press {1}, from anywhere", spaceKeys(store.platform)) else tr("Or tap the lock on Home"), Modifier.focusRequester(first)) { leaveSpace(store, nav) } }
                         heading(tr("Locking"))
                         choice(tr("How it opens"), SpaceWay.entries, sp.file.way, { it.label }, icon = Icons.unlock, hue = Hue.violet) { store.setSpace(way = it) }
+                        // This device's only: what syncs stays sealed with the password.
+                        val pinned = sp.file.id in store.spacePinIds
+                        item(contentType = SettingRow) { Pick(tr("PIN on this device"), pinned, value = if (pinned) tr("On") else tr("Off"), note = tr("Four digits open it here, with Use PIN. After {1} wrong ones, its password is asked for", SPACE_PIN_TRIES), modifier = mark("spacepin"), lead = tile(Icons.grid, Hue.green)) {
+                            opened = "spacepin"
+                            if (!pinned) spacePin = true
+                            else nav.sheet = Sheet(tr("PIN on this device"), null, listOf(tr("Change PIN") to { spacePin = true }, tr("Remove PIN") to { scope.launch { store.setSpacePin(null); store.notice = tr("PIN removed") } }))
+                        } }
+                        // The phone's strong finger or face, this phone's alone as its PIN is: the space's key kept behind it.
+                        store.biometric?.strong?.let { kind -> val faced = store.spaceByFace
+                            item(contentType = SettingRow) { Pick(kind.unlock, faced, value = if (faced) tr("On") else tr("Off"), note = tr("On this phone only: never synced or backed up"), modifier = mark("spaceface"), lead = tile(kind.icon, Hue.green)) {
+                                opened = "spaceface"; scope.launch { store.setSpaceBiometric(!faced) }
+                            } }
+                        }
                         choice(tr("Lock when I leave the app"), listOf(0, 5, 15, 30), sp.lockAfter, { if (it == 0) tr("At once") else tr("After {1} minutes", it) }, icon = Icons.clock, hue = Hue.blue) { store.setSpace(lockAfter = it) }
                         item(contentType = SettingRow) { Pick(tr("Pause when I leave the app"), sp.pauseAway, value = if (sp.pauseAway) tr("On") else tr("Off"), note = tr("A video or music pauses when another window is chosen, or the app is put away"), modifier = mark("pauseaway"), lead = tile(Icons.pause, Hue.amber)) { store.setSpace(pauseAway = !sp.pauseAway) } }
                         heading(tr("What's in it"))
@@ -1083,6 +1137,7 @@ fun SettingPage(page: Part, nav: Nav) {
                     told(Icons.people, Hue.violet, tr("Each profile can have a private space that nobody else can see: its own extensions, Keep watching, lists and searches. NSFW extensions, and Hentai in Explore, are shown only there."))
                     told(Icons.unlock, Hue.blue, tr("To open it, hold the source's name at the top of Home for 3 seconds, then type its password. The first time, the password you choose makes it."))
                     told(Icons.lock, Hue.amber, tr("It locks when you leave the app, and is sealed with its password. A forgotten password can't be got back, and what was in the space is lost."))
+                    told(Icons.grid, Hue.green, tr("Inside it, you can choose a PIN for this device. It stays on this device only, and opens the space with Use PIN. The password still seals what syncs and is backed up."))
                     told(Icons.cloud, Hue.green, tr("Nothing outside it shows that it's there: not on Discord, to friends or to trackers. It syncs, and goes in every backup, sealed with its password."))
                     told(Icons.download, Hue.slate, tr("What is downloaded inside it is listed only there. Its files are kept as any download is, where you keep downloads, so they can be copied and played elsewhere."))
             }
@@ -1096,6 +1151,7 @@ fun SettingPage(page: Part, nav: Nav) {
         }
     } } }
         place?.let { ServicePanel(it) { place = null; nav.closedSheet++ } }
+        if (spacePin) PinPad(tr("Choose a 4-digit PIN"), null, { true }, { pin -> spacePin = false; nav.closedSheet++; scope.launch { store.setSpacePin(pin); store.notice = tr("PIN set") } }, { spacePin = false; nav.closedSheet++ }, lead = { SettingIcon(Icons.lock, Hue.violet, 60.dp) })
         if (aiOpen) AiPanel(nav) { aiOpen = false; nav.closedSheet++ }
     }
 }

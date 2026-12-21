@@ -1,0 +1,13 @@
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android" android:id="@+id/m_root" android:layout_width="match_parent" android:layout_height="match_parent" android:orientation="vertical" android:gravity="center" android:background="@drawable/widget_ground" android:padding="10dp">
+    <ImageView android:id="@+id/m_art" android:layout_width="56dp" android:layout_height="56dp" android:scaleType="fitCenter" android:src="@mipmap/ic_launcher" android:importantForAccessibility="no" />
+    <TextView android:id="@+id/m_title" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="6dp" android:gravity="center" android:textSize="13sp" android:textStyle="bold" android:textColor="@color/widget_text" android:singleLine="true" android:ellipsize="end" />
+    <TextView android:id="@+id/m_artist" android:layout_width="match_parent" android:layout_height="wrap_content" android:gravity="center" android:textSize="11sp" android:textColor="@color/widget_mute" android:singleLine="true" android:ellipsize="end" />
+    <LinearLayout android:layout_width="wrap_content" android:layout_height="wrap_content" android:layout_marginTop="6dp" android:orientation="horizontal" android:gravity="center_vertical">
+        <ImageView android:id="@+id/m_prev" android:layout_width="30dp" android:layout_height="30dp" android:padding="7dp" android:background="@drawable/widget_soft_circle" android:src="@drawable/widget_prev" />
+        <FrameLayout android:id="@+id/m_play" android:layout_width="38dp" android:layout_height="38dp" android:layout_marginStart="6dp" android:layout_marginEnd="6dp">
+            <ImageView android:id="@+id/m_disc" android:layout_width="match_parent" android:layout_height="match_parent" android:src="@drawable/widget_circle" android:importantForAccessibility="no" />
+            <ImageView android:id="@+id/m_icon" android:layout_width="match_parent" android:layout_height="match_parent" android:padding="10dp" android:src="@drawable/widget_play" />
+        </FrameLayout>
+        <ImageView android:id="@+id/m_next" android:layout_width="30dp" android:layout_height="30dp" android:padding="7dp" android:background="@drawable/widget_soft_circle" android:src="@drawable/widget_next" />
+    </LinearLayout>
+</LinearLayout>

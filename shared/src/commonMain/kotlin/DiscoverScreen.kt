@@ -16,6 +16,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.layout.layout
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -54,25 +56,55 @@ fun appLanguage() = languageCodeOf(Lang.code) ?: "en"
 /** The language chosen, as said on its chip: one, all, or the app's own with English. */
 fun Finding.languageSaid() = language?.let(::spokenLanguage) ?: if (!mine) tr("All languages") else if (appLanguage() == "en") spokenLanguage("en") else tr("{1} and English", spokenLanguage(appLanguage()))
 
+/** What Discover is narrowed by, as values: the same narrowing of the same extensions is worked out once. */
+data class Narrowing(val q: String, val purpose: Purpose, val language: String?, val mine: Boolean, val from: Ecosystem?, val working: Boolean, val order: Order, val adult: Boolean, val lang: String)
+
 /** Discover's extensions, as narrowed: most recently changed first, or by name; searched for, the best answers first. */
+fun shownOf(offers: List<Offer>, seen: Map<String, Pair<String, Long>>, n: Narrowing): List<Offer> {
+    val q = n.q
+    val how = scorer(q)
+    // A search that names a language is that language's, whatever the filter says.
+    val asksLanguage = q.isNotEmpty() && Asking.asked(q).languages.isNotEmpty()
+    val mine = setOf(appLanguage(), "en")
+    // In a private space, those marked NSFW alone; outside it, none of them.
+    val scored = offers.filter { o -> o.nsfw == n.adult && (n.purpose == Purpose.All || n.purpose in o.purposes) && (n.from == null || o.eco == n.from) && (!n.working || o.working != false) &&
+        (asksLanguage || if (n.language != null) o.language == n.language else !n.mine || o.language == null || o.language in mine) }
+        .map { it to (if (q.isEmpty()) 1 else how(it)) }.filter { it.second > 0 }
+    // Each one's place worked out once, not at each comparison (its key is made anew each time it is asked for).
+    val ordered = if (n.order == Order.Name) scored.map { it to it.first.name.lowercase() }.sortedBy { it.second }.map { it.first }
+        else scored.map { it to (seen[it.first.key]?.second ?: 0L) }.sortedByDescending { it.second }.map { it.first }
+    return (if (q.isEmpty()) ordered else ordered.sortedByDescending { it.second }).map { it.first }
+}
+
+/** What [discoverShown] worked out lately (Discover, the Add box's), kept while they are away: coming back is at once. Of the screen's thread alone. */
+private object ShownKept {
+    private var of: Any? = null; private var seen: Any? = null
+    private val by = LinkedHashMap<Narrowing, List<Offer>>()
+    fun get(offers: List<Offer>, seen: Map<String, Pair<String, Long>>, n: Narrowing): List<Offer>? = if (of === offers && this.seen === seen) by[n] else null
+    fun put(offers: List<Offer>, seen: Map<String, Pair<String, Long>>, n: Narrowing, l: List<Offer>) {
+        if (of !== offers || this.seen !== seen) { by.clear(); of = offers; this.seen = seen }
+        by.remove(n); by[n] = l; while (by.size > 6) by.remove(by.keys.first())
+    }
+}
+
+/**
+ * Discover's extensions, as narrowed, worked out off the screen's thread: thousands of them took the page a while to open.
+ * Null while it is worked out the first time (Discover shows where they will be); after, what was shown stays till the new is in.
+ */
 @Composable
-fun discoverShown(f: Finding): List<Offer> {
+fun discoverShown(f: Finding): List<Offer>? {
     val store = LocalStore.current; val d = store.discovery
     LaunchedEffect(store.saved.repos, store.saved.nuvio, store.saved.addons.size) { d.ownChanged() }
-    val q = f.text.text.toString().trim()
-    val adult = store.adult
-    return remember(d.offers, d.seen, q, f.purpose, f.language, f.mine, f.from, f.working, f.order, adult, Lang.code) {
-        val how = scorer(q)
-        // A search that names a language is that language's, whatever the filter says.
-        val asksLanguage = q.isNotEmpty() && Asking.asked(q).languages.isNotEmpty()
-        val mine = setOf(appLanguage(), "en")
-        // In a private space, those marked NSFW alone; outside it, none of them.
-        val scored = d.offers.filter { o -> o.nsfw == adult && (f.purpose == Purpose.All || f.purpose in o.purposes) && (f.from == null || o.eco == f.from) && (!f.working || o.working != false) &&
-            (asksLanguage || if (f.language != null) o.language == f.language else !f.mine || o.language == null || o.language in mine) }
-            .map { it to (if (q.isEmpty()) 1 else how(it)) }.filter { it.second > 0 }
-        val ordered = if (f.order == Order.Name) scored.sortedBy { it.first.name.lowercase() } else scored.sortedByDescending { d.seen[it.first.key]?.second ?: 0L }
-        (if (q.isEmpty()) ordered else ordered.sortedByDescending { it.second }).map { it.first }
+    val n = Narrowing(f.text.text.toString().trim(), f.purpose, f.language, f.mine, f.from, f.working, f.order, store.adult, Lang.code)
+    val offers = d.offers; val seen = d.seen
+    val got = remember { mutableStateOf(ShownKept.get(offers, seen, n)) }
+    LaunchedEffect(offers, seen, n) {
+        ShownKept.get(offers, seen, n)?.let { got.value = it; return@LaunchedEffect }
+        val l = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) { shownOf(offers, seen, n) }
+        ShownKept.put(offers, seen, n, l); got.value = l
     }
+    // Kept already: at once, not a frame later.
+    return ShownKept.get(offers, seen, n) ?: got.value
 }
 
 /** A row on Discover's front: its name, its extensions, how many it has in all, what See all picks. */
@@ -82,30 +114,76 @@ class OfferRow(val key: String, val title: String, val offers: List<Offer>, val 
  * Discover's front, while nothing is searched or narrowed but by language: Start here (the picks, first while the person is new),
  * their own lists, then a row for each thing a person comes for. Each row's best first: working, with a picture, not to be set up first.
  */
+fun rowsOf(shown: List<Offer>, newcomer: Boolean, closed: Boolean, own: Set<String>, picks: List<Pick>, installed: (Offer) -> Boolean): List<OfferRow> {
+    // Each one's worth worked out once: whether it is installed is a look through what is.
+    val worth = HashMap<String, Int>()
+    fun best(l: List<Offer>) = l.map { o -> o to worth.getOrPut(o.key) { (if (o.working == true) 4 else 0) + (if (o.icon != null) 2 else 0) - (if (o.setup) 6 else 0) - (if (installed(o)) 1 else 0) } }
+        .sortedByDescending { it.second }.map { it.first }
+    val pickedHere = if (closed) emptyList() else picked(picks, shown).filter { !installed(it.first) }
+    val start = pickedHere.takeIf { it.isNotEmpty() }?.let { p -> OfferRow("start", if (newcomer) tr("Start here") else tr("Picked by the directory"), p.map { it.first }, p.size, start = newcomer, why = p.filter { it.second.isNotEmpty() }.associate { it.first.key to it.second }) }
+    val mineRow = shown.filter { it.list in own }.takeIf { it.isNotEmpty() }?.let { l -> OfferRow("own", tr("From your lists"), best(l).take(12), l.size) }
+    val kinds = listOf(Purpose.Asian, Purpose.Anime, Purpose.Live, Purpose.Films, Purpose.Manga, Purpose.Novels, Purpose.Subtitles, Purpose.Torrents, Purpose.Music).mapNotNull { p ->
+        val l = shown.filter { p in it.purposes }
+        if (l.size < 3) null else OfferRow("p" + p.name, p.named, best(l).take(10), l.size, p)
+    }
+    // New to it: the picks first. Settled in: they come after what the person came for.
+    return listOfNotNull(start?.takeIf { it.start }, mineRow) + kinds + listOfNotNull(start?.takeIf { !it.start })
+}
+
+/** Discover's front's rows, worked out off the screen's thread as [discoverShown] is; null while they are. */
 @Composable
-fun discoverRows(f: Finding, shown: List<Offer>): List<OfferRow> {
+fun discoverRows(f: Finding, shown: List<Offer>?): List<OfferRow>? {
     val store = LocalStore.current; val d = store.discovery
     val front = f.text.text.isEmpty() && f.purpose == Purpose.All && f.from == null
     val newcomer = store.saved.installed.size + store.saved.addons.size + store.saved.nuvio.sumOf { l -> l.scrapers.count(l::on) } < 3
     val closed = store.prefs.picksClosed == d.picksMark
-    return remember(shown, front, newcomer, closed, d.own, d.picks, store.saved.installed.size, store.saved.addons.size, Lang.words) {
-        if (!front || shown.isEmpty()) return@remember emptyList()
-        fun best(l: List<Offer>) = l.sortedByDescending { (if (it.working == true) 4 else 0) + (if (it.icon != null) 2 else 0) - (if (it.setup) 6 else 0) - (if (d.installed(it)) 1 else 0) }
-        val pickedHere = if (closed) emptyList() else picked(d.picks, shown).filter { !d.installed(it.first) }
-        val start = pickedHere.takeIf { it.isNotEmpty() }?.let { p -> OfferRow("start", if (newcomer) tr("Start here") else tr("Picked by the directory"), p.map { it.first }, p.size, start = newcomer, why = p.filter { it.second.isNotEmpty() }.associate { it.first.key to it.second }) }
-        val mineRow = shown.filter { it.list in d.own }.takeIf { it.isNotEmpty() }?.let { l -> OfferRow("own", tr("From your lists"), best(l).take(12), l.size) }
-        val kinds = listOf(Purpose.Asian, Purpose.Anime, Purpose.Live, Purpose.Films, Purpose.Manga, Purpose.Novels, Purpose.Subtitles, Purpose.Torrents, Purpose.Music).mapNotNull { p ->
-            val l = shown.filter { p in it.purposes }
-            if (l.size < 3) null else OfferRow("p" + p.name, p.named, best(l).take(10), l.size, p)
+    if (shown == null) return null
+    if (!front || shown.isEmpty()) return emptyList()
+    val keys = listOf(shown, newcomer, closed, d.own, d.picks, store.saved.installed, store.saved.addons, store.saved.nuvio, Lang.words)
+    val got = remember { mutableStateOf<List<OfferRow>?>(null) }
+    LaunchedEffect(keys) {
+        lastRows?.takeIf { it.first == keys }?.let { got.value = it.second; return@LaunchedEffect }
+        val own = d.own; val picks = d.picks
+        val r = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) { rowsOf(shown, newcomer, closed, own, picks, d::installed) }
+        lastRows = keys to r; got.value = r
+    }
+    return lastRows?.takeIf { it.first == keys }?.second ?: got.value
+}
+private var lastRows: Pair<List<Any?>, List<OfferRow>>? = null
+
+/** Where Discover's rows will be, while they are worked out or read: their shapes, softly pulsing. */
+@Composable
+fun GhostShelves() {
+    val wide = LocalWide.current; val w = if (wide) 262.dp else 230.dp
+    // On a card: lighter than it, as its words and buttons will be.
+    val bright = Ink.ivory.copy(alpha = .09f)
+    Column(Modifier.semantics { contentDescription = tr("Reading the lists…") }, verticalArrangement = Arrangement.spacedBy(22.dp)) {
+        repeat(3) {
+            Column(Modifier.padding(top = 22.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) { Ghost(Modifier.width(150.dp).height(22.dp)); Ghost(Modifier.width(70.dp).height(14.dp)) }
+                Row(Modifier.horizontalScroll(rememberScrollState(), enabled = false), Arrangement.spacedBy(12.dp)) {
+                    repeat(if (wide) 4 else 2) {
+                        Column(Modifier.width(w).background(Ink.raised.copy(alpha = .6f), RoundedCornerShape(18.dp)).padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                                Ghost(Modifier.size(48.dp), RoundedCornerShape(12.dp), on = bright)
+                                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) { Ghost(Modifier.width(110.dp).height(16.dp), on = bright); Ghost(Modifier.width(60.dp).height(12.dp), on = bright) }
+                            }
+                            Ghost(Modifier.fillMaxWidth().height(12.dp), on = bright); Ghost(Modifier.fillMaxWidth(.7f).height(12.dp), on = bright)
+                            Row(Modifier.padding(top = 4.dp), verticalAlignment = Alignment.CenterVertically) { Ghost(Modifier.width(80.dp).height(14.dp), on = bright); Spacer(Modifier.weight(1f)); Ghost(Modifier.width(76.dp).height(36.dp), RoundedCornerShape(18.dp), on = bright) }
+                        }
+                    }
+                }
+            }
         }
-        // New to it: the picks first. Settled in: they come after what the person came for.
-        listOfNotNull(start?.takeIf { it.start }, mineRow) + kinds + listOfNotNull(start?.takeIf { !it.start })
     }
 }
 
 /** Discover: a search, what it's for, a few filters, then rows on its front, and every extension as cards. */
-fun LazyListScope.discover(s: Screen.Extensions, nav: Nav, shown: List<Offer>, rows: List<OfferRow>, columns: Int, bare: Boolean = false) {
+fun LazyListScope.discover(s: Screen.Extensions, nav: Nav, worked: List<Offer>?, worth: List<OfferRow>?, columns: Int, bare: Boolean = false, directoryHere: Boolean = true) {
     val f = s.find
+    // Still being worked out (thousands of them, off the screen's thread): their shapes where they will be.
+    val ghosts = worked == null || worth == null
+    val shown = worked.orEmpty(); val rows = worth.orEmpty()
     // Nothing to search yet (no directory, no list of one's own): the directory's box is the page's one field, as two boxes, one above the other, lost people.
     if (bare) {
         item(key = "directory") { DirectoryPanel(f) }
@@ -115,7 +193,11 @@ fun LazyListScope.discover(s: Screen.Extensions, nav: Nav, shown: List<Offer>, r
     item(key = "find") {
         val d = LocalStore.current.discovery
         // Searches people make, of a language and a kind, as a ticker; those Discover has nothing for are left out.
-        val ticker = remember(d.offers, Lang.words) { searchExamples.map { tr(it) }.filter { e -> val how = scorer(e); d.offers.isEmpty() || d.offers.any { how(it) > 0 } }.map { tr("Try “{1}”", it) } }
+        // Each looked for in thousands: off the screen's thread, all of them till it is known.
+        val offers = d.offers
+        val ticker by produceState(remember(Lang.words) { searchExamples.map { tr("Try “{1}”", tr(it)) } }, offers, Lang.words) {
+            value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) { searchExamples.map { tr(it) }.filter { e -> val how = scorer(e); offers.isEmpty() || offers.any { how(it) > 0 } }.map { tr("Try “{1}”", it) } }
+        }
         Field(f.text, tr("What do you want to watch or read?"), Modifier.widthIn(max = 760.dp).fillMaxWidth().padding(top = 6.dp), icon = Icons.search, ticker = ticker, down = f.chips) {}
     }
     item(key = "purposes") {
@@ -126,13 +208,18 @@ fun LazyListScope.discover(s: Screen.Extensions, nav: Nav, shown: List<Offer>, r
         } }
     }
     item(key = "address") { Address(f) }
-    item(key = "filters") { Filters(f, nav, shown.size) }
-    // No directory yet: where to give one stays open, as Discover has nothing else.
-    item(key = "directory") { if (f.changing || LocalStore.current.prefs.directory.isBlank()) DirectoryPanel(f) }
-    item(key = "state") { Reading(shown.isEmpty(), f) { k -> nav.adding = Adding(kind = k) } }
+    item(key = "filters") { Filters(f, nav, worked?.size, directoryHere) }
+    // No directory yet: where to give one stays open, as Discover has nothing else. Closed, no room is kept for it.
+    if (f.changing || directoryHere) item(key = "directory") { if (f.changing || LocalStore.current.prefs.directory.isBlank()) DirectoryPanel(f) }
+    item(key = "state") { if (ghosts && LocalStore.current.prefs.directory.isNotBlank()) GhostShelves() else Reading(shown.isEmpty(), f) { k -> nav.adding = Adding(kind = k) } }
     for (r in rows) item(key = "row " + r.key) { Shelf(r, f, nav) }
     if (rows.isNotEmpty()) item(key = "all") {
-        Row(Modifier.padding(top = 26.dp, bottom = 4.dp), Arrangement.spacedBy(12.dp), Alignment.Bottom) { Txt(tr("All extensions"), LocalType.current.row); Txt(counted(shown.size, "extension"), LocalType.current.small, Modifier.padding(bottom = 2.dp)) }
+        Row(Modifier.padding(top = 26.dp, bottom = 4.dp), Arrangement.spacedBy(12.dp), Alignment.Bottom) {
+            Txt(tr("All extensions"), LocalType.current.row)
+            // Its front alone so far: the rest are on their way.
+            if (LocalStore.current.discovery.partial) Row(Modifier.padding(bottom = 2.dp), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) { Busy(Modifier.size(14.dp)); Txt(tr("Reading the lists…"), LocalType.current.small) }
+            else Txt(counted(shown.size, "extension"), LocalType.current.small, Modifier.padding(bottom = 2.dp))
+        }
     }
     items(shown.chunked(columns), key = { "o" + it[0].key }, contentType = { 1 }) { line ->
         Row(Modifier.height(IntrinsicSize.Min), Arrangement.spacedBy(10.dp)) {
@@ -259,7 +346,7 @@ fun DoneNote(nav: Nav, modifier: Modifier) {
 }
 
 @Composable
-private fun Filters(f: Finding, nav: Nav, count: Int) {
+private fun Filters(f: Finding, nav: Nav, count: Int?, directoryHere: Boolean = true) {
     val store = LocalStore.current; val type = LocalType.current; val d = store.discovery
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Margins(24.dp, 24.dp) { Row(Modifier.horizontalScroll(rememberScrollState()).focusGroup().padding(6.dp), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
@@ -284,7 +371,7 @@ private fun Filters(f: Finding, nav: Nav, count: Int) {
             @Composable fun Counts(m: Modifier) = Row(m, Arrangement.spacedBy(10.dp), Alignment.CenterVertically) {
                 if (d.loading) Busy(Modifier.size(18.dp))
                 Column(Modifier.weight(1f)) {
-                    if (d.offers.isNotEmpty()) Txt(tr("{1} from {2}", counted(count, "extension"), counted(d.lists, "list")), type.small, maxLines = 2)
+                    if (d.offers.isNotEmpty() && count != null) Txt(tr("{1} from {2}", counted(count, "extension"), counted(d.lists, "list")), type.small, maxLines = 2)
                     if (d.unreached > 0 && !d.loading) Txt(tr("Not reached this time: {1}", counted(d.unreached, "list")), type.small.copy(color = Ink.mute), maxLines = 2)
                 }
             }
@@ -293,7 +380,9 @@ private fun Filters(f: Finding, nav: Nav, count: Int) {
                 // Without one, its box is open already.
                 if (LocalStore.current.prefs.directory.isNotBlank()) Button(tr("Change directory"), look = Look.Quiet) { f.changing = !f.changing }
             }
-            if (narrow) Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            // A phone's is by the page's name (ExtensionsScreen): the counts alone here.
+            if (!directoryHere) Counts(Modifier.fillMaxWidth())
+            else if (narrow) Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Counts(Modifier.fillMaxWidth())
                 Row(Modifier.scrollsAcross(), Arrangement.spacedBy(10.dp), Alignment.CenterVertically) { Buttons() }
             } else Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(10.dp), Alignment.CenterVertically) {
@@ -317,8 +406,8 @@ private fun DirectoryPanel(f: Finding) {
         trying = true
         scope.launch {
             try {
-                val a = tries.firstOrNull { a -> !(try { Directory.read(a, store.platform.fetch(a)) } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (_: Throwable) { null }).isNullOrEmpty() }
-                if (a == null) store.notice = tr("That code or address is not a directory or a list")
+                val a = tries.firstOrNull { a -> !(try { Directory.read(a, store.fetchOrOwn(a)) } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (_: Throwable) { null }).isNullOrEmpty() }
+                if (a == null) store.notice = store.shortsBlocked(tries) ?: tr("That code or address is not a directory or a list")
                 else { store.setPrefs { it.copy(directory = a) }; d.reset(); f.changing = false; text.setTextAndPlaceCursorAtEnd(Directory.typed(a)) }
             } finally { trying = false }
         }
@@ -339,7 +428,7 @@ private fun DirectoryPanel(f: Finding) {
 private fun Reading(empty: Boolean, f: Finding, addList: (Kind) -> Unit) {
     val store = LocalStore.current; val type = LocalType.current; val d = store.discovery
     when {
-        d.offers.isEmpty() && d.loading -> Row(Modifier.padding(top = 20.dp), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) { Busy(); Txt(tr("Reading the lists…"), type.body) }
+        d.offers.isEmpty() && (d.loading || !d.read) -> GhostShelves()
         // No directory and no list of one's own: the directory's box above says what to do.
         d.offers.isEmpty() && store.prefs.directory.isBlank() -> {}
         d.offers.isEmpty() -> Row(Modifier.padding(top = 20.dp), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
@@ -590,7 +679,7 @@ fun steps(o: Offer): List<String> {
 private fun facts(o: Offer, mine: Installed?, not: String?): List<Triple<String, String, String?>> {
     val site = when {
         o.eco == Ecosystem.LNReader -> o.plugin?.description?.takeIf { it.startsWith("http") }
-        o.eco == Ecosystem.Mangayomi || o.eco == Ecosystem.Yorin || o.eco == Ecosystem.Aidoku -> o.plugin?.sites?.firstOrNull()?.takeIf { it.startsWith("http") }
+        o.eco == Ecosystem.Mangayomi || o.eco == Ecosystem.Yorin || o.eco == Ecosystem.Sora || o.eco == Ecosystem.Aidoku -> o.plugin?.sites?.firstOrNull()?.takeIf { it.startsWith("http") }
         o.addon != null -> o.addon.addon.base
         else -> null
     }
@@ -689,4 +778,4 @@ private fun Modifier.bleed(by: androidx.compose.ui.unit.Dp) = layout { m, c ->
 }
 
 /** Where an app's lists are added, on the Installed tab. */
-val Ecosystem.kind get() = when (this) { Ecosystem.CloudStream -> Kind.CloudStream; Ecosystem.Stremio -> Kind.Stremio; Ecosystem.Nuvio -> Kind.Nuvio; Ecosystem.Aniyomi -> Kind.Aniyomi; Ecosystem.Mihon -> Kind.Manga; Ecosystem.LNReader, Ecosystem.IReader -> Kind.Novels; Ecosystem.Mangayomi -> Kind.Mangayomi; Ecosystem.Vega -> Kind.Vega; Ecosystem.Yorin -> Kind.Yorin; Ecosystem.Aidoku -> Kind.Aidoku; Ecosystem.Kotatsu -> Kind.Kotatsu }
+val Ecosystem.kind get() = when (this) { Ecosystem.CloudStream -> Kind.CloudStream; Ecosystem.Stremio -> Kind.Stremio; Ecosystem.Nuvio -> Kind.Nuvio; Ecosystem.Aniyomi -> Kind.Aniyomi; Ecosystem.Mihon -> Kind.Manga; Ecosystem.LNReader, Ecosystem.IReader -> Kind.Novels; Ecosystem.Mangayomi -> Kind.Mangayomi; Ecosystem.Vega -> Kind.Vega; Ecosystem.Yorin -> Kind.Yorin; Ecosystem.Sora -> Kind.Sora; Ecosystem.Aidoku -> Kind.Aidoku; Ecosystem.Kotatsu -> Kind.Kotatsu }

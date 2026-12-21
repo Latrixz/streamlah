@@ -1,8 +1,15 @@
 package com.streamlah
 
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.animation.core.animateFloat
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.focusGroup
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.*
@@ -13,6 +20,8 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.isCtrlPressed
+import androidx.compose.ui.input.key.isMetaPressed
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
@@ -22,6 +31,8 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonPrimitive
@@ -77,11 +88,21 @@ abstract class SiteView(start: String, popups: Boolean) {
     /** A video it played, as it is to be asked for. */
     suspend fun caught(video: String): Caught = caughtFrom(video, frames.toList(), at, runCatching { agent() }.getOrNull(), runCatching { cookies(video) }.getOrNull().orEmpty())
 
+    /**
+     * [content] over the page at [modifier]'s place in it (its bottom right, say): drawn in place where the page is StreamLah's own
+     * drawing; where it lies above it (a Mac's), in a small window of its own floating over the page.
+     */
+    /** What is laid over it ([on] while it holds something); [keys]: it has the keyboard (a menu with its own search). */
+    @Composable open fun Over(modifier: Modifier, on: Boolean, keys: Boolean = false, content: @Composable () -> Unit) { Box(modifier) { content() } }
+    /** What is StreamLah's can be laid over the page ([Over]): where it is StreamLah's own drawing, or a window can float over it. */
+    open val overlays: Boolean get() = !above
     /** Draws the page. On a remote, [toBar] is called when Up goes past its top, or Menu is pressed. */
     @Composable abstract fun Page(modifier: Modifier, toBar: () -> Unit)
     abstract fun focusPage()
     /** Back a page; false where it is at its first. */
     abstract fun back(): Boolean
+    /** Forward again to a page gone back from; false where there is none. */
+    open fun forward(): Boolean = false
     abstract fun reload()
     abstract fun go(url: String)
     /** Its video stops (StreamLah's player plays it now), and its page goes quiet until [resume]. */
@@ -97,58 +118,220 @@ abstract class SiteView(start: String, popups: Boolean) {
     open val above: Boolean get() = false
     /** Something of StreamLah's is over it (a sheet): where it lies above StreamLah's drawing, it is put out of sight meanwhile. */
     open fun covered(on: Boolean) {}
+    /** Called when the page itself is pressed or clicked (StreamLah's own drawing never hears it; a Mac's and Windows' pages are
+     *  windows of their own): what is open over it, as the Downloads key's drawer, closes as a click outside it closes it. */
+    var onPressed: (() -> Unit)? = null
+    protected fun pressedPage() { onPressed?.invoke() }
+    /** The page's width changed (a phone turned, and back): drawn to fit it again, not left zoomed as it was the other way (a
+     *  YouTube video zoomed in and off to the side after landscape). Each platform's page also sets its own zoom back. */
+    open fun turned() { evalQuietly(TURNED) }
+    /** A script run where nothing is waited for. */
+    protected open fun evalQuietly(script: String) {}
+    /** Where a link opened with ⌘ (Ctrl) or the middle button goes: a new tab, where the page is one of the Browser's tabs. */
+    var opensTab: ((String) -> Unit)? = null
     /** The person let its pop-ups through, or blocked them again. */
     open fun allowPopups(on: Boolean) { popups = on }
+    /** It opens its own inspector (a computer's: Safari's Web Inspector, Chrome's DevTools); a phone's and a TV's are looked inside from a computer. */
+    open val inspects: Boolean get() = false
+    /** The page's own video floated, or back from floating ([PIP]): "in", "out", or "none" where it has none playing of its own (or
+     *  can't float it: an Android page's), null where it couldn't be asked. */
+    open suspend fun pictureInPicture(): String? = runCatching { eval(PIP) }.getOrNull()?.let(::unquote)
+    open fun inspect() {}
+}
+
+/**
+ * Websites opened inside a private space are as a browser's private window: their cookies and storage kept apart from the person's
+ * own (only in memory where the platform can), let go when the space locks; nothing of them on the Browser's start. A site's check
+ * for robots (Cloudflare's) is the person's own browser's still, so that what it lets through the sources see.
+ */
+object PrivatePages {
+    /** The page opened now is a private space's: set as it is opened, read by the platform's page. */
+    @kotlin.concurrent.Volatile var on = false
+    /** What the platforms let go when the space locks (their private store), each added once. */
+    private val forgetting = LinkedHashMap<String, () -> Unit>()
+    fun onForget(who: String, f: () -> Unit) { forgetting[who] = f }
+    fun forget() { forgetting.values.toList().forEach { runCatching { it() } } }
 }
 
 /** The page's own name and picture, as it gives them for sharing; its episode, where its address or name says. */
-private const val ABOUT = """(function(){ function m(k){ var e = document.querySelector('meta[property="'+k+'"], meta[name="'+k+'"]'); return e ? e.content : ''; }
+internal const val ABOUT = """(function(){ function m(k){ var e = document.querySelector('meta[property="'+k+'"], meta[name="'+k+'"]'); return e ? e.content : ''; }
   return JSON.stringify([m('og:title') || document.title || '', m('og:image') || '']); })()"""
 
 /** A website opened (Extensions › Websites › Open the site): its page, the bar along its top, the shield, and a video it played offered to StreamLah's player. */
 @Composable
-fun SiteBrowser(s: Screen.Site, nav: Nav) {
+fun SiteBrowser(s: Screen.Site, nav: Nav, tabs: TabsChrome? = null) {
     val store = LocalStore.current; val type = LocalType.current
     val site = store.websites.of(s.url)
     var view by remember(s) { mutableStateOf(s.view) }
     var tried by remember(s) { mutableStateOf(s.view != null) }
-    LaunchedEffect(s) { if (s.view == null) { s.view = store.platform.siteView(s.url, site?.site?.popups == true); view = s.view }; tried = true }
+    // The first time any website opens, the ad blockers' lists come first (card A): its first page is then opened with them.
+    var readying by remember(s) { mutableStateOf<Readying?>(null) }
+    var skipped by remember(s) { mutableStateOf(false) }
+    LaunchedEffect(s) {
+        if (s.view == null) {
+            FilterLists.ready(store.platform, store.scope)
+            if (FilterLists.now == null && FilterLists.fetching) {
+                readying = Readying.Coming
+                kotlinx.coroutines.withTimeoutOrNull(60_000) { while (FilterLists.fetching && !skipped) delay(120) }
+                if (!skipped) {
+                    if (FilterLists.now != null) { readying = Readying.Done; delay(1100) }
+                    else { readying = Readying.Failed; while (!skipped) delay(120) }
+                }
+                readying = null
+            }
+            PrivatePages.on = store.space != null
+            s.view = store.platform.siteView(s.url, site?.site?.popups == true); view = s.view
+        }
+        tried = true
+    }
     val v = view
     if (v == null) {
-        Box(Modifier.fillMaxSize().ground(), Alignment.Center) { if (!tried) Busy() else Column(Modifier.padding(24.dp), Arrangement.spacedBy(14.dp), Alignment.CenterHorizontally) {
-            Txt(tr("Websites can't be opened on this device"), type.row, maxLines = 3)
-            Button(tr("Back")) { nav.pop() }
+        val r = readying
+        Box(Modifier.fillMaxSize().ground(), Alignment.Center) { when {
+            r != null -> ReadyingCard(r, hostIn(s.url) ?: s.url) { skipped = true }
+            !tried -> Busy()
+            else -> Column(Modifier.padding(24.dp), Arrangement.spacedBy(14.dp), Alignment.CenterHorizontally) {
+                Txt(tr("Websites can't be opened on this device"), type.row, maxLines = 3)
+                Button(tr("Back")) { tabs?.leave?.invoke() ?: nav.pop() }
+            }
         } }
         return
     }
-    SitePage(s, nav, v, site)
+    SitePage(s, nav, v, site, tabs)
 }
 
 @Composable
-private fun SitePage(s: Screen.Site, nav: Nav, view: SiteView, site: MediaServer?) {
+private fun SitePage(s: Screen.Site, nav: Nav, view: SiteView, site: MediaServer?, tabs: TabsChrome?) {
     val store = LocalStore.current; val type = LocalType.current; val wide = LocalWide.current
     val scope = rememberCoroutineScope()
-    LaunchedEffect(view.gone) { if (view.gone) nav.pop() }
-    LaunchedEffect(nav.sheet != null) { view.covered(nav.sheet != null) }
-    // Kept while what it plays is over it; closed once it is left.
-    DisposableEffect(view) { view.resume(); onDispose { if (s in nav.stack) view.pause() else view.close() } }
-    store.platform.BackHandler(true) { if (!view.back()) nav.pop() }
-    val bar = remember { FocusRequester() }
+    LaunchedEffect(view.gone) { if (view.gone) { if (tabs != null && s.tab != null) store.closeTab(s.tab) else nav.pop() } }
+    // Opened in a private space that has locked since: closed, as a private window is.
+    val openedIn = remember(s) { store.space?.file?.id }
+    LaunchedEffect(store.space?.file?.id) { if (tabs == null && openedIn != null && store.space?.file?.id != openedIn) nav.stack.remove(s) }
+    // The shield's panel, open over the page: Back closes it first.
+    var shield by remember { mutableStateOf(false) }
+    // The ⋮ menu: a computer's dropdown, a phone's sheet, a television's panel.
+    var menu by remember { mutableStateOf(false) }
+    // Out of sight while something of StreamLah's is over it: a sheet, the shield's panel, a tab's (the switcher, the bookmarks, a find).
+    // In front, or another of StreamLah's pages coming over it (Open in the drawer): then out of sight at once, it and what is laid over
+    // it in windows of their own (a Mac's), not sliding away with the page beneath what comes (jerky, the page's window over it a moment).
+    val onTop = nav.stack.lastOrNull().let { it === s || tabs != null && it == Screen.Browse }
+    // Come back to (or first opened): what is laid over the page waits until the screen has slid into place, not jumping with it.
+    var settled by remember { mutableStateOf(false) }
+    LaunchedEffect(onTop) { settled = false; if (onTop) { delay(if (store.light) 0 else 450); settled = true } }
+    val tabMenuOpen = BrowserSession.tabMenu != null
+    LaunchedEffect(nav.sheet != null, nav.downloadAsk != null, shield, tabs?.over, onTop, menu, tabMenuOpen) { view.covered(nav.sheet != null || nav.downloadAsk != null || shield || tabs?.over == true || !onTop || (menu || tabMenuOpen) && !view.overlays) }
+    // Kept while what it plays is over it; closed once it is left. A tab's, put out of sight while another tab is in front (what
+    // it plays plays on), paused while a page of StreamLah's is over the Browser, let go when its tab closes or the Browser is left.
+    DisposableEffect(view) { view.resume(); onDispose {
+        if (tabs == null) { if (s in nav.stack) view.pause() else view.close() }
+        else if (Screen.Browse !in nav.stack || store.openTabs.tabs.none { it.id == s.tab }) s.tab?.let { BrowserSession.sleep(it) } ?: view.close()
+        else if (nav.stack.lastOrNull() == Screen.Browse) view.covered(true) else view.pause()
+    } }
+    // Back: its page's own pages, then those its tab kept from before (a tab brought back has none of its own), then out.
+    val back = { if (!view.back()) s.earlier.lastOrNull()?.let { view.go(it) } ?: (tabs?.leave?.invoke() ?: nav.pop()) }
+    store.platform.BackHandler(true) { if (BrowserSession.tabMenu != null) BrowserSession.tabMenu = null else if (menu) menu = false else if (shield) shield = false else back() }
+    // The pages before this one, as its tab keeps them: one gone to again is taken off, any other the one left is put on.
+    var was by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(view.at) {
+        val prev = was; was = view.at
+        if (prev != null && pageOf(prev) != pageOf(view.at)) s.earlier = if (s.earlier.lastOrNull()?.let(::pageOf) == pageOf(view.at)) s.earlier.dropLast(1) else (s.earlier + prev).takeLast(20)
+    }
+    val barFocus = remember { FocusRequester() }
     val tv = store.platform.isTv || store.platform.keys
     LaunchedEffect(view) { delay(300); view.focusPage() }
+    // What the lists hide on its site, in each page it goes to: once it begins, and again when it has loaded.
+    val hostNow = hostIn(view.at)
+    LaunchedEffect(hostNow, view.at, view.loading, FilterLists.updated) {
+        val h = hostNow ?: return@LaunchedEffect
+        if (view.loading) delay(700)
+        FilterLists.now?.let { f -> runCatching { view.eval(f.hideScript(h)) } }
+    }
 
+    // Each page it comes to, once it has loaded and has its name: first among those opened lately on the Browser's start.
+    LaunchedEffect(view.at, view.loading, view.title) { if (!view.loading) { delay(1500); store.openedPage(view.at, view.title.ifBlank { hostIn(view.at).orEmpty() }) } }
     // A video it played: offered once, the newest; Stay here puts it away until another comes.
     var put by remember { mutableStateOf<String?>(null) }
-    val offered = view.videos.lastOrNull()?.takeIf { it != put }
-    var about by remember { mutableStateOf<Pair<String, String?>?>(null) }
+    // YouTube's own page of a video: its pieces carry no address to catch, so the video's own link is offered, its streams found
+    // as it is played or kept (Store.youTubeVideo). Its address is read as it goes, for it moves from video to video without loading a page.
+    var tubeAt by remember { mutableStateOf<String?>(null) }
+    val onTube = hostIn(view.at)?.let { youTube(it) } == true
+    LaunchedEffect(onTube) {
+        tubeAt = null
+        if (!onTube) return@LaunchedEffect
+        while (true) {
+            tubeAt = runCatching { view.eval("location.href")?.let { unquote(it) } }.getOrNull()?.takeIf { it.startsWith("http") } ?: view.at
+            delay(1500)
+        }
+    }
+    val tubeId = tubeAt?.let { youTubeId(it) }
+    val tubeLink = tubeId?.let { "https://www.youtube.com/watch?v=$it" }
+    // Offered each time its page is come to, whether it was downloaded before or not (the card says so); put away for this
+    // visit by Stay here, or once a download of it begins here.
+    val found = view.videos.lastOrNull() ?: tubeLink
+    LaunchedEffect(found) { if (found != put) put = null }
+    // Loaded again (Reload): offered again.
+    LaunchedEffect(view.loading) { if (view.loading) put = null }
+    val offered = (view.videos.lastOrNull()?.takeIf { it != put } ?: tubeLink?.takeIf { it != put })
+    val offer = remember(offered) { VideoOffer() }
+    val keptVideo = offered != null && store.downloads.all.any { d -> d.song == null && (d.data == offered || directUrl(d.data) == offered) }
+    val keptMusic = offered != null && offered == tubeLink && store.downloads.all.any { it.song?.key == "${YouTubeSound.SOURCE}|$tubeId" }
+    // The sizes of it downloaded before, each said Downloaded on its line.
+    val keptHeights = if (offered == null) emptySet() else store.downloads.all.filter { d -> d.song == null && (d.data == offered || directUrl(d.data) == offered) }.flatMap { listOf(it.size, it.quality) }.filter { it > 0 }.toSet()
+    // A music site's (YouTube Music): Audio only first, and chosen.
+    val musicSite = hostIn(view.at)?.let { it == "music.youtube.com" } == true
+    // Downloads begun here (by their data, or a song's key, and whether music): said in the corner once they are in.
+    val begun = remember { mutableStateListOf<Triple<String, Boolean, String>>() }
+    var landed by remember { mutableStateOf<Landed?>(null) }
+    val begunStates = begun.map { (k, m, _) -> store.downloads.all.firstOrNull { if (m) it.song?.key == k else it.data == k }?.let { it.state to it.why } }
+    LaunchedEffect(begunStates) {
+        begunStates.forEachIndexed { i, st ->
+            if (st?.first == Saved2.Done || st?.first == Saved2.Failed) { val (_, m, n) = begun[i]; landed = Landed(n, m, if (st.first == Saved2.Failed) st.second ?: tr("Something went wrong") else null) }
+        }
+        begun.removeAll { b -> begunStates.getOrNull(begun.indexOf(b)).let { it == null || it.first == Saved2.Done || it.first == Saved2.Failed } }
+    }
+    LaunchedEffect(landed) { if (landed != null) { delay(9000); landed = null } }
+    // While this page is in front its card says they are in; the foot of the screen doesn't say it again.
+    val mine = if (onTop) begun.map { it.first }.toSet() else emptySet()
+    DisposableEffect(mine) { store.downloads.shownElsewhere += mine; onDispose { store.downloads.shownElsewhere -= mine } }
+    var drawer by remember { mutableStateOf(false) }
+    // The Downloads key: its drawer, and the page's video offered again with it where it was put away (as long as the page has one).
+    val toDrawer = { drawer = !drawer; if (drawer) { put = null; menu = false } }
+    // A click on the page, outside the drawer: it closes.
+    DisposableEffect(view) { view.onPressed = { drawer = false; menu = false }; onDispose { view.onPressed = null } }
+    // A press in the drawer (when it was pressed, its own window's or this one's), so a press of this window's is known as outside it.
+    val inDrawer = remember { longArrayOf(-1) }
+    // Where the bar's Downloads key is (in the screen's drawing): what it opens hangs beneath it.
+    var keyAt by remember { mutableStateOf<androidx.compose.ui.geometry.Rect?>(null) }
+    // And its ⋮ key: the menu hangs beneath it.
+    var moreAt by remember { mutableStateOf<androidx.compose.ui.geometry.Rect?>(null) }
+
+    // What the video offered is called, and its picture: the card waits for them (shown first as the bare site, it changed under
+    // the eye), kept with the page for when it is come back to.
+    var about by remember { mutableStateOf(s.aboutOf?.takeIf { it.first == offered }?.second) }
+    LaunchedEffect(about) { val a = about; if (a != null && offered != null) s.aboutOf = offered to a }
     LaunchedEffect(offered) {
         if (offered == null) return@LaunchedEffect
-        about = runCatching { view.eval(ABOUT)?.let { t -> Json.parseToJsonElement(unquote(t)) as? kotlinx.serialization.json.JsonArray } }.getOrNull()?.let { a ->
+        s.aboutOf?.takeIf { it.first == offered }?.let { about = it.second; return@LaunchedEffect }
+        about = null
+        if (offered == tubeLink) {
+            // Its name as the page says it by now, and YouTube's own picture of it.
+            delay(1200)
+            about = SiteReader.cleanName(view.title.ifBlank { "YouTube" }, view.at) to "https://i.ytimg.com/vi/$tubeId/hqdefault.jpg"
+            return@LaunchedEffect
+        }
+        about = runCatching { kotlinx.coroutines.withTimeoutOrNull(2500) { view.eval(ABOUT) }?.let { t -> Json.parseToJsonElement(unquote(t)) as? kotlinx.serialization.json.JsonArray } }.getOrNull()?.let { a ->
             val n = (a.getOrNull(0) as? JsonPrimitive)?.contentOrNull.orEmpty()
             SiteReader.cleanName(n.ifBlank { view.title.ifBlank { hostIn(view.at) ?: "" } }, view.at) to (a.getOrNull(1) as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }
         } ?: (SiteReader.cleanName(view.title.ifBlank { hostIn(view.at) ?: "" }, view.at) to null)
     }
     fun play(video: String) = scope.launch {
+        if (video == tubeLink) {
+            val (name, poster) = about ?: (SiteReader.cleanName(view.title, view.at) to null)
+            view.pause(); put = video
+            nav.push(Screen.Play(directTitle(video, name).copy(poster = poster), listOf(Episode(name, null, null, video, null, null, null)), 0, 0))
+            return@launch
+        }
         val c = view.caught(video)
         val (name, poster) = about ?: (hostIn(view.at).orEmpty() to null)
         val number = Regex("(?i)(?:episode|ep)[\\s._/-]*(\\d{1,4})(?![0-9])").find(view.at.substringBefore('?') + " " + view.title)?.groupValues?.get(1)?.toIntOrNull()
@@ -164,6 +347,64 @@ private fun SitePage(s: Screen.Site, nav: Nav, view: SiteView, site: MediaServer
             nav.push(Screen.Play(t, listOf(Episode(number?.let { tr("Episode {1}", it) } ?: name, null, number, directData(c.url, null, c.headers), null, null, null)), 0, 0))
         }
     }
+    // Kept to watch offline, as Downie does: the stream as it was caught here (its site's referer, the browser's agent and cookies), under the page's
+    // own name and picture, an episode where its address or name says one; in Downloads, and only in a private space where it was got in one.
+    // Its sound alone, kept as a song of YouTube's: its name, its channel as the song's artist, its length, YouTube's picture of it.
+    fun soundOnly() = scope.launch {
+        val id = tubeId ?: return@launch
+        val (name, poster) = about ?: (SiteReader.cleanName(view.title, view.at) to null)
+        val said = runCatching { view.eval(TUBE_ABOUT)?.let { Json.parseToJsonElement(unquote(it)) as? kotlinx.serialization.json.JsonArray } }.getOrNull()
+        val artist = (said?.getOrNull(0) as? JsonPrimitive)?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }
+        val seconds = (said?.getOrNull(1) as? JsonPrimitive)?.contentOrNull?.toDoubleOrNull()?.takeIf { it.isFinite() && it > 0 }
+        // The song's own name and its artist's, as its video's name says them, else its channel's.
+        val (called, by) = YouTubeSound.named(name, artist)
+        val song = Song(id, called, YouTubeSound.SOURCE, artist = by, art = poster ?: "https://i.ytimg.com/vi/$id/hqdefault.jpg", ms = ((seconds ?: 0.0) * 1000).toLong(), keepable = true)
+        store.downloads.addSongs(listOf(song))
+        // In Music, in a playlist of its own: YouTube.
+        store.music.keptFromYouTube(song)
+        // The card folds away; said in the corner once it is in.
+        begun += Triple(song.key, true, name); put = offered
+    }
+    fun download(video: String) = scope.launch {
+        if (video == tubeLink) {
+            // At the size chosen in the card, as any film's is downloaded; that size the one chosen next time.
+            val (name, poster) = about ?: (SiteReader.cleanName(view.title, view.at) to null)
+            if (offer.chosen == AUDIO_ONLY) { soundOnly(); return@launch }
+            val h = offer.heights?.getOrNull(offer.chosen) ?: store.prefs.downloadSize
+            store.setPrefs { it.copy(downloadSize = h) }
+            store.downloads.add(directTitle(video, name).copy(poster = poster), listOf(Episode(name, null, null, video, null, null, null)), true, poster, h)
+            begun += Triple(video, false, name); put = video
+            return@launch
+        }
+        val c = view.caught(video)
+        val (name, poster) = about ?: (hostIn(view.at).orEmpty() to null)
+        val number = Regex("(?i)(?:episode|ep)[\\s._/-]*(\\d{1,4})(?![0-9])").find(view.at.substringBefore('?') + " " + view.title)?.groupValues?.get(1)?.toIntOrNull()
+        val t = directTitle(c.url, name).copy(poster = poster)
+        val data = directData(c.url, null, c.headers)
+        store.downloads.add(t, listOf(Episode(number?.let { tr("Episode {1}", it) } ?: name, null, number, data, null, null, null)), number == null, poster, store.prefs.downloadSize)
+        begun += Triple(data, false, name); put = video
+    }
+    // Download: a YouTube video's asks which, in one list: its sizes, or its sound alone as a song in Music (Audio only, chosen at
+    // once on a music site).
+    fun offerDownload(video: String) {
+        if (lockedVideo(video)) return
+        if (video != tubeLink) { download(video); return }
+        offer.step = OfferStep.Sizes
+        if (offer.links == null && musicSite) offer.chosen = AUDIO_ONLY
+        // Its streams: each size and how large it comes to with its sound, and its sound alone; the room left.
+        if (offer.links == null) scope.launch {
+            offer.free = withContext(Dispatchers.Default) { (store.platform.places().firstOrNull { it.path == store.prefs.downloadPlace } ?: store.platform.homePlace())?.let { store.platform.freeBytes(it.path) } ?: -1 }
+            val all = runCatching { store.links(directTitle(video, about?.first), video).links }.getOrDefault(emptyList()).filter { it.type != "DASH" && it.url.startsWith("http") }
+            offer.links = all
+            val hs = all.map { it.quality }.filter { it in 144..4320 }.distinct().sortedDescending().take(5)
+            if (offer.chosen != AUDIO_ONLY) offer.chosen = hs.indexOf(store.prefs.downloadSize).takeIf { it >= 0 } ?: hs.indexOfFirst { it <= 1080 }.coerceAtLeast(0)
+            offer.heights = hs
+            val sound = YouTubeSound.soundOf(all.flatMap { it.audio }.map { it.url }.distinct())
+            val soundBytes = sound?.let { store.streamBytes(Stream("", it, 0, "VIDEO", emptyMap(), false), 0) } ?: -1
+            offer.sound = soundBytes
+            for (h in hs) launch { ranked(all, h, sound = soundsOf(store.prefs), files = -1).firstOrNull()?.let { f -> store.streamBytes(f, h).takeIf { it > 0 }?.let { offer.bytes[h] = it + soundBytes.coerceAtLeast(0) } } }
+        }
+    }
 
     // The latest pop-up stopped, said a moment at the top.
     val lastBlock = view.blocked.lastOrNull { it.kind != BlockKind.Request }
@@ -173,75 +414,362 @@ private fun SitePage(s: Screen.Site, nav: Nav, view: SiteView, site: MediaServer
     var hint by remember { mutableStateOf(view.pointer) }
     LaunchedEffect(Unit) { delay(7000); hint = false }
 
-    val barRow = @Composable { m: Modifier ->
-        Row(m.fillMaxWidth().height(50.dp).background(Ink.base.copy(alpha = .92f), RoundedCornerShape(25.dp)).padding(horizontal = 6.dp).focusGroup()
-            .onPreviewKeyEvent { e -> if (e.type == KeyEventType.KeyDown && e.key == Key.DirectionDown) { view.focusPage(); true } else false },
-            Arrangement.spacedBy(6.dp), Alignment.CenterVertically) {
-            RoundKey(Icons.back, tr("Back"), Modifier.focusRequester(bar)) { if (!view.back()) nav.pop() }
-            RoundKey(Icons.refresh, tr("Reload")) { view.reload() }
-            Row(Modifier.weight(1f).padding(horizontal = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-                val host = hostIn(view.at).orEmpty()
-                Txt(host, type.label, maxLines = 1)
-                if (wide) Txt(view.at.substringAfter(host, "").substringBefore('?').takeIf { it.length > 1 }?.let { " " + it.trimEnd('/') }.orEmpty(), type.small, Modifier.weight(1f, false), 1)
+    val host = hostIn(view.at).orEmpty()
+    val home = { view.go(Regex("^https?://[^/?#]+").find(view.at)?.value?.plus("/") ?: s.url) }
+    // The page's own picture, as it gives it for sharing: a bookmark's, and its tab's card in a phone's switcher.
+    var pic by remember(view) { mutableStateOf<String?>(null) }
+    LaunchedEffect(view.at, view.loading) { if (!view.loading) { delay(800); pic = runCatching { view.eval(ABOUT)?.let { t -> (Json.parseToJsonElement(unquote(t)) as? kotlinx.serialization.json.JsonArray)?.getOrNull(1)?.let { (it as? JsonPrimitive)?.contentOrNull }?.takeIf { it.startsWith("http") } } }.getOrNull() } }
+    // Its tab's page, name and the pages before it, kept as they change (back as they were when the Browser opens again).
+    LaunchedEffect(view.at, view.title, pic) { s.tab?.let { id -> delay(600); store.tabWent(id, view.at, view.title.ifBlank { hostIn(view.at)?.removePrefix("www.").orEmpty() }, s.earlier, pic) } }
+    // The address typed in its place (pressed, or ⌘L), a find on the page (⌘F), and how large the page is drawn (⌘+ ⌘− ⌘0).
+    val typing = remember { androidx.compose.foundation.text.input.TextFieldState() }
+    var editing by remember { mutableStateOf(false) }
+    var finding by remember { mutableStateOf(false) }
+    val edit = { typing.edit { replace(0, length, view.at) }; editing = true }
+    val find = { finding = true }
+    val more = { menu = !menu; if (menu) drawer = false }
+    // A video playing on the page (its own, or one a frame of it plays, that it caught): Picture in picture plays it in StreamLah's
+    // player, floating (a page's own can't float in a computer's page as Safari's does). Only while one plays; nothing otherwise.
+    var playing by remember(view) { mutableStateOf(false) }
+    val offeredNow by rememberUpdatedState(offered)
+    LaunchedEffect(view, onTop) { while (onTop) { playing = runCatching { view.eval(PLAYING) }.getOrNull()?.let(::unquote).let { it == "p" || it == "n" && offeredNow != null }; delay(1500) } }
+    val pip: (() -> Unit)? = if (!playing) null else ({
+        menu = false
+        // Its own video floated where the page can (a computer's, an iPhone's); else, or one a frame plays, in StreamLah's player.
+        store.scope.launch {
+            if (view.pictureInPicture().let { it == "in" || it == "out" }) return@launch
+            val v = offeredNow ?: return@launch
+            if (!store.platform.canFloat) return@launch
+            play(v)
+            kotlinx.coroutines.withTimeoutOrNull(5000) { while (nav.stack.lastOrNull() !is Screen.Play) delay(100) }; delay(800)
+            if (nav.stack.lastOrNull() is Screen.Play) store.platform.float()
+        }
+    })
+    // Its inspector (Safari's, Chrome's DevTools), where pages may be looked inside and this device opens it itself.
+    val inspect: (() -> Unit)? = if (store.prefs.browser.inspect && view.inspects) ({ menu = false; view.inspect() }) else null
+    // Translated into the person's language by the app's translator (Google, or their own AI); each page it goes to then too.
+    // One at a time: pressed again (or another language chosen), the one on its way gives way to it; a quiet one (the page after,
+    // what came later) waits for any on its way. How far one pressed is shows at the top of the page.
+    var translating by remember(view) { mutableStateOf<kotlinx.coroutines.Job?>(null) }
+    var translated by remember(view) { mutableStateOf<Float?>(null) }
+    // Where Google turned one quiet away (it asks too much, for a while): none asked for half a minute.
+    var restUntil by remember(view) { mutableStateOf(0L) }
+    var runOf by remember(view) { mutableStateOf<Any?>(null) }
+    val translateNow = { quiet: Boolean ->
+        if (!quiet || (translating?.isActive != true && store.platform.now() >= restUntil)) {
+            if (!quiet) { translating?.cancel(); translated = 0f }
+            val run = Any(); runOf = run
+            translating = scope.launch {
+                // A pressed one given way to another: what it shows is the newer one's.
+                val ok = try { translateSite(store, view, { !quiet || s.translated }) { if (!quiet && runOf === run) translated = it } } finally { if (!quiet && runOf === run) translated = null }
+                if (!ok && quiet) restUntil = store.platform.now() + 30_000
+                if (ok && !quiet) { s.translated = true; store.notice = tr("Translated to {1}", languageOfTranslation(store)) } else if (!quiet) store.notice = tr("This page couldn't be translated")
             }
-            val n = view.blocked.size
-            Row(Modifier.pressable(17.dp) { shieldSheet(store, nav, view, site) }.height(34.dp).background(shieldHue.copy(alpha = .14f), RoundedCornerShape(17.dp)).padding(horizontal = 12.dp)
-                .semantics { contentDescription = tr("{1} ads blocked", n) }, Arrangement.spacedBy(6.dp), Alignment.CenterVertically) {
-                Icon(Icons.shield, 16.dp, shieldHue)
-                Txt(if (wide) tr("{1} ads blocked", n) else n.toString(), type.small.copy(color = shieldHue, fontWeight = FontWeight.Bold))
-            }
-            RoundKey(Icons.home, tr("The site's home")) { view.go(Regex("^https?://[^/?#]+").find(view.at)?.value?.plus("/") ?: s.url) }
-            if (!view.pointer && view.above) RoundKey(Icons.close, tr("Close")) { nav.pop() }
         }
     }
-    val card = @Composable { m: Modifier -> offered?.let { v ->
-        val first = remember(v) { FocusRequester() }
-        if (tv) LaunchedEffect(v) { first.take() }
-        Column(m.widthIn(max = 360.dp).background(Ink.panel, RoundedCornerShape(20.dp)).border(1.dp, Ink.line, RoundedCornerShape(20.dp)).padding(14.dp).focusGroup(), Arrangement.spacedBy(10.dp)) {
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
-                Box(Modifier.size(58.dp, 36.dp).background(Brush.linearGradient(listOf(Color(0xFF40205F), Color(0xFFD04A6A))), RoundedCornerShape(8.dp)), Alignment.Center) { Icon(Icons.play, 16.dp, Color.White) }
-                Column(Modifier.weight(1f)) {
-                    Txt(tr("Video found"), type.label)
-                    Txt(about?.first ?: hostIn(view.at).orEmpty(), type.small, maxLines = 1)
+    // Translated: each page it goes to too, as soon as it has loaded, and what comes into a page later (more of it shown, a page of
+    // its own that changes without loading): every little while, its words not translated yet (none: nothing is sent).
+    LaunchedEffect(view.at, view.loading) { if (s.translated && !view.loading) { delay(600); translateNow(true) } }
+    LaunchedEffect(view, s.translated) { while (s.translated) { delay(2500); if (!view.loading) translateNow(true) } }
+    // The page's language, where it isn't the one translated into (BrowserTranslate.kt): the address's sign lit, and each such page
+    // offered (as the owner chose: every one, not a site's first), or translated at once where that was chosen.
+    var foreign by remember(view) { mutableStateOf<String?>(null) }
+    var transOffer by remember(view) { mutableStateOf(false) }
+    LaunchedEffect(view.at, view.loading) {
+        if (view.loading) { transOffer = false; return@LaunchedEffect }
+        delay(900)
+        val said = runCatching { view.eval(PAGE_LANGUAGE) }.getOrNull()
+        val a = said?.let { runCatching { Json.parseToJsonElement(unquote(it)) as kotlinx.serialization.json.JsonArray }.getOrNull() }
+        val lang = a?.let { pageLanguage((it.getOrNull(0) as? JsonPrimitive)?.contentOrNull.orEmpty(), (it.getOrNull(1) as? JsonPrimitive)?.contentOrNull.orEmpty()) }
+            ?.takeIf { otherLanguage(it, browserTarget(store)) }
+        foreign = lang
+        if (lang == null) { transOffer = false; return@LaunchedEffect }
+        if (s.translated) return@LaunchedEffect
+        val b = store.prefs.browser
+        if (b.autoTranslate == AutoTranslate.Every || b.autoTranslate == AutoTranslate.Chosen && lang in b.alwaysTranslate) { transOffer = false; translateNow(false); return@LaunchedEffect }
+        transOffer = b.offerTranslate && lang !in b.neverOffer && hostIn(view.at)?.removePrefix("www.") !in b.neverOfferSites
+    }
+    // Left alone, it goes after a while (the sign in the address brings it back); a television's stays till Back.
+    LaunchedEffect(transOffer, view.at) { if (transOffer && !store.platform.isTv) { delay(12_000); transOffer = false } }
+    store.platform.BackHandler(transOffer && store.platform.isTv) { transOffer = false }
+    val translateCard = @Composable { m: Modifier -> foreign?.takeIf { transOffer && !s.translated }?.let { lang ->
+        val site = hostIn(view.at)?.removePrefix("www.").orEmpty()
+        val always = lang in store.prefs.browser.alwaysTranslate
+        TranslateOffer(languageSaid(lang), languageSaid(browserTarget(store)), always, store.platform.isTv, TranslateOfferDoes(
+            translate = { transOffer = false; translateNow(false) },
+            language = { chooseBrowserTarget(store, nav) { transOffer = false; translateNow(false) } },
+            away = { transOffer = false },
+            always = {
+                store.setPrefs { p -> p.copy(browser = p.browser.copy(alwaysTranslate = if (always) p.browser.alwaysTranslate - lang else (p.browser.alwaysTranslate + lang).distinct(),
+                    autoTranslate = if (!always && p.browser.autoTranslate == AutoTranslate.Never) AutoTranslate.Chosen else p.browser.autoTranslate)) }
+                if (!always) { transOffer = false; translateNow(false) }
+            },
+            neverLanguage = { store.setPrefs { p -> p.copy(browser = p.browser.copy(neverOffer = (p.browser.neverOffer + lang).distinct())) }; transOffer = false; store.notice = tr("It won't be offered again") },
+            neverSite = { store.setPrefs { p -> p.copy(browser = p.browser.copy(neverOfferSites = (p.browser.neverOfferSites + site).distinct())) }; transOffer = false; store.notice = tr("It won't be offered again") },
+        ), m)
+    } }
+    val what = { MoreWhat(
+        host = host.removePrefix("www."), title = view.title, icon = site?.site?.icon,
+        newTab = tabs?.let { t -> { t.newTab() } },
+        marked = store.marked(view.at), mark = { store.mark(view.at, view.title, pic, !store.marked(view.at)) },
+        showMarks = tabs?.let { t -> { t.showMarks() } }, marks = store.marks, openMark = { m -> view.go(m.url) },
+        barShown = if (tabs != null && top(store, wide) && !store.platform.isTv) store.prefs.browser.marksBar else null,
+        toggleBar = { store.setPrefs { it.copy(browser = it.browser.copy(marksBar = !it.browser.marksBar)) } },
+        downloads = { toDrawer() },
+        pip = pip,
+        zoom = if (top(store, wide)) s.zoom else null,
+        zoomTo = { z -> s.zoom = z; if (z == 1f) store.scope.launch { runCatching { view.eval(zoomScript(1f)) } } },
+        find = if (store.platform.isTv) null else find,
+        translateTo = languageOfTranslation(store), translated = s.translated,
+        languages = browserLanguages(deviceTranslateCode(store.platform.language)), language = browserTarget(store), deviceLanguage = deviceTranslateCode(store.platform.language),
+        setLanguage = { code -> menu = false; store.setPrefs { it.copy(browser = it.browser.copy(translateTo = code)) }
+            // Chosen, the page is translated into it at once, as Chrome's; one translated already from its own words again (those
+            // translated before are passed over by a translation's look for words).
+            scope.launch { if (s.translated) runCatching { view.eval(UNTRANSLATE) }; translateNow(false) } },
+        translate = { if (s.translated) { s.translated = false; store.scope.launch { runCatching { view.eval(UNTRANSLATE) } } } else translateNow(false) },
+        home = if (tabs != null) home else null,
+        addSource = if (site?.site?.works == true) null else ({ store.websites.look(view.at)?.let { store.notice = it } ?: nav.push(Screen.Extensions(Kind.Websites)) }),
+        pinned = if (store.space != null) null else store.pinned(view.at),
+        pin = { val at = view.at; if (store.pinned(at)) store.pinSite(at, view.title, false) else { store.pinSite(Regex("^https?://[^/?#]+").find(at)?.value?.plus("/") ?: at, site?.shown ?: hostIn(at)?.removePrefix("www.").orEmpty(), true); store.notice = tr("Added to the start page") } },
+        tabPinned = s.tab?.let { id -> store.openTabs.tabs.firstOrNull { it.id == id }?.pinned },
+        pinTab = { s.tab?.let { id -> store.pinTab(id, store.openTabs.tabs.firstOrNull { it.id == id }?.pinned != true) } },
+        muted = if (siteMuted(view.at)) true else if (playing) false else null,
+        mute = { muteSite(view.at, !siteMuted(view.at)) },
+        copy = if (store.platform.isTv) null else ({ if (store.platform.copy(view.at)) store.notice = tr("Copied") }),
+        openElsewhere = if (store.platform.isTv) null else ({ store.platform.openPage(view.at) }),
+        share = if (top(store, wide)) null else ({ if (!store.platform.shareText(view.at) && store.platform.copy(view.at)) store.notice = tr("Copied") }),
+        inspect = inspect,
+        settings = { menu = false; nav.push(Screen.Setting(Part.Browser)) },
+    ) }
+    // Its site muted (Mute site): its videos and sounds silent, again on each page it loads; heard again once it isn't.
+    val mutedNow = siteMuted(view.at)
+    LaunchedEffect(view, view.at, view.loading, mutedNow) { if (mutedNow || view.at.startsWith("http")) runCatching { view.eval(if (mutedNow) MUTE else UNMUTE) } }
+    LaunchedEffect(view.at, view.loading, s.zoom) { if (s.zoom != 1f) runCatching { view.eval(zoomScript(s.zoom)) } }
+    val press: (KeyPress) -> Boolean = { p -> when (p.k) { "pip" -> { pip?.invoke(); true }; "inspect" -> { inspect?.invoke(); inspect != null }; else -> sitePress(p, store, view, s, edit, find, { finding = false; editing = false; menu = false }, pic, back, top(store, wide)) } }
+    DisposableEffect(press) { BrowserKeys.page = press; onDispose { if (BrowserKeys.page === press) BrowserKeys.page = null } }
+    DisposableEffect(view, tabs != null) { view.opensTab = if (tabs != null) { u -> store.openTab(u, behind = true); store.notice = tr("Opened in a new tab") } else null; onDispose { view.opensTab = null } }
+    val keyDown = Modifier.onPreviewKeyEvent { e -> if (e.type == KeyEventType.KeyDown && e.key == Key.DirectionDown && top(store, wide)) { view.focusPage(); true } else false }
+    // Its address: the site's picture, a lock where it is https, its host and the page's name; the shield's count at its end.
+    // What the app says (Already there, Downloading…) in the address's place a moment, where the page lies above StreamLah's drawing (it is drawn beneath).
+    val said = store.notice?.takeIf { view.above }
+    val address = @Composable { m: Modifier -> if (editing) AddressField(typing, m, { t -> browserGoes(t, store.prefs)?.let { view.go(it) }; editing = false; view.focusPage() }) { editing = false } else if (said != null) {
+        Box(m.height(40.dp).background(Color.White.copy(alpha = if (Ink.light) .5f else .06f), RoundedCornerShape(20.dp)).padding(horizontal = 14.dp), Alignment.CenterStart) {
+            Txt(said, type.small.copy(color = Ink.ivory, fontWeight = FontWeight.Bold), maxLines = 1)
+        }
+    } else {
+        Row(m.height(40.dp).clip(RoundedCornerShape(20.dp)).pressable(20.dp) { edit() }.background(Color.White.copy(alpha = if (Ink.light) .5f else .06f), RoundedCornerShape(20.dp)).padding(start = 8.dp, end = 4.dp), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
+            Logo(site?.site?.icon ?: "https://$host/favicon.ico", site?.shown ?: host, 22.dp)
+            if (openedIn != null) Txt(tr("Private"), type.small.copy(color = Color(0xFFB79CFF), fontWeight = FontWeight.Bold), Modifier.background(Color(0xFF8E6CFF).copy(alpha = .22f), RoundedCornerShape(8.dp)).padding(horizontal = 6.dp, vertical = 2.dp))
+            else if (view.at.startsWith("https:")) Icon(Icons.lock, 13.dp, Ink.mute)
+            Column(Modifier.weight(1f)) {
+                Txt(host.removePrefix("www."), type.label, maxLines = 1)
+                // Being translated (Translate this page): how far, in the page's name's place (never under the page, as a Mac's is).
+                val part = translated
+                if (part != null) Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Txt(tr("Translating this page…") + "  ${(part * 100).toInt()}%", type.small.copy(color = Ink.pandan), maxLines = 1)
+                    Box(Modifier.weight(1f).height(3.dp).background(Color.White.copy(alpha = .12f), RoundedCornerShape(2.dp))) {
+                        Box(Modifier.fillMaxWidth(part.coerceIn(.04f, 1f)).fillMaxHeight().background(Ink.pandan, RoundedCornerShape(2.dp)))
+                    }
                 }
+                else view.title.takeIf { it.isNotBlank() && it != host }?.let { Txt(it, type.small, maxLines = 1) }
             }
-            val q = qualityOfAddress(v)
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                if (q > 0) Tag("${q}p", true)
-                Tag(streamKindOf(v).let { if (it == "M3U8") "HLS" else if (it == "DASH") "DASH" else v.substringBefore('?').substringAfterLast('.').uppercase().take(4) }, false)
-                if (view.videos.size > 1) Tag(counted(view.videos.size, "stream"), false)
+            // The page is in another language (or translated): its sign, the offer again, or the page as it was.
+            if (foreign != null || s.translated) Box(Modifier.size(32.dp).clip(RoundedCornerShape(16.dp)).pressable(16.dp) {
+                if (s.translated) { s.translated = false; store.scope.launch { runCatching { view.eval(UNTRANSLATE) } } } else transOffer = !transOffer
+            }.background(if (s.translated) Ink.pandan.copy(alpha = .16f) else Color.Transparent, RoundedCornerShape(16.dp)).semantics { contentDescription = if (s.translated) tr("Show the original") else tr("Translate this page") }, Alignment.Center) {
+                Icon(Icons.translate, 16.dp, if (s.translated || transOffer) Ink.pandan else Ink.mute)
             }
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Button(tr("Play in Streamlah"), Icons.play, Look.Primary, Modifier.weight(1f).focusRequester(first)) { play(v) }
-                Button(tr("Stay here")) { put = v; view.focusPage() }
+            // A computer's and a television's: its bookmark, a star that fills in the accent (a phone's is in its menu).
+            if (top(store, wide)) StarKey(store, view.at, view.title, pic)
+            // A phone's tab: Reload at the address's end, its key taken by the tabs.
+            if (tabs != null && !top(store, wide)) RoundKey(Icons.refresh, tr("Reload"), Modifier.size(32.dp), flat = true) { view.reload() }
+            val n = view.blocked.size
+            Row(Modifier.pressable(16.dp) { shield = true }.height(32.dp).background(shieldHue.copy(alpha = .16f), RoundedCornerShape(16.dp)).border(1.dp, shieldHue.copy(alpha = .28f), RoundedCornerShape(16.dp)).padding(horizontal = 10.dp)
+                .semantics { contentDescription = tr("{1} ads blocked", n) }, Arrangement.spacedBy(5.dp), Alignment.CenterVertically) {
+                Icon(Icons.shield, 15.dp, shieldHue)
+                Txt(if (wide) tr("{1} ads blocked", n) else n.toString(), type.small.copy(color = shieldHue, fontWeight = FontWeight.Bold))
             }
         }
     } }
-
-    Box(Modifier.fillMaxSize().background(Color.Black)) {
-        if (view.above) Column(Modifier.fillMaxSize().padding(10.dp), Arrangement.spacedBy(10.dp)) {
-            barRow(Modifier)
-            Box(Modifier.weight(1f).fillMaxWidth()) { view.Page(Modifier.fillMaxSize()) { scope.launch { bar.take() } } }
-            if (offered != null) Box(Modifier.fillMaxWidth(), Alignment.CenterEnd) { card(Modifier) }
-        } else {
-            view.Page(Modifier.fillMaxSize().padding(top = 68.dp)) { scope.launch { bar.take() } }
-            barRow(Modifier.padding(horizontal = 14.dp, vertical = 9.dp))
-            if (view.loading) Box(Modifier.fillMaxWidth().padding(top = 60.dp), Alignment.TopCenter) { Busy(width = 40.dp, blob = 18.dp) }
-            card(Modifier.align(Alignment.BottomEnd).padding(18.dp))
+    // A private space's: the bar's edge in its violet.
+    val privateRing = if (openedIn != null) Modifier.border(1.dp, Color(0xFF8E6CFF).copy(alpha = .6f), RoundedCornerShape(26.dp)) else Modifier
+    // Leaving it: a cross, first and set apart from the page's own keys, so it reads as closing the site, not clearing the address.
+    val leave = @Composable { m: Modifier -> RoundKey(Icons.close, tr("Close"), m, lit = true) { tabs?.leave?.invoke() ?: nav.pop() } }
+    val apart = @Composable { Box(Modifier.size(1.dp, 22.dp).background(Ink.line)) }
+    // A computer's and a television's: one glass bar along the top.
+    val bar = @Composable { m: Modifier ->
+        // A computer's tabs: their strip above it (the cross that leaves the Browser at its start), the bookmarks under it.
+        Column(m.fillMaxWidth().clearOfTop(), Arrangement.spacedBy(6.dp)) {
+        tabs?.strip?.invoke()
+        Box(Modifier.fillMaxWidth()) {
+            Row(Modifier.fillMaxWidth().glassy(RoundedCornerShape(26.dp)).then(privateRing).padding(horizontal = 6.dp, vertical = 5.dp).focusGroup().then(keyDown), Arrangement.spacedBy(6.dp), Alignment.CenterVertically) {
+                if (tabs == null) { leave(Modifier.focusRequester(barFocus)); apart() }
+                RoundKey(Icons.back, tr("Back"), if (tabs != null) Modifier.focusRequester(barFocus) else Modifier) { back() }
+                RoundKey(Icons.forward, tr("Go forward")) { view.forward() }
+                RoundKey(Icons.refresh, tr("Reload")) { view.reload() }
+                address(Modifier.weight(1f))
+                DownloadsKey(store, drawer, Modifier.onGloballyPositioned { keyAt = it.boundsInRoot() }.pressedIn(inDrawer), here = found != null && !lockedVideo(found), onClick = toDrawer)
+                if (tabs == null) RoundKey(Icons.home, tr("The site's home")) { home() }
+                RoundKey(Icons.dots, tr("More"), Modifier.onGloballyPositioned { moreAt = it.boundsInRoot() }.pressedIn(inDrawer)) { more() }
+            }
+            Loading(view.loading, Modifier.align(Alignment.BottomCenter).padding(horizontal = 26.dp))
         }
-        toast?.let { b -> Box(Modifier.fillMaxWidth().padding(top = if (view.above) 70.dp else 76.dp), Alignment.TopCenter) {
-            Txt(if (b.kind == BlockKind.Jump) tr("Stopped a jump to {1}", b.host) else tr("Blocked a pop-up to {1}", b.host), type.small.copy(color = Ink.ivory), Modifier.background(Ink.base.copy(alpha = .92f), RoundedCornerShape(16.dp)).padding(horizontal = 14.dp, vertical = 8.dp), 1)
+        if (finding) FindBar(view) { finding = false; view.focusPage() }
+        tabs?.marksBar?.invoke()
+        }
+    }
+    // A phone's: a glass dock at the bottom, in reach of the thumb; its address above its keys, the cross first among them.
+    val dock = @Composable { m: Modifier ->
+        Column(m.fillMaxWidth().navigationBarsPadding().padding(horizontal = 10.dp, vertical = 8.dp).glassy(RoundedCornerShape(26.dp)).then(privateRing).padding(6.dp).focusGroup(), Arrangement.spacedBy(4.dp)) {
+            if (finding) FindBar(view) { finding = false; view.focusPage() }
+            Box {
+                address(Modifier.fillMaxWidth())
+                Loading(view.loading, Modifier.align(Alignment.BottomCenter).padding(horizontal = 18.dp))
+            }
+            Row(Modifier.fillMaxWidth().padding(horizontal = 2.dp), Arrangement.SpaceBetween, Alignment.CenterVertically) {
+                leave(Modifier.focusRequester(barFocus))
+                apart()
+                RoundKey(Icons.back, tr("Back"), flat = true) { back() }
+                RoundKey(Icons.forward, tr("Go forward"), flat = true) { view.forward() }
+                // A tab's: how many tabs, the way to them (the site's home and Reload elsewhere: its menu, the address's end).
+                if (tabs != null) tabs.count() else RoundKey(Icons.home, tr("The site's home"), flat = true) { home() }
+                DownloadsKey(store, drawer, Modifier.pressedIn(inDrawer), here = found != null && !lockedVideo(found), onClick = toDrawer)
+                if (tabs == null) RoundKey(Icons.refresh, tr("Reload"), flat = true) { view.reload() }
+                RoundKey(Icons.dots, tr("More"), flat = true) { more() }
+            }
+        }
+    }
+    val card = @Composable { m: Modifier -> offered?.takeIf { about != null }?.let { v ->
+        val fromTube = v == tubeLink
+        val q = if (fromTube) 0 else qualityOfAddress(v)
+        val tags = buildList {
+            if (q > 0) add("${q}p" to true)
+            if (fromTube) add("YouTube" to false)
+            else add(streamKindOf(v).let { if (it == "M3U8") "HLS" else if (it == "DASH") "DASH" else v.substringBefore('?').substringAfterLast('.').uppercase().take(4) } to false)
+            if (view.videos.size > 1) add(counted(view.videos.size, "stream") to false)
+        }
+        OfferCard(offer, about?.first ?: host, about?.second, tags, keptVideo, keptMusic, tv,
+            OfferDoes(play = { play(v) }, download = { offerDownload(v) }, begin = { download(v) }, away = { put = v; view.focusPage() }), m,
+            sound = fromTube, musicFirst = musicSite, keptHeights = keptHeights, locked = !fromTube && lockedVideo(v))
+    } }
+    // Beneath the Downloads key, over the page: what is downloading (the key's drawer), what came in, and the offer; sliding
+    // down from the key as it comes, up into it as it goes, whole (its size the same throughout: a Mac's window of it holds still).
+    // A computer's menu hangs from ⋮ as the drawer does from its key, in the same place over the page.
+    val drop = menu && top(store, wide) && !store.platform.isTv
+    // A tab's menu (right-clicked on a computer's strip): hanging from its tab, over the page as ⋮'s does.
+    val tabMenu = BrowserSession.tabMenu?.takeIf { tabs != null && top(store, wide) }
+    val tabMenuOf = tabMenu?.let { m -> store.openTabs.tabs.firstOrNull { it.id == m.first } }
+    LaunchedEffect(tabMenu != null) { if (tabMenu != null) { menu = false; drawer = false } }
+    val offeringTranslation = transOffer && foreign != null && !s.translated
+    val cornered = tabMenuOf != null || drop || drawer || landed != null || offered != null && about != null || offeringTranslation
+    val corner = @Composable { m: Modifier ->
+        androidx.compose.animation.AnimatedVisibility(cornered, m.clipToBounds(),
+            enter = if (store.light) androidx.compose.animation.EnterTransition.None else androidx.compose.animation.slideInVertically { -it } + androidx.compose.animation.fadeIn(),
+            exit = if (store.light) androidx.compose.animation.ExitTransition.None else androidx.compose.animation.slideOutVertically { -it } + androidx.compose.animation.fadeOut()) {
+        if (tabMenuOf != null) TabDrop(store, tabMenuOf, store.platform.deviceName.startsWith("Mac"), { BrowserSession.tabMenu = null }, Modifier.pressedIn(inDrawer))
+        else if (drop) MoreDrop(what(), store.platform.deviceName.startsWith("Mac"), { menu = false }, Modifier.pressedIn(inDrawer)) else Column(Modifier, Arrangement.spacedBy(8.dp), Alignment.End) {
+            if (drawer) DownloadsDrawer(store, nav, Modifier.width(340.dp).pressedIn(inDrawer)) { drawer = false }
+            landed?.let { l -> LandedLine(l, { landed = null; if (l.music) nav.push(Screen.OwnMusic(YOUTUBE_LIST)) else { nav.stack.clear(); nav.showDownloads() } }, { landed = null }, Modifier.width(340.dp)) }
+            translateCard(Modifier.width(340.dp))
+            card(Modifier.width(340.dp))
+        }
+        }
+    }
+    // Its place in a box [at] (in the screen's drawing): its right edge the key's, its top just beneath it.
+    val density = androidx.compose.ui.platform.LocalDensity.current
+    fun under(at: androidx.compose.ui.geometry.Rect?): Modifier = with(density) {
+        // A tab's menu: its left edge the tab's.
+        val k = tabMenu?.second?.let { r -> androidx.compose.ui.geometry.Rect(r.left, r.top, r.left + TAB_MENU_WIDTH.toPx(), r.bottom) } ?: (if (drop) moreAt else null) ?: keyAt
+        if (k == null || at == null) Modifier.padding(12.dp)
+        // Moved up past the box's top where the key is above it (the page's box begins beneath the bar).
+        else Modifier.padding(end = (at.right - k.right).coerceAtLeast(0f).toDp()).offset(y = (k.bottom - at.top).toDp() + 8.dp)
+    }
+    var pageAt by remember { mutableStateOf<androidx.compose.ui.geometry.Rect?>(null) }
+    // Turned (its width another, the first width aside): the page drawn to fit again, once the turn has settled.
+    val pageWidth = pageAt?.width?.toInt()
+    var widthWas by remember(view) { mutableStateOf<Int?>(null) }
+    LaunchedEffect(pageWidth) { if (pageWidth == null) return@LaunchedEffect; val was = widthWas; widthWas = pageWidth; if (was != null && was != pageWidth) { delay(350); view.turned() } }
+    var screenAt by remember { mutableStateOf<androidx.compose.ui.geometry.Rect?>(null) }
+    // Where a phone's dock begins: its ⋮ drawer rises from there.
+    var dockTop by remember { mutableStateOf<Float?>(null) }
+
+    val atTop = top(store, wide)
+    // As they are now, for the press that closes them (its handler is made once).
+    val dropNow by rememberUpdatedState(drop)
+    // A browser's Reload keys: ⌘R on a Mac, Ctrl+R elsewhere (the page's own, while it has the keyboard, are its helper's).
+    Box(Modifier.fillMaxSize().background(Color.Black).onGloballyPositioned { screenAt = it.boundsInRoot() }.pointerInput(Unit) {
+        // Pressed anywhere outside the drawer and its key (the bar, the tabs, the page's place): it closes, as a menu does.
+        awaitPointerEventScope { while (true) {
+            val e = awaitPointerEvent(androidx.compose.ui.input.pointer.PointerEventPass.Final)
+            if (e.type != androidx.compose.ui.input.pointer.PointerEventType.Press) continue
+            val c = e.changes.firstOrNull() ?: continue
+            if (drawer && c.uptimeMillis != inDrawer[0] && keyAt?.contains(c.position) != true) drawer = false
+            if (dropNow && c.uptimeMillis != inDrawer[0] && moreAt?.contains(c.position) != true) menu = false
+            // Read as it is now: another tab right-clicked has just put its own.
+            BrowserSession.tabMenu?.let { m -> if (c.uptimeMillis != inDrawer[0] && !m.second.contains(c.position)) BrowserSession.tabMenu = null }
+        } }
+    }.onPreviewKeyEvent { e ->
+        // A browser's keys, as Chrome's (⌘ on a Mac, Ctrl elsewhere): Reload, the address, a bookmark, Back and Forward, find, size.
+        e.type == KeyEventType.KeyDown && pressOf(e, store.platform)?.let(BrowserKeys::press) == true
+    }) {
+        if (view.above || !atTop) Column(Modifier.fillMaxSize().then(if (atTop) Modifier.padding(10.dp) else Modifier), Arrangement.spacedBy(if (atTop) 10.dp else 0.dp)) {
+            if (atTop) bar(Modifier) else Box(Modifier.fillMaxWidth().clearOfTop())
+            Box(Modifier.weight(1f).fillMaxWidth().onGloballyPositioned { pageAt = it.boundsInRoot() }) {
+                view.Page(Modifier.fillMaxSize()) { scope.launch { barFocus.take() } }
+                // A computer's: beneath the Downloads key, over the page (in a window of its own over a Mac's page).
+                if (atTop && view.overlays && onTop && settled) view.Over(Modifier.align(Alignment.TopEnd).then(under(pageAt)), cornered, keys = drop || tabMenuOf != null) { corner(Modifier) }
+                // A phone's: over the page, above the dock.
+                if (!atTop && view.overlays) Column(Modifier.align(Alignment.BottomCenter).padding(12.dp).widthIn(max = 380.dp), Arrangement.spacedBy(8.dp), Alignment.CenterHorizontally) {
+                    if (drawer) DownloadsDrawer(store, nav, Modifier.fillMaxWidth().pressedIn(inDrawer)) { drawer = false }
+                    landed?.let { l -> LandedLine(l, { landed = null; if (l.music) nav.push(Screen.OwnMusic(YOUTUBE_LIST)) else { nav.stack.clear(); nav.showDownloads() } }, { landed = null }, Modifier.fillMaxWidth()) }
+                    translateCard(Modifier.fillMaxWidth())
+                    card(Modifier.fillMaxWidth())
+                }
+            }
+            // Where nothing can be laid over the page (an iPhone's): beneath it.
+            if (!view.overlays) Box(Modifier.fillMaxWidth().padding(horizontal = if (atTop) 0.dp else 10.dp, vertical = if (atTop) 0.dp else 6.dp), if (atTop) Alignment.CenterEnd else Alignment.Center) { corner(Modifier) }
+            if (!atTop) dock(Modifier.onGloballyPositioned { dockTop = it.boundsInRoot().top })
+        } else {
+            // A television's: the page whole beneath the bar.
+            view.Page(Modifier.fillMaxSize().clearOfTop().padding(top = 72.dp)) { scope.launch { barFocus.take() } }
+            bar(Modifier.padding(horizontal = 14.dp, vertical = 9.dp))
+            corner(Modifier.align(Alignment.TopEnd).then(under(screenAt)))
+        }
+        toast?.takeIf { !shield }?.let { b -> Box(Modifier.fillMaxWidth().clearOfTop().padding(top = if (atTop) 76.dp else 12.dp), Alignment.TopCenter) {
+            Row(Modifier.glassy(RoundedCornerShape(18.dp)).padding(horizontal = 14.dp, vertical = 8.dp), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
+                Icon(Icons.shield, 14.dp, shieldHue)
+                Txt(if (b.kind == BlockKind.Jump) tr("Stopped a jump to {1}", b.host) else tr("Blocked a pop-up to {1}", b.host), type.small.copy(color = Ink.ivory), maxLines = 1)
+            }
         } }
         if (hint && offered == null) Box(Modifier.fillMaxSize().padding(bottom = 18.dp), Alignment.BottomCenter) {
-            Txt(tr("Arrows move the pointer · OK presses · Menu: the bar · Back: back a page"), type.small.copy(color = Ink.ivory), Modifier.background(Ink.base.copy(alpha = .9f), RoundedCornerShape(16.dp)).padding(horizontal = 14.dp, vertical = 8.dp), 2)
+            Txt(tr("Arrows move the pointer · OK presses · Menu: the bar · Back: back a page"), type.small.copy(color = Ink.ivory), Modifier.glassy(RoundedCornerShape(16.dp)).padding(horizontal = 14.dp, vertical = 8.dp), 2)
         }
+        if (shield) ShieldPanel(store, view, site, atTop) { shield = false }
+        // A phone's: rising from just above the dock, the address still in sight.
+        if (!atTop) MoreSheet(what(), menu, with(density) { (screenAt?.bottom?.minus(dockTop ?: screenAt!!.bottom) ?: 0f).coerceAtLeast(0f).toDp() }) { menu = false }
+        else if (store.platform.isTv) MorePanel(what(), menu) { menu = false }
     }
 }
 
-/** Round as the bar's buttons are: a sign, its name said for those who can't see it. */
+/** Its bar along the top (a computer's, a television's, a wide screen's), else a phone's dock at the bottom. */
+internal fun top(store: Store, wide: Boolean) = wide || store.platform.isTv
+
+/** A thin line moving along under the address while the page loads. */
 @Composable
-private fun RoundKey(icon: androidx.compose.ui.graphics.vector.ImageVector, said: String, modifier: Modifier = Modifier, onClick: () -> Unit) =
-    Box(modifier.pressable(19.dp, onClick = onClick).size(38.dp).background(Ink.raised, RoundedCornerShape(19.dp)).semantics { contentDescription = said }, Alignment.Center) { Icon(icon, 18.dp) }
+internal fun Loading(on: Boolean, modifier: Modifier) {
+    if (!on) return
+    val t = androidx.compose.animation.core.rememberInfiniteTransition()
+    val x by t.animateFloat(0f, 1f, androidx.compose.animation.core.infiniteRepeatable(androidx.compose.animation.core.tween(1100)))
+    BoxWithConstraints(modifier.fillMaxWidth().height(2.dp)) {
+        val w = maxWidth * .3f
+        Box(Modifier.offset(x = (maxWidth + w) * x - w).width(w).fillMaxHeight().background(Brush.horizontalGradient(listOf(Color.Transparent, Ink.pandan, Color.Transparent)), RoundedCornerShape(1.dp)))
+    }
+}
+
+/** Round as the bar's buttons are: a sign, its name said for those who can't see it. [flat]: no ground of its own (the dock's keys); [lit]: the cross that leaves. */
+@Composable
+internal fun RoundKey(icon: androidx.compose.ui.graphics.vector.ImageVector, said: String, modifier: Modifier = Modifier, flat: Boolean = false, lit: Boolean = false, onClick: () -> Unit) =
+    Box(modifier.pressable(20.dp, onClick = onClick).size(40.dp).then(if (flat) Modifier else Modifier.background(if (lit) Color.White.copy(alpha = if (Ink.light) .7f else .12f) else Ink.raised, RoundedCornerShape(20.dp))).semantics { contentDescription = said }, Alignment.Center) { Icon(icon, if (lit) 17.dp else 19.dp) }
 
 @Composable
 private fun Tag(text: String, lit: Boolean) {
@@ -249,29 +777,117 @@ private fun Tag(text: String, lit: Boolean) {
     Txt(text, type.small.copy(color = if (lit) Ink.pandan else Ink.mute, fontWeight = FontWeight.Bold), Modifier.background(if (lit) Ink.pandan.copy(alpha = .14f) else Ink.line, RoundedCornerShape(6.dp)).padding(horizontal = 8.dp, vertical = 3.dp))
 }
 
-/** What the shield stopped on it, by kind; its pop-ups let through (kept for the site), or blocked again. */
-private fun shieldSheet(store: Store, nav: Nav, view: SiteView, site: MediaServer?) {
-    val by = view.blocked.groupBy { it.kind }
-    fun line(k: BlockKind, said: (Int) -> String) = by[k]?.let { l -> said(l.size) + ": " + l.map { it.host }.distinct().take(3).joinToString(listComma()) }
-    val note = listOfNotNull(
-        line(BlockKind.Popup) { n -> if (n == 1) tr("{1} pop-up", n) else tr("{1} pop-ups", n) },
-        line(BlockKind.Jump) { n -> if (n == 1) tr("{1} jump to another site", n) else tr("{1} jumps to other sites", n) },
-        line(BlockKind.Request) { n -> if (n == 1) tr("{1} ad request", n) else tr("{1} ad requests", n) },
-    ).joinToString("\n").ifEmpty { tr("Nothing yet") }
-    val on = view.popups
-    nav.sheet = Sheet(tr("{1} ads blocked", view.blocked.size), tr("On {1}, since it was opened", hostIn(view.at).orEmpty()) + "\n\n" + note, listOf(
-        (if (on) tr("Block this site's pop-ups again") else tr("Allow this site's pop-ups")) to {
-            view.allowPopups(!on)
-            site?.let { s -> store.scope.launch { store.websites.popups(s, !on) } }
-        },
-        tr("Close") to {},
-    ))
+/** The first open's card: the ad blockers' lists coming, then ready (a tick a moment, the site opening by itself), or not come. */
+enum class Readying { Coming, Done, Failed }
+
+@Composable
+private fun ReadyingCard(r: Readying, host: String, open: () -> Unit) {
+    val type = LocalType.current; val store = LocalStore.current
+    val go = remember { FocusRequester() }
+    LaunchedEffect(r) { if (store.platform.isTv || store.platform.keys) go.take() }
+    // No sizes come with what is fetched: the bar goes on a little within each list, and jumps as each comes.
+    var crept by remember { mutableFloatStateOf(0f) }
+    LaunchedEffect(r) { while (r == Readying.Coming) { delay(200); crept = (crept + (.98f - crept) * .03f) } }
+    val part = if (r == Readying.Done) 1f else maxOf(FilterLists.progress, minOf(crept, if (FilterLists.progress < .62f) .6f else .88f))
+    val shown by androidx.compose.animation.core.animateFloatAsState(part)
+    Column(Modifier.padding(24.dp).widthIn(max = 400.dp).fillMaxWidth().glassy(RoundedCornerShape(26.dp)).padding(22.dp).focusGroup(), Arrangement.spacedBy(14.dp)) {
+        Row(horizontalArrangement = Arrangement.spacedBy(14.dp), verticalAlignment = Alignment.CenterVertically) {
+            Box(Modifier.size(48.dp).background((if (r == Readying.Failed) Ink.mute else shieldHue).copy(alpha = .16f), RoundedCornerShape(24.dp)), Alignment.Center) {
+                Icon(if (r == Readying.Done) Icons.check else Icons.shield, 24.dp, if (r == Readying.Failed) Ink.mute else shieldHue)
+            }
+            Column(Modifier.weight(1f), Arrangement.spacedBy(3.dp)) {
+                Txt(when (r) { Readying.Coming -> tr("Getting ad blocking ready"); Readying.Done -> tr("Ad blocking is ready"); Readying.Failed -> tr("Ad blocking isn't ready yet") }, type.row, maxLines = 2)
+                Txt(when (r) {
+                    Readying.Coming -> tr("Only this once: the lists Chrome's ad blockers use")
+                    Readying.Done -> tr("About {1} ad and tracker servers blocked. Updated each week by itself", groupedNumber((FilterLists.servers + 500) / 1000 * 1000))
+                    Readying.Failed -> tr("The lists couldn't be downloaded. Streamlah's own shorter list blocks ads for now, and it tries again next time")
+                }, type.small, maxLines = 4)
+            }
+        }
+        if (r != Readying.Failed) Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+            Box(Modifier.weight(1f).height(6.dp).background(Ink.line, RoundedCornerShape(3.dp))) {
+                Box(Modifier.fillMaxWidth(shown.coerceIn(.02f, 1f)).fillMaxHeight().background(shieldHue, RoundedCornerShape(3.dp)))
+            }
+            Txt("${(shown * 100).toInt()}%", type.small.copy(color = Ink.ivory, fontWeight = FontWeight.Bold))
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+            Txt(host, type.small, Modifier.weight(1f), 1)
+            when (r) {
+                Readying.Coming -> Button(tr("Open the site now"), modifier = Modifier.focusRequester(go)) { open() }
+                Readying.Done -> Txt(tr("Opening"), type.small.copy(color = shieldHue))
+                Readying.Failed -> Button(tr("Open the site"), Icons.globe, Look.Primary, Modifier.focusRequester(go)) { open() }
+            }
+        }
+    }
 }
 
-private fun unquote(t: String): String = if (t.startsWith("\"")) runCatching { Json.parseToJsonElement(t).jsonPrimitive.content }.getOrDefault(t) else t
+/** What the shield stopped on it, by kind, over the page; its pop-ups let through (kept for the site), or blocked again. */
+@Composable
+private fun ShieldPanel(store: Store, view: SiteView, site: MediaServer?, atTop: Boolean, close: () -> Unit) {
+    val type = LocalType.current
+    val first = remember { FocusRequester() }
+    LaunchedEffect(Unit) { first.take() }
+    Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = .5f)).pointerInput(Unit) { detectTapGestures { close() } }, if (atTop) Alignment.TopEnd else Alignment.BottomCenter) {
+        Column(Modifier.clearOfTop().navigationBarsPadding().padding(if (atTop) 16.dp else 10.dp).padding(top = if (atTop) 64.dp else 0.dp).widthIn(max = 420.dp).fillMaxWidth()
+            .background(Ink.panel, RoundedCornerShape(28.dp)).border(1.dp, Ink.line, RoundedCornerShape(28.dp)).pointerInput(Unit) { detectTapGestures { } }.padding(20.dp).focusGroup(), Arrangement.spacedBy(14.dp)) {
+            val n = view.blocked.size
+            Row(horizontalArrangement = Arrangement.spacedBy(14.dp), verticalAlignment = Alignment.CenterVertically) {
+                Box(Modifier.size(52.dp).background(shieldHue.copy(alpha = .16f), RoundedCornerShape(26.dp)), Alignment.Center) { Icon(Icons.shield, 26.dp, shieldHue) }
+                Column(Modifier.weight(1f)) {
+                    Txt(tr("{1} ads blocked", n), type.title.copy(color = shieldHue), maxLines = 2)
+                    Txt(tr("On {1}, since it was opened", hostIn(view.at).orEmpty()), type.small, maxLines = 2)
+                }
+            }
+            val by = view.blocked.groupBy { it.kind }
+            Column(Modifier.fillMaxWidth().background(Ink.raised, RoundedCornerShape(18.dp))) {
+                listOf(
+                    BlockKind.Request to { k: Int -> if (k == 1) tr("{1} ad request", k) else tr("{1} ad requests", k) },
+                    BlockKind.Popup to { k: Int -> if (k == 1) tr("{1} pop-up", k) else tr("{1} pop-ups", k) },
+                    BlockKind.Jump to { k: Int -> if (k == 1) tr("{1} jump to another site", k) else tr("{1} jumps to other sites", k) },
+                ).forEachIndexed { i, (k, said) ->
+                    if (i > 0) Box(Modifier.fillMaxWidth().height(1.dp).background(Ink.line))
+                    val l = by[k].orEmpty()
+                    Row(Modifier.padding(horizontal = 16.dp, vertical = 10.dp), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
+                        Box(Modifier.size(8.dp).background(if (l.isEmpty()) Ink.line else shieldHue, RoundedCornerShape(4.dp)))
+                        Column(Modifier.weight(1f)) {
+                            Txt(said(l.size), type.label.copy(color = if (l.isEmpty()) Ink.mute else Ink.ivory), maxLines = 1)
+                            if (l.isNotEmpty()) Txt(l.map { it.host }.distinct().take(3).joinToString(listComma()), type.small, maxLines = 1)
+                        }
+                    }
+                }
+            }
+            Txt(when {
+                FilterLists.updated > 0 -> tr("Filter lists: EasyList and EasyPrivacy, updated {1}", ago(store.platform.now() - FilterLists.updated))
+                FilterLists.fetching -> tr("Getting the filter lists…")
+                else -> tr("Filter lists couldn't be fetched. Only Streamlah's own list is used")
+            }, type.small, maxLines = 3)
+            val on = view.popups
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Button(if (on) tr("Block this site's pop-ups again") else tr("Allow this site's pop-ups"), modifier = Modifier.fillMaxWidth().focusRequester(first)) {
+                    view.allowPopups(!on)
+                    site?.let { s -> store.scope.launch { store.websites.popups(s, !on) } }
+                }
+                Button(tr("Close"), modifier = Modifier.fillMaxWidth()) { close() }
+            }
+        }
+    }
+}
+
+/** A YouTube page's channel and its video's length in seconds, as the page shows them now (its own site's and its phones'). */
+private const val TUBE_ABOUT = """JSON.stringify([((document.querySelector('ytd-watch-metadata #owner #channel-name a, ytd-video-owner-renderer #channel-name a, .slim-owner-channel-name, ytm-slim-owner-renderer .slim-owner-bylines h3') || {}).textContent || ''), String((document.querySelector('video') || {}).duration || '')])"""
+internal fun unquote(t: String): String = if (t.startsWith("\"")) runCatching { Json.parseToJsonElement(t).jsonPrimitive.content }.getOrDefault(t) else t
 
 /** The shield's colour: green, as what was kept out. */
-private val shieldHue get() = if (Ink.light) Color(0xFF1E8A5F) else Color(0xFF5FE3B5)
+internal val shieldHue get() = if (Ink.light) Color(0xFF1E8A5F) else Color(0xFF5FE3B5)
 
 /** Said where a computer's website is in a window of its own (Windows'): here, as the languages are read from here. */
 internal fun ownWindowSaid() = tr("Opened in a window of its own")
+
+/** The page's zoom set back to fit its width (its viewport's largest scale held at 1 a moment, then as it was), and its own
+ *  layout told the window changed size. */
+internal const val TURNED = "(function(){try{var m=document.querySelector('meta[name=viewport]');if(m){var c=m.getAttribute('content')||'';m.setAttribute('content',c+',maximum-scale=1.0');setTimeout(function(){m.setAttribute('content',c)},300)}window.dispatchEvent(new Event('resize'))}catch(e){}})()"
+
+/** Its presses noted in [at] (when, by the pointer's clock), before anything in it takes them. */
+private fun Modifier.pressedIn(at: LongArray) = pointerInput(Unit) {
+    awaitPointerEventScope { while (true) { val e = awaitPointerEvent(androidx.compose.ui.input.pointer.PointerEventPass.Initial); if (e.type == androidx.compose.ui.input.pointer.PointerEventType.Press) e.changes.firstOrNull()?.let { at[0] = it.uptimeMillis } } }
+}

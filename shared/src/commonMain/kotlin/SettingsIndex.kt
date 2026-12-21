@@ -2,6 +2,19 @@ package com.streamlah
 
 /** Every setting by its name, and the page it is on, for Settings' search. Made from the pages by tools (see the settings-modern branch's index script); a name not here is still on its page. */
 val settingsIndex: List<Pair<Part, String>> = listOf(
+    Part.Browser to "Search engine",
+    Part.Browser to "Search with",
+    Part.Browser to "Suggestions while typing",
+    Part.Browser to "Bookmarks",
+    Part.Browser to "Bookmarks bar",
+    Part.Browser to "Browser",
+    Part.Browser to "Opened lately",
+    Part.Browser to "Clear the pages opened lately",
+    Part.Browser to "Translate",
+    Part.Browser to "Translate pages into",
+    Part.Browser to "Offer to translate pages", Part.Browser to "Translate on their own", Part.Browser to "Always translated", Part.Browser to "Never offered", Part.Browser to "Never offered on these sites",
+    Part.Browser to "For developers",
+    Part.Browser to "Let pages be inspected",
     Part.Share to "Lists and extensions",
     Part.Share to "Stremio add-ons",
     Part.Share to "Nuvio lists",
@@ -63,6 +76,7 @@ val settingsIndex: List<Pair<Part, String>> = listOf(
     Part.Appearance to "Keep watching",
     Part.Appearance to "Say where a title continues",
     Part.Appearance to "Tags on posters",
+    Part.Appearance to "Scores on posters",
     Part.Appearance to "Channels in circles",
     Part.Appearance to "Share a look",
     Part.Appearance to "Letters",
@@ -104,6 +118,7 @@ val settingsIndex: List<Pair<Part, String>> = listOf(
     Part.Tabs to "The bar",
     Part.Tabs to "Style",
     Part.Tabs to "Hide while scrolling",
+    Part.Tabs to "Show how Islands works",
     Part.Novels to "Text size",
     Part.Novels to "Line spacing",
     Part.Novels to "Paper",
@@ -157,6 +172,12 @@ val settingsIndex: List<Pair<Part, String>> = listOf(
     Part.Space to "Forgot its password?",
     Part.Space to "Lock it now",
     Part.Space to "How it opens",
+    Part.Space to "PIN on this device",
+    Part.Space to "Unlock with Face ID",
+    Part.Space to "Unlock with Touch ID",
+    Part.Space to "Unlock with fingerprint",
+    Part.Space to "Unlock with face",
+    Part.Space to "Unlock with fingerprint or face",
     Part.Space to "Lock when I leave the app",
     Part.Space to "Pause when I leave the app",
     Part.Space to "Change the password",
@@ -172,6 +193,7 @@ val settingsIndex: List<Pair<Part, String>> = listOf(
     Part.Player to "Playback",
     Part.Player to "Hardware decoding",
     Part.Player to "Built-in player",
+    Part.Player to "Remove mpv",
     Part.Player to "Read ahead",
     Part.Player to "Rewind buffer",
     Part.Player to "Play videos in",
@@ -217,6 +239,7 @@ val settingsIndex: List<Pair<Part, String>> = listOf(
     Part.Player to "IntroDB key",
     Part.Player to "Send skip times",
     Part.Player to "Small window when I leave",
+    Part.Player to "Open the player",
     Part.Player to "Turn the phone with the video",
     Part.Player to "Time and battery",
     Part.Player to "Swipe on the left",
@@ -271,7 +294,9 @@ val settingsIndex: List<Pair<Part, String>> = listOf(
 /** Player's lines only a computer has (its Mouse and keys tab): not offered by search elsewhere, where it couldn't open at them. */
 val deskOnlySettings = setOf("Mouse", "Surround sound", "Hover or click for the controls", "Keyboard shortcuts", "Play or pause", "Back or ahead", "Louder or quieter", "Sound off or on", "Leave full screen, or go back", "Larger, smaller, or as it was", "Lock or unlock", "Bookmark, or remove it")
 /** Lines only where there is a second built-in player to choose ([Platform.secondPlayer]: Android). */
-val secondPlayerSettings = setOf("Built-in player")
+val secondPlayerSettings = setOf("Built-in player", REMOVE_MPV)
+/** Only once the second player is downloaded. */
+const val REMOVE_MPV = "Remove mpv"
 /** Names a line is found by too, in any language: what is on it under its own name (the players), not translated. */
 val settingsAlso = mapOf("Built-in player" to listOf("mpv", "ExoPlayer"))
 /** Lines a TV hasn't: not offered by search there. */
@@ -279,4 +304,4 @@ val notTvSettings = setOf("Snow at Christmas", "App icon")
 /** Lines only from 1 to 25 December ([snowSeason]): not offered by search the rest of the year, as they aren't there. */
 val christmasSettings = setOf("Snow at Christmas", "Christmas touches")
 /** Player's lines only a touch screen has (its Touch tab). */
-val touchOnlySettings = setOf("Small window when I leave", "Turn the phone with the video", "Time and battery", "Swipe on the left", "Swipe on the right", "Double tap to move", "Double tap the middle to pause", "Swipe sideways to seek")
+val touchOnlySettings = setOf("Small window when I leave", "Open the player", "Turn the phone with the video", "Time and battery", "Swipe on the left", "Swipe on the right", "Double tap to move", "Double tap the middle to pause", "Swipe sideways to seek")

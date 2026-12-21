@@ -30,6 +30,36 @@ class WebsitesTest {
         assertNull(readPage(down, "https://down.example/", false)); assertFalse(SiteWalls.has("https://down.example/"))
     }
 
+    /**
+     * A members' site (MovieBoxPro's "Private Garden: This is a private club", its only links its sign-in pages): said to want
+     * signing in, with its plain sign-in page to do it at; a site that shows its titles with a Sign in link in its menu isn't.
+     */
+    @Test fun membersSiteWantsSignIn() = runBlocking<Unit> {
+        val door = """<html><head><title>Private Garden | MovieBoxPro</title></head><body><h1>PRIVATE GARDEN</h1><p>This is a private club.</p>
+            <a href="/index/login/qrcode">QR code</a><a href="/index/login">Sign in</a><a href="/index/login/code_login">Code</a>""" + " ".repeat(300) + "</body></html>"
+        assertEquals("https://www.members.example/index/login", signInAt(JsoupDom, door, "https://www.members.example/"))
+        val form = """<html><body><form action="/session"><input name="u"><input type="password" name="p"></form></body></html>"""
+        assertEquals("https://www.members.example/", signInAt(JsoupDom, form, "https://www.members.example/"))
+        val open = "<html><body><nav><a href='/login'>Sign in</a><a href='/movies'>Films</a><a href='/tv'>Shows</a></nav>" +
+            (1..8).joinToString("") { "<div class='item'><a href='/movie/$it-a-film'><img src='/p/$it.jpg' alt='A film $it'></a><a href='/movie/$it-a-film'>A film $it</a></div>" } + "</body></html>"
+        assertNull(signInAt(JsoupDom, open, "https://open.example/"))
+        // Looked at: it says so, and where to sign in.
+        val net = object : Platform by DesktopPlatform(java.io.File("/tmp/none"), java.io.File("/tmp/none"), kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Default)) {
+            override suspend fun send(url: String, headers: Map<String, String>, body: String?, method: String?) = Answer(200, door.encodeToByteArray())
+            override suspend fun runPage(o: kotlinx.serialization.json.JsonObject) = kotlinx.serialization.json.buildJsonObject { put("html", kotlinx.serialization.json.JsonPrimitive(door)) }
+        }
+        val said = HashMap<SiteStep, StepSaid>()
+        val map = lookAtSite(net, JsoupDom, "https://www.members.example/", { emptyList() }) { step, s -> said[step] = s }
+        assertEquals("https://www.members.example/index/login", map.signIn); assertFalse(map.works); assertFalse(map.walled)
+        assertEquals("Its titles are for its members: sign in first", said[SiteStep.Opens]?.note)
+        // Its cookies put into a browser that hasn't them: for the whole site, secure, a year; a __Host- one for its host alone.
+        val js = cookieScript("https://www.members.example/", mapOf("session" to "abc", "__Host-t" to "1"))
+        assertTrue("session=abc; path=/; max-age=31536000; secure; domain=.members.example" in js, js)
+        assertTrue("__Host-t=1; path=/; max-age=31536000; secure\"" in js, js)
+        assertEquals(SiteSignIn(mapOf("a" to "b"), "UA"), SiteSignIn.of(SiteSignIn(mapOf("a" to "b"), "UA").text()))
+        assertNull(SiteSignIn.of("{\"cookies\":{}}")); assertNull(SiteSignIn.of("not json"))
+    }
+
     /** The page's own player names its video in its HTML: those are its video, best first, not the ad its player plays before it, nor other titles' previews. */
     @Test fun ownVideosNotTheAd() {
         val base = "https://tube.example/videos/a-film/"
@@ -54,6 +84,54 @@ class WebsitesTest {
         // A preview clip caught is never the title.
         assertFalse(isVideoAddress("https://cast.tube.example/preview/93758898.mp4"))
         assertTrue(isVideoAddress("https://tube.example/get_file/0/BBB.mp4/?v-acctoken=y"))
+    }
+
+    /**
+     * microtv.cv: its player (framestream) lets nothing out, but a title's page links its download page, whose buttons are
+     * forms posted as they are, each leading to a mirror. Those that lead to a video file are played; a file host's page, a
+     * commented-out form, one to fill in and one that leads back to the site are not.
+     */
+    @Test fun downloadPageMirrors() = runBlocking<Unit> {
+        val post = """<html><body><h1>Kalank Full Episode</h1><iframe src="https://framestream.example/e/2enif"></iframe>
+            <a href="https://link.micro.example/download.php?code=X58">Download</a><a href="/post/other-full-episode">Other</a></body></html>"""
+        val dl = """<html><body>
+            <form method="POST" action="" id="fast"><input type="hidden" name="fast_cloud_r2_download" value="1"><button type="submit">FSL Download</button></form>
+            <form method="POST" action=""><input type="hidden" name="download" value="1"><button type="submit"><i></i> Direct Download</button></form>
+            <form method="POST" action=""><input type="hidden" name="pdlink_download" value="1"><input type="hidden" name="mirror" value="pixeldrain"><button type="submit">Pixeldrain Download</button></form>
+            <!--<form method="POST" action=""><input type="hidden" name="gdtot_download" value="1"><button>GDTOT Download</button></form>-->
+            <form method="POST" action="/search"><input type="hidden" name="t" value="1"><input type="text" name="q"><button>Search</button></form>
+            <form method="POST" action=""><input type="hidden" name="back" value="1"><button>Back</button></form>
+            <form method="GET" action=""><input type="hidden" name="get" value="1"><button>Get</button></form>
+        </body></html>"""
+        val page = "https://micro.example/post/kalank-full-episode"
+        assertEquals(listOf("https://link.micro.example/download.php?code=X58"), SiteReader.downloadPages(JsoupDom, post, page))
+        val forms = SiteReader.downloadForms(JsoupDom, dl, "https://link.micro.example/download.php?code=X58")
+        assertEquals(listOf("FSL Download", "Direct Download", "Pixeldrain Download", "Back"), forms.map { it.name })
+        assertEquals("pdlink_download=1&mirror=pixeldrain", forms[2].body)
+        assertEquals("https://link.micro.example/download.php?code=X58", forms[0].action)
+        val posted = ArrayList<String>()
+        val net = object : Platform by DesktopPlatform(java.io.File("/tmp/none"), java.io.File("/tmp/none"), kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Default)) {
+            override suspend fun send(url: String, headers: Map<String, String>, body: String?, method: String?) = when {
+                url.contains("download.php") -> Answer(200, dl.encodeToByteArray())
+                url.startsWith("https://pub.r2.example/") -> Answer(200, ByteArray(0), at = url, type = "application/octet-stream")
+                url.startsWith("https://video.google.example/") -> Answer(200, ByteArray(0), at = url, type = "video/mkv")
+                else -> Answer(200, ByteArray(0), at = url, type = "text/html; charset=utf-8")
+            }
+            override suspend fun leadsTo(url: String, headers: Map<String, String>, body: String?, method: String?): String? {
+                assertEquals("POST", method); assertEquals("application/x-www-form-urlencoded", headers["Content-Type"]); synchronized(posted) { posted += body.orEmpty() }
+                return when (body) {
+                    "fast_cloud_r2_download=1" -> "https://pub.r2.example/7639?response-content-disposition=attachment"
+                    "download=1" -> "https://video.google.example/ADGPM2"
+                    "pdlink_download=1&mirror=pixeldrain" -> "https://dry-star.workers.example/p/eebd"
+                    else -> "https://micro.example/"
+                }
+            }
+        }
+        val got = downloadVideos(net, JsoupDom, post, page)
+        assertEquals(listOf("FSL Download" to "https://pub.r2.example/7639?response-content-disposition=attachment", "Direct Download" to "https://video.google.example/ADGPM2"), got.map { it.name to it.url })
+        assertEquals(4, posted.size); assertTrue(got.all { it.type == "VIDEO" && it.from == PAGE_FROM })
+        // A page with no download page asks nothing.
+        assertTrue(downloadVideos(net, JsoupDom, "<html><body><a href='/post/a'>A</a></body></html>", page).isEmpty())
     }
 
     /** A person's page lists their videos and has no player but an ad's frame: it opens as a list of them, never playing the ad. */
@@ -452,6 +530,115 @@ class WebsitesTest {
         // One kept as an Asian drama site before still sorts and names its titles as it did.
         assertEquals("AsianDrama", SiteMap(kind = "AsianDrama").typeOf(true)); assertEquals("TvSeries", SiteMap(kind = "TvSeries").typeOf(true)); assertEquals("Movie", SiteMap(kind = "TvSeries").typeOf(false))
         assertEquals("Movie", kind("Free movies online"))
+        // A site of short dramas is Shorts' (its source in Shorts, played tall), as it says or the person chooses.
+        assertEquals(SHORTS_KIND, kind("Watch short dramas free - ReelShort"))
+        assertEquals(SHORTS_KIND, kind("热门短剧在线观看"))
+        val site = Source("Kubb", SERVER_PLUGIN, types = SiteMap(kind = SHORTS_KIND).types, server = "s1")
+        assertTrue(site.shorts); assertEquals(setOf(Media.Shorts), site.mediaDefault()); assertEquals("TvSeries", SiteMap(kind = SHORTS_KIND).typeOf(true))
+        assertFalse(Source("Kubb", SERVER_PLUGIN, types = SiteMap().types, server = "s1").shorts)
+        // Looked at again: a short drama site kept as Series before Shorts were (dramagoo.com) is Shorts'; any other kept kind stays.
+        assertEquals(SHORTS_KIND, kind("Watch Short Dramas Online Free | DramaGoo", "https://dramagoo.com/"))
+        assertEquals(SHORTS_KIND, SiteReader.keptKind(SHORTS_KIND, "TvSeries")); assertEquals(SHORTS_KIND, SiteReader.keptKind(SHORTS_KIND, "AsianDrama"))
+        assertEquals("Movie", SiteReader.keptKind(SHORTS_KIND, "Movie")); assertEquals("TvSeries", SiteReader.keptKind("TvSeries", "TvSeries"))
+        assertEquals("Anime", SiteReader.keptKind(null, "Anime")); assertEquals(SHORTS_KIND, SiteReader.keptKind(SHORTS_KIND, null))
+    }
+
+    /** A Manus site's episodes and files as its API gives them (donghua-ar.me's): its members' first left out, Drive's pages as files. */
+    @Test fun trpcSite() {
+        val json = kotlinx.serialization.json.Json
+        val day = 86_400_000L
+        val at = parseIsoDate("2026-12-14T18:06:34.000Z")!!
+        assertEquals(1797271594000L, at)
+        fun ep(s: String) = json.parseToJsonElement(s)
+        assertFalse(TrpcSite.membersOnly(ep("""{"vipExclusive":false,"vipExclusiveDays":null}"""), at))
+        assertTrue(TrpcSite.membersOnly(ep("""{"vipExclusive":true,"vipExclusiveDays":3,"publishedAt":"2026-12-14T18:06:34.000Z"}"""), at + day))
+        assertFalse(TrpcSite.membersOnly(ep("""{"vipExclusive":true,"vipExclusiveDays":3,"publishedAt":"2026-12-14T18:06:34.000Z"}"""), at + 4 * day))
+        assertTrue(TrpcSite.membersOnly(ep("""{"vipExclusive":true}"""), at))
+        assertTrue(TrpcSite.membersOnly(ep("""{"vipExclusive":false,"isStillExclusive":true}"""), at))
+        assertEquals("https://drive.usercontent.google.com/download?id=1cHgTT-x_9&export=download&confirm=t", TrpcSite.fileOf("https://drive.google.com/file/d/1cHgTT-x_9/view?usp=sharing"))
+        val (links, players) = TrpcSite.files(ep("""{"videoUrl":"https://cold-na-phx-10.gofile.io/download/direct/40/Beyond%20Time%20-%2001%204K%20AR.mkv",
+            "videoUrl2":"https://cold-na-phx-8.gofile.io/download/direct/d6/1.mp4","videoUrl3":"","vipServerUrl":"https://vip.example/x.m3u8",
+            "filemoonUrl":"https://bysezoxexe.com/e/4a1t","softsubQuality":"4K","hardsubQuality":"1080p"}"""))
+        assertEquals(listOf("Softsub 4K" to 2160, "Hardsub 1080p" to 1080), links.map { it.name to it.quality })
+        assertTrue(links.all { it.type == "VIDEO" && "vip" !in it.url })
+        assertEquals(listOf("https://bysezoxexe.com/e/4a1t"), players)
+        // Kept so in a link that shares websites; an API that isn't one is dropped.
+        assertEquals(TrpcSite.API, SiteMap(api = TrpcSite.API).taken().api)
+        assertNull(SiteMap(api = "other").taken().api)
+    }
+
+    /** cdrama.cc's (WordPress, Arabic): server buttons naming their players, "الحلقة" episodes, its API's search, hgcloud's master.txt. */
+    @Test fun wordPressArabic() {
+        val base = "https://cdrama.example/show-ep-4/"
+        val page = """<ul class="links-server"><li class="server" data-url='https://cdrama.fun/videoembed/699?vip=0&#038;token=t'>CDrama</li>
+            <li class="server" data-url='https://vidmoly.biz/embed-ttgadwmz8d45.html'>Vidmoly</li><li class="server" data-url='//videa.hu/player?v=u6i4'>Videa</li></ul>
+            <a class="share" data-url="https://cdrama.example/show-ep-4/">Share</a><iframe id="main-video-player" src=""></iframe>
+            <div class="episodes"><a href="https://cdrama.example/show-ep-1/"> شمس وسط المطر الحلقة 1 </a><a href="https://cdrama.example/show-ep-2/"> شمس وسط المطر الحلقة 2 </a><a href="https://cdrama.example/show-ep-3/"> شمس وسط المطر الحلقة 3 </a></div>"""
+        assertEquals(listOf("https://cdrama.fun/videoembed/699?vip=0&token=t", "https://vidmoly.biz/embed-ttgadwmz8d45.html", "https://videa.hu/player?v=u6i4"), SiteReader.embedsOf(JsoupDom, page, base))
+        assertEquals(listOf(1, 2, 3), SiteReader.facts(JsoupDom, page, base).episodes.map { it.number })
+        val found = """[{"link":"https:\/\/cdrama.example\/show-ep-4\/","title":{"rendered":"شمس وسط المطر &#8211; الحلقة 4"},"yoast_head_json":{"og_image":[{"url":"https:\/\/cdrama.example\/wp-content\/uploads\/sun.jpg"}]}},
+            {"link":"https:\/\/cdrama.example\/show-ep-3\/","title":{"rendered":"شمس وسط المطر الحلقة 3"},"jetpack_featured_media_url":"https:\/\/cdrama.example\/p3.jpg"}]"""
+        val cards = SiteReader.titlesIn(JsoupDom, found, "https://cdrama.example" + SiteReader.WP_SEARCH.replace("{q}", "sun"))
+        assertEquals(listOf("شمس وسط المطر – الحلقة 4" to "https://cdrama.example/wp-content/uploads/sun.jpg", "شمس وسط المطر الحلقة 3" to "https://cdrama.example/p3.jpg"), cards.map { it.name to it.poster })
+        assertTrue(SiteReader.WP_SEARCH in SiteReader.searchGuesses)
+        assertEquals("M3U8", streamKindOf("https://cv9.systemintegration.space/dwj/hls3/01/15284/545rp8mnn3ib_n/master.txt"))
+        assertEquals("VIDEO", streamKindOf("https://cdrama.fun/uploads/notes/master.txt"))
+    }
+
+    /** otakudesu's search: each result's picture beside its name's link, not in it; one or two results are still results. */
+    @Test fun searchOfOneOrTwo() {
+        val base = "https://otaku.example/?s=one+piece&post_type=anime"
+        fun li(slug: String, name: String) = """<li style='list-style:none;'><img src="https://otaku.example/wp-content/uploads/$slug.jpg" alt="$name"/><h2><a href="https://otaku.example/anime/$slug/">$name Subtitle Indonesia</a></h2>
+            <div class="set"><b>Genres</b> : <a href="https://otaku.example/genres/action/">Action</a>, <a href="https://otaku.example/genres/comedy/">Comedy</a></div></li>"""
+        val three = """<div class="page"><h1>Hasil Pencarian</h1><ul class="chivsrc">${li("1piece", "One Piece") + li("hiroya-piece", "Horimiya: Piece") + li("hiroya", "Horimiya")}</ul></div>"""
+        assertEquals(listOf("https://otaku.example/anime/1piece/" to "https://otaku.example/wp-content/uploads/1piece.jpg", "https://otaku.example/anime/hiroya-piece/" to "https://otaku.example/wp-content/uploads/hiroya-piece.jpg", "https://otaku.example/anime/hiroya/" to "https://otaku.example/wp-content/uploads/hiroya.jpg"),
+            SiteReader.titlesIn(JsoupDom, three, base).map { it.url to it.poster })
+        val one = """<div class="page"><h1>Hasil Pencarian</h1><ul class="chivsrc">${li("borot", "Boruto: Naruto Next Generations")}</ul></div>"""
+        assertEquals(listOf("Boruto: Naruto Next Generations"), SiteReader.titlesIn(JsoupDom, one, base, few = true).map { it.name })
+        // Not a search's page: one title alone isn't a list.
+        assertTrue(SiteReader.titlesIn(JsoupDom, one, base).isEmpty())
+    }
+
+    @Test fun postingButtons() {
+        // m4uhdfree's: a film's server buttons post their data with the page's token; a show's episode buttons post theirs.
+        val film = """<span class="server-item active" data="AAA">#NM</span><span class="server-item" data="BBB">#H</span>
+            <script> $(document).ready(function() { $('.server-item').click( function() { var link = $(this).attr("data"); $.ajax({ url: "ajax", data:{m4u:link, _token: 'tok1'}, type:"POST", success: function(d) { $('#myplayer').html(d); } }); }); $('.server-item.active').click(); }); </script>"""
+        val posts = SiteReader.serverPosts(JsoupDom, film, "https://m4u.example/watch-movie-x-1.html")
+        assertEquals(listOf("AAA", "BBB"), posts.map { it.value }); assertTrue(posts.none { it.episode })
+        assertEquals("https://m4u.example/ajax", posts[0].to); assertEquals(mapOf("m4u" to "AAA", "_token" to "tok1"), posts[0].fields)
+        val show = """<button class="btn-episode" idepisode="e8" title="TVshow X (2025) Season S02-E08"> S02-E08 </button><button class="btn-episode" idepisode="e1" title="TVshow X (2025) Season S01-E01"> S01-E01 </button>
+            <script> $('.btn-episode').click(function(ev) { var data = $(this).attr("idepisode"); var t = this; $.ajax({ url: "ajaxtv", type: "POST", data:{idepisode:data, _token: 'tok2'}, success: function (html) { } }); }); </script>"""
+        val eps = SiteReader.facts(JsoupDom, show, "https://m4u.example/watch-tvseries-x-2.html").episodes
+        assertEquals(listOf(1 to 1, 2 to 8), eps.map { (it.season ?: 0) to it.number })
+        assertEquals("https://m4u.example/watch-tvseries-x-2.html" + SiteReader.POSTED + "e8", eps[1].url)
+        // A field the script works out can't be posted: none.
+        assertTrue(SiteReader.serverPosts(JsoupDom, film.replace("_token: 'tok1'", "_token: makeToken()"), "https://m4u.example/").isEmpty())
+        // Its HLS list named without .m3u8 is a video's, and HLS.
+        val list = "https://m3u8-play-9str.ppzj-youtube.cfd/hls/1080/642bce/6b1fd4/1797790409/8a08d320a1"
+        assertTrue(isVideoAddress(list)); assertEquals("M3U8", streamKindOf(list)); assertEquals("VIDEO", streamKindOf("https://a.example/hls/file.mp4"))
+    }
+
+    @Test fun m4uShowsFacts() {
+        // m4uhdfree's show page: its name with the year loosely after it, a row of others with their years before its own line
+        // of facts, its genres beside the site's menu of all of them, its story after the site's name.
+        val page = """<html><head><meta property="og:title" content="Ghosts (2021 ) TV series | M4uHD">
+            <meta property="og:description" content=" M4uHD| Samantha and Jay throw caution to the wind. Call it mislaid plans. ."></head><body>
+            <nav class="navbar"><ul class="navbar-nav"><li class="nav-item dropdown mega-dropdown"><a class="nav-link dropdown-toggle">Genre</a><div class="dropdown-menu m4u-mega-menu"><div class="row">
+            <a class="dropdown-item" href="genre-action">Action</a><a class="dropdown-item" href="genre-adventure">Adventure</a><a class="dropdown-item" href="genre-comedy">Comedy</a></div></div></li></ul></nav>
+            <div class="row"><div class="movie-item"><a href="watch-tvseries-players-2022--1.html">Players</a><div class="movie-year">2022–</div></div></div>
+            <h1 class="movie-title">Watch TV Series: Ghosts (2021 )</h1><ul class="info-list"><li><strong>Year:</strong><span>2021–</span></li>
+            <li><strong>Genre:</strong><span><a href="https://m4u.example/genre/comedy">Comedy</a>, <a href="https://m4u.example/genre/fantasy">Fantasy</a></span></li></ul>
+            </body></html>"""
+        val f = SiteReader.facts(JsoupDom, page, "https://m4uhdfree.net/watch-tvseries-ghosts-2021--260708.html")
+        assertEquals("Ghosts", f.name); assertEquals(2021, f.year)
+        assertEquals(listOf("Comedy", "Fantasy"), f.tags)
+        assertEquals("Samantha and Jay throw caution to the wind. Call it mislaid plans.", f.plot)
+        assertEquals("Ghosts" to 2021, SiteReader.yearInName("Ghosts (2021 )")); assertEquals("(2021)" to null, SiteReader.yearInName("(2021)"))
+        // A story's own words before a bar stay.
+        assertEquals("Act I| A start.", SiteReader.siteUnsaid("Act I| A start.", "https://m4uhdfree.net/"))
+        // Matched by the name's year where its card says another (the year a row of others gave it).
+        val found = listOf(Match("tt11379026", "Ghosts", "2021", false), Match("tt8594324", "Ghosts", "2019", false))
+        assertEquals("tt11379026", surely("Ghosts (2021 )", 2022, false, found)?.imdb)
     }
 
     @Test fun aCardsName() {

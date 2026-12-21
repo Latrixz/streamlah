@@ -23,6 +23,8 @@ import androidx.compose.ui.focus.*
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.key.*
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
@@ -147,18 +149,29 @@ fun ProfilesScreen(nav: Nav, gate: Boolean = false) {
         else Logo(if (wide) 44.dp else 36.dp, Modifier.clearOfTop().padding(start = if (wide) 28.dp else 12.dp, top = if (wide) 20.dp else 10.dp))
         asking?.let { (p, then) ->
             val cancel = if (gate && store.asked && all.size < 2) null else ({ asking = null; if (gate) store.askAgain() })
-            if (p.password) PasswordPad(tr("Enter the password for {1}", p.label), p.avatar, { p.opens(it) }, { asking = null; then() }, cancel, photo = p.photo)
-            else PinPad(tr("Enter the PIN for {1}", p.label), p.avatar, { p.opens(it) }, { asking = null; then() }, cancel, photo = p.photo)
+            // The phone's finger or face, where it opens this profile here: asked at once, the pad under it.
+            val bio = store.biometric?.any?.takeIf { p.id in store.bioHere.profiles }
+            val byBio: suspend () -> Unit = { if (store.openProfileByBiometric(p)) { asking = null; then() } }
+            if (p.password) PasswordPad(tr("Enter the password for {1}", p.label), p.avatar, { p.opens(it) }, { asking = null; then() }, cancel, photo = p.photo, bio = bio, byBio = byBio, bioAtOnce = true)
+            else PinPad(tr("Enter the PIN for {1}", p.label), p.avatar, { p.opens(it) }, { asking = null; then(); store.pinOpened(p) }, cancel, photo = p.photo, bio = bio, byBio = byBio, bioAtOnce = true)
         }
     }
 }
 
-/** Four digits, by remote, finger, mouse or keyboard. */
+/**
+ * Four digits, by remote, finger, mouse or keyboard. [opens], where given, takes the four in place of [check]: it may take a
+ * while (nothing more is typed meanwhile), and says why they didn't, or null where it saw to it. [lead] in place of an avatar,
+ * [under] below the keys.
+ */
 @Composable
-fun PinPad(title: String, avatar: Int?, check: (String) -> Boolean, onDone: (String) -> Unit, onCancel: (() -> Unit)?, photo: String? = null) {
+fun PinPad(title: String, avatar: Int?, check: (String) -> Boolean, onDone: (String) -> Unit, onCancel: (() -> Unit)?, photo: String? = null,
+    lead: (@Composable () -> Unit)? = null, opens: (suspend (String) -> String?)? = null, under: (@Composable () -> Unit)? = null,
+    bio: BioKind? = null, byBio: (suspend () -> Unit)? = null, bioAtOnce: Boolean = false) {
     val store = LocalStore.current; val type = LocalType.current
     var typed by remember { mutableStateOf("") }
-    var wrong by remember { mutableStateOf(false) }
+    var wrong by remember { mutableStateOf<String?>(null) }
+    var busy by remember { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
     var tries by remember { mutableIntStateOf(0) }
     val shake = shaking(tries)
     val first = remember { FocusRequester() }
@@ -167,11 +180,23 @@ fun PinPad(title: String, avatar: Int?, check: (String) -> Boolean, onDone: (Str
     var holds by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) { repeat(40) { if (holds) return@LaunchedEffect; runCatching { first.requestFocus() }; kotlinx.coroutines.delay(50) } }
     fun add(d: Char) {
-        wrong = false
+        if (busy) return
+        wrong = null
         if (typed.length < 4) typed += d
-        if (typed.length == 4) { val pin = typed; if (check(pin)) onDone(pin) else { wrong = true; typed = ""; tries++ } }
+        if (typed.length < 4) return
+        val pin = typed
+        if (opens != null) { busy = true; scope.launch { val said = try { opens(pin) } finally { busy = false }; if (said != null) { wrong = said; typed = ""; tries++ } } }
+        else if (check(pin)) onDone(pin) else { wrong = tr("Wrong PIN. Try again."); typed = ""; tries++ }
     }
-    fun drop() { typed = typed.dropLast(1) }
+    fun drop() { if (!busy) typed = typed.dropLast(1) }
+    // A phone's finger or face, in the corner ✕ had (as a phone's own lock has it); a TV's and a computer's pad stay as they were.
+    val finger = bio != null && byBio != null && !store.platform.isTv
+    // While the face or finger is asked, the keys are put away, as a phone's own lock does: someone who sees a pad types on it,
+    // and the moment it opens their taps would fall on what opened. A moment after, touches still go nowhere (Idle.deafUntil).
+    var looking by remember { mutableStateOf(false) }
+    fun askBio() { if (busy || byBio == null) return; busy = true; looking = true; wrong = null; scope.launch { try { byBio() } finally { busy = false; looking = false; Idle.deafUntil = store.platform.now() + BIO_DEAF_MS } } }
+    if (finger && bioAtOnce) LaunchedEffect(Unit) { askBio() }
+    val keysShown by androidx.compose.animation.core.animateFloatAsState(if (looking) 0f else 1f, androidx.compose.animation.core.tween(if (looking) 90 else 220))
     store.platform.BackHandler(onCancel != null) { onCancel?.invoke() }
     Box(Modifier.fillMaxSize().background(Color(0xB3000000)).clickable(null, null) { onCancel?.invoke() }.focusProperties { canFocus = false })
     Box(Modifier.fillMaxSize(), Alignment.Center) {
@@ -184,24 +209,39 @@ fun PinPad(title: String, avatar: Int?, check: (String) -> Boolean, onDone: (Str
                 else if (e.key == Key.Backspace) { drop(); true } else false
             }.focusProperties { canFocus = true }.onFocusChanged { holds = it.hasFocus }.keepsFocus(), Arrangement.spacedBy(14.dp), Alignment.CenterHorizontally,
         ) {
-            if (avatar != null) Avatar(avatar, 64.dp, photo = photo)
+            if (lead != null) lead() else if (avatar != null) Avatar(avatar, 64.dp, photo = photo)
             Txt(title, type.row.copy(textAlign = TextAlign.Center), maxLines = 2)
             Row(Modifier.padding(vertical = 4.dp), Arrangement.spacedBy(16.dp)) { repeat(4) { i -> PinDot(i < typed.length, shake.isRunning) } }
-            Txt(if (wrong) tr("Wrong PIN. Try again.") else " ", type.small.copy(color = Ink.chili))
-            for (line in listOf("123", "456", "789", "x0<")) Row(Modifier, Arrangement.spacedBy(12.dp)) {
+            Txt(wrong ?: " ", type.small.copy(color = Ink.chili, textAlign = TextAlign.Center), maxLines = 2)
+            for (line in listOf("123", "456", "789", "x0<")) Row(Modifier.graphicsLayer { alpha = keysShown }, Arrangement.spacedBy(12.dp)) {
                 for (c in line) Box(
-                    (if (c == '1') Modifier.focusRequester(first) else Modifier).pressable(24.dp) { when (c) { 'x' -> onCancel?.invoke(); '<' -> drop(); else -> add(c) } }.size(68.dp, 48.dp).background(Ink.line, RoundedCornerShape(24.dp)), Alignment.Center,
-                ) { when (c) { 'x' -> if (onCancel != null) Icon(Icons.close, 17.dp, Ink.mute); '<' -> Icon(Icons.back, 18.dp, Ink.mute); else -> Txt("$c", type.row) } }
+                    (if (c == '1') Modifier.focusRequester(first) else Modifier).pressable(24.dp) { when (c) { 'x' -> if (finger) askBio() else onCancel?.invoke(); '<' -> drop(); else -> add(c) } }.size(68.dp, 48.dp)
+                        .then(if (c == 'x' && finger) Modifier.background(Ink.pandan.copy(alpha = .14f), RoundedCornerShape(24.dp)).border(1.5.dp, Ink.pandan.copy(alpha = .5f), RoundedCornerShape(24.dp)) else Modifier.background(Ink.line, RoundedCornerShape(24.dp))), Alignment.Center,
+                ) { when (c) { 'x' -> if (finger) Icon(bio!!.icon, 22.dp, Ink.pandan, androidx.compose.ui.Modifier.semantics { contentDescription = bio.use }) else if (onCancel != null) Icon(Icons.close, 17.dp, Ink.mute); '<' -> Icon(Icons.back, 18.dp, Ink.mute); else -> Txt("$c", type.row) } }
             }
+            if (finger && onCancel != null) Box(Modifier.pressable(18.dp) { onCancel() }.padding(horizontal = 14.dp, vertical = 6.dp)) { Txt(tr("Cancel"), type.label.copy(color = Ink.mute)) }
+            under?.invoke()
         }
     }
 }
 
+/** How long touches go nowhere after a face or finger was asked: taps meant for the pad stop short of what it opened. */
+const val BIO_DEAF_MS = 700L
+
 /** Letters and digits, by keyboard; [choosing] shows what is typed and takes no fewer than four. */
 @Composable
-fun PasswordPad(title: String, avatar: Int?, check: (String) -> Boolean, onDone: (String) -> Unit, onCancel: (() -> Unit)?, choosing: Boolean = false, photo: String? = null) {
+fun PasswordPad(title: String, avatar: Int?, check: (String) -> Boolean, onDone: (String) -> Unit, onCancel: (() -> Unit)?, choosing: Boolean = false, photo: String? = null,
+    bio: BioKind? = null, byBio: (suspend () -> Unit)? = null, bioAtOnce: Boolean = false) {
     val store = LocalStore.current; val type = LocalType.current
     val text = remember { TextFieldState() }
+    // As the PIN pad's, a button under it: a password has no corner to give.
+    val scope = rememberCoroutineScope(); var busy by remember { mutableStateOf(false) }
+    val finger = bio != null && byBio != null && !store.platform.isTv
+    // As the PIN pad's: put away while the face or finger is asked, touches going nowhere a moment after.
+    var looking by remember { mutableStateOf(false) }
+    fun askBio() { if (busy || byBio == null) return; busy = true; looking = true; scope.launch { try { byBio() } finally { busy = false; looking = false; Idle.deafUntil = store.platform.now() + BIO_DEAF_MS } } }
+    if (finger && bioAtOnce) LaunchedEffect(Unit) { askBio() }
+    val keysShown by androidx.compose.animation.core.animateFloatAsState(if (looking) 0f else 1f, androidx.compose.animation.core.tween(if (looking) 90 else 220))
     var wrong by remember { mutableStateOf<String?>(null) }
     var tries by remember { mutableIntStateOf(0) }
     val shake = shaking(tries)
@@ -226,12 +266,13 @@ fun PasswordPad(title: String, avatar: Int?, check: (String) -> Boolean, onDone:
         ) {
             if (avatar != null) Avatar(avatar, 64.dp, photo = photo)
             Txt(title, type.row.copy(textAlign = TextAlign.Center), maxLines = 2)
-            Field(text, tr("Password"), Modifier.fillMaxWidth().onFocusChanged { holds = it.hasFocus }.focusRequester(first), ImeAction.Done, hidden = !choosing) { go() }
+            Field(text, tr("Password"), Modifier.fillMaxWidth().graphicsLayer { alpha = keysShown }.onFocusChanged { holds = it.hasFocus }.focusRequester(first), ImeAction.Done, hidden = !choosing) { go() }
             Txt(wrong ?: " ", type.small.copy(color = Ink.chili, textAlign = TextAlign.Center), maxLines = 2)
-            Row(Modifier, Arrangement.spacedBy(12.dp)) {
+            Row(Modifier.graphicsLayer { alpha = keysShown }, Arrangement.spacedBy(12.dp)) {
                 if (onCancel != null) Button(tr("Cancel")) { onCancel() }
-                Button(tr("OK"), null, Look.Primary) { go() }
+                Button(tr("OK"), null, Look.Primary) { if (!looking) go() }
             }
+            if (finger) Button(bio!!.use, bio.icon, Look.Quiet) { askBio() }
         }
     }
 }
@@ -288,7 +329,7 @@ fun EditProfile(id: String?, nav: Nav) {
     DisposableEffect(Unit) { onDispose { nav.peek = null } }
     val dark = androidx.compose.foundation.isSystemInDarkTheme()
     val edge = if (wide) 28.dp else 20.dp
-    fun save() { store.saveProfile(old, name.text.toString().trim().take(24), avatar, room, accent, newPin, pinned, password, kits, photo, lockAgain); nav.pop() }
+    fun save() { store.saveProfile(old, name.text.toString().trim().take(24), avatar, room, accent, newPin, pinned, password, kits, photo, lockAgain); if (old != null && !pinned && old.id in store.bioHere.profiles) store.scope.launch { store.bioProfile(old.id, false) }; nav.pop() }
     BoxWithConstraints(Modifier.fillMaxSize().ground(), Alignment.TopCenter) {
         // As many as fit, each as large as fills the row from edge to edge.
         val across = minOf(maxWidth, 780.dp) - edge * 2 + 16.dp
@@ -325,6 +366,11 @@ fun EditProfile(id: String?, nav: Nav) {
                         Button(tr("Use a password instead")) { choosingWord = true }
                     }
                     if (pinned) Button(tr("Remove lock")) { pinned = false; password = false; newPin = null; lockAgain = 0; pinButton.requestFocus() }
+                }
+                // The phone's finger or face opens it, this phone's alone: for a lock already saved, asked for as it is turned on.
+                val kind = store.biometric?.any
+                if (kind != null && pinned && old?.locked == true) { val on = old.id in store.bioHere.profiles
+                    Pick(kind.unlock, on, value = if (on) tr("On") else tr("Off"), note = tr("On this phone only"), lead = { SettingIcon(kind.icon, Hue.green, 34.dp) }) { scope.launch { store.bioProfile(old.id, !on) } }
                 }
                 // Asked again when the app is come back to, not only as it starts: off unless chosen, as it would be asked often.
                 if (pinned) {

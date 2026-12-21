@@ -1,0 +1,9 @@
+<resources>
+    <!-- The home screen's widgets on a light phone (values-night: a dark one). -->
+    <color name="widget_ground">#EBFFFFFF</color>
+    <color name="widget_ground_clear">#8CFFFFFF</color>
+    <color name="widget_line">#14000000</color>
+    <color name="widget_text">#17181C</color>
+    <color name="widget_mute">#66676C</color>
+    <color name="widget_soft">#0F000000</color>
+</resources>

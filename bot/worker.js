@@ -235,10 +235,15 @@ export default {
     // The same name already there in that category is given back, not made twice. The bot needs Manage Channels.
     if (url.pathname === "/channel" && req.method === "POST") {
       if (!allowed(req, env)) return json({ error: "no" }, 403);
-      const name = (url.searchParams.get("name") || "").trim().toLowerCase().replace(/\s+/g, "-"), cat = (url.searchParams.get("category") || "").trim().toLowerCase();
+      const said = (url.searchParams.get("name") || "").trim(), name = url.searchParams.get("raw") === "1" ? said : said.toLowerCase().replace(/\s+/g, "-"), cat = (url.searchParams.get("category") || "").trim().toLowerCase();
       const call = (path, method = "GET", body) => fetch(`https://discord.com/api/v10${path}`, { method, headers: { authorization: `Bot ${env.STREAMLAH_DISCORD_BOT_TOKEN}`, "content-type": "application/json" }, body: body && JSON.stringify(body) });
-      // With id: that channel renamed instead (an emoji before its name, as "📖┃tutorial").
+      // With id: that channel renamed instead (an emoji before its name, as "📖┃tutorial"); raw=1 keeps the name as written (a category's spaces).
       const id = (url.searchParams.get("id") || "").replace(/\D/g, "");
+      // With id and parent=<category id>: that channel moved into the category (its name kept unless name is given too).
+      const parent = (url.searchParams.get("parent") || "").replace(/\D/g, "");
+      if (id && parent) { const r = await call(`/channels/${id}`, "PATCH", { parent_id: parent, ...(name && { name }) }); const c = await r.json().catch(() => ({})); return r.ok ? json({ ok: true, id, name: c.name, parent: c.parent_id }) : json({ error: r.status, why: c }, 502); }
+      // With id and remove=1: that channel deleted (for good, Discord keeps no copy).
+      if (id && url.searchParams.get("remove") === "1") { const r = await call(`/channels/${id}`, "DELETE"); const c = await r.json().catch(() => ({})); return r.ok ? json({ ok: true, removed: id, name: c.name }) : json({ error: r.status, why: c }, 502); }
       if (id && name) { const r = await call(`/channels/${id}`, "PATCH", { name }); const c = await r.json().catch(() => ({})); return r.ok ? json({ ok: true, id, name: c.name }) : json({ error: r.status, why: c }, 502); }
       if (!name || !cat) return json({ error: "name and category" }, 400);
       const plain = (s) => (s || "").toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim();
@@ -248,11 +253,45 @@ export default {
         if (!parent) continue;
         const had = all.find((c) => c.parent_id === parent.id && c.name === name);
         if (had) return json({ ok: true, already: true, id: had.id, name: had.name, category: parent.name });
-        const r = await call(`/guilds/${g.id}/channels`, "POST", { name, type: 0, parent_id: parent.id });
+        // type=forum: a forum channel (each post a thread of its own), as a how-to's.
+        const r = await call(`/guilds/${g.id}/channels`, "POST", { name, type: url.searchParams.get("type") === "forum" ? 15 : 0, parent_id: parent.id });
         const made = await r.json().catch(() => ({}));
         return r.ok ? json({ ok: true, id: made.id, name: made.name, category: parent.name }) : json({ error: r.status, why: made }, 502);
       }
       return json({ error: "no such category" }, 404);
+    }
+    // The server's categories and channels as the bot sees them (same token): GET /channels, each with its id, name, type and category.
+    if (url.pathname === "/channels" && req.method === "GET") {
+      if (!allowed(req, env)) return json({ error: "no" }, 403);
+      const call = (path) => fetch(`https://discord.com/api/v10${path}`, { headers: { authorization: `Bot ${env.STREAMLAH_DISCORD_BOT_TOKEN}` } }).then((r) => (r.ok ? r.json() : []));
+      const out = [];
+      for (const g of await call("/users/@me/guilds")) out.push({ guild: g.name, channels: (await call(`/guilds/${g.id}/channels`)).map((c) => ({ id: c.id, name: c.name, type: c.type, parent: c.parent_id, position: c.position })) });
+      return json(out);
+    }
+    // A message pinned (or with unpin=1 unpinned) in a channel or thread as the bot (same token): POST /pin?channel=<id>&message=<id>.
+    if (url.pathname === "/pin" && req.method === "POST") {
+      if (!allowed(req, env)) return json({ error: "no" }, 403);
+      const ch = (url.searchParams.get("channel") || "").replace(/\D/g, ""), m = (url.searchParams.get("message") || "").replace(/\D/g, "");
+      if (!ch || !m) return json({ error: "channel and message" }, 400);
+      const r = await fetch(`https://discord.com/api/v10/channels/${ch}/pins/${m}`, { method: url.searchParams.get("unpin") === "1" ? "DELETE" : "PUT", headers: { authorization: `Bot ${env.STREAMLAH_DISCORD_BOT_TOKEN}` } });
+      return r.ok ? json({ ok: true, channel: ch, message: m }) : json({ error: r.status, why: await r.text() }, 502);
+    }
+    // A post with pictures as the bot (same token): POST /post-files?channel=<id>[&title=<a forum post's title>] with a form of
+    // text and files (file0, file1…, up to 10, Discord's). In a forum channel, title makes a new post (a thread) of it.
+    if (url.pathname === "/post-files" && req.method === "POST") {
+      if (!allowed(req, env)) return json({ error: "no" }, 403);
+      const ch = (url.searchParams.get("channel") || "").replace(/\D/g, ""), title = (url.searchParams.get("title") || "").trim();
+      const form = await req.formData(), content = String(form.get("text") || "").trim();
+      const files = [...form.entries()].filter(([k, v]) => /^file\d+$/.test(k) && typeof v !== "string").slice(0, 10).map(([, v]) => v);
+      if (!ch || (!content && !files.length)) return json({ error: "channel and text or files" }, 400);
+      if (content.length > 2000) return json({ error: "longer than 2000", length: content.length }, 400);
+      const message = { content, allowed_mentions: { parse: [] }, attachments: files.map((f, i) => ({ id: i, filename: f.name })) };
+      const out = new FormData();
+      out.append("payload_json", JSON.stringify(title ? { name: title.slice(0, 100), message } : message));
+      files.forEach((f, i) => out.append(`files[${i}]`, f, f.name));
+      const r = await fetch(`https://discord.com/api/v10/channels/${ch}/${title ? "threads" : "messages"}`, { method: "POST", headers: { authorization: `Bot ${env.STREAMLAH_DISCORD_BOT_TOKEN}` }, body: out });
+      const m = await r.json().catch(() => ({}));
+      return r.ok ? json({ ok: true, id: m.id, ...(title && { thread: m.id, message: m.message?.id }) }) : json({ error: r.status, why: m }, 502);
     }
     // A message posted in a channel as the bot (same token): POST /post?channel=<id>[&message=<id> to edit one], its text the body (up to 2000 characters, Discord's).
     if (url.pathname === "/post" && req.method === "POST") {
@@ -262,7 +301,9 @@ export default {
       if (content.length > 2000) return json({ error: "longer than 2000", length: content.length }, 400);
       // With message: that message of the bot's edited to this text instead.
       const mid = (url.searchParams.get("message") || "").replace(/\D/g, "");
-      const r = await fetch(`https://discord.com/api/v10/channels/${ch}/messages${mid ? `/${mid}` : ""}`, { method: mid ? "PATCH" : "POST", headers: { authorization: `Bot ${env.STREAMLAH_DISCORD_BOT_TOKEN}`, "content-type": "application/json" }, body: JSON.stringify({ content, allowed_mentions: { parse: [] }, flags: 4 }) });
+      // With reply=<message id>: posted as a reply to that message (its author not pinged).
+      const reply = (url.searchParams.get("reply") || "").replace(/\D/g, "");
+      const r = await fetch(`https://discord.com/api/v10/channels/${ch}/messages${mid ? `/${mid}` : ""}`, { method: mid ? "PATCH" : "POST", headers: { authorization: `Bot ${env.STREAMLAH_DISCORD_BOT_TOKEN}`, "content-type": "application/json" }, body: JSON.stringify({ content, allowed_mentions: { parse: [] }, flags: 4, ...(reply && !mid && { message_reference: { message_id: reply, fail_if_not_exists: false } }) }) });
       const m = await r.json().catch(() => ({}));
       return r.ok ? json({ ok: true, id: m.id }) : json({ error: r.status, why: m }, 502);
     }

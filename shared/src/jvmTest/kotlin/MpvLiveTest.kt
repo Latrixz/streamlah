@@ -17,7 +17,9 @@ class MpvLiveTest {
         val says = java.util.concurrent.ConcurrentHashMap<String, String>()
         val commands = CopyOnWriteArrayList<List<String>>()
         override fun option(name: String, value: String) {}
-        override fun get(name: String): String? = says[name]
+        /** Its tracks as it would list them now, where the test gives them so. */
+        @Volatile var trackList: (() -> String)? = null
+        override fun get(name: String): String? = if (name == "track-list") trackList?.invoke() ?: says[name] else says[name]
         /** The names it was set, in turn. */
         val sets = CopyOnWriteArrayList<String>()
         override fun set(name: String, value: String) { sets += name; props[if (name == "sub-shadow-color") "sub-back-color" else name] = value }
@@ -148,6 +150,21 @@ class MpvLiveTest {
         } finally { video.release() }
     }
 
+    /** A site's file behind Cloudflare with its pass (x6.sokuja.uk): mpv's TLS is turned away with it, so it comes through the app's client. */
+    @Test fun cloudflarePassComesThroughTheRelay() {
+        val core = Core(); val asked = mutableListOf<Boolean>()
+        val video = MpvVideo(Host, core, 64, false) { u, _, _, always -> synchronized(asked) { asked += always }; if (always) "http://127.0.0.1:1/w/ep.mp4?u=x" else null }
+        try {
+            video.open(Stream("Episode 12", "https://storages.example/ep.mp4", 0, "VIDEO", mapOf("Referer" to "https://site.example/", "Cookie" to "_ga=1; cf_clearance=abc"), false), emptyList(), 0, false, 0, emptyList())
+            until("opened") { core.opened.size == 1 }
+            assertEquals("http://127.0.0.1:1/w/ep.mp4?u=x", core.opened[0]); assertEquals(listOf(true), synchronized(asked) { asked.toList() })
+            // Without a pass, as before: only where the source changes its requests.
+            video.open(Stream("Episode 13", "https://storages.example/ep13.mp4", 0, "VIDEO", mapOf("Cookie" to "_ga=1"), false), emptyList(), 0, false, 0, emptyList())
+            until("opened again") { core.opened.size == 2 }
+            assertEquals("https://storages.example/ep13.mp4", core.opened[1]); assertEquals(listOf(true, false), synchronized(asked) { asked.toList() })
+        } finally { video.release() }
+    }
+
     /**
      * A file whose connection is slower than it plays (Google's downloads draw a slow one at random, a user's seek loaded for ever): asked
      * for again from where it is, on a new connection. Never where the server is this device's own (TorrServer, the relay).
@@ -161,8 +178,8 @@ class MpvLiveTest {
                 until("opened") { core.opened.size == 1 }
                 core.said.put(MpvCore.Heard(6)); core.said.put(MpvCore.Heard(21))
                 until("showing") { video.showing }
-                // 1 GB in 1000 seconds: 1 MB/s to play, 0.4 coming, a second ahead, waiting for it.
-                core.says += mapOf("time-pos" to "1500.0", "duration" to "1000.0", "file-size" to "1000000000", "cache-speed" to "400000", "demuxer-cache-time" to "1501.0", "paused-for-cache" to "yes", "pause" to "no", "seeking" to "no")
+                // 2 GB in 2000 seconds: 1 MB/s to play, 0.4 coming, a second ahead, waiting for it.
+                core.says += mapOf("time-pos" to "1500.0", "duration" to "2000.0", "file-size" to "2000000000", "cache-speed" to "400000", "demuxer-cache-time" to "1501.0", "paused-for-cache" to "yes", "pause" to "no", "seeking" to "no")
                 fun redialled() = core.commands.any { it.firstOrNull() == "drop-buffers" }
                 // Under 5 seconds: not yet.
                 repeat(12) { clock.at += 300; Thread.sleep(60) }
@@ -178,6 +195,22 @@ class MpvLiveTest {
                 assertTrue(core.commands.drop(n).none { it.firstOrNull() == "drop-buffers" })
             } finally { video.release() }
         }
+    }
+
+    /** Its last seconds, read to the end: nothing comes (no speed) and little is ahead, yet it isn't asked for again (the sound stopped a moment before the end). */
+    @Test fun theEndIsntRedialled() {
+        val clock = object : MpvHost by Host { @Volatile var at = 1_000_000L; override fun now() = at }
+        val core = Core(); val video = MpvVideo(clock, core, 64, false)
+        try {
+            video.open(Stream("Episode", "https://video-downloads.example/ep.mp4", 1080, "VIDEO", emptyMap(), false), emptyList(), 0, false, 0, emptyList())
+            until("opened") { core.opened.size == 1 }
+            core.said.put(MpvCore.Heard(6)); core.said.put(MpvCore.Heard(21))
+            until("showing") { video.showing }
+            // 100 MB in 120 seconds, 8 seconds left, all of it read.
+            core.says += mapOf("time-pos" to "112.0", "duration" to "120.0", "file-size" to "100000000", "cache-speed" to "0", "demuxer-cache-time" to "119.96", "paused-for-cache" to "no", "pause" to "no", "seeking" to "no")
+            repeat(40) { clock.at += 300; Thread.sleep(60) }
+            assertTrue(core.commands.none { it.firstOrNull() == "drop-buffers" })
+        } finally { video.release() }
     }
 
     /**
@@ -202,6 +235,43 @@ class MpvLiveTest {
                 if (parts) assertEquals(listOf("seek", "61.5", "absolute+exact"), after.getOrNull(1)) else assertTrue(after.isEmpty(), "no seek where it can't jump")
             } finally { video.release() }
         }
+    }
+
+    /**
+     * A sound mpv can't decode (Windows' TrueHD, a user's Harry Potter films: the picture in silence) gives way to the next it can,
+     * each tried once; one turned off ("aid" no: muted by its track, the quiet player) is left off.
+     */
+    @Test fun soundNotDecodedTakesTheNext() {
+        // As mpv lists them: the one asked for ("auto": the default) chosen, with its decoder, where it can be decoded here; let go of where not.
+        fun Core.decodes(vararg can: String) { trackList = {
+            val asked = props["aid"]?.takeIf { it != "auto" } ?: "1"
+            """[{"id":1,"type":"video","selected":true},""" + listOf("1" to "truehd", "2" to "eac3", "3" to "aac").joinToString(",") { (id, c) ->
+                """{"id":$id,"type":"audio","codec":"$c","default":${id == "1"},"selected":${id == asked && c in can}${if (id == asked && c in can) ",\"decoder-desc\":\"$c\"" else ""}}""" } + "]"
+        } }
+        val (core, video) = playing("VIDEO")
+        try {
+            // mpv's own choice, its default, let go of: the next, which plays.
+            // Its "aid" reads no once it has let go of one; its setting doesn't.
+            core.says["aid"] = "no"; core.decodes("eac3", "aac"); core.said.put(MpvCore.Heard(21))
+            until("the next") { core.props["aid"] == "2" }
+            Thread.sleep(300); val once = core.sets.count { it == "aid" }
+            core.said.put(MpvCore.Heard(21)); Thread.sleep(300)
+            assertEquals(once, core.sets.count { it == "aid" }, "a sound that plays is kept")
+            // The person chooses the first again: it fails again, and the one that played comes back.
+            video.selectAudio("1"); until("asked") { core.props["aid"] == "1" }
+            Thread.sleep(200); assertEquals("1", core.props["aid"], "not judged before it plays")
+            core.said.put(MpvCore.Heard(21)); until("back to the one that plays") { core.props["aid"] == "2" }
+            // Nothing decodes (no sound out here): each tried once, then left.
+            core.decodes(); core.said.put(MpvCore.Heard(21)); until("the third") { core.props["aid"] == "3" }
+            Thread.sleep(300); val sets = core.sets.count { it == "aid" }
+            core.said.put(MpvCore.Heard(21)); core.said.put(MpvCore.Heard(21)); Thread.sleep(400)
+            assertEquals(sets, core.sets.count { it == "aid" }, "no more tries once each has failed")
+        } finally { video.release() }
+        val (quiet, muted) = playing("VIDEO")
+        try {
+            quiet.says["options/aid"] = "no"; quiet.says["aid"] = "no"; quiet.decodes(); quiet.said.put(MpvCore.Heard(21)); Thread.sleep(400)
+            assertTrue(quiet.props["aid"] == null || quiet.props["aid"] == "no" || quiet.props["aid"] == "auto", "a sound turned off stays off")
+        } finally { muted.release() }
     }
 
     @Test fun aRecordingStillFails() {
@@ -267,5 +337,37 @@ class MpvLiveTest {
             assertEquals(listOf("kor", "eng", null), video.audioTracks.map { it.lang })
             assertEquals(listOf("https://img.example/hls/1080/index.m3u8", "https://img.example/hls/1080/0000.jpg"), asked.distinct())
         } finally { video.release() }
+    }
+
+    /** Another stream opened over one playing , the new one's address found slowly (the relay, a list of sizes). */
+    private fun switching(pauseMeanwhile: Boolean): Pair<Core, MpvVideo> {
+        val gate = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val core = Core(); val video = MpvVideo(Host, core, 64, false) { u, _, _, _ -> if ("slow" in u) gate.await(); null }
+        video.open(Stream("First", "https://a.example/film.mp4", 0, "VIDEO", emptyMap(), false), emptyList(), 0, false, 0, emptyList())
+        until("opened") { core.opened.size == 1 }
+        core.said.put(MpvCore.Heard(6)); core.said.put(MpvCore.Heard(21))
+        until("showing") { video.showing }
+        core.says["pause"] = "no"
+        kotlinx.coroutines.runBlocking(kotlinx.coroutines.Dispatchers.Main) { video.open(Stream("Next", "https://b.example/slow.mp4", 0, "VIDEO", emptyMap(), false), emptyList(), 60_000, false, 0, emptyList()) }
+        // The one before is paused at once: its sound isn't heard under the page a video opens with.
+        until("the one before paused") { core.props["pause"] == "yes" }
+        core.says["pause"] = "yes"
+        // mpv saying so meanwhile isn't taken for a pause of the person's.
+        Thread.sleep(500)
+        assertEquals(1, core.opened.size); assertFalse(video.showing); assertTrue(video.going); assertFalse(video.playing)
+        if (pauseMeanwhile) kotlinx.coroutines.runBlocking(kotlinx.coroutines.Dispatchers.Main) { video.pause() }
+        gate.complete(Unit)
+        until("the next opened") { core.opened.size == 2 }
+        return core to video
+    }
+    /** The next plays once it is given to mpv. */
+    @Test fun streamBeforeQuietWhileTheNextIsFound() {
+        val (core, video) = switching(false)
+        try { assertEquals("no", core.props["pause"]); assertEquals("https://b.example/slow.mp4", core.opened.last()) } finally { video.release() }
+    }
+    /** Paused by the person while the next was found: it stays paused. */
+    @Test fun pausedWhileTheNextIsFound() {
+        val (core, video) = switching(true)
+        try { assertEquals("yes", core.props["pause"]); assertFalse(video.going) } finally { video.release() }
     }
 }

@@ -167,3 +167,30 @@ internal fun adRules(c: WKUserContentController) {
         dispatch_async(dispatch_get_main_queue()) { adList = list; if (list != null) adWaiting.forEach { it.addContentRuleList(list) }; adWaiting.clear() }
     } ?: adWaiting.clear()
 }
+
+/** The filter lists' servers (EasyList's, EasyPrivacy's) for a website the person browses: compiled in pieces once a list comes (one at a time, for memory), kept by WebKit by its [Filters.id]. */
+private var filterLists: Pair<String, List<WKContentRuleList>>? = null
+private val filterWaiting = ArrayList<WKUserContentController>()
+internal fun filterRules(c: WKUserContentController) {
+    val f = FilterLists.now ?: return
+    val name = "streamlah-filters-" + f.id
+    filterLists?.takeIf { it.first == name }?.let { (_, l) -> l.forEach { c.addContentRuleList(it) }; return }
+    filterWaiting += c
+    if (filterWaiting.size > 1) return
+    val store = WKContentRuleListStore.defaultStore() ?: run { filterWaiting.clear(); return }
+    val got = ArrayList<WKContentRuleList>()
+    fun done() = dispatch_async(dispatch_get_main_queue()) {
+        filterLists = name to got.toList(); filterWaiting.forEach { w -> got.forEach { w.addContentRuleList(it) } }; filterWaiting.clear()
+    }
+    fun piece(i: Int) {
+        if (i >= f.ruleParts) return done()
+        val id = "$name-$i"
+        store.lookUpContentRuleListForIdentifier(id) { found, _ ->
+            if (found != null) { got += found; piece(i + 1) }
+            else store.compileContentRuleListForIdentifier(id, f.contentRules(i)) { list, _ -> list?.let { got += it }; piece(i + 1) }
+        }
+    }
+    // Those of lists before these are let go.
+    store.getAvailableContentRuleListIdentifiers { ids -> ids.orEmpty().mapNotNull { it as? String }.filter { it.startsWith("streamlah-filters-") && !it.startsWith("$name-") }.forEach { store.removeContentRuleListForIdentifier(it) { _ -> } } }
+    piece(0)
+}

@@ -57,18 +57,20 @@ enum class Ctl(val word: String) {
     Episodes("Episodes"), Subtitles("Subtitles"), Speech("Time by speech"), Audio("Audio"), Sources("Sources"), Quality("Quality"), More("More"), Fit("Picture"),
     Volume("Volume"), Full("Full screen"),
     /** A phone's time and how full its battery is (its own bar being hidden): on any bar as the buttons are (asked on Discord), the top's to begin with where [Prefs.playerClock]. */
-    Clock("Time and battery");
+    Clock("Time and battery"),
+    /** How fast it plays, named by its speed (1x), the card of speeds with 1x a tap away (asked on Discord: the bar's speed button was gone, and with it the way back to normal); before the picture's fit. */
+    Speed("Speed");
     fun label(step: Int) = if (this == Rewind || this == Ahead) tr(word, step) else if (this == Skip) tr(word, SKIP_SECONDS) else tr(word)
     /** Play, and More (which has everything not on a bar), are always somewhere. */
     val kept get() = this == Play || this == More
     /** One of the choices drawn as the bar's own (a panel's, the picture's fit, Time by speech), named where names are on. */
-    val choice get() = this == Episodes || this == Subtitles || this == Speech || this == Audio || this == Sources || this == Quality || this == More || this == Fit
+    val choice get() = this == Episodes || this == Subtitles || this == Speech || this == Audio || this == Sources || this == Quality || this == More || this == Speed || this == Fit
     fun icon(step: Int): ImageVector = when (this) {
         Minimise -> PlayerIcons.minimise; Bookmark -> Icons.bookmark; Cast -> PlayerIcons.cast; Party -> PlayerIcons.people; Float -> PlayerIcons.float
         Turn -> PlayerIcons.turn; Lock -> PlayerIcons.lock; Rewind -> PlayerIcons.rewind(step); Play -> PlayerIcons.play; Ahead -> PlayerIcons.ahead(step); Skip -> PlayerIcons.ahead(SKIP_SECONDS)
         Previous -> PlayerIcons.previous; Next -> PlayerIcons.next; Time -> Icons.clock; Episodes -> PlayerIcons.episodes; Subtitles -> PlayerIcons.captions
         Speech -> PlayerIcons.timed; Audio -> PlayerIcons.audio; Sources -> PlayerIcons.streams; Quality -> PlayerIcons.quality; More -> PlayerIcons.more
-        Fit -> PlayerIcons.fit; Volume -> PlayerIcons.sound; Full -> PlayerIcons.full; Clock -> Icons.clock
+        Fit -> PlayerIcons.fit; Volume -> PlayerIcons.sound; Full -> PlayerIcons.full; Clock -> Icons.clock; Speed -> Icons.speed
     }
     /** Whether this kind of device has it at all. */
     fun on(k: BarsKind, canFloat: Boolean) = when (this) {
@@ -85,7 +87,7 @@ enum class Ctl(val word: String) {
  *  a phone's time and battery first on the top bar where [clock]. */
 fun standardBars(k: BarsKind, minimal: Boolean, turn: Boolean, clock: Boolean = false): Bars {
     val time = if (clock) listOf(Ctl.Clock) else emptyList()
-    val choices = listOf(Ctl.Episodes, Ctl.Subtitles, Ctl.Speech, Ctl.Audio, Ctl.Sources, Ctl.Quality, Ctl.More, Ctl.Fit)
+    val choices = listOf(Ctl.Episodes, Ctl.Subtitles, Ctl.Speech, Ctl.Audio, Ctl.Sources, Ctl.Quality, Ctl.More, Ctl.Speed, Ctl.Fit)
     return when (k) {
         BarsKind.Touch -> Bars(time + if (minimal) listOf(Ctl.Minimise) else listOf(Ctl.Minimise, Ctl.Bookmark, Ctl.Cast, Ctl.Party, Ctl.Float, Ctl.Turn, Ctl.Lock),
             if (minimal) listOf(Ctl.Play) else listOf(Ctl.Rewind, Ctl.Play, Ctl.Ahead), listOf(Ctl.Time) + choices)
@@ -242,6 +244,7 @@ class BarActs(
     val minimise: (() -> Unit)? = null, val mark: (() -> Unit)? = null, val marked: Boolean = false, val cast: (() -> Unit)? = null, val casting: Boolean = false,
     val float: (() -> Unit)? = null, val rotate: (() -> Unit)? = null, val lock: (() -> Unit)? = null,
     val volume: (() -> Unit)? = null, val soundOn: Boolean = true, val full: (() -> Unit)? = null, val isFull: Boolean = false,
+    /** The speeds: a phone's and a computer's card, a television's More; [speedNow] how fast it plays. */ val speed: (() -> Unit)? = null, val speedNow: Float = 1f,
 )
 
 /** [c]'s buttons as they are now (the watch party's and, while one is on, its chat); none where it isn't there, or is drawn its own way (the time, the choices). */
@@ -260,6 +263,7 @@ fun keysOf(c: Ctl, a: BarActs): List<PKey> = when (c) {
     Ctl.Previous -> if (a.hasPrevious) listOf(PKey(PlayerIcons.previous, tr("Previous episode"), { a.turn(-1) })) else null
     Ctl.Next -> if (a.hasNext) listOf(PKey(PlayerIcons.next, tr("Next episode"), { a.turn(1) })) else null
     Ctl.Volume -> a.volume?.let { listOf(PKey(if (a.soundOn) PlayerIcons.sound else PlayerIcons.mute, tr("Volume"), it)) }
+    Ctl.Speed -> a.speed?.let { listOf(PKey(Icons.speed, speedLabel(a.speedNow), it, if (a.speedNow != 1f) Ink.pandan else Color.White)) }
     Ctl.Full -> a.full?.let { listOf(PKey(if (a.isFull) PlayerIcons.unfull else PlayerIcons.full, if (a.isFull) tr("Leave full screen") else tr("Full screen"), it)) }
     else -> null
 } ?: emptyList()

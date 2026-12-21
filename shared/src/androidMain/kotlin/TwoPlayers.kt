@@ -14,7 +14,7 @@ import kotlinx.coroutines.flow.first
  * video plays ([swap]): the same stream opened in the other from the moment it was at, its look, speed and sound as they were, and its
  * subtitle and sound track chosen again by name.
  */
-internal class TwoPlayers(c: Context, private val exo: () -> Player, private val mpv: () -> MpvVideo?, second: Boolean) : Player {
+internal class TwoPlayers(c: Context, private val exo: () -> Player, private val mpv: () -> MpvVideo?, second: Boolean) : Player, TakesFrames {
     var now by mutableStateOf(if (second) mpv() ?: exo() else exo()); private set
     val isMpv get() = now is MpvVideo
 
@@ -122,6 +122,7 @@ internal class TwoPlayers(c: Context, private val exo: () -> Player, private val
     override fun seekExactly(ms: Long) = now.seekExactly(ms)
     override fun mute(on: Boolean) { muted = on; now.mute(on) }
     override suspend fun facts() = now.facts()
+    override suspend fun frame(path: String) = (now as? TakesFrames)?.frame(path) ?: false
     override fun listen(ear: Ear?) = now.listen(ear)
     override suspend fun hearAhead(fromMs: Long, toMs: Long, ear: Ear) = now.hearAhead(fromMs, toMs, ear)
     override suspend fun subtitleFile() = now.subtitleFile()

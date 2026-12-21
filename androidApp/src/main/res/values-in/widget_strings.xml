@@ -1,0 +1,7 @@
+<resources>
+    <!-- The home screen's widgets, as the system's list of widgets names them. -->
+    <string name="widget_continue">Lanjutkan</string>
+    <string name="widget_continue_about">Yang sedang kamu tonton dan baca: ketuk untuk lanjut dari tempat terakhir</string>
+    <string name="widget_music">Musik</string>
+    <string name="widget_music_about">Yang sedang diputar, dengan tombolnya</string>
+</resources>

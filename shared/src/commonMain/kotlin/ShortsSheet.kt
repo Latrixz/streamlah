@@ -76,21 +76,43 @@ import kotlin.math.roundToInt
 /** The sheet's width as a panel at the right of a wide screen. */
 val SHEET_WIDE = 380.dp
 
-/** A tall video in Swipe sits flush with the screen's top (its spare height below it, for the bar): where the screen has that much more room than it. */
+/**
+ * Where a tall video in Swipe ends (its foot), the bar in the room below it: where the screen has that much more room than it.
+ * The two together sit in the middle of the screen's height, so a tall phone's spare height is shared above and below them
+ * (a phone as tall as the video and its bar: at the top, as before).
+ */
 fun flushTop(w: Float, h: Float, ratio: Float, room: Float): Float? {
     if (w <= 0f || h <= w || ratio !in .3f..0.95f) return null
     val tall = w / ratio
-    return tall.takeIf { h - tall >= room }
+    if (h - tall < room) return null
+    return tall + (h - tall - room) / 2
 }
 
-/** The two bottom corners of a video flush with the top, rounded off: black over its own corners, so whatever draws the video. */
+/** How far below the screen's top that video begins, from where it ends ([flushTop]): the spare height left under its bar. */
+fun feedLift(h: Float, foot: Float, room: Float): Float = (h - foot - room).coerceAtLeast(0f)
+
+/** The box such a video is drawn in, below its lift down to its foot; null where it doesn't sit so. */
+fun feedArea(w: Int, h: Int, ratio: Float, room: Float, d: androidx.compose.ui.unit.Density): Modifier? {
+    val foot = flushTop(w.toFloat(), h.toFloat(), ratio, room) ?: return null
+    return with(d) { Modifier.fillMaxWidth().height(foot.toDp()).padding(top = feedLift(h.toFloat(), foot, room).toDp()) }
+}
+
+/** The room below such a video for the line of time and the bar, the phone's own bar beneath them. */
+@Composable
+fun feedRoom(): Float { val d = LocalDensity.current; return with(d) { FEED_FOOT.toPx() + WindowInsets.safeDrawing.getBottom(this) } }
+
+/** The corners of that video rounded off (the top ones too where it is lower than the top): black over its own corners, so whatever draws the video. */
 @Composable
 fun RoundedFoot(bottom: Dp, modifier: Modifier = Modifier) {
-    val r = 18.dp
-    Canvas(modifier.fillMaxWidth().height(r).offset(y = bottom - r)) {
-        val k = size.height; val w = size.width
-        drawPath(Path().apply { moveTo(0f, 0f); lineTo(0f, k); lineTo(k, k); arcTo(Rect(0f, -k, 2 * k, k), 90f, 90f, false); close() }, Color.Black)
-        drawPath(Path().apply { moveTo(w, 0f); lineTo(w, k); lineTo(w - k, k); arcTo(Rect(w - 2 * k, -k, w, k), 90f, -90f, false); close() }, Color.Black)
+    val r = 18.dp; val room = feedRoom()
+    Canvas(modifier.fillMaxSize()) {
+        val k = r.toPx(); val w = size.width; val b = bottom.toPx(); val t = feedLift(size.height, b, room)
+        drawPath(Path().apply { moveTo(0f, b - k); lineTo(0f, b); lineTo(k, b); arcTo(Rect(0f, b - 2 * k, 2 * k, b), 90f, 90f, false); close() }, Color.Black)
+        drawPath(Path().apply { moveTo(w, b - k); lineTo(w, b); lineTo(w - k, b); arcTo(Rect(w - 2 * k, b - 2 * k, w, b), 90f, -90f, false); close() }, Color.Black)
+        if (t >= k) {
+            drawPath(Path().apply { moveTo(0f, t + k); lineTo(0f, t); lineTo(k, t); arcTo(Rect(0f, t, 2 * k, t + 2 * k), 270f, -90f, false); close() }, Color.Black)
+            drawPath(Path().apply { moveTo(w, t + k); lineTo(w, t); lineTo(w - k, t); arcTo(Rect(w - 2 * k, t, w, t + 2 * k), 270f, 90f, false); close() }, Color.Black)
+        }
     }
 }
 
@@ -134,8 +156,8 @@ fun EpisodeSheetView(
             if (tags.isNotEmpty()) FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 for (t in tags) Txt(t, type.small.copy(color = Ink.ivory), Modifier.background(Ink.raised, RoundedCornerShape(50)).padding(horizontal = 10.dp, vertical = 4.dp), 1)
             }
-            // Its whole story: the tab scrolls.
-            details?.plot?.takeIf { it.isNotBlank() }?.let { Txt(remember(it) { story(it) }, type.body.copy(color = Ink.ivory.copy(alpha = .85f)), maxLines = Int.MAX_VALUE) }
+            // Its whole story: the tab scrolls; its words can be chosen and copied.
+            details?.plot?.takeIf { it.isNotBlank() }?.let { Copyable { Txt(remember(it) { story(it) }, type.body.copy(color = Ink.ivory.copy(alpha = .85f)), maxLines = Int.MAX_VALUE) } }
         } else {
             // Thirty at a time, numbered by their place in the title (a source's own numbers can be off), the one playing's first.
             val pages = remember(episodes) { pagesOf(episodes.indices.toList(), 30) }

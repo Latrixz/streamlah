@@ -18,7 +18,7 @@ class MusicStore(private val store: Store) {
     private fun plugins(): List<MusicSource> = store.saved.musicPlugins.map { p -> made[p.id]?.takeIf { it.first == p }?.second ?: ScriptSource(runner, p).also { made[p.id] = p to it } } +
         // Extensions of music (CloudStream's kind Music) where the person keeps them in Music, as they are unless moved.
         store.sources.filter { it.music && Media.Music in store.prefs.mediaOf(it) }.map { s -> clouds[s.id]?.takeIf { it.source == s } ?: CloudMusic(store, s).also { clouds[s.id] = it } }
-    val sources = MusicSources(store.platform, { store.saved.servers }, { deviceCountry() }, ::plugins)
+    val sources = MusicSources(store.platform, { store.saved.servers }, { deviceCountry() }, ::plugins).also { it.unlisted(YouTubeSound(store)) }
     /** The source Music's home shows, by id; [LIBRARY] for the person's own music. */
     var shown by mutableStateOf(Audius.ID)
     /** Each source's rows, once loaded. */
@@ -181,10 +181,30 @@ class MusicStore(private val store: Store) {
         store.changeMusic { m -> m.copy(lists = listOf(OwnPlaylist(id, name.trim().ifEmpty { tr("My playlist") }, songs, store.platform.now())) + m.lists) }
         return id
     }
+    /** A YouTube video's sound kept from the Browser: in a playlist of its own, YouTube (made the first time, again if it was deleted), as other playlists synced. */
+    fun keptFromYouTube(s: Song) {
+        if (saved.lists.none { it.id == YOUTUBE_LIST }) store.changeMusic { m -> m.copy(lists = listOf(OwnPlaylist(YOUTUBE_LIST, "YouTube", emptyList(), store.platform.now())) + m.lists) }
+        addTo(YOUTUBE_LIST, listOf(s))
+    }
+    /** The YouTube playlist's songs named as their videos' names say them, song and artist (kept before they were). */
+    fun nameYouTube() {
+        val l = saved.lists.firstOrNull { it.id == YOUTUBE_LIST } ?: return
+        val named = l.songs.map { s -> YouTubeSound.named(s.title, s.artist).let { (t, a) -> if (t == s.title && a == s.artist) s else s.copy(title = t, artist = a) } }
+        if (named != l.songs) store.changeMusic { m -> m.copy(lists = m.lists.map { if (it.id == YOUTUBE_LIST) it.copy(songs = named) else it }) }
+    }
     fun addTo(id: String, songs: List<Song>) = store.changeMusic { m -> m.copy(lists = m.lists.map { l -> if (l.id == id) l.copy(songs = l.songs + songs.filter { s -> l.songs.none { it.key == s.key } }, at = store.platform.now()) else l }) }
     fun removeFrom(id: String, at: Int) = store.changeMusic { m -> m.copy(lists = m.lists.map { l -> if (l.id == id) l.copy(songs = l.songs.filterIndexed { i, _ -> i != at }, at = store.platform.now()) else l }) }
     fun moveIn(id: String, from: Int, to: Int) = store.changeMusic { m -> m.copy(lists = m.lists.map { l -> if (l.id == id && from in l.songs.indices && to in l.songs.indices) l.copy(songs = l.songs.toMutableList().apply { add(to, removeAt(from)) }, at = store.platform.now()) else l }) }
     fun rename(id: String, name: String) = store.changeMusic { m -> m.copy(lists = m.lists.map { if (it.id == id) it.copy(name = name.trim().ifEmpty { it.name }, at = store.platform.now()) else it }) }
     fun deleteList(id: String) = store.changeMusic { m -> m.copy(lists = m.lists.filter { it.id != id }) }
     fun clearRecent() = store.changeMusic { it.copy(recent = emptyList()) }
+    /** Songs taken out of Played lately: one the person chose, or sounds whose only copy (a download) was deleted. */
+    fun forgetRecent(keys: Set<String>) { if (saved.recent.any { it.key in keys }) store.changeMusic { m -> m.copy(recent = m.recent.filter { it.key !in keys }) } }
+    /** On the wide screen, what the side bar opened beside it: one of the person's lists (a playlist's id, [LIKED], [RECENT], [DOWNLOADED]), or null for [shown]. */
+    var pane by mutableStateOf<String?>(null)
+    /** On a phone, which of the person's shelves Your music shows: 0 playlists, 1 downloaded, 2 artists, 3 albums and playlists saved. */
+    var shelf by mutableStateOf(0)
 }
+
+/** The playlist of the sounds kept from YouTube in the Browser ([MusicStore.keptFromYouTube]). */
+const val YOUTUBE_LIST = "plyoutube"

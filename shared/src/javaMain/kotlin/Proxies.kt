@@ -57,6 +57,23 @@ object Proxies : ProxySelector() {
         }
         return listOf(Proxy(Proxy.Type.HTTP, InetSocketAddress.createUnresolved(p.host, p.port)))
     }
+    /**
+     * Where an extension sends the app's requests (ByeDPI's proxy on this device, against blocking), as a web view's proxy rule
+     * ("socks://127.0.0.1:1080"): web pages go its way too. Null where none does, or where the person set a proxy of their own.
+     */
+    fun extensionRule(): String? {
+        if (Proxying.now != null) return null
+        val o = other()?.takeIf { it !== before } ?: return null
+        asking.set(true)
+        return try {
+            o.select(URI("https://example.com/")).orEmpty().firstNotNullOfOrNull { p ->
+                val a = p.address() as? InetSocketAddress ?: return@firstNotNullOfOrNull null
+                val host = a.hostString.orEmpty()
+                if (host != "127.0.0.1" && host != "localhost" && host != "::1") null
+                else when (p.type()) { Proxy.Type.SOCKS -> "socks://$host:${a.port}"; Proxy.Type.HTTP -> "http://$host:${a.port}"; else -> null }
+            }
+        } catch (_: Throwable) { null } finally { asking.remove() }
+    }
     override fun connectFailed(uri: URI?, sa: SocketAddress?, ioe: IOException?) {
         if (Proxying.now != null) return
         val o = other() ?: return

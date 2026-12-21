@@ -111,11 +111,12 @@ val LocalChoosing = compositionLocalOf { Choosing() }
 
 /**
  * A video that ended far shorter than it should be: a server's placeholder or a cut file, not the episode or film. Under 40% of
- * its length where the source says one ([minutes]); else an episode ([episode]) under 3 minutes, but for a short drama's
- * ([shortForm]: a minute or two each, as they are made). Such an end is a stream that didn't play, not one watched: it neither
- * counts as seen nor goes on to the next episode.
+ * its length where the source says one ([minutes]); else an episode ([episode]) under 3 minutes. Never a short drama's
+ * ([shortForm]: a minute or two each, as they are made, one far shorter than the next, whatever length its source gives): taken
+ * for a stream that didn't play, an episode left playing in the floating window began again from its start (as the owner found).
+ * Such an end is a stream that didn't play, not one watched: it neither counts as seen nor goes on to the next episode.
  */
-fun cutShort(durationMs: Long, minutes: Int?, episode: Boolean, shortForm: Boolean = false): Boolean = durationMs > 0 && when {
+fun cutShort(durationMs: Long, minutes: Int?, episode: Boolean, shortForm: Boolean = false): Boolean = durationMs > 0 && !shortForm && when {
     minutes != null && minutes > 0 -> durationMs < minutes * 60_000L * 2 / 5
-    else -> episode && !shortForm && durationMs < 180_000
+    else -> episode && durationMs < 180_000
 }

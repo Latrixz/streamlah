@@ -40,6 +40,37 @@ internal object MangaParts {
         )
     }
 
+    /** Mihon's list in JSON (NetworkExtensionStore, as Keiyoushi's index.json): its name, its signing key, its extensions in it or elsewhere. */
+    fun isStore(o: JsonObject) = o["signingKey"] is JsonPrimitive && (o["extensionList"] is JsonObject || o["extensionListUrl"] is JsonPrimitive)
+
+    /**
+     * [store] read as the manga host reads its index.pb ([repo]): its numbers may be written as words ("106001"), its warnings
+     * by name ("CONTENT_WARNING_NSFW"). An extension's languages are its sources'; one alone is its own, else "all".
+     */
+    fun store(url: String, store: JsonObject, list: JsonObject): Repo {
+        val all = (list["extensions"] as? JsonArray).orEmpty().mapNotNull { it as? JsonObject }
+        return repo(url, buildJsonObject {
+            put("name", store.s("name") ?: url); store.s("iconUrl")?.let { put("icon", it) }
+            ((store["contact"] as? JsonObject)?.s("website"))?.let { put("website", it) }
+            if (all.any { it.s("packageName").orEmpty().startsWith(ANIYOMI) }) put("anime", true)
+            putJsonArray("extensions") {
+                for (e in all) addJsonObject {
+                    val res = e["resources"] as? JsonObject
+                    val sources = (e["sources"] as? JsonArray).orEmpty().mapNotNull { it as? JsonObject }
+                    val langs = sources.mapNotNull { it.s("language") }.toSet()
+                    val warning = (e["contentWarning"] as? JsonPrimitive)?.contentOrNull.orEmpty()
+                    if ((e["isNovel"] as? JsonPrimitive)?.booleanOrNull == true) put("novel", true)
+                    put("name", e.s("name")); put("package", e.s("packageName")); put("apk", res?.s("apkUrl")); put("jar", res?.s("jarUrl")); put("icon", res?.s("iconUrl"))
+                    put("lib", e.s("extensionLib")); put("version", e.s("versionCode")?.toLongOrNull() ?: 0); put("versionName", e.s("versionName"))
+                    // 3 is for adults; 2, mixed, is most general sites (MangaDex).
+                    put("nsfw", warning == "CONTENT_WARNING_NSFW" || warning == "NSFW" || (warning.toIntOrNull() ?: 0) >= 3)
+                    put("lang", if (langs.size == 1) langs.first() else "all")
+                    putJsonArray("sites") { sources.mapNotNull { it.s("homeUrl") }.distinct().forEach { add(it) } }
+                }
+            }
+        })
+    }
+
     /** The sources of a loaded extension: those in the languages read here, else all of them; names told apart by language. */
     fun sources(o: JsonObject, key: String, icon: String?, reads: Set<String>): List<Source> {
         val all = (o["sources"] as? JsonArray).orEmpty().mapNotNull { it as? JsonObject }

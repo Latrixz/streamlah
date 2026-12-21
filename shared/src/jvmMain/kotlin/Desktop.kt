@@ -103,10 +103,12 @@ class DesktopPlatform(private val dir: File, private val engineJars: File, priva
     override suspend fun nuvio(polyfill: String, code: String, id: String, settings: String, tmdbKey: String, call: String, timeoutMs: Long) = scripts.nuvio(polyfill, code, id, settings, tmdbKey, call, timeoutMs)
     override fun bars(light: Boolean, hidden: Boolean) {}
     private val web = WebHelper(scope, dir)
+    override fun letInspect(on: Boolean) { web.inspectable = on }
     private val browsing = Browsing(web, scope, ::now) { method, params -> runCatching { Json.parseToJsonElement(engine(buildJsonObject { put("id", 1); put("method", method); put("params", params) }.toString())).jsonObject }.getOrNull() }
     override val checks: List<Check> get() = browsing.waiting
     override suspend fun openCheck(check: Check) = browsing.show(check)
     override suspend fun visit(url: String, agent: String?) = browsing.visit(url, agent)
+    override suspend fun forgetSite(url: String) { siteOf(url)?.let { web.forget(it) } }
     override val runsAidoku get() = true
     override fun aidokuWorld(keep: (Map<String, String>) -> Unit) = javaAidokuWorld(scripts.world(), keep, scripts.clearance)
     override suspend fun runPage(o: kotlinx.serialization.json.JsonObject) = browsing.run(o)
@@ -131,7 +133,13 @@ class DesktopPlatform(private val dir: File, private val engineJars: File, priva
     override suspend fun pageGrounds(path: String, words: List<PageWords>) = groundsSkia(path, words) { raw -> pagePixels(raw) ?: ApplePictures.read(raw, null, null) }
     override suspend fun send(url: String, headers: Map<String, String>, body: String?, method: String?) = withContext(Dispatchers.IO) {
         val r = Request.Builder().url(url).apply { headers.forEach { (k, v) -> header(k, v) }; val b = body?.let { okhttp3.RequestBody.create(null, it.encodeToByteArray()) }; if (method != null) method(method, b) else if (b != null) post(b) }.build()
-        http.newCall(r).execute().use { Answer(it.code, it.body.bytes(), it.header("Retry-After"), it.request.url.toString()) }
+        http.newCall(r).execute().use { Answer(it.code, it.body.bytes(), it.header("Retry-After"), it.request.url.toString(), it.header("Content-Type")) }
+    }
+    override suspend fun leadsTo(url: String, headers: Map<String, String>, body: String?, method: String?) = withContext(Dispatchers.IO) {
+        val r = Request.Builder().url(url).apply { headers.forEach { (k, v) -> header(k, v) }; val b = body?.let { okhttp3.RequestBody.create(null, it.encodeToByteArray()) }; if (method != null) method(method, b) else if (b != null) post(b) }.build()
+        http.newBuilder().followRedirects(false).followSslRedirects(false).callTimeout(15, java.util.concurrent.TimeUnit.SECONDS).build().newCall(r).execute().use { a ->
+            a.header("Location")?.takeIf { a.isRedirect }?.let { a.request.url.resolve(it)?.toString() }
+        }
     }
     override val readsOnline get() = true
     override suspend fun pageJpeg(path: String, top: Int, bottom: Int, most: Int) = pageJpegSkia(path, top, bottom, most)
@@ -260,6 +268,7 @@ class DesktopPlatform(private val dir: File, private val engineJars: File, priva
     override suspend fun deleteTree(dir: String) { withContext(Dispatchers.IO) { java.io.File(dir).deleteRecursively() } }
     override suspend fun joinSaved(path: String, name: String) = withContext(Dispatchers.IO) { joinKept(java.io.File(path).parentFile, name)?.path }
     override suspend fun filesIn(dir: String) = withContext(Dispatchers.IO) { java.io.File(dir).listFiles().orEmpty().filter { it.isFile }.map { it.path } }
+    override suspend fun moveFile(from: String, to: String) = withContext(Dispatchers.IO) { runCatching { java.nio.file.Files.move(File(from).toPath(), File(to).toPath()); true }.getOrDefault(false) }
     override suspend fun deleteIfEmpty(dir: String) { withContext(Dispatchers.IO) { java.io.File(dir).let { if (it.isDirectory && it.list().isNullOrEmpty()) it.delete() } } }
     override suspend fun treeBytes(dir: String) = withContext(Dispatchers.IO) { java.io.File(dir).listFiles()?.sumOf { it.length() } ?: 0L }
     override fun fileThere(path: String) = java.io.File(path).let { it.isFile && it.length() > 0 }
@@ -328,7 +337,7 @@ class DesktopPlatform(private val dir: File, private val engineJars: File, priva
     override fun dataPath(name: String): String = File(dir, name).path
     override suspend fun read(name: String) = withContext(Dispatchers.IO) { File(dir, name).takeIf { it.exists() }?.readText() }
     override suspend fun write(name: String, text: String) = withContext(Dispatchers.IO) { synchronized(writing) {
-        dir.mkdirs(); val t = File(dir, "$name.tmp"); t.writeText(text)
+        dir.mkdirs(); val t = File(dir, "$name.tmp"); t.parentFile?.mkdirs(); t.writeText(text)
         // Renaming can't replace a file on Windows, and something there may be looking at it for a moment.
         for (n in 1..6) try { java.nio.file.Files.move(t.toPath(), File(dir, name).toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING, java.nio.file.StandardCopyOption.ATOMIC_MOVE); break } catch (e: IOException) { if (n == 6) System.err.println("Not saved: $name: $e") else Thread.sleep(60L * n) }
     } }
@@ -407,7 +416,26 @@ class DesktopPlatform(private val dir: File, private val engineJars: File, priva
         val (mouse, was) = dragFrom ?: return
         w.setLocation(was.x + at.x - mouse.x, was.y + at.y - mouse.y)
     }
-    override fun playElsewhere(stream: Stream, subtitles: List<Subtitle>, title: String, atMs: Long, player: String?, onBack: (Long, Long) -> Unit) = false
+    /**
+     * In VLC, PotPlayer, mpv or IINA (OtherPlayers): the one chosen, else the first there is. A stream that needs more than a referer and
+     * an agent goes to VLC and PotPlayer through the engine's relay. Back as the player closes, with no word of where it stopped.
+     */
+    override fun playElsewhere(stream: Stream, subtitles: List<Subtitle>, title: String, atMs: Long, player: String?, onBack: (Long, Long) -> Unit): Boolean {
+        if (stream.drm) return false
+        val all = OtherPlayers.found()
+        val p = all.firstOrNull { it.id == player } ?: all.firstOrNull() ?: return false
+        scope.launch(Dispatchers.IO) {
+            val headers = if (stream.headers.isEmpty()) emptyMap() else requestHeaders(stream.headers, emptyMap(), AGENT)
+            val plain = headers.keys.all { it.equals("User-Agent", true) || it.equals("Referer", true) }
+            fun reach(url: String) = if (url.startsWith("file:")) localPath(url) else url
+            val url = if (!stream.url.startsWith("http") || plain || p.id == "mpv" || p.id == "iina") reach(stream.url) else relay(stream.url, headers, stream.url, true) ?: stream.url
+            val run = runCatching { ProcessBuilder(OtherPlayers.command(p, url, title, atMs, subtitles.distinctBy { it.url }.map { reach(it.url) }, headers))
+                .redirectErrorStream(true).redirectOutput(ProcessBuilder.Redirect.DISCARD).start() }.onFailure { System.err.println("${p.name} wasn't opened: $it") }.getOrNull()
+            run?.waitFor()
+            withContext(Dispatchers.Main) { onBack(0, 0) }
+        }
+        return true
+    }
     private val music by lazy { MpvAudio({ JvmMpv.make() }, "StreamLah/$APP_VERSION", desktopControls()) }
     override fun audio(): AudioOut? = music
     override val buffers = listOf(100, 200, 400, 800)
@@ -451,7 +479,7 @@ class DesktopPlatform(private val dir: File, private val engineJars: File, priva
     // As long as the check waits in all (REACH_MS), not OkHttp's 10 s between bytes: a resolver's answer comes after 6 to 14 s.
     private val asking by lazy { http.newBuilder().callTimeout(25, java.util.concurrent.TimeUnit.SECONDS).readTimeout(25, java.util.concurrent.TimeUnit.SECONDS).build() }
     override val hasMobile = false
-    override suspend fun players() = emptyList<Pair<String, String>>()
+    override suspend fun players() = withContext(Dispatchers.IO) { OtherPlayers.found().map { it.id to it.name } }
     override val hasTouch = false
     override suspend fun pictureBytes() = withContext(Dispatchers.IO) { coil3.SingletonImageLoader.get(coil3.PlatformContext.INSTANCE).diskCache?.size ?: 0L }
     override suspend fun clearPictures() { withContext(Dispatchers.IO) { coil3.SingletonImageLoader.get(coil3.PlatformContext.INSTANCE).let { it.diskCache?.clear(); it.memoryCache?.clear() } } }
@@ -687,15 +715,16 @@ mv "$home" "$home.old" && /usr/bin/ditto "${app.path}" "$home" && rm -rf "$home.
         awake = when {
             onMac -> runCatching { ProcessBuilder("caffeinate", "-d", "-i", "-w", pid).redirectErrorStream(true).redirectOutput(ProcessBuilder.Redirect.DISCARD).start() }.getOrNull()
             onLinux -> runCatching { ProcessBuilder("systemd-inhibit", "--what=idle", "--who=Streamlah", "--why=Reading", "tail", "--pid=$pid", "-f", "/dev/null").redirectErrorStream(true).redirectOutput(ProcessBuilder.Redirect.DISCARD).start() }.getOrNull()
-            else -> Thread({
-                // ES_CONTINUOUS | ES_DISPLAY_REQUIRED | ES_SYSTEM_REQUIRED, held by this thread until it is let go.
-                val k = runCatching { com.sun.jna.NativeLibrary.getInstance("kernel32").getFunction("SetThreadExecutionState") }.getOrNull() ?: return@Thread
-                k.invokeInt(arrayOf(0x80000003.toInt()))
-                try { Thread.sleep(Long.MAX_VALUE) } catch (_: InterruptedException) {}
-                k.invokeInt(arrayOf(0x80000000.toInt()))
-            }, "awake").apply { isDaemon = true; start() }
+            else -> windowsAwake()
         }
     }
+    /** Windows keeps the screen on while this thread lives: ES_CONTINUOUS | ES_DISPLAY_REQUIRED | ES_SYSTEM_REQUIRED, let go when it is interrupted. */
+    private fun windowsAwake() = Thread({
+        val k = runCatching { com.sun.jna.NativeLibrary.getInstance("kernel32").getFunction("SetThreadExecutionState") }.getOrNull() ?: return@Thread
+        k.invokeInt(arrayOf(0x80000003.toInt()))
+        try { Thread.sleep(Long.MAX_VALUE) } catch (_: InterruptedException) {}
+        k.invokeInt(arrayOf(0x80000000.toInt()))
+    }, "awake").apply { isDaemon = true; start() }
     override var full by mutableStateOf(false)
     override fun toggleFull() { full = !full }
     override var keyed by mutableStateOf(false)
@@ -717,6 +746,7 @@ mv "$home" "$home.old" && /usr/bin/ditto "${app.path}" "$home" && rm -rf "$home.
     override fun pointer(hidden: Boolean): Modifier = if (hidden) Modifier.pointerHoverIcon(noArrow) else Modifier
     override fun nudgeBrightness(by: Float) = 1f
     @Composable override fun rememberPlayer(bufferMb: Int, software: Boolean): Player { val behind = LocalStore.current.prefs.keepBehind; return remember { mpvVideo(http, File(dir, "subtitles"), bufferMb, software, { loudness }, ::relay).also { it.behindSecs = behind; shown = it } } }
+    @Composable override fun rememberQuietPlayer(bufferMb: Int, software: Boolean): Player { val behind = LocalStore.current.prefs.keepBehind; return remember { mpvVideo(http, File(dir, "subtitles"), bufferMb, software, { loudness }, ::relay).also { it.behindSecs = behind } } }
     @Composable override fun rememberPreview(): Player? = remember { mpvVideo(http, File(dir, "subtitles"), 16, false, { loudness }, ::relay, previews = false).also { it.quiet = true; it.mute(true) } }
     @Composable override fun Video(player: Player, modifier: Modifier, zoom: Zoom) {
         val p = player as MpvVideo
@@ -726,12 +756,14 @@ mv "$home" "$home.old" && /usr/bin/ditto "${app.path}" "$home" && rm -rf "$home.
         // Started and stopped away from the window: listing processes (a Linux holder's own children) sat in the system for good once
         // on a Mac whose list of processes stopped answering (ps did too), and the window froze with the sound going on. A Mac's
         // caffeinate has none of its own, so they aren't looked for there.
+        // Windows has no such process: a thread tells it (issue 31: the screen went dark during a film there).
         DisposableEffect(playing) {
-            val awake = if (playing) java.util.concurrent.CompletableFuture.supplyAsync { stayAwake() } else null
-            onDispose { awake?.thenAcceptAsync { p -> if (p != null && !System.getProperty("os.name").startsWith("Mac")) p.descendants().forEach { it.destroy() }; p?.destroy() } }
+            val windows = if (playing && System.getProperty("os.name").startsWith("Windows")) windowsAwake() else null
+            val awake = if (playing && windows == null) java.util.concurrent.CompletableFuture.supplyAsync { stayAwake() } else null
+            onDispose { windows?.interrupt(); awake?.thenAcceptAsync { p -> if (p != null && !System.getProperty("os.name").startsWith("Mac")) p.descendants().forEach { it.destroy() }; p?.destroy() } }
         }
     }
-    /** The screen stays on while a video plays. */
+    /** The screen stays on while a video plays (Mac and Linux; Windows by [windowsAwake]). */
     private fun stayAwake(): Process? {
         val pid = ProcessHandle.current().pid().toString()
         if (System.getProperty("os.name").startsWith("Mac")) return runCatching { ProcessBuilder("/usr/bin/caffeinate", "-d", "-w", pid).start() }.getOrNull()
@@ -753,7 +785,9 @@ suspend fun selfCheck(platform: DesktopPlatform, video: String, dir: File, pictu
     p.size(1280, 720); p.look(Prefs(volume = 0))
     p.open(Stream("check", video, 0, if (".m3u8" in video) "M3U8" else "VIDEO", emptyMap(), false), emptyList(), 0, false, 720)
     while (System.currentTimeMillis() - from < 25_000) { delay(5); if (p.frame !== last) { last = p.frame; frames++; if (first == 0L) first = System.currentTimeMillis() - from }; if (first > 0 && System.currentTimeMillis() - from > first + 5000) break }
-    val out = "engine: $engine\nplayer: ${if (LibMpv.it == null) "its library isn't there" else "showing ${p.showing}, first picture after $first ms, $frames pictures, at ${p.positionMs} of ${p.durationMs}, failure ${p.failure}"}"
+    // Its sound as decoded: a codec this library can't decode (Windows' had no TrueHD) gives no channels, the picture playing on without it.
+    val heard = runCatching { p.facts() }.getOrNull()?.let { f -> f.audioCodec?.let { c -> if (f.channels > 0) "$c, ${f.channels} channels at ${f.sampleRate} Hz" else "$c, not decoded" } ?: "none" } ?: "unknown"
+    val out = "engine: $engine\nplayer: ${if (LibMpv.it == null) "its library isn't there" else "showing ${p.showing}, first picture after $first ms, $frames pictures, at ${p.positionMs} of ${p.durationMs}, failure ${p.failure}\nsound: $heard"}"
     // Anime upscaling, where it is drawn here: the same video through Anime4K's Fast, on the graphics chip.
     keep("plain", p.frame)
     val up = if (!platform.upscales || first == 0L) "not here" else {

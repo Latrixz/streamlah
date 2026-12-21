@@ -80,6 +80,8 @@ kotlin {
             // Manga pages that move (AVIF sequences, GIFs, animated WebP), played as they move: Coil's own (Apache-2.0).
             implementation("io.coil-kt.coil3:coil-gif:3.6.3")
             implementation("androidx.activity:activity-compose:1.13.0")
+            // A phone's own fingerprint or face prompt, and keys it alone gives back (Biometric.kt): Apache-2.0, as the app's.
+            implementation("androidx.biometric:biometric:1.1.0")
             // The update's baseline profile put in this Android's own form, for the installer (UpdateResult.kt): Apache-2.0, as the app's.
             implementation("androidx.profileinstaller:profileinstaller:1.4.1")
             // The proxy set in the app, for its browser too (Apache-2.0).

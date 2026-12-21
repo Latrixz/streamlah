@@ -21,6 +21,14 @@ enum class Fit(val word: String, val shape: Float? = null) {
 }
 
 /**
+ * How a video of [video]'s shape lies on a screen of [screen]'s (both wide over high): a tall video on a wide screen, or a wide one
+ * on a tall screen, fits whole, as Fill the screen would cut most of it away and a shape (16:9, 4:3, 21:9) would stretch it (issue 31:
+ * a short drama's subtitles were cut off on a computer). Stretch, chosen, still stretches.
+ */
+fun fitHere(fit: Fit, video: Float, screen: Float): Fit =
+    if ((fit == Fit.Zoom || fit.shape != null) && video > 0f && screen > 0f && (video < 1f) != (screen < 1f)) Fit.Fit else fit
+
+/**
  * The picture made larger by hand (two fingers, the wheel with Ctrl, or the player's Zoom): [scale] times, about the screen's middle,
  * then moved by [x] of the screen's width and [y] of its height. Never so far that an edge of the screen shows past the picture's.
  */
@@ -60,8 +68,60 @@ fun pinches(a0: androidx.compose.ui.geometry.Offset, a: androidx.compose.ui.geom
 /** [Prefs.livePlayer]: Live TV plays here, whatever other videos do. */
 const val LIVE_HERE = "here"
 
+/** What posters wear; more of it goes here, as [Prefs] has as many fields as a JVM method takes. */
+@Serializable @Immutable data class PosterLook(
+    /** HD, 4K, DUB and the like on posters (Prefs' own "tags" until there was no room: [PrefsSerializer] brings it here). */
+    val tags: Boolean = true,
+    /** The source's score (★ 8.0) at a poster's top right, where it tells one. */
+    val scores: Boolean = true,
+)
+
+/** Orders the person chose: Completed's, and a title's episodes and chapters by category. Prefs has no room for more fields of its own. */
+@Serializable @Immutable data class Orders(
+    /** How Completed is in order: newest finished first, oldest, by name, by score ([DoneSort]); Prefs' own "doneSort" until there was no room. */
+    val done: DoneSort = DoneSort.Newest,
+    /** Categories whose titles list their episodes or chapters newest first; the others, oldest first. */
+    val newestFirst: Set<Media> = emptySet(),
+)
+
+/**
+ * [o] with an older app's "doneSort" (from a version before [Orders]: its settings, a profile's own kept here, sync's entries) put into "orders",
+ * over [mine]'s orders where [o] brings none of its own.
+ */
+fun doneSortMoved(o: JsonObject, mine: JsonObject): JsonObject {
+    val d = o["doneSort"] ?: return o
+    val rest = JsonObject(o - "doneSort")
+    if (d is kotlinx.serialization.json.JsonNull || "orders" in o) return rest
+    val orders = (mine["orders"] as? JsonObject).orEmpty()
+    return JsonObject(rest + ("orders" to JsonObject(orders + ("done" to d))))
+}
+
+/** How a phone is held for the player; Prefs' own "turn" until there was no room ([PrefsSerializer] brings it here). This device's. */
+@Serializable @Immutable data class Turning(
+    /** The phone lies down for a wide video and stands for a tall one. */
+    val withVideo: Boolean = true,
+    /** The way the player always opens, whatever the video (issue 32: one who watches standing); null: as the video is. */
+    val opens: Way? = null,
+)
+
+/**
+ * Prefs as written, with what was once a field of its own read into where it is now: "tags" into [PosterLook.tags], "turn" into [Turning.withVideo],
+ * "doneSort" into [Orders.done].
+ * An older app reading a newer one's takes its default for what moved.
+ */
+object PrefsSerializer : JsonTransformingSerializer<Prefs>(Prefs.generatedSerializer()) {
+    override fun transformDeserialize(element: JsonElement): JsonElement {
+        var o = element as? JsonObject ?: return element
+        o["tags"]?.let { tags -> val posters = o["posters"] as? JsonObject ?: JsonObject(emptyMap()); o = JsonObject(o - "tags" + ("posters" to JsonObject(mapOf("tags" to tags) + posters))) }
+        o["turn"]?.let { turn -> val turning = o["turning"] as? JsonObject ?: JsonObject(emptyMap()); o = JsonObject(o - "turn" + ("turning" to JsonObject(mapOf("withVideo" to turn) + turning))) }
+        o = doneSortMoved(o, o)
+        return o
+    }
+}
+
 /** What a person chose in the player, kept for every video. */
-@Serializable @Immutable
+@OptIn(kotlinx.serialization.ExperimentalSerializationApi::class) @kotlinx.serialization.KeepGeneratedSerializer
+@Serializable(with = PrefsSerializer::class) @Immutable
 data class Prefs(
     val showSubtitles: Boolean = true, val subtitleLang: String = "English",
     /** Second subtitles in this language ([languagesOf]'s name), drawn under the first: two people reading each their own. Null for none. */
@@ -185,7 +245,7 @@ data class Prefs(
     val listenSpeed: Float = 1f,
     val leftSwipe: Swipe = Swipe.Brightness, val rightSwipe: Swipe = Swipe.Volume, val doubleTap: Boolean = true,
     /** A double tap in the middle third plays and pauses (issue 18); the left and right thirds still move back and ahead. */
-    val tapMiddle: Boolean = true, val swipeSeek: Boolean = true, val turn: Boolean = true, val holdFast: Boolean = true,
+    val tapMiddle: Boolean = true, val swipeSeek: Boolean = true, val turning: Turning = Turning(), val holdFast: Boolean = true,
     /** On a computer, a click shows and hides the controls, as a tap does on a phone; off, moving the mouse brings them up. */
     val clickControls: Boolean = false,
     /** Leaving the app in the middle of a video leaves it in a small window. */
@@ -205,6 +265,8 @@ data class Prefs(
     val dockHides: Boolean = true,
     /** Tabs left out of the navigation bar: only those [Tab.optional] where it is. */
     val hiddenTabs: Set<Tab> = emptySet(),
+    /** The Browser's: its tab, search engine, suggestions, pins and pages opened lately (one field: Prefs has as many as a JVM method takes). */
+    val browser: BrowserPrefs = BrowserPrefs(),
     /** The category Home, Explore and Search are about ([Media]), and those put away. */
     val media: Media = Media.Films, val hiddenMedia: Set<Media> = emptySet(),
     /** Home split into categories; off, one Home of every source, Music a tab of its own and Explore's kinds its own tabs, as before there were categories. */
@@ -235,8 +297,10 @@ data class Prefs(
     val liveGuides: List<String> = emptyList(),
     /** A channel's guide chosen by hand: by its title key, the guide's channel id ("" for none). */
     val liveGuideOf: Map<String, String> = emptyMap(),
-    /** HD, 4K, DUB and the like on posters. */
-    val tags: Boolean = true,
+    /** What posters wear ([PosterLook]): HD, 4K, DUB and the like, their scores. */
+    val posters: PosterLook = PosterLook(),
+    /** Completed's order, and episodes' and chapters' on a title's page by category ([Orders]). */
+    val orders: Orders = Orders(),
     /** Leaving the player, a note when what was watched waits in another category's Keep watching ([Store.elsewhere]). */
     val sayElsewhere: Boolean = true,
     /** How big posters are, in hundredths of what suits the device. This device's, as its screen is: not synced. */
@@ -289,8 +353,6 @@ data class Prefs(
     val homeMix: Map<String, List<String>> = emptyMap(), val rowsOff: Map<String, Set<String>> = emptyMap(),
     /** The ready-made collections that fill themselves were offered (made, or put away): not again. */
     val fillOffered: Boolean = false,
-    /** How Completed is in order: newest finished first, oldest, by name, by score ([DoneSort]). */
-    val doneSort: DoneSort = DoneSort.Newest,
     /** The library's order, and what it shows only (unread, downloaded, started) where a shelf holds what is read: the person's. */
     val librarySort: LibrarySort = LibrarySort.Saved, val libraryOnly: Set<LibraryOnly> = emptySet(),
     /** The library's manga and novels asked for new chapters every so many hours while the app is open (0: only by hand), those their source says are finished left out ([Store.updateLibrary]). This device's. */
@@ -367,6 +429,10 @@ data class Prefs(
     val catalogs: Map<String, RowsLayout> = emptyMap(),
 ) {
     val boxSolid get() = if (box >= 0) box else if (ground) 70 else 0
+    /** The phone turned with the video ([Turning.withVideo]). */
+    val turn: Boolean get() = turning.withVideo
+    /** HD, 4K, DUB and the like on posters ([PosterLook.tags]). */
+    val tags get() = posters.tags
     /** The app a title plays in: null here, "ask", or another's package. Live TV's own choice where there is one. */
     fun playerFor(live: Boolean): String? = if (!live || livePlayer.isEmpty()) player else livePlayer.takeIf { it != LIVE_HERE }
     /** Subtitles as they first look. */
@@ -455,7 +521,8 @@ fun readingFor(tags: List<String>, lang: String?): Reading {
 }
 enum class Graphics(val word: String) { Auto("What suits this device"), Light("Lighter"), Full("Full"); val label get() = tr(word) }
 /** Classic: solid. The others are frosted glass: icons only; icons only and small while scrolling down; icons with their names. */
-enum class Dock(val word: String) { Classic("Classic"), Compact("Compact"), Adaptive("Adaptive"), Expanded("Always expanded"); val label get() = tr(word) }
+/** A phone's tabs ([Prefs.dock]). [Islands]: on Home, the source, the tabs folded into one button and the profile, side by side at the bottom (Islands.kt); elsewhere as [Compact]. */
+enum class Dock(val word: String) { Classic("Classic"), Compact("Compact"), Adaptive("Adaptive"), Expanded("Always expanded"), Islands("Islands"); val label get() = tr(word) }
 /** Keep watching's cards as chosen, else posters on a phone or tablet and the episode's picture on a television or computer. */
 fun Prefs.cards(platform: Platform) = watchCards ?: if (platform.mobile) WatchCards.Posters else WatchCards.Wide
 enum class WatchCards(val word: String) { Wide("Episode pictures"), Backdrops("Title pictures"), Posters("Posters"); val label get() = tr(word) }
@@ -625,6 +692,18 @@ fun named(labels: List<String?>, what: String): List<String> {
     // A source's own count ("English 2") says nothing once there is one English.
     val clean = labels.map { l -> l?.trim()?.takeIf { it.isNotEmpty() && !vague.containsMatchIn(it) }?.let { Regex("^(\\p{L}[\\p{L} ]*?)\\s+\\d{1,2}$").find(it)?.groupValues?.get(1) ?: it } ?: what }
     return clean.mapIndexed { i, l -> if (clean.count { it == l } > 1) "$l ${clean.take(i + 1).count { it == l }}" else l }
+}
+
+/**
+ * A sound track's name: its title, and its language before it where the title names none (issue 31: a film's tracks on MoviesMod
+ * were all called by the site, Hindi and English alike). A title that is only a website's address gives way to the language.
+ */
+fun soundName(title: String?, language: String?): String? {
+    val t = title?.trim()?.takeIf { it.isNotEmpty() }; val l = language?.trim()?.takeIf { it.isNotEmpty() }
+    if (t == null || l == null) return t ?: l
+    val words = t.lowercase()
+    if (l.lowercase() in words || languagesOf.any { (name, alias) -> name.lowercase() in words || alias.any { it.length > 3 && it in words } }) return t
+    return if (Regex("(?i)https?://|www\\.|[a-z0-9-]{2,}\\.[a-z]{2,}(?![a-z])").containsMatchIn(t)) l else "$l · $t"
 }
 
 private fun same(a: String?, b: String?) = a != null && b != null && a.trim().equals(b.trim(), true)
@@ -928,11 +1007,13 @@ private fun plain(name: String) = name.lowercase().filter { it.isLetterOrDigit()
  */
 fun surely(named: String, given: Int?, film: Boolean, found: List<Match>): Match? {
     // Sources write the year into the name, too: "The Remarried Empress (2026)".
-    val inName = Regex("\\s*[(\\[（]((?:19|20)\\d\\d)[)\\]）]\\s*$").find(named)
+    // Written loosely, too ("Ghosts (2021 )", "(2021–)", m4uhdfree's); where it and the given year differ (a site's own year is
+    // often another title's on its page, or when it listed it), the name's first.
+    val inName = Regex("\\s*[(\\[（]\\s*((?:19|20)\\d\\d)\\s*[–-]?\\s*[)\\]）]\\s*$").find(named)
     val name = (if (inName != null) named.removeRange(inName.range) else named).trim()
-    val year = given ?: inName?.groupValues?.get(1)?.toInt()
-    if (year == null || plain(name).isEmpty() || lookupName(name) != name.trim()) return null
-    return found.filter { it.film == film && plain(it.name) == plain(name) && it.year?.take(4)?.toIntOrNull() == year }.distinctBy { it.imdb }.singleOrNull()
+    val years = listOfNotNull(inName?.groupValues?.get(1)?.toInt(), given).distinct()
+    if (years.isEmpty() || plain(name).isEmpty() || lookupName(name) != name.trim()) return null
+    return years.firstNotNullOfOrNull { year -> found.filter { it.film == film && plain(it.name) == plain(name) && it.year?.take(4)?.toIntOrNull() == year }.distinctBy { it.imdb }.singleOrNull() }
 }
 
 /** A version or a country a site writes after a name in brackets ("(Uncut Ver.)", "(Uncut Version)", "(PH)" for a remake): not the show's name. */

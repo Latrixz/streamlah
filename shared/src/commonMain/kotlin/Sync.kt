@@ -3,6 +3,7 @@ package com.streamlah
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.*
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -168,7 +169,7 @@ private val json = Json { ignoreUnknownKeys = true; explicitNulls = false }
  */
 fun kitId(p: Profile) = if (p.ownExtensions) p.id else "s"
 fun Saved.kitId() = kitId(ordered(profiles).firstOrNull { it.id == profile } ?: Profile(MAIN))
-private val kitKinds = setOf("SLr", "SLe", "SLa", "SLn", "SLl", "SLv", "SLs", "SLx", "SLq", "SLw", "SLt", "SLo", "SLg", "SLu", "SLy", "SLp", "SLz", "SLd", "SLj", "SLC", "SLB", "SLP", "SLW", "SLV", "SLN", "SLS", "SLM", "SLO", "SLF", "SLY")
+private val kitKinds = setOf("SLr", "SLe", "SLa", "SLn", "SLl", "SLv", "SLs", "SLx", "SLq", "SLw", "SLt", "SLo", "SLg", "SLu", "SLy", "SLp", "SLz", "SLd", "SLj", "SLC", "SLB", "SLP", "SLW", "SLV", "SLN", "SLS", "SLM", "SLO", "SLF", "SLY", "SLTabs")
 fun repoKey(kit: String, url: String) = "SLr|$kit|" + md5(url.trimEnd('/'))
 fun extKey(kit: String, repo: String, name: String) = "SLe|$kit|" + md5(repo.trimEnd('/') + "|" + name)
 fun addonKey(kit: String, base: String) = "SLa|$kit|" + md5(base.trimEnd('/'))
@@ -212,7 +213,9 @@ fun kitEntries(kit: String, k: Kit): Map<String, String> {
     for (r in k.repos) out[repoKey(kit, r.url)] = plain("url" to JsonPrimitive(r.url))
     for (i in k.installed) { val r = k.repoOf(i) ?: continue; val sent = sourcesSent(i)
         out[extKey(kit, r, i.info.internalName)] = plain(*(listOf("repo" to JsonPrimitive(r), "name" to JsonPrimitive(i.info.internalName)) +
-            (sent?.let { listOf("version" to JsonPrimitive(i.info.version), "sources" to it, "settings" to JsonPrimitive(i.hasSettings)) } ?: emptyList())).toTypedArray()) }
+            (sent?.let { listOf("version" to JsonPrimitive(i.info.version), "sources" to it, "settings" to JsonPrimitive(i.hasSettings)) } ?: emptyList()) +
+            // Turned off by the person ([Installed.off]): said only then, so the entries of those on stay as they were.
+            (if (i.off) listOf("off" to JsonPrimitive(true)) else emptyList())).toTypedArray()) }
     for (a in k.addons) out[addonKey(kit, a.base)] = plain("base" to JsonPrimitive(a.base), "off" to JsonPrimitive(a.off))
     for (l in k.nuvio) out[nuvioKey(kit, l.url)] = plain("url" to JsonPrimitive(l.url), "turned" to JsonArray(l.turned.sorted().map(::JsonPrimitive)), "values" to JsonObject(l.values.entries.sortedBy { it.key }.associate { it.key to it.value }), "pinned" to JsonArray(l.pinned.map(::JsonPrimitive)))
     return out
@@ -253,22 +256,26 @@ fun secretNames(profiles: List<Profile>, servers: List<MediaServer>) = profiles.
 private val OWN = listOf("showSubtitles", "subtitleLang", "subtitleToo", "timeBySpeech", "audio", "audioToo", "size", "ground", "raise", "boost", "effects", "autoNext", "skipFiller", "stillAsk",
     "speed", "listenSpeed", "skips", "autoSkip", "step", "text", "textSolid", "edge", "outline", "bold", "font", "box", "boxTint", "textRgb", "edgeRgb", "edgeSolid", "boxRgb",
     "pauseDetails", "startRating", "startAdvice", "bullets", "bulletSize", "bulletSpeed", "hide", "chooseStream", "playFirst", "playLast", "streamLangs", "streamLikeSound", "streamQualities", "streamHideOthers",
-    "history", "spoilers", "doneSort", "librarySort", "libraryOnly", "language", "sayLabels", "adult",
+    "history", "spoilers", "orders", "librarySort", "libraryOnly", "language", "sayLabels", "adult",
     "reader", "readingOf", "bookSize", "bookLines", "paper", "bookSerif", "bookWide", "bookRate", "bookSpeed", "bookAwake", "bookVolumeKeys", "bookVolumeInverted", "bookTint", "bookTintStrength",
     "bookTapZones", "bookPages", "bookSides", "bookEnds", "mangaTranslate", "novelTranslate", "translateTo",
     "homeStyle", "homeRows", "homeOff", "homeMix", "rowsOff", "catalogs", "heroTrailers", "hideSidePoster", "trailerSound", "trailerWait", "posterSizes", "hiddenTabs",
-    "media", "hiddenMedia", "categories", "mediaColours", "mediaTints", "mediaSource", "mediaOrder")
+    "media", "hiddenMedia", "categories", "mediaColours", "mediaTints", "mediaSource", "mediaOrder", "browser")
 /** A profile's own settings ([OWN]) as sync's entry ([profilePrefsKey]): newest wins; a profile taken away, "". */
 fun profilePrefsKey(profile: String) = "SLv|own|$profile"
 fun own(p: Prefs): String {
-    val o = whole.encodeToJsonElement(Prefs.serializer(), p).jsonObject
+    val o = whole.encodeToJsonElement(Prefs.serializer(), deviceOnlyOut(p)).jsonObject
     return JsonObject(OWN.associateWith { k -> o[k] ?: JsonNull }).toString()
 }
-/** [p] with the profile's own settings of [plain] (from [own]); what it doesn't say stays. */
+/** [p] with the profile's own settings of [plain] (from [own]); what it doesn't say stays, and what is this device's alone ([deviceOnlyOut]). */
 fun withOwn(p: Prefs, plain: String): Prefs = runCatching {
-    val got = Json.parseToJsonElement(plain).jsonObject.filterKeys { it in OWN }
-    whole.decodeFromJsonElement(Prefs.serializer(), JsonObject(whole.encodeToJsonElement(Prefs.serializer(), p).jsonObject + got))
+    val mine = whole.encodeToJsonElement(Prefs.serializer(), p).jsonObject
+    val got = doneSortMoved(Json.parseToJsonElement(plain).jsonObject, mine).filterKeys { it in OWN }
+    deviceOnlyKept(p, whole.decodeFromJsonElement(Prefs.serializer(), JsonObject(mine + got)))
 }.getOrDefault(p)
+/** What inside a profile's own settings is this device's alone, set back as the app has it: the Browser's Let pages be inspected. */
+private fun deviceOnlyOut(p: Prefs) = p.copy(browser = p.browser.copy(inspect = false))
+private fun deviceOnlyKept(was: Prefs, now: Prefs) = now.copy(browser = now.browser.copy(inspect = was.browser.inspect))
 /** Each profile's own settings: the one in use's as they are, the others' as they were left ([Saved.ownPrefs]); a profile never left here has none yet.
  *  Where every profile shares one set ([Prefs.profileSettings] off), every profile's are the one in use's. */
 fun Saved.ownAll(): Map<String, String> = if (!prefs.profileSettings) (profiles.map { it.id } + profile).associateWith { own(prefs) }
@@ -278,7 +285,7 @@ fun sharedNow(was: Prefs, s: Saved) = if (was.profileSettings && !s.prefs.profil
 fun profilePrefsEntries(s: Saved) = s.ownAll().mapKeys { profilePrefsKey(it.key) }
 /** Settings that are the person's rather than the device's and the same for every profile (each profile's own are [OWN]; its look and player's look go with it too:
  *  Profile.look, Profile.player): where skip times come from, searching, the sources' places, labels, translation's service, Explore. */
-private val PERSONAL = listOf("profileSettings", "doneSort", "librarySort", "libraryOnly", "showSubtitles", "subtitleLang", "subtitleToo", "timeBySpeech", "audio", "audioToo", "size", "ground", "raise", "boost", "effects", "autoNext", "skipFiller", "speed", "listenSpeed", "skips", "aniSkip", "introDb", "sendSkips", "autoSkip", "matchNames", "hdCovers",
+private val PERSONAL = listOf("profileSettings", "orders", "librarySort", "libraryOnly", "showSubtitles", "subtitleLang", "subtitleToo", "timeBySpeech", "audio", "audioToo", "size", "ground", "raise", "boost", "effects", "autoNext", "skipFiller", "speed", "listenSpeed", "skips", "aniSkip", "introDb", "sendSkips", "autoSkip", "matchNames", "hdCovers",
     "history", "downloadsBar", "downloadsSay", "checkNew", "notifyNew", "autoUpdate", "step", "early", "hints", "elsewhere", "sayElsewhere", "lookOnPage", "streamWait", "reuseLinks", "reuseHours", "hide", "chooseStream", "playFirst", "playLast", "streamLangs", "streamLikeSound", "streamQualities", "streamHideOthers", "text", "textSolid", "edge", "outline", "bold", "font", "box", "boxTint", "textRgb", "edgeRgb", "edgeSolid", "boxRgb",
     "posterSizes", "hiddenTabs", "media", "hiddenMedia", "categories", "mediaColours", "mediaTints", "mediaSource", "placed", "mediaOrder", "watchOrder", "language", "sayLabels", "exploreAnime", "exploreManga", "exploreNovels", "exploreShorts", "exploreLanguage", "exploreCountry", "exploreFrom", "exploreSwitch", "swipeOne", "bullets", "bulletSize", "bulletSpeed", "encoding", "readingOf", "reader", "adult", "spaceLine",
     "bookSize", "bookLines", "paper", "bookSerif", "bookWide", "bookRate", "bookSpeed", "bookAwake", "bookVolumeKeys", "bookVolumeInverted", "bookTint", "bookTintStrength", "bookTapZones", "bookPages", "bookSides", "bookEnds", "mangaTranslate", "novelTranslate", "translateTo", "translator", "pagesOnline", "aiStyle", "aiPrompt", "onlineVoices", "pauseDetails", "openingStreams", "wholeStreamNames", "startRating", "startAdvice", "directory", "picksClosed", "heroTrailers", "hideSidePoster", "trailerSound", "trailerWait", "homeStyle", "addonGroups", "catalogs", "spoilers", "homeRows", "homeOff", "homeMix", "rowsOff", "themes", "fillOffered", "snow", "christmas", "appIcon", "roomBack", "accentBack", "christmasOffered", "greetedYear") - OWN.toSet()
@@ -308,8 +315,9 @@ fun settingsDefault(key: String) = when { key == PREFS_ENTRY -> PERSONAL_DEFAULT
 /** [p] with the person's settings of [plain] (from [personal]); what it doesn't say stays. A profile's own ([OWN]) from a version before them
  *  (and the category it chose, "media" or "mediaNew") are left: they are each profile's now ([withOwn]). */
 fun withPersonal(p: Prefs, plain: String): Prefs = runCatching {
-    val got = Json.parseToJsonElement(plain).jsonObject.filterKeys { it in PERSONAL }
-    whole.decodeFromJsonElement(Prefs.serializer(), JsonObject(whole.encodeToJsonElement(Prefs.serializer(), p).jsonObject + got))
+    val mine = whole.encodeToJsonElement(Prefs.serializer(), p).jsonObject
+    val got = doneSortMoved(Json.parseToJsonElement(plain).jsonObject, mine).filterKeys { it in PERSONAL }
+    whole.decodeFromJsonElement(Prefs.serializer(), JsonObject(mine + got))
 }.getOrDefault(p)
 /** A profile's searches, newest first. */
 fun searchKey(profile: String) = "SLw|$profile"
@@ -462,6 +470,11 @@ class Sync(private val store: Store, private val server: String = SYNC_SERVER) {
     private val one = Mutex()
     /** Until a turn under way has ended: a private space opening waits for it. */
     suspend fun waited() = one.withLock { }
+    /**
+     * What the other devices sent while a private space was open here (sync doesn't run meanwhile), taken in as a space locks,
+     * before it is sealed and sent: else its copy sent first, newer, would leave the other's changes behind ([Store.lockSpace]).
+     */
+    suspend fun caughtUp() { if (on) withTimeoutOrNull(10_000) { one.withLock { runCatching { pull() } } } }
     private val saving = Mutex()
 
     suspend fun start() {
@@ -469,7 +482,14 @@ class Sync(private val store: Store, private val server: String = SYNC_SERVER) {
         // Files sent in pieces too big for the server: once more, cut smaller ([PIECES]). Those too big to go at all stay so.
         if (state.pieces < PIECES) set(state.copy(files = state.files.filterValues { it == 0 }, pieces = PIECES))
     }
-    private fun set(s: SyncState) { state = s; store.scope.launch { saving.withLock { val now = state; withContext(Dispatchers.Default) { platform.write("sync.json", json.encodeToString(now)) } } } }
+    // One write waiting at a time, of whatever is newest when its turn comes: each change wrote the whole of it again.
+    private fun set(s: SyncState) {
+        state = s
+        if (saveWaiting) return
+        saveWaiting = true
+        store.scope.launch { saving.withLock { saveWaiting = false; val now = state; withContext(Dispatchers.Default) { platform.write("sync.json", json.encodeToString(now)) } } }
+    }
+    @kotlin.concurrent.Volatile private var saveWaiting = false
     private fun names() = SourceNames(store.saved.installed, state.names)
 
     // Changes made here
@@ -492,9 +512,15 @@ class Sync(private val store: Store, private val server: String = SYNC_SERVER) {
         val pre = prefix(now.profile)
         if (old.profile == now.profile) {
             val n by lazy { names() }
-            if (old.history !== now.history) { val had = old.history.toHashSet(); for (p in now.history) if (p !in had && own(p.title, n)) put(mapOf("k|" + readKey(now.profile, p.title) to Out(p.at.coerceAtLeast(1), sealed(json.encodeToString(Progress.serializer(), p))))) else if (p !in had) { val id = "h|$pre${syncKey(p.title.url)}"; form(p, state.raw[id], n)?.let { put(id, it) } } }
-            if (old.library !== now.library) { val had = old.library.map { it.key }.toHashSet(); for (t in now.library) if (t.key !in had && own(t, n)) put("k|" + bookKey(now.profile, t), sealed(json.encodeToString(Title.serializer(), t))) else if (t.key !in had) { val id = "b|$pre${syncKey(t.url)}"; form(t, state.raw[id], n)?.let { put(id, it) } } }
-            if (old.marks !== now.marks) for ((key, m) in now.marks) if (old.marks[key] != m && n.provider(key.substringBefore('|')) == null) put("k|" + pagesKey(now.profile, key), sealed(buildJsonObject { put("key", key); put("marks", buildJsonObject { m.forEach { (e, v) -> put(e, v) } }) }.toString())) else if (old.marks[key] != m) { val url = key.substringAfter('|'); n.provider(key.substringBefore('|'))?.let { by -> marksForm(url, by, m, platform.now())?.let { put("h|$pre${marksKey(url)}", it) } } }
+            // Put all at once: one at a time, each copied what is waiting to go and wrote it out again, a whole library imported
+            // (Discord: Du5ht's 1,600 from Mihon) going over it thousands of times while the screen waited.
+            val out = LinkedHashMap<String, Out>()
+            fun add(id: String, data: JsonObject?) { out[id] = Out(platform.now(), data) }
+            fun raw(id: String) = out[id]?.data ?: state.raw[id]
+            if (old.history !== now.history) { val had = old.history.toHashSet(); for (p in now.history) if (p !in had && own(p.title, n)) out["k|" + readKey(now.profile, p.title)] = Out(p.at.coerceAtLeast(1), sealed(json.encodeToString(Progress.serializer(), p))) else if (p !in had) { val id = "h|$pre${syncKey(p.title.url)}"; form(p, raw(id), n)?.let { add(id, it) } } }
+            if (old.library !== now.library) { val had = old.library.map { it.key }.toHashSet(); for (t in now.library) if (t.key !in had && own(t, n)) add("k|" + bookKey(now.profile, t), sealed(json.encodeToString(Title.serializer(), t))) else if (t.key !in had) { val id = "b|$pre${syncKey(t.url)}"; form(t, raw(id), n)?.let { add(id, it) } } }
+            if (old.marks !== now.marks) for ((key, m) in now.marks) if (old.marks[key] != m && n.provider(key.substringBefore('|')) == null) add("k|" + pagesKey(now.profile, key), sealed(buildJsonObject { put("key", key); put("marks", buildJsonObject { m.forEach { (e, v) -> put(e, v) } }) }.toString())) else if (old.marks[key] != m) { val url = key.substringAfter('|'); n.provider(key.substringBefore('|'))?.let { by -> marksForm(url, by, m, platform.now())?.let { add("h|$pre${marksKey(url)}", it) } } }
+            put(out)
         }
         if (old.profiles !== now.profiles) { val had = old.profiles.associateBy { it.id }; for (p in now.profiles) if (had[p.id] != p && (had[p.id]?.updatedAt ?: 0) != p.updatedAt) put("p|${p.id}", form(p), p.updatedAt) }
         if (old.profile == now.profile && old.collections !== now.collections) { lists(now.profile, old.collections, now.collections); kitChanged(orderEntries(now.profile, old.collections), orderEntries(now.profile, now.collections)) }
@@ -522,6 +548,7 @@ class Sync(private val store: Store, private val server: String = SYNC_SERVER) {
         if (old.forYouOff != now.forYouOff || old.profiles !== now.profiles) kitChanged(forYouEntries(old.profiles, old.forYouOff), forYouEntries(now.profiles, now.forYouOff))
         if (old.tallies !== now.tallies) kitChanged(tallyEntries(old.tallies), tallyEntries(now.tallies))
         if (old.looks !== now.looks) kitChanged(lookEntries(old.looks), lookEntries(now.looks))
+        if (old.tabs !== now.tabs) for (p in (old.tabs.keys + now.tabs.keys)) if (old.tabs[p] != now.tabs[p]) kitChanged(tabsEntries(p, old.tabs[p]), tabsEntries(p, now.tabs[p]))
         if (old.profile == now.profile && old.searches != now.searches) kitChanged(mapOf(searchKey(now.profile) to searchEntry(old.searches)), mapOf(searchKey(now.profile) to searchEntry(now.searches)))
         if (old.prefs.liveHome != now.prefs.liveHome || old.prefs.livePinned != now.prefs.livePinned || old.prefs.liveHidden != now.prefs.liveHidden || old.prefs.liveOff != now.prefs.liveOff
             || old.prefs.liveGroups != now.prefs.liveGroups || old.prefs.liveRowFrom != now.prefs.liveRowFrom
@@ -670,7 +697,7 @@ class Sync(private val store: Store, private val server: String = SYNC_SERVER) {
     /** Sends what changed here (unless [send] is false: places waiting their turn), then takes what changed elsewhere. */
     suspend fun run(send: Boolean = true) {
         // Not while a private space is open: what comes would land in it, and it is sent once it is locked.
-        if (!on || one.isLocked || store.space != null || store.spaceComing) return
+        if (!on || one.isLocked || store.space != null || store.spaceComing || store.spaceGoing) return
         one.withLock {
             busy = true
             try {
@@ -912,6 +939,8 @@ class Sync(private val store: Store, private val server: String = SYNC_SERVER) {
         return if (!a.ok) emptyList() else runCatching { json.parseToJsonElement(a.text).jsonObject["devices"]!!.jsonArray.map { val o = it.jsonObject; SyncDevice(o.text("id")!!, dec(o.text("name")!!), o.long("lastSeen") ?: 0) } }.getOrDefault(emptyList()) }
     /** The name the person gave a device, else its own. */
     fun nameOf(id: String, own: String) = store.prefs.deviceNames[id] ?: own
+    /** The tabs of [profile] open here, as sync's entry: this device's (its name with them). */
+    fun tabsEntries(profile: String, t: OpenTabs?): Map<String, String> = if (state.device.isEmpty()) emptyMap() else mapOf(tabsKey(profile, state.device) to tabsEntry(nameOf(state.device, platform.deviceName), t))
     /** A device's new name (on all of them); empty gives it back its own. */
     fun rename(id: String, name: String) { val n = name.trim().take(40); store.setPrefs { it.copy(deviceNames = if (n.isEmpty()) it.deviceNames - id else it.deviceNames + (id to n)) } }
     suspend fun forget(id: String) { rename(id, "")

@@ -60,10 +60,12 @@ fun Modifier.held(ms: Long = SPACE_HOLD_MS, on: Boolean = true, then: () -> Unit
 }
 
 /**
- * The private space's box: one password. It opens the space it is the password of; one that opens none asks for it again,
+ * The private space's box: one password, or this device's PIN for it (Use PIN, offered to everyone alike, so the box never says
+ * whether there is one). It opens the space it is the password of; one that opens none asks for it again,
  * and, typed the same, makes a new space. It looks and asks the same whether the profile has a space or not.
  * [changing]: a new password for the space that is open.
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun SpaceBox(changing: Boolean, onClose: () -> Unit) {
     val store = LocalStore.current; val type = LocalType.current
@@ -71,10 +73,16 @@ fun SpaceBox(changing: Boolean, onClose: () -> Unit) {
     var twice by remember { mutableStateOf(changing) }
     var said by remember { mutableStateOf<String?>(null) }
     var busy by remember { mutableStateOf(false) }
+    var pin by remember { mutableStateOf(false) }
     val first = remember { FocusRequester() }; val second = remember { FocusRequester() }
     val scope = rememberCoroutineScope()
-    LaunchedEffect(Unit) { first.take() }
+    // Back from the PIN pad too.
+    LaunchedEffect(pin) { if (!pin) first.take() }
     LaunchedEffect(twice) { if (twice && !changing) second.take() }
+    // A phone's strong finger or face, offered to everyone alike as Use PIN is, never asked by itself: a miss says the same whether a space opens so here or not.
+    val bio = if (changing) null else store.biometric?.strong
+    val byBio: suspend () -> Unit = { if (store.openSpaceByBiometric()) onClose() else { pin = false; said = tr("Nothing opened that way. Type its password") } }
+    fun askBio() { if (busy) return; busy = true; said = null; scope.launch { try { byBio() } finally { busy = false } } }
     fun go() {
         if (busy) return
         val p = pass.text.toString()
@@ -84,12 +92,23 @@ fun SpaceBox(changing: Boolean, onClose: () -> Unit) {
         busy = true; said = null
         scope.launch {
             try {
-                if (changing) { store.respace(p); store.notice = tr("Password changed"); onClose(); return@launch }
+                if (changing) { val hadPin = store.space?.file?.id in store.spacePinIds; store.respace(p); store.notice = if (hadPin) tr("Password changed. Set its PIN again") else tr("Password changed"); onClose(); return@launch }
                 if (store.openSpace(p, again = twice)) { onClose(); return@launch }
                 // Opened nothing: asked again, as it would be either way.
                 if (!twice) twice = true else { pass.clearText(); again.clearText(); twice = false }
             } finally { busy = false }
         }
+    }
+    if (pin) {
+        PinPad(tr("Private space"), null, { false }, {}, onClose, lead = { SettingIcon(Icons.lock, Hue.violet, 60.dp) }, opens = { typed ->
+            when (store.openSpaceByPin(typed)) {
+                PinOpened.Opened -> { onClose(); store.spacePinOpened(); null }
+                PinOpened.Wrong -> tr("Wrong PIN. Try again.")
+                PinOpened.Forgotten -> { pin = false; said = tr("Too many wrong PINs. Type its password"); null }
+                PinOpened.Changed -> { pin = false; said = tr("Its password was changed. Type the new one"); null }
+            }
+        }, under = { Button(tr("Use password"), Icons.key, Look.Quiet) { pin = false } }, bio = bio, byBio = byBio)
+        return
     }
     store.platform.BackHandler(true) { onClose() }
     Box(Modifier.fillMaxSize().background(Color(0xB3000000)).clickable(null, null) { onClose() }.focusProperties { canFocus = false })
@@ -111,6 +130,11 @@ fun SpaceBox(changing: Boolean, onClose: () -> Unit) {
             Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(10.dp)) {
                 Button(tr("Cancel"), modifier = Modifier.weight(1f)) { onClose() }
                 Button(if (changing) tr("OK") else tr("Open"), null, Look.Primary, Modifier.weight(1f)) { go() }
+            }
+            // To everyone, with a space and a PIN here or without.
+            if (!changing && !twice) FlowRow(Modifier, Arrangement.spacedBy(2.dp, Alignment.CenterHorizontally)) {
+                Button(tr("Use PIN"), Icons.grid, Look.Quiet) { said = null; pin = true }
+                if (bio != null) Button(bio.use, bio.icon, Look.Quiet) { askBio() }
             }
         }
     }

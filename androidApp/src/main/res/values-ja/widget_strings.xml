@@ -1,0 +1,7 @@
+<resources>
+    <!-- The home screen's widgets, as the system's list of widgets names them. -->
+    <string name="widget_continue">続きから</string>
+    <string name="widget_continue_about">見ている・読んでいる作品：タップで中断したところから再開</string>
+    <string name="widget_music">音楽</string>
+    <string name="widget_music_about">再生中の曲と操作ボタン</string>
+</resources>

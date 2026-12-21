@@ -80,12 +80,11 @@ fun SiteButton(error: String?, sourceId: String?, t: Title?, modifier: Modifier 
     val store = LocalStore.current
     if (error == null) return
     val source = sourceId?.let { store.source(it) } ?: return
-    // A manga source's own site, where it has no title yet (Home), is named by its extension.
-    val title = t ?: if (source.manga != null) null else return
+    // Where it has no title yet (Home), the source's own site: a manga source's named by its extension, a CloudStream one's mainUrl.
+    val title = t ?: if (store.hasSite(source)) null else return
     if (title != null && !store.visitable(title)) return
-    if (title == null && !store.platform.visits) return
     val scope = rememberCoroutineScope()
-    Button(tr("Open the site in the app"), Icons.globe, if (wantsSite(error)) look else Look.Plain, modifier) { scope.launch { if (if (title != null) store.visitSite(title) else store.openSite(source, null)) again() } }
+    Button(tr("Open the site in the app"), Icons.globe, if (wantsSite(error)) look else Look.Plain, modifier) { scope.launch { if (if (title != null) store.visitSite(title) else store.visitSource(source)) again() } }
 }
 
 /** A title's page on its site, to the person: in the app's own browser (its check's cookies kept for the source), or the device's. */
@@ -139,12 +138,18 @@ object SitePasses {
     @kotlin.concurrent.Volatile var lasting: ((url: String) -> Map<String, String>?)? = null
 
     fun keep(site: String, cookies: Map<String, String>, agent: String?) { headersOf(cookies, agent)?.let { h -> held = held + (site to h) } }
+    /** What was held of [site] gone (a website signed out of: a visit to sign in held its cookies too). */
+    fun drop(site: String) { held = held - site }
 
     /** The headers [url] is asked for with: its site's pass where the request has no cookie of its own, else none. */
     fun of(url: String, own: (String) -> String? = { null }): Map<String, String>? {
         if (!url.startsWith("http", true) || own("Cookie") != null) return null
         val site = siteOf(url) ?: return null
-        return held[site] ?: runCatching { lasting?.invoke(url) }.getOrNull()
+        val pass = held[site] ?: runCatching { lasting?.invoke(url) }.getOrNull()
+        // The person's sign-in to it ([SiteSignIns]), with the check's pass where it has one too (the pass's browser name then).
+        val signIn = SiteSignIns.of(url) ?: return pass
+        val cookies = signIn.cookies + pass?.get("Cookie").orEmpty().split(';').mapNotNull { p -> p.indexOf('=').takeIf { it > 0 }?.let { p.substring(0, it).trim() to p.substring(it + 1).trim() } }.toMap()
+        return headersOf(cookies, pass?.get("User-Agent") ?: signIn.agent)
     }
 }
 

@@ -48,12 +48,18 @@ class SettingsKeysTest {
         override fun download(done: (String?) -> Unit) {}; override fun remove() {}; override fun plays(p: Player) = false; override fun swap(p: Player) = false
     }
 
+    /** mpv downloaded: removed by Remove mpv. */
+    private class Downloaded : SecondPlayer {
+        override val firstName = "ExoPlayer"; override val name = "mpv"; override var here by mutableStateOf(true); override val downloading: Float? = null; override val megabytes = 12
+        override fun download(done: (String?) -> Unit) { here = true; done(null) }; override fun remove() { here = false }; override fun plays(p: Player) = false; override fun swap(p: Player) = false
+    }
+
     private class Setup(val store: Store, val nav: Nav, val real: DesktopPlatform)
 
     /** [full]: a TV with Graphics at Full, the list and its page side by side; at what suits it (Calm), one page at a time. */
-    private fun ComposeUiTest.open(tv: Boolean, window: Boolean, w: Dp, h: Dp, lang: String = "en", full: Boolean = true, /** A TV that hasn't been asked which look it is to have (LookChoice.kt). */ unasked: Boolean = false, /** With a second built-in player (Android's mpv). */ two: Boolean = false, content: @Composable (Nav) -> Unit): Setup {
+    private fun ComposeUiTest.open(tv: Boolean, window: Boolean, w: Dp, h: Dp, lang: String = "en", full: Boolean = true, /** A TV that hasn't been asked which look it is to have (LookChoice.kt). */ unasked: Boolean = false, /** With a second built-in player (Android's mpv). */ two: Boolean = false, /** That second player, where it isn't [Mpv]. */ second: SecondPlayer? = null, content: @Composable (Nav) -> Unit): Setup {
         val real = DesktopPlatform(File("/tmp/none"), File("/tmp/none"), scope)
-        val store = Store(P(real, tv, window, !tv && !window).also { if (two) it.second = Mpv }, scope); val nav = Nav()
+        val store = Store(P(real, tv, window, !tv && !window).also { if (two) it.second = second ?: Mpv }, scope); val nav = Nav()
         runBlocking { store.start().join(); Lang.use(lang) }
         if (full) store.setPrefs { it.copy(graphics = Graphics.Full) }
         if (!unasked) store.setPrefs { it.copy(lookAsked = true) }
@@ -554,6 +560,23 @@ class SettingsKeysTest {
         shot("settings-found-${if (tv) "tv" else "window"}-for-you")
     } }
 
+    /** The Browser's page is found by its lines (its engine, its suggestions) and opens at them: a remote's focus on the line, a mouse's page in sight. */
+    @Test fun browserFound() { for (tv in listOf(true, false)) runComposeUiTest {
+        val (w, h) = if (tv) 960.dp to 540.dp else 1280.dp to 800.dp
+        val s = open(tv = tv, window = !tv, w, h) { SettingsScreen(it) }
+        waitUntil(timeoutMillis = 5000) { focused() != null }
+        for (name in listOf(tr("Search with"), tr("Suggestions while typing"))) {
+            runOnIdle { s.nav.settingsFind.setTextAndPlaceCursorAtEnd(name) }; settle()
+            onAllNodes(hasText(name) and hasClickAction() and !hasSetTextAction())[0].performClick()
+            waitUntil(timeoutMillis = 5000) { s.nav.lit == name }; settle()
+            assertEquals(Part.Browser, s.nav.pane, "$name didn't open the Browser's page")
+            val line = onAllNodes(hasText(name)).fetchSemanticsNodes().last()
+            assertTrue(line.boundsInRoot.top >= 0f && line.boundsInRoot.bottom <= with(density) { h.toPx() }, "$name isn't in sight: ${line.boundsInRoot}")
+            if (tv) assertTrue(focused()?.let { f -> f.boundsInRoot.contains(line.boundsInRoot.center) } == true, "$name hasn't the focus")
+            shot("settings-found-${if (tv) "tv" else "window"}-browser")
+        }
+    } }
+
     /** Add extensions is found by its name and by "repo", in any language, and opens the Add box: OK on a remote, a click with a mouse. */
     @Test fun addExtensionsFound() { for (tv in listOf(true, false)) for (q in listOf(tr("Add extensions"), "repo")) runComposeUiTest {
         val (w, h) = if (tv) 960.dp to 540.dp else 1280.dp to 800.dp
@@ -585,11 +608,33 @@ class SettingsKeysTest {
         assertTrue(onAllNodes(hasText("ExoPlayer")).fetchSemanticsNodes().isNotEmpty() && onAllNodes(hasText("mpv")).fetchSemanticsNodes().isNotEmpty(), "the two players aren't offered")
         shot("settings-found-${if (tv) "tv" else "window"}-built-in-player")
     } }
+    /** A downloaded mpv can be removed (a user asked): Remove mpv is found by search, opens Player at it, and once pressed ExoPlayer plays and the line goes; never offered before mpv is downloaded. */
+    @Test fun removeMpvFound() { for (tv in listOf(true, false)) runComposeUiTest {
+        val (w, h) = if (tv) 960.dp to 540.dp else 1280.dp to 800.dp
+        val mpv = Downloaded()
+        val s = open(tv = tv, window = !tv, w, h, lang = "ta", two = true, second = mpv) { SettingsScreen(it) }
+        s.store.setPrefs { it.copy(secondPlayer = true) }
+        waitUntil(timeoutMillis = 5000) { focused() != null }
+        val name = tr("Remove mpv")
+        runOnIdle { s.nav.settingsFind.setTextAndPlaceCursorAtEnd("mpv") }; settle()
+        onAllNodes(hasText(name) and hasClickAction() and !hasSetTextAction())[0].performClick()
+        waitUntil(timeoutMillis = 5000) { s.nav.lit == name }; settle()
+        assertEquals(Part.Player, s.nav.pane, "$name didn't open Player")
+        val line = onAllNodes(hasText(name)).fetchSemanticsNodes().last()
+        assertTrue(line.boundsInRoot.top >= 0f && line.boundsInRoot.bottom <= with(density) { h.toPx() }, "$name isn't in sight: ${line.boundsInRoot}")
+        if (tv) assertTrue(focused()?.let { f -> f.boundsInRoot.contains(line.boundsInRoot.center) } == true, "$name hasn't the focus")
+        shot("settings-found-${if (tv) "tv" else "window"}-remove-mpv")
+        onAllNodes(hasText(name) and hasClickAction()).onLast().performClick(); settle()
+        assertTrue(!mpv.here, "mpv wasn't removed"); assertTrue(!s.store.prefs.secondPlayer, "videos still go to mpv")
+        assertEquals(tr("mpv removed"), s.store.notice)
+        assertTrue(onAllNodes(hasText(name)).fetchSemanticsNodes().isEmpty(), "$name is still offered once mpv is gone")
+    } }
     @Test fun noSecondPlayerNotFound() = runComposeUiTest {
         val s = open(tv = false, window = true, 1280.dp, 800.dp) { SettingsScreen(it) }
         waitUntil(timeoutMillis = 5000) { focused() != null }
         runOnIdle { s.nav.settingsFind.setTextAndPlaceCursorAtEnd("mpv") }; settle()
         assertTrue(onAllNodes(hasText(tr("Built-in player"))).fetchSemanticsNodes().isEmpty(), "Built-in player is offered where there is none")
+        assertTrue(onAllNodes(hasText(tr("Remove mpv"))).fetchSemanticsNodes().isEmpty(), "Remove mpv is offered where there is none")
     }
 
     /** Read the pages (on this device, or online by Google Lens) is found, and opens Manga reader at it, in sight, the focus on it with a remote. */

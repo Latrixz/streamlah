@@ -70,10 +70,12 @@ fun askDownload(store: Store, nav: Nav, t: Title, choices: List<Pair<String, Lis
 }
 
 /** Its streams to choose one from, with each one's size as it is found out; [found] are those already asked for. */
-private fun chooseStream(store: Store, nav: Nav, scope: CoroutineScope, t: Title, episodes: List<Episode>, film: Boolean, art: String?, found: Deferred<List<Stream>>) {
+private fun chooseStream(store: Store, nav: Nav, scope: CoroutineScope, t: Title, episodes: List<Episode>, film: Boolean, art: String?, found: Deferred<List<Stream>>, back: () -> Unit = {}) {
     // A source that looks in many places takes up to half a minute: the wait is shown, and may be left.
     var job: Job? = null
-    val waiting = Sheet(tr("Which stream?"), tr("Asking for its streams"), listOf(tr("Cancel") to { job?.cancel(); found.cancel(); Unit }))
+    val waiting = Sheet(tr("Which stream?"), tr("Asking for its streams"), listOf(tr("Cancel") to { job?.cancel(); found.cancel(); back() }))
+    // Closed with none chosen (Back, Esc, a tap beside it): the download's panel again, where it came from.
+    var chosen = false
     nav.sheet = waiting
     job = scope.launch {
         val all = try { found.await() } catch (e: CancellationException) { currentCoroutineContext().ensureActive(); emptyList() }
@@ -84,7 +86,7 @@ private fun chooseStream(store: Store, nav: Nav, scope: CoroutineScope, t: Title
         if (links.isEmpty()) { nav.sheet = null; nav.closedSheet++; store.notice = if (all.any { it.torrent }) store.torrents.unsaveable() else tr("No streams to download") }
         else {
             val named = links.distinctBy { it.name }; val bytes = mutableStateMapOf<Int, String>()
-            whileShown(nav, scope, Sheet(tr("Which stream?"), null, named.map { l -> listOfNotNull(l.name, l.quality.takeIf { it > 0 && !l.name.contains("${it}p", true) }?.let { "${it}p" }).joinToString("  ·  ") to { store.downloads.add(t, episodes, film, art, 0, l.name) } }, streams = true, stream = { named.getOrNull(it) }, aside = { bytes[it] })) {
+            whileShown(nav, scope, Sheet(tr("Which stream?"), null, named.map { l -> listOfNotNull(l.name, l.quality.takeIf { it > 0 && !l.name.contains("${it}p", true) }?.let { "${it}p" }).joinToString("  ·  ") to { chosen = true; store.downloads.add(t, episodes, film, art, 0, l.name) } }, streams = true, stream = { named.getOrNull(it) }, aside = { bytes[it] }), after = { if (!chosen) back() }) {
                 // Each one's size, a few asked at a time, as they are in the list.
                 val gate = Semaphore(4)
                 named.forEachIndexed { i, l -> launch { gate.withPermit { store.streamBytes(l, 0).takeIf { it > 0 }?.let { bytes[i] = sizeText(it) } } } }
@@ -278,7 +280,7 @@ fun BoxScope.DownloadPanel(a: DownloadAsk, nav: Nav, slide: Modifier) {
             val what = if (a.film) tr("Download") else if (n == 1) tr("Download {1}", (if (a.reading) null else place(list[0].season, list[0].number)) ?: list[0].name ?: a.t.name) else if (a.reading) tr("Download {1} chapters", n) else tr("Download {1} episodes", n)
             Button(if (short) tr("Download anyway") else listOfNotNull(what, total?.let { sizeText(it) }).joinToString("  ·  "), null, if (short) Look.Plain else Look.Primary, Modifier.fillMaxWidth().focusRequester(go)) { begin() }
             if (a.seeKept) Button(tr("See what is downloaded"), null, Look.Plain, Modifier.fillMaxWidth()) { close(); nav.stack.clear(); nav.showDownloads() }
-            if (!a.reading && n == 1) Button(tr("Choose the stream"), null, Look.Plain, Modifier.fillMaxWidth()) { choosing = true; close(); chooseStream(store, nav, store.scope, a.t, list, a.film, a.art, found!!) }
+            if (!a.reading && n == 1) Button(tr("Choose the stream"), null, Look.Plain, Modifier.fillMaxWidth()) { choosing = true; close(); chooseStream(store, nav, store.scope, a.t, list, a.film, a.art, found!!) { nav.downloadAsk = a } }
         }
         }
     }
@@ -493,9 +495,9 @@ fun DownloadsList(nav: Nav, edge: androidx.compose.ui.unit.Dp, entry: Modifier) 
     val groups = remember(list) { list.groupBy { it.title.key }.values.sortedByDescending { g -> g.maxOf { it.at } }.map { g -> g.sortedWith(compareBy({ it.season ?: 1 }, { it.number ?: 0 })) } }
     val coming = remember(list) { list.filter { it.state != Saved2.Done }.sortedBy { it.at } }
     val kept = remember(groups) { groups.mapNotNull { g -> g.filter { it.state == Saved2.Done }.ifEmpty { null } } }
-    val sorts = remember(kept) { kinds.filter { (_, types) -> kept.any { it[0].title.type in types } } }
+    val sorts = remember(kept) { downloadKinds.filter { (_, types) -> kept.any { it[0].title.type in types } } }
     var kind by remember { mutableStateOf<String?>(null) }; var more by remember { mutableStateOf(false) }
-    val shown = kind?.let { k -> kinds.firstOrNull { it.first == k }?.second }?.let { types -> kept.filter { it[0].title.type in types } } ?: kept
+    val shown = kind?.let { k -> downloadKinds.firstOrNull { it.first == k }?.second }?.let { types -> kept.filter { it[0].title.type in types } } ?: kept
     var free by remember { mutableLongStateOf(-1L) }
     LaunchedEffect(list.count { it.state == Saved2.Done }) { free = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) { store.platform.places().firstOrNull { it.path == store.prefs.downloadPlace }.let { it ?: store.platform.homePlace() }?.let { store.platform.freeBytes(it.path) } ?: -1 } }
     val back = remember { FocusRequester() }; var opened by remember { mutableStateOf<String?>(null) }
@@ -593,7 +595,7 @@ internal fun ReadyTile(g: List<Download>, film: Boolean, modifier: Modifier = Mo
         BoxWithConstraints(Modifier.fillMaxWidth()) {
             val w = maxWidth; val h = w * 1.5f
             Poster(t, w, h, radius = 10.dp)
-            Txt(if (film) tr("Film") else counted(g.size, if (manga) "chapter" else "episode"), type.small.copy(color = Ink.ivory), Modifier.padding(6.dp).background(Ink.base.copy(alpha = .78f), RoundedCornerShape(6.dp)).padding(horizontal = 6.dp, vertical = 2.dp))
+            Txt(if (film) tr("Film") else counted(g.size, if (manga) "chapter" else if (t.type == MUSIC) "song" else "episode"), type.small.copy(color = Ink.ivory), Modifier.padding(6.dp).background(Ink.base.copy(alpha = .78f), RoundedCornerShape(6.dp)).padding(horizontal = 6.dp, vertical = 2.dp))
             // How much of it was watched, along its foot.
             if (!film && watched > 0) Box(Modifier.align(Alignment.BottomStart).padding(8.dp).fillMaxWidth().height(3.dp).clip(RoundedCornerShape(2.dp)).background(Ink.ivory.copy(alpha = .25f))) {
                 Box(Modifier.fillMaxWidth(watched / g.size.toFloat()).fillMaxHeight().background(Ink.pandan))
@@ -649,9 +651,13 @@ fun DownloadRow(d: Download, named: Boolean, nav: Nav, modifier: Modifier = Modi
     Row(modifier.fillMaxWidth().pressable(14.dp, onLong = { onPress(); downloadSheet(store, nav, d) }) { press() }.background(Ink.raised, RoundedCornerShape(14.dp))
         .padding(start = 14.dp, end = if (store.platform.isTv) 14.dp else 6.dp, top = 10.dp, bottom = 12.dp), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
         Icon(if (done) (if (seen) Icons.check else Icons.play) else if (d.state == Saved2.Running) Icons.download else if (d.state == Saved2.Failed) Icons.close else Icons.pause, 17.dp, if (d.state == Saved2.Failed) Ink.chili else if (done || d.state == Saved2.Running) Ink.pandan else Ink.mute)
+        // A song's picture beside it.
+        d.song?.let { s -> (s.art ?: d.art)?.let { a -> Poster(t, 44.dp, 44.dp, url = a, radius = 8.dp) {} } }
         Column(Modifier.weight(1f)) {
-            if (named && !d.film) Txt(t.name, type.small, maxLines = 1)
-            Txt(if (d.film) t.name else d.label, if (seen) type.label.copy(color = Ink.mute) else type.label)
+            if (named && !d.film && d.song == null) Txt(t.name, type.small, maxLines = 1)
+            // A song: its name, and its artist beneath.
+            Txt(d.song?.title ?: if (d.film) t.name else d.label, if (seen) type.label.copy(color = Ink.mute) else type.label, maxLines = if (d.song != null) 2 else Int.MAX_VALUE)
+            d.song?.artist?.let { Txt(it, type.small.copy(color = Ink.ivory.copy(alpha = .8f)), maxLines = 1) }
             if (!done) DownloadBar(d, Modifier.padding(top = 7.dp, bottom = 3.dp))
             // How far, and beside it how fast and how long it has to go.
             Row(Modifier.padding(top = 2.dp), Arrangement.spacedBy(10.dp)) {
@@ -710,9 +716,11 @@ fun DownloadedScreen(s: Screen.Downloaded, nav: Nav) {
     if (store.platform.keys) LaunchedEffect(Unit) { if (s.opened == null || !back.take()) first.take() }
     Column(Modifier.fillMaxSize().ground().clearOfTop().padding(top = 28.dp)) {
         PageName(s.title.name, nav, Modifier.padding(horizontal = edge))
-        Txt(listOf(counted(mine.size, if (s.title.type == MangaParts.KIND) "chapter" else "episode"), sizeText(mine.sumOf { it.bytes }), s.title.source.substringAfter('/')).joinToString("  ·  "), type.small, Modifier.padding(start = edge, end = edge, top = 6.dp))
+        Txt(listOf(counted(mine.size, if (s.title.type == MangaParts.KIND) "chapter" else if (s.title.type == MUSIC) "song" else "episode"), sizeText(mine.sumOf { it.bytes }), s.title.source.substringAfter('/')).joinToString("  ·  "), type.small, Modifier.padding(start = edge, end = edge, top = 6.dp))
         Row(Modifier.padding(start = edge, end = edge, top = 12.dp, bottom = 12.dp).focusGroup(), Arrangement.spacedBy(10.dp)) {
-            Chip(detailsWord(s.title), false) { nav.push(Screen.DetailsOf(s.title)) }
+            // YouTube's folder is no title to show: its playlist in Music is.
+            if (s.title.url == YOUTUBE_FOLDER) Chip(tr("Open it in Music"), false) { nav.push(Screen.OwnMusic(YOUTUBE_LIST)) }
+            else Chip(detailsWord(s.title), false) { nav.push(Screen.DetailsOf(s.title)) }
             Chip(if (mine.size > 1) tr("Remove all {1}", mine.size) else tr("Remove it"), false) { titleSheet(store, nav, s.title, mine.map { it.id }) }
         }
         Margins(60.dp, 110.dp) { val barred = androidx.compose.foundation.lazy.grid.rememberLazyGridState(); androidx.compose.foundation.lazy.grid.LazyVerticalGrid(
@@ -879,3 +887,6 @@ private fun Modifier.bleed(by: Dp) = layout { m, c ->
     val p = m.measure(if (c.hasBoundedWidth) c.copy(minWidth = c.minWidth + 2 * px, maxWidth = c.maxWidth + 2 * px) else c)
     layout(p.width - 2 * px, p.height - 2 * px) { p.place(-px, -px) }
 }
+
+/** The kinds Downloads sorts by: a person's broad ones, and Music (songs kept, each album or artist a folder, YouTube's one). */
+private val downloadKinds = kinds + ("Music" to setOf(MUSIC))

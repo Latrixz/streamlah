@@ -33,8 +33,8 @@ static string quote(const wstring &w) {
 static CRITICAL_SECTION outLock;
 static void say(const string &l) { EnterCriticalSection(&outLock); string t = l + "\n"; DWORD n; WriteFile(GetStdHandle(STD_OUTPUT_HANDLE), t.data(), (DWORD)t.size(), &n, nullptr); LeaveCriticalSection(&outLock); }
 
-// What the app says: an object of words, numbers and one object of words.
-struct Line { std::map<string, wstring> s; std::map<string, long> n; std::map<string, double> d; std::map<string, std::map<wstring, wstring>> o; };
+// What the app says: an object of words, numbers (true is 1), objects of words and lists of words.
+struct Line { std::map<string, wstring> s; std::map<string, long> n; std::map<string, double> d; std::map<string, std::map<wstring, wstring>> o; std::map<string, std::vector<wstring>> a; };
 struct Parser {
   const string &t; size_t i = 0; explicit Parser(const string &x) : t(x) {}
   void ws() { while (i < t.size() && (t[i] == ' ' || t[i] == '\t')) i++; }
@@ -62,6 +62,9 @@ struct Parser {
   bool line(Line &l) { return object([&](const string &k) {
     if (t[i] == '"') l.s[k] = wide(str());
     else if (t[i] == '{') { auto &m = l.o[k]; object([&](const string &q) { if (t[i] == '"') m[wide(q)] = wide(str()); else while (i < t.size() && t[i] != ',' && t[i] != '}') i++; }); }
+    else if (t[i] == '[') { auto &v = l.a[k]; i++;
+      for (;;) { ws(); if (i >= t.size()) return; if (t[i] == ']') { i++; return; } if (t[i] == ',') { i++; continue; } if (t[i] == '"') v.push_back(wide(str())); else while (i < t.size() && t[i] != ',' && t[i] != ']') i++; } }
+    else if (t.compare(i, 4, "true") == 0) { i += 4; l.n[k] = 1; l.d[k] = 1; }
     else { size_t b = i; while (i < t.size() && t[i] != ',' && t[i] != '}') i++; l.n[k] = atol(t.substr(b, i - b).c_str()); l.d[k] = atof(t.substr(b, i - b).c_str()); }
   }); }
 };
@@ -83,11 +86,15 @@ CALLBACK_OF(ICoreWebView2NavigationStartingEventHandler, (ICoreWebView2 *a, ICor
 CALLBACK_OF(ICoreWebView2WebResourceRequestedEventHandler, (ICoreWebView2 *a, ICoreWebView2WebResourceRequestedEventArgs *b), (a, b))
 CALLBACK_OF(ICoreWebView2WebMessageReceivedEventHandler, (ICoreWebView2 *a, ICoreWebView2WebMessageReceivedEventArgs *b), (a, b))
 CALLBACK_OF(ICoreWebView2NewWindowRequestedEventHandler, (ICoreWebView2 *a, ICoreWebView2NewWindowRequestedEventArgs *b), (a, b))
+CALLBACK_OF(ICoreWebView2AcceleratorKeyPressedEventHandler, (ICoreWebView2Controller *a, ICoreWebView2AcceleratorKeyPressedEventArgs *b), (a, b))
 CALLBACK_OF(ICoreWebView2PermissionRequestedEventHandler, (ICoreWebView2 *a, ICoreWebView2PermissionRequestedEventArgs *b), (a, b))
 CALLBACK_OF(ICoreWebView2ProcessFailedEventHandler, (ICoreWebView2 *a, ICoreWebView2ProcessFailedEventArgs *b), (a, b))
 CALLBACK_OF(ICoreWebView2ExecuteScriptCompletedHandler, (HRESULT a, LPCWSTR b), (a, b))
 CALLBACK_OF(ICoreWebView2GetCookiesCompletedHandler, (HRESULT a, ICoreWebView2CookieList *b), (a, b))
 CALLBACK_OF(ICoreWebView2CapturePreviewCompletedHandler, (HRESULT a), (a))
+CALLBACK_OF(ICoreWebView2AddScriptToExecuteOnDocumentCreatedCompletedHandler, (HRESULT a, LPCWSTR b), (a, b))
+CALLBACK_OF(ICoreWebView2FocusChangedEventHandler, (ICoreWebView2Controller *a, IUnknown *b), (a, b))
+CALLBACK_OF(ICoreWebView2CallDevToolsProtocolMethodCompletedHandler, (HRESULT a, LPCWSTR b), (a, b))
 template <class I, class F> static I *call(F f) { return new Call<I>(f); }
 template <class T> static T *as(IUnknown *u, REFIID id) { T *o = nullptr; if (u) u->QueryInterface(id, (void **)&o); return o; }
 static wstring take(LPWSTR p) { wstring w = p ? p : L""; CoTaskMemFree(p); return w; }
@@ -99,6 +106,8 @@ static std::vector<std::function<void()>> early;
 
 struct Page {
   long n; HWND window = nullptr; ICoreWebView2Controller *control = nullptr; ICoreWebView2 *view = nullptr; wstring stopAt; bool shown = false, gone = false, dead = false;
+  // A website the person browses (StreamLah's Websites): ad servers never asked, pop-ups and jumps to other sites stopped and told.
+  bool site = false, popups = true, filtered = false; std::vector<wstring> blocked;
   // Drawn in StreamLah's window: its pictures sent there as they change, while this runs.
   bool mirrored = false, capturing = false; string lastFrame;
   std::vector<std::function<void()>> early;
@@ -106,6 +115,9 @@ struct Page {
   void fit() { if (!control) return; RECT r; GetClientRect(window, &r); control->put_Bounds(r); }
 };
 static std::map<long, std::shared_ptr<Page>> pages;
+// Pages may be looked inside (Settings › Browser › Let pages be inspected): F12, Ctrl+Shift+I and Inspect on a right-click open Chrome's DevTools.
+static bool inspectable = false;
+static void letInspect(Page &p) { if (!p.view) return; ICoreWebView2Settings *s = nullptr; p.view->get_Settings(&s); if (s) { s->put_AreDevToolsEnabled(inspectable ? TRUE : FALSE); s->Release(); } }
 
 static string base64(const string &b) {
   static const char *a = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
@@ -169,41 +181,133 @@ static LRESULT CALLBACK proc(HWND w, UINT m, WPARAM a, LPARAM b) {
   if (p && m == WM_CLOSE) { say("{\"p\":" + std::to_string(p->n) + ",\"shut\":true}"); ShowWindow(w, SW_HIDE); return 0; }
   return DefWindowProcW(w, m, a, b);
 }
+/** The server of an address, in small letters ("" where it has none). */
+static wstring hostOf(const wstring &u) {
+  size_t a = u.find(L"://"); if (a == wstring::npos) return L""; a += 3;
+  size_t b = u.find_first_of(L"/?#", a); wstring h = u.substr(a, b == wstring::npos ? wstring::npos : b - a);
+  size_t at = h.rfind(L'@'); if (at != wstring::npos) h = h.substr(at + 1);
+  size_t c = h.rfind(L':'); if (c != wstring::npos && h.find(L']') == wstring::npos) h = h.substr(0, c);
+  return lower(h);
+}
+/** [host] or a server under it is one of an ad's ([Page.blocked], sorted). */
+static bool isAd(const Page &p, wstring h) {
+  for (;;) {
+    if (std::binary_search(p.blocked.begin(), p.blocked.end(), h)) return true;
+    size_t dot = h.find(L'.'); if (dot == wstring::npos || h.find(L'.', dot + 1) == wstring::npos) return false;
+    h = h.substr(dot + 1);
+  }
+}
+/** The filter lists' servers (EasyList's, EasyPrivacy's), sorted, as the app last gave them: for a website the person browses. */
+static wstring filterId; static std::vector<wstring> filterAny, filterThird;
+static bool under(const std::vector<wstring> &set, wstring h) {
+  for (;;) {
+    if (std::binary_search(set.begin(), set.end(), h)) return true;
+    size_t dot = h.find(L'.'); if (dot == wstring::npos || h.find(L'.', dot + 1) == wstring::npos) return false;
+    h = h.substr(dot + 1);
+  }
+}
+static wstring siteOf(const wstring &host) { size_t a = host.rfind(L'.'); if (a == wstring::npos || a == 0) return host; size_t b = host.rfind(L'.', a - 1); return b == wstring::npos ? host : host.substr(b + 1); }
 static bool under(const wstring &u, const wstring &at) { return !at.empty() && u.rfind(at, 0) == 0 && (u.size() == at.size() || u[at.size()] == L'/' || u[at.size()] == L'?' || u[at.size()] == L'#'); }
 
-static void open(long n) {
+static void open(long n, wstring watch = L"", std::vector<wstring> block = {}, bool site = false, bool popups = true, wstring filters = L"", bool privately = false) {
   auto p = std::make_shared<Page>(); p->n = n; pages[n] = p;
+  p->site = site; p->popups = popups; p->filtered = site && !filters.empty() && filters == filterId; p->blocked = std::move(block); for (auto &h : p->blocked) h = lower(h); std::sort(p->blocked.begin(), p->blocked.end());
   // Drawn, so that it runs as a page in view does, but nowhere to be seen.
   p->window = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, L"StreamLahWeb", L"Streamlah", WS_OVERLAPPEDWINDOW, -20000, -20000, 1000, 760, nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
   SetWindowLongPtrW(p->window, GWLP_USERDATA, (LONG_PTR)p.get());
   ShowWindow(p->window, SW_SHOWNOACTIVATE);
-  auto make = [p] {
+  auto make = [p, watch, privately] {
     auto give = [p] { p->dead = !p->view; auto all = std::move(p->early); p->early.clear(); for (auto &f : all) f(); };
     if (!env) { give(); return; }
-    env->CreateCoreWebView2Controller(p->window, call<ICoreWebView2CreateCoreWebView2ControllerCompletedHandler>([p, give](HRESULT r, ICoreWebView2Controller *c) -> HRESULT {
+    auto made = call<ICoreWebView2CreateCoreWebView2ControllerCompletedHandler>([p, give, watch](HRESULT r, ICoreWebView2Controller *c) -> HRESULT {
       if (FAILED(r) || !c || p->gone) { if (c) c->Close(); give(); return S_OK; }
       c->AddRef(); p->control = c; c->get_CoreWebView2(&p->view); p->fit();
       EventRegistrationToken t;
       ICoreWebView2Settings *s = nullptr; p->view->get_Settings(&s);
-      if (s) { s->put_AreDefaultScriptDialogsEnabled(FALSE); s->put_AreDevToolsEnabled(FALSE); s->put_IsStatusBarEnabled(FALSE); s->Release(); }
+      if (s) { s->put_AreDefaultScriptDialogsEnabled(FALSE); s->put_AreDevToolsEnabled(inspectable ? TRUE : FALSE); s->put_IsStatusBarEnabled(FALSE); s->Release(); }
       p->view->add_NavigationStarting(call<ICoreWebView2NavigationStartingEventHandler>([p](ICoreWebView2 *, ICoreWebView2NavigationStartingEventArgs *a) -> HRESULT {
         LPWSTR u = nullptr; a->get_Uri(&u); wstring w = take(u);
+        // A website's page sent to another site: an ad's never; otherwise only where the person pressed a link to it (or it was sent on from there).
+        if (p->site) {
+          LPWSTR f = nullptr; p->view->get_Source(&f); wstring from = hostOf(take(f)), host = hostOf(w);
+          if (!host.empty() && !from.empty() && siteOf(host) != siteOf(from)) {
+            BOOL mine = FALSE, sent = FALSE; a->get_IsUserInitiated(&mine); a->get_IsRedirected(&sent);
+            bool again = false; ICoreWebView2NavigationStartingEventArgs3 *a3 = as<ICoreWebView2NavigationStartingEventArgs3>(a, IID_ICoreWebView2NavigationStartingEventArgs3);
+            if (a3) { COREWEBVIEW2_NAVIGATION_KIND k = COREWEBVIEW2_NAVIGATION_KIND_NEW_DOCUMENT; a3->get_NavigationKind(&k); again = k != COREWEBVIEW2_NAVIGATION_KIND_NEW_DOCUMENT; a3->Release(); }
+            if (isAd(*p, host) || (p->filtered && under(filterAny, host)) || (!p->popups && !mine && !sent && !again)) { a->put_Cancel(TRUE); say("{\"p\":" + std::to_string(p->n) + ",\"stop\":\"jump\",\"host\":" + quote(host) + "}"); return S_OK; }
+          }
+        }
         if (under(w, p->stopAt) || !(w.rfind(L"http", 0) == 0 || w.rfind(L"about:", 0) == 0 || w.rfind(L"blob:", 0) == 0 || w.rfind(L"data:", 0) == 0)) a->put_Cancel(TRUE);
         say("{\"p\":" + std::to_string(p->n) + ",\"go\":" + quote(w) + "}"); return S_OK; }), &t);
       p->view->add_WebResourceRequested(call<ICoreWebView2WebResourceRequestedEventHandler>([p](ICoreWebView2 *, ICoreWebView2WebResourceRequestedEventArgs *a) -> HRESULT {
         ICoreWebView2WebResourceRequest *q = nullptr; a->get_Request(&q); if (!q) return S_OK;
         LPWSTR u = nullptr, m = nullptr; q->get_Uri(&u); q->get_Method(&m); wstring w = take(u), k = take(m); q->Release();
+        // An ad's server is never asked: an empty answer in its place, told to the shield.
+        wstring host = hostOf(w); bool listed = false;
+        if (p->filtered && !host.empty()) {
+          listed = under(filterAny, host);
+          if (!listed && under(filterThird, host)) { LPWSTR f = nullptr; p->view->get_Source(&f); wstring from = hostOf(take(f)); listed = from.empty() || siteOf(from) != siteOf(host); }
+        }
+        if (listed || (!p->blocked.empty() && isAd(*p, host))) {
+          ICoreWebView2WebResourceResponse *none = nullptr;
+          if (env && SUCCEEDED(env->CreateWebResourceResponse(nullptr, 403, L"Blocked", L"", &none)) && none) { a->put_Response(none); none->Release(); }
+          if (p->site) say("{\"p\":" + std::to_string(p->n) + ",\"ask\":" + quote(L"slshield:ad:" + w) + ",\"m\":\"GET\"}");
+          return S_OK;
+        }
         say("{\"p\":" + std::to_string(p->n) + ",\"ask\":" + quote(w) + ",\"m\":" + quote(k) + "}"); return S_OK; }), &t);
       ICoreWebView2_22 *v22 = as<ICoreWebView2_22>(p->view, IID_ICoreWebView2_22);
       if (v22) { v22->AddWebResourceRequestedFilterWithRequestSourceKinds(L"*", COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL, COREWEBVIEW2_WEB_RESOURCE_REQUEST_SOURCE_KINDS_ALL); v22->Release(); }
       else p->view->AddWebResourceRequestedFilter(L"*", COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL);
       p->view->add_NewWindowRequested(call<ICoreWebView2NewWindowRequestedEventHandler>([p](ICoreWebView2 *v, ICoreWebView2NewWindowRequestedEventArgs *a) -> HRESULT {
-        a->put_Handled(TRUE); BOOL mine = FALSE; a->get_IsUserInitiated(&mine); LPWSTR u = nullptr; a->get_Uri(&u); wstring w = take(u); if (p->shown && mine) v->Navigate(w.c_str()); return S_OK; }), &t);
+        a->put_Handled(TRUE);
+        // A link opened with Ctrl or the middle button: in a new tab of the Browser's, behind this one, as Chrome's.
+        { BOOL mine = FALSE; a->get_IsUserInitiated(&mine);
+          if (p->site && mine && ((GetKeyState(VK_CONTROL) & 0x8000) || (GetAsyncKeyState(VK_MBUTTON) & 0x8000))) { LPWSTR u = nullptr; a->get_Uri(&u); wstring w = take(u); if (w.rfind(L"http", 0) == 0) { say("{\"p\":" + std::to_string(p->n) + ",\"tab\":" + quote(w) + "}"); return S_OK; } } }
+        if (p->site && !p->popups) { LPWSTR u = nullptr; a->get_Uri(&u); say("{\"p\":" + std::to_string(p->n) + ",\"stop\":\"popup\",\"host\":" + quote(hostOf(take(u))) + "}"); return S_OK; }
+        BOOL mine = FALSE; a->get_IsUserInitiated(&mine); LPWSTR u = nullptr; a->get_Uri(&u); wstring w = take(u); if (p->shown && mine) v->Navigate(w.c_str()); return S_OK; }), &t);
+      // The page clicked (it takes the keyboard): told to the app, whose drawer over it closes, as a click outside it would.
+      c->add_GotFocus(call<ICoreWebView2FocusChangedEventHandler>([p](ICoreWebView2Controller *, IUnknown *) -> HRESULT { say("{\"p\":" + std::to_string(p->n) + ",\"pressed\":true}"); return S_OK; }), &t);
+      // A browser's keys pressed in the page (Ctrl+T, Ctrl+W, Ctrl+Tab, Alt+Left…): told to the app, whose Browser does them, as a Mac's are.
+      if (p->site) c->add_AcceleratorKeyPressed(call<ICoreWebView2AcceleratorKeyPressedEventHandler>([](ICoreWebView2Controller *, ICoreWebView2AcceleratorKeyPressedEventArgs *a) -> HRESULT {
+        COREWEBVIEW2_KEY_EVENT_KIND kind; a->get_KeyEventKind(&kind);
+        if (kind != COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN && kind != COREWEBVIEW2_KEY_EVENT_KIND_SYSTEM_KEY_DOWN) return S_OK;
+        UINT k = 0; a->get_VirtualKey(&k);
+        bool ctrl = GetKeyState(VK_CONTROL) & 0x8000, shift = GetKeyState(VK_SHIFT) & 0x8000, alt = GetKeyState(VK_MENU) & 0x8000;
+        std::string said;
+        if (ctrl && k == VK_TAB) said = shift ? "tab<" : "tab";
+        else if (ctrl && !alt && (k == VK_NEXT || k == VK_PRIOR)) said = k == VK_PRIOR ? "tab<" : "tab";
+        else if (!ctrl && alt && (k == VK_LEFT || k == VK_RIGHT)) said = k == VK_LEFT ? "[" : "]";
+        else if (!ctrl && !alt && k == VK_F5) said = "r";
+        else if (!ctrl && !alt && k == VK_F6) said = "f6";
+        else if (ctrl && alt && !shift && k == 'P') said = "pip";
+        else if (ctrl && !alt) {
+          if (k >= '1' && k <= '9') said = std::string(1, (char)k);
+          else switch (k) {
+            case 'T': said = shift ? "T" : "t"; break; case 'W': said = "w"; break; case 'R': said = "r"; break; case 'L': said = "l"; break;
+            case 'D': said = "d"; break; case 'F': said = "f"; break; case 'B': if (shift) said = "B"; break; case '0': case VK_NUMPAD0: said = "0"; break;
+            case VK_OEM_4: said = "["; break; case VK_OEM_6: said = "]"; break; case VK_OEM_PLUS: case VK_ADD: said = "="; break; case VK_OEM_MINUS: case VK_SUBTRACT: said = "-"; break;
+          }
+        }
+        if (said.empty()) return S_OK;
+        a->put_Handled(TRUE); say("{\"key\":" + quote(wstring(said.begin(), said.end())) + "}"); return S_OK; }), &t);
       p->view->add_PermissionRequested(call<ICoreWebView2PermissionRequestedEventHandler>([](ICoreWebView2 *, ICoreWebView2PermissionRequestedEventArgs *a) -> HRESULT { return a->put_State(COREWEBVIEW2_PERMISSION_STATE_DENY); }), &t);
       p->view->add_ProcessFailed(call<ICoreWebView2ProcessFailedEventHandler>([p](ICoreWebView2 *, ICoreWebView2ProcessFailedEventArgs *a) -> HRESULT {
         COREWEBVIEW2_PROCESS_FAILED_KIND k; a->get_ProcessFailedKind(&k); if (k == COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED || k == COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED) say("{\"p\":" + std::to_string(p->n) + ",\"shut\":true}"); return S_OK; }), &t);
       ICoreWebView2_8 *v8 = as<ICoreWebView2_8>(p->view, IID_ICoreWebView2_8); if (v8) { v8->put_IsMuted(TRUE); v8->Release(); }
-      give(); return S_OK; }));
+      // What the shield tells from the page ("slshield:…"), as a Mac's message handler hears it.
+      p->view->add_WebMessageReceived(call<ICoreWebView2WebMessageReceivedEventHandler>([p](ICoreWebView2 *, ICoreWebView2WebMessageReceivedEventArgs *a) -> HRESULT {
+        LPWSTR m = nullptr; if (FAILED(a->TryGetWebMessageAsString(&m))) return S_OK; wstring w = take(m);
+        if (w.rfind(L"slshield:", 0) == 0) say("{\"p\":" + std::to_string(p->n) + ",\"ask\":" + quote(w) + ",\"m\":\"GET\"}"); return S_OK; }), &t);
+      // The app's script in each page and frame as it begins, before the page's own (the shield's, a video's watcher): given before the first page loads.
+      if (watch.empty()) give();
+      else if (FAILED(p->view->AddScriptToExecuteOnDocumentCreated(watch.c_str(), call<ICoreWebView2AddScriptToExecuteOnDocumentCreatedCompletedHandler>([give](HRESULT, LPCWSTR) -> HRESULT { give(); return S_OK; })))) give();
+      return S_OK; });
+    // Inside a private space: InPrivate, its cookies and storage kept apart from the person's and gone once its pages close.
+    ICoreWebView2Environment10 *e10 = privately ? as<ICoreWebView2Environment10>(env, IID_ICoreWebView2Environment10) : nullptr;
+    ICoreWebView2ControllerOptions *o = nullptr;
+    if (e10 && SUCCEEDED(e10->CreateCoreWebView2ControllerOptions(&o)) && o) { o->put_IsInPrivateModeEnabled(TRUE); e10->CreateCoreWebView2ControllerWithOptions(p->window, o, made); o->Release(); }
+    else env->CreateCoreWebView2Controller(p->window, made);
+    if (e10) e10->Release();
   };
   if (env || failed) make(); else early.push_back(make);
 }
@@ -227,8 +331,17 @@ static void heard(const Line &l) {
   auto str = [&](const char *k) { auto i = l.s.find(k); return i == l.s.end() ? wstring() : i->second; };
   auto num = [&](const char *k) { auto i = l.n.find(k); return i == l.n.end() ? 0L : i->second; };
   wstring op = str("op"); long n = num("n"), at = num("p");
-  if (op == L"open") return open(at);
+  if (op == L"open") {
+    auto fa = l.a.find("fany"), ft = l.a.find("fthird");
+    if (fa != l.a.end() && !str("filters").empty()) {
+      filterId = str("filters"); filterAny = fa->second; filterThird = ft == l.a.end() ? std::vector<wstring>() : ft->second;
+      for (auto &h : filterAny) h = lower(h); for (auto &h : filterThird) h = lower(h);
+      std::sort(filterAny.begin(), filterAny.end()); std::sort(filterThird.begin(), filterThird.end());
+    }
+    auto b = l.a.find("block"); return open(at, str("watch"), b == l.a.end() ? std::vector<wstring>() : b->second, num("site") != 0, l.n.count("popups") ? num("popups") != 0 : true, str("filters"), num("private") != 0);
+  }
   if (op == L"forget") return forget(n, str("site"));
+  if (op == L"inspectable") { inspectable = num("on") != 0; for (auto &kv : pages) { auto q = kv.second; q->when([q] { letInspect(*q); }); } return; }
   auto i = pages.find(at);
   if (i == pages.end()) { if (n) say("{\"n\":" + std::to_string(n) + ",\"r\":null}"); return; }
   auto p = i->second;
@@ -248,6 +361,13 @@ static void heard(const Line &l) {
   } else if (op == L"eval") {
     wstring js = str("js");
     p->when([=] { if (!p->view) { say("{\"n\":" + std::to_string(n) + ",\"r\":null}"); return; } p->view->ExecuteScript(js.c_str(), call<ICoreWebView2ExecuteScriptCompletedHandler>([n](HRESULT r, LPCWSTR x) -> HRESULT { say("{\"n\":" + std::to_string(n) + ",\"r\":" + (SUCCEEDED(r) && x ? quote(x) : string("null")) + "}"); return S_OK; })); });
+  } else if (op == L"pip") {
+    // Picture in picture asks for a person's press: run as DevTools runs what is typed in its console, as one.
+    wstring js = str("js");
+    p->when([=] { if (!p->view) { say("{\"n\":" + std::to_string(n) + ",\"r\":null}"); return; }
+      wstring params = wide("{\"expression\":" + quote(js) + ",\"userGesture\":true,\"returnByValue\":true}");
+      p->view->CallDevToolsProtocolMethod(L"Runtime.evaluate", params.c_str(), call<ICoreWebView2CallDevToolsProtocolMethodCompletedHandler>([n](HRESULT r, LPCWSTR x) -> HRESULT { say("{\"n\":" + std::to_string(n) + ",\"r\":" + (SUCCEEDED(r) && x ? quote(x) : string("null")) + "}"); return S_OK; })); });
+  } else if (op == L"inspect") { p->when([p] { if (p->view && inspectable) p->view->OpenDevToolsWindow(); });
   } else if (op == L"cookies") {
     wstring url = str("url");
     p->when([=] {
@@ -261,6 +381,7 @@ static void heard(const Line &l) {
     wstring a = str("name");
     p->when([=] { if (!p->view) return; ICoreWebView2Settings *s = nullptr; p->view->get_Settings(&s); ICoreWebView2Settings2 *s2 = as<ICoreWebView2Settings2>(s, IID_ICoreWebView2Settings2); if (s2) { s2->put_UserAgent(a.c_str()); s2->Release(); } if (s) s->Release(); });
   } else if (op == L"stop") p->stopAt = str("at");
+  else if (op == L"popups") p->popups = num("on") != 0;
   else if (op == L"show") {
     p->shown = true; SetWindowTextW(p->window, str("title").c_str());
     SetWindowLongPtrW(p->window, GWL_EXSTYLE, WS_EX_APPWINDOW);
@@ -270,7 +391,8 @@ static void heard(const Line &l) {
     INPUT k[2] = {}; k[0].type = k[1].type = INPUT_KEYBOARD; k[0].ki.wVk = k[1].ki.wVk = VK_F24; k[1].ki.dwFlags = KEYEVENTF_KEYUP; SendInput(2, k, sizeof(INPUT));
     SetForegroundWindow(p->window);
     p->when([=] { if (p->control) { p->fit(); p->control->MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC); } });
-  } else if (op == L"mirror") { auto w = l.d.find("w"), h = l.d.find("h"); double pw = w == l.d.end() ? 980 : w->second, ph = h == l.d.end() ? 720 : h->second; p->when([=] { mirror(p, pw, ph); }); }
+  } else if (op == L"hidden") { bool on = num("on") != 0; if (p->shown) ShowWindow(p->window, on ? SW_HIDE : SW_SHOWNA); }
+  else if (op == L"mirror") { auto w = l.d.find("w"), h = l.d.find("h"); double pw = w == l.d.end() ? 980 : w->second, ph = h == l.d.end() ? 720 : h->second; p->when([=] { mirror(p, pw, ph); }); }
   else if (op == L"pointer") { wstring kind = str("kind"); double x = l.d.count("x") ? l.d.at("x") : 0, y = l.d.count("y") ? l.d.at("y") : 0; p->when([=] { pointer(*p, kind, x, y); }); }
   else if (op == L"scroll") {
     auto d = [&](const char *k) { auto i = l.d.find(k); return std::to_wstring(i == l.d.end() ? 0.0 : i->second); };

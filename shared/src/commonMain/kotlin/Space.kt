@@ -43,9 +43,11 @@ data class SpaceData(val shelf: Shelf = Shelf(), val kit: Kit = Kit(), /** Minut
     /** The secret half of its drop box ([SpaceFile.box]), base64url: what was left for it outside opens with this alone. */
     val box: String? = null,
     /** Its own websites (Extensions › Websites): those of outside aren't shown in it, nor its own outside. */
-    val sites: List<MediaServer> = emptyList()) {
+    val sites: List<MediaServer> = emptyList(),
+    /** Its own bookmarks in the Browser: those of outside aren't shown in it, nor its own outside. */
+    val marks: List<SitePin> = emptyList()) {
     /** Nothing in it, and never made theirs: one made by a mistyped password, or by someone trying, goes when it locks. */
-    val empty get() = !kept && shelf == Shelf() && kit.repos.isEmpty() && kit.installed.isEmpty() && kit.addons.isEmpty() && kit.nuvio.isEmpty() && sites.isEmpty()
+    val empty get() = !kept && shelf == Shelf() && kit.repos.isEmpty() && kit.installed.isEmpty() && kit.addons.isEmpty() && kit.nuvio.isEmpty() && sites.isEmpty() && marks.isEmpty()
 }
 
 /** Its lists of extensions keep only what is installed from them: the rest is fetched again when it opens. */
@@ -101,8 +103,8 @@ class OpenSpace(val file: SpaceFile, val key: ByteArray, val outside: Shelf, val
     fun with(file: SpaceFile = this.file, key: ByteArray = this.key, outsideKit: Kit = this.outsideKit, lockAfter: Int = this.lockAfter, kept: Boolean = this.kept, pauseAway: Boolean = this.pauseAway) =
         OpenSpace(file, key, outside, outsideKit, lockAfter, kept, pauseAway, boxSeed, outsideSites)
     /** As it is now, to be sealed. */
-    fun data(shelf: Shelf, kit: Kit, kept: Boolean, settings: Map<String, Map<String, String>>, manga: Map<String, Map<String, kotlinx.serialization.json.JsonElement>>, sites: List<MediaServer>) =
-        SpaceData(shelf, kit, lockAfter, kept, pauseAway, settings, manga, boxSeed?.let(::b64u), sites)
+    fun data(shelf: Shelf, kit: Kit, kept: Boolean, settings: Map<String, Map<String, String>>, manga: Map<String, Map<String, kotlinx.serialization.json.JsonElement>>, sites: List<MediaServer>, marks: List<SitePin> = emptyList()) =
+        SpaceData(shelf, kit, lockAfter, kept, pauseAway, settings, manga, boxSeed?.let(::b64u), sites, marks)
 }
 
 /** While a private space is open, pictures aren't written to the disk's cache: those there already are read, the rest kept in memory only. */
@@ -111,3 +113,29 @@ object SpacePictures : coil3.intercept.Interceptor {
     override suspend fun intercept(chain: coil3.intercept.Interceptor.Chain): coil3.request.ImageResult =
         if (!hushed) chain.proceed() else chain.withRequest(chain.request.newBuilder().diskCachePolicy(coil3.request.CachePolicy.READ_ONLY).build()).proceed()
 }
+
+/** Wrong PINs, in a row, after which this device forgets its PINs for the profile's spaces, and their password is asked for. */
+const val SPACE_PIN_TRIES = 5
+
+/**
+ * A space's PIN on this device: its key, sealed with four digits. Only here, in the device's own secret store, never synced
+ * nor backed up: what syncs stays sealed with the password, which four digits would let anyone holding it guess at once.
+ */
+@Serializable
+data class SpacePin(val id: String, val salt: String, val rounds: Int = SPACE_ROUNDS, val key: String)
+/** A profile's PINs here, and the wrong ones typed since the last right one. */
+@Serializable
+data class SpacePins(val pins: List<SpacePin> = emptyList(), val wrong: Int = 0)
+/** The secret a profile's PINs are kept in, named without saying which profile. */
+fun spacePinSecret(profile: String) = "space-pins-" + spaceOwner(profile)
+fun spacePinOf(id: String, pin: String, key: ByteArray, rounds: Int = SPACE_ROUNDS): SpacePin {
+    val salt = randomBytes(16)
+    return SpacePin(id, kotlin.io.encoding.Base64.encode(salt), rounds, sealWith(passwordKey(pin, salt, rounds), b64u(key)))
+}
+/** The space's key, where [pin] is its PIN; null otherwise. */
+fun SpacePin.unwrap(pin: String): ByteArray? = runCatching { unsealWith(passwordKey(pin, kotlin.io.encoding.Base64.decode(salt), rounds.coerceIn(1, 10_000_000)), key)?.let(::unb64u) }.getOrNull()
+fun spacePinsOf(text: String?): SpacePins = text?.let { runCatching { spaceJson.decodeFromString(SpacePins.serializer(), it) }.getOrNull() } ?: SpacePins()
+fun spacePinsText(p: SpacePins) = spaceJson.encodeToString(SpacePins.serializer(), p)
+
+/** What a PIN typed into the box did. */
+enum class PinOpened { Opened, Wrong, Forgotten, Changed }

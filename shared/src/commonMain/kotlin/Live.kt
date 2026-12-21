@@ -307,11 +307,11 @@ class LiveTv(private val store: Store) {
         job?.cancel()
         job = store.scope.launch {
             // A device short of memory doesn't take back more than it would have kept (a Mi Box 4's of 24,761 channels, from
-            // before it kept fewer, stayed in its memory with Live TV turned off).
-            if (channels.isEmpty() && !Probe.noLive) channels = withContext(Dispatchers.Default) { store.platform.read("live.json")?.let { runCatching { liveJson.decodeFromString<List<Channel>>(it) }.getOrNull() }.orEmpty() }
+            // before it kept fewer, filled its memory).
+            if (channels.isEmpty()) channels = withContext(Dispatchers.Default) { store.platform.read("live.json")?.let { runCatching { liveJson.decodeFromString<List<Channel>>(it) }.getOrNull() }.orEmpty() }
                 .let { if (store.platform.lowMemory && it.size > LOW_KEPT) emptyList() else it }
             val lists = store.saved.playlists; val sources = store.liveSources; val servers = servers
-            if (lists.isEmpty() && sources.isEmpty() && servers.isEmpty() || Probe.noLive) return@launch
+            if (lists.isEmpty() && sources.isEmpty() && servers.isEmpty()) return@launch
             // A device short of memory fetches them once the app has been up a while: a Mi Box 4 with 190 playlists went down
             // each time 13 to 20 s in, as they came beside sync's extensions and Home's first rows.
             if (store.platform.lowMemory) (born + LOW_WAIT - store.platform.now()).takeIf { it > 0 }?.let { delay(it) }
@@ -330,8 +330,14 @@ class LiveTv(private val store: Store) {
                     shownAt = t; channels = order.flatMap { by[it].orEmpty() }
                 }
                 show(true)
+                // A device short of memory holds [LOW_KEPT] channels at most, the first playlists' in the person's order: a Mi Box 4
+                // with 190 playlists had 24,383 in its Java memory, and with sync taking in 290 extensions beside them it was full
+                // and stopped answering. Those after are not fetched (it says so beside them); one turned off isn't, so leaves room.
+                var room = if (store.platform.lowMemory) LOW_KEPT else Int.MAX_VALUE
+                val full = tr("This device keeps up to {1} channels", LOW_KEPT)
                 suspend fun take(key: String, name: String, ask: suspend () -> List<Channel>) {
-                    try { by[key] = ask(); failed.remove(key) }
+                    if (room <= 0) { by.remove(key); failed[key] = full; show(); return }
+                    try { val got = ask().let { if (it.size > room) it.take(room) else it }; by[key] = got; room -= got.size; failed.remove(key) }
                     catch (e: CancellationException) { currentCoroutineContext().ensureActive(); failed[key] = tr("Could not load {1}", name) }
                     catch (t: Throwable) { failed[key] = t.message ?: tr("Could not load {1}", name) }
                     show()
@@ -341,7 +347,8 @@ class LiveTv(private val store: Store) {
                 val one = if (store.platform.lowMemory) kotlinx.coroutines.sync.Semaphore(1) else null
                 suspend fun turn(f: suspend () -> Unit) { if (one != null) one.withPermit { f() } else f() }
                 coroutineScope {
-                    for (p in lists) launch { turn { take(p.url, p.name) { channelsOf(p) } } }
+                    val off = if (store.platform.lowMemory) store.prefs.liveOff else emptySet()
+                    for (p in lists) if (p.url in off) by.remove(p.url) else launch { turn { take(p.url, p.name) { channelsOf(p) } } }
                     for (s in sources) launch { turn { take(s.id, s.name) { withTimeout(SOURCE_WAIT) { store.liveChannels(s).map { (g, t) -> Channel(t, g, s.id, s.name) } } } } }
                     // A server's Live TV: one without it (or that can't be reached and never had any) says nothing.
                     for (s in servers) launch { turn {

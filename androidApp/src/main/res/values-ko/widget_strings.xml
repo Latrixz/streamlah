@@ -1,0 +1,7 @@
+<resources>
+    <!-- The home screen's widgets, as the system's list of widgets names them. -->
+    <string name="widget_continue">이어 보기</string>
+    <string name="widget_continue_about">보고 읽던 작품: 탭하면 멈춘 곳부터 이어집니다</string>
+    <string name="widget_music">음악</string>
+    <string name="widget_music_about">재생 중인 곡과 컨트롤 버튼</string>
+</resources>

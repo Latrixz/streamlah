@@ -28,6 +28,8 @@ internal class WebHelper(private val scope: CoroutineScope, private val data: Fi
     private val pages = ConcurrentHashMap<Int, Page>()
     private val waiting = ConcurrentHashMap<Int, CompletableDeferred<JsonElement?>>()
     private var process: Process? = null
+    /** The filter lists the helper running has been given (their [Filters.id]). */
+    @Volatile private var filtersSent: String? = null
     /** The page drawn in StreamLah's window now (a Mac's or Windows'): a check the person answers there. */
     var inside by mutableStateOf<PageInside?>(null)
         private set
@@ -36,6 +38,13 @@ internal class WebHelper(private val scope: CoroutineScope, private val data: Fi
         private set
     /** StreamLah's window, which a docked page is laid over (Desktop sets it). */
     @Volatile var window: java.awt.Window? = null
+    /** StreamLah or the helper is the app in front (the helper says as it changes): what is laid over a page shows only then. */
+    var front by mutableStateOf(true); private set
+    /** The same, read off Compose's thread. */
+    @Volatile var frontNow = true; private set
+    /** Told at once as that changes, on the helper's thread: a window laid over a page hides then, though StreamLah's isn't drawn
+     *  (a Mac stops drawing a window another app's covers, and with it what would take that window away). */
+    val onFront = java.util.concurrent.CopyOnWriteArrayList<(Boolean) -> Unit>()
 
     @Synchronized private fun process(): Process? = process?.takeIf { it.isAlive } ?: program?.let { f -> runCatching {
         ProcessBuilder(f.path, File(data, "web").path).redirectError(ProcessBuilder.Redirect.DISCARD).apply {
@@ -45,7 +54,9 @@ internal class WebHelper(private val scope: CoroutineScope, private val data: Fi
                 if (windows) environment()["WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS"] = listOfNotNull(environment()["WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS"], "--proxy-server=${to.url} --proxy-bypass-list=${NEARBY_RULES.joinToString(";")}").joinToString(" ")
             }
         }.start().also { p ->
-            process = p
+            process = p; filtersSent = null
+            // Started again: told again whether pages may be looked inside.
+            if (inspectable) runCatching { p.outputStream.write((buildJsonObject { put("op", "inspectable"); put("on", true) }.toString() + "\n").toByteArray()); p.outputStream.flush() }
             Runtime.getRuntime().addShutdownHook(Thread { p.destroy() })
             Thread {
                 p.inputStream.bufferedReader(Charsets.UTF_8).forEachLine { l -> runCatching { Json.parseToJsonElement(l).jsonObject }.getOrNull()?.let(::heard) }
@@ -54,10 +65,21 @@ internal class WebHelper(private val scope: CoroutineScope, private val data: Fi
             }.apply { isDaemon = true }.start()
         }
     }.getOrNull() }
+    /** Pages may be looked inside (Settings › Browser › Let pages be inspected): Safari's Develop menu or Chrome's DevTools. */
+    @Volatile var inspectable = false
+        set(v) { if (field == v) return; field = v; if (process?.isAlive == true) say { put("op", "inspectable"); put("on", v) } }
     /** The proxy changed: the browser running ends, and starts again with it when it is next wanted. */
     @Synchronized fun proxyChanged() { process?.takeIf { it.isAlive }?.destroy() }
     private fun heard(o: JsonObject) {
         o["n"]?.jsonPrimitive?.intOrNull?.let { waiting.remove(it)?.complete(o["r"]); return }
+        o["front"]?.jsonPrimitive?.booleanOrNull?.let { on ->
+            frontNow = on; front = on; onFront.forEach { it(on) }
+            // A page was clicked (the helper came to the front from StreamLah): what is open over the pages closes.
+            if (o["page"]?.jsonPrimitive?.booleanOrNull == true) scope.launch(kotlinx.coroutines.Dispatchers.Main) { pages.values.toList().forEach { it.onPressed?.invoke() } }
+            return
+        }
+        // A browser's key pressed while a page had the keyboard (a capital: with Shift; "tab<": the tab before): the Browser does it.
+        o["key"]?.jsonPrimitive?.contentOrNull?.let { k -> scope.launch(kotlinx.coroutines.Dispatchers.Main) { BrowserKeys.press(browserKeyOf(k)) }; return }
         val p = pages[o["p"]?.jsonPrimitive?.intOrNull ?: return] ?: return
         if ("docked" in o) { p.dockedHere = true; return }
         // A picture of a page drawn in StreamLah's window, read here, off the window's thread.
@@ -70,9 +92,13 @@ internal class WebHelper(private val scope: CoroutineScope, private val data: Fi
             o["stop"]?.jsonPrimitive?.contentOrNull?.let { k -> p.onStop?.invoke(k, o["host"]?.jsonPrimitive?.contentOrNull.orEmpty()) }
             o["ask"]?.jsonPrimitive?.contentOrNull?.let { p.onAsk?.invoke(it, o["m"]?.jsonPrimitive?.contentOrNull ?: "GET") }
             o["go"]?.jsonPrimitive?.contentOrNull?.let { p.onGo?.invoke(it) }
+            o["tab"]?.jsonPrimitive?.contentOrNull?.let { p.onTab?.invoke(it) }
             if ("shut" in o) p.onShut?.invoke()
+            if ("pressed" in o) withContext(kotlinx.coroutines.Dispatchers.Main) { p.onPressed?.invoke() }
         }
     }
+    /** Something was shown over the pages (in a floating window of StreamLah's): each page goes beneath it. */
+    fun under() = say { put("op", "under") }
     private fun say(f: JsonObjectBuilder.() -> Unit) { val p = process() ?: return; runCatching { synchronized(p) { p.outputStream.write((buildJsonObject(f).toString() + "\n").toByteArray(Charsets.UTF_8)); p.outputStream.flush() } } }
     private suspend fun ask(ms: Long = 8000, f: JsonObjectBuilder.() -> Unit): JsonElement? { val n = numbers.getAndIncrement(); val d = CompletableDeferred<JsonElement?>(); waiting[n] = d; say { f(); put("n", n) }; return withTimeoutOrNull(ms) { d.await() }.also { waiting.remove(n) } }
 
@@ -84,10 +110,22 @@ internal class WebHelper(private val scope: CoroutineScope, private val data: Fi
         override var onShut: (() -> Unit)? = null
         /** A website's shield stopped something ("popup", "jump"), going to [host]. */
         var onStop: ((kind: String, host: String) -> Unit)? = null
+        /** A link opened with ⌘ (Ctrl) or the middle button: for a new tab. */
+        var onTab: ((String) -> Unit)? = null
+        /** The page was clicked (it is a window of the helper's: StreamLah's own window never hears it). */
+        var onPressed: (() -> Unit)? = null
+        /** Out of sight (another tab in front), where it is a window of its own (Windows'). */
+        fun hideOwn(on: Boolean) = say { put("op", "hidden"); put("p", n); put("on", on) }
         override fun tap(x: Float, y: Float) { pointer("down", x, y); pointer("up", x, y) }
         fun popups(on: Boolean) = say { put("op", "popups"); put("p", n); put("on", on) }
+        /** Its inspector opened (Safari's Web Inspector, Chrome's DevTools), where pages may be looked inside. */
+        fun inspect() = say { put("op", "inspect"); put("p", n) }
         override fun load(url: String, headers: Map<String, String>) = say { put("op", "load"); put("p", n); put("url", url); putJsonObject("headers") { headers.forEach { (k, v) -> put(k, v) } } }
         override suspend fun eval(script: String) = ask { put("op", "eval"); put("p", n); put("js", script) }?.jsonPrimitive?.contentOrNull
+        /** [script] run as if the person pressed (picture in picture asks for it): DevTools' way on Windows, as any script on a Mac. */
+        suspend fun pip(script: String): String? = ask { put("op", "pip"); put("p", n); put("js", script) }?.jsonPrimitive?.contentOrNull?.let { r ->
+            if (!r.startsWith("{")) r else runCatching { Json.parseToJsonElement(r).jsonObject["result"]?.jsonObject?.get("value")?.jsonPrimitive?.contentOrNull }.getOrNull()
+        }
         override suspend fun cookies(url: String) = (ask { put("op", "cookies"); put("p", n); put("url", url) } as? JsonObject)?.mapValues { it.value.jsonPrimitive.content }.orEmpty()
         override suspend fun agent() = eval("navigator.userAgent")?.let { runCatching { Json.parseToJsonElement(it).jsonPrimitive.content }.getOrNull() } ?: AGENT
         override fun agent(name: String) = say { put("op", "agent"); put("p", n); put("name", name) }
@@ -121,6 +159,12 @@ internal class WebHelper(private val scope: CoroutineScope, private val data: Fi
             this.title = title; placedHere = true
             w.addComponentListener(follows); (w as? java.awt.Frame)?.addWindowStateListener(minimised)
         }
+        /** Where StreamLah's window's drawing begins on the screen (points) and its scale, as the page was last laid. */
+        var drawnAt by mutableStateOf<Triple<Float, Float, Double>?>(null)
+        /** Laid and shown now (not hidden beneath a panel, nor the window minimised). */
+        var shownNow by mutableStateOf(false)
+        val docks get() = placedHere && !windows
+        val owner get() = this@WebHelper
         fun hideHere(on: Boolean) { if (hiddenHere != on) { hiddenHere = on; redock() } }
         /** Where it was last put in StreamLah's window, in its pixels. */
         private var at: FloatArray? = null
@@ -137,6 +181,8 @@ internal class WebHelper(private val scope: CoroutineScope, private val data: Fi
             // the window was never pulling it back.
             val corner = runCatching { w.locationOnScreen }.getOrNull() ?: return
             val x = o.x + a[0] / scale; val y = o.y + a[1] / scale
+            // Where StreamLah's window's drawing begins on the screen, and its scale: for what is laid over the page in a window of its own.
+            drawnAt = Triple(o.x.toFloat(), o.y.toFloat(), scale); shownNow = shown
             say {
                 put("op", "dock"); put("p", n); put("x", x); put("y", y); put("ox", x - corner.x); put("oy", y - corner.y)
                 put("w", a[2] / scale); put("h", a[3] / scale); put("shown", shown)
@@ -170,18 +216,33 @@ internal class WebHelper(private val scope: CoroutineScope, private val data: Fi
         if (process() == null) return@withContext null
         Page(numbers.getAndIncrement()).also { p -> pages[p.n] = p; say { put("op", "open"); put("p", p.n); put("watch", if (windows) "" else watchScript("webkit.messageHandlers.sl.postMessage([u, m]);")) } }
     }
-    /** A page whose videos play by themselves, ad servers never asked, [script] in each frame as it begins (a Mac's; Windows' takes what it can). */
+    /** A page whose videos play by themselves, ad servers never asked, [script] in each frame as it begins. */
     override suspend fun openWith(script: String): WebPage? = opened(script, plays = true, site = false, popups = true)
     /** A website the person browses: ads blocked, its pop-ups and jumps to other sites stopped and told ([Page.onStop]). */
     suspend fun openSite(script: String, popups: Boolean): Page? = opened(script, plays = false, site = true, popups = popups)
     private suspend fun opened(script: String, plays: Boolean, site: Boolean, popups: Boolean): Page? = withContext(Dispatchers.IO) {
         if (process() == null) return@withContext null
         Page(numbers.getAndIncrement()).also { p -> pages[p.n] = p; say {
-            put("op", "open"); put("p", p.n); put("watch", if (windows) "" else watchScript("webkit.messageHandlers.sl.postMessage([u, m]);") + script)
+            // Windows' pages tell what they ask for themselves (WebResourceRequested): only [script] goes in, as each page and frame begins.
+            put("op", "open"); put("p", p.n); put("watch", if (windows) script else watchScript("webkit.messageHandlers.sl.postMessage([u, m]);") + script)
             put("plays", plays); put("site", site); put("popups", popups)
+            // A private space's: its own store, in memory (a Mac's), InPrivate (Windows'); let go when the space locks.
+            if (site && PrivatePages.on) { put("private", true); PrivatePages.onForget("helper") { say { put("op", "unprivate") } } }
             putJsonArray("block") { AdShield.hosts.forEach { add(it) } }
+            // A website the person browses: the filter lists' servers too, sent once to each helper that runs (kept there by their id).
+            if (site) FilterLists.now?.let { f ->
+                put("filters", f.id)
+                if (filtersSent != f.id) { putJsonArray("fany") { f.any.forEach { add(it) } }; putJsonArray("fthird") { f.third.forEach { add(it) } }; filtersSent = f.id }
+            }
         } }
     }
     override suspend fun forget(site: String) { ask { put("op", "forget"); put("site", site) } }
     override fun serve(name: String, folder: String, bridge: String, call: suspend (String) -> String) = PageServer.serve(name, File(folder), bridge, call)
+}
+
+/** A key as the helper says it: a capital is with Shift, "tab<" the tab before. */
+internal fun browserKeyOf(k: String) = when {
+    k == "tab<" -> KeyPress("tab", true)
+    k.length == 1 && k[0].isUpperCase() -> KeyPress(k.lowercase(), true)
+    else -> KeyPress(k)
 }

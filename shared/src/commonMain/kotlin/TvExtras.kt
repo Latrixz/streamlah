@@ -24,6 +24,9 @@ import kotlinx.coroutines.delay
 object Idle {
     var at by mutableLongStateOf(0L)
     var saver by mutableStateOf(false)
+    /** Touches and clicks go nowhere until then: just after a finger or face opened something, the taps meant for the PIN pad
+     *  that was under it don't land on what opened (a show's Play on Home). */
+    var deafUntil = 0L
 }
 
 /** Drawn [part] (hundredths) in from each edge: for a television that cuts its edges off. */

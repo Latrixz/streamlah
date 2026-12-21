@@ -54,6 +54,8 @@ class StreamChoiceTest {
         assertEquals(true, cutShort(90_000, 24, true)); assertEquals(false, cutShort(22 * 60_000L, 24, true)); assertEquals(true, cutShort(8 * 60_000L, 24, true))
         // Not said: an episode under 3 minutes; a film isn't judged so; a short one (5 minutes said) by its own length; nor what has no length.
         assertEquals(true, cutShort(60_000, null, true)); assertEquals(false, cutShort(51_000, null, true, shortForm = true)); assertEquals(false, cutShort(60_000, null, false)); assertEquals(false, cutShort(3 * 60_000L, 5, true)); assertEquals(false, cutShort(0, 24, true))
+        // A short drama's episode, whatever its source says (3 minutes, or the whole drama's length): never, however short.
+        assertEquals(false, cutShort(70_000, 3, true, shortForm = true)); assertEquals(false, cutShort(110_000, 300, true, shortForm = true))
     }
 
     @Test fun dubsOfAnEpisode() {

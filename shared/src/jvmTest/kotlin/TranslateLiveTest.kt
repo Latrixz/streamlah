@@ -28,6 +28,22 @@ class TranslateLiveTest {
         assertNotNull(other)
     }
 
+    /** A real site's words (WORDS' JSON) translated as the Browser does, in its pieces: SITEWORDS=file TO=en. Skipped otherwise. */
+    @Test fun siteWords() = runBlocking<Unit> {
+        val file = System.getenv("SITEWORDS") ?: return@runBlocking
+        val p = DesktopPlatform(java.io.File("/tmp/none"), java.io.File("/tmp/none"), kotlinx.coroutines.GlobalScope)
+        val texts = (kotlinx.serialization.json.Json.parseToJsonElement(java.io.File(file).readText()) as kotlinx.serialization.json.JsonArray).map { (it as kotlinx.serialization.json.JsonPrimitive).content }
+        var at = 0
+        while (at < texts.size) {
+            val piece = texts.subList(at, minOf(texts.size, at + if (at == 0) 40 else 160))
+            val t0 = System.currentTimeMillis()
+            val out = translateAll(p, piece, System.getenv("TO") ?: "en")
+            val same = out?.indices?.count { out[it] == piece[it].replace('\n', ' ').trim() }
+            println("piece at $at (${piece.size}): ${System.currentTimeMillis() - t0} ms, ${out?.size} back, $same unchanged: ${out?.take(6)}")
+            at += piece.size
+        }
+    }
+
     /** A real subtitle file translated: SUBS=file TO=ms. Skipped otherwise. */
     @Test fun subtitles() = runBlocking<Unit> {
         val file = System.getenv("SUBS") ?: return@runBlocking

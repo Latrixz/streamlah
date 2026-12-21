@@ -10,7 +10,8 @@ data class Repo(val url: String, val name: String, val iconUrl: String? = null, 
     /** Of Mangayomi's extensions (manga, anime and novels in one list). */ val myo: Boolean = false,
     /** Of Vega's providers (a manifest.json). */ val vega: Boolean = false,
     /** Of Yorin's extensions (its index.json of manga and media.json of anime, as one list). */ val yorin: Boolean = false,
-    /** Of Aidoku's sources (WebAssembly). */ val aidoku: Boolean = false)
+    /** Of Aidoku's sources (WebAssembly). */ val aidoku: Boolean = false,
+    /** Of Sora's modules (a registry of them, or one module's manifest). */ val sora: Boolean = false)
 
 @Serializable @Immutable
 data class PluginInfo(
@@ -24,6 +25,7 @@ data class PluginInfo(
     /** A Mangayomi extension written in Dart: listed, but it can't be run here. */ val dart: Boolean = false,
     /** One of Yorin's: run as a Mangayomi extension is ([myo] says which kind, and its file's SHA-256). */ val yorin: Boolean = false,
     /** One of Aidoku's: its .aix, run on WebAssembly; its source shown as a Yorin manga source is. */ val aidoku: Boolean = false,
+    /** One of Sora's modules: run as a Mangayomi extension is, over sora.js ([myo] says which kind and where its manifest is). */ val sora: Boolean = false,
 ) {
     /** For adults: marked so by a manga or anime list, or a CloudStream or SkyStream extension of the kind NSFW. */
     val forAdults get() = nsfw || tvTypes.orEmpty().any { it.equals("NSFW", true) }
@@ -38,14 +40,31 @@ data class Source(val name: String, val plugin: String, val lang: String? = null
     /** A Mangayomi extension's: what it is (manga, anime or novels) is in [types]. */ val myo: Boolean = false,
     /** A Vega provider's. */ val vega: Boolean = false,
     /** A Yorin extension's source ([myo] too): its place among its extension's sources. */ val yorin: Int? = null,
-    /** What it is known by where that isn't its name: a website renamed keeps the one its titles are kept under. */ val key: String? = null) {
+    /** What it is known by where that isn't its name: a website renamed keeps the one its titles are kept under. */ val key: String? = null,
+    /** Its site, as a CloudStream extension names it (mainUrl): opened in the app's own browser for a check its pages wait behind (issue 34). */ val site: String? = null) {
     val id get() = key ?: "$plugin/$name"
+    // What its name says, worked out once ([shorts], [audiobooks]): Home's sources and Extensions' are sorted into categories
+    // again at every change, and sync changes something every moment as it takes in 290 extensions (a Mi Box 4 held its
+    // screen 2.9 s matching their names again). Not kept nor compared: only what it is made of is.
+    internal val namedShorts by lazy(LazyThreadSafetyMode.PUBLICATION) { shortsNamed.containsMatchIn(name) }
+    internal val namedBooks by lazy(LazyThreadSafetyMode.PUBLICATION) { booksNamed.containsMatchIn(name) }
 }
 
 @Serializable data class Installed(val info: PluginInfo, val path: String, val sources: List<Source> = emptyList(), /** The list it came from; null for ones from before lists were kept apart. */ val repo: String? = null, val key: String = info.internalName, /** It has a settings screen of its own. */ val hasSettings: Boolean = false,
     /** Where its maker takes tips: empty for nowhere, null until it was looked for. */ val tip: String? = null,
     /** What a SkyStream plugin keeps of its own (its getPreference and setPreference). */ val prefs: Map<String, String> = emptyMap(),
-    /** A CloudStream extension that makes its own the way out of every request (ByeDPI's proxy): loaded as the app starts, as CloudStream does. */ val network: Boolean = false)
+    /** A CloudStream extension that makes its own the way out of every request (ByeDPI's proxy): loaded as the app starts, as CloudStream does. */ val network: Boolean = false,
+    /** Turned off by the person: kept and synced, but brings nothing to Home, Search, the source picker or a Play; what was saved from it still opens. */ val off: Boolean = false)
+
+/** %3A, %2F and the rest of an address given inside another (a link's ?url=…) as they are. */
+internal fun unescaped(x: String): String {
+    val out = ArrayList<Byte>(); var i = 0
+    while (i < x.length) {
+        val hex = if (x[i] == '%' && i + 2 < x.length) x.substring(i + 1, i + 3).toIntOrNull(16) else null
+        if (hex != null) { out += hex.toByte(); i += 3 } else { out += x[i].toString().encodeToByteArray().toList(); i++ }
+    }
+    return out.toByteArray().decodeToString()
+}
 
 /**
  * Where a list may be: an address, a cloudstreamrepo:// or cs.repo link, or a CloudStream code (cutt.ly, or py.md with "!").
@@ -60,7 +79,10 @@ fun listAddresses(input: String, sky: Boolean = false): List<String> {
     // Mihon's and Tachiyomi's links to a list of manga extensions, and Aniyomi's (and its forks') to one of anime extensions; Tsundoku's to one of novel extensions.
     // LNReader's link to a list of its plugins.
     Regex("^lnreader://repo/add\\?url=(.+)$", RegexOption.IGNORE_CASE).find(t)?.let { m -> return listAddresses(m.groupValues[1].replace("%3A", ":").replace("%2F", "/")) }
-    Regex("^(tachiyomi|mihon|aniyomi|animetail|anikku|tsundoku)://add-repo\\?url=(.+)$").find(t)?.let { m -> return listAddresses(m.groupValues[2].replace("%3A", ":").replace("%2F", "/")) }
+    // Mihon's own now: mihon://extension-store?url=…; any other of its words after url= ("&name=…") isn't the address.
+    Regex("^(tachiyomi|mihon|aniyomi|animetail|anikku|tsundoku|komikku)://(add-repo|extension-store)/?\\?(?:.*&)?url=([^&]+)", RegexOption.IGNORE_CASE).find(t)?.let { m -> return listAddresses(unescaped(m.groupValues[3])) }
+    // Sora's (and Luna's, and the like): sora://default_page?url=…, sora://module?url=….
+    SoraParts.address(t)?.let { return listAddresses(it) }
     Regex("^skystream://(.+)$", RegexOption.IGNORE_CASE).find(t)?.let { m -> return listAddresses("https://" + m.groupValues[1].removePrefix("https://").removePrefix("http://")) }
     val link = Regex("^(cloudstreamrepo://|https?://cs\\.repo/\\??)").find(t)
     if (link != null) return listOf(safe(t.substring(link.range.last + 1)))
@@ -288,6 +310,10 @@ data class Saved(
     val given: Map<String, List<String>> = emptyMap(),
     /** The other profiles' own settings ([own]: how each watches and reads, its Home, its language), by profile, as each was left; the one in use's are [prefs]. */
     val ownPrefs: Map<String, String> = emptyMap(),
+    /** The Browser's tabs open on this device, by profile (BrowserTabs.kt): back as they were when the Browser opens again. */
+    val tabs: Map<String, OpenTabs> = emptyMap(),
+    /** The tabs open on the profiles' other devices, as sync last said ([tabsKey] to [tabsEntry]'s words): listed, never opened by themselves. */
+    val tabsElsewhere: Map<String, String> = emptyMap(),
 )
 
 /** A stream a title played with, as the next episode looks for it on any device ([Saved.picks]): what its name and quality say, and when. */

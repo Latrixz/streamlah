@@ -172,9 +172,14 @@ class IosPlatform(private val scope: CoroutineScope) : Platform {
     override fun dataPath(name: String): String = (root / name).toString()
     override suspend fun read(name: String) = withContext(Dispatchers.Default) { (root / name).takeIf { files.exists(it) }?.let { p -> files.read(p) { readUtf8() } } }
     private val writing = Mutex()
-    override suspend fun write(name: String, text: String) { withContext(Dispatchers.Default) { writing.withLock { val t = root / "$name.tmp"; files.write(t) { writeUtf8(text) }; files.atomicMove(t, root / name) } } }
+    override suspend fun write(name: String, text: String) { withContext(Dispatchers.Default) { writing.withLock { val t = root / "$name.tmp"; t.parent?.let { files.createDirectories(it) }; files.write(t) { writeUtf8(text) }; files.atomicMove(t, root / name) } } }
     override suspend fun secret(name: String) = read("$name.secret")
     override suspend fun keepSecret(name: String, text: String?) { if (text == null) delete((root / "$name.secret").toString()) else { write("$name.secret", text); NSFileManager.defaultManager.setAttributes(mapOf<Any?, Any?>(NSFileProtectionKey to NSFileProtectionCompleteUntilFirstUserAuthentication), (root / "$name.secret").toString(), null) } }
+
+    override fun biometric() = IosBiometric.kind()
+    override suspend fun askBiometric(title: String, back: String) = IosBiometric.ask(title, back)
+    override suspend fun keepBehindBiometric(name: String, text: String?, title: String, back: String) = IosBiometric.keep(name, text, title, back)
+    override suspend fun takeBehindBiometric(name: String, title: String, back: String) = IosBiometric.take(name, title, back)
 
     override fun now() = (NSDate().timeIntervalSince1970 * 1000).toLong()
     override val language get() = (NSLocale.preferredLanguages.firstOrNull() as? String) ?: "en"
@@ -245,11 +250,17 @@ class IosPlatform(private val scope: CoroutineScope) : Platform {
     override fun aidokuWorld(keep: (Map<String, String>) -> Unit) = iosAidokuWorld(scripts.newWorld(), keep, scripts.clearance)
     override suspend fun runPage(o: kotlinx.serialization.json.JsonObject) = browsing.run(o)
     override val dom: AidokuDom get() = KsoupDom
+    override suspend fun forgetSite(url: String) { siteOf(url)?.let { withContext(Dispatchers.Main) { IosPages.forget(it) } } }
     override suspend fun hiddenPage(script: String): WebPage? = withContext(Dispatchers.Main) { IosPages.openWith(script) }
     override suspend fun siteView(url: String, popups: Boolean): SiteView? = withContext(Dispatchers.Main) { runCatching { IosSiteView(url, popups) }.getOrNull() }
     override fun personWaits(on: Boolean) = browsing.personWaits(on)
     override suspend fun sendLong(url: String, headers: Map<String, String>, body: String): Answer { val g = Net.ask(Net.request(url, headers, "POST", body.encodeToByteArray(), 120.0)); return Answer(g.code, g.data.toBytes()) }
-    override suspend fun send(url: String, headers: Map<String, String>, body: String?, method: String?): Answer { val g = Net.ask(Net.request(url, headers, method, body?.encodeToByteArray())); return Answer(g.code, g.data.toBytes(), g.header("Retry-After"), g.url) }
+    override suspend fun send(url: String, headers: Map<String, String>, body: String?, method: String?): Answer { val g = Net.ask(Net.request(url, headers, method, body?.encodeToByteArray())); return Answer(g.code, g.data.toBytes(), g.header("Retry-After"), g.url, g.header("Content-Type")) }
+    override suspend fun leadsTo(url: String, headers: Map<String, String>, body: String?, method: String?): String? {
+        val g = Net.ask(Net.request(url, headers, method, body?.encodeToByteArray(), seconds = 15.0), follow = false)
+        if (g.code !in 300..399) return null
+        return g.header("location")?.let { NSURL.URLWithString(it, relativeToURL = NSURL.URLWithString(url))?.absoluteString }
+    }
     override fun socket(url: String, onText: (String) -> Unit, onEnd: (Int) -> Unit) = Net.socket(url, onText, onEnd)
     override val canSignIn = true
     override suspend fun signIn(name: String, url: String, back: String) = browsing.signIn(name, url, back)
@@ -292,6 +303,8 @@ class IosPlatform(private val scope: CoroutineScope) : Platform {
     init { own.onCopy = { copy(it) } }
     override fun copy(text: String): Boolean { UIPasteboard.generalPasteboard.string = text; return true }
     override val sharesText get() = true
+    // Pages may be looked inside from a Mac's Safari (Develop), with the device on a cable: read by each page as it opens.
+    override fun letInspect(on: Boolean) { PagesInspected.on = on }
     override fun shareText(text: String): Boolean {
         val from = topController() ?: return false
         val sheet = platform.UIKit.UIActivityViewController(activityItems = listOf(text), applicationActivities = null)
@@ -491,6 +504,21 @@ class IosPlatform(private val scope: CoroutineScope) : Platform {
     override fun lead(player: Player) { (player as? MpvVideo)?.let { if (shown !== it) shown = it; pipToFront() } }
     private var players = 0
     @Composable override fun rememberPlayer(bufferMb: Int, software: Boolean): Player {
+        Volumes()
+        return rememberMpv(bufferMb, software)
+    }
+    /** Swipe's first title readied on Home: no sound session taken (another app's music plays on) until it is heard, then as a player's. */
+    @Composable override fun rememberQuietPlayer(bufferMb: Int, software: Boolean): Player { val behind = LocalStore.current.prefs.keepBehind; return remember {
+        MpvVideo(IosHost(root / "subtitles"), IosMpv.make(), bufferMb, software, { 1f }) { u, h, of, always -> relay(u, h, of, always) }.also { it.behindSecs = behind; it.previewCore = { IosMpv.make(shown = false) }; it.soundless = true
+            it.onSound = { runCatching { AVAudioSession.sharedInstance().setCategory(AVAudioSessionCategoryPlayback, null); AVAudioSession.sharedInstance().setActive(true, null) } } } }
+    }
+    /** The quiet player taken up by the page: the volume's slider and keys as for one of its own. */
+    @Composable override fun rememberGiven(p: Player): Player {
+        Volumes()
+        return remember { systemSlider(); loudness = AVAudioSession.sharedInstance().outputVolume; (p as? MpvVideo)?.let { shown = it }; p }
+    }
+    /** While a page has a player: the phone's volume read, and the slider that keeps iOS's box away. */
+    @Composable private fun Volumes() {
         DisposableEffect(Unit) { players++; onDispose { if (--players == 0) { volumeView?.removeFromSuperview(); volumeView = null; buttons = null } } }
         // The phone's buttons (or Control Centre) moving the volume, read a few times a second: not a swipe's own steps, which say the volume themselves.
         LaunchedEffect(Unit) {
@@ -502,7 +530,6 @@ class IosPlatform(private val scope: CoroutineScope) : Platform {
                 if (since > 1500 && kotlin.math.abs(v - loudness) > .001f) { loudness = v; if (since > 3000) buttons = v }
             }
         }
-        return rememberMpv(bufferMb, software)
     }
     @Composable private fun rememberMpv(bufferMb: Int, software: Boolean): Player { val behind = LocalStore.current.prefs.keepBehind; return remember {
         AVAudioSession.sharedInstance().setCategory(AVAudioSessionCategoryPlayback, null); AVAudioSession.sharedInstance().setActive(true, null)

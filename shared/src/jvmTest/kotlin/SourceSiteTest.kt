@@ -1,0 +1,59 @@
+package com.streamlah
+
+import kotlinx.coroutines.*
+import java.io.File
+import kotlin.test.*
+
+/**
+ * Issue 34: a CloudStream source whose site waits behind Cloudflare's check. Its own address (mainUrl, as its extension
+ * names it) is kept, so its site can be opened in the app's own browser from its menu on Sources, or where its Home didn't
+ * load, and the check passed there.
+ */
+class SourceSiteTest {
+    private val files = java.util.concurrent.ConcurrentHashMap<String, String>()
+    private val pool = java.util.concurrent.Executors.newSingleThreadExecutor().asCoroutineDispatcher()
+    private val scope = CoroutineScope(SupervisorJob() + pool)
+    private val dir = File.createTempFile("plugins", "").let { it.delete(); it.mkdirs(); it }
+    private val visited = java.util.Collections.synchronizedList(ArrayList<String>())
+    private fun store(browser: Boolean = true): Store {
+        val real = DesktopPlatform(dir, dir, scope)
+        val p = object : Platform by real {
+            override suspend fun read(name: String) = files[name]
+            override suspend fun write(name: String, text: String) { files[name] = text }
+            override suspend fun engine(request: String): String {
+                val path = Regex("\"path\":\"([^\"]+)\"").find(request)?.groupValues?.get(1)
+                if ("loadPlugin" !in request || path == null) return """{"id":1,"result":{}}"""
+                val name = File(path).name.substringBefore('-')
+                val site = if (name == "Reelfren") ""","mainUrl":"https://reelfren.example"""" else if (name == "Odd") ",\"mainUrl\":\"\"" else ""
+                return """{"id":1,"result":{"providers":[{"name":"$name","hasMainPage":true,"sections":[]$site}]}}"""
+            }
+            override suspend fun download(url: String, name: String) = File(dir, name).apply { writeText("dex") }.path
+            override val visits get() = browser
+            override suspend fun visit(url: String, agent: String?): Map<String, String>? { visited += url; return mapOf("cf_clearance" to "x") }
+        }
+        return Store(p, scope)
+    }
+    private fun on(f: suspend () -> Unit) = runBlocking { withContext(pool) { f() } }
+    @AfterTest fun end() { scope.cancel(); dir.deleteRecursively() }
+
+    @Test fun keptAndVisited() = on {
+        val s = store(); s.start().join()
+        s.toggleInstall(PluginInfo("Reelfren", "Reelfren", "u1", 1), Repo("r", "R")).join()
+        s.toggleInstall(PluginInfo("Odd", "Odd", "u2", 1), Repo("r", "R")).join()
+        val reel = s.sources.first { it.name == "Reelfren" }; val odd = s.sources.first { it.name == "Odd" }
+        assertEquals("https://reelfren.example", reel.site)
+        // Kept as it was saved: known again before its extension starts.
+        withTimeoutOrNull(5000) { while (files["saved.json"]?.contains("reelfren.example") != true) delay(10) } ?: fail("not saved")
+        assertNull(odd.site, "an address that isn't one")
+        assertTrue(s.hasSite(reel)); assertFalse(s.hasSite(odd))
+        assertTrue(s.visitSource(reel)); assertEquals(listOf("https://reelfren.example"), visited.toList())
+        assertFalse(s.visitSource(odd)); assertEquals(1, visited.size)
+    }
+
+    /** Where the device has no browser of the app's own, nothing is offered. */
+    @Test fun noBrowserNothingOffered() = on {
+        val s = store(browser = false); s.start().join()
+        s.toggleInstall(PluginInfo("Reelfren", "Reelfren", "u1", 1), Repo("r", "R")).join()
+        assertFalse(s.hasSite(s.sources.first { it.name == "Reelfren" }))
+    }
+}

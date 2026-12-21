@@ -51,8 +51,10 @@ fun MusicSaved.taking(came: Map<String, String?>): MusicSaved {
             }
             "SLmP" -> { val id = p.getOrNull(2) ?: continue; if (v == null) lists.remove(id) else lists[id] = lists[id]?.copy(name = v) ?: OwnPlaylist(id, v) }
             "SLmS" -> { val id = p.getOrNull(2) ?: continue; val k = p.getOrNull(3) ?: continue; songs.getOrPut(id) { LinkedHashMap() }[k] = v?.let { runCatching { json.decodeFromString(Placed.serializer(), it) }.getOrNull() } }
-            "SLmR" -> if (v != null) runCatching { json.decodeFromString(kotlinx.serialization.builtins.ListSerializer(Song.serializer()), v) }.getOrNull()?.let { theirs ->
-                recent = (theirs + recent.filter { r -> theirs.none { it.key == r.key } }).take(MusicSaved.RECENT)
+            // Played lately as the device that changed it last has it (newest wins), so a song taken out, or all cleared, goes
+            // everywhere; past the [SENT_RECENT] it sends, the older ones here stay.
+            "SLmR" -> if (v == null) recent = emptyList() else runCatching { json.decodeFromString(kotlinx.serialization.builtins.ListSerializer(Song.serializer()), v) }.getOrNull()?.let { theirs ->
+                recent = (theirs + recent.drop(SENT_RECENT).filter { r -> theirs.none { it.key == r.key } }).take(MusicSaved.RECENT)
             }
         }
     }

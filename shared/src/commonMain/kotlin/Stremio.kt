@@ -116,8 +116,13 @@ fun addonBase(input: String): String {
     return t.substringBefore('#').substringBefore("?").removeSuffix("/").removeSuffix("/manifest.json").removeSuffix("/")
 }
 
+private val stremioKeys = listOf("resources", "catalogs", "types", "idPrefixes", "addonCatalogs", "behaviorHints")
+
 fun parseAddon(base: String, text: String): Addon? = runCatching {
     val o = lax.parseToJsonElement(text).jsonObject
+    // An add-on says what it has; a website's own manifest.json (its name, icons and start_url for a phone's home screen,
+    // QuickPlay's) says none of it, and is a website's.
+    if (stremioKeys.none { it in o }) return null
     val types = o.words("types"); val prefixes = o.words("idPrefixes")
     Addon(
         base, o.s("name") ?: return null, o.s("version") ?: "", o.s("description"), o.s("logo"),

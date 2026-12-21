@@ -39,6 +39,23 @@ class DiscoverTest {
         "n":{"value":{"value":{"type":"table_row","properties":{"@J":[["Nuvio",[["a","${Indexes.NUVIO}"]]]]}}}},
         "l":{"value":{"value":{"type":"table_row","properties":{"@J":[["Mine",[["a","http://127.0.0.1:17410/saved/manifest.json"]]]]}}}}}"""
 
+    /** Discover's front, kept to be read first: the picks, each row's best of the app's language and English (with their copies), and no more. */
+    @Test fun front() {
+        val many = Repo("https://cs/many.json", "Many", plugins = (1..30).map { PluginInfo("Film$it", "Film $it", "u", 1, 1, null, "en", null, listOf("Movie")) } +
+            PluginInfo("Thai", "Thai", "u", 1, 1, null, "th", null, listOf("Movie")) + PluginInfo("Picked", "Picked", "u", 1, 1, null, "th", null, listOf("Movie")))
+        fun aio(host: String) = Collected("https://$host/manifest.json", Addon("https://$host", "AIO Anime", "1", resources = listOf(AddonResource("meta", listOf("anime")))), id = "com.aio.anime")
+        val found = listOf(ListRead(many.url, many.name, many), ListRead("https://stremio-addons.net/c.json", "stremio-addons.net", addons = listOf(aio("a.example"), aio("b.example"))))
+        val all = offersOf(found)
+        val front = frontOf(found, all, listOf(Pick(Ecosystem.CloudStream, many.url, "Picked", "")), setOf("en"), each = 12)
+        val kept = offersOf(front)
+        val films = kept.filter { it.eco == Ecosystem.CloudStream }.map { it.id }
+        assertTrue("Picked" in films, "a pick is kept, of any language")
+        assertFalse("Thai" in films, "another language's isn't, unless it is a pick")
+        assertEquals(12 + 1, films.size, "each row's best few: $films")
+        // An add-on on several servers keeps them all, chosen on its page.
+        assertEquals(1, kept.count { it.eco == Ecosystem.Stremio }); assertEquals(1, kept.first { it.eco == Ecosystem.Stremio }.copies.size)
+    }
+
     @Test fun directories() {
         assertEquals(listOf(DirList("cloudstream", "https://a/r.json"), DirList("mihon", "https://m/index.pb"), DirList("stremio", "https://s/manifest.json")),
             Directory.read("https://d/x.json", """{"lists":[{"kind":"cloudstream","url":"https://a/r.json"},{"url":"https://m/index.pb"},"https://s/manifest.json",{"kind":"x","url":"ftp://no"}]}"""))
@@ -180,16 +197,6 @@ class DiscoverTest {
         assertEquals("Asian dramas the day they air, with subtitles", got[0].second)
     }
 
-    /** CloudStream's extensions for adults (of the kind NSFW) are marked so, as Mihon's are; from GizliKeyif, its deepfakes and leaks aren't offered. */
-    @Test fun forAdults() {
-        fun p(name: String, vararg types: String) = PluginInfo(name, name, "https://g/$name.cs3", 1, 1, null, "en", null, types.toList())
-        val g = Repo(Indexes.GIZLIKEYIF, "Cs-GizliKeyif", plugins = listOf(p("Beeg", "NSFW"), p("AdultDeepFakes", "NSFW"), p("HotLeak", "NSFW")))
-        val o = Repo("https://o/repo.json", "Other", plugins = listOf(p("AdultDeepFakes", "Movie"), p("Plain", "Movie")))
-        val got = offersOf(listOf(ListRead(g.url, g.name, g), ListRead(o.url, o.name, o)))
-        assertEquals(listOf("Beeg" to true, "AdultDeepFakes" to false, "Plain" to false), got.map { it.name to it.nsfw })
-        assertTrue(Directory.offered(Indexes.GIZLIKEYIF + "/", p("Beeg")) && !Directory.offered(Indexes.GIZLIKEYIF, p("HotLeak")))
-    }
-
     /** What kind each is, said first on its page: a source of its own on Home, or one that works behind the others. */
     @Test fun roles() {
         val cat = Collected("https://c/manifest.json", Addon("https://c", "Catalogs", catalogs = listOf(AddonCatalog("movie", "top", "Top")), resources = listOf(AddonResource("catalog"))))
@@ -309,8 +316,12 @@ class DiscoverTest {
         d.ownChanged(); withTimeout(5000) { while (d.offers.none { it.name == "Cinemeta" }) delay(20) }; assertTrue(d.installed(d.offers.first { it.name == "Cinemeta" }))
         d.remove(uhd).join(); assertFalse(d.installed(uhd)); assertEquals(1, s.saved.nuvio.size); d.install(uhd).join()
         // Read again on another start, from what was kept.
-        val again = Store(p, scope); again.start().join(); again.discovery.open(); withTimeout(10_000) { while (again.discovery.offers.isEmpty()) delay(20) }
-        assertEquals(12, again.discovery.offers.size)
+        // Its front first (Start here and each row's best, a few of thousands), then the whole.
+        assertNotNull(files[Discovery.FRONT])
+        val front = offersOf(kotlinx.serialization.json.Json { ignoreUnknownKeys = true }.decodeFromString(DiscoverCache.serializer(), files[Discovery.FRONT]!!).found)
+        assertTrue(front.any { it.name == "Dramacool" } && front.size < 12, "the front is the picks and each row's best: ${front.map { it.name }}")
+        val again = Store(p, scope); again.start().join(); again.discovery.open(); withTimeout(10_000) { while (again.discovery.loading || again.discovery.offers.isEmpty()) delay(20) }
+        assertFalse(again.discovery.partial); assertEquals(12, again.discovery.offers.size)
         // What a version before (beta.13) kept with no directory, the catalogue it came with: not shown, and let go.
         files[Discovery.FILE] = files[Discovery.FILE]!!.replace("\"address\":\"https://dir.example/streamlah.json\"", "\"address\":\"\"")
         again.setPrefs { it.copy(directory = "") }; withTimeout(5000) { while ("dir.example/streamlah.json" in files["saved.json"].orEmpty()) delay(20) }

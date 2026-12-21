@@ -212,15 +212,17 @@ fun HomeScreen(nav: Nav) {
                     if (watching.isNotEmpty()) Row(Modifier.focusRequester(clear).focusProperties { down = starts[0] }.pressable(16.dp) { nav.push(Screen.Watching(media)) }.padding(horizontal = 10.dp, vertical = 6.dp), Arrangement.spacedBy(4.dp), Alignment.CenterVertically) { Txt(tr("View more"), type.small); Icon(Icons.forward, 14.dp, Ink.mute) }
                 }
                 // As posters where the person chose them, unless the source's posters are wide themselves (as any row's, by its first);
-                // manga, novels and audiobooks always so, as their covers are.
+                // manga, novels and audiobooks always so, as their covers are, and short dramas, made to be held upright.
                 val reading = media == Media.Manga || media == Media.Novels
-                val cards = store.prefs.cards(store.platform); val posters = reading || media == Media.Audiobooks || cards == WatchCards.Posters && !Shapes.of(watching.first().first.title)
+                val cards = store.prefs.cards(store.platform); val posters = reading || media == Media.Audiobooks || media == Media.Shorts || cards == WatchCards.Posters && !Shapes.of(watching.first().first.title)
                 val wideW = if (posters) cardW else if (store.platform.hasWindow && wide) 296.dp else if (wide) 206.dp else 190.dp.let { if (spot && !posters) minOf(it, cardW * 1.5f * 16f / 9f) else it }
                 val along = rememberAheadState(); Sideways(along, 82.dp) { Margins(edge, edge) { LazyRow(Modifier.focusRestorer(starts[0]).focusGroup(), along, PaddingValues(horizontal = edge), horizontalArrangement = Arrangement.spacedBy(14.dp)) {
                     items(watching.size, key = { watching[it].first.title.key }, contentType = { 0 }) { i ->
                         val (p, from) = watching[i]; val t = p.title; val id = " watching" + t.key
                         WatchCard(p, wideW, 0, (if (i == 0) Modifier.focusRequester(starts[0]) else Modifier).then(if (i == watching.lastIndex) Modifier.focusProperties { right = clear } else Modifier).then(if (nav.opened == id) Modifier.focusRequester(back) else Modifier), { onFocus(t) }, {
-                            nav.opened = id; nav.watchSheet(store, p, from, false)
+                            // Taken out, the focus goes to the card beside it, not back to the top of Home (the page went up).
+                            val near = (watching.getOrNull(i + 1) ?: watching.getOrNull(i - 1))?.first?.title?.key
+                            nav.opened = id; nav.watchSheet(store, p, from, false) { nav.opened = near?.let { " watching" + it } }
                         }, posters, !reading && cards == WatchCards.Backdrops, freshTags[t.key]) { nav.opened = id; nav.playWatched(store, p, from) }
                     }
                 } } }
@@ -308,6 +310,8 @@ fun HomeScreen(nav: Nav) {
         if (rows.isEmpty()) {
             if (store.homeError != null) item(key = "error") {
                 Column(Modifier.fillMaxWidth().padding(edge, 60.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                    // A safe start left Home's source out: opened when asked, or another chosen above.
+                    if (store.skippedHome != null && store.skippedHome == store.current?.id) { Txt(store.homeError!!, type.body, maxLines = 4); Spacer(Modifier.height(14.dp)); Button(tr("Open it"), look = Look.Primary) { store.openSkippedHome() }; return@Column }
                     Txt(store.homeError!!, type.body, maxLines = 3); Spacer(Modifier.height(14.dp)); CheckButton(store.homeError, Modifier.padding(bottom = 12.dp)) { store.showHome() }; SiteButton(store.homeError, store.current?.id, null, Modifier.padding(bottom = 12.dp)) { store.showHome() }; if (store.downloads.all.any { it.state == Saved2.Done }) { Button(tr("Watch what is downloaded"), Icons.download, Look.Primary) { nav.showDownloads() }; Spacer(Modifier.height(10.dp)) }; Button(tr("Try again")) { store.showHome() }
                 }
             } else item(key = "bones") {
@@ -334,7 +338,8 @@ fun HomeScreen(nav: Nav) {
         ListRows(this).lines()
     } }
     if (store.christmasDressed) FairyLights(Modifier.align(Alignment.TopCenter).statusBarsPadding())
-    if (!wide) HeadBar(list, edge, content = buttons)
+    // Islands: the source, the party, the space and the profile are at the bottom (Islands.kt); the top keeps only the days to Christmas.
+    if (!wide) { if (store.prefs.dock != Dock.Islands) HeadBar(list, edge, content = buttons) else if (store.christmasNow) HeadBar(list, edge) { ChristmasChip(nav, small = false) } }
     pullMark() }
 }
 
@@ -498,7 +503,9 @@ fun DetailsScreen(screen: Screen.DetailsOf, nav: Nav) {
     val windowW = with(androidx.compose.ui.platform.LocalDensity.current) { androidx.compose.ui.platform.LocalWindowInfo.current.containerSize.width.toDp() }
     val rich by remember(episodes, pictured) { derivedStateOf { pictured || episodes.any { store.episodeScore(start, it) != null || store.episodePlot(start, it) != null } } }
     val columns = if (dense) (if (wide) 10 else 5) else if (wide) (if (windowW >= 1250.dp || !rich) 3 else 2) else 1
-    val ordered = remember(episodes, screen.newest) { if (screen.newest) episodes.asReversed() else episodes }
+    // Newest first or oldest, as last chosen for a title of its category (Discord: it went back to oldest on coming again).
+    val newest = store.mediaOf(start) in store.prefs.orders.newestFirst
+    val ordered = remember(episodes, newest) { if (newest) episodes.asReversed() else episodes }
     val pages = remember(ordered, dense) { pagesOf(ordered, if (!dense) 30 else if (ordered.size > 500) 100 else 50) }
     val page = (if (screen.page >= 0) screen.page else remember(pages) { pages.indexOfFirst { p -> p.any { it.data == progress?.data } } }).coerceIn(0, pages.size - 1)
     // Searched: those whose number begins so, or whose name says it, all of them rather than a range.
@@ -686,6 +693,10 @@ fun DetailsScreen(screen: Screen.DetailsOf, nav: Nav) {
                         if (error == null && t.type != "Live" && !reading && !ownPlay && store.source(t.source)?.let { it.addon == null } == true) NamedBelow(tr("Watch party")) { Box(Modifier.pressable(24.dp) { nav.partyPlay = ::play; nav.party = PartyView.Room }.semantics { contentDescription = tr("Watch party") }.size(48.dp).background(Ink.raised, androidx.compose.foundation.shape.RoundedCornerShape(24.dp)), Alignment.Center) { Icon(Icons.people, 20.dp, if (store.party.active) Ink.pandan else Ink.ivory) } }
                         // Sent to a friend, into their chat.
                         if (store.friends.book().friends.isNotEmpty() && t.type != "Live" && start.source != DIRECT) NamedBelow(tr("Send to a friend")) { Box(Modifier.pressable(24.dp) { sendToFriend(store, nav, t.copy(url = start.url, source = start.source)) }.semantics { contentDescription = tr("Send to a friend") }.size(48.dp).background(Ink.raised, RoundedCornerShape(24.dp)), Alignment.Center) { Icon(Icons.chat, 20.dp, Ink.ivory) } }
+                        // The same name searched in every source (issue 31: one source's links failing), in Search's box to be changed there.
+                        if (t.type != "Live" && start.source != DIRECT) NamedBelow(tr("Search every source")) { Box(Modifier.pressable(24.dp) {
+                            nav.searchEverywhere(store, t.name)
+                        }.semantics { contentDescription = tr("Search every source") }.size(48.dp).background(Ink.raised, RoundedCornerShape(24.dp)), Alignment.Center) { Icon(Icons.search, 20.dp, Ink.ivory) } }
                         // Its own page on the site its source takes it from, where its comments are: in the app's own browser (what its check gives kept for the source, as Open in WebView), the device's, or as a code to scan where there is none.
                         (d?.ids?.get("web")?.takeIf { it.startsWith("http") } ?: store.sitePage(start))?.let { web -> NamedBelow(tr("Open the site")) { Box(Modifier.pressable(24.dp) { nav.openSite(store, scope, start, web) { attempt++ } }.semantics { contentDescription = tr("Open the site") }.size(48.dp).background(Ink.raised, RoundedCornerShape(24.dp)), Alignment.Center) { Icon(Icons.globe, 20.dp, Ink.ivory) } } }
                     }
@@ -698,7 +709,7 @@ fun DetailsScreen(screen: Screen.DetailsOf, nav: Nav) {
                     if (d == null && error == null) Column(Modifier.padding(top = 22.dp).widthIn(max = 620.dp), Arrangement.spacedBy(10.dp)) {
                         for (part in listOf(1f, .94f, .6f)) Bone(Modifier.fillMaxWidth(part).height(13.dp))
                     }
-                    d?.plot?.let { var all by remember { mutableStateOf(false) }; Txt(remember(it) { story(it) }, type.body.copy(color = Ink.ivory.copy(alpha = .8f)), Modifier.padding(top = 18.dp).widthIn(max = 620.dp).then(if (store.platform.isTv) Modifier else Modifier.pointerInput(Unit) { detectTapGestures { all = !all } }), if (all) 60 else if (wide) 5 else 4) }
+                    d?.plot?.let { var all by remember { mutableStateOf(false) }; Copyable { Txt(remember(it) { story(it) }, type.body.copy(color = Ink.ivory.copy(alpha = .8f)), Modifier.padding(top = 18.dp).widthIn(max = 620.dp).then(if (store.platform.isTv) Modifier else Modifier.tappedOver { all = !all }), if (all) 60 else if (wide) 5 else 4) } }
                     // Its kinds as pills.
                     if (!d?.tags.isNullOrEmpty()) FlowRow(Modifier.padding(top = 14.dp).widthIn(max = 620.dp), Arrangement.spacedBy(8.dp), Arrangement.spacedBy(8.dp)) {
                         for (g in saidAll(d.tags.take(6))) Box(Modifier.background(Ink.ivory.copy(alpha = .08f), RoundedCornerShape(14.dp)).padding(horizontal = 12.dp, vertical = 5.dp)) { Txt(g, type.small.copy(color = Ink.ivory.copy(alpha = .85f), fontWeight = FontWeight.SemiBold)) }
@@ -744,7 +755,7 @@ fun DetailsScreen(screen: Screen.DetailsOf, nav: Nav) {
                     tool = 1
                     nav.sheet = Sheet(tr("Episodes"), null, pages.mapIndexed { i, p -> rangeLabel(p, i * pages[0].size) + (if (p.any { it.data == progress?.data }) "   ·   " + tr("You are here") else "") to { screen.page = i } }, page)
                 }
-                OrderSwitch(screen.newest) { screen.newest = it; screen.page = 0 }
+                OrderSwitch(newest) { on -> val m = store.mediaOf(start); store.setPrefs { it.copy(orders = it.orders.copy(newestFirst = if (on) it.orders.newestFirst + m else it.orders.newestFirst - m)) }; screen.page = 0 }
                 if (scored) Chip(tr("Season map"), mapOpen, icon = Icons.grid) { mapOpen = !mapOpen }
                 // Many of them: searched by number or name as it is typed; a number, entered, goes straight to it.
                 if (episodes.size > 12) {
@@ -837,8 +848,10 @@ private fun EpisodeTile(of: Title, e: Episode, dense: Boolean, /** Its picture a
     val score = store.episodeScore(of, e)
     val kind = episodeKind(of, e)
     val plot = store.episodePlot(of, e)
+    // When its source put it up, where it says (Discord, Lims: "Yesterday", or its date).
+    val put = e.date?.let { putUp(it, store.platform.now()) }
     val plotLines = if (store.platform.isTv || LocalWide.current) 3 else 2
-    Row(modifier.fillMaxHeight().pressable(14.dp, onLong = onLong, onClick = onClick).background(Ink.raised, shape).then(far).heightIn(min = if (look != null) 84.dp else 58.dp).padding(start = if (look != null) 6.dp else 16.dp, end = 16.dp, top = if (plot != null) 6.dp else 0.dp, bottom = if (plot != null) 8.dp else 0.dp), Arrangement.spacedBy(14.dp), Alignment.CenterVertically) {
+    Row(modifier.fillMaxHeight().pressable(14.dp, onLong = onLong, onClick = onClick).background(Ink.raised, shape).then(far).heightIn(min = if (look != null) 84.dp else 58.dp).padding(start = if (look != null) 6.dp else 16.dp, end = 16.dp, top = if (plot != null || put != null) 6.dp else 0.dp, bottom = if (plot != null || put != null) 8.dp else 0.dp), Arrangement.spacedBy(14.dp), Alignment.CenterVertically) {
         if (look != null) {
             // Lighter graphics: a plain cover in place of the blur, which a TV's processor paid for on every press.
             // The one to play next carries a play button on its picture; one seen, a tick in its corner.
@@ -861,7 +874,7 @@ private fun EpisodeTile(of: Title, e: Episode, dense: Boolean, /** Its picture a
                     Txt(if (hidden) shownNumber(e)?.let { tr("Episode {1}", it) } ?: e.label else lookName(of, e, look), if (seen) type.label.copy(color = Ink.mute) else type.label, Modifier.weight(1f, fill = false), maxLines = 2)
                     if (named == null) { score?.let { EpisodeScoreTag(it) }; kind?.let { EpisodeKindPill(it) } }
                 }
-                plot?.let { EpisodePlot(it, hidden, plotLines, Modifier.padding(top = 2.dp)) }
+                EpisodeLines(put, plot, hidden, plotLines, Modifier.padding(top = 2.dp))
             }
         } else {
             // The number once: beside a title, or within "Episode 5" when there is none.
@@ -873,7 +886,7 @@ private fun EpisodeTile(of: Title, e: Episode, dense: Boolean, /** Its picture a
                     score?.let { EpisodeScoreTag(it) }
                     kind?.let { EpisodeKindPill(it) }
                 }
-                plot?.let { EpisodePlot(it, hidden, plotLines) }
+                EpisodeLines(put, plot, hidden, plotLines)
             }
         }
         if (look == null) { if (current) Icon(Icons.play, 16.dp, Ink.pandan) else if (seen) Icon(Icons.check, 16.dp, Ink.pandan) }
@@ -1048,7 +1061,12 @@ fun SearchScreen(nav: Nav) {
         val (columns, eachW) = filling(maxWidth - edge * 2, cardW, 14.dp, if (wide) 1 else 3)
         // Pressing anywhere else puts the card away.
         Column(Modifier.fillMaxSize().pointerInput(Unit) { detectTapGestures { close() } }.clearOfTop().padding(top = 28.dp)) {
-            Field(nav.query, if (here != null) tr("Search {1}", here.name) else if (all) tr("Search every source") else tr("Search {1}", media.label), Modifier.padding(horizontal = edge).widthIn(max = 760.dp).fillMaxWidth().focusRequester(first).onFocusChanged { inBox = it.hasFocus; if (!it.isFocused) quiet = false else if (quiet) quiet = false else if (!open && settled && !mouse) { open = true; pressed++ } }.focusProperties { canFocus = settled; if (lines.isNotEmpty()) down = hint }, icon = Icons.search, onClear = { nav.query.setTextAndPlaceCursorAtEnd("") }, onPress = { if (!open) { open = true; pressed++ } }) { make(nav.query.text.toString().trim()) }
+            // Come from a title page: a way back to it, beside the box (Back and Esc go there too).
+            val backTo = nav.backTo
+            Row(Modifier.padding(horizontal = edge), verticalAlignment = Alignment.CenterVertically) {
+            if (backTo != null && !store.platform.isTv) { BackKey(nav) { nav.comeBack() }; Spacer(Modifier.width(12.dp)) }
+            Field(nav.query, if (here != null) tr("Search {1}", here.name) else if (all) tr("Search every source") else tr("Search {1}", media.label), Modifier.weight(1f, fill = false).widthIn(max = 760.dp).fillMaxWidth().focusRequester(first).onFocusChanged { inBox = it.hasFocus; if (!it.isFocused) quiet = false else if (quiet) quiet = false else if (!open && settled && !mouse) { open = true; pressed++ } }.focusProperties { canFocus = settled; if (lines.isNotEmpty()) down = hint }, icon = Icons.search, onClear = { nav.query.setTextAndPlaceCursorAtEnd("") }, onPress = { if (!open) { open = true; pressed++ } }) { make(nav.query.text.toString().trim()) }
+            }
             val list = rememberAheadState()
             val results = finder.results
             val blank = typed.isBlank()
@@ -1177,20 +1195,23 @@ fun SearchScreen(nav: Nav) {
  * What one stream of [t]'s can do besides playing here: its link or name copied, played or downloaded in another app.
  * A torrent is made a link first where it is played elsewhere; its magnet is what is copied and downloaded.
  */
-fun heldStream(store: Store, scope: kotlinx.coroutines.CoroutineScope, t: Title, episode: Episode, l: Stream, subtitles: List<Subtitle>): Held {
+/** [elsewhere]: with Play and Download in another app (not in the player's own list of streams, which has its own line to play elsewhere). */
+fun heldStream(store: Store, scope: kotlinx.coroutines.CoroutineScope, t: Title, episode: Episode, l: Stream, subtitles: List<Subtitle>, elsewhere: Boolean = true): Held {
     val p = store.platform
+    // A computer's players too (VLC, PotPlayer, mpv, IINA: issue 31); it says so where there is none.
+    val other = elsewhere && !l.drm && (p.androidHost || p.hasWindow)
     fun copied(text: String, said: String) { store.notice = if (p.copy(text)) said else tr("This device can't copy") }
     return Held(l, listOfNotNull<Pair<String, () -> Unit>>(
         tr("Copy the link") to { copied(l.url, tr("Link copied")) },
         tr("Copy the name") to { copied(l.name, tr("Name copied")) },
-        if (p.androidHost && !l.drm) tr("Play in another app") to {
+        if (other) tr("Play in another app") to {
             scope.launch {
                 val s = try { store.torrents.playable(l, episode.season, episode.number) } catch (e: CancellationException) { throw e } catch (e: Throwable) { store.notice = e.message ?: tr("Could not play it"); null }
-                if (s != null && !p.playElsewhere(s, subtitles.distinctBy { it.url }, t.name, store.progress(t)?.takeIf { it.data == episode.data }?.positionMs ?: 0, null) { at, of -> if (at > 0 && of > 0) store.watched(t, episode, at, of) })
+                if (s != null && !p.playElsewhere(s, subtitles.distinctBy { it.url }, t.name, store.progress(t)?.takeIf { it.data == episode.data }?.positionMs ?: 0, if (p.androidHost) null else store.prefs.player) { at, of -> if (at > 0 && of > 0) store.watched(t, episode, at, of) })
                     store.notice = tr("There is no other player here")
             }
         } else null,
-        if (p.androidHost && !l.drm) tr("Download in another app") to { if (!p.downloadElsewhere(l, t.name)) store.notice = tr("There is no app here to download with") } else null,
+        if (elsewhere && p.androidHost && !l.drm) tr("Download in another app") to { if (!p.downloadElsewhere(l, t.name)) store.notice = tr("There is no app here to download with") } else null,
     ) + whose(store, l))
 }
 
@@ -1260,8 +1281,8 @@ fun Nav.playWatched(store: Store, p: Progress, from: Pair<Tracker, Listed>?) {
     if (from != null) openListed(store, p.title) else if (p.caughtUp) push(Screen.DetailsOf(p.title)) else push(resume(p))
 }
 
-/** A Keep watching card held: play, its page, or out of Keep watching; on its own page ([page]) all of it too. */
-fun Nav.watchSheet(store: Store, p: Progress, from: Pair<Tracker, Listed>?, page: Boolean) {
+/** A Keep watching card held: play, its page, or out of Keep watching; on its own page ([page]) all of it too. Taken out, [gone] (the focus to the card beside it). */
+fun Nav.watchSheet(store: Store, p: Progress, from: Pair<Tracker, Listed>?, page: Boolean, gone: () -> Unit = {}) {
     val t = p.title
     // What is read is in chapters, as its card says, and out of Keep reading.
     val where = if (t.read) p.number?.let { tr("Chapter {1}", it) } else place(p.season, p.number)
@@ -1269,7 +1290,7 @@ fun Nav.watchSheet(store: Store, p: Progress, from: Pair<Tracker, Listed>?, page
     // Its picture with how far over the choices; going on is the big one, its page the plain one, taking it out in red.
     sheet = if (from != null) Sheet(t.name, listOfNotNull(where, tr("From {1}", from.first.label)).joinToString("  ·  "), listOf(
         (if (t.explored) detailsWord(t) else tr("Search")) to { playWatched(store, p, from) },
-        out to { store.trackers.lists.hide(from.first, from.second) },
+        out to { gone(); store.trackers.lists.hide(from.first, from.second) },
     ), watched = p, looks = { if (it == 0) Look.Primary else Look.Danger })
     else {
         val left = if (!t.read && !p.caughtUp && p.positionMs > 0 && p.durationMs > p.positionMs) (p.durationMs - p.positionMs) / 60_000 else 0
@@ -1279,7 +1300,7 @@ fun Nav.watchSheet(store: Store, p: Progress, from: Pair<Tracker, Listed>?, page
         val all = listOfNotNull(
             if (p.caughtUp) null else (go to { playWatched(store, p, null) }) to Look.Primary,
             (detailsWord(t) to { push(Screen.DetailsOf(t)) }) to (if (p.caughtUp) Look.Primary else Look.Plain),
-            (out to { store.forget(t) }) to Look.Danger,
+            (out to { gone(); store.forget(t) }) to Look.Danger,
             if (page && store.saved.history.size > 1) ((if (t.read) tr("Clear all of Keep reading") else tr("Clear all of Keep watching")) to { clearWatching(store, store.mediaOf(p)) }) to Look.Danger else null,
         )
         Sheet(t.name, listOfNotNull(where, if (left > 0) tr("{1} min left", left) else null, t.source.substringAfter('/')).joinToString("  ·  "), all.map { it.first }, watched = p, looks = { all[it].second })
@@ -1304,11 +1325,13 @@ fun WatchingScreen(s: Screen.Watching, nav: Nav) {
     val tracked = store.trackers.lists
     val all = remember(store.saved.history, tracked.all, tracked.hidden, s.media, store.prefs.placed) { store.watchingIn(s.media, true) }
     val reading = s.media == Media.Manga || s.media == Media.Novels
-    val cards = store.prefs.cards(store.platform); val posters = reading || s.media == Media.Audiobooks || cards == WatchCards.Posters && all.firstOrNull()?.let { !Shapes.of(it.first.title) } != false
+    val cards = store.prefs.cards(store.platform); val posters = reading || s.media == Media.Audiobooks || s.media == Media.Shorts || cards == WatchCards.Posters && all.firstOrNull()?.let { !Shapes.of(it.first.title) } != false
     val least = if (posters) cardWidth() else if (wide) 240.dp else 160.dp
     val first = remember { FocusRequester() }; val back = remember { FocusRequester() }
     val grid = rememberAheadGrid()
     if (store.platform.keys) LaunchedEffect(Unit) { if (s.opened == null || !back.take()) first.take() }
+    // A sheet closed: the focus back on its card, or the one beside it where it was taken out.
+    if (store.platform.keys) { var seen by remember { mutableIntStateOf(nav.closedSheet) }; LaunchedEffect(nav.closedSheet) { if (nav.closedSheet != seen) { seen = nav.closedSheet; if (s.opened != null && !back.take()) first.take() } } }
     // The last one gone: nothing left to show here.
     LaunchedEffect(all.isEmpty()) { if (all.isEmpty()) nav.pop() }
     Column(Modifier.fillMaxSize().ground().clearOfTop().padding(top = 28.dp)) {
@@ -1325,7 +1348,8 @@ fun WatchingScreen(s: Screen.Watching, nav: Nav) {
             items(all.size, key = { all[it].first.title.key }, contentType = { 0 }) { i ->
                 val (p, from) = all[i]; val id = p.title.key
                 WatchCard(p, w, 0, if (s.opened == id) Modifier.focusRequester(back) else if (i == 0) Modifier.focusRequester(first) else Modifier, {}, {
-                    s.opened = id; nav.watchSheet(store, p, from, true)
+                    val near = (all.getOrNull(i + 1) ?: all.getOrNull(i - 1))?.first?.title?.key
+                    s.opened = id; nav.watchSheet(store, p, from, true) { s.opened = near }
                 }, posters, !reading && cards == WatchCards.Backdrops) { s.opened = id; nav.playWatched(store, p, from) }
             }
         } } }
@@ -1380,8 +1404,12 @@ fun TitleName(t: Title, d: Details?, failed: Boolean = false, named: (Int) -> Un
     var words by remember { mutableStateOf(Ink.light) }
     var late by remember { mutableStateOf(false) }
     val wanted = when { logo != null && !noLogo -> 1; found.first -> 2; else -> null }
-    // Its details still coming (a website's take seconds, and its ids come with them): held until they are (a site's first title, ten seconds and more), 30 s at most, then 1.5 s for the logo they lead to.
-    LaunchedEffect(wanted == null, d == null) { if (wanted == null) { delay(if (d == null) 30_000 else 1500); late = true } }
+    // Its details still coming (a website's take seconds, and its ids come with them): held until they are (a site's first title, ten seconds and more), 30 s at most,
+    // then 1.5 s for the logo they lead to. One its source gives no id (a website's) is matched by its name first and TMDB asked for its pictures after,
+    // near two seconds together: held while that is looked for, 6 s at most (1.5 s showed its name in words the first time, its logo only the next).
+    // One that has none is in words as soon as that is known.
+    val byName = d != null && d.ids["imdb"]?.startsWith("tt") != true && d.ids["tmdb"] == null
+    LaunchedEffect(wanted == null, d == null) { if (wanted == null) { delay(if (d == null) 30_000 else if (byName) 6000 else 1500); late = true } }
     // Its details failed: in words at once.
     val shows = if (words) 2 else wanted ?: if (late || failed) 2 else 0
     if (shows == 2 && !words) SideEffect { words = true }
@@ -1465,16 +1493,7 @@ private fun NamedBelow(name: String, content: @Composable () -> Unit) {
     }
 }
 
-/** Oldest first or newest first: two halves of one switch, each a stop for a remote. */
+/** Oldest first or newest first: a sliding pill ([SlidingChoice]), each half a stop for a remote. */
 @Composable
-private fun OrderSwitch(newest: Boolean, set: (Boolean) -> Unit) {
-    val type = LocalType.current
-    Row(Modifier.background(Ink.raised, RoundedCornerShape(23.dp)).padding(4.dp), Arrangement.spacedBy(2.dp), Alignment.CenterVertically) {
-        for ((on, word) in listOf(false to tr("Oldest first"), true to tr("Newest first"))) {
-            val chosen = on == newest
-            Box(Modifier.pressable(19.dp) { set(on) }.background(if (chosen) Ink.ivory else Color.Transparent, RoundedCornerShape(19.dp)).height(38.dp).padding(horizontal = 14.dp), Alignment.Center) {
-                Txt(word, type.label.copy(color = if (chosen) Ink.base else Ink.mute, fontSize = 14.sp), maxLines = 1)
-            }
-        }
-    }
-}
+private fun OrderSwitch(newest: Boolean, set: (Boolean) -> Unit) =
+    SlidingChoice(listOf(tr("Oldest first"), tr("Newest first")), if (newest) 1 else 0, height = 46.dp) { set(it == 1) }

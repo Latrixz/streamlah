@@ -8,8 +8,14 @@ const val DIRECT = "direct/Link"
 /** The kind of stream an address is, by its end. */
 fun streamKindOf(url: String): String {
     val path = url.substringBefore('?').substringBefore('#').lowercase().trimEnd('/')
-    return when { path.endsWith(".m3u8") || path.endsWith(".m3u") -> "M3U8"; path.endsWith(".mpd") -> "DASH"; else -> "VIDEO" }
+    return when { path.endsWith(".m3u8") || path.endsWith(".m3u") || hlsShaped(url) -> "M3U8"; path.endsWith(".mpd") -> "DASH"; else -> "VIDEO" }
 }
+
+/**
+ * An HLS list named without ".m3u8": at /hls/ on a host named for them ("m3u8-play-9str.…/hls/1080/…/<key>", m4uhdfree's
+ * player's), or under its height there ("/hls/1080/…"); or a "master.txt" under /hls (hgcloud.to's "/hls3/…/master.txt").
+ */
+fun hlsShaped(url: String) = Regex("(?i)^https?://[^/]*m3u8[^/]*/hls/|/hls/(240|360|480|720|1080|1440|2160)p?/[^?#]+/|/hls\\d*/[^?#]+/(master|index)\\.txt(\\?|$)").containsMatchIn(url.substringBefore('#'))
 
 /** A name for an address or file: its last part, read, without what it ends in. */
 fun nameOfAddress(url: String): String {

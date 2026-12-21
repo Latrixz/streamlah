@@ -26,6 +26,8 @@ class SyncTest {
         assertEquals(Room.Custom, got.room); assertTrue(got.theme!!.sameAs(own)); assertEquals(AppLetters.Hand, got.letters); assertTrue(got.glassy)
         assertEquals(AppLetters.Rounded, LookCode.read(LookCode.write(Prefs().copy(letters = AppLetters.Rounded)))?.letters)
         assertEquals(AppLetters.Pixel, LookCode.read(LookCode.write(Prefs().copy(letters = AppLetters.Pixel)))?.letters)
+        // Every poster size goes in the short code, the largest (200 %, for small TVs) too.
+        for (s in posterSizes) assertEquals(s, LookCode.read(LookCode.write(Prefs().copy(posterSize = s)))?.posterSize)
         assertNull(LookCode.read(long.dropLast(1) + (if (long.last() == 'A') 'B' else 'A')))
         // Kept among Your themes: it comes back as it is kept there, named.
         assertEquals("Sakura", LookCode.apply(Prefs(themes = listOf(own)), got).theme?.name)
@@ -72,6 +74,18 @@ class SyncTest {
         var stuck = false
         override suspend fun fetch(url: String): String { if (stuck) kotlinx.coroutines.awaitCancellation(); return pages[url] ?: "{}" }
         override suspend fun follow(url: String) = url to fetch(url)
+        /** A phone's finger or face: what it has set up, whether the next prompt is the person's, how many were shown, and what is kept behind it. */
+        var bio: Biometric? = null; var bioYes = true; var prompts = 0
+        val faced = HashMap<String, String>()
+        override fun biometric() = bio
+        override suspend fun askBiometric(title: String, back: String): Boolean { if (bio == null) return false; prompts++; return bioYes }
+        override suspend fun keepBehindBiometric(name: String, text: String?, title: String, back: String): Boolean {
+            if (text == null) { faced.remove(name); return true }
+            if (bio?.strong == null) return false
+            prompts++; if (!bioYes) return false
+            faced[name] = text; return true
+        }
+        override suspend fun takeBehindBiometric(name: String, title: String, back: String): String? { if (bio?.strong == null) return null; prompts++; return if (bioYes) faced[name] else null }
         val secrets = HashMap<String, String>()
         override suspend fun secret(name: String) = secrets[name]
         override suspend fun keepSecret(name: String, text: String?) { if (text == null) secrets.remove(name) else secrets[name] = text }
@@ -95,7 +109,7 @@ class SyncTest {
             mostDownloading.accumulateAndGet(downloading.incrementAndGet(), ::maxOf)
             try { if (downloadWait > 0) delay(downloadWait); return downloaded(url, name) } finally { downloading.decrementAndGet() }
         }
-        private fun downloaded(url: String, name: String) = if (url.startsWith("https://kt/")) "$pluginDir/$name".also { disk[it] = "KOTATSU $url".encodeToByteArray() } else if (url.startsWith("https://aidoku/")) "$pluginDir/$name".also { disk[it] = aidokuSource() } else if (url.startsWith("https://vega/")) "$pluginDir/$name".also { disk[it] = VEGA_POSTS.encodeToByteArray() } else if (url.startsWith("https://yorin/")) "$pluginDir/$name".also { disk[it] = YORIN_EXT.encodeToByteArray() } else if (url.startsWith("https://myo/")) "$pluginDir/$name".also { disk[it] = MYO_EXT.encodeToByteArray() } else if (url.startsWith("https://x/")) "$pluginDir/$name".also { disk[it] = "PLUGIN $url".encodeToByteArray() } else if (url.startsWith("https://m/")) "m:$url" else if (url == anime) anime else "p"
+        private fun downloaded(url: String, name: String) = if (url.startsWith("https://kt/")) "$pluginDir/$name".also { disk[it] = "KOTATSU $url".encodeToByteArray() } else if (url.startsWith("https://aidoku/")) "$pluginDir/$name".also { disk[it] = aidokuSource() } else if (url.startsWith("https://vega/")) "$pluginDir/$name".also { disk[it] = VEGA_POSTS.encodeToByteArray() } else if (url.startsWith("https://yorin/")) "$pluginDir/$name".also { disk[it] = YORIN_EXT.encodeToByteArray() } else if (url.startsWith("https://sora/")) "$pluginDir/$name".also { disk[it] = SORA_JS.encodeToByteArray() } else if (url.startsWith("https://myo/")) "$pluginDir/$name".also { disk[it] = MYO_EXT.encodeToByteArray() } else if (url.startsWith("https://x/")) "$pluginDir/$name".also { disk[it] = "PLUGIN $url".encodeToByteArray() } else if (url.startsWith("https://m/")) "m:$url" else if (url == anime) anime else "p"
         /** A music source's file: docs/music's example, whatever its address. */
         override suspend fun readBytes(path: String) = if (path.startsWith("m:")) java.io.File("../docs/music/archive.js").readBytes() else disk[path]
         override suspend fun writeBytes(path: String, bytes: ByteArray) { disk[path] = bytes }
@@ -172,15 +186,21 @@ class SyncTest {
             }
             return out.toByteArray()
         }
-        const val VEGA_POSTS = """exports.getPosts = async function () { return []; };"""
+        /** A Sora module: its functions in the open. */
+        const val SORA_JS = """async function searchResults(k) { return JSON.stringify([{ title: "One", image: "", href: "https://site/1" }]); }
+            async function extractEpisodes(u) { return JSON.stringify([{ href: u + "/e1", number: 1 }]); }
+            async function extractStreamUrl(u) { return "https://cdn/v.m3u8"; }"""
+        const val VEGA_POSTS = """exports.getPosts = async function () { return [{ title: "One", link: "https://site/1", image: "" }]; };"""
         private const val VEGA_SETTINGS = """exports.getSettingsSchema = async function () { return [{ key: "q", type: "select", label: "Q", options: [{ label: "A", value: "a" }, { label: "B", value: "b" }], defaultValue: "a" }]; };"""
         private const val MYO_ENTRY = """{"name":"Test","id":123,"baseUrl":"https://example.com","lang":"en","iconUrl":"","isNsfw":false,"hasCloudflare":false,"sourceCodeUrl":"https://myo/test.js","apiUrl":"","version":"0.1.2","itemType":0,"sourceCodeLanguage":1,"notes":""}"""
         val web = mapOf("https://vega/manifest.json" to """[{"display_name":"Test","value":"t","version":"1.2","icon":"","type":"global","disabled":false}]""",
             "https://vega/dist/t/catalog.js?v=1002000" to """exports.catalog = [{ title: "Latest", filter: "/l" }]; exports.genres = [];""",
-            "https://vega/dist/t/meta.js?v=1002000" to """exports.getMeta = async function () { return { title: "x", linkList: [] }; };""",
-            "https://vega/dist/t/stream.js?v=1002000" to """exports.getStream = async function () { return []; };""",
+            "https://vega/dist/t/meta.js?v=1002000" to """exports.getMeta = async function () { return { title: "One", type: "movie", linkList: [{ title: "1080p", directLinks: [{ title: "Movie", link: "https://site/f" }] }] }; };""",
+            "https://vega/dist/t/stream.js?v=1002000" to """exports.getStream = async function () { return [{ server: "Main", link: "https://cdn/v.m3u8", type: "m3u8", quality: "1080" }]; };""",
             "https://vega/dist/t/settings.js?v=1002000" to VEGA_SETTINGS,
             "https://yorin/index.json" to "[$YORIN_ENTRY]",
+            "https://sora/modules.json" to """{"repo":"https://raw.githubusercontent.com/me/mods","modules":[{"id":"test","name":"Test","category":"anime","manifestUrl":"https://sora/test.json"},{"id":"test-eclipse","name":"Test","category":"anime","manifestUrl":"https://sora/test-eclipse.json"}]}""",
+            "https://sora/test.json" to """{"sourceName":"Test","iconUrl":"https://sora/i.png","version":"1.0.0","language":"English","baseUrl":"https://site/","scriptUrl":"https://sora/test.js","type":"anime","asyncJS":true}""",
             "https://aidoku/index.min.json" to """{"name":"Test sources","sources":[{"id":"en.test","name":"Test","version":1,"iconURL":"icons/en.test.png","downloadURL":"sources/en.test-v1.aix","languages":["en"],"contentRating":0,"baseURL":"https://example.com","minAppVersion":"0.7.1"}]}""",
             "https://myo/index.json" to "[$MYO_ENTRY, ${MYO_ENTRY.replace("\"id\":123", "\"id\":124").replace("test.js", "test.dart").replace("\"sourceCodeLanguage\":1", "\"sourceCodeLanguage\":0")}]",
             "https://l/repo.json" to """{"name":"L","pluginLists":["https://l/plugins.json"]}""", "https://x/repo.json" to """{"name":"X","pluginLists":["https://x/plugins.json"]}""", "https://x/plugins.json" to """[{"internalName":"Cableav","name":"CableAV","url":"c","version":1,"tvTypes":["NSFW"]},{"internalName":"Dramas","name":"Dramas","url":"d","version":1}]""", "https://l/plugins.json" to """[{"internalName":"Kisskh","name":"Kisskh","url":"u","version":1}]""",
@@ -193,6 +213,29 @@ class SyncTest {
         return s to d
     }
     private val t = Title("A drama", "https://k/1", "Kisskh/Kisskh Asia", poster = "p.jpg", type = "AsianDrama")
+
+    /**
+     * A safe start (Android's page after a run that closed, Open safely): Home's source isn't opened and no extension is loaded
+     * by itself; Open it loads it; the next start, not safe, opens it as usual. Nothing chosen is changed.
+     */
+    @Test fun safeStart() = runBlocking<Unit> {
+        val server = Server(); val (a, da) = device(server)
+        a.choose(a.sources.single { it.name == "Kisskh Asia" }); withTimeout(5000) { while (a.homeLoading) delay(10) }
+        val home = a.current!!.id; assertTrue(da.loads.get() > 0)
+        try {
+            SafeStart.asked = true
+            val (b, db) = device(server, da.files, install = false); delay(200)
+            assertEquals(home, b.current?.id); assertEquals(home, b.skippedHome)
+            assertEquals(0, db.loads.get()); assertTrue(b.rows.isEmpty()); assertFalse(b.homeLoading)
+            assertTrue("Kisskh Asia" in b.homeError.orEmpty(), b.homeError)
+            b.openSkippedHome(); withTimeout(5000) { while (b.homeLoading || db.loads.get() == 0) delay(10) }
+            assertNull(b.skippedHome); assertTrue(db.loads.get() > 0)
+            assertFalse("closed last time" in b.homeError.orEmpty(), b.homeError)
+        } finally { SafeStart.asked = false }
+        val (c, dc) = device(server, da.files, install = false)
+        assertNull(c.skippedHome); withTimeout(5000) { while (dc.loads.get() == 0) delay(10) }
+        assertEquals(home, c.current?.id)
+    }
     private fun ep(n: Int) = Episode("Ep $n", 1, n, """{"id":$n}""", null, null, null)
     private val provider = "cs3:" + sha1("https://l/repo.json").take(10) + "/Kisskh/Kisskh Asia"
 
@@ -342,6 +385,19 @@ class SyncTest {
         // Deleted on a, gone on b; played on a, there on b.
         da.clock += 9000; a.music.deleteList(road); a.music.player.play(listOf(song(9))); a.sync.run(); b.sync.run()
         assertFalse(b.saved.music.lists.any { it.id == road })
+    }
+
+    /** Played lately: a song taken out on one device is out on the other, and cleared there when cleared here. */
+    @Test fun musicPlayedLatelyRemoved() = runBlocking<Unit> {
+        val server = Server(); val (a, da) = device(server, install = false); val (b, db) = device(server, install = false)
+        fun song(n: Int) = Song("$n", "Song $n", "audius", "Artist", "a1")
+        a.changeMusic { it.copy(recent = listOf(song(1), song(2), song(3))) }
+        assertNull(a.sync.create()); assertNull(b.sync.join(a.sync.state.code!!))
+        assertEquals(listOf("1", "2", "3"), b.saved.music.recent.map { it.id })
+        db.clock += 5000; b.music.forgetRecent(setOf(song(2).key)); b.sync.run(); a.sync.run()
+        assertEquals(listOf("1", "3"), a.saved.music.recent.map { it.id })
+        da.clock += 9000; a.music.clearRecent(); a.sync.run(); b.sync.run()
+        assertTrue(b.saved.music.recent.isEmpty())
     }
 
     /** A device that joins shows what comes, and then asks who's watching: a profile with a PIN isn't simply opened. One open to all is entered at once. */
@@ -547,6 +603,26 @@ class SyncTest {
         assertTrue(back.collections.single { it.id == id }.hidden); assertEquals(6, back.prefs.libraryEvery); assertEquals(NewDownloads.All, back.prefs.downloadNew)
     }
     /**
+     * Newest first on a manga's page (Discord: it went back to oldest on leaving): kept for every manga, not for shows; on the other
+     * device and in a backup, and taken back to oldest there too.
+     */
+    @Test fun newestFirstKept() = runBlocking<Unit> {
+        val server = Server(); val (a, da) = device(server); val (b, db) = device(server)
+        a.setPrefs { it.copy(orders = Orders(newestFirst = setOf(Media.Manga))) }
+        assertNull(a.sync.create()); val code = a.sync.state.code!!
+        assertNull(b.sync.join(code)); b.sync.run(); b.takeKit()
+        assertEquals(setOf(Media.Manga), b.prefs.orders.newestFirst)
+        assertEquals(setOf(Media.Manga), parseBackup(a.backup())!!.saved.prefs.orders.newestFirst)
+        db.clock += 1000; b.setPrefs { it.copy(orders = Orders()) }; b.sync.run(); a.sync.run()
+        assertEquals(emptySet(), a.prefs.orders.newestFirst)
+        // Completed's order from an app before it moved: an older device's entry, a profile's own kept from then; what is chosen here stays.
+        val mine = Prefs().copy(orders = Orders(newestFirst = setOf(Media.Anime)))
+        assertEquals(mine.orders, withPersonal(mine, """{"doneSort":"Name"}""").orders) // each profile's, as it was: not in the shared entry
+        assertEquals(Orders(DoneSort.Oldest, setOf(Media.Anime)), withOwn(mine, """{"doneSort":"Oldest","size":90}""").orders)
+        assertEquals(Orders(DoneSort.Score), withOwn(mine, own(Prefs().copy(orders = Orders(DoneSort.Score)))).orders)
+        assertFalse("doneSort" in personal(mine) || "doneSort" in own(mine))
+    }
+    /**
      * A list imported (anandver on Discord): a spreadsheet written out on one device brings its titles back as they were into a
      * collection on another, and those go on to the first through sync; the library's new orders (First saved, Year) go there too.
      */
@@ -658,6 +734,67 @@ class SyncTest {
         val saved = listOf(manga, d, c, b, a)
         assertEquals(listOf("C", "B", "A"), myNext(saved, emptyList(), ::p) { it.key == d.key }.map { it.name })
         assertEquals(listOf("A", "C", "B"), myNext(saved, listOf(md5(a.key)), ::p) { it.key == d.key }.map { it.name })
+    }
+    /**
+     * An extension turned off is kept: off on the person's other devices too (one installing it there has it off), and in a backup;
+     * it brings nothing to the sources, but what was saved from it still opens. On again, on everywhere.
+     */
+    @Test fun extensionTurnedOff() = runBlocking<Unit> {
+        val server = Server(); val (a, da) = device(server, install = false); val (b, db) = device(server, install = false)
+        assertTrue(a.addRepo("https://l/repo.json").await()); val repo = a.saved.repos.single(); a.toggleInstall(repo.plugins.single(), repo).join()
+        val id = a.sources.first { it.name == "Kisskh Asia" }.id
+        assertNull(a.sync.create()); assertNull(b.sync.join(a.sync.state.code!!)); b.takeKit()
+        assertFalse(b.saved.installed.single().off)
+        db.clock += 1000; b.turnExtensions(listOf(b.saved.installed.single().key), true); b.sync.run(); a.sync.run(); a.takeKit()
+        assertTrue(a.saved.installed.single().off); assertTrue(a.sources.none { it.id == id }); assertTrue(a.homeSources.none { it.id == id }); assertEquals(id, a.source(id)?.id)
+        // A device installing it now has it off; a backup restores it off.
+        val (c, _) = device(server, install = false); assertNull(c.sync.join(a.sync.state.code!!)); c.takeKit(); assertTrue(c.saved.installed.single().off)
+        val (d, _) = device(server, install = false); d.restore(d.planRestore(a.backup())!!, true); assertTrue(d.saved.installed.single().off)
+        // On again on one, on the other too.
+        da.clock = db.clock + 1000; a.turnExtensions(listOf(a.saved.installed.single().key), false); a.sync.run(); b.sync.run(); b.takeKit()
+        assertFalse(b.saved.installed.single().off); assertTrue(b.sources.any { it.id == id })
+    }
+    /** A website turned off: off on the other device and in a backup, out of the sources, its saved titles still opening; on again, on there too. */
+    @Test fun websiteTurnedOff() = runBlocking<Unit> {
+        val server = Server(); val (a, da) = device(server); val (b, db) = device(server)
+        val site = MediaServer("site-off", ServerKind.Website, "watchsite.example", "https://watchsite.example/", site = SiteMap(search = "https://watchsite.example/?s={q}", rows = listOf(SiteRow("Latest", "https://watchsite.example/#0")), works = true))
+        a.keepServer(site, null)
+        assertNull(a.sync.create()); assertNull(b.sync.join(a.sync.state.code!!)); b.takeKit()
+        assertTrue(b.sources.any { it.server == site.id })
+        db.clock += 1000; b.turnWebsites(listOf(site.id), true); b.sync.run(); a.sync.run(); a.takeKit()
+        assertTrue(a.websites.all.single().off); assertTrue(a.sources.none { it.server == site.id }); assertEquals(site.id, a.source(site.sourceId)?.server)
+        assertTrue(parseBackup(a.backup())!!.saved.servers.single().off)
+        da.clock = db.clock + 1000; a.turnWebsites(listOf(site.id), false); a.sync.run(); b.sync.run(); b.takeKit()
+        assertFalse(b.websites.all.single().off); assertTrue(b.sources.any { it.server == site.id })
+    }
+    /** The Browser's bookmarks go with the profile, and are backed up; the tabs open on a device are listed on the others (never opened
+     *  there), gone from them when closed; a private space's bookmarks are its own. */
+    /** The Browser's Let pages be inspected is each device's own: a profile's settings go without it, and come without taking it away. */
+    @Test fun inspectStaysOnItsDevice() {
+        val here = Prefs().copy(browser = BrowserPrefs(inspect = true, marksBar = false))
+        val sent = own(here)
+        val there = withOwn(Prefs(), sent)
+        assertFalse(there.browser.inspect); assertFalse(there.browser.marksBar)
+        assertTrue(withOwn(here, own(Prefs())).browser.inspect)
+    }
+
+    @Test fun browserTabsAndBookmarks() = runBlocking<Unit> {
+        val server = Server(); val (a, da) = device(server); val (b, db) = device(server)
+        assertNull(a.sync.create()); assertNull(b.sync.join(a.sync.state.code!!)); b.takeKit()
+        a.mark("https://news.example/a", "A story", null, true)
+        a.openTab("https://news.example/a"); a.openTab("https://video.example/watch?v=1")
+        a.sync.run(); b.sync.run(); b.takeKit()
+        assertEquals(listOf("https://news.example/a"), b.marks.map { it.url })
+        assertEquals(listOf("https://news.example/a", "https://video.example/watch?v=1"), b.tabsElsewhere.single().second.map { it.url })
+        assertTrue(b.openTabs.tabs.isEmpty())
+        // Taken out on the other: gone here too.
+        db.clock += 1000; b.mark("https://news.example/a", "", null, false); b.sync.run(); a.sync.run(); a.takeKit()
+        assertTrue(a.marks.isEmpty())
+        da.clock = db.clock + 1000; a.closeTabs { _, _ -> true }; a.sync.run(); b.sync.run(); b.takeKit()
+        assertTrue(b.tabsElsewhere.isEmpty())
+        assertEquals(listOf("https://news.example/a"), a.openTabs.closed.map { it.url }.take(1))
+        a.mark("https://news.example/b", "Another", null, true)
+        assertEquals(listOf("https://news.example/b"), parseBackup(a.backup())!!.saved.prefs.browser.marks.map { it.url })
     }
     /** What brings titles goes between StreamLah devices: lists, the extensions installed from them, add-ons, Nuvio lists, playlists and keys; added, changed and taken away. */
     @Test fun extensions() = runBlocking<Unit> {
@@ -809,6 +946,29 @@ class SyncTest {
         a.toggleInstall(a.saved.repos.single().plugins.single(), a.saved.repos.single()).join()
         assertTrue(a.saved.installed.isEmpty()); assertTrue(d.disk.keys.none { it.endsWith(".js") }, "its file is gone")
     }
+    /** A registry of Sora's modules and a module installed from it: synced, and back from a backup; a script that isn't a module not kept. */
+    @Test fun sora() = runBlocking<Unit> {
+        val server = Server(); val (a, d) = device(server, install = false); val (b, _) = device(server, install = false); val (c, _) = device(server, install = false)
+        assertTrue(a.addRepo("https://sora/modules.json").await(), a.notice)
+        val repo = a.saved.repos.single(); assertTrue(repo.sora); assertFalse(repo.myo); assertEquals("me", repo.name)
+        // The one kept for another app (Eclipse's) beside it isn't offered.
+        assertEquals(listOf("Test"), repo.plugins.map { it.name })
+        a.toggleInstall(repo.plugins.single(), repo).join()
+        val i = a.saved.installed.single(); assertTrue(i.path.endsWith(".js")); assertTrue(i.info.sora)
+        val src = a.sources.single { it.myo }; assertEquals("Test", src.name)
+        assertNull(a.sync.create()); val code = a.sync.state.code!!
+        assertNull(b.sync.join(code)); b.takeKit()
+        assertTrue(b.saved.repos.single().sora); assertEquals(listOf(i.info.internalName), b.saved.installed.map { it.info.internalName })
+        assertTrue(b.sources.any { it.myo && it.name == "Test" })
+        c.restore(c.planRestore(a.backup())!!, true)
+        assertTrue(c.saved.repos.single().sora); assertEquals(listOf(i.info.internalName), c.saved.installed.map { it.info.internalName })
+        // A script that isn't a module: refused, its file gone.
+        val (e, ed) = device(server, install = false)
+        ed.pages["https://sora/test.json"] = ed.pages["https://sora/test.json"]!!.replace("https://sora/test.js", "https://x/not.js")
+        assertTrue(e.addRepo("https://sora/modules.json").await())
+        e.toggleInstall(e.saved.repos.single().plugins.single(), e.saved.repos.single()).join()
+        assertTrue(e.saved.installed.isEmpty())
+    }
     /** A Vega list, its provider and what it keeps (its settings): synced, and back from a backup. */
     @Test fun vega() = runBlocking<Unit> {
         val server = Server(); val (a, _) = device(server, install = false); val (b, _) = device(server, install = false); val (c, _) = device(server, install = false)
@@ -826,6 +986,17 @@ class SyncTest {
         assertEquals("b", b.mangaSettings(b.sources.single { it.vega }).single().value?.jsonPrimitive?.content, "its settings as they were set")
         c.restore(c.planRestore(a.backup())!!, true)
         assertTrue(c.saved.repos.single().vega); assertEquals(prefs, c.saved.installed.single().prefs); assertTrue(c.sources.any { it.vega })
+    }
+    /** A Vega provider is checked as CloudStream's sources are (a user asked which of Zenda-Cross's work): its catalog's row, a title on it, its links. */
+    @Test fun vegaChecked() = runBlocking<Unit> {
+        val (a, _) = device(Server(), install = false)
+        assertTrue(a.addRepo("https://vega/manifest.json").await())
+        val repo = a.saved.repos.single(); a.toggleInstall(repo.plugins.single(), repo).join()
+        val src = a.sources.single { it.vega }
+        assertEquals(listOf(src.id), a.checkable.filter { it.vega }.map { it.id })
+        a.checkAll(a.checkable.filter { it.vega })
+        val c = a.checks[src.id]!!
+        assertEquals(Store.Health.Working, c.health, c.note); assertEquals(tr("Links found: {1}", 1), c.note)
     }
     /** Many extensions come at once: downloaded several at a time, given to the engine one at a time, all installed and counted. */
     @Test fun manyExtensions() = runBlocking<Unit> {
@@ -1711,6 +1882,12 @@ class SyncTest {
         assertEquals(listOf(Ctl.Lock, Ctl.Minimise), b.top); assertEquals(listOf(Ctl.Play), b.middle); assertEquals(listOf(Ctl.More), b.bottom)
         // The 85 seconds' skip is on no bar until put on one, on every kind.
         for (k in BarsKind.entries) assertTrue(Ctl.Skip !in barsOf(Prefs(), k, true).all && Ctl.Skip in hiddenOf(barsOf(Prefs(), k, true), k, true))
+        // Speed is on every kind's bar, just before the picture's fit, as the bar had it before; moved, it stays where the person put it.
+        for (k in BarsKind.entries) barsOf(Prefs(), k, true).bottom.let { b -> assertEquals(b.indexOf(Ctl.Fit) - 1, b.indexOf(Ctl.Speed)) }
+        val fast = Prefs().withBars(Bars(emptyList(), listOf(Ctl.Play), listOf(Ctl.Time, Ctl.Speed, Ctl.More)), BarsKind.Touch)
+        assertEquals(listOf(Ctl.Time, Ctl.Speed, Ctl.More), barsOf(fast, BarsKind.Touch, true).bottom); assertEquals(Ctl.Speed, barsOf(fast, BarsKind.Tv, false).bottom.firstOrNull { it == Ctl.Speed })
+        assertEquals(Icons.speed, Ctl.Speed.icon(10)); assertEquals(1, keysOf(Ctl.Speed, BarActs(10, true, {}, {}, {}, false, false, {}, false, speed = {})).size)
+        assertEquals("1.5x", keysOf(Ctl.Speed, BarActs(10, true, {}, {}, {}, false, false, {}, false, speed = {}, speedNow = 1.5f)).single().label)
         assertTrue(Ctl.Subtitles in hiddenOf(b, BarsKind.Touch, false)); assertFalse(Ctl.Volume in hiddenOf(b, BarsKind.Touch, false))
         // A television has only its bottom bar.
         assertEquals(listOf(Ctl.Lock, Ctl.Play, Ctl.More).filter { it.on(BarsKind.Tv, false) }, barsOf(p.withBars(Bars(listOf(Ctl.Lock), emptyList(), emptyList()), BarsKind.Tv), BarsKind.Tv, false).bottom)
@@ -1907,10 +2084,29 @@ class SyncTest {
         da.clock = db.clock + 1000; a.saveProfile(null, "Kid", 7, Room.Ink, Accent.Lime, null, false, kits = Kits.Fresh); withTimeout(3000) { while (a.profiles.none { it.name == "Kid" }) delay(5) }
         a.sync.run(); b.sync.run(); b.takeKit(); withTimeout(3000) { while (b.profiles.firstOrNull { it.name == "Kid" }?.ownExtensions != true) { delay(20); b.takeKit() } }
     }
+    /** The Browser's: its tab put away, the search engine (one's own address too), suggestions off, the sites pinned and opened lately: on the other device, and in a backup. */
+    @Test fun browser() = runBlocking<Unit> {
+        val server = Server(); val (a, da) = device(server); val (b, db) = device(server)
+        val pins = listOf(SitePin("https://news.example/", "News")); val recent = listOf(SitePin("https://shop.example/item/1", "An item"), SitePin("https://news.example/today", "Today"))
+        a.setPrefs { it.copy(browser = BrowserPrefs(tab = false, engine = "own", own = "https://find.example/?q=%s", suggest = false, pins = pins, recent = recent,
+            offerTranslate = false, autoTranslate = AutoTranslate.Chosen, alwaysTranslate = listOf("ja"), neverOffer = listOf("ms"), neverOfferSites = listOf("myseed.sbs"))) }
+        assertNull(a.sync.create()); val code = a.sync.state.code!!
+        assertNull(b.sync.join(code)); b.takeKit()
+        assertFalse(b.prefs.browser.tab); assertEquals("own", b.prefs.browser.engine); assertEquals("https://find.example/?q=%s", b.prefs.browser.own); assertFalse(b.prefs.browser.suggest)
+        assertEquals(pins, b.prefs.browser.pins); assertEquals(recent, b.prefs.browser.recent)
+        assertEquals(pins, parseBackup(a.backup())!!.saved.prefs.browser.pins)
+        // Its translating: the offer off, Japanese always translated, Malay and a site never offered.
+        b.prefs.browser.let { assertFalse(it.offerTranslate); assertEquals(AutoTranslate.Chosen, it.autoTranslate); assertEquals(listOf("ja"), it.alwaysTranslate); assertEquals(listOf("ms"), it.neverOffer); assertEquals(listOf("myseed.sbs"), it.neverOfferSites) }
+        parseBackup(a.backup())!!.saved.prefs.browser.let { assertEquals(listOf("ja"), it.alwaysTranslate); assertEquals(listOf("myseed.sbs"), it.neverOfferSites) }
+        // Changed on the other: Google again, its pins gone, the tab back.
+        db.clock = da.clock + 1000; b.setPrefs { it.copy(browser = it.browser.copy(tab = true, engine = "google", pins = emptyList())) }
+        b.sync.run(); a.sync.run(); a.takeKit()
+        assertTrue(a.prefs.browser.tab); assertEquals("google", a.prefs.browser.engine); assertTrue(a.prefs.browser.pins.isEmpty())
+    }
     /** A website added by its address (what was found on it, its pop-ups let through) and the fallback's switch go to the other device and into a backup. */
     @Test fun websites() = runBlocking<Unit> {
         val server = Server(); val (a, da) = device(server); val (b, db) = device(server)
-        val site = MediaServer("site-1", ServerKind.Website, "watchsite.example", "https://watchsite.example/", site = SiteMap(search = "https://watchsite.example/?s={q}", rows = listOf(SiteRow("Latest", "https://watchsite.example/#0")), works = true, popups = true))
+        val site = MediaServer("site-1", ServerKind.Website, "watchsite.example", "https://watchsite.example/", site = SiteMap(search = "https://watchsite.example/?s={q}", rows = listOf(SiteRow("Latest", "https://watchsite.example/#0")), works = true, popups = true, api = TrpcSite.API))
         a.keepServer(site, null); a.setPrefs { it.copy(lookOnPage = false) }
         assertNull(a.sync.create()); val code = a.sync.state.code!!
         assertNull(b.sync.join(code)); b.takeKit()
@@ -1920,6 +2116,40 @@ class SyncTest {
         db.clock += 1000; b.websites.remove(site); delay(50)
         b.sync.run(); a.sync.run(); a.takeKit()
         assertTrue(a.websites.all.isEmpty())
+    }
+    /**
+     * A website signed in to (a members' site): its sign-in is its secret, sealed as it goes to the other device, which reads
+     * the site with it; renamed or its pop-ups let through, it stays; in a backup only when locked; signed out on one, on both.
+     */
+    @Test fun websiteSignIn() = runBlocking<Unit> {
+        val server = Server(); val (a, da) = device(server); val (b, db) = device(server)
+        val site = MediaServer("site-2", ServerKind.Website, "members.example", "https://www.members.example/", site = SiteMap(works = true))
+        val signIn = SiteSignIn(mapOf("session" to "s3cr3t-cookie", "uid" to "42"), "Mozilla/5.0 Test")
+        a.keepServer(site, signIn.text())
+        withTimeout(3000) { while (a.websites.signedIn["site-2"] != true) delay(10) }
+        assertNull(a.sync.create()); val code = a.sync.state.code!!
+        assertFalse(server.spaces[code]!!.values.any { "s3cr3t-cookie" in it.data.toString() }, "sealed")
+        assertNull(b.sync.join(code)); b.takeKit()
+        assertEquals(signIn, SiteSignIn.of(db.secrets["server-site-2"]))
+        withTimeout(3000) { while (b.websites.signedIn["site-2"] != true) delay(10) }
+        // Its pages asked for with it, the browser's name it was given to with them.
+        val asked = SitePasses.of("https://www.members.example/movie/1")!!
+        assertEquals("session=s3cr3t-cookie; uid=42", asked["Cookie"]); assertEquals("Mozilla/5.0 Test", asked["User-Agent"])
+        assertEquals(mapOf("Cookie" to "session=s3cr3t-cookie; uid=42"), SiteSignIns.cookie("https://cdn.members.example/v.mp4"))
+        assertTrue(SiteSignIns.cookie("https://other.example/v.mp4").isEmpty())
+        // Renamed, its pop-ups let through: still signed in.
+        b.websites.rename(b.websites.all.single(), "Members"); b.websites.popups(b.websites.all.single(), true)
+        assertEquals(signIn, SiteSignIn.of(db.secrets["server-site-2"]))
+        // In a backup only when it is locked.
+        assertTrue(parseBackup(a.backup())!!.secrets.isEmpty())
+        assertEquals(signIn, SiteSignIn.of(parseBackup(unlockBackup(a.backup("pw"), "pw")!!)!!.secrets["server-site-2"]))
+        // Signed out on one: on the other too, and its pages asked for without it.
+        db.clock = da.clock + 1000; b.websites.signOut(b.websites.all.single())
+        withTimeout(3000) { while (db.secrets["server-site-2"] != null) delay(10) }
+        b.sync.run(); a.sync.run(); a.takeKit()
+        assertNull(da.secrets["server-site-2"])
+        withTimeout(3000) { while (a.websites.signedIn["site-2"] == true) delay(10) }
+        assertNull(SitePasses.of("https://www.members.example/movie/1"))
     }
     /** Friends, a handle and the key come at each sync, not after the extensions are installed: a phone put away mid-install (iPhone) began them again each time and showed one friend of three. */
     @Test fun friendsBeforeExtensions() = runBlocking<Unit> {
@@ -2166,6 +2396,34 @@ class SyncTest {
      * stays installed, but nothing of it is on Home, in the source picker or searched; inside, it is there. As the owner found:
      * out of the space, CableAV's banner still on Home.
      */
+    /**
+     * The home screen's Continue widget (Widgets.kt): Keep watching's titles, newest first, at most twelve, each with what its
+     * card says; never one of an extension marked NSFW, and nothing at all of a private space (null while it is open: the
+     * widget keeps what it had), the profile's own again once it is locked.
+     */
+    @Test fun homeWidget() = runBlocking<Unit> {
+        val (a, _) = device(Server())
+        a.toggleInstall(PluginInfo("Cableav", "CableAV", "c", tvTypes = listOf("NSFW")), list).join()
+        val kiss = a.saved.installed.first { it.info.internalName == "Kisskh" }.sources.first().id
+        val adult = a.saved.installed.first { it.info.internalName == "Cableav" }.sources.first().id
+        val ep = Episode("Pilot", 1, 3, "d", null, null, null)
+        for (i in 1..14) a.opened(Title("Show $i", "u$i", kiss), ep)
+        a.watched(Title("Show 14", "u14", kiss), ep, 600_000, 1_200_000)
+        a.opened(Title("Hidden", "h", adult), ep)
+        val shelf = a.widgetShelf()!!
+        assertEquals(WIDGET_TITLES, shelf.titles.size)
+        assertTrue(shelf.titles.none { it.name == "Hidden" }, "An NSFW extension's title on the home screen")
+        assertEquals(listOf("Show 14", "Show 13"), shelf.titles.take(2).map { it.name })
+        assertEquals(listOf("S1 E3", "10 min left"), shelf.titles[0].lines); assertEquals(.5f, shelf.titles[0].part)
+        assertEquals("Keep watching", shelf.words["watching"])
+        // A private space: nothing of it, while it is open or after.
+        assertTrue(a.openSpace("hunter22", again = true))
+        assertNull(a.widgetShelf())
+        a.opened(Title("Space show", "s", kiss), ep)
+        a.lockSpace(); delay(50)
+        assertTrue(a.widgetShelf()!!.titles.none { it.name == "Space show" }); assertEquals("Show 14", a.widgetShelf()!!.titles[0].name)
+    }
+
     @Test fun nsfwOnlyInsideASpace() = runBlocking<Unit> {
         val (a, _) = device(Server())
         a.toggleInstall(PluginInfo("Cableav", "CableAV", "c", tvTypes = listOf("NSFW")), list).join()
@@ -2325,6 +2583,155 @@ class SyncTest {
         // Pausing what plays when the app is left: on at first, and kept turned off once turned off (in its sealed file).
         assertTrue(b.openSpace("emptyone")); assertTrue(b.pausesAway); b.setSpace(pauseAway = false); b.lockSpace(); assertFalse(b.pausesAway)
         assertTrue(b.openSpace("emptyone")); assertFalse(b.pausesAway); b.lockSpace()
+    }
+    /**
+     * A space open on two devices at once (the owner: a way of opening chosen on the phone came back as it was from a Mac that
+     * had it open): the one locked last puts its own together with what the other sealed meanwhile, not over it.
+     */
+    @Test fun spaceOpenOnTwo() = runBlocking<Unit> {
+        val server = Server(); val (a, da) = device(server); val (b, db) = device(server)
+        assertNull(a.sync.create()); assertNull(b.sync.join(a.sync.state.code!!))
+        // The two devices' clocks go on together, as real ones set from the network do.
+        fun later(ms: Long) { da.clock += ms; db.clock = da.clock }
+        val first = Title("First", "https://k/1", "Kisskh/Kisskh Asia", type = "AsianDrama")
+        val phone = Title("From the phone", "https://k/2", "Kisskh/Kisskh Asia", type = "AsianDrama")
+        val mac = Title("From the Mac", "https://k/3", "Kisskh/Kisskh Asia", type = "AsianDrama")
+        assertTrue(a.openSpace("hunter22", again = true)); a.toggleSaved(first); a.lockSpace()
+        later(5000); a.sync.run(); b.sync.run(); b.takeKit()
+        // Open on both: the phone (a) changes how it opens, adds one and takes the first away, and locks first.
+        assertTrue(b.openSpace("hunter22")); assertTrue(a.openSpace("hunter22"))
+        a.setSpace(way = SpaceWay.Version); a.toggleSaved(phone); a.toggleSaved(first); later(5000); a.lockSpace()
+        later(5000); a.sync.run(); b.sync.run(); b.takeKit()
+        // The Mac (b), open all along, adds its own and locks later.
+        assertNotNull(b.space); b.toggleSaved(mac); later(60_000); b.lockSpace()
+        assertEquals(SpaceWay.Version, b.spaceWay)
+        assertTrue(b.openSpace("hunter22")); assertEquals(setOf(phone.key, mac.key), b.saved.library.map { it.key }.toSet()); b.lockSpace()
+        // And back on the phone, all of it.
+        later(5000); b.sync.run(); a.sync.run(); a.takeKit()
+        assertEquals(SpaceWay.Version, a.spaceWay)
+        assertTrue(a.openSpace("hunter22")); assertEquals(setOf(phone.key, mac.key), a.saved.library.map { it.key }.toSet()); a.lockSpace()
+        // A password changed on one while the other had it open stays changed: the old one doesn't come back with the other's copy.
+        assertTrue(b.openSpace("hunter22")); assertTrue(a.openSpace("hunter22")); a.respace("newpass99"); later(5000); a.lockSpace()
+        later(5000); a.sync.run(); later(60_000); b.lockSpace()
+        assertFalse(b.openSpace("hunter22")); assertTrue(b.openSpace("newpass99")); assertEquals(setOf(phone.key, mac.key), b.saved.library.map { it.key }.toSet()); b.lockSpace()
+    }
+    @Test fun spaceMergeByItem() {
+        // Added on each, taken away on one, changed on both (this device's wins), changed there and taken away here (theirs stays).
+        val base = listOf("a" to 1, "b" to 1, "c" to 1, "d" to 1)
+        val mine = listOf("e" to 1, "a" to 2, "b" to 1, "c" to 2)
+        val theirs = listOf("f" to 1, "a" to 3, "c" to 1, "d" to 2)
+        assertEquals(listOf("f" to 1, "d" to 2, "e" to 1, "a" to 2, "c" to 2), mergedList(base, mine, theirs, { it.first }))
+        assertEquals(SpaceWay.Search, merged(SpaceWay.Hold, SpaceWay.Hold, SpaceWay.Search))
+        assertEquals(SpaceWay.Version, merged(SpaceWay.Hold, SpaceWay.Version, SpaceWay.Search))
+        assertEquals(mapOf("x" to 2, "z" to 1), mergedMap(mapOf("x" to 1, "y" to 1), mapOf("x" to 2), mapOf("x" to 1, "y" to 1, "z" to 1)))
+    }
+    /** A private space's PIN: this device's alone (never synced nor in a backup, in its secret store), four digits opening it with
+     *  Use PIN; five wrong forget it, a changed password drops it, and a profile with none is told the same as one with. */
+    @Test fun spacePin() = runBlocking<Unit> {
+        val server = Server(); val (a, da) = device(server); val (b, db) = device(server)
+        assertNull(a.sync.create()); assertNull(b.sync.join(a.sync.state.code!!))
+        val secret = Title("A secret show", "https://k/9", "Kisskh/Kisskh Asia", poster = "p.jpg", type = "AsianDrama")
+        // No space, no PIN: wrong, and after five, the same as where there is one.
+        repeat(SPACE_PIN_TRIES - 1) { assertEquals(PinOpened.Wrong, a.openSpaceByPin("1234")) }
+        assertEquals(PinOpened.Forgotten, a.openSpaceByPin("1234")); assertNull(a.space)
+        assertTrue(a.openSpace("hunter22", again = true)); a.toggleSaved(secret)
+        a.setSpacePin("1234"); delay(50)
+        val id = a.space!!.file.id
+        assertEquals(setOf(id), a.spacePinIds)
+        a.lockSpace(); delay(50)
+        // In its secret store, sealed: not in its files, nor what syncs, nor a backup.
+        val pins = da.secrets[spacePinSecret(a.saved.profile)]!!
+        assertFalse("1234" in pins)
+        assertTrue(da.files.values.none { "space-pins" in it || pins in it })
+        da.clock += 5000; a.sync.run()
+        assertTrue(server.spaces.values.single().values.none { pins in it.data.toString() })
+        assertFalse(pins in a.backup()); assertFalse(pins in unlockBackup(a.backup("pw"), "pw")!!)
+        // A wrong one, then the right one: opened, its own inside.
+        assertEquals(PinOpened.Wrong, a.openSpaceByPin("0000")); assertNull(a.space)
+        assertEquals(PinOpened.Opened, a.openSpaceByPin("1234")); assertTrue(a.saved.library.any { it.key == secret.key })
+        a.lockSpace(); delay(50)
+        // The other device has the space, not the PIN.
+        b.sync.run(); b.takeKit()
+        assertEquals(PinOpened.Wrong, b.openSpaceByPin("1234")); assertNull(b.space)
+        assertTrue(b.openSpace("hunter22")); b.lockSpace()
+        // Five wrong in a row forget it; the password still opens, and the right PIN then doesn't.
+        repeat(SPACE_PIN_TRIES - 1) { assertEquals(PinOpened.Wrong, a.openSpaceByPin("9999")) }
+        assertEquals(PinOpened.Forgotten, a.openSpaceByPin("9999")); assertTrue(a.spacePinIds.isEmpty())
+        assertEquals(PinOpened.Wrong, a.openSpaceByPin("1234")); assertNull(a.space)
+        assertTrue(a.openSpace("hunter22"))
+        // Right ones in between start the count again.
+        a.setSpacePin("2468"); a.lockSpace(); delay(50)
+        repeat(3) { assertEquals(PinOpened.Wrong, a.openSpaceByPin("0000")) }
+        assertEquals(PinOpened.Opened, a.openSpaceByPin("2468")); a.lockSpace(); delay(50)
+        repeat(3) { assertEquals(PinOpened.Wrong, a.openSpaceByPin("0000")) }
+        assertEquals(PinOpened.Opened, a.openSpaceByPin("2468"))
+        // Its password changed here: the PIN goes with the old key.
+        a.respace("newpass1"); delay(50); assertTrue(a.spacePinIds.isEmpty()); a.lockSpace(); delay(50)
+        assertEquals(PinOpened.Wrong, a.openSpaceByPin("2468"))
+        // Changed on another device: the PIN here says so, and goes.
+        assertTrue(a.openSpace("newpass1")); a.setSpacePin("1357"); a.lockSpace(); delay(50)
+        da.clock += 5000; a.sync.run(); b.sync.run(); b.takeKit()
+        db.clock = da.clock + 5000
+        assertTrue(b.openSpace("newpass1")); b.respace("other123"); delay(50); b.lockSpace(); delay(50)
+        db.clock += 5000; b.sync.run(); da.clock += 5000; a.sync.run(); a.takeKit()
+        assertEquals(PinOpened.Changed, a.openSpaceByPin("1357")); assertTrue(a.spacePinIds.isEmpty()); assertNull(a.space)
+        assertTrue(a.openSpace("other123")); assertTrue(a.saved.library.any { it.key == secret.key })
+        // Taken away, its PIN goes too.
+        a.setSpacePin("1111"); a.removeSpace(); assertTrue(a.spacePinIds.isEmpty()); assertNull(da.secrets[spacePinSecret(a.saved.profile)])
+    }
+    /** A phone's finger or face (the owner's choices, 2026-12-21): this device's alone, never synced nor in a backup; a profile
+     *  opens with it once turned on (asked for first), offered once after its PIN; a space's key kept behind it opens the space,
+     *  and the box is told the same of a miss whether a space opens so here or not; a changed password, a removed space or
+     *  profile, and it is gone. A phone with only a weak face opens profiles, not the space. */
+    @Test fun biometricUnlock() = runBlocking<Unit> {
+        val server = Server(); val (a, da) = device(server); val (b, db) = device(server)
+        assertNull(a.sync.create()); assertNull(b.sync.join(a.sync.state.code!!))
+        val secret = Title("A secret show", "https://k/9", "Kisskh/Kisskh Asia", poster = "p.jpg", type = "AsianDrama")
+        a.saveProfile(null, "Ann", 5, Room.Pink, Accent.Pink, "1234", true); delay(50)
+        val ann = a.profiles.first { it.name == "Ann" }
+        // None set up: nothing offered, nothing opens.
+        a.pinOpened(ann); delay(50); assertNull(a.bioOffer); assertFalse(a.openProfileByBiometric(ann))
+        da.bio = Biometric(BioKind.Fingerprint, BioKind.Fingerprint)
+        // Offered once after the PIN, never again however answered.
+        a.pinOpened(ann); delay(50); val offer = a.bioOffer!!; assertEquals(ann.id, offer.profile)
+        a.offerShown(offer); delay(50); assertNull(a.bioOffer)
+        a.pinOpened(ann); delay(50); assertNull(a.bioOffer)
+        // Not the person's: not turned on. Theirs: it opens Ann, and only while it is.
+        da.bioYes = false; assertFalse(a.bioProfile(ann.id, true)); assertFalse(a.openProfileByBiometric(ann))
+        da.bioYes = true; assertTrue(a.bioProfile(ann.id, true)); assertTrue(a.openProfileByBiometric(ann))
+        da.bioYes = false; assertFalse(a.openProfileByBiometric(ann)); da.bioYes = true
+        // A space: Use fingerprint with none here asks all the same and opens nothing.
+        val asked = da.prompts; assertFalse(a.openSpaceByBiometric()); assertEquals(asked + 1, da.prompts); assertNull(a.space)
+        assertTrue(a.openSpace("hunter22", again = true)); a.toggleSaved(secret)
+        a.spacePinOpened(); delay(50); assertNotNull(a.bioOffer?.space)
+        assertTrue(a.setSpaceBiometric(true)); assertTrue(a.spaceByFace)
+        val id = a.space!!.file.id
+        a.lockSpace(); delay(50)
+        assertTrue(a.openSpaceByBiometric()); assertEquals(id, a.space?.file?.id); assertTrue(a.saved.library.any { it.key == secret.key })
+        a.lockSpace(); delay(50)
+        da.bioYes = false; assertFalse(a.openSpaceByBiometric()); assertNull(a.space); da.bioYes = true
+        // This device's alone: not in its files, nor what syncs, nor a backup; the other device has the space, not the finger.
+        val kept = da.faced[spaceFaceSecret(a.saved.profile)]!!; val here = da.secrets[BIO_SECRET]!!
+        assertTrue(da.files.values.none { kept in it || here in it })
+        da.clock += 5000; a.sync.run()
+        assertTrue(server.spaces.values.all { sp -> sp.values.none { kept in it.data.toString() || here in it.data.toString() } })
+        assertFalse(kept in a.backup()); assertFalse(kept in unlockBackup(a.backup("pw"), "pw")!!); assertFalse(here in unlockBackup(a.backup("pw"), "pw")!!)
+        db.bio = Biometric(BioKind.FaceId, BioKind.FaceId); b.sync.run(); b.takeKit(); b.takeNow()
+        assertFalse(b.openSpaceByBiometric()); assertNull(b.space)
+        assertFalse(b.openProfileByBiometric(b.profiles.first { it.name == "Ann" }))
+        // Its password changed: what was kept goes with the old key.
+        assertTrue(a.openSpace("hunter22")); a.respace("newpass1"); delay(50); assertFalse(a.spaceByFace); assertNull(da.faced[spaceFaceSecret(a.saved.profile)])
+        a.lockSpace(); delay(50); assertFalse(a.openSpaceByBiometric()); assertNull(a.space)
+        // Only a weak face: profiles, not the space; and none asked.
+        da.bio = Biometric(BioKind.Face, null)
+        assertTrue(a.openSpace("newpass1")); assertFalse(a.setSpaceBiometric(true)); a.lockSpace(); delay(50)
+        val before = da.prompts; assertFalse(a.openSpaceByBiometric()); assertEquals(before, da.prompts)
+        assertTrue(a.openProfileByBiometric(ann))
+        // Removed, it goes: the space, then the profile.
+        da.bio = Biometric(BioKind.Fingerprint, BioKind.Fingerprint)
+        assertTrue(a.openSpace("newpass1")); assertTrue(a.setSpaceBiometric(true)); a.removeSpace(); delay(50)
+        assertNull(da.faced[spaceFaceSecret(a.saved.profile)]); assertTrue(a.bioHere.spaces.isEmpty())
+        a.removeProfile(ann.id); delay(100); assertFalse(ann.id in a.bioHere.profiles)
     }
     /** A backup restored on another device, with or without a password, brings the private space as it was: opened with its password
      *  there, its titles in it and its extension fetched again and working; one already there is left as it is. */

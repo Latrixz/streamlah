@@ -19,6 +19,8 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.input.rememberTextFieldState
@@ -132,7 +134,7 @@ internal fun Tap(icon: ImageVector, on: Boolean = false, size: Dp = 22.dp, tint:
 internal fun length(ms: Long): String { val s = ms / 1000; return if (s >= 3600) "${s / 3600}:${(s / 60 % 60).toString().padStart(2, '0')}:${(s % 60).toString().padStart(2, '0')}" else "${s / 60}:${(s % 60).toString().padStart(2, '0')}" }
 
 /** What can be done with a song: play next, queue, like, a playlist, its artist and album. */
-fun songSheet(store: Store, nav: Nav, s: Song, inList: Pair<String, Int>? = null) {
+fun songSheet(store: Store, nav: Nav, s: Song, inList: Pair<String, Int>? = null, recent: Boolean = false) {
     val m = store.music
     nav.sheet = Sheet(s.title, s.artist, listOfNotNull(
         tr("Play next") to { m.player.playNext(listOf(s)); store.notice = tr("Plays next") },
@@ -141,6 +143,7 @@ fun songSheet(store: Store, nav: Nav, s: Song, inList: Pair<String, Int>? = null
         tr("Add to a playlist") to { addToSheet(store, nav, listOf(s)) },
         if (s.keepable && store.downloads.song(s) == null) tr("Download") to { store.downloads.addSongs(listOf(s)) } else null,
         inList?.let { (id, i) -> tr("Remove from this playlist") to { m.removeFrom(id, i) } },
+        if (recent) tr("Remove from Played lately") to { m.forgetRecent(setOf(s.key)) } else null,
         s.artistId?.let { a -> tr("Go to the artist") to { nav.push(Screen.MusicOf(MusicItem(MusicKind.Artist, a, s.artist ?: s.title, s.source))) } },
         s.albumId?.let { a -> tr("Go to the album") to { nav.push(Screen.MusicOf(MusicItem(MusicKind.Album, a, s.album ?: s.title, s.source, s.artist, s.art))) } },
     ))
@@ -155,32 +158,36 @@ fun addToSheet(store: Store, nav: Nav, songs: List<Song>) {
 
 /** A song as a line of a list: its picture or number, name, artist, length, and what can be done with it. */
 @Composable
-fun SongLine(s: Song, number: Int?, modifier: Modifier = Modifier, onMore: () -> Unit, onClick: () -> Unit) {
+fun SongLine(s: Song, number: Int?, modifier: Modifier = Modifier, onMore: () -> Unit, /** Its place in a list shown as a table (wide): the number before its picture, its album in a column. */ index: Int? = null, onClick: () -> Unit) {
     val type = LocalType.current; val store = LocalStore.current
     val now = store.music.player.now?.key == s.key
     Row(modifier.fillMaxWidth().pressable(8.dp, onLong = onMore, onClick = onClick).padding(vertical = 5.dp), Arrangement.spacedBy(14.dp), Alignment.CenterVertically) {
-        if (number != null) Box(Modifier.width(24.dp), Alignment.Center) { if (now) Icon(MusicIcons.note, 15.dp, Ink.pandan) else Txt("$number", type.small.copy(textAlign = TextAlign.Center, color = Ink.mute.copy(alpha = .8f))) }
-        else Art(s.title, s.art, 46.dp, round = s.live, radius = 4.dp)
+        (number ?: index)?.let { n -> Box(Modifier.width(24.dp), Alignment.Center) { if (now) Icon(MusicIcons.note, 15.dp, Ink.pandan) else Txt("$n", type.small.copy(textAlign = TextAlign.Center, color = Ink.mute.copy(alpha = .8f))) } }
+        if (number == null) Art(s.title, s.art, if (index != null) 42.dp else 46.dp, round = s.live, radius = 4.dp)
         Column(Modifier.weight(1f)) {
             Txt(s.title, type.label.copy(color = if (now) Ink.pandan else Ink.ivory))
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
                 if (store.music.saved.likes(s)) Icon(MusicIcons.heart, 12.dp, Ink.pandan)
                 if (store.downloads.song(s)?.state == Saved2.Done) Icon(Icons.download, 12.dp, Ink.pandan)
-                Txt(listOfNotNull(s.artist, s.album.takeIf { number == null }).joinToString(" · ").ifEmpty { if (s.live) tr("Live") else "" }, type.small)
+                Txt(listOfNotNull(s.artist, s.album.takeIf { number == null && index == null }).joinToString(" · ").ifEmpty { if (s.live) tr("Live") else "" }, type.small)
             }
         }
+        if (index != null) Txt(s.album ?: "", type.small.copy(color = Ink.mute), Modifier.weight(.6f))
         if (s.ms > 0) Txt(length(s.ms), type.small.copy(color = Ink.mute.copy(alpha = .8f)))
         Box(Modifier.pressable(18.dp, onClick = onMore).size(36.dp), Alignment.Center) { Icon(MusicIcons.dots, 18.dp, Ink.mute) }
     }
 }
+
+/** The words under a cover answer a touch or a click as it does, though only the cover is lit (a remote's focus, the mouse). */
+private fun Modifier.wordsPress(onLong: (() -> Unit)?, onClick: () -> Unit) = pointerInput(onClick, onLong) { detectTapGestures(onLongPress = onLong?.let { { _ -> it() } }, onTap = { onClick() }) }
 
 /** A card of a row: a song, album, artist, playlist, genre or station. */
 @Composable
 fun MusicCard(name: String, sub: String?, art: String?, w: Dp, round: Boolean, onLong: (() -> Unit)? = null, onClick: () -> Unit) {
     val type = LocalType.current
     val center = if (round) TextAlign.Center else TextAlign.Start
-    Column(Modifier.width(w).pressable(10.dp, onLong = onLong, onClick = onClick), horizontalAlignment = if (round) Alignment.CenterHorizontally else Alignment.Start) {
-        Art(name, art, w, round)
+    Column(Modifier.width(w).wordsPress(onLong, onClick), horizontalAlignment = if (round) Alignment.CenterHorizontally else Alignment.Start) {
+        Box(Modifier.pressable(if (round) w / 2 else Sleeve, onLong = onLong, onClick = onClick)) { Art(name, art, w, round) }
         Txt(name, type.label.copy(textAlign = center), Modifier.padding(top = 10.dp), maxLines = 1)
         if (sub != null) Txt(sub, type.small.copy(textAlign = center, color = Ink.mute))
     }
@@ -238,16 +245,54 @@ fun MusicRow(shelf: MusicShelf, edge: Dp, nav: Nav) {
     }
 }
 
-/** The Music tab: its sources, a search across them, and the person's own music. */
+/** The Music tab: its sources, a search across them, and the person's own music. A wide screen has the side bar ([MusicRail]). */
 @Composable
 fun MusicScreen(nav: Nav) {
     val store = LocalStore.current; val type = LocalType.current; val m = store.music
-    val edge = if (LocalWide.current) 28.dp else 20.dp
+    val wide = LocalWide.current
+    val edge = if (wide) 28.dp else 20.dp
     val scope = rememberCoroutineScope()
     var sources by remember { mutableStateOf<List<MusicSource>>(emptyList()) }
     LaunchedEffect(store.saved.servers) { sources = m.sources.all() }
     LaunchedEffect(m.shown) { m.home() }
     val list = rememberLazyListState()
+    // On a wide screen, a list the side bar opened: shown beside it, until it is gone (a playlist deleted elsewhere).
+    val pane = m.pane?.takeIf { wide }?.let { id -> ownList(id)?.let { id to it } }
+    LaunchedEffect(m.pane, m.shown) { if (list.firstVisibleItemIndex > 0) list.scrollToItem(0) }
+    val search: @Composable () -> Unit = {
+        Field(m.query, tr("Songs, artists, albums, radio"), Modifier.padding(horizontal = edge).fillMaxWidth(), icon = Icons.search, onClear = { m.query.edit { replace(0, length, "") }; m.clearSearch() }) { scope.launch { m.search() } }
+    }
+    val body: LazyListScope.() -> Unit = {
+        val searched = m.found
+        if (m.searching) item { Box(Modifier.fillMaxWidth().padding(40.dp), Alignment.Center) { Busy() } }
+        else if (searched != null) found(searched, edge, nav, store)
+        else if (pane != null) ownListPage(pane.first, pane.second, edge, nav, store, inPane = true)
+        else if (m.shown == MusicStore.LIBRARY) { if (wide) yoursWide(edge, nav, store) else yours(edge, nav, store) }
+        else {
+            val recent = m.saved.recent
+            if (recent.isNotEmpty()) item(key = "recent") { QuickPicks(recent, edge) }
+            val rows = m.rows[m.shown]; val error = m.errors[m.shown]
+            if (rows == null && error == null) item { Box(Modifier.fillMaxWidth().padding(40.dp), Alignment.Center) { Busy() } }
+            if (error != null) item {
+                Column(Modifier.padding(horizontal = edge, vertical = 20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Txt(error, type.body, maxLines = 4); Button(tr("Try again")) { scope.launch { m.home(again = true) } }
+                }
+            }
+            rows?.forEach { r -> item(key = m.shown + r.name) { MusicRow(r, edge, nav) } }
+        }
+    }
+    if (wide) {
+        Row(Modifier.fillMaxSize().ground()) {
+            MusicRail(sources, nav, Modifier.width(250.dp).fillMaxHeight())
+            Box(Modifier.weight(1f).fillMaxHeight().then(if (pane != null) Modifier.coverLight(pane.second.name, pane.second.art, .5f) else Modifier)) {
+                LazyColumn(Modifier.fillMaxSize().scrollBar(list), list, contentPadding = PaddingValues(bottom = 190.dp)) {
+                    item { Box(Modifier.clearOfTop().padding(top = 22.dp, bottom = 6.dp)) { search() } }
+                    body()
+                }
+            }
+        }
+        return
+    }
     LazyColumn(Modifier.fillMaxSize().ground().scrollBar(list), list, contentPadding = PaddingValues(bottom = 190.dp)) {
         item {
             Row(Modifier.fillMaxWidth().clearOfTop().padding(start = edge, end = edge, top = 28.dp, bottom = 16.dp), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
@@ -255,47 +300,27 @@ fun MusicScreen(nav: Nav) {
                 if (m.player.now != null) Tap(MusicIcons.note, on = true) { m.player.open = true }
             }
         }
-        item {
-            Field(m.query, tr("Songs, artists, albums, radio"), Modifier.padding(horizontal = edge).fillMaxWidth(), icon = Icons.search, onClear = { m.query.edit { replace(0, length, "") }; m.clearSearch() }) { scope.launch { m.search() } }
-        }
-        val searched = m.found
-        if (m.searching) item { Box(Modifier.fillMaxWidth().padding(40.dp), Alignment.Center) { Busy() } }
-        else if (searched != null) found(searched, edge, nav, store)
-        else {
-            item {
-                // The sources as words, the one shown in full ink and underlined in the accent.
-                Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = edge).padding(top = 18.dp, bottom = 18.dp), Arrangement.spacedBy(22.dp)) {
-                    SourceTab(tr("Your music"), m.shown == MusicStore.LIBRARY) { m.shown = MusicStore.LIBRARY }
-                    for (s in sources) SourceTab(s.name, m.shown == s.id) { m.shown = s.id }
-                }
-            }
-            val recent = m.saved.recent
-            if (m.shown == MusicStore.LIBRARY) yours(edge, nav, store)
-            else {
-                if (recent.isNotEmpty()) item(key = "recent") { QuickPicks(recent, edge) }
-                val rows = m.rows[m.shown]; val error = m.errors[m.shown]
-                if (rows == null && error == null) item { Box(Modifier.fillMaxWidth().padding(40.dp), Alignment.Center) { Busy() } }
-                if (error != null) item {
-                    Column(Modifier.padding(horizontal = edge, vertical = 20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                        Txt(error, type.body, maxLines = 4); Button(tr("Try again")) { scope.launch { m.home(again = true) } }
-                    }
-                }
-                rows?.forEach { r -> item(key = m.shown + r.name) { MusicRow(r, edge, nav) } }
+        item { search() }
+        if (m.found == null && !m.searching) item {
+            // The person's own music and the sources, in one sliding pill.
+            val chosen = if (m.shown == MusicStore.LIBRARY) 0 else sources.indexOfFirst { it.id == m.shown }.let { if (it < 0) -1 else it + 1 }
+            Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = edge).padding(top = 16.dp, bottom = 6.dp)) {
+                SlidingChoice(listOf(tr("Your music")) + sources.map { it.name }, chosen) { i -> m.shown = if (i == 0) MusicStore.LIBRARY else sources[i - 1].id }
             }
         }
+        body()
     }
 }
 
 private fun LazyListScope.heading(text: String, edge: Dp) = item(key = "h:$text") { Txt(text, LocalType.current.row.copy(fontSize = 19.sp), Modifier.padding(start = edge, end = edge, top = 24.dp, bottom = 8.dp)) }
 
-/** One of Music's sources, as a word to touch. */
+/** A heading with something to do at its end ("See all"). */
 @Composable
-private fun SourceTab(name: String, on: Boolean, onClick: () -> Unit) {
-    Column(Modifier.pressable(6.dp, onClick = onClick).padding(vertical = 4.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-        Txt(name, LocalType.current.label.copy(fontSize = 15.sp, color = if (on) Ink.ivory else Ink.mute))
-        Box(Modifier.padding(top = 6.dp).width(18.dp).height(3.dp).background(if (on) Ink.pandan else Color.Transparent, RoundedCornerShape(2.dp)))
+private fun HeadingWith(text: String, edge: Dp, more: String, onMore: () -> Unit) =
+    Row(Modifier.fillMaxWidth().padding(start = edge, end = edge - 8.dp, top = 24.dp, bottom = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+        Txt(text, LocalType.current.row.copy(fontSize = 19.sp), Modifier.weight(1f))
+        Txt(more, LocalType.current.small.copy(color = Ink.mute), Modifier.pressable(10.dp, onClick = onMore).padding(horizontal = 8.dp, vertical = 6.dp))
     }
-}
 
 /** A search's answers, by kind. */
 private fun LazyListScope.found(f: MusicFound, edge: Dp, nav: Nav, store: Store) {
@@ -313,54 +338,215 @@ private fun LazyListScope.found(f: MusicFound, edge: Dp, nav: Nav, store: Store)
     }
 }
 
-/** The person's own music: liked songs, playlists, artists, albums saved, played lately. */
+/** The last song played, large, to play on from (its cover's colour behind it). */
+@Composable
+private fun PickUp(songs: List<Song>, edge: Dp, modifier: Modifier = Modifier) {
+    val p = LocalStore.current.music.player; val type = LocalType.current
+    val s = songs.firstOrNull() ?: return
+    val tint by rememberCoverColour(s.art)
+    val now = p.now?.key == s.key
+    val shape = RoundedCornerShape(18.dp)
+    Row(modifier.padding(horizontal = edge).fillMaxWidth().pressable(18.dp) { if (now) p.open = true else p.play(songs, 0) }
+        .background(Brush.horizontalGradient(listOf(tint, tint.copy(alpha = .35f))), shape).border(1.dp, Ink.ivory.copy(alpha = .1f), shape).padding(14.dp),
+        Arrangement.spacedBy(14.dp), Alignment.CenterVertically) {
+        Art(s.title, s.art, 72.dp, radius = 10.dp)
+        Column(Modifier.weight(1f)) {
+            Txt(tr("Pick up where you left off"), type.small.copy(color = Ink.ivory.copy(alpha = .75f)))
+            Txt(s.title, type.label.copy(fontSize = 17.sp, color = Ink.ivory), Modifier.padding(top = 3.dp))
+            s.artist?.let { Txt(it, type.small.copy(color = Ink.ivory.copy(alpha = .75f))) }
+        }
+        PlayDisc(48.dp, playing = now && p.playing) { if (now) p.toggle() else p.play(songs, 0) }
+    }
+}
+
+/** A square of a grid: its cover, its name and a line under it. */
+@Composable
+private fun Tile(name: String, sub: String?, w: Dp, round: Boolean = false, onLong: (() -> Unit)? = null, cover: @Composable (Dp) -> Unit, onClick: () -> Unit) {
+    val type = LocalType.current
+    Column(Modifier.width(w).wordsPress(onLong, onClick), horizontalAlignment = if (round) Alignment.CenterHorizontally else Alignment.Start) {
+        Box(Modifier.pressable(if (round) w / 2 else 12.dp, onLong = onLong, onClick = onClick)) { cover(w) }
+        Txt(name, type.label.copy(textAlign = if (round) TextAlign.Center else TextAlign.Start), Modifier.padding(top = 8.dp), maxLines = 1)
+        Txt(sub ?: "", type.small.copy(color = Ink.mute, textAlign = if (round) TextAlign.Center else TextAlign.Start))
+    }
+}
+
+/** Covers of one of the person's lists that has no picture of its own: Liked songs, Played lately, Downloaded, a new playlist. */
+@Composable
+private fun ListCover(id: String?, size: Dp, radius: Dp = 12.dp) {
+    val shape = RoundedCornerShape(radius)
+    when (id) {
+        LIKED -> Box(Modifier.size(size).background(Brush.linearGradient(listOf(Ink.pandan, androidx.compose.ui.graphics.lerp(Ink.pandan, Color.Black, .45f))), shape), Alignment.Center) { Icon(MusicIcons.heart, size * .3f, Ink.on) }
+        MUSIC_RECENT, DOWNLOADED -> Box(Modifier.size(size).background(if (Ink.light) Ink.line else Ink.raised, shape), Alignment.Center) { Icon(if (id == MUSIC_RECENT) Icons.clock else Icons.download, size * .32f, Ink.pandan) }
+        // A playlist to make.
+        else -> Box(Modifier.size(size).border(1.5.dp, Ink.mute.copy(alpha = .45f), shape), Alignment.Center) { Icon(Icons.plus, size * .26f, Ink.mute) }
+    }
+}
+
+/** A grid of squares as many across as fit (two on a phone), the lines of it as one item of the page. */
+private fun LazyListScope.grid(key: String, count: Int, edge: Dp, cell: @Composable (Int, Dp) -> Unit) = item(key = key) {
+    BoxWithConstraints(Modifier.fillMaxWidth().padding(horizontal = edge)) {
+        val gap = 16.dp
+        val across = maxOf(2, ((maxWidth + gap) / (150.dp + gap)).toInt())
+        val w = (maxWidth - gap * (across - 1)) / across
+        Column(verticalArrangement = Arrangement.spacedBy(18.dp)) {
+            for (line in (0 until count).chunked(across)) Row(horizontalArrangement = Arrangement.spacedBy(gap)) { for (i in line) cell(i, w) }
+        }
+    }
+}
+
+/** Liked songs, the playlists, and a new one, as squares. */
+private fun LazyListScope.playlistTiles(key: String, edge: Dp, nav: Nav, store: Store, wide: Boolean) {
+    val m = store.music; val lists = m.saved.lists
+    grid(key, lists.size + 2, edge) { i, w ->
+        when (i) {
+            0 -> Tile(tr("Liked songs"), counted(m.saved.liked.size, "track"), w, cover = { ListCover(LIKED, it) }) { if (wide) m.pane = LIKED else nav.push(Screen.OwnMusic(LIKED)) }
+            lists.size + 1 -> Tile(tr("New playlist"), null, w, cover = { ListCover(null, it) }) { nav.naming = Naming(playlist = true) }
+            else -> lists[i - 1].let { l -> Tile(l.name, counted(l.songs.size, "track"), w, cover = { Art(l.name, l.songs.firstOrNull { it.art != null }?.art, it, radius = 12.dp) }) { if (wide) m.pane = l.id else nav.push(Screen.OwnMusic(l.id)) } }
+        }
+    }
+}
+
+/** Played lately, as one line of covers; held, what can be done with one. */
+@Composable
+private fun RecentRow(edge: Dp, nav: Nav) {
+    val store = LocalStore.current; val m = store.music; val recent = m.saved.recent
+    val w = 112.dp
+    LazyRow(contentPadding = PaddingValues(horizontal = edge), horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+        itemsIndexed(recent.take(15), key = { i, s -> "pr$i" + s.key }) { i, s ->
+            Tile(s.title, s.artist, w, onLong = { songSheet(store, nav, s, recent = true) }, cover = { Art(s.title, s.art, it, radius = 12.dp) }) { m.player.play(recent, i) }
+        }
+    }
+}
+
+/**
+ * The person's own music on a phone: the last song to pick up, Played lately as a line of covers, then their playlists,
+ * downloads, artists followed and albums saved, one at a time in a sliding pill.
+ */
 private fun LazyListScope.yours(edge: Dp, nav: Nav, store: Store) {
     val m = store.music; val saved = m.saved
-    item(key = "liked") {
-        Row(Modifier.padding(horizontal = edge, vertical = 6.dp).fillMaxWidth().pressable(8.dp) { nav.push(Screen.OwnMusic(LIKED)) }, Arrangement.spacedBy(14.dp), Alignment.CenterVertically) {
-            Box(Modifier.size(56.dp).background(Ink.pandan, RoundedCornerShape(Sleeve)), Alignment.Center) { Icon(MusicIcons.heart, 24.dp, Ink.on) }
-            Column(Modifier.weight(1f)) { Txt(tr("Liked songs"), LocalType.current.label); Txt(counted(saved.liked.size, "track"), LocalType.current.small) }
-        }
-    }
-    heading(tr("Your playlists"), edge)
-    item(key = "new list") {
-        val name = rememberTextFieldState()
-        Row(Modifier.padding(horizontal = edge).fillMaxWidth(), Arrangement.spacedBy(10.dp), Alignment.CenterVertically) {
-            Field(name, tr("New playlist"), Modifier.weight(1f), icon = Icons.plus) { if (name.text.isNotBlank()) { m.newList(name.text.toString()); name.edit { replace(0, length, "") } } }
-            Button(tr("Make"), look = Look.Plain) { m.newList(name.text.toString().ifBlank { tr("My playlist {1}", saved.lists.size + 1) }); name.edit { replace(0, length, "") } }
-        }
-    }
-    itemsIndexed(saved.lists, key = { _, l -> "pl" + l.id }) { _, l ->
-        Row(Modifier.padding(horizontal = edge, vertical = 4.dp).fillMaxWidth().pressable(10.dp) { nav.push(Screen.OwnMusic(l.id)) }, Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
-            Art(l.name, l.songs.firstOrNull { it.art != null }?.art, 52.dp)
-            Column(Modifier.weight(1f)) { Txt(l.name, LocalType.current.label); Txt(counted(l.songs.size, "track"), LocalType.current.small) }
-        }
-    }
-    if (saved.following.isNotEmpty()) item(key = "artists") { Spacer(Modifier.height(18.dp)); MusicRow(MusicShelf(tr("Artists you follow"), items = saved.following), edge, nav) }
-    if (saved.kept.isNotEmpty()) item(key = "kept") { Spacer(Modifier.height(18.dp)); MusicRow(MusicShelf(tr("Albums and playlists you saved"), items = saved.kept), edge, nav) }
-    val kept = store.downloads.all.filter { it.state == Saved2.Done }.mapNotNull { it.song }
-    if (kept.isNotEmpty()) {
-        heading(tr("Downloaded"), edge)
-        itemsIndexed(kept, key = { i, s -> "d$i" + s.key }) { i, s -> SongLine(s, null, Modifier.padding(horizontal = edge), { songSheet(store, nav, s) }) { m.player.play(kept, i) } }
-    }
+    val kept = downloadedSongs(store)
     if (saved.recent.isNotEmpty()) {
-        heading(tr("Played lately"), edge)
-        itemsIndexed(saved.recent, key = { i, s -> "r$i" + s.key }) { i, s -> SongLine(s, null, Modifier.padding(horizontal = edge), { songSheet(store, nav, s) }) { m.player.play(saved.recent, i) } }
+        item(key = "pick up") { PickUp(saved.recent, edge, Modifier.padding(top = 14.dp)) }
+        item(key = "recent h") { HeadingWith(tr("Played lately"), edge, tr("See all")) { nav.push(Screen.OwnMusic(MUSIC_RECENT)) } }
+        item(key = "recent") { RecentRow(edge, nav) }
+    }
+    // The shelves there is something on, Playlists always.
+    val shelves = listOfNotNull(0, 1.takeIf { kept.isNotEmpty() }, 2.takeIf { saved.following.isNotEmpty() }, 3.takeIf { saved.kept.isNotEmpty() })
+    val shelf = m.shelf.takeIf { it in shelves } ?: 0
+    item(key = "shelves") {
+        val names = listOf(tr("Playlists"), tr("Downloaded"), tr("Artists"), tr("Saved"))
+        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = edge).padding(top = 26.dp, bottom = 16.dp)) {
+            SlidingChoice(shelves.map { names[it] }, shelves.indexOf(shelf)) { m.shelf = shelves[it] }
+        }
+    }
+    when (shelf) {
+        1 -> itemsIndexed(kept, key = { i, s -> "d$i" + s.key }) { i, s -> SongLine(s, null, Modifier.padding(horizontal = edge), { songSheet(store, nav, s) }) { m.player.play(kept, i) } }
+        2 -> grid("artists", saved.following.size, edge) { i, w -> saved.following[i].let { a -> Tile(a.name, null, w, round = true, cover = { Art(a.name, a.art, it, round = true) }) { nav.push(Screen.MusicOf(a)) } } }
+        3 -> grid("saved", saved.kept.size, edge) { i, w -> saved.kept[i].let { a -> Tile(a.name, a.sub ?: a.kind.label, w, cover = { Art(a.name, a.art, it, radius = 12.dp) }) { nav.push(Screen.MusicOf(a)) } } }
+        else -> playlistTiles("lists", edge, nav, store, wide = false)
+    }
+}
+
+/** The person's own music beside the side bar: the last song to pick up, Played lately, the playlists, artists and albums. */
+private fun LazyListScope.yoursWide(edge: Dp, nav: Nav, store: Store) {
+    val m = store.music; val saved = m.saved
+    if (saved.recent.isNotEmpty()) {
+        item(key = "pick up") { PickUp(saved.recent, edge, Modifier.padding(top = 14.dp).widthIn(max = 760.dp)) }
+        item(key = "recent h") { HeadingWith(tr("Played lately"), edge, tr("See all")) { m.pane = MUSIC_RECENT } }
+        item(key = "recent") { QuickPicks(saved.recent, edge) }
+    }
+    heading(tr("Playlists"), edge)
+    playlistTiles("lists", edge, nav, store, wide = true)
+    if (saved.following.isNotEmpty()) item(key = "artists") { Spacer(Modifier.height(18.dp)); MusicRow(MusicShelf(tr("Artists you follow"), items = saved.following), edge, nav) }
+    if (saved.kept.isNotEmpty()) item(key = "kept") { MusicRow(MusicShelf(tr("Albums and playlists you saved"), items = saved.kept), edge, nav) }
+}
+
+/** On a wide screen, beside Music: the person's own lists, the artists they follow, and the sources, each a line to open. */
+@Composable
+private fun MusicRail(sources: List<MusicSource>, nav: Nav, modifier: Modifier) {
+    val store = LocalStore.current; val m = store.music; val type = LocalType.current; val saved = m.saved
+    val kept = downloadedSongs(store).size
+    fun open(pane: String?, shown: String? = null) {
+        m.pane = pane; if (shown != null) m.shown = shown
+        if (m.found != null) { m.query.edit { replace(0, length, "") }; m.clearSearch() }
+    }
+    val own = m.pane
+    Column(modifier.background(Color.Black.copy(alpha = if (Ink.light) .04f else .22f)).verticalScroll(rememberScrollState()).clearOfTop().padding(horizontal = 12.dp, vertical = 22.dp)) {
+        Row(Modifier.padding(start = 10.dp, bottom = 14.dp), verticalAlignment = Alignment.CenterVertically) {
+            Txt(tr("Music"), type.hero.copy(fontSize = 28.sp, lineHeight = 32.sp), Modifier.weight(1f))
+            if (m.player.now != null) Tap(MusicIcons.note, on = true) { m.player.open = true }
+        }
+        RailLine(tr("Your music"), own == null && m.shown == MusicStore.LIBRARY, icon = MusicIcons.note) { open(null, MusicStore.LIBRARY) }
+        if (kept > 0) RailLine(tr("Downloaded"), own == DOWNLOADED, count = kept, icon = Icons.download) { open(DOWNLOADED) }
+        if (saved.recent.isNotEmpty()) RailLine(tr("Played lately"), own == MUSIC_RECENT, icon = Icons.clock) { open(MUSIC_RECENT) }
+        RailLine(tr("Liked songs"), own == LIKED, count = saved.liked.size, cover = { ListCover(LIKED, 28.dp, 6.dp) }) { open(LIKED) }
+        RailHead(tr("Playlists")) { Box(Modifier.pressable(14.dp) { nav.naming = Naming(playlist = true) }.size(28.dp).semantics { contentDescription = tr("New playlist") }, Alignment.Center) { Icon(Icons.plus, 16.dp, Ink.pandan) } }
+        for (l in saved.lists) RailLine(l.name, own == l.id, count = l.songs.size, cover = { Art(l.name, l.songs.firstOrNull { it.art != null }?.art, 28.dp, radius = 6.dp) }) { open(l.id) }
+        if (saved.following.isNotEmpty()) {
+            RailHead(tr("Artists"))
+            for (a in saved.following) RailLine(a.name, false, cover = { Art(a.name, a.art, 28.dp, round = true) }) { nav.push(Screen.MusicOf(a)) }
+        }
+        if (sources.isNotEmpty()) {
+            RailHead(tr("Sources"))
+            for (s in sources) RailLine(s.name, own == null && m.shown == s.id, icon = MusicIcons.radio.takeIf { s is RadioBrowser } ?: MusicIcons.note) { open(null, s.id) }
+        }
+    }
+}
+
+/** A heading of the side bar, with something to do at its end. */
+@Composable
+private fun RailHead(text: String, end: @Composable () -> Unit = {}) =
+    Row(Modifier.fillMaxWidth().padding(start = 10.dp, top = 18.dp, bottom = 4.dp).heightIn(min = 28.dp), verticalAlignment = Alignment.CenterVertically) {
+        Txt(text, LocalType.current.small.copy(color = Ink.mute, fontWeight = androidx.compose.ui.text.font.FontWeight.Bold), Modifier.weight(1f)); end()
+    }
+
+/** A line of the side bar: its sign or picture, its name, how many it holds; lit in the accent when it is what is shown. */
+@Composable
+private fun RailLine(name: String, on: Boolean, count: Int? = null, icon: ImageVector? = null, cover: (@Composable () -> Unit)? = null, onClick: () -> Unit) {
+    val type = LocalType.current
+    Row(Modifier.fillMaxWidth().pressable(9.dp, onClick = onClick).background(if (on) Ink.pandan.copy(alpha = .14f) else Color.Transparent, RoundedCornerShape(9.dp)).padding(horizontal = 10.dp, vertical = 7.dp),
+        Arrangement.spacedBy(10.dp), Alignment.CenterVertically) {
+        Box(Modifier.size(28.dp), Alignment.Center) { if (cover != null) cover() else if (icon != null) Icon(icon, 17.dp, if (on) Ink.pandan else Ink.mute) }
+        Txt(name, type.label.copy(fontSize = 14.sp, color = if (on) Ink.pandan else Ink.ivory), Modifier.weight(1f))
+        if (count != null && count > 0) Txt("$count", type.small.copy(color = Ink.mute, fontSize = 11.sp))
     }
 }
 
 /** Liked songs, as a playlist of the person's own. */
 const val LIKED = "liked"
+/** Played lately, as a list of the person's own. */
+const val MUSIC_RECENT = "recent"
+/** The songs downloaded, as a list of the person's own. */
+const val DOWNLOADED = "downloaded"
+
+/** The songs downloaded whole, here. */
+fun downloadedSongs(store: Store) = store.downloads.all.filter { it.state == Saved2.Done }.mapNotNull { it.song }
+
+/** One of the person's lists as it is shown: its name, what it is, its songs, its picture. */
+@Immutable class MusicListShown(val name: String, val kind: String, val songs: List<Song>, val art: String?)
+
+/** The person's list of [id]: a playlist, [LIKED], [MUSIC_RECENT] or [DOWNLOADED]; null where a playlist is gone. */
+@Composable
+fun ownList(id: String): MusicListShown? {
+    val store = LocalStore.current; val m = store.music
+    fun of(name: String, kind: String, songs: List<Song>) = MusicListShown(name, kind, songs, songs.firstOrNull { it.art != null }?.art)
+    return when (id) {
+        LIKED -> of(tr("Liked songs"), "", m.saved.liked)
+        MUSIC_RECENT -> of(tr("Played lately"), "", m.saved.recent)
+        DOWNLOADED -> of(tr("Downloaded"), "", downloadedSongs(store))
+        else -> m.saved.lists.firstOrNull { it.id == id }?.let { of(it.name, tr("Playlist"), it.songs) }
+    }
+}
 
 /**
  * The top of an album's, artist's or playlist's page: its cover, and beside it on a computer (below it on a phone) what
  * it is, its name, a line about it and its own actions, with the play button at the end of them.
  */
 @Composable
-private fun PageHead(cover: @Composable (Dp) -> Unit, kind: String, name: String, sub: String, about: String?, edge: Dp, play: () -> Unit, canPlay: Boolean, editing: (@Composable () -> Unit)? = null, actions: @Composable RowScope.() -> Unit) {
+private fun PageHead(cover: @Composable (Dp) -> Unit, kind: String, name: String, sub: String, about: String?, edge: Dp, play: () -> Unit, canPlay: Boolean, editing: (@Composable () -> Unit)? = null, top: Dp = 64.dp, actions: @Composable RowScope.() -> Unit) {
     val type = LocalType.current; val wide = LocalWide.current
     val words = @Composable { big: Boolean ->
-        Txt(kind, type.small.copy(color = Ink.ivory.copy(alpha = .75f)))
+        if (kind.isNotEmpty()) Txt(kind, type.small.copy(color = Ink.ivory.copy(alpha = .75f)))
         if (editing != null) Box(Modifier.padding(top = 6.dp)) { editing() }
         else Txt(name, type.hero.copy(fontSize = if (big) 44.sp else 28.sp, lineHeight = if (big) 48.sp else 32.sp), Modifier.padding(top = 4.dp), maxLines = 3)
         if (sub.isNotEmpty()) Txt(sub, type.small.copy(color = Ink.ivory.copy(alpha = .75f)), Modifier.padding(top = 6.dp), maxLines = 2)
@@ -371,7 +557,7 @@ private fun PageHead(cover: @Composable (Dp) -> Unit, kind: String, name: String
             actions(); Spacer(Modifier.weight(1f)); PlayDisc(enabled = canPlay, onClick = play)
         }
     }
-    Column(Modifier.fillMaxWidth().clearOfTop().padding(start = edge, end = edge, top = 64.dp)) {
+    Column(Modifier.fillMaxWidth().then(if (top >= 64.dp) Modifier.clearOfTop() else Modifier).padding(start = edge, end = edge, top = top)) {
         if (wide) Row(horizontalArrangement = Arrangement.spacedBy(28.dp), verticalAlignment = Alignment.Bottom) {
             cover(220.dp)
             Column(Modifier.weight(1f)) { words(true) }
@@ -429,41 +615,48 @@ fun MusicPageScreen(screen: Screen.MusicOf, nav: Nav) {
     }
 }
 
-/** One of the person's own playlists, or Liked songs. */
+/** One of the person's own lists, as a page of its own: a playlist, Liked songs, Played lately or Downloaded. */
 @Composable
 fun OwnMusicScreen(screen: Screen.OwnMusic, nav: Nav) {
-    val store = LocalStore.current; val type = LocalType.current; val m = store.music
-    val edge = if (LocalWide.current) 28.dp else 20.dp
-    val liked = screen.id == LIKED
-    val own = m.saved.lists.firstOrNull { it.id == screen.id }
-    if (!liked && own == null) { LaunchedEffect(Unit) { nav.leave(screen) }; return }
-    val name = if (liked) tr("Liked songs") else own!!.name
-    val songs = if (liked) m.saved.liked else own!!.songs
+    val store = LocalStore.current; val edge = if (LocalWide.current) 28.dp else 20.dp
+    val shown = ownList(screen.id)
+    if (shown == null) { LaunchedEffect(Unit) { nav.leave(screen) }; return }
     val list = rememberLazyListState()
-    val renaming = rememberTextFieldState(name)
-    var editing by remember { mutableStateOf(false) }
-    Box(Modifier.fillMaxSize().coverLight(name, songs.firstOrNull { it.art != null }?.art, .5f)) {
-        LazyColumn(Modifier.fillMaxSize().scrollBar(list), list, contentPadding = PaddingValues(bottom = 190.dp)) {
-            item {
-                val cover: @Composable (Dp) -> Unit = { size ->
-                    if (liked) Box(Modifier.size(size).background(Ink.pandan, RoundedCornerShape(Sleeve)), Alignment.Center) { Icon(MusicIcons.heart, size * .32f, Ink.on) }
-                    else Art(name, songs.firstOrNull { it.art != null }?.art, size)
-                }
-                PageHead(cover, if (liked) tr("Liked songs") else tr("Playlist"), name, counted(songs.size, "track"), null, edge, play = { m.player.play(songs, 0) }, canPlay = songs.isNotEmpty(),
-                    editing = if (editing) ({ Field(renaming, tr("Name"), Modifier.widthIn(max = 420.dp).fillMaxWidth(), androidx.compose.ui.text.input.ImeAction.Done) { m.rename(screen.id, renaming.text.toString()); editing = false } }) else null) {
-                    if (songs.any { it.keepable }) Tap(Icons.download) { store.downloads.addSongs(songs) }
-                    if (songs.size > 1) Tap(MusicIcons.shuffle) { m.player.play(songs, 0, shuffle = true) }
-                    if (!liked) Tap(Icons.edit, editing) { if (editing) m.rename(screen.id, renaming.text.toString()); editing = !editing }
-                    if (!liked) Tap(Icons.bin) { nav.sheet = Sheet(tr("Delete {1}?", name), null, listOf(tr("Keep it") to {}, tr("Delete") to { m.deleteList(screen.id); nav.pop() })) }
-                }
-            }
-            if (songs.isEmpty()) item { Txt(if (liked) tr("Songs you like show here. Hold a song, or press its heart, to like it.") else tr("Hold a song anywhere in Music and add it to this playlist."), type.body.copy(textAlign = TextAlign.Center), Modifier.fillMaxWidth().padding(edge), maxLines = 4) }
-            itemsIndexed(songs, key = { i, s -> "$i" + s.key }) { i, s -> SongLine(s, null, Modifier.padding(horizontal = edge), { songSheet(store, nav, s, if (liked) null else screen.id to i) }) { m.player.play(songs, i) } }
-        }
+    Box(Modifier.fillMaxSize().coverLight(shown.name, shown.art, .5f)) {
+        LazyColumn(Modifier.fillMaxSize().scrollBar(list), list, contentPadding = PaddingValues(bottom = 190.dp)) { ownListPage(screen.id, shown, edge, nav, store, inPane = false) }
         BackBar(nav, list)
     }
 }
 
+/** A list's head and songs: on a page of its own, or beside the side bar ([inPane]) with its songs as a table. */
+private fun LazyListScope.ownListPage(id: String, shown: MusicListShown, edge: Dp, nav: Nav, store: Store, inPane: Boolean) {
+    val m = store.music; val songs = shown.songs
+    item(key = "head $id") { OwnHead(id, shown, edge, nav, inPane) }
+    if (songs.isEmpty() && (id == LIKED || id.startsWith("pl"))) item { Txt(if (id == LIKED) tr("Songs you like show here. Hold a song, or press its heart, to like it.") else tr("Hold a song anywhere in Music and add it to this playlist."), LocalType.current.body.copy(textAlign = TextAlign.Center), Modifier.fillMaxWidth().padding(edge), maxLines = 4) }
+    val own = id != LIKED && id != MUSIC_RECENT && id != DOWNLOADED
+    itemsIndexed(songs, key = { i, s -> "$id $i" + s.key }) { i, s ->
+        SongLine(s, null, Modifier.padding(horizontal = edge), { songSheet(store, nav, s, if (own) id to i else null, recent = id == MUSIC_RECENT) }, index = if (inPane) i + 1 else null) { m.player.play(songs, i) }
+    }
+}
+
+/** A list's head: its cover, name and count, and what can be done with it all. */
+@Composable
+private fun OwnHead(id: String, shown: MusicListShown, edge: Dp, nav: Nav, inPane: Boolean) {
+    val store = LocalStore.current; val m = store.music; val songs = shown.songs
+    val own = id != LIKED && id != MUSIC_RECENT && id != DOWNLOADED
+    val renaming = rememberTextFieldState(shown.name)
+    var editing by remember(id) { mutableStateOf(false) }
+    fun gone() { if (inPane) m.pane = null else nav.pop() }
+    val cover: @Composable (Dp) -> Unit = { size -> if (own) Art(shown.name, shown.art, size) else ListCover(id, size, Sleeve) }
+    PageHead(cover, shown.kind, shown.name, counted(songs.size, "track"), null, edge, play = { m.player.play(songs, 0) }, canPlay = songs.isNotEmpty(), top = if (inPane) 18.dp else 64.dp,
+        editing = if (editing) ({ Field(renaming, tr("Name"), Modifier.widthIn(max = 420.dp).fillMaxWidth(), androidx.compose.ui.text.input.ImeAction.Done) { m.rename(id, renaming.text.toString()); editing = false } }) else null) {
+        if (id != DOWNLOADED && songs.any { it.keepable }) Tap(Icons.download, said = tr("Download")) { store.downloads.addSongs(songs) }
+        if (songs.size > 1) Tap(MusicIcons.shuffle) { m.player.play(songs, 0, shuffle = true) }
+        if (own) Tap(Icons.edit, editing) { if (editing) m.rename(id, renaming.text.toString()); editing = !editing }
+        if (own) Tap(Icons.bin) { nav.sheet = Sheet(tr("Delete {1}?", shown.name), null, listOf(tr("Keep it") to {}, tr("Delete") to { m.deleteList(id); gone() })) }
+        if (id == MUSIC_RECENT) Tap(Icons.bin, said = tr("Clear history")) { nav.sheet = Sheet(tr("Clear Played lately?"), null, listOf(tr("Keep it") to {}, tr("Clear history") to { m.clearRecent(); gone() })) }
+    }
+}
 /**
  * Above the tabs while music plays: what it is, play and pause, a cross that stops it and puts it away; a touch opens Now
  * Playing. Drawn down, it follows the finger: let go past a third of itself and it slides off and stops, short of that back.

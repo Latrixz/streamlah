@@ -83,6 +83,9 @@ class MusicSources(private val platform: Platform, private val servers: () -> Li
     /** Sources from lists added by address, by id. */
     private val added = LinkedHashMap<String, MusicSource>()
 
+    /** Sources that only play and keep what was kept from elsewhere ([YouTubeSound]): found by id, never listed. */
+    private val unlisted = LinkedHashMap<String, MusicSource>()
+    fun unlisted(s: MusicSource) { unlisted[s.id] = s }
     fun adding(s: MusicSource) { added[s.id] = s }
     fun removing(id: String) { added.remove(id) }
 
@@ -90,7 +93,7 @@ class MusicSources(private val platform: Platform, private val servers: () -> Li
 
     suspend fun of(id: String): MusicSource? = when (id) {
         audius.id -> audius; radio.id -> radio
-        else -> added[id] ?: plugins().firstOrNull { it.id == id } ?: servers().firstOrNull { it.kind == ServerKind.Subsonic && Subsonic.idOf(it) == id }?.let { subsonic(it) }
+        else -> unlisted[id] ?: added[id] ?: plugins().firstOrNull { it.id == id } ?: servers().firstOrNull { it.kind == ServerKind.Subsonic && Subsonic.idOf(it) == id }?.let { subsonic(it) }
     }
 
     private suspend fun subsonic(s: MediaServer): Subsonic {

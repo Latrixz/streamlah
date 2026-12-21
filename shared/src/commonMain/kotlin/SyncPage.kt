@@ -92,12 +92,12 @@ private fun Linked(modifier: Modifier = Modifier) {
 /** A device that syncs: what it is, what it is called, when it was last seen. */
 /** Where something from the server will be, till it comes: its shape, softly pulsing (still where things don't move). */
 @Composable
-private fun Ghost(modifier: Modifier, shape: androidx.compose.ui.graphics.Shape = RoundedCornerShape(8.dp)) {
-    if (LocalStore.current.motion == Motion.None || LocalStore.current.away) return Box(modifier.background(Ink.raised.copy(alpha = .7f), shape))
+fun Ghost(modifier: Modifier, shape: androidx.compose.ui.graphics.Shape = RoundedCornerShape(8.dp), on: Color = Ink.raised) {
+    if (LocalStore.current.motion == Motion.None || LocalStore.current.away) return Box(modifier.background(on.copy(alpha = on.alpha * .7f), shape))
     val a = androidx.compose.animation.core.rememberInfiniteTransition(label = "ghost").animateFloat(.45f, .9f,
         androidx.compose.animation.core.infiniteRepeatable(androidx.compose.animation.core.tween(800), androidx.compose.animation.core.RepeatMode.Reverse), label = "ghost")
     // Read as it is drawn: the pulse doesn't compose the page again each frame.
-    Box(modifier.graphicsLayer { alpha = a.value }.background(Ink.raised, shape))
+    Box(modifier.graphicsLayer { alpha = a.value }.background(on, shape))
 }
 
 @Composable

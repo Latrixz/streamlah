@@ -1,0 +1,42 @@
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android" android:id="@+id/w_root" android:layout_width="match_parent" android:layout_height="match_parent" android:orientation="vertical" android:background="@drawable/widget_ground" android:padding="12dp">
+    <LinearLayout android:id="@+id/w_head" android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="horizontal" android:gravity="center_vertical" android:paddingStart="4dp" android:paddingEnd="4dp" android:paddingBottom="8dp">
+        <ImageView android:layout_width="16dp" android:layout_height="16dp" android:src="@mipmap/ic_launcher" android:importantForAccessibility="no" />
+        <TextView android:id="@+id/w_heading" android:layout_width="0dp" android:layout_weight="1" android:layout_height="wrap_content" android:layout_marginStart="6dp" android:textSize="11sp" android:textStyle="bold" android:textAllCaps="true" android:letterSpacing="0.04" android:textColor="@color/widget_mute" android:singleLine="true" android:ellipsize="end" android:textAlignment="viewStart" />
+        <TextView android:id="@+id/w_open" android:layout_width="wrap_content" android:layout_height="wrap_content" android:textSize="11sp" android:textStyle="bold" android:textColor="@color/widget_text" android:singleLine="true" />
+    </LinearLayout>
+    <LinearLayout android:id="@+id/w_cards" android:layout_width="match_parent" android:layout_height="0dp" android:layout_weight="1" android:orientation="vertical">
+        <LinearLayout android:id="@+id/w_c0" android:layout_width="match_parent" android:layout_height="0dp" android:layout_weight="1" android:orientation="horizontal" android:gravity="center_vertical" android:paddingTop="3dp" android:paddingBottom="3dp">
+            <ImageView android:id="@+id/w_p0" android:layout_width="wrap_content" android:layout_height="match_parent" android:adjustViewBounds="true" android:scaleType="fitCenter" android:layout_marginEnd="12dp" android:importantForAccessibility="no" />
+            <LinearLayout android:layout_width="0dp" android:layout_weight="1" android:layout_height="wrap_content" android:orientation="vertical">
+                <TextView android:id="@+id/w_n0" android:layout_width="match_parent" android:layout_height="wrap_content" android:textSize="13sp" android:textStyle="bold" android:textColor="@color/widget_text" android:singleLine="true" android:ellipsize="end" android:textAlignment="viewStart" />
+                <TextView android:id="@+id/w_l0" android:layout_width="match_parent" android:layout_height="wrap_content" android:textSize="11sp" android:textColor="@color/widget_mute" android:singleLine="true" android:ellipsize="end" android:textAlignment="viewStart" />
+                <ImageView android:id="@+id/w_b0" android:layout_width="match_parent" android:layout_height="3dp" android:layout_marginTop="5dp" android:scaleType="fitXY" android:importantForAccessibility="no" />
+            </LinearLayout>
+        </LinearLayout>
+        <LinearLayout android:id="@+id/w_c1" android:layout_width="match_parent" android:layout_height="0dp" android:layout_weight="1" android:orientation="horizontal" android:gravity="center_vertical" android:paddingTop="3dp" android:paddingBottom="3dp">
+            <ImageView android:id="@+id/w_p1" android:layout_width="wrap_content" android:layout_height="match_parent" android:adjustViewBounds="true" android:scaleType="fitCenter" android:layout_marginEnd="12dp" android:importantForAccessibility="no" />
+            <LinearLayout android:layout_width="0dp" android:layout_weight="1" android:layout_height="wrap_content" android:orientation="vertical">
+                <TextView android:id="@+id/w_n1" android:layout_width="match_parent" android:layout_height="wrap_content" android:textSize="13sp" android:textStyle="bold" android:textColor="@color/widget_text" android:singleLine="true" android:ellipsize="end" android:textAlignment="viewStart" />
+                <TextView android:id="@+id/w_l1" android:layout_width="match_parent" android:layout_height="wrap_content" android:textSize="11sp" android:textColor="@color/widget_mute" android:singleLine="true" android:ellipsize="end" android:textAlignment="viewStart" />
+                <ImageView android:id="@+id/w_b1" android:layout_width="match_parent" android:layout_height="3dp" android:layout_marginTop="5dp" android:scaleType="fitXY" android:importantForAccessibility="no" />
+            </LinearLayout>
+        </LinearLayout>
+        <LinearLayout android:id="@+id/w_c2" android:layout_width="match_parent" android:layout_height="0dp" android:layout_weight="1" android:orientation="horizontal" android:gravity="center_vertical" android:paddingTop="3dp" android:paddingBottom="3dp">
+            <ImageView android:id="@+id/w_p2" android:layout_width="wrap_content" android:layout_height="match_parent" android:adjustViewBounds="true" android:scaleType="fitCenter" android:layout_marginEnd="12dp" android:importantForAccessibility="no" />
+            <LinearLayout android:layout_width="0dp" android:layout_weight="1" android:layout_height="wrap_content" android:orientation="vertical">
+                <TextView android:id="@+id/w_n2" android:layout_width="match_parent" android:layout_height="wrap_content" android:textSize="13sp" android:textStyle="bold" android:textColor="@color/widget_text" android:singleLine="true" android:ellipsize="end" android:textAlignment="viewStart" />
+                <TextView android:id="@+id/w_l2" android:layout_width="match_parent" android:layout_height="wrap_content" android:textSize="11sp" android:textColor="@color/widget_mute" android:singleLine="true" android:ellipsize="end" android:textAlignment="viewStart" />
+                <ImageView android:id="@+id/w_b2" android:layout_width="match_parent" android:layout_height="3dp" android:layout_marginTop="5dp" android:scaleType="fitXY" android:importantForAccessibility="no" />
+            </LinearLayout>
+        </LinearLayout>
+        <LinearLayout android:id="@+id/w_c3" android:layout_width="match_parent" android:layout_height="0dp" android:layout_weight="1" android:orientation="horizontal" android:gravity="center_vertical" android:paddingTop="3dp" android:paddingBottom="3dp">
+            <ImageView android:id="@+id/w_p3" android:layout_width="wrap_content" android:layout_height="match_parent" android:adjustViewBounds="true" android:scaleType="fitCenter" android:layout_marginEnd="12dp" android:importantForAccessibility="no" />
+            <LinearLayout android:layout_width="0dp" android:layout_weight="1" android:layout_height="wrap_content" android:orientation="vertical">
+                <TextView android:id="@+id/w_n3" android:layout_width="match_parent" android:layout_height="wrap_content" android:textSize="13sp" android:textStyle="bold" android:textColor="@color/widget_text" android:singleLine="true" android:ellipsize="end" android:textAlignment="viewStart" />
+                <TextView android:id="@+id/w_l3" android:layout_width="match_parent" android:layout_height="wrap_content" android:textSize="11sp" android:textColor="@color/widget_mute" android:singleLine="true" android:ellipsize="end" android:textAlignment="viewStart" />
+                <ImageView android:id="@+id/w_b3" android:layout_width="match_parent" android:layout_height="3dp" android:layout_marginTop="5dp" android:scaleType="fitXY" android:importantForAccessibility="no" />
+            </LinearLayout>
+        </LinearLayout>
+    </LinearLayout>
+    <TextView android:id="@+id/w_empty" android:layout_width="match_parent" android:layout_height="match_parent" android:gravity="center" android:visibility="gone" android:textSize="13sp" android:textColor="@color/widget_mute" android:padding="8dp" />
+</LinearLayout>

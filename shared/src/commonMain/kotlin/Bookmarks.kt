@@ -19,6 +19,19 @@ import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.graphics.Color
+import coil3.compose.AsyncImage
+import coil3.compose.LocalPlatformContext
+import coil3.request.ImageRequest
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import kotlin.io.encoding.Base64
 
 /*
  * Bookmarks: a manga's page, a novel's paragraph or a moment of a video, kept with one press in the reader or the player
@@ -42,11 +55,15 @@ fun openBookmark(b: Bookmark): Screen = when {
     else -> Screen.Play(b.title, listOf(b.episode()), 0, b.ms, null, partial = true)
 }
 
-/** Kept, or taken away where one already is at that place; what was done said over the page, a press on it adding a note. */
-fun markHere(store: Store, nav: Nav, b: Bookmark) {
+/**
+ * Kept, or taken away where one already is at that place; what was done said over the page, a press on it adding a note.
+ * Its picture made as it is kept ([BookmarkPictures]): of [page], a manga page's file, where it was on screen; or [player]'s frame.
+ */
+fun markHere(store: Store, nav: Nav, b: Bookmark, page: String? = null, player: Player? = null) {
     when (store.toggleBookmark(b)) {
-        true -> { val key = store.bookmarkKeyOf(b); store.tell(tr("Bookmarked. Press here to add a note"), Icons.bookmark) { nav.noting = key } }
-        false -> store.notice = tr("Bookmark removed")
+        true -> { val key = store.bookmarkKeyOf(b); store.tell(tr("Bookmarked. Press here to add a note"), Icons.bookmark) { nav.noting = key }
+            store.scope.launch { runCatching { if (!page.isNullOrEmpty()) BookmarkPictures.ofPage(store.platform, key, page, b.within) else if (player != null) BookmarkPictures.ofFrame(store.platform, key, player) } } }
+        false -> { store.notice = tr("Bookmark removed"); val key = store.bookmarkKeyOf(b); store.scope.launch { BookmarkPictures.forget(store.platform, key) } }
         null -> store.notice = tr("Bookmarks aren't kept in a private space")
     }
 }
@@ -56,7 +73,7 @@ fun bookmarkSheet(store: Store, nav: Nav, key: String, b: Bookmark) {
     nav.sheet = Sheet(bookmarkWhere(b), b.note.ifEmpty { null }, listOf(
         tr("Open") to { nav.push(openBookmark(b)) },
         (if (b.note.isEmpty()) tr("Add a note") else tr("Edit note")) to { nav.noting = key },
-        tr("Remove bookmark") to { store.removeBookmark(key) },
+        tr("Remove bookmark") to { store.removeBookmark(key); store.scope.launch { BookmarkPictures.forget(store.platform, key) } },
     ))
 }
 
@@ -75,14 +92,27 @@ fun BoxScope.NotePanel(key: String, nav: Nav, slide: Modifier) {
         if (b != null) Txt(b.title.name + "  ·  " + bookmarkWhere(b), type.small, Modifier.padding(horizontal = 24.dp), 2)
         Field(note, tr("Your note"), Modifier.padding(horizontal = 24.dp).fillMaxWidth().focusRequester(field), ImeAction.Done, ground = Ink.line) { done() }
         Button(tr("Save"), null, Look.Primary, Modifier.padding(horizontal = 24.dp).fillMaxWidth()) { done() }
-        Button(tr("Remove bookmark"), null, Look.Plain, Modifier.padding(horizontal = 24.dp).fillMaxWidth()) { store.removeBookmark(key); close() }
+        Button(tr("Remove bookmark"), null, Look.Plain, Modifier.padding(horizontal = 24.dp).fillMaxWidth()) { store.removeBookmark(key); store.scope.launch { BookmarkPictures.forget(store.platform, key) }; close() }
     }
 }
 
-/** One bookmark: where it is, its paragraph's first words, and its note (else the day it was kept). Pressed, it opens there; held, its sheet. */
+/**
+ * One bookmark: where it is, its paragraph's first words, and its note (else the day it was kept). Pressed, it opens there; held, its sheet.
+ * A manga page's or a video's has its picture on top (Lims, Discord): the page as it was on screen, or the frame, with its time over it.
+ */
 @Composable
 fun BookmarkCard(key: String, b: Bookmark, w: Dp, nav: Nav, modifier: Modifier = Modifier) {
     val store = LocalStore.current; val type = LocalType.current
+    if (!b.novel) return Column(modifier.width(PICTURED_CARD).pressable(14.dp, onLong = { bookmarkSheet(store, nav, key, b) }) { nav.push(openBookmark(b)) }
+        .background(Ink.raised, RoundedCornerShape(14.dp))) {
+        BookmarkPicture(key, b, Modifier.fillMaxWidth().height(if (b.manga) 150.dp else PICTURED_CARD * 9 / 16))
+        Column(Modifier.padding(horizontal = 11.dp, vertical = 9.dp), Arrangement.spacedBy(3.dp)) {
+            // A manga's chapter by its number, where it has one: its source's name for it ("EPISODE 86 (ch. 86)") was cut off on a card.
+            Txt(if (b.manga && b.number != null) tr("Chapter {1}", b.number) + "  ·  " + tr("Page {1}", b.page + 1) else bookmarkWhere(b), type.label, maxLines = 2)
+            if (b.note.isNotEmpty()) Txt(b.note, type.small.copy(color = Ink.ivory, fontStyle = FontStyle.Italic), maxLines = 2)
+            else Txt(dayText(localDay(b.at)), type.small, maxLines = 1)
+        }
+    }
     Column(modifier.width(w).pressable(14.dp, onLong = { bookmarkSheet(store, nav, key, b) }) { nav.push(openBookmark(b)) }
         .background(Ink.raised, RoundedCornerShape(14.dp)).padding(horizontal = 12.dp, vertical = 10.dp), Arrangement.spacedBy(4.dp)) {
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -92,6 +122,104 @@ fun BookmarkCard(key: String, b: Bookmark, w: Dp, nav: Nav, modifier: Modifier =
         b.words?.takeIf { it.isNotBlank() }?.let { Txt(it, type.small, maxLines = 2) }
         if (b.note.isNotEmpty()) Txt(b.note, type.small.copy(color = Ink.ivory, fontStyle = FontStyle.Italic), maxLines = 2)
         else Txt(dayText(localDay(b.at)), type.small, maxLines = 1)
+    }
+}
+/** A card with a picture: two along a phone's width. */
+private val PICTURED_CARD = 180.dp
+
+/**
+ * A bookmark's picture, as this device keeps it; a manga page's fetched again where it was kept on another device (pictures don't sync),
+ * the title's poster meanwhile and where there is none (a video's kept elsewhere). A video's time over it.
+ */
+@Composable
+private fun BookmarkPicture(key: String, b: Bookmark, modifier: Modifier) {
+    val store = LocalStore.current; val type = LocalType.current; val context = LocalPlatformContext.current
+    val path = remember(key) { BookmarkPictures.path(store.platform, key) }
+    val made = BookmarkPictures.made[key] ?: 0
+    val there by produceState(false, path, made) { value = path != null && withContext(Dispatchers.Default) { store.platform.fileThere(path) } }
+    LaunchedEffect(key, there) { if (!there && b.manga) { delay(400); BookmarkPictures.fetch(store, key, b) } }
+    BoxWithConstraints(modifier.background(Ink.line), Alignment.BottomEnd) {
+        if (there && path != null) AsyncImage(remember(path, made) { ImageRequest.Builder(context).data("file://$path").memoryCacheKey("$path#$made").build() }, null,
+            Modifier.fillMaxSize(), contentScale = ContentScale.Crop, alignment = Alignment.TopCenter)
+        else Poster(b.title, maxWidth, maxHeight, radius = 0.dp)
+        if (b.video) Txt(clock(b.ms), type.small.copy(color = Color.White), Modifier.padding(6.dp).background(Color.Black.copy(alpha = .62f), RoundedCornerShape(6.dp)).padding(horizontal = 6.dp, vertical = 1.dp), 1)
+    }
+}
+
+/** A player that can keep the frame it shows, as a JPEG at [path]: false where it can't (none yet, or a protected one). */
+interface TakesFrames { suspend fun frame(path: String): Boolean }
+
+/** Rows [top] to [bottom] (exclusive) of the picture at [path] as a JPEG, [most] across at most; null where it can't be read. */
+internal expect suspend fun pictureSlice(path: String, top: Int, bottom: Int, most: Int): ByteArray?
+
+/**
+ * Bookmarks' pictures (Lims, Discord): kept on the device that made them, as small JPEGs in the app's files, and in its backups;
+ * not synced (pictures of 3000 bookmarks would weigh on sync). Another device fetches a manga page's again from its source.
+ */
+object BookmarkPictures {
+    private const val DIR = "bookmark-pictures"
+    /** Its name in a backup's files: "bookmark-" and its own. */
+    private const val IN_BACKUP = "bookmark-"
+    private const val PAGE_PX = 360
+    private const val FRAME_PX = 480
+    /** Made in this run, by key: the card reads it again. */
+    val made = mutableStateMapOf<String, Int>()
+    private val tried = mutableSetOf<String>()
+    private val one = Mutex()
+    fun name(key: String) = md5(key).take(20) + ".jpg"
+    fun path(p: Platform, key: String) = p.dataPath("$DIR/" + name(key))
+    private suspend fun keep(p: Platform, key: String, bytes: ByteArray): Boolean {
+        val at = path(p, key) ?: return false
+        p.writeBytes(at, bytes); made[key] = (made[key] ?: 0) + 1; return true
+    }
+    /** Of a manga's page at [file]: a square of it from where it was on screen ([within], how far down it), a whole page shorter than that. */
+    suspend fun ofPage(p: Platform, key: String, file: String, within: Float): Boolean {
+        val (w, h) = pageDims(file) ?: return false
+        if (w <= 0 || h <= 0) return false
+        val top = (within.coerceIn(0f, 1f) * h).toInt().coerceAtMost((h - w).coerceAtLeast(0))
+        return keep(p, key, pictureSlice(file, top, top + w, PAGE_PX) ?: return false)
+    }
+    /** Of what [player] shows now. */
+    suspend fun ofFrame(p: Platform, key: String, player: Player): Boolean {
+        val f = player as? TakesFrames ?: return false
+        val at = path(p, key) ?: return false
+        val raw = "$at.frame.jpg"
+        try {
+            if (!f.frame(raw)) return false
+            val (_, h) = pageDims(raw) ?: return false
+            return keep(p, key, pictureSlice(raw, 0, h, FRAME_PX) ?: return false)
+        } finally { runCatching { p.delete(raw) } }
+    }
+    /** Kept on another device: a manga page's fetched again, one at a time, once a run; a video's can't be. */
+    suspend fun fetch(store: Store, key: String, b: Bookmark) {
+        if (!b.manga || store.space != null || !tried.add(key)) return
+        one.withLock {
+            try {
+                val page = store.mangaPages(b.title, b.episode()).getOrNull(b.page) ?: return
+                ofPage(store.platform, key, store.mangaImage(b.title, page), b.within)
+            } catch (e: CancellationException) { tried.remove(key); throw e } catch (_: Throwable) {}
+        }
+    }
+    suspend fun forget(p: Platform, key: String) { path(p, key)?.let { runCatching { p.delete(it) } }; made.remove(key) }
+    /** Those of bookmarks gone (here or on another device) let go. */
+    suspend fun sweep(p: Platform, keys: Collection<String>) {
+        val dir = p.dataPath(DIR) ?: return
+        val names = keys.map(::name).toHashSet()
+        p.filesIn(dir).filter { it.substringAfterLast('/').substringAfterLast('\\') !in names }.forEach { runCatching { p.delete(it) } }
+    }
+    /** Into a backup's files: each one there of [keys], as text. */
+    suspend fun forBackup(p: Platform, keys: Collection<String>): Map<String, String> = keys.mapNotNull { k ->
+        path(p, k)?.let { p.readBytes(it) }?.takeIf { it.isNotEmpty() }?.let { IN_BACKUP + name(k) to Base64.encode(it) }
+    }.toMap()
+    /** From a backup's files: those not here. */
+    suspend fun restore(p: Platform, files: Map<String, String>) {
+        val dir = p.dataPath(DIR) ?: return
+        for ((f, text) in files) {
+            val n = f.removePrefix(IN_BACKUP)
+            if (!f.startsWith(IN_BACKUP) || !n.endsWith(".jpg") || '/' in n || '\\' in n) continue
+            val at = "$dir/$n"
+            if (!p.fileThere(at)) runCatching { p.writeBytes(at, Base64.decode(text)) }
+        }
     }
 }
 
@@ -125,6 +253,8 @@ fun BookmarksShelf(nav: Nav, all: List<Pair<String, Bookmark>>, edge: Dp) {
         }
     }
     val titles = remember(all) { all.groupBy { it.second.title.key }.values.toList() }
+    // The pictures of bookmarks gone, here or on another device, let go.
+    LaunchedEffect(Unit) { runCatching { BookmarkPictures.sweep(store.platform, store.saved.bookmarks.keys) } }
     Txt(counted(all.size, "bookmark") + "  ·  " + counted(titles.size, "title"), type.small, Modifier.padding(start = edge, end = edge, bottom = 6.dp), 1)
     Margins(14.dp, 70.dp) { val barred = rememberLazyListState(); LazyColumn(Modifier.fillMaxSize().scrollBar(barred), barred, contentPadding = PaddingValues(top = 8.dp, bottom = 110.dp), verticalArrangement = Arrangement.spacedBy(18.dp)) {
         items(titles, key = { it[0].second.title.key }) { marks ->

@@ -146,6 +146,23 @@ fun EpisodePlot(text: String, hidden: Boolean, lines: Int, modifier: Modifier = 
 }
 
 /**
+ * When an episode or chapter was put up and what it is about, under its name: the date on a line of its own, else beside a
+ * short line that is no spoiler (a chapter's group: "Yesterday · Asura").
+ */
+@Composable
+fun EpisodeLines(put: String?, plot: String?, hidden: Boolean, lines: Int, modifier: Modifier = Modifier) {
+    if (put == null) { plot?.let { EpisodePlot(it, hidden, lines, modifier) }; return }
+    if (plot == null || !hidden && '\n' !in plot && plot.length <= 40) EpisodePlot(listOfNotNull(put, plot).joinToString(" · "), false, 1, modifier)
+    else Column(modifier, Arrangement.spacedBy(2.dp)) { EpisodePlot(put, false, 1); EpisodePlot(plot, hidden, lines) }
+}
+
+/** When [at] was put up, as a chapter's line says it: Today, Yesterday, 3 days ago within a week, else "14 Dec 2026". */
+fun putUp(at: Long, now: Long): String {
+    val day = localDay(at)
+    return when (val d = day - localDay(now)) { 0 -> tr("Today"); -1 -> tr("Yesterday"); 1 -> tr("Tomorrow"); in -6..-2 -> tr("{1} days ago", -d); else -> dayText(day) }
+}
+
+/**
  * All of a show's seasons at once, each episode a cell in its score's colour: seasons down, episodes along (a season of more
  * than [WIDE] on lines of its own). The one pointed at, focused or under the mouse is said beneath it: its name, score and what
  * it is about. A cell pressed opens that episode's choices ([open]); [here], the one this person is on, is ringed.

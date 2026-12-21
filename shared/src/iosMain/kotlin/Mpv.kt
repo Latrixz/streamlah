@@ -246,6 +246,8 @@ internal class IosHost(private val cache: Path) : MpvHost {
     private val files = FileSystem.SYSTEM
     override val agent get() = AGENT
     override val buffer get() = 96
+    /** Two minutes of what was played at a megabyte a second: room enough beside the read ahead on an iPhone. */
+    override val behind get() = 120
     override val plain get() = "Helvetica Neue"
     /** mpv's AudioUnit turns the app's sound off as it is let go: a player is silenced with its mute, its sound kept open ([MpvHost.muteByTrack]). */
     override val muteByTrack get() = false

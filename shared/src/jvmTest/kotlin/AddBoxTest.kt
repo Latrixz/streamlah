@@ -24,6 +24,7 @@ class AddBoxTest {
         "https://tv.example/list.m3u" to "#EXTM3U\n#EXTINF:-1,One\nhttps://tv.example/one.m3u8\n",
         "https://dir.example/lists.json" to """{"lists":[{"kind":"cloudstream","url":"https://cs.example/repo.json"},{"kind":"stremio","url":"https://tor.example/manifest.json"}]}""",
         "https://cutt.ly/mydir" to """{"lists":[{"kind":"cloudstream","url":"https://cs.example/repo.json"}]}""",
+        "https://github.com/someone/lists" to "<html>A repository</html>",
         "https://site.example" to "<!doctype html><html><head><title>Site</title></head><body><a href='/film/1'>A film</a></body></html>",
     )
     private fun store(): Store {
@@ -71,6 +72,65 @@ class AddBoxTest {
         assertEquals("All-in-One-Nuvio", assertIs<LinkIs.OfNuvio>(runBlocking { s.whatIs("https://nuvio.example/manifest.json") }).list.name)
         assertEquals("Tunes", assertIs<LinkIs.OfMusic>(runBlocking { s.whatIs("https://music.example/list.json") }).list.name)
         assertIs<LinkIs.OfPlaylist>(runBlocking { s.whatIs("https://tv.example/list.m3u") })
+    }
+
+    @Test fun aListGoneIsSaidSo() {
+        // A tester's Mangayomi list whose repository was taken down: said so, not "not a list" or "try again".
+        val s = store()
+        val gone = assertIs<LinkIs.Unknown>(runBlocking { s.whatIs("https://raw.githubusercontent.com/m2k3a/mangayomi-extensions/refs/heads/main/index.json") })
+        assertEquals("The GitHub repository m2k3a/mangayomi-extensions is gone or private", gone.why)
+        // The repository is there, the file isn't.
+        assertEquals("Nothing is at that address. The list may have moved or been taken down", assertIs<LinkIs.Unknown>(runBlocking { s.whatIs("https://raw.githubusercontent.com/someone/lists/main/index.json") }).why)
+        // As the tabs' and Discover's way adds it, too.
+        assertFalse(runBlocking { s.addRepo("https://raw.githubusercontent.com/m2k3a/mangayomi-extensions/refs/heads/main/index.json").await() })
+        assertEquals("The GitHub repository m2k3a/mangayomi-extensions is gone or private", s.notice)
+    }
+
+    /** Mihon's lists by what they are, as Mihon reads them, not by their names: Keiyoushi's index.min.json is gone, its index.json is JSON now. */
+    @Test fun mihonsListsInEveryForm() {
+        val real = DesktopPlatform(File("/tmp/none"), File("/tmp/none"), scope)
+        val kei = "https://raw.githubusercontent.com/keiyoushi/extensions/repo"
+        val ext = """{"name":"AchyManga","packageName":"eu.kanade.tachiyomi.extension.all.achymanga","resources":{"apkUrl":"https://x/a.apk","iconUrl":"https://x/a.png","jarUrl":"https://x/a.jar"},
+            "extensionLib":"1.6","versionCode":"106001","versionName":"1.6.1","contentWarning":"CONTENT_WARNING_MIXED",
+            "sources":[{"id":"9124545289113350724","name":"AchyManga","language":"es","homeUrl":"https://achymanga.online"},{"id":"2","name":"AchyManga","language":"en","homeUrl":"https://achymanga.online"}]},
+            {"name":"Hentai","packageName":"eu.kanade.tachiyomi.extension.en.h","resources":{"apkUrl":"https://x/h.apk","iconUrl":""},"extensionLib":"1.6","versionCode":"3","versionName":"1.6.3",
+            "contentWarning":"CONTENT_WARNING_NSFW","sources":[{"id":"3","name":"H","language":"en"}]}"""
+        val head = """"name":"Keiyoushi","badgeLabel":"KEI","signingKey":"9add","contact":{"website":"https://keiyoushi.github.io"},"iconUrl":"https://keiyoushi.github.io/i.png""""
+        val pages = mapOf(
+            "$kei/index.json" to """{$head,"extensionList":{"extensions":[$ext]}}""",
+            // Its extensions kept apart from it.
+            "https://split.example/index.json" to """{$head,"extensionListUrl":"https://split.example/list.json"}""",
+            "https://split.example/list.json" to """{"extensions":[$ext]}""",
+            // The older repo.json, naming its newer list.
+            "https://old.example/repo.json" to """{"meta":{"name":"Old","website":"https://old.example","signingKeyFingerprint":"ab"},"index_v2":"$kei/index.json"}""",
+        )
+        val p = object : Platform by real {
+            override suspend fun read(name: String): String? = null
+            override suspend fun write(name: String, text: String) {}
+            override suspend fun fetch(url: String): String = pages[url] ?: throw Exception("HTTP 404")
+            override suspend fun follow(url: String): Pair<String, String> = url to (pages[url] ?: throw Exception("HTTP 404"))
+        }
+        val s = Store(p, scope).also { runBlocking { it.start().join() } }
+        for (at in listOf("$kei/index.json", "https://split.example/index.json", "https://old.example/repo.json", "mihon://extension-store?url=${java.net.URLEncoder.encode("$kei/index.json", "UTF-8")}")) {
+            val f = assertIs<LinkIs.OfList>(runBlocking { s.whatIs(at) }, at)
+            assertEquals("Keiyoushi", f.repo.name, at); assertTrue(f.repo.manga, at); assertFalse(f.repo.anime, at)
+            val (a, h) = f.repo.plugins
+            assertEquals("eu.kanade.tachiyomi.extension.all.achymanga", a.internalName); assertEquals("https://x/a.apk", a.url); assertEquals("https://x/a.jar", a.jar)
+            assertEquals(106001, a.version); assertEquals("all", a.language); assertFalse(a.forAdults); assertEquals(listOf("https://achymanga.online"), a.sites)
+            assertTrue(h.forAdults); assertEquals("en", h.language); assertEquals(null, h.jar)
+        }
+        // The address kept is the list's own: the old repo.json's newer one.
+        assertEquals("$kei/index.json", assertIs<LinkIs.OfList>(runBlocking { s.whatIs("https://old.example/repo.json") }).repo.url)
+    }
+
+    @Test fun mihonsLinks() {
+        val kei = "https://raw.githubusercontent.com/keiyoushi/extensions/repo/index.json"
+        assertEquals(kei, listAddresses("mihon://extension-store?url=https%3A%2F%2Fraw.githubusercontent.com%2Fkeiyoushi%2Fextensions%2Frepo%2Findex.json").first())
+        assertEquals(kei, listAddresses("tachiyomi://add-repo?url=$kei").first())
+        assertEquals(kei, listAddresses("aniyomi://extension-store?name=K&url=$kei").first())
+        assertEquals(Gives.List, parseLink("mihon://extension-store?url=$kei")?.gives)
+        // Each app's link opens the app here too (Android, iPhone, Mac): LNReader's as well.
+        assertEquals("https://x.example/plugins.min.json", parseLink("lnreader://repo/add?url=https%3A%2F%2Fx.example%2Fplugins.min.json")?.address)
     }
 
     @Test fun aWebPageIsAWebsiteLast() {

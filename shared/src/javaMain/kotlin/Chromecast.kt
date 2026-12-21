@@ -144,7 +144,7 @@ class ChromecastPlayer(override val target: CastTarget, private val host: String
     override val going get() = state == "PLAYING" || state == "BUFFERING" || loading
     override val buffering get() = state == "BUFFERING" || loading
     override val height get() = 0
-    override val subtitleTracks get() = subtitleIds.mapIndexed { i, (_, s) -> Track((i + 1).toString(), s.lang, s.lang, activeTrack == i + 1) }
+    override val subtitleTracks get() = named(subtitleIds.map { it.second.lang }, tr("Other")).let { names -> subtitleIds.mapIndexed { i, (_, s) -> Track((i + 1).toString(), names[i], s.lang, activeTrack == i + 1) } }
     override val deadSubtitles get() = emptySet<String>()
     override val audioTracks get() = emptyList<Track>()
     override val heights get() = emptyList<Int>()

@@ -260,6 +260,7 @@ private fun offerPlaces(s: Source, here: Media, store: Store, nav: Nav) {
         // A Stremio add-on's rows, or a group's: their order, and which show.
         s.addon?.takeIf { !s.byId }?.let { k -> add(HeldChoice(tr("Arrange rows"), SheetMark(Icons.options, Hue.amber, 2)) { nav.push(Screen.Shelves(k)) }) }
         settingsOf(s, store, nav)?.let { add(HeldChoice(tr("Its settings"), SheetMark(Icons.settings, Hue.slate, 2), run = it)) }
+        siteVisit(s, store)?.let { add(HeldChoice(tr("Open the site in the app"), SheetMark(Icons.globe, Hue.blue, 2), run = it)) }
         add(HeldChoice(tr("Remove it"), SheetMark(Icons.bin, Ink.chili, 3, danger = true)) { offerRemoval(s, store, nav) })
     }
     nav.sheet = choices(s.name, rows)
@@ -270,6 +271,7 @@ private fun offerChoices(s: Source, store: Store, nav: Nav) {
     nav.sheet = choices(s.name, listOfNotNull(
         s.addon?.takeIf { !s.byId }?.let { k -> HeldChoice(tr("Arrange rows"), SheetMark(Icons.options, Hue.amber, 0)) { nav.push(Screen.Shelves(k)) } },
         settingsOf(s, store, nav)?.let { HeldChoice(tr("Its settings"), SheetMark(Icons.settings, Hue.slate, 0), run = it) },
+        siteVisit(s, store)?.let { HeldChoice(tr("Open the site in the app"), SheetMark(Icons.globe, Hue.blue, 0), run = it) },
         HeldChoice(tr("Remove it"), SheetMark(Icons.bin, Ink.chili, 1, danger = true)) { offerRemoval(s, store, nav) },
     ))
 }
@@ -283,6 +285,15 @@ private fun choices(title: String, rows: List<HeldChoice>) =
 private fun settingsOf(s: Source, store: Store, nav: Nav): (() -> Unit)? {
     val ext = store.saved.installed.firstOrNull { i -> i.sources.any { it.id == s.id } }?.takeIf { it.hasSettings } ?: return null
     return { if (s.manga != null || s.myo || s.vega) nav.push(Screen.SourceSettings(ext.key).also { it.source = s.id }) else store.openSettings(ext) }
+}
+
+/**
+ * Its own site in the app's own browser, where it is known (issue 34): a site that wants a check passed (Cloudflare's) before
+ * its pages load. What the check gave then goes with the source's requests; the one on Home loads again after.
+ */
+private fun siteVisit(s: Source, store: Store): (() -> Unit)? {
+    if (!store.hasSite(s)) return null
+    return { store.scope.launch { if (store.visitSource(s) && store.current?.id == s.id) store.showHome() } }
 }
 
 /** How big its posters are beside the others' ([Prefs.posterSizes]): a manga's smaller than a film's. */
@@ -316,7 +327,8 @@ private fun offerRemoval(s: Source, store: Store, nav: Nav) {
             store.removeServer(m)
             if (wasOn) { nav.banner = 0; nav.opened = null; nav.lead = null; nav.stage = true; nav.homeTop++ }
         }
-        if (m.kind.web) { gone(); store.tell(tr("{1} removed. Tap to put it back", m.shown)) { store.scope.launch { store.keepServer(m, null); store.showHome() } } }
+        // One signed in to is asked first, as a server is: its sign-in goes with it.
+        if (m.kind.web && store.websites.signedIn[m.id] != true) { gone(); store.tell(tr("{1} removed. Tap to put it back", m.shown)) { store.scope.launch { store.keepServer(m, null); store.showHome() } } }
         else nav.sheet = Sheet(tr("Remove {1}?", m.shown), m.address, listOf(tr("Keep it") to {}, tr("Remove it") to { gone(); Unit }))
         return
     }

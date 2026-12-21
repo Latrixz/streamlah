@@ -1,0 +1,7 @@
+<resources>
+    <!-- The home screen's widgets, as the system's list of widgets names them. -->
+    <string name="widget_continue">Продолжить</string>
+    <string name="widget_continue_about">Что вы смотрите и читаете: нажмите, чтобы продолжить с того же места</string>
+    <string name="widget_music">Музыка</string>
+    <string name="widget_music_about">Что играет сейчас, с кнопками управления</string>
+</resources>

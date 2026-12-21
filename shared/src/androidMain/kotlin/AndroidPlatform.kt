@@ -81,6 +81,8 @@ private fun box(context: Context): Boolean {
     return said.split(',').any { it.trim() in setOf("tv", "mbx", "box", "stb") }
 }
 
+private const val FACE_KEY = "streamlah-finger"
+
 class AndroidPlatform(private val context: Context, scope: CoroutineScope) : Platform {
     // Before the first client is made: each keeps the way to a proxy there was then.
     init { Proxies.install() }
@@ -153,7 +155,13 @@ class AndroidPlatform(private val context: Context, scope: CoroutineScope) : Pla
     }
     override suspend fun send(url: String, headers: Map<String, String>, body: String?, method: String?) = withContext(Dispatchers.IO) {
         val r = Request.Builder().url(url).apply { headers.forEach { (k, v) -> header(k, v) }; val b = body?.let { okhttp3.RequestBody.create(null, it.encodeToByteArray()) }; if (method != null) method(method, b) else if (b != null) post(b) }.build()
-        http.newCall(r).execute().use { Answer(it.code, it.body.bytes(), it.header("Retry-After"), it.request.url.toString()) }
+        http.newCall(r).execute().use { Answer(it.code, it.body.bytes(), it.header("Retry-After"), it.request.url.toString(), it.header("Content-Type")) }
+    }
+    override suspend fun leadsTo(url: String, headers: Map<String, String>, body: String?, method: String?) = withContext(Dispatchers.IO) {
+        val r = Request.Builder().url(url).apply { headers.forEach { (k, v) -> header(k, v) }; val b = body?.let { okhttp3.RequestBody.create(null, it.encodeToByteArray()) }; if (method != null) method(method, b) else if (b != null) post(b) }.build()
+        http.newBuilder().followRedirects(false).followSslRedirects(false).callTimeout(15, java.util.concurrent.TimeUnit.SECONDS).build().newCall(r).execute().use { a ->
+            a.header("Location")?.takeIf { a.isRedirect }?.let { a.request.url.resolve(it)?.toString() }
+        }
     }
     private val patient by lazy { http.newBuilder().readTimeout(120, java.util.concurrent.TimeUnit.SECONDS).callTimeout(180, java.util.concurrent.TimeUnit.SECONDS).build() }
     override suspend fun sendLong(url: String, headers: Map<String, String>, body: String) = withContext(Dispatchers.IO) {
@@ -181,6 +189,86 @@ class AndroidPlatform(private val context: Context, scope: CoroutineScope) : Pla
         val bytes = runCatching { val c = javax.crypto.Cipher.getInstance("AES/GCM/NoPadding"); c.init(javax.crypto.Cipher.ENCRYPT_MODE, vault()!!); byteArrayOf(1) + c.iv + c.doFinal(text.encodeToByteArray()) }.getOrElse { byteArrayOf(0) + text.encodeToByteArray() }
         val t = java.io.File(context.filesDir, "$name.secret.tmp"); t.writeBytes(bytes); t.renameTo(f)
     } }
+    // A phone's finger or face: Android's own prompt (androidx.biometric), and for a space's key, one the Keystore gives only after it.
+    override fun biometric(): Biometric? {
+        if (isTv) return null
+        val m = androidx.biometric.BiometricManager.from(context)
+        val ok = androidx.biometric.BiometricManager.BIOMETRIC_SUCCESS
+        if (m.canAuthenticate(androidx.biometric.BiometricManager.Authenticators.BIOMETRIC_WEAK) != ok) return null
+        val strong = m.canAuthenticate(androidx.biometric.BiometricManager.Authenticators.BIOMETRIC_STRONG) == ok
+        // Android says what the phone has, not which was set up: both, and it says either.
+        val pm = context.packageManager
+        val finger = pm.hasSystemFeature(PackageManager.FEATURE_FINGERPRINT)
+        val face = android.os.Build.VERSION.SDK_INT >= 29 && pm.hasSystemFeature(PackageManager.FEATURE_FACE)
+        val any = when { finger && face -> BioKind.Either; finger -> BioKind.Fingerprint; face -> BioKind.Face; else -> BioKind.Either }
+        // A strong one is the fingerprint where there is one: most phones' face unlock isn't.
+        return Biometric(any, if (!strong) null else when { finger -> BioKind.Fingerprint; face -> BioKind.Face; else -> BioKind.Either })
+    }
+    /** The prompt, over the app once it is in front; null where it was cancelled, missed too often, or can't be shown. */
+    private suspend fun bioPrompt(title: String, back: String, strong: Boolean, crypto: androidx.biometric.BiometricPrompt.CryptoObject?): androidx.biometric.BiometricPrompt.AuthenticationResult? = withContext(Dispatchers.Main) {
+        var a: androidx.fragment.app.FragmentActivity? = null
+        // As the app starts or comes back, its window may not be in front yet.
+        for (i in 0 until 40) { a = activity?.get() as? androidx.fragment.app.FragmentActivity; if (a != null && a.lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED)) break; delay(75) }
+        val act = a?.takeIf { it.lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED) } ?: return@withContext null
+        suspendCancellableCoroutine { k ->
+            val p = androidx.biometric.BiometricPrompt(act, androidx.core.content.ContextCompat.getMainExecutor(act), object : androidx.biometric.BiometricPrompt.AuthenticationCallback() {
+                override fun onAuthenticationSucceeded(result: androidx.biometric.BiometricPrompt.AuthenticationResult) { if (k.isActive) k.resumeWith(Result.success(result)) }
+                override fun onAuthenticationError(errorCode: Int, errString: CharSequence) { android.util.Log.i("StreamLah", "Biometric prompt: $errorCode $errString"); if (k.isActive) k.resumeWith(Result.success(null)) }
+            })
+            val info = androidx.biometric.BiometricPrompt.PromptInfo.Builder().setTitle(title).setNegativeButtonText(back).setConfirmationRequired(false)
+                .setAllowedAuthenticators(if (strong) androidx.biometric.BiometricManager.Authenticators.BIOMETRIC_STRONG else androidx.biometric.BiometricManager.Authenticators.BIOMETRIC_WEAK).build()
+            runCatching { if (crypto != null) p.authenticate(info, crypto) else p.authenticate(info) }.onFailure { if (k.isActive) k.resumeWith(Result.success(null)) }
+            k.invokeOnCancellation { runCatching { p.cancelAuthentication() } }
+        }
+    }
+    override suspend fun askBiometric(title: String, back: String) = biometric() != null && bioPrompt(title, back, false, null) != null
+    /**
+     * The Keystore's key behind the finger: usable for a few seconds after a strong one, and only after the app's own prompt has
+     * asked for it (a key bound to one operation failed on phones whose sensor doesn't vouch for it, as the emulator's). A finger
+     * added later leaves it as it was (the owner chose so).
+     */
+    private fun faceKey(fresh: Boolean = false): javax.crypto.SecretKey {
+        val store = java.security.KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+        if (fresh) runCatching { store.deleteEntry(FACE_KEY) }
+        (store.getKey(FACE_KEY, null) as? javax.crypto.SecretKey)?.let { return it }
+        val spec = android.security.keystore.KeyGenParameterSpec.Builder(FACE_KEY, android.security.keystore.KeyProperties.PURPOSE_ENCRYPT or android.security.keystore.KeyProperties.PURPOSE_DECRYPT)
+            .setBlockModes("GCM").setEncryptionPaddings("NoPadding").setUserAuthenticationRequired(true)
+        if (android.os.Build.VERSION.SDK_INT >= 24) spec.setInvalidatedByBiometricEnrollment(false)
+        if (android.os.Build.VERSION.SDK_INT >= 30) spec.setUserAuthenticationParameters(10, android.security.keystore.KeyProperties.AUTH_BIOMETRIC_STRONG)
+        else @Suppress("DEPRECATION") spec.setUserAuthenticationValidityDurationSeconds(10)
+        return javax.crypto.KeyGenerator.getInstance("AES", "AndroidKeyStore").apply { init(spec.build()) }.generateKey()
+    }
+    /** Right after the prompt: its token may reach the Keystore a moment after the prompt says yes. */
+    private suspend fun <T> afterPrompt(what: String, go: () -> T): T? = withContext(Dispatchers.IO) {
+        for (i in 0 until 6) { runCatching { return@withContext go() }.onFailure { if (i == 5) android.util.Log.w("StreamLah", "Biometric $what", it) }; delay(250) }
+        null
+    }
+    private fun faceFile(name: String) = java.io.File(context.filesDir, "$name.face")
+    override suspend fun keepBehindBiometric(name: String, text: String?, title: String, back: String): Boolean {
+        val f = faceFile(name)
+        if (text == null) { withContext(Dispatchers.IO) { f.delete() }; return true }
+        if (biometric()?.strong == null) return false
+        if (bioPrompt(title, back, true, null) == null) return false
+        // A key that can't be used any more (the screen lock taken away and set again): made anew.
+        var fresh = false
+        val bytes = afterPrompt("keep") {
+            val c = javax.crypto.Cipher.getInstance("AES/GCM/NoPadding")
+            try { c.init(javax.crypto.Cipher.ENCRYPT_MODE, faceKey(fresh)) } catch (e: android.security.keystore.KeyPermanentlyInvalidatedException) { fresh = true; throw e }
+            c.iv.let { byteArrayOf(it.size.toByte()) + it } + c.doFinal(text.encodeToByteArray())
+        } ?: return false
+        return withContext(Dispatchers.IO) { runCatching { val t = java.io.File(context.filesDir, "$name.face.tmp"); t.writeBytes(bytes); t.renameTo(f) }.getOrDefault(false) }
+    }
+    override suspend fun takeBehindBiometric(name: String, title: String, back: String): String? {
+        if (biometric()?.strong == null) return null
+        // Asked whether anything is kept or not, so a miss looks as any other.
+        if (bioPrompt(title, back, true, null) == null) return null
+        val b = withContext(Dispatchers.IO) { faceFile(name).takeIf { it.exists() }?.readBytes() } ?: return null
+        return afterPrompt("read") {
+            val c = javax.crypto.Cipher.getInstance("AES/GCM/NoPadding")
+            c.init(javax.crypto.Cipher.DECRYPT_MODE, faceKey(), javax.crypto.spec.GCMParameterSpec(128, b, 1, b[0].toInt()))
+            String(c.doFinal(b, 1 + b[0], b.size - 1 - b[0]), Charsets.UTF_8)
+        }
+    }
     override val canSignIn = true
     override suspend fun signIn(name: String, url: String, back: String) = browser.signIn(name, url, back)
     override fun socket(url: String, onText: (String) -> Unit, onEnd: (Int) -> Unit) = openSocket(http, url, onText, onEnd)
@@ -503,6 +591,8 @@ class AndroidPlatform(private val context: Context, scope: CoroutineScope) : Pla
         (context.getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager).setPrimaryClip(android.content.ClipData.newPlainText("Streamlah", text))
     }.isSuccess
     override val sharesText get() = !isTv
+    // Pages may be looked inside from a computer's Chrome (chrome://inspect), with the device on a cable.
+    override fun letInspect(on: Boolean) { android.os.Handler(android.os.Looper.getMainLooper()).post { runCatching { android.webkit.WebView.setWebContentsDebuggingEnabled(on) } } }
     override fun shareText(text: String): Boolean = runCatching {
         val send = android.content.Intent(android.content.Intent.ACTION_SEND).setType("text/plain").putExtra(android.content.Intent.EXTRA_TEXT, text)
         context.startActivity(android.content.Intent.createChooser(send, null).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)); true
@@ -605,6 +695,14 @@ class AndroidPlatform(private val context: Context, scope: CoroutineScope) : Pla
     override suspend fun runPage(o: kotlinx.serialization.json.JsonObject) = browser.run(o)
     override val dom: AidokuDom get() = JsoupDom
     override suspend fun hiddenPage(script: String) = browser.hiddenPage(script)
+    override suspend fun forgetSite(url: String) = kotlinx.coroutines.withContext(Dispatchers.Main) {
+        val site = siteOf(url) ?: return@withContext
+        val jar = android.webkit.CookieManager.getInstance()
+        for (at in listOfNotNull(hostIn(url), site, "www.$site").distinct().map { "https://$it" }) jar.getCookie(at)?.split(';')?.forEach { c ->
+            val n = c.substringBefore('=').trim(); jar.setCookie(at, "$n=; Max-Age=0; Path=/"); jar.setCookie(at, "$n=; Max-Age=0; Path=/; Domain=.$site")
+        }
+        jar.flush()
+    }
     override suspend fun siteView(url: String, popups: Boolean): SiteView? = kotlinx.coroutines.withContext(Dispatchers.Main) { activity?.get()?.let { a -> runCatching { AndroidSiteView(a, url, popups) }.getOrNull() } }
     override fun personWaits(on: Boolean) = browser.personWaits(on)
     override var onSettingsClosed: ((String) -> Unit)? = null
@@ -653,6 +751,11 @@ class AndroidPlatform(private val context: Context, scope: CoroutineScope) : Pla
     override suspend fun deleteTree(dir: String) { withContext(Dispatchers.IO) { java.io.File(dir).deleteRecursively() } }
     override suspend fun joinSaved(path: String, name: String) = withContext(Dispatchers.IO) { joinKept(java.io.File(path).parentFile, name)?.path }
     override suspend fun filesIn(dir: String) = withContext(Dispatchers.IO) { java.io.File(dir).listFiles().orEmpty().filter { it.isFile }.map { it.path } }
+    // In the Download folder, other apps told: of the new place, and that the old is gone.
+    override suspend fun moveFile(from: String, to: String) = withContext(Dispatchers.IO) {
+        val f = java.io.File(from); val t = java.io.File(to)
+        (!t.exists() && f.renameTo(t)).also { moved -> if (moved && to.startsWith(publicDownloads.path + "/")) runCatching { android.media.MediaScannerConnection.scanFile(context, if (unscanned(to)) arrayOf(from) else arrayOf(from, to), null, null) } }
+    }
     override suspend fun deleteIfEmpty(dir: String) { withContext(Dispatchers.IO) { java.io.File(dir).let { if (it.isDirectory && it.list().isNullOrEmpty()) it.delete() } } }
     override suspend fun treeBytes(dir: String) = withContext(Dispatchers.IO) { java.io.File(dir).listFiles()?.sumOf { it.length() } ?: 0L }
     override fun fileThere(path: String) = java.io.File(path).let { it.isFile && it.length() > 0 }
@@ -682,6 +785,7 @@ class AndroidPlatform(private val context: Context, scope: CoroutineScope) : Pla
     override val notifies get() = !isTv && AndroidNotes.allowed(context)
     override val checksClosed get() = !isTv
     override fun notify(id: Int, heading: String, text: String, open: String?) = !isTv && AndroidNotes.show(context, id, heading, text, open)
+    override fun showWidgets(shelf: WidgetShelf) { if (!isTv) HomeWidgets.keep(context, shelf) }
     override fun checkClosed(hours: Int) { if (!isTv) NewJob.every(context, hours) }
     /** Android 13 and on asks; the answer is waited for a while (no word comes back from its question but the permission itself). */
     override suspend fun allowNotifications(): Boolean {
@@ -732,7 +836,7 @@ class AndroidPlatform(private val context: Context, scope: CoroutineScope) : Pla
     override fun dataPath(name: String): String = File(context.filesDir, name).path
     override suspend fun read(name: String) = withContext(Dispatchers.IO) { File(context.filesDir, name).takeIf { it.exists() }?.readText() }
     override suspend fun write(name: String, text: String) = withContext(Dispatchers.IO) {
-        val tmp = File(context.filesDir, "$name.tmp"); tmp.writeText(text); tmp.renameTo(File(context.filesDir, name)); Unit
+        val tmp = File(context.filesDir, "$name.tmp"); tmp.parentFile?.mkdirs(); tmp.writeText(text); tmp.renameTo(File(context.filesDir, name)); Unit
     }
     override fun now() = System.currentTimeMillis()
     // The icon: a launcher entry (activity-alias) each, Classic's named as the screen was (.AppActivity), so a home screen's icon from
@@ -838,7 +942,7 @@ class AndroidPlatform(private val context: Context, scope: CoroutineScope) : Pla
                 done(said)
             }
         }
-        override fun remove() { if (!MpvPack.loaded) { MpvPack.remove(context); have = false } }
+        override fun remove() { if (downloading == null) { MpvPack.remove(context); have = false } }
         override fun plays(p: Player) = (p as? TwoPlayers)?.isMpv == true
         override fun swap(p: Player) = (p as? TwoPlayers)?.swap() == true
     }
@@ -864,13 +968,15 @@ class AndroidPlatform(private val context: Context, scope: CoroutineScope) : Pla
         AndroidView({ c -> PlayerView(c).apply { useController = false; isFocusable = false; keepScreenOn = true
             addOnLayoutChangeListener { v, _, _, _, _, _, _, _, _ -> v.post { surfaceShape(v as PlayerView, player) } }
             subtitlesOnScreen(this)
-        } }, modifier, onRelease = { it.player = null }) { v ->
+        } }, modifier, onRelease = { it.player = null; player.view = null }) { v ->
             v.player = exo
+            player.view = v.videoSurfaceView
             surfaceShape(v, player)
             // The effects' way tells the picture's box no size of the video's own (Fit and Fill the screen take their shape from it): it is given the format's.
             val boxShape = player.videoShape.takeIf { player.graphed && it > 0f }; player.ratio
             if (boxShape != null) v.findViewById<AspectRatioFrameLayout>(androidx.media3.ui.R.id.exo_content_frame)?.setAspectRatio(boxShape)
-            v.resizeMode = when { p.fit == Fit.Zoom -> AspectRatioFrameLayout.RESIZE_MODE_ZOOM; p.fit.stretches -> AspectRatioFrameLayout.RESIZE_MODE_FILL; else -> AspectRatioFrameLayout.RESIZE_MODE_FIT }
+            val fit = fitHere(p.fit, player.ratio, if (v.height > 0) v.width.toFloat() / v.height else 0f)
+            v.resizeMode = when { fit == Fit.Zoom -> AspectRatioFrameLayout.RESIZE_MODE_ZOOM; fit.stretches -> AspectRatioFrameLayout.RESIZE_MODE_FILL; else -> AspectRatioFrameLayout.RESIZE_MODE_FIT }
             // Made larger by hand: the picture's own surface, its middle the screen's (the subtitles stay as they are).
             v.videoSurfaceView?.apply { scaleX = zoom.scale; scaleY = zoom.scale; translationX = zoom.x * v.width; translationY = zoom.y * v.height }
             v.subtitleView?.apply {
@@ -944,9 +1050,30 @@ private fun outlineWidth(v: SubtitleView, px: Float) = runCatching {
 @OptIn(UnstableApi::class)
 private class ExoVideo(private val context: Context, http: OkHttpClient, private val bufferMb: Int, private val long: Boolean, private var software: Boolean, private val hook: (String) -> okhttp3.Interceptor?,
     /** [Prefs.keepBehind]: seconds kept of what was played; 0 what suits the device, -1 none. */ behind: Int = 0,
-    /** A page's quiet one ([Platform.rememberPreview]): without sound, and so without taking it from other apps, until it is given some. */ val preview: Boolean = false) : Player {
-    /** Seconds kept behind: half a minute, or 10 s where little is read ahead (a small TV); none for a page's preview. */
-    private val behindSecs = if (preview || behind < 0) 0 else if (behind > 0) behind else if (bufferMb <= 24) 10 else 30
+    /** A page's quiet one ([Platform.rememberPreview]): without sound, and so without taking it from other apps, until it is given some. */ val preview: Boolean = false) : Player, TakesFrames {
+    /** Where its pictures are drawn, while they are: a bookmark's picture is copied from it ([frame]). */
+    var view: android.view.View? = null
+    override suspend fun frame(path: String): Boolean = withContext(Dispatchers.Main) {
+        val v = view ?: return@withContext false
+        if (v.width <= 0 || v.height <= 0) return@withContext false
+        val s = minOf(1f, 640f / v.width); val bw = (v.width * s).toInt().coerceAtLeast(1); val bh = (v.height * s).toInt().coerceAtLeast(1)
+        val bmp = when (v) {
+            is android.view.TextureView -> v.getBitmap(bw, bh)
+            is android.view.SurfaceView -> if (android.os.Build.VERSION.SDK_INT < 24) null else {
+                val b = android.graphics.Bitmap.createBitmap(bw, bh, android.graphics.Bitmap.Config.ARGB_8888)
+                val ok = withTimeoutOrNull(2000) { kotlinx.coroutines.suspendCancellableCoroutine<Boolean> { c ->
+                    android.view.PixelCopy.request(v, b, { r -> if (c.isActive) c.resumeWith(Result.success(r == android.view.PixelCopy.SUCCESS)) }, android.os.Handler(android.os.Looper.getMainLooper()))
+                } } == true
+                if (ok) b else { b.recycle(); null }
+            }
+            else -> null
+        } ?: return@withContext false
+        withContext(Dispatchers.IO) { try { java.io.File(path).apply { parentFile?.mkdirs() }.outputStream().use { bmp.compress(android.graphics.Bitmap.CompressFormat.JPEG, 85, it) } } catch (_: Throwable) { false } finally { bmp.recycle() } }
+    }
+    /** Seconds kept behind: by the memory Android gives the app (a megabyte a second at most, added to what may be read ahead), 2 minutes where it is
+     *  most phones' 512 MB, 1 minute at 256 MB, else half a minute, or 10 s where little is read ahead (a small TV); none for a page's preview. */
+    private val behindSecs = if (preview || behind < 0) 0 else if (behind > 0) behind else if (bufferMb <= 24) 10 else
+        (Runtime.getRuntime().maxMemory() / 1_048_576).let { heap -> if (heap >= 500) 120 else if (heap >= 250) 60 else 30 }
     private var muted = preview
     private val heard = AudioAttributes.Builder().setUsage(C.USAGE_MEDIA).setContentType(C.AUDIO_CONTENT_TYPE_MOVIE).build()
     override fun mute(on: Boolean) { muted = on; exo.volume = if (on) 0f else 1f; if (preview) exo.setAudioAttributes(heard, !on) }
@@ -1031,7 +1158,7 @@ private class ExoVideo(private val context: Context, http: OkHttpClient, private
      */
     private val meter by lazy { androidx.media3.exoplayer.upstream.DefaultBandwidthMeter.Builder(context).setInitialBitrateEstimate(50_000_000L).build() }
     /** As the player's own (build), for what is put together here. */
-    private val sources by lazy { DefaultMediaSourceFactory(DefaultDataSource.Factory(context, source)).setSubtitleParserFactory(ReadingFactory) }
+    private val sources by lazy { DefaultMediaSourceFactory(DefaultDataSource.Factory(context, source), Extractors()).setSubtitleParserFactory(ReadingFactory) }
     /** A chip's decoder can also trip mid-film; the same stream is opened once more there before anything else. */
     private var mayRepeat = true
     var exo by mutableStateOf(build(software)); private set
@@ -1043,9 +1170,7 @@ private class ExoVideo(private val context: Context, http: OkHttpClient, private
             // Subtitles see a clock of their own, shifted by what the person set.
             override fun buildTextRenderers(context: Context, output: TextOutput, outputLooper: android.os.Looper, extensionRendererMode: Int, out: java.util.ArrayList<Renderer>) {
                 // Media3's own and no other: the add-on's second drawer cleared what this one showed.
-                out += object : ForwardingRenderer(TextRenderer(output, outputLooper)) {
-                    override fun render(positionUs: Long, elapsedRealtimeUs: Long) = super.render(positionUs - delayUs, elapsedRealtimeUs)
-                }
+                out += SubtitleClock(output, outputLooper) { delayUs }
             }
         }.apply {
             setEnableDecoderFallback(true)
@@ -1053,7 +1178,7 @@ private class ExoVideo(private val context: Context, http: OkHttpClient, private
         }
         return ExoPlayer.Builder(context, renderers)
             .setBandwidthMeter(meter)
-            .setMediaSourceFactory(DefaultMediaSourceFactory(DefaultDataSource.Factory(context, source)).setSubtitleParserFactory(ReadingFactory))
+            .setMediaSourceFactory(DefaultMediaSourceFactory(DefaultDataSource.Factory(context, source), Extractors()).setSubtitleParserFactory(ReadingFactory))
             // A size the person set is there to be filled; otherwise under a minute is plenty.
             // What was just watched is kept a while (Media3 keeps none), so a jump back plays at once instead of loading
             // again; it counts in the target, so the target grows by about what it holds, a megabyte a second (a small TV keeps less).
@@ -1191,7 +1316,7 @@ private class ExoVideo(private val context: Context, http: OkHttpClient, private
             return real.mapIndexed { n, (id, f, on) -> Track(id, labels[n], f.language, on) } + captions.mapIndexed { n, (id, f, on) -> Track(id, ccLabels[n], f.language, on, true) }
         }
         subtitleTracks = list(C.TRACK_TYPE_TEXT, tr("Other")) { f -> f.label ?: language(f.language) }
-        audioTracks = list(C.TRACK_TYPE_AUDIO, tr("Audio")) { f -> (f.label ?: language(f.language))?.let { l -> l + when (f.channelCount) { 6 -> "  5.1"; 8 -> "  7.1"; else -> "" } } }
+        audioTracks = list(C.TRACK_TYPE_AUDIO, tr("Audio")) { f -> soundName(f.label, language(f.language))?.let { l -> l + when (f.channelCount) { 6 -> "  5.1"; 8 -> "  7.1"; else -> "" } } }
         val video = tracks.groups.firstOrNull { it.type == C.TRACK_TYPE_VIDEO }
         heights = video?.let { g -> (0 until g.length).filter { g.isTrackSupported(it, true) }.map { g.getTrackFormat(it).height }.filter { it > 0 }.distinct().sortedDescending() }.orEmpty().let { if (it.size > 1) it else emptyList() }
     }
@@ -1364,7 +1489,7 @@ private class ExoVideo(private val context: Context, http: OkHttpClient, private
             }).build()
         // With ClearKey's key (SkTech's live DASH) it is opened with it, as CloudStream does; the quiet player that reads the sound ahead doesn't open it.
         openedItem = item.buildUpon().setSubtitleConfigurations(emptyList()).build().takeIf { stream.keys.isEmpty() }
-        val keyed = stream.keys.takeIf { it.isNotEmpty() }?.let { keys -> val drm = clearKeyDrm(keys); DefaultMediaSourceFactory(DefaultDataSource.Factory(context, source)).setSubtitleParserFactory(ReadingFactory).setDrmSessionManagerProvider { drm } }
+        val keyed = stream.keys.takeIf { it.isNotEmpty() }?.let { keys -> val drm = clearKeyDrm(keys); DefaultMediaSourceFactory(DefaultDataSource.Factory(context, source), Extractors()).setSubtitleParserFactory(ReadingFactory).setDrmSessionManagerProvider { drm } }
         // Its sound in files of their own (Aniyomi's audio tracks): played together with the picture, each a track to choose.
         // From the start, a stream's own beginning: for a live one its edge, not the oldest piece its playlist still has, which falls behind at once.
         if (stream.audio.isEmpty() && keyed == null) { if (startMs > 0) exo.setMediaItem(item, startMs) else exo.setMediaItem(item) }

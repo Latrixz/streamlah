@@ -217,6 +217,8 @@ fun main(args: Array<String>) {
             else if (e.key != Key.Escape && platform.loose?.invoke(e) == true) true
             else if (e.key == Key.Escape && platform.floating) { platform.unfloat(); true }
             else if (e.key == Key.Escape) { if (platform.full && !store.prefs.fullScreen) platform.toggleFull() else platform.back(); true }
+            // F11 anywhere (issue 31): the app's Full screen setting, on and off; in the player, its own full screen (the player's keys, F's).
+            else if (e.key == Key.F11) { if (platform.full && !store.prefs.fullScreen) platform.toggleFull() else store.setPrefs { it.copy(fullScreen = !it.fullScreen) }; true }
             // The app's own (Cmd+L locks a private space), where nothing had the focus to take them.
             else if (AppKeys.take?.invoke(e) == true) true
             else {

@@ -82,6 +82,30 @@ class ProxiesTest {
         } finally { java.net.ProxySelector.setDefault(before); Proxying.now = was; p.server.close() }
     }
 
+    /** Web pages go where an extension sends the app's requests (ByeDPI's SOCKS proxy on this device), as a web view's rule; not where the person set a proxy, nor to one elsewhere, nor with none. */
+    @Test fun webPagesFollowAnExtensionsProxy() {
+        val was = Proxying.now
+        Proxies.install()
+        val before = java.net.ProxySelector.getDefault()
+        fun extension(type: java.net.Proxy.Type, host: String) = object : java.net.ProxySelector() {
+            override fun select(uri: java.net.URI?) = listOf(java.net.Proxy(type, java.net.InetSocketAddress.createUnresolved(host, 1080)), java.net.Proxy.NO_PROXY)
+            override fun connectFailed(uri: java.net.URI?, sa: java.net.SocketAddress?, ioe: java.io.IOException?) {}
+        }
+        try {
+            Proxying.now = null
+            assertNull(Proxies.extensionRule())
+            java.net.ProxySelector.setDefault(extension(java.net.Proxy.Type.SOCKS, "127.0.0.1"))
+            assertEquals("socks://127.0.0.1:1080", Proxies.extensionRule())
+            java.net.ProxySelector.setDefault(extension(java.net.Proxy.Type.HTTP, "localhost"))
+            assertEquals("http://localhost:1080", Proxies.extensionRule())
+            java.net.ProxySelector.setDefault(extension(java.net.Proxy.Type.SOCKS, "203.0.113.9"))
+            assertNull(Proxies.extensionRule())
+            java.net.ProxySelector.setDefault(extension(java.net.Proxy.Type.SOCKS, "127.0.0.1"))
+            Proxying.now = ProxyAt("127.0.0.1", 10000)
+            assertNull(Proxies.extensionRule())
+        } finally { java.net.ProxySelector.setDefault(before); Proxying.now = was }
+    }
+
     @Test fun theEngineFollowsTheApp() {
         val was = Proxying.now
         val f = File.createTempFile("proxy", ".txt").apply { deleteOnExit() }

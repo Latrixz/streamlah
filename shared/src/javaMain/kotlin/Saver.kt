@@ -21,6 +21,8 @@ internal class Saver(http: OkHttpClient, private val hook: (String) -> Intercept
         return client.newBuilder().addInterceptor { x -> try { own.intercept(x) } catch (e: IOException) { throw e } catch (t: Throwable) { throw IOException(t) } }.build()
     }
     /** Returns the file to play, named as its source names it, else [name]. [wants]: whether the sound or subtitles of a language are kept, too. */
+    /** How much of a file is asked for at a time ([savePiece]); -1, the rest of it. */
+    internal var pieceOf: (String) -> Long = ::savePiece
     suspend fun save(url: String, hls: Boolean, headers: Map<String, String>, dir: File, name: String, most: Int, parallel: Int, wants: (String, String) -> Boolean, told: (Long, Long, Float) -> Unit): File {
         withContext(Dispatchers.IO) { if (!dir.isDirectory && !dir.mkdirs()) throw SaveError(tr("The folder can't be written to")) }
         val c = withContext(Dispatchers.IO) { clientFor(url) }
@@ -75,12 +77,13 @@ internal class Saver(http: OkHttpClient, private val hook: (String) -> Intercept
         // The name it will have, told by the first answer: kept, as a later one (a range of it) may not tell it.
         val part = File(dir, "video.part"); val size = File(dir, "size"); val named = File(dir, "name")
         var ext = "mp4"; var list = false; var total = -1L; var idle = 0
+        val piece = pieceOf(url)
         while (true) {
             val before = part.length()
             try {
                 runInterruptible(Dispatchers.IO) {
                     val have = part.length()
-                    ask(c, url.toHttpUrl(), headers, have).use { r ->
+                    ask(c, url.toHttpUrl(), headers, have, if (piece > 0) (if (total > 0) minOf(piece, total - have) else piece) else -1).use { r ->
                         if (r.code == 416 && have > 0) { total = have; return@use }
                         ok(r)
                         val type = r.header("Content-Type").orEmpty().lowercase()
@@ -104,6 +107,8 @@ internal class Saver(http: OkHttpClient, private val hook: (String) -> Intercept
                 }
                 if (list) return list(c, url, headers, dir, name, most, parallel, wants, told)
                 if (part.length() >= total) break
+                // A piece in: the next at once.
+                if (piece > 0 && part.length() > before) { idle = 0; continue }
             } catch (e: SaveError) { throw e } catch (e: IOException) { if (full(e)) throw SaveError(tr("There is no room left"), full = true); if (part.length() > before) idle = 0; if (++idle > 6) throw e }
             delay(minOf(800L shl idle.coerceAtMost(4), 10_000))
         }
@@ -190,3 +195,6 @@ internal fun joinKept(dir: File, name: String): File? {
 suspend fun <T> fileAt(path: String, use: (ReadAt) -> T): T? = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
     runCatching { java.io.RandomAccessFile(path, "r").use { r -> use(object : ReadAt { override val size = r.length(); override fun read(at: Long, into: ByteArray, n: Int): Int { r.seek(at); return r.read(into, 0, n).coerceAtLeast(0) } }) } }.getOrNull()
 }
+
+/** YouTube's files come at about the speed they play when asked for whole, and at full speed in pieces of up to 10 MB (as yt-dlp asks them): those. -1 for others, asked for whole. */
+internal fun savePiece(url: String): Long = if (hostIn(url)?.let { youTube(it) } == true) 10L shl 20 else -1L
