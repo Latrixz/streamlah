@@ -14,8 +14,8 @@
   <a href="https://github.com/Latrixz/streamlah/releases/latest"><img src="https://img.shields.io/github/v/release/Latrixz/streamlah?label=release&color=7c4dff" alt="Latest release"></a>
   <a href="https://github.com/Latrixz/streamlah/releases"><img src="https://img.shields.io/github/downloads/Latrixz/streamlah/total?color=7c4dff" alt="Downloads"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/licence-GPL--3.0-blue" alt="Licence: GPL-3.0"></a>
-  <a href="https://t.me/streamlah"><img src="https://img.shields.io/badge/Telegram-join-26A5E4?logo=telegram&logoColor=white" alt="Telegram"></a>
   <a href="https://discord.gg/8nm4Y8nuhu"><img src="https://img.shields.io/badge/Discord-join-5865F2?logo=discord&logoColor=white" alt="Discord"></a>
+  <a href="https://t.me/streamlah"><img src="https://img.shields.io/badge/Telegram-join-26A5E4?logo=telegram&logoColor=white" alt="Telegram"></a>
 </p>
 
 <p align="center">
@@ -51,7 +51,7 @@
 
 **Free, and yours.** No account, no ads, no tracking. Open source under GPL-3.0.
 
-> 🎉 **Version 1.0 is here.** Found a problem or have an idea? Tell us on [Telegram](https://t.me/streamlah), [Discord](https://discord.gg/8nm4Y8nuhu) or in [Issues](https://github.com/Latrixz/streamlah/issues).
+> 🎉 **Version 1.4.1 is out**: a Browser with tabs, bookmarks and ad blocking, fingerprint and Face ID unlock, home screen widgets, a new look for Music and Sora's modules ([what's new](https://github.com/Latrixz/streamlah/releases/latest)). Found a problem or have an idea? Tell us on [Discord](https://discord.gg/8nm4Y8nuhu), [Telegram](https://t.me/streamlah) or in [Issues](https://github.com/Latrixz/streamlah/issues).
 
 ## What you get
 
@@ -65,6 +65,7 @@
 - **Video effects**: Enhance, Vivid or Brighter for faded old anime and dark HDR, or Night vision, Thermal, Comic book, Sketch and VHS for fun, with brightness, contrast, saturation and gamma
 - **Anime upscaling** (Android, iPhone, Mac, Windows and Linux): Anime4K sharpens anime's and cartoons' lines and draws a small video larger, Fast or Best quality, in Video effects; kept on each device, as what one device's graphics chip can draw another's may not
 - **Controls your way**: the shading behind them lighter or gone, buttons on glass pills, and every button on the bar you want in the order you want (seek buttons and +85 s too)
+- **Play in another player** on a computer: VLC, PotPlayer, mpv or IINA where installed (Settings → Player → Play videos in, or a held stream's menu); on a phone, the player can open Portrait or Landscape every time (Settings → Player → Touch)
 
 **🔎 Always something to watch**
 - **Explore** what's trending on TMDB and AniList, and see which of your sources has it
@@ -76,6 +77,9 @@
 - **Live TV** from your own playlists, your Jellyfin or Emby server, or free channels from your country, with a **programme guide** (XMLTV, or your server's own): what is on under each channel and in the player, and a guide of every channel to browse with a remote. The guides you add and the one chosen for a channel sync and back up
 - New episodes of your shows land on Home the day they're out
 - **Episode scores and the season map**: each episode's IMDb score (TMDB's where IMDb has few votes) in its colour beside its number, with what it is about, on a show's page and in the player; each season's average on its chip; and a season map of every episode's score at once
+- **Scores on posters**: the source's score at the top right (★ 8.0) and the quality at the top left (Settings → Appearance → Scores on posters); posters from 70% up to 200% (Settings → Appearance → Poster size)
+- **Release dates** on a chapter's or episode's line, where the source gives one (Today, Yesterday, 3 days ago, or its date)
+- **Copy a title's story and details**: hold on a phone, or drag with a mouse, then Copy or Search every source
 - **Still watching?**: after 3 episodes in a row play by themselves with nothing pressed (2, 3, 5 or never, each profile its own: Settings → Player), a small card in the corner asks while the video goes on; any key, tap or click answers it, and with no answer for a minute it pauses there, so the rest isn't counted as watched
 - **Settings per profile**: each profile keeps its own sound and subtitle languages, autoplay, speed, readers, Home, app language and NSFW, on all its devices (or one set for all: Settings → Watching and history)
 - **The Browser**: a tab to open any site at any time, with its ads and trackers blocked (EasyList and EasyPrivacy, as Chrome's ad blockers use); your websites and pinned sites, the pages opened lately, search with Google or the engine you choose (Settings → Browser), and a video a page plays offered to Streamlah's player, or downloaded to watch offline: a YouTube video's in one list, its sizes and **Audio only** (into Music's YouTube playlist; first and chosen on YouTube Music), each said Downloaded where it was before. On a computer and a phone it has tabs, as Chrome does: a strip along the top on a computer (Chrome's keys: ⌘T, ⌘W, ⌘⇧T, ⌘1–9, ⌃Tab, ⌘L (F6 in a private space, where ⌘L locks it as everywhere), ⌘D, ⌘F, ⌘+ and ⌘−; Ctrl on Windows), a switcher behind the number of tabs on a phone; they come back as they were when the app opens again, and the tabs open on your other devices are listed there. Bookmarks with the star, in a bar under the address on a computer (Settings → Browser) and on the Browser's first page; a TV opens one page at a time. Its ⋮ menu is shaped for each device: a dropdown with Chrome's keys on a computer (Bookmarks › shows or hides the bar; Zoom; Find; Inspect), a sheet with quick tiles on a phone, a panel for the remote on a TV; there, **Translate this page** translates it with the app's translator, into the device's language (the phone's or computer's own) or any of Google Translate's, chosen (or searched) from the line's language, a panel beside the menu (or Settings → Browser → Translate pages into; books' and subtitles' language is apart), and a page in another language offers itself (Translate, Not now, Always translate its language, Never offer for it or on its site; Settings → Browser → Translate also translates them on their own, a language's or every page's), and what a page shows later or the pages after it as they come (and each page after it, until **Show the original**), **Picture in picture** (⌘⌥P, Ctrl+Alt+P) floats the video playing (in Streamlah's player where the page can't float its own), and **Browser settings** opens Settings → Browser, Back coming back to the page. A tab can be pinned, as Chrome's (its menu, right-clicked or held, or ⋮): small, its picture alone, before the others on a computer, in a Pinned row above the cards on a phone, kept with the tabs; **Mute site** (the tab's menu, ⋮, or its 🔊) silences every tab of that site until it is heard again or the app closes. What was Pin to the Browser is **Add to start page**. **Let pages be inspected** (Settings → Browser, off) opens Safari's Web Inspector (⌘⌥I) or Chrome's DevTools (F12) for the page, or lets a computer look inside a phone's or a TV's on a cable; it is this device's alone and doesn't sync. Its settings, pins, pages and bookmarks sync with your profile
@@ -118,6 +122,8 @@
 - Keep watching, My list, and a **watch planner** with weekly goals for your drama backlog
 - Profiles for the whole family, each with an optional PIN, plus a hidden, encrypted **Private space**; on a phone, a locked profile and the space can open with your fingerprint, face, Face ID or Touch ID (this phone's alone, never synced)
 - Your own themes, frosted glass, fonts, and 18 languages
+- **Islands** on a phone: Home's source, tabs and profile together at the bottom (Settings → Tabs → Style)
+- **Typing above the keyboard**: on a phone held sideways, what you type shows along the top while the keyboard is up, with its cursor and handles, so a typo can be seen and fixed
 - **Colour by media**: the whole app takes the colour of the category you're in (Movies orange, Anime purple…), each category's colour yours to choose (Settings → Appearance → Theme; it syncs)
 - **Snow at Christmas**: a few faint snowflakes drift over the pages from 1 to 25 December on phones, tablets and computers (never on a TV), never over a video or a reader (Settings → Appearance → Theme; it syncs)
 - **Christmas touches**, 1 to 25 December, gone by themselves on the 26th: a Santa hat on the corner picture, holly by the logo, fairy lights over Home, snow resting on the tabs, a row of Christmas films with the days left to the 25th (with a TMDB key; the row and the days are all a TV shows), three looks to try — Pine, Cranberry and Snow — that step back to your own theme on the 26th, and a Merry Christmas on the day (Settings → Appearance → Theme; it syncs)
@@ -237,8 +243,8 @@ The **+** at the top of Extensions (or **Settings → Add extensions**, **Add ex
 
 | | |
 |---|---|
+| 🎮 Discord | [discord.gg/8nm4Y8nuhu](https://discord.gg/8nm4Y8nuhu): news, help, requests and the Streamlah Assistant |
 | 💬 Telegram | [t.me/streamlah](https://t.me/streamlah): news, help and the Streamlah Assistant |
-| 🎮 Discord | [discord.gg/8nm4Y8nuhu](https://discord.gg/8nm4Y8nuhu) |
 | 🐞 Problems and ideas | [GitHub Issues](https://github.com/Latrixz/streamlah/issues) |
 | ☕ Support | [Buy Me a Coffee](https://buymeacoffee.com/latrixz) |
 
