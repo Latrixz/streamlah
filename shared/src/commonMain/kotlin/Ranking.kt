@@ -16,6 +16,8 @@ fun mostFor(asked: Int, weak: Boolean) = if (asked > 0) asked else if (weak) 720
 const val STREAM_GRACE = 2500L
 /** How long the one first in Watch on's order (Nuvio's scrapers, else Stremio's add-ons) is given to have a stream that plays, before the other's plays. */
 const val FIRST_GRACE = 8000L
+/** How long the scraper a title last played from is waited for, from the start, before the others' streams are taken ([Store.favouredScrapers]). */
+const val FAVOURED_WAIT = 8_000L
 
 /**
  * A debrid service's copy that is ready: Torrentio's "[RD+]", Comet's "[RD⚡]", MediaFusion's "⚡", "cached". Not "Instant": StreamPlay
@@ -123,7 +125,7 @@ fun soundNext(names: List<String>, on: Int, tried: Set<Int>, wanted: List<String
  * Which of [streams] to begin with. [most]: the size the person set, or what the device is given (0 for no limit); within
  * it the largest first, then the smallest beyond it, unknown sizes last. Before size: one cam-filmed goes last, then one
  * from a host that has never played here, then one that must be fetched first. Within a size: a debrid service's ready
- * copy, one this device decodes easily, one not of tens of GB, the host that has played most, then most seeders; else as they came. Before all of
+ * copy, one this device decodes easily, one not of tens of GB, the one whose server answers soonest where its source says ([Stream.waits]), the host that has played most, then most seeders; else as they came. Before all of
  * that, the person's own words ([wanted]): those it says to play last go last, and those to play first, first. After them and
  * the cam-filmed, those of the languages and qualities wanted ([mine]), then the languages chosen for the sound ([sound], see [soundRank]).
  * [files], for a download: of those of one quality, the smallest file its name says first (-1), or the largest (1); 0 for neither.
@@ -132,25 +134,40 @@ fun ranked(streams: List<Stream>, most: Int, weak: Boolean = false, host: (Strin
     val tongues = sound.mapNotNull(::languageOf).distinct()
     val hosts = HashMap<String, HostRecord?>()
     fun record(s: Stream) = streamHost(s.url)?.let { h -> hosts.getOrPut(h) { host(h) } }
-    return streams.withIndex().sortedWith(
-        compareBy<IndexedValue<Stream>>(
-            { if (wanted?.isLast(it.value) == true) 1 else 0 },
-            { wanted?.rank(it.value) ?: 0 },
-            { if (isJunk(it.value)) 1 else 0 },
-            { if (mine != null && !mine.fits(it.value)) 1 else 0 },
-            { soundRank(it.value.name, tongues) },
-            { if (record(it.value)?.failing == true) 1 else 0 },
-            { if (readiness(it.value) == 2) 1 else 0 },
-            { if (most <= 0 || it.value.quality in 1..most) 0 else 1 },
-        ).thenByDescending { val q = it.value.quality; if (most <= 0 || q <= most) q else -q }
-            .thenBy { if (files == 0) 0.0 else gigabytesIn(it.value.name)?.let { g -> g * -files } ?: Double.MAX_VALUE }
-            .thenBy { readiness(it.value) }
-            .thenBy { if (isHeavy(it.value, weak)) 1 else 0 }
-            .thenBy { if (isHuge(it.value, weak)) 1 else 0 }
-            .thenByDescending { record(it.value)?.score ?: 0.5 }
-            .thenByDescending { seedsIn(it.value.name) }
-            .thenBy { it.index },
-    ).map { it.value }
+    // Each stream's places worked out once, then sorted by them: worked out at every comparison (its languages, sizes and
+    // seeders read from its name each time), a Mi Box 4 with hundreds of streams held its screen 40 s on the spinner.
+    val n = streams.size
+    fun ints(f: (Stream) -> Int) = IntArray(n) { f(streams[it]) }
+    fun reals(f: (Stream) -> Double) = DoubleArray(n) { f(streams[it]) }
+    val last = ints { if (wanted?.isLast(it) == true) 1 else 0 }
+    val first = ints { wanted?.rank(it) ?: 0 }
+    val junk = ints { if (isJunk(it)) 1 else 0 }
+    val notMine = ints { if (mine != null && !mine.fits(it)) 1 else 0 }
+    val heard = ints { soundRank(it.name, tongues) }
+    val failing = ints { if (record(it)?.failing == true) 1 else 0 }
+    val ready = ints { readiness(it) }
+    val fetched = ints { if (readiness(it) == 2) 1 else 0 }
+    val over = ints { if (most <= 0 || it.quality in 1..most) 0 else 1 }
+    val size = ints { val q = it.quality; if (most <= 0 || q <= most) q else -q }
+    val file = reals { if (files == 0) 0.0 else gigabytesIn(it.name)?.let { g -> g * -files } ?: Double.MAX_VALUE }
+    val heavy = ints { if (isHeavy(it, weak)) 1 else 0 }
+    val huge = ints { if (isHuge(it, weak)) 1 else 0 }
+    val played = reals { record(it)?.score ?: 0.5 }
+    // How long its server took, where its source keeps that: in steps of 0.3 s, as less is chance.
+    val waits = ints { it.waits / 300 }
+    val seeds = ints { seedsIn(it.name) }
+    return (0 until n).sortedWith(
+        compareBy<Int>({ last[it] }, { first[it] }, { junk[it] }, { notMine[it] }, { heard[it] }, { failing[it] }, { fetched[it] }, { over[it] })
+            .thenByDescending { size[it] }
+            .thenBy { file[it] }
+            .thenBy { ready[it] }
+            .thenBy { heavy[it] }
+            .thenBy { huge[it] }
+            .thenBy { waits[it] }
+            .thenByDescending { played[it] }
+            .thenByDescending { seeds[it] }
+            .thenBy { it },
+    ).map { streams[it] }
 }
 
 /** An episode's place in a stream's name (S01E05, 1x05, E05, Ep 5, Episode 5), which differs from one episode to the next. */

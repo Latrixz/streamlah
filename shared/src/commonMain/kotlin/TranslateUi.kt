@@ -7,18 +7,24 @@ fun targetName(p: Prefs) = if (p.translateTo in translateLanguages) translateLan
 fun translatorName(store: Store) = ownAiOf(store.prefs, store.saved.keys)?.model ?: tr("Google Translate")
 
 /** Where the person's own AI is, as said to them: its address without its scheme. */
-private fun aiPlace(a: OwnAi) = a.address.removePrefix("http://").removePrefix("https://").substringBefore('/')
+internal fun aiPlace(a: OwnAi) = a.address.removePrefix("http://").removePrefix("https://").substringBefore('/')
 
 /** What translates: Google Translate, free, or the person's own AI; theirs not set up yet, they are taken to where it is. */
 fun chooseTranslator(store: Store, nav: Nav) {
     val k = store.saved.keys
     val ready = k.aiAddress.isNotBlank() && k.aiModel.isNotBlank()
+    // A model on this device, where one can run here: chosen before one is downloaded, its page opens to get one.
+    val local = store.models.inUse
+    val device = if (store.platform.deviceAi == null) emptyList() else listOf((if (local != null) tr("On this device ({1})", local.label) else tr("On this device")) to {
+        if (local != null) store.models.use(local) else nav.openSetting(Part.Models)
+    })
+    val chosen = when { store.prefs.translator == "ai" && ready -> 1 + device.size; store.prefs.translator == DEVICE && local != null -> 1; else -> 0 }
     nav.sheet = Sheet(tr("Translate with"), tr("Manga pages, novels and subtitles are translated by the one in use"),
-        listOf(tr("Google Translate") to { store.setPrefs { it.copy(translator = "") } },
+        listOf(tr("Google Translate") to { store.setPrefs { it.copy(translator = "") } }) + device + listOf(
             (if (ready) tr("Your own AI ({1})", k.aiModel) else tr("Your own AI")) to {
                 if (ready) store.setPrefs { it.copy(translator = "ai") } else { nav.openSetting(Part.Services); store.notice = tr("Add your own AI under Translation") }
             }),
-        if (store.prefs.translator == "ai" && ready) 1 else 0)
+        chosen)
 }
 
 /** How the person's own AI translates: natural, literal, or as a novel is written. */
@@ -71,7 +77,12 @@ fun turnTranslate(store: Store, nav: Nav, manga: Boolean) {
     val ai = ownAiOf(store.prefs, store.saved.keys)
     // Read by Google Lens: the pages themselves are sent, and said to be.
     val lens = manga && store.prefs.pagesOnline && store.platform.readsOnline
-    nav.sheet = if (ai != null) Sheet(tr("Translate with your own AI?"),
+    nav.sheet = if (ai != null && ai.onDevice) Sheet(tr("Translate on this device?"),
+        if (lens) tr("Each page's picture is sent to Google Lens, which reads its words; they are translated on this device.")
+        else if (manga) tr("The words on each page are read and translated on this device; nothing is sent. A translated page is ready a moment after the original.")
+        else tr("Each chapter is translated on this device; nothing is sent."),
+        listOf(tr("Leave it off") to {}, tr("Translate into {1}", targetName(store.prefs)) to { set(true) }, tr("Another language") to { chooseTarget(store, nav) { set(true) } }, tr("Translate with") to { chooseTranslator(store, nav) }))
+    else if (ai != null) Sheet(tr("Translate with your own AI?"),
         if (lens) tr("Each page's picture is sent to Google Lens, which reads its words, and the words to your own AI at {1}. A translated page is ready a moment after the original.", aiPlace(ai))
         else if (manga) tr("The words on each page are read on this device and sent to your own AI at {1}; the pages themselves aren't sent. A translated page is ready a moment after the original.", aiPlace(ai))
         else tr("Each chapter's words are sent to your own AI at {1}.", aiPlace(ai)),

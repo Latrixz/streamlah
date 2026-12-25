@@ -14,6 +14,12 @@ final class KeyWindow: NSWindow {
   override var canBecomeMain: Bool { true }
 }
 
+/// The first click on a page counts, as in a browser: after the Browser's bar was used StreamLah is the app in front, and WebKit
+/// took the click that brought the page's window back for that alone, so a link had to be clicked twice.
+final class PageView: WKWebView {
+  override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+}
+
 /// StreamLah (which started this) or this is the app in front: a docked page is shown only then.
 /// The app that came to the front, as the notice of it said: asked of the workspace at that moment, it can still be the one before.
 var activated: pid_t? = nil
@@ -37,17 +43,20 @@ final class Page: NSObject, WKNavigationDelegate, WKUIDelegate, WKScriptMessageH
   var blocked: Set<String> = []
   /** It has the filter lists' servers too (a website the person browses). */
   var filtered = false
-  init(_ n: Int, _ watch: String, plays: Bool = false, block: [String] = [], site: Bool = false, popups: Bool = true, filters: String? = nil, privately: Bool = false) {
+  /** Off on a site the person let ads on ("shield"): its rules taken away, its ad servers asked as any other. */
+  var shielded = true
+  let blockList: [String]
+  init(_ n: Int, _ watch: String, plays: Bool = false, block: [String] = [], site: Bool = false, popups: Bool = true, filters: String? = nil, privately: Bool = false, shield: Bool = true) {
     self.n = n
-    self.site = site; self.popups = popups; self.blocked = Set(block)
+    self.site = site; self.popups = popups; self.blocked = Set(block); self.blockList = block; self.shielded = shield
     let c = WKWebViewConfiguration()
     // Inside a private space: its own store kept only in memory, apart from the person's, and let go when the space locks ("unprivate").
     if privately { c.websiteDataStore = privateData() }
     // A page a video is looked for on plays it by itself, as a person's press would start it.
     c.mediaTypesRequiringUserActionForPlayback = plays ? [] : .all
     if !watch.isEmpty { c.userContentController.addUserScript(WKUserScript(source: watch, injectionTime: .atDocumentStart, forMainFrameOnly: false)) }
-    if !block.isEmpty { adRules(block, c.userContentController) }
-    if site, let f = filters, f == filterId { filtered = true; filterRules(c.userContentController) }
+    if !block.isEmpty && shield { adRules(block, c.userContentController) }
+    if site, let f = filters, f == filterId { filtered = true; if shield { filterRules(c.userContentController) } }
     // A video's own picture in picture (the Browser's ⌘⌥P), as Safari's.
     // A video's own picture in picture (the Browser's ⌘⌥P), as Safari has it: WebKit's own switches, off in an app's.
     let feature = NSSelectorFromString("_setEnabled:forFeature:")
@@ -57,8 +66,10 @@ final class Page: NSObject, WKNavigationDelegate, WKUIDelegate, WKScriptMessageH
       for x in all where ["AllowsPictureInPictureMediaPlayback", "VideoPresentationManagerEnabled"].contains(x.value(forKey: "key") as? String ?? "") { set(c.preferences, feature, true, x) }
     }
     // (Safari's Develop menu lists it, and ⌘⌥I opens its inspector, where pages may be looked inside.)
-    let made = WKWebView(frame: NSRect(x: 0, y: 0, width: 980, height: 720), configuration: c)
+    let made = PageView(frame: NSRect(x: 0, y: 0, width: 980, height: 720), configuration: c)
     if #available(macOS 13.3, *) { made.isInspectable = inspectable }
+    // Two fingers along a trackpad (or a Magic Mouse's one) go back and forward, the page sliding away as in Safari.
+    made.allowsBackForwardNavigationGestures = true
     view = made
     // Out of sight, macOS counts its window as covered and WebKit then tells the page it is hidden, stopping its
     // animation frames: a countdown drawn by them (IDLIX's picture advert before its check) never ends. A page here
@@ -82,11 +93,18 @@ final class Page: NSObject, WKNavigationDelegate, WKUIDelegate, WKScriptMessageH
     window.acceptsMouseMovedEvents = true
     window.orderBack(nil)
   }
+  func shield(_ on: Bool) {
+    if on == shielded { return }
+    shielded = on
+    let c = view.configuration.userContentController
+    if on { if !blockList.isEmpty { adRules(blockList, c) }; if filtered { filterRules(c) } } else { c.removeAllContentRuleLists() }
+  }
   func userContentController(_ c: WKUserContentController, didReceive m: WKScriptMessage) {
     if let a = m.body as? [Any], let u = a.first as? String { say(["p": n, "ask": u, "m": a.count > 1 ? (a[1] as? String ?? "GET") : "GET"]) }
   }
   /** [host] or a server under it is an ad's. */
   func isAd(_ host: String) -> Bool {
+    if !shielded { return false }
     var h = host.lowercased()
     while true {
       if blocked.contains(h) || (filtered && (filterAny.contains(h) || filterThird.contains(h))) { return true }
@@ -345,8 +363,9 @@ func heard(_ o: [String: Any]) {
   switch o["op"] as? String {
   case "open":
     if let f = o["filters"] as? String, let a = o["fany"] as? [String] { filterId = f; filterAny = Set(a); filterThird = Set(o["fthird"] as? [String] ?? []) }
-    pages[p] = Page(p, o["watch"] as? String ?? "", plays: o["plays"] as? Bool ?? false, block: o["block"] as? [String] ?? [], site: o["site"] as? Bool ?? false, popups: o["popups"] as? Bool ?? true, filters: o["filters"] as? String, privately: o["private"] as? Bool ?? false)
+    pages[p] = Page(p, o["watch"] as? String ?? "", plays: o["plays"] as? Bool ?? false, block: o["block"] as? [String] ?? [], site: o["site"] as? Bool ?? false, popups: o["popups"] as? Bool ?? true, filters: o["filters"] as? String, privately: o["private"] as? Bool ?? false, shield: o["shield"] as? Bool ?? true)
   case "popups": pages[p]?.popups = o["on"] as? Bool ?? true
+  case "shield": pages[p]?.shield(o["on"] as? Bool ?? true)
   case "load":
     guard let u = URL(string: o["url"] as? String ?? "") else { return }
     var r = URLRequest(url: u)

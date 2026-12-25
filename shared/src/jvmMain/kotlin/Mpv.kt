@@ -64,10 +64,22 @@ internal class JvmMpv private constructor(private val lib: LibMpv, private val h
          */
         private val twoChannels = System.getProperty("os.name").startsWith("Windows")
         /**
+         * macOS 27 on: sound through AVFoundation, never CoreAudio. mpv 0.41's CoreAudio output fails there every time (its channel
+         * layout is refused, -50) after it has asked CoreAudio to call it when a sound device comes or goes, and it doesn't take that
+         * back: mpv went on to AVFoundation and the failed output was freed, so the next device that came or went (AirPlay, a
+         * Bluetooth headset, a Mac nearby, even with nothing playing) called into freed memory and the app was ended (SIGABRT in
+         * hotplug_cb, mp_msg). Mended in mpv after 0.41 ("register hotplug after successful audiounit init").
+         */
+        private val avFoundation = System.getProperty("os.name").startsWith("Mac") &&
+            (System.getProperty("os.version")?.substringBefore('.')?.toIntOrNull() ?: 0) >= 27
+        /**
          * Windows' mpv (0.42, every decoder) turns each picture into the colours drawn with zimg where it may, which on the
          * processor made a third of the pictures (8 a second of a 24's); FFmpeg's swscale, as before, makes them all.
          */
-        fun make(): MpvCore? = LibMpv.it?.let { l -> l.mpv_create()?.let { h -> JvmMpv(l, h).also { if (twoChannels) { it.option("audio-channels", "stereo"); it.option("sws-allow-zimg", "no") } } } }
+        fun make(): MpvCore? = LibMpv.it?.let { l -> l.mpv_create()?.let { h -> JvmMpv(l, h).also {
+            if (twoChannels) { it.option("audio-channels", "stereo"); it.option("sws-allow-zimg", "no") }
+            if (avFoundation) it.option("ao", "avfoundation")
+        } } }
     }
     /**
      * Each call into mpv holds this to read, its end to write: a command still on its way from another thread (a seek, a

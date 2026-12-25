@@ -7,6 +7,61 @@ import kotlinx.serialization.json.*
  * titles and chapters, made into the app's own kinds. A chapter's [Episode.data] is the chapter as the host gave it.
  * Aniyomi's anime extensions alike: their titles are [ANIME], played, and an episode's data is the episode.
  */
+/**
+ * The sign-in an extension's own client gives its server only once turned away (Komga's: HTTP Basic after a 401), by the
+ * server's address, as the manga host found it on loading the extension: added to the covers asked of that server alone
+ * ([poster]). Kept in memory only, never with a title, synced or backed up: the extension's settings hold it already.
+ */
+object SignIns {
+    // Swapped whole as it changes: read while pictures load on other threads.
+    private var by: Map<String, Map<String, String>> = emptyMap()
+    /** Of [by], those kept on this device for the next start ([Store]): not a private space's. */
+    var kept: Map<String, Map<String, String>> = emptyMap(); private set
+    /** Whether one taken now is kept (no private space open), and told when they change. */
+    var keeping: () -> Boolean = { true }
+    var onKept: () -> Unit = {}
+    fun take(o: JsonObject) {
+        val host = (o["host"] as? JsonPrimitive)?.contentOrNull?.lowercase()?.removePrefix("[")?.removeSuffix("]") ?: return
+        val port = (o["port"] as? JsonPrimitive)?.intOrNull ?: return
+        val headers = (o["headers"] as? JsonObject)?.mapNotNull { (k, v) -> (v as? JsonPrimitive)?.contentOrNull?.let { k to it } }?.toMap().orEmpty()
+        val key = "$host:$port"
+        if (by[key] == headers.ifEmpty { null }) return
+        by = if (headers.isEmpty()) by - key else by + (key to headers)
+        if (keeping()) { kept = if (headers.isEmpty()) kept - key else kept + (key to headers); onKept() }
+    }
+    /** Those kept from before, until their extensions load and say again. */
+    fun restore(all: Map<String, Map<String, String>>) { by = all + by; kept = all + kept }
+    fun forget(url: String) { val key = keyOf(url) ?: return; if (key in by) take(buildJsonObject { put("host", key.substringBeforeLast(':')); put("port", key.substringAfterLast(':').toInt()) }) }
+    /** What to add to a request to [url]: its server's sign-in, where one is known. */
+    fun of(url: String): Map<String, String>? {
+        val known = by
+        if (known.isEmpty()) return null
+        return known[keyOf(url) ?: return null]
+    }
+    private fun keyOf(url: String): String? {
+        val scheme = url.substringBefore("://", "").lowercase().takeIf { it == "http" || it == "https" } ?: return null
+        val authority = url.substringAfter("://").substringBefore('/').substringBefore('?').substringBefore('#').substringAfterLast('@')
+        val (host, port) = if (authority.startsWith("[")) authority.substringBefore(']').removePrefix("[") to authority.substringAfter(']').removePrefix(":")
+            else authority.substringBefore(':') to authority.substringAfter(':', "")
+        val number = port.toIntOrNull() ?: if (scheme == "https") 443 else 80
+        return "${host.lowercase()}:$number"
+    }
+    /**
+     * Whether [url] is on a person's own server: one an extension signs in to ([of]), or one at home (a private or local
+     * address). Its covers are never put in place of by another of the same name (AniList's, TMDB's): a library's "Infinity"
+     * (Marvel's) showed a Korean webtoon's (Discord, 2026-12-23).
+     */
+    fun own(url: String?): Boolean {
+        if (url == null) return false
+        if (of(url) != null) return true
+        val authority = url.substringAfter("://", "").substringBefore('/').substringBefore('?').substringAfterLast('@')
+        val host = (if (authority.startsWith("[")) authority.substringBefore(']').removePrefix("[") else authority.substringBefore(':')).lowercase()
+        if (host == "localhost" || host.endsWith(".local") || host.endsWith(".lan") || host.endsWith(".home.arpa") || host.endsWith(".ts.net") || host == "::1" || host.startsWith("fd") && ':' in host || host.startsWith("fe80:")) return true
+        val n = host.split('.').map { it.toIntOrNull() ?: return false }.takeIf { it.size == 4 } ?: return false
+        return n[0] == 10 || n[0] == 127 || n[0] == 192 && n[1] == 168 || n[0] == 172 && n[1] in 16..31 || n[0] == 100 && n[1] in 64..127 || n[0] == 169 && n[1] == 254
+    }
+}
+
 internal object MangaParts {
     const val KIND = "Manga"
     const val ANIME = "Anime"
@@ -80,6 +135,8 @@ internal object MangaParts {
             val name = x.s("name") ?: return@mapNotNull null
             val lang = x.s("lang")
             val anime = (x["anime"] as? JsonPrimitive)?.booleanOrNull == true
+            // A server signed in to no more (its password taken away) loses it here too.
+            (x["signIn"] as? JsonObject)?.let(SignIns::take) ?: x.s("baseUrl")?.let(SignIns::forget)
             val novel = !anime && ((x["novel"] as? JsonPrimitive)?.booleanOrNull == true || (o["novel"] as? JsonPrimitive)?.booleanOrNull == true)
             Source(
                 if ((names[name] ?: 0) > 1 && lang != null) "$name (${lang.uppercase()})" else name, key, lang, true,

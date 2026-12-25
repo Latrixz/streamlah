@@ -22,10 +22,12 @@ internal class IosSiteView(start: String, popups: Boolean) : SiteView(start, pop
         override fun userContentController(userContentController: WKUserContentController, didReceiveScriptMessage: WKScriptMessage) {
             val a = didReceiveScriptMessage.body as? List<*> ?: return
             val u = a.getOrNull(0)?.toString() ?: return
-            if (u.startsWith(SHIELD)) u.removePrefix(SHIELD).let { k -> if (k.startsWith("popup:")) stopped(BlockKind.Popup, hostIn(k.removePrefix("popup:")).orEmpty()) else if (k.startsWith("ad:")) stopped(BlockKind.Request, hostIn(k.removePrefix("ad:")).orEmpty()) }
+            if (u.startsWith(SHIELD)) u.removePrefix(SHIELD).let { k -> if (k.startsWith("popup:")) stoppedAt(BlockKind.Popup, k.removePrefix("popup:")) else if (k.startsWith("ad:")) stopped(BlockKind.Request, hostIn(k.removePrefix("ad:")).orEmpty()) }
             else asked(u)
         }
     }
+    /** The link being gone to says it is a download. */
+    private var keeping = false
     private val goes = object : NSObject(), WKNavigationDelegateProtocol, WKUIDelegateProtocol {
         override fun webView(webView: WKWebView, decidePolicyForNavigationAction: WKNavigationAction, decisionHandler: (WKNavigationActionPolicy) -> Unit) {
             val a = decidePolicyForNavigationAction
@@ -36,9 +38,22 @@ internal class IosSiteView(start: String, popups: Boolean) : SiteView(start, pop
             val host = a.request.URL?.host.orEmpty()
             if (main && siteOf(u) != siteOf(webView.URL?.absoluteString ?: at)) {
                 val pressed = a.navigationType == WKNavigationTypeLinkActivated || a.navigationType == WKNavigationTypeBackForward || a.navigationType == WKNavigationTypeReload
-                if (AdShield.blocks(host) || FilterLists.now?.refuses(host, webView.URL?.absoluteString) == true || (!pressed && !this@IosSiteView.popups)) { stopped(BlockKind.Jump, host); return decisionHandler(WKNavigationActionPolicy.WKNavigationActionPolicyCancel) }
+                if ((!FilterLists.offOn(webView.URL?.absoluteString ?: at) && (AdShield.blocks(host) || FilterLists.now?.refuses(host, webView.URL?.absoluteString) == true)) || (!pressed && !this@IosSiteView.popups)) { stoppedAt(BlockKind.Jump, u); return decisionHandler(WKNavigationActionPolicy.WKNavigationActionPolicyCancel) }
             }
+            // A link that says it is a download (its `download` attribute): what it leads to is a file to keep, not a page to go to.
+            if (main || a.shouldPerformDownload) keeping = a.shouldPerformDownload
             decisionHandler(WKNavigationActionPolicy.WKNavigationActionPolicyAllow)
+        }
+        // A file a link leads to (a site's own Download, a link to a .mkv): the web view does nothing with it by itself, or plays it in the
+        // page's place. A video's or a song's is offered in the card, as on Android, the page staying as it was.
+        override fun webView(webView: WKWebView, decidePolicyForNavigationResponse: WKNavigationResponse, decisionHandler: (WKNavigationResponsePolicy) -> Unit) {
+            val r = decidePolicyForNavigationResponse; val f = r.response
+            val shown = r.canShowMIMEType
+            val kept = keeping || (f as? NSHTTPURLResponse)?.valueForHTTPHeaderField("Content-Disposition")?.trim()?.startsWith("attachment", true) == true
+            keeping = false
+            val offered = (kept || !shown || r.forMainFrame) && fileAt(f.URL?.absoluteString.orEmpty(), f.MIMEType, f.suggestedFilename)
+            if (offered && (kept || !shown) || !shown) { loaded(true); return decisionHandler(WKNavigationResponsePolicy.WKNavigationResponsePolicyCancel) }
+            decisionHandler(WKNavigationResponsePolicy.WKNavigationResponsePolicyAllow)
         }
         @ObjCSignatureOverride override fun webView(webView: WKWebView, didStartProvisionalNavigation: WKNavigation?) { loaded(false) }
         @ObjCSignatureOverride override fun webView(webView: WKWebView, didFinishNavigation: WKNavigation?) { loaded(true); webView.URL?.absoluteString?.let { went(it) }; webView.title?.let { named(it) } }
@@ -47,7 +62,7 @@ internal class IosSiteView(start: String, popups: Boolean) : SiteView(start, pop
         override fun webView(webView: WKWebView, createWebViewWithConfiguration: WKWebViewConfiguration, forNavigationAction: WKNavigationAction, windowFeatures: WKWindowFeatures): WKWebView? {
             val u = forNavigationAction.request.URL
             if (this@IosSiteView.popups && u != null && !AdShield.blocks(u.host.orEmpty())) webView.loadRequest(forNavigationAction.request)
-            else stopped(BlockKind.Popup, u?.host.orEmpty())
+            else stoppedAt(BlockKind.Popup, u?.absoluteString.orEmpty())
             return null
         }
     }
@@ -61,8 +76,7 @@ internal class IosSiteView(start: String, popups: Boolean) : SiteView(start, pop
             userContentController.addScriptMessageHandler(told, "sl")
             userContentController.addUserScript(WKUserScript(watchScript("webkit.messageHandlers.sl.postMessage([u, m]);"), WKUserScriptInjectionTime.WKUserScriptInjectionTimeAtDocumentStart, false))
             userContentController.addUserScript(WKUserScript(AdShield.script(TELL, popups), WKUserScriptInjectionTime.WKUserScriptInjectionTimeAtDocumentStart, false))
-            adRules(userContentController)
-            filterRules(userContentController)
+            if (!FilterLists.offOn(start)) { adRules(userContentController); filterRules(userContentController) }
         }
         page = WKWebView(CGRectMake(0.0, 0.0, 390.0, 760.0), c).apply { navigationDelegate = goes; UIDelegate = goes; allowsBackForwardNavigationGestures = true }
         // Looked inside from a Mac's Safari, where the person let pages be (iOS 16.4 and on).
@@ -86,6 +100,14 @@ internal class IosSiteView(start: String, popups: Boolean) : SiteView(start, pop
         page.stopLoading(); page.configuration.userContentController.removeScriptMessageHandlerForName("sl")
         page.navigationDelegate = null; page.UIDelegate = null; page.removeFromSuperview()
     }
+    /** Its servers' rules: taken away on a site the person let ads on, given again on another. */
+    private var shielded = !FilterLists.offOn(start)
+    override fun shield(on: Boolean) {
+        if (on == shielded) return
+        shielded = on
+        val c = page.configuration.userContentController
+        if (on) { adRules(c); filterRules(c) } else c.removeAllContentRuleLists()
+    }
     override fun allowPopups(on: Boolean) {
         super.allowPopups(on)
         val c = page.configuration.userContentController
@@ -102,6 +124,7 @@ internal class IosSiteView(start: String, popups: Boolean) : SiteView(start, pop
         val host = NSURL.URLWithString(url)?.host?.lowercase().orEmpty()
         return suspendCancellableCoroutine { go -> page.configuration.websiteDataStore.httpCookieStore.getAllCookies { all -> go.resume(all.orEmpty().mapNotNull { it as? NSHTTPCookie }.filter { c -> val d = c.domain.lowercase().removePrefix("."); host == d || host.endsWith(".$d") }.associate { it.name to it.value }) } }
     }
+    override fun useAgent(agent: String) { page.customUserAgent = agent }
     override suspend fun agent() = eval("navigator.userAgent")?.trim('"')?.replace("\\/", "/") ?: AGENT
 
     companion object {

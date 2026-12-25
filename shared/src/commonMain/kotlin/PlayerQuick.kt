@@ -33,10 +33,33 @@ val speeds = listOf(.5f, 1f, 1.25f, 1.5f, 2f, 3f, 4f)
 /** What a video may start at (Settings, Player). */
 val startSpeeds = listOf(.5f, .75f, 1f, 1.25f, 1.5f, 1.75f, 2f, 2.5f, 3f, 4f)
 
-/** A speed chosen in the player: it plays at it now, and the next videos start at it (Settings' "Speed videos start at"); a watch party's isn't kept. */
-fun Store.chooseSpeed(player: Player, v: Float) {
+/** The type whose speed [t] plays at ([Speeds]), by what it is or the category it was started in; null for Live TV and music, which start at 1x. */
+fun Store.speedType(t: Title): Media? = if (t.source == LIVE || t.type == "Live") null else when (val m = if (prefs.categories) mediaOf(t) else prefs.mediaOfTitleAlways(t, source(t.source))) {
+    Media.Music -> null
+    Media.Anime, Media.Shorts, Media.Audiobooks -> m
+    else -> Media.Films
+}
+/** The types that have a speed of their own, in Settings' order. */
+val speedTypes = listOf(Media.Films, Media.Anime, Media.Shorts, Media.Audiobooks)
+fun Prefs.speedOf(m: Media) = when (m) { Media.Anime -> speeds.anime; Media.Shorts -> speeds.shorts; Media.Audiobooks -> listenSpeed; else -> speeds.films }
+fun Prefs.withSpeed(m: Media, v: Float) = when (m) {
+    Media.Anime -> copy(speeds = speeds.copy(anime = v)); Media.Shorts -> copy(speeds = speeds.copy(shorts = v))
+    Media.Audiobooks -> copy(listenSpeed = v); else -> copy(speeds = speeds.copy(films = v))
+}
+/** The speed [t] starts at: its type's own, or an open private space's for all in it. */
+fun Store.startSpeed(t: Title): Float { val m = speedType(t) ?: return 1f; return space?.own?.speed ?: prefs.speedOf(m) }
+/** Said under the speeds: what one chosen now is kept for; null where it isn't kept (a watch party, Live TV, music). */
+fun Store.speedKeptFor(t: Title): String? { val m = speedType(t); return if (m == null || party.active) null else if (space != null) tr("Kept for this private space") else tr("Kept for {1}", m.label) }
+
+/** A speed chosen in the player: it plays at it now, and the next videos of [t]'s type start at it (Settings' "Speed videos start at"), or the
+ *  private space's while one is open; a watch party's, Live TV's and music's isn't kept. */
+fun Store.chooseSpeed(player: Player, t: Title, v: Float) {
     player.changeSpeed(v)
-    if (!party.active && prefs.speed != v) setPrefs { it.copy(speed = v) }
+    val m = speedType(t) ?: return
+    if (party.active) return
+    val sp = space
+    if (sp != null) { if (sp.own.speed != v) setSpace(own = sp.own.copy(speed = v)) }
+    else if (prefs.speedOf(m) != v) setPrefs { it.withSpeed(m, v) }
 }
 fun speedLabel(v: Float) = (if (v == v.toInt().toFloat()) v.toInt().toString() else ((v * 100).roundToInt() / 100f).toString()) + "x"
 
@@ -60,13 +83,13 @@ fun PlayerKey(icon: ImageVector, accent: ImageVector?, tip: String, size: Int = 
         KeyShadow(size.dp)
         Icon(icon, (size * .5f).dp, tint)
         accent?.let { Icon(it, (size * .5f).dp, Ink.pandan) }
-        if (over) Tip(tip)
+        if (over) HoverTip(tip)
     }
 }
 
 /** A word above what it is about, or below where there is no room above. */
 @Composable
-private fun Tip(text: String) {
+fun HoverTip(text: String) {
     val gap = with(androidx.compose.ui.platform.LocalDensity.current) { 8.dp.roundToPx() }
     val place = remember(gap) { object : PopupPositionProvider {
         override fun calculatePosition(anchorBounds: IntRect, windowSize: IntSize, layoutDirection: LayoutDirection, popupContentSize: IntSize): IntOffset {
@@ -87,7 +110,7 @@ fun KeyPill(content: @Composable RowScope.() -> Unit) =
 
 /** Volume or speed, in a card that rises from the bar: one wide line to drag, and the usual ones a tap away. */
 @Composable
-fun QuickPanel(what: Quick, player: Player, onClose: () -> Unit) {
+fun QuickPanel(what: Quick, player: Player, title: Title, onClose: () -> Unit) {
     val store = LocalStore.current; val type = LocalType.current; val wide = LocalWide.current
     // Up to 100 is the device's or the app's own level; above it, the boost.
     var level by remember { mutableIntStateOf(if (store.prefs.volume > 100) store.prefs.volume else (store.platform.nudgeVolume(0f) * 100).roundToInt()) }
@@ -98,7 +121,7 @@ fun QuickPanel(what: Quick, player: Player, onClose: () -> Unit) {
         store.platform.nudgeVolume((minOf(to, 100) / 100f) - now)
         val boost = maxOf(100, to); if (store.prefs.volume != boost) store.setPrefs { it.copy(volume = boost) }
     }
-    fun fast(v: Float) = store.chooseSpeed(player, (v.coerceIn(.25f, 4f) * 4).roundToInt() / 4f)
+    fun fast(v: Float) = store.chooseSpeed(player, title, (v.coerceIn(.25f, 4f) * 4).roundToInt() / 4f)
     Box(Modifier.fillMaxSize().pointerInput(Unit) { detectTapGestures { onClose() } }.safeDrawingPadding()) {
         Column(
             (if (wide) Modifier.align(Alignment.BottomEnd).padding(end = 12.dp, bottom = 64.dp).width(360.dp) else Modifier.align(Alignment.BottomCenter).padding(start = 12.dp, end = 12.dp, bottom = 76.dp).fillMaxWidth())
@@ -135,6 +158,7 @@ fun QuickPanel(what: Quick, player: Player, onClose: () -> Unit) {
                             Bar((player.speed - .25f) / 3.75f, Modifier.weight(1f), mark = .75f / 3.75f) { fast(.25f + it * 3.75f) }
                             Box(Modifier.background(Color(0x1AFFFFFF), RoundedCornerShape(20.dp))) { PlayerKey(Icons.plus, tr("Faster"), 40) { fast(player.speed + .25f) } }
                         }
+                        store.speedKeptFor(title)?.let { Txt(it, type.small.copy(color = Color(0x80FFFFFF)), Modifier.padding(top = 8.dp)) }
                     }
                 }
             }

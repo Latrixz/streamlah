@@ -103,7 +103,7 @@ class Feed(private val store: Store, val all: Boolean, /** One short drama opene
     private fun take(n: Int): List<Title> = buildList { while (size < n && ahead.isNotEmpty()) add(ahead.removeFirst()) }
     /** Titles not tried yet from the rows come so far, in no order. */
     private fun fresh(): List<Title> {
-        val watching = store.keepWatching().mapTo(HashSet()) { it.title.key }
+        val watching = store.keepWatching(once = false).mapTo(HashSet()) { it.title.key }
         return pagers.flatMap { it.items }.filter { it.key !in tried && it.key !in watching && it.type != "Live" && !it.read }.distinctBy { it.key }.shuffled()
     }
     /** Rows of the sources that answered since, taken in (here, not as each answers: they answer at once); true where there were any. */
@@ -192,6 +192,7 @@ val swipeIcon by lazy { Icons.huge("M5 9C5 5.70017 5 4.05025 6.02513 3.02513C7.0
 
 /** An eye struck through: Swipe's controls hidden, the video alone. */
 val eyeOff by lazy { Icons.huge("M2 12C3.8 7.5 7.6 5 12 5C16.4 5 20.2 7.5 22 12C20.2 16.5 16.4 19 12 19C7.6 19 3.8 16.5 2 12Z", "M15 12C15 13.66 13.66 15 12 15C10.34 15 9 13.66 9 12C9 10.34 10.34 9 12 9C13.66 9 15 10.34 15 12Z", "M3 3L21 21") }
+val eyeOn by lazy { Icons.huge("M2 12C3.8 7.5 7.6 5 12 5C16.4 5 20.2 7.5 22 12C20.2 16.5 16.4 19 12 19C7.6 19 3.8 16.5 2 12Z", "M15 12C15 13.66 13.66 15 12 15C10.34 15 9 13.66 9 12C9 10.34 10.34 9 12 9C13.66 9 15 10.34 15 12Z") }
 
 /** Three dots in a row: the rest of what the player has (Swipe's ⋯). */
 val moreDots by lazy { Icons.huge("M4 12a1.6 1.6 0 1 0 3.2 0a1.6 1.6 0 1 0 -3.2 0z", "M10.4 12a1.6 1.6 0 1 0 3.2 0a1.6 1.6 0 1 0 -3.2 0z", "M16.8 12a1.6 1.6 0 1 0 3.2 0a1.6 1.6 0 1 0 -3.2 0z", solid = true) }

@@ -1,6 +1,7 @@
 package com.streamlah
 
 import androidx.compose.ui.layout.positionInRoot
+import androidx.compose.foundation.text.input.clearText
 
 import androidx.compose.ui.layout.onGloballyPositioned
 
@@ -44,6 +45,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.*
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.input.key.*
 import androidx.compose.ui.unit.dp
 import androidx.compose.runtime.saveable.SaveableStateHolder
@@ -67,9 +69,12 @@ fun resume(p: Progress): Screen = if (p.title.type == NovelParts.KIND) Screen.No
     /** Each of [actions]' picture in its colour, and the group it is in (a gap between groups): a source's choices, held. Null: plain rows. */ val marks: ((Int) -> SheetMark?)? = null,
     /** Where one stopped in it: its wide picture with how far, the title and [note] under it, in the title's place (Keep watching, held). */ val watched: Progress? = null,
     /** Each of [actions] a button of its own, as this says (the main one, a plain one, one that takes something away), where they are rows. */ val looks: ((Int) -> Look)? = null,
-    /** What each of [actions] begins with: a source's logo, or an icon for what isn't one. Null: nothing. */ val leads: ((Int) -> SheetLead?)? = null)
+    /** What each of [actions] begins with: a source's logo, or an icon for what isn't one. Null: nothing. */ val leads: ((Int) -> SheetLead?)? = null,
+    /** The first of [actions] are these friends: their faces side by side, the others rows beneath. */ val faces: List<Contact>? = null)
 /** One stream's own actions: copied, played or downloaded in another app; its [stream] is shown whole in its details. */
-@Immutable class Held(val stream: Stream, val actions: List<Pair<String, () -> Unit>>)
+@Immutable class Held(val stream: Stream, val actions: List<Pair<String, () -> Unit>>, /** Those shown as buttons at its row's end, no need to hold it: a computer's (issue 31); a phone's and a television's, another app's alone. */ val row: List<RowAction> = emptyList())
+/** One of a stream's actions as a button: its picture, and what it does (said under the mouse, and to a screen reader). */
+@Immutable class RowAction(val icon: androidx.compose.ui.graphics.vector.ImageVector, val label: String, val run: () -> Unit)
 
 sealed interface Screen {
     /** One row in full. */
@@ -83,7 +88,7 @@ sealed interface Screen {
     /** Without a kind, Discover; with one, what is installed of that kind. */
     /** A website, opened in StreamLah's own browser ([SiteBrowser]); its page is kept while what it plays is over it. */
     /** A website: alone (opened from elsewhere, or a television's Browser), or one of the Browser's tabs ([tab], its id). */
-    class Site(val url: String, val tab: Long? = null) : Screen { var view: SiteView? = null; /** How large its page is drawn (⌘+ ⌘−). */ var zoom by mutableStateOf(1f); /** The pages before it, as its tab kept them: Back goes to them once the page's own are gone back through. */ var earlier: List<String> = emptyList(); /** What its offered video is called and its picture, kept so the offer comes back as it was (not looked for again, its card changing). */ var aboutOf: Pair<String, Pair<String, String?>>? = null; /** Its pages translated (⋮ › Translate this page): each it goes to is, until it is shown as it was. */ var translated by mutableStateOf(false) }
+    class Site(val url: String, val tab: Long? = null, /** Opened for a source (its site behind a check, a chapter's page): what it left goes to the source when it closes. */ val visit: SiteVisit? = null) : Screen { var view: SiteView? = null; /** How large its page is drawn (⌘+ ⌘−). */ var zoom by mutableStateOf(1f); /** The pages before it, as its tab kept them: Back goes to them once the page's own are gone back through. */ var earlier: List<String> = emptyList(); /** What its offered video is called and its picture, kept so the offer comes back as it was (not looked for again, its card changing). */ var aboutOf: Pair<String, Pair<String, String?>>? = null; /** Its pages translated (⋮ › Translate this page): each it goes to is, until it is shown as it was. */ var translated by mutableStateOf(false) }
     /** The Browser's tabs (BrowserWindow.kt): on computers and phones. */
     data object Browse : Screen
     class Extensions(kind: Kind? = null) : Screen { var kind by mutableStateOf(kind ?: Kind.CloudStream); var tab by mutableStateOf(if (kind == null) Pane.Discover else Pane.Installed); var opened by mutableStateOf<String?>(null); val find = Finding()
@@ -140,6 +145,8 @@ sealed interface Screen {
     data object AllSettings : Screen
     /** An address to play, typed in. */
     data object PlayLink : Screen
+    /** Which title downloads found in the folder ([title], as they are named now) are. */
+    class WhichTitle(val title: Title) : Screen
     /** Every live channel. */
     /** iptv-org's free channels, by country. */
     /** Explore's own search: TMDB's titles, or AniList's for [anime]. */
@@ -176,7 +183,11 @@ sealed interface Screen {
         val find = androidx.compose.foundation.text.input.TextFieldState()
         var seeker: Seeker? = null
         var opened by mutableStateOf<String?>(null)
+        /** What went wrong where it was asked for before this page opened ([Opening]): said, not asked again until the person does. */
+        var failed: String? = null
     }
+    /** A live channel of a source, asked for: the player takes its place, or its page where there is more to choose ([channelPlay]). */
+    class Opening(val title: Title) : Screen
     /** A manga extension's own settings, by its key; [source] is which of its sources. */
     class SourceSettings(val key: String) : Screen { var source by mutableStateOf<String?>(null) }
     /** A manga's chapter, read from [startPage] (where it was left: pages read, so one before it), [startWithin] down it. */
@@ -204,6 +215,8 @@ sealed interface Screen {
             set(v) { at = v; feed?.takeIf { !it.inside }?.titleAt(v)?.let { title = it } }
         /** What it opened on, which starts at [startMs]. */
         val opening = episodes[index].data
+        /** Whose it is: the profile, or its private space, it was opened in ([Store.keepsFor]). Null until its player is up. */
+        var whose: Whose? = null
         /** Skip times being marked to send: kept while the panel is closed to play on to where it ends. */
         var marked by mutableStateOf<Marked?>(null)
     }
@@ -221,11 +234,11 @@ enum class Tab(val word: String) { Home("Home"), Explore("Explore"), Music("Musi
      *  Music is a category ([Media]), on Home's button; without categories ([Prefs.categories]) a tab again. */
     fun optional(mobile: Boolean) = this == Explore || this == Search && !mobile }
 /** Music's tab where there are no categories: shown unless put away (as its category, or its tab from before). */
-val Prefs.musicTab get() = !categories && Media.Music !in hiddenMedia && Tab.Music !in hiddenTabs
+val Prefs.musicTab get() = !Lite.on && !categories && Media.Music !in hiddenMedia && Tab.Music !in hiddenTabs
 /** A phone or tablet: not a television, not a computer. */
 val Platform.mobile get() = !isTv && !hasWindow
 /** The tabs the navigation bar shows. */
-fun Prefs.tabs(mobile: Boolean) = Tab.entries.filter { it != Tab.Downloads && (it != Tab.Music || musicTab) && (it != Tab.Browser || browser.tab) && !(it.optional(mobile) && it in hiddenTabs) }
+fun Prefs.tabs(mobile: Boolean) = Tab.entries.filter { it != Tab.Downloads && (it != Tab.Music || musicTab) && (it != Tab.Browser || browser.tab && !Lite.on) && !(it.optional(mobile) && it in hiddenTabs) }
 
 class Nav {
     var tab by mutableStateOf(Tab.Home)
@@ -270,6 +283,11 @@ class Nav {
     /** A subtitle picked while watching, until the app closes: empty is off, null is as set. */
     var subtitle by mutableStateOf<String?>(null)
     var sheet by mutableStateOf<Sheet?>(null)
+    /**
+     * A source's site in the Browser's own page ([Store.visitPage]), over everything (the reader, the player, Home), not one of [stack]:
+     * what it lies over stays as it was, at its page, beneath it. Null once it is closed.
+     */
+    var visiting by mutableStateOf<Screen.Site?>(null)
     /** What the picture at the top offers: the profile's page, or another profile. */
     var profileMenu by mutableStateOf<Unit?>(null)
     /** A page to open elsewhere: its name and address. */
@@ -294,6 +312,8 @@ class Nav {
     var downloadsPart by mutableStateOf(false)
     /** My list's ···, beside the Library's name (its order and Export or import): set by the page while it shows one. */
     var libraryMenu by mutableStateOf<(() -> Unit)?>(null)
+    /** Each tab's two buttons beside [Dock.Wheel]'s wheel, given by its page ([WheelSides]). */
+    val sides = androidx.compose.runtime.mutableStateMapOf<Tab, Sides>()
     /** Downloads, in the Library. */
     fun showDownloads() { tab = Tab.Library; downloadsPart = true }
     /** A title being saved somewhere, and a collection being named. */
@@ -303,6 +323,8 @@ class Nav {
     /** A channel being put in the person's groups, or taken out. */
     var groupFor by mutableStateOf<Channel?>(null)
     var naming by mutableStateOf<Naming?>(null)
+    /** What Share setup opens with ticked, for the page that opened it ([ShareFrom]); it takes it as it opens. */
+    var sharing: ShareFrom? = null
     /** The one Add box, open ([AddPanel]). */
     var adding by mutableStateOf<Adding?>(null)
     /** A bookmark whose note is being written ([NotePanel]): its key. */
@@ -314,8 +336,8 @@ class Nav {
     val flight = Flight()
     /** What Explore is narrowed to. */
     var seek by mutableStateOf(Seek())
-    /** Titles whose picture is taller than wide. */
-    val tall = HashSet<String>()
+    /** Titles whose picture is taller than wide (known once one of theirs has shown). */
+    val tall = androidx.compose.runtime.mutableStateSetOf<String>()
     /** Counts closed sheets: the card it was opened from takes the focus back. */
     var closedSheet by mutableIntStateOf(0)
     /** Explore's filters, all in one panel ([FiltersPanel]). */
@@ -368,12 +390,19 @@ class Nav {
     /** Search's Explore, one for each kind explored: its filters, and what it found. Shown whole, as Explore's search page, by its See all. */
     private val searchFinds = HashMap<Exploring, Screen.ExploreFind>()
     fun searchFind(w: Exploring) = searchFinds.getOrPut(w) { Screen.ExploreFind(w) }
+    /** What was typed into Search (and Explore's own search) and what it found, forgotten: a private space opened or locked, or another profile, doesn't see it. */
+    fun forgetSearch() {
+        query.clearText(); foundOpened = null
+        for (f in searchFinds.values + stack.filterIsInstance<Screen.ExploreFind>()) { f.query.clearText(); f.pager = null; f.asked = ""; f.askedFor = null; f.failed = null; f.opened = null }
+    }
     /** Search, opened from the bar or the rail: from Explore it searches Explore only, with Explore's filters; from elsewhere, everywhere. */
     fun openSearch(store: Store) {
         if (tab == Tab.Search) return
         val from = tab == Tab.Explore; searchHere = false; searchExplore = from
         if (from) (if (store.prefs.categories) store.prefs.mediaNow.exploring else store.prefs.exploring)?.let { w -> searchFind(w).seek = seek.of(w, store.prefs, store.adult) }
     }
+    /** Search in the source in use alone: the button at the top of Home ([Orders.homeSearch]). */
+    fun searchSource() { searchHere = true; searchOne = null; searchExplore = false; tab = Tab.Search }
     /** The result last opened (source and title). */
     var foundOpened by mutableStateOf<String?>(null)
     /** The card last opened (row and title), which takes the focus on coming back. */
@@ -390,6 +419,11 @@ class Nav {
     fun shrink(s: Screen.Play) { if (stack.lastOrNull() === s) { stack.removeAt(stack.lastIndex); mini = s } }
     /** The small video whole again, over the page it was made small on or any since. */
     fun grow() { val m = mini ?: return; mini = null; stack.add(m) }
+    /** A video of a private space, whole or small, closed as the space locks; true where there was one. */
+    fun closeSpaceVideo(): Boolean {
+        val small = mini?.whose?.space != null; if (small) mini = null
+        return stack.removeAll { it is Screen.Play && it.whose?.space != null } || small
+    }
     /** The player [s] closed, whole or small. */
     fun closePlayer(s: Screen.Play) { if (mini === s) mini = null else leave(s) }
     fun pop() { stack.removeLastOrNull() }
@@ -415,10 +449,10 @@ fun App(store: Store) {
         store.afterTurn?.let { nav.push(it); store.afterTurn = null } }
     if (store.ready) LaunchedEffect(store.language) { Lang.use(store.language) }
     Labels.on = store.prefs.sayLabels
-    // While it is on the screen; once more as it leaves.
+    // While it is on the screen; once more as it leaves, where the player is kept first (Store.leaving).
     val life = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
     LaunchedEffect(store.ready, life) {
-        if (store.ready) life.currentStateFlow.collectLatest { st -> if (st.isAtLeast(androidx.lifecycle.Lifecycle.State.STARTED)) while (true) { store.sync.turn(); store.friends.turn(); store.trackers.send(); store.trackers.lists.pull(); delay(10_000) } else { store.scope.launch { store.friends.away() }; if (store.sync.on) store.scope.launch { store.sync.run() } } }
+        if (store.ready) life.currentStateFlow.collectLatest { st -> if (st.isAtLeast(androidx.lifecycle.Lifecycle.State.STARTED)) while (true) { store.sync.turn(); store.friends.turn(); store.trackers.send(); store.trackers.lists.pull(); delay(10_000) } else { store.scope.launch { store.friends.away() }; store.scope.launch { store.leaving() } } }
     }
     // From the 26th the look from before comes back ([endChristmasLook]); the date looked at now and then, so it happens by itself.
     LaunchedEffect(store.ready) { if (store.ready) while (true) { if (!snowSeason(store.platform.today())) store.endChristmasLook(); delay(600_000) } }
@@ -429,6 +463,11 @@ fun App(store: Store) {
     // was on (Spotlight's top and the banner kept the one last opened or watched, as the owner found after a video in it).
     val spaceOpen = store.space != null
     LaunchedEffect(spaceOpen) { if (!spaceOpen) nav.forgetPlace() }
+    // Its video closed first, small in a corner too, however it is locked: it played on outside, and was in the profile's Keep watching (Du5ht).
+    DisposableEffect(nav) { val close = nav::closeSpaceVideo; store.closeSpaceVideo = close; onDispose { if (store.closeSpaceVideo === close) store.closeSpaceVideo = null } }
+    // Its search forgotten (a space opened or locked, another profile), what was typed in the box goes too, as a user found.
+    val searchCleared = store.finder.cleared
+    LaunchedEffect(searchCleared) { if (searchCleared > 0) nav.forgetSearch() }
     // A private space locks once the app is left: at once, or as long after as it says. Not under a video that plays on
     // out of sight: that is closed, and the space locked, when the app is come back to. Nor for the system's file or picture
     // chooser (Import in My list's menu, a backup, a subtitle): that is still the app (Discord: swiped back, the space was shut).
@@ -437,8 +476,8 @@ fun App(store: Store) {
         var awayAt = 0L
         life.currentStateFlow.collectLatest { st ->
             if (store.space == null) { awayAt = 0L; return@collectLatest }
-            if (!st.isAtLeast(androidx.lifecycle.Lifecycle.State.STARTED)) { if (store.platform.choosing) return@collectLatest; awayAt = store.platform.now(); if (store.spaceDue(awayAt) && nav.stack.lastOrNull() !is Screen.Play) { nav.spaceAsk = null; nav.mini = null; store.lockSpace() } }
-            else if (awayAt > 0L) { val due = store.spaceDue(awayAt); awayAt = 0L; if (due) { nav.mini = null; if (nav.stack.lastOrNull() is Screen.Play) { nav.pop(); delay(600) }; store.lockSpace() } }
+            if (!st.isAtLeast(androidx.lifecycle.Lifecycle.State.STARTED)) { if (store.platform.choosing) return@collectLatest; awayAt = store.platform.now(); if (store.spaceDue(awayAt) && nav.stack.lastOrNull() !is Screen.Play && nav.mini?.whose?.space == null) { nav.spaceAsk = null; store.lockSpace() } }
+            else if (awayAt > 0L) { val due = store.spaceDue(awayAt); awayAt = 0L; if (due) { if (nav.stack.lastOrNull() is Screen.Play) { nav.pop(); delay(600) }; store.lockSpace() } }
         }
     }
     // Put away and come back to (a phone or a television keeps the app, so it doesn't start again): the PIN of the locked profile
@@ -480,6 +519,8 @@ fun App(store: Store) {
             // Anything touched or clicked: not idle; the screensaver put away, and the touch goes no further (nor just after a face opened something: Idle.deafUntil).
             awaitPointerEventScope { while (true) { val e = awaitPointerEvent(androidx.compose.ui.input.pointer.PointerEventPass.Initial); Idle.at = store.platform.now(); if (e.changes.any { it.type == androidx.compose.ui.input.pointer.PointerType.Mouse }) store.platform.mouseSeen(); if (Idle.saver || Idle.at < Idle.deafUntil) { Idle.saver = false; e.changes.forEach { it.consume() } } } }
         }.onPreviewKeyEvent { k ->
+            // Any key ends the opening animation, and does nothing else.
+            if (Opening.due && store.ready) { if (k.type == KeyEventType.KeyDown) Opening.skip(); return@onPreviewKeyEvent true }
             Idle.at = store.platform.now()
             if (Idle.saver) { Idle.saver = false; return@onPreviewKeyEvent true }
             if (k.isOk) nav.okAt = if (k.type == KeyEventType.KeyDown) kotlin.time.TimeSource.Monotonic.markNow() else null
@@ -504,6 +545,7 @@ fun App(store: Store) {
                 // A remote's Back is pressed often, and once too many: not out of the app by accident.
                 store.platform.BackHandler(store.platform.isTv && store.entered && top == null && nav.tab == Tab.Home) { nav.sheet = Sheet(tr("Leave Streamlah?"), null, listOf(tr("Stay") to {}, tr("Leave") to { store.platform.leave() })) }
                 store.platform.BackHandler(store.entered && nav.mediaOpen) { nav.mediaOpen = false }
+                store.platform.BackHandler(Opening.due && store.ready) { Opening.skip() }
                 store.platform.BackHandler(store.entered && (top != null || nav.tab != Tab.Home)) { if (nav.stack.isNotEmpty()) nav.pop() else if (!(nav.tab == Tab.Search && nav.comeBack())) nav.tab = Tab.Home }
                 // Gone to another tab, Search's way back is forgotten.
                 LaunchedEffect(nav.tab) { if (nav.tab != Tab.Search) nav.backTo = null }
@@ -511,7 +553,7 @@ fun App(store: Store) {
                 // Soft behind a poster that is held.
                 Box(Modifier.fillMaxSize().underLift(nav.lifter, store.motion == Motion.Full)) {
                 // Who's watching, then the app: one fades into the other, the app growing in a little, with the ground beneath both.
-                if (store.ready && store.joining) JoiningScreen(nav) else if (store.ready && store.asksLook) LookChoice() else if (store.ready) Entering(store.entered, store.motion == Motion.Full) { entered -> if (!entered) ProfilesScreen(nav, gate = true) else key(nav) {
+                if (store.ready && store.sync.state.removed) RemovedScreen(nav) else if (store.ready && store.joining) JoiningScreen(nav) else if (store.ready && store.asksLook) LookChoice() else if (store.ready) Entering(store.entered, store.motion == Motion.Full) { entered -> if (!entered) ProfilesScreen(nav, gate = true) else key(nav) {
                 // A page opened fades in growing a little, and one left fades back to what was under it; not on a television, with light graphics, or to or from a video.
                 val deep = nav.stack.size
                 val swap = store.motion == Motion.Full
@@ -519,6 +561,7 @@ fun App(store: Store) {
                     // Time goes to the right, whatever is read.
                     // The player itself is drawn over the pages ([PlayerLayer]), so it plays on when made small: here, only its black.
                     is Screen.Play -> Box(Modifier.fillMaxSize().background(Color.Black))
+                    is Screen.Opening -> OpeningScreen(top, nav)
                     is Screen.Read -> ReaderScreen(top, nav)
                     is Screen.Novel -> NovelReaderScreen(top, nav)
                     is Screen.MusicOf -> kept.SaveableStateProvider("music:$d:${top.item.key}") { MusicPageScreen(top, nav) }
@@ -559,12 +602,19 @@ fun App(store: Store) {
                     is Screen.PlanParty -> kept.SaveableStateProvider("plan:$d") { PlanPartyPage(nav, top.title, top.with) }
                     Screen.AllSettings -> SettingsScreen(nav, back = true)
                     Screen.PlayLink -> PlayLinkPage(nav)
+                    is Screen.WhichTitle -> kept.SaveableStateProvider("which:" + top.title.key) { WhichTitlePage(top, nav) }
                     is Screen.LiveChannels -> kept.SaveableStateProvider("live") { LiveScreen(top, nav) }
                     is Screen.ExploreFind -> kept.SaveableStateProvider("explore find:${top.what}") { ExploreFindScreen(top, nav) }
                     is Screen.LiveCountries -> kept.SaveableStateProvider("live countries") { LiveCountriesScreen(top, nav) }
                     is Screen.LiveGuidePick -> kept.SaveableStateProvider("live guide pick") { LiveGuidePickScreen(top, nav) }
                     is Screen.EditProfile -> EditProfile(top.id, nav)
-                    null -> Tabs(nav, wide, kept)
+                    // A TV's update card is a bar of its own above the page, the page moved down under it: a remote comes up to it from the
+                    // page's top as to any line. Lying over the page, as elsewhere, it hid the top and Up never came to it.
+                    null -> if (store.platform.isTv) Column(Modifier.fillMaxSize()) {
+                        if (store.entered) UpdateBanner(store, nav, Modifier.align(Alignment.CenterHorizontally).padding(start = 24.dp, end = 24.dp, top = 14.dp))
+                        if (store.entered) FasterBanner(store, nav, Modifier.align(Alignment.CenterHorizontally).padding(start = 24.dp, end = 24.dp, top = 14.dp))
+                        Box(Modifier.weight(1f)) { Tabs(nav, wide, kept) }
+                    } else Tabs(nav, wide, kept)
                 } }
                 // A page ends above the keyboard while one is open, so what is typed into and what answers it are scrolled to, not under the keys.
                 // Not a video or a reader (they stay whole under it), nor the tabs, whose own pages do it under a dock that stays where it is.
@@ -598,6 +648,8 @@ fun App(store: Store) {
                 if (store.ready && store.entered && !store.joining && top !is Screen.Play && top !is Screen.Read && top !is Screen.Novel) Snow(store)
                 // The video, whole over the pages or small in a corner of them: one and the same player, which goes on playing as it changes.
                 if (store.ready && store.entered && !store.joining) PlayerLayer(nav, wide)
+                // A source's site, over all of it, under the sheets (its own ⋮ asks in one).
+                nav.visiting?.let { v -> androidx.compose.runtime.key(v) { Box(Modifier.fillMaxSize().ground()) { SiteBrowser(v, nav) } } }
                 // Black over all while the phone turns into the player or out of it (TurnCover.kt).
                 TurnCover(store, top is Screen.Play)
             }
@@ -746,7 +798,7 @@ fun App(store: Store) {
             // An iPhone's: how to put it in place with the app StreamLah was installed with.
             Slides(store.selfUpdate.sideloading) { r, slide -> SideloadPanel(store, r, slide) }
             // On the tabs' pages, a card at the top offers it and says how far it is; on any other page (not a video), the pill.
-            if (store.entered && nav.stack.isEmpty()) UpdateBanner(store, nav, Modifier.align(Alignment.TopCenter).statusBarsPadding().padding(horizontal = 12.dp, vertical = if (wide) 16.dp else 8.dp))
+            if (store.entered && nav.stack.isEmpty()) { if (!store.platform.isTv) UpdateBanner(store, nav, Modifier.align(Alignment.TopCenter).statusBarsPadding().padding(horizontal = 12.dp, vertical = if (wide) 16.dp else 8.dp)) }
             else if (store.entered && nav.stack.lastOrNull() !is Screen.Play) UpdatePill(store, if (wide) Modifier.align(Alignment.BottomEnd).navigationBarsPadding().padding(end = 24.dp, bottom = 24.dp)
                 else Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = 84.dp + (if (store.notice != null) 60.dp else 0.dp)))
             nav.tip?.let { (name, url) -> LinkPanel(name, url, { store.platform.openPage(url) }) { nav.tip = null; nav.closedSheet++ } }
@@ -770,6 +822,8 @@ fun App(store: Store) {
             // The field typed in, along the top, where the keyboard leaves too little room to see it (a phone held sideways).
             if (!store.platform.isTv) TypingAboveBar()
             }
+            // Issue 41: the opening animation, once as the app starts, over all of it while the app is made beneath (Opening.kt).
+            if (Opening.due) OpeningScreen(store, nav)
         }
     }
 }
@@ -800,7 +854,7 @@ private fun Tabs(nav: Nav, wide: Boolean, kept: SaveableStateHolder) {
     // A tab opened comes in as a wave; not the one there was, come back to from a page.
     val page = @Composable { tab: Tab -> Arrives(tab, { p -> p == null || p.on || !p.fresh }) { kept.SaveableStateProvider(tab.name) {
         when (tab) {
-            Tab.Home -> if (store.prefs.mediaNow == Media.Music) MusicScreen(nav) else CompositionLocalProvider(LocalStanding provides (store.prefs.mediaNow == Media.Audiobooks)) { HomeScreen(nav) }
+            Tab.Home -> if (store.prefs.mediaNow == Media.Music) MusicScreen(nav) else if (Lite.on) TvHome(nav) else CompositionLocalProvider(LocalStanding provides (store.prefs.mediaNow == Media.Audiobooks)) { HomeScreen(nav) }
             Tab.Explore -> ExploreScreen(nav)
             Tab.Music -> MusicScreen(nav)
             Tab.Search -> SearchScreen(nav)
@@ -810,7 +864,9 @@ private fun Tabs(nav: Nav, wide: Boolean, kept: SaveableStateHolder) {
         }
     } } }
     val content = @Composable { page(nav.tab) }
-    val root = if (nav.tab == Tab.Home && store.prefs.mediaNow != Media.Music || nav.tab == Tab.Explore) Modifier.fillMaxSize().ambient(light) else Modifier.fillMaxSize().ground()
+    // Streamlah TV draws its pages on a plain ground, never the glass's three glows or the ambient picture: on the projector every
+    // frame drawn the whole window over again (Home 65 ms a frame with them, 38 without; the collections page 71 ms, 61 of it the TV's graphics).
+    val root = if (Lite.on) Modifier.fillMaxSize().background(Ink.base) else if (nav.tab == Tab.Home && store.prefs.mediaNow != Media.Music || nav.tab == Tab.Explore) Modifier.fillMaxSize().ambient(light) else Modifier.fillMaxSize().ground()
     Box { if (wide) Row(root) {
         // Clear of the side a phone on its side has its camera and rounded corner on: there, the dock was half under them, and hard to press.
         BoxWithConstraints(Modifier.fillMaxHeight().windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Start))) {
@@ -837,10 +893,15 @@ private fun Tabs(nav: Nav, wide: Boolean, kept: SaveableStateHolder) {
         val lastTab = remember { arrayOf(nav.tab) }
         if (nav.tab != lastTab[0]) { lastTab[0] = nav.tab; islands.open = nav.tab == Tab.Home && dock == Dock.Islands }
         LaunchedEffect(nav.tab) { delay(220); islands.open = false }
+        // Wheel: its tabs opened all at once fold again on another tab, the page scrolled, Back or a touch outside.
+        val wheelBar = remember { Wheel() }
+        val wheeling = wheelHere(store, wide)
+        LaunchedEffect(nav.tab) { wheelBar.open = false }
         val follows = remember(dock) { object : NestedScrollConnection {
             override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource): Offset {
                 if (dock == Dock.Adaptive && kotlin.math.abs(consumed.y) > 1f) small = consumed.y < 0
                 if (dock == Dock.Islands && kotlin.math.abs(consumed.y) > 1f && islands.open && !islands.tourOpened) islands.open = false
+                if (dock == Dock.Wheel && kotlin.math.abs(consumed.y) > 1f && wheelBar.open) wheelBar.open = false
                 return Offset.Zero
             }
         } }
@@ -900,7 +961,7 @@ private fun Tabs(nav: Nav, wide: Boolean, kept: SaveableStateHolder) {
         } } }
         val still = store.light
         val sunk = Modifier.graphicsLayer { translationY = off }
-        Box(root.nestedScroll(follows).nestedScroll(hiding).then(wheel).islandsWatch(islands, islanding)) {
+        Box(root.nestedScroll(follows).nestedScroll(hiding).then(wheel).islandsWatch(islands, islanding).wheelWatch(wheelBar, wheeling)) {
             // Another tab comes in from the side it lies on in the dock, the one left going the other way.
             androidx.compose.animation.AnimatedContent(nav.tab, Modifier.fillMaxSize(), contentKey = { if (it == Tab.Downloads) Tab.Library else it }, transitionSpec = {
                 if (still) androidx.compose.animation.EnterTransition.None togetherWith androidx.compose.animation.ExitTransition.None
@@ -922,7 +983,7 @@ private fun Tabs(nav: Nav, wide: Boolean, kept: SaveableStateHolder) {
                 if (still) androidx.compose.animation.EnterTransition.None togetherWith androidx.compose.animation.ExitTransition.None
                 else (androidx.compose.animation.slideInVertically(spring(dampingRatio = .8f, stiffness = 400f)) { it } + androidx.compose.animation.fadeIn(androidx.compose.animation.core.tween(200, 80))) togetherWith
                     (androidx.compose.animation.slideOutVertically(androidx.compose.animation.core.tween(200)) { it } + androidx.compose.animation.fadeOut(androidx.compose.animation.core.tween(160)))
-            }) { d -> Box(Modifier.fillMaxWidth()) { if (d == Dock.Islands && islanding) IslandsBar(islands, shownTabs, nav) else TabDock(d, small, shownTabs, nav) { small = false } } }
+            }) { d -> Box(Modifier.fillMaxWidth()) { if (d == Dock.Islands && islanding) IslandsBar(islands, shownTabs, nav) else if (d == Dock.Wheel) WheelBar(wheelBar, shownTabs, nav) else TabDock(d, small, shownTabs, nav) { small = false } } }
         }
     }
     if (store.prefs.categories) MediaSwitcher(nav, wide)
@@ -1144,13 +1205,15 @@ internal fun LibraryAndDownloads(nav: Nav, kept: androidx.compose.runtime.saveab
         // The light slides to the half chosen, and the page comes in from that side.
         val at by androidx.compose.animation.core.animateFloatAsState(if (nav.downloadsPart) 1f else 0f, androidx.compose.animation.core.tween(260, easing = androidx.compose.animation.core.FastOutSlowInEasing))
         // My list's order and Export or import, where it is open.
-        @Composable fun More() { val go = nav.libraryMenu; if (go != null && !nav.downloadsPart) PlayerKey(Icons.dots, tr("More options"), 40, Ink.ivory, go) else Spacer(Modifier.size(40.dp)) }
+        @Composable fun More() { val go = nav.libraryMenu; if (go != null && !nav.downloadsPart && !wheelOn()) PlayerKey(Icons.dots, tr("More options"), 40, Ink.ivory, go) else Spacer(Modifier.size(40.dp)) }
         @Composable fun Halves(modifier: Modifier) = BoxWithConstraints(modifier.background(Ink.raised, RoundedCornerShape(24.dp)).padding(6.dp)) {
             val half = (maxWidth - 10.dp) / 2
             Box(Modifier.offset(x = (half + 10.dp) * at).size(half, 36.dp).background(Ink.ivory, RoundedCornerShape(18.dp)))
             // Each half says how many it holds (titles saved; titles downloaded), Downloads a dot in the accent while one comes.
             val store = LocalStore.current
-            val saved = remember(store.saved.library, store.saved.collections) { libraryAll(store).size }
+            // In a kind's Home, what is saved of that kind only (GitHub issue 43: My list said 17 in every kind's Library).
+            val own = libraryOwn(store)
+            val saved = remember(store.saved.library, store.saved.collections, own, store.prefs.placed) { libraryAll(store).count { own == null || store.prefs.mediaOfTitleAlways(it, store.source(it.source)) == own } }
             val downloaded = store.downloads.all.distinctBy { it.title.key }.size; val coming = store.downloads.running.isNotEmpty()
             Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(10.dp)) {
                 for ((down, name) in listOf(false to tr("My list"), true to tr("Downloads"))) {
@@ -1172,12 +1235,16 @@ internal fun LibraryAndDownloads(nav: Nav, kept: androidx.compose.runtime.saveab
             Txt(tr("Library"), type.title, maxLines = 1)
             Halves(Modifier.width(380.dp))
             Spacer(Modifier.weight(1f))
+            // Streamlah TV: the category, as at Home's top (design board tv-lite-library); each kind's Library is its own.
+            if (Lite.on) LocalStore.current.let { store -> store.prefs.mediaShown().let { kinds -> if (kinds.size > 1) SlidingChoice(kinds.map { it.label }, kinds.indexOf(store.prefs.mediaNow).coerceAtLeast(0), height = 36.dp, ground = Ink.raised.compositeOver(Ink.base)) { i -> store.useMedia(kinds[i]) } } }
             More()
         } else {
             Row(Modifier.padding(start = edge, end = edge, bottom = 14.dp), verticalAlignment = Alignment.CenterVertically) { Txt(tr("Library"), type.title, Modifier.weight(1f)); More() }
             Halves(Modifier.goesWithTop().padding(start = edge, end = edge, bottom = 10.dp).widthIn(max = 420.dp).fillMaxWidth())
         }
         androidx.compose.animation.AnimatedContent(nav.downloadsPart, Modifier.weight(1f).clipToBounds(), transitionSpec = {
+            // Streamlah TV: at once, as its rows jump (the whole page sliding is two big layers a frame on a TV's graphics).
+            if (Lite.on) return@AnimatedContent androidx.compose.animation.EnterTransition.None togetherWith androidx.compose.animation.ExitTransition.None
             val way = if (targetState) androidx.compose.animation.AnimatedContentTransitionScope.SlideDirection.Start else androidx.compose.animation.AnimatedContentTransitionScope.SlideDirection.End
             val time = androidx.compose.animation.core.tween<androidx.compose.ui.unit.IntOffset>(300, easing = androidx.compose.animation.core.FastOutSlowInEasing)
             slideIntoContainer(way, time) togetherWith slideOutOfContainer(way, time)
@@ -1276,13 +1343,13 @@ object AppKeys { var take: ((androidx.compose.ui.input.key.KeyEvent) -> Boolean)
 private fun appShortcut(store: Store, nav: Nav, k: androidx.compose.ui.input.key.KeyEvent): Boolean {
     // The Browser in front: its keys first, as Chrome's (⌘T, ⌘W, ⌘L…), wherever the app's keyboard is (nothing focused too, or the
     // address being typed in); in a private space ⌘L locks it here too ([BrowserKeys.space]), F6 being the address then.
-    if (k.type == KeyEventType.KeyDown && nav.sheet == null && nav.stack.lastOrNull().let { it == Screen.Browse || it is Screen.Site })
+    if (k.type == KeyEventType.KeyDown && nav.sheet == null && (nav.visiting != null || nav.stack.lastOrNull().let { it == Screen.Browse || it is Screen.Site }))
         pressOf(k, store.platform)?.let { if (BrowserKeys.press(it)) return true }
     if (k.type != KeyEventType.KeyDown || !(k.isMetaPressed || k.isCtrlPressed)) return false
     if (k.key == Key.L && store.space != null) { leaveSpace(store, nav); return true }
     if (k.key == Key.R && nav.stack.isEmpty() && store.entered) return when (nav.tab) {
         Tab.Home -> { store.showHome(); true }
-        Tab.Explore -> { store.prefs.mediaNow.exploring?.let { x -> store.explore.load(x, nav.seek.of(x, store.prefs, store.adult), again = true) }; true }
+        Tab.Explore -> { store.explore.again(); true }
         else -> false
     }
     return false

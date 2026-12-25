@@ -10,7 +10,7 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.decodeFromString
 
-/** Shared sets of extensions (Settings, Share extensions): what goes in one, its links and codes, and StreamLah Assistant's answers. */
+/** Shared sets (Settings, Share setup): what goes in one, its links and codes, and StreamLah Assistant's answers. */
 class PacksTest {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
 
@@ -61,6 +61,27 @@ class PacksTest {
         assertTrue(p.chosen(emptySet()).empty)
     }
 
+    /** A set opened where its lists are here but their extensions aren't (Discord, Du5ht: his own set, to have them back; Install was greyed out). */
+    @Test fun extensionsOfAListHere() {
+        val names = listOf("a", "b", "c").map { PackName(it, it) }
+        val p = Pack(lists = listOf(PackItem("L", plugins = names), PackItem("N", plugins = names), PackItem("Whole", plugins = names)), music = listOf(PackItem("M", plugins = names)))
+        fun x(l: String, i: String) = packExtensionKey(l, i)
+        val has = setOf(packListKey("L"), x("L", "a"), packMusicKey("M"), packMusicSourceKey("M", "a"), packListKey("Whole")) + names.map { x("Whole", it.id) }
+        val first = p.keys - has
+        val add = p.toAdd(first, has)
+        assertEquals(mapOf("L" to listOf("b", "c"), "N" to listOf("a", "b", "c")), add.lists.associate { l -> l.url to l.plugins.map { it.id } }, "one with nothing left to add stays out")
+        assertEquals(listOf("b", "c"), add.music.single().plugins.map { it.id })
+        assertTrue(p.toAdd(p.keys, p.keys).empty)
+        // A list here is ticked while any of the rest is, and its tick takes them all off and puts them back.
+        val l = names.map { x("L", it.id) }
+        assertTrue(listOn(first, packListKey("L"), l, has))
+        val off = toggled(first, packListKey("L"), l, has)
+        assertFalse(listOn(off, packListKey("L"), l, has)); assertEquals(listOf("N"), p.toAdd(off, has).lists.map { it.url })
+        assertEquals(add, p.toAdd(toggled(off, packListKey("L"), l, has), has))
+        // One not here goes by its own tick, as before.
+        assertEquals(listOf("L"), p.toAdd(toggled(first, packListKey("N"), names.map { x("N", it.id) }, has), has).lists.map { it.url })
+    }
+
     @Test fun websitesGoWithTheirMap() = runBlocking<Unit> {
         val map = SiteMap(search = "https://cinezo.example/search?q={q}", rows = listOf(SiteRow("Films", "https://cinezo.example/movies", listOf(SiteRow("Action", "https://cinezo.example/genre/action"), SiteRow("x", "javascript:x"))), SiteRow("bad", "data:x")),
             works = true, popups = true, kind = "Movie")
@@ -84,6 +105,57 @@ class PacksTest {
         assertEquals("Cinezo", got.shown); assertEquals("https://cinezo.example/search?q={q}", got.site?.search); assertTrue(got.site!!.works)
         assertTrue(packSiteKey("https://cinezo.example/") in store.packHas(shared))
         assertEquals("They are already here", store.takePack(shared))
+    }
+
+    /** Settings go in a set by their parts: never what is private or the device's, in whatever a set says it has; and they can be had back. */
+    @Test fun settingsInASet() = runBlocking<Unit> {
+        val fields = Json { encodeDefaults = true; explicitNulls = true }.encodeToJsonElement(Prefs.serializer(), Prefs()).let { it as kotlinx.serialization.json.JsonObject }.keys
+        val shared = SetupLine.entries.flatMap { it.fields }
+        assertEquals(emptySet(), shared.toSet() - fields, "a line names a setting that isn't there"); assertEquals(shared.size, shared.toSet().size, "a setting in two lines")
+        for (never in listOf("adult", "spaceLine", "aiPrompt", "playFirst", "proxy", "dnsUrl", "directory", "placed", "deviceNames", "readingOf", "watchOrder", "homeMix", "catalogs")) assertTrue(never !in shared, never)
+        val own = OwnTheme(id = "mine", name = "Mine", base = 0x101010, accent = 0xFF8800)
+        val his = Prefs().copy(room = Room.Custom, theme = own, themes = listOf(own), accent = Accent.entries.last(), speeds = Speeds(films = 1.5f), bookSize = 24, homeOff = setOf(HomePart.entries.first()), language = "ta", aiPrompt = "secret words", subtitleLang = "Thai")
+        val set = setupOf(his)
+        assertFalse("secret words" in set.toString())
+        // What the Assistant's page takes of a set's settings.
+        assertTrue(set.toString().length < 16 * 1024, "${set.toString().length}"); assertFalse("://" in set.toString())
+        val keep = OwnTheme(id = "hers", name = "Hers", base = 0x202020, accent = 0x00FF88)
+        val hers = Prefs().copy(themes = listOf(keep), aiPrompt = "hers", bookSize = 18)
+        // Through the link and back, all but the language and the novels'.
+        val came = Json.decodeFromString<Pack>(Json.encodeToString(Pack(settings = set))).chosen(SetupLine.entries.filter { it != SetupLine.Language && it != SetupLine.Novels }.mapTo(HashSet()) { it.id })
+        assertEquals(SetupLine.entries.size - 2, came.setup.size); assertFalse(came.empty)
+        val now = withSetup(hers, came.settings)
+        assertEquals(Room.Custom, now.room); assertEquals("Mine", now.theme?.name); assertEquals(1.5f, now.speeds.films); assertEquals("Thai", now.subtitleLang); assertEquals(his.homeOff, now.homeOff)
+        assertEquals(hers.bookSize, now.bookSize); assertEquals(hers.language, now.language); assertEquals("hers", now.aiPrompt)
+        assertEquals(setOf("Hers", "Mine"), now.themes.map { it.name }.toSet(), "her own themes stay beside his")
+        assertEquals(hers, withoutSetup(now, hers, came.setup))
+        // A set that says more than a line has, or in a way not known: only what is a line's is taken, and the rest of it goes on.
+        fun o(s: String) = Json.parseToJsonElement(s) as kotlinx.serialization.json.JsonObject
+        val odd = withSetup(hers, mapOf("playing" to o("""{"speed":1.25,"adult":true,"aiPrompt":"his"}"""), "novels" to o("""{"bookSize":"big"}"""), "later" to o("""{"adult":true}""")))
+        assertEquals(1.25f, odd.speeds.films); assertEquals(hers.adult, odd.adult); assertEquals("hers", odd.aiPrompt); assertEquals(18, odd.bookSize)
+        // At first everything but the app's language, which a friend may not read.
+        val first = Pack(settings = set).shareFirst(); assertTrue(SetupLine.Language.id !in first); assertTrue(SetupLine.Colours.id in first)
+        // Taken into a profile, and back.
+        val real = DesktopPlatform(File("/tmp/none"), File("/tmp/none"), scope)
+        val store = Store(object : Platform by real { override suspend fun read(name: String): String? = null; override suspend fun write(name: String, text: String) {} }, scope)
+        store.start().join(); val was = store.prefs
+        store.takePack(came.copy(code = "Q6QDH4")); assertEquals(1.5f, store.prefs.speeds.films); assertEquals("Q6QDH4", store.setupBack?.code)
+        store.putSetupBack(); assertEquals(was.speeds.films, store.prefs.speeds.films); assertEquals(was.room, store.prefs.room); assertNull(store.setupBack)
+    }
+
+    /** By category: an extension of any list with its list, one by one, and the list gone with its last. */
+    @Test fun byCategory() {
+        val p = Pack(lists = listOf(PackItem("https://a.example/repo.json", "CS Asian", "CloudStream", listOf(PackName("Kisskh", "Kisskh"), PackName("ShortMax", "ShortMax"), PackName("DramaBox", "DramaBox"))), PackItem("https://b.example/repo.json", "Books", "CloudStream", listOf(PackName("Tokybook", "Tokybook")))),
+            addons = listOf(PackItem("https://v3-cinemeta.strem.io/manifest.json", "Cinemeta")))
+        fun k(l: String, x: String) = packExtensionKey("https://$l.example/repo.json", x)
+        val lines = p.lines(mapOf(k("a", "ShortMax") to setOf(Media.Shorts), k("a", "DramaBox") to setOf(Media.Shorts), k("a", "Kisskh") to setOf(Media.Films), k("b", "Tokybook") to setOf(Media.Audiobooks)))
+        assertEquals(listOf("Kisskh", "ShortMax", "DramaBox", "Tokybook"), lines.map { it.name }, "what is in no category isn't here"); assertEquals("CS Asian", lines[1].from)
+        val shorts = lines.filter { Media.Shorts in it.media }
+        val on = shorts.fold(emptySet<String>()) { c, l -> withLine(c, l, true, lines) }
+        assertEquals(listOf("ShortMax", "DramaBox"), p.chosen(on).lists.single().plugins.map { it.name })
+        assertEquals("1 list, 2 extensions", p.chosen(on).says)
+        val one = withLine(on, shorts[0], false, lines); assertTrue(packListKey("https://a.example/repo.json") in one)
+        assertEquals(emptySet(), withLine(one, shorts[1], false, lines), "the list goes with its last")
     }
 
     @Test fun madeAndRead() = runBlocking<Unit> {

@@ -1,5 +1,6 @@
 package com.streamlah
 
+import androidx.compose.ui.graphics.Color
 import kotlin.test.*
 
 class OwnThemeTest {
@@ -29,5 +30,26 @@ class OwnThemeTest {
         val p = Prefs(room = Room.Custom, theme = t, themes = listOf(t)).withAccent(Accent.Blue)
         assertEquals(Accent.Blue.argb and 0xFFFFFF, p.theme!!.accent); assertEquals(Accent.Blue.argb and 0xFFFFFF, p.themes.single().accent)
         assertEquals(t, Prefs(themes = listOf(t)).withAccent(Accent.Blue).themes.single())
+    }
+}
+
+class ContrastLineTest {
+    /** More contrast on glass (Glass, or a dark theme as glass): cards filled with the line stay dark enough for their white words. */
+    @Test fun glassLineStaysSeeThrough() {
+        for (p in listOf(Prefs(room = Room.Glass, contrast = true), Prefs(room = Room.Ink, glassy = true, contrast = true))) {
+            Ink.use(p)
+            assertTrue(Ink.line.alpha < .4f, "line ${Ink.line} with $p")
+            assertTrue(Ink.line.alpha > Color(0x38FFFFFF).alpha, "more contrast still shows")
+        }
+        Ink.use(Prefs()); assertEquals(1f, Ink.line.alpha)
+    }
+
+    /** A fainter line (the stream list's filter button, its rows still coming) is fainter than glass's own, never a fixed 50% white. */
+    @Test fun fainterLineOfItsOwn() {
+        for (p in listOf(Prefs(room = Room.Glass), Prefs(room = Room.Glass, contrast = true), Prefs(room = Room.Ink, glassy = true, contrast = true))) {
+            Ink.use(p)
+            assertTrue(Ink.lineAt(.6f).alpha < Ink.line.alpha && Ink.lineAt(.6f).alpha < .25f, "lineAt with $p")
+        }
+        Ink.use(Prefs()); assertEquals(.5f, Ink.lineAt(.5f).alpha, .01f)
     }
 }

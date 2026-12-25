@@ -11,6 +11,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -33,6 +35,8 @@ import kotlinx.serialization.json.*
  */
 const val TRAILER = "trailer/Trailer"
 val Title.trailer get() = source == TRAILER
+/** Before a kept trailer's data: a scene dubbed, not a trailer ([TrailerFound.clip]). */
+internal const val CLIP = "clip|"
 
 /** The title [t]'s trailer, as a title to play. */
 fun trailerTitle(t: Title): Title = Title(t.name, t.url, TRAILER, t.poster, t.posterHeaders, t.type, t.year)
@@ -116,14 +120,37 @@ class Trailers(private val platform: Platform) {
      * a teaser, no longer than five minutes. None where nothing is that sure.
      */
     suspend fun youTubeSearch(name: String, year: Int?, anime: Boolean): String? {
-        val words = listOfNotNull(name, year?.toString(), if (anime) "PV" else "trailer").joinToString(" ")
-        val o = post("https://www.youtube.com/youtubei/v1/search?prettyPrint=false", emptyMap(), buildJsonObject {
-            put("query", words); putJsonObject("context") { putJsonObject("client") { put("clientName", "WEB"); put("clientVersion", "2.20250101.00.00"); put("hl", "en") } }
-        }.toString()) ?: return null
         val plain = plainName(name)
         if (plain.isEmpty()) return null
+        val o = search(listOfNotNull(name, year?.toString(), if (anime) "PV" else "trailer").joinToString(" ")) ?: return null
         return videosIn(o).firstOrNull { (_, title, seconds) -> plainName(title).contains(plain) && trailerWords.containsMatchIn(title) && (seconds == null || seconds in 15..300) }?.first
     }
+
+    /**
+     * [name]'s trailer dubbed into [language] (issue 37), as YouTube finds it: the first of its answers whose name has the title's,
+     * says it is a trailer and says the language ([languagesOf]' words for it, as in English and as it writes itself: Hindi, हिंदी),
+     * no longer than five minutes. [clip]: a scene of it dubbed instead, to hear the dubbing, up to six minutes; never a whole film.
+     */
+    suspend fun youTubeDubbed(name: String, year: Int?, language: String, clip: Boolean): String? {
+        val plain = plainName(name)
+        // Not its short codes ("hi", "hin"), which are words of their own too.
+        val said = languagesOf[language].orEmpty().filter { it.length > 3 || it.any { c -> c.code > 127 } }.map { it.lowercase() }.toSet() + language.lowercase()
+        if (plain.isEmpty()) return null
+        val o = search(listOfNotNull(name, year?.toString().takeIf { !clip }, language, if (clip) "dubbed scene" else "trailer").joinToString(" ")) ?: return null
+        return videosIn(o).firstOrNull { (_, title, seconds) ->
+            plainName(title).contains(plain) && saysOneOf(title, said) && !wholeWords.containsMatchIn(title) &&
+                if (clip) seconds == null || seconds in 20..360 else trailerWords.containsMatchIn(title) && (seconds == null || seconds in 15..300)
+        }?.first
+    }
+    /** [title] has one of [words]: as a word of its own where it is written in Latin letters ("Hindi" in "Hindi Dubbed", not "Malay" in "Malayalam"); anywhere in it where not (中文 in 中文配音). */
+    private fun saysOneOf(title: String, words: Set<String>): Boolean {
+        val low = title.lowercase(); val own = low.split(Regex("[^\\p{L}\\p{M}]+")).toSet()
+        return words.any { w -> if (w.all { it.code < 128 }) w in own else w in low }
+    }
+    private val wholeWords = Regex("(?i)full movie|full film|full episode|complete movie|पूरी फिल्म|फुल मूवी")
+    private suspend fun search(words: String) = post("https://www.youtube.com/youtubei/v1/search?prettyPrint=false", emptyMap(), buildJsonObject {
+        put("query", words); putJsonObject("context") { putJsonObject("client") { put("clientName", "WEB"); put("clientVersion", "2.20250101.00.00"); put("hl", "en") } }
+    }.toString())
     private val trailerWords = Regex("(?i)trailer|teaser|\\bpv\\b|\\bcm\\b|preview|予告|预告|預告|예고|ตัวอย่าง|tráiler|bande[- ]annonce|fragman|трейлер")
     private fun plainName(x: String) = x.lowercase().replace("&", "and").filter { it.isLetterOrDigit() }
     /** Each video in a search's answer: its id, name and length in seconds. */
@@ -156,8 +183,20 @@ class Trailers(private val platform: Platform) {
     }
 }
 
-/** How a trailer was looked for: found to play ([data] and its [streams], [at] that time), or only a page to open ([page]), or neither. */
-class TrailerFound(val data: String?, val streams: Streams?, val page: String?, val at: Long = 0)
+/**
+ * How a trailer was looked for: found to play ([data] and its [streams], [at] that time), or only a page to open ([page]), or neither.
+ * [lang]: dubbed into this language ([languagesOf]' name), not the title's own; [clip]: a scene of it so, where it had no trailer.
+ */
+class TrailerFound(val data: String?, val streams: Streams?, val page: String?, val at: Long = 0, val lang: String? = null, val clip: Boolean = false)
+
+/** What [f] is called in the player: Trailer, Trailer in Hindi, Clip in Hindi. */
+fun trailerName(f: TrailerFound) = f.lang?.let { if (f.clip) tr("Clip in {1}", tr(it)) else tr("Trailer in {1}", tr(it)) } ?: tr("Trailer")
+
+/** Plays [f], [t]'s trailer, in the player from [startMs]: as its button does, and its picture's Fullscreen. */
+fun playTrailer(t: Title, d: Details?, f: TrailerFound, nav: Nav, startMs: Long = 0) {
+    val data = f.data ?: return
+    nav.push(Screen.Play(trailerTitle(t).copy(url = data), listOf(Episode(trailerName(f), null, null, data, null, null, null)), 0, startMs, d?.background))
+}
 
 /**
  * Plays the title's trailer here: IMDb's, else the one its source, TMDB, AniList or Cinemeta names on YouTube, else what
@@ -166,37 +205,63 @@ class TrailerFound(val data: String?, val streams: Streams?, val page: String?, 
  * [round]: its icon alone in a circle, as the buttons beside it on a phone's title page.
  */
 @Composable
-fun TrailerButton(t: Title, d: Details?, nav: Nav, modifier: Modifier = Modifier, round: Boolean = false) {
-    val store = LocalStore.current
-    val found by produceState<TrailerFound?>(null, t.key, d != null) { if (d != null) value = store.trailerSoon(t, d).await() }
-    val f = found ?: return
-    val data = f.data; val page = f.page
-    if (data == null && page == null) return
-    fun go() {
-        if (data != null) nav.push(Screen.Play(trailerTitle(t).copy(url = data), listOf(Episode(tr("Trailer"), null, null, data, null, null, null)), 0, 0, d?.background))
-        else if (page != null && (store.platform.isTv || !store.platform.openPage(page))) nav.link = tr("Trailer") to page
-    }
-    if (round) androidx.compose.foundation.layout.Box(modifier.pressable(24.dp) { go() }.size(48.dp).background(Ink.raised, RoundedCornerShape(24.dp)), Alignment.Center) { Icon(Icons.film, 20.dp, Ink.ivory) }
-    else Button(tr("Trailer"), Icons.film, modifier = modifier) { go() }
+fun TrailerButton(t: Title, d: Details?, nav: Nav, modifier: Modifier = Modifier) {
+    val (_, go) = rememberTrailer(t, d, nav)
+    if (go != null) Button(tr("Trailer"), Icons.film, modifier = modifier) { go() }
 }
 
-/** A title page's trailer in its picture: [showing] once its picture is there (the page's own fades), [muted] until its button is pressed. */
-@Stable class Hero(val quiet: Boolean = true) { var showing by mutableStateOf(false); var muted by mutableStateOf(quiet) }
+/** Whether [t]'s trailer is still looked for, and what plays it once one is found. */
+@Composable
+fun rememberTrailer(t: Title, d: Details?, nav: Nav): Pair<Boolean, (() -> Unit)?> {
+    val store = LocalStore.current
+    // In the person's sound language where one is found and wanted (issue 37): as its picture's switch was left.
+    val found by produceState<Pair<Boolean, TrailerFound?>>(true to null, t.key, d != null, store.prefs.trailer.dubbed) { if (d != null) value = false to store.trailerChosen(t, d) }
+    val f = found.second; val data = f?.data; val page = f?.page
+    if (f == null || data == null && page == null) return found.first to null
+    return false to {
+        if (data != null) playTrailer(t, d, f, nav)
+        else if (page != null && (store.platform.isTv || !store.platform.openPage(page))) nav.link = tr("Trailer") to page
+    }
+}
+
+/**
+ * A title page's trailer in its picture: [showing] once its picture is there (the page's own fades), [muted] until its button is pressed.
+ * [dubbed]: in the person's sound language rather than the title's own, where one is found ([dub]); [playing], the one that plays;
+ * [full], to play it in the player from where it is (its Fullscreen button), once it plays.
+ */
+@Stable class Hero(val quiet: Boolean = true, dubbed: Boolean = true) {
+    var showing by mutableStateOf(false); var muted by mutableStateOf(quiet)
+    var dubbed by mutableStateOf(dubbed)
+    var dub by mutableStateOf<TrailerFound?>(null); var playing by mutableStateOf<TrailerFound?>(null)
+    var full by mutableStateOf<((Nav) -> Unit)?>(null)
+}
 
 /**
  * [t]'s trailer, without sound unless set to start with it, where the setting has it so: found the seconds set after its page opens (not on mobile data, on a
  * device short of memory, or where there is no quiet player), and faded in once its picture shows. It plays each time the page opens, and goes when the page does.
+ * In the person's sound language where one is found and wanted (issue 37: [Store.dubbedTrailer]), else its own; the one in that language looked for still while
+ * its own plays, for [HeroKeys]' switch.
  */
 @Composable
 fun HeroTrailer(t: Title, d: Details?, hero: Hero, modifier: Modifier, most: Int = 720, seen: () -> Boolean = { true }) {
     val store = LocalStore.current
     val on = store.prefs.heroTrailers && d != null && !t.read && t.type != "Live" && t.source != DIRECT && t.source != LIVE && !store.platform.lowMemory
     var found by remember(t.key) { mutableStateOf<List<Stream>?>(null) }
-    LaunchedEffect(t.key, on) {
-        if (!on || found != null) return@LaunchedEffect
-        delay(store.prefs.trailerWait * 1000L)
+    var waited by remember(t.key) { mutableStateOf(false) }
+    LaunchedEffect(t.key, on, hero.dubbed) {
+        if (!on) return@LaunchedEffect
+        if (!waited) { delay(store.prefs.trailerWait * 1000L); waited = true }
         if (store.platform.metered) return@LaunchedEffect
-        found = try { store.trailerStreams(t, d)?.links?.takeIf { it.isNotEmpty() } } catch (e: CancellationException) { throw e } catch (_: Throwable) { null }
+        val dub = store.trailerLanguage()?.let { store.trailerSoon(t, d, it) }
+        suspend fun play(f: TrailerFound): Boolean {
+            val links = try { store.trailerStreams(f)?.links?.takeIf { it.isNotEmpty() } } catch (e: CancellationException) { throw e } catch (_: Throwable) { null } ?: return false
+            hero.playing = f; found = links; return true
+        }
+        val dubbed = try { dub?.await()?.takeIf { it.data != null } } catch (e: CancellationException) { throw e } catch (_: Throwable) { null }.takeIf { hero.dubbed }
+        if (dubbed != null) { if (play(dubbed)) { hero.dub = dubbed; return@LaunchedEffect } }
+        if (!play(store.trailerSoon(t, d).await())) return@LaunchedEffect
+        // Its own plays; the one in the person's language, where there is one, for the switch.
+        hero.dub = try { dub?.await()?.takeIf { it.data != null } } catch (e: CancellationException) { throw e } catch (_: Throwable) { null }
     }
     val links = found
     if (!on || links == null) return
@@ -209,6 +274,8 @@ fun HeroTrailer(t: Title, d: Details?, hero: Hero, modifier: Modifier, most: Int
     }
     LaunchedEffect(player, hero.muted) { player.mute(hero.muted) }
     LaunchedEffect(player) { snapshotFlow { player.showing && !player.ended && player.failure == null }.collect { hero.showing = it } }
+    // Fullscreen: the player goes on from where it is here, with its sound.
+    DisposableEffect(player) { hero.full = { nav -> hero.playing?.let { f -> val at = if (player.ended) 0L else player.positionMs; player.pause(); playTrailer(t, d, f, nav, at) } }; onDispose { hero.full = null } }
     DisposableEffect(player) { onDispose { hero.showing = false; hero.muted = hero.quiet; player.release() } }
     val seen by animateFloatAsState(if (hero.showing) 1f else 0f, tween(700))
     store.platform.Video(player, modifier.graphicsLayer { alpha = seen })
@@ -221,23 +288,61 @@ fun HeroTrailer(t: Title, d: Details?, hero: Hero, modifier: Modifier, most: Int
 @Composable
 fun HeroSound(hero: Hero, modifier: Modifier = Modifier, inRow: Boolean = false, gone: suspend () -> Unit = {}) {
     if (!hero.showing) return
+    HeroKey(if (hero.muted) Icons.mute else Icons.sound, if (hero.muted) tr("Unmute") else tr("Mute"), modifier, inRow, gone) { hero.muted = !hero.muted }
+}
+
+/** One of the round buttons of a page's trailer ([HeroSound], its Fullscreen), as [HeroSound] says. */
+@Composable
+private fun HeroKey(icon: androidx.compose.ui.graphics.vector.ImageVector, said: String, modifier: Modifier, inRow: Boolean, gone: suspend () -> Unit, press: () -> Unit) {
     var focused by remember { mutableStateOf(false) }
     // Past the page's own scope, which goes with it.
     DisposableEffect(Unit) { onDispose { if (focused) kotlinx.coroutines.MainScope().launch { gone() } } }
     val r = if (inRow) 24.dp else 20.dp
-    androidx.compose.foundation.layout.Box(modifier.onFocusChanged { focused = it.hasFocus }.pressable(r) { hero.muted = !hero.muted }.size(r * 2).background(if (inRow) Ink.raised else Ink.base.copy(alpha = .55f), RoundedCornerShape(r)), Alignment.Center) {
-        Icon(if (hero.muted) Icons.mute else Icons.sound, if (inRow) 20.dp else 18.dp, Ink.ivory)
+    androidx.compose.foundation.layout.Box(modifier.onFocusChanged { focused = it.hasFocus }.semantics { contentDescription = said }.pressable(r) { press() }.size(r * 2).background(if (inRow) Ink.raised else Ink.base.copy(alpha = .55f), RoundedCornerShape(r)), Alignment.Center) {
+        Icon(icon, if (inRow) 20.dp else 18.dp, Ink.ivory)
     }
+}
+
+/** Fullscreen for a page's trailer, while it shows: the player, from where it is (issue 37). As [HeroSound]. */
+@Composable
+fun HeroFull(hero: Hero, nav: Nav, modifier: Modifier = Modifier, inRow: Boolean = false, gone: suspend () -> Unit = {}) {
+    val full = hero.full
+    if (!hero.showing || full == null) return
+    HeroKey(Icons.full, tr("Full screen"), modifier, inRow, gone) { full(nav) }
+}
+
+/**
+ * In the person's sound language or the title's own, for a page's trailer (issue 37): a switch of the two, there where one in that
+ * language was found. The choice is kept for every title ([TrailerLook.dubbed]).
+ */
+@Composable
+fun HeroLanguage(hero: Hero, modifier: Modifier = Modifier, inRow: Boolean = false) {
+    val store = LocalStore.current
+    val dub = hero.dub
+    val lang = dub?.lang
+    if (!hero.showing || lang == null) return
+    SlidingChoice(listOf(if (dub.clip) tr("{1} clip", tr(lang)) else tr(lang), tr("Original")), if (hero.dubbed) 0 else 1, modifier, if (inRow) 48.dp else 36.dp, if (inRow) Ink.raised else Ink.base.copy(alpha = .55f)) { i ->
+        val dubbed = i == 0
+        if (hero.dubbed != dubbed) { hero.dubbed = dubbed; store.setPrefs { it.copy(trailer = it.trailer.copy(dubbed = dubbed)) } }
+    }
+}
+
+/** A trailer's keys together: its language's switch, Fullscreen and its sound; as [HeroSound] says of [inRow] and [gone]. In a row of their own, or the row they are put in. */
+@Composable
+fun HeroKeys(hero: Hero, nav: Nav, modifier: Modifier = Modifier, inRow: Boolean = false, gone: suspend () -> Unit = {}) {
+    if (inRow) { HeroLanguage(hero, inRow = true); HeroFull(hero, nav, inRow = true, gone = gone); HeroSound(hero, inRow = true, gone = gone) }
+    else Row(modifier, Arrangement.spacedBy(8.dp), Alignment.CenterVertically) { HeroLanguage(hero); HeroFull(hero, nav); HeroSound(hero) }
 }
 
 /**
  * The picture at the top of a title's page on a phone: [art] from edge to edge, gone by where the words are; its trailer, as
- * wide as the screen beneath the status bar, fades in over it where one plays, its sound button at its corner.
+ * wide as the screen beneath the status bar, fades in over it where one plays: its language's switch at its foot, Fullscreen and
+ * its sound at its corner.
  */
 @Composable
-fun PhoneHero(t: Title, d: Details?, w: Dp, h: Dp, art: String?, edge: Dp) {
+fun PhoneHero(t: Title, d: Details?, w: Dp, h: Dp, art: String?, edge: Dp, nav: Nav) {
     val store = LocalStore.current
-    val hero = remember(t.key) { Hero(!store.prefs.trailerSound) }
+    val hero = remember(t.key) { Hero(!store.prefs.trailerSound, store.prefs.trailer.dubbed) }
     val fade by animateFloatAsState(if (hero.showing) 0f else 1f, tween(700))
     val top = barHeight(); val tall = w * 9f / 16f
     Box(Modifier.graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }.drawWithContent { drawContent(); drawRect(Brush.verticalGradient(.45f to Color.Black, 1f to Color.Transparent), blendMode = BlendMode.DstIn) }) {
@@ -246,7 +351,8 @@ fun PhoneHero(t: Title, d: Details?, w: Dp, h: Dp, art: String?, edge: Dp) {
             HeroTrailer(t, d, hero, Modifier.fillMaxSize())
         }
     }
-    HeroSound(hero, Modifier.padding(start = w - edge - 40.dp, top = top + tall - 52.dp))
+    HeroLanguage(hero, Modifier.padding(start = edge, top = top + tall - 50.dp))
+    Row(Modifier.width(w).padding(end = edge, top = top + tall - 52.dp), Arrangement.spacedBy(8.dp, Alignment.End)) { HeroFull(hero, nav); HeroSound(hero) }
 }
 
 /**

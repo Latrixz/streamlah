@@ -78,4 +78,6 @@ fun SpaceData.mergedWith(base: SpaceData, theirs: SpaceData) = SpaceData(
     box = box ?: theirs.box,
     sites = mergedList(base.sites, sites, theirs.sites, { it.id }),
     marks = mergedList(base.marks, marks, theirs.marks, { it.url }),
+    // Who is asked and where go together: an address is of the one it was written for.
+    own = merged(base.own.dns to base.own.dnsUrl, own.dns to own.dnsUrl, theirs.own.dns to theirs.own.dnsUrl).let { (dns, url) -> SpaceOwn(merged(base.own.speed, own.speed, theirs.own.speed), dns, url) },
 )

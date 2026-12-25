@@ -62,6 +62,10 @@ internal class AirPlayer(override val target: CastTarget) : CastPlayer {
     private var startAt: Long? = null
     private val scope = MainScope()
     private var picker: AVRoutePickerView? = null
+    /** The system's list of TVs is open: what can't play isn't said meanwhile ([spent]), the person still choosing. */
+    private var picking = false
+    /** None in line played while the list was open: said once it closes on a TV, quietly back here where it closed on none. */
+    private var spent = false
     private var chosen = false
     private var away = 0
     override var about: CastAbout? = null
@@ -100,9 +104,10 @@ internal class AirPlayer(override val target: CastTarget) : CastPlayer {
             // Chosen or not: the system's route says soon whether a TV was picked (the player itself goes to the TV only once the
             // source has loaded, which can take long). A moment for it to change; none chosen, it was only closed: what played here plays on, quietly.
             // The TV kept after all, where the person had asked to let it go: casting goes on as before.
+            picking = false
             if (leaving) { scope.launch { delay(500); lost = true }; return }
             scope.launch {
-                repeat(6) { if (chosen || av.externalPlaybackActive || route() != null) return@launch; delay(250) }
+                repeat(6) { if (chosen || av.externalPlaybackActive || route() != null) { if (spent) failure = Failure.Other; return@launch }; delay(250) }
                 if (!chosen && !av.externalPlaybackActive && route() == null) dismissed = true
             }
         }
@@ -168,7 +173,15 @@ internal class AirPlayer(override val target: CastTarget) : CastPlayer {
         val window = UIApplication.sharedApplication.keyWindow ?: (UIApplication.sharedApplication.windows.firstOrNull() as? UIWindow) ?: return
         val p = AVRoutePickerView(CGRectMake(0.0, 0.0, 1.0, 1.0)).apply { prioritizesVideoDevices = true; delegate = told; alpha = 0.01 }
         window.addSubview(p); picker = p
-        p.subviews.firstNotNullOfOrNull { it as? UIButton }?.sendActionsForControlEvents(UIControlEventTouchUpInside)
+        // Its button is made as it is laid out, which may not be at once (Roni: "sometimes it just doesn't pop up"): laid out now, else looked for again a moment later.
+        fun button() = p.also { it.layoutIfNeeded() }.subviews.firstNotNullOfOrNull { it as? UIButton }
+        scope.launch {
+            repeat(10) {
+                if (picker !== p) return@launch
+                button()?.let { picking = true; it.sendActionsForControlEvents(UIControlEventTouchUpInside); return@launch }
+                delay(100)
+            }
+        }
     }
 
     /** The sound heard here, sent alone where the stream's are inside its pieces ([AirRelay]); [about]'s at first, then as chosen ([hear]). */
@@ -204,7 +217,7 @@ internal class AirPlayer(override val target: CastTarget) : CastPlayer {
         sound = about?.sound; this.subtitles = subtitles
         val said = languageNamed(about?.language)
         shownSub = about?.language?.let { w -> subtitles.indexOfFirst { it.lang.equals(w, true) }.takeIf { it >= 0 } ?: said?.let { n -> subtitles.indexOfFirst { languageNamed(it.lang) == n }.takeIf { it >= 0 } } }
-        failure = null; ended = false; wants = true
+        failure = null; spent = false; ended = false; wants = true
         // Apple's player has no ClearKey, nor Matroska: those can't go to the TV; one of the episode's others that can goes in its place.
         line = airplayOrder(stream, others); at = 0; given = stream.url
         if (line.isEmpty()) { av.replaceCurrentItemWithPlayerItem(null); failure = Failure.Other; return }
@@ -215,7 +228,12 @@ internal class AirPlayer(override val target: CastTarget) : CastPlayer {
     /** The next stream in line, where this one was; none left, the TV can't play it ([failure]) and it comes back here. */
     private fun next() {
         if (failure != null) return
-        if (++at < line.size) { play(line[at], positionMs); captions() } else { av.replaceCurrentItemWithPlayerItem(null); failure = Failure.Other }
+        if (++at < line.size) { play(line[at], positionMs); captions() }
+        else {
+            av.replaceCurrentItemWithPlayerItem(null)
+            // Not while the list is open (Roni: "by the time I connect it's reset"): the phone would go back to playing behind it, the TV not yet chosen.
+            if (picking && !chosen) spent = true else failure = Failure.Other
+        }
     }
 
     private fun play(stream: Stream, startMs: Long) {

@@ -111,8 +111,8 @@ fun FriendPage(nav: Nav, key: String) {
                 }
                 LazyRow(Modifier.padding(top = 14.dp), contentPadding = PaddingValues(horizontal = 18.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     items(l.size) { i -> val x = l[i]
-                        Column(Modifier.width(104.dp).pressable(12.dp) { openSent(store, nav, SentTitle(x.name, poster = x.poster, type = x.type)) }, Arrangement.spacedBy(6.dp)) {
-                            Poster(Title(x.name, "", "", x.poster, type = x.type), 104.dp, 150.dp)
+                        val lift = rememberCardLift(); Column(Modifier.width(104.dp).pressable(12.dp, picture = lift) { openSent(store, nav, SentTitle(x.name, poster = x.poster, type = x.type)) }, Arrangement.spacedBy(6.dp)) {
+                            Poster(Title(x.name, "", "", x.poster, type = x.type), 104.dp, 150.dp, Modifier.lifted(lift, 10.dp))
                             if (x.poster != null) Txt(x.name, type.small.copy(color = Ink.ivory), maxLines = 2)
                         }
                     }
@@ -127,8 +127,8 @@ fun FriendPage(nav: Nav, key: String) {
                 else LazyRow(Modifier.padding(top = 14.dp), contentPadding = PaddingValues(horizontal = 18.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     items(l.size) { i -> val x = l[i]
                         // Theirs, from their sources: opened here as a search for it.
-                        Column(Modifier.width(104.dp).pressable(12.dp) { nav.query.edit { replace(0, length, x.name) }; nav.searchHere = false; nav.searchExplore = false; nav.stack.clear(); nav.tab = Tab.Search }, Arrangement.spacedBy(6.dp)) {
-                            Poster(Title(x.name, "", "", x.poster, type = x.type), 104.dp, 150.dp)
+                        val lift = rememberCardLift(); Column(Modifier.width(104.dp).pressable(12.dp, picture = lift) { nav.query.edit { replace(0, length, x.name) }; nav.searchHere = false; nav.searchExplore = false; nav.stack.clear(); nav.tab = Tab.Search }, Arrangement.spacedBy(6.dp)) {
+                            Poster(Title(x.name, "", "", x.poster, type = x.type), 104.dp, 150.dp, Modifier.lifted(lift, 10.dp))
                             // Without a picture the poster says its name itself.
                             if (x.poster != null) Txt(x.name, type.small.copy(color = Ink.ivory), maxLines = 2)
                         }

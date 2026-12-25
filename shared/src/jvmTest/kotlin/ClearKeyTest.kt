@@ -28,6 +28,21 @@ class ClearKeyTest {
         assertEquals(emptyMap(), clearKeys("NjCpf_rKTTwFg1RL6lnOqw", "3hIHNl8OAzhU5jIChMRkNg", "edef8ba9-79d6-4ace-a3c8-27dcd51d21ed"))
     }
 
+    /**
+     * CNCVerse's JioTV Plus (Cyansnowy on Discord: "No streams found" on Windows, CloudStream plays it) gives a channel's keys in one,
+     * the JSON between them written into its key as CloudStream's player puts the key in its JSON: every one is read, and mpv given them by KID.
+     */
+    @Test fun severalKeysInOne() {
+        val key = "qqqqqqqqqqqqqqqqqqqqqg\",\"kid\":\"EREREREREREREREREREREQ\"},{\"kty\":\"oct\",\"k\":\"u7u7u7u7u7u7u7u7u7u7uw\",\"kid\":\"IiIiIiIiIiIiIiIiIiIiIg\"},{\"kty\":\"oct\",\"k\":\"zMzMzMzMzMzMzMzMzMzMzA"
+        val keys = clearKeys("MzMzMzMzMzMzMzMzMzMzMw", key, "e2719d58-a985-b3c9-781a-b030af78d30e")
+        assertEquals(mapOf("1".repeat(32) to "a".repeat(32), "2".repeat(32) to "b".repeat(32), "3".repeat(32) to "c".repeat(32)), keys)
+        val s = Stream("Star Sports 1 Hindi HD", "https://cdn/index.mpd", 0, "DASH", emptyMap(), true, keys = keys)
+        val byKid = "${"1".repeat(32)}=${"a".repeat(32)}:${"2".repeat(32)}=${"b".repeat(32)}:${"3".repeat(32)}=${"c".repeat(32)}"
+        assertEquals("$LAVF_OPTIONS,cenc_decryption_key=${"a".repeat(32)},decryption_key=${"a".repeat(32)},cenc_decryption_keys=[$byKid],decryption_keys=[$byKid]", lavfOptions(s))
+        // Broken JSON in it: none read, so the link is left out as before rather than played with a wrong key.
+        assertEquals(emptyMap(), clearKeys("MzMzMzMzMzMzMzMzMzMzMw", "qqqqqqqqqqqqqqqqqqqqqg\",\"kid", null))
+    }
+
     @Test fun keptWithItsKey() = runBlocking {
         withContext(pool) {
             val real = DesktopPlatform(dir, dir, scope)

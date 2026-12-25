@@ -15,7 +15,11 @@ import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.*
 import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
 import java.io.File
+import kotlin.time.Duration.Companion.minutes
 import kotlin.test.*
+
+/** For the walks through every page: a computer busy with other builds needs more than the minute a test has by itself. */
+private val LONG = 8.minutes
 
 /**
  * Settings with a remote and a keyboard alone: down the list at the side, into each page (right), down every line of it to its
@@ -42,7 +46,18 @@ class SettingsKeysTest {
         /** A second built-in player, as Android has (mpv): not downloaded. */
         var second: SecondPlayer? = null
         override val secondPlayer get() = second
+        /** An engine that runs a model here, and this much memory: Translate on this device is offered. */
+        var engine: DeviceAi? = null
+        override val deviceAi get() = engine
+        var memory = 0L
+        override val memoryBytes get() = memory
+        override fun freeBytes(path: String) = 50_000_000_000L
+        /** Running uncompiled, as a TV whose app was installed by hand; how many times it was installed again to be compiled. */
+        var slow = false; var compiled = 0
+        override suspend fun uncompiled() = slow
+        override fun compileHere() { compiled++ }
     }
+    private object Engine : DeviceAi { override suspend fun chat(path: String, ask: String) = error("not asked") }
     private object Mpv : SecondPlayer {
         override val firstName = "ExoPlayer"; override val name = "mpv"; override val here = false; override val downloading: Float? = null; override val megabytes = 12
         override fun download(done: (String?) -> Unit) {}; override fun remove() {}; override fun plays(p: Player) = false; override fun swap(p: Player) = false
@@ -57,9 +72,9 @@ class SettingsKeysTest {
     private class Setup(val store: Store, val nav: Nav, val real: DesktopPlatform)
 
     /** [full]: a TV with Graphics at Full, the list and its page side by side; at what suits it (Calm), one page at a time. */
-    private fun ComposeUiTest.open(tv: Boolean, window: Boolean, w: Dp, h: Dp, lang: String = "en", full: Boolean = true, /** A TV that hasn't been asked which look it is to have (LookChoice.kt). */ unasked: Boolean = false, /** With a second built-in player (Android's mpv). */ two: Boolean = false, /** That second player, where it isn't [Mpv]. */ second: SecondPlayer? = null, content: @Composable (Nav) -> Unit): Setup {
+    private fun ComposeUiTest.open(tv: Boolean, window: Boolean, w: Dp, h: Dp, lang: String = "en", full: Boolean = true, /** A TV that hasn't been asked which look it is to have (LookChoice.kt). */ unasked: Boolean = false, /** With a second built-in player (Android's mpv). */ two: Boolean = false, /** That second player, where it isn't [Mpv]. */ second: SecondPlayer? = null, /** A model can run here (Translate on this device), with this much memory. */ models: Long = 0L, content: @Composable (Nav) -> Unit): Setup {
         val real = DesktopPlatform(File("/tmp/none"), File("/tmp/none"), scope)
-        val store = Store(P(real, tv, window, !tv && !window).also { if (two) it.second = second ?: Mpv }, scope); val nav = Nav()
+        val store = Store(P(real, tv, window, !tv && !window).also { if (two) it.second = second ?: Mpv; if (models > 0) { it.engine = Engine; it.memory = models } }, scope); val nav = Nav()
         runBlocking { store.start().join(); Lang.use(lang) }
         if (full) store.setPrefs { it.copy(graphics = Graphics.Full) }
         if (!unasked) store.setPrefs { it.copy(lookAsked = true) }
@@ -88,8 +103,8 @@ class SettingsKeysTest {
     /** The pages the list at the side shows beside it. */
     private val pages = setOf(Part.Sync, Part.Servers, Part.Player, Part.Manga, Part.Novels, Part.Live, Part.Downloads, Part.Services, Part.Trackers, Part.Watching, Part.Appearance, Part.Network, Part.Backup, Part.Advanced, Part.Licences, Part.Share)
 
-    @Test fun televisionWalksEverything() = runComposeUiTest { walk(tv = true) }
-    @Test fun keyboardWalksEverything() = runComposeUiTest { walk(tv = false) }
+    @Test fun televisionWalksEverything() = runComposeUiTest(testTimeout = LONG) { walk(tv = true) }
+    @Test fun keyboardWalksEverything() = runComposeUiTest(testTimeout = LONG) { walk(tv = false) }
 
     private fun ComposeUiTest.walk(tv: Boolean) {
         val s = if (tv) open(tv = true, window = false, 960.dp, 540.dp) { SettingsScreen(it) } else open(tv = false, window = true, 1280.dp, 800.dp) { SettingsScreen(it) }
@@ -160,6 +175,53 @@ class SettingsKeysTest {
         waitUntil(timeoutMillis = 5000) { s.store.entered }
         assertTrue(onAllNodesWithText(tr("How should Streamlah look on this TV?")).fetchSemanticsNodes().isEmpty(), "Still asking after Back")
     }
+    /**
+     * A TV's update (a Telegram report, 1.4.1 coming down over Home's top that a remote couldn't reach): a bar of its own above the
+     * page, the page beneath it. The remote leaves it Down into the page and comes back to it Up, offered and while it comes down.
+     */
+    @Test fun updateBarWithARemote() = runComposeUiTest {
+        val s = open(tv = true, window = false, 960.dp, 540.dp, full = false) { App(LocalStore.current) }
+        waitUntil(timeoutMillis = 8000) { NavHolder.nav != null && s.store.entered }
+        val r = Release("9.9.0", "", "https://x", "https://x/a.apk", 65_000_000)
+        val name = tr("Streamlah {1}", r.version)
+        fun onBar() = focused()?.let { f -> onAllNodes(hasText(name)).fetchSemanticsNodes().any { f.boundsInRoot.top <= it.boundsInRoot.center.y && f.boundsInRoot.bottom >= it.boundsInRoot.center.y } } == true
+        fun upToIt(what: String) {
+            repeat(4) { press(Key.DirectionDown) }
+            assertFalse(onBar(), "Down didn't leave the bar ($what)")
+            repeat(12) { if (!onBar()) press(Key.DirectionUp) }
+            assertTrue(onBar(), "Up never came to the bar ($what)")
+        }
+        runOnIdle { s.store.selfUpdate.offered = r }; settle()
+        waitUntil(timeoutMillis = 5000) { onAllNodes(isFocused() and hasText(tr("Update"))).fetchSemanticsNodes().isNotEmpty() }
+        // Not over the page: what lies at the top of the page starts under the bar.
+        val bar = onAllNodes(hasText(name)).fetchSemanticsNodes().first().boundsInRoot
+        shot("update-bar-tv")
+        upToIt("offered")
+        runOnIdle { s.store.selfUpdate.apply { offered = null; coming = r; step = UpdateStep.Down; got = 30_000_000; whole = 65_000_000 } }; settle()
+        upToIt("coming down")
+        press(Key.Enter); settle()
+        assertTrue(s.store.selfUpdate.open, "OK on the bar didn't open the panel")
+        assertTrue(bar.bottom > 0f)
+    }
+    /** A TV running uncompiled: Make Streamlah faster in the bar above the page, the remote on it; OK installs it again to be compiled, ✕ puts it off. */
+    @Test fun fasterBarWithARemote() = runComposeUiTest {
+        val s = open(tv = true, window = false, 960.dp, 540.dp, full = false) { App(LocalStore.current) }
+        waitUntil(timeoutMillis = 8000) { NavHolder.nav != null && s.store.entered }
+        val p = s.store.platform as P
+        kotlinx.coroutines.runBlocking { s.store.lookIfSlow() }; settle()
+        assertTrue(onAllNodesWithText(tr("Make Streamlah faster on this TV")).fetchSemanticsNodes().isEmpty(), "Offered where the app is compiled")
+        p.slow = true; kotlinx.coroutines.runBlocking { s.store.lookIfSlow() }; settle()
+        waitUntil(timeoutMillis = 5000) { onAllNodes(isFocused() and hasText(tr("Make it faster"))).fetchSemanticsNodes().isNotEmpty() }
+        shot("faster-bar-tv")
+        // Not while an update is offered: that brings its profile.
+        runOnIdle { s.store.selfUpdate.offered = Release("9.9.0", "", "https://x", "https://x/a.apk", 65_000_000) }; settle()
+        assertTrue(onAllNodesWithText(tr("Make it faster")).fetchSemanticsNodes().isEmpty(), "Offered beside an update")
+        runOnIdle { s.store.selfUpdate.offered = null }; settle()
+        waitUntil(timeoutMillis = 5000) { onAllNodes(isFocused() and hasText(tr("Make it faster"))).fetchSemanticsNodes().isNotEmpty() }
+        press(Key.Enter); settle()
+        assertEquals(1, p.compiled, "OK didn't install it again")
+        assertTrue(onAllNodesWithText(tr("Make it faster")).fetchSemanticsNodes().isEmpty(), "Still there once taken")
+    }
     /** Not asked: a TV whose Graphics was chosen in Settings, a phone, a computer. */
     @Test fun lookChoiceOnlyOnAnUnchosenTv() {
         for ((tv, window, chosen) in listOf(Triple(true, false, true), Triple(false, false, false), Triple(false, true, false))) runComposeUiTest {
@@ -174,7 +236,7 @@ class SettingsKeysTest {
      * A TV at what suits it (Calm): Settings one page at a time. Each page from its line: OK opens it full size, its first line
      * takes the focus, Down goes to its end never losing it, and Back comes to the list on that line.
      */
-    @Test fun calmTelevisionOnePageAtATime() = runComposeUiTest {
+    @Test fun calmTelevisionOnePageAtATime() = runComposeUiTest(testTimeout = LONG) {
         val s = open(tv = true, window = false, 960.dp, 540.dp, full = false) { App(LocalStore.current) }
         waitUntil(timeoutMillis = 8000) { NavHolder.nav != null && s.store.entered }
         val nav = NavHolder.nav!!
@@ -263,7 +325,7 @@ class SettingsKeysTest {
     }
 
     /** Each page on a TV, alone: its first line takes the focus, and down goes through every line of it to its end. */
-    @Test fun televisionPages() = runComposeUiTest {
+    @Test fun televisionPages() = runComposeUiTest(testTimeout = LONG) {
         val shown = mutableStateOf(Part.Sync)
         open(tv = true, window = false, 960.dp, 540.dp) { nav -> key(shown.value) { SettingPage(shown.value, nav) } }
         for (part in pages) {
@@ -362,7 +424,7 @@ class SettingsKeysTest {
         val (w, h) = if (tv) 960.dp to 540.dp else 1280.dp to 800.dp
         val s = open(tv = tv, window = !tv, w, h) { SettingsScreen(it) }
         waitUntil(timeoutMillis = 5000) { focused() != null }
-        for (name in listOf(tr("Poster size"), tr("Font"), tr("High contrast"))) {
+        for (name in listOf(tr("Poster size"), tr("Search on Home"), tr("Font"), tr("High contrast"))) {
             runOnIdle { s.nav.settingsFind.setTextAndPlaceCursorAtEnd(name) }; settle()
             onAllNodes(hasText(name) and hasClickAction() and !hasSetTextAction())[0].performClick()
             waitUntil(timeoutMillis = 5000) { s.nav.lit == name }; settle()
@@ -373,6 +435,74 @@ class SettingsKeysTest {
             // A heading (Font) can't take the focus; a line can.
             if (tv && name != tr("Font")) assertTrue(focused()?.let { f -> f.boundsInRoot.contains(line.boundsInRoot.center) } == true, "$name hasn't the focus")
             shot("settings-found-${if (tv) "tv" else "window"}-$name")
+        }
+    } }
+
+    /** Lines search missed (a user: "glass" found nothing, with Glass effect on the page): each is found and opens its page at it.
+     *  A few at a time, so none comes near a test's minute. That none is missing from the list is SettingsFoundTest's. */
+    private fun opensAt(part: Part, vararg words: String, only: Boolean? = null) { for (tv in listOf(true, false)) if (only == null || only == tv) runComposeUiTest {
+        val (w, h) = if (tv) 960.dp to 540.dp else 1280.dp to 800.dp
+        val s = open(tv = tv, window = !tv, w, h) { SettingsScreen(it) }
+        waitUntil(timeoutMillis = 5000) { focused() != null }
+        for (name in words.map { tr(it) }) {
+            runOnIdle { s.nav.settingsFind.setTextAndPlaceCursorAtEnd(name) }; settle()
+            // The result of this page: another page may have a line of the same name.
+            val hit = onAllNodes(hasText(name) and hasText(part.label) and hasClickAction() and !hasSetTextAction())
+            assertTrue(hit.fetchSemanticsNodes().isNotEmpty(), "$name not found")
+            hit[0].performClick()
+            waitUntil("$name wasn't reached", timeoutMillis = 15000) { s.nav.lit == name || s.nav.found == null }; settle()
+            assertEquals(name, s.nav.lit, "$name isn't on ${part.word}"); assertEquals(part, s.nav.pane, "$name opened another page")
+            val line = onAllNodes(hasText(name)).fetchSemanticsNodes().last()
+            assertTrue(line.boundsInRoot.top >= 0f && line.boundsInRoot.bottom <= with(density) { h.toPx() }, "$name isn't in sight: ${line.boundsInRoot}")
+            runOnIdle { s.nav.lit = null }
+        }
+    } }
+    @Test fun missedLook() = opensAt(Part.Appearance, "Your themes", "Glass effect", "Sharper posters")
+    @Test fun missedStreams() = opensAt(Part.Player, "Languages", "Like my sound language", "Choose the stream myself", "Play first: streams that say", "Play last: streams that say")
+    @Test fun missedSound() = opensAt(Part.Player, "Volume", "Timing", "Time them by speech", "Intro and openings", "Credits and endings")
+    @Test fun missedSubtitles() = opensAt(Part.Player, "How they look", "Height", "Opacity", "Edge", "Font file")
+    @Test fun missedNovels() = opensAt(Part.Novels, "Text", "Speed of scrolling by itself")
+    @Test fun atmosphereFound() = opensAt(Part.Novels, "Atmosphere", "Sounds behind the book", "Scenes", "Sounds", "Moving background")
+    @Test fun missedManga() = opensAt(Part.Manga, "Pages", "Look", "Brightness")
+    @Test fun missedPages() { opensAt(Part.Backup, "Back up", "Restore"); opensAt(Part.Services, "Find online", "Google Translate"); opensAt(Part.Browser, "Navigation bar") }
+    @Test fun missedTabs() = opensAt(Part.Tabs, "A Home for each kind", "One Home for everything", "Explore")
+    @Test fun missedOnTv() = opensAt(Part.Appearance, "Names of round buttons", only = true)
+
+    /** Lines of Settings' own list are found and are the lines themselves; what isn't there now isn't offered. */
+    @Test fun ownListFound() { for (tv in listOf(true, false)) runComposeUiTest {
+        val s = open(tv = tv, window = !tv, if (tv) 960.dp else 1280.dp, if (tv) 540.dp else 800.dp) { SettingsScreen(it) }
+        waitUntil(timeoutMillis = 5000) { focused() != null }
+        fun ask(name: String) { runOnIdle { s.nav.settingsFind.setTextAndPlaceCursorAtEnd(name) }; settle() }
+        fun there(name: String) = onAllNodes(hasText(name) and hasClickAction() and !hasSetTextAction()).fetchSemanticsNodes().isNotEmpty()
+        for (name in frontSettings.keys - "Ask who's watching at the start" - "Update extensions by themselves") { ask(tr(name)); assertTrue(there(tr(name)), "$name not found") }
+        // One profile, no lists: their lines aren't in Settings.
+        for (name in listOf("Ask who's watching at the start", "Update extensions by themselves", if (tv) "Darkness" else "Names of round buttons")) { ask(tr(name)); assertFalse(there(tr(name)), "$name is offered") }
+        runOnIdle { s.store.setPrefs { it.copy(room = Room.Glass) } }; ask(tr("Glass effect")); assertFalse(there(tr("Glass effect")), "Glass effect with the Glass theme")
+        ask(tr("Watch party")); onAllNodes(hasText(tr("Watch party")) and hasClickAction() and !hasSetTextAction())[0].performClick(); settle()
+        assertEquals(PartyView.Room, s.nav.party)
+    } }
+
+    /**
+     * A setting on Appearance's last tab found again, after its page was left on that tab: it opens at it again, not at Theme's top
+     * (a phone: Hide the status bar, found twice). The line drawn on the tab kept from before was taken as reached, and gone at once.
+     */
+    @Test fun foundAgainOnLastTab() { for (full in listOf(true, false)) runComposeUiTest {
+        val s = open(tv = false, window = false, 400.dp, 860.dp, full = full) { App(LocalStore.current) }
+        waitUntil(timeoutMillis = 8000) { NavHolder.nav != null && s.store.entered }
+        val nav = NavHolder.nav!!
+        runOnIdle { nav.tab = Tab.Settings }; settle()
+        val name = tr("Hide the status bar")
+        for (time in 1..2) {
+            runOnIdle { nav.settingsFind.setTextAndPlaceCursorAtEnd(name) }; settle()
+            onAllNodes(hasText(name) and hasClickAction() and !hasSetTextAction())[0].performClick()
+            waitUntil(timeoutMillis = 5000) { nav.lit == name || nav.found == null }; settle()
+            assertEquals(Part.Appearance, (nav.stack.lastOrNull() as? Screen.Setting)?.page, "$name didn't open Appearance ($time)")
+            val line = onAllNodes(hasText(name)).fetchSemanticsNodes().lastOrNull() ?: fail("$name isn't drawn ($time)")
+            assertTrue(line.boundsInRoot.top >= 0f && line.boundsInRoot.bottom <= with(density) { 860.dp.toPx() }, "$name isn't in sight ($time): ${line.boundsInRoot}")
+            // This device's tab shown: its other line is drawn (the Settings list under it has only the one found).
+            assertTrue(onAllNodes(hasText(tr("Graphics"))).fetchSemanticsNodes().isNotEmpty(), "Appearance isn't on This device ($full, $time)")
+            shot("settings-found-again-$full-$time")
+            s.real.back(); settle()
         }
     } }
 
@@ -471,11 +601,11 @@ class SettingsKeysTest {
         val (w, h) = if (tv) 960.dp to 540.dp else 1280.dp to 800.dp
         val s = open(tv = tv, window = !tv, w, h) { SettingsScreen(it) }
         waitUntil(timeoutMillis = 5000) { focused() != null }
-        for (name in listOf(tr("Share extensions"), tr("Open a shared set"))) {
+        for (name in listOf(tr("Share extensions"), tr("Home and tabs"), tr("App language"), tr("Open a shared set"))) {
             runOnIdle { s.nav.settingsFind.setTextAndPlaceCursorAtEnd(name) }; settle()
             onAllNodes(hasText(name) and hasClickAction() and !hasSetTextAction())[0].performClick()
             settle(); if (name != tr("Share extensions")) waitUntil(timeoutMillis = 5000) { s.nav.lit == name }; settle()
-            assertEquals(Part.Share, s.nav.pane, "$name didn't open Share extensions")
+            assertEquals(Part.Share, s.nav.pane, "$name didn't open Share setup")
             val line = onAllNodes(hasText(name)).fetchSemanticsNodes().last()
             assertTrue(line.boundsInRoot.top >= 0f && line.boundsInRoot.bottom <= with(density) { h.toPx() }, "$name isn't in sight: ${line.boundsInRoot}")
             shot("settings-found-${if (tv) "tv" else "window"}-$name")
@@ -558,6 +688,84 @@ class SettingsKeysTest {
         assertTrue(line.boundsInRoot.top >= 0f && line.boundsInRoot.bottom <= with(density) { h.toPx() }, "$name isn't in sight: ${line.boundsInRoot}")
         if (tv) assertTrue(focused()?.let { f -> f.boundsInRoot.contains(line.boundsInRoot.center) } == true, "$name hasn't the focus")
         shot("settings-found-${if (tv) "tv" else "window"}-for-you")
+    } }
+
+    /** Explore's catalogs, on Tabs: found by their heading, a catalog and the person's own lists in them, each opened at. */
+    @Test fun speedsFound() { for (tv in listOf(true, false)) runComposeUiTest {
+        val (w, h) = if (tv) 960.dp to 540.dp else 1280.dp to 800.dp
+        val s = open(tv = tv, window = !tv, w, h) { SettingsScreen(it) }
+        waitUntil(timeoutMillis = 5000) { focused() != null }
+        kotlinx.coroutines.runBlocking { assertTrue(s.store.openSpace("hunter22", again = true)) }; settle()
+        for ((part, name) in listOf(Part.Player to tr("Speed videos start at"), Part.Space to tr("Only in this space"), Part.Space to tr("Secure DNS"))) {
+            runOnIdle { s.nav.pane = part; s.nav.found = name }
+            waitUntil(timeoutMillis = 5000) { s.nav.lit == name }; settle()
+            val line = onAllNodes(hasText(name)).fetchSemanticsNodes().last()
+            assertTrue(line.boundsInRoot.top >= 0f && line.boundsInRoot.bottom <= with(density) { h.toPx() }, "$name isn't in sight: ${line.boundsInRoot}")
+            shot("settings-found-${if (tv) "tv" else "window"}-${part.name}-$name")
+        }
+        assertTrue(settingThere(Part.Space, "Secure DNS", s.store, !tv)); kotlinx.coroutines.runBlocking { s.store.lockSpace() }
+        for (n in listOf("Only in this space", "Speed videos start at", "Secure DNS")) assertFalse(settingThere(Part.Space, n, s.store, !tv), "$n is offered with no space open")
+    } }
+    @Test fun catalogsFound() { for (tv in listOf(true, false)) runComposeUiTest {
+        val (w, h) = if (tv) 960.dp to 540.dp else 1280.dp to 800.dp
+        val s = open(tv = tv, window = !tv, w, h) { SettingsScreen(it) }
+        waitUntil(timeoutMillis = 5000) { focused() != null }
+        for (name in listOf(tr("Catalogs in Explore"), tr("Nuvio collection"), tr("My lists in Explore"))) {
+            runOnIdle { s.nav.settingsFind.setTextAndPlaceCursorAtEnd(name) }; settle()
+            onAllNodes(hasText(name) and hasClickAction() and !hasSetTextAction())[0].performClick()
+            waitUntil(timeoutMillis = 5000) { s.nav.lit == name }; settle()
+            assertEquals(Part.Tabs, s.nav.pane, "$name didn't open Tabs")
+            val line = onAllNodes(hasText(name)).fetchSemanticsNodes().last()
+            assertTrue(line.boundsInRoot.top >= 0f && line.boundsInRoot.bottom <= with(density) { h.toPx() }, "$name isn't in sight: ${line.boundsInRoot}")
+            if (tv && name != tr("Catalogs in Explore")) assertTrue(focused()?.let { f -> f.boundsInRoot.contains(line.boundsInRoot.center) } == true, "$name hasn't the focus")
+            shot("settings-found-${if (tv) "tv" else "window"}-$name")
+        }
+    } }
+
+    /**
+     * Translate on this device, a page of its own: found by its heading (Models) and by Qwen, it opens at it, in sight, a remote's
+     * focus on its first model's button; where no model can run here (no engine), search offers neither.
+     */
+    @Test fun modelsFound() { for (tv in listOf(true, false)) runComposeUiTest {
+        val (w, h) = if (tv) 960.dp to 540.dp else 1280.dp to 800.dp
+        val s = open(tv = tv, window = !tv, w, h, models = 8_000_000_000L) { SettingsScreen(it) }
+        waitUntil(timeoutMillis = 5000) { focused() != null }
+        runOnIdle { s.nav.settingsFind.setTextAndPlaceCursorAtEnd("Qwen") }; settle()
+        assertTrue(onAllNodes(hasText(tr("Models")) and hasClickAction() and !hasSetTextAction()).fetchSemanticsNodes().isNotEmpty(), "Models isn't found by Qwen")
+        val name = tr("Models")
+        runOnIdle { s.nav.settingsFind.setTextAndPlaceCursorAtEnd(name) }; settle()
+        onAllNodes(hasText(name) and hasClickAction() and !hasSetTextAction())[0].performClick()
+        waitUntil(timeoutMillis = 5000) { s.nav.lit == name }; settle()
+        assertEquals(Part.Models, s.nav.pane, "$name didn't open its page")
+        val line = onAllNodes(hasText(name)).fetchSemanticsNodes().last()
+        assertTrue(line.boundsInRoot.top >= 0f && line.boundsInRoot.bottom <= with(density) { h.toPx() }, "$name isn't in sight: ${line.boundsInRoot}")
+        for (m in DeviceModel.entries) assertTrue(onAllNodes(hasText(m.label)).fetchSemanticsNodes().isNotEmpty(), "${m.label} isn't shown")
+        // 8 GB, a computer: 4B is the best, 8B too big.
+        assertTrue(onAllNodes(hasText(tr("Best for this device"))).fetchSemanticsNodes().size == 1)
+        assertTrue(onAllNodes(hasText(tr("Too big here"))).fetchSemanticsNodes().size == 1)
+        shot("settings-found-${if (tv) "tv" else "window"}-models")
+    } }
+
+    @Test fun modelsNotFoundWithoutEngine() = runComposeUiTest {
+        val s = open(tv = false, window = true, 1280.dp, 800.dp) { SettingsScreen(it) }
+        runOnIdle { s.nav.settingsFind.setTextAndPlaceCursorAtEnd("Qwen") }; settle()
+        assertTrue(onAllNodes(hasText(tr("Models")) and hasClickAction() and !hasSetTextAction()).fetchSemanticsNodes().isEmpty())
+        runOnIdle { s.nav.settingsFind.setTextAndPlaceCursorAtEnd(tr("Translate on this device")) }; settle()
+        assertTrue(onAllNodes(hasText(tr("Translate on this device")) and hasClickAction() and !hasSetTextAction()).fetchSemanticsNodes().isEmpty())
+    }
+
+    /** Issue 37: the trailer's language and its clips are found, and open Title page at them: a remote's focus on the line, a mouse's page in sight. */
+    @Test fun trailerLanguageFound() { for (tv in listOf(true, false)) for (name in listOf(tr("Trailer's language"), tr("A dubbed clip where there's no trailer"))) runComposeUiTest {
+        val (w, h) = if (tv) 960.dp to 540.dp else 1280.dp to 800.dp
+        val s = open(tv = tv, window = !tv, w, h) { SettingsScreen(it) }
+        waitUntil(timeoutMillis = 5000) { focused() != null }
+        runOnIdle { s.nav.settingsFind.setTextAndPlaceCursorAtEnd(name) }; settle()
+        onAllNodes(hasText(name) and hasClickAction() and !hasSetTextAction())[0].performClick()
+        waitUntil(timeoutMillis = 5000) { s.nav.lit == name }; settle()
+        assertEquals(Part.TitlePage, s.nav.pane, "$name didn't open Title page")
+        val line = onAllNodes(hasText(name)).fetchSemanticsNodes().last()
+        assertTrue(line.boundsInRoot.top >= 0f && line.boundsInRoot.bottom <= with(density) { h.toPx() }, "$name isn't in sight: ${line.boundsInRoot}")
+        if (tv) assertTrue(focused()?.let { f -> f.boundsInRoot.contains(line.boundsInRoot.center) } == true, "$name hasn't the focus")
     } }
 
     /** The Browser's page is found by its lines (its engine, its suggestions) and opens at them: a remote's focus on the line, a mouse's page in sight. */
@@ -665,8 +873,9 @@ class SettingsKeysTest {
             // Appearance's lines that open a page are in its Home tab.
             if (page == Part.Appearance) { onAllNodes(hasScrollToNodeAction()).onLast().performScrollToNode(hasText(tr("Home")) and hasClickAction()); settle(); onAllNodes(hasText(tr("Home")) and hasClickAction()).onLast().performMouseInput { moveTo(center); click(center) }; settle() }
             onAllNodes(hasScrollToNodeAction()).onLast().performScrollToNode(hasText(line, substring = true)); settle()
-            // Off the very edge, where a press slips off the line brought in.
-            onAllNodes(hasScrollToNodeAction()).onLast().performMouseInput { moveTo(center); scroll(3f) }; settle()
+            // Off the very edge, top or bottom, where a press slips off the line brought in.
+            val high = onAllNodes(hasText(line, substring = true) and hasClickAction()).onLast().fetchSemanticsNode().boundsInRoot.top < 150f
+            onAllNodes(hasScrollToNodeAction()).onLast().performMouseInput { moveTo(center); scroll(if (high) -15f else 3f) }; settle()
             onAllNodes(hasText(line, substring = true) and hasClickAction()).onLast().performClick(); settle()
             assertEquals(listOf(inner), s.nav.inner.toList(), "$line didn't open beside the list")
             assertTrue(s.nav.stack.isEmpty(), "$line opened over Settings")
@@ -684,7 +893,7 @@ class SettingsKeysTest {
      * opens beside the list with a click, and with Enter, and its way back goes back to that page. It once closed as it opened: the
      * focus, back on the list's line, showed that line's page again.
      */
-    @Test fun innerPagesInTheApp() = runComposeUiTest {
+    @Test fun innerPagesInTheApp() = runComposeUiTest(testTimeout = LONG) {
         val s = open(tv = false, window = true, 1280.dp, 800.dp) { App(LocalStore.current) }
         waitUntil(timeoutMillis = 8000) { NavHolder.nav != null && s.store.entered }
         val nav = NavHolder.nav!!

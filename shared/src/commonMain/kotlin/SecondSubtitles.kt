@@ -132,7 +132,8 @@ internal fun SecondSubtitle(text: String, p: Prefs, rows: Int, modifier: Modifie
     val base = subtitleStyle(p, tall, subtitleFamily(p))
     val measurer = rememberTextMeasurer()
     val density = LocalDensity.current
-    val wide = with(density) { (maxWidth - 72.dp).roundToPx().coerceAtLeast(1) }
+    val side = subtitleSides(p, maxWidth)
+    val wide = with(density) { (maxWidth - side * 2 - 8.dp).roundToPx().coerceAtLeast(1) }
     val full = tall * .0533f * p.size / 100 * SECOND_SIZE
     // The largest size its words keep to [rows] lines at: a tenth smaller each time, to half.
     val size = remember(text, wide, full, base.fontFamily, base.fontWeight) {
@@ -142,7 +143,7 @@ internal fun SecondSubtitle(text: String, p: Prefs, rows: Int, modifier: Modifie
     }
     val style: TextStyle = base.copy(fontSize = (full * size).sp)
     // At the top of the room made for it, just under the player's own: a line shorter than the room leaves the rest below, not between them.
-    Box(Modifier.align(Alignment.BottomCenter).padding(bottom = (tall * (p.raise - 3).coerceAtLeast(0) / 100f).dp, start = 32.dp, end = 32.dp)
+    Box(Modifier.align(Alignment.BottomCenter).padding(bottom = (tall * (p.raise - 3).coerceAtLeast(0) / 100f).dp, start = side, end = side)
         .height((tall * p.secondRoom(rows) / 100f).dp).fillMaxWidth().padding(top = 3.dp), Alignment.TopCenter) {
         Box(Modifier.background(Color(p.boxArgb)).padding(horizontal = 4.dp)) {
             if (p.edge == Edge.Outline) Txt(text, style.copy(color = Color(p.edgeArgb), drawStyle = Stroke(outlinePx(p, tall, density.density))), maxLines = rows + 1)

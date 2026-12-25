@@ -62,7 +62,11 @@ object Ink {
     val glass get() = (isGlass || frosted) && !solid
     /** The two lights the glass is over, besides [pandan]: of the theme's own colour, so Forest stays green and Coffee brown. */
     val lights get() = pal.glowA to pal.glowB
-    val line get() = (if (frost && !light) Color(0x38FFFFFF) else pal.line).let { if (bright) mix(it, pal.text, if (light) .3f else .22f) else it }
+    /** More contrast: an opaque line goes towards the words; a see-through one (glass's) only a little less see-through, for cards are filled with it
+     *  and the words on them are of the same colour (mixed and made solid it was nearly white under white words: Telegram, the stream list on Glass). */
+    val line get() = (if (frost && !light) Color(0x38FFFFFF) else pal.line).let { if (!bright) it else if (it.alpha < .9f) it.copy(alpha = it.alpha + .1f) else mix(it, pal.text, if (light) .3f else .22f) }
+    /** [line] fainter by [k]: of its own see-through, never more (glass's line at 22% made 50% was a light grey under white words). */
+    fun lineAt(k: Float) = line.let { it.copy(alpha = it.alpha * k) }
     val ivory get() = pal.text
     val mute get() = pal.mute.let { if (bright) mix(it, pal.text, .55f) else it }
     private fun mix(a: Color, b: Color, k: Float) = Color(a.red + (b.red - a.red) * k, a.green + (b.green - a.green) * k, a.blue + (b.blue - a.blue) * k, maxOf(a.alpha, .9f))
@@ -87,8 +91,11 @@ fun Room.palette(accent: Accent): Palette {
     return Palette(Color(base), Color(raised), Color(line), Color(text), Color(mute), Color(if (light) accent.deep else accent.argb), light, Color(a), Color(b))
 }
 
-/** What a page lies on: its colour, or as glass ([Room.Glass], [Prefs.glassy]) soft lights of colour for the glass to be over. Opaque either way. */
-fun Modifier.ground(): Modifier = if (!Ink.glass) background(Ink.base) else drawBehind { glassLight() }
+/**
+ * What a page lies on: its colour, or as glass ([Room.Glass], [Prefs.glassy]) soft lights of colour for the glass to be over. Opaque either way.
+ * Streamlah TV ([Lite]) always its colour: the lights are drawn again with every frame of the page, most of a frame's time on a TV's graphics.
+ */
+fun Modifier.ground(): Modifier = if (!Ink.glass || Lite.on) background(Ink.base) else drawBehind { glassLight() }
 
 fun DrawScope.glassLight() {
     drawRect(Ink.base)
@@ -293,6 +300,8 @@ object Icons {
     val key = huge("M15.5 14.5C18.8137 14.5 21.5 11.8137 21.5 8.5C21.5 5.18629 18.8137 2.5 15.5 2.5C12.1863 2.5 9.5 5.18629 9.5 8.5C9.5 9.38041 9.68962 10.2165 10.0303 10.9697L2.5 18.5V21.5H5.5V19.5H7.5V17.5H9.5L13.0303 13.9697C13.7835 14.3104 14.6196 14.5 15.5 14.5Z", "M17.5 6.5L16.5 7.5") // Key01
     val palette = huge("M22 12C22 6.47715 17.5228 2 12 2C6.47715 2 2 6.47715 2 12C2 17.5228 6.47715 22 12 22C12.8417 22 14 22.1163 14 21C14 20.391 13.6832 19.9212 13.3686 19.4544C12.9082 18.7715 12.4523 18.0953 13 17C13.6667 15.6667 14.7778 15.6667 16.4815 15.6667C17.3334 15.6667 18.3334 15.6667 19.5 15.5C21.601 15.1999 22 13.9084 22 12Z", "M8 8.5a1.5 1.5 0 1 0 3 0a1.5 1.5 0 1 0 -3 0z", "M15 9.5a1.5 1.5 0 1 0 3 0a1.5 1.5 0 1 0 -3 0z", "M7.125 15H7M7.25 15C7.25 15.1381 7.13807 15.25 7 15.25C6.86193 15.25 6.75 15.1381 6.75 15C6.75 14.8619 6.86193 14.75 7 14.75C7.13807 14.75 7.25 14.8619 7.25 15Z") // PaintBoard
     /** Two sheets, one over the other (drawn here in Hugeicons' way). */
+    /** Out of the app: a box with an arrow leaving it (played in another app). */
+    val elsewhere = huge("M14 4H20V10", "M20 4L11 13", "M18 14V17C18 18.66 16.66 20 15 20H7C5.34 20 4 18.66 4 17V9C4 7.34 5.34 6 7 6H10")
     val copy = huge("M9 15C9 12.17 9 10.76 9.88 9.88C10.76 9 12.17 9 15 9H16C18.83 9 20.24 9 21.12 9.88C22 10.76 22 12.17 22 15V16C22 18.83 22 20.24 21.12 21.12C20.24 22 18.83 22 16 22H15C12.17 22 10.76 22 9.88 21.12C9 20.24 9 18.83 9 16V15Z",
         "M15 9V8C15 5.17 15 3.76 14.12 2.88C13.24 2 11.83 2 9 2H8C5.17 2 3.76 2 2.88 2.88C2 3.76 2 5.17 2 8V9C2 11.83 2 13.24 2.88 14.12C3.76 15 5.17 15 8 15H9")
     val globe = huge("M2 12a10 10 0 1 0 20 0a10 10 0 1 0 -20 0z", "M8 12C8 18 12 22 12 22C12 22 16 18 16 12C16 6 12 2 12 2C12 2 8 6 8 12Z", "M21 15H3", "M21 9H3") // Globe02
@@ -307,10 +316,22 @@ object Icons {
     val heart = huge("M2 8.69444C2 13.0348 7.58942 17.858 10.4107 19.9677C11.3601 20.6776 12.6399 20.6776 13.5893 19.9677C16.4106 17.858 22 13.0348 22 8.69444C22 5.82563 19.8947 3.5 17 3.5C15.5 3.5 14 4 12 6C10 4 8.5 3.5 7 3.5C4.10526 3.5 2 5.82563 2 8.69444Z", solid = true) // Favourite
     val folder = huge("M13.6656 6.49446H16C18.8284 6.49446 20.2426 6.49446 21.1213 7.37314C22 8.25182 22 9.66603 22 12.4945V14.5C22 17.3284 22 18.7426 21.1213 19.6213C20.2426 20.5 18.8284 20.5 16 20.5H8C5.17157 20.5 3.75736 20.5 2.87868 19.6213C2 18.7426 2 17.3284 2 14.5V8.99183C2 6.65409 2 5.48521 2.61604 4.67881C2.7778 4.46706 2.96706 4.2778 3.17881 4.11604C3.98521 3.5 5.15409 3.5 7.49183 3.5C8.16633 3.5 8.50358 3.5 8.81392 3.60442C8.8976 3.63257 8.97932 3.66623 9.05854 3.70518C9.35239 3.84965 9.59179 4.08719 10.0706 4.56227L10.8483 5.33389C11.4254 5.9066 11.714 6.19295 12.08 6.3437C12.446 6.49446 12.8525 6.49446 13.6656 6.49446Z") // Folder01
     val paper = huge("M8 7L16 7", "M8 11L12 11", "M13 21.5V21C13 18.1716 13 16.7574 13.8787 15.8787C14.7574 15 16.1716 15 19 15H19.5M20 13.3431V10C20 6.22876 20 4.34315 18.8284 3.17157C17.6569 2 15.7712 2 12 2C8.22877 2 6.34315 2 5.17157 3.17157C4 4.34314 4 6.22876 4 10L4 14.5442C4 17.7892 4 19.4117 4.88607 20.5107C5.06508 20.7327 5.26731 20.9349 5.48933 21.1139C6.58831 22 8.21082 22 11.4558 22C12.1614 22 12.5141 22 12.8372 21.886C12.9044 21.8623 12.9702 21.835 13.0345 21.8043C13.3436 21.6564 13.593 21.407 14.0919 20.9081L18.8284 16.1716C19.4065 15.5935 19.6955 15.3045 19.8478 14.9369C20 14.5694 20 14.1606 20 13.3431Z") // File01
+    // The sounds behind a novel (Ambience.kt), drawn here in Hugeicons' way.
+    val rain = huge("M7 15A4 4 0 0 1 6.5 7A5.5 5.5 0 0 1 17 6.5A4.2 4.2 0 0 1 17 15", "M8 18L7 21", "M12.5 16L11.5 20", "M17 18L16 21")
+    val thunder = huge("M7 15A4 4 0 0 1 6.5 7A5.5 5.5 0 0 1 17 6.5A4.2 4.2 0 0 1 17 15", "M13 11L10 16H14L11 21")
+    val waves = huge("M3 8C6 5 9 5 12 8C15 11 18 11 21 8", "M3 13C6 10 9 10 12 13C15 16 18 16 21 13", "M3 18C6 15 9 15 12 18C15 21 18 21 21 18")
+    val tree = huge("M12 3L7 10H9.5L5 17H19L14.5 10H17Z", "M12 17V21")
+    val wind = huge("M3 9H14A3 3 0 1 0 11 6", "M3 13H18A3 3 0 1 1 15 16", "M3 17H10")
+    val brook = huge("M9 3C6 7 14 8 11 12C8 16 6 17 7 21", "M16 3C13 7 21 8 18 12C15 16 13 17 14 21")
     // What a source's categories are about (Marks.kt).
     val fire = huge("M13.8561 22C26.0783 19 19.2338 7 10.9227 2C9.9453 5.5 8.47838 6.5 5.54497 10C1.66121 14.6339 3.5895 20 8.96719 22C8.1524 21 6.04958 18.9008 7.5 16C8 15 9 14 8.5 12C9.47778 12.5 11.5 13 12 15.5C12.8148 14.5 13.6604 12.4 12.8783 10C19 14.5 16.5 19 13.8561 22Z") // Fire
     /** A season map: nine cells, three by three (drawn here in Hugeicons' way). */
+    val lines = huge("M3 4.5h5v5h-5z", "M3 14.5h5v5h-5z", "M12 5.5H21", "M12 8.5H17", "M12 15.5H21", "M12 18.5H17")
+    val along = huge("M2.5 7.5C2.5 6.4 3.4 5.5 4.5 5.5H14.5C15.6 5.5 16.5 6.4 16.5 7.5V16.5C16.5 17.6 15.6 18.5 14.5 18.5H4.5C3.4 18.5 2.5 17.6 2.5 16.5Z", "M20.5 7V17")
     val grid = huge("M2.5 2.5h5v5h-5z", "M9.5 2.5h5v5h-5z", "M16.5 2.5h5v5h-5z", "M2.5 9.5h5v5h-5z", "M9.5 9.5h5v5h-5z", "M16.5 9.5h5v5h-5z", "M2.5 16.5h5v5h-5z", "M9.5 16.5h5v5h-5z", "M16.5 16.5h5v5h-5z")
+    /** The order of a list: an arrow down its lines, or up them, the newest first (drawn here in Hugeicons' way). */
+    val oldest = huge("M7 4.5V19.5", "M3.5 16L7 19.5L10.5 16", "M13.5 6.5H16.5", "M13.5 12H18.5", "M13.5 17.5H21")
+    val newest = huge("M7 19.5V4.5", "M3.5 8L7 4.5L10.5 8", "M13.5 6.5H21", "M13.5 12H18.5", "M13.5 17.5H16.5")
     val star = huge(STAR) // Star
     /** A page's code: the Browser's Inspect. */
     val inspect = huge("M8 7L3 12L8 17", "M16 7L21 12L16 17", "M14 4L10 20")

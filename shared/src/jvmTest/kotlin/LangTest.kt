@@ -42,7 +42,17 @@ class LangTest {
         } finally { Labels.meant = emptyMap(); Labels.called = emptyMap() }
     }
     @Test fun chosen() {
-        assertEquals(listOf("zh", "zh-Hant", "zh-Hant", "zh", "fil", "en", "ms", "id"), listOf("zh-CN", "zh-TW", "zh-Hant-HK", "zh-Hans-SG", "tl-PH", "sw", "ms-MY", "in_ID").map { appLanguage(it) })
+        assertEquals(listOf("zh", "zh-Hant", "zh-Hant", "zh", "fil", "en", "ms", "id", "tr"), listOf("zh-CN", "zh-TW", "zh-Hant-HK", "zh-Hans-SG", "tl-PH", "sw", "ms-MY", "in_ID", "tr-TR").map { appLanguage(it) })
         assertEquals("2 episodes", counted(2, "episode")); assertEquals("1 source", counted(1, "source"))
+    }
+    /** Turkish's i keeps its dot in capitals, and İngilizce is found however its first letter is typed. */
+    @Test fun turkish() {
+        val was = Lang.code
+        try {
+            kotlinx.coroutines.runBlocking { Lang.use("tr") }
+            assertEquals("ŞİMDİ", capitals("Şimdi")); assertEquals("CANLI", capitals(tr("Live")))
+            for (q in listOf("ingilizce filmler", "İngilizce filmler")) Asking.asked(q).let { assertEquals(setOf("en"), it.languages, q); assertTrue(it.kinds.isNotEmpty() && it.rest.isEmpty(), q) }
+        } finally { kotlinx.coroutines.runBlocking { Lang.use(was) } }
+        assertEquals("SHIFT", capitals("shift"))
     }
 }

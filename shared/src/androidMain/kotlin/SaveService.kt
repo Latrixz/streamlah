@@ -12,6 +12,8 @@ import android.os.PowerManager
 class SaveService : Service() {
     companion object {
         private var now: SaveService? = null; private var what: String? = null; private var part = 0f; private var told = 0L; private var asked = false
+        /** Pause, where what goes has one (a model's download): a button in the notification. */
+        @Volatile var pause: (() -> Unit)? = null
         fun tell(context: Context, what: String?, part: Float) {
             this.what = what; this.part = part
             val s = now
@@ -23,6 +25,8 @@ class SaveService : Service() {
     private var wake: PowerManager.WakeLock? = null
     override fun onBind(intent: Intent?): IBinder? = null
     override fun onStartCommand(intent: Intent?, flags: Int, id: Int): Int {
+        // Pause pressed in the notification: what goes stops, and tells it so (none left, the notification goes).
+        if (intent?.action == "pause") { pause?.invoke(); return START_NOT_STICKY }
         now = this
         val shown = runCatching { if (Build.VERSION.SDK_INT >= 29) startForeground(7, note(), ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC) else startForeground(7, note()) }
         if (what == null || shown.isFailure) { end(); return START_NOT_STICKY }
@@ -34,6 +38,7 @@ class SaveService : Service() {
         if (Build.VERSION.SDK_INT >= 26) m.createNotificationChannel(NotificationChannel("downloads", "Downloads", NotificationManager.IMPORTANCE_LOW))
         val open = packageManager.getLaunchIntentForPackage(packageName)?.let { PendingIntent.getActivity(this, 0, it, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT) }
         @Suppress("DEPRECATION") val b = if (Build.VERSION.SDK_INT >= 26) Notification.Builder(this, "downloads") else Notification.Builder(this)
+        pause?.let { b.addAction(Notification.Action.Builder(null, tr("Pause"), PendingIntent.getService(this, 1, Intent(this, SaveService::class.java).setAction("pause"), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)).build()) }
         return b.setSmallIcon(android.R.drawable.stat_sys_download).setContentTitle(what ?: tr("Downloading")).setProgress(100, (part * 100).toInt(), part <= 0f).setContentText(if (part > 0) "${(part * 100).toInt()}%" else null).setOngoing(true).setOnlyAlertOnce(true).setContentIntent(open).build()
     }
     private fun show() { runCatching { getSystemService(NotificationManager::class.java).notify(7, note()) } }

@@ -1,0 +1,98 @@
+package com.streamlah
+
+import androidx.compose.runtime.Immutable
+
+/** A file in a folder of downloads: its path, its size and when it was made (ms). */
+class FoundFile(val path: String, val size: Long, val at: Long)
+/** A video found in a title's folder: which episode its folder or its name says it is, and what lies beside it for it. */
+@Immutable class FoundVideo(val path: String, val season: Int?, val number: Int?, val name: String?, val size: Long, val at: Long, val texts: List<SavedText>, val audio: List<String>)
+/** A title's folder of videos: its [name] (and [year], where it ends in one), the folder of its [kind] it is in (null: as before there were such). */
+@Immutable class FoundTitle(val name: String, val year: Int?, val kind: String?, val film: Boolean, val videos: List<FoundVideo>)
+
+/** A private space's folder says so at its end ([Downloads.spaceMark]): "Title [3fa2]", or "Title [3fa2] (2)". */
+private val spaceEnd = Regex(" (\\[[0-9a-f]{4}])( \\(\\d{1,2}\\))?$")
+/** Another of the same name beside it: "Title (2)". */
+private val copyEnd = Regex(" \\(\\d{1,2}\\)$")
+/** An episode as [Downloads.fileTag] says it: "S01E02 Name", "E89 Episode 89", or a name alone. */
+private val tagged = Regex("^(?:S(\\d{1,4}))?E(\\d{1,5})(?: (.*))?$")
+private val textEnds = setOf("srt", "ass", "ssa", "vtt", "ttml")
+
+/**
+ * The films and episodes among [files], as this app puts them under [base] now and did before (Discord: jeckson, whose list was empty with
+ * every file still in Download/StreamLah): "Anime/Title/Title S01E02 Name.mkv", "Title/S01E02 Name/file.mkv", "Movies/Title/file.mkv".
+ * [mark]: the open private space's own ("[3fa2]"); null outside. A private space's are listed nowhere else, not even that there are any:
+ * neither one so marked, nor one hidden from galleries (.nomedia). [strict]: only those named as this app names them. Nothing of manga, novels or music, nor of what isn't whole.
+ */
+fun foundIn(base: String, files: List<FoundFile>, mark: String? = null, strict: Boolean = false): List<FoundTitle> {
+    val root = base.replace('\\', '/').trimEnd('/')
+    class At(val file: FoundFile, val path: String, val rest: List<String>)
+    val folders = LinkedHashMap<Pair<String?, String>, MutableList<At>>()
+    for (f in files) {
+        val path = f.path.replace('\\', '/')
+        if (!path.startsWith("$root/")) continue
+        val parts = path.removePrefix("$root/").split('/')
+        val kind = parts[0].takeIf { it in kindFolders && parts.size > 2 }
+        val at = if (kind != null) 1 else 0
+        // Not in a title's folder: not one of ours.
+        if (parts.size < at + 2) continue
+        folders.getOrPut(kind to parts[at]) { mutableListOf() } += At(f, path, parts.drop(at + 1))
+    }
+    val out = ArrayList<FoundTitle>()
+    for ((where, all) in folders) {
+        val (kind, folder) = where
+        if (kind != null && kind !in setOf("Anime", "Shows", "Shorts", "Movies")) continue
+        val end = spaceEnd.find(folder)
+        if (end?.groupValues?.get(1) != mark) continue
+        if (mark == null && all.any { it.rest.last() == ".nomedia" }) continue
+        val called = (if (end != null) folder.substring(0, end.range.first) else folder.replace(copyEnd, "")).trim()
+        // One made by a number, before titles named them: which title it is isn't said, nor whether a private space's.
+        if (called.isEmpty() || kind == null && folder.length in 11..13 && folder.any { it.isDigit() } && folder.all { it.isDigit() || it in 'a'..'z' }) continue
+        val listed = all.filter { it.rest.last() == "index.m3u8" }.map { it.path.substringBeforeLast('/') }.toSet()
+        fun ext(n: String) = n.substringAfterLast('.', "").lowercase()
+        // In the title's folder, or an episode's in it; a sound's own folder is its video's.
+        val whole = all.filter { a -> a.rest.size <= 2 && a.file.size > 0 && (if (a.rest.last() == "index.m3u8") true else ext(a.rest.last()).let { it != "m4a" && it != "mp3" && isVideoFile(a.rest.last()) } && a.path.substringBeforeLast('/') !in listed) && !(a.rest.size == 2 && a.rest[0] == "audio") }
+        // One still on its way has its pieces beside it.
+        val coming = all.filter { val n = it.rest.last(); n.endsWith(".part") || n == "plan" }.map { it.path.substringBeforeLast('/') }.toSet()
+        val here = whole.filter { it.path.substringBeforeLast('/') !in coming && !(it.rest.size == 1 && kind == "Movies" && all.any { x -> x.rest.size == 2 && x.rest[0] == "audio" && x.rest[1].endsWith(".part") }) }
+        if (here.isEmpty()) continue
+        fun stem(a: At) = a.rest.last().substringBeforeLast('.')
+        /** What the file or its folder says of the episode, after the title's own name; null where it says nothing of one. */
+        fun tag(a: At): String? {
+            if (a.rest.size == 2) return a.rest[0].replace(copyEnd, "").trim()
+            val s = stem(a); val t = fileName(called)
+            return if (s.length > t.length && s.startsWith("$t ")) s.removePrefix("$t ").replace(copyEnd, "").trim().takeIf { it.isNotEmpty() } else null
+        }
+        val film = here.none { it.rest.size == 2 } && kind != "Shows" && kind != "Shorts" && (kind == "Movies" || here.size == 1 && tag(here[0])?.let { tagged.matches(it) } != true)
+        val ours = if (!strict) here else if (kind == null) emptyList() else here.filter { a -> if (film) stem(a) == fileName(called) else tag(a)?.let { tagged.matches(it) } == true }
+        if (ours.isEmpty()) continue
+        val videos = ours.map { a ->
+            val dir = a.path.substringBeforeLast('/'); val s = stem(a); val list = a.rest.last() == "index.m3u8"
+            val beside = all.filter { it.path.substringBeforeLast('/') == dir && it !== a }
+            // Of two whose names begin alike, a file is the longer one's.
+            val others = here.filter { it !== a && it.path.substringBeforeLast('/') == dir }.map { stem(it) }.filter { it.length > s.length }
+            fun mine(n: String, sep: String) = if (list) !n.endsWith(".m3u8") else n.startsWith(s + sep) && others.none { n.startsWith(it + sep) }
+            val texts = beside.filter { it.file.size > 0 && ext(it.rest.last()) in textEnds && mine(it.rest.last(), ".") }.sortedBy { it.path }.map { x ->
+                val e = ext(x.rest.last()); val n = x.rest.last().dropLast(e.length + 1)
+                val said = (if (list) Regex("\\.\\d+\\.(.+)$").find(n)?.groupValues?.get(1) ?: n else n.removePrefix(s)).trim('.').replace(Regex("^\\d+\\."), "").replace(Regex("\\.\\d+$"), "")
+                SavedText(spokenIn(said) ?: said.ifEmpty { "Subtitle" }, x.file.path, e)
+            }
+            val sound = beside.filter { it.file.size > 0 && mine(it.rest.last(), " audio") && Regex("^ audio( \\d+)?\\.[a-z0-9]+$").matches(it.rest.last().removePrefix(s)) } +
+                all.filter { it.path.startsWith("$dir/audio/") && it.file.size > 0 && ext(it.rest.last()) in videoFileEnds && here.count { h -> h.path.substringBeforeLast('/') == dir } == 1 }
+            val t = if (film) null else tag(a); val m = t?.let { tagged.matchEntire(it) }
+            val (season, number) = when { film -> null to null; m != null -> m.groupValues[1].toIntOrNull() to m.groupValues[2].toIntOrNull(); else -> placeOfFile((t ?: s) + ".x") }
+            val name = if (film) null else if (m != null) m.groupValues[3].ifEmpty { null } else t ?: s
+            FoundVideo(a.file.path, season, number, name, (if (list) beside.sumOf { it.file.size } else 0) + a.file.size + sound.sumOf { it.file.size }, a.file.at, texts, sound.map { it.file.path })
+        }
+        val year = Regex("[ (](19\\d\\d|20\\d\\d)\\)?$").find(called)?.takeIf { it.range.first > 0 }
+        out += FoundTitle(called, year?.groupValues?.get(1)?.toInt(), kind, film, videos.sortedWith(compareBy({ it.season ?: 1 }, { it.number ?: 0 }, { it.path })))
+    }
+    return out
+}
+/** Whether a title called [name] has the folder [folder]: its name as it is written in one ([Downloads.dirFor]). */
+fun namesFolder(name: String, folder: String) = fileName(name, 80) == folder
+/** [t]'s episode [d] is, by its place in [all]: the one of its season and number, else of its number where it is the only one; null where none is surely it. */
+fun sameEpisode(d: Download, all: List<Episode>): Episode? {
+    val n = d.number ?: return all.filter { it.name != null && it.name == d.name }.singleOrNull()
+    val same = all.filter { it.number == n && (it.dub == null || d.dub == null || it.dub == d.dub) }
+    return same.filter { (it.season ?: 1) == (d.season ?: 1) }.let { l -> l.firstOrNull()?.takeIf { l.distinctBy { it.season }.size == 1 } } ?: same.singleOrNull()?.takeIf { d.season == null || it.season == null }
+}

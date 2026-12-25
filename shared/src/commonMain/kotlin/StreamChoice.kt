@@ -120,3 +120,9 @@ fun cutShort(durationMs: Long, minutes: Int?, episode: Boolean, shortForm: Boole
     minutes != null && minutes > 0 -> durationMs < minutes * 60_000L * 2 / 5
     else -> episode && durationMs < 180_000
 }
+
+/**
+ * A film's length as the player says it: its source's ([minutes]), but the video's own where it runs far longer than that
+ * (a film of 3:22 its source said was 3 minutes). A video shorter than the source says may be a cut one: the source's stays.
+ */
+fun lengthSaid(minutes: Int?, videoMs: Long): Int? = minutes?.takeIf { it > 0 }?.let { if (videoMs > it * 90_000L) (videoMs / 60_000).toInt() else it }

@@ -208,7 +208,7 @@ class Trackers(private val platform: Platform, private val scope: CoroutineScope
         }
         val loose = HashSet<String>()
         if (Tracker.Simkl in logins && "simkl" !in ids && !w.manga) simklIds(w).forEach { (k, v) -> if (k !in ids) { ids[k] = v; if (k == "mal" || k == "anilist") loose += k } }
-        return Ids(ids, loose, failed).also { if (!failed) lastIds = about to it }
+        return Ids(ids, loose, failed).also { if (!failed) lastIds = about to it; lists.linked(ids, w.title) }
     }
     private suspend fun graph(query: String, variables: JsonObject): JsonObject? = try {
         val (_, o) = post("https://graphql.anilist.co", buildJsonObject { put("query", query); put("variables", variables) }.toString(), JSON, "Accept" to "application/json", agent); o?.get("data").o()
@@ -383,7 +383,9 @@ class Anime(val id: Int, val mal: Int?, val format: String?, val year: Int?, val
 private fun animeOf(o: JsonObject): Anime? { val t = o["title"].o(); return Anime(o.n("id")?.toInt() ?: return null, o.n("idMal")?.toInt(), o.s("format"), (o.n("seasonYear") ?: o["startDate"].o().n("year"))?.toInt(), listOfNotNull(t.s("english"), t.s("romaji"), t.s("native")) + (o["synonyms"] as? JsonArray).orEmpty().mapNotNull { (it as? JsonPrimitive)?.contentOrNull }) }
 private val marker = Regex("[\\s\\-–:]*[(\\[]?\\s*(?:english\\s+|eng\\s+)?(?:dub|dubbed|sub|subbed|bd|uncensored)\\s*[)\\]]?\\s*$", RegexOption.IGNORE_CASE)
 fun withoutMarkers(title: String): String { var s = title.trim(); while (true) { val n = s.replaceFirst(marker, "").trim(); if (n == s || n.isEmpty()) return s; s = n } }
-internal fun plainName(x: String) = withoutMarkers(x).lowercase().replace(Regex("['’‘`´]"), "").replace("&", " and ").replace(Regex("[^\\p{L}\\p{N}]+"), " ").trim().replace(Regex("\\b(\\d+)(?:st|nd|rd|th) season\\b"), "season $1").replace(Regex("\\s+"), " ")
+// Made once: plainName is asked of every saved show as Home opens and as each synced title comes, and these were made for each.
+private val apostrophes = Regex("['’‘`´]"); private val notLetters = Regex("[^\\p{L}\\p{N}]+"); private val nthSeason = Regex("\\b(\\d+)(?:st|nd|rd|th) season\\b"); private val spaces = Regex("\\s+")
+internal fun plainName(x: String) = withoutMarkers(x).lowercase().replace(apostrophes, "").replace("&", " and ").replace(notLetters, " ").trim().replace(nthSeason, "season $1").replace(spaces, " ")
 fun pickAnime(title: String, year: Int?, film: Boolean, all: List<Anime>): Anime? {
     val want = plainName(title); if (want.isEmpty()) return null
     var pool = all.filter { a -> a.names.any { plainName(it) == want } }

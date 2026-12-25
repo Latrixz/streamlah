@@ -35,8 +35,8 @@ internal fun toggleHidden(store: Store, c: OwnList) {
 }
 
 /** New chapters found of what is saved, not read yet: Updates' count. */
-internal fun newUnread(store: Store): Int {
-    val saved = libraryAll(store).associateBy { it.key }
+internal fun newUnread(store: Store, /** A kind's Library's: its titles only. */ kind: Media? = null): Int {
+    val saved = libraryAll(store).filter { kind == null || store.prefs.mediaOfTitleAlways(it, store.source(it.source)) == kind }.associateBy { it.key }
     return store.chapterLog.news.count { n -> saved[n.key]?.let { store.marks(it)[n.id] != 1f } == true }
 }
 
@@ -95,6 +95,25 @@ internal fun LibraryTools(nav: Nav, list: List<Title>, whole: Boolean, edge: Dp)
     } }
 }
 
+/** How many of a collection's new chapters its planner shows; the rest are in Updates (its See all). */
+const val PLANNED_NEWS = 8
+
+/**
+ * A planner's New chapters, for a collection of manga and novels ([titles]): Update for them alone and when the library was last
+ * updated, then the chapters the update found of them, the newest first, as Updates has them (pressed, one opens in its reader).
+ */
+@Composable
+internal fun PlannedChapters(nav: Nav, titles: List<Title>, edge: Dp) {
+    val store = LocalStore.current; val type = LocalType.current
+    val ours = remember(titles) { titles.associateBy { it.key } }
+    val news = remember(store.chapterLog.news, ours) { store.chapterLog.news.mapNotNull { n -> ours[n.key]?.let { it to n } }.take(PLANNED_NEWS) }
+    Column(Modifier.padding(horizontal = edge), Arrangement.spacedBy(6.dp)) {
+        Row(Modifier.padding(bottom = 4.dp), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) { UpdateChip(titles); UpdatedWhen() }
+        if (news.isEmpty()) Txt(tr("No new chapters yet"), type.body, Modifier.padding(vertical = 4.dp), 2)
+        for ((t, n) in news) key(lineKey(n)) { NewChapterLine(nav, t, n, Modifier, null, {}) {} }
+    }
+}
+
 /**
  * Updates, as Mihon's: the new chapters the library's update found of what is saved, the newest first, by the day they were
  * found. Pressed, one opens in its reader; its key downloads it. Read ones are dimmed. Pulled down, the library is updated.
@@ -102,9 +121,9 @@ internal fun LibraryTools(nav: Nav, list: List<Title>, whole: Boolean, edge: Dp)
  * together (Discord, anandver: bulk selecting as read).
  */
 @Composable
-internal fun UpdatesShelf(nav: Nav, edge: Dp) {
+internal fun UpdatesShelf(nav: Nav, edge: Dp, /** A kind's Library's: its titles' chapters only (manga's in Manga, novels' in Novels). */ kind: Media? = null) {
     val store = LocalStore.current; val type = LocalType.current
-    val saved = remember(store.saved.library, store.saved.collections) { libraryAll(store).associateBy { it.key } }
+    val saved = remember(store.saved.library, store.saved.collections, kind) { libraryAll(store).filter { kind == null || store.prefs.mediaOfTitleAlways(it, store.source(it.source)) == kind }.associateBy { it.key } }
     val news = remember(store.chapterLog.news, saved) { store.chapterLog.news.mapNotNull { n -> saved[n.key]?.let { it to n } } }
     // The chapters chosen, by their lines' keys; null when not choosing. Back stops it.
     var picked by remember { mutableStateOf<Set<String>?>(null) }

@@ -21,6 +21,7 @@ data class Song(
     /** A station: live, no end, no seeking. */ val live: Boolean = false,
     /** May be kept to play offline, as its maker or the person's own server lets it. */ val keepable: Boolean = false,
     /** Its genre, as the source says it. */ val genre: String? = null,
+    /** The page it was found on, for one kept from a website ([WebSound]): opened again where its link no longer works. */ val page: String? = null,
 ) { val key get() = "$source|$id" }
 
 @Serializable enum class MusicKind(val word: String) {

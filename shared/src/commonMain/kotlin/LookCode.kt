@@ -20,6 +20,9 @@ object LookCode {
         banner = p.banner, bannerSize = p.bannerSize, compact = p.compact, liveRound = p.liveRound, contrast = p.contrast, thickRing = p.thickRing, solid = p.solid, glassy = p.glassy, letters = p.letters, corners = p.corners,
         theme = p.theme?.takeIf { p.room == Room.Custom })
 
+    /** A friend's [look] used here: its poster size is this kind of device's ([PosterLook.sizes]), as the one shown. */
+    fun tried(to: Prefs, look: Prefs, platform: Platform) = apply(to, look).withPosterSize(platform, look.posterSize)
+
     /** [to] with [look]'s look, the rest as it was. */
     fun apply(to: Prefs, look: Prefs) = to.copy(room = look.room, accent = look.accent, timed = look.timed, names = look.names, watchCards = look.watchCards, posterSize = look.posterSize, posters = to.posters.copy(tags = look.tags),
         banner = look.banner, bannerSize = look.bannerSize, compact = look.compact, liveRound = look.liveRound, contrast = look.contrast, thickRing = look.thickRing, solid = look.solid, glassy = look.glassy, letters = look.letters, corners = look.corners,

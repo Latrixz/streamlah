@@ -104,10 +104,12 @@ sealed interface Passage {
     data class Picture(val url: String) : Passage
 }
 
-/** A chapter's HTML, as passages: what a site wraps its words in goes, what scripts and styles it has with it too. */
-fun passages(html: String, base: String? = null): List<Passage> {
+/** A chapter's HTML, as passages: what a site wraps its words in goes, what scripts and styles it has with it too. [here]: the folder of a
+ *  downloaded chapter's page ([novelPage]), whose pictures are named beside it. */
+fun passages(html: String, base: String? = null, here: String? = null): List<Passage> {
     val out = ArrayList<Passage>()
-    val body = html.replace(Regex("(?is)<(script|style|noscript|iframe|svg|template)\\b.*?</\\1\\s*>"), " ").replace(Regex("(?s)<!--.*?-->"), " ")
+    // A downloaded chapter's page: its words alone, not its name in its head.
+    val body = (if (here != null) html.substringAfter("<body>", html) else html).replace(Regex("(?is)<(script|style|noscript|iframe|svg|template)\\b.*?</\\1\\s*>"), " ").replace(Regex("(?s)<!--.*?-->"), " ")
     val word = StringBuilder(); var heading = false
     fun flush() {
         val lines = word.toString().split('\n').map { plainLabel(it) }.filter { it.isNotEmpty() }
@@ -126,8 +128,8 @@ fun passages(html: String, base: String? = null): List<Passage> {
             "img" -> if (!close) {
                 val a = m.groupValues[3]
                 val src = listOf("data-src", "data-lazy-src", "src").firstNotNullOfOrNull { k -> Regex("(?i)\\b$k\\s*=\\s*[\"']([^\"']+)[\"']").find(a)?.groupValues?.get(1) }
-                    ?.replace("&amp;", "&")?.let { s -> if (s.startsWith("//")) "https:$s" else if (s.startsWith("/") && base != null) base.substringBefore("://") + "://" + base.substringAfter("://").substringBefore('/') + s else s }
-                if (src != null && src.startsWith("http")) { flush(); out += Passage.Picture(src) }
+                    ?.replace("&amp;", "&")?.let { s -> if (here != null && Regex("^[0-9]+\\.[a-z]+$").matches(s)) "file://$here/$s" else if (s.startsWith("//")) "https:$s" else if (s.startsWith("/") && base != null) base.substringBefore("://") + "://" + base.substringAfter("://").substringBefore('/') + s else s }
+                if (src != null && (src.startsWith("http") || here != null && src.startsWith("file://$here/"))) { flush(); out += Passage.Picture(src) }
             }
         }
     }
@@ -177,4 +179,18 @@ class NovelPlugins(private val platform: Platform, private val keep: (key: Strin
         (o["error"] as? JsonPrimitive)?.contentOrNull?.let { throw EngineError(it.lineSequence().first().take(200)) }
         return o["value"]?.takeIf { it !is JsonNull }
     }
+}
+
+/** The name of a downloaded novel chapter's page, in its folder. */
+const val NOVEL_PAGE = "chapter.html"
+/** A downloaded chapter's page: its [passages] as HTML that [passages] reads again, and a browser or an e-book app opens; a picture
+ *  kept beside it by its file's name in [files], else its address. */
+fun novelPage(title: String, chapter: String, got: List<Passage>, files: Map<String, String>): String {
+    fun esc(x: String) = x.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;")
+    val b = StringBuilder("<!DOCTYPE html>\n<html><head><meta charset=\"utf-8\"><title>").append(esc("$title · $chapter")).append("</title></head><body>\n")
+    for (x in got) when (x) {
+        is Passage.Text -> b.append(if (x.heading) "<h2>" else "<p>").append(esc(x.text)).append(if (x.heading) "</h2>\n" else "</p>\n")
+        is Passage.Picture -> b.append("<img src=\"").append(esc(files[x.url] ?: x.url)).append("\">\n")
+    }
+    return b.append("</body></html>\n").toString()
 }

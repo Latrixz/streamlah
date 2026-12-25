@@ -24,6 +24,12 @@ enum class Media(val word: String, val short: String, val tint: Long) {
     companion object { fun of(name: String) = entries.firstOrNull { it.name == name } }
 }
 
+/**
+ * Streamlah TV ([Platform.lite]): only [media] are shown, the rest kept as they are (in [Prefs.hiddenMedia] nothing changes, what
+ * syncs is the same), so a phone beside it still has its manga and music.
+ */
+object Lite { var on = false; val media = setOf(Media.Films, Media.Anime, Media.Shorts) }
+
 /** The colours a person chose for the categories ([Prefs.mediaTints]), as [Ink.use] last read them: every [Media.color] reads them. */
 object MediaTints { var own by androidx.compose.runtime.mutableStateOf<Map<String, Long>>(emptyMap()) }
 
@@ -41,6 +47,8 @@ fun Source.mediaCan(): Set<Media> = when {
     hostNovel -> setOf(Media.Novels)
     manga != null && !anime -> setOf(Media.Manga)
     myo && MangaParts.KIND in types -> setOf(Media.Manga)
+    // A website of comics ([SiteMap.kind] Manga): read, in Manga.
+    server != null && MangaParts.KIND in types -> setOf(Media.Manga)
     myo && NovelParts.KIND in types -> setOf(Media.Novels)
     novel -> setOf(Media.Novels)
     // An extension of music (SimpMusic) is Music's, played in its player, or among the videos where the person puts it.
@@ -70,6 +78,16 @@ fun Source.mediaDefault(): Set<Media> {
     if (anime) return setOf(Media.Anime)
     val a = types.any { it in animeTypes }; val f = types.isEmpty() || types.any { it !in animeTypes }
     return buildSet { if (f) add(Media.Films); if (a) add(Media.Anime) }
+}
+
+/**
+ * [s]'s titles are heard in Music's player as books: it is in Audiobooks, and not among the videos too, or Audiobooks is the
+ * category in use. A source of videos also put in Audiobooks (added from Audiobooks' Add box: a Telegram report, Demon Slayer
+ * from CNCVerse Bridge opened in Movies came as a book, its sound alone) plays its titles as videos from Movies, Anime or Shorts.
+ */
+fun Prefs.heardAsBook(s: Source): Boolean {
+    val m = mediaOf(s)
+    return Media.Audiobooks in m && (m.none { it == Media.Films || it == Media.Shorts || it == Media.Anime } || mediaNow == Media.Audiobooks)
 }
 
 /** [s] is Music's alone: none of its titles are among the videos. */
@@ -107,9 +125,9 @@ fun Prefs.offTop(s: Source, m: Media): Prefs {
 }
 
 /** The categories the person keeps; Music too where its tab was left out before there were categories. */
-fun Prefs.mediaShown() = Media.entries.filter { it !in hiddenMedia && !(it == Media.Music && Tab.Music in hiddenTabs) && (it != Media.Audiobooks || Books.here()) }.ifEmpty { listOf(Media.Films) }
+fun Prefs.mediaShown() = Media.entries.filter { (!Lite.on || it in Lite.media) && it !in hiddenMedia && !(it == Media.Music && Tab.Music in hiddenTabs) && (it != Media.Audiobooks || Books.here()) }.ifEmpty { listOf(Media.Films) }
 /** The categories to choose among (Settings, editing the switcher): Audiobooks only once a source is in it. */
-fun mediaChoices() = Media.entries.filter { it != Media.Audiobooks || Books.here() }
+fun mediaChoices() = Media.entries.filter { (!Lite.on || it in Lite.media) && (it != Media.Audiobooks || Books.here()) }
 /** The one in use, never one put away; with no categories ([Prefs.categories]) Home is of everything, and the rest goes as for films. */
 val Prefs.mediaNow get() = if (!categories) Media.Films else media.takeIf { it in mediaShown() } ?: mediaShown().first()
 
@@ -153,4 +171,16 @@ fun Prefs.aside(t: Title, s: Source, m: Media): Boolean {
     if (Media.Films !in kinds || Media.Anime !in kinds) return false
     val a = t.type in animeTypes
     return if (m == Media.Films) a else t.type != null && !a
+}
+
+/**
+ * The APK an Android update takes from a release's [names]: its chip family's ([wide] 64-bit), Streamlah TV's ("-tv-" in its name)
+ * where [tv], else the phones' app. A release without Streamlah TV's gives a TV the phones' app, as before.
+ * Streamlah TV's say 64bit and 32bit, never the chip's own word: apps up to 1.4.1 take the first APK with that word in it.
+ */
+fun updateApk(names: List<String>, wide: Boolean, tv: Boolean): String? {
+    val apks = names.filter { it.endsWith(".apk") }
+    val mine = apks.filter { ("-tv-" in it) == tv }.ifEmpty { apks.filter { "-tv-" !in it } }
+    fun narrow(n: String) = "armeabi-v7a" in n || "-32bit-" in n
+    return mine.firstOrNull { if (wide) "arm64-v8a" in it || "-64bit-" in it else narrow(it) } ?: mine.firstOrNull(::narrow)
 }

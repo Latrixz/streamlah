@@ -22,6 +22,18 @@ class DesktopLive {
         val platform = DesktopPlatform(File("/tmp/slsite"), File("../engine-desktop/lib").canonicalFile, scope)
         val map = runBlocking(Dispatchers.Main) { lookAtSite(platform, platform.dom!!, address, { emptyList() }) { step, s -> println("SITE ${step.word}: ${s.state} ${s.note.orEmpty()}") } }
         println("SITE map signIn=${map.signIn} works=${map.works} walled=${map.walled} rows=${map.rows.size} search=${map.search} kind=${map.kind}"); map.rows.forEach { println("SITE row ${it.name} ${it.url} ${it.choices.size}") }
+        // Atsumaru's API: its rows, a title's chapters (SITETITLE, else its first row's first), a chapter's pages and the first's first bytes.
+        if (map.api == AtsuSite.API) runBlocking(Dispatchers.Main) {
+            val shelf = AtsuShelf(platform, MediaServer("live", ServerKind.Website, "live", address, site = map))
+            val rows = shelf.rows(); rows.forEach { r -> println("SITE got ${r.name}: ${r.items.size} ${r.items.take(3).map { it.name }}") }
+            println("SITE search: ${shelf.search("solo leveling").take(5).map { it.name }}")
+            val t = System.getenv("SITETITLE")?.let { Title("?", it, "live") } ?: rows.first().items.first()
+            val d = shelf.details(t)
+            println("SITE details ${d.title.name} status=${d.status} chapters=${d.episodes.size} groups=${d.episodes.mapNotNull { it.dub }.distinct()} first=${d.episodes.firstOrNull()?.label} last=${d.episodes.lastOrNull()?.label} ids=${d.ids}")
+            val pages = shelf.chapterPages(d.episodes.last().data)
+            val a = runCatching { platform.send(pages.first().url, mapOf("Referer" to "$address"), null, "GET") }.getOrNull()
+            println("SITE pages ${pages.size} first ${pages.first().url} -> ${a?.code} ${a?.type} ${a?.bytes?.size}")
+        }
         // Read through its API: a row of each kind, a series' and a film's details, and their files (their first bytes asked for).
         if (map.api == TrpcSite.API) runBlocking(Dispatchers.Main) {
             val shelf = TrpcShelf(platform, MediaServer("live", ServerKind.Website, "live", address, site = map)) { Streams(emptyList(), emptyList()) }
@@ -38,6 +50,38 @@ class DesktopLive {
                 }
             }
         }
+    }
+    /** One page of a website as it comes and as it is after its scripts (SITEPAGE=https://…): the titles read from each; the pages kept in /tmp/sitepage-*.html. */
+    @Test fun sitePage() {
+        val url = System.getenv("SITEPAGE") ?: return
+        System.setProperty("streamlah.native", File("../desktopApp/native/macos").canonicalPath)
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+        val platform = DesktopPlatform(File("/tmp/slsite"), File("../engine-desktop/lib").canonicalFile, scope)
+        for (loaded in listOf(false, true)) {
+            val t = System.currentTimeMillis(); val html = runBlocking(Dispatchers.Main) { readPage(platform, url, loaded) }
+            File("/tmp/sitepage-${hostIn(url)}-$loaded.html").writeText(html.orEmpty())
+            println("SITEPAGE loaded=$loaded ${html?.length} in ${System.currentTimeMillis() - t} ms walled=${SiteWalls.has(url)}")
+            if (html != null) { println("SITEPAGE groups ${SiteReader.groups(platform.dom!!, html, url).map { "${it.heading}:${it.cards.size}" }}"); println("SITEPAGE titles ${SiteReader.titlesIn(platform.dom!!, html, url, few = true).take(6).map { it.name + " " + it.url }}") }
+        }
+        scope.cancel()
+    }
+    /** A website's title read as the app reads it (SITETITLE=https://… page, SITE=its site): its episodes printed, and the first's streams. */
+    @Test fun siteTitle() {
+        val page = System.getenv("SITETITLE") ?: return
+        val address = System.getenv("SITE") ?: return
+        System.setProperty("streamlah.native", File("../desktopApp/native/macos").canonicalPath)
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+        val platform = DesktopPlatform(File("/tmp/slsite"), File("../engine-desktop/lib").canonicalFile, scope); val store = Store(platform, scope)
+        runBlocking(Dispatchers.Main) { store.start().join() }
+        val map = runBlocking(Dispatchers.Main) { lookAtSite(platform, platform.dom!!, address, { emptyList() }) { _, _ -> } }
+        val shelf = WebsiteShelf(platform, MediaServer("live", ServerKind.Website, "live", address, site = map), platform.dom!!) { url -> store.websites.streamsOn(url) }
+        val d = runBlocking(Dispatchers.Main) { shelf.details(Title("?", page, "live")) }
+        println("SITETITLE ${d.title.name} type=${d.title.type} episodes=${d.episodes.size} movie=${d.movieData}")
+        d.episodes.forEach { println("SITETITLE ep s${it.season} e${it.number} ${it.label} ${it.data}") }
+        (d.episodes.firstOrNull()?.data ?: d.movieData)?.let { u -> runBlocking(Dispatchers.Main) { runCatching { shelf.streams(u) } }.let { r ->
+            r.exceptionOrNull()?.let { println("SITETITLE streams failed: ${it.message}") }
+            r.getOrNull()?.links?.forEach { println("SITETITLE stream ${it.name} q${it.quality} ${it.url.take(140)}") } } }
+        scope.cancel()
     }
     /** A website's title page asked for its videos as it is played (SITEPLAY=https://…): each stream printed, and whether it answers. */
     @Test fun sitePlays() {
@@ -265,6 +309,32 @@ class DesktopLive {
                     }
                 }
             }.onFailure { println("LINKS failed $q $it") }
+        }
+        scope.cancel()
+    }
+
+    /** A TVBox link's titles (BOXPLAY=https://… FIND=title,title): how long each is looked for, and each service's stream takes to show in the desktop's player. */
+    @Test fun boxPlays() {
+        val at = System.getenv("BOXPLAY") ?: return
+        System.setProperty("streamlah.native", File("../desktopApp/native/macos").canonicalPath)
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main); val dir = File("/tmp/slbox").also { it.mkdirs() }
+        val platform = DesktopPlatform(dir, File("../engine-desktop/lib").canonicalFile, scope)
+        runBlocking(Dispatchers.Main) {
+            fun shelf(boxes: List<BoxService>) = TvBoxShelf(platform, MediaServer("site-t", ServerKind.Website, "TVBox", at, site = SiteMap(works = true, api = TvBox.API, rows = TvBox.rows(at), boxes = boxes)))
+            val boxes = TvBox.at(platform, at)!!; val s = shelf(boxes)
+            suspend fun <T> timed(what: String, f: suspend () -> T): T { val t = System.currentTimeMillis(); return f().also { println("BOX $what ${System.currentTimeMillis() - t} ms") } }
+            for (q in (System.getenv("FIND") ?: "愤怒的小鸟3").split(',')) {
+                val t = timed("search $q") { s.search(q) }.first(); val d = timed("details ${t.name}") { s.details(t) }.also { kotlinx.coroutines.delay(4000) }
+                val links = timed("streams") { s.streams(d.movieData ?: d.episodes.first().data) }.links.filter { l -> System.getenv("ONLY")?.let { l.name == it } != false }
+                for (l in links) {
+                    val reached = System.currentTimeMillis().let { a -> platform.reach(l); System.currentTimeMillis() - a }
+                    val p = mpvVideo(okhttp3.OkHttpClient(), File("/tmp/slbox/check"), 0, false, relay = { u, h, o, a -> engineRelay(platform::engine, u, h, o, a) }); p.size(1280, 720); p.look(Prefs(volume = 0))
+                    val from = System.currentTimeMillis(); p.open(l, emptyList(), 0, false, 0, links)
+                    while (System.currentTimeMillis() - from < 20_000 && !p.showing && p.failure == null) kotlinx.coroutines.delay(50)
+                    println("BOX PLAY ${l.waits} ${l.name} ${hostOf(l.url)} | ${if (p.showing) "shows" else "no ${p.failure}"} after ${System.currentTimeMillis() - from} ms, reach $reached ms, ${p.durationMs / 60000} min")
+                    p.release()
+                }
+            }
         }
         scope.cancel()
     }

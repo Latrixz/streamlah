@@ -133,6 +133,8 @@ class MihonImportTest {
         val t = s.withSource[0]
         assertEquals("asura/Asura Scans", t.source); assertEquals("/series/damn", t.url); assertEquals(MangaParts.KIND, t.type)
         assertEquals(setOf("Reading", "Later"), s.collections.map { it.name }.toSet())
+        // Opened as their covers, as Mihon shows a category, not as a planner.
+        assertTrue(s.collections.all { it.grid })
         assertTrue(s.collections.all { c -> c.items.map { it.key }.filter { goneMihonId(it) == null } == listOf(t.key) })
         // Chapters 1, 2 and 2.5 read (2.5 by its place on the page); 3 is where reading goes on, at its 7th page.
         val marks = s.marks[t.key].orEmpty()

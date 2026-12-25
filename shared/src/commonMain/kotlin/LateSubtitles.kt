@@ -1,0 +1,60 @@
+package com.streamlah
+
+import androidx.compose.runtime.*
+import kotlinx.coroutines.flow.first
+
+/**
+ * Subtitles that come once the player has opened (those of [subs] it wasn't [given]): given to it, and kept with the link it plays.
+ * Continue watching opens the link kept from last time at once, with the subtitles kept beside it, the source's own coming
+ * after it; Deco (Discord) found SweetFox's subtitles there when the episode was opened afresh and none from Continue watching,
+ * the player never told of those that came later and the panel listing only what it has. Where the player can add one as it
+ * plays (mpv) it is added, and [PicksSubtitle] puts it on where it is the one wanted;
+ * where it can't (Android's own player), it is opened again where it is ([reopen]) only then, once: where none it has is in [want]'s language (one in another may
+ * be on) and the person hasn't chosen ([settled]).
+ */
+@Composable
+internal fun LateSubtitles(player: Player, given: Handed, subs: List<Subtitle>, link: Stream?, settled: () -> Boolean, want: String, title: Title, data: String, reopen: () -> Unit) {
+    val store = LocalStore.current
+    LaunchedEffect(given.opens, subs, link?.url) {
+        if (link == null) return@LaunchedEffect
+        val new = subs.filter { it.url !in given.urls }
+        if (new.isEmpty()) return@LaunchedEffect
+        snapshotFlow { player.showing }.first { it }
+        given.urls += new.map { it.url }
+        store.moreSubtitles(title, data, link, subs)
+        val fresh = forStream(new, link).filter { s -> player.subtitleTracks.none { it.label == s.lang } }
+        if (fresh.isEmpty()) return@LaunchedEffect
+        val lang = languageOf(want) ?: want
+        val wanted = !settled() && want.isNotEmpty() && choose(player.subtitleTracks, want, or = false) == null && fresh.any { saysLanguage(it.lang, lang) }
+        if (!fresh.all { player.addSubtitle(it) } && wanted) reopen()
+    }
+}
+
+/**
+ * Puts on the subtitle this person wants, as the video opens. A player may tell of them a few at a time (those in the stream first, the
+ * files beside it after): the first told of was put on, and the one in the person's language, a moment later, never was (the owner's
+ * sister, on a TV). So one in another language stands in only until the wanted one comes, or the person picks ([settled]).
+ */
+@Composable
+internal fun PicksSubtitle(player: Player, settled: () -> Boolean, settle: () -> Unit, want: () -> String) {
+    val store = LocalStore.current
+    LaunchedEffect(player) {
+        var first = true
+        snapshotFlow { player.subtitleTracks.map { it.id to it.label } to settled() }.collect { (told, done) ->
+            if (told.isEmpty()) { first = true; return@collect }
+            if (done) return@collect
+            val (t, right) = chooseSubtitle(player.subtitleTracks, want(), store.prefs.subtitleLang)
+            if (right) settle()
+            if (first || right) player.selectSubtitle(t?.id)
+            first = false
+        }
+    }
+}
+
+/** The subtitles the player was given: as it was last opened ([opened]) and since. */
+@Stable class Handed {
+    var urls: Set<String> = emptySet()
+    /** Each time it is opened. */
+    var opens by mutableIntStateOf(0); private set
+    fun opened(subs: List<Subtitle>) { urls = subs.mapTo(HashSet()) { it.url }; opens++ }
+}

@@ -17,6 +17,11 @@ class NewNoticesTest {
         assertEquals("New chapters: 3", chaptersNote((1..3).map { Episode("Chapter $it", null, it, "c$it", null, null, null) }))
         assertEquals("New chapter: Chapter 44.5", chaptersNote(listOf(Episode("Chapter 44.5", null, null, "c", null, null, null))))
         assertEquals("New chapter: 12", chaptersNote(listOf(Episode(null, null, 12, "c", null, null, null))))
+        // A manga in Keep reading: a chapter, not an episode (Discord: "New episode: E140").
+        val manga = Title("A manhua", "/m", "m/M", type = MangaParts.KIND)
+        fun read(n: Int, new: Boolean) = Progress(manga, "c$n", "Chapter $n", 1, 1, 0, number = n, caughtUp = !new, newEpisode = new)
+        assertEquals("New chapter: 140", episodeNoteOf(read(139, false), read(140, true))!!.text)
+        assertEquals("New episode: E8", episodeNoteOf(Progress(show, "e7", null, 1, 1, 0, number = 7, caughtUp = true), Progress(show, "e8", null, 1, 1, 0, number = 8, newEpisode = true))!!.text)
     }
 
     /** Said once each, a title once among them, a show not again within [AGAIN_MS] whichever way found it; chapters any time. */

@@ -40,6 +40,15 @@ internal class IosControls : SystemControls {
         on(c.changePlaybackPositionCommand) { e -> (e as? MPChangePlaybackPositionCommandEvent)?.let { Remote.SeekTo((it.positionTime * 1000).toLong()) } }
     }
 
+    // Another app's sound or a call pauses the music; after a call it plays on.
+    private var lost = false
+    private var pausedFor = false
+    private val taken = onSoundTaken({ lost = true; pausedFor = last?.playing == true; if (pausedFor) onRemote?.invoke(Remote.Pause) }) { goOn ->
+        val on = goOn && pausedFor; pausedFor = false
+        if (on && last?.playing == false) onRemote?.invoke(Remote.Play)
+    }
+    override fun sounding() { if (lost) { lost = false; takeSound() } }
+
     override fun show(n: NowPlaying?) {
         last = n
         dispatch_async(dispatch_get_main_queue()) { put(n) }

@@ -28,7 +28,14 @@ private val gles = platform.posix.dlopen("/System/Library/Frameworks/OpenGLES.fr
  * iOS ends an app that draws with OpenGL ES out of sight, so there (in the small window over other apps) they are made on the processor as before.
  */
 internal class IosMpv private constructor(private val h: CPointer<mpv_handle>, private val shown: Boolean) : MpvCore {
-    companion object { fun make(shown: Boolean = true): IosMpv? = mpv_create()?.let { IosMpv(it, shown) } }
+    companion object {
+        fun make(shown: Boolean = true): IosMpv? = mpv_create()?.let { ownSound(it); IosMpv(it, shown) }
+        /**
+         * The phone's sound for this app alone while it plays: mpv's AudioUnit otherwise asks for it "mixed with others", whatever the app
+         * asked before, and then another app's video neither pauses this one nor is paused by it, and iOS says nothing ([onSoundTaken]).
+         */
+        fun ownSound(h: CPointer<mpv_handle>) { mpv_set_option_string(h, "audio-exclusive", "yes") }
+    }
     override fun option(name: String, value: String) { mpv_set_option_string(h, name, value) }
     override fun get(name: String): String? { val p = mpv_get_property_string(h, name) ?: return null; return try { p.toKString() } finally { mpv_free(p) } }
     override fun set(name: String, value: String) { mpv_set_property_string(h, name, value) }

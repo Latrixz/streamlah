@@ -48,11 +48,15 @@ fun isPlayable(link: String): Boolean {
     return path.substringAfterLast('/').substringAfterLast('.', "") in playableEnds
 }
 
-/** An episode's data: the address alone, or with the page it was found on and what else its server is to be asked with ([file]: a torrent's file, by its name). */
-fun directData(url: String, referer: String?, headers: Map<String, String> = emptyMap(), kind: String? = null, file: String? = null): String =
-    if (referer.isNullOrBlank() && headers.isEmpty() && kind == null && file == null) url else buildJsonObject {
+/**
+ * An episode's data: the address alone, or with the page it was found on and what else its server is to be asked with ([file]: a
+ * torrent's file, by its name; [keys]: ClearKey's keys of a protected stream by their KID, both as hex, as a playlist gives them).
+ */
+fun directData(url: String, referer: String?, headers: Map<String, String> = emptyMap(), kind: String? = null, file: String? = null, keys: Map<String, String> = emptyMap()): String =
+    if (referer.isNullOrBlank() && headers.isEmpty() && kind == null && file == null && keys.isEmpty()) url else buildJsonObject {
         put("url", url); if (!referer.isNullOrBlank()) put("referer", referer.trim()); if (kind != null) put("kind", kind); if (file != null) put("file", file)
         if (headers.isNotEmpty()) put("headers", buildJsonObject { headers.forEach { (k, v) -> put(k, v) } })
+        if (keys.isNotEmpty()) put("keys", buildJsonObject { keys.forEach { (k, v) -> put(k, v) } })
     }.toString()
 
 fun directTitle(url: String, name: String?): Title = Title(name?.trim()?.takeIf { it.isNotEmpty() } ?: (if (url.startsWith("magnet:", true)) nameOfMagnet(url) ?: tr("Torrent") else nameOfAddress(url)), url, DIRECT, type = "Movie")
@@ -64,9 +68,10 @@ fun directStreams(data: String): Streams {
     val kind = (o?.get("kind") as? JsonPrimitive)?.contentOrNull ?: streamKindOf(url)
     val file = (o?.get("file") as? JsonPrimitive)?.contentOrNull
     val headers = (o?.get("headers") as? JsonObject)?.mapNotNull { (k, v) -> (v as? JsonPrimitive)?.contentOrNull?.let { k to it } }?.toMap().orEmpty()
+    val keys = (o?.get("keys") as? JsonObject)?.mapNotNull { (k, v) -> (v as? JsonPrimitive)?.contentOrNull?.let { k to it } }?.toMap().orEmpty()
     // A magnet plays as the torrents of sources do: through a debrid service, or this device's torrent server.
     if (url.startsWith("magnet:", true)) return Streams(listOf(Stream(file ?: nameOfMagnet(url) ?: tr("Torrent"), url, 0, TORRENT, emptyMap(), false, file)), emptyList())
-    return Streams(listOf(Stream(nameOfAddress(url), url, 0, kind, headers + (if (referer != null) mapOf("Referer" to referer) else emptyMap()), false)), emptyList())
+    return Streams(listOf(Stream(nameOfAddress(url), url, 0, kind, headers + (if (referer != null) mapOf("Referer" to referer) else emptyMap()), keys.isNotEmpty(), keys = keys, plain = true)), emptyList())
 }
 
 /** The address an episode's data plays. */

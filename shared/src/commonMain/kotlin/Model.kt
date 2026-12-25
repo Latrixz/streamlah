@@ -183,7 +183,10 @@ fun dubTag(dub: List<String>?): String? = listOfNotNull("DUB".takeIf { dub?.cont
     /** A torrent's file, by its name, where the add-on says which. */ val file: String? = null,
     /** Its sound in files of their own, beside the picture (Aniyomi's audio tracks, CloudStream's audioTracks), asked with the same headers. */ val audio: List<AudioFile> = emptyList(),
     /** What gave it, as the list of streams is narrowed by: an add-on, a scraper, an extension's server; null where none says. */ val from: String? = null,
-    /** ClearKey's keys of a [drm] stream that comes with them (CloudStream's DrmExtractorLink: SkTech's live DASH), by their KID, both as hex. */ val keys: Map<String, String> = emptyMap())
+    /** ClearKey's keys of a [drm] stream that comes with them (CloudStream's DrmExtractorLink: SkTech's live DASH), by their KID, both as hex. */ val keys: Map<String, String> = emptyMap(),
+    /** How long its server took to give its list when last asked, in ms, where the source keeps that (a TVBox link's services); 0 where it doesn't say. */ val waits: Int = 0,
+    /** A recording in HLS whose list any player may read once and keep (a TVBox link's): mpv is given the list as the app read it, not its address to read twice more. */ val wholeList: Boolean = false,
+    /** An address of its own (caught in the Browser, pasted), not an extension's: kept without the engine being asked what an extension does to its requests. */ val plain: Boolean = false)
 @Serializable @Immutable data class AudioFile(val lang: String, val url: String)
 
 private const val CLEARKEY = "e2719d58-a985-b3c9-781a-b030af78d30e"
@@ -191,9 +194,24 @@ private const val CLEARKEY = "e2719d58-a985-b3c9-781a-b030af78d30e"
  * A link's ClearKey key by its KID, both as hex, from CloudStream's DrmExtractorLink (kid and key in base64, as its player's
  * ClearKey asks for them, or hex): played as SkyStream and CloudStream play it. Empty where it has no key or is another kind
  * (Widevine, PlayReady, from a licence server): no player here asks one.
+ *
+ * CloudStream's player writes the two into ClearKey's JSON as they are ({"kty":"oct","k":"<key>","kid":"<kid>"}), so an extension
+ * gives several keys in one by writing the JSON between them into its key (CNCVerse's JioTV Plus: a channel's five, its video's
+ * and its sound's): read as CloudStream's player reads them, every one.
  */
 fun clearKeys(kid: String?, key: String?, uuid: String?): Map<String, String> {
     if (!uuid.isNullOrBlank() && !uuid.equals(CLEARKEY, true)) return emptyMap()
+    if (key != null && ('"' in key || '"' in kid.orEmpty())) {
+        val keys = runCatching {
+            kotlinx.serialization.json.Json.parseToJsonElement("""{"keys":[{"kty":"oct","k":"$key","kid":"${kid.orEmpty()}"}]}""")
+                .let { it as kotlinx.serialization.json.JsonObject }["keys"] as kotlinx.serialization.json.JsonArray
+        }.getOrNull().orEmpty().mapNotNull { e ->
+            fun field(n: String) = ((e as? kotlinx.serialization.json.JsonObject)?.get(n) as? kotlinx.serialization.json.JsonPrimitive)?.content
+            val k = field("k")?.let(::keyHex) ?: return@mapNotNull null
+            (field("kid")?.let(::keyHex) ?: "") to k
+        }.toMap()
+        if (keys.isNotEmpty()) return keys
+    }
     val k = key?.let(::keyHex) ?: return emptyMap()
     return mapOf((kid?.let(::keyHex) ?: "") to k)
 }
@@ -280,6 +298,8 @@ data class Saved(
     val servers: List<MediaServer> = emptyList(),
     /** Live TV's playlists (.m3u), by address or kept from a file. */
     val playlists: List<Playlist> = emptyList(),
+    /** The channels of Favourites and the person's groups as they were last seen, by title key: one its playlist no longer lists stays ([LiveTv.keptHere]). */
+    val liveKept: Map<String, Channel> = emptyMap(),
     /** The profile's music: liked songs, playlists, artists, played lately. */
     val music: MusicSaved = MusicSaved(),
     /** Lists of music sources added by address, and the sources turned on from them. */
@@ -310,6 +330,8 @@ data class Saved(
     val given: Map<String, List<String>> = emptyMap(),
     /** The other profiles' own settings ([own]: how each watches and reads, its Home, its language), by profile, as each was left; the one in use's are [prefs]. */
     val ownPrefs: Map<String, String> = emptyMap(),
+    /** The other profiles' own part of Live TV ([liveOwn]: their favourites, groups and row on Home), by profile, as each was left; the one in use's is in [prefs]. */
+    val ownLive: Map<String, String> = emptyMap(),
     /** The Browser's tabs open on this device, by profile (BrowserTabs.kt): back as they were when the Browser opens again. */
     val tabs: Map<String, OpenTabs> = emptyMap(),
     /** The tabs open on the profiles' other devices, as sync last said ([tabsKey] to [tabsEntry]'s words): listed, never opened by themselves. */

@@ -351,7 +351,7 @@ private fun WordsField(text: TextFieldState, hint: String) {
         inputTransformation = InputTransformation.maxLength(ABOUT_MOST), textStyle = type.label.copy(fontSize = type.row.fontSize, color = Ink.ivory),
         lineLimits = TextFieldLineLimits.MultiLine(3, 7), cursorBrush = SolidColor(Ink.pandan),
         decorator = { inner ->
-            Box(Modifier.fillMaxWidth().background(Ink.base, RoundedCornerShape(20.dp)).border(2.dp, if (on) Ink.pandan else Color.Transparent, RoundedCornerShape(20.dp)).padding(horizontal = 18.dp, vertical = 14.dp)) {
+            Box(Modifier.fillMaxWidth().fieldLook(on, Ink.base, Color.Transparent, 20.dp).padding(horizontal = 18.dp, vertical = 14.dp)) {
                 if (text.text.isEmpty()) Txt(hint, type.label.copy(fontSize = type.row.fontSize, color = Ink.mute))
                 inner()
             }
@@ -425,8 +425,9 @@ fun FriendsOnline(nav: Nav, edge: Dp) {
         Margins(edge, edge) { val drag = rememberLazyListState(); androidx.compose.foundation.lazy.LazyRow(Modifier.mouseDrags(drag).focusGroup(), drag, PaddingValues(horizontal = edge), horizontalArrangement = Arrangement.spacedBy(14.dp)) {
             items(here.size, key = { here[it].first.key }) { i ->
                 val (c, p) = here[i]
-                Column(Modifier.width(face + 20.dp).pressable(18.dp) { open(c) }.padding(vertical = 4.dp), Arrangement.spacedBy(6.dp), Alignment.CenterHorizontally) {
-                    Box { FriendFace(c, face, simple = true); HereDot(Modifier.align(Alignment.BottomEnd).offset(3.dp, 3.dp)) }
+                val lift = rememberCardLift()
+                Column(Modifier.width(face + 20.dp).pressable(18.dp, picture = lift) { open(c) }.padding(vertical = 4.dp), Arrangement.spacedBy(6.dp), Alignment.CenterHorizontally) {
+                    Box(Modifier.lifted(lift, face / 2, shade = false)) { FriendFace(c, face, simple = true); HereDot(Modifier.align(Alignment.BottomEnd).offset(3.dp, 3.dp)) }
                     Txt(c.label, type.label, maxLines = 1)
                     Txt(p.watching?.substringBefore(" · ") ?: tr("Online"), type.small.copy(color = HERE, textAlign = TextAlign.Center), maxLines = 1)
                 }
@@ -440,16 +441,16 @@ fun FriendsOnline(nav: Nav, edge: Dp) {
 fun FriendsWatched(nav: Nav, edge: Dp) {
     val store = LocalStore.current; val type = LocalType.current; val wide = LocalWide.current
     val book = store.friends.book()
-    val seen = remember(book.friends) { book.friends.flatMap { c -> c.shown?.recent.orEmpty().take(4).map { c to it } }.sortedByDescending { it.second.at }.take(14) }
+    val seen = remember(book.friends) { book.friends.flatMap { c -> c.shown?.recent.orEmpty().distinctBy { it.name.trim().lowercase() }.take(4).map { c to it } }.sortedByDescending { it.second.at }.take(14) }
     if (seen.isEmpty()) return
     val w = if (wide) 128.dp else 108.dp
     Column(Modifier.padding(bottom = 22.dp)) {
         Txt(tr("Friends watched lately"), type.row, Modifier.padding(start = edge, end = edge, bottom = 10.dp).height(32.dp).wrapContentHeight(), 1)
         Margins(edge, edge) { val drag = rememberLazyListState(); androidx.compose.foundation.lazy.LazyRow(Modifier.mouseDrags(drag).focusGroup(), drag, PaddingValues(horizontal = edge), horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-            items(seen.size, key = { seen[it].first.key + seen[it].second.name }) { i ->
+            items(seen.size, key = { seen[it].first.key + "\n" + seen[it].second.name.trim().lowercase() }) { i ->
                 val (c, x) = seen[i]
-                Column(Modifier.width(w).pressable(12.dp) { openSent(store, nav, SentTitle(x.name, poster = x.poster, type = x.type)) }, Arrangement.spacedBy(6.dp)) {
-                    Box { Poster(Title(x.name, "", "", x.poster, type = x.type), w, w * 1.45f)
+                val lift = rememberCardLift(); Column(Modifier.width(w).pressable(12.dp, picture = lift) { openSent(store, nav, SentTitle(x.name, poster = x.poster, type = x.type)) }, Arrangement.spacedBy(6.dp)) {
+                    Box(Modifier.lifted(lift, 10.dp)) { Poster(Title(x.name, "", "", x.poster, type = x.type), w, w * 1.45f)
                         Box(Modifier.align(Alignment.TopEnd).offset((-6).dp, 6.dp).background(Ink.base, RoundedCornerShape(12.dp)).padding(2.dp)) { FriendFace(c, 26.dp) } }
                     Txt(x.name, type.small.copy(color = Ink.ivory), maxLines = 1)
                     Txt(listOfNotNull(c.label, x.place).joinToString(" · "), type.small, maxLines = 1)
@@ -488,8 +489,8 @@ fun FriendPicks(nav: Nav, edge: Dp) {
         Margins(edge, edge) { val drag = rememberLazyListState(); androidx.compose.foundation.lazy.LazyRow(Modifier.mouseDrags(drag).focusGroup(), drag, PaddingValues(horizontal = edge), horizontalArrangement = Arrangement.spacedBy(14.dp)) {
             items(picks.size, key = { picks[it].first.name }) { i ->
                 val (t, who) = picks[i]
-                Column(Modifier.width(w).pressable(12.dp) { openSent(store, nav, SentTitle(t.name, poster = t.poster, type = t.type)) }, Arrangement.spacedBy(6.dp)) {
-                    Box { Poster(Title(t.name, "", "", t.poster, type = t.type), w, w * 1.45f)
+                val lift = rememberCardLift(); Column(Modifier.width(w).pressable(12.dp, picture = lift) { openSent(store, nav, SentTitle(t.name, poster = t.poster, type = t.type)) }, Arrangement.spacedBy(6.dp)) {
+                    Box(Modifier.lifted(lift, 10.dp)) { Poster(Title(t.name, "", "", t.poster, type = t.type), w, w * 1.45f)
                         Row(Modifier.align(Alignment.TopEnd).offset((-6).dp, 6.dp), Arrangement.spacedBy((-8).dp)) { for (c in who.take(3)) Box(Modifier.background(Ink.base, RoundedCornerShape(12.dp)).padding(2.dp)) { FriendFace(c, 24.dp) } } }
                     Txt(t.name, type.small.copy(color = Ink.ivory), maxLines = 1)
                     Txt(if (who.size == 1) who[0].label else tr("{1} and {2} more", who[0].label, who.size - 1), type.small, maxLines = 1)

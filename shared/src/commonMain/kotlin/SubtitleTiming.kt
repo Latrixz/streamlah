@@ -10,6 +10,7 @@ import kotlin.math.abs
 import kotlin.math.log10
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.roundToLong
 import kotlin.math.sqrt
 
 /*
@@ -182,7 +183,16 @@ private class Biquad {
 }
 
 /** What timing the lines were found to have: [delayMs] to set (later is positive); [sure], how far it stands out (6 and over is taken). */
-data class Timing(val delayMs: Long, val sure: Double)
+/**
+ * [delayMs]: the delay at the video's start; [speed]: how much faster the video runs than the lines were timed for (25 frames a
+ * second against 23.976: 1.0427), so the delay at a moment is [at] it.
+ */
+data class Timing(val delayMs: Long, val sure: Double, val speed: Double = 1.0) {
+    fun at(positionMs: Long) = delayMs + drift(speed, positionMs)
+}
+
+/** How much later than at the start a line must be shown at [positionMs] where its video runs [speed] times faster than it was timed for. */
+fun drift(speed: Double, positionMs: Long): Long = if (speed == 1.0) 0 else (positionMs * (1 - 1 / speed)).roundToLong()
 
 object Timer {
     /** How far lines are looked for either way. */
@@ -191,61 +201,86 @@ object Timer {
     const val ENOUGH_MS = 60_000L
     const val ENOUGH_LINES = 15
     const val SURE = 6.0
+    /**
+     * The speeds a subtitle may be timed for against its video, as ffsubsync tries: the same, then 25 frames a second against
+     * 23.976 and 24 (a dub or a European release), and 24 against 23.976, each way.
+     */
+    val SPEEDS = listOf(1.0, 25 / 23.976, 23.976 / 25, 25 / 24.0, 24 / 25.0, 24 / 23.976, 23.976 / 24)
 
     /** Whether what was heard from [fromMs] to [toMs] is enough to time [lines] by. */
     fun enough(heard: Heard, lines: List<Said>, fromMs: Long, toMs: Long) =
         heard.heardIn(fromMs, toMs) * 10L >= ENOUGH_MS && lines.count { it.toMs > fromMs - MOST_MS && it.fromMs < toMs + MOST_MS } >= ENOUGH_LINES
 
+    /** How well lines fall on the speech at each shift, coarsely; and how much better the best does than the rest. */
+    private class Fit(val speed: Double, val s: FloatArray, val best: Int, val sure: Double, val ahead: Double)
+
     /**
-     * The delay at which [lines] best fall on the speech heard from [fromMs] to [toMs]; null where none stands out well enough
-     * (too little speech, music all through, or the subtitle of another video).
+     * The delay (and speed) at which [lines] best fall on the speech heard from [fromMs] to [toMs]; null where none stands out
+     * well enough (too little speech, music all through, or the subtitle of another video). A speed other than the same is taken
+     * only where it does clearly better than the same: a subtitle that is right stays so. [speeds]: those tried.
      */
-    fun time(heard: Heard, lines: List<Said>, fromMs: Long, toMs: Long, most: Long = MOST_MS, least: Double = SURE): Timing? {
+    fun time(heard: Heard, lines: List<Said>, fromMs: Long, toMs: Long, most: Long = MOST_MS, least: Double = SURE, speeds: List<Double> = SPEEDS): Timing? {
         if (!enough(heard, lines, fromMs, toMs)) return null
         val from = (fromMs / 10).toInt(); val n = ((toMs - fromMs) / 10).toInt()
         if (n <= 0) return null
         val x = speech(heard, from, n) ?: return null
         val reach = (most / 10).toInt()
-        // The lines from as far back to as far on as they may be moved: s[k] is the line at bin from - reach + k.
-        val s = FloatArray(n + 2 * reach)
-        val base = from - reach
-        for (l in lines) {
-            val a = max((l.fromMs / 10).toInt() - base, 0); val b = min((l.toMs / 10).toInt() - base, s.size)
-            for (k in a until b) s[k] = 1f
-        }
-        // Coarsely first, in tenths of a second, then to the hundredth near the best.
         val coarse = 10
-        val xc = squeeze(x, coarse); val sc = squeeze(s, coarse)
-        val shifts = 2 * reach / coarse + 1
-        val score = DoubleArray(shifts)
-        // A delay d puts the line at t at t + d: heard bin i meets the line at i - d, s index i - d + reach.
-        for (k in 0 until shifts) {
-            val d = k - reach / coarse
-            var acc = 0.0
-            for (i in xc.indices) { val j = i - d + reach / coarse; if (j in sc.indices) acc += xc[i] * sc[j] }
-            score[k] = acc
+        val xc = squeeze(x, coarse)
+        fun fit(speed: Double): Fit? {
+            // The lines from as far back to as far on as they may be moved: s[k] is the line at bin from - reach + k. At another
+            // speed each line is where it falls when the video runs so much faster.
+            val s = FloatArray(n + 2 * reach)
+            val base = from - reach
+            for (l in lines) {
+                val a = max((l.fromMs * speed / 10).toInt() - base, 0); val b = min((l.toMs * speed / 10).toInt() - base, s.size)
+                for (k in a until b) s[k] = 1f
+            }
+            // Coarsely first, in tenths of a second.
+            val sc = squeeze(s, coarse)
+            val shifts = 2 * reach / coarse + 1
+            val score = DoubleArray(shifts)
+            // A delay d puts the line at t at t + d: heard bin i meets the line at i - d, s index i - d + reach.
+            for (k in 0 until shifts) {
+                val d = k - reach / coarse
+                var acc = 0.0
+                for (i in xc.indices) { val j = i - d + reach / coarse; if (j in sc.indices) acc += xc[i] * sc[j] }
+                score[k] = acc
+            }
+            val best = score.indices.maxBy { score[it] }
+            val sorted = score.sortedArray()
+            val median = sorted[shifts / 2]
+            val spread = sorted.map { abs(it - median) }.sorted()[shifts / 2] * 1.4826
+            if (spread <= 0) return null
+            // The best of all the rest, more than a second and a half away: a timing must stand out from that too.
+            val apart = 15
+            val second = score.indices.filter { abs(it - best) > apart }.maxOfOrNull { score[it] } ?: median
+            return Fit(speed, s, best, (score[best] - median) / spread, (score[best] - median) / max(second - median, 1e-9))
         }
-        val best = score.indices.maxBy { score[it] }
-        val sorted = score.sortedArray()
-        val median = sorted[shifts / 2]
-        val spread = sorted.map { abs(it - median) }.sorted()[shifts / 2] * 1.4826
-        if (spread <= 0) return null
-        // The best of all the rest, more than a second and a half away: a timing must stand out from that too.
-        val apart = 15
-        val second = score.indices.filter { abs(it - best) > apart }.maxOfOrNull { score[it] } ?: median
-        val sure = (score[best] - median) / spread
-        val ahead = (score[best] - median) / max(second - median, 1e-9)
+        val same = fit(1.0)
+        val other = speeds.filter { it != 1.0 }.mapNotNull { fit(it) }.maxByOrNull { it.sure }
+        // Another speed must stand out from the same by a fifth, and the same must not already be sure: a film whose lines drift
+        // stands at the same speed only where it is near the start.
+        val f = if (other != null && (same == null || other.sure > same.sure * 1.2 + 1 && other.sure > least)) other else same ?: return null
         val apartEnough = if (least > 0) 1.15 else 0.0
-        if (sure < least || ahead < apartEnough) return null
-        // Finer, within a tenth either side.
-        val dc = best - reach / coarse
-        var fine = dc * coarse; var top = Double.NEGATIVE_INFINITY
-        for (d in dc * coarse - coarse..dc * coarse + coarse) {
-            var acc = 0.0
-            for (i in 0 until n) { val j = i - d + reach; if (j in s.indices && s[j] > 0f) acc += x[i] }
-            if (acc > top) { top = acc; fine = d }
+        if (f.sure < least || f.ahead < apartEnough) return null
+        // Finer, within a tenth either side: the delay, and how well the lines fall there.
+        fun finer(f: Fit): Pair<Int, Double> {
+            val s = f.s
+            val dc = f.best - reach / coarse
+            var fine = dc * coarse; var top = Double.NEGATIVE_INFINITY
+            for (d in dc * coarse - coarse..dc * coarse + coarse) {
+                var acc = 0.0
+                for (i in 0 until n) { val j = i - d + reach; if (j in s.indices && s[j] > 0f) acc += x[i] }
+                if (acc > top) { top = acc; fine = d }
+            }
+            return fine to top
         }
-        return Timing(fine * 10L, sure)
+        // Speeds a thousandth apart (25 against 24 or 23.976) look alike over a few minutes: the one whose lines fall better.
+        val (g, at) = (listOf(f) + (if (f.speed == 1.0) emptyList() else speeds.filter { it != f.speed && it != 1.0 && abs(it - f.speed) < .002 }.mapNotNull { fit(it) }))
+            .map { it to finer(it) }.maxBy { it.second.second }.let { it.first to it.second.first }
+        // The line timed for t shows at t × speed + d: at the start, a delay of d / speed (and so much more as it plays).
+        return Timing((at * 10L / g.speed).roundToLong(), f.sure, g.speed)
     }
 
     /**
@@ -279,12 +314,22 @@ object Timer {
     private fun squeeze(a: FloatArray, by: Int): FloatArray = FloatArray((a.size + by - 1) / by) { k -> var s = 0f; for (i in k * by until min(a.size, k * by + by)) s += a[i]; s / by }
 }
 
+/** How much faster a subtitle's lines go at [speed] (a video running so much faster than they were timed for): "+4.3%". */
+fun paceLabel(speed: Double): String {
+    val tenths = ((1 / speed - 1) * 1000).roundToLong()
+    return (if (tenths >= 0) "+" else "−") + "${abs(tenths) / 10}.${abs(tenths) % 10}%"
+}
+
+/** What a timing by speech that moved the subtitles says it did, in a notice. */
+fun movedNotice(t: TimingState.Moved) = if (t.speed == 1.0) tr("Subtitles moved to {1} to match the speech", delayLabel(t.delayMs))
+    else tr("Subtitles moved to {1} and their speed changed by {2} to match the speech", delayLabel(t.delayMs), paceLabel(t.speed))
+
 /** What timing by speech has done, for the Subtitles panel to say. */
 sealed interface TimingState {
     data object Idle : TimingState
     data object Working : TimingState
-    /** Set to [delayMs]; it was [beforeMs]. [byItself]: as it played, no button pressed. */
-    data class Moved(val delayMs: Long, val beforeMs: Long, val byItself: Boolean) : TimingState
+    /** Set to [delayMs] (at the start) and [speed]; it was [beforeMs] and [beforeSpeed]. [byItself]: as it played, no button pressed. */
+    data class Moved(val delayMs: Long, val beforeMs: Long, val byItself: Boolean, val speed: Double = 1.0, val beforeSpeed: Double = 1.0) : TimingState
     /** Already as the speech is. */
     data object Right : TimingState
     data class Failed(val why: String) : TimingState
@@ -297,6 +342,14 @@ sealed interface TimingState {
  */
 class SpeechTiming(private val player: Player, private val scope: kotlinx.coroutines.CoroutineScope, private val delay: () -> Long, private val apply: (Long) -> Unit) {
     var state by androidx.compose.runtime.mutableStateOf<TimingState>(TimingState.Idle); private set
+    /**
+     * How much faster the video runs than the subtitle's lines were timed for (1 for the same): its delay grows as it plays, the
+     * delay set ([delay]) being the one at the start. Kept through a delay moved by hand; back to 1 with another stream or subtitle.
+     */
+    var speed by androidx.compose.runtime.mutableStateOf(1.0); private set
+    /** The delay the player is given for [base] (the one at the start) where it is now. */
+    fun shownDelay(base: Long) = base + drift(speed, player.positionMs)
+    private fun sameSpeed() { if (speed != 1.0) { speed = 1.0; player.delaySubtitles(delay()) } }
     private val heard = Heard()
     private val tap = Ear(heard)
     /** The player shares its sound as it plays. */
@@ -316,20 +369,22 @@ class SpeechTiming(private val player: Player, private val scope: kotlinx.corout
     private var asked = false
 
     /** Another stream opened: what was heard of the last is let go. */
-    fun opened() { job?.cancel(); heard.clear(); tap.reset(); lines = null; shown = null; timedAt = -1; aheadDone = false; state = TimingState.Idle }
+    fun opened() { job?.cancel(); heard.clear(); tap.reset(); lines = null; shown = null; timedAt = -1; aheadDone = false; sameSpeed(); state = TimingState.Idle }
     /** The person moved the delay themselves: left as they set it. */
     fun byHand() { byHand = true; job?.cancel(); if (state != TimingState.Idle) state = TimingState.Idle }
     /** [id]: the subtitle track now on (null for none). */
     suspend fun shown(id: String?) {
         if (id == shown) return
-        shown = id; lines = null; timedAt = -1; aheadDone = false; byHand = false; job?.cancel(); state = TimingState.Idle
+        shown = id; lines = null; timedAt = -1; aheadDone = false; byHand = false; job?.cancel(); sameSpeed(); state = TimingState.Idle
         if (id == null) return
         // mpv fetches a file only as it is chosen: given a few seconds to come.
         repeat(20) { player.subtitleFile()?.let { t -> if (shown == id) lines = saidIn(t).takeIf { it.isNotEmpty() }; return }; kotlinx.coroutines.delay(500) }
     }
 
     /** Heard as it plays, and timed by itself where [auto]; until the player goes. */
-    suspend fun follow(auto: () -> Boolean) {
+    suspend fun follow(auto: () -> Boolean): Unit = kotlinx.coroutines.coroutineScope {
+        // Timed for another speed: the delay goes on growing (or shrinking) as it plays, twice a second.
+        launch { while (true) { kotlinx.coroutines.delay(500); if (speed != 1.0) player.delaySubtitles(shownDelay(delay())) } }
         tapping = player.listen(tap)
         try {
             while (true) {
@@ -342,8 +397,11 @@ class SpeechTiming(private val player: Player, private val scope: kotlinx.corout
                     val t = timed(lines!!, maxOf(0, at - 480_000), at) ?: continue
                     val first = timedAt < 0
                     timedAt = at
-                    if (kotlin.math.abs(t.delayMs - delay()) >= (if (first) 250 else 500)) set(t.delayMs, true)
+                    if (t.speed != speed || kotlin.math.abs(t.at(at) - shownDelay(delay())) >= (if (first) 250 else 500)) set(t, true)
                 } else if (!aheadDone) { aheadDone = true; go(true) }
+                // Timed for another speed: speeds a thousandth apart can't be told apart in a few minutes, and a thousandth is
+                // 3.6 s in an hour. Read again a quarter of an hour on.
+                else if (speed != 1.0 && timedAt >= 0 && at - timedAt > 900_000) go(true)
             }
         } finally { player.listen(null) }
     }
@@ -354,7 +412,7 @@ class SpeechTiming(private val player: Player, private val scope: kotlinx.corout
         if (job?.isActive == true) { if (!asked) { asked = true; state = TimingState.Working } } else go(false)
     }
     /** Back to the delay before. */
-    fun undo() { (state as? TimingState.Moved)?.let { apply(it.beforeMs) }; byHand = true; state = TimingState.Idle }
+    fun undo() { (state as? TimingState.Moved)?.let { speed = it.beforeSpeed; apply(it.beforeMs); player.delaySubtitles(shownDelay(it.beforeMs)) }; byHand = true; state = TimingState.Idle }
 
     private fun go(byItself: Boolean) {
         asked = !byItself
@@ -385,16 +443,19 @@ class SpeechTiming(private val player: Player, private val scope: kotlinx.corout
             }
             when {
                 found == null -> if (asked) state = TimingState.Failed(if (!read && !tapping) tr("Couldn't read this stream's sound") else tr("No clear match with the speech here. Try where people talk"))
-                kotlin.math.abs(found.delayMs - delay()) < 100 -> { timedAt = at; if (asked) state = TimingState.Right }
-                else -> { timedAt = at; set(found.delayMs, !asked) }
+                // Again by itself, it moves them only where they are clearly off (as while it is heard playing: [follow]).
+                found.speed == speed && kotlin.math.abs(found.at(at) - shownDelay(delay())) < (if (!asked && timedAt >= 0) 500 else 100) -> { timedAt = at; if (asked) state = TimingState.Right }
+                else -> { timedAt = at; set(found, !asked) }
             }
         }
     }
     private suspend fun timed(said: List<Said>, fromMs: Long, toMs: Long) = withContext(Dispatchers.Default) { Timer.time(heard, said, fromMs, toMs) }
-    private fun set(ms: Long, byItself: Boolean) {
-        val before = delay()
-        apply(ms)
-        state = TimingState.Moved(ms, before, byItself)
+    private fun set(t: Timing, byItself: Boolean) {
+        val before = delay(); val beforeSpeed = speed
+        speed = t.speed
+        apply(t.delayMs)
+        if (speed != 1.0) player.delaySubtitles(shownDelay(t.delayMs))
+        state = TimingState.Moved(t.delayMs, before, byItself, t.speed, beforeSpeed)
     }
     /** The most two minutes of sound read ahead may take to come, and the most all reading ahead may take. */
     internal var pieceMs = 60_000L

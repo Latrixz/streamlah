@@ -41,10 +41,22 @@ import kotlin.io.encoding.Base64
 
 /** Where [b] is, in a few words: "Chapter 42  ·  Page 7", "S1 E5  ·  18:42", a film's moment alone. */
 fun bookmarkWhere(b: Bookmark): String = when {
-    b.video -> listOfNotNull(place(b.season, b.number), clock(b.ms)).joinToString("  ·  ")
+    b.video -> listOfNotNull(episodeOf(b), clock(b.ms)).joinToString("  ·  ")
     b.manga -> listOfNotNull(chapterName(b), tr("Page {1}", b.page + 1)).joinToString("  ·  ")
     // A paragraph says itself by its first words, where there are any.
     else -> listOfNotNull(chapterName(b), if (b.words.isNullOrBlank()) tr("{1}% read", (b.within * 100).toInt()) else null).joinToString("  ·  ")
+}
+/**
+ * A video's episode: S1 E5 by its numbers, else its source's name for it (issue 44: an episode with no number said only its time).
+ * Not a film's ("Full movie", the film's own name), nor the title's own name.
+ */
+private fun episodeOf(b: Bookmark) = place(b.season, b.number)
+    ?: b.name?.trim()?.takeIf { it.isNotEmpty() && !b.title.isFilm && !it.equals(b.title.name.trim(), ignoreCase = true) }
+/** [b] numbered by its place among [all], its title's episodes, where its source gave it neither a number nor a name and there are several. */
+internal fun numberedAmong(b: Bookmark, all: List<Episode>): Bookmark {
+    if (!b.video || b.number != null || !b.name.isNullOrBlank()) return b
+    val at = all.indexOfFirst { it.data == b.data }
+    return if (all.size > 1 && at >= 0) b.copy(number = at + 1) else b
 }
 private fun chapterName(b: Bookmark) = b.name?.takeIf { it.isNotBlank() } ?: b.number?.let { tr("Chapter {1}", it) }
 

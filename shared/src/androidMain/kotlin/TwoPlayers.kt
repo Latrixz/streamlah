@@ -14,7 +14,7 @@ import kotlinx.coroutines.flow.first
  * video plays ([swap]): the same stream opened in the other from the moment it was at, its look, speed and sound as they were, and its
  * subtitle and sound track chosen again by name.
  */
-internal class TwoPlayers(c: Context, private val exo: () -> Player, private val mpv: () -> MpvVideo?, second: Boolean) : Player, TakesFrames {
+internal class TwoPlayers(c: Context, private val exo: () -> Player, private val mpv: () -> MpvVideo?, second: Boolean) : Player, TakesFrames, Previews {
     var now by mutableStateOf(if (second) mpv() ?: exo() else exo()); private set
     val isMpv get() = now is MpvVideo
 
@@ -66,7 +66,7 @@ internal class TwoPlayers(c: Context, private val exo: () -> Player, private val
         val sub = was.subtitleTracks.firstOrNull { it.on }?.label; val sound = was.audioTracks.firstOrNull { it.on }?.label
         was.release()
         now = to
-        looks?.let(to::look); font?.let(to::subFont); if (shaders.isNotEmpty()) to.upscale(shaders); if (muted) to.mute(true)
+        looks?.let(to::look); font?.let(to::subFont); if (shaders.isNotEmpty()) to.upscale(shaders); if (muted) to.mute(true); if (silent) to.hush(true)
         if (speed != 1f) to.changeSpeed(speed); if (delay != 0L) to.delaySubtitles(delay)
         opened?.let { o ->
             if (o.held && !going) to.ready(o.stream, o.subtitles, o.software, o.maxHeight, o.others) else to.open(o.stream, o.subtitles, at, o.software, o.maxHeight, o.others)
@@ -87,6 +87,7 @@ internal class TwoPlayers(c: Context, private val exo: () -> Player, private val
     override val playing get() = now.playing
     override val going get() = now.going
     override val liveMs get() = now.liveMs
+    override val live get() = now.live
     override val buffering get() = now.buffering
     override val ended get() = now.ended
     override val failure get() = now.failure
@@ -121,7 +122,16 @@ internal class TwoPlayers(c: Context, private val exo: () -> Player, private val
     override fun seekTo(ms: Long) = now.seekTo(ms)
     override fun seekExactly(ms: Long) = now.seekExactly(ms)
     override fun mute(on: Boolean) { muted = on; now.mute(on) }
+    /** The person's Mute ([Player.hush]), kept as the other player takes over. */
+    private var silent = false
+    override fun hush(on: Boolean) { silent = on; now.hush(on) }
     override suspend fun facts() = now.facts()
+    // ExoPlayer's; mpv makes none on Android yet.
+    override val previewPicture get() = (now as? Previews)?.previewPicture
+    override val previewMs get() = (now as? Previews)?.previewMs ?: -1L
+    override val previewExact get() = (now as? Previews)?.previewExact == true
+    override fun preview(ms: Long) { (now as? Previews)?.preview(ms) }
+    override fun ready() = (now as? Previews)?.ready() ?: true
     override suspend fun frame(path: String) = (now as? TakesFrames)?.frame(path) ?: false
     override fun listen(ear: Ear?) = now.listen(ear)
     override suspend fun hearAhead(fromMs: Long, toMs: Long, ear: Ear) = now.hearAhead(fromMs, toMs, ear)

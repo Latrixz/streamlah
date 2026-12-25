@@ -27,6 +27,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.animation.core.animateFloat
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
@@ -173,7 +177,9 @@ fun PlayerPanel(
             Box(Modifier.fillMaxWidth().height(18.dp), Alignment.Center) { Box(Modifier.size(36.dp, 4.dp).background(Ink.line, RoundedCornerShape(2.dp))) }
             Tabs(tabs, tab, head) { t -> finding = false; subPage = null; marking = false; info = false; effects = false; onTab(t) }
         }
-        Box(Modifier.weight(1f).fillMaxWidth()) {
+        BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
+            // Tall enough for what plays now above the sources (not a phone on its side, where it would push them out of sight).
+            val tall = maxHeight >= 480.dp
             when (tab) {
                 Panel.Subtitles -> {
                     fun find(n: Int) { findFor = n; finding = true }
@@ -213,6 +219,8 @@ fun PlayerPanel(
                 }
                 Panel.Sources -> Rows {
                     val playing = groups.firstOrNull { pick in it.rows }?.name
+                    // What plays now, as Stream info has it, in short (issue 31); none while one is being chosen.
+                    if (tall && pick >= 0 && player.showing) item(key = "now") { NowPlaying(player, playing, if (s.episodes.size > 1) s.episodes[s.index].full() else s.title.name) { info = true; onTab(Panel.More) } }
                     val open = openSource ?: playing
                     if (shelves.isNotEmpty()) item(key = "shelves") {
                         val type = LocalType.current; val all = listOf<String?>(null) + shelves
@@ -245,7 +253,9 @@ fun PlayerPanel(
                         }
                         if (open == g.name) lines(g.rows, { "r$it" }) { i ->
                             StreamPick(links[i], i == pick, if (i == pick) null else if (i in slow) tr("Slow to start") else if (i in failed) tr("Didn't play") else null, i in failed && i !in slow,
-                                onHold = heldNav?.let { n -> { n.sheet = Sheet(links[i].name, null, heldStream(store, drawer, s.title, s.episodes[s.index], links[i], streams?.subtitles.orEmpty(), elsewhere = false).actions) } }) { act.onStream(i) }
+                                onHold = heldNav?.let { n -> { n.sheet = Sheet(links[i].name, null, heldStream(store, drawer, s.title, s.episodes[s.index], links[i], streams?.subtitles.orEmpty(), elsewhere = false, download = true).actions) } },
+                                // A computer's buttons at its end: its link, its download (another app is under More).
+                                quick = remember(links[i], s.index) { heldStream(store, drawer, s.title, s.episodes[s.index], links[i], streams?.subtitles.orEmpty(), elsewhere = false, download = true).row }) { act.onStream(i) }
                         }
                     }
                     // Torrents it gave that can't play here: said, so that they aren't thought missing.
@@ -268,11 +278,11 @@ fun PlayerPanel(
                     // Every speed Settings has (1.75x, 2.5x…, Dusht asked), as a dial with a track to drag: ten side by side don't fit, nor a row to scroll on a computer.
                     line {
                         val all = (startSpeeds + player.speed).distinct().sorted(); val at = all.indexOf(player.speed)
-                        Dial(tr("Speed"), if (player.speed == 1f) tr("Normal") else speedLabel(player.speed), lead = tile(Icons.speed, Hue.blue),
-                            less = { if (at > 0) store.chooseSpeed(player, all[at - 1]) }, at = at.toFloat() / all.lastIndex,
-                            slide = { f -> all[kotlin.math.round(f * all.lastIndex).toInt().coerceIn(0, all.lastIndex)].let { v -> if (v != player.speed) store.chooseSpeed(player, v) } },
+                        Dial(tr("Speed"), if (player.speed == 1f) tr("Normal") else speedLabel(player.speed), note = store.speedKeptFor(s.title), lead = tile(Icons.speed, Hue.blue),
+                            less = { if (at > 0) store.chooseSpeed(player, s.title, all[at - 1]) }, at = at.toFloat() / all.lastIndex,
+                            slide = { f -> all[kotlin.math.round(f * all.lastIndex).toInt().coerceIn(0, all.lastIndex)].let { v -> if (v != player.speed) store.chooseSpeed(player, s.title, v) } },
                             // Back to normal in one tap (asked on Discord: the row of speeds before had 1x a tap away).
-                            reset = if (player.speed != 1f) { { store.chooseSpeed(player, 1f) } } else null, resetName = tr("Normal")) { if (at < all.lastIndex) store.chooseSpeed(player, all[at + 1]) }
+                            reset = if (player.speed != 1f) { { store.chooseSpeed(player, s.title, 1f) } } else null, resetName = tr("Normal")) { if (at < all.lastIndex) store.chooseSpeed(player, s.title, all[at + 1]) }
                     }
                     line { Few(tr("Picture"), Fit.entries, prefs.fit, { it.label }, lead = tile(Icons.fit, Hue.slate)) { f -> store.setPrefs { it.copy(fit = f) } } }
                     // Larger by steps, about the middle; two fingers or the wheel with Ctrl choose any size and move it about.
@@ -396,7 +406,7 @@ private fun Subtitles(player: Player, delayMs: Long, timing: TimingState, act: P
                 Pick(tr("Time by speech"), false, note = when (timing) {
                     TimingState.Idle -> tr("Moves the lines to where people speak")
                     TimingState.Working -> tr("Listening…")
-                    is TimingState.Moved -> tr("Moved to {1}", delayLabel(timing.delayMs))
+                    is TimingState.Moved -> if (timing.speed == 1.0) tr("Moved to {1}", delayLabel(timing.delayMs)) else tr("Moved to {1}, speed {2}", delayLabel(timing.delayMs), paceLabel(timing.speed))
                     TimingState.Right -> tr("Already matches the speech")
                     is TimingState.Failed -> timing.why
                 }, opens = false, lead = tile(Icons.mic, Hue.violet)) { act.onTime() }
@@ -579,10 +589,11 @@ private fun LazyListScope.look(p: Prefs, store: Store) {
     fun set(f: (Prefs) -> Prefs) { store.setPrefs(f) }
     line("look size") { NumberDial(tr("Size"), p.size, 30..220, 10) { v -> set { it.copy(size = v) } } }
     line("look raise") { NumberDial(tr("Height"), p.raise, 0..40, 2) { v -> set { it.copy(raise = v) } } }
+    line("look width") { NumberDial(tr("Width"), p.subtitles.width, 40..100, 5) { v -> set { it.copy(subtitles = it.subtitles.copy(width = v)) } } }
     line("look tint") { ColourLine(tr("Colour"), p.textColour) { v -> set { it.withText(v) } } }
     line("look solid") { NumberDial(tr("Opacity"), p.textSolid, 20..100, 10) { v -> set { it.copy(textSolid = v) } } }
     line("look edge") { Few(tr("Edge"), Edge.entries, p.edge, { it.label }) { v -> set { it.copy(edge = v) } } }
-    if (p.edge == Edge.Outline) line("look outline") { NumberDial(tr("Outline thickness"), p.outline, 50..400, 25) { v -> set { it.copy(outline = v) } } }
+    if (p.edge == Edge.Outline) line("look outline") { NumberDial(tr("Outline thickness"), p.outline, 50..400, 25) { v -> set { it.copy(subtitles = it.subtitles.copy(outline = v)) } } }
     if (p.edge != Edge.None) line("look edge tint") { ColourLine(tr("Edge colour"), p.edgeColour) { v -> set { it.copy(edgeRgb = v) } } }
     if (p.edge != Edge.None) line("look edge solid") { NumberDial(tr("Edge opacity"), p.edgeSolid, 10..100, 10) { v -> set { it.copy(edgeSolid = v) } } }
     line("look box") { NumberDial(tr("Background"), p.boxSolid, 0..100, 10, { if (it == 0) tr("None") else "$it%" }) { v -> set { it.copy(box = v) } } }
@@ -989,14 +1000,20 @@ private fun QualityTag(text: String, lit: Boolean) = Box(Modifier.border(1.5.dp,
  * or was slow to.
  */
 @Composable
-private fun StreamPick(s: Stream, on: Boolean, status: String?, /** It didn't play: [status] in red. */ down: Boolean, onHold: (() -> Unit)? = null, onClick: () -> Unit) {
+private fun StreamPick(s: Stream, on: Boolean, status: String?, /** It didn't play: [status] in red. */ down: Boolean, onHold: (() -> Unit)? = null, /** Buttons at its end. */ quick: List<RowAction> = emptyList(), onClick: () -> Unit) {
     val type = LocalType.current
     val whole = LocalStore.current.prefs.wholeStreamNames
     val f = remember(s.name, s.quality) { streamFace(s.name).let { if (it.height <= 0 && s.quality > 0) it.copy(height = s.quality) else it } }
     val facts = remember(f) { factsOf(f) }
     // Its quality is at its end, as before: not again among the badges.
     val badges = remember(f) { badgesOf(f).filter { it.kind != BadgeKind.Quality } }
-    Row(Modifier.fillMaxWidth().pressable(14.dp, onLong = onHold, onClick = onClick).background(if (on) Ink.line else Ink.raised, RoundedCornerShape(14.dp)).padding(start = 20.dp, end = 14.dp, top = 12.dp, bottom = 12.dp), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
+    // Its buttons, Right from the row; Left from the first comes back.
+    val self = remember { FocusRequester() }; val into = remember { FocusRequester() }
+    // Its group's corners (square under its source's line), as an episode's line has them.
+    val end = LocalEnd.current
+    Row(Modifier.fillMaxWidth().then(if (quick.isEmpty()) Modifier else Modifier.focusRequester(self).onPreviewKeyEvent { k ->
+        k.type == KeyEventType.KeyDown && k.key == Key.DirectionRight && runCatching { into.requestFocus(); true }.getOrDefault(false)
+    }).pressable(14.dp, inside = end?.ring, onLong = onHold, onClick = onClick).background(if (on) Ink.line else Ink.raised, end?.shape ?: RoundedCornerShape(14.dp)).padding(start = 20.dp, end = 14.dp, top = 12.dp, bottom = 12.dp), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
         Column(Modifier.weight(1f), Arrangement.spacedBy(3.dp)) {
             if (whole && f.given.isNotEmpty()) Txt(f.given, settingName(type).copy(fontSize = 14.sp, lineHeight = 19.sp), maxLines = 12)
             else {
@@ -1012,7 +1029,86 @@ private fun StreamPick(s: Stream, on: Boolean, status: String?, /** It didn't pl
                 if (on) Icon(Icons.check, 16.dp, Ink.pandan)
             }
             if (f.size != null) Txt(f.size, type.label.copy(fontSize = 14.sp, fontWeight = FontWeight.Bold))
+            if (quick.isNotEmpty()) RowActions(quick, into, self)
         }
+    }
+}
+
+/**
+ * What plays now, at the top of Sources (issue 31), as a card: its quality (by the picture's own size) big in the accent, where it
+ * comes from and [about] (the episode), a dot that breathes; the picture in four numbers on a darker band; the sound in chips, its
+ * language's flag first; All details along its foot, to Stream info ([onAll]), the one stop for a remote. None where the player says
+ * nothing of what it plays.
+ */
+@Composable
+private fun NowPlaying(player: Player, source: String?, about: String?, onAll: () -> Unit) {
+    val type = LocalType.current
+    val facts by produceState<Facts?>(null, player) { while (true) { value = runCatching { player.facts() }.getOrNull(); kotlinx.coroutines.delay(1000) } }
+    // A player that says nothing of it (a TV cast to): none.
+    val f = facts ?: return
+    val accent = Ink.pandan
+    val w = f.width; val h = f.height
+    val quality = if (w <= 0 || h <= 0) null else when { w >= 3800 || h >= 2100 -> "4K"; w >= 2500 || h >= 1400 -> "1440p"; w >= 1900 || h >= 1000 -> "1080p"; w >= 1260 || h >= 700 -> "720p"; else -> "${h}p" }
+    val picture = listOfNotNull(
+        (if (w > 0 && h > 0) "$w×$h" else null)?.let { tr("Picture") to it },
+        f.fps.takeIf { it > 0 }?.let { tr("Frame rate") to ((it * 1000).toInt() / 1000.0).toString().removeSuffix(".0") },
+        f.bitrate.takeIf { it > 0 }?.let { b -> tr("Bitrate") to if (b >= 1_000_000) tr("{1} Mbps", ((b / 100_000) / 10.0).toString()) else tr("{1} kbps", b / 1000) },
+        listOfNotNull(f.hdr, f.codec?.takeIf { it != "Dolby Vision" }).joinToString(" · ").takeIf { it.isNotEmpty() }?.let { tr("Video") to it },
+    )
+    val lang = languageNamed(player.audioTracks.firstOrNull { it.on }?.lang)
+    val sound = listOfNotNull(
+        f.audioCodec?.takeIf { it.isNotBlank() },
+        when (f.channels) { 0 -> null; 1 -> tr("Mono"); 2 -> tr("Stereo"); 6 -> "5.1"; 8 -> "7.1"; else -> f.channels.toString() },
+        f.sampleRate.takeIf { it > 0 }?.let { tr("{1} kHz", (it / 100 / 10.0).toString().removeSuffix(".0")) },
+    )
+    val shape = RoundedCornerShape(18.dp)
+    Column(Modifier.fillMaxWidth().padding(bottom = 8.dp).clip(shape)
+        .background(Ink.raised).background(Brush.linearGradient(listOf(accent.copy(alpha = if (Ink.light) .12f else .16f), Color.Transparent), end = androidx.compose.ui.geometry.Offset(700f, 500f)))
+        .border(1.dp, Ink.ivory.copy(alpha = .07f), shape)) {
+        Column(Modifier.padding(start = 16.dp, end = 16.dp, top = 16.dp), Arrangement.spacedBy(12.dp)) {
+            Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                quality?.let { Txt(it, type.label.copy(fontSize = 15.sp, fontWeight = FontWeight.ExtraBold, color = accent), Modifier.background(accent.copy(alpha = .16f), RoundedCornerShape(10.dp)).padding(horizontal = 10.dp, vertical = 6.dp), maxLines = 1) }
+                Column(Modifier.weight(1f)) {
+                    Txt(source ?: tr("Playing now"), type.label.copy(fontSize = 15.sp, fontWeight = FontWeight.Bold), maxLines = 1)
+                    Txt(about ?: tr("Playing now"), settingNote(type), maxLines = 1)
+                }
+                Breathing(Hue.green)
+            }
+            // The picture: four numbers on a darker band, a hairline between them.
+            if (picture.isEmpty()) Txt(tr("Starting…"), settingNote(type), maxLines = 1)
+            else Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min).clip(RoundedCornerShape(12.dp)).background(Color.Black.copy(alpha = if (Ink.light) .05f else .22f))) {
+                picture.forEachIndexed { i, (name, value) ->
+                    if (i > 0) Box(Modifier.width(1.dp).fillMaxHeight().background(Ink.ivory.copy(alpha = .06f)))
+                    Column(Modifier.weight(1f).padding(horizontal = 10.dp, vertical = 9.dp)) {
+                        Txt(name.uppercase(), type.small.copy(fontSize = 10.sp, letterSpacing = .5.sp, fontWeight = FontWeight.SemiBold), maxLines = 1)
+                        Txt(value, type.label.copy(fontSize = 14.sp, fontWeight = FontWeight.Bold), Modifier.padding(top = 2.dp), maxLines = 1)
+                    }
+                }
+            }
+            // The sound: quiet chips, its language's flag first.
+            if (lang != null || sound.isNotEmpty()) Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), Arrangement.spacedBy(6.dp), Alignment.CenterVertically) {
+                val chip = Modifier.background(Ink.ivory.copy(alpha = .06f), RoundedCornerShape(8.dp)).padding(horizontal = 9.dp, vertical = 5.dp)
+                lang?.let { l -> Row(chip, Arrangement.spacedBy(6.dp), Alignment.CenterVertically) { Flag(l, 14.dp); Txt(tr(l), type.small.copy(fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = Ink.ivory), maxLines = 1) } }
+                sound.forEach { Txt(it, type.small.copy(fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = Ink.ivory), chip, maxLines = 1) }
+            }
+        }
+        // All details along its foot.
+        Box(Modifier.padding(top = 12.dp).fillMaxWidth().height(1.dp).background(Ink.ivory.copy(alpha = .06f)))
+        Row(Modifier.fillMaxWidth().pressable(0.dp, inside = RoundedCornerShape(bottomStart = 18.dp, bottomEnd = 18.dp), onClick = onAll).padding(horizontal = 16.dp, vertical = 12.dp), Arrangement.SpaceBetween, Alignment.CenterVertically) {
+            Txt(tr("All details"), type.small.copy(fontSize = 12.5.sp, color = accent, fontWeight = FontWeight.SemiBold), Modifier.weight(1f), maxLines = 1)
+            Icon(Icons.forward, 12.dp, accent)
+        }
+    }
+}
+
+/** A dot that breathes, slowly: something going on now (still where graphics are light). */
+@Composable
+private fun Breathing(hue: Color) {
+    val still = LocalStore.current.light
+    val glow = if (still) 1f else androidx.compose.animation.core.rememberInfiniteTransition().animateFloat(.35f, 1f, androidx.compose.animation.core.infiniteRepeatable(androidx.compose.animation.core.tween(1400), androidx.compose.animation.core.RepeatMode.Reverse)).value
+    Box(Modifier.size(18.dp), Alignment.Center) {
+        Box(Modifier.size(16.dp).background(hue.copy(alpha = .18f * glow), CircleShape))
+        Box(Modifier.size(8.dp).background(hue, CircleShape))
     }
 }
 
@@ -1154,7 +1250,7 @@ fun Dial(name: String, value: String, note: String? = null, modifier: Modifier =
         // A stepper: less, the value, more, in one outlined piece.
         Row(Modifier.padding(end = 10.dp).border(1.dp, Ink.line, RoundedCornerShape(10.dp)).clip(RoundedCornerShape(10.dp)), verticalAlignment = Alignment.CenterVertically) {
             Box(Modifier.size(36.dp, 34.dp).pointerInput(Unit) { detectTapGestures { back() } }, Alignment.Center) { Txt("−", type.label.copy(fontSize = 17.sp)) }
-            Box(Modifier.height(34.dp).background(Ink.line.copy(alpha = .55f)).widthIn(min = 54.dp, max = 130.dp).padding(horizontal = 8.dp), Alignment.Center) { Txt(value, type.small.copy(color = Ink.ivory, textAlign = TextAlign.Center, fontWeight = FontWeight.Bold), maxLines = 1) }
+            Box(Modifier.height(34.dp).background(Ink.lineAt(.55f)).widthIn(min = 54.dp, max = 130.dp).padding(horizontal = 8.dp), Alignment.Center) { Txt(value, type.small.copy(color = Ink.ivory, textAlign = TextAlign.Center, fontWeight = FontWeight.Bold), maxLines = 1) }
             Box(Modifier.size(36.dp, 34.dp).pointerInput(Unit) { detectTapGestures { on() } }, Alignment.Center) { Txt("+", type.label.copy(fontSize = 17.sp)) }
         }
         }
@@ -1164,7 +1260,7 @@ fun Dial(name: String, value: String, note: String? = null, modifier: Modifier =
 
 /** A dial's track: filled in the accent as far as it is set, its knob dragged or the line tapped (from the right in a language read so). */
 @Composable
-private fun DialTrack(at: Float, rtl: Boolean, modifier: Modifier, set: (Float) -> Unit) {
+internal fun DialTrack(at: Float, rtl: Boolean, modifier: Modifier, set: (Float) -> Unit) {
     val to by rememberUpdatedState(set)
     fun of(x: Float, w: Int) = ((if (rtl) w - x else x) / w).coerceIn(0f, 1f)
     Box(modifier.fillMaxWidth().height(30.dp)
@@ -1302,7 +1398,7 @@ fun DownloadSubtitlesScreen(s: Screen.DownloadSubtitles, nav: Nav) {
                 store.downloads.translatedFrom(d)?.takeIf { d.texts.none { saysLanguage(it.lang, toLang) } }?.let { from ->
                     line {
                         Pick(tr("Translate into {1}", if ('-' in to) translateLanguages[to] ?: to else tr(toLang)), false, note = if (translating) tr("Translating subtitles…") else tr("From {1}, with {2}", tr(from.lang), translatorName(store)), lead = tile(Icons.translate, Hue.blue)) {
-                            nav.sheet = Sheet(tr("Translate these subtitles?"), tr("Their words are sent to Google Translate, free and without an account; it takes a few seconds."),
+                            nav.sheet = Sheet(tr("Translate these subtitles?"), if (ownAiOf(store.prefs, store.saved.keys)?.onDevice == true) tr("Their words are translated on this device; nothing is sent. It takes a few minutes.") else tr("Their words are sent to Google Translate, free and without an account; it takes a few seconds."),
                                 listOf(tr("Translate into {1}", targetName(store.prefs)) to { translate(to) }, tr("Another language") to { chooseTarget(store, nav) { translate(translateTarget(store.prefs)) } }))
                         }
                     }

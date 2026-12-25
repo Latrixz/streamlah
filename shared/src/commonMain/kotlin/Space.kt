@@ -45,10 +45,18 @@ data class SpaceData(val shelf: Shelf = Shelf(), val kit: Kit = Kit(), /** Minut
     /** Its own websites (Extensions › Websites): those of outside aren't shown in it, nor its own outside. */
     val sites: List<MediaServer> = emptyList(),
     /** Its own bookmarks in the Browser: those of outside aren't shown in it, nor its own outside. */
-    val marks: List<SitePin> = emptyList()) {
+    val marks: List<SitePin> = emptyList(),
+    /** Its own settings, whatever they are outside ([SpaceOwn]). */
+    val own: SpaceOwn = SpaceOwn()) {
     /** Nothing in it, and never made theirs: one made by a mistyped password, or by someone trying, goes when it locks. */
     val empty get() = !kept && shelf == Shelf() && kit.repos.isEmpty() && kit.installed.isEmpty() && kit.addons.isEmpty() && kit.nuvio.isEmpty() && sites.isEmpty() && marks.isEmpty()
 }
+
+/**
+ * What a private space has of its own among the settings, over the profile's while it is open (Du5ht, Discord): the speed every video in it
+ * starts at, and who is asked for addresses ([Prefs.dns]); [dns] null, as outside. Sealed with it: it syncs and is backed up in it, and says nothing outside.
+ */
+@Serializable data class SpaceOwn(val speed: Float = 1f, val dns: Resolver? = null, val dnsUrl: String = "")
 
 /** Its lists of extensions keep only what is installed from them: the rest is fetched again when it opens. */
 fun Kit.slim() = copy(repos = repos.map { r -> r.copy(plugins = r.plugins.filter { p -> installed.any { it.info.internalName == p.internalName } }) })
@@ -96,15 +104,19 @@ fun SpaceFile.open(key: ByteArray): SpaceData? = unsealWith(key, data)?.let { ru
 fun spaceText(f: SpaceFile) = spaceJson.encodeToString(SpaceFile.serializer(), f)
 fun spaceOf(text: String?): SpaceFile? = text?.takeIf { it.isNotBlank() }?.let { runCatching { spaceJson.decodeFromString(SpaceFile.serializer(), it) }.getOrNull() }
 
+/** Whose something played is: the [profile]'s, in its private [space] (its file's id) or, null, out of it. */
+data class Whose(val profile: String, val space: String?)
+
 /** A space that is open: the profile's own shelf and extensions wait in memory meanwhile, and are what is saved and synced. */
 class OpenSpace(val file: SpaceFile, val key: ByteArray, val outside: Shelf, val outsideKit: Kit, val lockAfter: Int, val kept: Boolean = false, val pauseAway: Boolean = true,
     /** The secret half of its drop box ([SpaceData.box]). */ val boxSeed: ByteArray? = null,
-    /** The websites of outside, waiting meanwhile as its shelf and extensions do. */ val outsideSites: List<MediaServer> = emptyList()) {
-    fun with(file: SpaceFile = this.file, key: ByteArray = this.key, outsideKit: Kit = this.outsideKit, lockAfter: Int = this.lockAfter, kept: Boolean = this.kept, pauseAway: Boolean = this.pauseAway) =
-        OpenSpace(file, key, outside, outsideKit, lockAfter, kept, pauseAway, boxSeed, outsideSites)
+    /** The websites of outside, waiting meanwhile as its shelf and extensions do. */ val outsideSites: List<MediaServer> = emptyList(),
+    /** Its own settings ([SpaceData.own]). */ val own: SpaceOwn = SpaceOwn()) {
+    fun with(file: SpaceFile = this.file, key: ByteArray = this.key, outsideKit: Kit = this.outsideKit, lockAfter: Int = this.lockAfter, kept: Boolean = this.kept, pauseAway: Boolean = this.pauseAway, own: SpaceOwn = this.own) =
+        OpenSpace(file, key, outside, outsideKit, lockAfter, kept, pauseAway, boxSeed, outsideSites, own)
     /** As it is now, to be sealed. */
     fun data(shelf: Shelf, kit: Kit, kept: Boolean, settings: Map<String, Map<String, String>>, manga: Map<String, Map<String, kotlinx.serialization.json.JsonElement>>, sites: List<MediaServer>, marks: List<SitePin> = emptyList()) =
-        SpaceData(shelf, kit, lockAfter, kept, pauseAway, settings, manga, boxSeed?.let(::b64u), sites, marks)
+        SpaceData(shelf, kit, lockAfter, kept, pauseAway, settings, manga, boxSeed?.let(::b64u), sites, marks, own)
 }
 
 /** While a private space is open, pictures aren't written to the disk's cache: those there already are read, the rest kept in memory only. */

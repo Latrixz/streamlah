@@ -106,6 +106,20 @@ object MkvHeads {
         return listOf(hop.idAt to id, hop.positionAt to position)
     }
 
+    /**
+     * Where to read next when the SeekHead read at [Hop.to] ([second]) names no index but yet another SeekHead, from the
+     * file's start, as HDHub4u's files have three (Discord #general, a Doraemon film from JustPlay: the first names the
+     * second, that one a third, and the third the Cues). Null where it names the index, or nothing to go on to.
+     */
+    fun onward(hop: Hop, second: ByteArray): Long? {
+        val e = element(second, 0)?.takeIf { it.id == SEEK_HEAD } ?: return null
+        val size = e.size ?: return null
+        if (e.data + size > second.size) return null
+        val lines = lines(second, e.data, e.data + size.toInt())
+        if (lines.any { it.id == CUES }) return null
+        return lines.firstOrNull { it.id == SEEK_HEAD }?.let { hop.segment + it.position }?.takeIf { it != hop.to }
+    }
+
     /** [n] bytes read into [buffer] at [offset], from [at] in the file, changed where [patch] says. */
     fun apply(patch: List<Pair<Long, ByteArray>>, at: Long, buffer: ByteArray, offset: Int, n: Int) {
         if (n <= 0) return

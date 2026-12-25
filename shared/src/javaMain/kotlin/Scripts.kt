@@ -48,6 +48,8 @@ class Scripts(base: OkHttpClient) {
     var heard by runner::heard
     var clearance by runner::clearance
     var captcha by runner::captcha
+    /** How many engines are kept ready between calls ([ScriptRunner.keep]). */
+    var keep by runner::keep
     suspend fun sky(setup: List<String>, code: String, call: String, timeoutMs: Long, ask: ScriptAsk? = null) = runner.sky(setup, code, call, timeoutMs, ask)
     suspend fun nuvio(polyfill: String, code: String, id: String, settings: String, tmdbKey: String, call: String, timeoutMs: Long) = runner.nuvio(polyfill, code, id, settings, tmdbKey, call, timeoutMs)
 }

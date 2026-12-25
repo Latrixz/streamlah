@@ -56,6 +56,18 @@ class PrefsTest {
         assertEquals(now, json.decodeFromString(Prefs.serializer(), written))
         assertEquals(DoneSort.Score, json.decodeFromString(Saved.serializer(), """{"prefs":{"doneSort":"Score"}}""").prefs.orders.done)
     }
+    // The trailer's sound and wait moved into Prefs.trailer (no room for issue 37's language): chosen before stays chosen.
+    @Test fun trailersMoved() {
+        val json = Json { ignoreUnknownKeys = true }
+        val old = json.decodeFromString(Prefs.serializer(), """{"trailerSound":true,"trailerWait":5,"doneSort":"Name"}""")
+        assertEquals(TrailerLook(sound = true, wait = 5), old.trailer); assertTrue(old.trailerSound); assertEquals(5, old.trailerWait); assertEquals(DoneSort.Name, old.orders.done)
+        assertEquals(TrailerLook(), json.decodeFromString(Prefs.serializer(), "{}").trailer)
+        val now = old.copy(trailer = old.trailer.copy(dubbed = false))
+        val written = Json.encodeToString(Prefs.serializer(), now)
+        assertFalse("\"trailerSound\"" in written || "\"trailerWait\"" in written)
+        assertEquals(now, json.decodeFromString(Prefs.serializer(), written))
+        assertEquals(3, json.decodeFromString(Saved.serializer(), """{"prefs":{"trailerWait":3}}""").prefs.trailer.wait)
+    }
     // Issue 21: Live TV in its own player, or as videos are.
     @Test fun livePlayer() {
         val vlc = Prefs(player = "org.videolan.vlc")

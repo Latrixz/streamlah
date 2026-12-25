@@ -30,3 +30,8 @@
 -keepclassmembers class androidx.compose.ui.platform.AndroidComposeViewAccessibilityDelegateCompat { java.util.List _enabledServices; }
 # mpv's bridge (tools/mpv-android/slmpv.c) finds these by their names: Java_com_streamlah_MpvJni_….
 -keep class com.streamlah.MpvJni { native <methods>; }
+# llama.cpp's wrapper (tools/llama/slllama.cpp) finds these by their names: Java_com_streamlah_LlamaNative_….
+-keep class com.streamlah.LlamaNative { native <methods>; }
+# QuickJS's library (libquickjs.so) makes its own classes from C by their names and constructors (MemoryUsage, for a kept
+# engine's size, ScriptRunner): R8 took MemoryUsage's constructor away and every release closed at its first extension (2026-12-24).
+-keep class com.dokar.quickjs.** { *; }

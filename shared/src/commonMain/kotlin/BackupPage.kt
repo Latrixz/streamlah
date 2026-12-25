@@ -47,7 +47,7 @@ private fun Tile(t: BigTile, tall: Boolean, modifier: Modifier) {
             }
         }
     }
-    val m = t.modifier.then(modifier).pressable(20.dp, inside = shape, onClick = t.onClick).background(ground, shape).border(1.dp, if (t.lit) Ink.pandan.copy(alpha = .4f) else Ink.line, shape).padding(18.dp)
+    val m = t.modifier.then(modifier).foundHere(t.title, shape).pressable(20.dp, inside = shape, onClick = t.onClick).background(ground, shape).border(1.dp, if (t.lit) Ink.pandan.copy(alpha = .4f) else Ink.line, shape).padding(18.dp)
     if (tall) Column(m, Arrangement.spacedBy(12.dp)) { icon(); words(Modifier) }
     else Row(m, Arrangement.spacedBy(14.dp), Alignment.CenterVertically) { icon(); words(Modifier.weight(1f)) }
 }

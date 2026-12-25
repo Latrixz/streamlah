@@ -56,6 +56,20 @@ class MpvLiveTest {
         return core to video
     }
 
+    /** An HLS list with no length (FFmpeg gives a live one none) says it is live, for it to play at 1x; one with a length (an episode) and a file don't. */
+    @Test fun saysLive() {
+        val (core, video) = playing("M3U8")
+        Thread.sleep(250); core.said.put(MpvCore.Heard(17))
+        until("live") { video.live }
+        val (core2, episode) = playing("M3U8").also { it.first.says["duration"] = "1440.0" }
+        Thread.sleep(250); core2.said.put(MpvCore.Heard(17)); until("its length read") { episode.durationMs > 0 }
+        assertFalse(episode.live)
+        val (core3, file) = playing("VIDEO")
+        Thread.sleep(250); core3.said.put(MpvCore.Heard(17)); Thread.sleep(300)
+        assertFalse(file.live)
+        listOf(video, episode, file).forEach { it.release() }
+    }
+
     /** A subtitle background asked for is a box behind them on iPhone's mpv too (a user saw none); without one the shadow keeps its colour. */
     @Test fun subtitleBox() {
         val (core, video) = playing("MP4")
@@ -78,9 +92,9 @@ class MpvLiveTest {
         try {
             video.look(Prefs()); until("looked") { "panscan" in core.sets }
             Thread.sleep(200); core.sets.clear()
-            video.look(Prefs(speed = 1.75f)); Thread.sleep(300)
+            video.look(Prefs(speeds = Speeds(films = 1.75f))); Thread.sleep(300)
             assertEquals(listOf("volume"), core.sets.toList())
-            video.look(Prefs(speed = 1.75f, fit = Fit.Zoom)); until("zoomed") { core.props["panscan"] == "1" }
+            video.look(Prefs(speeds = Speeds(films = 1.75f), fit = Fit.Zoom)); until("zoomed") { core.props["panscan"] == "1" }
             assertFalse("sub-font" in core.sets)
             for (round in 1..2) {
                 video.look(Prefs(box = 100, edge = Edge.Shadow)); until("boxed $round") { core.props["sub-border-style"] == "background-box" }
@@ -163,6 +177,59 @@ class MpvLiveTest {
             until("opened again") { core.opened.size == 2 }
             assertEquals("https://storages.example/ep13.mp4", core.opened[1]); assertEquals(listOf(true, false), synchronized(asked) { asked.toList() })
         } finally { video.release() }
+    }
+
+    /**
+     * The same site's file from an extension, which gives no pass with it (Sokuja's on an iPhone): mpv is turned away, the app's client isn't,
+     * and it comes through that; the site's next at once. One that is gone, or that fails there too, is a failure as before.
+     */
+    @Test fun aRecordingsListIsReadOnce() {
+        val lists = mapOf("https://a.example/1/index.m3u8" to "#EXTM3U\n#EXT-X-KEY:METHOD=AES-128,URI=\"enc.key\",IV=0x01\n#EXTINF:10,\nhttps://b.example/0.ts\n#EXTINF:9,\n1.ts\n#EXT-X-ENDLIST\n",
+            "https://a.example/sizes.m3u8" to "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1000,RESOLUTION=1920x1080\nv/index.m3u8\n", "https://a.example/v/index.m3u8" to "#EXTM3U\n#EXTINF:10,\n0.ts\n#EXT-X-ENDLIST\n",
+            "https://a.example/live.m3u8" to "#EXTM3U\n#EXTINF:10,\n0.ts\n")
+        val asked = CopyOnWriteArrayList<String>(); val kept = java.util.concurrent.ConcurrentHashMap<String, String>()
+        val host = object : MpvHost by Host {
+            override suspend fun load(url: String, headers: Map<String, String>, most: Int): Pair<String, ByteArray>? { asked += url; return if (url.endsWith("enc.key")) url to ByteArray(16) { 7 } else lists[url]?.let { url to it.encodeToByteArray() } }
+            override fun resolve(base: String, url: String) = java.net.URI(base).resolve(url).toString()
+            override fun keep(name: String, text: String): String { kept[name] = text; return name }
+        }
+        val core = Core(); val video = MpvVideo(host, core, 64, false)
+        fun open(url: String, whole: Boolean = true): String { val n = core.opened.size; video.open(Stream("红牛", url, 0, "M3U8", emptyMap(), false, wholeList = whole), emptyList(), 0, false, 0, emptyList()); until("opened") { core.opened.size == n + 1 }; return core.opened.last() }
+        try {
+            val a = open("https://a.example/1/index.m3u8")
+            assertEquals("#EXTM3U\n#EXT-X-KEY:METHOD=AES-128,URI=\"data:application/octet-stream;base64,BwcHBwcHBwcHBwcHBwcHBw==\",IV=0x01\n#EXTINF:10,\nhttps://b.example/0.ts\n#EXTINF:9,\nhttps://a.example/1/1.ts\n#EXT-X-ENDLIST\n", kept[a])
+            assertEquals(listOf("https://a.example/1/index.m3u8", "https://a.example/1/enc.key"), asked.toList())
+            // Of a list of sizes, the one that fits.
+            assertTrue("https://a.example/v/0.ts" in kept[open("https://a.example/sizes.m3u8")]!!)
+            // A live one, and one of another source: by its address, as before.
+            assertEquals("https://a.example/live.m3u8", open("https://a.example/live.m3u8")); assertEquals("https://a.example/1/index.m3u8", open("https://a.example/1/index.m3u8", false))
+        } finally { video.release() }
+    }
+    @Test fun refusedFileComesThroughTheRelay() {
+        relayHosts = emptySet()
+        var code = 206
+        val host = object : MpvHost by Host { override suspend fun status(url: String, headers: Map<String, String>) = code }
+        val core = Core(); val asked = CopyOnWriteArrayList<Boolean>()
+        val video = MpvVideo(host, core, 64, false) { u, _, _, always -> asked += always; if (always) "http://127.0.0.1:1/w/x.mp4?u=$u" else null }
+        fun open(url: String) = video.open(Stream("Sokuja", url, 1080, "VIDEO", mapOf("Referer" to "https://site.example/"), false), emptyList(), 0, false, 0, emptyList())
+        fun refuse() { core.said.put(MpvCore.Heard(6)); core.said.put(MpvCore.Heard(7, reason = 4)) }
+        try {
+            // Gone: not asked for again.
+            code = 404; open("https://refuses.example/gone.mp4"); until("opened") { core.opened.size == 1 }
+            refuse(); until("failed") { video.failure != null }; assertEquals(1, core.opened.size)
+            // Refused to mpv alone, and the relay fails as well: once, then a failure, and the site isn't kept.
+            code = 206; open("https://refuses.example/broken.mp4"); until("opened again") { core.opened.size == 2 }
+            refuse(); until("through the relay") { core.opened.size == 3 }; assertNull(video.failure)
+            refuse(); until("failed there too") { video.failure != null }; assertEquals(3, core.opened.size); assertTrue(relayHosts.isEmpty())
+            // Through the relay it shows, and the site's next goes that way from the first.
+            open("https://refuses.example/1.mp4"); until("the next opened") { core.opened.size == 4 }
+            assertEquals("https://refuses.example/1.mp4", core.opened[3])
+            refuse(); until("through the relay") { core.opened.size == 5 }
+            assertEquals("http://127.0.0.1:1/w/x.mp4?u=https://refuses.example/1.mp4", core.opened[4])
+            core.said.put(MpvCore.Heard(6)); core.said.put(MpvCore.Heard(21)); until("showing") { video.showing }; assertNull(video.failure)
+            asked.clear(); open("https://refuses.example/2.mp4"); until("at once") { core.opened.size == 6 }
+            assertEquals("http://127.0.0.1:1/w/x.mp4?u=https://refuses.example/2.mp4", core.opened[5]); assertEquals(listOf(true), asked.toList())
+        } finally { video.release(); relayHosts = emptySet() }
     }
 
     /**
@@ -272,6 +339,42 @@ class MpvLiveTest {
             quiet.says["options/aid"] = "no"; quiet.says["aid"] = "no"; quiet.decodes(); quiet.said.put(MpvCore.Heard(21)); Thread.sleep(400)
             assertTrue(quiet.props["aid"] == null || quiet.props["aid"] == "no" || quiet.props["aid"] == "auto", "a sound turned off stays off")
         } finally { muted.release() }
+    }
+
+    /** The bar's Mute (issue 36) takes the sound track away: unmuted, the one chosen comes back, not mpv's first (French where English was chosen). */
+    @Test fun unmutedKeepsTheSoundChosen() {
+        val (core, video) = playing("VIDEO")
+        try {
+            core.trackList = { """[{"id":1,"type":"video","selected":true},{"id":1,"type":"audio","lang":"fre","default":true,"selected":${core.props["aid"] == "1"}},{"id":2,"type":"audio","lang":"eng","selected":${core.props["aid"] == "2"}}]""" }
+            video.selectAudio("2"); until("English") { core.props["aid"] == "2" }; core.says["aid"] = "2"
+            video.mute(true); until("muted") { core.props["aid"] == "no" }; core.says["aid"] = "no"
+            video.mute(false); until("heard again") { core.props["aid"] != "no" }
+            assertEquals("2", core.props["aid"], "English again, not mpv's default")
+            // Another chosen while muted: kept, still silent, and heard once unmuted.
+            core.says["aid"] = "2"; video.mute(true); until("muted again") { core.props["aid"] == "no" }; core.says["aid"] = "no"
+            video.selectAudio("1"); Thread.sleep(300)
+            assertEquals("no", core.props["aid"], "choosing a sound doesn't unmute")
+            until("shown as chosen") { video.audioTracks.firstOrNull { it.on }?.id == "1" }
+            video.mute(false); until("heard") { core.props["aid"] != "no" }
+            assertEquals("1", core.props["aid"])
+        } finally { video.release() }
+    }
+
+    /** The person's Mute on a live channel: mpv's sound switch, its track never taken away, so it plays on and is heard again at once (a track put on again after a while froze it). */
+    @Test fun hushedLiveKeepsItsTrack() {
+        val (core, video) = playing("M3U8")
+        try {
+            val aids = core.sets.count { it == "aid" }
+            video.hush(true); until("silent") { core.props["mute"] == "yes" }
+            Thread.sleep(200); video.hush(false); until("heard") { core.props["mute"] == "no" }
+            assertEquals(aids, core.sets.count { it == "aid" }, "its sound track left as it was")
+            assertNotEquals("no", core.props["aid"])
+            // Hushed, a channel opened again (as it breaks off) or the next opened stays silent.
+            video.hush(true); until("silent again") { core.props["mute"] == "yes" }
+            video.open(Stream("Channel 5", "https://tv.example/ch5", 0, "M3U8", emptyMap(), false), emptyList(), 0, false, 0, emptyList())
+            until("the next") { core.opened.size == 2 }
+            assertEquals("yes", core.props["mute"]); assertNotEquals("no", core.props["aid"])
+        } finally { video.release() }
     }
 
     @Test fun aRecordingStillFails() {

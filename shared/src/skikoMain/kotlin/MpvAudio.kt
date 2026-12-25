@@ -5,6 +5,8 @@ import kotlin.concurrent.Volatile
 /** The system's own controls for what plays (a Mac's or an iPhone's Now Playing, media keys): told what plays, and heard. */
 interface SystemControls {
     fun show(n: NowPlaying?)
+    /** Music is about to play: the sound taken back, where another app had it (an iPhone). */
+    fun sounding() {}
     var onRemote: ((Remote) -> Unit)?
 }
 
@@ -74,6 +76,7 @@ class MpvAudio(private val make: () -> MpvCore?, private val agent: String, priv
         m.set("http-header-fields", s.headers.filterKeys { !it.equals("User-Agent", true) }.entries.joinToString(",") { "${it.key}: ${it.value.replace(",", "\\,")}" })
         s.headers.entries.firstOrNull { it.key.equals("User-Agent", true) }?.let { m.set("user-agent", it.value) } ?: m.set("user-agent", agent)
         opening++
+        controls?.sounding()
         m.set("pause", "no")
         m.command("loadfile", s.url, "replace")
         controls?.show(about)
@@ -86,7 +89,7 @@ class MpvAudio(private val make: () -> MpvCore?, private val agent: String, priv
         if (s != null && !live) m.command("loadfile", s.url, "append")
     }
 
-    override fun play() { paused = false; core?.set("pause", "no") }
+    override fun play() { controls?.sounding(); paused = false; core?.set("pause", "no") }
     override fun pause() { paused = true; core?.set("pause", "yes") }
     override fun seek(ms: Long) { if (!live) core?.command("seek", (ms / 1000.0).toString(), "absolute") }
     override fun stop() { hasNext = false; endedAt = 0; started = false; core?.command("stop"); controls?.show(null) }

@@ -50,6 +50,30 @@ class SourceSiteTest {
         assertFalse(s.visitSource(odd)); assertEquals(1, visited.size)
     }
 
+    /**
+     * Opened in the Browser's own page where the app has one (Lims, Discord): as the source's extension asks, its cookies once it is
+     * closed; where this device's Browser has no page, the platform's plain one; taken away unclosed, been there all the same.
+     */
+    @Test fun inTheBrowsersPage() = on { coroutineScope {
+        val s = store(); s.start().join()
+        s.toggleInstall(PluginInfo("Reelfren", "Reelfren", "u1", 1), Repo("r", "R")).join()
+        val reel = s.sources.first { it.name == "Reelfren" }
+        val nav = Nav(); s.keptNav = "p" to nav
+        suspend fun opened(): Screen.Site = withTimeout(3000) { while (nav.visiting == null) delay(10); nav.visiting!! }
+        var going = async { s.visitSource(reel) }
+        var page = opened()
+        assertEquals("https://reelfren.example", page.url); assertNotNull(page.visit)
+        assertTrue(nav.stack.isEmpty(), "over the pages, not one of them")
+        page.visit!!.done.complete(mapOf("cf_clearance" to "y")); nav.visiting = null
+        assertTrue(going.await()); assertTrue(visited.isEmpty(), "not the plain page")
+        going = async { s.visitSource(reel) }
+        page = opened(); page.visit!!.done.complete(null); nav.visiting = null
+        assertTrue(going.await()); assertEquals(listOf("https://reelfren.example"), visited.toList())
+        going = async { s.visitSource(reel) }
+        page = opened(); nav.visiting = null
+        assertTrue(withTimeout(4000) { going.await() }); assertEquals(1, visited.size)
+    } }
+
     /** Where the device has no browser of the app's own, nothing is offered. */
     @Test fun noBrowserNothingOffered() = on {
         val s = store(browser = false); s.start().join()

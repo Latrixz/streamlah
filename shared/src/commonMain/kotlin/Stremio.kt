@@ -153,6 +153,17 @@ fun parseMetas(text: String, source: String): List<Title> = runCatching {
     }
 }.getOrDefault(emptyList())
 
+/**
+ * A length as add-ons write it, in minutes: "195 min", "195", "3h15min", "3 hr 15 min", "3h", "3:15:00", "PT3H15M". Its hours too
+ * (a tester's film of 3h15min said 3m in the player). Null where it says none.
+ */
+fun minutesSaid(text: String?): Int? {
+    val s = text?.trim()?.lowercase() ?: return null
+    Regex("^(\\d{1,2}):(\\d\\d):\\d\\d$").find(s)?.let { return (it.groupValues[1].toInt() * 60 + it.groupValues[2].toInt()).takeIf { m -> m > 0 } }
+    Regex("(\\d{1,2})\\s*h[a-z]*\\.?\\s*(?:(?:and\\s+)?(\\d{1,3}))?").find(s)?.let { return (it.groupValues[1].toInt() * 60 + (it.groupValues[2].toIntOrNull() ?: 0)).takeIf { m -> m > 0 } }
+    return Regex("\\d+").find(s)?.value?.toIntOrNull()?.takeIf { it > 0 }
+}
+
 fun parseMeta(text: String, t: Title): Details? = runCatching {
     val m = lax.parseToJsonElement(text).jsonObject["meta"]!!.jsonObject
     val type = t.url.substringBefore('|'); val id = t.url.substringAfter('|')
@@ -164,7 +175,7 @@ fun parseMeta(text: String, t: Title): Details? = runCatching {
         .let { e -> if (type == "movie" && e.size == 1) emptyList() else e }
     Details(
         t.copy(name = m.s("name") ?: t.name, poster = m.s("poster") ?: t.poster, year = m.s("releaseInfo")?.take(4)?.toIntOrNull() ?: t.year, score = m.s("imdbRating")?.toDoubleOrNull() ?: t.score),
-        m.s("description"), m.s("background"), m.words("genres").ifEmpty { m.words("genre") }, Regex("\\d+").find(m.s("runtime").orEmpty())?.value?.toIntOrNull(),
+        m.s("description"), m.s("background"), m.words("genres").ifEmpty { m.words("genre") }, minutesSaid(m.s("runtime")),
         if (episodes.isEmpty()) t.url else null, episodes, emptyList(), castOf(m),
         when (m.s("status")?.lowercase()) { "ended", "canceled", "cancelled" -> "Completed"; "continuing", "returning series" -> "Ongoing"; else -> null },
         ids = Regex("^tt\\d+").find(m.s("imdb_id") ?: id)?.let { mapOf("imdb" to it.value) }.orEmpty() + listOfNotNull(m.whole("moviedb_id")?.let { "tmdb" to it.toString() }),
@@ -227,7 +238,8 @@ fun parseStreams(text: String, addon: String): AddonStreams = runCatching {
         val headers = (heads((hints?.get("proxyHeaders") as? JsonObject)?.get("request")) ?: heads(hints?.get("headers")) ?: heads(s["headers"]) ?: emptyMap()).filterKeys { !it.equals("Range", true) }
         val path = url.substringBefore('?').lowercase()
         keepSubtitles(s, url)
-        Stream(words.ifEmpty { addon }, url, qualityIn(words), if (path.endsWith(".m3u8")) "M3U8" else if (path.endsWith(".mpd")) "DASH" else "VIDEO", headers, false, from = addon)
+        // Its file's name, where the add-on says it (Torrentio's debrid links): what kind of file a bare address gives (AirPlay can't open Matroska).
+        Stream(words.ifEmpty { addon }, url, qualityIn(words), if (path.endsWith(".m3u8")) "M3U8" else if (path.endsWith(".mpd")) "DASH" else "VIDEO", headers, false, hints?.s("filename"), from = addon)
     }.distinctBy { it.url }, all.mapNotNull { s ->
         val magnet = s.s("infoHash")?.takeIf { Regex("(?i)^[a-f0-9]{40}$|^[a-z2-7]{32}$").matches(it) }?.let { magnetOf(it, null, s.words("sources"), s.whole("fileIdx")) }
             ?: s.s("url")?.takeIf { it.startsWith("magnet:") } ?: return@mapNotNull null

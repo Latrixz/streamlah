@@ -418,10 +418,16 @@ class Browser(private val app: Context, private val activity: () -> Activity?, l
         shut.await()
         val cookies = CookieManager.getInstance().getCookie(url).orEmpty().split(';').mapNotNull { p -> p.indexOf('=').takeIf { it > 0 }?.let { p.substring(0, it).trim() to p.substring(it + 1).trim() } }.toMap()
         CookieManager.getInstance().flush()
-        // What the site let the person through with, for a CloudStream extension's next check there (its clearance).
-        siteOf(url)?.let { site -> if (cookies.isNotEmpty()) { held[site] = Held(cookies, page.settings.userAgentString, now()); SitePasses.keep(site, cookies, page.settings.userAgentString); waiting.removeAll { it.site == site }; wants.remove(site) } }
+        if (cookies.isNotEmpty()) passed(url, cookies, page.settings.userAgentString)
         close(page)
         cookies
+    }
+    /** What the site let the person through with, for a CloudStream extension's next check there (its clearance); none: forgotten. */
+    fun passed(url: String, cookies: Map<String, String>, agent: String?) {
+        val site = siteOf(url) ?: return
+        if (cookies.isEmpty()) { held.remove(site); SitePasses.drop(site); return }
+        val a = agent ?: this.agent.orEmpty()
+        held[site] = Held(cookies, a, now()); SitePasses.keep(site, cookies, a); waiting.removeAll { it.site == site }; wants.remove(site)
     }
 
     /** A service's own page to sign in on; its way back is taken before it loads, as nothing is there. */

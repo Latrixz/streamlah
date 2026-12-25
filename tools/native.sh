@@ -18,8 +18,8 @@ if [ "$(sha windows/vulkan-1.dll)" != 9498883131ff5cf0519700bdcda52713c917b2355c
 fi
 # Mac: the pages of the web, in a process of their own.
 [ "$(uname)" = Darwin ] && { mkdir -p macos; swiftc -O -target arm64-apple-macos12.0 -o macos/streamlah-web ../web/mac/main.swift; }
-# Mac: media-kit's universal build: the .dylib files of libmpv-xcframeworks, side by side in macos/.
-[ -f macos/libmpv.dylib ] || echo "Put the Mac's libmpv.dylib and what it needs in desktopApp/native/macos"
+# Mac: MPVKit's mpv (the iPhone's), its Mac parts linked into one libmpv.dylib (tools/mac-player.py, SOURCES.md).
+[ "$(uname)" = Darwin ] && python3 ../../tools/mac-player.py
 # Windows' pages of the web: WebView2, built here with zig (ZIG) and Microsoft's headers (WV2, the Microsoft.Web.WebView2 package unpacked).
 # Kept in .deps where they were fetched (ziglang.org's zig 0.13.0, nuget.org's Microsoft.Web.WebView2 1.0.2903.40).
 D=$(cd ../.. && pwd)/.deps

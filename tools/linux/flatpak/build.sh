@@ -8,7 +8,7 @@ W=$(mktemp -d); cp "$IMG" "$W/a"; chmod +x "$W/a"
 printf '\0\0\0' | dd of="$W/a" bs=1 seek=8 count=3 conv=notrunc 2>/dev/null
 (cd "$W" && ./a --appimage-extract >/dev/null)
 B=$W/build
-flatpak build-init "$B" "$ID" org.freedesktop.Platform org.freedesktop.Platform "$RT" >/dev/null
+flatpak build-init "$B" "$ID" org.gnome.Platform org.gnome.Platform "$RT" >/dev/null
 # The app as the AppImage has it (bin/StreamLah, its Java and lib/app), under /app.
 cp -a "$W/squashfs-root/bin" "$W/squashfs-root/lib" "$B/files/"
 printf '#!/bin/sh\nexec /app/bin/StreamLah "$@"\n' > "$B/files/bin/streamlah"; chmod +x "$B/files/bin/streamlah"

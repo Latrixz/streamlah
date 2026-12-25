@@ -39,6 +39,25 @@ class MkvHeadsTest {
         assertNull(MkvHeads.hop(again))
     }
 
+    @Test fun thirdSeekHeadNamesTheIndex() {
+        // As HDHub4u's Doraemon film on PixelDrain: the first names a second at the end, that one a third, and the third the Cues.
+        val (bytes, segment) = file(el(0x114D9B74, seek(0x114D9B74, 2_481_739_810)), info, cluster)
+        val hop = MkvHeads.hop(bytes)!!
+        assertEquals(segment + 2_481_739_810, hop.to)
+        val second = el(0x114D9B74, seek(0x114D9B74, 2_481_713_688))
+        assertNull(MkvHeads.patch(hop, second))
+        val next = MkvHeads.onward(hop, second)!!
+        assertEquals(segment + 2_481_713_688, next)
+        val third = el(0x114D9B74, seek(0x1C53BB6B, 2_481_662_531), seek(0x1654AE6B, 128), seek(0x1549A966, 22))
+        val onThird = hop.copy(to = next)
+        assertNull(MkvHeads.onward(onThird, third))
+        val patch = MkvHeads.patch(onThird, third)!!
+        val read = bytes.copyOf(); MkvHeads.apply(patch, 0, read, 0, read.size)
+        assertContentEquals(file(el(0x114D9B74, seek(0x1C53BB6B, 2_481_662_531)), info, cluster).first, read)
+        // One naming itself goes nowhere.
+        assertNull(MkvHeads.onward(onThird, el(0x114D9B74, seek(0x114D9B74, 2_481_713_688))))
+    }
+
     @Test fun otherFilesLeftAlone() {
         assertNull(MkvHeads.hop(file(el(0x114D9B74, seek(0x1549A966, 0), seek(0x1C53BB6B, 5000)), info, cluster).first))
         // No SeekHead at all, or Cues before the pictures.

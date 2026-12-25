@@ -69,13 +69,31 @@ object AndroidCrashes {
      */
     private fun startMark(context: Context) = File(context.filesDir, "starting")
     /** The run before, if it ended while marked: its process, when it began, how far it came ([step], the beats) and the device's start then. */
-    class FailedStart(val pid: Int, val at: Long, val steps: List<String> = emptyList(), val boot: Long = 0L) {
+    class FailedStart(val pid: Int, val at: Long, val steps: List<String> = emptyList(), val boot: Long = 0L, val boots: Int = -1, val up: Long = -1L) {
         /** It ended after its start, while used ([watchOpen]). */
         val settled get() = steps.any { it.endsWith(" settled") }
-        /** The device itself started again since: its own restart, not only the app's. */
-        val restarted get() = boot > 0 && kotlin.math.abs(bootNow() - boot) > 60_000
+        /**
+         * Its screen was put away (Android says so before anything else): the person left it, or the screen went off. Ended
+         * after that, it was closed from the recent apps or let go of in the background, not a start that failed.
+         */
+        val hidden get() = steps.any { it.endsWith(" asked to free memory (20)") } ||
+            steps.indexOfLast { it.endsWith(" put away") } > steps.indexOfLast { it.endsWith(" shown") }
+        /**
+         * The device itself started again since: its own restart, not only the app's. By Android's count of its starts, else by
+         * the time it has been up (less now than then); never by the clock, which a phone that comes online sets right: a
+         * phone opened without internet, its clock 2 minutes out, was said to have restarted when it hadn't.
+         */
+        val restarted get() = when {
+            boots >= 0 && bootCount() >= 0 -> boots != bootCount()
+            up >= 0 -> android.os.SystemClock.elapsedRealtime() < up
+            else -> boot > 0 && kotlin.math.abs(bootNow() - boot) > 60_000
+        }
     }
     private fun bootNow() = System.currentTimeMillis() - android.os.SystemClock.elapsedRealtime()
+    /** How many times the device has started (Android 7 on), or -1. */
+    private var bootsRead: Int? = null
+    private fun bootCount(): Int = bootsRead ?: (runCatching { android.provider.Settings.Global.getInt(appContext?.contentResolver, android.provider.Settings.Global.BOOT_COUNT) }.getOrNull() ?: -1).also { bootsRead = it }
+    private var appContext: Context? = null
     /** One of Android's properties, where an app may read it. */
     private fun prop(key: String) = runCatching { ProcessBuilder("getprop", key).start().inputStream.bufferedReader().readText().trim().takeIf { it.isNotEmpty() } }.getOrNull()
     /** Watch the whole time the app is shown, not only its start (StreamLah Test: an unplugged TV would look the same). */
@@ -84,12 +102,23 @@ object AndroidCrashes {
     @Volatile var where: () -> String? = { null }
 
     fun opening(context: Context): FailedStart? {
+        appContext = context.applicationContext
         val f = startMark(context)
         // The same process's (the screen made again, turned or restored) is this run's, not one that failed.
-        val before = runCatching { f.takeIf { it.isFile }?.readLines()?.let { l -> l[0].trim().split(' ').let { FailedStart(it[0].toInt(), it[1].toLong(), l.drop(1).filter(String::isNotBlank), it.getOrNull(2)?.toLongOrNull() ?: 0L) } } }.getOrNull()
-            ?.takeIf { it.pid != android.os.Process.myPid() && (watchOpen || !it.settled) }
+        val before = runCatching { f.takeIf { it.isFile }?.readLines()?.let { l -> l[0].trim().split(' ').let { FailedStart(it[0].toInt(), it[1].toLong(), l.drop(1).filter(String::isNotBlank), it.getOrNull(2)?.toLongOrNull() ?: 0L, it.getOrNull(3)?.toIntOrNull() ?: -1, it.getOrNull(4)?.toLongOrNull() ?: -1L) } } }.getOrNull()
+            ?.takeIf { it.pid != android.os.Process.myPid() && (watchOpen || !it.settled && (!it.hidden || failedHow(context, it.pid))) }
         begin(context, f)
         return before
+    }
+    /**
+     * Android says the run of [pid] crashed, crashed in native code, didn't answer or failed to start: a run put away that ended
+     * so is still shown. One put away and let go of for memory isn't (a Xiaomi's, frozen behind another app 1 s after Home was
+     * drawn and ended 25 s later at 33 MB: its onStop never came, nor the request to free memory that says it was hidden).
+     */
+    private fun failedHow(context: Context, pid: Int): Boolean {
+        if (Build.VERSION.SDK_INT < 30) return false
+        val m = context.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
+        return runCatching { m.getHistoricalProcessExitReasons(context.packageName, pid, 1).any { it.reason in 4..7 } }.getOrDefault(false)
     }
     /** Shown again after it was left: watched again, with [watchOpen]. */
     fun back(context: Context) { if (watchOpen && mark == null) { begin(context, startMark(context)); step("back") } }
@@ -103,7 +132,7 @@ object AndroidCrashes {
      * or for not answering), so the next start tells it from this: the last step reached, and each second (each five, once
      * settled) the memory free, the app's own, whether its main thread still answers and where the person was.
      */
-    fun step(name: String) = synchronized(this) { if (mark != null) { if (steps.size < 12) steps += "+${secs()} $name"; writeMark() } }
+    fun step(name: String) = synchronized(this) { if (mark != null) { if (steps.size < 12 || name == "put away" || name == "shown") steps += "+${secs()} $name"; writeMark() } }
     private var mark: File? = null
     private var markAt = 0L
     private val steps = ArrayList<String>()
@@ -112,7 +141,7 @@ object AndroidCrashes {
     private var beating: java.util.Timer? = null
     @Volatile private var mainAt = 0L
     private fun secs() = "%.1fs".format(java.util.Locale.ROOT, (System.currentTimeMillis() - markAt) / 1000.0)
-    private fun writeMark() { val f = mark ?: return; runCatching { f.writeText((listOf("${android.os.Process.myPid()} $markAt ${bootNow()}") + steps + beats + listOfNotNull(stuck)).joinToString("\n")) } }
+    private fun writeMark() { val f = mark ?: return; runCatching { f.writeText((listOf("${android.os.Process.myPid()} $markAt ${bootNow()} ${bootCount()} ${android.os.SystemClock.elapsedRealtime()}") + steps + beats + listOfNotNull(stuck)).joinToString("\n")) } }
     /** Where the main thread was the last time it was late (two seconds or more): its calls, inmost first, names as shrunk (read back by the build's mapping). */
     private var stuck: String? = null
     private val pluginFile = Regex("""/plugins/(?:oat/[^/ ]+/)?([^/ ]+)\.(?:cs3|odex|vdex)""")

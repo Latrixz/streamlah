@@ -136,9 +136,15 @@ fun ColourPicker(label: String, rgb: Long, presets: List<Long>, onClose: (() -> 
     LaunchedEffect(rgb) { if (hsv(hsvNow.first, hsvNow.second, hsvNow.third).rgb() != rgb) hsvNow = hsvOf(opaque(rgb)).let { if (it.second == 0f) it.copy(first = hsvNow.first) else it } }
     fun set(h: Float, s: Float, v: Float) { hsvNow = Triple(h.mod(360f), s.coerceIn(0f, 1f), v.coerceIn(0f, 1f)); onChange(hsv(hsvNow.first, hsvNow.second, hsvNow.third).rgb()) }
     val hex = remember { TextFieldState(hexOf(rgb)) }
-    LaunchedEffect(rgb) { if (hexRead(hex.text.toString()) != rgb) hex.setTextAndPlaceCursorAtEnd(hexOf(rgb)) }
-    val typed = hex.text.toString()
-    LaunchedEffect(typed) { hexRead(typed)?.let { if (it != rgb) { hsvNow = hsvOf(opaque(it)); onChange(it) } } }
+    // What the code last said, written here or typed: only what the person types is a colour chosen. Written as a finger moves, it is
+    // a frame behind the colour; taken for typed, the two would change each other back and forth without end.
+    val said = remember { arrayOf(hex.text.toString()) }
+    LaunchedEffect(rgb) { if (hexRead(hex.text.toString()) != rgb) { said[0] = hexOf(rgb); hex.setTextAndPlaceCursorAtEnd(said[0]) } }
+    val now by rememberUpdatedState(rgb); val change by rememberUpdatedState(onChange)
+    LaunchedEffect(Unit) { snapshotFlow { hex.text.toString() }.collect { typed -> if (typed != said[0]) {
+        said[0] = typed
+        hexRead(typed)?.let { if (it != now) { hsvNow = hsvOf(opaque(it)); change(it) } }
+    } } }
     val (h, s, v) = hsvNow
     Column(Modifier.fillMaxWidth().background(Ink.raised, shape).border(1.dp, Ink.line, shape).padding(14.dp), Arrangement.spacedBy(12.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {

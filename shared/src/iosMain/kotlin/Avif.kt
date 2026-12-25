@@ -101,3 +101,9 @@ private fun drawn(image: CGImageRef, pw: Int, ph: Int): org.jetbrains.skia.Bitma
     CGColorSpaceRelease(space); if (!ok) return null
     return org.jetbrains.skia.Bitmap().apply { installPixels(org.jetbrains.skia.ImageInfo(pw, ph, org.jetbrains.skia.ColorType.RGBA_8888, org.jetbrains.skia.ColorAlphaType.PREMUL), pixels, pw * 4); setImmutable() }
 }
+
+/** A still AVIF page as a JPEG as large as it is, read by the system: what its words are read from ([readablePage]). */
+internal actual suspend fun avifJpeg(bytes: ByteArray): ByteArray? = withContext(Dispatchers.Default) {
+    val b = runCatching { readPicture(bytes, null, null) }.getOrNull() ?: return@withContext null
+    try { jpegOf(b) } finally { b.close() }
+}

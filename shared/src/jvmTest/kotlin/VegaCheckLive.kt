@@ -25,7 +25,7 @@ class VegaCheckLive {
         for (s in these) {
             val c = store.checks[s.id]
             val down = repo.plugins.firstOrNull { it.name == s.name }?.status == 0
-            println("VEGA ${s.name}${if (down) " (marked Down)" else ""}: ${c?.health} · ${c?.note} · ${(c?.ms ?: 0) / 1000} s")
+            println("VEGA ${s.name}${if (down) " (marked Down)" else ""}: ${c?.health} · ${c?.note} · ${(c?.ms ?: 0) / 1000} s · starts ${c?.start} ms · ${c?.bits?.let(::megabits)} Mbps of ${c?.needs?.let(::megabits)}")
         }
     }
 }

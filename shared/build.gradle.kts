@@ -27,13 +27,17 @@ kotlin {
     listOf(iosArm64(), iosSimulatorArm64()).forEach { t ->
         t.compilations.getByName("main").cinterops.create("engine") { definitionFile.set(rootProject.file("iosApp/engine.def")); includeDirs(rootProject.file("iosApp")) }
         t.compilations.getByName("main").cinterops.create("mpv") { definitionFile.set(rootProject.file("iosApp/mpv.def")); includeDirs(rootProject.file("iosApp/native/mpv/Libmpv.xcframework/ios-arm64/Libmpv.framework/Headers")) }
+        // llama.cpp's server (tools/llama.sh ios), translating on the iPhone (IosLlama); paths beside the .def are iosApp's.
+        t.compilations.getByName("main").cinterops.create("llama") { definitionFile.set(rootProject.file("iosApp/llama.def")); includeDirs(rootProject.file("tools/llama")); extraOpts("-libraryPath", rootProject.file("iosApp/native/llama/" + (if (t.name == "iosArm64") "ios-arm64" else "ios-arm64-simulator")).path) }
         t.binaries.framework { baseName = "Shared"; isStatic = true; binaryOption("bundleId", "com.streamlah.shared") }
     }
     // -PtestPlayer: the simulator's tests carry the player (iosApp/native/mpv), for those that play (TenBitTest).
     if (project.hasProperty("testPlayer")) iosSimulatorArm64().binaries.getTest("DEBUG").linkerOpts(buildList {
         rootProject.file("iosApp/native/mpv").listFiles()!!.filter { it.name.endsWith(".xcframework") }.sortedBy { it.name }.forEach { f ->
             val n = f.name.removeSuffix(".xcframework"); val s = f.resolve("ios-arm64_x86_64-simulator")
-            if (s.resolve("lib$n.a").exists()) add(s.resolve("lib$n.a").path) else addAll(listOf("-F", s.path, "-framework", n))
+            // shaderc as an object of its own (tools/iphone-shaderc.sh ios-arm64_x86_64-simulator says why).
+            val own = rootProject.file("iosApp/native/mpv-local/ios-arm64_x86_64-simulator/$n.o")
+            if (own.exists()) add(own.path) else if (s.resolve("lib$n.a").exists()) add(s.resolve("lib$n.a").path) else addAll(listOf("-F", s.path, "-framework", n))
         }
         listOf("AVFoundation", "AudioToolbox", "CoreAudio", "CoreVideo", "CoreMedia", "VideoToolbox", "Metal", "OpenGLES", "IOSurface", "QuartzCore", "Security").forEach { addAll(listOf("-framework", it)) }
         addAll(listOf("-lc++", "-lz", "-lbz2", "-lexpat", "-liconv", "-lresolv", "-lxml2"))
@@ -93,6 +97,8 @@ kotlin {
             implementation("androidx.media3:media3-ui:1.11.1")
             // The player's video effects (VideoEffects.kt), drawn on the graphics chip as frames come.
             implementation("androidx.media3:media3-effect:1.11.1")
+            // Pictures of other moments, for the line of time (ExoThumbs.kt): Apache-2.0, as the rest of Media3.
+            implementation("androidx.media3:media3-inspector-frame:1.11.1")
             // Music's media session: notification, lock screen, headphones (Apache-2.0).
             implementation("androidx.media3:media3-session:1.11.1")
             implementation("androidx.media3:media3-extractor:1.11.1")

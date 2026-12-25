@@ -227,6 +227,16 @@ fun SourcePicker(nav: Nav) {
                         }
                     }
                 }
+                // These sources to a friend: Share setup, with only this category ticked.
+                if (split && query.isBlank() && all.isNotEmpty()) item(key = " share", contentType = 4) {
+                    Row(Modifier.fillMaxWidth().pressable(16.dp) { nav.sharing = ShareFrom.Category(media); nav.push(Screen.Setting(Part.Share)) }.background(Ink.raised, RoundedCornerShape(16.dp)).padding(14.dp), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
+                        HueTile(Icons.link, Ink.pandan, if (wide) 40.dp else 34.dp)
+                        Column(Modifier.weight(1f)) {
+                            Txt(tr("Share these sources"), type.label.copy(color = Ink.pandan))
+                            Txt(tr("One link with your sources for {1}", media.label), type.small, Modifier.padding(top = 2.dp), 2)
+                        }
+                    }
+                }
                 // A remote has no dots: it is told what holding OK does.
                 if (store.platform.keyed && all.isNotEmpty()) item(key = " hint", contentType = 2) {
                     Txt(tr("Hold OK on a source for where it shows, its poster size and more"), type.small, Modifier.padding(top = 14.dp), 3)

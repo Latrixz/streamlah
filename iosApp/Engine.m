@@ -124,6 +124,9 @@ static NSString *StartVM(NSString *engineDir, NSString *dataDir) {
     @"-Dkotlinx.coroutines.io.parallelism=24",
     @"-Xms64m",
     @"-Xmx512m",
+    // Its classes' space is reserved whole as it starts (1 GB by default): the app's address space, which a model translating on
+    // the phone needs (IosLlama), runs out first. Extensions' classes take a few tens of MB.
+    @"-XX:CompressedClassSpaceSize=256m",
   ];
   JavaVMOption *options = calloc(optionStrings.count, sizeof(JavaVMOption));
   for (NSUInteger i = 0; i < optionStrings.count; i++) {

@@ -30,7 +30,7 @@ fun ExploreScreen(nav: Nav) {
     val split = store.prefs.categories
     val what = if (split) media.exploring ?: return NothingToExplore(nav, media) else store.prefs.exploring
     val x = store.explore; val anime = !what.tmdb; val shorts = what == Exploring.Shorts
-    val seek = nav.seek.of(what, store.prefs, store.adult)
+    val asked = nav.seek.of(what, store.prefs, store.adult)
     // Inside a private space, Explore is NSFW alone: its NSFW extensions' rows, then AniList's titles for adults (Explore asks for those alone
     // there) for anime, manga and novels. Films and shows have only the extensions' rows: TMDB keeps next to none, and the collections and add-ons none.
     val nsfwOnly = store.adult && what.tmdb
@@ -40,17 +40,30 @@ fun ExploreScreen(nav: Nav) {
     // The Stremio add-ons' catalogs of what it explores (films and series, or anime), each add-on's as its source on Home has them.
     val addonTypes = when (what) { Exploring.Films -> setOf("movie", "series"); Exploring.Anime -> setOf("anime"); else -> emptySet() }
     val addonAll = remember(store.saved.addons, addonTypes, store.adult) { if (addonTypes.isEmpty() || store.adult) emptyList() else store.addonShelves(addonTypes) }
-    // What it shows, of those there are here (Nuvio | Add-ons | Explore), as chosen in Settings: the collection where there is one (one
-    // comes built in), else its own. The switch between them at the top shows only where Settings says so (Switch in Explore).
-    val views = listOfNotNull("nuvio".takeIf { collected.isNotEmpty() }, "addons".takeIf { addonAll.isNotEmpty() }, "explore")
-    val view = store.prefs.exploreFrom.takeIf { it in views } ?: if (collected.isNotEmpty()) "nuvio" else "explore"
-    val addonsView = view == "addons"
-    val switching = store.prefs.exploreSwitch && views.size > 1
-    val shelves = if (view == "nuvio" && !seek.any) collected else emptyList()
-    LaunchedEffect(what, seek, Lang.code, shelves.isEmpty(), addonsView, nsfwOnly) { if (shelves.isEmpty() && !addonsView && !nsfwOnly) x.load(what, seek) }
+    // What it shows, of the catalogs turned on in Settings that have something of this: the collection (one comes built in), the add-ons',
+    // a tracker's, TMDB's or AniList's. With two or more there is a switch between them at the top.
+    val views = store.prefs.catalogsFor(what, collected.isNotEmpty(), addonAll.isNotEmpty(), store.adult)
+    val view = store.prefs.catalogShown(what, views); val own = view == Catalog.own(what)
+    val addonsView = view == Catalog.Addons
+    val switching = views.size > 1
+    val seek = asked.on(view, what)
+    val shelves = if (view == Catalog.Nuvio && !seek.any) collected else emptyList()
+    LaunchedEffect(what, seek, Lang.code, shelves.isEmpty(), view, nsfwOnly) { if (shelves.isEmpty() && !addonsView && !nsfwOnly) x.load(what, seek, from = if (view == Catalog.Nuvio) Catalog.own(what) else view) }
+    // The person's own, first in the catalog of the tracker it is on: what they plan to watch or read, and what Trakt recommends. Not with
+    // a filter chosen, nor in a private space. MyAnimeList's is with AniList's while its own catalog is off.
+    val mine = remember(store.trackers.lists.all, store.trackers.shown.keys, view, views, what, seek, store.prefs.explorer.mine, store.space) {
+        if (!store.prefs.explorer.mine || seek.any || store.space != null) emptyList()
+        else listOfNotNull(view.tracker, Tracker.Mal.takeIf { view == Catalog.AniList && Catalog.Mal !in views }).filter { it in store.trackers.shown }
+            .map { t -> t to plannedIn(store.trackers.lists.all[t].orEmpty(), what).map(::openable).filter { it.poster != null }.distinctBy { it.url } }.filter { it.second.isNotEmpty() }
+    }
+    val picksOn = view == Catalog.Trakt && store.prefs.explorer.mine && !seek.any && store.space == null
+    LaunchedEffect(view, picksOn, store.trackers.logins.keys) { if (view.tracker in store.trackers.shown) store.trackers.lists.pull(); if (picksOn) x.catalogs.loadPicks() }
+    val traktPicks = if (picksOn && Tracker.Trakt in store.trackers.shown) x.catalogs.picks else emptyList()
+    // Not signed in to the tracker whose catalog this is: a line to do so, after the first row.
+    val linking = view.tracker?.takeIf { view.apart && store.prefs.explorer.mine && store.space == null && it.client.isNotEmpty() && it !in store.trackers.logins }
     // For you first among Explore's own rows, while no filter is chosen: films and shows', or anime's.
     FollowForYou()
-    val fyPicks = if (view == "explore" && !seek.any && store.space == null && (what == Exploring.Films || what == Exploring.Anime)) store.forYou.of(what == Exploring.Anime) else Picks.None
+    val fyPicks = if (own && !seek.any && store.space == null && (what == Exploring.Films || what == Exploring.Anime)) store.forYou.of(what == Exploring.Anime) else Picks.None
     val fyRow = fyPicks.all.take(20).takeIf { it.size >= 4 }.orEmpty()
     val rows = if (shelves.isEmpty() && !addonsView && !nsfwOnly) x.rows else emptyList(); val shown = if (store.prefs.banner && shelves.isEmpty() && !addonsView && !nsfwOnly) x.lead else emptyList()
     // Add-ons: a row of each catalog, each paged as it is seen; all the add-ons' (Cinemeta's rows once, its own before those of an
@@ -106,18 +119,18 @@ fun ExploreScreen(nav: Nav) {
         }
         adultAsked = true
     }.value
-    // Turned on in Settings, with a collection or an add-on's catalogs: those or Explore's own, a switch (Nuvio | Add-ons | Explore), one
-    // press from any; in the head beside the category on a computer or television, on a phone a line of its own beneath it, as wide as the screen.
-    val viewNames = views.map { when (it) { "nuvio" -> "Nuvio"; "addons" -> tr("Add-ons"); else -> tr("Explore") } }
-    val show = @Composable { m: Modifier, h: androidx.compose.ui.unit.Dp, fill: Boolean -> SlidingChoice(viewNames, views.indexOf(view), m, h, fill = fill) { i -> store.setPrefs { it.copy(exploreFrom = views[i]) } } }
+    // With two catalogs or more, a switch between them, one press from any; in the head beside the category on a computer or television,
+    // on a phone a line of its own beneath it, as wide as the screen.
+    val viewNames = views.map { it.label }
+    fun show(i: Int) = store.setPrefs { it.showing(what, views[i]) }
     // Another category without leaving Explore (Home's button goes to Home): of those Explore has something for.
     val explorable = if (split) store.prefs.mediaShown().filter { it.exploring != null } else emptyList()
     // On a phone's picture one button stands for them all.
     // All of them in one panel that stays open while they are chosen, the rows changing behind it.
-    fun filters() { drop = 7; nav.filters = FilterPanel({ seekGroups(store, what, nav.seek.of(what, store.prefs, store.adult), { f -> nav.seek = f(nav.seek) },
-        language = { l -> store.setPrefs { it.copy(exploreLanguage = l) } }, country = { c -> store.setPrefs { it.copy(exploreCountry = c) } }) }) { reset() } }
-    val open: (Title) -> Unit = { nav.push(Screen.DetailsOf(it)) }
-    val (pulls, pullMark) = rememberPull(x.busy) { x.load(what, seek, again = true) }
+    fun filters() { drop = 7; nav.filters = FilterPanel({ seekGroups(store, what, nav.seek.of(what, store.prefs, store.adult).on(view, what), { f -> nav.seek = f(nav.seek) },
+        language = { l -> store.setPrefs { it.copy(exploreLanguage = l) } }, country = { c -> store.setPrefs { it.copy(exploreCountry = c) } }, from = view) }) { reset() } }
+    val open: (Title) -> Unit = { nav.openCatalogued(store, it) }
+    val (pulls, pullMark) = rememberPull(x.busy) { x.load(what, seek, again = true, from = if (view == Catalog.Nuvio) Catalog.own(what) else view); if (mine.isNotEmpty()) store.trackers.lists.pull(true) }
     // Another category, other filters.
     val tabs = if (split) emptyList() else listOf(Exploring.Films to tr("Films & shows"), Exploring.Shorts to Media.Shorts.label, Exploring.Anime to tr("Anime"), Exploring.Manga to tr("Manga"), Exploring.Novels to Media.Novels.label)
     fun go(k: Exploring) { if (k != what) store.setPrefs { it.exploring(k) } }
@@ -142,7 +155,7 @@ fun ExploreScreen(nav: Nav) {
                         // What it explores, one pill as on a phone (the category in use, or Explore's own tabs without categories); then one Filters button, and only the filters in use, each taken away with a press.
                         pill?.let { (m, name) -> item { Chip(name, false, Modifier.focusRequester(drops[4]).focusRequester(tab).then(if (shown.isEmpty()) Modifier.focusRequester(first) else Modifier), icon = m.icon, iconTint = m.color, after = Icons.down) { pickMedia() } } }
                         // Without Filters (an add-on's catalogs have none of these), the switch is where the head is entered.
-                        if (switching) item { show(if (pill == null && addonsView) Modifier.focusRequester(tab).focusRequester(first) else Modifier, 36.dp, false) }
+                        if (switching) item { SlidingChoice(viewNames, views.indexOf(view), if (pill == null && addonsView) Modifier.focusRequester(tab).focusRequester(first) else Modifier, 36.dp) { show(it) } }
                         if (!addonsView && !nsfwOnly) item { Chip(tr("Filters"), seek.any, Modifier.focusRequester(drops[7]).then(if (pill == null) Modifier.focusRequester(tab).then(if (shown.isEmpty()) Modifier.focusRequester(first) else Modifier) else Modifier), icon = Icons.options) { filters() } }
                         if (!addonsView && !nsfwOnly) for ((name, off) in inUse) item(key = "off-$name") { Chip(name, true, after = Icons.close) { off(); scope.launch { drops[7].take() } } }
                     } }
@@ -171,13 +184,26 @@ fun ExploreScreen(nav: Nav) {
             val (r, name) = addonRows[i]; val p = addonPagers.getValue(r.key)
             TitleRow(name, p.items, cardW, edge, onFocus, if (i == 0) start else null, null, nav.opened to back, p, onAll = { nav.push(Screen.Listing(name, r.addon.name, p)) }, whose = if (picked == null) r.addon.name else null) { t -> nav.opened = name + t.key; open(t) }
         }
+        // The person's own lists first, each with its tracker's mark.
+        for ((n, m) in mine.withIndex()) item(key = " mine " + m.first.id, contentType = 0) {
+            val (t, all) = m; val name = if (what == Exploring.Manga || what == Exploring.Novels) tr("Your plan to read") else tr("Your plan to watch"); val id = t.id + name
+            TitleRow(name, all.take(30), cardW, edge, onFocus, if (n == 0) start else null, null, nav.opened?.takeIf { it.startsWith(t.id) }?.removePrefix(t.id) to back, onAll = { nav.push(Screen.Listing(name, t.label, Pager(store.scope, Page(all, false)) { Page(emptyList(), false) })) }, mark = t, marks = false) { x -> nav.opened = id + x.key; open(x) }
+        }
+        if (traktPicks.isNotEmpty()) item(key = " picks", contentType = 0) {
+            val name = tr("Recommended for you")
+            TitleRow(name, traktPicks.take(30), cardW, edge, onFocus, if (mine.isEmpty()) start else null, null, nav.opened to back, onAll = { nav.push(Screen.Listing(name, "Trakt", Pager(store.scope, Page(traktPicks, false)) { Page(emptyList(), false) })) }, mark = Tracker.Trakt) { t -> nav.opened = name + t.key; open(t) }
+        }
         if (fyRow.isNotEmpty() && rows.isNotEmpty()) item(key = " for you", contentType = 0) {
             val name = tr("For you")
-            TitleRow(name, fyRow.map { it.title }, cardW, edge, onFocus, if (shelves.isEmpty()) start else null, null, nav.opened to back, note = { t -> likeNote(fyPicks.pick(t)) }, onAll = { nav.push(forYouPage(store, fyPicks)) }) { t -> nav.opened = name + t.key; open(t) }
+            TitleRow(name, fyRow.map { it.title }, cardW, edge, onFocus, if (shelves.isEmpty() && mine.isEmpty()) start else null, null, nav.opened to back, note = { t -> likeNote(fyPicks.pick(t)) }, onAll = { nav.push(forYouPage(store, fyPicks)) }) { t -> nav.opened = name + t.key; open(t) }
         }
-        items(rows.size, key = { rows[it].name }, contentType = { 0 }) { i ->
-            val r = rows[i]
-            TitleRow(r.name, r.pager.items, cardW, edge, onFocus, if (i == 0 && shelves.isEmpty() && fyRow.isEmpty()) start else null, null, nav.opened to back, r.pager, onAll = { nav.push(Screen.Listing(r.name, if (anime) "AniList" else "TMDB", r.pager)) }) { t -> nav.opened = r.name + t.key; open(t) }
+        val lone = shelves.isEmpty() && fyRow.isEmpty() && mine.isEmpty() && traktPicks.isEmpty()
+        rows.forEachIndexed { i, r ->
+            // A genre's row, asked for as it is reached, is left out where it came back empty or couldn't be read.
+            if (r.pager.items.isNotEmpty() || r.pager.more && r.pager.failed == null) item(key = r.name, contentType = 0) {
+                TitleRow(r.name, r.pager.items, cardW, edge, onFocus, if (i == 0 && lone) start else null, null, nav.opened to back, r.pager, onAll = { nav.push(Screen.Listing(r.name, if (view == Catalog.Nuvio) Catalog.own(what).label else view.label, r.pager)) }, whose = r.whose) { t -> nav.opened = r.name + t.key; open(t) }
+            }
+            if (i == 0 && linking != null) item(key = " link", contentType = 3) { LinkTracker(linking, Modifier.padding(start = edge, end = edge, bottom = 24.dp)) { nav.push(Screen.Setting(Part.Trackers)) } }
         }
         // Films and shows in a private space: bones while its NSFW extensions answer; with none (or nothing from them), what fills it, a press away.
         if (nsfwOnly && adultRows.isEmpty()) {
@@ -198,7 +224,11 @@ fun ExploreScreen(nav: Nav) {
             } }
         }
     } }
-    if (!wide) HeadBar(list, edge, if (switching) { { show(Modifier.fillMaxWidth(), 44.dp, true) } } else null) {
+    // Under the Wheel its two buttons are the category and Filters, beside the tabs: the top keeps only its name.
+    val wheeled = wheelOn()
+    WheelSides(nav, Tab.Explore, pill?.let { (m, name) -> Side(m.icon, name) { pickMedia() } }, Side(Icons.options, tr("Filters"), lit = seek.any) { filters() })
+    if (!wide && wheeled) HeadBar(list, edge, if (switching) { { SwitchLine(viewNames, views.indexOf(view)) { show(it) } } } else null) { Txt(Tab.Explore.label, LocalType.current.title, Modifier.weight(1f)) }
+    else if (!wide) HeadBar(list, edge, if (switching) { { SwitchLine(viewNames, views.indexOf(view)) { show(it) } } } else null) {
         // What it explores, a pill as the buttons beside it (to read over the picture), a touch choosing another and staying here:
         // the category in use (also chosen on Home's button), or without categories Explore's own tabs, which didn't fit beside search and filters.
         val (pillOf, pillName) = pill ?: (media to media.label)
@@ -213,6 +243,20 @@ fun ExploreScreen(nav: Nav) {
     }
     if (store.christmasDressed) FairyLights(Modifier.align(Alignment.TopCenter).statusBarsPadding())
     pullMark() }
+}
+
+/** [x] as Explore opens it: a manga planned on AniList by its number there. */
+private fun openable(x: Listed): Title = x.title.let { t -> t.url.removePrefix("anilist-manga/").takeIf { t.source == TRACKED && it != t.url }?.let { t.copy(source = ANILIST, url = it, type = if (x.novel) NovelParts.KIND else t.type) } ?: t }
+
+/** In a tracker's catalog, for one not signed in there: what signing in would add, and the way to it. */
+@Composable
+private fun LinkTracker(t: Tracker, modifier: Modifier, open: () -> Unit) {
+    val type = LocalType.current
+    Row(modifier.widthIn(max = 560.dp).fillMaxWidth().pressable(20.dp, onClick = open).background(Ink.raised, RoundedCornerShape(20.dp)).padding(16.dp), Arrangement.spacedBy(14.dp), Alignment.CenterVertically) {
+        TrackerLogo(t, 36.dp)
+        Column(Modifier.weight(1f), Arrangement.spacedBy(2.dp)) { Txt(tr("Have a {1} account?", t.label), type.label, maxLines = 2); Txt(tr("Sign in to see your lists here"), type.small, maxLines = 2) }
+        Icon(Icons.forward, 18.dp, Ink.mute)
+    }
 }
 
 /** Explore's filters of a search, [s]'s own (Explore's search page, and Search's Explore): what opens the sheet of them, and those in use, each taken away with a press. */
@@ -343,7 +387,7 @@ fun ExploredScreen(screen: Screen.DetailsOf, nav: Nav) {
     val first = remember { FocusRequester() }; val back = remember { FocusRequester() }
     if (store.platform.keys) LaunchedEffect(Unit) { if (screen.opened == null || !back.take()) first.take() }
     // Wide, its trailer plays behind the page where its art was: the art goes meanwhile.
-    val hero = remember(t.key) { Hero(!store.prefs.trailerSound) }
+    val hero = remember(t.key) { Hero(!store.prefs.trailerSound, store.prefs.trailer.dubbed) }
     val picture = rememberAmbient { val art = d?.background ?: t.poster; if (art != null) Light(t, art, wide && !hero.showing) else null }
     val edge = if (wide) 56.dp else 20.dp
     fun watch(at: Title, from: String) { screen.opened = from; store.lend(at, t.poster, d?.background); store.startIn(at, store.prefs.mediaNow); nav.push(Screen.DetailsOf(at.copy(poster = at.poster ?: t.poster))) }
@@ -367,16 +411,18 @@ fun ExploredScreen(screen: Screen.DetailsOf, nav: Nav) {
         if (store.hasNuvio) null else Kind.Nuvio to (Source(NUVIO, "nuvio", null, false, emptyList(), null, listOf("Movie", "TvSeries"), NUVIO_STREAMS) to t),
         if (store.hasStremio) null else Kind.Stremio to (Source(STREMIO, "stremio", null, false, emptyList(), null, listOf("Movie", "TvSeries"), ADDON_STREAMS) to t),
     ).associate { (k, v) -> v.first.id to (k to v) }
-    val found = store.inWatchOrder(listOfNotNull(viaNuvio, viaAddons) + adding.values.map { it.second } + seeker.found.filter { it.first.server == null }) { it.first.id }
+    val found = store.inWatchOrder((listOfNotNull(viaNuvio, viaAddons) + adding.values.map { it.second } + seeker.found.filter { it.first.server == null }).distinctBy { it.first.id }) { it.first.id }
     val best = found.firstOrNull { it.first.id !in adding }
     // The same title on one of the person's own servers, by TMDB's number where a share knows it.
     val owned by produceState<Pair<MediaServer, Title>?>(null, d) { if (d != null && !t.read && store.saved.servers.isNotEmpty()) value = store.library.owned(t.name, t.year, d.ids + listOfNotNull(if (t.source == TMDB) "tmdb" to t.url.substringAfter('/') else null)).firstOrNull() }
     val series = rememberSeries(t, d)
     // How its name is shown, for the poster beside it ([sidePoster]).
     var named by remember(t.key) { mutableStateOf(0) }
+    val page = androidx.compose.foundation.lazy.rememberLazyListState()
+    val bar = rememberNameBar(t, page)
     val head = @Composable { m: Modifier ->
         Column(m) {
-            TitleName(t, d) { named = it }
+            Box(bar.ofName) { TitleName(t, d) { how, logo -> named = how; bar.named(how, logo) } }
             // Its scores on IMDb, Rotten Tomatoes, Metacritic, TMDB and the rest, as a source's title shows them; its own score among them, not beside. Each opens its page in StreamLah's own browser.
             val scores by produceState(emptyList<Score>(), d) { if (d != null) value = store.scoresOf(t, d) { value = it } }
             Meta(if (scores.isNotEmpty()) t.copy(score = null) else t, d?.minutes, Modifier.padding(top = 12.dp), d?.rating)
@@ -388,8 +434,10 @@ fun ExploredScreen(screen: Screen.DetailsOf, nav: Nav) {
                 Button(if (best != null) (if (t.read) tr("Read") else tr("Watch")) else if (seeker.done) tr("Not on your sources") else tr("Looking for it"), if (t.read) Icons.book else Icons.play, Look.Primary, (if (wide) Modifier else Modifier.fillMaxWidth()).focusRequester(first), best != null) { best?.let { watch(it.second, "watch") } }
                 owned?.let { (s, at) -> Button(tr("On {1}", s.name), Icons.library, modifier = if (wide) Modifier else Modifier.weight(1f)) { watch(at, "owned") } }
                 if (d != null && !t.read) TrailerButton(t, d, nav, if (wide) Modifier else Modifier.weight(1f))
-                // A remote reaches the trailer's sound here, not at the top.
-                if (wide && store.platform.isTv) HeroSound(hero, inRow = true) { first.take() }
+                // A remote reaches the trailer's language, Fullscreen and sound here, not at the top.
+                if (wide && store.platform.isTv) HeroKeys(hero, nav, inRow = true) { first.take() }
+                // Where Simkl's catalog brought it: its page there, as Simkl asks of who shows its titles.
+                store.explore.catalogs.simklPage(start)?.let { page -> Button(tr("View on {1}", "Simkl"), Icons.forward, modifier = if (wide) Modifier else Modifier.weight(1f)) { nav.open(store, "Simkl", page) } }
                 if (seeker.done && best == null) Button(tr("Search"), Icons.search, modifier = if (wide) Modifier else Modifier.weight(1f)) { search() }
             }
             if (error != null) Column(Modifier.padding(top = 14.dp).widthIn(max = 620.dp)) { Said(error!!, false); Spacer(Modifier.height(10.dp)); Button(tr("Try again")) { attempt++ } }
@@ -399,13 +447,12 @@ fun ExploredScreen(screen: Screen.DetailsOf, nav: Nav) {
             if (line.isNotEmpty()) Txt(line, type.small, Modifier.padding(top = 12.dp), 2)
         }
     }
-    val page = androidx.compose.foundation.lazy.rememberLazyListState()
-    Box(Modifier.fillMaxSize().ambient(picture)) { if (wide && !t.read) PageTrailer(t, d, hero, page); Margins(200.dp, 110.dp) { LazyColumn(Modifier.fillMaxSize().scrollBar(page), page, contentPadding = PaddingValues(bottom = 60.dp)) {
+    Box(Modifier.fillMaxSize().ambient(picture)) { if (wide && !t.read) PageTrailer(t, d, hero, page); Margins(200.dp, 110.dp) { LazyColumn(Modifier.fillMaxSize().underBar(bar).scrollBar(page), page, contentPadding = PaddingValues(bottom = 60.dp)) {
         item(key = "head") {
             if (wide) WideHero(hero) { poster -> Row(Modifier.fillMaxWidth().padding(start = edge, end = edge, top = 48.dp, bottom = 30.dp), Arrangement.spacedBy(40.dp), Alignment.Top) { head(Modifier.weight(1f)); SidePoster(t, sidePoster(named, d?.background, d != null), poster) } }
             else BoxWithConstraints {
                 val w = maxWidth; val art = d?.background; val h = if (art != null) w * .72f + barHeight() else minOf(w * 1.05f, 440.dp)
-                PhoneHero(t, d, w, h, art ?: t.poster, edge)
+                PhoneHero(t, d, w, h, art ?: t.poster, edge, nav)
                 Column(Modifier.padding(start = edge, end = edge, top = h - 64.dp, bottom = 20.dp)) { head(Modifier.fillMaxWidth()) }
             }
         }
@@ -462,7 +509,7 @@ fun ExploredScreen(screen: Screen.DetailsOf, nav: Nav) {
             key(order.map { it.key }) { TitleRow(tr("More like this"), order, cardWidth(), edge, {}, badge = { if (it.key in marked) tr("For you") else null }, done = { it.key in seen }) { nav.push(Screen.DetailsOf(it)) } }
         }
     } }
-    BackBar(nav, page) { m -> if (wide && page.firstVisibleItemIndex == 0) HeroSound(hero, m) } }
+    BackBar(nav, page, bar) { m -> if (wide && page.firstVisibleItemIndex == 0) HeroKeys(hero, nav, m) } }
 }
 
 /** More that is known of a title (its studio, when it aired, who made it, its other names), a few to a line. Each takes a remote's focus, so it goes through them; elsewhere they can be chosen and copied. */

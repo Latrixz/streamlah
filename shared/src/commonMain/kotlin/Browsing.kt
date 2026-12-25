@@ -424,10 +424,15 @@ class Browsing(
         return try {
             shut.await()
             val cookies = page.cookies(url)
-            // What the site let the person through with, for a CloudStream extension's next check there (its clearance).
-            siteOf(url)?.let { site -> if (cookies.isNotEmpty()) { held[site] = Held(cookies, page.agent(), now()).also { SitePasses.keep(site, cookies, it.agent) }; waiting.removeAll { it.site == site }; wants.remove(site) } }
+            if (cookies.isNotEmpty()) passed(url, cookies, page.agent())
             cookies
         } finally { page.onShut = null; page.close() }
+    }
+    /** What the site let the person through with, for a CloudStream extension's next check there (its clearance); none: forgotten. */
+    fun passed(url: String, cookies: Map<String, String>, agent: String) {
+        val site = siteOf(url) ?: return
+        if (cookies.isEmpty()) { held.remove(site); SitePasses.drop(site); return }
+        held[site] = Held(cookies, agent, now()).also { SitePasses.keep(site, cookies, it.agent) }; waiting.removeAll { it.site == site }; wants.remove(site)
     }
 
     private val runs = Semaphore(2)

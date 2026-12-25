@@ -33,6 +33,17 @@ class CastingTest {
         // Nothing it can take: none, so the video stays here.
         assertEquals(emptyList(), airplayOrder(mkv, listOf(named, torrent, locked)))
         assertEquals(3, airplayOrder(hls1080, listOf(s("a", "https://x/1.mp4"), s("b", "https://x/2.mp4"), s("c", "https://x/3.mp4")), most = 3).size)
+        // A debrid's bare address with its file named by the add-on (Torrentio's behaviorHints.filename, Roni's Roku): its kind is the file's.
+        val torMkv = s("Torrentio TB 2160p", "https://torrentio.example/resolve/torbox/k/h/null/0").copy(file = "The Odyssey 2026 2160p HEVC.mkv")
+        val torMp4 = s("Torrentio TB 1080p", "https://torrentio.example/resolve/torbox/k/i/null/1").copy(file = "The.Odyssey.2026.1080p.WEB.mp4")
+        assertEquals(listOf(torMp4, bare), airplayOrder(torMkv, listOf(bare, torMkv, torMp4)))
+    }
+
+    /** A Stremio add-on's file name is kept with its address, as AirPlay goes by it. */
+    @Test fun stremioFileNameKept() {
+        val got = parseStreams("""{"streams":[{"name":"Torrentio\nTB 4k","title":"The Odyssey","url":"https://torrentio.example/resolve/torbox/k/h/null/0","behaviorHints":{"filename":"The Odyssey 2026.mkv"}}]}""", "Torrentio")
+        assertEquals("The Odyssey 2026.mkv", got.links.single().file)
+        assertEquals(emptyList(), airplayOrder(got.links.single(), emptyList()))
     }
 
     /** Subtitles AirPlay shows: named in the stream's list, a list of pieces put in a master of its own, each subtitle a list lined up with the video. */

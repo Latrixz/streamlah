@@ -44,6 +44,9 @@ class MusicLooksTest {
         override fun audio(): AudioOut = Out
         override suspend fun read(name: String): String? = null
         override suspend fun write(name: String, text: String) {}
+        // Nowhere to keep songs: Download all pressed here asks, and downloads nothing.
+        override fun places() = emptyList<KeepPlace>()
+        override fun homePlace(): KeepPlace? = null
     }
 
     private fun shot(name: String, lang: String, wide: Boolean, page: @Composable (Nav) -> Unit, more: ComposeUiTest.(Store) -> Unit = {}) = runComposeUiTest {
@@ -75,6 +78,74 @@ class MusicLooksTest {
         runOnIdle { s.music.like(song(1)); s.music.like(song(2)); s.music.newList("Road trip", listOf(song(3))); s.music.follow(MusicItem(MusicKind.Artist, "a0", "Nadia Rahman", "fake")); s.music.shown = MusicStore.LIBRARY }
         repeat(5) { Thread.sleep(100); waitForIdle() }
         onNodeWithText("Road trip").assertExists()
+    }
+    /** A playlist with songs kept from the Browser: two here, a website's coming here, one whose link gave nothing, the rest not yet; [going] whether one is coming. */
+    private fun ComposeUiTest.kept(s: Store, going: Boolean): String {
+        val web = WebSound.songOf("https://cdn.site.com/Lofi%20Kaki%20-%20Night%20Market.mp3", "https://site.com/p/9", null, null)
+        val gone = WebSound.songOf("https://cdn.site.com/Lofi%20Kaki%20-%20Rooftop%20Pasar.mp3", "https://site.com/p/10", null, null)
+        val songs = listOf(web, gone) + (0..4).map { song(it).copy(keepable = true) }
+        var id = ""
+        runOnIdle {
+            id = s.music.newList("Late night drive", songs)
+            fun d(x: Song, st: Saved2, why: String? = null) = Download("d" + x.id.hashCode(), musicFolder(x), x.title, null, null, x.key, state = st, why = why, song = x, part = .4f)
+            s.downloads.seed(listOfNotNull(d(songs[2], Saved2.Done), d(songs[3], Saved2.Done), if (going) d(web, Saved2.Running) else null, d(gone, Saved2.Failed, tr("Its link has expired. Open its page to download it again"))))
+        }
+        return id
+    }
+    /** Download all on a playlist: counted while songs come (a website's coming here, one whose link gave nothing), then asked once to keep it downloaded; Downloaded's Get the rest. In English, Tamil and Chinese. */
+    @Test fun downloadAll() = runComposeUiTest {
+        val store = Store(P(DesktopPlatform(File("/tmp/none"), File("/tmp/none"), scope)), scope); val nav = Nav()
+        runBlocking { store.start().join(); store.music.sources.adding(Fake()) }
+        var shown by mutableStateOf<String?>(null)
+        setContent { CompositionLocalProvider(LocalStore provides store, LocalType provides rememberType(), LocalWide provides false) {
+            Box(Modifier.size(390.dp, 844.dp).background(Ink.base)) { shown?.let { id -> key(id) { OwnMusicScreen(remember { Screen.OwnMusic(id) }, nav) } } }
+        } }
+        for (lang in listOf("en", "ta", "zh")) for (going in listOf(true, false)) {
+            runBlocking { Lang.use(lang) }
+            val id = kept(store, going); runOnIdle { shown = id }
+            repeat(8) { Thread.sleep(100); waitForIdle() }
+            if (going) { onNodeWithText(tr("{1} of {2} · Stop", 2, 7)).assertExists(); onNodeWithText(tr("Downloading here")).assertExists() }
+            else onNodeWithText(tr("Download all")).assertExists()
+            onNodeWithText(tr("Its link has expired. Open its page to download it again")).assertExists()
+            System.getenv("LOOKS")?.let { dir -> File(dir).mkdirs(); File(dir, "music-download-all-$lang${if (going) "-going" else ""}.png").writeBytes(org.jetbrains.skia.Image.makeFromBitmap(onRoot().captureToImage().asSkiaBitmap()).encodeToData()!!.bytes) }
+            if (!going && lang == "en") {
+                // Pressed: asked once whether what is put in it later downloads too.
+                onNodeWithText(tr("Download all")).performClick(); waitForIdle()
+                assertEquals(tr("Keep it downloaded?"), nav.sheet?.title)
+                runOnIdle { nav.sheet!!.actions.single { it.first == tr("Keep it downloaded") }.second() }
+                assertTrue(store.music.keptDownloaded(id)); nav.sheet = null
+            }
+            runOnIdle { shown = null; store.music.deleteList(id) }
+        }
+        // Downloaded: the songs from other devices that aren't here, to get.
+        runBlocking { Lang.use("en") }
+        runOnIdle { store.downloads.seed(emptyList()); store.music.keptFromBrowser(WebSound.songOf("https://cdn.site.com/A%20-%20One.mp3", "https://site.com/1", null, null)); shown = DOWNLOADED }
+        repeat(8) { Thread.sleep(100); waitForIdle() }
+        onNodeWithText(tr("Get the rest ({1})", 1)).assertExists()
+    }
+    /** Songs fetched from the other devices: the card that says so, then its ring; the bar of the person's own as solid. In English, Tamil and Chinese. */
+    @Test fun fetchedCard() = runComposeUiTest {
+        val store = Store(P(DesktopPlatform(File("/tmp/none"), File("/tmp/none"), scope)), scope)
+        runBlocking { store.start().join() }
+        val songs = (1..4).map { Song("v$it", "Song $it", YouTubeSound.SOURCE, artist = "Artist", keepable = true) }
+        val fetched = songs.mapIndexed { i, s -> Download("d$i", musicFolder(s), s.title, null, null, s.key, song = s, state = if (i == 0) Saved2.Running else Saved2.Waiting, part = if (i == 0) .4f else 0f, quiet = true) }
+        val mine = Download("m", Title("Final Interview", "f", "P/S"), null, null, null, "x", film = true, state = Saved2.Running, part = .38f, bytes = 38, total = 100)
+        var opened = 0; var said by mutableStateOf("")
+        setContent { CompositionLocalProvider(LocalStore provides store, LocalType provides rememberType(), LocalWide provides false) {
+            key(said) { Column(Modifier.size(390.dp, 400.dp).background(Ink.base).padding(10.dp), Arrangement.spacedBy(16.dp)) {
+                DownloadsBar(listOf(mine), 2_100_000, Modifier, {}, {})
+                FetchedCard(fetched, .1f, Modifier) { opened++ }
+                Box(Modifier.fillMaxWidth(), Alignment.CenterEnd) { FetchedRing(fetched, .1f) { opened++ } }
+            } }
+        } }
+        for (lang in listOf("en", "ta", "zh")) {
+            runBlocking { Lang.use(lang) }; runOnIdle { said = lang }; repeat(4) { Thread.sleep(100); waitForIdle() }
+            onNodeWithText(tr("Getting songs from your other devices")).assertExists()
+            onNodeWithContentDescription(tr("Getting songs from your other devices")).assertExists()
+            onNodeWithText(counted(4, "song") + "  ·  10%").assertExists()
+            System.getenv("LOOKS")?.let { dir -> File(dir).mkdirs(); File(dir, "music-fetched-$lang.png").writeBytes(org.jetbrains.skia.Image.makeFromBitmap(onRoot().captureToImage().asSkiaBitmap()).encodeToData()!!.bytes) }
+        }
+        onNodeWithText(tr("Getting songs from your other devices")).performClick(); waitForIdle(); assertEquals(1, opened)
     }
     private fun ComposeUiTest.mine(s: Store) {
         runOnIdle {

@@ -50,6 +50,11 @@ class MpvThumbs(private val mpv: MpvCore) {
     /** A seek not yet shown: the next waits for it, as one asked over it would stop it before anything is made. */
     @Volatile private var busy = false
     @Volatile private var seeks = 0
+    /**
+     * mpv has come to the moment asked (its playback-restart): what it draws from here is that moment's. Until then it says it is
+     * there already while it still draws the picture before, or none: kept, that was another moment's picture, or a black one.
+     */
+    @Volatile private var there = false
     private var drawing: Running? = null
     private var listening: Running? = null
     @OptIn(ExperimentalCoroutinesApi::class) private val work = Dispatchers.Default.limitedParallelism(1)
@@ -78,9 +83,10 @@ class MpvThumbs(private val mpv: MpvCore) {
         width = w / 2 * 2; tall = h.coerceAtLeast(2) / 2 * 2
     }
 
-    /** Another stream: what was made of the one before is let go. */
-    fun open(s: Source) {
-        source = s; loaded = false; opened++; asked = wanted; busy = false
+    /** Another stream, begun at the moment [ms]: what was made of the one before is let go. No seek until its first picture is made. */
+    fun open(s: Source, ms: Long) {
+        wanted = ms
+        source = s; loaded = false; opened++; asked = wanted; busy = true; there = false; missed = -1; ahead = emptyList()
         made.clear(); have = emptyList(); count++
         val at = wanted
         go {
@@ -107,14 +113,27 @@ class MpvThumbs(private val mpv: MpvCore) {
      * rest: one asked for as it opened isn't lost. Not where a picture near enough is made already.
      */
     private fun seek() {
-        val m = wanted
-        if (!loaded || busy || m < 0 || m == asked) return
-        if (have.any { abs(it - m) <= near }) return
-        asked = m; busy = true; val mine = ++seeks
+        if (!loaded || busy) return
+        val w = wanted
+        // The one looked at first; with that made, one of those to have ready.
+        val m = if (w >= 0 && w != asked && !made(w)) w else {
+            val a = ahead.dropWhile { made(it) }; ahead = a
+            val n = a.firstOrNull() ?: return
+            if (!spare()) return
+            ahead = a.drop(1); n
+        }
+        asked = m; busy = true; there = false; val mine = ++seeks
         mpv.command("seek", "${m / 1000.0}", "absolute+keyframes")
         // One that never comes back doesn't hold up the rest.
         scope.launch(work) { delay(8000); if (busy && seeks == mine) { busy = false; seek() } }
     }
+
+    private fun made(ms: Long) = have.any { abs(it - ms) <= near }
+
+    /** Moments to have pictures of before they are asked for, in turn, while there is [spare] to read them with. */
+    @Volatile private var ahead = emptyList<Long>()
+    @Volatile private var spare: () -> Boolean = { true }
+    fun ahead(moments: List<Long>, spare: () -> Boolean) { this.spare = spare; ahead = moments; go(::seek) }
 
     private fun listen() {
         while (!over) {
@@ -123,7 +142,8 @@ class MpvThumbs(private val mpv: MpvCore) {
             when (e.id) {
                 1 -> break
                 25 -> mpv.goOn(e.hook)
-                21 -> { loaded = true; busy = false; go(::seek) }
+                // The next seek waits until this one's picture is made ([draw]).
+                21 -> { loaded = true; there = true; wake.wake() }
             }
         }
     }
@@ -132,23 +152,45 @@ class MpvThumbs(private val mpv: MpvCore) {
         while (!over) {
             wake.await()
             if (over) break
-            if (!mpv.fresh()) continue
-            val mine = opened
-            val image = mpv.picture(width, tall) ?: continue
+            val fresh = mpv.fresh(); val keep = there
+            if (!fresh && !keep) continue
+            val mine = opened; val seek = seeks
+            // Drawn even where it isn't kept: mpv waits for each of its pictures to be taken before it goes on.
+            val image = mpv.picture(width, tall)
+            if (!keep) { image?.let(::dropImage); continue }
+            there = false
+            // Past the last picture there is none, only black.
+            if (image == null || mpv.get("eof-reached") == "yes") { image?.let(::dropImage); next(mine, seek, false); continue }
             // A picture of its own: the one mpv drew into is written over by the next.
             val bitmap = runCatching { image.bitmap() }.getOrNull()
             dropImage(image)
             val at = ((mpv.get("time-pos")?.toDoubleOrNull() ?: -1.0) * 1000).toLong()
-            if (bitmap != null && at >= 0) scope.launch {
+            scope.launch {
                 if (mine != opened || over) return@launch
-                made[at] = bitmap
-                while (made.size > MOST) made.remove(made.keys.maxBy { abs(it - looking) })
-                have = made.keys.toList(); count++
+                if (bitmap != null && at >= 0) {
+                    made[at] = bitmap
+                    while (made.size > MOST) made.remove(made.keys.maxBy { abs(it - looking) })
+                    have = made.keys.toList(); count++
+                }
+                next(mine, seek, bitmap != null && at >= 0)
             }
         }
         mpv.stopPictures()
         listening?.join(3000)
         mpv.end()
+    }
+
+    /** The moment that gave no picture last: asked for once more, and no more than that. */
+    @Volatile private var missed = -1L
+    /**
+     * The seek [seek] of the stream [mine] is done with: on to the moment wanted now. Where it gave no picture ([got]) the same is
+     * asked once more: some files (MKV) opened at a moment begin at their very end, and go where they are told only after.
+     */
+    private fun next(mine: Int, seek: Int, got: Boolean) = go {
+        if (mine != opened || seek != seeks) return@go
+        busy = false
+        if (!got && missed != asked) { missed = asked; asked = -1 }
+        seek()
     }
 
     private companion object { const val MOST = 150 }

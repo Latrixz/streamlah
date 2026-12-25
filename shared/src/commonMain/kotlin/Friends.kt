@@ -185,7 +185,7 @@ data class Contact(
 /** [this] as sent by someone else: no more than a page shows. */
 fun Shown.clean() = copy(v = v.take(20), hours = hours?.coerceIn(0, 1_000_000), titles = titles?.coerceIn(0, 1_000_000), taste = taste?.take(5)?.map { it.copy(kind = it.kind.take(30), share = it.share.coerceIn(0f, 1f)) },
     list = list?.take(12)?.map { ShownTitle(it.name.take(80), it.poster?.takeIf { p -> p.startsWith("https://") || p.startsWith("http://") }?.take(300), it.type?.take(30)) }, listCount = listCount?.coerceIn(0, 100_000),
-    recent = recent?.take(8)?.map { ShownWatch(it.name.take(80), it.poster?.takeIf { p -> p.startsWith("https://") || p.startsWith("http://") }?.take(300), it.type?.take(30), it.place?.take(30), it.at.coerceAtLeast(0)) })
+    recent = recent?.distinctBy { it.name.trim().lowercase() }?.take(8)?.map { ShownWatch(it.name.take(80), it.poster?.takeIf { p -> p.startsWith("https://") || p.startsWith("http://") }?.take(300), it.type?.take(30), it.place?.take(30), it.at.coerceAtLeast(0)) })
 /** What a friend shows on their page, as they last sent it: each part only if they turned it on. [v] names this version (the card says the newest). */
 @Serializable
 data class Shown(val v: String = "", val hours: Int? = null, val titles: Int? = null, val taste: List<ShownKind>? = null, val list: List<ShownTitle>? = null, val listCount: Int? = null,
@@ -393,7 +393,8 @@ class Friends(private val store: Store, private val server: String = SYNC_SERVER
     }
     /** A profile taken away: what the server has of it goes, and its key. */
     suspend fun forgetProfile(id: String) {
-        identity(id)?.let { me -> runCatching { post(me, "/v1/friends/forget") } }
+        // A copy left by a sync that stopped here: the profile goes on on the other devices with the same key, so the server keeps what it has.
+        if (id !in store.sync.state.copies) identity(id)?.let { me -> runCatching { post(me, "/v1/friends/forget") } }
         withContext(Dispatchers.Default) { platform.keepSecret(friendSecret(id), null) }
         store.sync.secretChanged(friendSecret(id))
         if (id in saved.books) { val was = book(id); saved = saved.copy(books = saved.books - id); persist(); store.sync.friendsChanged(friendEntries(id, was), emptyMap()) }
@@ -553,7 +554,9 @@ class Friends(private val store: Store, private val server: String = SYNC_SERVER
             if (taste) tasteOf(s.library + s.history.map { it.title }).map { (k, f) -> ShownKind(k.take(30), (f * 100).toInt() / 100f) } else null,
             titles, if (list) s.library.size else null,
             // To the hour, so a video playing doesn't make a new version every few seconds.
-            if (me.showRecent) s.history.sortedByDescending { it.at }.distinctBy { it.title.key }.filter { it.title.type != "Live" }.take(8).map { h ->
+            if (me.showRecent) s.history.sortedByDescending { it.at }.distinctBy { it.title.key }.filter { it.title.type != "Live" }
+                // One a name: the same film from two sources is one to a friend.
+                .distinctBy { it.title.name.trim().lowercase() }.take(8).map { h ->
                 ShownWatch(h.title.name.take(80), h.title.poster?.takeIf { p -> p.startsWith("http") && p.length <= 300 }, h.title.type?.take(30), place(h.season, h.number), h.at / 3_600_000L * 3_600_000L) } else null,
             if (me.showRecent) store.completed().take(8).map { ShownTitle(it.title.name.take(80), it.title.poster?.takeIf { p -> p.startsWith("http") && p.length <= 300 }, it.title.type?.take(30)) } else null,
             if (me.showRecent) store.completed().size else null)

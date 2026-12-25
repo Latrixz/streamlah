@@ -49,8 +49,9 @@ fun PlanPartyPage(nav: Nav, given: SentTitle?, with: String?) {
         if (given != null || choices.isEmpty()) item { title?.let { SentCard(nav, it, true) } ?: Txt(tr("Add something to My list first"), type.small) }
         else item { Margins(middle.side, middle.side) { LazyRow(contentPadding = PaddingValues(horizontal = 2.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             items(choices.size) { i -> val t = choices[i]; val on = t == title
-                Column(Modifier.width(100.dp).pressable(12.dp) { title = t }, Arrangement.spacedBy(6.dp)) {
-                    Box(Modifier.border(if (on) 3.dp else 0.dp, if (on) Ink.pandan else Ink.line, RoundedCornerShape(12.dp)).padding(if (on) 3.dp else 0.dp)) { Poster(Title(t.name, t.url, t.source, t.poster, type = t.type), if (on) 94.dp else 100.dp, if (on) 136.dp else 144.dp) }
+                val lift = rememberCardLift()
+                Column(Modifier.width(100.dp).pressable(12.dp, picture = lift) { title = t }, Arrangement.spacedBy(6.dp)) {
+                    Box(Modifier.lifted(lift, 12.dp).border(if (on) 3.dp else 0.dp, if (on) Ink.pandan else Ink.line, RoundedCornerShape(12.dp)).padding(if (on) 3.dp else 0.dp)) { Poster(Title(t.name, t.url, t.source, t.poster, type = t.type), if (on) 94.dp else 100.dp, if (on) 136.dp else 144.dp) }
                     Txt(t.name, type.small.copy(color = if (on) Ink.pandan else Ink.ivory), maxLines = 2)
                 }
             }

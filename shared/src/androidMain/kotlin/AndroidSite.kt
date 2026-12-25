@@ -50,7 +50,7 @@ internal class AndroidSiteView(activity: Activity, start: String, popups: Boolea
 
     /** What the shield's script in the page says it stopped. */
     private val said = object {
-        @JavascriptInterface fun said(kind: String, u: String) { main.post { if (kind == "popup") stopped(BlockKind.Popup, hostIn(u).orEmpty()) else if (kind == "ad") stopped(BlockKind.Request, hostIn(u).orEmpty()) } }
+        @JavascriptInterface fun said(kind: String, u: String) { main.post { if (kind == "popup") stoppedAt(BlockKind.Popup, u) else if (kind == "ad") stopped(BlockKind.Request, hostIn(u).orEmpty()) } }
     }
 
     init {
@@ -82,18 +82,23 @@ internal class AndroidSiteView(activity: Activity, start: String, popups: Boolea
                 if (r.url.scheme !in setOf("http", "https")) return true
                 if (!r.isForMainFrame) return false
                 val host = r.url.host.orEmpty()
-                if (siteOf(u) == siteOf(v.url ?: at)) return false
+                // A press on the site's own link counts too: a search's result goes through its own server first (Google's "/url?…",
+                // Neko's report), which sends it on to the site pressed.
+                if (siteOf(u) == siteOf(v.url ?: at)) { if (r.hasGesture()) jumpedAt = android.os.SystemClock.elapsedRealtime(); return false }
                 // Off to another site: an ad's server never; one the page sends itself to, only where the person pressed a link to it.
                 val now = android.os.SystemClock.elapsedRealtime()
-                if (AdShield.blocks(host) || FilterLists.now?.refuses(host, v.url ?: at) == true || (!r.hasGesture() && !(r.isRedirect && now - jumpedAt < 4000) && !this@AndroidSiteView.popups)) { stopped(BlockKind.Jump, host); return true }
+                if ((!FilterLists.offOn(v.url ?: at) && (AdShield.blocks(host) || FilterLists.now?.refuses(host, v.url ?: at) == true)) || (!r.hasGesture() && !(r.isRedirect && now - jumpedAt < 4000) && !this@AndroidSiteView.popups)) { stoppedAt(BlockKind.Jump, u); return true }
                 jumpedAt = now
                 return false
             }
             override fun shouldInterceptRequest(v: WebView, r: WebResourceRequest): WebResourceResponse? {
                 val u = r.url.toString(); val host = r.url.host.orEmpty()
                 // The lists' servers too (EasyList's, EasyPrivacy's), as an ad blocker refuses them; their $third-party ones only from another site's page.
-                if (AdShield.blocks(host) || FilterLists.now?.refuses(host, at) == true) { main.post { stopped(BlockKind.Request, host) }; return WebResourceResponse("text/plain", "utf-8", java.io.ByteArrayInputStream(ByteArray(0))) }
-                main.post { asked(u) }
+                // None on a site the person let ads on.
+                if (!FilterLists.offOn(at) && (AdShield.blocks(host) || FilterLists.now?.refuses(host, at) == true)) { main.post { stopped(BlockKind.Request, host) }; return WebResourceResponse("text/plain", "utf-8", java.io.ByteArrayInputStream(ByteArray(0))) }
+                // As the page asks for it: a video's server may let in only the player's own site.
+                val by = r.requestHeaders?.entries?.firstOrNull { it.key.equals("Referer", true) }?.value
+                main.post { asked(u, by) }
                 return null
             }
             override fun onPageStarted(v: WebView, u: String, icon: android.graphics.Bitmap?) { went(u); loaded(false) }
@@ -102,6 +107,13 @@ internal class AndroidSiteView(activity: Activity, start: String, popups: Boolea
             override fun onRenderProcessGone(v: WebView, d: RenderProcessGoneDetail): Boolean { (v.parent as? ViewGroup)?.removeView(v); return true }
         }
         // A touch on the page: what the Browser has open over it (the Downloads key's drawer) closes, as a touch outside it would.
+        // A download link pressed (a file host's "Download", a link to a .mkv): WebView does nothing with it by itself. A video's is
+        // offered as a video the page played is, to play in Streamlah or download (Neko's report).
+        page.setDownloadListener { u, _, disposition, mime, _ ->
+            val name = runCatching { android.webkit.URLUtil.guessFileName(u, disposition, mime) }.getOrNull()
+            // A song's file (a site's MP3 to download) is offered as a song, into Music.
+            main.post { fileAt(u, mime, name) }
+        }
         page.setOnTouchListener { _, e -> if (e.actionMasked == android.view.MotionEvent.ACTION_DOWN) pressedPage(); false }
         holder.addView(page, FrameLayout.LayoutParams(-1, -1))
         holder.addView(ring, FrameLayout.LayoutParams(-1, -1))
@@ -146,6 +158,7 @@ internal class AndroidSiteView(activity: Activity, start: String, popups: Boolea
     override suspend fun eval(script: String): String? = withTimeoutOrNull(8000) { suspendCancellableCoroutine { c -> main.post { runCatching { page.evaluateJavascript(script) { if (c.isActive) c.resume(it) } }.onFailure { if (c.isActive) c.resume(null) } } } }
     override suspend fun cookies(url: String) = jar.getCookie(url).orEmpty().split(';').mapNotNull { p -> p.indexOf('=').takeIf { it > 0 }?.let { p.substring(0, it).trim() to p.substring(it + 1).trim() } }.toMap()
     override suspend fun agent(): String = page.settings.userAgentString
+    override fun useAgent(agent: String) { page.settings.userAgentString = agent }
 
     companion object { const val TELL = "if (window.__slShieldTell) __slShieldTell.said(k, u);" }
 }

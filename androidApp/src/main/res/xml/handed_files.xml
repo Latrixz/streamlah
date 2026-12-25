@@ -4,4 +4,6 @@
     <files-path name="kept" path="downloads/" />
     <external-files-path name="kept-out" path="downloads/" />
     <external-path name="kept-public" path="Download/StreamLah/" />
+    <!-- A folder of the person's own on this device's storage, wherever it is (Choose another folder). -->
+    <external-path name="kept-chosen" path="." />
 </paths>

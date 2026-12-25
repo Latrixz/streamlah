@@ -26,19 +26,25 @@ class SiteBrowserLooksTest {
     /** A page that is only drawn: what a platform's page would tell, told by the test. */
     private class Fake(start: String, private val lies: Boolean) : SiteView(start, false) {
         var backs = 0; var forwards = 0
+        /** How many pages back it has; null: always one more. */
+        var history: Int? = null
+        /** What its site left; the agent it was told to ask as ([useAgent]), and the pages it went to. */
+        var jar = emptyMap<String, String>(); var told: String? = null; val wentTo = mutableListOf<String>(); var reloads = 0; var closed = false
+        override fun useAgent(agent: String) { told = agent }
         init { named("The Daily News: today's headlines"); loaded(true) }
-        fun tell(u: String) = asked(u)
+        fun tell(u: String, by: String? = null) = asked(u, by)
+        fun goTo(u: String) = went(u)
         fun press() = pressedPage()
         fun stop(k: BlockKind, h: String) = stopped(k, h)
         @Composable override fun Page(modifier: Modifier, toBar: () -> Unit) { Box(modifier.background(Color(0xFFF4F1EA))) }
         override fun focusPage() {}
-        override fun back(): Boolean { backs++; return true }
+        override fun back(): Boolean { val h = history; if (h != null && h <= 0) return false; if (h != null) history = h - 1; backs++; return true }
         override fun forward(): Boolean { forwards++; return true }
-        override fun reload() {}
-        override fun go(url: String) {}
+        override fun reload() { reloads++ }
+        override fun go(url: String) { wentTo += url }
         override fun pause() {}
         override fun resume() {}
-        override fun close() {}
+        override fun close() { closed = true }
         /** Its page plays a video ([PLAYING]); floated by [PIP], its inspector opened. */
         var plays = false; var pipped = 0; var inspected = 0
         /** The scripts run in it, in order. */
@@ -46,14 +52,21 @@ class SiteBrowserLooksTest {
         override suspend fun eval(script: String): String? = also { ran += script }.let { _ -> evalOf(script) }
         /** What its page says of its language ([PAGE_LANGUAGE]): its label and its words. */
         var language: Pair<String, String>? = null
-        private fun evalOf(script: String): String? = if (script == PAGE_LANGUAGE) language?.let { (l, t) ->
+        /** The page's own title as it is now, where the window was told another as it loaded (an iPhone's). */
+        var pageTitle: String? = null
+        private fun evalOf(script: String): String? = if (script == "document.title" && pageTitle != null) "\"$pageTitle\"" else if (script == PAGE_LANGUAGE) language?.let { (l, t) ->
             kotlinx.serialization.json.JsonPrimitive(kotlinx.serialization.json.JsonArray(listOf(kotlinx.serialization.json.JsonPrimitive(l), kotlinx.serialization.json.JsonPrimitive(t))).toString()).toString() } else when (script) { PLAYING -> if (plays) "\"p\"" else "\"n\""; PIP -> { pipped++; "\"in\"" }; else -> null }
-        override suspend fun cookies(url: String) = emptyMap<String, String>()
+        override suspend fun cookies(url: String) = jar
         override suspend fun agent() = "test"
         override val above get() = lies
         override val inspects get() = true
         override fun inspect() { inspected++ }
     }
+
+    /** The page a source's site is opened in ([Store.visitPage]), made by [siteView]; and what the platform was told it left. */
+    private var made: Fake? = null
+    private val passes = mutableListOf<Pair<String, Map<String, String>>>()
+    private val forgotten = mutableListOf<String>()
 
     private fun store(where: String): Store {
         val real = DesktopPlatform(File("/tmp/none"), File("/tmp/none"), scope)
@@ -65,7 +78,9 @@ class SiteBrowserLooksTest {
             override suspend fun write(name: String, text: String) {}
             // The lists never come: the first open's card stays.
             override suspend fun fetch(url: String): String = never.await()
-            override suspend fun siteView(url: String, popups: Boolean): SiteView = Fake(url, false)
+            override suspend fun siteView(url: String, popups: Boolean): SiteView = Fake(url, false).also { made = it }
+            override fun passed(url: String, cookies: Map<String, String>, agent: String?) { passes += url to cookies }
+            override suspend fun forgetSite(url: String) { forgotten += url }
         }
         return Store(p, scope).also { runBlocking { it.start().join() } }
     }
@@ -92,6 +107,44 @@ class SiteBrowserLooksTest {
     private fun ComposeUiTest.snap(name: String) = System.getenv("LOOKS")?.let { dir -> File(dir, "browser-$name.png").writeBytes(org.jetbrains.skia.Image.makeFromBitmap(onRoot().captureToImage().asSkiaBitmap()).encodeToData()!!.bytes) }
     private fun ComposeUiTest.bottomOf(said: String) = onNodeWithContentDescription(said).fetchSemanticsNode().boundsInRoot.bottom
     private fun ComposeUiTest.leftOf(said: String) = onNodeWithContentDescription(said).fetchSemanticsNode().boundsInRoot.left
+
+    /**
+     * A source's site in the Browser's own page (Lims, Discord): asked for as its extension asks, Back going back through its pages
+     * before it closes, ⋮'s Clear cookies asked first, then said and the page loaded again; closed, its cookies go to the source.
+     */
+    @Test fun sourceVisit() {
+        for (where in listOf("computer", "phone", "tv")) runComposeUiTest {
+            made = null; passes.clear(); forgotten.clear()
+            val s = store(where)
+            val nav = Nav()
+            val visit = SiteVisit("SourceAgent/1")
+            val site = Screen.Site("https://reelfren.example/", visit = visit)
+            nav.push(Screen.Me); nav.visiting = site
+            val (w, h) = areaOf(where)
+            setContent { CompositionLocalProvider(LocalStore provides s, LocalType provides rememberType(), LocalWide provides (where != "phone")) {
+                Box(Modifier.size(w, h).background(Ink.base)) { if (nav.visiting === site) SiteBrowser(site, nav) }
+            } }
+            waitForIdle(); mainClock.advanceTimeBy(800); waitForIdle()
+            val v = made ?: fail("no page made")
+            assertEquals("SourceAgent/1", v.told, where); assertEquals(listOf("https://reelfren.example/"), v.wentTo, "loaded again as the source asks")
+            // Back: a page back while it has one; at its first, out, its cookies to the source.
+            v.history = 1
+            onAllNodesWithContentDescription(tr("Back")).onFirst().performClick(); waitForIdle()
+            assertEquals(1, v.backs); assertTrue(nav.visiting === site, "$where: still open after going back a page")
+            onAllNodesWithContentDescription(tr("More")).onFirst().performClick(); waitForIdle(); mainClock.advanceTimeBy(600); waitForIdle()
+            onNodeWithText(tr("Clear cookies")).performClick(); waitForIdle()
+            val sheet = nav.sheet ?: fail("$where: not asked first")
+            assertEquals(tr("Clear {1}'s cookies?", "reelfren.example"), sheet.title)
+            sheet.actions.first { it.first == tr("Clear cookies") }.second(); nav.sheet = null; waitForIdle()
+            assertEquals(listOf("https://reelfren.example/"), forgotten); assertEquals(listOf("https://reelfren.example/" to emptyMap<String, String>()), passes)
+            assertEquals(tr("{1}'s cookies cleared", "reelfren.example"), s.notice); assertEquals(1, v.reloads)
+            v.jar = mapOf("cf_clearance" to "ok")
+            onAllNodesWithContentDescription(tr("Back")).onFirst().performClick(); waitForIdle(); mainClock.advanceTimeBy(300); waitForIdle()
+            assertNull(nav.visiting, "$where: Back at its first page closes it"); assertEquals(listOf<Screen>(Screen.Me), nav.stack.toList(), "what it lay over stays")
+            assertEquals(mapOf("cf_clearance" to "ok"), runBlocking { withTimeout(3000) { visit.done.await() } })
+            assertEquals("https://reelfren.example/" to mapOf("cf_clearance" to "ok"), passes.last()); assertTrue(v.closed)
+        }
+    }
 
     /**
      * The ⋮ menu as each device has it: a computer's dropdown (Zoom's + leaves it open), a phone's sheet (its tiles; Bookmark keeps
@@ -138,7 +191,8 @@ class SiteBrowserLooksTest {
                     }
                 }
                 snap("menu-$where-$lang")
-                onNodeWithText(tr("Browser settings")).performClick(); waitForIdle()
+                // A television's panel is longer than its screen (a remote's focus brings its lines into sight).
+                onNodeWithText(tr("Browser settings")).also { if (where == "tv") it.performScrollTo() }.performClick(); waitForIdle()
                 assertEquals(Part.Browser, (nav.stack.last() as Screen.Setting).page)
                 nav.pop(); waitForIdle(); mainClock.advanceTimeBy(600); waitForIdle()
                 assertTrue(nav.stack.last() is Screen.Site)
@@ -148,6 +202,24 @@ class SiteBrowserLooksTest {
                 onNodeWithText(tr("Picture in picture")).performClick(); waitForIdle(); mainClock.advanceTimeBy(300); waitForIdle()
                 assertEquals(1, v.pipped)
             }
+        }
+    }
+
+    /** Add as a source goes by the page shown, not the one the tab opened on: a tab opened on a website that is a source, gone on to another site, offers that one; one turned off is offered again (a Discord user's YouTube). */
+    @Test fun addSourceForThePageShown() {
+        val v = Fake("https://www.dailynews.example/home/index.html", false)
+        shot("add-source", "phone", "en", v) { s, nav ->
+            runBlocking { s.keepServer(MediaServer("dn", ServerKind.Website, "Daily News", "https://www.dailynews.example/", site = SiteMap(works = true)), null) }; waitForIdle()
+            fun open() { onAllNodesWithContentDescription(tr("More")).onLast().performClick(); waitForIdle(); mainClock.advanceTimeBy(600); waitForIdle() }
+            open(); onNodeWithText(tr("Add as a source")).assertDoesNotExist()
+            onNodeWithText(tr("Browser settings")).performClick(); waitForIdle(); nav.pop(); waitForIdle(); mainClock.advanceTimeBy(600); waitForIdle()
+            v.goTo("https://m.youtube.com/"); waitForIdle()
+            open(); onNodeWithText(tr("Add as a source")).assertExists()
+            // A website that is a source but turned off: offered again.
+            onNodeWithText(tr("Browser settings")).performClick(); waitForIdle(); nav.pop(); waitForIdle(); mainClock.advanceTimeBy(600); waitForIdle()
+            runBlocking { s.keepServer(MediaServer("dn", ServerKind.Website, "Daily News", "https://www.dailynews.example/", site = SiteMap(works = true), off = true), null) }
+            v.goTo("https://www.dailynews.example/home/index.html"); waitForIdle()
+            open(); onNodeWithText(tr("Add as a source")).assertExists()
         }
     }
 
@@ -255,10 +327,123 @@ class SiteBrowserLooksTest {
         }
     }
 
+    /** A player's three lists, asked of a real server that lets in only the player's own site: the master is what plays, asked for as the page did (MR. HUMAN: "it keeps loading"). */
+    @Test fun wholeVideoPlays() = kotlinx.coroutines.runBlocking<Unit> {
+        val refused = java.util.Collections.synchronizedList(mutableListOf<String>())
+        val server = com.sun.net.httpserver.HttpServer.create(java.net.InetSocketAddress("127.0.0.1", 0), 0)
+        server.createContext("/") { x ->
+            val by = x.requestHeaders.getFirst("Referer"); val body = when (x.requestURI.path) {
+                "/s/master.m3u8" -> "#EXTM3U\n#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"a\",URI=\"a.m3u8\"\n#EXT-X-STREAM-INF:BANDWIDTH=9,AUDIO=\"a\"\nv.m3u8\n"
+                else -> "#EXTM3U\n#EXTINF:4,\n1.ts\n"
+            }.encodeToByteArray()
+            if (by != "https://player.example/abc123") { refused += x.requestURI.path; x.sendResponseHeaders(403, -1) } else { x.sendResponseHeaders(200, body.size.toLong()); x.responseBody.write(body) }
+            x.close()
+        }
+        server.start()
+        try {
+            val base = "http://127.0.0.1:${server.address.port}/s/"
+            val v = Fake("https://films.example/film/1", false)
+            for (f in listOf("master", "v", "a")) v.tell("$base$f.m3u8", "https://player.example/abc123")
+            v.readLists(DesktopPlatform(File("/tmp/none"), File("/tmp/none"), scope))
+            assertEquals(emptyList(), refused.toList()); assertEquals(emptyList(), v.whole.unread(v.videos))
+            assertEquals("${base}master.m3u8", v.whole.newest(v.videos)); assertEquals(1, v.whole.all(v.videos).size)
+            val c = v.caught(v.wholeOf("${base}a.m3u8"))
+            assertEquals("${base}master.m3u8" to "https://player.example/abc123", c.url to c.headers["Referer"])
+        } finally { server.stop(0) }
+    }
+
+    /** A site's own Download pressed: its file's card comes though videos found aren't offered by themselves, and again after it was put away; a ZIP isn't offered; a stopped pop-up to a video is. */
+    @Test fun fileLinkOffered() {
+        val v = Fake("https://www.dailynews.example/home/index.html", false)
+        fun ComposeUiTest.settle() { waitForIdle(); mainClock.advanceTimeBy(600); waitForIdle() }
+        shot("file-link", "phone", "en", v) { s, _ ->
+            s.setPrefs { it.copy(browser = it.browser.copy(offerVideos = false)) }; settle()
+            assertFalse(v.fileAt("https://files.example/get?id=9", "application/zip", "a.zip")); settle()
+            onNodeWithText(tr("Video found")).assertDoesNotExist()
+            repeat(2) {
+                assertTrue(v.fileAt("https://files.example/get?id=1", "application/octet-stream", "Film.mkv")); settle()
+                onNodeWithText(tr("Video found")).assertExists()
+                onNodeWithContentDescription(tr("Stay here")).performClick(); settle()
+                onNodeWithText(tr("Video found")).assertDoesNotExist()
+            }
+            v.fileAt("https://files.example/get?id=2", "audio/mpeg", null); settle()
+            onNodeWithText(tr("Song found")).assertExists()
+            v.stoppedAt(BlockKind.Popup, "https://cdn.example/f/film.mp4"); settle()
+            onNodeWithText(tr("Video found")).assertExists(); assertEquals(0, v.blocked.size)
+            // Another page: no longer offered there.
+            v.goTo("https://www.dailynews.example/other"); settle(); onNodeWithText(tr("Video found")).assertDoesNotExist()
+            v.stoppedAt(BlockKind.Popup, "https://ads.example/win"); assertEquals("ads.example", v.blocked.single().host)
+        }
+        assertEquals(listOf(null, "MKV", "MP4", "HLS", null), listOf("https://files.example/get?id=1.5", "https://f.example/a/film.mkv?x=1", "https://t.example/x.mp4/?v=1", "https://c.example/m.m3u8", "https://files.example").map(::fileTag))
+        assertEquals(null, songFile("https://doubleclick.net/a.mp4", "video/mp4", "a.mp4"))
+        assertEquals(false, songFile("https://files.example/x", "application/vnd.apple.mpegurl", null))
+    }
+
+    /** YouTube goes from video to video without loading a page, so an iPhone's window still says the title it loaded with: the video is called as its page says it now, not "YouTube". */
+    @Test fun youTubeNamedByItsPage() = shot("youtube-name", "phone", "en", Fake("https://m.youtube.com/watch?v=kJQP7kiw5Fk", false).also { it.named("YouTube"); it.pageTitle = "Despacito - YouTube" }) { _, _ ->
+        mainClock.advanceTimeBy(4000); waitForIdle()
+        onAllNodesWithText("Despacito", substring = true).onFirst().assertExists()
+    }
+
+    /** The card pressed with the Downloads key's drawer open, as a finger does (down, a while, up): the press is the card's, not one outside the drawer that takes both away before it lifts. */
+    @Test fun cardPressedBesideTheDrawer() {
+        for (where in listOf("phone", "computer")) for (offers in listOf(false, true)) {
+            fun ComposeUiTest.settle() { waitForIdle(); mainClock.advanceTimeBy(600); waitForIdle() }
+            fun ComposeUiTest.finger(said: String) {
+                val n = onNodeWithContentDescription(said); n.performTouchInput { down(center) }; waitForIdle(); mainClock.advanceTimeBy(90); waitForIdle()
+                onRoot().performTouchInput { up() }; settle()
+            }
+            // YouTube's: Download goes to its list.
+            shot("card-drawer", where, "en", Fake("https://www.youtube.com/watch?v=kJQP7kiw5Fk", false)) { s, _ ->
+                s.setPrefs { it.copy(browser = it.browser.copy(offerVideos = offers)) }; mainClock.advanceTimeBy(2000); settle()
+                onNodeWithContentDescription(tr("This page has a video to download")).performClick(); settle()
+                finger(tr("Download"))
+                onNodeWithText(tr("Audio only")).assertExists("$where, offers $offers")
+                // On a phone the drawer steps aside for the list (they didn't fit, its Download squashed), and is back with what was begun.
+                if (where == "phone") {
+                    onNodeWithText(tr("See what is downloaded")).assertDoesNotExist()
+                    onNodeWithText(tr("Audio only")).performClick(); settle(); onNode(downloadButton).performClick(); settle()
+                    onNodeWithText(tr("See what is downloaded")).assertExists()
+                    assertEquals(1, s.downloads.all.size)
+                }
+            }
+            // Any other's: begun at once, the drawer there to show it.
+            val video = "https://cdn.example/v/1080/master.m3u8"
+            shot("card-drawer", where, "en", Fake("https://www.dailynews.example/home/index.html", false).also { it.tell(video) }) { s, _ ->
+                s.setPrefs { it.copy(browser = it.browser.copy(offerVideos = offers)) }; settle()
+                onNodeWithContentDescription(tr("This page has a video to download")).performClick(); settle()
+                finger(tr("Download"))
+                assertEquals(1, s.downloads.all.size, "$where, offers $offers")
+                onNodeWithText(tr("See what is downloaded")).assertExists()
+            }
+        }
+    }
+
+    /** Offer videos found off (Settings › Browser): no card as it is found, the Downloads key marked; pressed, the card with its drawer; closed, both go. */
+    @Test fun videoOfferedOnlyFromTheKey() {
+        for (where in listOf("phone", "computer")) {
+            val v = Fake("https://www.dailynews.example/home/index.html", false)
+            v.tell("https://cdn.example/v/1080/master.m3u8")
+            shot("video-key", where, "en", v) { s, _ ->
+                s.setPrefs { it.copy(browser = it.browser.copy(offerVideos = false)) }; waitForIdle(); mainClock.advanceTimeBy(600); waitForIdle()
+                onNodeWithText(tr("Video found")).assertDoesNotExist()
+                onNodeWithContentDescription(tr("This page has a video to download")).performClick(); waitForIdle(); mainClock.advanceTimeBy(600); waitForIdle()
+                onNodeWithText(tr("Video found")).assertExists()
+                onNodeWithText(tr("Nothing is downloading")).assertExists()
+                onNodeWithContentDescription(tr("This page has a video to download")).performClick(); waitForIdle(); mainClock.advanceTimeBy(600); waitForIdle()
+                onNodeWithText(tr("Video found")).assertDoesNotExist()
+                // Turned on again: offered as before.
+                s.setPrefs { it.copy(browser = it.browser.copy(offerVideos = true)) }; waitForIdle(); mainClock.advanceTimeBy(600); waitForIdle()
+                onNodeWithText(tr("Video found")).assertExists()
+            }
+        }
+    }
+
     /** A video under DRM (VdoCipher's, a course site's): said protected, with neither Play nor Download, only Stay here. */
     @Test fun lockedVideo() {
         assertTrue(lockedVideo("https://cdn03.vdocipher.com/media/EGWd0sKSTVSIA/06b9414a/track.mp4"))
         assertFalse(lockedVideo("https://notvdocipher.com/a.mp4"))
+        assertTrue(lockedVideo("https://fetch8.flixcloud.cc/_v8/qNpdsTDD76K9kXI6cLyExK8yyx5wXyiuzikTKEHH1mwzOivhh8yFNOgT/master.m3u8"))
         assertFalse(lockedVideo("https://cdn.example/v/1080/master.m3u8"))
         for (where in listOf("phone", "computer")) for (lang in listOf("en", "ta")) {
             val v = Fake("https://content.course.example/lesson/1", false)
@@ -435,6 +620,32 @@ class SiteBrowserLooksTest {
                 System.getenv("LOOKS")?.let { dir -> File(dir, "browser-typed-$where-$lang.png").writeBytes(org.jetbrains.skia.Image.makeFromBitmap(onRoot().captureToImage().asSkiaBitmap()).encodeToData()!!.bytes) }
                 assertEquals("https://www.google.com/search?q=queen+of+tears", browserGoes("queen of tears", s.prefs))
                 assertEquals("https://news.example/", browserGoes("news.example", s.prefs))
+            } finally { runBlocking { Lang.use("en") } }
+        }
+    }
+
+    /** Edit on the start: a pin pressed leaves it, a page opened lately leaves its list, Done ends it; a held tile offers to remove it too. */
+    @Test fun startPageEdit() {
+        for ((where, lang) in listOf("phone" to "en", "phone" to "ta", "tv" to "en")) runComposeUiTest {
+            try {
+                val s = store(where); runBlocking { Lang.use(lang) }
+                s.setPrefs { it.copy(browser = it.browser.copy(pins = listOf(SitePin("https://news.example/", "News"), SitePin("https://shop.example/", "Shop")), recent = listOf(SitePin("https://news.example/today", "Today's headlines"), SitePin("https://shop.example/sale", "Sale")))) }
+                val nav = Nav().also { it.tab = Tab.Browser }
+                val (w, h) = areaOf(where)
+                setContent { CompositionLocalProvider(LocalStore provides s, LocalType provides rememberType(), LocalWide provides (where != "phone")) { Box(Modifier.size(w, h).background(Ink.base)) { BrowserScreen(nav) } } }
+                waitForIdle()
+                onNodeWithText(tr("Edit")).performClick(); waitForIdle()
+                onNodeWithText(tr("Add")).assertDoesNotExist()
+                System.getenv("LOOKS")?.let { dir -> File(dir, "browser-edit-$where-$lang.png").writeBytes(org.jetbrains.skia.Image.makeFromBitmap(onRoot().captureToImage().asSkiaBitmap()).encodeToData()!!.bytes) }
+                onNodeWithText("Shop").performClick(); waitForIdle()
+                assertEquals(listOf("https://news.example/"), s.prefs.browser.pins.map { it.url })
+                onNodeWithText("Sale").performClick(); waitForIdle()
+                assertEquals(listOf("https://news.example/today"), s.prefs.browser.recent.map { it.url })
+                assertTrue(s.openTabs.tabs.isEmpty())
+                onNodeWithText(tr("Done")).performClick(); waitForIdle()
+                onNodeWithText(tr("Add")).assertExists()
+                onNodeWithText("News").performTouchInput { longClick() }; waitForIdle()
+                assertEquals(tr("Remove from the start page"), nav.sheet!!.actions[1].first)
             } finally { runBlocking { Lang.use("en") } }
         }
     }

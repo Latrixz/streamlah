@@ -6,6 +6,7 @@ import UserNotifications
 /// Holds the app's page, and does what it says of the system's bars and how the phone is held.
 final class Root: UIViewController {
   private let page = Shared.shared.controller()
+  private let clock = ClockTap()
   override func viewDidLoad() {
     super.viewDidLoad()
     view.backgroundColor = UIColor(red: 0x0B / 255, green: 0x0C / 255, blue: 0x0F / 255, alpha: 1)
@@ -15,7 +16,14 @@ final class Root: UIViewController {
     page.view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
     view.addSubview(page.view)
     page.didMove(toParent: self)
+    clock.view.frame = view.bounds
+    clock.view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+    view.insertSubview(clock.view, at: 0)
     Window.shared.onChange = { [weak self] in DispatchQueue.main.async { self?.settle() } }
+  }
+  override func viewDidLayoutSubviews() {
+    super.viewDidLayoutSubviews()
+    clock.fit()
   }
   private var way: Int32 = 0
   private func settle() {
@@ -81,3 +89,27 @@ final class AppDelegate: UIResponder, UIApplicationDelegate, UNUserNotificationC
 }
 
 UIApplicationMain(CommandLine.argc, CommandLine.unsafeArgv, nil, NSStringFromClass(AppDelegate.self))
+
+/// The clock at the top tapped. Compose's lists aren't UIKit's, so the iPhone has none of its own to take to the top: this one,
+/// behind the page and out of sight, is the only scroll view that answers to it, and tells the page (ClockTap) instead. As wide
+/// and tall as the page: the iPhone looks for one under where the clock was tapped (a small one in a corner never heard it).
+final class ClockTap: NSObject, UIScrollViewDelegate {
+  let view = UIScrollView()
+  override init() {
+    super.init()
+    view.scrollsToTop = true
+    view.showsVerticalScrollIndicator = false
+    view.showsHorizontalScrollIndicator = false
+    view.contentInsetAdjustmentBehavior = .never
+    view.delegate = self
+  }
+  /// Taller than itself and a point down, so that there is a top to go to.
+  func fit() {
+    view.contentSize = CGSize(width: view.bounds.width, height: view.bounds.height + 2)
+    if view.contentOffset.y != 1 { view.contentOffset = CGPoint(x: 0, y: 1) }
+  }
+  func scrollViewShouldScrollToTop(_ scrollView: UIScrollView) -> Bool {
+    Shared.shared.clockTapped()
+    return false
+  }
+}

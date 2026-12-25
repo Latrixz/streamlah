@@ -1,6 +1,7 @@
 package com.streamlah
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.*
@@ -18,7 +19,7 @@ import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.launch
 
 /**
- * Each source tried in turn: its home page, a title on it, and that title's links. Those that failed as they were used are marked
+ * Each source tried in turn: its home page, a title on it, that title's links, and how fast its video comes. Those that failed as they were used are marked
  * here too ([Store.used]). One not working, or added twice from two lists, can be removed from its row; all those not working at
  * once; or several chosen, by hand or all of a standing at once (all those partly working), each still showing how it stands.
  */
@@ -59,7 +60,7 @@ fun SourceCheckScreen(nav: Nav, vega: Boolean = false) {
             BackKey(nav)
             Column(Modifier.weight(1f)) {
                 Txt(tr("Check sources"), type.title)
-                Txt(tr("Each source's home page, a title on it, and that title's links"), type.small, Modifier.padding(top = 3.dp), 2)
+                Txt(tr("Each source's home page, a title on it, its links, and how fast its video comes. Reads up to 2 MB of each"), type.small, Modifier.padding(top = 3.dp), 4)
             }
             if (wide) buttons()
         }
@@ -67,14 +68,14 @@ fun SourceCheckScreen(nav: Nav, vega: Boolean = false) {
         // How they stand, at a glance. While choosing, each standing chooses all of its own at once (all those partly working).
         if (choosing) Row(Modifier.padding(start = edge, end = edge, bottom = 8.dp).scrollsAcross(), Arrangement.spacedBy(10.dp), Alignment.CenterVertically) {
             Txt(tr("Choose all"), type.small)
-            for ((h, label) in listOf(Store.Health.Broken to tr("Not working"), Store.Health.Partly to tr("Partly working"), Store.Health.Unchecked to tr("Not checked"), Store.Health.Working to tr("Working"))) {
+            for ((h, label) in listOf(Store.Health.Broken to tr("Not working"), Store.Health.Partly to tr("Partly working"), Store.Health.Slow to tr("Working, but slow"), Store.Health.Unchecked to tr("Not checked"), Store.Health.Working to tr("Working"))) {
                 val these = sources.filter { health(it) == h && checks[it.id]?.running != true }.map { it.id }
                 if (these.isEmpty()) continue
                 val all = these.all { it in chosen }
                 Chip(label, all, count = these.size, icon = Icons.check.takeIf { all }) { if (all) chosen.removeAll(these.toSet()) else chosen.addAll(these.filter { it !in chosen }) }
             }
         } else Row(Modifier.padding(start = edge, end = edge, bottom = 8.dp).horizontalScroll(rememberScrollState()), Arrangement.spacedBy(18.dp)) {
-            for ((h, label) in listOf(Store.Health.Working to tr("Working"), Store.Health.Partly to tr("Partly working"), Store.Health.Broken to tr("Not working"), Store.Health.Unchecked to tr("Not checked"))) {
+            for ((h, label) in listOf(Store.Health.Working to tr("Working"), Store.Health.Slow to tr("Working, but slow"), Store.Health.Partly to tr("Partly working"), Store.Health.Broken to tr("Not working"), Store.Health.Unchecked to tr("Not checked"))) {
                 Row(verticalAlignment = Alignment.CenterVertically) { Dot(h); Txt("$label ${count(h)}", type.small, Modifier.padding(start = 6.dp)) }
             }
         }
@@ -106,7 +107,14 @@ fun SourceCheckScreen(nav: Nav, vega: Boolean = false) {
                     Logo(s.iconUrl, s.name, 40.dp)
                     Column(Modifier.weight(1f)) {
                         Txt(s.name, type.label)
-                        Txt(c?.note ?: tr("Press to check it"), type.small, Modifier.padding(top = 2.dp), 2)
+                        Txt(c?.note ?: tr("Press to check it"), type.small, Modifier.padding(top = 2.dp), 4)
+                        // How long its video is waited for and how fast it comes; where that isn't enough, what it needs.
+                        if (c != null && !c.running && c.start > 0) Txt(listOfNotNull(
+                            tr("Working, but slow").takeIf { c.health == Store.Health.Slow },
+                            tr("{1} s to start", ((c.start + 500) / 1000).coerceAtLeast(1)),
+                            if (c.bits > 0) tr("{1} Mbps", megabits(c.bits)) else null,
+                            if (c.bits in 1 until c.needs * 6 / 5) tr("This video needs {1} Mbps", megabits(c.needs)) else null,
+                        ).joinToString("  ·  "), type.small.copy(color = Ink.ivory), Modifier.padding(top = 2.dp), 5)
                         if (twin != null) Txt(tr("From {1}, and also added from {2}", listName(store, store.extensionOf(s)), twin.joinToString(", ") { listName(store, it) }),
                             type.small.copy(color = Ink.chili), Modifier.padding(top = 2.dp), 2)
                         if (c != null && !c.running && c.at > 0) Txt(tr("Checked {1}", ago(store.platform.now() - c.at)), type.small, Modifier.padding(top = 2.dp))
@@ -115,7 +123,6 @@ fun SourceCheckScreen(nav: Nav, vega: Boolean = false) {
                     if (choosing) { Dot(c?.takeIf { !it.running }?.health ?: Store.Health.Unchecked); Box(Modifier.size(24.dp).background(if (on) Ink.pandan else Ink.base, CircleShape), Alignment.Center) { if (on) Icon(Icons.check, 14.dp, Ink.base) } }
                     else if (c?.running == true) Busy()
                     else {
-                        if (c != null && c.ms > 0) Txt(tr("{1} s", ((c.ms + 500) / 1000).toInt()), type.small)
                         Dot(c?.health ?: Store.Health.Unchecked)
                         // Not working, or there twice: removed from here, asked first.
                         if (c?.health == Store.Health.Broken || twin != null) Box(Modifier.background(Ink.base, RoundedCornerShape(20.dp))) {
@@ -159,11 +166,14 @@ fun askRemoval(these: List<Source>, store: Store, nav: Nav, then: () -> Unit = {
 private fun Dot(h: Store.Health) {
     val colour = when (h) {
         Store.Health.Working -> Color(0xFF3DBA6B)
+        Store.Health.Slow -> Color(0xFF3DBA6B)
         Store.Health.Partly -> Color(0xFFE5A50A)
         Store.Health.Broken -> Color(0xFFE5484D)
         Store.Health.Unchecked -> Ink.mute
     }
-    Box(Modifier.size(12.dp).background(colour, CircleShape))
+    // Working, but slow: green as it works, hollow as it is waited on.
+    if (h == Store.Health.Slow) Box(Modifier.size(12.dp).border(2.5.dp, colour, CircleShape))
+    else Box(Modifier.size(12.dp).background(colour, CircleShape))
 }
 
 /**

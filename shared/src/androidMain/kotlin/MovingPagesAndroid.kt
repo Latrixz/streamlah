@@ -108,3 +108,16 @@ internal class AvifPicture(private val source: ImageSource, private val options:
         }
     }
 }
+
+/** A still AVIF page as a JPEG as large as it is, read here: what its words are read from ([readablePage]). */
+internal actual suspend fun avifJpeg(bytes: ByteArray): ByteArray? = withContext(Dispatchers.IO) {
+    runCatching {
+        val h = NativeAvif.open(bytes); if (h == 0L) return@runCatching null
+        try {
+            val (w, ph) = NativeAvif.info(h).let { it[0] to it[1] }
+            if (w <= 0 || ph <= 0 || w.toLong() * ph * 4 > 160_000_000L) return@runCatching null
+            val b = avifPicture(h, 0, w, ph) ?: return@runCatching null
+            try { java.io.ByteArrayOutputStream().also { b.compress(Bitmap.CompressFormat.JPEG, 92, it) }.toByteArray() } finally { b.recycle() }
+        } finally { NativeAvif.close(h) }
+    }.getOrNull()
+}

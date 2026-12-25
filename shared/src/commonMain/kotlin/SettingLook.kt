@@ -210,11 +210,11 @@ internal object Hue {
 internal val Part.icon get() = when (this) {
     Part.Player -> Icons.play; Part.Sync -> Icons.cloud; Part.Trackers -> Icons.pulse; Part.Watching -> Icons.clock; Part.Downloads -> Icons.download
     Part.Services -> Icons.key; Part.Appearance -> Icons.palette; Part.Network -> Icons.globe; Part.Advanced -> Icons.options; Part.Logs, Part.Licences -> Icons.paper
-    Part.Servers -> Icons.server; Part.Share -> Icons.link; Part.Backup -> Icons.box; Part.Live -> Icons.tv; Part.Novels -> Icons.book; Part.Manga -> Icons.picture; Part.Tabs, Part.HomeRows -> Icons.home; Part.TitlePage -> Icons.film; Part.Space -> Icons.lock; Part.Browser -> Icons.globe
+    Part.Servers -> Icons.server; Part.Share -> Icons.link; Part.Backup -> Icons.box; Part.Live -> Icons.tv; Part.Novels -> Icons.book; Part.Manga -> Icons.picture; Part.Tabs, Part.HomeRows -> Icons.home; Part.TitlePage -> Icons.film; Part.Space -> Icons.lock; Part.Browser -> Icons.globe; Part.Models -> Icons.sparkle
 }
 internal val Part.hue get() = when (this) {
     Part.Player, Part.Live -> Hue.red; Part.Sync, Part.Watching, Part.Network -> Hue.blue; Part.Trackers -> Hue.pink; Part.Downloads, Part.Backup -> Hue.green
-    Part.Services, Part.Novels -> Hue.amber; Part.Share -> Hue.teal; Part.Appearance, Part.Tabs, Part.TitlePage, Part.HomeRows, Part.Space -> Hue.violet; Part.Manga, Part.Browser -> Hue.teal
+    Part.Services, Part.Novels -> Hue.amber; Part.Share -> Hue.teal; Part.Appearance, Part.Tabs, Part.TitlePage, Part.HomeRows, Part.Space -> Hue.violet; Part.Manga, Part.Browser, Part.Models -> Hue.teal
     Part.Advanced, Part.Logs, Part.Licences, Part.Servers -> Hue.slate
 }
 /** What a page is for: the words under its line on the first page. */
@@ -226,7 +226,7 @@ internal val Part.about: String? get() = when (this) {
     Part.Logs -> tr("What the app has said lately, for finding faults"); Part.Licences -> tr("Free software under the GPL-3.0. It comes without any sources of its own")
     Part.Servers -> tr("Your own collection: Jellyfin, Emby, Plex, or folders on your NAS"); Part.Backup -> tr("Your lists, profiles and settings in a file, for another device or after installing again")
     Part.Live -> tr("Playlists (.m3u), the live channels of add-ons, and the row on Home"); Part.Novels -> tr("Text, paper, and the voice that reads aloud")
-    Part.Manga -> tr("How pages fit and look, and how they turn"); Part.Share -> tr("One link that installs your extensions, add-ons and playlists elsewhere"); Part.Space -> tr("A hidden place for NSFW, with a password"); Part.Browser -> tr("Its search engine, suggestions and tab"); Part.Tabs, Part.TitlePage, Part.HomeRows -> null
+    Part.Manga -> tr("How pages fit and look, and how they turn"); Part.Share -> tr("One link with your extensions and settings, for a friend or another device"); Part.Space -> tr("A hidden place for NSFW, with a password"); Part.Browser -> tr("Its search engine, suggestions and tab"); Part.Models -> tr("A model translates here without a connection. Bigger ones translate better and slower"); Part.Tabs, Part.TitlePage, Part.HomeRows -> null
 }
 
 /** A picture in its colour on a tile of it, as on the first page of Settings. */
@@ -313,6 +313,9 @@ fun FieldLine(content: @Composable androidx.compose.foundation.layout.RowScope.(
 /** The app's places, for what is drawn deep in a page: a setting found by Settings' search ([foundHere]). */
 val LocalNav = staticCompositionLocalOf<Nav?> { null }
 
+/** Where lines are drawn that Settings' search could find; not in Settings' own list, whose search results have the same names as the lines they open. */
+val LocalFindsHere = staticCompositionLocalOf { true }
+
 /** A line of a page of Settings that Settings' search found: how to bring it into sight and give it the focus, and its size. */
 class FoundLine(val name: String, val sight: androidx.compose.foundation.relocation.BringIntoViewRequester, val focus: androidx.compose.ui.focus.FocusRequester) { var size = androidx.compose.ui.unit.IntSize.Zero }
 
@@ -323,9 +326,12 @@ class FoundLine(val name: String, val sight: androidx.compose.foundation.relocat
 @Composable
 fun Modifier.foundHere(name: String, shape: androidx.compose.ui.graphics.Shape = LocalEnd.current?.shape ?: RoundedCornerShape(14.dp)): Modifier {
     val nav = LocalNav.current ?: return this
+    if (!LocalFindsHere.current) return this
     val sight = remember { androidx.compose.foundation.relocation.BringIntoViewRequester() }; val focus = remember { androidx.compose.ui.focus.FocusRequester() }
     val line = remember(name) { FoundLine(name, sight, focus) }
     if (nav.found == name) androidx.compose.runtime.SideEffect { if (nav.reached?.name != name) nav.reached = line }
+    // Gone (its tab changed, its page closed) before its page came to it: not there to be brought into sight, so not reached.
+    androidx.compose.runtime.DisposableEffect(line) { onDispose { if (nav.reached === line) nav.reached = null } }
     val lit = nav.lit == name
     val glow by androidx.compose.animation.core.animateFloatAsState(if (lit) 1f else 0f, androidx.compose.animation.core.tween(if (lit) 250 else 900))
     val ink = Ink.pandan

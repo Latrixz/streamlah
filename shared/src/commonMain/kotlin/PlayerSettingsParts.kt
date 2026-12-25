@@ -85,7 +85,7 @@ fun WordChips(name: String, example: String, now: String, bad: Boolean, modifier
     val adding = remember { androidx.compose.foundation.text.input.TextFieldState() }
     // Several typed at once, separated by commas, are several chips.
     fun add() { val more = adding.text.toString().split(',').map { it.trim() }.filter { it.isNotEmpty() && it !in words }; if (more.isNotEmpty()) set((words + more).distinct().joinToString(", ")); adding.setTextAndPlaceCursorAtEnd("") }
-    Column(modifier.fillMaxWidth().background(Ink.raised, LocalEnd.current?.shape ?: RoundedCornerShape(18.dp)).padding(horizontal = 16.dp, vertical = 12.dp), Arrangement.spacedBy(10.dp)) {
+    Column(modifier.foundHere(name, LocalEnd.current?.shape ?: RoundedCornerShape(18.dp)).fillMaxWidth().background(Ink.raised, LocalEnd.current?.shape ?: RoundedCornerShape(18.dp)).padding(horizontal = 16.dp, vertical = 12.dp), Arrangement.spacedBy(10.dp)) {
         Txt(name, settingName(type), maxLines = 2)
         if (words.isNotEmpty()) FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             for (w in words) Row(Modifier.pressable(8.dp) { set((words - w).joinToString(", ")) }.background(Ink.line, RoundedCornerShape(8.dp)).padding(start = 10.dp, end = 8.dp, top = 5.dp, bottom = 5.dp), Arrangement.spacedBy(6.dp), Alignment.CenterVertically) {

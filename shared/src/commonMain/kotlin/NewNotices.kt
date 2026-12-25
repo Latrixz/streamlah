@@ -120,7 +120,13 @@ fun chapterNotes(found: List<Pair<Title, List<Episode>>>): List<NewNote> =
 /** A caught-up show [was] whose source has a next episode now ([now]): its note; none where it hadn't. */
 fun episodeNoteOf(was: Progress, now: Progress?): NewNote? =
     if (now == null || !now.newEpisode || was.newEpisode && was.data == now.data) null
-    else NewNote("${now.title.key}|e|${now.season ?: 1}|${now.number ?: now.data}", now.title, episodeNote(now.season, now.number, now.episode), true)
+    else NewNote("${now.title.key}|e|${now.season ?: 1}|${now.number ?: now.data}", now.title,
+        // A manga or a novel in Keep reading has a chapter new, not an episode (Discord: "New episode: E140" of a manhua).
+        if (now.title.read) chapterNote(now.number, now.episode) else episodeNote(now.season, now.number, now.episode), true)
+
+/** A notification's text: a manga's or a novel's next chapter (its number, else its name). */
+fun chapterNote(number: Int?, name: String?): String =
+    (number?.let { "$it" } ?: name?.takeIf { it.isNotBlank() })?.let { tr("New chapter: {1}", it) } ?: tr("New chapter")
 
 /** The person's shows' episodes out since [began] and in the last two days, as their dates say: a note each. */
 fun airedNotes(theirs: List<Theirs>, airing: Map<String, AiringOf>, now: Long, began: Long): List<NewNote> =

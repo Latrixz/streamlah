@@ -86,7 +86,7 @@ class MangaHost(private val app: Application, hooks: Map<String, Any>, private v
             val list = s.getFilterList().also { set(it, p["filters"] as? JsonArray); setPaths(it, p["set"] as? JsonObject) }
             page(timed { s.getSearchManga(p.i("page"), p.s("query"), list) })
         }
-        "filters" -> anime(p)?.let { a -> animeFilters.remove(a.id); Anime.described(animeFilters.getOrPut(a.id) { a.getFilterList() }) } ?: run { val s = catalogue(p); filters.remove(s.id); described(filtersOf(s)) }
+        "filters" -> anime(p)?.let { a -> animeFilters.remove(a.id); Anime.described(animeFilters.getOrPut(a.id) { a.getFilterList() }) } ?: run { val s = catalogue(p); filters.remove(s.id); described(filtersOf(s).let { fetched(s, it) }) }
         "details" -> anime(p)?.let { a -> timed { Anime.details(a, p.s("url"), p["memo"] as? JsonObject, p["seasons"]?.jsonPrimitive?.booleanOrNull == true) } } ?: details(source(p), p.s("url"), p["memo"] as? JsonObject)
         "videos" -> { val a = anime(p) ?: error("Not an anime source"); timed { Anime.videos(a, Anime.episodeOf(p["episode"] as? JsonObject ?: buildJsonObject { put("url", p.s("url")) }), HOSTER_MS) } }
         "pages" -> pages(source(p), p["chapter"] as? JsonObject ?: buildJsonObject { put("url", p.s("url")) })
@@ -166,6 +166,7 @@ class MangaHost(private val app: Application, hooks: Map<String, Any>, private v
                                 put("settings", s is ConfigurableSource)
                                 if (isNovel || novelText(s) != null) put("novel", true)
                                 runCatching { (s as? HttpSource)?.headers }.getOrNull()?.let { h -> putJsonObject("headers") { h.forEach { (k, v) -> put(k, v) } } }
+                                (s as? HttpSource)?.let(::signIn)?.let { put("signIn", it) }
                             }
                             is AnimeSource -> {
                                 put("id", s.id.toString()); put("name", s.name); put("lang", s.lang); put("anime", true)
@@ -235,6 +236,29 @@ class MangaHost(private val app: Application, hooks: Map<String, Any>, private v
             }
         }
     }
+
+    /**
+     * What the source's own client adds to a request its server turned away, and for which server: Komga's sign-in (HTTP
+     * Basic) is given only once its server says 401, by the client's authenticator, so a cover asked for with the source's
+     * headers alone was refused, and every title of a Komga library showed none (Discord, 2026-12-23). Asked of the
+     * authenticator with a refusal made up here, never sent; null where it adds nothing, gives up, or takes long.
+     */
+    private fun signIn(s: HttpSource): JsonObject? = runCatching {
+        val client = s.client
+        if (client.authenticator === okhttp3.Authenticator.NONE) return null
+        val url = s.baseUrl.toHttpUrlOrNull() ?: return null
+        val asked = okhttp3.Request.Builder().url(url).headers(s.headers).build()
+        val refused = okhttp3.Response.Builder().request(asked).protocol(okhttp3.Protocol.HTTP_1_1).code(401).message("Unauthorized").build()
+        // One that would go to the network for a token isn't waited on.
+        val again = java.util.concurrent.CompletableFuture.supplyAsync { client.authenticator.authenticate(null, refused) }
+            .get(2, java.util.concurrent.TimeUnit.SECONDS) ?: return null
+        val added = again.headers.filter { (k, v) -> asked.headers.values(k).none { it == v } }
+        if (added.isEmpty()) return null
+        buildJsonObject {
+            put("host", url.host); put("port", url.port)
+            putJsonObject("headers") { added.forEach { (k, v) -> put(k, v) } }
+        }
+    }.getOrNull()
 
     private fun unload(file: File) {
         bySource.remove(file.absolutePath)?.forEach { sources.remove(it); filters.remove(it); animeFilters.remove(it) }
@@ -378,6 +402,21 @@ class MangaHost(private val app: Application, hooks: Map<String, Any>, private v
     // ---- Filters ----
 
     private fun filtersOf(s: CatalogueSource) = filters.getOrPut(s.id) { s.getFilterList() }
+    /**
+     * Its filters once those it fetches have come: one that says to press Reset to load them (keiyoushi's: Komga's
+     * collections and libraries, genres of many sites) fetches them as it is first asked, and has them when asked again,
+     * which the app, asking once, never did: Komga's collections never showed (Discord, 2026-12-23). Up to four seconds.
+     */
+    private suspend fun fetched(s: CatalogueSource, first: FilterList): FilterList {
+        if (first.none { it is Filter.Header && it.name.contains("reset", ignoreCase = true) }) return first
+        val was = described(first)
+        repeat(20) {
+            kotlinx.coroutines.delay(200)
+            val now = runCatching { s.getFilterList() }.getOrNull() ?: return first
+            if (described(now) != was) { filters[s.id] = now; return now }
+        }
+        return first
+    }
 
     private fun described(list: FilterList): JsonElement = buildJsonArray { list.forEach { add(describe(it)) } }
 

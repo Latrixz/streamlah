@@ -28,14 +28,19 @@ interface Platform {
     val topBar: androidx.compose.ui.unit.Dp get() = androidx.compose.ui.unit.Dp(0f)
     /** Little memory: smaller pictures and fewer kept. */
     val lowMemory: Boolean
+    /** Graphics' Auto draws the lighter look here too, beside TVs and devices short of memory: a 3 GB Android phone lagged with the full one. */
+    val lightByDefault: Boolean get() = false
     /** The player can draw anime upscaling ([Upscale]): its pictures go through the graphics chip, which is strong enough. */
     val upscales: Boolean get() = false
     /** A second built-in player to choose, downloaded once chosen (mpv on Android, beside ExoPlayer); null where there is only the one. */
     val secondPlayer: SecondPlayer? get() = null
-    /** How many Nuvio scrapers run at once, each a script engine of its own with what it fetched. */
-    val scriptsAtOnce: Int get() = if (lowMemory) 4 else 10
+    /**
+     * How many Nuvio scrapers run at once, each a script engine of its own with what it fetched, unless the person chose ([Turning.scrapers]):
+     * as Raven (Discord) found them to go, 18-24 on a phone, 8-10 on a TV; fewer where memory is small.
+     */
+    val scriptsAtOnce: Int get() = when { lowMemory -> 8; isTv -> 10; else -> 20 }
     /** How many of the person's other sources are asked at once for a title ([Store.elsewhere]): each runs requests of its own in the engine. */
-    val sourcesAtOnce: Int get() = if (lowMemory) 2 else 4
+    val sourcesAtOnce: Int get() = when { lowMemory -> 2; isTv -> 4; else -> 8 }
     /** An extension stays loaded in the engine once installed; false where the engine's memory is small (an iPhone's 512 MB), loaded at first use there. */
     val keepsInstalled: Boolean get() = true
     suspend fun engine(request: String): String
@@ -43,6 +48,18 @@ interface Platform {
     suspend fun manga(request: String): String? = null
     /** Manga extensions run here. */
     val reads: Boolean get() = false
+    /**
+     * Android hasn't compiled the app here: installed by hand (no profile came with it, as the app's own updates bring), it runs in
+     * Android's interpreter, several times slower, until the device lies idle long enough, which a TV switched off at the wall may never do.
+     */
+    suspend fun uncompiled(): Boolean = false
+    /** The app installed again over itself, the same version, its compiled code's profile beside it: Android asks first, and compiles it as it installs. */
+    fun compileHere() {}
+    /**
+     * Streamlah TV, the televisions' own app: films, shows, anime and shorts only. Manga, novels, music and audiobooks, and the
+     * Browser's tab, aren't shown or run here ([Lite]); what the person has of them is kept and synced on, never taken away.
+     */
+    val lite: Boolean get() = false
     /** They are their .jar builds here (a computer's or an iPhone's JVM), not their .apk. */
     val readsJars: Boolean get() = false
     /**
@@ -69,6 +86,11 @@ interface Platform {
     val hour: Int
     /** The system's own click, as a remote's press is heard. */
     fun click() {}
+    /**
+     * How the device is held, as it moves: [on] is told x (tilted right, -1…1) and y (top towards the person, -1…1); null stops it.
+     * For the opening's glass to catch the light as a phone is tilted ([Opening]). Where there is no sensor it never tells.
+     */
+    fun tilt(on: ((Float, Float) -> Unit)?) {}
     /** How full the battery is, 0 to 100; null where there is none or it can't be told. */
     val battery: Int? get() = null
     /** Shows [icon] ([AppIcon.id], or [CHRISTMAS_ICON]) on the home screen, the Dock or the taskbar; nothing where it can't change. */
@@ -87,6 +109,8 @@ interface Platform {
     val voice: Voice? get() = null
     /** Plays music: sound alone, going on out of sight, with the system's controls; null where it can't. Made once. */
     fun audio(): AudioOut? = null
+    /** [sound] (an .m4a, [name]d for its file) played over and over, silent until it is given a volume; null where it can't be. */
+    suspend fun loop(name: String, sound: ByteArray): SoundLoop? = null
     /** Told to Discord where it runs beside the app; null clears it. */
     fun showing(s: Showing?) {}
     /** While a private space is open: no picture of the app in the list of recent apps, nor screenshots of it. */
@@ -190,6 +214,11 @@ interface Platform {
     suspend fun visit(url: String, agent: String?): Map<String, String>? = null
     /** The browser's cookies of [url]'s site gone (a website signed out of). */
     suspend fun forgetSite(url: String) {}
+    /**
+     * What [url]'s site left in a page the person was shown (the Browser's, for a source: [Store.visitPage]): its check's pass, for the
+     * extensions' next requests there, as [visit]'s is; none ([cookies] empty) forgets what was held of it.
+     */
+    fun passed(url: String, cookies: Map<String, String>, agent: String?) { siteOf(url)?.let { if (cookies.isEmpty()) SitePasses.drop(it) else SitePasses.keep(it, cookies, agent) } }
     /** What an Aidoku source is given (the web, pages taken apart); [keep] told of its settings as they change. Null where none can run. */
     fun aidokuWorld(keep: (Map<String, String>) -> Unit): AidokuWorld? = null
     /** Aidoku's sources run here (their WebAssembly runtime wants Android 8.1 or newer). */
@@ -203,6 +232,8 @@ interface Platform {
     suspend fun hiddenPage(script: String): WebPage? = null
     /** A website shown to the person in StreamLah's own page ([SiteBrowser]); null where there is no browser to show one in. */
     suspend fun siteView(url: String, popups: Boolean): SiteView? = null
+    /** What to install so that websites open here, where the system lacks it (Linux's WebKitGTK): its command. */
+    val siteLacks: String? get() = null
     /** A Yorin extension's page run hidden ([runPage]): its WebViewResult; null where there is no browser. */
     suspend fun runPage(o: kotlinx.serialization.json.JsonObject): kotlinx.serialization.json.JsonObject? = null
     /** It has a browser of its own to show a site's page in ([visit]), as where one signs in. */
@@ -284,6 +315,8 @@ interface Platform {
     /** Where a file is now that was kept by its whole path. */
     fun here(path: String): String = path
     val hasWindow: Boolean
+    /** The clock at the top tapped takes the list in sight to its top ([ClockTap]): an iPhone. */
+    val clockTaps: Boolean get() = false
     /** Extensions run as on Android itself: their own screens open as they were made, Compose ones too. */
     val androidHost: Boolean get() = false
     /** False where nothing here opens pages. */
@@ -356,6 +389,8 @@ interface Platform {
     suspend fun save(stream: Stream, dir: String, name: String, most: Int, parts: Int, wants: (type: String, language: String) -> Boolean, told: (bytes: Long, total: Long, part: Float) -> Unit): String
     /** How many bytes keeping [stream] at [most]'s height would come to, asked of its server before it is kept (see [keptBytes]); -1 where it can't be told. */
     suspend fun keptSize(stream: Stream, most: Int): Long = -1
+    /** How [stream] comes at [most]'s height, a little of it read (see [paceOf]); null where nothing is in it or it isn't measured here. Throws where its server refuses it. */
+    suspend fun pace(stream: Stream, most: Int): Pace? = null
     /** The first [most] bytes of [stream] at most, to see what is inside it; null where they can't be had (not asked for here). */
     suspend fun streamHead(stream: Stream, most: Int): ByteArray? = null
     /** The first [most] bytes of the file at [path] at most; null where it isn't there. */
@@ -367,6 +402,8 @@ interface Platform {
     suspend fun deleteTree(dir: String)
     /** The file at [from] moved to [to] (not over one there): false where it can't be, the file left where it was. */
     suspend fun moveFile(from: String, to: String): Boolean = false
+    /** The folder [from] copied whole to [to] (on another drive or card, where [moveFile] can't), [told] the bytes copied so far; false where it can't be (what was begun at [to] taken away). [from] is left as it was. */
+    suspend fun copyTree(from: String, to: String, told: (Long) -> Unit): Boolean = false
     /** Takes away the folder [dir] where nothing is left in it. */
     suspend fun deleteIfEmpty(dir: String) {}
     suspend fun treeBytes(dir: String): Long
@@ -382,6 +419,14 @@ interface Platform {
     suspend fun joinSaved(path: String, name: String): String? = null
     /** The files in [dir], their paths. */
     suspend fun filesIn(dir: String): List<String> = emptyList()
+    /** Every file under [dir], in its folders too, with its size and time: to find downloads a list lost ([Downloads.find]). */
+    suspend fun filesUnder(dir: String): List<FoundFile> = emptyList()
+    /** Asks to see videos this app didn't put there itself: after it was installed again, Android says the ones before aren't its own. True where it may see them now. */
+    suspend fun mayFind(): Boolean = false
+    /** Whether [mayFind] would ask: the person hasn't let it yet. */
+    val asksToFind: Boolean get() = false
+    /** [path] as it is now (an iPhone's folder for the app moves with an update). */
+    fun pathNow(path: String): String = path
     /** Where a page's picture read online is kept a while (a Mangayomi source's): [name] in a folder whose oldest go; null where there is none. */
     fun pagePath(name: String): String? = null
     /** Writes [bytes] to the file at [path] (a private space's extension, opened); throws where it can't. */
@@ -390,16 +435,41 @@ interface Platform {
     val pluginDir: String? get() = null
     /** The whole path of [name] among the app's own files (as [read] and [write] have them), for a file a player is given; null where there is none. */
     fun dataPath(name: String): String? = null
-    /** Asks for a folder of the person's own to keep downloads in (on a computer), which [places] then has (null: it can't be written to); false where none can be chosen. */
+    /** Asks for a folder of the person's own to keep downloads in (a computer's, an Android phone's), which [places] then has (null: it can't be written to, or leave to write there wasn't given); false where none can be chosen. */
     fun pickFolder(onPicked: (KeepPlace?) -> Unit): Boolean = false
     /** Whether [pickFolder] and [showFolder] can be done here: a computer. */
     val canPickFolder: Boolean get() = false
+    /** Whether a folder of the person's own can be chosen for downloads ([pickFolder]): a computer's, or an Android phone's, with Android's folder picker. */
+    val choosesFolder: Boolean get() = canPickFolder
+    /** Whether what [pickFolder] needs is given (Android: All files access); where it isn't, the person is told why before it is asked. */
+    val folderAccess: Boolean get() = true
     /** Opens [path] in the system's file manager; false where it can't be. */
     fun showFolder(path: String): Boolean = false
+    /** Whether the downloaded file at [path] can be given to another app here ([openElsewhere]). */
+    fun opensElsewhere(path: String): Boolean = false
+    /** The downloaded file at [path] given to another app to open, the system asking which (VLC, a gallery; on an iPhone its share sheet); false where none can. */
+    fun openElsewhere(path: String, name: String): Boolean = false
+    /** Whether [showWhere] can show [path] in a file manager here. */
+    fun showsWhere(path: String): Boolean = false
+    /** The file manager opened at [path], a folder, or at the folder the file [path] is in (chosen in it where that can be); false where it can't. */
+    fun showWhere(path: String): Boolean = false
     /** -1 where it can't be told. */
     fun freeBytes(path: String): Long
+    /** How much memory the device has in all, in bytes; 0 where it can't be told. */
+    val memoryBytes: Long get() = 0L
+    /** What runs a translating model here ([Models]); null where nothing can. */
+    val deviceAi: DeviceAi? get() = null
+    /**
+     * A big file from [url] into [path], on from what [path] has already (asked from that byte), up to [total] bytes. [told]
+     * hears the bytes there so far and says whether to go on. The bytes there at the end; throws where it can't be fetched.
+     */
+    suspend fun fetchTo(url: String, path: String, total: Long, told: (Long) -> Boolean): Long = throw UnsupportedOperationException("fetchTo")
+    /** The SHA-256 of the file at [path], in hex; null where it can't be read. */
+    suspend fun sha256Of(path: String): String? = null
     /** What is being downloaded, so the system lets it go on; null for nothing. */
     fun busy(what: String?, part: Float) {}
+    /** What the notification of [busy] offers as Pause (a model's download, which goes on its own); null: none. */
+    fun busyPause(pause: (() -> Unit)?) {}
     /** Asks to show its progress, where that has to be asked. */
     fun mayNotify() {}
 }
@@ -419,6 +489,8 @@ interface Player {
     val going: Boolean get() = playing
     /** Where it is this moment, where that is known better. */
     val liveMs: Long get() = positionMs
+    /** What it plays has no end, as it says (a live channel, a match as it is played): it plays at 1x, or it runs into its edge and waits. False where this player can't tell. */
+    val live: Boolean get() = false
     val buffering: Boolean
     val ended: Boolean
     /** Set when the stream can't go on; null again once another opens. */
@@ -464,6 +536,11 @@ interface Player {
     fun seekExactly(ms: Long) = seekTo(ms)
     /** Without sound, or with it again. */
     fun mute(on: Boolean) {}
+    /**
+     * The person's own Mute (the bar's, issue 36): silent while it plays on as it was, its sound track kept, apart from [mute] (a player
+     * aside readied quietly). mpv's sound switch, not its track: a live channel's track put on again after a while froze it, silent.
+     */
+    fun hush(on: Boolean) = mute(on)
     /** What plays and how, for Stream info; null where this player can't tell. */
     suspend fun facts(): Facts? = null
     /** Its sound heard by [ear] as it plays (subtitles timed by speech); null to stop. False where this player can't share it. */

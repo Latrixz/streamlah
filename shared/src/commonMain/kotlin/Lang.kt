@@ -8,7 +8,7 @@ import kotlinx.serialization.json.Json
 /** The languages the app speaks, each by its own name. English is what the code says. */
 val appLanguages = linkedMapOf(
     "en" to "English", "zh" to "简体中文", "zh-Hant" to "繁體中文", "ms" to "Bahasa Melayu", "id" to "Bahasa Indonesia", "fil" to "Filipino", "th" to "ไทย", "vi" to "Tiếng Việt", "ko" to "한국어", "ja" to "日本語", "ta" to "தமிழ்", "hi" to "हिन्दी",
-    "es" to "Español", "pt" to "Português (Brasil)", "fr" to "Français", "de" to "Deutsch", "ru" to "Русский", "ar" to "العربية",
+    "es" to "Español", "pt" to "Português (Brasil)", "fr" to "Français", "de" to "Deutsch", "ru" to "Русский", "tr" to "Türkçe", "ar" to "العربية",
 )
 
 /** What a device's own language comes to here: "zh-TW" is traditional Chinese, and one that isn't there is English. */
@@ -44,20 +44,35 @@ suspend fun phraseIn(code: String, s: String): String {
 /** [s] in the language of the app; {1}, {2} are what is put in it. */
 fun tr(s: String, vararg a: Any?): String {
     val t = Lang.words[s] ?: s
-    return if (a.isEmpty()) t else Regex("\\{(\\d)\\}").replace(t) { m -> a.getOrNull(m.groupValues[1].toInt() - 1)?.toString().orEmpty() }
+    return if (a.isEmpty()) t else filled(t, a)
+}
+/**
+ * [t] with each {1}…{9} given its own of [a] (one beyond them, nothing): by hand, as a regex was compiled again at each call, and the
+ * player's time and labels call it on every frame of a seek (seen on the projector: ICU's compile among the app thread's busiest).
+ */
+private fun filled(t: String, a: Array<out Any?>): String {
+    val out = StringBuilder(t.length + 16); var i = 0
+    while (i < t.length) {
+        val c = t[i]
+        if (c == '{' && i + 2 < t.length && t[i + 1] in '0'..'9' && t[i + 2] == '}') { a.getOrNull(t[i + 1] - '1')?.let { out.append(it.toString()) }; i += 3 }
+        else { out.append(c); i++ }
+    }
+    return out.toString()
 }
 /** What goes between the things of a list, in the language in use: a comma, or Chinese and Japanese's 、, or Arabic's ،. */
 fun listComma(): String = when (Lang.code) { "zh", "zh-Hant", "ja" -> "、"; "ar" -> "، "; else -> ", " }
+/** [s] in capitals as the language in use writes them: Turkish's i keeps its dot (İ), which no other's does. */
+fun capitals(s: String) = (if (Lang.code == "tr") s.replace('i', 'İ') else s).uppercase()
 /** "1 episode", "2 episodes". */
 fun counted(n: Int, what: String) = if (n == 1) tr("{1} $what", n) else tr("{1} ${what}s", n)
 
 /** Words that are data in the code and are said on the screen: the languages have these, too. */
 fun spokenData(): Set<String> = genres.keys + animeGenres + exploreLanguages.values + exploreCountries.values + exploreTopics.keys + animeTopics.keys + animeFormats.values + mangaFormats.values + aniSeasons.values + aniSeasonYears.values + aniSources.values + aniRelations.values + aniCountries.values + aniStaffRoles.values + aniStatuses.flatMap { listOf(aniStatus(it, false), aniStatus(it, true)) } + languagesOf.keys + encodings.keys + kinds.map { it.first } + phrases +
-    listOf("episode", "chapter", "extension", "source", "scraper", "catalog", "title", "stream", "list", "channel", "album", "track", "follower", "device", "profile", "line", "server", "day", "film", "bookmark", "row", "website", "song", "tab").flatMap { listOf("{1} $it", "{1} ${it}s") } + listOf("Completed", "Ongoing", "Released", "Ended", "Returning Series", "Not out yet", "Canceled", "In Production", "Post Production", "Planned", "Live", "Anime", "Me", "The system's", "Another address", "Multi-language", "All languages", "Other") +
-    Tab.entries.map { it.word } + Panel.entries.map { it.word } + Fit.entries.map { it.word } + Graphics.entries.map { it.word } + Reading.entries.map { it.word } + PageFit.entries.map { it.word } + PageGround.entries.map { it.word } + PageFilter.entries.map { it.word } + PageTint.entries.map { it.word } + TapZones.entries.map { it.word } + Paper.entries.map { it.word } + Names.entries.map { it.word } + WatchCards.entries.map { it.word } + BannerSize.entries.map { it.word } + HomeStyle.entries.map { it.word } + AppLetters.entries.map { it.word } + TopBar.entries.map { it.word } + Corners.entries.map { it.word } + Motion.entries.map { it.word } + HomePart.entries.map { it.word } + Dock.entries.map { it.word } + Room.entries.map { it.word } + Accent.entries.map { it.word } + christmasLooks.map { it.word } +
+    listOf("episode", "chapter", "extension", "source", "scraper", "catalog", "title", "stream", "list", "channel", "album", "track", "follower", "device", "profile", "line", "server", "day", "film", "bookmark", "row", "website", "song", "tab", "page").flatMap { listOf("{1} $it", "{1} ${it}s") } + listOf("Completed", "Ongoing", "Released", "Ended", "Returning Series", "Not out yet", "Canceled", "In Production", "Post Production", "Planned", "Live", "Anime", "Me", "The system's", "Another address", "Multi-language", "All languages", "Other") +
+    Tab.entries.map { it.word } + Panel.entries.map { it.word } + Fit.entries.map { it.word } + Graphics.entries.map { it.word } + Reading.entries.map { it.word } + PageFit.entries.map { it.word } + PageGround.entries.map { it.word } + PageFilter.entries.map { it.word } + PageTint.entries.map { it.word } + TapZones.entries.map { it.word } + Paper.entries.map { it.word } + Names.entries.map { it.word } + WatchCards.entries.map { it.word } + EpisodeLayout.entries.map { it.word } + BannerSize.entries.map { it.word } + HomeStyle.entries.map { it.word } + AppLetters.entries.map { it.word } + TopBar.entries.map { it.word } + Corners.entries.map { it.word } + Motion.entries.map { it.word } + HomePart.entries.map { it.word } + Dock.entries.map { it.word } + Room.entries.map { it.word } + Accent.entries.map { it.word } + christmasLooks.map { it.word } +
     Hide.entries.flatMap { listOf(it.word, it.more) } + Swipe.entries.map { it.word } + Tint.entries.map { it.word } + Edge.entries.map { it.word } + Letters.entries.map { it.word } + SkipKind.entries.map { it.word } + Reach.entries.map { it.word } + Part.entries.map { it.word } + SpaceWay.entries.map { it.word } +
     Kindof.entries.map { it.word } + StreamOrder.entries.map { it.word } + SizeBand.entries.map { it.word } + listOf("This is how your novels will sound.") + PartyProblem.entries.map { it.said } + SubtitlePlace.entries.map { it.more } + Tracker.entries.map { it.more } + OnList.entries.map { it.word } + ServerKind.Smb.word + ServerKind.Website.word + SiteStep.entries.map { it.word } + TorrentStage.entries.map { it.word } + Folder.entries.map { it.word } + playerGroups() + Shade.entries.map { it.word } + ButtonGround.entries.map { it.word } + ControlBar.entries.map { it.word } + Ctl.entries.map { it.word } + ControlsKind.entries.flatMap { listOf(it.word, it.note) } +
     MusicKind.entries.map { it.word } + Repeat.entries.map { it.word } + audiusGenres + radioTags.map(::radioTagWord) + Media.entries.flatMap { listOf(it.word, it.short) } + readyFills.map { it.second } +
     Purpose.entries.map { it.word } + Order.entries.map { it.word } + Pane.entries.map { it.word } + spokenLanguages.values + searchExamples + pickWords + HandleProblem.entries.map { it.word } +
-    AiStyle.entries.flatMap { listOf(it.word, it.about) } + SyncPart.entries.flatMap { listOf(it.word, it.about) } + NovelTab.entries.map { it.word } + VideoLook.entries.map { it.word } + frameKinds.map { it.word } + Rarity.entries.map { it.word } + FrameGroup.entries.map { it.word } + Season.entries.map { it.word } + frameFilterWords() + monthWords() +
-    googleLanguages.map { it.english } + LibrarySort.entries.map { it.word } + LibraryOnly.entries.map { it.word } + NewDownloads.entries.map { it.word } + AppIcon.entries.map { it.word } + KotatsuParts.words + EpisodeKind.entries.map { it.word } + AutoTranslate.entries.map { it.word }
+    AiStyle.entries.flatMap { listOf(it.word, it.about) } + SyncPart.entries.flatMap { listOf(it.word, it.about) } + NovelTab.entries.map { it.word } + NatureSound.entries.map { it.word } + Scene.entries.map { it.word } + VideoLook.entries.map { it.word } + frameKinds.map { it.word } + Rarity.entries.map { it.word } + FrameGroup.entries.map { it.word } + Season.entries.map { it.word } + frameFilterWords() + monthWords() +
+    googleLanguages.map { it.english } + LibrarySort.entries.map { it.word } + LibraryOnly.entries.map { it.word } + NewDownloads.entries.map { it.word } + AppIcon.entries.map { it.word } + KotatsuParts.words + EpisodeKind.entries.map { it.word } + AutoTranslate.entries.map { it.word } + PlanSort.entries.map { it.word } + SetupPart.entries.map { it.word } + SetupLine.entries.map { it.word }

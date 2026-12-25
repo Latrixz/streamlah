@@ -275,6 +275,39 @@ class WebsitesTest {
         assertEquals(2, withoutMastersParts(listOf(c("${base}78e9c395ddc4.m3u8$q") to "#EXTM3U\n", c("${base}28227d7ecd84.m3u8$q") to "#EXTM3U\n")).size)
     }
 
+    /** The Browser offers a player's master list, not its sound's alone that it asks for last, nor a piece of either, nor an ad's list that is none. */
+    @Test fun offersTheWholeVideo() {
+        val base = "https://cdn.example/film/"; val w = WholeVideos()
+        val files = mutableListOf("${base}master.m3u8?t=1")
+        assertEquals(files[0], w.newest(files))
+        files += "${base}v/1080.m3u8?t=1"; files += "${base}a/en.m3u8?t=1"
+        assertEquals(files[0], w.newest(files), "while they are read")
+        w.read(files[1], "#EXTM3U\n#EXT-X-MAP:URI=\"init.mp4\"\n#EXTINF:4,\n1.m4s\n"); w.read(files[2], "#EXTM3U\n#EXTINF:4,\n1.aac\n")
+        assertEquals(files[0], w.newest(files), "its master not read yet")
+        w.read(files[0], "#EXTM3U\n#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"a\",URI=\"a/en.m3u8?t=1\"\n#EXT-X-STREAM-INF:BANDWIDTH=9,AUDIO=\"a\"\nv/1080.m3u8?t=1\n")
+        files += "${base}v/init.mp4"; files += "https://ads.example/list.m3u8"
+        w.read(files.last(), "[]")
+        assertEquals(files[0], w.newest(files)); assertEquals(listOf(files[0]), w.all(files))
+        for (f in files) assertEquals(files[0], w.of(f, files), f)
+        // Another video begun since is the newest; one whose list couldn't be read is still offered.
+        files += "https://other.example/b.mp4"; assertEquals(files.last(), w.newest(files))
+        files += "https://third.example/c.m3u8"; w.failed(files.last()); assertEquals(files.last(), w.newest(files)); assertEquals(files.last(), w.of(files.last(), files))
+        // A DASH video's own files beside it.
+        val dash = listOf("https://d.example/x/manifest.mpd", "https://d.example/x/audio/init.mp4")
+        assertEquals(dash[0], w.newest(dash)); assertEquals(dash[0], w.of(dash[1], dash))
+        // A sound's list with no master asked for: what there is.
+        assertEquals(files[2], w.newest(listOf(files[2])))
+    }
+
+    /** A video caught in the Browser is asked for from where the page asked, where the platform says; else from its player's frame. */
+    @Test fun askedForAsThePageDid() {
+        val v = "https://cdn.example/a.m3u8"; val page = "https://site.example/film/1"; val frames = listOf("https://player.example/embed/1")
+        val said = caughtFrom(v, frames, page, null, emptyMap(), "https://other.example/")
+        assertEquals("https://other.example/" to "https://other.example", said.headers["Referer"] to said.headers["Origin"])
+        assertEquals("https://player.example/", caughtFrom(v, frames, page, null, emptyMap()).headers["Referer"])
+        assertEquals("https://site.example/", caughtFrom(v, emptyList(), page, null, emptyMap()).headers["Referer"])
+    }
+
     /** A website's report sent: to the Assistant's /website-report, as JSON, and what the person is told of each answer. */
     @Test fun reportSent() = runBlocking<Unit> {
         var answer = Answer(200, """{"ok":true,"thread":"1"}""".encodeToByteArray()); val sent = ArrayList<Triple<String, Map<String, String>, String?>>()
@@ -923,5 +956,91 @@ https://vod3.cf.dmcdn.net/v/av1_uhd/manifest.m3u8#cell=cf3
         assertEquals("watch" to 2, SiteReader.shape("https://vegaplay.im/watch/tt27988879"))
         val page = """<html><body><header><nav><a href="/?cat=latest">Latest</a><a href="/?tag=netflix">Netflix <span>278</span></a><a href="/?industry=korean">Korean (63)</a></nav></header></body></html>"""
         assertEquals(listOf("Latest", "Netflix", "Korean"), SiteReader.menuPages(JsoupDom, page, "https://vegaplay.im/").map { it.first })
+    }
+
+    /**
+     * animepahe's quality menu (`#resolutionMenu button[data-src][data-resolution][data-audio]`): each Kwik player's quality
+     * and sound read, the best in the person's sound played first (not 360p, the first, as its page out of sight plays).
+     */
+    @Test fun qualityMenu() {
+        val base = "https://animepahe.pw/play/abc/def"
+        val page = """<div id="resolutionMenu">
+            <button class="dropdown-item" data-src="https://kwik.cx/e/a360" data-fansub="SubsPlease" data-resolution="360" data-audio="jpn">SubsPlease · 360p</button>
+            <button class="dropdown-item" data-src="https://kwik.cx/e/a720" data-fansub="SubsPlease" data-resolution="720" data-audio="jpn">SubsPlease · 720p</button>
+            <button class="dropdown-item" data-src="https://kwik.cx/e/a1080" data-fansub="SubsPlease" data-resolution="1080" data-audio="jpn">SubsPlease · 1080p</button>
+            <button class="dropdown-item" data-src="https://kwik.cx/e/e360" data-fansub="Dub" data-resolution="360" data-audio="eng">Dub · 360p</button>
+            <button class="dropdown-item" data-src="https://kwik.cx/e/e1080" data-fansub="Dub" data-resolution="1080" data-audio="eng">Dub · 1080p</button>
+            </div><div id="pickDownload"><a href="https://pahe.win/x">SubsPlease · 1080p (130MB)</a></div>"""
+        val choices = SiteReader.playerChoices(JsoupDom, page, base)
+        assertEquals(SiteReader.PlayerChoice(1080, "Japanese"), choices["https://kwik.cx/e/a1080"])
+        assertEquals(SiteReader.PlayerChoice(360, "English"), choices["https://kwik.cx/e/e360"])
+        val players = SiteReader.embedsOf(JsoupDom, page, base, all = true)
+        assertEquals(5, players.size)
+        // No sound chosen: the best first, the page's (Japanese) before the dub of the same.
+        assertEquals(listOf("a1080", "e1080", "a720", "a360", "e360"), SiteReader.byChoice(players, choices, emptyList()).map { it.substringAfterLast('/') })
+        // English wanted: the dub first, best first.
+        assertEquals(listOf("e1080", "e360", "a1080", "a720", "a360"), SiteReader.byChoice(players, choices, listOf("English")).map { it.substringAfterLast('/') })
+        // Named in words only ("1080p"), as other menus are.
+        assertEquals(1080, SiteReader.playerChoices(JsoupDom, """<a data-embed="https://player.example/e/1">Server 2 1080p</a>""", base)["https://player.example/e/1"]?.quality)
+        // None says: the page's order.
+        assertEquals(listOf("b", "a"), SiteReader.byChoice(listOf("b", "a"), emptyMap(), listOf("English")))
+    }
+
+    /** Kwik's player names its video only in a packed script (Dean Edwards' packer, words past 62 in two letters): unpacked, it is found. */
+    @Test fun packedPlayer() {
+        val kwik = "<script>eval(function(p,a,c,k,e,d){e=function(c){return(c<a?'':e(parseInt(c/a)))+((c=c%a)>35?String.fromCharCode(c+29):c.toString(36))};if(!''.replace(/^/,String)){while(c--){d[e(c)]=k[c]||e(c)}k=[function(e){return d[e]}];e=function(){return'\\\\w+'};c=1};while(c--){if(k[c]){p=p.replace(new RegExp('\\\\b'+e(c)+'\\\\b','g'),k[c])}}return p}('0 1,2,3,4,5,6,7,8,9,a,b,c,d,e,f,g,h,i,j,k,l,m,n,o,p,q,r,s,t,u,v,w,x,y,z,A,B,C,D,E,F,G,H,I,J,K,L,M,N,O,P,Q,R,S,T,U,V,W,X,Y,Z,10,11,12,13,14,15,16,17,18;19 1a=\\'1b://1c-1d.1e.1f/1g/1d/1h/1i/1j.1k\\';19 1l=1m 1n(1o.1p(\\'1q\\'));0 1r=1m 1s();1r.1t(1a);',62,92,'var|w0|w1|w2|w3|w4|w5|w6|w7|w8|w9|w10|w11|w12|w13|w14|w15|w16|w17|w18|w19|w20|w21|w22|w23|w24|w25|w26|w27|w28|w29|w30|w31|w32|w33|w34|w35|w36|w37|w38|w39|w40|w41|w42|w43|w44|w45|w46|w47|w48|w49|w50|w51|w52|w53|w54|w55|w56|w57|w58|w59|w60|w61|w62|w63|w64|w65|w66|w67|w68|w69|const|source|https|vault|12|owocdn|top|stream|01|abcdef|uwu|m3u8|player|new|Plyr|document|querySelector|video|hls|Hls|loadSource'.split('|'),0,{}))</script>"
+        assertTrue(SiteReader.unpackScripts(kwik).contains("const source='https://vault-12.owocdn.top/stream/12/01/abcdef/uwu.m3u8'"))
+        assertEquals(listOf("https://vault-12.owocdn.top/stream/12/01/abcdef/uwu.m3u8"), SiteReader.videosInText(kwik))
+        assertEquals("", SiteReader.unpackScripts("<script>var a = 1;</script>"))
+    }
+
+    /** anime-pahe.pw's episode cards (a SUB badge, "Episode 1" and the number again in bold): "Episode 1", not "SUBEpisode 11". */
+    @Test fun episodeCardParts() {
+        val base = "https://anime-pahe.pw/series/yumis-cells-the-movie/"
+        fun card(n: Int) = """<a class="pahe-epcard" data-number="$n" href="https://anime-pahe.pw/show-episode-$n-english-subbed/"><img src="https://cdn.example/t.jpg" alt="Show Episode $n"><span class="pahe-sub">SUB</span><span class="pahe-caption">Episode $n<b>$n</b></span></a>"""
+        val one = SiteReader.facts(JsoupDom, "<html><head><title>Yumi's Cells the Movie</title></head><body><h1>Yumi's Cells the Movie</h1><div class=\"pahe-eplist\">${card(1)}</div></body></html>", base).episodes
+        assertEquals(listOf(SiteReader.EpisodeLink(1, null, "https://anime-pahe.pw/show-episode-1-english-subbed/")), one)
+        val many = SiteReader.facts(JsoupDom, "<html><body><h1>Show</h1><div class=\"pahe-eplist\">${(12 downTo 1).joinToString("") { card(it) }}</div></body></html>", base).episodes
+        assertEquals((1..12).toList(), many.map { it.number }); assertTrue(many.all { it.name == null }, many.toString())
+    }
+
+    /** Cards whose link lies over the picture, the picture's own address only in its <picture>, as viki.com's are. */
+    @Test fun cardsWithTheirLinkOverThePicture() {
+        val page = "<html><body><h2>New</h2><div>" + (1..4).joinToString("") { n -> """<div><div><div><picture><source media="(min-width: 1920px)" srcset="https://1.pics.example/c/$n.jpg?s=600x900 1x, https://1.pics.example/c/$n-2x.jpg 2x"><img src="data:image/png;base64,iVBORw0KGgo=" alt="Quiet Harbour $n"></picture></div> <a class="absolute inset-0" href="/tv/${n}c-quiet-harbour" aria-label="View Quiet Harbour $n"></a></div></div>""" } + "</div></body></html>"
+        val cards = SiteReader.titles(JsoupDom, page, "https://www.vk.example/")
+        assertEquals((1..4).map { "Quiet Harbour $it" }, cards.map { it.name })
+        assertEquals("https://1.pics.example/c/1.jpg?s=600x900", cards[0].poster); assertEquals("https://www.vk.example/tv/1c-quiet-harbour", cards[0].url)
+    }
+
+    /** The search a site tells search engines of, as m4uhd's and viki.com's pages write it; another site's isn't its own. */
+    @Test fun searchToldToSearchEngines() {
+        assertEquals("https://ww2.m4.example/search/{q}.html", SiteReader.searchSaid("""<script type="application/ld+json">{ "@type": "WebSite", "potentialAction": { "@type": "SearchAction", "target": "https://ww2.m4.example/search/{keyword}.html", "query-input": "required name=keyword" } }</script>""", "https://ww2.m4.example/"))
+        assertEquals("https://www.vk.example/search?src=g&q={q}", SiteReader.searchSaid("""{"potentialAction":{"@type":"SearchAction","target":{"@type":"EntryPoint","urlTemplate":"https:\/\/www.vk.example\/search?src=g\u0026q={search_term_string}"},"query-input":"required name=search_term_string"}}""", "https://www.vk.example/"))
+        assertNull(SiteReader.searchSaid("""{"@type":"SearchAction","target":"https://other.example/?q={s}"}""", "https://www.vk.example/"))
+        assertNull(SiteReader.searchSaid("<html><body>no such thing</body></html>", "https://www.vk.example/"))
+    }
+
+    /** A site whose front page comes whole but whose search is filled in by its scripts: found, and read after it loads when searched. */
+    @Test fun searchPutInByScripts() = runBlocking<Unit> {
+        val site = "https://scripted.example/"; val hidden = mutableListOf<String>()
+        fun cards(names: List<String>) = names.joinToString("") { """<a href="/title/${it.lowercase().replace(' ', '-')}"><img src="/p/$it.jpg" alt="$it"></a>""" }
+        val all = listOf("Harbour Nights", "Silver River", "Golden Mile", "Winter Road", "Paper Moon", "Distant Drums")
+        val net = object : Platform by DesktopPlatform(java.io.File("/tmp/none"), java.io.File("/tmp/none"), kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Default)) {
+            override suspend fun send(url: String, headers: Map<String, String>, body: String?, method: String?): Answer = when {
+                url == site -> Answer(200, "<html><head><title>Scripted</title></head><body><h2>Latest</h2><div class=\"grid\">${cards(all)}</div></body></html>".encodeToByteArray())
+                url.startsWith(site + "search?q=") -> Answer(200, "<html><head><title>Search</title></head><body><div id=\"app\"></div></body></html>".encodeToByteArray())
+                else -> Answer(404, ByteArray(0))
+            }
+            override suspend fun runPage(o: kotlinx.serialization.json.JsonObject): kotlinx.serialization.json.JsonObject? {
+                val url = (o["url"] as kotlinx.serialization.json.JsonPrimitive).content; hidden += url
+                val q = java.net.URLDecoder.decode(url.substringAfter("?q=", ""), "UTF-8")
+                return kotlinx.serialization.json.buildJsonObject { put("html", kotlinx.serialization.json.JsonPrimitive("<html><head><title>Search</title></head><body><div class=\"grid\">${cards(all.filter { q.isNotEmpty() && it.contains(q, true) })}</div>${" ".repeat(300)}</body></html>")) }
+            }
+        }
+        val map = lookAtSite(net, JsoupDom, site, { emptyList() }) { _, _ -> }
+        assertEquals("https://scripted.example/search?q={q}", map.search); assertTrue(map.searchRendered); assertFalse(map.rendered)
+        val shelf = WebsiteShelf(net, MediaServer("w", ServerKind.Website, "Scripted", site, site = map), JsoupDom) { Streams(emptyList(), emptyList()) }
+        assertEquals(listOf("Silver River"), shelf.search("silver river").map { it.name })
+        assertTrue(hidden.all { "/search?q=" in it }, "only its search is read after it loads: $hidden")
     }
 }

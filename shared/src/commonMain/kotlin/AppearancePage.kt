@@ -52,7 +52,7 @@ fun LookPreview(p: Prefs, modifier: Modifier = Modifier) {
         }
         Column(Modifier.padding(start = 14.dp, top = 12.dp, bottom = 12.dp), Arrangement.spacedBy(if (p.compact) 6.dp else 9.dp)) {
             Txt(tr("Keep watching"), type.label.copy(fontSize = 12.sp))
-            val w = 46.dp * (p.posterSize / 100f) * (if (p.compact) .9f else 1f)
+            val w = 46.dp * (p.posterSizeOn(LocalStore.current.platform) / 100f) * (if (p.compact) .9f else 1f)
             Row(Modifier.wrapContentWidth(Alignment.Start, unbounded = true), Arrangement.spacedBy(if (p.compact) 6.dp else 9.dp)) {
                 val hues = listOf(0xFF7A5CFF, 0xFF2FA3B5, 0xFFE0754A, 0xFF4E9A5A, 0xFFB94A7A, 0xFF4A6FD1, 0xFFC9A23A)
                 for ((i, h) in hues.withIndex()) Column(Modifier.width(w), Arrangement.spacedBy(3.dp)) {
@@ -186,7 +186,7 @@ private fun MediaTile(m: Media, c: Color, on: Boolean, modifier: Modifier, onCli
 fun ShareLookCard(p: Prefs, /** To a friend in a chat, where there are friends. */ send: (() -> Unit)? = null, use: (Prefs) -> Unit) {
     val store = LocalStore.current; val type = LocalType.current
     val shape = RoundedCornerShape(20.dp)
-    val mine = remember(p) { LookCode.write(p) }
+    val mine = remember(p) { LookCode.write(p.copy(posterSize = p.posterSizeOn(store.platform))) }
     val typed = remember { TextFieldState() }
     val text = typed.text.toString()
     val got = remember(text) { LookCode.read(text) }
@@ -328,7 +328,7 @@ fun HomeRowsList(nav: Nav, lines: List<HomeLine>, hidden: (HomeLine) -> Boolean,
                 Arrangement.spacedBy(10.dp), Alignment.CenterVertically) {
                 // Home's own parts with their picture; the source's rows plain.
                 val icon = if (x is HomeLine.Friend) Icons.heart else when ((x as? HomeLine.Part)?.part) { HomePart.Friends -> Icons.people; HomePart.Live -> Icons.tv; HomePart.Watching -> Icons.clock; HomePart.Categories -> Icons.compass; HomePart.JustOut -> Icons.play; HomePart.Coming -> Icons.clock; else -> null }
-                Box(Modifier.size(30.dp).background(if (icon != null) Ink.pandan.copy(alpha = if (shown) .16f else .06f) else Ink.line.copy(alpha = .5f), RoundedCornerShape(9.dp)), Alignment.Center) {
+                Box(Modifier.size(30.dp).background(if (icon != null) Ink.pandan.copy(alpha = if (shown) .16f else .06f) else Ink.lineAt(.5f), RoundedCornerShape(9.dp)), Alignment.Center) {
                     if (icon != null) Icon(icon, 16.dp, if (shown) Ink.pandan else Ink.mute) else Txt("${i + 1}", type.small.copy(color = if (shown) Ink.ivory else Ink.mute))
                 }
                 Column(Modifier.weight(1f)) {

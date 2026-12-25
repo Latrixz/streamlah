@@ -176,7 +176,7 @@ private fun Modifier.drawLeftRule() = this.drawBehind {
 
 private val flagOf = mapOf(
     "English" to "GB", "Chinese" to "CN", "Malay" to "MY", "Tamil" to "IN", "Indonesian" to "ID", "Japanese" to "JP", "Korean" to "KR", "Thai" to "TH",
-    "Vietnamese" to "VN", "Hindi" to "IN", "Telugu" to "IN", "Malayalam" to "IN", "Kannada" to "IN", "Bengali" to "IN", "Spanish" to "ES", "French" to "FR",
+    "Vietnamese" to "VN", "Hindi" to "IN", "Telugu" to "IN", "Malayalam" to "IN", "Kannada" to "IN", "Bengali" to "IN", "Bhojpuri" to "IN", "Spanish" to "ES", "French" to "FR",
     "Arabic" to "SA", "Filipino" to "PH", "Portuguese" to "BR", "German" to "DE", "Italian" to "IT", "Dutch" to "NL", "Russian" to "RU", "Ukrainian" to "UA",
     "Polish" to "PL", "Turkish" to "TR", "Swedish" to "SE", "Greek" to "GR", "Czech" to "CZ", "Romanian" to "RO", "Hungarian" to "HU", "Hebrew" to "IL", "Persian" to "IR",
 )

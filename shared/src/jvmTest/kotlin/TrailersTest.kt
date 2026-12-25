@@ -45,6 +45,14 @@ class TrailersTest {
                     "youtubei/v1/player" in url && "\"IOS\"" in body!! -> """{"playabilityStatus":{"status":"OK"},"streamingData":{"adaptiveFormats":[{"itag":137,"url":"https://g/137"}]}}"""
                     "youtubei/v1/player" in url && "ANDROID_VR" in body!! -> """{"playabilityStatus":{"status":"OK"},"streamingData":{"formats":[{"itag":18,"url":"https://g/18"}]}}"""
                     "youtubei/v1/player" in url -> """{"playabilityStatus":{"status":"LOGIN_REQUIRED"}}"""
+                    // Issue 37: asked in Hindi, the answers are Hindi's (or not, a whole film, another language's).
+                    "youtubei/v1/search" in url && "Hindi" in body!! && "Queen of Tears" in body && "dubbed scene" !in body -> """{"contents":{"a":[
+                        {"videoRenderer":{"videoId":"malayalam01","title":{"runs":[{"text":"Queen of Tears | Official Malayalam Trailer"}]},"lengthText":{"simpleText":"1:30"}}},
+                        {"videoRenderer":{"videoId":"hinditrail1","title":{"runs":[{"text":"Queen of Tears | Official Trailer | Hindi Dubbed"}]},"lengthText":{"simpleText":"1:41"}}}]}}"""
+                    "youtubei/v1/search" in url && "Hindi" in body!! && "Crash Landing" in body && "dubbed scene" in body -> """{"contents":{"a":[
+                        {"videoRenderer":{"videoId":"wholefilm01","title":{"runs":[{"text":"Crash Landing on You Full Movie Hindi Dubbed"}]},"lengthText":{"simpleText":"58:10"}}},
+                        {"videoRenderer":{"videoId":"hindiclip01","title":{"runs":[{"text":"Crash Landing on You | हिंदी में | Best Scene"}]},"lengthText":{"simpleText":"4:05"}}}]}}"""
+                    "youtubei/v1/search" in url && "Hindi" in body!! -> """{"contents":{"a":[]}}"""
                     "youtubei/v1/search" in url -> """{"contents":{"a":[{"videoRenderer":{"videoId":"clip0000001","title":{"runs":[{"text":"Queen of Tears | Official Clip"}]},"lengthText":{"simpleText":"4:25"}}},
                         {"videoRenderer":{"videoId":"other000001","title":{"runs":[{"text":"Another Show | Official Trailer"}]},"lengthText":{"simpleText":"1:30"}}},
                         {"videoRenderer":{"videoId":"long0000001","title":{"runs":[{"text":"Queen of Tears trailer reaction"}]},"lengthText":{"simpleText":"22:10"}}},
@@ -78,6 +86,81 @@ class TrailersTest {
         assertNull(t.youTubeSearch("Hidden Love", null, false))
         assertEquals("https://v/a.mp4", t.streams("https://v/a.mp4").links.single().url)
     }
+
+    /**
+     * Issue 37: a trailer in the person's sound language. Said in that language (in English or as it writes itself), not another one
+     * ("Malayalam" isn't Malay, nor Hindi); no whole film for a clip; clips only where wanted; none in the language a title was made in.
+     */
+    @Test fun dubbed() = runBlocking<Unit> {
+        val t = Trailers(platform())
+        assertEquals("hinditrail1", t.youTubeDubbed("Queen of Tears", 2024, "Hindi", false))
+        assertNull(t.youTubeDubbed("Queen of Tears", 2024, "Malay", false), "Malayalam isn't Malay")
+        assertEquals("hindiclip01", t.youTubeDubbed("Crash Landing on You", 2019, "Hindi", true), "written हिंदी; not the whole film")
+        val files = HashMap<String, String>()
+        val store = Store(platform(files = files), scope); store.start().join()
+        assertNull(store.trailerLanguage())
+        store.setPrefs { it.copy(audio = "Hindi") }
+        assertEquals("Hindi", store.trailerLanguage())
+        val show = Title("Queen of Tears", "w", "Nowhere/Nowhere", type = "TvSeries", year = 2024)
+        val d = Details(show, null, null, emptyList(), null, null, listOf(Episode(null, 1, 1, "e1", null, null, null)), emptyList())
+        val hindi = store.dubbedTrailer(show, d, "Hindi")
+        assertEquals("yt:hinditrail1", hindi.data); assertEquals("Hindi", hindi.lang); assertFalse(hindi.clip)
+        assertEquals("Trailer in Hindi", trailerName(hindi))
+        // As the person wants it: theirs, or the original.
+        assertEquals("yt:hinditrail1", store.trailerChosen(show, d).data)
+        store.setPrefs { it.copy(trailer = it.trailer.copy(dubbed = false)) }
+        assertEquals("yt:qgN3YCu8NmU", store.trailerChosen(show, d).data)
+        store.setPrefs { it.copy(trailer = it.trailer.copy(dubbed = true)) }
+        // No trailer in Hindi: a scene of it, where clips are wanted.
+        val other = Title("Crash Landing on You", "c", "Nowhere/Nowhere", type = "TvSeries", year = 2019)
+        val od = Details(other, null, null, emptyList(), null, null, listOf(Episode(null, 1, 1, "e1", null, null, null)), emptyList())
+        val clip = store.dubbedTrailer(other, od, "Hindi")
+        assertEquals("yt:hindiclip01", clip.data); assertTrue(clip.clip); assertEquals("Clip in Hindi", trailerName(clip))
+        store.setPrefs { it.copy(trailer = it.trailer.copy(clips = false)) }
+        assertNull(store.dubbedTrailer(other, od, "Hindi").data)
+        // An anime is heard in Japanese already.
+        val anime = Title("Queen of Tears", "a", "Nowhere/Nowhere", type = "Anime", year = 2024)
+        assertNull(store.dubbedTrailer(anime, d.copy(title = anime), "Japanese").data)
+        // Kept as a clip, by title and language: the next time, without asking anyone.
+        store.setPrefs { it.copy(trailer = it.trailer.copy(clips = true)) }
+        assertEquals("yt:hindiclip01", store.trailerSoon(other, od, "Hindi").await().data)
+        withTimeout(5000) { while ("hindiclip01" !in files["trailers.json"].orEmpty()) delay(20) }
+        assertTrue("\"${other.key}|Hindi\":\"clip|yt:hindiclip01\"" in files["trailers.json"]!!, files["trailers.json"])
+        val again = Store(platform(files = files), scope); again.start().join()
+        asked.clear()
+        val kept = again.trailerSoon(other, null, "Hindi").await()
+        assertEquals("yt:hindiclip01", kept.data); assertTrue(kept.clip); assertEquals("Hindi", kept.lang)
+        assertTrue(asked.none { "youtube" in it }, "asked again: $asked")
+    }
+
+    /**
+     * Issue 37 on a title's page: the trailer plays in Hindi, its switch beside Fullscreen and its sound; Original plays its own and is kept
+     * for every title; Fullscreen opens the player with the one playing. On a phone and wide.
+     */
+    @Test fun heroDubbed() { for (wide in listOf(false, true)) runComposeUiTest {
+        mainClock.autoAdvance = true
+        val quiet = Quiet()
+        // As the app's: what one page asks failing doesn't end the rest.
+        val store = Store(platform(quiet = quiet), CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)); runBlocking { store.start().join() }
+        store.setPrefs { it.copy(audio = "Hindi", trailer = it.trailer.copy(wait = 0)) }
+        val show = Title("Queen of Tears", "w", "Nowhere/Nowhere", type = "TvSeries", year = 2024)
+        val d = Details(show, "What happens in it.", null, listOf("Drama"), null, null, listOf(Episode(null, 1, 1, "e1", null, null, null)), emptyList())
+        val nav = Nav()
+        setContent { CompositionLocalProvider(LocalStore provides store, LocalType provides rememberType(), LocalWide provides wide) {
+            Box(Modifier.size(if (wide) 960.dp else 390.dp, if (wide) 540.dp else 800.dp).background(Ink.base)) { DetailsScreen(remember { Screen.DetailsOf(show).also { it.details = d } }, nav) }
+        } }
+        waitUntil(timeoutMillis = 10_000) { quiet.given != null && onAllNodesWithText("Original").fetchSemanticsNodes().isNotEmpty() }
+        onNodeWithText("Hindi").assertExists()
+        System.getenv("LOOKS")?.let { dir -> repeat(10) { Thread.sleep(100); waitForIdle() }; File(dir).mkdirs(); File(dir, "hero-dubbed-${if (wide) "wide" else "phone"}.png").writeBytes(org.jetbrains.skia.Image.makeFromBitmap(onRoot().captureToImage().asSkiaBitmap()).encodeToData()!!.bytes) }
+        onNodeWithContentDescription("Full screen").performClick(); waitForIdle()
+        assertEquals("Trailer in Hindi", (nav.stack.last() as Screen.Play).episodes.single().name)
+        nav.stack.removeAt(nav.stack.lastIndex); waitForIdle()
+        onNodeWithText("Original").performClick()
+        waitUntil(timeoutMillis = 10_000) { !store.prefs.trailer.dubbed && onAllNodesWithContentDescription("Full screen").fetchSemanticsNodes().isNotEmpty() }
+        onNodeWithContentDescription("Full screen").performClick(); waitForIdle()
+        waitUntil(timeoutMillis = 10_000) { (nav.stack.lastOrNull() as? Screen.Play)?.episodes?.single()?.name == "Trailer" }
+        assertTrue(store.saved.history.isEmpty())
+    } }
 
     /** A website's video is caught in a page out of sight, which takes a while: the link it last played with plays again at once, as an extension's does (Continue watching). A media server's is found at once anyway. One no longer added says which it was. */
     @Test fun websiteKeepsItsLink() = runBlocking<Unit> {

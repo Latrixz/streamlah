@@ -30,6 +30,7 @@ class SubtitleTimingTest {
             val found = Timer.time(heard, shifted, 60_000, 420_000)
             assertNotNull(found, "late $late")
             assertTrue(abs(found.delayMs + late) <= 60, "late $late: ${found.delayMs}")
+            assertEquals(1.0, found.speed, "late $late")
         }
         // Another video's subtitle (its own lines, nothing like these): nothing is taken.
         val r2 = Random(99)
@@ -38,6 +39,36 @@ class SubtitleTimingTest {
         assertNull(Timer.time(heard, other, 60_000, 420_000))
         // Too little heard.
         assertNull(Timer.time(heard, lines, 60_000, 100_000))
+    }
+
+    /**
+     * A dub at 25 frames a second with lines timed for 23.976 (and the other way): no one delay does, the lines drifting 2.5 s a
+     * minute. It is found at the speed it is, the lines falling where they are spoken at each moment.
+     */
+    @Test fun findsTheSpeed() {
+        val r = Random(7)
+        val lines = ArrayList<Said>(); var t = 20_000L
+        while (t < 600_000) { val len = 800L + r.nextLong(3500); lines += Said(t, t + len); t += len + 200 + r.nextLong(if (r.nextInt(5) == 0) 15_000 else 2500) }
+        val heard = sound(lines, r)
+        for (k in listOf(25 / 23.976, 23.976 / 25, 25 / 24.0)) for (late in listOf(0L, 3_000L)) {
+            val timed = lines.map { Said((it.fromMs * k).toLong() + late, (it.toMs * k).toLong() + late) }
+            // A single shift doesn't do: no speed, nothing found, or wrong but where it was looked for.
+            val found = Timer.time(heard, timed, 120_000, 480_000)
+            assertNotNull(found, "k $k late $late")
+            assertEquals(1 / k, found.speed, 1e-9, "k $k late $late")
+            // Where each line is spoken, it is shown: a delay of where it is less where it was timed for.
+            for (at in listOf(130_000L, 300_000L, 470_000L)) {
+                val want = at - ((at * k).toLong() + late)
+                assertTrue(abs(found.at(at) - want) <= 120, "k $k late $late at $at: ${found.at(at)} for $want")
+            }
+        }
+    }
+
+    /** What a speed is said as (how much faster the lines go), and how far on a line is shown as it plays. */
+    @Test fun saysTheSpeed() {
+        assertEquals("+4.3%", paceLabel(23.976 / 25)); assertEquals("−4.1%", paceLabel(25 / 23.976)); assertEquals("+0.0%", paceLabel(1.0))
+        assertEquals(0, drift(1.0, 3_600_000)); assertEquals(147_456, drift(25 / 23.976, 3_600_000))
+        assertEquals(2_000 + 147_456, Timing(2_000, 9.0, 25 / 23.976).at(3_600_000))
     }
 
     private fun sound(lines: List<Said>, r: Random): Heard {
@@ -74,6 +105,13 @@ class SubtitleTimingTest {
             val t0 = System.nanoTime()
             val found = Timer.time(heard, shifted, a, b)
             println("window ${a / 1000}-${b / 1000}s late $late: ${found?.delayMs} sure ${found?.sure?.let { "%.1f".format(it) }} (${(System.nanoTime() - t0) / 1_000_000} ms)")
+        }
+        // Timed for another speed (a dub at 25 frames a second): found at it, each line where it is spoken.
+        for (k in listOf(25 / 23.976, 23.976 / 25)) for ((a, b) in listOf(0L to 300_000L, 200_000L to 600_000L, 0L to 734_000L)) {
+            val found = Timer.time(heard, lines.map { Said((it.fromMs * k).toLong(), (it.toMs * k).toLong()) }, a, b)
+            println("speed ${"%.4f".format(1 / k)} window ${a / 1000}-${b / 1000}s: ${found?.speed?.let { "%.4f".format(it) }} at end ${found?.at(b)} for ${b - (b * k).toLong()} sure ${found?.sure?.let { "%.1f".format(it) }}")
+            // 25 against 24 or 23.976 differ by a thousandth: a few minutes may not tell them apart, only be right where they were heard.
+            assertNotNull(found); assertEquals(1 / k, found.speed, .0015); assertTrue(abs(found.at(b) - (b - (b * k).toLong())) <= 400)
         }
         val wrong = lines.map { Said(734_000 - it.toMs, 734_000 - it.fromMs) }.sortedBy { it.fromMs }
         println("reversed lines: ${Timer.time(heard, wrong, 0, 734_000)}")

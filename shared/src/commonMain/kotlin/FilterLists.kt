@@ -155,6 +155,42 @@ class Filters(
   var sh = st.sheet; if (!sh) return;
   var put = function(a) { try { sh.insertRule(a.join(',') + '{display:none!important}', sh.cssRules.length); return true; } catch (e) { return false; } };
   for (var i = 0; i < S.length; i += 100) { var c = S.slice(i, i + 100); if (!put(c)) for (var j = 0; j < c.length; j++) put([c[j]]); }
+  window.__slS = S;
+  if (window.__slBait) return; window.__slBait = 1;
+  // A page asking whether an ad blocker is there puts in a bait: an empty box named as an ad, that no one could see (faint,
+  // a pixel, or off the page), and looks whether it was hidden. One of those the lists hide is shown again, as it shows nothing.
+  var ours = function(el) {
+    var L = window.__slS || [];
+    for (var i = 0; i < L.length; i += 100) {
+      var c = L.slice(i, i + 100);
+      try { if (el.matches(c.join(','))) return true; } catch (e) { for (var j = 0; j < c.length; j++) try { if (el.matches(c[j])) return true; } catch (e2) {} }
+    }
+    return false;
+  };
+  var px = function(v) { var n = parseFloat(v); return isNaN(n) ? null : n; };
+  var bait = function(el) {
+    if (!el || el.nodeType !== 1 || el.__slSeen || el.id === '__slHide') return false;
+    var t = el.tagName; if (t === 'IMG' || t === 'IFRAME' || t === 'VIDEO' || t === 'SCRIPT' || t === 'STYLE' || t === 'LINK') return false;
+    if (el.children.length || (el.textContent || '').trim()) return false;
+    var s = el.style, c = getComputedStyle(el);
+    var faint = (px(s.opacity) !== null && px(s.opacity) < 0.1) || px(c.opacity) < 0.1;
+    var w = px(s.width), h = px(s.height), l = px(s.left), tp = px(s.top);
+    var tiny = (w !== null && w <= 2) || (h !== null && h <= 2);
+    var lifted = c.position === 'absolute' || c.position === 'fixed';
+    var away = lifted && ((l !== null && l + (w || 1) <= 0) || (tp !== null && tp + (h || 1) <= 0) || (l !== null && l > 5000) || (tp !== null && tp > 5000));
+    var loose = lifted && c.pointerEvents === 'none' && (el.parentNode === d.body || el.parentNode === d.documentElement);
+    if (!(faint || tiny || away || loose)) return false;
+    return c.display === 'none' && s.display !== 'none' && ours(el);
+  };
+  var keep = function(el) { var b = bait(el); el.__slSeen = 1; if (b) el.style.setProperty('display', getComputedStyle(el).display === 'none' && el.tagName === 'SPAN' ? 'inline' : 'block', 'important'); };
+  var look = function(n) {
+    if (!n || n.nodeType !== 1) return;
+    keep(n);
+    if (n.children.length && n.children.length < 30) { var a = n.querySelectorAll('*'); if (a.length < 60) for (var k = 0; k < a.length; k++) keep(a[k]); }
+  };
+  new MutationObserver(function(ms) { for (var i = 0; i < ms.length; i++) { var a = ms[i].addedNodes; for (var j = 0; j < a.length; j++) look(a[j]); } })
+    .observe(d.documentElement, { childList: true, subtree: true });
+  if (d.body) { var b = d.body.children; for (var q = 0; q < b.length; q++) keep(b[q]); }
 } catch (e) {} })(__LIST__, __KEY__)"""
     }
 }
@@ -183,6 +219,12 @@ object FilterLists {
     /** How far the fetch is, for the first open's card: lists come, then they are read (0 to 1, a step at a time). */
     var progress by mutableFloatStateOf(0f)
         private set
+    /** The sites the person let ads on ([BrowserPrefs.adsAllowed]): their pages ask what they like and nothing is hidden, read by the platforms' pages from any thread. */
+    @kotlin.concurrent.Volatile var allowed: Set<String> = emptySet()
+    /** Ads are let through on the page at [page] (an address or a server). */
+    fun offOn(page: String?): Boolean = allowed.isNotEmpty() && page != null && (siteOf(page) ?: siteOf("https://$page/")) in allowed
+    /** Run in a page whose site was let ads: what [Filters.hideScript] hid is shown. */
+    const val UNHIDE = "(function(){ var s = document.getElementById('__slHide'); if (s) s.remove(); })()"
     /** Servers the lists keep out, for the first open's card. */
     val servers get() = now?.let { it.any.size + it.third.size } ?: 0
     private val lock = Mutex()

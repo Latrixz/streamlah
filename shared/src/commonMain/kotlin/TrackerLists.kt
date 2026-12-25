@@ -19,7 +19,9 @@ enum class OnList(val word: String) {
 /** A title on a tracker's list. [number]: the episode or chapter next, if there is one to go on to; [part]: how far into it, where it was stopped there. */
 @Serializable data class Listed(val title: Title, val shelf: OnList, val manga: Boolean = false, val season: Int? = null, val number: Int? = null,
     val seen: Int? = null, val total: Int? = null, val part: Float? = null, val minutes: Int? = null, val at: Long = 0, val art: String? = null,
-    /** Its own number there, to move it or take it off (see TrackerMoves.kt): "movies:1" on Simkl, "show:1|5" on Trakt (with what was stopped partway), "entry:media" on AniList. */ val ref: String? = null) {
+    /** Its own number there, to move it or take it off (see TrackerMoves.kt): "movies:1" on Simkl, "show:1|5" on Trakt (with what was stopped partway), "entry:media" on AniList. */ val ref: String? = null,
+    /** Its other names there (AniList's romaji, native and synonyms, MyAnimeList's alternatives): a source calls it by one of them. */ val names: List<String> = emptyList(),
+    /** Among what is read, a novel: they are on one list with manga there. */ val novel: Boolean = false) {
     /** As Keep watching shows one: no source yet, so nothing to play straight away. */
     fun asProgress(): Progress {
         val length = if (part == null) 0L else (minutes ?: 0).takeIf { it > 0 }?.let { it * 60_000L } ?: 100_000L
@@ -62,16 +64,21 @@ class TrackerLists(private val trackers: Trackers, private val platform: Platfor
     var failed by mutableStateOf<Set<Tracker>>(emptySet()); private set
     /** Taken out of Keep watching here, by tracker, title and episode: the next one comes back. */
     var hidden by mutableStateOf<Set<String>>(emptySet()); private set
-    @Serializable private class Kept(val all: Map<Tracker, List<Listed>> = emptyMap(), val hidden: Set<String> = emptySet())
+    /**
+     * The local titles' names by their numbers on AniList and MyAnimeList ("anilist:123", "mal:45"), as found when what was watched or
+     * read was told there: a title its source names otherwise ("Gatekeeper of the Boundless World", "Myriad Realms Gatekeeper") is one.
+     */
+    private var known: Map<String, String> = emptyMap()
+    @Serializable private class Kept(val all: Map<Tracker, List<Listed>> = emptyMap(), val hidden: Set<String> = emptySet(), val known: Map<String, String> = emptyMap())
     private var of = ""; private val asked = HashMap<Tracker, Long>(); private val pulling = Mutex()
     private fun file(who: String) = "tracked-$who.json"
 
     suspend fun load(who: String) {
         of = who; asked.clear(); failed = emptySet()
         val got = withContext(Dispatchers.Default) { platform.read(file(who))?.let { runCatching { lax.decodeFromString<Kept>(it) }.getOrNull() } } ?: Kept()
-        if (of == who) { all = got.all.filterKeys { it in trackers.logins }; hidden = got.hidden }
+        if (of == who) { all = got.all.filterKeys { it in trackers.logins }; hidden = got.hidden; known = got.known }
     }
-    private fun save() { val who = of; val k = Kept(all, hidden); scope.launch(Dispatchers.Default) { platform.write(file(who), lax.encodeToString(k)) } }
+    private fun save() { val who = of; val k = Kept(all, hidden, known); scope.launch(Dispatchers.Default) { platform.write(file(who), lax.encodeToString(k)) } }
     fun forget(t: Tracker) { all = all - t; asked.remove(t); failed = failed - t; save() }
     suspend fun forgetProfile(id: String) { platform.write(file(id), "") }
     /**
@@ -108,15 +115,31 @@ class TrackerLists(private val trackers: Trackers, private val platform: Platfor
         }
     }
 
-    /** What to carry on with, newest first, each title once and none that is in this app's own Keep watching. */
+    /** [name] (a local title's) is [ids]' (its numbers there, as [Trackers] found them to tell them). */
+    internal fun linked(ids: Map<String, String>, name: String) {
+        val plain = plainName(name).ifEmpty { return }
+        val add = listOf("anilist", "mal").mapNotNull { k -> ids[k]?.let { "$k:$it" } }.filter { known[it] != plain }
+        if (add.isEmpty()) return
+        known = (known - add.toSet() + add.associateWith { plain }).let { m -> if (m.size > 500) m.entries.drop(m.size - 500).associate { it.key to it.value } else m }
+        save()
+    }
+    /** [x]'s numbers as [linked] keeps them. */
+    private fun idsOf(t: Tracker, x: Listed): List<String> = listOfNotNull(
+        if (t == Tracker.AniList) x.ref?.substringAfter(':', "")?.ifEmpty { null }?.let { "anilist:$it" } else null,
+        if (t == Tracker.Mal) x.ref?.let { "mal:$it" } else null,
+        if (x.title.source == ANILIST) "anilist:${x.title.url}" else null,
+    )
+
+    /** What to carry on with, newest first, each title once and none that is in this app's own Keep watching: by any of its names, or its number. */
     fun upNext(local: List<Title>, since: Long): List<Pair<Tracker, Listed>> {
         val mine = local.map { plainName(it.name) }.toHashSet()
         val seen = HashSet<String>()
         if (trackers.hushed()) return emptyList()
+        fun ours(t: Tracker, x: Listed) = plainName(x.title.name) in mine || x.names.any { plainName(it) in mine } || idsOf(t, x).any { known[it] in mine }
         return all.flatMap { (t, l) -> l.map { t to it } }
             .filter { (t, x) -> x.shelf == OnList.Watching && (x.part != null || x.number != null) && x.at >= since && hideKey(t, x) !in hidden }
             .sortedWith(compareByDescending<Pair<Tracker, Listed>> { it.second.at }.thenBy { it.first.ordinal })
-            .filter { (_, x) -> val n = plainName(x.title.name); n !in mine && seen.add(n) }
+            .filter { (t, x) -> val n = plainName(x.title.name); !ours(t, x) && seen.add(n) }
     }
     private fun hideKey(t: Tracker, x: Listed) = "${t.id}|${x.title.key}|${x.season}|${x.number}"
     fun hide(t: Tracker, x: Listed) { hidden = (hidden + hideKey(t, x)).let { h -> if (h.size > 300) h.drop(h.size - 300).toSet() else h }; save() }
@@ -183,7 +206,7 @@ class TrackerLists(private val trackers: Trackers, private val platform: Platfor
         val t = Tracker.AniList; val graph = "https://graphql.anilist.co"
         fun ask(q: String, v: JsonObject = JsonObject(emptyMap())) = buildJsonObject { put("query", q); put("variables", v) }.toString()
         val me = get(t, graph, ask("query{Viewer{id}}")).o()?.get("data").o()?.get("Viewer").o().i("id") ?: throw EngineError("no one")
-        val media = "id idMal format title{english romaji native} coverImage{extraLarge large} bannerImage seasonYear startDate{year}"
+        val media = "id idMal format title{english romaji native} synonyms coverImage{extraLarge large} bannerImage seasonYear startDate{year}"
         val d = get(t, graph, ask("query(\$u:Int){a:MediaListCollection(userId:\$u,type:ANIME){lists{entries{id status progress updatedAt media{$media episodes nextAiringEpisode{episode}}}}} m:MediaListCollection(userId:\$u,type:MANGA){lists{entries{id status progress updatedAt media{$media chapters}}}}}", buildJsonObject { put("u", me) })).o()?.get("data").o()
         fun shelf(s: String?) = when (s) { "CURRENT", "REPEATING" -> OnList.Watching; "PLANNING" -> OnList.Planning; "PAUSED" -> OnList.Paused; "COMPLETED" -> OnList.Completed; "DROPPED" -> OnList.Dropped; else -> null }
         val out = ArrayList<Listed>()
@@ -194,10 +217,12 @@ class TrackerLists(private val trackers: Trackers, private val platform: Platfor
             // Next, where it is out: not past the end, nor an episode still to air.
             val aired = m["nextAiringEpisode"].o().i("episode")?.let { it - 1 }
             val next = (at + 1).takeIf { (total == null || it <= total) && (aired == null || it <= aired) }
-            out += Listed(title, shelf, manga, null, next, at, total, at = e.i("updatedAt")?.let { it * 1000L } ?: 0, art = m.s("bannerImage"), ref = e.s("id")?.let { "$it:${m.s("id")}" })
+            out += Listed(title, shelf, manga, null, next, at, total, at = e.i("updatedAt")?.let { it * 1000L } ?: 0, art = m.s("bannerImage"), ref = e.s("id")?.let { "$it:${m.s("id")}" }, names = aniNames(m), novel = manga && m.s("format") == "NOVEL")
         }
         return out.distinctBy { it.title.key }
     }
+    private fun aniNames(m: JsonObject) = (m["title"].o().let { t -> listOfNotNull(t.s("english"), t.s("romaji"), t.s("native")) } +
+        (m["synonyms"] as? JsonArray).orEmpty().mapNotNull { (it as? JsonPrimitive)?.contentOrNull?.trim()?.ifEmpty { null } }).distinct().take(12)
     private fun mangaTitle(m: JsonObject): Title? {
         val name = m["title"].o().let { t -> t.s("english") ?: t.s("romaji") ?: t.s("native") } ?: return null
         val c = m["coverImage"].o()
@@ -212,7 +237,7 @@ class TrackerLists(private val trackers: Trackers, private val platform: Platfor
         fun shelf(s: String?) = when (s) { "watching", "reading" -> OnList.Watching; "plan_to_watch", "plan_to_read" -> OnList.Planning; "on_hold" -> OnList.Paused; "completed" -> OnList.Completed; "dropped" -> OnList.Dropped; else -> null }
         val a = anime.await()
         // Explore knows anime by AniList's number.
-        val ani = aniIds(a.mapNotNull { it["node"].o().i("id") })
+        val ani = aniIds(platform, a.mapNotNull { it["node"].o().i("id") })
         val out = ArrayList<Listed>()
         for ((manga, list) in listOf(false to a, true to manga.await())) for (x in list) {
             val n = x["node"].o() ?: continue; val st = x["list_status"].o(); val id = n.i("id") ?: continue
@@ -223,23 +248,11 @@ class TrackerLists(private val trackers: Trackers, private val platform: Platfor
             val title = if (!manga && ani[id] != null) Title(name, "${ani[id]}", ANILIST, poster, null, if (n.s("media_type") == "movie") "AnimeMovie" else "Anime", year)
                 else Title(name, (if (manga) "mal-manga/" else "mal/") + id, TRACKED, poster, null, if (manga) MangaParts.KIND else if (n.s("media_type") == "movie") "AnimeMovie" else "Anime", year)
             val at = st.i(if (manga) "num_chapters_read" else "num_episodes_watched") ?: 0; val total = n.i(if (manga) "num_chapters" else "num_episodes")?.takeIf { it > 0 }
-            out += Listed(title, shelf, manga, null, (at + 1).takeIf { total == null || it <= total }, at, total, at = isoTime(st.s("updated_at")), ref = "$id")
+            out += Listed(title, shelf, manga, null, (at + 1).takeIf { total == null || it <= total }, at, total, at = isoTime(st.s("updated_at")), ref = "$id",
+                names = n["alternative_titles"].o().let { a -> listOfNotNull(n.s("title"), a.s("en"), a.s("ja")) + (a?.get("synonyms") as? JsonArray).orEmpty().mapNotNull { (it as? JsonPrimitive)?.contentOrNull?.trim()?.ifEmpty { null } } }.distinct().take(12), novel = manga && n.s("media_type").let { it == "novel" || it == "light_novel" })
         }
         out.distinctBy { it.title.key }
     }
-    /** AniList's numbers for MyAnimeList's, fifty to a page, all pages in one question. */
-    private suspend fun aniIds(mal: List<Int>): Map<Int, Int> {
-        if (mal.isEmpty()) return emptyMap()
-        val out = HashMap<Int, Int>()
-        for (group in mal.distinct().chunked(500)) {
-            val q = "{" + group.chunked(50).withIndex().joinToString(" ") { (i, c) -> "p$i:Page(perPage:50){media(idMal_in:[${c.joinToString(",")}],type:ANIME){id idMal}}" } + "}"
-            val a = runCatching { withTimeout(20_000) { platform.send("https://graphql.anilist.co", mapOf("Content-Type" to "application/json", "Accept" to "application/json"), buildJsonObject { put("query", q) }.toString()) } }.getOrElse { if (it is CancellationException && it !is TimeoutCancellationException) throw it; null }
-            val d = a?.takeIf { it.ok }?.let { runCatching { lax.parseToJsonElement(it.text).o()?.get("data").o() }.getOrNull() } ?: continue
-            for (p in d.values) for (m in p.o()?.get("media").a()) { val id = m.i("id"); val idMal = m.i("idMal"); if (id != null && idMal != null) out[idMal] = id }
-        }
-        return out
-    }
-
     /** TMDB's watchlist is what is planned, and a film rated there was seen; it gives no dates, so its own order is kept, newest first. */
     private suspend fun tmdb(): List<Listed> = coroutineScope {
         val t = Tracker.Tmdb; val user = trackers.logins[t]?.user ?: throw EngineError("no one")

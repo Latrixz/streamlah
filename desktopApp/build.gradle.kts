@@ -12,11 +12,12 @@ val pageWords = tasks.register<Exec>("pageWords") {
     doFirst { to.get().asFile.parentFile.mkdirs() }
     commandLine("swiftc", "-O", "-o", to.get().asFile.path, from.path)
 }
-val resourcesFor = tasks.register<Copy>("appFiles") {
+// A Sync, so a file gone from native/ goes from the app too (media-kit's libraries, left beside MPVKit's libmpv).
+val resourcesFor = tasks.register<Sync>("appFiles") {
     into(layout.buildDirectory.dir("appFiles"))
     from(pageWords) { into("macos/native"); filePermissions { unix("rwxr-xr-x") } }
     from(rootProject.file("engine-desktop/lib")) { into("common/engine"); rename { it.removeSuffix(".jar") + ".part" } }
-    from("native/macos") { into("macos/native") }
+    from("native/macos") { into("macos/native"); exclude("libmpv.version", "llama.version") }
     from("native/windows") { into("windows/native") }
 }
 // Always copied anew: it didn't see the engine's folder change (lib/manga's new jars), and a Mac app went out with old ones.

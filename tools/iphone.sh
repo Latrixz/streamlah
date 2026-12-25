@@ -12,14 +12,18 @@ case "${1:-sim}" in
   phonefast) KT=iosArm64; TASK=linkReleaseFrameworkIosArm64; KIND=releaseFramework; SDK=iphoneos; TARGET=arm64-apple-ios16.0; SLICE=ios-arm64; MSLICE=ios-arm64; OPT=-O; NAME=phone ;;
   device) KT=iosArm64; TASK=linkReleaseFrameworkIosArm64; KIND=releaseFramework; SDK=iphoneos; TARGET=arm64-apple-ios16.0; SLICE=ios-arm64; MSLICE=ios-arm64; OPT=-O ;;
 esac
+# llama.cpp (translating on the phone), built once: tools/llama.sh ios.
+[ -f iosApp/native/llama/$SLICE/libslllama.a ] || tools/llama.sh ios
 ./gradlew ${GRADLE:---offline} -q -Pkotlin.incremental=false :shared:$TASK :shared:prepareComposeResourcesTaskForCommonMain
 OUT=iosApp/build/${NAME:-$1}; APP=$OUT/StreamLah.app; FW=shared/build/bin/$KT/$KIND; JDK=iosApp/native/OpenJDKRuntime.xcframework/$SLICE
 SYS=$(xcrun --sdk $SDK --show-sdk-path)
-MPV=""; for f in iosApp/native/mpv/*.xcframework; do n=$(basename $f .xcframework); if [ -f $f/$MSLICE/lib$n.a ]; then MPV="$MPV $f/$MSLICE/lib$n.a"; else MPV="$MPV -F $f/$MSLICE -framework $n"; fi; done
+# shaderc as an object of its own (tools/iphone-shaderc.sh says why).
+tools/iphone-shaderc.sh $MSLICE
+MPV=""; for f in iosApp/native/mpv/*.xcframework; do n=$(basename $f .xcframework); if [ -f iosApp/native/mpv-local/$MSLICE/$n.o ]; then MPV="$MPV iosApp/native/mpv-local/$MSLICE/$n.o"; elif [ -f $f/$MSLICE/lib$n.a ]; then MPV="$MPV $f/$MSLICE/lib$n.a"; else MPV="$MPV -F $f/$MSLICE -framework $n"; fi; done
 rm -rf "$OUT"; mkdir -p "$APP/Frameworks" "$APP/engine" "$APP/compose-resources/composeResources"
 xcrun --sdk $SDK clang -c -fobjc-arc -O2 -target $TARGET -isysroot "$SYS" -F "$JDK" -I iosApp iosApp/Engine.m -o $OUT/Engine.o
 xcrun --sdk $SDK swiftc $OPT -target $TARGET -sdk "$SYS" -F "$FW" -F "$JDK" iosApp/main.swift $OUT/Engine.o -framework Shared -framework OpenJDKRuntime \
-  $MPV -framework AVFoundation -framework AVKit -framework MediaPlayer -framework WebKit -framework JavaScriptCore -framework AudioToolbox -framework CoreAudio -framework CoreVideo -framework CoreMedia -framework VideoToolbox -framework Metal -framework OpenGLES -framework IOSurface -framework QuartzCore -framework Security -framework LocalAuthentication \
+  $MPV -framework AVFoundation -framework AVKit -framework MediaPlayer -framework WebKit -framework JavaScriptCore -framework AudioToolbox -framework CoreAudio -framework CoreVideo -framework CoreMedia -framework VideoToolbox -framework Metal -framework OpenGLES -framework IOSurface -framework QuartzCore -framework Security -framework LocalAuthentication -framework Accelerate \
   -lc++ -lz -lsqlite3 -lbz2 -lexpat -liconv -lresolv -lxml2 -Xlinker -rpath -Xlinker @executable_path/Frameworks -o "$APP/StreamLah"
 cp iosApp/Info.plist "$APP/"
 # What iOS itself says for the app (Face ID's question), in each language the app has: Info.plist's English phrase, from lang/<code>.json.

@@ -1,6 +1,7 @@
 package com.streamlah
 
 import kotlinx.coroutines.*
+import okhttp3.Call
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.Interceptor
@@ -39,6 +40,31 @@ internal class Saver(http: OkHttpClient, private val hook: (String) -> Intercept
             } }
         }
     }
+    /** How it comes, a little of it read (see [paceOf]). What came before a server stopped sending counts: that is how slow it is. */
+    suspend fun pace(url: String, hls: Boolean, headers: Map<String, String>, most: Int): Pace? {
+        val c = withContext(Dispatchers.IO) { clientFor(url) }.newBuilder().callTimeout(20, java.util.concurrent.TimeUnit.SECONDS).build()
+        return paceOf(url, hls, most, { b, u -> b.toHttpUrl().resolve(u)?.toString() }, { u -> runInterruptible(Dispatchers.IO) { ok(ask(c, u.toHttpUrl(), headers)).use { r -> r.request.url.toString() to r.body.string() } } }) { u, from, length, max ->
+            runInterruptible(Dispatchers.IO) {
+                val start = System.nanoTime(); fun since() = (System.nanoTime() - start) / 1_000_000
+                lateinit var call: Call
+                ok(ask(c, u.toHttpUrl(), headers, from, length) { call = it }).use { r ->
+                    val kind = r.header("Content-Type").orEmpty().lowercase()
+                    if (u == url && "mpegurl" in kind) return@use null
+                    if (u == url && kind.startsWith("text/html")) throw IOException("text/html")
+                    val body = r.body.source(); val got = okio.Buffer(); var bytes = 0L; var first = -1L; var whole = false
+                    try {
+                        while (bytes < max && (first < 0 || since() - first < PACE_MS)) {
+                            val n = body.read(got, 65_536); if (n < 0) { whole = true; break }
+                            if (first < 0) { first = since(); if (u == url && !hls && got.size >= 7 && got.peek().readUtf8(7) == "#EXTM3U") return@use null }
+                            bytes += n; got.clear()
+                        }
+                    } catch (e: java.io.InterruptedIOException) { if (first < 0 || Thread.interrupted()) throw e } catch (e: IOException) { if (first < 0) throw e }
+                    // Let go of at once: closed alone, OkHttp reads on a while to keep the connection, more than was wanted.
+                    PaceRead(first.coerceAtLeast(0), since(), bytes, whole).also { if (!whole) call.cancel() }
+                }
+            }
+        }
+    }
     /** Its first [most] bytes at most (a video's head, to see what is in it), asked for briefly; null where it can't be had. A server that sends all of it is read no further. */
     suspend fun head(url: String, headers: Map<String, String>, most: Int): ByteArray? = try {
         val c = withContext(Dispatchers.IO) { clientFor(url) }.newBuilder().callTimeout(15, java.util.concurrent.TimeUnit.SECONDS).build()
@@ -50,16 +76,22 @@ internal class Saver(http: OkHttpClient, private val hook: (String) -> Intercept
             }
         } }
     } catch (e: CancellationException) { throw e } catch (_: Throwable) { null }
-    private fun ask(c: OkHttpClient, url: HttpUrl, headers: Map<String, String>, from: Long = 0, length: Long = -1): Response {
+    private fun ask(c: OkHttpClient, url: HttpUrl, headers: Map<String, String>, from: Long = 0, length: Long = -1, made: (Call) -> Unit = {}): Response {
         val r = Request.Builder().url(url); headers.forEach { (k, v) -> if (!k.equals("range", true)) r.header(k, v) }
         if (length >= 0) r.header("Range", "bytes=$from-${from + length - 1}") else if (from > 0) r.header("Range", "bytes=$from-")
-        return c.newCall(r.build()).execute()
+        return c.newCall(r.build()).also(made).execute()
+    }
+    /** [f] run off the main thread, its request let go of at once where the download is stopped: a read that waits for a server isn't woken by the thread's interruption alone. */
+    private suspend fun <T> asking(f: (made: (Call) -> Unit) -> T): T = coroutineScope {
+        val held = java.util.concurrent.atomic.AtomicReference<Call>(); val over = java.util.concurrent.atomic.AtomicBoolean()
+        val guard = launch(start = CoroutineStart.UNDISPATCHED) { try { awaitCancellation() } finally { if (!over.get()) held.get()?.cancel() } }
+        try { runInterruptible(Dispatchers.IO) { f { held.set(it) } }.also { over.set(true) } } catch (e: IOException) { currentCoroutineContext().ensureActive(); over.set(true); throw e } finally { guard.cancel() }
     }
     /** Over again a few times, with waits: a connection drops more often than a server does. */
-    private suspend fun <T> tries(failed: suspend (IOException) -> Unit = {}, f: () -> T): T {
+    private suspend fun <T> tries(failed: suspend (IOException) -> Unit = {}, f: (made: (Call) -> Unit) -> T): T {
         var wait = 600L
         for (n in 0..5) {
-            try { return runInterruptible(Dispatchers.IO) { f() } } catch (e: SaveError) { throw e } catch (e: IOException) {
+            try { return asking(f) } catch (e: SaveError) { throw e } catch (e: IOException) {
                 if (full(e)) throw SaveError(tr("There is no room left"), full = true)
                 if (n == 5) throw e
                 failed(e)
@@ -81,9 +113,9 @@ internal class Saver(http: OkHttpClient, private val hook: (String) -> Intercept
         while (true) {
             val before = part.length()
             try {
-                runInterruptible(Dispatchers.IO) {
+                asking { made ->
                     val have = part.length()
-                    ask(c, url.toHttpUrl(), headers, have, if (piece > 0) (if (total > 0) minOf(piece, total - have) else piece) else -1).use { r ->
+                    ask(c, url.toHttpUrl(), headers, have, if (piece > 0) (if (total > 0) minOf(piece, total - have) else piece) else -1, made).use { r ->
                         if (r.code == 416 && have > 0) { total = have; return@use }
                         ok(r)
                         val type = r.header("Content-Type").orEmpty().lowercase()
@@ -121,7 +153,7 @@ internal class Saver(http: OkHttpClient, private val hook: (String) -> Intercept
     private suspend fun list(c: OkHttpClient, url: String, headers: Map<String, String>, dir: File, name: String, most: Int, parallel: Int, wants: (String, String) -> Boolean, told: (Long, Long, Float) -> Unit): File = coroutineScope {
         // Kept and made one file before.
         withContext(Dispatchers.IO) { if (File(dir, "plan").exists()) null else dir.listFiles()?.firstOrNull { it.isFile && it.extension.lowercase() in videoFileEnds } }?.let { return@coroutineScope it }
-        val p = hlsPlan(url, most, wants, { b, u -> b.toHttpUrl().resolve(u)?.toString() }) { u -> tries { ok(ask(c, u.toHttpUrl(), headers)).use { r -> r.request.url.toString() to r.body.string() } } }
+        val p = hlsPlan(url, most, wants, { b, u -> b.toHttpUrl().resolve(u)?.toString() }) { u -> tries { made -> ok(ask(c, u.toHttpUrl(), headers, made = made)).use { r -> r.request.url.toString() to r.body.string() } } }
         val todo = p.todo; val index = File(dir, "index.m3u8")
         // What was begun with other pieces is of no use: the names and sizes tell.
         val planned = File(dir, "plan")
@@ -134,8 +166,8 @@ internal class Saver(http: OkHttpClient, private val hook: (String) -> Intercept
         for (p in todo) if (!File(dir, p.name).exists()) { gate.acquire(); launch {
             try {
                 val tmp = File(dir, p.name + ".part")
-                tries({ e -> if (tooFast(e)) gate.slower() }) {
-                    ok(ask(c, p.url.toHttpUrl(), headers, p.from, p.length)).use { r ->
+                tries({ e -> if (tooFast(e)) gate.slower() }) { made ->
+                    ok(ask(c, p.url.toHttpUrl(), headers, p.from, p.length, made)).use { r ->
                         tmp.outputStream().use { o ->
                             if (p.length >= 0 && r.code == 200) { val s = r.body.byteStream(); s.skip(p.from); var left = p.length; val b = ByteArray(64 * 1024); while (left > 0) { val n = s.read(b, 0, minOf(left, b.size.toLong()).toInt()); if (n < 0) break; o.write(b, 0, n); left -= n } }
                             else r.body.byteStream().copyTo(o, 128 * 1024)

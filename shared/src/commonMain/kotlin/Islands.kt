@@ -177,7 +177,7 @@ fun BoxScope.IslandsBar(islands: Islands, tabs: List<Tab>, nav: Nav) {
 
 /** The source: its logo filling a round piece, its name beside it a moment as Home opens or the source changes. Pressed: the sources. */
 @Composable
-private fun IslandSource(islands: Islands, nav: Nav) {
+internal fun IslandSource(islands: Islands, nav: Nav) {
     val store = LocalStore.current; val type = LocalType.current
     val s = store.current ?: return
     var named by remember(s.name) { mutableStateOf(true) }
@@ -235,7 +235,7 @@ private fun IslandMiddle(islands: Islands, tabs: List<Tab>, nav: Nav) {
  * What is on for now sits beside the picture: the watch party one is in, lit, and the open space's lock.
  */
 @Composable
-private fun IslandProfile(islands: Islands, nav: Nav) {
+internal fun IslandProfile(islands: Islands, nav: Nav) {
     val store = LocalStore.current
     val shape = RoundedCornerShape(30.dp)
     val toParty = { nav.partyPlay = null; nav.party = PartyView.Room }

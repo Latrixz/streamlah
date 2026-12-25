@@ -36,6 +36,8 @@ data class SyncState(
     val kitSent: Boolean = false,
     /** The keys here (TMDB, subtitles', OpenSubtitles' account, debrid) have gone up once: those added to sync later weren't sent by those already in it. */
     val keysSent: Boolean = false,
+    /** The kinds of entry this app could take in when it last synced ([kitKinds]): those it learnt since are looked for ([Sync.passedOver]). */
+    val kinds: Set<String> = emptySet(),
     /** Extensions' own settings from elsewhere, done here ([settingKey]): not done again. */
     val taken: Map<String, String> = emptyMap(),
     /** Playlists kept from a file whose text has gone up in pieces (or came that way), by address: how many pieces. */
@@ -48,6 +50,10 @@ data class SyncState(
     val held: Map<String, Out> = emptyMap(), val heldIn: Map<String, JsonObject> = emptyMap(),
     /** Settings' entries as they stood before one was changed here in a part left out: what each setting was, to tell which changed where. */
     val heldFrom: Map<String, String> = emptyMap(),
+    /** Another device removed this one: it no longer syncs, and is asked what becomes of what is here ([RemovedScreen]). */
+    val removed: Boolean = false,
+    /** The profiles that were synced when this device stopped: copies of those the other devices go on with, whose friends' key is theirs too. */
+    val copies: Set<String> = emptySet(),
 )
 /**
  * Settings changed here while left out of sync ([ours]) and elsewhere meanwhile ([theirs]), each a JSON object of settings, from what they were ([from]):
@@ -83,8 +89,8 @@ fun partOf(id: String, friendKeys: Set<String> = emptySet()): SyncPart? {
     return when {
         key in OLD_KEYS -> SyncPart.Sources
         isMusicKey(key) -> SyncPart.Watching
-        pre == "SLv" -> if (key == PREFS_ENTRY || key == LIVE_ENTRY || key.startsWith("SLv|own|")) SyncPart.Settings else null
-        pre == "SLF" || pre == "SLY" -> SyncPart.Settings
+        pre == "SLv" -> if (key == PREFS_ENTRY || key == LIVE_ENTRY || key.startsWith("$LIVE_ENTRY|") || key.startsWith("SLv|own|")) SyncPart.Settings else null
+        pre == "SLF" || pre == "SLY" || pre == "SLK" -> SyncPart.Settings
         pre in WATCH_KINDS -> SyncPart.Watching
         // Two kinds share a name: Completed (SLC|key) and chats (SLC|profile|key|id); a source's settings (SLq|kit|key) and a profile's frame (SLq|profile);
         // a music list's source (SLy|key) and what frames count (SLy|profile|device).
@@ -105,26 +111,27 @@ fun listKey(profile: String, id: String) = "SLc|$profile|$id"
 fun itemKey(profile: String, id: String, t: Title) = "SLi|$profile|$id|" + md5(t.key)
 /** A collection's Up next and how it opens ([OwnList.order], [OwnList.grid]): an entry of its own beside its name and titles, newest wins. */
 fun orderKey(profile: String, id: String) = "SLN|$profile|$id"
-fun orderEntries(profile: String, all: List<OwnList>) = all.filter { it.order.isNotEmpty() || it.grid || it.fill != null || it.left.isNotEmpty() || it.goal != null || it.hidden }.associate { c ->
+fun orderEntries(profile: String, all: List<OwnList>) = all.filter { it.order.isNotEmpty() || it.grid || it.fill != null || it.left.isNotEmpty() || it.goal != null || it.hidden || it.sort != null || it.media != null }.associate { c ->
     orderKey(profile, c.id) to JsonObject(mapOf("o" to JsonArray(c.order.map(::JsonPrimitive)), "g" to JsonPrimitive(c.grid)) +
-        (if (c.fill != null) mapOf("f" to JsonPrimitive(c.fill)) else emptyMap()) + (if (c.left.isNotEmpty()) mapOf("x" to JsonArray(c.left.map(::JsonPrimitive))) else emptyMap()) + (if (c.hidden) mapOf("h" to JsonPrimitive(true)) else emptyMap()) +
+        (if (c.fill != null) mapOf("f" to JsonPrimitive(c.fill)) else emptyMap()) + (if (c.left.isNotEmpty()) mapOf("x" to JsonArray(c.left.map(::JsonPrimitive))) else emptyMap()) + (if (c.hidden) mapOf("h" to JsonPrimitive(true)) else emptyMap()) + (c.sort?.let { mapOf("r" to JsonPrimitive(it)) } ?: emptyMap()) +
+        (c.media?.let { mapOf("m" to JsonPrimitive(it)) } ?: emptyMap()) +
         // Its goal, and what of it was watched this week.
         (c.goal?.let { g -> mapOf("w" to JsonObject(mapOf("n" to JsonPrimitive(g.perWeek), "b" to JsonPrimitive(g.by), "k" to JsonPrimitive(g.week), "s" to JsonArray(g.seen.map(::JsonPrimitive))))) } ?: emptyMap())).toString() }
 /** [cs] as sync's entries ([want]) order them and open them; one taken away ("") is back to the order they were saved in. */
 fun ordersWith(profile: String, cs: List<OwnList>, want: Map<String, String>): List<OwnList> = cs.map { c ->
     val v = want[orderKey(profile, c.id)] ?: return@map c
-    if (v.isEmpty()) return@map c.copy(order = emptyList(), grid = false, fill = null, left = emptyList(), goal = null, hidden = false)
+    if (v.isEmpty()) return@map c.copy(order = emptyList(), grid = false, fill = null, left = emptyList(), goal = null, hidden = false, sort = null, media = null)
     val o = runCatching { Json.parseToJsonElement(v).jsonObject }.getOrNull() ?: return@map c
     val w = o["w"] as? JsonObject
     c.copy(order = (o["o"] as? JsonArray).orEmpty().mapNotNull { (it as? JsonPrimitive)?.contentOrNull }, grid = (o["g"] as? JsonPrimitive)?.booleanOrNull ?: false,
         fill = (o["f"] as? JsonPrimitive)?.contentOrNull, left = (o["x"] as? JsonArray).orEmpty().mapNotNull { (it as? JsonPrimitive)?.contentOrNull },
         goal = w?.let { Goal((it["n"] as? JsonPrimitive)?.intOrNull ?: 0, (it["b"] as? JsonPrimitive)?.longOrNull ?: 0, (it["k"] as? JsonPrimitive)?.longOrNull ?: 0,
             (it["s"] as? JsonArray).orEmpty().mapNotNull { e -> (e as? JsonPrimitive)?.contentOrNull }) }?.takeIf { it.on },
-        hidden = (o["h"] as? JsonPrimitive)?.booleanOrNull ?: false)
+        hidden = (o["h"] as? JsonPrimitive)?.booleanOrNull ?: false, sort = (o["r"] as? JsonPrimitive)?.contentOrNull, media = (o["m"] as? JsonPrimitive)?.contentOrNull)
 }
 /** My list's planners ([Saved.plans]) as sync's entries: each once chosen, as a collection's order is ([orderKey]). */
 fun planEntries(profile: String, all: List<OwnList>) = all.associate { c ->
-    orderKey(profile, c.id) to JsonObject(mapOf("o" to JsonArray(c.order.map(::JsonPrimitive)), "g" to JsonPrimitive(c.grid))).toString() }
+    orderKey(profile, c.id) to JsonObject(mapOf("o" to JsonArray(c.order.map(::JsonPrimitive)), "g" to JsonPrimitive(c.grid)) + (c.sort?.let { mapOf("r" to JsonPrimitive(it)) } ?: emptyMap())).toString() }
 /** [plans] as sync's entries have them: one taken away ("") is back to opening on its posters in the order saved. */
 fun plansWith(profile: String, plans: List<OwnList>, want: Map<String, String>): List<OwnList> {
     val came = want.filterKeys { it.startsWith(orderKey(profile, "")) && isPlan(it.removePrefix(orderKey(profile, ""))) }
@@ -134,7 +141,7 @@ fun plansWith(profile: String, plans: List<OwnList>, want: Map<String, String>):
         val id = k.removePrefix(orderKey(profile, ""))
         val o = if (v.isEmpty()) null else runCatching { Json.parseToJsonElement(v).jsonObject }.getOrNull()
         if (o == null) { if (v.isEmpty()) out.remove(id); continue }
-        out[id] = OwnList(id, "", order = (o["o"] as? JsonArray).orEmpty().mapNotNull { (it as? JsonPrimitive)?.contentOrNull }, grid = (o["g"] as? JsonPrimitive)?.booleanOrNull ?: true)
+        out[id] = OwnList(id, "", order = (o["o"] as? JsonArray).orEmpty().mapNotNull { (it as? JsonPrimitive)?.contentOrNull }, grid = (o["g"] as? JsonPrimitive)?.booleanOrNull ?: true, sort = (o["r"] as? JsonPrimitive)?.contentOrNull)
     }
     return out.values.toList()
 }
@@ -169,7 +176,7 @@ private val json = Json { ignoreUnknownKeys = true; explicitNulls = false }
  */
 fun kitId(p: Profile) = if (p.ownExtensions) p.id else "s"
 fun Saved.kitId() = kitId(ordered(profiles).firstOrNull { it.id == profile } ?: Profile(MAIN))
-private val kitKinds = setOf("SLr", "SLe", "SLa", "SLn", "SLl", "SLv", "SLs", "SLx", "SLq", "SLw", "SLt", "SLo", "SLg", "SLu", "SLy", "SLp", "SLz", "SLd", "SLj", "SLC", "SLB", "SLP", "SLW", "SLV", "SLN", "SLS", "SLM", "SLO", "SLF", "SLY", "SLTabs")
+private val kitKinds = setOf("SLr", "SLe", "SLa", "SLn", "SLl", "SLv", "SLs", "SLx", "SLq", "SLw", "SLt", "SLo", "SLg", "SLu", "SLy", "SLp", "SLz", "SLd", "SLj", "SLC", "SLB", "SLP", "SLW", "SLV", "SLN", "SLS", "SLM", "SLO", "SLF", "SLY", "SLK", "SLTabs")
 fun repoKey(kit: String, url: String) = "SLr|$kit|" + md5(url.trimEnd('/'))
 fun extKey(kit: String, repo: String, name: String) = "SLe|$kit|" + md5(repo.trimEnd('/') + "|" + name)
 fun addonKey(kit: String, base: String) = "SLa|$kit|" + md5(base.trimEnd('/'))
@@ -223,22 +230,59 @@ fun kitEntries(kit: String, k: Kit): Map<String, String> {
 /** A playlist kept from a file goes too: its text follows in pieces ([partKey]). */
 fun playlistEntries(all: List<Playlist>) = all.associate { playlistKey(it.url) to plain("url" to JsonPrimitive(it.url), "name" to JsonPrimitive(it.name)) }
 /**
- * Live TV's row on Home: on or not, the channels put first in their order, those taken out, the playlists and sources left out;
- * the person's own groups of channels, and the one the row shows; the programme guide on or off, its addresses, and channels' guides chosen by hand.
+ * Live TV as every profile has it: the programme guide on or off, its addresses, and channels' guides chosen by hand. With them, for
+ * versions from before each profile had its own ([liveKey]), what is the first profile's ([liveOwn]).
  */
 const val LIVE_ENTRY = "SLv|live"
+fun liveEntry(s: Saved) = liveEntry(if (s.profile == MAIN || !s.prefs.profileSettings) s.prefs else s.ownLive[MAIN]?.let { withLive(s.prefs, it) } ?: s.prefs)
 fun liveEntry(p: Prefs) = plain("home" to JsonPrimitive(p.liveHome), "pinned" to JsonArray(p.livePinned.map(::JsonPrimitive)),
     "hidden" to JsonArray(p.liveHidden.sorted().map(::JsonPrimitive)), "off" to JsonArray(p.liveOff.sorted().map(::JsonPrimitive)),
     "groups" to JsonArray(p.liveGroups.map { g -> JsonObject(mapOf("id" to JsonPrimitive(g.id), "name" to JsonPrimitive(g.name), "keys" to JsonArray(g.keys.map(::JsonPrimitive)))) }),
     "row" to JsonPrimitive(p.liveRowFrom), "guide" to JsonPrimitive(p.liveGuide), "guides" to JsonArray(p.liveGuides.map(::JsonPrimitive)),
     "guideOf" to JsonObject(p.liveGuideOf.entries.sortedBy { it.key }.associate { it.key to JsonPrimitive(it.value) }))
+/**
+ * What of Live TV is each profile's own (Akshay Sungat, Telegram: the family's favourite channels were on their own profile too): its row on Home,
+ * on or not; Favourites in their order, those taken out of the row, the playlists and sources left out; its groups, and the one the row shows.
+ * An entry each ([liveKey]), apart from its other settings ([own]): one entry holds only so much. Shared as those are ([Prefs.profileSettings]).
+ */
+fun liveOwn(p: Prefs) = JsonObject(Json.parseToJsonElement(liveEntry(p)).jsonObject.filterKeys { it in LIVE_OWN }).toString()
+private val LIVE_OWN = setOf("home", "pinned", "hidden", "off", "groups", "row")
+fun liveKey(profile: String) = "$LIVE_ENTRY|$profile"
+/** [p] with a profile's own part of Live TV, from [plain] ([liveOwn], or the whole [liveEntry]); what it doesn't say (a version without groups) stays. */
+fun withLive(p: Prefs, plain: String): Prefs = runCatching {
+    val x = Json.parseToJsonElement(plain).jsonObject
+    fun words(k: String) = (x[k] as? JsonArray)?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull }
+    p.copy(liveHome = (x["home"] as? JsonPrimitive)?.booleanOrNull ?: p.liveHome, livePinned = words("pinned") ?: p.livePinned, liveHidden = words("hidden")?.toSet() ?: p.liveHidden,
+        liveOff = words("off")?.toSet() ?: p.liveOff, liveGroups = liveGroupsOf(x) ?: p.liveGroups, liveRowFrom = (x["row"] as? JsonPrimitive)?.contentOrNull ?: p.liveRowFrom)
+}.getOrDefault(p)
+/** Every profile's own part of Live TV that is known, as sync's entries: the one in use's as it is, the others' as they were left; where they share one set, all the same. */
+fun liveOwnEntries(s: Saved): Map<String, String> = (if (!s.prefs.profileSettings) (s.profiles.map { it.id } + s.profile).associateWith { liveOwn(s.prefs) }
+    else s.ownLive.filterKeys { k -> k == MAIN || s.profiles.any { it.id == k } } + (s.profile to liveOwn(s.prefs))).mapKeys { liveKey(it.key) }
+/** The profiles there are, each with a part of Live TV of its own: from a version before that, or from one set for all, each starts with what all had. */
+fun liveApart(s: Saved): Saved = if (!s.prefs.profileSettings || s.ownLive.isNotEmpty()) s
+    else ordered(s.profiles).filter { it.id != s.profile }.let { all -> if (all.isEmpty()) s else liveOwn(s.prefs).let { mine -> s.copy(ownLive = all.associate { it.id to mine }) } }
+/** The channels, by title key, that profiles other than the one in use have in Favourites or a group: kept ([Saved.liveKept]) for them. */
+fun liveKeysElsewhere(s: Saved): Set<String> = if (!s.prefs.profileSettings) emptySet() else s.ownLive.filterKeys { it != s.profile }.values.flatMapTo(HashSet()) { v -> withLive(Prefs(), v).let { p -> p.livePinned + p.liveGroups.flatMap { it.keys } } }
 /** The groups in Live TV's entry; null where it came from a version without them. */
 fun liveGroupsOf(x: JsonObject): List<LiveGroup>? = (x["groups"] as? JsonArray)?.mapNotNull { e ->
     val o = e as? JsonObject ?: return@mapNotNull null
     fun text(k: String) = (o[k] as? JsonPrimitive)?.contentOrNull
     LiveGroup(text("id") ?: return@mapNotNull null, text("name").orEmpty(), (o["keys"] as? JsonArray).orEmpty().mapNotNull { (it as? JsonPrimitive)?.contentOrNull })
 }
+/** A channel of Live TV's groups as it was kept ([Saved.liveKept]): an entry each, as [LIVE_ENTRY] holds only so much; "" once it is in none. */
+fun liveKeptKey(key: String) = "SLK|" + md5(key)
+fun liveKeptEntries(all: Map<String, Channel>) = all.entries.associate { (k, c) -> liveKeptKey(k) to whole.encodeToString(Channel.serializer(), c) }
+/** [here]'s with those of [came] (sync's entries); one taken away elsewhere ("") goes. */
+fun liveKeptWith(here: Map<String, Channel>, came: Map<String, String>): Map<String, Channel> {
+    val out = LinkedHashMap(here); val ids = here.keys.associateBy(::liveKeptKey)
+    for ((k, v) in came) { if (!k.startsWith("SLK|")) continue
+        if (v.isEmpty()) { ids[k]?.let(out::remove); continue }
+        val c = runCatching { whole.decodeFromString(Channel.serializer(), v) }.getOrNull() ?: continue
+        if (liveKeptKey(c.title.key) == k) out[c.title.key] = c }
+    return out
+}
 private val LIVE_DEFAULT = liveEntry(Prefs())
+private val LIVE_OWN_DEFAULT by lazy { liveOwn(Prefs()) }
 /** The person's own servers (Jellyfin, Emby, Plex, shares), as they are kept: their passwords go apart, as [secretKey]. */
 fun serverKey(id: String) = "SLs|" + md5(id)
 private val whole = Json { encodeDefaults = true; ignoreUnknownKeys = true; explicitNulls = false }
@@ -254,12 +298,12 @@ fun secretNames(profiles: List<Profile>, servers: List<MediaServer>) = profiles.
  * Each profile on a device used to share these, one changing them for all (the owner: the audio's and subtitles' language).
  */
 private val OWN = listOf("showSubtitles", "subtitleLang", "subtitleToo", "timeBySpeech", "audio", "audioToo", "size", "ground", "raise", "boost", "effects", "autoNext", "skipFiller", "stillAsk",
-    "speed", "listenSpeed", "skips", "autoSkip", "step", "text", "textSolid", "edge", "outline", "bold", "font", "box", "boxTint", "textRgb", "edgeRgb", "edgeSolid", "boxRgb",
+    "speeds", "listenSpeed", "skips", "autoSkip", "step", "text", "textSolid", "edge", "subtitles", "bold", "font", "box", "boxTint", "textRgb", "edgeRgb", "edgeSolid", "boxRgb",
     "pauseDetails", "startRating", "startAdvice", "bullets", "bulletSize", "bulletSpeed", "hide", "chooseStream", "playFirst", "playLast", "streamLangs", "streamLikeSound", "streamQualities", "streamHideOthers",
     "history", "spoilers", "orders", "librarySort", "libraryOnly", "language", "sayLabels", "adult",
     "reader", "readingOf", "bookSize", "bookLines", "paper", "bookSerif", "bookWide", "bookRate", "bookSpeed", "bookAwake", "bookVolumeKeys", "bookVolumeInverted", "bookTint", "bookTintStrength",
-    "bookTapZones", "bookPages", "bookSides", "bookEnds", "mangaTranslate", "novelTranslate", "translateTo",
-    "homeStyle", "homeRows", "homeOff", "homeMix", "rowsOff", "catalogs", "heroTrailers", "hideSidePoster", "trailerSound", "trailerWait", "posterSizes", "hiddenTabs",
+    "bookTapZones", "bookPages", "bookSides", "bookEnds", "ambience", "mangaTranslate", "novelTranslate", "translateTo",
+    "homeStyle", "homeRows", "homeOff", "homeMix", "rowsOff", "catalogs", "heroTrailers", "hideSidePoster", "trailer", "posterSizes", "posters", "hiddenTabs",
     "media", "hiddenMedia", "categories", "mediaColours", "mediaTints", "mediaSource", "mediaOrder", "browser")
 /** A profile's own settings ([OWN]) as sync's entry ([profilePrefsKey]): newest wins; a profile taken away, "". */
 fun profilePrefsKey(profile: String) = "SLv|own|$profile"
@@ -270,7 +314,7 @@ fun own(p: Prefs): String {
 /** [p] with the profile's own settings of [plain] (from [own]); what it doesn't say stays, and what is this device's alone ([deviceOnlyOut]). */
 fun withOwn(p: Prefs, plain: String): Prefs = runCatching {
     val mine = whole.encodeToJsonElement(Prefs.serializer(), p).jsonObject
-    val got = doneSortMoved(Json.parseToJsonElement(plain).jsonObject, mine).filterKeys { it in OWN }
+    val got = prefsMoved(Json.parseToJsonElement(plain).jsonObject, mine).filterKeys { it in OWN }
     deviceOnlyKept(p, whole.decodeFromJsonElement(Prefs.serializer(), JsonObject(mine + got)))
 }.getOrDefault(p)
 /** What inside a profile's own settings is this device's alone, set back as the app has it: the Browser's Let pages be inspected. */
@@ -281,14 +325,15 @@ private fun deviceOnlyKept(was: Prefs, now: Prefs) = now.copy(browser = now.brow
 fun Saved.ownAll(): Map<String, String> = if (!prefs.profileSettings) (profiles.map { it.id } + profile).associateWith { own(prefs) }
     else ownPrefs.filterKeys { k -> profiles.any { it.id == k } } + (profile to own(prefs))
 /** [s] after its settings came or changed: sharing one set from now, what each profile kept of its own is let go (turned back, each starts from the one set). */
-fun sharedNow(was: Prefs, s: Saved) = if (was.profileSettings && !s.prefs.profileSettings && s.ownPrefs.isNotEmpty()) s.copy(ownPrefs = emptyMap()) else s
+fun sharedNow(was: Prefs, s: Saved) = if (was.profileSettings && !s.prefs.profileSettings && (s.ownPrefs.isNotEmpty() || s.ownLive.isNotEmpty())) s.copy(ownPrefs = emptyMap(), ownLive = emptyMap())
+    else if (!was.profileSettings && s.prefs.profileSettings) liveApart(s) else s
 fun profilePrefsEntries(s: Saved) = s.ownAll().mapKeys { profilePrefsKey(it.key) }
 /** Settings that are the person's rather than the device's and the same for every profile (each profile's own are [OWN]; its look and player's look go with it too:
  *  Profile.look, Profile.player): where skip times come from, searching, the sources' places, labels, translation's service, Explore. */
-private val PERSONAL = listOf("profileSettings", "orders", "librarySort", "libraryOnly", "showSubtitles", "subtitleLang", "subtitleToo", "timeBySpeech", "audio", "audioToo", "size", "ground", "raise", "boost", "effects", "autoNext", "skipFiller", "speed", "listenSpeed", "skips", "aniSkip", "introDb", "sendSkips", "autoSkip", "matchNames", "hdCovers",
-    "history", "downloadsBar", "downloadsSay", "checkNew", "notifyNew", "autoUpdate", "step", "early", "hints", "elsewhere", "sayElsewhere", "lookOnPage", "streamWait", "reuseLinks", "reuseHours", "hide", "chooseStream", "playFirst", "playLast", "streamLangs", "streamLikeSound", "streamQualities", "streamHideOthers", "text", "textSolid", "edge", "outline", "bold", "font", "box", "boxTint", "textRgb", "edgeRgb", "edgeSolid", "boxRgb",
-    "posterSizes", "hiddenTabs", "media", "hiddenMedia", "categories", "mediaColours", "mediaTints", "mediaSource", "placed", "mediaOrder", "watchOrder", "language", "sayLabels", "exploreAnime", "exploreManga", "exploreNovels", "exploreShorts", "exploreLanguage", "exploreCountry", "exploreFrom", "exploreSwitch", "swipeOne", "bullets", "bulletSize", "bulletSpeed", "encoding", "readingOf", "reader", "adult", "spaceLine",
-    "bookSize", "bookLines", "paper", "bookSerif", "bookWide", "bookRate", "bookSpeed", "bookAwake", "bookVolumeKeys", "bookVolumeInverted", "bookTint", "bookTintStrength", "bookTapZones", "bookPages", "bookSides", "bookEnds", "mangaTranslate", "novelTranslate", "translateTo", "translator", "pagesOnline", "aiStyle", "aiPrompt", "onlineVoices", "pauseDetails", "openingStreams", "wholeStreamNames", "startRating", "startAdvice", "directory", "picksClosed", "heroTrailers", "hideSidePoster", "trailerSound", "trailerWait", "homeStyle", "addonGroups", "catalogs", "spoilers", "homeRows", "homeOff", "homeMix", "rowsOff", "themes", "fillOffered", "snow", "christmas", "appIcon", "roomBack", "accentBack", "christmasOffered", "greetedYear") - OWN.toSet()
+private val PERSONAL = listOf("profileSettings", "orders", "librarySort", "libraryOnly", "showSubtitles", "subtitleLang", "subtitleToo", "timeBySpeech", "audio", "audioToo", "size", "ground", "raise", "boost", "effects", "autoNext", "skipFiller", "speeds", "listenSpeed", "skips", "aniSkip", "introDb", "sendSkips", "autoSkip", "matchNames", "hdCovers",
+    "history", "downloadsBar", "downloadsSay", "checkNew", "notifyNew", "autoUpdate", "step", "early", "hints", "elsewhere", "sayElsewhere", "lookOnPage", "streamWait", "reuseLinks", "reuseHours", "hide", "chooseStream", "playFirst", "playLast", "streamLangs", "streamLikeSound", "streamQualities", "streamHideOthers", "text", "textSolid", "edge", "subtitles", "bold", "font", "box", "boxTint", "textRgb", "edgeRgb", "edgeSolid", "boxRgb",
+    "posterSizes", "hiddenTabs", "media", "hiddenMedia", "categories", "mediaColours", "mediaTints", "mediaSource", "placed", "mediaOrder", "watchOrder", "language", "sayLabels", "exploreAnime", "exploreManga", "exploreNovels", "exploreShorts", "exploreLanguage", "exploreCountry", "exploreFrom", "explorer", "swipeOne", "bullets", "bulletSize", "bulletSpeed", "encoding", "readingOf", "reader", "adult", "spaceLine",
+    "bookSize", "bookLines", "paper", "bookSerif", "bookWide", "bookRate", "bookSpeed", "bookAwake", "bookVolumeKeys", "bookVolumeInverted", "bookTint", "bookTintStrength", "bookTapZones", "bookPages", "bookSides", "bookEnds", "ambience", "mangaTranslate", "novelTranslate", "translateTo", "translator", "pagesOnline", "aiStyle", "aiPrompt", "onlineVoices", "pauseDetails", "openingStreams", "wholeStreamNames", "startRating", "startAdvice", "directory", "picksClosed", "heroTrailers", "hideSidePoster", "trailer", "homeStyle", "addonGroups", "catalogs", "spoilers", "homeRows", "homeOff", "homeMix", "rowsOff", "themes", "fillOffered", "snow", "christmas", "app", "roomBack", "accentBack", "christmasOffered", "greetedYear") - OWN.toSet()
 const val PREFS_ENTRY = "SLv|prefs"
 /**
  * What the person called a device, as an entry of its own for each: in the settings' entry, a device that changed any other setting
@@ -311,12 +356,12 @@ private val PERSONAL_DEFAULT by lazy { personal(Prefs()) }
 /** A profile's own settings as the app has them: a device joining with these doesn't send them over another's. */
 private val OWN_DEFAULT by lazy { own(Prefs()) }
 /** A settings' entry never sent is the app's own: what it is said to have been. */
-fun settingsDefault(key: String) = when { key == PREFS_ENTRY -> PERSONAL_DEFAULT; key == LIVE_ENTRY -> LIVE_DEFAULT; key.startsWith("SLv|own|") -> OWN_DEFAULT; else -> "" }
+fun settingsDefault(key: String) = when { key == PREFS_ENTRY -> PERSONAL_DEFAULT; key == LIVE_ENTRY -> LIVE_DEFAULT; key.startsWith("$LIVE_ENTRY|") -> LIVE_OWN_DEFAULT; key.startsWith("SLv|own|") -> OWN_DEFAULT; else -> "" }
 /** [p] with the person's settings of [plain] (from [personal]); what it doesn't say stays. A profile's own ([OWN]) from a version before them
  *  (and the category it chose, "media" or "mediaNew") are left: they are each profile's now ([withOwn]). */
 fun withPersonal(p: Prefs, plain: String): Prefs = runCatching {
     val mine = whole.encodeToJsonElement(Prefs.serializer(), p).jsonObject
-    val got = doneSortMoved(Json.parseToJsonElement(plain).jsonObject, mine).filterKeys { it in PERSONAL }
+    val got = prefsMoved(Json.parseToJsonElement(plain).jsonObject, mine).filterKeys { it in PERSONAL }
     whole.decodeFromJsonElement(Prefs.serializer(), JsonObject(mine + got))
 }.getOrDefault(p)
 /** A profile's searches, newest first. */
@@ -477,8 +522,10 @@ class Sync(private val store: Store, private val server: String = SYNC_SERVER) {
     suspend fun caughtUp() { if (on) withTimeoutOrNull(10_000) { one.withLock { runCatching { pull() } } } }
     private val saving = Mutex()
 
-    suspend fun start() {
-        state = withContext(Dispatchers.Default) { platform.read("sync.json")?.let { runCatching { json.decodeFromString<SyncState>(it) }.getOrNull() } ?: SyncState() }
+    /** [again]: what was saved here is lost, or older than it was. All the others know is asked for once more, but for what waits here to go. */
+    suspend fun start(again: Boolean = false) {
+        state = withContext(Dispatchers.Default) { platform.readKept(SYNC_FILE, SYNC_LAST) { json.decodeFromString<SyncState>(it) }.first ?: SyncState() }
+        if (again && on) set(state.copy(cursor = 0, at = state.pending.mapValues { it.value.at }, taken = emptyMap()))
         // Files sent in pieces too big for the server: once more, cut smaller ([PIECES]). Those too big to go at all stay so.
         if (state.pieces < PIECES) set(state.copy(files = state.files.filterValues { it == 0 }, pieces = PIECES))
     }
@@ -487,9 +534,18 @@ class Sync(private val store: Store, private val server: String = SYNC_SERVER) {
         state = s
         if (saveWaiting) return
         saveWaiting = true
-        store.scope.launch { saving.withLock { saveWaiting = false; val now = state; withContext(Dispatchers.Default) { platform.write("sync.json", json.encodeToString(now)) } } }
+        store.scope.launch { saving.withLock { saveWaiting = false; val now = state; withContext(Dispatchers.Default) { platform.write(SYNC_FILE, json.encodeToString(now)) } } }
     }
     @kotlin.concurrent.Volatile private var saveWaiting = false
+    /** The app is closing: what is waiting goes up now, and nothing is taken (that would wait on the main thread, which is closing). */
+    suspend fun sendNow() {
+        if (!on || store.space != null || store.spaceComing || store.spaceGoing) return
+        one.withLock { try { push(); lastSent = platform.now() } catch (e: CancellationException) { throw e } catch (_: Throwable) {} }
+    }
+    /** What is waiting to be sent, written to the device now: the app is closing. */
+    suspend fun keepNow() = saving.withLock { val now = state; withContext(Dispatchers.Default) { platform.write(SYNC_FILE, json.encodeToString(now)) } }
+    /** The sync code and where sync is, kept a second time ([Store.keepLast]). */
+    suspend fun keepLast() = saving.withLock { val now = state; withContext(Dispatchers.Default) { platform.write(SYNC_LAST, json.encodeToString(now)) } }
     private fun names() = SourceNames(store.saved.installed, state.names)
 
     // Changes made here
@@ -531,6 +587,7 @@ class Sync(private val store: Store, private val server: String = SYNC_SERVER) {
             val was = old.kitId(); val is_ = now.kitId()
             kitChanged(if (was == is_) kitEntries(was, old.kit()) else emptyMap(), kitEntries(is_, now.kit()))
         }
+        if (old.liveKept !== now.liveKept) kitChanged(liveKeptEntries(old.liveKept), liveKeptEntries(now.liveKept))
         if (old.playlists !== now.playlists) kitChanged(playlistEntries(old.playlists), playlistEntries(now.playlists))
         if (old.musicLists !== now.musicLists || old.musicPlugins !== now.musicPlugins) kitChanged(musicListEntries(old.musicLists, old.musicPlugins), musicListEntries(now.musicLists, now.musicPlugins))
         if (old.servers !== now.servers) kitChanged(serverEntries(old.servers), serverEntries(now.servers))
@@ -550,10 +607,10 @@ class Sync(private val store: Store, private val server: String = SYNC_SERVER) {
         if (old.looks !== now.looks) kitChanged(lookEntries(old.looks), lookEntries(now.looks))
         if (old.tabs !== now.tabs) for (p in (old.tabs.keys + now.tabs.keys)) if (old.tabs[p] != now.tabs[p]) kitChanged(tabsEntries(p, old.tabs[p]), tabsEntries(p, now.tabs[p]))
         if (old.profile == now.profile && old.searches != now.searches) kitChanged(mapOf(searchKey(now.profile) to searchEntry(old.searches)), mapOf(searchKey(now.profile) to searchEntry(now.searches)))
-        if (old.prefs.liveHome != now.prefs.liveHome || old.prefs.livePinned != now.prefs.livePinned || old.prefs.liveHidden != now.prefs.liveHidden || old.prefs.liveOff != now.prefs.liveOff
-            || old.prefs.liveGroups != now.prefs.liveGroups || old.prefs.liveRowFrom != now.prefs.liveRowFrom
-            || old.prefs.liveGuide != now.prefs.liveGuide || old.prefs.liveGuides != now.prefs.liveGuides || old.prefs.liveGuideOf != now.prefs.liveGuideOf)
-            kitChanged(mapOf(LIVE_ENTRY to liveEntry(old.prefs)), mapOf(LIVE_ENTRY to liveEntry(now.prefs)))
+        if (old.prefs !== now.prefs || old.ownLive !== now.ownLive || old.profile != now.profile || old.profiles !== now.profiles) {
+            liveOwnEntries(now).let { p -> val was = liveOwnEntries(old); if (p != was) kitChanged(was, p) }
+            liveEntry(now).let { p -> val was = liveEntry(old); if (p != was) kitChanged(mapOf(LIVE_ENTRY to was), mapOf(LIVE_ENTRY to p)) }
+        }
         if (old.keys != now.keys) sealedKeys(now.keys).forEach { (k, v) -> if (sealedKeys(old.keys)[k] != v) put("k|$k", if (v.isEmpty()) null else sealed(v)) }
     }
     /** Each collection's name, and each title in it, as an entry of its own: one entry holds only so much. */
@@ -586,10 +643,19 @@ class Sync(private val store: Store, private val server: String = SYNC_SERVER) {
         for (id in was.keys - now.keys) if (known[id] != "") out[id] = null
         sendKit(out, platform.now())
     }
+    /**
+     * [profile]'s own part of Live TV as the others last said it: its own entry's; the first profile's (every profile's, where they [shared] one set)
+     * the older entry's ([LIVE_ENTRY]) where that is the newer, changed on a device from before each had its own. Null: nothing was said of it.
+     */
+    fun liveSaid(profile: String, shared: Boolean): String? {
+        val mine = state.kits[liveKey(profile)]?.takeIf { it.isNotEmpty() }; val all = state.kits[LIVE_ENTRY]?.takeIf { it.isNotEmpty() }
+        if (all == null || !shared && profile != MAIN) return mine
+        return if (mine == null || (state.at["k|$LIVE_ENTRY"] ?: 0) > (state.at["k|" + liveKey(profile)] ?: 0)) all else mine
+    }
     /** A profile's friends, requests, blocks and what it says of itself ([friendEntries]), changed here. */
     fun friendsChanged(was: Map<String, String>, now: Map<String, String>) = kitChanged(was, now)
     /** What is here and the others haven't heard of at all: the older of the two, so that what they did since stands. */
-    fun kitUnsent(here: Map<String, String>) { if (on) sendKit(here.filterKeys { it !in state.kits }.filter { (id, v) -> !(id == LIVE_ENTRY && v == LIVE_DEFAULT || id == PREFS_ENTRY && v == PERSONAL_DEFAULT || id.startsWith("SLv|own|") && v == OWN_DEFAULT || (id.startsWith("SLo|") || id.startsWith("SLY|")) && v == "0" || id.startsWith("SLw|") && v == "[]") }, 1) }
+    fun kitUnsent(here: Map<String, String>) { if (on) sendKit(here.filterKeys { it !in state.kits }.filter { (id, v) -> !(id == LIVE_ENTRY && v == LIVE_DEFAULT || id == liveKey(MAIN) && v == LIVE_OWN_DEFAULT || id == PREFS_ENTRY && v == PERSONAL_DEFAULT || id.startsWith("SLv|own|") && v == OWN_DEFAULT || (id.startsWith("SLo|") || id.startsWith("SLY|")) && v == "0" || id.startsWith("SLw|") && v == "[]") }, 1) }
     /** The keys here the others haven't heard of at all: the older of the two, so a key changed on another device stands. */
     private fun keysUnsent() = put(sealedKeys(store.saved.keys).filter { (k, v) -> v.isNotEmpty() && "k|$k" !in state.at }.entries.associate { (k, v) -> "k|$k" to Out(1, sealed(v)) })
     /** Extensions' own settings changed here: they go, and aren't done here again when they come back. */
@@ -694,6 +760,15 @@ class Sync(private val store: Store, private val server: String = SYNC_SERVER) {
         lastTurn = now; run()
     }
 
+    /**
+     * What came for a kind of entry the app before didn't know was noted as had and passed over (the owner's iPhone: nine of twelve
+     * favourite channels). Once this app knows more kinds than the last did, those known of here without what they say are read again.
+     */
+    private fun passedOver() {
+        if (state.kinds == kitKinds) return
+        val lost = state.at.keys.filterTo(HashSet()) { id -> id.startsWith("k|") && id !in state.pending && id.removePrefix("k|").let { it.substringBefore('|') in kitKinds && it !in state.kits } }
+        set(if (lost.isEmpty()) state.copy(kinds = kitKinds) else state.copy(kinds = kitKinds, cursor = 0, at = state.at - lost))
+    }
     /** Sends what changed here (unless [send] is false: places waiting their turn), then takes what changed elsewhere. */
     suspend fun run(send: Boolean = true) {
         // Not while a private space is open: what comes would land in it, and it is sent once it is locked.
@@ -701,10 +776,13 @@ class Sync(private val store: Store, private val server: String = SYNC_SERVER) {
         one.withLock {
             busy = true
             try {
+                passedOver()
                 if (send) {
                     if (!state.kitSent) { kitUnsent(store.kitEntriesAll()); set(state.copy(kitSent = true)) }
                     // Names given before they were entries of their own (in the settings' entry): sent as the oldest, so a name given since stands.
                     kitUnsent(nameEntries(store.prefs.deviceNames))
+                    // Each profile's own part of Live TV, one set for all before: the oldest too.
+                    kitUnsent(liveOwnEntries(store.saved))
                     // Keys an older app heard of but couldn't take (it passed over them): read again from the start, once.
                     if (!state.keysSent) { set(state.copy(cursor = 0, at = state.at - LATER_KEYS)); keysUnsent(); set(state.copy(keysSent = true)) }
                     sendFiles()
@@ -738,24 +816,30 @@ class Sync(private val store: Store, private val server: String = SYNC_SERVER) {
             val piece = if (small.isEmpty()) batch.keys.single() else null
             val body = withContext(Dispatchers.Default) { buildJsonObject { put("entries", buildJsonArray { for ((id, o) in batch) add(buildJsonObject { put("kind", id.substringBefore('|')); put("key", id.substringAfter('|')); put("updatedAt", o.at); put("deleted", o.data == null); o.data?.let { put("data", it) } }) }) }.toString() }
             val a = ask("/v1/push", code, body)
-            if (a.code == 404) { stop(); throw EngineError(tr("That sync isn't there any more")) }
+            if (a.code == 404) over(a)
             if (!a.ok && piece != null && a.code in 400..499) { set(state.copy(pending = state.pending - piece)); continue }
-            if (!a.ok) throw EngineError(tr("The server answered {1}", a.code))
+            if (!a.ok) { platform.note("Sync: sending ${batch.size} failed, HTTP ${a.code}"); throw EngineError(tr("The server answered {1}", a.code)) }
+            // In the log (Settings, Advanced, Logs): how many went and of what, and those the server wouldn't take (too big), by key alone.
+            val skipped = runCatching { (json.parseToJsonElement(a.text).jsonObject["skipped"] as? JsonArray).orEmpty().mapNotNull { (it as? JsonPrimitive)?.contentOrNull } }.getOrDefault(emptyList())
+            platform.note("Sync: sent ${batch.size} (" + batch.keys.groupingBy { kindOfEntry(it) }.eachCount().entries.joinToString(", ") { "${it.key} ${it.value}" } + ")" + if (skipped.isEmpty()) "" else ", not taken by the server: " + skipped.take(5).joinToString(", ") { kindOfEntry(it) })
             // Changed again on its way: it goes once more.
             set(state.copy(pending = state.pending.filter { (id, o) -> batch[id] != o }))
         }
     }
+    /** What an entry ("k|SLN…|…") is, for the log: its kind and the start of its key, never what is in it ("k|SLN"). */
+    private fun kindOfEntry(id: String) = id.substringBefore('|') + "|" + id.substringAfter('|').takeWhile { it != '|' && it != ':' }.take(5)
     /** Each page of what changed: the server gives so many at a time ([PAGE]). */
     private suspend fun pull() { var pages = 0; while (pullPage() && ++pages < 40) Unit }
     private suspend fun pullPage(): Boolean {
         val code = state.code ?: return false
         val a = ask("/v1/changes?since=${state.cursor}", code)
-        if (a.code == 404) { stop(); throw EngineError(tr("That sync isn't there any more")) }
+        if (a.code == 404) over(a)
         if (!a.ok) throw EngineError(tr("The server answered {1}", a.code))
         val o = withContext(Dispatchers.Default) { json.parseToJsonElement(a.text).jsonObject }
         val seq = o.long("seq") ?: return false
         if (state.code != code) return false
         val all = (o["entries"] as? JsonArray).orEmpty().map { it.jsonObject }
+        if (all.isNotEmpty()) platform.note("Sync: got ${all.size} since ${state.cursor} (" + all.groupingBy { kindOfEntry(it.text("kind") + "|" + it.text("key")) }.eachCount().entries.joinToString(", ") { "${it.key} ${it.value}" } + ")")
         // A part left out here: put aside as it came, taken when it is back ([resume]).
         val off = state.off
         val (aside, taking) = if (off.isEmpty()) emptyList<JsonObject>() to all else all.partition { e -> partOf("${e.text("kind")}|${e.text("key")}") in off }
@@ -897,7 +981,7 @@ class Sync(private val store: Store, private val server: String = SYNC_SERVER) {
     private suspend fun tried(f: suspend () -> String?): String? = try { f() } catch (e: TimeoutCancellationException) { tr("The server didn't answer") } catch (e: CancellationException) { throw e } catch (_: Throwable) { tr("The server can't be reached") }
     private suspend fun enable(code: String, calls: Map<String, String> = emptyMap()) {
         // The keys go up below with the rest: nothing of them is left to send.
-        set(SyncState(code = code, device = state.device, names = calls, keysSent = true, off = state.off))
+        set(SyncState(code = code, device = state.device, names = calls, keysSent = true, kinds = kitKinds, off = state.off))
         val all = LinkedHashMap<String, Out>()
         fun add(id: String, data: JsonObject, at: Long) { all[id] = Out(at, data) }
         // Everything here goes up once; the newer of each stands.
@@ -925,7 +1009,7 @@ class Sync(private val store: Store, private val server: String = SYNC_SERVER) {
         run()
     }
     /** Stops here; what is here stays, and the other devices go on. */
-    fun stop() { set(SyncState(device = state.device, off = state.off)); error = null; knownDevices = null; shownPin = null }
+    fun stop(removed: Boolean = false) { set(SyncState(device = state.device, off = state.off, removed = removed, copies = state.copies + if (on) store.profiles.map { it.id } else emptyList())); error = null; knownDevices = null; shownPin = null; store.scope.launch { runCatching { keepLast() } } }
     /**
      * The devices last heard of, and a PIN shown here with till when it is good: Sync's page shows them at once when it is drawn
      * again (on a TV, each time Settings' list goes over it) rather than an empty list, or a new PIN, that fill in a moment later.
@@ -943,8 +1027,23 @@ class Sync(private val store: Store, private val server: String = SYNC_SERVER) {
     fun tabsEntries(profile: String, t: OpenTabs?): Map<String, String> = if (state.device.isEmpty()) emptyMap() else mapOf(tabsKey(profile, state.device) to tabsEntry(nameOf(state.device, platform.deviceName), t))
     /** A device's new name (on all of them); empty gives it back its own. */
     fun rename(id: String, name: String) { val n = name.trim().take(40); store.setPrefs { it.copy(deviceNames = if (n.isEmpty()) it.deviceNames - id else it.deviceNames + (id to n)) } }
-    suspend fun forget(id: String) { rename(id, "")
-        state.code?.let { c -> runCatching { platform.send("$server/v1/devices/$id", headers(c), null, "DELETE") } } }
+    /** Removes a device: the server tells it so when it next asks, and it stops syncing. False where the server can't be reached, and it goes on. */
+    suspend fun forget(id: String): Boolean {
+        val c = state.code ?: return false
+        val ok = try { withTimeout(20_000) { platform.send("$server/v1/devices/$id", headers(c), null, "DELETE") }.ok } catch (e: TimeoutCancellationException) { false } catch (e: CancellationException) { throw e } catch (_: Throwable) { false }
+        if (ok) rename(id, "")
+        return ok
+    }
+    /** The sync is gone, or this device was removed from it: it stops here, and what is here stays. */
+    private fun over(a: Answer): Nothing {
+        val removed = runCatching { json.parseToJsonElement(a.text).jsonObject.text("error") }.getOrNull() == "removed"
+        stop(removed)
+        throw EngineError(if (removed) tr("This device was removed from sync") else tr("That sync isn't there any more"))
+    }
+    /** Removed, and what is here is kept, as a copy of its own: its friends stay with the other devices, which have the same key. */
+    suspend fun keepHere() { store.friends.resetHere(store.profiles.map { it.id }); ownNow() }
+    /** The profiles here are this device's own: started fresh, or their friends' keys reset. */
+    fun ownNow() { set(state.copy(removed = false, copies = emptySet())) }
     /** A PIN to show here, for a device that syncs already. */
     suspend fun pin(): String? = runCatching { withTimeout(20_000) { platform.send("$server/v1/pair", emptyMap(), "{}") }.takeIf { it.ok }?.let { json.parseToJsonElement(it.text).jsonObject.text("pin") } }.getOrNull()
     /** True once joined, null when the PIN is over. */

@@ -86,9 +86,11 @@ class SwipeSourcesTest {
         assertTrue(play.feed!!.items.first().title.name.startsWith("Drama "))
         assertNull(store.swipeAhead)
         play.feed!!.stop()
-        // Another way to swipe chosen since: found again, not opened from the old.
+        // Another way to swipe chosen since: found again, not opened from the old. (Two Shorts sources and Home on one of them: else both ways are the same.)
+        store.toggleInstall(PluginInfo("ShortMax", "ShortMax", "ShortMax", tvTypes = listOf("TvSeries")), Repo("r", "R")).join()
+        withTimeout(10_000) { while (store.prefs.sourcesIn(store.homeSources, Media.Shorts).size < 2) delay(20) }
         prepareSwipe(store)
-        store.setPrefs { it.copy(swipeOne = true) }
+        store.setPrefs { it.copy(swipeOne = true, media = Media.Shorts) }; assertEquals("ReelShort", store.current?.name)
         val again = Nav()
         startSwipe(store, again)
         assertTrue(again.swipeStarting && again.stack.isEmpty())

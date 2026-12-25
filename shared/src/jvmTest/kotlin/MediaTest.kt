@@ -46,6 +46,18 @@ class MediaTest {
         assertEquals(listOf(untold, golden), p.sourcesIn(all + golden, Media.Audiobooks)); assertFalse(untold in p.sourcesIn(all, Media.Films))
         // GoldenAudiobook says its books are anime: from a source only in Audiobooks, they are books.
         assertEquals(Media.Audiobooks, Prefs().mediaOfTitle(Title("Becoming Sherlock", "/b", golden.id, type = "Anime"), golden))
+        // Heard as books: a source only in Audiobooks always; one of videos also put there (CNCVerse Bridge, added from Audiobooks'
+        // Add box: Demon Slayer from Movies came as a book) only while Audiobooks is the category in use.
+        assertTrue(Prefs().heardAsBook(golden)); assertTrue(p.heardAsBook(untold)); assertFalse(Prefs().heardAsBook(films))
+        val bridge = Source("CNCVerse Bridge · Main", "stremio", types = listOf("Movie", "Live"), addon = "https://b/u/p/")
+        val both = Prefs().showIn(bridge, Media.Audiobooks, true)
+        assertEquals(setOf(Media.Films, Media.Audiobooks), both.mediaOf(bridge))
+        val here = Books.here
+        try {
+            Books.here = { true }
+            assertFalse(both.copy(media = Media.Films).heardAsBook(bridge)); assertTrue(both.copy(media = Media.Audiobooks).heardAsBook(bridge))
+            assertFalse(both.copy(media = Media.Audiobooks, categories = false).heardAsBook(bridge))
+        } finally { Books.here = here }
         assertNull(Media.Audiobooks.exploring)
         val was = Books.here
         try {

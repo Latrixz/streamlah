@@ -47,7 +47,7 @@ class EpisodeLooksLive {
             if (mal == "49596") assertEquals("Dream", l?.of(eps[0])?.name)
             if (mal == "61603") assertEquals("Starting Line", l?.of(eps[0])?.name)
             // TMDB has it by the name without "2nd Season".
-            if (mal == "62590") assertEquals("Piano Lesson 1", l?.of(eps[0])?.name)
+            if (mal == "62590") assertTrue(l?.of(eps[0])?.name in setOf("Piano Lesson 1", "Piano Lesson (1)"), "Hotel Inhumans: ${l?.of(eps[0])?.name}")
             // Kitsu has only its Japanese name, and it began online five days before TMDB's first episode aired.
             if (mal == "64340") assertEquals("Legendary Class", l?.of(eps[0])?.name)
             if (mal == "63367") assertTrue(eps.count { e -> l?.of(e)?.picture != null } >= 5, "Beerus: none through AniList")

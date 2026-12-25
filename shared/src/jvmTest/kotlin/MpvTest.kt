@@ -125,6 +125,57 @@ class MpvTest {
             p.release(); delay(1500)
         }
     }
+    /**
+     * MOMENTS=<address> of a video that tells its time by its brightness (luma 30 at its start to 230 at its end:
+     * ffmpeg's `color=gray:s=64x36:r=24,format=yuv420p,geq=lum='30+200*T/240':cb=128:cr=128,scale=1280:720`, 240 s, `-g 144`):
+     * each picture made as a finger goes along the line is of the moment it is kept for, and none is black.
+     */
+    @Test fun previewsOfTheirMoment() {
+        val url = System.getenv("MOMENTS") ?: return
+        System.setProperty("streamlah.native", File("../desktopApp/native/macos").canonicalPath)
+        val p = mpvVideo(OkHttpClient(), File("/tmp/looks/subs"), 0, false)
+        runBlocking(Dispatchers.Main) {
+            p.size(1280, 720); p.look(Prefs(volume = 0))
+            p.open(Stream("a", url, 0, if (".m3u8" in url) "M3U8" else "VIDEO", emptyMap(), false), emptyList(), 0, false, 0)
+            withTimeout(20_000) { while (!p.showing || p.durationMs <= 0) delay(20) }
+            val d = p.durationMs; val seen = mutableMapOf<Long, Long>()
+            fun look() {
+                val at = p.previewMs; if (at < 0 || at in seen) return
+                val m = p.previewPicture!!.asSkiaBitmap(); var sum = 0L; var n = 0
+                for (y in 4 until m.height step 12) for (x in 4 until m.width step 12) { sum += (m.getColor(x, y) shr 8) and 0xFF; n++ }
+                seen[at] = (((sum.toDouble() / n) * 219 / 255 + 16 - 30) / 200 * d).toLong()
+            }
+            for (part in (0..150).map { .4 + .55 * it / 150 } + (0..200).map { .95 - .9 * it / 200 }) { p.preview((d * part).toLong()); delay(16); look() }
+            for (part in listOf(.25, .75, .1, .6, .85)) { p.preview((d * part).toLong()); repeat(25) { delay(40); look() } }
+            val wrong = seen.filter { (said, really) -> abs(said - really) > 14_000 }
+            println("MOMENTS ${seen.size} pictures, ${wrong.size} of another moment (said=really): $wrong")
+            p.release(); delay(1000)
+            assertTrue(seen.size >= 8, "few pictures: ${seen.size}")
+            assertTrue(wrong.isEmpty(), "pictures of another moment: $wrong")
+        }
+    }
+    /** READY=<address> of a video over three minutes long: with the line of time shown a while, a picture is there as soon as one is asked for. */
+    @Test fun previewsReady() {
+        val url = System.getenv("READY") ?: return
+        System.setProperty("streamlah.native", File("../desktopApp/native/macos").canonicalPath)
+        for (early in listOf(false, true)) {
+            val p = mpvVideo(OkHttpClient(), File("/tmp/looks/subs"), 0, false)
+            runBlocking(Dispatchers.Main) {
+                p.size(1280, 720); p.look(Prefs(volume = 0))
+                p.open(Stream("a", url, 0, if (".m3u8" in url) "M3U8" else "VIDEO", emptyMap(), false), emptyList(), 0, false, 0)
+                withTimeout(20_000) { while (!p.showing || p.durationMs <= 0) delay(20) }
+                val t0 = System.currentTimeMillis(); var began = -1L; var waits = 0
+                while (System.currentTimeMillis() - t0 < 6000) { if (early && began < 0 && p.ready()) began = System.currentTimeMillis() - t0; if (p.buffering) waits++; delay(50) }
+                val ms = (p.durationMs * .4).toLong(); val t1 = System.currentTimeMillis(); p.preview(ms)
+                withTimeout(15_000) { while (p.previewPicture == null) delay(2) }
+                val first = System.currentTimeMillis() - t1; val at = p.previewMs
+                withTimeout(15_000) { while (!p.previewExact) delay(2) }
+                println("READY early=$early (begun after $began ms): a picture in $first ms (of $at for $ms), its own in ${System.currentTimeMillis() - t1} ms; the video waited $waits times, at ${p.positionMs}")
+                p.release(); delay(1000)
+                if (early) { assertTrue(began >= 0, "never begun"); assertTrue(first < 100, "the first took $first ms"); assertTrue(waits == 0, "the video waited") }
+            }
+        }
+    }
     /** PREVIEWS=<address> asks for pictures of other moments while it plays, and leaves them in /tmp/looks. */
     @Test fun previews() {
         val url = System.getenv("PREVIEWS") ?: return

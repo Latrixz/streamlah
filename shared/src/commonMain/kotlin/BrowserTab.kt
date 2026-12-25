@@ -111,6 +111,7 @@ internal fun StartPage(nav: Nav, text: androidx.compose.foundation.text.input.Te
     val p = store.prefs; val inSpace = store.space != null
     val typed = text.text.toString()
     var hints by remember { mutableStateOf<List<String>>(emptyList()) }
+    var editing by remember { mutableStateOf(false) }
     LaunchedEffect(typed, p.browser.suggest, p.browser.engine) { delay(180); hints = browserHints(store.platform, p, typed) }
     fun go(t: String = typed) { browserGoes(t, store.prefs)?.let { open(it); text.clearText() } }
     val edge = if (wide) 28.dp else 20.dp
@@ -121,8 +122,10 @@ internal fun StartPage(nav: Nav, text: androidx.compose.foundation.text.input.Te
             Field(text, tr("Search or type an address"), Modifier.weight(1f).focusRequester(first), androidx.compose.ui.text.input.ImeAction.Go,
                 icon = Icons.globe, badge = p.engineName(), onClear = { text.clearText() }) { go() }
             // Tabs left open (the Browser closed with its cross): back to them.
-            if (Screen.Browse !in nav.stack && tabs.isNotEmpty() && !store.platform.isTv) Button(counted(tabs.size, "tab"), Icons.forward, Look.Primary) { BrowserSession.left = false; nav.push(Screen.Browse) }
+            if (Screen.Browse !in nav.stack && tabs.isNotEmpty() && !store.platform.isTv && !wheelOn()) Button(counted(tabs.size, "tab"), Icons.forward, Look.Primary) { BrowserSession.left = false; nav.push(Screen.Browse) }
         }
+        // Under the Wheel, the tabs left open are its left button, saying how many.
+        if (field) WheelSides(nav, Tab.Browser, Side(null, counted(tabs.size, "tab"), text = if (tabs.size > 99) "99+" else tabs.size.toString()) { BrowserSession.left = false; nav.push(Screen.Browse) }.takeIf { tabs.isNotEmpty() && Screen.Browse !in nav.stack }, null)
         Margins(56.dp, 64.dp) { LazyColumn(Modifier.fillMaxSize().focusGroup(), contentPadding = PaddingValues(start = edge, end = edge, top = 18.dp, bottom = 120.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             if (typed.isNotBlank()) {
                 // What it would do, first: go to the address, or search for the words; then bookmarks that have them.
@@ -135,9 +138,21 @@ internal fun StartPage(nav: Nav, text: androidx.compose.foundation.text.input.Te
                 if (!link) item { HintLine(Icons.sources, tr("Find {1} in your sources", typed.trim()), null) { val q2 = typed.trim(); text.clearText(); nav.stack.clear(); nav.query.setTextAndPlaceCursorAtEnd(q2); nav.openSearch(store); nav.tab = Tab.Search; store.find(q2, null) } }
                 return@LazyColumn
             }
-            val sites = store.websites.all.filter { !it.off }.map { SiteTileOf(it.address, it.shown, it.site?.icon, it.site?.works == true) } +
+            val sites = store.websites.all.filter { !it.off }.map { SiteTileOf(it.address, it.shown, it.site?.icon, it.site?.works == true, added = it) } +
                 (if (inSpace) emptyList() else p.browser.pins.filter { pin -> store.websites.of(pin.url) == null }.map { SiteTileOf(it.url, it.name.ifBlank { hostIn(it.url) ?: it.url }, null, false, pinned = true) })
-            item { Txt(tr("Your websites"), type.row, Modifier.padding(top = 6.dp)) }
+            // Edit: each tile and each page opened lately takes itself away when pressed (a cross on it says so); Done ends it.
+            if (editing && sites.isEmpty() && p.browser.recent.isEmpty()) editing = false
+            item { Row(Modifier.fillMaxWidth().padding(top = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                Txt(tr("Your websites"), type.row, Modifier.weight(1f))
+                if (editing) Button(tr("Done"), Icons.check, Look.Primary) { editing = false }
+                else if (sites.isNotEmpty() || (!inSpace && p.browser.recent.isNotEmpty())) Button(tr("Edit"), Icons.edit) { editing = true }
+            } }
+            // A website that is a source is removed as Extensions removes it (or only turned off); a pin only leaves the start.
+            fun remove(t: SiteTileOf) {
+                val w = t.added
+                if (w == null) store.pinSite(t.url, t.name, false)
+                else nav.sheet = Sheet(t.name, hostIn(t.url), listOf(tr("Remove it") to { store.websites.remove(w) }, tr("Turn off") to { store.turnWebsites(listOf(w.id), true) }, tr("Close") to {}))
+            }
             item {
                 BoxWithConstraints {
                     val across = maxOf(3, ((maxWidth + 12.dp) / 108.dp).toInt())
@@ -145,8 +160,13 @@ internal fun StartPage(nav: Nav, text: androidx.compose.foundation.text.input.Te
                         (sites.map<SiteTileOf, SiteTileOf?> { it } + null).chunked(across).forEach { line ->
                             Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                                 line.forEach { t -> Box(Modifier.weight(1f)) {
-                                    if (t == null) SiteTile(null, tr("Add"), null, false, onLong = null) { nav.adding = Adding(kind = Kind.Websites) }
-                                    else SiteTile(t.icon, t.name, t.url, t.source, onLong = if (t.pinned) ({ nav.sheet = Sheet(t.name, hostIn(t.url), listOf(tr("Remove from the start page") to { store.pinSite(t.url, t.name, false) }, tr("Close") to {})) }) else null) { open(t.url) }
+                                    if (t == null) { if (!editing) SiteTile(null, tr("Add"), null, false, onLong = null) { nav.adding = Adding(kind = Kind.Websites) } }
+                                    else SiteTile(t.icon, t.name, t.url, t.source, removing = editing, onLong = {
+                                        val w = t.added
+                                        nav.sheet = Sheet(t.name, hostIn(t.url), listOfNotNull(tr("Open the site") to { open(t.url) },
+                                            if (w == null) tr("Remove from the start page") to { store.pinSite(t.url, t.name, false) } else tr("Remove it") to { store.websites.remove(w) },
+                                            w?.let { tr("Turn off") to { store.turnWebsites(listOf(it.id), true) } }, tr("Close") to {}))
+                                    }) { if (editing) remove(t) else open(t.url) }
                                 } }
                                 repeat(across - line.size) { Spacer(Modifier.weight(1f)) }
                             }
@@ -169,7 +189,9 @@ internal fun StartPage(nav: Nav, text: androidx.compose.foundation.text.input.Te
                     Txt(tr("Opened lately"), type.row, Modifier.weight(1f))
                     Button(tr("Clear")) { store.setPrefs { it.copy(browser = it.browser.copy(recent = emptyList())) } }
                 } }
-                items(recent, key = { it.url }) { r -> HintLine(null, r.name.ifBlank { r.url }, hostIn(r.url)?.removePrefix("www."), logo = r.url) { open(r.url) } }
+                items(recent, key = { it.url }) { r -> HintLine(null, r.name.ifBlank { r.url }, hostIn(r.url)?.removePrefix("www."), logo = r.url, removing = editing) {
+                    if (editing) { val me = pageOf(r.url); store.setPrefs { it.copy(browser = it.browser.copy(recent = it.browser.recent.filter { x -> pageOf(x.url) != me })) } } else open(r.url)
+                } }
             }
             // Where it searches, and that the words typed go there.
             item { Txt(tr("{1} gets what you type here. Ads and trackers are blocked on every site", p.engineName()), type.small, Modifier.padding(top = 18.dp), 3) }
@@ -228,17 +250,18 @@ private fun MarksRow(store: Store, nav: Nav, marks: List<SitePin>, open: (String
     }
 }
 
-@Immutable private data class SiteTileOf(val url: String, val name: String, val icon: String?, val source: Boolean, val pinned: Boolean = false)
+@Immutable private data class SiteTileOf(val url: String, val name: String, val icon: String?, val source: Boolean, val pinned: Boolean = false, /** The website added (a source), where it is one; else a pin. */ val added: MediaServer? = null)
 
 /** A website on the start: its picture and name; a play mark where it is a source too. [url] null: the tile that adds one. */
 @Composable
-private fun SiteTile(icon: String?, name: String, url: String?, source: Boolean, onLong: (() -> Unit)?, onClick: () -> Unit) {
+private fun SiteTile(icon: String?, name: String, url: String?, source: Boolean, onLong: (() -> Unit)?, /** A cross on it: pressed, it is taken away. */ removing: Boolean = false, onClick: () -> Unit) {
     val type = LocalType.current
     Column(Modifier.fillMaxWidth().pressable(18.dp, onLong = onLong, onClick = onClick).background(Ink.raised, RoundedCornerShape(18.dp)).padding(vertical = 14.dp, horizontal = 8.dp), Arrangement.spacedBy(8.dp), Alignment.CenterHorizontally) {
         Box {
             if (url == null) Box(Modifier.size(44.dp).border(1.dp, Ink.line, RoundedCornerShape(12.dp)), Alignment.Center) { Icon(Icons.plus, 20.dp, Ink.mute) }
             else Logo(icon ?: hostIn(url)?.let { "https://$it/favicon.ico" }, name, 44.dp)
             if (source) Box(Modifier.align(Alignment.BottomEnd).offset(4.dp, 4.dp).size(18.dp).background(Ink.pandan, RoundedCornerShape(9.dp)), Alignment.Center) { Icon(Icons.play, 10.dp, Ink.on) }
+            if (removing) Box(Modifier.align(Alignment.TopEnd).offset(6.dp, (-6).dp).size(20.dp).background(Ink.chili, RoundedCornerShape(10.dp)), Alignment.Center) { Icon(Icons.close, 11.dp, Ink.ivory) }
         }
         Txt(name, type.small.copy(color = Ink.ivory, fontWeight = FontWeight.SemiBold), maxLines = 1)
     }
@@ -246,12 +269,13 @@ private fun SiteTile(icon: String?, name: String, url: String?, source: Boolean,
 
 /** A line under the box, or of those opened lately: a sign (or the site's picture), its words and what it is. */
 @Composable
-internal fun HintLine(icon: androidx.compose.ui.graphics.vector.ImageVector?, text: String, note: String?, logo: String? = null, onClick: () -> Unit) {
+internal fun HintLine(icon: androidx.compose.ui.graphics.vector.ImageVector?, text: String, note: String?, logo: String? = null, /** A cross at its end: pressed, it is taken away. */ removing: Boolean = false, onClick: () -> Unit) {
     val type = LocalType.current
     Row(Modifier.fillMaxWidth().pressable(14.dp, onClick = onClick).background(Ink.raised, RoundedCornerShape(14.dp)).padding(horizontal = 14.dp, vertical = 11.dp), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
         if (logo != null) Logo(hostIn(logo)?.let { "https://$it/favicon.ico" }, hostIn(logo) ?: text, 24.dp) else if (icon != null) Icon(icon, 18.dp, Ink.mute)
         Txt(text, type.label, Modifier.weight(1f), 1)
         note?.let { Txt(it, type.small, maxLines = 1) }
+        if (removing) Icon(Icons.close, 16.dp, Ink.chili)
     }
 }
 
@@ -271,6 +295,8 @@ internal fun HintLine(icon: androidx.compose.ui.graphics.vector.ImageVector?, te
     val marksBar: Boolean = true,
     /** Pages may be looked inside with a developer's tools (Safari's, Chrome's DevTools): this device's alone, never synced ([deviceOnly]). */
     val inspect: Boolean = false,
+    /** A video a page plays offered in a card as it is found (play it, download it); off, only while the Downloads key is open. */
+    val offerVideos: Boolean = true,
     /** The language its pages are translated into (Translate this page); "" as the app's. */
     val translateTo: String = "",
     /** A page not in that language offers to be translated (BrowserTranslate.kt), every one. */
@@ -279,4 +305,6 @@ internal fun HintLine(icon: androidx.compose.ui.graphics.vector.ImageVector?, te
     val autoTranslate: AutoTranslate = AutoTranslate.Never,
     /** The languages whose pages are always translated (with [AutoTranslate.Chosen]), never offered, and the sites never offered on. */
     val alwaysTranslate: List<String> = emptyList(), val neverOffer: List<String> = emptyList(), val neverOfferSites: List<String> = emptyList(),
+    /** Sites whose ads are let through (the shield's panel), as [siteOf] names them: a site that stops working with an ad blocker. */
+    val adsAllowed: List<String> = emptyList(),
 )

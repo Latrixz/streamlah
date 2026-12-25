@@ -78,6 +78,8 @@ internal class MoreWhat(
     val copy: (() -> Unit)?, val openElsewhere: (() -> Unit)?, val share: (() -> Unit)?,
     /** Where pages may be looked inside and this device opens its inspector itself. */
     val inspect: (() -> Unit)?,
+    /** Its site's cookies gone (asked first); null inside a private space. */
+    val clearCookies: (() -> Unit)? = null,
     val settings: () -> Unit,
 )
 
@@ -111,6 +113,7 @@ private fun linesOf(w: MoreWhat, mac: Boolean, tv: Boolean): List<List<MoreItem>
     listOfNotNull(
         w.copy?.let { MoreItem(Icons.copy, tr("Copy the address"), does = it) },
         w.openElsewhere?.let { MoreItem(Icons.globe, tr("Open in your browser"), does = it) },
+        w.clearCookies?.let { MoreItem(Icons.bin, tr("Clear cookies"), does = it) },
     ),
     listOfNotNull(
         w.inspect?.let { MoreItem(Icons.inspect, tr("Inspect"), if (mac) keysOf(true, "I", alt = true) else "F12", does = it) },
@@ -384,6 +387,7 @@ internal fun MoreSheet(w: MoreWhat, shown: Boolean, above: androidx.compose.ui.u
         w.pinned?.let { p -> MoreItem(Icons.plus, if (p) tr("Remove from the start page") else tr("Add to start page"), does = w.pin) },
                         if (w.share != null) w.copy?.let { MoreItem(Icons.copy, tr("Copy the address"), does = it) } else null,
                         w.openElsewhere?.let { MoreItem(Icons.globe, tr("Open in your browser"), does = it) },
+                        w.clearCookies?.let { MoreItem(Icons.bin, tr("Clear cookies"), does = it) },
                         MoreItem(Icons.settings, tr("Browser settings"), opens = true, does = w.settings),
                     )
                     lines.forEachIndexed { i, l ->
@@ -503,9 +507,21 @@ internal const val PLAYING = """(function(){var v=document.querySelectorAll('vid
  */
 private const val WORDS = """(function(){var a=[];var w=document.createTreeWalker(document.body,NodeFilter.SHOW_TEXT,{acceptNode:function(n){var p=n.parentElement;if(!p)return 2;if(/^(SCRIPT|STYLE|NOSCRIPT|TEXTAREA|CODE|PRE|INPUT|SELECT|OPTION|TEMPLATE)$/.test(p.tagName)||p.isContentEditable)return 2;var t=n.nodeValue.trim();if(t.length<2||!/[A-Za-z\u00C0-\uFFFF]/.test(t))return 2;if(n.__slo!==undefined&&n.nodeValue===n.__slt)return 2;return 1}});var n,h=innerHeight;while((n=w.nextNode())&&a.length<6000){var r=n.parentElement.getClientRects();if(!r.length)continue;var b=n.parentElement.getBoundingClientRect();if(b.width<1||b.height<1)continue;a.push([n,b.bottom<0||b.top>h?(b.top>h&&b.top<3*h?1:2):0])}a.sort(function(x,y){return x[1]-y[1]});var nodes=[],out=[];for(var i=0;i<a.length&&nodes.length<1500;i++){nodes.push(a[i][0]);out.push(a[i][0].nodeValue.trim())}window.__slN=nodes;return JSON.stringify(out)})()"""
 
-/** The words of [WORDS] from [from] on put back translated, each keeping the spaces round it, the original kept on it. */
-private fun putWords(texts: List<String>, from: Int = 0) = """(function(t,f){var ns=window.__slN||[];for(var k=0;k<t.length&&f+k<ns.length;k++){var i=k,n=ns[f+k],v=n.nodeValue;if(n.__slo===undefined||v!==n.__slt)n.__slo=v;var l=v.match(/^\s*/)[0],r=v.match(/\s*$/)[0];n.nodeValue=l+t[i]+r;n.__slt=n.nodeValue}})(""" +
-    kotlinx.serialization.json.JsonArray(texts.map { kotlinx.serialization.json.JsonPrimitive(it) }).toString() + ",$from)"
+/** The words of [WORDS] at [at] (their places there) put back translated, each keeping the spaces round it, the original kept on it. */
+private fun putWords(texts: List<String>, at: List<Int>) = """(function(t,ix){var ns=window.__slN||[];for(var k=0;k<t.length;k++){var n=ns[ix[k]];if(!n)continue;var v=n.nodeValue;if(n.__slo===undefined||v!==n.__slt)n.__slo=v;var l=v.match(/^\s*/)[0],r=v.match(/\s*$/)[0];n.nodeValue=l+t[k]+r;n.__slt=n.nodeValue}})(""" +
+    kotlinx.serialization.json.JsonArray(texts.map { kotlinx.serialization.json.JsonPrimitive(it) }).toString() + "," + at.joinToString(",", "[", "]") + ")"
+
+/**
+ * What pages' words were translated into, while the app runs: the page shown as it was and translated again (or another page of the
+ * same site, its menus and footer) is put back at once, only what is new asked. A model on a phone takes minutes for a page.
+ */
+internal object SiteWordsKept {
+    // Asked and answered on the page's own (main) thread. Begun again past 20,000.
+    private val kept = HashMap<String, String>()
+    private fun key(to: String, text: String) = "$to\u0000$text"
+    fun get(to: String, text: String): String? = kept[key(to, text)]
+    fun put(to: String, text: String, said: String) { if (kept.size >= 20_000) kept.clear(); kept[key(to, text)] = said }
+}
 
 /** The page as it was before it was translated. */
 internal const val UNTRANSLATE = """(function(){var w=document.createTreeWalker(document.body,NodeFilter.SHOW_TEXT);var n;while(n=w.nextNode()){if(n.__slo!==undefined){if(n.nodeValue===n.__slt)n.nodeValue=n.__slo;delete n.__slo;delete n.__slt}}})()"""
@@ -547,8 +563,9 @@ internal fun chooseBrowserTarget(store: Store, nav: Nav, then: () -> Unit = {}) 
 }
 
 /**
- * The page in front translated by the app's translator (Google Translate, or the person's own AI), in pieces from its top, each put
- * in as it comes (the first small, so that the page changes at once), told how far it is ([progress]); false where nothing could be.
+ * The page in front translated by the app's translator (Google Translate, the person's own AI, or a model on this device), what is
+ * on the screen first, in pieces, each put in as it comes (the first small, so that the page changes at once), told how far it is
+ * ([progress]); false where nothing could be.
  */
 internal suspend fun translateSite(store: Store, view: SiteView, still: () -> Boolean = { true }, progress: (Float) -> Unit = {}): Boolean {
     val said = runCatching { view.eval(WORDS) }.getOrNull() ?: return false.also { store.platform.note("browser: no words read from ${hostIn(view.at)}") }
@@ -556,19 +573,30 @@ internal suspend fun translateSite(store: Store, view: SiteView, still: () -> Bo
     if (texts.isEmpty()) return true
     store.platform.note("browser: translating ${texts.size} pieces of ${hostIn(view.at)} into ${browserTarget(store)}")
     val to = browserTarget(store)
-    var at = 0; var any = false
-    while (at < texts.size) {
-        val n = if (at == 0) 40 else 160
-        val piece = texts.subList(at, minOf(texts.size, at + n))
+    // What was translated before (Show the original, then Translate again) put back at once; only the rest asked.
+    val known = texts.indices.mapNotNull { i -> SiteWordsKept.get(to, texts[i])?.let { i to it } }
+    if (known.isNotEmpty()) runCatching { view.eval(putWords(known.map { it.second }, known.map { it.first })) }
+    val had = known.mapTo(HashSet()) { it.first }
+    val left = texts.indices.filter { it !in had }
+    var at = 0; var any = known.isNotEmpty()
+    progress(known.size.toFloat() / texts.size)
+    // The model on this device answers a few dozen at a time, slowly on a phone: each of those put in as it comes, what is on
+    // the screen first (WORDS has it first), so the page changes while the rest is asked.
+    val here = ownAi()?.onDevice == true
+    while (at < left.size) {
+        val n = if (here) (if (at == 0) 8 else 16) else if (at == 0) 40 else 160
+        val places = left.subList(at, minOf(left.size, at + n))
+        val piece = places.map { texts[it] }
         val done = runCatching { translateAll(store.platform, piece, to) }.getOrNull()
         if (done != null && done.size == piece.size) {
             any = true
+            piece.indices.forEach { if (done[it] != piece[it]) SiteWordsKept.put(to, piece[it], done[it]) }
             // Shown as it was meanwhile (Show the original): left so.
             if (!still()) return true
-            runCatching { view.eval(putWords(done, at)) }
+            runCatching { view.eval(putWords(done, places)) }
         } else if (!any) { store.platform.note("browser: the translator gave nothing back for ${hostIn(view.at)}"); return false }
         at += piece.size
-        progress(at.toFloat() / texts.size)
+        progress((known.size + at).toFloat() / texts.size)
     }
     return true
 }

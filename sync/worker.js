@@ -22,7 +22,11 @@ export { FriendWire } from './wire.js';
 
 const KINDS = new Set(['h', 'b', 'p', 'k']); // history, bookmarks, profiles, API keys (encrypted on the device)
 const MAX_ENTRIES = 500;
-const MAX_DATA = 16 * 1024;
+// An entry's data at most: a planner's order of a few thousand titles (an md5 each) fits. It was 16 KB, and the order of a
+// 672-title folder (the owner's sister's) was passed over without a word, so her other devices never had it.
+export const MAX_DATA = 256 * 1024;
+/** Entries a pull gives at most; a full page says where the next begins ([pageSeq]). */
+export const PAGE = 5000;
 const PIN_TTL = 10 * 60 * 1000;
 const CODE_RE = /^[A-Z2-9]{20}$/;
 
@@ -62,9 +66,29 @@ function seen(env, space, request) {
   ).bind(space, id, name, Date.now(), via(request), SEEN_EVERY);
 }
 
-async function existing(env, space) {
-  return env.DB.prepare('SELECT seq FROM spaces WHERE space = ?').bind(space).first();
+/**
+ * Where the next pull begins after [results]: the space's sequence when they are all there is, else just before the last
+ * one's (a push's entries share one), so the rest are asked for and none skipped. It gave the space's sequence for a full
+ * page too, and a device with more than 5,000 entries to take (one joining a big library) never got those after.
+ */
+export const pageSeq = (results, spaceSeq) => (results.length >= PAGE ? Math.max(0, results[results.length - 1].seq - 1) : spaceSeq);
+
+/** One line for each call to sync, in the worker's logs (wrangler tail, or the dashboard's): what and how much, never what is in it. */
+function log(what, request, space, more = {}) {
+  console.log(JSON.stringify({ sync: what, space: space.slice(0, 8), device: (request.headers.get('x-device-name') || '').slice(0, 60), via: via(request), ...more }));
 }
+
+/** The space, and whether the device asking was removed from it (devices.removed_at, set by DELETE /v1/devices/<id> on another). */
+async function asking(env, space, request) {
+  const row = await env.DB.prepare('SELECT s.seq, (SELECT d.removed_at FROM devices d WHERE d.space = s.space AND d.id = ?) AS removed FROM spaces s WHERE s.space = ?')
+    .bind((request.headers.get('x-device-id') || '').slice(0, 40), space).first();
+  return row ? { seq: row.seq, removed: row.removed != null } : null;
+}
+/**
+ * What a removed device is told: 404, on which every version of the app stops syncing by itself and keeps what it has;
+ * "removed" tells the newer ones why.
+ */
+const gone = () => json({ error: 'removed' }, 404);
 
 async function handle(request, env) {
   const url = new URL(request.url);
@@ -107,18 +131,24 @@ async function handle(request, env) {
     const code = codeFrom(request);
     if (!code) return json({ error: 'bad code' }, 400);
     const space = await spaceOf(code);
-    const row = await existing(env, space);
+    const row = await asking(env, space, request);
     if (!row) return json({ error: 'unknown code' }, 404);
+    const since = Number(url.searchParams.get('since') || 0) || 0;
+    if (row.removed) {
+      // Everything from the start is asked for by a device joining: a removed one let in again, by its code typed there.
+      if (since > 0) return gone();
+      await env.DB.prepare('UPDATE devices SET removed_at = NULL WHERE space = ? AND id = ?').bind(space, request.headers.get('x-device-id')).run();
+    }
     const mark = seen(env, space, request);
     if (mark) await mark.run();
-    const since = Number(url.searchParams.get('since') || 0) || 0;
     const { results } = await env.DB.prepare(
-      'SELECT kind, k, updated_at, deleted, data, seq FROM entries WHERE space = ? AND seq > ? ORDER BY seq LIMIT 5000',
+      `SELECT kind, k, updated_at, deleted, data, seq FROM entries WHERE space = ? AND seq > ? ORDER BY seq LIMIT ${PAGE}`,
     )
       .bind(space, since)
       .all();
+    log('pull', request, space, { since, got: results.length, bytes: results.reduce((n, r) => n + (r.data ? r.data.length : 0), 0) });
     return json({
-      seq: row.seq,
+      seq: pageSeq(results, row.seq),
       entries: results.map((r) => ({
         kind: r.kind,
         key: r.k,
@@ -134,7 +164,9 @@ async function handle(request, env) {
     const code = codeFrom(request);
     if (!code) return json({ error: 'bad code' }, 400);
     const space = await spaceOf(code);
-    if (!(await existing(env, space))) return json({ error: 'unknown code' }, 404);
+    const from = await asking(env, space, request);
+    if (!from) return json({ error: 'unknown code' }, 404);
+    if (from.removed) return gone();
     let body;
     try {
       body = await request.json();
@@ -146,11 +178,14 @@ async function handle(request, env) {
     const stmts = [env.DB.prepare('UPDATE spaces SET seq = seq + 1 WHERE space = ?').bind(space)];
     const mark = seen(env, space, request);
     if (mark) stmts.push(mark);
+    // Those not taken are said ("skipped", by kind|key): the device had no way to know.
+    const skipped = []; let bytes = 0;
     for (const e of entries) {
       if (!KINDS.has(e?.kind) || typeof e.key !== 'string' || e.key.length > 600) continue;
       const updatedAt = Number(e.updatedAt) || 0;
       const data = e.deleted ? null : JSON.stringify(e.data ?? null);
-      if (data && data.length > MAX_DATA) continue;
+      if (data && data.length > MAX_DATA) { skipped.push(`${e.kind}|${e.key}`); continue; }
+      bytes += data ? data.length : 0;
       stmts.push(
         env.DB.prepare(
           `INSERT INTO entries (space, kind, k, updated_at, deleted, data, seq)
@@ -163,17 +198,21 @@ async function handle(request, env) {
       );
     }
     await env.DB.batch(stmts);
-    return json({ ok: true });
+    log('push', request, space, { sent: entries.length, bytes, skipped: skipped.length, kinds: [...new Set(entries.map((e) => `${e?.kind}|${String(e?.key).split('|')[0]}`))].slice(0, 12) });
+    return json(skipped.length ? { ok: true, skipped } : { ok: true });
   }
 
-  // The devices in a space, most recent first; DELETE /v1/devices/<id> removes one from the list.
+  // The devices in a space, most recent first; DELETE /v1/devices/<id> removes one: it is told so and stops syncing
+  // when it next asks ([gone]). It was only taken off the list, and came back with its next pull.
   if (path === '/v1/devices' && request.method === 'GET') {
     const code = codeFrom(request);
     if (!code) return json({ error: 'bad code' }, 400);
     const space = await spaceOf(code);
-    if (!(await existing(env, space))) return json({ error: 'unknown code' }, 404);
+    const from = await asking(env, space, request);
+    if (!from) return json({ error: 'unknown code' }, 404);
+    if (from.removed) return gone();
     const { results } = await env.DB.prepare(
-      'SELECT id, name, last_seen FROM devices WHERE space = ? ORDER BY last_seen DESC LIMIT 50',
+      'SELECT id, name, last_seen FROM devices WHERE space = ? AND removed_at IS NULL ORDER BY last_seen DESC LIMIT 50',
     )
       .bind(space)
       .all();
@@ -183,7 +222,9 @@ async function handle(request, env) {
   if (dev && request.method === 'DELETE') {
     const code = codeFrom(request);
     if (!code) return json({ error: 'bad code' }, 400);
-    await env.DB.prepare('DELETE FROM devices WHERE space = ? AND id = ?').bind(await spaceOf(code), dev[1]).run();
+    const space = await spaceOf(code);
+    if ((await asking(env, space, request))?.removed) return gone();
+    await env.DB.prepare('UPDATE devices SET removed_at = ? WHERE space = ? AND id = ?').bind(Date.now(), space, dev[1]).run();
     return json({ ok: true });
   }
 
@@ -210,7 +251,9 @@ async function handle(request, env) {
   if (pair && request.method === 'POST') {
     const code = codeFrom(request);
     if (!code) return json({ error: 'bad code' }, 400);
-    if (!(await existing(env, await spaceOf(code)))) return json({ error: 'unknown code' }, 404);
+    const from = await asking(env, await spaceOf(code), request);
+    if (!from) return json({ error: 'unknown code' }, 404);
+    if (from.removed) return gone();
     const res = await env.DB.prepare(
       'UPDATE pairings SET code = ? WHERE pin = ? AND code IS NULL AND expires_at >= ?',
     )

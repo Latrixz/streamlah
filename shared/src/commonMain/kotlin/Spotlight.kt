@@ -134,7 +134,7 @@ fun SpotlightHome(nav: Nav, lines: List<Pair<Any, @Composable () -> Unit>>, star
         if (s != null && d != null && !store.light && store.prefs.heroTrailers) key(s.key) {
             var go by remember { mutableStateOf(false) }
             LaunchedEffect(Unit) { delay(2_500); go = true }
-            val hero = remember { Hero(true) }
+            val hero = remember { Hero(true, store.prefs.trailer.dubbed) }
             if (go) Box(melt) { HeroTrailer(s, d, hero, Modifier.fillMaxSize(), most = 1080) }
         }
         // No wide picture to be had: the poster whole, at the right, over its own colours.

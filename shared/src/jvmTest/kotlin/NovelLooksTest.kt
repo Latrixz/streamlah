@@ -7,6 +7,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.graphics.asSkiaBitmap
+import androidx.compose.ui.graphics.toPixelMap
 import androidx.compose.ui.test.*
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.*
@@ -115,6 +116,75 @@ class NovelLooksTest {
         onNodeWithContentDescription(tr("Reader settings")).assertDoesNotExist()
         if (pages) assertEquals(listOf(1), pageSaid())
     } }
+    /** Atmosphere (Lims): a scene, then a sound of one's own beside it, each with its volume; then the bar over the reader's keys pauses it. */
+    private fun air(name: String, lang: String, wide: Boolean) = shot(name, lang, wide) { s ->
+        fun rest() = repeat(6) { Thread.sleep(100); waitForIdle() }
+        fun save(n: String) { System.getenv("LOOKS")?.let { dir -> File(dir).mkdirs(); File(dir, "$n.png").writeBytes(org.jetbrains.skia.Image.makeFromBitmap(onRoot().captureToImage().asSkiaBitmap()).encodeToData()!!.bytes) } }
+        onNodeWithContentDescription(tr("Reader settings")).performClick(); rest()
+        onAllNodesWithText(tr("Atmosphere")).onFirst().let { runCatching { it.performScrollTo() }; it.performClick() }; rest()
+        onNodeWithText(tr("Cosy evening")).performClick(); rest()
+        assertTrue(s.prefs.ambience.on); assertEquals(Scene.Cosy, s.prefs.ambience.now); save("$name-panel")
+        onAllNodesWithText(tr("Brook")).onFirst().performClick(); rest()
+        assertEquals(Scene.Mine, s.prefs.ambience.now); assertEquals(setOf(NatureSound.Rain, NatureSound.Fireplace, NatureSound.Brook), s.prefs.ambience.mix.keys); save("$name-mine")
+        onNodeWithContentDescription(tr("Close")).performClick(); rest()
+        onNodeWithText(tr("My mix")).assertExists(); onNodeWithContentDescription(tr("Pause")).performClick(); rest()
+        kotlin.test.assertFalse(s.prefs.ambience.on); onNodeWithText(tr("My mix")).assertExists(); onNodeWithContentDescription(tr("Play")).performClick(); rest(); assertTrue(s.prefs.ambience.on)
+    }
+    /** The scene behind the words: drawn on every paper, as it scrolls and page by page, and the words just as they are without it. */
+    private fun moving(name: String, mix: Map<NatureSound, Int>, paper: Paper, pages: Boolean = false, strength: Int = 70) = shot("novel-moving-$name-${paper.name}${if (pages) "-pages" else ""}-$strength", "en", false, pages, light = false, setup = { it.copy(paper = paper, graphics = Graphics.Full, ambience = Ambience(scene = Scene.Mine.key, mine = mix.mapKeys { it.key.key }, moving = true, strength = strength)) }) { s ->
+        fun rest() = repeat(6) { Thread.sleep(100); waitForIdle() }
+        fun seen() = onRoot().captureToImage().toPixelMap()
+        // The bars away, as it is read.
+        onRoot().performTouchInput { click(center) }; rest(); onNodeWithTag("moving").assertExists(); val with = seen()
+        System.getenv("LOOKS")?.let { dir -> File(dir).mkdirs(); File(dir, "$name-${paper.name}${if (pages) "-pages" else ""}-$strength.png").writeBytes(org.jetbrains.skia.Image.makeFromBitmap(onRoot().captureToImage().asSkiaBitmap()).encodeToData()!!.bytes) }
+        runBlocking { s.setPrefs { it.copy(ambience = it.ambience.copy(moving = false)) } }; rest(); onNodeWithTag("moving").assertDoesNotExist(); val without = seen()
+        val ink = androidx.compose.ui.graphics.Color(paper.ink); var letters = 0; var lit = 0
+        for (y in with.height / 2 until with.height) for (x in 0 until with.width) {
+            val a = with[x, y]; val b = without[x, y]
+            fun off(p: androidx.compose.ui.graphics.Color, q: androidx.compose.ui.graphics.Color) = maxOf(kotlin.math.abs(p.red - q.red), kotlin.math.abs(p.green - q.green), kotlin.math.abs(p.blue - q.blue))
+            if (off(b, ink) < .02f) { letters++; assertTrue(off(a, b) < .02f, "a letter changed at $x, $y: $b to $a") } else if (off(a, b) > .04f) lit++
+        }
+        assertTrue(letters > 200, "few letters: $letters"); assertTrue(lit > 400, "nothing drawn: $lit")
+    }
+    private fun only(s: NatureSound, paper: Paper = Paper.Night) = moving(s.name, mapOf(s to 70), paper)
+    @Test fun movingFire() = only(NatureSound.Fireplace)
+    @Test fun movingRain() = only(NatureSound.Rain)
+    @Test fun movingRainSepia() = only(NatureSound.Rain, Paper.Sepia)
+    @Test fun movingForest() = only(NatureSound.Forest)
+    @Test fun movingForestDay() = only(NatureSound.Forest, Paper.Day)
+    @Test fun movingWind() = only(NatureSound.Wind)
+    @Test fun movingWaves() = only(NatureSound.Waves)
+    @Test fun movingWavesSepia() = only(NatureSound.Waves, Paper.Sepia)
+    @Test fun movingBrook() = only(NatureSound.Brook)
+    /** The ready scenes, at the strongest on black, where the ink is dimmest; and page by page. */
+    @Test fun movingCosy() = moving("Cosy", Scene.Cosy.mix, Paper.Black, strength = 100)
+    @Test fun movingCosySepia() = moving("Cosy", Scene.Cosy.mix, Paper.Sepia)
+    @Test fun movingStorm() = moving("Storm", Scene.Storm.mix, Paper.Night)
+    @Test fun movingForestBrook() = moving("ForestBrook", Scene.ForestBrook.mix, Paper.Night)
+    @Test fun movingSea() = moving("Sea", Scene.Sea.mix, Paper.Black, strength = 100)
+    @Test fun movingRainyForest() = moving("RainyForest", Scene.RainyForest.mix, Paper.Night, pages = true)
+    /** The reader's settings are a drawer on a phone: a little pull goes back; its top, or its lines at the first one, pulled down close it; so do a flick and its key. */
+    @Test fun drawer() = shot("novel-drawer", "en", false) {
+        fun rest() = repeat(6) { Thread.sleep(100); waitForIdle() }
+        fun open() { onNodeWithContentDescription(tr("Reader settings")).performClick(); rest(); onNodeWithText(tr("Reader settings")).assertExists() }
+        fun top() = onNodeWithText(tr("Reader settings")).fetchSemanticsNode().boundsInRoot.center
+        fun shut() = onNodeWithText(tr("Reader settings")).assertDoesNotExist()
+        open(); val at = top()
+        onRoot().performTouchInput { down(at); repeat(6) { moveBy(Offset(0f, 12.dp.toPx()), 40) } }; waitForIdle()
+        assertTrue(top().y > at.y + 40, "it doesn't follow the finger: ${at.y} to ${top().y}")
+        onRoot().performTouchInput { advanceEventTime(300); up() }; rest(); assertEquals(at.y, top().y, 1f)
+        onRoot().performTouchInput { swipe(at, at + Offset(0f, 330.dp.toPx()), 600) }; rest(); shut()
+        // By its lines: scrolled on and back they only scroll; at the first, they take it down.
+        open(); val lines = Offset(at.x, at.y + 160.dp.value * density.density)
+        onRoot().performTouchInput { swipe(lines + Offset(0f, 200f), lines, 300) }; rest(); assertEquals(at.y, top().y, 1f)
+        repeat(3) { if (onAllNodesWithText(tr("Reader settings")).fetchSemanticsNodes().isNotEmpty()) { onRoot().performTouchInput { swipe(lines, lines + Offset(0f, 330.dp.toPx()), 500) }; rest() } }; shut()
+        open(); onNodeWithContentDescription(tr("Close")).performClick(); rest(); shut()
+        open(); onRoot().performTouchInput { click(Offset(centerX, 90.dp.toPx())) }; rest(); shut()
+    }
+    @Test fun atmosphere() = air("novel-air", "en", false)
+    @Test fun atmosphereTamil() = air("novel-air-ta", "ta", false)
+    @Test fun atmosphereChinese() = air("novel-air-zh", "zh", false)
+    @Test fun atmosphereWide() = air("novel-air-wide", "en", true)
     /** Read aloud from a paragraph tapped: its sentence and word lit, its own small bar. */
     @Test fun aloud() = shot("novel-aloud", "en", true) {
         // Read aloud is the key just before the gear.

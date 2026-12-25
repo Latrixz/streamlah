@@ -64,7 +64,7 @@ jobs:
         # Maven Central can turn GitHub's machines away for a while (429): tried again, what came down kept.
         run: |
           for i in 1 2 3; do
-            ./gradlew --no-daemon -q -Pkotlin.incremental=false :androidApp:assembleRelease && exit 0
+            ./gradlew --no-daemon -q -Pkotlin.incremental=false :androidApp:assembleRelease :androidApp:assembleTv && exit 0
             echo "try $i failed"; sleep $((i * 90))
           done
           exit 1
@@ -74,6 +74,9 @@ jobs:
           mkdir out; A=androidApp/build/outputs/apk/release
           cp $A/androidApp-arm64-v8a-release.apk "out/streamlah-android-arm64-v8a-v$V.apk"
           cp $A/androidApp-armeabi-v7a-release.apk "out/streamlah-android-armeabi-v7a-v$V.apk"
+          T=androidApp/build/outputs/apk/tv
+          cp $T/androidApp-arm64-v8a-tv.apk "out/streamlah-android-tv-64bit-v$V.apk"
+          cp $T/androidApp-armeabi-v7a-tv.apk "out/streamlah-android-tv-32bit-v$V.apk"
           rm -f keystore.properties trackers.local.json "$RUNNER_TEMP/release.jks"
           cd out && sha256sum *.apk
       - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2

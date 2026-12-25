@@ -55,3 +55,9 @@ internal fun greyOf(b: Bitmap): Grey? = runCatching {
     val px = b.readPixels(ImageInfo(b.width, b.height, org.jetbrains.skia.ColorType.GRAY_8, org.jetbrains.skia.ColorAlphaType.OPAQUE), b.width, 0, 0) ?: return null
     Grey(b.width, b.height, px)
 }.getOrNull()
+
+/** [b] as a JPEG ([avifJpeg]); null where it can't be made one. */
+internal fun jpegOf(b: Bitmap): ByteArray? = runCatching {
+    val image = org.jetbrains.skia.Image.makeFromBitmap(b)
+    try { image.encodeToData(org.jetbrains.skia.EncodedImageFormat.JPEG, 92)?.bytes } finally { image.close() }
+}.getOrNull()

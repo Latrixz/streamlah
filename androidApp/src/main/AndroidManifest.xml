@@ -14,12 +14,19 @@
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
     <!-- Downloads kept in the Download folder: Android 11 and later let an app write there unasked. -->
     <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="29" />
-    <queries><intent><action android:name="android.intent.action.VIEW" /><category android:name="android.intent.category.BROWSABLE" /><data android:scheme="https" /></intent><intent><action android:name="android.intent.action.VIEW" /><data android:mimeType="video/*" /></intent><intent><action android:name="android.intent.action.TTS_SERVICE" /></intent></queries>
+    <!-- Find my downloads: those kept before the app was installed again aren't its own to Android any more. Asked for only there. -->
+    <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32" />
+    <uses-permission android:name="android.permission.READ_MEDIA_VIDEO" />
+    <!-- Downloads kept in a folder the person chooses (Settings › Downloads › Choose another folder), a card's too: asked only then. -->
+    <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE" tools:ignore="ScopedStorage" />
+    <queries><intent><action android:name="android.intent.action.VIEW" /><category android:name="android.intent.category.BROWSABLE" /><data android:scheme="https" /></intent><intent><action android:name="android.intent.action.VIEW" /><data android:mimeType="video/*" /></intent><intent><action android:name="android.intent.action.VIEW" /><data android:mimeType="audio/*" /></intent><intent><action android:name="android.intent.action.TTS_SERVICE" /></intent><intent><action android:name="android.intent.action.OPEN_DOCUMENT_TREE" /></intent></queries>
     <uses-feature android:name="android.software.leanback" android:required="false" />
     <uses-feature android:name="android.hardware.touchscreen" android:required="false" />
     <application android:name=".StreamLahApp" android:label="${appLabel}" android:icon="@mipmap/ic_launcher" android:banner="@drawable/banner"
         android:theme="@style/App" android:usesCleartextTraffic="true" android:allowBackup="false" android:requestLegacyExternalStorage="true"
         android:largeHeap="true">
+        <!-- Streamlah TV's build says it is ("tv" in build.gradle.kts): Platform.lite. -->
+        <meta-data android:name="streamlah.lite" android:value="${lite}" />
         <!-- largeHeap: a TV box of 2 GB gives an app 160 MB of Java memory unless it asks; StreamLah reached 150 there on Home and stood
              still 10 to 15 seconds at a time freeing it, till the box restarted (a Mi Box 4, Android 9). -->
         <activity android:name=".HomeActivity" android:exported="true" android:launchMode="singleTask" android:supportsPictureInPicture="true" android:resizeableActivity="true"
@@ -119,6 +126,8 @@
         <provider android:name="androidx.core.content.FileProvider" android:authorities="${applicationId}.files" android:exported="false" android:grantUriPermissions="true">
             <meta-data android:name="android.support.FILE_PROVIDER_PATHS" android:resource="@xml/handed_files" />
         </provider>
+        <!-- A model translating on the device (AndroidLlama.kt): in a process of its own, so one too big for the memory ends it, not the app. -->
+        <service android:name="com.streamlah.LlamaService" android:exported="false" android:process=":llama" />
         <service android:name="com.streamlah.SaveService" android:exported="false" android:foregroundServiceType="dataSync" />
         <!-- New episodes and chapters looked for while the app is closed, every few hours (NewJob.kt). -->
         <service android:name="com.streamlah.NewJob" android:exported="false" android:permission="android.permission.BIND_JOB_SERVICE" />

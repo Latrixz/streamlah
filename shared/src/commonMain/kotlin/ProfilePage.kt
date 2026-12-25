@@ -81,10 +81,10 @@ fun BoxScope.ProfileMenu(nav: Nav, slide: Modifier) {
             // The ring under the mouse lies outside a face: the row scrolls over a little more than it shows, so the first's and last's aren't cut.
             Row(Modifier.layout { m, c -> val out = 8.dp.roundToPx(); val p = m.measure(c.copy(maxWidth = if (c.hasBoundedWidth) c.maxWidth + out * 2 else c.maxWidth)); layout(p.width - out * 2, p.height) { p.place(-out, 0) } }
                 .horizontalScroll(rememberScrollState()).focusGroup().padding(8.dp), Arrangement.spacedBy(10.dp)) {
-                for ((i, p) in others.withIndex()) Column(Modifier.faceComes(i, others.size, closing, fancy).width(72.dp).pressable(14.dp) { if (p.locked) asking = p else go(p) }.padding(vertical = 4.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                    Avatar(p, 56.dp, p.locked)
+                for ((i, p) in others.withIndex()) { val lift = rememberCardLift(); Column(Modifier.faceComes(i, others.size, closing, fancy).width(72.dp).pressable(14.dp, picture = lift) { if (p.locked) asking = p else go(p) }.padding(vertical = 4.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                    Box(Modifier.lifted(lift, 28.dp, shade = false)) { Avatar(p, 56.dp, p.locked) }
                     Txt(p.label, type.small.copy(textAlign = TextAlign.Center), Modifier.padding(top = 6.dp).fillMaxWidth())
-                }
+                } }
             }
         }
         Row(Modifier.fillMaxWidth().pressable(14.dp) { close(); nav.push(Screen.Profiles) }.padding(horizontal = 6.dp, vertical = 12.dp), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {

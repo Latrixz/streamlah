@@ -13,13 +13,13 @@ object Asking {
     private val films = setOf(Purpose.Films)
 
     private val languages: Map<String, List<String>> = mapOf(
-        "zh" to "chinese china mandarin cantonese 中文 中国 中國 华语 華語 国语 國語 粤语 粵語 国产 國產 cina tionghoa chino chinês chinois chinesisch китай चीनी சீன จีน trung 중국 中国語 صين".split(' '),
-        "en" to "english 英语 英語 英文 inggeris inggris ingles inglés inglês anglais englisch англий अंग्रेज़ अंग्रेजी ஆங்கில อังกฤษ tiếng anh 영어 إنجليز".split(' '),
-        "ko" to "korean korea 韩国 韓國 韩语 韓語 韩文 韓文 한국 coreano coréen koreanisch корей कोरिया கொரிய เกาหลี hàn كوري 韓国".split(' '),
-        "ja" to "japanese japan 日本 日语 日語 日文 jepun jepang japonés japonês japonais japanisch япон जापान ஜப்பான் ญี่ปุ่น nhật 일본 ياباني".split(' '),
-        "hi" to "hindi india indian อินเดีย ấn\u00a0độ 인도 インド индий 印度 印地 हिंदी हिन्दी इंडिया இந்தி ฮินดี хинди هندي ヒンディー 힌디".split(' '),
-        "id" to "indonesian indonesia 印尼 インドネシア 인도네시아 indonesio indonésio indonésien indonesisch индонез इंडोनेशि இந்தோனேசி อินโดนีเซีย إندونيسي".split(' '),
-        "th" to "thai thailand 泰国 泰國 泰语 泰語 タイ 태국 ไทย tailandés tailandês thaï thailändisch тайск थाई தாய் تايلاند".split(' '),
+        "zh" to "chinese china mandarin cantonese 中文 中国 中國 华语 華語 国语 國語 粤语 粵語 国产 國產 cina tionghoa chino chinês chinois chinesisch çin çince китай चीनी சீன จีน trung 중국 中国語 صين".split(' '),
+        "en" to "english 英语 英語 英文 inggeris inggris ingles inglés inglês anglais englisch англий अंग्रेज़ अंग्रेजी ஆங்கில อังกฤษ ingilizce tiếng anh 영어 إنجليز".split(' '),
+        "ko" to "korean korea 韩国 韓國 韩语 韓語 韩文 韓文 한국 coreano coréen koreanisch korece kore корей कोरिया கொரிய เกาหลี hàn كوري 韓国".split(' '),
+        "ja" to "japanese japan 日本 日语 日語 日文 jepun jepang japonés japonês japonais japanisch japonca япон जापान ஜப்பான் ญี่ปุ่น nhật 일본 ياباني".split(' '),
+        "hi" to "hindi india indian hint hintçe อินเดีย ấn\u00a0độ 인도 インド индий 印度 印地 हिंदी हिन्दी इंडिया இந்தி ฮินดี хинди هندي ヒンディー 힌디".split(' '),
+        "id" to "indonesian indonesia 印尼 インドネシア 인도네시아 indonesio indonésio indonésien indonesisch endonezce endonezya индонез इंडोनेशि இந்தோனேசி อินโดนีเซีย إندونيسي".split(' '),
+        "th" to "thai thailand 泰国 泰國 泰语 泰語 タイ 태국 ไทย tailandés tailandês thaï thailändisch tayca tayland тайск थाई தாய் تايلاند".split(' '),
         "vi" to "vietnamese vietnam 越南 ベトナム 베트남 việt вьетнам".split(' '),
         "ms" to "malay melayu 马来 馬來 マレー 말레이".split(' '),
         "ta" to "tamil தமிழ் तमिल 泰米尔".split(' '),
@@ -32,16 +32,16 @@ object Asking {
         "bollywood" to Means("hi", films), "美剧" to Means("en", films), "美劇" to Means("en", films),
     )
     private val kinds: Map<Set<Purpose>, List<String>> = mapOf(
-        films to ("film films filme filmes movie movies cinema pelicul filem pelikula фильм кино फ़िल्म फिल्म படம் படங்கள் หนัง ภาพยนตร์ 电影 電影 影片 映画 영화 أفلام فيلم " +
+        films to ("film films filme filmes movie movies cinema sinema dizi pelicul filem pelikula фильм кино फ़िल्म फिल्म படம் படங்கள் หนัง ภาพยนตร์ 电影 電影 影片 映画 영화 أفلام فيلم " +
             "series serie séries serien serial siri serye сериал सीरीज़ सीरीज தொடர் ซีรีส์ 剧集 劇集 影集 シリーズ 시리즈 مسلسل show shows phim").split(' '),
         drama to "drama dramas drame dorama phim\u00a0truyền\u00a0hình நாடக драм дорам 电视剧 電視劇 剧 劇 ドラマ ड्रामा டிராமா ดราม่า ละคร драма دراما kịch".split(' '),
         setOf(Purpose.Anime) to "anime animé animation donghua 动漫 動漫 动画 動畫 番剧 番劇 アニメ 애니 एनिमे अनिमे அனிமே อนิเมะ аниме أنمي".split(' '),
         setOf(Purpose.Live) to ("live tv iptv channel channels sport sports football soccer 直播 体育 體育 足球 ライブ スポーツ サッカー 라이브 스포츠 축구 लाइव खेल फुटबॉल நேரலை விளையாட்டு கால்பந்து " +
-            "ทีวีสด กีฬา ฟุตบอล эфир спорт футбол مباشر رياضة كرة langsung sukan olahraga bola vivo directo direct fútbol futebol fußball trực thể bóng").split(' '),
+            "ทีวีสด กีฬา ฟุตบอล эфир спорт футбол مباشر رياضة كرة langsung sukan olahraga bola vivo directo direct fútbol futebol fußball canlı futbol spor trực thể bóng").split(' '),
         setOf(Purpose.Manga) to "manga manhwa manhua comic comics webtoon komik 漫画 漫畫 マンガ 만화 웹툰 मंगा மங்கா มังงะ การ์ตูน манга манхва مانغا truyện mangá".split(' '),
         setOf(Purpose.Novels) to "novel novels book books โนเวล 노벨 ノベル नॉवेल 小说 小說 轻小说 輕小說 小説 ラノベ 소설 라노벨 उपन्यास நாவல் นิยาย новелл ранобэ رواية روايات novela nobela tiểu".split(' '),
-        setOf(Purpose.Music) to "music song songs radio 音乐 音樂 音楽 음악 संगीत म्यूज़िक இசை เพลง ดนตรี музык موسيقى muzik musik música musique musika nhạc".split(' '),
-        setOf(Purpose.Subtitles) to "subtitle subtitles subs sub captions 字幕 자막 सबटाइटल சப்டைட்டில் คำบรรยาย ซับ субтитр ترجمة sari subtítulo legenda sous-titre untertitel phụ".split(' '),
+        setOf(Purpose.Music) to "music song songs radio 音乐 音樂 音楽 음악 संगीत म्यूज़िक இசை เพลง ดนตรี музык موسيقى muzik musik música musique musika müzik nhạc".split(' '),
+        setOf(Purpose.Subtitles) to "subtitle subtitles subs sub captions 字幕 자막 सबटाइटल சப்டைட்டில் คำบรรยาย ซับ субтитр ترجمة sari subtítulo legenda sous-titre untertitel altyazı phụ".split(' '),
         setOf(Purpose.Torrents) to "torrent torrents magnet debrid 种子 種子 磁力 トレント 토렌트 टॉरेंट டொரன்ட் ทอร์เรนต์ торрент تورنت".split(' '),
     )
 
@@ -58,10 +58,13 @@ object Asking {
         for ((w, k) in listOf("Films" to films, "Movie" to films, "Movies" to films, "Series" to films, "Anime" to setOf(Purpose.Anime), "Manga" to setOf(Purpose.Manga),
             "Novel" to setOf(Purpose.Novels), "Novels" to setOf(Purpose.Novels), "Music" to setOf(Purpose.Music), "Subtitles" to setOf(Purpose.Subtitles), "Torrents" to setOf(Purpose.Torrents),
             "Live TV" to setOf(Purpose.Live))) out += tr(w) to Means(kinds = k)
-        val all = out.map { it.first.lowercase().replace(' ', ' ').trim() to it.second }.filter { it.first.isNotEmpty() }.distinctBy { it.first }.sortedByDescending { it.first.length }
+        val all = out.map { low(it.first).replace(' ', ' ').trim() to it.second }.filter { it.first.isNotEmpty() }.distinctBy { it.first }.sortedByDescending { it.first.length }
         built = Lang.words to all
         return all
     }
+
+    /** In small letters, Turkish's İ as the i people type: by itself it becomes an i and a loose dot. */
+    private fun low(s: String) = s.lowercase().replace("\u0307", "")
 
     /** Scripts written without spaces between words: a word is found anywhere in them. */
     private fun unspaced(c: Char) = c in '฀'..'๿' || c in '぀'..'ヿ' || c in '㐀'..'鿿' || c in '豈'..'﫿' || c in '가'..'힯'
@@ -76,7 +79,7 @@ object Asking {
         internal val languageWords by lazy { vocabulary().filter { (w, m) -> m.language in languages && w.length > 2 }.map { stem(it.first) } }
     }
     fun asked(query: String): Asked {
-        val q = query.lowercase().trim()
+        val q = low(query).trim()
         if (q.isEmpty()) return Asked(emptySet(), emptyList(), emptyList())
         val taken = BooleanArray(q.length)
         val langs = LinkedHashSet<String>(); val ks = ArrayList<Set<Purpose>>(); val typed = ArrayList<String>()
@@ -103,7 +106,7 @@ object Asking {
         val rest = q.indices.filter { !taken[it] }.map { q[it] }.joinToString("").split(Regex("[\\s,.;:!?·、，。]+")).filter { it.length > 1 && it !in stop }
         return Asked(langs, kinds, rest, typed)
     }
-    private val stop = setOf("in", "with", "and", "the", "of", "for", "from", "on", "an", "en", "de", "la", "le", "et", "con", "y", "mit", "und", "dengan", "dalam", "dan", "sa", "at", "ng", "mga", "với", "và", "на", "с", "и", "в", "में", "और", "के", "मे", "مع", "في", "و")
+    private val stop = setOf("in", "with", "and", "the", "of", "for", "from", "on", "an", "en", "de", "la", "le", "et", "con", "y", "mit", "und", "ve", "ile", "için", "dengan", "dalam", "dan", "sa", "at", "ng", "mga", "với", "và", "на", "с", "и", "в", "में", "और", "के", "मे", "مع", "في", "و")
 
     /** Asian languages whose dramas are kept by sites in English as well: a Korean drama on an English site is still one. */
     private val dramaLanguages = setOf("ko", "zh", "th", "ja")

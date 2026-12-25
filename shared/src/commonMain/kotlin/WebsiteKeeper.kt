@@ -1,5 +1,7 @@
 package com.streamlah
 
+import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
+import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
@@ -32,9 +34,15 @@ class WebsiteKeeper(private val store: Store) {
     private val platform get() = store.platform
     val all: List<MediaServer> get() = store.saved.servers.filter { it.kind.web }
     /** A website being looked at, as it is added: its address, and how each step stands. */
-    class Looking(val address: String, val id: String) {
+    class Looking(val address: String, id: String) {
+        /** What it is kept as: one added already, or its own. Known for good once it is seen what is at its address ([idFor]). */
+        var id by mutableStateOf(id)
         val steps = mutableStateMapOf<SiteStep, StepSaid>().apply { SiteStep.entries.forEach { put(it, StepSaid(StepState.Waiting)) } }
         var map by mutableStateOf<SiteMap?>(null)
+        /** It says it is a site of comics, found as it is looked at: its steps are its chapters and their pages from then on. */
+        var comics by mutableStateOf(false)
+        /** A TVBox link: said so from the start, or once it is found to be one. */
+        var box by mutableStateOf(false)
         /** The name it is added under: the person's, else the site's own ([siteName]). Kept as it was for one added already. */
         val name = androidx.compose.foundation.text.input.TextFieldState(siteName(address))
         var job: Job? = null
@@ -50,7 +58,7 @@ class WebsiteKeeper(private val store: Store) {
     val signedIn = mutableStateMapOf<String, Boolean>()
 
     init {
-        store.library.website = { s -> if (s.site?.api == TrpcSite.API) TrpcShelf(platform, s) { url -> streamsOn(url) } else platform.dom?.let { dom -> WebsiteShelf(platform, s, dom) { url -> streamsOn(url) } } }
+        store.library.website = { s -> if (s.site?.api == TrpcSite.API) TrpcShelf(platform, s) { url -> streamsOn(url) } else if (s.site?.api == AtsuSite.API) AtsuShelf(platform, s) else if (s.site?.tvBox == true) TvBoxShelf(platform, s) else platform.dom?.let { dom -> WebsiteShelf(platform, s, dom) { url -> streamsOn(url) } } }
         store.library.kept = { s -> if (s.kind.web) store.scope.launch { took(s) } }
         store.scope.launch { loadSignIns() }
     }
@@ -112,16 +120,19 @@ class WebsiteKeeper(private val store: Store) {
     }
 
     /** Looks at [input]'s site, the steps shown as they go; kept only when [keep] is called. A website already added is looked at again. */
-    fun look(input: String, signIn: SiteSignIn? = null): String? {
+    fun look(input: String, signIn: SiteSignIn? = null, box: Boolean = false): String? {
         val address = websiteAddress(input) ?: return tr("That isn't a website's address")
         if (platform.dom == null) return tr("Websites can't be read on this device")
         looking?.job?.cancel()
-        val id = all.firstOrNull { hostIn(it.address) == hostIn(address) }?.id ?: ("site-" + md5(address).take(12))
-        val l = Looking(address, id).also { it.signIn = signIn }
+        val l = Looking(address, idFor(address, true.takeIf { box })).also { it.signIn = signIn }
+        fun boxed() { l.box = true; l.id = idFor(address, true); if (l.name.text.toString() == siteName(address)) l.name.setTextAndPlaceCursorAtEnd(TvBox.nameFor(address)) }
+        if (box) boxed()
         looking = l
         l.job = store.scope.launch {
             // One added already keeps the kind it was given ([SiteReader.keptKind]).
-            try { l.map = lookAtSite(platform, platform.dom!!, address, ::catchOn) { step, said -> l.steps[step] = said }.let { m -> m.copy(kind = SiteReader.keptKind(m.kind, all.firstOrNull { it.id == id }?.site?.kind)) } }
+            try { l.map = lookAtSite(platform, platform.dom!!, address, ::catchOn, { l.comics = true }) { step, said -> l.steps[step] = said }.let { m -> 
+                if (m.tvBox && !l.box) boxed()
+                if (m.tvBox) m else m.copy(kind = SiteReader.keptKind(m.kind, all.firstOrNull { it.id == l.id }?.site?.kind)) } }
             catch (e: CancellationException) { throw e } catch (x: Throwable) { l.map = SiteMap(); l.steps[SiteStep.Opens] = StepSaid(StepState.None, x::class.simpleName ?: "Error") }
             // Not inside a private space: the file isn't sealed, and would say which site was looked at.
             if (store.space == null) l.map?.let { saveDiagnostic(l, it) }
@@ -143,7 +154,7 @@ class WebsiteKeeper(private val store: Store) {
         val map = (l.map ?: SiteMap()).let { if (asSource) it else it.copy(works = false) }
         val had = all.firstOrNull { it.id == l.id }
         // Its name is what its titles are kept under: one added already keeps it.
-        val name = had?.name ?: uniqueName(l.name.text.toString().trim().take(40).ifBlank { siteName(l.address) })
+        val name = had?.name ?: uniqueName(l.name.text.toString().trim().take(40).ifBlank { nameOf(l.address, map) })
         val kept = MediaServer(l.id, ServerKind.Website, name, l.address, site = map.copy(popups = had?.site?.popups == true), label = had?.label)
         // Its sign-in kept with it: the one made as it was looked at, where its titles showed with it; else the one it had.
         store.keepServer(kept, l.signIn?.takeIf { map.signIn == null }?.text() ?: store.library.secretOf(kept))
@@ -153,16 +164,21 @@ class WebsiteKeeper(private val store: Store) {
         if (map.works) store.showHome()
     }
 
-    /** Whether one of the person's websites is at [address]'s site. */
-    fun has(address: String) = websiteAddress(address)?.let { a -> all.any { hostIn(it.address) == hostIn(a) } } == true
+    /** A website is one for its host; a TVBox link is its whole address, as one host (GitHub's) holds many. */
+    private fun at(address: String, box: Boolean?) = all.firstOrNull { w -> if (w.site?.tvBox == true) box != false && TvBox.sameLink(w.address, address) else box != true && hostIn(w.address) == hostIn(address) }
+    private fun idFor(address: String, box: Boolean? = null) = at(address, box)?.id ?: ("site-" + md5(address).take(12))
+    /** What a website is called until the person names it. */
+    fun nameOf(address: String, map: SiteMap?) = if (map?.tvBox == true) TvBox.nameFor(address) else siteName(address)
+    /** Whether one of the person's websites is at [address]'s site; for a TVBox link ([box]), that very link. */
+    fun has(address: String, box: Boolean? = null) = websiteAddress(address)?.let { a -> at(a, box) != null } == true
     /**
      * A website from a shared set, kept with what was found of it there ([SiteMap.taken]), so it isn't looked at again; one with
      * no map is kept to be opened, and can be looked at from Extensions › Websites. False where it isn't an address or is here.
      */
     suspend fun take(item: PackItem): Boolean {
         val address = websiteAddress(item.url) ?: return false
-        if (has(address)) return false
-        val name = uniqueName(item.name.trim().take(40).ifBlank { siteName(address) })
+        if (has(address, item.site?.tvBox ?: false)) return false
+        val name = uniqueName(item.name.trim().take(40).ifBlank { nameOf(address, item.site) })
         store.keepServer(MediaServer("site-" + md5(address).take(12), ServerKind.Website, name, address, site = item.site?.taken() ?: SiteMap()), null)
         return true
     }
@@ -220,7 +236,7 @@ class WebsiteKeeper(private val store: Store) {
     }
     /** Its pop-ups are let through, or blocked again (the shield's Allow this site's pop-ups). */
     suspend fun popups(s: MediaServer, on: Boolean) { store.keepServer(s.copy(site = (s.site ?: SiteMap()).copy(popups = on)), store.library.secretOf(s)) }
-    fun of(url: String) = all.firstOrNull { siteOf(it.address) == siteOf(url) }
+    fun of(url: String) = all.firstOrNull { it.site?.tvBox != true && siteOf(it.address) == siteOf(url) }
 
     /** One page looked in at a time (two where there is memory for it): each is a whole browser's work. */
     private val room = Semaphore(if (platform.lowMemory) 1 else 2)
@@ -286,8 +302,12 @@ class WebsiteKeeper(private val store: Store) {
         page?.let { downloadVideos(platform, platform.dom!!, it, url) }?.takeIf { it.isNotEmpty() }?.let { return Streams(it, emptyList()) }
         // Its players, or those its server buttons post for (m4uhdfree's): not what its page out of sight plays first, its ad.
         // An episode that is a posting button's: its page's own player is another episode's.
+        // A quality menu's players (animepahe's 360p, 720p, 1080p, in Japanese and English): in the person's sound, best first.
+        val choices = page?.takeIf { SiteReader.POSTED !in url }?.let { runCatching { SiteReader.playerChoices(platform.dom!!, it, url) }.getOrNull() }.orEmpty()
         val players = if (SiteReader.POSTED in url) page?.let { postedPlayers(url, it) }.orEmpty()
-            else page?.let { SiteReader.embedsOf(platform.dom!!, it, url) }.orEmpty().ifEmpty { page?.let { postedPlayers(url, it) }.orEmpty() }
+            else page?.let { SiteReader.byChoice(SiteReader.embedsOf(platform.dom!!, it, url, all = true), choices, soundLanguages(store.prefs)).take(8) }.orEmpty().ifEmpty { page?.let { postedPlayers(url, it) }.orEmpty() }
+        // Their sound named where the menu has more than one.
+        val sounds = players.mapNotNull { choices[it]?.audio }.distinct().size > 1
         val host = hostIn(url) ?: url
         if (players.isEmpty()) {
             // Its page out of sight would play the episode it opens on, not this one.
@@ -302,11 +322,24 @@ class WebsiteKeeper(private val store: Store) {
             dry.remove(host)
             return got
         }
-        val found = coroutineScope { players.map { p -> async { runCatching { withTimeout(40_000) { fromPlayer(p, url) } }.getOrNull() } }.awaitAll() }.filterNotNull()
+        val found = coroutineScope { players.map { p -> async { runCatching { withTimeout(40_000) { fromPlayer(p, url) } }.getOrNull()?.let { chosen(it, p, choices[p], sounds) } } }.awaitAll() }.filterNotNull()
         val links = found.flatMap { it.links }.distinctBy { it.url }.sortedBy { l -> if ((hostIn(l.url) ?: "").contains("dailymotion")) 1 else 0 }
         if (links.isEmpty()) throw ServerError(tr("No video was caught on its page"))
         dry.remove(host)
         return Streams(links, found.flatMap { it.subtitles }.distinctBy { it.url })
+    }
+
+    /**
+     * What a player of a quality menu gave ([SiteReader.playerChoices]): a stream that doesn't say its quality (Kwik's uwu.m3u8)
+     * has its button's, and one caught on the page is named by its sound where the menu has more than one.
+     */
+    private fun chosen(got: Streams, player: String, choice: SiteReader.PlayerChoice?, sounds: Boolean): Streams {
+        if (choice == null) return got
+        val host = hostIn(player) ?: player
+        return got.copy(links = got.links.map { l ->
+            val named = if (sounds && choice.audio != null && l.from == PAGE_FROM) tr("Caught on {1}, {2}", host, tr(choice.audio)) else l.name
+            l.copy(quality = if (l.quality > 0) l.quality else choice.quality, name = named)
+        })
     }
 
     /**
@@ -389,18 +422,61 @@ class WebsiteKeeper(private val store: Store) {
  * alone never shows a picture, so "Opening" stayed; its picture alone has no sound. Compared without their queries.
  */
 internal fun withoutMastersParts(read: List<Pair<Caught, String?>>): List<Caught> {
-    val parts = read.flatMap { (c, text) ->
-        if (text == null || "#EXT-X-STREAM-INF" !in text) emptyList()
-        else text.lines().flatMap { line ->
-            val l = line.trim()
-            when {
-                l.isEmpty() -> emptyList()
-                l.startsWith("#") -> Regex("URI=\"([^\"]+)\"").findAll(l).map { it.groupValues[1] }.toList()
-                else -> listOf(l)
-            }
-        }.mapNotNull { resolveAddress(c.url, it)?.substringBefore('?') }
-    }.toSet()
+    val parts = read.flatMap { (c, text) -> if (text == null || "#EXT-X-STREAM-INF" !in text) emptyList() else partsOf(c.url, text) }.toSet()
     return read.map { it.first }.filter { it.url.substringBefore('?') !in parts }
+}
+
+/** What the HLS list [text], read at [at], is made of: a master's lists (its pictures', its sounds'), a plain one's pieces; whole addresses without their queries. */
+internal fun partsOf(at: String, text: String): List<String> = text.lines().flatMap { line ->
+    val l = line.trim()
+    when {
+        l.isEmpty() -> emptyList()
+        l.startsWith("#") -> Regex("URI=\"([^\"]+)\"").findAll(l).map { it.groupValues[1] }.toList()
+        else -> listOf(l)
+    }
+}.mapNotNull { resolveAddress(at, it)?.substringBefore('?') }
+
+/**
+ * Which of the files a page asked for are whole videos, for the Browser's offer. A player asks for its master list, then its
+ * picture's list, then its sound's: the newest is often the sound alone, which never shows a picture ("Opening" stayed as the site
+ * itself played), or the first piece of one (an init.mp4). Each HLS list is read as it is asked for ([read]), and what it is made of is passed over.
+ */
+@Stable class WholeVideos {
+    /** By list: what it is made of; null where it is no list at all (a player's ads at an address ending .m3u8). */
+    private val lists = mutableStateMapOf<String, Set<String>?>()
+    private fun isList(u: String) = streamKindOf(u) == "M3U8"
+    fun unread(files: List<String>) = files.filter { isList(it) && it !in lists }
+
+    fun read(url: String, text: String, at: String = url) {
+        lists[url] = if (!text.trimStart().startsWith("#EXTM3U")) null else partsOf(at, text).filter { isVideoAddress(it) || isAudioAddress(it) }.toSet()
+    }
+    /** It couldn't be read (its server refused, or was too slow): left as it is. */
+    fun failed(url: String) { if (url !in lists) lists[url] = emptySet() }
+
+    /** The list among [files] that [u] is a part of: an HLS one that names it, a DASH one it lies beside. */
+    private fun holder(u: String, files: List<String>): String? {
+        val bare = u.substringBefore('?')
+        return files.lastOrNull { it != u && lists[it]?.contains(bare) == true }
+            ?: if (isList(u) || streamKindOf(u) == "DASH") null else files.lastOrNull { streamKindOf(it) == "DASH" && bare.startsWith(it.substringBefore('?').substringBeforeLast('/') + "/") }
+    }
+    private fun notOne(u: String) = u in lists && lists[u] == null
+
+    /** Those of [files] that are whole videos, as far as is known. */
+    fun all(files: List<String>) = files.filter { !notOne(it) && holder(it, files) == null }
+
+    /** The newest whole video of [files]. While lists are being read, one already known (else the first asked for, a player's master) rather than one that may be a part. */
+    fun newest(files: List<String>): String? {
+        val whole = all(files)
+        val waiting = files.indexOfFirst { isList(it) && it !in lists }
+        return (if (waiting < 0) whole.lastOrNull() else whole.lastOrNull { files.indexOf(it) < waiting } ?: whole.firstOrNull()) ?: files.lastOrNull()
+    }
+
+    /** What is played for [u]: the list it is a part of, or that list's own; the newest whole one where it is no video. */
+    fun of(u: String, files: List<String>): String {
+        var at = u
+        repeat(4) { at = holder(at, files) ?: return@repeat }
+        return if (notOne(at)) newest(files) ?: u else at
+    }
 }
 
 /** [report] posted in StreamLah's Discord by the Assistant: what to tell the person, sent or not. */

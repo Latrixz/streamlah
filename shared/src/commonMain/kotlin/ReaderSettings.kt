@@ -1,5 +1,9 @@
 package com.streamlah
 
+import kotlinx.coroutines.launch
+import androidx.compose.foundation.gestures.draggable
+import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -58,23 +62,70 @@ internal fun ReaderPanel(r: Screen.Read, nav: Nav, guessed: Reading, mode: Readi
  * Both readers' settings, in one frame: solid, over the pages dimmed. Where the window is wide enough for the pages
  * beside it, a card at the side; else from the bottom, as high whatever is shown (it doesn't jump). [top] is what goes
  * between its name and its lines (the novel reader's parts); Back, its key or a tap beside it closes it.
+ * It slides in and out; from the bottom it is a drawer, as the player's is: its top, or its lines once at their first, pulled down
+ * takes it down with the finger; let go a third of the way, or flicked, it closes, else it goes back up.
  */
 @Composable
 internal fun ReaderSheet(onClose: () -> Unit, list: androidx.compose.foundation.lazy.LazyListState, top: @Composable ColumnScope.() -> Unit = {}, /** Given whether it is at the side, in a wide window. */ items: LazyListScope.(Boolean) -> Unit) {
     val store = LocalStore.current; val type = LocalType.current
-    store.platform.BackHandler(true, onClose)
-    BoxWithConstraints(Modifier.fillMaxSize().background(Color.Black.copy(alpha = .45f)).pointerInput(Unit) { detectTapGestures { onClose() } }) {
+    // How far out of sight it is (0: open, 1: gone), and its height as last laid out.
+    var gone by remember { mutableFloatStateOf(1f) }
+    val tall = remember { floatArrayOf(1f) }
+    val moves = rememberCoroutineScope()
+    val going = remember { arrayOfNulls<kotlinx.coroutines.Job>(1) }
+    var shutting by remember { mutableStateOf(false) }
+    val still = store.still || store.motion == Motion.None
+    val left by rememberUpdatedState(onClose)
+    fun slide(to: Float, speed: Float = 0f) {
+        if (shutting) return
+        shutting = to == 1f
+        going[0]?.cancel()
+        going[0] = moves.launch {
+            if (still) gone = to else androidx.compose.animation.core.animate(gone, to, speed, androidx.compose.animation.core.tween(if (to == 1f) 180 else 260, easing = androidx.compose.animation.core.FastOutSlowInEasing)) { x, _ -> gone = x.coerceIn(0f, 1f) }
+            if (to == 1f) left()
+        }
+    }
+    fun shut() = slide(1f)
+    LaunchedEffect(Unit) { slide(0f) }
+    // Pulled by [px], and let go at [speed] (pixels a second).
+    fun pull(px: Float) { if (!shutting) { going[0]?.cancel(); gone = (gone + px / tall[0]).coerceIn(0f, 1f) } }
+    fun letGo(speed: Float) { if (gone > 0f) slide(if (speed > 900f || gone > 1 / 3f) 1f else 0f, speed / tall[0]) }
+    val byTop = androidx.compose.foundation.gestures.rememberDraggableState { pull(it) }
+    val byList = remember { object : androidx.compose.ui.input.nestedscroll.NestedScrollConnection {
+        // Pulled down and then up again: the drawer goes back up before the lines move.
+        override fun onPreScroll(available: Offset, source: androidx.compose.ui.input.nestedscroll.NestedScrollSource): Offset {
+            if (available.y >= 0 || gone <= 0f || source != androidx.compose.ui.input.nestedscroll.NestedScrollSource.UserInput) return Offset.Zero
+            val by = maxOf(available.y, -gone * tall[0]); pull(by); return Offset(0f, by)
+        }
+        // Down at the first line: what the lines couldn't scroll takes it down (a finger's, not a fling's).
+        override fun onPostScroll(consumed: Offset, available: Offset, source: androidx.compose.ui.input.nestedscroll.NestedScrollSource): Offset {
+            if (available.y <= 0 || source != androidx.compose.ui.input.nestedscroll.NestedScrollSource.UserInput) return Offset.Zero
+            pull(available.y); return Offset(0f, available.y)
+        }
+        override suspend fun onPreFling(available: androidx.compose.ui.unit.Velocity): androidx.compose.ui.unit.Velocity {
+            if (gone <= 0f) return androidx.compose.ui.unit.Velocity.Zero
+            letGo(available.y); return available
+        }
+    } }
+    store.platform.BackHandler(true, ::shut)
+    BoxWithConstraints(Modifier.fillMaxSize().drawBehind { drawRect(Color.Black, alpha = .45f * (1f - gone)) }.pointerInput(Unit) { detectTapGestures { shut() } }) {
         val side = maxWidth > maxHeight && maxWidth >= 720.dp
         val shape = if (side) RoundedCornerShape(24.dp) else RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp)
-        Column((if (side) Modifier.align(Alignment.CenterEnd).padding(12.dp).clearOfTop().navigationBarsPadding().width(420.dp).fillMaxHeight()
-                else Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(maxHeight * .74f))
-            .background(Ink.base, shape).border(1.dp, Ink.line, shape).pointerInput(Unit) { detectTapGestures { } }.padding(top = 16.dp).keepsFocus()) {
-            if (!side) Box(Modifier.align(Alignment.CenterHorizontally).padding(bottom = 6.dp).size(40.dp, 5.dp).background(Ink.line, RoundedCornerShape(3.dp)))
-            Row(Modifier.fillMaxWidth().padding(start = 22.dp, end = 12.dp), Arrangement.spacedBy(10.dp), Alignment.CenterVertically) {
-                Txt(tr("Reader settings"), type.row, Modifier.weight(1f))
-                PlayerKey(Icons.close, tr("Close"), 40, Ink.ivory, onClose)
+        fun Modifier.slid() = layout { m, c ->
+            val p = m.measure(c); tall[0] = p.height.toFloat().coerceAtLeast(1f)
+            layout(p.width, p.height) { if (side) p.placeRelative((gone * p.width).toInt(), 0) else p.place(0, (gone * p.height).toInt()) }
+        }
+        Column((if (side) Modifier.align(Alignment.CenterEnd).slid().padding(12.dp).clearOfTop().navigationBarsPadding().width(420.dp).fillMaxHeight()
+                else Modifier.align(Alignment.BottomCenter).slid().fillMaxWidth().height(maxHeight * .74f).nestedScroll(byList))
+            .background(Ink.base, shape).border(1.dp, Ink.line, shape).pointerInput(Unit) { detectTapGestures { } }.keepsFocus()) {
+            Column(Modifier.fillMaxWidth().then(if (side) Modifier else Modifier.draggable(byTop, androidx.compose.foundation.gestures.Orientation.Vertical, onDragStopped = { letGo(it) })).padding(top = 16.dp)) {
+                if (!side) Box(Modifier.align(Alignment.CenterHorizontally).padding(bottom = 6.dp).size(40.dp, 5.dp).background(Ink.line, RoundedCornerShape(3.dp)))
+                Row(Modifier.fillMaxWidth().padding(start = 22.dp, end = 12.dp), Arrangement.spacedBy(10.dp), Alignment.CenterVertically) {
+                    Txt(tr("Reader settings"), type.row, Modifier.weight(1f))
+                    PlayerKey(Icons.close, tr("Close"), 40, Ink.ivory, ::shut)
+                }
+                top()
             }
-            top()
             // A narrow panel, even in a wide window: its lines' notes wrap as a phone's do.
             CompositionLocalProvider(LocalWide provides false) {
                 LazyColumn(Modifier.weight(1f).fillMaxWidth().scrollBar(list), list, contentPadding = PaddingValues(16.dp, 2.dp, 16.dp, 24.dp)) { grouped { items(side) } }

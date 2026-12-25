@@ -9,10 +9,14 @@ import kotlinx.serialization.json.JsonPrimitive
 /** A site that wants to see a person before it answers; [at] when it last asked (the clock's time). */
 @Immutable data class Check(val site: String, val url: String, val at: Long = 0)
 
+// Made once, not at each call: [siteOf] is asked often, by the player as it is composed among others.
+private val HOST = Regex("^https?://(?:[^/@]*@)?([^/:?#]+)", RegexOption.IGNORE_CASE)
+private val NUMBERED = Regex("[0-9.]+")
+
 /** The part of an address its owner registers: "a.b.co.uk" is of "b.co.uk". */
 fun siteOf(url: String): String? {
-    val host = Regex("^https?://(?:[^/@]*@)?([^/:?#]+)", RegexOption.IGNORE_CASE).find(url.trim())?.groupValues?.get(1)?.lowercase()?.trim('.') ?: return null
-    if (Regex("[0-9.]+").matches(host)) return host
+    val host = HOST.find(url.trim())?.groupValues?.get(1)?.lowercase()?.trim('.') ?: return null
+    if (NUMBERED.matches(host)) return host
     val p = host.split('.')
     if (p.size <= 2) return host
     val two = p[p.size - 2] in setOf("co", "com", "net", "org", "gov", "edu", "ac") && p.last().length == 2
@@ -71,7 +75,7 @@ suspend fun Store.visitSite(t: Title, page: String? = null): Boolean {
     if (source.manga != null) return openSite(source, t)
     val url = page ?: sitePage(t) ?: return false
     val agent = source.headers?.entries?.firstOrNull { it.key.equals("User-Agent", true) }?.value
-    return platform.visit(url, agent) != null
+    return visitPage(url, agent) != null
 }
 
 /** Where a source's page failed: its site in the app's own browser ([visitSite]), then [again]. First where its extension asked for that (Mihon's say so). */

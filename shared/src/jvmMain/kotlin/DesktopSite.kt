@@ -32,7 +32,7 @@ import kotlinx.serialization.json.jsonPrimitive
 
 /**
  * A website on a computer ([SiteBrowser]): the system's browser laid over the part of StreamLah's window that holds it (a
- * Mac's), or in a window of its own (Windows'). Its shield is the helper's: ad servers never asked, pop-ups and jumps stopped.
+ * Mac's), or in a window of its own (Windows', Linux's). Its shield is the helper's: ad servers never asked, pop-ups and jumps stopped.
  */
 internal class DesktopSiteView(private val page: WebHelper.Page, start: String, popups: Boolean, private val own: Boolean) : SiteView(start, popups) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
@@ -59,7 +59,7 @@ internal class DesktopSiteView(private val page: WebHelper.Page, start: String, 
                     ?.let { t -> runCatching { (Json.parseToJsonElement(Json.parseToJsonElement(t).jsonPrimitive.content) as? JsonArray) }.getOrNull() }
                 if (a != null) {
                     val href = (a.getOrNull(0) as? JsonPrimitive)?.contentOrNull.orEmpty()
-                    if (href.startsWith("http") && href != at) { if (trail.lastOrNull() != href) { trail += href; ahead.clear() }; went(href) }
+                    if (href.startsWith("http") && href != at) { moved(href); went(href) }
                     (a.getOrNull(1) as? JsonPrimitive)?.contentOrNull?.let { named(it) }
                     loaded((a.getOrNull(2) as? JsonPrimitive)?.contentOrNull == "complete")
                 }
@@ -68,6 +68,16 @@ internal class DesktopSiteView(private val page: WebHelper.Page, start: String, 
         }
     }
     override val above get() = true
+    /** The page went to [href]: somewhere new, or back or forward by the page itself (a swipe along a trackpad, a mouse's side
+     *  buttons, the site's own link), which Back and Forward then go on from. */
+    private fun moved(href: String) {
+        when {
+            trail.lastOrNull() == href -> {}
+            trail.size >= 2 && trail[trail.size - 2] == href -> ahead += trail.removeAt(trail.size - 1)
+            ahead.lastOrNull() == href -> trail += ahead.removeAt(ahead.size - 1)
+            else -> { trail += href; ahead.clear() }
+        }
+    }
 
     @Composable
     override fun Page(modifier: Modifier, toBar: () -> Unit) {
@@ -75,13 +85,13 @@ internal class DesktopSiteView(private val page: WebHelper.Page, start: String, 
             if (own) Txt(ownWindowSaid(), LocalType.current.body, Modifier.padding(24.dp), 2)
         }
     }
-    // Docked on a Mac, a window floats over it; Windows' is a window of its own, not over StreamLah's drawing.
+    // Docked on a Mac, a window floats over it; Windows' and Linux's is a window of its own, not over StreamLah's drawing.
     override val overlays get() = true
     @Composable override fun Over(modifier: Modifier, on: Boolean, keys: Boolean, content: @Composable () -> Unit) {
         if (!page.docks) super.Over(modifier, on, keys, content) else FloatingOver(page, page.owner, modifier, on, content, keys)
     }
     override fun focusPage() {}
-    // Windows' is a window of its own: hidden itself.
+    // Windows' and Linux's is a window of its own: hidden itself.
     override fun covered(on: Boolean) { page.hideHere(on); if (own) page.hideOwn(on) }
     override fun back(): Boolean {
         if (trail.size < 2) return false
@@ -101,16 +111,18 @@ internal class DesktopSiteView(private val page: WebHelper.Page, start: String, 
     override fun resume() { page.hideHere(false); if (own) page.hideOwn(false) }
     override fun close() { scope.cancel(); page.onShut = null; page.close() }
     override fun allowPopups(on: Boolean) { super.allowPopups(on); page.popups(on) }
+    override fun shield(on: Boolean) = page.shield(on)
     override suspend fun eval(script: String) = page.eval(script)
     override suspend fun cookies(url: String) = page.cookies(url)
     override suspend fun agent() = page.agent()
+    override fun useAgent(agent: String) = page.agent(agent)
     override val inspects get() = true
     override suspend fun pictureInPicture() = page.pip(PIP)?.let(::unquote)
     override fun inspect() = page.inspect()
 
     companion object {
         const val SHIELD = "slshield:"
-        /** What the shield stopped, told to the helper: a Mac's WebKit hears it by its message handler, Windows' WebView2 by its web messages. */
+        /** What the shield stopped, told to the helper: WebKit (a Mac's, Linux's) hears it by its message handler, Windows' WebView2 by its web messages. */
         const val TELL = "if (window.webkit && webkit.messageHandlers && webkit.messageHandlers.sl) webkit.messageHandlers.sl.postMessage(['slshield:' + k + ':' + u, 'GET']); else if (window.chrome && chrome.webview) chrome.webview.postMessage('slshield:' + k + ':' + u);"
     }
 }

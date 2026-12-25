@@ -15,6 +15,10 @@ class DownloadsTest {
     @Volatile private var shared = false
     /** Places that are offered besides [dir]. */
     @Volatile private var more: List<KeepPlace> = emptyList()
+    /** The app's own folder, where it has one that an update moves (an iPhone's): "/home1", then "/home2". */
+    @Volatile private var home = ""
+    /** Places on two drives: a folder can't be renamed across, it is copied. */
+    @Volatile private var noRename = false
     /** The clock, where a test sets it; and what the saver tells as it goes, one step a gap of [clock] apart. */
     @Volatile private var clock = 0L
     @Volatile private var steps: List<Pair<Long, Long>> = emptyList()
@@ -22,14 +26,17 @@ class DownloadsTest {
     @Volatile private var subtitles = "[]"
     private val names = java.util.Collections.synchronizedList(ArrayList<String>())
     private val dir = File.createTempFile("down", "").let { it.delete(); it.mkdirs(); it }
-    private fun store(): Store {
+    /** The saves, from the first, whose server never answers. */
+    @Volatile private var mute = 0
+    private fun store(scope: CoroutineScope = this.scope): Store {
         val real = DesktopPlatform(dir, dir, scope)
         val p = object : Platform by real {
             override suspend fun read(name: String) = files[name]
             override suspend fun write(name: String, text: String) { files[name] = text }
             override val metered get() = metered2
             override fun now() = if (clock > 0) clock else real.now()
-            override fun places() = listOf(KeepPlace(dir.path, "Here", shared)) + more
+            override fun places() = listOf(KeepPlace(dir.path + home, "Here", shared)) + more
+            override fun pathNow(path: String) = if (home.isEmpty()) path else path.replace(Regex(Regex.escape(dir.path) + "/home\\d"), dir.path + home)
             override fun homePlace() = places().firstOrNull()
             override suspend fun engine(request: String) = when {
                 "loadLinks" in request -> """{"id":1,"result":{"links":$links,"subtitles":$subtitles}}"""
@@ -39,9 +46,13 @@ class DownloadsTest {
             // No translator here: one asked for turns it away.
             override suspend fun send(url: String, headers: Map<String, String>, body: String?, method: String?) = if ("translate" in url) Answer(429, ByteArray(0)) else real.send(url, headers, body, method)
             override suspend fun download(url: String, name: String) = "p"
+            override suspend fun moveFile(from: String, to: String) = if (noRename) false else real.moveFile(from, to)
+            // YouTube's own name of a video (oEmbed).
+            override suspend fun fetch(url: String) = if ("youtube.com/oembed" in url) (if ("kJQP7kiw5Fk" in url) """{"title":"Luis Fonsi - Despacito ft. Daddy Yankee (Official Video)","author_name":"LuisFonsiVEVO"}""" else """{"title":"YouTube"}""") else real.fetch(url)
             override suspend fun saveText(text: Subtitle, of: Stream, path: String): Boolean { File(path).writeText("1\n00:00:01,000 --> 00:00:02,000\n${text.url}\n"); return true }
             override suspend fun save(stream: Stream, dir: String, name: String, most: Int, parts: Int, wants: (String, String) -> Boolean, told: (Long, Long, Float) -> Unit): String {
                 begun += "${stream.name} ${dir.takeLast(4)}"; names += name; fail?.let { throw it }
+                if (mute-- > 0) awaitCancellation()
                 if (steps.isEmpty()) told(5, 10, .5f) else for ((ms, b) in steps) { clock = ms; told(b, 1_000_000_000, b / 1e9f); delay(30) }; gates.getOrPut(dir) { CompletableDeferred() }.await()
                 // A Matroska one is the small video with subtitles inside it.
                 if (stream.url.endsWith(".mkv")) return File(dir).also { it.mkdirs() }.resolve("video.mkv").also { it.writeBytes(javaClass.getResourceAsStream(if (stream.url.endsWith("lines.mkv")) "/lines.mkv" else "/subs.mkv")!!.readBytes()) }.path
@@ -54,7 +65,7 @@ class DownloadsTest {
     private suspend fun until(why: String, ms: Long = 5000, f: () -> Boolean) { withTimeoutOrNull(ms) { while (!f()) delay(10) } ?: fail(why) }
     private val t = Title("A show", "t", "P/S")
     private fun e(n: Int) = Episode("Ep", 1, n, "d$n", null, null, null)
-    private suspend fun ready(): Store { val s = store(); s.start().join(); if (s.saved.installed.isEmpty()) s.toggleInstall(PluginInfo("P", "P", "u"), Repo("r", "R")).join(); return s }
+    private suspend fun ready(scope: CoroutineScope = this.scope): Store { val s = store(scope); s.start().join(); if (s.saved.installed.isEmpty()) s.toggleInstall(PluginInfo("P", "P", "u"), Repo("r", "R")).join(); return s }
     @AfterTest fun end() { scope.cancel(); dir.deleteRecursively() }
 
     @Test fun queue() = on {
@@ -119,6 +130,85 @@ class DownloadsTest {
         s.downloads.remove(s.downloads.all.map { it.id })
         assertEquals(listOf("t1"), s.saved.music.recent.map { it.id })
     }
+    /** A website's song kept from the Browser: in Downloaded and the Browser playlist; its link gone, it says to open its page; nothing said of the playlist's other songs. */
+    @Test fun webSong() = on {
+        val s = ready(); val d = s.downloads
+        val song = WebSound.songOf("https://cdn.site.com/Lofi%20Kaki%20-%20Night%20Market.mp3", "https://site.com/p/9", null, null)
+        d.addSongs(listOf(song)); s.music.keptFromBrowser(song)
+        assertEquals(listOf(song.key), s.saved.music.lists.single { it.id == BROWSER_LIST }.songs.map { it.key })
+        assertEquals(tr("Browser"), s.saved.music.lists.single { it.id == BROWSER_LIST }.name)
+        until("begun") { begun.size == 1 }; gates.getValue(d.all[0].dir).complete(Unit)
+        until("done") { d.all[0].state == Saved2.Done }
+        assertEquals(listOf(song.key), downloadedSongs(s).map { it.key }); assertEquals("Music", d.all[0].dir.substringAfter(dir.path + "/").substringBefore('/'))
+        // Again, from an address that gives nothing any more.
+        val gone = WebSound.songOf("https://cdn.site.com/Other%20-%20Gone.mp3", "https://site.com/p/10", null, null)
+        fail = Exception("HTTP 403"); d.addSongs(listOf(gone))
+        until("failed") { d.song(gone)?.state == Saved2.Failed }
+        assertEquals(tr("Its link has expired. Open its page to download it again"), d.song(gone)!!.why)
+    }
+    /**
+     * Songs kept from the Browser on another device, as they came by sync, download here by themselves (nothing said), as do a list's kept
+     * downloaded; one deleted here isn't fetched again here, until it is asked for (Download all); turned off, only the lists kept downloaded come.
+     */
+    @Test fun fromOtherDevices() = on {
+        val s = ready(); val d = s.downloads
+        val web = WebSound.songOf("https://cdn.site.com/A%20-%20One.mp3", "https://site.com/1", null, null)
+        val tube = Song("kJQP7kiw5Fk", "Despacito", YouTubeSound.SOURCE, keepable = true)
+        val other = Song("t1", "Track", "audius", keepable = true); val liked = Song("t2", "Liked one", "audius", keepable = true)
+        s.notice = null
+        s.changeMusic { it.copy(lists = listOf(OwnPlaylist(BROWSER_LIST, "Browser", listOf(web)), OwnPlaylist(YOUTUBE_LIST, "YouTube", listOf(tube)), OwnPlaylist("pl1", "Mine", listOf(other))), liked = listOf(liked)) }
+        assertEquals(setOf(web.key, tube.key), s.music.wanted().map { it.key }.toSet())
+        until("fetched by themselves", 10_000) { d.song(web) != null && d.song(tube) != null }
+        assertNull(d.song(other)); assertNull(d.song(liked)); assertNull(s.notice, "nothing said")
+        // Deleted here: not fetched again here, though still wanted.
+        d.remove(listOfNotNull(d.song(web)?.id)); delay(200)
+        s.music.fetchWanted(); delay(5500); assertNull(d.song(web))
+        assertEquals(listOf(web.key), s.music.missing().map { it.key })
+        // Asked for again: it comes, and stays wanted here.
+        s.music.downloadAll(listOf(web)); until("asked for again") { d.song(web) != null }
+        // Liked songs kept downloaded: what is liked later comes too, with the Browser's turned off.
+        s.music.choose { it.copy(fromOthers = false) }; s.music.keepDownloaded(LIKED, true)
+        assertEquals(listOf(liked.key), s.music.wanted().map { it.key })
+        until("the kept list's song", 10_000) { d.song(liked) != null }
+        s.music.like(Song("t3", "New like", "audius", keepable = true))
+        until("liked later, fetched", 10_000) { d.all.any { it.song?.id == "t3" } }
+        assertNull(d.song(other))
+    }
+    /** Songs kept from YouTube as its page's bare "YouTube" are named as YouTube names the video, in the lists and Downloads; fetched quietly, said as such. */
+    @Test fun youTubeNamed() = on {
+        val s = ready(); val d = s.downloads
+        val bare = Song("kJQP7kiw5Fk", "YouTube", YouTubeSound.SOURCE, keepable = true); val none = Song("aaaaaaaaaaa", "YouTube", YouTubeSound.SOURCE, keepable = true)
+        s.changeMusic { it.copy(lists = listOf(OwnPlaylist(YOUTUBE_LIST, "YouTube", listOf(bare, none)))) }
+        until("named", 10_000) { s.saved.music.lists.first().songs[0].title == "Despacito ft. Daddy Yankee" }
+        assertEquals("Luis Fonsi", s.saved.music.lists.first().songs[0].artist)
+        // YouTube saying nothing more of it: left as it was.
+        assertEquals("YouTube", s.saved.music.lists.first().songs[1].title)
+        until("its download named too", 10_000) { d.song(bare)?.name == "Despacito ft. Daddy Yankee" }
+        assertTrue(d.song(bare)!!.quiet, "fetched by itself")
+        assertTrue(YouTubeSound.generic(" youtube ")); assertFalse(YouTubeSound.generic("Despacito"))
+    }
+    /**
+     * A song gone from every list (its playlist deleted, as here or as it came from another device) takes its download with it; one still in
+     * another list stays, as does one downloaded on its own (an album's), never in a list. And it isn't held back from coming again.
+     */
+    @Test fun leftEveryList() = on {
+        val s = ready(); val d = s.downloads
+        val web = WebSound.songOf("https://cdn.site.com/A%20-%20One.mp3", "https://site.com/1", null, null)
+        val both = Song("t1", "In two", "audius", keepable = true); val loose = Song("t9", "An album's", "audius", keepable = true)
+        val road = s.music.newList("Road", listOf(web, both)); s.music.newList("Gym", listOf(both))
+        d.addSongs(listOf(web, both, loose)); assertEquals(3, d.all.size)
+        // Looked at once: what is in the lists now.
+        s.music.fetchWanted(); delay(5000); assertEquals(3, d.all.size)
+        // Moved: out of its playlist and into another a moment later, it keeps its file.
+        GRACE = 3000
+        s.music.removeFrom(road, 0); delay(4500); s.music.addTo(s.saved.music.lists.first { it.name == "Gym" }.id, listOf(web))
+        delay(4000); assertNotNull(d.song(web))
+        s.music.removeFrom(s.saved.music.lists.first { it.name == "Gym" }.id, 1); s.music.deleteList(road)
+        until("the song in no list left", 15_000) { d.song(web) == null }
+        GRACE = 60_000
+        delay(300); assertNotNull(d.song(both)); assertNotNull(d.song(loose))
+        assertTrue(files["music-declined.txt"].orEmpty().isEmpty())
+    }
     /** A picture without its sound (Bilibili's: the sound in a file of its own) is kept with it, and plays with it. */
     @Test fun soundOfItsOwn() = on {
         links = """[{"name":"A","url":"http://a/v.m4s","quality":720,"type":"VIDEO","audio":[{"url":"http://a/hi.m4s"},{"url":"http://a/lo.m4s"}]}]"""
@@ -127,10 +217,11 @@ class DownloadsTest {
         until("the picture begun") { begun.size == 1 }; gates.getValue(d.all[0].dir).complete(Unit)
         until("its sound begun") { begun.size == 2 }; gates.getValue(d.all[0].dir + "/audio").complete(Unit)
         until("done") { d.all[0].state == Saved2.Done }
-        val sound = File(d.all[0].dir, "audio/A show S01E01 Ep audio.m4a")
+        // Gone up into the show's folder with the picture, in the app's own folder too.
+        val sound = File(dir, "Shows/A show/A show S01E01 Ep audio.m4a")
         assertEquals(listOf(sound.path), d.all[0].audio); assertEquals("http://a/hi.m4s", sound.readText())
         val here = d.local(mine, "d1")!!.links.single()
-        assertTrue(here.url.endsWith("video.mp4")); assertEquals(listOf("file://${sound.path}"), here.audio.map { it.url })
+        assertTrue(here.url.endsWith("/Shows/A show/A show S01E01 Ep.mp4"), here.url); assertEquals(listOf("file://${sound.path}"), here.audio.map { it.url })
         // Its sound gone, it doesn't play mute from here.
         sound.delete(); assertNull(d.local(mine, "d1"))
     }
@@ -174,24 +265,36 @@ class DownloadsTest {
         File(unplugged.parentFile.path).mkdirs()
         assertEquals(setOf("drive"), d.lost(d.all))
     }
-    // In a place others see, as people would name them; a film of the same name not over the show's.
+    // In a place others see, as people would name them, in the folder of their kind (issue 39); a film of the same name not over the show's.
     @Test fun folders() = on {
         shared = true
         val s = ready(); val mine = t.copy(source = s.sources[0].id); val d = s.downloads
         d.add(mine, listOf(e(1), e(2)), false, null, 720)
-        assertEquals(listOf("$dir/A show/S01E01 Ep", "$dir/A show/S01E02 Ep"), d.all.map { it.dir })
+        assertEquals(listOf("$dir/Shows/A show/S01E01 Ep", "$dir/Shows/A show/S01E02 Ep"), d.all.map { it.dir })
         d.add(Title("A show", "f", mine.source), listOf(Episode("A show", null, null, "f", null, null, null)), true, null, 720)
-        assertEquals("$dir/A show (2)", d.all[2].dir)
+        assertEquals("$dir/Movies/A show", d.all[2].dir)
+        d.add(Title("A show", "s", mine.source, type = "TvSeries"), listOf(e(1)), false, null, 720)
+        assertEquals("$dir/Shows/A show (2)/S01E01 Ep", d.all[3].dir)
+        d.add(Title("One Piece", "o", mine.source, type = "Anime"), listOf(e(5)), false, null, 720)
+        assertEquals("$dir/Anime/One Piece/S01E05 Ep", d.all[4].dir)
+        // A short drama: in Shorts, by its kind (a website's of short dramas says Shorts) or by its source (ReelShort, DramaBox).
+        assertEquals("Shorts", kindFolder(Title("Mr. CEO", "r", "P/S", type = SHORTS_KIND), false)); assertEquals("Shorts", kindFolder(Title("Mr. CEO", "r", "P/S", type = "TvSeries"), false, shorts = true))
+        assertEquals("Anime", kindFolder(Title("One Piece", "o", "P/S", type = "Anime"), false, shorts = true))
+        d.add(Title("A manga", "m", mine.source, type = MangaParts.KIND), listOf(Episode("Chapter 3", null, 3, "c3", null, null, null)), false, null, 0)
+        assertEquals("$dir/Manga/A manga/Chapter 3", d.all[5].dir)
+        d.remove(d.all.drop(3).map { it.id }); until("those taken away") { !File("$dir/Anime").exists() && !File("$dir/Manga").exists() && !File("$dir/Shows/A show (2)").exists() }
         // Inside a private space: a folder of its own, marked, never the one outside (whose list it can't see to tell them apart).
         d.enter("sp1", emptyList()); d.add(mine, listOf(e(1)), false, null, 720)
-        val inside = d.all.single().dir; assertTrue(Regex(Regex.escape("$dir/A show [") + "[0-9a-f]{4}" + Regex.escape("]/S01E01 Ep")).matches(inside), inside)
+        val inside = d.all.single().dir; assertTrue(Regex(Regex.escape("$dir/Shows/A show [") + "[0-9a-f]{4}" + Regex.escape("]/S01E01 Ep")).matches(inside), inside)
         // Its title's folder is left out by gallery apps.
         until("marked for galleries") { File(inside).parentFile.resolve(".nomedia").exists() }
         d.leave(); assertEquals(3, d.all.size)
         until("begun") { names.size >= 2 }; assertTrue("A show S01E01 Ep" in names, "$names")
         // The title's folder goes with its last episode, and not before.
-        d.remove(listOf(d.all[0].id)); until("one gone") { !File("$dir/A show/S01E01 Ep").exists() }; assertTrue(File("$dir/A show").isDirectory)
-        d.remove(listOf(d.all[0].id)); until("the title's folder gone") { !File("$dir/A show").exists() }
+        // Its title's folder, not its kind's (the device's are in that too).
+        assertFalse(File("$dir/Shows/.nomedia").exists())
+        d.remove(listOf(d.all[0].id)); until("one gone") { !File("$dir/Shows/A show/S01E01 Ep").exists() }; assertTrue(File("$dir/Shows/A show").isDirectory)
+        d.remove(listOf(d.all[0].id)); until("the title's folder gone") { !File("$dir/Shows/A show").exists() }; assertTrue(File("$dir/Shows").isDirectory)
     }
 
     /** Where others see them, a show's episodes end in one folder of its own, named so they come in order; each its own files when taken away. */
@@ -202,7 +305,7 @@ class DownloadsTest {
         d.add(mine, listOf(Episode("Episode 9", 1, 9, "d9", null, null, null), e(10)), false, null, 0, langs = listOf("English"), translate = false)
         for (x in d.all) { until("begun") { gates.containsKey(x.dir) }; gates.getValue(x.dir).complete(Unit); until("its sound") { gates.containsKey(x.dir + "/audio") }; gates.getValue(x.dir + "/audio").complete(Unit) }
         until("done") { d.all.all { it.state == Saved2.Done } }
-        val show = File(dir, "A show")
+        val show = File(dir, "Shows/A show")
         // "Episode 9" says nothing more than E09.
         assertEquals(listOf("A show S01E09 audio.m4a", "A show S01E09.0.English.srt", "A show S01E09.mp4", "A show S01E10 Ep audio.m4a", "A show S01E10 Ep.0.English.srt", "A show S01E10 Ep.mp4"), show.list()!!.sorted())
         assertTrue(d.all.all { it.loose && !File(it.dir).exists() })
@@ -215,6 +318,44 @@ class DownloadsTest {
         d.remove(listOf(nine.id)); until("its files gone") { show.list()!!.none { "S01E09" in it } }; assertEquals(3, show.list()!!.size)
         d.remove(listOf(d.all[0].id)); until("the folder gone") { !show.exists() }
     }
+    /**
+     * Another place chosen, and those kept before moved there too: each title's folder whole, the list pointing at the new places (what plays them
+     * finds them there), those on their way paused and going on after; renamed on the same drive, copied (and the old taken away) across.
+     */
+    @Test fun movedToAnother() = on {
+        val far = File(dir.path + "-far").also { it.mkdirs() }
+        try {
+            more = listOf(KeepPlace(far.path, "Far"))
+            val show = File(dir, "Shows/A show").also { it.mkdirs() }; show.resolve("A show S01E02 Ep.mkv").writeText("video"); show.resolve("A show S01E02 Ep.0.English.srt").writeText("s")
+            val song = File(dir, "Music/Artist/Song").also { it.mkdirs() }; song.resolve("Artist - Song.mp3").writeText("sound")
+            val ep = Download("x", t, "Ep", 1, 2, "d2", dir = "$show/S01E02 Ep", state = Saved2.Done, path = "$show/A show S01E02 Ep.mkv", texts = listOf(SavedText("English", "$show/A show S01E02 Ep.0.English.srt", "srt")), loose = true, bytes = 5)
+            val s1 = Song("s1", "Song", "audius", artist = "Artist", keepable = true)
+            val tune = Download("y", musicFolder(s1), "Song", null, null, s1.key, dir = song.path, state = Saved2.Done, path = "$song/Artist - Song.mp3", song = s1, bytes = 5)
+            val half = File(dir, "Movies/A film").also { it.mkdirs() }; half.resolve("part").writeText("half")
+            val film = Download("z", Title("A film", "f", "P/S"), null, null, null, "f1", dir = half.path, state = Saved2.Paused, film = true, bytes = 4)
+            files["downloads.json"] = kotlinx.serialization.json.Json.encodeToString(kotlinx.serialization.builtins.ListSerializer(Download.serializer()), listOf(ep, tune, film))
+            val s = ready(); val d = s.downloads
+            assertEquals(3, d.elsewhere(far.path).size); assertEquals(0, d.elsewhere(dir.path).size)
+            // On the same drive: renamed.
+            d.moveTo(KeepPlace(far.path, "Far")); until("moved", 10_000) { d.moving == null && s.notice == tr("Downloads moved") }
+            assertEquals("video", File(far, "Shows/A show/A show S01E02 Ep.mkv").readText()); assertFalse(show.exists()); assertFalse(File(dir, "Shows").exists())
+            val now = d.all.first { it.id == "x" }
+            assertEquals("$far/Shows/A show/A show S01E02 Ep.mkv", now.path); assertEquals("$far/Shows/A show/A show S01E02 Ep.0.English.srt", now.texts.single().path)
+            assertTrue(d.local(t, "d2")!!.links[0].url.endsWith("$far/Shows/A show/A show S01E02 Ep.mkv"))
+            assertEquals("$far/Music/Artist/Song/Artist - Song.mp3", d.songFile(s1))
+            assertEquals(Saved2.Paused, d.all.first { it.id == "z" }.state, "paused before, paused after"); assertEquals("half", File(far, "Movies/A film/part").readText())
+            assertEquals(0, d.elsewhere(far.path).size)
+            // Across drives: copied whole, then the old taken away.
+            noRename = true; s.notice = null
+            d.moveTo(KeepPlace(dir.path, "Here")); until("copied back", 10_000) { d.moving == null && s.notice == tr("Downloads moved") }
+            assertEquals("video", File(dir, "Shows/A show/A show S01E02 Ep.mkv").readText()); assertFalse(File(far, "Shows/A show").exists())
+            assertEquals("$dir/Music/Artist/Song/Artist - Song.mp3", d.songFile(s1)); assertEquals("$dir/Movies/A film", d.all.first { it.id == "z" }.dir)
+            // A title's folder there already: the one moved goes beside it.
+            File(far, "Shows/A show").mkdirs(); noRename = false; s.notice = null
+            d.moveTo(KeepPlace(far.path, "Far")); until("beside it", 10_000) { d.moving == null && s.notice != null }
+            assertEquals("$far/Shows/A show (2)/A show S01E02 Ep.mkv", d.all.first { it.id == "x" }.path)
+        } finally { far.deleteRecursively(); noRename = false; more = emptyList() }
+    }
     /** One downloaded in a folder of its own before: moved into its show's when the app opens. */
     @Test fun keptBeforeMovedUp() = on {
         shared = true
@@ -223,8 +364,43 @@ class DownloadsTest {
         files["downloads.json"] = kotlinx.serialization.json.Json.encodeToString(kotlinx.serialization.builtins.ListSerializer(Download.serializer()), listOf(old))
         val d = ready().downloads
         until("moved") { d.all.single().loose }
-        assertEquals(listOf("A show S01E02 Ep.0.English.srt", "A show S01E02 Ep.mkv"), File(dir, "A show").list()!!.sorted())
-        assertEquals("$dir/A show/A show S01E02 Ep.mkv", d.all.single().path)
+        assertEquals(listOf("A show S01E02 Ep.0.English.srt", "A show S01E02 Ep.mkv"), File(dir, "Shows/A show").list()!!.sorted())
+        assertEquals("$dir/Shows/A show/A show S01E02 Ep.mkv", d.all.single().path)
+    }
+
+    /**
+     * Downloaded before kinds had folders (issue 39): moved once as the app opens, into the folder of their kind under their title's
+     * name, folders named by a number too; not one still coming, nor a folder the app didn't make, nor over one there already.
+     */
+    @Test fun keptBeforeTidied() = on {
+        shared = true
+        fun json(l: List<Download>) = kotlinx.serialization.json.Json.encodeToString(kotlinx.serialization.builtins.ListSerializer(Download.serializer()), l)
+        // A show's, in one folder by its name, its episodes gone up into it.
+        val show = File(dir, "A show").also { it.mkdirs() }; show.resolve("A show S01E01 Ep.mp4").writeText("1"); show.resolve("A show S01E01 Ep.0.English.srt").writeText("s")
+        val one = Download("a", t, "Ep", 1, 1, "d1", dir = "$show/S01E01 Ep", state = Saved2.Done, path = "$show/A show S01E01 Ep.mp4", texts = listOf(SavedText("English", "$show/A show S01E01 Ep.0.English.srt", "srt")), loose = true)
+        // An anime's by a number.
+        val num = File(dir, "n1").also { it.mkdirs() }; num.resolve("video.mp4").writeText("2")
+        val anime = Download("n1", Title("One Piece", "o", "P/S", type = "Anime"), "Ep", 1, 5, "o5", dir = num.path, state = Saved2.Done, path = "$num/video.mp4")
+        // A film by its name, and one still coming, which stays.
+        val film = File(dir, "A film").also { it.mkdirs() }; film.resolve("A film.mkv").writeText("3")
+        val movie = Download("f", Title("A film", "f", "P/S"), null, null, null, "f", dir = film.path, state = Saved2.Done, path = "$film/A film.mkv", film = true)
+        val half = File(dir, "Half").also { it.mkdirs() }
+        val coming = Download("h", Title("Half", "h", "P/S"), "Ep", 1, 1, "h1", dir = "$half/S01E01 Ep", state = Saved2.Paused)
+        // Not the app's: a folder of another name.
+        val other = File(dir, "mine").also { it.mkdirs() }; other.resolve("v.mp4").writeText("4")
+        val elsewhere = Download("x", t, "Ep", 1, 9, "d9", dir = other.path, state = Saved2.Done, path = "$other/v.mp4")
+        files["downloads.json"] = json(listOf(one, anime, movie, coming, elsewhere))
+        val d = ready().downloads; d.pauseAll()
+        until("moved") { d.all.first { it.id == "f" }.dir == "$dir/Movies/A film" && d.all.first { it.id == "n1" }.loose }
+        val a = d.all.first { it.id == "a" }
+        assertEquals("$dir/Shows/A show/A show S01E01 Ep.mp4", a.path); assertEquals("$dir/Shows/A show/S01E01 Ep", a.dir); assertEquals(listOf("$dir/Shows/A show/A show S01E01 Ep.0.English.srt"), a.texts.map { it.path })
+        assertTrue(File(a.path!!).isFile); assertFalse(show.exists())
+        val n = d.all.first { it.id == "n1" }
+        assertEquals("$dir/Anime/One Piece/One Piece S01E05 Ep.mp4", n.path); assertEquals("2", File(n.path!!).readText()); assertFalse(num.exists())
+        assertEquals("$dir/Movies/A film/A film.mkv", d.all.first { it.id == "f" }.path); assertTrue(File("$dir/Movies/A film/A film.mkv").isFile)
+        assertEquals("$half/S01E01 Ep", d.all.first { it.id == "h" }.dir); assertTrue(half.exists())
+        assertEquals("$other/v.mp4", d.all.first { it.id == "x" }.path)
+        until("kept so") { "Movies/A film" in files["downloads.json"].orEmpty() }
     }
 
     /** How fast one comes, and how long it has to go, from what the saver tells: smoothed, and only while it runs. */
@@ -268,6 +444,51 @@ class DownloadsTest {
         metered2 = true; begun.clear(); d.add(mine, listOf(e(2)), false, null, 720)
         until("held") { d.of(mine, "d2")?.why == "Waiting for Wi-Fi" }; assertTrue(begun.isEmpty())
         d.useMobile(); until("let go") { begun.isNotEmpty() }; assertTrue(d.overMobile)
+    }
+
+    /** A server that never answers the first request: asked again by itself, with no Pause and Resume. */
+    @Test fun begunAgainWhereNothingComes() = on {
+        val s = ready(); val d = s.downloads; d.beginsWithin = 150; mute = 1
+        fun add(n: Int) = "https://a.example/$n.mp4".let { u -> d.add(directTitle(u, "Film $n"), listOf(Episode("Film $n", null, null, u, null, null, null)), true, null, 0) }
+        add(1)
+        until("asked again") { begun.size == 2 && d.all[0].part > 0 }; assertEquals(Saved2.Running, d.all[0].state)
+        // Begun, it is left to it, however slow.
+        delay(500); assertEquals(2, begun.size)
+        gates.getValue(d.all[0].dir).complete(Unit); until("done") { d.all[0].state == Saved2.Done }
+        // Paused while it waits, it stays paused.
+        mute = 1; begun.clear(); add(2)
+        until("asked") { begun.size == 1 }; d.pause(d.all[1].id); delay(400)
+        assertEquals(1, begun.size); assertEquals(Saved2.Paused, d.all[1].state)
+    }
+
+    /** An iPhone's app moved to another folder by its update: another video of the same name has a folder of its own, not the first one's and its file. */
+    @Test fun sameNameAfterAnUpdate() = on {
+        home = "/home1"; val s = ready(); val d = s.downloads
+        fun add(n: Int) = "https://a.example/$n.mp4".let { u -> d.add(directTitle(u, "Watch online"), listOf(Episode("Watch online", null, null, u, null, null, null)), true, null, 0) }
+        add(1); until("begun") { gates.isNotEmpty() }; gates.values.first().complete(Unit); until("done") { d.all[0].state == Saved2.Done }
+        assertTrue(File(dir, "home1").renameTo(File(dir, "home2"))); home = "/home2"
+        add(2); until("its own folder, not ${d.all.map { it.dir }}") { d.all.size == 2 && d.all[1].dir.startsWith(dir.path + "/home2") }
+        assertNotEquals(d.all[0].dir.substringAfter("/home1"), d.all[1].dir.substringAfter("/home2"))
+        val song = { id: String -> Song(id, "Song", WebSound.SOURCE, artist = "A", keepable = true) }
+        d.addSongs(listOf(song("x"))); home = "/home3"; d.addSongs(listOf(song("y")))
+        val songs = d.all.filter { it.song != null }.map { it.dir.substringAfter("/home").drop(1) }; assertEquals(2, songs.toSet().size, "$songs")
+    }
+
+    /** Failed the moment they are begun (a DASH video from the Browser), on a main thread that begins them inside launch, as Android's: their places in the queue are free again. */
+    @Test fun failedAtOnceLeavesTheQueue() = on {
+        val at = Thread.currentThread()
+        val immediate = object : CoroutineDispatcher() {
+            override fun isDispatchNeeded(context: kotlin.coroutines.CoroutineContext) = Thread.currentThread() !== at
+            override fun dispatch(context: kotlin.coroutines.CoroutineContext, block: Runnable) = pool.dispatch(context, block)
+        }
+        val own = CoroutineScope(SupervisorJob() + immediate)
+        try {
+            val d = ready(own).downloads
+            fun add(u: String) = d.add(directTitle(u, u), listOf(Episode(u, null, null, u, null, null, null)), true, null, 0)
+            for (n in 1..3) add("https://a.example/$n.mpd")
+            until("failed") { d.all.count { it.state == Saved2.Failed } == 3 }
+            add("https://a.example/film.mp4"); until("begun") { d.all.last().state == Saved2.Running && begun.isNotEmpty() }
+        } finally { own.cancel() }
     }
 
     /** One subtitle in each language chosen, from the source; one more kept later, one taken away; none chosen, none kept. */

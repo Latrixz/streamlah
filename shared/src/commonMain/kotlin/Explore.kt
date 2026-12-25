@@ -79,11 +79,13 @@ fun Prefs.exploring(k: Exploring) = copy(exploreAnime = k == Exploring.Anime, ex
         else copy(language = null, country = null, topic = topic?.takeIf { it in animeTopics }, format = format?.takeIf { k != Exploring.Novels }, season = season?.takeIf { k == Exploring.Anime },
             genre = genre?.takeUnless { it == HENTAI && !adult })
 }
-class ExploreRow(val name: String, val pager: Pager)
+class ExploreRow(val name: String, val pager: Pager, /** Whose it is, said after its name: a tracker's catalog that is not in it. */ val whose: String? = null)
 /** Who one of a title's cast is, as TMDB has it: their picture, what they are known for (TMDB's word), born and died, where they were born, and their story. */
 @Immutable class About(val picture: String?, val known: String?, /** As TMDB writes them: "1977-10-11", or a year alone. */ val born: String?, val died: String?, val place: String?, val story: String?,
     /** Their pages: TMDB's and IMDb's, where TMDB knows it. */ val tmdb: String? = null, val imdb: String? = null,
     /** A wide picture of what they are best known for, behind their name. */ val backdrop: String? = null)
+/** A title as TMDB has it in another language ([Explore.dubbedOf]): the language it was made in ("te"), its trailer and a clip in that one. */
+class Dubbed(val original: String?, val trailer: String?, val clip: String?)
 /** More than a source tells: every name it goes by, where its trailer is, and how many seasons. */
 class Found2(val names: List<String>, val trailer: String?, val seasons: String?, val line: String?)
 
@@ -201,9 +203,15 @@ fun tmdbRating(o: JsonObject): String? {
     return null
 }
 /** Its logo in TMDB's answer with images in it: in English or no language, a picture (TMDB keeps some as SVG drawings, which aren't shown). */
-fun tmdbLogo(o: JsonObject): String? = o.o("images")?.all("logos").orEmpty()
-    .filter { it.s("file_path")?.endsWith(".png") == true && it.s("iso_639_1").let { l -> l == null || l == "en" } }
-    .minByOrNull { if (it.s("iso_639_1") == "en") 0 else 1 }?.s("file_path")?.let { ART + "w500" + it }
+/** The languages a title's logos are asked for in: English, none, and the languages titles are made in most, for one with only its own. */
+const val LOGO_LANGUAGES = "en,null,zh,ko,ja,th,tl,vi,id,ms,hi,ta,te,es,pt,fr,de,it,ru,ar,tr"
+/** A title's logo on TMDB: in English, else one of no language, else in its own language (a Chinese drama's that has only its Chinese one). */
+fun tmdbLogo(o: JsonObject): String? {
+    val own = o.s("original_language")
+    return o.o("images")?.all("logos").orEmpty()
+        .filter { it.s("file_path")?.endsWith(".png") == true && it.s("iso_639_1").let { l -> l == null || l == "en" || l == own } }
+        .minByOrNull { when (it.s("iso_639_1")) { "en" -> 0; null -> 1; else -> 2 } }?.s("file_path")?.let { ART + "w500" + it }
+}
 private fun animeNames(o: JsonObject) = o.o("title").let { t -> listOf("english", "romaji", "native").mapNotNull { t?.s(it) } }
 /** One of AniList's: an anime, or a manga where its type is MANGA. */
 fun animeTitle(o: JsonObject): Title? {
@@ -222,7 +230,10 @@ class Explore(private val platform: Platform, private val scope: CoroutineScope,
     var failed by mutableStateOf<String?>(null); private set
     /** Asking for them now. */
     var busy by mutableStateOf(false); private set
-    private var said = ""; private var of: Triple<Exploring, Seek, Boolean>? = null; private var at = 0L; private var job: Job? = null
+    private var said = ""; private var of: Asked? = null; private var at = 0L; private var job: Job? = null
+    private data class Asked(val kind: Exploring, val seek: Seek, val adult: Boolean, val from: Catalog)
+    /** Trakt's, Simkl's and MyAnimeList's. */
+    val catalogs = Catalogs(platform, scope)
     private val more = HashMap<String, Found2>()
     private val key get() = ownKey().ifEmpty { TrackerIds.tmdb }
     val hasKey get() = key.isNotEmpty()
@@ -245,7 +256,8 @@ class Explore(private val platform: Platform, private val scope: CoroutineScope,
     }
     private suspend fun anilist(query: String): JsonObject = withContext(Dispatchers.Default) {
         val a = withTimeout(15_000) { platform.send("https://graphql.anilist.co", mapOf("Content-Type" to "application/json", "Accept" to "application/json"), buildJsonObject { put("query", query) }.toString()) }
-        if (!a.ok) throw EngineError(if (a.code == 429) tr("AniList asks to wait a minute") else tr("AniList isn't reachable"))
+        if (a.code == 429) throw AskedToWait(((a.wait?.trim()?.toLongOrNull() ?: 60) + 1).coerceIn(5, 120))
+        if (!a.ok) throw EngineError(tr("AniList isn't reachable"))
         loose.parseToJsonElement(a.text).jsonObject.o("data") ?: throw EngineError(tr("AniList had no answer"))
     }
 
@@ -277,25 +289,95 @@ class Explore(private val platform: Platform, private val scope: CoroutineScope,
      * A wide picture from TMDB for [t], whose source gives none (Spotlight's top, a title's page): by its IMDb id where the source
      * says it, else by its name and year, only where TMDB has the very name and a year within one of it. Null without a key.
      */
-    suspend fun backdropFor(t: Title, d: Details?): String? {
+    suspend fun backdropFor(t: Title, d: Details?, ids: Map<String, String> = d?.ids.orEmpty()): String? {
         if (!hasKey || t.read || t.type == "Live" || t.name.isBlank()) return null
-        val imdb = d?.ids?.get("imdb")?.takeIf { it.startsWith("tt") }
+        val imdb = ids["imdb"]?.takeIf { it.startsWith("tt") }
+        // A TMDB number its page gives (a website made from TMDB's) where it has no IMDb id: its own pictures.
+        val number = ids["tmdb"]?.takeIf { imdb == null && it.all(Char::isDigit) }
         // Kept by its IMDb id where that is known, else by the title: asked by its name before its details came, by its id after.
-        val kept = imdb ?: t.key
+        val kept = imdb ?: number?.let { "tmdb:$it" } ?: t.key
         if (kept in backdrops) return backdrops[kept]
         val size = if (platform.lowMemory) "w780" else "w1280"
+        val film = if (d == null) t.isFilm else t.isFilm || d.episodes.isEmpty()
         val path = if (imdb != null) tmdb("/find/$imdb", "external_source" to "imdb_id").let { o -> (o.all("movie_results") + o.all("tv_results")).firstNotNullOfOrNull { it.s("backdrop_path") } }
+        else if (number != null) tmdb("/${if (film) "movie" else "tv"}/$number").s("backdrop_path")
         else {
             val plain = t.name.replace("&", "and").lowercase().filter { it.isLetterOrDigit() }
             fun same(o: JsonObject) = listOf(o.s("title") ?: o.s("name"), o.s("original_title") ?: o.s("original_name")).any { it.orEmpty().replace("&", "and").lowercase().filter { c -> c.isLetterOrDigit() } == plain }
             fun near(o: JsonObject) = t.year == null || (o.s("release_date") ?: o.s("first_air_date"))?.take(4)?.toIntOrNull()?.let { kotlin.math.abs(it - t.year) <= 1 } ?: false
             val kinds = when { t.isFilm -> listOf("movie"); t.type == null -> listOf("tv", "movie"); else -> listOf("tv") }
-            kinds.firstNotNullOfOrNull { k -> tmdb("/search/$k", "query" to t.name, "language" to "en-US").all("results").firstOrNull { same(it) && near(it) }?.s("backdrop_path") }
+            // A name in other letters is matched in them: asked in English, TMDB names Angry Birds 3 in English, never 愤怒的小鸟3.
+            val langs = listOfNotNull("en-US", nameLanguage(t.name))
+            langs.firstNotNullOfOrNull { lang -> kinds.firstNotNullOfOrNull { k -> tmdb("/search/$k", "query" to t.name, "language" to lang).all("results").firstOrNull { same(it) && near(it) }?.s("backdrop_path") } }
         }
         return path?.let { ART + size + it }.also { backdrops[kept] = it }
     }
-    /** What a file's name is on TMDB: the best of its search, near the year where one is known. Null without a key or a match. */
-    suspend fun lookUp(name: String, year: Int?, show: Boolean): TmdbHit? {
+    /**
+     * The TMDB id of the show (or film) a source's title is, by its [names] ([showNames]), for its logo: only one of the same name,
+     * of the source's [country] where it says, and near its [year]. A later [season]'s year is when that season came, so the show
+     * began then or before. A source's year is often when it listed the title: a year or two off is let by where only one is near.
+     */
+    suspend fun showFor(names: List<String>, year: Int?, season: Int?, film: Boolean, country: String?): String? {
+        if (!hasKey || names.isEmpty()) return null
+        val kind = if (film) "movie" else "tv"
+        val code = country?.let { countryCodes[it.lowercase().trim()] }
+        fun plainOf(n: String?) = n.orEmpty().replace("&", "and").lowercase().filter { it.isLetterOrDigit() }
+        fun yearOf(o: JsonObject) = (o.s("release_date") ?: o.s("first_air_date"))?.take(4)?.toIntOrNull()
+        for (n in names) {
+            val plain = plainOf(n).ifEmpty { continue }
+            val same = tmdb("/search/$kind", "query" to n, "language" to "en-US").all("results")
+                .filter { o -> listOf(o.s("title") ?: o.s("name"), o.s("original_title") ?: o.s("original_name")).any { plainOf(it) == plain } }
+            val here = if (code == null) same else same.filter { o -> (o["origin_country"] as? JsonArray).orEmpty().any { (it as? JsonPrimitive)?.contentOrNull == code } }.ifEmpty { if (same.size == 1) same else emptyList() }
+            val pick = when {
+                here.isEmpty() -> null
+                // Of several of that name, only the source's country says which.
+                season != null && season >= 2 -> here.filter { o -> year == null || (yearOf(o) ?: 0) <= year }.takeIf { code != null || it.size == 1 }?.maxByOrNull { yearOf(it) ?: 0 }
+                year == null -> here.singleOrNull()
+                else -> here.filter { o -> yearOf(o)?.let { kotlin.math.abs(it - year) <= 1 } ?: false }.singleOrNull()
+                    ?: here.filter { o -> yearOf(o)?.let { kotlin.math.abs(it - year) <= 3 } ?: false }.singleOrNull()
+            }
+            pick?.i("id")?.let { return it.toString() }
+        }
+        return null
+    }
+    private val CHINESE = setOf("CN", "HK", "TW")
+    /** Of a title's tags, the one that is its country, where one is. */
+    fun countryIn(tags: List<String>) = tags.firstOrNull { it.lowercase().trim() in countryCodes }
+    /** The countries sources write (Kisskh's "South Korea"), as TMDB's origin_country has them. */
+    private val countryCodes = mapOf("south korea" to "KR", "korea" to "KR", "korean" to "KR", "china" to "CN", "chinese" to "CN", "mainland china" to "CN", "taiwan" to "TW", "hong kong" to "HK",
+        "japan" to "JP", "japanese" to "JP", "thailand" to "TH", "thai" to "TH", "philippines" to "PH", "vietnam" to "VN", "indonesia" to "ID", "malaysia" to "MY", "singapore" to "SG", "india" to "IN",
+        "united states" to "US", "usa" to "US", "united kingdom" to "GB", "uk" to "GB", "turkey" to "TR", "spain" to "ES", "france" to "FR", "germany" to "DE", "mexico" to "MX", "brazil" to "BR")
+
+    /** Whether [o] of TMDB's is from [country] as a source writes it: yes where either says nothing. China, Hong Kong and Taiwan are one here, as sources mix them. */
+    private fun from(o: JsonObject, country: String?): Boolean {
+        val code = country?.let { countryCodes[it.lowercase().trim()] } ?: return true
+        val theirs = (o["origin_country"] as? JsonArray).orEmpty().mapNotNull { (it as? JsonPrimitive)?.contentOrNull }
+        return theirs.isEmpty() || code in theirs || code in CHINESE && theirs.any { it in CHINESE }
+    }
+    /** Whether the show of an IMDb id is from another country than its source says ([from]): a namesake. False where TMDB doesn't know it. */
+    suspend fun foreignShow(imdb: String, country: String): Boolean =
+        hasKey && tmdb("/find/$imdb", "external_source" to "imdb_id").all("tv_results").firstOrNull()?.let { !from(it, country) } ?: false
+    /**
+     * The show a source's title is by its [names], one after another: by TMDB's own name for it, else by another name TMDB lists it
+     * under ("Shixiong A Shixiong" is My Senior Brother is Too Steady), a year off at most and never one of another [country]:
+     * "Shixiong A Shixiong - Big Brother" of China was the British Big Brother, begun again the same year (Discord, jeckson).
+     */
+    suspend fun showNamed(names: List<String>, year: Int, country: String?): String? {
+        if (!hasKey) return null
+        fun plainOf(n: String?) = n.orEmpty().replace("&", "and").lowercase().filter { it.isLetterOrDigit() }
+        for (n in names) {
+            val plain = plainOf(n).ifEmpty { continue }
+            lookUp(n, year, true, country)?.let { return it.tmdb }
+            val near = tmdb("/search/tv", "query" to n, "language" to "en-US").all("results")
+                .filter { o -> from(o, country) && o.s("first_air_date")?.take(4)?.toIntOrNull()?.let { kotlin.math.abs(it - year) <= 1 } == true }.take(3)
+            val called = near.mapNotNull { it.i("id") }.filter { id -> tmdb("/tv/$id/alternative_titles").all("results").any { plainOf(it.s("title")) == plain } }
+            called.singleOrNull()?.let { return it.toString() }
+        }
+        return null
+    }
+
+    /** What a file's name is on TMDB: the best of its search, near the year where one is known, not one of another [country] than its source says. Null without a key or a match. */
+    suspend fun lookUp(name: String, year: Int?, show: Boolean, country: String? = null): TmdbHit? {
         if (!hasKey || name.isBlank()) return null
         val kind = if (show) "tv" else "movie"
         suspend fun search(y: Int?) = tmdb("/search/$kind", "query" to name, (if (show) "first_air_date_year" else "year") to y, "language" to "en-US").all("results")
@@ -303,7 +385,7 @@ class Explore(private val platform: Platform, private val scope: CoroutineScope,
         val plain = name.replace("&", "and").lowercase().filter { it.isLetterOrDigit() }
         // Only the same name, and a year near it where both have one: a wrong picture is worse than none.
         fun yearOf(o: JsonObject) = (o.s("release_date") ?: o.s("first_air_date"))?.take(4)?.toIntOrNull()
-        val o = hits.firstOrNull { o -> listOf(o.s("title") ?: o.s("name"), o.s("original_title") ?: o.s("original_name")).any { it.orEmpty().replace("&", "and").lowercase().filter { c -> c.isLetterOrDigit() } == plain } && (year == null || yearOf(o) == null || kotlin.math.abs(yearOf(o)!! - year) <= 1) } ?: return null
+        val o = hits.firstOrNull { o -> from(o, country) && listOf(o.s("title") ?: o.s("name"), o.s("original_title") ?: o.s("original_name")).any { it.orEmpty().replace("&", "and").lowercase().filter { c -> c.isLetterOrDigit() } == plain } && (year == null || yearOf(o) == null || kotlin.math.abs(yearOf(o)!! - year) <= 1) } ?: return null
         val id = o.i("id") ?: return null
         val imdb = runCatching { tmdb("/$kind/$id/external_ids").s("imdb_id") }.getOrNull()
         val names = (o["genre_ids"] as? JsonArray).orEmpty().mapNotNull { (it as? JsonPrimitive)?.intOrNull }.mapNotNull { g -> genres.entries.firstOrNull { (if (show) it.value.second else it.value.first) == g }?.key }
@@ -332,6 +414,22 @@ class Explore(private val platform: Platform, private val scope: CoroutineScope,
         }
         val o = surelyNamed(name, year, found, { listOf(it.s("title") ?: it.s("name"), it.s("original_title") ?: it.s("original_name")) }) { (it.s("release_date") ?: it.s("first_air_date"))?.take(4)?.toIntOrNull() }
         return o?.s("poster_path")?.let { size + it }.orEmpty()
+    }
+
+    /** The title a folder of downloads is surely of, with its pictures: AniList's of anime, else TMDB's; null where none is, or they can't be asked. */
+    suspend fun surely(f: FoundTitle): Title? {
+        // Numbered with no season, as anime is ("E89"): AniList's first where the folder doesn't say.
+        val anime = f.kind == "Anime" || f.kind == null && !f.film && f.videos.all { it.season == null }
+        val bare = f.name.replace(Regex(" \\(?(19|20)\\d\\d\\)?$"), "")
+        suspend fun ani() = try {
+            anilist("{Page(perPage:10){media(search:${JsonPrimitive(bare)},type:ANIME){$fields synonyms}}}").o("Page")?.all("media").orEmpty().filter { (it.s("format") == "MOVIE") == f.film }
+                .let { l -> surelyNamed(bare, f.year, l, { animeNames(it) + (it["synonyms"] as? JsonArray).orEmpty().map { s -> (s as? JsonPrimitive)?.contentOrNull } }) { it.i("seasonYear") ?: it.o("startDate")?.i("year") } }?.let(::animeTitle)
+        } catch (e: CancellationException) { throw e } catch (_: Throwable) { null }
+        suspend fun films() = if (!hasKey) null else try {
+            val k = if (f.film) "movie" else "tv"
+            tmdb("/search/$k", "query" to bare, "language" to "en-US").all("results").let { l -> surelyNamed(bare, f.year, l, { listOf(it.s("title") ?: it.s("name"), it.s("original_title") ?: it.s("original_name")) }) { (it.s("release_date") ?: it.s("first_air_date"))?.take(4)?.toIntOrNull() } }?.let { tmdbTitle(it, k) }
+        } catch (e: CancellationException) { throw e } catch (_: Throwable) { null }
+        return if (anime) ani() ?: films() else films() ?: if (f.kind == null) ani() else null
     }
 
     /**
@@ -387,21 +485,42 @@ class Explore(private val platform: Platform, private val scope: CoroutineScope,
         return Page(titles, items.size >= TRAKT_PAGE)
     }
 
-    /** Fills the page for [kind] and [seek], unless it holds just that and not for long. */
-    fun load(kind: Exploring, seek: Seek, again: Boolean = false) {
-        val again = again || said != Lang.code; said = Lang.code
-        val asked = Triple(kind, seek, adult())
+    /** AniList answers only so many a minute (30, in December 2026): asked too often, it says in how many [seconds] it will again. */
+    private class AskedToWait(val seconds: Long) : Exception(tr("AniList asks to wait a minute"))
+    /** What each catalog last showed, the last few of them: going back to one (the switch at the top, another category) asks nothing while it isn't old. */
+    private class Held(val rows: List<ExploreRow>, val lead: List<Title>, val at: Long)
+    private val held = LinkedHashMap<Asked, Held>()
+    /** What it shows asked for again. */
+    fun again() { of?.let { load(it.kind, it.seek, true, it.from) } }
+    /** Fills the page for [kind] and [seek] from [from], unless it holds just that and not for long. */
+    fun load(kind: Exploring, seek: Seek, again: Boolean = false, from: Catalog = Catalog.own(kind)) {
+        val again = again || said != Lang.code; if (said != Lang.code) held.clear(); said = Lang.code
+        val asked = Asked(kind, seek, adult(), from)
         if (!again && of == asked && rows.isNotEmpty() && platform.now() - at < 30 * 60_000) return
         if (!again && of == asked && job?.isActive == true) return
         job?.cancel()
         if (of != asked) { rows = emptyList(); lead = emptyList() }
-        of = asked; failed = null
+        val same = of == asked; of = asked; failed = null
+        val had = held[asked]
+        if (!again && !same && had != null) { rows = had.rows; lead = had.lead; at = had.at; if (platform.now() - at < 30 * 60_000) { busy = false; return } }
         job = scope.launch {
             busy = true
             try {
-                try { when (kind) { Exploring.Films -> films(seek); Exploring.Shorts -> shorts(seek); Exploring.Anime -> anime(seek); Exploring.Manga -> manga(seek); Exploring.Novels -> manga(seek, novels = true) }; at = platform.now() } catch (e: TimeoutCancellationException) { failed = tr("It took too long to answer") } catch (e: CancellationException) { throw e } catch (t: Throwable) { if (rows.isEmpty()) failed = if (t.message?.contains("resolve host") == true) tr("There is no connection") else if (kind == Exploring.Films && t.message == "HTTP 401") tr("TMDB didn't accept your key. See Settings, Services and keys") else t.message ?: tr("Couldn't be reached") }
+                for (turn in 1..3) { try { if (from.apart) apart(from, kind, seek) else when (kind) { Exploring.Films -> films(seek); Exploring.Shorts -> shorts(seek); Exploring.Anime -> anime(seek); Exploring.Manga -> manga(seek); Exploring.Novels -> manga(seek, novels = true) }; at = platform.now()
+                    if (rows.isNotEmpty() && failed == null) { held.remove(asked); held[asked] = Held(rows, lead, at); while (held.size > 8) held.remove(held.keys.first()) }
+                    break } catch (e: TimeoutCancellationException) { failed = tr("It took too long to answer") } catch (e: CancellationException) { throw e }
+                // Told to wait, it asks again by itself then; Try again meanwhile asks at once.
+                catch (e: AskedToWait) { if (rows.isEmpty()) failed = e.message; busy = false; if (turn == 3) break; delay(e.seconds * 1000); failed = null; busy = true; continue }
+                catch (t: Throwable) { if (rows.isEmpty()) failed = if (t.message?.contains("resolve host") == true) tr("There is no connection") else if (kind == Exploring.Films && t.message == "HTTP 401") tr("TMDB didn't accept your key. See Settings, Services and keys") else t.message ?: tr("Couldn't be reached") }
+                break }
             } finally { if (job === coroutineContext[Job]) busy = false }
         }
+    }
+    /** A tracker's own catalog; its first rows' titles in the banner, of those Explore can open. */
+    private suspend fun apart(from: Catalog, kind: Exploring, s: Seek) {
+        var any = false
+        catalogs.rows(from, kind, s) { l -> any = true; rows = l; lead = l.take(2).flatMap { r -> r.pager.items.filter { it.explored }.take(3) }.distinctBy { it.key } }
+        if (!any) { rows = emptyList(); failed = tr("Nothing matches these choices") }
     }
     private class Def(val name: String, val kind: String, val path: String, vararg val q: Pair<String, Any?>)
     private suspend fun films(s: Seek) = coroutineScope {
@@ -567,6 +686,10 @@ class Explore(private val platform: Platform, private val scope: CoroutineScope,
      * Titles to add to a collection that fills itself with [fill] ([fills]; anime for a tracker of anime): anime trending on AniList, a country's
      * popular shows, films trending this week; else films and shows trending this week. Nothing where TMDB's are asked without a key.
      */
+    /** AniList's manga or novels ([what]) most read this week, for a collection of them to be added to. */
+    suspend fun popularReads(what: Exploring): List<Title> =
+        anilist("{Page(page:1,perPage:24){media(type:MANGA,sort:TRENDING_DESC${aniLimit(Seek(), what, adult())}){$fields}}}").o("Page")?.all("media").orEmpty()
+            .mapNotNull { a -> animeTitle(a)?.also { t -> more[t.key] = Found2(animeNames(a), null, null, null) } }
     suspend fun popular(fill: String?): List<Title> = when {
         fill == FILL_ANIME -> anilist("{Page(page:1,perPage:24){media(type:ANIME,sort:TRENDING_DESC,isAdult:false){$fields}}}").o("Page")?.all("media").orEmpty()
             .mapNotNull { a -> animeTitle(a)?.also { t -> more[t.key] = Found2(animeNames(a), null, null, null) } }
@@ -618,6 +741,19 @@ class Explore(private val platform: Platform, private val scope: CoroutineScope,
             .sortedBy { if (it.s("type") == "Trailer") 0 else if (it.s("type") == "Teaser") 1 else 2 }.firstOrNull()?.s("key") ?: return null
         return "https://www.youtube.com/watch?v=$key"
     }
+    /**
+     * TMDB's film or show [ref] ("movie/27205") as heard in [code]'s language ("hi"), for a trailer dubbed into it (issue 37): the language it
+     * was made in, and its YouTube trailer (a trailer before a teaser) and clip in [code], where TMDB has them. Null where there is no key.
+     */
+    suspend fun dubbedOf(ref: String, code: String): Dubbed? {
+        val kind = ref.substringBefore('/'); val id = ref.substringAfter('/')
+        if (!hasKey || id.toIntOrNull() == null || kind != "movie" && kind != "tv") return null
+        val o = tmdb("/$kind/$id", "append_to_response" to "videos", "include_video_language" to "$code,null")
+        val all = o.o("videos")?.all("results").orEmpty().filter { it.s("site") == "YouTube" && it.s("iso_639_1") == code && it.s("key") != null }
+        fun url(v: JsonObject?) = v?.s("key")?.let { "https://www.youtube.com/watch?v=$it" }
+        return Dubbed(o.s("original_language"), url(all.filter { it.s("type") == "Trailer" || it.s("type") == "Teaser" }.minByOrNull { if (it.s("type") == "Trailer") 0 else 1 }),
+            url(all.firstOrNull { it.s("type") == "Clip" }))
+    }
     /** The YouTube trailer AniList has for an anime, by its AniList or MyAnimeList id. */
     suspend fun animeTrailer(anilist: String?, mal: String?): String? {
         val by = anilist?.toIntOrNull()?.let { "id:$it" } ?: mal?.toIntOrNull()?.let { "idMal:$it" } ?: return null
@@ -627,7 +763,7 @@ class Explore(private val platform: Platform, private val scope: CoroutineScope,
     suspend fun details(t: Title): Details = if (t.source == TMDB) ofTmdb(t) else ofAnime(t)
     private suspend fun ofTmdb(t: Title): Details {
         val kind = t.url.substringBefore('/')
-        val o = tmdb("/" + t.url, "language" to "en-US", "append_to_response" to "credits,videos,external_ids,alternative_titles,translations,recommendations,images," + if (kind == "movie") "release_dates,keywords" else "content_ratings", "include_image_language" to "en,null")
+        val o = tmdb("/" + t.url, "language" to "en-US", "append_to_response" to "credits,videos,external_ids,alternative_titles,translations,recommendations,images," + if (kind == "movie") "release_dates,keywords" else "content_ratings", "include_image_language" to LOGO_LANGUAGES)
         if (kind == "movie") noteSeries(t.url, o.o("external_ids")?.s("imdb_id"), o)
         val people = o.o("credits")?.all("cast").orEmpty().take(24).mapNotNull { p -> p.s("name")?.let { Person(it, p.s("profile_path")?.let { x -> ART + "w185" + x }, p.s("character"), p.i("id")?.toString()) } }.distinctBy { it.name }
         val own = o.s("title") ?: o.s("name") ?: t.name
@@ -768,7 +904,7 @@ class Explore(private val platform: Platform, private val scope: CoroutineScope,
             val films = f.all("movie_results").firstOrNull()?.i("id")?.let { "movie/$it" }; val shows = f.all("tv_results").firstOrNull()?.i("id")?.let { "tv/$it" }
             if (film) films ?: shows else shows ?: films
         }
-        val out = if (at == null) null to null else tmdb("/$at", "append_to_response" to "images," + if (at.startsWith("movie")) "release_dates,keywords" else "content_ratings", "include_image_language" to "en,null").let { o ->
+        val out = if (at == null) null to null else tmdb("/$at", "append_to_response" to "images," + if (at.startsWith("movie")) "release_dates,keywords" else "content_ratings", "include_image_language" to LOGO_LANGUAGES).let { o ->
             if (at.startsWith("movie")) noteSeries(at, imdb, o)
             o.d("vote_average")?.takeIf { it > 0 }?.let { scored[key] = it to (o.i("vote_count") ?: 0) }
             tmdbRating(o) to tmdbLogo(o)
@@ -869,6 +1005,9 @@ class Explore(private val platform: Platform, private val scope: CoroutineScope,
     suspend fun showOfImdb(imdb: String): String? = if (!hasKey) null else tmdb("/find/$imdb", "external_source" to "imdb_id").all("tv_results").firstOrNull()?.i("id")?.toString()
 
     private val looked = HashMap<String, Map<Pair<Int, Int>, EpisodeLook>>()
+    private val seasonArt = HashMap<String, Map<Int, String>>()
+    /** [show]'s seasons' posters by number, as found with its episodes ([episodesOf]); none where they weren't asked for. */
+    fun seasonPosters(show: String): Map<Int, String> = seasonArt[show].orEmpty()
     /**
      * A show's episodes on TMDB in [seasons], by season and number: their pictures, and their own names where they have one
      * ("Episode 3" isn't). Twenty seasons are asked for at a time, as TMDB allows.
@@ -880,6 +1019,8 @@ class Explore(private val platform: Platform, private val scope: CoroutineScope,
         val out = HashMap<Pair<Int, Int>, EpisodeLook>()
         for (part in seasons.distinct().sorted().chunked(20)) {
             val o = tmdb("/tv/$show", "language" to "en-US", "append_to_response" to part.joinToString(",") { "season/$it" })
+            // Each season's poster, in the same answer: the title page's seasons as posters (Roni, after Nuvio).
+            seasonArt[show] = o.all("seasons").mapNotNull { s -> s.i("season_number")?.let { n -> s.s("poster_path")?.let { n to ART + "w342" + it } } }.toMap()
             for (n in part) for (e in o.o("season/$n")?.all("episodes").orEmpty()) {
                 val number = e.i("episode_number") ?: continue
                 val name = e.s("name")?.takeUnless { Regex("(?i)^(episode|ep\\.?)\\s*\\d+$").matches(it) }
@@ -1003,8 +1144,10 @@ class Seeker(private val store: Store, val title: Title) {
             room.withPermit {
                 val ways = (if (s.lang?.startsWith("zh") == true || s.lang?.startsWith("ja") == true || s.lang?.startsWith("ko") == true) foreignOnes.take(2) + plain.take(1) else plain.take(2) + foreignOnes.take(1))
                 val hit = try { withTimeout(20_000) { var h: Title? = null; for (n in ways) { h = store.search(s, n)?.items?.firstOrNull { same(names, year, film, it) }; if (h != null) break }; h } } catch (e: TimeoutCancellationException) { null } catch (e: CancellationException) { throw e } catch (_: Throwable) { null }
+                // Not once stopped (the page's look ran it again): an extension that answers all the same was found twice, by both.
+                currentCoroutineContext().ensureActive()
                 asked += s.id; left--
-                if (hit != null) found = (found + (s to hit)).sortedBy { at[it.first.id] ?: 999 }
+                if (hit != null) found = (found.filter { it.first.id != s.id } + (s to hit)).sortedBy { at[it.first.id] ?: 999 }
             }
         }
     }
@@ -1061,4 +1204,20 @@ internal fun aniFacts(o: JsonObject, manga: Boolean, shown: String?): List<Pair<
     names?.s("native")?.takeIf { it != shown }?.let { add(tr("Native title"), it) }
     add(tr("Also known as"), (o["synonyms"] as? JsonArray).orEmpty().mapNotNull { (it as? JsonPrimitive)?.contentOrNull }.filter { it != shown }.take(4).joinToString("\n"))
     return out
+}
+
+/** The language TMDB is asked in for a name in other letters than Latin ones ([Explore.backdropFor]): null for a Latin name. */
+internal fun nameLanguage(name: String): String? {
+    fun has(r: IntRange) = name.any { it.code in r }
+    return when {
+        has(0x3040..0x30FF) -> "ja-JP"
+        has(0x4E00..0x9FFF) || has(0x3400..0x4DBF) -> "zh-CN"
+        has(0xAC00..0xD7AF) || has(0x1100..0x11FF) -> "ko-KR"
+        has(0x0E00..0x0E7F) -> "th-TH"
+        has(0x0600..0x06FF) -> "ar-SA"
+        has(0x0400..0x04FF) -> "ru-RU"
+        has(0x0900..0x097F) -> "hi-IN"
+        has(0x0B80..0x0BFF) -> "ta-IN"
+        else -> null
+    }
 }

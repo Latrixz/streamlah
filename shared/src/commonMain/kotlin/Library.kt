@@ -50,6 +50,8 @@ interface ServerShelf {
     suspend fun searchPage(query: String, page: Int): Page = if (page <= 1) search(query).let { Page(it, false) } else Page(emptyList(), false)
     suspend fun details(t: Title): Details
     suspend fun streams(data: String): Streams
+    /** A chapter's pages, where it has comics to read (a website's of them: [data], its chapter's page). */
+    suspend fun chapterPages(data: String): List<MangaPage> = throw ServerError(tr("Its source is not installed"))
     /** Told how far it was watched (to the end, or where it was left), where the server keeps that for its other apps. */
     suspend fun played(data: String, positionMs: Long, durationMs: Long) {}
     /** Its categories, each with its filters, where it has any (a website's lists, with the site's own filters). */

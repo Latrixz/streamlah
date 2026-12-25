@@ -99,6 +99,19 @@ fun recheck(p: Progress, d: Details, seen: Set<String>, now: Long): Progress? {
     }
 }
 
+/**
+ * The same title played from two sources is one card, the newest (Discord "Duplication in continue watching": two Fool Nights):
+ * its name, its year (within one, where both say it), whether it is read and whether it is a film all alike. It goes on from the
+ * one it was last played from, at that one's own place, so a source cut otherwise never starts at another's time.
+ */
+fun twins(a: Title, b: Title) = a.key == b.key || (a.read == b.read && film(a) == film(b) && sameTitle(a, b.name, b.year))
+private fun film(t: Title) = t.type == "Movie" || t.type == "AnimeMovie"
+fun <K> oncePerTitle(newestFirst: List<Progress>, /** Kept apart where it differs: a title's category, each with its own Keep watching. */ apart: (Progress) -> K): List<Progress> {
+    val kept = ArrayList<Progress>(newestFirst.size)
+    for (p in newestFirst) { val a = apart(p); if (kept.none { twins(it.title, p.title) && apart(it) == a }) kept += p }
+    return kept
+}
+
 /** A caught-up show whose source never says whether it goes on leaves the row after a month. */
 fun shows(p: Progress, now: Long) = !p.caughtUp || p.statusKnown || now - p.at < MONTH_MS
 

@@ -42,8 +42,10 @@ object SmallerPictureMapper : coil3.map.Mapper<String, String> { override fun ma
 
 fun ImageRequest.Builder.poster(t: Title, url: String? = t.poster) = apply {
     data(url)
-    t.posterHeaders?.takeIf { it.isNotEmpty() }?.let { h ->
-        httpHeaders(NetworkHeaders.Builder().apply { h.forEach { (k, v) -> set(k, v) } }.build())
+    // And the sign-in of the server it is on, where its extension gives one only when turned away (Komga's: [SignIns]).
+    val signIn = url?.let(SignIns::of)
+    if (!t.posterHeaders.isNullOrEmpty() || signIn != null) {
+        httpHeaders(NetworkHeaders.Builder().apply { t.posterHeaders?.forEach { (k, v) -> set(k, v) }; signIn?.forEach { (k, v) -> set(k, v) } }.build())
     }
 }
 
@@ -55,7 +57,8 @@ fun ImageRequest.Builder.poster(t: Title, url: String? = t.poster) = apply {
 @Immutable data class Light(val title: Title, val art: String, val wide: Boolean, /** Over the whole screen, dark enough to read on. */ val full: Boolean = false, /** Where [art] isn't there. */ val or: String? = null, /** A [full] one's screen in pixels: made at its shape and size, not stretched to it. */ val screen: IntSize? = null,
     /** A [full] one's other pictures, tried in turn where [art] is too small for the screen: the first that is big enough, else the biggest. */ val more: List<String> = emptyList(),
     /** Of these, the one asked for without the title's request headers (not of its site). */ val bare: String? = null,
-    /** A [wide] one behind words down the middle (Home's banner): the art across the whole width, darker in the middle below. */ val centre: Boolean = false)
+    /** A [wide] one behind words down the middle (Home's banner): the art across the whole width, darker in the middle below. */ val centre: Boolean = false,
+    /** A [full] one as it is: what lies over it brings its own shade. */ val clean: Boolean = false)
 
 /** [light] is read outside composition: a new one swaps the picture and rebuilds nothing. */
 @Composable
@@ -91,7 +94,7 @@ fun rememberAmbient(light: () -> Light?): State<ImageBitmap?> {
                 }
                 best ?: return@collectLatest
             } else get(l.art) ?: l.or?.let { get(it) } ?: return@collectLatest
-            out.value = withContext(Dispatchers.Default) { image.asSoftwareBitmap().let { if (shape != null) cover(it, shape.width, shape.height) else bake(it, l.wide, sharp, l.wide && l.centre) }.uploaded() }
+            out.value = withContext(Dispatchers.Default) { image.asSoftwareBitmap().let { if (shape != null) cover(it, shape.width, shape.height, l.clean) else bake(it, l.wide, sharp, l.wide && l.centre) }.uploaded() }
         }
     }
     return out
@@ -118,12 +121,13 @@ private fun fit(screen: IntSize): IntSize {
 }
 
 /** The art from edge to edge at the screen's own shape, shaded only where the words are, so it stays bright. Of a poster, the part a little below its top, where faces are. */
-private fun cover(src: ImageBitmap, W: Int, H: Int): ImageBitmap {
+private fun cover(src: ImageBitmap, W: Int, H: Int, clean: Boolean = false): ImageBitmap {
     val out = ImageBitmap(W, H); val c = Canvas(out); val size = Size(W.toFloat(), H.toFloat()); val all = Rect(0f, 0f, size.width, size.height)
     val k = maxOf(W.toFloat() / src.width, H.toFloat() / src.height)
     val sw = (W / k).toInt().coerceIn(1, src.width); val sh = (H / k).toInt().coerceIn(1, src.height)
     c.drawRect(all, Paint().apply { color = Ink.base })
     c.drawImageRect(src, IntOffset((src.width - sw) / 2, ((src.height - sh) * .24f).toInt()), IntSize(sw, sh), IntOffset.Zero, IntSize(W, H), Paint().apply { filterQuality = FilterQuality.High; isAntiAlias = true })
+    if (clean) return out
     fun fill(b: Brush) = c.drawRect(all, Paint().apply { shader = (b as ShaderBrush).createShader(size) })
     // Behind the words and the streams, in the middle: a shade that fades out well before the edges.
     c.drawRect(all, Paint().apply { color = Ink.base.copy(alpha = .12f) })

@@ -21,9 +21,13 @@ import kotlin.test.assertTrue
 @OptIn(ExperimentalTestApi::class)
 class ReaderLooksTest {
     private val scope = CoroutineScope(Dispatchers.Unconfined)
+    /** The platform of the reader [shot] shows. */
+    private lateinit var shown: Fake
     private class Fake(real: Platform) : Platform by real {
         /** The words read off any page, where it is translated; never done reading where [stuck]. */
         var words: List<PageWords>? = null; var stuck = false
+        /** A page whose picture comes only once [late] is let go: its file's name ending so. */
+        var lateOne: String? = null; val late = CompletableDeferred<Unit>()
         override val readsPictures get() = words != null
         override suspend fun pageWords(path: String, lang: String?, rows: IntRange?): List<PageWords>? { if (stuck) awaitCancellation(); return words }
         override suspend fun pageGrounds(path: String, words: List<PageWords>) = words.map { if (it.y > 700) 0xFFC83C3C.toInt() else -1 }
@@ -46,7 +50,7 @@ class ReaderLooksTest {
                     val dir = File(pagesDir, Json.parseToJsonElement(p["chapter"]!!.jsonObject["url"]!!.jsonPrimitive.content).jsonPrimitive.content)
                     buildJsonArray { dir.listFiles()!!.sortedBy { it.name }.forEachIndexed { i, f -> addJsonObject { put("index", i); put("url", f.path) } } }
                 }
-                "image" -> JsonPrimitive(p["url"]!!.jsonPrimitive.content)
+                "image" -> p["url"]!!.jsonPrimitive.content.also { u -> if (lateOne?.let(u::endsWith) == true) late.await() }.let(::JsonPrimitive)
                 else -> JsonObject(emptyMap())
             }
             return buildJsonObject { put("result", result) }.toString()
@@ -54,8 +58,8 @@ class ReaderLooksTest {
     }
 
     private fun shot(name: String, kind: String, reading: Reading, chapters: Int = 1, lang: String = "en", phone: Boolean = false, look: (ReaderLook) -> ReaderLook = { it },
-                     words: List<PageWords>? = null, stuck: Boolean = false, more: ComposeUiTest.(Nav) -> Unit = {}) = runComposeUiTest {
-        val fake = Fake(DesktopPlatform(File("/tmp/none"), File("/tmp/none"), scope)).also { it.words = words; it.stuck = stuck }
+                     words: List<PageWords>? = null, stuck: Boolean = false, lateOne: String? = null, more: ComposeUiTest.(Nav) -> Unit = {}) = runComposeUiTest {
+        val fake = Fake(DesktopPlatform(File("/tmp/none"), File("/tmp/none"), scope)).also { it.words = words; it.stuck = stuck; it.lateOne = lateOne; shown = it }
         val store = Store(fake, scope); val nav = Nav()
         runBlocking {
             Lang.use(lang)
@@ -94,6 +98,13 @@ class ReaderLooksTest {
                     g.color = java.awt.Color(236, 200, 150); g.fillOval(250, 300, 400, 400)
                     g.color = java.awt.Color(200, 60, 60); g.fillRect(180, 800, 540, 260)
                     g.color = java.awt.Color.WHITE; g.font = java.awt.Font("SansSerif", java.awt.Font.BOLD, 120); g.drawString("${i + 1}", 400, 1000)
+                }
+                // A webtoon's slices with a much longer one among them (j/1), black, the others striped.
+                for ((i, h) in listOf(2600, 6000, 2600, 2600).withIndex()) {
+                    val img = java.awt.image.BufferedImage(800, h, java.awt.image.BufferedImage.TYPE_INT_RGB)
+                    val g = img.createGraphics()
+                    for (y in 0 until h step 20) { g.color = if (i == 1) java.awt.Color.BLACK else java.awt.Color.getHSBColor((i * 2600 + y) / 10400f, .45f, .9f); g.fillRect(0, y, 800, 20) }
+                    g.dispose(); javax.imageio.ImageIO.write(img, "png", File(File(root, "j").apply { mkdirs() }, "$i.img"))
                 }
                 draw("w", 4, 800, 2600) { g, i ->
                     for (y in 0 until 2600 step 20) { g.color = java.awt.Color.getHSBColor((i * 2600 + y) / 10400f, .45f, .9f); g.fillRect(0, y, 800, 20) }
@@ -251,6 +262,25 @@ class ReaderLooksTest {
         // Brought into the panel first: its colours as swatches and tiles make it longer than the window.
         onAllNodes(hasScrollToIndexAction()).onLast().performScrollToNode(hasText(line)); idle()
         onNodeWithText(line).performMouseInput { moveTo(center) }; idle()
+    } }
+    /**
+     * A page that comes late, longer than the rest, while it is at the top of the screen partly scrolled past, grows
+     * upwards: the page under it stays where it is on the screen. The long strip jumped under the finger as such pages came.
+     */
+    @Test fun lateLongPageDoesNotJump() { if (System.getenv("MANGA_PAGES") == null) shot("reader-late-page", "j", Reading.Strip, phone = true, lateOne = "j/1.img") {
+        val strip = onNode(hasScrollToIndexAction())
+        strip.performScrollToIndex(2); repeat(5) { Thread.sleep(100); waitForIdle() }
+        // Back up a little: the late page (still coming) across the top, the one after it below.
+        onAllNodes(isRoot()).onFirst().performKeyInput { pressKey(androidx.compose.ui.input.key.Key.DirectionUp) }; repeat(10) { Thread.sleep(100); waitForIdle() }
+        fun colourAt(y: Int) = onAllNodes(isRoot()).onFirst().captureToImage().asSkiaBitmap().let { b -> b.getColor(b.width / 2, y) }
+        val y = (onAllNodes(isRoot()).onFirst().fetchSemanticsNode().size.height * .9f).toInt()
+        val before = colourAt(y)
+        assertTrue(before != 0xFF000000.toInt(), "the page after the late one is in sight at first")
+        shown.late.complete(Unit); repeat(20) { Thread.sleep(100); waitForIdle() }
+        assertEquals(before, colourAt(y), "the page under the late one stayed where it was")
+        // And it did come: the late page is above, black, scrolled up to.
+        onAllNodes(isRoot()).onFirst().performKeyInput { pressKey(androidx.compose.ui.input.key.Key.DirectionUp) }; repeat(10) { Thread.sleep(100); waitForIdle() }
+        assertEquals(0xFF000000.toInt(), colourAt(y / 2), "the late page drawn")
     } }
     /** Scrolling by itself starts and stops from the bar, and a finger resting on the strip holds it until it is lifted (Lims, Discord). */
     @Test fun scrollsByItself() = shot("reader-scrolls-by-itself", "w", Reading.Strip, phone = true) {

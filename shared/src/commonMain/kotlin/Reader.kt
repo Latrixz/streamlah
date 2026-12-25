@@ -219,6 +219,9 @@ fun ReaderScreen(r: Screen.Read, nav: Nav) {
         scope.launch {
             try {
                 val f = room.withPermit { store.mangaImage(r.title, p) }
+                // Its shape read from its file as it comes, before it is drawn: it comes into sight as tall as it is, not a
+                // guess that grows under the finger once its picture is read (the long strip jumped as it was scrolled).
+                if (f !in shapes) pageDims(f)?.let { (w, h) -> if (w > 0 && h > 0 && f !in shapes) shapes[f] = w.toFloat() / h }
                 files[i] = f
                 translate(i, f)
             }
@@ -489,6 +492,20 @@ private fun Strip(
         if (moved || list.firstVisibleItemIndex != start || list.firstVisibleItemScrollOffset != 0) return@LaunchedEffect
         within(start, startWithin)
     }
+    // A page at the top of the screen, partly scrolled past, that changes height (still coming, then drawn): what is under
+    // it kept where it is on the screen, not pushed down or pulled up all at once, as the strip jumped while scrolled.
+    LaunchedEffect(list) {
+        var was: Triple<Int, Int, Int>? = null
+        snapshotFlow { list.layoutInfo.let { l -> l.visibleItemsInfo.firstOrNull()?.let { Triple(it.index, it.size, l.viewportEndOffset - l.viewportStartOffset) } } }.collect { now ->
+            val before = was; was = now
+            if (now == null || before == null || now.first != before.first || now.third != before.third || now.second == before.second) return@collect
+            val o = list.firstVisibleItemScrollOffset
+            if (o > 0) list.requestScrollToItem(now.first, (o + now.second - before.second).coerceAtLeast(0))
+        }
+    }
+    // Pages not here yet are as tall as the chapter's others are (a webtoon's slices are mostly alike), not a guess of
+    // their own that changes as each comes.
+    val usual by remember { derivedStateOf { pages.indices.mapNotNull { i -> files[i]?.let { shapes[it] } }.sorted().let { it.getOrNull(it.size / 2) } } }
     var height by remember { mutableIntStateOf(1000) }
     keys.value = { k ->
         val by = when (k) { Key.DirectionDown, Key.DirectionRight, Key.Spacebar, Key.PageDown -> .8f; Key.DirectionUp, Key.DirectionLeft, Key.PageUp -> -.8f; else -> 0f }
@@ -501,7 +518,7 @@ private fun Strip(
         { x, y -> zones.at(x, y).let { if (it != 0) scope.launch { list.animateScrollBy(.8f * it * height) } else onTap() } }, strip = true, stopping = { flinging }) { BoxWithConstraints(Modifier.fillMaxSize()) {
         val column = if (width < 0) maxWidth else if (width > 0) minOf(maxWidth, width.dp) else readingColumn(maxWidth, maxHeight)
         LazyColumn(Modifier.fillMaxSize().onSizeKnown { height = it }.scrollBar(list), list, horizontalAlignment = Alignment.CenterHorizontally, flingBehavior = fling) {
-            items(pages.size, key = { it }) { i -> LaunchedEffect(Unit) { want(i) }; PagePicture(files[i], failed[i], true, Modifier.width(column), shapes) { want(i) } }
+            items(pages.size, key = { it }) { i -> LaunchedEffect(Unit) { want(i) }; PagePicture(files[i], failed[i], true, Modifier.width(column), shapes, guess = usual) { want(i) } }
             item(key = "end") { ChapterEnd(next, onNext) }
         }
     } }
@@ -899,7 +916,7 @@ private fun Zoomed(modifier: Modifier, onTap: (Float, Float) -> Unit, strip: Boo
 }
 
 @Composable
-private fun PagePicture(file: String?, failed: String?, strip: Boolean, modifier: Modifier, shapes: MutableMap<String, Float>?, fit: Boolean = false, again: () -> Unit) {
+private fun PagePicture(file: String?, failed: String?, strip: Boolean, modifier: Modifier, shapes: MutableMap<String, Float>?, fit: Boolean = false, guess: Float? = null, again: () -> Unit) {
     val type = LocalType.current; val look = LocalPageLook.current
     val context = LocalPlatformContext.current
     // What it says in another language, drawn over it ([lettered]), where it is being translated.
@@ -921,7 +938,7 @@ private fun PagePicture(file: String?, failed: String?, strip: Boolean, modifier
         val density = LocalDensity.current
         val w = with(density) { maxWidth.toPx().toInt().coerceAtLeast(1) }
         val known = file?.let { shapes?.get(it) }
-        val tall = if (strip) (if (known != null) maxWidth / known else maxWidth * 1.4f) else with(density) { if (constraints.hasBoundedHeight) maxHeight else constraints.minHeight.toDp() }
+        val tall = if (strip) (if (known != null) maxWidth / known else if (guess != null && guess > 0f) maxWidth / guess else maxWidth * 1.4f) else with(density) { if (constraints.hasBoundedHeight) maxHeight else constraints.minHeight.toDp() }
         // Its size, read from its file first where it is shown as wide as its room: too long to be one picture, it is read in pieces.
         var broken by remember(file) { mutableStateOf(false) }
         // Its margins cut too (Crop borders, page by page): one too long for a picture is read in pieces as it is, uncut, where

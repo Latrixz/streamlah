@@ -4,6 +4,12 @@ HSPLandroidx/collection/**->**(**)**
 HSPLcoil3/**->**(**)**
 HSPLkotlinx/coroutines/**->**(**)**
 HSPLkotlin/**->**(**)**
+HSPLandroidx/media3/**->**(**)**
+HSPLokhttp3/**->**(**)**
+HSPLokio/**->**(**)**
+HSPLkotlinx/serialization/**->**(**)**
 Lcom/streamlah/**;
 Landroidx/compose/**;
 Lcoil3/**;
+Landroidx/media3/**;
+Lokhttp3/**;

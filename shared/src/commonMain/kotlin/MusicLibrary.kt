@@ -13,6 +13,10 @@ data class MusicSaved(
     val liked: List<Song> = emptyList(), val lists: List<OwnPlaylist> = emptyList(),
     val following: List<MusicItem> = emptyList(), val kept: List<MusicItem> = emptyList(),
     val recent: List<Song> = emptyList(),
+    /** Lists kept downloaded on every device: a playlist's id, or [LIKED]. A song put in one later downloads too. */
+    val keptDown: List<String> = emptyList(),
+    /** How songs downloaded elsewhere come here ([MusicChoices]). */
+    val choices: MusicChoices = MusicChoices(),
 ) {
     fun likes(s: Song) = liked.any { it.key == s.key }
     fun follows(i: MusicItem) = following.any { it.key == i.key } || kept.any { it.key == i.key }
@@ -23,6 +27,16 @@ data class MusicSaved(
         following + b.following.filter { x -> following.none { it.key == x.key } },
         kept + b.kept.filter { x -> kept.none { it.key == x.key } },
         (recent + b.recent.filter { x -> recent.none { it.key == x.key } }).take(RECENT),
+        (keptDown + b.keptDown).distinct(), choices,
     )
     companion object { const val RECENT = 50 }
 }
+
+/** The person's choices of their music's downloads: the same on each of their devices. */
+@Serializable @Immutable
+data class MusicChoices(
+    /** A song kept from the Browser on another device (a website's file, a YouTube video's sound) is downloaded here too, from where it came. */
+    val fromOthers: Boolean = true,
+    /** An audio file downloaded in the Browser is a song in Music (in its Browser playlist), not a file alone. */
+    val fromBrowser: Boolean = true,
+)

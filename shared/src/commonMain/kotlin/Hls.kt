@@ -12,6 +12,8 @@ import kotlinx.coroutines.sync.withLock
 fun downloadParts(chosen: Int, lowMemory: Boolean) = if (chosen > 0) chosen else if (lowMemory) 2 else 4
 /** A server saying it is read too fast: some sites stop a download that asks for many pieces at once. */
 internal fun tooFast(e: Throwable) = e.message == "HTTP 429" || e.message == "HTTP 503"
+/** How long the engine is waited for to say what an extension does to a stream's requests (iPhone, computers), in ms. */
+internal const val RELAY_MS = 15_000L
 /** [parallel] pieces at once, one fewer for good each time the server says it is read too fast ([tooFast]), down to one, so a site that limits it doesn't stop the download. */
 internal class PieceGate(parallel: Int, private val scope: CoroutineScope) {
     private val gate = Semaphore(parallel.coerceAtLeast(1)); private val lock = Mutex(); private var allowed = parallel.coerceAtLeast(1)
@@ -205,4 +207,24 @@ internal suspend fun keptBytes(url: String, hls: Boolean, most: Int, resolve: (S
         sum += got.sum() / got.size * unsaid.size
     }
     sum.takeIf { it > 0 } ?: -1L
+}
+
+/** The address of the one key a list of pieces is locked with; null where it has none, or changes it. */
+internal fun keyOf(text: String): String? = text.lines().filter { it.startsWith("#EXT-X-KEY") && "METHOD=NONE" !in it }.map { attributes(it)["URI"] }.distinct().singleOrNull()
+/**
+ * A recording's list of pieces to be read from a file here: every address in it whole, and its key inside it ([key], the bytes at
+ * [keyOf]) where it was had. Null where it isn't one, or isn't all there (a live one grows).
+ */
+@OptIn(kotlin.io.encoding.ExperimentalEncodingApi::class)
+internal fun heldList(text: String, key: ByteArray?, resolve: (String) -> String?): String? {
+    if (!text.trimStart().startsWith("#EXTM3U") || "#EXT-X-STREAM-INF" in text || "#EXT-X-ENDLIST" !in text) return null
+    val inside = key?.takeIf { it.size == 16 }?.let { "data:application/octet-stream;base64," + kotlin.io.encoding.Base64.encode(it) }
+    val uri = Regex("URI=\"([^\"]*)\"")
+    return text.lines().map { it.trim() }.filter { it.isNotEmpty() }.map { l ->
+        when {
+            !l.startsWith("#") -> resolve(l) ?: return null
+            "URI=\"" in l -> { val at = (if (l.startsWith("#EXT-X-KEY")) inside else null) ?: resolve(uri.find(l)!!.groupValues[1]) ?: return null; uri.replace(l) { "URI=\"$at\"" } }
+            else -> l
+        }
+    }.joinToString("\n", postfix = "\n")
 }

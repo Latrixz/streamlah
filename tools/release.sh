@@ -11,10 +11,17 @@ OUT="dist/v$V"; mkdir -p "$OUT"
 ONLY="${ONLY:-android mac windows linux iphone}"
 [ -f keystore.properties ] || { echo "keystore.properties missing: Android releases must be signed with the Streamlah key (~/.streamlah)" >&2; exit 1; }
 echo "Streamlah $V -> $OUT"
+# Nothing is built where Settings' search misses a line, or a language a phrase: the test says which.
+./gradlew --offline -q :shared:jvmTest --tests '*SettingsFoundTest*' --tests '*LangTest*' || { echo "Not built: see the test above (SettingsIndex.kt, or words missing in a language)" >&2; exit 1; }
 
 for p in $ONLY; do case $p in
 android)
-  ./gradlew --offline -q -Pkotlin.incremental=false :androidApp:assembleRelease
+  ./gradlew --offline -q -Pkotlin.incremental=false :androidApp:assembleRelease :androidApp:assembleTv
+  # Streamlah TV's beside the phones' ("-tv-" is how the updater tells them apart, updateApk).
+  # Named 64bit and 32bit, as apps up to 1.4.1 would take one with their chip's own word in its name.
+  T=androidApp/build/outputs/apk/tv
+  cp $T/androidApp-arm64-v8a-tv.apk "$OUT/streamlah-android-tv-64bit-v$V.apk"
+  cp $T/androidApp-armeabi-v7a-tv.apk "$OUT/streamlah-android-tv-32bit-v$V.apk"
   A=androidApp/build/outputs/apk/release
   cp $A/androidApp-arm64-v8a-release.apk "$OUT/streamlah-android-arm64-v8a-v$V.apk"
   cp $A/androidApp-armeabi-v7a-release.apk "$OUT/streamlah-android-armeabi-v7a-v$V.apk" ;;

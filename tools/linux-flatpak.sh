@@ -4,7 +4,7 @@
 #   sh tools/linux-flatpak.sh [AppImage] [out file]
 set -eu
 cd "$(dirname "$0")/.."
-ARCH=${ARCH:-x64}; P=$([ "$ARCH" = arm64 ] && echo linux/arm64 || echo linux/amd64); RT=${RUNTIME:-25.08}
+ARCH=${ARCH:-x64}; P=$([ "$ARCH" = arm64 ] && echo linux/arm64 || echo linux/amd64); RT=${RUNTIME:-50}
 V=$(sed -n 's/.*APP_VERSION = "\([^"]*\)".*/\1/p' shared/src/commonMain/kotlin/AppVersion.kt)
 IMG=${1:-desktopApp/build/linux-$ARCH/streamlah-linux-$ARCH-v$V.AppImage}
 OUT=${2:-desktopApp/build/linux-$ARCH/streamlah-linux-$ARCH-v$V.flatpak}

@@ -79,3 +79,17 @@ test("a website goes with what was found of it, held to web addresses", async ()
   assert.match(await (await show(env, a.body.code)).text(), /Cinezo/);
   assert.equal((await (await show(env, a.body.code + ".json")).json()).websites[0].site.search, "https://cinezo.example/search?q={q}");
 });
+
+test("settings go in a set: known parts, plain values and no addresses; alone too; where sources were put", async () => {
+  const p = asked({ name: "Mine", settings: { colours: { room: "Navy", accent: "Pink", theme: null, themes: [{ id: "t", name: "Sakura", base: 1, accent: 2 }], evil: "https://x.example/a" }, player: { a: 1 }, controls: { step: 10, playerBars: { top: ["back"], v: 1 } }, language: "ta" },
+    placed: { "Kisskh/Kisskh": ["Shorts", "Nope", "Shorts"], x: "Shorts" } });
+  assert.deepEqual(p.settings, { colours: { room: "Navy", accent: "Pink", theme: null, themes: [{ id: "t", name: "Sakura", base: 1, accent: 2 }] }, controls: { step: 10, playerBars: { top: ["back"], v: 1 } } });
+  assert.deepEqual(p.placed, { "Kisskh/Kisskh": ["Shorts"] });
+  assert.equal(says(p), "2 kinds of settings");
+  assert.equal(asked({ settings: { nope: { a: 1 } } }).error, "empty");
+  assert.equal(asked({ settings: { colours: { themes: Array.from({ length: 200 }, () => ({ name: "x".repeat(80), id: "y".repeat(80) })) } } }).error, "empty", "too big");
+  assert.equal("settings" in asked(set), false, "a set of extensions alone is as it was, and keeps its code");
+  const env = { STATE: kv() }; const a = await make(env, req({ settings: { colours: { room: "Navy" } } }));
+  assert.equal(a.status, 200);
+  assert.match(await (await show(env, a.body.code)).text(), /<h2>Settings<\/h2><ul><li>Theme<\/li>/);
+});

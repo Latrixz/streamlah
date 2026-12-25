@@ -27,4 +27,6 @@ RUN A=$(uname -m); J=$([ "$A" = aarch64 ] && echo aarch64 || echo x64) \
     && curl -fsSL -o runtime "https://github.com/AppImage/type2-runtime/releases/download/continuous/runtime-$A" \
     && for t in ld at; do printf '\0\0\0' | dd of=$t bs=1 seek=8 count=3 conv=notrunc 2>/dev/null; chmod +x $t; ./$t --appimage-extract >/dev/null; mv squashfs-root $t.d; rm $t; done \
     && ln -s /opt/tools/ld.d/AppRun /usr/local/bin/linuxdeploy && ln -s /opt/tools/at.d/AppRun /usr/local/bin/appimagetool
+# What the browser's helper (desktopApp/web/linux) is built against; the app doesn't carry it, a desktop has its own.
+RUN apt-get update && apt-get install -y --no-install-recommends libwebkit2gtk-4.1-dev && rm -rf /var/lib/apt/lists/*
 ENV JAVA_HOME=/opt/jdk

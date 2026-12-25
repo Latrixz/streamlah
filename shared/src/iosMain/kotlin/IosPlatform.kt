@@ -66,14 +66,20 @@ class IosPlatform(private val scope: CoroutineScope) : Platform {
     private val root: Path = (NSSearchPathForDirectoriesInDomains(NSApplicationSupportDirectory, NSUserDomainMask, true).first() as String).toPath() / "StreamLah"
     init { files.createDirectories(root) }
     override val isTv = false
+    override val clockTaps get() = true
     override val lowMemory = NSProcessInfo.processInfo.physicalMemory < 2_900_000_000uL
+    override val memoryBytes: Long get() = NSProcessInfo.processInfo.physicalMemory.toLong()
+    // Models translating on the phone: llama.cpp's server inside the app (IosLlama).
+    override val deviceAi: DeviceAi? by lazy { IosLlama(scope, dataPath("llama-log.txt"), ::note) }
+    override suspend fun fetchTo(url: String, path: String, total: Long, told: (Long) -> Boolean) = fetchResumingIos(url, hereNow(path), total, told)
+    override suspend fun sha256Of(path: String) = sha256FileIos(hereNow(path))
     // mpv draws on the graphics chip here and reads Anime4K's shaders itself (only while the picture is in sight).
     override val upscales = true
-    // An app has far less of an iPhone's memory than the phone has: ten scrapers at once, each with pages of several MB copied
-    // as text, base64 and JSON, took an iPhone 17 Pro Max past it (the owner's, loading 123 scrapers' sources).
-    override val scriptsAtOnce = 3
-    // The engine's threads (8 MB of stack each, for its interpreter) came to 220 with four sources asked at once beside them.
-    override val sourcesAtOnce = 2
+    // Nuvio's scrapers at once as on other phones (Platform.scriptsAtOnce: 20, 8 where memory is small): held 3 after ten closed the
+    // owner's iPhone 17 Pro Max, it took 20 well on 2026-12-23, the closing then being a website source's page made off the main thread.
+    // The engine's threads (8 MB of stack each, for its interpreter) came to 220 with four sources asked at once beside ten scrapers,
+    // and an iPhone 17 Pro Max ran out of memory (2026-12-15): two where memory is small, four where it isn't (tried with twenty scrapers).
+    override val sourcesAtOnce get() = if (lowMemory) 2 else 4
     private var mirror = false
     override fun network(prefs: Prefs) { mirror = prefs.mirror; SecureDns.use(prefs.dns, prefs.dnsUrl) }
     override val hasDns = true
@@ -162,6 +168,8 @@ class IosPlatform(private val scope: CoroutineScope) : Platform {
     }
     private fun hideCover() { cover?.removeFromSuperview(); cover = null }
     override suspend fun filesIn(dir: String) = withContext(Dispatchers.Default) { files.listOrNull(hereNow(dir).toPath()).orEmpty().filter { files.metadataOrNull(it)?.isRegularFile == true }.map { it.toString() } }
+    override suspend fun filesUnder(dir: String) = withContext(Dispatchers.Default) { runCatching { files.listRecursively(hereNow(dir).toPath()).mapNotNull { p -> files.metadataOrNull(p)?.takeIf { it.isRegularFile }?.let { FoundFile(p.toString(), it.size ?: 0, it.lastModifiedAtMillis ?: 0) } }.toList() }.getOrDefault(emptyList()) }
+    override fun pathNow(path: String) = hereNow(path)
     // A manga's pages read with Apple's Vision here, as on a Mac.
     override val readsPictures get() = true
     override suspend fun pageGrey(path: String) = withContext(Dispatchers.Default) {
@@ -169,10 +177,18 @@ class IosPlatform(private val scope: CoroutineScope) : Platform {
     }
     override suspend fun pageWords(path: String, lang: String?, rows: IntRange?) = IosPageWords.words(path, lang, rows)
     override suspend fun pageGrounds(path: String, words: List<PageWords>) = IosPageWords.grounds(path, words)
-    override fun dataPath(name: String): String = (root / name).toString()
+    // Models (Translate on this device) are GBs the phone fetches again itself: their folder is kept out of iCloud's backups.
+    override fun dataPath(name: String): String = (root / name).also { p ->
+        if (name == "models" && !files.exists(p)) { files.createDirectories(p); NSURL.fileURLWithPath(p.toString()).setResourceValue(NSNumber(bool = true), NSURLIsExcludedFromBackupKey, null) }
+    }.toString()
+    override suspend fun moveFile(from: String, to: String) = withContext(Dispatchers.Default) {
+        runCatching { val t = hereNow(to).toPath(); t.parent?.let { files.createDirectories(it) }; if (files.exists(t)) false else { files.atomicMove(hereNow(from).toPath(), t); true } }.getOrDefault(false)
+    }
     override suspend fun read(name: String) = withContext(Dispatchers.Default) { (root / name).takeIf { files.exists(it) }?.let { p -> files.read(p) { readUtf8() } } }
     private val writing = Mutex()
-    override suspend fun write(name: String, text: String) { withContext(Dispatchers.Default) { writing.withLock { val t = root / "$name.tmp"; t.parent?.let { files.createDirectories(it) }; files.write(t) { writeUtf8(text) }; files.atomicMove(t, root / name) } } }
+    override suspend fun write(name: String, text: String) { withContext(Dispatchers.Default) { writing.withLock { val t = root / "$name.tmp"; t.parent?.let { files.createDirectories(it) }; files.write(t) { writeUtf8(text) }; if (goesThrough(name)) toDisk(t.toString()); files.atomicMove(t, root / name) } } }
+    /** What was written to [path], on the disk itself before it takes the old file's place ([goesThrough]). */
+    private fun toDisk(path: String) { val f = platform.posix.open(path, platform.posix.O_RDONLY); if (f >= 0) { platform.posix.fsync(f); platform.posix.close(f) } }
     override suspend fun secret(name: String) = read("$name.secret")
     override suspend fun keepSecret(name: String, text: String?) { if (text == null) delete((root / "$name.secret").toString()) else { write("$name.secret", text); NSFileManager.defaultManager.setAttributes(mapOf<Any?, Any?>(NSFileProtectionKey to NSFileProtectionCompleteUntilFirstUserAuthentication), (root / "$name.secret").toString(), null) } }
 
@@ -187,6 +203,16 @@ class IosPlatform(private val scope: CoroutineScope) : Platform {
     override val hour get() = NSCalendar.currentCalendar.component(NSCalendarUnitHour, NSDate()).toInt()
     override val battery: Int? get() = UIDevice.currentDevice.let { d -> d.batteryMonitoringEnabled = true; d.batteryLevel.takeIf { it >= 0f }?.let { (it * 100).toInt() } }
     // The icon: iOS's alternate icons (Assets.xcassets, named by tools/iphone.sh), Classic the app's own. iOS tells the person each time.
+    private var motion: platform.CoreMotion.CMMotionManager? = null
+    override fun tilt(on: ((Float, Float) -> Unit)?) {
+        motion?.stopDeviceMotionUpdates(); motion = null
+        if (on == null) return
+        val m = platform.CoreMotion.CMMotionManager()
+        if (!m.deviceMotionAvailable) return
+        m.deviceMotionUpdateInterval = 1.0 / 60
+        m.startDeviceMotionUpdatesToQueue(NSOperationQueue.mainQueue) { d, _ -> d?.gravity?.useContents { on(x.toFloat().coerceIn(-1f, 1f), (-z).toFloat().coerceIn(-1f, 1f)) } }
+        motion = m
+    }
     override val iconChoice get() = true
     override val christmasIcon get() = true
     override fun showIcon(icon: String) {
@@ -204,6 +230,7 @@ class IosPlatform(private val scope: CoroutineScope) : Platform {
 
     private val music by lazy { MpvAudio({ IosMpv.make(shown = false) }, "StreamLah/$APP_VERSION", IosControls()) }
     override fun audio(): AudioOut? = music
+    override suspend fun loop(name: String, sound: ByteArray): SoundLoop? = iosLoop(sound, besideMusic = music.playing)
     override val buffers = listOf(50, 100, 200)
     override val metered = false
     override val hasMobile = true
@@ -231,7 +258,7 @@ class IosPlatform(private val scope: CoroutineScope) : Platform {
     private val pictures get() = coil3.SingletonImageLoader.get(coil3.PlatformContext.INSTANCE)
     override suspend fun pictureBytes() = withContext(Dispatchers.Default) { pictures.diskCache?.size ?: 0L }
     override suspend fun clearPictures() { withContext(Dispatchers.Default) { pictures.diskCache?.clear(); pictures.memoryCache?.clear() } }
-    private val scripts by lazy { scripts().also { it.clearance = browsing::clear; it.captcha = browsing::captcha } }
+    private val scripts by lazy { scripts().also { it.clearance = browsing::clear; it.captcha = browsing::captcha; if (lowMemory) it.keep = 2 } }
     override suspend fun sky(setup: List<String>, code: String, call: String, timeoutMs: Long, ask: ScriptAsk?) = scripts.sky(setup, code, call, timeoutMs, ask)
     override suspend fun readBytes(path: String) = withContext(Dispatchers.Default) { hereNow(path).toPath().let { p -> if (files.exists(p)) files.read(p) { readByteArray() } else null } }
     override suspend fun nuvio(polyfill: String, code: String, id: String, settings: String, tmdbKey: String, call: String, timeoutMs: Long) = scripts.nuvio(polyfill, code, id, settings, tmdbKey, call, timeoutMs)
@@ -244,11 +271,14 @@ class IosPlatform(private val scope: CoroutineScope) : Platform {
 
     private val browsing = Browsing(IosPages, scope, ::now) { method, params -> runCatching { Json.parseToJsonElement(engine(buildJsonObject { put("id", 1); put("method", method); put("params", params) }.toString())).jsonObject }.getOrNull() }
     override val checks: List<Check> get() = browsing.waiting
-    override suspend fun openCheck(check: Check) = browsing.show(check)
-    override suspend fun visit(url: String, agent: String?) = browsing.visit(url, agent)
+    override suspend fun openCheck(check: Check) = withContext(Dispatchers.Main) { browsing.show(check) }
+    override suspend fun visit(url: String, agent: String?) = withContext(Dispatchers.Main) { browsing.visit(url, agent) }
+    override fun passed(url: String, cookies: Map<String, String>, agent: String?) { scope.launch(Dispatchers.Main) { browsing.passed(url, cookies, agent ?: AGENT) } }
     override val runsAidoku get() = true
     override fun aidokuWorld(keep: (Map<String, String>) -> Unit) = iosAidokuWorld(scripts.newWorld(), keep, scripts.clearance)
-    override suspend fun runPage(o: kotlinx.serialization.json.JsonObject) = browsing.run(o)
+    // A website source's pages are WKWebViews, made and used only on the main thread: asked from another (Look in other sources, a
+    // search's website shelf), WebKit stopped the app at once (the owner's iPhone, 2026-12-23).
+    override suspend fun runPage(o: kotlinx.serialization.json.JsonObject) = withContext(Dispatchers.Main) { browsing.run(o) }
     override val dom: AidokuDom get() = KsoupDom
     override suspend fun forgetSite(url: String) { siteOf(url)?.let { withContext(Dispatchers.Main) { IosPages.forget(it) } } }
     override suspend fun hiddenPage(script: String): WebPage? = withContext(Dispatchers.Main) { IosPages.openWith(script) }
@@ -263,7 +293,7 @@ class IosPlatform(private val scope: CoroutineScope) : Platform {
     }
     override fun socket(url: String, onText: (String) -> Unit, onEnd: (Int) -> Unit) = Net.socket(url, onText, onEnd)
     override val canSignIn = true
-    override suspend fun signIn(name: String, url: String, back: String) = browsing.signIn(name, url, back)
+    override suspend fun signIn(name: String, url: String, back: String) = withContext(Dispatchers.Main) { browsing.signIn(name, url, back) }
     override val deviceName = (if (UIDevice.currentDevice.userInterfaceIdiom == UIUserInterfaceIdiomPad) "iPad" else "iPhone") + " · Streamlah"
     private fun inside(zip: Path, most: Int, size: Long, wanted: (Path) -> Boolean): List<Pair<String, ByteArray>> {
         val z = files.openZip(zip)
@@ -309,6 +339,15 @@ class IosPlatform(private val scope: CoroutineScope) : Platform {
         val from = topController() ?: return false
         val sheet = platform.UIKit.UIActivityViewController(activityItems = listOf(text), applicationActivities = null)
         // An iPad shows it as a bubble, which must be told where it stands.
+        sheet.popoverPresentationController?.let { p -> p.sourceView = from.view; from.view.bounds.useContents { p.sourceRect = platform.CoreGraphics.CGRectMake(size.width / 2, size.height / 2, 1.0, 1.0) } }
+        from.presentViewController(sheet, true, null)
+        return true
+    }
+    override fun opensElsewhere(path: String) = fileThere(path)
+    // The share sheet, with the file: Save to Files, AirDrop, VLC and the like.
+    override fun openElsewhere(path: String, name: String): Boolean {
+        val from = topController() ?: return false
+        val sheet = platform.UIKit.UIActivityViewController(activityItems = listOf(NSURL.fileURLWithPath(hereNow(path))), applicationActivities = null)
         sheet.popoverPresentationController?.let { p -> p.sourceView = from.view; from.view.bounds.useContents { p.sourceRect = platform.CoreGraphics.CGRectMake(size.width / 2, size.height / 2, 1.0, 1.0) } }
         from.presentViewController(sheet, true, null)
         return true
@@ -503,13 +542,26 @@ class IosPlatform(private val scope: CoroutineScope) : Platform {
     private var shown by mutableStateOf<MpvVideo?>(null)
     override fun lead(player: Player) { (player as? MpvVideo)?.let { if (shown !== it) shown = it; pipToFront() } }
     private var players = 0
+    // Another app's video or a call pauses this one's, in the small window too, as every app's does; after a call it plays on.
+    private var soundLost = false
+    private var pausedFor: MpvVideo? = null
+    private val soundTaken = onSoundTaken({
+        soundLost = true
+        pausedFor = shown?.takeIf { players > 0 && it.going }?.also { it.pause() }
+    }) { goOn ->
+        val p = pausedFor; pausedFor = null
+        // Nothing goes on unseen: the small window may have been closed meanwhile.
+        val seen = floating || UIApplication.sharedApplication.applicationState != UIApplicationState.UIApplicationStateBackground
+        if (goOn && seen && p != null && p === shown && players > 0 && !p.going) p.play()
+    }
+    private fun soundBack() { if (soundLost) { soundLost = false; takeSound() } }
     @Composable override fun rememberPlayer(bufferMb: Int, software: Boolean): Player {
         Volumes()
         return rememberMpv(bufferMb, software)
     }
     /** Swipe's first title readied on Home: no sound session taken (another app's music plays on) until it is heard, then as a player's. */
     @Composable override fun rememberQuietPlayer(bufferMb: Int, software: Boolean): Player { val behind = LocalStore.current.prefs.keepBehind; return remember {
-        MpvVideo(IosHost(root / "subtitles"), IosMpv.make(), bufferMb, software, { 1f }) { u, h, of, always -> relay(u, h, of, always) }.also { it.behindSecs = behind; it.previewCore = { IosMpv.make(shown = false) }; it.soundless = true
+        MpvVideo(IosHost(root / "subtitles"), IosMpv.make(), bufferMb, software, { 1f }) { u, h, of, always -> relay(u, h, of, always) }.also { it.behindSecs = behind; it.previewCore = { IosMpv.make(shown = false) }; it.soundless = true; it.onPlay = ::soundBack
             it.onSound = { runCatching { AVAudioSession.sharedInstance().setCategory(AVAudioSessionCategoryPlayback, null); AVAudioSession.sharedInstance().setActive(true, null) } } } }
     }
     /** The quiet player taken up by the page: the volume's slider and keys as for one of its own. */
@@ -534,7 +586,7 @@ class IosPlatform(private val scope: CoroutineScope) : Platform {
     @Composable private fun rememberMpv(bufferMb: Int, software: Boolean): Player { val behind = LocalStore.current.prefs.keepBehind; return remember {
         AVAudioSession.sharedInstance().setCategory(AVAudioSessionCategoryPlayback, null); AVAudioSession.sharedInstance().setActive(true, null)
         systemSlider(); loudness = AVAudioSession.sharedInstance().outputVolume
-        MpvVideo(IosHost(root / "subtitles"), IosMpv.make(), bufferMb, software, { 1f }) { u, h, of, always -> relay(u, h, of, always) }.also { shown = it; it.behindSecs = behind; it.previewCore = { IosMpv.make(shown = false) }
+        MpvVideo(IosHost(root / "subtitles"), IosMpv.make(), bufferMb, software, { 1f }) { u, h, of, always -> relay(u, h, of, always) }.also { shown = it; it.onPlay = ::soundBack; it.behindSecs = behind; it.previewCore = { IosMpv.make(shown = false) }
             // A player whose video ended lets the app's sound go (mpv's audiounit, as it closes): taken again as another's comes on,
             // or the next short drama's episode, taking over, would stand still on its first picture.
             it.onSound = { runCatching { AVAudioSession.sharedInstance().setActive(true, null) } } } }
@@ -572,6 +624,7 @@ class IosPlatform(private val scope: CoroutineScope) : Platform {
     private val saver = IosSaver()
     private suspend fun relay(url: String, headers: Map<String, String>, of: String, always: Boolean = false) = engineRelay(::engine, url, headers, of, always)
     override suspend fun keptSize(stream: Stream, most: Int) = requestHeaders(stream.headers, emptyMap(), AGENT).let { h -> saver.size(relay(stream.url, h, stream.url) ?: stream.url, stream.type == "M3U8", h, most) }
+    override suspend fun pace(stream: Stream, most: Int) = requestHeaders(stream.headers, emptyMap(), AGENT).let { h -> saver.pace(relay(stream.url, h, stream.url) ?: stream.url, stream.type == "M3U8", h, most) }
     override suspend fun <T> readingAt(path: String, use: (ReadAt) -> T): T? = withContext(Dispatchers.Default) {
         runCatching {
             val h = files.openReadOnly(hereNow(path).toPath())
@@ -581,7 +634,7 @@ class IosPlatform(private val scope: CoroutineScope) : Platform {
     override suspend fun fileHead(path: String, most: Int) = withContext(Dispatchers.Default) { runCatching { files.read(hereNow(path).toPath()) { val b = okio.Buffer(); while (b.size < most) { if (read(b, minOf(65_536L, most - b.size)) < 0) break }; b.readByteArray() } }.getOrNull() }
     override suspend fun save(stream: Stream, dir: String, name: String, most: Int, parts: Int, wants: (String, String) -> Boolean, told: (Long, Long, Float) -> Unit): String {
         val h = requestHeaders(stream.headers, emptyMap(), AGENT)
-        return saver.save(relay(stream.url, h, stream.url) ?: stream.url, stream.type == "M3U8", h, hereNow(dir).toPath(), name, most, parts, wants, told).toString()
+        return saver.save((if (stream.plain) null else relay(stream.url, h, stream.url)) ?: stream.url, stream.type == "M3U8", h, hereNow(dir).toPath(), name, most, parts, wants, told).toString()
     }
     override suspend fun saveText(text: Subtitle, of: Stream, path: String): Boolean {
         val ways = subtitleHeaders(text.headers, of.headers, emptyList())

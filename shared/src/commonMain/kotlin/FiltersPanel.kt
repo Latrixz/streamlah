@@ -30,18 +30,20 @@ class FilterPanel(val groups: () -> List<FilterGroup>, val reset: () -> Unit)
 fun seekGroups(
     store: Store, what: Exploring, seek: Seek, set: ((Seek) -> Seek) -> Unit, ahead: Int = 0,
     language: (String?) -> Unit = { l -> set { it.copy(language = l) } }, country: (String?) -> Unit = { c -> set { it.copy(country = c) } },
+    /** Whose catalog is narrowed: only by what it can be. */ from: Catalog = Catalog.own(what),
 ): List<FilterGroup> {
     val anime = !what.tmdb; val shorts = what == Exploring.Shorts; val manga = what == Exploring.Manga || what == Exploring.Novels
     fun <K> group(name: String, any: String, all: List<Pair<K, String>>, now: K?, put: (K?) -> Unit) =
         FilterGroup(name, listOf<Pair<String, () -> Unit>>(any to { put(null) }) + all.map { (k, label) -> label to { put(k) } }, now?.let { n -> all.indexOfFirst { it.first == n } + 1 } ?: 0)
-    val kinds = if (anime) aniGenres(store.adult) else if (shorts) shortGenres else genres.keys.toList()
-    val formats = when (what) { Exploring.Anime -> animeFormats; Exploring.Manga -> mangaFormats; else -> null }
+    val kinds = (if (anime) aniGenres(store.adult) else if (shorts) shortGenres else genres.keys.toList()).filter { from.genresOf(what)?.contains(it) != false }
+    val formats = when (what) { Exploring.Anime -> animeFormats; Exploring.Manga -> mangaFormats; else -> null }?.filterKeys { from.formatsOf()?.contains(it) != false }
+    val topics = (if (anime) animeTopics.keys else exploreTopics.keys).filter { from.topicsOf(what)?.contains(it) != false }
     val last = store.platform.today().take(4).toInt() + ahead
     return listOfNotNull(
         group(tr("Genre"), tr("All"), kinds.map { it to tr(it) }, seek.genre) { g -> set { it.copy(genre = g) } },
-        if (shorts) null else group(tr("Topic"), tr("Any topic"), (if (anime) animeTopics.keys else exploreTopics.keys).map { it to tr(it) }, seek.topic) { t -> set { it.copy(topic = t) } },
+        if (shorts || topics.isEmpty()) null else group(tr("Topic"), tr("Any topic"), topics.map { it to tr(it) }, seek.topic) { t -> set { it.copy(topic = t) } },
         formats?.let { f -> group(tr("Format"), tr("Any format"), f.map { (k, v) -> k to tr(v) }, seek.format) { x -> set { it.copy(format = x) } } },
-        if (anime) group(tr("Status"), tr("Any status"), aniStatuses.map { it to tr(aniStatus(it, manga)) }, seek.status) { x -> set { it.copy(status = x) } } else null,
+        if (anime) group(tr("Status"), tr("Any status"), aniStatuses.filter { from.statusesOf()?.contains(it) != false }.map { it to tr(aniStatus(it, manga)) }, seek.status) { x -> set { it.copy(status = x) } } else null,
         if (what == Exploring.Anime) group(tr("Season"), tr("Any season"), aniSeasons.map { (k, v) -> k to tr(v) }, seek.season) { x -> set { it.copy(season = x) } } else null,
         group(tr("Year"), tr("Any"), (last downTo 1960).map { it to "$it" }, seek.year) { y -> set { it.copy(year = y) } },
         group(tr("Rating"), tr("Any"), listOf(9, 8, 7, 6, 5).map { it to tr("★ {1} and up", it) }, seek.rating) { r -> set { it.copy(rating = r) } },
@@ -94,7 +96,7 @@ fun BoxScope.FiltersPanel(p: FilterPanel, nav: Nav, slide: Modifier) {
         } else Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState())) {
             groups.forEachIndexed { i, g ->
                 val opened = open == i
-                Box(Modifier.fillMaxWidth().height(1.dp).background(Ink.line.copy(alpha = .6f)))
+                Box(Modifier.fillMaxWidth().height(1.dp).background(Ink.lineAt(.6f)))
                 Row(Modifier.fillMaxWidth().then(if (i == 0) Modifier.focusRequester(first) else Modifier).pressable(0.dp) { open = if (opened) null else i }
                     .background(if (opened) Ink.raised.copy(alpha = .5f) else Color.Transparent).padding(horizontal = 24.dp, vertical = 15.dp), Arrangement.spacedBy(10.dp), Alignment.CenterVertically) {
                     Txt(g.name, type.label, Modifier.weight(1f), 1)

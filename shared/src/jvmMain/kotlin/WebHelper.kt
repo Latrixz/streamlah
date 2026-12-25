@@ -11,15 +11,32 @@ import java.io.File
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
 
-/** How long Windows' check waits in StreamLah's window for its first picture before it opens in a window of its own. */
+/** How long Windows' (and Linux's) check waits in StreamLah's window for its first picture before it opens in a window of its own. */
 internal const val INSIDE_WAIT = 5000L
 /** How long a docked page waits for the helper to say it is laid over StreamLah's window, before it has a window of its own. */
 internal const val DOCK_WAIT = 2000L
 
-/** The system's own browser, in a small program beside the app: WebKit on a Mac, WebView2 on Windows. */
+/** The system's own browser, in a small program beside the app: WebKit on a Mac, WebView2 on Windows, the system's WebKitGTK on Linux. */
 internal class WebHelper(private val scope: CoroutineScope, private val data: File) : WebPages {
     private val windows = System.getProperty("os.name").startsWith("Win")
-    private val program: File? by lazy {
+    private val linux = System.getProperty("os.name").startsWith("Linux")
+    /** A page the person sees has a window of its own (Windows, Linux), where a Mac's is laid over StreamLah's window. */
+    private val own = windows || linux
+    /** The helper is here but can't start: the system lacks WebKitGTK (Linux). What installs it there, as [webKitFor] says. */
+    val lacks: String? by lazy { if (linux && carried != null && !starts) webKitFor(runCatching { File("/etc/os-release").readText() }.getOrDefault("")) else null }
+    private val starts by lazy { !linux || carried?.let { f -> runCatching {
+        val p = ProcessBuilder(f.path, "--there").redirectErrorStream(true).redirectOutput(ProcessBuilder.Redirect.DISCARD).apply { environment().systemsOwn() }.start()
+        if (p.waitFor(10, java.util.concurrent.TimeUnit.SECONDS)) p.exitValue() == 0 else { p.destroyForcibly(); false }
+    }.getOrDefault(false) } == true }
+    private val program: File? get() = carried?.takeIf { starts }
+    /** Without the app's own libraries (its launcher's LD_LIBRARY_PATH): the helper is the system's WebKitGTK's. */
+    private fun MutableMap<String, String>.systemsOwn() {
+        if (!linux) return
+        val app = File(System.getProperty("java.home")).parentFile?.parentFile?.path ?: return
+        val left = this["LD_LIBRARY_PATH"]?.split(':')?.filter { it.isNotEmpty() && !it.startsWith(app) } ?: return
+        if (left.isEmpty()) remove("LD_LIBRARY_PATH") else this["LD_LIBRARY_PATH"] = left.joinToString(":")
+    }
+    private val carried: File? by lazy {
         val dir = File(System.getProperty("streamlah.native") ?: System.getProperty("compose.application.resources.dir")?.let { "$it/native" } ?: ".")
         File(dir, if (windows) "streamlah-web.exe" else "streamlah-web").takeIf { it.exists() }?.also { if (!it.canExecute()) it.setExecutable(true) }
     }
@@ -48,7 +65,10 @@ internal class WebHelper(private val scope: CoroutineScope, private val data: Fi
 
     @Synchronized private fun process(): Process? = process?.takeIf { it.isAlive } ?: program?.let { f -> runCatching {
         ProcessBuilder(f.path, File(data, "web").path).redirectError(ProcessBuilder.Redirect.DISCARD).apply {
-            // The proxy set in the app (or the relay of secure DNS): WebView2 is told by its arguments, the Mac's helper reads it itself.
+            environment().systemsOwn()
+            // Two fingers along a precision touchpad go back and forward, as in Edge (WebView2's swipe is for touch screens).
+            if (windows) environment()["WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS"] = listOfNotNull(environment()["WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS"], "--enable-features=TouchpadOverscrollHistoryNavigation").joinToString(" ")
+            // The proxy set in the app (or the relay of secure DNS): WebView2 is told by its arguments, the Mac's and Linux's helpers read it themselves.
             Proxying.outside?.let { to ->
                 environment()["STREAMLAH_PROXY"] = to.toString()
                 if (windows) environment()["WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS"] = listOfNotNull(environment()["WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS"], "--proxy-server=${to.url} --proxy-bypass-list=${NEARBY_RULES.joinToString(";")}").joinToString(" ")
@@ -114,10 +134,12 @@ internal class WebHelper(private val scope: CoroutineScope, private val data: Fi
         var onTab: ((String) -> Unit)? = null
         /** The page was clicked (it is a window of the helper's: StreamLah's own window never hears it). */
         var onPressed: (() -> Unit)? = null
-        /** Out of sight (another tab in front), where it is a window of its own (Windows'). */
+        /** Out of sight (another tab in front), where it is a window of its own (Windows', Linux's). */
         fun hideOwn(on: Boolean) = say { put("op", "hidden"); put("p", n); put("on", on) }
         override fun tap(x: Float, y: Float) { pointer("down", x, y); pointer("up", x, y) }
         fun popups(on: Boolean) = say { put("op", "popups"); put("p", n); put("on", on) }
+        /** Its ad blocking on, or off on a site the person let ads on. */
+        fun shield(on: Boolean) = say { put("op", "shield"); put("p", n); put("on", on) }
         /** Its inspector opened (Safari's Web Inspector, Chrome's DevTools), where pages may be looked inside. */
         fun inspect() = say { put("op", "inspect"); put("p", n) }
         override fun load(url: String, headers: Map<String, String>) = say { put("op", "load"); put("p", n); put("url", url); putJsonObject("headers") { headers.forEach { (k, v) -> put(k, v) } } }
@@ -130,11 +152,11 @@ internal class WebHelper(private val scope: CoroutineScope, private val data: Fi
         override suspend fun agent() = eval("navigator.userAgent")?.let { runCatching { Json.parseToJsonElement(it).jsonPrimitive.content }.getOrNull() } ?: AGENT
         override fun agent(name: String) = say { put("op", "agent"); put("p", n); put("name", name) }
         override fun show(title: String, inside: Boolean) {
-            // Drawn in StreamLah's window (WebKit's on a Mac, WebView2's on Windows), else in a window of its own.
+            // Drawn in StreamLah's window (WebKit's on a Mac and Linux, WebView2's on Windows), else in a window of its own.
             if (inside) {
                 this.title = title; this@WebHelper.inside = this; size(900, 640)
                 // A helper that sends no pictures (an older one, or WebView2 that can't): its own window after all, never an empty panel.
-                if (windows) scope.launch { delay(INSIDE_WAIT); if (frame == null && this@WebHelper.inside === this@Page && pages.containsKey(n)) { this@WebHelper.inside = null; say { put("op", "show"); put("p", n); put("title", title) } } }
+                if (own) scope.launch { delay(INSIDE_WAIT); if (frame == null && this@WebHelper.inside === this@Page && pages.containsKey(n)) { this@WebHelper.inside = null; say { put("op", "show"); put("p", n); put("title", title) } } }
             }
             else say { put("op", "show"); put("p", n); put("title", title) }
         }
@@ -142,7 +164,7 @@ internal class WebHelper(private val scope: CoroutineScope, private val data: Fi
         // A game's page on a Mac: laid over StreamLah's window, where the helper can (one from before docking had: its own window).
         override fun showWhole(title: String) {
             val w = window
-            if (windows || w == null) return show(title)
+            if (own || w == null) return show(title)
             this.title = title; docked = this
             w.addComponentListener(follows); (w as? java.awt.Frame)?.addWindowStateListener(minimised)
             scope.launch { delay(DOCK_WAIT); if (!dockedHere && docked === this@Page && pages.containsKey(n)) { undock(); say { put("op", "show"); put("p", n); put("title", title) } } }
@@ -152,10 +174,10 @@ internal class WebHelper(private val scope: CoroutineScope, private val data: Fi
         @Volatile var placedHere = false
         /** Out of sight a while where it is laid (what plays, or a sheet, is over its part of the window). */
         @Volatile var hiddenHere = false
-        /** Laid where [place] says, in StreamLah's window; on Windows, which can't, a window of its own. */
+        /** Laid where [place] says, in StreamLah's window; on Windows and Linux, which can't, a window of its own. */
         fun dockHere(title: String) {
             val w = window
-            if (windows || w == null) return show(title)
+            if (own || w == null) return show(title)
             this.title = title; placedHere = true
             w.addComponentListener(follows); (w as? java.awt.Frame)?.addWindowStateListener(minimised)
         }
@@ -163,7 +185,7 @@ internal class WebHelper(private val scope: CoroutineScope, private val data: Fi
         var drawnAt by mutableStateOf<Triple<Float, Float, Double>?>(null)
         /** Laid and shown now (not hidden beneath a panel, nor the window minimised). */
         var shownNow by mutableStateOf(false)
-        val docks get() = placedHere && !windows
+        val docks get() = placedHere && !own
         val owner get() = this@WebHelper
         fun hideHere(on: Boolean) { if (hiddenHere != on) { hiddenHere = on; redock() } }
         /** Where it was last put in StreamLah's window, in its pixels. */
@@ -219,14 +241,14 @@ internal class WebHelper(private val scope: CoroutineScope, private val data: Fi
     /** A page whose videos play by themselves, ad servers never asked, [script] in each frame as it begins. */
     override suspend fun openWith(script: String): WebPage? = opened(script, plays = true, site = false, popups = true)
     /** A website the person browses: ads blocked, its pop-ups and jumps to other sites stopped and told ([Page.onStop]). */
-    suspend fun openSite(script: String, popups: Boolean): Page? = opened(script, plays = false, site = true, popups = popups)
-    private suspend fun opened(script: String, plays: Boolean, site: Boolean, popups: Boolean): Page? = withContext(Dispatchers.IO) {
+    suspend fun openSite(script: String, popups: Boolean, shielded: Boolean = true): Page? = opened(script, plays = false, site = true, popups = popups, shielded = shielded)
+    private suspend fun opened(script: String, plays: Boolean, site: Boolean, popups: Boolean, shielded: Boolean = true): Page? = withContext(Dispatchers.IO) {
         if (process() == null) return@withContext null
         Page(numbers.getAndIncrement()).also { p -> pages[p.n] = p; say {
             // Windows' pages tell what they ask for themselves (WebResourceRequested): only [script] goes in, as each page and frame begins.
             put("op", "open"); put("p", p.n); put("watch", if (windows) script else watchScript("webkit.messageHandlers.sl.postMessage([u, m]);") + script)
-            put("plays", plays); put("site", site); put("popups", popups)
-            // A private space's: its own store, in memory (a Mac's), InPrivate (Windows'); let go when the space locks.
+            put("plays", plays); put("site", site); put("popups", popups); if (!shielded) put("shield", false)
+            // A private space's: its own store, in memory (a Mac's, Linux's), InPrivate (Windows'); let go when the space locks.
             if (site && PrivatePages.on) { put("private", true); PrivatePages.onForget("helper") { say { put("op", "unprivate") } } }
             putJsonArray("block") { AdShield.hosts.forEach { add(it) } }
             // A website the person browses: the filter lists' servers too, sent once to each helper that runs (kept there by their id).
@@ -238,6 +260,19 @@ internal class WebHelper(private val scope: CoroutineScope, private val data: Fi
     }
     override suspend fun forget(site: String) { ask { put("op", "forget"); put("site", site) } }
     override fun serve(name: String, folder: String, bridge: String, call: suspend (String) -> String) = PageServer.serve(name, File(folder), bridge, call)
+}
+
+/** What installs WebKitGTK on the Linux [release] (/etc/os-release) says it is: its command, else the library's name. */
+internal fun webKitFor(release: String): String {
+    val said = release.lines().mapNotNull { l -> l.split('=', limit = 2).takeIf { it.size == 2 }?.let { it[0].trim() to it[1].trim().trim('"', '\'') } }.toMap()
+    val kinds = (listOf(said["ID"].orEmpty()) + said["ID_LIKE"].orEmpty().split(' ')).map { it.lowercase() }
+    return when {
+        kinds.any { it == "debian" || it == "ubuntu" } -> "sudo apt install libwebkit2gtk-4.1-0"
+        kinds.any { it == "fedora" || it == "rhel" || it == "centos" } -> "sudo dnf install webkit2gtk4.1"
+        kinds.any { it == "arch" } -> "sudo pacman -S webkit2gtk-4.1"
+        kinds.any { it.startsWith("opensuse") || it == "suse" } -> "sudo zypper install libwebkit2gtk-4_1-0"
+        else -> "WebKitGTK 4.1 (libwebkit2gtk-4.1)"
+    }
 }
 
 /** A key as the helper says it: a capital is with Shift, "tab<" the tab before. */

@@ -78,23 +78,23 @@ val SHEET_WIDE = 380.dp
 
 /**
  * Where a tall video in Swipe ends (its foot), the bar in the room below it: where the screen has that much more room than it.
- * The two together sit in the middle of the screen's height, so a tall phone's spare height is shared above and below them
- * (a phone as tall as the video and its bar: at the top, as before).
+ * The video sits in the middle of the screen's height where the black under it holds the bar (a tall phone: Cruezxsp's 20.5:9 found it
+ * high with the bar centred along with it); else as near the middle as leaves the bar its room below ([feedTop]).
  */
-fun flushTop(w: Float, h: Float, ratio: Float, room: Float): Float? {
+fun flushTop(w: Float, h: Float, ratio: Float, room: Float): Float? = feedTop(w, h, ratio, room)?.let { it + w / ratio }
+
+/** How far below the screen's top that video begins: half the spare height, or less, as the bar needs [room] under it. Null: no room, it fills the screen. */
+fun feedTop(w: Float, h: Float, ratio: Float, room: Float): Float? {
     if (w <= 0f || h <= w || ratio !in .3f..0.95f) return null
-    val tall = w / ratio
-    if (h - tall < room) return null
-    return tall + (h - tall - room) / 2
+    val spare = h - w / ratio
+    if (spare < room) return null
+    return minOf(spare / 2, spare - room)
 }
 
-/** How far below the screen's top that video begins, from where it ends ([flushTop]): the spare height left under its bar. */
-fun feedLift(h: Float, foot: Float, room: Float): Float = (h - foot - room).coerceAtLeast(0f)
-
-/** The box such a video is drawn in, below its lift down to its foot; null where it doesn't sit so. */
+/** The box such a video is drawn in, below its top down to its foot; null where it doesn't sit so. */
 fun feedArea(w: Int, h: Int, ratio: Float, room: Float, d: androidx.compose.ui.unit.Density): Modifier? {
-    val foot = flushTop(w.toFloat(), h.toFloat(), ratio, room) ?: return null
-    return with(d) { Modifier.fillMaxWidth().height(foot.toDp()).padding(top = feedLift(h.toFloat(), foot, room).toDp()) }
+    val top = feedTop(w.toFloat(), h.toFloat(), ratio, room) ?: return null
+    return with(d) { Modifier.fillMaxWidth().height((top + w / ratio).toDp()).padding(top = top.toDp()) }
 }
 
 /** The room below such a video for the line of time and the bar, the phone's own bar beneath them. */
@@ -103,10 +103,10 @@ fun feedRoom(): Float { val d = LocalDensity.current; return with(d) { FEED_FOOT
 
 /** The corners of that video rounded off (the top ones too where it is lower than the top): black over its own corners, so whatever draws the video. */
 @Composable
-fun RoundedFoot(bottom: Dp, modifier: Modifier = Modifier) {
-    val r = 18.dp; val room = feedRoom()
+fun RoundedFoot(bottom: Dp, ratio: Float, modifier: Modifier = Modifier) {
+    val r = 18.dp
     Canvas(modifier.fillMaxSize()) {
-        val k = r.toPx(); val w = size.width; val b = bottom.toPx(); val t = feedLift(size.height, b, room)
+        val k = r.toPx(); val w = size.width; val b = bottom.toPx(); val t = b - w / ratio
         drawPath(Path().apply { moveTo(0f, b - k); lineTo(0f, b); lineTo(k, b); arcTo(Rect(0f, b - 2 * k, 2 * k, b), 90f, 90f, false); close() }, Color.Black)
         drawPath(Path().apply { moveTo(w, b - k); lineTo(w, b); lineTo(w - k, b); arcTo(Rect(w - 2 * k, b - 2 * k, w, b), 90f, -90f, false); close() }, Color.Black)
         if (t >= k) {
@@ -271,5 +271,5 @@ fun EpisodeSheetView(
 }
 
 
-/** The room a video at the top leaves below it at the least, for the line of time and the bar (and the phone's own bar beneath). */
-val FEED_FOOT = 96.dp
+/** The room a video leaves below it at the least, for the line of time along its foot and the bar (and the phone's own bar beneath). */
+val FEED_FOOT = 88.dp

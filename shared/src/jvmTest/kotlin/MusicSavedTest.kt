@@ -25,5 +25,8 @@ class MusicSavedTest {
         assertEquals(listOf("1", "5"), merged.liked.map { it.id })
         assertEquals(listOf("2", "3"), merged.lists.single { it.id == "x" }.songs.map { it.id }); assertTrue(merged.lists.any { it.id == "y" })
         assertEquals(1, merged.following.size)
+        // Lists kept downloaded: both; the choices as they are here.
+        val kept = Saved(music = MusicSaved(keptDown = listOf("x"), choices = MusicChoices(fromOthers = false))).shelf().merged(Saved(music = MusicSaved(keptDown = listOf("liked", "x"), choices = MusicChoices(fromBrowser = false))).shelf()).music
+        assertEquals(listOf("x", "liked"), kept.keptDown); assertEquals(MusicChoices(fromOthers = false), kept.choices)
     }
 }

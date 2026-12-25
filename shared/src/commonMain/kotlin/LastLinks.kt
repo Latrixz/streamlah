@@ -9,8 +9,8 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 
-/** A stream that played, with the subtitles it came with, and when. */
-@Serializable data class KeptLink(val stream: Stream, val subtitles: List<Subtitle> = emptyList(), val at: Long)
+/** A stream that played, with the subtitles it came with, and when; [pick] the name of its title's pick as it did ([Store.picked]), which it may have played in place of. */
+@Serializable data class KeptLink(val stream: Stream, val subtitles: List<Subtitle> = emptyList(), val at: Long, val pick: String? = null)
 
 /**
  * The link each episode last played with, so it plays again at once instead of being looked for anew: on this device only,
@@ -34,12 +34,25 @@ class LastLinks(private val platform: Platform, private val scope: CoroutineScop
         Streams(listOf(k.stream), k.subtitles)
     }
 
-    fun keep(key: String, stream: Stream, subtitles: List<Subtitle>) = scope.launch(Dispatchers.Default) {
+    /** The name of the pick there was as [key]'s link played ([KeptLink.pick]). */
+    suspend fun pickOf(key: String): String? = withContext(Dispatchers.Default) { writing.withLock { if (hushed()) inSpace[key] else read()[key] }?.pick }
+
+    fun keep(key: String, stream: Stream, subtitles: List<Subtitle>, pick: String? = null) = scope.launch(Dispatchers.Default) {
         writing.withLock {
-            if (hushed()) { inSpace[key] = KeptLink(stream, subtitles, platform.now()); return@withLock }
+            if (hushed()) { inSpace[key] = KeptLink(stream, subtitles, platform.now(), pick); return@withLock }
             val m = read()
-            m.remove(key); m[key] = KeptLink(stream, subtitles, platform.now())
+            m.remove(key); m[key] = KeptLink(stream, subtitles, platform.now(), pick)
             m.keys.toList().dropLast(MOST).forEach(m::remove)
+            runCatching { platform.write(FILE, json.encodeToString(m.toMap())) }
+        }
+    }
+
+    /** Subtitles that came once [url] was playing: kept with it, where it is still the one kept for [key]. */
+    fun more(key: String, url: String, subtitles: List<Subtitle>) = scope.launch(Dispatchers.Default) {
+        writing.withLock {
+            if (hushed()) { inSpace[key]?.takeIf { it.stream.url == url && it.subtitles != subtitles }?.let { inSpace[key] = it.copy(subtitles = subtitles) }; return@withLock }
+            val m = read(); val k = m[key]?.takeIf { it.stream.url == url && it.subtitles != subtitles } ?: return@withLock
+            m[key] = k.copy(subtitles = subtitles)
             runCatching { platform.write(FILE, json.encodeToString(m.toMap())) }
         }
     }

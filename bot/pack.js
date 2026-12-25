@@ -1,7 +1,7 @@
 /**
  * Shared sets of extensions: POST /pack from the app keeps what a person chose to share (the addresses of their lists of
  * extensions of every kind, the extensions they installed from each, Stremio add-ons, Nuvio lists, music sources, Live TV
- * playlists and websites with what the app found of them) under a code of six letters; GET /pack/<code> is its page, which opens StreamLah on it
+ * playlists, websites with what the app found of them, and parts of their settings, [setupOf]) under a code of six letters; GET /pack/<code> is its page, which opens StreamLah on it
  * (streamlah://pack?code=…), and GET /pack/<code>.json what the app reads.
  *
  * Anyone can make one (the app carries no secret), so what comes is held short: addresses only (http, https), names cut
@@ -50,6 +50,34 @@ function siteOf(m) {
   return o;
 }
 
+/** The parts of settings a set may have (the app's SetupLine), and what each is called on its page. */
+export const SETUP = { colours: "Theme", cards: "Theme", rows: "Home and tabs", tabs: "Home and tabs", controls: "Player and subtitles", subtitles: "Player and subtitles",
+  languages: "Player and subtitles", playing: "Player and subtitles", manga: "Manga and novels", novels: "Manga and novels", language: "App language" };
+const SETUP_MOST = 16 * 1024;
+/** A setting's value: a number, a yes or no, a short word that is no address, or a few of them; undefined for anything else. The app takes only the fields it knows. */
+function setting(v, deep = 0) {
+  if (v === null || typeof v === "boolean" || (typeof v === "number" && Number.isFinite(v))) return v;
+  if (typeof v === "string") return v.length <= 80 && !/[\u0000-\u001f]|:\/\//.test(v) ? v : undefined;
+  if (deep >= 4 || typeof v !== "object") return undefined;
+  if (Array.isArray(v)) return v.length > 200 ? undefined : v.map((x) => setting(x, deep + 1)).filter((x) => x !== undefined);
+  return Object.fromEntries(Object.entries(v).slice(0, 80).filter(([k]) => /^[\w-]{1,40}$/.test(k)).map(([k, x]) => [k, setting(x, deep + 1)]).filter(([, x]) => x !== undefined));
+}
+function setupOf(o) {
+  if (!o || typeof o !== "object" || Array.isArray(o)) return null;
+  const out = {};
+  for (const k of Object.keys(SETUP)) if (o[k] && typeof o[k] === "object" && !Array.isArray(o[k])) { const v = setting(o[k]); if (Object.keys(v).length) out[k] = v; }
+  return Object.keys(out).length && JSON.stringify(out).length <= SETUP_MOST ? out : null;
+}
+/** Where the person put sources themselves (a source in Audiobooks), by the source's id: the app's categories only. */
+const MEDIA = new Set(["Films", "Shorts", "Anime", "Manga", "Novels", "Audiobooks", "Music"]);
+function placedOf(o) {
+  if (!o || typeof o !== "object" || Array.isArray(o)) return null;
+  const all = Object.entries(o).slice(0, 400).filter(([k, v]) => k && k.length <= 300 && !/[\u0000-\u001f]/.test(k) && Array.isArray(v)).map(([k, v]) => [k, [...new Set(v.filter((m) => MEDIA.has(m)))]]);
+  return all.length ? Object.fromEntries(all) : null;
+}
+/** The kinds of settings a set has, by what a person calls them, each once. */
+const setupNames = (p) => [...new Set(Object.keys(p.settings ?? {}).map((k) => SETUP[k]).filter(Boolean))];
+
 /** What the app sent, held to what may be kept; or { error }. */
 export function asked(o) {
   if (!o || typeof o !== "object") return { error: "pack" };
@@ -62,7 +90,10 @@ export function asked(o) {
   const websites = (Array.isArray(o.websites) ? o.websites : []).slice(0, 40).map((w) => { const n = named(w); if (!n) return null; const site = siteOf(w.site); return site ? { ...n, site } : n; }).filter(Boolean);
   const p = { v: 1, name: plain(o.name, 60), lists, addons: plainList(o.addons, 100), nuvio: plainList(o.nuvio, 40), music, live: plainList(o.live, 60) };
   if (websites.length) p.websites = websites;
-  if (!lists.length && !p.addons.length && !p.nuvio.length && !music.length && !p.live.length && !websites.length) return { error: "empty" };
+  const settings = setupOf(o.settings), placed = placedOf(o.placed);
+  if (settings) p.settings = settings;
+  if (placed) p.placed = placed;
+  if (!lists.length && !p.addons.length && !p.nuvio.length && !music.length && !p.live.length && !websites.length && !settings) return { error: "empty" };
   return p;
 }
 
@@ -109,13 +140,13 @@ export function says(p) {
   const n = (k, one, many) => (k ? `${k} ${k === 1 ? one : many}` : null);
   const ext = p.lists.reduce((a, l) => a + l.plugins.length, 0) + p.music.reduce((a, l) => a + l.plugins.length, 0);
   return [n(p.lists.length + p.music.length, "list", "lists"), n(ext, "extension", "extensions"), n(p.addons.length, "Stremio add-on", "Stremio add-ons"),
-    n(p.nuvio.length, "Nuvio list", "Nuvio lists"), n(p.live.length, "Live TV playlist", "Live TV playlists"), n((p.websites ?? []).length, "website", "websites")].filter(Boolean).join(", ");
+    n(p.nuvio.length, "Nuvio list", "Nuvio lists"), n(p.live.length, "Live TV playlist", "Live TV playlists"), n((p.websites ?? []).length, "website", "websites"), n(setupNames(p).length, "kind of settings", "kinds of settings")].filter(Boolean).join(", ");
 }
 
 /** GET /pack/<code>: what the set has, a button that opens it in the app, and where to get the app; with a preview for chat apps. */
 export function page(code, p) {
-  const title = p.name ? `${p.name} · Streamlah extensions` : "Streamlah extensions to install";
-  const about = `${says(p)}. Open in Streamlah to choose and install them.`;
+  const title = p.name ? `${p.name} · Streamlah setup` : "A Streamlah setup";
+  const about = `${says(p)}. Open in Streamlah to choose what to add.`;
   const group = (head, rows) => rows.length ? `<h2>${esc(head)}</h2><ul>${rows.map((r) => `<li>${r}</li>`).join("")}</ul>` : "";
   const lists = p.lists.map((l) => `<b>${esc(l.name || l.url)}</b> <i>${esc(l.kind)}</i>${l.plugins.length ? `<br><small>${esc(l.plugins.map((x) => x.name || x.id).join(", "))}</small>` : ""}`);
   const music = p.music.map((l) => `<b>${esc(l.name || l.url)}</b>${l.plugins.length ? `<br><small>${esc(l.plugins.map((x) => x.name || x.id).join(", "))}</small>` : ""}`);
@@ -129,10 +160,10 @@ main{padding:28px 22px;max-width:34em;width:100%}h1{font-size:1.5rem;margin:0 0 
 a.b{display:inline-block;background:#c6f04e;color:#0b0c0f;font-weight:600;text-decoration:none;padding:14px 26px;border-radius:26px}
 h2{font-size:.85rem;color:#a7a9b0;font-weight:600;margin:1.6em 0 .4em}ul{list-style:none;padding:0;margin:0}li{background:#17181d;border-radius:12px;padding:10px 14px;margin:6px 0;overflow-wrap:anywhere}
 i{color:#c6f04e;font-style:normal;font-size:.8rem;margin-left:.4em}small{color:#a7a9b0}p{color:#a7a9b0;line-height:1.5}p a{color:#c6f04e}</style>
-<main><h1>🧩 ${esc(p.name || "Extensions to install")}</h1><p>${esc(says(p))}</p><div class="c">${pretty(code)}</div>
+<main><h1>🧩 ${esc(p.name || "Streamlah setup")}</h1><p>${esc(says(p))}</p><div class="c">${pretty(code)}</div>
 <a class="b" href="${deep(code)}">Open in Streamlah</a>
-<p>No Streamlah yet? <a href="${GUIDE}">Get it here</a>, then open this page again.<br>In Streamlah you can also enter the code under Settings → Share extensions.</p>
-${group("Lists of extensions", lists)}${group("Stremio add-ons", names(p.addons))}${group("Nuvio lists", names(p.nuvio))}${group("Music sources", music)}${group("Live TV playlists", names(p.live))}${group("Websites", names(p.websites ?? []))}
+<p>No Streamlah yet? <a href="${GUIDE}">Get it here</a>, then open this page again.<br>In Streamlah you can also enter the code under Settings → Share setup (Share extensions in an older version${p.settings ? ", which adds the extensions but not the settings" : ""}).</p>
+${group("Settings", setupNames(p).map(esc))}${group("Lists of extensions", lists)}${group("Stremio add-ons", names(p.addons))}${group("Nuvio lists", names(p.nuvio))}${group("Music sources", music)}${group("Live TV playlists", names(p.live))}${group("Websites", names(p.websites ?? []))}
 </main></html>`;
 }
 

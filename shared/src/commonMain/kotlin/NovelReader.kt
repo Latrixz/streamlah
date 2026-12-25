@@ -76,14 +76,20 @@ fun NovelReaderScreen(r: Screen.Novel, nav: Nav) {
     val by = ownAiOf(store.prefs, store.saved.keys)
     var translated by remember(chapter.data, into, by) { mutableStateOf<List<Passage>?>(null) }
     var translating by remember(chapter.data, into, by) { mutableStateOf(false) }
-    LaunchedEffect(raw, into, by) {
+    // The model on this device short of memory just then: said over the chapter, with Google for it instead ([google]) or again.
+    var short by remember(chapter.data, into, by) { mutableStateOf(false) }
+    var google by remember(chapter.data, into, by) { mutableStateOf(false) }
+    var again by remember(chapter.data) { mutableIntStateOf(0) }
+    LaunchedEffect(raw, into, by, google, again) {
         val got = raw ?: return@LaunchedEffect
         if (into == null) return@LaunchedEffect
-        translating = true
+        translating = true; short = false
         var partly = false
-        translated = try { translateChapter(store.platform, r.title.key + "|" + chapter.data, got, into, source) { partly = true } } catch (e: CancellationException) { throw e } catch (_: Throwable) { null }
+        // Downloaded translated: from its page beside it, with no connection. Paragraphs shown as they are translated.
+        translated = try { store.downloads.saidOf(r.title, chapter.data, into) ?: translateChapter(store.platform, r.title.key + "|" + chapter.data, got, into, source, sofar = { translated = it }, google = google) { partly = true } } catch (e: CancellationException) { throw e } catch (_: Throwable) { null }
         translating = false
-        if (translated == null) store.notice = tr("This chapter couldn't be translated")
+        if (translated == null && !google && by?.onDevice == true && aiTurnedAway?.short == true) short = true
+        else if (translated == null) store.notice = tr("This chapter couldn't be translated")
         // Some paragraphs left as they were (an AI busy or at its limit): said, and asked again when it is opened again.
         else if (partly) store.notice = tr("Only part of this chapter could be translated. Open it again to try the rest")
         // The next one translated too, by the time this one ends.
@@ -194,6 +200,8 @@ fun NovelReaderScreen(r: Screen.Novel, nav: Nav) {
         }
     }
     DisposableEffect(Unit) { store.platform.fullScreen(true); onDispose { store.platform.fullScreen(false) } }
+    // The sounds chosen to read to.
+    PlaysAmbience(store) { aloud }
     // The screen kept on while reading, where the person wants it.
     DisposableEffect(store.prefs.bookAwake) { store.platform.keepAwake(store.prefs.bookAwake); onDispose { store.platform.keepAwake(false) } }
     // Scrolling by itself, for now (not kept): a little each frame, faster with the speed; it stops at the chapter's end.
@@ -347,11 +355,14 @@ fun NovelReaderScreen(r: Screen.Novel, nav: Nav) {
                 }
             } }
         }
+        // Over the page, under all that opens over it.
+        if (error == null && !got.isNullOrEmpty()) MovingBackground(store)
+        if (short) MemoryShortBar(Modifier.align(Alignment.TopCenter), { google = true }, { again++ })
         // Over words chosen: Copy, Select all, and a bookmark at their paragraph.
         ChosenBar(chosen, origin, if (count > 0 && store.space == null) { { chosen.passage(if (paged) turns.page() else 0)?.let { markHere(store, nav, here(it)) } } } else null)
         // Reading aloud: its own small bar, over the words or above the others.
         if (voice != null && (aloud || spot != null)) Row(
-            Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = if (shown) 84.dp else 22.dp)
+            Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = if (shown && p.ambience.on) 136.dp else if (shown) 84.dp else 22.dp)
                 .background(Color(0xF0000000), RoundedCornerShape(26.dp)).padding(horizontal = 8.dp, vertical = 4.dp),
             Arrangement.spacedBy(6.dp), Alignment.CenterVertically,
         ) {
@@ -385,6 +396,7 @@ fun NovelReaderScreen(r: Screen.Novel, nav: Nav) {
                 if (count > 0 && store.space == null) PlayerKey(Icons.bookmark, if (keptHere) tr("Remove bookmark") else tr("Bookmark"), 40, if (keptHere) Ink.pandan else Color.White) { markHere(store, nav, here()) }
             }
             Column(Modifier.align(Alignment.BottomCenter).fillMaxWidth().onFocusChanged { bottomIn = it.hasFocus }.background(Color(0xE6000000)).navigationBarsPadding().padding(horizontal = 16.dp, vertical = 10.dp), Arrangement.spacedBy(8.dp)) {
+                AmbienceBar(store)
                 Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(10.dp), Alignment.CenterVertically) {
                     PlayerKey(Icons.previous, tr("Chapter before"), 40, if (before != null) Color.White else Color.White.copy(alpha = .3f)) { go(r.index - 1) }
                     Txt(if (count > 0) tr("{1}% read", (within * 100).toInt()) else "", type.label.copy(color = Color.White), Modifier.weight(1f))
@@ -443,4 +455,20 @@ internal fun sameSentence(was: Passage?, now: Passage?, k: Int): Int {
     val b = (now as? Passage.Text)?.text?.let(::sentences)?.size ?: return 0
     if (a == b || a <= 1 || b == 0) return k.coerceIn(0, (b - 1).coerceAtLeast(0))
     return (k * b / a).coerceIn(0, b - 1)
+}
+
+/** Over a chapter the model on this device couldn't translate, its memory taken by other apps just then: Google for it, or again. */
+@Composable
+internal fun MemoryShortBar(modifier: Modifier, google: () -> Unit, again: () -> Unit) {
+    val type = LocalType.current
+    Column(modifier.statusBarsPadding().padding(top = 64.dp, start = 14.dp, end = 14.dp).widthIn(max = 560.dp).fillMaxWidth()
+        .background(Ink.raised, RoundedCornerShape(20.dp)).border(1.dp, Ink.line, RoundedCornerShape(20.dp)).padding(16.dp)) {
+        Txt(tr("Not enough memory free to translate here"), type.label.copy(fontSize = 16.sp, fontWeight = FontWeight.Bold), maxLines = 2)
+        Txt(tr("Closing other apps frees it. Or translate this chapter with Google instead."), type.small.copy(color = Ink.mute), Modifier.padding(top = 4.dp), 3)
+        // Under each other where long words leave no room beside.
+        androidx.compose.foundation.layout.FlowRow(Modifier.padding(top = 12.dp), horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Button(tr("Google for this chapter"), null, Look.Primary) { google() }
+            Button(tr("Try again"), null) { again() }
+        }
+    }
 }

@@ -74,7 +74,9 @@ object Shared {
     internal fun left() = platform.left()
     internal fun back() = platform.back()
     // Not made yet where the screen closed while it showed only a start's trouble (StartTrouble): nothing to let go of.
-    fun attach(activity: ComponentActivity?) { if (::platform.isInitialized) platform.attach(activity) }
+    fun attach(activity: ComponentActivity) { if (::platform.isInitialized) platform.attach(activity) }
+    /** [activity] destroyed; another may be up already (AndroidPlatform.detach). */
+    fun detach(activity: ComponentActivity) { if (::platform.isInitialized) platform.detach(activity) }
     /** The screen left: the icon chosen goes on now (AndroidPlatform.iconOnLeaving). */
     fun leaving() { if (store != null) platform.iconOnLeaving() }
 }
@@ -95,6 +97,8 @@ fun ComponentActivity.showStreamLah() {
     addOnUserLeaveHintListener { Shared.left() }
     lifecycle.addObserver(androidx.lifecycle.LifecycleEventObserver { _, e -> if (e == androidx.lifecycle.Lifecycle.Event.ON_RESUME) Shared.back() })
     enableEdgeToEdge()
+    // The opening animation, once for the app's start (not as the screen comes back while the app runs).
+    Opening.arm()
     // On a TV, Compose's animations go as fast as StillMotion says: not at all with light graphics.
     if (store.platform.isTv) setContent(stillOnTv(store)) { App(store) } else setContent { App(store) }
     // A mouse pressed outside what has the focus takes it away. An older television then hands it to the first thing on
@@ -102,8 +106,10 @@ fun ComponentActivity.showStreamLah() {
     if (store.platform.isTv) composeView(window.decorView)?.autoClearFocusBehavior = androidx.compose.ui.platform.AutoClearFocusBehavior.None
     if (store.platform.isTv) holdRefocus()
     if (store.platform.isTv) QuietAccessibility.keep(this, window.decorView)
-    // The app paints every pixel; the window's own ground would be painted beneath all of them.
-    window.setBackgroundDrawable(null)
+    // A TV: the app paints every pixel; the window's own ground would be painted beneath all of them. A phone keeps it, in the
+    // app's own colour (AndroidPlatform.bars): its window is moved and resized as the keyboard comes and goes, and without a
+    // ground the strip not yet painted showed white on some phones (Discord, Settings' search with the status bar hidden).
+    if (store.platform.isTv) window.setBackgroundDrawable(null)
 }
 
 /**

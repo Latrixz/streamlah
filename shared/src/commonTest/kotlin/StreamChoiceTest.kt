@@ -65,4 +65,9 @@ class StreamChoiceTest {
         assertEquals(emptyList(), dubsOf(all[1], all))
         assertEquals(tr("Dub"), dubLabel("Dubbed")); assertEquals(tr("Sub"), dubLabel("sub"))
     }
+    /** The player says the video's own length where the source's is far too short, else the source's. */
+    @Test fun lengthInThePlayer() {
+        assertEquals(202, lengthSaid(3, 12_146_000)); assertEquals(195, lengthSaid(195, 12_146_000)); assertEquals(195, lengthSaid(195, 10_000))
+        assertEquals(3, lengthSaid(3, 0)); assertEquals(null, lengthSaid(null, 12_146_000)); assertEquals(null, lengthSaid(0, 12_146_000))
+    }
 }

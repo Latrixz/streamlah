@@ -3,6 +3,7 @@ package com.streamlah
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.focusGroup
+import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
@@ -42,11 +43,27 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.decodeFromString
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.contentOrNull
 
 /** Channels of the person's playlists: played as an address is, with what the playlist says to ask with. */
 const val LIVE = "live/Playlist"
 /** How many channels Live TV's row on Home has while its group has none; View more has them all. */
 const val LIVE_ROW = 15
+/**
+ * A group's [had] keys once its row is arranged as [shown] (and [out] taken off it): the row has only the channels this device has,
+ * so those it hasn't (a playlist not loaded here, gone from its list, a channel another version knows by another key) keep their
+ * places rather than being lost from the group on every device. Those of the row not in it before (the first of them all, shown
+ * while it has none here) come after.
+ */
+fun arrangedKeys(had: List<String>, shown: List<String>, out: String? = null): List<String> {
+    val here = shown.toHashSet(); val next = shown.iterator()
+    val kept = had.filter { it != out }.mapNotNull { k -> if (k in here) (if (next.hasNext()) next.next() else null) else k }
+    return (kept + shown.filter { it !in kept }).distinct()
+}
+
 /** Favourites' id among the groups of channels: [Prefs.liveRowFrom]'s "" from before there were groups. */
 const val FAVOURITES = ""
 /** How long an extension is waited on for its live channels before Live TV goes on without them. */
@@ -55,7 +72,22 @@ const val SOURCE_WAIT = 90_000L
 const val LOW_WAIT = 45_000L
 /** How many channels a device short of memory keeps for its next start ([LiveTv.load]). */
 const val LOW_KEPT = 4_000
+/** How many other places a channel that doesn't play is tried at ([LiveTv.alike]). */
+private const val ALIKE_MOST = 6
 internal const val KEPT = "kept:"
+/** What a playlist that came empty is asked again as ([LiveTv.fetched]). */
+internal const val PLAYLIST_AGENT = "okhttp/4.12.0"
+/** Home's row's channels and what they show, kept by themselves ([LiveTv.startRow]): Home doesn't read or fetch them all. */
+private const val ROW_FILE = "live-row.json"
+/** Each profile's row is its own, as its favourites are. */
+private fun rowFile(profile: String) = if (profile == MAIN) ROW_FILE else "live-row-$profile.json"
+/** How old Home's kept row may be before its feeds are asked again (a day). */
+private const val ROW_FRESH = 24L * 3600 * 1000
+
+/** Home's row as kept: its channels (of every group and the first of them all), from which feeds, and their guide. */
+@Serializable private class RowKept(val at: Long = 0, val feeds: List<String> = emptyList(), val channels: List<Channel> = emptyList(), val shows: Map<String, List<Programme>> = emptyMap(),
+    /** iptv-org's logos for those without one of their own ([LiveLogos.spare]): Home doesn't read its whole index for a row. */
+    val logos: Map<String, List<String>> = emptyMap())
 /** Playlists' logos are mostly on Wikimedia, which turns away Java's own name for itself: they are asked for by the app's. */
 private val logoHeaders = mapOf("User-Agent" to "Streamlah (https://github.com/Latrixz/streamlah)")
 
@@ -70,7 +102,9 @@ private val logoHeaders = mapOf("User-Agent" to "Streamlah (https://github.com/L
     /** How many channels each of [groups] holds, in its order; how many of each of the person's own groups' are here, by id. */
     val sizes: List<Int> = emptyList(), val owned: Map<String, Int> = emptyMap(),
     /** Whether [shown] comes from more than one feed: each tile then says which. */
-    val mixed: Boolean = false)
+    val mixed: Boolean = false,
+    /** Those of [shown] kept though their playlist no longer lists them, by title key. */
+    val gone: Set<String> = emptySet())
 
 /** A group of channels the person made, in their order: by title key. */
 @Serializable @Immutable data class LiveGroup(val id: String, val name: String, val keys: List<String> = emptyList())
@@ -85,10 +119,15 @@ private val liveJson = Json { ignoreUnknownKeys = true }
 
 private val channelAddress = Regex("^(https?|rtmp|rtsp|udp)://.+", RegexOption.IGNORE_CASE)
 
-/** A playlist's channels. #EXTINF's tvg-logo and group-title, #EXTGRP, VLC's and Kodi's ways of giving a referer and user agent. */
+/**
+ * A playlist's channels. #EXTINF's tvg-logo and group-title, #EXTGRP, VLC's and Kodi's ways of giving a referer and user agent,
+ * and Kodi's inputstream.adaptive (#KODIPROP): a stream's headers, its kind, and ClearKey's keys of a protected one, as Kodi and
+ * TiviMate play them (live40's Singapore channels: Mediacorp's and StarHub's DASH, each with its key).
+ */
 fun parseM3u(text: String, feed: String, from: String): List<Channel> {
     val out = ArrayList<Channel>()
     var name: String? = null; var logo: String? = null; var group = ""; var id: String? = null; var headers = LinkedHashMap<String, String>()
+    var keyKind: String? = null; var license: String? = null; var manifest: String? = null
     val attr = Regex("([A-Za-z0-9_-]+)=\"([^\"]*)\"")
     for (raw in text.lineSequence()) {
         val line = raw.trim().removePrefix("﻿")
@@ -111,6 +150,16 @@ fun parseM3u(text: String, feed: String, from: String): List<Channel> {
                 val (k, v) = line.substringAfter(':').split('=', limit = 2).let { it[0].trim().lowercase() to it.getOrElse(1) { "" }.trim() }
                 if (k == "http-referrer" || k == "http-referer") headers["Referer"] = v else if (k == "http-user-agent") headers["User-Agent"] = v else if (k == "http-origin") headers["Origin"] = v
             }
+            line.startsWith("#KODIPROP:", true) -> {
+                val (k, v) = line.substringAfter(':').split('=', limit = 2).let { it[0].trim().lowercase() to it.getOrElse(1) { "" }.trim() }
+                when (k.removePrefix("inputstream.adaptive.")) {
+                    "license_type" -> keyKind = v.lowercase()
+                    "license_key" -> license = v
+                    "manifest_type" -> manifest = v.lowercase()
+                    "stream_headers", "common_headers", "manifest_headers" -> v.split('&').forEach { p -> val kv = p.split('=', limit = 2)
+                        if (kv.size == 2 && kv[0].isNotBlank()) headers[headerName(kv[0].trim())] = runCatching { decodeAddress(kv[1]) }.getOrDefault(kv[1]).trim() }
+                }
+            }
             line.startsWith("#") -> {}
             else -> {
                 // Kodi's: the address, then | and what to ask with.
@@ -118,14 +167,37 @@ fun parseM3u(text: String, feed: String, from: String): List<Channel> {
                 line.substringAfter('|', "").split('&').forEach { p -> val kv = p.split('=', limit = 2); if (kv.size == 2 && kv[0].isNotBlank()) headers[kv[0].trim()] = runCatching { decodeAddress(kv[1]) }.getOrDefault(kv[1]) }
                 if (channelAddress.matches(url)) {
                     val referer = headers.remove("Referer")
-                    val t = Title(name?.ifBlank { null } ?: nameOfAddress(url), directData(url, referer, headers.toMap(), liveKind(url)), LIVE, logo, null, "Live")
+                    val kind = when (manifest) { "mpd", "dash" -> "DASH".takeIf { streamKindOf(url) != "DASH" }; "hls" -> "M3U8".takeIf { streamKindOf(url) != "M3U8" }; else -> null } ?: liveKind(url)
+                    val t = Title(name?.ifBlank { null } ?: nameOfAddress(url), directData(url, referer, headers.toMap(), kind, keys = kodiKeys(keyKind, license)), LIVE, logo, null, "Live")
                     out += Channel(t, group.takeIf { !it.equals("undefined", true) }.orEmpty(), feed, from, id)
                 }
-                name = null; logo = null; group = ""; id = null; headers = LinkedHashMap()
+                name = null; logo = null; group = ""; id = null; headers = LinkedHashMap(); keyKind = null; license = null; manifest = null
             }
         }
     }
     return out.distinctBy { it.title.url }
+}
+
+/** A header as servers know it, where a playlist wrote it in small letters ("user-agent", "referer"). */
+private fun headerName(k: String) = when (k.lowercase()) { "user-agent" -> "User-Agent"; "referer", "referrer" -> "Referer"; "origin" -> "Origin"; "cookie" -> "Cookie"; else -> k }
+
+/**
+ * ClearKey's keys of a channel by their KID, both as hex, as Kodi's inputstream.adaptive takes them: "kid:key" (several between
+ * commas), {"kid":"key"}, or ClearKey's own JSON ({"keys":[{"kty":"oct","k":…,"kid":…}]}, in base64). None for another kind
+ * (Widevine) or a licence server's address: no player here asks one.
+ */
+internal fun kodiKeys(kind: String?, key: String?): Map<String, String> {
+    val k = key?.trim()?.takeIf { it.isNotEmpty() } ?: return emptyMap()
+    if (kind != null && "clearkey" !in kind) return emptyMap()
+    if (k.startsWith("http", true)) return emptyMap()
+    if (k.startsWith("{")) {
+        val o = runCatching { liveJson.parseToJsonElement(k) as? JsonObject }.getOrNull() ?: return emptyMap()
+        val set = o["keys"] as? JsonArray
+        val pairs = set?.mapNotNull { e -> val j = e as? JsonObject; (j?.get("kid") as? JsonPrimitive)?.contentOrNull to (j?.get("k") as? JsonPrimitive)?.contentOrNull }
+            ?: o.map { (kid, v) -> kid to (v as? JsonPrimitive)?.contentOrNull }
+        return pairs.mapNotNull { (kid, v) -> val h = v?.let(::keyHex) ?: return@mapNotNull null; (kid?.let(::keyHex) ?: return@mapNotNull null) to h }.toMap()
+    }
+    return k.split(',').mapNotNull { p -> val (kid, v) = p.split(':', limit = 2).takeIf { it.size == 2 } ?: return@mapNotNull null; (keyHex(kid) ?: return@mapNotNull null) to (keyHex(v) ?: return@mapNotNull null) }.toMap()
 }
 
 /** Most live channels are HLS, often at an address that doesn't end in .m3u8. */
@@ -173,6 +245,9 @@ class LiveTv(private val store: Store) {
     /** When the app started, for [LOW_WAIT]. */
     private val born = store.platform.now()
     private var started = false
+    /** Whether only Home's row is here ([startRow]), not every channel. */
+    private var rowOnly = false
+    private var rowJob: Job? = null
 
     /** The person's Jellyfin and Emby servers: their Live TV's channels come by themselves. */
     val servers get() = store.saved.servers.filter { it.kind == ServerKind.Jellyfin || it.kind == ServerKind.Emby }
@@ -184,6 +259,8 @@ class LiveTv(private val store: Store) {
     val listGuides: SnapshotStateMap<String, List<String>> = mutableStateMapOf()
     /** The programme guide of the channels. */
     val guide = LiveGuide(store, this)
+    /** iptv-org's logos, for channels without one of their own ([LiveLogos]). */
+    val logos = LiveLogos(store)
     /** Those of the feeds in use. */
     fun shown(all: List<Channel> = channels): List<Channel> { val off = store.prefs.liveOff; val keys = feeds.map { it.first }.toSet(); return all.filter { it.feed !in off && it.feed in keys } }
     /**
@@ -193,8 +270,70 @@ class LiveTv(private val store: Store) {
     fun row(): List<Channel> {
         // A channel in two playlists is in the row once.
         val all = shown().distinctBy { it.title.key }; val p = store.prefs; val by = all.associateBy { it.title.key }
-        val kept = rowGroup(p).keys.mapNotNull { by[it] }
+        val gone = keptHere(p)
+        val kept = rowGroup(p).keys.mapNotNull { by[it] ?: gone[it] }
         return if (kept.isNotEmpty()) kept else all.filter { it.title.key !in p.liveHidden }.take(LIVE_ROW)
+    }
+    /**
+     * The channels of Favourites and the person's groups as kept ([Saved.liveKept]), those of the feeds in use: a playlist that
+     * changes each time it is fetched (the owner's live40: six favourites of twelve gone from it, though they still played) doesn't
+     * take them away. One of a playlist removed or turned off is hidden with it; one named by hand belongs to none ([rename]).
+     */
+    fun keptHere(p: Prefs = store.prefs): Map<String, Channel> {
+        val all = store.saved.liveKept; if (all.isEmpty()) return all
+        val here = feeds.mapTo(HashSet()) { it.first }
+        return all.filterValues { c -> if (c.feed.isEmpty()) store.saved.playlists.isNotEmpty() else c.feed in here && c.feed !in p.liveOff }
+    }
+    /** Those of them the feeds don't have now, of the groups there are. */
+    private fun keptGone(all: List<Channel>): List<Channel> {
+        val kept = keptHere(); if (kept.isEmpty()) return emptyList()
+        val wanted = allGroups().flatMapTo(HashSet()) { it.keys }; val here = all.mapTo(HashSet()) { it.title.key }
+        return kept.filterKeys { it in wanted && it !in here }.values.toList()
+    }
+    /** The channels a guide is found for: those shown, and the kept ones. */
+    fun guided(): List<Channel> = shown().let { it + keptGone(it) }
+    /** Whether every channel has come, so that one not among them is known to be gone. */
+    private val allCame get() = started && !loading && channels.isNotEmpty() && store.saved.playlists.none { it.url in failed }
+    /** Whether [c] is a playlist's channel its playlist no longer lists. */
+    fun isGone(c: Channel) = allCame && c.title.source == LIVE && channels.none { it.title.key == c.title.key }
+    /** A favourite from before channels were kept, that no playlist lists: only its address is known, so that is its name until the person gives it one. */
+    private fun bare(key: String): Channel? {
+        if (!key.startsWith("$LIVE|") || store.saved.playlists.isEmpty()) return null
+        val data = key.removePrefix("$LIVE|")
+        return Channel(Title(nameOfAddress(directUrl(data)), data, LIVE, null, null, "Live"), "", "", "")
+    }
+    /** Named by the person: kept by that name, and so on Home too, until a playlist lists it again. */
+    fun rename(c: Channel, name: String) { if (name.isNotBlank()) store.keepLive { it + (c.title.key to c.copy(title = c.title.copy(name = name.trim().take(80)))) } }
+    /** The channels of the groups among [all] (and [with]) kept, those not kept yet or known by their address alone. */
+    private fun remember(all: List<Channel>, with: Channel? = null) {
+        val keys = allGroups().flatMapTo(HashSet()) { it.keys }; if (keys.isEmpty()) return
+        val had = store.saved.liveKept; val new = LinkedHashMap<String, Channel>()
+        fun look(c: Channel) { val k = c.title.key; if (c.feed.isNotEmpty() && k in keys && had[k]?.feed.isNullOrEmpty() && k !in new) new[k] = c }
+        all.forEach(::look); with?.let(::look)
+        if (new.isNotEmpty()) store.keepLive { it + new }
+    }
+    /** The groups changed: a channel put in one is kept, one no longer in any let go. */
+    private fun edit(with: Channel? = null, f: (Prefs) -> Prefs) {
+        fun keys() = allGroups().flatMapTo(HashSet()) { it.keys }
+        val had = keys(); store.setPrefs(f); val out = had - keys() - liveKeysElsewhere(store.saved)
+        if (out.any { it in store.saved.liveKept }) store.keepLive { it - out }
+        remember(channels, with)
+    }
+    /**
+     * [t] doesn't play: the same channel in the playlists here ([sameChannel]), its own playlist's first (one whose addresses
+     * change each time lists it under a new one). Playlists only: sources have other channels by the same name.
+     */
+    suspend fun alike(t: Title): Streams {
+        val me = channels.firstOrNull { it.title.key == t.key } ?: store.saved.liveKept[t.key] ?: return Streams(emptyList(), emptyList())
+        val found = LinkedHashMap<String, Channel>()
+        suspend fun look(all: List<Channel>) = withContext(Dispatchers.Default) { for (c in all) if (c.title.source == LIVE && c.title.key != t.key && sameChannel(me, c)) found.getOrPut(c.title.key) { c } }
+        if (started) look(shown())
+        // Only Home's row is here, or what is here has none: the playlists are asked, until one has it.
+        if (found.isEmpty()) for (p in store.saved.playlists.filter { it.url !in store.prefs.liveOff }.sortedByDescending { it.url == me.feed }) {
+            try { look(channelsOf(p)) } catch (e: CancellationException) { throw e } catch (_: Throwable) {}
+            if (found.isNotEmpty()) break
+        }
+        return Streams(found.values.sortedByDescending { it.feed == me.feed }.take(ALIKE_MOST).flatMap { c -> directStreams(c.title.url).links.map { it.copy(name = c.title.name + " · " + nameOf(c.feed, c.from)) } }, emptyList())
     }
     /**
      * Favourites: the group that is always there, first. It is what was "kept on Home" before ([Prefs.livePinned]), so a
@@ -208,21 +347,21 @@ class LiveTv(private val store: Store) {
     private fun withKeys(p: Prefs, id: String, keys: List<String>) =
         if (id == FAVOURITES) p.copy(livePinned = keys, liveHidden = p.liveHidden - keys.toSet()) else p.copy(liveGroups = p.liveGroups.map { if (it.id == id) it.copy(keys = keys) else it })
     /** Home's row arranged as [keys]: into the group it shows ([out] taken out of the row, should it show the first of them all). */
-    fun arrange(keys: List<String>, out: String? = null) { val id = rowGroup().id; store.setPrefs { p -> withKeys(p, id, keys).let { q -> if (out != null) q.copy(liveHidden = q.liveHidden + out) else q } } }
+    fun arrange(keys: List<String>, out: String? = null) { val id = rowGroup().id; edit { p -> withKeys(p, id, arrangedKeys(rowGroup(p).keys, keys, out)).let { q -> if (out != null) q.copy(liveHidden = q.liveHidden + out) else q } } }
 
     /** A new group, holding [c] if there is one; its id. */
     fun newGroup(name: String, c: Channel? = null): String {
         val id = "g" + store.platform.now().toString(36) + (0..999).random()
-        store.setPrefs { it.copy(liveGroups = it.liveGroups + LiveGroup(id, name.take(40), listOfNotNull(c?.title?.key))) }
+        edit(c) { it.copy(liveGroups = it.liveGroups + LiveGroup(id, name.take(40), listOfNotNull(c?.title?.key))) }
         return id
     }
-    fun setGroup(id: String, f: (LiveGroup) -> LiveGroup) = store.setPrefs { p ->
+    fun setGroup(id: String, with: Channel? = null, f: (LiveGroup) -> LiveGroup) = edit(with) { p ->
         if (id == FAVOURITES) withKeys(p, id, f(favourites(p)).keys) else p.copy(liveGroups = p.liveGroups.map { if (it.id == id) f(it) else it })
     }
     /** [c] put in group [id] (Favourites too), at its end, or taken out of it. */
-    fun toggleIn(id: String, c: Channel) { val k = c.title.key; setGroup(id) { g -> g.copy(keys = if (k in g.keys) g.keys - k else g.keys + k) } }
+    fun toggleIn(id: String, c: Channel) { val k = c.title.key; setGroup(id, c) { g -> g.copy(keys = if (k in g.keys) g.keys - k else g.keys + k) } }
     /** Gone, and Home's row back to Favourites where it showed it. */
-    fun deleteGroup(id: String) { if (id != FAVOURITES) store.setPrefs { p -> p.copy(liveGroups = p.liveGroups.filter { it.id != id }, liveRowFrom = if (p.liveRowFrom == id) FAVOURITES else p.liveRowFrom) } }
+    fun deleteGroup(id: String) { if (id != FAVOURITES) edit { p -> p.copy(liveGroups = p.liveGroups.filter { it.id != id }, liveRowFrom = if (p.liveRowFrom == id) FAVOURITES else p.liveRowFrom) } }
     /** What a group can do: show on Home (Favourites, instead of one of the person's own), and theirs be renamed or deleted. */
     fun heldGroup(g: LiveGroup, nav: Nav) {
         val onHome = rowGroup().id == g.id; val mine = g.id != FAVOURITES
@@ -246,14 +385,16 @@ class LiveTv(private val store: Store) {
         val from = LinkedHashMap<String, String>(); for (c in all) from.getOrPut(c.feed) { c.from }
         val mine = if (feed == null) all else all.filter { it.feed == feed }
         // One of the person's own groups: its channels in its order, once each, from whichever playlist.
-        val kept = own?.let { g -> val by = all.distinctBy { it.title.key }.associateBy { it.title.key }; g.keys.mapNotNull { by[it] } }
+        val kept = own?.let { g -> val by = all.distinctBy { it.title.key }.associateBy { it.title.key }; val past = keptHere(); g.keys.mapNotNull { by[it] ?: past[it] ?: if (allCame) bare(it) else null } }
         val shown = kept?.filter { query.isEmpty() || it.title.name.contains(query, true) }
             ?: mine.filter { (group == null || groupOf(it) == group) && (query.isEmpty() || it.title.name.contains(query, true)) }
         val sizes = LinkedHashMap<String, Int>(); for (c in mine) groupOf(c).let { sizes[it] = (sizes[it] ?: 0) + 1 }
         val keys = all.mapTo(HashSet()) { it.title.key }
+        val past = keptHere(); val whole = allCame
+        val gone = if (whole) kept?.filter { it.title.source == LIVE && it.title.key !in keys }?.mapTo(HashSet()) { it.title.key }.orEmpty() else emptySet()
         return LivePage(from.map { (f, by) -> f to flaggedOf(f, by) }, sizes.keys.toList(), shown,
             from.mapValues { (f, by) -> nameOf(f, by) }, all.groupingBy { it.feed }.eachCount(), all.size, sizes.values.toList(),
-            allGroups().associate { g -> g.id to g.keys.count { it in keys } }, shown.asSequence().map { it.feed }.distinct().take(2).count() > 1)
+            allGroups().associate { g -> g.id to g.keys.count { it in keys || it in past || whole && bare(it) != null } }, shown.asSequence().map { it.feed }.distinct().take(2).count() > 1, gone)
     }
 
     /** What a playlist or source is called, by its key. */
@@ -283,7 +424,7 @@ class LiveTv(private val store: Store) {
             if ("404" in (t.message ?: "")) store.platform.write(note, code); return
         }
         val found = withContext(Dispatchers.Default) { parseM3u(text, url, countryName(code, "en") ?: code) }
-        if (found.isNotEmpty() && store.saved.playlists.none { it.url == url }) { store.setPlaylists { it + Playlist(url, countryName(code, "en") ?: code) }; load() }
+        if (found.isNotEmpty() && store.saved.playlists.none { it.url == url }) { store.setPlaylists { it + Playlist(url, countryName(code, "en") ?: code) }; reload() }
         store.platform.write(note, code)
     }
 
@@ -302,7 +443,84 @@ class LiveTv(private val store: Store) {
         return if (store.saved.playlists.any { it.url == c.url }) said else tr("No free channels for {1}", countryCalled(c.code, c.name))
     }
 
-    fun start() { if (!started) { started = true; load() } }
+    /**
+     * Every channel: Live TV's page and its settings. Home asks only for its row ([startRow]): a person's playlists can come
+     * to 20,000 or 30,000 channels, read, fetched and kept in memory as the app opened, too much for a TV box or a slow phone.
+     */
+    fun start() { if (!started) { started = true; rowJob?.cancel(); if (rowOnly) { rowOnly = false; channels = emptyList() }; load(); logos.load() } }
+    /** Asked again: every channel where they are all here, else Home's row alone. */
+    fun reload() { if (started) load() else loadRow(again = true) }
+
+    /**
+     * Home's row: the channels of the person's groups and the first of them all, kept by themselves (with what they show) as
+     * every channel is kept; read from there, and fetched again where a day old, the feeds or a group changed: the feeds one
+     * at a time, in their order, only until the row has what it shows.
+     */
+    fun startRow() { if (!started && !rowOnly) { rowOnly = true; loadRow() } }
+    /** Another profile is in use: its own favourites and groups, and its row. Where every channel is here, they are its too. */
+    fun turned() {
+        if (!started) { rowJob?.cancel(); channels = emptyList(); if (rowOnly) loadRow(); return }
+        // A device short of memory fetched only the feeds the one before had on.
+        if (store.platform.lowMemory) load() else if (!loading) { movedToKeys(channels); remember(channels) }
+    }
+    /** A profile was removed: its row goes. */
+    suspend fun dropRow(profile: String) = withContext(Dispatchers.Default) { store.platform.write(rowFile(profile), "") }
+    private fun loadRow(again: Boolean = false) {
+        rowJob?.cancel()
+        val of = store.saved.profile
+        rowJob = store.scope.launch {
+            val lists = store.saved.playlists; val sources = store.liveSources; val servers = servers
+            val order = lists.map { it.url } + sources.map { it.id } + servers.map { it.sourceId }
+            val kept = withContext(Dispatchers.Default) { store.platform.read(rowFile(of))?.takeIf { it.isNotEmpty() }?.let { runCatching { liveJson.decodeFromString(RowKept.serializer(), it) }.getOrNull() } }
+            if (kept != null && !started) { channels = kept.channels; guide.takeRow(kept.shows); logos.takeRow(kept.logos); remember(kept.channels) }
+            if (order.isEmpty()) return@launch
+            val p = store.prefs
+            val wanted = (allGroups(p).flatMap { it.keys }).toHashSet()
+            // One kept is had, whether or not a playlist lists it: they aren't all fetched at each start to look for it.
+            val past = keptHere(p).filterKeys { it in wanted }
+            val have = past.keys + kept?.channels.orEmpty().mapTo(HashSet()) { it.title.key }
+            if (!again && kept != null && kept.feeds == order && store.platform.now() - kept.at < ROW_FRESH && wanted.all { it in have }) return@launch
+            if (store.platform.lowMemory) (born + LOW_WAIT - store.platform.now()).takeIf { it > 0 }?.let { delay(it) }
+            loading = true
+            try {
+                val got = ArrayList<Channel>(); val keys = HashSet<String>(); var first = 0; val most = LIVE_ROW + p.liveHidden.size
+                val missing = HashSet(wanted - past.keys)
+                fun keep(all: List<Channel>) {
+                    for (c in all) {
+                        val k = c.title.key
+                        if (k in keys) continue
+                        if (k in wanted || first < most) { got += c; keys += k; missing -= k; if (k !in wanted) first++ }
+                    }
+                }
+                suspend fun ask(f: suspend () -> List<Channel>) = try { f() } catch (e: CancellationException) { currentCoroutineContext().ensureActive(); null } catch (_: Throwable) { null }
+                val off = p.liveOff
+                // What it had of a feed that didn't answer is kept.
+                val before = kept?.channels.orEmpty().groupBy { it.feed }
+                for (pl in lists) { if (first >= most && missing.isEmpty()) break; if (pl.url in off) continue; keep(ask { channelsOf(pl) } ?: before[pl.url].orEmpty()) }
+                for (so in sources) { if (first >= most && missing.isEmpty()) break; if (so.id in off) continue; keep(ask { withTimeout(SOURCE_WAIT) { store.liveChannels(so).map { (g, t) -> Channel(t, g, so.id, so.name) } } } ?: before[so.id].orEmpty()) }
+                for (se in servers) { if (first >= most && missing.isEmpty()) break; if (se.sourceId in off) continue; keep(ask { withTimeout(SOURCE_WAIT) { (store.library.shelf(se) as? JellyfinShelf)?.liveChannels().orEmpty() } } ?: before[se.sourceId].orEmpty()) }
+                // In the feeds' order, as the row has them when every channel is here.
+                val rank = order.withIndex().associate { it.value to it.index }
+                val row = got.withIndex().sortedWith(compareBy({ rank[it.value.feed] ?: Int.MAX_VALUE }, { it.index })).map { it.value }
+                if (started) return@launch
+                channels = row + past.values.filter { it.title.key !in keys }
+                remember(row)
+                keepRow(channels, order, of)
+            } finally { loading = false }
+        }
+    }
+    /** Home's row's channels kept by themselves, with what the guide has of them: as every channel came, or the row alone. */
+    private suspend fun keepRow(all: List<Channel>, order: List<String>, of: String = store.saved.profile) {
+        if (of != store.saved.profile) return
+        val p = store.prefs; val wanted = allGroups(p).flatMap { it.keys }.toHashSet(); val most = LIVE_ROW + p.liveHidden.size
+        val on = all.filter { it.feed !in p.liveOff }.distinctBy { it.title.key }
+        val row = on.filter { it.title.key in wanted } + on.filter { it.title.key !in wanted }.take(most)
+        val keys = row.mapTo(HashSet()) { it.title.key }
+        val shows = guide.shows.filterKeys { it in keys }
+        val spare = row.associate { it.title.key to logos.spare(it) }.filterValues { it.isNotEmpty() }
+        withContext(Dispatchers.Default) { store.platform.write(rowFile(of), liveJson.encodeToString(RowKept.serializer(), RowKept(store.platform.now(), order, row, shows, spare))) }
+    }
+
     fun load() {
         job?.cancel()
         job = store.scope.launch {
@@ -361,15 +579,48 @@ class LiveTv(private val store: Store) {
                 }
                 show(true)
                 val fresh = channels
+                movedToKeys(fresh)
+                remember(fresh)
                 // Kept for the next start as one text: there, too many for its memory are not kept (they are asked for again).
                 withContext(Dispatchers.Default) { store.platform.write("live.json", if (store.platform.lowMemory && fresh.size > LOW_KEPT) "" else liveJson.encodeToString(fresh)) }
             } finally { loading = false }
             guide.load()
+            // Home's row, kept by itself for the next start, with what the guide now has of it.
+            guide.loaded()
+            keepRow(channels + keptGone(channels), lists.map { it.url } + sources.map { it.id } + servers.map { it.sourceId })
         }
     }
 
+    /**
+     * A channel that now comes with its ClearKey keys (read from #KODIPROP since 2026-12-22) is known by another key than before,
+     * its data holding them: where the person kept it (Favourites, a group of theirs, taken off Home) under the old one, by its
+     * address alone, it is kept under the new.
+     */
+    private fun movedToKeys(all: List<Channel>) {
+        val p = store.prefs
+        val mine = HashSet<String>().apply { addAll(p.livePinned); addAll(p.liveHidden); p.liveGroups.forEach { addAll(it.keys) } }
+        if (mine.none { it.startsWith("$LIVE|") }) return
+        val keyed = HashMap<String, String>()
+        for (c in all) if (c.title.source == LIVE && c.title.url.startsWith("{") && "\"keys\"" in c.title.url) keyed.getOrPut(directUrl(c.title.url)) { c.title.key }
+        if (keyed.isEmpty()) return
+        val here = all.mapTo(HashSet()) { it.title.key }
+        val moved = mine.filter { it.startsWith("$LIVE|") && it !in here }.mapNotNull { k -> keyed[directUrl(k.removePrefix("$LIVE|"))]?.let { k to it } }.toMap()
+        if (moved.isEmpty()) return
+        fun List<String>.moved() = map { moved[it] ?: it }.distinct()
+        edit { q -> q.copy(livePinned = q.livePinned.moved(), liveHidden = q.liveHidden.mapTo(LinkedHashSet()) { moved[it] ?: it }, liveGroups = q.liveGroups.map { it.copy(keys = it.keys.moved()) }) }
+    }
+
+    /**
+     * A playlist's text. Some give an app they don't know an empty page as if all were well (the owner's live40: 29,000 channels on
+     * the Mac, whose requests say okhttp, none on the iPhone): asked again as okhttp, as Android's and computers' are. Empty still,
+     * it failed: what it had is kept and Live TV says so, rather than showing nothing.
+     */
+    private suspend fun fetched(p: Playlist): String {
+        store.platform.fetch(p.url).let { if (it.isNotBlank()) return it }
+        return store.platform.send(p.url, mapOf("User-Agent" to PLAYLIST_AGENT), null).takeIf { it.ok }?.text?.takeIf { it.isNotBlank() } ?: throw EngineError(tr("Could not load {1}", p.name))
+    }
     private suspend fun channelsOf(p: Playlist): List<Channel> {
-        val text = if (p.kept) store.platform.read(p.url.removePrefix(KEPT)) ?: throw EngineError(tr("That isn't a playlist")) else store.platform.fetch(p.url)
+        val text = if (p.kept) store.platform.read(p.url.removePrefix(KEPT)) ?: throw EngineError(tr("That isn't a playlist")) else fetched(p)
         listGuides[p.url] = m3uGuides(text)
         return withContext(Dispatchers.Default) { parseM3u(text, p.url, p.name) }
     }
@@ -383,7 +634,7 @@ class LiveTv(private val store: Store) {
         val found = try { channelsOf(Playlist(u, name)) } catch (e: CancellationException) { throw e } catch (t: Throwable) { return t.message ?: tr("That isn't a playlist") }
         if (found.isEmpty()) return tr("That isn't a playlist")
         store.setPlaylists { it + Playlist(u, name) }
-        load()
+        reload()
         return counted(found.size, "channel")
     }
 
@@ -396,7 +647,7 @@ class LiveTv(private val store: Store) {
         if (store.saved.playlists.any { it.url == KEPT + file }) return tr("It's already there")
         store.platform.write(file, text)
         store.setPlaylists { it + Playlist(KEPT + file, name) }
-        load()
+        reload()
         return counted(found.size, "channel")
     }
 
@@ -406,21 +657,26 @@ class LiveTv(private val store: Store) {
         if (p.kept) store.scope.launch { runCatching { store.platform.write(p.url.removePrefix(KEPT), "") } }
     }
 
-    /** What a channel does: a playlist's plays at once, a source's opens its page. */
+    /** What a channel does: it plays. A source's (an extension's, an add-on's) is asked for first ([Screen.Opening]). */
     fun open(c: Channel, nav: Nav) {
         val t = c.title
         if (c.plays) nav.push(Screen.Play(t, listOf(Episode(t.name, null, null, t.url, null, null, null)), 0, 0))
-        else nav.push(Screen.DetailsOf(t))
+        else nav.push(Screen.Opening(t))
     }
 
     /** Held on Live TV's page: played, in Favourites or out, put in the person's groups. (Home's row is arranged where it is.) */
     fun held(c: Channel, nav: Nav) {
         val fav = c.title.key in store.prefs.livePinned
         val shows = if (store.prefs.liveGuide) guide.shows[c.title.key].orEmpty() else emptyList()
-        nav.sheet = Sheet(c.title.name, nameOf(c.feed, c.from), listOfNotNull(
+        val gone = isGone(c)
+        nav.sheet = Sheet(c.title.name, if (gone) tr("Not in its playlist now") else nameOf(c.feed, c.from), listOfNotNull(
             tr("Play") to { open(c, nav) },
             (if (fav) tr("Remove from Favourites") else tr("Add to Favourites")) to { toggleIn(FAVOURITES, c) },
             tr("Add to a group") to { nav.groupFor = c },
+            // A source's has a page there: its other streams, and what it says of it.
+            if (!c.plays) detailsWord(c.title) to { nav.push(Screen.DetailsOf(c.title)) } else null,
+            // Its playlist no longer says what it is called: the person can.
+            if (gone) tr("Rename") to { nav.naming = Naming(channel = c) } else null,
             if (shows.isNotEmpty()) tr("Today on {1}", c.title.name) to { today(c, nav) } else null,
             // A server's channels have the server's own guide; the others' is chosen among the guides there are.
             if (store.prefs.liveGuide && !c.title.url.startsWith(JELLYFIN_LIVE) && guide.channels.isNotEmpty()) tr("Choose its guide") to { nav.push(Screen.LiveGuidePick(c)) } else null,
@@ -434,6 +690,38 @@ class LiveTv(private val store: Store) {
     }
 }
 
+/**
+ * What a source's channel plays, from its page [d]: the one thing it has. Null where that is for the person to choose (more than one
+ * episode, a list of titles, nothing at all, or what its extension plays itself): its page opens.
+ */
+fun channelPlay(t: Title, d: Details): Screen.Play? {
+    if (d.title.type == OWN_PLAY || d.listing != null) return null
+    val e = d.episodes.singleOrNull() ?: d.movieData?.takeIf { d.episodes.isEmpty() }?.let { Episode(t.name, null, null, it, null, null, null) } ?: return null
+    return Screen.Play(d.title.copy(url = t.url, type = "Live", poster = d.title.poster ?: t.poster), listOf(e), 0, 0, d.background)
+}
+
+/** A source's channel on its way (Akshay Sungat, Telegram: a playlist's played at once, an add-on's opened its page): its logo and name until the player takes its place. Back leaves it. */
+@Composable
+fun OpeningScreen(s: Screen.Opening, nav: Nav) {
+    val store = LocalStore.current; val type = LocalType.current; val t = s.title
+    val here = remember { FocusRequester() }
+    if (store.platform.keys) LaunchedEffect(Unit) { here.take() }
+    LaunchedEffect(s) {
+        val next = try { val d = store.known(t) ?: store.details(t); channelPlay(t, d) ?: Screen.DetailsOf(t).also { it.details = d } }
+            catch (e: CancellationException) { throw e }
+            catch (e: Throwable) { store.checkClock(); Screen.DetailsOf(t).also { it.failed = e.message ?: tr("Could not open this title") } }
+        nav.replace(s, next)
+    }
+    Box(Modifier.fillMaxSize().background(Color.Black).focusRequester(here).focusable(), Alignment.Center) {
+        Column(Modifier.padding(horizontal = 24.dp), Arrangement.spacedBy(18.dp), Alignment.CenterHorizontally) {
+            if (t.poster != null) AsyncImage(t.poster, null, Modifier.size(120.dp), contentScale = ContentScale.Fit)
+            Txt(t.name, type.row.copy(color = Color.White, textAlign = androidx.compose.ui.text.style.TextAlign.Center), Modifier.widthIn(max = 420.dp), 2)
+            Busy()
+        }
+        if (!store.platform.isTv) Box(Modifier.align(Alignment.TopStart).padding(top = store.platform.topBar).safeDrawingPadding().padding(16.dp, 12.dp).pressable(25.dp) { nav.leave(s) }.background(Color(0x80101216), RoundedCornerShape(25.dp)).size(50.dp), Alignment.Center) { Icon(Icons.back, 22.dp, Color.White) }
+    }
+}
+
 /** A channel: its logo whole on a square, its name below. */
 @Composable
 fun ChannelTile(c: Channel, size: Dp, modifier: Modifier = Modifier, pinned: Boolean = false, ring: Boolean = false, onFocus: (() -> Unit)? = null, onLong: (() -> Unit)? = null, /** The playlist it is from, small under its name, where the channels shown come from more than one. */ from: String? = null, onClick: () -> Unit) {
@@ -443,18 +731,22 @@ fun ChannelTile(c: Channel, size: Dp, modifier: Modifier = Modifier, pinned: Boo
     val shape = if (round) CircleShape else RoundedCornerShape(18.dp); val corner = if (round) size / 2 else 18.dp
     // Under the mouse or a remote it grows a little, as a poster does; not the one being moved, which is lifted already.
     val grown = remember { androidx.compose.animation.core.Animatable(0f) }
+    val nowOn = LocalStore.current.platform; val look = cardLook
     Column(modifier.width(size)) {
-        Box(Modifier.pressable(corner, onFocus = onFocus, onLong = onLong, grows = !ring, grown = grown, onClick = onClick).size(size).background(Ink.raised, shape).border(if (ring) 2.dp else 1.dp, if (ring) Ink.pandan else Ink.line.copy(alpha = .6f), shape), Alignment.Center) {
-            val logo = c.title.poster
-            var failed by remember(logo) { mutableStateOf(logo == null) }
+        Box(Modifier.pressable(corner, onFocus = onFocus, onLong = onLong, grows = !ring, grown = grown, onClick = onClick).size(size).background(Ink.raised, shape).border(if (ring) 2.dp else 1.dp, if (ring) Ink.pandan else Ink.lineAt(.6f), shape), Alignment.Center) {
+            // Its own logo, then iptv-org's where it has none or its own doesn't load (live40's StarHub ones); its letters after.
+            // One that failed is remembered (LiveLogos.failed), so a tile drawn again goes straight to the one that loads, kept by the pictures' cache.
+            val logos = LocalStore.current.live.logos
+            val logo = logos.logos(c).firstOrNull()
+            val failed = logo == null
             val context = coil3.compose.LocalPlatformContext.current
             val request = remember(logo) { logo?.let { coil3.request.ImageRequest.Builder(context).poster(if (c.title.source == LIVE && c.title.posterHeaders == null) c.title.copy(posterHeaders = logoHeaders) else c.title, it).build() } }
-            if (!failed) AsyncImage(request, null, Modifier.fillMaxSize().padding(size * if (round) .22f else .16f), contentScale = ContentScale.Fit, onError = { failed = true })
+            if (!failed) AsyncImage(request, null, Modifier.fillMaxSize().padding(size * if (round) .22f else .16f), contentScale = ContentScale.Fit, onError = { logos.failed(logo!!) })
             else Txt(c.title.name.split(' ', '-', '_').filter { it.isNotBlank() }.take(2).joinToString("") { it.take(1).uppercase() }, type.title.copy(color = Ink.mute))
             // In Favourites: a small heart in its corner.
             if (pinned) Icon(Icons.heart, 13.dp, Ink.chili, Modifier.align(Alignment.TopEnd).padding(if (round) size * .12f else 7.dp))
         }
-        Column(Modifier.fillMaxWidth().graphicsLayer { translationY = grown.value * (size.toPx() * .03f + 4.dp.toPx()) }.padding(top = 8.dp, start = 2.dp, end = 2.dp)) {
+        Column(Modifier.fillMaxWidth().graphicsLayer { translationY = grown.value * makesRoom(size.toPx(), nowOn, look) }.padding(top = 8.dp, start = 2.dp, end = 2.dp)) {
             val centred = androidx.compose.ui.text.style.TextAlign.Center
             Txt(c.title.name, if (round) type.small.copy(textAlign = centred) else type.small, Modifier.fillMaxWidth())
             if (from != null) Txt(from, type.small.copy(color = Ink.mute.copy(alpha = .8f), fontWeight = FontWeight.Normal, fontSize = (type.small.fontSize.value - 1).sp, textAlign = if (round) centred else androidx.compose.ui.text.style.TextAlign.Start), Modifier.fillMaxWidth().padding(top = 1.dp))
@@ -470,7 +762,7 @@ fun LiveMark() {
     val type = LocalType.current
     Row(Modifier.background(Color(0xFFE5383B), RoundedCornerShape(12.dp)).padding(horizontal = 9.dp, vertical = 3.dp), Arrangement.spacedBy(5.dp), Alignment.CenterVertically) {
         Box(Modifier.size(6.dp).background(Color.White, CircleShape))
-        Txt(tr("Live").uppercase(), type.small.copy(color = Color.White, fontWeight = FontWeight.Bold))
+        Txt(capitals(tr("Live")), type.small.copy(color = Color.White, fontWeight = FontWeight.Bold))
     }
 }
 
@@ -479,7 +771,7 @@ fun LiveMark() {
 fun LiveRow(nav: Nav, edge: Dp, first: FocusRequester? = null) {
     val store = LocalStore.current; val type = LocalType.current; val wide = LocalWide.current
     val live = store.live
-    val row = remember(live.channels, store.prefs.liveOff, store.prefs.livePinned, store.prefs.liveHidden, store.prefs.liveGroups, store.prefs.liveRowFrom, store.saved.playlists, store.homeSources) { live.row() }
+    val row = remember(live.channels, store.prefs.liveOff, store.prefs.livePinned, store.prefs.liveHidden, store.prefs.liveGroups, store.prefs.liveRowFrom, store.saved.playlists, store.saved.liveKept, store.homeSources) { live.row() }
     // One of the person's own groups in the row: its name for the row's. (No heart on Favourites here: the row is a group's, all alike.)
     val group = live.rowGroup().takeIf { g -> g.id != FAVOURITES && row.any { it.title.key in g.keys } }
     if (row.isEmpty() && !(live.loading && live.channels.isEmpty())) return
@@ -544,7 +836,7 @@ fun LiveScreen(s: Screen.LiveChannels, nav: Nav) {
     // The person's own groups; one gone (deleted on another device) is let go of.
     val mine = live.allGroups(); val own = mine.firstOrNull { it.id == s.own }
     LaunchedEffect(own) { if (own == null) s.own = null }
-    val page by produceState<LivePage?>(null, live.channels, store.prefs.liveOff, store.saved.playlists, store.homeSources, Lang.code, Labels.called, feed, group, query, own, store.prefs.livePinned, store.prefs.liveGroups) {
+    val page by produceState<LivePage?>(null, live.channels, store.prefs.liveOff, store.saved.playlists, store.homeSources, Lang.code, Labels.called, feed, group, query, own, store.prefs.livePinned, store.prefs.liveGroups, store.saved.liveKept, live.loading) {
         value = withContext(Dispatchers.Default) { live.page(feed, group, query, own) }
     }
     val feeds = page?.feeds.orEmpty(); val groups = page?.groups.orEmpty(); val shown = page?.shown.orEmpty()
@@ -617,7 +909,7 @@ fun LiveScreen(s: Screen.LiveChannels, nav: Nav) {
                 items(shown.size, key = { shown[it].feed + "|" + shown[it].title.key }, contentType = { 0 }) { i ->
                     val c = shown[i]
                     // As wide as its column: the columns are at least [size], and a tile of [size] in a wider one left a gap beside it.
-                    BoxWithConstraints { ChannelTile(c, maxWidth, pinned = c.title.key in store.prefs.livePinned, onFocus = { lit = i }, onLong = { live.held(c, nav) }, from = if (mixed) names[c.feed] ?: live.nameOf(c.feed, c.from) else null) { live.open(c, nav) } }
+                    BoxWithConstraints { ChannelTile(c, maxWidth, pinned = c.title.key in store.prefs.livePinned, onFocus = { lit = i }, onLong = { live.held(c, nav) }, from = if (page?.gone?.contains(c.title.key) == true) tr("Not in its playlist now") else if (mixed) names[c.feed] ?: live.nameOf(c.feed, c.from) else null) { live.open(c, nav) } }
                 }
             } }
         }

@@ -135,6 +135,13 @@ fun main(args: Array<String>) {
     if (!mac) { Only.listen(dir) { l -> scope.launch { called.value++; if ("://" in l || l.startsWith("magnet:")) store.offer(l) } }; scope.launch(Dispatchers.IO) { takeLinks() } }
     coil3.SingletonImageLoader.setSafe { c -> coil3.ImageLoader.Builder(c).components { add(com.streamlah.PlexPictureMapper); add(com.streamlah.SmallerPictureMapper); add(AvifDecoder.Factory()); add(com.streamlah.SvgPictures); add(com.streamlah.SpacePictures); add(com.streamlah.PassedPictures); add(com.streamlah.PictureAgent) }.memoryCache { coil3.memory.MemoryCache.Builder().maxSizeBytes(160L * 1024 * 1024).build() }.diskCache { coil3.disk.DiskCache.Builder().directory(okio.Path.Companion.run { File(dir, "pictures").toOkioPath() }).maxSizeBytes(200L * 1024 * 1024).build() }.build() }
     store.start()
+    // Closed: where the player is kept and sent before the app ends (Store.leaving), the window waiting up to 4 s for the server.
+    fun leave() {
+        runCatching { store.placeNow?.invoke(); store.placeNow = null }
+        Thread { runBlocking { withTimeoutOrNull(4_000) { store.leaving(closing = true) } } }.apply { isDaemon = true; start(); join(4_500) }
+    }
+    // Cmd+Q, the dock's Quit, or the Mac shutting down.
+    if (mac) runCatching { java.awt.Desktop.getDesktop().setQuitHandler { _, r -> leave(); r.performQuit() } }
     // Links to lists and parties: the Mac hands them over, Windows starts the app with them.
     runCatching { java.awt.Desktop.getDesktop().setOpenURIHandler { e -> scope.launch { called.value++; store.offer(e.uri.toString()) } } }
     // A video dropped on the Mac's icon, or opened with the app in Finder.
@@ -179,6 +186,8 @@ fun main(args: Array<String>) {
             scope.launch { delay(1500); tellRecovered(store, report) }
         } else { replaced.add(w); fault.value = Fault(kind, report) }
     }
+    // The opening animation, once as the app starts (a window made anew after a fault doesn't play it again).
+    Opening.arm()
     application {
         val window = rememberWindowState(width = (last?.get(0) ?: 1240f).dp, height = (last?.get(1) ?: 780f).dp)
         // Out of the full screen it goes back to what it was: filling the screen, or a window.
@@ -208,7 +217,7 @@ fun main(args: Array<String>) {
             val k = minOf(window.size.width.value / 1080f, window.size.height.value / 680f).takeIf { it.isFinite() }?.coerceIn(1f, 1.7f) ?: 1f
             CompositionLocalProvider(LocalDensity provides Density(d.density * k, d.fontScale)) { FaultScreen(store, stopped, restart = { restart(dir) }, close = { kotlin.system.exitProcess(0) }) }
         } else androidx.compose.runtime.key(round.intValue) {
-        Window({ if (mac) { platform.shownNow()?.pause(); showing.value = false } else exitApplication() }, window, visible = showing.value, title = "Streamlah", icon = icon, onPreviewKeyEvent = { e ->
+        Window({ if (mac) { platform.shownNow()?.pause(); showing.value = false; store.scope.launch { store.leaving() } } else { leave(); exitApplication() } }, window, visible = showing.value, title = "Streamlah", icon = icon, onPreviewKeyEvent = { e ->
             if (e.type == KeyEventType.KeyDown && e.key in setOf(Key.DirectionUp, Key.DirectionDown, Key.DirectionLeft, Key.DirectionRight, Key.Tab)) platform.keyed = true
             false
         }, onKeyEvent = { e ->
@@ -313,13 +322,16 @@ fun main(args: Array<String>) {
                         if (kotlin.math.abs(now.width.value - fit.width.value) > 2f || kotlin.math.abs(now.height.value - fit.height.value) > 2f) window.size = fit
                     }
                 } else if (was[1] != null) {
-                    w.isAlwaysOnTop = false
+                    // Made large again from another app (its button in the small window): Streamlah comes in front of it, the
+                    // video going on, not back behind that app as it was before it floated. Kept over the others until it is.
+                    if (mac) runCatching { java.awt.Desktop.getDesktop().requestForeground(true) }
                     macButtons(true); macShape(null); windowsFrame(w, true)
                     w.minimumSize = java.awt.Dimension(420, 560)
                     window.size = was[1] as androidx.compose.ui.unit.DpSize; window.position = was[2] as androidx.compose.ui.window.WindowPosition
                     (was[0] as? WindowPlacement)?.let { if (it != WindowPlacement.Floating) window.placement = it }
                     if (store.prefs.fullScreen || platform.full) window.placement = WindowPlacement.Fullscreen
-                    was[1] = null; w.toFront()
+                    was[1] = null; w.toFront(); w.requestFocus(); page(w)?.requestFocusInWindow()
+                    delay(300); w.isAlwaysOnTop = false; w.toFront()
                 }
             }
             // Asked for again: to the front.

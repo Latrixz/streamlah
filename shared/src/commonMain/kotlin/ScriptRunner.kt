@@ -6,6 +6,8 @@ import com.dokar.quickjs.binding.FunctionBinding
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.json.*
 
 /** What a script's requests say they are where they don't say: a browser, as the sites they ask expect. */
@@ -58,70 +60,173 @@ class ScriptRunner(private val on: CoroutineDispatcher, private val world: () ->
         return JsonObject(o + ("prefs" to JsonObject(set))).toString()
     }
 
-    private suspend fun run(scripts: List<String>, done: String, timeoutMs: Long, ask: ScriptAsk? = null, other: (channel: String, text: String) -> Any?): String {
+    /** What one call has of its engine while it runs: where its answer goes, its web, what it asks. */
+    private class Call(val done: String, val world: ScriptWorld, val ask: ScriptAsk?, val other: (channel: String, text: String) -> Any?) {
         val result = CompletableDeferred<String>()
         val clearing = kotlinx.coroutines.flow.MutableStateFlow(0)
-        val world = world()
-        val js = QuickJs.create(on)
-        js.memoryLimit = 96L shl 20; js.maxStackSize = 2L shl 20
-        try {
+    }
+
+    /** An engine with an extension's setup read once, kept for its next call: [call] the one running in it. */
+    private inner class Engine(val setup: List<String>) {
+        val js = QuickJs.create(on).also { it.memoryLimit = 96L shl 20; it.maxStackSize = 2L shl 20 }
+        @kotlin.concurrent.Volatile var call: Call? = null
+        var ready = false
+        var uses = 0
+        var idleSince = 0L
+        private fun now() = call ?: throw IllegalStateException("No call")
+        init {
             js.defineBinding("__host", FunctionBinding<Any?> { a ->
+                val c = now()
                 val channel = a[0].toString(); val text = a.getOrNull(1)?.toString() ?: "{}"
                 when {
-                    channel == done -> { result.complete(text); null }
+                    channel == c.done -> { c.result.complete(text); null }
                     channel == "nuvio_log" -> { heard?.invoke(text); null }
-                    channel == "nuvio_crypto" -> world.crypto(obj(text))
-                    channel.startsWith("nuvio_dom_") -> world.page(channel.removePrefix("nuvio_dom_"), obj(text))
-                    else -> other(channel, text)
+                    channel == "nuvio_crypto" -> c.world.crypto(obj(text))
+                    channel.startsWith("nuvio_dom_") -> c.world.page(channel.removePrefix("nuvio_dom_"), obj(text))
+                    else -> c.other(channel, text)
                 }
             })
-            js.defineBinding("__hostFetch", AsyncFunctionBinding<Any?> { a -> world.fetch(obj(a[0].toString())) })
+            js.defineBinding("__hostFetch", AsyncFunctionBinding<Any?> { a -> now().world.fetch(obj(a[0].toString())) })
             js.defineBinding("__hostClear", AsyncFunctionBinding<Any?> { a ->
+                val c = now()
                 val url = (a.getOrNull(0) as? String).orEmpty()
                 val clear = clearance
                 if (clear == null || !url.startsWith("http")) null
-                else { clearing.update { it + 1 }; try { clear(url)?.let { h -> JsonObject(h.mapValues { JsonPrimitive(it.value) }).toString() } } finally { clearing.update { it - 1 } } }
+                else { c.clearing.update { it + 1 }; try { clear(url)?.let { h -> JsonObject(h.mapValues { JsonPrimitive(it.value) }).toString() } } finally { c.clearing.update { it - 1 } } }
             })
             js.defineBinding("__hostCaptcha", AsyncFunctionBinding<Any?> { a ->
+                val c = now()
                 val o = obj(a[0].toString())
                 val key = o["siteKey"]?.jsonPrimitive?.contentOrNull.orEmpty(); val url = o["url"]?.jsonPrimitive?.contentOrNull.orEmpty()
                 val solve = captcha
                 if (solve == null || key.isBlank() || !url.startsWith("http")) null
-                else { clearing.update { it + 1 }; try { solve(key, url) } finally { clearing.update { it - 1 } } }
+                else { c.clearing.update { it + 1 }; try { solve(key, url) } finally { c.clearing.update { it - 1 } } }
             })
             // What a script asks of the app itself (a Mangayomi extension's extractor): its answer as text, or null.
             js.defineBinding("__hostAsk", AsyncFunctionBinding<Any?> { a ->
+                val c = now()
                 val o = obj(a[0].toString())
-                val on = ask
+                val on = c.ask
                 if (on == null) null
-                else { clearing.update { it + 1 }; try { on(o["what"]?.jsonPrimitive?.contentOrNull.orEmpty(), o["payload"] ?: JsonNull) } finally { clearing.update { it - 1 } } }
+                else { c.clearing.update { it + 1 }; try { on(o["what"]?.jsonPrimitive?.contentOrNull.orEmpty(), o["payload"] ?: JsonNull) } finally { c.clearing.update { it - 1 } } }
             })
-            js.defineBinding("__sleep", AsyncFunctionBinding<Any?> { a -> delay((a.getOrNull(0) as? Number)?.toLong()?.coerceIn(0, 120_000) ?: 0); clearing.first { it == 0 }; null })
+            js.defineBinding("__sleep", AsyncFunctionBinding<Any?> { a -> val c = now(); delay((a.getOrNull(0) as? Number)?.toLong()?.coerceIn(0, 120_000) ?: 0); c.clearing.first { it == 0 }; null })
+        }
+        /** Its setup read, once: a big one (mangayomi.js, vega.js) from what it was compiled into before, in any engine. */
+        suspend fun prepare() {
+            if (ready) return
+            js.evaluate<Any?>(BRIDGE)
+            for (s in setup) {
+                if (s.length < COMPILED_FROM) { js.evaluate<Any?>(s); continue }
+                val code = compiled.get(s) ?: js.compile(s, "setup.js", false).also { compiled.put(s, it) }
+                js.evaluate<Any?>(code)
+            }
+            ready = true
+        }
+        fun close() { runCatching { js.close() } }
+    }
+
+    /** Big scripts compiled once (the same mangayomi.js for every Mangayomi extension), the newest few. */
+    private val compiled = object {
+        private val kept = LinkedHashMap<String, ByteArray>()
+        private val lock = Mutex()
+        suspend fun get(s: String) = lock.withLock { kept.remove(s)?.also { kept[s] = it } }
+        suspend fun put(s: String, b: ByteArray) = lock.withLock { kept[s] = b; while (kept.size > 4) kept.remove(kept.keys.first()) }
+    }
+
+    /**
+     * How many engines are kept between calls, ready (a few MB each): fewer on a device short of memory, none at 0.
+     * An engine idle longer than [IDLE_MS] is closed as the next call comes.
+     */
+    var keep = 6
+    private val idle = ArrayList<Engine>()
+    private val idleLock = Mutex()
+    private fun clock() = START.elapsedNow().inWholeMilliseconds
+
+    private suspend fun take(setup: List<String>): Engine? {
+        val old = ArrayList<Engine>()
+        val got = idleLock.withLock {
+            val t = clock()
+            idle.removeAll { e -> (t - e.idleSince > IDLE_MS).also { if (it) old += e } }
+            idle.indexOfFirst { it.setup == setup }.takeIf { it >= 0 }?.let { idle.removeAt(it) }
+        }
+        old.forEach { it.close() }
+        return got
+    }
+    private suspend fun give(e: Engine) {
+        val out = ArrayList<Engine>()
+        idleLock.withLock {
+            e.idleSince = clock()
+            if (keep > 0) idle += e else out += e
+            while (idle.size > keep.coerceAtLeast(0)) out += idle.removeAt(0)
+        }
+        out.forEach { it.close() }
+    }
+    /** Every kept engine closed (the device short of memory; extensions changed). */
+    suspend fun forget() { val out = idleLock.withLock { idle.toList().also { idle.clear() } }; out.forEach { it.close() } }
+
+    private suspend fun run(scripts: List<String>, done: String, timeoutMs: Long, ask: ScriptAsk? = null, other: (channel: String, text: String) -> Any?): String {
+        val setup = scripts.dropLast(1); val last = scripts.last()
+        val kept = take(setup)
+        val answer = runIn(kept ?: Engine(setup), last, done, timeoutMs, ask, other)
+        // A script that kept something of a call before which this one tripped over: once more, in an engine of its own.
+        if (kept != null && kept.uses > 0 && faulted(answer)) return runIn(Engine(setup), last, done, timeoutMs, ask, other)
+        return answer
+    }
+
+    private suspend fun runIn(engine: Engine, last: String, done: String, timeoutMs: Long, ask: ScriptAsk?, other: (channel: String, text: String) -> Any?): String {
+        val c = Call(done, world(), ask, other)
+        engine.call = c
+        var clean = false
+        try {
             return coroutineScope {
                 val run = launch(on) {
                     try {
-                        js.evaluate<Any?>(BRIDGE)
-                        for (s in scripts) js.evaluate<Any?>(s)
-                        result.complete("""{"error":"It gave no answer"}""")
-                    } catch (e: CancellationException) { throw e } catch (t: Throwable) { result.complete(buildJsonObject { put("error", t.message ?: t::class.simpleName) }.toString()) }
+                        engine.prepare()
+                        engine.js.evaluate<Any?>(last)
+                        c.result.complete("""{"error":"It gave no answer"}""")
+                    } catch (e: CancellationException) { throw e } catch (t: Throwable) { c.result.complete(buildJsonObject { put("error", t.message ?: t::class.simpleName) }.toString()) }
                 }
                 // Its time stands still while a site's check is being cleared for it.
                 var left = timeoutMs
                 var out: String? = null
                 while (out == null && left > 0) {
-                    out = withTimeoutOrNull(minOf(left, 1000)) { result.await() }
-                    if (clearing.value == 0) left -= 1000
+                    out = withTimeoutOrNull(minOf(left, 1000)) { c.result.await() }
+                    if (c.clearing.value == 0) left -= 1000
                 }
+                val answered = out != null
                 out = out ?: """{"error":"It took too long"}"""
-                world.close(); runCatching { js.interruptEvaluation() }
-                withTimeoutOrNull(3000) { run.cancelAndJoin() }
+                // What it left going (a request it didn't wait for, a timer) given a moment to end, else the engine is let go.
+                clean = answered && withTimeoutOrNull(SETTLE_MS) { run.join() } != null && !run.isCancelled && !(engine.uses > 0 && faulted(out))
+                c.world.close()
+                if (!clean) { runCatching { engine.js.interruptEvaluation() }; withTimeoutOrNull(3000) { run.cancelAndJoin() } }
                 out
             }
-        } finally { withContext(NonCancellable + on) { runCatching { js.close() } } }
+        } finally {
+            engine.call = null
+            engine.uses++
+            withContext(NonCancellable + on) {
+                val small = clean && engine.ready && runCatching { engine.js.memoryUsage.memoryUsedSize < KEPT_BYTES }.getOrDefault(false)
+                if (small) give(engine) else engine.close()
+            }
+        }
     }
+    private fun faulted(answer: String) = "\"error\"" in answer && FAULT.containsMatchIn(answer)
+
     private fun obj(text: String) = lax.parseToJsonElement(text).jsonObject
 
     companion object {
+        private val START = kotlin.time.TimeSource.Monotonic.markNow()
+        /** Scripts this long or more are compiled once and kept so (mangayomi.js, vega.js, lnreader.js: 340 KB and more). */
+        private const val COMPILED_FROM = 64 * 1024
+        /** An engine left unused this long is closed. */
+        private const val IDLE_MS = 3 * 60_000L
+        /** How long what a script left going after its answer may take to end, for its engine to be kept. */
+        private const val SETTLE_MS = 400L
+        /** An engine holding more than this after a call is not kept. */
+        private const val KEPT_BYTES = 24L shl 20
+        /** A script's own fault (not a site's), which an engine used before may have caused. */
+        private val FAULT = Regex("TypeError|ReferenceError|is not a function|is not defined|cannot read propert|InternalError", RegexOption.IGNORE_CASE)
         /** A plugin's code, as SkyStream runs it: in a function of its own, its four calls taken from it. */
         fun wrap(code: String) = "globalThis.__sky_exports = (function () {\nvar manifest = globalThis.manifest;\n$code\n;return { " +
             listOf("getHome", "search", "load", "loadStreams", "getSettings", "getProviders").joinToString(", ") { "$it: typeof $it !== 'undefined' ? $it : globalThis.$it" } + " };\n})();"

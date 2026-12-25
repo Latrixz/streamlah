@@ -47,6 +47,8 @@ fun PlayerLayer(nav: Nav, wide: Boolean) {
     val top = nav.stack.lastOrNull()
     val s = (top as? Screen.Play) ?: nav.mini ?: return
     val mini = nav.mini === s
+    val store = LocalStore.current
+    remember(s) { if (s.whose == null) s.whose = store.whose }
     // Time goes to the right, whatever is read.
     CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
         key(s) { BoxWithConstraints(Modifier.fillMaxSize()) {

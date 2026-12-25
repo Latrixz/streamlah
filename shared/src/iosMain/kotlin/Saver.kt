@@ -35,6 +35,25 @@ internal class IosSaver {
             else h["content-range"]?.substringAfter('/')?.toLongOrNull() ?: if (code == 200) h["content-length"]?.toLongOrNull() ?: -1 else -1
         }
     }
+    /** How it comes, a little of it read (see [paceOf]). What came before a server stopped sending counts: that is how slow it is. */
+    suspend fun pace(url: String, hls: Boolean, headers: Map<String, String>, most: Int): Pace? = withContext(Dispatchers.Default) {
+        fun brief(u: String, from: Long = 0, length: Long = -1) = request(u, headers, from, length).apply { setTimeoutInterval(15.0) }
+        paceOf(url, hls, most, { b, u -> NSURL.URLWithString(u, relativeToURL = NSURL.URLWithString(b))?.absoluteString }, { u -> val g = Net.ask(brief(u)); ok(g.code); g.url to g.text }) { u, from, length, max ->
+            val start = kotlin.time.TimeSource.Monotonic.markNow(); fun since() = start.elapsedNow().inWholeMilliseconds
+            var code = 0; var kind = ""; var bytes = 0L; var first = -1L; var list = false; var stopped = false
+            try {
+                Net.stream(brief(u, from, length), { c, h -> code = c; kind = h["content-type"].orEmpty().lowercase(); list = u == url && "mpegurl" in kind; c in 200..299 && !list }) { d ->
+                    if (first < 0) { first = since(); if (u == url && !hls && d.size >= 7 && d.decodeToString(0, 7) == "#EXTM3U") list = true }
+                    bytes += d.size
+                    (!list && bytes < max && since() - first < PACE_MS).also { if (!it) stopped = true }
+                }
+            } catch (e: CancellationException) { throw e } catch (e: Exception) { if (first < 0) throw e; stopped = true }
+            ok(code)
+            if (list) return@paceOf null
+            if (u == url && kind.startsWith("text/html")) throw Exception("text/html")
+            PaceRead(first.coerceAtLeast(0), since(), bytes, !stopped)
+        }
+    }
     private fun request(url: String, headers: Map<String, String>, from: Long = 0, length: Long = -1): NSMutableURLRequest {
         val r = Net.request(url, headers.filterKeys { !it.equals("range", true) }, seconds = 25.0)
         if (length >= 0) r.setValue("bytes=$from-${from + length - 1}", forHTTPHeaderField = "Range") else if (from > 0) r.setValue("bytes=$from-", forHTTPHeaderField = "Range")

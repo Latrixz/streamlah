@@ -101,4 +101,25 @@ class PageTranslateTest {
         assertEquals(0, translatePage(p, file, "th", "en")?.blocks?.size)
         assertEquals(1, p.read); assertEquals(0, p.asked)
     }
+
+    /**
+     * An AVIF page (Atsumaru's, Witch Hat Atelier's: Discord, it alone wasn't translated): read off a JPEG of it as large as it,
+     * as no reader of words here takes AVIF; its words kept beside the page itself, and the JPEG made once.
+     */
+    @Test fun avifPageReadAsJpeg() = runBlocking<Unit> {
+        val avif = PageTranslateTest::class.java.getResource("/moving/still.avif")!!.readBytes()
+        val file = File.createTempFile("page", ".img").apply { deleteOnExit(); writeBytes(avif) }.path
+        val paths = mutableListOf<String>()
+        val p = object : Platform by Shouting(listOf(PageWords(4, 4, 40, 20, "hello", 1))) {
+            override suspend fun pageWords(path: String, lang: String?, rows: IntRange?): List<PageWords> { paths += path; return listOf(PageWords(4, 4, 40, 20, "hello", 1)) }
+            override suspend fun pageGrounds(path: String, words: List<PageWords>): List<Int> { paths += path; return words.map { -1 } }
+        }
+        val t = assertNotNull(translatePage(p, file, "fr", "en"))
+        assertEquals(64 to 96, t.iw to t.ih); assertEquals(listOf("fr:HELLO"), t.said)
+        assertTrue(paths.isNotEmpty() && paths.all { it.endsWith(".jpg") && it != file }, "read off its JPEG: $paths")
+        assertEquals(64 to 96, pageDims(paths.first()))
+        assertTrue(File(wordsFile(file, "en", false)).exists(), "its words kept beside the page itself")
+        assertEquals(paths.first(), readablePage(p, file))
+        File(wordsFile(file, "en", false)).delete(); File(paths.first()).delete()
+    }
 }

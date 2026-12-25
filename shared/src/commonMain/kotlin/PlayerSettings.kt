@@ -82,8 +82,11 @@ fun PlayerSettings(nav: Nav) {
                         switch(tr("Skip filler episodes"), p.skipFiller, tr("In anime, the next episode and Up next go past filler and recaps. Mixed ones are played; one you choose always is."), icon = Icons.ahead, hue = Hue.amber) { it.copy(skipFiller = !it.skipFiller) }
                         choice(tr("Ask if I'm still watching"), stillAskChoices, p.stillAsk, { if (it == 0) tr("Off") else tr("After {1}", counted(it, "episode")) },
                             about = tr("After this many episodes in a row play by themselves with nothing pressed, it asks. If nobody answers within a minute, it pauses."), icon = Icons.pause, hue = Hue.pink) { x -> set { it.copy(stillAsk = x) } }
-                        choice(tr("Speed videos start at"), startSpeeds, p.speed, { if (it == 1f) tr("Normal") else speedLabel(it) }, about = tr("A watch party always plays at normal speed."), icon = Icons.speed, hue = Hue.blue) { x -> set { it.copy(speed = x) } }
                         choice(tr("Left and right move by"), listOf(5, 10, 15, 20, 30, 60, 120), p.step, { if (it < 60) tr("{1} seconds", it) else if (it == 60) tr("1 minute") else tr("{1} minutes", it / 60) }, icon = Icons.ahead, hue = Hue.violet) { x -> set { it.copy(step = x) } }
+                        // Each type its own (Du5ht), at normal speed until one is chosen here or in the player; a private space's is in its own settings.
+                        heading(tr("Speed videos start at"))
+                        for (m in speedTypes) choice(m.label, (startSpeeds + p.speedOf(m)).distinct().sorted(), p.speedOf(m), { if (it == 1f) tr("Normal") else speedLabel(it) }, icon = m.icon, hue = m.color) { x -> set { it.withSpeed(m, x) } }
+                        aside(tr("One chosen in the player is kept for that type. Live TV, music and watch parties always start at normal speed."))
                         heading(tr("Playback"))
                         switch(tr("Hardware decoding"), !p.software, tr("Best left on. Off is for boxes whose picture breaks up; large videos may stutter"), icon = Icons.sparkle, hue = Hue.teal) { it.copy(software = !it.software) }
                         // Two built in (Android: ExoPlayer, and mpv downloaded once chosen): for every video; the player's menu switches the one playing.
@@ -121,7 +124,7 @@ fun PlayerSettings(nav: Nav) {
                         choice(tr("Picture"), Fit.entries, p.fit, { it.label }, icon = Icons.fit, hue = Hue.slate) { x -> set { it.copy(fit = x) } }
                         switch(tr("Show the picture's size"), p.sizeMark, tr("Such as 1080p, above the timeline"), icon = Icons.tv, hue = Hue.amber) { it.copy(sizeMark = !it.sizeMark) }
                         if (previewsHere) switch(tr("Previews on the timeline"), p.previews, tr("A picture of the moment under the mouse or finger. Not over mobile data"), icon = Icons.picture, hue = Hue.blue) { it.copy(previews = !it.previews) }
-                        switch(tr("Streams while it opens"), p.openingStreams, tr("Which stream is being tried, over the picture. Off, only the picture until it plays"), icon = PlayerIcons.streams, hue = Hue.slate) { it.copy(openingStreams = !it.openingStreams) }
+                        switch(tr("Streams while it opens"), p.openingStreams, tr("Which stream is being tried, over the picture. Off, only the picture and the title's logo until it plays"), icon = PlayerIcons.streams, hue = Hue.slate) { it.copy(openingStreams = !it.openingStreams) }
                         switch(tr("Stream names as given"), p.wholeStreamNames, tr("In Which stream?, each name whole as its source writes it, emojis and all. Off, tidied into lines and badges"), icon = Icons.paper, hue = Hue.slate) { it.copy(wholeStreamNames = !it.wholeStreamNames) }
                         switch(tr("Details while paused"), p.pauseDetails, tr("After 5 seconds paused: the title, the episode and what happens in it"), icon = Icons.info, hue = Hue.blue) { it.copy(pauseDetails = !it.pauseDetails) }
                         switch(tr("Age rating as it starts"), p.startRating, tr("For a few seconds at the top, where the title has one"), icon = Icons.lock, hue = Hue.red) { it.copy(startRating = !it.startRating) }
@@ -138,6 +141,8 @@ fun PlayerSettings(nav: Nav) {
                         // A television's, while its buttons are the app's: with its own they are among the others.
                         if (kind == BarsKind.Tv && controlsKindOf(p, kind) != ControlsKind.Own) switch(tr("Previous and next buttons"), p.turnButtons, icon = Icons.next, hue = Hue.violet) { it.copy(turnButtons = !it.turnButtons) }
                         switch(tr("Names on the buttons"), p.buttonNames, tr("Subtitles, Audio, Streams and the others with their names beside their pictures, where they fit. Off, the pictures alone"), icon = Icons.tag, hue = Hue.green) { it.copy(buttonNames = !it.buttonNames) }
+                        // This device's, as its screen is: a tablet's bigger than a phone's (issue 36).
+                        choice(tr("Size of the controls"), CONTROL_SIZES, p.turning.controlSize, { tr("{1}%", it) }, about = tr("The player's buttons, their words and the room between them"), icon = Icons.fit, hue = Hue.teal) { x -> set { it.copy(turning = it.turning.copy(controlSize = x)) } }
                         heading(tr("Behind the controls"))
                         choice(tr("Shading behind the controls"), Shade.entries, p.controlShade, { it.label }, about = tr("How dark the picture goes while the controls show"), icon = PlayerIcons.fit, hue = Hue.slate) { x -> set { it.copy(controlShade = x) } }
                         if (p.controlShade == Shade.Own) item("shade level", SettingRow) { NumberDial(tr("Darkness"), p.shadeLevel, 0..100, 5, track = true) { v -> set { it.copy(shadeLevel = v) } } }
@@ -175,11 +180,15 @@ fun PlayerSettings(nav: Nav) {
                         words(tr("Play last: streams that say"), tr("Such as CAM, HEVC"), true, { it.playLast }) { q, x -> q.copy(playLast = x) }
                         aside(tr("Words in a stream's name: those with the first come before those with the next. Between slashes, a pattern (regex)."), top = 4.dp)
                         heading(tr("Finding streams"))
-                        switch(tr("Ask for streams early"), p.early, tr("While you are on a title's page, and near the end for the next episode. Starts sooner"), icon = Icons.ahead, hue = Hue.green) { it.copy(early = !it.early) }
+                        switch(tr("Ask for streams early"), p.early, if (store.earlyOnPages) tr("While you are on a title's page, and near the end for the next episode. Starts sooner") else tr("Near the end, for the next episode. Starts sooner"), icon = Icons.ahead, hue = Hue.green) { it.copy(early = !it.early) }
                         switch(tr("Look in other sources"), p.elsewhere, tr("When none of a source's own streams plays"), icon = Icons.search, hue = Hue.blue) { it.copy(elsewhere = !it.elsewhere) }
+                        if (p.elsewhere) choice(tr("Other sources at once"), SOURCES_AT_ONCE, p.turning.sources, { if (it == 0) tr("Automatic ({1})", store.platform.sourcesAtOnce) else "$it" },
+                            about = tr("How many of your other sources are asked for a title at the same time. More find streams sooner but use more memory: a TV bears fewer. On this device only"), icon = Icons.search, hue = Hue.blue) { x -> set { it.copy(turning = it.turning.copy(sources = x)) } }
                         switch(tr("Look on the page when a source finds nothing"), p.lookOnPage, tr("Opens the title's page out of sight and catches its video"), icon = Icons.globe, hue = Hue.teal) { it.copy(lookOnPage = !it.lookOnPage) }
                         choice(tr("Wait for each stream"), (0..10).toList(), p.streamWait, { if (it == 0) tr("Automatic") else if (it == 1) tr("1 second") else tr("{1} seconds", it) },
                             about = tr("How long a stream that sends nothing is given before the next one is tried. One whose server doesn't answer is passed at once; one whose server answers gets at least 5 seconds. Automatic waits longer for slow servers."), icon = Icons.clock, hue = Hue.amber) { x -> set { it.copy(streamWait = x) } }
+                        choice(tr("Nuvio scrapers at once"), SCRAPERS_AT_ONCE, p.turning.scrapers, { if (it == 0) tr("Automatic ({1})", store.platform.scriptsAtOnce) else "$it" },
+                            about = tr("How many of your Nuvio scrapers look for streams at the same time. More find them sooner but use more memory: a TV bears fewer. On this device only"), icon = Icons.search, hue = Hue.violet) { x -> set { it.copy(turning = it.turning.copy(scrapers = x)) } }
                         switch(tr("Play the last link again"), p.reuseLinks, tr("An episode you played before starts at once with the stream it played with. New ones are found if it no longer plays"), icon = Icons.link, hue = Hue.teal) { it.copy(reuseLinks = !it.reuseLinks) }
                         if (p.reuseLinks) choice(tr("Keep the last link for"), listOf(6, 24, 72, 168), p.reuseHours, { if (it < 24) tr("{1} hours", it) else if (it == 24) tr("1 day") else tr("{1} days", it / 24) }, about = tr("A source's links stop working after a while. One that no longer plays only costs a moment."), icon = Icons.clock, hue = Hue.slate) { x -> set { it.copy(reuseHours = x) } }
                     }
@@ -280,10 +289,11 @@ fun LazyListScope.textLook(p: Prefs, store: Store) {
     fun set(f: (Prefs) -> Prefs) { store.setPrefs(f) }
     item("look size", SettingRow) { NumberDial(tr("Size"), p.size, 30..220, 10) { v -> set { it.copy(size = v) } } }
     item("look raise", SettingRow) { NumberDial(tr("Height"), p.raise, 0..40, 2) { v -> set { it.copy(raise = v) } } }
+    item("look width", SettingRow) { NumberDial(tr("Width"), p.subtitles.width, 40..100, 5) { v -> set { it.copy(subtitles = it.subtitles.copy(width = v)) } } }
     item("look tint", SettingRow) { ColourLine(tr("Colour"), p.textColour) { v -> set { it.withText(v) } } }
     item("look solid", SettingRow) { NumberDial(tr("Opacity"), p.textSolid, 20..100, 10) { v -> set { it.copy(textSolid = v) } } }
     item("look edge", SettingRow) { Dial(tr("Edge"), Edge.entries, p.edge, { it.label }) { v -> set { it.copy(edge = v) } } }
-    if (p.edge == Edge.Outline) item("look outline", SettingRow) { NumberDial(tr("Outline thickness"), p.outline, 50..400, 25) { v -> set { it.copy(outline = v) } } }
+    if (p.edge == Edge.Outline) item("look outline", SettingRow) { NumberDial(tr("Outline thickness"), p.outline, 50..400, 25) { v -> set { it.copy(subtitles = it.subtitles.copy(outline = v)) } } }
     if (p.edge != Edge.None) item("look edge tint", SettingRow) { ColourLine(tr("Edge colour"), p.edgeColour) { v -> set { it.copy(edgeRgb = v) } } }
     if (p.edge != Edge.None) item("look edge solid", SettingRow) { NumberDial(tr("Edge opacity"), p.edgeSolid, 10..100, 10) { v -> set { it.copy(edgeSolid = v) } } }
     item("look box", SettingRow) { NumberDial(tr("Background"), p.boxSolid, 0..100, 10, { if (it == 0) tr("None") else "$it%" }) { v -> set { it.copy(box = v) } } }
@@ -315,9 +325,12 @@ private fun TextPreview(p: Prefs, modifier: Modifier) {
         shadow = if (p.edge == Edge.Shadow) Shadow(Color(p.edgeArgb), Offset(3f, 3f), 4f) else null,
     )
     Box(modifier.fillMaxWidth().height(116.dp).background(remember { Brush.linearGradient(listOf(Color(0xFF34506A), Color(0xFF9A7B58), Color(0xFF22313F))) }, RoundedCornerShape(14.dp))) {
-        Box(Modifier.align(Alignment.BottomCenter).padding(bottom = (tall * p.raise / 100f).coerceAtMost(116f - 24f - tall * .06f * p.size / 100).coerceAtLeast(0f).dp).background(Color(p.boxArgb)).padding(horizontal = 4.dp)) {
-            if (p.edge == Edge.Outline) Txt(tr("This is how subtitles look"), style.copy(color = Color(p.edgeArgb), drawStyle = Stroke(5f * p.outline / 100)))
-            Txt(tr("This is how subtitles look"), style)
+        Box(Modifier.align(Alignment.BottomCenter).fillMaxWidth(p.subtitles.width.coerceIn(40, 100) / 100f).padding(bottom = (tall * p.raise / 100f).coerceAtMost(116f - 24f - tall * .06f * p.size / 100).coerceAtLeast(0f).dp), Alignment.BottomCenter) {
+            Box(Modifier.background(Color(p.boxArgb)).padding(horizontal = 4.dp)) {
+                val centred = style.copy(textAlign = androidx.compose.ui.text.style.TextAlign.Center)
+                if (p.edge == Edge.Outline) Txt(tr("This is how subtitles look"), centred.copy(color = Color(p.edgeArgb), drawStyle = Stroke(5f * p.outline / 100)))
+                Txt(tr("This is how subtitles look"), centred)
+            }
         }
     }
 }
@@ -333,12 +346,16 @@ internal fun subtitleStyle(p: Prefs, tall: Float, family: FontFamily) = TextStyl
 /** An outline as thick as the player's own: mpv's is 2.6 (at its usual thickness) on a 720 high picture, and grows with it; a stroke is half hidden under the letters, so twice that. */
 internal fun outlinePx(p: Prefs, tallDp: Float, density: Float) = 2f * 2.6f * p.outline / 100f * tallDp * density / 720f
 
+/** How far in from each side of a picture this wide a subtitle's lines keep: the 32 dp they always had, more where [SubtitleLook.width] keeps them to the middle. */
+internal fun subtitleSides(p: Prefs, wide: androidx.compose.ui.unit.Dp) = maxOf(32.dp, wide * ((100 - p.subtitles.width.coerceIn(40, 100)) / 200f))
+
 /** A subtitle line the app draws itself over the video (one translated as it plays), where and as the player would. */
 @Composable
 internal fun DrawnSubtitle(text: String, p: Prefs, modifier: Modifier) = BoxWithConstraints(modifier) {
     val tall = maxHeight.value
     val style = subtitleStyle(p, tall, subtitleFamily(p))
-    Box(Modifier.align(Alignment.BottomCenter).padding(bottom = (tall * (p.raise - 3).coerceAtLeast(0) / 100f).dp, start = 32.dp, end = 32.dp)
+    val side = subtitleSides(p, maxWidth)
+    Box(Modifier.align(Alignment.BottomCenter).padding(bottom = (tall * (p.raise - 3).coerceAtLeast(0) / 100f).dp, start = side, end = side)
         .background(Color(p.boxArgb)).padding(horizontal = 4.dp)) {
         if (p.edge == Edge.Outline) Txt(text, style.copy(color = Color(p.edgeArgb), drawStyle = Stroke(outlinePx(p, tall, androidx.compose.ui.platform.LocalDensity.current.density))), maxLines = 4)
         Txt(text, style, maxLines = 4)
@@ -347,7 +364,7 @@ internal fun DrawnSubtitle(text: String, p: Prefs, modifier: Modifier) = BoxWith
 
 /** The keys the player answers on a computer (see keys() in PlayerScreen): what is pressed, what it does, and a word more. */
 internal fun playerKeys(ctrl: String, step: String, click: Boolean): List<Triple<List<String>, String, String?>> = listOf(
-    Triple(listOf(tr("Space")), tr("Play or pause"), if (click) tr("Enter too") else tr("Enter too, or a click on the picture")),
+    Triple(listOf(tr("Space bar")), tr("Play or pause"), if (click) tr("Enter too") else tr("Enter too, or a click on the picture")),
     Triple(listOf("←", "→"), tr("Back or ahead"), tr("{1} at a time", step)),
     Triple(listOf("↑", "↓"), tr("Louder or quieter"), tr("The mouse wheel too")),
     Triple(listOf("M"), tr("Sound off or on"), null),

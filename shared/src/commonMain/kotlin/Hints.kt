@@ -59,12 +59,12 @@ fun hintsHeight(lines: Int, footer: Boolean): Dp = minOf(ROW * lines + (if (foot
 
 /** One card under the box, over what is found. */
 @Composable
-fun HintPanel(lines: List<Hint>, first: FocusRequester, below: FocusRequester, leave: () -> Unit, modifier: Modifier, onClear: (() -> Unit)?, onFill: (Hint) -> Unit, onRemove: (Hint) -> Unit, onLong: (Hint) -> Unit, onPick: (Hint) -> Unit) {
+fun HintPanel(lines: List<Hint>, first: FocusRequester, below: FocusRequester, leave: () -> Unit, modifier: Modifier, onClear: (() -> Unit)?, onFill: (Hint) -> Unit, onRemove: (Hint) -> Unit, onLong: (Hint) -> Unit, /** At most this tall (Streamlah TV's, under its keys). */ most: Dp = Dp.Infinity, onPick: (Hint) -> Unit) {
     val type = LocalType.current
     val shape = RoundedCornerShape(24.dp)
     val sides = remember { HashMap<String, FocusRequester>() }
     Margins(10.dp, 10.dp) { val barred = androidx.compose.foundation.lazy.rememberLazyListState(); LazyColumn(
-        modifier.height(hintsHeight(lines.size, onClear != null)).background(Ink.panel, shape).border(1.5.dp, Ink.line, shape).clip(shape).focusGroup().scrollBar(barred), barred, contentPadding = PaddingValues(8.dp),
+        modifier.height(minOf(hintsHeight(lines.size, onClear != null), most)).background(Ink.panel, shape).border(1.5.dp, Ink.line, shape).clip(shape).focusGroup().scrollBar(barred), barred, contentPadding = PaddingValues(8.dp),
     ) {
         items(lines.size, key = { lines[it].kind.name + lines[it].text }, contentType = { 1 }) { i ->
             val h = lines[i]

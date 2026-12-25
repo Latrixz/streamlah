@@ -35,7 +35,8 @@ fun soOf(magnet: String): Int? = Regex("[?&](?:so|index)=(\\d+)").find(magnet)?.
 fun hashOf(magnet: String): String? = Regex("(?i)urn:btih:([a-z0-9]{32,40})").find(magnet)?.groupValues?.get(1)?.lowercase()
 
 /** How many share it, where an add-on says ("👤 12", "Seeders: 12"): of two as good, the one more share starts sooner. */
-fun seedsIn(words: String): Int = Regex("(?:👤|👥|[Ss]eed(?:er)?s?:?)\\s*(\\d+)").find(words)?.groupValues?.get(1)?.toIntOrNull() ?: 0
+private val seedMark = Regex("(?:👤|👥|[Ss]eed(?:er)?s?:?)\\s*(\\d+)")
+fun seedsIn(words: String): Int = seedMark.find(words)?.groupValues?.get(1)?.toIntOrNull() ?: 0
 
 /** One of a torrent's files, as a service or the server lists it. */
 class TorrentFile(val id: String, val path: String, val bytes: Long)

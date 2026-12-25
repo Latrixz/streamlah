@@ -18,7 +18,8 @@ class UpdateResult : BroadcastReceiver() {
                 val status = intent.getIntExtra(PackageInstaller.EXTRA_STATUS, PackageInstaller.STATUS_FAILURE)
                 android.util.Log.w("StreamLah", "update: ${intent.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE)}")
                 // Refused with the compiled-code profile beside it: never sent again, and the update installed without it.
-                if (intent.getBooleanExtra(WITH_PROFILE, false) && (status == PackageInstaller.STATUS_FAILURE || status == PackageInstaller.STATUS_FAILURE_INVALID)) {
+                // Not when the app was installed again over itself to be compiled: without the profile that would be for nothing.
+                if (intent.getBooleanExtra(WITH_PROFILE, false) && !intent.getBooleanExtra(AGAIN, false) && (status == PackageInstaller.STATUS_FAILURE || status == PackageInstaller.STATUS_FAILURE_INVALID)) {
                     runCatching { noProfile(context).createNewFile() }
                     runCatching { updateApk(context).takeIf { it.isFile }?.let { installUpdate(context, it, profile = false) } }
                 }
@@ -45,6 +46,9 @@ class Updated : BroadcastReceiver() {
 }
 
 private const val WITH_PROFILE = "withProfile"
+private const val AGAIN = "again"
+/** This device refused an update with its profile beside it once: never sent again. */
+internal fun profileRefused(context: Context) = noProfile(context).exists()
 private fun noProfile(context: Context) = java.io.File(context.noBackupFilesDir, "update.noprofile")
 
 /**
@@ -53,7 +57,7 @@ private fun noProfile(context: Context) = java.io.File(context.noBackupFilesDir,
  * idle long enough for it to be compiled, which a TV switched off at the wall may never do: a projector's Settings drew a frame
  * in 0.7 s to 3.7 s after 1.0, and in 30 ms with it.
  */
-internal fun installUpdate(context: Context, apk: java.io.File, profile: Boolean) {
+internal fun installUpdate(context: Context, apk: java.io.File, profile: Boolean, again: Boolean = false) {
     val installer = context.packageManager.packageInstaller
     val params = PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL).apply {
         setAppPackageName(context.packageName)
@@ -67,7 +71,7 @@ internal fun installUpdate(context: Context, apk: java.io.File, profile: Boolean
         // Named as the APK is: that is how Android pairs them.
         if (dm != null) session.openWrite("streamlah.dm", 0, dm.size.toLong()).use { out -> out.write(dm); session.fsync(out) }
         val flags = android.app.PendingIntent.FLAG_UPDATE_CURRENT or (if (android.os.Build.VERSION.SDK_INT >= 31) android.app.PendingIntent.FLAG_MUTABLE else 0)
-        val result = Intent(context, UpdateResult::class.java).putExtra(WITH_PROFILE, dm != null)
+        val result = Intent(context, UpdateResult::class.java).putExtra(WITH_PROFILE, dm != null).putExtra(AGAIN, again)
         session.commit(android.app.PendingIntent.getBroadcast(context, id, result, flags).intentSender)
     }
 }

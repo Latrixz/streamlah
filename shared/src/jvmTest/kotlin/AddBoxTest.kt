@@ -25,6 +25,9 @@ class AddBoxTest {
         "https://dir.example/lists.json" to """{"lists":[{"kind":"cloudstream","url":"https://cs.example/repo.json"},{"kind":"stremio","url":"https://tor.example/manifest.json"}]}""",
         "https://cutt.ly/mydir" to """{"lists":[{"kind":"cloudstream","url":"https://cs.example/repo.json"}]}""",
         "https://github.com/someone/lists" to "<html>A repository</html>",
+        "https://box.example/tv" to """//x
+            {"sites":[{"key":"a","name":"甲","type":1,"api":"https://a.example/api.php/provide/vod/"}],}""",
+        "https://apps.example/vod" to "",
         "https://site.example" to "<!doctype html><html><head><title>Site</title></head><body><a href='/film/1'>A film</a></body></html>",
     )
     private fun store(): Store {
@@ -33,6 +36,9 @@ class AddBoxTest {
             override suspend fun read(name: String): String? = null
             override suspend fun write(name: String, text: String) {}
             override suspend fun fetch(url: String): String = pages[url] ?: throw Exception("HTTP 404")
+            // One gives a browser nothing, another an error: only TVBox's apps get their services.
+            override suspend fun send(url: String, headers: Map<String, String>, body: String?, method: String?): Answer =
+                if (headers["User-Agent"] == "okhttp/4.12.0" && url in setOf("https://apps.example/vod", "https://refuses.example/vod")) Answer(200, """{"sites":[{"key":"a","name":"甲","type":1,"api":"https://a.example/api.php/provide/vod/"}]}""".encodeToByteArray()) else Answer(404, ByteArray(0))
             override suspend fun follow(url: String): Pair<String, String> = url to (pages[url] ?: throw Exception("HTTP 404"))
         }
         return Store(p, scope).also { runBlocking { it.start().join() } }
@@ -65,6 +71,13 @@ class AddBoxTest {
         // Its own page (where it is set up): the manifest beside it.
         assertEquals("PlavioHD", assertIs<LinkIs.OfAddon>(runBlocking { s.whatIs("https://addon.example/configure") }).addon.name)
         assertTrue(s.saved.addons.isEmpty())
+    }
+
+    /** A TVBox link is said to be one, not "not a list"; so is one service's own API. */
+    @Test fun tvBoxLink() {
+        val s = store()
+        for (u in listOf("https://box.example/tv", "https://apps.example/vod", "https://refuses.example/vod", "https://a.example/api.php/provide/vod/")) { val f = assertIs<LinkIs.OfSite>(runBlocking { s.whatIs(u) }); assertTrue(f.box); assertFalse(f.had); assertEquals(Takes.TvBox, takesOf(f)) }
+        assertFalse(assertIs<LinkIs.OfSite>(runBlocking { s.whatIs("https://site.example") }).box)
     }
 
     @Test fun nuvioMusicAndPlaylists() {

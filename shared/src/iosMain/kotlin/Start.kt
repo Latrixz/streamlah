@@ -19,7 +19,9 @@ object Shared {
         }
         Store(IosPlatform(scope), scope).also { it.start() }
     }
-    fun controller(): UIViewController = KeyboardGone.watch().let { ComposeUIViewController(configure = { enforceStrictPlistSanityCheck = false }) { App(store) } }
+    fun controller(): UIViewController = KeyboardGone.watch().also { Opening.arm() }.let { ComposeUIViewController(configure = { enforceStrictPlistSanityCheck = false }) { App(store) } }
+    /** The clock at the top tapped (main.swift): the list in sight to its top. */
+    fun clockTapped() = ClockTap.tapped()
     fun offer(link: String) { scope.launch { store.offer(link) } }
     /** A notification of something new, tapped (main.swift): its title's page. */
     fun openTitle(key: String) { store.openKey = key }

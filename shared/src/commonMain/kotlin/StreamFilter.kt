@@ -183,10 +183,13 @@ private val codeLanguages = mapOf(
     "ENG" to "English", "HIN" to "Hindi", "TAM" to "Tamil", "TEL" to "Telugu", "MAL" to "Malayalam", "KAN" to "Kannada", "BEN" to "Bengali", "ITA" to "Italian",
     "SPA" to "Spanish", "ESP" to "Spanish", "FRE" to "French", "FRA" to "French", "GER" to "German", "DEU" to "German", "RUS" to "Russian", "JPN" to "Japanese",
     "KOR" to "Korean", "CHI" to "Chinese", "POR" to "Portuguese", "ARA" to "Arabic", "TUR" to "Turkish", "POL" to "Polish", "UKR" to "Ukrainian", "THA" to "Thai",
-    "VIE" to "Vietnamese", "IND" to "Indonesian",
+    "VIE" to "Vietnamese", "IND" to "Indonesian", "BHO" to "Bhojpuri",
 )
 /** Words for a language that aren't its name. */
 private val otherWords = mapOf("latino" to "Spanish", "castellano" to "Spanish", "truefrench" to "French", "vff" to "French", "dublado" to "Portuguese", "multi" to MULTI, "dual" to MULTI)
+
+/** A run of letters (with their marks): made once, as [languagesIn] is asked of every stream. */
+private val letterRun = Regex("[\\p{L}\\p{M}]+")
 
 /** The languages a stream's name says, by their English names ([languagesOf]'s), with [MULTI] for several. */
 fun languagesIn(name: String): Set<String> {
@@ -197,7 +200,7 @@ fun languagesIn(name: String): Set<String> {
     for (j in 0 until cps.size - 1) if (cps[j] in 0x1F1E6..0x1F1FF && cps[j + 1] in 0x1F1E6..0x1F1FF) {
         flagLanguages["${'A' + (cps[j] - 0x1F1E6)}${'A' + (cps[j + 1] - 0x1F1E6)}"]?.let { out += it }
     }
-    for (w in Regex("[\\p{L}\\p{M}]+").findAll(plainLetters(name)).map { it.value }) {
+    for (w in letterRun.findAll(plainLetters(name)).map { it.value }) {
         val low = w.lowercase()
         otherWords[low]?.let { out += it; continue }
         if (w.length == 3 && w.all { it.isUpperCase() }) codeLanguages[w]?.let { out += it; continue }

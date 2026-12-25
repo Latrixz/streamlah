@@ -39,8 +39,11 @@ private const val TMDB_FEW = 5
 
 /** Each show's episodes on IMDb, by its IMDb id, then by season and number; kept while the app runs. */
 private val imdbEpisodes = mutableStateMapOf<String, Map<Pair<Int, Int>, ImdbEpisode>>()
-/** Which show on IMDb a title is, and the season its unnumbered episodes are there (none where that isn't sure). */
-private class OnImdb(val imdb: String, val unnumbered: Int?)
+/**
+ * Which show on IMDb a title is, the season its unnumbered episodes are there (none where that isn't sure), and those its source
+ * counts otherwise ([renumbered]).
+ */
+private class OnImdb(val imdb: String, val unnumbered: Int?, val moved: Map<Pair<Int, Int>, Pair<Int, Int>> = emptyMap())
 private val onImdb = mutableStateMapOf<String, OnImdb>()
 private val imdbAsking = Mutex()
 private val lax = Json { ignoreUnknownKeys = true; isLenient = true }
@@ -60,7 +63,7 @@ suspend fun Store.findEpisodeScores(t: Title, d: Details?, episodes: List<Episod
             seasons.size <= 1 -> seasons.firstOrNull() ?: 1
             else -> (t.year ?: d?.title?.year)?.let { y -> seasons.filter { s -> all.entries.filter { it.key.first == s }.minByOrNull { it.key.second }?.value?.year == y }.singleOrNull() }
         }
-        onImdb[t.key] = OnImdb(imdb, unnumbered)
+        onImdb[t.key] = OnImdb(imdb, unnumbered, renumbered(all.keys, episodes.filter { (it.season ?: 0) > 0 || unnumbered != null }, unnumbered ?: 1))
     } catch (e: CancellationException) { throw e } catch (_: Throwable) {}
 }
 
@@ -93,12 +96,42 @@ private fun JsonObject.obj(k: String) = this[k] as? JsonObject
 private fun JsonObject.str(k: String) = (this[k] as? JsonPrimitive)?.contentOrNull
 private fun JsonObject.num(k: String) = (this[k] as? JsonPrimitive)?.doubleOrNull
 
+/** An episode's number as pictures and scores go by it: the one its name says ("Episode 29.1" none), else its source's. */
+private fun lookNumber(e: Episode): Int? = numberInName(e.name)?.let { return it.toIntOrNull() } ?: e.number
+
+/**
+ * Where a source counts a long show's seasons otherwise than [there] does (AIOMetadata's anime, by TVDB's seasons), each of
+ * [episodes] that [there] has under another season and number, by its own (from [unnumbered] where it has none):
+ * - a season [there] numbers on from the one before (TMDB's Naruto Shippuden: its season 2 is 33 to 53, the source's 1 to 21):
+ *   the nth of it;
+ * - a season [there] hasn't, where it is all one season (IMDb's Naruto Shippuden, 500; TMDB's and IMDb's Dragon Ball, 153, six
+ *   seasons here): counted on through the source's seasons before it.
+ * Seasons that line up, and extras (season 0), aren't in it.
+ */
+internal fun renumbered(there: Set<Pair<Int, Int>>, episodes: List<Episode>, unnumbered: Int): Map<Pair<Int, Int>, Pair<Int, Int>> {
+    val mine = episodes.mapNotNull { e -> lookNumber(e)?.let { n -> (e.season?.takeIf { it > 0 } ?: unnumbered) to n } }.filter { it.first > 0 && it.second > 0 }
+        .groupBy({ it.first }, { it.second }).mapValues { it.value.distinct().sorted() }.entries.sortedBy { it.key }.associate { it.key to it.value }
+    val theirs = there.filter { it.first > 0 && it.second > 0 }.groupBy({ it.first }, { it.second }).mapValues { it.value.sorted() }
+    if (mine.size < 2 || theirs.isEmpty()) return emptyMap()
+    val out = HashMap<Pair<Int, Int>, Pair<Int, Int>>()
+    var before = 0
+    for ((s, ns) in mine) {
+        val season = theirs[s]
+        when {
+            season != null && season.first() > 1 && ns.first() == 1 -> for (n in ns) season.getOrNull(n - 1)?.let { out[s to n] = s to it }
+            season == null && theirs.size == 1 -> { val one = theirs.keys.first(); for (n in ns) (one to before + n).takeIf { it in there }?.let { out[s to n] = it } }
+        }
+        before += ns.last()
+    }
+    return out
+}
+
 /** [e] of [t] on IMDb, where its show and season there are known. */
 private fun imdbOf(t: Title, e: Episode): ImdbEpisode? {
     val w = onImdb[t.key] ?: return null
     val n = numberInName(e.name)?.let { it.toIntOrNull() ?: return null } ?: e.number ?: return null
     val s = e.season?.takeIf { it > 0 } ?: w.unnumbered ?: return null
-    return imdbEpisodes[w.imdb]?.get(s to n)
+    return imdbEpisodes[w.imdb]?.get(w.moved[s to n] ?: (s to n))
 }
 
 /** [e]'s score: IMDb's where enough gave one, else TMDB's (with its pictures, [Store.findLooks]). */

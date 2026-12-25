@@ -27,6 +27,9 @@ while [ -n "$todo" ]; do
   done; done; todo=$next
 done
 for f in $keep; do cp -L "$L/usr/lib/$f" "$APP/lib/app/resources/native/"; done
+# The browser's helper: the system's own WebKitGTK shows websites, sign-ins and robot checks (the app says what to install where it lacks it).
+gcc -O2 -Wall -Werror -Wno-deprecated-declarations -o "$APP/lib/app/resources/native/streamlah-web" desktopApp/web/linux/main.c $(pkg-config --cflags --libs webkit2gtk-4.1 gio-unix-2.0) -ldl
+strip "$APP/lib/app/resources/native/streamlah-web"
 # TorrServer, where tools/torrserver.sh put it: torrents with peers.
 T=desktopApp/native/linux-$(uname -m | sed 's/x86_64/x64/;s/aarch64/arm64/')/torrserver; [ -f "$T" ] && cp "$T" "$APP/lib/app/resources/native/torrserver"
 cat > "$APP/AppRun" <<'R'

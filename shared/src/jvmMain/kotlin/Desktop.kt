@@ -108,6 +108,7 @@ class DesktopPlatform(private val dir: File, private val engineJars: File, priva
     override val checks: List<Check> get() = browsing.waiting
     override suspend fun openCheck(check: Check) = browsing.show(check)
     override suspend fun visit(url: String, agent: String?) = browsing.visit(url, agent)
+    override fun passed(url: String, cookies: Map<String, String>, agent: String?) = browsing.passed(url, cookies, agent ?: AGENT)
     override suspend fun forgetSite(url: String) { siteOf(url)?.let { web.forget(it) } }
     override val runsAidoku get() = true
     override fun aidokuWorld(keep: (Map<String, String>) -> Unit) = javaAidokuWorld(scripts.world(), keep, scripts.clearance)
@@ -115,9 +116,10 @@ class DesktopPlatform(private val dir: File, private val engineJars: File, priva
     override val dom: AidokuDom get() = JsoupDom
     override suspend fun hiddenPage(script: String) = web.openWith(script)
     override suspend fun siteView(url: String, popups: Boolean): SiteView? {
-        val page = web.openSite(AdShield.script(DesktopSiteView.TELL, popups), popups) ?: return null
-        return DesktopSiteView(page, url, popups, own = System.getProperty("os.name").startsWith("Win"))
+        val page = web.openSite(AdShield.script(DesktopSiteView.TELL, popups), popups, shielded = !FilterLists.offOn(url)) ?: return null
+        return DesktopSiteView(page, url, popups, own = !System.getProperty("os.name").startsWith("Mac"))
     }
+    override val siteLacks get() = web.lacks
     override val inside get() = web.inside
     override val docked get() = web.docked
     override fun personWaits(on: Boolean) = browsing.personWaits(on)
@@ -253,11 +255,12 @@ class DesktopPlatform(private val dir: File, private val engineJars: File, priva
     override val caster: Caster? by lazy { DesktopCaster(CastRelay { saver.clientFor(it) }) }
     private suspend fun relay(url: String, headers: Map<String, String>, of: String, always: Boolean = false) = engineRelay(::engine, url, headers, of, always)
     override suspend fun keptSize(stream: Stream, most: Int) = requestHeaders(stream.headers, emptyMap(), AGENT).let { h -> saver.size(relay(stream.url, h, stream.url) ?: stream.url, stream.type == "M3U8", h, most) }
+    override suspend fun pace(stream: Stream, most: Int) = requestHeaders(stream.headers, emptyMap(), AGENT).let { h -> saver.pace(relay(stream.url, h, stream.url) ?: stream.url, stream.type == "M3U8", h, most) }
     override suspend fun streamHead(stream: Stream, most: Int) = requestHeaders(stream.headers, emptyMap(), AGENT).let { h -> saver.head(relay(stream.url, h, stream.url) ?: stream.url, h, most) }
     override suspend fun <T> readingAt(path: String, use: (ReadAt) -> T) = fileAt(path, use)
     override suspend fun fileHead(path: String, most: Int) = withContext(Dispatchers.IO) { runCatching { java.io.File(path).inputStream().use { it.readNBytes(most) } }.getOrNull() }
     override suspend fun save(stream: Stream, dir: String, name: String, most: Int, parts: Int, wants: (String, String) -> Boolean, told: (Long, Long, Float) -> Unit) =
-        saver.save(relay(stream.url, requestHeaders(stream.headers, emptyMap(), AGENT), stream.url) ?: stream.url, stream.type == "M3U8", requestHeaders(stream.headers, emptyMap(), AGENT), java.io.File(dir), name, most, parts, wants, told).path
+        saver.save((if (stream.plain) null else relay(stream.url, requestHeaders(stream.headers, emptyMap(), AGENT), stream.url)) ?: stream.url, stream.type == "M3U8", requestHeaders(stream.headers, emptyMap(), AGENT), java.io.File(dir), name, most, parts, wants, told).path
     override suspend fun saveText(text: Subtitle, of: Stream, path: String) = withContext(Dispatchers.IO) {
         // A source may keep its subtitles unreadable, and make them out as they come.
         val client = saver.clientFor(of.url); val by = relay(text.url, requestHeaders(subtitleHeaders(text.headers, of.headers, emptyList()).first(), emptyMap(), AGENT), of.url) ?: text.url
@@ -268,13 +271,45 @@ class DesktopPlatform(private val dir: File, private val engineJars: File, priva
     override suspend fun deleteTree(dir: String) { withContext(Dispatchers.IO) { java.io.File(dir).deleteRecursively() } }
     override suspend fun joinSaved(path: String, name: String) = withContext(Dispatchers.IO) { joinKept(java.io.File(path).parentFile, name)?.path }
     override suspend fun filesIn(dir: String) = withContext(Dispatchers.IO) { java.io.File(dir).listFiles().orEmpty().filter { it.isFile }.map { it.path } }
-    override suspend fun moveFile(from: String, to: String) = withContext(Dispatchers.IO) { runCatching { java.nio.file.Files.move(File(from).toPath(), File(to).toPath()); true }.getOrDefault(false) }
+    override suspend fun filesUnder(dir: String) = withContext(Dispatchers.IO) { java.io.File(dir).let { root -> root.walkTopDown().maxDepth(6).onFail { _, _ -> }.filter { it.isFile }.map { FoundFile(it.path, it.length(), it.lastModified()) }.toList() } }
+    override suspend fun moveFile(from: String, to: String) = withContext(Dispatchers.IO) { runCatching { File(to).parentFile?.mkdirs(); java.nio.file.Files.move(File(from).toPath(), File(to).toPath()); true }.getOrDefault(false) }
+    override suspend fun copyTree(from: String, to: String, told: (Long) -> Unit): Boolean = withContext(Dispatchers.IO) {
+        val src = java.io.File(from); val dst = java.io.File(to)
+        if (!src.isDirectory || dst.exists()) return@withContext false
+        var copied = 0L; val buf = ByteArray(1 shl 20)
+        val ok = runCatching {
+            for (f in src.walkTopDown()) {
+                kotlinx.coroutines.currentCoroutineContext().ensureActive()
+                val t = java.io.File(dst, f.relativeTo(src).path)
+                if (f.isDirectory) { t.mkdirs(); continue }
+                f.inputStream().use { i -> t.outputStream().use { o -> while (true) { val n = i.read(buf); if (n < 0) break; o.write(buf, 0, n); copied += n; told(copied) } } }
+                if (t.length() != f.length()) error("short")
+            }
+            true
+        }.getOrElse { e -> dst.deleteRecursively(); if (e is kotlinx.coroutines.CancellationException) throw e; false }
+        ok
+    }
     override suspend fun deleteIfEmpty(dir: String) { withContext(Dispatchers.IO) { java.io.File(dir).let { if (it.isDirectory && it.list().isNullOrEmpty()) it.delete() } } }
     override suspend fun treeBytes(dir: String) = withContext(Dispatchers.IO) { java.io.File(dir).listFiles()?.sumOf { it.length() } ?: 0L }
     override fun fileThere(path: String) = java.io.File(path).let { it.isFile && it.length() > 0 }
     override fun folderThere(path: String) = java.io.File(path).isDirectory
     // A download's folder is made as it begins; a place only offered (in Downloads, Videos) isn't until something is kept in it: the nearest folder there is tells.
     override fun freeBytes(path: String) = runCatching { File(path).let { f -> if (places().none { it.path == path }) f.mkdirs(); generateSequence(f.absoluteFile) { it.parentFile }.first { it.isDirectory }.usableSpace } }.getOrDefault(-1L)
+    override val memoryBytes: Long get() = runCatching { (java.lang.management.ManagementFactory.getOperatingSystemMXBean() as com.sun.management.OperatingSystemMXBean).totalMemorySize }.getOrDefault(0L)
+    override suspend fun fetchTo(url: String, path: String, total: Long, told: (Long) -> Boolean) = fetchResuming(http, url, path, total, told)
+    override suspend fun sha256Of(path: String) = sha256File(path)
+    // llama.cpp's llama-server: models run on this computer. A Mac's in native/ (tools/llama.sh); Windows' (x64) llama.cpp's own
+    // build, fetched with the first model (WindowsLlama). None on Linux yet.
+    override val deviceAi: DeviceAi? by lazy {
+        val d = File(System.getProperty("streamlah.native") ?: System.getProperty("compose.application.resources.dir")?.let { "$it/native" } ?: ".")
+        val os = System.getProperty("os.name")
+        when {
+            os.startsWith("Win") -> if (System.getProperty("os.arch").let { it == "amd64" || it == "x86_64" })
+                LlamaServer(null, dir, http, scope, WindowsLlama(dir, File(System.getProperty("java.home"), "bin"), d) { mirror }) else null
+            os.startsWith("Mac") -> File(d, "llama-server").takeIf { it.exists() }?.also { if (!it.canExecute()) it.setExecutable(true) }?.let { LlamaServer(it, dir, http, scope) }
+            else -> null
+        }
+    }
     /** The folders of the person's own that were chosen, the last first. */
     private val chosenFile get() = File(dir, "folders.txt")
     private fun chosen() = runCatching { chosenFile.readLines().filter { it.isNotBlank() } }.getOrDefault(emptyList())
@@ -303,6 +338,22 @@ class DesktopPlatform(private val dir: File, private val engineJars: File, priva
         val f = File(path).apply { mkdirs() }
         val os = System.getProperty("os.name").orEmpty()
         ProcessBuilder(when { os.startsWith("Mac") -> listOf("open", f.path); os.startsWith("Win") -> listOf("explorer", f.path); else -> listOf("xdg-open", f.path) }).start(); true
+    }.getOrDefault(false)
+    override fun opensElsewhere(path: String) = File(path).isFile
+    // The system's own app for it (QuickTime, Films & TV, VLC where it is the one chosen).
+    override fun openElsewhere(path: String, name: String) = runCatching {
+        val f = File(path); val os = System.getProperty("os.name").orEmpty()
+        if (os.startsWith("Mac")) ProcessBuilder("open", f.path).start()
+        else if (java.awt.Desktop.isDesktopSupported() && java.awt.Desktop.getDesktop().isSupported(java.awt.Desktop.Action.OPEN)) java.awt.Desktop.getDesktop().open(f)
+        else ProcessBuilder("xdg-open", f.path).start()
+        true
+    }.getOrDefault(false)
+    override fun showsWhere(path: String) = File(path).exists()
+    // A file chosen in Finder or Explorer; elsewhere its folder opened.
+    override fun showWhere(path: String) = runCatching {
+        val f = File(path); val os = System.getProperty("os.name").orEmpty()
+        if (f.isDirectory) return showFolder(f.path)
+        ProcessBuilder(when { os.startsWith("Mac") -> listOf("open", "-R", f.path); os.startsWith("Win") -> listOf("explorer", "/select,${f.path}"); else -> listOf("xdg-open", f.parent) }).start(); true
     }.getOrDefault(false)
     override suspend fun clockOff(url: String) = withContext(Dispatchers.IO) {
         runCatching { orMirror(url, mirror) { u -> http.newBuilder().cache(null).callTimeout(10, java.util.concurrent.TimeUnit.SECONDS).build().newCall(Request.Builder().url(u).head().build()).execute().use { r -> r.headers.getDate("Date")?.let { now() - it.time } } } }.getOrNull()
@@ -337,7 +388,7 @@ class DesktopPlatform(private val dir: File, private val engineJars: File, priva
     override fun dataPath(name: String): String = File(dir, name).path
     override suspend fun read(name: String) = withContext(Dispatchers.IO) { File(dir, name).takeIf { it.exists() }?.readText() }
     override suspend fun write(name: String, text: String) = withContext(Dispatchers.IO) { synchronized(writing) {
-        dir.mkdirs(); val t = File(dir, "$name.tmp"); t.parentFile?.mkdirs(); t.writeText(text)
+        dir.mkdirs(); val t = File(dir, "$name.tmp"); t.parentFile?.mkdirs(); if (goesThrough(name)) t.writeThrough(text.encodeToByteArray()) else t.writeText(text)
         // Renaming can't replace a file on Windows, and something there may be looking at it for a moment.
         for (n in 1..6) try { java.nio.file.Files.move(t.toPath(), File(dir, name).toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING, java.nio.file.StandardCopyOption.ATOMIC_MOVE); break } catch (e: IOException) { if (n == 6) System.err.println("Not saved: $name: $e") else Thread.sleep(60L * n) }
     } }
@@ -429,15 +480,34 @@ class DesktopPlatform(private val dir: File, private val engineJars: File, priva
             val plain = headers.keys.all { it.equals("User-Agent", true) || it.equals("Referer", true) }
             fun reach(url: String) = if (url.startsWith("file:")) localPath(url) else url
             val url = if (!stream.url.startsWith("http") || plain || p.id == "mpv" || p.id == "iina") reach(stream.url) else relay(stream.url, headers, stream.url, true) ?: stream.url
-            val run = runCatching { ProcessBuilder(OtherPlayers.command(p, url, title, atMs, subtitles.distinctBy { it.url }.map { reach(it.url) }, headers))
+            // Fetched here first, as the built-in player does: VLC and PotPlayer take only files (an address became "file:////https%3A//…"),
+            // and a source's subtitles may want its headers or be made out by the relay. One not fetched goes to mpv and IINA as its address.
+            val made = mutableListOf<String>()
+            val subs = subtitles.distinctBy { it.url }.mapIndexedNotNull { i, s -> if (!s.url.startsWith("http")) reach(s.url) else subtitleFile(s, stream, i)?.also { made += it } ?: s.url.takeIf { p.id == "mpv" || p.id == "iina" } }
+            val run = runCatching { ProcessBuilder(OtherPlayers.command(p, url, title, atMs, subs, headers))
                 .redirectErrorStream(true).redirectOutput(ProcessBuilder.Redirect.DISCARD).start() }.onFailure { System.err.println("${p.name} wasn't opened: $it") }.getOrNull()
             run?.waitFor()
+            made.forEach { File(it).delete() }
             withContext(Dispatchers.Main) { onBack(0, 0) }
         }
         return true
     }
+    /** [s] kept as a file of its own for another player, named by what it is (srt, vtt, ass), or null where it couldn't be fetched. */
+    private suspend fun subtitleFile(s: Subtitle, of: Stream, n: Int): String? {
+        val d = File(dir, "subtitles").apply { mkdirs() }
+        val f = File(d, "elsewhere-$n.part")
+        if (!saveText(s, of, f.path)) return null
+        val text = runCatching { readText(f.readBytes(), null) }.getOrNull() ?: return null
+        val kind = subtitleKind(text) ?: s.kind ?: s.url.substringBefore('?').substringAfterLast('.', "srt").takeIf { it.length in 2..4 } ?: "srt"
+        // Named for the language too: VLC shows a track by its file's name.
+        val name = s.lang.ifBlank { "subtitle" }.replace(Regex("[^\\p{L}\\p{N} ._-]"), "_").take(40)
+        val out = File(d, "${System.currentTimeMillis()}-$n-$name.${if (kind == "ssa") "ass" else kind}")
+        f.delete(); out.writeText(text)
+        return out.path
+    }
     private val music by lazy { MpvAudio({ JvmMpv.make() }, "StreamLah/$APP_VERSION", desktopControls()) }
     override fun audio(): AudioOut? = music
+    override suspend fun loop(name: String, sound: ByteArray): SoundLoop? = desktopLoop(name, sound)
     override val buffers = listOf(100, 200, 400, 800)
     override val metered = false
     // TorrServer, beside the app as a program of its own (tools/torrserver.sh puts it in native/): on a free port of this

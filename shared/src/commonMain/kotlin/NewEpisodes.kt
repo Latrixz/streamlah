@@ -139,7 +139,8 @@ class Arrivals(private val store: Store) {
     suspend fun look() {
         if (looked) return
         looked = true
-        val all = store.theirs()
+        // Off the main thread: every saved show, named plainly, a TV's remote waited on it.
+        val all = withContext(Dispatchers.Default) { store.theirs() }
         // Keep watching's first, as theirs is what Home shows first; a few at a time, three times at most.
         val watching = store.saved.history.map { it.title.key }.toHashSet()
         val order = all.sortedBy { if (it.title.key in watching) 0 else 1 }.map { it.title }

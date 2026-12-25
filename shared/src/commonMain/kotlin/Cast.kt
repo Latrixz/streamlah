@@ -81,6 +81,9 @@ class CastAware(first: Player) : Player, TakesFrames {
     /** The subtitle chosen, for the TV to show it too. */
     private var subtitle: String? = null
     val casting get() = remote != null
+    /** Without sound as the person chose (the bar's Mute, issue 36: through Live TV's adverts): kept through the next episode, another player taking over, and casting. Not while another readies quietly. */
+    var silenced by mutableStateOf(false); private set
+    fun silence(on: Boolean) { silenced = on; this.on.hush(on) }
     /** What a stream opened while it is cast is, for the TV to say (the next episode's name). */
     var about: (() -> CastAbout)? = null
     /** What it plays has been opened (the TV can be offered). */
@@ -97,6 +100,7 @@ class CastAware(first: Player) : Player, TakesFrames {
         remote = r
         // The episode's links as they are now: the player here may have opened before the source's came (the link it last played with).
         r.open(l.stream, l.subtitles, at, false, 0, (l.others + about.others).distinctBy { it.url })
+        if (silenced) r.hush(true)
     }
 
     /** The person stops casting: back here at once, or once they have chosen this device in the system's list ([CastPlayer.letGo]). */
@@ -108,6 +112,7 @@ class CastAware(first: Player) : Player, TakesFrames {
         val at = r.positionMs.takeIf { it > 0 } ?: local.positionMs
         remote = null
         r.release()
+        local.hush(silenced)
         val l = last ?: return
         if (stale) { stale = false; local.open(l.stream, l.subtitles, at, l.software, l.maxHeight, l.others); local.pause() } else local.seekTo(at)
         if (goOn && wasGoing && !local.going) local.toggle()
@@ -122,7 +127,7 @@ class CastAware(first: Player) : Player, TakesFrames {
         was.pause(); stuck = null
         if (next.speed != was.speed) next.changeSpeed(was.speed)
         last = Opened(stream, subtitles, software, maxHeight, others); stale = false
-        local = next; next.mute(false); next.play()
+        local = next; next.mute(false); next.hush(silenced); next.play()
         return was
     }
     override fun open(stream: Stream, subtitles: List<Subtitle>, startMs: Long, software: Boolean, maxHeight: Int, others: List<Stream>) {
@@ -136,6 +141,7 @@ class CastAware(first: Player) : Player, TakesFrames {
     override val playing get() = on.playing
     override val going get() = on.going
     override val liveMs get() = on.liveMs
+    override val live get() = on.live
     override val buffering get() = on.buffering
     override val ended get() = on.ended || remote == null && stuck === local
     /** The stream the TV plays, where it plays another than the one given it. */
@@ -194,6 +200,7 @@ class CastAware(first: Player) : Player, TakesFrames {
     override fun seekTo(ms: Long) { stuck = null; on.seekTo(ms) }
     override fun seekExactly(ms: Long) { stuck = null; on.seekExactly(ms) }
     override fun mute(on: Boolean) = this.on.mute(on)
+    override fun hush(on: Boolean) = silence(on)
     override suspend fun facts() = on.facts()
     /** This device's frame; none while a TV plays it. */
     override suspend fun frame(path: String) = remote == null && (local as? TakesFrames)?.frame(path) == true
@@ -209,7 +216,8 @@ private enum class Opens { Yes, Maybe, No }
 
 private fun airOpens(s: Stream): Opens {
     val url = s.url.lowercase()
-    val ext = url.substringBefore('?').substringBefore('#').substringAfterLast('/').substringAfterLast('.', "")
+    // The file's own name first, where it is known (a debrid's bare address says nothing of it).
+    val ext = s.file?.substringAfterLast('.', "")?.lowercase()?.takeIf { it.length in 2..4 } ?: url.substringBefore('?').substringBefore('#').substringAfterLast('/').substringAfterLast('.', "")
     val said = (s.name + " " + url).lowercase()
     return when {
         ext in setOf("mkv", "avi", "webm", "flv", "wmv", "mpd") || Regex("\\bmkv\\b").containsMatchIn(said) -> Opens.No

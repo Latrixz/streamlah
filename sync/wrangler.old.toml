@@ -4,6 +4,10 @@ name = "skystream-sync"
 main = "worker.js"
 compatibility_date = "2026-11-01"
 
+# Each call's log line (worker.js log()): what was pulled or pushed and how much, for seeing how often devices sync.
+[observability]
+enabled = true
+
 [[d1_databases]]
 binding = "DB"
 database_name = "skystream-sync"

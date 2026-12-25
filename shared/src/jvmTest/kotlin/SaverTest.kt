@@ -131,6 +131,14 @@ class SaverTest {
         delay(20); withTimeout(3000) { job.cancelAndJoin() }
     }
 
+    /** Stopped while its server has said nothing: at once, not when the wait for an answer is over. */
+    @Test fun stopsUnanswered() = runBlocking<Unit> {
+        java.net.ServerSocket(0).use { mute ->
+            val job = launch(Dispatchers.Default) { Saver(OkHttpClient()) { null }.save("http://127.0.0.1:${mute.localPort}/a.mp4", false, emptyMap(), dir, "A film", 0, 2, { _, _ -> false }) { _, _, _ -> } }
+            delay(500); withTimeout(3000) { job.cancelAndJoin() }
+        }
+    }
+
     @Test fun sizeBeforeKeeping(): Unit = runBlocking {
         val saver = Saver(OkHttpClient()) { null }
         // A file: its first byte asked for, and its length told by the answer.

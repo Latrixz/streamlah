@@ -98,6 +98,17 @@ class TranslateAiTest {
         override fun note(text: String) {}
     }
 
+    /** The model on the device is sent each line numbered and held to answer each number (it lost its place in a plain array). */
+    @Test fun onDeviceNumbered() {
+        val o = Json.parseToJsonElement(aiAsk(OwnAi(DEVICE, "Qwen3 1.7B", "/m.gguf"), listOf("a", "b"), "en", "zh")).jsonObject
+        assertEquals("""{"1":"a","2":"b"}""", (o["messages"]!!.jsonArray[1].jsonObject["content"] as JsonPrimitive).content)
+        val schema = o["response_format"]!!.jsonObject["json_schema"]!!.jsonObject["schema"]!!.jsonObject
+        assertEquals("[\"1\",\"2\"]", schema["required"].toString())
+        assertEquals(listOf("A", "B"), aiArray("""{"1":"A","2":"B"}"""))
+        assertNull(aiArray("""{"1":"A","3":"B"}"""))
+        assertEquals(listOf("A", "B"), aiArray("""["A","B"]"""))
+    }
+
     @Test fun translatesWithIt() = runBlocking<Unit> {
         val p = Fake()
         ownAi = { OwnAi("http://localhost:11434", "qwen3:8b", "") }

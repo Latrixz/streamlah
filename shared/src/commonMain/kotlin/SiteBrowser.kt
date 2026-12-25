@@ -46,15 +46,35 @@ enum class BlockKind { Popup, Jump, Request }
 /** An address a player in a frame lives at: an embed's page on another site than [page]'s. */
 fun isFrameAddress(u: String, page: String) = hostIn(u) != hostIn(page) && !adFrame(u) && Regex("(?i)/(e|embed|v|player|watch|stream)[/?]|\\.html?(\\?|$)|/embed-").containsMatchIn(u)
 
-/** A video [video] as it is to be asked for: by the site of the frame that played it ([frames], the last of another site), else [page]'s; with the browser's [agent] and [cookies]. */
-fun caughtFrom(video: String, frames: List<String>, page: String, agent: String?, cookies: Map<String, String>): Caught {
-    val by = frames.lastOrNull { hostIn(it) != hostIn(video) } ?: page
+/**
+ * A video [video] as it is to be asked for: by the site the page itself asked as, where the platform says ([referer], Android's);
+ * else that of the frame that played it ([frames], the last of another site), else [page]'s; with the browser's [agent] and [cookies].
+ */
+fun caughtFrom(video: String, frames: List<String>, page: String, agent: String?, cookies: Map<String, String>, referer: String? = null): Caught {
+    val by = referer?.takeIf { it.startsWith("http", true) } ?: frames.lastOrNull { hostIn(it) != hostIn(video) } ?: page
     val origin = Regex("^https?://[^/?#]+", RegexOption.IGNORE_CASE).find(by)?.value
     val h = LinkedHashMap<String, String>()
-    if (origin != null) { h["Referer"] = "$origin/"; h["Origin"] = origin }
+    if (origin != null) { h["Referer"] = if (by == referer) by else "$origin/"; h["Origin"] = origin }
     agent?.let { h["User-Agent"] = it }
     if (cookies.isNotEmpty()) h["Cookie"] = cookies.entries.joinToString("; ") { "${it.key}=${it.value}" }
     return Caught(video, h, qualityOfAddress(video), page)
+}
+
+/** What kind of file [u] is, for its tag (HLS, MKV); null where its address doesn't say ("/get?id=1"). */
+fun fileTag(u: String): String? = when (streamKindOf(u)) {
+    "M3U8" -> "HLS"; "DASH" -> "DASH"
+    else -> u.substringBefore('#').substringBefore('?').trimEnd('/').substringAfter("://").substringAfter('/', "").substringAfterLast('/').substringAfterLast('.', "").takeIf { Regex("[A-Za-z0-9]{2,4}").matches(it) }?.uppercase()
+}
+
+/** Whether the file at [u] is a song's (true) or a video's (false), by its kind and name as its server says them; null where it is neither (a ZIP, a PDF, an ad's). */
+fun songFile(u: String, mime: String?, name: String?): Boolean? {
+    if (!u.startsWith("http", true) || AdShield.blocks(hostIn(u) ?: return null)) return null
+    val m = mime.orEmpty().lowercase(); val n = name.orEmpty().lowercase()
+    return when {
+        m.startsWith("video/") || "mpegurl" in m || "dash+xml" in m || Regex("\\.(mp4|mkv|webm|m4v|mov|avi|ts|flv|wmv|m3u8|mpd)$").containsMatchIn(n) || isVideoAddress(u) -> false
+        m.startsWith("audio/") || Regex("\\.(mp3|m4a|aac|flac|ogg|oga|opus|wav)$").containsMatchIn(n) || isAudioAddress(u) -> true
+        else -> null
+    }
 }
 
 /**
@@ -66,27 +86,65 @@ abstract class SiteView(start: String, popups: Boolean) {
     var title by mutableStateOf(""); protected set
     var loading by mutableStateOf(true); protected set
     val blocked = mutableStateListOf<Blocked>()
-    /** Videos the page played, as it asked for them: the newest last. */
+    /** Videos the page played, as it asked for them, and its audio files (an MP3 it played or offered): the newest last. */
     val videos = mutableStateListOf<String>()
+    /** Of those, the audio files whose address doesn't say so (a link to download one, its kind told by its server). */
+    val sounds = HashSet<String>()
+    /** Whether [u], one of [videos], is a song's file rather than a video. */
+    fun isSong(u: String) = u in sounds || isAudioAddress(u)
     var popups by mutableStateOf(popups)
     /** Closed by itself (its own window, on a computer that has no other way to show it). */
     var gone by mutableStateOf(false); protected set
     private val frames = ArrayList<String>()
+    /** By video: the page it was asked for from, where the platform says. */
+    private val referers = HashMap<String, String>()
+    /** Which of [videos] are whole, not a part of another. */
+    val whole = WholeVideos()
+    private val reading = HashSet<String>()
+
+    /** The HLS lists among [videos] not read yet, read as the page asked for them. */
+    suspend fun readLists(platform: Platform) = kotlinx.coroutines.coroutineScope {
+        whole.unread(videos.toList()).filter { reading.add(it) }.forEach { u ->
+            launch {
+                val c = caught(u)
+                val got = try { kotlinx.coroutines.withTimeoutOrNull(8_000) { platform.send(u, c.headers, null, "GET") } } catch (e: kotlinx.coroutines.CancellationException) { reading -= u; throw e } catch (_: Throwable) { null }
+                if (got?.ok == true) whole.read(u, got.text, got.at?.takeIf { it.startsWith("http") } ?: u) else whole.failed(u)
+            }
+        }
+    }
+    /** What is played for [video], once the lists asked for are read (a few seconds at most). */
+    suspend fun wholeOf(video: String): String {
+        kotlinx.coroutines.withTimeoutOrNull(4_000) { while (whole.unread(videos.toList()).isNotEmpty()) delay(80) }
+        return whole.of(video, videos.filter { !isSong(it) })
+    }
     /** Its site: a jump to another is stopped unless the person pressed a link to it. */
     val site get() = siteOf(at)
 
     /** Each address the page asks for (on the window's thread): a video kept, a frame's page noted. */
-    fun asked(u: String) {
-        if (isVideoAddress(u)) { if (u !in videos) videos += u }
+    fun asked(u: String, referer: String? = null) {
+        if (referer != null && (isVideoAddress(u) || isAudioAddress(u))) referers[u] = referer
+        if (isVideoAddress(u) || isAudioAddress(u)) { if (u !in videos) videos += u }
         else if (isFrameAddress(u, at)) frames += u
     }
-    fun went(u: String, title: String? = null) { at = u; title?.let { this.title = it } }
+    /** The file a link pressed led to (a site's own Download, a file host's), while it is offered: its card is shown even where videos found aren't offered by themselves. */
+    var pressedFile by mutableStateOf<String?>(null)
+    /** A link led to a file at [u], [mime] and [name] as its server gives them: a video's or a song's is offered in the card (again, where it was put away), true; another kind isn't. */
+    fun fileAt(u: String, mime: String?, name: String?): Boolean {
+        val song = songFile(u, mime, name) ?: return false
+        if (song) sounds += u
+        videos -= u; videos += u
+        pressedFile = u
+        return true
+    }
+    /** A pop-up or a jump to [u] is stopped; one that is a video's or a song's file is what the person pressed Download for: offered. */
+    fun stoppedAt(kind: BlockKind, u: String) { if (!((isVideoAddress(u) || isAudioAddress(u)) && fileAt(u, null, null))) stopped(kind, hostIn(u).orEmpty()) }
+    fun went(u: String, title: String? = null) { if (u != at && u != pressedFile) pressedFile = null; at = u; title?.let { this.title = it } }
     fun named(t: String) { title = t }
     fun loaded(done: Boolean) { loading = !done }
     fun stopped(kind: BlockKind, host: String) { blocked += Blocked(kind, host) }
 
     /** A video it played, as it is to be asked for. */
-    suspend fun caught(video: String): Caught = caughtFrom(video, frames.toList(), at, runCatching { agent() }.getOrNull(), runCatching { cookies(video) }.getOrNull().orEmpty())
+    suspend fun caught(video: String): Caught = caughtFrom(video, frames.toList(), at, runCatching { agent() }.getOrNull(), runCatching { cookies(video) }.getOrNull().orEmpty(), referers[video])
 
     /**
      * [content] over the page at [modifier]'s place in it (its bottom right, say): drawn in place where the page is StreamLah's own
@@ -131,12 +189,16 @@ abstract class SiteView(start: String, popups: Boolean) {
     var opensTab: ((String) -> Unit)? = null
     /** The person let its pop-ups through, or blocked them again. */
     open fun allowPopups(on: Boolean) { popups = on }
+    /** Its ad blocking on (or off, on a site the person let ads on), where the page doesn't read [FilterLists.offOn] itself as it asks. */
+    open fun shield(on: Boolean) {}
     /** It opens its own inspector (a computer's: Safari's Web Inspector, Chrome's DevTools); a phone's and a TV's are looked inside from a computer. */
     open val inspects: Boolean get() = false
     /** The page's own video floated, or back from floating ([PIP]): "in", "out", or "none" where it has none playing of its own (or
      *  can't float it: an Android page's), null where it couldn't be asked. */
     open suspend fun pictureInPicture(): String? = runCatching { eval(PIP) }.getOrNull()?.let(::unquote)
     open fun inspect() {}
+    /** Asks as [agent] from now on (a source's site, as its extension asks: a check's pass is the browser's that met it). */
+    open fun useAgent(agent: String) {}
 }
 
 /**
@@ -157,11 +219,20 @@ object PrivatePages {
 internal const val ABOUT = """(function(){ function m(k){ var e = document.querySelector('meta[property="'+k+'"], meta[name="'+k+'"]'); return e ? e.content : ''; }
   return JSON.stringify([m('og:title') || document.title || '', m('og:image') || '']); })()"""
 
+/**
+ * A source's site opened in the Browser's own page ([Store.visitPage]): from a source's ⋮, Home's failure, or the reader's Open the
+ * site. Its page asks as the source's extension does ([agent]); closed, the cookies it left for [Screen.Site.url] are [done]'s (null
+ * where this device's Browser has no page to show, the platform's plain one is then used).
+ */
+class SiteVisit(val agent: String?) { val done = kotlinx.coroutines.CompletableDeferred<Map<String, String>?>() }
+
 /** A website opened (Extensions › Websites › Open the site): its page, the bar along its top, the shield, and a video it played offered to StreamLah's player. */
 @Composable
 fun SiteBrowser(s: Screen.Site, nav: Nav, tabs: TabsChrome? = null) {
     val store = LocalStore.current; val type = LocalType.current
     val site = store.websites.of(s.url)
+    // The sites the person let ads on, where the pages can read them as they ask (before the first page opens).
+    remember(store.prefs.browser.adsAllowed) { FilterLists.allowed = store.prefs.browser.adsAllowed.toSet() }
     var view by remember(s) { mutableStateOf(s.view) }
     var tried by remember(s) { mutableStateOf(s.view != null) }
     // The first time any website opens, the ad blockers' lists come first (card A): its first page is then opened with them.
@@ -170,7 +241,8 @@ fun SiteBrowser(s: Screen.Site, nav: Nav, tabs: TabsChrome? = null) {
     LaunchedEffect(s) {
         if (s.view == null) {
             FilterLists.ready(store.platform, store.scope)
-            if (FilterLists.now == null && FilterLists.fetching) {
+            // Not for a source's site: the person is in the middle of something (a chapter, a source's Home), the lists come meanwhile.
+            if (FilterLists.now == null && FilterLists.fetching && s.visit == null) {
                 readying = Readying.Coming
                 kotlinx.coroutines.withTimeoutOrNull(60_000) { while (FilterLists.fetching && !skipped) delay(120) }
                 if (!skipped) {
@@ -179,8 +251,13 @@ fun SiteBrowser(s: Screen.Site, nav: Nav, tabs: TabsChrome? = null) {
                 }
                 readying = null
             }
-            PrivatePages.on = store.space != null
-            s.view = store.platform.siteView(s.url, site?.site?.popups == true); view = s.view
+            // A source's site: the person's own cookies, never a private space's, as what it lets through goes to the source.
+            PrivatePages.on = store.space != null && s.visit == null
+            s.view = store.platform.siteView(s.url, site?.site?.popups == true)
+            s.visit?.agent?.takeIf { it.isNotBlank() }?.let { a -> s.view?.let { v -> v.useAgent(a); v.go(s.url) } }
+            view = s.view
+            // None here: the platform's plain page instead.
+            if (s.view == null && s.visit != null) { s.visit.done.complete(null); if (nav.visiting === s) nav.visiting = null; return@LaunchedEffect }
         }
         tried = true
     }
@@ -191,7 +268,12 @@ fun SiteBrowser(s: Screen.Site, nav: Nav, tabs: TabsChrome? = null) {
             r != null -> ReadyingCard(r, hostIn(s.url) ?: s.url) { skipped = true }
             !tried -> Busy()
             else -> Column(Modifier.padding(24.dp), Arrangement.spacedBy(14.dp), Alignment.CenterHorizontally) {
+                val lacks = store.platform.siteLacks
                 Txt(tr("Websites can't be opened on this device"), type.row, maxLines = 3)
+                if (lacks != null) {
+                    Txt(tr("They open with WebKitGTK, which this computer lacks. Install it, then open Streamlah again:"), type.body, maxLines = 6)
+                    androidx.compose.foundation.text.selection.SelectionContainer { Txt(lacks, type.row, maxLines = 3) }
+                }
                 Button(tr("Back")) { tabs?.leave?.invoke() ?: nav.pop() }
             }
         } }
@@ -204,9 +286,13 @@ fun SiteBrowser(s: Screen.Site, nav: Nav, tabs: TabsChrome? = null) {
 private fun SitePage(s: Screen.Site, nav: Nav, view: SiteView, site: MediaServer?, tabs: TabsChrome?) {
     val store = LocalStore.current; val type = LocalType.current; val wide = LocalWide.current
     val scope = rememberCoroutineScope()
-    LaunchedEffect(view.gone) { if (view.gone) { if (tabs != null && s.tab != null) store.closeTab(s.tab) else nav.pop() } }
+    // A source's site lies over the pages (Nav.visiting), not among them: closed by letting it go; what it opens goes beneath it, once it is closed.
+    val leaveSite = { if (s.visit == null) nav.pop() else if (nav.visiting === s) nav.visiting = null }
+    val push: (Screen) -> Unit = { to -> if (s.visit != null && nav.visiting === s) nav.visiting = null; nav.push(to) }
+    LaunchedEffect(view.gone) { if (view.gone) { if (tabs != null && s.tab != null) store.closeTab(s.tab) else leaveSite() } }
     // Opened in a private space that has locked since: closed, as a private window is.
-    val openedIn = remember(s) { store.space?.file?.id }
+    // A source's site is opened with the person's own cookies (SiteVisit), so not as a private page.
+    val openedIn = remember(s) { if (s.visit != null) null else store.space?.file?.id }
     LaunchedEffect(store.space?.file?.id) { if (tabs == null && openedIn != null && store.space?.file?.id != openedIn) nav.stack.remove(s) }
     // The shield's panel, open over the page: Back closes it first.
     var shield by remember { mutableStateOf(false) }
@@ -215,7 +301,7 @@ private fun SitePage(s: Screen.Site, nav: Nav, view: SiteView, site: MediaServer
     // Out of sight while something of StreamLah's is over it: a sheet, the shield's panel, a tab's (the switcher, the bookmarks, a find).
     // In front, or another of StreamLah's pages coming over it (Open in the drawer): then out of sight at once, it and what is laid over
     // it in windows of their own (a Mac's), not sliding away with the page beneath what comes (jerky, the page's window over it a moment).
-    val onTop = nav.stack.lastOrNull().let { it === s || tabs != null && it == Screen.Browse }
+    val onTop = if (s.visit != null) nav.visiting === s else nav.stack.lastOrNull().let { it === s || tabs != null && it == Screen.Browse }
     // Come back to (or first opened): what is laid over the page waits until the screen has slid into place, not jumping with it.
     var settled by remember { mutableStateOf(false) }
     LaunchedEffect(onTop) { settled = false; if (onTop) { delay(if (store.light) 0 else 450); settled = true } }
@@ -224,12 +310,19 @@ private fun SitePage(s: Screen.Site, nav: Nav, view: SiteView, site: MediaServer
     // Kept while what it plays is over it; closed once it is left. A tab's, put out of sight while another tab is in front (what
     // it plays plays on), paused while a page of StreamLah's is over the Browser, let go when its tab closes or the Browser is left.
     DisposableEffect(view) { view.resume(); onDispose {
-        if (tabs == null) { if (s in nav.stack) view.pause() else view.close() }
+        // A source's site, closed: what it left goes to the source first ([Store.visitPage]), then the page goes.
+        val visit = s.visit
+        if (visit != null && nav.visiting !== s) store.scope.launch {
+            val cookies = runCatching { view.cookies(s.url) }.getOrNull().orEmpty()
+            if (cookies.isNotEmpty()) store.platform.passed(s.url, cookies, runCatching { view.agent() }.getOrNull())
+            visit.done.complete(cookies); view.close()
+        }
+        else if (tabs == null) { if (s in nav.stack) view.pause() else view.close() }
         else if (Screen.Browse !in nav.stack || store.openTabs.tabs.none { it.id == s.tab }) s.tab?.let { BrowserSession.sleep(it) } ?: view.close()
         else if (nav.stack.lastOrNull() == Screen.Browse) view.covered(true) else view.pause()
     } }
     // Back: its page's own pages, then those its tab kept from before (a tab brought back has none of its own), then out.
-    val back = { if (!view.back()) s.earlier.lastOrNull()?.let { view.go(it) } ?: (tabs?.leave?.invoke() ?: nav.pop()) }
+    val back = { if (!view.back()) s.earlier.lastOrNull()?.let { view.go(it) } ?: (tabs?.leave?.invoke() ?: leaveSite()) }
     store.platform.BackHandler(true) { if (BrowserSession.tabMenu != null) BrowserSession.tabMenu = null else if (menu) menu = false else if (shield) shield = false else back() }
     // The pages before this one, as its tab keeps them: one gone to again is taken off, any other the one left is put on.
     var was by remember { mutableStateOf<String?>(null) }
@@ -242,10 +335,14 @@ private fun SitePage(s: Screen.Site, nav: Nav, view: SiteView, site: MediaServer
     LaunchedEffect(view) { delay(300); view.focusPage() }
     // What the lists hide on its site, in each page it goes to: once it begins, and again when it has loaded.
     val hostNow = hostIn(view.at)
-    LaunchedEffect(hostNow, view.at, view.loading, FilterLists.updated) {
+    val adsAllowed = store.prefs.browser.adsAllowed
+    val shieldOff = FilterLists.offOn(view.at)
+    LaunchedEffect(shieldOff) { view.shield(!shieldOff) }
+    LaunchedEffect(hostNow, view.at, view.loading, FilterLists.updated, adsAllowed) {
         val h = hostNow ?: return@LaunchedEffect
         if (view.loading) delay(700)
-        FilterLists.now?.let { f -> runCatching { view.eval(f.hideScript(h)) } }
+        if (FilterLists.offOn(view.at)) runCatching { view.eval(FilterLists.UNHIDE) }
+        else FilterLists.now?.let { f -> runCatching { view.eval(f.hideScript(h)) } }
     }
 
     // Each page it comes to, once it has loaded and has its name: first among those opened lately on the Browser's start.
@@ -268,16 +365,26 @@ private fun SitePage(s: Screen.Site, nav: Nav, view: SiteView, site: MediaServer
     val tubeLink = tubeId?.let { "https://www.youtube.com/watch?v=$it" }
     // Offered each time its page is come to, whether it was downloaded before or not (the card says so); put away for this
     // visit by Stay here, or once a download of it begins here.
-    val found = view.videos.lastOrNull() ?: tubeLink
+    // A website's audio file is offered as a song, unless the person said the Browser's are files alone (Settings › Downloads).
+    val songsToo = store.music.saved.choices.fromBrowser
+    val pageFiles = if (songsToo) view.videos else view.videos.filter { !view.isSong(it) }
+    // Read as they are asked for, so that a master list is offered and not its sound's alone, the last its player asks for.
+    LaunchedEffect(view) { snapshotFlow { view.videos.toList() }.collect { launch { view.readLists(store.platform) } } }
+    val pageFile = view.whole.newest(pageFiles)
+    val found = pageFile ?: tubeLink
     LaunchedEffect(found) { if (found != put) put = null }
     // Loaded again (Reload): offered again.
     LaunchedEffect(view.loading) { if (view.loading) put = null }
-    val offered = (view.videos.lastOrNull()?.takeIf { it != put } ?: tubeLink?.takeIf { it != put })
-    val offer = remember(offered) { VideoOffer() }
-    val keptVideo = offered != null && store.downloads.all.any { d -> d.song == null && (d.data == offered || directUrl(d.data) == offered) }
-    val keptMusic = offered != null && offered == tubeLink && store.downloads.all.any { it.song?.key == "${YouTubeSound.SOURCE}|$tubeId" }
+    // A link to a file pressed: its card comes, again where it was put away; put away or begun, it is over with.
+    LaunchedEffect(view.pressedFile) { if (view.pressedFile != null) put = null }
+    LaunchedEffect(put) { if (put != null) view.pressedFile = null }
+    val pageVideo = (pageFile?.takeIf { it != put } ?: tubeLink?.takeIf { it != put })
+    val pageSong = pageVideo != null && pageVideo != tubeLink && view.isSong(pageVideo)
+    val offer = remember(pageVideo) { VideoOffer() }
+    val keptVideo = pageVideo != null && store.downloads.all.any { d -> d.song == null && (d.data == pageVideo || directUrl(d.data) == pageVideo) }
+    val keptMusic = pageVideo != null && (pageVideo == tubeLink && store.downloads.all.any { it.song?.key == "${YouTubeSound.SOURCE}|$tubeId" } || pageSong && store.downloads.all.any { it.song?.key == "${WebSound.SOURCE}|$pageVideo" })
     // The sizes of it downloaded before, each said Downloaded on its line.
-    val keptHeights = if (offered == null) emptySet() else store.downloads.all.filter { d -> d.song == null && (d.data == offered || directUrl(d.data) == offered) }.flatMap { listOf(it.size, it.quality) }.filter { it > 0 }.toSet()
+    val keptHeights = if (pageVideo == null) emptySet() else store.downloads.all.filter { d -> d.song == null && (d.data == pageVideo || directUrl(d.data) == pageVideo) }.flatMap { listOf(it.size, it.quality) }.filter { it > 0 }.toSet()
     // A music site's (YouTube Music): Audio only first, and chosen.
     val musicSite = hostIn(view.at)?.let { it == "music.youtube.com" } == true
     // Downloads begun here (by their data, or a song's key, and whether music): said in the corner once they are in.
@@ -286,7 +393,7 @@ private fun SitePage(s: Screen.Site, nav: Nav, view: SiteView, site: MediaServer
     val begunStates = begun.map { (k, m, _) -> store.downloads.all.firstOrNull { if (m) it.song?.key == k else it.data == k }?.let { it.state to it.why } }
     LaunchedEffect(begunStates) {
         begunStates.forEachIndexed { i, st ->
-            if (st?.first == Saved2.Done || st?.first == Saved2.Failed) { val (_, m, n) = begun[i]; landed = Landed(n, m, if (st.first == Saved2.Failed) st.second ?: tr("Something went wrong") else null) }
+            if (st?.first == Saved2.Done || st?.first == Saved2.Failed) { val (k, m, n) = begun[i]; landed = Landed(n, m, if (st.first == Saved2.Failed) st.second ?: tr("Something went wrong") else null, song = store.downloads.all.firstOrNull { m && it.song?.key == k }?.song?.takeIf { it.source == WebSound.SOURCE }) }
         }
         begun.removeAll { b -> begunStates.getOrNull(begun.indexOf(b)).let { it == null || it.first == Saved2.Done || it.first == Saved2.Failed } }
     }
@@ -295,11 +402,14 @@ private fun SitePage(s: Screen.Site, nav: Nav, view: SiteView, site: MediaServer
     val mine = if (onTop) begun.map { it.first }.toSet() else emptySet()
     DisposableEffect(mine) { store.downloads.shownElsewhere += mine; onDispose { store.downloads.shownElsewhere -= mine } }
     var drawer by remember { mutableStateOf(false) }
+    // Offered as it is found, or (Settings › Browser › Offer videos found off) only while the Downloads key is open (closed, it goes too) or where a link to it was pressed.
+    val offered = pageVideo?.takeIf { store.prefs.browser.offerVideos || drawer || it == view.pressedFile }
     // The Downloads key: its drawer, and the page's video offered again with it where it was put away (as long as the page has one).
     val toDrawer = { drawer = !drawer; if (drawer) { put = null; menu = false } }
     // A click on the page, outside the drawer: it closes.
     DisposableEffect(view) { view.onPressed = { drawer = false; menu = false }; onDispose { view.onPressed = null } }
-    // A press in the drawer (when it was pressed, its own window's or this one's), so a press of this window's is known as outside it.
+    // A press in the drawer or what is shown with it, the video's card too (when it was pressed, its own window's or this one's), so a press of this
+    // window's is known as outside it: taken for one outside, the card's Download closed the drawer, and the card with it, before the finger lifted.
     val inDrawer = remember { longArrayOf(-1) }
     // Where the bar's Downloads key is (in the screen's drawing): what it opens hangs beneath it.
     var keyAt by remember { mutableStateOf<androidx.compose.ui.geometry.Rect?>(null) }
@@ -308,16 +418,22 @@ private fun SitePage(s: Screen.Site, nav: Nav, view: SiteView, site: MediaServer
 
     // What the video offered is called, and its picture: the card waits for them (shown first as the bare site, it changed under
     // the eye), kept with the page for when it is come back to.
-    var about by remember { mutableStateOf(s.aboutOf?.takeIf { it.first == offered }?.second) }
-    LaunchedEffect(about) { val a = about; if (a != null && offered != null) s.aboutOf = offered to a }
-    LaunchedEffect(offered) {
-        if (offered == null) return@LaunchedEffect
-        s.aboutOf?.takeIf { it.first == offered }?.let { about = it.second; return@LaunchedEffect }
+    var about by remember { mutableStateOf(s.aboutOf?.takeIf { it.first == pageVideo }?.second) }
+    LaunchedEffect(about) { val a = about; if (a != null && pageVideo != null) s.aboutOf = pageVideo to a }
+    LaunchedEffect(pageVideo) {
+        if (pageVideo == null) return@LaunchedEffect
+        s.aboutOf?.takeIf { it.first == pageVideo }?.let { about = it.second; return@LaunchedEffect }
         about = null
-        if (offered == tubeLink) {
+        if (pageVideo == tubeLink) {
             // Its name as the page says it by now, and YouTube's own picture of it.
             delay(1200)
-            about = SiteReader.cleanName(view.title.ifBlank { "YouTube" }, view.at) to "https://i.ytimg.com/vi/$tubeId/hqdefault.jpg"
+            // (Asked of the page itself: an iPhone's is told its title only as a page loads, and YouTube goes from video to video without loading one.)
+            val now = runCatching { kotlinx.coroutines.withTimeoutOrNull(1500) { view.eval("document.title") }?.let(::unquote) }.getOrNull()?.takeIf { it.isNotBlank() && it != "null" } ?: view.title
+            val named = SiteReader.cleanName(now.ifBlank { "YouTube" }, view.at)
+            val picture = "https://i.ytimg.com/vi/$tubeId/hqdefault.jpg"
+            about = named to picture
+            // Not in its title yet ("YouTube"): its name as YouTube says it, else every video would be kept under that one name.
+            if (YouTubeSound.generic(named)) tubeId?.let { id -> YouTubeSound.ownName(store.platform, id) }?.let { (t, _) -> about = t to picture }
             return@LaunchedEffect
         }
         about = runCatching { kotlinx.coroutines.withTimeoutOrNull(2500) { view.eval(ABOUT) }?.let { t -> Json.parseToJsonElement(unquote(t)) as? kotlinx.serialization.json.JsonArray } }.getOrNull()?.let { a ->
@@ -325,26 +441,39 @@ private fun SitePage(s: Screen.Site, nav: Nav, view: SiteView, site: MediaServer
             SiteReader.cleanName(n.ifBlank { view.title.ifBlank { hostIn(view.at) ?: "" } }, view.at) to (a.getOrNull(1) as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }
         } ?: (SiteReader.cleanName(view.title.ifBlank { hostIn(view.at) ?: "" }, view.at) to null)
     }
+    // A website's audio file as a song: its name and artist from the file's name, else the page's; its picture the page's.
+    suspend fun songAt(video: String): Song {
+        val c = view.caught(video)
+        WebSound.caught[c.url] = c.headers
+        return WebSound.songOf(c.url, view.at, about?.first ?: view.title, about?.second)
+    }
     fun play(video: String) = scope.launch {
+        if (view.isSong(video) && video != tubeLink) {
+            // In Music's player, as any song, the page going on beneath it.
+            val song = songAt(video); put = video
+            store.music.player.play(listOf(song), 0); store.music.player.open = true
+            return@launch
+        }
         if (video == tubeLink) {
             val (name, poster) = about ?: (SiteReader.cleanName(view.title, view.at) to null)
             view.pause(); put = video
-            nav.push(Screen.Play(directTitle(video, name).copy(poster = poster), listOf(Episode(name, null, null, video, null, null, null)), 0, 0))
+            push(Screen.Play(directTitle(video, name).copy(poster = poster), listOf(Episode(name, null, null, video, null, null, null)), 0, 0))
             return@launch
         }
-        val c = view.caught(video)
+        val whole = view.wholeOf(video)
+        val c = view.caught(whole)
         val (name, poster) = about ?: (hostIn(view.at).orEmpty() to null)
         val number = Regex("(?i)(?:episode|ep)[\\s._/-]*(\\d{1,4})(?![0-9])").find(view.at.substringBefore('?') + " " + view.title)?.groupValues?.get(1)?.toIntOrNull()
-        view.pause(); put = video
+        view.pause(); put = whole
         val source = store.websites.of(view.at)?.takeIf { it.site?.works == true }?.sourceId?.takeIf { id -> store.sources.any { it.id == id } }
         if (source != null) {
             // One of a website that is a source: its title, as its pages are; played again with what was caught here.
             store.websites.remember(view.at, listOf(c))
             val t = Title(name, view.at, source, poster)
-            nav.push(Screen.Play(t, listOf(Episode(number?.let { tr("Episode {1}", it) } ?: name, null, number, view.at, null, null, null)), 0, 0))
+            push(Screen.Play(t, listOf(Episode(number?.let { tr("Episode {1}", it) } ?: name, null, number, view.at, null, null, null)), 0, 0))
         } else {
             val t = directTitle(c.url, name).copy(poster = poster)
-            nav.push(Screen.Play(t, listOf(Episode(number?.let { tr("Episode {1}", it) } ?: name, null, number, directData(c.url, null, c.headers), null, null, null)), 0, 0))
+            push(Screen.Play(t, listOf(Episode(number?.let { tr("Episode {1}", it) } ?: name, null, number, directData(c.url, null, c.headers), null, null, null)), 0, 0))
         }
     }
     // Kept to watch offline, as Downie does: the stream as it was caught here (its site's referer, the browser's agent and cookies), under the page's
@@ -357,15 +486,25 @@ private fun SitePage(s: Screen.Site, nav: Nav, view: SiteView, site: MediaServer
         val artist = (said?.getOrNull(0) as? JsonPrimitive)?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }
         val seconds = (said?.getOrNull(1) as? JsonPrimitive)?.contentOrNull?.toDoubleOrNull()?.takeIf { it.isFinite() && it > 0 }
         // The song's own name and its artist's, as its video's name says them, else its channel's.
-        val (called, by) = YouTubeSound.named(name, artist)
+        // The page's title read before YouTube had put the video's in it ("YouTube"): its name as YouTube says it.
+        val (called, by) = (if (YouTubeSound.generic(YouTubeSound.named(name, artist).first)) YouTubeSound.ownName(store.platform, id)?.let { (t, a) -> YouTubeSound.named(t, artist ?: a) } else null)
+            ?: YouTubeSound.named(name, artist)
         val song = Song(id, called, YouTubeSound.SOURCE, artist = by, art = poster ?: "https://i.ytimg.com/vi/$id/hqdefault.jpg", ms = ((seconds ?: 0.0) * 1000).toLong(), keepable = true)
         store.downloads.addSongs(listOf(song))
         // In Music, in a playlist of its own: YouTube.
         store.music.keptFromYouTube(song)
         // The card folds away; said in the corner once it is in.
-        begun += Triple(song.key, true, name); put = offered
+        begun += Triple(song.key, true, name); put = pageVideo
     }
     fun download(video: String) = scope.launch {
+        if (view.isSong(video) && video != tubeLink) {
+            // Into Music: Downloaded, and its Browser playlist, which goes to the person's other devices (each downloads it there too).
+            val song = songAt(video)
+            store.downloads.addSongs(listOf(song))
+            store.music.keptFromBrowser(song)
+            begun += Triple(song.key, true, song.title); put = video
+            return@launch
+        }
         if (video == tubeLink) {
             // At the size chosen in the card, as any film's is downloaded; that size the one chosen next time.
             val (name, poster) = about ?: (SiteReader.cleanName(view.title, view.at) to null)
@@ -376,13 +515,14 @@ private fun SitePage(s: Screen.Site, nav: Nav, view: SiteView, site: MediaServer
             begun += Triple(video, false, name); put = video
             return@launch
         }
-        val c = view.caught(video)
+        val whole = view.wholeOf(video)
+        val c = view.caught(whole)
         val (name, poster) = about ?: (hostIn(view.at).orEmpty() to null)
         val number = Regex("(?i)(?:episode|ep)[\\s._/-]*(\\d{1,4})(?![0-9])").find(view.at.substringBefore('?') + " " + view.title)?.groupValues?.get(1)?.toIntOrNull()
         val t = directTitle(c.url, name).copy(poster = poster)
         val data = directData(c.url, null, c.headers)
         store.downloads.add(t, listOf(Episode(number?.let { tr("Episode {1}", it) } ?: name, null, number, data, null, null, null)), number == null, poster, store.prefs.downloadSize)
-        begun += Triple(data, false, name); put = video
+        begun += Triple(data, false, name); put = whole
     }
     // Download: a YouTube video's asks which, in one list: its sizes, or its sound alone as a song in Music (Audio only, chosen at
     // once on a music site).
@@ -431,7 +571,7 @@ private fun SitePage(s: Screen.Site, nav: Nav, view: SiteView, site: MediaServer
     // A video playing on the page (its own, or one a frame of it plays, that it caught): Picture in picture plays it in StreamLah's
     // player, floating (a page's own can't float in a computer's page as Safari's does). Only while one plays; nothing otherwise.
     var playing by remember(view) { mutableStateOf(false) }
-    val offeredNow by rememberUpdatedState(offered)
+    val offeredNow by rememberUpdatedState(pageVideo)
     LaunchedEffect(view, onTop) { while (onTop) { playing = runCatching { view.eval(PLAYING) }.getOrNull()?.let(::unquote).let { it == "p" || it == "n" && offeredNow != null }; delay(1500) } }
     val pip: (() -> Unit)? = if (!playing) null else ({
         menu = false
@@ -508,8 +648,9 @@ private fun SitePage(s: Screen.Site, nav: Nav, view: SiteView, site: MediaServer
             neverSite = { store.setPrefs { p -> p.copy(browser = p.browser.copy(neverOfferSites = (p.browser.neverOfferSites + site).distinct())) }; transOffer = false; store.notice = tr("It won't be offered again") },
         ), m)
     } }
-    val what = { MoreWhat(
-        host = host.removePrefix("www."), title = view.title, icon = site?.site?.icon,
+    // The website of the page shown now, not of the one the tab opened on: a tab opened on a source and gone on to another site offers that one.
+    val what = { val here = store.websites.of(view.at); MoreWhat(
+        host = host.removePrefix("www."), title = view.title, icon = here?.site?.icon,
         newTab = tabs?.let { t -> { t.newTab() } },
         marked = store.marked(view.at), mark = { store.mark(view.at, view.title, pic, !store.marked(view.at)) },
         showMarks = tabs?.let { t -> { t.showMarks() } }, marks = store.marks, openMark = { m -> view.go(m.url) },
@@ -528,9 +669,10 @@ private fun SitePage(s: Screen.Site, nav: Nav, view: SiteView, site: MediaServer
             scope.launch { if (s.translated) runCatching { view.eval(UNTRANSLATE) }; translateNow(false) } },
         translate = { if (s.translated) { s.translated = false; store.scope.launch { runCatching { view.eval(UNTRANSLATE) } } } else translateNow(false) },
         home = if (tabs != null) home else null,
-        addSource = if (site?.site?.works == true) null else ({ store.websites.look(view.at)?.let { store.notice = it } ?: nav.push(Screen.Extensions(Kind.Websites)) }),
+        // A source turned off offers it again (added, it is on again), as a Discord user looked for it on YouTube's they had turned off.
+        addSource = if (here?.site?.works == true && !here.off) null else ({ store.websites.look(view.at)?.let { store.notice = it } ?: push(Screen.Extensions(Kind.Websites)) }),
         pinned = if (store.space != null) null else store.pinned(view.at),
-        pin = { val at = view.at; if (store.pinned(at)) store.pinSite(at, view.title, false) else { store.pinSite(Regex("^https?://[^/?#]+").find(at)?.value?.plus("/") ?: at, site?.shown ?: hostIn(at)?.removePrefix("www.").orEmpty(), true); store.notice = tr("Added to the start page") } },
+        pin = { val at = view.at; if (store.pinned(at)) store.pinSite(at, view.title, false) else { store.pinSite(Regex("^https?://[^/?#]+").find(at)?.value?.plus("/") ?: at, store.websites.of(at)?.shown ?: hostIn(at)?.removePrefix("www.").orEmpty(), true); store.notice = tr("Added to the start page") } },
         tabPinned = s.tab?.let { id -> store.openTabs.tabs.firstOrNull { it.id == id }?.pinned },
         pinTab = { s.tab?.let { id -> store.pinTab(id, store.openTabs.tabs.firstOrNull { it.id == id }?.pinned != true) } },
         muted = if (siteMuted(view.at)) true else if (playing) false else null,
@@ -539,7 +681,15 @@ private fun SitePage(s: Screen.Site, nav: Nav, view: SiteView, site: MediaServer
         openElsewhere = if (store.platform.isTv) null else ({ store.platform.openPage(view.at) }),
         share = if (top(store, wide)) null else ({ if (!store.platform.shareText(view.at) && store.platform.copy(view.at)) store.notice = tr("Copied") }),
         inspect = inspect,
-        settings = { menu = false; nav.push(Screen.Setting(Part.Browser)) },
+        // Its site's cookies gone, asked first (Lims, Discord: a check or a sign-in stuck, without clearing the app's data); never a
+        // private space's page, whose cookies go as it locks.
+        clearCookies = if (openedIn != null) null else ({
+            menu = false
+            val at = view.at; val named = siteOf(at) ?: host
+            nav.sheet = Sheet(tr("Clear {1}'s cookies?", named), tr("Sign-ins and sessions on {1} will reset, and a check such as Cloudflare's may be asked for again. The page then loads again.", named),
+                listOf(tr("Cancel") to {}, tr("Clear cookies") to { store.scope.launch { store.forgetCookies(at); store.notice = tr("{1}'s cookies cleared", named); view.reload() } }))
+        }),
+        settings = { menu = false; push(Screen.Setting(Part.Browser)) },
     ) }
     // Its site muted (Mute site): its videos and sounds silent, again on each page it loads; heard again once it isn't.
     val mutedNow = siteMuted(view.at)
@@ -584,17 +734,20 @@ private fun SitePage(s: Screen.Site, nav: Nav, view: SiteView, site: MediaServer
             // A phone's tab: Reload at the address's end, its key taken by the tabs.
             if (tabs != null && !top(store, wide)) RoundKey(Icons.refresh, tr("Reload"), Modifier.size(32.dp), flat = true) { view.reload() }
             val n = view.blocked.size
-            Row(Modifier.pressable(16.dp) { shield = true }.height(32.dp).background(shieldHue.copy(alpha = .16f), RoundedCornerShape(16.dp)).border(1.dp, shieldHue.copy(alpha = .28f), RoundedCornerShape(16.dp)).padding(horizontal = 10.dp)
-                .semantics { contentDescription = tr("{1} ads blocked", n) }, Arrangement.spacedBy(5.dp), Alignment.CenterVertically) {
-                Icon(Icons.shield, 15.dp, shieldHue)
-                Txt(if (wide) tr("{1} ads blocked", n) else n.toString(), type.small.copy(color = shieldHue, fontWeight = FontWeight.Bold))
+            // Where the person let the site's ads through: the shield greyed, and saying so.
+            val hue = if (shieldOff) Ink.mute else shieldHue
+            val said = if (shieldOff) tr("Ads let through on {1}", view.site.orEmpty()) else tr("{1} ads blocked", n)
+            Row(Modifier.pressable(16.dp) { shield = true }.height(32.dp).background(hue.copy(alpha = .16f), RoundedCornerShape(16.dp)).border(1.dp, hue.copy(alpha = .28f), RoundedCornerShape(16.dp)).padding(horizontal = 10.dp)
+                .semantics { contentDescription = said }, Arrangement.spacedBy(5.dp), Alignment.CenterVertically) {
+                Icon(Icons.shield, 15.dp, hue)
+                if (wide || !shieldOff) Txt(if (wide) said else n.toString(), type.small.copy(color = hue, fontWeight = FontWeight.Bold))
             }
         }
     } }
     // A private space's: the bar's edge in its violet.
     val privateRing = if (openedIn != null) Modifier.border(1.dp, Color(0xFF8E6CFF).copy(alpha = .6f), RoundedCornerShape(26.dp)) else Modifier
     // Leaving it: a cross, first and set apart from the page's own keys, so it reads as closing the site, not clearing the address.
-    val leave = @Composable { m: Modifier -> RoundKey(Icons.close, tr("Close"), m, lit = true) { tabs?.leave?.invoke() ?: nav.pop() } }
+    val leave = @Composable { m: Modifier -> RoundKey(Icons.close, tr("Close"), m, lit = true) { tabs?.leave?.invoke() ?: leaveSite() } }
     val apart = @Composable { Box(Modifier.size(1.dp, 22.dp).background(Ink.line)) }
     // A computer's and a television's: one glass bar along the top.
     val bar = @Composable { m: Modifier ->
@@ -645,12 +798,12 @@ private fun SitePage(s: Screen.Site, nav: Nav, view: SiteView, site: MediaServer
         val tags = buildList {
             if (q > 0) add("${q}p" to true)
             if (fromTube) add("YouTube" to false)
-            else add(streamKindOf(v).let { if (it == "M3U8") "HLS" else if (it == "DASH") "DASH" else v.substringBefore('?').substringAfterLast('.').uppercase().take(4) } to false)
-            if (view.videos.size > 1) add(counted(view.videos.size, "stream") to false)
+            else fileTag(v)?.let { add(it to false) }
+            view.whole.all(pageFiles).size.let { if (it > 1) add(counted(it, "stream") to false) }
         }
         OfferCard(offer, about?.first ?: host, about?.second, tags, keptVideo, keptMusic, tv,
-            OfferDoes(play = { play(v) }, download = { offerDownload(v) }, begin = { download(v) }, away = { put = v; view.focusPage() }), m,
-            sound = fromTube, musicFirst = musicSite, keptHeights = keptHeights, locked = !fromTube && lockedVideo(v))
+            OfferDoes(play = { drawer = false; play(v) }, download = { offerDownload(v) }, begin = { download(v) }, away = { put = v; view.focusPage() }), m.pressedIn(inDrawer),
+            sound = fromTube, musicFirst = musicSite, keptHeights = keptHeights, locked = !fromTube && lockedVideo(v), song = !fromTube && view.isSong(v))
     } }
     // Beneath the Downloads key, over the page: what is downloading (the key's drawer), what came in, and the offer; sliding
     // down from the key as it comes, up into it as it goes, whole (its size the same throughout: a Mac's window of it holds still).
@@ -669,8 +822,8 @@ private fun SitePage(s: Screen.Site, nav: Nav, view: SiteView, site: MediaServer
         if (tabMenuOf != null) TabDrop(store, tabMenuOf, store.platform.deviceName.startsWith("Mac"), { BrowserSession.tabMenu = null }, Modifier.pressedIn(inDrawer))
         else if (drop) MoreDrop(what(), store.platform.deviceName.startsWith("Mac"), { menu = false }, Modifier.pressedIn(inDrawer)) else Column(Modifier, Arrangement.spacedBy(8.dp), Alignment.End) {
             if (drawer) DownloadsDrawer(store, nav, Modifier.width(340.dp).pressedIn(inDrawer)) { drawer = false }
-            landed?.let { l -> LandedLine(l, { landed = null; if (l.music) nav.push(Screen.OwnMusic(YOUTUBE_LIST)) else { nav.stack.clear(); nav.showDownloads() } }, { landed = null }, Modifier.width(340.dp)) }
-            translateCard(Modifier.width(340.dp))
+            landed?.let { l -> LandedLine(l, { landed = null; if (l.music) push(Screen.OwnMusic(YOUTUBE_LIST)) else { leaveSite(); nav.stack.clear(); nav.showDownloads() } }, { landed = null }, Modifier.width(340.dp).pressedIn(inDrawer), add = l.song?.let { x -> { landed = null; addToSheet(store, nav, listOf(x)) } }) }
+            translateCard(Modifier.width(340.dp).pressedIn(inDrawer))
             card(Modifier.width(340.dp))
         }
         }
@@ -720,9 +873,10 @@ private fun SitePage(s: Screen.Site, nav: Nav, view: SiteView, site: MediaServer
                 if (atTop && view.overlays && onTop && settled) view.Over(Modifier.align(Alignment.TopEnd).then(under(pageAt)), cornered, keys = drop || tabMenuOf != null) { corner(Modifier) }
                 // A phone's: over the page, above the dock.
                 if (!atTop && view.overlays) Column(Modifier.align(Alignment.BottomCenter).padding(12.dp).widthIn(max = 380.dp), Arrangement.spacedBy(8.dp), Alignment.CenterHorizontally) {
-                    if (drawer) DownloadsDrawer(store, nav, Modifier.fillMaxWidth().pressedIn(inDrawer)) { drawer = false }
-                    landed?.let { l -> LandedLine(l, { landed = null; if (l.music) nav.push(Screen.OwnMusic(YOUTUBE_LIST)) else { nav.stack.clear(); nav.showDownloads() } }, { landed = null }, Modifier.fillMaxWidth()) }
-                    translateCard(Modifier.fillMaxWidth())
+                    // While a video's sizes are listed it steps aside: with both there was no room for the list's Download. Back once that is pressed.
+                    if (drawer && !(offered != null && offer.step == OfferStep.Sizes)) DownloadsDrawer(store, nav, Modifier.fillMaxWidth().pressedIn(inDrawer)) { drawer = false }
+                    landed?.let { l -> LandedLine(l, { landed = null; if (l.music) push(Screen.OwnMusic(YOUTUBE_LIST)) else { leaveSite(); nav.stack.clear(); nav.showDownloads() } }, { landed = null }, Modifier.fillMaxWidth().pressedIn(inDrawer), add = l.song?.let { x -> { landed = null; addToSheet(store, nav, listOf(x)) } }) }
+                    translateCard(Modifier.fillMaxWidth().pressedIn(inDrawer))
                     card(Modifier.fillMaxWidth())
                 }
             }
@@ -831,10 +985,13 @@ private fun ShieldPanel(store: Store, view: SiteView, site: MediaServer?, atTop:
         Column(Modifier.clearOfTop().navigationBarsPadding().padding(if (atTop) 16.dp else 10.dp).padding(top = if (atTop) 64.dp else 0.dp).widthIn(max = 420.dp).fillMaxWidth()
             .background(Ink.panel, RoundedCornerShape(28.dp)).border(1.dp, Ink.line, RoundedCornerShape(28.dp)).pointerInput(Unit) { detectTapGestures { } }.padding(20.dp).focusGroup(), Arrangement.spacedBy(14.dp)) {
             val n = view.blocked.size
+            val where = view.site.orEmpty()
+            val off = where in store.prefs.browser.adsAllowed
+            val hue = if (off) Ink.mute else shieldHue
             Row(horizontalArrangement = Arrangement.spacedBy(14.dp), verticalAlignment = Alignment.CenterVertically) {
-                Box(Modifier.size(52.dp).background(shieldHue.copy(alpha = .16f), RoundedCornerShape(26.dp)), Alignment.Center) { Icon(Icons.shield, 26.dp, shieldHue) }
+                Box(Modifier.size(52.dp).background(hue.copy(alpha = .16f), RoundedCornerShape(26.dp)), Alignment.Center) { Icon(Icons.shield, 26.dp, hue) }
                 Column(Modifier.weight(1f)) {
-                    Txt(tr("{1} ads blocked", n), type.title.copy(color = shieldHue), maxLines = 2)
+                    Txt(if (off) tr("Ads let through on {1}", where) else tr("{1} ads blocked", n), type.title.copy(color = if (off) Ink.ivory else shieldHue), maxLines = 2)
                     Txt(tr("On {1}, since it was opened", hostIn(view.at).orEmpty()), type.small, maxLines = 2)
                 }
             }
@@ -867,6 +1024,12 @@ private fun ShieldPanel(store: Store, view: SiteView, site: MediaServer?, atTop:
                     view.allowPopups(!on)
                     site?.let { s -> store.scope.launch { store.websites.popups(s, !on) } }
                 }
+                // A site that stops working with an ad blocker (it says one was found): its ads let through, kept for the site, and synced.
+                if (where.isNotEmpty()) Button(if (off) tr("Block ads on this site again") else tr("Let ads through on this site"), modifier = Modifier.fillMaxWidth()) {
+                    store.setPrefs { p -> p.copy(browser = p.browser.copy(adsAllowed = if (off) p.browser.adsAllowed - where else (p.browser.adsAllowed + where).distinct())) }
+                    FilterLists.allowed = store.prefs.browser.adsAllowed.toSet()
+                    view.shield(off); view.reload(); close()
+                }
                 Button(tr("Close"), modifier = Modifier.fillMaxWidth()) { close() }
             }
         }
@@ -890,4 +1053,11 @@ internal const val TURNED = "(function(){try{var m=document.querySelector('meta[
 /** Its presses noted in [at] (when, by the pointer's clock), before anything in it takes them. */
 private fun Modifier.pressedIn(at: LongArray) = pointerInput(Unit) {
     awaitPointerEventScope { while (true) { val e = awaitPointerEvent(androidx.compose.ui.input.pointer.PointerEventPass.Initial); if (e.type == androidx.compose.ui.input.pointer.PointerEventType.Press) e.changes.firstOrNull()?.let { at[0] = it.uptimeMillis } } }
+}
+
+/** Settings' Sites with ads let through (the shield's Let ads through on this site): one pressed has its ads blocked again. */
+internal fun editAdSites(store: Store, nav: Nav) {
+    val now = store.prefs.browser.adsAllowed
+    nav.sheet = Sheet(tr("Sites with ads let through"), if (now.isEmpty()) tr("None") else null,
+        now.map { site -> tr("Remove {1}", site) to { store.setPrefs { p -> p.copy(browser = p.browser.copy(adsAllowed = p.browser.adsAllowed - site)) }; FilterLists.allowed = store.prefs.browser.adsAllowed.toSet() } })
 }

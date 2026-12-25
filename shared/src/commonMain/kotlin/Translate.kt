@@ -175,10 +175,11 @@ internal fun parseGoogle(text: String): String? = runCatching {
  * questions as fit, a line each: where the lines that come back aren't as many, each is asked on its own. A text that
  * can't be translated comes back as it was; null where none could (no connection).
  */
-suspend fun translateAll(platform: Platform, texts: List<String>, to: String, from: String? = null, progress: (Float) -> Unit = {}, missed: (Int) -> Unit = {}): List<String>? {
+suspend fun translateAll(platform: Platform, texts: List<String>, to: String, from: String? = null, progress: (Float) -> Unit = {}, missed: (Int) -> Unit = {},
+                         sofar: (List<String>) -> Unit = {}, google: Boolean = false): List<String>? {
     if (texts.isEmpty()) return texts
-    // The person's own AI, where they chose it: it alone, as they chose it rather than Google.
-    ownAi()?.let { return aiAll(platform, it, texts, to, from, progress, missed) }
+    // The person's own AI, where they chose it: it alone, as they chose it rather than Google ([google]: Google this once).
+    if (!google) ownAi()?.let { return aiAll(platform, it, texts, to, from, progress, missed, sofar) }
     val tl = googleCode(to); val sl = googleFrom(from)
     val flat = texts.map { it.replace('\n', ' ').trim() }
     val out = flat.toMutableList()
@@ -199,12 +200,13 @@ suspend fun translateAll(platform: Platform, texts: List<String>, to: String, fr
     // Each text answered on its own first (the Chrome extension's address), as they can't come back out of place. Else all as
     // lines of one, taken only where as many come back and none empty that wasn't: that one can join two lines and leave one
     // empty, as many still, putting each after on the line before.
-    suspend fun once(texts: List<String>): List<String>? {
-        val many = try { googleMany(platform, texts, sl, tl) } catch (e: CancellationException) { throw e } catch (_: Throwable) { null }
-        if (many != null) return many
+    suspend fun apart(texts: List<String>, sl: String) =
+        try { googleMany(platform, texts, sl, tl) } catch (e: CancellationException) { throw e } catch (_: Throwable) { null }
+    suspend fun together(texts: List<String>, sl: String): List<String>? {
         val lines = try { googleOnce(platform, texts.joinToString("\n"), sl, tl) } catch (e: CancellationException) { throw e } catch (_: Throwable) { null }?.split('\n')
         return lines?.takeIf { it.size == texts.size && it.indices.none { i -> it[i].isBlank() && texts[i].isNotBlank() } }
     }
+    suspend fun once(texts: List<String>) = apart(texts, sl) ?: together(texts, sl)
     suspend fun ask(texts: List<String>): List<String>? {
         for (wait in listOf(0L, 2000L, 6000L)) {
             if (refused) return null
@@ -212,13 +214,16 @@ suspend fun translateAll(platform: Platform, texts: List<String>, to: String, fr
             val got = once(texts)?.toMutableList() ?: continue
             // A few that came back empty (the extension's address does, now and then, in a long list): those asked again on their
             // own, twice; any still empty stay as they were, where the whole was turned away.
-            repeat(2) {
+            for (more in 1..2) {
                 val empty = got.indices.filter { got[it].isBlank() && texts[it].isNotBlank() }
-                if (empty.isEmpty()) return got
+                if (empty.isEmpty()) break
                 platform.note("translate: ${empty.size} came back empty, asked again: ${texts[empty[0]].take(80)}")
                 once(empty.map { texts[it] })?.forEachIndexed { k, t -> if (t.isNotBlank()) got[empty[k]] = t }
             }
-            return got.mapIndexed { i, t -> if (t.isBlank() && texts[i].isNotBlank()) { count.withLock { left++ }; texts[i] } else t }
+            val whole = got.mapIndexed { i, t -> if (t.isBlank() && texts[i].isNotBlank()) { count.withLock { left++ }; texts[i] } else t }
+            // A word of a third language in it: asked at the other address, then that word alone. Only such a one: names Google
+            // leaves in the source's own letters are many in a film's subtitles, and asking for each would have it turn us away.
+            return mended(texts, whole, to, leaks = true, again = { together(it, sl) }, word = { apart(it, "auto") })
         }
         // Turned away three times: the rest isn't asked either.
         refused = true
@@ -274,28 +279,37 @@ private suspend fun chaptersKept(platform: Platform) = chaptersKept ?: (
 internal fun leftOver(words: List<String>, said: List<String>) =
     words.indices.any { i -> words[i].length >= 60 && ' ' in words[i] && said.getOrNull(i) == words[i].replace('\n', ' ').trim() }
 
+/** Whether one kept as translated has a word of a third language in it, from before those were asked again ([mended]). */
+internal fun slipped(words: List<String>, said: List<String>, to: String) =
+    words.indices.any { i -> astray(words[i].replace('\n', ' ').trim(), said[i], to, leaks = true).isNotEmpty() }
+
 /**
  * A novel's chapter into [to]: its words, paragraph by paragraph; its pictures as they are. Null where it couldn't be translated.
  * Where some paragraphs couldn't be (an AI busy or at its day's limit), they stay as they were, [partly] is told, and it isn't
  * kept: opened again, it is asked again.
  */
-suspend fun translateChapter(platform: Platform, key: String, text: List<Passage>, to: String, from: String?, partly: () -> Unit = {}): List<Passage>? {
+suspend fun translateChapter(platform: Platform, key: String, text: List<Passage>, to: String, from: String?,
+                             sofar: (List<Passage>) -> Unit = {}, google: Boolean = false, partly: () -> Unit = {}): List<Passage>? {
     val words = text.filterIsInstance<Passage.Text>()
-    val id = md5("$key|$to${translatorMark()}|" + sourceOf(words.joinToString("\n") { it.text }))
+    val id = md5("$key|$to${if (google) "" else translatorMark()}|" + sourceOf(words.joinToString("\n") { it.text }))
     fun put(said: List<String>): List<Passage> { var k = 0; return text.map { p -> if (p is Passage.Text) p.copy(text = said[k++]) else p } }
     chapters[id]?.let { return it }
-    val kept = chaptersLock.withLock { chaptersKept(platform).firstOrNull { it.id == id } }?.let { k ->
+    val before = chaptersLock.withLock { chaptersKept(platform).firstOrNull { it.id == id } }?.let { k ->
         platform.read("novel-${k.slot}.json")?.let { runCatching { lax.decodeFromString<List<String>>(it) }.getOrNull() }?.takeIf { it.size == words.size && !leftOver(words.map { w -> w.text }, it) }
     }
+    // One with a word astray is asked again; with no connection, as it was.
+    val kept = before?.takeIf { !slipped(words.map { w -> w.text }, it, to) }
     var left = 0
     // Said as the source's language only where it is written so: a site's chapter left in another is told by Google.
-    val said = kept ?: translateAll(platform, words.map { it.text }, to, fromAsWritten(from, words.map { it.text }), missed = { left = it }) ?: return null
+    val said = kept ?: translateAll(platform, words.map { it.text }, to, fromAsWritten(from, words.map { it.text }), missed = { left = it }, sofar = { sofar(put(it)) }, google = google) ?: return before?.let(::put)
     val out = put(said)
     if (left > 0) { platform.note("translate: $left of ${words.size} paragraphs left as they were, not kept"); partly(); return out }
     chapters[id] = out
     while (chapters.size > 40) chapters.remove(chapters.keys.first())
     if (kept == null) chaptersLock.withLock {
         val all = chaptersKept(platform)
+        // In place of the one kept before (found first, it would be asked again each time).
+        all.removeAll { it.id == id }
         val used = all.map { it.slot }.toSet()
         val slot = (0 until MOST_CHAPTERS).firstOrNull { it !in used } ?: all.minBy { it.at }.also { all.remove(it) }.slot
         platform.write("novel-$slot.json", Json.encodeToString(kotlinx.serialization.builtins.ListSerializer(String.serializer()), said))
@@ -374,28 +388,55 @@ suspend fun translatePage(platform: Platform, file: String, to: String, from: St
 
 private val keptJson = Json { ignoreUnknownKeys = true }
 
+/** Pages made readable ([readablePage]): a page's path and size, and its JPEG's. */
+private val readable = LinkedHashMap<String, String>()
+
+/**
+ * Where the words of the page at [file] are read from: a still AVIF (Atsumaru's pages; Witch Hat Atelier, from Discord, wasn't
+ * translated there and was everywhere else) made a JPEG once, in the pages' cache, as no reader of words here takes AVIF;
+ * itself otherwise, or where it can't be made one.
+ */
+internal suspend fun readablePage(platform: Platform, file: String): String {
+    val bytes = runCatching { platform.readBytes(file) }.getOrNull() ?: return file
+    val head = bytes.copyOf(minOf(bytes.size, 64))
+    if (!isAvif(head) || isAvifSequence(head)) return file
+    val key = "$file|${bytes.size}"
+    readable[key]?.let { at -> if (runCatching { platform.readBytes(at) }.getOrNull()?.isNotEmpty() == true) return at }
+    val at = platform.pagePath("words-${file.hashCode().toUInt().toString(16)}-${bytes.size}.jpg") ?: return file
+    val jpeg = avifJpeg(bytes) ?: return file
+    runCatching { platform.writeBytes(at, jpeg) }.getOrElse { return file }
+    readable[key] = at
+    if (readable.size > 64) readable.remove(readable.keys.first())
+    return at
+}
+
 private suspend fun lettered(platform: Platform, file: String, to: String, from: String?, online: Boolean, shown: (Lettered) -> Unit): Lettered? {
     val wordsAt = wordsFile(file, from, online); val saidAt = saidFile(file, from, to, online)
     suspend fun <T> kept(path: String, read: (String) -> T): T? = runCatching { platform.readBytes(path)?.decodeToString()?.let(read) }.getOrNull()
     val page = kept(wordsAt) { keptJson.decodeFromString(ReadPage.serializer(), it) }
     if (page != null) {
-        val said = kept(saidAt) { keptJson.decodeFromString(kotlinx.serialization.builtins.ListSerializer(String.serializer()), it) }
+        val before = kept(saidAt) { keptJson.decodeFromString(kotlinx.serialization.builtins.ListSerializer(String.serializer()), it) }
             ?.takeIf { it.size == page.blocks.size }
-            ?: (if (page.blocks.isEmpty()) emptyList() else translateAll(platform, page.blocks.map { it.text }, to, from) ?: return null)
+        // With a word astray, asked again; with no connection, as it was.
+        val said = before?.takeIf { !slipped(page.blocks.map { b -> b.text }, it, to) }
+            ?: (if (page.blocks.isEmpty()) emptyList() else translateAll(platform, page.blocks.map { it.text }, to, from) ?: before ?: return null)
                 .also { keep(platform, saidAt, keptJson.encodeToString(kotlinx.serialization.builtins.ListSerializer(String.serializer()), it)) }
         return Lettered(page.w, page.h, page.blocks, said).also(shown)
     }
-    val (iw, ih) = pageDims(file) ?: return null
+    // Its words kept by its own path; read off what can be read ([readablePage]).
+    val plain = readablePage(platform, file)
+    val (iw, ih) = pageDims(plain) ?: return null
     return lettering.withPermit {
         val blocks = ArrayList<WordBlock>(); val said = ArrayList<String>()
         // Written down the page (Japanese, traditional Chinese): read whole, its columns read as lines in their place. Lens reads them so itself.
         val down = !online && writtenDown(from)
-        suspend fun read(rows: IntRange?): List<PageWords>? = withContext(Dispatchers.Default) {
-            if (online) lensWords(platform, file, from, rows) else {
-                val across = platform.pageWords(file, from, rows) ?: return@withContext null
-                if (!down) across else runCatching { withVertical(platform, file, from, across) { platform.pageWords(it, from) } }.getOrDefault(across)
+        suspend fun found(rows: IntRange?): List<PageWords>? = withContext(Dispatchers.Default) {
+            if (online) lensWords(platform, plain, from, rows) else {
+                val across = platform.pageWords(plain, from, rows) ?: return@withContext null
+                if (!down) across else runCatching { withVertical(platform, plain, from, across) { platform.pageWords(it, from) } }.getOrDefault(across)
             }
         }
+        suspend fun read(rows: IntRange?) = found(rows)?.filter { worthSaying(it.text) }
         var failed = false; var rough = false
         // Each band translated as the next is read: shown in turn, from the top.
         val all = coroutineScope {
@@ -403,7 +444,7 @@ private suspend fun lettered(platform: Platform, file: String, to: String, from:
             readBands(iw, ih, down, { read(it) }) { now ->
                 val after = before
                 before = launch {
-                    val grounds = withContext(Dispatchers.Default) { platform.pageGrounds(file, now) }
+                    val grounds = withContext(Dispatchers.Default) { platform.pageGrounds(plain, now) }
                     val told = translateAll(platform, now.map { it.text }, to, from)
                     after?.join()
                     if (failed || told == null) { failed = true; return@launch }

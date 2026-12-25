@@ -26,6 +26,11 @@ import androidx.compose.ui.platform.LocalWindowInfo
 
 /** A still page's width and height, from its file; null where it can't be read so, or may move. */
 internal expect suspend fun pageDims(path: String): Pair<Int, Int>?
+/**
+ * A still AVIF page ([bytes]) as a JPEG as large as it is, read by the app's own AVIF reader: what a page's words are read from
+ * ([readablePage]), as Android's region decoder, Skia and so Google Lens's slices take no AVIF. Null where it can't be read.
+ */
+internal expect suspend fun avifJpeg(bytes: ByteArray): ByteArray?
 /** Rows [top] to [bottom] (exclusive) of a page, [w] across at most; null where it can't be read so. */
 internal expect suspend fun pagePiece(path: String, top: Int, bottom: Int, w: Int): ImageBitmap?
 

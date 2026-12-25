@@ -100,6 +100,35 @@ class TrackerListsTest {
         assertEquals("movie/44", got.getValue("A film").title.url); assertEquals(OnList.Planning, got.getValue("A film").shelf)
     }
 
+    /**
+     * Discord "Duplication in continue watching": AniList's copy of a manga read here, under another English name, beside it in Keep reading.
+     * Left out by any of its names there, or by its number as found when the reading was told there; that number kept for the next start.
+     */
+    @Test fun upNextByOtherNames() = runBlocking<Unit> {
+        val n = net()
+        n.answers["Viewer"] = """{"data":{"Viewer":{"id":1}}}"""
+        n.answers["MediaListCollection"] = """{"data":{"a":{"lists":[]},"m":{"lists":[{"entries":[
+            {"id":5,"status":"CURRENT","progress":221,"updatedAt":1799500000,"media":{"id":10,"title":{"english":"Myriad Realms Gatekeeper","romaji":"Wanjie Shoumen Ren"},"synonyms":["Gatekeeper of the Boundless World"],"chapters":null}},
+            {"id":6,"status":"CURRENT","progress":109,"updatedAt":1799400000,"media":{"id":11,"title":{"english":"My Virtual Immortal Path"},"chapters":null}},
+            {"id":7,"status":"CURRENT","progress":3,"updatedAt":1799300000,"media":{"id":12,"title":{"english":"Another One"},"chapters":null}}]}]}}}"""
+        val t = made(n, Tracker.AniList); t.pulled()
+        val since = n.now() - 90 * 24 * 3_600_000L
+        val mine = listOf(Title("Gatekeeper of the Boundless World", "a", "src"), Title("My Simulated Path to Immortality", "b", "src"))
+        assertEquals(listOf("My Virtual Immortal Path", "Another One"), t.lists.upNext(mine, since).map { it.second.title.name })
+        t.lists.linked(mapOf("anilist" to "11", "mal" to "99"), "My Simulated Path to Immortality")
+        assertEquals(listOf("Another One"), t.lists.upNext(mine, since).map { it.second.title.name })
+        val again = Trackers(n, scope) { MAIN }.also { it.start() }
+        assertEquals(listOf("Another One"), again.lists.upNext(mine, since).map { it.second.title.name })
+    }
+    /** The same title played from two sources is one card in Keep watching, the newest; another of the same name and another year, or a film of it, isn't. */
+    @Test fun oncePerTitleInKeepWatching() {
+        fun p(name: String, src: String, at: Long, year: Int? = null, type: String? = "TvSeries") = Progress(Title(name, "u-$src", src, type = type, year = year), "d", positionMs = 1, durationMs = 10, at = at)
+        val all = listOf(p("Fool Night", "a", 9), p("Fool Night", "b", 8), p("The Gifted", "c", 7, 2017), p("The Gifted", "d", 6, 2023), p("Fool Night", "e", 5, type = "Movie"))
+        assertEquals(listOf("a", "c", "d", "e"), oncePerTitle(all) { 0 }.map { it.title.source })
+        // Kept in two categories (Anime, Movies): a card in each.
+        assertEquals(listOf("a", "b", "c", "d", "e"), oncePerTitle(all) { it.title.source == "b" }.map { it.title.source })
+        assertTrue(twins(all[0].title, all[1].title)); assertFalse(twins(all[2].title, all[3].title))
+    }
     @Test fun upNext() = runBlocking<Unit> {
         val n = net()
         n.answers["Viewer"] = """{"data":{"Viewer":{"id":1}}}"""

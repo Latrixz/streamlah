@@ -17,13 +17,13 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.unit.dp
 
-/** The novel reader's panel's three parts. */
-internal enum class NovelTab(val word: String) { Look("Look"), Mode("Reading mode"), Aloud("Read aloud"); val label get() = tr(word) }
+/** The novel reader's panel's parts. */
+internal enum class NovelTab(val word: String) { Look("Look"), Mode("Reading mode"), Aloud("Read aloud"), Air("Atmosphere"); val label get() = tr(word) }
 
 /**
  * The novel reader's settings (its gear, as the manga reader's): solid, over the page dimmed, as the manga reader's settings are: on a phone from the bottom,
- * in a wide window at the side, the pages in sight beside it. In three parts, each short: how the words look (as Settings,
- * Novel reader has it, every choice shown as what it looks like), how chapters are read, and reading aloud.
+ * in a wide window at the side, the pages in sight beside it. In four parts, each short: how the words look (as Settings,
+ * Novel reader has it, every choice shown as what it looks like), how chapters are read, reading aloud, and the sounds behind it.
  * [auto] is scrolling (or turning pages) by itself, for now; [aloud] reading aloud, now.
  */
 @Composable
@@ -40,7 +40,7 @@ internal fun NovelPanel(nav: Nav, lang: String?, auto: Boolean, onAuto: (Boolean
     LaunchedEffect(tab) { list.scrollToItem(0) }
     ReaderSheet(onClose, list, top = {
         // Which part: one pill, its light sliding to the one chosen.
-        SlidingChoice(NovelTab.entries.map { it.label }, tab.ordinal, Modifier.padding(horizontal = 16.dp, vertical = 10.dp).focusRequester(first), fill = true) { tab = NovelTab.entries[it] }
+        SwitchLine(NovelTab.entries.map { it.label }, tab.ordinal, Modifier.padding(horizontal = 16.dp, vertical = 10.dp).focusRequester(first), 40.dp) { tab = NovelTab.entries[it] }
     }) { side ->
                     when (tab) {
                         NovelTab.Look -> {
@@ -67,6 +67,7 @@ internal fun NovelPanel(nav: Nav, lang: String?, auto: Boolean, onAuto: (Boolean
                                 if (p.bookVolumeKeys) switch(tr("The other way round"), p.bookVolumeInverted, tr("Up for the next page"), Icons.turn, Hue.amber) { store.setPrefs { it.copy(bookVolumeInverted = !it.bookVolumeInverted) } }
                             }
                         }
+                        NovelTab.Air -> ambienceLines(store, heard = false, name = false)
                         NovelTab.Aloud -> {
                             val voice = store.voice
                             if (voice == null) aside(tr("This device has no voice to read with"))

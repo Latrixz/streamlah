@@ -51,19 +51,21 @@ private val Warn = Color(0xFFFFB14A)
 }
 
 /** A download begun in the Browser, once it is in (or has failed): said a while in the corner, with a way to it. */
-class Landed(val name: String, val music: Boolean, val why: String?)
+class Landed(val name: String, val music: Boolean, val why: String?, /** A website's song ([WebSound]): in Music's Browser playlist, offered to another too. */ val song: Song? = null)
 
 /** What the card does: play it, Download pressed, the list's Download (a size, or Audio only), put away. */
 class OfferDoes(val play: () -> Unit, val download: () -> Unit, val begin: () -> Unit, val away: () -> Unit)
 
-/** Hosts of services that keep their videos under DRM (VdoCipher's course videos): only their own player is given them, encrypted, so neither Download nor Play in Streamlah can work. */
-private val LOCKED_HOSTS = listOf("vdocipher.com")
+/** Hosts of services that keep their videos locked to their own player, so neither Download nor Play in Streamlah can work: VdoCipher's course videos (DRM); flixcloud's
+ *  (reanime.cz's player), whose pieces are encrypted with a key only its own player works out, which StreamLah doesn't undo. */
+private val LOCKED_HOSTS = listOf("vdocipher.com", "flixcloud.cc")
 
 /** [video] is one of [LOCKED_HOSTS]'s: said as protected in the card, not offered to download or play. */
 fun lockedVideo(video: String): Boolean = hostIn(video)?.lowercase()?.let { h -> LOCKED_HOSTS.any { h == it || h.endsWith(".$it") } } == true
 
 @Composable
 internal fun OfferCard(o: VideoOffer, name: String, poster: String?, tags: List<Pair<String, Boolean>>, keptVideo: Boolean, keptMusic: Boolean, tv: Boolean, does: OfferDoes, modifier: Modifier,
+    /** A website's audio file, not a video: a song, played in Music's player, downloaded into Music. */ song: Boolean = false,
     /** Its sound can be had alone (a YouTube video's): Audio only first in the list; chosen at once on a music site ([musicFirst]). */ sound: Boolean = false, musicFirst: Boolean = false,
     /** The sizes of it downloaded before. */ keptHeights: Set<Int> = emptySet(),
     /** Under DRM ([lockedVideo]): said so, with only Stay here. */ locked: Boolean = false) {
@@ -79,7 +81,7 @@ internal fun OfferCard(o: VideoOffer, name: String, poster: String?, tags: List<
                         Box(Modifier.size(24.dp).background(Color.Black.copy(alpha = .45f), RoundedCornerShape(12.dp)), Alignment.Center) { Icon(Icons.play, 12.dp, Color.White) }
                     }
                     Column(Modifier.weight(1f)) {
-                        Txt(tr("Video found"), type.label)
+                        Txt(if (song) tr("Song found") else tr("Video found"), type.label)
                         Txt(name, type.small, maxLines = 1)
                     }
                 }
@@ -94,7 +96,7 @@ internal fun OfferCard(o: VideoOffer, name: String, poster: String?, tags: List<
                     OfferKey(Icons.close, tr("Stay here"), Modifier.focusRequester(first)) { does.away() }
                 }
                 else Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Button(tr("Play in Streamlah"), Icons.play, Look.Primary, Modifier.weight(1f).focusRequester(first)) { does.play() }
+                    Button(if (song) tr("Play in Music") else tr("Play in Streamlah"), Icons.play, Look.Primary, Modifier.weight(1f).focusRequester(first)) { does.play() }
                     OfferKey(Icons.download, tr("Download")) { does.download() }
                     OfferKey(Icons.close, tr("Stay here")) { does.away() }
                 }
@@ -185,7 +187,8 @@ internal fun DownloadsKey(store: Store, open: Boolean, modifier: Modifier = Modi
 internal fun DownloadsDrawer(store: Store, nav: Nav, modifier: Modifier, left: () -> Unit = {}) {
     val type = LocalType.current
     val going = store.downloads.all.filter { it.state == Saved2.Running || it.state == Saved2.Waiting || (it.state == Saved2.Paused || it.state == Saved2.Done) && it.at > 0 && store.platform.now() - it.at < 6 * 3_600_000 }
-        .sortedBy { if (it.state == Saved2.Running) 0 else if (it.state == Saved2.Waiting) 1 else if (it.state == Saved2.Paused) 2 else 3 }
+        // What came in, the latest first: only a few are shown, and the one just pressed is the one looked for.
+        .sortedWith(compareBy({ if (it.state == Saved2.Running) 0 else if (it.state == Saved2.Waiting) 1 else if (it.state == Saved2.Paused) 2 else 3 }, { if (it.state == Saved2.Done) -it.at else 0L }))
     Column(modifier.overPage(RoundedCornerShape(22.dp)).padding(14.dp).focusGroup(), Arrangement.spacedBy(10.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Txt(tr("Downloads"), type.label, Modifier.weight(1f), 1)
@@ -231,15 +234,16 @@ internal fun openDownloaded(store: Store, nav: Nav, d: Download) {
 
 /** A download begun here, in: where it went and a way to it; or why it failed. */
 @Composable
-internal fun LandedLine(l: Landed, open: () -> Unit, close: () -> Unit, modifier: Modifier) {
+internal fun LandedLine(l: Landed, open: () -> Unit, close: () -> Unit, modifier: Modifier, /** A website's song: put in a playlist of the person's. */ add: (() -> Unit)? = null) {
     val type = LocalType.current
     Row(modifier.overPage(RoundedCornerShape(20.dp)).padding(horizontal = 12.dp, vertical = 10.dp).focusGroup(), Arrangement.spacedBy(10.dp), Alignment.CenterVertically) {
         Box(Modifier.size(30.dp).background((if (l.why == null) Good else Warn).copy(alpha = .16f), RoundedCornerShape(15.dp)), Alignment.Center) { Icon(if (l.why == null) Icons.check else Icons.info, 14.dp, if (l.why == null) Good else Warn) }
         Column(Modifier.weight(1f)) {
             Txt(if (l.why == null) tr("Downloaded") else l.name, type.label, maxLines = 1)
-            Txt(l.why ?: if (l.music) tr("In Music, in the playlist {1}", "YouTube") else tr("In Library, in Downloads"), type.small, maxLines = 2)
+            Txt(l.why ?: if (l.song != null) tr("In Music, in the playlist {1}", tr("Browser")) else if (l.music) tr("In Music, in the playlist {1}", "YouTube") else tr("In Library, in Downloads"), type.small, maxLines = 2)
         }
-        if (l.why == null) Button(if (l.music) tr("Open it in Music") else tr("Watch"), null, Look.Primary) { open() }
+        if (l.why == null && l.song != null && add != null) Button(tr("Add to a playlist"), null, Look.Primary) { add() }
+        else if (l.why == null) Button(if (l.music) tr("Open it in Music") else tr("Watch"), null, Look.Primary) { open() }
         OfferKey(Icons.close, tr("Close")) { close() }
     }
 }

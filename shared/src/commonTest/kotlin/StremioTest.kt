@@ -38,6 +38,12 @@ class StremioTest {
         // A website's own manifest.json (a phone's home screen's) isn't an add-on's: QuickPlay's is a website.
         assertNull(parseAddon("https://www.quickplay.my.id", """{"name":"QuickPlay","short_name":"QuickPlay","description":"Cinematic Streaming Platform","start_url":"/","display":"standalone","icons":[{"src":"/favicon_io/android-chrome-192x192.png","sizes":"192x192","type":"image/png"}],"orientation":"portrait","scope":"/"}"""))
     }
+    /** An add-on's length with its hours: a film of 3h15min was said to be 3m in the player. */
+    @Test fun lengths() {
+        for ((said, minutes) in listOf("195 min" to 195, "195" to 195, "3h15min" to 195, "3h 15m" to 195, "3 hr 5 min" to 185, "2 hours and 10 minutes" to 130, "3h" to 180, "PT3H15M" to 195, "3:15:00" to 195, "45 min" to 45, "0 min" to null, "N/A" to null, "" to null, null to null))
+            assertEquals(minutes, minutesSaid(said), said)
+        assertEquals(195, parseMeta("""{"meta":{"name":"F","runtime":"3h15min"}}""", Title("F", "movie|tt2", "s"))!!.minutes)
+    }
     @Test fun titles() {
         val t = parseMetas("""{"metas":[{"id":"tt1","type":"series","name":"S","poster":"p","releaseInfo":"2020-2024","imdbRating":"8.1"},{"id":"x"}]}""", "stremio/A").single()
         assertEquals("series|tt1", t.url); assertEquals(2020, t.year)

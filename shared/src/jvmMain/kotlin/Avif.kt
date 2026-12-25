@@ -205,3 +205,12 @@ private object AvifPlayer {
 /** An AVIF sequence's pictures: a Mac's own reading, else a player's. */
 internal actual suspend fun sequenceFrames(bytes: ByteArray, path: String, w: Int): Frames? = withContext(Dispatchers.IO) { ApplePictures.frames(bytes, w) ?: AvifPlayer.frames(path, w) }
 internal actual fun fileBytes(path: String): ByteArray? = runCatching { File(path).readBytes() }.getOrNull()
+
+/** A still AVIF page as a JPEG as large as it is, read by the Mac, else by the player: what its words are read from ([readablePage]). */
+internal actual suspend fun avifJpeg(bytes: ByteArray): ByteArray? = withContext(Dispatchers.IO) {
+    val b = ApplePictures.read(bytes, null, null) ?: run {
+        val file = File.createTempFile("page", ".avif")
+        try { file.writeBytes(bytes); AvifPlayer.read(file.path, null, null) } finally { file.delete() }
+    } ?: return@withContext null
+    try { jpegOf(b) } finally { b.close() }
+}

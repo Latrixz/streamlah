@@ -251,14 +251,14 @@ private fun SentLook(got: Prefs, from: String) {
         val named = own.copy(name = tr("From {1}", from).take(24))
         val held = store.prefs.themes.holds(own)
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Button(tr("Try it"), null, Look.Primary, Modifier.weight(1f)) { store.setPrefs { LookCode.apply(it, got.copy(theme = named)) }; store.notice = tr("Look changed") }
+            Button(tr("Try it"), null, Look.Primary, Modifier.weight(1f)) { store.setPrefs { LookCode.tried(it, got.copy(theme = named), store.platform) }; store.notice = tr("Look changed") }
             Button(if (held) tr("Kept") else tr("Keep the theme"), null, Look.Plain, Modifier.weight(1f), enabled = !held) { store.setPrefs { it.copy(themes = it.themes + named) }; store.notice = tr("Kept in Your themes") }
         }
     }
     Row(Modifier.widthIn(max = 300.dp).background(Ink.raised, shape).border(1.dp, Ink.line, shape).padding(12.dp), Arrangement.spacedBy(10.dp), Alignment.CenterVertically) {
         Box(Modifier.size(22.dp).background(androidx.compose.ui.graphics.Color(got.room.base), CircleShape).border(3.dp, androidx.compose.ui.graphics.Color(if (got.room.light) got.accent.deep else got.accent.argb), CircleShape))
         Txt(LookCode.said(got), type.small.copy(color = Ink.ivory), Modifier.weight(1f), 3)
-        Button(tr("Use this look"), null, Look.Primary) { store.setPrefs { LookCode.apply(it, got) }; store.notice = tr("Look changed") }
+        Button(tr("Use this look"), null, Look.Primary) { store.setPrefs { LookCode.tried(it, got, store.platform) }; store.notice = tr("Look changed") }
     }
 }
 
@@ -266,7 +266,7 @@ private fun SentLook(got: Prefs, from: String) {
 fun sendLook(store: Store, nav: Nav) {
     val friends = store.friends.book().friends
     if (friends.isEmpty()) { nav.sheet = Sheet(tr("Send to a friend"), tr("Add friends from your profile's page, then send them what you like."), listOf(tr("OK") to {})); return }
-    val code = LookCode.write(store.prefs)
+    val code = LookCode.write(store.prefs.let { it.copy(posterSize = it.posterSizeOn(store.platform)) })
     nav.sheet = Sheet(tr("Send my look"), code, friends.take(12).map { c -> c.label to { store.scope.launch { store.notice = store.friends.say(c, tr("My look in Streamlah: {1}", code)) ?: tr("Sent to {1}", c.label) }; Unit } })
 }
 
@@ -275,13 +275,14 @@ fun sendToFriend(store: Store, nav: Nav, t: Title) {
     val friends = store.friends.book().friends
     if (friends.isEmpty()) { nav.sheet = Sheet(tr("Send to a friend"), tr("Add friends from your profile's page, then send them what you like."), listOf(tr("OK") to {})); return }
     val sent = SentTitle(t.name, t.url, t.source, t.poster, t.type, t.year)
-    nav.sheet = Sheet(tr("Send to a friend"), t.name, listOf(tr("Plan a watch party") to { nav.push(Screen.PlanParty(sent, null)) }) +
-        // A series: watched along with one of them, each seeing where the other is.
-        (if (t.type != "Movie") listOf(tr("Watch it along with a friend") to { nav.sheet = Sheet(tr("Watch it along with a friend"), tr("You each see where the other is in it."), friends.take(12).map { c -> c.label to {
-            store.scope.launch { store.notice = store.friends.watchAlong(c, sent) ?: tr("Watching {1} along with {2}", t.name, c.label) }; Unit } }) }) else emptyList()) +
-        friends.take(12).map { c -> c.label to {
-        store.scope.launch { store.notice = store.friends.say(c, "", sent) ?: tr("Sent to {1}", c.label) }; Unit
-    } })
+    fun along() { nav.sheet = Sheet(tr("Watch it along with a friend"), tr("You each see where the other is in it."), friends.map { c -> c.label to {
+        store.scope.launch { store.notice = store.friends.watchAlong(c, sent) ?: tr("Watching {1} along with {2}", t.name, c.label) }; Unit } }, faces = friends) }
+    // Their faces first; beneath, what is done together. A series: watched along with one of them, each seeing where the other is.
+    val more = listOfNotNull(Triple(tr("Plan a watch party"), SheetMark(Icons.people, Hue.violet, 0)) { nav.push(Screen.PlanParty(sent, null)) },
+        if (t.type != "Movie") Triple(tr("Watch it along with a friend"), SheetMark(Icons.view, Hue.teal, 0), ::along) else null)
+    nav.sheet = Sheet(tr("Send to a friend"), null, friends.map { c -> c.label to {
+        store.scope.launch { store.notice = store.friends.say(c, "", sent) ?: tr("Sent to {1}", c.label) }; Unit } } + more.map { it.first to it.third },
+        about = t, marks = { i -> more.getOrNull(i - friends.size)?.second }, faces = friends)
 }
 
 /** Sends the moment playing (the title, its episode and the place in it) to a friend, chosen in a sheet. */
@@ -290,6 +291,6 @@ fun sendMoment(store: Store, nav: Nav, s: Screen.Play, ms: Long) {
     val e = s.episodes.getOrNull(s.index) ?: return
     val t = SentTitle(s.title.name, s.title.url, s.title.source, s.title.poster, s.title.type, s.title.year)
     val m = Moment(e.season, e.number, e.name, e.data, ms)
-    nav.sheet = Sheet(tr("Send this moment"), listOfNotNull(s.title.name, place(e.season, e.number), clock(ms)).joinToString(" · "), friends.take(12).map { c -> c.label to {
-        store.scope.launch { store.notice = store.friends.say(c, "", t, moment = m) ?: tr("Sent to {1}", c.label) }; Unit } })
+    nav.sheet = Sheet(tr("Send this moment"), listOfNotNull(s.title.name, place(e.season, e.number), clock(ms)).joinToString(" · "), friends.map { c -> c.label to {
+        store.scope.launch { store.notice = store.friends.say(c, "", t, moment = m) ?: tr("Sent to {1}", c.label) }; Unit } }, faces = friends)
 }

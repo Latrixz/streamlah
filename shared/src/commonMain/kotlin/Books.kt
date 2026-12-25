@@ -61,6 +61,8 @@ class BookPlayer(private val store: Store) : MusicSource {
     var sleepAt by mutableStateOf<Long?>(null); private set
     private var keeping: Job? = null
     private var kept = -1L
+    /** Whose [book] is: the profile, or its private space, it was opened in ([Store.keepsFor]). */
+    private var whose: Whose? = null
 
     /** A book's part the person chose to play: it is heard here, where [s] is a book and the device can play sound; true where so. */
     fun listen(s: Screen.Play): Boolean {
@@ -69,8 +71,8 @@ class BookPlayer(private val store: Store) : MusicSource {
         return true
     }
 
-    /** [t] is a book: its source is among Audiobooks. */
-    fun isBook(t: Title) = !t.trailer && t.source != LIVE && t.source != DIRECT && store.source(t.source)?.let { Media.Audiobooks in store.prefs.mediaOf(it) } == true
+    /** [t] is a book: its source is heard as one ([Prefs.heardAsBook]). */
+    fun isBook(t: Title) = !t.trailer && t.source != LIVE && t.source != DIRECT && store.source(t.source)?.let { store.prefs.heardAsBook(it) } == true
 
     /** Plays [t]'s part [index] of [episodes] from [startMs]; where they are only the one to start ([partial]), the rest are asked for. */
     fun play(t: Title, episodes: List<Episode>, index: Int, startMs: Long, art: String?, partial: Boolean) {
@@ -79,12 +81,13 @@ class BookPlayer(private val store: Store) : MusicSource {
         // The same part already here: only its player shown.
         if (book?.key == t.key && p.now?.source == Books.SOURCE && p.now?.id == e.data) { if (!p.playing) p.resume(); p.open = true; return }
         save()
+        val by = store.whose
         store.scope.launch {
             val d = if (partial || episodes.size < 2) runCatching { store.details(t) }.getOrNull() else null
             val all = d?.episodes?.takeIf { it.isNotEmpty() }?.let { queue(it, it.firstOrNull { x -> x.data == e.data } ?: it.first()) } ?: episodes
             val at = all.indexOfFirst { it.data == e.data }.takeIf { it >= 0 } ?: 0
             val cover = d?.title?.poster ?: t.poster ?: art
-            book = t; parts = all; kept = -1L
+            book = t; parts = all; kept = -1L; whose = by
             p.rateOf = { s -> if (s.source == Books.SOURCE) store.prefs.listenSpeed else 1f }
             p.stopping = ::save
             p.play(all.mapIndexed { i, x -> song(t, x, i, cover) }, at, startMs = startMs)
@@ -110,7 +113,7 @@ class BookPlayer(private val store: Store) : MusicSource {
     fun started(s: Song) {
         val b = book ?: return; val e = parts.firstOrNull { it.data == s.id } ?: return
         kept = -1L
-        store.opened(b, e)
+        store.keepsFor(whose, "open|" + b.key) { store.opened(b, e) }
     }
 
     /** Where it is, kept now and then while it plays, and as it pauses, stops or another part begins. */
@@ -133,7 +136,8 @@ class BookPlayer(private val store: Store) : MusicSource {
         val e = parts.firstOrNull { it.data == s.id } ?: return
         if (p.positionMs <= 0 || p.durationMs <= 0) return
         kept = p.positionMs
-        store.watched(b, e, p.positionMs, p.durationMs)
+        val at = p.positionMs; val of = p.durationMs
+        store.keepsFor(whose, b.key + "|" + e.id) { store.watched(b, e, at, of) }
     }
 
     fun skip(ms: Long) { val p = player; p.seek((p.positionMs + ms).coerceIn(0, (p.durationMs - 1_000).coerceAtLeast(0))) }

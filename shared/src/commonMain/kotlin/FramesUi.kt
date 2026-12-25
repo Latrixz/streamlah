@@ -103,7 +103,7 @@ fun FramesPage(nav: Nav) {
                 val kinds = frameKinds.filter { it.group == g && filter.shows(it, it.id in look.earned) }
                 if (kinds.isEmpty()) continue
                 Row(Modifier.fillMaxWidth().padding(start = edge, end = edge, top = 22.dp, bottom = 10.dp), verticalAlignment = Alignment.Bottom) {
-                    Txt(g.label.uppercase(), type.small.copy(letterSpacing = 1.sp), Modifier.weight(1f))
+                    Txt(capitals(g.label), type.small.copy(letterSpacing = 1.sp), Modifier.weight(1f))
                     when (g) {
                         FrameGroup.Ranks -> Txt(tr("{1} hours watched", groupedNumber(facts.hours)), type.small)
                         FrameGroup.Seasons -> Txt(tr("Back every year"), type.small)
@@ -169,7 +169,7 @@ private fun BoxScope.FrameDetails(me: Profile, k: FrameKind, facts: FrameFacts, 
         // Above the keyboard while the tips' email is typed, and scrolled where it is taller than what is left.
         .navigationBarsPadding().imePadding().verticalScroll(androidx.compose.foundation.rememberScrollState()).padding(start = 24.dp, end = 24.dp, top = 36.dp, bottom = 28.dp), Arrangement.spacedBy(8.dp), Alignment.CenterHorizontally) {
         Box(Modifier.padding(36.dp), Alignment.Center) { FramePreview(me, k, if (k.team) 96.dp else 120.dp, true) }
-        Txt(k.rarity.label.uppercase(), type.small.copy(color = k.rarity.hue(), letterSpacing = 1.2.sp), Modifier.background(k.rarity.hue().copy(alpha = .15f), RoundedCornerShape(10.dp)).padding(horizontal = 10.dp, vertical = 3.dp))
+        Txt(capitals(k.rarity.label), type.small.copy(color = k.rarity.hue(), letterSpacing = 1.2.sp), Modifier.background(k.rarity.hue().copy(alpha = .15f), RoundedCornerShape(10.dp)).padding(horizontal = 10.dp, vertical = 3.dp))
         Txt(k.label, type.title.copy(textAlign = TextAlign.Center), maxLines = 2)
         Txt(k.how, type.body.copy(textAlign = TextAlign.Center), maxLines = 3)
         val c = facts.count(k)
@@ -265,7 +265,7 @@ fun BoxScope.NewFrameCard(nav: Nav) {
         .padding(start = 24.dp, end = 24.dp, top = 28.dp, bottom = 22.dp), Arrangement.spacedBy(6.dp), Alignment.CenterHorizontally) {
         if (untold.size > 1) Txt(tr("{1} of {2}", 1, untold.size), type.small, Modifier.align(Alignment.End))
         Box(Modifier.padding(40.dp), Alignment.Center) { FramePreview(me, k, if (k.team) 104.dp else 132.dp, true) }
-        Txt((if (k.picture) tr("New moving picture") else tr("New frame")).uppercase(), type.small.copy(color = Color(0xFFFFB14A), letterSpacing = 1.6.sp))
+        Txt(capitals(if (k.picture) tr("New moving picture") else tr("New frame")), type.small.copy(color = Color(0xFFFFB14A), letterSpacing = 1.6.sp))
         Txt(k.label, type.hero.copy(textAlign = TextAlign.Center), maxLines = 2)
         Txt(if (store.frames.putOn == k.id) tr("You're now wearing it.") else "✓ " + k.how, type.body.copy(textAlign = TextAlign.Center), maxLines = 3)
         Spacer(Modifier.height(10.dp))

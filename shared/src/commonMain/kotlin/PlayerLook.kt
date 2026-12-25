@@ -38,7 +38,11 @@ enum class ButtonGround(val word: String) { Picture("No background"), Grouped("G
 
 /** The buttons on each bar, in their order, by [Ctl]'s names (one this version doesn't know is passed over). Those on none are in More. */
 @Serializable @Immutable
-data class ButtonBars(val top: List<String> = emptyList(), val middle: List<String> = emptyList(), val bottom: List<String> = emptyList())
+data class ButtonBars(
+    val top: List<String> = emptyList(), val middle: List<String> = emptyList(), val bottom: List<String> = emptyList(),
+    /** A computer's own bars ([Bars.computer]); null: the app's. */ val computer: ButtonBars? = null,
+    /** 0 in bars kept before a computer had bars of its own ([read]). */ val v: Int = 0,
+)
 
 /** Each kind of device has its own: a phone's player isn't a computer's or a television's. */
 enum class BarsKind { Touch, Desk, Tv }
@@ -55,7 +59,10 @@ enum class Ctl(val word: String) {
     Rewind("{1} seconds back"), Play("Play"), Ahead("{1} seconds ahead"),
     /** 85 seconds on, past an anime's opening in one press (asked for): on no bar until put on one. */ Skip("{1} seconds ahead"), Previous("Previous episode"), Next("Next episode"), Time("Time and length"),
     Episodes("Episodes"), Subtitles("Subtitles"), Speech("Time by speech"), Audio("Audio"), Sources("Sources"), Quality("Quality"), More("More"), Fit("Picture"),
-    Volume("Volume"), Full("Full screen"),
+    Volume("Volume"),
+    /** The sound off and on again in one press (issue 36: through Live TV's adverts): on no bar, nor in More, until the person puts it on one. */
+    Mute("Mute"),
+    Full("Full screen"),
     /** A phone's time and how full its battery is (its own bar being hidden): on any bar as the buttons are (asked on Discord), the top's to begin with where [Prefs.playerClock]. */
     Clock("Time and battery"),
     /** How fast it plays, named by its speed (1x), the card of speeds with 1x a tap away (asked on Discord: the bar's speed button was gone, and with it the way back to normal); before the picture's fit. */
@@ -70,7 +77,7 @@ enum class Ctl(val word: String) {
         Turn -> PlayerIcons.turn; Lock -> PlayerIcons.lock; Rewind -> PlayerIcons.rewind(step); Play -> PlayerIcons.play; Ahead -> PlayerIcons.ahead(step); Skip -> PlayerIcons.ahead(SKIP_SECONDS)
         Previous -> PlayerIcons.previous; Next -> PlayerIcons.next; Time -> Icons.clock; Episodes -> PlayerIcons.episodes; Subtitles -> PlayerIcons.captions
         Speech -> PlayerIcons.timed; Audio -> PlayerIcons.audio; Sources -> PlayerIcons.streams; Quality -> PlayerIcons.quality; More -> PlayerIcons.more
-        Fit -> PlayerIcons.fit; Volume -> PlayerIcons.sound; Full -> PlayerIcons.full; Clock -> Icons.clock; Speed -> Icons.speed
+        Fit -> PlayerIcons.fit; Volume -> PlayerIcons.sound; Mute -> PlayerIcons.mute; Full -> PlayerIcons.full; Clock -> Icons.clock; Speed -> Icons.speed
     }
     /** Whether this kind of device has it at all. */
     fun on(k: BarsKind, canFloat: Boolean) = when (this) {
@@ -97,20 +104,24 @@ fun standardBars(k: BarsKind, minimal: Boolean, turn: Boolean, clock: Boolean = 
     }
 }
 
-/** The bars as they are drawn: each button on one only, only those this device has, Play and More always somewhere. */
+/** The bars as they are drawn: each button on one only, only those this device has, Play and More always somewhere.
+ *  As kept, the bars are a phone's and a television's, and [computer] a computer's own (null: the app's): a computer's player is laid out
+ *  so unlike a phone's (play and seeking on its bottom bar, not in the middle) that bars arranged on a Mac emptied a phone's middle (the owner). */
 @Immutable
-data class Bars(val top: List<Ctl>, val middle: List<Ctl>, val bottom: List<Ctl>) {
+data class Bars(val top: List<Ctl>, val middle: List<Ctl>, val bottom: List<Ctl>, val computer: Bars? = null) {
     operator fun get(b: ControlBar) = when (b) { ControlBar.Top -> top; ControlBar.Middle -> middle; ControlBar.Bottom -> bottom; ControlBar.Off -> emptyList() }
     fun barOf(c: Ctl) = when (c) { in top -> ControlBar.Top; in middle -> ControlBar.Middle; in bottom -> ControlBar.Bottom; else -> ControlBar.Off }
     val all get() = top + middle + bottom
     fun with(b: ControlBar, l: List<Ctl>) = when (b) { ControlBar.Top -> copy(top = l); ControlBar.Middle -> copy(middle = l); ControlBar.Bottom -> copy(bottom = l); ControlBar.Off -> this }
     /** [c] taken off its bar, and put at the end of [to] (or on none). */
-    fun moved(c: Ctl, to: ControlBar) = Bars(top - c, middle - c, bottom - c).let { if (to == ControlBar.Off) it else it.with(to, it[to] + c) }
-    fun stored() = ButtonBars(top.map { it.name }, middle.map { it.name }, bottom.map { it.name })
+    fun moved(c: Ctl, to: ControlBar) = Bars(top - c, middle - c, bottom - c, computer).let { if (to == ControlBar.Off) it else it.with(to, it[to] + c) }
+    fun stored(): ButtonBars = ButtonBars(top.map { it.name }, middle.map { it.name }, bottom.map { it.name }, computer?.stored(), v = 1)
 }
 
 /** What this kind of device draws: the person's own bars, else the app's, made right for it ([Bars]). */
-fun barsOf(p: Prefs, k: BarsKind, canFloat: Boolean): Bars = (p.playerBars?.read()?.clocked(p.playerClock) ?: standardBars(k, p.minimal, p.turnButtons, p.playerClock)).fitted(k, canFloat)
+fun barsOf(p: Prefs, k: BarsKind, canFloat: Boolean): Bars = p.playerBars?.read().let { own ->
+    (if (k == BarsKind.Desk) own?.computer else own?.clocked(p.playerClock)) ?: standardBars(k, p.minimal, p.turnButtons, p.playerClock)
+}.fitted(k, canFloat)
 
 /** The person's own bars with the time and battery first on the top where this phone has it on ([Prefs.playerClock]) and no bar has it yet:
  *  as it was before it went on any bar, and on bars arranged before it could. */
@@ -119,10 +130,16 @@ private fun Bars.clocked(clock: Boolean) = if (clock && Ctl.Clock !in all) copy(
 /** [p] with the time and battery shown or not: first on the top bar, or on none. */
 fun Prefs.withClock(on: Boolean): Prefs = if (on) copy(playerClock = true) else copy(playerClock = false, playerBars = playerBars?.read()?.moved(Ctl.Clock, ControlBar.Off)?.stored())
 
-/** The bars as they were stored, every button in them, those this device lacks too. */
+/** The bars as they were stored, every button in them, those this device lacks too. Kept before a computer had bars of its own ([v] 0),
+ *  they are a computer's as they were, and a phone's middle emptied by arranging on a computer (play and seeking on the bottom bar) is
+ *  the phone's middle again. */
 fun ButtonBars.read(): Bars {
     fun l(x: List<String>) = x.mapNotNull { n -> Ctl.entries.firstOrNull { it.name == n } }
-    return Bars(l(top), l(middle), l(bottom))
+    val b = Bars(l(top), l(middle), l(bottom))
+    if (v > 0) return b.copy(computer = computer?.read()?.copy(computer = null))
+    val seeking = listOf(Ctl.Rewind, Ctl.Play, Ctl.Ahead)
+    val phone = if (b.middle.isEmpty() && b.bottom.containsAll(seeking)) b.copy(middle = seeking, bottom = b.bottom - seeking.toSet()) else b
+    return phone.copy(computer = b)
 }
 
 private fun Bars.fitted(k: BarsKind, canFloat: Boolean): Bars {
@@ -153,6 +170,9 @@ private val styleJson = Json { ignoreUnknownKeys = true; encodeDefaults = false 
 fun Prefs.playerStyle() = PlayerStyle(controlShade, shadeLevel.coerceIn(0, 100), buttonGround, buttonNames, minimal, playerBars)
 fun Prefs.withStyle(s: PlayerStyle) = copy(controlShade = s.shade, shadeLevel = s.level.coerceIn(0, 100), buttonGround = s.ground, buttonNames = s.names, minimal = s.minimal, playerBars = s.bars)
 
+/** How big the player's controls can be drawn, in hundredths ([Turning.controlSize]). */
+val CONTROL_SIZES = listOf(100, 115, 130)
+
 /** How far the skip button goes: an anime's opening, about a minute and a half. */
 const val SKIP_SECONDS = 85
 
@@ -168,14 +188,20 @@ fun controlsKindOf(p: Prefs, k: BarsKind) = if (p.playerBars != null) ControlsKi
 
 /** [p] with [c] chosen, on every device: the app's again, or the person's own, starting from what this one shows. */
 fun Prefs.withControls(c: ControlsKind, k: BarsKind, canFloat: Boolean): Prefs = when (c) {
-    ControlsKind.Own -> if (playerBars != null) this else copy(playerBars = barsOf(this, k, canFloat).stored())
+    // On a computer, the computer's from what it shows, a phone's the app's.
+    ControlsKind.Own -> if (playerBars != null) this else if (k == BarsKind.Desk) withBars(barsOf(this, k, canFloat), k, canFloat) else copy(playerBars = barsOf(this, k, canFloat).stored())
     ControlsKind.Full -> copy(playerBars = null, minimal = false)
     ControlsKind.Minimal -> copy(playerBars = null, minimal = true)
 }
 
-/** [p] with the bars this device shows arranged as [b]: one set of bars for every device (the owner). What this one can't show stays where
- *  another put it; a television, with its bottom bar alone, changes the order of what it shows and leaves each button on the bar it was on. */
+/** [p] with the bars this device shows arranged as [b]: one set of bars for every phone and television (the owner). What this one can't show
+ *  stays where another put it; a television, with its bottom bar alone, changes the order of what it shows and leaves each button on the bar
+ *  it was on. A computer's are its own ([Bars.computer]), on every computer of the profile: a phone's stay as they are, the app's where none. */
 fun Prefs.withBars(b: Bars, k: BarsKind, canFloat: Boolean = true): Prefs {
+    if (k == BarsKind.Desk) {
+        val shared = playerBars?.read() ?: standardBars(BarsKind.Touch, minimal, turnButtons, playerClock)
+        return copy(playerBars = shared.copy(computer = b.copy(computer = null)).stored())
+    }
     // A phone's time and battery is on as long as it is on a bar; taken off, it stays off.
     val clock = if (k == BarsKind.Touch) Ctl.Clock in b.all else playerClock
     val old = playerBars?.read() ?: return copy(playerBars = b.stored(), playerClock = clock)
@@ -187,7 +213,7 @@ fun Prefs.withBars(b: Bars, k: BarsKind, canFloat: Boolean = true): Prefs {
         old[x].forEachIndexed { i, c -> if (!c.on(k, canFloat) && c !in here && c !in l) l.add(i.coerceAtMost(l.size), c) }
         l
     }
-    return copy(playerBars = Bars(bars[0], bars[1], bars[2]).stored(), playerClock = clock)
+    return copy(playerBars = Bars(bars[0], bars[1], bars[2], old.computer).stored(), playerClock = clock)
 }
 
 private fun black(a: Float) = Color.Black.copy(alpha = a.coerceIn(0f, 1f))
@@ -245,6 +271,7 @@ class BarActs(
     val float: (() -> Unit)? = null, val rotate: (() -> Unit)? = null, val lock: (() -> Unit)? = null,
     val volume: (() -> Unit)? = null, val soundOn: Boolean = true, val full: (() -> Unit)? = null, val isFull: Boolean = false,
     /** The speeds: a phone's and a computer's card, a television's More; [speedNow] how fast it plays. */ val speed: (() -> Unit)? = null, val speedNow: Float = 1f,
+    /** The sound off or on again ([CastAware.silence]); [muted] while it is off. */ val mute: (() -> Unit)? = null, val muted: Boolean = false,
 )
 
 /** [c]'s buttons as they are now (the watch party's and, while one is on, its chat); none where it isn't there, or is drawn its own way (the time, the choices). */
@@ -263,6 +290,7 @@ fun keysOf(c: Ctl, a: BarActs): List<PKey> = when (c) {
     Ctl.Previous -> if (a.hasPrevious) listOf(PKey(PlayerIcons.previous, tr("Previous episode"), { a.turn(-1) })) else null
     Ctl.Next -> if (a.hasNext) listOf(PKey(PlayerIcons.next, tr("Next episode"), { a.turn(1) })) else null
     Ctl.Volume -> a.volume?.let { listOf(PKey(if (a.soundOn) PlayerIcons.sound else PlayerIcons.mute, tr("Volume"), it)) }
+    Ctl.Mute -> a.mute?.let { listOf(PKey(if (a.muted) PlayerIcons.mute else PlayerIcons.sound, if (a.muted) tr("Unmute") else tr("Mute"), it, if (a.muted) Ink.pandan else Color.White)) }
     Ctl.Speed -> a.speed?.let { listOf(PKey(Icons.speed, speedLabel(a.speedNow), it, if (a.speedNow != 1f) Ink.pandan else Color.White)) }
     Ctl.Full -> a.full?.let { listOf(PKey(if (a.isFull) PlayerIcons.unfull else PlayerIcons.full, if (a.isFull) tr("Leave full screen") else tr("Full screen"), it)) }
     else -> null

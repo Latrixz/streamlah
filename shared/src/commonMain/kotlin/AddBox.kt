@@ -62,7 +62,7 @@ sealed interface LinkIs {
     class OfMusic(val list: MusicList, val had: Boolean) : LinkIs
     class OfPlaylist(val url: String, val had: Boolean) : LinkIs
     /** A web page that is none of the others: a website to look at. */
-    class OfSite(val url: String, val had: Boolean) : LinkIs
+    class OfSite(val url: String, val had: Boolean, /** A TVBox link: its services, as one source ([TvBox]). */ val box: Boolean = false) : LinkIs
     /** A directory for Discover (AIOlist's): lists it names, none of them installed by it; [inUse] where Discover reads it already. */
     class OfDirectory(val url: String, val lists: Int, val inUse: Boolean) : LinkIs
     /** A shared set, a party, a sync code or a friend's: asked about as such links are. */
@@ -78,9 +78,9 @@ fun looksLikeCode(t: String) = Regex("^!?[A-Za-z0-9_-]{3,40}$").matches(t.trim()
 /** What the box can take, said under its field: each lights up as a link is typed (a guess) and once it is read (sure). */
 enum class Takes(val kind: Kind?) {
     CloudStream(Kind.CloudStream), Stremio(Kind.Stremio), Nuvio(Kind.Nuvio), Mihon(Kind.Manga), Aniyomi(Kind.Aniyomi), Novels(Kind.Novels), Mangayomi(Kind.Mangayomi),
-    Aidoku(Kind.Aidoku), Kotatsu(Kind.Kotatsu), Yorin(Kind.Yorin), Sora(Kind.Sora), Vega(Kind.Vega), SkyStream(Kind.SkyStream), Music(Kind.Music), Live(null), Websites(Kind.Websites);
+    Aidoku(Kind.Aidoku), Kotatsu(Kind.Kotatsu), Yorin(Kind.Yorin), Sora(Kind.Sora), Vega(Kind.Vega), SkyStream(Kind.SkyStream), Music(Kind.Music), Live(null), TvBox(null), Websites(Kind.Websites);
     /** Apps by their names; Mihon's lists by Mihon's, not "Manga"; Live TV's playlists by Live TV. */
-    val label get() = when (this) { Mihon -> "Mihon"; Live -> tr("Live TV"); else -> kind!!.label }
+    val label get() = when (this) { Mihon -> "Mihon"; Live -> tr("Live TV"); TvBox -> "TVBox"; else -> kind!!.label }
 }
 
 /** What a link seems to be by its look alone, before it is read: lit faintly while it is typed. Null where it doesn't say. */
@@ -116,7 +116,7 @@ fun takesOf(f: LinkIs): Takes? = when (f) {
     is LinkIs.OfNuvio -> Takes.Nuvio
     is LinkIs.OfMusic -> Takes.Music
     is LinkIs.OfPlaylist -> Takes.Live
-    is LinkIs.OfSite -> Takes.Websites
+    is LinkIs.OfSite -> if (f.box) Takes.TvBox else Takes.Websites
     else -> null
 }
 
@@ -201,17 +201,26 @@ private suspend fun Store.read(t: String): LinkIs {
         val tries = listOfNotNull(jar, "$raw/main/repo.json", "$raw/master/repo.json", "$raw/repo/index.pb", "$raw/repo/index.json", "$raw/repo/index.min.json", "$raw/main/index.min.json", "$raw/main/manifest.json", "$raw/main/plugins.min.json", "$raw/main/modules.json")
         return tries.firstNotNullOfOrNull { asList(it) } ?: LinkIs.Unknown(tr("No list was found in that repository"))
     }
+    // One of the services TVBox links name, by its own API's address: such a source of one.
+    if (websites.can && TvBox.apiAddress(a) != null) websiteAddress(a)?.let { return LinkIs.OfSite(it, websites.has(it, true), box = true) }
     // Nothing there (404) is said so, not "didn't answer": trying again wouldn't help.
-    val text = try { platform.follow(a).second } catch (e: CancellationException) { throw e } catch (t: Throwable) { return LinkIs.Unknown(goneWhy(a, t) ?: tr("{1} didn't answer. Try again in a moment", hostIs(a))) }
+    val text = try { platform.follow(a).second } catch (e: CancellationException) { throw e } catch (t: Throwable) { asTvBox(a)?.let { return it }; return LinkIs.Unknown(goneWhy(a, t) ?: tr("{1} didn't answer. Try again in a moment", hostIs(a))) }
     val head = text.trimStart().take(400)
     if (head.startsWith("#EXTM3U")) return LinkIs.OfPlaylist(a, saved.playlists.any { it.url == a })
     MusicLists.parse(a, text)?.let { l -> return LinkIs.OfMusic(l, saved.musicLists.any { it.url == l.url }) }
+    // A TVBox link: its services as one source, looked at as a website is.
+    if (websites.can && TvBox.isConfig(text)) websiteAddress(a)?.let { return LinkIs.OfSite(it, websites.has(it, true), box = true) }
     if (head.startsWith("{") || head.startsWith("[")) return directoryIn(a, text) ?: asList(a) ?: LinkIs.Unknown(tr("That link is not a list of extensions"))
     // A page: an add-on's own (its /configure), a Nuvio list's, else a website.
     asAddon(a)?.let { return it }
+    // Many TVBox links give a browser an empty page, or one of their own: asked again as such an app asks.
+    asTvBox(a)?.let { return it }
     if (websites.can) websiteAddress(a)?.let { return LinkIs.OfSite(it, websites.has(it)) }
     return LinkIs.Unknown(tr("That link isn't one Streamlah knows"))
 }
+
+/** [a] where it is a TVBox link, asked for as TVBox's apps ask ([TvBox.at]). */
+private suspend fun Store.asTvBox(a: String): LinkIs? = if (!websites.can || TvBox.at(platform, a) == null) null else websiteAddress(a)?.let { LinkIs.OfSite(it, websites.has(it, true), box = true) }
 
 /** [place] read as a list: one of a kind it isn't (a Stremio add-on, a Nuvio list) is that; null where it is none. */
 private suspend fun Store.asList(place: String, l: Link? = null): LinkIs? = try {
@@ -272,6 +281,8 @@ fun BoxScope.AddPanel(a: Adding, nav: Nav, slide: Modifier) {
         scope.launch { try {
             val r = store.whatIs(store.meant(t, a.kind))
             takesOf(r)?.let { lit = it; if (!store.light) delay(750) }
+            // A TVBox link: known for what it is, so its services are asked at once, their card here.
+            if (r is LinkIs.OfSite && r.box && store.websites.look(r.url, box = true) == null) { looking = true; return@launch }
             found = r
         } finally { reading = false } }
     }
@@ -354,7 +365,7 @@ private fun Understands(on: Takes?, sure: Boolean) {
         Kind.Manga, Kind.Aniyomi, Kind.Kotatsu -> store.platform.reads
         Kind.Aidoku -> store.platform.reads && store.platform.runsAidoku
         Kind.Websites -> store.websites.can
-        else -> true
+        else -> k != Takes.TvBox || store.websites.can
     } }
     val pulse = if (on != null && !sure && !store.light) rememberInfiniteTransition().animateFloat(.4f, 1f, infiniteRepeatable(tween(650), RepeatMode.Reverse)).value else 1f
     Column(Modifier.padding(horizontal = 24.dp).padding(top = 8.dp), Arrangement.spacedBy(10.dp)) {
@@ -362,7 +373,7 @@ private fun Understands(on: Takes?, sure: Boolean) {
         FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             for (k in shown) {
                 val lit = k == on
-                val (icon, hue) = k.kind?.mark ?: (Icons.tv to Hue.red)
+                val (icon, hue) = k.kind?.mark ?: (Icons.tv to if (k == Takes.TvBox) Hue.teal else Hue.red)
                 val shape = RoundedCornerShape(50)
                 Row(Modifier.alpha(if (on != null && !lit) .38f else 1f).background(if (lit) hue.copy(alpha = .24f * pulse) else Ink.ivory.copy(alpha = .05f), shape)
                     .border(1.dp, if (lit) hue.copy(alpha = pulse) else Ink.ivory.copy(alpha = .08f), shape).height(30.dp).padding(start = 4.dp, end = 11.dp)
@@ -417,7 +428,7 @@ private fun ColumnScope.Results(q: String, a: Adding, nav: Nav, read: (String) -
         val l = sought.lowercase()
         store.saved.installed.filter { l in it.info.name.lowercase() }.take(8).map { i -> Triple(i.info.name, store.saved.repos.firstOrNull { it.url == i.repo }?.name ?: "", { nav.push(i.repo?.let { Screen.InList(it) } ?: Screen.Extensions(Kind.CloudStream)) }) } +
             store.saved.addons.filter { l in it.name.lowercase() }.take(4).map { x -> Triple(x.name, "Stremio", { nav.push(Screen.Extensions(Kind.Stremio)) }) } +
-            store.websites.all.filter { l in it.shown.lowercase() }.take(4).map { w -> Triple(w.shown, tr("Website"), { nav.push(Screen.Extensions(Kind.Websites)) }) }
+            store.websites.all.filter { l in it.shown.lowercase() }.take(4).map { w -> Triple(w.shown, if (w.site?.tvBox == true) tr("TVBox link") else tr("Website"), { nav.push(Screen.Extensions(Kind.Websites)) }) }
     }
     LazyColumn(Modifier.weight(1f, fill = false).fillMaxWidth(), contentPadding = PaddingValues(20.dp, 4.dp, 20.dp, 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         if (looksLikeCode(q)) item { Row(Modifier.fillMaxWidth().pressable(14.dp) { read(q) }.background(Ink.raised, RoundedCornerShape(14.dp)).padding(14.dp), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {

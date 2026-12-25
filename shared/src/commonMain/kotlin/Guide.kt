@@ -229,11 +229,17 @@ class LiveGuide(private val store: Store, private val live: LiveTv) {
     /** What it shows next after [at]. */
     fun next(key: String, at: Long): Programme? = shows[key]?.firstOrNull { it.start >= at }
 
+    /** What Home's row's channels show, kept with them ([LiveTv.startRow]): shown until the whole guide is read. */
+    fun takeRow(row: Map<String, List<Programme>>) { if (shows.isEmpty() && kept == null) { shows = row; ofRow = true } }
+    private var ofRow = false
+    /** Once what [load] began has ended. */
+    suspend fun loaded() { job?.join() }
+
     private suspend fun readKept() {
         if (kept != null) return
         val k = withContext(Dispatchers.Default) { store.platform.read("guide.json")?.takeIf { it.isNotEmpty() }?.let { runCatching { guideJson.decodeFromString(GuideKept.serializer(), it) }.getOrNull() } } ?: GuideKept()
         kept = k; xml = k.xml
-        if (shows.isEmpty()) shows = k.xml + k.own
+        if (shows.isEmpty() || ofRow) { shows = k.xml + k.own; ofRow = false }
         if (channels.isEmpty()) channels = k.channels
         if (said.isEmpty()) said.putAll(k.said)
     }
@@ -245,7 +251,7 @@ class LiveGuide(private val store: Store, private val live: LiveTv) {
             if (!store.prefs.liveGuide) { shows = emptyMap(); return@launch }
             readKept()
             val now = store.platform.now(); val from = now - GUIDE_BACK; val to = now + GUIDE_AHEAD
-            val all = live.shown()
+            val all = live.guided()
             loading = true
             try {
                 // The person's servers' own guides, for their channels.

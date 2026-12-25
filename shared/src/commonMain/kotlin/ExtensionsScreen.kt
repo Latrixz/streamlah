@@ -93,7 +93,7 @@ fun ExtensionsScreen(s: Screen.Extensions, nav: Nav) {
                 }
                 // All of them to another device or a friend, as one link (Settings, Share extensions).
                 if (s.tab == Pane.Installed && (store.saved.repos.isNotEmpty() || store.saved.addons.isNotEmpty() || store.saved.nuvio.isNotEmpty())) Box(Modifier.padding(end = 10.dp)) {
-                    Box(Modifier.pressable(22.dp) { nav.push(Screen.Setting(Part.Share)) }.size(44.dp).background(Ink.raised, RoundedCornerShape(22.dp)).semantics { contentDescription = tr("Share extensions") }, Alignment.Center) { Icon(Icons.link, 20.dp, Ink.ivory) }
+                    Box(Modifier.pressable(22.dp) { nav.sharing = ShareFrom.Extensions; nav.push(Screen.Setting(Part.Share)) }.size(44.dp).background(Ink.raised, RoundedCornerShape(22.dp)).semantics { contentDescription = tr("Share extensions") }, Alignment.Center) { Icon(Icons.link, 20.dp, Ink.ivory) }
                 }
                 // A phone's Discover: its directory changed from here, a button as the others by the name (on its own line under the
                 // filters it was words floating over a gap, not seen as a button). Pressed again, its box closes.
@@ -518,7 +518,7 @@ private fun Extension(p: PluginInfo, repo: Repo, have: Installed?, nav: Nav, mod
             // Added, and one of its sources found not working (Check sources): said first, in red.
             val broken = have != null && have.sources.any { x -> store.notWorking(x.id) }
             // Checked: a dot before what it is, green where it works, red where it doesn't.
-            val working = !broken && have != null && have.sources.any { x -> store.checks[x.id]?.let { it.health == Store.Health.Working && !it.running } == true }
+            val working = !broken && have != null && have.sources.any { x -> store.checks[x.id]?.let { (it.health == Store.Health.Working || it.health == Store.Health.Slow) && !it.running } == true }
             Row(verticalAlignment = Alignment.CenterVertically) {
             if (broken || working) Box(Modifier.padding(end = 6.dp).size(7.dp).background(if (broken) Ink.chili else good, RoundedCornerShape(4.dp)))
             Txt(listOfNotNull(if (off) tr("Off") else null, if (broken) tr("Not working") else null, if (p.dart) tr("Can't run here") else if (p.status == 0) tr("Down") else if (newer != null) tr("Update") else null, if (p.forAdults) "NSFW" else null, p.language?.uppercase(), p.tvTypes?.filter { !it.equals("NSFW", true) }?.take(3)?.joinToString(", ") { typeName(it) }?.ifEmpty { null }).joinToString("  ·  "), if (broken) type.small.copy(color = Ink.chili) else type.small, Modifier.padding(top = 2.dp))
@@ -691,7 +691,7 @@ fun ScraperScreen(s: Screen.InScraper, nav: Nav) {
                 else -> items(groups.size) { g ->
                     val (head, lines) = groups[g]
                     Column(Modifier.padding(top = 26.dp)) {
-                        Txt((head ?: tr("Settings")).uppercase(), type.small.copy(color = Ink.mute, letterSpacing = androidx.compose.ui.unit.TextUnit(1.2f, androidx.compose.ui.unit.TextUnitType.Sp)), Modifier.padding(start = 4.dp, bottom = 8.dp))
+                        Txt(capitals(head ?: tr("Settings")), type.small.copy(color = Ink.mute, letterSpacing = androidx.compose.ui.unit.TextUnit(1.2f, androidx.compose.ui.unit.TextUnitType.Sp)), Modifier.padding(start = 4.dp, bottom = 8.dp))
                         Card {
                             lines.forEachIndexed { i, f ->
                                 if (i > 0) Rule()
@@ -775,11 +775,11 @@ private fun LazyListScope.websites(nav: Nav, pick: Picking) {
             }
             Joined(all) { w ->
                 val map = w.site ?: SiteMap()
-                Wide(map.icon, w.shown, hostIn(w.address) ?: w.address, Modifier, dim = w.off, pills = listOfNotNull(if (w.off) Pill(tr("Off")) else null, if (map.works) Pill(tr("Works as a source"), good) else Pill(tr("Browse only")), if (store.websites.signedIn[w.id] == true) Pill(tr("Signed in"), good) else null, if (map.rendered) Pill(tr("Read after it loads")) else null),
+                Wide(map.icon, w.shown, hostIn(w.address) ?: w.address, Modifier, dim = w.off, pills = listOfNotNull(if (w.off) Pill(tr("Off")) else null, if (map.tvBox) Pill(tr("TVBox link")) else null, if (map.works) Pill(tr("Works as a source"), good) else Pill(tr("Browse only")), if (store.websites.signedIn[w.id] == true) Pill(tr("Signed in"), good) else null, if (map.rendered) Pill(tr("Read after it loads")) else null),
                     end = { PlayerKey(Icons.edit, tr("Rename"), 40, Ink.ivory) { nav.naming = Naming(w.id, site = true) } }) {
                     val signed = store.websites.signedIn[w.id] == true
                     nav.sheet = Sheet(w.shown, w.address, listOfNotNull(
-                        tr("Open the site") to { nav.push(Screen.Site(w.address)) },
+                        if (w.site?.tvBox == true) null else tr("Open the site") to { nav.push(Screen.Site(w.address)) },
                         tr("Rename") to { nav.naming = Naming(w.id, site = true) },
                         (if (w.off) tr("Turn on") else tr("Turn off")) to { store.turnWebsites(listOf(w.id), !w.off) },
                         // A members' site: signed in to in the app's browser, its titles read as the person's then (on every device).
@@ -811,13 +811,13 @@ internal fun Looking(l: WebsiteKeeper.Looking, nav: Nav) {
     if (store.platform.keys) LaunchedEffect(l, map == null) { main.take() }
     Column(Modifier.padding(top = 10.dp).widthIn(max = 560.dp).fillMaxWidth().background(Ink.panel, RoundedCornerShape(24.dp)).border(1.dp, Ink.line, RoundedCornerShape(24.dp)).padding(20.dp)) {
         Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
-            val name = l.name.text.toString().ifBlank { siteName(l.address) }
+            val name = l.name.text.toString().ifBlank { if (l.box) TvBox.nameFor(l.address) else siteName(l.address) }
             Logo(map?.icon, name, 44.dp)
             Column(Modifier.weight(1f)) {
                 // The name it goes by, the site's own to start with: one added already keeps its own (its titles are kept under it).
-                if (naming && !updating) Field(l.name, siteName(l.address), Modifier.fillMaxWidth(), ImeAction.Done, most = 1) { naming = false }
+                if (naming && !updating) Field(l.name, store.websites.nameOf(l.address, map), Modifier.fillMaxWidth(), ImeAction.Done, most = 1) { naming = false }
                 else Txt(name, type.row, maxLines = 2)
-                Txt(hostIn(l.address) ?: l.address, type.small, Modifier.padding(top = 2.dp), 1)
+                Txt(if (l.box) l.address.substringAfter("://") else hostIn(l.address) ?: l.address, type.small, Modifier.padding(top = 2.dp), 1)
             }
             PlayerKey(if (naming) Icons.check else Icons.edit, tr("Rename"), 40, Ink.mute) { if (updating) nav.naming = Naming(l.id, site = true) else naming = !naming }
         }
@@ -834,7 +834,9 @@ internal fun Looking(l: WebsiteKeeper.Looking, nav: Nav) {
                 Row(Modifier.padding(horizontal = 16.dp, vertical = 11.dp), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
                     StepMark(said.state, walled = (map?.walled == true || map?.signIn != null) && step == SiteStep.Opens)
                     Column(Modifier.weight(1f)) {
-                        Txt(step.label, type.label.copy(color = if (said.state == StepState.Waiting) Ink.mute else Ink.ivory))
+                        // A site of comics: its chapters and their pages, not episodes and a video.
+                        val comics = if (map != null) map.kind == MangaParts.KIND else l.comics
+                        Txt(if (comics && step == SiteStep.Episodes) tr("Chapters") else if (comics && step == SiteStep.Video) tr("Pages") else if (l.box && step == SiteStep.Opens) tr("TVBox link") else step.label, type.label.copy(color = if (said.state == StepState.Waiting) Ink.mute else Ink.ivory))
                         said.note?.let { Txt(it, type.small, Modifier.padding(top = 1.dp), 2) }
                     }
                 }
@@ -846,21 +848,24 @@ internal fun Looking(l: WebsiteKeeper.Looking, nav: Nav) {
             val door = map.signIn != null && !map.works
             val signs = door && store.platform.visits
             Txt(if (map.works) tr("Works as a source") else if (door) tr("Sign in first") else tr("Opens as a website"), type.title, Modifier.padding(top = 20.dp), 2)
-            Txt(if (map.works) tr("Its titles show on Home and in Search, and play in Streamlah's player.")
+            Txt(if (map.works) (if (map.kind == MangaParts.KIND) tr("Its titles show on Home and in Search, and open in Streamlah's reader.") else tr("Its titles show on Home and in Search, and play in Streamlah's player."))
                 else if (door) (if (signs) tr("Its titles are only for its members. Sign in to it in Streamlah's browser, press Done, and it is looked at again as you. Your sign-in syncs to your devices.") else tr("This device has no browser to sign in with"))
                 else if (map.walled) SiteWalls.says else tr("Its titles couldn't be read: it opens as a website, its videos played in Streamlah's player."),
                 type.body, Modifier.padding(top = 4.dp), 5)
             // What it has, as the site says of itself: the person may say otherwise.
-            // Along where its five don't fit (Tamil on a phone).
-            if (map.works) Box(Modifier.padding(top = 14.dp).horizontalScroll(rememberScrollState())) {
+            // Along where its six don't fit (Tamil on a phone).
+            // A TVBox link has all of them: nothing to choose, and nothing to lose by it.
+            if (map.works && !map.tvBox) Box(Modifier.padding(top = 14.dp).horizontalScroll(rememberScrollState())) {
                 // A series site (kind "AsianDrama" from before is one too): Western shows, dramas, cartoons alike. Shorts: short dramas, in Shorts.
-                val kinds = listOf(null, "Anime", "TvSeries", "Movie", SHORTS_KIND)
-                SlidingChoice(listOf(tr("All"), tr("Anime"), tr("Series"), tr("Films"), Media.Shorts.label), kinds.indexOf(if (map.kind == "AsianDrama") "TvSeries" else map.kind).coerceAtLeast(0)) { i -> l.map = map.copy(kind = kinds[i]) }
+                // Manga: comics, read (manga, manhwa, webtoons), in Manga.
+                val kinds = listOf(null, "Anime", "TvSeries", "Movie", SHORTS_KIND, MangaParts.KIND)
+                SlidingChoice(listOf(tr("All"), tr("Anime"), tr("Series"), tr("Films"), Media.Shorts.label, Media.Manga.label), kinds.indexOf(if (map.kind == "AsianDrama") "TvSeries" else map.kind).coerceAtLeast(0)) { i -> l.map = map.copy(kind = kinds[i]) }
             }
             FlowRow(Modifier.padding(top = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (map.works) {
                     Button(if (updating) tr("Update") else tr("Add as a source"), if (updating) Icons.check else Icons.plus, Look.Primary, Modifier.focusRequester(main)) { scope.launch { store.websites.keep(true) } }
-                    Button(tr("Open as a website"), Icons.globe) { val a = l.address; scope.launch { store.websites.keep(false); nav.push(Screen.Site(a)) } }
+                    // A TVBox link has no page to open.
+                    if (!map.tvBox) Button(tr("Open as a website"), Icons.globe) { val a = l.address; scope.launch { store.websites.keep(false); nav.push(Screen.Site(a)) } }
                 } else if (signs) {
                     Button(tr("Sign in"), Icons.key, Look.Primary, Modifier.focusRequester(main)) { store.websites.signIn(l) }
                     Button(tr("Open as a website"), Icons.globe) { val a = l.address; scope.launch { store.websites.keep(false); nav.push(Screen.Site(a)) } }

@@ -12,6 +12,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.setFrom
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.viewinterop.AndroidView
@@ -113,7 +114,9 @@ class AndroidPlatform(private val context: Context, scope: CoroutineScope) : Pla
         val info = ActivityManager.MemoryInfo().also(m::getMemoryInfo)
         // debug.streamlah 512: as if short of memory, to try what such a device does.
         m.isLowRamDevice || info.totalMem < 2_300L * 1024 * 1024 || Probe.on(512)
-    }
+    }.also { previewsFit = !it && android.os.Build.VERSION.SDK_INT >= 26 }
+    // A "3 GB" phone tells 2.7 to 2.9 GB, a 4 GB one 3.6 and up: Neko Daioh's 3 GB phone lagged with the full look (2026-12-23).
+    override val lightByDefault: Boolean = runCatching { ActivityManager.MemoryInfo().also((context.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager)::getMemoryInfo).totalMem < 3_300L * 1024 * 1024 }.getOrDefault(false)
     // Anime4K over the picture through ExoPlayer's effects: not where memory is short (a weak chip, a TV box), and not before
     // Android 7, whose phones' chips are too weak for it in time.
     override val upscales: Boolean get() = !lowMemory && android.os.Build.VERSION.SDK_INT >= 24
@@ -121,7 +124,7 @@ class AndroidPlatform(private val context: Context, scope: CoroutineScope) : Pla
     @Volatile private var mirror = false
     override val hasDns = true
     override suspend fun knownHere(host: String) = javaKnownHere(host)
-    private val scripts by lazy { Scripts(http).also { it.clearance = browser::clear; it.captcha = browser::captcha } }
+    private val scripts by lazy { Scripts(http).also { it.clearance = browser::clear; it.captcha = browser::captcha; if (lowMemory) it.keep = 2 } }
     override suspend fun sky(setup: List<String>, code: String, call: String, timeoutMs: Long, ask: ScriptAsk?) = scripts.sky(setup, code, call, timeoutMs, ask)
     override suspend fun readBytes(path: String) = withContext(Dispatchers.IO) { File(path).takeIf { it.isFile }?.readBytes() }
     override suspend fun nuvio(polyfill: String, code: String, id: String, settings: String, tmdbKey: String, call: String, timeoutMs: Long) = scripts.nuvio(polyfill, code, id, settings, tmdbKey, call, timeoutMs)
@@ -129,7 +132,9 @@ class AndroidPlatform(private val context: Context, scope: CoroutineScope) : Pla
     private var playing = false
     override fun bars(light: Boolean, hidden: Boolean) {
         this.hidden = hidden
-        activity?.get()?.window?.let { w -> androidx.core.view.WindowCompat.getInsetsController(w, w.decorView).apply { isAppearanceLightStatusBars = light; isAppearanceLightNavigationBars = light } }
+        activity?.get()?.window?.let { w -> androidx.core.view.WindowCompat.getInsetsController(w, w.decorView).apply { isAppearanceLightStatusBars = light; isAppearanceLightNavigationBars = light }
+            // The window's ground in the page's colour, where a keyboard coming or going shows it a moment (Start.kt; a TV has none).
+            if (!isTv) w.setBackgroundDrawable(android.graphics.drawable.ColorDrawable(Ink.base.toArgb())) }
         settleBars()
     }
     /** Also when the window comes back: a keyboard or another window brings them out. */
@@ -187,7 +192,7 @@ class AndroidPlatform(private val context: Context, scope: CoroutineScope) : Pla
         val f = java.io.File(context.filesDir, "$name.secret")
         if (text == null) { f.delete(); return@withContext }
         val bytes = runCatching { val c = javax.crypto.Cipher.getInstance("AES/GCM/NoPadding"); c.init(javax.crypto.Cipher.ENCRYPT_MODE, vault()!!); byteArrayOf(1) + c.iv + c.doFinal(text.encodeToByteArray()) }.getOrElse { byteArrayOf(0) + text.encodeToByteArray() }
-        val t = java.io.File(context.filesDir, "$name.secret.tmp"); t.writeBytes(bytes); t.renameTo(f)
+        val t = java.io.File(context.filesDir, "$name.secret.tmp"); t.writeThrough(bytes); t.renameTo(f)
     } }
     // A phone's finger or face: Android's own prompt (androidx.biometric), and for a space's key, one the Keystore gives only after it.
     override fun biometric(): Biometric? {
@@ -314,6 +319,10 @@ class AndroidPlatform(private val context: Context, scope: CoroutineScope) : Pla
     private val engineScope = scope
     private var activity: java.lang.ref.WeakReference<android.app.Activity>? = null
     fun attach(activity: android.app.Activity?) { this.activity = activity?.let { java.lang.ref.WeakReference(it) }; host.attach(activity); if (secured) secure(true) }
+    /** [gone] is destroyed: let go of only while it is the one held. Left with Back and opened again at once, the new screen is
+     *  made before the old one is destroyed: letting go then left the new one unreached, so a private space opened in it could be
+     *  recorded, and one locked in it left the screen refusing recordings. */
+    fun detach(gone: android.app.Activity) { if (activity?.get().let { it == null || it === gone }) attach(null) }
     private var secured = false
     override fun secure(on: Boolean) {
         secured = on
@@ -544,6 +553,7 @@ class AndroidPlatform(private val context: Context, scope: CoroutineScope) : Pla
     }
     private val music by lazy { AndroidAudio(context, http) }
     override fun audio(): AudioOut? = music
+    override suspend fun loop(name: String, sound: ByteArray): SoundLoop? = AndroidLoop.of(context, name, sound)
     override val buffers: List<Int> = (Runtime.getRuntime().maxMemory() / 1_048_576).let { heap -> listOf(16, 32, 64, 128, 256, 512).filter { it <= heap / 2 } }
     // As long as the check waits in all (REACH_MS), not OkHttp's 10 s between bytes: a resolver's answer comes after 6 to 14 s.
     private val asking = http.newBuilder().callTimeout(25, java.util.concurrent.TimeUnit.SECONDS).readTimeout(25, java.util.concurrent.TimeUnit.SECONDS).build()
@@ -689,6 +699,7 @@ class AndroidPlatform(private val context: Context, scope: CoroutineScope) : Pla
     override val checks: List<Check> get() = browser.waiting
     override suspend fun openCheck(check: Check) = browser.show(check)
     override suspend fun visit(url: String, agent: String?) = browser.visit(url, agent)
+    override fun passed(url: String, cookies: Map<String, String>, agent: String?) { engineScope.launch(Dispatchers.Main) { browser.passed(url, cookies, agent) } }
     // Chasm, which runs them, wants Android 8.1.
     override val runsAidoku get() = android.os.Build.VERSION.SDK_INT >= 27
     override fun aidokuWorld(keep: (Map<String, String>) -> Unit) = if (runsAidoku) javaAidokuWorld(scripts.world(), keep, scripts.clearance) else null
@@ -728,10 +739,22 @@ class AndroidPlatform(private val context: Context, scope: CoroutineScope) : Pla
     }.getOrDefault(false)
     /** Android 8 and later: the manga host is made for those (see engine-manga). */
     override suspend fun manga(request: String): String? = com.streamlah.manga.boot.MangaRuntime.of(context)?.call(request)
-    override val reads get() = com.streamlah.manga.boot.MangaRuntime.supported
+    override val reads get() = !lite && com.streamlah.manga.boot.MangaRuntime.supported
+    /** Streamlah TV: its build (androidApp's "tv") says so in the manifest. */
+    override val lite: Boolean = runCatching { context.packageManager.getApplicationInfo(context.packageName, PackageManager.GET_META_DATA).metaData?.getBoolean("streamlah.lite") == true }.getOrDefault(false)
+    // ProfileVerifier reads Android's own profiles: compiled with the app's (an update of its own, Google Play), or only waiting for it.
+    override suspend fun uncompiled(): Boolean = withContext(Dispatchers.IO) { runCatching {
+        android.os.Build.VERSION.SDK_INT >= 28 && !profileRefused(context) && androidx.profileinstaller.ProfileVerifier.writeProfileVerification(context).let { s ->
+            !s.isCompiledWithProfile && s.appApkHasEmbeddedProfile() && s.profileInstallResultCode in setOf(
+                androidx.profileinstaller.ProfileVerifier.CompilationStatus.RESULT_CODE_NO_PROFILE_INSTALLED, androidx.profileinstaller.ProfileVerifier.CompilationStatus.RESULT_CODE_PROFILE_ENQUEUED_FOR_COMPILATION)
+        }
+    }.getOrDefault(false) }
+    // Its own APK, as an update of its own goes (installUpdate): the profile made for this device, beside it.
+    override fun compileHere() { runCatching { installUpdate(context, java.io.File(context.applicationInfo.sourceDir), profile = true, again = true) }.onFailure { android.util.Log.w("StreamLah", "compile: $it") } }
     private val saver by lazy { Saver(http) { url -> host.videoInterceptor(url) } }
     override val caster: Caster? by lazy { if (isTv) null else AndroidCaster(context, CastRelay { saver.clientFor(it) }) }
     override suspend fun keptSize(stream: Stream, most: Int) = saver.size(stream.url, stream.type == "M3U8", requestHeaders(stream.headers, emptyMap(), AGENT), most)
+    override suspend fun pace(stream: Stream, most: Int) = saver.pace(stream.url, stream.type == "M3U8", requestHeaders(stream.headers, emptyMap(), AGENT), most)
     override suspend fun streamHead(stream: Stream, most: Int) = saver.head(stream.url, requestHeaders(stream.headers, emptyMap(), AGENT), most)
     override suspend fun <T> readingAt(path: String, use: (ReadAt) -> T) = fileAt(path, use)
     override suspend fun fileHead(path: String, most: Int) = withContext(Dispatchers.IO) { runCatching { java.io.File(path).inputStream().use { s -> val b = ByteArray(most); var n = 0; while (n < most) { val k = s.read(b, n, most - n); if (k < 0) break; n += k }; b.copyOf(n) } }.getOrNull() }
@@ -739,8 +762,8 @@ class AndroidPlatform(private val context: Context, scope: CoroutineScope) : Pla
         saver.save(stream.url, stream.type == "M3U8", requestHeaders(stream.headers, emptyMap(), AGENT), java.io.File(dir), name, most, parts, wants, told).path
             // In the Download folder, other apps find it at once.
             // Not where a folder says to leave it out (a private space's).
-            .also { if (it.startsWith(publicDownloads.path + "/") && !unscanned(it)) runCatching { android.media.MediaScannerConnection.scanFile(context, arrayOf(it), null, null) } }
-    private fun unscanned(path: String) = generateSequence(java.io.File(path).parentFile) { it.parentFile }.takeWhile { it.path.startsWith(publicDownloads.path) }.any { java.io.File(it, ".nomedia").exists() }
+            .also { if (seenRoot(it) != null && !unscanned(it)) runCatching { android.media.MediaScannerConnection.scanFile(context, arrayOf(it), null, null) } }
+    private fun unscanned(path: String): Boolean { val root = seenRoot(path) ?: publicDownloads.path; return generateSequence(java.io.File(path).parentFile) { it.parentFile }.takeWhile { it.path.startsWith(root) }.any { java.io.File(it, ".nomedia").exists() } }
     override suspend fun saveText(text: Subtitle, of: Stream, path: String) = withContext(Dispatchers.IO) {
         // A source may keep its subtitles unreadable, and make them out as they come.
         val client = saver.clientFor(of.url)
@@ -748,14 +771,74 @@ class AndroidPlatform(private val context: Context, scope: CoroutineScope) : Pla
             client.newCall(Request.Builder().url(text.url).apply { requestHeaders(h, emptyMap(), AGENT).forEach { (k, v) -> header(k, v) } }.build()).execute().use { r -> if (!r.isSuccessful) false else { val b = r.body.bytes(); if (b.isEmpty() || b.size > 8_000_000) false else { java.io.File(path).writeBytes(b); true } } }
         }.getOrDefault(false) }
     }
-    override suspend fun deleteTree(dir: String) { withContext(Dispatchers.IO) { java.io.File(dir).deleteRecursively() } }
+    // Where other apps see what is kept: told it is gone, so a gallery doesn't keep showing it.
+    override suspend fun deleteTree(dir: String) { withContext(Dispatchers.IO) {
+        val f = java.io.File(dir); val seen = if (seenRoot(dir) != null && f.isDirectory) f.walkTopDown().filter { it.isFile }.map { it.path }.toList() else emptyList()
+        f.deleteRecursively()
+        if (seen.isNotEmpty()) runCatching { android.media.MediaScannerConnection.scanFile(context, seen.toTypedArray(), null, null) }
+    } }
     override suspend fun joinSaved(path: String, name: String) = withContext(Dispatchers.IO) { joinKept(java.io.File(path).parentFile, name)?.path }
     override suspend fun filesIn(dir: String) = withContext(Dispatchers.IO) { java.io.File(dir).listFiles().orEmpty().filter { it.isFile }.map { it.path } }
-    // In the Download folder, other apps told: of the new place, and that the old is gone.
+    override suspend fun filesUnder(dir: String) = withContext(Dispatchers.IO) { java.io.File(dir).let { root -> root.walkTopDown().maxDepth(6).onFail { _, _ -> }.filter { it.isFile }.map { FoundFile(it.path, it.length(), it.lastModified()) }.toList() } }
+    // In the Download folder, other apps told: of the new place, and that the old is gone. A folder moves whole (into the folder of its kind:
+    // Downloads.tidy), each file in it told so.
     override suspend fun moveFile(from: String, to: String) = withContext(Dispatchers.IO) {
         val f = java.io.File(from); val t = java.io.File(to)
-        (!t.exists() && f.renameTo(t)).also { moved -> if (moved && to.startsWith(publicDownloads.path + "/")) runCatching { android.media.MediaScannerConnection.scanFile(context, if (unscanned(to)) arrayOf(from) else arrayOf(from, to), null, null) } }
+        val inside = if (f.isDirectory) f.walkTopDown().filter { it.isFile }.map { it.path.removePrefix(f.path) }.toList() else listOf("")
+        if (!t.exists()) t.parentFile?.mkdirs()
+        (!t.exists() && f.renameTo(t)).also { moved -> if (moved && seenRoot(to) != null && inside.isNotEmpty()) runCatching { android.media.MediaScannerConnection.scanFile(context, (inside.map { from + it } + if (unscanned(to + inside[0])) emptyList() else inside.map { to + it }).toTypedArray(), null, null) } }
     }
+    override suspend fun copyTree(from: String, to: String, told: (Long) -> Unit): Boolean = withContext(Dispatchers.IO) {
+        val src = java.io.File(from); val dst = java.io.File(to)
+        if (!src.isDirectory || dst.exists()) return@withContext false
+        var copied = 0L; val buf = ByteArray(1 shl 20)
+        val ok = runCatching {
+            for (f in src.walkTopDown()) {
+                kotlinx.coroutines.currentCoroutineContext().ensureActive()
+                val t = java.io.File(dst, f.relativeTo(src).path)
+                if (f.isDirectory) { t.mkdirs(); continue }
+                f.inputStream().use { i -> t.outputStream().use { o -> while (true) { val n = i.read(buf); if (n < 0) break; o.write(buf, 0, n); copied += n; told(copied) } } }
+                if (t.length() != f.length()) error("short")
+            }
+            true
+        }.getOrElse { e -> dst.deleteRecursively(); if (e is kotlinx.coroutines.CancellationException) throw e; false }
+        // Other apps told of the new files (and, by the caller's deleting, of the old ones gone).
+        if (ok && seenRoot(to + "/") != null && !unscanned("$to/x")) runCatching { android.media.MediaScannerConnection.scanFile(context, dst.walkTopDown().filter { it.isFile }.map { it.path }.toList().toTypedArray(), null, null) }
+        ok
+    }
+    /** A download as other apps may read it (content://, lent while they do); null where it can't be (a memory card's, an HLS list). */
+    private fun lendable(path: String): Uri? = java.io.File(path).takeIf { it.isFile && !it.name.endsWith(".m3u8") }?.let { f -> runCatching { androidx.core.content.FileProvider.getUriForFile(context, context.packageName + ".files", f) }.getOrNull() }
+    override fun opensElsewhere(path: String) = lendable(path) != null
+    override fun openElsewhere(path: String, name: String) = runCatching {
+        val uri = lendable(path) ?: return@runCatching false
+        val ext = path.substringAfterLast('.', "").lowercase()
+        val kind = android.webkit.MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext) ?: if (ext in setOf("mkv", "ts", "m2ts")) "video/*" else "*/*"
+        val view = android.content.Intent(android.content.Intent.ACTION_VIEW).setDataAndType(uri, kind).addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        view.clipData = android.content.ClipData.newRawUri(name, uri)
+        val apps = context.packageManager.queryIntentActivities(view, 0)
+        if (apps.none { it.activityInfo.packageName != context.packageName }) return@runCatching false
+        // Not this app itself, which opens videos too.
+        val mine = apps.filter { it.activityInfo.packageName == context.packageName }.map { android.content.ComponentName(it.activityInfo.packageName, it.activityInfo.name) }
+        val chooser = android.content.Intent.createChooser(view, tr("Open in another app")).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK or android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        if (mine.isNotEmpty()) chooser.putExtra(android.content.Intent.EXTRA_EXCLUDE_COMPONENTS, mine.toTypedArray())
+        context.startActivity(chooser); true
+    }.getOrDefault(false)
+    // Only the Download folder and the person's own, which a file manager can open: the app's own folders (This device, a card) are its alone.
+    override fun showsWhere(path: String) = !isTv && android.os.Build.VERSION.SDK_INT >= 26 && seenRoot(path) != null && java.io.File(path).exists()
+    // The folder as the system's file manager shows it (Files): opened at it, where the file manager takes that.
+    override fun showWhere(path: String) = runCatching {
+        val f = java.io.File(path).let { if (it.isDirectory) it else it.parentFile!! }
+        val root = android.os.Environment.getExternalStorageDirectory().path
+        if (!f.path.startsWith("$root/")) return@runCatching false
+        val doc = android.provider.DocumentsContract.buildDocumentUri("com.android.externalstorage.documents", "primary:" + f.path.removePrefix("$root/"))
+        val asks = listOf(
+            android.content.Intent(android.content.Intent.ACTION_VIEW).setDataAndType(doc, android.provider.DocumentsContract.Document.MIME_TYPE_DIR),
+            android.content.Intent(android.content.Intent.ACTION_VIEW).setDataAndType(doc, "resource/folder"),
+        // No grant: the folder is the file manager's to give, not this app's (a grant of what it hasn't is refused).
+        ).map { it.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK) }
+        // Tried in turn: which apps take a folder can't be asked of Android 11 and later without seeing every app.
+        asks.any { runCatching { context.startActivity(it) }.isSuccess }
+    }.getOrDefault(false)
     override suspend fun deleteIfEmpty(dir: String) { withContext(Dispatchers.IO) { java.io.File(dir).let { if (it.isDirectory && it.list().isNullOrEmpty()) it.delete() } } }
     override suspend fun treeBytes(dir: String) = withContext(Dispatchers.IO) { java.io.File(dir).listFiles()?.sumOf { it.length() } ?: 0L }
     override fun fileThere(path: String) = java.io.File(path).let { it.isFile && it.length() > 0 }
@@ -763,13 +846,76 @@ class AndroidPlatform(private val context: Context, scope: CoroutineScope) : Pla
     override fun folderThere(path: String) = java.io.File(path).let { it.isDirectory && it.canRead() }
     // Told by the nearest folder that is there: the Download folder's may not be, before it is written to.
     override fun freeBytes(path: String) = runCatching { generateSequence(java.io.File(path)) { it.parentFile }.firstOrNull { it.exists() }?.usableSpace ?: -1L }.getOrDefault(-1L)
+    override val memoryBytes: Long get() = runCatching { ActivityManager.MemoryInfo().also((context.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager)::getMemoryInfo).totalMem }.getOrDefault(0L)
+    // Over a mirror where one is set for trying (testMirror): each file still checked by its SHA-256.
+    override suspend fun fetchTo(url: String, path: String, total: Long, told: (Long) -> Boolean) = fetchResuming(http, testMirror?.let { "$it/${url.substringAfterLast('/')}" } ?: url, path, total, told)
+    override suspend fun sha256Of(path: String) = sha256File(path)
+    // llama.cpp's server, its pack downloaded with the first model (AndroidLlama.kt), in a process of its own: 64-bit only.
+    override val deviceAi: DeviceAi? by lazy { if (LlamaPack.runs) AndroidLlama(context, http, scope) else null }
     /** The Download folder everyone sees (where a file manager opens), and ours in it. */
     private val publicDownloads by lazy { java.io.File(android.os.Environment.getExternalStoragePublicDirectory(android.os.Environment.DIRECTORY_DOWNLOADS), "StreamLah") }
     override fun places(): List<KeepPlace> = runCatching { context.getExternalFilesDirs("downloads").filterNotNull().filter { android.os.Environment.getExternalStorageState(it) == android.os.Environment.MEDIA_MOUNTED } }.getOrDefault(emptyList())
         .mapIndexed { i, f -> KeepPlace(f.path, if (i == 0) tr("This device") else runCatching { (context.getSystemService(Context.STORAGE_SERVICE) as android.os.storage.StorageManager).getStorageVolume(f)?.getDescription(context) }.getOrNull() ?: tr("Card or drive")) }
         .ifEmpty { listOf(KeepPlace(java.io.File(context.filesDir, "downloads").path, tr("This device"))) } +
         // Where other apps and a computer find them, and they stay when the app goes.
-        listOfNotNull(runCatching { KeepPlace(publicDownloads.path, tr("Download folder"), shared = true) }.getOrNull()?.takeIf { android.os.Environment.getExternalStorageState() == android.os.Environment.MEDIA_MOUNTED })
+        listOfNotNull(runCatching { KeepPlace(publicDownloads.path, tr("Download folder"), shared = true) }.getOrNull()?.takeIf { android.os.Environment.getExternalStorageState() == android.os.Environment.MEDIA_MOUNTED }) +
+        // Folders of the person's own (Choose another folder), where the app may write in them now: a card's too.
+        chosen().map { java.io.File(it) }.filter { it.isDirectory && it.canWrite() }.map { KeepPlace(it.path, it.name.ifEmpty { it.path }, shared = true) }
+    /** The folders of the person's own that were chosen, the last first. */
+    private val chosenFile get() = java.io.File(context.filesDir, "folders.txt")
+    private fun chosen() = runCatching { chosenFile.readLines().filter { it.isNotBlank() } }.getOrDefault(emptyList())
+    /** Where other apps see what is kept: the Download folder's, and the person's own folders. */
+    private fun seenRoot(path: String): String? = (listOf(publicDownloads.path) + chosen()).firstOrNull { path.startsWith("$it/") }
+    // A folder of the person's own, on a phone: Android 11 and later let the app write anywhere only with All files access (asked first);
+    // before that, with leave to write to storage. Then Android's own folder picker, its choice made a path the downloads use as they are.
+    override val choosesFolder get() = !isTv && runCatching { android.content.Intent(android.content.Intent.ACTION_OPEN_DOCUMENT_TREE).resolveActivity(context.packageManager) != null }.getOrDefault(false)
+    override val folderAccess get() = if (android.os.Build.VERSION.SDK_INT >= 30) android.os.Environment.isExternalStorageManager()
+        else context.checkSelfPermission(android.Manifest.permission.WRITE_EXTERNAL_STORAGE) == PackageManager.PERMISSION_GRANTED
+    override fun pickFolder(onPicked: (KeepPlace?) -> Unit): Boolean = runCatching {
+        val a = activity!!.get() as androidx.activity.ComponentActivity
+        fun tree() {
+            var launcher: androidx.activity.result.ActivityResultLauncher<Uri?>? = null
+            launcher = a.chooser("folder${System.nanoTime()}", androidx.activity.result.contract.ActivityResultContracts.OpenDocumentTree()) { uri ->
+                launcher?.unregister()
+                if (uri != null) CoroutineScope(Dispatchers.IO).launch {
+                    val f = folderOf(uri)
+                    val ok = f != null && runCatching { f.mkdirs(); java.io.File(f, ".streamlah-${System.nanoTime()}").let { t -> t.writeText("x"); t.delete() } }.getOrDefault(false) &&
+                        runCatching { chosenFile.writeText((listOf(f!!.path) + chosen().filter { it != f.path }).take(4).joinToString("\n")) }.isSuccess
+                    withContext(Dispatchers.Main) { onPicked(if (ok) places().firstOrNull { it.path == f!!.path } else null) }
+                }
+            }
+            launcher.launch(null)
+        }
+        if (folderAccess) tree()
+        else if (android.os.Build.VERSION.SDK_INT >= 30) {
+            // Its page of Android's settings (All files access), come back from: the folder picker, if it was given.
+            var launcher: androidx.activity.result.ActivityResultLauncher<android.content.Intent>? = null
+            launcher = a.chooser("access${System.nanoTime()}", androidx.activity.result.contract.ActivityResultContracts.StartActivityForResult()) {
+                launcher?.unregister()
+                if (folderAccess) tree() else onPicked(null)
+            }
+            val own = android.content.Intent(android.provider.Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION, Uri.parse("package:" + context.packageName))
+            launcher.launch(if (own.resolveActivity(context.packageManager) != null) own else android.content.Intent(android.provider.Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION))
+        } else {
+            var launcher: androidx.activity.result.ActivityResultLauncher<String>? = null
+            launcher = a.chooser("write${System.nanoTime()}", androidx.activity.result.contract.ActivityResultContracts.RequestPermission()) { yes ->
+                launcher?.unregister()
+                if (yes) tree() else onPicked(null)
+            }
+            launcher.launch(android.Manifest.permission.WRITE_EXTERNAL_STORAGE)
+        }
+    }.isSuccess
+    /** The folder Android's picker chose, as a path: on this device's storage ("primary:Movies/Anime") or a card's ("1A2B-3C4D:Anime"); null for another provider's. */
+    private fun folderOf(tree: Uri): java.io.File? = runCatching {
+        if (tree.authority != "com.android.externalstorage.documents") return null
+        val id = android.provider.DocumentsContract.getTreeDocumentId(tree)
+        val volume = id.substringBefore(':'); val inside = id.substringAfter(':', "")
+        val root = if (volume.equals("primary", true)) android.os.Environment.getExternalStorageDirectory() else {
+            val sm = context.getSystemService(Context.STORAGE_SERVICE) as android.os.storage.StorageManager
+            sm.storageVolumes.firstOrNull { it.uuid.equals(volume, true) }?.let { v -> if (android.os.Build.VERSION.SDK_INT >= 30) v.directory else null } ?: java.io.File("/storage/$volume")
+        }
+        if (inside.isEmpty()) root else java.io.File(root, inside)
+    }.getOrNull()
     // Android 11 and later let an app write in the Download folder unasked; before that, it is asked for.
     override fun mayKeep(place: KeepPlace) {
         if (!place.shared || android.os.Build.VERSION.SDK_INT >= 30) return
@@ -780,6 +926,7 @@ class AndroidPlatform(private val context: Context, scope: CoroutineScope) : Pla
     // Before Android 11 only once writing there is allowed; until then, this device as before.
     override fun homePlace() = places().let { all -> all.firstOrNull { it.shared && (android.os.Build.VERSION.SDK_INT >= 30 || context.checkSelfPermission(android.Manifest.permission.WRITE_EXTERNAL_STORAGE) == PackageManager.PERMISSION_GRANTED) } ?: all.firstOrNull() }
     override fun busy(what: String?, part: Float) = SaveService.tell(context, what, part)
+    override fun busyPause(pause: (() -> Unit)?) { SaveService.pause = pause }
     // Notifications of what is new (NewJob.kt): not on a TV, which shows none.
     override val hasNotifications get() = !isTv
     override val notifies get() = !isTv && AndroidNotes.allowed(context)
@@ -795,6 +942,18 @@ class AndroidPlatform(private val context: Context, scope: CoroutineScope) : Pla
         a.requestPermissions(arrayOf(android.Manifest.permission.POST_NOTIFICATIONS), 71)
         repeat(60) { kotlinx.coroutines.delay(500); if (context.checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED) return AndroidNotes.allowed(context) }
         return false
+    }
+    /** What lets it see videos of its own from before it was installed again: Android 13 and on, videos alone. */
+    private val seesVideos get() = if (android.os.Build.VERSION.SDK_INT >= 33) android.Manifest.permission.READ_MEDIA_VIDEO else if (android.os.Build.VERSION.SDK_INT >= 30) android.Manifest.permission.READ_EXTERNAL_STORAGE else android.Manifest.permission.WRITE_EXTERNAL_STORAGE
+    // All files access, given for a folder of the person's own ([folderAccess]), shows them too.
+    override val asksToFind get() = !folderAccess && context.checkSelfPermission(seesVideos) != PackageManager.PERMISSION_GRANTED
+    override suspend fun mayFind(): Boolean {
+        if (!asksToFind) return true
+        val a = activity?.get() as? androidx.activity.ComponentActivity ?: return false
+        val answer = kotlinx.coroutines.CompletableDeferred<Boolean>()
+        // Its answer comes back as it is given, a refusal too.
+        val asked = a.activityResultRegistry.register("find-downloads", androidx.activity.result.contract.ActivityResultContracts.RequestPermission()) { answer.complete(it) }
+        return try { asked.launch(seesVideos); kotlinx.coroutines.withTimeoutOrNull(120_000) { answer.await() } ?: false } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (_: Throwable) { false } finally { asked.unregister() }
     }
     override fun mayNotify() {
         val a = activity?.get() ?: return
@@ -836,7 +995,12 @@ class AndroidPlatform(private val context: Context, scope: CoroutineScope) : Pla
     override fun dataPath(name: String): String = File(context.filesDir, name).path
     override suspend fun read(name: String) = withContext(Dispatchers.IO) { File(context.filesDir, name).takeIf { it.exists() }?.readText() }
     override suspend fun write(name: String, text: String) = withContext(Dispatchers.IO) {
-        val tmp = File(context.filesDir, "$name.tmp"); tmp.parentFile?.mkdirs(); tmp.writeText(text); tmp.renameTo(File(context.filesDir, name)); Unit
+        val to = File(context.filesDir, name)
+        oneWriter(to) {
+            val tmp = File(context.filesDir, "$name.tmp"); tmp.parentFile?.mkdirs()
+            if (goesThrough(name)) tmp.writeThrough(text.encodeToByteArray()) else tmp.writeText(text)
+            if (!tmp.renameTo(to)) android.util.Log.w("StreamLah", "Not saved: $name")
+        }
     }
     override fun now() = System.currentTimeMillis()
     // The icon: a launcher entry (activity-alias) each, Classic's named as the screen was (.AppActivity), so a home screen's icon from
@@ -866,16 +1030,25 @@ class AndroidPlatform(private val context: Context, scope: CoroutineScope) : Pla
     override val language: String get() = java.util.Locale.getDefault().toLanguageTag()
     override val voice: Voice by lazy { OnlineVoice(AndroidVoice(context), AndroidSound(), java.io.File(context.cacheDir, "voice")) { java.util.Locale.getDefault().toLanguageTag() } }
     override val hour get() = java.util.Calendar.getInstance().get(java.util.Calendar.HOUR_OF_DAY)
+    private var tilting: android.hardware.SensorEventListener? = null
+    override fun tilt(on: ((Float, Float) -> Unit)?) {
+        val sensors = context.getSystemService(Context.SENSOR_SERVICE) as? android.hardware.SensorManager ?: return
+        tilting?.let { sensors.unregisterListener(it) }; tilting = null
+        if (on == null || isTv) return
+        val gravity = sensors.getDefaultSensor(android.hardware.Sensor.TYPE_GRAVITY) ?: sensors.getDefaultSensor(android.hardware.Sensor.TYPE_ACCELEROMETER) ?: return
+        val l = object : android.hardware.SensorEventListener {
+            override fun onSensorChanged(e: android.hardware.SensorEvent) { on((-e.values[0] / 9.81f).coerceIn(-1f, 1f), (e.values[2] / 9.81f).coerceIn(-1f, 1f)) }
+            override fun onAccuracyChanged(s: android.hardware.Sensor?, a: Int) {}
+        }
+        tilting = l; sensors.registerListener(l, gravity, android.hardware.SensorManager.SENSOR_DELAY_GAME)
+    }
     override fun click() { (context.getSystemService(Context.AUDIO_SERVICE) as? android.media.AudioManager)?.playSoundEffect(android.media.AudioManager.FX_KEY_CLICK) }
     override val battery: Int? get() = (context.getSystemService(Context.BATTERY_SERVICE) as? android.os.BatteryManager)?.getIntProperty(android.os.BatteryManager.BATTERY_PROPERTY_CAPACITY)?.takeIf { it in 0..100 }
     /** Closed, as Back closes any other app: the next start begins at Home, not where it was left. */
     override fun leave() { activity?.get()?.finish() }
     override val updatesFrom: String? get() = runCatching { Class.forName("android.os.SystemProperties").getMethod("get", String::class.java).invoke(null, "debug.streamlah.updates") as String }.getOrNull()?.ifEmpty { null }
-    /** This device's own chip family: a 32-bit TV takes the 32-bit one. */
-    override fun updateFile(names: List<String>): String? {
-        val wide = android.os.Build.SUPPORTED_64_BIT_ABIS.contains("arm64-v8a")
-        return names.firstOrNull { it.endsWith(".apk") && (if (wide) "arm64-v8a" in it else "armeabi-v7a" in it) } ?: names.firstOrNull { it.endsWith(".apk") && "armeabi-v7a" in it }
-    }
+    /** This device's own chip family: a 32-bit TV takes the 32-bit one. Streamlah TV takes its own ([updateApk]), a phone's app its own. */
+    override fun updateFile(names: List<String>): String? = updateApk(names, android.os.Build.SUPPORTED_64_BIT_ABIS.contains("arm64-v8a"), lite)
     override val updateAsks get() = true
     /**
      * Android's own installer puts it in place, asking the person as it always does. Its download shows in the
@@ -980,6 +1153,7 @@ class AndroidPlatform(private val context: Context, scope: CoroutineScope) : Pla
             // Made larger by hand: the picture's own surface, its middle the screen's (the subtitles stay as they are).
             v.videoSurfaceView?.apply { scaleX = zoom.scale; scaleY = zoom.scale; translationX = zoom.x * v.width; translationY = zoom.y * v.height }
             v.subtitleView?.apply {
+                alpha = if (player.linesHidden) 0f else 1f
                 setFractionalTextSize(SubtitleView.DEFAULT_TEXT_SIZE_FRACTION * p.size / 100f)
                 setBottomPaddingFraction(p.raise / 100f)
                 setApplyEmbeddedFontSizes(false)
@@ -991,9 +1165,25 @@ class AndroidPlatform(private val context: Context, scope: CoroutineScope) : Pla
                     p.edgeArgb, android.graphics.Typeface.create(letters, if (madeBold) android.graphics.Typeface.BOLD else android.graphics.Typeface.NORMAL),
                 ))
                 outlineWidth(this, 2f * resources.displayMetrics.density * p.outline / 100)
+                subtitleSides(this, p.subtitles.width)
             }
         }
     }
+}
+
+/** Each SubtitleView's [SidesKept], so it is given one only. */
+private val sidesKept = java.util.WeakHashMap<SubtitleView, SidesKept>()
+/** Subtitles' lines kept to [width] hundredths of the screen across, in its middle ([SubtitleLook.width]): the SubtitleView's sides padded, again as its width changes. */
+private fun subtitleSides(v: SubtitleView, width: Int) {
+    val kept = sidesKept.getOrPut(v) { SidesKept(width).also { v.addOnLayoutChangeListener(it) } }
+    kept.width = width; kept.pad(v)
+}
+private class SidesKept(var width: Int) : android.view.View.OnLayoutChangeListener {
+    fun pad(v: android.view.View) {
+        val side = v.width * (100 - width.coerceIn(40, 100)) / 200
+        if (v.paddingLeft != side || v.paddingRight != side) v.post { v.setPadding(side, v.paddingTop, side, v.paddingBottom) }
+    }
+    override fun onLayoutChange(v: android.view.View, l: Int, t: Int, r: Int, b: Int, wasL: Int, wasT: Int, wasR: Int, wasB: Int) { if (r - l != wasR - wasL) pad(v) }
 }
 
 /**
@@ -1050,7 +1240,7 @@ private fun outlineWidth(v: SubtitleView, px: Float) = runCatching {
 @OptIn(UnstableApi::class)
 private class ExoVideo(private val context: Context, http: OkHttpClient, private val bufferMb: Int, private val long: Boolean, private var software: Boolean, private val hook: (String) -> okhttp3.Interceptor?,
     /** [Prefs.keepBehind]: seconds kept of what was played; 0 what suits the device, -1 none. */ behind: Int = 0,
-    /** A page's quiet one ([Platform.rememberPreview]): without sound, and so without taking it from other apps, until it is given some. */ val preview: Boolean = false) : Player, TakesFrames {
+    /** A page's quiet one ([Platform.rememberPreview]): without sound, and so without taking it from other apps, until it is given some. */ val preview: Boolean = false) : Player, TakesFrames, Previews {
     /** Where its pictures are drawn, while they are: a bookmark's picture is copied from it ([frame]). */
     var view: android.view.View? = null
     override suspend fun frame(path: String): Boolean = withContext(Dispatchers.Main) {
@@ -1076,7 +1266,10 @@ private class ExoVideo(private val context: Context, http: OkHttpClient, private
         (Runtime.getRuntime().maxMemory() / 1_048_576).let { heap -> if (heap >= 500) 120 else if (heap >= 250) 60 else 30 }
     private var muted = preview
     private val heard = AudioAttributes.Builder().setUsage(C.USAGE_MEDIA).setContentType(C.AUDIO_CONTENT_TYPE_MOVIE).build()
-    override fun mute(on: Boolean) { muted = on; exo.volume = if (on) 0f else 1f; if (preview) exo.setAudioAttributes(heard, !on) }
+    override fun mute(on: Boolean) { muted = on; exo.volume = if (on) 0f else 1f
+        // Heard, it takes the sound from other apps and gives way to theirs: one built anew while muted ([build]) was not told to.
+        if (preview || !on) exo.setAudioAttributes(heard, !on)
+    }
     override var positionMs by mutableLongStateOf(0L); private set
     override var durationMs by mutableLongStateOf(0L); private set
     override var bufferedMs by mutableLongStateOf(0L); private set
@@ -1084,6 +1277,7 @@ private class ExoVideo(private val context: Context, http: OkHttpClient, private
     override var buffering by mutableStateOf(false); private set
     override var going by mutableStateOf(true); private set
     override val liveMs get() = exo.currentPosition
+    override var live by mutableStateOf(false); private set
     override var ended by mutableStateOf(false); private set
     override var failure by mutableStateOf<Failure?>(null); private set
     override var height by mutableIntStateOf(0); private set
@@ -1254,7 +1448,12 @@ private class ExoVideo(private val context: Context, http: OkHttpClient, private
             // A playlist behind an address that doesn't say so (an add-on's own proxy): opened once more as one, as other players find by looking.
             if (!showing && !asList && e.errorCode == PlaybackException.ERROR_CODE_PARSING_CONTAINER_UNSUPPORTED && of.currentMediaItem?.localConfiguration?.mimeType == null) {
                 asList = true
-                of.currentMediaItem?.let { of.setMediaItem(it.buildUpon().setMimeType(MimeTypes.APPLICATION_M3U8).build(), of.currentPosition); of.prepare(); return }
+                of.currentMediaItem?.let { put(it.buildUpon().setMimeType(MimeTypes.APPLICATION_M3U8).build(), of.currentPosition); of.prepare(); return }
+            }
+            // Taken for an HLS list (by the look above, or a live channel's address that doesn't say) and not one: opened once more as DASH.
+            if (!showing && !asDash && e.errorCode == PlaybackException.ERROR_CODE_PARSING_MANIFEST_MALFORMED && of.currentMediaItem?.localConfiguration?.mimeType == MimeTypes.APPLICATION_M3U8) {
+                asDash = true
+                of.currentMediaItem?.let { put(it.buildUpon().setMimeType(MimeTypes.APPLICATION_MPD).build(), of.currentPosition); of.prepare(); return }
             }
             failure = if (decode) Failure.Decode else Failure.Other
         }
@@ -1263,6 +1462,10 @@ private class ExoVideo(private val context: Context, http: OkHttpClient, private
     private var startedAt = 0L
     /** It was opened again as a playlist. */
     private var asList = false
+    /** It was opened again as DASH. */
+    private var asDash = false
+    /** Gives the player an item to open from a place, with the keys and the sound files of the stream playing ([begin]). */
+    private var put: (MediaItem, Long) -> Unit = { _, _ -> }
     /** Times it was asked again; forgotten once it has played on for a while. */
     private var quiet = 0
     private var playedSince = 0L
@@ -1270,7 +1473,7 @@ private class ExoVideo(private val context: Context, http: OkHttpClient, private
     private var steps = ""
     private fun step(what: String) { if (!showing && steps.length < 120) steps += "$what ${System.currentTimeMillis() - openedAt}  " }
 
-    private fun readTime() { positionMs = exo.currentPosition; durationMs = exo.duration.coerceAtLeast(0); bufferedMs = exo.bufferedPosition }
+    private fun readTime() { positionMs = exo.currentPosition; durationMs = exo.duration.coerceAtLeast(0); bufferedMs = exo.bufferedPosition; live = exo.isCurrentMediaItemLive }
     /** Since when a live stream has been waiting, once it had played. */
     private var stuckSince = 0L
     /**
@@ -1341,6 +1544,9 @@ private class ExoVideo(private val context: Context, http: OkHttpClient, private
     }
     override fun changeSpeed(to: Float) { speed = to; exo.setPlaybackSpeed(to) }
     override fun delaySubtitles(ms: Long) { delayUs = ms * 1000 }
+    /** The subtitles' lines kept out of sight a while ([hideSubtitles]). */
+    var linesHidden by mutableStateOf(false); private set
+    override fun hideSubtitles(hidden: Boolean) { linesHidden = hidden }
     @Volatile private var ear: Ear? = null
     override fun listen(ear: Ear?): Boolean { this.ear = ear; return !preview }
     /** What was opened last: the quiet player that reads the sound ahead opens the same. */
@@ -1466,7 +1672,8 @@ private class ExoVideo(private val context: Context, http: OkHttpClient, private
     override fun ready(stream: Stream, subtitles: List<Subtitle>, software: Boolean, maxHeight: Int, others: List<Stream>) = begin(stream, subtitles, 0, software, maxHeight, others, false)
     private fun begin(stream: Stream, subtitles: List<Subtitle>, startMs: Long, software: Boolean, maxHeight: Int, others: List<Stream>, play: Boolean) {
         openedAt = System.currentTimeMillis(); steps = ""; firstFrameMs = 0; rebuffers = 0; pieceRate = 0; videoDecoder = null; audioDecoder = null; android.util.Log.w("StreamLah", "Opening ${stream.type} ${stream.quality}")
-        quiet = 0; stuckSince = 0; playedSince = 0; failure = null; ended = false; showing = false; startedAt = 0; mayRepeat = true; height = 0; asList = false
+        thumbs?.forget()
+        quiet = 0; stuckSince = 0; playedSince = 0; failure = null; ended = false; showing = false; startedAt = 0; mayRepeat = true; height = 0; asList = false; asDash = false
         // A player that went the effects' way, the effects since taken off (or failed): a new one, so that the video goes straight to the screen again.
         if (software != this.software || graphed && (!drawsOver || effectsBroke)) { val old = exo; this.software = software; exo = build(software); old.release(); exo.setPlaybackSpeed(speed); applyBoost(); graphed = false; drawnLook = null; drawnUpscale = emptyList(); applyEffects() }
         chosenHeight = 0; deadSubtitles = emptySet(); subtitleTracks = emptyList(); audioTracks = emptyList(); heights = emptyList()
@@ -1492,10 +1699,15 @@ private class ExoVideo(private val context: Context, http: OkHttpClient, private
         val keyed = stream.keys.takeIf { it.isNotEmpty() }?.let { keys -> val drm = clearKeyDrm(keys); DefaultMediaSourceFactory(DefaultDataSource.Factory(context, source), Extractors()).setSubtitleParserFactory(ReadingFactory).setDrmSessionManagerProvider { drm } }
         // Its sound in files of their own (Aniyomi's audio tracks): played together with the picture, each a track to choose.
         // From the start, a stream's own beginning: for a live one its edge, not the oldest piece its playlist still has, which falls behind at once.
-        if (stream.audio.isEmpty() && keyed == null) { if (startMs > 0) exo.setMediaItem(item, startMs) else exo.setMediaItem(item) }
-        else if (stream.audio.isEmpty()) keyed!!.createMediaSource(item).let { if (startMs > 0) exo.setMediaSource(it, startMs) else exo.setMediaSource(it) }
-        else androidx.media3.exoplayer.source.MergingMediaSource(true, true, (keyed ?: sources).createMediaSource(item),
-            *stream.audio.map { a -> (keyed ?: sources).createMediaSource(MediaItem.Builder().setUri(a.url).build()) }.toTypedArray()).let { if (startMs > 0) exo.setMediaSource(it, startMs) else exo.setMediaSource(it) }
+        put = { m, from ->
+            if (stream.audio.isEmpty() && keyed == null) { if (from > 0) exo.setMediaItem(m, from) else exo.setMediaItem(m) }
+            else {
+                val whole = if (stream.audio.isEmpty()) keyed!!.createMediaSource(m) else androidx.media3.exoplayer.source.MergingMediaSource(true, true, (keyed ?: sources).createMediaSource(m),
+                    *stream.audio.map { a -> (keyed ?: sources).createMediaSource(MediaItem.Builder().setUri(a.url).build()) }.toTypedArray())
+                if (from > 0) exo.setMediaSource(whole, from) else exo.setMediaSource(whole)
+            }
+        }
+        put(item, startMs)
         exo.prepare(); exo.playWhenReady = play; going = play
     }
     override fun toggle() { if (exo.playWhenReady) exo.pause() else exo.play() }
@@ -1503,7 +1715,39 @@ private class ExoVideo(private val context: Context, http: OkHttpClient, private
     override fun pause() = exo.pause()
     override fun seekTo(ms: Long) { exo.seekTo(ms); positionMs = ms }
     override fun seekExactly(ms: Long) { val usual = exo.seekParameters; exo.setSeekParameters(androidx.media3.exoplayer.SeekParameters.EXACT); exo.seekTo(ms); exo.setSeekParameters(usual); positionMs = ms }
-    override fun release() { scope.cancel(); dropEffects(); exo.release() }
+    override fun release() { scope.cancel(); thumbs?.end(); thumbs = null; dropEffects(); exo.release() }
+
+    private var thumbs: ExoThumbs? = null
+    override val previewPicture get() = thumbs?.picture
+    override val previewMs get() = thumbs?.pictureMs ?: -1L
+    override val previewExact get() = thumbs?.exact == true
+    /** What pictures of other moments are made from: what plays, without its subtitles; of a playlist of several sizes, the smallest. */
+    private fun aside(): MediaItem? {
+        if (openedItem == null) return null
+        val b = exo.currentMediaItem?.buildUpon()?.setSubtitleConfigurations(emptyList()) ?: return null
+        (exo.currentManifest as? androidx.media3.exoplayer.hls.HlsManifest)?.multivariantPlaylist?.variants?.filter { it.format.height > 0 }?.minByOrNull { it.format.height }
+            ?.let { b.setUri(it.url).setMimeType(MimeTypes.APPLICATION_M3U8) }
+        return b.build()
+    }
+    private fun thumbsNow(): ExoThumbs? {
+        if (!previewsHere || !showing || live || durationMs <= 0) return null
+        val t = thumbs ?: ExoThumbs(context, sources).also { thumbs = it }
+        t.shape(ratio)
+        // Near enough: as on computers and iPhones (MpvVideo).
+        t.near = maxOf(10_000L, durationMs / 200)
+        if (t.item == null) t.open(aside() ?: return null)
+        return t
+    }
+    override fun preview(ms: Long) { thumbsNow()?.want(ms, durationMs) }
+    /** What plays has enough loaded for something else to be read beside it. */
+    private val spare get() = showing && !buffering && (bufferedMs - positionMs >= 10_000 || bufferedMs >= durationMs - 1000)
+    override fun ready(): Boolean {
+        if (!previewsHere || live || durationMs in 1 until 180_000) return true
+        if (openedItem?.localConfiguration?.uri?.let { fromPeers(it.toString()) } == true) return true
+        if (durationMs <= 0 || !spare) return false
+        (thumbsNow() ?: return true).ahead(listOf(positionMs) + previewsAhead(durationMs)) { spare }
+        return true
+    }
 
     private var firstFrameMs = 0L
     private var rebuffers = 0
@@ -1627,9 +1871,10 @@ private fun oldAndroidTrust(context: Context): Pair<javax.net.ssl.SSLSocketFacto
     return runCatching {
         val system = javax.net.ssl.TrustManagerFactory.getInstance(javax.net.ssl.TrustManagerFactory.getDefaultAlgorithm()).apply { init(null as java.security.KeyStore?) }
             .trustManagers.filterIsInstance<javax.net.ssl.X509TrustManager>().first()
-        trustWith(system.acceptedIssuers.toList(), context.assets.open("cacert.pem").use { it.readBytes().decodeToString() }).also { (f, _) ->
+        trustWith(system.acceptedIssuers.toList(), context.assets.open("cacert.pem").use { it.readBytes().decodeToString() }).also { (f, t) ->
             // What the app reaches by other ways (an extension's own page, say) trusts the same.
             javax.net.ssl.HttpsURLConnection.setDefaultSSLSocketFactory(f)
+            trustedByDefault(t)
         }
     }.getOrNull()
 }

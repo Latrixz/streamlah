@@ -32,6 +32,7 @@ private class SecondSeekHead(private val inner: Extractor) : Extractor by inner 
     private enum class Step { Looking, Hopping, Passing }
     private var step = Step.Looking
     private var hop: MkvHeads.Hop? = null
+    private var hops = 0
     private var patch: List<Pair<Long, ByteArray>> = emptyList()
     /**
      * Where the file was last asked to be read from. Media3 opens it there, but when that opening fails (a server's 429), it
@@ -71,12 +72,22 @@ private class SecondSeekHead(private val inner: Extractor) : Extractor by inner 
                     val found = runCatching { MkvHeads.hop(peek(input, 64 * 1024)) }.getOrNull()
                     // A second SeekHead beyond the file's end is no file's.
                     if (found == null || input.length != C.LENGTH_UNSET.toLong() && found.to >= input.length) step = Step.Passing
-                    else { hop = found; step = Step.Hopping; seekPosition.position = found.to; return Extractor.RESULT_SEEK }
+                    else { hop = found; hops = 0; step = Step.Hopping; seekPosition.position = found.to; return Extractor.RESULT_SEEK }
                 }
             }
             Step.Hopping -> {
                 val h = hop!!
-                if (input.position == h.to) patch = runCatching { MkvHeads.patch(h, peek(input, 4096)) }.getOrNull().orEmpty()
+                if (input.position == h.to) {
+                    val second = peek(input, 4096)
+                    patch = runCatching { MkvHeads.patch(h, second) }.getOrNull().orEmpty()
+                    // A SeekHead naming yet another: that one is read too, a few at most.
+                    val next = if (patch.isEmpty() && hops < 4) runCatching { MkvHeads.onward(h, second) }.getOrNull() else null
+                    if (next != null && (input.length == C.LENGTH_UNSET.toLong() || next < input.length)) {
+                        hop = h.copy(to = next); hops++
+                        seekPosition.position = next
+                        return Extractor.RESULT_SEEK
+                    }
+                }
                 step = Step.Passing
                 seekPosition.position = 0
                 return Extractor.RESULT_SEEK

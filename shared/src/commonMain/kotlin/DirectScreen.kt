@@ -4,15 +4,19 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.input.TextFieldState
+import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.CancellationException
 
 /** Open a file, or Play a link: above the downloads, as what plays without a source. */
 @Composable
@@ -25,6 +29,58 @@ fun DirectRow(nav: Nav, edge: androidx.compose.ui.unit.Dp) {
         Chip(tr("Play a link"), false) { nav.push(Screen.PlayLink) }
         Chip(tr("Open a torrent file"), false) {
             if (!store.platform.pickTorrent { name, bytes -> playTorrentFile(store, bytes, name)?.let(nav::push) }) store.notice = tr("This device can't choose files")
+        }
+        // Those in the folder that the list hasn't (the app installed again, its list lost).
+        Chip(if (store.downloads.finding) tr("Looking for them…") else tr("Find my downloads"), false) { store.downloads.findMine() }
+    }
+}
+
+/** Which title downloads found in the folder are: the person's own of that name, and what TMDB or AniList has. All in it are the one chosen. */
+@Composable
+fun WhichTitlePage(s: Screen.WhichTitle, nav: Nav) {
+    val store = LocalStore.current; val type = LocalType.current; val wide = LocalWide.current
+    val edge = if (wide) 28.dp else 20.dp
+    val name = rememberTextFieldState(s.title.name); val first = remember { FocusRequester() }
+    var anime by rememberSaveable { mutableStateOf(s.title.type in setOf("Anime", "AnimeMovie", "OVA")) }
+    var asked by rememberSaveable { mutableIntStateOf(0) }
+    var got by remember { mutableStateOf<List<Title>?>(null) }; var failed by remember { mutableStateOf<String?>(null) }
+    val words = remember(asked) { name.text.toString().trim() }
+    val mine = remember(asked, store.saved.library, store.saved.history) { store.own().filter { t -> !t.read && t.type != "Live" && t.type != MUSIC && t.source != DIRECT && t.key != s.title.key && words.isNotEmpty() && (t.name.contains(words, true) || words.contains(t.name, true) && t.name.length > 3) }.take(8) }
+    LaunchedEffect(asked, anime) {
+        got = null; failed = null; if (words.isEmpty()) { got = emptyList(); return@LaunchedEffect }
+        try { got = store.explore.find(if (anime) Exploring.Anime else Exploring.Films, words).items.take(24) } catch (e: CancellationException) { throw e } catch (e: Throwable) { failed = e.message ?: tr("Couldn't reach the title list. Try again in a moment.") }
+    }
+    if (store.platform.keys) LaunchedEffect(Unit) { first.take() }
+    fun pick(t: Title) {
+        store.downloads.retitle(s.title.key, t); nav.pop()
+        // Its episodes' page was the old title's.
+        if ((nav.stack.lastOrNull() as? Screen.Downloaded)?.title?.key == s.title.key) { nav.pop(); nav.push(Screen.Downloaded(t)) }
+    }
+    Box(Modifier.fillMaxSize().ground(), Alignment.TopCenter) { Margins(150.dp, 70.dp) { val middle = centred(780.dp, edge); val barred = androidx.compose.foundation.lazy.rememberLazyListState(); LazyColumn(Modifier.fillMaxSize().then(middle.modifier).focusGroup().scrollBar(barred), barred, contentPadding = PaddingValues(middle.side, 28.dp + barHeight(), middle.side, 120.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        item { Column { PageName(tr("Which title is it?"), nav); Txt(tr("Its picture, and what your trackers are told, are those of the title you choose. The files stay as they are."), type.body, Modifier.padding(top = 8.dp), 4) } }
+        item { Field(name, tr("Title"), Modifier.fillMaxWidth().focusRequester(first)) { asked++ } }
+        item { FlowRow(Modifier.focusGroup(), horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(10.dp), itemVerticalAlignment = Alignment.CenterVertically) {
+            SlidingChoice(listOf(tr("Films & shows"), tr("Anime")), if (anime) 1 else 0) { anime = it == 1 }
+            Chip(tr("Search"), false, icon = Icons.search) { asked++ }
+        } }
+        if (mine.isNotEmpty()) { item { Txt(tr("In Library"), type.row, Modifier.padding(top = 8.dp)) }; items(mine, key = { "own " + it.key }) { t -> TitleLine(t) { pick(t) } } }
+        item { Txt(if (anime) "AniList" else "TMDB", type.row, Modifier.padding(top = 8.dp)) }
+        val l = got
+        if (failed != null) item { Txt(failed!!, type.body, maxLines = 4) }
+        else if (l == null) item { Box(Modifier.fillMaxWidth().padding(16.dp), Alignment.Center) { Busy() } }
+        else if (l.isEmpty()) item { Txt(tr("No title by that name. Try its English name."), type.body, maxLines = 3) }
+        else items(l, key = { it.key }) { t -> TitleLine(t) { pick(t) } }
+    } } }
+}
+/** A title to choose: its poster, its name, what it is and its year. */
+@Composable
+private fun TitleLine(t: Title, onPick: () -> Unit) {
+    val store = LocalStore.current; val type = LocalType.current
+    Row(Modifier.fillMaxWidth().pressable(14.dp) { onPick() }.background(Ink.raised, RoundedCornerShape(14.dp)).padding(10.dp), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
+        Poster(t, 44.dp, 64.dp, radius = 8.dp) {}
+        Column(Modifier.weight(1f)) {
+            Txt(t.name, type.label, maxLines = 2)
+            Txt(listOfNotNull(if (t.isFilm) tr("Film") else tr("Series"), t.year?.toString(), store.source(t.source)?.name.takeIf { !t.explored }).joinToString("  ·  "), type.small, maxLines = 1)
         }
     }
 }

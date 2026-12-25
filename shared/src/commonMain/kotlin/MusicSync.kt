@@ -6,7 +6,8 @@ import kotlinx.serialization.json.Json
 /*
  * A profile's music between StreamLah devices, in sealed entries of StreamLah's own, as its collections are: a liked
  * song, an artist followed (or an album or playlist saved), a playlist's name, each of its songs and where in it, and
- * what was played lately (one entry, the latest few). SkyStream Dev passes over them.
+ * what was played lately (one entry, the latest few), the lists kept downloaded (one entry each) and the choices of how songs
+ * downloaded elsewhere come (one entry, sent only once they aren't as they begin). SkyStream Dev passes over them.
  */
 
 private val json = Json { ignoreUnknownKeys = true; explicitNulls = false }
@@ -27,6 +28,8 @@ fun musicEntries(profile: String, m: MusicSaved): Map<String, String> {
         l.songs.forEachIndexed { n, s -> out["SLmS|$profile|${l.id}|" + md5(s.key)] = json.encodeToString(Placed.serializer(), Placed(s, n)) }
     }
     if (m.recent.isNotEmpty()) out["SLmR|$profile"] = json.encodeToString(kotlinx.serialization.builtins.ListSerializer(Song.serializer()), m.recent.take(SENT_RECENT))
+    for (id in m.keptDown) out["SLmK|$profile|$id"] = "1"
+    if (m.choices != MusicChoices()) out["SLmC|$profile"] = json.encodeToString(MusicChoices.serializer(), m.choices)
     return out
 }
 
@@ -38,7 +41,7 @@ fun musicChanges(profile: String, old: MusicSaved, now: MusicSaved): Map<String,
 
 /** [m] with what came from other devices: entries by key, null for gone. */
 fun MusicSaved.taking(came: Map<String, String?>): MusicSaved {
-    var liked = liked; var following = following; var kept = kept; var recent = recent
+    var liked = liked; var following = following; var kept = kept; var recent = recent; var keptDown = keptDown; var choices = choices
     val lists = LinkedHashMap<String, OwnPlaylist>(); this.lists.forEach { lists[it.id] = it }
     val songs = LinkedHashMap<String, LinkedHashMap<String, Placed?>>()
     for ((key, v) in came) {
@@ -53,6 +56,9 @@ fun MusicSaved.taking(came: Map<String, String?>): MusicSaved {
             "SLmS" -> { val id = p.getOrNull(2) ?: continue; val k = p.getOrNull(3) ?: continue; songs.getOrPut(id) { LinkedHashMap() }[k] = v?.let { runCatching { json.decodeFromString(Placed.serializer(), it) }.getOrNull() } }
             // Played lately as the device that changed it last has it (newest wins), so a song taken out, or all cleared, goes
             // everywhere; past the [SENT_RECENT] it sends, the older ones here stay.
+            "SLmK" -> { val id = p.getOrNull(2) ?: continue; keptDown = if (v == null) keptDown - id else if (id in keptDown) keptDown else keptDown + id }
+            // As they begin where it was set back ("" gone), else as they were chosen.
+            "SLmC" -> choices = if (v == null) MusicChoices() else runCatching { json.decodeFromString(MusicChoices.serializer(), v) }.getOrNull() ?: choices
             "SLmR" -> if (v == null) recent = emptyList() else runCatching { json.decodeFromString(kotlinx.serialization.builtins.ListSerializer(Song.serializer()), v) }.getOrNull()?.let { theirs ->
                 recent = (theirs + recent.drop(SENT_RECENT).filter { r -> theirs.none { it.key == r.key } }).take(MusicSaved.RECENT)
             }
@@ -67,5 +73,5 @@ fun MusicSaved.taking(came: Map<String, String?>): MusicSaved {
         for ((k, x) in changed) if (x == null) placed.remove(k) else placed[k] = x
         lists[id] = l.copy(songs = placed.values.sortedBy { it.at }.map { it.song })
     }
-    return copy(liked = liked.distinctBy { it.key }, following = following.distinctBy { it.key }, kept = kept.distinctBy { it.key }, lists = lists.values.toList(), recent = recent)
+    return copy(liked = liked.distinctBy { it.key }, following = following.distinctBy { it.key }, kept = kept.distinctBy { it.key }, lists = lists.values.toList(), recent = recent, keptDown = keptDown, choices = choices)
 }

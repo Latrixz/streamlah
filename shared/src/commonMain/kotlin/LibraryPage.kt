@@ -31,43 +31,44 @@ import kotlinx.coroutines.launch
 fun LibraryScreen(nav: Nav, under: Boolean = false) {
     val store = LocalStore.current; val type = LocalType.current; val wide = LocalWide.current
     val edge = if (wide) 28.dp else 20.dp
+    val media = store.prefs.mediaNow
+    // A Home for each kind: each kind's Library is its own alone (GitHub issues 29 and 43, Wisso2278: Novels' showed the dramas, then a new
+    // collection, the bookmarks and My list's count of every kind). There it holds only that kind's: its own chip (no All, no other kind's),
+    // its collections, Updates, Completed and Bookmarks. Without categories it opens on All, the kinds beside it, as before.
+    val own = libraryOwn(store)
+    val ofOwn = { t: Title -> own == null || store.prefs.mediaOfTitleAlways(t, store.source(t.source)) == own }
     val mine = store.saved.collections
-    val shown = nav.shelf?.let { id -> mine.firstOrNull { it.id == id } }
-    // Everything saved anywhere, and My list by category ([Media]): it opens on the one in use, All beside it.
-    val all = remember(store.saved.library, mine) { outOfHidden(libraryAll(store), mine) }
-    val sorted = remember(store.saved.library, store.prefs.placed, mine) {
-        val by = outOfHidden(store.saved.library.filter(store::opensHere), mine).groupBy { store.prefs.mediaOfTitleAlways(it, store.source(it.source)) }
+    // Its collections: those holding something of its kind, an empty one made in it (or before collections kept a kind) and the one chosen.
+    val mineHere = if (own == null) mine else mine.filter { c -> c.id == nav.shelf || c.items.any(ofOwn) || c.items.isEmpty() && (c.media == null || c.media == own.name) }
+    val shown = nav.shelf?.let { id -> mineHere.firstOrNull { it.id == id } }
+    // Everything saved anywhere (My list and the collections, but those hidden from All), and by category ([Media]).
+    val all = remember(store.saved.library, mine, own, store.prefs.placed) { outOfHidden(libraryAll(store), mine).filter(ofOwn) }
+    val sorted = remember(all, store.prefs.placed) {
+        val by = all.groupBy { store.prefs.mediaOfTitleAlways(it, store.source(it.source)) }
         Media.entries.mapNotNull { m -> by[m]?.let { m to it } }
     }
-    val media = store.prefs.mediaNow
-    // A Home for each kind: each kind's Library is its own (GitHub issue 29, Wisso2278: Novels' showed the dramas). Come to from another
-    // kind, it opens on this kind's shelf, whatever was chosen there, and empty where nothing of it is saved yet, never All's.
-    // Without categories it opens on All, the kinds beside it.
-    val own = media.takeIf { m -> store.prefs.categories && (m in libraryKinds || sorted.any { it.first == m }) }
     if (store.prefs.categories) remember(media) { if (nav.libraryFor != media) { nav.libraryFor = media; nav.shelf = own?.let { "media:" + it.name } } }
-    val kinds = if (own == null || sorted.any { it.first == own }) sorted else (sorted + (own to emptyList())).sortedBy { it.first.ordinal }
-    val kind = nav.shelf?.takeIf { it.startsWith("media:") }?.let { Media.of(it.removePrefix("media:")) }
-    val list = shown?.items?.filter(store::opensHere) ?: kind?.let { k -> kinds.firstOrNull { it.first == k }?.second } ?: all
+    // Its kind's chip alone, empty where nothing of it is saved yet; the shelf on it where no other is chosen (a collection deleted).
+    val kinds = if (own == null) sorted else listOf(own to all)
+    val elsewhere = nav.shelf.let { it == DONE_SHELF || it == BOOKMARKS_SHELF || it == UPDATES_SHELF || it?.startsWith("tracker:") == true }
+    val kind = if (own != null && shown == null && !elsewhere) own else nav.shelf?.takeIf { it.startsWith("media:") }?.let { Media.of(it.removePrefix("media:")) }
+    val list = shown?.items?.filter { store.opensHere(it) && ofOwn(it) } ?: kind?.let { k -> kinds.firstOrNull { it.first == k }?.second } ?: all
     // A tracker's lists: "tracker:<id>", then which kind and which shelf.
     val lists = store.trackers.lists
     val on = nav.shelf?.takeIf { it.startsWith("tracker:") }?.split(':')?.let { p -> Tracker.entries.firstOrNull { it.id == p.getOrNull(1) }?.takeIf { it in store.trackers.shown }?.let { t -> Triple(t, p.getOrNull(2), p.getOrNull(3)) } }
     // Completed: what the profile finished, films and shows ([Saved.done]).
-    val finished = store.completed()
+    val finished = store.completed().filter { ofOwn(it.title) }
     val atDone = nav.shelf == DONE_SHELF
     // Bookmarks: pages, paragraphs and moments the profile kept ([Saved.bookmarks]); its chip only where there are any, or it is open.
-    val marks = store.bookmarks()
+    val marks = store.bookmarks().filter { ofOwn(it.second.title) }
     val atMarks = nav.shelf == BOOKMARKS_SHELF
     // Updates: the new chapters the library's update found, where anything saved is read.
     val reads = remember(all) { all.any { it.forReading } }
     val atUpdates = nav.shelf == UPDATES_SHELF && reads
     val onAll = !atDone && !atMarks && !atUpdates && shown == null && on == null && (kind == null || kinds.none { it.first == kind })
     val trackers = store.trackers.shown.keys.sortedBy { it.ordinal }
-    // Its collections: those holding something of the kind chosen (its own, or another kind's chip: Discord, Du5ht's manga collections
-    // were gone from Movies' Library with Manga chosen), an empty one and the one chosen; on All, or without its own kind, all of them.
-    val want = if (onAll) null else kind ?: own
-    val mineHere = if (own == null || want == null) mine else mine.filter { c -> c.id == nav.shelf || c.items.isEmpty() || c.items.any { store.prefs.mediaOfTitleAlways(it, store.source(it.source)) == want } }
-    // My list's All, or a category of it (not Manga, which has no episodes to plan): its posters, or as a planner, the switch at the chips' end.
-    val planId = when { shown != null || on != null || atDone || atMarks || atUpdates || list.isEmpty() -> null; onAll -> MY_PLAN; kind != null && kind != Media.Manga -> "$MY_PLAN:${kind.name}"; else -> null }
+    // My list's All, or a category of it (not Manga or Novels, which have no episodes to plan): its posters, or as a planner, the switch at the chips' end.
+    val planId = when { shown != null || on != null || atDone || atMarks || atUpdates || list.isEmpty() -> null; onAll -> MY_PLAN; kind != null && kind != Media.Manga && kind != Media.Novels -> "$MY_PLAN:${kind.name}"; else -> null }
     val planner = planId != null && !store.myPlan(planId).grid
     val reading = list.any { it.forReading }
     // Posters chosen to be done with at once (Select: Discord, anandver): their keys, null when not choosing. Left on another shelf; Back stops it.
@@ -86,26 +87,29 @@ fun LibraryScreen(nav: Nav, under: Boolean = false) {
             tr("Export or import") to { exportSheet(store, nav, name, list, null, kind?.takeIf { it == Media.Manga || it == Media.Novels }) }))
     } }
     if (under) { val now = rememberUpdatedState(menu); val has = menu != null; DisposableEffect(has) { nav.libraryMenu = if (has) { { now.value?.invoke() } } else null; onDispose { nav.libraryMenu = null } } }
+    // Under the Wheel: Select and the same menu, beside the tabs (Done while choosing).
+    if (under) WheelSides(nav, Tab.Library, if (picked != null) Side(Icons.check, tr("Done"), lit = true) { picked = null } else Side(Icons.selectAll, tr("Select")) { picked = emptySet() }.takeIf { pickable },
+        menu?.let { m -> Side(Icons.dots, tr("More options")) { m() } }, on = !nav.downloadsPart)
     Column(if (under) Modifier.fillMaxSize() else Modifier.fillMaxSize().clearOfTop().padding(top = 28.dp)) {
         // One row a remote goes along: All, the categories, the trackers, the collections, a new one; a thin line between each kind of chip.
         // Quiet words, only the chosen one lit and saying how many it holds — the categories keeping their coloured tiles, as people missed them; Planner | All titles at the row's end where there is room.
         val doneShown = finished.isNotEmpty() || atDone
         Row(Modifier.goesWithTop().padding(end = if (wide && planId != null) edge else 0.dp, bottom = 14.dp), verticalAlignment = Alignment.CenterVertically) {
         Margins(edge, edge) { val drag = rememberLazyListState(); LazyRow(state = drag, modifier = Modifier.weight(1f).mouseDrags(drag).focusGroup(), contentPadding = PaddingValues(start = edge, end = edge), horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
-            item(key = " all") { ShelfChip(tr("All"), onAll, if (onAll && list.isEmpty()) Modifier.focusRequester(nav.entry) else Modifier, count = all.size) { nav.shelf = null } }
-            if (kinds.isNotEmpty()) item(key = " line media") { Parting() }
+            if (own == null) item(key = " all") { ShelfChip(tr("All"), onAll, if (onAll && list.isEmpty()) Modifier.focusRequester(nav.entry) else Modifier, count = all.size) { nav.shelf = null } }
+            if (kinds.isNotEmpty() && own == null) item(key = " line media") { Parting() }
             items(kinds, key = { "media:" + it.first.name }) { (k, titles) -> ShelfChip(k.label, on == null && kind == k, if (kind == k && shown == null && titles.isEmpty()) Modifier.focusRequester(nav.entry) else Modifier, count = titles.size, tile = { HueTile(k.icon, k.color, 24.dp) }, onLong = { if (titles.isNotEmpty()) categorySheet(store, nav, k, titles) }) { nav.shelf = "media:" + k.name } }
             // What was finished, films and shows: after what is saved, before the trackers' lists. Completed once something is.
             if (reads || doneShown || marks.isNotEmpty() || atMarks) item(key = " line done") { Parting() }
             // New chapters say how many whether chosen or not: that is news.
-            if (reads) item(key = " updates") { ShelfChip(tr("Updates"), atUpdates, count = newUnread(store).takeIf { it > 0 }, always = true) { nav.shelf = UPDATES_SHELF } }
+            if (reads) item(key = " updates") { ShelfChip(tr("Updates"), atUpdates, count = newUnread(store, own).takeIf { it > 0 }, always = true) { nav.shelf = UPDATES_SHELF } }
             if (doneShown) item(key = " done") { ShelfChip(tr("Completed"), atDone, if (atDone && finished.isEmpty()) Modifier.focusRequester(nav.entry) else Modifier, count = finished.size) { nav.shelf = DONE_SHELF } }
             if (marks.isNotEmpty() || atMarks) item(key = " bookmarks") { ShelfChip(tr("Bookmarks"), atMarks, if (atMarks && marks.isEmpty()) Modifier.focusRequester(nav.entry) else Modifier, count = marks.size) { nav.shelf = BOOKMARKS_SHELF } }
             if (trackers.isNotEmpty()) item(key = " line trackers") { Parting() }
             items(trackers, key = { "tracker:" + it.id }) { t -> ShelfChip(t.label, on?.first == t) { if (on?.first == t) lists.pull(true) else { nav.shelf = "tracker:" + t.id; lists.pull() } } }
             item(key = " line mine") { Parting() }
             items(mineHere, key = { it.id }) { c ->
-                ShelfChip(c.label, shown?.id == c.id, if (shown?.id == c.id && list.isEmpty()) Modifier.focusRequester(nav.entry) else Modifier, count = c.items.count(store::opensHere), onLong = { collectionSheet(store, nav, c) }) { nav.shelf = c.id }
+                ShelfChip(c.label, shown?.id == c.id, if (shown?.id == c.id && list.isEmpty()) Modifier.focusRequester(nav.entry) else Modifier, count = c.items.count { store.opensHere(it) && ofOwn(it) }, onLong = { collectionSheet(store, nav, c) }) { nav.shelf = c.id }
             }
             item(key = " new") { NewChip { nav.naming = Naming() } }
         } }
@@ -118,12 +122,12 @@ fun LibraryScreen(nav: Nav, under: Boolean = false) {
         }
         if (atDone) return@Column CompletedShelf(nav, finished, edge)
         if (atMarks) return@Column BookmarksShelf(nav, marks, edge)
-        if (atUpdates) return@Column UpdatesShelf(nav, edge)
+        if (atUpdates) return@Column UpdatesShelf(nav, edge, own)
         if (on != null) return@Column TrackerShelves(nav, on.first, on.second, on.third, edge)
         // A collection chosen: its name, how many, and what holding its chip does, for a mouse and for those who never hold.
         if (shown != null) CollectionStrip(store, nav, shown, list.size, Modifier.padding(start = edge, end = edge, bottom = 4.dp), { picked = emptySet() }.takeIf { shown.grid && picked == null })
         // Opened as a planner (Up next, This week), unless All titles was chosen for it.
-        if (shown != null && !shown.grid && list.isNotEmpty()) return@Column CollectionPlanner(nav, shown, edge)
+        if (shown != null && !shown.grid && list.isNotEmpty()) return@Column CollectionPlanner(nav, shown, edge, ofOwn.takeIf { own != null })
         // A collection's order where its posters show (a shelf of manga or novels has its own below); My list's is under ··· ([menu]), as is its Export or import.
         if (shown != null && !reading) ShelfBar(nav, null, list.isNotEmpty(), null, Modifier.padding(start = edge, end = edge, bottom = 6.dp))
         // Without the page's name above it (a test's), ··· where the chips end.
@@ -159,8 +163,8 @@ fun LibraryScreen(nav: Nav, under: Boolean = false) {
     }
 }
 
-/** The kinds whose titles are saved to My list: each of their Homes has a Library of its own, an empty shelf before anything is saved. */
-private val libraryKinds = setOf(Media.Films, Media.Anime, Media.Manga, Media.Novels)
+/** In a kind's Home (categories on), the kind whose Library this is: it holds that kind's alone (GitHub issues 29, 43). Null with One Home for everything. */
+internal fun libraryOwn(store: Store): Media? = store.prefs.mediaNow.takeIf { store.prefs.categories }
 
 /** The orders a shelf of films and shows can be in: those of [LibrarySort] that aren't about reading. */
 val watchSorts = listOf(LibrarySort.Saved, LibrarySort.First, LibrarySort.Name, LibrarySort.Year)
@@ -241,14 +245,14 @@ private fun collectionSheet(store: Store, nav: Nav, c: OwnList) {
 private fun deleteCollection(store: Store, nav: Nav, c: OwnList) {
     fun gone(titles: Boolean) { if (nav.shelf == c.id) nav.shelf = null; store.deleteCollection(c.id, titles) }
     // Its titles stay in My list, or go with it (all of a backup's category at once): those in another collection stay there.
-    nav.sheet = Sheet(tr("Delete {1}?", c.label), if (c.items.isEmpty()) null else tr("Its titles can stay in My list or go with it. Those in another collection stay there."),
+    nav.sheet = Sheet(tr("Delete {1}?", c.label), if (c.items.isEmpty()) null else tr("Its titles can stay in My list, or go with it and leave Keep watching too. Those in another collection stay there."),
         listOf(tr("Keep it") to {}) + (if (c.items.isEmpty()) listOf(tr("Delete it") to { gone(false) }) else listOf(tr("Delete it, keep its titles") to { gone(false) }, tr("Delete it and its titles") to { gone(true) })))
 }
 
 /** A category of My list held: all of it taken out at once (asked first). Those in a collection stay there. */
 private fun categorySheet(store: Store, nav: Nav, k: Media, titles: List<Title>) {
     nav.sheet = Sheet(k.label, counted(titles.size, "title"), listOf(tr("Remove all from My list") to {
-        nav.sheet = Sheet(tr("Remove {1} from My list?", counted(titles.size, "title")), tr("Those in a collection stay there."), listOf(tr("Keep them") to {}, tr("Remove them") to { store.unsave(titles) }))
+        nav.sheet = Sheet(tr("Remove {1} from My list?", counted(titles.size, "title")), tr("They leave Keep watching too. Those in a collection stay there."), listOf(tr("Keep them") to {}, tr("Remove them") to { store.unsave(titles); store.leaveWatching(titles) }))
     }))
 }
 
@@ -329,17 +333,18 @@ private fun CollectionStrip(store: Store, nav: Nav, c: OwnList, n: Int, modifier
             Txt(c.label, type.label, maxLines = 1)
             Txt(listOfNotNull(c.fill?.let { tr("{1}, filling itself with {2}", counted(n, "title"), fillLabel(it)) } ?: counted(n, "title"), if (c.hidden) tr("Hidden from All") else null).joinToString("  ·  "), type.small, maxLines = 2)
         }
-        // On a phone their marks alone, named for those who can't see them, beside the name.
         // Planner or All titles: beside the name where there is room, under the strip on a phone.
         if (wide && n > 0) PlanSwitch(c)
-        if (!wide) {
-            PlayerKey(Icons.sparkle, tr("Fill it"), 40, Ink.ivory) { fillSheet(store, nav, c) }
-            PlayerKey(Icons.fire, tr("Goal"), 40, if (c.goal != null) Ink.pandan else Ink.ivory) { nav.goalFor = c.id }
-            PlayerKey(Icons.edit, tr("Rename"), 40, Ink.ivory) { nav.naming = Naming(c.id) }
-            PlayerKey(Icons.paper, tr("Export or import"), 40, Ink.ivory) { exportSheet(store, nav, c.label, c.items.filter(store::opensHere), c.id) }
-            PlayerKey(hideIcon(c), hideWord(c), 40, if (c.hidden) Ink.pandan else Ink.ivory) { toggleHidden(store, c) }
-            PlayerKey(Icons.bin, tr("Delete"), 40, Ink.chili) { deleteCollection(store, nav, c) }
-        }
+    }
+    // On a phone their marks alone, named for those who can't see them, on a line of their own under the name: beside it,
+    // they left the name and its count a letter or two (Discord, Dan's screenshot: "P…", "43 ti…").
+    if (!wide) Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween, Alignment.CenterVertically) {
+        PlayerKey(Icons.sparkle, tr("Fill it"), 40, Ink.ivory) { fillSheet(store, nav, c) }
+        PlayerKey(Icons.fire, tr("Goal"), 40, if (c.goal != null) Ink.pandan else Ink.ivory) { nav.goalFor = c.id }
+        PlayerKey(Icons.edit, tr("Rename"), 40, Ink.ivory) { nav.naming = Naming(c.id) }
+        PlayerKey(Icons.paper, tr("Export or import"), 40, Ink.ivory) { exportSheet(store, nav, c.label, c.items.filter(store::opensHere), c.id) }
+        PlayerKey(hideIcon(c), hideWord(c), 40, if (c.hidden) Ink.pandan else Ink.ivory) { toggleHidden(store, c) }
+        PlayerKey(Icons.bin, tr("Delete"), 40, Ink.chili) { deleteCollection(store, nav, c) }
     }
     // Beside a page of room, their words too: on a line of their own under the name, going on to another where they
     // don't fit (as on a TV, or in a long language), never cut short.
@@ -396,7 +401,8 @@ private fun PickBar(store: Store, nav: Nav, here: OwnList?, onAll: Boolean, show
 private fun placeSheet(store: Store, nav: Nav, here: OwnList?, onAll: Boolean, chosen: List<Title>, move: Boolean, done: () -> Unit) {
     val keys = chosen.map { it.key }.toSet()
     fun has(l: List<Title>) = l.count { it.key in keys } == keys.size
-    val toMine = if (move) here != null || onAll else !has(store.saved.library)
+    // Moved into My list: out of the collections, from one, from All, or where some chosen are in one (a kind's shelf holds those too).
+    val toMine = if (move) here != null || onAll || store.saved.collections.any { c -> c.items.any { it.key in keys } } else !has(store.saved.library)
     val places = listOfNotNull((tr("My list") to null as OwnList?).takeIf { toMine }) +
         store.saved.collections.filter { it.id != here?.id && (move || !has(it.items)) }.map { it.label to it }
     fun go(c: OwnList?) { if (move) store.moveTo(c?.id, chosen) else store.addTitles(c?.id, chosen); val name = c?.label ?: tr("My list"); store.notice = if (move) tr("Moved into {1}", name) else tr("Added to {1}", name); done() }
