@@ -33,23 +33,36 @@ internal fun LateSubtitles(player: Player, given: Handed, subs: List<Subtitle>, 
 /**
  * Puts on the subtitle this person wants, as the video opens. A player may tell of them a few at a time (those in the stream first, the
  * files beside it after): the first told of was put on, and the one in the person's language, a moment later, never was (the owner's
- * sister, on a TV). So one in another language stands in only until the wanted one comes, or the person picks ([settled]).
+ * sister, on a TV). So one that doesn't say its language stands in only until the wanted one comes, or the person picks ([settled]).
  */
 @Composable
 internal fun PicksSubtitle(player: Player, settled: () -> Boolean, settle: () -> Unit, want: () -> String) {
     val store = LocalStore.current
     LaunchedEffect(player) {
-        var first = true
+        var first = true; var none = true
         snapshotFlow { player.subtitleTracks.map { it.id to it.label } to settled() }.collect { (told, done) ->
             if (told.isEmpty()) { first = true; return@collect }
             if (done) return@collect
             val (t, right) = chooseSubtitle(player.subtitleTracks, want(), store.prefs.subtitleLang)
             if (right) settle()
-            if (first || right) player.selectSubtitle(t?.id)
-            first = false
+            // None yet, all being in other languages: one that may be theirs is put on as it comes.
+            if (first || right || (none && t != null)) player.selectSubtitle(t?.id)
+            first = false; none = t == null
         }
     }
 }
+
+/**
+ * The subtitle a video begins with: the one picked for its title ([Progress.subtitle]; the owner: gone on with, it has what was set for it, in
+ * the person's language or not), else the last picked since the app opened, else one translated for this episode before ([kept]), else as set.
+ */
+internal fun wantedSubtitle(store: Store, nav: Nav, t: Title, kept: List<Subtitle>): String =
+    // Its place is kept every few seconds: not a reason to compose the player again.
+    androidx.compose.runtime.snapshots.Snapshot.withoutReadObservation { store.progress(t)?.subtitle }
+        ?: nav.subtitle ?: kept.firstOrNull()?.lang ?: if (store.prefs.showSubtitles) store.prefs.subtitleLang else ""
+
+/** Picked by the person ("" is off): for this title from now on, and for others until the app closes. */
+internal fun pickedSubtitle(store: Store, nav: Nav, s: Screen.Play, name: String) { nav.subtitle = name; if (!s.unkept) store.keepSubtitle(s.title, name) }
 
 /** The subtitles the player was given: as it was last opened ([opened]) and since. */
 @Stable class Handed {

@@ -11,6 +11,7 @@ import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.PointerEventType
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
@@ -57,6 +58,8 @@ internal class ChosenWords : TextToolbar {
     val watch = Modifier.pointerInput(Unit) {
         awaitPointerEventScope { while (true) { val e = awaitPointerEvent(PointerEventPass.Initial); if (e.type == PointerEventType.Press) held = at != null } }
     }
+    /** The bars are up and moved about in with keys: the focus goes past the page to them, not onto its words (Down from the chapter's name stopped there). */
+    var passed by mutableStateOf(false)
     /** A tap that only lets go of the words chosen: true where it was one. */
     fun tapLetsGo(): Boolean { if (!held && at == null) return false; held = false; letGo(); return true }
 
@@ -88,7 +91,7 @@ internal fun OwnWordsBar() {
 internal fun Choosable(chosen: ChosenWords, content: @Composable () -> Unit) {
     // Lit in the app's own colour.
     val lit = androidx.compose.foundation.text.selection.TextSelectionColors(Ink.pandan, Ink.pandan.copy(alpha = .35f))
-    CompositionLocalProvider(LocalTextToolbar provides chosen, androidx.compose.foundation.text.selection.LocalTextSelectionColors provides lit) { key(chosen.cleared) { SelectionContainer { content() } } }
+    CompositionLocalProvider(LocalTextToolbar provides chosen, androidx.compose.foundation.text.selection.LocalTextSelectionColors provides lit) { key(chosen.cleared) { SelectionContainer(Modifier.focusProperties { canFocus = !chosen.passed || chosen.at != null }) { content() } } }
 }
 
 /** The bar over the chosen words (under them where there's no room over), in the window [origin] is the top of. */

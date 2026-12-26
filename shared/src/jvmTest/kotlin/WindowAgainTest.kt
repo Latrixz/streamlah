@@ -21,7 +21,7 @@ class WindowAgainTest {
         }
         val s = Store(p, scope)
         runBlocking { s.start().join() }
-        s.enter(s.profile.id)
+        s.enter(s.profile.id); s.languagesChosen()
         var shown by mutableStateOf(true)
         setContent { if (shown) App(s) }
         waitForIdle()

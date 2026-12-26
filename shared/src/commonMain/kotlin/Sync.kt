@@ -77,7 +77,7 @@ enum class SyncPart(val word: String, val about: String) {
     Watching("Watch history and lists", "Keep watching, My list, Completed, bookmarks, the planner");
     val label get() = tr(word)
 }
-private val SOURCE_KINDS = setOf("SLr", "SLe", "SLa", "SLn", "SLg", "SLs", "SLx", "SLl", "SLu", "SLo", "SLM", "SLk")
+private val SOURCE_KINDS = setOf("SLr", "SLe", "SLa", "SLn", "SLg", "SLs", "SLx", "SLl", "SLu", "SLo", "SLM", "SLk", "SLR")
 private val WATCH_KINDS = setOf("SLh", "SLb", "SLm", "SLc", "SLi", "SLN", "SLB", "SLS", "SLw", "SLt", "SLO")
 private val OLD_KEYS = setOf("tmdb_api_key", "player_os_key", "player_subdl_key", "player_ss_key")
 /** Which part an entry ("kind|key", as sent) is of; null: one that always goes. [friendKeys]: the profiles' keys for friends ([friendSecret]), which always go. */
@@ -176,7 +176,7 @@ private val json = Json { ignoreUnknownKeys = true; explicitNulls = false }
  */
 fun kitId(p: Profile) = if (p.ownExtensions) p.id else "s"
 fun Saved.kitId() = kitId(ordered(profiles).firstOrNull { it.id == profile } ?: Profile(MAIN))
-private val kitKinds = setOf("SLr", "SLe", "SLa", "SLn", "SLl", "SLv", "SLs", "SLx", "SLq", "SLw", "SLt", "SLo", "SLg", "SLu", "SLy", "SLp", "SLz", "SLd", "SLj", "SLC", "SLB", "SLP", "SLW", "SLV", "SLN", "SLS", "SLM", "SLO", "SLF", "SLY", "SLK", "SLTabs")
+private val kitKinds = setOf("SLr", "SLe", "SLa", "SLn", "SLl", "SLv", "SLs", "SLx", "SLq", "SLw", "SLt", "SLo", "SLg", "SLu", "SLy", "SLp", "SLz", "SLd", "SLj", "SLC", "SLB", "SLP", "SLW", "SLV", "SLN", "SLS", "SLM", "SLO", "SLF", "SLY", "SLK", "SLR", "SLTabs")
 fun repoKey(kit: String, url: String) = "SLr|$kit|" + md5(url.trimEnd('/'))
 fun extKey(kit: String, repo: String, name: String) = "SLe|$kit|" + md5(repo.trimEnd('/') + "|" + name)
 fun addonKey(kit: String, base: String) = "SLa|$kit|" + md5(base.trimEnd('/'))
@@ -355,6 +355,11 @@ fun personal(p: Prefs): String {
 private val PERSONAL_DEFAULT by lazy { personal(Prefs()) }
 /** A profile's own settings as the app has them: a device joining with these doesn't send them over another's. */
 private val OWN_DEFAULT by lazy { own(Prefs()) }
+/** Whether settings written so are [plain], but for the languages of the app and of subtitles (LanguageChoice.kt). */
+internal fun onlyLanguages(v: String, plain: String): Boolean = runCatching {
+    fun rest(t: String) = Json.parseToJsonElement(t).jsonObject - setOf("language", "showSubtitles", "subtitleLang")
+    rest(v) == rest(plain)
+}.getOrDefault(false)
 /** A settings' entry never sent is the app's own: what it is said to have been. */
 fun settingsDefault(key: String) = when { key == PREFS_ENTRY -> PERSONAL_DEFAULT; key == LIVE_ENTRY -> LIVE_DEFAULT; key.startsWith("$LIVE_ENTRY|") -> LIVE_OWN_DEFAULT; key.startsWith("SLv|own|") -> OWN_DEFAULT; else -> "" }
 /** [p] with the person's settings of [plain] (from [personal]); what it doesn't say stays. A profile's own ([OWN]) from a version before them
@@ -600,6 +605,7 @@ class Sync(private val store: Store, private val server: String = SYNC_SERVER) {
         if (old.watched !== now.watched) kitChanged(watchEntries(old.watched), watchEntries(now.watched))
         if (old.picks !== now.picks) kitChanged(pickEntries(old.picks), pickEntries(now.picks))
         if (old.done !== now.done) kitChanged(doneEntries(old.done), doneEntries(now.done))
+        if (old.remotes !== now.remotes) kitChanged(remoteEntries(old.remotes), remoteEntries(now.remotes))
         if (old.bookmarks !== now.bookmarks) kitChanged(bookmarkEntries(old.bookmarks), bookmarkEntries(now.bookmarks))
         if (old.taste !== now.taste) kitChanged(tasteEntries(old.taste), tasteEntries(now.taste))
         if (old.forYouOff != now.forYouOff || old.profiles !== now.profiles) kitChanged(forYouEntries(old.profiles, old.forYouOff), forYouEntries(now.profiles, now.forYouOff))
@@ -655,7 +661,8 @@ class Sync(private val store: Store, private val server: String = SYNC_SERVER) {
     /** A profile's friends, requests, blocks and what it says of itself ([friendEntries]), changed here. */
     fun friendsChanged(was: Map<String, String>, now: Map<String, String>) = kitChanged(was, now)
     /** What is here and the others haven't heard of at all: the older of the two, so that what they did since stands. */
-    fun kitUnsent(here: Map<String, String>) { if (on) sendKit(here.filterKeys { it !in state.kits }.filter { (id, v) -> !(id == LIVE_ENTRY && v == LIVE_DEFAULT || id == liveKey(MAIN) && v == LIVE_OWN_DEFAULT || id == PREFS_ENTRY && v == PERSONAL_DEFAULT || id.startsWith("SLv|own|") && v == OWN_DEFAULT || (id.startsWith("SLo|") || id.startsWith("SLY|")) && v == "0" || id.startsWith("SLw|") && v == "[]") }, 1) }
+    /** [joining]: a device whose settings are as they come but for the languages chosen as it first started keeps those to itself, as the others have the person's. */
+    fun kitUnsent(here: Map<String, String>, joining: Boolean = false) { if (on) sendKit(here.filterKeys { it !in state.kits }.filter { (id, v) -> !(joining && (id == PREFS_ENTRY && onlyLanguages(v, PERSONAL_DEFAULT) || id.startsWith("SLv|own|") && onlyLanguages(v, OWN_DEFAULT)) || id == LIVE_ENTRY && v == LIVE_DEFAULT || id == liveKey(MAIN) && v == LIVE_OWN_DEFAULT || id == PREFS_ENTRY && v == PERSONAL_DEFAULT || id.startsWith("SLv|own|") && v == OWN_DEFAULT || (id.startsWith("SLo|") || id.startsWith("SLY|")) && v == "0" || id.startsWith("SLw|") && v == "[]") }, 1) }
     /** The keys here the others haven't heard of at all: the older of the two, so a key changed on another device stands. */
     private fun keysUnsent() = put(sealedKeys(store.saved.keys).filter { (k, v) -> v.isNotEmpty() && "k|$k" !in state.at }.entries.associate { (k, v) -> "k|$k" to Out(1, sealed(v)) })
     /** Extensions' own settings changed here: they go, and aren't done here again when they come back. */
@@ -778,7 +785,7 @@ class Sync(private val store: Store, private val server: String = SYNC_SERVER) {
             try {
                 passedOver()
                 if (send) {
-                    if (!state.kitSent) { kitUnsent(store.kitEntriesAll()); set(state.copy(kitSent = true)) }
+                    if (!state.kitSent) { kitUnsent(store.kitEntriesAll(), store.joining); set(state.copy(kitSent = true)) }
                     // Names given before they were entries of their own (in the settings' entry): sent as the oldest, so a name given since stands.
                     kitUnsent(nameEntries(store.prefs.deviceNames))
                     // Each profile's own part of Live TV, one set for all before: the oldest too.

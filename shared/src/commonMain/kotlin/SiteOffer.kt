@@ -249,6 +249,7 @@ internal fun LandedLine(l: Landed, open: () -> Unit, close: () -> Unit, modifier
 }
 
 /** The glass of what is laid over a page: darker than the bar's, as a page's own words and pictures are beneath it, not the app's. */
+@Composable
 internal fun Modifier.overPage(shape: androidx.compose.ui.graphics.Shape) = background(Ink.base.copy(alpha = .6f), shape).glassy(shape)
 
 /** Its ground, lit under the mouse: lighter, and edged in the accent, so that it shows on the card's glass. */

@@ -72,8 +72,8 @@ fun form(p: Progress, raw: JsonObject?, names: SourceNames): JsonObject? {
         if (!sameEpisode) { put("lastStreamUrl", JsonNull); put("episodePosterUrl", JsonNull) }
         put("season", p.season?.let(::JsonPrimitive) ?: JsonNull); put("episode", p.number?.let(::JsonPrimitive) ?: JsonNull); put("episodeTitle", p.episode?.let(::JsonPrimitive) ?: JsonNull)
         put("timestamp", p.at); put("status", raw?.text("status") ?: "unknown"); put("caughtUp", p.caughtUp); put("newEpisode", p.newEpisode)
-        // StreamLah's own: the category it was started in from Explore.
-        p.media?.let { put("streamlah", buildJsonObject { put("media", it) }) }
+        // StreamLah's own: the category it was started in from Explore, and the subtitle picked for it.
+        if (p.media != null || p.subtitle != null) put("streamlah", buildJsonObject { p.media?.let { put("media", it) }; p.subtitle?.let { put("subtitle", it) } })
     }
 }
 fun form(t: Title, raw: JsonObject?, names: SourceNames): JsonObject? { val provider = names.provider(t.source) ?: return null; return buildJsonObject { about(t, raw, provider); put("type", raw?.text("type") ?: contentType(t.type)) } }
@@ -95,7 +95,7 @@ fun progress(o: JsonObject, names: SourceNames): Progress? {
     val p = Progress(
         t, untoken(o.text("lastEpisodeUrl")) ?: return null, o.text("episodeTitle"), o.long("position") ?: 0, o.long("duration") ?: 0, o.long("timestamp") ?: 0, o.long("season")?.toInt(), o.long("episode")?.toInt(),
         o.text("episodePosterUrl") ?: o.text("bannerUrl"), backdrop = o.text("bannerUrl"), caughtUp = (o["caughtUp"] as? JsonPrimitive)?.booleanOrNull == true, newEpisode = (o["newEpisode"] as? JsonPrimitive)?.booleanOrNull == true,
-        media = (o["streamlah"] as? JsonObject)?.text("media"),
+        media = (o["streamlah"] as? JsonObject)?.text("media"), subtitle = (o["streamlah"] as? JsonObject)?.text("subtitle"),
     )
     return p.takeIf { !(o.text("contentType") == "movie" && finished(p.positionMs, p.durationMs)) }?.let { if (o.text("contentType") == "movie") it.copy(season = null, number = null, episode = null) else it }
 }

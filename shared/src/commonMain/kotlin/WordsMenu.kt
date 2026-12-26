@@ -192,36 +192,59 @@ private fun WordsMenu(asked: WordsAsked, anchor: () -> LayoutCoordinates) {
         IntOffset(x, y)
     } }
     // Searched as chosen: the words are known only once copied, so the line says what it does, not which words.
-    val lines = buildList<Triple<String, androidx.compose.ui.graphics.vector.ImageVector, Pair<String?, () -> Unit>>> {
-        if (asked.canCopy) add(Triple(tr("Copy"), Icons.copy, "C" to { asked.copy(store) }))
-        if (asked.canCopy && nav != null) add(Triple(tr("Search every source"), Icons.search, null to { asked.search { nav.searchEverywhere(store, it) } }))
-        if (asked.canAll) add(Triple(tr("Select all"), Icons.selectAll, "A" to { asked.all(); asked.session.close() }))
+    val lines = buildList {
+        if (asked.canCopy) add(MenuLine(tr("Copy"), Icons.copy, "C") { asked.copy(store) })
+        if (asked.canCopy && nav != null) add(MenuLine(tr("Search every source"), Icons.search) { asked.search { nav.searchEverywhere(store, it) } })
+        if (asked.canAll) add(MenuLine(tr("Select all"), Icons.selectAll, "A") { asked.all(); asked.session.close() })
     }
-    if (lines.isEmpty()) return
+    if (lines.isNotEmpty()) MenuOf(lines, at, "words-menu") { asked.session.close() }
+}
+
+/** A line of a small menu ([MenuOf]): [letter], pressed with Command or Ctrl, does it too; [lit] where it is so already. */
+class MenuLine(val name: String, val icon: androidx.compose.ui.graphics.vector.ImageVector, val letter: String? = null, val lit: Boolean = false, val does: () -> Unit)
+
+/** A computer's small menu at the button it is drawn in: under it, or over it where there is no room. */
+@Composable
+fun MoreMenu(lines: List<MenuLine>, close: () -> Unit) {
+    val d = LocalDensity.current; val edge = with(d) { 8.dp.roundToPx() }; val gap = with(d) { 6.dp.roundToPx() }
+    val at = remember(edge, gap) { object : PopupPositionProvider {
+        override fun calculatePosition(anchorBounds: IntRect, windowSize: IntSize, layoutDirection: LayoutDirection, popupContentSize: IntSize): IntOffset {
+            val x = (anchorBounds.left + (anchorBounds.width - popupContentSize.width) / 2).coerceIn(edge, (windowSize.width - popupContentSize.width - edge).coerceAtLeast(edge))
+            val below = anchorBounds.bottom + gap
+            return IntOffset(x, if (below + popupContentSize.height + edge <= windowSize.height) below else (anchorBounds.top - gap - popupContentSize.height).coerceAtLeast(edge))
+        }
+    } }
+    MenuOf(lines.map { l -> MenuLine(l.name, l.icon, l.letter, l.lit) { close(); l.does() } }, at, "more-menu", close)
+}
+
+/** A small menu: the mouse or the arrows light a line, a press or Enter does it, Escape or a press outside closes it. */
+@Composable
+private fun MenuOf(lines: List<MenuLine>, at: PopupPositionProvider, tag: String, close: () -> Unit) {
+    val type = LocalType.current
     var lit by remember { mutableIntStateOf(0) }
     val focus = remember { FocusRequester() }
-    Popup(at, onDismissRequest = { asked.session.close() }, properties = PopupProperties(focusable = true)) {
+    Popup(at, onDismissRequest = { close() }, properties = PopupProperties(focusable = true)) {
         LaunchedEffect(Unit) { runCatching { focus.requestFocus() } }
-        Column(Modifier.testTag("words-menu").width(IntrinsicSize.Max).widthIn(min = 220.dp).shadow(22.dp, RoundedCornerShape(14.dp)).background(GlassGround, RoundedCornerShape(14.dp)).border(1.dp, GlassEdge, RoundedCornerShape(14.dp)).padding(6.dp)
+        Column(Modifier.testTag(tag).width(IntrinsicSize.Max).widthIn(min = 220.dp).shadow(22.dp, RoundedCornerShape(14.dp)).background(GlassGround, RoundedCornerShape(14.dp)).border(1.dp, GlassEdge, RoundedCornerShape(14.dp)).padding(6.dp)
             .focusRequester(focus).focusable().onPreviewKeyEvent { k ->
                 if (k.type != KeyEventType.KeyDown) false
                 else when (k.key) {
                     Key.DirectionDown -> { lit = (lit + 1) % lines.size; true }
                     Key.DirectionUp -> { lit = (lit - 1 + lines.size) % lines.size; true }
-                    Key.Enter, Key.NumPadEnter, Key.Spacebar -> { lines[lit].third.second(); true }
-                    Key.Escape -> { asked.session.close(); true }
+                    Key.Enter, Key.NumPadEnter, Key.Spacebar -> { lines[lit].does(); true }
+                    Key.Escape -> { close(); true }
                     else -> false
                 }
             }) {
-            lines.forEachIndexed { i, (label, icon, does) ->
-                if (i > 0 && does.first == "A") Box(Modifier.padding(horizontal = 8.dp, vertical = 4.dp).fillMaxWidth().height(1.dp).background(Color(0x1AFFFFFF)))
-                val on = i == lit
-                Row(Modifier.fillMaxWidth().testTag("words-menu-$i").clip(RoundedCornerShape(9.dp)).background(if (on) Ink.pandan.copy(alpha = .16f) else Color.Transparent)
+            lines.forEachIndexed { i, l ->
+                if (i > 0 && l.letter == "A") Box(Modifier.padding(horizontal = 8.dp, vertical = 4.dp).fillMaxWidth().height(1.dp).background(Color(0x1AFFFFFF)))
+                val on = i == lit; val now by rememberUpdatedState(l)
+                Row(Modifier.fillMaxWidth().testTag("$tag-$i").clip(RoundedCornerShape(9.dp)).background(if (on) Ink.pandan.copy(alpha = .16f) else Color.Transparent)
                     .pointerInput(i) { awaitPointerEventScope { while (true) { val e = awaitPointerEvent(); if (e.type == androidx.compose.ui.input.pointer.PointerEventType.Enter || e.type == androidx.compose.ui.input.pointer.PointerEventType.Move) lit = i } } }
-                    .pointerInput(does) { detectTapGestures { does.second() } }.padding(horizontal = 10.dp, vertical = 9.dp), Arrangement.spacedBy(11.dp), Alignment.CenterVertically) {
-                    Icon(icon, 17.dp, if (on) Ink.pandan else Ink.mute)
-                    Txt(label, type.label.copy(color = Ink.ivory, fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold), Modifier.weight(1f, fill = false), 1)
-                    does.first?.let { letter ->
+                    .pointerInput(i) { detectTapGestures { now.does() } }.padding(horizontal = 10.dp, vertical = 9.dp), Arrangement.spacedBy(11.dp), Alignment.CenterVertically) {
+                    Icon(l.icon, 17.dp, if (on || l.lit) Ink.pandan else Ink.mute)
+                    Txt(l.name, type.label.copy(color = Ink.ivory, fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold), Modifier.weight(1f, fill = false), 1)
+                    l.letter?.let { letter ->
                         Spacer(Modifier.weight(1f).widthIn(min = 18.dp))
                         Row(horizontalArrangement = Arrangement.spacedBy(3.dp)) { for (k in listOf(commandKey(), letter)) Box(Modifier.heightIn(min = 20.dp).widthIn(min = 20.dp).background(Color(0x14FFFFFF), RoundedCornerShape(5.dp)).padding(horizontal = 5.dp), Alignment.Center) { Txt(k, type.small.copy(color = Ink.mute, fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold), maxLines = 1) } }
                     }

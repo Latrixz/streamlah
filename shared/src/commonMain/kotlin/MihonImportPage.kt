@@ -15,7 +15,7 @@ import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.launch
 
 /*
- * Import from Mihon, on a page of its own (as Sync's): what the backup holds first, nothing added yet; then the import, step
+ * Import from Mihon, Aniyomi or Kototoro, on a page of its own (as Sync's): what the backup holds first, nothing added yet; then the import, step
  * by step, which goes on when the page is left; then what it did. Outside a private space its NSFW titles have a card of their
  * own: kept, sealed, for the space (its drop box, Space.kt), put in it now with its password, or left out.
  */
@@ -39,6 +39,8 @@ class MihonImport(val plan: Store.MihonPlan, val canKeep: Boolean) {
     var phase by mutableStateOf(MihonPhase.Review)
     var way by mutableStateOf(if (canKeep) NsfwWay.Keep else NsfwWay.Now)
     val counts = MihonCounts()
+    /** Its titles of sources that Streamlah can't open ([Store.MihonPlan.closed]) come into the library all the same. */
+    var keepClosed by mutableStateOf(true)
     var installing by mutableStateOf(false)
     var installed by mutableStateOf<List<String>>(emptyList())
     /** NSFW titles kept for the space, put in it now: null until so. */
@@ -69,7 +71,7 @@ fun MihonImportPage(nav: Nav) {
     Box(Modifier.fillMaxSize().ground(), Alignment.TopCenter) { Margins(150.dp, 110.dp) { val middle = centred(780.dp, edge); LazyColumn(Modifier.fillMaxSize().then(middle.modifier).focusGroup().scrollBar(list), list, contentPadding = PaddingValues(middle.side, 28.dp + barHeight(), middle.side, 190.dp)) { grouped(10.dp) {
         when (m.phase) {
             MihonPhase.Review -> {
-                item { PageHead(tr("Import from Mihon"), nav, tr("What your backup holds. Nothing is added until you import it")) }
+                item { PageHead(tr("Import your library"), nav, tr("What your backup holds. Nothing is added until you import it")) }
                 library(b, if (store.space != null) tr("Into this private space's My list, its categories as lists of their own") else tr("Into My list, its categories as lists of their own"))
                 if (p.install.isNotEmpty()) {
                     heading(tr("Sources to install"))
@@ -80,6 +82,12 @@ fun MihonImportPage(nav: Nav) {
                     heading(tr("Not found here"))
                     for (x in p.missing) item(contentType = SettingRow) { Pick(x, false, opens = false) {} }
                     aside(tr("Their titles are kept all the same. They open once a source of theirs is installed in Extensions"))
+                }
+                if (p.closed.isNotEmpty()) {
+                    heading(tr("{1} titles that Streamlah can't open", p.closed.size))
+                    item(contentType = SettingRow) { Pick(tr("Keep them in my library"), m.keepClosed, note = tr("Their names and covers stay, but they don't open")) { m.keepClosed = true } }
+                    item(contentType = SettingRow) { Pick(tr("Leave them out"), !m.keepClosed) { m.keepClosed = false } }
+                    aside(tr("From sources only the other app has: {1}", p.closed.groupBy { b.sources[it.source] ?: it.source }.entries.sortedByDescending { it.value.size }.joinToString(", ") { it.key }))
                 }
                 if (nsfw != null) {
                     heading(tr("{1} NSFW titles", nsfw.library.size))
@@ -97,7 +105,7 @@ fun MihonImportPage(nav: Nav) {
                 item(contentType = SettingRow) { step(tr("My list and its lists"), m.counts.library, if (m.counts.library) tr("{1} titles added", m.counts.mine) else null) }
                 item(contentType = SettingRow) {
                     val o = m.counts.opening
-                    step(tr("Keep reading"), m.counts.done, if (o != null && !m.counts.done) tr("Opening your titles at their sources, {1} of {2}", o.first, o.second) else null)
+                    step(if (b.plain) tr("Keep reading") else tr("Keep reading and watching"), m.counts.done, if (o != null && !m.counts.done) tr("Opening your titles at their sources, {1} of {2}", o.first, o.second) else null)
                 }
                 if (nsfw != null && m.way == NsfwWay.Keep && m.kept != null) item(contentType = SettingRow) { step(tr("Kept for your private space"), true, counted(m.kept ?: 0, "title")) }
                 if (nsfw != null && m.way == NsfwWay.Now && m.counts.done) item(contentType = SettingRow) { step(tr("Putting them in your private space"), false, null) }
@@ -105,11 +113,11 @@ fun MihonImportPage(nav: Nav) {
             }
             MihonPhase.Done -> {
                 val c = m.counts
-                item { PageHead(if (c.mine + c.reading + c.lists + c.chapters + (m.putIn ?: 0) > 0) tr("Your Mihon library is here") else tr("Import from Mihon"), nav, tr("New chapters since your backup show in Updates")) }
+                item { PageHead(if (c.mine + c.reading + c.lists + c.chapters + (m.putIn ?: 0) > 0) tr("Your library is here") else tr("Import your library"), nav, tr("New chapters since your backup show in Updates")) }
                 item(contentType = SettingRow) { Pick(tr("My list"), false, value = c.mine.toString(), opens = false) {} }
                 if (c.lists > 0) item(contentType = SettingRow) { Pick(tr("Lists named as your categories"), false, value = c.lists.toString(), opens = false) {} }
-                item(contentType = SettingRow) { Pick(tr("Keep reading"), false, value = c.reading.toString(), opens = false) {} }
-                item(contentType = SettingRow) { Pick(tr("Chapters marked read"), false, value = c.chapters.toString(), opens = false) {} }
+                item(contentType = SettingRow) { Pick(if (b.plain) tr("Keep reading") else tr("Keep reading and watching"), false, value = c.reading.toString(), opens = false) {} }
+                item(contentType = SettingRow) { Pick(if (b.plain) tr("Chapters marked read") else tr("Chapters and episodes marked"), false, value = c.chapters.toString(), opens = false) {} }
                 if (nsfw != null) item(contentType = SettingRow) {
                     val n = nsfw.library.size
                     when {
@@ -124,6 +132,7 @@ fun MihonImportPage(nav: Nav) {
                     for (x in c.missing) item(contentType = SettingRow) { Pick(x, false, opens = false) {} }
                     aside(tr("Their titles are kept all the same. They open once a source of theirs is installed in Extensions"))
                 }
+                if (b.placed) aside(tr("What you read and watched is marked as each title is opened or updated, by how far you were: it may be a little off"), top = 6.dp)
                 if (c.unopened > 0) aside(tr("{1} couldn't be opened just now: import again later.", c.unopened), top = 6.dp)
                 if (!store.platform.reads) aside(tr("Manga can't be read on this device. Import it on another, and sync brings it here."), top = 6.dp)
             }
@@ -154,9 +163,13 @@ fun MihonImportPage(nav: Nav) {
 private fun LazyListScope.library(b: MihonBackup, note: String) {
     heading(tr("Your library"))
     item(contentType = SettingRow) { Pick(tr("Titles"), false, value = b.library.size.toString(), opens = false) {} }
+    // Of what kinds, where there is more than manga.
+    if (!b.plain) for ((name, n) in b.kinds) if (n > 0) item(contentType = SettingRow) { Pick(name, false, value = n.toString(), opens = false) {} }
     if (b.usedCategories.isNotEmpty()) item(contentType = SettingRow) { Pick(tr("Categories"), false, value = b.usedCategories.size.toString(), opens = false) {} }
-    item(contentType = SettingRow) { Pick(tr("Chapters read"), false, value = b.read.toString(), opens = false) {} }
+    if (b.chaptersRead > 0 || b.plain) item(contentType = SettingRow) { Pick(tr("Chapters read"), false, value = b.chaptersRead.toString(), opens = false) {} }
+    if (b.episodesSeen > 0) item(contentType = SettingRow) { Pick(tr("Episodes watched"), false, value = b.episodesSeen.toString(), opens = false) {} }
     aside(note)
+    if (b.placed) aside(tr("What you read and watched is marked as each title is opened or updated, by how far you were: it may be a little off"))
 }
 
 /** A step of the import: done (a tick), under way, or waiting. */

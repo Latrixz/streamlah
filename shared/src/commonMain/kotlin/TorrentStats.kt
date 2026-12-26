@@ -42,14 +42,14 @@ private fun TorrentStats.health(waiting: Boolean): Color = when {
 
 /**
  * The torrent that plays, over the video. [small]: all is well and the controls are away, so a line of the speed, seeds and
- * peers, and buffer is enough; the whole card comes back with the controls, or by itself when there is trouble.
+ * peers, and buffer is enough; the whole card comes back with the controls, or by itself when there is trouble. It grows from the [side] it lies at.
  */
 @Composable
-fun TorrentCard(stats: TorrentStats?, waiting: Boolean, seen: Seen, small: Boolean, modifier: Modifier = Modifier) {
+fun TorrentCard(stats: TorrentStats?, waiting: Boolean, seen: Seen, small: Boolean, side: Alignment, modifier: Modifier = Modifier) {
     androidx.compose.animation.AnimatedContent(
         small, modifier,
         transitionSpec = { (androidx.compose.animation.fadeIn(androidx.compose.animation.core.tween(260)) togetherWith androidx.compose.animation.fadeOut(androidx.compose.animation.core.tween(200))).using(androidx.compose.animation.SizeTransform(clip = false)) },
-        contentAlignment = if (seen == Seen.Tv) Alignment.TopEnd else Alignment.TopStart,
+        contentAlignment = side,
     ) { little -> if (little) TorrentLine(stats, waiting, seen) else TorrentWhole(stats, waiting, seen) }
 }
 

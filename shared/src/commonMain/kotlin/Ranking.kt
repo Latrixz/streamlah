@@ -51,7 +51,10 @@ fun gigabytesIn(name: String): Double? = sizeMark.find(name)?.let { m ->
     val n = m.groupValues[1].replace(',', '.').toDoubleOrNull() ?: return null
     when (m.groupValues[2].lowercase().first()) { 't' -> n * 1024; 'm' -> n / 1024; else -> n }
 }
-/** Too large to start soon from most hosts: a remux of tens of GB (over 20 GB; over 8 on a weak device, often on slower Wi-Fi). */
+/** [s]'s file in GB: as its add-on says it, else as its name does; null where neither says. */
+fun gigabytesOf(s: Stream): Double? = if (s.bytes > 0) s.bytes / 1e9 else gigabytesIn(s.name)
+/** Too large to start soon from most hosts: a remux of tens of GB (over 20 GB; over 8 on a weak device, often on slower Wi-Fi). By its name alone:
+ *  what the person left to the app is chosen as it was before add-ons' own sizes were read. */
 fun isHuge(s: Stream, weak: Boolean) = (gigabytesIn(s.name) ?: 0.0) > if (weak) 8.0 else 20.0
 
 /** Hard on this device: on a weak one, HEVC, AV1, 10-bit and Dolby Vision; on any, Dolby Vision alone (no HDR beside it). */
@@ -76,14 +79,20 @@ class HostRecord(val score: Double, val failing: Boolean)
  * separated by commas, any case, each a word or words a stream's name says ("RD+", "1080p", "Vidcloud"), or between slashes a
  * pattern ("/\b(4k|2160p)\b/"). Of [first], the earlier word wins. A pattern that isn't one is taken as written.
  */
-class Wanted(first: String, last: String) {
+class Wanted(first: String, last: String, /** The sources to play first, in their order ([Orders.first]). */ val sources: List<FirstSource> = emptyList(), /** Which file goes first ([Orders.fileSize]). */ val size: FileSize = FileSize.Auto) {
     private val first = termsOf(first); private val last = termsOf(last)
-    val none get() = first.isEmpty() && last.isEmpty()
+    private val places = sources.withIndex().reversed().associate { it.value.id to it.index }
+    val none get() = first.isEmpty() && last.isEmpty() && !ordered
+    /** The person chose sources or a size: their own order. */
+    val ordered get() = sources.isNotEmpty() || size != FileSize.Auto
+    /** Which of [sources] gave [s]: 0 for the first, one past them all where none did. */
+    fun source(s: Stream): Int = listOfNotNull(s.by?.let { places[it] }, s.from?.let { places[streamServerKey(it)] }).minOrNull() ?: sources.size
     /** Which of the first words [s] says: 0 for the first, and one past them all where it says none. */
     fun rank(s: Stream): Int { val t = textOf(s); return first.indexOfFirst { it.containsMatchIn(t) }.let { if (it < 0) first.size else it } }
     fun isLast(s: Stream) = textOf(s).let { t -> last.any { it.containsMatchIn(t) } }
     companion object {
-        private fun textOf(s: Stream) = if (s.file == null) s.name else s.name + " " + s.file
+        // What gave it counts too: an add-on whose streams don't say its name was put first (held, Play X first) and nothing came of it.
+        private fun textOf(s: Stream) = if (s.file == null && s.from == null) s.name else listOfNotNull(s.name, s.file, s.from).joinToString(" ")
         /** By the commas, but not those inside a /pattern/. */
         internal fun split(words: String): List<String> {
             val out = ArrayList<String>(); val now = StringBuilder(); var pattern = false
@@ -128,6 +137,8 @@ fun soundNext(names: List<String>, on: Int, tried: Set<Int>, wanted: List<String
  * copy, one this device decodes easily, one not of tens of GB, the one whose server answers soonest where its source says ([Stream.waits]), the host that has played most, then most seeders; else as they came. Before all of
  * that, the person's own words ([wanted]): those it says to play last go last, and those to play first, first. After them and
  * the cam-filmed, those of the languages and qualities wanted ([mine]), then the languages chosen for the sound ([sound], see [soundRank]).
+ * The sources the person put first ([Wanted.sources]) go before all of that but what plays last and the cam-filmed; and where they
+ * chose the largest or the smallest file ([Wanted.size]), those within [most] go by it, before their quality.
  * [files], for a download: of those of one quality, the smallest file its name says first (-1), or the largest (1); 0 for neither.
  */
 fun ranked(streams: List<Stream>, most: Int, weak: Boolean = false, host: (String) -> HostRecord? = { null }, wanted: Wanted? = null, sound: List<String> = emptyList(), mine: Mine? = null, files: Int = 0): List<Stream> {
@@ -142,6 +153,9 @@ fun ranked(streams: List<Stream>, most: Int, weak: Boolean = false, host: (Strin
     val last = ints { if (wanted?.isLast(it) == true) 1 else 0 }
     val first = ints { wanted?.rank(it) ?: 0 }
     val junk = ints { if (isJunk(it)) 1 else 0 }
+    val chosen = wanted?.sources?.isNotEmpty() == true
+    val junkFirst = if (chosen) junk else IntArray(n)
+    val source = ints { if (chosen) wanted!!.source(it) else 0 }
     val notMine = ints { if (mine != null && !mine.fits(it)) 1 else 0 }
     val heard = ints { soundRank(it.name, tongues) }
     val failing = ints { if (record(it)?.failing == true) 1 else 0 }
@@ -150,6 +164,8 @@ fun ranked(streams: List<Stream>, most: Int, weak: Boolean = false, host: (Strin
     val over = ints { if (most <= 0 || it.quality in 1..most) 0 else 1 }
     val size = ints { val q = it.quality; if (most <= 0 || q <= most) q else -q }
     val file = reals { if (files == 0) 0.0 else gigabytesIn(it.name)?.let { g -> g * -files } ?: Double.MAX_VALUE }
+    val bySize = wanted?.size?.takeIf { it != FileSize.Auto }
+    val own = reals { if (bySize == null || most > 0 && it.quality !in 1..most) 0.0 else gigabytesOf(it)?.let { g -> if (bySize == FileSize.Largest) -g else g } ?: Double.MAX_VALUE }
     val heavy = ints { if (isHeavy(it, weak)) 1 else 0 }
     val huge = ints { if (isHuge(it, weak)) 1 else 0 }
     val played = reals { record(it)?.score ?: 0.5 }
@@ -157,7 +173,7 @@ fun ranked(streams: List<Stream>, most: Int, weak: Boolean = false, host: (Strin
     val waits = ints { it.waits / 300 }
     val seeds = ints { seedsIn(it.name) }
     return (0 until n).sortedWith(
-        compareBy<Int>({ last[it] }, { first[it] }, { junk[it] }, { notMine[it] }, { heard[it] }, { failing[it] }, { fetched[it] }, { over[it] })
+        compareBy<Int>({ last[it] }, { junkFirst[it] }, { source[it] }, { first[it] }, { junk[it] }, { notMine[it] }, { heard[it] }, { failing[it] }, { fetched[it] }, { over[it] }, { own[it] })
             .thenByDescending { size[it] }
             .thenBy { file[it] }
             .thenBy { ready[it] }

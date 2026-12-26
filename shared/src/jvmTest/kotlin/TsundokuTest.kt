@@ -61,7 +61,7 @@ class TsundokuTest {
             listAddresses("tsundoku://add-repo?url=https%3A%2F%2Fraw.githubusercontent.com%2Fnovelsourcery%2Fextensions%2Frepo%2Findex.min.json"))
         assertEquals("https://raw.githubusercontent.com/novelsourcery/extensions/repo/index.pb", listAddresses("https://raw.githubusercontent.com/novelsourcery/extensions/repo/index.min.json").first())
         assertTrue(looksLikeAddress("tsundoku://add-repo?url=https://x/index.min.json"))
-        assertEquals(Link(Gives.List, "https://raw.githubusercontent.com/novelsourcery/extensions/repo/index.pb"),
+        assertEquals(Link(Gives.List, "https://raw.githubusercontent.com/novelsourcery/extensions/repo/index.min.json"),
             parseLink("tsundoku://add-repo?url=https%3A%2F%2Fraw.githubusercontent.com%2Fnovelsourcery%2Fextensions%2Frepo%2Findex.min.json"))
     }
 }

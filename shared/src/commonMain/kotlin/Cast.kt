@@ -142,6 +142,7 @@ class CastAware(first: Player) : Player, TakesFrames {
     override val going get() = on.going
     override val liveMs get() = on.liveMs
     override val live get() = on.live
+    override val liveEdgeMs get() = on.liveEdgeMs
     override val buffering get() = on.buffering
     override val ended get() = on.ended || remote == null && stuck === local
     /** The stream the TV plays, where it plays another than the one given it. */
@@ -194,6 +195,11 @@ class CastAware(first: Player) : Player, TakesFrames {
     override fun look(prefs: Prefs) = local.look(prefs)
     override fun subFont(f: SubFont?) = local.subFont(f)
     override fun upscale(shaders: List<String>) = local.upscale(shaders)
+    override fun upscaleBy(strength: Float) = local.upscaleBy(strength)
+    override fun tune(e: VideoEffects) = local.tune(e)
+    /** What a TV plays isn't upscaled. */
+    override val canUpscale get() = on === local && local.canUpscale
+    override fun compare(at: Compare?) = local.compare(at)
     override fun toggle() = on.toggle()
     override fun pause() = on.pause()
     override fun play() = on.play()

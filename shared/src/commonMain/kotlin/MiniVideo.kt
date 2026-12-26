@@ -55,12 +55,12 @@ fun PlayerLayer(nav: Nav, wide: Boolean) {
             val d = LocalDensity.current
             val safe = WindowInsets.safeDrawing
             // Clear of the system's bars, the tabs on a phone and the rail beside them elsewhere (on the right where words go from the right).
-            val tabs = top == null
-            val rail = if (wide && tabs) 88.dp else 12.dp
+            val tabs = top == null; val below = LocalTabsBelow.current
+            val rail = if (wide && !below && tabs) 88.dp else 12.dp
             val left = safe.getLeft(d, LayoutDirection.Ltr) + with(d) { (if (Lang.rtl) 12.dp else rail).roundToPx() }
             val right = safe.getRight(d, LayoutDirection.Ltr) + with(d) { (if (Lang.rtl) rail else 12.dp).roundToPx() }
             val topEdge = safe.getTop(d) + with(d) { 12.dp.roundToPx() }
-            val bottom = safe.getBottom(d) + with(d) { (if (!wide && tabs) 84.dp else 12.dp).roundToPx() }
+            val bottom = safe.getBottom(d) + with(d) { (if ((!wide || below) && tabs) 84.dp else 12.dp).roundToPx() }
             // Its shape: what it goes to (the picture's), and where it is on the way there.
             var shape by remember { mutableFloatStateOf(16f / 9f) }
             val ratio = remember { Animatable(16f / 9f) }
@@ -127,7 +127,7 @@ fun PlayerLayer(nav: Nav, wide: Boolean) {
  * A thin line along its foot says how far it is.
  */
 @Composable
-internal fun BoxScope.MiniKeys(player: Player, step: Int, desk: Boolean, moves: MiniMoves, onToggle: () -> Unit, onStep: (Long) -> Unit, onGrow: () -> Unit, onClose: () -> Unit) {
+internal fun BoxScope.MiniKeys(player: Player, title: Title, step: Int, desk: Boolean, moves: MiniMoves, onToggle: () -> Unit, onStep: (Long) -> Unit, onGrow: () -> Unit, onClose: () -> Unit) {
     var shown by remember { mutableStateOf(false) }
     var touched by remember { mutableIntStateOf(0) }
     // A finger's keys go again after a while; the mouse's while it is over the video.
@@ -150,13 +150,14 @@ internal fun BoxScope.MiniKeys(player: Player, step: Int, desk: Boolean, moves: 
             Box(Modifier.align(Alignment.TopStart).padding(2.dp)) { PlayerKey(PlayerIcons.full, tr("Back to the player"), 30, onClick = onGrow) }
             Box(Modifier.align(Alignment.TopEnd).padding(2.dp)) { PlayerKey(Icons.close, tr("Close"), 30, onClick = onClose) }
             Row(Modifier.align(Alignment.Center).padding(top = 8.dp), Arrangement.spacedBy(6.dp), Alignment.CenterVertically) {
-                PlayerKey(PlayerIcons.rewind(step), tr("{1} seconds back", step), 32) { onStep(-step * 1000L); touched++ }
+                val seeks = liveKindOf(player, title) != LiveKind.Edge
+                if (seeks) PlayerKey(PlayerIcons.rewind(step), tr("{1} seconds back", step), 32) { onStep(-step * 1000L); touched++ }
                 val going = player.going && !player.ended
                 Box(Modifier.background(Color(0x66000000), CircleShape)) { PlayerKey(if (going) PlayerIcons.pause else PlayerIcons.play, if (going) tr("Pause") else tr("Play"), 42) { onToggle(); touched++ } }
-                PlayerKey(PlayerIcons.ahead(step), tr("{1} seconds ahead", step), 32) { onStep(step * 1000L); touched++ }
+                if (seeks) PlayerKey(PlayerIcons.ahead(step), tr("{1} seconds ahead", step), 32) { onStep(step * 1000L); touched++ }
             }
         }
-        if (player.durationMs > 0) Box(Modifier.align(Alignment.BottomStart).fillMaxWidth().height(3.dp).background(Color(0x4DFFFFFF))) {
+        if (player.seeks) Box(Modifier.align(Alignment.BottomStart).fillMaxWidth().height(3.dp).background(Color(0x4DFFFFFF))) {
             Box(Modifier.fillMaxHeight().fillMaxWidth((player.positionMs.toFloat() / player.durationMs).coerceIn(0f, 1f)).background(Ink.pandan))
         }
     }

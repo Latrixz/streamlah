@@ -28,6 +28,9 @@ internal class IosSiteView(start: String, popups: Boolean) : SiteView(start, pop
     }
     /** The link being gone to says it is a download. */
     private var keeping = false
+    /** When the app itself was asked to go somewhere (an address typed, Open anyway), until that page comes: the redirects from there are let through. */
+    private var asked: kotlin.time.TimeMark? = null
+    private fun askedNow() = asked?.let { it.elapsedNow().inWholeSeconds < 15 } == true
     private val goes = object : NSObject(), WKNavigationDelegateProtocol, WKUIDelegateProtocol {
         override fun webView(webView: WKWebView, decidePolicyForNavigationAction: WKNavigationAction, decisionHandler: (WKNavigationActionPolicy) -> Unit) {
             val a = decidePolicyForNavigationAction
@@ -38,7 +41,7 @@ internal class IosSiteView(start: String, popups: Boolean) : SiteView(start, pop
             val host = a.request.URL?.host.orEmpty()
             if (main && siteOf(u) != siteOf(webView.URL?.absoluteString ?: at)) {
                 val pressed = a.navigationType == WKNavigationTypeLinkActivated || a.navigationType == WKNavigationTypeBackForward || a.navigationType == WKNavigationTypeReload
-                if ((!FilterLists.offOn(webView.URL?.absoluteString ?: at) && (AdShield.blocks(host) || FilterLists.now?.refuses(host, webView.URL?.absoluteString) == true)) || (!pressed && !this@IosSiteView.popups)) { stoppedAt(BlockKind.Jump, u); return decisionHandler(WKNavigationActionPolicy.WKNavigationActionPolicyCancel) }
+                if ((!FilterLists.offOn(webView.URL?.absoluteString ?: at) && (AdShield.blocks(host) || FilterLists.now?.refuses(host, webView.URL?.absoluteString) == true)) || (StrictSites.on(webView.URL?.absoluteString ?: at) && !pressed && !askedNow() && !this@IosSiteView.popups)) { stoppedAt(BlockKind.Jump, u); return decisionHandler(WKNavigationActionPolicy.WKNavigationActionPolicyCancel) }
             }
             // A link that says it is a download (its `download` attribute): what it leads to is a file to keep, not a page to go to.
             if (main || a.shouldPerformDownload) keeping = a.shouldPerformDownload
@@ -56,6 +59,7 @@ internal class IosSiteView(start: String, popups: Boolean) : SiteView(start, pop
             decisionHandler(WKNavigationResponsePolicy.WKNavigationResponsePolicyAllow)
         }
         @ObjCSignatureOverride override fun webView(webView: WKWebView, didStartProvisionalNavigation: WKNavigation?) { loaded(false) }
+        @ObjCSignatureOverride override fun webView(webView: WKWebView, didCommitNavigation: WKNavigation?) { asked = null }
         @ObjCSignatureOverride override fun webView(webView: WKWebView, didFinishNavigation: WKNavigation?) { loaded(true); webView.URL?.absoluteString?.let { went(it) }; webView.title?.let { named(it) } }
         override fun webViewWebContentProcessDidTerminate(webView: WKWebView) { webView.reload() }
         // Pop-ups: never a window of their own. Where the person let them through, they open here.
@@ -93,7 +97,7 @@ internal class IosSiteView(start: String, popups: Boolean) : SiteView(start, pop
     override fun evalQuietly(script: String) { page.evaluateJavaScript(script, null) }
     // Turned: the page's script fits it again, and the page's own zoom goes back to its least.
     override fun turned() { super.turned(); page.scrollView.setZoomScale(page.scrollView.minimumZoomScale, false) }
-    override fun go(url: String) { NSURL.URLWithString(url)?.let { page.loadRequest(NSURLRequest.requestWithURL(it)) } }
+    override fun go(url: String) { NSURL.URLWithString(url)?.let { asked = kotlin.time.TimeSource.Monotonic.markNow(); page.loadRequest(NSURLRequest.requestWithURL(it)) } }
     override fun pause() { page.evaluateJavaScript("document.querySelectorAll('video,audio').forEach(function(v){try{v.pause()}catch(e){}})", null) }
     override fun resume() {}
     override fun close() {

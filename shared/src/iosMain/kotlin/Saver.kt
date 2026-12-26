@@ -35,6 +35,10 @@ internal class IosSaver {
             else h["content-range"]?.substringAfter('/')?.toLongOrNull() ?: if (code == 200) h["content-length"]?.toLongOrNull() ?: -1 else -1
         }
     }
+    /** The heights to choose from inside a list (see [heightsIn]). */
+    suspend fun heights(url: String, headers: Map<String, String>): List<Int> = withContext(Dispatchers.Default) {
+        heightsIn(url) { u -> val g = Net.ask(request(u, headers).apply { setTimeoutInterval(10.0) }); ok(g.code); g.url to g.text }
+    }
     /** How it comes, a little of it read (see [paceOf]). What came before a server stopped sending counts: that is how slow it is. */
     suspend fun pace(url: String, hls: Boolean, headers: Map<String, String>, most: Int): Pace? = withContext(Dispatchers.Default) {
         fun brief(u: String, from: Long = 0, length: Long = -1) = request(u, headers, from, length).apply { setTimeoutInterval(15.0) }

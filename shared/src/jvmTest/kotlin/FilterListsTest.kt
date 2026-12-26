@@ -108,4 +108,15 @@ var document = { documentElement: {}, head: { appendChild: function(s) { s.isCon
         for (h in listOf("www.youtube.com", "m.youtube.com", "i.ytimg.com", "rr1---sn-abc.googlevideo.com", "www.google.com", "fonts.googleapis.com", "cdn.jsdelivr.net", "www.themoviedb.org", "image.tmdb.org", "github.com", "raw.githubusercontent.com", "kisskh.co", "www.netflix.com", "cdnjs.cloudflare.com", "ajax.googleapis.com", "www.gstatic.com"))
             assertFalse(r.refuses(h, "https://www.youtube.com/"), h)
     }
+
+    /** A page a video is looked for on goes by the lists, but where they have the player's or the site's own server, or the person let its ads on. */
+    @Test fun forVideos() {
+        val g = Filters.parse(listOf("||ads.example^\n||listedplayer.example^\n||thirdplayer.example^${'$'}third-party"), "v")
+        assertTrue(FilterLists.videosBy(g, "https://player.example/e/1", "https://site.example/ep-1"))
+        assertTrue(FilterLists.videosBy(g, "https://site.example/ep-1", null))
+        assertFalse(FilterLists.videosBy(g, "https://www.listedplayer.example/e/1", "https://site.example/ep-1"))
+        assertFalse(FilterLists.videosBy(g, "https://thirdplayer.example/e/1", null))
+        val was = FilterLists.allowed
+        try { FilterLists.allowed = setOf("site.example"); assertFalse(FilterLists.videosBy(g, "https://player.example/e/1", "https://site.example/ep-1")) } finally { FilterLists.allowed = was }
+    }
 }

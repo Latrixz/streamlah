@@ -106,10 +106,12 @@ object AndroidCrashes {
         val f = startMark(context)
         // The same process's (the screen made again, turned or restored) is this run's, not one that failed.
         val before = runCatching { f.takeIf { it.isFile }?.readLines()?.let { l -> l[0].trim().split(' ').let { FailedStart(it[0].toInt(), it[1].toLong(), l.drop(1).filter(String::isNotBlank), it.getOrNull(2)?.toLongOrNull() ?: 0L, it.getOrNull(3)?.toIntOrNull() ?: -1, it.getOrNull(4)?.toLongOrNull() ?: -1L) } } }.getOrNull()
-            ?.takeIf { it.pid != android.os.Process.myPid() && (watchOpen || !it.settled && (!it.hidden || failedHow(context, it.pid))) }
+            ?.takeIf { it.pid != android.os.Process.myPid() && !installedSince(context, it.at) && (watchOpen || !it.settled && (!it.hidden || failedHow(context, it.pid))) }
         begin(context, f)
         return before
     }
+    /** Installed after that run began (an update, Make it faster on a TV): Android closes the app for it, and what failed in the version before is past. */
+    private fun installedSince(context: Context, at: Long) = runCatching { context.packageManager.getPackageInfo(context.packageName, 0).lastUpdateTime > at }.getOrDefault(false)
     /**
      * Android says the run of [pid] crashed, crashed in native code, didn't answer or failed to start: a run put away that ended
      * so is still shown. One put away and let go of for memory isn't (a Xiaomi's, frozen behind another app 1 s after Home was

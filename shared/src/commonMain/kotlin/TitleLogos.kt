@@ -18,7 +18,7 @@ class TitleLogos(private val platform: Platform, private val scope: CoroutineSco
     private var saving: Job? = null
     init { scope.launch { load() } }
 
-    private suspend fun load() {
+    internal suspend fun load() {
         if (read) return
         val kept = withContext(Dispatchers.Default) { platform.read(FILE)?.takeIf { it.isNotEmpty() }?.let { runCatching { Json.decodeFromString<Map<String, String>>(it) }.getOrNull() } }.orEmpty()
         // What was learnt meanwhile is newer.
@@ -38,5 +38,9 @@ class TitleLogos(private val platform: Platform, private val scope: CoroutineSco
         saving = scope.launch { delay(1500); val text = Json.encodeToString(known.toMap()); withContext(Dispatchers.Default) { platform.write(FILE, text) } }
     }
 
-    private companion object { const val FILE = "logos.json"; const val MOST = 3000 }
+    /** The wide picture, without its name on it, a banner found for a title ([BannerLooks]), beside its logo; null: none known. */
+    fun pictureOf(key: String): String? = known[PICTURE + key]?.takeIf { it.isNotEmpty() && !Shapes.poster(it) }
+    suspend fun keepPicture(key: String, url: String) = keep(PICTURE + key, url)
+
+    private companion object { const val PICTURE = "picture:"; const val FILE = "logos.json"; const val MOST = 3000 }
 }

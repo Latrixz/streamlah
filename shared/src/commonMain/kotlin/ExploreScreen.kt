@@ -128,7 +128,7 @@ fun ExploreScreen(nav: Nav) {
     // On a phone's picture one button stands for them all.
     // All of them in one panel that stays open while they are chosen, the rows changing behind it.
     fun filters() { drop = 7; nav.filters = FilterPanel({ seekGroups(store, what, nav.seek.of(what, store.prefs, store.adult).on(view, what), { f -> nav.seek = f(nav.seek) },
-        language = { l -> store.setPrefs { it.copy(exploreLanguage = l) } }, country = { c -> store.setPrefs { it.copy(exploreCountry = c) } }, from = view) }) { reset() } }
+        language = { l -> if (what.tmdb) store.setPrefs { it.copy(exploreLanguage = l) } else nav.seek = nav.seek.copy(language = l) }, country = { c -> store.setPrefs { it.copy(exploreCountry = c) } }, from = view) }) { reset() } }
     val open: (Title) -> Unit = { nav.openCatalogued(store, it) }
     val (pulls, pullMark) = rememberPull(x.busy) { x.load(what, seek, again = true, from = if (view == Catalog.Nuvio) Catalog.own(what) else view); if (mine.isNotEmpty()) store.trackers.lists.pull(true) }
     // Another category, other filters.
@@ -143,11 +143,14 @@ fun ExploreScreen(nav: Nav) {
     val inUse = listOfNotNull(
         seek.genre?.let { tr(it) to { nav.seek = nav.seek.copy(genre = null) } }, seek.topic?.let { tr(it) to { nav.seek = nav.seek.copy(topic = null) } },
         seek.year?.let { "$it" to { nav.seek = nav.seek.copy(year = null) } }, seek.rating?.let { tr("★ {1} and up", it) to { nav.seek = nav.seek.copy(rating = null) } },
-        seek.language?.let { tr(exploreLanguages.getValue(it)) to { store.setPrefs { p -> p.copy(exploreLanguage = null) } } }, seek.country?.let { countryShown(it) to { store.setPrefs { p -> p.copy(exploreCountry = null) } } },
+        seek.language?.let { tr(exploreLanguages.getValue(it)) to { if (what.tmdb) store.setPrefs { p -> p.copy(exploreLanguage = null) } else nav.seek = nav.seek.copy(language = null) } }, seek.country?.let { countryShown(it) to { store.setPrefs { p -> p.copy(exploreCountry = null) } } },
     ) + ani.inUse()
     var was by remember { mutableStateOf(what) }
     LaunchedEffect(what) { if (was != what) { was = what; nav.seek = Seek() } }
-    Box { Margins(60.dp, 64.dp) { LazyColumn(Modifier.fillMaxSize().then(pulls).scrollBar(list), list, contentPadding = PaddingValues(bottom = 110.dp)) {
+    // Its buttons on a phone are glass over the page; under the Wheel the top has only its name, which needs the dark.
+    val wheeled = wheelOn()
+    val head = if (wide || wheeled) null else rememberHeadBehind()
+    Box { Margins(60.dp, 64.dp) { LazyColumn(Modifier.fillMaxSize().keptBehind(head).then(pulls).scrollBar(list), list, contentPadding = PaddingValues(bottom = 110.dp)) {
         item(key = "head", contentType = 1) {
             Column {
                 val head = @Composable {
@@ -218,28 +221,27 @@ fun ExploreScreen(nav: Nav) {
         }
         if (rows.isEmpty() && shelves.isEmpty() && !addonsView && !nsfwOnly) {
             val why = x.failed
-            if (why != null) item(key = "failed") { Column(Modifier.padding(horizontal = edge, vertical = 30.dp)) { Txt(why, type.body, maxLines = 4); Spacer(Modifier.height(16.dp)); Button(tr("Try again"), null, Look.Primary) { x.load(what, seek, true) } } }
+            if (why != null) item(key = "failed") { NotReached(why, x.blocked, nav, Modifier.padding(horizontal = edge, vertical = 30.dp)) { x.load(what, seek, true) } }
             else item(key = "bones") { Column(Modifier.padding(horizontal = edge)) {
                 Bone(Modifier.padding(bottom = 10.dp).size(150.dp, 20.dp)); Row(Modifier.padding(top = 8.dp), Arrangement.spacedBy(14.dp)) { repeat(if (wide) 7 else 3) { Bone(Modifier.size(cardW, cardW * 1.5f), 10.dp) } }
             } }
         }
     } }
     // Under the Wheel its two buttons are the category and Filters, beside the tabs: the top keeps only its name.
-    val wheeled = wheelOn()
     WheelSides(nav, Tab.Explore, pill?.let { (m, name) -> Side(m.icon, name) { pickMedia() } }, Side(Icons.options, tr("Filters"), lit = seek.any) { filters() })
-    if (!wide && wheeled) HeadBar(list, edge, if (switching) { { SwitchLine(viewNames, views.indexOf(view)) { show(it) } } } else null) { Txt(Tab.Explore.label, LocalType.current.title, Modifier.weight(1f)) }
-    else if (!wide) HeadBar(list, edge, if (switching) { { SwitchLine(viewNames, views.indexOf(view)) { show(it) } } } else null) {
+    if (!wide && wheeled) HeadBar(list, edge, null, if (switching) { { SwitchLine(viewNames, views.indexOf(view)) { show(it) } } } else null) { Txt(Tab.Explore.label, LocalType.current.title, Modifier.weight(1f)) }
+    else if (!wide) HeadBar(list, edge, head, if (switching) { { SwitchLine(viewNames, views.indexOf(view)) { show(it) } } } else null) {
         // What it explores, a pill as the buttons beside it (to read over the picture), a touch choosing another and staying here:
         // the category in use (also chosen on Home's button), or without categories Explore's own tabs, which didn't fit beside search and filters.
         val (pillOf, pillName) = pill ?: (media to media.label)
         val choices = pill != null
-        Row(Modifier.weight(1f), Arrangement.Start, Alignment.CenterVertically) { Row((if (choices) Modifier.pressable(22.dp) { pickMedia() } else Modifier).height(44.dp).background(Ink.raised, RoundedCornerShape(22.dp)).padding(start = 14.dp, end = if (choices) 12.dp else 16.dp), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
+        Row(Modifier.weight(1f), Arrangement.Start, Alignment.CenterVertically) { Row((if (choices) Modifier.pressable(22.dp) { pickMedia() } else Modifier).height(44.dp).then(if (head != null) Modifier.glassy(RoundedCornerShape(22.dp)) else Modifier.background(Ink.raised, RoundedCornerShape(22.dp))).padding(start = 14.dp, end = if (choices) 12.dp else 16.dp), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
             Icon(pillOf.icon, 18.dp, pillOf.color)
             Txt(pillName, LocalType.current.small.copy(color = Ink.ivory), Modifier.weight(1f, fill = false))
             if (choices) Icon(Icons.down, 16.dp, Ink.ivory.copy(alpha = .7f))
         }
         }
-        Box(Modifier.pressable(22.dp) { filters() }.size(44.dp).background(if (seek.any) Ink.pandan else Ink.raised, androidx.compose.foundation.shape.RoundedCornerShape(22.dp)), Alignment.Center) { Icon(Icons.options, 20.dp, if (seek.any) Ink.on else Ink.ivory) }
+        Box(Modifier.pressable(22.dp) { filters() }.size(44.dp).then(if (head != null && !seek.any) Modifier.glassy(RoundedCornerShape(22.dp)) else Modifier.background(if (seek.any) Ink.pandan else Ink.raised, RoundedCornerShape(22.dp))), Alignment.Center) { Icon(Icons.options, 20.dp, if (seek.any) Ink.on else Ink.ivory) }
     }
     if (store.christmasDressed) FairyLights(Modifier.align(Alignment.TopCenter).statusBarsPadding())
     pullMark() }
@@ -388,7 +390,8 @@ fun ExploredScreen(screen: Screen.DetailsOf, nav: Nav) {
     if (store.platform.keys) LaunchedEffect(Unit) { if (screen.opened == null || !back.take()) first.take() }
     // Wide, its trailer plays behind the page where its art was: the art goes meanwhile.
     val hero = remember(t.key) { Hero(!store.prefs.trailerSound, store.prefs.trailer.dubbed) }
-    val picture = rememberAmbient { val art = d?.background ?: t.poster; if (art != null) Light(t, art, wide && !hero.showing) else null }
+    val art = rememberTitleArt(screen, d, error != null)
+    val picture = rememberAmbient { art.light(t, wide && !hero.showing) }
     val edge = if (wide) 56.dp else 20.dp
     fun watch(at: Title, from: String) { screen.opened = from; store.lend(at, t.poster, d?.background); store.startIn(at, store.prefs.mediaNow); nav.push(Screen.DetailsOf(at.copy(poster = at.poster ?: t.poster))) }
     // The stream add-ons' film, pressed in Watch on: its streams listed here at once, by add-on, as Play held lists them on its own page.
@@ -434,6 +437,7 @@ fun ExploredScreen(screen: Screen.DetailsOf, nav: Nav) {
                 Button(if (best != null) (if (t.read) tr("Read") else tr("Watch")) else if (seeker.done) tr("Not on your sources") else tr("Looking for it"), if (t.read) Icons.book else Icons.play, Look.Primary, (if (wide) Modifier else Modifier.fillMaxWidth()).focusRequester(first), best != null) { best?.let { watch(it.second, "watch") } }
                 owned?.let { (s, at) -> Button(tr("On {1}", s.name), Icons.library, modifier = if (wide) Modifier else Modifier.weight(1f)) { watch(at, "owned") } }
                 if (d != null && !t.read) TrailerButton(t, d, nav, if (wide) Modifier else Modifier.weight(1f))
+                if (shareable(store, t)) Button(tr("Share"), Icons.share, modifier = if (wide) Modifier else Modifier.weight(1f)) { shareTitle(store, nav, t) }
                 // A remote reaches the trailer's language, Fullscreen and sound here, not at the top.
                 if (wide && store.platform.isTv) HeroKeys(hero, nav, inRow = true) { first.take() }
                 // Where Simkl's catalog brought it: its page there, as Simkl asks of who shows its titles.
@@ -449,10 +453,10 @@ fun ExploredScreen(screen: Screen.DetailsOf, nav: Nav) {
     }
     Box(Modifier.fillMaxSize().ambient(picture)) { if (wide && !t.read) PageTrailer(t, d, hero, page); Margins(200.dp, 110.dp) { LazyColumn(Modifier.fillMaxSize().underBar(bar).scrollBar(page), page, contentPadding = PaddingValues(bottom = 60.dp)) {
         item(key = "head") {
-            if (wide) WideHero(hero) { poster -> Row(Modifier.fillMaxWidth().padding(start = edge, end = edge, top = 48.dp, bottom = 30.dp), Arrangement.spacedBy(40.dp), Alignment.Top) { head(Modifier.weight(1f)); SidePoster(t, sidePoster(named, d?.background, d != null), poster) } }
+            if (wide) WideHero(hero) { poster -> Row(Modifier.fillMaxWidth().padding(start = edge, end = edge, top = 48.dp, bottom = 30.dp), Arrangement.spacedBy(40.dp), Alignment.Top) { head(Modifier.weight(1f)); SidePoster(t, sidePoster(named, art.wide, art.settled), poster) } }
             else BoxWithConstraints {
-                val w = maxWidth; val art = d?.background; val h = if (art != null) w * .72f + barHeight() else minOf(w * 1.05f, 440.dp)
-                PhoneHero(t, d, w, h, art ?: t.poster, edge, nav)
+                val w = maxWidth; val h = if (art.tall) minOf(w * 1.05f, 440.dp) else w * .72f + barHeight()
+                PhoneHero(t, d, w, h, art, edge, nav)
                 Column(Modifier.padding(start = edge, end = edge, top = h - 64.dp, bottom = 20.dp)) { head(Modifier.fillMaxWidth()) }
             }
         }

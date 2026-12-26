@@ -51,4 +51,15 @@ class NovelPagesTest {
         for ((n, page) in pages.withIndex()) page.slices.firstOrNull()?.let { assertEquals(n, pageOf(pages, it.at, it.from)) }
         assertEquals(0, pageOf(pages, 0, 0))
     }
+
+    /** The words on the slider's card: a whole word first, over as many paragraphs as fill it; and the sentence reading aloud goes on from. */
+    @Test fun cardWords() {
+        val all = listOf(Passage.Text("One two three. Four five."), Passage.Text("Six."), Passage.Picture("p"), Passage.Text("Seven " + "x".repeat(300)))
+        assertEquals("One two three. Four five. Six.", wordsAt(all, NovelPlace(0, 0)))
+        assertEquals("…three. Four five. Six.", wordsAt(all, NovelPlace(0, 6)))
+        assertEquals("", wordsAt(all, NovelPlace(2, 0))); assertEquals(171, wordsAt(all, NovelPlace(3, 0)).length)
+        assertEquals(NovelPlace(0, 0), placeAt(all, 0f)); assertEquals(NovelPlace(2, 0), placeAt(all, .5f)); assertEquals(3, placeAt(all, 1f).at); assertEquals(NovelPlace(0, 0), placeAt(emptyList(), .5f))
+        assertEquals(0 to 0, sentenceFrom(all, NovelPlace(0, 0))); assertEquals(1 to 0, sentenceFrom(all, NovelPlace(0, 20))); assertEquals(2 to 0, sentenceFrom(all, NovelPlace(2, 0)))
+        assertEquals(listOf(1, 1, 2, 5), listOf(0, 7, 8, 20).map { barStep(1, it) })
+    }
 }

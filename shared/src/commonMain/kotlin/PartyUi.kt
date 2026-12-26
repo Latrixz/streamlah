@@ -313,7 +313,7 @@ private fun ColumnScope.ChatView(nav: Nav, onClose: () -> Unit) {
     Column(Modifier.padding(start = 24.dp, end = 24.dp, top = 10.dp, bottom = 20.dp), Arrangement.spacedBy(10.dp)) {
         Margins(20.dp, 20.dp) { val drag = rememberLazyListState(); LazyRow(state = drag, modifier = Modifier.mouseDrags(drag).focusGroup(), horizontalArrangement = Arrangement.spacedBy(6.dp), contentPadding = PaddingValues(6.dp, 4.dp)) { items(reactions) { e -> Box((if (e == reactions[0]) Modifier.focusRequester(first) else Modifier).pressable(19.dp) { p.react(e) }.size(38.dp), Alignment.Center) { Txt(e, type.row) } } } }
         Margins(20.dp, 20.dp) { val drag = rememberLazyListState(); LazyRow(state = drag, modifier = Modifier.mouseDrags(drag).focusGroup(), horizontalArrangement = Arrangement.spacedBy(8.dp), contentPadding = PaddingValues(6.dp, 4.dp)) { items(phrases.map { tr(it) }) { x -> Box(Modifier.pressable(17.dp) { p.say(x) }.background(raised, RoundedCornerShape(17.dp)).height(34.dp).padding(horizontal = 14.dp), Alignment.Center) { Txt(x, type.small.copy(color = ivory)) } } } }
-        Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) { Field(text, tr("Say something"), Modifier.weight(1f), ImeAction.Send, ground = raised) { send() }; PartyButton(tr("Send"), true) { send() } }
+        Row(Modifier.besideTyping(), horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) { Field(text, tr("Say something"), Modifier.weight(1f), ImeAction.Send, ground = raised) { send() }; PartyButton(tr("Send"), true) { send() } }
     }
 }
 

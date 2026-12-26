@@ -222,7 +222,7 @@ class FriendsTest {
         override fun socket(url: String, onText: (String) -> Unit, onEnd: (Int) -> Unit) = server.wire(url, onText, onEnd)
     }
     private suspend fun person(server: Server, name: String): Pair<Store, Device> {
-        val d = Device(DesktopPlatform(File("/tmp/none"), File("/tmp/none"), scope), server); val s = Store(d, scope); s.start().join()
+        val d = Device(DesktopPlatform(File("/tmp/none"), File("/tmp/none"), scope), server); val s = Store(d, scope); s.start().join(); s.languagesChosen()
         val p = s.profile; val (r, c) = s.lookOf(p); s.saveProfile(p, name, 5, r, c, null, false, false, null, null)
         withTimeout(3000) { while (s.profile.name != name) delay(5) }
         return s to d

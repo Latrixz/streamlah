@@ -90,4 +90,22 @@ class RecoveryTest {
         assertFalse(numbersOnly((1..100).map { e(it, "I'm Luffy! $it") }))
         assertFalse(numbersOnly((1..12).map { e(it, null) }))
     }
+
+    /** A link that lasts five minutes is asked for again each time; one that stops soon after it opens, or goes on stopping, isn't. */
+    @Test fun renewals() {
+        val r = Renewals(); assertFalse(r.any)
+        assertFalse(r.may(10_000, 0)); assertFalse(r.any)
+        for (i in 1..12) assertTrue(r.may(i * 300_000L, (i - 1) * 300_000L), "at ${i * 5} minutes")
+        val q = Renewals()
+        assertEquals(listOf(true, true, true, false), (1..4).map { q.may(it * 25_000L, (it - 1) * 25_000L) })
+    }
+    /** Each keeps its place with its fresh link; one the source no longer has stays; the new come after. */
+    @Test fun renewedInPlace() {
+        fun st(name: String, url: String, q: Int) = Stream(name, url, q, "M3U8", emptyMap(), false)
+        val had = listOf(st("A", "a1", 1080), st("A", "a2", 720), st("B", "b1", 1080), st("C", "c1", 1080))
+        val (links, new) = renewed(had, listOf(st("D", "d9", 1080), st("A", "a8", 720), st("A", "a9", 1080), st("C", "c1", 1080)))
+        assertEquals(listOf("a9", "a8", "b1", "c1"), links.map { it.url }); assertEquals(listOf("d9"), new.map { it.url })
+        val (kept, none) = renewed(had, listOf(st("A", "a9", 1080)), keep = 0)
+        assertEquals(had, kept); assertTrue(none.isEmpty())
+    }
 }

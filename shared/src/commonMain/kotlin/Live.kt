@@ -4,6 +4,8 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.focusable
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
@@ -366,11 +368,11 @@ class LiveTv(private val store: Store) {
     fun heldGroup(g: LiveGroup, nav: Nav) {
         val onHome = rowGroup().id == g.id; val mine = g.id != FAVOURITES
         val can = listOfNotNull(
-            if (!onHome) tr("Show this group on Home") to { store.setPrefs { it.copy(liveRowFrom = g.id, liveHome = true) } } else if (mine) tr("Show Favourites on Home") to { store.setPrefs { it.copy(liveRowFrom = FAVOURITES) } } else null,
-            if (mine) tr("Rename") to { nav.naming = Naming(g.id, group = true) } else null,
-            if (mine) tr("Delete") to { nav.sheet = Sheet(tr("Delete {1}?", g.name), tr("Only the group goes. Its channels stay in their playlists."), listOf(tr("Keep it") to {}, tr("Delete it") to { deleteGroup(g.id) })) } else null,
+            if (!onHome) Doing(tr("Show this group on Home"), Icons.home) { store.setPrefs { it.copy(liveRowFrom = g.id, liveHome = true) } } else if (mine) Doing(tr("Show Favourites on Home"), Icons.heart) { store.setPrefs { it.copy(liveRowFrom = FAVOURITES) } } else null,
+            if (mine) Doing(tr("Rename"), Icons.edit) { nav.naming = Naming(g.id, group = true) } else null,
+            if (mine) Doing(tr("Delete"), Icons.bin, danger = true) { nav.sheet = Sheet(tr("Delete {1}?", g.name), tr("Only the group goes. Its channels stay in their playlists."), listOf(tr("Keep it") to {}, tr("Delete it") to { deleteGroup(g.id) })) } else null,
         )
-        if (can.isNotEmpty()) nav.sheet = Sheet(g.name, counted(g.keys.size, "channel"), can)
+        if (can.isNotEmpty()) nav.sheet = menuOf(g.name, counted(g.keys.size, "channel"), can, art = if (mine) signArt(Icons.folder) else signArt(Icons.heart, Hue.pink))
     }
 
     /**
@@ -669,18 +671,18 @@ class LiveTv(private val store: Store) {
         val fav = c.title.key in store.prefs.livePinned
         val shows = if (store.prefs.liveGuide) guide.shows[c.title.key].orEmpty() else emptyList()
         val gone = isGone(c)
-        nav.sheet = Sheet(c.title.name, if (gone) tr("Not in its playlist now") else nameOf(c.feed, c.from), listOfNotNull(
-            tr("Play") to { open(c, nav) },
-            (if (fav) tr("Remove from Favourites") else tr("Add to Favourites")) to { toggleIn(FAVOURITES, c) },
-            tr("Add to a group") to { nav.groupFor = c },
+        nav.sheet = menuOf(c.title.name, if (gone) tr("Not in its playlist now") else nameOf(c.feed, c.from), listOf(
+            Doing(tr("Play"), Icons.play) { open(c, nav) },
+            Doing(if (fav) tr("Remove from Favourites") else tr("Add to Favourites"), Icons.heart) { toggleIn(FAVOURITES, c) },
+            Doing(tr("Add to a group"), Icons.folder) { nav.groupFor = c },
             // A source's has a page there: its other streams, and what it says of it.
-            if (!c.plays) detailsWord(c.title) to { nav.push(Screen.DetailsOf(c.title)) } else null,
+            if (!c.plays) Doing(detailsWord(c.title), Icons.info, 2) { nav.push(Screen.DetailsOf(c.title)) } else null,
             // Its playlist no longer says what it is called: the person can.
-            if (gone) tr("Rename") to { nav.naming = Naming(channel = c) } else null,
-            if (shows.isNotEmpty()) tr("Today on {1}", c.title.name) to { today(c, nav) } else null,
+            if (gone) Doing(tr("Rename"), Icons.edit) { nav.naming = Naming(channel = c) } else null,
+            if (shows.isNotEmpty()) Doing(tr("Today on {1}", c.title.name), Icons.clock, 2) { today(c, nav) } else null,
             // A server's channels have the server's own guide; the others' is chosen among the guides there are.
-            if (store.prefs.liveGuide && !c.title.url.startsWith(JELLYFIN_LIVE) && guide.channels.isNotEmpty()) tr("Choose its guide") to { nav.push(Screen.LiveGuidePick(c)) } else null,
-        ))
+            if (store.prefs.liveGuide && !c.title.url.startsWith(JELLYFIN_LIVE) && guide.channels.isNotEmpty()) Doing(tr("Choose its guide"), Icons.lines, 2) { nav.push(Screen.LiveGuidePick(c)) } else null,
+        ), main = true) { ChannelLogo(c, 56.dp) }
     }
     /** What [c] shows from now on, each line playing it. */
     fun today(c: Channel, nav: Nav) {
@@ -768,7 +770,7 @@ fun LiveMark() {
 
 /** Live TV's row on Home: what is pinned first, then the rest, and View more for them all. */
 @Composable
-fun LiveRow(nav: Nav, edge: Dp, first: FocusRequester? = null) {
+fun LiveRow(nav: Nav, edge: Dp, first: FocusRequester? = null, onFocus: ((Channel) -> Unit)? = null) {
     val store = LocalStore.current; val type = LocalType.current; val wide = LocalWide.current
     val live = store.live
     val row = remember(live.channels, store.prefs.liveOff, store.prefs.livePinned, store.prefs.liveHidden, store.prefs.liveGroups, store.prefs.liveRowFrom, store.saved.playlists, store.saved.liveKept, store.homeSources) { live.row() }
@@ -807,7 +809,7 @@ fun LiveRow(nav: Nav, edge: Dp, first: FocusRequester? = null) {
                 val c = shown[i]; val me = c.title.key == moving
                 val look = arranged(arr, c.title.key, row)
                 Box(look) {
-                    ChannelTile(c, size, if (i == 0 && first != null && moving == null) Modifier.focusRequester(first) else Modifier, ring = me,
+                    ChannelTile(c, size, if (i == 0 && first != null && moving == null) Modifier.focusRequester(first) else Modifier, ring = me, onFocus = onFocus?.let { f -> { f(c) } },
                         onLong = { arr.hold(c.title.key) }) { if (moving == null) live.open(c, nav) else if (me) done() else arr.moving = c.title.key }
                     // Over it: the arrows that move it, beside it as a television's home has them.
                     ArrangeArrows(arr, c.title.key, -(14.dp))
@@ -864,14 +866,13 @@ fun LiveScreen(s: Screen.LiveChannels, nav: Nav) {
         @Composable fun Choice(modifier: Modifier) = SlidingChoice(listOf(tr("TV channels"), tr("Guide")), if (showGuide) 1 else 0, modifier, height = 44.dp, ground = Ink.raised, fill = !wide) { s.guide = it == 1 }
         @Composable fun Find(modifier: Modifier) {
             if (!guided) FindOnly(modifier)
-            else if (wide) Row(modifier.fillMaxWidth(), Arrangement.spacedBy(14.dp), Alignment.CenterVertically) { Choice(Modifier); Box(Modifier.weight(1f)) { FindOnly(Modifier) } }
-            else Column(modifier.fillMaxWidth(), Arrangement.spacedBy(10.dp)) { Choice(Modifier.fillMaxWidth()); FindOnly(Modifier) }
+            else Row(modifier.fillMaxWidth(), Arrangement.spacedBy(14.dp), Alignment.CenterVertically) { Choice(Modifier); Box(Modifier.weight(1f)) { FindOnly(Modifier) } }
         }
         // The guide of the channels shown: a grid where there is room, a list on a phone.
         @Composable fun ColumnScope.Guide() { Box(Modifier.weight(1f).fillMaxWidth()) { if (wide) GuideGrid(shown, nav, start, edge) else GuideList(shown, nav, edge) } }
         // All, Favourites and the person's own groups (held: shown on Home, renamed, deleted), a new one; on a phone each playlist and source too.
         // A group can hold channels of any of them, so it is chosen here rather than among a playlist's groups.
-        @Composable fun Groups() = Margins(start, edge) { val drag = rememberLazyListState(); LazyRow(Modifier.padding(top = 12.dp).mouseDrags(drag).focusGroup(), drag, PaddingValues(start = start, end = edge), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        @Composable fun Groups(top: Dp = 12.dp) = Margins(start, edge) { val drag = rememberLazyListState(); LazyRow(Modifier.padding(top = top).mouseDrags(drag).focusGroup(), drag, PaddingValues(start = start, end = edge), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             item(key = " all") { Chip(tr("All"), own == null && (split || s.feed == null)) { if (!split) s.feed = null; s.group = null; s.own = null } }
             items(mine.size, key = { "own " + mine[it].id }) { i -> val g = mine[i]
                 // Favourites a heart (red), the person's own a folder.
@@ -892,7 +893,8 @@ fun LiveScreen(s: Screen.LiveChannels, nav: Nav) {
             if (split) Txt(tr("Hold one to add it to Favourites or a group"), type.small.copy(fontWeight = FontWeight.Normal, fontSize = 12.5.sp), Modifier.alignByBaseline(), 2)
         } }
         @Composable fun ColumnScope.Channels() {
-            if (shown.isEmpty()) {
+            // On a phone it can be dragged though there is nothing in it, so that a folded top opens again.
+            if (shown.isEmpty()) Column(if (split) Modifier else Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState())) {
                 if (live.loading || page == null) Row(Modifier.padding(start, 24.dp, edge, 0.dp), Arrangement.spacedBy(14.dp)) { repeat(if (wide) 7 else 3) { Bone(Modifier.size(size), if (store.prefs.liveRound) size / 2 else 18.dp) } }
                 else if (own != null && own.keys.isEmpty()) Txt(tr("Hold a channel to add it to this group."), type.body, Modifier.padding(start, 24.dp, edge, 0.dp), 3)
                 else Txt(tr("Nothing matches."), type.body, Modifier.padding(start, 24.dp, edge, 0.dp))
@@ -920,6 +922,14 @@ fun LiveScreen(s: Screen.LiveChannels, nav: Nav) {
                 Button(tr("Live TV settings"), Icons.settings, Look.Primary, Modifier.focusRequester(first)) { nav.push(Screen.Setting(Part.Live)) }
             }
         }
+        // On a phone its top folds to the search and the groups as the channels are scrolled.
+        else if (!wide) { val fold = rememberTopFold(); Column(Modifier.fillMaxSize().clearOfTop().folds(fold)) {
+            FoldingTop(fold, nav, edge, 12.dp,
+                { Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) { Txt(tr("Live TV"), type.hero, Modifier.weight(1f), 2); LiveMark() } },
+                { Box(Modifier.padding(start = edge, end = edge, top = 14.dp, bottom = if (guided) 10.dp else 0.dp)) { if (guided) Choice(Modifier.fillMaxWidth()) } },
+                { FindOnly(Modifier) }, { Groups(0.dp) }) { if (!showGuide) { Kinds(); Heading() } }
+            if (showGuide) Guide() else Channels()
+        } }
         else if (!split) Column(Modifier.fillMaxSize().clearOfTop().padding(top = 28.dp)) {
             Row(Modifier.padding(horizontal = edge), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) { Box(Modifier.weight(1f)) { PageName(tr("Live TV"), nav) }; LiveMark() }
             Find(Modifier.padding(start = edge, end = edge, top = 14.dp))

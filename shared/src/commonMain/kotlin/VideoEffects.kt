@@ -8,25 +8,79 @@ import kotlinx.serialization.Serializable
  * HDR film lifted on a screen without HDR, or a look for fun (night vision, a comic, a sketch, an old tape).
  */
 enum class VideoLook(val word: String, /** Moves by itself (grain, a tape's wobble): drawn anew even while the picture holds. */ val moves: Boolean = false) {
-    None("None"), Enhance("Enhance"), Vivid("Vivid"), Brighter("Brighter"), Warm("Warm"), Cool("Cool"), Mono("Black and white"), Sepia("Sepia"),
-    NightVision("Night vision", true), Thermal("Thermal"), Comic("Comic book"), Sketch("Sketch"), Vhs("VHS", true);
+    None("None"), Anime("Anime colours"), Enhance("Enhance"), Vivid("Vivid"), Brighter("Brighter"), Warm("Warm"), Cool("Cool"), Mono("Black and white"), Sepia("Sepia"),
+    NightVision("Night vision", true), Thermal("Thermal"), Comic("Comic book"), Sketch("Sketch"), Vhs("VHS", true), Painted("Painted");
     val label get() = tr(word)
 }
 
-/** The player's look and its four dials, -50 to 50 each, 0 as the video is. Kept for every video, synced and backed up as the person's. */
+/**
+ * The player's look, how much of it is seen ([strength], hundredths) and its four dials, -50 to 50 each, 0 as the video is. Kept for every video,
+ * synced and backed up as the person's, with those [saved] under a name. Turned off ([on]), the choices are kept and nothing is drawn.
+ */
 @Serializable @Immutable
-data class VideoEffects(val look: VideoLook = VideoLook.None, val brightness: Int = 0, val contrast: Int = 0, val saturation: Int = 0, val gamma: Int = 0) {
+data class VideoEffects(val look: VideoLook = VideoLook.None, val brightness: Int = 0, val contrast: Int = 0, val saturation: Int = 0, val gamma: Int = 0,
+    val strength: Int = 100, val on: Boolean = true, val saved: List<VideoPreset> = emptyList()) {
+    /** Nothing chosen: no look, the dials as the video is. */
+    val plain get() = look == VideoLook.None && brightness == 0 && contrast == 0 && saturation == 0 && gamma == 0
     /** The picture as it is: nothing to draw it through. */
-    val none get() = this == VideoEffects()
+    val none get() = !on || plain
+    /** What is drawn, whatever is [saved]. */
+    val drawn get() = if (none) VideoEffects() else copy(saved = emptyList())
     /** The dials as numbers for the shader: brightness added, contrast and saturation multiplied, gamma the power the colours are raised to. */
     val dials get() = floatArrayOf(brightness / 200f, 1f + contrast / 100f, 1f + saturation / 50f, kotlin.math.exp(-gamma / 50f * kotlin.math.ln(2f)))
+    /** Reset: nothing chosen, those saved kept. */
+    fun reset() = VideoEffects(saved = saved)
     companion object { const val STEP = 5; val RANGE = -50..50 }
 }
+
+/** A look, its dials and an upscaling mode kept under a name, to be put on together. [upscale] is [Upscaling]'s word, as this may come from another device. */
+@Serializable @Immutable
+data class VideoPreset(val name: String, val look: VideoLook = VideoLook.None, val brightness: Int = 0, val contrast: Int = 0, val saturation: Int = 0, val gamma: Int = 0, val strength: Int = 100, val upscale: String = "Off") {
+    val upscaling get() = Upscaling.of(upscale)
+    /** Put on over [e]: those saved stay. */
+    fun over(e: VideoEffects) = e.copy(look = look, brightness = brightness, contrast = contrast, saturation = saturation, gamma = gamma, strength = strength, on = true)
+    /** What is on now is this one. [up] null where this device has no upscaling: its part isn't asked for. */
+    fun isOn(e: VideoEffects, up: Upscaling?) = e.on && over(e) == e && (up == null || up.on && up == upscaling || !up.drawn && upscaling.mode == Upscale.Off)
+    companion object {
+        fun of(name: String, e: VideoEffects, up: Upscaling) = VideoPreset(name, e.look, e.brightness, e.contrast, e.saturation, e.gamma, e.strength, (if (up.drawn) up else Upscaling()).word())
+        const val NAME = 40
+    }
+}
+
+/**
+ * Before and after, side by side: where the line between them is, across three things ([compareAt]): the whole [video], what of it is [shown] on the
+ * screen, and the player's [box] with its black beside. Left of it the video is as it is.
+ */
+@Immutable
+data class Compare(val video: Float, val shown: Float, val box: Float, /** Where the picture begins and ends on the screen, 0 to 1 across it: the line stays between. */ val from: Float, val to: Float)
+
+/** The line at [x] (0 to 1 across a screen [w]×[h]) over a video of [ratio] lying there by [fit] and [zoom]. */
+fun compareAt(x: Float, w: Float, h: Float, ratio: Float, fit: Fit, zoom: Zoom): Compare {
+    if (w <= 0f || h <= 0f) return Compare(x, x, x, 0f, 1f)
+    // A shape of its own is a box in the middle, which the picture is stretched over.
+    val bw = fit.shape?.let { minOf(w, h * it) } ?: w; val bh = fit.shape?.let { minOf(h, w / it) } ?: h
+    val r = if (ratio > 0f) ratio else bw / bh; val here = fitHere(fit, r, bw / bh)
+    val pw = when { here.stretches -> bw; here == Fit.Zoom -> maxOf(bw, bh * r); else -> minOf(bw, bh * r) }
+    fun screen(px: Float) = ((px + (w - bw) / 2) / w - .5f) * zoom.scale + .5f + zoom.x
+    val from = screen(maxOf(0f, (bw - pw) / 2)).coerceIn(0f, 1f); val to = screen(minOf(bw, (bw + pw) / 2)).coerceIn(0f, 1f)
+    val px = ((x.coerceIn(from, to) - .5f - zoom.x) / zoom.scale + .5f) * w - (w - bw) / 2
+    val left = (bw - pw) / 2
+    return Compare((px - left) / pw, (px - maxOf(0f, left)) / minOf(pw, bw), px / bw, from, to)
+}
+
+/** The numbers in Streamlah's own shaders where a player can give them as it draws ([MpvCore.dials]): two uniforms of four. */
+object LiveDials {
+    const val LOOK = "slDials"; const val SEEN = "slSeen"
+    /** The four dials; the look's strength, where it is cut, upscaling's strength and where that is cut. */
+    fun of(e: VideoEffects, cut: Float, upscale: Float, upscaleCut: Float) = e.dials + floatArrayOf(e.strength / 100f, cut, upscale, upscaleCut)
+}
+/** [glsl] the same but for a name in the last ([other] or not): given it, mpv draws a video held still anew, with no shader to make. */
+fun nudged(glsl: List<String>, other: Boolean) = if (glsl.isEmpty() || !other) glsl else glsl.dropLast(1) + glsl.last().replace("//!DESC Streamlah", "//!DESC Again, Streamlah").replace("//!DESC StreamLah", "//!DESC Again, StreamLah")
 
 /**
  * Each look as GLSL that the three players' graphics read alike: Skia's SkSL on a computer, mpv's own shaders on an iPhone,
  * OpenGL ES on Android. A look is `vec3 look(vec2 uv)`, reading the picture through `pic(uv)` (0 to 1 across), its pixels
- * `px` apart, `t` seconds on; `adjust` then applies the dials `bri`, `con`, `sat` and `gam`. Where these come from is the
+ * `px` apart, `t` seconds on; `adjust` then applies the dials `bri`, `con`, `sat` and `gam`, and `seen` mixes and cuts ([SEEN]). Where these come from is the
  * player's own: uniforms on a computer and Android, constants on an iPhone.
  */
 object EffectShader {
@@ -58,8 +112,32 @@ vec3 adjust(vec3 c) {
 }
 """
 
+    /** What comes out at `uv`: `str` of the look over the picture, then the dials; the picture as it is left of `cut`. */
+    const val SEEN = """
+vec3 seen(vec2 uv) { if (uv.x < cut) { return pic(uv); } return adjust(mix(pic(uv), look(uv), str)); }
+"""
+    /** A number as a shader has it, never "1.0E-4". */
+    fun said(v: Float): String { val n = kotlin.math.round(v * 10_000).toInt(); return (if (n < 0) "-" else "") + "${kotlin.math.abs(n) / 10_000}." + (kotlin.math.abs(n) % 10_000).toString().padStart(4, '0') }
+
     fun look(l: VideoLook): String = "vec3 look(vec2 uv) {\n" + when (l) {
         VideoLook.None -> "    return pic(uv);"
+        // Flat colours of a drawing made full and deep, hues and whites as they are, its lines crisp and black. The middle goes a little darker and further
+        // from the light; the dark goes down with it, its steps kept; what is darker than what is around it (ink) goes deeper than a dark place does, so a
+        // night scene keeps what is in it. A colour already strong is brought up less, so it doesn't glow.
+        VideoLook.Anime -> """
+    vec2 d = px;
+    vec2 w = unit() * 2.0;
+    vec3 c = pic(uv);
+    vec3 blur = (pic(uv + vec2(d.x, 0.0)) + pic(uv - vec2(d.x, 0.0)) + pic(uv + vec2(0.0, d.y)) + pic(uv - vec2(0.0, d.y))) * 0.25;
+    float wide = luma(pic(uv + vec2(w.x, 0.0)) + pic(uv - vec2(w.x, 0.0)) + pic(uv + vec2(0.0, w.y)) + pic(uv - vec2(0.0, w.y))) * 0.25;
+    c = clamp(c + (c - blur) * 0.7, 0.0, 1.0);
+    float l = luma(c);
+    float s = max(c.r, max(c.g, c.b)) - min(c.r, min(c.g, c.b));
+    float lit = smoothstep(0.2, 0.5, l);
+    float deep = mix(l * 0.72, l * 1.2 - 0.158, lit);
+    deep = deep * (1.0 - 0.65 * smoothstep(0.03, 0.2, wide - l) * (1.0 - smoothstep(0.35, 0.7, l)));
+    float full = mix(1.2, mix(1.44, 1.15, smoothstep(0.45, 0.95, s)), lit);
+    return clamp(vec3(deep) + (c - vec3(l)) * full, 0.0, 1.0);"""
         // Sharper (the picture less its blur), the dull colours brought up more than the bright, a gentle S of contrast.
         VideoLook.Enhance -> """
     vec2 d = px;
@@ -149,6 +227,25 @@ vec3 adjust(vec3 c) {
     c = c * (0.9 + 0.1 * sin(uv.y / d.y * 1.5708));
     c += (hash(floor(uv / d) + vec2(fract(t * 5.0) * 77.0, 0.0)) - 0.5) * (0.07 + near * 0.35);
     return c * vec3(1.03, 1.0, 0.96) + vec3(0.02);"""
+        // Strokes of a brush: of four patches round each place, the colour of the evenest (Kuwahara's), so that edges stay and the rest runs together; then a soft glow.
+        VideoLook.Painted -> """
+    vec2 d = unit() * 1.6;
+    vec3 best = vec3(0.0); float least = 1000.0;
+    for (int q = 0; q < 4; q++) {
+        vec2 s = vec2(q == 0 || q == 2 ? 1.0 : -1.0, q < 2 ? 1.0 : -1.0);
+        vec3 m = vec3(0.0); float m1 = 0.0; float m2 = 0.0;
+        for (int i = 0; i < 3; i++) { for (int j = 0; j < 3; j++) {
+            vec3 c = pic(uv + s * vec2(float(i), float(j)) * d);
+            float l = luma(c); m += c; m1 += l; m2 += l * l;
+        } }
+        m1 /= 9.0;
+        float v = m2 / 9.0 - m1 * m1;
+        if (v < least) { least = v; best = m / 9.0; }
+    }
+    vec3 glow = (pic(uv + d * vec2(7.0, 0.0)) + pic(uv - d * vec2(7.0, 0.0)) + pic(uv + d * vec2(0.0, 7.0)) + pic(uv - d * vec2(0.0, 7.0)) + pic(uv + d * 5.0) + pic(uv - d * 5.0) + pic(uv + d * vec2(5.0, -5.0)) + pic(uv + d * vec2(-5.0, 5.0))) * 0.125;
+    best = clamp(best, 0.0, 1.0); glow = clamp(glow, 0.0, 1.0);
+    vec3 soft = 1.0 - (1.0 - best) * (1.0 - glow * 0.4);
+    return colourful(mix(best, soft, 0.6), 1.2) * vec3(1.02, 1.0, 0.97);"""
     } + "\n}\n"
 
     /** For Skia (a computer): the picture is the child `image`, read in its own pixels. */
@@ -160,31 +257,34 @@ uniform float bri;
 uniform float con;
 uniform float sat;
 uniform float gam;
+uniform float str;
+uniform float cut;
 vec3 pic(vec2 uv) { return image.eval(uv / px).rgb; }
 $HELPERS
 ${look(l)}
 $ADJUST
-vec4 main(vec2 at) { return vec4(adjust(look(at * px)), 1.0); }
+$SEEN
+vec4 main(vec2 at) { return vec4(seen(at * px), 1.0); }
 """
 
-    /** For mpv's own drawing (an iPhone): a shader on what it draws last, the dials written into it. */
-    fun mpv(e: VideoEffects): String {
+    /** For mpv's own drawing (an iPhone): a shader on what it draws last, the dials written into it, or given as it draws ([live], [LiveDials]). */
+    fun mpv(e: VideoEffects, cut: Float = -1f, live: Boolean = false): String {
+        val names = listOf("bri" to "x", "con" to "y", "sat" to "z", "gam" to "w").map { (n, at) -> n to "${LiveDials.LOOK}.$at" } + listOf("str" to "${LiveDials.SEEN}.x", "cut" to "${LiveDials.SEEN}.y")
         val (bri, con, sat, gam) = e.dials.map { it.toString() }
         return """//!HOOK OUTPUT
 //!BIND HOOKED
 //!DESC StreamLah video effects
 #define px HOOKED_pt
 #define t (float(frame) / 30.0)
-const float bri = $bri;
-const float con = $con;
-const float sat = $sat;
-const float gam = $gam;
+${if (live) "uniform highp vec4 ${LiveDials.LOOK};\nuniform highp vec4 ${LiveDials.SEEN};\n" + names.joinToString("\n") { (n, at) -> "#define $n $at" }
+          else "const float bri = $bri;\nconst float con = $con;\nconst float sat = $sat;\nconst float gam = $gam;\nconst float str = ${said(e.strength / 100f)};\nconst float cut = ${said(cut)};"}
 vec3 pic(vec2 uv) { return HOOKED_tex(uv).rgb; }
 $HELPERS
 ${look(e.look)}
 $ADJUST
-vec4 hook() { return vec4(adjust(look(HOOKED_pos)), 1.0); }
-"""
+$SEEN
+vec4 hook() { return vec4(seen(HOOKED_pos), 1.0); }
+""" + if (live) names.joinToString("") { (n, _) -> "#undef $n\n" } else ""
     }
 
     /** For Android's (OpenGL ES 2): the picture is `image`, read at `at` from the vertex shader. */
@@ -198,11 +298,14 @@ uniform float bri;
 uniform float con;
 uniform float sat;
 uniform float gam;
+uniform float str;
+uniform float cut;
 vec3 pic(vec2 uv) { return texture2D(image, uv).rgb; }
 $HELPERS
 ${look(l)}
 $ADJUST
-void main() { gl_FragColor = vec4(adjust(look(at)), 1.0); }
+$SEEN
+void main() { gl_FragColor = vec4(seen(at), 1.0); }
 """
 
     const val GLES_VERTEX = """

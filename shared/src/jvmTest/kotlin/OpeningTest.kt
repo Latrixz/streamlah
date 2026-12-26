@@ -22,10 +22,10 @@ import kotlin.test.*
 @OptIn(ExperimentalTestApi::class)
 class OpeningTest {
     private val app = Color(0xFF2266DD)
-    private fun ComposeUiTest.open(w: Int, h: Int, off: Boolean = false): Store {
+    private fun ComposeUiTest.open(w: Int, h: Int, off: Boolean = false, tele: Boolean = false): Store {
         val scope = CoroutineScope(Dispatchers.Unconfined)
         val dir = File.createTempFile("opening", "").apply { delete(); mkdirs() }
-        val store = Store(DesktopPlatform(dir, File("/tmp/none"), scope), scope); val nav = Nav()
+        val store = Store(DesktopPlatform(dir, File("/tmp/none"), scope).let { d -> if (tele) object : Platform by d { override val isTv = true } else d }, scope); val nav = Nav()
         runBlocking { store.start().join() }
         if (off) store.setPrefs { it.copy(app = it.app.copy(opening = false)) }
         Opening.replay()
@@ -40,11 +40,12 @@ class OpeningTest {
     private fun ComposeUiTest.to(ms: Long) { mainClock.advanceTimeBy(ms); waitForIdle() }
 
     private fun plays(where: String, w: Int, h: Int) = runComposeUiTest {
-        open(w, h)
+        // A television has all of it as a phone does, though its graphics are light by themselves.
+        open(w, h, tele = where == "tv").let { if (where == "tv") assertTrue(it.light && it.platform.isTv) }
         var at = 0L
-        for (ms in listOf(16L, 400, 800, 1000, 1300, 1700, 2100, 2650, 2850, 3050, 3300)) { to(ms - at); at = ms; shot("opening-$where-$ms")
-            if (ms < 2500) { assertTrue(Opening.due); assertNotEquals(app, middle(), "the app showed at $ms") } }
-        to(4000 - at); shot("opening-$where-end")
+        for (ms in listOf(16L, 400, 800, 1000, 1300, 1600, 1680, 1760, 1850, 2000, 2200, 2300, 2400, 2500, 2700, 2900)) { to(ms - at); at = ms; shot("opening-$where-$ms")
+            if (ms < 2100) { assertTrue(Opening.due); assertNotEquals(app, middle(), "the app showed at $ms") } }
+        to(3400 - at); shot("opening-$where-end")
         assertFalse(Opening.due); assertEquals(app, middle())
     }
     @Test fun phone() = plays("phone", 390, 844)

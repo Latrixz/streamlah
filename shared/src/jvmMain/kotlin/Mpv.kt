@@ -124,14 +124,15 @@ internal class JvmMpv private constructor(private val lib: LibMpv, private val h
     private val getProc = object : LibMpv.GetProc { override fun invoke(ctx: Pointer?, name: String?): Pointer? = name?.let { gl?.proc(it) } }
     override val looksAlone get() = false
     override val shaded get() = onChip
+    override val shades get() = OffscreenGl.can && !chipBroken
     override fun shaders(glsl: List<String>) {
         if (!OffscreenGl.can || chipBroken) return
         live(Unit) {
-            // Written as files beside the others of the app's for a while; a list set one by one, as Windows' paths have ':' in them.
+            // Written as files beside the others of the app's for a while; the list set in one go (between paths mpv takes ':', on Windows ';'):
+            // one by one, each waited its turn, and a picture could come between them with half of the list.
             val dir = File(System.getProperty("java.io.tmpdir"), "streamlah-shaders").apply { mkdirs() }
             val paths = glsl.map { g -> File(dir, "${g.hashCode().toUInt()}-${g.length}.glsl").also { if (!it.exists()) it.writeText(g) }.path }
-            lib.mpv_command(h, arrayOf("change-list", "glsl-shaders", "clr", "", null))
-            for (p in paths) lib.mpv_command(h, arrayOf("change-list", "glsl-shaders", "append", p, null))
+            lib.mpv_set_property_string(h, "glsl-shaders", paths.joinToString(File.pathSeparator))
         }
         wantChip = glsl.isNotEmpty()
         // The thread that makes pictures moves to it with the next one, asked for now.
@@ -192,7 +193,8 @@ internal class JvmMpv private constructor(private val lib: LibMpv, private val h
     override fun observe(name: String) { live(Unit) { lib.mpv_observe_property(h, 0, name, 1) } }
     // From the window's thread as it closes: never kept waiting while the player ends (it is ending then anyway).
     override fun wakeup() { val l = alive.readLock(); if (l.tryLock()) try { if (!ended) lib.mpv_wakeup(h) } finally { l.unlock() } }
-    override fun goOn(hook: Long) { live(Unit) { lib.mpv_hook_continue(h, hook) } }
+    private val upright = Upright()
+    override fun goOn(hook: Long) { runCatching { upright.of(this) }; live(Unit) { lib.mpv_hook_continue(h, hook) } }
     // A move to the graphics chip or away from it is a picture to make too (with the video paused, the next would never come).
     override fun fresh() = live(false) { render?.let { (lib.mpv_render_context_update(it) and 1L != 0L) || wantChip != onChip } ?: false }
     // Several in turn: one that is on the screen, or on its way there, isn't written into. A picture is mpv's buffer itself,
@@ -301,6 +303,9 @@ internal class JvmHost(http: OkHttpClient, private val cache: File) : MpvHost {
     override suspend fun status(url: String, headers: Map<String, String>) = withContext(Dispatchers.IO) { runCatching {
         client.newCall(Request.Builder().url(url).apply { headers.forEach { (k, v) -> header(k, v) }; header("Range", "bytes=0-0") }.build()).execute().use { it.code }
     }.getOrDefault(0) }
+    override suspend fun leads(url: String, headers: Map<String, String>) = withContext(Dispatchers.IO) { runCatching {
+        client.newCall(Request.Builder().url(url).apply { headers.forEach { (k, v) -> header(k, v) }; header("Range", "bytes=0-0") }.build()).execute().use { r -> r.request.url.toString().takeIf { r.isSuccessful } }
+    }.getOrNull() }
     // HTTP/1.1, as FFmpeg asks: Google's downloads answered HTTP/2's ranges with the whole file even while they sent FFmpeg's parts.
     private val parts by lazy { client.newBuilder().protocols(listOf(okhttp3.Protocol.HTTP_1_1)).build() }
     override suspend fun ranges(url: String, headers: Map<String, String>) = withContext(Dispatchers.IO) { runCatching {

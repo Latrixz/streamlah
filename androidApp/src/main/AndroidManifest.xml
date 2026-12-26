@@ -61,6 +61,14 @@
                 <category android:name="android.intent.category.BROWSABLE" />
                 <data android:scheme="https" android:host="cs.repo" />
             </intent-filter>
+            <!-- A title sent by link (bot/title.js): the app at once where Android has checked that the link is Streamlah's own
+                 (the Assistant's /.well-known/assetlinks.json), else its page, whose button opens the app. -->
+            <intent-filter android:autoVerify="true">
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="https" android:host="streamlah-assistant.airroom.workers.dev" android:pathPrefix="/title/" />
+            </intent-filter>
             <!-- Videos other apps hand over ("Open with"): a file manager's, a NAS app's, a browser's link. -->
             <intent-filter>
                 <action android:name="android.intent.action.VIEW" />

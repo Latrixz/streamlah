@@ -8,6 +8,7 @@ import androidx.compose.foundation.lazy.grid.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
@@ -93,12 +94,14 @@ private fun BoxScope.Choices(f: CategoryFilter, chosen: String?, slide: Modifier
     LaunchedEffect(Unit) { on.take() }
     Drawer(close, slide, 320.dp, .7f, fit = true) {
         Txt(said(f.name), type.title, Modifier.padding(horizontal = 24.dp, vertical = 8.dp))
-        Margins(24.dp, 24.dp) { LazyColumn(Modifier.weight(1f, LocalWide.current).scrollBar(list), list, PaddingValues(20.dp, 8.dp, 20.dp, 24.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Margins(24.dp, 24.dp) { LazyColumn(Modifier.weight(1f, LocalWide.current).scrollBar(list), list, PaddingValues(20.dp, 8.dp, 20.dp, 24.dp)) {
+            // One card, as a choice in Settings is.
             items(all.size) { i ->
+                val end = if (all.size == 1) End.Only else when (i) { 0 -> End.First; all.lastIndex -> End.Last; else -> End.Middle }
                 Row(
-                    Modifier.fillMaxWidth().then(if (i == at) Modifier.focusRequester(on) else Modifier).pressable(14.dp) { onPick(all[i].value.ifEmpty { null }) }
-                        .background(if (i == at) Ink.line else Ink.raised, RoundedCornerShape(14.dp)).padding(14.dp), Arrangement.SpaceBetween,
-                ) { Txt(names[i], type.label); if (i == at) Icon(Icons.check, 16.dp, Ink.pandan) }
+                    Modifier.fillMaxWidth().then(if (i == at) Modifier.focusRequester(on) else Modifier).overNeighboursWhenLit().parted(end.after, 48.dp).pressable(14.dp, inside = end.ring) { onPick(all[i].value.ifEmpty { null }) }
+                        .background(if (i == at) Ink.pandan.copy(alpha = if (Ink.light) .12f else .08f) else Ink.lineAt(.45f), end.shape).padding(horizontal = 16.dp, vertical = 14.dp), Arrangement.spacedBy(12.dp), Alignment.CenterVertically,
+                ) { OneRing(i == at); Txt(names[i], type.label.copy(fontWeight = if (i == at) FontWeight.Bold else FontWeight.Medium), Modifier.weight(1f), 2) }
             }
         } }
     }

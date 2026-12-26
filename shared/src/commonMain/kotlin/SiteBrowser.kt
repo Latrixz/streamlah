@@ -17,6 +17,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.key.Key
@@ -39,9 +40,21 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonPrimitive
 
+/**
+ * The sites whose pages may not send themselves to another one: the websites added as sources, and a source's own site while it is
+ * open, as streaming sites throw their visitors to ads. Any other goes where it likes, as in any browser, but to the ad blockers'
+ * servers. Read by the platforms' pages as a page is about to go somewhere.
+ */
+object StrictSites {
+    @kotlin.concurrent.Volatile var now: Set<String> = emptySet()
+    /** The page at [page] is one of them. */
+    fun on(page: String?): Boolean = now.isNotEmpty() && page != null && siteOf(page) in now
+}
+
 /** What the shield stopped on a website: a pop-up, the page sending itself to another site, or a request to an ad server. */
 enum class BlockKind { Popup, Jump, Request }
-@Immutable data class Blocked(val kind: BlockKind, val host: String)
+/** [url]: all of its address, where the platform says: a jump stopped by mistake can be opened anyway. */
+@Immutable data class Blocked(val kind: BlockKind, val host: String, val url: String? = null)
 
 /** An address a player in a frame lives at: an embed's page on another site than [page]'s. */
 fun isFrameAddress(u: String, page: String) = hostIn(u) != hostIn(page) && !adFrame(u) && Regex("(?i)/(e|embed|v|player|watch|stream)[/?]|\\.html?(\\?|$)|/embed-").containsMatchIn(u)
@@ -117,7 +130,7 @@ abstract class SiteView(start: String, popups: Boolean) {
         kotlinx.coroutines.withTimeoutOrNull(4_000) { while (whole.unread(videos.toList()).isNotEmpty()) delay(80) }
         return whole.of(video, videos.filter { !isSong(it) })
     }
-    /** Its site: a jump to another is stopped unless the person pressed a link to it. */
+    /** Its site: a jump to another is stopped on a source's ([StrictSites]) unless the person pressed a link to it. */
     val site get() = siteOf(at)
 
     /** Each address the page asks for (on the window's thread): a video kept, a frame's page noted. */
@@ -137,11 +150,18 @@ abstract class SiteView(start: String, popups: Boolean) {
         return true
     }
     /** A pop-up or a jump to [u] is stopped; one that is a video's or a song's file is what the person pressed Download for: offered. */
-    fun stoppedAt(kind: BlockKind, u: String) { if (!((isVideoAddress(u) || isAudioAddress(u)) && fileAt(u, null, null))) stopped(kind, hostIn(u).orEmpty()) }
+    fun stoppedAt(kind: BlockKind, u: String) { if (!((isVideoAddress(u) || isAudioAddress(u)) && fileAt(u, null, null))) stopped(kind, hostIn(u).orEmpty(), u) }
     fun went(u: String, title: String? = null) { if (u != at && u != pressedFile) pressedFile = null; at = u; title?.let { this.title = it } }
     fun named(t: String) { title = t }
     fun loaded(done: Boolean) { loading = !done }
-    fun stopped(kind: BlockKind, host: String) { blocked += Blocked(kind, host) }
+    fun stopped(kind: BlockKind, host: String, url: String? = null) { blocked += Blocked(kind, host, url?.takeIf { hostIn(it) != null }) }
+    /** The person wants the page [u] a jump was stopped to (Open anyway): it is gone to as an address typed is. One of a server on
+     *  the ad blockers' lists has its site let through until the app closes, or it would come empty. */
+    fun openAnyway(u: String) {
+        val host = hostIn(u) ?: return
+        if (AdShield.blocks(host) || FilterLists.now?.refuses(host, at) == true) { siteOf(u)?.let { FilterLists.passed += it }; shield(false) }
+        go(u)
+    }
 
     /** A video it played, as it is to be asked for. */
     suspend fun caught(video: String): Caught = caughtFrom(video, frames.toList(), at, runCatching { agent() }.getOrNull(), runCatching { cookies(video) }.getOrNull().orEmpty(), referers[video])
@@ -189,6 +209,8 @@ abstract class SiteView(start: String, popups: Boolean) {
     var opensTab: ((String) -> Unit)? = null
     /** The person let its pop-ups through, or blocked them again. */
     open fun allowPopups(on: Boolean) { popups = on }
+    /** [StrictSites] are others now: told where the page doesn't read them itself. */
+    open fun strict(sites: Set<String>) {}
     /** Its ad blocking on (or off, on a site the person let ads on), where the page doesn't read [FilterLists.offOn] itself as it asks. */
     open fun shield(on: Boolean) {}
     /** It opens its own inspector (a computer's: Safari's Web Inspector, Chrome's DevTools); a phone's and a TV's are looked inside from a computer. */
@@ -238,6 +260,9 @@ fun SiteBrowser(s: Screen.Site, nav: Nav, tabs: TabsChrome? = null) {
     // The first time any website opens, the ad blockers' lists come first (card A): its first page is then opened with them.
     var readying by remember(s) { mutableStateOf<Readying?>(null) }
     var skipped by remember(s) { mutableStateOf(false) }
+    // Added as a source, or no longer, while it is open: as it is now.
+    val strict = store.websites.all.filter { it.site?.tvBox != true }.mapNotNull { siteOf(it.address) }.toSet() + setOfNotNull(s.visit?.let { siteOf(s.url) })
+    LaunchedEffect(strict, view) { StrictSites.now = strict; view?.strict(strict) }
     LaunchedEffect(s) {
         if (s.view == null) {
             FilterLists.ready(store.platform, store.scope)
@@ -253,6 +278,7 @@ fun SiteBrowser(s: Screen.Site, nav: Nav, tabs: TabsChrome? = null) {
             }
             // A source's site: the person's own cookies, never a private space's, as what it lets through goes to the source.
             PrivatePages.on = store.space != null && s.visit == null
+            StrictSites.now = strict
             s.view = store.platform.siteView(s.url, site?.site?.popups == true)
             s.visit?.agent?.takeIf { it.isNotBlank() }?.let { a -> s.view?.let { v -> v.useAgent(a); v.go(s.url) } }
             view = s.view
@@ -337,7 +363,8 @@ private fun SitePage(s: Screen.Site, nav: Nav, view: SiteView, site: MediaServer
     val hostNow = hostIn(view.at)
     val adsAllowed = store.prefs.browser.adsAllowed
     val shieldOff = FilterLists.offOn(view.at)
-    LaunchedEffect(shieldOff) { view.shield(!shieldOff) }
+    // (At each page: Open anyway lets the shield down before its page is there, and that page may send on to another site.)
+    LaunchedEffect(shieldOff, view.at) { view.shield(!shieldOff) }
     LaunchedEffect(hostNow, view.at, view.loading, FilterLists.updated, adsAllowed) {
         val h = hostNow ?: return@LaunchedEffect
         if (view.loading) delay(700)
@@ -549,7 +576,22 @@ private fun SitePage(s: Screen.Site, nav: Nav, view: SiteView, site: MediaServer
     // The latest pop-up stopped, said a moment at the top.
     val lastBlock = view.blocked.lastOrNull { it.kind != BlockKind.Request }
     var toast by remember { mutableStateOf<Blocked?>(null) }
-    LaunchedEffect(view.blocked.size) { if (lastBlock != null && lastBlock != toast) { toast = lastBlock; delay(2600); toast = null } }
+    // Counted without the ad requests: each of those would show the last one again. A jump stays long enough to press Open anyway.
+    val stops = view.blocked.count { it.kind != BlockKind.Request }
+    // Down from the bar comes to its key, and Down again to the page.
+    val jumpKey = remember { FocusRequester() }; var jumpFocused by remember { mutableStateOf(false) }
+    val stopsSeen = remember(view) { intArrayOf(stops) }
+    LaunchedEffect(view, stops) {
+        toast = null
+        if (stops <= stopsSeen[0]) return@LaunchedEffect
+        stopsSeen[0] = stops; toast = lastBlock
+        delay(if (lastBlock?.url == null || lastBlock.kind != BlockKind.Jump) 2600 else if (store.platform.isTv) 15_000 else 8000)
+        // The remote on its key as it goes: back to the page.
+        val held = jumpFocused; toast = null; if (held) view.focusPage()
+    }
+    /** A jump stopped whose address is known: said where the page's cards are (over a Mac's page too), with Open anyway. */
+    val jump = toast?.takeIf { it.kind == BlockKind.Jump && it.url != null && !shield }
+    val jumpCard = @Composable { m: Modifier -> jump?.let { b -> StoppedJump(b.host, m.onFocusChanged { jumpFocused = it.hasFocus }.onPreviewKeyEvent { e -> if (e.type == KeyEventType.KeyDown && e.key == Key.DirectionDown) { view.focusPage(); true } else false }, jumpKey) { toast = null; b.url?.let(view::openAnyway); view.focusPage() } } }
     // How to move on a television, a few seconds when it opens.
     var hint by remember { mutableStateOf(view.pointer) }
     LaunchedEffect(Unit) { delay(7000); hint = false }
@@ -698,7 +740,7 @@ private fun SitePage(s: Screen.Site, nav: Nav, view: SiteView, site: MediaServer
     val press: (KeyPress) -> Boolean = { p -> when (p.k) { "pip" -> { pip?.invoke(); true }; "inspect" -> { inspect?.invoke(); inspect != null }; else -> sitePress(p, store, view, s, edit, find, { finding = false; editing = false; menu = false }, pic, back, top(store, wide)) } }
     DisposableEffect(press) { BrowserKeys.page = press; onDispose { if (BrowserKeys.page === press) BrowserKeys.page = null } }
     DisposableEffect(view, tabs != null) { view.opensTab = if (tabs != null) { u -> store.openTab(u, behind = true); store.notice = tr("Opened in a new tab") } else null; onDispose { view.opensTab = null } }
-    val keyDown = Modifier.onPreviewKeyEvent { e -> if (e.type == KeyEventType.KeyDown && e.key == Key.DirectionDown && top(store, wide)) { view.focusPage(); true } else false }
+    val keyDown = Modifier.onPreviewKeyEvent { e -> if (e.type == KeyEventType.KeyDown && e.key == Key.DirectionDown && top(store, wide)) { if (jump != null) scope.launch { jumpKey.take() } else view.focusPage(); true } else false }
     // Its address: the site's picture, a lock where it is https, its host and the page's name; the shield's count at its end.
     // What the app says (Already there, Downloading…) in the address's place a moment, where the page lies above StreamLah's drawing (it is drawn beneath).
     val said = store.notice?.takeIf { view.above }
@@ -814,7 +856,7 @@ private fun SitePage(s: Screen.Site, nav: Nav, view: SiteView, site: MediaServer
     val tabMenuOf = tabMenu?.let { m -> store.openTabs.tabs.firstOrNull { it.id == m.first } }
     LaunchedEffect(tabMenu != null) { if (tabMenu != null) { menu = false; drawer = false } }
     val offeringTranslation = transOffer && foreign != null && !s.translated
-    val cornered = tabMenuOf != null || drop || drawer || landed != null || offered != null && about != null || offeringTranslation
+    val cornered = tabMenuOf != null || drop || drawer || landed != null || jump != null || offered != null && about != null || offeringTranslation
     val corner = @Composable { m: Modifier ->
         androidx.compose.animation.AnimatedVisibility(cornered, m.clipToBounds(),
             enter = if (store.light) androidx.compose.animation.EnterTransition.None else androidx.compose.animation.slideInVertically { -it } + androidx.compose.animation.fadeIn(),
@@ -823,6 +865,7 @@ private fun SitePage(s: Screen.Site, nav: Nav, view: SiteView, site: MediaServer
         else if (drop) MoreDrop(what(), store.platform.deviceName.startsWith("Mac"), { menu = false }, Modifier.pressedIn(inDrawer)) else Column(Modifier, Arrangement.spacedBy(8.dp), Alignment.End) {
             if (drawer) DownloadsDrawer(store, nav, Modifier.width(340.dp).pressedIn(inDrawer)) { drawer = false }
             landed?.let { l -> LandedLine(l, { landed = null; if (l.music) push(Screen.OwnMusic(YOUTUBE_LIST)) else { leaveSite(); nav.stack.clear(); nav.showDownloads() } }, { landed = null }, Modifier.width(340.dp).pressedIn(inDrawer), add = l.song?.let { x -> { landed = null; addToSheet(store, nav, listOf(x)) } }) }
+            jumpCard(Modifier.width(340.dp).pressedIn(inDrawer))
             translateCard(Modifier.width(340.dp).pressedIn(inDrawer))
             card(Modifier.width(340.dp))
         }
@@ -876,6 +919,7 @@ private fun SitePage(s: Screen.Site, nav: Nav, view: SiteView, site: MediaServer
                     // While a video's sizes are listed it steps aside: with both there was no room for the list's Download. Back once that is pressed.
                     if (drawer && !(offered != null && offer.step == OfferStep.Sizes)) DownloadsDrawer(store, nav, Modifier.fillMaxWidth().pressedIn(inDrawer)) { drawer = false }
                     landed?.let { l -> LandedLine(l, { landed = null; if (l.music) push(Screen.OwnMusic(YOUTUBE_LIST)) else { leaveSite(); nav.stack.clear(); nav.showDownloads() } }, { landed = null }, Modifier.fillMaxWidth().pressedIn(inDrawer), add = l.song?.let { x -> { landed = null; addToSheet(store, nav, listOf(x)) } }) }
+                    jumpCard(Modifier.fillMaxWidth().pressedIn(inDrawer))
                     translateCard(Modifier.fillMaxWidth().pressedIn(inDrawer))
                     card(Modifier.fillMaxWidth())
                 }
@@ -889,7 +933,7 @@ private fun SitePage(s: Screen.Site, nav: Nav, view: SiteView, site: MediaServer
             bar(Modifier.padding(horizontal = 14.dp, vertical = 9.dp))
             corner(Modifier.align(Alignment.TopEnd).then(under(screenAt)))
         }
-        toast?.takeIf { !shield }?.let { b -> Box(Modifier.fillMaxWidth().clearOfTop().padding(top = if (atTop) 76.dp else 12.dp), Alignment.TopCenter) {
+        toast?.takeIf { !shield && jump == null }?.let { b -> Box(Modifier.fillMaxWidth().clearOfTop().padding(top = if (atTop) 76.dp else 12.dp), Alignment.TopCenter) {
             Row(Modifier.glassy(RoundedCornerShape(18.dp)).padding(horizontal = 14.dp, vertical = 8.dp), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
                 Icon(Icons.shield, 14.dp, shieldHue)
                 Txt(if (b.kind == BlockKind.Jump) tr("Stopped a jump to {1}", b.host) else tr("Blocked a pop-up to {1}", b.host), type.small.copy(color = Ink.ivory), maxLines = 1)
@@ -975,6 +1019,16 @@ private fun ReadyingCard(r: Readying, host: String, open: () -> Unit) {
     }
 }
 
+/** A page's jump to [host] stopped: said, and opened all the same where the person wants it. */
+@Composable
+private fun StoppedJump(host: String, modifier: Modifier, key: FocusRequester, open: () -> Unit) {
+    Row(modifier.overPage(RoundedCornerShape(20.dp)).padding(horizontal = 12.dp, vertical = 10.dp).focusGroup(), Arrangement.spacedBy(10.dp), Alignment.CenterVertically) {
+        Icon(Icons.shield, 16.dp, shieldHue)
+        Txt(tr("Stopped a jump to {1}", host), LocalType.current.small.copy(color = Ink.ivory), Modifier.weight(1f), 3)
+        Button(tr("Open anyway"), modifier = Modifier.focusRequester(key)) { open() }
+    }
+}
+
 /** What the shield stopped on it, by kind, over the page; its pop-ups let through (kept for the site), or blocked again. */
 @Composable
 private fun ShieldPanel(store: Store, view: SiteView, site: MediaServer?, atTop: Boolean, close: () -> Unit) {
@@ -1027,6 +1081,7 @@ private fun ShieldPanel(store: Store, view: SiteView, site: MediaServer?, atTop:
                 // A site that stops working with an ad blocker (it says one was found): its ads let through, kept for the site, and synced.
                 if (where.isNotEmpty()) Button(if (off) tr("Block ads on this site again") else tr("Let ads through on this site"), modifier = Modifier.fillMaxWidth()) {
                     store.setPrefs { p -> p.copy(browser = p.browser.copy(adsAllowed = if (off) p.browser.adsAllowed - where else (p.browser.adsAllowed + where).distinct())) }
+                    FilterLists.passed -= where
                     FilterLists.allowed = store.prefs.browser.adsAllowed.toSet()
                     view.shield(off); view.reload(); close()
                 }

@@ -266,9 +266,9 @@
       iterations: iterations, bits: bits
     }));
   }
-  function aesBytes(encrypt, mode, key, iv, data) {
+  function aesBytes(encrypt, mode, key, iv, data, beside) {
     return hexToBytes(cryptoCall(encrypt ? 'aes_encrypt' : 'aes_decrypt', {
-      mode: mode, key: bytesToHex(key), iv: bytesToHex(iv), data: bytesToHex(data)
+      mode: mode, key: bytesToHex(key), iv: bytesToHex(iv), data: bytesToHex(data), aad: beside ? bytesToHex(beside) : ''
     }));
   }
   function randomBytes(n) { return hexToBytes(cryptoCall('random', { bytes: n })); }
@@ -305,6 +305,53 @@
     }
     return out;
   }
+  // P-256, for keys agreed with a site (ECDH): made with BigInt, as neither side of the bridge has it. Points are Jacobian.
+  var P256 = null;
+  function p256() {
+    if (P256) return P256;
+    var B = BigInt, O = B(0), I = B(1), two = B(2), three = B(3), four = B(4), eight = B(8), byte = B(256);
+    var p = B('0xffffffff00000001000000000000000000000000ffffffffffffffffffffffff');
+    var n = B('0xffffffff00000000ffffffffffffffffbce6faada7179e84f3b9cac2fc632551');
+    var b = B('0x5ac635d8aa3a93e7b3ebbd55769886bc651d06b0cc53b0f63bce3c3e27d2604b');
+    function mod(x) { x = x % p; return x < O ? x + p : x; }
+    function inverse(x) { var a = mod(x), m = p, u = I, v = O; while (a > I) { var q = m / a, t = m - q * a; m = a; a = t; t = v - q * u; v = u; u = t; } return mod(u); }
+    function twice(P) {
+      if (P[2] === O) return P;
+      var zz = mod(P[2] * P[2]), yy = mod(P[1] * P[1]), s = mod(four * P[0] * yy), m = mod(three * (P[0] - zz) * (P[0] + zz));
+      var x = mod(m * m - two * s);
+      return [x, mod(m * (s - x) - eight * yy * yy), mod(two * P[1] * P[2])];
+    }
+    function plus(P, Q) {
+      if (P[2] === O) return Q; if (Q[2] === O) return P;
+      var z1 = mod(P[2] * P[2]), z2 = mod(Q[2] * Q[2]), u1 = mod(P[0] * z2), u2 = mod(Q[0] * z1);
+      var s1 = mod(P[1] * z2 * Q[2]), s2 = mod(Q[1] * z1 * P[2]), h = mod(u2 - u1), r = mod(s2 - s1);
+      if (h === O) return r === O ? twice(P) : [I, I, O];
+      var hh = mod(h * h), hhh = mod(h * hh), v = mod(u1 * hh), x = mod(r * r - hhh - two * v);
+      return [x, mod(r * (v - x) - s1 * hhh), mod(h * P[2] * Q[2])];
+    }
+    function number(u8) { var x = O; for (var i = 0; i < u8.length; i++) x = x * byte + B(u8[i]); return x; }
+    function bytes(x) { var out = new Uint8Array(32); for (var i = 31; i >= 0; i--) { out[i] = Number(x % byte); x = x / byte; } return out; }
+    function times(k, P) { var R = [I, I, O], bits = k.toString(2); for (var i = 0; i < bits.length; i++) { R = twice(R); if (bits[i] === '1') R = plus(R, P); } return R; }
+    function flat(P) { var z = inverse(P[2]), zz = mod(z * z); return [bytes(mod(P[0] * zz)), bytes(mod(P[1] * zz * z))]; }
+    // An uncompressed point (04, x, y), on the curve; never one that isn't.
+    function point(raw) {
+      if (raw.length !== 65 || raw[0] !== 4) throw new Error('Not a P-256 public key');
+      var x = number(raw.subarray(1, 33)), y = number(raw.subarray(33));
+      if (x >= p || y >= p || mod(y * y) !== mod(x * x * x - three * x + b)) throw new Error('Not a P-256 public key');
+      return [x, y, I];
+    }
+    function secret(raw) { var k = number(raw); if (raw.length !== 32 || k === O || k >= n) throw new Error('Not a P-256 private key'); return k; }
+    var base = [B('0x6b17d1f2e12c4247f8bce6e563a440f277037d812deb33a0f4a13945d898c296'), B('0x4fe342e2fe1a7f9b8ee7eb4a7c0f9e162bce33576b315ececbb6406837bf51f5'), I];
+    return P256 = {
+      make: function () { for (;;) { var raw = new Uint8Array(randomBytes(32)); try { secret(raw); return raw; } catch (e) {} } },
+      open: function (raw) { var q = flat(times(secret(raw), base)), out = new Uint8Array(65); out[0] = 4; out.set(q[0], 1); out.set(q[1], 33); return out; },
+      check: point,
+      shared: function (raw, open) { return flat(times(secret(raw), point(open)))[0]; }
+    };
+  }
+  function isP256(a) { return a.name === 'ECDH' && String(a.namedCurve || '').toUpperCase() === 'P-256'; }
+  function b64url(u8) { return bytesToBase64(u8).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, ''); }
+
   G.crypto.subtle = G.crypto.subtle || {
     digest: function (alg, data) {
       return Promise.resolve(digestBytes(normalizeHash(alg), toU8(data)).buffer);
@@ -312,6 +359,15 @@
     importKey: function (format, keyData, algo, extractable, usages) {
       return new Promise(function (resolve) {
         var f = String(format || 'raw').toLowerCase();
+        var ec = algoOf(algo);
+        if (isP256(ec) && (f === 'raw' || f === 'jwk')) {
+          var own = f === 'jwk' && keyData && keyData.d, open = new Uint8Array(65);
+          if (f === 'raw') open = new Uint8Array(toU8(keyData));
+          else { open[0] = 4; open.set(fromB64url(keyData.x), 1); open.set(fromB64url(keyData.y), 33); }
+          p256().check(open);
+          var made = makeKey(own ? 'private' : 'public', ec, own ? extractable : true, usages, own ? fromB64url(keyData.d) : open);
+          made.__open = open; resolve(made); return;
+        }
         var raw = f === 'jwk' ? fromB64url(keyData && keyData.k) : toU8(keyData);
         resolve(makeKey(f === 'spki' ? 'public' : f === 'pkcs8' ? 'private' : 'secret', algoOf(algo), extractable, usages, raw));
       });
@@ -319,6 +375,14 @@
     exportKey: function (format, key) {
       return new Promise(function (resolve) {
         var raw = rawOf(key);
+        if (key && key.__open) {
+          var kind = String(format || 'raw').toLowerCase();
+          if (kind === 'raw' && key.type === 'public') { resolve(new Uint8Array(raw).buffer); return; }
+          if (kind !== 'jwk') throw new Error('Unsupported exportKey format: ' + kind);
+          var j = { kty: 'EC', crv: 'P-256', x: b64url(key.__open.slice(1, 33)), y: b64url(key.__open.slice(33)), ext: true, key_ops: key.usages || [] };
+          if (key.type === 'private') j.d = b64url(raw);
+          resolve(j); return;
+        }
         if (String(format || 'raw').toLowerCase() !== 'jwk') { resolve(new Uint8Array(raw).buffer); return; }
         resolve({ kty: 'oct', k: bytesToBase64(raw).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, ''), ext: true, key_ops: (key && key.usages) || [] });
       });
@@ -326,6 +390,12 @@
     generateKey: function (algo, extractable, usages) {
       return new Promise(function (resolve, reject) {
         var a = algoOf(algo);
+        if (isP256(a)) {
+          var own = p256().make(), open = p256().open(own);
+          var pair = { privateKey: makeKey('private', a, extractable, usages, own), publicKey: makeKey('public', a, true, [], open) };
+          pair.privateKey.__open = pair.publicKey.__open = open;
+          resolve(pair); return;
+        }
         if (a.name.indexOf('AES') !== 0 && a.name !== 'HMAC') { reject(new Error('Unsupported generateKey algorithm: ' + a.name)); return; }
         resolve(makeKey('secret', a, extractable, usages, randomBytes((a.length || 256) / 8)));
       });
@@ -335,6 +405,7 @@
         var a = algoOf(params);
         if (a.name === 'PBKDF2') resolve(pbkdf2Bytes(rawOf(key), toU8(params.salt), params.iterations || 1000, bits, normalizeHash(params.hash || 'SHA-256')).buffer);
         else if (a.name === 'HKDF') resolve(hkdfBytes(normalizeHash(params.hash || 'SHA-256'), rawOf(key), toU8(params.salt), toU8(params.info), bits).buffer);
+        else if (a.name === 'ECDH' && params.public && isP256(params.public.algorithm || {})) resolve(p256().shared(rawOf(key), rawOf(params.public)).slice(0, (bits || 256) / 8).buffer);
         else reject(new Error('Unsupported deriveBits algorithm: ' + a.name));
       });
     },
@@ -360,12 +431,12 @@
     encrypt: function (algo, key, data) {
       var mode = normalizeAes((algo && algo.name) || (key && key.algorithm && key.algorithm.name));
       var iv = toU8((algo && (algo.iv || algo.counter)) || new Uint8Array(16));
-      return Promise.resolve(aesBytes(true, mode, rawOf(key), iv, toU8(data)).buffer);
+      return Promise.resolve(aesBytes(true, mode, rawOf(key), iv, toU8(data), algo && algo.additionalData && toU8(algo.additionalData)).buffer);
     },
     decrypt: function (algo, key, data) {
       var mode = normalizeAes((algo && algo.name) || (key && key.algorithm && key.algorithm.name));
       var iv = toU8((algo && (algo.iv || algo.counter)) || new Uint8Array(16));
-      return new Promise(function (resolve) { resolve(aesBytes(false, mode, rawOf(key), iv, toU8(data)).buffer); });
+      return new Promise(function (resolve) { resolve(aesBytes(false, mode, rawOf(key), iv, toU8(data), algo && algo.additionalData && toU8(algo.additionalData)).buffer); });
     }
   };
   // As Nuvio's: there for scrapers that look for it, with nothing inside.
@@ -884,7 +955,41 @@
     Object.keys(this._map).forEach(function (k) { out[k] = [self._map[k]]; });
     return out;
   };
+  // Several cookies set at once come in one line, as React Native gives them; here each by itself, as a browser's does.
+  NuvioHeaders.prototype.getSetCookie = function () {
+    var v = this._map['set-cookie'];
+    return v ? v.split(/,\s*(?=[^=;,\s]+=)/) : [];
+  };
   G.Headers = NuvioHeaders;
+
+  // A form as a page sends one: its fields, and files given as bytes.
+  function NuvioFormData() { this._parts = []; }
+  NuvioFormData.prototype.append = function (name, value, file) { this._parts.push([String(name), isBytes(value) ? toU8(value) : String(value), file]); };
+  NuvioFormData.prototype['delete'] = function (name) { this._parts = this._parts.filter(function (p) { return p[0] !== String(name); }); };
+  NuvioFormData.prototype.set = function (name, value, file) { this['delete'](name); this.append(name, value, file); };
+  NuvioFormData.prototype.get = function (name) { var p = this._parts.filter(function (x) { return x[0] === String(name); })[0]; return p ? p[1] : null; };
+  NuvioFormData.prototype.getAll = function (name) { return this._parts.filter(function (x) { return x[0] === String(name); }).map(function (x) { return x[1]; }); };
+  NuvioFormData.prototype.has = function (name) { return this.get(name) !== null; };
+  NuvioFormData.prototype.entries = function () { return this._parts.map(function (p) { return [p[0], p[1]]; })[Symbol.iterator](); };
+  NuvioFormData.prototype.forEach = function (fn) { var self = this; this._parts.forEach(function (p) { fn(p[1], p[0], self); }); };
+  NuvioFormData.prototype[Symbol.iterator] = NuvioFormData.prototype.entries;
+  function isBytes(v) { return v instanceof ArrayBuffer || ArrayBuffer.isView(v); }
+  function quoted(t) { return String(t).replace(/\r?\n|\r/g, '%0D%0A').replace(/"/g, '%22'); }
+  /** As it goes to a site: {type, bytes}. */
+  NuvioFormData.prototype._sent = function () {
+    var edge = '----NuvioForm' + bytesToHex(randomBytes(12)), all = [], size = 0;
+    function add(b) { all.push(b); size += b.length; }
+    this._parts.forEach(function (p) {
+      var file = isBytes(p[1]);
+      add(utf8ToBytes('--' + edge + '\r\nContent-Disposition: form-data; name="' + quoted(p[0]) + '"' + (file ? '; filename="' + quoted(p[2] || 'blob') + '"\r\nContent-Type: application/octet-stream' : '') + '\r\n\r\n'));
+      add(file ? p[1] : utf8ToBytes(p[1].replace(/\r?\n|\r/g, '\r\n'))); add(utf8ToBytes('\r\n'));
+    });
+    add(utf8ToBytes('--' + edge + '--\r\n'));
+    var out = new Uint8Array(size), at = 0;
+    all.forEach(function (b) { out.set(b, at); at += b.length; });
+    return { type: 'multipart/form-data; boundary=' + edge, bytes: out };
+  };
+  if (typeof G.FormData === 'undefined') G.FormData = NuvioFormData;
 
   function NuvioResponse(raw) {
     this.ok = !!raw.ok;
@@ -999,6 +1104,13 @@
         if (!headers['Content-Type'] && !headers['content-type']) {
           headers['Content-Type'] = 'application/x-www-form-urlencoded';
         }
+      } else if (body instanceof NuvioFormData) {
+        // Its type names what parts it: one given without that would make the form unreadable.
+        var form = body._sent();
+        Object.keys(headers).forEach(function (k) { if (k.toLowerCase() === 'content-type') delete headers[k]; });
+        headers['Content-Type'] = form.type;
+        bodyBase64 = bytesToBase64(form.bytes);
+        body = null;
       } else if (body instanceof ArrayBuffer || ArrayBuffer.isView(body)) {
         // Sent as the bytes they are, not as text.
         bodyBase64 = bytesToBase64(toU8(body));

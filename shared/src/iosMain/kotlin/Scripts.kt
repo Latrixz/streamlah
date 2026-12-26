@@ -183,7 +183,7 @@ internal object Secrets {
             "digest" -> hex(digest(alg(o.s("alg")), bytes(o.s("data"))))
             "hmac" -> hex(mac(alg(o.s("alg")), bytes(o.s("key")), bytes(o.s("data"))))
             "pbkdf2" -> hex(pbkdf2(alg(o.s("alg")), bytes(o.s("pass")), bytes(o.s("salt")), o.s("iterations")?.toDoubleOrNull()?.toInt() ?: 1000, (o.s("bits")?.toDoubleOrNull()?.toInt() ?: 256) / 8))
-            "aes_encrypt", "aes_decrypt" -> hex(aes(op == "aes_encrypt", o.s("mode").orEmpty().uppercase(), bytes(o.s("key")), bytes(o.s("iv")), bytes(o.s("data"))))
+            "aes_encrypt", "aes_decrypt" -> hex(aes(op == "aes_encrypt", o.s("mode").orEmpty().uppercase(), bytes(o.s("key")), bytes(o.s("iv")), bytes(o.s("data")), bytes(o.s("aad"))))
             "random" -> { val n = (o.s("bytes")?.toDoubleOrNull()?.toInt() ?: 0).coerceIn(0, 65536); val b = ByteArray(n); if (n > 0) b.usePinned { SecRandomCopyBytes(kSecRandomDefault, n.convert(), it.addressOf(0)) }; hex(b) }
             else -> "__NUVIO_ERR__unsupported crypto op: $op"
         }
@@ -197,9 +197,9 @@ internal object Secrets {
         }
         return out.readByteArray().copyOf(want)
     }
-    private fun aes(encrypt: Boolean, mode: String, key: ByteArray, iv: ByteArray, data: ByteArray): ByteArray {
+    private fun aes(encrypt: Boolean, mode: String, key: ByteArray, iv: ByteArray, data: ByteArray, beside: ByteArray): ByteArray {
         if (key.size !in setOf(16, 24, 32)) error("Invalid AES key length: ${key.size} bytes")
-        if ("GCM" in mode) { val n = if (iv.isEmpty()) ByteArray(12) else iv; require(n.size == 12) { "nonce" }; return if (encrypt) Gcm(key).seal(n, data) else Gcm(key).open(n, data) ?: error("Tag mismatch") }
+        if ("GCM" in mode) { val n = if (iv.isEmpty()) ByteArray(12) else iv; require(n.size == 12) { "nonce" }; return if (encrypt) Gcm(key).seal(n, data, beside) else Gcm(key).open(n, data, beside) ?: error("Tag mismatch") }
         fun run(op: UInt, options: UInt, input: ByteArray, iv: ByteArray?): ByteArray {
             val out = ByteArray(input.size + 16); val v = iv ?: ByteArray(16)
             return memScoped {

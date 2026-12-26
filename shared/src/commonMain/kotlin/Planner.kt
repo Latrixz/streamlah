@@ -85,8 +85,10 @@ fun rememberNextOf(nav: Nav, id: String, shown: List<Title>? = null, /** A colle
         val titles = shown ?: remember(store.saved.library, store.saved.collections, store.prefs.placed, id) { myPlanTitles(store, id) }
         val plan = store.myPlan(id)
         val next = remember(titles, plan.order, plan.sort, store.saved.history, store.saved.marks, if (plan.sort != null) store.airing else null, if (plan.sort != null) store.episodeTotals else null) {
-            val done = { t: Title -> store.marks(t).values.any { it >= 1f } }
-            if (plan.sort == null) myNext(titles, plan.order, store::progress, done) else planSorted(myOpen(titles, store::progress, done).asReversed(), plan.sort, plan.order, store.planFacts())
+            // Manga's and novels' (a phone's): one with chapters still to read isn't done, though its place is long out of Keep reading.
+            val reads = id == "$MY_PLAN:Manga" || id == "$MY_PLAN:Novels"
+            val done = { t: Title -> store.marks(t).values.any { it >= 1f } && !(reads && store.unread(t) > 0) }
+            if (plan.sort == null) myNext(titles, plan.order, store::progress, reads, done) else planSorted(myOpen(titles, store::progress, reads, done).asReversed(), plan.sort, plan.order, store.planFacts())
         }
         val mine = remember(store.saved.library) { store.saved.library.map { it.key }.toHashSet() }
         val name = id.substringAfter("$MY_PLAN:", "").takeIf { it.isNotEmpty() }?.let { Media.of(it)?.label } ?: tr("My list")
@@ -103,12 +105,12 @@ fun rememberNextOf(nav: Nav, id: String, shown: List<Title>? = null, /** A colle
 
 /** [c] as a planner: Up next, then This week. */
 @Composable
-fun CollectionPlanner(nav: Nav, c: OwnList, edge: Dp, /** In a kind's Library, its titles of that kind only. */ only: ((Title) -> Boolean)? = null) {
+fun ColumnScope.CollectionPlanner(nav: Nav, c: OwnList, edge: Dp, /** In a kind's Library, its titles of that kind only. */ only: ((Title) -> Boolean)? = null) {
     val store = LocalStore.current
     val next = rememberNextOf(nav, c.id, only = only) ?: return
     val titles = next.titles
     val left = remember(titles, store.saved.history, store.saved.marks) { titles.count { t -> store.progress(t) != null || store.marks(t).values.none { it >= 1f } } }
-    Planner(nav, c.id, next, titles, edge, top = c.goal?.let { g -> { GoalCard(nav, c.id, g, left, edge, readsMostly(titles)) } }) { nav.addingTo = c.id }
+    Planner(nav, c.id, next, titles, edge, top = c.goal?.let { g -> { if (LocalWide.current) GoalCard(nav, c.id, g, left, edge, readsMostly(titles)) else GoalLine(nav, c.id, g, left, readsMostly(titles)) } }) { nav.addingTo = c.id }
 }
 
 /** How a collection's goal stands: this week's episodes against it, and the titles left before the day to finish by. Opens the goal to change it. */
@@ -151,7 +153,7 @@ private fun GoalCard(nav: Nav, id: String, g: Goal, left: Int, edge: Dp, /** Man
  * the week of every show in it. Adding is a search; one saved to My list alone goes from it.
  */
 @Composable
-fun MyListPlanner(nav: Nav, id: String, shown: List<Title>, edge: Dp) {
+fun ColumnScope.MyListPlanner(nav: Nav, id: String, shown: List<Title>, edge: Dp) {
     val store = LocalStore.current
     val next = rememberNextOf(nav, id, shown) ?: return
     // All's week has the trackers' shows too, each once.
@@ -162,7 +164,7 @@ fun MyListPlanner(nav: Nav, id: String, shown: List<Title>, edge: Dp) {
 
 /** A tracker's list as a planner: what is being watched, then what is planned, in the tracker's order (moved there, not here); the week of those and of what is on hold. */
 @Composable
-fun TrackerPlanner(nav: Nav, t: Tracker, edge: Dp) {
+fun ColumnScope.TrackerPlanner(nav: Nav, t: Tracker, edge: Dp) {
     val store = LocalStore.current
     val next = rememberNextOf(nav, "tracker:" + t.id) ?: return
     val all = store.trackers.lists.all[t].orEmpty()
@@ -172,8 +174,9 @@ fun TrackerPlanner(nav: Nav, t: Tracker, edge: Dp) {
 
 /** Next to watch ([next]: held, dragged or moved as Home's Live TV row is, its first [ROW_MOST] here and all on its own page), then This week (of [week]'s shows); the last card adds. */
 @Composable
-private fun Planner(nav: Nav, id: String, next: NextOf, week: List<Title>, edge: Dp, /** A word on its order where it isn't the person's (a tracker's); theirs says nothing until one is held. */ order: String? = null, top: (@Composable () -> Unit)? = null, add: (() -> Unit)?) {
-    val store = LocalStore.current; val type = LocalType.current; val wide = LocalWide.current
+private fun ColumnScope.Planner(nav: Nav, id: String, next: NextOf, week: List<Title>, edge: Dp, /** A word on its order where it isn't the person's (a tracker's); theirs says nothing until one is held. */ order: String? = null, top: (@Composable () -> Unit)? = null, add: (() -> Unit)?) {
+    if (!LocalWide.current) return PhonePlanner(nav, id, next, week, order, top, add)
+    val store = LocalStore.current; val type = LocalType.current
     val titles = remember(week) { week.filter(::airs) }
     // The days' episodes: those not asked today are asked as the planner opens.
     LaunchedEffect(id, titles.size) { store.airingSoon(titles) }
@@ -202,7 +205,7 @@ private fun Planner(nav: Nav, id: String, next: NextOf, week: List<Title>, edge:
             Heading(tr("This week"), null, edge, Modifier.padding(top = 26.dp))
             val any = days.any { it.second.isNotEmpty() }
             if (!any) Txt(if (store.airingBusy) tr("Looking for this week's episodes") else tr("Nothing new is due this week"), type.body, Modifier.padding(horizontal = edge, vertical = 4.dp), 2)
-            else if (wide) WeekColumns(nav, days, thisDay, now, edge) else WeekList(nav, days, thisDay, now, edge)
+            else WeekColumns(nav, days, thisDay, now, edge)
         }
     } }
     if (reading) pullMark()
@@ -215,16 +218,18 @@ private fun Planner(nav: Nav, id: String, next: NextOf, week: List<Title>, edge:
  */
 @Composable
 private fun SortChip(nav: Nav, next: NextOf, modifier: Modifier = Modifier) {
+    if (next.sortBy != null) Chip(tr("Sort: {1}", next.sort?.label ?: tr("Your own order")), false, modifier) { sortSheet(nav, next) }
+}
+
+internal fun sortSheet(nav: Nav, next: NextOf) {
     val go = next.sortBy ?: return
     val all = listOf<PlanSort?>(null) + PlanSort.entries
-    Chip(tr("Sort: {1}", next.sort?.label ?: tr("Your own order")), false, modifier) {
-        nav.sheet = Sheet(tr("Sort"), null, all.map { s -> (s?.label ?: tr("Your own order")) to { go(s) } }, all.indexOf(next.sort))
-    }
+    nav.sheet = Sheet(tr("Sort"), null, all.map { s -> (s?.label ?: tr("Your own order")) to { go(s) } }, all.indexOf(next.sort))
 }
 
 /** A part's name, and a word on it: beside it where there is room, under it on a phone (a long language's is whole there). */
 @Composable
-private fun Heading(text: String, note: String?, edge: Dp, modifier: Modifier = Modifier, see: (() -> Unit)? = null) {
+internal fun Heading(text: String, note: String?, edge: Dp, modifier: Modifier = Modifier, see: (() -> Unit)? = null) {
     val type = LocalType.current
     @Composable fun See() = see?.let { go -> Row(Modifier.pressable(16.dp, onClick = go).padding(horizontal = 10.dp, vertical = 6.dp), Arrangement.spacedBy(4.dp), Alignment.CenterVertically) { Txt(tr("See all"), type.small); Icon(Icons.forward, 14.dp, Ink.mute) } }
     if (LocalWide.current) Row(modifier.padding(start = edge, end = edge, bottom = 10.dp), Arrangement.spacedBy(10.dp), Alignment.Bottom) {
@@ -242,11 +247,12 @@ private fun Heading(text: String, note: String?, edge: Dp, modifier: Modifier = 
 
 /** The collection's titles in order, each numbered and where it was left; the last card adds more. */
 @Composable
-private fun UpNext(nav: Nav, id: String, next: NextOf, edge: Dp, add: (() -> Unit)?) {
+internal fun UpNext(nav: Nav, id: String, next: NextOf, edge: Dp, add: (() -> Unit)?, /** On a phone: those after the first so many, which show above it; whole posters, not numbered. */ after: Int? = null) {
     val store = LocalStore.current; val wide = LocalWide.current; val type = LocalType.current
-    val all = next.titles
+    val before = remember(next.titles, after) { next.titles.take(after ?: 0) }
+    val all = remember(next.titles, after) { next.titles.drop(after ?: 0) }
     // Manga and novels as tall covers, Keep reading's size on their Home; else five or so across a computer's window, smaller than Home's, so This week shows too.
-    val tall = remember(all) { readsMostly(all) }
+    val tall = remember(all) { after != null || readsMostly(all) }
     val w = if (tall) cardWidth(true) else if (store.platform.hasWindow && wide) 230.dp else if (wide) 200.dp else 190.dp
     val h = if (tall) w * 1.5f else w * .5625f
     val arrange = next.arrange; val remove = next.remove; val removable = next.removable; val note = next.note; val open = next.open
@@ -255,7 +261,7 @@ private fun UpNext(nav: Nav, id: String, next: NextOf, edge: Dp, add: (() -> Uni
     val drag = rememberLazyListState()
     // Held, the row is arranged as Home's Live TV row is (Arrange.kt): dragged into place, or moved by the arrows or a remote's Left and Right.
     // Those past the row keep their places after it.
-    val arr = rememberRowArranging(drag, w, 14.dp, { titles.map { it.key } }) { l -> arrange?.invoke(l + all.drop(ROW_MOST).map { it.key }) }
+    val arr = rememberRowArranging(drag, w, 14.dp, { titles.map { it.key } }) { l -> arrange?.invoke(before.map { it.key } + l + all.drop(ROW_MOST).map { it.key }) }
     val moving = arr.moving
     val shown = arr.shown(titles) { it.key }
     fun details(t: Title) = open?.invoke(t) ?: nav.push(Screen.DetailsOf(t))
@@ -270,7 +276,7 @@ private fun UpNext(nav: Nav, id: String, next: NextOf, edge: Dp, add: (() -> Uni
         itemsIndexed(shown, key = { _, t -> t.key }) { i, t ->
             val p = store.progress(t)
             // A remote comes into the planner on the first.
-            val first = if (i == 0 && moving == null) Modifier.focusRequester(nav.entry) else Modifier
+            val first = if (i == 0 && moving == null && after == null) Modifier.focusRequester(nav.entry) else Modifier
             Box((if (arrange != null) arranged(arr, t.key, titles) else Modifier).width(w)) {
                 if (p != null) WatchCard(p, w, 0, first, onFocus = {}, onLong = { held(t, i) }, posters = tall) { pressed(t) }
                 else Column(first.width(w)) {
@@ -281,7 +287,7 @@ private fun UpNext(nav: Nav, id: String, next: NextOf, edge: Dp, add: (() -> Uni
                     Txt(note?.invoke(t) ?: tr("Not started"), type.small, Modifier.padding(top = 1.dp))
                 }
                 // Its place in the order: the first lit in the accent.
-                Box(Modifier.padding(8.dp).size(24.dp).background(if (i == 0) Ink.pandan else androidx.compose.ui.graphics.Color.Black.copy(alpha = .7f), RoundedCornerShape(8.dp)), Alignment.Center) {
+                if (after == null) Box(Modifier.padding(8.dp).size(24.dp).background(if (i == 0) Ink.pandan else androidx.compose.ui.graphics.Color.Black.copy(alpha = .7f), RoundedCornerShape(8.dp)), Alignment.Center) {
                     Txt((i + 1).toString(), type.small.copy(color = if (i == 0) Ink.on else androidx.compose.ui.graphics.Color.White, fontWeight = FontWeight.Black, fontSize = 12.sp))
                 }
                 // Over the picture's middle: the arrows that move it.
@@ -289,7 +295,7 @@ private fun UpNext(nav: Nav, id: String, next: NextOf, edge: Dp, add: (() -> Uni
             }
         }
         if (more > 0 && moving == null) item(key = " more") { MoreCard(w, h, more) { nav.push(Screen.PlanAll(id)) } }
-        if (add != null && moving == null) item(key = " add") { AddCard(w, h, if (titles.isEmpty()) Modifier.focusRequester(nav.entry) else Modifier, add) }
+        if (add != null && moving == null) item(key = " add") { AddCard(w, h, if (titles.isEmpty() && after == null) Modifier.focusRequester(nav.entry) else Modifier, add) }
     } }
 }
 
@@ -331,13 +337,13 @@ private fun AddCard(w: Dp, h: Dp, modifier: Modifier, onClick: () -> Unit) {
 }
 
 /** Pressed: on from where it was left, or (not started, or caught up) its page ([open], a tracker's, finds it). */
-private fun playNext(nav: Nav, store: Store, t: Title, open: ((Title) -> Unit)? = null) {
+internal fun playNext(nav: Nav, store: Store, t: Title, open: ((Title) -> Unit)? = null) {
     val p = store.progress(t)
     if (p != null && !p.caughtUp) nav.push(resume(p)) else open?.invoke(t) ?: nav.push(Screen.DetailsOf(t))
 }
 
 /** Held, where the row isn't arranged here (a tracker's, in its order): play it or its page, or out of the list. */
-private fun upNextSheet(nav: Nav, store: Store, titles: List<Title>, i: Int, remove: Pair<String, (Title) -> Unit>?, open: ((Title) -> Unit)? = null) {
+internal fun upNextSheet(nav: Nav, store: Store, titles: List<Title>, i: Int, remove: Pair<String, (Title) -> Unit>?, open: ((Title) -> Unit)? = null) {
     val t = titles[i]; val p = store.progress(t)
     val where = p?.let { place(it.season, it.number) }
     val go = if (p != null && !p.caughtUp) (if (p.positionMs > 0) where?.let { tr("Resume {1}", it) } ?: tr("Resume") else where?.let { tr("Play {1}", it) } ?: tr("Play")) to { playNext(nav, store, t, open) } else null
@@ -353,12 +359,12 @@ private fun upNextSheet(nav: Nav, store: Store, titles: List<Title>, i: Int, rem
 internal fun dayWord(day: Long) = when (weekday(day)) { 0 -> tr("Mon"); 1 -> tr("Tue"); 2 -> tr("Wed"); 3 -> tr("Thu"); 4 -> tr("Fri"); 5 -> tr("Sat"); else -> tr("Sun") }
 
 /** An episode as a day lists it: which, and when (an hour where AniList says one), or that it is out. */
-private fun dueLine(d: DueEpisode, now: Long): String {
+internal fun dueLine(d: DueEpisode, now: Long): String {
     // A first season goes without saying: E10, not S1 E10.
     val which = place(d.aired.season?.takeIf { it > 1 }, d.aired.episode).orEmpty() + (d.until?.let { "–$it" } ?: "")
     val at = d.aired.at + zoneOffsetMs(d.aired.at)
     val mins = at.mod(DAY_MS) / 60_000L
-    val time = "${mins / 60}:${(mins % 60).toString().padStart(2, '0')}"
+    val time = dayTime(mins)
     return when { d.aired.out(now) -> tr("{1} · Out now", which); d.aired.timed -> "$which · $time"; else -> which }
 }
 
@@ -392,27 +398,6 @@ private fun DueChip(nav: Nav, d: DueEpisode, now: Long, modifier: Modifier) {
     }
 }
 
-/** A phone's week: the days that have episodes, each headed, a line each. */
-@Composable
-private fun WeekList(nav: Nav, days: List<Pair<Long, List<DueEpisode>>>, thisDay: Long, now: Long, edge: Dp) {
-    val type = LocalType.current
-    Column(Modifier.padding(horizontal = edge).focusGroup()) {
-        for ((day, dues) in days) {
-            if (dues.isEmpty()) continue
-            val lit = day == thisDay
-            val date = tr("{1} {2}", dayWord(day), today(day * DAY_MS)[2])
-            Txt(capitals(if (lit) tr("Today") + " · " + date else date), type.small.copy(color = if (lit) Ink.pandan else Ink.mute, fontSize = 11.sp, fontWeight = FontWeight.Black, letterSpacing = .8.sp), Modifier.padding(top = 14.dp, bottom = 6.dp))
-            for (d in dues) Row(Modifier.fillMaxWidth().pressable(10.dp) { nav.push(Screen.DetailsOf(d.title)) }.padding(vertical = 6.dp), Arrangement.spacedBy(10.dp), Alignment.CenterVertically) {
-                Poster(d.title, 30.dp, 45.dp, radius = 6.dp)
-                Column(Modifier.weight(1f)) {
-                    Txt(d.title.name, type.label)
-                    Txt(dueLine(d, now), type.small.copy(color = if (d.aired.out(now)) Ink.pandan else Ink.mute))
-                }
-            }
-        }
-    }
-}
-
 /**
  * Next to watch in full (from its row's See all or "+34 more"): every one in order, numbered, as a grid. Held, one is dragged anywhere in it,
  * up, down or along (Arrange.kt), the page going up or down under it at its top and bottom; a remote moves it with all four arrows. A tracker's
@@ -424,14 +409,14 @@ fun PlanAllScreen(s: Screen.PlanAll, nav: Nav) {
     val next = rememberNextOf(nav, s.id) ?: return LaunchedEffect(Unit) { nav.leave(s) }
     val all = next.titles; val arrange = next.arrange; val remove = next.remove
     val edge = if (wide) 56.dp else 20.dp
-    val tall = remember(all) { readsMostly(all) }
+    val tall = remember(all) { !wide || readsMostly(all) }
     val first = remember { FocusRequester() }; val sortAt = remember { FocusRequester() }
     if (store.platform.keys) LaunchedEffect(Unit) { first.take() }
     Column(Modifier.fillMaxSize().ground().clearOfTop()) {
         Row(Modifier.fillMaxWidth().padding(start = edge, end = edge, top = 24.dp, bottom = 10.dp), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
             BackKey(nav)
             Column(Modifier.weight(1f)) {
-                Txt(nextWord(tall), type.title, maxLines = 1)
+                Txt(if (wide) nextWord(tall) else nextWordOf(store, all), type.title, maxLines = 1)
                 Txt(next.name, type.small, Modifier.padding(top = 3.dp), 1)
             }
         }

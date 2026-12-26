@@ -65,6 +65,44 @@ class ScriptsTest {
         assertEquals("16", f("gen")); assertEquals("true", f("ok")); assertEquals("false", f("bad")); assertEquals("32", f("dk")); assertEquals("aw", f("jwk")); assertEquals("function", f("wasm"))
         assertTrue(byteArrayOf(0x68, 0x69).isText()); assertFalse(byteArrayOf(0, -1, 16).isText())
     }
+    /** A key agreed on (ECDH on P-256) and AES-GCM with data beside it, as NIST's own examples say (MovieBox Web of Vega's plays with them). */
+    @Test fun agreedKeys() {
+        val r = run("""module.exports={getStreams:async function(){
+          var hex=function(b){return Array.prototype.map.call(new Uint8Array(b),function(x){return ('0'+x.toString(16)).slice(-2)}).join('')};
+          var un=function(t){return new Uint8Array(t.match(/../g).map(function(x){return parseInt(x,16)}))};
+          var b64=function(t){return btoa(String.fromCharCode.apply(null,un(t))).replace(/\+/g,'-').replace(/\//g,'_').replace(/=+${'$'}/,'')};
+          var s=crypto.subtle, E={name:'ECDH',namedCurve:'P-256'};
+          var theirs='04700c48f77f56584c5cc632ca65640db91b6bacce3a4df6b42ce7cc838833d287db71e509e3fd9b060ddb20ba5c51dcc5948d46fbf640dfe0441782cab85fa4ac';
+          var own=await s.importKey('jwk',{kty:'EC',crv:'P-256',x:b64('ead218590119e8876b29146ff89ca61770c4edbbf97d38ce385ed281d8a6b230'),y:b64('28af61281fd35e2fa7002523acc85a429cb06ee6648325389f59edfce1405141'),d:b64('7d7dc5f71eb29ddaf80d6214632eeae03d9058af1fb6d22ed80badb62bc1a534')},E,false,['deriveBits']);
+          var z=hex(await s.deriveBits({name:'ECDH',public:await s.importKey('raw',un(theirs),E,false,[])},own,256));
+          var a=await s.generateKey(E,false,['deriveBits']), b=await s.generateKey(E,false,['deriveBits']);
+          var ab=hex(await s.deriveBits({name:'ECDH',public:b.publicKey},a.privateKey,256)), ba=hex(await s.deriveBits({name:'ECDH',public:a.publicKey},b.privateKey,256));
+          var off='taken'; try { await s.importKey('raw',un(theirs.slice(0,-2)+'ad'),E,false,[]) } catch (e) { off='refused' }
+          var k=await s.importKey('raw',un('feffe9928665731c6d6a8f9467308308'),'AES-GCM',false,['encrypt','decrypt']);
+          var g={name:'AES-GCM',iv:un('cafebabefacedbaddecaf888'),additionalData:un('feedfacedeadbeeffeedfacedeadbeefabaddad2')};
+          var sealed=await s.encrypt(g,k,un('d9313225f88406e5a55909c5aff5269a86a7a9531534f7da2e4c303d8a318a721c3c0c95956809532fcf0e2449a6b525b16aedf5aa0de657ba637b39')), open=hex(await s.decrypt(g,k,sealed));
+          var other='opened'; try { await s.decrypt({name:'AES-GCM',iv:g.iv},k,sealed) } catch (e) { other='refused' }
+          return [{z:z,same:ab===ba&&ab.length===64,off:off,sealed:hex(sealed),open:open,other:other}]}}""")
+        val o = kotlinx.serialization.json.Json.parseToJsonElement(r).jsonObject["streams"]!!.jsonArray[0].jsonObject
+        fun f(k: String) = o[k]!!.jsonPrimitive.content
+        assertEquals("46fc62106420ff012e54a434fbdd2d25ccc5852060561e68040dd7778997bd7b", f("z")); assertEquals("true", f("same")); assertEquals("refused", f("off"))
+        assertEquals("42831ec2217774244b7221b784d0d49ce3aa212f2c02a4e035c17e2329aca12e21d514b25466931c7d8f6a5aac84aa051ba30b396a0aac973d58e0915bc94fbc3221a5db94fae95ae7121a47", f("sealed"))
+        assertEquals("d9313225f88406e5a55909c5aff5269a86a7a9531534f7da2e4c303d8a318a721c3c0c95956809532fcf0e2449a6b525b16aedf5aa0de657ba637b39", f("open")); assertEquals("refused", f("other"))
+    }
+    /** A form goes in parts, its type saying what parts it; every cookie an answer sets is told, not the last alone. */
+    @Test fun formsAndCookies() {
+        var type = ""; var sent = ""
+        val http = OkHttpClient.Builder().addInterceptor { chain ->
+            val q = chain.request(); type = q.body?.contentType().toString(); sent = okio.Buffer().also { q.body?.writeTo(it) }.readUtf8()
+            okhttp3.Response.Builder().request(q).protocol(okhttp3.Protocol.HTTP_1_1).code(200).message("OK").addHeader("Set-Cookie", "a=1; Expires=Fri, 25 Dec 2026 17:15:18 GMT; Path=/").addHeader("Set-Cookie", "b=2; Path=/").body("ok".toResponseBody()).build()
+        }.build()
+        val r = runBlocking { Scripts(http).nuvio(poly, """module.exports={getStreams:async function(){var f=new FormData();f.append('token','abc');f.append('gone','x');f.delete('gone');f.append('up',new Uint8Array([104,105]),'a.txt');
+          var x=await fetch('https://site.example/f',{method:'POST',body:f,headers:{'content-type':'multipart/form-data'}});return [{n:x.headers.getSetCookie().length,c:x.headers.getSetCookie().map(function(c){return c.split(';')[0]}).join('&'),t:f.get('token')}]}}""", "t", "{}", "k", nuvioCall("1", "movie", null, null), 8000) }
+        assertEquals("""{"streams":[{"n":2,"c":"a=1&b=2","t":"abc"}]}""", r)
+        val edge = type.substringAfter("boundary=")
+        assertTrue(type.startsWith("multipart/form-data; boundary=----NuvioForm"), type)
+        assertEquals("--$edge\r\nContent-Disposition: form-data; name=\"token\"\r\n\r\nabc\r\n--$edge\r\nContent-Disposition: form-data; name=\"up\"; filename=\"a.txt\"\r\nContent-Type: application/octet-stream\r\n\r\nhi\r\n--$edge--\r\n", sent)
+    }
     @Test fun subtitles() {
         val t = parseNuvioSubtitles("""{"streams":[{"url":"https://h/a.m3u8","subtitles":[{"url":"https://h/en.vtt","language":"en","headers":{"Referer":"r"}},{"url":"https://h/x.srt","name":"Track 2"},{"url":"ftp://no"}]},{"url":"https://h/b","subtitles":[{"url":"https://h/en.vtt","lang":"English"}]}]}""")
         assertEquals(listOf("https://h/en.vtt", "https://h/x.srt"), t.map { it.url }); assertEquals("r", t[0].headers["Referer"]); assertEquals("Track 2", t[1].lang)

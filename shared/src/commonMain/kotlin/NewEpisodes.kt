@@ -95,7 +95,7 @@ fun Fresh.dueBadge(now: Long): String {
     val today = dayNow(now)
     val at = aired.at + zoneOffsetMs(aired.at); val mins = at.mod(DAY_MS) / 60_000L
     val day = dayDate(aired.day, today)
-    return if (aired.timed) tr("{1} {2}", day, "${mins / 60}:${(mins % 60).toString().padStart(2, '0')}") else day
+    return if (aired.timed) tr("{1} {2}", day, dayTime(mins)) else day
 }
 fun Fresh.dueLine() = listOf(episodesWord(), from).filter { it.isNotEmpty() }.joinToString(" · ")
 /** Episode 10, Episodes 9–15, said in full where there is room under a card. */

@@ -281,7 +281,7 @@ internal fun WarmSwipe(store: Store) {
         androidx.compose.runtime.LaunchedEffect(w) {
             val prefs = store.prefs; val weak = store.platform.lowMemory; val most = mostFor(prefs.quality, weak)
             // As Swipe's page ranks them, so that it plays what it would have chosen.
-            val list = ranked(kept(item.streams.links, prefs.quality, prefs.hide), most, weak, store.worked::hostRecord, Wanted(prefs.playFirst, prefs.playLast).takeIf { !it.none }, soundsOf(prefs), mineOf(prefs))
+            val list = ranked(kept(item.streams.links, prefs.quality, prefs.hide), most, weak, store.worked::hostRecord, wantedOf(prefs, store.platform), soundsOf(prefs), mineOf(prefs))
             val at = list.indexOfFirst { !it.torrent }.takeIf { it >= 0 } ?: return@LaunchedEffect
             p.mute(true)
             p.ready(list[at], forStream(item.streams.subtitles, list[at]), prefs.software, most, list)

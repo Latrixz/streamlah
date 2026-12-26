@@ -63,6 +63,9 @@ fun PlayerSettings(nav: Nav) {
     fun LazyListScope.words(name: String, example: String, bad: Boolean, now: (Prefs) -> String, f: (Prefs, String) -> Prefs) = item(name, SettingRow) {
         WordChips(name, example, now(store.prefs), bad) { x -> set { f(it, x) } }
     }
+    val bars = if (store.platform.hasWindow) BarsKind.Desk else if (store.platform.hasTouch) BarsKind.Touch else BarsKind.Tv
+    val tall = with(androidx.compose.ui.platform.LocalDensity.current) { androidx.compose.ui.platform.LocalWindowInfo.current.containerSize.height.toDp() }
+    val pinned = tall >= 460.dp; val shrink = if (tall < 640.dp) .6f else if (tall < 800.dp) .8f else 1f
     val sizes = listOf(0, 2160, 1080, 720, 480, 360)
     fun size(q: Int) = when (q) { -1 -> tr("As on Wi-Fi"); 0 -> tr("What suits this device"); 2160 -> tr("Best there is"); else -> tr("Up to {1}p", q) }
     Column(Modifier.fillMaxSize().ground().clearOfTop(), horizontalAlignment = Alignment.CenterHorizontally) {
@@ -70,13 +73,15 @@ fun PlayerSettings(nav: Nav) {
         Column(Modifier.fillMaxWidth()) { Column(Modifier.widthIn(max = 780.dp).fillMaxWidth().align(Alignment.CenterHorizontally)) {
             SettingHead(Part.Player, nav, modifier = Modifier.padding(start = edge, end = edge, top = 24.dp))
             SettingTabs(groups.map { it.label }, groups.indexOf(group).coerceAtLeast(0), Modifier.padding(start = edge, end = edge, top = 14.dp, bottom = 4.dp), head) { group = groups[it] }
+            // The player as these make it, changing as they change: above the lines, so it is seen whichever is changed; smaller where the window is low,
+            // and among them where there is no room for both (a phone on its side).
+            if (pinned) { if (group == Group.Playing) PlayerPreview(p, tv, Modifier.padding(start = edge, end = edge, top = 10.dp, bottom = 2.dp).shrunk(shrink)) else if (group == Group.Controls) ControlsPreview(p, bars, store.platform.canFloat, Modifier.padding(start = edge, end = edge, top = 10.dp, bottom = 2.dp).shrunk(shrink)) }
             if (group == Group.Subtitles) TextPreview(p, Modifier.padding(start = edge, end = edge, top = 10.dp))
             }
             key(group) { Margins(20.dp, 70.dp) { val middle = centred(780.dp, edge); val barred = rememberLazyListState(); SeeksFound(nav, barred, nextTab); LazyColumn(Modifier.weight(1f).fillMaxWidth().then(middle.modifier).scrollBar(barred), barred, contentPadding = PaddingValues(middle.side, 12.dp, middle.side, 80.dp)) { grouped {
                 when (group) {
                     Group.Playing -> {
-                        // The player as these make it, changing as they change.
-                        item("preview") { PlayerPreview(p, store.platform.isTv, Modifier.padding(bottom = 4.dp)) }
+                        if (!pinned) item("preview") { PlayerPreview(p, store.platform.isTv, Modifier.padding(bottom = 4.dp)) }
                         heading(tr("When it starts"))
                         switch(tr("Play the next episode by itself"), p.autoNext, icon = Icons.next, hue = Hue.green) { it.copy(autoNext = !it.autoNext) }
                         switch(tr("Skip filler episodes"), p.skipFiller, tr("In anime, the next episode and Up next go past filler and recaps. Mixed ones are played; one you choose always is."), icon = Icons.ahead, hue = Hue.amber) { it.copy(skipFiller = !it.skipFiller) }
@@ -126,17 +131,18 @@ fun PlayerSettings(nav: Nav) {
                         if (previewsHere) switch(tr("Previews on the timeline"), p.previews, tr("A picture of the moment under the mouse or finger. Not over mobile data"), icon = Icons.picture, hue = Hue.blue) { it.copy(previews = !it.previews) }
                         switch(tr("Streams while it opens"), p.openingStreams, tr("Which stream is being tried, over the picture. Off, only the picture and the title's logo until it plays"), icon = PlayerIcons.streams, hue = Hue.slate) { it.copy(openingStreams = !it.openingStreams) }
                         switch(tr("Stream names as given"), p.wholeStreamNames, tr("In Which stream?, each name whole as its source writes it, emojis and all. Off, tidied into lines and badges"), icon = Icons.paper, hue = Hue.slate) { it.copy(wholeStreamNames = !it.wholeStreamNames) }
-                        switch(tr("Details while paused"), p.pauseDetails, tr("After 5 seconds paused: the title, the episode and what happens in it"), icon = Icons.info, hue = Hue.blue) { it.copy(pauseDetails = !it.pauseDetails) }
+                        switch(tr("Details while paused"), p.pauseDetails, tr("The title, the episode and what happens in it, over the paused picture"), icon = Icons.info, hue = Hue.blue) { it.copy(pauseDetails = !it.pauseDetails) }
+                        if (p.pauseDetails) choice(tr("Show details after"), PAUSE_WAITS, p.orders.pauseAfter, { if (it < 60) tr("{1} seconds", it) else minutesWord(it / 60) },
+                            about = tr("How long the picture stays clear once you pause"), icon = Icons.pause, hue = Hue.blue) { x -> set { it.copy(orders = it.orders.copy(pauseAfter = x)) } }
                         switch(tr("Age rating as it starts"), p.startRating, tr("For a few seconds at the top, where the title has one"), icon = Icons.lock, hue = Hue.red) { it.copy(startRating = !it.startRating) }
                         if (p.startRating) choice(tr("Show as it starts"), listOf(false, true), p.startAdvice, { if (it) tr("What is in it") else tr("Age rating") },
                             about = tr("What is in it: violence, nudity, profanity and the like, and how much, from IMDb's parents guide. The age rating where IMDb has none"), icon = Icons.info, hue = Hue.red) { x -> set { it.copy(startAdvice = x) } }
                     }
                     // How the controls look (PlayerLook.kt): the app's, Minimal's or the person's own buttons on each bar, the shading behind them, glass behind the buttons.
                     Group.Controls -> {
-                        val kind = if (store.platform.hasWindow) BarsKind.Desk else if (store.platform.hasTouch) BarsKind.Touch else BarsKind.Tv
+                        val kind = bars
                         val canFloat = store.platform.canFloat
-                        // The player as these make it, changing as they change.
-                        item("controls preview") { ControlsPreview(p, kind, canFloat, Modifier.padding(bottom = 4.dp)) }
+                        if (!pinned) item("controls preview") { ControlsPreview(p, kind, canFloat, Modifier.padding(bottom = 4.dp)) }
                         item("controls", SettingRow) { ControlsTiles(controlsKindOf(p, kind), kind == BarsKind.Tv) { x -> set { it.withControls(x, kind, canFloat) } } }
                         // A television's, while its buttons are the app's: with its own they are among the others.
                         if (kind == BarsKind.Tv && controlsKindOf(p, kind) != ControlsKind.Own) switch(tr("Previous and next buttons"), p.turnButtons, icon = Icons.next, hue = Hue.violet) { it.copy(turnButtons = !it.turnButtons) }
@@ -175,6 +181,8 @@ fun PlayerSettings(nav: Nav) {
                         if (mineOf(p) != null) choice(tr("Streams in other languages or qualities"), listOf(true, false), p.streamHideOthers, { if (it) tr("Hidden") else tr("Put last") },
                             about = tr("Played all the same when none of yours plays. Hidden ones are a tap away above the list"), icon = Icons.options, hue = Hue.slate) { x -> set { it.copy(streamHideOthers = x) } }
                         heading(tr("Which plays first"))
+                        firstSources(tr("Sources to play first"), nav)
+                        choice(tr("File size"), FileSize.entries, p.orders.fileSize, { it.label }, about = if (store.platform.hasMobile) tr("Up to the quality in Start videos with. Automatic on mobile data") else tr("Up to the quality in Start videos with"), icon = Icons.lines, hue = Hue.teal) { x -> set { it.copy(orders = it.orders.copy(fileSize = x)) } }
                         switch(tr("Choose the stream myself"), p.chooseStream, tr("Play lists the streams as they are found and waits for you to pick one. If it doesn't play, the list comes back"), icon = PlayerIcons.streams, hue = Hue.violet) { it.copy(chooseStream = !it.chooseStream) }
                         words(tr("Play first: streams that say"), tr("Such as RD+, 1080p, Vidcloud"), false, { it.playFirst }) { q, x -> q.copy(playFirst = x) }
                         words(tr("Play last: streams that say"), tr("Such as CAM, HEVC"), true, { it.playLast }) { q, x -> q.copy(playLast = x) }
@@ -249,7 +257,7 @@ fun PlayerSettings(nav: Nav) {
                             switch(tr("Look titles up by name"), p.matchNames, tr("Asks Cinemeta, and IMDb for names not in English, where a source doesn't say which title it is"), icon = Icons.search, hue = Hue.slate) { it.copy(matchNames = !it.matchNames) }
                             heading(tr("Skip without asking"))
                             for ((kind, name, note) in listOf(Triple(SkipKind.Intro, tr("Intro and openings"), tr("Skips intros and anime openings as they start")), Triple(SkipKind.Recap, tr("Recap"), tr("Skips what happened before as it starts")),
-                                Triple(SkipKind.Credits, tr("Credits and endings"), tr("Skips credits and anime endings as they start; to the next episode where it plays by itself"))))
+                                Triple(SkipKind.Credits, tr("Credits and endings"), tr("Skips credits and anime endings as they start; to a scene after them, else to the next episode where it plays by itself"))))
                                 switch(name, kind in p.autoSkip, note, icon = when (kind) { SkipKind.Intro -> Icons.play; SkipKind.Recap -> Icons.refresh; else -> Icons.next }, hue = when (kind) { SkipKind.Intro -> Hue.blue; SkipKind.Recap -> Hue.violet; else -> Hue.amber }) { it.copy(autoSkip = if (kind in it.autoSkip) it.autoSkip - kind else it.autoSkip + kind) }
                         }
                         item("introdb key", SettingRow) { Pick(tr("IntroDB key"), false, note = tr("In Services and keys"), icon = Icons.forward) { nav.openSetting(Part.Services) } }

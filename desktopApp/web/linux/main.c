@@ -80,6 +80,8 @@ static gboolean inspectable, sandboxed;
 static char *filterId; static GHashTable *filterAny, *filterThird; static JSCValue *filterRulesOf;
 /** Still there: what comes back from WebKit later finds its page by its number, never by a pointer. */
 static Page *there(int n) { return g_hash_table_lookup(pages, GINT_TO_POINTER(n)); }
+/** The sites whose pages may not send themselves to another ("strict"): those added as sources. Any other's go where they like. */
+static GHashTable *strictSites;
 static gboolean isAd(Page *p, const char *h) { return p->shielded && (listed(p->blocked, h) || (p->filtered && listed(filterAny, h))); }
 
 // ---- Requests to ad servers never made: WebKit's own rules, compiled once and kept by their names. ----
@@ -232,7 +234,10 @@ static void pointer(Page *p, const char *kind, double x, double y) {
 }
 
 // ---- Where it goes. ----
-static void stopped(Page *p, const char *kind, const char *u) { char *h = hostOf(u); sayPage(p->n, "stop", kind, "host", h); g_free(h); }
+static void stopped(Page *p, const char *kind, const char *u) { char *h = hostOf(u); 
+  GString *o = g_string_new(NULL); g_string_append_printf(o, "{\"p\":%d,\"stop\":", p->n); put(o, kind);
+  g_string_append(o, ",\"host\":"); put(o, h); g_string_append(o, ",\"url\":"); put(o, u); g_string_append_c(o, '}'); sayLine(o); g_free(h);
+}
 /** The page wants [a] in a window of its own: a new tab, stopped, or shown here where the person pressed. */
 static void another(Page *p, WebKitNavigationAction *a) {
   const char *u = webkit_uri_request_get_uri(webkit_navigation_action_get_request(a)); gboolean mine = webkit_navigation_action_is_user_gesture(a);
@@ -268,7 +273,7 @@ static void loading(WebKitWebView *v, WebKitLoadEvent e, gpointer d) {
   if (e == WEBKIT_LOAD_STARTED) { p->mayGo = p->asked || !g_strcmp0(p->mayGoTo, u); p->asked = FALSE; g_clear_pointer(&p->mayGoTo, g_free); }
   if (e == WEBKIT_LOAD_COMMITTED) { g_free(p->at); p->at = g_strdup(h); }
   else if (p->site && e != WEBKIT_LOAD_FINISHED && *h && p->at && *p->at && strcmp(siteOf(h), siteOf(p->at))) {
-    if (isAd(p, h) || (!p->popups && !p->mayGo)) { char *to = g_strdup(u); webkit_web_view_stop_loading(v); stopped(p, "jump", to); g_free(to); }
+    if (isAd(p, h) || (!p->popups && !p->mayGo && strictSites && listed(strictSites, p->at))) { char *to = g_strdup(u); webkit_web_view_stop_loading(v); stopped(p, "jump", to); g_free(to); }
   }
   g_free(h);
 }
@@ -320,7 +325,7 @@ static void openPage(int n, JSCValue *o) {
     char *mine = g_strdup_printf("filters-%s-", filterId); for (char *c = mine; *c; c++) if (!g_ascii_isalnum(*c) && *c != '-') *c = '-';
     webkit_user_content_filter_store_fetch_identifiers(store, NULL, dropOld, mine);
   }
-  p->filtered = p->site && f && !g_strcmp0(f, filterId); g_free(f);
+  p->filtered = f && !g_strcmp0(f, filterId); g_free(f);
   p->blocked = set(o, "block");
   JSCValue *b = has(o, "block");
   if (b) { JSCValue *make = jsc_context_evaluate(js, MAKE, -1), *r = jsc_value_function_call(make, JSC_TYPE_VALUE, b, G_TYPE_BOOLEAN, FALSE, G_TYPE_NONE); if (g_hash_table_size(p->blocked)) p->blockList = jsc_value_to_string(r); g_object_unref(r); g_object_unref(make); g_object_unref(b); }
@@ -406,6 +411,7 @@ static void heard(JSCValue *o) {
   else if (IS("cookies")) { char *u = str(o, "url"); webkit_cookie_manager_get_cookies(jar(webkit_web_view_get_context(p->view)), u ? u : "", NULL, gotCookies, GINT_TO_POINTER(n)); g_free(u); }
   else if (IS("agent")) { char *a = str(o, "name"); webkit_settings_set_user_agent(webkit_web_view_get_settings(p->view), a); g_free(a); }
   else if (IS("stop")) { g_free(p->stopAt); p->stopAt = str(o, "at"); }
+  else if (IS("strict")) { g_clear_pointer(&strictSites, g_hash_table_unref); strictSites = set(o, "sites"); }
   else if (IS("popups")) p->popups = flag(o, "on", TRUE);
   else if (IS("shield")) { gboolean on = flag(o, "on", TRUE); if (on != p->shielded) { p->shielded = on; shield(p); } }
   else if (IS("show")) { char *t = str(o, "title"); show(p, t); g_free(t); }

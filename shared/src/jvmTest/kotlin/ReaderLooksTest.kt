@@ -72,7 +72,7 @@ class ReaderLooksTest {
         // Translated afresh: none kept from a run before.
         pagesDir.walk().filter { it.name.endsWith(".words.json") || it.name.endsWith(".said.json") }.forEach { it.delete() }
         val chapters = (1..chapters).map { n -> Episode("Chapter $n", null, n, JsonPrimitive(kind).toString().let { if (n == 1) """{"url":$it}""" else """{"url":$it,"n":$n}""" }, null, null, null) }
-        setContent { CompositionLocalProvider(LocalStore provides store, LocalType provides rememberType(), LocalWide provides !phone) { Box(Modifier.size(if (phone) 390.dp else 1440.dp, if (phone) 760.dp else 900.dp).background(Ink.base)) { ReaderScreen(remember { Screen.Read(t, chapters, 0, 0) }, nav) } } }
+        setContent { CompositionLocalProvider(LocalStore provides store, LocalType provides rememberType(), LocalWide provides !phone) { val moves = androidx.compose.ui.platform.LocalFocusManager.current; Box(Modifier.size(if (phone) 390.dp else 1440.dp, if (phone) 760.dp else 900.dp).background(Ink.base).arrows(true, moves)) { ReaderScreen(remember { Screen.Read(t, chapters, 0, 0) }, nav) } } }
         repeat(30) { Thread.sleep(100); waitForIdle() }
         more(nav)
         repeat(10) { Thread.sleep(100); waitForIdle() }
@@ -188,6 +188,15 @@ class ReaderLooksTest {
         onRoot().performTouchInput { click(center) }; mainClock.advanceTimeBy(400); idle()
         onNodeWithText("Chapter 1").assertExists(); at(1)
     }
+    /** The bar with a remote or a keyboard: its arrows hold a page, Back lets go of it, OK goes there; read from the right, Left goes on. */
+    @Test fun barKeys() { for (way in listOf(Reading.Pages, Reading.Right)) shot("reader-bar-keys-$way", "m", way, phone = true) {
+        val k = androidx.compose.ui.input.key.Key; val on = if (way == Reading.Right) k.DirectionLeft else k.DirectionRight
+        fun at(n: Int) = onNodeWithText("Page $n of 4").assertExists()
+        fun press(key: androidx.compose.ui.input.key.Key) { onRoot().performKeyInput { pressKey(key) }; idle() }
+        onNodeWithTag("page-bar").requestFocus(); press(on); press(on); at(3); onNodeWithText("Back to page 1").assertDoesNotExist()
+        press(k.Escape); at(1); press(on); press(k.Enter); at(2)
+        onNodeWithText("Back to page 1").assertExists(); press(k.DirectionUp); press(k.Enter); at(1)
+    } }
     @Test fun jumpPages() { if (System.getenv("MANGA_PAGES") != null) shot("reader-jump-pages", "m", Reading.Pages, 2) { jumps(it) } }
     @Test fun jumpStrip() { if (System.getenv("MANGA_PAGES") != null) shot("reader-jump-strip", "w", Reading.Strip, 2) { jumps(it) } }
     @Test fun webtoonStrip() { if (System.getenv("MANGA_PAGES") != null) shot("reader-webtoon-strip", "w", Reading.Strip) }

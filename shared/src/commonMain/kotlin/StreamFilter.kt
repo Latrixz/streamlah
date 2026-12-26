@@ -40,7 +40,9 @@ import androidx.compose.ui.unit.sp
  * (offered where some say how many, as a user asked to find a torrent that plays).
  */
 enum class StreamOrder(val word: String) {
-    Quality("By quality"), Provider("By provider"), Biggest("Biggest first"), Smallest("Smallest first"), Seeders("Most seeders first");
+    Quality("By quality"), Provider("By provider"), Biggest("Biggest first"), Smallest("Smallest first"), Seeders("Most seeders first"),
+    /** As the person set what plays first (Settings, Player, Streams): their sources, then the size of file. Only where they did. */
+    Mine("My order");
     val label get() = tr(word)
 }
 
@@ -78,10 +80,10 @@ fun lightName(l: String) = if (l == "DV") "Dolby Vision" else l
  * One row of the list as it is narrowed: how it is shown, what gave it, whether it is a torrent, the languages its name
  * says, what its file was made from, its light range and the seeders it says it has (0: none said). Not a [stream] ("Torrents not shown"): always kept, and last.
  */
-@Immutable class StreamLine(val face: StreamFace, val from: String?, val torrent: Boolean, val langs: Set<String>, val stream: Boolean, val release: String?, val lights: Set<String>, val seeds: Int = 0)
+@Immutable class StreamLine(val face: StreamFace, val from: String?, val torrent: Boolean, val langs: Set<String>, val stream: Boolean, val release: String?, val lights: Set<String>, val seeds: Int = 0, /** The stream itself, for the person's own order. */ val of: Stream? = null)
 
-fun streamLine(label: String, s: Stream?, stream: Boolean = s != null) = streamFace(label).let { f ->
-    StreamLine(f, s?.from?.trim()?.ifEmpty { null }, s?.torrent == true, languagesIn(s?.name ?: label), stream, releaseOf(s?.name ?: label), lightsOf(f), seedsIn(s?.name ?: label))
+fun streamLine(label: String, s: Stream?, stream: Boolean = s != null) = streamFace(label).let { if (it.size == null && s != null && s.bytes > 0) it.copy(size = sizeText(s.bytes)) else it }.let { f ->
+    StreamLine(f, s?.from?.trim()?.ifEmpty { null }, s?.torrent == true, languagesIn(s?.name ?: label), stream, releaseOf(s?.name ?: label), lightsOf(f), seedsIn(s?.name ?: label), s)
 }
 
 /** A height as the quality switch has it: 8K, 4K, 1080p, 720p, 480p, 360p (anime's sources give these), or the rest (0). */
@@ -123,15 +125,22 @@ fun mineOf(p: Prefs): Mine? {
     val langs: Set<String> = emptySet(), val releases: Set<String> = emptySet(), val lights: Set<String> = emptySet(), val order: StreamOrder = StreamOrder.Quality,
     /** The streams wanted in Settings ([mineOf]), while not set aside for this list. */
     val mine: Mine? = null,
+    /** The person's own order ([wantedOf]), where they set one, and the largest quality they start with: the list opens in it ([home]). */
+    val own: Wanted? = null, val most: Int = 0,
 ) {
+    /** The order the list opens in, and comes back to. */
+    val home get() = if (own != null) StreamOrder.Mine else StreamOrder.Quality
     /** How many of the Filters panel's are set: its button says so. */
-    val set get() = listOf(torrent != null, size != null, langs.isNotEmpty(), releases.isNotEmpty(), lights.isNotEmpty(), order != StreamOrder.Quality).count { it }
+    val set get() = listOf(torrent != null, size != null, langs.isNotEmpty(), releases.isNotEmpty(), lights.isNotEmpty(), order != home).count { it }
     fun keeps(l: StreamLine) = !l.stream || (
         (from == null || l.from == from) && (quality == null || qualityStep(l.face.height) == quality) && (torrent == null || l.torrent == torrent) &&
         (size == null || (l.face.bytes > 0 && l.face.bytes >= size.least && l.face.bytes < size.most)) && (langs.isEmpty() || l.langs.any { it in langs }) &&
         (releases.isEmpty() || l.release in releases) && (lights.isEmpty() || l.lights.any { it in lights }) && (mine == null || !mine.hide || mine.fits(l)))
     /** Only what the Filters panel sets, taken away; the tab, quality and those wanted stay. */
-    fun cleared() = StreamPick(from = from, quality = quality, mine = mine)
+    fun cleared() = StreamPick(from = from, quality = quality, mine = mine, order = home, own = own, most = most)
+    /** Nothing narrowed, not even to those wanted; in the order it opens in. */
+    fun bare() = StreamPick(order = home, own = own, most = most)
+    companion object { /** As a list opens. */ fun first(mine: Mine?, own: Wanted?, most: Int) = StreamPick(mine = mine, own = own, most = most).let { it.copy(order = it.home) } }
 }
 
 /** A group of the list: its [name] above it (none: no name shown), its rows in their order. */
@@ -156,11 +165,29 @@ fun arranged(lines: List<StreamLine>, pick: StreamPick): List<StreamGroup> {
         StreamOrder.Smallest -> listOf(StreamGroup("all", null, kept.sortedWith(compareBy({ bytes(it) <= 0 }, { bytes(it) }))))
         // Those that don't say last, in the order they came.
         StreamOrder.Seeders -> listOf(StreamGroup("all", null, kept.sortedByDescending { lines[it].seeds }))
+        // As they would play ([ranked]), but for what only playing tells (hosts that fail here): so the list's first is, as a rule, the one that plays.
+        StreamOrder.Mine -> listOf(StreamGroup("all", null, pick.own.let { w ->
+            val at = kept.associateWith { i -> ownPlace(lines[i], w, pick.most, pick.mine) }
+            kept.sortedWith { a, b -> val x = at.getValue(a); val y = at.getValue(b); x.indices.firstNotNullOfOrNull { k -> x[k].compareTo(y[k]).takeIf { it != 0 } } ?: 0 }
+        }))
     }.filter { it.rows.isNotEmpty() }.let { gs ->
         // Those wanted first in each group, where the others are only put after.
-        val m = pick.mine; if (m == null || m.hide) gs else gs.map { g -> g.copy(rows = g.rows.sortedBy { if (m.fits(lines[it])) 0 else 1 }) }
+        val m = pick.mine; if (m == null || m.hide || pick.order == StreamOrder.Mine) gs else gs.map { g -> g.copy(rows = g.rows.sortedBy { if (m.fits(lines[it])) 0 else 1 }) }
     }
     return if (others.isEmpty()) groups else groups + StreamGroup("rest", null, others)
+}
+
+/** Where a row goes in the person's own order, the first of these that differs deciding: last what they put last, then the cam-filmed, their sources and words, those not wanted, torrents, above their quality, then the file or the quality. */
+private fun ownPlace(l: StreamLine, w: Wanted?, most: Int, mine: Mine?): DoubleArray {
+    val s = l.of; val h = l.face.height; val over = most > 0 && h !in 1..most
+    fun one(yes: Boolean) = if (yes) 1.0 else 0.0
+    val file = if (over || w == null) 0.0 else when (w.size) {
+        FileSize.Auto -> 0.0
+        FileSize.Largest -> if (l.face.bytes > 0) -l.face.bytes else Double.MAX_VALUE
+        FileSize.Smallest -> if (l.face.bytes > 0) l.face.bytes else Double.MAX_VALUE
+    }
+    return doubleArrayOf(one(s != null && w?.isLast(s) == true), one(s != null && isJunk(s)), if (s == null || w == null) 0.0 else w.source(s).toDouble(), if (s == null || w == null) 0.0 else w.rank(s).toDouble(),
+        one(mine != null && !mine.fits(l)), one(s != null && readiness(s) == 2), one(over), file, if (over) h.toDouble() else -h.toDouble(), -l.face.bytes)
 }
 
 /** What gave the streams, in the order they came, where more than one did. */
@@ -286,7 +313,7 @@ fun StreamBar(lines: List<StreamLine>, pick: StreamPick, /** What Settings says 
             @Composable fun tag(text: String, off: StreamPick) = Row(Modifier.pressable(8.dp) { onPick(off) }.background(Ink.pandan.copy(alpha = .14f), RoundedCornerShape(8.dp)).padding(start = 10.dp, end = 8.dp, top = 5.dp, bottom = 5.dp), Arrangement.spacedBy(6.dp), Alignment.CenterVertically) {
                 Txt(text, type.small.copy(fontWeight = FontWeight.Bold, color = Ink.pandan), maxLines = 1); Icon(Icons.close, 11.dp, Ink.pandan)
             }
-            if (pick.order != StreamOrder.Quality) tag(pick.order.label, pick.copy(order = StreamOrder.Quality))
+            if (pick.order != pick.home) tag(pick.order.label, pick.copy(order = pick.home))
             pick.torrent?.let { tag(if (it) tr("Torrent") else tr("Direct"), pick.copy(torrent = null)) }
             pick.size?.let { tag(it.label, pick.copy(size = null)) }
             if (pick.langs.isNotEmpty()) tag(pick.langs.joinToString(", ") { languageWord(it) }, pick.copy(langs = emptySet()))
@@ -337,8 +364,8 @@ fun ColumnScope.StreamFilters(lines: List<StreamLine>, pick: StreamPick, first: 
         }
     fun <T> Set<T>.flip(x: T) = if (x in this) this - x else this + x
     Margins(60.dp, 60.dp) { val barred = rememberLazyListState(); LazyColumn(Modifier.weight(1f, fill = false).fillMaxWidth().scrollBar(barred), barred, PaddingValues(24.dp, 10.dp, 24.dp, 10.dp)) {
-        item("order") { section("order", tr("Sort"), pick.order.takeIf { it != StreamOrder.Quality }?.label, Modifier.focusRequester(first), StreamOrder.Quality.label) {
-            for (o in StreamOrder.entries) if (o != StreamOrder.Seeders || pick.order == o || streams.any { it.seeds > 0 }) choice(o.label, pick.order == o, null) { onPick(pick.copy(order = o)) }
+        item("order") { section("order", tr("Sort"), pick.order.takeIf { it != pick.home }?.label, Modifier.focusRequester(first), pick.home.label) {
+            for (o in StreamOrder.entries.sortedBy { it != pick.home }) if (if (o == StreamOrder.Mine) pick.own != null else o != StreamOrder.Seeders || pick.order == o || streams.any { it.seeds > 0 }) choice(o.label, pick.order == o, null) { onPick(pick.copy(order = o)) }
         } }
         if (streams.any { it.torrent } && streams.any { !it.torrent }) item("kind") { section("kind", tr("Torrents"), pick.torrent?.let { if (it) tr("Torrent") else tr("Direct") }) {
             choice(tr("Direct"), pick.torrent == false, keptOf(lines, pick.copy(torrent = false))) { onPick(pick.copy(torrent = if (pick.torrent == false) null else false)) }

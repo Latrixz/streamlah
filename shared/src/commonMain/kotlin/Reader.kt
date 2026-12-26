@@ -293,7 +293,8 @@ fun ReaderScreen(r: Screen.Read, nav: Nav) {
         if (k.key == Key.B) { if (k.type == KeyEventType.KeyDown && count > 0 && store.space == null) markHere(store, nav, here(), files[at]); return@onPreviewKeyEvent true }
         if (shown && (topIn || bottomIn)) {
             if (k.key != Key.Back && k.key != Key.Escape) return@onPreviewKeyEvent false
-            if (k.type == KeyEventType.KeyDown) shown = false
+            // A page held on the bar is let go of first.
+            if (k.type == KeyEventType.KeyDown) { if (held.value != null) held.value = null else shown = false }
             return@onPreviewKeyEvent true
         }
         // Volume keys turn pages where the person asked: down the next, up the one before (or the other way round).
@@ -367,19 +368,20 @@ fun ReaderScreen(r: Screen.Read, nav: Nav) {
                 // In the app's own browser too (Mihon's Open in WebView): a check passed there counts for the source, and what failed is asked for again.
                 PlayerKey(Icons.globe, tr("Open the site"), 40, Color.White) { openOnSite(store, nav, scope, r.title, chapter) { if (error != null || pages == null) attempt++ else failed.keys.toList().forEach { failed.remove(it); want(it) } } }
             }
-            Column(Modifier.align(Alignment.BottomCenter).fillMaxWidth()) {
+            // Back to and the keys alike: a remote's OK presses what it is on.
+            Column(Modifier.align(Alignment.BottomCenter).fillMaxWidth().onFocusChanged { bottomIn = it.hasFocus }) {
                 back?.let { b ->
                     val other = b.data != chapter.data
                     val label = r.chapters.firstOrNull { it.data == b.data }?.label
-                    Row(Modifier.align(Alignment.CenterHorizontally).padding(bottom = 12.dp).pressable(20.dp) { goBack() }
+                    Row(Modifier.align(Alignment.CenterHorizontally).padding(bottom = 12.dp).pressable(20.dp) { goBack(); if (store.platform.keyed) toBar++ }
                         .background(Color(0xE6000000), RoundedCornerShape(20.dp)).padding(start = 12.dp, end = 16.dp, top = 9.dp, bottom = 9.dp), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
                         Icon(Icons.back, 16.dp, Ink.pandan)
                         Txt(if (other && label != null) tr("Back to {1}, page {2}", label, b.page + 1) else tr("Back to page {1}", b.page + 1), type.small.copy(color = Color.White))
                     }
                 }
-                Column(Modifier.fillMaxWidth().onFocusChanged { bottomIn = it.hasFocus }.background(Color(0xCC000000)).navigationBarsPadding().padding(horizontal = 16.dp, vertical = 10.dp), Arrangement.spacedBy(2.dp)) {
+                Column(Modifier.fillMaxWidth().background(Color(0xCC000000)).navigationBarsPadding().padding(horizontal = 16.dp, vertical = 10.dp), Arrangement.spacedBy(2.dp)) {
                     // Dragged or tapped along, it goes to that page; for manga read from the right, it fills from the right.
-                    if (count > 1) PageBar(at, count, mode == Reading.Right, held, kept.map { it.page }, Modifier.fillMaxWidth().padding(horizontal = 8.dp), ::toPage)
+                    if (count > 1) PageBar(at, count, mode == Reading.Right, held, kept.map { it.page }, tr("Go to page"), Modifier.fillMaxWidth().padding(horizontal = 8.dp), go = ::toPage)
                     Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(10.dp), Alignment.CenterVertically) {
                 PlayerKey(Icons.previous, tr("Chapter before"), 40, if (before != null) Color.White else Color.White.copy(alpha = .3f)) { go(r.index - 1) }
                 // Pressed, the pages as a list: a remote's way to go to one.
@@ -795,37 +797,6 @@ private fun Spreads(
 
 /** A chapter's page, and how far down it (0 to 1): where it is gone to, or was left. */
 private class Spot(val data: String, val page: Int, val within: Float)
-
-/**
- * The pages along a line, the one read marked: a tap or a drag goes to one, when it is let go; while it is held,
- * [held] is the one under the finger.
- */
-@Composable
-private fun PageBar(at: Int, count: Int, backwards: Boolean, held: MutableState<Int?>, marks: List<Int>, modifier: Modifier, go: (Int) -> Unit) {
-    val toGo by rememberUpdatedState(go)
-    fun page(x: Float, w: Int): Int {
-        val f = (x / w.coerceAtLeast(1)).coerceIn(0f, 1f)
-        return ((if (backwards) 1f - f else f) * (count - 1) + .5f).toInt().coerceIn(0, count - 1)
-    }
-    val fill = Ink.pandan
-    Box(modifier.height(32.dp)
-        .pointerInput(count, backwards) { detectTapGestures { toGo(page(it.x, size.width)) } }
-        .pointerInput(count, backwards) {
-            detectHorizontalDragGestures(onDragEnd = { held.value?.let { toGo(it) }; held.value = null }, onDragCancel = { held.value = null }) { c, _ ->
-                c.consume(); held.value = page(c.position.x, size.width)
-            }
-        }
-        .drawBehind {
-            val h = 4.dp.toPx(); val y = (size.height - h) / 2; val r = CornerRadius(h / 2); val w = size.width
-            val f = (held.value ?: at).coerceIn(0, count - 1).toFloat() / (count - 1).coerceAtLeast(1)
-            val x = w * (if (backwards) 1f - f else f)
-            drawRoundRect(Color(0x40FFFFFF), Offset(0f, y), Size(w, h), r)
-            if (backwards) drawRoundRect(fill, Offset(x, y), Size(w - x, h), r) else drawRoundRect(fill, Offset(0f, y), Size(x, h), r)
-            // The chapter's bookmarks, a short line across the bar at each.
-            for (m in marks) { val g = m.coerceIn(0, count - 1).toFloat() / (count - 1).coerceAtLeast(1); val mx = w * (if (backwards) 1f - g else g); drawRoundRect(BOOKMARK_TICK, Offset(mx - 1.5.dp.toPx(), y - 4.dp.toPx()), Size(3.dp.toPx(), h + 8.dp.toPx()), CornerRadius(1.5.dp.toPx())) }
-            drawCircle(Color.White, (if (held.value != null) 9 else 7).dp.toPx(), Offset(x, size.height / 2))
-        })
-}
 
 /**
  * Pinched larger, moved about, a double tap back; a plain tap is [onTap]'s, with where it was across and down (0 to 1).

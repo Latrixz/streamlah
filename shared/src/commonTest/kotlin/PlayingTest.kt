@@ -157,6 +157,8 @@ class PlayingTest {
         assertTrue(skipsItself(credits, 1_300_000, 1_400_000, setOf(SkipKind.Credits), null))
         assertFalse(skipsItself(credits, 1_300_000, 2_700_000, setOf(SkipKind.Credits), null))
         assertFalse(skipsItself(credits, 1_300_000, 0, setOf(SkipKind.Credits), null))
+        // Credits that end the video go on to the next episode; ones with a scene after them, to that scene.
+        assertTrue(endsWith(credits, 1_383_000)); assertFalse(endsWith(credits, 1_400_000))
     }
     @Test fun sendingSkips() {
         assertEquals(SkipPlace.AniSkip, skipPlace(mapOf("mal" to "21", "imdb" to "tt0388629")))

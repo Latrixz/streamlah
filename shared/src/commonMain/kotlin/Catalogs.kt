@@ -103,7 +103,7 @@ fun Catalog.statusesOf(): Set<String>? = when (this) { Catalog.Simkl -> simklSta
 /** [this] without what [c] can't be narrowed by: chosen in another catalog, it waits there. */
 fun Seek.on(c: Catalog, k: Exploring): Seek = if (!c.apart) this else copy(
     genre = genre?.takeIf { it in c.genresOf(k)!! }, topic = topic?.takeIf { it in c.topicsOf(k)!! },
-    format = format?.takeIf { c.formatsOf()?.contains(it) != false }, status = status?.takeIf { c.statusesOf()?.contains(it) != false },
+    language = language?.takeIf { k.tmdb }, format = format?.takeIf { c.formatsOf()?.contains(it) != false }, status = status?.takeIf { c.statusesOf()?.contains(it) != false },
 )
 
 private fun JsonObject?.s(k: String) = (this?.get(k) as? JsonPrimitive)?.contentOrNull?.trim()?.ifEmpty { null }

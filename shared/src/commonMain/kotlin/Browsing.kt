@@ -31,8 +31,8 @@ interface WebPage {
 }
 interface WebPages {
     suspend fun open(): WebPage?
-    /** A page with [script] put into it and each of its frames as they begin, where it can be; its videos play without a press. */
-    suspend fun openWith(script: String): WebPage? = open()
+    /** A page with [script] put into it and each of its frames as they begin, where it can be; its videos play without a press; the servers of [lists] never asked. */
+    suspend fun openWith(script: String, lists: Filters? = null): WebPage? = open()
     /** So that the person chooses the account. */
     suspend fun forget(site: String)
     /**

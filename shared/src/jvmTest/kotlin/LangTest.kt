@@ -42,7 +42,7 @@ class LangTest {
         } finally { Labels.meant = emptyMap(); Labels.called = emptyMap() }
     }
     @Test fun chosen() {
-        assertEquals(listOf("zh", "zh-Hant", "zh-Hant", "zh", "fil", "en", "ms", "id", "tr"), listOf("zh-CN", "zh-TW", "zh-Hant-HK", "zh-Hans-SG", "tl-PH", "sw", "ms-MY", "in_ID", "tr-TR").map { appLanguage(it) })
+        assertEquals(listOf("zh", "zh-Hant", "zh-Hant", "zh", "fil", "en", "ms", "id", "tr", "my"), listOf("zh-CN", "zh-TW", "zh-Hant-HK", "zh-Hans-SG", "tl-PH", "sw", "ms-MY", "in_ID", "tr-TR", "my-MM").map { appLanguage(it) })
         assertEquals("2 episodes", counted(2, "episode")); assertEquals("1 source", counted(1, "source"))
     }
     /** Turkish's i keeps its dot in capitals, and İngilizce is found however its first letter is typed. */
@@ -54,5 +54,16 @@ class LangTest {
             for (q in listOf("ingilizce filmler", "İngilizce filmler")) Asking.asked(q).let { assertEquals(setOf("en"), it.languages, q); assertTrue(it.kinds.isNotEmpty() && it.rest.isEmpty(), q) }
         } finally { kotlinx.coroutines.runBlocking { Lang.use(was) } }
         assertEquals("SHIFT", capitals("shift"))
+    }
+    /** Burmese, written without spaces between its words: what is asked for in it is found, and its letters are known as its own. */
+    @Test fun burmese() {
+        val was = Lang.code
+        try {
+            kotlinx.coroutines.runBlocking { Lang.use("my") }
+            for (q in listOf("ကိုရီးယားရုပ်ရှင်", "ကိုရီးယား ရုပ်ရှင်")) Asking.asked(q).let { assertEquals(setOf("ko"), it.languages, q); assertTrue(it.kinds.isNotEmpty() && it.rest.isEmpty(), "$q ${it.rest}") }
+        } finally { kotlinx.coroutines.runBlocking { Lang.use(was) } }
+        assertEquals(true, inScriptOf("my", 'မ')); assertEquals(false, inScriptOf("my", 'a'))
+        assertEquals("Burmese", languageNamed("mya")); assertEquals("MY", languageCode("Burmese"))
+        assertTrue(astray("It is fine.", "အဆင်ပြေပါတယ်။", "my").isEmpty()); assertEquals(1, astray("It is fine.", "အဆင် בסדר ပြေပါတယ်။", "my").size)
     }
 }

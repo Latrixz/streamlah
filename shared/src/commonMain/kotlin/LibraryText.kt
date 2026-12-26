@@ -193,17 +193,17 @@ fun Store.importList(id: String?, text: String, reads: Media? = null) {
 fun exportSheet(store: Store, nav: Nav, name: String, titles: List<Title>, id: String?, reads: Media? = null) {
     val file = name.filter { it.isLetterOrDigit() || it == ' ' || it == '-' }.trim().replace(' ', '-').ifEmpty { "Streamlah" } + "-" + store.platform.todayAt()
     fun keep(ext: String, text: String) { if (!store.platform.saveFile("$file.$ext", text) { store.notice = tr("List saved") }) store.notice = tr("This device has nothing to choose a file with") }
-    val out = if (titles.isEmpty()) emptyList() else listOfNotNull(
-        if (store.platform.isTv) null else tr("Copy as text") to { store.notice = if (store.platform.copy(listAsText(name, titles))) tr("Copied") else tr("It couldn't be copied") },
-        tr("Save as a text file") to { keep("txt", listAsText(name, titles)) },
-        tr("Save as a spreadsheet (CSV)") to { keep("csv", listAsCsv(titles)) },
+    val out = if (titles.isEmpty()) emptyList() else listOf(
+        if (store.platform.isTv) null else Doing(tr("Copy as text"), Icons.copy) { store.notice = if (store.platform.copy(listAsText(name, titles))) tr("Copied") else tr("It couldn't be copied") },
+        Doing(tr("Save as a text file"), Icons.paper) { keep("txt", listAsText(name, titles)) },
+        Doing(tr("Save as a spreadsheet (CSV)"), Icons.grid) { keep("csv", listAsCsv(titles)) },
     )
     val about = when (reads) {
         Media.Novels -> tr("Names imported here are looked for in your novel sources. A list of your manga finds their novels")
         Media.Manga -> tr("Names imported here are looked for in your manga sources")
         else -> tr("Films and shows apart. A spreadsheet brings each title back here as it was")
     }
-    nav.sheet = Sheet(name, about, out + (tr("Import a list") to {
-        if (!store.platform.pickText { store.importList(id, it, reads) }) store.notice = tr("This device has nothing to choose a file with")
-    }))
+    nav.sheet = menuOf(name, counted(titles.size, "title"), out + Doing(tr("Import a list"), Icons.plus, 2, note = about) {
+        store.pickText { store.importList(id, it, reads) }
+    }, art = titlesArt(titles))
 }

@@ -19,6 +19,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.launch
 
 /** The library's Updates ([Nav.shelf]): the new chapters its update found. */
@@ -107,6 +108,15 @@ internal fun PlannedChapters(nav: Nav, titles: List<Title>, edge: Dp) {
     val store = LocalStore.current; val type = LocalType.current
     val ours = remember(titles) { titles.associateBy { it.key } }
     val news = remember(store.chapterLog.news, ours) { store.chapterLog.news.mapNotNull { n -> ours[n.key]?.let { it to n } }.take(PLANNED_NEWS) }
+    // A phone's by the day they were found, as Updates has them.
+    if (!LocalWide.current) return Column(Modifier.padding(horizontal = edge), Arrangement.spacedBy(6.dp)) {
+        Row(Modifier.padding(bottom = 4.dp), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) { Box(Modifier.weight(1f)) { UpdatedWhen() }; UpdateChip(titles) }
+        if (news.isEmpty()) Txt(tr("No new chapters yet"), type.body, Modifier.padding(vertical = 4.dp), 2)
+        for ((day, some) in news.groupBy { localDay(it.second.at) }) {
+            Txt(dayText(day), type.small.copy(fontSize = 13.sp), Modifier.padding(top = 8.dp, bottom = 2.dp))
+            for ((t, n) in some) key(lineKey(n)) { NewChapterLine(nav, t, n, Modifier, null, {}) {} }
+        }
+    }
     Column(Modifier.padding(horizontal = edge), Arrangement.spacedBy(6.dp)) {
         Row(Modifier.padding(bottom = 4.dp), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) { UpdateChip(titles); UpdatedWhen() }
         if (news.isEmpty()) Txt(tr("No new chapters yet"), type.body, Modifier.padding(vertical = 4.dp), 2)

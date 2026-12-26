@@ -118,6 +118,16 @@ class BookTurns {
     internal var last: () -> Boolean = { true }
     /** The spread shown. */
     internal var page: () -> Int = { 0 }
+    /** To a spread at once, not turned to. */
+    internal var go: suspend (Int) -> Unit = {}
+    /** The chapter's pages once laid out, how many are side by side, and the spread read: for the bar over them. */
+    internal var pages by mutableStateOf<List<BookPage>>(emptyList())
+    internal var per by mutableIntStateOf(1)
+    internal var at by mutableIntStateOf(0)
+    internal val spreads get() = (pages.size + per - 1) / per
+    /** Where a spread begins, in the chapter (null on an ending page of its own, with no words). */
+    internal fun begins(spread: Int): NovelPlace? = pages.getOrNull(spread * per)?.slices?.firstOrNull()?.let { NovelPlace(it.at, it.from) }
+    internal fun spreadOf(p: NovelPlace) = pageOf(pages, p.at, p.char) / per
 }
 
 /**
@@ -164,11 +174,13 @@ internal fun BookPagesView(
             val (a, c) = from()
             pager.scrollToPage(if (openAtEnd) spreads - 1 else pageOf(pages, a, c) / per)
             openAtEnd = false; placedFor = pages
+            turns.per = per; turns.at = pager.currentPage; turns.pages = pages
         }
         LaunchedEffect(pages, placedFor) {
             if (placedFor !== pages) return@LaunchedEffect
             snapshotFlow { pager.currentPage }.collectLatest { s ->
                 if (s >= spreads) { onNext(); return@collectLatest }
+                turns.at = s
                 val page = pages[s * per]
                 val first = page.slices.firstOrNull() ?: pages.subList(0, s * per).lastOrNull { it.slices.isNotEmpty() }?.slices?.last()
                 onAt(first?.at ?: 0, first?.from ?: 0, s == spreads - 1)
@@ -185,6 +197,7 @@ internal fun BookPagesView(
         turns.turn = ::turn
         turns.last = { pager.currentPage >= spreads - 1 }
         turns.page = { pager.currentPage }
+        turns.go = { pager.scrollToPage(it.coerceIn(0, spreads - 1)) }
         turns.show = { a, c -> val s = pageOf(pages, a, c) / per; if (s != pager.currentPage) scope.launch { pager.animateScrollToPage(s) } }
         // A trackpad's swipe or a wheel's turn is one page, as in the manga reader: a burst turns once, its tail let go.
         val wheel = Modifier.pointerInput(rtl) {

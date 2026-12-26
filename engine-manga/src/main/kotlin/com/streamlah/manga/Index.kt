@@ -13,7 +13,8 @@ import java.util.zip.GZIPInputStream
 /**
  * A list of manga extensions: Mihon's index.pb (gzipped protobuf, as Mihon's NetworkExtensionStore), or the older
  * index.min.json beside it. Given back as JSON the app reads alike. Aniyomi's lists of anime extensions are of the same
- * forms and names: they are told apart by their packages ("anime": true).
+ * forms and names, told apart by their packages ("anime": true), but for the index.pb's sources, a number later than
+ * Mihon's ([AnimeStore]).
  */
 internal object Index {
     @Serializable class Store(
@@ -35,13 +36,44 @@ internal object Index {
         @ProtoNumber(4) val homeUrl: String = "",
     )
 
+    /** Aniyomi's index.pb (Yūzōnō's, since October 2026): Mihon's, but an extension's 8 says whether it is for torrents, and its sources are 9. */
+    @Serializable class AnimeStore(
+        @ProtoNumber(1) val name: String = "", @ProtoNumber(4) val contact: Contact? = null, @ProtoNumber(5) val iconUrl: String? = null,
+        @ProtoNumber(101) val extensionList: AnimeExtensions? = null, @ProtoNumber(102) val extensionListUrl: String? = null,
+    )
+    @Serializable class AnimeExtensions(@ProtoNumber(1) val extensions: List<AnimeExtension> = emptyList())
+    @Serializable class AnimeExtension(
+        @ProtoNumber(1) val name: String = "", @ProtoNumber(2) val packageName: String = "", @ProtoNumber(3) val resources: Resources? = null,
+        @ProtoNumber(4) val extensionLib: String = "", @ProtoNumber(5) val versionCode: Long = 0, @ProtoNumber(6) val versionName: String = "",
+        @ProtoNumber(7) val contentWarning: Int = 0, @ProtoNumber(9) val sources: List<Source> = emptyList(),
+    )
+
     private val proto = ProtoBuf
+
+    /**
+     * [bytes] as Mihon's list, or as Aniyomi's: one with a torrent extension can't be read as Mihon's at all, and one with
+     * none is read without its sources, so its packages say it. [more] gives a list kept at an address of its own.
+     */
+    fun store(bytes: ByteArray, more: (String) -> ByteArray): Store {
+        val mihon = runCatching {
+            val s = proto.decodeFromByteArray<Store>(bytes)
+            Store(s.name, s.badgeLabel, s.signingKey, s.contact, s.iconUrl, s.extensionList ?: s.extensionListUrl?.let { proto.decodeFromByteArray<Extensions>(more(it)) } ?: Extensions())
+        }
+        mihon.getOrNull()?.let { s -> if (s.extensionList!!.extensions.none { isAnime(it.packageName) }) return s }
+        val anime = runCatching {
+            val s = proto.decodeFromByteArray<AnimeStore>(bytes)
+            val all = (s.extensionList ?: s.extensionListUrl?.let { proto.decodeFromByteArray<AnimeExtensions>(more(it)) })?.extensions.orEmpty()
+            Store(s.name, contact = s.contact, iconUrl = s.iconUrl, extensionList = Extensions(all.map { Extension(it.name, it.packageName, it.resources, it.extensionLib, it.versionCode, it.versionName, it.contentWarning, it.sources) }))
+        }.getOrNull()?.takeIf { s -> s.extensionList!!.extensions.any { isAnime(it.packageName) } }
+        // Neither: why Mihon's couldn't be read is what is said.
+        return anime ?: mihon.getOrThrow()
+    }
 
     fun read(client: OkHttpClient, url: String): JsonElement {
         val bytes = get(client, url)
         if (url.substringBefore('?').endsWith(".json")) return fromJson(url, bytes.decodeToString(), about(client, url))
-        val store = proto.decodeFromByteArray<Store>(unpacked(bytes))
-        val list = store.extensionList ?: store.extensionListUrl?.let { proto.decodeFromByteArray<Extensions>(unpacked(get(client, it))) } ?: Extensions()
+        val store = store(unpacked(bytes)) { unpacked(get(client, it)) }
+        val list = store.extensionList ?: Extensions()
         return buildJsonObject {
             put("name", store.name.ifEmpty { url }); put("icon", store.iconUrl); put("website", store.contact?.website)
             if (list.extensions.any { isAnime(it.packageName) }) put("anime", true)

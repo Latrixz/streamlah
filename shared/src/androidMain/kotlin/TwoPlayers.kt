@@ -66,7 +66,7 @@ internal class TwoPlayers(c: Context, private val exo: () -> Player, private val
         val sub = was.subtitleTracks.firstOrNull { it.on }?.label; val sound = was.audioTracks.firstOrNull { it.on }?.label
         was.release()
         now = to
-        looks?.let(to::look); font?.let(to::subFont); if (shaders.isNotEmpty()) to.upscale(shaders); if (muted) to.mute(true); if (silent) to.hush(true)
+        looks?.let(to::look); font?.let(to::subFont); to.upscaleBy(upscaleStrength); if (shaders.isNotEmpty()) to.upscale(shaders); to.compare(compared); if (muted) to.mute(true); if (silent) to.hush(true)
         if (speed != 1f) to.changeSpeed(speed); if (delay != 0L) to.delaySubtitles(delay)
         opened?.let { o ->
             if (o.held && !going) to.ready(o.stream, o.subtitles, o.software, o.maxHeight, o.others) else to.open(o.stream, o.subtitles, at, o.software, o.maxHeight, o.others)
@@ -88,6 +88,7 @@ internal class TwoPlayers(c: Context, private val exo: () -> Player, private val
     override val going get() = now.going
     override val liveMs get() = now.liveMs
     override val live get() = now.live
+    override val liveEdgeMs get() = now.liveEdgeMs
     override val buffering get() = now.buffering
     override val ended get() = now.ended
     override val failure get() = now.failure
@@ -116,6 +117,11 @@ internal class TwoPlayers(c: Context, private val exo: () -> Player, private val
     override fun look(prefs: Prefs) { looks = prefs; now.look(prefs) }
     override fun subFont(f: SubFont?) { font = f; now.subFont(f) }
     override fun upscale(shaders: List<String>) { this.shaders = shaders; now.upscale(shaders) }
+    private var upscaleStrength = 1f; private var compared: Compare? = null
+    override fun upscaleBy(strength: Float) { upscaleStrength = strength; now.upscaleBy(strength) }
+    override fun tune(e: VideoEffects) { looks = looks?.copy(effects = e); now.tune(e) }
+    override val canUpscale get() = now.canUpscale
+    override fun compare(at: Compare?) { compared = at; now.compare(at) }
     override fun toggle() = now.toggle()
     override fun pause() = now.pause()
     override fun play() = now.play()

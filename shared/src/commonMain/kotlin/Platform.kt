@@ -6,6 +6,9 @@ import androidx.compose.ui.graphics.ImageBitmap
 import coil3.Image
 import coil3.request.ImageRequest
 
+/** The most bytes of a text file chosen ([Platform.pickText]). A backup with bookmarks' pictures, private spaces and many extensions passes 20 MB: at that limit it was let go of without a word. */
+const val TEXT_FILE_MOST = 200_000_000
+
 /** What each system provides. Everything else is shared. */
 interface Platform {
     val isTv: Boolean
@@ -41,6 +44,10 @@ interface Platform {
     val scriptsAtOnce: Int get() = when { lowMemory -> 8; isTv -> 10; else -> 20 }
     /** How many of the person's other sources are asked at once for a title ([Store.elsewhere]): each runs requests of its own in the engine. */
     val sourcesAtOnce: Int get() = when { lowMemory -> 2; isTv -> 4; else -> 8 }
+    /** How many searches may run at once in the extensions' engine, where it is a part of the app and its threads take the app's own room (an iPhone); no bound where it isn't. */
+    val engineAtOnce: Int get() = Int.MAX_VALUE
+    /** Whether the engine has room for another extension: an iPhone's Java closes the app where it can reserve no more. */
+    val engineRoom: Boolean get() = true
     /** An extension stays loaded in the engine once installed; false where the engine's memory is small (an iPhone's 512 MB), loaded at first use there. */
     val keepsInstalled: Boolean get() = true
     suspend fun engine(request: String): String
@@ -82,6 +89,8 @@ interface Platform {
     fun now(): Long
     /** Its own, as "zh-TW". */
     val language: String
+    /** The device's clock is a 12-hour one, with AM and PM. */
+    val hour12: Boolean get() = false
     /** Of the day here, 0 to 23. */
     val hour: Int
     /** The system's own click, as a remote's press is heard. */
@@ -147,6 +156,8 @@ interface Platform {
     /** For testing: where releases are asked of instead of GitHub. */
     val updatesFrom: String? get() = null
     @Composable fun BackHandler(enabled: Boolean, onBack: () -> Unit)
+    /** Goes back as the system's own Back does, to the newest [BackHandler]; null where no key of a remote does ([backAtOnce]). */
+    @Composable fun goBack(): (() -> Unit)? = null
     /** [bufferMb] 0 is what suits the device. */
     @Composable fun rememberPlayer(bufferMb: Int, software: Boolean): Player
     /**
@@ -227,11 +238,16 @@ interface Platform {
     val dom: AidokuDom? get() = null
     /**
      * A page out of sight where a website's video is looked for ([catchVideos]): [script] put into it and each of its frames as
-     * they begin, its videos playing without a press, what it asks for told to its [WebPage.onAsk]. Null where there is no browser.
+     * they begin, its videos playing without a press, what it asks for told to its [WebPage.onAsk]. The servers of [lists]
+     * ([FilterLists.forVideos]) never asked, as on a website the person browses. Null where there is no browser.
      */
-    suspend fun hiddenPage(script: String): WebPage? = null
+    suspend fun hiddenPage(script: String, lists: Filters? = null): WebPage? = null
     /** A website shown to the person in StreamLah's own page ([SiteBrowser]); null where there is no browser to show one in. */
     suspend fun siteView(url: String, popups: Boolean): SiteView? = null
+    /** YouTube's own player shown in the app ([TubePanel]): whether it can be here. A television's isn't, until a remote is known to work it. */
+    val playsTube: Boolean get() = false
+    /** It at [url], its player beginning at once; null where there is no browser to show it in. */
+    suspend fun tubePlayer(url: String, headers: Map<String, String>): TubePlayer? = null
     /** What to install so that websites open here, where the system lacks it (Linux's WebKitGTK): its command. */
     val siteLacks: String? get() = null
     /** A Yorin extension's page run hidden ([runPage]): its WebViewResult; null where there is no browser. */
@@ -291,7 +307,7 @@ interface Platform {
     /** This device, as the others list it. */
     val deviceName: String
     /** The files of an archive; none where it isn't one. */
-    suspend fun unzip(bytes: ByteArray): List<Pair<String, ByteArray>>
+    suspend fun unzip(bytes: ByteArray, /** The most read of each. */ size: Int = 8 shl 20, wanted: (String) -> Boolean = { true }): List<Pair<String, ByteArray>>
     /** Keeps a file for now, and returns its address. */
     suspend fun keep(name: String, bytes: ByteArray): String
     val version: String
@@ -335,10 +351,11 @@ interface Platform {
     fun downloadElsewhere(stream: Stream, name: String): Boolean = false
     /** Asks for a file of the person's; false when the device has nothing to choose one with. */
     fun pickSubtitle(onPicked: (Subtitle) -> Unit): Boolean
-    /** Asks for a text file (a backup from another app) and gives its text; false when nothing here chooses files. */
-    fun pickText(onPicked: (String) -> Unit): Boolean = false
-    /** Asks where to keep [text] as a file named [name] (a backup), and keeps it there; [onSaved] once it is. False when nothing here chooses where. */
-    fun saveFile(name: String, text: String, onSaved: () -> Unit): Boolean = false
+    /** Asks for a text file (a backup, this app's or another's) and gives its text; [onFailed] where the one chosen can't be read or is past [TEXT_FILE_MOST]. False when nothing here chooses files. [Store.pickText] says both.
+     *  [place]: it opens in the folder the last one of that name was kept in or chosen from, by [saveFile] too; before there is one, in its [FilePlace.first], else Downloads. An iPhone's picker remembers its folder itself. */
+    fun pickText(onFailed: () -> Unit, place: FilePlace? = null, onPicked: (String) -> Unit): Boolean = false
+    /** Asks where to keep [text] as a file named [name] (a backup), and keeps it there; [onSaved] once it is, [onFailed] where it can't be; [place] as [pickText]'s. False when nothing here chooses where. */
+    fun saveFile(name: String, text: String, onFailed: () -> Unit = {}, place: FilePlace? = null, onSaved: () -> Unit): Boolean = false
     /** Asks for a video of the person's (on this device, or a share the system's own picker reaches): its name, and an address the player opens. False when nothing here chooses files. */
     fun pickVideo(onPicked: (name: String, url: String) -> Unit): Boolean = false
     /** Asks for a .torrent file of the person's: its name and bytes. False when nothing here chooses files. */
@@ -365,6 +382,12 @@ interface Platform {
     fun turn(way: Way?) {}
     /** Both answer the new level, 0 to 1. */
     fun nudgeVolume(by: Float): Float
+    /** The volume can be set from here: not on a TV box whose sound goes out at one level, its TV's own to set. */
+    val setsVolume: Boolean get() = true
+    /** A door on this network for a phone to show it is on it too (Remote.kt); null where there is no network, or this device is no screen. */
+    fun openDoor(answer: suspend (String) -> String?): Door? = null
+    /** A key a phone pressed on this TV or computer (Remote.kt), as its own remote or keyboard would. */
+    fun press(key: RemoteKey) {}
     fun nudgeBrightness(by: Float): Float
     /** The screen this bright (0 to 1) while it is shown, until null gives it back to the system; false where the app can't set it. */
     fun brightness(level: Float?): Boolean = false
@@ -389,6 +412,8 @@ interface Platform {
     suspend fun save(stream: Stream, dir: String, name: String, most: Int, parts: Int, wants: (type: String, language: String) -> Boolean, told: (bytes: Long, total: Long, part: Float) -> Unit): String
     /** How many bytes keeping [stream] at [most]'s height would come to, asked of its server before it is kept (see [keptBytes]); -1 where it can't be told. */
     suspend fun keptSize(stream: Stream, most: Int): Long = -1
+    /** The heights to choose from inside [stream], a list (see [heightsIn]); null where it isn't asked here. Throws where its server refuses it. */
+    suspend fun listHeights(stream: Stream): List<Int>? = null
     /** How [stream] comes at [most]'s height, a little of it read (see [paceOf]); null where nothing is in it or it isn't measured here. Throws where its server refuses it. */
     suspend fun pace(stream: Stream, most: Int): Pace? = null
     /** The first [most] bytes of [stream] at most, to see what is inside it; null where they can't be had (not asked for here). */
@@ -425,6 +450,10 @@ interface Platform {
     suspend fun mayFind(): Boolean = false
     /** Whether [mayFind] would ask: the person hasn't let it yet. */
     val asksToFind: Boolean get() = false
+    /** The videos already on this device, in their folders; null where they can't be looked for. */
+    val deviceFiles: DeviceFiles? get() = null
+    /** Folders dropped on it from the computer's own windows, told to [onDrop]. */
+    @Composable fun takesFolders(onDrop: (List<String>) -> Unit): Modifier = Modifier
     /** [path] as it is now (an iPhone's folder for the app moves with an update). */
     fun pathNow(path: String): String = path
     /** Where a page's picture read online is kept a while (a Mangayomi source's): [name] in a folder whose oldest go; null where there is none. */
@@ -491,6 +520,8 @@ interface Player {
     val liveMs: Long get() = positionMs
     /** What it plays has no end, as it says (a live channel, a match as it is played): it plays at 1x, or it runs into its edge and waits. False where this player can't tell. */
     val live: Boolean get() = false
+    /** Where a live stream is joined, in what it keeps ([durationMs]): a little before its end, as its newest pieces come. */
+    val liveEdgeMs: Long get() = durationMs
     val buffering: Boolean
     val ended: Boolean
     /** Set when the stream can't go on; null again once another opens. */
@@ -527,6 +558,14 @@ interface Player {
     fun subFont(f: SubFont?) {}
     /** Anime4K's shaders over the picture ([Upscale]), as [Anime4K.load] read them; none while empty. Only where [Platform.upscales]. */
     fun upscale(shaders: List<String>) {}
+    /** How much of what [upscale] draws is seen, 0 to 1: the rest is the video as it is. */
+    fun upscaleBy(strength: Float) {}
+    /** The look and its dials while one is moved: drawn at once, before they are saved and [look] says them. */
+    fun tune(e: VideoEffects) {}
+    /** What [upscale] gives can be drawn here: false once the graphics chip has refused it. */
+    val canUpscale: Boolean get() = true
+    /** Before and after side by side: left of the line the video as it is, without upscaling, look or dials. Null: no line. */
+    fun compare(at: Compare?) {}
     fun toggle()
     fun pause()
     /** Plays, whatever it was: one taken over ([CastAware.takeOver]) is told so, not toggled on what may be an old word of its state. */
@@ -600,3 +639,6 @@ object Probe {
 
 /** Why something couldn't be kept, in words. [stale]: its links may only have aged. */
 class SaveError(message: String, val stale: Boolean = false, /** There is no room. */ val full: Boolean = false) : Exception(message)
+
+/** [Platform.openDoor]'s: where it is (host:port), until it is closed. */
+interface Door { val address: String; fun close() }

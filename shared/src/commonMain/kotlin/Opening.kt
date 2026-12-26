@@ -20,12 +20,12 @@ import kotlin.math.*
  * chose it on the drawing board (opening-animation-glint.html, "Brighter"): the app's icon, its own colours, as a tile of glass
  * that turns towards the person and catches a glint (moving as a phone is tilted); the glass melts away and the mark goes beside
  * the name, "Stream" coming out of a blur and "lah" landing with a lime glow; then one band of light, cream with lime and a
- * white core, sweeps across the screen, lighting the letters as it passes, and leaves the app behind it. About 3.5 s.
+ * white core, sweeps across the screen, lighting the letters as it passes, and leaves the app behind it. About 3 s.
  *
  * It plays once a start of the app (the start arms it: [arm]), over the app, which is made beneath it all the while. A touch,
  * a click or any key ends it at once (faded in a fifth of a second). Off in Settings › Appearance (the person's, synced:
  * [AppLook.opening]). Where things move less (Settings › Appearance › Motion), only the name, faded in and out; with light graphics
- * (most TVs) or Android's animations off, the name alone a moment, no frames drawn between.
+ * (most TVs) or Android's animations off, the name alone a moment, no frames drawn between (a television with graphics on Automatic has all of it, for as long as it keeps up).
  */
 object Opening {
     private var armed = false
@@ -35,6 +35,8 @@ object Opening {
     var skipped by mutableStateOf(false); private set
     /** The start of the app (its window, its activity, the iPhone's screen): once for the process, never again as a screen comes back. */
     fun arm() { if (!armed) { armed = true; due = true } }
+    /** The device has its animations turned off. (Asked here: with light graphics Android says so to every page, turned off or not.) */
+    var systemStill = false
     fun skip() { if (due) skipped = true }
     /** Again, as if the app had just started (tests). */
     internal fun replay() { armed = true; due = true; skipped = false }
@@ -57,7 +59,6 @@ private val OVERSHOOT = Ease(.2f, 1.2f, .4f, 1f)
 private val MELT = Ease(.5f, 0f, .3f, 1f)
 private val GLIDE = Ease(.7f, 0f, .2f, 1f)
 private val OUT = Ease(.2f, .8f, .2f, 1f)
-private val LAND = Ease(.2f, 1.3f, .4f, 1f)
 private val SWEEP = Ease(.55f, 0f, .25f, 1f)
 private val GLINT = Ease(.4f, 0f, .2f, 1f)
 
@@ -72,9 +73,10 @@ private object When {
     const val MELT_FROM = 1100f; const val MELT_TO = 1580f    // the glass melts away
     const val GLIDE_TO = 1670f                                 // the mark beside the name
     const val NAME_FROM = 1450f; const val NAME_TO = 2020f    // "Stream" out of a blur
-    const val LAH_FROM = 1850f; const val LAH_TO = 2200f; const val LAH_SETTLED = 2730f
-    const val SWEEP_FROM = 2510f; const val SWEEP_TO = 3520f  // the band of light, and the app behind it
-    const val END = 3540f
+    // "lah" comes as "Stream" reaches it, in the same motion, and the light as "lah" has settled: begun later, each was a halt (issue 52).
+    const val LAH_FROM = 1590f; const val LAH_TO = 2160f; const val LAH_SETTLED = 2500f
+    const val SWEEP_FROM = 2020f; const val SWEEP_TO = 3030f  // the band of light, and the app behind it
+    const val END = 3050f
 }
 
 /** The opening over the app ([Opening]), while it is due. */
@@ -91,7 +93,10 @@ fun OpeningScreen(store: Store, nav: Nav) {
     val haptic = LocalHapticFeedback.current
     val phone = store.platform.hasTouch && !store.platform.isTv
     // full: all of it; calm: the name faded in and out; still: the name a moment, no frames between.
-    val kind = when { store.light -> 2; store.motion != Motion.Full -> 1; else -> 0 }
+    // A television has all of it too: its graphics are light by themselves, and it showed only the name. (Most count as short of memory: that decides
+    // nothing here; one too slow for it goes on to the app, below.)
+    val tv = store.platform.isTv
+    val kind = when { tv && store.prefs.graphics == Graphics.Auto && (store.prefs.moves ?: Motion.Full) == Motion.Full -> 0; store.light -> 2; store.motion != Motion.Full -> 1; else -> 0 }
     val time = remember { mutableFloatStateOf(0f) }
     val gone = remember { mutableFloatStateOf(1f) }
     val tilt = remember { mutableStateOf(Offset.Zero) }
@@ -102,15 +107,21 @@ fun OpeningScreen(store: Store, nav: Nav) {
     }
     LaunchedEffect(Unit) {
         // Android's animations turned off: as with light graphics.
-        val still = kind == 2 || coroutineContext[androidx.compose.ui.MotionDurationScale]?.scaleFactor == 0f
+        val still = kind == 2 || Opening.systemStill || !store.light && coroutineContext[androidx.compose.ui.MotionDurationScale]?.scaleFactor == 0f
         if (still) { time.floatValue = -1f; kotlinx.coroutines.delay(600); Opening.done(); return@LaunchedEffect }
         val length = if (kind == 1) 1100f else When.END
         var last = withFrameMillis { it }
-        var t = 0f; var tapped = false; var skippedAt = -1f
+        var t = 0f; var tapped = false; var skippedAt = -1f; var spent = 0L; var frames = 0
+        // A television's first frames are the app's own start (the projector: up to a second and a half each), then thirty a second: begun once three in a row
+        // come in time, or after three seconds.
+        if (tv) { val from = last; var good = 0; while (good < 3 && last - from < 3000 && !Opening.skipped) { val now = withFrameMillis { it }; if (now - last < 70) good++ else good = 0; last = now } }
         while (true) {
             // A frame late (the app starting beneath it) holds the motion where it was, never jumps it on: at most two frames' time a frame.
             val now = withFrameMillis { it }
-            t += (now - last).coerceIn(0L, 34L).toFloat(); last = now
+            // A slow television's frames are longer: held to two it would take twice its time.
+            t += (now - last).coerceIn(0L, if (tv) 67L else 34L).toFloat(); spent += (now - last).coerceAtMost(250); last = now; frames++
+            // Fewer than ten a second once it is under way: no animation to look at. (One long stop of the app's start counts for little.)
+            if (tv && !Opening.skipped && spent > 900 && frames * 100L < spent) Opening.skip()
             time.floatValue = t
             if (kind == 0 && !tapped && t >= When.TURN_TO) { tapped = true; if (phone) haptic.performHapticFeedback(HapticFeedbackType.SegmentTick) }
             if (Opening.skipped && skippedAt < 0) skippedAt = t
@@ -201,16 +212,18 @@ private fun DrawScope.full(sh: LogoShapes, t: Float, gone: Float, icon: AppIcon,
     val sweep = part(t, When.SWEEP_FROM, When.SWEEP_TO, SWEEP)
     val edge = mix(-.30f, 1.10f, sweep)          // the app shows behind this, softly over the next 22%
     val band = mix(-.21f, 1.24f, sweep)          // the band's middle, just ahead of it
-    val bandAlpha = part(t, When.SWEEP_FROM, When.SWEEP_FROM + 90f) * (1f - part(t, 3260f, When.SWEEP_TO))
+    val bandAlpha = part(t, When.SWEEP_FROM, When.SWEEP_FROM + 90f) * (1f - part(t, When.SWEEP_TO - 260f, When.SWEEP_TO))
     fun bandBrush(bright: Float) = Brush.linearGradient(
         0f to Color.Transparent, .3f to CREAM.copy(alpha = .16f * bright), .46f to LIME.copy(alpha = .28f * bright), .5f to Color.White.copy(alpha = (.42f * bright).coerceAtMost(1f)),
         .54f to LIME.copy(alpha = .28f * bright), .7f to CREAM.copy(alpha = .16f * bright), 1f to Color.Transparent,
         start = along(band - .17f), end = along(band + .17f))
 
-    drawIntoCanvas { it.saveLayer(Rect(Offset.Zero, size), Paint().apply { alpha = gone }) }
+    // A layer of the whole screen only while something is taken out of it or it fades: before that it is drawn straight, which costs a phone less.
+    val layered = t >= When.SWEEP_FROM || gone < 1f
+    if (layered) drawIntoCanvas { it.saveLayer(Rect(Offset.Zero, size), Paint().apply { alpha = gone }) }
     ground(1f)
     // A soft light behind, breathing out as the name settles.
-    val glowIn = part(t, 0f, 790f); val glowOut = part(t, 790f, 2200f); val glowGone = part(t, 2200f, 2640f)
+    val glowIn = part(t, 0f, 790f); val glowOut = part(t, 790f, 1900f); val glowGone = part(t, 1900f, 2340f)
     val glowA = mix(mix(0f, 1f, glowIn), .7f, glowOut) * (1f - glowGone)
     val glowR = 150f * k * mix(mix(.6f, 1.1f, glowIn), .95f, glowOut)
     if (glowA > 0f) drawCircle(Brush.radialGradient(0f to LIME.copy(alpha = .2f * glowA), .45f to LIME.copy(alpha = .05f * glowA), 1f to Color.Transparent, center = c, radius = glowR), glowR, c)
@@ -252,17 +265,17 @@ private fun DrawScope.full(sh: LogoShapes, t: Float, gone: Float, icon: AppIcon,
 
     // The name, lit where the band crosses it: drawn alone, the band's light on its letters only.
     val nameF = part(t, When.NAME_FROM, When.NAME_TO, OUT)
-    val lahF = part(t, When.LAH_FROM, When.LAH_TO, LAND)
-    val lahGlow = part(t, 2050f, When.LAH_TO) * (1f - .7f * part(t, When.LAH_TO, When.LAH_SETTLED))
+    val lahF = part(t, When.LAH_FROM, When.LAH_TO, OUT)
+    val lahGlow = part(t, When.LAH_FROM + 60f, 1960f) * (1f - .7f * part(t, 1960f, When.LAH_SETTLED))
     if (lahGlow > 0f) { val lc = Offset(l.lahLeft + 27.5f * k, l.cy); drawCircle(Brush.radialGradient(listOf(LIME.copy(alpha = .38f * lahGlow), Color.Transparent), lc, 46f * k), 46f * k, lc) }
-    drawIntoCanvas { it.saveLayer(Rect(Offset.Zero, size), Paint()) }
+    val lit = bandAlpha > 0f
+    if (lit) drawIntoCanvas { it.saveLayer(Rect(l.nameLeft - 20f * k, l.cy - 40f * k, l.nameLeft + 220f * k, l.cy + 40f * k), Paint()) }
     name(sh, l, nameF, nameF, -12f * k * (1f - nameF), (lahF * 1.2f).coerceAtMost(1f), 8f * k * (1f - lahF), mix(.85f, 1f, lahF))
-    if (bandAlpha > 0f) drawRect(bandBrush(2.4f * bandAlpha), blendMode = BlendMode.SrcAtop)
-    drawIntoCanvas { it.restore() }
+    if (lit) { drawRect(bandBrush(2.4f * bandAlpha), blendMode = BlendMode.SrcAtop); drawIntoCanvas { it.restore() } }
 
     // The app behind the band: what it has passed is taken away, softly.
     if (t >= When.SWEEP_FROM) drawRect(Brush.linearGradient(listOf(Color.Black, Color.Transparent), along(edge), along(edge + .22f)), blendMode = BlendMode.DstOut)
-    drawIntoCanvas { it.restore() }
+    if (layered) drawIntoCanvas { it.restore() }
     // The band itself, over the app as well.
     if (bandAlpha > 0f) drawRect(bandBrush(bandAlpha * gone))
 }

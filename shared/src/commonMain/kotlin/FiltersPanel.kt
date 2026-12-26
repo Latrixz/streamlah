@@ -47,7 +47,9 @@ fun seekGroups(
         if (what == Exploring.Anime) group(tr("Season"), tr("Any season"), aniSeasons.map { (k, v) -> k to tr(v) }, seek.season) { x -> set { it.copy(season = x) } } else null,
         group(tr("Year"), tr("Any"), (last downTo 1960).map { it to "$it" }, seek.year) { y -> set { it.copy(year = y) } },
         group(tr("Rating"), tr("Any"), listOf(9, 8, 7, 6, 5).map { it to tr("★ {1} and up", it) }, seek.rating) { r -> set { it.copy(rating = r) } },
-        if (anime) null else group(tr("Language"), tr("Any language"), exploreLanguages.map { (c, n) -> c to tr(n) }, seek.language, language),
+        // AniList tells it by the country; a tracker's catalog doesn't say.
+        if (anime) (if (what == Exploring.Novels || from.apart) null else group(tr("Language"), tr("Any language"), aniLanguages.keys.map { it to tr(exploreLanguages.getValue(it)) }, seek.language, language))
+        else group(tr("Language"), tr("Any language"), exploreLanguages.map { (c, n) -> c to tr(n) }, seek.language, language),
         if (anime) null else group(tr("Origin"), tr("Any country"), exploreCountries.keys.map { c -> c to countryShown(c) }, seek.country, country),
     )
 }

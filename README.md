@@ -57,24 +57,28 @@
 
 **🎬 A player that gets out of your way**
 - The best stream starts first, and a broken one gives way to the next by itself
+- **Choose what plays first**: put your favourite sources in order (extensions, add-ons, scrapers, servers) and pick the largest or the smallest file, and every title follows it by itself; the rest are still used after them (Settings → Player → Streams → Which plays first; nothing set, nothing changes; each profile's own, it syncs and backs up)
 - Skip intro, recap and credits, and roll straight on to the next episode
 - Subtitles from anywhere, restyled how you like (in your own font too, the letters, outline and background in any colour and shade, their lines kept to the middle as narrow as you like), **timed to speech** automatically (a dub at another speed too: 25 frames a second against subtitles made for 23.976) and **translated** live, and two at once: **Subtitle 2** in another language under Subtitle 1 (from the video, found online or translated into any language), for two people watching together
 - Torrents through Real-Debrid, AllDebrid or TorBox, or straight from peers
 - Cast to Chromecast or AirPlay, picture in picture on phones, offline downloads with subtitles
+- **Your own videos** (Downloads → On device): the videos already on your phone, TV, a USB drive or your computer, in their folders, with your place kept, subtitles beside them, search and sort; on iPhone and computers, add any folder. Rename one by the title it is, or delete it from the device (asked first). Nothing about them is sent or synced
 - **Find my downloads** (Downloads): after the app was installed again, or its list was lost, the films and episodes still in the folder come back with their pictures and subtitles, without downloading them again
 - **Two built-in players on Android**: ExoPlayer, or **mpv** (as on computers and iPhone) for more kinds of video and subtitles, downloaded the first time it is chosen (Settings → Player → Built-in player), and switched as a video plays from the player's menu; Remove mpv under it gives its room back
-- **Video effects**: Enhance, Vivid or Brighter for faded old anime and dark HDR, or Night vision, Thermal, Comic book, Sketch and VHS for fun, with brightness, contrast, saturation and gamma
-- **Anime upscaling** (Android, iPhone, Mac, Windows and Linux): Anime4K sharpens anime's and cartoons' lines and draws a small video larger, Fast or Best quality, in Video effects; kept on each device, as what one device's graphics chip can draw another's may not
+- **Video effects**, on a panel over the video as it plays: looks (Anime colours for full, deep colours and crisp lines; Enhance, Vivid or Brighter for faded old anime and dark HDR; Painted, Night vision, Thermal, Comic book, Sketch and VHS for fun) with how strong each is, brightness, contrast, saturation and gamma, and your own presets, saved under a name and synced. **Compare** draws a line across the video, the picture as it was on its left, and **Hide** puts the panel away to see the whole of it (a tap brings it back)
+- **Anime upscaling** (Android, iPhone, Mac, Windows and Linux): Anime4K sharpens anime's and cartoons' lines and draws a small video larger, in the same panel: Crisp (A), Gentle (B), Clean (C) or Extra crisp (A+A), Fast or Best, as strong as you like; the one in use is kept on each device, as what one device's graphics chip can draw another's may not
 - **Controls your way**: the shading behind them lighter or gone, buttons on glass pills, and every button on the bar you want in the order you want (seek buttons, +85 s and Mute too), drawn bigger (115% or 130%) on a tablet
 - **Play in another player** on a computer: VLC, PotPlayer, mpv or IINA where installed (Settings → Player → Play videos in, the Plays in switch above the streams, or a stream's buttons); each stream's link, download and other app as buttons at its row's end, and what plays now (its picture, frame rate, bitrate, codecs, sound) at the top of the player's Sources; on a phone, the player can open Portrait or Landscape every time (Settings → Player → Touch)
 
 **🔎 Always something to watch**
 - **Explore** what's trending on TMDB, AniList, Trakt, Simkl and MyAnimeList, and see which of your sources has it. Turn on the catalogs you like in Settings → Tabs → Catalogs in Explore; with two or more, a switch at the top goes between them. Signed in to a tracker, what you plan to watch there comes first in its catalog, and on Trakt what it recommends to you
 - **Swipe** through short dramas as on TikTok or Reels: the button after Home in the tabs on Home's Shorts plays episode 1 of one title after another, from every Shorts source you have (or the one you choose), a source that fails or a title that won't play passed over; tap its bar to watch that one on, episode by episode
-- Trailers that play right on the title's page, in your sound language where a dubbed one is found (a dubbed scene where there's no trailer), with a Hindi | Original switch and a Full screen button on it; the choice syncs (Settings → Appearance → Title page → Trailer's language)
-- A title's page on a computer or TV leaves out the poster where its wide picture and logo already show it (Settings → Appearance → Title page → Hide the poster)
-- A source's title can keep the name its source writes (seasons, audio, quality) on its page rather than a tidied name or TMDB's logo; off at first, the choice syncs (Settings → Appearance → Title page → Source's own name)
+- Trailers that play right on the title's page, in your sound language where a dubbed one is found (a dubbed scene where there's no trailer), with a Hindi | Hindi clip | Original switch and a Full screen button on it (one that only YouTube plays opens in its own player over the page, or on YouTube where that isn't allowed); the choice syncs (Settings → Appearance → Title page → Trailer's language)
+- A title's page on a computer or TV leaves out the poster where its wide picture and logo already show it (Settings → Appearance → Title page → Hide the poster: never, where there is a logo, or always)
+- A source's title can keep the name its source writes (seasons, audio, quality) on posters and its page rather than a tidied name or TMDB's logo (Settings → Appearance → Title page → Source's own name), and what that name says can be tags on its poster: languages (HI · KO, MULTI), parts or episodes out, quality (Settings → Appearance → Tags from a title's full name). Both off at first, both sync; a held poster always shows the whole name
 - A title's episodes as a list, as cards in a row or as small numbers, one choice for every source, from the button by its episodes or Settings → Appearance → Title page → Episode layout; the choice syncs
+- A show's seasons as their posters or as text, from the Posters | Text switch over them or Settings → Appearance → Title page → Season posters; the choice syncs
+- **Search shows each title once**, whichever of your sources have it: the best ones for you are asked first, then the others, and what shows stays where it is as more comes. A title opens at the source you last watched it from, or the best that has it, with **6 sources** on its page to choose another. Typed in Thai, Chinese or another language, it is looked for by its English name too (with a TMDB key). Search where lists your sources in the order they are asked. For a row for each source, as it was before: Settings → Appearance → Home → Search results; each profile's own, it syncs and backs up
 - **Search on Home**: a search button at the top of Home that looks only in the source you're in; Search among the tabs still looks everywhere (Settings → Appearance → Home → Search on Home, off at first; each profile's own, it syncs and backs up)
 - **Spotlight** Home on computers and TVs: the title you're on fills the top with its picture and trailer, and the rows step up under it one at a time (Settings → Appearance → Home style)
 - **Websites as sources**: paste a site's address in Extensions → Websites and Streamlah works out its search, rows, episodes and video; a site of comics (webtoons.com, a WordPress manga site) is found to be one and goes under Manga, its titles' chapters (all of them, where its page shows a few at a time) read in Streamlah's reader, downloaded and updated as other manga are (or choose Manga as its kind); where it can't, the site opens in the app's own browser with its ads, pop-ups and jumps to other sites blocked, moved around with a TV remote's pointer, and a video started there plays in Streamlah's player. When a source finds nothing, the title's page can be opened out of sight to catch its video (Settings → Player → Streams). A site that shows its titles only to its members is noticed as one: **Sign in** opens its sign-in page in the app's browser, and it is read as you then (the sign-in syncs to your devices; Sign out on the site's line). A site that can't be read can be reported: Send report posts what was found on it in Streamlah's Discord (#website-discovery-failure), or Save diagnostic report keeps it as a file. Websites sync and back up
@@ -82,11 +86,14 @@
 - **Live TV** from your own playlists, your Jellyfin or Emby server, or free channels from your country, with a **programme guide** (XMLTV, or your server's own): what is on under each channel and in the player, and a guide of every channel to browse with a remote. The guides you add and the one chosen for a channel sync and back up. A channel in Favourites or a group of yours stays when its playlist stops listing it, on all your devices, and one that doesn't play is looked for in your playlists under another address. Each profile has its own favourites, groups and row on Home, and an add-on's channel plays as soon as you choose it (hold it on Live TV's page for its details)
 - New episodes of your shows land on Home the day they're out
 - **Episode scores and the season map**: each episode's IMDb score (TMDB's where IMDb has few votes) in its colour beside its number, with what it is about, on a show's page and in the player; each season's average on its chip; and a season map of every episode's score at once
+- **Streamlah TV's Home follows your settings**: Live TV's row, Home rows in your order, poster size, banner, corners and names; hold OK (or press the remote's Menu key) on a poster for what can be done with it; a private space is locked from its top line. Letters on the Search page and categories on Home can be turned off (Settings → Appearance → Home)
+- **Details while paused** come after 5 seconds, or later, up to 5 minutes, for a longer clear picture (Settings → Player → Playing); **12-hour or 24-hour times** (Settings → Appearance → Text → Time format)
 - **Scores on posters**: the source's score at the top right (★ 8.0) and the quality at the top left (Settings → Appearance → Scores on posters); posters from 70% up to 200% (Settings → Appearance → Poster size), a TV's, a phone's and a computer's each their own
 - **Release dates** on a chapter's or episode's line, where the source gives one (Today, Yesterday, 3 days ago, or its date)
 - **Copy a title's story and details**: hold on a phone, or drag with a mouse, then Copy or Search every source
 - **Still watching?**: after 3 episodes in a row play by themselves with nothing pressed (2, 3, 5 or never, each profile its own: Settings → Player), a small card in the corner asks while the video goes on; any key, tap or click answers it, and with no answer for a minute it pauses there, so the rest isn't counted as watched
 - **A speed for each type**: movies and dramas, anime, shorts and audiobooks each start at their own, and one chosen in the player is kept for that type (Settings → Player)
+- **Your language from the start**: the first time the app opens on a device it asks for the app's language and the subtitles', both filled in already; each profile can have its own, on its page
 - **Settings per profile**: each profile keeps its own sound and subtitle languages, autoplay, speed, readers, Home, Live TV favourites and groups, app language and NSFW, on all its devices (or one set for all: Settings → Watching and history)
 - **The Browser**: a tab to open any site, with its ads and trackers blocked; tabs and bookmarks as Chrome has them, pages translated into your language, picture in picture, and a video a page plays opened in Streamlah's player or downloaded to watch offline. A site that stops working with an ad blocker can have its ads let through, from the shield beside its address. Its bookmarks, pinned sites and the sites let through sync with your profile
 - **Newest first, kept**: a title's episodes or chapters listed newest first stay so for every title of its category (Manga, Anime…) until you choose oldest again; it syncs
@@ -99,7 +106,7 @@
 **📖 Manga, translated as you read**
 - Manga from Mihon (Tachiyomi) extensions, as pages or a long strip, right to left where it should be
 - A reader you can tune to the last detail: fit, margins, background, night tint, auto-scroll
-- Bring your library over with **Import from Mihon**: a page shows what your backup holds first, and its NSFW titles can be kept for your private space without opening it
+- Bring your library over with **Import from Mihon, Aniyomi or Kototoro**: manga, novels, anime, films and shows, with what you read and watched. A page shows what your backup holds first, and its NSFW titles can be kept for your private space without opening it
 - **Notifications of new episodes and chapters** of what you saved or are watching, on Android and iPhone also while the app is closed (Settings, Watching)
 - **Home screen widgets** on Android: **Continue** (what you're watching and reading, a tap goes on where you left it; all, watching or reading, small, wide or a list) and **Music** (what's playing, with its buttons)
 - A library as Mihon's: new chapters found by themselves or with **Update now**, unread counts on covers, **Updates** by day, new chapters downloaded by themselves if you like, Unread, Downloaded and Started filters and seven orders, and collections hidden from All
@@ -125,13 +132,14 @@
 
 **👥 Better with friends**
 - **Watch parties**: everyone in sync on their own device, with chat
+- **Your phone is the remote** of a TV or computer that has Streamlah open, at home or away: the TV icon beside Play puts a title on it, played from its own sources (an extension it lacks is added by itself), at once or when what plays there ends; then pause, seek, subtitles, episodes and volume from the phone, or a ring of arrows and its keyboard. **Play on another device** in the player moves what plays, at the same place: from the TV or computer to your phone, or from any of them to another screen. On your sync it is found by itself; another is added with the code it shows (Settings → Phone remote)
 - **Friends** without accounts: chat, send a title straight to their screen, plan a party for Friday
 - Earn **frames** for your profile picture: hours watched, seasons, milestones
 
 **🎨 Made yours**
-- Keep watching, My list, and a **watch planner** with weekly goals for your drama backlog
+- Keep watching (each title with the subtitle you picked for it), My list, and a **watch planner** with weekly goals for your drama backlog
 - Profiles for the whole family, each with an optional PIN, plus a hidden, encrypted **Private space** with a speed and a Secure DNS of its own; on a phone, a locked profile and the space can open with your fingerprint, face, Face ID or Touch ID (this phone's alone, never synced)
-- Your own themes, frosted glass, fonts, and 19 languages
+- Your own themes, frosted glass, fonts, and 20 languages
 - **Islands** on a phone: Home's source, tabs and profile together at the bottom (Settings → Tabs → Style)
 - **Wheel** on a phone: the tabs on a wheel you turn with a finger, between two buttons that change with each tab (Home's source and profile, Explore's category and Filters, Search's Where and Filters, Library's Select and More, Settings' profile and About); held, all the tabs; on Home, up or down for the next category (Settings → Tabs → Style)
 - **Typing above the keyboard**: on a phone held sideways, what you type shows along the top while the keyboard is up, with its cursor and handles, so a typo can be seen and fixed
@@ -170,6 +178,7 @@
 | Picture in picture | ✅ | — | ✅ | — | — | — |
 | mpv as the built-in player | ✅ ³ | ✅ ³ | ✅ | ✅ | ✅ | ✅ |
 | Miniplayer inside the app | ✅ | — | ✅ | ✅ | ✅ | ✅ |
+| Phone remote: controls ᴾ, or is controlled ˢ | ✅ ᴾ | ✅ ˢ | ✅ ᴾ | ✅ ˢ | ✅ ˢ | ✅ ˢ |
 | Sync, profiles, watch party, friends | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
 | Updates itself | ✅ | ✅ | — | ✅ | ✅ | ✅ |
 
@@ -208,6 +217,8 @@ Streamlah starts empty: it has no content and no lists of extensions of its own.
 
 Discover's front page has rows like a store's: **Start here** (the directory's picks, shown first while you are new), your own lists, and a row for each thing people come for, in your language and English. **Change directory** switches to another, or none; **Settings → Extensions → Discover** shows the one in use.
 
+**Install all**: narrow Discover (what it's for, a language, an app, **Lists** for one or several of them, or a search) and a card offers all that fit, across every kind of extension. It says first how many of each app's would come, lets you untick any, leaves out those you have, doubles, those that are down and those to be set up first, and warns when it makes more than 100 with those you have. It goes on while you browse, and can be stopped.
+
 <details>
 <summary>Making a directory</summary>
 
@@ -229,7 +240,11 @@ The **+** at the top of Extensions (or **Settings → Add extensions**, **Add ex
 
 **Share setup** (Settings; also the link button on Installed): one link, or its six-letter code, that gives a friend your extensions and your settings without your profile. Tick the parts you want: **Theme**, **Home and tabs**, **Player and subtitles**, **Manga and novels**, **App language**, and the lists, extensions, add-ons, playlists and websites you have; press a tile to choose inside it. To share only what you have for one category, press it (Shorts, Audiobooks…), or **Share these sources** where you choose that category's source; to share only your look, **Share your theme with a link** in Appearance. Opened, the link shows it all ticked and adds it with one press, and **Put my settings back** undoes the settings; on a TV they can type the code under Settings → Share setup. Never in it: your profile, history, lists, sign-ins, keys, an extension's own settings, or whether NSFW shows. (Sync is for your own devices: a device that syncs has your profile.)
 
+**Share a title**: **Share** on its page, or hold its poster, sends a link in WhatsApp or any chat app (copied on a computer, a picture to scan on a TV). It opens the title in the other person's Streamlah; where they lack the extension it is on, it asks to install it first, and where they lack Streamlah, the page says where to get it.
+
 **Turn off without uninstalling**: on **Installed**, press **Select** above a kind's lists (or above your websites), tick as many as you like and press **Turn off** (or **Turn on**); one at a time from its own menu too. An extension or website turned off stays installed and synced but shows nowhere (Home, Search, Watch on, the Browser) and isn't asked for streams; what you saved from it still opens. Which are off syncs to your other devices and goes in backups.
+
+**Sources added twice**: where the same source came from more than one list, a notice at the top of **Installed** says so (for CloudStream and Vega; **Hide** closes it, **Find sources added twice** under the lists keeps it there). **Compare them** shows each copy with when it was last updated, whether it works and whether you use it. **Choose the older ones** ticks those with a newer copy; nothing is removed until you press Remove and say yes.
 
 **Torrents** play through a debrid service you have a key for, or with peers once you turn that on: both in **Settings → Services and keys**.
 

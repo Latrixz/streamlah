@@ -156,6 +156,7 @@ private fun composeView(v: android.view.View): androidx.compose.ui.platform.Abst
  * rememberLoop, by the frame's own clock.
  */
 private class StillMotion(private val store: Store, private val system: Float) : androidx.compose.ui.MotionDurationScale {
+    init { Opening.systemStill = system == 0f }
     override val scaleFactor: Float get() = if (store.light) 0f else system
 }
 

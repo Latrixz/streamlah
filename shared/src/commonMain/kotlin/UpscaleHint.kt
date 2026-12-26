@@ -37,10 +37,13 @@ import kotlinx.coroutines.delay
  */
 class UpscaleHint {
     var shown by mutableStateOf(false); internal set
+    /** An upscaled video has just begun: Anime4K's mark in the corner, for [MARK_MS]. */
+    var marked by mutableStateOf(false); internal set
     fun close() { shown = false }
     companion object {
         /** Playing this long before it is said, out of the way of the title's opening and its rating. */
         const val AFTER_MS = 20_000L
+        const val MARK_MS = 3_000L
         const val SHOWN_MS = 10_000L
         /** Below this height a video gains most: drawn twice as large. */
         const val SMALL = 720
@@ -49,11 +52,11 @@ class UpscaleHint {
 
 /** Whether the hint is due, and once it has shown, kept so ([Prefs.upscaleHinted]), never again on this device. */
 @Composable
-fun rememberUpscaleHint(type: String?, height: Int, playing: Boolean): UpscaleHint {
+fun rememberUpscaleHint(type: String?, height: Int, playing: Boolean, /** What plays, to mark each once. */ of: Any? = null, /** It can be drawn: [Player.canUpscale]. */ can: Boolean = true): UpscaleHint {
     val store = LocalStore.current
     val p = store.prefs
     val hint = remember { UpscaleHint() }
-    val due = store.platform.upscales && p.upscale == Upscale.Off && !p.upscaleHinted && Anime4K.drawnOver(type) && height in 1..UpscaleHint.SMALL
+    val due = store.platform.upscales && p.upscale.mode == Upscale.Off && !p.upscaleHinted && Anime4K.drawnOver(type) && height in 1..UpscaleHint.SMALL
     LaunchedEffect(due, playing) {
         if (!due || !playing) return@LaunchedEffect
         delay(UpscaleHint.AFTER_MS)
@@ -61,19 +64,26 @@ fun rememberUpscaleHint(type: String?, height: Int, playing: Boolean): UpscaleHi
         store.setPrefs { it.copy(upscaleHinted = true) }
     }
     LaunchedEffect(hint.shown) { if (hint.shown) { delay(UpscaleHint.SHOWN_MS); hint.shown = false } }
+    val drawn = upscaledHere(type) && can; val begun = remember(of) { mutableStateOf(false) }
+    LaunchedEffect(of, playing) {
+        if (!playing || begun.value) return@LaunchedEffect
+        begun.value = true
+        if (drawn) try { hint.marked = true; delay(UpscaleHint.MARK_MS) } finally { hint.marked = false }
+    }
     return hint
 }
 
 /** Turned on from the hint: Fast, said where it is changed. */
 fun UpscaleHint.turnOn(store: Store) {
-    store.setPrefs { it.copy(upscale = Upscale.Fast) }
+    store.setPrefs { it.copy(upscale = Upscaling(Upscale.A)) }
     store.notice = tr("Anime upscaling is on. Change it in Video effects.")
     close()
 }
 
 @Composable
-fun UpscaleHintCard(hint: UpscaleHint, modifier: Modifier) {
+fun UpscaleHintCard(hint: UpscaleHint, modifier: Modifier, /** The controls are up, their keys where the mark would be. */ busy: Boolean = false) {
     val store = LocalStore.current
+    AnimatedVisibility(hint.marked && !hint.shown && !busy, modifier, enter = fadeIn(tween(300)), exit = fadeOut(tween(400))) { Anime4KPill(store.prefs.upscale.mode) }
     val type = LocalType.current
     AnimatedVisibility(hint.shown, modifier, enter = fadeIn(tween(300)) + slideInVertically(tween(300)) { -it / 3 }, exit = fadeOut(tween(250))) {
         var drag by remember { mutableStateOf(Offset.Zero) }

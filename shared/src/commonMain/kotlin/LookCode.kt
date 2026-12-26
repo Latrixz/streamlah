@@ -35,7 +35,7 @@ object LookCode {
         fun put(v: Int, bits: Int) { n = n or (v.toLong() and ((1L shl bits) - 1) shl at); at += bits }
         fun flag(b: Boolean) = put(if (b) 1 else 0, 1)
         put((if (p.room == Room.Custom && own == null) Room.Ink else p.room).ordinal, 5); put(p.accent.ordinal, 4); put(p.names.ordinal, 2); put(p.watchCards?.let { it.ordinal + 1 } ?: 0, 2)
-        put(posterSizes.indexOf(p.posterSize).takeIf { it >= 0 } ?: posterSizes.indexOf(100), 3)
+        put(codedSizes.indices.minBy { kotlin.math.abs(codedSizes[it] - p.posterSize) }, 3)
         flag(p.timed); flag(p.tags); flag(p.banner); flag(p.bannerSize == BannerSize.Low); flag(p.compact); flag(p.liveRound); flag(p.contrast); flag(p.thickRing); flag(p.solid); put(p.letters.ordinal and 3, 2); put(CORNERS.indexOf(p.corners), 2); flag(p.glassy)
         n = n xor MIX
         val longer = own != null || p.letters.ordinal > 3
@@ -78,7 +78,7 @@ object LookCode {
         val accent = Accent.entries.getOrNull(take(4)) ?: return null
         val names = Names.entries.getOrNull(take(2)) ?: return null
         val cards = take(2).let { if (it == 0) null else WatchCards.entries.getOrNull(it - 1) ?: return null }
-        val size = posterSizes.getOrNull(take(3)) ?: return null
+        val size = codedSizes.getOrNull(take(3)) ?: return null
         val look = Prefs().copy(room = room, accent = accent, names = names, watchCards = cards, posterSize = size, timed = flag(), posters = PosterLook(tags = flag()), banner = flag(),
             bannerSize = if (flag()) BannerSize.Low else BannerSize.Big, compact = flag(), liveRound = flag(), contrast = flag(), thickRing = flag(), solid = flag())
         val low = take(2); val corners = CORNERS.getOrNull(take(2)) ?: return null; val glassy = flag()

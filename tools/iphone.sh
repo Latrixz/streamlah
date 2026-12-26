@@ -26,11 +26,11 @@ xcrun --sdk $SDK swiftc $OPT -target $TARGET -sdk "$SYS" -F "$FW" -F "$JDK" iosA
   $MPV -framework AVFoundation -framework AVKit -framework MediaPlayer -framework WebKit -framework JavaScriptCore -framework AudioToolbox -framework CoreAudio -framework CoreVideo -framework CoreMedia -framework VideoToolbox -framework Metal -framework OpenGLES -framework IOSurface -framework QuartzCore -framework Security -framework LocalAuthentication -framework Accelerate \
   -lc++ -lz -lsqlite3 -lbz2 -lexpat -liconv -lresolv -lxml2 -Xlinker -rpath -Xlinker @executable_path/Frameworks -o "$APP/StreamLah"
 cp iosApp/Info.plist "$APP/"
-# What iOS itself says for the app (Face ID's question), in each language the app has: Info.plist's English phrase, from lang/<code>.json.
+# What iOS itself says for the app (its questions of Face ID and of this network), in each language the app has: Info.plist's English phrase, from lang/<code>.json.
 python3 - "$APP" <<'PY'
 import json, plistlib, sys, os
 app = sys.argv[1]; info = plistlib.load(open(f"{app}/Info.plist", "rb"))
-keys = {k: info[k] for k in ("NSFaceIDUsageDescription",) if k in info}
+keys = {k: info[k] for k in ("NSFaceIDUsageDescription", "NSLocalNetworkUsageDescription") if k in info}
 d = "shared/src/commonMain/composeResources/files/lang"
 for f in os.listdir(d):
     code = f[:-5]; words = json.load(open(f"{d}/{f}"))

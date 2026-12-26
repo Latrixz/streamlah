@@ -232,14 +232,15 @@ class Trackers(private val platform: Platform, private val scope: CoroutineScope
         val m = pickAnime(w.title, null, false, (d["Page"].o()?.get("media") as? JsonArray).orEmpty().mapNotNull { it.o()?.let(::animeOf) }.filter { it.format != "NOVEL" }) ?: return emptyMap()
         return listOfNotNull("anilist" to "${m.id}", m.mal?.let { "mal" to "$it" }).toMap()
     }
-    private suspend fun simklIds(w: Watch): Map<String, String> {
-        val by = w.ids["imdb"]?.let { "imdb" to it } ?: w.ids["tmdb"]?.let { "tmdb" to it } ?: return emptyMap()
+    /** By its IMDb or TMDB number; [by] another one ("mal" to "123"). "simklKind": whether it is a film there. */
+    private suspend fun simklIds(w: Watch, by: Pair<String, String>? = w.ids["imdb"]?.let { "imdb" to it } ?: w.ids["tmdb"]?.let { "tmdb" to it }): Map<String, String> {
+        if (by == null) return emptyMap()
         fun read(a: Answer?) = a?.takeIf { it.ok }?.let { runCatching { lax.parseToJsonElement(it.text) }.getOrNull() }
         val first = ((read(ask(Tracker.Simkl, "https://api.simkl.com/search/id?$simklName&${form(by)}", null)) as? JsonArray)?.firstOrNull()).o() ?: return emptyMap()
         val id = first["ids"].o().let { it.s("simkl") ?: it.s("simkl_id") } ?: return emptyMap()
         val kind = when (first.s("type")) { "movie" -> "movies"; "anime" -> "anime"; "tv" -> "tv"; else -> if (w.film) "movies" else "tv" }
         val more = read(ask(Tracker.Simkl, "https://api.simkl.com/$kind/$id?$simklName", null)).o()?.get("ids").o()
-        return mapOf("simkl" to id) + listOf("mal", "anilist", "tmdb", "imdb").mapNotNull { k -> more.s(k)?.let { k to it } }
+        return mapOf("simkl" to id, "simklKind" to kind) + listOf("mal", "anilist", "tmdb", "imdb").mapNotNull { k -> more.s(k)?.let { k to it } }
     }
 
     // Telling them
@@ -344,6 +345,60 @@ class Trackers(private val platform: Platform, private val scope: CoroutineScope
             val id = ids.all[t.id]?.takeIf { it.toIntOrNull() != null } ?: return@mapNotNull null
             val p = try { place(t, id, w.manga) } catch (e: CancellationException) { throw e } catch (_: Throwable) { null } ?: return@mapNotNull null
             shelfOf(p.status)?.let { Standing(t, it, p.at ?: 0, p.total, p.name, p.cover, p.page) }
+        }
+    }
+    /**
+     * [title] ([w]) on each of [on], for Save to: its number there, and the list it is on where it is on one. [tagged]: its source says
+     * it is anime though it calls it a series. A plain series is looked for among anime by its exact name, and its very year unless tagged:
+     * Oshi no Ko the drama of 2024 isn't the anime of 2023.
+     */
+    internal suspend fun find(title: Title, w: Watch, on: Collection<Tracker>, tagged: Boolean, each: (OnTracker) -> Unit) = coroutineScope {
+        var ids = resolve(w)
+        val anime = on.any { it == Tracker.AniList || it == Tracker.Mal }
+        if (anime && !w.anime && !w.manga && (w.year != null || tagged) && "anilist" !in ids.all && "mal" !in ids.all) {
+            val found = namedAnime(w, !tagged)
+            ids = Ids(ids.all + found.orEmpty(), ids.loose, ids.failed || found == null)
+            if (found != null) lists.linked(found, title.name)
+        }
+        if (Tracker.Simkl in on && "simkl" !in ids.all && !w.manga) (ids.all["mal"]?.let { "mal" to it } ?: ids.all["anilist"]?.let { "anilist" to it })?.let { by -> val more = simklIds(w, by); ids = Ids(more + ids.all, ids.loose, ids.failed) }
+        for (t in on) launch { each(try { findOn(t, title, w, ids) } catch (e: CancellationException) { throw e } catch (_: Throwable) { OnTracker(t, null, failed = true) }) }
+    }
+    private suspend fun namedAnime(w: Watch, exact: Boolean): Map<String, String>? {
+        val d = graph("query(\$search:String){Page(perPage:15){media(search:\$search,type:ANIME){id idMal format seasonYear startDate{year} title{english romaji native} synonyms}}}", buildJsonObject { put("search", withoutMarkers(w.title)) }) ?: return null
+        val all = (d["Page"].o()?.get("media") as? JsonArray).orEmpty().mapNotNull { it.o()?.let(::animeOf) }.filter { (it.format == "MOVIE") == w.film && (!exact || it.year == w.year) }
+        val m = pickAnime(w.title, w.year, w.film, all) ?: return emptyMap()
+        return listOfNotNull("anilist" to "${m.id}", m.mal?.let { "mal" to "$it" }).toMap()
+    }
+    private suspend fun findOn(t: Tracker, title: Title, w: Watch, ids: Ids): OnTracker {
+        val none = OnTracker(t, null)
+        fun at(ref: String, shelf: OnList? = null, seen: Int? = null, total: Int? = null): OnTracker {
+            // On a list as last read, by its number: under another name here, or another year.
+            val had = lists.all[t]?.firstOrNull { sameRef(t, it.ref, ref) && it.manga == w.manga }
+            return if (had != null) OnTracker(t, if (shelf != null) had.copy(shelf = shelf) else had, true) else OnTracker(t, Listed(title, shelf ?: OnList.Planning, w.manga, seen = seen, total = total, at = platform.now(), ref = ref), shelf != null)
+        }
+        fun read(a: Answer?) = a?.takeIf { it.ok }?.let { runCatching { lax.parseToJsonElement(it.text) }.getOrNull() }
+        val imdb = w.ids["imdb"] ?: ids.all["imdb"]; val tmdb = (w.ids["tmdb"] ?: ids.all["tmdb"])?.takeIf { it.toIntOrNull() != null }
+        return when (t) {
+            Tracker.AniList, Tracker.Mal -> {
+                val id = ids.all[t.id]?.takeIf { it.toIntOrNull() != null } ?: return OnTracker(t, null, failed = ids.failed)
+                val p = place(t, id, w.manga) ?: return OnTracker(t, null, failed = true)
+                val ref = if (t == Tracker.AniList) ":$id" else id; val shelf = shelfOf(p.status)
+                // It says itself where it stands: taken off there since its lists were read, it is on none.
+                if (shelf == null) OnTracker(t, Listed(title, OnList.Planning, w.manga, total = p.total, at = platform.now(), ref = ref)) else at(ref, shelf, p.at, p.total)
+            }
+            Tracker.Simkl -> { val id = ids.all["simkl"] ?: return none; at((if (ids.all["simklKind"]?.let { it == "movies" } ?: w.film) "movies:" else "shows:") + id) }
+            Tracker.Trakt -> {
+                val (by, id) = imdb?.let { "imdb" to it } ?: tmdb?.let { "tmdb" to it } ?: return none
+                val kinds = if (by == "imdb") "movie,show" else if (w.film) "movie" else "show"
+                val o = ((read(ask(t, "https://api.trakt.tv/search/$by/${webEnc(id)}?type=$kinds", null)) ?: return OnTracker(t, null, failed = true)) as? JsonArray)?.firstOrNull().o() ?: return none
+                val kind = o.s("type")?.takeIf { it == "movie" || it == "show" } ?: return none
+                at("$kind:" + (o[kind].o()?.get("ids").o().n("trakt") ?: return none))
+            }
+            Tracker.Tmdb -> if (tmdb != null) at((if (w.film) "movie/" else "tv/") + tmdb) else {
+                val o = read(ask(t, "$TMDB_API/find/${webEnc(imdb ?: return none)}?external_source=imdb_id", null)).o() ?: return OnTracker(t, null, failed = true)
+                fun one(k: String) = (o[k] as? JsonArray)?.firstOrNull().o().n("id")
+                at(one("movie_results")?.let { "movie/$it" } ?: one("tv_results")?.let { "tv/$it" } ?: return none)
+            }
         }
     }
     /** What is true now and worth nothing later: it begins, or it rests. */

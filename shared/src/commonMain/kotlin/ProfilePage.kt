@@ -97,8 +97,10 @@ fun BoxScope.ProfileMenu(nav: Nav, slide: Modifier) {
     else if (wide) {
         Box(Modifier.fillMaxSize().background(Color(0x66000000)).clickable(null, null) { close() }.focusProperties { canFocus = false })
         val shape = RoundedCornerShape(20.dp)
-        Column(Modifier.align(Alignment.TopStart).clearOfTop().padding(start = 96.dp, top = 12.dp).width(300.dp)
-            .graphicsLayer { val k = pop.value; scaleX = .55f + .45f * k; scaleY = scaleX; transformOrigin = androidx.compose.ui.graphics.TransformOrigin(0f, 0f); alpha = k.coerceIn(0f, 1f) }.background(Ink.panel, shape).border(1.dp, Ink.line, shape)
+        // Beside the rail's picture; on a phone's side, under its picture at the far end.
+        val below = LocalTabsBelow.current
+        Column((if (below) Modifier.align(Alignment.TopEnd).clearOfTop().windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.End)).padding(end = 28.dp, top = 68.dp, bottom = 8.dp) else Modifier.align(Alignment.TopStart).clearOfTop().padding(start = 96.dp, top = 12.dp)).width(300.dp)
+            .graphicsLayer { val k = pop.value; scaleX = .55f + .45f * k; scaleY = scaleX; transformOrigin = androidx.compose.ui.graphics.TransformOrigin(if (below != Lang.rtl) 1f else 0f, 0f); alpha = k.coerceIn(0f, 1f) }.panelled(shape).border(1.dp, Ink.line, shape)
             .clickable(null, null) {}.padding(10.dp).keepsFocus(), Arrangement.spacedBy(6.dp), content = content)
     } else Drawer(::close, slide, 360.dp, .85f, fit = true, modifier = Modifier.padding(start = 18.dp, end = 18.dp, bottom = 24.dp), arrangement = Arrangement.spacedBy(8.dp), content = content)
     asking?.let { p ->
@@ -145,9 +147,7 @@ fun ProfilePage(nav: Nav) {
     val ms = store.watchedMs(me.id)
     val glow = Ink.pandan
     Box(Modifier.fillMaxSize().ground()) {
-        Column(Modifier.fillMaxSize().scrolls(nav.me).drawBehind {
-            drawRect(Brush.radialGradient(listOf(glow.copy(alpha = .2f), Color.Transparent), Offset(size.width * (if (wide) .2f else .5f), 0f), size.width * (if (wide) .55f else .9f)), size = size.copy(height = minOf(size.height, 900f)))
-        }.clearOfTop().padding(top = 16.dp, bottom = 120.dp)) {
+        Column(Modifier.fillMaxSize().scrolls(nav.me).profileGlow(glow, if (wide) .2f else .5f, if (wide) .55f else .9f).clearOfTop().padding(top = 16.dp, bottom = 120.dp)) {
             // The way back; at the other end, other profiles and Settings, as icons.
             Row(Modifier.fillMaxWidth().padding(horizontal = edge), Arrangement.spacedBy(10.dp), Alignment.CenterVertically) {
                 BackKey(nav)

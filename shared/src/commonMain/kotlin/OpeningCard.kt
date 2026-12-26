@@ -1,5 +1,6 @@
 package com.streamlah
 
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.animation.core.*
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -85,6 +86,13 @@ internal fun OpeningCard(
     val dark = remember { Shadow(Color(0xCC000000), Offset(0f, 1f), 8f) }
     val some = named && links.size > 1 && !menu
     val button = some && onPick != null
+    // Whether its server answers, and how many of those asked do: known before it plays, and said (a user missed it, as reassuring).
+    val answer = reach[attempt.stream]?.takeIf { named && attempt.stream >= 0 && !away && !looking && !renewing && attempt.stream !in slow }
+    val there = reach.values.count { it == Reach.Yes }
+    val reached: @Composable (Modifier) -> Unit = { m -> if (named) Row(m.height(20.dp), Arrangement.spacedBy(7.dp), Alignment.CenterVertically) { if (answer != null) {
+        Box(Modifier.size(7.dp).background(if (answer == Reach.Yes) Color(0xFF2FBF71) else if (answer == Reach.Asking || answer == Reach.Slow) Color.White.copy(alpha = .55f) else Color.White.copy(alpha = .3f), CircleShape))
+        Txt(answer.label + if (reach.size > 1 && there > 0) "  ·  " + tr("{1} of {2} streams reachable", there, reach.size) else "", type.small.copy(color = Ink.ivory.copy(alpha = .7f), fontSize = 12.5.sp, shadow = dark), maxLines = 1)
+    } } }
     val card: @Composable (Modifier) -> Unit = { m ->
         Column(m, horizontalAlignment = if (upright) Alignment.CenterHorizontally else Alignment.Start) {
             Name(s.title.name, logo, upright)
@@ -94,9 +102,10 @@ internal fun OpeningCard(
             // As tall with the button as before it comes: nothing above it moves.
             if (upright) {
                 Box(Modifier.padding(top = 12.dp).heightIn(min = 20.dp)) { Txt(words, said, maxLines = 2) }
+                reached(Modifier.padding(top = 6.dp))
                 if (!list && named) Box(Modifier.padding(top = 14.dp).height(44.dp)) { if (button) AllStreams(links.size) { listing = true } }
-            } else Row(Modifier.padding(top = 8.dp).fillMaxWidth().height(44.dp), Arrangement.spacedBy(16.dp), Alignment.CenterVertically) {
-                Txt(words, said, Modifier.weight(1f), 2)
+            } else Row(Modifier.padding(top = 8.dp).fillMaxWidth().height(if (named) 60.dp else 44.dp), Arrangement.spacedBy(16.dp), Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) { Txt(words, said, maxLines = 2); reached(Modifier.padding(top = 2.dp)) }
                 if (button && !list) AllStreams(links.size) { listing = true } else if (some && onPick == null) Txt(tr("Press down to choose"), said.copy(color = Ink.ivory), maxLines = 1)
             }
         }

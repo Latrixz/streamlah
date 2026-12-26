@@ -285,6 +285,55 @@ class SiteBrowserLooksTest {
         }
     }
 
+    /** Only a website added as a source keeps its pages from sending themselves elsewhere, from the moment it is added; any other site's don't. */
+    @Test fun strictOnlyForSources() {
+        StrictSites.now = emptySet()
+        try {
+            shot("strict", "phone", "en", Fake("https://www.dailynews.example/", false)) { s, _ ->
+                assertFalse(StrictSites.on("https://www.dailynews.example/")); assertFalse(StrictSites.on(null))
+                runBlocking { s.keepServer(MediaServer("w1", ServerKind.Website, "Films", "https://www.films.example/", site = SiteMap()), "") }
+                waitForIdle()
+                assertTrue(StrictSites.on("https://films.example/watch/1")); assertFalse(StrictSites.on("https://www.dailynews.example/"))
+            }
+            assertTrue("['films.example']" in AdShield.script("", false)); assertFalse("var strict" in AdShield.script("", true))
+            System.getenv("SCRIPT")?.let { File(it).writeText(AdShield.script(DesktopSiteView.TELL, false, setOf("localhost"))) }
+        } finally { StrictSites.now = emptySet() }
+    }
+
+    /** A page's jump stopped: said with Open anyway, which goes to all of its address, a server on the ad lists' too; put away by itself,
+     *  and an ad request stopped meanwhile or later neither keeps it nor brings it back. A pop-up has no such key. */
+    @Test fun jumpOpenedAnyway() {
+        val to = "https://shop.example/a?b=c"
+        for ((where, lang) in listOf("phone" to "en", "computer" to "en", "tv" to "en", "phone" to "ta", "computer" to "ta", "phone" to "zh")) {
+            val v = Fake("https://www.dailynews.example/home/index.html", where == "computer")
+            shot("jump", where, lang, v) { _, _ ->
+                fun settle(ms: Long = 600) { waitForIdle(); mainClock.advanceTimeBy(ms); waitForIdle() }
+                val open = tr("Open anyway")
+                v.stoppedAt(BlockKind.Popup, "https://pop.example/"); settle(); onNodeWithText(open).assertDoesNotExist()
+                v.stoppedAt(BlockKind.Jump, to); settle()
+                onNodeWithText(tr("Stopped a jump to {1}", "shop.example")).assertIsDisplayed()
+                snap("jump-shown-$where-$lang")
+                v.stop(BlockKind.Request, "ads.example"); settle(16_000); onNodeWithText(open).assertDoesNotExist()
+                v.stop(BlockKind.Request, "ads.example"); settle(); onNodeWithText(open).assertDoesNotExist()
+                v.stoppedAt(BlockKind.Jump, to); settle()
+                if (where == "tv") {
+                    // From the bar's Downloads key, beneath which it hangs.
+                    onNodeWithContentDescription(tr("Downloads")).requestFocus(); settle(50)
+                    onNode(isFocused()).performKeyInput { pressKey(androidx.compose.ui.input.key.Key.DirectionDown) }; settle(300)
+                    onNodeWithText(open).assertIsFocused()
+                    onNode(isFocused()).performKeyInput { pressKey(androidx.compose.ui.input.key.Key.DirectionCenter) }
+                } else onNodeWithText(open).performClick()
+                settle()
+                assertEquals(listOf(to), v.wentTo.toList()); onNodeWithText(open).assertDoesNotExist()
+                assertFalse(FilterLists.offOn(to))
+            }
+        }
+        val ad = "https://click.doubleclick.net/x"
+        assertTrue(AdShield.blocks("click.doubleclick.net"))
+        try { Fake("https://news.example/", false).let { it.openAnyway(ad); assertEquals(listOf(ad), it.wentTo.toList()) }; assertTrue(FilterLists.offOn(ad)); assertFalse(FilterLists.offOn("https://news.example/")) }
+        finally { FilterLists.passed = emptySet() }
+    }
+
     /**
      * A video the page played: offered over the page, above the dock on a phone, beneath the bar's Downloads key on a computer (the
      * bar one row, the page its whole size); the key there before anything downloads, and while it does it says how many; offered
@@ -646,6 +695,69 @@ class SiteBrowserLooksTest {
                 onNodeWithText(tr("Add")).assertExists()
                 onNodeWithText("News").performTouchInput { longClick() }; waitForIdle()
                 assertEquals(tr("Remove from the start page"), nav.sheet!!.actions[1].first)
+            } finally { runBlocking { Lang.use("en") } }
+        }
+    }
+
+    /** A website held: Open first, Turn off saying what it does, Remove last and in red; removed at once with a way back, or asked first where one is signed in; while editing, no Open. */
+    @Test fun heldWebsite() {
+        for ((where, lang) in listOf("phone" to "en", "phone" to "ta", "phone" to "zh", "tv" to "en")) runComposeUiTest {
+            try {
+                val s = store(where); runBlocking { Lang.use(lang) }
+                val m = MediaServer("site-h", ServerKind.Website, "Harbour", "https://harbour.example/", site = SiteMap(works = true))
+                s.enter(s.profile.id); s.languagesChosen(); runBlocking { s.keepServer(m, null) }
+                val nav = Nav().also { it.tab = Tab.Browser }; val (w, h) = areaOf(where)
+                setContent { CompositionLocalProvider(LocalStore provides s, LocalType provides rememberType(), LocalWide provides (where != "phone")) { Box(Modifier.size(w, h).background(Ink.base)) { BrowserScreen(nav); nav.sheet?.let { SheetPanel(it, nav, Modifier) } } } }
+                waitForIdle(); onNodeWithText("Harbour").performTouchInput { longClick() }; waitForIdle()
+                assertEquals(listOf(tr("Open the site"), tr("Turn off"), tr("Remove it")), nav.sheet!!.actions.map { it.first })
+                onNodeWithText(tr("Kept, but not used until you turn it on")).assertExists()
+                System.getenv("LOOKS")?.let { dir -> File(dir, "website-held-$where-$lang.png").writeBytes(org.jetbrains.skia.Image.makeFromBitmap(onRoot().captureToImage().asSkiaBitmap()).encodeToData()!!.bytes) }
+                // Signed in: asked first, and kept when that is the answer.
+                runOnIdle { s.websites.signedIn[m.id] = true }; onNodeWithText(tr("Remove it")).performClick(); waitForIdle()
+                assertEquals(tr("Remove {1}?", "Harbour"), nav.sheet?.title); assertTrue(s.saved.servers.any { it.id == m.id })
+                onNodeWithText(tr("Keep it")).performClick(); waitForIdle()
+                // Not signed in, and from Edit: gone at once, the notice putting it back.
+                runOnIdle { s.websites.signedIn.remove(m.id) }; onNodeWithText(tr("Edit")).performClick(); waitForIdle(); onNodeWithText("Harbour").performClick(); waitForIdle()
+                assertEquals(listOf(tr("Turn off"), tr("Remove it")), nav.sheet!!.actions.map { it.first })
+                onNodeWithText(tr("Remove it")).performClick(); waitForIdle(); waitUntil(timeoutMillis = 5000) { s.saved.servers.none { it.id == m.id } }
+                val (said, back) = s.noticeTap!!; assertEquals(tr("{1} removed. Tap to put it back", "Harbour"), said)
+                runOnIdle { back() }; waitUntil(timeoutMillis = 5000) { s.saved.servers.any { it.id == m.id } }
+            } finally { runBlocking { Lang.use("en") } }
+        }
+    }
+
+    /** A website pressed in Settings: its menu in groups, turned on again where it is off, and taken away with a way back. */
+    @Test fun websiteInSettings() {
+        for ((where, lang) in listOf("phone" to "en", "phone" to "ta", "phone" to "zh", "tv" to "en")) runComposeUiTest {
+            try {
+                val s = store(where); runBlocking { Lang.use(lang) }
+                val m = MediaServer("site-h", ServerKind.Website, "Harbour", "https://harbour.example/", site = SiteMap(works = true))
+                s.enter(s.profile.id); s.languagesChosen(); runBlocking { s.keepServer(m, null) }
+                val nav = Nav(); val (w, h) = areaOf(where); val ext = Screen.Extensions(Kind.Websites)
+                setContent { CompositionLocalProvider(LocalStore provides s, LocalType provides rememberType(), LocalWide provides (where != "phone")) { Box(Modifier.size(w, h).background(Ink.base)) { ExtensionsScreen(ext, nav); nav.sheet?.let { SheetPanel(it, nav, Modifier) } } } }
+                fun kept() = s.saved.servers.first { it.id == m.id }
+                fun said() = nav.sheet!!.actions.map { it.first }
+                waitForIdle(); onNodeWithText("Harbour").performClick(); waitForIdle()
+                val sign = if (s.platform.visits) listOf(tr("Sign in")) else emptyList()
+                assertEquals(listOf(tr("Open the site"), tr("Rename")) + sign + listOf(tr("Look at it again"), tr("Send report"), tr("Save diagnostic report"), tr("Turn off"), tr("Remove it")), said())
+                System.getenv("LOOKS")?.let { dir -> File(dir, "website-settings-$where-$lang.png").writeBytes(org.jetbrains.skia.Image.makeFromBitmap(onRoot().captureToImage().asSkiaBitmap()).encodeToData()!!.bytes) }
+                // Each line does its own: turned off and on, and opened.
+                onNodeWithText(tr("Turn off")).performScrollTo().performClick(); waitForIdle(); waitUntil(timeoutMillis = 5000) { kept().off }
+                runOnIdle { nav.sheet = websiteSheet(kept(), s, nav) }; waitForIdle()
+                onNodeWithText(tr("Kept, but not used until you turn it on")).assertDoesNotExist()
+                onNodeWithText(tr("Turn on")).performScrollTo().performClick(); waitForIdle(); waitUntil(timeoutMillis = 5000) { !kept().off }
+                runOnIdle { nav.sheet = websiteSheet(kept(), s, nav) }; waitForIdle(); onNodeWithText(tr("Open the site")).performClick(); waitForIdle()
+                assertEquals("https://harbour.example/", (nav.stack.last() as Screen.Site).url)
+                // Signed in: signed out of here, and asked about before it goes.
+                runOnIdle { s.websites.signedIn[m.id] = true; nav.sheet = websiteSheet(kept(), s, nav) }; waitForIdle()
+                assertTrue(tr("Sign out") in said()); onNodeWithText(tr("Remove it")).performScrollTo().performClick(); waitForIdle()
+                assertEquals(tr("Remove {1}?", "Harbour"), nav.sheet?.title); onNodeWithText(tr("Keep it")).performClick(); waitForIdle()
+                // Not signed in: gone at once, the notice putting it back.
+                runOnIdle { s.websites.signedIn.remove(m.id); nav.sheet = websiteSheet(kept(), s, nav) }; waitForIdle()
+                onNodeWithText(tr("Remove it")).performScrollTo().performClick(); waitForIdle(); waitUntil(timeoutMillis = 5000) { s.saved.servers.none { it.id == m.id } }
+                runOnIdle { s.noticeTap!!.second() }; waitUntil(timeoutMillis = 5000) { s.saved.servers.any { it.id == m.id } }
+                // A TVBox link has no site to open: its first line is Rename.
+                runOnIdle { nav.sheet = websiteSheet(m.copy(site = SiteMap(works = true, api = TvBox.API)), s, nav) }; waitForIdle(); assertEquals(tr("Rename"), said().first())
             } finally { runBlocking { Lang.use("en") } }
         }
     }

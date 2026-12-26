@@ -80,6 +80,16 @@ class IosPlatform(private val scope: CoroutineScope) : Platform {
     // The engine's threads (8 MB of stack each, for its interpreter) came to 220 with four sources asked at once beside ten scrapers,
     // and an iPhone 17 Pro Max ran out of memory (2026-12-15): two where memory is small, four where it isn't (tried with twenty scrapers).
     override val sourcesAtOnce get() = if (lowMemory) 2 else 4
+    override val engineAtOnce get() = if (lowMemory) 2 else 4
+    // What is left of the app's addresses: 190 threads (4 MB of stack each) left no 64 MB for the next extension's classes on an iPhone
+    // 17 Pro Max as Search asked 130 extensions' sources, and Java closed the app (2026-12-26, its hs_err in tmp). Reserved and given back: nothing is used.
+    @OptIn(kotlinx.cinterop.ExperimentalForeignApi::class)
+    override val engineRoom: Boolean get() {
+        val size = 384uL * 1024uL * 1024uL
+        val p = platform.posix.mmap(null, size, platform.posix.PROT_NONE, platform.posix.MAP_ANON or platform.posix.MAP_PRIVATE, -1, 0)
+        if (p == null || p == platform.posix.MAP_FAILED) return false
+        platform.posix.munmap(p, size); return true
+    }
     private var mirror = false
     override fun network(prefs: Prefs) { mirror = prefs.mirror; SecureDns.use(prefs.dns, prefs.dnsUrl) }
     override val hasDns = true
@@ -198,6 +208,7 @@ class IosPlatform(private val scope: CoroutineScope) : Platform {
     override suspend fun takeBehindBiometric(name: String, title: String, back: String) = IosBiometric.take(name, title, back)
 
     override fun now() = (NSDate().timeIntervalSince1970 * 1000).toLong()
+    override val hour12 get() = platform.Foundation.NSDateFormatter.dateFormatFromTemplate("j", 0u, NSLocale.currentLocale)?.contains("a") == true
     override val language get() = (NSLocale.preferredLanguages.firstOrNull() as? String) ?: "en"
     override val voice: Voice by lazy { IosVoice() }
     override val hour get() = NSCalendar.currentCalendar.component(NSCalendarUnitHour, NSDate()).toInt()
@@ -281,7 +292,9 @@ class IosPlatform(private val scope: CoroutineScope) : Platform {
     override suspend fun runPage(o: kotlinx.serialization.json.JsonObject) = withContext(Dispatchers.Main) { browsing.run(o) }
     override val dom: AidokuDom get() = KsoupDom
     override suspend fun forgetSite(url: String) { siteOf(url)?.let { withContext(Dispatchers.Main) { IosPages.forget(it) } } }
-    override suspend fun hiddenPage(script: String): WebPage? = withContext(Dispatchers.Main) { IosPages.openWith(script) }
+    override suspend fun hiddenPage(script: String, lists: Filters?): WebPage? = withContext(Dispatchers.Main) { IosPages.openWith(script, lists) }
+    override val playsTube get() = true
+    override suspend fun tubePlayer(url: String, headers: Map<String, String>): TubePlayer? = withContext(Dispatchers.Main) { runCatching { IosTube(url, headers) }.getOrNull() }
     override suspend fun siteView(url: String, popups: Boolean): SiteView? = withContext(Dispatchers.Main) { runCatching { IosSiteView(url, popups) }.getOrNull() }
     override fun personWaits(on: Boolean) = browsing.personWaits(on)
     override suspend fun sendLong(url: String, headers: Map<String, String>, body: String): Answer { val g = Net.ask(Net.request(url, headers, "POST", body.encodeToByteArray(), 120.0)); return Answer(g.code, g.data.toBytes()) }
@@ -299,7 +312,7 @@ class IosPlatform(private val scope: CoroutineScope) : Platform {
         val z = files.openZip(zip)
         return z.listRecursively("/".toPath()).filter { z.metadata(it).isRegularFile && (z.metadata(it).size ?: 0) <= size && wanted(it) }.take(most).map { p -> p.name to z.read(p) { readByteArray() } }.toList()
     }
-    override suspend fun unzip(bytes: ByteArray) = withContext(Dispatchers.Default) { runCatching { val t = FileSystem.SYSTEM_TEMPORARY_DIRECTORY / "in${NSUUID().UUIDString}.zip"; files.write(t) { write(bytes) }; try { inside(t, 200, 8L shl 20) { true } } finally { files.delete(t, false) } }.getOrDefault(emptyList()) }
+    override suspend fun unzip(bytes: ByteArray, size: Int, wanted: (String) -> Boolean) = withContext(Dispatchers.Default) { runCatching { val t = FileSystem.SYSTEM_TEMPORARY_DIRECTORY / "in${NSUUID().UUIDString}.zip"; files.write(t) { write(bytes) }; try { inside(t, 200, size.toLong()) { wanted(it.name) } } finally { files.delete(t, false) } }.getOrDefault(emptyList()) }
     override suspend fun keep(name: String, bytes: ByteArray) = withContext(Dispatchers.Default) { val d = root / "subtitles"; files.createDirectories(d); val f = d / "${now()}-$name"; files.write(f) { write(bytes) }; NSURL.fileURLWithPath(f.toString()).absoluteString!! }
     override val version = APP_VERSION
     // An error nothing caught, kept before the app ends (its last 3), for the Logs page and to be saved and sent.
@@ -365,6 +378,7 @@ class IosPlatform(private val scope: CoroutineScope) : Platform {
     /** The unsigned .ipa a sideloading app (SideStore, AltStore, Sideloadly, LiveContainer) puts in this one's place. */
     override fun sideloadFile(names: List<String>) = names.firstOrNull { Regex("streamlah-ios-.*\\.ipa").matches(it) }
     override fun openPage(url: String): Boolean { val u = NSURL.URLWithString(url) ?: return false; UIApplication.sharedApplication.openURL(u, emptyMap<Any?, Any>(), null); return true }
+    override val deviceFiles: DeviceFiles? by lazy { IosVideos(this, dataPath("device-folders.json"), scope) }
     private var picking: NSObject? = null
     override fun pickSubtitle(onPicked: (Subtitle) -> Unit): Boolean {
         val from = topController() ?: return false
@@ -450,11 +464,11 @@ class IosPlatform(private val scope: CoroutineScope) : Platform {
         from.presentViewController(UIDocumentPickerViewController(forOpeningContentTypes = listOf(platform.UniformTypeIdentifiers.UTTypeMovie, platform.UniformTypeIdentifiers.UTTypeVideo, platform.UniformTypeIdentifiers.UTTypeData), asCopy = false).apply { delegate = told }, true, null)
         return true
     }
-    override fun saveFile(name: String, text: String, onSaved: () -> Unit): Boolean {
+    override fun saveFile(name: String, text: String, onFailed: () -> Unit, place: FilePlace?, onSaved: () -> Unit): Boolean {
         val from = topController() ?: return false
         // Written beside the app first; the picker copies it where the person chooses (Files, iCloud Drive).
         val path = NSTemporaryDirectory().toPath() / name
-        if (runCatching { files.write(path) { writeUtf8(text) } }.isFailure) return false
+        if (runCatching { files.write(path) { writeUtf8(text) } }.isFailure) { onFailed(); return true }
         val told = object : NSObject(), UIDocumentPickerDelegateProtocol {
             override fun documentPicker(controller: UIDocumentPickerViewController, didPickDocumentsAtURLs: List<*>) { picking = null; scope.launch { onSaved() } }
             override fun documentPickerWasCancelled(controller: UIDocumentPickerViewController) { picking = null }
@@ -463,14 +477,14 @@ class IosPlatform(private val scope: CoroutineScope) : Platform {
         from.presentViewController(UIDocumentPickerViewController(forExportingURLs = listOf(NSURL.fileURLWithPath(path.toString())), asCopy = true).apply { delegate = told }, true, null)
         return true
     }
-    override fun pickText(onPicked: (String) -> Unit): Boolean {
+    override fun pickText(onFailed: () -> Unit, place: FilePlace?, onPicked: (String) -> Unit): Boolean {
         val from = topController() ?: return false
         val told = object : NSObject(), UIDocumentPickerDelegateProtocol {
             override fun documentPicker(controller: UIDocumentPickerViewController, didPickDocumentsAtURLs: List<*>) {
                 picking = null
                 val u = didPickDocumentsAtURLs.firstOrNull() as? NSURL ?: return
                 val open = u.startAccessingSecurityScopedResource(); val b = NSData.dataWithContentsOfURL(u)?.toBytes(); if (open) u.stopAccessingSecurityScopedResource()
-                if (b != null && b.isNotEmpty() && b.size < 20_000_000) scope.launch { onPicked(b.decodeToString()) }
+                scope.launch { if (b != null && b.isNotEmpty() && b.size < TEXT_FILE_MOST) onPicked(b.decodeToString()) else onFailed() }
             }
             override fun documentPickerWasCancelled(controller: UIDocumentPickerViewController) { picking = null }
         }
@@ -596,12 +610,14 @@ class IosPlatform(private val scope: CoroutineScope) : Platform {
         // Pictures of the video's own shape, as the small window takes its shape from them.
         var room by remember { mutableStateOf(androidx.compose.ui.unit.IntSize.Zero) }
         val fit = p.looks.fit; val ratio = p.ratio; val tall = p.height
-        LaunchedEffect(room, fit, ratio, tall) {
+        val larger = p.upscaling.isNotEmpty()
+        LaunchedEffect(room, fit, ratio, tall, larger) {
             (p.core as? IosMpv)?.stretch(fit.stretches)
             if (room.width > 0 && room.height > 0) {
                 val (w, h) = if (fit != Fit.Fit) room.width to room.height else if (room.width > room.height * ratio) (room.height * ratio).toInt() to room.height else room.width to (room.width / ratio).toInt()
                 // No larger than the video itself: the layer enlarges it on the graphics chip, where the processor would for every picture.
-                val k = if (tall in 1 until h) tall.toFloat() / h else 1f
+                // Anime upscaling draws it larger itself, twice as large at most: asked for no more than the video's own, it had nothing to draw larger.
+                val k = (if (larger) tall * 2 else tall).let { if (it in 1 until h) it.toFloat() / h else 1f }
                 p.size((w * k).toInt(), (h * k).toInt())
             }
         }
@@ -624,6 +640,7 @@ class IosPlatform(private val scope: CoroutineScope) : Platform {
     private val saver = IosSaver()
     private suspend fun relay(url: String, headers: Map<String, String>, of: String, always: Boolean = false) = engineRelay(::engine, url, headers, of, always)
     override suspend fun keptSize(stream: Stream, most: Int) = requestHeaders(stream.headers, emptyMap(), AGENT).let { h -> saver.size(relay(stream.url, h, stream.url) ?: stream.url, stream.type == "M3U8", h, most) }
+    override suspend fun listHeights(stream: Stream) = requestHeaders(stream.headers, emptyMap(), AGENT).let { h -> saver.heights(relay(stream.url, h, stream.url) ?: stream.url, h) }
     override suspend fun pace(stream: Stream, most: Int) = requestHeaders(stream.headers, emptyMap(), AGENT).let { h -> saver.pace(relay(stream.url, h, stream.url) ?: stream.url, stream.type == "M3U8", h, most) }
     override suspend fun <T> readingAt(path: String, use: (ReadAt) -> T): T? = withContext(Dispatchers.Default) {
         runCatching {

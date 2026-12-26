@@ -142,29 +142,27 @@ fun SourcePicker(nav: Nav) {
             }
             if (store.platform.keys) on.take()
         }
-        Column(Modifier.fillMaxSize().padding(top = 28.dp)) {
+        // On a phone its top folds to the search and the chips as the list is scrolled.
+        val fold = rememberTopFold()
+        Column(if (wide) Modifier.fillMaxSize().padding(top = 28.dp) else Modifier.fillMaxSize().folds(fold)) {
             val search = @Composable { m: Modifier -> Field(typed, tr("Find a source"), m, ImeAction.Search) {} }
             // Which category these are for, in its colour, and how many: beneath the name.
             val about = @Composable { m: Modifier -> Row(m, Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
                 if (split) HueTile(media.icon, media.color, 24.dp)
                 Txt(if (split) media.label + "  ·  " + counted(all.size, "source") else counted(all.size, "source"), type.small, Modifier.weight(1f, fill = false), 2)
             } }
-            if (wide) Row(Modifier.fillMaxWidth().padding(horizontal = edge), Arrangement.spacedBy(20.dp), Alignment.CenterVertically) {
-                Column(Modifier.weight(1f)) { PageName(tr("Sources"), nav); about(Modifier.padding(start = 2.dp, top = 8.dp)) }
-                search(Modifier.width(320.dp))
-            } else Column(Modifier.padding(horizontal = edge)) { PageName(tr("Sources"), nav); about(Modifier.padding(start = 2.dp, top = 6.dp, bottom = 14.dp)); search(Modifier.fillMaxWidth()) }
-            Margins(edge, edge) { val drag = rememberLazyListState(); LazyRow(state = drag, modifier = Modifier.mouseDrags(drag).padding(top = 16.dp, bottom = 8.dp).focusGroup(), contentPadding = PaddingValues(horizontal = edge), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            val chips = @Composable { m: Modifier -> Margins(edge, edge) { val drag = rememberLazyListState(); LazyRow(state = drag, modifier = m.mouseDrags(drag).focusGroup(), contentPadding = PaddingValues(horizontal = edge), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 item { Chip(tr("All"), kind == null && language == null, count = all.size) { kind = null; language = null } }
                 items(present) { k -> Chip(tr(k), kind == k, count = all.count { k in kindsOf(it) }) { kind = if (kind == k) null else k } }
                 if (codes.size > 1) {
                     item { Box(Modifier.padding(horizontal = 4.dp, vertical = 6.dp).size(1.dp, 24.dp).background(Ink.line)) }
                     items(codes) { c -> Chip(languageName(c), language == c, count = all.count { languageOf(it) == c }) { language = if (language == c) null else c } }
                 }
-            } }
+            } } }
             // Those found not working (as they were used, or checked), asked about together: as on Check sources.
             LaunchedEffect(Unit) { store.readChecks() }
             val broken = all.filter { x -> store.notWorking(x.id) }
-            if (broken.isNotEmpty()) {
+            val failed = @Composable { if (broken.isNotEmpty()) {
                 val said = @Composable { m: Modifier -> Row(m, Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
                     HueTile(Icons.info, Ink.chili, if (wide) 40.dp else 34.dp)
                     Column(Modifier.weight(1f)) {
@@ -178,7 +176,14 @@ fun SourcePicker(nav: Nav) {
                     .border(1.dp, Ink.chili.copy(alpha = .28f), shape).padding(12.dp)
                 if (wide) Row(card, Arrangement.spacedBy(12.dp), Alignment.CenterVertically) { said(Modifier.weight(1f)); remove(Modifier) }
                 else Column(card, Arrangement.spacedBy(10.dp)) { said(Modifier); remove(Modifier.fillMaxWidth()) }
-            }
+            } }
+            if (wide) {
+                Row(Modifier.fillMaxWidth().padding(horizontal = edge), Arrangement.spacedBy(20.dp), Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) { PageName(tr("Sources"), nav); about(Modifier.padding(start = 2.dp, top = 8.dp)) }
+                    search(Modifier.width(320.dp))
+                }
+                chips(Modifier.padding(top = 16.dp, bottom = 8.dp)); failed()
+            } else FoldingTop(fold, nav, edge, 16.dp, { Txt(tr("Sources"), type.hero, maxLines = 2) }, { about(Modifier.padding(start = edge + 2.dp, end = edge, top = 6.dp, bottom = 14.dp)) }, { search(Modifier.fillMaxWidth()) }, { chips(Modifier) }) { Spacer(Modifier.height(8.dp)); failed() }
             val twins = store.twins
             if (groups.isEmpty()) Txt(tr("No source matches."), type.body, Modifier.padding(horizontal = edge, vertical = 20.dp))
             Margins(24.dp, 64.dp) { LazyColumn(Modifier.weight(1f).fillMaxWidth().scrollBar(list), list, PaddingValues(edge, 10.dp, edge, 40.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -273,12 +278,12 @@ private fun offerPlaces(s: Source, here: Media, store: Store, nav: Nav) {
         siteVisit(s, store)?.let { add(HeldChoice(tr("Open the site in the app"), SheetMark(Icons.globe, Hue.blue, 2), run = it)) }
         add(HeldChoice(tr("Remove it"), SheetMark(Icons.bin, Ink.chili, 3, danger = true)) { offerRemoval(s, store, nav) })
     }
-    nav.sheet = choices(s.name, rows)
+    nav.sheet = choices(s, rows)
 }
 
 /** Held, without categories: its settings where it has them, and removing it. */
 private fun offerChoices(s: Source, store: Store, nav: Nav) {
-    nav.sheet = choices(s.name, listOfNotNull(
+    nav.sheet = choices(s, listOfNotNull(
         s.addon?.takeIf { !s.byId }?.let { k -> HeldChoice(tr("Arrange rows"), SheetMark(Icons.options, Hue.amber, 0)) { nav.push(Screen.Shelves(k)) } },
         settingsOf(s, store, nav)?.let { HeldChoice(tr("Its settings"), SheetMark(Icons.settings, Hue.slate, 0), run = it) },
         siteVisit(s, store)?.let { HeldChoice(tr("Open the site in the app"), SheetMark(Icons.globe, Hue.blue, 0), run = it) },
@@ -288,8 +293,8 @@ private fun offerChoices(s: Source, store: Store, nav: Nav) {
 
 /** One of a source's choices: its words, its picture, what is set (Poster size's) at its end. */
 private class HeldChoice(val label: String, val mark: SheetMark, val aside: String? = null, val run: () -> Unit)
-private fun choices(title: String, rows: List<HeldChoice>) =
-    Sheet(title, null, rows.map { it.label to it.run }, marks = { rows.getOrNull(it)?.mark }, aside = { rows.getOrNull(it)?.aside })
+private fun choices(s: Source, rows: List<HeldChoice>) =
+    menuOf(s.name, null, rows.map { Doing(it.label, it.mark.icon, it.mark.group, value = it.aside, danger = it.mark.danger, run = it.run) }) { Logo(s.iconUrl, s.name, 56.dp) }
 
 /** Its extension's own settings, a press away from Home, where it has them: a Mihon source's page of its own, else the extension's screen. */
 private fun settingsOf(s: Source, store: Store, nav: Nav): (() -> Unit)? {
@@ -314,6 +319,17 @@ private fun offerSize(s: Source, store: Store, nav: Nav) {
     }, posterSizes.indexOf(now).coerceAtLeast(0))
 }
 
+/** A website or media server taken away: a website at once, the notice putting it back; one signed in to is asked about first, as a server is: its sign-in goes with it. */
+internal fun offerServerRemoval(m: MediaServer, store: Store, nav: Nav) {
+    val gone = {
+        val wasOn = store.current?.server == m.id
+        store.removeServer(m)
+        if (wasOn) { nav.banner = 0; nav.opened = null; nav.lead = null; nav.stage = true; nav.homeTop++ }
+    }
+    if (m.kind.web && store.websites.signedIn[m.id] != true) { gone(); store.tell(tr("{1} removed. Tap to put it back", m.shown)) { store.scope.launch { store.keepServer(m, null); store.showHome() } } }
+    else nav.sheet = Sheet(tr("Remove {1}?", m.shown), m.address, listOf(tr("Keep it") to {}, tr("Remove it") to { gone(); Unit }))
+}
+
 /**
  * Held: it can be removed here, as in Settings, at once (the notice puts it back). What goes is its extension (or add-on), so
  * the other sources in it go too: that alone is asked about first.
@@ -331,17 +347,7 @@ private fun offerRemoval(s: Source, store: Store, nav: Nav) {
     }
     // A website, or one of the person's media servers: it is one of their servers. A website goes at once, the notice putting it
     // back; a server's sign-in would go with it, so that is asked first.
-    s.server?.let { id -> store.saved.servers.firstOrNull { it.id == id } }?.let { m ->
-        val gone = {
-            val wasOn = store.current?.id == s.id
-            store.removeServer(m)
-            if (wasOn) { nav.banner = 0; nav.opened = null; nav.lead = null; nav.stage = true; nav.homeTop++ }
-        }
-        // One signed in to is asked first, as a server is: its sign-in goes with it.
-        if (m.kind.web && store.websites.signedIn[m.id] != true) { gone(); store.tell(tr("{1} removed. Tap to put it back", m.shown)) { store.scope.launch { store.keepServer(m, null); store.showHome() } } }
-        else nav.sheet = Sheet(tr("Remove {1}?", m.shown), m.address, listOf(tr("Keep it") to {}, tr("Remove it") to { gone(); Unit }))
-        return
-    }
+    s.server?.let { id -> store.saved.servers.firstOrNull { it.id == id } }?.let { m -> offerServerRemoval(m, store, nav); return }
     val addon = if (ext == null) s.addon?.let { a -> store.saved.addons.firstOrNull { it.base == a } } else null
     if (ext == null && addon == null) return
     val others = ext?.sources.orEmpty().map { it.name }.distinct().filter { it != s.name }

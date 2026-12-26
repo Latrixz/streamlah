@@ -30,7 +30,7 @@ internal class Gcm(key: ByteArray) {
     }
     private fun long(b: ByteArray, at: Int): ULong { var v = 0uL; for (i in 0 until 8) v = (v shl 8) or (if (at + i < b.size) b[at + i].toUByte().toULong() else 0uL); return v }
     private val h = aes(ByteArray(16))
-    private fun ghash(data: ByteArray): ByteArray {
+    private fun ghash(data: ByteArray, beside: ByteArray): ByteArray {
         val hh = long(h, 0); val hl = long(h, 8); var yh = 0uL; var yl = 0uL
         fun mix(ah: ULong, al: ULong) {
             yh = yh xor ah; yl = yl xor al
@@ -44,8 +44,9 @@ internal class Gcm(key: ByteArray) {
             }
             yh = zh; yl = zl
         }
+        for (at in beside.indices step 16) { mix(long(beside, at), long(beside, at + 8)) }
         for (at in data.indices step 16) { mix(long(data, at), long(data, at + 8)) }
-        mix(0uL, data.size.toULong() * 8uL)
+        mix(beside.size.toULong() * 8uL, data.size.toULong() * 8uL)
         return ByteArray(16) { i -> ((if (i < 8) yh shr (56 - 8 * i) else yl shr (120 - 8 * i)) and 0xFFuL).toByte() }
     }
     private fun stream(nonce: ByteArray, from: Int, size: Int): ByteArray {
@@ -54,10 +55,11 @@ internal class Gcm(key: ByteArray) {
         return aes(c)
     }
     private fun xor(a: ByteArray, b: ByteArray) = ByteArray(a.size) { (a[it].toInt() xor b[it].toInt()).toByte() }
-    fun seal(nonce: ByteArray, plain: ByteArray): ByteArray { val c = xor(plain, stream(nonce, 2, plain.size)); return c + xor(ghash(c), stream(nonce, 1, 16)) }
-    fun open(nonce: ByteArray, sealed: ByteArray): ByteArray? {
+    /** [beside]: what goes along unsealed but is vouched for too (GCM's additional data). */
+    fun seal(nonce: ByteArray, plain: ByteArray, beside: ByteArray = ByteArray(0)): ByteArray { val c = xor(plain, stream(nonce, 2, plain.size)); return c + xor(ghash(c, beside), stream(nonce, 1, 16)) }
+    fun open(nonce: ByteArray, sealed: ByteArray, beside: ByteArray = ByteArray(0)): ByteArray? {
         if (sealed.size < 16) return null
-        val c = sealed.copyOf(sealed.size - 16); val tag = xor(ghash(c), stream(nonce, 1, 16))
+        val c = sealed.copyOf(sealed.size - 16); val tag = xor(ghash(c, beside), stream(nonce, 1, 16))
         var off = 0; for (i in 0 until 16) off = off or (tag[i].toInt() xor sealed[c.size + i].toInt())
         return if (off == 0) xor(c, stream(nonce, 2, c.size)) else null
     }

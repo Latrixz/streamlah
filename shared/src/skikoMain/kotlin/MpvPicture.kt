@@ -33,7 +33,7 @@ fun MpvPicture(p: MpvVideo, modifier: Modifier, fill: Boolean = false) {
     val effects = p.looks.effects
     var clock by androidx.compose.runtime.remember { androidx.compose.runtime.mutableFloatStateOf(0f) }
     if (effects.look.moves) androidx.compose.runtime.LaunchedEffect(Unit) { val from = androidx.compose.runtime.withFrameMillis { it }; while (true) androidx.compose.runtime.withFrameMillis { clock = (it - from) / 1000f } }
-    val shading = androidx.compose.runtime.remember(effects.look) { if (effects.none) null else runCatching { org.jetbrains.skia.RuntimeEffect.makeForShader(EffectShader.skia(effects.look)) }.getOrNull() }
+    val shading = androidx.compose.runtime.remember(effects.look, effects.none) { if (effects.none) null else runCatching { org.jetbrains.skia.RuntimeEffect.makeForShader(EffectShader.skia(effects.look)) }.getOrNull() }
     androidx.compose.foundation.Canvas(modifier.background(Color.Black).onSizeChanged { room = it }) {
         val f = p.frame ?: return@Canvas
         val iw = f.width.toFloat(); val ih = f.height.toFloat()
@@ -49,7 +49,7 @@ fun MpvPicture(p: MpvVideo, modifier: Modifier, fill: Boolean = false) {
         val image = f.makeShader(org.jetbrains.skia.FilterTileMode.CLAMP, org.jetbrains.skia.FilterTileMode.CLAMP, org.jetbrains.skia.SamplingMode.LINEAR, null)
         val build = org.jetbrains.skia.RuntimeShaderBuilder(shading)
         build.child("image", image)
-        build.uniform("px", 1f / iw, 1f / ih); build.uniform("t", time); build.uniform("bri", bri); build.uniform("con", con); build.uniform("sat", sat); build.uniform("gam", gam)
+        build.uniform("px", 1f / iw, 1f / ih); build.uniform("t", time); build.uniform("bri", bri); build.uniform("con", con); build.uniform("sat", sat); build.uniform("gam", gam); build.uniform("str", effects.strength / 100f); build.uniform("cut", p.compared?.box ?: -1f)
         val shader = build.makeShader(org.jetbrains.skia.Matrix33.makeTranslate(to.left, to.top).makeConcat(org.jetbrains.skia.Matrix33.makeScale(to.width / iw, to.height / ih)))
         val paint = org.jetbrains.skia.Paint().apply { this.shader = shader }
         try { clipRect { drawIntoCanvas { c -> c.nativeCanvas.drawRect(to, paint) } } } finally { paint.close(); shader.close(); build.close(); image.close() }

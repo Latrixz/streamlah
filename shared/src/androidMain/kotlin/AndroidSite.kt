@@ -33,6 +33,8 @@ internal class AndroidSiteView(activity: Activity, start: String, popups: Boolea
     private val tv = activity.packageManager.hasSystemFeature("android.software.leanback") || !activity.packageManager.hasSystemFeature("android.hardware.touchscreen")
     /** When a link the person pressed (or the page went somewhere on its own) led to another site, lately: its redirects are let through. */
     private var jumpedAt = 0L
+    /** When the app itself was asked to go somewhere (an address typed, Open anyway): the redirects from there are let through, a slow one's too. */
+    private var askedAt = 0L
     private var script: androidx.webkit.ScriptHandler? = null
 
     private val holder = object : FrameLayout(activity) {
@@ -87,7 +89,7 @@ internal class AndroidSiteView(activity: Activity, start: String, popups: Boolea
                 if (siteOf(u) == siteOf(v.url ?: at)) { if (r.hasGesture()) jumpedAt = android.os.SystemClock.elapsedRealtime(); return false }
                 // Off to another site: an ad's server never; one the page sends itself to, only where the person pressed a link to it.
                 val now = android.os.SystemClock.elapsedRealtime()
-                if ((!FilterLists.offOn(v.url ?: at) && (AdShield.blocks(host) || FilterLists.now?.refuses(host, v.url ?: at) == true)) || (!r.hasGesture() && !(r.isRedirect && now - jumpedAt < 4000) && !this@AndroidSiteView.popups)) { stoppedAt(BlockKind.Jump, u); return true }
+                if ((!FilterLists.offOn(v.url ?: at) && (AdShield.blocks(host) || FilterLists.now?.refuses(host, v.url ?: at) == true)) || (StrictSites.on(v.url ?: at) && !r.hasGesture() && !(r.isRedirect && (now - jumpedAt < 4000 || askedAt > 0 && now - askedAt < 15_000)) && !this@AndroidSiteView.popups)) { stoppedAt(BlockKind.Jump, u); return true }
                 jumpedAt = now
                 return false
             }
@@ -95,7 +97,7 @@ internal class AndroidSiteView(activity: Activity, start: String, popups: Boolea
                 val u = r.url.toString(); val host = r.url.host.orEmpty()
                 // The lists' servers too (EasyList's, EasyPrivacy's), as an ad blocker refuses them; their $third-party ones only from another site's page.
                 // None on a site the person let ads on.
-                if (!FilterLists.offOn(at) && (AdShield.blocks(host) || FilterLists.now?.refuses(host, at) == true)) { main.post { stopped(BlockKind.Request, host) }; return WebResourceResponse("text/plain", "utf-8", java.io.ByteArrayInputStream(ByteArray(0))) }
+                if (!FilterLists.offOn(at) && !(r.isForMainFrame && FilterLists.offOn(u)) && (AdShield.blocks(host) || FilterLists.now?.refuses(host, at) == true)) { main.post { stopped(BlockKind.Request, host) }; return WebResourceResponse("text/plain", "utf-8", java.io.ByteArrayInputStream(ByteArray(0))) }
                 // As the page asks for it: a video's server may let in only the player's own site.
                 val by = r.requestHeaders?.entries?.firstOrNull { it.key.equals("Referer", true) }?.value
                 main.post { asked(u, by) }
@@ -103,7 +105,7 @@ internal class AndroidSiteView(activity: Activity, start: String, popups: Boolea
             }
             override fun onPageStarted(v: WebView, u: String, icon: android.graphics.Bitmap?) { went(u); loaded(false) }
             override fun doUpdateVisitedHistory(v: WebView, u: String, reload: Boolean) { went(u) }
-            override fun onPageFinished(v: WebView, u: String) { loaded(true); if (script == null) v.evaluateJavascript(AdShield.script(TELL, this@AndroidSiteView.popups), null) }
+            override fun onPageFinished(v: WebView, u: String) { askedAt = 0; loaded(true); if (script == null) v.evaluateJavascript(AdShield.script(TELL, this@AndroidSiteView.popups), null) }
             override fun onRenderProcessGone(v: WebView, d: RenderProcessGoneDetail): Boolean { (v.parent as? ViewGroup)?.removeView(v); return true }
         }
         // A touch on the page: what the Browser has open over it (the Downloads key's drawer) closes, as a touch outside it would.
@@ -120,7 +122,7 @@ internal class AndroidSiteView(activity: Activity, start: String, popups: Boolea
         holder.isFocusable = true; holder.isFocusableInTouchMode = false
         // Its first page once WebView goes where the app's requests go (ByeDPI's proxy, where it runs): a few seconds at most.
         var began = false
-        val begin = { main.post { if (!began) { began = true; page.loadUrl(start) } } }
+        val begin = { main.post { if (!began) { began = true; go(start) } } }
         shared?.tell { begin() } ?: begin()
         main.postDelayed({ begin() }, 3000)
     }
@@ -146,7 +148,7 @@ internal class AndroidSiteView(activity: Activity, start: String, popups: Boolea
     override fun evalQuietly(script: String) { page.evaluateJavascript(script, null) }
     // Turned: the page's script fits it again, and WebView's own zoom goes back out (at most a few steps).
     override fun turned() { super.turned(); main.postDelayed({ var n = 0; while (n++ < 12 && page.zoomOut()) Unit }, 120) }
-    override fun go(url: String) = page.loadUrl(url)
+    override fun go(url: String) { askedAt = android.os.SystemClock.elapsedRealtime(); page.loadUrl(url) }
     override fun pause() { page.evaluateJavascript("document.querySelectorAll('video,audio').forEach(function(v){try{v.pause()}catch(e){}})", null); page.onPause() }
     override fun resume() { page.onResume() }
     override fun close() { runCatching { (holder.parent as? ViewGroup)?.removeView(holder); page.stopLoading(); page.destroy() } }

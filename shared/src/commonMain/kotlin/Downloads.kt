@@ -43,6 +43,8 @@ enum class Saved2 { Waiting, Running, Paused, Failed, Done }
     val label get() = if (film) title.name else if (title.read) name ?: number?.let { tr("Chapter {1}", it) } ?: tr("Chapter") else listOfNotNull(place(season, number), name?.takeIf { it.isNotBlank() && it != title.name }).joinToString("  ·  ").ifEmpty { tr("Episode") }
 }
 /** Where they can be kept; [shared] where other apps see them too (Android's Download folder): a private space's folders there are hidden from galleries. */
+/** Where files of one kind are kept and chosen ([Platform.pickText]): remembered by [name] on this device, [first] the folder (a path) to open before anything is. */
+class FilePlace(val name: String, val first: String? = null)
 class KeepPlace(val path: String, val label: String, val shared: Boolean = false)
 /** What a computer's folders for downloads are called. */
 enum class Folder(val word: String) { Own("Streamlah's own folder"), Downloads("Download folder"), Videos("Videos folder"), Movies("Movies folder"); val label get() = tr(word) }
@@ -149,6 +151,8 @@ class Downloads(private val store: Store, private val platform: Platform, privat
     /** Told the space's list whenever it changes, to keep it sealed in the space. */
     var keepSpace: ((List<Download>) -> Unit)? = null
     /** Those shown here: outside a private space the device's, inside it the space's own. */
+    /** The files of every download, whatever its state: for what else is in the folders to be told from them. */
+    fun files(): Set<String> = every.mapNotNullTo(HashSet()) { it.path }
     val all get() = every.filter { it.space == inSpace }
     private val jobs = HashMap<String, Job>()
     private val json = Json { ignoreUnknownKeys = true }

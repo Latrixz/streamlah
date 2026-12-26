@@ -13,11 +13,11 @@ import androidx.media3.effect.GlShaderProgram
 
 /**
  * Anime upscaling on Android ([Upscale]): Anime4K's passes ([MpvHooks]) drawn one after another into textures of half floats
- * (its networks' numbers go below 0 and above 1), the last copied into what ExoPlayer shows. [screen] is how large the picture is
+ * (its networks' numbers go below 0 and above 1), the last mixed with the video as it came into what ExoPlayer shows. [screen] is how large the picture is
  * shown, in pixels: a video smaller than it is drawn twice as large, one as large only made cleaner. Needs OpenGL ES 3 and
  * textures of half floats to draw into; where these aren't, and for an HDR video or one larger than 1080p, it goes as it is.
  */
-class AndroidUpscale(private val shaders: List<String>, private val screen: () -> Pair<Int, Int>, private val failed: () -> Unit) : GlEffect {
+class AndroidUpscale(private val shaders: List<String>, private val screen: () -> Pair<Int, Int>, /** How much of it is seen, and where the line of before and after is ([Compare.video]). */ private val seen: () -> Pair<Float, Float>, private val failed: () -> Unit) : GlEffect {
     override fun toGlShaderProgram(context: Context, useHdr: Boolean): GlShaderProgram = Drawn(useHdr)
 
     private inner class Drawn(private val hdr: Boolean) : BaseGlShaderProgram(hdr, 1) {
@@ -93,6 +93,7 @@ class AndroidUpscale(private val shaders: List<String>, private val screen: () -
             val c = copy ?: plain
             c.use()
             c.setSamplerTexIdUniform("image", if (p != null) tex(p.result) else inputTexId, 0)
+            if (c === copy) { c.setSamplerTexIdUniform("plain", inputTexId, 1); val (strength, cut) = seen(); c.setFloatUniform("strength", strength); c.setFloatUniform("cut", cut) }
             c.bindAttributesAndUniforms()
             GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
             GlUtil.checkGlError()

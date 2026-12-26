@@ -36,17 +36,27 @@ fun checkOf(title: String): Boolean? {
 
 /**
  * The check [error] came from: one whose site it names, else one asked for while it was being found (in the last few
- * minutes). Never an older one of another source's: a manga's failure once offered an Arabic films site's check.
+ * minutes). Never an older one of another source's: a manga's failure once offered an Arabic films site's check. Nor a
+ * fresh one of a site that is [others]', which only happened to ask meanwhile: a novel of Kayn Scans offered kenmanga.com's
+ * (GitHub issue 51).
  */
-fun checkFor(checks: List<Check>, error: String?, now: Long): Check? =
-    checks.lastOrNull { error != null && it.site in error } ?: checks.lastOrNull { it.at > 0 && now - it.at in 0..CHECK_FRESH_MS }
+fun checkFor(checks: List<Check>, error: String?, now: Long, others: Set<String> = emptySet()): Check? =
+    checks.lastOrNull { error != null && it.site in error } ?: checks.lastOrNull { it.at > 0 && now - it.at in 0..CHECK_FRESH_MS && it.site !in others }
 const val CHECK_FRESH_MS = 3 * 60_000L
 
-/** Where something couldn't be reached ([error]) and a site asks for a person: shows it to them, then [again]. */
+/** The sites that are the own ones of [installed]'s sources other than [source] (its id): none where that isn't among them. */
+fun othersSites(installed: List<Installed>, source: String?): Set<String> {
+    val mine = installed.firstOrNull { i -> i.sources.any { it.id == source } } ?: return emptySet()
+    fun sites(i: Installed) = (i.info.sites + i.sources.flatMap { s -> listOfNotNull(s.site, s.headers?.entries?.firstOrNull { it.key.equals("Referer", true) }?.value) }).mapNotNull(::siteOf)
+    return installed.filter { it !== mine }.flatMapTo(HashSet(), ::sites) - sites(mine).toSet()
+}
+
+/** Where something of [source] (its id, where it is one's) couldn't be reached ([error]) and a site asks for a person: shows it to them, then [again]. */
 @Composable
-fun CheckButton(error: String?, modifier: Modifier = Modifier, again: () -> Unit) {
+fun CheckButton(error: String?, modifier: Modifier = Modifier, source: String? = null, again: () -> Unit) {
     val store = LocalStore.current
-    val check = checkFor(store.platform.checks, error, store.platform.now()) ?: return
+    val others = remember(store.saved.installed, source) { othersSites(store.saved.installed, source) }
+    val check = checkFor(store.platform.checks, error, store.platform.now(), others) ?: return
     val scope = rememberCoroutineScope()
     Button(tr("Open {1}'s check", check.site), null, Look.Primary, modifier) { scope.launch { if (store.platform.openCheck(check)) again() } }
 }

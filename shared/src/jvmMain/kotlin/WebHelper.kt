@@ -109,7 +109,7 @@ internal class WebHelper(private val scope: CoroutineScope, private val data: Fi
             return
         }
         scope.launch {
-            o["stop"]?.jsonPrimitive?.contentOrNull?.let { k -> p.onStop?.invoke(k, o["host"]?.jsonPrimitive?.contentOrNull.orEmpty()) }
+            o["stop"]?.jsonPrimitive?.contentOrNull?.let { k -> p.onStop?.invoke(k, o["host"]?.jsonPrimitive?.contentOrNull.orEmpty(), o["url"]?.jsonPrimitive?.contentOrNull) }
             o["ask"]?.jsonPrimitive?.contentOrNull?.let { p.onAsk?.invoke(it, o["m"]?.jsonPrimitive?.contentOrNull ?: "GET") }
             o["go"]?.jsonPrimitive?.contentOrNull?.let { p.onGo?.invoke(it) }
             o["tab"]?.jsonPrimitive?.contentOrNull?.let { p.onTab?.invoke(it) }
@@ -128,8 +128,8 @@ internal class WebHelper(private val scope: CoroutineScope, private val data: Fi
         override var onGo: ((String) -> Unit)? = null
         override var onAsk: ((String, String) -> Unit)? = null
         override var onShut: (() -> Unit)? = null
-        /** A website's shield stopped something ("popup", "jump"), going to [host]. */
-        var onStop: ((kind: String, host: String) -> Unit)? = null
+        /** A website's shield stopped something ("popup", "jump"), going to [host], at [url]. */
+        var onStop: ((kind: String, host: String, url: String?) -> Unit)? = null
         /** A link opened with ⌘ (Ctrl) or the middle button: for a new tab. */
         var onTab: ((String) -> Unit)? = null
         /** The page was clicked (it is a window of the helper's: StreamLah's own window never hears it). */
@@ -137,6 +137,8 @@ internal class WebHelper(private val scope: CoroutineScope, private val data: Fi
         /** Out of sight (another tab in front), where it is a window of its own (Windows', Linux's). */
         fun hideOwn(on: Boolean) = say { put("op", "hidden"); put("p", n); put("on", on) }
         override fun tap(x: Float, y: Float) { pointer("down", x, y); pointer("up", x, y) }
+        /** The sites whose pages may not send themselves to another ([StrictSites]): all the helper's pages'. */
+        fun strict(sites: Set<String>) = say { put("op", "strict"); put("p", n); putJsonArray("sites") { sites.forEach { add(it) } } }
         fun popups(on: Boolean) = say { put("op", "popups"); put("p", n); put("on", on) }
         /** Its ad blocking on, or off on a site the person let ads on. */
         fun shield(on: Boolean) = say { put("op", "shield"); put("p", n); put("on", on) }
@@ -239,10 +241,12 @@ internal class WebHelper(private val scope: CoroutineScope, private val data: Fi
         Page(numbers.getAndIncrement()).also { p -> pages[p.n] = p; say { put("op", "open"); put("p", p.n); put("watch", if (windows) "" else watchScript("webkit.messageHandlers.sl.postMessage([u, m]);")) } }
     }
     /** A page whose videos play by themselves, ad servers never asked, [script] in each frame as it begins. */
-    override suspend fun openWith(script: String): WebPage? = opened(script, plays = true, site = false, popups = true)
+    override suspend fun openWith(script: String, lists: Filters?): WebPage? = opened(script, plays = true, site = false, popups = true, lists = lists)
     /** A website the person browses: ads blocked, its pop-ups and jumps to other sites stopped and told ([Page.onStop]). */
-    suspend fun openSite(script: String, popups: Boolean, shielded: Boolean = true): Page? = opened(script, plays = false, site = true, popups = popups, shielded = shielded)
-    private suspend fun opened(script: String, plays: Boolean, site: Boolean, popups: Boolean, shielded: Boolean = true): Page? = withContext(Dispatchers.IO) {
+    suspend fun openSite(script: String, popups: Boolean, shielded: Boolean = true): Page? = opened(script, plays = false, site = true, popups = popups, shielded = shielded, lists = FilterLists.now)
+    /** YouTube's own player ([DesktopTube]): it plays at once, with nothing of StreamLah's in it and nothing blocked; its links told, not gone to. */
+    suspend fun openTube(): Page? = opened("", plays = true, site = true, popups = false, shielded = false)
+    private suspend fun opened(script: String, plays: Boolean, site: Boolean, popups: Boolean, shielded: Boolean = true, lists: Filters? = null): Page? = withContext(Dispatchers.IO) {
         if (process() == null) return@withContext null
         Page(numbers.getAndIncrement()).also { p -> pages[p.n] = p; say {
             // Windows' pages tell what they ask for themselves (WebResourceRequested): only [script] goes in, as each page and frame begins.
@@ -251,8 +255,8 @@ internal class WebHelper(private val scope: CoroutineScope, private val data: Fi
             // A private space's: its own store, in memory (a Mac's, Linux's), InPrivate (Windows'); let go when the space locks.
             if (site && PrivatePages.on) { put("private", true); PrivatePages.onForget("helper") { say { put("op", "unprivate") } } }
             putJsonArray("block") { AdShield.hosts.forEach { add(it) } }
-            // A website the person browses: the filter lists' servers too, sent once to each helper that runs (kept there by their id).
-            if (site) FilterLists.now?.let { f ->
+            // The filter lists' servers too (a website the person browses, a page a video is looked for on), sent once to each helper that runs (kept there by their id).
+            lists?.let { f ->
                 put("filters", f.id)
                 if (filtersSent != f.id) { putJsonArray("fany") { f.any.forEach { add(it) } }; putJsonArray("fthird") { f.third.forEach { add(it) } }; filtersSent = f.id }
             }

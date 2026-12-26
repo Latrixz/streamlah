@@ -78,7 +78,7 @@ class DesktopPlatform(private val dir: File, private val engineJars: File, priva
     private val log = if (System.getProperty("compose.application.resources.dir") != null || System.getProperty("streamlah.log") == "1") DesktopLog(dir, APP_VERSION).also { it.start() } else null
     // Before the first client is made: each keeps the way to a proxy there was then.
     init { Proxies.install() }
-    private val http = OkHttpClient.Builder().oneWayAtATime().build()
+    private val http = OkHttpClient.Builder().oneWayAtATime().build().let { plain -> plain.newBuilder().addInterceptor(TmdbDetour(plain)).build() }
     private var mirror = false
     override fun network(prefs: Prefs) {
         mirror = prefs.mirror
@@ -114,11 +114,13 @@ class DesktopPlatform(private val dir: File, private val engineJars: File, priva
     override fun aidokuWorld(keep: (Map<String, String>) -> Unit) = javaAidokuWorld(scripts.world(), keep, scripts.clearance)
     override suspend fun runPage(o: kotlinx.serialization.json.JsonObject) = browsing.run(o)
     override val dom: AidokuDom get() = JsoupDom
-    override suspend fun hiddenPage(script: String) = web.openWith(script)
+    override suspend fun hiddenPage(script: String, lists: Filters?) = web.openWith(script, lists)
     override suspend fun siteView(url: String, popups: Boolean): SiteView? {
         val page = web.openSite(AdShield.script(DesktopSiteView.TELL, popups), popups, shielded = !FilterLists.offOn(url)) ?: return null
         return DesktopSiteView(page, url, popups, own = !System.getProperty("os.name").startsWith("Mac"))
     }
+    override val playsTube get() = web.lacks == null
+    override suspend fun tubePlayer(url: String, headers: Map<String, String>): TubePlayer? = web.openTube()?.let { DesktopTube(it, url, headers, own = !System.getProperty("os.name").startsWith("Mac")) }
     override val siteLacks get() = web.lacks
     override val inside get() = web.inside
     override val docked get() = web.docked
@@ -159,12 +161,13 @@ class DesktopPlatform(private val dir: File, private val engineJars: File, priva
     override val canSignIn get() = web.there
     override suspend fun signIn(name: String, url: String, back: String) = browsing.signIn(name, url, back)
     override fun socket(url: String, onText: (String) -> Unit, onEnd: (Int) -> Unit) = openSocket(http, url, onText, onEnd)
+    override fun openDoor(answer: suspend (String) -> String?) = openNearDoor(answer)
     override val deviceName = System.getProperty("os.name").let { if (it.startsWith("Mac")) "Mac" else if (it.startsWith("Win")) "Windows" else "Linux" } + " · Streamlah"
-    override suspend fun unzip(bytes: ByteArray) = withContext(Dispatchers.IO) {
+    override suspend fun unzip(bytes: ByteArray, size: Int, wanted: (String) -> Boolean) = withContext(Dispatchers.IO) {
         val out = ArrayList<Pair<String, ByteArray>>()
         runCatching { java.util.zip.ZipInputStream(bytes.inputStream()).use { z ->
             // Subtitles are small: nothing here may grow without end.
-            while (out.size < 200) { val e = z.nextEntry ?: break; if (!e.isDirectory) { val b = java.io.ByteArrayOutputStream(); val part = ByteArray(16384); while (b.size() < 8 shl 20) { val n = z.read(part); if (n < 0) break; b.write(part, 0, n) }; out += e.name to b.toByteArray() } }
+            while (out.size < 200) { val e = z.nextEntry ?: break; if (!e.isDirectory && wanted(e.name)) { val b = java.io.ByteArrayOutputStream(); val part = ByteArray(16384); while (b.size() < size) { val n = z.read(part); if (n < 0) break; b.write(part, 0, n) }; out += e.name to b.toByteArray() } }
         } }
         out.toList()
     }
@@ -255,6 +258,7 @@ class DesktopPlatform(private val dir: File, private val engineJars: File, priva
     override val caster: Caster? by lazy { DesktopCaster(CastRelay { saver.clientFor(it) }) }
     private suspend fun relay(url: String, headers: Map<String, String>, of: String, always: Boolean = false) = engineRelay(::engine, url, headers, of, always)
     override suspend fun keptSize(stream: Stream, most: Int) = requestHeaders(stream.headers, emptyMap(), AGENT).let { h -> saver.size(relay(stream.url, h, stream.url) ?: stream.url, stream.type == "M3U8", h, most) }
+    override suspend fun listHeights(stream: Stream) = requestHeaders(stream.headers, emptyMap(), AGENT).let { h -> saver.heights(relay(stream.url, h, stream.url) ?: stream.url, h) }
     override suspend fun pace(stream: Stream, most: Int) = requestHeaders(stream.headers, emptyMap(), AGENT).let { h -> saver.pace(relay(stream.url, h, stream.url) ?: stream.url, stream.type == "M3U8", h, most) }
     override suspend fun streamHead(stream: Stream, most: Int) = requestHeaders(stream.headers, emptyMap(), AGENT).let { h -> saver.head(relay(stream.url, h, stream.url) ?: stream.url, h, most) }
     override suspend fun <T> readingAt(path: String, use: (ReadAt) -> T) = fileAt(path, use)
@@ -316,17 +320,26 @@ class DesktopPlatform(private val dir: File, private val engineJars: File, priva
     override fun places() = computerPlaces(System.getProperty("os.name").orEmpty(), File(System.getProperty("user.home")), File(dir, "downloads"), chosen())
     override fun mayKeep(place: KeepPlace) { runCatching { File(place.path).mkdirs() } }
     override val canPickFolder get() = true
+    /** A folder chosen in the system's own panel; null where none was. On the window's thread. */
+    private fun askFolder(title: String): File? = if (System.getProperty("os.name").orEmpty().startsWith("Mac")) {
+        // A Mac's own panel, choosing folders rather than files.
+        System.setProperty("apple.awt.fileDialogForDirectories", "true")
+        try { val d = java.awt.FileDialog(null as java.awt.Frame?, title, java.awt.FileDialog.LOAD); d.isVisible = true; d.file?.let { File(d.directory, it) } }
+        finally { System.setProperty("apple.awt.fileDialogForDirectories", "false") }
+    } else {
+        val c = javax.swing.JFileChooser(File(System.getProperty("user.home"))).apply { fileSelectionMode = javax.swing.JFileChooser.DIRECTORIES_ONLY; dialogTitle = title }
+        if (c.showOpenDialog(null) == javax.swing.JFileChooser.APPROVE_OPTION) c.selectedFile else null
+    }
+    // The system's folder for videos: Movies on a Mac, Videos elsewhere.
+    override val deviceFiles: DeviceFiles? by lazy {
+        val home = File(System.getProperty("user.home")); val os = System.getProperty("os.name").orEmpty()
+        val videos = if (os.startsWith("Mac")) File(home, "Movies") else if (os.startsWith("Win")) File(System.getenv("USERPROFILE") ?: home.path, "Videos") else File(home, "Videos")
+        DesktopVideos(this, videos, File(dir, "device-folders.txt"), scope) { told -> javax.swing.SwingUtilities.invokeLater { told(askFolder(tr("Add a folder"))) } }
+    }
+    @Composable override fun takesFolders(onDrop: (List<String>) -> Unit) = foldersDropped(onDrop)
     override fun pickFolder(onPicked: (KeepPlace?) -> Unit): Boolean {
         javax.swing.SwingUtilities.invokeLater {
-            val f = if (System.getProperty("os.name").orEmpty().startsWith("Mac")) {
-                // A Mac's own panel, choosing folders rather than files.
-                System.setProperty("apple.awt.fileDialogForDirectories", "true")
-                try { val d = java.awt.FileDialog(null as java.awt.Frame?, tr("Choose another folder"), java.awt.FileDialog.LOAD); d.isVisible = true; d.file?.let { File(d.directory, it) } }
-                finally { System.setProperty("apple.awt.fileDialogForDirectories", "false") }
-            } else {
-                val c = javax.swing.JFileChooser(File(System.getProperty("user.home"))).apply { fileSelectionMode = javax.swing.JFileChooser.DIRECTORIES_ONLY; dialogTitle = tr("Choose another folder") }
-                if (c.showOpenDialog(null) == javax.swing.JFileChooser.APPROVE_OPTION) c.selectedFile else null
-            }
+            val f = askFolder(tr("Choose another folder"))
             if (f != null) scope.launch {
                 val ok = withContext(Dispatchers.IO) { f.isDirectory && f.canWrite() && runCatching { chosenFile.writeText((listOf(f.path) + chosen().filter { it != f.path }).take(4).joinToString("\n")) }.isSuccess }
                 onPicked(if (ok) places().firstOrNull { it.path == f.path } else null)
@@ -754,23 +767,27 @@ mv "$home" "$home.old" && /usr/bin/ditto "${app.path}" "$home" && rm -rf "$home.
         }
         return true
     }
-    override fun saveFile(name: String, text: String, onSaved: () -> Unit): Boolean {
+    /** The folder files of a kind were last kept in or chosen from ([pickText]'s place), this computer's own; its first before there is one, or with it gone (a drive taken out). */
+    internal fun placeOf(place: FilePlace?): File? = place?.let { p -> listOfNotNull(runCatching { File(dir, "places/${p.name}").readText() }.getOrNull(), p.first) }?.map(::File)?.firstOrNull { it.isDirectory }
+    internal fun keepPlace(place: FilePlace?, file: File) { if (place != null) runCatching { File(dir, "places/${place.name}").apply { parentFile.mkdirs() }.writeText(file.absoluteFile.parent) } }
+    override fun saveFile(name: String, text: String, onFailed: () -> Unit, place: FilePlace?, onSaved: () -> Unit): Boolean {
         javax.swing.SwingUtilities.invokeLater {
             val d = java.awt.FileDialog(null as java.awt.Frame?, "", java.awt.FileDialog.SAVE)
-            File(System.getProperty("user.home"), "Downloads").takeIf { it.isDirectory }?.let { d.directory = it.path }
+            (placeOf(place) ?: File(System.getProperty("user.home"), "Downloads").takeIf { it.isDirectory })?.let { d.directory = it.path }
             d.file = name
             d.isVisible = true
             val f = d.file?.let { File(d.directory, it) }
-            if (f != null && runCatching { f.writeText(text) }.isSuccess) scope.launch { onSaved() }
+            if (f != null) { val done = runCatching { f.writeText(text) }.isSuccess; if (done) keepPlace(place, f); scope.launch { if (done) onSaved() else onFailed() } }
         }
         return true
     }
-    override fun pickText(onPicked: (String) -> Unit): Boolean {
+    override fun pickText(onFailed: () -> Unit, place: FilePlace?, onPicked: (String) -> Unit): Boolean {
         javax.swing.SwingUtilities.invokeLater {
             val d = java.awt.FileDialog(null as java.awt.Frame?, "", java.awt.FileDialog.LOAD)
+            placeOf(place)?.let { d.directory = it.path }
             d.isVisible = true
             val f = d.file?.let { File(d.directory, it) }
-            if (f != null && f.isFile && f.length() < 20_000_000) { val text = f.readText(); scope.launch { onPicked(text) } }
+            if (f != null) { val text = runCatching { f.inputStream() }.getOrNull().chosenText(); if (text != null) keepPlace(place, f); scope.launch { if (text != null) onPicked(text) else onFailed() } }
         }
         return true
     }
@@ -807,13 +824,25 @@ mv "$home" "$home.old" && /usr/bin/ditto "${app.path}" "$home" && rm -rf "$home.
     private var shown: MpvVideo? = null
     fun shownNow() = shown
     override fun lead(player: Player) { (player as? MpvVideo)?.let { shown = it } }
+    override fun press(key: RemoteKey) {
+        val w = window ?: return
+        if (key == RemoteKey.Back) { back(); return }
+        val code = when (key) { RemoteKey.Up -> java.awt.event.KeyEvent.VK_UP; RemoteKey.Down -> java.awt.event.KeyEvent.VK_DOWN; RemoteKey.Left -> java.awt.event.KeyEvent.VK_LEFT; RemoteKey.Right -> java.awt.event.KeyEvent.VK_RIGHT
+            RemoteKey.Ok -> java.awt.event.KeyEvent.VK_ENTER; else -> return }
+        java.awt.EventQueue.invokeLater {
+            // To the window's own, though another app is in front: the person is on the sofa, not at the keyboard.
+            val to = w.mostRecentFocusOwner ?: w; val m = java.awt.KeyboardFocusManager.getCurrentKeyboardFocusManager(); val at = System.currentTimeMillis()
+            for (what in listOf(java.awt.event.KeyEvent.KEY_PRESSED, java.awt.event.KeyEvent.KEY_RELEASED)) m.redispatchEvent(to, java.awt.event.KeyEvent(to, what, at, 0, code, java.awt.event.KeyEvent.CHAR_UNDEFINED))
+        }
+    }
     override fun nudgeVolume(by: Float): Float {
         loudness = ((loudness + by).coerceIn(0f, 1f) * 100).toInt() / 100f
         shown?.loud(); scope.launch(Dispatchers.IO) { runCatching { dir.mkdirs(); soundFile.writeText("$loudness") } }
         return loudness
     }
     private val noArrow by lazy { androidx.compose.ui.input.pointer.PointerIcon(java.awt.Toolkit.getDefaultToolkit().createCustomCursor(java.awt.image.BufferedImage(16, 16, java.awt.image.BufferedImage.TYPE_INT_ARGB), java.awt.Point(0, 0), "none")) }
-    override fun pointer(hidden: Boolean): Modifier = if (hidden) Modifier.pointerHoverIcon(noArrow) else Modifier
+    // Always there, only its arrow changing: taken away as the mouse moved, it cut short what the mouse was dragging inside it (the torrent's card).
+    override fun pointer(hidden: Boolean): Modifier = Modifier.pointerHoverIcon(if (hidden) noArrow else androidx.compose.ui.input.pointer.PointerIcon.Default)
     override fun nudgeBrightness(by: Float) = 1f
     @Composable override fun rememberPlayer(bufferMb: Int, software: Boolean): Player { val behind = LocalStore.current.prefs.keepBehind; return remember { mpvVideo(http, File(dir, "subtitles"), bufferMb, software, { loudness }, ::relay).also { it.behindSecs = behind; shown = it } } }
     @Composable override fun rememberQuietPlayer(bufferMb: Int, software: Boolean): Player { val behind = LocalStore.current.prefs.keepBehind; return remember { mpvVideo(http, File(dir, "subtitles"), bufferMb, software, { loudness }, ::relay).also { it.behindSecs = behind } } }
@@ -861,7 +890,7 @@ suspend fun selfCheck(platform: DesktopPlatform, video: String, dir: File, pictu
     // Anime upscaling, where it is drawn here: the same video through Anime4K's Fast, on the graphics chip.
     keep("plain", p.frame)
     val up = if (!platform.upscales || first == 0L) "not here" else {
-        p.upscale(Anime4K.load(Upscale.Fast)); delay(2500)
+        p.upscale(Anime4K.load(Upscaling(Upscale.A))); delay(2500)
         var n = 0; var shaded = 0; val t0 = System.currentTimeMillis()
         while (System.currentTimeMillis() - t0 < 4000) { delay(5); if (p.frame !== last) { last = p.frame; n++; if (p.frameShaded) shaded++ } }
         keep("upscaled", p.frame)

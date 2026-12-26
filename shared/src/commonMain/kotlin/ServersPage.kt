@@ -133,13 +133,13 @@ fun ServersPage(nav: Nav) {
         // A card each, two side by side where there is room.
         servers.chunked(if (wide) 2 else 1).forEachIndexed { i, row -> item(key = "servers $i") { Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(10.dp)) { for (s in row) {
             Row(Modifier.weight(1f).then(if (s == servers.first()) Modifier.focusRequester(first) else Modifier).pressable(18.dp) {
-                nav.sheet = Sheet(s.name, s.address, listOfNotNull(
-                    if (s.kind.music) tr("Open it in Music") to { store.music.open(s); nav.stack.clear(); nav.tab = Tab.Home }
-                    else tr("Open it on Home") to { store.choose(store.library.sources().first { it.server == s.id }); nav.stack.clear(); nav.tab = Tab.Home },
-                    if (s.kind.files) tr("Read its folders again") to { go(tr("Reading its folders")) { val n = store.library.scan(s) { working = tr("Reading its folders: {1} videos", it) }; store.showHome(); said = good(tr("{1} has {2}", s.name, counted(n, "title"))) } } else null,
-                    tr("Sign in again") to { edit(s) },
-                    tr("Remove it") to { store.removeServer(s); Unit },
-                ))
+                nav.sheet = menuOf(s.name, s.address, listOf(
+                    if (s.kind.music) Doing(tr("Open it in Music"), MusicIcons.note) { store.music.open(s); nav.stack.clear(); nav.tab = Tab.Home }
+                    else Doing(tr("Open it on Home"), Icons.home) { store.choose(store.library.sources().first { it.server == s.id }); nav.stack.clear(); nav.tab = Tab.Home },
+                    if (s.kind.files) Doing(tr("Read its folders again"), Icons.refresh) { go(tr("Reading its folders")) { val n = store.library.scan(s) { working = tr("Reading its folders: {1} videos", it) }; store.showHome(); said = good(tr("{1} has {2}", s.name, counted(n, "title"))) } } else null,
+                    Doing(tr("Sign in again"), Icons.key) { edit(s) },
+                    Doing(tr("Remove it"), Icons.bin, danger = true) { store.removeServer(s) },
+                ), main = true) { KindMark(s.kind, 56.dp) }
             }.background(Ink.raised, RoundedCornerShape(18.dp)).padding(14.dp), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
                 KindMark(s.kind, 42.dp)
                 Column(Modifier.weight(1f)) {

@@ -230,18 +230,21 @@ class Browser(private val app: Context, private val activity: () -> Activity?, l
 
     /**
      * A page out of sight for a website's video ([Platform.hiddenPage]): [script] in it and each of its frames as they begin
-     * (where this device's web view can), its videos played without a press, ad servers never asked, what it asks for told.
+     * (where this device's web view can), its videos played without a press, ad servers (and those of [lists]) never asked, what it asks for told.
      */
-    suspend fun hiddenPage(script: String): WebPage? = withContext(Dispatchers.Main) {
+    suspend fun hiddenPage(script: String, lists: Filters?): WebPage? = withContext(Dispatchers.Main) {
+        // The page it was sent to, read off WebView's own thread.
+        var at: String? = null
+        fun ad(host: String) = AdShield.blocks(host) || lists?.refuses(host, at) == true
         var told: ((String, String) -> Unit)? = null
         val v = open(seen = { u, m -> told?.invoke(u, m) }) ?: return@withContext null
         v.settings.mediaPlaybackRequiresUserGesture = false
         v.settings.loadsImagesAutomatically = false
         val keep = v.webViewClient
         v.webViewClient = object : WebViewClient() {
-            override fun shouldOverrideUrlLoading(w: WebView, r: WebResourceRequest) = keep.shouldOverrideUrlLoading(w, r) || (r.isForMainFrame && !r.hasGesture() && siteOf(r.url.toString()) != siteOf(w.url ?: r.url.toString()) && AdShield.blocks(r.url.host.orEmpty()))
+            override fun shouldOverrideUrlLoading(w: WebView, r: WebResourceRequest) = keep.shouldOverrideUrlLoading(w, r) || (r.isForMainFrame && !r.hasGesture() && siteOf(r.url.toString()) != siteOf(w.url ?: r.url.toString()) && ad(r.url.host.orEmpty()))
             override fun shouldInterceptRequest(w: WebView, r: WebResourceRequest): WebResourceResponse? {
-                if (AdShield.blocks(r.url.host.orEmpty())) return WebResourceResponse("text/plain", "utf-8", java.io.ByteArrayInputStream(ByteArray(0)))
+                if (ad(r.url.host.orEmpty())) return WebResourceResponse("text/plain", "utf-8", java.io.ByteArrayInputStream(ByteArray(0)))
                 return keep.shouldInterceptRequest(w, r)
             }
             override fun onRenderProcessGone(w: WebView, d: RenderProcessGoneDetail): Boolean { close(w); return true }
@@ -255,7 +258,7 @@ class Browser(private val app: Context, private val activity: () -> Activity?, l
             override var onAsk: ((String, String) -> Unit)? = null
                 set(f) { field = f; told = f?.let { g -> { u: String, m: String -> scope.launch { g(u, m) } } } }
             override var onShut: (() -> Unit)? = null
-            override fun load(url: String, headers: Map<String, String>) { v.loadUrl(url, headers) }
+            override fun load(url: String, headers: Map<String, String>) { at = url; v.loadUrl(url, headers) }
             override suspend fun eval(script: String) = withContext(Dispatchers.Main) { eval(v, script) }
             override suspend fun cookies(url: String) = CookieManager.getInstance().getCookie(url).orEmpty().split(';').mapNotNull { p -> p.indexOf('=').takeIf { it > 0 }?.let { p.substring(0, it).trim() to p.substring(it + 1).trim() } }.toMap()
             override suspend fun agent(): String = withContext(Dispatchers.Main) { v.settings.userAgentString }

@@ -2,6 +2,7 @@ package com.streamlah.app
 
 import android.os.Bundle
 import com.streamlah.AndroidCrashes
+import com.streamlah.InstallWait
 import com.streamlah.Shared
 import com.streamlah.StartTrouble
 import com.streamlah.showStreamLah
@@ -13,7 +14,9 @@ import com.streamlah.showStreamLah
 class HomeActivity : com.lagradost.cloudstream3.MainActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         // Marked before anything else starts (CloudStream's part too): a run that ends on its way up is told at the next.
-        val failed = AndroidCrashes.opening(this)
+        // Not a start Android will end itself, still compiling the version it has just installed (InstallWait).
+        val waits = InstallWait.going(this)
+        val failed = if (waits) null else AndroidCrashes.opening(this)
         super.onCreate(savedInstanceState)
         AndroidCrashes.step("screen")
         // Its first picture: how far a start that fails came (AndroidCrashes.step).
@@ -22,7 +25,8 @@ class HomeActivity : com.lagradost.cloudstream3.MainActivity() {
             override fun onDraw() { if (drawn++ == 1) AndroidCrashes.step("drawn") }
         })
         val open = { AndroidCrashes.step("opening"); showStreamLah(); offer(intent) }
-        if (!StartTrouble.showIfFailed(this, failed, open)) open()
+        if (waits) InstallWait.show(this) { AndroidCrashes.opening(this); open() }
+        else if (!StartTrouble.showIfFailed(this, failed, open)) open()
     }
     // Up and seen a while, or left as usual: it started.
     private val seen = Runnable { AndroidCrashes.settled(this) }

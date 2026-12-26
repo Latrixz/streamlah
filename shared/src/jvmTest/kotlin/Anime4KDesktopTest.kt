@@ -15,9 +15,9 @@ class Anime4KDesktopTest {
         val native = File("../desktopApp/native/macos")
         if (!System.getProperty("os.name").startsWith("Mac") || !File(native, "libmpv.dylib").exists()) return
         val out = File("/tmp/looks/anime4k").apply { mkdirs() }
-        val video = File(out, "small.mp4")
+        val video = File(out, "small-120.mp4")
         if (!video.exists()) {
-            val made = runCatching { ProcessBuilder("ffmpeg", "-y", "-loglevel", "error", "-f", "lavfi", "-i", "testsrc2=size=480x270:rate=24:duration=20", "-pix_fmt", "yuv420p", video.path).inheritIO().start().waitFor() }.getOrDefault(-1)
+            val made = runCatching { ProcessBuilder("ffmpeg", "-y", "-loglevel", "error", "-f", "lavfi", "-i", "testsrc2=size=480x270:rate=24:duration=120", "-pix_fmt", "yuv420p", video.path).inheritIO().start().waitFor() }.getOrDefault(-1)
             if (made != 0) return
         }
         System.setProperty("streamlah.native", native.canonicalPath)
@@ -29,18 +29,29 @@ class Anime4KDesktopTest {
             p.count(3000)
             assertTrue(p.showing && !p.frameShaded, "plays on the processor first")
             save("processor.png")
-            for (u in listOf(Upscale.Fast, Upscale.Quality)) {
+            for (u in listOf(Upscaling(Upscale.A), Upscaling(Upscale.A, best = true), Upscaling(Upscale.B), Upscaling(Upscale.C), Upscaling(Upscale.AA, best = true), Upscaling(Upscale.AA))) {
                 p.upscale(Anime4K.load(u))
-                p.count(1500)
-                val n = p.count(4000)
-                println("$u: ${n / 4f} pictures a second, shaded=${p.frameShaded}, ${p.frame?.width}×${p.frame?.height}")
+                p.count(1200)
+                val n = p.count(2500)
+                println("$u: ${n / 2.5f} pictures a second, shaded=${p.frameShaded}, ${p.frame?.width}×${p.frame?.height}")
                 assertTrue(p.frameShaded, "$u drawn by mpv on the graphics chip")
-                assertTrue(n >= 4 * 20, "$u keeps up with 24 a second: $n in 4 s")
-                save("${u.name}.png")
+                assertTrue(n >= 50, "$u keeps up with 24 a second: $n in 2.5 s")
+                save("${u.word()}.png")
             }
+            // Before and after: the window's shape other than the video's, so that the line's three places differ.
+            p.size(1440, 1000); p.upscaleBy(.5f); p.look(Prefs(volume = 0, effects = VideoEffects(look = VideoLook.Sepia)))
+            p.compare(compareAt(.25f, 1440f, 1000f, p.ratio, Fit.Fit, Zoom())); p.count(1500); save("compared.png")
+            // Moved as a finger does, for 4 seconds: how often a picture still comes.
+            val t0 = System.currentTimeMillis(); val moving = launch { var i = 0; while (true) { p.compare(compareAt(.2f + (i++ % 200) * .003f, 1440f, 1000f, p.ratio, Fit.Fit, Zoom())); delay(16) } }
+            println("line moved: ${p.count(4000) / 4f} pictures a second"); moving.cancel()
+            // What is changed after it is seen at once, not after all the line's places.
+            p.count(700); save("moved.png")
+            p.look(Prefs(volume = 0, fit = Fit.Zoom, effects = VideoEffects(look = VideoLook.Sepia))); p.compare(compareAt(.25f, 1440f, 1000f, p.ratio, Fit.Zoom, Zoom())); p.count(1500); save("compared-filled.png")
+            p.compare(null); p.upscaleBy(1f); p.look(Prefs(volume = 0)); p.size(1440, 810); p.count(800)
             // With a look too: mpv draws it after Anime4K.
             p.look(Prefs(volume = 0, effects = VideoEffects(look = VideoLook.Sepia)))
             p.count(1500); save("look.png"); assertTrue(p.frameShaded)
+            p.frame!!.let { f -> val c = org.jetbrains.skia.Bitmap.makeFromImage(f).getColor(f.width / 12, f.height / 2); assertTrue((c and 255) > 20 && (c shr 8 and 255) > 40, "Red seen in sepia: ${c.toUInt().toString(16)}") }
             p.upscale(emptyList())
             p.count(2000)
             assertTrue(!p.frameShaded && p.count(1500) > 0, "back on the processor")

@@ -68,7 +68,7 @@ fun BoxScope.SheetPanel(sheet: Sheet, nav: Nav, slide: Modifier) {
     // A long list of streams narrowed: what it is narrowed to, and the panel of filters open in its place.
     // Those wanted in Settings (Player → Streams) to begin with.
     val wanted = remember(sheet) { mineOf(store.prefs) }
-    var pick by remember(sheet) { mutableStateOf(StreamPick(mine = wanted)) }
+    var pick by remember(sheet) { mutableStateOf(StreamPick.first(wanted, wantedOf(store.prefs, store.platform)?.takeIf { it.ordered }, mostFor(store.prefs.quality, store.platform.lowMemory))) }
     var filtering by remember(sheet) { mutableStateOf(false) }
     val filtersFirst = remember { FocusRequester() }
     // Each row read once, as they come: a source that answers late adds to them.
@@ -87,7 +87,7 @@ fun BoxScope.SheetPanel(sheet: Sheet, nav: Nav, slide: Modifier) {
     val barred = sheet.stream != null && streamsIn >= STREAMS_TO_NARROW
     // Where none of them is one wanted, all are shown: the wanted only put first.
     val shown = remember(lines, pick) { pick.mine?.takeIf { m -> m.hide && lines.none { it.stream && m.fits(it) } }?.let { pick.copy(mine = it.copy(hide = false)) } ?: pick }
-    val groups = remember(lines, shown, barred) { arranged(lines, if (barred) shown else StreamPick(mine = shown.mine)) }
+    val groups = remember(lines, shown, barred) { arranged(lines, if (barred) shown else shown.bare().copy(mine = shown.mine)) }
     store.platform.BackHandler(here) { if (about) about = false else if (opened != null) unhold() else if (filtering) { filtering = false } else close() }
     // The panel open, a remote starts on its first choice; closed, back on the list.
     val wasFiltering = remember(sheet) { booleanArrayOf(false) }
@@ -116,13 +116,11 @@ fun BoxScope.SheetPanel(sheet: Sheet, nav: Nav, slide: Modifier) {
         Row(
             Modifier.fillMaxWidth().padding(top = if (sheet.marks != null && starts && at > 0) 10.dp else 0.dp).then(if (i == sheet.chosen.coerceAtLeast(0)) Modifier.focusRequester(first) else Modifier).overNeighboursWhenLit().parted(end.after, if (mark != null) 58.dp else 16.dp)
                 .pressable(14.dp, inside = end.ring) { if (nav.sheet == sheet) { close(); run() } }
-                .background(if (set) Ink.pandan.copy(alpha = if (Ink.light) .12f else .08f) else if (mark != null) groupCard() else Ink.raised, end.shape).padding(horizontal = 16.dp, vertical = 14.dp),
+                .background(if (set) Ink.pandan.copy(alpha = if (Ink.light) .12f else .08f) else if (mark != null) groupCard() else Ink.lineAt(.45f), end.shape).padding(horizontal = 16.dp, vertical = 14.dp),
             Arrangement.spacedBy(12.dp), Alignment.CenterVertically,
         ) {
             if (mark != null) HueTile(mark.icon, mark.hue, 30.dp)
-            if (choosing) Box(Modifier.size(20.dp).then(if (set) Modifier.background(Ink.pandan, androidx.compose.foundation.shape.CircleShape) else Modifier.border(2.dp, Ink.mute.copy(alpha = .6f), androidx.compose.foundation.shape.CircleShape)), Alignment.Center) {
-                if (set) Icon(Icons.check, 12.dp, Ink.on)
-            }
+            if (choosing) OneRing(set)
             sheet.leads?.invoke(i)?.let { l ->
                 if (l.icon != null) Box(Modifier.size(28.dp).background(Ink.line, RoundedCornerShape(7.dp)), Alignment.Center) { Icon(l.icon, 16.dp, Ink.ivory) }
                 else Logo(l.url, l.name, 28.dp)
@@ -135,11 +133,13 @@ fun BoxScope.SheetPanel(sheet: Sheet, nav: Nav, slide: Modifier) {
         }
     }
     // A question with a few answers: each a button, the first lit, rather than rows of a list.
-    val asking = sheet.looks != null || !choosing && !sheet.streams && sheet.faces == null && sheet.find == null && sheet.coming == null && sheet.actions.size in 1..3 && (sheet.note != null || sheet.notes != null)
+    // One that begins with keeping it asks before something is taken away: that is in red, said more of or not.
+    val keeps = sheet.actions.size > 1 && sheet.actions[0].first.let { it == tr("Keep it") || it == tr("Keep them") || it == tr("Keep") }
+    val asking = sheet.head == null && (sheet.looks != null || !choosing && !sheet.streams && sheet.faces == null && sheet.find == null && sheet.coming == null && sheet.actions.size in 1..3 && (sheet.note != null || sheet.notes != null || keeps))
     val answers = @Composable {
         Column(Modifier.fillMaxWidth().padding(horizontal = 24.dp).padding(top = 10.dp), Arrangement.spacedBy(8.dp)) {
             sheet.actions.forEachIndexed { i, (label, run) ->
-                val look = sheet.looks?.invoke(i) ?: if (i == 0) Look.Primary else Look.Plain
+                val look = sheet.looks?.invoke(i) ?: if (i == 0) Look.Primary else if (keeps) Look.Danger else Look.Plain
                 val main = look == Look.Primary
                 val ink = when (look) { Look.Primary -> Ink.on; Look.Danger -> Ink.chili; else -> Ink.ivory }
                 Box(Modifier.fillMaxWidth().then(if (i == 0) Modifier.focusRequester(first) else Modifier).pressable(14.dp, ring = if (main) Ink.ivory else Ink.pandan) { if (nav.sheet == sheet) { close(); run() } }
@@ -154,7 +154,7 @@ fun BoxScope.SheetPanel(sheet: Sheet, nav: Nav, slide: Modifier) {
         }
     }
     // Streams' rows have their badges side by side, and a file's name on a line or two, as wide as most of the window allows.
-    Drawer(::close, slide, if (sheet.streams) 640.dp else if (sheet.notes != null) 420.dp else 340.dp, share = if (sheet.streams) .62f else 1f, fit = true, modifier = Modifier.padding(bottom = 24.dp).onPreviewKeyEvent { k ->
+    Drawer(::close, slide, if (sheet.streams) 640.dp else if (sheet.notes != null) 420.dp else if (sheet.head != null) 380.dp else 340.dp, share = if (sheet.streams) .62f else 1f, fit = true, modifier = Modifier.padding(bottom = 24.dp).onPreviewKeyEvent { k ->
         if (!held[0] || !k.isOk) false
         // Repeats come many times a second: after a gap it is a press of its own.
         else if (k.type == KeyEventType.KeyDown && last[0]?.let { it.elapsedNow().inWholeMilliseconds > 900 } == true) { held[0] = false; false }
@@ -177,14 +177,29 @@ fun BoxScope.SheetPanel(sheet: Sheet, nav: Nav, slide: Modifier) {
                     }
                 }
                 else {
-                    val all = h.actions + (tr("Details") to { about = true })
-                    items(all.size) { i ->
-                        val (label, run) = all[i]
-                        Row(Modifier.fillMaxWidth().then(if (i == 0) Modifier.focusRequester(heldFirst) else Modifier).pressable(14.dp) { if (nav.sheet == sheet) run() }
-                            .background(Ink.line, RoundedCornerShape(14.dp)).padding(16.dp), verticalAlignment = Alignment.CenterVertically) { Txt(label, type.label, Modifier.weight(1f), 2) }
-                    }
+                    val rows = h.actions.mapIndexed { i, (label, run) -> h.whose(i) to MenuRow(label, h.signs.getOrNull(i), focus = if (i == 0) heldFirst else null) { if (nav.sheet == sheet) run() } } +
+                        (false to MenuRow(tr("Details"), Icons.info, opens = true, focus = if (h.actions.isEmpty()) heldFirst else null) { if (nav.sheet == sheet) about = true })
+                    // What is done with it, then what gave it played first or last.
+                    val cards = rows.groupBy({ it.first }, { it.second }).values.toList()
+                    items(cards.size) { MenuCard(cards[it]) }
                 }
             } }
+        } else if (sheet.head != null) {
+            val head = sheet.head; val from = if (head.main != null) 1 else 0
+            fun press(i: Int) { if (nav.sheet == sheet) { close(); sheet.actions[i].second() } }
+            // All of it scrolls on a low window (a phone on its side); room round it for the rings.
+            Column(Modifier.weight(1f, fill = false).fillMaxWidth().verticalScroll(androidx.compose.foundation.rememberScrollState()).padding(horizontal = 20.dp, vertical = 8.dp), Arrangement.spacedBy(12.dp)) {
+                MenuHead(head.over, head.title, head.under, art = head.art)
+                sheet.note?.let { Txt(it, type.small.copy(fontSize = 14.sp, lineHeight = 20.sp), maxLines = 6) }
+                head.main?.let { Button(sheet.actions[0].first, it, Look.Primary, Modifier.fillMaxWidth().focusRequester(first)) { press(0) } }
+                if (head.across > 0) Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween) {
+                    for (i in 0 until head.across) Box(Modifier.then(if (i == 0) Modifier.focusRequester(first) else Modifier).pressable(23.dp) { press(i) }.size(46.dp).background(if (i == head.on) Ink.pandan.copy(alpha = .24f) else Ink.lineAt(.45f), androidx.compose.foundation.shape.CircleShape)
+                        .then(if (i == head.on) Modifier.border(2.dp, Ink.pandan, androidx.compose.foundation.shape.CircleShape) else Modifier), Alignment.Center) { Txt(sheet.actions[i].first, type.title.copy(fontSize = 22.sp, lineHeight = 26.sp)) }
+                }
+                (from + head.across until sheet.actions.size).groupBy { sheet.marks?.invoke(it)?.group ?: 0 }.values.forEach { g ->
+                    MenuCard(g.map { i -> val mark = sheet.marks?.invoke(i); MenuRow(sheet.actions[i].first, mark?.icon, head.notes[i], head.values[i], danger = mark?.danger == true, focus = if (i == 0) first else null) { press(i) } })
+                }
+            }
         } else if (filtering) StreamFilters(lines, pick, filtersFirst, { pick = it }) { filtering = false }
         else {
         // What the streams are for: its picture, its whole name (never cut), its year or episode.
@@ -233,7 +248,7 @@ fun BoxScope.SheetPanel(sheet: Sheet, nav: Nav, slide: Modifier) {
             StreamBar(lines, shown, wanted, seeking, { p -> pick = if (shown !== pick && p.mine == shown.mine) p.copy(mine = pick.mine) else p })
             if (kept == 0) Column(Modifier.fillMaxWidth().padding(24.dp), Arrangement.spacedBy(12.dp), Alignment.CenterHorizontally) {
                 Txt(tr("No stream is left with these filters"), type.small, maxLines = 3)
-                Box(Modifier.pressable(18.dp) { pick = StreamPick() }.background(Ink.line, RoundedCornerShape(18.dp)).padding(horizontal = 18.dp, vertical = 10.dp)) { Txt(tr("Clear all"), type.label) }
+                Box(Modifier.pressable(18.dp) { pick = pick.bare() }.background(Ink.line, RoundedCornerShape(18.dp)).padding(horizontal = 18.dp, vertical = 10.dp)) { Txt(tr("Clear all"), type.label) }
             }
         }
         if (asking) { if (sheet.watched == null) answers() }
@@ -631,7 +646,10 @@ fun ListingScreen(s: Screen.Listing, nav: Nav) {
                 PosterCard(t, w, if (s.opened == t.key) Modifier.focusRequester(back) else if (i == 0) Modifier.focusRequester(first) else Modifier, note = s.note?.invoke(t), tall = tall, keep = t.source != TRACKED) { s.opened = t.key; nav.openCatalogued(store, t) }
             }
             if (s.pager.more && s.pager.failed == null) items(7, contentType = { 1 }) { Bone(Modifier.size(w, w * tall), 10.dp) }
-            else if (items.isEmpty()) item(span = { GridItemSpan(maxLineSpan) }, contentType = { 2 }) { Txt(s.pager.failed ?: tr("Nothing found"), type.small, Modifier.padding(top = 20.dp)) }
+            else if (items.isEmpty()) item(span = { GridItemSpan(maxLineSpan) }, contentType = { 2 }) {
+                val why = s.pager.failed
+                if (why != null) NotReached(why, s.pager.blocked, nav, Modifier.padding(top = 20.dp)) { s.pager.next() } else Txt(tr("Nothing found"), type.small, Modifier.padding(top = 20.dp))
+            }
         } } }
     }
 }

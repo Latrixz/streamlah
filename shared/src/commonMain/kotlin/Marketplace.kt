@@ -242,7 +242,7 @@ fun languageCodeOf(l: String?): String? = l?.split('-', '_')?.firstOrNull()?.low
 
 /** Languages by code, as Discover names them in its sentences and its filter. */
 val spokenLanguages = linkedMapOf(
-    "en" to "English", "zh" to "Chinese", "ms" to "Malay", "ta" to "Tamil", "id" to "Indonesian", "ja" to "Japanese", "ko" to "Korean", "th" to "Thai", "vi" to "Vietnamese",
+    "en" to "English", "zh" to "Chinese", "ms" to "Malay", "ta" to "Tamil", "id" to "Indonesian", "ja" to "Japanese", "ko" to "Korean", "th" to "Thai", "my" to "Burmese", "vi" to "Vietnamese",
     "hi" to "Hindi", "es" to "Spanish", "fr" to "French", "ar" to "Arabic", "pt" to "Portuguese", "ru" to "Russian", "de" to "German", "it" to "Italian", "tr" to "Turkish",
     "fil" to "Filipino", "bn" to "Bengali", "pl" to "Polish", "uk" to "Ukrainian", "nl" to "Dutch",
 )
@@ -429,6 +429,10 @@ class Finding {
     var order by androidx.compose.runtime.mutableStateOf(Order.Updated)
     /** Which app's only; null for all. */
     var from by androidx.compose.runtime.mutableStateOf<Ecosystem?>(null)
+    /** Only these lists', by address; empty for all of them. */
+    var lists by androidx.compose.runtime.mutableStateOf<Set<String>>(emptySet())
+    /** Narrowed by the person, not only by what Discover starts with (the app's language and English, those working). */
+    val narrowed get() = purpose != Purpose.All || from != null || language != null || lists.isNotEmpty() || text.text.isNotBlank()
     /** The directory's address, being changed. */
     var changing by androidx.compose.runtime.mutableStateOf(false)
     /** The one whose page was opened, to come back to. */
@@ -467,6 +471,8 @@ class Discovery(private val store: Store) {
     /** Just installed from Discover: what happens next is said, with a way there. */
     class Done(val offer: Offer, val cinemeta: Boolean = false)
     var done by androidx.compose.runtime.mutableStateOf<Done?>(null)
+    /** Install all of what the filters show, going or just done. */
+    val many = InstallMany(store, this)
     private var job: kotlinx.coroutines.Job? = null
     private val json = Json { ignoreUnknownKeys = true; explicitNulls = false }
 
@@ -523,14 +529,14 @@ class Discovery(private val store: Store) {
      * The lists the person added themselves come first, as they are here: a list no index names (CS Asian, a friend's) is in
      * Discover too, and what is installed from it shows so. SkyStream's aren't, as Discover has none of those.
      */
-    private fun withOwn(f: List<ListRead>): List<ListRead> {
+    internal fun withOwn(f: List<ListRead>): List<ListRead> {
         fun same(a: String, b: String) = a.trimEnd('/') == b.trimEnd('/')
         val own = store.saved.repos.filter { !it.sky }.map { ListRead(it.url, it.name, it) } + store.saved.nuvio.map { ListRead(it.url, it.name, nuvio = it) } +
             // Add-ons added by address that no collection has (Comet, one's own): theirs too.
             listOfNotNull(store.saved.addons.filter { a -> f.none { l -> l.addons.any { it.addon.base == a.base } } }.takeIf { it.isNotEmpty() }
                 ?.let { mine -> ListRead("added:stremio", "Stremio", addons = mine.map { Collected(it.base + "/manifest.json", it.copy(off = false)) }) })
         this.own = own.map { it.url }.toSet()
-        return own + f.filter { l -> own.none { same(it.url, l.url) } }
+        return own + f.filter { l -> own.none { same(it.url, l.url) || it.repo?.manga == true && l.repo?.manga == true && sameMangaList(it.url, l.url) } }
     }
     /** One by its key: shown, or another server's copy of one shown. */
     fun offer(key: String): Offer? = offers.firstOrNull { it.key == key } ?: offers.firstNotNullOfOrNull { o -> o.copies.firstOrNull { it.key == key } }
@@ -630,7 +636,7 @@ class Discovery(private val store: Store) {
     }
     fun busy(o: Offer) = if (o.addon != null) store.busy["addon"] == true else if (o.scraper != null) store.busy["nuvio"] == true else store.busy[o.list + o.id] == true
     /** The Nuvio list a scraper is of, as it is here. */
-    private fun nuvioOf(o: Offer) = store.saved.nuvio.firstOrNull { it.url == o.list }
+    internal fun nuvioOf(o: Offer) = store.saved.nuvio.firstOrNull { it.url == o.list }
     /** Where it can't be installed on this device, why. */
     fun not(o: Offer): String? = when {
         o.working == false -> tr("Its makers marked {1} as down", o.name)

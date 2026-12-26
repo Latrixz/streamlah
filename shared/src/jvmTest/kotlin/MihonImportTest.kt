@@ -324,7 +324,7 @@ class MihonImportTest {
         until { store.saved.withSource.isNotEmpty() && store.space!!.file.drops.isEmpty() }
         assertEquals(listOf("Damn Reincarnation"), store.saved.withSource.map { it.name })
         assertEquals(1f, store.saved.marks[store.saved.withSource[0].key]?.get("1:2"))
-        assertEquals("1 titles from Mihon added".let { tr("{1} titles from Mihon added", 1) }, store.notice)
+        assertEquals("1 titles from your backup added", store.notice)
         assertTrue(spaceOf(files[spaceFileName(store.space!!.file.id)])!!.drops.isEmpty())
         store.lockSpace()
         assertTrue(store.saved.withSource.isEmpty())

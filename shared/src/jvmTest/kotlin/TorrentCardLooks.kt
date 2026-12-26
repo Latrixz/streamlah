@@ -49,7 +49,7 @@ class TorrentCardLooks {
                 // A dim scene stands for the video.
                 Box(Modifier.size(w, h).background(Brush.linearGradient(listOf(Color(0xFF3B4A5C), Color(0xFF1B2230), Color(0xFF5A4636))))) {
                     val at = if (seen == Seen.Tv) Modifier.align(Alignment.TopEnd).padding(top = 32.dp, end = 40.dp) else Modifier.align(Alignment.TopStart).padding(start = 16.dp, top = 70.dp)
-                    TorrentCard(stats, false, seen, small, at)
+                    TorrentCard(stats, false, seen, small, if (seen == Seen.Tv) Alignment.TopEnd else Alignment.TopStart, at)
                     // The key that shows and hides it, lit while it is up.
                     Row(Modifier.align(if (seen == Seen.Tv) Alignment.BottomStart else Alignment.BottomEnd).padding(24.dp)) {
                         KeyPill { PlayerKey(Icons.info, tr("Torrent details"), 40, Ink.pandan) {}; PlayerKey(Icons.options, "", 40) {}; PlayerKey(Icons.speed, "", 40) {} }

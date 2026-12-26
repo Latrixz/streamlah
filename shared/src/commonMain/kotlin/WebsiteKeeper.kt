@@ -254,8 +254,9 @@ class WebsiteKeeper(private val store: Store) {
         val popups = of(url)?.site?.popups == true
         return room.withPermit {
             SiteSignIns.ready(platform, url)
-            val page = platform.hiddenPage(AdShield.script("", popups) + playScript("")) ?: return@withPermit emptyList()
-            try { catchVideos(page, url, platform::now, limitMs, referer) } finally { runCatching { page.close() } }
+            val lists = FilterLists.forVideos(platform, store.scope, url, referer)
+            val page = platform.hiddenPage(AdShield.script("", popups) + playScript(""), lists) ?: return@withPermit emptyList()
+            try { catchVideos(page, url, platform::now, limitMs, referer, lists) } finally { runCatching { page.close() } }
         }.let { playable(it) }.also { remember(url, it) }
     }
 
@@ -381,24 +382,39 @@ class WebsiteKeeper(private val store: Store) {
         } catch (e: CancellationException) { throw e } catch (_: Throwable) { return emptyList() } finally { runCatching { page.close() } }
     }
 
-    /** What one player in [page] plays: as CloudStream's extractors read it, else as its page names it, else caught on it. */
+    /**
+     * What one player in [page] plays: as CloudStream's extractors read it, else as its page names it, else caught on it. The
+     * extractors are asked first; an engine that is busy (hundreds of extensions starting) or slow to start doesn't hold the
+     * video up: its page is looked at beside them after [EXTRACTORS_FIRST], and the first of the two to have a video is it.
+     */
     private suspend fun fromPlayer(p: String, page: String): Streams {
         // Dailymotion's, read as its own player reads it (CloudStream's extractor doesn't know its players of today).
         Dailymotion.idOf(p)?.let { id -> runCatching { withTimeout(30_000) { Dailymotion.streams(platform, id) } }.getOrNull()?.takeIf { it.links.isNotEmpty() }?.let { return it } }
         val host = hostIn(p) ?: p
         // A player no extractor knows, whose own page gave its video (cinezo.st's player.cinezo.live): not asked of them again, 1.5 to 3 s each time.
         val skip = host in ownPlayers
-        suspend fun extracted() = runCatching { withTimeout(20_000) { store.extract(p, page) } }.getOrNull()?.takeIf { it.links.isNotEmpty() }?.let { Dailymotion.opened(platform, it) }
-        if (!skip) extracted()?.let { return it }
+        // The extractors answered, and have none for it: not where they were only too slow to say.
+        var none = false
+        suspend fun extracted() = runCatching { withTimeout(20_000) { store.extract(p, page) } }.getOrNull()?.also { none = it.links.isEmpty() }?.takeIf { it.links.isNotEmpty() }?.let { Dailymotion.opened(platform, it) }
+        if (skip) {
+            val got = onItsPage(p, page, host)
+            if (got.links.isNotEmpty()) return got
+            // Its page gave nothing this time: the extractors are asked after all.
+            ownPlayers -= host
+            return extracted() ?: got
+        }
+        var onPage = false
+        val got = firstWithVideo(if (platform.lowMemory) EXTRACTORS_FIRST_SMALL else EXTRACTORS_FIRST, ::extracted) { onItsPage(p, page, host).takeIf { it.links.isNotEmpty() }?.also { onPage = true } }
+        if (got != null && onPage && none) ownPlayers += host
+        return got ?: Streams(emptyList(), emptyList())
+    }
+    /** The videos the player [p]'s own page names, else those caught on it out of sight. */
+    private suspend fun onItsPage(p: String, page: String, host: String): Streams {
         val named = runCatching { platform.send(p, mapOf("User-Agent" to SCRIPT_AGENT, "Referer" to page), null, "GET").takeIf { it.ok }?.text }.getOrNull()?.let { SiteReader.videosInText(it) }.orEmpty()
-        val got = if (named.isNotEmpty()) {
+        return if (named.isNotEmpty()) {
             val headers = mapOf("Referer" to (Regex("^https?://[^/?#]+").find(p)?.value.orEmpty() + "/"), "User-Agent" to SCRIPT_AGENT)
             Streams(named.mapIndexed { i, v -> Stream(if (named.size > 1) tr("Caught on {1}, {2}", host, i + 1) else tr("Caught on {1}", host), v, 0, streamKindOf(v), headers, false, from = PAGE_FROM) }, emptyList())
         } else caughtStreams(catchOn(p, page, 15_000))
-        if (got.links.isNotEmpty()) { if (!skip) ownPlayers += host; return got }
-        // Its page gave nothing this time: the extractors are asked after all.
-        if (skip) { ownPlayers -= host; extracted()?.let { return it } }
-        return got
     }
     /** Hosts of players whose own pages gave their videos where CloudStream's extractors found none ([fromPlayer]), this run. */
     @kotlin.concurrent.Volatile private var ownPlayers: Set<String> = emptySet()
@@ -477,6 +493,20 @@ internal fun partsOf(at: String, text: String): List<String> = text.lines().flat
         repeat(4) { at = holder(at, files) ?: return@repeat }
         return if (notOne(at)) newest(files) ?: u else at
     }
+}
+
+/** How long CloudStream's extractors have a player to themselves before its page is looked at too; longer where memory is short, as that is a whole browser's work. */
+internal const val EXTRACTORS_FIRST = 3_000L
+internal const val EXTRACTORS_FIRST_SMALL = 8_000L
+
+/** [first]'s answer, or [other]'s: asked once [first] has none, or beside it where it hasn't said within [alone] ms. The first to have one is it, and the one still going is stopped. */
+internal suspend fun <T : Any> firstWithVideo(alone: Long, first: suspend () -> T?, other: suspend () -> T?): T? = coroutineScope {
+    val a = async { first() }
+    if (withTimeoutOrNull(alone) { a.join(); true } == true) return@coroutineScope a.await() ?: other()
+    // One that fails is one with no video: the other goes on.
+    val b = async { try { other() } catch (e: CancellationException) { throw e } catch (_: Throwable) { null } }
+    val (got, left) = kotlinx.coroutines.selects.select { a.onAwait { it to b }; b.onAwait { it to a } }
+    if (got != null) { left.cancel(); got } else left.await()
 }
 
 /** [report] posted in StreamLah's Discord by the Assistant: what to tell the person, sent or not. */

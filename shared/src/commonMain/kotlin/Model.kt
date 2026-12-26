@@ -2,6 +2,7 @@ package com.streamlah
 
 import androidx.compose.runtime.Immutable
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.JsonObject
 
 @Serializable @Immutable
 data class Repo(val url: String, val name: String, val iconUrl: String? = null, val plugins: List<PluginInfo> = emptyList(), /** What the list says it is. */ val description: String? = null,
@@ -118,6 +119,16 @@ internal fun mangaListKey(url: String): String {
     }
 }
 
+/**
+ * Whether [now], read where [had] was, is only what was left there as the list moved or closed ("Outdated App", "Update to
+ * Mihon"): a few extensions, none of them any it had. What was had stays then, rather than every extension of it going.
+ */
+fun leftBehind(had: Repo, now: Repo): Boolean {
+    if (!had.manga || !now.manga || now.plugins.size > 3 || had.plugins.size <= now.plugins.size) return false
+    val names = had.plugins.mapTo(HashSet()) { it.internalName }
+    return now.plugins.none { it.internalName in names }
+}
+
 /** A list of Tachiyomi (Mihon) manga extensions, or of Aniyomi's anime ones (named alike), by its address. */
 fun isMangaList(url: String) = url.substringBefore('?').let { it.endsWith(".pb") || it.endsWith("/index.min.json") }
 
@@ -127,7 +138,18 @@ data class Title(
     val type: String? = null, val year: Int? = null, val score: Double? = null, val quality: String? = null,
     /** "Dubbed", "Subbed" or both. */
     val dub: List<String>? = null,
-) { val key get() = "$source|$url" }
+    /**
+     * What a Mihon extension keeps with it for itself (extensions-lib 1.6's memo: the name its page goes by), given back
+     * whenever it is asked about the title: NovelSourcery's Kayn Scans can't open one without (GitHub issue 51).
+     */
+    val memo: JsonObject? = null,
+    /** Its name as its site writes it, where the source gives [name] cut short: "Tantara (2026) Season 1 (P.1 - P.3) NetFlix : Dual-Audio (Hindi-Korean)…" (issue 53). */
+    val full: String? = null,
+) {
+    val key get() = "$source|$url"
+    /** Its name as its site writes it, as far as that is known. */
+    val whole get() = full ?: name
+}
 
 private val linkIn = Regex("\"(?:url|link|href|page)\"\\s*:\\s*\"(https?://[^\"]+)\"")
 /**
@@ -186,7 +208,9 @@ fun dubTag(dub: List<String>?): String? = listOfNotNull("DUB".takeIf { dub?.cont
     /** ClearKey's keys of a [drm] stream that comes with them (CloudStream's DrmExtractorLink: SkTech's live DASH), by their KID, both as hex. */ val keys: Map<String, String> = emptyMap(),
     /** How long its server took to give its list when last asked, in ms, where the source keeps that (a TVBox link's services); 0 where it doesn't say. */ val waits: Int = 0,
     /** A recording in HLS whose list any player may read once and keep (a TVBox link's): mpv is given the list as the app read it, not its address to read twice more. */ val wholeList: Boolean = false,
-    /** An address of its own (caught in the Browser, pasted), not an extension's: kept without the engine being asked what an extension does to its requests. */ val plain: Boolean = false)
+    /** An address of its own (caught in the Browser, pasted), not an extension's: kept without the engine being asked what an extension does to its requests. */ val plain: Boolean = false,
+    /** Which of the person's sources gave it ([FirstSource.id]), where that is told apart: two may have one name. Null for a title's own source. */ val by: String? = null,
+    /** Its file's size as its add-on says it beside the name (Stremio's videoSize); 0 where it doesn't. */ val bytes: Long = 0)
 @Serializable @Immutable data class AudioFile(val lang: String, val url: String)
 
 private const val CLEARKEY = "e2719d58-a985-b3c9-781a-b030af78d30e"
@@ -235,6 +259,26 @@ fun plainLabel(s: String): String {
     return text.replace(Regex("\\s+"), " ").trim().ifEmpty { s.trim() }
 }
 
+private val MARKED = Regex("[\\\\*_`~#>\\[]|(?m)^\\s*[-=+]")
+private val ESCAPED = Regex("\\\\([\\\\`*_{}\\[\\]()#+\\-.!|~<>=:&])")
+private val MARKDOWN = listOf(
+    // A picture, a link (its words stay), a line drawn across, a heading's marks, a quote's, a list's.
+    Regex("!\\[[^\\]\\n]*\\]\\([^)\\s]*\\)") to "", Regex("\\[([^\\]\\n]+)\\]\\([^)\\s]*(?: \"[^\"\\n]*\")?\\)") to "$1",
+    Regex("(?m)^[ \\t]*(?:(?:-[ \\t]*){3,}|(?:\\*[ \\t]*){3,}|(?:_[ \\t]*){3,}|={3,}[ \\t]*)$") to "",
+    Regex("(?m)^[ \\t]*#{1,6}[ \\t]+") to "", Regex("(?m)^[ \\t]*>[ \\t]+") to "", Regex("(?m)^[ \\t]*[-*+][ \\t]+") to "• ",
+    // Bold, struck, slanted, code: only where a pair holds words, so "5 * 3 * 2" and a_name_so stay.
+    Regex("\\*\\*(?=\\S)([^\\n]+?)(?<=\\S)\\*\\*") to "$1", Regex("(?<!\\w)__(?=\\S)([^\\n]+?)(?<=\\S)__(?!\\w)") to "$1", Regex("~~(?=\\S)([^\\n]+?)(?<=\\S)~~") to "$1",
+    Regex("(?<![\\w*])\\*(?=[^\\s*])([^*\\n]+?)(?<=\\S)\\*(?![\\w*])") to "$1", Regex("(?<!\\w)_(?=[^\\s_])([^_\\n]+?)(?<=\\S)_(?!\\w)") to "$1", Regex("`([^`\\n]+)`") to "$1",
+)
+/** [s] without Markdown's marks, its words as they are: Mihon's extensions write their descriptions so ("**Type:** Web Novel", GitHub issue 51). */
+fun unmarked(s: String): String {
+    if (!MARKED.containsMatchIn(s)) return s
+    // What is escaped is a letter of its own: held aside in characters no text has.
+    val held = s.replace("\r\n", "\n").replace(ESCAPED) { m -> (0xE000 + m.groupValues[1][0].code).toChar().toString() }
+    val read = MARKDOWN.fold(held) { t, (mark, words) -> t.replace(mark, words) }
+    return buildString(read.length) { for (c in read) append(if (c.code in 0xE000..0xE07F) (c.code - 0xE000).toChar() else c) }.trim()
+}
+
 /** HTML's commonest entities read: &amp; as &, &nbsp; as a space, &#233; as é. */
 fun entities(s: String): String = if ('&' !in s) s else s
     .replace(Regex("&(nbsp|#160|#xa0);", RegexOption.IGNORE_CASE), " ")
@@ -267,7 +311,9 @@ data class Progress(val title: Title, val data: String, val episode: String? = n
     /** The title's own wide picture (its page's background), beside [art], the episode's, which comes first where there is one. */
     val backdrop: String? = null,
     /** The category it was started in from Explore ([Media]'s name): its Keep watching is that one's, whatever its source's ([Store.mediaOf]). */
-    val media: String? = null)
+    val media: String? = null,
+    /** The subtitle the person picked for this title, by its name ("" is off): on again whenever it is gone on with, whatever their language is; null: as set. */
+    val subtitle: String? = null)
 
 @Serializable
 data class Saved(
@@ -296,6 +342,8 @@ data class Saved(
     val ownCovers: Set<String> = emptySet(),
     /** The person's own media servers (Jellyfin, Emby, Plex, shares): each a source. Their passwords are kept apart. */
     val servers: List<MediaServer> = emptyList(),
+    /** TVs and computers this person's phones control, added with their code ([RemoteScreen]), by their line. Those of their own sync need none. */
+    val remotes: Map<String, RemoteScreen> = emptyMap(),
     /** Live TV's playlists (.m3u), by address or kept from a file. */
     val playlists: List<Playlist> = emptyList(),
     /** The channels of Favourites and the person's groups as they were last seen, by title key: one its playlist no longer lists stays ([LiveTv.keptHere]). */
@@ -339,8 +387,8 @@ data class Saved(
 )
 
 /** A stream a title played with, as the next episode looks for it on any device ([Saved.picks]): what its name and quality say, and when. */
-/** [from]: the other source it was found in ([Store.elsewhere]), where it wasn't the title's own; asked first for the next episode. */
-@Serializable data class Picked(val name: String, val quality: Int = 0, val torrent: Boolean = false, val at: Long = 0, val from: String? = null) {
+/** [from]: the other source it was found in ([Store.elsewhere]), where it wasn't the title's own; asked first for the next episode. [chosen]: the person picked it; false too for one kept before this was known. */
+@Serializable data class Picked(val name: String, val quality: Int = 0, val torrent: Boolean = false, val at: Long = 0, val from: String? = null, val chosen: Boolean = false) {
     /** To be matched against a list ([sameAs]): it has no address of its own. */
     fun stream() = Stream(name, "", quality, if (torrent) TORRENT else "VIDEO", emptyMap(), false)
 }

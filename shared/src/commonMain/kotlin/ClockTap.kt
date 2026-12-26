@@ -7,8 +7,11 @@ import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.foundation.lazy.staggeredgrid.LazyStaggeredGridState
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.composed
 import androidx.compose.ui.geometry.Rect
@@ -27,12 +30,14 @@ object ClockTap {
     private class Spot(val n: Long, val state: ScrollableState, val scope: CoroutineScope) { var at = Rect.Zero }
     private val spots = mutableListOf<Spot>()
     private var count = 0L
+    /** How many times it took a list there: a page whose top folds ([TopFold]) opens it. */
+    var taps by mutableIntStateOf(0); private set
 
     fun tapped() {
         val shown = spots.filter { it.at.width > 0f && it.at.height > 0f && it.state.upright() }
         val most = shown.maxOfOrNull { it.at.width * it.at.height } ?: return
         val s = shown.filter { it.at.width * it.at.height >= most * .4f }.maxByOrNull { it.n } ?: return
-        s.scope.launch { s.state.toTop() }
+        s.scope.launch { s.state.toTop(); taps++ }
     }
 
     /** Which of these a list in sight is: the newest of the big ones (as [tapped] picks). For tests. */

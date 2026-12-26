@@ -8,8 +8,6 @@ import androidx.compose.animation.core.LinearOutSlowInEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.focusable
-import androidx.compose.ui.focus.focusProperties
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -32,9 +30,12 @@ import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.input.key.*
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.PointerEventType
+import androidx.compose.ui.input.pointer.PointerIcon
+import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -55,7 +56,8 @@ import androidx.compose.ui.text.style.TextAlign
 private val Settle = CubicBezierEasing(.2f, .7f, .2f, 1f)
 
 /**
- * What the source puts first, its words down the middle. On a remote it is one stop: left and right turn its pages, OK opens.
+ * What the source puts first, its words down the middle (at the start on a TV, a tablet and a phone on its side), its name as drawn
+ * for it where there is a logo ([BannerLooks]). On a remote it is one stop: left and right turn its pages, OK opens.
  * A wide screen's picture is the window's backdrop (Ambient), so turning a page swaps one picture. As [list] is scrolled (the
  * banner its first item), a phone's picture goes up at half the pace, nearer and darker, and the words go first.
  */
@@ -67,7 +69,9 @@ fun Banner(titles: List<Title>, nav: Nav, edge: Dp, modifier: Modifier = Modifie
     var told by remember { mutableIntStateOf(page) }
     val seen = if (store.light) page else told.coerceIn(0, titles.size - 1)
     val t = titles[seen]
-    var details by remember(t.key) { mutableStateOf(store.known(t)) }
+    val context = coil3.compose.LocalPlatformContext.current
+    val looks = remember(store, wide, store.space) { BannerLooks(store, wide) { t, url -> Shapes.measure(context, t, url) } }
+    val details = looks.details(t)
     val touch = remember { MutableInteractionSource() }
     val focused = touch.collectIsFocusedAsState()
     // By where it is now: what hears a swipe outlives the page it began on.
@@ -93,16 +97,19 @@ fun Banner(titles: List<Title>, nav: Nav, edge: Dp, modifier: Modifier = Modifie
         if (told != page) { faint.animateTo(0f, tween(180)); words.snapTo(0f); told = page }
         faint.snapTo(1f); words.animateTo(1f, tween(560, easing = LinearEasing))
     }
-    // Its real backdrop and story, once the person has stayed: asked of the source one title at a time.
-    LaunchedEffect(t.key) {
-        if (details != null) return@LaunchedEffect
-        delay(900)
-        try { details = store.details(t) } catch (e: CancellationException) { throw e } catch (_: Throwable) {}
+    // Its picture, logo and story: asked of the source one title at a time, the one up first (once the person has stayed, where it was
+    // turned to), then the one after it, ready by the time it comes.
+    LaunchedEffect(page, titles, looks) {
+        looks.leave(setOfNotNull(titles[page].key, titles.getOrNull(past)?.key))
+        if (past != page) delay(250)
+        looks.look(titles[page])
+        if (titles.size > 1) { delay(600); looks.look(titles[(page + 1) % titles.size]) }
     }
-    // AniList's wide ones are too low for a tall banner.
-    fun pic(x: Title, d: Details?) = if (!wide && x.source == ANILIST) x.poster else d?.background ?: x.poster
-    val art = pic(t, details)
-    LaunchedEffect(t.key, art, nav.stage) { if (nav.stage) { nav.lead = t; nav.art = art } }
+    Waits(looks, titles[page])
+    SideEffect { looks.settle(titles[page]) }
+    // While its picture is looked for, its poster only lights the room: the poster has the name on it.
+    val glows = looks.held(t); val art = looks.picture(t) ?: t.poster
+    LaunchedEffect(t.key, art, glows, nav.stage) { if (nav.stage) { nav.lead = t; nav.artGlows = glows; nav.art = art } }
     // How far it has been scrolled away, 0 to 1. Past half gone, it waits to turn until it is back.
     val density = androidx.compose.ui.platform.LocalDensity.current
     val by = with(density) { 420.dp.toPx() }
@@ -121,7 +128,11 @@ fun Banner(titles: List<Title>, nav: Nav, edge: Dp, modifier: Modifier = Modifie
     val drifted = remember(page) { drift.value }
     if (!wide) LaunchedEffect(page, store.away) { if (store.away) return@LaunchedEffect; drift.snapTo(1f); if (!store.light) drift.animateTo(1.07f, tween(9_000, easing = LinearEasing)) }
 
-    val pointed = wide && !store.platform.keyed
+    // A computer: its words down the middle, as the owner chose. A phone on its side and a tablet: at the start. Everywhere the picture
+    // itself opens the title (a computer's had a Details button for it, which the owner took away); a mouse over it is told so.
+    val computer = store.platform.hasWindow
+    var over by remember { mutableStateOf(false) }
+    val glow by androidx.compose.animation.core.animateFloatAsState(if (over) 1f else 0f, tween(if (store.light) 0 else 220), label = "over")
     val keys = Modifier.onPreviewKeyEvent { e ->
         if (e.type != KeyEventType.KeyDown) false else when (e.key) {
             if (Lang.rtl) Key.DirectionLeft else Key.DirectionRight -> { turn(1); true }
@@ -148,12 +159,13 @@ fun Banner(titles: List<Title>, nav: Nav, edge: Dp, modifier: Modifier = Modifie
             c.consume()
             if (!done && abs(sum) >= 1f) { done = true; swipe(if ((sum > 0) != Lang.rtl) 1 else -1) }
         } }
-    }.then(
-        // With a mouse, only its button opens it: the picture is for looking at, and for turning its pages. Still one stop for
-        // the keyboard, Enter opening it. A remote, or a finger on a phone, opens it anywhere.
-        if (pointed) Modifier.onKeyEvent { e -> if (e.type == KeyEventType.KeyUp && (e.key == Key.Enter || e.key == Key.NumPadEnter)) { onOpen(titles[page]); true } else false }.focusable(interactionSource = touch)
-        else Modifier.clickable(touch, null) { onOpen(titles[page]) }
-    )
+    }.clickable(touch, null) { onOpen(titles[page]) }
+        .then(if (!computer) Modifier else Modifier.pointerHoverIcon(PointerIcon.Hand).pointerInput(Unit) {
+            awaitPointerEventScope { while (true) when (awaitPointerEvent(PointerEventPass.Initial).type) { PointerEventType.Enter -> over = true; PointerEventType.Exit -> over = false } }
+        }.drawBehind {
+            // A soft light in its middle, gone before its edges: the picture is the window's, and goes on past them.
+            if (glow > 0f) scale(1f, size.height / size.width, center) { drawCircle(Brush.radialGradient(listOf(Color.White.copy(alpha = .1f * glow), Color.Transparent), center, size.width / 2), size.width / 2, center) }
+        })
 
     // Bars: the one shown fills as it waits to turn. Small, each with room around it to be pressed.
     val bars = @Composable { m: Modifier ->
@@ -169,12 +181,12 @@ fun Banner(titles: List<Title>, nav: Nav, edge: Dp, modifier: Modifier = Modifie
     // Its own page's name where the row's is blank (LiveSports draws its names into its posters).
     val name = t.name.ifBlank { details?.title?.name.orEmpty() }
     // The pictures to either side, ready before they are turned to.
-    val context = coil3.compose.LocalPlatformContext.current
     var room by remember { mutableStateOf(androidx.compose.ui.unit.IntSize.Zero) }
-    if (!wide) LaunchedEffect(page, room, titles) {
+    val ahead = titles[(page + 1) % titles.size].let { looks.picture(it) }
+    if (!wide) LaunchedEffect(page, room, titles, ahead) {
         if (room.width == 0) return@LaunchedEffect
         delay(500)
-        for (n in listOf(1, -1)) { val o = titles[(page + n + titles.size) % titles.size]; val u = o.poster ?: continue; coil3.SingletonImageLoader.get(context).execute(coil3.request.ImageRequest.Builder(context).poster(o, u).size(room.width, room.height).scale(coil3.size.Scale.FILL).lean().build()) }
+        for (n in listOf(1, -1)) { val o = titles[(page + n + titles.size) % titles.size]; val u = looks.picture(o) ?: continue; coil3.SingletonImageLoader.get(context).execute(coil3.request.ImageRequest.Builder(context).poster(o, u).size(room.width, room.height).scale(coil3.size.Scale.FILL).lean().build()) }
     }
     // Each line a little after the one above it, rising a little into place, slowing as it comes; the ones going only fade,
     // where they stand. Drawn lighter, not through a layer of its own: a TV's chip has little to spare. On a phone a finger
@@ -188,15 +200,19 @@ fun Banner(titles: List<Title>, nav: Nav, edge: Dp, modifier: Modifier = Modifie
     }
     // The words as it is scrolled away: gone before the picture, going up a little faster than the page.
     val leaving = Modifier.graphicsLayer { val p = away(); alpha = (1f - p * 1.9f).coerceIn(0f, 1f); translationY = -p * by * .18f }
-    val tv = store.platform.isTv; val press = if (tv) 46.dp else 34.dp
+    val low = store.prefs.bannerSize == BannerSize.Low
     if (wide && store.oldTvBanner) Column(modifier.then(keys).fillMaxWidth().height(wideBannerHeight()).padding(start = edge, end = edge, bottom = 22.dp), Arrangement.Bottom) {
         // A television's as it was until 0.9.0-beta.13: the name at the start, what it is about under it, Watch and the dots.
         val story = details?.plot
-        tags[t.key]?.let { BannerTag(it, line(0).padding(bottom = 12.dp)) }
-        Txt(name, type.hero, line(0).fillMaxWidth(.6f), 2)
-        Meta(details?.title ?: t, details?.minutes, line(1).padding(top = 10.dp), details?.rating)
-        // Room for it while it is asked for: the name stays where it is.
-        if (details == null || story != null) Box(line(2).padding(top = 10.dp).fillMaxWidth(.5f).height(44.dp)) { if (story != null) Txt(story, type.body.copy(color = Ink.ivory.copy(alpha = .78f)), maxLines = 2) }
+        BannerWords(
+            Modifier.weight(1f).fillMaxWidth(),
+            { tags[t.key]?.let { BannerTag(it, line(0).padding(bottom = 12.dp)) } },
+            { BannerName(name, looks.logo(t), if (low) 60.dp else 84.dp, 400.dp, false, line(0), { looks.inWords(t) }) { Txt(name, type.hero, line(0).fillMaxWidth(.6f), 2) } },
+            { Meta(details?.title ?: t, details?.minutes, line(1).padding(top = 10.dp), details?.rating) },
+            // Room for it while it is asked for: the name stays where it is.
+            { if (details == null || story != null) Box(line(2).padding(top = STORY_GAP).fillMaxWidth(.5f).height(44.dp)) { if (story != null) Txt(story, type.body.copy(color = Ink.ivory.copy(alpha = .78f)), maxLines = 2) } },
+            type.body.lineHeight,
+        )
         Row(Modifier.padding(top = 16.dp), Arrangement.spacedBy(20.dp), Alignment.CenterVertically) {
             Row(
                 Modifier.drawWithContent {
@@ -212,23 +228,30 @@ fun Banner(titles: List<Title>, nav: Nav, edge: Dp, modifier: Modifier = Modifie
                 }
             }
         }
-    } else if (wide) Column(modifier.then(keys).fillMaxWidth().height(wideBannerHeight()).then(leaving).padding(start = edge, end = edge, bottom = 14.dp), Arrangement.Bottom, Alignment.CenterHorizontally) {
-        tags[t.key]?.let { BannerTag(it, line(0).padding(bottom = 12.dp)) }
-        // A computer's smaller than a TV's, which is looked at from across the room.
-        Evened(name, (if (tv) type.hero else type.hero.copy(fontSize = 34.sp, lineHeight = 37.sp)).copy(textAlign = TextAlign.Center, lineBreak = LineBreak.Heading), line(0).widthIn(max = if (tv) 820.dp else 620.dp).fillMaxWidth())
-        Meta(details?.title ?: t, details?.minutes, line(1).padding(top = 10.dp), details?.rating)
-        Row(line(2).padding(top = 18.dp), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
-            Row(
-                Modifier.drawWithContent {
-                    if (focused.value && store.platform.keyed) drawRoundRect(Ink.ivory, Offset(-6.dp.toPx(), -6.dp.toPx()), Size(size.width + 12.dp.toPx(), size.height + 12.dp.toPx()), CornerRadius(size.height / 2 + 6.dp.toPx()), Stroke(3.dp.toPx()))
-                    drawContent()
-                }.then(if (pointed) Modifier.focusProperties { canFocus = false }.pressable(press / 2) { onOpen(titles[page]) } else Modifier)
-                    // Frosted, as it only opens the page: the name stays what is seen first. A TV's in the accent, big, seen from across the room.
-                    .then(if (tv) Modifier.background(Ink.pandan, RoundedCornerShape(press / 2)) else Modifier.glassy(RoundedCornerShape(press / 2))).height(press).padding(horizontal = if (tv) 22.dp else 16.dp),
-                Arrangement.spacedBy(if (tv) 8.dp else 7.dp), Alignment.CenterVertically,
-            ) { val ink = if (tv) Ink.on else Ink.ivory; Icon(Icons.info, if (tv) 18.dp else 14.dp, ink); Txt(tr("Details"), type.label.copy(color = ink, fontSize = if (tv) type.label.fontSize else 13.sp)) }
+    } else if (wide && !computer) Column(modifier.then(keys).fillMaxWidth().height(wideBannerHeight()).then(leaving).padding(start = edge, end = edge, bottom = 8.dp), Arrangement.Bottom) {
+        // Nothing to press but the picture, as on a phone held upright. With a keyboard, ringed where it is.
+        Column(Modifier.drawWithContent {
+            if (focused.value && store.platform.keyed) drawRoundRect(Ink.ivory, Offset(-10.dp.toPx(), -8.dp.toPx()), Size(size.width + 20.dp.toPx(), size.height + 16.dp.toPx()), CornerRadius(14.dp.toPx()), Stroke(3.dp.toPx()))
+            drawContent()
+        }.widthIn(max = 400.dp)) {
+            tags[t.key]?.let { BannerTag(it, line(0).padding(bottom = 10.dp)) }
+            BannerName(name, looks.logo(t), if (low) 68.dp else 96.dp, 360.dp, false, line(0), { looks.inWords(t) }) { Txt(name, type.hero.copy(fontSize = 34.sp, lineHeight = 37.sp), line(0), 2) }
+            Meta(details?.title ?: t, details?.minutes, line(1).padding(top = 10.dp), details?.rating)
         }
-        bars(Modifier.padding(top = 6.dp))
+        bars(Modifier.padding(top = 6.dp).offset(x = (-2).dp))
+    } else if (wide) Column(modifier.then(keys).fillMaxWidth().height(wideBannerHeight()).then(leaving).padding(start = edge, end = edge, bottom = 14.dp), Arrangement.Bottom, Alignment.CenterHorizontally) {
+        // With a keyboard, ringed where it is.
+        Column(Modifier.drawWithContent {
+            if (focused.value && store.platform.keyed) drawRoundRect(Ink.ivory, Offset(-14.dp.toPx(), -8.dp.toPx()), Size(size.width + 28.dp.toPx(), size.height + 16.dp.toPx()), CornerRadius(14.dp.toPx()), Stroke(3.dp.toPx()))
+            drawContent()
+        }.widthIn(max = 620.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+            tags[t.key]?.let { BannerTag(it, line(0).padding(bottom = 12.dp)) }
+            BannerName(name, looks.logo(t), if (low) 72.dp else 100.dp, 440.dp, true, line(0), { looks.inWords(t) }) {
+                Evened(name, type.hero.copy(fontSize = 34.sp, lineHeight = 37.sp, textAlign = TextAlign.Center, lineBreak = LineBreak.Heading), line(0).fillMaxWidth())
+            }
+            Meta(details?.title ?: t, details?.minutes, line(1).padding(top = 10.dp), details?.rating)
+        }
+        bars(Modifier.padding(top = 10.dp))
     } else BoxWithConstraints(modifier.then(keys).fillMaxWidth()) {
         // From the very top, edge to edge, and gone by where the rows begin.
         val w = maxWidth; val h = bannerHeight(w)
@@ -257,7 +280,7 @@ fun Banner(titles: List<Title>, nav: Nav, edge: Dp, modifier: Modifier = Modifie
                         peek -> translationX = slide.value + side * far
                         else -> { if (pushed) translationX = from + (-way * far - from) * c else alpha = 1f - .5f * c; scaleX = drifted; scaleY = drifted }
                     }
-                }) { Poster(titles[i], w, h, url = pic(titles[i], if (i == seen) details else store.known(titles[i])), radius = 0.dp) }
+                }) { val x = titles[i]; if (!looks.held(x)) Poster(x, w, h, url = looks.picture(x), radius = 0.dp, or = listOf(x.poster)) }
             }
         } }
         // For what lies over it.
@@ -265,7 +288,9 @@ fun Banner(titles: List<Title>, nav: Nav, edge: Dp, modifier: Modifier = Modifie
         Column(Modifier.size(w, h).then(leaving).padding(start = edge, end = edge, bottom = 4.dp), Arrangement.Bottom, Alignment.CenterHorizontally) {
             tags[t.key]?.let { BannerTag(it, line(0).padding(bottom = 10.dp)) }
             // A phone's screen is narrow: the name smaller, so a long one keeps to two lines and leaves the picture seen; its lines evened out.
-            Evened(name, type.hero.copy(fontSize = 27.sp, lineHeight = 30.sp, letterSpacing = (-0.5).sp, textAlign = TextAlign.Center, lineBreak = LineBreak.Heading), line(0).fillMaxWidth())
+            BannerName(name, looks.logo(t), if (low) 68.dp else 92.dp, 300.dp, true, line(0), { looks.inWords(t) }) {
+                Evened(name, type.hero.copy(fontSize = 27.sp, lineHeight = 30.sp, letterSpacing = (-0.5).sp, textAlign = TextAlign.Center, lineBreak = LineBreak.Heading), line(0).fillMaxWidth())
+            }
             // What it is, on one quiet line: its genres as the source says them, in the reader's words, and its year. The pill above says the source.
             val about = (details?.tags?.filter { it.isNotBlank() }?.take(3)?.map { said(it) }?.takeIf { it.isNotEmpty() } ?: listOfNotNull(t.type?.let { typeName(it) })) + listOfNotNull(t.year?.toString())
             Txt(about.joinToString("  ·  "), type.small.copy(color = Ink.ivory.copy(alpha = .8f), textAlign = TextAlign.Center), line(1).padding(top = 8.dp).fillMaxWidth())
@@ -300,6 +325,27 @@ private fun Evened(text: String, style: androidx.compose.ui.text.TextStyle, modi
     Txt(text, style, Modifier.width(with(androidx.compose.ui.platform.LocalDensity.current) { px.toDp() }), lines)
 }
 
+private val STORY_GAP = 10.dp
+
+/**
+ * A television's words above Watch, at the foot of the room it leaves them. The banner's height never changes (nothing below moves
+ * as it turns), so where they don't all fit (a name of two lines in the compact one) the story gives way: a line of it, or none.
+ * In a plain column what came last did, and that was Watch, squashed to a line.
+ */
+@Composable
+private fun BannerWords(modifier: Modifier, tag: @Composable () -> Unit, name: @Composable () -> Unit, meta: @Composable () -> Unit, story: @Composable () -> Unit, storyLine: androidx.compose.ui.unit.TextUnit) =
+    androidx.compose.ui.layout.Layout(listOf(tag, name, meta, story), modifier) { (tags, names, metas, stories), c ->
+        val free = c.copy(minWidth = 0, minHeight = 0)
+        var left = c.maxHeight
+        fun List<androidx.compose.ui.layout.Measurable>.fit() = map { m -> m.measure(free.copy(maxHeight = left)).also { left = (left - it.height).coerceAtLeast(0) } }
+        val above = tags.fit(); val facts = metas.fit(); val named = names.fit()
+        // Whole lines only.
+        val gap = STORY_GAP.roundToPx(); val one = storyLine.roundToPx()
+        val told = if (left >= gap + one * 2) stories.fit() else if (left >= gap + one) { left = gap + one; stories.fit() } else emptyList()
+        val all = above + named + facts + told
+        layout(c.maxWidth, c.maxHeight) { var y = c.maxHeight - all.sumOf { it.height }; for (p in all) { p.placeRelative(0, y); y += p.height } }
+    }
+
 /** A television's banner as it was until 0.9.0-beta.13 (BannerBones too), as the owner chose. */
 val Store.oldTvBanner get() = platform.isTv
 
@@ -319,9 +365,11 @@ fun BannerBones(edge: Dp) {
         Bone(Modifier.fillMaxWidth(.42f).height(40.dp)); Spacer(Modifier.height(14.dp)); Bone(Modifier.width(190.dp).height(13.dp)); Spacer(Modifier.height(14.dp))
         Bone(Modifier.fillMaxWidth(.5f).height(13.dp)); Spacer(Modifier.height(9.dp)); Bone(Modifier.fillMaxWidth(.4f).height(13.dp)); Spacer(Modifier.height(16.dp))
         Bone(Modifier.size(118.dp, 46.dp), 23.dp)
+    } else if (LocalWide.current && !LocalStore.current.platform.hasWindow) Column(Modifier.fillMaxWidth().height(wideBannerHeight()).padding(start = edge, end = edge, bottom = 8.dp), Arrangement.Bottom) {
+        Bone(Modifier.fillMaxWidth(.36f).height(40.dp)); Spacer(Modifier.height(14.dp)); Bone(Modifier.width(190.dp).height(13.dp)); Spacer(Modifier.height(24.dp)); Bone(Modifier.width(150.dp).height(4.dp), 2.dp); Spacer(Modifier.height(18.dp))
     } else if (LocalWide.current) Column(Modifier.fillMaxWidth().height(wideBannerHeight()).padding(start = edge, end = edge, bottom = 14.dp), Arrangement.Bottom, Alignment.CenterHorizontally) {
         Bone(Modifier.fillMaxWidth(.42f).height(40.dp)); Spacer(Modifier.height(14.dp)); Bone(Modifier.width(190.dp).height(13.dp)); Spacer(Modifier.height(18.dp))
-        Bone(Modifier.size(110.dp, 34.dp), 17.dp); Spacer(Modifier.height(24.dp)); Bone(Modifier.width(150.dp).height(4.dp), 2.dp); Spacer(Modifier.height(18.dp))
+        Spacer(Modifier.height(10.dp)); Bone(Modifier.width(150.dp).height(4.dp), 2.dp); Spacer(Modifier.height(18.dp))
     } else BoxWithConstraints(Modifier.fillMaxWidth()) {
         val w = maxWidth; val h = bannerHeight(w)
         Box(Modifier.graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }.drawWithContent { drawContent(); drawRect(Brush.verticalGradient(.3f to Color.Black, 1f to Color.Transparent), blendMode = BlendMode.DstIn) }) { Bone(Modifier.size(w, h), 0.dp) }

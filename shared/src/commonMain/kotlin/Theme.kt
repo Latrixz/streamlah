@@ -76,6 +76,9 @@ object Ink {
     val chili get() = if (light) Color(0xFFC0392B) else Color(0xFFFF6A4D)
 }
 
+/** Light by day, dark at night ([Prefs.timed]) shows another theme than the one chosen now: a dark one by [day], a light one at night, or the device's own. */
+fun Prefs.clockHides(day: Boolean): Boolean = timed && when (room) { Room.System -> true; Room.Custom -> (theme?.palette()?.light == true) != day; else -> room.light != day }
+
 /** [c] dark enough to read on a light theme, as an accent's [Accent.deep] is. */
 fun deeper(c: Color): Color = Color(c.red * .55f, c.green * .55f, c.blue * .55f, c.alpha)
 
@@ -107,9 +110,14 @@ fun DrawScope.glassLight() {
     glow(low, w * .28f, h * 1.02f, .7f)
 }
 
-/** Frosted glass: the colour of the room, thick enough that words beneath don't read through (nothing is blurred), lit along its top edge. */
+/**
+ * Glass. Laid over a page that is kept for it ([LocalBehind]), liquid: the page blurred and bent (LiquidGlass.kt). Else the colour of the room,
+ * thick enough that words beneath don't read through (nothing is blurred), lit along its top edge.
+ */
+@Composable
 fun Modifier.glassy(shape: androidx.compose.ui.graphics.Shape): Modifier {
     if (Ink.solid) return background(Ink.panel, shape).border(1.dp, Ink.line, shape)
+    LocalBehind.current?.let { return then(LiquidGlass(it, shape, barGlass())) }
     val l = Ink.light
     return background(Ink.base.copy(alpha = if (l) .8f else .78f), shape)
         .background(Brush.verticalGradient(listOf(Color.White.copy(alpha = if (l) .5f else .14f), Color.White.copy(alpha = if (l) .2f else .04f))), shape)
@@ -118,9 +126,9 @@ fun Modifier.glassy(shape: androidx.compose.ui.graphics.Shape): Modifier {
 
 @Immutable
 class Type(display: FontFamily, body: FontFamily, ivory: Color, mute: Color, at: androidx.compose.ui.text.intl.LocaleList?, big: Boolean = false) {
-    // Letters drawn a little closer in titles; not in scripts whose letters join or stack (Arabic, Hindi, Tamil, Thai): there it pulls
+    // Letters drawn a little closer in titles; not in scripts whose letters join or stack (Arabic, Hindi, Tamil, Thai, Burmese): there it pulls
     // them apart, and Android measured the word narrower than it is drawn, so "الإعدادات" broke before its last letter (Discord: Mahdi).
-    private val joined = at?.firstOrNull()?.language in setOf("ar", "hi", "ta", "th")
+    private val joined = at?.firstOrNull()?.language in setOf("ar", "hi", "ta", "th", "my")
     private fun close(by: Double) = if (joined) 0.sp else by.sp
     val hero = TextStyle(ivory, (if (big) 46 else 38).sp, FontWeight.Bold, fontFamily = display, lineHeight = (if (big) 49 else 40).sp, letterSpacing = close(-0.8), localeList = at)
     val title = TextStyle(ivory, 26.sp, FontWeight.Bold, fontFamily = display, lineHeight = 29.sp, letterSpacing = close(-0.4), localeList = at)
@@ -134,6 +142,15 @@ val LocalType = staticCompositionLocalOf<Type> { error("no type") }
 val LocalStore = staticCompositionLocalOf<Store> { error("no store") }
 /** TV and desktop: rail and stage. Phones: bottom bar. */
 val LocalWide = staticCompositionLocalOf { false }
+/**
+ * A phone on its side: wide, but its tabs are in a bar at the bottom, in the middle, small while a page is scrolled down, and no rail
+ * is beside the page (jeckson, Discord; the owner chose C of three drawn). A tablet, a computer and a TV keep the rail.
+ */
+val LocalTabsBelow = staticCompositionLocalOf { false }
+/** The rail is beside the tabs' pages. */
+@Composable fun railed() = LocalWide.current && !LocalTabsBelow.current
+/** Lower than any tablet on its side, higher than any phone on its. */
+val PHONE_LOW = 500.dp
 
 @Composable
 fun rememberType(big: Boolean = false, letters: AppLetters = AppLetters.Own): Type {
@@ -288,6 +305,7 @@ object Icons {
     val bin = huge("M18.8516 16.3743L19.5 6H4.5L5.14839 16.3743C5.315 19.0401 5.39831 20.373 6.26426 21.1865C7.13021 22 8.46571 22 11.1367 22H12.8633C15.5343 22 16.8698 22 17.7357 21.1865C18.6017 20.373 18.685 19.0401 18.8516 16.3743Z", "M16 6H21M16 6L15.3778 4.34082C15.0007 3.33524 14.8122 2.83245 14.4402 2.50292C14.3213 2.39765 14.1904 2.3069 14.0501 2.2326C13.6109 2 13.074 2 12 2C10.926 2 10.3891 2 9.9499 2.2326C9.8096 2.3069 9.67865 2.39765 9.55982 2.50292C9.18783 2.83245 8.99928 3.33524 8.62219 4.34082L8 6M16 6H8M3 6H8", "M9.5 11V17M14.5 11V17") // Delete02
     val lock = huge("M12 14.5V17.5M13 14.5C13 15.0523 12.5523 15.5 12 15.5C11.4477 15.5 11 15.0523 11 14.5C11 13.9477 11.4477 13.5 12 13.5C12.5523 13.5 13 13.9477 13 14.5Z", "M16.5 9V6.5C16.5 4.01472 14.4853 2 12 2C9.51471 2 7.49999 4.01472 7.49999 6.5V9", "M4.2678 18.8447C4.49268 20.515 5.87612 21.8235 7.55965 21.9009C8.97627 21.966 10.4153 22 12 22C13.5847 22 15.0237 21.966 16.4403 21.9009C18.1239 21.8235 19.5073 20.515 19.7322 18.8447C19.8789 17.7547 20 16.6376 20 15.5C20 14.3624 19.8789 13.2453 19.7322 12.1553C19.5073 10.485 18.1239 9.17649 16.4403 9.09909C15.0237 9.03397 13.5847 9 12 9C10.4153 9 8.97627 9.03397 7.55965 9.09909C5.87612 9.17649 4.49268 10.485 4.2678 12.1553C4.12104 13.2453 3.99999 14.3624 3.99999 15.5C3.99999 16.6376 4.12104 17.7547 4.2678 18.8447Z") // SquareLock02
     val edit = huge("M16.4249 4.60509L17.4149 3.6151C18.2351 2.79497 19.5648 2.79497 20.3849 3.6151C21.205 4.43524 21.205 5.76493 20.3849 6.58507L19.3949 7.57506M16.4249 4.60509L9.76558 11.2644C9.25807 11.772 8.89804 12.4078 8.72397 13.1041L8 16L10.8959 15.276C11.5922 15.102 12.228 14.7419 12.7356 14.2344L19.3949 7.57506M16.4249 4.60509L19.3949 7.57506", "M18.9999 13.5C18.9999 16.7875 18.9999 18.4312 18.092 19.5376C17.9258 19.7401 17.7401 19.9258 17.5375 20.092C16.4312 21 14.7874 21 11.4999 21H11C7.22876 21 5.34316 21 4.17159 19.8284C3.00003 18.6569 3 16.7712 3 13V12.5C3 9.21252 3 7.56879 3.90794 6.46244C4.07417 6.2599 4.2599 6.07417 4.46244 5.90794C5.56879 5 7.21252 5 10.5 5") // PencilEdit02
+    val up = huge("M18 15C18 15 13.5811 9 12 9C10.4188 9 6 15 6 15")
     val down = huge("M18 9.00005C18 9.00005 13.5811 15 12 15C10.4188 15 6 9 6 9") // ArrowDown01
     val dots = huge("M11.9967 12.5V12M11.9967 6.5V6M11.9967 18.5V18M12.9967 12.5C12.9967 11.9477 12.549 11.5 11.9967 11.5C11.4444 11.5 10.9967 11.9477 10.9967 12.5C10.9967 13.0523 11.4444 13.5 11.9967 13.5C12.549 13.5 12.9967 13.0523 12.9967 12.5ZM12.9967 6.5C12.9967 5.94772 12.549 5.5 11.9967 5.5C11.4444 5.5 10.9967 5.94772 10.9967 6.5C10.9967 7.05228 11.4444 7.5 11.9967 7.5C12.549 7.5 12.9967 7.05228 12.9967 6.5ZM12.9967 18.5C12.9967 17.9477 12.549 17.5 11.9967 17.5C11.4444 17.5 10.9967 17.9477 10.9967 18.5C10.9967 19.0523 11.4444 19.5 11.9967 19.5C12.549 19.5 12.9967 19.0523 12.9967 18.5Z") // MoreVertical
     val puzzle = huge("M12.828 6.00096C12.9388 5.68791 12.999 5.35099 12.999 5C12.999 3.34315 11.6559 2 9.99904 2C8.34219 2 6.99904 3.34315 6.99904 5C6.99904 5.35099 7.05932 5.68791 7.17008 6.00096C4.88532 6.0093 3.66601 6.09039 2.87772 6.87868C2.08951 7.66689 2.00836 8.88603 2 11.1704C2.31251 11.06 2.64876 11 2.99904 11C4.6559 11 5.99904 12.3431 5.99904 14C5.99904 15.6569 4.6559 17 2.99904 17C2.64876 17 2.31251 16.94 2 16.8296C2.00836 19.114 2.08951 20.3331 2.87772 21.1213C3.66593 21.9095 4.88508 21.9907 7.16941 21.999C7.05908 21.6865 6.99904 21.3503 6.99904 21C6.99904 19.3431 8.34219 18 9.99904 18C11.6559 18 12.999 19.3431 12.999 21C12.999 21.3503 12.939 21.6865 12.8287 21.999C15.113 21.9907 16.3322 21.9095 17.1204 21.1213C17.9086 20.333 17.9897 19.1137 17.9981 16.829C18.3111 16.9397 18.648 17 18.999 17C20.6559 17 21.999 15.6569 21.999 14C21.999 12.3431 20.6559 11 18.999 11C18.648 11 18.3111 11.0603 17.9981 11.171C17.9897 8.88627 17.9086 7.66697 17.1204 6.87868C16.3321 6.09039 15.1128 6.0093 12.828 6.00096Z") // Puzzle
@@ -304,6 +322,11 @@ object Icons {
     val elsewhere = huge("M14 4H20V10", "M20 4L11 13", "M18 14V17C18 18.66 16.66 20 15 20H7C5.34 20 4 18.66 4 17V9C4 7.34 5.34 6 7 6H10")
     val copy = huge("M9 15C9 12.17 9 10.76 9.88 9.88C10.76 9 12.17 9 15 9H16C18.83 9 20.24 9 21.12 9.88C22 10.76 22 12.17 22 15V16C22 18.83 22 20.24 21.12 21.12C20.24 22 18.83 22 16 22H15C12.17 22 10.76 22 9.88 21.12C9 20.24 9 18.83 9 16V15Z",
         "M15 9V8C15 5.17 15 3.76 14.12 2.88C13.24 2 11.83 2 9 2H8C5.17 2 3.76 2 2.88 2.88C2 3.76 2 5.17 2 8V9C2 11.83 2 13.24 2.88 14.12C3.76 15 5.17 15 8 15H9")
+    /** Off, and on again: a switch's sign (drawn here in Hugeicons' way). */
+    val power = huge("M12 3V11.5", "M7.2 6.4A8 8 0 1 0 16.8 6.4")
+    val wifi = huge("M2.5 9.3A14 14 0 0 1 21.5 9.3", "M5.8 12.9A9.2 9.2 0 0 1 18.2 12.9", "M9.1 16.4A4.4 4.4 0 0 1 14.9 16.4", "M12 19.9H12.01")
+    /** All of them, up to one. */
+    val checks = huge("M2 13L6.5 17.5L15.5 7.5", "M11.5 16.8L12.2 17.5L22 7")
     val globe = huge("M2 12a10 10 0 1 0 20 0a10 10 0 1 0 -20 0z", "M8 12C8 18 12 22 12 22C12 22 16 18 16 12C16 6 12 2 12 2C12 2 8 6 8 12Z", "M21 15H3", "M21 9H3") // Globe02
     val picture = huge("M6 7.5a1.5 1.5 0 1 0 3 0a1.5 1.5 0 1 0 -3 0z", "M2.5 12C2.5 7.52166 2.5 5.28249 3.89124 3.89124C5.28249 2.5 7.52166 2.5 12 2.5C16.4783 2.5 18.7175 2.5 20.1088 3.89124C21.5 5.28249 21.5 7.52166 21.5 12C21.5 16.4783 21.5 18.7175 20.1088 20.1088C18.7175 21.5 16.4783 21.5 12 21.5C7.52166 21.5 5.28249 21.5 3.89124 20.1088C2.5 18.7175 2.5 16.4783 2.5 12Z", "M5 21C9.37246 15.775 14.2741 8.88406 21.4975 13.5424") // Image01
     val box = huge("M4.5 8H19.5C19.9647 8 20.197 8 20.3902 7.96157C21.1836 7.80376 21.8038 7.18356 21.9616 6.39018C22 6.19698 22 5.96466 22 5.5C22 5.03534 22 4.80302 21.9616 4.60982C21.8038 3.81644 21.1836 3.19624 20.3902 3.03843C20.197 3 19.9647 3 19.5 3H4.5C4.03534 3 3.80302 3 3.60982 3.03843C2.81644 3.19624 2.19624 3.81644 2.03843 4.60982C2 4.80302 2 5.03534 2 5.5C2 5.96466 2 6.19698 2.03843 6.39018C2.19624 7.18356 2.81644 7.80376 3.60982 7.96157C3.80302 8 4.03534 8 4.5 8Z", "M14 12H10", "M3.5 8H20.5L19.9261 15.4602C19.724 18.0883 19.6229 19.4023 18.7603 20.2012C17.8976 21 16.5797 21 13.9438 21H10.0562C7.42032 21 6.10239 21 5.23974 20.2012C4.3771 19.4023 4.27602 18.0883 4.07386 15.4602L3.5 8Z") // Archive

@@ -25,6 +25,8 @@ import kotlin.math.abs
  * name was matched to), and the film's id there. None for a show, anime, manga, a novel, live TV or a link; never a failure.
  */
 suspend fun Store.seriesOf(t: Title, d: Details): Pair<String?, List<FilmSeries>> {
+    // Search told which film it is: a site in another language may have it as a show of one episode, by a name TMDB doesn't know.
+    if (d.episodes.size < 2) foundFilm(t)?.let { id -> return try { id to explore.seriesOfFilm(id, null) } catch (e: CancellationException) { throw e } catch (_: Throwable) { null to emptyList() } }
     if (t.read || t.type == "Live" || t.source == DIRECT || t.source == LIVE || t.source == ANILIST || d.episodes.isNotEmpty() || !(t.isFilm || d.movieData != null)) return null to emptyList()
     if (t.explored && !t.url.startsWith("movie/")) return null to emptyList()
     return try {

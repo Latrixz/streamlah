@@ -9,7 +9,8 @@ import kotlin.test.assertTrue
 /**
  * Tsundoku's novel extensions (NovelSourcery's list, GitHub issue 25): Mihon's kind, under names of their own
  * (tachiyomi.novelextension.class), a chapter's text from fetchPageText. Live: NOVEL_EXT=1 (Baka-Tsuki), or
- * NOVEL_EXT=<package's end> for another of the list; FIND=… searches instead of the first popular one.
+ * NOVEL_EXT=<package's end> for another of the list; FIND=… searches instead of the first popular one; NO_MEMO=1 asks
+ * as for a title kept without its memo (issue 51: kaynscans, divascans, valirscans).
  */
 class NovelJvmTest {
     private val host = JvmHost(emptyMap())
@@ -41,7 +42,7 @@ class NovelJvmTest {
         println("NOVEL titles ${titles.size}: ${titles.take(3)}")
         assertTrue(titles.isNotEmpty())
         // The first of them with chapters (a wiki's page may have none yet).
-        val chapters = titles.take(6).asSequence().map { t -> ask("details", buildJsonObject { put("source", source); put("url", t.jsonObject["url"]!!) }).jsonObject["chapters"]!!.jsonArray }.firstOrNull { it.isNotEmpty() } ?: JsonArray(emptyList())
+        val chapters = titles.take(6).asSequence().map { t -> ask("details", buildJsonObject { put("source", source); put("url", t.jsonObject["url"]!!); put("title", t.jsonObject["title"]!!); if (System.getenv("NO_MEMO") == null) t.jsonObject["memo"]?.let { put("memo", it) } }).jsonObject["chapters"]!!.jsonArray }.firstOrNull { it.isNotEmpty() } ?: JsonArray(emptyList())
         println("NOVEL chapters ${chapters.size}: ${chapters.lastOrNull()}")
         assertTrue(chapters.isNotEmpty())
         val text = ask("text", buildJsonObject { put("source", source); put("chapter", chapters.last()) }).jsonPrimitive.content

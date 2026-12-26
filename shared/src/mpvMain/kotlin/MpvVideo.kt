@@ -39,6 +39,14 @@ interface MpvCore {
      * alone is Skia's ([MpvPicture]); given Anime4K, mpv draws the look after it.
      */
     val looksAlone: Boolean get() = true
+    /**
+     * The numbers in Streamlah's own shaders ([LiveDials]) are given as each picture is drawn ([dial]), rather than written into them: a dial
+     * moved then needs no new shader, which an iPhone took long enough to make that the picture came in jerks.
+     */
+    val dials: Boolean get() = false
+    fun dial(now: FloatArray) {}
+    /** Shaders can be drawn here. */
+    val shades: Boolean get() = true
     /** The last picture ([picture]) has the shaders given drawn into it already: Skia draws no look over it. */
     val shaded: Boolean get() = false
 }
@@ -64,6 +72,8 @@ interface MpvHost {
     suspend fun load(url: String, headers: Map<String, String>, most: Int): Pair<String, ByteArray>?
     /** What the server answers to the first byte: its HTTP code, 0 where nothing came. */
     suspend fun status(url: String, headers: Map<String, String>): Int = 0
+    /** The address [url] leads to in the end, asked for its first byte; null where that isn't known. */
+    suspend fun leads(url: String, headers: Map<String, String>): String? = null
     /** Whether the server sends a file from a point in it, as a seek asks (206); null where that isn't known. */
     suspend fun ranges(url: String, headers: Map<String, String>): Boolean? = null
     fun resolve(base: String, url: String): String?
@@ -112,6 +122,12 @@ fun lavfOptions(s: Stream): String {
     val byKid = s.keys.filterKeys { it.length == 32 }.takeIf { s.keys.size > 1 && it.isNotEmpty() }?.entries?.joinToString(":") { "${it.key}=${it.value}" }
     return "$LAVF_OPTIONS,cenc_decryption_key=$first,decryption_key=$first" + byKid?.let { ",cenc_decryption_keys=[$it],decryption_keys=[$it]" }.orEmpty()
 }
+
+/** What channels are sent as, by mpv's names: HLS, DASH, and one long file. */
+private val LIVE_FORMATS = listOf("hls", "dash", "mpegts")
+
+/** Between two makings of the shaders that mix, as a finger moves them. */
+private const val DRAW_EVERY_MS = 60L
 
 /** A video in this app's own window: mpv decodes and lays subtitles in, the picture is handed over as it comes. */
 class MpvVideo(private val host: MpvHost, private val mpv: MpvCore?, private val bufferMb: Int, private var software: Boolean, private val sound: () -> Float = { 1f }, /** Where a source changes its requests: the address, its headers and whose link it belongs to; the address to ask instead, or null; always, if it is to come that way regardless. */ private val relay: suspend (String, Map<String, String>, String, Boolean) -> String? = { _, _, _, _ -> null }) : Player, Previews, TakesFrames {
@@ -199,14 +215,17 @@ class MpvVideo(private val host: MpvHost, private val mpv: MpvCore?, private val
         val t = thumbsNow() ?: return
         if (t.source != s) t.open(s, ms)
         t.want(ms)
+        if (!live && durationMs >= 180_000 && !fromPeers(s.url)) t.fill(durationMs) { spare }
     }
     private fun thumbsNow(): MpvThumbs? {
-        val t = thumbs ?: previewCore?.invoke()?.let(::MpvThumbs)?.also { thumbs = it } ?: run { previewCore = null; return null }
+        val t = thumbs ?: previewCore?.invoke()?.let { MpvThumbs(it, ::leads) }?.also { thumbs = it } ?: run { previewCore = null; return null }
         t.shape(ratio)
         // Near enough: a pixel of the line of time on a long film, and the gap between whole pictures on most streams.
         t.near = maxOf(10_000L, durationMs / 200)
         return t
     }
+    private suspend fun leads(s: MpvThumbs.Source) = host.leads(s.url, s.fields.associate { it.substringBefore(": ") to it.substringAfter(": ") } +
+        ("User-Agent" to s.agent) + (if (s.referrer.isEmpty()) emptyMap() else mapOf("Referer" to s.referrer)))
     /** What plays has enough loaded for something else to be read beside it. */
     private val spare get() = showing && !buffering && (bufferedMs - positionMs >= 10_000 || bufferedMs >= durationMs - 1000)
     override fun ready(): Boolean {
@@ -218,7 +237,7 @@ class MpvVideo(private val host: MpvHost, private val mpv: MpvCore?, private val
         if (s == null || durationMs <= 0 || !spare) return false
         val t = thumbsNow() ?: return true
         if (t.source != s) t.open(s, positionMs)
-        t.ahead(previewsAhead(durationMs)) { spare }
+        t.ahead(previewsAheadMore(durationMs)) { spare }
         return true
     }
     private val scope = MainScope()
@@ -280,7 +299,8 @@ class MpvVideo(private val host: MpvHost, private val mpv: MpvCore?, private val
     private fun get(name: String): String? = mpv?.get(name)
     private fun set(name: String, value: String) { if (!over) mpv?.set(name, value) }
     private fun command(vararg a: String) = if (over || mpv == null) -1 else mpv.command(*a)
-    private fun go(f: suspend () -> Unit) { scope.launch(work) { if (!over) runCatching { f() } } }
+    private fun go(f: suspend () -> Unit) { going(f) }
+    private fun going(f: suspend () -> Unit): Job = scope.launch(work) { if (!over) runCatching { f() } }
 
     // What was opened last: what mpv says of the one before is let go.
     @Volatile private var opened = 0
@@ -320,15 +340,18 @@ class MpvVideo(private val host: MpvHost, private val mpv: MpvCore?, private val
             if (now - told > 200 || id == 21) {
                 told = now
                 fun ms(name: String) = ((get(name)?.toDoubleOrNull() ?: 0.0) * 1000).toLong()
-                val pos = ms("time-pos"); val dur = ms("duration"); val ahead = ms("demuxer-cache-time")
+                val pos = ms("time-pos"); val ahead = ms("demuxer-cache-time"); val length = ms("duration")
+                val endless = if (mine == opened && begun == mine) endless(mine, length, ahead, host.now()) else false
+                val dur = if (endless == false) length else 0L
                 val saidThen = said
                 val paused = get("pause") == "yes"; val idle = get("core-idle") == "yes"; val starved = get("paused-for-cache") == "yes"; val waits = starved || get("seeking") == "yes"
-                val tall = get("video-params/h")?.toIntOrNull() ?: 0; val aspect = get("video-params/aspect")?.toDoubleOrNull()
+                val tall = get("video-params/h")?.toIntOrNull() ?: 0; // Turned a quarter (filmed upright): as wide as it was tall.
+                val aspect = get("video-params/aspect")?.toDoubleOrNull()?.let { a -> if (a > 0 && (get("video-params/rotate")?.toIntOrNull() ?: 0) % 180 != 0) 1 / a else a }
                 val asked = host.now()
                 if (mine == opened && begun == mine) redial(mine, pos, dur, ahead, paused, asked)
                 scope.launch {
                     if (mine != opened) return@launch
-                    if (!ended) { if (seekTo < 0) { positionMs = pos; toldAt = asked }; if (dur > 0) durationMs = dur }; live = liveKind && showing && durationMs <= 0
+                    if (!ended) { if (seekTo < 0) { positionMs = pos; toldAt = asked }; if (endless != false) durationMs = 0 else if (dur > 0) durationMs = dur }; live = showing && (endless == true || endless == false && liveKind && durationMs <= 0)
                     bufferedMs = maxOf(ahead, pos)
                     if (bidden == said && said == saidThen) { playing = !paused && !idle; going = !paused && !ended }; if (aspect != null && aspect > 0 && ratio != aspect.toFloat()) { ratio = aspect.toFloat(); go { fitted() } }; if (aspect != null && aspect > 0) shape = if (aspect >= 1) Way.Wide else Way.Tall; buffering = waits && !paused
                     if (tall > 0) height = tall
@@ -523,6 +546,27 @@ class MpvVideo(private val host: MpvHost, private val mpv: MpvCore?, private val
     @Volatile private var relayed: String? = null
     /** The address last given to mpv, to open again. */
     @Volatile private var loadedUrl: String? = null
+    private var endlessOf = 0; private var lengthFirst = 0L; private var lengthAt = 0L; private var grows: Boolean? = null
+    /**
+     * Whether what plays is sent as it happens, by what mpv says of it; null while that can't be told yet. mpv gives a live stream a
+     * "duration" too: as far as it has loaded, growing as it plays (16 s, 40 s, 48 s…), which showed a line of time and a speed on every
+     * channel (the owner's iPhone). A recording's is the same all along, and beyond what is loaded from the start. (Not by "seekable":
+     * every stream is made that, "force-seekable".)
+     */
+    private fun endless(mine: Int, length: Long, ahead: Long, now: Long): Boolean? {
+        if (endlessOf != mine) { endlessOf = mine; lengthFirst = 0; grows = null }
+        if (grows == true) return true
+        val format = get("file-format").orEmpty()
+        if (length <= 0 || LIVE_FORMATS.none { it in format }) return false
+        if (lengthFirst == 0L) { lengthFirst = length; lengthAt = now }
+        val loaded = length - ahead <= 2_000; val more = length - lengthFirst
+        // Taken for a recording (its pieces came slowly, or what is said to be loaded lags behind, as the owner's HBO channels), and it grew
+        // all the same: from a short start, as a long recording can turn out some seconds longer at its end. Not one long file, whose
+        // length is a guess in a recording too.
+        if (grows == false) { if (more > 4_000 && lengthFirst < 120_000 && "mpegts" !in format) grows = true; return grows }
+        if (!loaded) grows = false else if (more > 1_500) grows = true else if (now - lengthAt > 12_000) grows = false
+        return grows
+    }
     /** HLS, as live channels are: it has no length, as a recording always has. */
     private var liveKind = false
     /** Times a live channel was opened again; since when it has played on. */
@@ -608,7 +652,7 @@ class MpvVideo(private val host: MpvHost, private val mpv: MpvCore?, private val
             // Asked for as the stream itself is.
             val asked = headers
             if (stream.keys.isEmpty()) aside = MpvThumbs.Source(small ?: plain, asked.entries.firstOrNull { it.key.equals("User-Agent", true) }?.value ?: host.agent, asked.entries.firstOrNull { it.key.equals("Referer", true) }?.value ?: "",
-                asked.filter { (k, _) -> !k.equals("User-Agent", true) && !k.equals("Referer", true) && !k.equals("Range", true) }.map { (k, v) -> "$k: $v" })
+                asked.filter { (k, _) -> !k.equals("User-Agent", true) && !k.equals("Referer", true) && !k.equals("Range", true) }.map { (k, v) -> "$k: $v" }, file = stream.type != "M3U8")
             // The proxy set, unless it is this device's or its network's (the relay, TorrServer, a server at home).
             set("http-proxy", Proxying.forUrl(plain)?.url ?: "")
             val split = master?.let { pieces(it, mine) } ?: if (master == null) piecesAlone(mine) else null
@@ -769,11 +813,36 @@ class MpvVideo(private val host: MpvHost, private val mpv: MpvCore?, private val
     private var fontsDir: String? = null
     override fun subFont(f: SubFont?) { font = f }
     /** Anime4K's shaders ([Player.upscale]), drawn before the look. */
-    @kotlin.concurrent.Volatile private var upscaling: List<String> = emptyList()
+    var upscaling by mutableStateOf<List<String>>(emptyList()); private set
     override fun upscale(shaders: List<String>) { if (shaders != upscaling) { upscaling = shaders; drawOver() } }
-    private fun drawOver() {
-        val e = looks.effects; val up = upscaling
-        go { mpv?.let { m -> m.shaders(if (up.isEmpty() && !m.looksAlone) emptyList() else up + listOfNotNull(if (e.none) null else EffectShader.mpv(e))) } }
+    @kotlin.concurrent.Volatile private var upscaleStrength = 1f
+    override fun upscaleBy(strength: Float) { if (strength != upscaleStrength) { upscaleStrength = strength; if (upscaling.isNotEmpty()) drawSoon() } }
+    /** Before and after side by side ([Player.compare]): read by [MpvPicture] as it draws a look alone, written into mpv's shaders otherwise. */
+    var compared by mutableStateOf<Compare?>(null); private set
+    override fun compare(at: Compare?) { if (at != compared) { compared = at; if (mpv?.looksAlone != false || upscaling.isNotEmpty()) drawSoon() } }
+    /**
+     * A line or a dial moved with a finger comes many times a second, each a shader mpv makes anew: the last is given, no more than
+     * [DRAW_EVERY_MS] apart and never before mpv has taken the one before (they queued up, and the picture came seconds behind).
+     */
+    private var soon: Job? = null; private var stale = false
+    private fun drawSoon() {
+        stale = true
+        if (soon?.isActive == true) return
+        soon = scope.launch { while (stale && !over) { stale = false; delay(if (mpv?.dials == true) 16 else DRAW_EVERY_MS); drawOver().join() } }
+    }
+    /** The shaders mpv was last given, where only their dials change ([MpvCore.dials]). */
+    private var given: List<String>? = null; private var nudge = false
+    private fun drawOver(): Job {
+        val e = looks.effects; val up = upscaling; val c = compared
+        // The two shaders that mix are quick to make; Anime4K's own are kept by mpv, as they are the same words each time.
+        return going { mpv?.let { m ->
+            val video = c?.video ?: -1f; val shown = c?.shown ?: -1f; val live = m.dials
+            if (live) m.dial(LiveDials.of(e, shown, upscaleStrength, video))
+            val all = if (up.isEmpty() && !m.looksAlone) emptyList() else Anime4K.mixed(up, upscaleStrength, video, live) + listOfNotNull(if (e.none) null else EffectShader.mpv(e, shown, live))
+            if (!live || all != given) { given = all; m.shaders(all) }
+            // Held still, mpv keeps the picture it drew, whatever the dials are.
+            else if (!playing) { nudge = !nudge; m.shaders(nudged(all, nudge)) }
+        } }
     }
     /**
      * What [look] last gave mpv, so it is given only what changed: every setting saved (a speed chosen is saved, to start the next video at)
@@ -781,11 +850,13 @@ class MpvVideo(private val host: MpvHost, private val mpv: MpvCore?, private val
      */
     private val told = HashMap<String, String>()
     private fun tell(name: String, value: String): Boolean = (told.put(name, value) != value).also { if (it) set(name, value) }
+    override fun tune(e: VideoEffects) { val changed = e.drawn != looks.effects.drawn; looks = looks.copy(effects = e); if (changed) drawSoon() }
+    override val canUpscale get() = mpv?.shades ?: false
     override fun look(prefs: Prefs) {
-        val effects = prefs.effects != looks.effects
+        val effects = prefs.effects.drawn != looks.effects.drawn
         looks = prefs
         val font = font
-        if (effects) drawOver()
+        if (effects) drawSoon()
         fun colour(argb: Int) = "#" + argb.toUInt().toString(16).padStart(8, '0')
         go {
             loud()

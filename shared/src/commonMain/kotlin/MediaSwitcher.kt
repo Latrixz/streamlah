@@ -7,6 +7,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.*
@@ -84,7 +85,7 @@ fun BoxScope.MediaSwitcher(nav: Nav, wide: Boolean) {
     }
     // Behind: darker, as under the profile's menu, and a touch away closes.
     AnimatedVisibility(nav.mediaOpen, Modifier.matchParentSize(), enter = fadeIn(tween(if (still) 0 else if (fancy) 220 else 120)), exit = fadeOut(tween(if (still) 0 else 140))) {
-        Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = if (wide) .55f else .62f)).pointerInput(Unit) { detectTapGestures { nav.mediaOpen = false } })
+        Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = (if (wide) .55f else .62f) / (if (LocalBehind.current != null) 2 else 1))).pointerInput(Unit) { detectTapGestures { nav.mediaOpen = false } })
     }
     val origin = if (wide) TransformOrigin(0f, 0f) else TransformOrigin(.12f, 1f)
     val enter = when {
@@ -135,7 +136,7 @@ fun BoxScope.MediaSwitcher(nav: Nav, wide: Boolean) {
         var way by remember { mutableIntStateOf(1) }
         val first = remember { FocusRequester() }
         LaunchedEffect(Unit) { if (store.platform.keys) first.take() }
-        Column(Modifier.background(Ink.panel, shape).border(1.dp, Ink.line, shape).pointerInput(Unit) { detectTapGestures { } }.padding(10.dp), Arrangement.spacedBy(10.dp)) {
+        Column(Modifier.panelled(shape).border(1.dp, Ink.line, shape).pointerInput(Unit) { detectTapGestures { } }.padding(10.dp), Arrangement.spacedBy(10.dp)) {
             Row(Modifier.fillMaxWidth().padding(start = 6.dp), verticalAlignment = Alignment.CenterVertically) {
                 Txt(tr("Media"), type.small, Modifier.weight(1f))
                 Box(Modifier.pressable(14.dp) { editing = !editing }.padding(horizontal = 10.dp, vertical = 6.dp)) { Txt(if (editing) tr("Done") else tr("Edit"), type.label.copy(color = if (editing) Ink.pandan else Ink.mute)) }
@@ -272,10 +273,10 @@ private fun GrownBar(nav: Nav, editing: Boolean, edit: (Boolean) -> Unit, fancy:
     val first = remember { FocusRequester() }
     LaunchedEffect(Unit) { if (store.platform.keys) first.take() }
     Column(
-        Modifier.shadow(28.dp, shape).background(Ink.panel, shape)
+        Modifier.shadow(28.dp, shape).panelled(shape)
             .background(Brush.verticalGradient(listOf(tint.copy(alpha = .14f), Color.Transparent), endY = 360f), shape)
             .border(1.dp, Brush.verticalGradient(listOf(tint.copy(alpha = .4f), Ink.line)), shape)
-            .pointerInput(Unit) { detectTapGestures { } }.padding(horizontal = 10.dp).padding(top = 12.dp, bottom = 6.dp),
+            .pointerInput(Unit) { detectTapGestures { } }.then(if (LocalTabsBelow.current) Modifier.verticalScroll(androidx.compose.foundation.rememberScrollState()) else Modifier).padding(horizontal = 10.dp).padding(top = 12.dp, bottom = 6.dp),
     ) {
         Row(Modifier.fillMaxWidth().padding(start = 10.dp), verticalAlignment = Alignment.CenterVertically) {
             Txt(tr("Media"), type.small, Modifier.weight(1f))

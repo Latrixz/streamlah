@@ -1,5 +1,6 @@
 package com.streamlah
 
+import androidx.compose.ui.layout.layout
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
@@ -100,3 +101,9 @@ fun WordChips(name: String, example: String, now: String, bad: Boolean, modifier
 /** A setting's picture: its icon on a tile of its colour, a little smaller than on Settings' first page. */
 @Composable
 fun SettingIcon(icon: androidx.compose.ui.graphics.vector.ImageVector, hue: Color, size: Dp = 34.dp) = HueTile(icon, hue, size)
+
+/** Drawn [k] as large, all of it: as wide as it may be, and [k] as tall as it would be. */
+internal fun Modifier.shrunk(k: Float): Modifier = if (k == 1f) this else layout { m, c ->
+    val w = (c.maxWidth / k).toInt(); val p = m.measure(androidx.compose.ui.unit.Constraints(minWidth = w, maxWidth = w))
+    layout(c.maxWidth, (p.height * k).toInt()) { p.placeWithLayer(0, 0) { scaleX = k; scaleY = k; transformOrigin = androidx.compose.ui.graphics.TransformOrigin(0f, 0f) } }
+}

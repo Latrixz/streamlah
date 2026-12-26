@@ -18,7 +18,7 @@ import androidx.compose.ui.unit.dp
 import kotlinx.serialization.json.*
 
 /** A line under the search box: a search made before, a title of this person's own, or one that is known. */
-@Immutable data class Hint(val text: String, val kind: HintKind, val note: String? = null, val title: Title? = null)
+@Immutable data class Hint(val text: String, val kind: HintKind, val note: String? = null, val title: Title? = null, /** A film's or show's IMDb id. */ val imdb: String? = null)
 enum class HintKind { Typed, Recent, Mine, Known }
 
 private val lax = Json { ignoreUnknownKeys = true }
@@ -29,7 +29,7 @@ fun parseHints(text: String): List<Hint> = runCatching {
         fun s(k: String) = (o[k] as? JsonPrimitive)?.contentOrNull
         val film = when (s("qid")) { "movie", "tvMovie" -> true; "tvSeries", "tvMiniSeries" -> false; else -> return@mapNotNull null }
         if (s("id")?.startsWith("tt") != true) return@mapNotNull null
-        Hint(s("l")?.trim()?.ifEmpty { null } ?: return@mapNotNull null, HintKind.Known, listOfNotNull(s("y"), if (film) tr("Film") else tr("Series")).joinToString("  ·  "))
+        Hint(s("l")?.trim()?.ifEmpty { null } ?: return@mapNotNull null, HintKind.Known, listOfNotNull(s("y"), if (film) tr("Film") else tr("Series")).joinToString("  ·  "), imdb = s("id"))
     }.distinctBy { it.text.lowercase() }.take(8)
 }.getOrDefault(emptyList())
 

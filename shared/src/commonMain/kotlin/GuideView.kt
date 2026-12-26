@@ -65,9 +65,9 @@ fun ProgrammeBar(part: Float, modifier: Modifier = Modifier) {
 
 /** A channel's logo on a small square, or its first letters. */
 @Composable
-private fun ChannelLogo(c: Channel, size: Dp) {
+internal fun ChannelLogo(c: Channel, size: Dp) {
     val type = LocalType.current
-    Box(Modifier.size(size).background(Ink.raised, RoundedCornerShape(size / 4)), Alignment.Center) {
+    Box(Modifier.size(size).background(if (LocalOnPanel.current) Ink.line else Ink.raised, RoundedCornerShape(size / 4)), Alignment.Center) {
         val logo = c.title.poster
         var failed by remember(logo) { mutableStateOf(logo == null) }
         if (!failed) AsyncImage(logo, null, Modifier.fillMaxSize().padding(size * .14f), contentScale = ContentScale.Fit, onError = { failed = true })
@@ -175,7 +175,7 @@ fun GuideGrid(shown: List<Channel>, nav: Nav, start: Dp, edge: Dp, first: FocusR
                         if (kotlin.math.abs(at - now) < 9 * 60_000L) continue
                         Txt(clockText(at), type.small.copy(color = Ink.mute, fontSize = 12.5.sp), Modifier.offset { IntOffset((px(at) - x).roundToInt() + 6, 0) }.align(Alignment.CenterStart))
                     }
-                    Txt(clockText(now), type.small.copy(color = Color.White, fontWeight = FontWeight.Bold, fontSize = 12.sp), Modifier.offset { IntOffset((px(now) - x).roundToInt() - 22, 0) }.align(Alignment.CenterStart).background(Ink.chili, RoundedCornerShape(6.dp)).padding(horizontal = 6.dp, vertical = 2.dp))
+                    Txt(clockText(now), type.small.copy(color = Color.White, fontWeight = FontWeight.Bold, fontSize = 12.sp), Modifier.offset { IntOffset((px(now) - x).roundToInt() - if (ClockHours.twelve) 34 else 22, 0) }.align(Alignment.CenterStart).background(Ink.chili, RoundedCornerShape(6.dp)).padding(horizontal = 6.dp, vertical = 2.dp))
                 }
                 Box(Modifier.fillMaxSize()) {
                     Margins(0.dp, 60.dp) { LazyColumn(Modifier.fillMaxSize().focusRestorer(first ?: FocusRequester.Default).focusGroup().scrollBar(rows), rows, PaddingValues(start = start, end = edge, bottom = 60.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {

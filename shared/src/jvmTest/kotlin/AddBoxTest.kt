@@ -136,6 +136,90 @@ class AddBoxTest {
         assertEquals("$kei/index.json", assertIs<LinkIs.OfList>(runBlocking { s.whatIs("https://old.example/repo.json") }).repo.url)
     }
 
+    /**
+     * Yūzōnō's list pasted as its index.min.json (someone on Discord: "That link is not a list of extensions"): read as Aniyomi's by
+     * its index.pb, by itself where that is missing or can't be read, and never here twice under its two addresses.
+     */
+    @Test fun aniyomisListByEitherAddress() {
+        val yuzono = "https://raw.githubusercontent.com/yuzono/anime-repo/repo"
+        val real = DesktopPlatform(File("/tmp/none"), File("/tmp/none"), scope)
+        var readable = setOf("$yuzono/index.pb", "$yuzono/index.min.json")
+        fun store() = Store(object : Platform by real {
+            override val reads get() = true
+            override suspend fun read(name: String): String? = null
+            override suspend fun write(name: String, text: String) {}
+            override suspend fun fetch(url: String): String = throw Exception("HTTP 404")
+            override suspend fun follow(url: String): Pair<String, String> = throw Exception("HTTP 404")
+            override suspend fun manga(request: String): String = if (readable.any { "\"$it\"" in request })
+                """{"result":{"name":"Yuzono","anime":true,"extensions":[{"package":"eu.kanade.tachiyomi.animeextension.all.onsen","name":"Onsen","apk":"o.apk","version":12,"lang":"all"}]}}""" else """{"error":"HTTP 404"}"""
+        }, scope).also { runBlocking { it.start().join() } }
+        val link = "aniyomi://add-repo?url=${java.net.URLEncoder.encode("$yuzono/index.min.json", "UTF-8")}"
+        for (typed in listOf("$yuzono/index.min.json", link)) {
+            readable = setOf("$yuzono/index.pb", "$yuzono/index.min.json")
+            val f = assertIs<LinkIs.OfList>(runBlocking { store().whatIs(typed) }, typed)
+            assertEquals(Kind.Aniyomi, f.kind); assertEquals("$yuzono/index.pb", f.repo.url); assertEquals(Takes.Aniyomi, takesOf(f))
+            readable = setOf("$yuzono/index.min.json")
+            assertEquals("$yuzono/index.min.json", assertIs<LinkIs.OfList>(runBlocking { store().whatIs(typed) }, typed).repo.url)
+        }
+        // Added while only the old one could be read, then again when both can.
+        val s = store()
+        assertTrue(runBlocking { s.addRepo("$yuzono/index.min.json").await() })
+        readable = setOf("$yuzono/index.pb", "$yuzono/index.min.json")
+        for (typed in listOf("$yuzono/index.min.json", "$yuzono/index.pb", link)) {
+            assertTrue(assertIs<LinkIs.OfList>(runBlocking { s.whatIs(typed) }, typed).had, typed)
+            assertTrue(runBlocking { s.addRepo(typed).await() }, typed)
+            assertEquals(listOf("$yuzono/index.min.json"), s.saved.repos.map { it.url }, typed)
+        }
+        // Discover's directory may name it by the other address: offered once.
+        val other = Repo("$yuzono/index.pb", "Yuzono", plugins = s.saved.repos[0].plugins, manga = true, anime = true)
+        assertEquals(listOf("$yuzono/index.min.json"), s.discovery.withOwn(listOf(ListRead(other.url, other.name, other))).map { it.url })
+        assertEquals(Takes.Aniyomi, guessed("$yuzono/index.min.json"))
+    }
+
+    /**
+     * A list that moves to an index.pb, its index.min.json gone or "Outdated App" in its place: one here by the old address goes on
+     * by it, its extensions and updates the newer file's, in Discover too; a closed one keeps what it had, never the stand-in.
+     */
+    @Test fun aListThatMoves() {
+        val at = "https://raw.githubusercontent.com/someone/manga/repo"
+        val real = DesktopPlatform(File("/tmp/none"), File("/tmp/none"), scope)
+        fun list(v: Int, vararg names: String) = """{"result":{"name":"Some","extensions":[${names.joinToString(",") { """{"package":"eu.kanade.tachiyomi.extension.en.$it","name":"$it","apk":"https://x/$it.apk","version":$v,"lang":"en"}""" }}]}}"""
+        val old = list(1, "a", "b", "c", "d"); val outdated = list(1, "keiyoushi", "mihon")
+        val host = HashMap<String, String>(); val pages = HashMap<String, String>()
+        val s = Store(object : Platform by real {
+            override val reads get() = true
+            override suspend fun read(name: String): String? = null
+            override suspend fun write(name: String, text: String) {}
+            override suspend fun fetch(url: String): String = pages[url] ?: throw Exception("HTTP 404")
+            override suspend fun follow(url: String): Pair<String, String> = url to (pages[url] ?: throw Exception("HTTP 404"))
+            override suspend fun manga(request: String): String = host.entries.firstOrNull { "\"${it.key}\"" in request }?.value ?: """{"error":"HTTP 404"}"""
+        }, scope).also { runBlocking { it.start().join() } }
+        fun here() = s.saved.repos.single().let { r -> assertEquals("$at/index.min.json", r.url); r.plugins.map { it.name + it.version } }
+        host["$at/index.min.json"] = old
+        assertTrue(runBlocking { s.addRepo("$at/index.min.json").await() }); assertEquals(listOf("a1", "b1", "c1", "d1"), here())
+        // Moved, the old file a stand-in, then gone.
+        host["$at/index.min.json"] = outdated; host["$at/index.pb"] = list(2, "a", "b", "c", "d", "e")
+        runBlocking { s.refreshRepos(quiet = true).join() }; assertEquals(listOf("a2", "b2", "c2", "d2", "e2"), here())
+        host.remove("$at/index.min.json"); host["$at/index.pb"] = list(3, "a", "b", "c", "d", "e")
+        runBlocking { s.refreshRepos(quiet = true).join() }; assertEquals("a3", here().first())
+        // As Discover reads the address a directory names.
+        assertEquals(5, runBlocking { s.readList("$at/index.min.json") }.plugins.size)
+        // Pasted by its newer address, it is the one here.
+        assertTrue(runBlocking { s.addRepo("$at/index.pb").await() }); assertEquals("a3", here().first())
+        // Closed, or the newer file unreachable for a moment: what it had stays, refreshed, opened or pasted again.
+        host.remove("$at/index.pb"); host["$at/index.min.json"] = outdated
+        runBlocking { s.refreshRepos(quiet = true).join(); s.look(s.saved.repos.single()); s.addRepo("$at/index.min.json").await() }
+        assertEquals(5, here().size); assertEquals("a3", here().first())
+        // A list that only lost some, or is small, is as it is now.
+        host["$at/index.min.json"] = list(4, "b"); runBlocking { s.refreshRepos(quiet = true).join() }; assertEquals(listOf("b4"), here())
+        // A repo.json naming a newer list that isn't there (Komikku's), and the older list named index.json (Aniyomi's own).
+        val k = "https://k.example/repo"; host["$k/index.pb"] = old
+        pages["$k/repo.json"] = """{"index_v2":"https://gone.example/index.pb","meta":{"name":"K","signingKeyFingerprint":"ab"}}"""
+        assertEquals(4, assertIs<LinkIs.OfList>(runBlocking { s.whatIs("$k/repo.json") }).repo.plugins.size)
+        val o = "https://o.example/repo/index.json"; host[o] = old; pages[o] = """[{"name":"Aniyomi: Drive","pkg":"eu.kanade.tachiyomi.animeextension.all.drive","apk":"d.apk","code":1}]"""
+        assertEquals(o, assertIs<LinkIs.OfList>(runBlocking { s.whatIs(o) }).repo.url)
+    }
+
     @Test fun mihonsLinks() {
         val kei = "https://raw.githubusercontent.com/keiyoushi/extensions/repo/index.json"
         assertEquals(kei, listAddresses("mihon://extension-store?url=https%3A%2F%2Fraw.githubusercontent.com%2Fkeiyoushi%2Fextensions%2Frepo%2Findex.json").first())

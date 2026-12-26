@@ -19,6 +19,8 @@ class Pager(private val scope: CoroutineScope, first: Page?, private val load: s
     var loading by mutableStateOf(false); private set
     var more by mutableStateOf(first?.more ?: true); private set
     var failed by mutableStateOf<String?>(null); private set
+    /** It failed as the network blocks TMDB, which Secure DNS may get around. */
+    var blocked by mutableStateOf(false); private set
     private var page = if (first == null) 0 else 1
     private var job: Job? = null
 
@@ -33,7 +35,7 @@ class Pager(private val scope: CoroutineScope, first: Page?, private val load: s
                 val fresh = got.items.filter { have.add(it.url) }
                 items = items + fresh
                 more = got.more && fresh.isNotEmpty()
-            } catch (e: CancellationException) { throw e } catch (t: Throwable) { failed = t.message ?: tr("Could not load more") } finally { loading = false }
+            } catch (e: CancellationException) { throw e } catch (t: Throwable) { blocked = (t as? TmdbUnreached)?.blocked == true; failed = t.message ?: tr("Could not load more") } finally { loading = false }
         }.also { job = it }
     }
     fun stop() { job?.cancel(); more = false }

@@ -25,6 +25,7 @@ import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInRoot
+import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.platform.LocalTextToolbar
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.platform.LocalDensity
@@ -40,6 +41,8 @@ class Typed(val text: TextFieldState) {
     var bottom by mutableFloatStateOf(0f)
     /** Drawn along the top now: the field moves its own words out of its sight, so its handles, placed where it is (under the bar, lower down), don't show. */
     var showing by mutableStateOf(false)
+    /** Where the bar along the top is while it shows, in the window: a touch there is on the field too. */
+    var bar = Rect.Zero
 }
 
 /**
@@ -96,7 +99,7 @@ fun BoxScope.TypingAboveBar() {
 fun TypingBar(typed: Typed, modifier: Modifier = Modifier) {
     val type = LocalType.current
     Box(modifier.fillMaxWidth().background(Ink.base).drawBehind { drawLine(Ink.line, Offset(0f, size.height - 1), Offset(size.width, size.height - 1), 1.dp.toPx()) }
-        .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal)).height(TypingAbove.HIGH).padding(horizontal = 24.dp, vertical = 12.dp).testTag("typing-above")) {
+        .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal)).height(TypingAbove.HIGH).padding(horizontal = 24.dp, vertical = 12.dp).testTag("typing-above").onGloballyPositioned { typed.bar = it.boundsInWindow() }) {
         Row(Modifier.fillMaxSize().background(Ink.raised, RoundedCornerShape(27.dp)).border(2.dp, Ink.pandan, RoundedCornerShape(27.dp)).padding(start = 22.dp, end = 10.dp), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
             typed.icon?.let { Icon(it, 20.dp, Ink.mute) }
             Box(Modifier.weight(1f), Alignment.CenterStart) {

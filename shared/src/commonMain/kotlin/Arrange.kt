@@ -257,8 +257,11 @@ class GridArranging internal constructor(private val grid: androidx.compose.foun
     fun step(by: Int) {
         val k = moving ?: return; val l = order.toMutableList(); val i = l.indexOf(k); val j = (i + by).coerceIn(0, l.lastIndex)
         if (i == j) return
+        // As [follow]: the grid keeps its place by its first item, so one moved to the top went above it, out of sight.
+        val fi = grid.firstVisibleItemIndex; if (i == fi || j == fi) grid.requestScrollToItem(fi, grid.firstVisibleItemScrollOffset)
         l.removeAt(i); l.add(j, k); order = l
-        scope.launch { val seen = grid.layoutInfo.visibleItemsInfo; if (seen.none { it.index == j } || j < (seen.firstOrNull()?.index ?: 0) + columns || j > (seen.lastOrNull()?.index ?: 0) - columns) grid.animateScrollToItem((j - columns).coerceAtLeast(0)) }
+        // Once it is laid out so: scrolled sooner, it holds on to the old first one again.
+        scope.launch { withFrameNanos { }; val seen = grid.layoutInfo.visibleItemsInfo; if (seen.none { it.index == j } || j < (seen.firstOrNull()?.index ?: 0) + columns || j > (seen.lastOrNull()?.index ?: 0) - columns) grid.animateScrollToItem((j - columns).coerceAtLeast(0)) }
     }
     fun without(k: String) {
         val i = order.indexOf(k); order = order - k

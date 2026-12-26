@@ -197,8 +197,8 @@ class Filters(
 
 /**
  * The filter lists of Chrome's ad blockers, EasyList (ads) and EasyPrivacy (trackers), used by the websites the person
- * browses ([SiteBrowser]): fetched the first time one is opened, kept on the device, fetched again each week. Never by the
- * pages out of sight that find a website's videos, which keep [AdShield]'s own list: a list's server may be a player's.
+ * browses ([SiteBrowser]): fetched the first time one is opened, kept on the device, fetched again each week. The pages
+ * out of sight that find a website's videos go by them too ([forVideos]), but where a list has the player's own server.
  */
 object FilterLists {
     private val LISTS = listOf(
@@ -221,8 +221,10 @@ object FilterLists {
         private set
     /** The sites the person let ads on ([BrowserPrefs.adsAllowed]): their pages ask what they like and nothing is hidden, read by the platforms' pages from any thread. */
     @kotlin.concurrent.Volatile var allowed: Set<String> = emptySet()
+    /** Sites opened anyway though the lists have them ([SiteView.openAnyway]), until the app closes. */
+    @kotlin.concurrent.Volatile var passed: Set<String> = emptySet()
     /** Ads are let through on the page at [page] (an address or a server). */
-    fun offOn(page: String?): Boolean = allowed.isNotEmpty() && page != null && (siteOf(page) ?: siteOf("https://$page/")) in allowed
+    fun offOn(page: String?): Boolean = (allowed.isNotEmpty() || passed.isNotEmpty()) && page != null && (siteOf(page) ?: siteOf("https://$page/")).let { it in allowed || it in passed }
     /** Run in a page whose site was let ads: what [Filters.hideScript] hid is shown. */
     const val UNHIDE = "(function(){ var s = document.getElementById('__slHide'); if (s) s.remove(); })()"
     /** Servers the lists keep out, for the first open's card. */
@@ -245,6 +247,18 @@ object FilterLists {
         while (now == null && fetching) kotlinx.coroutines.delay(150)
         now
     } ?: now
+
+    /**
+     * The lists for a page out of sight at [url] (a player in [referer]'s page) whose video is looked for: without them an ad's
+     * own video was caught and played as the title's (a Windows user whose computer blocks ads by its DNS, AdGuard's, which Secure
+     * DNS in the app or a VPN goes past). Null, [AdShield]'s own list alone, where the person let the site's ads on, where the
+     * lists have the player's or the site's own server, or none came; short of memory, only those read already.
+     */
+    suspend fun forVideos(platform: Platform, scope: CoroutineScope, url: String, referer: String?): Filters? {
+        val f = (if (platform.lowMemory) now else awaited(platform, scope, 6_000)) ?: return null
+        return f.takeIf { videosBy(it, url, referer) }
+    }
+    internal fun videosBy(f: Filters, url: String, referer: String?) = listOfNotNull(url, referer).none { offOn(it) || f.refuses(hostIn(it).orEmpty(), null) }
 
     private suspend fun load(platform: Platform) {
         val texts = LISTS.mapNotNull { (name, _) -> runCatching { platform.read("filters-$name.txt") }.getOrNull()?.takeIf { it.isNotBlank() } }

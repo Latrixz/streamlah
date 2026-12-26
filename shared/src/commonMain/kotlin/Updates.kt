@@ -55,6 +55,8 @@ class Updates(private val store: Store, private val platform: Platform, private 
     var away by mutableStateOf(false)
     /** How to put it in place by hand (an iPhone), in its panel: this version's. */
     var sideloading by mutableStateOf<Release?>(null)
+    /** The version whose update was said, on a TV, to keep it from opening for a while ([updateAsk]): said once, not at Try again or Install too. */
+    private var told: String? = null
     private var job: Job? = null
     /** Coming down or being put in place. */
     val busy get() = step == UpdateStep.Down || step == UpdateStep.Ready
@@ -91,6 +93,8 @@ class Updates(private val store: Store, private val platform: Platform, private 
     fun install(r: Release, show: Boolean = true) {
         val url = r.url ?: run { if (r.sideload != null) sideloading = r else platform.openPage(r.page); return }
         if (busy) { if (show) open = true; return }
+        // Android doesn't let the app open while it compiles it, minutes on a TV's slow chip: said before, as nothing can be then.
+        if (platform.isTv && platform.updateAsks && told != r.version) NavHolder.nav?.let { it.sheet = updateAsk(r) { told = r.version; install(r, show) }; return }
         coming = r; step = UpdateStep.Down; away = false; got = 0L; whole = r.size; speed = 0L; failed = null; open = show; offered = null; said = tr("Downloading the update")
         job = scope.launch {
             val me = coroutineContext.job

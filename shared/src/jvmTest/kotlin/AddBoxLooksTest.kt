@@ -5,6 +5,9 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.asSkiaBitmap
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.*
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -80,6 +83,50 @@ class AddBoxLooksTest {
             onNode(hasStateDescription("guessed") and hasAnyDescendant(hasText("CloudStream")), useUnmergedTree = true).assertExists()
             assertEquals(1, onAllNodes(hasStateDescription("guessed"), useUnmergedTree = true).fetchSemanticsNodes().size)
         }
+    }
+
+    /** On a phone a touch outside the field, or a scroll, puts the keyboard away: it hid what was found. The field, its buttons and one that writes in it leave it. */
+    @Test fun keyboardGoesAway() = runComposeUiTest {
+        val s = store(tv = false, touch = true); val nav = Nav(); nav.adding = Adding()
+        var hidden = 0
+        val keys = object : androidx.compose.ui.platform.SoftwareKeyboardController { override fun show() {}; override fun hide() { hidden++ } }
+        val one = androidx.compose.foundation.text.input.TextFieldState(); val other = androidx.compose.foundation.text.input.TextFieldState(); var done = 0
+        // As on a touchscreen, where a button pressed takes no focus (this test's window counts as a keyboard's, where it would).
+        @Composable fun touched(name: String, does: () -> Unit) = Txt(name, LocalType.current.label, Modifier.pointerInput(Unit) { detectTapGestures { does() } }.padding(12.dp))
+        setContent { CompositionLocalProvider(LocalStore provides s, LocalType provides rememberType(), LocalWide provides false, androidx.compose.ui.platform.LocalSoftwareKeyboardController provides keys) {
+            Box(Modifier.size(390.dp, 844.dp).keyboardAway()) {
+                nav.adding?.let { a -> key(a) { AddPanel(a, nav, Modifier) } }
+                if (nav.adding == null) Column {
+                    Field(one, "One", Modifier.testTag("one")) {}; Row(Modifier.besideTyping()) { Field(other, "Two", Modifier.weight(1f).testTag("two")) {}; touched("Beside") {} }
+                    touched("Writes") { other.edit { append("x") } }; touched("Does") { done++ }
+                }
+            }
+        } }
+        waitForIdle()
+        fun settle() { mainClock.advanceTimeBy(300); waitForIdle() }
+        val box = onNode(hasSetTextAction())
+        box.performTouchInput { click() }; settle(); box.assertIsFocused()
+        // Touched again: still typed in.
+        box.performTextInput("anime"); settle()
+        box.performTouchInput { click(androidx.compose.ui.geometry.Offset(width * .3f, height / 2f)) }; settle(); box.assertIsFocused(); assertEquals(0, hidden)
+        // The drawer's own ground, which keeps the focus in it.
+        onNodeWithText(tr("Add anything")).performTouchInput { click() }; settle()
+        box.assertIsNotFocused(); assertEquals(1, hidden); assertNotNull(nav.adding)
+        // Scrolled: the keyboard goes, the field keeps the focus.
+        box.performTouchInput { click() }; settle(); box.assertIsFocused()
+        onNodeWithText(tr("Add anything")).performTouchInput { swipeUp(centerY, centerY - 200f, 200) }; settle()
+        assertEquals(2, hidden); box.assertIsFocused()
+        // To another field: that one has it. A button that writes in it, or is beside it (a chat's Send), leaves it there.
+        runOnIdle { nav.adding = null }; settle()
+        onNodeWithTag("one").performTouchInput { click() }; settle(); onNodeWithTag("one").assertIsFocused()
+        val before = hidden
+        onNodeWithTag("two").performTouchInput { click() }; settle(); onNodeWithTag("two").assertIsFocused()
+        onNodeWithText("Writes").performTouchInput { click() }; settle()
+        assertEquals("x", other.text.toString()); onNodeWithTag("two").assertIsFocused()
+        onNodeWithText("Beside").performTouchInput { click() }; settle(); onNodeWithTag("two").assertIsFocused()
+        assertEquals(before, hidden)
+        onNodeWithText("Does").performTouchInput { click() }; settle(); onNodeWithTag("two").assertIsNotFocused()
+        assertEquals(before + 1, hidden); assertEquals(1, done)
     }
 
     @Test fun listCardPicks() {

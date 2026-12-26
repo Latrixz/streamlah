@@ -95,6 +95,7 @@ internal fun inScriptOf(lang: String, c: Char): Boolean? {
         "ja" -> n in 0x3040..0x30FF || n in 0x4E00..0x9FFF || n in 0x3400..0x4DBF
         "zh" -> n in 0x4E00..0x9FFF || n in 0x3400..0x4DBF
         "th" -> n in 0x0E00..0x0E7F
+        "my" -> n in 0x1000..0x109F || n in 0xAA60..0xAA7F
         "hi", "mr", "ne" -> n in 0x0900..0x097F
         "ta" -> n in 0x0B80..0x0BFF
         "bn" -> n in 0x0980..0x09FF

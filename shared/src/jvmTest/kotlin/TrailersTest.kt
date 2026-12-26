@@ -28,20 +28,38 @@ class TrailersTest {
         override val heights = emptyList<Int>(); override val chosenHeight = 0; override val speed = 1f
         override fun selectSubtitle(id: String?) {}; override fun selectAudio(id: String) {}; override fun selectHeight(height: Int) {}; override fun changeSpeed(to: Float) {}; override fun delaySubtitles(ms: Long) {}; override fun look(prefs: Prefs) {}
     }
+    private var scenes = false
+    /** YouTube plays the Hindi ones on its own page alone; the pages opened. */
+    private var closed = false; private val opened = ArrayList<String>()
+    /** Those YouTube's player may show in the app; and that player, as the app drives it. */
+    private var embeds = emptySet<String>(); private var tube: Shown? = null
+    private class Shown(val headers: Map<String, String>, url: String) : TubePlayer {
+        val went = mutableListOf(url); var hidden = false; var closed = false
+        override var gone by mutableStateOf(false); override var onLink: ((String?) -> Unit)? = null
+        @Composable override fun Page(modifier: Modifier) { Box(modifier.background(Color(0xFF5D86A8))) }
+        override fun go(url: String) { went += url }
+        override fun covered(on: Boolean) { hidden = on }
+        override fun close() { closed = true }
+    }
     private fun platform(imdb: Boolean = true, quiet: Player? = null, files: MutableMap<String, String> = HashMap()): Platform {
         val real = DesktopPlatform(File("/tmp/none"), File("/tmp/none"), scope)
         return object : Platform by real {
             @Composable override fun rememberPreview(): Player? = quiet
             @Composable override fun Video(player: Player, modifier: Modifier, zoom: Zoom) { Box(modifier.background(Brush.linearGradient(listOf(Color(0xFF38506B), Color(0xFFC0884F), Color(0xFF1B2A38))))) }
+            override fun openPage(url: String): Boolean { opened += url; return true }
+            override val playsTube get() = true
+            override suspend fun tubePlayer(url: String, headers: Map<String, String>): TubePlayer = Shown(headers, url).also { tube = it }
             override suspend fun read(name: String): String? = files[name]
             override suspend fun write(name: String, text: String) { files[name] = text }
             override suspend fun fetch(url: String): String { asked += url; throw java.io.IOException("HTTP 404") }
             override suspend fun send(url: String, headers: Map<String, String>, body: String?, method: String?): Answer {
                 asked += url + " " + body.orEmpty()
+                if ("/oembed?" in url) return Answer(if (embeds.any { it in url }) 200 else 401, ByteArray(0))
                 val text = when {
                     "imdb.com" in url && headers["x-imdb-client-name"] == null -> return Answer(403, ByteArray(0))
                     "imdb.com" in url && "title(id" in body!! -> if (imdb && "tt0000001" in body) """{"data":{"title":{"latestTrailer":null,"primaryVideos":{"edges":[{"node":{"id":"vi9","contentType":{"id":"amzn1.imdb.video.contenttype.clip"}}},{"node":{"id":"vi123","contentType":{"id":"amzn1.imdb.video.contenttype.trailer"}}}]}}}}""" else """{"data":{"title":{"latestTrailer":null}}}"""
                     "imdb.com" in url -> """{"data":{"video":{"playbackURLs":[{"url":"https://v/1080.mp4","videoMimeType":"MP4","videoDefinition":"DEF_1080p"},{"url":"https://v/m.m3u8","videoMimeType":"M3U8","videoDefinition":"DEF_AUTO"},{"url":"https://v/sd.mp4","videoMimeType":"MP4","videoDefinition":"DEF_SD"}]}}}"""
+                    "youtubei/v1/player" in url && closed && "\"videoId\":\"hindi" in body!! -> """{"playabilityStatus":{"status":"OK"},"streamingData":{"adaptiveFormats":[{"itag":137,"url":"https://g/137"}]}}"""
                     "youtubei/v1/player" in url && "\"IOS\"" in body!! -> """{"playabilityStatus":{"status":"OK"},"streamingData":{"adaptiveFormats":[{"itag":137,"url":"https://g/137"}]}}"""
                     "youtubei/v1/player" in url && "ANDROID_VR" in body!! -> """{"playabilityStatus":{"status":"OK"},"streamingData":{"formats":[{"itag":18,"url":"https://g/18"}]}}"""
                     "youtubei/v1/player" in url -> """{"playabilityStatus":{"status":"LOGIN_REQUIRED"}}"""
@@ -52,6 +70,10 @@ class TrailersTest {
                     "youtubei/v1/search" in url && "Hindi" in body!! && "Crash Landing" in body && "dubbed scene" in body -> """{"contents":{"a":[
                         {"videoRenderer":{"videoId":"wholefilm01","title":{"runs":[{"text":"Crash Landing on You Full Movie Hindi Dubbed"}]},"lengthText":{"simpleText":"58:10"}}},
                         {"videoRenderer":{"videoId":"hindiclip01","title":{"runs":[{"text":"Crash Landing on You | हिंदी में | Best Scene"}]},"lengthText":{"simpleText":"4:05"}}}]}}"""
+                    "youtubei/v1/search" in url && scenes && "Queen of Tears Hindi dubbed scene" in body!! -> """{"contents":{"a":[
+                        {"videoRenderer":{"videoId":"hinditrail1","title":{"runs":[{"text":"Queen of Tears | Hindi Trailer"}]},"lengthText":{"simpleText":"1:41"}}},
+                        {"videoRenderer":{"videoId":"explained01","title":{"runs":[{"text":"Queen of Tears explained in Hindi"}]},"lengthText":{"simpleText":"5:00"}}},
+                        {"videoRenderer":{"videoId":"hindiscene1","title":{"runs":[{"text":"Queen of Tears best scene in Hindi dubbed"}]},"lengthText":{"simpleText":"3:12"}}}]}}"""
                     "youtubei/v1/search" in url && "Hindi" in body!! -> """{"contents":{"a":[]}}"""
                     "youtubei/v1/search" in url -> """{"contents":{"a":[{"videoRenderer":{"videoId":"clip0000001","title":{"runs":[{"text":"Queen of Tears | Official Clip"}]},"lengthText":{"simpleText":"4:25"}}},
                         {"videoRenderer":{"videoId":"other000001","title":{"runs":[{"text":"Another Show | Official Trailer"}]},"lengthText":{"simpleText":"1:30"}}},
@@ -82,8 +104,9 @@ class TrailersTest {
         // Neither HLS nor a file with its sound from the iPhone's answer: Quest's has the 360p one.
         val yt = t.streams("yt:dQw4w9WgXcQ").links
         assertEquals(listOf("https://g/18"), yt.map { it.url }); assertEquals(360, yt[0].quality)
-        assertEquals("qgN3YCu8NmU", t.youTubeSearch("Queen of Tears", 2024, false), "not a clip, another show's, or a long reaction")
-        assertNull(t.youTubeSearch("Hidden Love", null, false))
+        assertEquals(listOf("qgN3YCu8NmU"), t.youTubeSearch("Queen of Tears", 2024, false), "not a clip, another show's, or a long reaction")
+        assertEquals(emptyList(), t.youTubeSearch("Hidden Love", null, false))
+        assertEquals(listOf("qgN3YCu8NmU"), t.youTubeSearch("Queen of Tears (2024)", 2024, false), "a year in its source's name isn't in the video's (issue 53)")
         assertEquals("https://v/a.mp4", t.streams("https://v/a.mp4").links.single().url)
     }
 
@@ -93,9 +116,10 @@ class TrailersTest {
      */
     @Test fun dubbed() = runBlocking<Unit> {
         val t = Trailers(platform())
-        assertEquals("hinditrail1", t.youTubeDubbed("Queen of Tears", 2024, "Hindi", false))
-        assertNull(t.youTubeDubbed("Queen of Tears", 2024, "Malay", false), "Malayalam isn't Malay")
-        assertEquals("hindiclip01", t.youTubeDubbed("Crash Landing on You", 2019, "Hindi", true), "written हिंदी; not the whole film")
+        assertEquals(listOf("hinditrail1"), t.youTubeDubbed("Queen of Tears", 2024, "Hindi", false))
+        assertEquals(listOf("hinditrail1"), t.youTubeDubbed("Queen of Tears (2024) Season 1 NetFlix : Dual-Audio (Hindi-Korean) 720p WEB-DL", 2024, "Hindi", false), "issue 53")
+        assertEquals(emptyList(), t.youTubeDubbed("Queen of Tears", 2024, "Malay", false), "Malayalam isn't Malay")
+        assertEquals(listOf("hindiclip01"), t.youTubeDubbed("Crash Landing on You", 2019, "Hindi", true), "written हिंदी; not the whole film")
         val files = HashMap<String, String>()
         val store = Store(platform(files = files), scope); store.start().join()
         assertNull(store.trailerLanguage())
@@ -125,13 +149,114 @@ class TrailersTest {
         store.setPrefs { it.copy(trailer = it.trailer.copy(clips = true)) }
         assertEquals("yt:hindiclip01", store.trailerSoon(other, od, "Hindi").await().data)
         withTimeout(5000) { while ("hindiclip01" !in files["trailers.json"].orEmpty()) delay(20) }
-        assertTrue("\"${other.key}|Hindi\":\"clip|yt:hindiclip01\"" in files["trailers.json"]!!, files["trailers.json"])
+        assertTrue("\"${other.key}|Hindi\":\"scene|yt:hindiclip01\"" in files["trailers.json"]!!, files["trailers.json"])
         val again = Store(platform(files = files), scope); again.start().join()
         asked.clear()
         val kept = again.trailerSoon(other, null, "Hindi").await()
         assertEquals("yt:hindiclip01", kept.data); assertTrue(kept.clip); assertEquals("Hindi", kept.lang)
         assertTrue(asked.none { "youtube" in it }, "asked again: $asked")
     }
+
+    /** Issue 53: a dubbed trailer and a dubbed scene both found: Hindi, Hindi clip, Original, each playing its own; the scene for this page alone. */
+    @Test fun heroBoth() { for (wide in listOf(false, true)) runComposeUiTest {
+        mainClock.autoAdvance = true; scenes = true
+        try {
+            val quiet = Quiet()
+            val store = Store(platform(quiet = quiet), CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)); runBlocking { store.start().join() }
+            store.setPrefs { it.copy(audio = "Hindi", trailer = it.trailer.copy(wait = 0)) }
+            val show = Title("Queen of Tears (2024)", "w", "Nowhere/Nowhere", type = "TvSeries", year = 2024)
+            val d = Details(show, "What happens in it.", null, listOf("Drama"), null, null, listOf(Episode(null, 1, 1, "e1", null, null, null)), emptyList())
+            val nav = Nav()
+            setContent { CompositionLocalProvider(LocalStore provides store, LocalType provides rememberType(), LocalWide provides wide) {
+                Box(Modifier.size(if (wide) 960.dp else 360.dp, if (wide) 540.dp else 800.dp).background(Ink.base)) { DetailsScreen(remember { Screen.DetailsOf(show).also { it.details = d } }, nav) }
+            } }
+            fun playing(): String { onNodeWithContentDescription("Full screen").performClick(); waitForIdle(); return (nav.stack.last() as Screen.Play).episodes.single().name.orEmpty().also { nav.stack.removeAt(nav.stack.lastIndex); waitForIdle() } }
+            fun comes(name: String) { waitUntil(timeoutMillis = 10_000) { onAllNodesWithContentDescription("Full screen").fetchSemanticsNodes().isNotEmpty() && playing() == name } }
+            waitUntil(timeoutMillis = 10_000) { quiet.given != null && onAllNodesWithText("Hindi clip").fetchSemanticsNodes().isNotEmpty() }
+            assertEquals("Trailer in Hindi", playing())
+            onNodeWithText("Hindi clip").performClick(); comes("Clip in Hindi"); assertTrue(store.prefs.trailer.dubbed)
+            System.getenv("LOOKS")?.let { dir -> repeat(10) { Thread.sleep(100); waitForIdle() }; File(dir).mkdirs(); File(dir, "hero-both-${if (wide) "wide" else "phone"}.png").writeBytes(org.jetbrains.skia.Image.makeFromBitmap(onRoot().captureToImage().asSkiaBitmap()).encodeToData()!!.bytes) }
+            // The switch keeps clear of Full screen and the sound beside it.
+            assertFalse(onNodeWithText("Original").fetchSemanticsNode().boundsInRoot.overlaps(onNodeWithContentDescription("Full screen").fetchSemanticsNode().boundsInRoot)); assertTrue(onNodeWithText("Original").fetchSemanticsNode().boundsInRoot.right < with(density) { (if (wide) 960 else 360).dp.toPx() })
+            onNodeWithText("Original").performClick(); comes("Trailer"); assertFalse(store.prefs.trailer.dubbed)
+            onNodeWithText("Hindi").performClick(); comes("Trailer in Hindi")
+        } finally { scenes = false }
+    } }
+
+    /** Issue 53: Hindi ones YouTube plays only on its own page: its own trailer plays here, the switch and the button open theirs there; a name of the page's that isn't the trailer's gives way to the row's. */
+    @Test fun outside() { for (wide in listOf(false, true)) runComposeUiTest {
+        mainClock.autoAdvance = true; scenes = true; closed = true; opened.clear()
+        try {
+            val quiet = Quiet()
+            val store = Store(platform(quiet = quiet), CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)); runBlocking { store.start().join() }
+            store.setPrefs { it.copy(audio = "Hindi", trailer = it.trailer.copy(wait = 0)) }
+            val show = Title("Queen of Tears (2024)", "w", "Nowhere/Nowhere", type = "TvSeries", year = 2024)
+            val d = Details(show.copy(name = "Show Business"), "What happens in it.", null, listOf("Drama"), null, null, listOf(Episode(null, 1, 1, "e1", null, null, null)), emptyList())
+            val found = runBlocking { store.dubbedTrailer(show, d, "Hindi") }
+            assertNull(found.data); assertTrue(found.outside); assertEquals("https://www.youtube.com/watch?v=hinditrail1", found.page); assertFalse(found.clip)
+            val nav = Nav()
+            setContent { CompositionLocalProvider(LocalStore provides store, LocalType provides rememberType(), LocalWide provides wide) {
+                Box(Modifier.size(if (wide) 960.dp else 360.dp, if (wide) 540.dp else 800.dp).background(Ink.base)) { DetailsScreen(remember { Screen.DetailsOf(show).also { it.details = d } }, nav) }
+            } }
+            waitUntil(timeoutMillis = 10_000) { quiet.given != null && onAllNodesWithText("Hindi clip ↗").fetchSemanticsNodes().isNotEmpty() }
+            assertEquals(null, runBlocking { store.trailerSoon(show, d).await() }.lang)
+            System.getenv("LOOKS")?.let { dir -> repeat(10) { Thread.sleep(100); waitForIdle() }; File(dir).mkdirs(); File(dir, "hero-outside-${if (wide) "wide" else "phone"}.png").writeBytes(org.jetbrains.skia.Image.makeFromBitmap(onRoot().captureToImage().asSkiaBitmap()).encodeToData()!!.bytes) }
+            assertFalse(onNodeWithText("Original").fetchSemanticsNode().boundsInRoot.overlaps(onNodeWithContentDescription("Full screen").fetchSemanticsNode().boundsInRoot)); assertTrue(onNodeWithText("Original").fetchSemanticsNode().boundsInRoot.right < with(density) { (if (wide) 960 else 360).dp.toPx() })
+            onNodeWithText("Hindi ↗").performClick(); waitForIdle(); onNodeWithText("Hindi clip ↗").performClick(); waitForIdle()
+            assertEquals(listOf("hinditrail1", "hindiscene1").map { "https://www.youtube.com/watch?v=$it" }, opened.toList()); assertTrue(nav.stack.none { it is Screen.Play })
+            // The page's Trailer: the three to choose from.
+            onAllNodes(hasText("Trailer") and hasClickAction())[0].performClick(); waitForIdle()
+            assertEquals(listOf("Trailer in Hindi", "Clip in Hindi", "Original"), nav.sheet!!.actions.map { it.first })
+            nav.sheet!!.actions[0].second(); assertEquals(3, opened.size)
+            nav.sheet!!.actions[2].second(); assertEquals("Trailer", (nav.stack.last() as Screen.Play).episodes.single().name)
+        } finally { scenes = false; closed = false }
+    } }
+
+    /**
+     * Issue 53: one YouTube lets apps show plays in its player over the page, told who asks: the switch has no arrow for it, what plays
+     * beneath waits, the clip and the original are chosen there, a link in it opens YouTube, and Close takes it away.
+     */
+    @Test fun tubePanel() { for ((wide, lang) in listOf(true to "en", false to "en", true to "ta", false to "ta", false to "ar", true to "zh")) runComposeUiTest {
+        mainClock.autoAdvance = true; scenes = true; closed = true; opened.clear(); embeds = setOf("hinditrail1", "hindiscene1"); tube = null
+        try {
+            val quiet = Quiet()
+            val store = Store(platform(quiet = quiet), CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)); runBlocking { store.start().join() }
+            store.setPrefs { it.copy(audio = "Hindi", trailer = it.trailer.copy(wait = 0)) }
+            val show = Title("Queen of Tears", "w", "Nowhere/Nowhere", type = "TvSeries", year = 2024)
+            val d = Details(show, "What happens in it.", null, listOf("Drama"), null, null, listOf(Episode(null, 1, 1, "e1", null, null, null)), emptyList())
+            runBlocking { Lang.use(lang) }
+            val nav = Nav(); val hindi = tr("Hindi"); val clip = tr("{1} clip", hindi)
+            nav.stack.add(Screen.DetailsOf(show).also { it.details = d })
+            setContent { CompositionLocalProvider(LocalStore provides store, LocalType provides rememberType(), LocalWide provides wide) {
+                Box(Modifier.size(if (wide) 960.dp else 360.dp, if (wide) 640.dp else 800.dp).background(Ink.base)) {
+                    nav.stack.firstOrNull()?.let { DetailsScreen(it as Screen.DetailsOf, nav) }
+                    Slides(nav.tube) { v, slide -> key(v) { TubePanel(v, nav, slide) } }
+                }
+            } }
+            fun shut() { onNodeWithContentDescription(tr("Close")).performClick(); waitForIdle(); assertNull(nav.tube); assertTrue(tube!!.closed); waitUntil(timeoutMillis = 5_000) { onAllNodesWithTag("tube").fetchSemanticsNodes().isEmpty() } }
+            waitUntil(timeoutMillis = 10_000) { quiet.given != null && onAllNodesWithText(clip).fetchSemanticsNodes().isNotEmpty() }
+            onNodeWithText(hindi).performClick(); waitUntil(timeoutMillis = 10_000) { tube != null }; waitForIdle()
+            val first = tube!!
+            assertEquals(listOf(tubeAddress("hinditrail1")), first.went.toList()); assertTrue(first.headers["Referer"]!!.startsWith("https://")); assertTrue(opened.isEmpty())
+            System.getenv("LOOKS")?.let { dir -> repeat(6) { Thread.sleep(80); waitForIdle() }; File(dir).mkdirs(); File(dir, "tube-$lang-${if (wide) "wide" else "phone"}.png").writeBytes(org.jetbrains.skia.Image.makeFromBitmap(onRoot().captureToImage().asSkiaBitmap()).encodeToData()!!.bytes) }
+            val seen = onNodeWithTag("tube").fetchSemanticsNode().boundsInRoot
+            assertTrue(seen.left >= 0 && seen.right <= with(density) { (if (wide) 960 else 360).dp.toPx() } && kotlin.math.abs(seen.width / seen.height - 16f / 9f) < .05f, "$seen")
+            // The clip, in the same player; a menu over it puts it out of sight.
+            onAllNodesWithText(clip).let { it[it.fetchSemanticsNodes().size - 1] }.performClick(); waitForIdle()
+            assertEquals(tubeAddress("hindiscene1"), first.went.last()); assertSame(first, tube)
+            nav.sheet = Sheet("A question", null, listOf("Yes" to {})); waitForIdle(); assertTrue(first.hidden); nav.sheet = null; waitForIdle(); assertFalse(first.hidden)
+            // The original: back to the page, where it plays.
+            onAllNodesWithText(tr("Original")).let { it[it.fetchSemanticsNodes().size - 1] }.performClick(); waitForIdle(); assertNull(nav.tube); assertTrue(first.closed)
+            waitUntil(timeoutMillis = 5_000) { onAllNodesWithTag("tube").fetchSemanticsNodes().isEmpty() }
+            // Again, and closed; then a link pressed in it.
+            tube = null; onNodeWithText(hindi).performClick(); waitUntil(timeoutMillis = 10_000) { tube != null }; waitForIdle(); shut()
+            tube = null; onNodeWithText(hindi).performClick(); waitUntil(timeoutMillis = 10_000) { tube?.onLink != null }; tube!!.onLink!!(null); waitForIdle()
+            assertNull(nav.tube); assertEquals(listOf("https://www.youtube.com/watch?v=hinditrail1"), opened.toList())
+            // Gone with its page.
+            tube = null; waitUntil(timeoutMillis = 5_000) { onAllNodesWithTag("tube").fetchSemanticsNodes().isEmpty() }
+            onNodeWithText(hindi).performClick(); waitUntil(timeoutMillis = 10_000) { tube?.onLink != null }; nav.stack.clear(); waitForIdle(); assertTrue(tube!!.closed); assertNull(nav.tube)
+        } finally { scenes = false; closed = false; embeds = emptySet(); runBlocking { Lang.use("en") } }
+    } }
 
     /**
      * Issue 37 on a title's page: the trailer plays in Hindi, its switch beside Fullscreen and its sound; Original plays its own and is kept

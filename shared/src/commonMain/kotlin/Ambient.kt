@@ -54,10 +54,11 @@ fun ImageRequest.Builder.poster(t: Title, url: String? = t.poster) = apply {
  * Drawing it is a single stretched quad: no blur, no gradient and no layer per frame.
  */
 /** What lights the room: the title (for its request headers), the picture, and whether the picture itself shows. */
-@Immutable data class Light(val title: Title, val art: String, val wide: Boolean, /** Over the whole screen, dark enough to read on. */ val full: Boolean = false, /** Where [art] isn't there. */ val or: String? = null, /** A [full] one's screen in pixels: made at its shape and size, not stretched to it. */ val screen: IntSize? = null,
+@Immutable data class Light(val title: Title, val art: String, val wide: Boolean, /** Over the whole screen, dark enough to read on. */ val full: Boolean = false, /** Where [art] isn't there. */ val or: String? = null, /** The same, [art] still asked for as the title's own pictures are. */ val spare: String? = null, /** A [full] one's screen in pixels: made at its shape and size, not stretched to it. */ val screen: IntSize? = null,
     /** A [full] one's other pictures, tried in turn where [art] is too small for the screen: the first that is big enough, else the biggest. */ val more: List<String> = emptyList(),
     /** Of these, the one asked for without the title's request headers (not of its site). */ val bare: String? = null,
     /** A [wide] one behind words down the middle (Home's banner): the art across the whole width, darker in the middle below. */ val centre: Boolean = false,
+    /** A [centre] one whose words are at the start (a phone on its side, a tablet): darker there, the rest of the picture clear. */ val start: Boolean = false,
     /** A [full] one as it is: what lies over it brings its own shade. */ val clean: Boolean = false)
 
 /** [light] is read outside composition: a new one swaps the picture and rebuilds nothing. */
@@ -93,8 +94,8 @@ fun rememberAmbient(light: () -> Light?): State<ImageBitmap?> {
                     if (k <= 1.5f) break
                 }
                 best ?: return@collectLatest
-            } else get(l.art) ?: l.or?.let { get(it) } ?: return@collectLatest
-            out.value = withContext(Dispatchers.Default) { image.asSoftwareBitmap().let { if (shape != null) cover(it, shape.width, shape.height, l.clean) else bake(it, l.wide, sharp, l.wide && l.centre) }.uploaded() }
+            } else get(l.art) ?: (l.or ?: l.spare)?.let { get(it) } ?: return@collectLatest
+            out.value = withContext(Dispatchers.Default) { image.asSoftwareBitmap().let { if (shape != null) cover(it, shape.width, shape.height, l.clean) else bake(it, l.wide, sharp, l.wide && l.centre, l.start) }.uploaded() }
         }
     }
     return out
@@ -136,7 +137,7 @@ private fun cover(src: ImageBitmap, W: Int, H: Int, clean: Boolean = false): Ima
     return out
 }
 
-private fun bake(src: ImageBitmap, wide: Boolean, sharp: Boolean, centre: Boolean = false): ImageBitmap {
+private fun bake(src: ImageBitmap, wide: Boolean, sharp: Boolean, centre: Boolean = false, start: Boolean = false): ImageBitmap {
     val W = if (!wide) 128 else if (sharp) 1440 else 640; val H = W * 9 / 16
     val smooth = Paint().apply { filterQuality = FilterQuality.Medium; isAntiAlias = true }
     // Down in steps: straight to 5x4 would sample single pixels.
@@ -177,14 +178,19 @@ private fun bake(src: ImageBitmap, wide: Boolean, sharp: Boolean, centre: Boolea
     fill(all, Brush.verticalGradient(0f to Color.Transparent, .5f to Ink.base.copy(alpha = .5f), .82f to Ink.base, startY = 0f, endY = size.height))
     if (centre) {
         // Behind the words, below the middle; and the top a little, for what is up there.
-        fill(all, Brush.radialGradient(0f to Ink.base.copy(alpha = .62f), .55f to Ink.base.copy(alpha = .3f), 1f to Color.Transparent, center = androidx.compose.ui.geometry.Offset(W / 2f, H * .42f), radius = W * .4f))
+        if (start) fill(all, Brush.horizontalGradient(0f to Ink.base.copy(alpha = .72f), .3f to Ink.base.copy(alpha = .42f), .62f to Color.Transparent, startX = if (Lang.rtl) size.width else 0f, endX = if (Lang.rtl) 0f else size.width))
+        else fill(all, Brush.radialGradient(0f to Ink.base.copy(alpha = .62f), .55f to Ink.base.copy(alpha = .3f), 1f to Color.Transparent, center = androidx.compose.ui.geometry.Offset(W / 2f, H * .42f), radius = W * .4f))
         fill(all, Brush.verticalGradient(0f to Ink.base.copy(alpha = .35f), .2f to Color.Transparent, startY = 0f, endY = size.height))
     } else fill(all, Brush.horizontalGradient(0f to Ink.base.copy(alpha = .8f), .4f to Ink.base.copy(alpha = .4f), .75f to Color.Transparent, startX = if (Lang.rtl) size.width else 0f, endX = if (Lang.rtl) 0f else size.width))
     return out
 }
 
 @Composable
-fun Modifier.ambient(picture: State<ImageBitmap?>): Modifier {
+fun Modifier.ambient(picture: State<ImageBitmap?>): Modifier = drawBehind(ambientLight(picture))
+
+/** What [ambient] draws, for glass over such a page to be over it too ([LocalPageGround]). */
+@Composable
+fun ambientLight(picture: State<ImageBitmap?>): androidx.compose.ui.graphics.drawscope.DrawScope.() -> Unit {
     val still = LocalStore.current.light
     val time = if (LocalStore.current.platform.isTv) 420 else 620
     val shown = remember { mutableStateOf<ImageBitmap?>(null) }
@@ -197,7 +203,7 @@ fun Modifier.ambient(picture: State<ImageBitmap?>): Modifier {
             if (still) before.value = null else { fade.snapTo(0f); fade.animateTo(1f, tween(time)); before.value = null }
         }
     }
-    return drawBehind {
+    return remember(still) { {
         val size = IntSize(this.size.width.toInt(), this.size.height.toInt())
         val a = fade.value
         val old = before.value; val new = shown.value
@@ -211,5 +217,5 @@ fun Modifier.ambient(picture: State<ImageBitmap?>): Modifier {
         old?.let { covered(it, 0f, 1f, FilterQuality.Low) }
         // A picture settles as it comes; a plain light only comes.
         new?.let { covered(it, if (old != null && it.width >= 640) (1f - a) * (1f - a) * .035f else 0f, a, if (it.width >= 960) FilterQuality.Medium else FilterQuality.Low) }
-    }
+    } }
 }

@@ -60,6 +60,11 @@ function bodyOf(headers, data) {
     if (headerOf(headers, 'content-type') === undefined) headers['Content-Type'] = 'application/x-www-form-urlencoded;charset=utf-8';
     return data.toString();
   }
+  if (G.FormData && data instanceof G.FormData) {
+    // Sent as a plain form where the provider says it is one, else in parts.
+    if (String(headerOf(headers, 'content-type') || '').indexOf('application/x-www-form-urlencoded') === -1) return data;
+    return Array.from(data.entries()).map(p => encodeURIComponent(p[0]) + '=' + encodeURIComponent(String(p[1]))).join('&');
+  }
   if (data instanceof Uint8Array || data instanceof ArrayBuffer) return data;
   if (typeof data === 'object') {
     const type = String(headerOf(headers, 'content-type') || '');
@@ -203,11 +208,22 @@ async function openWebView(url, options) {
   const cookie = String(got.Cookie || got.cookie || '');
   const cookies = {};
   cookie.split(';').forEach(p => { const i = p.indexOf('='); if (i > 0) cookies[p.slice(0, i).trim()] = p.slice(i + 1).trim(); });
-  return { success: true, url: String(url), cookie, cookies: cookie, cookieMap: cookies, userAgent: got['User-Agent'] || got['user-agent'] || AGENT, html: '' };
+  const userAgent = got['User-Agent'] || got['user-agent'] || AGENT;
+  // Vega gives the page as it was once through (data); the app's browser gives only what lets one through, so it is asked for with that.
+  let html = '';
+  try {
+    const res = await G.fetch(String(url), { headers: Object.assign({}, (options && options.headers) || {}, { 'User-Agent': userAgent, Cookie: cookie }) });
+    if (res.ok) html = await res.text();
+  } catch (e) {}
+  return { success: true, url: String(url), data: html, html, cookie, cookies: cookie, cookieMap: cookies, userAgent };
 }
 
+// The pages a provider read in this call: what a title is called in full is looked up in them ([whole]).
+const pages = [];
+const reading = Object.assign({}, cheerio, { load: (...a) => { const $ = cheerio.load(...a); if (pages.length < 4) pages.push($); return $; } });
+
 const providerContext = Object.freeze({
-  axios, cheerio, Crypto, commonHeaders: HEADERS,
+  axios, cheerio: reading, Crypto, commonHeaders: HEADERS,
   getBaseUrl: async () => '',
   openWebView,
   getCookies: async () => ({}),
@@ -227,10 +243,40 @@ async function listOf(x) {
   const v = typeof x === 'function' ? await x({ signal: new G.AbortController().signal, providerContext }) : x;
   return (Array.isArray(v) ? v : []).filter(c => c && c.title != null && c.filter != null).map(c => ({ title: String(c.title), filter: String(c.filter) }));
 }
+// ---------------------------------------------------------------- a title's name in full
+// Providers cut the names of a page's titles short ("Tantara (2026)") where the site has them whole ("Tantara (2026) Season 1 (P.1 - P.3)
+// NetFlix : Dual-Audio (Hindi-Korean)…"): the same link's own words in the page, beginning with the name given.
+function letters(x) { return String(x).toLowerCase().replace(/&/g, 'and').replace(/[^\p{L}\p{N}]+/gu, ''); }
+function neat(x) { return String(x || '').replace(/\s+/g, ' ').trim().replace(/^download\s+/i, ''); }
+function path(link) { return String(link).trim().replace(/^(?:https?:)?\/\/[^/]+/i, '').replace(/#.*$/, '').replace(/^\/+|\/+$/g, ''); }
+function longer(name, said) {
+  const short = letters(neat(name));
+  let best = null;
+  for (const s of said) {
+    const n = neat(s);
+    if (short && n.length <= 300 && letters(n).length > short.length + 2 && letters(n).startsWith(short) && (!best || n.length > best.length)) best = n;
+  }
+  return best;
+}
+function whole(list) {
+  const said = {};
+  list.forEach(p => { said[path(p.link)] = []; });
+  for (const $ of pages) try {
+    $('a[href]').each((i, a) => {
+      const to = said[path($(a).attr('href'))];
+      if (!to || to.length > 24) return;
+      to.push($(a).attr('title'), $(a).attr('aria-label'));
+      $(a).find('img[alt]').each((j, x) => { to.push($(x).attr('alt')); });
+      $(a).find('[class*="title"],h1,h2,h3,h4').each((j, x) => { to.push($(x).text()); });
+      if (!$(a).children().length) to.push($(a).text());
+    });
+  } catch (e) {}
+  return list.map(p => { const full = longer(p.title, said[path(p.link)]); return full ? Object.assign(p, { full }) : p; });
+}
 function posts(got) {
   const seen = {};
-  return (Array.isArray(got) ? got : []).filter(p => p && p.link && p.title && !seen[p.link] && (seen[p.link] = true))
-    .map(p => ({ title: String(p.title), link: String(p.link), image: text(p.image), tag: text(p.tag || p.cornerTag) }));
+  return whole((Array.isArray(got) ? got : []).filter(p => p && p.link && p.title && !seen[p.link] && (seen[p.link] = true))
+    .map(p => ({ title: String(p.title), link: String(p.link), image: text(p.image), tag: text(p.tag || p.cornerTag) })));
 }
 // Vega's settings as the settings screen draws a Mihon extension's.
 function settingsOf(schema) {
@@ -273,7 +319,14 @@ const calls = {
     if (typeof m.getSearchPosts !== 'function') return [];
     return posts(await m.getSearchPosts(args({ searchQuery: String(q), page: Number(page) || 1 })));
   },
-  async meta(link) { return await mod('meta').getMeta(args({ link: String(link), provider: NAME })); },
+  async meta(link) {
+    const got = await mod('meta').getMeta(args({ link: String(link), provider: NAME }));
+    if (!got || typeof got !== 'object' || !got.title) return got;
+    const said = [];
+    for (const $ of pages) try { $('h1').each((i, x) => { if (i < 6) said.push($(x).text()); }); said.push($('meta[property="og:title"]').attr('content')); } catch (e) {}
+    const full = longer(got.title, said);
+    return full ? Object.assign({}, got, { full }) : got;
+  },
   async episodes(url) {
     const got = await mod('episodes').getEpisodes(args({ url: String(url) }));
     return (Array.isArray(got) ? got : []).filter(e => e && e.link).map(e => ({ title: text(e.title), link: String(e.link), image: text(e.image), description: text(e.description) }));

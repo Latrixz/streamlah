@@ -63,6 +63,8 @@ class MangaHostTest {
 
     /** Tsundoku's novel extensions (NovelSourcery's, GitHub issue 25): loaded as Mihon's are, a chapter's text from fetchPageText. Instrumentation argument "novelApks". */
     @Test fun readsANovelChapter() {
+        // Argument "noMemo": as for a title kept without what its extension keeps with it (issue 51: Kayn Scans).
+        val keepsMemo = InstrumentationRegistry.getArguments().getString("noMemo") == null
         val url = InstrumentationRegistry.getArguments().getString("novelApks")
             ?: "https://github.com/NovelSourcery/extensions/releases/download/9d61d08/tachiyomi-en.bakatsuki-v1.6.10.apk"
         val file = File(context.filesDir, url.substringAfterLast('/')).apply { if (exists()) setWritable(true); delete() }
@@ -76,7 +78,7 @@ class MangaHostTest {
         val items = (ask("popular", JSONObject().put("source", source).put("page", 1)) as JSONObject).getJSONArray("items")
         println("NOVEL popular ${items.length()}")
         // The first of them with chapters (a wiki's page may have none yet).
-        val chapters = (0 until minOf(6, items.length())).asSequence().map { i -> (ask("details", JSONObject().put("source", source).put("url", items.getJSONObject(i).getString("url"))) as JSONObject).getJSONArray("chapters") }.first { it.length() > 0 }
+        val chapters = (0 until minOf(6, items.length())).asSequence().map { i -> (ask("details", JSONObject().put("source", source).put("url", items.getJSONObject(i).getString("url")).put("title", items.getJSONObject(i).getString("title")).apply { if (keepsMemo) items.getJSONObject(i).optJSONObject("memo")?.let { put("memo", it) } }) as JSONObject).getJSONArray("chapters") }.first { it.length() > 0 }
         val text = ask("text", JSONObject().put("source", source).put("chapter", chapters.getJSONObject(chapters.length() - 1))) as String
         println("NOVEL text ${text.length}: ${text.take(200)}")
         assertTrue(text.length > 200)

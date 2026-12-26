@@ -89,8 +89,13 @@ object VegaParts {
     fun source(info: PluginInfo, key: String) = Source(info.name, key, info.language, true, emptyList(), info.iconUrl, info.tvTypes.orEmpty(), vega = true)
     fun value(info: PluginInfo) = info.internalName.removePrefix("vega-")
 
-    fun title(o: JsonObject, source: Source): Title? =
-        Title(plainLabel(o.s("title") ?: return null), o.s("link") ?: return null, source.id, o.s("image")?.takeIf { it.startsWith("http") }, source.headers, null, quality = o.s("tag")?.takeIf { it.length <= 12 })
+    /** A tag that is only a score ("7.5★"): shown as one, not where the quality is. */
+    private val starred = Regex("^(\\d{1,2}(?:\\.\\d+)?)\\s*[★⭐]$")
+    fun title(o: JsonObject, source: Source): Title? {
+        val tag = o.s("tag"); val score = tag?.let { starred.find(it) }?.groupValues?.get(1)?.toDoubleOrNull()
+        return Title(plainLabel(o.s("title") ?: return null), o.s("link") ?: return null, source.id, o.s("image")?.takeIf { it.startsWith("http") }, source.headers, null,
+            score = score, quality = tag?.takeIf { score == null && it.length <= 12 }, full = o.s("full")?.let(::plainLabel))
+    }
 
     fun titles(value: JsonElement?, source: Source) = value.objects().mapNotNull { title(it, source) }.distinctBy { it.url }
 
@@ -169,7 +174,7 @@ object VegaParts {
         o.s("webUrl")?.takeIf { it.startsWith("http") }?.let { ids["web"] = it }
         val score = o.s("rating")?.toDoubleOrNull()?.takeIf { it > 0 && it <= 10 }
         return Details(
-            t.copy(name = o.s("title")?.let(::plainLabel) ?: t.name, poster = o.s("image")?.takeIf { it.startsWith("http") } ?: t.poster, type = kind, score = score ?: t.score),
+            t.copy(name = o.s("title")?.let(::plainLabel) ?: t.name, poster = o.s("image")?.takeIf { it.startsWith("http") } ?: t.poster, type = kind, score = score ?: t.score, full = o.s("full")?.let(::plainLabel) ?: t.full),
             o.s("synopsis")?.let(::plainPlot), o.s("poster")?.takeIf { it.startsWith("http") && it != o.s("image") },
             (o["tags"] as? JsonArray).orEmpty().mapNotNull { (it as? JsonPrimitive)?.contentOrNull?.let(::plainLabel)?.ifEmpty { null } }.distinct(),
             null, movie, shown, emptyList(),
@@ -297,7 +302,8 @@ class VegaPlugins(private val platform: Platform, private val keep: (key: String
     /** What vega.js says it can't do, in the person's words; a provider's own error as it wrote it. */
     private fun said(error: String) = error.substringAfter("Error: ").trim().let { e ->
         when {
-            e == "streamlah:webview" -> tr("This source's site asks to be opened in a browser first, and that didn't work")
+            // A provider puts its own words before it ("UHDMovies metadata failed: …").
+            "streamlah:webview" in e -> tr("This source's site asks to be opened in a browser first, and that didn't work")
             e.startsWith("streamlah:missing:") -> tr("The source failed")
             else -> error
         }

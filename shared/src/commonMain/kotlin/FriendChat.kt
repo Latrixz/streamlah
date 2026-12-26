@@ -50,8 +50,9 @@ fun ChatPage(nav: Nav, key: String) {
         scope.launch { sending = true; failed = null; try { friends.say(c, t, reply = replying?.id)?.let { failed = it } ?: run { words.clearText(); replying = null } } finally { sending = false } }
     }
     // Held, a message offers reactions and a reply.
-    fun hold(l: ChatLine) { nav.sheet = Sheet(if (l.text.isNotEmpty()) l.text.take(80) else l.title?.name ?: "", null,
-        REACTS.map { e -> (if (l.myReact == e) "$e  ✓" else e) to { scope.launch { friends.react(key, l, e)?.let { failed = it } }; Unit } } + (tr("Reply") to { replying = l })) }
+    fun hold(l: ChatLine) { nav.sheet = Sheet(if (l.text.isNotEmpty()) l.text.take(80) else l.title?.name ?: "", null, marks = { SheetMark(Icons.chat, Hue.slate, 1) },
+        head = SheetHead(null, if (l.text.isNotEmpty()) l.text.take(80) else l.title?.name ?: "", across = REACTS.size, on = REACTS.indexOf(l.myReact), art = null),
+        actions = REACTS.map { e -> e to { scope.launch { friends.react(key, l, e)?.let { failed = it } }; Unit } } + (tr("Reply") to { replying = l })) }
     val list = rememberLazyListState()
     // The newest in view as one comes.
     LaunchedEffect(chat.lines.lastOrNull()?.id) { if (chat.lines.isNotEmpty()) list.animateScrollToItem(0) }
@@ -103,7 +104,7 @@ fun ChatPage(nav: Nav, key: String) {
                 Box(Modifier.pressable(16.dp) { replying = null }.semantics { contentDescription = tr("Close") }.size(32.dp), Alignment.Center) { Icon(Icons.close, 14.dp, Ink.mute) }
             } }
             // A line to write in.
-            Row(Modifier.fillMaxWidth().padding(start = edge, end = edge, top = 8.dp, bottom = 12.dp), Arrangement.spacedBy(10.dp), Alignment.CenterVertically) {
+            Row(Modifier.besideTyping().fillMaxWidth().padding(start = edge, end = edge, top = 8.dp, bottom = 12.dp), Arrangement.spacedBy(10.dp), Alignment.CenterVertically) {
                 Field(words, tr("Message {1}", c.label), Modifier.weight(1f), ImeAction.Send) { send() }
                 Box(Modifier.pressable(23.dp) { send() }.semantics { contentDescription = tr("Send") }.size(46.dp)
                     .background(if (words.text.isNotBlank()) Ink.pandan else Ink.raised, CircleShape), Alignment.Center) { Icon(Icons.forward, 18.dp, if (words.text.isNotBlank()) Ink.base else Ink.mute) }
@@ -223,7 +224,7 @@ fun whenText(at: Long, now: Long): String {
     val here = at + zoneOffsetMs(at); val nowHere = now + zoneOffsetMs(now)
     val days = nowHere.floorDiv(86_400_000L) - here.floorDiv(86_400_000L)
     val mins = here.mod(86_400_000L) / 60_000L
-    val time = "${mins / 60}:${(mins % 60).toString().padStart(2, '0')}"
+    val time = dayTime(mins)
     return when (days) { 0L -> time; 1L -> tr("Yesterday") + " · " + time; -1L -> tr("Tomorrow") + " · " + time
         else -> today(here).let { (y, m, d) -> if (days < 300) tr("{1} {2}", monthName(m), d) else tr("{1} {2}, {3}", monthName(m), d, y) } + " · " + time }
 }

@@ -33,8 +33,10 @@ val speeds = listOf(.5f, 1f, 1.25f, 1.5f, 2f, 3f, 4f)
 /** What a video may start at (Settings, Player). */
 val startSpeeds = listOf(.5f, .75f, 1f, 1.25f, 1.5f, 1.75f, 2f, 2.5f, 3f, 4f)
 
+/** A channel of Live TV, or a title its source calls live. */
+internal val Title.saidLive get() = source == LIVE || type == "Live"
 /** The type whose speed [t] plays at ([Speeds]), by what it is or the category it was started in; null for Live TV and music, which start at 1x. */
-fun Store.speedType(t: Title): Media? = if (t.source == LIVE || t.type == "Live") null else when (val m = if (prefs.categories) mediaOf(t) else prefs.mediaOfTitleAlways(t, source(t.source))) {
+fun Store.speedType(t: Title): Media? = if (t.saidLive) null else when (val m = if (prefs.categories) mediaOf(t) else prefs.mediaOfTitleAlways(t, source(t.source))) {
     Media.Music -> null
     Media.Anime, Media.Shorts, Media.Audiobooks -> m
     else -> Media.Films
@@ -48,15 +50,15 @@ fun Prefs.withSpeed(m: Media, v: Float) = when (m) {
 }
 /** The speed [t] starts at: its type's own, or an open private space's for all in it. */
 fun Store.startSpeed(t: Title): Float { val m = speedType(t) ?: return 1f; return space?.own?.speed ?: prefs.speedOf(m) }
-/** Said under the speeds: what one chosen now is kept for; null where it isn't kept (a watch party, Live TV, music). */
-fun Store.speedKeptFor(t: Title): String? { val m = speedType(t); return if (m == null || party.active) null else if (space != null) tr("Kept for this private space") else tr("Kept for {1}", m.label) }
+/** Said under the speeds: what one chosen now is kept for; null where it isn't kept (a watch party, Live TV, a stream that is live, music). */
+fun Store.speedKeptFor(player: Player, t: Title): String? { val m = speedType(t); return if (m == null || player.live || party.active) null else if (space != null) tr("Kept for this private space") else tr("Kept for {1}", m.label) }
 
 /** A speed chosen in the player: it plays at it now, and the next videos of [t]'s type start at it (Settings' "Speed videos start at"), or the
- *  private space's while one is open; a watch party's, Live TV's and music's isn't kept. */
+ *  private space's while one is open; a watch party's, Live TV's, a live stream's and music's isn't kept. */
 fun Store.chooseSpeed(player: Player, t: Title, v: Float) {
     player.changeSpeed(v)
     val m = speedType(t) ?: return
-    if (party.active) return
+    if (party.active || player.live) return
     val sp = space
     if (sp != null) { if (sp.own.speed != v) setSpace(own = sp.own.copy(speed = v)) }
     else if (prefs.speedOf(m) != v) setPrefs { it.withSpeed(m, v) }
@@ -65,17 +67,17 @@ fun speedLabel(v: Float) = (if (v == v.toInt().toFloat()) v.toInt().toString() e
 
 /** A round button over the video; a mouse resting on it is told what it does. */
 @Composable
-fun PlayerKey(icon: ImageVector, tip: String, size: Int = 40, tint: Color = Color.White, onClick: () -> Unit) = PlayerKey(icon, null, tip, size, tint, onClick)
+fun PlayerKey(icon: ImageVector, tip: String, size: Int = 40, tint: Color = Color.White, onClick: () -> Unit) = PlayerKey(icon, null, tip, size, tint, onClick = onClick)
 
 /** [accent] drawn over [icon] in the accent's colour: a mark that stands out (Time by speech's clock). */
 @Composable
-fun PlayerKey(icon: ImageVector, accent: ImageVector?, tip: String, size: Int = 40, tint: Color = Color.White, onClick: () -> Unit) {
+fun PlayerKey(icon: ImageVector, accent: ImageVector?, tip: String, size: Int = 40, tint: Color = Color.White, onLong: (() -> Unit)? = null, onClick: () -> Unit) {
     val desk = LocalStore.current.platform.hasWindow
     var over by remember { mutableStateOf(false) }
     Box(
         Modifier.then(if (!desk) Modifier else Modifier.pointerInput(Unit) {
             awaitPointerEventScope { while (true) { val e = awaitPointerEvent(); when (e.type) { PointerEventType.Enter -> over = true; PointerEventType.Exit, PointerEventType.Press -> over = false } } }
-        }).pressable((size / 2).dp) { over = false; onClick() }.semantics { contentDescription = tip }.size(size.dp)
+        }).pressable((size / 2).dp, onLong = onLong?.let { { over = false; it() } }) { over = false; onClick() }.semantics { contentDescription = tip }.size(size.dp)
             // Its own glass where the player's buttons are each on one (Settings → Player → Controls).
             .then(if (LocalGround.current == ButtonGround.Separate) Modifier.glass() else Modifier),
         Alignment.Center,
@@ -115,8 +117,12 @@ fun QuickPanel(what: Quick, player: Player, title: Title, onClose: () -> Unit) {
     // Up to 100 is the device's or the app's own level; above it, the boost.
     var level by remember { mutableIntStateOf(if (store.prefs.volume > 100) store.prefs.volume else (store.platform.nudgeVolume(0f) * 100).roundToInt()) }
     var before by remember { mutableIntStateOf(100) }
+    // On a computer its Mute is the player's own, as M is ([PlayerSound]); elsewhere the device's level goes to nothing.
+    val own = (player as? CastAware)?.takeIf { store.platform.hasWindow }
+    val heard = if (own?.silenced == true) 0 else level
     fun loud(v: Int) {
         val to = v.coerceIn(0, 200); level = to
+        if (to > 0 && own?.silenced == true) own.silence(false)
         val now = store.platform.nudgeVolume(0f)
         store.platform.nudgeVolume((minOf(to, 100) / 100f) - now)
         val boost = maxOf(100, to); if (store.prefs.volume != boost) store.setPrefs { it.copy(volume = boost) }
@@ -130,7 +136,7 @@ fun QuickPanel(what: Quick, player: Player, title: Title, onClose: () -> Unit) {
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Txt(if (what == Quick.Speed) tr("Speed") else tr("Volume"), type.label.copy(color = Color.White), Modifier.weight(1f))
-                Txt(if (what == Quick.Speed) speedLabel(player.speed) else "$level%", type.row.copy(color = if (what == Quick.Volume && level > 100) Ink.pandan else Color.White), Modifier.padding(end = 4.dp))
+                Txt(if (what == Quick.Speed) speedLabel(player.speed) else "$heard%", type.row.copy(color = if (what == Quick.Volume && heard > 100) Ink.pandan else Color.White), Modifier.padding(end = 4.dp))
                 PlayerKey(Icons.close, tr("Close"), 36, Color(0xB3FFFFFF), onClick = onClose)
             }
             Column(Modifier.padding(end = 8.dp, top = 12.dp)) {
@@ -138,11 +144,13 @@ fun QuickPanel(what: Quick, player: Player, title: Title, onClose: () -> Unit) {
                     Quick.Volume -> {
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                             Box(Modifier.background(Color(0x1AFFFFFF), RoundedCornerShape(20.dp))) {
-                                PlayerKey(if (level == 0) Icons.mute else Icons.sound, if (level == 0) tr("Unmute") else tr("Mute"), 40) { if (level == 0) loud(before.coerceAtLeast(10)) else { before = level; loud(0) } }
+                                PlayerKey(if (heard == 0) Icons.mute else Icons.sound, if (heard == 0) tr("Unmute") else tr("Mute"), 40) {
+                                    if (own != null && level > 0) own.silence(!own.silenced) else if (level == 0) loud(before.coerceAtLeast(10)) else { before = level; loud(0) }
+                                }
                             }
-                            Bar(level / 200f, Modifier.weight(1f), mark = .5f) { loud((it * 200 / 5).roundToInt() * 5) }
+                            Bar(heard / 200f, Modifier.weight(1f), mark = .5f) { loud((it * 200 / 5).roundToInt() * 5) }
                         }
-                        Txt(tr("Above 100% is a boost"), type.small.copy(color = if (level > 100) Ink.pandan else Color(0x80FFFFFF)), Modifier.padding(start = 52.dp, top = 8.dp))
+                        Txt(tr("Above 100% is a boost"), type.small.copy(color = if (heard > 100) Ink.pandan else Color(0x80FFFFFF)), Modifier.padding(start = 52.dp, top = 8.dp))
                     }
                     Quick.Speed -> {
                         Row(Modifier.fillMaxWidth().background(Color(0x1AFFFFFF), RoundedCornerShape(14.dp)).padding(3.dp)) {
@@ -158,7 +166,7 @@ fun QuickPanel(what: Quick, player: Player, title: Title, onClose: () -> Unit) {
                             Bar((player.speed - .25f) / 3.75f, Modifier.weight(1f), mark = .75f / 3.75f) { fast(.25f + it * 3.75f) }
                             Box(Modifier.background(Color(0x1AFFFFFF), RoundedCornerShape(20.dp))) { PlayerKey(Icons.plus, tr("Faster"), 40) { fast(player.speed + .25f) } }
                         }
-                        store.speedKeptFor(title)?.let { Txt(it, type.small.copy(color = Color(0x80FFFFFF)), Modifier.padding(top = 8.dp)) }
+                        store.speedKeptFor(player, title)?.let { Txt(it, type.small.copy(color = Color(0x80FFFFFF)), Modifier.padding(top = 8.dp)) }
                     }
                 }
             }

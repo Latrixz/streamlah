@@ -1,6 +1,7 @@
 package com.streamlah
 
 import kotlinx.coroutines.async
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import kotlin.test.*
 
@@ -826,6 +827,41 @@ class WebsitesTest {
         assertNull(page.onAsk)
         val s = caughtStreams(got).links.single()
         assertEquals(PAGE_FROM, s.from)
+    }
+
+    /** An ad's video, whose server the filter lists have, is never the title's (Neko's: with Secure DNS on, past the computer's AdGuard, the ad played). */
+    @Test fun adVideoNotCaught() = runBlocking {
+        val ad = "https://media.adserver.example/spot/a1.mp4"; val film = "https://cdn.example/hls/xyz/master.m3u8"
+        fun page(vararg asks: String) = object : WebPage {
+            override var stopAt: String? = null; override var onGo: ((String) -> Unit)? = null
+            override var onAsk: ((String, String) -> Unit)? = null; override var onShut: (() -> Unit)? = null
+            override fun load(url: String, headers: Map<String, String>) { asks.forEach { onAsk?.invoke(it, "GET") } }
+            override suspend fun eval(script: String): String? = """{"v":["$ad"],"f":[]}"""
+            override suspend fun cookies(url: String) = emptyMap<String, String>()
+            override suspend fun agent() = "Agent/1"; override fun agent(name: String) {}
+            override fun show(title: String, inside: Boolean) {}; override fun close() {}
+        }
+        val lists = Filters.parse(listOf("||adserver.example^"), "t"); val at = "https://watchsite.example/ep-1"
+        suspend fun caught(f: Filters?, vararg asks: String) = catchVideos(page(*asks), at, { System.currentTimeMillis() }, 4_000, null, f).map { it.url }
+        assertTrue(ad in caught(null, ad, film), "as it was: the ad's is caught too")
+        assertEquals(listOf(film), caught(lists, ad, film))
+        assertEquals(emptyList(), caught(lists, ad), "an ad alone is no video at all")
+    }
+
+    /** A player's page is looked at beside the extractors where they are slow to say (Neko's PC, 240 extensions), not only after 20 s of them. */
+    @Test fun slowExtractorsDontHoldTheVideoUp() = runBlocking {
+        var stopped = false; var looked = false
+        val t = System.currentTimeMillis()
+        assertEquals("page", firstWithVideo(100, { try { delay(20_000); "extractor" } finally { stopped = true } }) { delay(50); "page" })
+        assertTrue(System.currentTimeMillis() - t < 5_000); assertTrue(stopped, "the extractors are asked no longer")
+        assertEquals("extractor", firstWithVideo(2_000, { delay(20); "extractor" }) { looked = true; "page" })
+        assertFalse(looked, "quick extractors: no browser is opened")
+        assertEquals("page", firstWithVideo(2_000, { null }) { "page" })
+        // The page has none, or fails, while they are still at it: theirs, when it comes; and the other way about.
+        assertEquals("extractor", firstWithVideo(50, { delay(300); "extractor" }) { null })
+        assertEquals("extractor", firstWithVideo(50, { delay(300); "extractor" }) { error("no browser") })
+        assertEquals("page", firstWithVideo(50, { delay(100); null }) { delay(300); "page" })
+        assertNull(firstWithVideo<String>(50, { delay(100); null }) { null })
     }
 
     /** luciferdonghua.org: an episode's page has its show's episodes in its sidebar, and the show's own page none. */

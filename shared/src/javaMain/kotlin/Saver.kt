@@ -40,6 +40,11 @@ internal class Saver(http: OkHttpClient, private val hook: (String) -> Intercept
             } }
         }
     }
+    /** The heights to choose from inside a list (see [heightsIn]). */
+    suspend fun heights(url: String, headers: Map<String, String>): List<Int> {
+        val c = withContext(Dispatchers.IO) { clientFor(url) }.newBuilder().callTimeout(10, java.util.concurrent.TimeUnit.SECONDS).build()
+        return heightsIn(url) { u -> runInterruptible(Dispatchers.IO) { ok(ask(c, u.toHttpUrl(), headers)).use { r -> r.request.url.toString() to r.body.string() } } }
+    }
     /** How it comes, a little of it read (see [paceOf]). What came before a server stopped sending counts: that is how slow it is. */
     suspend fun pace(url: String, hls: Boolean, headers: Map<String, String>, most: Int): Pace? {
         val c = withContext(Dispatchers.IO) { clientFor(url) }.newBuilder().callTimeout(20, java.util.concurrent.TimeUnit.SECONDS).build()

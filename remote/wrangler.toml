@@ -1,0 +1,12 @@
+# Streamlah's phone remote (worker.js, rules.js): deployed as streamlah-remote. npx wrangler deploy here. It keeps nothing.
+name = "streamlah-remote"
+main = "worker.js"
+compatibility_date = "2026-11-01"
+
+[[durable_objects.bindings]]
+name = "LINES"
+class_name = "RemoteLine"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["RemoteLine"]

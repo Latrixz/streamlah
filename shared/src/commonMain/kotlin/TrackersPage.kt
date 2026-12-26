@@ -122,13 +122,13 @@ private fun BoxScope.InvitePanel(name: String, v: Invite, onClose: () -> Unit) {
     val first = remember { FocusRequester() }
     LaunchedEffect(Unit) { first.take() }
     store.platform.BackHandler(true, onClose)
-    Box(Modifier.fillMaxSize().background(Color(0xB3000000)).clickable(null, null) { onClose() }.focusProperties { canFocus = false })
+    Box(Modifier.fillMaxSize().dimsPage().clickable(null, null) { onClose() }.focusProperties { canFocus = false })
     // Where there is a clipboard (not on a television), the code copies: by its button, or by a touch on the code itself.
     val copies = !store.platform.isTv
     var copied by remember(v.code) { mutableStateOf(false) }
     fun copy() { if (store.platform.copy(v.code)) copied = true else store.notice = tr("It couldn't be copied") }
     // A touch on the panel stays on it: only the dark around it closes it.
-    Row(Modifier.align(Alignment.Center).padding(16.dp).widthIn(max = 640.dp).background(Ink.panel, RoundedCornerShape(26.dp)).focusProperties { canFocus = false }.clickable(null, null) {}.padding(28.dp).keepsFocus(), Arrangement.spacedBy(28.dp), Alignment.CenterVertically) {
+    Row(Modifier.align(Alignment.Center).padding(16.dp).widthIn(max = 640.dp).panelled(RoundedCornerShape(26.dp)).focusProperties { canFocus = false }.clickable(null, null) {}.padding(28.dp).keepsFocus(), Arrangement.spacedBy(28.dp), Alignment.CenterVertically) {
         if (wide || store.platform.isTv) QrPicture(v.page, 184.dp)
         Column(Modifier.weight(1f, fill = false), Arrangement.spacedBy(10.dp)) {
             Txt(tr("Sign in to {1}", name), type.title)

@@ -64,14 +64,15 @@ fun ThemeMaker(top: Screen.MakeTheme, nav: Nav) {
     val first = remember { FocusRequester() }
     if (store.platform.keys) LaunchedEffect(Unit) { first.take() }
     // Seen as it will be, at once; left without saving, it goes back.
-    LaunchedEffect(t, glassy) { nav.draft = store.prefs.copy(room = Room.Custom, theme = t, glassy = glassy) }
+    LaunchedEffect(t, glassy) { nav.draft = store.prefs.copy(room = Room.Custom, theme = t, glassy = glassy, timed = false) }
     DisposableEffect(Unit) { onDispose { nav.draft = null } }
     val pal = remember(t) { t.palette() }
     val kept = old != null && p.themes.any { it.id == old.id }
     fun save() {
         val done = t.copy(name = name.text.toString().trim().take(24))
-        store.setPrefs { s -> s.copy(room = Room.Custom, theme = done, glassy = glassy, themes = if (s.themes.any { it.id == done.id }) s.themes.map { if (it.id == done.id) done else it } else s.themes + done) }
-        store.notice = tr("Theme saved"); nav.pop()
+        store.notice = tr("Theme saved")
+        store.wear { s -> s.copy(room = Room.Custom, theme = done, glassy = glassy, themes = if (s.themes.any { it.id == done.id }) s.themes.map { if (it.id == done.id) done else it } else s.themes + done) }
+        nav.pop()
     }
     val edge = if (wide) 28.dp else 20.dp
     Box(Modifier.fillMaxSize().ground(), Alignment.TopCenter) {
@@ -231,7 +232,7 @@ fun OwnThemeTiles(p: Prefs, nav: Nav) {
         val tiles: List<@Composable (Modifier) -> Unit> = all.map { t -> @Composable { m: Modifier ->
             val on = using != null && (using.id == t.id || using.sameAs(t))
             OwnThemeTile(t, p.glassy, on, m, onLong = { nav.push(Screen.MakeTheme(t.id)) }) {
-                if (on) nav.push(Screen.MakeTheme(t.id)) else store.setPrefs { it.copy(room = Room.Custom, theme = t) }
+                if (on) nav.push(Screen.MakeTheme(t.id)) else store.wear { it.copy(room = Room.Custom, theme = t) }
             }
         } } + @Composable { m: Modifier ->
             val shape = RoundedCornerShape(16.dp)

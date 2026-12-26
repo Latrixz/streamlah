@@ -148,7 +148,8 @@ internal object MangaParts {
     }
 
     fun title(o: JsonObject, source: Source): Title? =
-        Title(o.s("title") ?: return null, o.s("url") ?: return null, source.id, o.s("cover"), source.headers, if (source.anime) ANIME else if (source.hostNovel) NovelParts.KIND else KIND)
+        Title(o.s("title") ?: return null, o.s("url") ?: return null, source.id, o.s("cover"), source.headers, if (source.anime) ANIME else if (source.hostNovel) NovelParts.KIND else KIND, memo = memo(o))
+    private fun memo(o: JsonObject) = (o["memo"] as? JsonObject)?.takeIf { it.isNotEmpty() }
 
     fun page(o: JsonObject, source: Source) = Page((o["items"] as? JsonArray).orEmpty().mapNotNull { (it as? JsonObject)?.let { m -> title(m, source) } }.distinctBy { it.url }, (o["more"] as? JsonPrimitive)?.booleanOrNull == true)
 
@@ -166,8 +167,8 @@ internal object MangaParts {
         val chapters = (o["chapters"] as? JsonArray).orEmpty().mapNotNull { it as? JsonObject }
         val people = listOfNotNull(m.s("author")?.let { Person(it, null, tr("Story")) }, m.s("artist")?.takeIf { it != m.s("author") }?.let { Person(it, null, tr("Art")) })
         return Details(
-            t.copy(name = m.s("title") ?: t.name, poster = m.s("cover") ?: t.poster, type = if (source.hostNovel) NovelParts.KIND else KIND),
-            m.s("description")?.replace(Regex("\\s*\\n\\s*"), "  "), null,
+            t.copy(name = m.s("title") ?: t.name, poster = m.s("cover") ?: t.poster, type = if (source.hostNovel) NovelParts.KIND else KIND, memo = memo(m) ?: t.memo),
+            m.s("description")?.let(::unmarked)?.replace(Regex("\\s*\\n\\s*"), "  "), null,
             (m["genres"] as? JsonArray).orEmpty().mapNotNull { (it as? JsonPrimitive)?.contentOrNull },
             null, null,
             // The source lists the newest first. Where it has a chapter from more than one group (each group's scanlation), each
@@ -198,8 +199,8 @@ internal object MangaParts {
         val seasons = (o["seasons"] as? JsonArray).orEmpty().mapNotNull { (it as? JsonObject)?.let { s -> title(s, source) } }
         val people = listOfNotNull(a.s("author"), a.s("artist")).distinct().map { Person(it, null, null) }
         return Details(
-            t.copy(name = a.s("title") ?: t.name, poster = a.s("cover") ?: t.poster, type = ANIME),
-            a.s("description")?.replace(Regex("\\s*\\n\\s*"), "  "), a.s("background"),
+            t.copy(name = a.s("title") ?: t.name, poster = a.s("cover") ?: t.poster, type = ANIME, memo = memo(a) ?: t.memo),
+            a.s("description")?.let(::unmarked)?.replace(Regex("\\s*\\n\\s*"), "  "), a.s("background"),
             (a["genres"] as? JsonArray).orEmpty().mapNotNull { (it as? JsonPrimitive)?.contentOrNull },
             null, null,
             // The source lists the newest first.

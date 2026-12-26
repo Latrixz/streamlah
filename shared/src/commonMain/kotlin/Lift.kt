@@ -4,7 +4,8 @@ import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
-import androidx.compose.foundation.focusGroup
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -91,17 +92,50 @@ fun LiftLayer(l: Lifter, nav: Nav) {
         val finishes = !t.read && t.type != "Live" && t.source != LIVE && t.source != DIRECT
         // One of TMDB's or AniList's: For you can be told it isn't wanted (and it can be taken back).
         val tells = t.explored && store.space == null
-        val tiles = lift.keep || copies || web != null || cover || finishes || tells
         val tracked = lift.tracked?.takeIf { (_, x) -> x.ref != null }
-        val menuH = 46.dp + (if (tracked != null) 56.dp else 0.dp) + (if (lift.pick != null) 56.dp else 0.dp) + (if (tiles) 10.dp + 96.dp else 0.dp) + 8.dp
-        val tw: Dp = minOf(maxWidth * .56f, 300.dp, (maxHeight - menuH - 120.dp) / ratio).coerceAtLeast(80.dp)
+        // What can be done with it, a line each, in cards of those that belong together.
+        val saved = store.isSaved(t); val done = store.done(t) != null; val not = store.taste(t)?.like == false
+        val sharp = t.key !in store.saved.ownCovers
+        val cards = listOf(
+            listOfNotNull(
+                // Chosen, the Library's posters can be chosen with it, to be marked, moved or removed together.
+                lift.pick?.let { p -> MenuRow(tr("Select"), Icons.selectAll) { close { p() } } },
+                // Where it is on the tracker's lists: pressed, the lists it can go to and off it.
+                tracked?.let { (tk, x) -> MenuRow(tr("{1} on {2}", x.shelf.label(x.manga), tk.label), Icons.edit, opens = true) { close { nav.trackedSheet(store, tk, x) } } }),
+            listOfNotNull(
+                if (lift.keep) MenuRow(if (saved) tr("In my list") else tr("My list"), if (saved) Icons.bookmark else Icons.plus, lit = saved) { store.toggleSaved(t) } else null,
+                if (lift.keep) MenuRow(tr("Save to"), Icons.library, opens = true) { close { nav.saveTo = t } } else null,
+                if (shareable(store, t)) MenuRow(tr("Share"), Icons.share) { close { shareTitle(store, nav, t) } } else null),
+            listOfNotNull(
+                // Finished, or marked so from here; taking it back asks first (a show's every mark goes).
+                if (finishes) MenuRow(if (done) tr("Completed") else if (t.isFilm) tr("Mark as watched") else tr("Mark as completed"), Icons.view, lit = done) {
+                    if (!done) close { store.markDone(t, true) }
+                    else close { nav.sheet = Sheet(tr("Mark as not watched?"), tr("It leaves Completed"), listOf(tr("Mark as not watched") to { store.markDone(t, false) }, tr("Keep it") to {})) }
+                } else null,
+                if (tells) MenuRow(tr("Not interested"), Icons.close, lit = not) { if (not) store.setTaste(t, null) else close { store.setTaste(t, false); store.notice = tr("For you won't suggest it again") } } else null),
+            listOfNotNull(
+                if (cover) MenuRow(tr("Sharper poster"), Icons.picture, lit = sharp) { store.keepOwnCover(t, sharp) } else null,
+                if (copies) MenuRow(tr("Copy the name"), Icons.copy) { close { copyName(store, t.whole) } } else null,
+                web?.let { u -> MenuRow(tr("Open in the browser"), Icons.globe) { close { nav.open(store, t.name, u) } } }),
+        ).filter { it.isNotEmpty() }
+        // Beside its poster on a wide window (a television, a computer, a phone on its side), where both have room; beneath it on a phone held upright.
+        val beside = maxWidth > maxHeight
+        // A name as a site writes it in full takes more lines than a title.
+        val long = t.whole.length > 60
+        val menuH = 46.dp + (if (long) 50.dp else 0.dp) + cards.fold(0.dp) { a, c -> a + 10.dp + 48.dp * c.size }
+        val tw: Dp = if (beside) minOf(maxWidth * .34f, 300.dp, maxHeight * .78f / ratio).coerceAtLeast(80.dp)
+            else minOf(maxWidth * .52f, 300.dp, (maxHeight - menuH - 150.dp) / ratio).coerceAtLeast(80.dp)
         val th = tw * ratio
-        val panelW = maxOf(tw + 40.dp, 260.dp).coerceAtMost(maxWidth - 32.dp)
-        val total = th + 62.dp + menuH
-        val top = ((maxHeight - total) / 2).coerceAtLeast(24.dp)
-        val left = (maxWidth - tw) / 2
+        val gap = 36.dp
+        val panelW = if (beside) minOf(340.dp, maxWidth - tw - gap - 48.dp) else maxOf(tw + 40.dp, 300.dp).coerceAtMost(maxWidth - 32.dp)
+        val top = if (beside) (maxHeight - th) / 2 else ((maxHeight - (th + 76.dp + menuH)) / 2).coerceAtLeast(36.dp)
+        val left = if (beside) (maxWidth - tw - gap - panelW) / 2 else (maxWidth - tw) / 2
+        // Room round the lines for a remote's ring, which the scroll would cut.
+        val ring = 8.dp
         with(d) {
-            val tx = lift.from.left - left.toPx(); val ty = lift.from.top - top.toPx(); val s = lift.from.width / tw.toPx()
+            // Read from the right (Arabic), the two change sides.
+            val x = if (androidx.compose.ui.platform.LocalLayoutDirection.current == androidx.compose.ui.unit.LayoutDirection.Rtl) maxWidth - tw - left else left
+            val tx = lift.from.left - x.toPx(); val ty = lift.from.top - top.toPx(); val s = lift.from.width / tw.toPx()
             val lifted = Modifier.offset(left, top).size(tw, th).graphicsLayer {
                 val k = l.k.value
                 transformOrigin = TransformOrigin(0f, 0f)
@@ -116,61 +150,35 @@ fun LiftLayer(l: Lifter, nav: Nav) {
             }
         }
         // Its name, and what can be done: up from beneath as the poster arrives.
+        val place = if (beside) Modifier.offset(x = left + tw + gap - ring).width(panelW + ring * 2).fillMaxHeight().padding(vertical = 16.dp)
+            else Modifier.offset(y = top + th + 14.dp).fillMaxWidth().height((maxHeight - top - th - 14.dp).coerceAtLeast(0.dp))
+        val words = if (beside) androidx.compose.ui.text.style.TextAlign.Start else androidx.compose.ui.text.style.TextAlign.Center
         Column(
-            Modifier.offset(y = top + th + 14.dp).fillMaxWidth().graphicsLayer {
+            place.graphicsLayer {
                 val a = ((l.k.value - .45f) / .55f).coerceIn(0f, 1f); alpha = a; translationY = (1 - a) * 18.dp.toPx()
             },
-            horizontalAlignment = androidx.compose.ui.Alignment.CenterHorizontally,
+            if (beside) Arrangement.Center else Arrangement.Top,
+            if (beside) androidx.compose.ui.Alignment.Start else androidx.compose.ui.Alignment.CenterHorizontally,
         ) {
-            Txt(t.name, type.label.copy(color = Color.White, textAlign = androidx.compose.ui.text.style.TextAlign.Center), Modifier.widthIn(max = panelW), 2)
+            val inner = if (beside) Modifier.padding(horizontal = ring) else Modifier
+            // As its site writes it, all of it, whatever its card says (issue 53).
+            Txt(t.whole, (if (beside && !long) type.title else type.label).copy(color = Color.White, textAlign = words), inner.widthIn(max = panelW), if (long) 5 else 2)
             // Its year, what it is, and the source it is from (a name, as that source writes it).
             val kind = t.type?.takeIf { it in setOf("TvSeries", "AsianDrama", "AnimeMovie", "Anime", "Movie", "Cartoon", "Documentary", "Manga", "Novel") }?.let { typeName(it) }
             val about = listOfNotNull(t.year?.toString(), kind, store.source(t.source)?.let { t.source.substringAfter('/') }).joinToString("  ·  ")
-            if (about.isNotEmpty()) Txt(about, type.small.copy(color = Color.White.copy(alpha = .7f), textAlign = androidx.compose.ui.text.style.TextAlign.Center), Modifier.padding(top = 2.dp).widthIn(max = panelW), 2)
-            // Its page, the big button, lit first; what else it can do, round marks with their names, side by side.
-            Column(Modifier.padding(top = 14.dp).width(panelW).onPreviewKeyEvent { k ->
+            if (about.isNotEmpty()) Txt(about, type.small.copy(color = Color.White.copy(alpha = .7f), textAlign = words), inner.padding(top = 2.dp).widthIn(max = panelW), 2)
+            // Its page, the big button, lit first; the rest lines beneath, which scroll where they don't all fit.
+            Column(Modifier.padding(top = 14.dp - ring).weight(1f, fill = false).width(panelW + ring * 2).onPreviewKeyEvent { k ->
                 if (!held[0] || !k.isOk) false
                 // Repeats come many times a second: after a gap it is a press of its own.
                 else if (k.type == KeyEventType.KeyDown && last[0]?.let { it.elapsedNow().inWholeMilliseconds > 900 } == true) { held[0] = false; false }
                 else { last[0] = kotlin.time.TimeSource.Monotonic.markNow(); if (k.type == KeyEventType.KeyUp) held[0] = false; true }
-            }.keepsFocus(), Arrangement.spacedBy(10.dp)) {
+            }.keepsFocus().verticalScroll(rememberScrollState()).padding(ring).then(if (beside) Modifier else Modifier.navigationBarsPadding()), Arrangement.spacedBy(10.dp)) {
                 Button(detailsWord(t), Icons.info, Look.Primary, Modifier.fillMaxWidth().focusRequester(first)) { close(lift.open) }
-                // Where it is on the tracker's lists: pressed, the lists it can go to and off it.
-                tracked?.let { (tk, x) -> Button(tr("{1} on {2}", x.shelf.label(x.manga), tk.label), Icons.edit, Look.Plain, Modifier.fillMaxWidth()) { close { nav.trackedSheet(store, tk, x) } } }
-                // Chosen, the Library's posters can be chosen with it, to be marked, moved or removed together.
-                lift.pick?.let { p -> Button(tr("Select"), Icons.check, Look.Plain, Modifier.fillMaxWidth()) { close { p() } } }
-                if (tiles) Row(Modifier.fillMaxWidth().background(Ink.panel, RoundedCornerShape(18.dp)).padding(horizontal = 4.dp, vertical = 10.dp).focusGroup(), Arrangement.spacedBy(2.dp), androidx.compose.ui.Alignment.Top) {
-                    if (lift.keep) {
-                        val saved = store.isSaved(t)
-                        LiftTile(if (saved) tr("In my list") else tr("My list"), if (saved) Icons.check else Icons.plus, lit = saved) { store.toggleSaved(t) }
-                        LiftTile(tr("Save to"), Icons.library) { close { nav.saveTo = t } }
-                    }
-                    // Finished, or marked so from here; taking it back asks first (a show's every mark goes).
-                    if (finishes) {
-                        val done = store.done(t) != null
-                        LiftTile(if (done) tr("Completed") else if (t.isFilm) tr("Mark as watched") else tr("Mark as completed"), Icons.check, lit = done) {
-                            if (!done) close { store.markDone(t, true) }
-                            else close { nav.sheet = Sheet(tr("Mark as not watched?"), tr("It leaves Completed"), listOf(tr("Mark as not watched") to { store.markDone(t, false) }, tr("Keep it") to {})) }
-                        }
-                    }
-                    if (tells) {
-                        val not = store.taste(t)?.like == false
-                        LiftTile(tr("Not interested"), Icons.close, lit = not) { if (not) store.setTaste(t, null) else close { store.setTaste(t, false); store.notice = tr("For you won't suggest it again") } }
-                    }
-                    if (cover) { val sharp = t.key !in store.saved.ownCovers; LiftTile(tr("Sharper poster"), if (sharp) Icons.check else Icons.picture, lit = sharp) { store.keepOwnCover(t, sharp) } }
-                    if (copies) LiftTile(tr("Copy the name"), Icons.copy) { close { copyName(store, t.name) } }
-                    web?.let { u -> LiftTile(tr("Open in the browser"), Icons.globe) { close { nav.open(store, t.name, u) } } }
-                }
+                // The page beneath is already blurred and dark (underLift): as glass, its cards let it through.
+                val ground = if (LocalBehind.current != null && !still) sheetGlass().tint else Ink.panel
+                cards.forEach { MenuCard(it, ground = ground) }
             }
         }
-    }
-}
-
-/** One of what a held poster can do: a round mark, its name under it (two lines where it is long); [lit] in the accent (in My list). */
-@Composable
-private fun RowScope.LiftTile(name: String, icon: androidx.compose.ui.graphics.vector.ImageVector, lit: Boolean = false, onClick: () -> Unit) {
-    Column(Modifier.weight(1f).pressable(14.dp, onClick = onClick).padding(vertical = 6.dp, horizontal = 2.dp), Arrangement.spacedBy(7.dp), androidx.compose.ui.Alignment.CenterHorizontally) {
-        Box(Modifier.size(46.dp).background(if (lit) Ink.pandan.copy(alpha = .2f) else Ink.raised, androidx.compose.foundation.shape.CircleShape), androidx.compose.ui.Alignment.Center) { Icon(icon, 19.dp, if (lit) Ink.pandan else Ink.ivory) }
-        Txt(name, LocalType.current.small.copy(color = if (lit) Ink.pandan else Ink.ivory.copy(alpha = .85f), textAlign = androidx.compose.ui.text.style.TextAlign.Center), maxLines = 2)
     }
 }

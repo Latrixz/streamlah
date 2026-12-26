@@ -18,20 +18,20 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CancellationException
 
-/** Open a file, or Play a link: above the downloads, as what plays without a source. */
+/** What plays without a source, and what is in the folder that the list hasn't (the app installed again, its list lost): Downloads' first line, or a phone's ···. */
+internal fun directActions(store: Store, nav: Nav): List<Pair<String, () -> Unit>> = listOf(
+    tr("Open a file") to { if (!store.platform.pickVideo { name, url -> nav.push(playDirect(store, url, name)) }) store.notice = tr("This device can't choose files") },
+    tr("Play a link") to { nav.push(Screen.PlayLink) },
+    tr("Open a torrent file") to { if (!store.platform.pickTorrent { name, bytes -> playTorrentFile(store, bytes, name)?.let(nav::push) }) store.notice = tr("This device can't choose files") },
+    (if (store.downloads.finding) tr("Looking for them…") else tr("Find my downloads")) to { store.downloads.findMine() },
+)
+
+/** [directActions], above the downloads. */
 @Composable
 fun DirectRow(nav: Nav, edge: androidx.compose.ui.unit.Dp) {
     val store = LocalStore.current
     FlowRow(Modifier.padding(start = edge, end = edge, bottom = 12.dp), Arrangement.spacedBy(10.dp), Arrangement.spacedBy(10.dp)) {
-        Chip(tr("Open a file"), false) {
-            if (!store.platform.pickVideo { name, url -> nav.push(playDirect(store, url, name)) }) store.notice = tr("This device can't choose files")
-        }
-        Chip(tr("Play a link"), false) { nav.push(Screen.PlayLink) }
-        Chip(tr("Open a torrent file"), false) {
-            if (!store.platform.pickTorrent { name, bytes -> playTorrentFile(store, bytes, name)?.let(nav::push) }) store.notice = tr("This device can't choose files")
-        }
-        // Those in the folder that the list hasn't (the app installed again, its list lost).
-        Chip(if (store.downloads.finding) tr("Looking for them…") else tr("Find my downloads"), false) { store.downloads.findMine() }
+        for ((name, go) in directActions(store, nav)) Chip(name, false, onClick = go)
     }
 }
 
@@ -52,12 +52,13 @@ fun WhichTitlePage(s: Screen.WhichTitle, nav: Nav) {
     }
     if (store.platform.keys) LaunchedEffect(Unit) { first.take() }
     fun pick(t: Title) {
+        s.onPick?.let { it(t); nav.pop(); return }
         store.downloads.retitle(s.title.key, t); nav.pop()
         // Its episodes' page was the old title's.
         if ((nav.stack.lastOrNull() as? Screen.Downloaded)?.title?.key == s.title.key) { nav.pop(); nav.push(Screen.Downloaded(t)) }
     }
     Box(Modifier.fillMaxSize().ground(), Alignment.TopCenter) { Margins(150.dp, 70.dp) { val middle = centred(780.dp, edge); val barred = androidx.compose.foundation.lazy.rememberLazyListState(); LazyColumn(Modifier.fillMaxSize().then(middle.modifier).focusGroup().scrollBar(barred), barred, contentPadding = PaddingValues(middle.side, 28.dp + barHeight(), middle.side, 120.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        item { Column { PageName(tr("Which title is it?"), nav); Txt(tr("Its picture, and what your trackers are told, are those of the title you choose. The files stay as they are."), type.body, Modifier.padding(top = 8.dp), 4) } }
+        item { Column { PageName(tr("Which title is it?"), nav); Txt(if (s.onPick != null) tr("Its name and picture are those of the title you choose. The file stays as it is.") else tr("Its picture, and what your trackers are told, are those of the title you choose. The files stay as they are."), type.body, Modifier.padding(top = 8.dp), 4) } }
         item { Field(name, tr("Title"), Modifier.fillMaxWidth().focusRequester(first)) { asked++ } }
         item { FlowRow(Modifier.focusGroup(), horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(10.dp), itemVerticalAlignment = Alignment.CenterVertically) {
             SlidingChoice(listOf(tr("Films & shows"), tr("Anime")), if (anime) 1 else 0) { anime = it == 1 }

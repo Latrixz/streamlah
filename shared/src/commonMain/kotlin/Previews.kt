@@ -21,6 +21,10 @@ interface Previews {
 
 /** Where along a video of [durationMs] pictures are made before they are asked for: the middle first, then between those. */
 fun previewsAhead(durationMs: Long) = listOf(.5, .25, .75, .125, .375, .625, .875).map { (durationMs * it).toLong() }
+/** As [previewsAhead], and one between each of those: where one picture is had quickly (mpv). */
+fun previewsAheadMore(durationMs: Long) = previewsAhead(durationMs) + (1..15 step 2).map { durationMs * it / 16 }
+/** All along a video of [durationMs], once its line of time is looked along: 60 at most, none closer than [near], within which one stands for the moment. */
+fun previewsAll(durationMs: Long, near: Long): List<Long> { val step = maxOf(near, durationMs / 60).coerceAtLeast(1); return (0 until durationMs / step).map { step * it + step / 2 } }
 /** A torrent as TorrServer hands it on: pieces from all along it, for pictures nobody has asked for, would be taken from what plays. */
 fun fromPeers(url: String) = "/stream/" in url && "link=" in url && url.endsWith("&play")
 

@@ -13,6 +13,7 @@ import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.text.font.FontStyle
@@ -82,11 +83,14 @@ fun markHere(store: Store, nav: Nav, b: Bookmark, page: String? = null, player: 
 
 /** Held (or its menu key): open it, its note, or take it away. */
 fun bookmarkSheet(store: Store, nav: Nav, key: String, b: Bookmark) {
-    nav.sheet = Sheet(bookmarkWhere(b), b.note.ifEmpty { null }, listOf(
-        tr("Open") to { nav.push(openBookmark(b)) },
-        (if (b.note.isEmpty()) tr("Add a note") else tr("Edit note")) to { nav.noting = key },
-        tr("Remove bookmark") to { store.removeBookmark(key); store.scope.launch { BookmarkPictures.forget(store.platform, key) } },
-    ))
+    val (w, h) = if (b.video) MENU_WIDE else MENU_TALL
+    nav.sheet = menuOf(bookmarkWhere(b).ifEmpty { b.title.name }, dayText(localDay(b.at)), listOf(
+        Doing(tr("Open"), if (b.video) Icons.play else Icons.book) { nav.push(openBookmark(b)) },
+        Doing(if (b.note.isEmpty()) tr("Add a note") else tr("Edit note"), Icons.edit) { nav.noting = key },
+        Doing(tr("Remove bookmark"), Icons.bin, danger = true) { store.removeBookmark(key); store.scope.launch { BookmarkPictures.forget(store.platform, key) } },
+    ), main = true, over = b.title.name, note = b.note.ifEmpty { b.words }?.ifBlank { null }) {
+        if (b.novel) posterArt(b.title)() else BookmarkPicture(key, b, Modifier.size(w, h).graphicsLayer { clip = true; shape = RoundedCornerShape(if (b.video) 12.dp else 8.dp) }, timed = false)
+    }
 }
 
 /** A bookmark's note, written or changed; it can be taken away from here too. */
@@ -104,7 +108,7 @@ fun BoxScope.NotePanel(key: String, nav: Nav, slide: Modifier) {
         if (b != null) Txt(b.title.name + "  ·  " + bookmarkWhere(b), type.small, Modifier.padding(horizontal = 24.dp), 2)
         Field(note, tr("Your note"), Modifier.padding(horizontal = 24.dp).fillMaxWidth().focusRequester(field), ImeAction.Done, ground = Ink.line) { done() }
         Button(tr("Save"), null, Look.Primary, Modifier.padding(horizontal = 24.dp).fillMaxWidth()) { done() }
-        Button(tr("Remove bookmark"), null, Look.Plain, Modifier.padding(horizontal = 24.dp).fillMaxWidth()) { store.removeBookmark(key); store.scope.launch { BookmarkPictures.forget(store.platform, key) }; close() }
+        Button(tr("Remove bookmark"), null, Look.Danger, Modifier.padding(horizontal = 24.dp).fillMaxWidth()) { store.removeBookmark(key); store.scope.launch { BookmarkPictures.forget(store.platform, key) }; close() }
     }
 }
 
@@ -144,7 +148,7 @@ private val PICTURED_CARD = 180.dp
  * the title's poster meanwhile and where there is none (a video's kept elsewhere). A video's time over it.
  */
 @Composable
-private fun BookmarkPicture(key: String, b: Bookmark, modifier: Modifier) {
+private fun BookmarkPicture(key: String, b: Bookmark, modifier: Modifier, /** A video's time over it. */ timed: Boolean = true) {
     val store = LocalStore.current; val type = LocalType.current; val context = LocalPlatformContext.current
     val path = remember(key) { BookmarkPictures.path(store.platform, key) }
     val made = BookmarkPictures.made[key] ?: 0
@@ -154,9 +158,12 @@ private fun BookmarkPicture(key: String, b: Bookmark, modifier: Modifier) {
         if (there && path != null) AsyncImage(remember(path, made) { ImageRequest.Builder(context).data("file://$path").memoryCacheKey("$path#$made").build() }, null,
             Modifier.fillMaxSize(), contentScale = ContentScale.Crop, alignment = Alignment.TopCenter)
         else Poster(b.title, maxWidth, maxHeight, radius = 0.dp)
-        if (b.video) Txt(clock(b.ms), type.small.copy(color = Color.White), Modifier.padding(6.dp).background(Color.Black.copy(alpha = .62f), RoundedCornerShape(6.dp)).padding(horizontal = 6.dp, vertical = 1.dp), 1)
+        if (b.video && timed) Txt(clock(b.ms), type.small.copy(color = Color.White), Modifier.padding(6.dp).background(Color.Black.copy(alpha = .62f), RoundedCornerShape(6.dp)).padding(horizontal = 6.dp, vertical = 1.dp), 1)
     }
 }
+
+/** Bookmarks can be put in it: not in Live TV, nor in a video kept to this device, as they sync. */
+val Title.canBeMarked get() = source != LIVE && type != "Live" && !onDevice
 
 /** A player that can keep the frame it shows, as a JPEG at [path]: false where it can't (none yet, or a protected one). */
 interface TakesFrames { suspend fun frame(path: String): Boolean }

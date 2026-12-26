@@ -10,6 +10,8 @@ import androidx.compose.ui.graphics.asSkiaBitmap
 import androidx.compose.ui.graphics.toPixelMap
 import androidx.compose.ui.test.*
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.focus.FocusDirection
+import androidx.compose.ui.input.key.*
 import kotlinx.coroutines.*
 import kotlinx.serialization.json.*
 import java.io.File
@@ -33,7 +35,8 @@ class NovelLooksTest {
         override fun stop() {}
         override suspend fun voices() = listOf(VoiceChoice("a", "Ava", "en-US", true, 2), VoiceChoice("e", "Evan", "en-US", false, 1), VoiceChoice("s", "Samantha", "en-US", true, 0))
     }
-    private class Fake(real: Platform, val html: String, val browser: Boolean = false) : Platform by real {
+    private class Fake(real: Platform, val html: String, val browser: Boolean = false, val remote: Boolean = false) : Platform by real {
+        override val keyed get() = remote
         override val voice: Voice = Quiet
         override val visits get() = browser
         override suspend fun read(name: String): String? = null
@@ -55,8 +58,8 @@ class NovelLooksTest {
         }
     }
 
-    private fun shot(name: String, lang: String, wide: Boolean, pages: Boolean = false, light: Boolean = pages, setup: (Prefs) -> Prefs = { it }, more: ComposeUiTest.(Store) -> Unit = {}) = runComposeUiTest {
-        val store = Store(Fake(DesktopPlatform(File("/tmp/none"), File("/tmp/none"), scope), words), scope); val nav = Nav()
+    private fun shot(name: String, lang: String, wide: Boolean, pages: Boolean = false, light: Boolean = pages, setup: (Prefs) -> Prefs = { it }, remote: Boolean = false, more: ComposeUiTest.(Store) -> Unit = {}) = runComposeUiTest {
+        val store = Store(Fake(DesktopPlatform(File("/tmp/none"), File("/tmp/none"), scope), words, remote = remote), scope); val nav = Nav()
         runBlocking {
             store.start().join()
             store.toggleInstall(PluginInfo("lnr", "Novel Bin", "u", language = "en", tvTypes = listOf(NovelParts.KIND)), Repo("k", "LNReader", novel = true)).join()
@@ -66,7 +69,8 @@ class NovelLooksTest {
         }
         val t = Title("Martial Peak", "/n/peak", "lnr/Novel Bin", type = NovelParts.KIND)
         val chapters = (1..3).map { n -> Episode("Chapter $n", null, n, "/c/$n", null, null, null) }
-        setContent { CompositionLocalProvider(LocalStore provides store, LocalType provides rememberType(), LocalWide provides wide) { Box(Modifier.size(if (wide) 1440.dp else 400.dp, if (wide) 900.dp else 860.dp).background(Ink.base).testTag("reader")) { NovelReaderScreen(remember { Screen.Novel(t, chapters, 0) }, nav) } } }
+        setContent { CompositionLocalProvider(LocalStore provides store, LocalType provides rememberType(), LocalWide provides wide,
+            androidx.compose.ui.platform.LocalLayoutDirection provides if (Lang.rtl) androidx.compose.ui.unit.LayoutDirection.Rtl else androidx.compose.ui.unit.LayoutDirection.Ltr) { val moves = androidx.compose.ui.platform.LocalFocusManager.current; Box(Modifier.size(if (wide) 1440.dp else 400.dp, if (wide) 900.dp else 860.dp).background(Ink.base).testTag("reader").arrows(remote, moves)) { NovelReaderScreen(remember { Screen.Novel(t, chapters, 0) }, nav) } } }
         repeat(20) { Thread.sleep(100); waitForIdle() }
         more(store)
         repeat(10) { Thread.sleep(100); waitForIdle() }
@@ -294,7 +298,7 @@ class NovelLooksTest {
         val w = onNodeWithTag("reader").fetchSemanticsNode().size.width
         return onAllNodes(hasText("", substring = true)).fetchSemanticsNodes().filter { it.positionInRoot.x >= 0f && it.positionInRoot.x + it.size.width <= w }
             .flatMap { n -> n.config.getOrElseNullable(androidx.compose.ui.semantics.SemanticsProperties.Text) { null }.orEmpty() }
-            .mapNotNull { said.matchEntire(it.text)?.groupValues?.get(1)?.toInt() }
+            .mapNotNull { said.matchEntire(it.text)?.groupValues?.get(1)?.toInt() }.distinct() // The bars say it too.
     }
 
     /** Page by page on a phone: the first page with the chapter's name, which of how many; its right side turns on, its left back, as a remote's arrows do. */
@@ -315,6 +319,74 @@ class NovelLooksTest {
         onRoot().performKeyInput { pressKey(androidx.compose.ui.input.key.Key.DirectionLeft) }; settle()
         assertEquals(listOf(2), pageSaid())
     }
+    private fun ComposeUiTest.save(n: String) { System.getenv("LOOKS")?.let { dir -> File(dir).mkdirs(); File(dir, "$n.png").writeBytes(org.jetbrains.skia.Image.makeFromBitmap(onAllNodes(isRoot()).onFirst().captureToImage().asSkiaBitmap()).encodeToData()!!.bytes) } }
+    private fun ComposeUiTest.barAt(part: Float) = onNodeWithTag("page-bar").fetchSemanticsNode().boundsInRoot.let { Offset(it.left + it.width * part, it.center.y) }
+    private fun ComposeUiTest.drag(from: Float, to: Float) { val a = barAt(from); val b = barAt(to); onRoot().performTouchInput { down(a); repeat(8) { moveTo(a + (b - a) * ((it + 1) / 8f)) } }; settle() }
+    private fun ComposeUiTest.press(k: androidx.compose.ui.input.key.Key) { onAllNodes(isRoot()).onFirst().performKeyInput { pressKey(k) }; mainClock.advanceTimeBy(300); settle() }
+    /** The page the reader's bar says. */
+    private fun ComposeUiTest.barSays() = Regex("\\d+").find(onNodeWithTag("novel-page").fetchSemanticsNode().config[androidx.compose.ui.semantics.SemanticsProperties.Text].single().text)!!.value.toInt()
+    private val cosy = Ambience(on = true, scene = Scene.Cosy.key, moving = true)
+
+    /** Lims's slider, page by page: dragged, a card says which page and its first words, the page itself turned once it is let go; Back to returns. With Atmosphere, on dark and light paper, in long and short words. */
+    @Test fun slider() { for ((lang, paper) in listOf("en" to Paper.Night, "ta" to Paper.Sepia, "zh" to Paper.Day)) shot("novel-slider-$lang", lang, false, pages = true, setup = { it.copy(paper = paper, ambience = cosy, graphics = Graphics.Full) }) {
+        onNodeWithTag("page-card").assertDoesNotExist()
+        drag(0f, .56f); save("novel-slider-$lang-held")
+        val said = barSays(); assertTrue(said > 1)
+        val card = onNodeWithTag("page-card").fetchSemanticsNode().boundsInRoot; val bar = onNodeWithTag("page-bar").fetchSemanticsNode().boundsInRoot
+        assertTrue(card.bottom <= bar.top && card.left >= bar.left && card.right <= bar.right, "$card $bar")
+        onRoot().performTouchInput { up() }; settle()
+        onNodeWithTag("page-card").assertDoesNotExist(); assertEquals(said, barSays()); assertTrue(said in pageSaid())
+        onNodeWithText(tr("Back to page {1}", 1)).performClick(); settle()
+        assertEquals(1, barSays()); onNodeWithText(tr("Back to page {1}", 1)).assertDoesNotExist()
+        // Its far end is the last page, still with the bars over it.
+        val end = barAt(1f); onRoot().performTouchInput { click(end - Offset(2f, 0f)) }; settle()
+        assertTrue(barSays() > said); onNodeWithTag("page-bar").assertExists()
+    } }
+    /** Scrolled, the same in percent: what the card says is what comes to the top, and Back to is exactly where it was. */
+    @Test fun sliderScrolled() = shot("novel-slider-scrolled", "en", false) { s ->
+        drag(0f, .5f); save("novel-slider-scrolled-held"); onNodeWithText("50%").assertExists(); onNodeWithText("50% read").assertExists()
+        val words = onAllNodes(hasText("Paragraph", substring = true) and hasAnyAncestor(hasTestTag("page-card"))).fetchSemanticsNodes().single().config[androidx.compose.ui.semantics.SemanticsProperties.Text].single().text
+        onRoot().performTouchInput { up() }; settle()
+        val n = Regex("Paragraph (\\d+)").find(words)!!.value + "."
+        val p = onAllNodesWithText(n, substring = true).fetchSemanticsNodes(); assertTrue(p.any { it.positionInRoot.y < 200f }, "$n ${p.map { it.positionInRoot }}")
+        onNodeWithText("Back to 0%").performClick(); settle()
+        onAllNodesWithText("Paragraph 1.", substring = true).onFirst().assertExists(); onNodeWithText("0% read").assertExists(); onNodeWithTag("page-bar").assertExists()
+    }
+    /** With a remote: OK shows the bars, Up from the keys comes onto the slider, its arrows hold a page (shown by the card), OK goes there, Back lets go of it, then hides the bars; and Back to is pressed with it too. */
+    @Test fun sliderRemote() = shot("novel-slider-remote", "en", true, pages = true, remote = true) {
+        val k = androidx.compose.ui.input.key.Key
+        // The bars it opens with hidden, then shown with the focus on them; down through them onto the slider.
+        mainClock.advanceTimeBy(300); settle(); press(k.DirectionCenter); onNodeWithTag("page-bar").assertDoesNotExist(); press(k.DirectionCenter); onNodeWithTag("page-bar").assertExists()
+        var n = 0; while (onAllNodes(hasTestTag("page-bar") and isFocused()).fetchSemanticsNodes().isEmpty() && n++ < 3) press(k.DirectionDown)
+        onNodeWithTag("page-bar").assertIsFocused()
+        press(k.DirectionRight); press(k.DirectionRight); save("novel-slider-remote-held")
+        onNodeWithTag("page-card").assertExists(); onNodeWithTag("novel-page").assertTextContains("Page 5 of", substring = true)
+        press(k.Escape); onNodeWithTag("page-card").assertDoesNotExist(); onNodeWithTag("novel-page").assertTextContains("Page 1 of", substring = true)
+        press(k.DirectionRight); press(k.DirectionCenter); assertEquals(listOf(3, 4), pageSaid().sorted())
+        onNodeWithTag("page-bar").assertIsFocused()
+        press(k.DirectionUp); press(k.DirectionCenter); assertEquals(listOf(1, 2), pageSaid().sorted())
+        press(k.Escape); onNodeWithTag("page-bar").assertDoesNotExist()
+    }
+    /** In Arabic the bar goes from the right, as the pages do. */
+    @Test fun sliderArabic() = shot("novel-slider-ar", "ar", false, pages = true) {
+        drag(.99f, .7f); save("novel-slider-ar-held"); val said = barSays(); assertTrue(said > 1)
+        onRoot().performTouchInput { up() }; settle(); assertEquals(listOf(said), pageSaid())
+        onNodeWithTag("page-bar").requestFocus(); press(androidx.compose.ui.input.key.Key.DirectionLeft); press(androidx.compose.ui.input.key.Key.Enter)
+        assertEquals(listOf(said + 1), pageSaid())
+    }
+    /** Read aloud, it goes on from the page gone to, not back to where the voice was; its bar, Atmosphere's line and Back to lie clear of one another. */
+    @Test fun sliderAloud() { for (pages in listOf(true, false)) shot("novel-slider-aloud-$pages", "en", false, pages = pages, setup = { it.copy(ambience = cosy, graphics = Graphics.Light) }) {
+        Quiet.heard.clear(); onAllNodesWithContentDescription("Read aloud").onFirst().performClick(); settle()
+        // The mouse away: its key's tip lies over the slider.
+        onAllNodes(isRoot()).onFirst().performMouseInput { moveTo(Offset(10f, 300f)) }; settle()
+        val at = barAt(.6f); onAllNodes(isRoot()).onFirst().performTouchInput { click(at) }; mainClock.advanceTimeBy(300); settle(); save("novel-slider-aloud-$pages-gone")
+        val n = Regex("Paragraph (\\d+)").find(Quiet.heard.last())?.groupValues?.get(1)?.toInt() ?: 0
+        assertTrue(n in 15..32 || Quiet.heard.last().startsWith("The wind"), Quiet.heard.toString())
+        if (pages) assertTrue(pageSaid().single() > 1)
+        val stop = onNodeWithContentDescription("Stop reading aloud").fetchSemanticsNode().boundsInRoot
+        val way = onNodeWithText("Back to", substring = true).fetchSemanticsNode().boundsInRoot; val air = onNodeWithText("Cosy evening").fetchSemanticsNode().boundsInRoot
+        assertTrue(way.bottom <= stop.top && stop.bottom <= air.top, "$way $stop $air")
+    } }
     /** Read aloud page by page: a paragraph tapped at the page's side turns it (as on Mac, where it read from there instead), in its middle is read from. */
     @Test fun pagesAloud() = shot("novel-pages-aloud", "en", false, pages = true) {
         val b = onNodeWithContentDescription(tr("Reader settings")).fetchSemanticsNode().boundsInRoot
@@ -350,4 +422,10 @@ class NovelLooksTest {
         onNodeWithContentDescription(tr("Close")).performClick(); settle()
         assertTrue(pageSaid().isNotEmpty(), pageSaid().toString())
     } }
+}
+
+/** Arrows go from key to key, as the app's do for a remote. */
+internal fun Modifier.arrows(on: Boolean, moves: androidx.compose.ui.focus.FocusManager) = if (!on) this else onKeyEvent { e ->
+    val d = when (e.key) { Key.DirectionUp -> FocusDirection.Up; Key.DirectionDown -> FocusDirection.Down; Key.DirectionLeft -> FocusDirection.Left; Key.DirectionRight -> FocusDirection.Right; else -> null }
+    if (d != null && e.type == KeyEventType.KeyDown) moves.moveFocus(d) else false
 }

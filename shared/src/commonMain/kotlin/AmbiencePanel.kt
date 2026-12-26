@@ -91,13 +91,13 @@ private fun VolumeLine(s: NatureSound, now: Int, set: (Int) -> Unit) {
 
 /** Over the reader's keys: what plays behind the novel, paused and played again here. It comes and goes with them. */
 @Composable
-internal fun AmbienceBar(store: Store) {
+internal fun AmbienceBar(store: Store, modifier: Modifier = Modifier) {
     val a = store.prefs.ambience; val type = LocalType.current
     // Paused here, it stays to be played again; never turned on, there is none.
     var used by remember { mutableStateOf(a.on) }
     if (a.on) SideEffect { used = true }
     if (!a.on && !used) return
-    Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
+    Row(modifier.fillMaxWidth(), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
         Icon(a.now.icon, 22.dp, if (a.on) Ink.pandan else Color.White.copy(alpha = .5f))
         Column(Modifier.weight(1f)) {
             Txt(a.now.label, type.label.copy(color = Color.White), maxLines = 1)

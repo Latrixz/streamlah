@@ -55,7 +55,7 @@ val BarsKind.bars get() = if (this == BarsKind.Tv) listOf(ControlBar.Bottom) els
 
 /** A button of the player's, that may go on any bar (Minimise only on the top one). */
 enum class Ctl(val word: String) {
-    Minimise("Minimise"), Bookmark("Bookmark"), Cast("Cast to a TV"), Party("Watch party"), Float("Picture in picture"), Turn("Turn the screen"), Lock("Lock"),
+    Minimise("Minimise"), Bookmark("Bookmark"), /** To another device: a phone, TV or computer with Streamlah, or a TV cast to. */ Cast("Play on another device"), Party("Watch party"), Float("Picture in picture"), Turn("Turn the screen"), Lock("Lock"),
     Rewind("{1} seconds back"), Play("Play"), Ahead("{1} seconds ahead"),
     /** 85 seconds on, past an anime's opening in one press (asked for): on no bar until put on one. */ Skip("{1} seconds ahead"), Previous("Previous episode"), Next("Next episode"), Time("Time and length"),
     Episodes("Episodes"), Subtitles("Subtitles"), Speech("Time by speech"), Audio("Audio"), Sources("Sources"), Quality("Quality"), More("More"), Fit("Picture"),
@@ -73,7 +73,7 @@ enum class Ctl(val word: String) {
     /** One of the choices drawn as the bar's own (a panel's, the picture's fit, Time by speech), named where names are on. */
     val choice get() = this == Episodes || this == Subtitles || this == Speech || this == Audio || this == Sources || this == Quality || this == More || this == Speed || this == Fit
     fun icon(step: Int): ImageVector = when (this) {
-        Minimise -> PlayerIcons.minimise; Bookmark -> Icons.bookmark; Cast -> PlayerIcons.cast; Party -> PlayerIcons.people; Float -> PlayerIcons.float
+        Minimise -> PlayerIcons.minimise; Bookmark -> Icons.bookmark; Cast -> PlayerIcons.tv; Party -> PlayerIcons.people; Float -> PlayerIcons.float
         Turn -> PlayerIcons.turn; Lock -> PlayerIcons.lock; Rewind -> PlayerIcons.rewind(step); Play -> PlayerIcons.play; Ahead -> PlayerIcons.ahead(step); Skip -> PlayerIcons.ahead(SKIP_SECONDS)
         Previous -> PlayerIcons.previous; Next -> PlayerIcons.next; Time -> Icons.clock; Episodes -> PlayerIcons.episodes; Subtitles -> PlayerIcons.captions
         Speech -> PlayerIcons.timed; Audio -> PlayerIcons.audio; Sources -> PlayerIcons.streams; Quality -> PlayerIcons.quality; More -> PlayerIcons.more
@@ -81,7 +81,7 @@ enum class Ctl(val word: String) {
     }
     /** Whether this kind of device has it at all. */
     fun on(k: BarsKind, canFloat: Boolean) = when (this) {
-        Minimise, Lock, Cast -> k != BarsKind.Tv
+        Minimise, Lock -> k != BarsKind.Tv
         Turn -> k == BarsKind.Touch
         Float -> canFloat && k != BarsKind.Tv
         Volume, Full -> k == BarsKind.Desk
@@ -100,7 +100,7 @@ fun standardBars(k: BarsKind, minimal: Boolean, turn: Boolean, clock: Boolean = 
             if (minimal) listOf(Ctl.Play) else listOf(Ctl.Rewind, Ctl.Play, Ctl.Ahead), listOf(Ctl.Time) + choices)
         BarsKind.Desk -> Bars(if (minimal) listOf(Ctl.Minimise) else listOf(Ctl.Minimise, Ctl.Bookmark, Ctl.Cast, Ctl.Party, Ctl.Float, Ctl.Lock), emptyList(),
             listOf(Ctl.Play) + (if (minimal) emptyList() else listOf(Ctl.Previous, Ctl.Rewind, Ctl.Ahead, Ctl.Next)) + Ctl.Time + choices + listOf(Ctl.Volume, Ctl.Full))
-        BarsKind.Tv -> Bars(emptyList(), emptyList(), listOf(Ctl.Play) + (if (turn) listOf(Ctl.Previous, Ctl.Next) else emptyList()) + listOf(Ctl.Time, Ctl.Bookmark, Ctl.Party) + choices)
+        BarsKind.Tv -> Bars(emptyList(), emptyList(), listOf(Ctl.Play) + (if (turn) listOf(Ctl.Previous, Ctl.Next) else emptyList()) + listOf(Ctl.Time, Ctl.Bookmark, Ctl.Cast, Ctl.Party) + choices)
     }
 }
 
@@ -246,6 +246,9 @@ val LocalKeyShadow = staticCompositionLocalOf { false }
 @Composable
 fun Modifier.glass(shape: Shape = CircleShape): Modifier {
     val solid = LocalStore.current.prefs.solid
+    // With the Glass look, lit as glass is. Never blurred: that would be done again with every frame of the video.
+    if (Ink.glass) return background(Color(0x6616181D), shape).background(Brush.verticalGradient(0f to Color(0x38FFFFFF), .45f to Color(0x0DFFFFFF), 1f to Color(0x1CFFFFFF)), shape)
+        .border(1.dp, Brush.verticalGradient(listOf(Color(0x80FFFFFF), Color(0x2EFFFFFF))), shape)
     return background(Color(if (solid) 0xF01A1C22 else 0x6B16181DL), shape).border(1.dp, Color(0x2EFFFFFF), shape)
 }
 
@@ -272,13 +275,14 @@ class BarActs(
     val volume: (() -> Unit)? = null, val soundOn: Boolean = true, val full: (() -> Unit)? = null, val isFull: Boolean = false,
     /** The speeds: a phone's and a computer's card, a television's More; [speedNow] how fast it plays. */ val speed: (() -> Unit)? = null, val speedNow: Float = 1f,
     /** The sound off or on again ([CastAware.silence]); [muted] while it is off. */ val mute: (() -> Unit)? = null, val muted: Boolean = false,
+    /** A television's: a phone is what it mostly goes to ([Ctl.Cast]). */ val toPhone: Boolean = false,
 )
 
 /** [c]'s buttons as they are now (the watch party's and, while one is on, its chat); none where it isn't there, or is drawn its own way (the time, the choices). */
 fun keysOf(c: Ctl, a: BarActs): List<PKey> = when (c) {
     Ctl.Minimise -> a.minimise?.let { listOf(PKey(PlayerIcons.minimise, tr("Minimise"), it)) }
     Ctl.Bookmark -> a.mark?.let { listOf(PKey(Icons.bookmark, if (a.marked) tr("Remove bookmark") else tr("Bookmark"), it, if (a.marked) Ink.pandan else Color.White)) }
-    Ctl.Cast -> a.cast?.let { listOf(PKey(if (a.casting) PlayerIcons.casting else PlayerIcons.cast, if (a.casting) tr("Stop casting") else tr("Cast to a TV"), it, if (a.casting) Ink.pandan else Color.White)) }
+    Ctl.Cast -> a.cast?.let { listOf(PKey(if (a.casting) PlayerIcons.casting else if (a.toPhone) PlayerIcons.phone else PlayerIcons.tv, if (a.casting) tr("Stop casting") else tr("Play on another device"), it, if (a.casting) Ink.pandan else Color.White)) }
     Ctl.Party -> listOfNotNull(PKey(PlayerIcons.people, tr("Watch party"), { a.party(PartyView.Room) }), if (a.partyOn) PKey(PlayerIcons.chat, tr("Chat"), { a.party(PartyView.Chat) }) else null)
     Ctl.Float -> a.float?.let { listOf(PKey(PlayerIcons.float, tr("Picture in picture"), it)) }
     Ctl.Turn -> a.rotate?.let { listOf(PKey(PlayerIcons.turn, tr("Turn the screen"), it)) }

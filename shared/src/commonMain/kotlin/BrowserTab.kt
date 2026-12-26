@@ -151,7 +151,7 @@ internal fun StartPage(nav: Nav, text: androidx.compose.foundation.text.input.Te
             fun remove(t: SiteTileOf) {
                 val w = t.added
                 if (w == null) store.pinSite(t.url, t.name, false)
-                else nav.sheet = Sheet(t.name, hostIn(t.url), listOf(tr("Remove it") to { store.websites.remove(w) }, tr("Turn off") to { store.turnWebsites(listOf(w.id), true) }, tr("Close") to {}))
+                else nav.sheet = siteSheet(t, store, nav, null)
             }
             item {
                 BoxWithConstraints {
@@ -162,10 +162,7 @@ internal fun StartPage(nav: Nav, text: androidx.compose.foundation.text.input.Te
                                 line.forEach { t -> Box(Modifier.weight(1f)) {
                                     if (t == null) { if (!editing) SiteTile(null, tr("Add"), null, false, onLong = null) { nav.adding = Adding(kind = Kind.Websites) } }
                                     else SiteTile(t.icon, t.name, t.url, t.source, removing = editing, onLong = {
-                                        val w = t.added
-                                        nav.sheet = Sheet(t.name, hostIn(t.url), listOfNotNull(tr("Open the site") to { open(t.url) },
-                                            if (w == null) tr("Remove from the start page") to { store.pinSite(t.url, t.name, false) } else tr("Remove it") to { store.websites.remove(w) },
-                                            w?.let { tr("Turn off") to { store.turnWebsites(listOf(it.id), true) } }, tr("Close") to {}))
+                                        nav.sheet = siteSheet(t, store, nav) { open(t.url) }
                                     }) { if (editing) remove(t) else open(t.url) }
                                 } }
                                 repeat(across - line.size) { Spacer(Modifier.weight(1f)) }
@@ -251,6 +248,21 @@ private fun MarksRow(store: Store, nav: Nav, marks: List<SitePin>, open: (String
 }
 
 @Immutable private data class SiteTileOf(val url: String, val name: String, val icon: String?, val source: Boolean, val pinned: Boolean = false, /** The website added (a source), where it is one; else a pin. */ val added: MediaServer? = null)
+
+/** A website held: opened by the big button ([open]; none while the start is being edited), then turned off or, last and in red, taken away. */
+private fun siteSheet(t: SiteTileOf, store: Store, nav: Nav, open: (() -> Unit)?): Sheet {
+    val w = t.added; val from = if (open != null) 1 else 0
+    val rows = listOfNotNull<Pair<SheetMark, Pair<String, () -> Unit>>>(
+        open?.let { SheetMark(Icons.globe, Hue.slate, 0) to (tr("Open the site") to it) },
+        w?.let { SheetMark(Icons.power, Hue.slate, 1) to (tr("Turn off") to { store.turnWebsites(listOf(it.id), true) }) },
+        if (w == null) SheetMark(Icons.pin, Hue.slate, 1) to (tr("Remove from the start page") to { store.pinSite(t.url, t.name, false) })
+        else SheetMark(Icons.bin, Ink.chili, 1, danger = true) to (tr("Remove it") to { offerServerRemoval(w, store, nav) }),
+    )
+    return Sheet(t.name, null, rows.map { it.second }, marks = { rows.getOrNull(it)?.first },
+        head = SheetHead(null, t.name, hostIn(t.url), if (open != null) Icons.globe else null, if (w != null) mapOf(from to tr("Kept, but not used until you turn it on")) else emptyMap()) {
+            Logo(t.icon ?: hostIn(t.url)?.let { "https://$it/favicon.ico" }, t.name, 56.dp)
+        })
+}
 
 /** A website on the start: its picture and name; a play mark where it is a source too. [url] null: the tile that adds one. */
 @Composable

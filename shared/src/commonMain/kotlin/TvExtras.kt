@@ -37,11 +37,18 @@ fun Modifier.inset(part: Int): Modifier = if (part <= 0) this else layout { m, c
     layout(c.maxWidth, c.maxHeight) { p.place(dx, dy) }
 }
 
-/** The time here, as 21:05. */
-fun clockText(at: Long): String {
-    val local = (at + zoneOffsetMs(at)).mod(86_400_000L)
-    val h = local / 3_600_000L; val m = local % 3_600_000L / 60_000L
-    return "$h:" + m.toString().padStart(2, '0')
+/** Whether times are written with AM and PM now: the person's choice ([AppLook.clock]), else as the device's clock is. Set by [App]. */
+object ClockHours { var twelve by mutableStateOf(false) }
+
+/** The time here, as 21:05, or 9:05 PM. */
+fun clockText(at: Long): String = dayTime((at + zoneOffsetMs(at)).mod(86_400_000L) / 60_000L)
+
+/** [mins] since midnight as a time of day, as the person has them: 21:05, or 9:05 PM. */
+fun dayTime(mins: Long): String {
+    val h = mins / 60; val m = (mins % 60).toString().padStart(2, '0')
+    if (!ClockHours.twelve) return "$h:$m"
+    val t = "${(h + 11) % 12 + 1}:$m"
+    return if (h < 12) tr("{1} AM", t) else tr("{1} PM", t)
 }
 
 /** The time, a minute at a time. */
@@ -54,9 +61,9 @@ fun rememberClock(): String {
 
 /** A television's clock in the corner of Home. */
 @Composable
-fun TvClock(modifier: Modifier) {
+fun TvClock(modifier: Modifier, ground: Color = Ink.base.copy(alpha = .55f)) {
     val type = LocalType.current
-    Txt(rememberClock(), type.row.copy(fontSize = 22.sp, color = Ink.ivory.copy(alpha = .86f)), modifier.background(Ink.base.copy(alpha = .55f), RoundedCornerShape(12.dp)).padding(horizontal = 14.dp, vertical = 6.dp))
+    Txt(rememberClock(), type.row.copy(fontSize = 22.sp, color = Ink.ivory.copy(alpha = .86f)), modifier.background(ground, RoundedCornerShape(12.dp)).padding(horizontal = 14.dp, vertical = 6.dp))
 }
 
 /** Watches for nothing being pressed for [Prefs.screensaver] minutes, then shows the screensaver; any key or touch puts it away. */

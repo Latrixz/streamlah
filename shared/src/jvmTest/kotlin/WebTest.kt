@@ -25,6 +25,22 @@ class WebTest {
         assertNull(checkFor(listOf(old), null, now))
     }
 
+    /** A site that is another source's own isn't offered for this one's failure (Kayn Scans offered kenmanga.com's, issue 51), unless the failure names it. */
+    @Test fun anothersCheck() {
+        fun ext(name: String, site: String, own: String? = null) = Installed(PluginInfo(name, name, "u", sites = listOf(site)), "/$name", listOf(Source(name, name, site = own)))
+        val all = listOf(ext("Kayn", "https://kaynscans.com"), ext("Ken", "https://www.kenmanga.com/"), ext("Copy", "https://kaynscans.com"), ext("Films", "", "https://films.example"),
+            Installed(PluginInfo("Old", "Old", "u"), "/Old", listOf(Source("Old", "Old", headers = mapOf("Referer" to "https://old.example/")))))
+        assertEquals(setOf("kenmanga.com", "films.example", "old.example"), othersSites(all, "Kayn/Kayn"))
+        assertEquals(emptySet(), othersSites(all, "gone/Gone")); assertEquals(emptySet(), othersSites(all, null))
+        val now = 1_800_000_000_000L
+        val ken = Check("kenmanga.com", "https://kenmanga.com/", now - 30_000); val host = Check("streamhost.example", "https://streamhost.example/", now - 60_000); val kayn = Check("kaynscans.com", "https://kaynscans.com/", now - 90_000)
+        val others = othersSites(all, "Kayn/Kayn")
+        assertNull(checkFor(listOf(ken), "null object reference", now, others))
+        assertEquals(kayn, checkFor(listOf(kayn, ken), "null object reference", now, others))
+        assertEquals(host, checkFor(listOf(host, ken), "HTTP 403", now, others), "a site no source has as its own may be this one's")
+        assertEquals(ken, checkFor(listOf(kayn, ken), "kenmanga.com asks whether you are a person", now, others))
+    }
+
     /** A page the engine asks for as "hidden" (an extension's own browser, no screen holds it) is never shown, tells the engine what it asks for, and goes in time. */
     @Test fun hiddenPage() = runBlocking {
         class Fake : WebPage {

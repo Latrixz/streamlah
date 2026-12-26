@@ -80,8 +80,14 @@ const val LIVE_HERE = "here"
     /** A source's title keeps its own name on its page, in the player and in Keep watching, in words (issue 45: "Tantara Season 1 (P.1 & P.2) NetFlix : Dual-Audio…"),
      *  not the name its details give nor TMDB's logo. Off at first. The person's: synced with the profile's own ("posters"). */
     val siteNames: Boolean = false,
+    /** What a title's name says of it on its poster ([NameFacts]): the languages it is heard in, the parts or episodes out, its quality. Off at first. Synced with the rest of "posters". */
+    val nameTags: Boolean = false,
     /** How a title's page shows its episodes ([EpisodeLayout]), whatever its source (Discord, jeckson). Synced with the rest of "posters". */
     val episodes: EpisodeLayout = EpisodeLayout.Automatic,
+    /** A show's seasons as their posters, where it has them; off, in words (Discord, genome). Synced with the rest of "posters". */
+    val seasons: Boolean = true,
+    /** With [Prefs.hideSidePoster], a title's page never has its poster beside its head, whether it has a logo and a wide picture or not. Synced with the rest of "posters". */
+    val noPoster: Boolean = false,
 )
 
 /**
@@ -105,7 +111,24 @@ enum class EpisodeLayout(val word: String) {
     /** A search button at the top of Home, which searches the source in use ([Nav.searchSource]). Off at first: Search, among the tabs, looks everywhere.
      *  Each profile's own, as the rest of its Home (here as Prefs has no room). */
     val homeSearch: Boolean = false,
+    /** Search as it was before: every source asked, a row for each. Off: each title once, the best sources asked first (TitleSearch.kt). Each profile's own. */
+    val rowsSearch: Boolean = false,
+    /** Streamlah TV's Home has the categories (Movies & Dramas, Shorts, Anime) in its top line; off, as at first, only Home's button does. Each profile's own. */
+    val homeKinds: Boolean = false,
+    /** Streamlah TV's Search has a remote's keys on the page ([TvSearchKeys]); off, only its box, for a remote app's or the system's keyboard. Each profile's own. */
+    val tvKeys: Boolean = true,
+    /** How many seconds a video is paused before its details come over it ([Prefs.pauseDetails], [PAUSE_WAITS]). Here as Prefs has no room for a field of its own. */
+    val pauseAfter: Int = 5,
+    /** The sources whose streams play first, in the person's order (Player → Streams, FirstSources.kt): add-ons, scrapers, extensions, servers. Each profile's own. */
+    val first: List<FirstSource> = emptyList(),
+    /** Of streams within the quality set, which file is first: as it suits (as before), the largest or the smallest. Each profile's own. */
+    val fileSize: FileSize = FileSize.Auto,
 )
+
+/** The choices of [Orders.pauseAfter], in seconds. */
+val PAUSE_WAITS = listOf(5, 10, 30, 60, 120, 300)
+/** The choices of [TrailerLook.wait], in seconds. */
+val TRAILER_WAITS = listOf(0, 1, 2, 3, 5, 10, 15, 20)
 
 /**
  * [o] with an older app's "doneSort" (from a version before [Orders]: its settings, a profile's own kept here, sync's entries) put into "orders",
@@ -145,7 +168,17 @@ fun trailersMoved(o: JsonObject, mine: JsonObject): JsonObject {
     val icon: AppIcon = AppIcon.Classic,
     /** The opening animation as Streamlah starts (issue 41, [Opening]): the icon in glass, then a glint that sweeps into the app. */
     val opening: Boolean = true,
+    /** Extensions, Installed says which sources were added from more than one list, and compares them ([SameSourcesScreen]). Off at first; nothing is removed by itself. */
+    val twins: Boolean = false,
+    /** How many there were as the notice of them was closed (or the switch turned off): said again only once there are more ([twiceNews]). */
+    val twinsSeen: Int = 0,
+    /** Times of day with AM and PM, or to 24 hours ([ClockWay]). */
+    val clock: ClockWay = ClockWay.Device,
 )
+
+/** How times of day are written, everywhere in the app ([clockText]). */
+enum class ClockWay { Device, Twelve, Day; val label get() = when (this) { Device -> tr("As this device"); Twelve -> tr("12-hour"); Day -> tr("24-hour") }
+    fun twelve(device: Boolean) = when (this) { Device -> device; Twelve -> true; Day -> false } }
 
 /** [o] with an older app's "appIcon" (a version before [AppLook]) put into "app", over [mine]'s where [o] brings none. */
 fun appIconMoved(o: JsonObject, mine: JsonObject): JsonObject {
@@ -201,6 +234,10 @@ fun speedMoved(o: JsonObject): JsonObject {
     /** A manga's or a novel's chapters downloaded are translated too, as their reader translates them ([Downloads.readInFor]): read so with no connection.
      *  Here as Prefs has no room for a field of its own. This device's, as its other downloads' settings are. */
     val readDownloads: Boolean = false,
+    /** Where the person put the torrent's card over the video ([StatsPlace]); null: where the app has it. Here as Prefs has no room for a field of its own. This device's. */
+    val stats: CardSpot? = null,
+    /** The languages have been asked for here, before Home ([Store.asksLanguages]). Here as Prefs has no room for a field of its own. This device's. */
+    val langAsked: Boolean = false,
 )
 
 /** The choices of [Turning.scrapers]: 0 is the device's own. */
@@ -243,7 +280,7 @@ data class Prefs(
      * Anime4K over anime and cartoons ([Upscale]), and over every video with [upscaleAll]. This device's alone, not synced: what one
      * device's graphics chip draws in time, another's may not.
      */
-    val upscale: Upscale = Upscale.Off, val upscaleAll: Boolean = false,
+    val upscale: Upscaling = Upscaling(), val upscaleAll: Boolean = false,
     /** [UpscaleHint] has been shown on this device: never again. */
     val upscaleHinted: Boolean = false,
     /** 0: what suits the device. */
@@ -702,6 +739,10 @@ fun Prefs.withLines(source: String, lines: List<HomeLine>): Prefs {
     val kept = homeMix[source].orEmpty().filter { it !in keys }
     return copy(homeMix = homeMix + (source to keys + kept), homeRows = (lines.mapNotNull { (it as? HomeLine.Part)?.part } + HomePart.entries).distinct())
 }
+/** Whether Streamlah TV's Home has [l]: the source's rows, Keep watching and Live TV. The rest is only on the other app's. */
+fun onLiteHome(l: HomeLine) = l is HomeLine.Of || l is HomeLine.Part && (l.part == HomePart.Live || l.part == HomePart.Watching)
+/** [some] of these lines as they were put in order, in the places those same ones had: the ones not among them stay where they are. */
+fun List<HomeLine>.withOrder(some: List<HomeLine>): List<HomeLine> { val next = some.iterator(); val keys = some.map { it.key }.toSet(); return map { if (it.key in keys && next.hasNext()) next.next() else it } }
 enum class Corners(val word: String, val dp: Int) { Square("Square", 3), Soft("Soft", 10), Round("Round", 20); val label get() = tr(word) }
 enum class TopBar(val word: String) { Fades("Fades in"), Fixed("Always solid"), Hides("Hides, then back"), Scrolls("With the page"); val label get() = tr(word) }
 /** New ones go at the end: a look's code holds the place. The fancy ones are Latin, Cyrillic or Vietnamese letters; others are the device's. */
@@ -824,7 +865,7 @@ private fun same(a: String?, b: String?) = a != null && b != null && a.trim().eq
 val languagesOf: Map<String, List<String>> = linkedMapOf(
     "English" to listOf("en", "eng", "english"), "Chinese" to listOf("zh", "zho", "chi", "cmn", "yue", "zht", "zhs", "cht", "chs", "chinese", "mandarin", "cantonese", "中文", "简体", "繁体", "繁體", "國語", "国语", "粤语", "繁中", "简中"),
     "Malay" to listOf("ms", "may", "msa", "malay", "melayu"), "Tamil" to listOf("ta", "tam", "tamil", "தமிழ்"), "Indonesian" to listOf("id", "ind", "indonesian", "indonesia"), "Japanese" to listOf("ja", "jpn", "japanese", "日本語"),
-    "Korean" to listOf("ko", "kor", "korean", "한국어"), "Thai" to listOf("th", "tha", "thai"), "Vietnamese" to listOf("vi", "vie", "vietnamese"), "Hindi" to listOf("hi", "hin", "hindi", "हिन्दी", "हिंदी"),
+    "Korean" to listOf("ko", "kor", "korean", "한국어"), "Thai" to listOf("th", "tha", "thai"), "Burmese" to listOf("my", "bur", "mya", "burmese", "myanmar", "မြန်မာ", "ဗမာ"), "Vietnamese" to listOf("vi", "vie", "vietnamese"), "Hindi" to listOf("hi", "hin", "hindi", "हिन्दी", "हिंदी"),
     "Spanish" to listOf("es", "spa", "spanish", "español"), "French" to listOf("fr", "fre", "fra", "french", "français"), "Arabic" to listOf("ar", "ara", "arabic", "العربية"),
     "Filipino" to listOf("tl", "fil", "tgl", "filipino", "tagalog"), "Portuguese" to listOf("pt", "por", "pob", "pb", "portuguese", "português"), "German" to listOf("de", "ger", "deu", "german", "deutsch"),
     "Italian" to listOf("it", "ita", "italian", "italiano"), "Dutch" to listOf("nl", "dut", "nld", "dutch", "nederlands"), "Russian" to listOf("ru", "rus", "russian", "русский"),
@@ -843,7 +884,7 @@ val languagesOf: Map<String, List<String>> = linkedMapOf(
 )
 
 /** Codes that are also words in a track's name ("Español de España", "English UK", "No subtitles"): taken only as its language's code. */
-private val wordsToo = setOf("de", "it", "no", "nb", "nn", "he", "uk", "da", "el", "pb", "sl", "fi", "per", "mac", "tel", "mal", "ben", "fin", "dan", "pol", "hun", "bos", "scc", "scr", "slo", "rum", "iw", "por", "or", "as", "mar", "pan", "kan", "ori")
+private val wordsToo = setOf("de", "it", "no", "nb", "nn", "he", "uk", "da", "el", "pb", "sl", "fi", "per", "mac", "tel", "mal", "ben", "fin", "dan", "pol", "hun", "bos", "scc", "scr", "slo", "rum", "iw", "por", "or", "as", "mar", "pan", "kan", "ori", "my", "bur")
 
 private fun speaks(t: Track, language: String): Boolean {
     val words = languagesOf[language] ?: return same(t.label, language) || same(t.lang, language)
@@ -880,12 +921,26 @@ fun choose(tracks: List<Track>, wanted: String?, or: Boolean = true): Track? {
 
 /**
  * The subtitle to put on by itself, and whether it is the one wanted ([wanted], as [choose] has it): where it isn't, one in [language]
- * (the person's own, where [wanted] is a name picked in another video), else the first, until the wanted one comes.
+ * (the person's own, where [wanted] is a name picked in another video), else the first that doesn't say its language, until the wanted
+ * one comes. One said to be in another language is never put on by itself (jeckson, Discord): none is, and the panel has them.
  */
 fun chooseSubtitle(tracks: List<Track>, wanted: String, language: String): Pair<Track?, Boolean> {
     if (wanted.isEmpty()) return null to true
     choose(tracks, wanted, or = false)?.let { return it to true }
-    return (choose(tracks, language, or = false) ?: choose(tracks, wanted)) to false
+    return (choose(tracks, language, or = false) ?: choose(tracks.filter { !it.saysLanguage() }, null)) to false
+}
+
+/** Whether it says a language, by its code or its name, one of [languagesOf] or not ("Cebuano"). */
+private fun Track.saysLanguage(): Boolean {
+    val code = lang?.lowercase()?.substringBefore('-')?.substringBefore('_')
+    if (code != null && code.length in 2..3 && code.all { it in 'a'..'z' } && code !in setOf("und", "mis", "mul", "zxx")) return true
+    return languagesOf.keys.any { speaks(this, it) } || googleLanguages.any { l -> label.startsWith(l.english, true) || label.startsWith(l.own, true) }
+}
+
+/** A subtitle called [name] that says a language, neither of the two this person reads (Subtitle 1's and Subtitle 2's): among Other languages in a list ([folding]). */
+fun foreign(p: Prefs, name: String, lang: String? = null): Boolean {
+    val t = Track(name, name, lang, false)
+    return listOfNotNull(p.subtitleLang, p.subtitleToo).none { speaks(t, it) } && t.saysLanguage()
 }
 
 /** What to go on to when [failed] isn't there: another of its language, or null. */
@@ -934,6 +989,9 @@ enum class SkipKind(val word: String) { Intro("Skip intro"), Recap("Skip recap")
  */
 fun skipsItself(x: Skip, atMs: Long, durationMs: Long, auto: Set<SkipKind>, skipped: Skip?) = x.kind in auto && x != skipped && x.toMs - atMs > 3000 &&
     (x.kind != SkipKind.Credits || durationMs > 0 && x.fromMs >= durationMs * 6 / 10)
+
+/** Whether a video of [durationMs] is as good as over where [x], its credits, ends; else something comes after them, a last scene or what is next, to be seen. */
+fun endsWith(x: Skip, durationMs: Long) = durationMs - x.toMs <= 5_000
 
 private val lenient = Json { ignoreUnknownKeys = true }
 private fun JsonElement?.seconds() = (this as? JsonPrimitive)?.doubleOrNull
@@ -1009,7 +1067,7 @@ fun skipAnswer(place: SkipPlace, code: Int, text: String): String? {
 }
 
 private val names = mapOf(
-    "eng" to "English", "chi" to "Chinese", "zho" to "Chinese", "zht" to "Chinese (Traditional)", "ze" to "Chinese bilingual", "may" to "Malay", "msa" to "Malay", "ind" to "Indonesian", "tha" to "Thai",
+    "eng" to "English", "chi" to "Chinese", "zho" to "Chinese", "zht" to "Chinese (Traditional)", "ze" to "Chinese bilingual", "may" to "Malay", "msa" to "Malay", "ind" to "Indonesian", "tha" to "Thai", "bur" to "Burmese", "mya" to "Burmese",
     "vie" to "Vietnamese", "kor" to "Korean", "jpn" to "Japanese", "tam" to "Tamil", "hin" to "Hindi", "spa" to "Spanish", "fre" to "French", "fra" to "French", "ger" to "German", "deu" to "German",
     "por" to "Portuguese", "pob" to "Portuguese (Brazil)", "ita" to "Italian", "rus" to "Russian", "ara" to "Arabic", "tur" to "Turkish", "fil" to "Filipino", "dut" to "Dutch", "pol" to "Polish",
 )
@@ -1081,7 +1139,7 @@ fun parseMatches(text: String, film: Boolean): List<Match> = runCatching {
 }.getOrDefault(emptyList())
 
 /** What to look a title up by: without the season, the dub and the quality sources add. */
-fun lookupName(name: String): String = name
+fun lookupName(name: String): String = releaseless(name)
     .replace(Regex("[\\[(【（].*?[\\])】）]"), " ")
     .replace(Regex("(?i)\\b(?:season\\s*\\d+|s\\d{1,2}|part\\s*\\d+|\\d+(?:st|nd|rd|th)\\s+season|dub(?:bed)?|sub(?:bed)?|uncensored|specials?)\\b.*$"), " ")
     .replace(Regex("第[一二三四五六七八九十\\d]+[季部].*$"), " ")
@@ -1136,10 +1194,11 @@ fun pieces(durationMs: Long, skips: List<Skip>): List<Piece> {
 private fun plain(name: String) = name.lowercase().filter { it.isLetterOrDigit() }
 
 /**
- * The title [name] surely is, or null. Only an exact name and year of a single title count: a wrong show's times would skip
+ * The title [said] surely is, or null. Only an exact name and year of a single title count: a wrong show's times would skip
  * the story. A later season is left alone, as its episodes are counted differently there.
  */
-fun surely(named: String, given: Int?, film: Boolean, found: List<Match>): Match? {
+fun surely(said: String, given: Int?, film: Boolean, found: List<Match>): Match? {
+    val named = releaseless(said)
     // Sources write the year into the name, too: "The Remarried Empress (2026)".
     // Written loosely, too ("Ghosts (2021 )", "(2021–)", m4uhdfree's); where it and the given year differ (a site's own year is
     // often another title's on its page, or when it listed it), the name's first.

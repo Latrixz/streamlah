@@ -57,7 +57,7 @@ fun appLanguage() = languageCodeOf(Lang.code) ?: "en"
 fun Finding.languageSaid() = language?.let(::spokenLanguage) ?: if (!mine) tr("All languages") else if (appLanguage() == "en") spokenLanguage("en") else tr("{1} and English", spokenLanguage(appLanguage()))
 
 /** What Discover is narrowed by, as values: the same narrowing of the same extensions is worked out once. */
-data class Narrowing(val q: String, val purpose: Purpose, val language: String?, val mine: Boolean, val from: Ecosystem?, val working: Boolean, val order: Order, val adult: Boolean, val lang: String)
+data class Narrowing(val q: String, val purpose: Purpose, val language: String?, val mine: Boolean, val from: Ecosystem?, val working: Boolean, val order: Order, val adult: Boolean, val lang: String, val lists: Set<String> = emptySet())
 
 /** Discover's extensions, as narrowed: most recently changed first, or by name; searched for, the best answers first. */
 fun shownOf(offers: List<Offer>, seen: Map<String, Pair<String, Long>>, n: Narrowing): List<Offer> {
@@ -67,7 +67,7 @@ fun shownOf(offers: List<Offer>, seen: Map<String, Pair<String, Long>>, n: Narro
     val asksLanguage = q.isNotEmpty() && Asking.asked(q).languages.isNotEmpty()
     val mine = setOf(appLanguage(), "en")
     // In a private space, those marked NSFW alone; outside it, none of them.
-    val scored = offers.filter { o -> o.nsfw == n.adult && (n.purpose == Purpose.All || n.purpose in o.purposes) && (n.from == null || o.eco == n.from) && (!n.working || o.working != false) &&
+    val scored = offers.filter { o -> o.nsfw == n.adult && (n.purpose == Purpose.All || n.purpose in o.purposes) && (n.from == null || o.eco == n.from) && (n.lists.isEmpty() || o.list in n.lists) && (!n.working || o.working != false) &&
         (asksLanguage || if (n.language != null) o.language == n.language else !n.mine || o.language == null || o.language in mine) }
         .map { it to (if (q.isEmpty()) 1 else how(it)) }.filter { it.second > 0 }
     // Each one's place worked out once, not at each comparison (its key is made anew each time it is asked for).
@@ -95,7 +95,7 @@ private object ShownKept {
 fun discoverShown(f: Finding): List<Offer>? {
     val store = LocalStore.current; val d = store.discovery
     LaunchedEffect(store.saved.repos, store.saved.nuvio, store.saved.addons.size) { d.ownChanged() }
-    val n = Narrowing(f.text.text.toString().trim(), f.purpose, f.language, f.mine, f.from, f.working, f.order, store.adult, Lang.code)
+    val n = Narrowing(f.text.text.toString().trim(), f.purpose, f.language, f.mine, f.from, f.working, f.order, store.adult, Lang.code, f.lists)
     val offers = d.offers; val seen = d.seen
     val got = remember { mutableStateOf(ShownKept.get(offers, seen, n)) }
     LaunchedEffect(offers, seen, n) {
@@ -134,7 +134,7 @@ fun rowsOf(shown: List<Offer>, newcomer: Boolean, closed: Boolean, own: Set<Stri
 @Composable
 fun discoverRows(f: Finding, shown: List<Offer>?): List<OfferRow>? {
     val store = LocalStore.current; val d = store.discovery
-    val front = f.text.text.isEmpty() && f.purpose == Purpose.All && f.from == null
+    val front = f.text.text.isEmpty() && f.purpose == Purpose.All && f.from == null && f.lists.isEmpty()
     val newcomer = store.saved.installed.size + store.saved.addons.size + store.saved.nuvio.sumOf { l -> l.scrapers.count(l::on) } < 3
     val closed = store.prefs.picksClosed == d.picksMark
     if (shown == null) return null
@@ -179,7 +179,7 @@ fun GhostShelves() {
 }
 
 /** Discover: a search, what it's for, a few filters, then rows on its front, and every extension as cards. */
-fun LazyListScope.discover(s: Screen.Extensions, nav: Nav, worked: List<Offer>?, worth: List<OfferRow>?, columns: Int, bare: Boolean = false, directoryHere: Boolean = true) {
+fun LazyListScope.discover(s: Screen.Extensions, nav: Nav, worked: List<Offer>?, worth: List<OfferRow>?, columns: Int, bare: Boolean = false, directoryHere: Boolean = true, /** What Install all would add of those shown. */ gathered: Gathered? = null, /** Install all is going, or has just ended. */ installing: Boolean = false) {
     val f = s.find
     // Still being worked out (thousands of them, off the screen's thread): their shapes where they will be.
     val ghosts = worked == null || worth == null
@@ -209,6 +209,8 @@ fun LazyListScope.discover(s: Screen.Extensions, nav: Nav, worked: List<Offer>?,
     }
     item(key = "address") { Address(f) }
     item(key = "filters") { Filters(f, nav, worked?.size, directoryHere) }
+    // Install all of what the filters show, once they narrow it; how far it is, and what came of it.
+    if (installing || gathered != null) item(key = "many") { InstallManyCard(f, gathered, nav) }
     // No directory yet: where to give one stays open, as Discover has nothing else. Closed, no room is kept for it.
     if (f.changing || directoryHere) item(key = "directory") { if (f.changing || LocalStore.current.prefs.directory.isBlank()) DirectoryPanel(f) }
     item(key = "state") { if (ghosts && LocalStore.current.prefs.directory.isNotBlank()) GhostShelves() else Reading(shown.isEmpty(), f) { k -> nav.adding = Adding(kind = k) } }
@@ -362,6 +364,8 @@ private fun Filters(f: Finding, nav: Nav, count: Int?, directoryHere: Boolean = 
                 val ecos = Ecosystem.entries.filter { e -> store.platform.reads || (e != Ecosystem.Mihon && e != Ecosystem.Aniyomi && e != Ecosystem.Aidoku && e != Ecosystem.Kotatsu && e != Ecosystem.IReader) }
                 nav.sheet = Sheet(tr("Extensions"), null, listOf(tr("All") to { f.from = null }) + ecos.map { e -> e.tag to { f.from = e } }, if (f.from == null) 0 else ecos.indexOf(f.from) + 1)
             }
+            // Which lists' only: one or several.
+            if (d.lists > 1 || f.lists.isNotEmpty()) ListsChip(f, nav)
             Chip(tr("Working only"), f.working) { f.working = !f.working }
             Chip(tr("Sort: {1}", f.order.label), false) { nav.sheet = Sheet(tr("Sort"), null, Order.entries.map { o -> o.label to { f.order = o } }, f.order.ordinal) }
         } }

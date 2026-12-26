@@ -36,7 +36,9 @@ import kotlinx.serialization.json.*
 const val TRAILER = "trailer/Trailer"
 val Title.trailer get() = source == TRAILER
 /** Before a kept trailer's data: a scene dubbed, not a trailer ([TrailerFound.clip]). */
-internal const val CLIP = "clip|"
+internal const val CLIP = "scene|"
+/** As a clip was kept while a trailer dubbed was often missed (1.5.0, issue 53: a name with its year in it): looked for again. */
+internal const val OLD_CLIP = "clip|"
 
 /** The title [t]'s trailer, as a title to play. */
 fun trailerTitle(t: Title): Title = Title(t.name, t.url, TRAILER, t.poster, t.posterHeaders, t.type, t.year)
@@ -56,6 +58,10 @@ class Trailers(private val platform: Platform) {
         val a = withTimeout(15_000) { platform.send(url, headers + ("Content-Type" to "application/json"), body) }
         if (a.ok) withContext(Dispatchers.Default) { lax.parseToJsonElement(a.text).jsonObject } else null
     } catch (e: CancellationException) { throw e } catch (_: Throwable) { null }
+
+    /** Whether YouTube's player may show the video [id] in an app: YouTube says so of one it gives the way to embed. */
+    suspend fun embeds(id: String): Boolean = try { withTimeout(8_000) { platform.send("https://www.youtube.com/oembed?url=https://www.youtube.com/watch?v=$id&format=json", emptyMap(), null, "GET").ok } }
+        catch (e: kotlinx.coroutines.TimeoutCancellationException) { false } catch (e: CancellationException) { throw e } catch (_: Throwable) { false }
 
     private suspend fun imdb(query: String) = post("https://caching.graphql.imdb.com/", mapOf("x-imdb-client-name" to "imdb-web-next-localized"), buildJsonObject { put("query", query) }.toString())?.o("data")
 
@@ -116,31 +122,45 @@ class Trailers(private val platform: Platform) {
     }
 
     /**
-     * The trailer YouTube finds for [name]: the first of its answers whose name has the title's and says it is a trailer or
-     * a teaser, no longer than five minutes. None where nothing is that sure.
+     * The trailers YouTube finds for [name] ([trailerNames]), best first: those of its answers whose name has the title's and says it is a
+     * trailer or a teaser, no longer than five minutes. None where nothing is that sure.
      */
-    suspend fun youTubeSearch(name: String, year: Int?, anime: Boolean): String? {
-        val plain = plainName(name)
-        if (plain.isEmpty()) return null
-        val o = search(listOfNotNull(name, year?.toString(), if (anime) "PV" else "trailer").joinToString(" ")) ?: return null
-        return videosIn(o).firstOrNull { (_, title, seconds) -> plainName(title).contains(plain) && trailerWords.containsMatchIn(title) && (seconds == null || seconds in 15..300) }?.first
+    suspend fun youTubeSearch(name: String, year: Int?, anime: Boolean): List<String> = byNames(name) { n ->
+        val o = search(listOfNotNull(n, year?.toString(), if (anime) "PV" else "trailer").joinToString(" ")) ?: return@byNames emptyList()
+        videosIn(o).filter { (_, title, seconds) -> isOf(title, n) && trailerWords.containsMatchIn(title) && (seconds == null || seconds in 15..300) }.map { it.first }
+    }
+    /** What [look] finds by the first of [name]'s names that finds anything: a source writes the year into it, and more ("Tantara (2026) Season 1 … WEB-DL"), which no trailer's name has. */
+    private suspend fun byNames(name: String, look: suspend (String) -> List<String>): List<String> {
+        for (n in trailerNames(name)) if (plainName(n).isNotEmpty()) look(n).distinct().takeIf { it.isNotEmpty() }?.let { return it }
+        return emptyList()
+    }
+    /** Whether a video called [title] is of [name]: has it, and not as another's that only goes on with a number ("Mission: Cross 2" isn't "Mission: Cross"). */
+    private fun isOf(title: String, name: String): Boolean {
+        val said = plainName(title); val plain = plainName(name)
+        var at = said.indexOf(plain)
+        while (at >= 0) {
+            val after = said.substring(at + plain.length).takeWhile { it.isDigit() }
+            if (after.length !in 1..2 || said.getOrNull(at + plain.length + after.length) == 'k') return true
+            at = said.indexOf(plain, at + 1)
+        }
+        return false
     }
 
     /**
-     * [name]'s trailer dubbed into [language] (issue 37), as YouTube finds it: the first of its answers whose name has the title's,
+     * [name]'s trailers dubbed into [language] (issue 37), as YouTube finds them, best first: its answers whose name has the title's,
      * says it is a trailer and says the language ([languagesOf]' words for it, as in English and as it writes itself: Hindi, हिंदी),
-     * no longer than five minutes. [clip]: a scene of it dubbed instead, to hear the dubbing, up to six minutes; never a whole film.
+     * no longer than five minutes. [clip]: a scene of it dubbed instead, to hear the dubbing, up to six minutes; never a whole film, a trailer, nor someone telling of it.
      */
-    suspend fun youTubeDubbed(name: String, year: Int?, language: String, clip: Boolean): String? {
-        val plain = plainName(name)
+    suspend fun youTubeDubbed(name: String, year: Int?, language: String, clip: Boolean): List<String> {
         // Not its short codes ("hi", "hin"), which are words of their own too.
         val said = languagesOf[language].orEmpty().filter { it.length > 3 || it.any { c -> c.code > 127 } }.map { it.lowercase() }.toSet() + language.lowercase()
-        if (plain.isEmpty()) return null
-        val o = search(listOfNotNull(name, year?.toString().takeIf { !clip }, language, if (clip) "dubbed scene" else "trailer").joinToString(" ")) ?: return null
-        return videosIn(o).firstOrNull { (_, title, seconds) ->
-            plainName(title).contains(plain) && saysOneOf(title, said) && !wholeWords.containsMatchIn(title) &&
-                if (clip) seconds == null || seconds in 20..360 else trailerWords.containsMatchIn(title) && (seconds == null || seconds in 15..300)
-        }?.first
+        return byNames(name) { n ->
+            val o = search(listOfNotNull(n, year?.toString().takeIf { !clip }, language, if (clip) "dubbed scene" else "trailer").joinToString(" ")) ?: return@byNames emptyList()
+            videosIn(o).filter { (_, title, seconds) ->
+                isOf(title, n) && saysOneOf(title, said) && !wholeWords.containsMatchIn(title) && !aboutWords.containsMatchIn(title) &&
+                    if (clip) !trailerWords.containsMatchIn(title) && (seconds == null || seconds in 20..360) else trailerWords.containsMatchIn(title) && (seconds == null || seconds in 15..300)
+            }.sortedBy { (_, title) -> !clip && "trailer" !in title.lowercase() && teaser.containsMatchIn(title) }.map { it.first }
+        }
     }
     /** [title] has one of [words]: as a word of its own where it is written in Latin letters ("Hindi" in "Hindi Dubbed", not "Malay" in "Malayalam"); anywhere in it where not (中文 in 中文配音). */
     private fun saysOneOf(title: String, words: Set<String>): Boolean {
@@ -148,6 +168,9 @@ class Trailers(private val platform: Platform) {
         return words.any { w -> if (w.all { it.code < 128 }) w in own else w in low }
     }
     private val wholeWords = Regex("(?i)full movie|full film|full episode|complete movie|पूरी फिल्म|फुल मूवी")
+    private val teaser = Regex("(?i)teaser|टीज़र|टीजर")
+    /** Someone telling of it, not it. */
+    private val aboutWords = Regex("(?i)\\b(?:explained?|explanation|reviews?|reaction|recap|breakdown|update|release date)\\b")
     private suspend fun search(words: String) = post("https://www.youtube.com/youtubei/v1/search?prettyPrint=false", emptyMap(), buildJsonObject {
         put("query", words); putJsonObject("context") { putJsonObject("client") { put("clientName", "WEB"); put("clientVersion", "2.20250101.00.00"); put("hl", "en") } }
     }.toString())
@@ -187,7 +210,12 @@ class Trailers(private val platform: Platform) {
  * How a trailer was looked for: found to play ([data] and its [streams], [at] that time), or only a page to open ([page]), or neither.
  * [lang]: dubbed into this language ([languagesOf]' name), not the title's own; [clip]: a scene of it so, where it had no trailer.
  */
-class TrailerFound(val data: String?, val streams: Streams?, val page: String?, val at: Long = 0, val lang: String? = null, val clip: Boolean = false)
+class TrailerFound(val data: String?, val streams: Streams?, val page: String?, val at: Long = 0, val lang: String? = null, val clip: Boolean = false,
+    /** YouTube's player may show it in the app ([TubePanel]): its owner lets other sites and apps do so. */ val embeds: Boolean = false) {
+    /** Plays only on YouTube's own page, as most of its videos do now: other apps are refused all but the first part of one. */
+    val outside get() = data == null && page != null
+    val any get() = data != null || page != null
+}
 
 /** What [f] is called in the player: Trailer, Trailer in Hindi, Clip in Hindi. */
 fun trailerName(f: TrailerFound) = f.lang?.let { if (f.clip) tr("Clip in {1}", tr(it)) else tr("Trailer in {1}", tr(it)) } ?: tr("Trailer")
@@ -216,24 +244,40 @@ fun rememberTrailer(t: Title, d: Details?, nav: Nav): Pair<Boolean, (() -> Unit)
     val store = LocalStore.current
     // In the person's sound language where one is found and wanted (issue 37): as its picture's switch was left.
     val found by produceState<Pair<Boolean, TrailerFound?>>(true to null, t.key, d != null, store.prefs.trailer.dubbed) { if (d != null) value = false to store.trailerChosen(t, d) }
-    val f = found.second; val data = f?.data; val page = f?.page
+    // Those in it that only YouTube's page plays: to choose from beside its own, which plays here (issue 53).
+    val dubs by produceState(emptyList<TrailerFound>(), t.key, d != null, store.prefs.trailer.dubbed) { value = if (d == null || store.platform.isTv) emptyList() else store.trailersOutside(t, d) }
+    val f = found.second
+    val own = f?.takeIf { it.any }
+    if (dubs.isNotEmpty()) return false to {
+        val given = dubs + listOfNotNull(own)
+        fun open(x: TrailerFound) { if (x.data != null) playTrailer(t, d, x, nav) else nav.openTube(store, t, x, given.filter { it.embeds }, own?.takeIf { it.data != null }?.let { o -> { playTrailer(t, d, o, nav) } }) }
+        nav.sheet = menuOf(t.name, tr("Trailer"), given.map { x -> Doing(if (x.lang == null) tr("Original") else trailerName(x), if (x.outside && !x.embeds) Icons.globe else Icons.film, note = if (!x.outside) null else if (x.embeds) tr("Played by YouTube") else tr("Opens on YouTube")) { open(x) } }, art = posterArt(t))
+    }
+    val data = f?.data; val page = f?.page
     if (f == null || data == null && page == null) return found.first to null
     return false to {
         if (data != null) playTrailer(t, d, f, nav)
+        else if (f.embeds) nav.openTube(store, t, f)
         else if (page != null && (store.platform.isTv || !store.platform.openPage(page))) nav.link = tr("Trailer") to page
     }
 }
 
 /**
  * A title page's trailer in its picture: [showing] once its picture is there (the page's own fades), [muted] until its button is pressed.
- * [dubbed]: in the person's sound language rather than the title's own, where one is found ([dub]); [playing], the one that plays;
+ * [dubbed]: in the person's sound language rather than the title's own, where one is found ([dub]); [scene]: a clip of it dubbed ([clip]) rather
+ * than its dubbed trailer, where both are found (issue 53), chosen for this page alone; [playing], the one that plays;
  * [full], to play it in the player from where it is (its Fullscreen button), once it plays.
  */
 @Stable class Hero(val quiet: Boolean = true, dubbed: Boolean = true) {
     var showing by mutableStateOf(false); var muted by mutableStateOf(quiet)
     var dubbed by mutableStateOf(dubbed)
+    var scene by mutableStateOf(false); var clip by mutableStateOf<TrailerFound?>(null)
     var dub by mutableStateOf<TrailerFound?>(null); var playing by mutableStateOf<TrailerFound?>(null)
     var full by mutableStateOf<((Nav) -> Unit)?>(null)
+    /** A trailer in YouTube's player is over the page ([TubePanel]): this one waits. */
+    var under by mutableStateOf(false)
+    /** The title it is of. */
+    var of: Title? = null
 }
 
 /**
@@ -245,23 +289,28 @@ fun rememberTrailer(t: Title, d: Details?, nav: Nav): Pair<Boolean, (() -> Unit)
 @Composable
 fun HeroTrailer(t: Title, d: Details?, hero: Hero, modifier: Modifier, most: Int = 720, seen: () -> Boolean = { true }) {
     val store = LocalStore.current
+    SideEffect { hero.of = t }
     val on = store.prefs.heroTrailers && d != null && !t.read && t.type != "Live" && t.source != DIRECT && t.source != LIVE && !store.platform.lowMemory
     var found by remember(t.key) { mutableStateOf<List<Stream>?>(null) }
     var waited by remember(t.key) { mutableStateOf(false) }
-    LaunchedEffect(t.key, on, hero.dubbed) {
+    LaunchedEffect(t.key, on, hero.dubbed, hero.scene) {
         if (!on) return@LaunchedEffect
         if (!waited) { delay(store.prefs.trailerWait * 1000L); waited = true }
         if (store.platform.metered) return@LaunchedEffect
-        val dub = store.trailerLanguage()?.let { store.trailerSoon(t, d, it) }
+        val lang = store.trailerLanguage(); val dub = lang?.let { store.trailerSoon(t, d, it) }
         suspend fun play(f: TrailerFound): Boolean {
             val links = try { store.trailerStreams(f)?.links?.takeIf { it.isNotEmpty() } } catch (e: CancellationException) { throw e } catch (_: Throwable) { null } ?: return false
             hero.playing = f; found = links; return true
         }
+        // The scene beside its dubbed trailer, for the switch: looked for once that one is there, as it is then not the scene itself.
+        suspend fun clip() { if (lang != null && hero.clip == null && hero.dub?.clip == false && store.prefs.trailer.clips) hero.clip = try { store.trailerSoon(t, d, lang, clip = true).await().takeIf { it.any } } catch (e: CancellationException) { throw e } catch (_: Throwable) { null } }
+        hero.clip?.takeIf { hero.dubbed && hero.scene && it.data != null }?.let { if (play(it)) return@LaunchedEffect }
         val dubbed = try { dub?.await()?.takeIf { it.data != null } } catch (e: CancellationException) { throw e } catch (_: Throwable) { null }.takeIf { hero.dubbed }
-        if (dubbed != null) { if (play(dubbed)) { hero.dub = dubbed; return@LaunchedEffect } }
+        if (dubbed != null) { if (play(dubbed)) { hero.dub = dubbed; clip(); return@LaunchedEffect } }
         if (!play(store.trailerSoon(t, d).await())) return@LaunchedEffect
         // Its own plays; the one in the person's language, where there is one, for the switch.
-        hero.dub = try { dub?.await()?.takeIf { it.data != null } } catch (e: CancellationException) { throw e } catch (_: Throwable) { null }
+        hero.dub = try { dub?.await()?.takeIf { it.any } } catch (e: CancellationException) { throw e } catch (_: Throwable) { null }
+        clip()
     }
     val links = found
     if (!on || links == null) return
@@ -270,7 +319,7 @@ fun HeroTrailer(t: Title, d: Details?, hero: Hero, modifier: Modifier, most: Int
     // Scrolled out of sight, it waits, and goes on from where it was when it is back.
     LaunchedEffect(player) {
         var held = false
-        snapshotFlow { seen() }.collect { s -> if (!s) { if (!player.ended) { player.pause(); held = true } } else if (held) { held = false; if (!player.playing && !player.ended) player.toggle() } }
+        snapshotFlow { seen() && !hero.under }.collect { s -> if (!s) { if (!player.ended) { player.pause(); held = true } } else if (held) { held = false; if (!player.playing && !player.ended) player.toggle() } }
     }
     LaunchedEffect(player, hero.muted) { player.mute(hero.muted) }
     LaunchedEffect(player) { snapshotFlow { player.showing && !player.ended && player.failure == null }.collect { hero.showing = it } }
@@ -313,16 +362,24 @@ fun HeroFull(hero: Hero, nav: Nav, modifier: Modifier = Modifier, inRow: Boolean
 
 /**
  * In the person's sound language or the title's own, for a page's trailer (issue 37): a switch of the two, there where one in that
- * language was found. The choice is kept for every title ([TrailerLook.dubbed]).
+ * language was found; of three where a dubbed clip was found beside the dubbed trailer (issue 53: Hindi, Hindi clip, Original).
+ * The language's choice is kept for every title ([TrailerLook.dubbed]), the clip's for this page. One that only YouTube plays
+ * opens in its player over the page ([TubePanel]), what plays here waiting; one it won't show in an app says so (Hindi ↗) and opens there. A television, which can't open it, isn't offered it.
  */
 @Composable
-fun HeroLanguage(hero: Hero, modifier: Modifier = Modifier, inRow: Boolean = false) {
+fun HeroLanguage(hero: Hero, nav: Nav, modifier: Modifier = Modifier, inRow: Boolean = false) {
     val store = LocalStore.current
-    val dub = hero.dub
-    val lang = dub?.lang
-    if (!hero.showing || lang == null) return
-    SlidingChoice(listOf(if (dub.clip) tr("{1} clip", tr(lang)) else tr(lang), tr("Original")), if (hero.dubbed) 0 else 1, modifier, if (inRow) 48.dp else 36.dp, if (inRow) Ink.raised else Ink.base.copy(alpha = .55f)) { i ->
-        val dubbed = i == 0
+    // One YouTube's player shows over the page: what plays here waits.
+    val under = nav.tube != null; SideEffect { hero.under = under }
+    val dubs = listOfNotNull(hero.dub, hero.clip?.takeIf { hero.dub?.clip == false }).filter { it.lang != null && (it.data != null || !store.platform.isTv) }
+    if (!hero.showing || dubs.isEmpty()) return
+    val names = dubs.map { x -> tr(x.lang!!).let { if (x.clip) tr("{1} clip", it) else it } + if (x.outside && !x.embeds) " ↗" else "" } + tr("Original")
+    // Lit: what was chosen, where it plays here.
+    val lit = if (!hero.dubbed) -1 else if (hero.scene && dubs.size > 1) 1 else 0
+    SlidingChoice(names, lit.takeIf { dubs.getOrNull(it)?.data != null } ?: names.lastIndex, modifier, if (inRow) 48.dp else 36.dp, if (inRow) Ink.raised else Ink.base.copy(alpha = .55f)) { i ->
+        dubs.getOrNull(i)?.takeIf { it.outside }?.let { x -> nav.openTube(store, hero.of ?: return@SlidingChoice, x, dubs) {}; return@SlidingChoice }
+        val dubbed = i < names.lastIndex
+        if (dubbed) hero.scene = i == 1
         if (hero.dubbed != dubbed) { hero.dubbed = dubbed; store.setPrefs { it.copy(trailer = it.trailer.copy(dubbed = dubbed)) } }
     }
 }
@@ -330,8 +387,18 @@ fun HeroLanguage(hero: Hero, modifier: Modifier = Modifier, inRow: Boolean = fal
 /** A trailer's keys together: its language's switch, Fullscreen and its sound; as [HeroSound] says of [inRow] and [gone]. In a row of their own, or the row they are put in. */
 @Composable
 fun HeroKeys(hero: Hero, nav: Nav, modifier: Modifier = Modifier, inRow: Boolean = false, gone: suspend () -> Unit = {}) {
-    if (inRow) { HeroLanguage(hero, inRow = true); HeroFull(hero, nav, inRow = true, gone = gone); HeroSound(hero, inRow = true, gone = gone) }
-    else Row(modifier, Arrangement.spacedBy(8.dp), Alignment.CenterVertically) { HeroLanguage(hero); HeroFull(hero, nav); HeroSound(hero) }
+    if (inRow) { HeroLanguage(hero, nav, inRow = true); HeroFull(hero, nav, inRow = true, gone = gone); HeroSound(hero, inRow = true, gone = gone) }
+    else Row(modifier, Arrangement.spacedBy(8.dp), Alignment.CenterVertically) { HeroLanguage(hero, nav); HeroFull(hero, nav); HeroSound(hero) }
+}
+
+/** [url] fading in over what is there, once it has loaded; nothing where it won't load. [most]: how much of it shows, its own coming aside. */
+@Composable
+private fun FadesIn(t: Title, url: String, w: Dp, h: Dp, most: () -> Float) {
+    val context = coil3.compose.LocalPlatformContext.current; val light = LocalStore.current.light
+    var there by remember(url) { mutableStateOf(false) }
+    val come by animateFloatAsState(if (there) 1f else 0f, if (light) androidx.compose.animation.core.snap() else tween(700))
+    val asked = remember(url) { coil3.request.ImageRequest.Builder(context).poster(t, url).build() }
+    coil3.compose.AsyncImage(asked, null, Modifier.size(w, h).graphicsLayer { alpha = come * most() }, contentScale = androidx.compose.ui.layout.ContentScale.Crop, onSuccess = { there = true })
 }
 
 /**
@@ -340,19 +407,24 @@ fun HeroKeys(hero: Hero, nav: Nav, modifier: Modifier = Modifier, inRow: Boolean
  * its sound at its corner.
  */
 @Composable
-fun PhoneHero(t: Title, d: Details?, w: Dp, h: Dp, art: String?, edge: Dp, nav: Nav) {
+fun PhoneHero(t: Title, d: Details?, w: Dp, h: Dp, art: TitleArt, edge: Dp, nav: Nav) {
     val store = LocalStore.current
     val hero = remember(t.key) { Hero(!store.prefs.trailerSound, store.prefs.trailer.dubbed) }
     val fade by animateFloatAsState(if (hero.showing) 0f else 1f, tween(700))
     val top = barHeight(); val tall = w * 9f / 16f
     Box(Modifier.graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }.drawWithContent { drawContent(); drawRect(Brush.verticalGradient(.45f to Color.Black, 1f to Color.Transparent), blendMode = BlendMode.DstIn) }) {
-        Poster(t, w, h, Modifier.graphicsLayer { alpha = fade }, url = art, radius = 0.dp)
+        val own = art.poster ?: t.poster; val at = t.copy(poster = own)
+        Poster(at, w, h, Modifier.graphicsLayer { alpha = fade }, url = if (art.first) art.wide else own, radius = 0.dp, or = remember(own) { listOf(own) })
+        // Come after the poster: over it, from nothing, only once it is all there.
+        if (!art.first) art.wide?.takeIf { it != own }?.let { FadesIn(at, it, w, h) { fade } }
         Box(Modifier.padding(top = top).size(w, tall).graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }.drawWithContent { drawContent(); drawRect(Brush.verticalGradient(.55f to Color.Black, 1f to Color.Transparent), blendMode = BlendMode.DstIn) }) {
             HeroTrailer(t, d, hero, Modifier.fillMaxSize())
         }
     }
-    HeroLanguage(hero, Modifier.padding(start = edge, top = top + tall - 50.dp))
-    Row(Modifier.width(w).padding(end = edge, top = top + tall - 52.dp), Arrangement.spacedBy(8.dp, Alignment.End)) { HeroFull(hero, nav); HeroSound(hero) }
+    HeroLanguage(hero, nav, Modifier.padding(start = edge, top = top + tall - 50.dp))
+    // Of three (its trailer, a clip, the original) the switch takes the line: the keys go above it.
+    val three = hero.dub?.clip == false && hero.clip != null
+    Row(Modifier.width(w).padding(end = edge, top = top + tall - if (three) 98.dp else 52.dp), Arrangement.spacedBy(8.dp, Alignment.End)) { HeroFull(hero, nav); HeroSound(hero) }
 }
 
 /**

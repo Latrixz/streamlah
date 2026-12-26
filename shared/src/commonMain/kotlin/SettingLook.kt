@@ -208,18 +208,18 @@ internal object Hue {
 
 /** A page's picture and its colour, as its line on the first page of Settings has them. */
 internal val Part.icon get() = when (this) {
-    Part.Player -> Icons.play; Part.Sync -> Icons.cloud; Part.Trackers -> Icons.pulse; Part.Watching -> Icons.clock; Part.Downloads -> Icons.download
+    Part.Player -> Icons.play; Part.Sync -> Icons.cloud; Part.Remote -> Icons.phone; Part.Trackers -> Icons.pulse; Part.Watching -> Icons.clock; Part.Downloads -> Icons.download
     Part.Services -> Icons.key; Part.Appearance -> Icons.palette; Part.Network -> Icons.globe; Part.Advanced -> Icons.options; Part.Logs, Part.Licences -> Icons.paper
     Part.Servers -> Icons.server; Part.Share -> Icons.link; Part.Backup -> Icons.box; Part.Live -> Icons.tv; Part.Novels -> Icons.book; Part.Manga -> Icons.picture; Part.Tabs, Part.HomeRows -> Icons.home; Part.TitlePage -> Icons.film; Part.Space -> Icons.lock; Part.Browser -> Icons.globe; Part.Models -> Icons.sparkle
 }
 internal val Part.hue get() = when (this) {
     Part.Player, Part.Live -> Hue.red; Part.Sync, Part.Watching, Part.Network -> Hue.blue; Part.Trackers -> Hue.pink; Part.Downloads, Part.Backup -> Hue.green
-    Part.Services, Part.Novels -> Hue.amber; Part.Share -> Hue.teal; Part.Appearance, Part.Tabs, Part.TitlePage, Part.HomeRows, Part.Space -> Hue.violet; Part.Manga, Part.Browser, Part.Models -> Hue.teal
+    Part.Services, Part.Novels -> Hue.amber; Part.Share, Part.Remote -> Hue.teal; Part.Appearance, Part.Tabs, Part.TitlePage, Part.HomeRows, Part.Space -> Hue.violet; Part.Manga, Part.Browser, Part.Models -> Hue.teal
     Part.Advanced, Part.Logs, Part.Licences, Part.Servers -> Hue.slate
 }
 /** What a page is for: the words under its line on the first page. */
 internal val Part.about: String? get() = when (this) {
-    Part.Player -> tr("Playing, streams, sound, subtitles and skipping"); Part.Sync -> tr("Keep watching, lists, profiles and extensions on all your devices")
+    Part.Player -> tr("Playing, streams, sound, subtitles and skipping"); Part.Remote -> tr("Your phone controls Streamlah on a TV or computer, at home or away"); Part.Sync -> tr("Keep watching, lists, profiles and extensions on all your devices")
     Part.Trackers -> tr("Trakt, Simkl, AniList and MyAnimeList"); Part.Watching -> tr("What is kept, and the look for new episodes")
     Part.Downloads -> tr("Where they are kept, how large, and over what"); Part.Services -> tr("Subtitles, TMDB for Explore, and torrents")
     Part.Appearance -> tr("Colours, the home screen, and how much moves"); Part.Network -> tr("Secure DNS, a proxy and the GitHub mirror"); Part.Advanced -> tr("Logs, kept pictures and reset")

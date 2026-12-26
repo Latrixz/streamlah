@@ -26,6 +26,7 @@ class ShotsTest {
         val store = Store(platform, scope)
         runBlocking(Dispatchers.Main) { store.start().join() }
         // Asked once on a TV which look it is to have: as it was answered, for the screens of the README.
+        store.languagesChosen()
         if (platform.isTv) store.setPrefs { it.copy(lookAsked = true) }
         // A fresh DATA: Kisskh from StreamLah's Asian list, as the README's screens have it.
         if (store.saved.installed.none { it.info.internalName == "Kisskh" }) {

@@ -101,6 +101,8 @@ fun guessed(t: String): Takes? {
         "yorin" in s -> Takes.Yorin
         // Not "sora" alone: CloudStream's SoraStream is another thing.
         SoraParts.address(s) != null || "sora-modules" in s || s.substringBefore('?').endsWith("/modules.json") -> Takes.Sora
+        // Aniyomi's lists are named as Mihon's are (yuzono/anime-repo).
+        "anime" in s && isMangaList(s) -> Takes.Aniyomi
         "keiyoushi" in s || "tachiyomi" in s || "mihon" in s || s.substringBefore('?').endsWith("index.min.json") -> Takes.Mihon
         s.substringBefore('?').let { it.endsWith(".m3u") || it.endsWith(".m3u8") } -> Takes.Live
         s.substringBefore('?').let { it.endsWith("/manifest.json") || it.endsWith("/configure") } -> Takes.Stremio
@@ -144,7 +146,7 @@ suspend fun Store.whatIs(input: String): LinkIs = withTimeoutOrNull(60_000) { wi
 /** What a link opened from outside brings: read as typed would be, those it names ticked. */
 suspend fun Store.whatIs(l: Link): LinkIs = withTimeoutOrNull(60_000) { withContext(Dispatchers.Default) {
     when (l.gives) {
-        Gives.List -> listAddresses(l.address).firstNotNullOfOrNull { asList(it, l) } ?: LinkIs.Unknown(tr("That link is not a list of extensions"))
+        Gives.List -> placesOf(l.address).firstNotNullOfOrNull { asList(it, l) } ?: LinkIs.Unknown(tr("That link is not a list of extensions"))
         Gives.Addon -> asAddon(l.address) ?: LinkIs.Unknown(tr("That address is not a Stremio add-on"))
         Gives.Nuvio -> asNuvio(l.address) ?: LinkIs.Unknown(tr("That address is not a Nuvio list"))
         Gives.Music -> asMusic(l.address) ?: LinkIs.Unknown(tr("That isn't a list of music sources"))
@@ -184,7 +186,7 @@ private suspend fun Store.read(t: String): LinkIs {
     parseLink(t)?.let { l -> return when (l.gives) { Gives.List, Gives.Addon, Gives.Nuvio -> whatIs(l); else -> LinkIs.OfLink(t) } }
     // Other apps' own ways of naming a list (lnreader://, skystream://): where they lead.
     val scheme = t.substringBefore("://", "").lowercase()
-    if (scheme.isNotEmpty() && scheme != "http" && scheme != "https") return listAddresses(t).firstNotNullOfOrNull { asList(it) } ?: LinkIs.Unknown(tr("That link isn't one Streamlah knows"))
+    if (scheme.isNotEmpty() && scheme != "http" && scheme != "https") return placesOf(t).firstNotNullOfOrNull { asList(it) } ?: LinkIs.Unknown(tr("That link isn't one Streamlah knows"))
     // A short code: CloudStream's, then SkyStream's.
     if (looksLikeCode(t) && !t.contains('.')) {
         val places = listOfNotNull(ownCodes[t.lowercase()]) + listAddresses(t) + listAddresses(t, sky = true)
@@ -193,12 +195,13 @@ private suspend fun Store.read(t: String): LinkIs {
     }
     val a = listAddresses(t).firstOrNull() ?: return LinkIs.Unknown(tr("That link isn't one Streamlah knows"))
     // Read by its address alone: a Kotatsu plugin, a Mihon (or Aidoku) list.
-    if (KotatsuParts.isPlugin(a) || isMangaList(a)) return asList(a) ?: LinkIs.Unknown(tr("That link is not a list of extensions"))
+    // An index.min.json's newer index.pb first, else itself: many lists have only the one.
+    if (KotatsuParts.isPlugin(a) || isMangaList(a)) return placesOf(t).firstNotNullOfOrNull { asList(it) } ?: LinkIs.Unknown(tr("That link is not a list of extensions"))
     // A GitHub repository's page: the lists such repositories keep, and a Kotatsu plugin's latest release.
     KotatsuParts.repository(t)?.let { (owner, name) ->
         val raw = "https://raw.githubusercontent.com/$owner/$name"
         val jar = runCatching { kotatsuAddress(t) }.getOrNull()?.takeIf { it != t }
-        val tries = listOfNotNull(jar, "$raw/main/repo.json", "$raw/master/repo.json", "$raw/repo/index.pb", "$raw/repo/index.json", "$raw/repo/index.min.json", "$raw/main/index.min.json", "$raw/main/manifest.json", "$raw/main/plugins.min.json", "$raw/main/modules.json")
+        val tries = listOfNotNull(jar, "$raw/main/repo.json", "$raw/master/repo.json", /* IReader's, its older one still in repo. */ "$raw/repov2/index.min.json", "$raw/repo/index.pb", "$raw/repo/index.json", "$raw/repo/index.min.json", "$raw/main/index.min.json", "$raw/main/manifest.json", "$raw/main/plugins.min.json", "$raw/main/modules.json")
         return tries.firstNotNullOfOrNull { asList(it) } ?: LinkIs.Unknown(tr("No list was found in that repository"))
     }
     // One of the services TVBox links name, by its own API's address: such a source of one.

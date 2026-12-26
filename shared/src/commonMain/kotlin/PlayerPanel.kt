@@ -20,6 +20,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
+import androidx.compose.ui.draw.rotate
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.*
@@ -48,12 +49,12 @@ import androidx.compose.ui.text.font.FontWeight
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
-enum class Panel(val word: String) { Quality("Quality"), Sources("Sources"), Episodes("Episodes"), Subtitles("Subtitles"), Audio("Audio"), More("More"); val label get() = tr(word) }
+enum class Panel(val word: String) { Quality("Quality"), Sources("Sources"), Episodes("Episodes"), Subtitles("Subtitles"), Audio("Audio"), More("More"), /** [VideoEffectsPanel], not one of [PlayerPanel]'s tabs: opened from More. */ Effects("Video effects"); val label get() = tr(word) }
 
 /** Each tab's picture: the same as its button on the player's bar. */
 private val Panel.icon get() = when (this) {
     Panel.Quality -> PlayerIcons.quality; Panel.Sources -> PlayerIcons.streams; Panel.Episodes -> PlayerIcons.episodes
-    Panel.Subtitles -> PlayerIcons.captions; Panel.Audio -> PlayerIcons.audio; Panel.More -> PlayerIcons.more
+    Panel.Subtitles -> PlayerIcons.captions; Panel.Audio -> PlayerIcons.audio; Panel.More, Panel.Effects -> PlayerIcons.more
 }
 
 /** Everything there is to choose while a video plays. */
@@ -108,16 +109,15 @@ fun PlayerPanel(
     // Back where it was left, with a start or end marked for this episode.
     var marking by remember { mutableStateOf(s.marked?.episode == s.episodes[s.index].data) }
     var info by remember { mutableStateOf(false) }
-    var effects by remember { mutableStateOf(false) }
     // In Subtitles, a page of Subtitle 1's or 2's own, translating into 2 and all its languages; Find online for the one it was asked from.
     var subPage by remember { mutableStateOf<SubPage?>(null) }
     var findFor by remember { mutableIntStateOf(1) }
     var into by remember { mutableStateOf<String?>(null) }
-    store.platform.BackHandler(finding || subPage != null || marking || info || effects) {
+    store.platform.BackHandler(finding || subPage != null || marking || info) {
         if (finding) finding = false else subPage = when (subPage) { SubPage.Languages -> SubPage.Translate; SubPage.Translate -> SubPage.Two; else -> null }
-        marking = false; info = false; effects = false
+        marking = false; info = false
     }
-    val tabs = Panel.entries.filter { it != Panel.Episodes || s.episodes.size > 1 }
+    val tabs = Panel.entries.filter { it != Panel.Effects && (it != Panel.Episodes || s.episodes.size > 1) }
     // Into the panel for a remote, as it opens where arrows or a remote are used; opened by touch, the first arrow takes it there (PanelArrows).
     LaunchedEffect(Unit) {
         if (!store.platform.keyed && store.platform.hasTouch) return@LaunchedEffect
@@ -171,11 +171,11 @@ fun PlayerPanel(
         modifier.then(if (wide) Modifier else Modifier.offset { IntOffset(0, pulled.roundToInt()) }.onSizeChanged { tallPx = it.height }.nestedScroll(pullsList)).background(Ink.base, shape)
             .pointerInput(Unit) { detectTapGestures { } }.then(if (wide) Modifier.clearOfTop().padding(top = 20.dp) else Modifier).onFocusChanged { holds = it.hasFocus }.keepsFocus(),
     ) {
-        if (wide) Tabs(tabs, tab, head) { t -> finding = false; subPage = null; marking = false; info = false; effects = false; onTab(t) }
+        if (wide) Tabs(tabs, tab, head) { t -> finding = false; subPage = null; marking = false; info = false; onTab(t) }
         else Column(Modifier.fillMaxWidth().draggable(pulls, Orientation.Vertical, onDragStopped = { v -> settle(v) })) {
             // Its handle, in the room above its tabs.
             Box(Modifier.fillMaxWidth().height(18.dp), Alignment.Center) { Box(Modifier.size(36.dp, 4.dp).background(Ink.line, RoundedCornerShape(2.dp))) }
-            Tabs(tabs, tab, head) { t -> finding = false; subPage = null; marking = false; info = false; effects = false; onTab(t) }
+            Tabs(tabs, tab, head) { t -> finding = false; subPage = null; marking = false; info = false; onTab(t) }
         }
         BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
             // Tall enough for what plays now above the sources (not a phone on its side, where it would push them out of sight).
@@ -253,7 +253,7 @@ fun PlayerPanel(
                         }
                         if (open == g.name) lines(g.rows, { "r$it" }) { i ->
                             StreamPick(links[i], i == pick, if (i == pick) null else if (i in slow) tr("Slow to start") else if (i in failed) tr("Didn't play") else null, i in failed && i !in slow,
-                                onHold = heldNav?.let { n -> { n.sheet = Sheet(links[i].name, null, heldStream(store, drawer, s.title, s.episodes[s.index], links[i], streams?.subtitles.orEmpty(), elsewhere = false, download = true).actions) } },
+                                onHold = heldNav?.let { n -> { n.sheet = heldStream(store, drawer, s.title, s.episodes[s.index], links[i], streams?.subtitles.orEmpty(), elsewhere = false, download = true).menu() } },
                                 // A computer's buttons at its end: its link, its download (another app is under More).
                                 quick = remember(links[i], s.index) { heldStream(store, drawer, s.title, s.episodes[s.index], links[i], streams?.subtitles.orEmpty(), elsewhere = false, download = true).row }) { act.onStream(i) }
                         }
@@ -273,12 +273,14 @@ fun PlayerPanel(
                     }
                 }
                 Panel.Episodes -> Episodes(s, act)
-                Panel.More -> if (marking) MarkSkip(s, player, film, act) { marking = false } else if (info) StreamInfo(s, player, streams?.links?.getOrNull(pick), software) { info = false } else if (effects) Effects { effects = false } else Rows {
+                Panel.Effects -> Unit
+                Panel.More -> if (marking) MarkSkip(s, player, film, act) { marking = false } else if (info) StreamInfo(s, player, streams?.links?.getOrNull(pick), software) { info = false } else Rows {
                     // How it plays.
                     // Every speed Settings has (1.75x, 2.5x…, Dusht asked), as a dial with a track to drag: ten side by side don't fit, nor a row to scroll on a computer.
-                    line {
+                    // Not a channel's, which has nothing ahead to be faster for.
+                    if (player.paces(s.title)) line {
                         val all = (startSpeeds + player.speed).distinct().sorted(); val at = all.indexOf(player.speed)
-                        Dial(tr("Speed"), if (player.speed == 1f) tr("Normal") else speedLabel(player.speed), note = store.speedKeptFor(s.title), lead = tile(Icons.speed, Hue.blue),
+                        Dial(tr("Speed"), if (player.speed == 1f) tr("Normal") else speedLabel(player.speed), note = store.speedKeptFor(player, s.title), lead = tile(Icons.speed, Hue.blue),
                             less = { if (at > 0) store.chooseSpeed(player, s.title, all[at - 1]) }, at = at.toFloat() / all.lastIndex,
                             slide = { f -> all[kotlin.math.round(f * all.lastIndex).toInt().coerceIn(0, all.lastIndex)].let { v -> if (v != player.speed) store.chooseSpeed(player, s.title, v) } },
                             // Back to normal in one tap (asked on Discord: the row of speeds before had 1x a tap away).
@@ -288,8 +290,8 @@ fun PlayerPanel(
                     // Larger by steps, about the middle; two fingers or the wheel with Ctrl choose any size and move it about.
                     val zoomed = act.zoom()
                     line { Few(tr("Zoom"), (Zoom.steps + kotlin.math.round(zoomed.scale * 20) / 20f).distinct().sorted(), kotlin.math.round(zoomed.scale * 20) / 20f, { "${kotlin.math.round(it * 100).toInt()}%" }, lead = tile(Icons.search, Hue.slate)) { act.onZoom(Zoom(it)) } }
-                    val upscaling = store.platform.upscales && prefs.upscale != Upscale.Off
-                    line { Pick(tr("Video effects"), !prefs.effects.none || upscaling, value = prefs.effects.let { e -> if (e.none) (if (upscaling) tr("Anime upscaling") else tr("None")) else if (e.look != VideoLook.None) e.look.label else tr("Adjusted") }, icon = Icons.forward, lead = tile(Icons.palette, Hue.pink)) { effects = true } }
+                    val upscaling = store.platform.upscales && prefs.upscale.drawn
+                    line { Pick(tr("Video effects"), !prefs.effects.none || upscaling, value = prefs.effects.let { e -> if (e.none) (if (upscaling) tr("Anime upscaling") else tr("None")) else if (e.look != VideoLook.None) e.look.label else tr("Adjusted") }, icon = Icons.forward, lead = tile(Icons.palette, Hue.pink)) { onTab(Panel.Effects) } }
                     line { Pick(tr("Software decoding"), software, value = if (software) tr("On") else tr("Off"), lead = tile(Icons.sparkle, Hue.teal), onClick = act.onSoftware) }
                     // Android's two (ExoPlayer, mpv): what plays goes on in the other from where it is. Not while it plays on a TV.
                     val two = store.platform.secondPlayer; val here = (player as? CastAware)?.takeIf { it.remote == null }?.local ?: player.takeIf { it !is CastAware }
@@ -305,7 +307,7 @@ fun PlayerPanel(
                     item(key = "gap skips") { Spacer(Modifier.height(0.dp)) }
                     line { Pick(tr("Offer to skip intro and credits"), prefs.skips, value = if (prefs.skips) tr("On") else tr("Off"), lead = tile(Icons.next, Hue.green)) { store.setPrefs { it.copy(skips = !it.skips) } } }
                     line { Pick(tr("Play the next episode by itself"), prefs.autoNext, value = if (prefs.autoNext) tr("On") else tr("Off"), lead = tile(Icons.play, Hue.violet)) { store.setPrefs { it.copy(autoNext = !it.autoNext) } } }
-                    if (prefs.sendSkips && player.durationMs > 0) line { Pick(tr("Send skip times"), false, note = tr("Mark an intro, recap or credits for everyone"), icon = Icons.forward, lead = tile(Icons.tag, Hue.pink)) { marking = true } }
+                    if (prefs.sendSkips && player.durationMs > 0 && !player.live) line { Pick(tr("Send skip times"), false, note = tr("Mark an intro, recap or credits for everyone"), icon = Icons.forward, lead = tile(Icons.tag, Hue.pink)) { marking = true } }
                     // Elsewhere: to a friend, in a small window, in another app.
                     val friend = store.friends.book().friends.isNotEmpty() && s.title.type != "Live"
                     if (friend || store.platform.canFloat || others) item(key = "gap elsewhere") { Spacer(Modifier.height(0.dp)) }
@@ -402,7 +404,7 @@ private fun Subtitles(player: Player, delayMs: Long, timing: TimingState, act: P
             heading(tr("Text"))
             line { Dial(tr("Timing"), delayLabel(delayMs), lead = tile(Icons.clock, Hue.teal), less = { act.onDelay(delayMs - 100) }) { act.onDelay(delayMs + 100) } }
             // Moved to where people speak, by what is heard of the sound around here.
-            line {
+            if (!player.live) line {
                 Pick(tr("Time by speech"), false, note = when (timing) {
                     TimingState.Idle -> tr("Moves the lines to where people speak")
                     TimingState.Working -> tr("Listening…")
@@ -420,7 +422,7 @@ private fun Subtitles(player: Player, delayMs: Long, timing: TimingState, act: P
 
 /** One of the two: its number, its name and where it shows; what it shows, which opens its page; and under it, where it needs them, ways on. */
 @Composable
-private fun SubBox(n: Int, name: String, where: String, value: String, onOpen: () -> Unit, more: @Composable ColumnScope.() -> Unit) {
+internal fun SubBox(n: Int, name: String, where: String, value: String, onOpen: () -> Unit, more: @Composable ColumnScope.() -> Unit) {
     val type = LocalType.current
     val hue = if (n == 1) Color(0xFF9CC1FF) else Ink.pandan
     Column(Modifier.padding(vertical = 5.dp).fillMaxWidth().background(Ink.raised, RoundedCornerShape(18.dp)).padding(6.dp), Arrangement.spacedBy(10.dp)) {
@@ -443,7 +445,7 @@ private fun SubBox(n: Int, name: String, where: String, value: String, onOpen: (
 
 /** Subtitle 1 translated for Subtitle 2, this far (0 to 1). */
 @Composable
-private fun Progressing(f: Float) {
+internal fun Progressing(f: Float) {
     val type = LocalType.current
     Column(Modifier.fillMaxWidth(), Arrangement.spacedBy(8.dp)) {
         Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween) {
@@ -462,6 +464,7 @@ private fun SubtitleOne(player: Player, act: PanelActions, onBack: () -> Unit, o
     val store = LocalStore.current; val prefs = store.prefs
     val first = remember { FocusRequester() }
     LaunchedEffect(Unit) { first.take() }
+    var others by remember { mutableStateOf(false) }
     Column {
         BackLine(tr("Subtitle 1"), first, onBack)
         Rows(Modifier.weight(1f)) {
@@ -473,14 +476,17 @@ private fun SubtitleOne(player: Player, act: PanelActions, onBack: () -> Unit, o
                 line("off") { Pick(tr("Off"), off, lead = { ChoiceDot(off) }, trail = {}) { act.onSubtitle(null) } }
                 // Drawn by the app over the video, read from the one picked (kept on, hidden): it shows as on, that one as not.
                 if (translated != null) line("translated inside") { Pick(translated, true, note = if (act.translatingInside) tr("Translating…") else null, lead = { ChoiceDot(true) }, trail = {}) {} }
-                // The language that is set comes first, then the others as the source has them, and last those it doesn't name.
+                // The language that is set comes first, then those it doesn't name, and last the others, folded away.
                 val (unnamed, rest) = player.subtitleTracks.partition { it.unnamed }
                 val mine = rest.filter { choose(listOf(it), prefs.subtitleLang, or = false) != null }
                 fun LazyListScope.tracks(tracks: List<Track>) = lines(tracks, { it.id }) { t ->
                     val on = translated == null && t.on && t.id !in player.deadSubtitles
                     Pick(t.label, on, note = if (t.id in player.deadSubtitles) tr("Didn't load") else if (t.maybe) tr("Often empty") else null, lead = { ChoiceDot(on) }, trail = {}) { act.onSubtitle(t) }
                 }
-                tracks(mine + (rest - mine.toSet()))
+                val (other, read) = (rest - mine.toSet()).partition { foreign(prefs, it.label, it.lang) }
+                if (mine.isEmpty() && rest.isNotEmpty()) note(tr("None in {1}. Choose one in another language to read it, or to translate it.", tr(prefs.subtitleLang)))
+                tracks(mine + read)
+                folding(other, { translated == null && it.on }, others, { others = !others }) { tracks(it) }
                 if (unnamed.isNotEmpty()) { heading(tr("Language not given by the source")); tracks(unnamed) }
             }
             heading(tr("Add"))
@@ -499,6 +505,7 @@ private fun SubtitleTwo(player: Player, act: PanelActions, onBack: () -> Unit, o
     val first = remember { FocusRequester() }
     LaunchedEffect(Unit) { first.take() }
     val one = firstOn(player, act)
+    var others by remember { mutableStateOf(false) }
     // Its language first, then as they came.
     val files = act.seconds.sortedBy { if (prefs.subtitleToo != null && spokenIn(it.lang) == prefs.subtitleToo) 0 else 1 }
     Column {
@@ -508,17 +515,22 @@ private fun SubtitleTwo(player: Player, act: PanelActions, onBack: () -> Unit, o
             heading(tr("This video has"))
             val off = act.second == null
             line("two off") { Pick(tr("Off"), off, lead = { ChoiceDot(off) }, trail = {}) { act.onSecond(null) } }
-            lines(files, { "two " + it.url }) { x ->
+            fun LazyListScope.files(files: List<Subtitle>) = lines(files, { "two " + it.url }) { x ->
                 val on = act.secondUrl == x.url
                 // The one Subtitle 1 shows is there, but not to be picked again.
                 if (!on && x.lang == one) Pick(x.lang, false, note = tr("Already Subtitle 1"), lead = { ChoiceDot(false) }, trail = {}) {}
                 else Pick(x.lang, on, lead = { ChoiceDot(on) }, trail = {}) { act.onSecond(x) }
             }
-            lines(act.secondTracks, { "two track " + it.id }) { t ->
+            fun LazyListScope.tracks(tracks: List<Track>) = lines(tracks, { "two track " + it.id }) { t ->
                 val on = act.secondTrack == t.id
                 if (t.on) Pick(t.label, false, note = tr("Already Subtitle 1"), lead = { ChoiceDot(false) }, trail = {}) {}
                 else Pick(t.label, on, lead = { ChoiceDot(on) }, trail = {}) { act.onSecondTrack(t) }
             }
+            // A file or a track inside: those in a language this person reads, or in none that is said, then the others folded away.
+            val (otherFiles, readFiles) = files.partition { foreign(prefs, it.lang) }
+            val (otherTracks, readTracks) = act.secondTracks.partition { !it.unnamed && foreign(prefs, it.label, it.lang) }
+            files(readFiles); tracks(readTracks)
+            folding(otherFiles + otherTracks, { if (it is Track) act.secondTrack == it.id else act.secondUrl == (it as Subtitle).url }, others, { others = !others }) { files(it.filterIsInstance<Subtitle>()); tracks(it.filterIsInstance<Track>()) }
             if (files.isEmpty() && act.secondTracks.isEmpty()) note(tr("This video brings no other subtitles. Translate Subtitle 1, or find some online."))
             heading(tr("Not in the list?"))
             item("two translate", SettingRow) { Button(tr("Translate Subtitle 1 into another language"), look = Look.Primary, modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp), onClick = onTranslate) }
@@ -569,7 +581,7 @@ private fun TranslateTwo(player: Player, act: PanelActions, into: String?, onInt
 
 /** Every language there is to translate into: found by typing a few letters of its name, in this language, in English or its own. */
 @Composable
-private fun AllTongues(onBack: () -> Unit, onPick: (String) -> Unit) {
+internal fun AllTongues(onBack: () -> Unit, onPick: (String) -> Unit) {
     val first = remember { FocusRequester() }
     val q = remember { androidx.compose.foundation.text.input.TextFieldState() }
     val found = remember(q.text, Lang.code) { tonguesFound(q.text.toString()) }
@@ -743,37 +755,6 @@ private fun MarkSkip(s: Screen.Play, player: Player, film: Boolean, act: PanelAc
     }
 }
 
-/** The player's video effects: a look over the picture, each with its picture, and the four dials; all kept for every video. Anime upscaling first, where the player can draw it. */
-@Composable
-private fun Effects(onBack: () -> Unit) {
-    val store = LocalStore.current; val e = store.prefs.effects
-    val first = remember { FocusRequester() }
-    LaunchedEffect(Unit) { first.take() }
-    fun set(f: (VideoEffects) -> VideoEffects) = store.setPrefs { it.copy(effects = f(it.effects)) }
-    fun signed(v: Int) = if (v > 0) "+$v" else if (v < 0) "−${-v}" else "0"
-    Column {
-        BackLine(tr("Video effects"), first, onBack)
-        Rows(Modifier.weight(1f)) {
-            if (store.platform.upscales) {
-                val up = store.prefs.upscale
-                heading(tr("Anime upscaling"))
-                lines(Upscale.entries, { "upscale " + it.name }) { u -> Pick(u.label, up == u) { store.setPrefs { it.copy(upscale = u) } } }
-                if (up != Upscale.Off) line("upscale all") { Pick(tr("Every video, not only anime"), store.prefs.upscaleAll, value = if (store.prefs.upscaleAll) tr("On") else tr("Off")) { store.setPrefs { it.copy(upscaleAll = !it.upscaleAll) } } }
-                note(tr("Anime4K: sharper lines, and a small video drawn larger. If it stutters, choose Fast."))
-            }
-            heading(tr("Look"))
-            lines(VideoLook.entries, { "look " + it.name }) { l -> Pick(l.label, e.look == l, lead = { LookPicture(l) }) { set { it.copy(look = l) } } }
-            heading(tr("Adjust"))
-            line("brightness") { NumberDial(tr("Brightness"), e.brightness, VideoEffects.RANGE, VideoEffects.STEP, ::signed) { v -> set { it.copy(brightness = v) } } }
-            line("contrast") { NumberDial(tr("Contrast"), e.contrast, VideoEffects.RANGE, VideoEffects.STEP, ::signed) { v -> set { it.copy(contrast = v) } } }
-            line("saturation") { NumberDial(tr("Saturation"), e.saturation, VideoEffects.RANGE, VideoEffects.STEP, ::signed) { v -> set { it.copy(saturation = v) } } }
-            line("gamma") { NumberDial(tr("Gamma"), e.gamma, VideoEffects.RANGE, VideoEffects.STEP, ::signed) { v -> set { it.copy(gamma = v) } } }
-            if (!e.none) line("reset") { Pick(tr("Reset"), false, note = tr("The picture as the video has it"), opens = false, lead = tile(Icons.refresh, Hue.slate)) { set { VideoEffects() } } }
-            note(tr("Gamma above 0 brings up the dark parts: for an HDR video that looks dark on a screen without HDR."))
-        }
-    }
-}
-
 /** What plays and how, read again every second, and all of it as text to paste into a message (the server's name, never its link). */
 @Composable
 private fun StreamInfo(s: Screen.Play, player: Player, stream: Stream?, software: Boolean, onBack: () -> Unit) {
@@ -909,20 +890,14 @@ private fun Episodes(s: Screen.Play, act: PanelActions) {
     val looks = store.looks(s.title)?.takeIf { l -> s.episodes.any { l.of(it)?.picture != null } || stand != null && s.episodes.any { l.of(it) != null } }
     // Of several seasons, one at a time (the last, of what has no season); a long one, or one season, 50 at a time.
     val seasons = remember(s.episodes) { s.episodes.map { it.season }.distinct().takeIf { it.size > 1 } }
-    val pages = remember(s.episodes) {
-        if (seasons == null) pagesOf(s.episodes.indices.toList(), 50)
-        else seasons.sortedBy { it ?: Int.MAX_VALUE }.flatMap { n -> pagesOf(s.episodes.indices.filter { s.episodes[it].season == n }, 50) }
-    }
-    fun label(i: Int): String {
-        val range = rangeLabel(pages[i].map { s.episodes[it] }, pages[i].first())
-        if (seasons == null) return range
-        val n = s.episodes[pages[i].first()].season
-        val season = if (n == null) tr("Other") else tr("Season {1}", n)
-        return if (pages.count { p -> s.episodes[p.first()].season == n } > 1) "$season  ·  $range" else season
-    }
+    val pages = remember(s.episodes) { episodePages(s.episodes) }
+    fun label(i: Int): String { val n = s.episodes[pages[i].first()].season
+        return episodePageName(seasons != null, n, rangeLabel(pages[i].map { s.episodes[it] }, pages[i].first()), pages.count { p -> s.episodes[p.first()].season == n } > 1) }
     var page by remember(pages) { mutableIntStateOf(pages.indexOfFirst { index in it }.coerceAtLeast(0)) }
     // The page turned to: its pictures too (anime's are found a page at a time).
     LaunchedEffect(pages, page) { store.findLooks(s.title, store.known(s.title), s.episodes, pages[page].map { s.episodes[it] }) }
+    // Gone into from Keep watching, its title's page never asked: their scores, and what each is about where TMDB and Kitsu don't say.
+    LaunchedEffect(s.episodes) { store.findEpisodeScores(s.title, store.known(s.title), s.episodes) }
     // Their scores and what each is about, as the title's page has them; a list without pictures shows them too.
     val marks = store.marks(s.title)
     val told = looks != null || s.episodes.any { store.episodeScore(s.title, it) != null || store.episodePlot(s.title, it) != null || episodeKind(s.title, it) != null }
@@ -965,14 +940,28 @@ private fun Episodes(s: Screen.Play, act: PanelActions) {
 
 /** A tab's list: its lines one after another in cards, as Settings has them; what isn't a line between them parts the cards. */
 @Composable
-private fun Rows(modifier: Modifier = Modifier, content: LazyListScope.() -> Unit) =
+internal fun Rows(modifier: Modifier = Modifier, content: LazyListScope.() -> Unit) =
     Box(modifier) { Margins(16.dp, 40.dp) { val barred = rememberLazyListState(); LazyColumn(Modifier.fillMaxSize().scrollBar(barred), barred, contentPadding = PaddingValues(16.dp, 12.dp, 16.dp, 28.dp)) { grouped { content() } } } }
 
 /** A line of a card. */
-private fun LazyListScope.line(key: Any? = null, content: @Composable LazyItemScope.() -> Unit) = item(key, SettingRow, content)
+internal fun LazyListScope.line(key: Any? = null, content: @Composable LazyItemScope.() -> Unit) = item(key, SettingRow, content)
 /** Lines of a card, one for each of [all]. */
-private fun <T> LazyListScope.lines(all: List<T>, key: (T) -> Any, content: @Composable LazyItemScope.(T) -> Unit) = items(all.size, { key(all[it]) }, { SettingRow }) { content(all[it]) }
-private fun LazyListScope.note(text: String) = item { Txt(text, LocalType.current.body, Modifier.seenWhileTyping(text).padding(horizontal = 4.dp, vertical = 6.dp), 3) }
+internal fun <T> LazyListScope.lines(all: List<T>, key: (T) -> Any, content: @Composable LazyItemScope.(T) -> Unit) = items(all.size, { key(all[it]) }, { SettingRow }) { content(all[it]) }
+internal fun LazyListScope.note(text: String) = item { Txt(text, LocalType.current.body, Modifier.seenWhileTyping(text).padding(horizontal = 4.dp, vertical = 6.dp), 3) }
+
+/**
+ * Subtitles in languages the person doesn't read ([foreign]): one line saying how many, which shows them under it (a video may bring
+ * thirty). One that is on shows all the same, and a single one isn't worth folding.
+ */
+internal fun <T> LazyListScope.folding(all: List<T>, on: (T) -> Boolean, open: Boolean, onOpen: () -> Unit, show: LazyListScope.(List<T>) -> Unit) {
+    if (all.size < 2) { show(all); return }
+    val out = if (open) emptyList() else all.filter(on)
+    show(out)
+    line("other languages") { Pick(tr("Other languages"), false, trail = {
+        Txt("${all.size - out.size}", LocalType.current.small.copy(color = Ink.mute)); Icon(Icons.down, 16.dp, Ink.mute, Modifier.rotate(if (open) 180f else 0f))
+    }, onClick = onOpen) }
+    if (open) show(all)
+}
 
 /** A line's picture on a tile of its colour. */
 private fun tile(icon: androidx.compose.ui.graphics.vector.ImageVector, hue: Color): @Composable () -> Unit = { HueTile(icon, hue, 30.dp) }
@@ -980,7 +969,7 @@ private val hues = listOf(Hue.green, Hue.violet, Hue.blue, Hue.amber, Hue.teal, 
 
 /** Which of several is chosen: a ring, filled in the accent for the one that is. */
 @Composable
-private fun ChoiceDot(on: Boolean) = Box(Modifier.size(20.dp).border(if (on) 6.dp else 2.dp, if (on) Ink.pandan else Ink.mute.copy(alpha = .55f), CircleShape))
+internal fun ChoiceDot(on: Boolean) = Box(Modifier.size(20.dp).border(if (on) 6.dp else 2.dp, if (on) Ink.pandan else Ink.mute.copy(alpha = .55f), CircleShape))
 
 /** A source's first letter on a tile of its colour. */
 @Composable
@@ -1118,7 +1107,7 @@ private fun Tag(text: String, hue: Color) = Txt(text, LocalType.current.small.co
 
 /** The way back from a page within a tab: a round arrow and where it goes, under the tabs. */
 @Composable
-private fun BackLine(text: String, first: FocusRequester, onBack: () -> Unit) {
+internal fun BackLine(text: String, first: FocusRequester, onBack: () -> Unit) {
     val type = LocalType.current
     Row(Modifier.padding(start = 16.dp, end = 16.dp, top = 12.dp).focusRequester(first).pressable(20.dp, onClick = onBack).padding(end = 12.dp), Arrangement.spacedBy(10.dp), Alignment.CenterVertically) {
         Box(Modifier.size(34.dp).background(Ink.raised, CircleShape), Alignment.Center) { Icon(Icons.back, 16.dp, Ink.ivory) }
@@ -1254,18 +1243,18 @@ fun Dial(name: String, value: String, note: String? = null, modifier: Modifier =
             Box(Modifier.size(36.dp, 34.dp).pointerInput(Unit) { detectTapGestures { on() } }, Alignment.Center) { Txt("+", type.label.copy(fontSize = 17.sp)) }
         }
         }
-        if (at != null && slide != null) DialTrack(at, rtl, Modifier.padding(end = 10.dp, bottom = 2.dp), slide)
+        if (at != null && slide != null) DialTrack(at, rtl, Modifier.padding(end = 10.dp, bottom = 2.dp), set = slide)
     }
 }
 
 /** A dial's track: filled in the accent as far as it is set, its knob dragged or the line tapped (from the right in a language read so). */
 @Composable
-internal fun DialTrack(at: Float, rtl: Boolean, modifier: Modifier, set: (Float) -> Unit) {
-    val to by rememberUpdatedState(set)
+internal fun DialTrack(at: Float, rtl: Boolean, modifier: Modifier, /** Let go of. */ done: () -> Unit = {}, set: (Float) -> Unit) {
+    val to by rememberUpdatedState(set); val end by rememberUpdatedState(done)
     fun of(x: Float, w: Int) = ((if (rtl) w - x else x) / w).coerceIn(0f, 1f)
     Box(modifier.fillMaxWidth().height(30.dp)
-        .pointerInput(rtl) { detectTapGestures { to(of(it.x, size.width)) } }
-        .pointerInput(rtl) { detectHorizontalDragGestures { c, _ -> c.consume(); to(of(c.position.x, size.width)) } }
+        .pointerInput(rtl) { detectTapGestures { to(of(it.x, size.width)); end() } }
+        .pointerInput(rtl) { detectHorizontalDragGestures(onDragEnd = { end() }, onDragCancel = { end() }) { c, _ -> c.consume(); to(of(c.position.x, size.width)) } }
         .drawBehind {
             val h = 4.dp.toPx(); val k = 8.dp.toPx(); val w = size.width - k * 2; val y = size.height / 2
             val x = k + w * (if (rtl) 1f - at.coerceIn(0f, 1f) else at.coerceIn(0f, 1f))

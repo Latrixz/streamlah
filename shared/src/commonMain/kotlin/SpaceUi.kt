@@ -1,5 +1,7 @@
 package com.streamlah
 
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
@@ -111,10 +113,10 @@ fun SpaceBox(changing: Boolean, onClose: () -> Unit) {
         return
     }
     store.platform.BackHandler(true) { onClose() }
-    Box(Modifier.fillMaxSize().background(Color(0xB3000000)).clickable(null, null) { onClose() }.focusProperties { canFocus = false })
+    Box(Modifier.fillMaxSize().dimsPage().clickable(null, null) { onClose() }.focusProperties { canFocus = false })
     Box(Modifier.fillMaxSize().imePadding(), Alignment.Center) {
         Column(
-            Modifier.width(320.dp).background(Ink.panel, RoundedCornerShape(26.dp)).clickable(null, null) {}.focusProperties { canFocus = false }.padding(24.dp).keepsFocus(),
+            Modifier.width(320.dp).panelled(RoundedCornerShape(26.dp)).clickable(null, null) {}.focusProperties { canFocus = false }.padding(24.dp).keepsFocus(),
             Arrangement.spacedBy(14.dp), Alignment.CenterHorizontally,
         ) {
             SettingIcon(Icons.lock, Hue.violet, 60.dp)
@@ -147,11 +149,11 @@ fun SpaceButton(nav: Nav, modifier: Modifier) {
     if (store.space == null) return
     // A tap locks it at once; held, what else it offers.
     Box(modifier.pressable(19.dp, onLong = {
-        nav.sheet = Sheet(tr("Private space"), null, listOf(
-            tr("Lock it now") to { leaveSpace(store, nav) },
-            tr("Its settings") to { nav.push(Screen.Setting(Part.Space)) },
-        ))
-    }) { leaveSpace(store, nav) }, Alignment.Center) { Icon(Icons.lock, 18.dp, Ink.pandan) }
+        nav.sheet = menuOf(tr("Private space"), null, listOf(
+            Doing(tr("Lock it now"), Icons.lock) { leaveSpace(store, nav) },
+            Doing(tr("Its settings"), Icons.settings) { nav.push(Screen.Setting(Part.Space)) },
+        ), main = true, art = signArt(Icons.lock))
+    }) { leaveSpace(store, nav) }.semantics { contentDescription = tr("Lock the private space") }, Alignment.Center) { Icon(Icons.lock, 18.dp, Ink.pandan) }
 }
 
 /**

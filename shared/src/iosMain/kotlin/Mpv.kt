@@ -21,6 +21,21 @@ private class OnPicture(val f: () -> Unit)
 /** OpenGL ES, for mpv to find its calls in. */
 private val gles = platform.posix.dlopen("/System/Library/Frameworks/OpenGLES.framework/OpenGLES", platform.posix.RTLD_LAZY)
 
+/** [LiveDials] for the picture this thread draws: read as mpv takes up each shader ([useProgram]). */
+@kotlin.native.concurrent.ThreadLocal internal var dialled = LiveDials.of(VideoEffects(), -1f, 1f, -1f)
+/** OpenGL's own glUseProgram, and the dials given to a program of ours: mpv has no way of its own to give a shader numbers with this drawing. */
+private fun useProgram(program: UInt) {
+    platform.gles3.glUseProgram(program)
+    if (program == 0u) return
+    val d = dialled
+    val look = platform.gles3.glGetUniformLocation(program, LiveDials.LOOK); if (look >= 0) platform.gles3.glUniform4f(look, d[0], d[1], d[2], d[3])
+    val seen = platform.gles3.glGetUniformLocation(program, LiveDials.SEEN); if (seen >= 0) platform.gles3.glUniform4f(seen, d[4], d[5], d[6], d[7])
+}
+
+/** Where mpv finds OpenGL's calls: the system's, but for [useProgram]. */
+private fun glCall(ctx: COpaquePointer?, name: CPointer<ByteVar>?): COpaquePointer? { val n = name?.toKString() ?: return null; return if (n == "glUseProgram") staticCFunction(::useProgram) else platform.posix.dlsym(gles, n) }
+internal val glCalls = staticCFunction(::glCall)
+
 /**
  * [shown]: its pictures go to the system's [layer]; otherwise each is handed back, as the small ones of other moments are.
  * Shown, they are made on the graphics chip: VideoToolbox's pictures turned into colours and sized there, into the layer's own buffers.
@@ -50,6 +65,10 @@ internal class IosMpv private constructor(private val h: CPointer<mpv_handle>, p
     private val use = NSRecursiveLock()
     private inline fun <T> held(f: () -> T): T { use.lock(); try { return f() } finally { use.unlock() } }
     override val hwdec get() = if (onChip) "videotoolbox" else "auto-copy"
+    override val dials get() = true
+    @kotlin.concurrent.Volatile private var dialNow = LiveDials.of(VideoEffects(), -1f, 1f, -1f)
+    override fun dial(now: FloatArray) { dialNow = now }
+    override val shades get() = gl != null
     /** Anime upscaling and the player's video effects: shader files of mpv's, drawn over each picture on the graphics chip (on the processor, while out of sight, none). */
     override fun shaders(glsl: List<String>) {
         runCatching {
@@ -66,7 +85,7 @@ internal class IosMpv private constructor(private val h: CPointer<mpv_handle>, p
         val p = allocArray<mpv_render_param>(3)
         p[0].type = MPV_RENDER_PARAM_API_TYPE; p[0].data = (if (chip) MPV_RENDER_API_TYPE_OPENGL else "sw").cstr.getPointer(this)
         if (chip) {
-            val init = alloc<mpv_opengl_init_params>(); init.get_proc_address = staticCFunction { _, name -> platform.posix.dlsym(gles, name?.toKString() ?: "") }; init.get_proc_address_ctx = null
+            val init = alloc<mpv_opengl_init_params>(); init.get_proc_address = glCalls; init.get_proc_address_ctx = null
             p[1].type = MPV_RENDER_PARAM_OPENGL_INIT_PARAMS; p[1].data = init.ptr; p[2].type = MPV_RENDER_PARAM_INVALID
             platform.EAGL.EAGLContext.setCurrentContext(gl)
         } else p[1].type = MPV_RENDER_PARAM_INVALID
@@ -126,7 +145,8 @@ internal class IosMpv private constructor(private val h: CPointer<mpv_handle>, p
     override fun observe(name: String) { mpv_observe_property(h, 0u, name, MPV_FORMAT_STRING) }
     override fun startSound() { mpv_initialize(h) }
     override fun wakeup() = mpv_wakeup(h)
-    override fun goOn(hook: Long) { mpv_hook_continue(h, hook.toULong()) }
+    private val upright = Upright()
+    override fun goOn(hook: Long) { runCatching { upright.of(this) }; mpv_hook_continue(h, hook.toULong()) }
     override fun fresh() = held { render?.let { mpv_render_context_update(it) and 1uL != 0uL } ?: false }
     /** Where the system shows them: pictures go to it as they are, past the app's own drawing. */
     val layer = AVSampleBufferDisplayLayer().apply { videoGravity = AVLayerVideoGravityResizeAspect }
@@ -205,6 +225,7 @@ internal class IosMpv private constructor(private val h: CPointer<mpv_handle>, p
                 val p = allocArray<mpv_render_param>(4)
                 fun put(i: Int, k: UInt, d: CPointer<*>?) { p[i].type = k; p[i].data = d?.reinterpret() }
                 put(0, MPV_RENDER_PARAM_OPENGL_FBO, target.ptr); put(1, MPV_RENDER_PARAM_FLIP_Y, flip.ptr); put(2, MPV_RENDER_PARAM_BLOCK_FOR_TARGET_TIME, block.ptr); put(3, MPV_RENDER_PARAM_INVALID, null)
+                dialled = dialNow
                 val ok = mpv_render_context_render(render, p) >= 0
                 // Drawn to the end before the layer reads it.
                 platform.gles3.glFinish()
@@ -269,6 +290,8 @@ internal class IosHost(private val cache: Path) : MpvHost {
     override fun now() = (NSDate().timeIntervalSince1970 * 1000).toLong()
     override suspend fun load(url: String, headers: Map<String, String>, most: Int): Pair<String, ByteArray>? = try { val g = Net.ask(Net.request(url, headers, seconds = 20.0)); if (g.code in 200..299) g.url to g.data.toBytes().let { if (it.size > most) it.copyOf(most) else it } else null } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (_: Throwable) { null }
     override suspend fun status(url: String, headers: Map<String, String>): Int = try { Net.ask(Net.request(url, headers + ("Range" to "bytes=0-0"), seconds = 15.0)).code } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (_: Throwable) { 0 }
+    // By its head alone: what is asked is kept whole in memory, and a server that sends no parts would send the video.
+    override suspend fun leads(url: String, headers: Map<String, String>): String? = try { Net.ask(Net.request(url, headers, method = "HEAD", seconds = 8.0)).let { g -> g.url.takeIf { g.code in 200..299 } } } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (_: Throwable) { null }
     override fun resolve(base: String, url: String) = NSURL.URLWithString(url, relativeToURL = NSURL.URLWithString(base))?.absoluteString
     override fun keep(name: String, text: String): String { files.createDirectories(cache); val f = cache / name; files.write(f) { writeUtf8(text) }; return f.toString() }
     override fun path(url: String) = hereNow(NSURL.URLWithString(url)?.path ?: url.removePrefix("file://"))

@@ -69,6 +69,10 @@ class ExploreTest {
         assertEquals(",isAdult:false,format_not:NOVEL,tag:\"Yuri\",startDate_like:\"2020%\"", aniLimit(Seek(topic = "Girls' love", season = "WINTER", year = 2020), Exploring.Manga))
         assertEquals(",isAdult:false,format:ONE_SHOT", aniLimit(Seek(format = "ONE_SHOT"), Exploring.Manga))
         assertEquals(",isAdult:false,format:NOVEL", aniLimit(Seek(format = "MANGA"), Exploring.Novels))
+        // The language it was made in, by its country; films' other languages, novels and a tracker's catalog have none of it.
+        assertEquals(",isAdult:false,format_not:NOVEL,countryOfOrigin:\"KR\"", aniLimit(Seek(language = "ko"), Exploring.Manga)); assertEquals(",isAdult:false,format:NOVEL", aniLimit(Seek(language = "ko"), Exploring.Novels))
+        assertEquals("zh", Seek(language = "zh").of(Exploring.Anime, Prefs(exploreLanguage = "th")).language); assertNull(Seek(language = "hi").of(Exploring.Anime, Prefs()).language); assertNull(Seek(language = "ko").of(Exploring.Novels, Prefs()).language)
+        assertNull(Seek(language = "ko").on(Catalog.Mal, Exploring.Anime).language); assertEquals("ko", Seek(language = "ko").on(Catalog.Trakt, Exploring.Films).language)
         assertEquals(",isAdult:true,genre:\"Hentai\"", aniLimit(Seek(genre = HENTAI), Exploring.Anime))
         // Inside a private space: titles for adults alone, whatever genre narrows them.
         assertEquals(",isAdult:true", aniLimit(Seek(), Exploring.Anime, adult = true))

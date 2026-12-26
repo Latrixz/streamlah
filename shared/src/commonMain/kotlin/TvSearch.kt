@@ -42,6 +42,8 @@ val TV_KEYS_HEIGHT = (52 + 14 + 7 * 40 + 7 * 6).dp
 @Composable
 fun TvSearchKeys(query: TextFieldState, first: FocusRequester, box: @Composable (Modifier) -> Unit, below: @Composable ColumnScope.() -> Unit, modifier: Modifier = Modifier) {
     val type = LocalType.current
+    // A phone that controls this TV types in it too.
+    androidx.compose.runtime.DisposableEffect(query) { RemoteTyping.tv = query; onDispose { if (RemoteTyping.tv === query) RemoteTyping.tv = null } }
     Column(modifier.width(TV_KEYS_WIDTH).fillMaxHeight()) {
         box(Modifier.fillMaxWidth())
         Spacer(Modifier.height(14.dp))

@@ -34,7 +34,18 @@ object Net {
             if (body != null) setHTTPBody(body.data())
         }
     }
-    suspend fun ask(r: NSURLRequest, follow: Boolean = true): Got = suspendCancellableCoroutine { go ->
+    private val tmdb = Ways(2)
+    /** TMDB by its other name where this network blocks the first ([TMDB_OTHER]): the first isn't waited for as long as a slow server is. */
+    suspend fun ask(r: NSURLRequest, follow: Boolean = true): Got {
+        if (r.URL?.host != TMDB_HOST || r.HTTPMethod != "GET") return once(r, follow)
+        return tmdb.go { way ->
+            val to = r.mutableCopy() as NSMutableURLRequest
+            to.setTimeoutInterval(6.0)
+            if (way == 1) to.setURL(NSURL.URLWithString(r.URL!!.absoluteString!!.replaceFirst(TMDB_HOST, TMDB_OTHER)))
+            once(to, follow)
+        }
+    }
+    private suspend fun once(r: NSURLRequest, follow: Boolean): Got = suspendCancellableCoroutine { go ->
         val task = (if (follow) following else staying).dataTaskWithRequest(r) { data, answer, error ->
             val a = answer as? NSHTTPURLResponse
             if (!go.isActive) {} else if (a == null) go.resumeWithException(NetError(error?.localizedDescription ?: "No answer"))

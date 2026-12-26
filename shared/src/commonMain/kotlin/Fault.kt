@@ -62,7 +62,7 @@ fun tellRecovered(store: Store, report: String) =
 fun FaultScreen(store: Store, fault: Fault, restart: () -> Unit, close: () -> Unit) {
     CompositionLocalProvider(LocalStore provides store, LocalType provides rememberType(store.platform.hasWindow, store.prefs.letters)) {
         FaultPage(fault, restart, close, copy = { store.platform.copy(fault.report) }, save = { done ->
-            store.scope.launch { val text = fault.report + "\n\n" + store.platform.logText(); if (!store.platform.saveFile("Streamlah-log-${store.platform.todayAt()}.txt", text, done)) done() }
+            store.scope.launch { val text = fault.report + "\n\n" + store.platform.logText(); if (!store.platform.saveFile("Streamlah-log-${store.platform.todayAt()}.txt", text, onSaved = done)) done() }
         })
     }
 }

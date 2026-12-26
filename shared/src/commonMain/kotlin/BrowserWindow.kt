@@ -349,15 +349,14 @@ private fun MarksBar(store: Store, nav: Nav, open: (String) -> Unit, openNew: (S
 
 /** What can be done with a bookmark: opened here or in a new tab, its address copied, its name changed, taken away. */
 private fun markSheet(store: Store, nav: Nav, m: SitePin, open: ((String) -> Unit)?, openNew: ((String) -> Unit)?, rename: (() -> Unit)? = null, arrange: (() -> Unit)? = null) {
-    nav.sheet = Sheet(m.name.ifBlank { hostIn(m.url).orEmpty() }, hostIn(m.url), listOfNotNull(
-        open?.let { o -> tr("Open") to { o(m.url) } },
-        openNew?.let { o -> tr("Open in a new tab") to { o(m.url) } },
-        tr("Copy the address") to { if (store.platform.copy(m.url)) store.notice = tr("Copied") },
-        rename?.let { r -> tr("Change its name") to { r() } },
-        arrange?.let { a -> tr("Move") to { a() } },
-        tr("Remove the bookmark") to { store.mark(m.url, m.name, m.pic, false) },
-        tr("Cancel") to {},
-    ))
+    nav.sheet = menuOf(m.name.ifBlank { hostIn(m.url).orEmpty() }, hostIn(m.url), listOf(
+        open?.let { o -> Doing(tr("Open"), Icons.globe) { o(m.url) } },
+        openNew?.let { o -> Doing(tr("Open in a new tab"), Icons.newTab) { o(m.url) } },
+        Doing(tr("Copy the address"), Icons.copy) { if (store.platform.copy(m.url)) store.notice = tr("Copied") },
+        rename?.let { r -> Doing(tr("Change its name"), Icons.edit, 2) { r() } },
+        arrange?.let { a -> Doing(tr("Move"), Icons.grid, 2) { a() } },
+        Doing(tr("Remove the bookmark"), Icons.bin, danger = true) { store.mark(m.url, m.name, m.pic, false) },
+    ), main = open != null) { Logo(hostIn(m.url)?.let { "https://$it/favicon.ico" }, hostIn(m.url) ?: m.name, 56.dp) }
 }
 
 /** The star in the address: the page bookmarked (filled, in the accent) or not; pressed, it is, or isn't any more. It says so itself:
@@ -464,12 +463,11 @@ private fun NewTabPage(nav: Nav, chrome: TabsChrome, open: (String) -> Unit) {
 
 /** A new tab's menu: the bookmarks, the one closed brought back, closing this one. */
 private fun newTabSheet(store: Store, nav: Nav, chrome: TabsChrome) {
-    nav.sheet = Sheet(tr("New tab"), null, listOfNotNull(
-        tr("Bookmarks") to { chrome.showMarks() },
-        if (store.openTabs.closed.isNotEmpty()) tr("Bring back the closed tab") to { store.reopenTab() } else null,
-        tr("Close the tab") to { store.openTabs.front?.let { store.closeTab(it.id) } },
-        tr("Cancel") to {},
-    ))
+    nav.sheet = menuOf(tr("New tab"), null, listOf(
+        Doing(tr("Bookmarks"), Icons.bookmark) { chrome.showMarks() },
+        if (store.openTabs.closed.isNotEmpty()) Doing(tr("Bring back the closed tab"), Icons.turn) { store.reopenTab() } else null,
+        Doing(tr("Close the tab"), Icons.close, 2) { store.openTabs.front?.let { store.closeTab(it.id) } },
+    ), art = null)
 }
 
 /** A phone's tabs, all at once: a card for each (its page's picture, its name), Tabs | Bookmarks above, New tab and Close all beneath. */

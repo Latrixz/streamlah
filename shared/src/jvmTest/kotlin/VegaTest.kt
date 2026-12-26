@@ -141,6 +141,34 @@ class VegaTest {
         assertEquals("q One", found[0].name)
     }
 
+    /** VMovies cuts its rows' names at the year and its pages take Cinemeta's (issue 53): the site's own, whole, is found in the page beside the link; a score for a tag is a score. */
+    @Test fun wholeNames() = runBlocking<Unit> {
+        val site = """"use strict"; globalThis.fetch = async function (url) {
+              const body = String(url).indexOf("/tantara") !== -1
+                ? '<h1 class="post-title">Download Tantara (2026) Season 1 (P.1 &#8211; P.3) NetFlix : Dual-Audio (Hindi-Korean) 1080p WEB-DL</h1>'
+                : '<div class="movies-grid"><a href="https://site/tantara/"><img src="https://img/t.jpg" alt="Tantara (2026) Season 1 (P.1 &#8211; P.3) NetFlix : Dual-Audio (Hindi-Korean) 1080p WEB-DL"><p class="poster-title">Tantara (2026) Season 1 (P.1 &#8211; P.3) NetFlix : Dual-Audio (Hindi-Korean) 1080p WEB-DL</p></a>' +
+                  '<a href="https://site/plain/"><p class="poster-title">Plain (2025)</p></a><a href="https://site/tantara-ost/"><p class="poster-title">Another thing, longer than the rest of them</p></a></div>';
+              return { status: 200, ok: true, url: String(url), statusText: '', headers: { forEach: function () {} }, text: async function () { return body; }, arrayBuffer: async function () { return new TextEncoder().encode(body).buffer; } };
+            };"""
+        val i = installed(bundle("whole", modules + mapOf(
+            "posts" to site + """exports.getPosts = async function ({ providerContext }) {
+                const ${'$'} = providerContext.cheerio.load(await (await fetch("https://site/row")).text()); const out = [];
+                ${'$'}(".movies-grid").children("a").each((i, e) => { const t = ${'$'}(e).find(".poster-title").text();
+                  out.push({ title: (t.match(/^(.*?)\s*\((\d{4})\)/) || [i ? "Short" : ""])[0], link: new URL(${'$'}(e).attr("href")).pathname, image: "https://img/t.jpg", tag: i ? "WEB" : "7.5★" }); });
+                return out; };""",
+            "meta" to site + """exports.getMeta = async function ({ link, providerContext }) {
+                const ${'$'} = providerContext.cheerio.load((await providerContext.axios.get("https://site" + link)).data);
+                return { title: "Tantara", type: "series", linkList: [] }; };""")))
+        val source = VegaParts.source(i.info, i.key)
+        val row = VegaParts.titles(call(i, "posts", JsonPrimitive("/latest"), JsonPrimitive(1)), source)
+        val whole = "Tantara (2026) Season 1 (P.1 – P.3) NetFlix : Dual-Audio (Hindi-Korean) 1080p WEB-DL"
+        assertEquals(listOf("Tantara (2026)", "Plain (2025)", "Short"), row.map { it.name })
+        assertEquals(listOf(whole, null, null), row.map { it.full }); assertEquals(whole, row[0].whole); assertEquals("Plain (2025)", row[1].whole)
+        assertEquals(7.5, row[0].score); assertNull(row[0].quality); assertEquals("WEB", row[1].quality)
+        val d = VegaParts.details(call(i, "meta", JsonPrimitive("/tantara/")), emptyMap(), row[0].copy(full = null), source)
+        assertEquals("Tantara", d.title.name); assertEquals(whole, d.title.full)
+    }
+
     @Test fun axios() = runBlocking {
         val probe = """"use strict";$web
             exports.getPosts = async function ({ providerContext }) {
@@ -152,8 +180,10 @@ class VegaTest {
               const api = axios.create({ baseURL: "https://site/api", headers: { "X-Own": "1" } });
               await api.get("/list");
               let err = null; try { await axios.get("https://site/missing"); } catch (e) { err = e; }
+              const parts = new FormData(); parts.append("x", "a b");
+              await axios.post("https://site/d/list", parts, { headers: { "Content-Type": "application/x-www-form-urlencoded" } });
               const a = __asked;
-              return [{ title: JSON.stringify({
+              return [{ title: JSON.stringify({ parts: a[6].body,
                 get: a[0].url, post: [a[1].body, a[1].headers["Content-Type"]], form: [a[2].body, a[2].headers["Content-Type"]],
                 moved: [moved.status, moved.headers.location, a[3].redirect], base: [a[4].url, a[4].headers["X-Own"]],
                 err: [err && err.response.status, err && err.isAxiosError, err && err.message], agent: !!a[0].headers["User-Agent"],
@@ -167,7 +197,12 @@ class VegaTest {
         assertEquals("""[302,"https://site/landed","manual"]""", got["moved"].toString())
         assertEquals("""["https://site/api/list","1"]""", got["base"].toString())
         assertEquals("""[404,true,"Request failed with status code 404"]""", got["err"].toString())
-        assertEquals("true", got["agent"].toString())
+        assertEquals("true", got["agent"].toString()); assertEquals("x=a%20b", got["parts"]!!.jsonPrimitive.content)
+    }
+    /** A site that asks for a browser, said in the person's words where the provider wraps it in its own too. */
+    @Test fun askedForABrowser() {
+        val i = installed(bundle("asked", modules + ("posts" to """"use strict"; exports.getPosts = async function () { throw new Error("UHDMovies posts failed: streamlah:webview"); };""")))
+        assertEquals("This source's site asks to be opened in a browser first, and that didn't work", assertFailsWith<EngineError> { call(i, "posts", JsonPrimitive("/"), JsonPrimitive(1)) }.message)
     }
 
     @Test fun details() = runBlocking {

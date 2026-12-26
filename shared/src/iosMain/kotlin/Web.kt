@@ -18,7 +18,7 @@ internal fun topController(): UIViewController? {
     while (true) c = c.presentedViewController ?: return c
 }
 
-internal class IosPage(extra: String? = null, plays: Boolean = false) : WebPage {
+internal class IosPage(extra: String? = null, plays: Boolean = false, filtered: Boolean = false) : WebPage {
     override var stopAt: String? = null
     override var onGo: ((String) -> Unit)? = null
     override var onAsk: ((String, String) -> Unit)? = null
@@ -44,6 +44,7 @@ internal class IosPage(extra: String? = null, plays: Boolean = false) : WebPage 
             setURLSchemeHandler(pageScheme, PAGE_SCHEME)
             userContentController.addUserScript(WKUserScript(watchScript("webkit.messageHandlers.sl.postMessage([u, m]);"), WKUserScriptInjectionTime.WKUserScriptInjectionTimeAtDocumentStart, false))
             if (extra != null) { userContentController.addUserScript(WKUserScript(extra, WKUserScriptInjectionTime.WKUserScriptInjectionTimeAtDocumentStart, false)); adRules(userContentController) }
+            if (filtered) filterRules(userContentController)
         }
         view = WKWebView(CGRectMake(0.0, 0.0, 390.0, 760.0), c).apply { navigationDelegate = goes; alpha = .01 }
         // Beneath the app: it draws and runs as a page in view does.
@@ -143,7 +144,7 @@ internal const val PAGE_SCHEME = "streamlah-page"
 
 internal object IosPages : WebPages {
     override suspend fun open(): WebPage? = IosPage()
-    override suspend fun openWith(script: String): WebPage? = IosPage(script, plays = true)
+    override suspend fun openWith(script: String, lists: Filters?): WebPage? = IosPage(script, plays = true, filtered = lists != null)
     override fun serve(name: String, folder: String, bridge: String, call: suspend (String) -> String): String? {
         val key = name.filter { it.isLetterOrDigit() }.lowercase().ifEmpty { return null }
         pageScheme.served[key] = PageScheme.Served(folder, bridge, call)
@@ -168,7 +169,7 @@ internal fun adRules(c: WKUserContentController) {
     } ?: adWaiting.clear()
 }
 
-/** The filter lists' servers (EasyList's, EasyPrivacy's) for a website the person browses: compiled in pieces once a list comes (one at a time, for memory), kept by WebKit by its [Filters.id]. */
+/** The filter lists' servers (EasyList's, EasyPrivacy's) for a website the person browses and a page a video is looked for on: compiled in pieces once a list comes (one at a time, for memory), kept by WebKit by its [Filters.id]. */
 private var filterLists: Pair<String, List<WKContentRuleList>>? = null
 private val filterWaiting = ArrayList<WKUserContentController>()
 internal fun filterRules(c: WKUserContentController) {

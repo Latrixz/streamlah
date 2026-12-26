@@ -30,6 +30,7 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
@@ -54,16 +55,19 @@ import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withTimeoutOrNull
 
 private val sizes = listOf(0, 1080, 720, 480)
+/** Heights that are names of a quality. */
+private val USUAL = setOf(4320, 2160, 1440, 1080, 720, 576, 540, 480, 360, 240, 144)
 fun sizeName(s: Int) = if (s == 0) tr("The best there is") else "${s}p"
 
 /**
  * What a download is asked for, in one panel ([DownloadPanel]): [t] with its source's own address; which of it, as [choices] to pick
  * from (one where there is nothing to choose), [chosen] first; a film, or a manga's chapters ([reading]: no stream or size to choose).
  */
-@Immutable class DownloadAsk(val t: Title, val choices: List<Pair<String, List<Episode>>>, val chosen: Int, val film: Boolean, val art: String?, val reading: Boolean, /** Said under the choices: how to download just one. */ val hint: String? = null, /** Some of it is downloaded already: a way to it. */ val seeKept: Boolean = false,
+@Immutable class DownloadAsk(val t: Title, val choices: List<Pair<String, List<Episode>>>, val chosen: Int, val film: Boolean, val art: String?, val reading: Boolean, /** Said where they are chosen one by one: how to download just one from its page. */ val hint: String? = null, /** Some of it is downloaded already: a way to it. */ val seeKept: Boolean = false,
     /** All there are to choose from one by one (Choose…), where there are several. */ val pool: List<Episode> = emptyList(),
     /** How large one comes to at each size, and the room left, where they are known already rather than found out (a test's). */ val known: Map<Int, Long>? = null, val knownFree: Long? = null,
     /** The stream each size would be downloaded from, where known already (a test's). */ val knownFrom: Map<Int, Stream>? = null,
+    /** The heights inside its lists of streams, by address, where known already (a test's). */ val knownHeights: Map<String, List<Int>> = emptyMap(),
     /** The subtitles' languages inside its video, where known already (a test's): its source then has none apart. */ val knownInside: List<String>? = null)
 
 /** Asks which, how large, and whether it fits, and begins. */
@@ -138,15 +142,25 @@ fun BoxScope.DownloadPanel(a: DownloadAsk, nav: Nav, slide: Modifier) {
     val each = remember { mutableStateMapOf<Int, Long>() }
     // The stream each size would be downloaded from, as [Downloads] picks it.
     val from = remember { mutableStateMapOf<Int, Stream>() }
+    // The heights inside each list of streams (HLS) among them, by its address; none where it couldn't be read.
+    val inside = remember { mutableStateMapOf<String, List<Int>>() }
     // Which file each size leads to is known (or can't be): until then no rows, rather than four that become two.
     var sorted by remember { mutableStateOf(a.reading) }
     // The sizes given a row: one that leads to the file the size above it does is that row's (a source of 2160p alone has one
     // row, or two where a smaller file of it is there), and is shown chosen with it. A list of streams (HLS) has its sizes
-    // inside it, the size choosing among them: each keeps its row.
-    val rows = sizes.filterIndexed { i, s -> i == 0 || from[s].let { it == null || it.type == "M3U8" || it.url != from[sizes[i - 1]]?.url || it.name != from[sizes[i - 1]]?.name } }
+    // inside it, the size choosing among them: a row for each it really has (one alone, where it is of one picture), or all where it couldn't be read.
+    fun heightOf(s: Int) = from[s]?.takeIf { it.type == "M3U8" }?.let { inside[it.url] }?.let { fitHeight(it, s) }
+    val rows = sizes.filterIndexed { i, s -> i == 0 || from[s].let { it == null || it.type == "M3U8" && (heightOf(s) == null || heightOf(s) != heightOf(sizes[i - 1])) || it.url != from[sizes[i - 1]]?.url || it.name != from[sizes[i - 1]]?.name } }
     fun rowOf(s: Int) = rows.lastOrNull { sizes.indexOf(it) <= sizes.indexOf(s) } ?: s
-    // A size that would download one of a higher quality than itself says which (a source of 2160p and 1440p alone: 1080p is 1440p).
-    fun rowName(s: Int) = from[s]?.takeIf { it.type != "M3U8" }?.quality?.takeIf { s > 0 && it > s }?.let { "${it}p" } ?: sizeName(s)
+    // Each by the quality it really downloads, where that is known (a source of 2160p and 1440p alone: 4K, and 1080p is 1440p); two of one name keep their own.
+    // A list's by the height inside it where that is a usual one (a wide film's 816 isn't a name anyone knows); where it says none, by its source's word.
+    fun real(s: Int): String? {
+        val f = from[s] ?: return null
+        if (f.type != "M3U8") return f.quality.takeIf { it > 0 && (s == 0 || it > s) }?.let(::heightName)
+        val h = heightOf(s) ?: return null
+        return (if (h > 0) h.takeIf { it in USUAL } else f.quality.takeIf { it > 0 && (s == 0 || it > s) })?.let(::heightName)
+    }
+    fun rowName(s: Int) = real(s)?.takeIf { n -> rows.none { it != s && (real(it) ?: "${it}p") == n } } ?: if (s == 0) tr("Best") else "${s}p"
     // Of a source's files of one quality, the smallest or the largest: asked only where a quality has files of different sizes.
     var larger by remember { mutableStateOf(store.prefs.downloadLarger) }
     var sizesDiffer by remember { mutableStateOf(false) }
@@ -155,7 +169,7 @@ fun BoxScope.DownloadPanel(a: DownloadAsk, nav: Nav, slide: Modifier) {
     val first = a.choices[a.chosen].second[0]
     val found = remember { if (a.reading) null else store.scope.async { try { store.linksSoon(a.t, first.data).also { got -> offered = got.subtitles.mapNotNull { spokenIn(it.lang) }.distinct() }.links } catch (e: CancellationException) { throw e } catch (_: Throwable) { offered = emptyList(); emptyList() } } }
     LaunchedEffect(larger) {
-        a.known?.let { each.putAll(it); a.knownFrom?.let { f -> from.putAll(f); sizesDiffer = differ(f.values.toList()) }; sorted = true; measured = true; return@LaunchedEffect }
+        a.known?.let { each.putAll(it); inside.putAll(a.knownHeights); a.knownFrom?.let { f -> from.putAll(f); sizesDiffer = differ(f.values.toList()) }; sorted = true; measured = true; return@LaunchedEffect }
         if (!a.reading) { sorted = false; measured = false; from.clear(); each.clear() }
         try {
             if (a.reading) withTimeoutOrNull(40_000) { store.chapterBytes(a.t, first) }?.takeIf { it > 0 }?.let { each[0] = it }
@@ -164,6 +178,9 @@ fun BoxScope.DownloadPanel(a: DownloadAsk, nav: Nav, slide: Modifier) {
                 // The stream each size would be downloaded from (as [Downloads] picks it), at that size.
                 sizesDiffer = differ(able)
                 for (s in sizes) ranked(able, s, sound = soundsOf(store.prefs), files = if (larger) 1 else -1).firstOrNull()?.let { from[s] = it }
+                kotlinx.coroutines.coroutineScope { for (f in from.values.filter { it.type == "M3U8" && !it.torrent && it.url !in inside }.distinctBy { it.url }) launch {
+                    try { withTimeoutOrNull(10_000) { store.platform.listHeights(f) }?.let { inside[f.url] = it } } catch (e: CancellationException) { throw e } catch (_: Throwable) {}
+                } }
                 sorted = true
                 kotlinx.coroutines.coroutineScope { for (s in sizes) from[s]?.let { f -> launch { store.streamBytes(f, s).takeIf { it > 0 }?.let { each[s] = it } } } }
             }
@@ -198,95 +215,67 @@ fun BoxScope.DownloadPanel(a: DownloadAsk, nav: Nav, slide: Modifier) {
         close()
     }
     Drawer(::close, slide, 420.dp, .85f, fit = true, modifier = Modifier.padding(bottom = 24.dp), arrangement = Arrangement.spacedBy(10.dp)) {
-        if (picking) EpisodePicker(a.pool, custom.orEmpty(), a.reading, { e -> all.of(a.t, e.data) != null }, { e -> store.marks(a.t)[e.id] == 1f }, { custom = it }) { picking = false }
+        if (picking) EpisodePicker(a.pool, custom.orEmpty(), a.reading, a.hint, { e -> all.of(a.t, e.data) != null }, { e -> store.marks(a.t)[e.id] == 1f }, { custom = it }) { picking = false }
         else if (choosingSubs) SubtitleChooser(nav, langs, has, inVideo.orEmpty(), sourceName(store, a.t), translate, translateFrom, { langs = it }, { translate = !translate }, { translateFrom = it }) {
             // Remembered for the next download on this device; as the person's own language says while it is that and English.
             store.setPrefs { p -> p.copy(downloadSubs = langs.takeIf { it != downloadLangs(p.copy(downloadSubs = null)) }, downloadTranslate = translate, downloadTranslateFrom = translateFrom) }
             choosingSubs = false
         }
         else {
-        Row(Modifier.padding(horizontal = 24.dp), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
-            Poster(a.t, 42.dp, 62.dp, radius = 8.dp)
-            Column(Modifier.weight(1f)) {
-                Txt(tr("Download"), type.small)
-                Txt(a.t.name, type.title.copy(fontSize = 20.sp, lineHeight = 25.sp), maxLines = 2)
-            }
+        // Its wide picture; its poster where it has no other, or is read.
+        val wide = a.art?.takeIf { !a.reading && it != a.t.poster }
+        MenuHead(tr("Download"), a.t.name, if (free >= 0) tr("{1} free", sizeText(free)) else null, Modifier.padding(horizontal = 24.dp)) {
+            if (wide != null) Poster(a.t, MENU_WIDE.first, MENU_WIDE.second, url = wide, radius = 12.dp, or = listOf(a.t.poster)) else Poster(a.t, MENU_TALL.first, MENU_TALL.second, radius = 8.dp)
         }
-        Margins(40.dp, 40.dp) { val scroll = rememberScrollState(); Column(Modifier.weight(1f, fill = false).fillMaxWidth().verticalScroll(scroll).padding(horizontal = 24.dp, vertical = RING), Arrangement.spacedBy(10.dp)) {
+        Margins(40.dp, 40.dp) { val scroll = rememberScrollState(); Column(Modifier.weight(1f, fill = false).fillMaxWidth().verticalScroll(scroll).padding(horizontal = 24.dp, vertical = RING), Arrangement.spacedBy(12.dp)) {
+            // A pill's own ground, as the cards': the panel is the colour pills are elsewhere, and theirs didn't show on it.
+            val pill = Ink.lineAt(.45f).compositeOver(Ink.panel)
+            // Which of it: one pill, its last way (Choose…) opening them one by one, again too once they are chosen so.
             if (a.choices.size > 1 || a.pool.size > 1) {
-                FlowRow(Modifier.focusGroup(), Arrangement.spacedBy(8.dp), Arrangement.spacedBy(8.dp)) {
-                    a.choices.forEachIndexed { i, (label, _) -> Chip(label, custom == null && i == pick) { pick = i; most = null; custom = null } }
-                    if (a.pool.size > 1) Chip(tr("Choose…"), custom != null) { if (custom == null) custom = list.map { it.data }.toSet(); most = null; picking = true }
+                val ways = a.choices.map { it.first } + listOfNotNull(tr("Choose…").takeIf { a.pool.size > 1 })
+                SwitchLine(ways, if (custom != null) a.choices.size else pick, again = a.choices.size, ground = pill) { i ->
+                    if (i < a.choices.size) { pick = i; most = null; custom = null }
+                    else { if (custom == null) custom = list.map { it.data }.toSet(); most = null; picking = true }
                 }
-                a.hint?.let { Txt(it, type.small, maxLines = 2) }
             }
-            // Where it won't fit, that and what would make it come first; the sizes after.
-            val roomPart = @Composable {
-            // How much it comes to, against the room left.
-            if (total != null || free >= 0) Column(Modifier.padding(top = 4.dp), Arrangement.spacedBy(6.dp)) {
-                val accent = Ink.pandan; val warn = Ink.chili; val track = Ink.ivory.copy(alpha = .12f)
-                if (total != null && room > 0) Box(Modifier.fillMaxWidth().height(8.dp).drawBehind {
-                    val r = CornerRadius(size.height / 2); drawRoundRect(track, cornerRadius = r)
-                    drawRoundRect(if (short) warn else accent, size = Size((size.width * (total.toFloat() / room)).coerceIn(size.height, size.width), size.height), cornerRadius = r)
-                })
-                Row {
-                    Txt(total?.let { tr("About {1}", sizeText(it)) } ?: if (measured) "" else tr("Finding out how large it is"), type.small.copy(color = Ink.ivory), Modifier.weight(1f))
-                    if (free >= 0) Txt(tr("{1} free", sizeText(free)), type.small.copy(color = if (short) warn else Ink.mute))
+            if (!a.reading) {
+                // The qualities its source has, side by side, each with what it all comes to; until they are known one blank row as tall, so nothing moves.
+                if (!sorted) Ghost(Modifier.fillMaxWidth().height(TILE), RoundedCornerShape(14.dp), Ink.lineAt(.6f))
+                else Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min).focusGroup(), Arrangement.spacedBy(8.dp)) {
+                    rows.forEach { s -> SizeTile(rowName(s), need(s)?.let(::sizeText), !measured, s == rowOf(wanted), room >= 0 && (need(s) ?: 0) > room, Modifier.weight(1f).fillMaxHeight()) { wanted = s } }
                 }
+                if (sizesDiffer) SlidingChoice(listOf(tr("Smaller file"), tr("Larger file")), if (larger) 1 else 0, Modifier.fillMaxWidth(), ground = pill, fill = true) { larger = it == 1 }
             }
             // It won't fit: said before it begins, with what would make it.
-            if (short) {
-                Column(Modifier.fillMaxWidth().background(Ink.chili.copy(alpha = .1f), RoundedCornerShape(14.dp)).border(1.dp, Ink.chili.copy(alpha = .35f), RoundedCornerShape(14.dp)).padding(14.dp), Arrangement.spacedBy(3.dp)) {
-                    Txt(tr("There isn't room for all of it"), type.label.copy(color = Ink.chili))
-                    Txt(tr("It would stop partway. Any of these makes it fit:"), type.small, maxLines = 3)
-                }
-                if (!a.reading) rows.drop(rows.indexOf(rowOf(wanted)) + 1).firstOrNull { s -> need(s)?.let { it <= room } == true }?.let { s ->
-                    Fix(tr("At {1} instead", rowName(s)), tr("About {1}", sizeText(need(s)!!))) { wanted = s }
+            if (short) Column(Modifier.fillMaxWidth(), Arrangement.spacedBy(8.dp)) {
+                val smaller = !a.reading && rows.drop(rows.indexOf(rowOf(wanted)) + 1).any { s -> need(s)?.let { it <= room } == true }
+                Row(Modifier.padding(horizontal = 4.dp), Arrangement.spacedBy(9.dp), Alignment.CenterVertically) {
+                    Icon(Icons.info, 18.dp, Ink.chili)
+                    Txt(if (smaller) tr("{1} won't fit. A smaller size does", sizeText(total ?: 0)) else tr("{1} won't fit", sizeText(total ?: 0)), type.small.copy(color = Ink.chili, fontWeight = FontWeight.SemiBold), maxLines = 3)
                 }
                 val one = each[key]
-                if (one != null && one > 0 && list.size > 1) (room / one).toInt().coerceAtMost(list.size - 1).takeIf { it >= 1 }?.let { k ->
-                    Fix(tr("Only the first {1}", k), tr("About {1}", sizeText(one * k))) { if (custom != null) custom = list.take(k).map { it.data }.toSet() else most = k }
-                }
-                if (watched.isNotEmpty()) Fix(tr("Remove what I watched ({1})", watched.size), tr("Frees {1}", sizeText(watched.sumOf { it.bytes }))) {
-                    nav.sheet = Sheet(tr("Remove what I watched ({1})", watched.size), tr("Frees {1}", sizeText(watched.sumOf { it.bytes })), listOf(tr("Keep it") to {}, tr("Remove it") to { all.remove(watched.map { it.id }) }))
-                }
+                val fixes = listOfNotNull<MenuRow>(
+                    if (one != null && one > 0 && list.size > 1) (room / one).toInt().coerceAtMost(list.size - 1).takeIf { it >= 1 }?.let { k ->
+                        MenuRow(tr("Only the first {1}", k), Icons.lines, value = sizeText(one * k)) { if (custom != null) custom = list.take(k).map { it.data }.toSet() else most = k }
+                    } else null,
+                    if (watched.isNotEmpty()) MenuRow(tr("Remove what I watched ({1})", watched.size), Icons.bin, value = tr("Frees {1}", sizeText(watched.sumOf { it.bytes }))) {
+                        nav.sheet = Sheet(tr("Remove what I watched ({1})", watched.size), tr("Frees {1}", sizeText(watched.sumOf { it.bytes })), listOf(tr("Keep it") to {}, tr("Remove it") to { all.remove(watched.map { it.id }) }))
+                    } else null)
+                if (fixes.isNotEmpty()) MenuCard(fixes)
             }
-            }
-            val qualityPart = @Composable {
-            if (!a.reading) {
-                Txt(tr("Quality"), type.small.copy(fontWeight = FontWeight.Bold), Modifier.padding(top = 4.dp))
-                if (sizesDiffer) SlidingChoice(listOf(tr("Smaller file"), tr("Larger file")), if (larger) 1 else 0, Modifier.fillMaxWidth(), fill = true) { larger = it == 1 }
-                Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(Ink.raised, RoundedCornerShape(14.dp))) {
-                    if (!sorted) Txt(tr("Finding out how large it is"), type.small, Modifier.padding(horizontal = 16.dp, vertical = 15.dp))
-                    else rows.forEachIndexed { n, s ->
-                        val set = s == rowOf(wanted)
-                        val edge = RoundedCornerShape(if (n == 0) 14.dp else 0.dp, if (n == 0) 14.dp else 0.dp, if (n == rows.lastIndex) 14.dp else 0.dp, if (n == rows.lastIndex) 14.dp else 0.dp)
-                        Row(Modifier.fillMaxWidth().pressable(0.dp, inside = edge) { wanted = s }.background(if (set) Ink.pandan.copy(alpha = if (Ink.light) .12f else .08f) else Color.Transparent)
-                            .then(if (n > 0) Modifier.drawBehind { drawRect(Ink.panel, Offset.Zero, Size(size.width, 1.dp.toPx())) } else Modifier).padding(horizontal = 16.dp, vertical = 13.dp),
-                            Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
-                            Box(Modifier.size(20.dp).then(if (set) Modifier.background(Ink.pandan, CircleShape) else Modifier.border(2.dp, Ink.mute.copy(alpha = .6f), CircleShape)), Alignment.Center) { if (set) Icon(Icons.check, 12.dp, Ink.on) }
-                            Txt(rowName(s), type.label.copy(fontWeight = if (set) FontWeight.Bold else FontWeight.Medium), Modifier.weight(1f), 2)
-                            each[s]?.let { Txt(if (list.size > 1) tr("About {1} each", sizeText(it)) else tr("About {1}", sizeText(it)), type.small, maxLines = 2) }
-                        }
-                    }
-                }
-            }
-            }
-            if (short) { roomPart(); qualityPart() } else { qualityPart(); roomPart() }
             if (a.reading && (a.t.type == NovelParts.KIND || a.t.type == MangaParts.KIND && store.platform.readsPictures)) TranslateTooCard(a.t, nav)
-            if (!a.reading) SubtitleLine(langs, has, sourceName(store, a.t)) { choosingSubs = true }
-            // Over mobile data or not, where this device has it.
-            if (store.platform.hasMobile) Row(Modifier.fillMaxWidth().pressable(14.dp) { store.setPrefs { it.copy(downloadWifi = !it.downloadWifi) } }.padding(vertical = 6.dp), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
-                Txt(tr("Only over Wi-Fi"), type.label, Modifier.weight(1f))
-                Toggle(store.prefs.downloadWifi)
-            }
+            val more = listOfNotNull<MenuRow>(
+                if (!a.reading) MenuRow(tr("Subtitles"), Icons.captions, value = if (langs.isEmpty()) tr("None") else langs.joinToString(", ") { tr(it) }, opens = true) { choosingSubs = true } else null,
+                if (!a.reading && list.size == 1) MenuRow(tr("Stream"), Icons.lines, value = tr("Picked for you"), opens = true) { choosing = true; close(); chooseStream(store, nav, store.scope, a.t, list, a.film, a.art, found!!) { nav.downloadAsk = a } } else null,
+                // Over mobile data or not, where this device has it.
+                if (store.platform.hasMobile) MenuRow(tr("Only over Wi-Fi"), Icons.wifi, toggle = store.prefs.downloadWifi) { store.setPrefs { it.copy(downloadWifi = !it.downloadWifi) } } else null,
+                if (a.seeKept) MenuRow(tr("See what is downloaded"), Icons.download, opens = true) { close(); nav.stack.clear(); nav.showDownloads() } else null)
+            if (more.isNotEmpty()) MenuCard(more)
         } }
         Column(Modifier.padding(horizontal = 24.dp), Arrangement.spacedBy(8.dp)) {
             val n = list.size
             val what = if (a.film) tr("Download") else if (n == 1) tr("Download {1}", (if (a.reading) null else place(list[0].season, list[0].number)) ?: list[0].name ?: a.t.name) else if (a.reading) tr("Download {1} chapters", n) else tr("Download {1} episodes", n)
-            Button(if (short) tr("Download anyway") else listOfNotNull(what, total?.let { sizeText(it) }).joinToString("  ·  "), null, if (short) Look.Plain else Look.Primary, Modifier.fillMaxWidth().focusRequester(go)) { begin() }
-            if (a.seeKept) Button(tr("See what is downloaded"), null, Look.Plain, Modifier.fillMaxWidth()) { close(); nav.stack.clear(); nav.showDownloads() }
-            if (!a.reading && n == 1) Button(tr("Choose the stream"), null, Look.Plain, Modifier.fillMaxWidth()) { choosing = true; close(); chooseStream(store, nav, store.scope, a.t, list, a.film, a.art, found!!) { nav.downloadAsk = a } }
+            Button(if (short) tr("Download anyway") else listOfNotNull(what, total?.let { sizeText(it) }).joinToString("  ·  "), null, if (short) Look.Plain else Look.Primary, Modifier.fillMaxWidth().then(if (short) Modifier.border(1.dp, Ink.line, RoundedCornerShape(24.dp)) else Modifier).focusRequester(go)) { begin() }
         }
         }
     }
@@ -297,7 +286,7 @@ fun BoxScope.DownloadPanel(a: DownloadAsk, nav: Nav, slide: Modifier) {
  * all between are chosen (as a remote holds OK). Those downloaded already are dimmed and can't be chosen; those watched have a line.
  */
 @Composable
-private fun ColumnScope.EpisodePicker(pool: List<Episode>, chosen: Set<String>, reading: Boolean, kept: (Episode) -> Boolean, seen: (Episode) -> Boolean, change: (Set<String>) -> Unit, done: () -> Unit) {
+private fun ColumnScope.EpisodePicker(pool: List<Episode>, chosen: Set<String>, reading: Boolean, hint: String?, kept: (Episode) -> Boolean, seen: (Episode) -> Boolean, change: (Set<String>) -> Unit, done: () -> Unit) {
     val type = LocalType.current
     var from by remember { mutableStateOf<Int?>(null) }
     val free = remember(pool) { pool.filter { !kept(it) } }
@@ -310,6 +299,7 @@ private fun ColumnScope.EpisodePicker(pool: List<Episode>, chosen: Set<String>, 
         Chip(if (every) tr("None") else tr("All"), false) { change(if (every) emptySet() else free.map { it.data }.toSet()); from = null }
     }
     Txt(tr("Hold one, then press another to choose all between"), type.small, Modifier.padding(horizontal = 24.dp), 2)
+    hint?.let { Txt(it, type.small, Modifier.padding(horizontal = 24.dp), 2) }
     Margins(40.dp, 40.dp) { val grid = androidx.compose.foundation.lazy.grid.rememberLazyGridState(); androidx.compose.foundation.lazy.grid.LazyVerticalGrid(
         androidx.compose.foundation.lazy.grid.GridCells.Adaptive(62.dp), Modifier.weight(1f, fill = false).fillMaxWidth().scrollBar(grid), grid,
         contentPadding = PaddingValues(24.dp, RING), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -339,111 +329,66 @@ private fun ColumnScope.EpisodePicker(pool: List<Episode>, chosen: Set<String>, 
     }
 }
 
-/** A way to make it fit, and how large it comes to then. */
+/** How tall a quality's tile is, and the blank row where they will be. */
+private val TILE = 64.dp
+
+/** A quality to download, and how much it all comes to at it: in the accent when it is the one chosen, in red when that won't fit. */
 @Composable
-private fun Fix(name: String, note: String, onClick: () -> Unit) {
-    val type = LocalType.current
-    Row(Modifier.fillMaxWidth().pressable(14.dp, onClick = onClick).background(Ink.raised, RoundedCornerShape(14.dp)).padding(horizontal = 14.dp, vertical = 12.dp), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
-        Column(Modifier.weight(1f)) { Txt(name, type.label, maxLines = 2); Txt(note, type.small, Modifier.padding(top = 2.dp)) }
-        Icon(Icons.forward, 16.dp, Ink.mute)
+private fun SizeTile(name: String, size: String?, finding: Boolean, on: Boolean, over: Boolean, modifier: Modifier, onClick: () -> Unit) {
+    val type = LocalType.current; val shape = RoundedCornerShape(14.dp); val hue = if (over) Ink.chili else Ink.pandan
+    Column(modifier.heightIn(min = TILE).pressable(14.dp, onClick = onClick).background(Ink.lineAt(.45f), shape)
+        .then(if (on) Modifier.background(hue.copy(alpha = .12f), shape).border(2.dp, hue, shape) else Modifier).padding(horizontal = 4.dp, vertical = 8.dp), Arrangement.spacedBy(3.dp, Alignment.CenterVertically), Alignment.CenterHorizontally) {
+        Txt(name, type.label.copy(fontWeight = FontWeight.Bold), maxLines = 1)
+        if (size != null) Txt(size, type.small.copy(color = if (over) Ink.chili else Ink.mute), maxLines = 1)
+        else if (finding) Box(Modifier.height(18.dp), Alignment.Center) { Ghost(Modifier.size(40.dp, 9.dp), on = Ink.mute.copy(alpha = .4f)) }
     }
 }
 
 /** A source's name, as its subtitles are said to be from it. */
 fun sourceName(store: Store, t: Title) = store.source(t.source)?.name ?: t.source.substringAfter('/')
 
-/** The subtitles a download keeps, in one line that opens where they are chosen. */
-@Composable
-private fun SubtitleLine(langs: List<String>, offered: List<String>?, source: String, onClick: () -> Unit) {
-    val type = LocalType.current
-    Row(Modifier.fillMaxWidth().pressable(14.dp, onClick = onClick).background(Ink.raised, RoundedCornerShape(14.dp)).padding(horizontal = 14.dp, vertical = 12.dp), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
-        Icon(Icons.captions, 20.dp, Ink.mute)
-        Column(Modifier.weight(1f)) {
-            Txt(if (langs.isEmpty()) tr("No subtitles") else tr("Subtitles: {1}", langs.joinToString(", ") { tr(it) }), type.label, maxLines = 2)
-            // What the source has, by name (those inside its video too), then those it hasn't, looked for online.
-            val missing = offered?.let { o -> langs.filter { it !in o } }.orEmpty()
-            val notes = when {
-                langs.isEmpty() -> emptyList()
-                offered == null -> listOf(tr("Finding which this source has"))
-                offered.isEmpty() -> listOf(tr("{1} has none: looked for online", source))
-                else -> listOfNotNull(tr("{1} has: {2}", source, offered.joinToString(", ") { tr(it) }), missing.takeIf { it.isNotEmpty() }?.let { m -> tr("Looked for online: {1}", m.joinToString(", ") { tr(it) }) })
-            }
-            notes.forEach { Txt(it, type.small, Modifier.padding(top = 2.dp), 2) }
-        }
-        Icon(Icons.forward, 16.dp, Ink.mute)
-    }
-}
+/** How many languages the tick list begins with; its source's others are under More languages. */
+private const val LANGUAGES_SHOWN = 6
 
 /**
- * The subtitles' languages to keep, in the download panel's place. First what will be downloaded, each saying where it comes from
- * (its source, inside its video, or looked for online and else translated); then, where one isn't its source's, translating those
- * not found and what from; then the source's others to add, and any other language.
+ * The subtitles' languages to keep, in the download panel's place: a list to tick. The person's own first, each ticked one saying where
+ * it comes from (its source, inside its video, or searched for online), then its source's others, and any other under More languages.
+ * Where one isn't its source's, whether to translate it if it isn't found, and from what.
  */
 @Composable
 private fun ColumnScope.SubtitleChooser(nav: Nav, langs: List<String>, offered: List<String>?, inVideo: List<String>, source: String, translate: Boolean, from: String?, change: (List<String>) -> Unit, flip: () -> Unit, pickFrom: (String) -> Unit, done: () -> Unit) {
-    val store = LocalStore.current; val type = LocalType.current
-    val first = remember { FocusRequester() }
+    val type = LocalType.current; val first = remember { FocusRequester() }
     LaunchedEffect(Unit) { first.take() }
     val has = offered.orEmpty()
     val missing = if (offered == null) emptyList() else langs.filter { it !in has }
     val base = translateBase(has, from)
-    fun said(l: String) = tr(l)
+    // Kept to translate from, though not ticked.
+    val keptFor = base?.takeIf { translate && missing.isNotEmpty() && it !in langs }
+    // Those chosen as it opened, and any added since, stay where they are when unticked: nothing jumps under the finger.
+    val own = remember { mutableStateListOf<String>().apply { addAll(langs) } }
+    val room = remember { (LANGUAGES_SHOWN - langs.size).coerceAtLeast(2) }
+    val others = has.filter { it !in own }.sortedBy { tr(it) }.let { l -> l.filterIndexed { i, x -> i < room || x in langs || x == keptFor } }
     Row(Modifier.padding(horizontal = 24.dp), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
         Box(Modifier.size(36.dp).pressable(18.dp) { done() }.background(Ink.raised, CircleShape), Alignment.Center) { Icon(Icons.back, 16.dp, Ink.ivory) }
         Txt(tr("Subtitles"), type.title.copy(fontSize = 20.sp, lineHeight = 25.sp))
     }
-    Margins(40.dp, 40.dp) { val scroll = rememberScrollState(); Column(Modifier.weight(1f, fill = false).fillMaxWidth().verticalScroll(scroll).padding(horizontal = 24.dp, vertical = RING), Arrangement.spacedBy(10.dp)) {
-        Txt(tr("Downloaded with it"), type.small.copy(fontWeight = FontWeight.Bold))
-        Column(Modifier.fillMaxWidth().focusGroup(), Arrangement.spacedBy(6.dp)) {
-            if (langs.isEmpty()) Pick(tr("No subtitles"), false, opens = false, modifier = Modifier.focusRequester(first)) {}
-            langs.forEachIndexed { i, l ->
-                val note = when {
-                    offered == null -> tr("Finding which this source has")
-                    l in inVideo -> tr("Inside its video")
-                    l in has -> tr("From {1}", source)
-                    translate && base != null -> tr("Looked for online, else translated from {1}", said(base))
-                    translate -> tr("Looked for online, else translated from one found")
-                    else -> tr("Looked for online")
-                }
-                Pick(said(l), false, note = note, noteLines = 4, icon = Icons.close, lead = { LangCode(l, if (l in missing) Hue.amber else Ink.pandan) }, modifier = if (i == 0) Modifier.focusRequester(first) else Modifier) { change(langs - l) }
-            }
-            // The one translated from, kept though not chosen.
-            if (translate && missing.isNotEmpty() && base != null && base !in langs)
-                Pick(said(base), false, note = if (base in inVideo) tr("Inside its video, kept to translate from") else tr("From {1}, kept to translate from", source), opens = false, lead = { LangCode(base, Ink.mute) }) {}
-        }
+    Margins(40.dp, 40.dp) { val scroll = rememberScrollState(); Column(Modifier.weight(1f, fill = false).fillMaxWidth().verticalScroll(scroll).padding(horizontal = 24.dp, vertical = RING), Arrangement.spacedBy(12.dp)) {
+        val shown = own + others
+        MenuCard(shown.mapIndexed { i, l ->
+            val on = l in langs; val online = on && offered != null && l !in has
+            MenuRow(tr(l), tick = on, waiting = on && offered == null, valueHue = if (online) Hue.amber else null, focus = if (i == 0) first else null,
+                value = if (l == keptFor) tr("To translate from") else if (!on) null else if (online) tr("Search online") else if (l in inVideo) tr("In the video") else source) { change(if (on) langs - l else langs + l) }
+        } + MenuRow(tr("More languages"), Icons.plus, opens = true, focus = if (shown.isEmpty()) first else null) {
+            // Its source's others first, saying so.
+            val rest = has.filter { it !in shown }.sortedBy { tr(it) }.let { l -> l + languagesOf.keys.filter { it !in shown && it !in l }.sortedBy { tr(it) } }
+            nav.sheet = Sheet(tr("More languages"), null, rest.map { l -> tr(l) to { if (l !in own) own += l; change(langs + l) } }, aside = { i -> source.takeIf { rest.getOrNull(i) in has } })
+        })
         // Translating, only where one may not be found.
-        if (missing.any { translateCode(it) != null }) {
-            Row(Modifier.fillMaxWidth().pressable(14.dp, onClick = flip).background(Hue.blue.copy(alpha = if (translate) .1f else .04f), RoundedCornerShape(14.dp)).border(1.dp, Hue.blue.copy(alpha = if (translate) .3f else .15f), RoundedCornerShape(14.dp)).padding(horizontal = 14.dp, vertical = 12.dp), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
-                Icon(Icons.translate, 20.dp, Hue.blue)
-                Column(Modifier.weight(1f)) {
-                    Txt(tr("Translate those not found online"), type.label, maxLines = 2)
-                    Txt(if (base != null) tr("From {1}, with {2}", said(base), translatorName(store)) else tr("From one found online, with {1}", translatorName(store)), type.small, Modifier.padding(top = 2.dp), 2)
-                }
-                Toggle(translate)
-            }
-            // What from: the source's languages; the one chosen, English and a few, the rest in a list.
-            if (translate && base != null && has.size > 1) FlowRow(Modifier.focusGroup(), Arrangement.spacedBy(8.dp), Arrangement.spacedBy(8.dp), itemVerticalAlignment = Alignment.CenterVertically) {
-                Txt(tr("Translate from"), type.small.copy(fontWeight = FontWeight.Bold))
-                val few = (listOf(base) + listOfNotNull("English".takeIf { it in has }) + has.sortedBy { tr(it) }).distinct().take(3)
-                for (l in few) Chip(said(l), l == base) { pickFrom(l) }
-                if (has.size > few.size) Chip(tr("More…"), false) {
-                    nav.sheet = Sheet(tr("Translate from"), null, has.filter { it !in few }.sortedBy { tr(it) }.map { l -> said(l) to { pickFrom(l) } })
-                }
-            }
-        }
-        val more = has.filter { it !in langs }.sortedBy { tr(it) }
-        if (more.isNotEmpty()) {
-            Txt(tr("Also in {1}", source), type.small.copy(fontWeight = FontWeight.Bold), Modifier.padding(top = 4.dp))
-            FlowRow(Modifier.focusGroup(), Arrangement.spacedBy(8.dp), Arrangement.spacedBy(8.dp)) {
-                for (l in more) Chip(said(l), false, icon = Icons.plus) { change(langs + l) }
-            }
-        } else if (offered != null && offered.isEmpty()) Txt(tr("{1} has no subtitles of its own.", source), type.small, Modifier.padding(top = 4.dp), 2)
-        FlowRow(Modifier.focusGroup(), Arrangement.spacedBy(8.dp), Arrangement.spacedBy(8.dp)) {
-            Chip(tr("Another language…"), false) {
-                nav.sheet = Sheet(tr("Another language"), null, languagesOf.keys.filter { it !in langs && it !in has }.sortedBy { tr(it) }.map { l -> tr(l) to { change(langs + l) } })
-            }
-            if (langs.isNotEmpty()) Chip(tr("None"), false) { change(emptyList()) }
-        }
+        if (missing.any { translateCode(it) != null }) MenuCard(listOfNotNull(
+            MenuRow(tr("Translate if not found"), Icons.translate, toggle = translate) { flip() },
+            if (translate && base != null) MenuRow(tr("Translate from"), value = tr(base), opens = has.size > 1) {
+                if (has.size > 1) { val all = has.sortedBy { tr(it) }; nav.sheet = Sheet(tr("Translate from"), null, all.map { l -> tr(l) to { pickFrom(l) } }, chosen = all.indexOf(base)) }
+            } else null))
     } }
     Button(tr("Done"), null, Look.Primary, Modifier.padding(horizontal = 24.dp).fillMaxWidth()) { done() }
 }
@@ -510,22 +455,32 @@ suspend fun Store.chapterBytes(t: Title, e: Episode): Long {
 /** What to do with one that is there, or on its way. */
 fun downloadSheet(store: Store, nav: Nav, d: Download) {
     val all = store.downloads
-    nav.sheet = Sheet(if (d.film) d.title.name else d.label, d.title.name.takeIf { !d.film }, listOfNotNull(
-        if (d.state == Saved2.Done) tr("Play") to { all.play(d)?.let { nav.push(it) } } else null,
-        if (d.state == Saved2.Done && !d.reading && d.song == null) tr("Subtitles") to { nav.push(Screen.DownloadSubtitles(d.id)) } else null,
+    val rows = listOf(
+        // The big button: played, or stopped and gone on with while it comes.
+        when (d.state) {
+            Saved2.Done -> if (d.reading) Doing(tr("Read"), Icons.book) { all.play(d)?.let { nav.push(it) } } else Doing(tr("Play"), Icons.play) { all.play(d)?.let { nav.push(it) } }
+            Saved2.Running, Saved2.Waiting -> Doing(tr("Pause"), Icons.pause) { all.pause(d.id) }
+            Saved2.Paused -> Doing(tr("Go on"), Icons.play) { all.resume(d.id) }
+            Saved2.Failed -> Doing(tr("Try again"), Icons.refresh) { all.resume(d.id) }
+        },
+        if (d.state == Saved2.Done && !d.reading && d.song == null) Doing(tr("Subtitles"), Icons.captions) { nav.push(Screen.DownloadSubtitles(d.id)) } else null,
         // A chapter here not translated into the reader's language yet (or not all of it): translated now, kept beside it.
         if (d.state == Saved2.Done && d.reading && !d.translating && (d.novel || store.platform.readsPictures) && (d.saidIn != translateTarget(store.prefs) || d.unsaid > 0))
-            tr("Translate it") to { if (store.downloads.translatesWhenRead(d.title)) all.translateKept(d.id, translateTarget(store.prefs)) else turnTranslate(store, nav, d.manga) } else null,
-        d.path?.takeIf { d.state == Saved2.Done && store.platform.opensElsewhere(it) }?.let { p -> tr("Open in another app") to { if (!store.platform.openElsewhere(p, if (d.film) d.title.name else d.label)) store.notice = tr("No app here can open it") } },
-        whereOf(d)?.takeIf { store.platform.showsWhere(it) }?.let { p -> tr("Show in folder") to { showWhere(store, p) } },
-        if (d.state == Saved2.Running || d.state == Saved2.Waiting) tr("Pause") to { all.pause(d.id) } else null,
-        if (d.state == Saved2.Paused) tr("Go on") to { all.resume(d.id) } else null,
-        if (d.state == Saved2.Failed) tr("Try again") to { all.resume(d.id) } else null,
-        if (d.found) tr("Which title is it?") to { nav.push(Screen.WhichTitle(d.title)) } else null,
+            Doing(tr("Translate it"), Icons.translate) { if (store.downloads.translatesWhenRead(d.title)) all.translateKept(d.id, translateTarget(store.prefs)) else turnTranslate(store, nav, d.manga) } else null,
+        d.path?.takeIf { d.state == Saved2.Done && store.platform.opensElsewhere(it) }?.let { p -> Doing(tr("Open in another app"), Icons.elsewhere) { if (!store.platform.openElsewhere(p, if (d.film) d.title.name else d.label)) store.notice = tr("No app here can open it") } },
+        whereOf(d)?.takeIf { store.platform.showsWhere(it) }?.let { p -> Doing(tr("Show in folder"), Icons.folder) { showWhere(store, p) } },
+        if (d.found) Doing(tr("Which title is it?"), Icons.search, 2) { nav.push(Screen.WhichTitle(d.title)) } else null,
         // One known by its folder's name alone has no page.
-        if (d.found && d.title.source == DIRECT) null else detailsWord(d.title) to { nav.push(Screen.DetailsOf(d.title)) },
-        tr("Remove it") to { all.remove(listOf(d.id)) },
-    ))
+        if (d.title.source == DIRECT) null else Doing(detailsWord(d.title), Icons.info, 2) { nav.push(Screen.DetailsOf(d.title)) },
+        Doing(tr("Remove it"), Icons.bin, danger = true) { all.remove(listOf(d.id)) },
+    )
+    val (w, h) = MENU_WIDE
+    nav.sheet = menuOf(d.song?.title ?: if (d.film) d.title.name else d.label, listOfNotNull(tr("Film").takeIf { d.film && d.title.isFilm && d.state == Saved2.Done }, said(d)).joinToString("  ·  "), rows, main = true,
+        over = if (d.song != null) d.song.artist else d.title.name.takeIf { !d.film }) {
+        if (d.song != null) Art(d.song.title, d.song.art ?: d.art, 56.dp, radius = 10.dp)
+        else if (d.film || d.reading || d.art == null) posterArt(d.title)()
+        else Poster(d.title.copy(name = ""), w, h, url = d.art, radius = 12.dp, or = listOf(d.title.poster))
+    }
 }
 
 /** Where [d] is to show in a file manager: its file, else its folder (a chapter's pages, one on its way). */
@@ -556,10 +511,10 @@ fun translatedSaid(d: Download): String? = when {
     else -> tr("Translated into {1}", translateLanguages[d.saidIn] ?: d.saidIn.orEmpty())
 }
 
-/** What is downloaded, by title: a series is one line, opened to its episodes; what is on its way is on top. */
+/** What is downloaded, on a wide screen, by title: a series is one line, opened to its episodes; what is on its way is on top. */
 @Composable
 fun DownloadsList(nav: Nav, edge: androidx.compose.ui.unit.Dp, entry: Modifier) {
-    val store = LocalStore.current; val type = LocalType.current; val all = store.downloads; val wide = LocalWide.current
+    val store = LocalStore.current; val type = LocalType.current; val all = store.downloads
     val list = all.all
     val groups = remember(list) { list.groupBy { it.title.key }.values.sortedByDescending { g -> g.maxOf { it.at } }.map { g -> g.sortedWith(compareBy({ it.season ?: 1 }, { it.number ?: 0 })) } }
     val coming = remember(list) { list.filter { it.state != Saved2.Done }.sortedBy { it.at } }
@@ -613,10 +568,10 @@ fun DownloadsList(nav: Nav, edge: androidx.compose.ui.unit.Dp, entry: Modifier) 
             opened = t.key; if (film) all.play(g[0])?.let { nav.push(it) } else nav.push(Screen.Downloaded(t))
         }
     }
-    val cell = if (wide) 150.dp else 104.dp
+    val cell = 150.dp
     Margins(60.dp, 110.dp) { BoxWithConstraints(Modifier.fillMaxSize()) {
         // A computer's or a TV's: what is coming on the left, what is ready on the right, each scrolled on its own.
-        if (wide && maxWidth >= 900.dp && coming.isNotEmpty() && kept.isNotEmpty()) Row(Modifier.fillMaxSize()) {
+        if (maxWidth >= 900.dp && coming.isNotEmpty() && kept.isNotEmpty()) Row(Modifier.fillMaxSize()) {
             val going = androidx.compose.foundation.lazy.rememberLazyListState()
             androidx.compose.foundation.lazy.LazyColumn(Modifier.weight(.46f).fillMaxHeight().focusGroup().scrollBar(going), going, PaddingValues(edge, 4.dp, 10.dp, 120.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 item(" top") { top() }
@@ -634,14 +589,14 @@ fun DownloadsList(nav: Nav, edge: androidx.compose.ui.unit.Dp, entry: Modifier) 
             }
         } else { val barred = androidx.compose.foundation.lazy.grid.rememberLazyGridState(); androidx.compose.foundation.lazy.grid.LazyVerticalGrid(
             androidx.compose.foundation.lazy.grid.GridCells.Adaptive(cell), Modifier.fillMaxSize().focusGroup().scrollBar(barred), barred,
-            contentPadding = PaddingValues(edge, 4.dp, edge, 120.dp), horizontalArrangement = Arrangement.spacedBy(if (wide) 14.dp else 10.dp), verticalArrangement = Arrangement.spacedBy(10.dp),
+            contentPadding = PaddingValues(edge, 4.dp, edge, 120.dp), horizontalArrangement = Arrangement.spacedBy(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             fun whole(key: String, f: @Composable () -> Unit) = item(key = key, span = { androidx.compose.foundation.lazy.grid.GridItemSpan(maxLineSpan) }) { f() }
             whole(" top") { top() }
             if (coming.isNotEmpty()) {
                 whole(" coming") { Txt(tr("Downloading"), type.row, Modifier.padding(top = 6.dp)) }
                 // A whole season queued would push everything else far down: the first few, and the rest when asked for.
-                val few = if (wide) 4 else 3
+                val few = 4
                 for (d in if (more || coming.size <= few + 1) coming else coming.take(few)) whole(d.id) { Box(Modifier.fillMaxWidth()) { DownloadRow(d, true, nav, Modifier.widthIn(max = 640.dp).mark(d.id)) { opened = d.id } } }
                 if (coming.size > few + 1) whole(" more") { Box(Modifier.fillMaxWidth(), Alignment.CenterStart) { Chip(if (more) tr("Show fewer") else tr("{1} more", coming.size - few), false) { more = !more } } }
             }
@@ -656,16 +611,17 @@ fun DownloadsList(nav: Nav, edge: androidx.compose.ui.unit.Dp, entry: Modifier) 
 
 /** A title that is ready: its poster with how many, its name, how large and how much was watched. Pressed, a film plays and a show opens. */
 @Composable
-internal fun ReadyTile(g: List<Download>, film: Boolean, modifier: Modifier = Modifier, onLong: () -> Unit, onClick: () -> Unit) {
+internal fun ReadyTile(g: List<Download>, film: Boolean, modifier: Modifier = Modifier, onLong: () -> Unit, /** How many under its name, not on its picture (a phone's). */ below: Boolean = false, onClick: () -> Unit) {
     val store = LocalStore.current; val type = LocalType.current; val t = g[0].title
     val manga = t.read
     val watched = g.count { store.marks(t)[it.episode.id] == 1f }
+    val many = if (film) tr("Film") else counted(g.size, if (manga) "chapter" else if (t.type == MUSIC) "song" else "episode")
     val lift = rememberCardLift()
     Column(modifier.fillMaxWidth().pressable(12.dp, picture = lift, onLong = onLong, onClick = onClick), Arrangement.spacedBy(4.dp)) {
         BoxWithConstraints(Modifier.fillMaxWidth().lifted(lift, 10.dp)) {
             val w = maxWidth; val h = w * 1.5f
             Poster(t, w, h, radius = 10.dp)
-            Txt(if (film) tr("Film") else counted(g.size, if (manga) "chapter" else if (t.type == MUSIC) "song" else "episode"), type.small.copy(color = Ink.ivory), Modifier.padding(6.dp).background(Ink.base.copy(alpha = .78f), RoundedCornerShape(6.dp)).padding(horizontal = 6.dp, vertical = 2.dp))
+            if (!below) Txt(many, type.small.copy(color = Ink.ivory), Modifier.padding(6.dp).background(Ink.base.copy(alpha = .78f), RoundedCornerShape(6.dp)).padding(horizontal = 6.dp, vertical = 2.dp))
             // How much of it was watched, along its foot.
             if (!film && watched > 0) Box(Modifier.align(Alignment.BottomStart).padding(8.dp).fillMaxWidth().height(3.dp).clip(RoundedCornerShape(2.dp)).background(Ink.ivory.copy(alpha = .25f))) {
                 Box(Modifier.fillMaxWidth(watched / g.size.toFloat()).fillMaxHeight().background(Ink.pandan))
@@ -673,16 +629,16 @@ internal fun ReadyTile(g: List<Download>, film: Boolean, modifier: Modifier = Mo
             if (film) Box(Modifier.align(Alignment.BottomEnd).padding(8.dp).size(28.dp).background(Ink.base.copy(alpha = .7f), CircleShape), Alignment.Center) { Icon(Icons.play, 13.dp, Ink.pandan) }
         }
         Txt(t.name, type.label, maxLines = 2)
-        Txt(listOfNotNull(sizeText(g.sumOf { it.bytes }), if (!film && watched > 0) (if (manga) tr("{1} read", watched) else tr("{1} watched", watched)) else null).joinToString("  ·  "), type.small)
+        Txt(listOfNotNull(many.takeIf { below }, sizeText(g.sumOf { it.bytes }), if (!film && watched > 0) (if (manga) tr("{1} read", watched) else tr("{1} watched", watched)) else null).joinToString("  ·  "), type.small, maxLines = if (below) 2 else 1)
     }
 }
 
 /** Downloads that come by themselves: the next ones kept ready, what was watched taken away, over Wi-Fi only. The same as Settings → Downloads. */
 @Composable
-internal fun AutoCard(modifier: Modifier = Modifier) {
+internal fun AutoCard(modifier: Modifier = Modifier, /** In a panel, which has its ground and its name. */ bare: Boolean = false) {
     val store = LocalStore.current; val type = LocalType.current; val p = store.prefs
-    Column(modifier.fillMaxWidth().background(Ink.raised, RoundedCornerShape(16.dp)).padding(14.dp).focusGroup(), Arrangement.spacedBy(10.dp)) {
-        Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+    Column(modifier.fillMaxWidth().then(if (bare) Modifier else Modifier.background(Ink.raised, RoundedCornerShape(16.dp)).padding(14.dp)).focusGroup(), Arrangement.spacedBy(10.dp)) {
+        if (!bare) Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
             Icon(Icons.sparkle, 16.dp, Ink.pandan); Txt(tr("Automatic downloads"), type.label)
         }
         Column(Modifier.fillMaxWidth(), Arrangement.spacedBy(8.dp)) {
@@ -697,21 +653,28 @@ internal fun AutoCard(modifier: Modifier = Modifier) {
                 Column(Modifier.weight(1f)) { Txt(name, type.body); about?.let { Txt(it, type.small, maxLines = 2) } }
                 Toggle(on)
             }
+        // In a panel, on a card as every menu's lines are.
+        if (bare) return@Column MenuCard(listOfNotNull(
+            MenuRow(tr("Remove what is watched"), Icons.checks, tr("As the next episode begins, or at its end"), toggle = p.downloadsGo) { store.setPrefs { it.copy(downloadsGo = !it.downloadsGo) } },
+            if (store.platform.hasMobile) MenuRow(tr("Only over Wi-Fi"), Icons.wifi, toggle = p.downloadWifi) { store.setPrefs { it.copy(downloadWifi = !it.downloadWifi) } } else null))
         switch(tr("Remove what is watched"), p.downloadsGo, tr("As the next episode begins, or at its end")) { it.copy(downloadsGo = !it.downloadsGo) }
         if (store.platform.hasMobile) switch(tr("Only over Wi-Fi"), p.downloadWifi, null) { it.copy(downloadWifi = !it.downloadWifi) }
     }
 }
 
 /** What to do with all of a title's. */
-private fun titleSheet(store: Store, nav: Nav, t: Title, ids: List<String>) {
+internal fun titleSheet(store: Store, nav: Nav, t: Title, ids: List<String>) {
     val all = store.downloads; val mine = all.all.filter { it.id in ids }
-    nav.sheet = Sheet(t.name, null, listOfNotNull(
-        if (all.foundOf(t)) tr("Which title is it?") to { nav.push(Screen.WhichTitle(t)) } else null,
-        if (t.source == DIRECT) null else detailsWord(t) to { nav.push(Screen.DetailsOf(t)) },
-        titleFolder(mine)?.takeIf { store.platform.showsWhere(it) }?.let { f -> tr("Show in folder") to { showWhere(store, f) } },
-        mine.filter { d -> d.state == Saved2.Done && store.marks(t)[d.episode.id] == 1f }.takeIf { it.isNotEmpty() && it.size < mine.size }?.let { w -> tr("Remove what I watched ({1})", w.size) to { all.remove(w.map { it.id }) } },
-        (if (mine.size > 1) tr("Remove all {1}", mine.size) else tr("Remove it")) to { all.remove(ids) },
-    ))
+    // A film is the one file: all that can be done with it, to play it first.
+    mine.singleOrNull()?.takeIf { it.film }?.let { return downloadSheet(store, nav, it) }
+    val read = mine.count { store.marks(t)[it.episode.id] == 1f }
+    nav.sheet = menuOf(t.name, listOfNotNull(counted(mine.size, if (t.read) "chapter" else if (t.type == MUSIC) "song" else "episode"), sizeText(mine.sumOf { it.bytes }), if (read > 0) (if (t.read) tr("{1} read", read) else tr("{1} watched", read)) else null).joinToString("  ·  "), listOf(
+        if (all.foundOf(t)) Doing(tr("Which title is it?"), Icons.search) { nav.push(Screen.WhichTitle(t)) } else null,
+        if (t.source == DIRECT) null else Doing(detailsWord(t), Icons.info) { nav.push(Screen.DetailsOf(t)) },
+        titleFolder(mine)?.takeIf { store.platform.showsWhere(it) }?.let { f -> Doing(tr("Show in folder"), Icons.folder) { showWhere(store, f) } },
+        mine.filter { d -> d.state == Saved2.Done && store.marks(t)[d.episode.id] == 1f }.takeIf { it.isNotEmpty() && it.size < mine.size }?.let { w -> Doing(tr("Remove what I watched ({1})", w.size), Icons.checks, danger = true) { all.remove(w.map { it.id }) } },
+        Doing(if (mine.size > 1) tr("Remove all {1}", mine.size) else tr("Remove it"), Icons.bin, danger = true) { all.remove(ids) },
+    ), art = posterArt(t))
 }
 
 /** One episode or film: pressed it plays, or pauses and goes on while it comes. */
@@ -824,16 +787,13 @@ fun KeptMark(t: Title, e: Episode) {
     }
 }
 
-/**
- * What downloads take on this device, by what they are (shows, films, manga, novels, music) and what was watched already, against the
- * room left, as one bar; and what was watched taken away with one press (asked first).
- */
-@Composable
-internal fun StorageBar(store: Store, nav: Nav, list: List<Download>, free: Long) {
-    val type = LocalType.current
-    val seen = list.filter { d -> d.state == Saved2.Done && d.song == null && store.marks(d.title)[d.episode.id] == 1f }
+/** Those of [list] watched to the end: what can go. */
+internal fun watchedDownloads(store: Store, list: List<Download>) = list.filter { d -> d.state == Saved2.Done && d.song == null && store.marks(d.title)[d.episode.id] == 1f }
+
+/** What [list] takes, by what it is, each with its colour: those watched ([seen]) apart, last. */
+internal fun roomParts(store: Store, list: List<Download>, seen: List<Download>): List<Triple<String, Color, Long>> {
     val rest = list - seen.toSet()
-    val parts = listOf(
+    return listOf(
         Triple(tr("Shows"), Ink.pandan, rest.filter { !it.film && !it.reading && it.song == null }.sumOf { it.bytes }),
         Triple(tr("Films"), Color(0xFF7FA8FF), rest.filter { it.film }.sumOf { it.bytes }),
         Triple(tr("Manga"), Color(0xFFF28AC0), rest.filter { it.manga }.sumOf { it.bytes }),
@@ -841,6 +801,22 @@ internal fun StorageBar(store: Store, nav: Nav, list: List<Download>, free: Long
         Triple(tr("Music"), Color(0xFFB49BFF), rest.filter { it.song != null }.sumOf { it.bytes }),
         Triple(tr("Already watched"), Ink.mute, seen.sumOf { it.bytes }),
     ).filter { it.third > 0 }
+}
+
+/** Asks, and takes away what was watched. */
+internal fun removeWatched(store: Store, nav: Nav, seen: List<Download>) {
+    nav.sheet = Sheet(tr("Remove what I watched ({1})", seen.size), tr("Frees {1}", sizeText(seen.sumOf { it.bytes })), listOf(tr("Keep it") to {}, tr("Remove it") to { store.downloads.remove(seen.map { it.id }) }))
+}
+
+/**
+ * What downloads take on this device, by what they are (shows, films, manga, novels, music) and what was watched already, against the
+ * room left, as one bar; and what was watched taken away with one press (asked first).
+ */
+@Composable
+internal fun StorageBar(store: Store, nav: Nav, list: List<Download>, free: Long) {
+    val type = LocalType.current
+    val seen = watchedDownloads(store, list)
+    val parts = roomParts(store, list, seen)
     val used = list.sumOf { it.bytes }; val whole = (used + free.coerceAtLeast(0)).coerceAtLeast(1)
     val track = Ink.ivory.copy(alpha = .1f)
     Column(Modifier.fillMaxWidth().background(Ink.raised, RoundedCornerShape(16.dp)).padding(14.dp), Arrangement.spacedBy(8.dp)) {
@@ -851,10 +827,7 @@ internal fun StorageBar(store: Store, nav: Nav, list: List<Download>, free: Long
             }
             if (seen.isNotEmpty()) {
                 Spacer(Modifier.width(10.dp))
-                val frees = sizeText(seen.sumOf { it.bytes })
-                Button(tr("Frees {1}", frees), null, Look.Primary) {
-                    nav.sheet = Sheet(tr("Remove what I watched ({1})", seen.size), tr("Frees {1}", frees), listOf(tr("Keep it") to {}, tr("Remove it") to { store.downloads.remove(seen.map { it.id }) }))
-                }
+                Button(tr("Frees {1}", sizeText(seen.sumOf { it.bytes })), null, Look.Primary) { removeWatched(store, nav, seen) }
             }
         }
         Box(Modifier.fillMaxWidth().height(10.dp).clip(RoundedCornerShape(5.dp)).drawBehind {
@@ -996,22 +969,24 @@ fun Modifier.downloadRing(state: Saved2?, part: Float, width: Dp = 3.dp): Modifi
     if (part > 0f) drawArc(if (state == Saved2.Running) Ink.pandan else Ink.mute, -90f, 360f * part.coerceIn(0f, 1f), false, tl, sz, style = Stroke(w, cap = StrokeCap.Round))
 }
 
-/** Downloads, a tab of its own. */
+/** Downloads: a wide screen's, under the Library's switch ([under]) or alone; a phone's is [DownloadsPhone]. */
 @Composable
 fun DownloadsScreen(nav: Nav, under: Boolean = false) {
-    val type = LocalType.current; val wide = LocalWide.current
-    val edge = if (wide) 28.dp else 20.dp
-    // Under the Wheel, in the Library: Pause all, or Go on with all, beside the tabs.
-    if (under) {
-        val all = LocalStore.current.downloads; val list = all.all
-        val going = list.any { it.state == Saved2.Running || it.state == Saved2.Waiting }
-        val stopped = list.any { it.state == Saved2.Paused || it.state == Saved2.Failed }
-        WheelSides(nav, Tab.Library, if (going) Side(Icons.pause, tr("Pause all")) { all.pauseAll() } else if (stopped) Side(Icons.play, tr("Go on with all")) { all.resumeAll() } else null, null, on = nav.downloadsPart)
-    }
-    androidx.compose.foundation.layout.Column(if (under) Modifier.fillMaxSize() else Modifier.fillMaxSize().clearOfTop().padding(top = 28.dp)) {
-        if (!under) Txt(tr("Downloads"), type.title, Modifier.padding(start = edge, end = edge, bottom = 14.dp))
-        DirectRow(nav, edge)
-        DownloadsList(nav, edge, Modifier.focusRequester(nav.entry))
+    if (!LocalWide.current) return DownloadsPhone(nav)
+    val edge = 28.dp
+    Column(if (under) Modifier.fillMaxSize() else Modifier.fillMaxSize().clearOfTop().padding(top = 28.dp)) {
+        if (!under) Txt(tr("Downloads"), LocalType.current.title, Modifier.padding(start = edge, end = edge, bottom = 14.dp))
+        val store = LocalStore.current; val here = store.deviceOpen; LaunchedEffect(Unit) { store.deviceVideos.ready() }
+        if (store.hasDeviceVideos) Row(Modifier.padding(start = edge, end = edge, bottom = 12.dp).focusGroup(), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
+            DeviceSwitch(); Spacer(Modifier.weight(1f))
+            if (here) {
+                if (store.deviceVideos.files?.adds == true) Chip(tr("Add a folder"), false, icon = Icons.plus) { store.deviceVideos.addFolder() }
+                PlayerKey(Icons.search, tr("Search"), 40, Ink.ivory) { nav.push(Screen.DeviceFind) }
+                PlayerKey(Icons.dots, tr("More options"), 40, Ink.ivory) { deviceMenu(store, nav) }
+            }
+        }
+        if (here) Box(Modifier.fillMaxSize().then(store.platform.takesFolders { store.deviceVideos.dropped(it) })) { DevicePart(nav, edge, Modifier.focusRequester(nav.entry)) }
+        else { DirectRow(nav, edge); DownloadsList(nav, edge, Modifier.focusRequester(nav.entry)) }
     }
 }
 
@@ -1025,4 +1000,4 @@ private fun Modifier.bleed(by: Dp) = layout { m, c ->
 }
 
 /** The kinds Downloads sorts by: a person's broad ones, and Music (songs kept, each album or artist a folder, YouTube's one). */
-private val downloadKinds = kinds + ("Music" to setOf(MUSIC))
+internal val downloadKinds = kinds + ("Music" to setOf(MUSIC))

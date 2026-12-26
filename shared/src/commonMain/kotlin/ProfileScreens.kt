@@ -26,10 +26,12 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import coil3.compose.AsyncImage
 import coil3.compose.LocalPlatformContext
 import coil3.request.ImageRequest
@@ -198,10 +200,10 @@ fun PinPad(title: String, avatar: Int?, check: (String) -> Boolean, onDone: (Str
     if (finger && bioAtOnce) LaunchedEffect(Unit) { askBio() }
     val keysShown by androidx.compose.animation.core.animateFloatAsState(if (looking) 0f else 1f, androidx.compose.animation.core.tween(if (looking) 90 else 220))
     store.platform.BackHandler(onCancel != null) { onCancel?.invoke() }
-    Box(Modifier.fillMaxSize().background(Color(0xB3000000)).clickable(null, null) { onCancel?.invoke() }.focusProperties { canFocus = false })
+    Box(Modifier.fillMaxSize().dimsPage().clickable(null, null) { onCancel?.invoke() }.focusProperties { canFocus = false })
     Box(Modifier.fillMaxSize(), Alignment.Center) {
         Column(
-            Modifier.width(300.dp).graphicsLayer { translationX = shake.value * density }.background(Ink.panel, RoundedCornerShape(26.dp)).clickable(null, null) {}.focusProperties { canFocus = false }.padding(24.dp).onPreviewKeyEvent { e ->
+            Modifier.width(300.dp).graphicsLayer { translationX = shake.value * density }.panelled(RoundedCornerShape(26.dp)).clickable(null, null) {}.focusProperties { canFocus = false }.padding(24.dp).onPreviewKeyEvent { e ->
                 // By the key pressed: a key's own character isn't always with its press (a computer's keyboard), and the number pad's are keys of their own.
                 val c = digitOf(e.key) ?: e.utf16CodePoint.toChar()
                 if (e.type != KeyEventType.KeyDown) false
@@ -258,10 +260,10 @@ fun PasswordPad(title: String, avatar: Int?, check: (String) -> Boolean, onDone:
         }
     }
     store.platform.BackHandler(onCancel != null) { onCancel?.invoke() }
-    Box(Modifier.fillMaxSize().background(Color(0xB3000000)).clickable(null, null) { onCancel?.invoke() }.focusProperties { canFocus = false })
+    Box(Modifier.fillMaxSize().dimsPage().clickable(null, null) { onCancel?.invoke() }.focusProperties { canFocus = false })
     Box(Modifier.fillMaxSize().imePadding(), Alignment.Center) {
         Column(
-            Modifier.width(320.dp).graphicsLayer { translationX = shake.value * density }.background(Ink.panel, RoundedCornerShape(26.dp)).clickable(null, null) {}.focusProperties { canFocus = false }.padding(24.dp).keepsFocus(),
+            Modifier.width(320.dp).graphicsLayer { translationX = shake.value * density }.panelled(RoundedCornerShape(26.dp)).clickable(null, null) {}.focusProperties { canFocus = false }.padding(24.dp).keepsFocus(),
             Arrangement.spacedBy(14.dp), Alignment.CenterHorizontally,
         ) {
             if (avatar != null) Avatar(avatar, 64.dp, photo = photo)
@@ -300,7 +302,14 @@ private fun shaking(tries: Int): Animatable<Float, *> {
 
 private fun Room.swatch(dark: Boolean) = resolved(dark)
 
-/** A profile's name, colours, lock, extensions and picture; null makes a new one. */
+/** What of a profile is changed in a panel over its page. */
+private enum class ProfilePart { Picture, Background, Lock, Extensions }
+
+/**
+ * A profile as it will be: its picture, name and colour, its page lit in that colour, then a line each for its languages, background, lock
+ * and extensions, as Settings has them (the owner, who chose A of the board add-profile). Null makes a new one. On a television or in a
+ * wide window the profile stays at the side, its lines beside it.
+ */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun EditProfile(id: String?, nav: Nav) {
@@ -310,6 +319,8 @@ fun EditProfile(id: String?, nav: Nav) {
     val name = remember { TextFieldState(old?.name.orEmpty()) }
     var avatar by remember { mutableIntStateOf(old?.avatar ?: unusedPicture(store.profiles)) }
     var photo by remember { mutableStateOf(old?.photo) }
+    // The photo stays among the pictures while another is tried, until it is taken away.
+    var mine by remember { mutableStateOf(old?.photo) }
     val scope = rememberCoroutineScope()
     var room by remember { mutableStateOf(look.first) }
     var accent by remember { mutableStateOf(look.second) }
@@ -321,101 +332,185 @@ fun EditProfile(id: String?, nav: Nav) {
     var choosingWord by remember { mutableStateOf(false) }
     // A new one shares by itself; one that is, stays as it is until another way is picked.
     var kits by remember { mutableStateOf<Kits?>(if (old == null) Kits.Shared else null) }
-    val first = remember { FocusRequester() }; val pinButton = remember { FocusRequester() }
-    if (store.platform.keys) LaunchedEffect(Unit) { first.take() }
-    if (store.platform.keys) { var was by remember { mutableStateOf(false) }; LaunchedEffect(choosing, choosingWord) { val now = choosing || choosingWord; if (was && !now) pinButton.take(); was = now } }
+    val spoke = remember { store.languagesOfProfile(old?.id) }
+    var spoken by remember { mutableStateOf(spoke) }
+    var part by remember { mutableStateOf<ProfilePart?>(null) }
+    val first = remember { FocusRequester() }
+    val lines = rememberLineFocus(nav, first, part != null || choosing || choosingWord)
     // Seen as it will be, at once; left without saving, it goes back.
     LaunchedEffect(room, accent) { nav.peek = room to accent }
     DisposableEffect(Unit) { onDispose { nav.peek = null } }
     val dark = androidx.compose.foundation.isSystemInDarkTheme()
-    val edge = if (wide) 28.dp else 20.dp
-    fun save() { store.saveProfile(old, name.text.toString().trim().take(24), avatar, room, accent, newPin, pinned, password, kits, photo, lockAgain); if (old != null && !pinned && old.id in store.bioHere.profiles) store.scope.launch { store.bioProfile(old.id, false) }; nav.pop() }
-    BoxWithConstraints(Modifier.fillMaxSize().ground(), Alignment.TopCenter) {
-        // As many as fit, each as large as fills the row from edge to edge.
-        val across = minOf(maxWidth, 780.dp) - edge * 2 + 16.dp
-        val columns = (across / (if (wide) 92.dp else 76.dp)).toInt().coerceAtLeast(3)
-        val picture = across / columns - 16.dp
-        Margins(150.dp, 90.dp) { val middle = centred(780.dp, edge); val barred = rememberLazyListState(); LazyColumn(Modifier.fillMaxSize().then(middle.modifier).focusGroup().scrollBar(barred), barred, contentPadding = PaddingValues(middle.side, 28.dp + barHeight(), middle.side, 120.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            item { PageName(if (old == null) tr("New profile") else tr("Edit profile"), nav) }
-            item { Row(Modifier.padding(top = 8.dp, end = 4.dp), Arrangement.spacedBy(18.dp), Alignment.CenterVertically) {
-                Avatar(avatar, 84.dp, photo = photo)
-                Field(name, tr("Me"), Modifier.weight(1f).focusRequester(first), ImeAction.Done) {}
-                Button(tr("Save"), null, Look.Primary) { save() }
-            } }
-            item { Txt(tr("Background"), type.row, Modifier.padding(top = 14.dp)) }
-            item { Swatches(Room.entries.filter { !it.seasonal || it == room || snowSeason(store.platform.today()) }, room, { it.label }, { r ->
-                val c = Color(r.swatch(dark).base); val other = Color(r.swatch(dark).line)
-                if (r == Room.System) drawBehindHalves(Color(Room.Ink.base), Color(Room.Light.base))
-                else if (r.glass) { drawCircle(androidx.compose.ui.graphics.Brush.linearGradient(listOf(Color(0xFF7B5CFF), Color(0xFF00A6C8)))); drawArc(Color(0x55FFFFFF), -45f, 180f, true) }
-                else drawBehindHalves(c, other)
-            }) { room = it; if (it == Room.Pink && accent == Accent.Lime) accent = Accent.Pink } }
-            item { Txt(tr("Colour"), type.row, Modifier.padding(top = 6.dp)) }
-            item { Swatches(Accent.entries, accent, { it.label }, { a -> Color(if (room.swatch(dark).light) a.deep else a.argb).let { drawBehindHalves(it, it) } }) { accent = it } }
-            item { Column(Modifier.padding(top = 8.dp), Arrangement.spacedBy(8.dp)) {
-                Txt(tr("Lock"), type.row)
-                Txt(when { !pinned -> tr("Anyone on this device can open this profile."); password -> tr("A password is asked for when switching to this profile, and when the app opens on it."); else -> tr("Four digits are asked for when switching to this profile, and when the app opens on it.") }, type.small, maxLines = 3)
-                FlowRow(Modifier.padding(top = 4.dp), Arrangement.spacedBy(12.dp), Arrangement.spacedBy(10.dp)) {
-                    if (!pinned) {
-                        Button(tr("Set a PIN"), modifier = Modifier.focusRequester(pinButton)) { choosing = true }
-                        Button(tr("Set a password")) { choosingWord = true }
-                    } else if (password) {
-                        Button(tr("Change password"), modifier = Modifier.focusRequester(pinButton)) { choosingWord = true }
-                        Button(tr("Use a PIN instead")) { choosing = true }
-                    } else {
-                        Button(tr("Change PIN"), modifier = Modifier.focusRequester(pinButton)) { choosing = true }
-                        Button(tr("Use a password instead")) { choosingWord = true }
-                    }
-                    if (pinned) Button(tr("Remove lock")) { pinned = false; password = false; newPin = null; lockAgain = 0; pinButton.requestFocus() }
-                }
-                // The phone's finger or face opens it, this phone's alone: for a lock already saved, asked for as it is turned on.
-                val kind = store.biometric?.any
-                if (kind != null && pinned && old?.locked == true) { val on = old.id in store.bioHere.profiles
-                    Pick(kind.unlock, on, value = if (on) tr("On") else tr("Off"), note = tr("On this phone only"), lead = { SettingIcon(kind.icon, Hue.green, 34.dp) }) { scope.launch { store.bioProfile(old.id, !on) } }
-                }
-                // Asked again when the app is come back to, not only as it starts: off unless chosen, as it would be asked often.
-                if (pinned) {
-                    Txt(tr("Lock again when I leave the app"), type.label, Modifier.padding(top = 10.dp))
-                    Txt(tr("Asked again when you come back to the app after this long"), type.small, maxLines = 3)
-                    FlowRow(Modifier.padding(top = 4.dp).focusGroup(), Arrangement.spacedBy(10.dp), Arrangement.spacedBy(10.dp)) {
-                        for (m in lockAgainChoices) Chip(if (m == 0) tr("Never") else tr("After {1} minutes", m), lockAgain == m) { lockAgain = m }
-                    }
-                }
-            } }
-            item { Column(Modifier.padding(top = 14.dp), Arrangement.spacedBy(8.dp)) {
-                Txt(tr("Extensions"), type.row)
-                val was = old?.ownExtensions == true
-                val own = when (kits) { null -> was; Kits.Shared -> false; else -> true }
-                Txt(if (own) tr("This profile has extensions, lists and add-ons of its own: what is added or removed in it is its alone.") else tr("This profile shares extensions, lists and add-ons with every other profile that shares them."), type.small, maxLines = 3)
-                Pick(tr("Shared"), !own, note = tr("The same extensions as the other profiles that share theirs")) {
-                    if (was && kits != Kits.Shared) nav.sheet = Sheet(tr("Share extensions?"), tr("This profile's own extensions go, and it gets the shared ones."), listOf(tr("Keep its own") to {}, tr("Share") to { kits = Kits.Shared; Unit }))
-                    else kits = if (was) Kits.Shared else if (old == null) Kits.Shared else null
-                }
-                if (!was) Pick(if (old == null) tr("Copy from {1}", store.profile.label) else tr("Its own, starting with the shared ones"), kits == Kits.Copy, note = if (old == null) tr("Its own, starting with the extensions {1} has now", store.profile.label) else tr("What it has now becomes its own")) { kits = Kits.Copy }
-                else Pick(tr("Its own"), kits == null, note = tr("Keep the extensions it has")) { kits = null }
-                Pick(tr("Start empty"), kits == Kits.Fresh, note = tr("Its own, with no extensions yet")) {
-                    if (was) nav.sheet = Sheet(tr("Start empty?"), tr("This profile's extensions go."), listOf(tr("Keep them") to {}, tr("Start empty") to { kits = Kits.Fresh; Unit }))
-                    else kits = Kits.Fresh
-                }
-            } }
-            item { Txt(tr("Profile picture"), type.row, Modifier.padding(top = 14.dp)) }
-            // One of the person's own: a photo that stands still (a GIF's first picture). What moves is earned in Frames.
-            if (!store.platform.isTv) item { FlowRow(Modifier.padding(bottom = 6.dp), Arrangement.spacedBy(12.dp), Arrangement.spacedBy(10.dp)) {
-                Button(tr("Choose a photo")) {
-                    val asked = store.platform.pickPicture { bytes -> scope.launch {
-                        val got = withContext(Dispatchers.Default) { choosePhoto(bytes)?.let { store.keepPhoto(it) } }
-                        if (got == null) store.notice = tr("This picture can't be read")
-                        else photo = got
-                    } }
-                    if (!asked) store.notice = tr("This device has nothing to choose a picture with")
-                }
-                if (photo != null) Button(tr("Remove photo"), look = Look.Plain) { photo = null }
-            } }
-            items(pictureOrder.chunked(columns), key = { it[0] }, contentType = { 1 }) { line ->
-                Row(Modifier.requiredWidth(across).padding(vertical = 2.dp), Arrangement.Start) { for (n in line) PickPicture(n, picture, photo == null && n == avatar.mod(PICTURES)) { avatar = n; photo = null } }
+    val edge = if (wide) 40.dp else 20.dp
+    fun save() { store.saveProfile(old, name.text.toString().trim().take(24), avatar, room, accent, newPin, pinned, password, kits, photo, lockAgain, spoken.takeIf { it != spoke }); if (old != null && !pinned && old.id in store.bioHere.profiles) store.scope.launch { store.bioProfile(old.id, false) }; nav.pop() }
+    fun open(p: ProfilePart) { lines.at(p.name); part = p }
+    val face: @Composable (Dp) -> Unit = { size ->
+        Box(lines.line(ProfilePart.Picture.name).pressable(size * .18f) { open(ProfilePart.Picture) }.semantics { contentDescription = tr("Profile picture") }) {
+            Avatar(avatar, size, photo = photo)
+            Box(Modifier.align(Alignment.BottomEnd).offset(6.dp, 6.dp).size(34.dp).background(Ink.base, CircleShape).padding(3.dp).background(Ink.pandan, CircleShape), Alignment.Center) { Icon(Icons.edit, 15.dp, Ink.on) }
+        }
+    }
+    val who: @Composable ColumnScope.() -> Unit = {
+        face(if (wide) 148.dp else 112.dp)
+        Field(name, tr("Me"), Modifier.padding(top = 18.dp).widthIn(max = 300.dp).fillMaxWidth().focusRequester(first), ImeAction.Done, ground = Ink.raised.copy(alpha = Ink.raised.alpha * .6f), large = true) {}
+        Row(Modifier.padding(top = 16.dp).widthIn(max = 326.dp).fillMaxWidth().focusGroup(), Arrangement.SpaceBetween) {
+            for (a in Accent.entries) Dot(a == accent, a.label, 30.dp, { Color(if (room.swatch(dark).light) a.deep else a.argb).let { drawBehindHalves(it, it) } }) { accent = a }
+        }
+    }
+    val own = when (kits) { null -> old?.ownExtensions == true; Kits.Shared -> false; else -> true }
+    val rows: @Composable ColumnScope.() -> Unit = {
+        // Every profile having the same settings, its languages are the device's: not this one's to choose.
+        if (store.prefs.profileSettings) {
+            GroupName(tr("Languages"), Modifier.padding(bottom = 6.dp))
+            LanguageLines(spoken, nav, lines, Modifier.padding(bottom = 18.dp)) { l ->
+                // A new one's subtitles go with its app's language until they are chosen.
+                spoken = if (old == null && l.app != spoken.app && spoken.subs != null && spoken.subs == (spoken.app ?: store.language).let(::subtitlesFor)) l.copy(subs = subtitlesFor(l.app ?: store.language)) else l
             }
-            if (old != null && old.id != MAIN) item { Box(Modifier.padding(top = 18.dp)) { Button(tr("Delete profile"), look = Look.Plain) {
-                nav.sheet = Sheet(tr("Delete {1}?", old.label), tr("Their Keep watching, My list and searches go."), listOf(tr("Keep it") to {}, tr("Delete it") to { nav.pop(); store.removeProfile(old.id); Unit }))
-            } } }
+        }
+        GroupName(tr("Profile"), Modifier.padding(bottom = 6.dp))
+        ChoiceRow(tr("Background"), room.label, Icons.palette, Hue.violet, End.First, lines.line(ProfilePart.Background.name)) { open(ProfilePart.Background) }
+        ChoiceRow(tr("Lock"), if (!pinned) tr("None") else if (password) tr("Password") else tr("PIN"), Icons.lock, Hue.red, End.Middle, lines.line(ProfilePart.Lock.name)) { open(ProfilePart.Lock) }
+        ChoiceRow(tr("Extensions"), if (own) tr("Its own") else tr("Shared"), Icons.puzzle, Hue.green, End.Last, lines.line(ProfilePart.Extensions.name)) { open(ProfilePart.Extensions) }
+        if (old != null && old.id != MAIN) Button(tr("Delete profile"), Icons.bin, Look.Danger, Modifier.align(Alignment.CenterHorizontally).padding(top = 26.dp).then(lines.line("delete")).background(Ink.chili.copy(alpha = if (Ink.light) .1f else .16f), RoundedCornerShape(24.dp))) {
+            lines.at("delete")
+            nav.sheet = Sheet(tr("Delete {1}?", old.label), tr("Their Keep watching, My list and searches go."), listOf(tr("Keep it") to {}, tr("Delete it") to { nav.pop(); store.removeProfile(old.id); Unit }))
+        }
+    }
+    val title = if (old == null) tr("New profile") else tr("Edit profile")
+    Box(Modifier.fillMaxSize().ground().profileGlow(Ink.pandan, if (wide) .2f else .5f, if (wide) .55f else .9f)) {
+        // In the middle of the window, but its lines scroll as far as its edge, where their bar is.
+        // Clear of a phone's camera at whichever side it is, held sideways.
+        val cut = WindowInsets.safeDrawing.asPaddingValues().calculateEndPadding(LocalLayoutDirection.current)
+        if (wide) BoxWithConstraints(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Start))) { val side = maxOf(edge, (maxWidth - 960.dp) / 2); val far = maxOf(side, cut + 12.dp); Row(Modifier.fillMaxSize().padding(start = side), Arrangement.spacedBy(48.dp)) {
+            Column(Modifier.width(300.dp).fillMaxHeight().verticalScroll(rememberScrollState()).clearOfTop().padding(vertical = 24.dp), Arrangement.Center, Alignment.CenterHorizontally, who)
+            Column(Modifier.weight(1f).fillMaxHeight().clearOfTop()) {
+                Row(Modifier.fillMaxWidth().padding(start = 8.dp, top = 24.dp, bottom = 14.dp, end = far), Arrangement.spacedBy(14.dp), Alignment.CenterVertically) {
+                    Box(Modifier.weight(1f)) { PageName(title, nav) }
+                    Button(tr("Save"), null, Look.Primary) { save() }
+                }
+                Column(Modifier.weight(1f).fillMaxWidth().scrolls().padding(start = 8.dp, end = far, top = 8.dp, bottom = 40.dp), content = rows)
+            }
+        } } else Column(Modifier.fillMaxSize().scrolls().clearOfTop().imePadding().padding(start = edge, end = edge, top = 16.dp, bottom = 120.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+            Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
+                BackKey(nav)
+                Txt(title, type.row.copy(textAlign = TextAlign.Center), Modifier.weight(1f), 2)
+                Button(tr("Save"), null, Look.Primary) { save() }
+            }
+            Column(Modifier.fillMaxWidth().padding(top = 18.dp, bottom = 24.dp), horizontalAlignment = Alignment.CenterHorizontally, content = who)
+            Column(Modifier.fillMaxWidth(), content = rows)
+        }
+        Slides(part) { p, slide -> key(p) {
+            val shut = { if (part == p) part = null }
+            val chosen = remember { FocusRequester() }
+            if (store.platform.keys) LaunchedEffect(Unit) { chosen.take() }
+            LocalStore.current.platform.BackHandler(part == p, shut)
+            Drawer(shut, slide, if (p == ProfilePart.Picture) 470.dp else 400.dp, .85f, fit = true, modifier = Modifier.padding(start = 22.dp, end = 22.dp, bottom = 24.dp), arrangement = Arrangement.spacedBy(10.dp)) {
+                Txt(when (p) { ProfilePart.Picture -> tr("Profile picture"); ProfilePart.Background -> tr("Background"); ProfilePart.Lock -> tr("Lock"); ProfilePart.Extensions -> tr("Extensions") }, type.title, Modifier.padding(bottom = 2.dp), 2)
+                when (p) {
+                    ProfilePart.Picture -> {
+                        // One of the person's own: a photo that stands still (a GIF's first picture). What moves is earned in Frames.
+                        fun upload() {
+                            val asked = store.platform.pickPicture { bytes -> scope.launch {
+                                val got = withContext(Dispatchers.Default) { choosePhoto(bytes)?.let { store.keepPhoto(it) } }
+                                if (got == null) store.notice = tr("This picture can't be read")
+                                else { photo = got; mine = got; shut() }
+                            } }
+                            if (!asked) store.notice = tr("This device has nothing to choose a picture with")
+                        }
+                        // As many as fit, each as large as fills the row from edge to edge; always opened at the top. First a box to
+                        // choose a photo with (a TV has none to choose), then the photo, with a cross to take it away, then the pictures.
+                        BoxWithConstraints(Modifier.weight(1f, fill = false)) {
+                            val across = maxWidth + 16.dp
+                            val columns = (across / 88.dp).toInt().coerceAtLeast(3)
+                            val own = mine
+                            val rowsOf = remember(columns, own != null) { (listOfNotNull(UPLOAD.takeIf { !store.platform.isTv }, OWN.takeIf { own != null }) + pictureOrder).chunked(columns) }
+                            val now = avatar.mod(PICTURES)
+                            // Room for the ring and the tick at the edges, which the list would cut.
+                            LazyColumn(Modifier.requiredWidth(across).focusGroup(), contentPadding = PaddingValues(vertical = 8.dp)) {
+                                items(rowsOf, key = { it.last() }, contentType = { 1 }) { line ->
+                                    Row(Modifier.padding(vertical = 7.dp)) { for (n in line) {
+                                        val size = across / columns - 16.dp; val m = if (n == rowsOf[0][0]) Modifier.focusRequester(chosen) else Modifier
+                                        if (n == UPLOAD) UploadBox(size, m) { upload() }
+                                        else if (n == OWN) { if (own != null) OwnPhoto(own, size, photo != null, m, { mine = null; photo = null; if (store.platform.keys) scope.launch { chosen.take() } }) { photo = own; shut() } }
+                                        else PickPicture(n, size, photo == null && n == now, m) { avatar = n; photo = null; shut() }
+                                    } }
+                                }
+                            }
+                        }
+                    }
+                    ProfilePart.Background -> {
+                        // As many in a row as fit, the rows from edge to edge.
+                        BoxWithConstraints(Modifier.weight(1f, fill = false)) {
+                            val columns = ((maxWidth + 6.dp) / 76.dp).toInt().coerceAtLeast(3)
+                            val rooms = Room.entries.filter { !it.seasonal || it == room || snowSeason(store.platform.today()) }
+                            Column(Modifier.scrolls().padding(vertical = 8.dp).focusGroup(), Arrangement.spacedBy(14.dp)) { for (line in rooms.chunked(columns)) Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(6.dp)) {
+                                for (r in line) Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
+                                    Dot(r == room, null, 48.dp, {
+                                        val c = Color(r.swatch(dark).base); val other = Color(r.swatch(dark).line)
+                                        if (r == Room.System) drawBehindHalves(Color(Room.Ink.base), Color(Room.Light.base))
+                                        else if (r.glass) { drawCircle(androidx.compose.ui.graphics.Brush.linearGradient(listOf(Color(0xFF7B5CFF), Color(0xFF00A6C8)))); drawArc(Color(0x55FFFFFF), -45f, 180f, true) }
+                                        else drawBehindHalves(c, other)
+                                    }, if (r == room) Modifier.focusRequester(chosen) else Modifier) { room = r; if (r == Room.Pink && accent == Accent.Lime) accent = Accent.Pink }
+                                    Txt(r.label, type.small.copy(color = if (r == room) Ink.ivory else Ink.mute, textAlign = TextAlign.Center), Modifier.padding(top = 8.dp).fillMaxWidth(), 2)
+                                }
+                                repeat(columns - line.size) { Spacer(Modifier.weight(1f)) }
+                            } }
+                        }
+                        Button(tr("Done"), null, Look.Primary, Modifier.fillMaxWidth()) { shut() }
+                    }
+                    ProfilePart.Lock -> Column(Modifier.weight(1f, fill = false).scrolls().padding(vertical = 6.dp), Arrangement.spacedBy(14.dp)) {
+                        fun pin() { part = null; choosing = true }
+                        fun word() { part = null; choosingWord = true }
+                        // Whose it is and how it stands: the lock at its corner in the accent once there is one.
+                        Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(16.dp), Alignment.CenterVertically) {
+                            Box {
+                                Avatar(avatar, 60.dp, photo = photo)
+                                Box(Modifier.align(Alignment.BottomEnd).offset(6.dp, 6.dp).size(28.dp).background(Ink.panel, CircleShape).padding(3.dp).background(if (pinned) Ink.pandan else Ink.line, CircleShape), Alignment.Center) { Icon(Icons.lock, 13.dp, if (pinned) Ink.on else Ink.mute) }
+                            }
+                            Txt(when { !pinned -> tr("Anyone on this device can open this profile."); password -> tr("A password is asked for when switching to this profile, and when the app opens on it."); else -> tr("Four digits are asked for when switching to this profile, and when the app opens on it.") }, type.small.copy(lineHeight = 18.sp), Modifier.weight(1f), 5)
+                        }
+                        // The two ways, each drawn as it is asked; the one in use has the accent round it.
+                        Row(Modifier.fillMaxWidth().height(IntrinsicSize.Max), Arrangement.spacedBy(10.dp)) {
+                            LockWay(false, if (!pinned) tr("Set a PIN") else if (password) tr("Use a PIN instead") else tr("Change PIN"), pinned && !password, Modifier.weight(1f).then(if (!password) Modifier.focusRequester(chosen) else Modifier)) { pin() }
+                            LockWay(true, if (!pinned) tr("Set a password") else if (password) tr("Change password") else tr("Use a password instead"), pinned && password, Modifier.weight(1f).then(if (password) Modifier.focusRequester(chosen) else Modifier)) { word() }
+                        }
+                        // The phone's finger or face opens it, this phone's alone: for a lock already saved, asked for as it is turned on.
+                        val kind = store.biometric?.any
+                        if (kind != null && pinned && old?.locked == true) { val on = old.id in store.bioHere.profiles
+                            Carded { CompositionLocalProvider(LocalEnd provides End.Only) { Pick(kind.unlock, on, value = if (on) tr("On") else tr("Off"), note = tr("On this phone only"), lead = { SettingIcon(kind.icon, Hue.green, 34.dp) }) { scope.launch { store.bioProfile(old.id, !on) } } } }
+                        }
+                        // Asked again when the app is come back to, not only as it starts: off unless chosen, as it would be asked often.
+                        if (pinned) {
+                            Column(Modifier.padding(top = 4.dp), Arrangement.spacedBy(3.dp)) {
+                                Txt(tr("Lock again when I leave the app"), type.label, maxLines = 2)
+                                Txt(tr("Asked again when you come back to the app after this long"), type.small, maxLines = 3)
+                            }
+                            Carded { lockAgainChoices.forEachIndexed { i, m ->
+                                val end = if (i == 0) End.First else if (i == lockAgainChoices.lastIndex) End.Last else End.Middle
+                                CompositionLocalProvider(LocalEnd provides end) { Pick(if (m == 0) tr("Never") else tr("After {1} minutes", m), lockAgain == m, modifier = Modifier.parted(end.after)) { lockAgain = m } }
+                            } }
+                            Carded { CompositionLocalProvider(LocalEnd provides End.Only) { DangerLine(tr("Remove lock"), icon = Icons.close) { pinned = false; password = false; newPin = null; lockAgain = 0; shut() } } }
+                        }
+                    }
+                    ProfilePart.Extensions -> Column(Modifier.weight(1f, fill = false).scrolls().padding(vertical = 6.dp), Arrangement.spacedBy(8.dp)) {
+                        val was = old?.ownExtensions == true
+                        fun pick(k: Kits?) { kits = k; shut() }
+                        fun one(on: Boolean) = if (on) Modifier.focusRequester(chosen) else Modifier
+                        Txt(if (own) tr("This profile has extensions, lists and add-ons of its own: what is added or removed in it is its alone.") else tr("This profile shares extensions, lists and add-ons with every other profile that shares them."), type.small, Modifier.padding(bottom = 4.dp), 4)
+                        Pick(tr("Shared"), !own, note = tr("The same extensions as the other profiles that share theirs"), modifier = one(!own)) {
+                            // Asked over the page, this panel away: it keeps the focus in itself.
+                            if (was && kits != Kits.Shared) { shut(); nav.sheet = Sheet(tr("Share extensions?"), tr("This profile's own extensions go, and it gets the shared ones."), listOf(tr("Keep its own") to {}, tr("Share") to { kits = Kits.Shared; Unit })) }
+                            else pick(if (was || old == null) Kits.Shared else null)
+                        }
+                        if (!was) Pick(if (old == null) tr("Copy from {1}", store.profile.label) else tr("Its own, starting with the shared ones"), kits == Kits.Copy, note = if (old == null) tr("Its own, starting with the extensions {1} has now", store.profile.label) else tr("What it has now becomes its own"), modifier = one(kits == Kits.Copy)) { pick(Kits.Copy) }
+                        else Pick(tr("Its own"), kits == null, note = tr("Keep the extensions it has"), modifier = one(kits == null)) { pick(null) }
+                        Pick(tr("Start empty"), kits == Kits.Fresh, note = tr("Its own, with no extensions yet"), modifier = one(kits == Kits.Fresh)) {
+                            if (was) { shut(); nav.sheet = Sheet(tr("Start empty?"), tr("This profile's extensions go."), listOf(tr("Keep them") to {}, tr("Start empty") to { kits = Kits.Fresh; Unit })) }
+                            else pick(Kits.Fresh)
+                        }
+                    }
+                }
+            }
         } }
         if (choosing) PinPad(tr("Choose a 4-digit PIN"), avatar, { true }, { newPin = it; pinned = true; password = false; choosing = false }, { choosing = false }, photo)
         if (choosingWord) PasswordPad(tr("Choose a password"), avatar, { true }, { newPin = it; pinned = true; password = true; choosingWord = false }, { choosingWord = false }, choosing = true, photo = photo)
@@ -427,20 +522,65 @@ private fun androidx.compose.ui.graphics.drawscope.DrawScope.drawBehindHalves(a:
     if (a != b) drawArc(b, -45f, 180f, true)
 }
 
+/** A colour to choose, ticked where it is the one chosen; [label] is said where no word stands under it. */
 @Composable
-private fun <T> Swatches(all: List<T>, now: T, label: (T) -> String, paint: androidx.compose.ui.graphics.drawscope.DrawScope.(T) -> Unit, set: (T) -> Unit) {
-    val type = LocalType.current
-    Margins(20.dp, 20.dp) { val drag = rememberLazyListState(); LazyRow(state = drag, modifier = Modifier.mouseDrags(drag).focusGroup(), contentPadding = PaddingValues(vertical = 8.dp, horizontal = 0.dp), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-        items(all.size) { i ->
-            val x = all[i]
-            Column(Modifier.width(76.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                Box(Modifier.pressable(22.dp) { set(x) }.size(44.dp).drawBehind { paint(x) }.border(1.5.dp, Ink.line, CircleShape), Alignment.Center) {
-                    if (x == now) Box(Modifier.size(22.dp).background(Ink.ivory, CircleShape), Alignment.Center) { Icon(Icons.check, 13.dp, Ink.base) }
-                }
-                Txt(label(x), type.small.copy(color = if (x == now) Ink.ivory else Ink.mute, textAlign = TextAlign.Center), Modifier.padding(top = 8.dp).fillMaxWidth(), 2)
+private fun Dot(on: Boolean, label: String?, size: Dp, paint: androidx.compose.ui.graphics.drawscope.DrawScope.() -> Unit, modifier: Modifier = Modifier, set: () -> Unit) =
+    Box(modifier.pressable(size / 2, onClick = set).then(if (label != null) Modifier.semantics { contentDescription = label } else Modifier).size(size).drawBehind(paint).border(1.5.dp, Ink.line, CircleShape), Alignment.Center) {
+        if (on) Box(Modifier.size(size * .6f).background(Ink.ivory, CircleShape), Alignment.Center) { Icon(Icons.check, size * .36f, Ink.base) }
+    }
+
+/** A group's lines in a drawer: a thin edge round them, as a light look's drawer and lines are of one colour. */
+@Composable
+private fun Carded(lines: @Composable ColumnScope.() -> Unit) = Column(Modifier.fillMaxWidth().border(1.dp, Ink.line, RoundedCornerShape(18.dp)), content = lines)
+
+/** A way to lock a profile, drawn as it is asked: four digits, or a [word] being typed. The one in use ([on]) has the accent round it and a tick. */
+@Composable
+private fun LockWay(word: Boolean, name: String, on: Boolean, modifier: Modifier, onClick: () -> Unit) {
+    val round = RoundedCornerShape(20.dp); val tint = Ink.pandan
+    Column(modifier.fillMaxHeight().pressable(20.dp, onClick = onClick).background(Ink.base, round)
+        .background(androidx.compose.ui.graphics.Brush.verticalGradient(listOf(tint.copy(alpha = if (on) .2f else .1f), Color.Transparent)), round)
+        .border(if (on) 2.dp else 1.dp, if (on) tint else Ink.line, round).padding(horizontal = 12.dp, vertical = 16.dp), Arrangement.spacedBy(14.dp), Alignment.CenterHorizontally) {
+        Box(Modifier.height(40.dp), Alignment.Center) {
+            if (word) Row(Modifier.widthIn(max = 124.dp).fillMaxWidth().height(36.dp).background(Ink.raised, RoundedCornerShape(12.dp)).border(1.dp, Ink.line, RoundedCornerShape(12.dp)).padding(horizontal = 12.dp), Arrangement.spacedBy(5.dp), Alignment.CenterVertically) {
+                repeat(6) { Box(Modifier.size(6.dp).background(Ink.ivory, CircleShape)) }
+                Box(Modifier.size(2.dp, 18.dp).background(tint, RoundedCornerShape(1.dp)))
+            } else Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                repeat(4) { i -> Box(Modifier.size(27.dp, 36.dp).background(Ink.raised, RoundedCornerShape(9.dp)).border(if (i == 3) 1.5.dp else 1.dp, if (i == 3) tint else Ink.line, RoundedCornerShape(9.dp)), Alignment.Center) { if (i < 3) Box(Modifier.size(8.dp).background(Ink.ivory, CircleShape)) } }
             }
         }
-    } }
+        Row(Modifier.weight(1f, fill = false), Arrangement.spacedBy(6.dp), Alignment.CenterVertically) {
+            if (on) Icon(Icons.check, 15.dp, tint)
+            Txt(name, LocalType.current.label.copy(textAlign = TextAlign.Center), maxLines = 3)
+        }
+    }
+}
+
+/** Among the pictures to choose from: the box to choose a photo with, and the person's own photo. */
+private const val UPLOAD = -1
+private const val OWN = -2
+private val uploadIcon = Icons.huge("M12 4V15", "M7.5 8.5L12 4L16.5 8.5", "M4 16V17.5C4 19.157 5.343 20.5 7 20.5H17C18.657 20.5 20 19.157 20 17.5V16")
+
+/** The first box of the pictures: a photo of one's own is chosen here. */
+@Composable
+private fun UploadBox(size: Dp, modifier: Modifier, onClick: () -> Unit) = Box(Modifier.width(size + 16.dp), Alignment.Center) {
+    val line = Ink.pandan.copy(alpha = .7f)
+    Box(modifier.semantics { contentDescription = tr("Choose a photo") }.pressable(size * .18f, onClick = onClick).size(size).background(Ink.pandan.copy(alpha = .12f), RoundedCornerShape(size * .18f)).drawBehind {
+        drawRoundRect(line, cornerRadius = androidx.compose.ui.geometry.CornerRadius(this.size.width * .18f), style = androidx.compose.ui.graphics.drawscope.Stroke(1.5.dp.toPx(), pathEffect = androidx.compose.ui.graphics.PathEffect.dashPathEffect(floatArrayOf(6.dp.toPx(), 5.dp.toPx()))))
+    }, Alignment.Center) { Icon(uploadIcon, size * .36f, Ink.pandan) }
+}
+
+/** The person's own photo among the pictures: ticked where it is the one, a cross at its corner takes it away (Up from it, with a remote). */
+@Composable
+private fun OwnPhoto(photo: String, size: Dp, on: Boolean, modifier: Modifier, remove: () -> Unit, onClick: () -> Unit) = Box(Modifier.width(size + 16.dp), Alignment.Center) {
+    val face = remember { FocusRequester() }; val cross = remember { FocusRequester() }
+    Box {
+        Box(modifier.focusRequester(face).focusProperties { up = cross }.semantics { contentDescription = tr("Profile picture") }.pressable(size * .18f, onClick = onClick)) { Avatar(0, size, photo = photo) }
+        if (on) Box(Modifier.align(Alignment.BottomEnd).offset(6.dp, 6.dp).background(Ink.pandan, CircleShape).border(2.dp, Ink.base, CircleShape).padding(5.dp)) { Icon(Icons.check, 12.dp, Ink.on) }
+        // Larger to a finger than it looks.
+        Box(Modifier.align(Alignment.TopEnd).offset(12.dp, (-12).dp).focusRequester(cross).focusProperties { down = face }.semantics { contentDescription = tr("Remove photo") }.pressable(18.dp, onClick = remove).size(36.dp), Alignment.Center) {
+            Box(Modifier.size(24.dp).background(Ink.chili, CircleShape).border(2.dp, Ink.panel, CircleShape), Alignment.Center) { Icon(Icons.close, 11.dp, Color.White) }
+        }
+    }
 }
 
 /** The digit a key is, on the row above the letters or on the number pad; null for any other. */

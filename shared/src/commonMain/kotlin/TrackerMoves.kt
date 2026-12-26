@@ -43,6 +43,24 @@ suspend fun Trackers.move(t: Tracker, x: Listed, to: OnList?): Boolean = try {
     }
 } catch (e: CancellationException) { throw e } catch (_: Throwable) { false }
 
+/** Whether [a] and [b] ([Listed.ref]) are one title on [t]: Trakt's says where it was stopped too, AniList's the person's entry. */
+internal fun sameRef(t: Tracker, a: String?, b: String?): Boolean {
+    fun of(r: String) = when (t) { Tracker.Trakt -> r.substringBefore('|'); Tracker.AniList -> r.substringAfter(':'); else -> r }
+    return a != null && b != null && of(a) == of(b)
+}
+
+/** [x], on none of [t]'s lists, put on [to] there ([addsOn]); whether it was done. */
+suspend fun Trackers.put(t: Tracker, x: Listed, to: OnList): Boolean = try {
+    val ref = x.ref
+    if (ref == null || to !in addsOn(t, ref)) false else when (t) {
+        Tracker.Simkl -> simklMove(ref, to)
+        Tracker.AniList -> aniMove(ref, to, x)
+        Tracker.Mal -> malMove(ref, to, x)
+        Tracker.Trakt -> json(t, "https://api.trakt.tv/sync/${if (to == OnList.Planning) "watchlist" else "history"}", buildJsonObject { put(if (ref.startsWith("movie:")) "movies" else "shows", buildJsonArray { add(buildJsonObject { put("ids", buildJsonObject { put("trakt", ref.substringAfter(':').toLong()) }) }) }) })
+        Tracker.Tmdb -> { val user = logins[t]?.user; user != null && json(t, "$TMDB_API/account/$user/watchlist", buildJsonObject { put("media_type", ref.substringBefore('/')); put("media_id", ref.substringAfter('/').toInt()); put("watchlist", true) }) }
+    }
+} catch (e: CancellationException) { throw e } catch (_: Throwable) { false }
+
 private suspend fun Trackers.simklMove(ref: String, to: OnList?): Boolean {
     val kind = ref.substringBefore(':'); val id = ref.substringAfter(':').toLongOrNull() ?: return false
     val word = when (to) { OnList.Watching -> "watching"; OnList.Planning -> "plantowatch"; OnList.Paused -> "hold"; OnList.Completed -> "completed"; OnList.Dropped -> "dropped"; null -> null }
@@ -52,7 +70,11 @@ private suspend fun Trackers.simklMove(ref: String, to: OnList?): Boolean {
 }
 
 private suspend fun Trackers.aniMove(ref: String, to: OnList?, x: Listed): Boolean {
-    val entry = ref.substringBefore(':').toIntOrNull(); val media = ref.substringAfter(':').toIntOrNull()
+    val media = ref.substringAfter(':').toIntOrNull()
+    // Put there from here a moment ago, its entry's number isn't known until its lists are read again: asked for.
+    val entry = ref.substringBefore(':').toIntOrNull() ?: if (to != null || media == null) null else
+        ask(Tracker.AniList, "https://graphql.anilist.co", buildJsonObject { put("query", "query(\$id:Int){Media(id:\$id){mediaListEntry{id}}}"); put("variables", buildJsonObject { put("id", media) }) }.toString(), *sends)?.takeIf { it.ok }
+            ?.let { a -> ((((Json.parseToJsonElement(a.text) as? JsonObject)?.get("data") as? JsonObject)?.get("Media") as? JsonObject)?.get("mediaListEntry") as? JsonObject)?.get("id")?.jsonPrimitive?.intOrNull }
     val body = if (to == null) buildJsonObject { put("query", "mutation(\$id:Int){DeleteMediaListEntry(id:\$id){deleted}}"); put("variables", buildJsonObject { put("id", entry ?: return false) }) }
     else buildJsonObject {
         put("query", "mutation(\$mediaId:Int,\$status:MediaListStatus,\$progress:Int){SaveMediaListEntry(mediaId:\$mediaId,status:\$status,progress:\$progress){id}}")
@@ -105,8 +127,9 @@ private suspend fun Trackers.tmdbOff(ref: String, x: Listed): Boolean {
 fun Nav.trackedSheet(store: Store, t: Tracker, x: Listed) {
     val moves = movesOn(t, x)
     if (x.ref == null) return
-    val rows = moves.map { s -> tr("Move to {1}", s.label(x.manga)) to { store.moveTracked(t, x, s) } } + (tr("Remove from {1}", t.label) to { offTracker(store, t, x) })
-    sheet = Sheet(x.title.name, tr("In {1} on {2}", x.shelf.label(x.manga), t.label), rows, looks = { if (it == rows.lastIndex) Look.Danger else Look.Plain })
+    val sign = { s: OnList -> when (s) { OnList.Watching -> if (x.manga) Icons.book else Icons.play; OnList.Planning -> Icons.bookmark; OnList.Paused -> Icons.pause; OnList.Completed -> Icons.check; OnList.Dropped -> Icons.close } }
+    sheet = menuOf(x.title.name, tr("In {1} on {2}", x.shelf.label(x.manga), t.label), moves.map { s -> Doing(tr("Move to {1}", s.label(x.manga)), sign(s)) { store.moveTracked(t, x, s) } } +
+        Doing(tr("Remove from {1}", t.label), Icons.bin, danger = true) { offTracker(store, t, x) }, art = posterArt(x.title))
 }
 
 /** [x] off [t]'s list: asked first where more than its place goes with it. */

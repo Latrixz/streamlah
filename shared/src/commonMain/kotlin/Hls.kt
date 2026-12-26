@@ -209,6 +209,12 @@ internal suspend fun keptBytes(url: String, hls: Boolean, most: Int, resolve: (S
     sum.takeIf { it > 0 } ?: -1L
 }
 
+/** The heights of the pictures a list gives to choose from; a single 0 where there is nothing to choose: it is one picture's own pieces, or doesn't say. [text] as [hlsPlan]'s. */
+internal suspend fun heightsIn(url: String, text: suspend (String) -> Pair<String, String>): List<Int> =
+    variants(text(url).second).map { it.height }.distinct().sortedDescending().ifEmpty { listOf(0) }
+/** Which of [heights] is kept at [most] (see [fit]). */
+internal fun fitHeight(heights: List<Int>, most: Int): Int = fit(heights.map { Variant("", it, 0, null, null, "") }, most)?.height ?: 0
+
 /** The address of the one key a list of pieces is locked with; null where it has none, or changes it. */
 internal fun keyOf(text: String): String? = text.lines().filter { it.startsWith("#EXT-X-KEY") && "METHOD=NONE" !in it }.map { attributes(it)["URI"] }.distinct().singleOrNull()
 /**

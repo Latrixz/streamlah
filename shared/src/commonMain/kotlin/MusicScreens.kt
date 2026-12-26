@@ -67,7 +67,7 @@ private val Sleeve = 6.dp
 @Composable
 fun Art(name: String, url: String?, size: Dp, round: Boolean = false, radius: Dp = Sleeve, modifier: Modifier = Modifier) {
     if (url != null) return Poster(Title(name, url, "music", url), size, size, modifier, url, if (round) size / 2 else radius)
-    Box(modifier.size(size).background(if (Ink.light) Ink.line else Ink.raised, if (round) CircleShape else RoundedCornerShape(radius)), Alignment.Center) {
+    Box(modifier.size(size).background(blankGround, if (round) CircleShape else RoundedCornerShape(radius)), Alignment.Center) {
         Icon(if (round) MusicIcons.person else MusicIcons.note, size * .3f, Ink.mute.copy(alpha = .7f))
     }
 }
@@ -136,26 +136,28 @@ internal fun length(ms: Long): String { val s = ms / 1000; return if (s >= 3600)
 /** What can be done with a song: play next, queue, like, a playlist, its artist and album. */
 fun songSheet(store: Store, nav: Nav, s: Song, inList: Pair<String, Int>? = null, recent: Boolean = false) {
     val m = store.music
-    nav.sheet = Sheet(s.title, s.artist, listOfNotNull(
-        tr("Play next") to { m.player.playNext(listOf(s)); store.notice = tr("Plays next") },
-        tr("Add to queue") to { m.player.add(listOf(s)); store.notice = tr("Added to the queue") },
-        (if (m.saved.likes(s)) tr("Remove from Liked songs") else tr("Add to Liked songs")) to { m.like(s) },
-        tr("Add to a playlist") to { addToSheet(store, nav, listOf(s)) },
-        if (s.keepable && store.downloads.song(s) == null) tr("Download") to { m.downloadAll(listOf(s)) } else null,
+    nav.sheet = menuOf(s.title, s.artist, listOf(
+        Doing(tr("Play next"), Icons.next) { m.player.playNext(listOf(s)); store.notice = tr("Plays next") },
+        Doing(tr("Add to queue"), MusicIcons.queue) { m.player.add(listOf(s)); store.notice = tr("Added to the queue") },
+        Doing(if (m.saved.likes(s)) tr("Remove from Liked songs") else tr("Add to Liked songs"), if (m.saved.likes(s)) MusicIcons.heart else MusicIcons.heartLine, 2) { m.like(s) },
+        Doing(tr("Add to a playlist"), Icons.plus, 2) { addToSheet(store, nav, listOf(s)) },
+        if (s.keepable && store.downloads.song(s) == null) Doing(tr("Download"), Icons.download, 2) { m.downloadAll(listOf(s)) } else null,
         // A website's song: its page, to download it there again where its link no longer works.
-        s.page?.let { page -> tr("Open its page") to { nav.push(Screen.Site(page)) } },
-        inList?.let { (id, i) -> tr("Remove from this playlist") to { m.removeFrom(id, i) } },
-        if (recent) tr("Remove from Played lately") to { m.forgetRecent(setOf(s.key)) } else null,
-        s.artistId?.let { a -> tr("Go to the artist") to { nav.push(Screen.MusicOf(MusicItem(MusicKind.Artist, a, s.artist ?: s.title, s.source))) } },
-        s.albumId?.let { a -> tr("Go to the album") to { nav.push(Screen.MusicOf(MusicItem(MusicKind.Album, a, s.album ?: s.title, s.source, s.artist, s.art))) } },
-    ))
+        s.page?.let { page -> Doing(tr("Open its page"), Icons.globe, 3) { nav.push(Screen.Site(page)) } },
+        inList?.let { (id, i) -> Doing(tr("Remove from this playlist"), Icons.bin, danger = true) { m.removeFrom(id, i) } },
+        if (recent) Doing(tr("Remove from Played lately"), Icons.close, danger = true) { m.forgetRecent(setOf(s.key)) } else null,
+        s.artistId?.let { a -> Doing(tr("Go to the artist"), MusicIcons.person, 3) { nav.push(Screen.MusicOf(MusicItem(MusicKind.Artist, a, s.artist ?: s.title, s.source))) } },
+        s.albumId?.let { a -> Doing(tr("Go to the album"), MusicIcons.note, 3) { nav.push(Screen.MusicOf(MusicItem(MusicKind.Album, a, s.album ?: s.title, s.source, s.artist, s.art))) } },
+    )) { Art(s.title, s.art, 56.dp, round = s.live, radius = 10.dp) }
 }
 
 /** One of the person's playlists to put [songs] in, or a new one. */
 fun addToSheet(store: Store, nav: Nav, songs: List<Song>) {
     val m = store.music
     nav.sheet = Sheet(tr("Add to a playlist"), null, listOf(tr("New playlist") to { val id = m.newList(tr("My playlist {1}", m.saved.lists.size + 1), songs); nav.push(Screen.OwnMusic(id)); store.notice = tr("Added") }) +
-        m.saved.lists.map { l -> l.name to { m.addTo(l.id, songs); store.notice = tr("Added to {1}", l.name) } })
+        m.saved.lists.map { l -> l.name to { m.addTo(l.id, songs); store.notice = tr("Added to {1}", l.name) } },
+        marks = { SheetMark(if (it == 0) Icons.plus else MusicIcons.note, Hue.slate, if (it == 0) 1 else 2) },
+        head = SheetHead(tr("Add to a playlist"), songs.singleOrNull()?.title ?: counted(songs.size, "song"), songs.singleOrNull()?.artist) { songs.firstOrNull()?.let { Art(it.title, it.art, 56.dp, radius = 10.dp) } })
 }
 
 /** A song as a line of a list: its picture or number, name, artist, length, and what can be done with it. */
@@ -709,7 +711,10 @@ private fun OwnHead(id: String, shown: MusicListShown, edge: Dp, nav: Nav, inPan
 fun MiniPlayer(modifier: Modifier = Modifier) {
     val store = LocalStore.current; val p = store.music.player; val type = LocalType.current
     val s = p.now ?: return
-    val shape = RoundedCornerShape(10.dp)
+    // Over a page kept for it, glass in the cover's colour; else that colour, solid.
+    val behind = LocalBehind.current; val round = if (behind != null) 20.dp else 10.dp
+    val shape = RoundedCornerShape(round)
+    val cover = rememberCoverColour(s.art).value.let { if (it == Ink.base) Ink.raised else it }
     val drop = remember { Animatable(0f) }; val scope = rememberCoroutineScope()
     var tall by remember { mutableFloatStateOf(1f) }
     val gone = with(LocalDensity.current) { 160.dp.toPx() }
@@ -723,9 +728,9 @@ fun MiniPlayer(modifier: Modifier = Modifier) {
                 onDragCancel = { scope.launch { drop.animateTo(0f, spring()) } },
             ) { change, dy -> change.consume(); scope.launch { drop.snapTo((drop.value + dy).coerceAtLeast(0f)) } }
         }
-        .pressable(10.dp) { p.open = true }.clip(shape).background(rememberCoverColour(s.art).value.let { if (it == Ink.base) Ink.raised else it })) {
+        .pressable(round) { p.open = true }.clip(shape).then(if (behind != null) Modifier.then(LiquidGlass(behind, shape, barGlass(cover.takeIf { it != Ink.raised }))) else Modifier.background(cover))) {
         Row(Modifier.fillMaxWidth().padding(start = 8.dp, end = 4.dp, top = 8.dp, bottom = 8.dp), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
-            Art(s.title, s.art, 42.dp, round = s.live, radius = 4.dp)
+            Art(s.title, s.art, 42.dp, round = s.live, radius = if (behind != null) 10.dp else 4.dp)
             Column(Modifier.weight(1f)) {
                 Txt(s.title, type.label)
                 Txt(s.artist ?: if (s.live) tr("Live") else "", type.small.copy(color = Ink.ivory.copy(alpha = .7f)))
@@ -855,13 +860,13 @@ private fun QueuePart(nav: Nav?) {
         itemsIndexed(q.songs, key = { i, s -> "q$i" + s.key }) { i, s ->
             Box(Modifier.background(if (i == q.at) Ink.ivory.copy(alpha = .08f) else Color.Transparent, RoundedCornerShape(8.dp)).padding(horizontal = 8.dp)) {
                 SongLine(s, null, Modifier, {
-                    nav?.sheet = Sheet(s.title, s.artist, listOfNotNull(
-                        tr("Play it") to { p.playAt(i) },
-                        if (i > 0) tr("Move up") to { p.move(i, i - 1) } else null,
-                        if (i < q.songs.size - 1) tr("Move down") to { p.move(i, i + 1) } else null,
-                        if (i != q.at && i != q.at + 1) tr("Play next") to { p.move(i, if (i < q.at) q.at else q.at + 1) } else null,
-                        tr("Take out of the queue") to { p.remove(i) },
-                    ))
+                    nav?.sheet = menuOf(s.title, s.artist, listOf(
+                        Doing(tr("Play it"), Icons.play) { p.playAt(i) },
+                        if (i > 0) Doing(tr("Move up"), Icons.up) { p.move(i, i - 1) } else null,
+                        if (i < q.songs.size - 1) Doing(tr("Move down"), Icons.down) { p.move(i, i + 1) } else null,
+                        if (i != q.at && i != q.at + 1) Doing(tr("Play next"), Icons.next) { p.move(i, if (i < q.at) q.at else q.at + 1) } else null,
+                        Doing(tr("Take out of the queue"), Icons.close, danger = true) { p.remove(i) },
+                    ), main = true) { Art(s.title, s.art, 56.dp, round = s.live, radius = 10.dp) }
                 }) { p.playAt(i) }
             }
         }

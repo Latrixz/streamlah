@@ -228,6 +228,8 @@ fun parseStreams(text: String, addon: String): AddonStreams = runCatching {
             Subtitle(plainLabel(languageNamed(o.s("lang") ?: return@mapNotNull null)), o.s("url")?.takeIf { it.startsWith("http") } ?: return@mapNotNull null, of = of)
         }
     }
+    // The file's size, as Stremio's own field for it says (behaviorHints.videoSize), a number or a number in quotes.
+    fun sizeOf(hints: JsonObject?) = (hints?.get("videoSize") as? JsonPrimitive)?.contentOrNull?.toDoubleOrNull()?.takeIf { it > 0 && it < 1e14 }?.toLong() ?: 0
     fun words(s: JsonObject) = listOfNotNull(s.s("name"), s.s("title") ?: s.s("description")).joinToString(" ").replace(Regex("\\s+"), " ")
     AddonStreams(all.mapNotNull { s ->
         val url = s.s("url")?.takeIf { it.startsWith("http") } ?: return@mapNotNull null
@@ -239,13 +241,13 @@ fun parseStreams(text: String, addon: String): AddonStreams = runCatching {
         val path = url.substringBefore('?').lowercase()
         keepSubtitles(s, url)
         // Its file's name, where the add-on says it (Torrentio's debrid links): what kind of file a bare address gives (AirPlay can't open Matroska).
-        Stream(words.ifEmpty { addon }, url, qualityIn(words), if (path.endsWith(".m3u8")) "M3U8" else if (path.endsWith(".mpd")) "DASH" else "VIDEO", headers, false, hints?.s("filename"), from = addon)
+        Stream(words.ifEmpty { addon }, url, qualityIn(words), if (path.endsWith(".m3u8")) "M3U8" else if (path.endsWith(".mpd")) "DASH" else "VIDEO", headers, false, hints?.s("filename"), from = addon, bytes = sizeOf(hints))
     }.distinctBy { it.url }, all.mapNotNull { s ->
         val magnet = s.s("infoHash")?.takeIf { Regex("(?i)^[a-f0-9]{40}$|^[a-z2-7]{32}$").matches(it) }?.let { magnetOf(it, null, s.words("sources"), s.whole("fileIdx")) }
             ?: s.s("url")?.takeIf { it.startsWith("magnet:") } ?: return@mapNotNull null
         val words = words(s)
         keepSubtitles(s, magnet)
-        Stream(words.ifEmpty { addon }, magnet, qualityIn(words), TORRENT, emptyMap(), false, (s["behaviorHints"] as? JsonObject)?.s("filename"), from = addon)
+        Stream(words.ifEmpty { addon }, magnet, qualityIn(words), TORRENT, emptyMap(), false, (s["behaviorHints"] as? JsonObject)?.s("filename"), from = addon, bytes = sizeOf(s["behaviorHints"] as? JsonObject))
     }.distinctBy { it.url }, given.distinctBy { it.url }, all.mapNotNull(::errorIn).distinct())
 }.getOrDefault(AddonStreams(emptyList(), emptyList()))
 

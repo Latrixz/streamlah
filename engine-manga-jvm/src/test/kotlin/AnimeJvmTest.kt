@@ -22,12 +22,14 @@ class AnimeJvmTest {
         val index = ask("index", buildJsonObject { put("url", "$base/index.min.json") }).jsonObject
         println("ANIME index anime=${index["anime"]} ${index["extensions"]!!.jsonArray.size}")
         assertTrue(index["anime"]?.jsonPrimitive?.boolean == true)
-        val pb = Json.parseToJsonElement(host.ask(buildJsonObject { put("method", "index"); putJsonObject("params") { put("url", "$base/index.pb") } }.toString())).jsonObject
+        // The same list in its newer form: the same extensions, their languages and sites with them.
+        val pb = ask("index", buildJsonObject { put("url", "$base/index.pb") }).jsonObject
         println("ANIME pb ${pb.toString().take(600)}")
-        val apks = System.getProperty("apks").ifEmpty { null }?.split(",") ?: listOf(
-            "$base/apk/aniyomi-all.animeonsen-v16.12.apk",
-            "$base/apk/aniyomi-en.animegg-v14.3.apk",
-        )
+        assertTrue(pb["anime"]?.jsonPrimitive?.boolean == true)
+        fun JsonObject.its(k: String) = this["extensions"]!!.jsonArray.associate { it.jsonObject["package"].toString() to it.jsonObject[k].toString() }
+        for (k in listOf("version", "lang", "sites", "nsfw")) index.its(k).let { old -> pb.its(k).let { new -> println("ANIME $k differs: ${old.filter { (p, v) -> new[p] != v }.map { (p, v) -> "$p $v ${new[p]}" }.take(5)}") } }
+        val apks = System.getProperty("apks").ifEmpty { null }?.split(",") ?:
+            listOf("all.animeonsen", "en.animegg").mapNotNull { n -> index["extensions"]!!.jsonArray.firstOrNull { it.jsonObject["package"]!!.jsonPrimitive.content.endsWith(".$n") }?.jsonObject?.get("apk")?.jsonPrimitive?.content }
         val dir = File("build/anime-test").apply { mkdirs() }
         var played = 0
         for (url in apks) {

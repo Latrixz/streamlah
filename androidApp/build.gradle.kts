@@ -20,7 +20,9 @@ android {
     // A build to try a change on a phone beside the person's StreamLah, never over it: its own app, "StreamLah Test", with data of its own.
     create("trial") { initWith(getByName("release")); applicationIdSuffix = ".test"; versionNameSuffix = "-test"; manifestPlaceholders["appLabel"] = "Streamlah Test"; matchingFallbacks += "release" }
     // Streamlah TV: the televisions' own app (Platform.lite), over the same app and its data (the same id and key), its own APKs.
-    create("tv") { initWith(getByName("release")); manifestPlaceholders["appLabel"] = "Streamlah TV"; manifestPlaceholders["lite"] = "true"; matchingFallbacks += "release" } }
+    create("tv") { initWith(getByName("release")); manifestPlaceholders["appLabel"] = "Streamlah TV"; manifestPlaceholders["lite"] = "true"; matchingFallbacks += "release"
+        // Compiled as it is installed, on a slow chip, the app not opening until then: only what it was seen to use (tools/tv-profile.py), not the libraries' own lists.
+        optimization { baselineProfile { ignoreFromAllExternalDependencies = true } } } }
     splits { abi { isEnable = true; reset(); include("armeabi-v7a", "arm64-v8a"); isUniversalApk = false } }
     packaging { resources.excludes += setOf("META-INF/DEPENDENCIES", "META-INF/LICENSE*", "META-INF/NOTICE*", "META-INF/*.kotlin_module.bak") }
 }

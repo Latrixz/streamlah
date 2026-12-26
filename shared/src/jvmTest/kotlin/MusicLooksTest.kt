@@ -49,11 +49,11 @@ class MusicLooksTest {
         override fun homePlace(): KeepPlace? = null
     }
 
-    private fun shot(name: String, lang: String, wide: Boolean, page: @Composable (Nav) -> Unit, more: ComposeUiTest.(Store) -> Unit = {}) = runComposeUiTest {
+    private fun shot(name: String, lang: String, wide: Boolean, page: @Composable BoxScope.(Nav) -> Unit, mini: Boolean = true, more: ComposeUiTest.(Store) -> Unit = {}) = runComposeUiTest {
         val store = Store(P(DesktopPlatform(File("/tmp/none"), File("/tmp/none"), scope)), scope); val nav = Nav()
         runBlocking { store.start().join(); Lang.use(lang); store.music.sources.adding(Fake()); store.music.shown = "fake" }
         setContent { CompositionLocalProvider(LocalStore provides store, LocalType provides rememberType(), LocalWide provides wide, androidx.compose.ui.platform.LocalLayoutDirection provides if (Lang.rtl) androidx.compose.ui.unit.LayoutDirection.Rtl else androidx.compose.ui.unit.LayoutDirection.Ltr) {
-            Box(Modifier.size(if (wide) 1280.dp else 390.dp, if (wide) 800.dp else 844.dp).background(Ink.base)) { page(nav); if (!store.music.player.open) MiniPlayer(Modifier.align(Alignment.BottomCenter).padding(10.dp)) }
+            Box(Modifier.size(if (wide) 1280.dp else 390.dp, if (wide) 800.dp else 844.dp).background(Ink.base)) { page(nav); if (mini && !store.music.player.open) MiniPlayer(Modifier.align(Alignment.BottomCenter).padding(10.dp)) }
         } }
         repeat(15) { Thread.sleep(100); waitForIdle() }
         more(store)
@@ -64,6 +64,10 @@ class MusicLooksTest {
     private fun ComposeUiTest.playing(store: Store, open: Boolean = false) { runOnIdle { store.music.player.open = open; store.music.player.play((0..5).map(::song), 1, from = MusicItem(MusicKind.Album, "al1", "Harbour Songs", "fake")) } }
 
     @Test fun home() = shot("music-home", "en", true, { MusicScreen(it) }) { s -> playing(s); onNodeWithText("Trending this week").assertExists() }
+    /** The small player as glass in the cover's colour, over Music's page (LiquidGlass.kt). */
+    @Test fun miniGlass() = shot("music-mini-glass", "en", false, { nav -> LaunchedEffect(Unit) { Ink.use(Prefs(room = Room.Glass)) }
+        val behind = rememberBehind(); Box(Modifier.ground().keptBehind(behind)) { MusicScreen(nav) }
+        CompositionLocalProvider(LocalBehind provides behind) { MiniPlayer(Modifier.align(Alignment.BottomCenter).padding(bottom = 90.dp)) } }, mini = false) { s -> playing(s); repeat(5) { Thread.sleep(100); waitForIdle() } }.also { Ink.use(Prefs()) }
     @Test fun homeTamil() = shot("music-home-ta", "ta", false, { MusicScreen(it) }) { s -> playing(s) }
     @Test fun homeChinese() = shot("music-home-zh", "zh", false, { MusicScreen(it) }) { s -> playing(s) }
     @Test fun homeArabic() = shot("music-home-ar", "ar", false, { MusicScreen(it) }) { s -> playing(s) }
@@ -190,7 +194,7 @@ class MusicLooksTest {
         repeat(20) { Thread.sleep(100); waitForIdle() }
     } }
     /** Real songs and covers from Audius: Music's home, an album, and Now playing. MUSIC=1 LOOKS=<folder>. */
-    private fun real(name: String, wide: Boolean, page: @Composable (Nav) -> Unit, open: Boolean, album: Boolean = false) { if (System.getenv("MUSIC") != null) shot(name, "en", wide, page) { s ->
+    private fun real(name: String, wide: Boolean, page: @Composable BoxScope.(Nav) -> Unit, open: Boolean, album: Boolean = false) { if (System.getenv("MUSIC") != null) shot(name, "en", wide, page) { s ->
         val rows = runBlocking { s.music.sources.audius.home() }
         runOnIdle { s.music.sources.removing("fake"); s.music.shown = Audius.ID; s.music.player.open = open; s.music.player.play(rows.first().tracks.drop(1), 0, from = rows.first { it.items.isNotEmpty() }.items.first()) }
         repeat(60) { Thread.sleep(100); waitForIdle() }

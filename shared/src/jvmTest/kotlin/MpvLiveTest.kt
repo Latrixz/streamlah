@@ -70,6 +70,30 @@ class MpvLiveTest {
         listOf(video, episode, file).forEach { it.release() }
     }
 
+    /** What mpv really says of a live stream (measured of Channel U and CNA Originals): a "duration" as far as it has loaded, growing. It is live and has no length; a recording's is there at once and stays. */
+    @Test fun lengthThatGrows() {
+        for (format in listOf("hls", "dash", "mpegts")) {
+            val (core, video) = playing(if (format == "hls") "M3U8" else "VIDEO").also { (c, _) -> c.says["file-format"] = format; c.says["duration"] = "15.98"; c.says["demuxer-cache-time"] = "15.9" }
+            Thread.sleep(500); assertEquals(0, video.durationMs, "$format: not a length yet"); assertFalse(video.live && format != "hls")
+            core.says["duration"] = "23.98"; core.says["demuxer-cache-time"] = "23.8"; until("$format live") { video.live }
+            core.says["duration"] = "39.98"; core.says["demuxer-cache-time"] = "39.8"; Thread.sleep(500); assertEquals(0, video.durationMs); assertTrue(video.live)
+            assertEquals(LiveKind.Edge, video.liveKind(Title("A match", "https://a/m", "Some source", type = "Movie")))
+            video.release()
+            // A short episode, all of it loaded soon after: its length stays.
+            val (c2, short) = playing("M3U8").also { (c, _) -> c.says["file-format"] = format; c.says["duration"] = "90.0"; c.says["demuxer-cache-time"] = "4.0" }
+            until("$format length") { short.durationMs == 90_000L }; c2.says["demuxer-cache-time"] = "90.0"; Thread.sleep(500)
+            assertEquals(90_000, short.durationMs); assertFalse(short.live); short.release()
+        }
+        // Taken for a recording at first (a DASH channel whose sound came well before its picture), and grown after.
+        val (core, late) = playing("DASH").also { (c, _) -> c.says["file-format"] = "dash"; c.says["duration"] = "6.0"; c.says["demuxer-cache-time"] = "2.0" }
+        until("a length") { late.durationMs == 6_000L }; core.says["duration"] = "14.0"; core.says["demuxer-cache-time"] = "5.0"
+        until("live after all") { late.live && late.durationMs == 0L }; late.release()
+        // An episode whose last piece runs over its list's length stays a recording.
+        val (c3, over) = playing("M3U8").also { (c, _) -> c.says["file-format"] = "hls"; c.says["duration"] = "1440.0"; c.says["demuxer-cache-time"] = "30.0" }
+        until("its length") { over.durationMs == 1_440_000L }; c3.says["duration"] = "1446.0"; c3.says["demuxer-cache-time"] = "1446.0"; Thread.sleep(500)
+        assertFalse(over.live); assertEquals(1_446_000, over.durationMs); over.release()
+    }
+
     /** A subtitle background asked for is a box behind them on iPhone's mpv too (a user saw none); without one the shadow keeps its colour. */
     @Test fun subtitleBox() {
         val (core, video) = playing("MP4")

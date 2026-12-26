@@ -46,7 +46,10 @@ fun NuvioFolderScreen(s: Screen.Folder, nav: Nav) {
                 val r = shown[i].value
                 TitleRow(r.name, r.pager.items, cardW, edge, {}, if (i == lead) first else null, null, s.opened to back, r.pager, onAll = { nav.push(Screen.Listing(r.name, s.folder.name, r.pager)) }) { t -> s.opened = r.name + t.key; nav.push(Screen.DetailsOf(t)) }
             }
-            if (shown.isEmpty()) item(key = "none") { Txt(s.rows.firstNotNullOfOrNull { it.pager.failed } ?: tr("Nothing found"), type.small, Modifier.padding(horizontal = edge, vertical = 20.dp), maxLines = 4) }
+            if (shown.isEmpty()) item(key = "none") {
+                val bad = s.rows.firstOrNull { it.pager.failed != null }?.pager; val why = bad?.failed; val at = Modifier.padding(horizontal = edge, vertical = 20.dp)
+                if (why != null) NotReached(why, bad.blocked, nav, at) { s.rows.forEach { if (it.pager.failed != null) it.pager.next() } } else Txt(tr("Nothing found"), type.small, at, maxLines = 4)
+            }
         }
     }
 }

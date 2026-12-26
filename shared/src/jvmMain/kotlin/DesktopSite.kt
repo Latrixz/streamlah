@@ -46,10 +46,11 @@ internal class DesktopSiteView(private val page: WebHelper.Page, start: String, 
             if (u.startsWith(SHIELD)) u.removePrefix(SHIELD).let { k -> if (k.startsWith("popup:")) stopped(BlockKind.Popup, hostIn(k.removePrefix("popup:")).orEmpty()) else if (k.startsWith("ad:")) stopped(BlockKind.Request, hostIn(k.removePrefix("ad:")).orEmpty()) }
             else asked(u)
         }
-        page.onStop = { k, host -> stopped(if (k == "popup") BlockKind.Popup else BlockKind.Jump, host) }
+        page.onStop = { k, host, u -> stopped(if (k == "popup") BlockKind.Popup else BlockKind.Jump, host, u) }
         page.onShut = { gone = true }
         page.onTab = { u -> opensTab?.invoke(u) ?: go(u) }
         page.onPressed = { pressedPage() }
+        page.strict(StrictSites.now)
         page.load(start, emptyMap())
         page.dockHere(hostIn(start) ?: start)
         // Where it is and its name, as the page says (the helper tells of every frame's address, not only the page's).
@@ -111,6 +112,7 @@ internal class DesktopSiteView(private val page: WebHelper.Page, start: String, 
     override fun resume() { page.hideHere(false); if (own) page.hideOwn(false) }
     override fun close() { scope.cancel(); page.onShut = null; page.close() }
     override fun allowPopups(on: Boolean) { super.allowPopups(on); page.popups(on) }
+    override fun strict(sites: Set<String>) = page.strict(sites)
     override fun shield(on: Boolean) = page.shield(on)
     override suspend fun eval(script: String) = page.eval(script)
     override suspend fun cookies(url: String) = page.cookies(url)

@@ -18,7 +18,7 @@ class NamesakeTest {
         val uk = """{"id":237243,"name":"Big Brother","original_name":"Big Brother","first_air_date":"2023-10-08","origin_country":["GB"]}"""
         val cn = """{"id":218642,"name":"My Senior Brother is Too Steady","original_name":"师兄啊师兄","first_air_date":"2023-01-19","origin_country":["CN"]}"""
         val near = """{"id":79514,"name":"What's Wrong with My Big Brother","first_air_date":"2018-04-04","origin_country":["CN"]}"""
-        fun season(name: String) = """{"season/1":{"episodes":[{"episode_number":1,"name":"$name 1","still_path":"/$name-1.jpg"},{"episode_number":2,"name":"$name 2","still_path":"/$name-2.jpg"}]}}"""
+        fun season(name: String) = """{"season/1":{"episodes":[{"episode_number":1,"name":"$name 1","overview":"About $name 1.","still_path":"/$name-1.jpg"},{"episode_number":2,"name":"$name 2","still_path":"/$name-2.jpg"}]}}"""
         return object : Platform by real {
             override suspend fun read(name: String): String? = files[name]
             override suspend fun write(name: String, text: String) { files[name] = text }
@@ -79,9 +79,30 @@ class NamesakeTest {
         s.findLooks(t, details("China"), eps)
         assertEquals("steady 1", s.looks(t)?.of(eps[0])?.name)
         withTimeout(5000) { while ("steady 1" !in files["looks.json"]!!) delay(10) }
-        assertTrue("\"v\":1" in files["looks.json"]!!)
+        assertTrue("\"v\":3" in files["looks.json"]!!)
         // Once: nothing is asked the next time.
         val again = store(platform()); withTimeout(5000) { while (again.looks(t) == null) delay(10) }
         asked.clear(); again.findLooks(t, details("China"), eps); assertEquals(emptyList(), asked.toList())
+        // What an episode is about is kept too (the owner: the player's Episodes had only pictures after the app was closed).
+        assertEquals("About steady 1.", again.episodePlot(t, eps[0]))
+    }
+
+    /** Kept by a version that didn't keep what they are about: asked for once more, and never again, though one has none. */
+    @Test fun aboutAskedOnce() = runBlocking<Unit> {
+        files["looks.json"] = """{"${t.key}":{"unnumbered":1,"seasons":true,"at":${System.currentTimeMillis()},"v":2,"eps":[{"s":1,"n":1,"name":"steady 1","pic":"https://x/steady-1.jpg"},{"s":1,"n":2,"name":"steady 2","pic":"https://x/steady-2.jpg"}],"posters":{}}}"""
+        val s = store(platform()); withTimeout(5000) { while (s.looks(t) == null) delay(10) }; assertNull(s.episodePlot(t, eps[0]))
+        s.findLooks(t, details("China"), eps); assertEquals("About steady 1.", s.episodePlot(t, eps[0])); assertNotNull(s.looks(t)?.of(eps[0])?.picture)
+        asked.clear(); s.findLooks(t, details("China"), eps); assertEquals(emptyList(), asked.toList())
+    }
+
+    /** The same of an anime, from Kitsu: its picture stays where Kitsu has only the words. */
+    @Test fun animeAboutAskedOnce() = runBlocking<Unit> {
+        val a = Title("Black Clover", "https://k/bc", "src", type = "Anime", year = 2026); val d = Details(a, null, null, emptyList(), null, null, eps, emptyList(), ids = mapOf("mal" to "5"))
+        files["looks.json"] = """{"${a.key}":{"unnumbered":0,"seasons":false,"at":${System.currentTimeMillis()},"kitsu":"77","v":2,"eps":[{"s":0,"n":1,"name":"One","pic":"https://x/1.jpg"},{"s":0,"n":2,"name":"Two","pic":"https://x/2.jpg"}]}}"""
+        val p = platform(); val s = store(object : Platform by p { override suspend fun fetch(url: String) = if ("kitsu.io" in url && "episodes" in url) { asked += url; """{"data":[{"attributes":{"number":1,"canonicalTitle":"One","synopsis":"It begins."}},{"attributes":{"number":2,"canonicalTitle":"Two"}}]}""" } else p.fetch(url) })
+        withTimeout(5000) { while (s.looks(a) == null) delay(10) }
+        // From Keep watching: no details known.
+        s.findLooks(a, null, eps); assertEquals("It begins.", s.episodePlot(a, eps[0])); assertEquals("https://x/1.jpg", s.looks(a)?.of(eps[0])?.picture)
+        asked.clear(); s.findLooks(a, d, eps); assertEquals(emptyList(), asked.filter { "kitsu" in it })
     }
 }

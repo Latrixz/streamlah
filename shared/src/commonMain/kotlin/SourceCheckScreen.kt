@@ -181,7 +181,8 @@ private fun Dot(h: Store.Health) {
  * and "KissKH", the case and marks aside): by each such name, the keys of all the extensions it is in.
  */
 fun twinsOf(sources: List<Pair<String, String>>): Map<String, List<String>> {
-    fun norm(x: String) = x.lowercase().filter { it.isLetterOrDigit() }
-    val groups = sources.filter { norm(it.first).isNotEmpty() }.groupBy { norm(it.first) }.mapValues { (_, v) -> v.map { it.second }.distinct() }.filterValues { it.size > 1 }
-    return sources.mapNotNull { (name, _) -> groups[norm(name)]?.let { name to it } }.toMap()
+    val groups = sources.filter { sourceNorm(it.first).isNotEmpty() }.groupBy { sourceNorm(it.first) }.mapValues { (_, v) -> v.map { it.second }.distinct() }.filterValues { it.size > 1 }
+    return sources.mapNotNull { (name, _) -> groups[sourceNorm(name)]?.let { name to it } }.toMap()
 }
+/** A source's name as two of the same site share it: the case and marks aside. */
+fun sourceNorm(x: String) = x.lowercase().filter { it.isLetterOrDigit() }

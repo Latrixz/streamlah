@@ -23,14 +23,14 @@ fun markedPlace(mark: Float?, durationMs: Long): Long? {
  * its own), nor once seen to its end.
  */
 @Composable
-internal fun MarkedPlace(player: Player, title: Title, episode: Episode, opens: Int, startedAt: Long, here: Boolean) {
+internal fun MarkedPlace(player: Player, title: Title, episode: Episode, opens: Int, startedAt: Long, here: Boolean, /** The player was given this opening's stream (a torrent's comes later). */ given: () -> Boolean) {
     val store = LocalStore.current
     LaunchedEffect(opens, episode.data) {
         if (!here || startedAt > 0 || store.party.active || title.type == "Live" || title.source == LIVE || title.trailer) return@LaunchedEffect
         val mark = store.marks(title)[episode.id] ?: return@LaunchedEffect
         if (mark >= FINISHED) return@LaunchedEffect
         // The length of what opened now, not the episode's before (a player says its old one until the new one shows).
-        val d = snapshotFlow { if (player.showing) player.durationMs else 0L }.first { it > 0 }
+        val d = snapshotFlow { if (player.showing && given()) player.durationMs else 0L }.first { it > 0 }
         val at = markedPlace(mark, d) ?: return@LaunchedEffect
         if (player.positionMs < at - 5_000) player.seekTo(at)
     }

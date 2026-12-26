@@ -176,6 +176,9 @@ fun UpdateBanner(store: Store, nav: Nav, modifier: Modifier) {
         val before = had[0]; had[0] = act != null
         if (act != null) doIt.take() else if (before == true) about.take()
     }
+    // A TV asked first what it takes ([updateAsk]): back here after, on Update again or, once it goes, on its words.
+    var asked by remember { mutableStateOf(false) }
+    if (store.platform.keys) LaunchedEffect(nav.closedSheet) { if (asked) { asked = false; kotlinx.coroutines.delay(60); if (act != null) doIt.take() else about.take() } }
     // Put away while it had the focus: the page has it back.
     fun away() { nav.closedSheet++ }
     fun gone() { when (u.step) { UpdateStep.Idle -> u.offered = null; UpdateStep.Down, UpdateStep.Ready -> u.away = true; else -> u.hide() }; away() }
@@ -204,7 +207,7 @@ fun UpdateBanner(store: Store, nav: Nav, modifier: Modifier) {
                     else -> tr("The update didn't finish")
                 }, type.small.copy(color = if (failed) Ink.chili else Ink.mute), Modifier.padding(top = 2.dp), maxLines = 1)
             }
-            if (act != null) Box(Modifier.focusRequester(doIt).pressable(18.dp, ring = Ink.ivory) { if (u.step == UpdateStep.Asked) u.hide(); u.install(r, show = false) }.background(Ink.pandan, RoundedCornerShape(18.dp)).padding(horizontal = 16.dp, vertical = 9.dp), Alignment.Center) {
+            if (act != null) Box(Modifier.focusRequester(doIt).pressable(18.dp, ring = Ink.ivory) { if (u.step == UpdateStep.Asked) u.hide(); u.install(r, show = false); asked = nav.sheet != null }.background(Ink.pandan, RoundedCornerShape(18.dp)).padding(horizontal = 16.dp, vertical = 9.dp), Alignment.Center) {
                 Txt(act, type.label.copy(color = Ink.on, fontWeight = FontWeight.Bold), maxLines = 1)
             }
             if (u.step == UpdateStep.Idle || failed) Box(Modifier.size(36.dp).pressable(18.dp) { gone() }.semantics { contentDescription = tr("Not now") }, Alignment.Center) { Icon(Icons.close, 18.dp, Ink.mute) }
@@ -258,6 +261,16 @@ private fun SideloadStep(n: Int, what: String, note: String?) {
     }
 }
 
+/** Before a TV's update: that Streamlah won't open while Android installs it, and for how long; [go] on with it. Not now leaves it offered. */
+internal fun updateAsk(r: Release, go: () -> Unit) = Sheet(tr("Install Streamlah {1}", r.version),
+    tr("When you accept Android's question, Streamlah closes and won't open until Android is done, which can take up to 5 minutes. Leave the TV on, then open it again."),
+    listOf(tr("Update") to go, tr("Not now") to {}))
+
+/** Before a TV's app is installed again to be compiled: that it won't open meanwhile, and for how long (two and a half minutes on the projector, the TV's own list of what to compile being short: tools/tv-profile.py). */
+private fun fasterSheet(store: Store, nav: Nav) = Sheet(tr("Make Streamlah faster on this TV"),
+    tr("Streamlah will close and won't open until Android is done, which can take up to 5 minutes. Leave the TV on, then open it again."),
+    listOf(tr("Start") to { store.makeFaster(); nav.closedSheet++ }, tr("Not now") to {}))
+
 /** Where a TV keeps the version it was asked about being made faster, and put it off ([Store.fasterNotNow]): this device's own, never synced. */
 internal const val FASTER_ASKED = "faster-asked.txt"
 
@@ -265,6 +278,9 @@ internal const val FASTER_ASKED = "faster-asked.txt"
  * A TV running uncompiled ([Store.slowHere]), in a bar as its update's: Make it faster installs the app again over itself with its
  * profile, Android asking first, so it is compiled as it installs; lists and settings stay. Not while an update is offered or coming
  * (that update brings its profile). Taking the focus as it comes, as the update's bar does.
+ *
+ * What to expect is asked first: Android lets nothing of the app run until it is done (6 and a half minutes on the owner's projector,
+ * who took it for broken: "it closes and I cannot open it"), so nothing can be said then. Not now there leaves the bar; its ✕ puts it off.
  */
 @Composable
 fun FasterBanner(store: Store, nav: Nav, modifier: Modifier) {
@@ -273,14 +289,17 @@ fun FasterBanner(store: Store, nav: Nav, modifier: Modifier) {
     val shape = RoundedCornerShape(20.dp)
     val doIt = remember { FocusRequester() }
     if (store.platform.keys) LaunchedEffect(Unit) { doIt.take() }
+    // Asked and left: back on the button, once the page beneath has done with the focus.
+    var asked by remember { mutableStateOf(false) }
+    if (store.platform.keys) LaunchedEffect(nav.closedSheet) { if (asked) { asked = false; kotlinx.coroutines.delay(60); doIt.take() } }
     Row(modifier.widthIn(max = 640.dp).fillMaxWidth().shadow(16.dp, shape).background(Ink.panel, shape).border(1.dp, Ink.line, shape).clip(shape)
         .padding(start = 10.dp, end = 8.dp, top = 10.dp, bottom = 10.dp), Arrangement.spacedBy(10.dp), Alignment.CenterVertically) {
         Box(Modifier.size(40.dp).background(Ink.pandan.copy(alpha = .16f), RoundedCornerShape(20.dp)), Alignment.Center) { Icon(Icons.sparkle, 20.dp, Ink.pandan) }
         Column(Modifier.weight(1f).padding(horizontal = 4.dp, vertical = 2.dp)) {
             Txt(tr("Make Streamlah faster on this TV"), type.label.copy(color = Ink.ivory, fontWeight = FontWeight.Bold), maxLines = 1)
-            Txt(tr("Installed by hand, it runs slowly until Android readies it. Your lists and settings stay."), type.small.copy(color = Ink.mute), Modifier.padding(top = 2.dp), maxLines = 2)
+            Txt(tr("It closes for a few minutes while Android readies it. Your lists and settings stay."), type.small.copy(color = Ink.mute), Modifier.padding(top = 2.dp), maxLines = 3)
         }
-        Box(Modifier.focusRequester(doIt).pressable(18.dp, ring = Ink.ivory) { store.makeFaster(); nav.closedSheet++ }.background(Ink.pandan, RoundedCornerShape(18.dp)).padding(horizontal = 16.dp, vertical = 9.dp), Alignment.Center) {
+        Box(Modifier.focusRequester(doIt).pressable(18.dp, ring = Ink.ivory) { asked = true; nav.sheet = fasterSheet(store, nav) }.background(Ink.pandan, RoundedCornerShape(18.dp)).padding(horizontal = 16.dp, vertical = 9.dp), Alignment.Center) {
             Txt(tr("Make it faster"), type.label.copy(color = Ink.on, fontWeight = FontWeight.Bold), maxLines = 1)
         }
         Box(Modifier.size(36.dp).pressable(18.dp) { store.fasterNotNow(); nav.closedSheet++ }.semantics { contentDescription = tr("Not now") }, Alignment.Center) { Icon(Icons.close, 18.dp, Ink.mute) }

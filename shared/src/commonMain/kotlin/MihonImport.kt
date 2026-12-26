@@ -10,51 +10,87 @@ package com.streamlah
  *  - 101 the sources: name (1), id (2), for those not installed here
  *  - 106 the lists of extensions: their address (1)
  * A chapter: url (1), name (2), read (4), last page read (6, from 0), number (9). History: the chapter's url (1), when (2).
+ *
+ * Aniyomi's (and its forks', and what Kototoro makes for it) has anime beside, in the same form, an episode's place in ms (6)
+ * and its length (16): the anime at 3 and their categories at 4, or at 501 and 502 since it says so (500); their sources at 103
+ * or 503; lists of extensions at 106 (manga; installed .apks in the older ones) and 108, the anime's at 107 or 505.
+ * Kototoro's own backup is another thing ([parseKototoroBackup]), read into the same.
  */
 @kotlinx.serialization.Serializable
-data class MihonBackup(val manga: List<Manga>, val categories: List<String>, val sources: Map<String, String>, val repos: List<String>) {
+data class MihonBackup(val manga: List<Manga>, val categories: List<String>, val sources: Map<String, String>, val repos: List<String>,
+    /** Aniyomi's lists of extensions. */ val animeRepos: List<String> = emptyList(), /** CloudStream's. */ val cloudRepos: List<String> = emptyList(),
+    /** The app that made it, as it is called. */ val app: String = "Mihon",
+    /** The site of a source, by its key, where its titles say it: a source without a name is found by it. */ val sites: Map<String, String> = emptyMap()) {
     @kotlinx.serialization.Serializable
-    data class Chapter(val url: String, val name: String, val read: Boolean, val lastPage: Int, val number: Float)
+    data class Chapter(val url: String, val name: String, val read: Boolean, val lastPage: Int, /** Below 0 where the backup says none. */ val number: Float,
+        /** An episode's place, and its length, in ms. */ val at: Long = 0, val of: Long = 0)
     @kotlinx.serialization.Serializable
     data class Manga(val source: String, val url: String, val title: String, val cover: String?, val favorite: Boolean, val added: Long,
-        val chapters: List<Chapter>, /** Names of its categories. */ val categories: List<String>, /** Chapter url to when it was last read. */ val history: Map<String, Long>) {
+        val chapters: List<Chapter>, /** Names of its categories. */ val categories: List<String>, /** Chapter url to when it was last read. */ val history: Map<String, Long>,
+        /** Where it was left, of Kototoro's own backup, which has no chapters. */ val place: KotoPlace? = null, /** NSFW by its own word. */ val nsfw: Boolean = false, /** What it is, where its source doesn't say. */ val type: String? = null) {
         /** Only what an import uses of its chapters: those read or in its history, and its last (what the library's update counts from). */
-        fun slim() = copy(chapters = chapters.filter { c -> c.read || c.url in history || c === chapters.maxByOrNull { it.number } })
+        fun slim() = copy(chapters = chapters.filter { c -> c.read || c.at > 0 || c.url in history || c === chapters.maxByOrNull { it.number } })
     }
     /** In the library (not kept for history alone). */
     val library get() = manga.filter { it.favorite }
-    /** Chapters marked read, of all. */
-    val read get() = manga.sumOf { m -> m.chapters.count { it.read } }
+    private fun marked(anime: Boolean) = manga.sumOf { m -> if ((cameFrom(m.source) == CameFrom.Aniyomi) == anime) m.chapters.count { it.read } else 0 }
+    /** Chapters marked read, and episodes watched, of all. */
+    val chaptersRead get() = marked(false)
+    val episodesSeen get() = marked(true)
+    /** Of manga alone, as Mihon's. */
+    val plain get() = app == "Mihon"
+    /** Says only how far each title was, not which chapters were read (Kototoro's own). */
+    val placed get() = manga.any { it.place != null }
+    /** How many of the library are what, by name. */
+    val kinds: List<Pair<String, Int>> get() {
+        val of = library.groupingBy { m -> when (cameFrom(m.source)) {
+            CameFrom.Mihon -> 0; CameFrom.Tsundoku, CameFrom.IReader, CameFrom.LNReader -> 1; CameFrom.Aniyomi -> 2; CameFrom.CloudStream -> 3
+            CameFrom.Other -> when (m.type) { NovelParts.KIND -> 1; "Video" -> 3; else -> 0 } } }.eachCount()
+        return listOf(tr("Manga"), tr("Novels"), tr("Anime"), tr("Films and shows")).mapIndexed { i, n -> n to (of[i] ?: 0) }
+    }
     /** Its categories that the library uses. */
     val usedCategories get() = categories.filter { c -> library.any { c in it.categories } }
 }
 
-/** What a title from a Mihon backup is kept under when its source isn't installed: "mihon:<its id>/<its name>". */
+/** What a title from a backup is kept under when its source isn't installed: "mihon:<its id, or its key ([cameFrom])>/<its name>". */
 const val MIHON_GONE = "mihon:"
-fun goneMihonSource(id: String, name: String) = "$MIHON_GONE$id/$name"
+fun goneMihonSource(id: String, name: String) = "$MIHON_GONE${id.replace('/', '_')}/$name"
 /** The Mihon id of a source [goneMihonSource] stood in for, else null. */
 fun goneMihonId(source: String) = source.takeIf { it.startsWith(MIHON_GONE) }?.substring(MIHON_GONE.length)?.substringBefore('/')?.ifEmpty { null }
+fun goneMihonName(source: String) = source.substringAfter('/', "")
 
 /** Null when [bytes] aren't a Mihon (or Tachiyomi) backup. */
 fun parseMihonBackup(bytes: ByteArray): MihonBackup? = runCatching {
     val raw = if (bytes.size > 2 && bytes[0] == 0x1f.toByte() && bytes[1] == 0x8b.toByte()) gunzip(bytes) else bytes
     val root = Proto(raw)
     if (!root.valid) return null
-    val categories = root.messages(2).map { c -> (c.string(1) ?: "") to c.long(2) }.filter { it.first.isNotBlank() }.sortedBy { it.second }
-    val byOrder = categories.associate { it.second to it.first }
-    val manga = root.messages(1).mapNotNull { m ->
-        val url = m.string(2) ?: return@mapNotNull null
-        val chapters = m.messages(16).mapNotNull { c ->
-            MihonBackup.Chapter(c.string(1) ?: return@mapNotNull null, c.string(2) ?: "", c.bool(4), c.long(6).toInt(), c.float(9))
+    fun categories(vararg at: Int) = at.flatMap { root.messages(it) }.map { c -> (c.string(1) ?: "") to c.long(2) }.filter { it.first.isNotBlank() }.sortedBy { it.second }
+    val categories = categories(2); val animeCategories = categories(4, 502)
+    fun title(m: Proto, key: (Long) -> String, byOrder: Map<Long, String>): MihonBackup.Manga? {
+        val url = m.string(2) ?: return null
+        val all = m.messages(16)
+        // Protobuf leaves out a 0: one chapter alone without a number is chapter 0. Several are of a backup that has none
+        // (Kototoro's export), and all were taken for chapter 0.
+        val unnumbered = all.count { !it.has(9) }; val none = if (unnumbered == 1 && all.size > 1) 0f else -1f
+        val chapters = all.mapNotNull { c ->
+            MihonBackup.Chapter(c.string(1) ?: return@mapNotNull null, c.string(2) ?: "", c.bool(4), c.long(6).toInt(), if (c.has(9)) c.float(9) else none, c.long(6), c.long(16))
         }
-        MihonBackup.Manga(m.long(1).toString(), url, m.string(3)?.ifBlank { null } ?: url, m.string(9)?.ifBlank { null },
+        return MihonBackup.Manga(key(m.long(1)), url, m.string(3)?.ifBlank { null } ?: url, m.string(9)?.ifBlank { null },
             m.has(100).let { has -> !has || m.bool(100) }, m.long(13), chapters,
             m.longs(17).mapNotNull { byOrder[it] }.distinct(),
             m.messages(104).mapNotNull { h -> h.string(1)?.let { it to h.long(2) } }.toMap())
     }
-    val sources = root.messages(101).associate { s -> s.long(2).toString() to (s.string(1) ?: "") }
-    val repos = root.messages(106).mapNotNull { it.string(1)?.trim()?.trimEnd('/')?.ifEmpty { null } }
-    if (manga.isEmpty() && repos.isEmpty()) null else MihonBackup(manga, categories.map { it.first }, sources, repos)
+    val byOrder = categories.associate { it.second to it.first }; val animeByOrder = animeCategories.associate { it.second to it.first }
+    // An episode's place is its time; a chapter's its page.
+    val manga = root.messages(1).mapNotNull { m -> title(m, { it.toString() }, byOrder)?.let { t -> t.copy(chapters = t.chapters.map { it.copy(at = 0, of = 0) }) } }
+    val anime = (root.messages(3) + root.messages(501)).mapNotNull { m -> title(m, { "ANIYOMI_$it" }, animeByOrder) }
+    val sources = root.messages(101).associate { s -> s.long(2).toString() to (s.string(1) ?: "") } +
+        (root.messages(103) + root.messages(503)).associate { s -> "ANIYOMI_" + s.long(2) to (s.string(1) ?: "") }
+    fun lists(vararg at: Int) = at.flatMap { root.messages(it) }.mapNotNull { it.string(1)?.trim()?.trimEnd('/')?.takeIf { u -> u.startsWith("http") } }.distinct()
+    val repos = lists(106, 108); val animeRepos = lists(107, 505)
+    val aniyomi = anime.isNotEmpty() || animeRepos.isNotEmpty() || root.has(500) || root.has(103)
+    if (manga.isEmpty() && anime.isEmpty() && repos.isEmpty() && animeRepos.isEmpty()) null
+    else MihonBackup(manga + anime, (categories + animeCategories).map { it.first }.distinct(), sources, repos, animeRepos, app = if (aniyomi) "Aniyomi" else "Mihon")
 }.getOrNull()
 
 /** A protobuf message, its fields by number as they came (a repeated one many times). */

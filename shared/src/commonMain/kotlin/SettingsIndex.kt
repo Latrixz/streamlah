@@ -31,6 +31,8 @@ val settingsIndex: List<Pair<Part, String>> = listOf(
     Part.Share to "Live TV playlists",
     Part.Share to "Websites",
     Part.Share to "Open a shared set",
+    Part.Remote to "Allow phones to control this screen", Part.Remote to "Ask before a phone replaces what is playing", Part.Remote to "Add the extension a title needs", Part.Remote to "Add a phone",
+    Part.Remote to "Take what plays on a screen", Part.Remote to "Phones", Part.Remote to "Your screens", Part.Remote to "Add a TV or computer",
     Part.Live to "Playlists",
     Part.Live to "Free channels by country",
     Part.Live to "From a file",
@@ -63,7 +65,7 @@ val settingsIndex: List<Pair<Part, String>> = listOf(
     Part.Backup to "Restore",
     Part.Backup to "From other apps",
     Part.Backup to "Import from CloudStream",
-    Part.Backup to "Import from Mihon",
+    Part.Backup to "Import from Mihon, Aniyomi or Kototoro",
     Part.Backup to "Import a Nuvio collection",
     Part.Appearance to "Theme",
     Part.Appearance to "Your themes",
@@ -80,6 +82,9 @@ val settingsIndex: List<Pair<Part, String>> = listOf(
     Part.Appearance to "Home rows",
     Part.Appearance to "Top bar",
     Part.Appearance to "Search on Home",
+    Part.Appearance to "Search results",
+    Part.Appearance to "Keys on the Search page",
+    Part.Appearance to "Categories on Home",
     Part.Appearance to "Home style",
     Part.Appearance to "Banner",
     Part.Appearance to "Spacing",
@@ -94,6 +99,7 @@ val settingsIndex: List<Pair<Part, String>> = listOf(
     Part.Appearance to "Say where a title continues",
     Part.Appearance to "Tags on posters",
     Part.Appearance to "Scores on posters",
+    Part.Appearance to "Tags from a title's full name",
     Part.Appearance to "Sharper posters",
     Part.Appearance to "Channels in circles",
     Part.Appearance to "Share a look",
@@ -101,6 +107,7 @@ val settingsIndex: List<Pair<Part, String>> = listOf(
     Part.Appearance to "Letters",
     Part.Appearance to "Font",
     Part.Appearance to "Text size",
+    Part.Appearance to "Time format",
     Part.Appearance to "Easier to see",
     Part.Appearance to "High contrast",
     Part.Appearance to "Thicker focus ring",
@@ -123,6 +130,7 @@ val settingsIndex: List<Pair<Part, String>> = listOf(
     Part.TitlePage to "Source's own name",
     Part.TitlePage to "Episodes",
     Part.TitlePage to "Episode layout",
+    Part.TitlePage to "Season posters",
     Part.TitlePage to "Trailers",
     Part.TitlePage to "Trailer in the picture",
     Part.TitlePage to "Start with sound",
@@ -271,6 +279,7 @@ val settingsIndex: List<Pair<Part, String>> = listOf(
     Part.Player to "Streams while it opens",
     Part.Player to "Stream names as given",
     Part.Player to "Details while paused",
+    Part.Player to "Show details after",
     Part.Player to "Age rating as it starts",
     Part.Player to "Show as it starts",
     Part.Player to "Quality",
@@ -281,6 +290,8 @@ val settingsIndex: List<Pair<Part, String>> = listOf(
     Part.Player to "Like my sound language",
     Part.Player to "Streams in other languages or qualities",
     Part.Player to "Which plays first",
+    Part.Player to "Sources to play first",
+    Part.Player to "File size",
     Part.Player to "Choose the stream myself",
     Part.Player to "Play first: streams that say",
     Part.Player to "Play last: streams that say",
@@ -401,11 +412,15 @@ val christmasSettings = setOf("Snow at Christmas", "Christmas touches")
 val touchOnlySettings = setOf("Small window when I leave", "Open the player", "Turn the phone with the video", "Time and battery", "Swipe on the left", "Swipe on the right", "Double tap to move", "Double tap the middle to pause", "Swipe sideways to seek")
 /** The lines of Settings' own list that aren't a page of Settings, and what else each is found by: search shows the line itself. */
 val frontSettings = mapOf("Ask who's watching at the start" to listOf("profile"), "Add extensions" to listOf("A link, a short code, or search", "repo", "add-on"), "Discover" to listOf("directory"), "Installed" to listOf("extensions"),
-    "Update extensions by themselves" to emptyList(), "Watch party" to emptyList(), "Version" to listOf("Check for updates"), "Developer" to emptyList())
+    "Update extensions by themselves" to emptyList(), "Find sources added twice" to listOf("duplicate", "Added twice"), "Watch party" to emptyList(), "Version" to listOf("Check for updates"), "Developer" to emptyList())
 /** Whether a page has this line now: some come only with what is chosen above them, and search doesn't offer what isn't there. */
 fun settingThere(part: Part, name: String, store: Store, wide: Boolean): Boolean { val p = store.prefs; return when (part to name) {
     Part.Appearance to "Glass effect" -> p.room != Room.Glass
     Part.Player to "Show as it starts" -> p.startRating
+    Part.Player to "Show details after" -> p.pauseDetails
+    Part.Appearance to "Keys on the Search page" -> Lite.on
+    Part.Appearance to "Categories on Home" -> Lite.on && p.categories
+    Part.Appearance to "Home style", Part.HomeRows to "Out today in the banner" -> !Lite.on
     Part.Player to "Darkness" -> p.controlShade == Shade.Own
     Part.Player to "Streams in other languages or qualities" -> mineOf(p) != null
     Part.Player to "Intro and openings", Part.Player to "Recap", Part.Player to "Credits and endings" -> p.skips
@@ -419,5 +434,13 @@ fun settingThere(part: Part, name: String, store: Store, wide: Boolean): Boolean
     Part.Space to "Locking", Part.Space to "What's in it", Part.Space to "Only in this space", Part.Space to "Speed videos start at" -> store.space != null
     Part.Space to "Secure DNS" -> store.space != null && store.platform.hasDns
     Part.Downloads to "Moving downloads" -> store.downloads.moving != null
+    // A TV's or computer's lines of the phone remote, and a phone's.
+    Part.Remote to "Allow phones to control this screen" -> store.remoteHost.can
+    Part.Remote to "Ask before a phone replaces what is playing", Part.Remote to "Add a phone" -> store.remoteHost.can && store.remoteHost.kept.on
+    Part.Remote to "Add the extension a title needs" -> !store.remoteHost.can || store.remoteHost.kept.on
+    Part.Remote to "Take what plays on a screen" -> !store.remoteHost.can
+    Part.Remote to "Phones" -> store.remoteHost.can && store.remoteHost.kept.on && store.remoteHost.list.isNotEmpty()
+    Part.Remote to "Your screens" -> !store.remoteHost.can && store.remote.rows.isNotEmpty()
+    Part.Remote to "Add a TV or computer" -> !store.remoteHost.can
     else -> true
 } }

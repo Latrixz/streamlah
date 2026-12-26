@@ -139,6 +139,16 @@ class SaverTest {
         }
     }
 
+    /** What a list has to choose from: each height, or one 0 where it is one picture's own pieces. */
+    @Test fun heightsInside(): Unit = runBlocking {
+        val saver = Saver(OkHttpClient()) { null }
+        assertEquals(listOf(1080, 720), saver.heights("$base/m.m3u8", emptyMap()))
+        assertEquals(listOf(0), saver.heights("$base/lo.m3u8", emptyMap()))
+        assertFailsWith<SaveError> { saver.heights("$base/gone.mp4", emptyMap()) }
+        assertEquals(listOf(1080, 1080, 720, 720), listOf(0, 1080, 720, 480).map { fitHeight(listOf(1080, 720), it) })
+        assertEquals(listOf(0, 0, 0, 0), listOf(0, 1080, 720, 480).map { fitHeight(listOf(0), it) })
+    }
+
     @Test fun sizeBeforeKeeping(): Unit = runBlocking {
         val saver = Saver(OkHttpClient()) { null }
         // A file: its first byte asked for, and its length told by the answer.

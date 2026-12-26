@@ -141,15 +141,15 @@ fun withTracked(mine: List<Title>, lists: Collection<List<Listed>>): List<Title>
 }
 
 /** Of [titles], what My list's Next to watch has: not watched to the end, nor manga, live or music. */
-fun myOpen(titles: List<Title>, progress: (Title) -> Progress?, watchedAny: (Title) -> Boolean) =
-    titles.filter { t -> !t.read && t.type != "Live" && t.type != "Music" && (progress(t) != null || !watchedAny(t)) }
+fun myOpen(titles: List<Title>, progress: (Title) -> Progress?, /** Manga's or novels' own planner. */ reads: Boolean = false, watchedAny: (Title) -> Boolean) =
+    titles.filter { t -> t.read == reads && t.type != "Live" && t.type != "Music" && (progress(t) != null || !watchedAny(t)) }
 
 /**
  * My list's Next to watch: [titles] in the person's [order], then those partway (the latest watched first), then those not started (the first saved first).
  * What was watched to the end is left out (no place in Keep watching, its episodes marked), and what isn't watched: manga, live, music.
  */
-fun myNext(titles: List<Title>, order: List<String>, progress: (Title) -> Progress?, watchedAny: (Title) -> Boolean): List<Title> {
-    val open = myOpen(titles, progress, watchedAny)
+fun myNext(titles: List<Title>, order: List<String>, progress: (Title) -> Progress?, reads: Boolean = false, watchedAny: (Title) -> Boolean): List<Title> {
+    val open = myOpen(titles, progress, reads, watchedAny)
     val at = HashMap<String, Int>(order.size * 2).apply { order.forEachIndexed { i, k -> put(k, i) } }
     val keys = open.associate { it.key to md5(it.key) }
     val (put, rest) = open.partition { keys[it.key] in at }
@@ -191,6 +191,14 @@ fun BoxScope.SaveToPanel(t: Title, nav: Nav, slide: Modifier) {
     val named = remember { mutableStateListOf<Pair<String, Boolean>>() }
     LaunchedEffect(Unit) { first.take() }
     val where = remember(t.key, store.savedMarks, store.trackers.lists.all) { store.savedWhere(t) }
+    // Its trackers: those it is on by name are known; the others are asked, each row saying what came of it.
+    val on = remember(where) { where.tracked.toMap() }
+    val found = remember { mutableStateMapOf<Tracker, OnTracker>() }; val goes = remember { mutableStateMapOf<Tracker, Goes>() }
+    var open by remember { mutableStateOf<Tracker?>(null) }
+    val signedIn = store.trackers.shown.keys
+    LaunchedEffect(signedIn) { store.findOnTrackers(t, signedIn.filter { it !in on && it !in found && takes(it, t) != TrackerTakes.No }) { found[it.tracker] = it } }
+    // One that may not take it (a plain series that may be an anime) comes last, once it is found.
+    val rows = (signedIn + on.keys).sortedBy { it.ordinal }.let { l -> val sure = l.filter { it in on || takes(it, t) == TrackerTakes.Sure }; sure + l.filter { it !in sure && found[it]?.x != null } }
     val name = remember { TextFieldState() }
     fun create() { val n = name.text.toString().trim(); if (n.isNotEmpty()) { named += n to true; name.clearText() } }
     fun done() {
@@ -198,28 +206,24 @@ fun BoxScope.SaveToPanel(t: Title, nav: Nav, slide: Modifier) {
         if (mine != store.isSaved(t)) store.toggleSaved(t)
         for (c in store.saved.collections) ticked[c.id]?.let { on -> if (on != c.items.any { it.key == t.key }) store.toggleIn(c.id, t) }
         for ((n, on) in named) if (on) store.newCollection(n, t)
+        if (goes.isNotEmpty()) store.sendToTrackers(goes.values.toList())
         close()
     }
     Panel(::close, slide, nav.saveTo == t) {
-        Txt(tr("Save to"), type.title, Modifier.padding(horizontal = 24.dp))
+        MenuHead(tr("Save to"), t.name, t.year?.toString(), Modifier.padding(horizontal = 24.dp), posterArt(t))
         if (had.any) AlreadySaved(had, Modifier.padding(horizontal = 24.dp))
         Margins(60.dp, 60.dp) { val barred = androidx.compose.foundation.lazy.rememberLazyListState(); LazyColumn(Modifier.weight(1f, fill = false).fillMaxWidth().scrollBar(barred), barred, contentPadding = PaddingValues(24.dp, 6.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             // My list goes by its category by itself, named and counted as the Library's chip of it is (Movies & Dramas, Anime, Manga).
             // Counted as it will be when Done is pressed.
             val media = store.prefs.mediaOfTitleAlways(t, store.source(t.source))
             val count = store.saved.library.count { it.key != t.key && store.opensHere(it) && store.prefs.mediaOfTitleAlways(it, store.source(it.source)) == media } + (if (mine) 1 else 0)
-            item(key = " mine") { Choice(media.label, count, mine, Modifier.focusRequester(first), tr("Automatic")) { mine = !mine } }
-            items(store.saved.collections, key = { it.id }) { c -> val on = inIt(c)
-                Choice(c.label, c.items.count { it.key != t.key } + (if (on) 1 else 0), on) { ticked[c.id] = !on } }
-            items(named.size, key = { " new $it" }) { i -> val (n, on) = named[i]; Choice(n, if (on) 1 else 0, on) { named[i] = n to !on } }
-            // Where it is on the person's trackers: pressed, the lists it can go to there, and off.
-            if (where.tracked.isNotEmpty()) item(key = " trackers") { Txt(tr("On your trackers"), type.small.copy(fontWeight = FontWeight.Bold), Modifier.padding(top = 10.dp, bottom = 2.dp)) }
-            items(where.tracked, key = { " " + it.first.id }) { (tk, x) ->
-                Row(Modifier.fillMaxWidth().pressable(14.dp) { if (x.ref != null) { close(); nav.trackedSheet(store, tk, x) } }.background(Ink.line, RoundedCornerShape(14.dp)).padding(16.dp), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
-                    TrackerLogo(tk, 20.dp)
-                    Column(Modifier.weight(1f)) { Txt(tk.label, type.label, maxLines = 1); Txt(x.shelf.label(x.manga), type.small, Modifier.padding(top = 2.dp), 1) }
-                    if (x.ref != null) Txt(tr("Change"), type.small.copy(color = Ink.pandan, fontWeight = FontWeight.Bold), maxLines = 1)
-                }
+            item(key = " places") { MenuCard(listOf(MenuRow(media.label, note = tr("Automatic") + "  ·  " + counted(count, "title"), tick = mine, focus = first) { mine = !mine }) +
+                store.saved.collections.map { c -> val on = inIt(c); MenuRow(c.label, note = counted(c.items.count { it.key != t.key } + (if (on) 1 else 0), "title"), tick = on) { ticked[c.id] = !on } } +
+                named.mapIndexed { i, (n, on) -> MenuRow(n, note = counted(if (on) 1 else 0, "title"), tick = on) { named[i] = n to !on } }) }
+            // The person's trackers that take it: the list it is on there, or Add; the lists open in the row itself, so no tick is lost.
+            if (rows.isNotEmpty()) item(key = " trackers") { Txt(tr("On your trackers"), type.small.copy(fontWeight = FontWeight.Bold), Modifier.padding(top = 10.dp, bottom = 2.dp)) }
+            items(rows, key = { " " + it.id }) { tk ->
+                TrackerRow(tk, on[tk]?.let { OnTracker(tk, it, true) } ?: found[tk], goes[tk], open == tk, onOpen = { open = if (it) tk else null }) { g -> if (g == null) goes.remove(tk) else goes[tk] = g }
             }
         } }
         Row(Modifier.padding(horizontal = 24.dp), Arrangement.spacedBy(10.dp), Alignment.CenterVertically) {
@@ -270,15 +274,6 @@ private fun Place(name: String, tracker: Tracker?, onClick: () -> Unit) {
     Row(Modifier.pressable(14.dp, onClick = onClick).background(Ink.raised, shape).border(1.dp, Ink.line, shape).padding(horizontal = 11.dp, vertical = 6.dp), Arrangement.spacedBy(7.dp), Alignment.CenterVertically) {
         if (tracker != null) TrackerLogo(tracker, 14.dp) else Box(Modifier.size(8.dp).background(Ink.pandan, androidx.compose.foundation.shape.CircleShape))
         Txt(name, type.small.copy(color = Ink.ivory, fontWeight = FontWeight.SemiBold), maxLines = 1)
-    }
-}
-
-@Composable
-private fun Choice(name: String, count: Int, on: Boolean, modifier: Modifier = Modifier, note: String? = null, word: String = "title", onClick: () -> Unit) {
-    val type = LocalType.current
-    Row(modifier.fillMaxWidth().pressable(14.dp, onClick = onClick).background(Ink.line, RoundedCornerShape(14.dp)).padding(16.dp), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
-        Column(Modifier.weight(1f)) { Txt(name, type.label, maxLines = 2); Txt(listOfNotNull(note, counted(count, word)).joinToString("  ·  "), type.small, Modifier.padding(top = 2.dp)) }
-        Box(Modifier.size(24.dp).then(if (on) Modifier.background(Ink.pandan, RoundedCornerShape(7.dp)) else Modifier.border(2.dp, Ink.mute, RoundedCornerShape(7.dp))), Alignment.Center) { if (on) Icon(Icons.check, 15.dp, Ink.on) }
     }
 }
 
@@ -373,7 +368,7 @@ private fun PickPoster(t: Title, on: Boolean, modifier: Modifier, onClick: () ->
 
 /** In or not: a ticked box, or an empty one ([ground]: on a picture, a dark ground under the empty one). */
 @Composable
-private fun Tick(on: Boolean, ground: Boolean = false) =
+internal fun Tick(on: Boolean, ground: Boolean = false) =
     Box(Modifier.size(24.dp).then(if (on) Modifier.background(Ink.pandan, RoundedCornerShape(7.dp)) else if (ground) Modifier.background(Ink.base.copy(alpha = .6f), RoundedCornerShape(7.dp)).border(2.dp, Ink.ivory, RoundedCornerShape(7.dp)) else Modifier.border(2.dp, Ink.mute, RoundedCornerShape(7.dp))), Alignment.Center) { if (on) Icon(Icons.check, 15.dp, Ink.on) }
 
 /**
@@ -394,10 +389,7 @@ fun BoxScope.GoalPanel(id: String, nav: Nav, slide: Modifier) {
     val first = remember { FocusRequester() }
     LaunchedEffect(Unit) { first.take() }
     Panel(::close, slide, nav.goalFor == id) {
-        Column(Modifier.padding(horizontal = 24.dp)) {
-            Txt(tr("A goal for {1}", c?.label.orEmpty()), type.title, maxLines = 2)
-            Txt(tr("The planner shows how you're doing"), type.small, Modifier.padding(top = 4.dp), 2)
-        }
+        MenuHead(null, tr("A goal for {1}", c?.label.orEmpty()), tr("The planner shows how you're doing"), Modifier.padding(horizontal = 24.dp), titlesArt(c?.items.orEmpty().filter(store::opensHere)))
         Column(Modifier.padding(horizontal = 24.dp), Arrangement.spacedBy(8.dp)) {
             Txt(if (reads) tr("Chapters a week") else tr("Episodes a week"), type.label)
             // A pace set before that the list hasn't (chosen as episodes, then the collection came to be read): kept, shown in its place.
@@ -409,14 +401,8 @@ fun BoxScope.GoalPanel(id: String, nav: Nav, slide: Modifier) {
         // The days to finish by, each with its date: too long for one pill, a line each.
         Column(Modifier.padding(horizontal = 24.dp), Arrangement.spacedBy(8.dp)) {
             Txt(if (reads) tr("Read it all by") else tr("Watch it all by"), type.label)
-            listOf(tr("No date"), tr("This Sunday"), tr("In two weeks"), tr("In a month")).forEachIndexed { i, name ->
-                val on = g.by == days[i] || i == 0 && g.by == 0L
-                Row(Modifier.fillMaxWidth().pressable(14.dp) { store.setGoal(id, g.perWeek, days[i]) }.background(Ink.line, RoundedCornerShape(14.dp)).padding(horizontal = 14.dp, vertical = 10.dp),
-                    Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
-                    Column(Modifier.weight(1f)) { Txt(name, type.label, maxLines = 2); if (i > 0) Txt(dayText(days[i].toInt()), type.small, Modifier.padding(top = 2.dp)) }
-                    Tick(on)
-                }
-            }
+            MenuCard(listOf(tr("No date"), tr("This Sunday"), tr("In two weeks"), tr("In a month")).mapIndexed { i, name ->
+                MenuRow(name, note = if (i > 0) dayText(days[i].toInt()) else null, one = g.by == days[i]) { store.setGoal(id, g.perWeek, days[i]) } })
             // A day chosen before, that the choices have moved on from: said, as it stands.
             if (g.by > 0 && g.by !in days) Txt(tr("Set for {1}", dayText(g.by.toInt())), type.small)
         }
@@ -471,10 +457,9 @@ fun BoxScope.GroupPanel(c: Channel, nav: Nav, slide: Modifier) {
     LaunchedEffect(Unit) { first.take() }
     fun create() { val n = name.text.toString().trim(); if (n.isNotEmpty()) { store.live.newGroup(n, c); name.clearText() } }
     Panel(::close, slide, nav.groupFor == c) {
-        Txt(tr("Add to a group"), type.title, Modifier.padding(horizontal = 24.dp))
-        Txt(c.title.name, type.small, Modifier.padding(horizontal = 24.dp))
+        MenuHead(tr("Add to a group"), c.title.name, null, Modifier.padding(horizontal = 24.dp)) { ChannelLogo(c, 56.dp) }
         if (groups.isNotEmpty()) Margins(60.dp, 60.dp) { val barred = androidx.compose.foundation.lazy.rememberLazyListState(); LazyColumn(Modifier.weight(1f, fill = false).fillMaxWidth().scrollBar(barred), barred, contentPadding = PaddingValues(24.dp, 6.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            items(groups, key = { it.id }) { g -> Choice(g.name, g.keys.size, c.title.key in g.keys, if (g === groups[0]) Modifier.focusRequester(first) else Modifier, word = "channel") { store.live.toggleIn(g.id, c) } }
+            item { MenuCard(groups.map { g -> MenuRow(g.name, note = counted(g.keys.size, "channel"), tick = c.title.key in g.keys, focus = if (g === groups[0]) first else null) { store.live.toggleIn(g.id, c) } }) }
         } }
         Row(Modifier.padding(horizontal = 24.dp), Arrangement.spacedBy(10.dp), Alignment.CenterVertically) {
             Field(name, tr("New group"), Modifier.weight(1f).then(if (groups.isEmpty()) Modifier.focusRequester(first) else Modifier), ImeAction.Done, ground = Ink.line) { create() }

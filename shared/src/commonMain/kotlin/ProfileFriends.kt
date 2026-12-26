@@ -347,7 +347,7 @@ private fun Panel(name: String, content: @Composable ColumnScope.() -> Unit) =
 private fun WordsField(text: TextFieldState, hint: String) {
     val type = LocalType.current
     var on by remember { mutableStateOf(false) }
-    BasicTextField(text, Modifier.fillMaxWidth().onFocusChanged { on = it.isFocused },
+    BasicTextField(text, Modifier.fillMaxWidth().typedIn(remember(text) { Typed(text) }).onFocusChanged { on = it.isFocused },
         inputTransformation = InputTransformation.maxLength(ABOUT_MOST), textStyle = type.label.copy(fontSize = type.row.fontSize, color = Ink.ivory),
         lineLimits = TextFieldLineLimits.MultiLine(3, 7), cursorBrush = SolidColor(Ink.pandan),
         decorator = { inner ->

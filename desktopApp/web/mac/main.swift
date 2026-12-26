@@ -40,8 +40,10 @@ final class Page: NSObject, WKNavigationDelegate, WKUIDelegate, WKScriptMessageH
   /** A website the person browses (StreamLah's Websites): ad servers never asked, pop-ups and jumps to other sites stopped and told. */
   var site = false
   var popups = true
+  /** When the app asked it to go somewhere (an address typed, Open anyway), until that page comes: sent on from there, it may leave the site. */
+  var asked: Date?
   var blocked: Set<String> = []
-  /** It has the filter lists' servers too (a website the person browses). */
+  /** It has the filter lists' servers too (a website the person browses, a page a video is looked for on). */
   var filtered = false
   /** Off on a site the person let ads on ("shield"): its rules taken away, its ad servers asked as any other. */
   var shielded = true
@@ -54,9 +56,11 @@ final class Page: NSObject, WKNavigationDelegate, WKUIDelegate, WKScriptMessageH
     if privately { c.websiteDataStore = privateData() }
     // A page a video is looked for on plays it by itself, as a person's press would start it.
     c.mediaTypesRequiringUserActionForPlayback = plays ? [] : .all
+    // YouTube's player (a page the person sees that plays by itself) has a full screen of its own.
+    if site && plays, #available(macOS 12.3, *) { c.preferences.isElementFullscreenEnabled = true }
     if !watch.isEmpty { c.userContentController.addUserScript(WKUserScript(source: watch, injectionTime: .atDocumentStart, forMainFrameOnly: false)) }
     if !block.isEmpty && shield { adRules(block, c.userContentController) }
-    if site, let f = filters, f == filterId { filtered = true; if shield { filterRules(c.userContentController) } }
+    if let f = filters, f == filterId { filtered = true; if shield { filterRules(c.userContentController) } }
     // A video's own picture in picture (the Browser's ⌘⌥P), as Safari's.
     // A video's own picture in picture (the Browser's ⌘⌥P), as Safari has it: WebKit's own switches, off in an app's.
     let feature = NSSelectorFromString("_setEnabled:forFeature:")
@@ -117,7 +121,8 @@ final class Page: NSObject, WKNavigationDelegate, WKUIDelegate, WKScriptMessageH
     let u = a.request.url?.absoluteString ?? ""
     // A website's page sent to another site: an ad's never; otherwise only where the person pressed a link to it.
     if site, a.targetFrame?.isMainFrame ?? true, let host = a.request.url?.host, let from = w.url?.host, siteOf(host) != siteOf(from) {
-      if isAd(host) || (!popups && a.navigationType != .linkActivated && a.navigationType != .backForward && a.navigationType != .reload) { say(["p": n, "stop": "jump", "host": host]); return decisionHandler(.cancel) }
+      let ours = asked.map { Date().timeIntervalSince($0) < 15 } ?? false
+      if isAd(host) || (!popups && isStrict(from) && !ours && a.navigationType != .linkActivated && a.navigationType != .backForward && a.navigationType != .reload) { say(["p": n, "stop": "jump", "host": host, "url": u]); return decisionHandler(.cancel) }
     }
     // A link opened with ⌘ or the middle button: in a new tab of the Browser's, behind this one, as Chrome's.
     if site, a.navigationType == .linkActivated, a.targetFrame?.isMainFrame ?? true, a.modifierFlags.contains(.command) || a.buttonNumber == 4, u.hasPrefix("http") { say(["p": n, "tab": u]); return decisionHandler(.cancel) }
@@ -126,9 +131,10 @@ final class Page: NSObject, WKNavigationDelegate, WKUIDelegate, WKScriptMessageH
     say(["p": n, "go": u])
     decisionHandler(.allow)
   }
+  func webView(_ w: WKWebView, didCommit n: WKNavigation!) { asked = nil }
   func webView(_ w: WKWebView, createWebViewWith c: WKWebViewConfiguration, for a: WKNavigationAction, windowFeatures f: WKWindowFeatures) -> WKWebView? {
     if site, a.navigationType == .linkActivated, a.modifierFlags.contains(.command) || a.buttonNumber == 4, let u = a.request.url?.absoluteString, u.hasPrefix("http") { say(["p": n, "tab": u]); return nil }
-    if site && !popups { say(["p": n, "stop": "popup", "host": a.request.url?.host ?? ""]); return nil }
+    if site && !popups { say(["p": n, "stop": "popup", "host": a.request.url?.host ?? "", "url": a.request.url?.absoluteString ?? ""]); return nil }
     if window.alphaValue > 0, a.navigationType == .linkActivated { w.load(a.request) }
     return nil
   }
@@ -358,6 +364,9 @@ func cookies(_ url: String, in store: WKWebsiteDataStore = .default(), _ f: @esc
     f(all.filter { c in let d = c.domain.lowercased().hasPrefix(".") ? String(c.domain.lowercased().dropFirst()) : c.domain.lowercased(); return host == d || host.hasSuffix("." + d) })
   }
 }
+/** The sites whose pages may not send themselves to another ("strict"): those added as sources. Any other's go where they like. */
+var strictSites: Set<String> = []
+func isStrict(_ host: String) -> Bool { let h = host.lowercased(); return strictSites.contains { h == $0 || h.hasSuffix("." + $0) } }
 func heard(_ o: [String: Any]) {
   let p = o["p"] as? Int ?? 0, n = o["n"] as? Int ?? 0
   switch o["op"] as? String {
@@ -365,11 +374,13 @@ func heard(_ o: [String: Any]) {
     if let f = o["filters"] as? String, let a = o["fany"] as? [String] { filterId = f; filterAny = Set(a); filterThird = Set(o["fthird"] as? [String] ?? []) }
     pages[p] = Page(p, o["watch"] as? String ?? "", plays: o["plays"] as? Bool ?? false, block: o["block"] as? [String] ?? [], site: o["site"] as? Bool ?? false, popups: o["popups"] as? Bool ?? true, filters: o["filters"] as? String, privately: o["private"] as? Bool ?? false, shield: o["shield"] as? Bool ?? true)
   case "popups": pages[p]?.popups = o["on"] as? Bool ?? true
+  case "strict": strictSites = Set(o["sites"] as? [String] ?? [])
   case "shield": pages[p]?.shield(o["on"] as? Bool ?? true)
   case "load":
     guard let u = URL(string: o["url"] as? String ?? "") else { return }
     var r = URLRequest(url: u)
     for (k, v) in o["headers"] as? [String: String] ?? [:] { r.setValue(v, forHTTPHeaderField: k) }
+    pages[p]?.asked = Date()
     pages[p]?.view.load(r)
   case "eval", "pip":
     guard let page = pages[p] else { return say(["n": n, "r": NSNull()]) }

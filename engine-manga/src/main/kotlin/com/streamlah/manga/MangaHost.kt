@@ -21,6 +21,7 @@ import eu.kanade.tachiyomi.source.model.SManga
 import eu.kanade.tachiyomi.source.online.HttpSource
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.asCoroutineDispatcher
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -87,7 +88,9 @@ class MangaHost(private val app: Application, hooks: Map<String, Any>, private v
             page(timed { s.getSearchManga(p.i("page"), p.s("query"), list) })
         }
         "filters" -> anime(p)?.let { a -> animeFilters.remove(a.id); Anime.described(animeFilters.getOrPut(a.id) { a.getFilterList() }) } ?: run { val s = catalogue(p); filters.remove(s.id); described(filtersOf(s).let { fetched(s, it) }) }
-        "details" -> anime(p)?.let { a -> timed { Anime.details(a, p.s("url"), p["memo"] as? JsonObject, p["seasons"]?.jsonPrimitive?.booleanOrNull == true) } } ?: details(source(p), p.s("url"), p["memo"] as? JsonObject)
+        "details" -> withMemo(p["memo"] as? JsonObject, { memoOf(p) }) { memo ->
+            anime(p)?.let { a -> timed { Anime.details(a, p.s("url"), memo, p["seasons"]?.jsonPrimitive?.booleanOrNull == true) } } ?: details(source(p), p.s("url"), memo)
+        }
         "videos" -> { val a = anime(p) ?: error("Not an anime source"); timed { Anime.videos(a, Anime.episodeOf(p["episode"] as? JsonObject ?: buildJsonObject { put("url", p.s("url")) }), HOSTER_MS) } }
         "pages" -> pages(source(p), p["chapter"] as? JsonObject ?: buildJsonObject { put("url", p.s("url")) })
         "text" -> text(source(p), p["chapter"] as? JsonObject ?: buildJsonObject { put("url", p.s("url")) })
@@ -99,8 +102,8 @@ class MangaHost(private val app: Application, hooks: Map<String, Any>, private v
         "site" -> JsonPrimitive(runCatching {
             val url = p.s("url")
             when (val s = any(p)) {
-                is HttpSource -> if (url.isEmpty()) s.baseUrl else s.getMangaUrl(SManga.create().also { it.url = url; it.title = "" })
-                is AnimeHttpSource -> if (url.isEmpty()) s.baseUrl else s.getAnimeUrl(eu.kanade.tachiyomi.animesource.model.SAnime.create().also { it.url = url; it.title = "" })
+                is HttpSource -> if (url.isEmpty()) s.baseUrl else s.getMangaUrl(SManga.create().also { it.url = url; it.title = ""; (p["memo"] as? JsonObject)?.let { m -> it.memo = m } })
+                is AnimeHttpSource -> if (url.isEmpty()) s.baseUrl else s.getAnimeUrl(eu.kanade.tachiyomi.animesource.model.SAnime.create().also { it.url = url; it.title = ""; (p["memo"] as? JsonObject)?.let { m -> it.memo = m } })
                 else -> null
             }
         }.getOrNull())
@@ -296,6 +299,14 @@ class MangaHost(private val app: Application, hooks: Map<String, Any>, private v
             put("status", m.status)
         }
         if (m.memo.isNotEmpty()) put("memo", m.memo)
+    }
+
+    /** What its source keeps with the title asked about (its memo), as the source's search for its name lists it; null where it doesn't. */
+    private suspend fun memoOf(p: JsonObject): JsonObject? {
+        val name = p["title"]?.jsonPrimitive?.contentOrNull?.ifBlank { null } ?: return null
+        val url = p.s("url")
+        return anime(p)?.let { a -> timed { a.getSearchAnime(1, name, a.getFilterList()) }.animes.firstOrNull { it.url == url }?.memo }
+            ?: (any(p) as? CatalogueSource)?.let { s -> timed { s.getSearchManga(1, name, s.getFilterList()) }.mangas.firstOrNull { it.url == url }?.memo }
     }
 
     private suspend fun details(s: Source, url: String, memo: JsonObject?): JsonElement {
@@ -556,4 +567,16 @@ class MangaHost(private val app: Application, hooks: Map<String, Any>, private v
         private fun JsonObject.i(k: String) = this[k]?.jsonPrimitive?.intOrNull ?: 1
         private fun JsonObject.int(k: String) = this[k]?.jsonPrimitive?.intOrNull
     }
+}
+
+/**
+ * [ask] with a title's [memo]. One kept without it (before the app kept them, from another app's backup, from a friend) may
+ * be nothing its extension can open (NovelSourcery's Kayn Scans, GitHub issue 51: a NullPointerException): then it is
+ * [find]ed, and asked again. Not where the site itself didn't answer: that is told as it is.
+ */
+internal suspend fun <T> withMemo(memo: JsonObject?, find: suspend () -> JsonObject?, ask: suspend (JsonObject?) -> T): T = try { ask(memo) } catch (e: Exception) {
+    if (!memo.isNullOrEmpty() || e is kotlinx.coroutines.CancellationException || e is java.io.IOException || e is eu.kanade.tachiyomi.network.HttpException) throw e
+    val found = try { find() } catch (_: Exception) { kotlinx.coroutines.currentCoroutineContext().ensureActive(); null }
+    if (found.isNullOrEmpty()) throw e
+    ask(found)
 }

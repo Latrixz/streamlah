@@ -323,7 +323,8 @@ fun HomeRowsList(nav: Nav, lines: List<HomeLine>, hidden: (HomeLine) -> Boolean,
                 }
                 .pressable(18.dp, inside = shape) {
                     if (store.platform.keyed) { if (carried) { carrying = null; save(order) } else carrying = x; return@pressable }
-                    nav.sheet = Sheet(name, null, listOfNotNull(if (i > 0) tr("Move up") to { if (move(x, -1)) save(order) } else null, if (i < order.lastIndex) tr("Move down") to { if (move(x, 1)) save(order) } else null, (if (shown) tr("Hide it") else tr("Show it")) to { flip(x) }))
+                    nav.sheet = menuOf(name, null, listOf(if (i > 0) Doing(tr("Move up"), Icons.up) { if (move(x, -1)) save(order) } else null, if (i < order.lastIndex) Doing(tr("Move down"), Icons.down) { if (move(x, 1)) save(order) } else null,
+                        if (shown) Doing(tr("Hide it"), Icons.viewOff, 2) { flip(x) } else Doing(tr("Show it"), Icons.view, 2) { flip(x) }), art = null)
                 }.background(if (held) Ink.panel else Ink.raised, shape).border(1.dp, if (held) Ink.pandan else if (shown) Ink.line else Color.Transparent, shape).padding(start = 14.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
                 Arrangement.spacedBy(10.dp), Alignment.CenterVertically) {
                 // Home's own parts with their picture; the source's rows plain.

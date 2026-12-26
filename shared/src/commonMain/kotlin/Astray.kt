@@ -5,7 +5,7 @@ package com.streamlah
  * "בסדר" in an Arabic sentence (Telegram, 2026-12-25), or a Chinese one left in an English novel. Found by its letters, asked
  * again, and where it still comes, that word alone is translated and put in its place ([mended]).
  */
-private enum class Alphabet { Latin, Greek, Cyrillic, Armenian, Hebrew, Arabic, Devanagari, Bengali, Tamil, Indic, Thai, Lao, Georgian, Hangul, Kana, Han }
+private enum class Alphabet { Latin, Greek, Cyrillic, Armenian, Hebrew, Arabic, Devanagari, Bengali, Tamil, Indic, Thai, Lao, Burmese, Georgian, Hangul, Kana, Han }
 
 /** The letters [c] is one of, its marks (vowel signs, points) with them; null for what all share: figures, stops, spaces, symbols. */
 private fun lettersOf(c: Char): Alphabet? = when (c.code) {
@@ -23,6 +23,8 @@ private fun lettersOf(c: Char): Alphabet? = when (c.code) {
     in 0x0A00..0x0B7F, in 0x0C00..0x0DFF -> Alphabet.Indic
     in 0x0E01..0x0E3A, in 0x0E40..0x0E4E -> Alphabet.Thai
     in 0x0E80..0x0EFF -> Alphabet.Lao
+    // Not its figures, nor its stops (104A, 104B).
+    in 0x1000..0x103F, in 0x1050..0x109F, in 0xA9E0..0xA9FE, in 0xAA60..0xAA7F -> Alphabet.Burmese
     in 0x10A0..0x10FF -> Alphabet.Georgian
     in 0xAC00..0xD7AF, in 0x1100..0x11FF, in 0x3131..0x318E -> Alphabet.Hangul
     in 0x3041..0x3096, in 0x30A1..0x30FA -> Alphabet.Kana
@@ -38,6 +40,7 @@ private fun lettersIn(to: String): Set<Alphabet>? = when (to.lowercase().substri
     "ja" -> setOf(Alphabet.Kana, Alphabet.Han)
     "zh" -> setOf(Alphabet.Han)
     "th" -> setOf(Alphabet.Thai)
+    "my" -> setOf(Alphabet.Burmese)
     "hi" -> setOf(Alphabet.Devanagari)
     "bn" -> setOf(Alphabet.Bengali)
     "ta" -> setOf(Alphabet.Tamil)

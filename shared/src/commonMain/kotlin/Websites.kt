@@ -1374,17 +1374,24 @@ object AdShield {
     /**
      * Put into each page and frame of a website as it begins: pop-ups are never opened (counted for the shield), clicks
      * that would open another site in a new window open nothing, and what covers a page's player (a link over the whole
-     * page that opens an ad) is hidden. [tell] is run with `k` ("popup") and `u`, the address it would have opened.
+     * page that opens an ad) is hidden. On a site that isn't one of [strict] a link pressed that wants a new window opens in
+     * the page's own place instead. [tell] is run with `k` ("popup") and `u`, the address it would have opened.
      */
-    fun script(tell: String, popups: Boolean) = """
+    fun script(tell: String, popups: Boolean, strict: Set<String> = StrictSites.now) = """
 (function(){ if (window.__slShield) return; window.__slShield = 1;
   var T = function(k, u) { try { u = String(u || ''); $tell } catch (e) {} };
   var site = location.hostname.split('.').slice(-2).join('.');
   var other = function(u) { try { var h = new URL(String(u), location.href).hostname; return h.split('.').slice(-2).join('.') !== site; } catch (e) { return false; } };
   ${if (popups) "" else """
   try { var o = window.open; window.open = function(u) { T('popup', u); return null; }; } catch (e) {}
+  var strict = [${strict.joinToString(",") { "'" + it.filter { c -> c.isLetterOrDigit() || c in ".-:" } + "'" }}].some(function(s) { var h = location.hostname.toLowerCase(); return h === s || h.slice(-s.length - 1) === '.' + s; });
   document.addEventListener('click', function(e) {
     var a = e.target && e.target.closest ? e.target.closest('a[href]') : null;
+    if (!strict) {
+      var to = a && a.getAttribute('target');
+      if (to && !/^_(self|top|parent)${'$'}/i.test(to) && e.isTrusted && !e.metaKey && !e.ctrlKey && /^https?:/i.test(a.href)) a.setAttribute('target', window.top === window ? '_self' : '_top');
+      return;
+    }
     if (a && a.target === '_blank' && other(a.href)) { e.preventDefault(); e.stopImmediatePropagation(); T('popup', a.href); }
   }, true);"""}
   var hide = function() {
@@ -1581,7 +1588,9 @@ private const val LOOK = """(function(){ var out = { v: [], f: [], r: null, w: i
  * (by [playScript] where the platform puts it in every frame, and by a press in the middle of its biggest player), every
  * address it asks for looked at. The best of what it asked for within [limitMs], soon after the first; empty where none.
  */
-suspend fun catchVideos(page: WebPage, url: String, now: () -> Long, limitMs: Long = 30_000, referer: String? = null): List<Caught> {
+suspend fun catchVideos(page: WebPage, url: String, now: () -> Long, limitMs: Long = 30_000, referer: String? = null, lists: Filters? = null): List<Caught> {
+    // An ad's video, from a server the page isn't let ask: its address is told all the same where the page's script tells it.
+    fun video(u: String) = isVideoAddress(u) && lists?.refuses(hostIn(u).orEmpty(), url) != true
     val seen = LinkedHashSet<String>()
     val frames = ArrayList<String>()
     val subs = LinkedHashMap<String, String>()
@@ -1589,7 +1598,7 @@ suspend fun catchVideos(page: WebPage, url: String, now: () -> Long, limitMs: Lo
     page.onAsk = { u, _ ->
         when {
             u.startsWith(SUBS_SAID) -> subtitlesSaid(u).forEach { (n, f) -> if (subs.size < 200 && (subs[f].isNullOrEmpty())) subs[f] = n }
-            isVideoAddress(u) -> if (seen.add(u) && first == 0L) first = now()
+            video(u) -> if (seen.add(u) && first == 0L) first = now()
             isSubtitleAddress(u) -> if (subs.size < 200 && u !in subs) subs[u] = ""
             isFrameAddress(u, url) -> frames += u
         }
@@ -1603,7 +1612,7 @@ suspend fun catchVideos(page: WebPage, url: String, now: () -> Long, limitMs: Lo
             if (first > 0 && now() - first > 2500) break
             val look = runCatching { page.eval(LOOK) }.getOrNull()?.let { unwrap(it) }
             if (look != null) {
-                look["v"]?.let { it as? JsonArray }?.forEach { v -> (v as? JsonPrimitive)?.contentOrNull?.let { u -> if (isVideoAddress(u) && seen.add(u) && first == 0L) first = now() } }
+                look["v"]?.let { it as? JsonArray }?.forEach { v -> (v as? JsonPrimitive)?.contentOrNull?.let { u -> if (video(u) && seen.add(u) && first == 0L) first = now() } }
                 look["f"]?.let { it as? JsonArray }?.forEach { f -> (f as? JsonPrimitive)?.contentOrNull?.takeIf { it.startsWith("http") && hostIn(it) != hostIn(url) }?.let { if (it !in frames) frames += it } }
                 // Pressed in the middle of the player a few times as the page comes, where nothing has played yet.
                 val at = (look["r"] as? JsonArray)?.mapNotNull { (it as? JsonPrimitive)?.doubleOrNull }

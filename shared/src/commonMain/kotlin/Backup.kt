@@ -2,6 +2,7 @@ package com.streamlah
 
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.*
+import kotlin.io.encoding.Base64
 
 /**
  * Everything this app keeps, in one file a person keeps elsewhere: for another device, or after the app is installed anew.
@@ -29,29 +30,61 @@ data class Backup(@kotlinx.serialization.EncodeDefault val app: String = BACKUP_
 }
 
 const val BACKUP_APP = "StreamLah"
-private val lax = Json { ignoreUnknownKeys = true; coerceInputValues = true; explicitNulls = false }
+internal val backupJson = Json { ignoreUnknownKeys = true; coerceInputValues = true; explicitNulls = false }
 
-/** Null when [text] isn't a backup of this app's, or is locked ([lockedBackup]). */
-fun parseBackup(text: String): Backup? = runCatching {
-    val o = lax.parseToJsonElement(text.trim()).jsonObject
-    if (o["app"]?.jsonPrimitive?.contentOrNull != BACKUP_APP || "locked" in o) null else lax.decodeFromJsonElement<Backup>(o)
-}.getOrNull()
+/** [b]'s JSON, packed (gzip). On Android and computers written as a stream: all of it as one text, 100 MB with many extensions' lists, was more than a phone's memory held. */
+expect fun packBackup(b: Backup): ByteArray
+/** What [packBackup] made; throws where [bytes] aren't one. */
+expect fun unpackBackup(bytes: ByteArray): Backup
 
-/** A backup locked with a password: the whole of it sealed (AES-GCM) with a key made from the password (PBKDF2, [rounds] of HMAC-SHA256). */
+/** A backup's file since 1.5.1: its JSON packed, as Base64. [saved] is a number so that an app from before says it isn't a backup, instead of restoring nothing. */
+@OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
+@Serializable
+private data class PackedBackup(@kotlinx.serialization.EncodeDefault val app: String = BACKUP_APP, @kotlinx.serialization.EncodeDefault val packed: Int = 1, @kotlinx.serialization.EncodeDefault val saved: Int = 0, val data: String)
+/** One locked with a password: sealed (AES-GCM) with a key made from the password (PBKDF2, [rounds] of HMAC-SHA256). [locked] 1, to 1.5.0: its JSON as text; 2: packed. */
 @OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
 @Serializable
 data class LockedBackup(@kotlinx.serialization.EncodeDefault val app: String = BACKUP_APP, @kotlinx.serialization.EncodeDefault val locked: Int = 1, val salt: String, val rounds: Int, val data: String)
 const val BACKUP_ROUNDS = 210_000
-fun lockBackup(text: String, password: String, rounds: Int = BACKUP_ROUNDS): String {
+
+/** [b] as its file's text, locked where there is a [password]. */
+fun writeBackup(b: Backup, password: String? = null, rounds: Int = BACKUP_ROUNDS): String {
+    if (password.isNullOrEmpty()) return withData(backupJson.encodeToString(PackedBackup(data = "")), packBackup(b))
     val salt = randomBytes(16)
-    return lax.encodeToString(LockedBackup(salt = kotlin.io.encoding.Base64.encode(salt), rounds = rounds, data = sealWith(passwordKey(password, salt, rounds), text)))
+    val key = passwordKey(password, salt, rounds)
+    return withData(backupJson.encodeToString(LockedBackup(locked = 2, salt = Base64.encode(salt), rounds = rounds, data = "")), sealBytes(key, packBackup(b)))
 }
+/** [empty], whose last field is "data":"", with [bytes] there: put in by hand, as the JSON writer copies so long a text many times over. */
+private fun withData(empty: String, bytes: ByteArray): String { val data = Base64.encode(bytes); return StringBuilder(empty.length + data.length).append(empty, 0, empty.length - 2).append(data).append("\"}").toString() }
+
+/** A packed or locked backup's file: what it says of itself, and where its data is in the text. Only its start is read as JSON, however long it is. */
+private class Outside(val says: JsonObject, private val text: String, private val from: Int, private val to: Int) { fun bytes() = Base64.decode(text, from, to) }
+private fun outside(text: String): Outside? = runCatching {
+    val mark = "\"data\":\""
+    val at = text.take(1000).indexOf(mark); if (at < 0) return null
+    val from = at + mark.length; val to = text.indexOf('"', from); if (to < 0) return null
+    val o = backupJson.parseToJsonElement(text.substring(0, from) + text.substring(to)).jsonObject
+    o.takeIf { it["app"]?.jsonPrimitive?.contentOrNull == BACKUP_APP && ("locked" in it || "packed" in it) }?.let { Outside(it, text, from, to) }
+}.getOrNull()
+
+/** Null when [text] isn't a backup of this app's, or is locked ([lockedBackup]). Reads those from before they were packed too. */
+fun parseBackup(text: String): Backup? = runCatching {
+    outside(text)?.let { x -> return if ("locked" in x.says) null else unpackBackup(x.bytes()) }
+    val o = backupJson.parseToJsonElement(text.trim()).jsonObject
+    if (o["app"]?.jsonPrimitive?.contentOrNull != BACKUP_APP || "locked" in o || "packed" in o) null else backupJson.decodeFromJsonElement<Backup>(o)
+}.getOrNull()
+
 /** Whether [text] is a backup of this app's locked with a password. */
-fun lockedBackup(text: String): Boolean = runCatching { val o = lax.parseToJsonElement(text.trim()).jsonObject; o["app"]?.jsonPrimitive?.contentOrNull == BACKUP_APP && "locked" in o }.getOrDefault(false)
-/** The backup inside; null for a wrong password. */
-fun unlockBackup(text: String, password: String): String? = runCatching {
-    val l = lax.decodeFromString<LockedBackup>(text.trim())
-    unsealWith(passwordKey(password, kotlin.io.encoding.Base64.decode(l.salt), l.rounds.coerceIn(1, 10_000_000)), l.data)
+fun lockedBackup(text: String): Boolean = outside(text)?.let { "locked" in it.says } == true
+/** What a password opened; no [backup] where what is inside can't be read. */
+class Unlocked(val backup: Backup?)
+/** The backup inside a locked one; null for a wrong password. */
+fun unlockBackup(text: String, password: String): Unlocked? = runCatching {
+    val x = outside(text) ?: return null
+    fun of(k: String) = x.says.getValue(k).jsonPrimitive
+    val packed = of("locked").int > 1
+    val b = unsealBytes(passwordKey(password, Base64.decode(of("salt").content), of("rounds").int.coerceIn(1, 10_000_000)), x.bytes()) ?: return null
+    Unlocked(if (packed) runCatching { unpackBackup(b) }.getOrNull() else parseBackup(b.decodeToString()))
 }.getOrNull()
 
 /** What is here, with what [b] has that isn't: a title, list or mark is never lost by restoring. */

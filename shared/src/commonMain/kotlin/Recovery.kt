@@ -1,5 +1,10 @@
 package com.streamlah
 
+import androidx.compose.runtime.snapshotFlow
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.withTimeoutOrNull
+
 enum class Failure { Decode, Other }
 
 /**
@@ -51,6 +56,60 @@ fun comeBack(slow: Set<Int>, patient: Set<Int>, reach: Map<Int, Reach>, now: Int
 
 /** One come back to after its server answered ([comeBack]): given [COMEBACK_MS] to start, or 90 s once bytes have come. */
 fun giveUpAgain(waitedMs: Long, answered: Boolean): Boolean = waitedMs >= if (answered) 90_000 else COMEBACK_MS
+
+/** How long a stream must have played, since it last opened, for its stopping to be taken as its link having aged. */
+const val RENEW_AFTER_MS = 20_000L
+/** How long its source is given for a fresh link, and the scrapers still answering after it. */
+const val RENEW_ASK_MS = 20_000L
+const val RENEW_LATE_MS = 10_000L
+
+/**
+ * When a stream that played and stopped is asked for again by a fresh link: each time it had played for [RENEW_AFTER_MS], however
+ * many times in a film (a link that lasts five minutes needs one every five), but three times in three minutes at most: one that
+ * goes on stopping sooner than that gives way to the next.
+ */
+class Renewals {
+    private val at = ArrayList<Long>()
+    /** Any asked for since the player opened. */
+    var any = false; private set
+    fun may(now: Long, shownAt: Long): Boolean {
+        if (now - shownAt < RENEW_AFTER_MS) return false
+        at.removeAll { now - it >= 180_000 }
+        if (at.size >= 3) return false
+        at += now; any = true
+        return true
+    }
+}
+
+/**
+ * [had], each stream with its link from [fresh] (the same address, else the same stream by its name and quality: [sameAs]) in the
+ * place it had, so what is counted by place stays right; those [fresh] doesn't have as they were, as the one at [keep] is. And
+ * those of [fresh] that weren't listed.
+ */
+fun renewed(had: List<Stream>, fresh: List<Stream>, keep: Int = -1): Pair<List<Stream>, List<Stream>> {
+    val urls = had.map { it.url }.toSet()
+    val left = fresh.filter { it.url !in urls }.distinctBy { it.url }.toMutableList()
+    val still = fresh.map { it.url }.toSet()
+    val links = had.mapIndexed { i, old ->
+        val n = if (old.url in still) -1 else sameAs(left, old)
+        if (n < 0) old else left.removeAt(n).let { if (i == keep) old else it }
+    }
+    return links to left
+}
+
+/**
+ * [t]'s streams asked for again, as [played]'s link no longer works: of the source it came [from], or its own. Where [played] isn't
+ * among what comes first, the scrapers still answering are waited for. [known]: the addresses had before. Empty where nothing answers.
+ */
+suspend fun Store.freshLinks(t: Title, d: Details?, e: Episode, film: Boolean, from: String?, played: Stream, known: Set<String>): Streams {
+    val got = try { withTimeoutOrNull(RENEW_ASK_MS) { if (from != null) stillFrom(t, d, e, film, from) else streams(t, e.data) } }
+        catch (x: CancellationException) { throw x } catch (_: Throwable) { null } ?: Streams(emptyList(), emptyList())
+    if (from != null || got.links.any { it.url == played.url } || sameAs(got.links, played) >= 0) return got
+    fun late() = lateScrapers?.takeIf { it.first == e.data }?.second
+    withTimeoutOrNull(RENEW_LATE_MS) { snapshotFlow { lateAsking == null || sameAs(late()?.links.orEmpty().filter { it.url !in known }, played) >= 0 }.first { it } }
+    val more = late() ?: return got
+    return got.copy(links = (got.links + more.links.filter { it.url !in known }).distinctBy { it.url }, subtitles = (got.subtitles + more.subtitles).distinctBy { it.url })
+}
 
 /** One way to play: a stream, and whether the processor decodes it instead of the video chip. */
 data class Attempt(val stream: Int, val software: Boolean)

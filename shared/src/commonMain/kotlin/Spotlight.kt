@@ -91,12 +91,14 @@ fun SpotlightHome(nav: Nav, lines: List<Pair<Any, @Composable () -> Unit>>, star
     // Its wide picture, whichever comes first and kept: the source's own, or TMDB's where it is surely the same title, asked
     // for at once by its name (by its IMDb id once its details say it), beside its details rather than after them.
     val private = store.space != null
-    var wideArt by remember(s?.key) { mutableStateOf(s?.let { d?.background ?: if (private) null else store.explore.backdropKnown(it) }) }
-    var tmdbDone by remember(s?.key) { mutableStateOf(private) }
-    LaunchedEffect(s?.key, d) { if (wideArt == null) d?.background?.let { wideArt = it } }
+    var wideArt by remember(s?.key) { mutableStateOf(s?.let { d?.background?.takeIf { u -> Shapes.wide[u] == true } ?: if (private) null else store.explore.backdropKnown(it) }) }
+    var tmdbDone by remember(s?.key) { mutableStateOf(false) }
+    val pictures = coil3.compose.LocalPlatformContext.current
     LaunchedEffect(s?.key, d, asked) {
-        if (s == null || private || wideArt != null) return@LaunchedEffect
-        val a = try { store.explore.backdropFor(s, d) } catch (e: CancellationException) { throw e } catch (_: Throwable) { null }
+        if (s == null || wideArt != null) return@LaunchedEffect
+        // Its source's, unless that is another poster, upright and with its name on it.
+        d?.background?.takeIf { it.isNotBlank() && Shapes.measure(pictures, s, it) != false }?.let { wideArt = it; return@LaunchedEffect }
+        val a = if (private) null else try { store.explore.backdropFor(s, d) } catch (e: CancellationException) { throw e } catch (_: Throwable) { null }
         if (wideArt == null) wideArt = a
         if (d != null || asked) tmdbDone = true
     }

@@ -8,6 +8,7 @@ import android.content.pm.PackageInstaller
 /** Android's answer to an update: mostly "ask first", which opens its own install screen. */
 class UpdateResult : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
+        if (intent.getIntExtra(PackageInstaller.EXTRA_STATUS, PackageInstaller.STATUS_FAILURE) != PackageInstaller.STATUS_PENDING_USER_ACTION) InstallWait.over(context)
         when (intent.getIntExtra(PackageInstaller.EXTRA_STATUS, PackageInstaller.STATUS_FAILURE)) {
             PackageInstaller.STATUS_PENDING_USER_ACTION -> {
                 @Suppress("DEPRECATION") val ask = intent.getParcelableExtra<Intent>(Intent.EXTRA_INTENT) ?: return
@@ -32,6 +33,7 @@ class UpdateResult : BroadcastReceiver() {
 class Updated : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         if (intent.action != Intent.ACTION_MY_PACKAGE_REPLACED) return
+        InstallWait.over(context)
         runCatching { updateApk(context).let { it.delete(); java.io.File(it.parentFile, "update.from").delete() } }
         val open = context.packageManager.getLaunchIntentForPackage(context.packageName)?.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) ?: return
         runCatching { context.startActivity(open) }
@@ -72,6 +74,7 @@ internal fun installUpdate(context: Context, apk: java.io.File, profile: Boolean
         if (dm != null) session.openWrite("streamlah.dm", 0, dm.size.toLong()).use { out -> out.write(dm); session.fsync(out) }
         val flags = android.app.PendingIntent.FLAG_UPDATE_CURRENT or (if (android.os.Build.VERSION.SDK_INT >= 31) android.app.PendingIntent.FLAG_MUTABLE else 0)
         val result = Intent(context, UpdateResult::class.java).putExtra(WITH_PROFILE, dm != null).putExtra(AGAIN, again)
+        InstallWait.begun(context, id)
         session.commit(android.app.PendingIntent.getBroadcast(context, id, result, flags).intentSender)
     }
 }

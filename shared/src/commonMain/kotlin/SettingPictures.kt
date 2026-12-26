@@ -329,13 +329,14 @@ fun FilterPicture(f: PageFilter) {
  * works them ([EffectShader]); the comic's ink, the sketch's pencil and the tape's lines drawn over.
  */
 @Composable
-fun LookPicture(look: VideoLook) {
+fun LookPicture(look: VideoLook, modifier: Modifier = Modifier.size(40.dp, 30.dp).clip(RoundedCornerShape(8.dp))) {
     fun luma(c: Color) = .2126f * c.red + .7152f * c.green + .0722f * c.blue
     fun rgb(r: Float, g: Float, b: Float) = Color(r.coerceIn(0f, 1f), g.coerceIn(0f, 1f), b.coerceIn(0f, 1f))
     fun colourful(c: Color, s: Float): Color { val l = luma(c); return rgb(l + (c.red - l) * s, l + (c.green - l) * s, l + (c.blue - l) * s) }
     fun mix(a: Color, b: Color, k: Float) = rgb(a.red + (b.red - a.red) * k, a.green + (b.green - a.green) * k, a.blue + (b.blue - a.blue) * k)
     fun through(c: Color): Color = when (look) {
         VideoLook.None -> c
+        VideoLook.Anime -> luma(c).let { l -> val deep = l * 1.2f - .158f; rgb(deep + (c.red - l) * 1.44f, deep + (c.green - l) * 1.44f, deep + (c.blue - l) * 1.44f) }
         VideoLook.Enhance -> colourful(c, 1.35f)
         VideoLook.Vivid -> colourful(c, 1.65f).let { rgb((it.red - .5f) * 1.1f + .5f, (it.green - .5f) * 1.1f + .5f, (it.blue - .5f) * 1.1f + .5f) }
         VideoLook.Brighter -> colourful(rgb(c.red.raised(.68f), c.green.raised(.68f), c.blue.raised(.68f)), 1.15f)
@@ -348,10 +349,11 @@ fun LookPicture(look: VideoLook) {
             .zipWithNext().firstOrNull { l <= it.second.first }?.let { (a, b) -> mix(a.second, b.second, ((l - a.first) / (b.first - a.first)).coerceIn(0f, 1f)) } ?: Color.White }
         VideoLook.Comic -> colourful(c, 1.4f).let { rgb(kotlin.math.round(it.red * 4) / 4, kotlin.math.round(it.green * 4) / 4, kotlin.math.round(it.blue * 4) / 4) }
         VideoLook.Sketch -> Color(0xFFFFFAED)
+        VideoLook.Painted -> colourful(c, 1.2f).let { rgb(it.red * 1.04f + .04f, it.green * 1.02f + .03f, it.blue + .02f) }
         VideoLook.Vhs -> colourful(c, .8f).let { rgb(it.red * 1.03f + .02f, it.green + .02f, it.blue * .96f + .02f) }
     }
     val sky = through(Color(0xFF6EA8D8)); val sun = through(Color(0xFFFFC94A)); val far = through(Color(0xFF4E8A6A)); val near = through(Color(0xFF2F6B3A))
-    Canvas(Modifier.size(40.dp, 30.dp).clip(RoundedCornerShape(8.dp))) {
+    Canvas(modifier) {
         val w = size.width; val h = size.height
         drawRect(Brush.verticalGradient(listOf(sky, mix(sky, sun, .35f))))
         val sunAt = Offset(w * .7f, h * .34f); val sunR = h * .17f
@@ -364,6 +366,9 @@ fun LookPicture(look: VideoLook) {
                 for (x in 0..6) for (y in 0..1) drawCircle(Color.Black.copy(alpha = .35f), 1.dp.toPx(), Offset(w * (x + .5f) / 7, h * (.9f + y * .07f))) }
             VideoLook.Sketch -> { val pencil = Stroke(1.dp.toPx()); val grey = Color(0xFF55524C); drawCircle(grey, sunR, sunAt, style = pencil); drawPath(hill, grey, style = pencil); drawPath(front, grey, style = pencil)
                 for (i in 0..7) { val x = w * i / 7; drawLine(grey.copy(alpha = .45f), Offset(x, h), Offset(x + h * .2f, h * .8f), .7.dp.toPx()) } }
+            // The sun's glow, and strokes laid across the sky and the hills.
+            VideoLook.Painted -> { for (k in 3 downTo 1) drawCircle(sun.copy(alpha = .16f), sunR * (1 + k * .45f), sunAt)
+                for (i in 0..8) { val x = w * (i * .37f % 1f); val y = h * (.08f + i * .1f); drawLine((if (y < h * .5f) Color.White else sun).copy(alpha = .2f), Offset(x, y), Offset(x + w * .22f, y - h * .03f), h * .05f, androidx.compose.ui.graphics.StrokeCap.Round) } }
             VideoLook.NightVision -> for (y in 0 until 10) drawLine(Color.Black.copy(alpha = .22f), Offset(0f, h * y / 10), Offset(w, h * y / 10), .6.dp.toPx())
             VideoLook.Vhs -> { for (y in 0 until 10) drawLine(Color.Black.copy(alpha = .15f), Offset(0f, h * y / 10), Offset(w, h * y / 10), .6.dp.toPx())
                 drawCircle(Color(0x66FF2020), sunR, sunAt + Offset(2.dp.toPx(), 0f)); drawCircle(Color(0x662040FF), sunR, sunAt - Offset(2.dp.toPx(), 0f))

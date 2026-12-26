@@ -1,0 +1,7 @@
+<resources>
+    <!-- The home screen's widgets, as the system's list of widgets names them. -->
+    <string name="widget_continue">ဆက်ကြည့်ရန်</string>
+    <string name="widget_continue_about">သင်ကြည့်နေ၊ ဖတ်နေတာများ - ရပ်ထားတဲ့နေရာကနေ ဆက်ဖို့ တို့ပါ</string>
+    <string name="widget_music">ဂီတ</string>
+    <string name="widget_music_about">ဖွင့်နေတဲ့သီချင်းနှင့် ခလုတ်များ</string>
+</resources>

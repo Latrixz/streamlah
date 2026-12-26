@@ -9,6 +9,7 @@ import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.key.onKeyEvent
+import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.*
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -56,6 +57,10 @@ class SettingsKeysTest {
         var slow = false; var compiled = 0
         override suspend fun uncompiled() = slow
         override fun compileHere() { compiled++ }
+        /** Android's own question before an update, as on a TV; how many were begun (none comes down here). */
+        var asks = false; var updates = 0
+        override val updateAsks get() = asks
+        override suspend fun update(url: String, told: (Long, Long) -> Unit, ready: () -> Unit): String? { updates++; kotlinx.coroutines.awaitCancellation() }
     }
     private object Engine : DeviceAi { override suspend fun chat(path: String, ask: String) = error("not asked") }
     private object Mpv : SecondPlayer {
@@ -72,12 +77,13 @@ class SettingsKeysTest {
     private class Setup(val store: Store, val nav: Nav, val real: DesktopPlatform)
 
     /** [full]: a TV with Graphics at Full, the list and its page side by side; at what suits it (Calm), one page at a time. */
-    private fun ComposeUiTest.open(tv: Boolean, window: Boolean, w: Dp, h: Dp, lang: String = "en", full: Boolean = true, /** A TV that hasn't been asked which look it is to have (LookChoice.kt). */ unasked: Boolean = false, /** With a second built-in player (Android's mpv). */ two: Boolean = false, /** That second player, where it isn't [Mpv]. */ second: SecondPlayer? = null, /** A model can run here (Translate on this device), with this much memory. */ models: Long = 0L, content: @Composable (Nav) -> Unit): Setup {
+    private fun ComposeUiTest.open(tv: Boolean, window: Boolean, w: Dp, h: Dp, lang: String = "en", full: Boolean = true, /** A TV that hasn't been asked which look it is to have (LookChoice.kt). */ unasked: Boolean = false, /** Nor its languages (LanguageChoice.kt). */ unspoken: Boolean = false, /** With a second built-in player (Android's mpv). */ two: Boolean = false, /** That second player, where it isn't [Mpv]. */ second: SecondPlayer? = null, /** A model can run here (Translate on this device), with this much memory. */ models: Long = 0L, content: @Composable (Nav) -> Unit): Setup {
         val real = DesktopPlatform(File("/tmp/none"), File("/tmp/none"), scope)
         val store = Store(P(real, tv, window, !tv && !window).also { if (two) it.second = second ?: Mpv; if (models > 0) { it.engine = Engine; it.memory = models } }, scope); val nav = Nav()
         runBlocking { store.start().join(); Lang.use(lang) }
         if (full) store.setPrefs { it.copy(graphics = Graphics.Full) }
         if (!unasked) store.setPrefs { it.copy(lookAsked = true) }
+        if (!unspoken) store.languagesChosen()
         setContent { CompositionLocalProvider(LocalStore provides store, LocalNav provides nav, LocalType provides rememberType(window), LocalWide provides (tv || w >= 720.dp), androidx.compose.ui.platform.LocalLayoutDirection provides if (Lang.rtl) androidx.compose.ui.unit.LayoutDirection.Rtl else androidx.compose.ui.unit.LayoutDirection.Ltr) {
             // As the window does (Main.kt): an arrow nothing took moves the focus; Escape is Back.
             val moves = androidx.compose.ui.platform.LocalFocusManager.current
@@ -167,6 +173,83 @@ class SettingsKeysTest {
         waitUntil(timeoutMillis = 5000) { s.store.entered }
         assertTrue(onAllNodesWithText(tr("How should Streamlah look on this TV?")).fetchSemanticsNodes().isEmpty(), "Asked again")
     }
+    /**
+     * A TV just installed: its languages first, OK on what is filled in; a language chosen from its list is seen at once, subtitles going
+     * with it, and the line has the focus back; then, by another press, the look; then Home. Neither is asked again.
+     */
+    @Test fun languagesWithARemote() = runComposeUiTest {
+        try {
+            val s = open(tv = true, window = false, 960.dp, 540.dp, full = false, unasked = true, unspoken = true) { App(LocalStore.current) }
+            waitUntil(timeoutMillis = 8000) { onAllNodesWithText(tr("Choose your language")).fetchSemanticsNodes().isNotEmpty() }
+            waitUntil(timeoutMillis = 5000) { focused() != null }
+            onNode(isFocused()).assert(hasText("Continue to the app", substring = true)); assertFalse(s.store.entered)
+            shot("languages-keys")
+            press(Key.DirectionUp); settle(); onNode(isFocused()).assert(hasText("Subtitles", substring = true))
+            press(Key.DirectionUp); settle(); onNode(isFocused()).assert(hasText("App language", substring = true))
+            press(Key.Enter); settle(); assertNotNull(s.nav.sheet ?: shownNav?.sheet)
+            shot("languages-keys-list")
+            press(Key.DirectionDown); settle(); press(Key.Enter)
+            waitUntil(timeoutMillis = 5000) { Lang.code == "zh" }; settle(); settle()
+            assertEquals(Languages("zh", "Chinese"), s.store.prefs.languages)
+            waitUntil(timeoutMillis = 5000) { focused() != null }
+            onNode(isFocused()).assert(hasText(tr("App language"), substring = true))
+            shot("languages-keys-zh")
+            press(Key.DirectionDown); settle(); press(Key.DirectionDown); settle(); onNode(isFocused()).assert(hasText(tr("Continue to the app"), substring = true))
+            press(Key.Enter); settle()
+            waitUntil(timeoutMillis = 5000) { onAllNodesWithText(tr("How should Streamlah look on this TV?")).fetchSemanticsNodes().isNotEmpty() }
+            assertFalse(s.store.prefs.lookAsked, "One OK answered both"); assertFalse(s.store.asksLanguages)
+            waitUntil(timeoutMillis = 5000) { focused() != null }; press(Key.Enter); settle()
+            waitUntil(timeoutMillis = 5000) { s.store.entered && !s.store.asksLook }
+        } finally { runBlocking { Lang.use("en") } }
+    }
+    /** Back goes on with what is filled in; a phone and a computer have no look to choose after it. Nor is a locked profile's language page seen before its PIN. */
+    @Test fun languagesBack() { for (tv in listOf(true, false)) runComposeUiTest {
+        val s = open(tv = tv, window = !tv, 960.dp, 540.dp, full = false, unspoken = true) { App(LocalStore.current) }
+        waitUntil(timeoutMillis = 8000) { onAllNodesWithText(tr("Choose your language")).fetchSemanticsNodes().isNotEmpty() }
+        val was = s.store.prefs.languages
+        s.real.back(); settle()
+        assertEquals(was, s.store.prefs.languages); assertFalse(s.store.asksLanguages)
+        waitUntil(timeoutMillis = 5000) { s.store.entered }
+        s.store.saveProfile(s.store.profile, "Me", 5, Room.Ink, Accent.Lime, "1234", true); s.store.setPrefs { it.copy(turning = Turning()) }; assertTrue(s.store.asksLanguages)
+        s.store.askAgain(); assertFalse(s.store.asksLanguages); assertFalse(s.store.entered)
+    } }
+    /** The profile page with a remote: its name first, each line reached by Down, a panel opened by OK with the focus in it, given back as it closes. */
+    @Test fun profileWithARemote() = runComposeUiTest {
+        val s = open(tv = true, window = false, 960.dp, 540.dp) { EditProfile(null, it) }
+        waitUntil(timeoutMillis = 5000) { focused() != null }
+        press(Key.DirectionRight); settle()
+        val seen = LinkedHashSet<String>()
+        fun said() = onAllNodes(isFocused()).fetchSemanticsNodes().firstOrNull()?.config?.getOrNull(androidx.compose.ui.semantics.SemanticsProperties.Text)?.joinToString(" ") { it.text }.orEmpty()
+        repeat(6) { press(Key.DirectionUp); settle() }
+        repeat(8) { seen += said(); press(Key.DirectionDown); settle() }
+        for (w in listOf("Save", "App language", "Subtitles", "Background", "Lock", "Extensions")) assertTrue(seen.any { w in it }, "$w not reached: $seen")
+        for ((line, inside) in listOf("Extensions" to "Shared", "Lock" to "Set a PIN", "Background" to null)) {
+            repeat(9) { if (line !in said()) { press(Key.DirectionUp); settle() } }; repeat(9) { if (line !in said()) { press(Key.DirectionDown); settle() } }
+            assertTrue(line in said(), "$line: ${said()}")
+            press(Key.Enter); settle(); settle(); shot("profile-keys-$line")
+            if (inside != null) assertTrue(inside in said(), "$line opened: ${said()}")
+            s.real.back(); settle(); settle()
+            assertTrue(line in said(), "Back from $line: ${said()}")
+        }
+    }
+    /** One's own photo among the pictures, on a TV: first there, Up from it the cross that takes it away, and the focus stays among the pictures. */
+    @Test fun ownPhotoWithARemote() = runComposeUiTest {
+        var id by mutableStateOf<String?>(null)
+        val s = open(tv = true, window = false, 960.dp, 540.dp) { nav -> id?.let { EditProfile(it, nav) } }
+        s.store.saveProfile(null, "Felicia", 30, Room.Pink, Accent.Pink, null, false, false, null, "aphoto")
+        assertTrue(s.store.profiles.last().photo != null); id = s.store.profiles.last().id
+        waitUntil(timeoutMillis = 5000) { focused() != null }
+        fun said() = onAllNodes(isFocused()).fetchSemanticsNodes().firstOrNull()?.config?.getOrNull(androidx.compose.ui.semantics.SemanticsProperties.ContentDescription)?.joinToString(" ").orEmpty()
+        fun crosses() = onAllNodes(hasContentDescription(tr("Remove photo"))).fetchSemanticsNodes().size
+        onAllNodes(hasContentDescription(tr("Profile picture")))[0].performClick(); settle(); settle()
+        assertEquals(tr("Profile picture"), said()); assertEquals(1, crosses()); assertEquals(0, onAllNodes(hasContentDescription(tr("Choose a photo"))).fetchSemanticsNodes().size, "A TV has no photo to choose")
+        press(Key.DirectionUp); settle(); shot("own-photo-keys"); assertEquals(tr("Remove photo"), said())
+        press(Key.DirectionDown); settle(); assertEquals(tr("Profile picture"), said())
+        press(Key.DirectionUp); settle(); press(Key.Enter); settle(); settle()
+        assertEquals(0, crosses()); assertTrue(focused() != null, "The focus was lost with the photo")
+        s.real.back(); settle(); settle(); onNodeWithText(tr("Save")).performClick(); settle()
+        assertEquals(null, s.store.profiles.last().photo)
+    }
     @Test fun lookChoiceBackKeepsSmooth() = runComposeUiTest {
         val s = open(tv = true, window = false, 960.dp, 540.dp, full = false, unasked = true) { App(LocalStore.current) }
         waitUntil(timeoutMillis = 8000) { onAllNodesWithText(tr("How should Streamlah look on this TV?")).fetchSemanticsNodes().isNotEmpty() }
@@ -218,9 +301,67 @@ class SettingsKeysTest {
         assertTrue(onAllNodesWithText(tr("Make it faster")).fetchSemanticsNodes().isEmpty(), "Offered beside an update")
         runOnIdle { s.store.selfUpdate.offered = null }; settle()
         waitUntil(timeoutMillis = 5000) { onAllNodes(isFocused() and hasText(tr("Make it faster"))).fetchSemanticsNodes().isNotEmpty() }
+        // OK says first that it won't open for a while; Not now leaves the bar, the remote back on it.
         press(Key.Enter); settle()
-        assertEquals(1, p.compiled, "OK didn't install it again")
+        waitUntil(timeoutMillis = 5000) { onAllNodes(isFocused() and hasText(tr("Start"))).fetchSemanticsNodes().isNotEmpty() }
+        assertEquals(0, p.compiled, "Installed again before it was said what comes")
+        shot("faster-ask-tv")
+        press(Key.DirectionDown); settle()
+        assertTrue(onAllNodes(isFocused() and hasText(tr("Not now"))).fetchSemanticsNodes().isNotEmpty(), "Down didn't go to Not now")
+        press(Key.Enter); settle()
+        waitUntil(timeoutMillis = 5000) { onAllNodes(isFocused() and hasText(tr("Make it faster"))).fetchSemanticsNodes().isNotEmpty() }
+        assertEquals(0, p.compiled, "Not now installed it again")
+        press(Key.Enter); settle()
+        waitUntil(timeoutMillis = 5000) { onAllNodes(isFocused() and hasText(tr("Start"))).fetchSemanticsNodes().isNotEmpty() }
+        press(Key.Enter); settle()
+        assertEquals(1, p.compiled, "Start didn't install it again")
         assertTrue(onAllNodesWithText(tr("Make it faster")).fetchSemanticsNodes().isEmpty(), "Still there once taken")
+    }
+    /** An update on a TV says first that it won't open for a while: Not now leaves it offered, the remote back on Update; said once a version. */
+    @Test fun updateAskWithARemote() = runComposeUiTest {
+        val s = open(tv = true, window = false, 960.dp, 540.dp, full = false) { App(LocalStore.current) }
+        waitUntil(timeoutMillis = 8000) { NavHolder.nav != null && s.store.entered }
+        val p = s.store.platform as P; p.asks = true; val u = s.store.selfUpdate
+        fun on(what: String) = waitUntil(timeoutMillis = 5000) { onAllNodes(isFocused() and hasText(tr(what))).fetchSemanticsNodes().isNotEmpty() }
+        val r = Release("9.9.0", "", "https://x", "https://x/a.apk", 65_000_000)
+        runOnIdle { u.offered = r }; settle(); on("Update")
+        press(Key.Enter); settle()
+        onNodeWithText("5 minutes", substring = true).assertExists(); on("Update"); shot("update-ask-tv")
+        assertEquals(0, p.updates, "Begun before it was said what comes")
+        press(Key.DirectionDown); settle(); on("Not now"); press(Key.Enter); settle()
+        on("Update"); assertEquals(r, u.offered, "Not now took the offer away"); assertEquals(0, p.updates)
+        press(Key.Enter); settle(); on("Update"); press(Key.Enter); settle()
+        waitUntil(timeoutMillis = 5000) { p.updates == 1 }
+        assertEquals(UpdateStep.Down, u.step); assertNotNull(focused(), "The remote is nowhere once it goes")
+        // Failed, Try again goes straight on.
+        runOnIdle { u.cancel(); u.install(r, show = false) }; settle()
+        waitUntil(timeoutMillis = 5000) { p.updates == 2 }
+        for (lang in listOf("ta", "zh", "my")) { runBlocking { Lang.use(lang) }; runOnIdle { s.nav.sheet = null }; settle(); runOnIdle { NavHolder.nav!!.sheet = updateAsk(r) {} }; settle(); shot("update-ask-tv-$lang") }
+        runOnIdle { u.cancel() }; runBlocking { Lang.use("en") }
+    }
+    /** A computer, a phone: an update goes at once. */
+    @Test fun updateAskOnlyOnATv() = runComposeUiTest {
+        val s = open(tv = false, window = false, 390.dp, 800.dp, full = false) { App(LocalStore.current) }
+        waitUntil(timeoutMillis = 8000) { NavHolder.nav != null && s.store.entered }
+        val p = s.store.platform as P; p.asks = true
+        runOnIdle { s.store.selfUpdate.install(Release("9.9.0", "", "https://x", "https://x/a.apk", 65_000_000), show = false) }; settle()
+        waitUntil(timeoutMillis = 5000) { p.updates == 1 }
+        runOnIdle { s.store.selfUpdate.cancel() }
+    }
+    /** What is said before it, whole on a TV in a long language and in Chinese. */
+    @Test fun fasterAskLanguages() {
+        try { for (lang in listOf("ta", "zh", "my")) runComposeUiTest {
+            val s = open(tv = true, window = false, 960.dp, 540.dp, full = false) { App(LocalStore.current) }
+            waitUntil(timeoutMillis = 8000) { NavHolder.nav != null && s.store.entered }
+            // After the app has taken its own language, English here.
+            runBlocking { Lang.use(lang) }; settle()
+            (s.store.platform as P).slow = true; kotlinx.coroutines.runBlocking { s.store.lookIfSlow() }; settle()
+            waitUntil(timeoutMillis = 5000) { onAllNodes(isFocused() and hasText(tr("Make it faster"))).fetchSemanticsNodes().isNotEmpty() }
+            press(Key.Enter); settle()
+            waitUntil(timeoutMillis = 5000) { onAllNodes(isFocused() and hasText(tr("Start"))).fetchSemanticsNodes().isNotEmpty() }
+            assertTrue(onAllNodesWithText("Start").fetchSemanticsNodes().isEmpty(), "Still in English: $lang")
+            shot("faster-ask-tv-$lang")
+        } } finally { runBlocking { Lang.use("en") } }
     }
     /** Not asked: a TV whose Graphics was chosen in Settings, a phone, a computer. */
     @Test fun lookChoiceOnlyOnAnUnchosenTv() {
@@ -424,7 +565,7 @@ class SettingsKeysTest {
         val (w, h) = if (tv) 960.dp to 540.dp else 1280.dp to 800.dp
         val s = open(tv = tv, window = !tv, w, h) { SettingsScreen(it) }
         waitUntil(timeoutMillis = 5000) { focused() != null }
-        for (name in listOf(tr("Poster size"), tr("Search on Home"), tr("Font"), tr("High contrast"))) {
+        for (name in listOf(tr("Poster size"), tr("Search on Home"), tr("Search results"), tr("Font"), tr("High contrast"))) {
             runOnIdle { s.nav.settingsFind.setTextAndPlaceCursorAtEnd(name) }; settle()
             onAllNodes(hasText(name) and hasClickAction() and !hasSetTextAction())[0].performClick()
             waitUntil(timeoutMillis = 5000) { s.nav.lit == name }; settle()
@@ -466,6 +607,7 @@ class SettingsKeysTest {
     @Test fun missedManga() = opensAt(Part.Manga, "Pages", "Look", "Brightness")
     @Test fun missedPages() { opensAt(Part.Backup, "Back up", "Restore"); opensAt(Part.Services, "Find online", "Google Translate"); opensAt(Part.Browser, "Navigation bar") }
     @Test fun missedTabs() = opensAt(Part.Tabs, "A Home for each kind", "One Home for everything", "Explore")
+    @Test fun remoteFound() = opensAt(Part.Remote, "Allow phones to control this screen", "Ask before a phone replaces what is playing", "Add the extension a title needs", "Add a phone")
     @Test fun missedOnTv() = opensAt(Part.Appearance, "Names of round buttons", only = true)
 
     /** Lines of Settings' own list are found and are the lines themselves; what isn't there now isn't offered. */
@@ -474,9 +616,9 @@ class SettingsKeysTest {
         waitUntil(timeoutMillis = 5000) { focused() != null }
         fun ask(name: String) { runOnIdle { s.nav.settingsFind.setTextAndPlaceCursorAtEnd(name) }; settle() }
         fun there(name: String) = onAllNodes(hasText(name) and hasClickAction() and !hasSetTextAction()).fetchSemanticsNodes().isNotEmpty()
-        for (name in frontSettings.keys - "Ask who's watching at the start" - "Update extensions by themselves") { ask(tr(name)); assertTrue(there(tr(name)), "$name not found") }
+        for (name in frontSettings.keys - "Ask who's watching at the start" - "Update extensions by themselves" - "Find sources added twice") { ask(tr(name)); assertTrue(there(tr(name)), "$name not found") }
         // One profile, no lists: their lines aren't in Settings.
-        for (name in listOf("Ask who's watching at the start", "Update extensions by themselves", if (tv) "Darkness" else "Names of round buttons")) { ask(tr(name)); assertFalse(there(tr(name)), "$name is offered") }
+        for (name in listOf("Ask who's watching at the start", "Update extensions by themselves", "Find sources added twice", if (tv) "Darkness" else "Names of round buttons")) { ask(tr(name)); assertFalse(there(tr(name)), "$name is offered") }
         runOnIdle { s.store.setPrefs { it.copy(room = Room.Glass) } }; ask(tr("Glass effect")); assertFalse(there(tr("Glass effect")), "Glass effect with the Glass theme")
         ask(tr("Watch party")); onAllNodes(hasText(tr("Watch party")) and hasClickAction() and !hasSetTextAction())[0].performClick(); settle()
         assertEquals(PartyView.Room, s.nav.party)
@@ -688,6 +830,25 @@ class SettingsKeysTest {
         assertTrue(line.boundsInRoot.top >= 0f && line.boundsInRoot.bottom <= with(density) { h.toPx() }, "$name isn't in sight: ${line.boundsInRoot}")
         if (tv) assertTrue(focused()?.let { f -> f.boundsInRoot.contains(line.boundsInRoot.center) } == true, "$name hasn't the focus")
         shot("settings-found-${if (tv) "tv" else "window"}-for-you")
+    } }
+
+    /** Sources to play first (Player, Streams): a card with lines of its own, found and opened at, the focus in it with a remote. */
+    @Test fun sourcesFirstFound() { for (tv in listOf(true, false)) runComposeUiTest {
+        val (w, h) = if (tv) 960.dp to 540.dp else 1280.dp to 800.dp
+        val s = open(tv = tv, window = !tv, w, h) { SettingsScreen(it) }
+        waitUntil(timeoutMillis = 5000) { focused() != null }
+        runOnIdle { s.nav.settingsFind.setTextAndPlaceCursorAtEnd(tr("Sources to play first")) }; settle()
+        assertTrue(onAllNodes(hasText(tr("Sources to play first")) and hasClickAction() and !hasSetTextAction()).fetchSemanticsNodes().isNotEmpty(), "Sources to play first isn't found")
+        val name = tr("Sources to play first")
+        runOnIdle { s.nav.settingsFind.setTextAndPlaceCursorAtEnd(name) }; settle()
+        onAllNodes(hasText(name) and hasClickAction() and !hasSetTextAction())[0].performClick()
+        waitUntil(timeoutMillis = 5000) { s.nav.lit == name }; settle()
+        assertEquals(Part.Player, s.nav.pane, "$name didn't open Player")
+        val line = onAllNodes(hasText(name)).fetchSemanticsNodes().last()
+        assertTrue(line.boundsInRoot.top >= 0f && line.boundsInRoot.bottom <= with(density) { h.toPx() }, "$name isn't in sight: ${line.boundsInRoot}")
+        // On a line in the card: its name isn't one.
+        if (tv) assertTrue(focused()?.let { f -> f.boundsInRoot.top >= line.boundsInRoot.top && f.boundsInRoot.top - line.boundsInRoot.bottom < with(density) { 160.dp.toPx() } } == true, "$name hasn't the focus: ${focused()?.boundsInRoot}")
+        shot("settings-found-${if (tv) "tv" else "window"}-sources-first")
     } }
 
     /** Explore's catalogs, on Tabs: found by their heading, a catalog and the person's own lists in them, each opened at. */

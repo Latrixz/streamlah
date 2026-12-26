@@ -47,6 +47,9 @@ class Worked(private val platform: Platform, private val scope: CoroutineScope) 
     /** How each of [ids] has done, of every kind: what a scraper's line says of it. */
     suspend fun tallies(ids: List<String>): Map<String, Tally> = writing.withLock { val m = read(); ids.mapNotNull { id -> m[id]?.get("")?.let { id to it } }.toMap() }
 
+    /** How often each source, scraper, add-on and server has played here, those that have: by its id. */
+    suspend fun plays(): Map<String, Int> = writing.withLock { read().mapNotNull { (id, of) -> of[""]?.played?.takeIf { it > 0 && !id.startsWith(HOST) }?.let { id to it } }.toMap() }
+
     /** By host, what [hostRecord] reads without waiting: kept up as hosts are tried, once the file has been read. */
     private var hosts: Map<String, Tally> = emptyMap()
     private fun seen(m: Map<String, MutableMap<String, Tally>>) { hosts = m.filterKeys { it.startsWith(HOST) }.mapNotNull { (k, v) -> v[""]?.let { k.removePrefix(HOST) to it } }.toMap() }

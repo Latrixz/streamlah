@@ -242,10 +242,10 @@ internal fun IslandProfile(islands: Islands, nav: Nav) {
     val press by animateFloatAsState(if (islands.tour == TOUR_PROFILE && !store.light) 1f else 0f, tween(260), label = "press")
     val shown = islands.tour == TOUR_PROFILE || islands.tour == TOUR_STILL
     val menu = {
-        nav.sheet = Sheet(store.profile.label, null, listOfNotNull(
-            tr("Watch party") to { toParty() },
-            if (store.space != null) tr("Lock it now") to { leaveSpace(store, nav) } else null,
-        ))
+        nav.sheet = menuOf(store.profile.label, null, listOf(
+            Doing(tr("Watch party"), Icons.people) { toParty() },
+            if (store.space != null) Doing(tr("Lock it now"), Icons.lock) { leaveSpace(store, nav) } else null,
+        )) { Avatar(store.profile, 56.dp) }
     }
     Row(
         Modifier.at { islands.right = it }.glassy(shape).then(if (shown) Modifier.border(2.dp, Ink.pandan, shape) else Modifier).height(60.dp).padding(6.dp),

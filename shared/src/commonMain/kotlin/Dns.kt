@@ -82,7 +82,7 @@ internal fun namedIn(playlist: String): List<String> = playlist.lineSequence().m
 
 /** Whether a resolver over https (Cloudflare's, else AdGuard's) finds [host]: it exists, wherever this network says it doesn't. */
 @OptIn(ExperimentalEncodingApi::class)
-private suspend fun Platform.foundSecurely(host: String): Boolean {
+internal suspend fun Platform.foundSecurely(host: String): Boolean {
     val q = Base64.UrlSafe.encode(dnsQuestion(host, 1)).trimEnd('=')
     for (r in listOf(Resolver.Cloudflare, Resolver.AdGuard)) {
         val a = runCatching { send(r.url + "?dns=" + q, mapOf("Accept" to "application/dns-message"), null) }.getOrNull() ?: continue

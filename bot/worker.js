@@ -15,6 +15,7 @@
  * STREAMLAH_DISCORD_BUGS (a var) is the bug channel the post points at. Nothing about SkyStream comes here.
  * In Discord, /issues lists that channel's posts not tagged done (discord.js).
  * POST /party, from the app, announces a watch party in the server's watch party channel (party.js).
+ * POST /title, from the app, keeps a title to send by link; GET /title/<code> is its page (title.js).
  * POST /pack, from the app, keeps a shared set of extensions under a code; GET /pack/<code> is its page (pack.js).
  * POST /website-report, from the app when its user presses Send report, posts a website that couldn't be read in #bug-reports (report.js).
  */
@@ -22,6 +23,7 @@ import { REPO, PAGE, GUIDE, SHORT, esc, latest, latestTag, linkOf, tg, hookSecre
 import { interaction, register } from "./discord.js";
 import { party, page } from "./party.js";
 import { make as makePack, show as showPack } from "./pack.js";
+import { make as makeTitle, show as showTitle, assetLinks } from "./title.js";
 import { report as websiteReport } from "./report.js";
 const CHAT = "@streamlah";
 const ICON = `https://raw.githubusercontent.com/${REPO}/main/brand/icon-1024.png`;
@@ -216,6 +218,10 @@ export default {
     if (url.pathname.startsWith("/party/") && req.method === "GET") { const html = page(url.pathname.slice(7)); return html ? new Response(html, { headers: { "content-type": "text/html; charset=utf-8" } }) : new Response("No such party code", { status: 404 }); }
     // A shared set of extensions: kept from the app, and its page (or what the app reads of it, .json).
     if (url.pathname === "/pack" && req.method === "POST") { const r = await makePack(env, req); return json(r.body, r.status); }
+    // A title sent by link: kept from the app, its page (or what the app reads of it, .json), and Android's leave to open it in the app.
+    if (url.pathname === "/title" && req.method === "POST") { const r = await makeTitle(env, req); return json(r.body, r.status); }
+    if (url.pathname.startsWith("/title/") && req.method === "GET") return showTitle(env, url.pathname.slice(7));
+    if (url.pathname === "/.well-known/assetlinks.json") return json(assetLinks());
     // A website that couldn't be read, reported from the app: a post of its own in #bug-reports (report.js).
     if (url.pathname === "/website-report" && req.method === "POST") { const r = await websiteReport(env, req); return json(r.body, r.status); }
     if (url.pathname.startsWith("/pack/") && req.method === "GET") return showPack(env, url.pathname.slice(6));

@@ -95,6 +95,15 @@ class TrackerLists(private val trackers: Trackers, private val platform: Platfor
         if (ok) asked.remove(t) else swap { l -> l.filter { it.title.key != x.title.key } + x }
         save(); done(ok)
     }
+    /** [x], on none of [t]'s lists, put on [to]: shown so at once, and taken away again where [t] refused; [done] says which. */
+    fun add(t: Tracker, x: Listed, to: OnList, done: (Boolean) -> Unit) = scope.launch {
+        val who = of; val rest = all[t].orEmpty().filter { it.title.key != x.title.key }
+        all = all + (t to listOf(x.copy(shelf = to, at = platform.now(), seen = if (to == OnList.Completed) x.total ?: x.seen else x.seen)) + rest)
+        val ok = trackers.put(t, x, to)
+        if (of != who) return@launch
+        if (ok) asked.remove(t) else all[t]?.let { l -> all = all + (t to l.filter { it.title.key != x.title.key }) }
+        save(); done(ok)
+    }
     /** Something was marked there: asked again at the next chance. */
     fun stale() { asked.clear() }
 
@@ -129,6 +138,9 @@ class TrackerLists(private val trackers: Trackers, private val platform: Platfor
         if (t == Tracker.Mal) x.ref?.let { "mal:$it" } else null,
         if (x.title.source == ANILIST) "anilist:${x.title.url}" else null,
     )
+
+    /** Whether [x], on [t]'s list, is the local title [name] by its number there ([linked]), whatever it is called there. */
+    fun known(t: Tracker, x: Listed, name: String) = known.isNotEmpty() && idsOf(t, x).any { known[it]?.let { n -> n == plainName(name) } == true }
 
     /** What to carry on with, newest first, each title once and none that is in this app's own Keep watching: by any of its names, or its number. */
     fun upNext(local: List<Title>, since: Long): List<Pair<Tracker, Listed>> {

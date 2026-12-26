@@ -122,6 +122,13 @@ fun cutShort(durationMs: Long, minutes: Int?, episode: Boolean, shortForm: Boole
 }
 
 /**
+ * A video that was playing ([played]: this episode's own, not one still opening) and stopped by itself in its last 20 seconds, where
+ * Up next already shows: a server that closes early, or a file whose last bytes don't come. It is over, not to be tried on other streams.
+ */
+fun brokeAtEnd(player: Player, played: Boolean): Boolean =
+    played && player.showing && !player.live && !player.ended && player.durationMs > 120_000 && player.durationMs - player.positionMs <= 20_000
+
+/**
  * A film's length as the player says it: its source's ([minutes]), but the video's own where it runs far longer than that
  * (a film of 3:22 its source said was 3 minutes). A video shorter than the source says may be a cut one: the source's stays.
  */

@@ -56,6 +56,8 @@ fun ExtensionsScreen(s: Screen.Extensions, nav: Nav) {
     if (store.platform.keys) LaunchedEffect(count) {
         if (count == was) return@LaunchedEffect
         val (repos, addons, lists) = was; was = count
+        // Install all brings lists of its own accord: the remote stays on its card.
+        if (store.discovery.many.run != null) return@LaunchedEffect
         if (count.first > repos) s.opened = store.saved.repos.last().url else if (count.second > addons) s.opened = store.saved.addons.last().base else if (count.third > lists) s.opened = store.saved.nuvio.last().url
         if (count.first < repos || count.second < addons || count.third < lists || !back.take()) first.take()
     }
@@ -68,7 +70,11 @@ fun ExtensionsScreen(s: Screen.Extensions, nav: Nav) {
     store.platform.BackHandler(pick.keys != null) { pick.keys = null }
     val shown = if (s.tab == Pane.Discover) discoverShown(s.find) else emptyList()
     val rows = if (s.tab == Pane.Discover) discoverRows(s.find, shown) else emptyList()
+    val gathered = if (s.tab == Pane.Discover) gathered(s.find, shown) else null
     val columns = if (wide) 2 else 1
+    // Sources of this kind added from more than one list; and whether to say so to who hasn't turned on looking for them.
+    val twice by remember(s.kind, s.tab) { derivedStateOf { if (s.tab == Pane.Installed && (s.kind == Kind.CloudStream || s.kind == Kind.Vega)) store.sameSources(s.kind == Kind.Vega).sumOf { it.names.size } else 0 } }
+    val twiceNews by remember(s.kind, s.tab) { derivedStateOf { twice > 0 && store.twiceNews() } }
     // Beside the list of Settings: as its pages are, in the middle with their edges, its name and what it is for at the top. Its lines
     // there (Discover, Installed) are its tabs; Updates, a sign by Installed's name. Gone into, the first thing in it takes the focus.
     val paned = LocalPaned.current
@@ -126,7 +132,7 @@ fun ExtensionsScreen(s: Screen.Extensions, nav: Nav) {
                 Box(Modifier.pressable(24.dp) { nav.adding = Adding(kind = if (s.tab == Pane.Installed) s.kind else null) }.size(48.dp).background(Ink.pandan, RoundedCornerShape(24.dp)).semantics { contentDescription = tr("Add") }, Alignment.Center) { Icon(Icons.plus, 22.dp, Ink.on) }
             }
         } }
-        if (s.tab == Pane.Discover) discover(s, nav, shown, rows, columns, store.prefs.directory.isBlank() && store.discovery.offers.isEmpty(), directoryHere = wide || paned || store.prefs.directory.isBlank())
+        if (s.tab == Pane.Discover) discover(s, nav, shown, rows, columns, store.prefs.directory.isBlank() && store.discovery.offers.isEmpty(), directoryHere = wide || paned || store.prefs.directory.isBlank(), gathered = gathered, installing = store.discovery.many.run != null)
         if (s.tab == Pane.Updates) updates(nav)
         if (s.tab == Pane.Installed) item {
             Margins(24.dp, 24.dp) { val drag = rememberLazyListState(); LazyRow(state = drag, modifier = Modifier.mouseDrags(drag).padding(top = 4.dp, bottom = 8.dp).focusGroup(), horizontalArrangement = Arrangement.spacedBy(10.dp), contentPadding = PaddingValues(6.dp)) {
@@ -164,6 +170,18 @@ fun ExtensionsScreen(s: Screen.Extensions, nav: Nav) {
                 // Tsundoku's lists (Mihon's kind, of novels) with the novels' ones.
                 val repos = store.saved.repos.filter { (if (it.hostNovel) novel else if (it.kotatsu) kotatsu else !kotatsu && it.manga == (manga || anime) && it.novel == novel) && it.anime == anime && it.sky == sky && it.myo == myo && it.vega == vega && it.yorin == yorin && it.sora == sora && it.aidoku == aidoku }
                 if (repos.isEmpty()) item { Txt(if (kotatsu) tr("Add a Kotatsu plugin by its .jar address or its GitHub repository (UMA's, or another fork's), then choose the manga sources you want from it.") else if (aidoku) tr("Add an Aidoku list by its index.min.json, then choose the manga sources you want from it.") else if (sora) tr("Add Sora's modules by a library's modules.json, a module's own .json or a sora:// link, then choose the ones you want: anime, films and shows to play, manga and novels to read.") else if (yorin) tr("Add a Yorin list by its index.json or media.json (the other beside it comes too), then choose the sources you want: manga, and anime to play.") else if (vega) tr("Add a list of Vega's providers by its manifest.json, its GitHub repository or its maker's name, then choose the providers you want.") else if (myo) tr("Add a Mangayomi list by its index.json (those beside it come too), then choose the sources you want. Those in Dart can't run here.") else if (manga) tr("Add a list of manga extensions made for Mihon or Tachiyomi, then choose the sources you want from it.") else if (anime) tr("Add a list of anime extensions made for Aniyomi, then choose the sources you want from it.") else if (novel) tr("Add a list of LNReader's plugins, or of Tsundoku's or IReader's extensions, then choose the sites you want to read from.") else if (sky) tr("Add a list of SkyStream plugins, then choose the ones you want from it.") else tr("Add a list, then choose the extensions you want from it."), type.body, Modifier.padding(top = 10.dp), 5) }
+                // The same source from more than one list, where asked to look for them: compared on a page of their own.
+                if (twiceNews) item(key = " twice news") { TwiceNotice(twice, { nav.push(Screen.SameSources(vega)) }) {
+                    store.hideTwice(); store.notice = tr("Hidden. Find sources added twice, under the lists, shows them again")
+                    // What was in focus goes with the notice.
+                    if (store.platform.keys) scope.launch { first.take() }
+                } }
+                if (twice > 0 && store.prefs.app.twins) item(key = " twice") {
+                    Row(Modifier.fillMaxWidth().padding(top = 14.dp), Arrangement.spacedBy(10.dp), Alignment.CenterVertically) {
+                        Txt(tr("{1} added twice", counted(twice, "source")), type.row, Modifier.weight(1f), 2)
+                        Button(tr("Compare them"), Icons.forward) { nav.push(Screen.SameSources(vega)) }
+                    }
+                }
                 if (repos.isEmpty()) item { AddHere(s.kind, nav) }
                 else item {
                     Row(Modifier.fillMaxWidth().padding(top = 10.dp), Arrangement.spacedBy(10.dp), Alignment.CenterVertically) {
@@ -189,12 +207,13 @@ fun ExtensionsScreen(s: Screen.Extensions, nav: Nav) {
                         },
                     ) { s.opened = r.url; nav.push(Screen.InList(r.url)) }
                 } }
-                if (repos.isNotEmpty()) item { Joined(listOf(Unit)) { val on = store.prefs.autoUpdate; Pick(tr("Update extensions by themselves"), on, value = if (on) tr("On") else tr("Off"), note = tr("Each time the app starts, and when a list is opened"), lead = { SettingIcon(Icons.refresh, Hue.blue) }) { store.setPrefs { it.copy(autoUpdate = !it.autoUpdate) } } } }
+                if (repos.isNotEmpty()) item { Joined(if (s.kind == Kind.CloudStream || vega) listOf(true, false) else listOf(true)) { updates -> if (updates) { val on = store.prefs.autoUpdate; Pick(tr("Update extensions by themselves"), on, value = if (on) tr("On") else tr("Off"), note = tr("Each time the app starts, and when a list is opened"), lead = { SettingIcon(Icons.refresh, Hue.blue) }) { store.setPrefs { it.copy(autoUpdate = !it.autoUpdate) } } }
+                    else { val on = store.prefs.app.twins; Pick(tr("Find sources added twice"), on, value = if (on) tr("On") else tr("Off"), note = if (on && twice == 0) tr("No source is added twice") else tr("Says which came from more than one list and how old each copy is. You choose what to remove"), noteLines = 4, lead = { SettingIcon(Icons.copy, Hue.violet) }) { store.findTwice(!on) } } } }
                 // Their list went; they still work.
                 val lone = store.saved.installed.filter { i -> (if (i.info.hostNovel) novel else if (i.info.kotatsu) kotatsu else !kotatsu && ((i.info.tvTypes == listOf(MangaParts.KIND)) == manga || myo || yorin || sora || aidoku) && i.sources.any { it.novel } == novel) && i.info.aidoku == aidoku && i.info.anime == anime && i.sources.any { it.sky } == sky && (i.info.myo != null && !i.info.yorin && !i.info.sora) == myo && i.info.yorin == yorin && i.info.sora == sora && i.sources.any { it.vega } == vega && store.saved.repos.none { r -> store.installedOf(r).any { it.key == i.key } } }
                 if (lone.isNotEmpty()) item { Txt(tr("Without a list"), type.row, Modifier.padding(top = 14.dp)) }
                 if (lone.isNotEmpty()) item(key = " lone") { Joined(lone) { i -> Wide(i.info.iconUrl?.replace("%size%", "128"), i.info.name, tr("Its list was removed, so it isn't updated"), Modifier, dim = true, pills = listOfNotNull(if (i.off) Pill(tr("Off")) else null)) {
-                    nav.sheet = Sheet(i.info.name, null, listOf(tr("Keep it") to {}, (if (i.off) tr("Turn on") else tr("Turn off")) to { store.turnExtensions(listOf(i.key), !i.off) }, tr("Remove it") to { store.forgetExtension(i) }))
+                    nav.sheet = menuOf(i.info.name, null, listOf(turnDoing(i.off) { store.turnExtensions(listOf(i.key), !i.off) }, Doing(tr("Remove it"), Icons.bin, danger = true) { store.forgetExtension(i) }), note = tr("Its list was removed, so it isn't updated")) { Logo(i.info.iconUrl?.replace("%size%", "128"), i.info.name, 56.dp) }
                 } } }
                 }
             }
@@ -253,12 +272,13 @@ fun ExtensionsScreen(s: Screen.Extensions, nav: Nav) {
                         if (a.configurable) Box(Modifier.background(Ink.base, RoundedCornerShape(20.dp))) { PlayerKey(Icons.settings, tr("Its settings"), 40, Ink.ivory) { s.opened = a.base; store.configureAddon(a) } }
                         Box(Modifier.pressable(16.dp) { store.turnAddon(a) }.padding(8.dp)) { Toggle(!a.off) }
                     }) {
-                        nav.sheet = Sheet(a.name, a.about, listOfNotNull(tr("Keep it") to {}, if (a.configurable) tr("Its settings") to { s.opened = a.base; store.configureAddon(a) } else null, (if (a.off) tr("Turn on") else tr("Turn off")) to { store.turnAddon(a) },
-                            if (a.catalogs.any { !it.needs } || a.browses) tr("Arrange rows") to { s.opened = a.base; nav.push(Screen.Shelves(a.base)) } else null,
-                            tr("Look for changes") to { store.addAddon(a.base) },
+                        nav.sheet = menuOf(a.name, a.version.ifEmpty { null }, listOf(if (a.configurable) Doing(tr("Its settings"), Icons.settings) { s.opened = a.base; store.configureAddon(a) } else null,
+                            if (a.catalogs.any { !it.needs } || a.browses) Doing(tr("Arrange rows"), Icons.options) { s.opened = a.base; nav.push(Screen.Shelves(a.base)) } else null,
+                            turnDoing(a.off) { store.turnAddon(a) },
+                            Doing(tr("Look for changes"), Icons.refresh, 2) { store.addAddon(a.base) },
                             // Its address as Stremio gives it (its settings in it), to keep or to add elsewhere.
-                            tr("Copy link") to { store.notice = if (store.platform.copy(a.base + "/manifest.json")) tr("Link copied") else tr("This device can't copy") },
-                            tr("Remove it") to { store.removeAddon(a) }))
+                            Doing(tr("Copy link"), Icons.link, 2) { store.notice = if (store.platform.copy(a.base + "/manifest.json")) tr("Link copied") else tr("This device can't copy") },
+                            Doing(tr("Remove it"), Icons.bin, danger = true) { store.removeAddon(a) }), note = a.about?.ifBlank { null }) { Logo(a.logo, a.name, 56.dp) }
                     }
                 } }
                 // The person's groups: add-ons put together as one source on Home.
@@ -298,7 +318,7 @@ private fun AddHere(kind: Kind, nav: Nav) =
 private val good get() = if (Ink.light) Color(0xFF1E8A5F) else Hue.green
 
 /** A word on a row, in a colour where it says something: added, to update, not working. */
-private class Pill(val text: String, val tone: Color? = null)
+internal class Pill(val text: String, val tone: Color? = null)
 
 @Composable
 private fun PillTag(p: Pill) {
@@ -310,7 +330,7 @@ private fun PillTag(p: Pill) {
 
 /** Rows one under another as one card, as Settings' are: corners at its ends, a line between. */
 @Composable
-private fun <T> Joined(all: List<T>, row: @Composable (T) -> Unit) = Column {
+internal fun <T> Joined(all: List<T>, row: @Composable (T) -> Unit) = Column {
     for ((i, x) in all.withIndex()) {
         val end = if (all.size == 1) End.Only else when (i) { 0 -> End.First; all.lastIndex -> End.Last; else -> End.Middle }
         Box(Modifier.overNeighboursWhenLit().parted(i > 0)) { CompositionLocalProvider(LocalEnd provides end) { row(x) } }
@@ -389,11 +409,32 @@ private fun TurnBar(sites: Boolean, all: List<Pair<String, Boolean>>, picked: Se
 /** A line to choose, while choosing: its mark, its name, and a tick where it is chosen. */
 @Composable
 private fun PickLine(icon: String?, name: String, note: String, off: Boolean, chosen: Boolean, onClick: () -> Unit) =
-    Wide(icon, name, note, Modifier, dim = off, pills = listOfNotNull(if (off) Pill(tr("Off")) else null), end = {
-        Box(Modifier.size(30.dp).background(if (chosen) Ink.pandan else Ink.base, RoundedCornerShape(15.dp)).border(if (chosen) 0.dp else 1.5.dp, Ink.line, RoundedCornerShape(15.dp)), Alignment.Center) {
-            if (chosen) Icon(Icons.check, 16.dp, Ink.on)
-        }
-    }, onClick = onClick)
+    Wide(icon, name, note, Modifier, dim = off, pills = listOfNotNull(if (off) Pill(tr("Off")) else null), end = { PickTick(chosen) }, onClick = onClick)
+@Composable
+private fun PickTick(chosen: Boolean) =
+    Box(Modifier.size(30.dp).background(if (chosen) Ink.pandan else Ink.base, RoundedCornerShape(15.dp)).border(if (chosen) 0.dp else 1.5.dp, Ink.line, RoundedCornerShape(15.dp)), Alignment.Center) {
+        if (chosen) Icon(Icons.check, 16.dp, Ink.on)
+    }
+
+/** At the top of Installed, for who hasn't turned on Find sources added twice: how many there are, a way to compare and remove them, and to close it for good. */
+@OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
+@Composable
+private fun TwiceNotice(n: Int, compare: () -> Unit, hide: () -> Unit) {
+    val title = tr("{1} added twice", counted(n, "source")); val about = tr("The same source from more than one list. Choose the copies to remove.")
+    val keys = @Composable { Button(tr("Compare them"), Icons.forward, Look.Primary, onClick = compare); Button(tr("Hide"), look = Look.Quiet, onClick = hide) }
+    // The buttons beneath the words on a phone, where both have no room beside them.
+    if (LocalWide.current) StatusCard(title, about, Health.Waiting, Modifier.padding(top = 10.dp)) { Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) { keys() } }
+    else Column(Modifier.padding(top = 10.dp).fillMaxWidth().background(Ink.raised, RoundedCornerShape(20.dp)).border(1.dp, Ink.line, RoundedCornerShape(20.dp)).padding(16.dp), Arrangement.spacedBy(12.dp)) {
+        Column { Txt(title, LocalType.current.label.copy(fontSize = 16.sp, fontWeight = FontWeight.Bold), maxLines = 3); Txt(about, LocalType.current.small, Modifier.padding(top = 3.dp), 5) }
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) { keys() }
+    }
+}
+
+/** One copy of a source added twice, to choose ([SameSourcesScreen]): the list it is from, its site, how old it is, and what speaks for or against it. */
+@Composable
+internal fun CopyLine(i: Installed, list: String, site: String?, age: String, newest: Boolean, used: Boolean, health: Store.Health?, chosen: Boolean, onClick: () -> Unit) =
+    Wide(i.info.iconUrl?.replace("%size%", "128"), list, site.orEmpty(), Modifier, age, pills = listOfNotNull(if (newest) Pill(tr("Newest"), good) else null, if (used) Pill(tr("In use"), Ink.pandan) else null,
+        when (health) { Store.Health.Broken -> Pill(tr("Not working"), Ink.chili); Store.Health.Working -> Pill(tr("Working"), good); Store.Health.Slow -> Pill(tr("Working, but slow")); Store.Health.Partly -> Pill(tr("Partly working")); else -> null }), end = { PickTick(chosen) }, onClick = onClick)
 
 @Composable
 private fun KindChip(k: Kind, n: Int, on: Boolean, onClick: () -> Unit) {
@@ -506,7 +547,9 @@ private fun Extension(p: PluginInfo, repo: Repo, have: Installed?, nav: Nav, mod
             onPress(p.internalName)
             if (have == null && p.dart) store.notice = tr("{1} is written in Dart, which Streamlah can't run", p.name)
             else if (have == null && p.status == 0) store.notice = tr("Its makers marked {1} as down", p.name)
-            else if (have != null) nav.sheet = Sheet(p.name, p.description, listOfNotNull(tr("Keep it") to {}, if (store.prefs.categories && store.homeSources.any { s -> have.sources.any { it.id == s.id } }) tr("Where it shows") to { nav.adding = Adding(placing = listOf(have.key)) } else null, if (have.hasSettings) tr("Its settings") to { if (repo.manga || repo.myo || repo.vega || repo.yorin || repo.aidoku) nav.push(Screen.SourceSettings(have.key)) else store.openSettings(have); Unit } else null, if (have.path in store.platform.notes) tr("Support") to { store.platform.showNotes(have.path) } else null, if (newer != null) tr("Update it") to { store.updateAll(repo); Unit } else null, (if (have.off) tr("Turn on") else tr("Turn off")) to { store.turnExtensions(listOf(have.key), !have.off) }, tr("Remove it") to { have.let(store::removeExtension); Unit }))
+            else if (have != null) nav.sheet = menuOf(p.name, null, listOf(if (newer != null) Doing(tr("Update it"), Icons.refresh) { store.updateAll(repo) } else null,
+                if (store.prefs.categories && store.homeSources.any { s -> have.sources.any { it.id == s.id } }) Doing(tr("Where it shows"), Icons.compass) { nav.adding = Adding(placing = listOf(have.key)) } else null, if (have.hasSettings) Doing(tr("Its settings"), Icons.settings) { if (repo.manga || repo.myo || repo.vega || repo.yorin || repo.aidoku) nav.push(Screen.SourceSettings(have.key)) else store.openSettings(have); Unit } else null, if (have.path in store.platform.notes) Doing(tr("Support"), Icons.coffee) { store.platform.showNotes(have.path) } else null,
+                turnDoing(have.off) { store.turnExtensions(listOf(have.key), !have.off) }, Doing(tr("Remove it"), Icons.bin, danger = true) { store.removeExtension(have) }), main = newer != null, note = p.description?.ifBlank { null }) { Logo(p.iconUrl?.replace("%size%", "128"), p.name, 56.dp) }
             else store.toggleInstall(p, repo)
         }.background(Ink.raised, RoundedCornerShape(14.dp)).heightIn(min = 70.dp).padding(horizontal = 14.dp, vertical = 8.dp), Arrangement.spacedBy(14.dp), Alignment.CenterVertically,
     ) {
@@ -748,6 +791,23 @@ private fun Line(name: String, note: String?, modifier: Modifier = Modifier, onC
 private fun Knob(on: Boolean) = Box(Modifier.size(46.dp, 28.dp).background(if (on) Ink.pandan else Ink.line, RoundedCornerShape(14.dp)).padding(3.dp), if (on) Alignment.CenterEnd else Alignment.CenterStart) {
     Box(Modifier.size(22.dp).background(if (on) Ink.on else Ink.mute, RoundedCornerShape(11.dp)))
 }
+/** An added website pressed: opened by the big button, then what it is called and its sign-in, then looking at it again and its reports, then turned off or, last and in red, taken away. */
+internal fun websiteSheet(w: MediaServer, store: Store, nav: Nav): Sheet {
+    val signed = store.websites.signedIn[w.id] == true; val opens = w.site?.tvBox != true
+    return menuOf(w.shown, hostIn(w.address) ?: w.address, listOf(
+        if (opens) Doing(tr("Open the site"), Icons.globe) { nav.push(Screen.Site(w.address)) } else null,
+        Doing(tr("Rename"), Icons.edit) { nav.naming = Naming(w.id, site = true) },
+        // A members' site: signed in to in the app's browser, its titles read as the person's then (on every device).
+        if (store.platform.visits) Doing(if (signed) tr("Sign in again") else tr("Sign in"), Icons.key) { store.websites.signIn(w) } else null,
+        if (signed) Doing(tr("Sign out"), Icons.lock) { store.websites.signOut(w) } else null,
+        Doing(tr("Look at it again"), Icons.refresh, 2) { store.websites.look(w.address)?.let { store.notice = it } },
+        Doing(tr("Send report"), Icons.share, 2) { askToSend(nav) { store.websites.send(w) } },
+        Doing(tr("Save diagnostic report"), Icons.paper, 2) { store.websites.report(w) },
+        Doing(if (w.off) tr("Turn on") else tr("Turn off"), Icons.power, 3, if (w.off) null else tr("Kept, but not used until you turn it on")) { store.turnWebsites(listOf(w.id), !w.off) },
+        Doing(tr("Remove it"), Icons.bin, danger = true) { offerServerRemoval(w, store, nav) },
+    ), main = opens) { Logo(w.site?.icon, w.shown, 56.dp) }
+}
+
 /**
  * Websites by their address: one looked at step by step as it is added (the steps shown as they go, Back stopping it), then
  * kept as a source where its titles were found, else as a site to open in the app's browser; those added under it.
@@ -777,18 +837,7 @@ private fun LazyListScope.websites(nav: Nav, pick: Picking) {
                 val map = w.site ?: SiteMap()
                 Wide(map.icon, w.shown, hostIn(w.address) ?: w.address, Modifier, dim = w.off, pills = listOfNotNull(if (w.off) Pill(tr("Off")) else null, if (map.tvBox) Pill(tr("TVBox link")) else null, if (map.works) Pill(tr("Works as a source"), good) else Pill(tr("Browse only")), if (store.websites.signedIn[w.id] == true) Pill(tr("Signed in"), good) else null, if (map.rendered) Pill(tr("Read after it loads")) else null),
                     end = { PlayerKey(Icons.edit, tr("Rename"), 40, Ink.ivory) { nav.naming = Naming(w.id, site = true) } }) {
-                    val signed = store.websites.signedIn[w.id] == true
-                    nav.sheet = Sheet(w.shown, w.address, listOfNotNull(
-                        if (w.site?.tvBox == true) null else tr("Open the site") to { nav.push(Screen.Site(w.address)) },
-                        tr("Rename") to { nav.naming = Naming(w.id, site = true) },
-                        (if (w.off) tr("Turn on") else tr("Turn off")) to { store.turnWebsites(listOf(w.id), !w.off) },
-                        // A members' site: signed in to in the app's browser, its titles read as the person's then (on every device).
-                        if (store.platform.visits) (if (signed) tr("Sign in again") else tr("Sign in")) to { store.websites.signIn(w) } else null,
-                        if (signed) tr("Sign out") to { store.websites.signOut(w) } else null,
-                        tr("Look at it again") to { store.websites.look(w.address)?.let { store.notice = it } },
-                        tr("Send report") to { askToSend(nav) { store.websites.send(w) } },
-                        tr("Save diagnostic report") to { store.websites.report(w) },
-                        tr("Remove it") to { store.websites.remove(w) }))
+                    nav.sheet = websiteSheet(w, store, nav)
                 }
             }
         }
@@ -899,3 +948,6 @@ private fun StepMark(state: StepState, walled: Boolean) {
 private fun askToSend(nav: Nav, send: () -> Unit) {
     nav.sheet = Sheet(tr("Send this site's report to Streamlah's Discord?"), tr("It has the site's address and what Streamlah found on it: nothing of you or this device."), listOf(tr("Cancel") to {}, tr("Send") to send))
 }
+
+/** An extension, add-on or website turned off, kept, or on again. */
+private fun turnDoing(off: Boolean, run: () -> Unit) = Doing(if (off) tr("Turn on") else tr("Turn off"), Icons.power, note = if (off) null else tr("Kept, but not used until you turn it on"), run = run)

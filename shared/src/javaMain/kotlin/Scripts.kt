@@ -111,7 +111,7 @@ internal class Web(private val client: OkHttpClient) {
                         put("ok", a.isSuccessful); put("status", a.code); put("statusText", a.message); put("url", url.toString()); put("redirected", hops > 0); put("body", bodyText(raw, o.s("as"), o.s("charset")))
                         // Bytes that aren't text are given as they are too, for arrayBuffer().
                         if (!raw.isText()) put("bodyBase64", kotlin.io.encoding.Base64.encode(raw))
-                        putJsonObject("headers") { a.headers.names().forEach { n -> put(n.lowercase(), a.header(n)) } }
+                        putJsonObject("headers") { a.headers.names().forEach { n -> put(n.lowercase(), if (n.equals("set-cookie", true)) a.headers(n).joinToString(", ") else a.header(n)) } }
                     }.toString()
                 }
             } finally { calls -= call }
@@ -212,7 +212,7 @@ internal object Secrets {
             "digest" -> hex(digest(alg(o.s("alg"))).digest(bytes(o.s("data"))))
             "hmac" -> hex(mac(alg(o.s("alg")), bytes(o.s("key"))).doFinal(bytes(o.s("data"))))
             "pbkdf2" -> hex(pbkdf2(alg(o.s("alg")), bytes(o.s("pass")), bytes(o.s("salt")), o.s("iterations")?.toDoubleOrNull()?.toInt() ?: 1000, (o.s("bits")?.toDoubleOrNull()?.toInt() ?: 256) / 8))
-            "aes_encrypt", "aes_decrypt" -> hex(aes(op == "aes_encrypt", o.s("mode").orEmpty().uppercase(), bytes(o.s("key")), bytes(o.s("iv")), bytes(o.s("data"))))
+            "aes_encrypt", "aes_decrypt" -> hex(aes(op == "aes_encrypt", o.s("mode").orEmpty().uppercase(), bytes(o.s("key")), bytes(o.s("iv")), bytes(o.s("data")), bytes(o.s("aad"))))
             "random" -> hex(ByteArray((o.s("bytes")?.toDoubleOrNull()?.toInt() ?: 0).coerceIn(0, 65536)).also { SecureRandom().nextBytes(it) })
             else -> "__NUVIO_ERR__unsupported crypto op: $op"
         }
@@ -227,11 +227,11 @@ internal object Secrets {
         }
         return out.toByteArray().copyOf(want)
     }
-    private fun aes(encrypt: Boolean, mode: String, key: ByteArray, iv: ByteArray, data: ByteArray): ByteArray {
+    private fun aes(encrypt: Boolean, mode: String, key: ByteArray, iv: ByteArray, data: ByteArray, beside: ByteArray): ByteArray {
         val how = if (encrypt) Cipher.ENCRYPT_MODE else Cipher.DECRYPT_MODE; val k = SecretKeySpec(key, "AES")
         val pad = if ("NOPADDING" in mode) "NoPadding" else "PKCS5Padding"
         return when {
-            "GCM" in mode -> Cipher.getInstance("AES/GCM/NoPadding").apply { init(how, k, GCMParameterSpec(128, if (iv.isEmpty()) ByteArray(12) else iv)) }
+            "GCM" in mode -> Cipher.getInstance("AES/GCM/NoPadding").apply { init(how, k, GCMParameterSpec(128, if (iv.isEmpty()) ByteArray(12) else iv)); if (beside.isNotEmpty()) updateAAD(beside) }
             "CTR" in mode -> Cipher.getInstance("AES/CTR/NoPadding").apply { init(how, k, IvParameterSpec(iv.copyOf(16))) }
             "ECB" in mode -> Cipher.getInstance("AES/ECB/$pad").apply { init(how, k) }
             else -> Cipher.getInstance("AES/CBC/$pad").apply { init(how, k, IvParameterSpec(iv.copyOf(16))) }

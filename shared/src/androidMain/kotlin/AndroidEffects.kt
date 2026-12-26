@@ -15,10 +15,10 @@ import androidx.media3.effect.GlShaderProgram
  * The dials are read from [dials] at every frame, so turning one changes the picture without the frames' way being built again;
  * only another look is a new effect. An HDR video goes on as it is: its colours aren't the 0 to 1 the looks are made for.
  */
-class VideoEffect(private val look: VideoLook, private val dials: () -> FloatArray) : GlEffect {
-    override fun toGlShaderProgram(context: Context, useHdr: Boolean): GlShaderProgram = Drawn(look, dials, useHdr)
+class VideoEffect(private val look: VideoLook, /** How much of the look, and where the line of before and after is ([Compare.video]). */ private val seen: () -> Pair<Float, Float>, private val dials: () -> FloatArray) : GlEffect {
+    override fun toGlShaderProgram(context: Context, useHdr: Boolean): GlShaderProgram = Drawn(look, seen, dials, useHdr)
 
-    private class Drawn(look: VideoLook, private val dials: () -> FloatArray, private val hdr: Boolean) : BaseGlShaderProgram(hdr, 1) {
+    private class Drawn(look: VideoLook, private val seen: () -> Pair<Float, Float>, private val dials: () -> FloatArray, private val hdr: Boolean) : BaseGlShaderProgram(hdr, 1) {
         private val program = GlProgram(EffectShader.GLES_VERTEX, if (hdr) AS_IT_IS else EffectShader.gles(look)).apply {
             setBufferAttribute("corner", GlUtil.getNormalizedCoordinateBounds(), GlUtil.HOMOGENEOUS_COORDINATE_VECTOR_SIZE)
         }
@@ -31,6 +31,7 @@ class VideoEffect(private val look: VideoLook, private val dials: () -> FloatArr
             fun put(name: String, vararg v: Float) = program.setFloatsUniformIfPresent(name, v)
             put("px", 1f / w, 1f / h); put("t", (presentationTimeUs / 1000 % 3_600_000) / 1000f)
             val d = dials(); put("bri", d[0]); put("con", d[1]); put("sat", d[2]); put("gam", d[3])
+            val (str, cut) = seen(); put("str", str); put("cut", cut)
             program.bindAttributesAndUniforms()
             GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
             GlUtil.checkGlError()

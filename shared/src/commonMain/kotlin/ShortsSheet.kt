@@ -39,6 +39,7 @@ import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.contentDescription
@@ -91,10 +92,16 @@ fun feedTop(w: Float, h: Float, ratio: Float, room: Float): Float? {
     return minOf(spare / 2, spare - room)
 }
 
-/** The box such a video is drawn in, below its top down to its foot; null where it doesn't sit so. */
-fun feedArea(w: Int, h: Int, ratio: Float, room: Float, d: androidx.compose.ui.unit.Density): Modifier? {
-    val top = feedTop(w.toFloat(), h.toFloat(), ratio, room) ?: return null
-    return with(d) { Modifier.fillMaxWidth().height((top + w / ratio).toDp()).padding(top = top.toDp()) }
+/**
+ * The box such a video is drawn in, from its top down to its foot; the whole screen where it doesn't sit so. Its place is found as it
+ * is laid out, by the size it has then: by the size told a frame before, a phone's floating window (Android) had the video first by
+ * the whole screen's, cut short at the window's foot, and its picture could stay that small in the window's corner (Du5ht, Discord).
+ */
+fun Modifier.feedArea(ratio: Float, room: Float): Modifier = fillMaxSize().layout { m, c ->
+    val w = c.maxWidth; val h = c.maxHeight
+    val top = feedTop(w.toFloat(), h.toFloat(), ratio, room)
+    val p = m.measure(if (top == null) c else androidx.compose.ui.unit.Constraints.fixed(w, (w / ratio).roundToInt()))
+    layout(w, h) { p.place(0, top?.roundToInt() ?: 0) }
 }
 
 /** The room below such a video for the line of time and the bar, the phone's own bar beneath them. */

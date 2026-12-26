@@ -302,8 +302,8 @@ private fun sleepSheet(store: Store, nav: Nav) {
 /** What else for the book: its page, or stopping. */
 private fun bookSheet(store: Store, nav: Nav) {
     val b = store.books.book ?: return
-    nav.sheet = Sheet(bookName(b.name), null, listOf(
-        tr("The title's page") to { store.music.player.open = false; nav.push(Screen.DetailsOf(b)) },
-        tr("Stop") to { store.music.player.stop() },
-    ))
+    nav.sheet = menuOf(bookName(b.name), null, listOf(
+        Doing(tr("The title's page"), Icons.info) { store.music.player.open = false; nav.push(Screen.DetailsOf(b)) },
+        Doing(tr("Stop"), Icons.close, 2) { store.music.player.stop() },
+    ), art = posterArt(b))
 }
