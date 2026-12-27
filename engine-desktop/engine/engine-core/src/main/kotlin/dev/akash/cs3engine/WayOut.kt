@@ -17,7 +17,13 @@ import java.net.URI
  * on Discord found: some titles opened, others not. A site failing through it is still tried straight at once, as it chooses.
  */
 class WayOut(val inner: ProxySelector) : ProxySelector() {
-    override fun select(uri: URI?): List<Proxy> = inner.select(uri)
+    /**
+     * A plain socket goes straight, as on Android, whose sockets never ask. A computer's Java asks the process's chooser for each
+     * one too ("socket://host:port"), and such an extension answers with its proxy for that as for a page: the proxy's own way to
+     * a site led back into itself, hundreds deep, and so did going straight, so every request failed ("SOCKS: Connection
+     * refused": Rebecca and Neko Daioh, Discord, on Windows). Requests (http, https) ask before they have a socket, and go its way.
+     */
+    override fun select(uri: URI?): List<Proxy> = if (uri?.scheme.equals("socket", true)) listOf(Proxy.NO_PROXY) else inner.select(uri)
 
     override fun connectFailed(uri: URI?, sa: SocketAddress?, ioe: IOException?) {
         if (answers(sa)) return

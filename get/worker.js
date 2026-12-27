@@ -34,8 +34,9 @@ export default {
     if (!("body" in o)) return new Response(null, { status: 304, headers: h }); // onlyIf said it hasn't changed
     const r = o.range;
     if (r && request.headers.has("range")) {
-      const start = "suffix" in r ? o.size - r.suffix : (r.offset ?? 0);
-      const length = "suffix" in r ? r.suffix : (r.length ?? o.size - start);
+      // R2 names all three (offset, length, suffix), those that don't apply undefined: "in" would take every range for a suffix.
+      const start = r.suffix !== undefined ? o.size - r.suffix : (r.offset ?? 0);
+      const length = r.suffix !== undefined ? r.suffix : (r.length ?? o.size - start);
       h.set("content-range", `bytes ${start}-${start + length - 1}/${o.size}`);
       h.set("content-length", String(length));
       return new Response(o.body, { status: 206, headers: h });

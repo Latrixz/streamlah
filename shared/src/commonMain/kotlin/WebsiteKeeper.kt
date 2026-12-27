@@ -58,9 +58,22 @@ class WebsiteKeeper(private val store: Store) {
     val signedIn = mutableStateMapOf<String, Boolean>()
 
     init {
-        store.library.website = { s -> if (s.site?.api == TrpcSite.API) TrpcShelf(platform, s) { url -> streamsOn(url) } else if (s.site?.api == AtsuSite.API) AtsuShelf(platform, s) else if (s.site?.tvBox == true) TvBoxShelf(platform, s) else platform.dom?.let { dom -> WebsiteShelf(platform, s, dom) { url -> streamsOn(url) } } }
+        store.library.website = { s -> if (s.site?.api == TrpcSite.API) TrpcShelf(platform, s) { url -> streamsOn(url) }.also { ahead() } else if (s.site?.api == AtsuSite.API) AtsuShelf(platform, s) else if (s.site?.tvBox == true) TvBoxShelf(platform, s) else platform.dom?.let { dom -> WebsiteShelf(platform, s, dom) { url -> streamsOn(url) }.also { ahead() } } }
         store.library.kept = { s -> if (s.kind.web) store.scope.launch { took(s) } }
         store.scope.launch { loadSignIns() }
+    }
+
+    private var gotAhead = false
+    /**
+     * What a website's first video would wait for, made ready as one of them is first opened (its rows, a search, a title), not
+     * once Play is pressed: the filter lists read, and on a computer the browser and the extensions' engine started. On Windows
+     * they came to 10 s and more, one after another, for the first video after the app was opened. Not where memory is short.
+     */
+    internal fun ahead() {
+        if (gotAhead || platform.lowMemory) return
+        gotAhead = true
+        // The page being opened comes first.
+        store.scope.launch { delay(AHEAD_MS); launch { runCatching { platform.siteAhead() } }; runCatching { FilterLists.ready(platform, store.scope) } }
     }
 
     /** The sign-ins kept with the websites (here, from another device, or a backup), taken up: their pages are asked for with them. */
@@ -495,6 +508,8 @@ internal fun partsOf(at: String, text: String): List<String> = text.lines().flat
     }
 }
 
+/** How long after a website is opened what plays its videos is made ready ([WebsiteKeeper.ahead]). */
+private const val AHEAD_MS = 1_000L
 /** How long CloudStream's extractors have a player to themselves before its page is looked at too; longer where memory is short, as that is a whole browser's work. */
 internal const val EXTRACTORS_FIRST = 3_000L
 internal const val EXTRACTORS_FIRST_SMALL = 8_000L

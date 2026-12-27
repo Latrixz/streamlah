@@ -170,7 +170,7 @@ fun parseM3u(text: String, feed: String, from: String): List<Channel> {
                 if (channelAddress.matches(url)) {
                     val referer = headers.remove("Referer")
                     val kind = when (manifest) { "mpd", "dash" -> "DASH".takeIf { streamKindOf(url) != "DASH" }; "hls" -> "M3U8".takeIf { streamKindOf(url) != "M3U8" }; else -> null } ?: liveKind(url)
-                    val t = Title(name?.ifBlank { null } ?: nameOfAddress(url), directData(url, referer, headers.toMap(), kind, keys = kodiKeys(keyKind, license)), LIVE, logo, null, "Live")
+                    val t = Title(name?.ifBlank { null } ?: nameOfAddress(url), directData(url, referer, headers.toMap(), kind, keys = kodiKeys(keyKind, license), license = kodiLicense(keyKind, license)), LIVE, logo, null, "Live")
                     out += Channel(t, group.takeIf { !it.equals("undefined", true) }.orEmpty(), feed, from, id)
                 }
                 name = null; logo = null; group = ""; id = null; headers = LinkedHashMap(); keyKind = null; license = null; manifest = null
@@ -186,7 +186,7 @@ private fun headerName(k: String) = when (k.lowercase()) { "user-agent" -> "User
 /**
  * ClearKey's keys of a channel by their KID, both as hex, as Kodi's inputstream.adaptive takes them: "kid:key" (several between
  * commas), {"kid":"key"}, or ClearKey's own JSON ({"keys":[{"kty":"oct","k":…,"kid":…}]}, in base64). None for another kind
- * (Widevine) or a licence server's address: no player here asks one.
+ * (Widevine: no player here asks its server) or an address the keys are asked for at ([kodiLicense]).
  */
 internal fun kodiKeys(kind: String?, key: String?): Map<String, String> {
     val k = key?.trim()?.takeIf { it.isNotEmpty() } ?: return emptyMap()
@@ -201,6 +201,57 @@ internal fun kodiKeys(kind: String?, key: String?): Map<String, String> {
     }
     return k.split(',').mapNotNull { p -> val (kid, v) = p.split(':', limit = 2).takeIf { it.size == 2 } ?: return@mapNotNull null; (keyHex(kid) ?: return@mapNotNull null) to (keyHex(v) ?: return@mapNotNull null) }.toMap()
 }
+
+/** The address ClearKey's keys of a channel are asked for at, as Kodi writes it: with |headers after it, or alone. Null for another kind, or keys given as they are. */
+internal fun kodiLicense(kind: String?, key: String?): String? =
+    key?.trim()?.takeIf { kind != null && "clearkey" in kind && (it.startsWith("http://", true) || it.startsWith("https://", true)) }
+
+/**
+ * ClearKey's keys a playlist gives only the address of (#KODIPROP license_key=http://…/keylicense/300007: 877 of a JioTV list's 994
+ * channels, which OTT Navigator played and this app opened without a key). Asked for as the channel is opened, as its players do,
+ * and kept a few minutes, so that opening it again doesn't wait for them.
+ */
+internal class LicenseKeys(private val platform: Platform) {
+    private class Had(val at: Long, val keys: Map<String, String>)
+    @kotlin.concurrent.Volatile private var had: Map<String, Had> = emptyMap()
+
+    /** What [data] plays, with its keys. Nothing where they can't be had: without them it would be noise. */
+    suspend fun streams(data: String): Streams {
+        val s = directStreams(data); val at = licenseOf(data) ?: return s
+        return s.copy(links = s.links.mapNotNull { l -> of(at, l).takeIf { it.isNotEmpty() }?.let { l.copy(keys = it) } })
+    }
+
+    private suspend fun of(license: String, s: Stream): Map<String, String> {
+        val now = platform.now()
+        had[license]?.takeIf { now - it.at in 0 until KEPT_MS }?.let { return it.keys }
+        // A server that can't be reached isn't asked in the other ways.
+        val got = try { withTimeoutOrNull(WAIT_MS) { ask(license, s) }.orEmpty() } catch (e: CancellationException) { throw e } catch (_: Throwable) { emptyMap() }
+        if (got.isNotEmpty()) had = had.filterValues { now - it.at in 0 until KEPT_MS } + (license to Had(now, got))
+        return got
+    }
+
+    private suspend fun ask(license: String, s: Stream): Map<String, String> {
+        val bits = license.split('|'); val url = bits[0].trim()
+        val own = bits.getOrNull(1).orEmpty().split('&').mapNotNull { p -> p.split('=', limit = 2).takeIf { it.size == 2 && it[0].isNotBlank() }?.let { (k, v) -> headerName(k.trim()) to runCatching { decodeAddress(v) }.getOrDefault(v).trim() } }.toMap()
+        // The channel's own headers, but for what was given to its server alone.
+        val asChannel = s.headers.filterKeys { !it.equals("Cookie", true) && !it.equals("Authorization", true) } + own
+        val asPlayer = asChannel.filterKeys { !it.equals("User-Agent", true) } + ("User-Agent" to PLAYLIST_AGENT)
+        suspend fun keys(headers: Map<String, String>, body: String?): Map<String, String> = platform.send(url, headers, body).takeIf { it.ok }?.let { kodiKeys(null, it.text) }.orEmpty()
+        // As a player, never as a browser unless the playlist says so: this list's server answers a browser with 404.
+        for (h in listOf(if (asChannel.keys.any { it.equals("User-Agent", true) }) asChannel else asPlayer, asPlayer).distinct()) keys(h, null).let { if (it.isNotEmpty()) return it }
+        // ClearKey's own way, for a server that gives a key only for the KIDs it is told: those the channel's list names.
+        val kids = if (s.type == "DASH") platform.send(s.url, asPlayer + s.headers, null).takeIf { it.ok }?.let { kidsOf(it.text) }.orEmpty() else emptyList()
+        if (kids.isEmpty()) return emptyMap()
+        return keys(asPlayer + ("Content-Type" to "application/json"), kids.joinToString(",", "{\"kids\":[", "],\"type\":\"temporary\"}") { "\"$it\"" })
+    }
+
+    private companion object { const val KEPT_MS = 300_000L; const val WAIT_MS = 20_000L }
+}
+
+/** The KIDs a DASH list says its pieces are under (cenc:default_KID), as ClearKey asks for them: base64url, unpadded. */
+@OptIn(kotlin.io.encoding.ExperimentalEncodingApi::class)
+internal fun kidsOf(mpd: String): List<String> = Regex("default_KID\\s*=\\s*\"([^\"]+)\"").findAll(mpd).mapNotNull { keyHex(it.groupValues[1]) }.distinct()
+    .map { h -> kotlin.io.encoding.Base64.UrlSafe.encode(h.chunked(2).map { it.toInt(16).toByte() }.toByteArray()).trimEnd('=') }.toList()
 
 /** Most live channels are HLS, often at an address that doesn't end in .m3u8. */
 private fun liveKind(url: String): String? {
@@ -321,6 +372,8 @@ class LiveTv(private val store: Store) {
         if (out.any { it in store.saved.liveKept }) store.keepLive { it - out }
         remember(channels, with)
     }
+    /** The keys of protected channels whose playlist gives only where to ask for them. */
+    internal val licenses = LicenseKeys(store.platform)
     /**
      * [t] doesn't play: the same channel in the playlists here ([sameChannel]), its own playlist's first (one whose addresses
      * change each time lists it under a new one). Playlists only: sources have other channels by the same name.
@@ -335,7 +388,8 @@ class LiveTv(private val store: Store) {
             try { look(channelsOf(p)) } catch (e: CancellationException) { throw e } catch (_: Throwable) {}
             if (found.isNotEmpty()) break
         }
-        return Streams(found.values.sortedByDescending { it.feed == me.feed }.take(ALIKE_MOST).flatMap { c -> directStreams(c.title.url).links.map { it.copy(name = c.title.name + " · " + nameOf(c.feed, c.from)) } }, emptyList())
+        return Streams(found.values.sortedByDescending { it.feed == me.feed }.take(ALIKE_MOST).let { l -> coroutineScope { l.map { c -> async { c to licenses.streams(c.title.url) } }.awaitAll() } }
+            .flatMap { (c, s) -> s.links.map { it.copy(name = c.title.name + " · " + nameOf(c.feed, c.from)) } }, emptyList())
     }
     /**
      * Favourites: the group that is always there, first. It is what was "kept on Home" before ([Prefs.livePinned]), so a
@@ -594,7 +648,7 @@ class LiveTv(private val store: Store) {
     }
 
     /**
-     * A channel that now comes with its ClearKey keys (read from #KODIPROP since 2026-12-22) is known by another key than before,
+     * A channel that now comes with its ClearKey keys (read from #KODIPROP since 2026-12-22), or where to ask for them (since 2026-12-27), is known by another key than before,
      * its data holding them: where the person kept it (Favourites, a group of theirs, taken off Home) under the old one, by its
      * address alone, it is kept under the new.
      */
@@ -603,7 +657,7 @@ class LiveTv(private val store: Store) {
         val mine = HashSet<String>().apply { addAll(p.livePinned); addAll(p.liveHidden); p.liveGroups.forEach { addAll(it.keys) } }
         if (mine.none { it.startsWith("$LIVE|") }) return
         val keyed = HashMap<String, String>()
-        for (c in all) if (c.title.source == LIVE && c.title.url.startsWith("{") && "\"keys\"" in c.title.url) keyed.getOrPut(directUrl(c.title.url)) { c.title.key }
+        for (c in all) if (c.title.source == LIVE && c.title.url.startsWith("{") && ("\"keys\"" in c.title.url || "\"license\"" in c.title.url)) keyed.getOrPut(directUrl(c.title.url)) { c.title.key }
         if (keyed.isEmpty()) return
         val here = all.mapTo(HashSet()) { it.title.key }
         val moved = mine.filter { it.startsWith("$LIVE|") && it !in here }.mapNotNull { k -> keyed[directUrl(k.removePrefix("$LIVE|"))]?.let { k to it } }.toMap()
@@ -702,6 +756,14 @@ fun channelPlay(t: Title, d: Details): Screen.Play? {
     return Screen.Play(d.title.copy(url = t.url, type = "Live", poster = d.title.poster ?: t.poster), listOf(e), 0, 0, d.background)
 }
 
+/** What Watch on Explore's page of a film plays in a source, from its page there [d], on from where it was left. Null where that is for the person to choose, as [channelPlay]: its page opens. */
+fun filmPlay(store: Store, t: Title, d: Details): Screen.Play? {
+    if (d.title.type == OWN_PLAY || d.listing != null || t.read) return null
+    val e = d.episodes.singleOrNull() ?: d.movieData?.takeIf { d.episodes.isEmpty() }?.let { Episode(t.name, null, null, it, null, null, null) } ?: return null
+    val own = d.title.copy(url = t.url, poster = d.title.poster ?: t.poster)
+    return Screen.Play(own, listOf(e), 0, store.progress(own)?.takeIf { it.data == e.data }?.positionMs ?: 0, d.background)
+}
+
 /** A source's channel on its way (Akshay Sungat, Telegram: a playlist's played at once, an add-on's opened its page): its logo and name until the player takes its place. Back leaves it. */
 @Composable
 fun OpeningScreen(s: Screen.Opening, nav: Nav) {
@@ -709,7 +771,7 @@ fun OpeningScreen(s: Screen.Opening, nav: Nav) {
     val here = remember { FocusRequester() }
     if (store.platform.keys) LaunchedEffect(Unit) { here.take() }
     LaunchedEffect(s) {
-        val next = try { val d = store.known(t) ?: store.details(t); channelPlay(t, d) ?: Screen.DetailsOf(t).also { it.details = d } }
+        val next = try { val d = store.known(t) ?: store.details(t); (if (s.film) filmPlay(store, t, d) else channelPlay(t, d)) ?: Screen.DetailsOf(t).also { it.details = d } }
             catch (e: CancellationException) { throw e }
             catch (e: Throwable) { store.checkClock(); Screen.DetailsOf(t).also { it.failed = e.message ?: tr("Could not open this title") } }
         nav.replace(s, next)

@@ -71,8 +71,8 @@ class BookPlayer(private val store: Store) : MusicSource {
         return true
     }
 
-    /** [t] is a book: its source is heard as one ([Prefs.heardAsBook]). */
-    fun isBook(t: Title) = !t.trailer && t.source != LIVE && t.source != DIRECT && store.source(t.source)?.let { store.prefs.heardAsBook(it) } == true
+    /** [t] is a book: its source is heard as one ([Prefs.heardAsBook]), or it was found in the folder of downloaded ones. */
+    fun isBook(t: Title) = !t.trailer && t.source != LIVE && if (t.source == DIRECT) store.downloads.foundBook(t) else store.source(t.source)?.let { store.prefs.heardAsBook(it) } == true
 
     /** Plays [t]'s part [index] of [episodes] from [startMs]; where they are only the one to start ([partial]), the rest are asked for. */
     fun play(t: Title, episodes: List<Episode>, index: Int, startMs: Long, art: String?, partial: Boolean) {

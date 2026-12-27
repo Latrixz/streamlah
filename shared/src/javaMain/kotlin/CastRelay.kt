@@ -18,7 +18,9 @@ import java.util.concurrent.ConcurrentHashMap
  * an HLS list's own addresses are made this relay's too, and a DASH list's pieces come through it by a BaseURL of its own. It listens while something is cast, on this network's address.
  * [local]: for another app on this device instead (a player handed a download, a file Android won't let it be given), on 127.0.0.1 alone.
  */
-class CastRelay(private val local: Boolean = false, private val client: (String) -> OkHttpClient) {
+class CastRelay(private val local: Boolean = false, private val from: (String) -> OkHttpClient) {
+    private val cookies = StreamCookies()
+    private fun client(url: String) = from(url).newBuilder().addNetworkInterceptor(cookies).build()
     private val word = java.util.UUID.randomUUID().toString().replace("-", "")
     private class Item(val url: String, val headers: Map<String, String>, val text: Boolean = false)
     private val items = ConcurrentHashMap<String, Item>()
@@ -37,7 +39,7 @@ class CastRelay(private val local: Boolean = false, private val client: (String)
     }).localPort
 
     /** Stops listening, and forgets what it gave. */
-    @Synchronized fun close() { runCatching { server?.close() }; server = null; items.clear() }
+    @Synchronized fun close() { runCatching { server?.close() }; server = null; items.clear(); cookies.clear() }
 
     private fun keep(item: Item): String {
         val id = java.util.UUID.nameUUIDFromBytes((item.url + item.headers + item.text).toByteArray()).toString().replace("-", "")

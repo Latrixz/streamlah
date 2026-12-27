@@ -25,6 +25,8 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.runtime.*
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -595,8 +597,9 @@ fun MusicPageScreen(screen: Screen.MusicOf, nav: Nav) {
     val songs = page?.tracks.orEmpty()
     val artist = item.kind == MusicKind.Artist
     val list = rememberLazyListState()
+    val beneath = remember { FocusRequester() }
     Box(Modifier.fillMaxSize().coverLight(shown.name, shown.art ?: page?.banner, .5f)) {
-        LazyColumn(Modifier.fillMaxSize().scrollBar(list), list, contentPadding = PaddingValues(bottom = 190.dp)) {
+        LazyColumn(Modifier.focusRequester(beneath).fillMaxSize().scrollBar(list), list, contentPadding = PaddingValues(bottom = 190.dp)) {
             item {
                 val kind = item.kind
                 val cover: @Composable (Dp) -> Unit = { size ->
@@ -622,7 +625,7 @@ fun MusicPageScreen(screen: Screen.MusicOf, nav: Nav) {
             if (page != null && page.albums.isNotEmpty()) item { Box(Modifier.padding(top = 16.dp)) { MusicRow(MusicShelf(tr("Albums"), items = page.albums), edge, nav) } }
             if (page != null && page.playlists.isNotEmpty()) item { MusicRow(MusicShelf(tr("Playlists"), items = page.playlists), edge, nav) }
         }
-        BackBar(nav, list)
+        BackBar(nav, list, page = beneath)
     }
 }
 
@@ -633,9 +636,10 @@ fun OwnMusicScreen(screen: Screen.OwnMusic, nav: Nav) {
     val shown = ownList(screen.id)
     if (shown == null) { LaunchedEffect(Unit) { nav.leave(screen) }; return }
     val list = rememberLazyListState()
+    val beneath = remember { FocusRequester() }
     Box(Modifier.fillMaxSize().coverLight(shown.name, shown.art, .5f)) {
-        LazyColumn(Modifier.fillMaxSize().scrollBar(list), list, contentPadding = PaddingValues(bottom = 190.dp)) { ownListPage(screen.id, shown, edge, nav, store, inPane = false) }
-        BackBar(nav, list)
+        LazyColumn(Modifier.focusRequester(beneath).fillMaxSize().scrollBar(list), list, contentPadding = PaddingValues(bottom = 190.dp)) { ownListPage(screen.id, shown, edge, nav, store, inPane = false) }
+        BackBar(nav, list, page = beneath)
     }
 }
 

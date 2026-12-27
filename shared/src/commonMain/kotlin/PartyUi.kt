@@ -87,6 +87,9 @@ private fun RoomView(nav: Nav, onClose: () -> Unit) {
     var told by remember(p.code) { mutableStateOf<Pair<Boolean, String>?>(null) }; var telling by remember { mutableStateOf(false) }
     // Friends asked in, by the party's code and their key; the one being asked now.
     var inviting by remember { mutableStateOf<String?>(null) }
+    // The question before announcing it, answered or closed: a remote or keyboard is on its button again.
+    val announce = remember { FocusRequester() }; var asked by remember { mutableStateOf(false) }
+    if (store.platform.keys) LaunchedEffect(nav.closedSheet) { if (asked && nav.sheet == null) { asked = false; announce.take() } }
     // What went well is said for a while, then the hint is back; what didn't stays until the next try.
     LaunchedEffect(told) { if (told?.first == true) { delay(8000); told = null } }
     val typed = remember { TextFieldState() }
@@ -128,8 +131,11 @@ private fun RoomView(nav: Nav, onClose: () -> Unit) {
                         val text = listOf(if (m != null) tr("Watch {1} with me on Streamlah.", m.label) else tr("Join my watch party on Streamlah."), tr("Code {1}", prettyParty(code)), partyInvite(code)).joinToString("\n")
                         told = if (store.platform.copy(text)) true to tr("Invite copied. Send it to a friend: the link opens Streamlah in this party") else false to tr("It couldn't be copied")
                     }
-                    PartyButton(tr("Announce on Discord"), false, icon = Icons.discord, hue = Hue.discord, ground = Ink.base, working = telling) {
-                        val code = p.code; if (!telling && code != null) scope.launch { telling = true; try { told = PartyClient.announce(store.platform, code, me.name, r?.media).let { if (it == null) true to tr("Posted in #watch-party on Streamlah's Discord") else false to it } } finally { telling = false } }
+                    // Anyone there can come in, so it is asked first: it was pressed by accident, and a stranger joined a family's party (Discord).
+                    PartyButton(tr("Announce on Discord"), false, Modifier.focusRequester(announce), icon = Icons.discord, hue = Hue.discord, ground = Ink.base, working = telling) {
+                        val code = p.code; if (!telling && code != null) { asked = true; nav.sheet = Sheet(tr("Announce this party on Discord?"), tr("Posts the code, what is playing and your name in #watch-party on Streamlah's Discord, for anyone there to join."), listOf(tr("Cancel") to {}, tr("Announce on Discord") to {
+                            if (!telling && p.code == code) scope.launch { telling = true; try { told = PartyClient.announce(store.platform, code, me.name, p.room?.media).let { if (it == null) true to tr("Posted in #watch-party on Streamlah's Discord") else false to it } } finally { telling = false } }
+                        })) }
                     }
                 }
             } }

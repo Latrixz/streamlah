@@ -269,6 +269,32 @@ class DesktopLive {
         return find(o)
     }
 
+    /** RACE=<source installed> FIND=<title>: how long until its first stream shows by itself, and with the soonest taking over ([race]), in the player. */
+    @Test fun raced() {
+        val plugin = System.getenv("RACE") ?: return
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main); val platform = DesktopPlatform(File("/tmp/sldesk"), File("../engine-desktop/lib").canonicalFile, scope); val store = Store(platform, scope)
+        System.setProperty("streamlah.native", File("../desktopApp/native/macos").canonicalPath)
+        runBlocking(Dispatchers.Main) {
+            store.start().join()
+            val src = store.sources.first { s -> store.saved.installed.any { it.info.internalName == plugin && s in it.sources } }
+            val t = store.search(src, System.getenv("FIND"))!!.items.let { a -> a.firstOrNull { it.name == System.getenv("FIND") } ?: a.first() }; val d = store.details(t)
+            val all = ArrayList<Stream>()
+            store.linksAsFound(t, if (d.episodes.isEmpty()) d.movieData!! else d.episodes[0].data) { l, _ -> if (l != null) all += l }
+            val asked = RaceFor(1080, host = store.worked::hostRecord); val list = ranked(all, 1080)
+            for ((n, first) in list.distinctBy(::serverOf).take(12).withIndex()) for (with in listOf(false, true)) {
+                val links = listOf(first) + list.filter { it !== first }
+                val p = mpvVideo(okhttp3.OkHttpClient(), File("/tmp/sldesk/check"), 0, false, relay = { u, h, o, a -> engineRelay(platform::engine, u, h, o, a) }); p.size(1280, 720); p.look(Prefs(volume = 0))
+                val from = System.currentTimeMillis(); fun ms() = System.currentTimeMillis() - from
+                var on = 0; val out = HashSet<Int>(); p.open(first, emptyList(), 0, false, 1080, links); var said = ""
+                if (with) repeat(RACE_TURNS) { race(platform, on, out, asked, RACE_SWITCH_MS, { links }, p)?.let { to -> out += on; on = to; said += " → ${links[to].name} at ${ms()}"; p.open(links[to], emptyList(), 0, false, 1080, links) } }
+                while (ms() < 30_000 && !p.showing && p.failure == null) kotlinx.coroutines.delay(50)
+                println("RACE $n ${if (with) "raced" else "alone"} ${first.name}: ${if (p.showing) "shows" else "nothing (${p.failure})"} at ${ms()} ms$said")
+                p.release(); kotlinx.coroutines.delay(400)
+            }
+        }
+        scope.cancel()
+    }
+
     /** LINKS=<source> FIND=a|b [LINKSREPO=<its repo.json>, to install it from]: what its links are, when each came, and what their servers say. */
     @Test fun links() {
         val plugin = System.getenv("LINKS") ?: return

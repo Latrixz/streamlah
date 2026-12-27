@@ -109,7 +109,7 @@ internal class TwoPlayers(c: Context, private val exo: () -> Player, private val
         opened = Opened(stream, subtitles, software, maxHeight, others, true); now.ready(stream, subtitles, software, maxHeight, others)
     }
     override fun selectSubtitle(id: String?) = now.selectSubtitle(id)
-    override fun addSubtitle(s: Subtitle): Boolean { opened = opened?.let { Opened(it.stream, it.subtitles + s, it.software, it.maxHeight, it.others, it.held) }; return now.addSubtitle(s) }
+    override fun addSubtitle(s: Subtitle, on: Boolean): Boolean { opened = opened?.let { Opened(it.stream, it.subtitles + s, it.software, it.maxHeight, it.others, it.held) }; return now.addSubtitle(s, on) }
     override fun selectAudio(id: String) = now.selectAudio(id)
     override fun selectHeight(height: Int) = now.selectHeight(height)
     override fun changeSpeed(to: Float) = now.changeSpeed(to)
@@ -121,6 +121,9 @@ internal class TwoPlayers(c: Context, private val exo: () -> Player, private val
     override fun upscaleBy(strength: Float) { upscaleStrength = strength; now.upscaleBy(strength) }
     override fun tune(e: VideoEffects) { looks = looks?.copy(effects = e); now.tune(e) }
     override val canUpscale get() = now.canUpscale
+    override val drawsEffects get() = now.drawsEffects
+    override val effectsNeedChip get() = now.effectsNeedChip
+    override fun framesDrawn() = now.framesDrawn()
     override fun compare(at: Compare?) { compared = at; now.compare(at) }
     override fun toggle() = now.toggle()
     override fun pause() = now.pause()

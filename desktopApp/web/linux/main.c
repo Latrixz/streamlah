@@ -77,12 +77,12 @@ static char *dataDir;
 static WebKitWebContext *common, *apart;
 static gboolean inspectable, sandboxed;
 /** The filter lists' servers (EasyList's, EasyPrivacy's), as the app last gave them. */
-static char *filterId; static GHashTable *filterAny, *filterThird; static JSCValue *filterRulesOf;
+static char *filterId; static GHashTable *filterAny, *filterThird, *filterPages; static JSCValue *filterRulesOf;
 /** Still there: what comes back from WebKit later finds its page by its number, never by a pointer. */
 static Page *there(int n) { return g_hash_table_lookup(pages, GINT_TO_POINTER(n)); }
 /** The sites whose pages may not send themselves to another ("strict"): those added as sources. Any other's go where they like. */
 static GHashTable *strictSites;
-static gboolean isAd(Page *p, const char *h) { return p->shielded && (listed(p->blocked, h) || (p->filtered && listed(filterAny, h))); }
+static gboolean isAd(Page *p, const char *h) { return p->shielded && (listed(p->blocked, h) || (p->filtered && filterPages && listed(filterPages, h))); }
 
 // ---- Requests to ad servers never made: WebKit's own rules, compiled once and kept by their names. ----
 static WebKitUserContentFilterStore *store;
@@ -317,7 +317,7 @@ static void openPage(int n, JSCValue *o) {
   char *f = str(o, "filters"); JSCValue *any = f ? has(o, "fany") : NULL;
   if (any) {
     g_free(filterId); filterId = g_strdup(f); g_clear_pointer(&filterAny, g_hash_table_unref); g_clear_pointer(&filterThird, g_hash_table_unref);
-    filterAny = set(o, "fany"); filterThird = set(o, "fthird");
+    filterAny = set(o, "fany"); filterThird = set(o, "fthird"); g_clear_pointer(&filterPages, g_hash_table_unref); filterPages = set(o, "fpages");
     // In pieces of 25,000, as WebKit takes no more than it can hold in one.
     char *code = g_strdup_printf("(function(o){var m=%s,r=[];[[o.fany,false],[o.fthird||[],true]].forEach(function(x){for(var i=0;i<x[0].length;i+=25000)r.push(m(x[0].slice(i,i+25000),x[1]))});return r})", MAKE);
     JSCValue *make = jsc_context_evaluate(js, code, -1); g_clear_object(&filterRulesOf); filterRulesOf = jsc_value_function_call(make, JSC_TYPE_VALUE, o, G_TYPE_NONE);

@@ -37,10 +37,6 @@ import kotlinx.coroutines.launch
  * each where it was left; then This week, the days around today and each one's new episodes of them (Airing.kt).
  */
 
-/** Planner or All titles: how a collection opens, as it was last chosen ([OwnList.grid]), the one lit as a chosen chip is. */
-@Composable
-fun PlanSwitch(c: OwnList, modifier: Modifier = Modifier) { val store = LocalStore.current; PlanSwitch(c.grid, modifier) { store.showGrid(c.id, it) } }
-
 /** Planner or All titles, [grid] the one lit; [pick] the other. */
 @Composable
 fun PlanSwitch(grid: Boolean, modifier: Modifier = Modifier, pick: (Boolean) -> Unit) =
@@ -105,47 +101,12 @@ fun rememberNextOf(nav: Nav, id: String, shown: List<Title>? = null, /** A colle
 
 /** [c] as a planner: Up next, then This week. */
 @Composable
-fun ColumnScope.CollectionPlanner(nav: Nav, c: OwnList, edge: Dp, /** In a kind's Library, its titles of that kind only. */ only: ((Title) -> Boolean)? = null) {
+fun ColumnScope.CollectionPlanner(nav: Nav, c: OwnList, /** In a kind's Library, its titles of that kind only. */ only: ((Title) -> Boolean)? = null) {
     val store = LocalStore.current
     val next = rememberNextOf(nav, c.id, only = only) ?: return
     val titles = next.titles
     val left = remember(titles, store.saved.history, store.saved.marks) { titles.count { t -> store.progress(t) != null || store.marks(t).values.none { it >= 1f } } }
-    Planner(nav, c.id, next, titles, edge, top = c.goal?.let { g -> { if (LocalWide.current) GoalCard(nav, c.id, g, left, edge, readsMostly(titles)) else GoalLine(nav, c.id, g, left, readsMostly(titles)) } }) { nav.addingTo = c.id }
-}
-
-/** How a collection's goal stands: this week's episodes against it, and the titles left before the day to finish by. Opens the goal to change it. */
-@Composable
-private fun GoalCard(nav: Nav, id: String, g: Goal, left: Int, edge: Dp, /** Manga and novels: chapters, read. */ reads: Boolean = false) {
-    val store = LocalStore.current; val type = LocalType.current
-    val today = store.thisDay()
-    Column(Modifier.padding(horizontal = edge).padding(bottom = 22.dp).widthIn(max = 900.dp).fillMaxWidth().pressable(16.dp) { nav.goalFor = id }
-        .background(Ink.raised, RoundedCornerShape(16.dp)).padding(16.dp), Arrangement.spacedBy(12.dp)) {
-        if (g.perWeek > 0) {
-            val seen = g.seenIn(mondayOf(today)); val behind = goalBehind(g, today)
-            val (word, hue) = when { seen >= g.perWeek -> tr("Done for this week") to Ink.pandan; behind == 0 -> tr("On track") to Ink.pandan; else -> tr("{1} to catch up", behind) to Color(0xFFFF8A3D) }
-            Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
-                HueTile(Icons.fire, Color(0xFFFF8A3D), 32.dp)
-                Column(Modifier.weight(1f)) {
-                    Txt(if (reads) tr("This week: {1} of {2} chapters", seen, g.perWeek) else tr("This week: {1} of {2} episodes", seen, g.perWeek), type.label, maxLines = 2)
-                    Txt(word, type.small.copy(color = hue, fontWeight = FontWeight.Bold), Modifier.padding(top = 2.dp), 2)
-                }
-            }
-            Box(Modifier.fillMaxWidth().height(6.dp).background(Ink.line, RoundedCornerShape(3.dp))) {
-                if (seen > 0) Box(Modifier.fillMaxWidth((seen.toFloat() / g.perWeek).coerceAtMost(1f)).fillMaxHeight().background(Ink.pandan, RoundedCornerShape(3.dp)))
-            }
-        }
-        if (g.by > 0) {
-            val days = (g.by - today).toInt()
-            Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
-                HueTile(Icons.clock, Ink.pandan, 32.dp)
-                Column(Modifier.weight(1f)) {
-                    Txt(if (reads) tr("Read it all by {1}", dayText(g.by.toInt())) else tr("Watch it all by {1}", dayText(g.by.toInt())), type.label, maxLines = 2)
-                    Txt(when { left == 0 -> if (reads) tr("All read") else tr("All watched"); days < 0 -> tr("The day has passed, {1} left", counted(left, "title")); else -> tr("{1} left, {2} to go", counted(left, "title"), counted(days + 1, "day")) },
-                        type.small, Modifier.padding(top = 2.dp), 2)
-                }
-            }
-        }
-    }
+    Planner(nav, c.id, next, titles, top = c.goal?.let { g -> { if (LocalWide.current) GoalBit(nav, c.id, g, left, readsMostly(titles)) else GoalLine(nav, c.id, g, left, readsMostly(titles)) } }) { nav.addingTo = c.id }
 }
 
 /**
@@ -153,64 +114,29 @@ private fun GoalCard(nav: Nav, id: String, g: Goal, left: Int, edge: Dp, /** Man
  * the week of every show in it. Adding is a search; one saved to My list alone goes from it.
  */
 @Composable
-fun ColumnScope.MyListPlanner(nav: Nav, id: String, shown: List<Title>, edge: Dp) {
+fun ColumnScope.MyListPlanner(nav: Nav, id: String, shown: List<Title>) {
     val store = LocalStore.current
     val next = rememberNextOf(nav, id, shown) ?: return
     // All's week has the trackers' shows too, each once.
     val lists = store.trackers.lists.all
     val week = remember(shown, lists, id) { if (id == MY_PLAN) withTracked(shown, lists.values) else shown }
-    Planner(nav, id, next, week, edge) { nav.stack.clear(); nav.searchHere = false; nav.searchExplore = false; nav.tab = Tab.Search }
+    Planner(nav, id, next, week) { nav.stack.clear(); nav.searchHere = false; nav.searchExplore = false; nav.tab = Tab.Search }
 }
 
 /** A tracker's list as a planner: what is being watched, then what is planned, in the tracker's order (moved there, not here); the week of those and of what is on hold. */
 @Composable
-fun ColumnScope.TrackerPlanner(nav: Nav, t: Tracker, edge: Dp) {
+fun ColumnScope.TrackerPlanner(nav: Nav, t: Tracker) {
     val store = LocalStore.current
     val next = rememberNextOf(nav, "tracker:" + t.id) ?: return
     val all = store.trackers.lists.all[t].orEmpty()
     val week = remember(all) { withTracked(emptyList(), listOf(all)) }
-    Planner(nav, "tracker:" + t.id, next, week, edge, order = tr("In {1}'s order", t.label), add = null)
+    Planner(nav, "tracker:" + t.id, next, week, order = tr("In {1}'s order", t.label), add = null)
 }
 
-/** Next to watch ([next]: held, dragged or moved as Home's Live TV row is, its first [ROW_MOST] here and all on its own page), then This week (of [week]'s shows); the last card adds. */
+/** Next to watch ([next]), then This week (of [week]'s shows), as this screen has them: a phone's, or a wide one's. [top]: the goal. */
 @Composable
-private fun ColumnScope.Planner(nav: Nav, id: String, next: NextOf, week: List<Title>, edge: Dp, /** A word on its order where it isn't the person's (a tracker's); theirs says nothing until one is held. */ order: String? = null, top: (@Composable () -> Unit)? = null, add: (() -> Unit)?) {
-    if (!LocalWide.current) return PhonePlanner(nav, id, next, week, order, top, add)
-    val store = LocalStore.current; val type = LocalType.current
-    val titles = remember(week) { week.filter(::airs) }
-    // The days' episodes: those not asked today are asked as the planner opens.
-    LaunchedEffect(id, titles.size) { store.airingSoon(titles) }
-    // Today, again at midnight should the page stay open.
-    var now by remember { mutableLongStateOf(store.platform.now()) }
-    LaunchedEffect(Unit) { while (true) { delay(60_000); now = store.platform.now() } }
-    val thisDay = (now + zoneOffsetMs(now)).floorDiv(DAY_MS)
-    val days = remember(titles, store.airing, thisDay) { week(titles, store.airing, thisDay - 1, thisDay + 5) }
-    val reading = remember(next.titles) { readsMostly(next.titles) }
-    // Manga and novels: pulled down, their new chapters are looked for, as in Updates.
-    val (pulls, pullMark) = rememberPull(store.updating != null) { store.scope.launch { store.updateLibrary(true, next.titles) } }
-    Box(Modifier.fillMaxSize()) {
-    Margins(14.dp, 70.dp) { val barred = rememberLazyListState(); LazyColumn(Modifier.fillMaxSize().then(if (reading) pulls else Modifier).scrollBar(barred), barred, contentPadding = PaddingValues(top = 14.dp, bottom = 110.dp)) {
-        if (top != null) item(key = " top") { top() }
-        item(key = " up next") {
-            // See all: every one on a page of their own, to arrange anywhere in it.
-            Heading(nextWord(reading), order ?: next.sort?.let { tr("Sort: {1}", it.label) }, edge, see = { nav.push(Screen.PlanAll(id)) }.takeIf { next.titles.size > 1 })
-            UpNext(nav, id, next, edge, add)
-        }
-        // Manga and novels have no episodes due: their new chapters in place of the week (a week too, for shows among them).
-        if (reading) item(key = " chapters") {
-            Heading(tr("New chapters"), null, edge, Modifier.padding(top = 26.dp), see = { nav.shelf = UPDATES_SHELF })
-            PlannedChapters(nav, next.titles, edge)
-        }
-        if (!reading || titles.isNotEmpty()) item(key = " week") {
-            Heading(tr("This week"), null, edge, Modifier.padding(top = 26.dp))
-            val any = days.any { it.second.isNotEmpty() }
-            if (!any) Txt(if (store.airingBusy) tr("Looking for this week's episodes") else tr("Nothing new is due this week"), type.body, Modifier.padding(horizontal = edge, vertical = 4.dp), 2)
-            else WeekColumns(nav, days, thisDay, now, edge)
-        }
-    } }
-    if (reading) pullMark()
-    }
-}
+private fun ColumnScope.Planner(nav: Nav, id: String, next: NextOf, week: List<Title>, /** A word on its order where it isn't the person's (a tracker's). */ order: String? = null, top: (@Composable () -> Unit)? = null, add: (() -> Unit)?) =
+    if (LocalWide.current) WidePlanner(nav, id, next, week, order, top, add) else PhonePlanner(nav, id, next, week, order, top, add)
 
 /**
  * Next to watch's sort ([PlanSort]): the person's own order or one kept sorted, chosen from a sheet (a remote goes through it as any).
@@ -227,11 +153,15 @@ internal fun sortSheet(nav: Nav, next: NextOf) {
     nav.sheet = Sheet(tr("Sort"), null, all.map { s -> (s?.label ?: tr("Your own order")) to { go(s) } }, all.indexOf(next.sort))
 }
 
+/** "See all", at a part's name. */
+@Composable
+internal fun SeeAll(modifier: Modifier = Modifier, onClick: () -> Unit) = Row(modifier.pressable(16.dp, onClick = onClick).padding(horizontal = 10.dp, vertical = 6.dp), Arrangement.spacedBy(4.dp), Alignment.CenterVertically) { Txt(tr("See all"), LocalType.current.small, maxLines = 1); Icon(Icons.forward, 14.dp, Ink.mute) }
+
 /** A part's name, and a word on it: beside it where there is room, under it on a phone (a long language's is whole there). */
 @Composable
 internal fun Heading(text: String, note: String?, edge: Dp, modifier: Modifier = Modifier, see: (() -> Unit)? = null) {
     val type = LocalType.current
-    @Composable fun See() = see?.let { go -> Row(Modifier.pressable(16.dp, onClick = go).padding(horizontal = 10.dp, vertical = 6.dp), Arrangement.spacedBy(4.dp), Alignment.CenterVertically) { Txt(tr("See all"), type.small); Icon(Icons.forward, 14.dp, Ink.mute) } }
+    @Composable fun See() = see?.let { SeeAll(onClick = it) }
     if (LocalWide.current) Row(modifier.padding(start = edge, end = edge, bottom = 10.dp), Arrangement.spacedBy(10.dp), Alignment.Bottom) {
         Txt(text, type.row)
         if (note != null) Txt(note, type.small, Modifier.weight(1f).padding(bottom = 1.dp)) else Spacer(Modifier.weight(1f))
@@ -245,16 +175,13 @@ internal fun Heading(text: String, note: String?, edge: Dp, modifier: Modifier =
     }
 }
 
-/** The collection's titles in order, each numbered and where it was left; the last card adds more. */
+/** On a phone, what follows the big picture ([after]: how many show above it): whole posters in order, each where it was left; the last card adds more. A wide screen's is [WidePlanner]'s queue. */
 @Composable
-internal fun UpNext(nav: Nav, id: String, next: NextOf, edge: Dp, add: (() -> Unit)?, /** On a phone: those after the first so many, which show above it; whole posters, not numbered. */ after: Int? = null) {
-    val store = LocalStore.current; val wide = LocalWide.current; val type = LocalType.current
-    val before = remember(next.titles, after) { next.titles.take(after ?: 0) }
-    val all = remember(next.titles, after) { next.titles.drop(after ?: 0) }
-    // Manga and novels as tall covers, Keep reading's size on their Home; else five or so across a computer's window, smaller than Home's, so This week shows too.
-    val tall = remember(all) { after != null || readsMostly(all) }
-    val w = if (tall) cardWidth(true) else if (store.platform.hasWindow && wide) 230.dp else if (wide) 200.dp else 190.dp
-    val h = if (tall) w * 1.5f else w * .5625f
+internal fun UpNext(nav: Nav, id: String, next: NextOf, edge: Dp, add: (() -> Unit)?, after: Int) {
+    val store = LocalStore.current; val type = LocalType.current
+    val before = remember(next.titles, after) { next.titles.take(after) }
+    val all = remember(next.titles, after) { next.titles.drop(after) }
+    val w = cardWidth(true); val h = w * 1.5f
     val arrange = next.arrange; val remove = next.remove; val removable = next.removable; val note = next.note; val open = next.open
     // Its first ones; the rest are on its own page.
     val titles = all.take(ROW_MOST); val more = all.size - titles.size
@@ -269,33 +196,27 @@ internal fun UpNext(nav: Nav, id: String, next: NextOf, edge: Dp, add: (() -> Un
     fun pressed(t: Title) { if (moving == null) playNext(nav, store, t, open) else if (t.key == moving) arr.done() else arr.moving = t.key }
     // Arranging: Details and Remove for the one held, and Done, on a line of their own (a phone's narrow row keeps Done in reach).
     titles.firstOrNull { it.key == moving }?.let { t ->
-        HeldBar(t, wide, edge, { arr.done(); details(t) }, remove?.takeIf { removable(t) }?.let { (word, go) -> word to { arr.without(t.key); go(t) } }) { arr.done() }
+        HeldBar(t, false, edge, { arr.done(); details(t) }, remove?.takeIf { removable(t) }?.let { (word, go) -> word to { arr.without(t.key); go(t) } }) { arr.done() }
         Txt(tr("Drag it into place, or use the arrows"), type.small, Modifier.padding(start = edge, end = edge, bottom = 6.dp), 2)
     }
     Margins(edge, edge) { LazyRow(Modifier.mouseDrags(drag).focusGroup(), drag, PaddingValues(horizontal = edge, vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(14.dp)) {
         itemsIndexed(shown, key = { _, t -> t.key }) { i, t ->
             val p = store.progress(t)
-            // A remote comes into the planner on the first.
-            val first = if (i == 0 && moving == null && after == null) Modifier.focusRequester(nav.entry) else Modifier
             Box((if (arrange != null) arranged(arr, t.key, titles) else Modifier).width(w)) {
-                if (p != null) WatchCard(p, w, 0, first, onFocus = {}, onLong = { held(t, i) }, posters = tall) { pressed(t) }
-                else Column(first.width(w)) {
+                if (p != null) WatchCard(p, w, 0, Modifier, onFocus = {}, onLong = { held(t, i) }, posters = true) { pressed(t) }
+                else Column(Modifier.width(w)) {
                     Box(Modifier.pressable(store.prefs.corners.dp.dp + 2.dp, onLong = { held(t, i) }, grows = true) { pressed(t) }) {
                         Poster(t, w, h, radius = store.prefs.corners.dp.dp + 2.dp)
                     }
-                    Txt(t.name, type.small.copy(color = Ink.ivory), Modifier.padding(top = 9.dp), if (tall) 2 else 1)
+                    Txt(t.name, type.small.copy(color = Ink.ivory), Modifier.padding(top = 9.dp), 2)
                     Txt(note?.invoke(t) ?: tr("Not started"), type.small, Modifier.padding(top = 1.dp))
-                }
-                // Its place in the order: the first lit in the accent.
-                if (after == null) Box(Modifier.padding(8.dp).size(24.dp).background(if (i == 0) Ink.pandan else androidx.compose.ui.graphics.Color.Black.copy(alpha = .7f), RoundedCornerShape(8.dp)), Alignment.Center) {
-                    Txt((i + 1).toString(), type.small.copy(color = if (i == 0) Ink.on else androidx.compose.ui.graphics.Color.White, fontWeight = FontWeight.Black, fontSize = 12.sp))
                 }
                 // Over the picture's middle: the arrows that move it.
                 ArrangeArrows(arr, t.key, -(20.dp))
             }
         }
         if (more > 0 && moving == null) item(key = " more") { MoreCard(w, h, more) { nav.push(Screen.PlanAll(id)) } }
-        if (add != null && moving == null) item(key = " add") { AddCard(w, h, if (titles.isEmpty() && after == null) Modifier.focusRequester(nav.entry) else Modifier, add) }
+        if (add != null && moving == null) item(key = " add") { AddCard(w, h, Modifier, add) }
     } }
 }
 
@@ -368,36 +289,6 @@ internal fun dueLine(d: DueEpisode, now: Long): String {
     return when { d.aired.out(now) -> tr("{1} · Out now", which); d.aired.timed -> "$which · $time"; else -> which }
 }
 
-/** A computer's or TV's week: a column a day, today lit, each episode a line that opens its title. */
-@Composable
-private fun WeekColumns(nav: Nav, days: List<Pair<Long, List<DueEpisode>>>, thisDay: Long, now: Long, edge: Dp) {
-    val type = LocalType.current
-    Row(Modifier.padding(horizontal = edge).widthIn(max = 1100.dp).fillMaxWidth().height(IntrinsicSize.Min).focusGroup(), Arrangement.spacedBy(8.dp)) {
-        for ((day, dues) in days) {
-            val lit = day == thisDay
-            Column(Modifier.weight(1f).fillMaxHeight().heightIn(min = 150.dp).background(if (lit) Ink.pandan.copy(alpha = .08f) else Ink.raised, RoundedCornerShape(14.dp))
-                .then(if (lit) Modifier.border(1.dp, Ink.pandan.copy(alpha = .4f), RoundedCornerShape(14.dp)) else Modifier).padding(8.dp), Arrangement.spacedBy(6.dp)) {
-                Txt(capitals(if (lit) tr("Today") else dayWord(day)), type.small.copy(color = if (lit) Ink.pandan else Ink.mute, fontSize = 11.sp, fontWeight = FontWeight.Black, letterSpacing = .8.sp))
-                Txt(today(day * DAY_MS)[2].toString(), type.row.copy(fontSize = 21.sp), Modifier.padding(bottom = 4.dp))
-                if (dues.isEmpty()) Txt(tr("Nothing new"), type.small.copy(color = Ink.mute.copy(alpha = .6f), fontSize = 11.sp), maxLines = 2)
-                for (d in dues) DueChip(nav, d, now, Modifier.fillMaxWidth())
-            }
-        }
-    }
-}
-
-@Composable
-private fun DueChip(nav: Nav, d: DueEpisode, now: Long, modifier: Modifier) {
-    val type = LocalType.current; val out = d.aired.out(now)
-    Row(modifier.pressable(10.dp) { nav.push(Screen.DetailsOf(d.title)) }.background(Ink.line, RoundedCornerShape(10.dp)).padding(6.dp), Arrangement.spacedBy(7.dp), Alignment.CenterVertically) {
-        Poster(d.title, 22.dp, 33.dp, radius = 5.dp)
-        Column(Modifier.weight(1f)) {
-            Txt(d.title.name, type.small.copy(color = Ink.ivory, fontSize = 11.5.sp), maxLines = 2)
-            Txt(dueLine(d, now), type.small.copy(color = if (out) Ink.pandan else Ink.mute, fontSize = 10.5.sp), maxLines = 2)
-        }
-    }
-}
-
 /**
  * Next to watch in full (from its row's See all or "+34 more"): every one in order, numbered, as a grid. Held, one is dragged anywhere in it,
  * up, down or along (Arrange.kt), the page going up or down under it at its top and bottom; a remote moves it with all four arrows. A tracker's
@@ -445,15 +336,13 @@ fun PlanAllScreen(s: Screen.PlanAll, nav: Nav) {
                         val mark = (if (i == 0 && moving == null) Modifier.focusRequester(first) else Modifier).then(if (i < cols && moving == null && next.sortBy != null) Modifier.focusProperties { up = sortAt } else Modifier)
                         fun held() { if (arrange != null) arr.hold(t.key) else nav.push(Screen.DetailsOf(t)) }
                         Box((if (arrange != null) arranged(arr, t.key, all) else Modifier).width(w)) {
-                            if (p != null) WatchCard(p, w, 0, mark, onFocus = {}, onLong = { held() }, posters = tall) { pressed(t) }
+                            if (p != null) WatchCard(p, w, 0, mark, onFocus = {}, onLong = { held() }, posters = tall, placed = true) { pressed(t) }
                             else Column(mark.width(w)) {
                                 Box(Modifier.pressable(store.prefs.corners.dp.dp + 2.dp, onLong = { held() }, grows = true) { pressed(t) }) { Poster(t, w, if (tall) w * 1.5f else w * .5625f, radius = store.prefs.corners.dp.dp + 2.dp) }
                                 Txt(t.name, type.small.copy(color = Ink.ivory), Modifier.padding(top = 9.dp), 1)
                                 Txt(next.note?.invoke(t) ?: tr("Not started"), type.small, Modifier.padding(top = 1.dp), 1)
                             }
-                            Box(Modifier.padding(8.dp).size(24.dp).background(if (i == 0) Ink.pandan else Color.Black.copy(alpha = .7f), RoundedCornerShape(8.dp)), Alignment.Center) {
-                                Txt((i + 1).toString(), type.small.copy(color = if (i == 0) Ink.on else Color.White, fontWeight = FontWeight.Black, fontSize = 12.sp))
-                            }
+                            PlaceMark(i, tall)
                             ArrangeArrows(arr, t.key, -(20.dp))
                         }
                     }

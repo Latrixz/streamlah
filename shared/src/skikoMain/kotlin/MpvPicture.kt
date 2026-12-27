@@ -45,11 +45,11 @@ fun MpvPicture(p: MpvVideo, modifier: Modifier, fill: Boolean = false) {
         if (shading == null || effects.none || p.frameShaded) { clipRect { drawIntoCanvas { c -> c.nativeCanvas.drawImageRect(f, org.jetbrains.skia.Rect.makeWH(iw, ih), to, org.jetbrains.skia.SamplingMode.LINEAR, null, true) } }; return@Canvas }
         // Through the look and its dials: the picture read in its own pixels, laid where it goes.
         val time = if (effects.look.moves) clock else 0f
-        val (bri, con, sat, gam) = effects.dials.toList()
+        val (bri, con, sat, gam, dep) = effects.dials.toList()
         val image = f.makeShader(org.jetbrains.skia.FilterTileMode.CLAMP, org.jetbrains.skia.FilterTileMode.CLAMP, org.jetbrains.skia.SamplingMode.LINEAR, null)
         val build = org.jetbrains.skia.RuntimeShaderBuilder(shading)
         build.child("image", image)
-        build.uniform("px", 1f / iw, 1f / ih); build.uniform("t", time); build.uniform("bri", bri); build.uniform("con", con); build.uniform("sat", sat); build.uniform("gam", gam); build.uniform("str", effects.strength / 100f); build.uniform("cut", p.compared?.box ?: -1f)
+        build.uniform("px", 1f / iw, 1f / ih); build.uniform("t", time); build.uniform("bri", bri); build.uniform("con", con); build.uniform("sat", sat); build.uniform("gam", gam); build.uniform("dep", dep); build.uniform("str", effects.strength / 100f); build.uniform("cut", p.compared?.box ?: -1f)
         val shader = build.makeShader(org.jetbrains.skia.Matrix33.makeTranslate(to.left, to.top).makeConcat(org.jetbrains.skia.Matrix33.makeScale(to.width / iw, to.height / ih)))
         val paint = org.jetbrains.skia.Paint().apply { this.shader = shader }
         try { clipRect { drawIntoCanvas { c -> c.nativeCanvas.drawRect(to, paint) } } } finally { paint.close(); shader.close(); build.close(); image.close() }

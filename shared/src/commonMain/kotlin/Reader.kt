@@ -55,7 +55,6 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withContext
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.ui.draw.clipToBounds
-import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
@@ -273,6 +272,15 @@ fun ReaderScreen(r: Screen.Read, nav: Nav) {
     val pull = remember(mode, two) {
         ChapterPull(mode == Reading.Strip, mode == Reading.Right, with(density) { 110.dp.toPx() }, { way -> store.prefs.reader.pull && r.chapters.getOrNull(r.index + way) != null }) { way -> go(r.index + way) }
     }
+    // Moving on puts the bars away, as in the novel reader (Du5ht, Discord): a finger's drag, a wheel, a key or a tap that turns.
+    // Not what moves by itself (the page bar's choice, coming back to a place, scrolling by itself), nor while the panel is open.
+    fun moving() { if (!panel) shown = false }
+    val drags = remember { object : androidx.compose.ui.input.nestedscroll.NestedScrollConnection {
+        override fun onPreScroll(available: Offset, source: androidx.compose.ui.input.nestedscroll.NestedScrollSource): Offset {
+            if (available != Offset.Zero && source == androidx.compose.ui.input.nestedscroll.NestedScrollSource.UserInput) moving()
+            return Offset.Zero
+        }
+    } }
     // A wheel's pull isn't let go of: forgotten once it rests.
     LaunchedEffect(pull.far) { if (pull.far != 0f && !pull.held) { delay(700); pull.far = 0f } }
     val ground = groundOf(look.ground, Ink.base); val ink = inkOn(ground)
@@ -300,19 +308,19 @@ fun ReaderScreen(r: Screen.Read, nav: Nav) {
         // Volume keys turn pages where the person asked: down the next, up the one before (or the other way round).
         if (k.key == Key.VolumeUp || k.key == Key.VolumeDown) {
             if (!look.volumeKeys || !store.platform.volumeKeys) return@onPreviewKeyEvent false
-            if (k.type == KeyEventType.KeyDown) keys.value?.invoke(if ((k.key == Key.VolumeDown) != look.volumeInverted) Key.DirectionDown else Key.DirectionUp)
+            if (k.type == KeyEventType.KeyDown && keys.value?.invoke(if ((k.key == Key.VolumeDown) != look.volumeInverted) Key.DirectionDown else Key.DirectionUp) == true) moving()
             return@onPreviewKeyEvent true
         }
         if (k.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
         // A remote's menu key: the settings, as its arrows turn pages.
         if (k.key == Key.Menu) { panel = true; return@onPreviewKeyEvent true }
-        if (k.isOk) { shown = !shown; if (shown && store.platform.keyed) toBar++; true } else keys.value?.invoke(k.key) == true
+        if (k.isOk) { shown = !shown; if (shown && store.platform.keyed) toBar++; true } else (keys.value?.invoke(k.key) == true).also { if (it) moving() }
     }) {
         val list = pages
         val stop = { auto = false }
         CompositionLocalProvider(LocalPageLook provides pageLook, LocalLettered provides letters) {
-            Box(Modifier.fillMaxSize().nestedScroll(pull).pointerInput(pull) { awaitPointerEventScope { while (true) { pull.held = awaitPointerEvent(PointerEventPass.Initial).changes.any { it.pressed } } } }
-                .drawWithContent { drawContent(); if (look.tint != PageTint.None) drawRect(Color(look.tint.colour), alpha = look.tintStrength / 100f, blendMode = BlendMode.Multiply) }) {
+            Box(Modifier.fillMaxSize().nestedScroll(drags).nestedScroll(pull).pointerInput(pull) { awaitPointerEventScope { while (true) { pull.held = awaitPointerEvent(PointerEventPass.Initial).changes.any { it.pressed } } } }
+                .tinted(look.tint, look.tintStrength).padding(bottom = look.clock.room())) {
                 when {
                     error != null -> Column(Modifier.align(Alignment.Center).padding(32.dp), Arrangement.spacedBy(14.dp), Alignment.CenterHorizontally) {
                         Txt(error!!, type.body.copy(color = ink), maxLines = 4)
@@ -321,12 +329,15 @@ fun ReaderScreen(r: Screen.Read, nav: Nav) {
                     }
                     list == null -> Busy(Modifier.align(Alignment.Center))
                     list.isEmpty() -> Txt(tr("This chapter has no pages"), type.body.copy(color = ink), Modifier.align(Alignment.Center))
-                    mode == Reading.Strip -> Strip(list, from.page, from.within, goTo, files, failed, ::want, next, shapes, ::onAt, keys, auto, look.speed, look.width, look.tapZones, stop, { shown = !shown }) { next?.let { go(r.index + 1) } }
-                    two -> Spreads(list, from.page, goTo, mode == Reading.Right, files, failed, ::want, next, shapes, ::onAt, keys, auto, look.speed, look.tapZones, stop, { shown = !shown }) { next?.let { go(r.index + 1) } }
-                    else -> Paged(list, from.page, from.within, goTo, mode == Reading.Right, look.fit, files, failed, ::want, next, shapes, ::onAt, keys, auto, look.speed, look.tapZones, stop, { shown = !shown }) { next?.let { go(r.index + 1) } }
+                    mode == Reading.Strip -> Strip(list, from.page, from.within, goTo, files, failed, ::want, next, shapes, ::onAt, keys, auto, look.speed, look.width, look.tapZones, stop, ::moving, { shown = !shown }) { next?.let { go(r.index + 1) } }
+                    two -> Spreads(list, from.page, goTo, mode == Reading.Right, files, failed, ::want, next, shapes, ::onAt, keys, auto, look.speed, look.tapZones, stop, ::moving, { shown = !shown }) { next?.let { go(r.index + 1) } }
+                    else -> Paged(list, from.page, from.within, goTo, mode == Reading.Right, look.fit, files, failed, ::want, next, shapes, ::onAt, keys, auto, look.speed, look.tapZones, stop, ::moving, { shown = !shown }) { next?.let { go(r.index + 1) } }
                 }
             }
         }
+        // The time and the battery, the page's number between them: under the pages, or over them.
+        ReadingFoot(look.clock, ink, look.tint.over(ground, look.tintStrength), said = !shown && !panel, Modifier.align(Alignment.BottomCenter),
+            strip = Modifier.pointerInput(Unit) { detectTapGestures { shown = !shown } }) { if (look.pageNumber && count > 0) "${minOf(at + 1, count)} / $count" else null }
         // How far it is pulled, and where to: lit once letting go will go there.
         if (pull.far != 0f) {
             val way = if (pull.far > 0) 1 else -1
@@ -345,7 +356,7 @@ fun ReaderScreen(r: Screen.Read, nav: Nav) {
             Txt(tr("Translating…"), type.small.copy(color = Color.White))
         }
         // Where it is, while the bars are hidden.
-        if (!shown && !panel && look.pageNumber && count > 0) Txt("${minOf(at + 1, count)} / $count", type.small.copy(color = Color.White),
+        if (!shown && !panel && look.pageNumber && !look.clock.on && count > 0) Txt("${minOf(at + 1, count)} / $count", type.small.copy(color = Color.White),
             Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = 6.dp).background(Color(0x99000000), RoundedCornerShape(10.dp)).padding(horizontal = 10.dp, vertical = 3.dp))
         if (shown) {
             Row(Modifier.fillMaxWidth().onFocusChanged { topIn = it.hasFocus }.background(Color(0xCC000000)).clearOfTop().padding(horizontal = 16.dp, vertical = 10.dp), Arrangement.spacedBy(14.dp), Alignment.CenterVertically) {
@@ -423,11 +434,28 @@ private fun openOnSite(store: Store, nav: Nav, scope: kotlinx.coroutines.Corouti
     else nav.sheet = Sheet(tr("Open the site"), tr("On the source's own site, to read or write comments there"), listOf(tr("This chapter") to { open(chapter); Unit }, tr("The title's page") to { open(null); Unit }))
 }
 
+/** Something in the long strip, as it is laid out: a page, or (past the last) the chapter's end. */
+internal class StripItem(val index: Int, val top: Int, val size: Int)
+
+/**
+ * The page read in a long strip whose window goes from [top] to [bottom], and how far down it (0 to 1) the window's middle
+ * is: the page across that middle, but the last once it is in sight to its foot. A short last page (a group's banner) never
+ * comes up to the middle, so its chapter stayed at "Page 3 of 4" and wasn't marked read (Du5ht, Discord, 2026-12-27). Not
+ * while a page in sight isn't [settled]: guessed too short, it would have the end in sight before it is.
+ */
+internal fun stripPlace(items: List<StripItem>, top: Int, bottom: Int, pages: Int, settled: (Int) -> Boolean): Pair<Int, Float>? {
+    val mid = (top + bottom) / 2
+    val seen = items.filter { it.index < pages }
+    val last = seen.lastOrNull()?.takeIf { it.index == pages - 1 && it.top + it.size <= bottom && seen.all { p -> settled(p.index) } }
+    val item = last ?: seen.lastOrNull { it.top <= mid } ?: return if (items.isEmpty()) null else items.first().index.coerceAtMost(pages - 1) to 0f
+    return item.index to ((mid - item.top).toFloat() / item.size.coerceAtLeast(1)).coerceIn(0f, 1f)
+}
+
 /** One under another, as webtoons are read. */
 @Composable
 private fun Strip(
     pages: List<MangaPage>, start: Int, startWithin: Float, jump: Spot?, files: Map<Int, String>, failed: Map<Int, String>, want: (Int) -> Unit, next: Episode?,
-    shapes: MutableMap<String, Float>, onAt: (Int, Float) -> Unit, keys: MutableState<((Key) -> Boolean)?>, auto: Boolean, speed: Int, /** [ReaderLook.width]. */ width: Int, zones: TapZones, onAutoEnd: () -> Unit, onTap: () -> Unit, onNext: () -> Unit,
+    shapes: MutableMap<String, Float>, onAt: (Int, Float) -> Unit, keys: MutableState<((Key) -> Boolean)?>, auto: Boolean, speed: Int, /** [ReaderLook.width]. */ width: Int, zones: TapZones, onAutoEnd: () -> Unit, onMove: () -> Unit, onTap: () -> Unit, onNext: () -> Unit,
 ) {
     val list = rememberLazyListState(start)
     // Whether it is still going from a fling: a touch then only stops it, and is no tap.
@@ -465,7 +493,8 @@ private fun Strip(
         withFrameNanos { }
         val l = list.layoutInfo
         val item = l.visibleItemsInfo.firstOrNull { it.index == page } ?: return
-        list.scrollBy(down * item.size - (l.viewportEndOffset - l.viewportStartOffset) / 2f)
+        // From where it is: a page near the end can't be brought to the top.
+        list.scrollBy(item.offset + down * item.size - (l.viewportStartOffset + l.viewportEndOffset) / 2f)
     }
     LaunchedEffect(jump) {
         val j = jump ?: return@LaunchedEffect
@@ -473,18 +502,16 @@ private fun Strip(
         list.scrollToItem(j.page)
         within(j.page, j.within)
     }
-    // The page across the middle of the screen, and how far down it that middle is; nothing is said until the strip
-    // has been moved.
+    // The page being read ([stripPlace]), and how far down it the middle of the screen is; nothing is said until the
+    // strip has been moved, or where the whole chapter is in sight and there is nothing to move.
     LaunchedEffect(list) {
-        snapshotFlow { list.isScrollInProgress || moved }.first { it }
+        // Tall as it will be: its picture's shape known, or it couldn't be had.
+        fun settled(i: Int) = failed[i] != null || files[i]?.let { shapes[it] } != null
+        fun place() = list.layoutInfo.let { l -> stripPlace(l.visibleItemsInfo.map { StripItem(it.index, it.offset, it.size) }, l.viewportStartOffset, l.viewportEndOffset, pages.size, ::settled) }
         snapshotFlow {
-            list.layoutInfo.let { l ->
-                val mid = (l.viewportStartOffset + l.viewportEndOffset) / 2
-                val item = l.visibleItemsInfo.lastOrNull { it.offset <= mid && it.index < pages.size }
-                if (item == null) list.firstVisibleItemIndex.coerceAtMost(pages.lastIndex) to 0f
-                else item.index to ((mid - item.offset).toFloat() / item.size.coerceAtLeast(1)).coerceIn(0f, 1f)
-            }
-        }.collect { (p, w) -> onAt(p, w) }
+            list.isScrollInProgress || moved || !list.canScrollForward && !list.canScrollBackward && list.layoutInfo.totalItemsCount > 0 && pages.indices.all(::settled)
+        }.first { it }
+        snapshotFlow { place() }.filterNotNull().collect { (p, w) -> onAt(p, w) }
     }
     // Back where it was left inside its page, once that page is drawn and so as tall as it will be: its point there
     // across the middle of the screen. Not if the strip was moved meanwhile.
@@ -517,7 +544,7 @@ private fun Strip(
     // A tap where the person chose goes a screen up or down, as the arrows do; elsewhere it shows the bars.
     // A finger (or a mouse's button) down anywhere on the strip, seen before the taps and drags take it: [held].
     Zoomed(Modifier.fillMaxSize().pointerInput(Unit) { awaitPointerEventScope { while (true) { held = awaitPointerEvent(PointerEventPass.Initial).changes.any { it.pressed } } } },
-        { x, y -> zones.at(x, y).let { if (it != 0) scope.launch { list.animateScrollBy(.8f * it * height) } else onTap() } }, strip = true, stopping = { flinging }) { BoxWithConstraints(Modifier.fillMaxSize()) {
+        { x, y -> zones.at(x, y).let { if (it != 0) { onMove(); scope.launch { list.animateScrollBy(.8f * it * height) } } else onTap() } }, strip = true, stopping = { flinging }) { BoxWithConstraints(Modifier.fillMaxSize()) {
         val column = if (width < 0) maxWidth else if (width > 0) minOf(maxWidth, width.dp) else readingColumn(maxWidth, maxHeight)
         LazyColumn(Modifier.fillMaxSize().onSizeKnown { height = it }.scrollBar(list), list, horizontalAlignment = Alignment.CenterHorizontally, flingBehavior = fling) {
             items(pages.size, key = { it }) { i -> LaunchedEffect(Unit) { want(i) }; PagePicture(files[i], failed[i], true, Modifier.width(column), shapes, guess = usual) { want(i) } }
@@ -537,7 +564,7 @@ private fun readingColumn(width: androidx.compose.ui.unit.Dp, height: androidx.c
 @Composable
 private fun Paged(
     pages: List<MangaPage>, start: Int, startWithin: Float, jump: Spot?, backwards: Boolean, fit: PageFit, files: Map<Int, String>, failed: Map<Int, String>, want: (Int) -> Unit, next: Episode?,
-    shapes: MutableMap<String, Float>, onAt: (Int, Float) -> Unit, keys: MutableState<((Key) -> Boolean)?>, auto: Boolean, speed: Int, zones: TapZones, onAutoEnd: () -> Unit, onTap: () -> Unit, onNext: () -> Unit,
+    shapes: MutableMap<String, Float>, onAt: (Int, Float) -> Unit, keys: MutableState<((Key) -> Boolean)?>, auto: Boolean, speed: Int, zones: TapZones, onAutoEnd: () -> Unit, onMove: () -> Unit, onTap: () -> Unit, onNext: () -> Unit,
 ) {
     val pager = rememberPagerState(start) { pages.size + 1 }
     val ground = LocalPageLook.current.ground
@@ -619,8 +646,8 @@ private fun Paged(
                 e.changes.forEach { it.consume() }
                 if (turned) continue
                 // Sideways only when the gesture is that, clearly and far enough: not a scroll down that wobbles at its end.
-                if (kotlin.math.abs(across) >= 3f && kotlin.math.abs(across) > 2 * kotlin.math.abs(down)) { turned = true; turn(if ((across > 0) != backwards) 1 else -1) }
-                else if (whole && !sideways && kotlin.math.abs(down) >= 1f) { turned = true; turn(if (down > 0) 1 else -1) }
+                if (kotlin.math.abs(across) >= 3f && kotlin.math.abs(across) > 2 * kotlin.math.abs(down)) { turned = true; onMove(); turn(if ((across > 0) != backwards) 1 else -1) }
+                else if (whole && !sideways && kotlin.math.abs(down) >= 1f) { turned = true; onMove(); turn(if (down > 0) 1 else -1) }
             }
         }
     }
@@ -654,7 +681,7 @@ private fun Paged(
         else {
             LaunchedEffect(Unit) { want(i) }
             // Where the person chose ([TapZones]) turns the page, the middle shows what is over it.
-            Zoomed(turned.fillMaxSize().background(ground), { x, y -> zones.at(x, y, backwards).let { if (it != 0) turn(it) else onTap() } }) {
+            Zoomed(turned.fillMaxSize().background(ground), { x, y -> zones.at(x, y, backwards).let { if (it != 0) { onMove(); turn(it) } else onTap() } }) {
                 if (wholeAt(i)) { if (i == start) LaunchedEffect(Unit) { placed = true }; PagePicture(files[i], failed[i], false, Modifier.fillMaxSize(), shapes, fit = true) { want(i) } }
                 // As high as the window: one wider than it is moved across, from its right for manga read from the right.
                 else if (fit == PageFit.Height) BoxWithConstraints(Modifier.fillMaxSize(), Alignment.Center) {
@@ -711,7 +738,7 @@ internal fun spreadsOf(count: Int, aloneAt: (Int) -> Boolean): List<List<Int>> {
 @Composable
 private fun Spreads(
     pages: List<MangaPage>, start: Int, jump: Spot?, backwards: Boolean, files: Map<Int, String>, failed: Map<Int, String>, want: (Int) -> Unit, next: Episode?,
-    shapes: MutableMap<String, Float>, onAt: (Int, Float) -> Unit, keys: MutableState<((Key) -> Boolean)?>, auto: Boolean, speed: Int, zones: TapZones, onAutoEnd: () -> Unit, onTap: () -> Unit, onNext: () -> Unit,
+    shapes: MutableMap<String, Float>, onAt: (Int, Float) -> Unit, keys: MutableState<((Key) -> Boolean)?>, auto: Boolean, speed: Int, zones: TapZones, onAutoEnd: () -> Unit, onMove: () -> Unit, onTap: () -> Unit, onNext: () -> Unit,
 ) {
     val ground = LocalPageLook.current.ground
     fun shapeAt(i: Int) = files[i]?.let { shapes[it] }
@@ -763,8 +790,8 @@ private fun Spreads(
                 last = now; across += d.x; down += d.y
                 e.changes.forEach { it.consume() }
                 if (turned) continue
-                if (kotlin.math.abs(across) >= 3f && kotlin.math.abs(across) > 2 * kotlin.math.abs(down)) { turned = true; turn(if ((across > 0) != backwards) 1 else -1) }
-                else if (kotlin.math.abs(down) >= 1f && kotlin.math.abs(down) > kotlin.math.abs(across)) { turned = true; turn(if (down > 0) 1 else -1) }
+                if (kotlin.math.abs(across) >= 3f && kotlin.math.abs(across) > 2 * kotlin.math.abs(down)) { turned = true; onMove(); turn(if ((across > 0) != backwards) 1 else -1) }
+                else if (kotlin.math.abs(down) >= 1f && kotlin.math.abs(down) > kotlin.math.abs(across)) { turned = true; onMove(); turn(if (down > 0) 1 else -1) }
             }
         }
     }
@@ -772,7 +799,7 @@ private fun Spreads(
         flingBehavior = androidx.compose.foundation.pager.PagerDefaults.flingBehavior(pager, pagerSnapDistance = androidx.compose.foundation.pager.PagerSnapDistance.atMost(1))) { s ->
         val pair = spreads.getOrNull(s)
         if (pair == null) Box(Modifier.fillMaxSize().background(ground), Alignment.Center) { ChapterEnd(next, onNext) }
-        else Zoomed(Modifier.fillMaxSize().background(ground), { x, y -> zones.at(x, y, backwards).let { if (it != 0) turn(it) else onTap() } }) {
+        else Zoomed(Modifier.fillMaxSize().background(ground), { x, y -> zones.at(x, y, backwards).let { if (it != 0) { onMove(); turn(it) } else onTap() } }) {
             // Left to right as they lie: from the right, the first page is on the right.
             val laid = if (backwards) pair.reversed() else pair
             BoxWithConstraints(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {

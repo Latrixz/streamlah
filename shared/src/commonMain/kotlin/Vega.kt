@@ -209,7 +209,7 @@ object VegaParts {
                 subs += Subtitle(plainLabel(x.s("title") ?: x.s("language")?.let(::languageNamed) ?: tr("Subtitle")), u, headers)
             }
         }
-        return Streams(links.distinctBy { it.url }, subs.distinctBy { it.url })
+        return Streams(SilentSizes.withSound(links.distinctBy { it.url }), subs.distinctBy { it.url })
     }
 
     /** Its settings as the settings page draws a Mihon extension's. */

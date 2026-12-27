@@ -287,11 +287,25 @@ internal object PictureMemory {
     internal val asideCount get() = synchronized(aside) { aside.size }
     internal fun lentFor(image: org.jetbrains.skia.Image): Pointer? = lent[image]
 }
-internal class JvmHost(http: OkHttpClient, private val cache: File) : MpvHost {
+/** What may be read ahead of a video, in MB, on a computer with [memoryMb] (0 where it isn't known). */
+internal fun readAheads(memoryMb: Long) = listOf(16, 32, 64, 128, 256, 512, 1024).filter { memoryMb <= 0 || it <= maxOf(128, memoryMb / 4) }
+/**
+ * What suits a computer with [memoryMb]: how much is read ahead and how much of what was played is kept, in MB. 160 and 300 on every
+ * one was most of what an old one with 4 GB has left beside Windows, which then swaps to its disk as the video plays.
+ */
+internal fun suitsMemory(memoryMb: Long): Pair<Int, Int> = when {
+    memoryMb <= 0 || memoryMb > 6_500 -> 160 to 300
+    memoryMb > 3_000 -> 96 to 64
+    else -> 48 to 24
+}
+/** [bufferMb]: the read ahead the person chose, 0 for none. */
+internal class JvmHost(http: OkHttpClient, private val cache: File, private val bufferMb: Int = 0, memoryMb: Long = computerMemory() / 1_048_576) : MpvHost {
     private val client = http.newBuilder().callTimeout(20, java.util.concurrent.TimeUnit.SECONDS).build()
     override val agent get() = AGENT
-    /** Five minutes of what was played at a megabyte a second: a computer has the memory. */
-    override val behind get() = 300
+    private val suits = suitsMemory(memoryMb)
+    override val buffer get() = suits.first
+    /** Five minutes of what was played at a megabyte a second where the computer has the memory; no more than a small read ahead chosen, which is to save it. */
+    override val behind get() = if (bufferMb in 1..64) minOf(bufferMb, suits.second) else suits.second
     override val log: String? get() = System.getenv("MPVLOG")
     override val surroundChoice get() = true
     // How an ASS file's lines are styled may be tried another way (MpvTest's ASSMODE): computers only, as the iPhone has no System.
@@ -326,7 +340,7 @@ internal class JvmHost(http: OkHttpClient, private val cache: File) : MpvHost {
 }
 internal fun fileOf(url: String): File = runCatching { File(java.net.URI(url.replace(" ", "%20"))) }.getOrNull()?.takeIf { it.exists() } ?: File(url.removePrefix("file://"))
 internal fun mpvVideo(http: OkHttpClient, cache: File, bufferMb: Int, software: Boolean, sound: () -> Float = { 1f }, relay: suspend (String, Map<String, String>, String, Boolean) -> String? = { _, _, _, _ -> null }, previews: Boolean = true) =
-    MpvVideo(JvmHost(http, cache), JvmMpv.make(), bufferMb, software, sound, relay).apply { if (previews) previewCore = { JvmMpv.make() } }
+    MpvVideo(JvmHost(http, cache, bufferMb), JvmMpv.make(), bufferMb, software, sound, relay).apply { if (previews) previewCore = { JvmMpv.make() } }
 
 actual class Signal { private val s = Semaphore(0); actual fun wake() { s.release() }; actual fun await() { s.acquire(); s.drainPermits() } }
 actual fun inThread(name: String, f: () -> Unit): Running { val t = Thread(f, name).apply { isDaemon = true; start() }; return object : Running { override fun join(ms: Long) = t.join(ms) } }

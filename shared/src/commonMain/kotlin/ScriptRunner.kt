@@ -86,7 +86,7 @@ class ScriptRunner(private val on: CoroutineDispatcher, private val world: () ->
                     else -> c.other(channel, text)
                 }
             })
-            js.defineBinding("__hostFetch", AsyncFunctionBinding<Any?> { a -> now().world.fetch(obj(a[0].toString())) })
+            js.defineBinding("__hostFetch", AsyncFunctionBinding<Any?> { a -> now().world.fetch(obj(a[0].toString())).also(SilentSizes::saw) })
             js.defineBinding("__hostClear", AsyncFunctionBinding<Any?> { a ->
                 val c = now()
                 val url = (a.getOrNull(0) as? String).orEmpty()

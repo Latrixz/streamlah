@@ -63,7 +63,8 @@ internal object VideoRelay {
         val method = ask[0]; val target = ask.getOrElse(1) { "/" }
         var range: String? = null
         while (true) { val l = line(i) ?: break; if (l.isEmpty()) break; if (l.startsWith("range:", true)) range = l.substringAfter(':').trim() }
-        fun head(code: Int, headers: List<Pair<String, String>>) { out.write(("HTTP/1.1 $code ${if (code in 200..299) "OK" else "No"}\r\n" + headers.joinToString("") { "${it.first}: ${it.second}\r\n" } + "Connection: close\r\n\r\n").toByteArray()) }
+        var begun = false
+        fun head(code: Int, headers: List<Pair<String, String>>) { begun = true; out.write(("HTTP/1.1 $code ${if (code in 200..299) "OK" else "No"}\r\n" + headers.joinToString("") { "${it.first}: ${it.second}\r\n" } + "Connection: close\r\n\r\n").toByteArray()) }
         try {
             val word = target.substringBefore('?').trim('/').substringBefore('/')
             val s = sessions[word]; val u = target.substringAfter('?', "").substringAfter("u=", "").substringBefore('&').ifEmpty { null }?.let { URLDecoder.decode(it, "UTF-8") }
@@ -84,9 +85,16 @@ internal object VideoRelay {
                     head(200, listOf("Content-Type" to "application/vnd.apple.mpegurl", "Content-Length" to "${text.size}")); if (method != "HEAD") out.write(text); return
                 }
                 val n = body.contentLength()
-                head(a.code, listOfNotNull(if (type.isNotEmpty()) "Content-Type" to type else null) + listOf("Content-Range", "Accept-Ranges").mapNotNull { h -> a.header(h)?.let { h to it } } + (if (n >= 0) listOf("Content-Length" to "$n") else emptyList()))
-                if (method != "HEAD") body.byteStream().use { it.copyTo(out, 64 * 1024) }
+                // Of no known length (Cloudflare's say none: Kisskh's pieces): in chunks, which say where it ends. By the connection's
+                // close alone mpv took each end for a broken connection, and asked for the first piece again for ever.
+                val chunks = n < 0 && method != "HEAD" && a.code != 204 && a.code != 304
+                head(a.code, listOfNotNull(if (type.isNotEmpty()) "Content-Type" to type else null) + listOf("Content-Range", "Accept-Ranges").mapNotNull { h -> a.header(h)?.let { h to it } } + (if (n >= 0) listOf("Content-Length" to "$n") else if (chunks) listOf("Transfer-Encoding" to "chunked") else emptyList()))
+                if (chunks) body.byteStream().use { from ->
+                    val b = ByteArray(64 * 1024)
+                    while (true) { val c = from.read(b); if (c < 0) break; if (c > 0) { out.write((c.toString(16) + "\r\n").toByteArray()); out.write(b, 0, c); out.write("\r\n".toByteArray()) } }
+                    out.write("0\r\n\r\n".toByteArray())
+                } else if (method != "HEAD") body.byteStream().use { it.copyTo(out, 64 * 1024) }
             }
-        } catch (t: java.net.SocketException) { throw t } catch (t: Throwable) { runCatching { head(502, listOf("Content-Length" to "0")) } } finally { runCatching { out.flush() } }
+        } catch (t: java.net.SocketException) { throw t } catch (t: Throwable) { if (!begun) runCatching { head(502, listOf("Content-Length" to "0")) } } finally { runCatching { out.flush() } }
     }
 }

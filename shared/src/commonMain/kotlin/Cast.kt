@@ -29,8 +29,8 @@ interface Caster {
 
 /** The language a track's code or name says ("eng", "en-US", "English"), by its English name; null where none is known. */
 fun languageNamed(said: String?): String? {
-    val w = said?.trim()?.lowercase()?.takeIf { it.isNotEmpty() } ?: return null
-    return languagesOf.entries.firstOrNull { (_, codes) -> w in codes || w.substringBefore('-') in codes || w.substringBefore('_') in codes || codes.any { it.length > 3 && w.startsWith(it) } }?.key
+    val w = said?.let(::plainTongue)?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+    return tongueWords.entries.firstOrNull { (_, codes) -> w in codes || w.substringBefore('-') in codes || w.substringBefore('_') in codes || codes.any { it.length > 3 && w.startsWith(it) } }?.key
 }
 
 /** A video on a TV, played from here. */
@@ -171,8 +171,8 @@ class CastAware(first: Player) : Player, TakesFrames {
     override fun selectSecond(id: String?) { local.selectSecond(id) }
     override suspend fun secondLine() = if (remote == null) local.secondLine() else null
     // Here only: a TV cast to is sent it again.
-    override fun addSubtitle(s: Subtitle): Boolean {
-        if (remote != null || !local.addSubtitle(s)) return false
+    override fun addSubtitle(s: Subtitle, on: Boolean): Boolean {
+        if (remote != null || !local.addSubtitle(s, on)) return false
         last = last?.let { Opened(it.stream, it.subtitles + s, it.software, it.maxHeight, it.others) }
         return true
     }
@@ -196,6 +196,9 @@ class CastAware(first: Player) : Player, TakesFrames {
     override fun subFont(f: SubFont?) = local.subFont(f)
     override fun upscale(shaders: List<String>) = local.upscale(shaders)
     override fun upscaleBy(strength: Float) = local.upscaleBy(strength)
+    override val drawsEffects get() = local.drawsEffects
+    override val effectsNeedChip get() = local.effectsNeedChip
+    override fun framesDrawn() = if (on === local) local.framesDrawn() else null
     override fun tune(e: VideoEffects) = local.tune(e)
     /** What a TV plays isn't upscaled. */
     override val canUpscale get() = on === local && local.canUpscale

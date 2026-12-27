@@ -35,7 +35,7 @@ After updating, Android shows "Streamlah updated. Tap to open".
 
 ## Android TV or TV box
 
-There are two apps, and either takes the other's place, keeping everything you have: **Streamlah TV** (`streamlah-android-tv-32bit-…apk`), lighter, for films, shows, anime and shorts; or the whole app, as on a phone (`streamlah-android-armeabi-v7a-…apk`, which the short link `…/tv` gives). Each updates to its own next version.
+There are two apps, and either takes the other's place, keeping everything you have: **Streamlah TV** (`streamlah-android-tv-32bit-…apk`), smaller and lighter, for films, shows, anime and shorts, which the short link `…/tv` gives; or the whole app, as on a phone (`streamlah-android-armeabi-v7a-…apk`, the short link `…/android32`). Each updates to its own next version.
 
 **Install** (pick one way)
 - **Downloader app** (free on the Play Store): open it, type `streamlah-assistant.airroom.workers.dev/tv`, and install when it has downloaded.

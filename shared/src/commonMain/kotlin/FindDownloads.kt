@@ -5,7 +5,11 @@ import androidx.compose.runtime.Immutable
 /** A file in a folder of downloads: its path, its size and when it was made (ms). */
 class FoundFile(val path: String, val size: Long, val at: Long)
 /** A video found in a title's folder: which episode its folder or its name says it is, and what lies beside it for it. */
-@Immutable class FoundVideo(val path: String, val season: Int?, val number: Int?, val name: String?, val size: Long, val at: Long, val texts: List<SavedText>, val audio: List<String>)
+@Immutable class FoundVideo(val path: String, val season: Int?, val number: Int?, val name: String?, val size: Long, val at: Long, val texts: List<SavedText>, val audio: List<String>,
+    /** A manga chapter's pictures, in order ([path] the first); empty for the rest. */ val pages: List<String> = emptyList()) {
+    /** The folder it lies in: a chapter's or a song's own. */
+    val dir get() = path.replace('\\', '/').substringBeforeLast('/')
+}
 /** A title's folder of videos: its [name] (and [year], where it ends in one), the folder of its [kind] it is in (null: as before there were such). */
 @Immutable class FoundTitle(val name: String, val year: Int?, val kind: String?, val film: Boolean, val videos: List<FoundVideo>)
 
@@ -21,7 +25,7 @@ private val textEnds = setOf("srt", "ass", "ssa", "vtt", "ttml")
  * The films and episodes among [files], as this app puts them under [base] now and did before (Discord: jeckson, whose list was empty with
  * every file still in Download/StreamLah): "Anime/Title/Title S01E02 Name.mkv", "Title/S01E02 Name/file.mkv", "Movies/Title/file.mkv".
  * [mark]: the open private space's own ("[3fa2]"); null outside. A private space's are listed nowhere else, not even that there are any:
- * neither one so marked, nor one hidden from galleries (.nomedia). [strict]: only those named as this app names them. Nothing of manga, novels or music, nor of what isn't whole.
+ * neither one so marked, nor one hidden from galleries (.nomedia). [strict]: only those named as this app names them. Manga, novels and music too ([keptIn]), and audiobooks, their parts sounds; nothing of what isn't whole.
  */
 fun foundIn(base: String, files: List<FoundFile>, mark: String? = null, strict: Boolean = false): List<FoundTitle> {
     val root = base.replace('\\', '/').trimEnd('/')
@@ -40,17 +44,18 @@ fun foundIn(base: String, files: List<FoundFile>, mark: String? = null, strict: 
     val out = ArrayList<FoundTitle>()
     for ((where, all) in folders) {
         val (kind, folder) = where
-        if (kind != null && kind !in setOf("Anime", "Shows", "Shorts", "Movies")) continue
+        if (kind != null && kind !in setOf("Anime", "Shows", "Shorts", "Movies", BOOKS) + foldered) continue
         val end = spaceEnd.find(folder)
         if (end?.groupValues?.get(1) != mark) continue
         if (mark == null && all.any { it.rest.last() == ".nomedia" }) continue
         val called = (if (end != null) folder.substring(0, end.range.first) else folder.replace(copyEnd, "")).trim()
         // One made by a number, before titles named them: which title it is isn't said, nor whether a private space's.
         if (called.isEmpty() || kind == null && folder.length in 11..13 && folder.any { it.isDigit() } && folder.all { it.isDigit() || it in 'a'..'z' }) continue
+        if (kind in foldered) { keptIn(kind!!, all.filter { it.rest.size == 2 }.groupBy({ it.rest[0] }, { it.file }), strict, called).takeIf { it.isNotEmpty() }?.let { out += FoundTitle(called, null, kind, false, it) }; continue }
         val listed = all.filter { it.rest.last() == "index.m3u8" }.map { it.path.substringBeforeLast('/') }.toSet()
         fun ext(n: String) = n.substringAfterLast('.', "").lowercase()
         // In the title's folder, or an episode's in it; a sound's own folder is its video's.
-        val whole = all.filter { a -> a.rest.size <= 2 && a.file.size > 0 && (if (a.rest.last() == "index.m3u8") true else ext(a.rest.last()).let { it != "m4a" && it != "mp3" && isVideoFile(a.rest.last()) } && a.path.substringBeforeLast('/') !in listed) && !(a.rest.size == 2 && a.rest[0] == "audio") }
+        val whole = all.filter { a -> a.rest.size <= 2 && a.file.size > 0 && (if (a.rest.last() == "index.m3u8") true else ext(a.rest.last()).let { if (kind == BOOKS) it in videoFileEnds else it != "m4a" && it != "mp3" && isVideoFile(a.rest.last()) } && a.path.substringBeforeLast('/') !in listed) && !(a.rest.size == 2 && a.rest[0] == "audio") }
         // One still on its way has its pieces beside it.
         val coming = all.filter { val n = it.rest.last(); n.endsWith(".part") || n == "plan" }.map { it.path.substringBeforeLast('/') }.toSet()
         val here = whole.filter { it.path.substringBeforeLast('/') !in coming && !(it.rest.size == 1 && kind == "Movies" && all.any { x -> x.rest.size == 2 && x.rest[0] == "audio" && x.rest[1].endsWith(".part") }) }
@@ -88,6 +93,34 @@ fun foundIn(base: String, files: List<FoundFile>, mark: String? = null, strict: 
     }
     return out
 }
+/** The folder of audiobooks. */
+internal const val BOOKS = "Audiobooks"
+/** The kinds kept a folder each: "Manga/Title/Chapter 1/0001.jpg", "Novels/Title/Chapter 1/chapter.html", "Music/Artist/Song/Artist - Song.m4a". */
+internal val foldered = setOf("Manga", "Novels", "Music")
+private val pictureEnds = setOf("jpg", "jpeg", "png", "webp", "gif", "avif", "img")
+/** A page as this app names it: by its number, and before that, one from an extension by a sum of its address. */
+private val numbered = Regex("^\\d{4}\\.[a-z]+$"); private val summed = Regex("^[0-9a-f]{32}\\.img$")
+/** The chapters or songs of a title (an artist's folder: [by]) among its [folders], by name; one with a piece still coming isn't whole (Du5ht, Discord: 109 chapters and 102 songs weren't found, only films and episodes were looked for). */
+private fun keptIn(kind: String, folders: Map<String, List<FoundFile>>, strict: Boolean, by: String): List<FoundVideo> = folders.mapNotNull { (folder, all) ->
+    fun n(f: FoundFile) = f.path.replace('\\', '/').substringAfterLast('/')
+    fun end(f: FoundFile) = n(f).substringAfterLast('.', "").lowercase()
+    if (all.any { n(it).endsWith(".part") || n(it) == "plan" }) return@mapNotNull null
+    val whole = all.filter { it.size > 0 }; val name = folder.replace(copyEnd, "").trim(); val size = whole.sumOf { it.size }
+    fun one(f: FoundFile, pages: List<String> = emptyList()) = FoundVideo(f.path, null, if (kind == "Music") null else MangaParts.numberIn(name)?.toInt(), name, size, f.at, emptyList(), emptyList(), pages)
+    when (kind) {
+        "Manga" -> {
+            val pictures = whole.filter { end(it) in pictureEnds }
+            if (pictures.isEmpty() || strict && pictures.any { !numbered.matches(n(it)) && !summed.matches(n(it)) }) return@mapNotNull null
+            // Named by a sum, their names say no order: they came one after the other, so their times do.
+            val inOrder = if (pictures.any { summed.matches(n(it)) }) pictures.sortedWith(compareBy({ if (summed.matches(n(it))) 1 else 0 }, { if (summed.matches(n(it))) it.at else 0L }, ::n))
+                else pictures.sortedWith(compareBy({ n(it).takeWhile(Char::isDigit).toLongOrNull() ?: Long.MAX_VALUE }, ::n))
+            one(inOrder[0], inOrder.map { it.path })
+        }
+        "Novels" -> whole.firstOrNull { n(it) == NOVEL_PAGE }?.let { one(it) }
+        else -> whole.filter { end(it) in videoFileEnds }.singleOrNull()?.takeIf { !strict || n(it).substringBeforeLast('.') == fileName("$by - $name") }?.let { one(it) }
+    }
+}.sortedWith(compareBy({ if (kind == "Music") 0.0 else MangaParts.numberIn(it.name) ?: Double.MAX_VALUE }, { it.name }))
+
 /** Whether a title called [name] has the folder [folder]: its name as it is written in one ([Downloads.dirFor]). */
 fun namesFolder(name: String, folder: String) = fileName(name, 80) == folder
 /** [t]'s episode [d] is, by its place in [all]: the one of its season and number, else of its number where it is the only one; null where none is surely it. */

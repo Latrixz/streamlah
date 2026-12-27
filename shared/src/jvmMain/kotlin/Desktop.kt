@@ -104,7 +104,7 @@ class DesktopPlatform(private val dir: File, private val engineJars: File, priva
     override fun bars(light: Boolean, hidden: Boolean) {}
     private val web = WebHelper(scope, dir)
     override fun letInspect(on: Boolean) { web.inspectable = on }
-    private val browsing = Browsing(web, scope, ::now) { method, params -> runCatching { Json.parseToJsonElement(engine(buildJsonObject { put("id", 1); put("method", method); put("params", params) }.toString())).jsonObject }.getOrNull() }
+    private val browsing = Browsing(web, scope, ::now, note = ::note) { method, params -> runCatching { Json.parseToJsonElement(engine(buildJsonObject { put("id", 1); put("method", method); put("params", params) }.toString())).jsonObject }.getOrNull() }
     override val checks: List<Check> get() = browsing.waiting
     override suspend fun openCheck(check: Check) = browsing.show(check)
     override suspend fun visit(url: String, agent: String?) = browsing.visit(url, agent)
@@ -115,6 +115,11 @@ class DesktopPlatform(private val dir: File, private val engineJars: File, priva
     override suspend fun runPage(o: kotlinx.serialization.json.JsonObject) = browsing.run(o)
     override val dom: AidokuDom get() = JsoupDom
     override suspend fun hiddenPage(script: String, lists: Filters?) = web.openWith(script, lists)
+    override suspend fun siteAhead() = coroutineScope {
+        launch { web.ahead() }
+        // An address no extractor knows and nothing is asked of: all of them are loaded to say so, the most of what the first player takes.
+        launch { runCatching { engine("""{"id":1,"method":"extract","params":{"url":"https://none.invalid/"}}""") } }; Unit
+    }
     override suspend fun siteView(url: String, popups: Boolean): SiteView? {
         val page = web.openSite(AdShield.script(DesktopSiteView.TELL, popups), popups, shielded = !FilterLists.offOn(url)) ?: return null
         return DesktopSiteView(page, url, popups, own = !System.getProperty("os.name").startsWith("Mac"))
@@ -248,6 +253,7 @@ class DesktopPlatform(private val dir: File, private val engineJars: File, priva
     /** Manga extensions run in the engine's process, where the engine's folder has the manga host (lib/manga). */
     override val reads get() = File(engineJars, "manga").isDirectory
     override val readsJars = true
+    override val converts = true
     override suspend fun manga(request: String): String? {
         if (!reads) return null
         val line = engine(buildJsonObject { put("id", 1); put("method", "manga"); putJsonObject("params") { put("request", request) } }.toString())
@@ -259,7 +265,7 @@ class DesktopPlatform(private val dir: File, private val engineJars: File, priva
     private suspend fun relay(url: String, headers: Map<String, String>, of: String, always: Boolean = false) = engineRelay(::engine, url, headers, of, always)
     override suspend fun keptSize(stream: Stream, most: Int) = requestHeaders(stream.headers, emptyMap(), AGENT).let { h -> saver.size(relay(stream.url, h, stream.url) ?: stream.url, stream.type == "M3U8", h, most) }
     override suspend fun listHeights(stream: Stream) = requestHeaders(stream.headers, emptyMap(), AGENT).let { h -> saver.heights(relay(stream.url, h, stream.url) ?: stream.url, h) }
-    override suspend fun pace(stream: Stream, most: Int) = requestHeaders(stream.headers, emptyMap(), AGENT).let { h -> saver.pace(relay(stream.url, h, stream.url) ?: stream.url, stream.type == "M3U8", h, most) }
+    override suspend fun pace(stream: Stream, most: Int, bytes: Long) = requestHeaders(stream.headers, emptyMap(), AGENT).let { h -> saver.pace(relay(stream.url, h, stream.url) ?: stream.url, stream.type == "M3U8", h, most, bytes) }
     override suspend fun streamHead(stream: Stream, most: Int) = requestHeaders(stream.headers, emptyMap(), AGENT).let { h -> saver.head(relay(stream.url, h, stream.url) ?: stream.url, h, most) }
     override suspend fun <T> readingAt(path: String, use: (ReadAt) -> T) = fileAt(path, use)
     override suspend fun fileHead(path: String, most: Int) = withContext(Dispatchers.IO) { runCatching { java.io.File(path).inputStream().use { it.readNBytes(most) } }.getOrNull() }
@@ -521,7 +527,8 @@ class DesktopPlatform(private val dir: File, private val engineJars: File, priva
     private val music by lazy { MpvAudio({ JvmMpv.make() }, "StreamLah/$APP_VERSION", desktopControls()) }
     override fun audio(): AudioOut? = music
     override suspend fun loop(name: String, sound: ByteArray): SoundLoop? = desktopLoop(name, sound)
-    override val buffers = listOf(100, 200, 400, 800)
+    // As on a phone, its small ones for old computers (a user with a slow Windows one); no more than a quarter of the computer's memory.
+    override val buffers = readAheads(memoryBytes / 1_048_576)
     override val metered = false
     // TorrServer, beside the app as a program of its own (tools/torrserver.sh puts it in native/): on a free port of this
     // computer's own, with a key made anew each time, handed over in its environment where other programs don't see it.
@@ -564,8 +571,10 @@ class DesktopPlatform(private val dir: File, private val engineJars: File, priva
     override val hasMobile = false
     override suspend fun players() = withContext(Dispatchers.IO) { OtherPlayers.found().map { it.id to it.name } }
     override val hasTouch = false
-    override suspend fun pictureBytes() = withContext(Dispatchers.IO) { coil3.SingletonImageLoader.get(coil3.PlatformContext.INSTANCE).diskCache?.size ?: 0L }
-    override suspend fun clearPictures() { withContext(Dispatchers.IO) { coil3.SingletonImageLoader.get(coil3.PlatformContext.INSTANCE).let { it.diskCache?.clear(); it.memoryCache?.clear() } } }
+    override suspend fun pictureBytes() = withContext(Dispatchers.IO) { coil3.SingletonImageLoader.get(coil3.PlatformContext.INSTANCE).diskCache?.bytes() ?: 0L }
+    override suspend fun clearPictures() { withContext(Dispatchers.IO) { coil3.SingletonImageLoader.get(coil3.PlatformContext.INSTANCE).let { it.diskCache?.empty(); it.memoryCache?.clear() } } }
+    override suspend fun sweepPictures() { withContext(Dispatchers.IO) { coil3.SingletonImageLoader.get(coil3.PlatformContext.INSTANCE).diskCache?.sweep(System.currentTimeMillis() - 3_600_000) } }
+    override val pagesDirs get() = listOf(File(dir, "manga-pages").path, File(dir, "engine/cache/manga-pages").path)
     override val version = APP_VERSION
     override val updatesFrom: String? get() = System.getProperty("streamlah.updates")
     private val onMac = System.getProperty("os.name").startsWith("Mac")
@@ -578,20 +587,25 @@ class DesktopPlatform(private val dir: File, private val engineJars: File, priva
         else if (onLinux) appImage != null && Regex("streamlah-linux-$linuxArch-.*\\.AppImage").matches(it)
         else Regex("streamlah-windows-x64-.*\\.zip").matches(it)
     }
-    /** The new one comes down beside the app; once this one has closed, a small script puts it in its place and opens it. */
+    /** The update in pieces or whole, going on where it stopped; what comes is kept in [part] meanwhile. */
+    private fun fetch(r: Release, part: java.io.File) = UpdateFetch(http, r, part, "StreamLah/$APP_VERSION")
+    /** This app as it is installed: a Mac's .app, or on Windows a folder that is StreamLah's own as it was unpacked (its exe, app\StreamLah.cfg and runtime). Null where it isn't one (run from its source). */
+    private val installed: String? get() {
+        val self = ProcessHandle.current().info().command().orElse("")
+        return if (onMac) self.substringBefore("/Contents/MacOS/", "").takeIf { it.endsWith(".app") }
+            else java.io.File(self).parentFile?.takeIf { java.io.File(it, "StreamLah.exe").isFile && java.io.File(it, "app/StreamLah.cfg").isFile && java.io.File(it, "runtime").isDirectory }?.path
+    }
+    /** An AppImage is one packed file with no list of what is in it: it comes down whole. */
+    override suspend fun updateTakes(r: Release): Long? = withContext(Dispatchers.IO) {
+        if (onLinux) null else installed?.let { fetch(r, java.io.File(java.io.File(System.getProperty("java.io.tmpdir"), "streamlah-update"), "new.part")).size(InstalledFolder(java.io.File(it))) }
+    }
     /** Linux: the new AppImage beside the old one, then in its place (a running file can be replaced there), and opened. */
-    private fun updateAppImage(url: String, told: (Long, Long) -> Unit, ready: () -> Unit): String? {
+    private fun updateAppImage(r: Release, told: (Long, Long) -> Unit, ready: () -> Unit): String? {
         val now = appImage ?: return cantUpdateHere()
         val dir = now.parentFile ?: return cantUpdateHere()
         if (!dir.canWrite()) return cantWriteHere()
         val next = java.io.File(dir, ".${now.name}.new")
-        http.newCall(okhttp3.Request.Builder().url(url).header("User-Agent", "StreamLah/$APP_VERSION").build()).execute().use { r ->
-            if (!r.isSuccessful) return tr("The update didn't download")
-            val total = r.body.contentLength().takeIf { it > 0 } ?: -1L; var got = 0L
-            told(0L, total)
-            try { r.body.byteStream().use { i -> next.outputStream().use { o -> val b = ByteArray(256 * 1024); while (true) { val n = i.read(b); if (n < 0) break; o.write(b, 0, n); got += n; told(got, total) } } } }
-            catch (t: Throwable) { next.delete(); throw t }
-        }
+        fetch(r, java.io.File(dir, ".${now.name}.part")).get(null, next, told)
         ready()
         next.setExecutable(true, false)
         if (!next.renameTo(now)) { next.delete(); return cantWriteHere() }
@@ -602,23 +616,17 @@ class DesktopPlatform(private val dir: File, private val engineJars: File, priva
         kotlin.system.exitProcess(0)
     }
 
-    override suspend fun update(url: String, told: (Long, Long) -> Unit, ready: () -> Unit): String? = withContext(Dispatchers.IO) {
-        if (onLinux) return@withContext updateAppImage(url, told, ready)
-        val self = ProcessHandle.current().info().command().orElse("")
-        // Windows: only a folder that is StreamLah's own as it was unpacked (its exe, app\StreamLah.cfg and runtime) is updated.
-        val home = if (onMac) self.substringBefore("/Contents/MacOS/", "").takeIf { it.endsWith(".app") }
-            else java.io.File(self).parentFile?.takeIf { java.io.File(it, "StreamLah.exe").isFile && java.io.File(it, "app/StreamLah.cfg").isFile && java.io.File(it, "runtime").isDirectory }?.path
+    /** The new one comes down beside the app; once this one has closed, a small script puts it in its place and opens it. */
+    override suspend fun update(r: Release, told: (Long, Long) -> Unit, ready: () -> Unit): String? = withContext(Dispatchers.IO) {
+        if (onLinux) return@withContext updateAppImage(r, told, ready)
+        val home = installed
         if (home.isNullOrEmpty()) return@withContext cantUpdateHere()
         if (!java.io.File(home).parentFile.canWrite()) return@withContext cantWriteHere()
-        val work = java.io.File(System.getProperty("java.io.tmpdir"), "streamlah-update").apply { deleteRecursively(); mkdirs() }
+        val work = java.io.File(System.getProperty("java.io.tmpdir"), "streamlah-update").apply { mkdirs() }
+        // What an earlier update left goes, but for what had come of this one (new.part).
+        work.listFiles().orEmpty().filter { !it.name.startsWith("new.part") }.forEach { it.deleteRecursively() }
         val zip = java.io.File(work, "new.zip")
-        http.newCall(okhttp3.Request.Builder().url(url).header("User-Agent", "StreamLah/$APP_VERSION").build()).execute().use { r ->
-            if (!r.isSuccessful) return@withContext tr("The update didn't download")
-            val total = r.body.contentLength().takeIf { it > 0 } ?: -1L; var got = 0L
-            told(0L, total)
-            try { r.body.byteStream().use { i -> zip.outputStream().use { o -> val b = ByteArray(256 * 1024); while (true) { val n = i.read(b); if (n < 0) break; o.write(b, 0, n); got += n; told(got, total) } } } }
-            catch (t: Throwable) { zip.delete(); throw t }
-        }
+        fetch(r, java.io.File(work, "new.part")).get(InstalledFolder(java.io.File(home)), zip, told)
         ready()
         val out = java.io.File(work, "new").apply { mkdirs() }
         if (onMac) { if (ProcessBuilder("/usr/bin/ditto", "-x", "-k", zip.path, out.path).start().waitFor() != 0) return@withContext tr("The update didn't download") }
@@ -844,8 +852,10 @@ mv "$home" "$home.old" && /usr/bin/ditto "${app.path}" "$home" && rm -rf "$home.
     // Always there, only its arrow changing: taken away as the mouse moved, it cut short what the mouse was dragging inside it (the torrent's card).
     override fun pointer(hidden: Boolean): Modifier = Modifier.pointerHoverIcon(if (hidden) noArrow else androidx.compose.ui.input.pointer.PointerIcon.Default)
     override fun nudgeBrightness(by: Float) = 1f
-    @Composable override fun rememberPlayer(bufferMb: Int, software: Boolean): Player { val behind = LocalStore.current.prefs.keepBehind; return remember { mpvVideo(http, File(dir, "subtitles"), bufferMb, software, { loudness }, ::relay).also { it.behindSecs = behind; shown = it } } }
-    @Composable override fun rememberQuietPlayer(bufferMb: Int, software: Boolean): Player { val behind = LocalStore.current.prefs.keepBehind; return remember { mpvVideo(http, File(dir, "subtitles"), bufferMb, software, { loudness }, ::relay).also { it.behindSecs = behind } } }
+    private val videoKeep by lazy { DesktopKeep(http, File(dir, "video-cache"), scope) }
+    override val videoCache get() = videoKeep.rules
+    @Composable override fun rememberPlayer(bufferMb: Int, software: Boolean): Player { val behind = LocalStore.current.prefs.keepBehind; return remember { mpvVideo(http, File(dir, "subtitles"), bufferMb, software, { loudness }, ::relay).also { it.keeps = videoKeep; it.behindSecs = behind; shown = it } } }
+    @Composable override fun rememberQuietPlayer(bufferMb: Int, software: Boolean): Player { val behind = LocalStore.current.prefs.keepBehind; return remember { mpvVideo(http, File(dir, "subtitles"), bufferMb, software, { loudness }, ::relay).also { it.keeps = videoKeep; it.behindSecs = behind } } }
     @Composable override fun rememberPreview(): Player? = remember { mpvVideo(http, File(dir, "subtitles"), 16, false, { loudness }, ::relay, previews = false).also { it.quiet = true; it.mute(true) } }
     @Composable override fun Video(player: Player, modifier: Modifier, zoom: Zoom) {
         val p = player as MpvVideo
@@ -1106,6 +1116,6 @@ internal fun engineJavaOptions(heap: Long) = "-Xmx${heap}m -XX:G1PeriodicGCInter
 internal fun slept(gapMs: Long) = gapMs > 5000
 
 /** The computer's memory in bytes; 0 where the JVM doesn't tell. */
-private fun computerMemory(): Long = (java.lang.management.ManagementFactory.getOperatingSystemMXBean() as? com.sun.management.OperatingSystemMXBean)?.totalMemorySize ?: 0
+internal fun computerMemory(): Long = runCatching { (java.lang.management.ManagementFactory.getOperatingSystemMXBean() as? com.sun.management.OperatingSystemMXBean)?.totalMemorySize }.getOrNull() ?: 0
 
 internal fun ProcessBuilder.fresh() { environment().remove("_JPACKAGE_LAUNCHER") }

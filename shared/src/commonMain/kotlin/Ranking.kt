@@ -14,6 +14,8 @@ fun mostFor(asked: Int, weak: Boolean) = if (asked > 0) asked else if (weak) 720
 
 /** To play, once a stream that plays at once is found, how long others are given to answer before it starts: one better may come. */
 const val STREAM_GRACE = 2500L
+/** The same where the person asked for nothing in particular: the first few do, as one that starts sooner takes over by itself ([race]). */
+const val STREAM_GRACE_ANY = 1000L
 /** How long the one first in Watch on's order (Nuvio's scrapers, else Stremio's add-ons) is given to have a stream that plays, before the other's plays. */
 const val FIRST_GRACE = 8000L
 /** How long the scraper a title last played from is waited for, from the start, before the others' streams are taken ([Store.favouredScrapers]). */
@@ -144,7 +146,7 @@ fun soundNext(names: List<String>, on: Int, tried: Set<Int>, wanted: List<String
 fun ranked(streams: List<Stream>, most: Int, weak: Boolean = false, host: (String) -> HostRecord? = { null }, wanted: Wanted? = null, sound: List<String> = emptyList(), mine: Mine? = null, files: Int = 0): List<Stream> {
     val tongues = sound.mapNotNull(::languageOf).distinct()
     val hosts = HashMap<String, HostRecord?>()
-    fun record(s: Stream) = streamHost(s.url)?.let { h -> hosts.getOrPut(h) { host(h) } }
+    fun record(s: Stream) = serverOf(s)?.let { h -> hosts.getOrPut(h) { host(h) } }
     // Each stream's places worked out once, then sorted by them: worked out at every comparison (its languages, sizes and
     // seeders read from its name each time), a Mi Box 4 with hundreds of streams held its screen 40 s on the spinner.
     val n = streams.size
@@ -188,7 +190,7 @@ fun ranked(streams: List<Stream>, most: Int, weak: Boolean = false, host: (Strin
 
 /** An episode's place in a stream's name (S01E05, 1x05, E05, Ep 5, Episode 5), which differs from one episode to the next. */
 private val episodeMark = Regex("""(?i)(?<![a-z0-9])(s\d{1,2}\s*e\d{1,4}|\d{1,2}x\d{1,4}|e(?:p(?:isode)?)?\s*\.?\s*\d{1,4})(?![a-z0-9])""")
-private fun bare(name: String) = episodeMark.replace(name.lowercase(), " ").replace(Regex("\\s+"), " ").trim()
+internal fun bareName(name: String) = episodeMark.replace(name.lowercase(), " ").replace(Regex("\\s+"), " ").trim()
 
 /**
  * Which of [links] is the stream the episode before played with ([before]): the same name (as written, else but for the episode's
@@ -197,6 +199,6 @@ private fun bare(name: String) = episodeMark.replace(name.lowercase(), " ").repl
 fun sameAs(links: List<Stream>, before: Stream): Int {
     fun fits(l: Stream) = l.torrent == before.torrent && (l.quality <= 0 || before.quality <= 0 || l.quality == before.quality)
     links.indexOfFirst { fits(it) && it.name.trim().equals(before.name.trim(), true) }.let { if (it >= 0) return it }
-    val b = bare(before.name).ifEmpty { return -1 }
-    return links.indexOfFirst { fits(it) && !it.torrent && bare(it.name) == b }
+    val b = bareName(before.name).ifEmpty { return -1 }
+    return links.indexOfFirst { fits(it) && !it.torrent && bareName(it.name) == b }
 }

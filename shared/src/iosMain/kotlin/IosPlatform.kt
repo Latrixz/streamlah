@@ -9,6 +9,7 @@ import com.streamlah.engine.engine_listen
 import kotlinx.cinterop.*
 import kotlinx.coroutines.*
 import kotlinx.coroutines.IO
+import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.json.*
@@ -21,6 +22,8 @@ import platform.Foundation.*
 import platform.AVFAudio.*
 import platform.UIKit.*
 import platform.MediaPlayer.MPVolumeView
+import platform.Network.*
+import platform.darwin.dispatch_get_main_queue
 import platform.darwin.NSObject
 
 internal const val AGENT = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1"
@@ -80,6 +83,7 @@ class IosPlatform(private val scope: CoroutineScope) : Platform {
     // The engine's threads (8 MB of stack each, for its interpreter) came to 220 with four sources asked at once beside ten scrapers,
     // and an iPhone 17 Pro Max ran out of memory (2026-12-15): two where memory is small, four where it isn't (tried with twenty scrapers).
     override val sourcesAtOnce get() = if (lowMemory) 2 else 4
+    override val converts = true
     override val engineAtOnce get() = if (lowMemory) 2 else 4
     // What is left of the app's addresses: 190 threads (4 MB of stack each) left no 64 MB for the next extension's classes on an iPhone
     // 17 Pro Max as Search asked 130 extensions' sources, and Java closed the app (2026-12-26, its hs_err in tmp). Reserved and given back: nothing is used.
@@ -213,6 +217,11 @@ class IosPlatform(private val scope: CoroutineScope) : Platform {
     override val voice: Voice by lazy { IosVoice() }
     override val hour get() = NSCalendar.currentCalendar.component(NSCalendarUnitHour, NSDate()).toInt()
     override val battery: Int? get() = UIDevice.currentDevice.let { d -> d.batteryMonitoringEnabled = true; d.batteryLevel.takeIf { it >= 0f }?.let { (it * 100).toInt() } }
+    override val batteryChanges = kotlinx.coroutines.flow.callbackFlow {
+        UIDevice.currentDevice.batteryMonitoringEnabled = true
+        val told = NSNotificationCenter.defaultCenter.addObserverForName(UIDeviceBatteryLevelDidChangeNotification, null, NSOperationQueue.mainQueue) { _ -> trySend(Unit) }
+        awaitClose { NSNotificationCenter.defaultCenter.removeObserver(told) }
+    }
     // The icon: iOS's alternate icons (Assets.xcassets, named by tools/iphone.sh), Classic the app's own. iOS tells the person each time.
     private var motion: platform.CoreMotion.CMMotionManager? = null
     override fun tilt(on: ((Float, Float) -> Unit)?) {
@@ -244,6 +253,14 @@ class IosPlatform(private val scope: CoroutineScope) : Platform {
     override suspend fun loop(name: String, sound: ByteArray): SoundLoop? = iosLoop(sound, besideMusic = music.playing)
     override val buffers = listOf(50, 100, 200)
     override val metered = false
+    /** Whether the connection is mobile data or another phone's, as the system says; so until it has said. */
+    private var costs = true
+    private val watchesPath = nw_path_monitor_create().also { m ->
+        nw_path_monitor_set_queue(m, dispatch_get_main_queue())
+        nw_path_monitor_set_update_handler(m) { path -> costs = nw_path_is_expensive(path) }
+        nw_path_monitor_start(m)
+    }
+    override val countsData get() = costs
     override val hasMobile = true
     override suspend fun players() = emptyList<Pair<String, String>>()
     override val canFloat = platform.AVKit.AVPictureInPictureController.isPictureInPictureSupported()
@@ -267,8 +284,10 @@ class IosPlatform(private val scope: CoroutineScope) : Platform {
     override fun playElsewhere(stream: Stream, subtitles: List<Subtitle>, title: String, atMs: Long, player: String?, onBack: (Long, Long) -> Unit) = false
     override val hasTouch = true
     private val pictures get() = coil3.SingletonImageLoader.get(coil3.PlatformContext.INSTANCE)
-    override suspend fun pictureBytes() = withContext(Dispatchers.Default) { pictures.diskCache?.size ?: 0L }
-    override suspend fun clearPictures() { withContext(Dispatchers.Default) { pictures.diskCache?.clear(); pictures.memoryCache?.clear() } }
+    override suspend fun pictureBytes() = withContext(Dispatchers.Default) { pictures.diskCache?.bytes() ?: 0L }
+    override suspend fun clearPictures() { withContext(Dispatchers.Default) { pictures.diskCache?.empty(); pictures.memoryCache?.clear() } }
+    override suspend fun sweepPictures() { withContext(Dispatchers.Default) { pictures.diskCache?.sweep((NSDate().timeIntervalSince1970 * 1000).toLong() - 3_600_000) } }
+    override val pagesDirs get() = listOf(pagePath("x").substringBeforeLast('/'))
     private val scripts by lazy { scripts().also { it.clearance = browsing::clear; it.captcha = browsing::captcha; if (lowMemory) it.keep = 2 } }
     override suspend fun sky(setup: List<String>, code: String, call: String, timeoutMs: Long, ask: ScriptAsk?) = scripts.sky(setup, code, call, timeoutMs, ask)
     override suspend fun readBytes(path: String) = withContext(Dispatchers.Default) { hereNow(path).toPath().let { p -> if (files.exists(p)) files.read(p) { readByteArray() } else null } }
@@ -280,7 +299,7 @@ class IosPlatform(private val scope: CoroutineScope) : Platform {
     override fun fullScreen(on: Boolean) { playing = on; settle() }
     override fun turn(way: Way?) = Window.turn(when (way) { null -> 0; Way.Tall -> 1; Way.Wide -> 2 })
 
-    private val browsing = Browsing(IosPages, scope, ::now) { method, params -> runCatching { Json.parseToJsonElement(engine(buildJsonObject { put("id", 1); put("method", method); put("params", params) }.toString())).jsonObject }.getOrNull() }
+    private val browsing = Browsing(IosPages, scope, ::now, note = ::note) { method, params -> runCatching { Json.parseToJsonElement(engine(buildJsonObject { put("id", 1); put("method", method); put("params", params) }.toString())).jsonObject }.getOrNull() }
     override val checks: List<Check> get() = browsing.waiting
     override suspend fun openCheck(check: Check) = withContext(Dispatchers.Main) { browsing.show(check) }
     override suspend fun visit(url: String, agent: String?) = withContext(Dispatchers.Main) { browsing.visit(url, agent) }
@@ -573,9 +592,12 @@ class IosPlatform(private val scope: CoroutineScope) : Platform {
         Volumes()
         return rememberMpv(bufferMb, software)
     }
+    /** In the phone's caches, which iOS may empty and doesn't back up. */
+    private val videoKeep by lazy { IosKeep((NSSearchPathForDirectoriesInDomains(NSCachesDirectory, NSUserDomainMask, true).first() as String).toPath() / "video", scope) }
+    override val videoCache get() = videoKeep.rules
     /** Swipe's first title readied on Home: no sound session taken (another app's music plays on) until it is heard, then as a player's. */
     @Composable override fun rememberQuietPlayer(bufferMb: Int, software: Boolean): Player { val behind = LocalStore.current.prefs.keepBehind; return remember {
-        MpvVideo(IosHost(root / "subtitles"), IosMpv.make(), bufferMb, software, { 1f }) { u, h, of, always -> relay(u, h, of, always) }.also { it.behindSecs = behind; it.previewCore = { IosMpv.make(shown = false) }; it.soundless = true; it.onPlay = ::soundBack
+        MpvVideo(IosHost(root / "subtitles"), IosMpv.make(), bufferMb, software, { 1f }) { u, h, of, always -> relay(u, h, of, always) }.also { it.keeps = videoKeep; it.behindSecs = behind; it.previewCore = { IosMpv.make(shown = false) }; it.soundless = true; it.onPlay = ::soundBack
             it.onSound = { runCatching { AVAudioSession.sharedInstance().setCategory(AVAudioSessionCategoryPlayback, null); AVAudioSession.sharedInstance().setActive(true, null) } } } }
     }
     /** The quiet player taken up by the page: the volume's slider and keys as for one of its own. */
@@ -600,7 +622,7 @@ class IosPlatform(private val scope: CoroutineScope) : Platform {
     @Composable private fun rememberMpv(bufferMb: Int, software: Boolean): Player { val behind = LocalStore.current.prefs.keepBehind; return remember {
         AVAudioSession.sharedInstance().setCategory(AVAudioSessionCategoryPlayback, null); AVAudioSession.sharedInstance().setActive(true, null)
         systemSlider(); loudness = AVAudioSession.sharedInstance().outputVolume
-        MpvVideo(IosHost(root / "subtitles"), IosMpv.make(), bufferMb, software, { 1f }) { u, h, of, always -> relay(u, h, of, always) }.also { shown = it; it.onPlay = ::soundBack; it.behindSecs = behind; it.previewCore = { IosMpv.make(shown = false) }
+        MpvVideo(IosHost(root / "subtitles"), IosMpv.make(), bufferMb, software, { 1f }) { u, h, of, always -> relay(u, h, of, always) }.also { shown = it; it.onPlay = ::soundBack; it.keeps = videoKeep; it.behindSecs = behind; it.previewCore = { IosMpv.make(shown = false) }
             // A player whose video ended lets the app's sound go (mpv's audiounit, as it closes): taken again as another's comes on,
             // or the next short drama's episode, taking over, would stand still on its first picture.
             it.onSound = { runCatching { AVAudioSession.sharedInstance().setActive(true, null) } } } }
@@ -641,7 +663,7 @@ class IosPlatform(private val scope: CoroutineScope) : Platform {
     private suspend fun relay(url: String, headers: Map<String, String>, of: String, always: Boolean = false) = engineRelay(::engine, url, headers, of, always)
     override suspend fun keptSize(stream: Stream, most: Int) = requestHeaders(stream.headers, emptyMap(), AGENT).let { h -> saver.size(relay(stream.url, h, stream.url) ?: stream.url, stream.type == "M3U8", h, most) }
     override suspend fun listHeights(stream: Stream) = requestHeaders(stream.headers, emptyMap(), AGENT).let { h -> saver.heights(relay(stream.url, h, stream.url) ?: stream.url, h) }
-    override suspend fun pace(stream: Stream, most: Int) = requestHeaders(stream.headers, emptyMap(), AGENT).let { h -> saver.pace(relay(stream.url, h, stream.url) ?: stream.url, stream.type == "M3U8", h, most) }
+    override suspend fun pace(stream: Stream, most: Int, bytes: Long) = requestHeaders(stream.headers, emptyMap(), AGENT).let { h -> saver.pace(relay(stream.url, h, stream.url) ?: stream.url, stream.type == "M3U8", h, most, bytes) }
     override suspend fun <T> readingAt(path: String, use: (ReadAt) -> T): T? = withContext(Dispatchers.Default) {
         runCatching {
             val h = files.openReadOnly(hereNow(path).toPath())

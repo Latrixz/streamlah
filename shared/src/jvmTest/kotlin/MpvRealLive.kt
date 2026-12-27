@@ -23,4 +23,24 @@ class MpvRealLive {
             }
         }.also { if (apart) it.join() } } }
     }
+
+    /** A film from a server about as fast as it plays, or slower: SMOOTH=<url> [SMOOTHSECS=45] says how often it stopped to load, for how long, and how far it came. */
+    @Test fun smooth() {
+        val url = System.getenv("SMOOTH") ?: return
+        System.setProperty("streamlah.native", File("../desktopApp/native/macos").canonicalPath)
+        val one = java.util.concurrent.Executors.newSingleThreadExecutor().asCoroutineDispatcher()
+        runBlocking(one) {
+            val p = mpvVideo(okhttp3.OkHttpClient(), File("/tmp/none/smooth"), 0, false, previews = false); p.size(640, 360); p.look(Prefs(volume = 0))
+            p.open(Stream("smooth", url, 0, "VIDEO", emptyMap(), false), emptyList(), 0, false, 0)
+            val from = System.currentTimeMillis(); val end = (System.getenv("SMOOTHSECS")?.toLong() ?: 45) * 1000
+            var shown = -1L; var stops = 0; var stopped = 0L; var was = false; var last = from
+            while (System.currentTimeMillis() - from < end) {
+                delay(50); val now = System.currentTimeMillis()
+                if (p.showing && shown < 0) shown = now - from
+                if (shown >= 0) { if (p.buffering) { stopped += now - last; if (!was) stops++ }; was = p.buffering }
+                last = now
+            }
+            println("SMOOTH shown after $shown ms, stopped $stops times, $stopped ms in all, at ${p.positionMs} of ${p.durationMs} ${p.failure ?: ""}"); p.release()
+        }
+    }
 }

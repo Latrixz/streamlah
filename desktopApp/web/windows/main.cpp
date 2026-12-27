@@ -112,6 +112,8 @@ struct Page {
   bool shielded = true;
   // The app asked it to go somewhere (an address typed, Open anyway): that may be another site.
   bool asked = false;
+  // The page itself, on its way: whether it may be opened is said as it starts, never by the rules for what a page loads.
+  wstring going;
   // Drawn in StreamLah's window: its pictures sent there as they change, while this runs.
   bool mirrored = false, capturing = false; string lastFrame;
   std::vector<std::function<void()>> early;
@@ -204,7 +206,7 @@ static bool isAd(const Page &p, wstring h) {
 /** The filter lists' servers (EasyList's, EasyPrivacy's), sorted, as the app last gave them: for a website the person browses. */
 /** The sites whose pages may not send themselves to another ("strict"), sorted: those added as sources. Any other's go where they like. */
 static std::vector<wstring> strictSites;
-static wstring filterId; static std::vector<wstring> filterAny, filterThird;
+static wstring filterId; static std::vector<wstring> filterAny, filterThird, filterPages;
 static bool under(const std::vector<wstring> &set, wstring h) {
   for (;;) {
     if (std::binary_search(set.begin(), set.end(), h)) return true;
@@ -235,7 +237,7 @@ static void open(long n, wstring watch = L"", std::vector<wstring> block = {}, b
         ICoreWebView2Settings6 *s6 = as<ICoreWebView2Settings6>(s, IID_ICoreWebView2Settings6); if (s6) { s6->put_IsSwipeNavigationEnabled(TRUE); s6->Release(); }
         s->Release(); }
       p->view->add_NavigationStarting(call<ICoreWebView2NavigationStartingEventHandler>([p](ICoreWebView2 *, ICoreWebView2NavigationStartingEventArgs *a) -> HRESULT {
-        LPWSTR u = nullptr; a->get_Uri(&u); wstring w = take(u); bool ours = p->asked; p->asked = false;
+        LPWSTR u = nullptr; a->get_Uri(&u); wstring w = take(u); bool ours = p->asked; p->asked = false; p->going = w;
         // A website's page sent to another site: an ad's never; otherwise only where the person pressed a link to it (or it was sent on from there).
         if (p->site) {
           LPWSTR f = nullptr; p->view->get_Source(&f); wstring from = hostOf(take(f)), host = hostOf(w);
@@ -243,7 +245,7 @@ static void open(long n, wstring watch = L"", std::vector<wstring> block = {}, b
             BOOL mine = FALSE, sent = FALSE; a->get_IsUserInitiated(&mine); a->get_IsRedirected(&sent);
             bool again = false; ICoreWebView2NavigationStartingEventArgs3 *a3 = as<ICoreWebView2NavigationStartingEventArgs3>(a, IID_ICoreWebView2NavigationStartingEventArgs3);
             if (a3) { COREWEBVIEW2_NAVIGATION_KIND k = COREWEBVIEW2_NAVIGATION_KIND_NEW_DOCUMENT; a3->get_NavigationKind(&k); again = k != COREWEBVIEW2_NAVIGATION_KIND_NEW_DOCUMENT; a3->Release(); }
-            if ((p->shielded && (isAd(*p, host) || (p->filtered && under(filterAny, host)))) || (!p->popups && under(strictSites, from) && !ours && !mine && !sent && !again)) { a->put_Cancel(TRUE); say("{\"p\":" + std::to_string(p->n) + ",\"stop\":\"jump\",\"host\":" + quote(host) + ",\"url\":" + quote(w) + "}"); return S_OK; }
+            if ((p->shielded && (isAd(*p, host) || (p->filtered && under(filterPages, host)))) || (!p->popups && under(strictSites, from) && !ours && !mine && !sent && !again)) { a->put_Cancel(TRUE); say("{\"p\":" + std::to_string(p->n) + ",\"stop\":\"jump\",\"host\":" + quote(host) + ",\"url\":" + quote(w) + "}"); return S_OK; }
           }
         }
         if (under(w, p->stopAt) || !(w.rfind(L"http", 0) == 0 || w.rfind(L"about:", 0) == 0 || w.rfind(L"blob:", 0) == 0 || w.rfind(L"data:", 0) == 0)) a->put_Cancel(TRUE);
@@ -254,12 +256,12 @@ static void open(long n, wstring watch = L"", std::vector<wstring> block = {}, b
         // An ad's server is never asked, told to the shield. What asked is refused as by Chrome's ad blockers: its address becomes
         // one the browser won't open (port 1 is barred to pages, before any network or proxy). An empty answer (403) in its place
         // told the page the server was there, and ad blocker tests said that nothing was blocked.
-        wstring host = hostOf(w); bool listed = false;
-        if (p->filtered && !host.empty()) {
+        wstring host = hostOf(w); bool listed = false, page = !p->going.empty() && w.substr(0, w.find(L'#')) == p->going.substr(0, p->going.find(L'#'));
+        if (p->filtered && !page && !host.empty()) {
           listed = under(filterAny, host);
           if (!listed && under(filterThird, host)) { LPWSTR f = nullptr; p->view->get_Source(&f); wstring from = hostOf(take(f)); listed = from.empty() || siteOf(from) != siteOf(host); }
         }
-        if (p->shielded && (listed || (!p->blocked.empty() && isAd(*p, host)))) {
+        if (p->shielded && !page && (listed || (!p->blocked.empty() && isAd(*p, host)))) {
           ICoreWebView2WebResourceResponse *none = nullptr;
           if (FAILED(q->put_Uri(L"https://0.0.0.0:1/")) && env && SUCCEEDED(env->CreateWebResourceResponse(nullptr, 403, L"Blocked", L"", &none)) && none) { a->put_Response(none); none->Release(); }
           if (p->site) say("{\"p\":" + std::to_string(p->n) + ",\"ask\":" + quote(L"slshield:ad:" + w) + ",\"m\":\"GET\"}");
@@ -275,7 +277,7 @@ static void open(long n, wstring watch = L"", std::vector<wstring> block = {}, b
         // A link opened with Ctrl or the middle button: in a new tab of the Browser's, behind this one, as Chrome's.
         { BOOL mine = FALSE; a->get_IsUserInitiated(&mine);
           if (p->site && mine && ((GetKeyState(VK_CONTROL) & 0x8000) || (GetAsyncKeyState(VK_MBUTTON) & 0x8000))) { LPWSTR u = nullptr; a->get_Uri(&u); wstring w = take(u); if (w.rfind(L"http", 0) == 0) { say("{\"p\":" + std::to_string(p->n) + ",\"tab\":" + quote(w) + "}"); return S_OK; } } }
-        if (p->site && !p->popups) { LPWSTR u = nullptr; a->get_Uri(&u); say("{\"p\":" + std::to_string(p->n) + ",\"stop\":\"popup\",\"host\":" + quote(hostOf(take(u))) + "}"); return S_OK; }
+        if (p->site && !p->popups) { LPWSTR u = nullptr; a->get_Uri(&u); wstring w = take(u); say("{\"p\":" + std::to_string(p->n) + ",\"stop\":\"popup\",\"host\":" + quote(hostOf(w)) + ",\"url\":" + quote(w) + "}"); return S_OK; }
         BOOL mine = FALSE; a->get_IsUserInitiated(&mine); LPWSTR u = nullptr; a->get_Uri(&u); wstring w = take(u); if (p->shown && mine) v->Navigate(w.c_str()); return S_OK; }), &t);
       // The page clicked (it takes the keyboard): told to the app, whose drawer over it closes, as a click outside it would.
       c->add_GotFocus(call<ICoreWebView2FocusChangedEventHandler>([p](ICoreWebView2Controller *, IUnknown *) -> HRESULT { say("{\"p\":" + std::to_string(p->n) + ",\"pressed\":true}"); return S_OK; }), &t);
@@ -344,11 +346,11 @@ static void heard(const Line &l) {
   auto num = [&](const char *k) { auto i = l.n.find(k); return i == l.n.end() ? 0L : i->second; };
   wstring op = str("op"); long n = num("n"), at = num("p");
   if (op == L"open") {
-    auto fa = l.a.find("fany"), ft = l.a.find("fthird");
+    auto fa = l.a.find("fany"), ft = l.a.find("fthird"), fp = l.a.find("fpages");
     if (fa != l.a.end() && !str("filters").empty()) {
-      filterId = str("filters"); filterAny = fa->second; filterThird = ft == l.a.end() ? std::vector<wstring>() : ft->second;
-      for (auto &h : filterAny) h = lower(h); for (auto &h : filterThird) h = lower(h);
-      std::sort(filterAny.begin(), filterAny.end()); std::sort(filterThird.begin(), filterThird.end());
+      filterId = str("filters"); filterAny = fa->second; filterThird = ft == l.a.end() ? std::vector<wstring>() : ft->second; filterPages = fp == l.a.end() ? std::vector<wstring>() : fp->second;
+      for (auto &h : filterAny) h = lower(h); for (auto &h : filterThird) h = lower(h); for (auto &h : filterPages) h = lower(h);
+      std::sort(filterAny.begin(), filterAny.end()); std::sort(filterThird.begin(), filterThird.end()); std::sort(filterPages.begin(), filterPages.end());
     }
     auto b = l.a.find("block"); return open(at, str("watch"), b == l.a.end() ? std::vector<wstring>() : b->second, num("site") != 0, l.n.count("popups") ? num("popups") != 0 : true, str("filters"), num("private") != 0, l.n.count("shield") ? num("shield") != 0 : true);
   }

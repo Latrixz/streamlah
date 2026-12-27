@@ -21,7 +21,7 @@ class ExploreTest {
         assertEquals(Seek(language = "ko", genre = "Comedy"), Seek(genre = "Comedy", topic = "Revenge").of(Exploring.Shorts, Prefs(exploreLanguage = "ko")))
         assertNull(Seek(genre = "Romance").of(Exploring.Shorts, Prefs()).genre)
         assertEquals(Exploring.Novels, Prefs().exploring(Exploring.Novels).exploring); assertEquals(Exploring.Anime, Prefs().exploring(Exploring.Novels).exploring(Exploring.Anime).exploring)
-        assertEquals("One & two", unmarked("One<br><br> &amp; <i>two</i>"))
+        assertEquals("One & two", unmarked("One<br><br> &amp; <i>two</i>" as String?))
     }
     /** Which sources an explored title is looked for in: an anime in those of films and shows too, as a user found One Piece "Not on your sources" with Eclipsia's AniList. */
     @Test fun seeksAnimeInShowsSources() {
@@ -55,6 +55,9 @@ class ExploreTest {
         val found = listOf(FilmSeries("collection/1", "Fast Getaway Collection", "p"), FilmSeries("collection/9485", "The Fast and the Furious Collection", "p"), FilmSeries("collection/2", "Fast & Furious Fan Edits", null))
         assertEquals(listOf("collection/9485"), collectionsNamed("Fast & Furious movies", found).map { it.id })
         assertEquals(2, collectionsNamed("fast", found).size); assertTrue(collectionsNamed("the", found).isEmpty())
+        // A folder of the person's named as a series is it, however it is written; a wider or another one isn't.
+        for (n in listOf("The Fast and the Furious", "Fast & Furious", "Fast and Furious Saga")) assertTrue(sameSeries(n, "The Fast and the Furious Collection"), n)
+        for ((a, b) in listOf("Marvel" to "Marvel Cinematic Universe", "Fast" to "The Fast and the Furious Collection", "All films" to "The Collection")) assertFalse(sameSeries(a, b), a)
         // Where a film is: by TMDB's id, else by its name and year (a source's film matched by IMDb's id).
         val films = listOf(Title("The Fast and the Furious", "movie/9799", TMDB, year = 2001), Title("Fast Five", "movie/51497", TMDB, year = 2011))
         assertEquals(2, placeIn(films, "51497", Title("x", "y", "P/S"))); assertEquals(2, placeIn(films, null, Title("Fast Five (2011)", "y", "P/S", year = 2011)))

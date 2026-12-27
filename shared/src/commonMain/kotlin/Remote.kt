@@ -21,11 +21,13 @@ const val REMOTE_SPACE = "remote"
 private const val ANSWER_MS = 4_000L
 
 /** A TV or computer added with its code: its line, who this person is on it, and the key both have. Synced and backed up (locked). */
-@Serializable data class RemoteScreen(val room: String, val me: String, val key: String, val name: String, val tv: Boolean = true, val at: Long = 0)
+@Serializable data class RemoteScreen(val room: String, val me: String, val key: String, val name: String, val tv: Boolean = true, val at: Long = 0, /** What the person calls it; empty: by its own [name]. */ val called: String = "")
 /** A phone a screen lets in: added with its code ([key]). */
-@Serializable data class RemotePhone(val id: String, val name: String, val key: String, val at: Long = 0, /** It can take what plays here ([RemoteHost.handOver]): a phone, not a computer that sent something. */ val takes: Boolean = false)
+@Serializable data class RemotePhone(val id: String, val name: String, val key: String, val at: Long = 0, /** It can take what plays here ([RemoteHost.handOver]): a phone, not a computer that sent something. */ val takes: Boolean = false,
+    /** What it is called here; empty: by the name it says. */ val called: String = "", /** Which device of a sync it is ([deviceMark]), where it is on one: the one added with a code and the one of this screen's own sync are one phone. */ val dev: String = "")
 /** What a screen keeps, its own and no other device's: whether phones may control it, whether they ask first, its line, its phones; [away]: phones of its own sync turned away, by name. */
-@Serializable data class RemoteKept(val on: Boolean = true, val ask: Boolean = false, /** A title's extension that isn't here is added from the list the phone has it from. */ val adds: Boolean = true, val room: String = "", val phones: List<RemotePhone> = emptyList(), val seen: List<RemotePhone> = emptyList(), val away: Set<String> = emptySet())
+@Serializable data class RemoteKept(val on: Boolean = true, val ask: Boolean = false, /** A title's extension that isn't here is added from the list the phone has it from. */ val adds: Boolean = true, val room: String = "", val phones: List<RemotePhone> = emptyList(), val seen: List<RemotePhone> = emptyList(), val away: Set<String> = emptySet(),
+    /** Which sync [seen] and [away] are of ([syncMark]). */ val of: String = "", /** On a phone: screens taken off its list that haven't been told yet. */ val leaving: List<RemoteScreen> = emptyList())
 
 /** The keys a phone presses on a screen. */
 enum class RemoteKey { Up, Down, Left, Right, Ok, Back, Home, Search }
@@ -42,6 +44,8 @@ fun syncRoom(code: String) = sha256("streamlah-remote-line|$code").take(32)
 fun syncRemoteKey(code: String) = hexBytes(sha256("streamlah-remote-key|$code"))
 /** Which sync a phone's profile is of, told to a screen added with a code too: its profiles are the phone's only where this is its own. Neither the code nor its line can be told from it. */
 fun syncMark(code: String) = sha256("streamlah-remote-profiles|$code").take(16)
+/** Which device of a sync this is, told where it was added with a code too: known only to who has the same sync code. */
+fun deviceMark(code: String, device: String) = sha256("streamlah-remote-device|$code|$device").take(16)
 /** The line a screen waits on while it shows [digits], and the key there: enough to ask by, not to be let in. */
 fun pairRoom(digits: String) = sha256("streamlah-remote-pair|$digits").take(32)
 fun pairKey(digits: String) = hexBytes(sha256("streamlah-remote-pair-key|$digits"))
@@ -140,7 +144,7 @@ class RemoteHanding(val id: String, val to: String, val name: String, val title:
 class RemoteTaker(val key: String?, val name: String)
 
 /** What a phone asks a screen to play. [hushed]: a private title, kept nowhere on the screen. [who]: the profile the phone is in, of this screen's own sync: it plays as theirs. */
-class RemoteWish(val media: PartyMedia, val at: Long, val hushed: Boolean, val who: String? = null)
+class RemoteWish(val media: PartyMedia, val at: Long, val hushed: Boolean, val who: String? = null, /** The very stream it played with there. */ val link: HandedLink? = null)
 /** The PIN or password of [profile], asked on the screen as a phone in it plays something there. */
 class RemoteLock(val profile: Profile, val answer: (Boolean) -> Unit)
 
@@ -167,12 +171,22 @@ class RemoteHost(private val store: Store, private val server: String = REMOTE_S
     /** The PIN asked here now. */
     var lock by mutableStateOf<RemoteLock?>(null); internal set
     /** The phones that may: those added, and those of this sync that have been here. */
-    val list get() = kept.phones + (if (store.sync.on) kept.seen else emptyList())
+    val list: List<RemotePhone> get() { val twice = kept.phones.map { it.dev }.toSet() - ""; return kept.phones + (if (store.sync.on) kept.seen.filter { markOf(it.id) !in twice } else emptyList()) }
+    private fun markOf(device: String) = store.sync.state.code?.let { deviceMark(it, device) }
+    /** The device of this sync that [p] is, by its id there; null: it is on another, or none. */
+    fun syncIdOf(p: RemotePhone): String? = if (p.key.isEmpty()) p.id else if (p.dev.isEmpty()) null else (kept.seen.map { it.id } + kept.away + store.prefs.deviceNames.keys).firstOrNull { markOf(it) == p.dev }
+    /** What it is called: the name it has in sync, the one given here, else what it says. */
+    fun nameOf(p: RemotePhone) = syncIdOf(p)?.let { store.prefs.deviceNames[it] } ?: p.called.ifEmpty { p.name }
+    private fun nameOf(p: On): String { val id = p.id.substringBefore('.'); return if (p.line === ours) store.sync.nameOf(id, p.name) else kept.phones.firstOrNull { it.id == id }?.let(::nameOf)?.ifEmpty { null } ?: p.name }
+    /** A phone added with a code, called [name] here; empty gives it back its own. */
+    fun rename(id: String, name: String) = keep(kept.copy(phones = kept.phones.map { if (it.id == id) it.copy(called = name.trim().take(40).let { n -> if (n == it.name) "" else n }) else it }))
+    /** Those no longer among this sync's [devices] go from the list. */
+    fun stillSynced(devices: Set<String>) { if (store.sync.state.device in devices && kept.seen.any { it.id !in devices }) keep(kept.copy(seen = kept.seen.filter { it.id in devices })) }
     private val session = sha256(newSecretWord()).take(16)
     private class On(val line: RemoteLine, val id: String) { var name = ""; /** This sitting of a phone that takes what plays here; null: it doesn't. */ var takes: String? = null; var near = false; /** It came to this screen's own door: on this network, whatever the relay sees. */ var came = false; var last = 0L; var hello = false; var told = ""; var toldAt = 0L; var toldPos = 0L; var toldGoing = false; /** Finding the episodes it asked to see. */ var finding: Job? = null }
     private val phones = mutableStateMapOf<String, On>()
     /** Phones that are controlling it now, by name. */
-    val here get() = phones.values.filter { it.hello }.map { it.name }.distinct()
+    val here get() = phones.values.filter { it.hello }.map(::nameOf).distinct()
     private var ours: RemoteLine? = null; private var own: RemoteLine? = null; private var pairing: RemoteLine? = null
     private var loop: Job? = null; private var opening: Job? = null; private var pairOff: Job? = null
     private var step: Pair<RemoteStep, PartyMedia?>? = null; private var stepAt = 0L
@@ -185,13 +199,15 @@ class RemoteHost(private val store: Store, private val server: String = REMOTE_S
     val can get() = platform.isTv || platform.hasWindow
     /** The app is in sight here, or left: only then does it listen. Asked again as sync starts or a phone is added. */
     suspend fun shown(on: Boolean) {
-        if (!read) { val k = withContext(Dispatchers.Default) { platform.read(FILE)?.let { runCatching { whole.decodeFromString(RemoteKept.serializer(), it) }.getOrNull() } }; if (!read) { read = true; if (k != null) kept = k } }
+        if (!read) { val k = withContext(Dispatchers.Default) { platform.read(FILE)?.let { runCatching { whole.decodeFromString(RemoteKept.serializer(), it) }.getOrNull() } }; if (!read) { read = true; if (k != null) kept = k; if (kept.leaving.isNotEmpty()) store.remote.settle() } }
         // The window made anew for another profile isn't the app left: the phone that asked for it keeps its line.
         if (turning) { gone = !on; return }
         showing = on; settle()
     }
     fun syncChanged() { if (read) settle() }
     private fun settle() {
+        // Another sync's phones aren't this one's.
+        store.sync.state.code?.let(::syncMark)?.let { m -> if (read && can && kept.of != m) keep(if (kept.of.isEmpty()) kept.copy(of = m) else kept.copy(of = m, seen = emptyList(), away = emptySet())) }
         val on = can && showing && kept.on
         val code = store.sync.state.code?.takeIf { on }
         if (ours?.room != code?.let(::syncRoom)) { shut(ours); ours = code?.let { c -> val key = syncRemoteKey(c); line(syncRoom(c), store.sync.state.device.ifEmpty { "screen" }) { key } } }
@@ -210,11 +226,15 @@ class RemoteHost(private val store: Store, private val server: String = REMOTE_S
     fun addMissing(on: Boolean) = keep(kept.copy(adds = on))
     /** Takes a phone away: one added with a code can't come back without another; one of this sync is turned away by its id until let in again. */
     fun remove(p: RemotePhone) {
-        keep(if (p.key.isEmpty()) kept.copy(away = kept.away + p.id, seen = kept.seen.filter { it.id != p.id }) else kept.copy(phones = kept.phones.filter { it.id != p.id }))
-        phones.entries.filter { it.value.id.substringBefore('.') == p.id }.forEach { (k, on) -> on.line.say(on.id, buildJsonObject { put("t", "out") }); phones.remove(k) }
+        val synced = syncIdOf(p); val ids = setOfNotNull(p.id, synced)
+        keep(kept.copy(phones = kept.phones.filter { it.id != p.id }, away = kept.away + setOfNotNull(synced), seen = kept.seen.filter { it.id != synced }))
+        phones.entries.filter { it.value.id.substringBefore('.') in ids }.forEach { (k, on) -> on.line.say(on.id, buildJsonObject { put("t", "out") }); phones.remove(k) }
         settle()
     }
     fun letBack() = keep(kept.copy(away = emptySet()))
+    /** On a phone: [s] is off its list and is to be told, now or once it is open ([RemoteControl.farewells]). */
+    internal fun leaves(s: RemoteScreen) = keep(kept.copy(leaving = kept.leaving.filter { it.me != s.me && platform.now() - it.at < LEAVE_MS } + s.copy(at = platform.now())))
+    internal fun left(s: RemoteScreen) = keep(kept.copy(leaving = kept.leaving.filter { it.me != s.me }))
 
     // Adding a phone
     /** The phone asking to be let in, and what takes its question away. */
@@ -230,11 +250,11 @@ class RemoteHost(private val store: Store, private val server: String = REMOTE_S
             val theirs = o.word("key"); val name = o.word("name")?.take(60)?.trim()?.ifEmpty { null } ?: "?"
             if (o.word("t") == "ask" && theirs != null && offer?.first == digits) {
                 val yes = {
-                    val p = RemotePhone(newSecretWord().take(16), name, newRemoteKey(), platform.now())
+                    val dev = o.word("dev")?.take(16).orEmpty(); val p = RemotePhone(newSecretWord().take(16), name, newRemoteKey(), platform.now(), dev = dev)
                     val room = kept.room.ifEmpty { sha256(newSecretWord()).take(32) }
                     val s = RemoteScreen(room, p.id, p.key, platform.deviceName.substringBefore(" · Streamlah").let { n -> screenName().ifEmpty { n } }, platform.isTv, platform.now())
                     val sealed = sealFor(theirs, whole.encodeToString(RemoteScreen.serializer(), s))
-                    if (sealed != null) { l.say(from, buildJsonObject { put("t", "added"); put("screen", sealed) }); keep(kept.copy(room = room, phones = kept.phones + p)); settle(); store.notice = tr("{1} can control this screen now", name) }
+                    if (sealed != null) { l.say(from, buildJsonObject { put("t", "added"); put("screen", sealed) }); /* Added again, it is there once, and let in again on its sync too. */ keep(kept.copy(room = room, phones = kept.phones.filter { dev.isEmpty() || it.dev != dev } + p, away = kept.away.filter { dev.isEmpty() || markOf(it) != dev }.toSet())); settle(); store.notice = tr("{1} can control this screen now", nameOf(p)) }
                     scope.launch { delay(1500); unpair() }; Unit
                 }
                 // Scanned: it was in front of this screen. The digits alone could be guessed: someone here says yes.
@@ -253,15 +273,17 @@ class RemoteHost(private val store: Store, private val server: String = REMOTE_S
         val base = from.substringBefore('.'); if (l === ours && base in kept.away) return
         val key = l.room + "/" + from
         if (o.word("t") == "took") { took(key, o); return }
+        // Taken off that phone's list: off this one's too. Its key is for nothing else, so said again it does nothing.
+        if (o.word("t") == "forget" && l === own) { l.say(from, buildJsonObject { put("t", "out") }); kept.phones.firstOrNull { it.id == base }?.let(::remove); return }
         // Open there, not looking at this screen: known as one that takes what plays here, told nothing of it.
         if (o.word("t") == "here") {
             val p = phones.getOrPut(key) { On(l, from) }; p.name = o.word("name")?.take(60).orEmpty(); p.takes = o.word("ps"); p.near = near || p.came; p.hello = false
-            seen(l, base, p); return
+            seen(l, base, p, o.word("dev")); return
         }
         if (o.word("t") == "hello") {
             val p = phones.getOrPut(key) { On(l, from) }; p.takes = o.word("ps")
             p.name = o.word("name")?.take(60).orEmpty(); p.near = near || p.came; p.hello = true; if (!p.near) openDoor(); p.told = ""; p.last = 0
-            seen(l, base, p); watch(); tell(p); return
+            seen(l, base, p, o.word("dev")); watch(); tell(p); return
         }
         val p = phones[key] ?: return
         // Said in this sitting, and only once: a message the relay kept and sent again does nothing.
@@ -271,28 +293,30 @@ class RemoteHost(private val store: Store, private val server: String = REMOTE_S
         did(p, o)
         scope.launch { delay(60); for (x in phones.values) if (x.hello) tell(x) }
     }
-    private fun seen(l: RemoteLine, base: String, p: On) {
+    private fun seen(l: RemoteLine, base: String, p: On, dev: String?) {
         val now = platform.now(); val takes = p.takes != null
         if (l === ours) keep(kept.copy(seen = (listOf(RemotePhone(base, p.name, "", now, takes)) + kept.seen.filter { it.id != base }).take(12)))
-        else keep(kept.copy(phones = kept.phones.map { if (it.id == base) it.copy(name = p.name.ifEmpty { it.name }, at = now, takes = takes) else it }))
+        else keep(kept.copy(phones = kept.phones.map { if (it.id == base) it.copy(name = p.name.ifEmpty { it.name }, at = now, takes = takes, dev = dev?.take(16).orEmpty()) else it }))
     }
 
     // What plays here, gone on with on a phone
     /** The phones it could go to, those open now first; what is private only to the phone it came from. */
     val takers: List<RemoteTaker> get() {
-        val here = phones.entries.filter { (_, p) -> p.takes != null && (!hushed || p.near && p.id.substringBefore('.') == from) }.sortedBy { it.value.name }
+        val here = phones.entries.filter { (_, p) -> p.takes != null && (!hushed || p.near && p.id.substringBefore('.') == from) }.sortedBy { nameOf(it.value) }
         val ids = here.map { it.value.id.substringBefore('.') }.toSet()
-        return here.map { (k, p) -> RemoteTaker(k, p.name) } + if (hushed) emptyList() else list.filter { it.takes && it.id !in ids }.map { RemoteTaker(null, it.name) }
+        // One on both lines is one phone.
+        fun twice(id: String) = kept.phones.firstOrNull { it.id == id }?.let(::syncIdOf).let { it != null && it in ids }
+        return here.filter { !twice(it.value.id.substringBefore('.')) }.map { (k, p) -> RemoteTaker(k, nameOf(p)) } + if (hushed) emptyList() else list.filter { it.takes && it.id !in ids && !twice(it.id) }.map { RemoteTaker(null, nameOf(it)) }
     }
     /** There is a phone that has been here, or another screen: the player has its button for it. */
     val sends get() = can && kept.on && (list.any { it.takes } || store.saved.remotes.values.any { it.key.isNotEmpty() })
     /** Offers what plays to the phone [key]: it asks there first, and this screen plays on until it has started there. */
     fun handOver(key: String, ask: RemoteAsk) {
         val p = phones[key] ?: return; val word = p.takes ?: return
-        keepHere(); val x = RemoteHanding(newSecretWord().take(16), key, p.name.ifEmpty { tr("a phone") }, ask.media.title); handing = x
+        keepHere(); val x = RemoteHanding(newSecretWord().take(16), key, nameOf(p).ifEmpty { tr("a phone") }, ask.media.title); handing = x
         val pl = player?.its
         p.line.say(p.id, buildJsonObject { put("t", "take"); put("ps", word); put("id", x.id); put("from", screenName()); put("at", pl?.liveMs ?: ask.play.startMs); put("dur", pl?.durationMs ?: 0); put("going", pl?.going == true)
-            if (hushed) put("hush", true) else { put("media", ask.media.json()); ask.play.art?.takeIf { it.startsWith("http") }?.let { put("art", it) } } })
+            if (hushed) put("hush", true) else { put("media", ask.media.json()); store.linkToHand(ask.play, p.line === ours)?.json()?.let { put("link", it) }; ask.play.art?.takeIf { it.startsWith("http") }?.let { put("art", it) } } })
         handOff = scope.launch { delay(TAKE_MS); if (handing === x && !x.taken) { keepHere(); store.notice = tr("No answer from {1}. It plays on here", x.name) } else { delay(120_000); if (handing === x) keepHere() } }
     }
     /** It stays here after all: the phone's question goes. */
@@ -324,10 +348,13 @@ class RemoteHost(private val store: Store, private val server: String = REMOTE_S
     private fun did(p: On, o: JsonObject) {
         val pl = player
         // A private title's words come only from the same home, as it was let in only there.
-        if (hushed && !p.near && o.word("t") !in setOf("stop", "bye")) return
+        if (hushed && !p.near && o.word("t") !in setOf("stop", "bye", "forget")) return
         when (o.word("t")) {
             "bye" -> phones.remove(p.line.room + "/" + p.id)
-            "play" -> { val m = PartyMedia.of(o["media"]) ?: return; wish(p, RemoteWish(m, o.longOf("at") ?: 0, o.isOn("hush"), o.word("who")?.takeIf { !o.isOn("hush") && o.word("of") == store.sync.state.code?.let(::syncMark) }), o.isOn("next")) }
+            "forget" -> list.firstOrNull { it.id == p.id.substringBefore('.') || syncIdOf(it) == p.id.substringBefore('.') }?.let(::remove)
+            // "Watch here": the stream it plays with here, for the phone to go on with that one.
+            "link" -> if (!hushed) p.line.say(p.id, buildJsonObject { put("t", "link"); player?.shown?.let { s -> store.linkToHand(s, p.line === ours)?.json() }?.let { put("link", it) } })
+            "play" -> { val m = PartyMedia.of(o["media"]) ?: return; wish(p, RemoteWish(m, o.longOf("at") ?: 0, o.isOn("hush"), o.word("who")?.takeIf { !o.isOn("hush") && o.word("of") == store.sync.state.code?.let(::syncMark) }, HandedLink.of(o["link"], m).takeIf { !o.isOn("hush") }), o.isOn("next")) }
             "toggle" -> pl?.turn()
             "seek" -> o.longOf("ms")?.let { pl?.moveTo(it.coerceAtLeast(0)) }
             "go" -> o.longOf("i")?.toInt()?.let { i -> if (pl != null && i in pl.shown.episodes.indices && i != pl.shown.index) pl.episode(i) }
@@ -372,7 +399,7 @@ class RemoteHost(private val store: Store, private val server: String = REMOTE_S
             say(RemoteStep.Asking, w.media)
             var answered = false; var shut: (() -> Unit)? = null
             val off = scope.launch { delay(30_000); if (!answered) { answered = true; shut?.invoke(); say(RemoteStep.Declined, w.media) } }
-            shut = stage?.ask(tr("Play {1} now?", w.media.label), tr("Asked from {1}. It takes the place of what is playing.", p.name.ifEmpty { tr("a phone") }), { if (!answered) { answered = true; off.cancel(); open(w, p.id.substringBefore('.')) } }) { if (!answered) { answered = true; off.cancel(); say(RemoteStep.Declined, w.media) } }
+            shut = stage?.ask(tr("Play {1} now?", w.media.label), tr("Asked from {1}. It takes the place of what is playing.", nameOf(p).ifEmpty { tr("a phone") }), { if (!answered) { answered = true; off.cancel(); open(w, p.id.substringBefore('.')) } }) { if (!answered) { answered = true; off.cancel(); say(RemoteStep.Declined, w.media) } }
         } else open(w, p.id.substringBefore('.'))
     }
     /** What waited, now: its card's Play now, or what played has ended. */
@@ -426,11 +453,14 @@ class RemoteHost(private val store: Store, private val server: String = REMOTE_S
             val same = sameKit(w)
             if (!same && !turnFor(w)) return@launch
             hushed = w.hushed; from = by
-            bringSource(w) { say(RemoteStep.Adding, w.media) }
-            if (step?.first == RemoteStep.Adding) say(RemoteStep.Finding, w.media)
-            val found = store.findForParty(w.media, if (w.hushed) store.everySource() else store.sources)
-            if (found == null) { hushed = false; say(RemoteStep.Missing, w.media); return@launch }
-            val s = Screen.Play(found.title, found.episodes, found.index, w.at.coerceAtLeast(0), found.art, found.partial)
+            // With the stream it played there, and its source here: opened at once, nothing is looked for.
+            val s = store.handedPlay(w.link, w.at.coerceAtLeast(0), null) ?: run {
+                bringSource(w) { say(RemoteStep.Adding, w.media) }
+                if (step?.first == RemoteStep.Adding) say(RemoteStep.Finding, w.media)
+                val found = store.findForParty(w.media, if (w.hushed) store.everySource() else store.sources)?.let { Screen.Play(it.title, it.episodes, it.index, w.at.coerceAtLeast(0), it.art, it.partial) }
+                store.handedWith(w.link, found, w.at.coerceAtLeast(0), null)
+            }
+            if (s == null) { hushed = false; say(RemoteStep.Missing, w.media); return@launch }
             if (same && !turnFor(w)) return@launch
             // The phone's profile's, never another's here: one this screen doesn't have keeps nothing.
             s.whose = if (w.hushed) Whose(store.saved.profile, REMOTE_SPACE) else w.who?.let { Whose(it, null) }
@@ -464,7 +494,7 @@ class RemoteHost(private val store: Store, private val server: String = REMOTE_S
     }
     /** All of it but where the video is, which moves by itself. */
     private fun state(p: On): JsonObject = buildJsonObject {
-        put("t", "state"); put("s", session); put("name", screenName()); put("tv", platform.isTv); if (!p.near) door?.let { put("door", it.address) }
+        put("t", "state"); put("s", session); put("name", screenName()); markOf(store.sync.state.device)?.let { put("dev", it) }; put("tv", platform.isTv); if (!p.near) door?.let { put("door", it.address) }
         if (platform.setsVolume) put("volume", kotlin.math.round(platform.nudgeVolume(0f) * 100) / 100.0)
         RemoteTyping.now()?.let { put("typing", it.text.toString().take(500)) }
         step?.let { (s, m) -> put("step", s.name); if (m != null && !hushed) put("about", m.label) }
@@ -494,7 +524,7 @@ class RemoteHost(private val store: Store, private val server: String = REMOTE_S
         })
     }
     private fun track(t: Track) = buildJsonObject { put("id", t.id); put("name", t.label.take(80)); if (t.on) put("on", true) }
-    companion object { const val FILE = "remote-screen.json"; const val PAIR_MS = 5 * 60_000L; /** How long a phone has to say yes to what a screen gives it. */ const val TAKE_MS = 30_000L; const val NEXT_MS = 15_000L; /** How long a profile's PIN is waited for. */ const val LOCK_MS = 60_000L }
+    companion object { const val FILE = "remote-screen.json"; const val PAIR_MS = 5 * 60_000L; /** How long a screen that isn't opened is still to be told that a phone left it. */ const val LEAVE_MS = 30 * 86_400_000L; /** How long a phone has to say yes to what a screen gives it. */ const val TAKE_MS = 30_000L; const val NEXT_MS = 15_000L; /** How long a profile's PIN is waited for. */ const val LOCK_MS = 60_000L }
 }
 
 internal fun newSecretWord() = PartyClient.newSecret()
@@ -513,8 +543,8 @@ object RemoteTyping {
 class RemoteAsk(val play: Screen.Play, val media: PartyMedia, val hushed: Boolean)
 
 /** A screen as a phone knows it now. [key]: "line/who". */
-class RemoteLive(val key: String, val near: Boolean, val state: JsonObject, val at: Long) {
-    val name get() = state.word("name").orEmpty(); val tv get() = state.isOn("tv")
+class RemoteLive(val key: String, val near: Boolean, val state: JsonObject, val at: Long, /** What the person calls it, else null. */ private val called: () -> String? = { null }) {
+    /** The name it says. */ val said get() = state.word("name").orEmpty(); val name get() = called() ?: said; val tv get() = state.isOn("tv")
     val play get() = state["play"] as? JsonObject
     val step get() = RemoteStep.entries.firstOrNull { it.name == state.word("step") }
     val hush get() = play?.isOn("hush") == true
@@ -530,7 +560,7 @@ class RemoteLive(val key: String, val near: Boolean, val state: JsonObject, val 
 class RemoteRow(val key: String?, val name: String, val tv: Boolean, val live: RemoteLive?, val added: RemoteScreen?)
 
 /** What a screen gives this phone to go on with ([RemoteControl.taking]): said by the screen, or what this phone is the remote of ("Watch here", [own]). */
-class RemoteTaking(val key: String, val id: String, val from: String, val media: PartyMedia?, val art: String?, val at: Long, val dur: Long, val going: Boolean, val hush: Boolean, val heard: Long, val own: Boolean = false) {
+class RemoteTaking(val key: String, val id: String, val from: String, val media: PartyMedia?, val art: String?, val at: Long, val dur: Long, val going: Boolean, val hush: Boolean, val heard: Long, val own: Boolean = false, /** The stream it plays with there. */ val link: HandedLink? = null) {
     /** Null while it is asked about; then how it goes. */
     var step by mutableStateOf<RemoteStep?>(null)
     fun position(now: Long) = (at + if (going) now - heard else 0).let { if (dur > 0) it.coerceIn(0, dur) else it.coerceAtLeast(0) }
@@ -561,16 +591,24 @@ class RemoteControl(private val store: Store, private val server: String = REMOT
     private var listening = false
     private val active get() = looks > 0 || on != null
     fun listen(yes: Boolean) { if (listening == yes) return; listening = yes; if (yes) settle() else if (!active) shutAll() }
-    private fun shutAll() { lines.values.forEach { it.close() }; lines.clear(); live.clear() }
-    private fun me(t: String) = buildJsonObject { put("t", t); put("name", store.sync.nameOf(store.sync.state.device, deviceWord(platform.deviceName))); if (platform.mobile && store.remoteHost.kept.on) put("ps", sitting) }
+    private fun shutAll() { lines.values.forEach { it.close() }; lines.clear(); byes.values.forEach { it.close() }; byes.clear(); live.clear() }
+    private fun me(t: String) = buildJsonObject { put("t", t); put("name", store.sync.nameOf(store.sync.state.device, deviceWord(platform.deviceName))); myMark()?.let { put("dev", it) }; if (platform.mobile && store.remoteHost.kept.on) put("ps", sitting) }
+    private fun myMark() = store.sync.state.code?.takeIf { store.sync.state.device.isNotEmpty() }?.let { deviceMark(it, store.sync.state.device) }
+    /** What the person calls the screen [key]: its name in sync, or the one given it here. */
+    private fun called(key: String) = if (mine(key)) store.prefs.deviceNames[key.substringAfter('/')] else store.saved.remotes[key.substringBefore('/')]?.called?.ifEmpty { null }
+    private fun live(key: String, near: Boolean, state: JsonObject, at: Long) = RemoteLive(key, near, state, at) { called(key) }
     private fun greet(l: RemoteLine, id: String) = l.say(id, me(if (active) "hello" else "here"))
     /** This device itself, a screen on the same line. */
     private fun itself(room: String, id: String) = store.remoteHost.can && id == store.sync.state.device && store.sync.state.code?.let(::syncRoom) == room
 
     val rows: List<RemoteRow> get() {
         val mine = screens().sortedBy { it.at }
-        val synced = live.values.filter { l -> mine.none { it.room == l.key.substringBefore('/') } }.sortedBy { it.name }.map { RemoteRow(it.key, it.name, it.tv, it, null) }
-        return synced + mine.map { s -> val l = live.values.firstOrNull { it.key.substringBefore('/') == s.room }; RemoteRow(l?.key, l?.name?.ifEmpty { null } ?: s.name, s.tv, l, s) }
+        val synced = live.values.filter { l -> mine.none { it.room == l.key.substringBefore('/') } }.sortedBy { it.name }
+        // One on this sync that was added with a code too is one screen, spoken to over the sync's line.
+        val code = store.sync.state.code; val marks = if (code == null) emptyMap() else synced.associateBy { deviceMark(code, it.key.substringAfter('/')) }; val twice = HashSet<String>()
+        val added = mine.map { s -> val own = live.values.firstOrNull { it.key.substringBefore('/') == s.room }; val l = own?.state?.word("dev")?.let { marks[it] }?.also { twice += it.key } ?: own
+            RemoteRow(l?.key, l?.name?.ifEmpty { null } ?: s.called.ifEmpty { s.name }, s.tv, l, s) }
+        return synced.filter { it.key !in twice }.map { RemoteRow(it.key, it.name, it.tv, it, null) } + added
     }
     /** Those added with a code; not this screen itself, added on a phone of the same sync. */
     private fun screens() = store.saved.remotes.values.filter { it.key.isNotEmpty() && (!store.remoteHost.can || it.room != store.remoteHost.kept.room) }
@@ -585,13 +623,21 @@ class RemoteControl(private val store: Store, private val server: String = REMOT
     fun settle() {
         val code = store.sync.state.code
         val want = screens().associate { s -> s.room to (s.me + "." + device to remoteKeyOf(s.key)) } + (code?.let { mapOf(syncRoom(it) to (store.sync.state.device.ifEmpty { device } + "." + device to syncRemoteKey(it))) } ?: emptyMap())
-        for (r in lines.keys - want.keys) { lines.remove(r)?.close(); live.keys.filter { it.startsWith("$r/") }.forEach { gone(it) } }
+        // Gone, or added again with another key.
+        for (r in lines.keys.filter { want[it]?.first != lines[it]?.me }) { lines.remove(r)?.close(); live.keys.filter { it.startsWith("$r/") }.forEach { gone(it) } }
         if (!active && !listening) return
+        farewells()
         for ((room, w) in want) if (room !in lines) { val key = w.second ?: continue
             lateinit var l: RemoteLine
             l = RemoteLine(platform, scope, room, false, w.first, { key }, server, { id, here, _ -> if (itself(room, id)) Unit else if (here) greet(l, id) else gone("$room/$id") }) { from, o, near -> if (!itself(room, from)) heard("$room/$from", o, near) }
             lines[room] = l; l.open() }
     }
+    private val byes = HashMap<String, RemoteLine>()
+    /** The screens taken off the list here are told, each over a line of its own, till they have heard: one that isn't open now, once it is. */
+    private fun farewells() { for (s in store.remoteHost.kept.leaving) if (s.me !in byes) { val key = remoteKeyOf(s.key) ?: continue
+        lateinit var l: RemoteLine
+        l = RemoteLine(platform, scope, s.room, false, s.me + "." + device, { key }, server, { id, here, _ -> if (here) l.say(id, buildJsonObject { put("t", "forget") }) }) { _, o, _ -> if (o.word("t") == "out") { store.remoteHost.left(s); byes.remove(s.me); l.close() } }
+        byes[s.me] = l; l.open() } }
     private val back = HashSet<String>()
     /** Screens this phone said bye to on a line still open: they know it again only by a new hello. */
     private val left = HashSet<String>()
@@ -605,7 +651,7 @@ class RemoteControl(private val store: Store, private val server: String = REMOT
         scope.launch {
             val a = withTimeoutOrNull(4_000) { try { platform.send("http://$address/", mapOf("Content-Type" to "text/plain"), buildJsonObject { put("who", l.room + "/" + l.me); put("p", sealWith(k, "near|$s|${l.me}|$word")) }.toString()) } catch (e: CancellationException) { throw e } catch (_: Throwable) { null } }
             if (a?.code != 200 || unsealWith(k, a.text.trim()) != "here|$s|$word" || session[key] != s) return@launch
-            nearby += key; live[key]?.let { live[key] = RemoteLive(key, true, it.state, it.at) }
+            nearby += key; live[key]?.let { live[key] = live(key, true, it.state, it.at) }
         }
     }
     private fun hello(l: RemoteLine, id: String) = l.say(id, me("hello"))
@@ -613,12 +659,13 @@ class RemoteControl(private val store: Store, private val server: String = REMOT
         when (o.word("t")) {
             "out" -> { gone(key); if (on == key) leave() }
             "eps" -> if (key == on) heardEpisodes(remotePagesOf(o))
+            "link" -> if (key == on) { linkAsked?.complete(o["link"]); linkAsked = null }
             "take" -> if (platform.mobile && o.word("ps") == sitting && store.remoteHost.kept.on && taking.let { it == null || it.step == null || it.step == RemoteStep.Missing }) {
                 val m = PartyMedia.of(o["media"]); val hush = o.isOn("hush"); if (m == null && !hush) return
-                taking = RemoteTaking(key, o.word("id") ?: return, o.word("from").orEmpty().take(60), m, o.word("art")?.takeIf { it.startsWith("http") }, o.longOf("at") ?: 0, o.longOf("dur") ?: 0, o.isOn("going"), hush, platform.now())
+                taking = RemoteTaking(key, o.word("id") ?: return, o.word("from").orEmpty().take(60), m, o.word("art")?.takeIf { it.startsWith("http") }, o.longOf("at") ?: 0, o.longOf("dur") ?: 0, o.isOn("going"), hush, platform.now(), link = HandedLink.of(o["link"], m).takeIf { !hush })
             }
             "untake" -> taking?.takeIf { it.key == key && it.id == o.word("id") }?.let { takingJob?.cancel(); taking = null }
-            "state" -> { session[key] = o.word("s") ?: return; live[key] = RemoteLive(key, near || key in nearby, o, platform.now()); if (key == on) keepPlace(); if (o.word("step").let { it != null && it != RemoteStep.Queued.name }) moving?.takeIf { it.key == key }?.heard = true
+            "state" -> { session[key] = o.word("s") ?: return; live[key] = live(key, near || key in nearby, o, platform.now()); if (key == on) keepPlace(); if (o.word("step").let { it != null && it != RemoteStep.Queued.name }) moving?.takeIf { it.key == key }?.heard = true
                 if (!near && key !in nearby) o.word("door")?.let { knock(key, it) }
                 // It says how it goes with it once it has heard; a first word after coming back that doesn't: it hasn't.
                 unheard?.takeIf { it.key == key }?.let { u -> if (o.word("step") != null || platform.now() - u.at > 20_000) unheard = null else if (back.remove(key)) { val w = u.words; say("play", key) { w.forEach { (k, v) -> put(k, v) } } } }; back.remove(key) }
@@ -638,8 +685,8 @@ class RemoteControl(private val store: Store, private val server: String = REMOT
     fun play(ask: RemoteAsk, key: String, later: Boolean = false) {
         take(key); if (!later) sent = ask
         // Until it answers, what it is about to do is said here.
-        live[key]?.let { l -> live[key] = RemoteLive(key, l.near, JsonObject(l.state + mapOf("step" to JsonPrimitive((if (later) RemoteStep.Queued else RemoteStep.Finding).name))), l.at) }
-        val words = buildJsonObject { put("media", ask.media.json()); put("at", ask.play.startMs); if (ask.hushed) put("hush", true) else store.sync.state.code?.let { put("who", store.saved.profile); put("of", syncMark(it)) }; if (later) put("next", true) }
+        live[key]?.let { l -> live[key] = live(key, l.near, JsonObject(l.state + mapOf("step" to JsonPrimitive((if (later) RemoteStep.Queued else RemoteStep.Finding).name))), l.at) }
+        val words = buildJsonObject { put("media", ask.media.json()); put("at", ask.play.startMs); if (!ask.hushed) store.linkToHand(ask.play, mine(key))?.json()?.let { put("link", it) }; if (ask.hushed) put("hush", true) else store.sync.state.code?.let { put("who", store.saved.profile); put("of", syncMark(it)) }; if (later) put("next", true) }
         val u = Unheard(key, platform.now(), words); unheard = u
         say("play", key) { words.forEach { (k, v) -> put(k, v) } }
         // No word of it: it may not know this phone any more (its app opened anew, a line dropped unseen). Greeted again, what it says next brings the title again; at last the line is opened anew.
@@ -661,15 +708,27 @@ class RemoteControl(private val store: Store, private val server: String = REMOT
         if (!l.hush || l.dur <= 0 || t - keptAt < 10_000) return
         keptAt = t; store.watchedIn(a.play, a.play.episodes[a.play.index], l.position(t), l.dur)
     }
+    /** How long a screen has to say what it plays with: one of an older version says nothing. */
+    private val linkMs = 2_000L
+    private var linkAsked: CompletableDeferred<JsonElement?>? = null
+    /** The stream the screen controlled plays with, asked of it; null where it says none, or is of an older version, which says nothing. */
+    private suspend fun askLink(media: PartyMedia?): HandedLink? {
+        val x = CompletableDeferred<JsonElement?>(); linkAsked = x; say("link")
+        return HandedLink.of(withTimeoutOrNull(linkMs) { x.await() }, media)
+    }
     /** What plays there, to go on with here; null where this device has no source for it, even after its extension was looked for ([RemoteHost.bringSource]). */
     private suspend fun bring(t: RemoteTaking): Screen.Play? {
         val l = live[t.key]?.takeIf { t.own || t.hush }; val a = sent?.takeIf { on == t.key }
         val s = a?.play?.takeIf { if (l?.hush == true || t.hush) a.hushed else t.media != null && normalTitle(it.title.name) == normalTitle(t.media.title) && t.own }
+        val link = t.link ?: if (t.own && !t.hush) askLink(t.media) else null
         if (s != null) { val i = if (t.hush || l == null) s.index else l.play?.longOf("i")?.toInt()?.let { l.words("eps").getOrNull(it - (l.play?.longOf("from")?.toInt() ?: 0)) }?.let { name -> s.episodes.indexOfFirst { it.full().take(80) == name } }?.takeIf { it >= 0 } ?: s.index
-            return Screen.Play(s.title, s.episodes, i, t.position(platform.now()), s.art, s.partial) }
+            val same = link?.takeIf { it.title.source == s.title.source && it.data == s.episodes[i].data }
+            return Screen.Play(s.title, s.episodes, i, t.position(platform.now()), s.art, s.partial).let { store.handedWith(same, it, it.startMs, it.art) } }
         val media = t.media ?: return null
+        store.handedPlay(link, t.position(platform.now()), t.art)?.let { return it }
         store.remoteHost.bringSource(media) { t.step = RemoteStep.Adding }; t.step = RemoteStep.Finding
-        return store.findForParty(media)?.let { Screen.Play(it.title, it.episodes, it.index, t.position(platform.now()), it.art, it.partial) }
+        val found = store.findForParty(media)?.let { Screen.Play(it.title, it.episodes, it.index, t.position(platform.now()), it.art, it.partial) }
+        return store.handedWith(link, found, t.position(platform.now()), t.art)
     }
 
     // What plays on a screen, gone on with on this phone
@@ -731,7 +790,9 @@ class RemoteControl(private val store: Store, private val server: String = REMOT
     fun mine(key: String) = store.sync.state.code?.let { key.startsWith(syncRoom(it) + "/") } == true
 
     /** A screen added with its code, taken off the list. */
-    fun removed(s: RemoteScreen) { if (on?.substringBefore('/') == s.room) leave(); store.removeRemote(s) }
+    fun removed(s: RemoteScreen) { if (on?.substringBefore('/') == s.room) leave(); store.remoteHost.leaves(s); store.removeRemote(s); settle() }
+    /** Any screen of the list: it takes this phone off its own list too, and one of this sync lets it in again only with a code (or its own button). */
+    fun remove(x: RemoteRow) { x.key?.takeIf(::mine)?.let { say("forget", it); if (on == it) leave(); gone(it) }; x.added?.let(::removed) }
 
     // Adding a screen
     /** Asks the screen that shows [digits] to be let in ([secret] with them where its code was scanned): null once it is, else what went wrong. */
@@ -739,7 +800,7 @@ class RemoteControl(private val store: Store, private val server: String = REMOT
         val me = Identity(randomBytes(32)); val key = pairKey(digits); val answer = CompletableDeferred<RemoteScreen?>(); val seen = CompletableDeferred<Unit>()
         lateinit var l: RemoteLine
         l = RemoteLine(platform, scope, pairRoom(digits), false, "p$device", { key }, server, { id, here, _ ->
-            if (here) { seen.complete(Unit); l.say(id, buildJsonObject { put("t", "ask"); put("name", store.sync.nameOf(store.sync.state.device, deviceWord(platform.deviceName))); put("key", me.key); secret?.let { put("k", it) } }) }
+            if (here) { seen.complete(Unit); l.say(id, buildJsonObject { put("t", "ask"); put("name", store.sync.nameOf(store.sync.state.device, deviceWord(platform.deviceName))); put("key", me.key); myMark()?.let { put("dev", it) }; secret?.let { put("k", it) } }) }
         }) { _, o, _ -> when (o.word("t")) {
             "added" -> o.word("screen")?.let { openSealed(me, it) }?.let { runCatching { whole.decodeFromString(RemoteScreen.serializer(), it) }.getOrNull() }?.takeIf { remoteKeyOf(it.key) != null }?.let { answer.complete(it) }
             "no" -> answer.complete(null)
@@ -748,7 +809,9 @@ class RemoteControl(private val store: Store, private val server: String = REMOT
         try {
             withTimeoutOrNull(9_000) { seen.await() } ?: return tr("No screen shows that code. Check it, or show another")
             val s = withTimeoutOrNull(60_000) { answer.await() } ?: return tr("It wasn't let in on that screen")
-            store.keepRemote(s); settle(); return null
+            // Added again: called as before, and the screen drops what it had of this phone.
+            val old = store.saved.remotes[s.room]; if (old != null && old.me != s.me && old.key.isNotEmpty()) store.remoteHost.leaves(old)
+            store.keepRemote(s.copy(called = old?.called.orEmpty())); settle(); return null
         } finally { l.close() }
     }
 }

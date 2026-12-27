@@ -300,6 +300,8 @@ internal fun LazyListScope.mangaLook(store: Store, nav: Nav, paged: Boolean?, tw
     }
     heading(tr("While reading"))
     switch(tr("Page number"), look.pageNumber, tr("At the bottom while the bars are hidden"), Icons.tag, Hue.slate) { it.copy(pageNumber = !it.pageNumber) }
+    switch(tr("Time and battery"), look.clock.on, tr("At the bottom while the bars are hidden"), Icons.clock, Hue.slate) { it.copy(clock = it.clock.copy(on = !it.clock.on)) }
+    if (look.clock.on) switch(tr("See-through background"), look.clock.clear, tr("The time and battery lie over the page, outlined, rather than in a strip under it"), Icons.fill, Hue.slate) { it.copy(clock = it.clock.copy(clear = !it.clock.clear)) }
     switch(tr("Load the whole chapter at once"), look.loadAll, tr("Every page is fetched as the chapter opens, so none waits as you scroll"), Icons.download, Hue.green) { it.copy(loadAll = !it.loadAll) }
     switch(tr("Pull to change chapter"), look.pull, tr("Pulled on past the last page, the next chapter opens; before the first, the one before"), Icons.down, Hue.blue) { it.copy(pull = !it.pull) }
     auto?.let { a -> item("auto", SettingRow) { Pick(tr("Scroll by itself"), a.on, value = if (a.on) tr("On") else tr("Off"), note = tr("Until the end of the chapter, or until you turn it off"), lead = tile(Icons.play, Hue.red)) { a.turn(!a.on) } } }

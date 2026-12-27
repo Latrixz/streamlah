@@ -337,6 +337,8 @@ fun LookPicture(look: VideoLook, modifier: Modifier = Modifier.size(40.dp, 30.dp
     fun through(c: Color): Color = when (look) {
         VideoLook.None -> c
         VideoLook.Anime -> luma(c).let { l -> val deep = l * 1.2f - .158f; rgb(deep + (c.red - l) * 1.44f, deep + (c.green - l) * 1.44f, deep + (c.blue - l) * 1.44f) }
+        VideoLook.DeepBlack -> luma(c).let { l -> val toe = (maxOf(l, c.red * .5f, c.green * .5f, c.blue * .5f) / .24f).coerceIn(0f, 1f); val lit = ((l - .2f) / .3f).coerceIn(0f, 1f)
+            val deep = (l * .74f * (1 - lit) + (l * 1.29f - .215f) * lit) * toe * .8f; rgb(deep + (c.red - l) * 1.6f, deep + (c.green - l) * 1.6f, deep + (c.blue - l) * 1.6f) }
         VideoLook.Enhance -> colourful(c, 1.35f)
         VideoLook.Vivid -> colourful(c, 1.65f).let { rgb((it.red - .5f) * 1.1f + .5f, (it.green - .5f) * 1.1f + .5f, (it.blue - .5f) * 1.1f + .5f) }
         VideoLook.Brighter -> colourful(rgb(c.red.raised(.68f), c.green.raised(.68f), c.blue.raised(.68f)), 1.15f)

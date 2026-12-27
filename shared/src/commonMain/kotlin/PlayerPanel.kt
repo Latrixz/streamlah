@@ -1,5 +1,18 @@
 package com.streamlah
 
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.BringIntoViewSpec
+import androidx.compose.foundation.gestures.LocalBringIntoViewSpec
+import androidx.compose.foundation.gestures.animateScrollBy
+import androidx.compose.foundation.gestures.scrollBy
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.clipRect
+import androidx.compose.ui.graphics.drawscope.translate
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.unit.Density
+import kotlinx.coroutines.flow.collectLatest
 import androidx.compose.foundation.gestures.draggable
 import androidx.compose.foundation.gestures.rememberDraggableState
 import androidx.compose.foundation.gestures.Orientation
@@ -37,6 +50,7 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.input.key.*
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.rememberTextMeasurer
@@ -178,8 +192,8 @@ fun PlayerPanel(
             Tabs(tabs, tab, head) { t -> finding = false; subPage = null; marking = false; info = false; onTab(t) }
         }
         BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
-            // Tall enough for what plays now above the sources (not a phone on its side, where it would push them out of sight).
-            val tall = maxHeight >= 480.dp
+            // Tall enough for what plays now whole above the sources; where it isn't (a phone on its side), only its bar.
+            val tall = maxHeight >= 360.dp
             when (tab) {
                 Panel.Subtitles -> {
                     fun find(n: Int) { findFor = n; finding = true }
@@ -217,10 +231,15 @@ fun PlayerPanel(
                     }
                     if (qs.isEmpty() && links.size > 1) note(tr("These streams don't say their quality. Choose one in Sources."))
                 }
-                Panel.Sources -> Rows {
-                    val playing = groups.firstOrNull { pick in it.rows }?.name
+                Panel.Sources -> { val playing = groups.firstOrNull { pick in it.rows }?.name
+                    val about = if (s.episodes.size > 1) s.episodes[s.index].full() else s.title.name
+                    // Read only where they are shown: they change each second, the rest of the panel doesn't.
+                    val facts = nowFacts(player, pick >= 0 && player.showing); val told by remember(facts) { derivedStateOf { facts.value != null } }
+                    val list = rememberLazyListState(); val shrink = remember(list) { NowShrink(list) }
+                    val all = { info = true; onTab(Panel.More) }
+                    Box(Modifier.fillMaxSize()) { Rows(state = list, shrink = shrink.takeIf { told }, barOnly = !tall) {
                     // What plays now, as Stream info has it, in short (issue 31); none while one is being chosen.
-                    if (tall && pick >= 0 && player.showing) item(key = "now") { NowPlaying(player, playing, if (s.episodes.size > 1) s.episodes[s.index].full() else s.title.name) { info = true; onTab(Panel.More) } }
+                    if (tall && pick >= 0 && player.showing) item(key = "now") { facts.value?.let { NowPlaying(it, player, shrink, playing, about, all) } }
                     val open = openSource ?: playing
                     if (shelves.isNotEmpty()) item(key = "shelves") {
                         val type = LocalType.current; val all = listOf<String?>(null) + shelves
@@ -271,6 +290,8 @@ fun PlayerPanel(
                             Txt(tr("These are its own"), LocalType.current.small, Modifier.padding(top = 8.dp))
                         }
                     }
+                    }
+                    if (told) NowBar(facts, shrink, !tall, playing, about, all) }
                 }
                 Panel.Episodes -> Episodes(s, act)
                 Panel.Effects -> Unit
@@ -938,10 +959,73 @@ private fun Episodes(s: Screen.Play, act: PanelActions) {
     }
 }
 
-/** A tab's list: its lines one after another in cards, as Settings has them; what isn't a line between them parts the cards. */
+/**
+ * A tab's list: its lines one after another in cards, as Settings has them; what isn't a line between them parts the cards. With
+ * [shrink], what plays now is its first thing and stays as a bar over it ([NowBar]; [barOnly]: the bar alone, always): what scrolls goes
+ * under the bar, and a remote's focus stops clear of it.
+ */
 @Composable
-internal fun Rows(modifier: Modifier = Modifier, content: LazyListScope.() -> Unit) =
-    Box(modifier) { Margins(16.dp, 40.dp) { val barred = rememberLazyListState(); LazyColumn(Modifier.fillMaxSize().scrollBar(barred), barred, contentPadding = PaddingValues(16.dp, 12.dp, 16.dp, 28.dp)) { grouped { content() } } } }
+internal fun Rows(modifier: Modifier = Modifier, state: LazyListState = rememberLazyListState(), shrink: NowShrink? = null, barOnly: Boolean = false, content: LazyListScope.() -> Unit) =
+    Box(modifier) { Margins(if (shrink == null) 16.dp else nowTop + nowBar + 16.dp, 40.dp) { Whole(shrink) {
+        // Where its cards let through what is behind them, the lines end at the bar's foot; else under its middle, for its round corners.
+        val edge = if (Ink.raised.alpha < 1f) nowTop + nowBar else nowTop + nowBar / 2
+        LazyColumn(
+            Modifier.fillMaxSize().scrollBar(state).then(if (shrink == null) Modifier else Modifier
+                .onFocusChanged { if (!it.hasFocus) shrink.walked = false }.onPreviewKeyEvent { shrink.walked = true; false }
+                .pointerInput(shrink) { awaitPointerEventScope { while (true) { awaitPointerEvent(androidx.compose.ui.input.pointer.PointerEventPass.Initial); shrink.walked = false } } }
+                .drawWithContent {
+                if (barOnly || shrink.isBar(this)) clipRect(top = edge.toPx()) { this@drawWithContent.drawContent() } else drawContent()
+            }),
+            state, contentPadding = PaddingValues(16.dp, if (barOnly && shrink != null) nowTop + nowBar + 8.dp else nowTop, 16.dp, 28.dp),
+        ) { grouped { content() } }
+    } } }
+
+/** The room above what plays now, and how high it is as a bar. */
+private val nowTop = 12.dp
+private val nowBar = 46.dp
+
+/** What plays now over [list], its first thing: whole at the list's top, closing to a bar as it scrolls, and open again back there. */
+@Stable
+internal class NowShrink(val list: LazyListState) {
+    /** Its height whole, in pixels. */
+    var full by mutableIntStateOf(0)
+    /** The focus is in it (All details): it is shown whole. */
+    var focused by mutableStateOf(false)
+    /** A remote or keyboard goes along the list, by what was last used on it: a key, or a finger or mouse. */
+    var walked = false
+    /** Whether the list has left its top at all. */
+    val begun by derivedStateOf { list.firstVisibleItemIndex > 0 || list.firstVisibleItemScrollOffset > 0 }
+    /** How far it has to go from whole to a bar. */
+    fun way(d: Density) = (full - with(d) { nowBar.toPx() }).coerceAtLeast(1f)
+    /** How far it has gone, in pixels: never past the bar. */
+    fun gone(d: Density) = if (list.firstVisibleItemIndex > 0) way(d) else list.firstVisibleItemScrollOffset.toFloat().coerceAtMost(way(d))
+    fun isBar(d: Density) = gone(d) >= way(d)
+    /** Not read out by a screen reader where it isn't the one shown: the whole one ([whole]) once closed, the bar until then. */
+    @Composable
+    fun unread(whole: Boolean): Modifier {
+        val d = androidx.compose.ui.platform.LocalDensity.current; val bar by remember(this, d) { derivedStateOf { isBar(d) } }
+        return if (bar == whole) Modifier.clearAndSetSemantics { } else Modifier
+    }
+    /** Its words, from the whole one's (0) to the bar's (1), once more than half closed: by themselves, so that a list too short to close it has one or the other. */
+    @Composable
+    fun words(): State<Float> {
+        val d = androidx.compose.ui.platform.LocalDensity.current; val still = LocalStore.current.light
+        val bar by remember(this, d) { derivedStateOf { gone(d) > way(d) * .6f } }
+        return androidx.compose.animation.core.animateFloatAsState(if (bar) 1f else 0f, if (still) androidx.compose.animation.core.snap() else tween(140))
+    }
+}
+
+/** With the focus in what plays now, the list goes to its very top, where it is whole, not only as far as All details needs. */
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
+@Composable
+private fun Whole(shrink: NowShrink?, content: @Composable () -> Unit) {
+    if (shrink == null) { content(); return }
+    val usual = LocalBringIntoViewSpec.current
+    CompositionLocalProvider(LocalBringIntoViewSpec provides remember(usual, shrink) { object : BringIntoViewSpec {
+        override fun calculateScrollDistance(offset: Float, size: Float, containerSize: Float) =
+            if (shrink.focused && shrink.list.firstVisibleItemIndex == 0) -shrink.list.firstVisibleItemScrollOffset.toFloat() else usual.calculateScrollDistance(offset, size, containerSize)
+    } }, content = content)
+}
 
 /** A line of a card. */
 internal fun LazyListScope.line(key: Any? = null, content: @Composable LazyItemScope.() -> Unit) = item(key, SettingRow, content)
@@ -983,6 +1067,10 @@ private fun QualityTag(text: String, lit: Boolean) = Box(Modifier.border(1.5.dp,
     Txt(text, LocalType.current.small.copy(fontSize = 11.sp, fontWeight = FontWeight.Bold, color = if (lit) Ink.pandan else Ink.ivory))
 }
 
+/** What came of a stream tried: it didn't play ([down], in red), or was slow to. */
+@Composable
+private fun StreamStatus(status: String, down: Boolean) = Txt(status, settingNote(LocalType.current).copy(color = if (down) Ink.chili else Ink.mute, fontWeight = FontWeight.SemiBold), Modifier.padding(top = 2.dp), 1)
+
 /**
  * One stream in the player's Sources, as the list of streams before it plays has it: its name (whole, every line of it, where
  * the person chose names as given), what else it says, its badges, and its size and quality at its end. [status]: it didn't play,
@@ -1000,48 +1088,128 @@ private fun StreamPick(s: Stream, on: Boolean, status: String?, /** It didn't pl
     val self = remember { FocusRequester() }; val into = remember { FocusRequester() }
     // Its group's corners (square under its source's line), as an episode's line has them.
     val end = LocalEnd.current
-    Row(Modifier.fillMaxWidth().then(if (quick.isEmpty()) Modifier else Modifier.focusRequester(self).onPreviewKeyEvent { k ->
+    val lines = if (whole && f.given.isNotEmpty()) remember(f, s.lines) { givenLines(f.copy(lines = s.lines)) } else emptyList()
+    // As given, in several lines: they have the row's whole width, its size and buttons under them.
+    val below = lines.size > 1
+    Column(Modifier.fillMaxWidth().then(if (quick.isEmpty()) Modifier else Modifier.focusRequester(self).onPreviewKeyEvent { k ->
         k.type == KeyEventType.KeyDown && k.key == Key.DirectionRight && runCatching { into.requestFocus(); true }.getOrDefault(false)
-    }).pressable(14.dp, inside = end?.ring, onLong = onHold, onClick = onClick).background(if (on) Ink.line else Ink.raised, end?.shape ?: RoundedCornerShape(14.dp)).padding(start = 20.dp, end = 14.dp, top = 12.dp, bottom = 12.dp), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
-        Column(Modifier.weight(1f), Arrangement.spacedBy(3.dp)) {
-            if (whole && f.given.isNotEmpty()) Txt(f.given, settingName(type).copy(fontSize = 14.sp, lineHeight = 19.sp), maxLines = 12)
-            else {
-                Txt(f.head, settingName(type).copy(fontWeight = FontWeight.SemiBold, lineHeight = 19.sp), maxLines = 4)
-                if (facts.isNotEmpty()) Txt(facts.joinToString("  ·  "), settingNote(type), maxLines = 8)
-                StreamBadges(badges, Modifier.padding(top = 4.dp), named = false)
+    }).pressable(14.dp, inside = end?.ring, onLong = onHold, onClick = onClick).background(if (on) Ink.line else Ink.raised, end?.shape ?: RoundedCornerShape(14.dp)).padding(start = 20.dp, end = 14.dp, top = 12.dp, bottom = 12.dp)) {
+        Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(12.dp), if (lines.isEmpty()) Alignment.CenterVertically else Alignment.Top) {
+            Column(Modifier.weight(1f), Arrangement.spacedBy(3.dp)) {
+                if (lines.isNotEmpty()) Txt(lines[0], settingName(type).copy(fontSize = 14.sp, fontWeight = if (below) FontWeight.Bold else FontWeight.Medium, lineHeight = 19.sp), maxLines = 12)
+                else {
+                    Txt(f.head, settingName(type).copy(fontWeight = FontWeight.SemiBold, lineHeight = 19.sp), maxLines = 4)
+                    if (facts.isNotEmpty()) Txt(facts.joinToString("  ·  "), settingNote(type), maxLines = 8)
+                    StreamBadges(badges, Modifier.padding(top = 4.dp), named = false)
+                }
+                if (status != null && !below) StreamStatus(status, down)
             }
-            if (status != null) Txt(status, settingNote(type).copy(color = if (down) Ink.chili else Ink.mute, fontWeight = FontWeight.SemiBold), Modifier.padding(top = 2.dp), 1)
-        }
-        Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                f.quality?.let { QualityTag(it, on) }
-                if (on) Icon(Icons.check, 16.dp, Ink.pandan)
+            Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    f.quality?.let { QualityTag(it, on) }
+                    if (on) Icon(Icons.check, 16.dp, Ink.pandan)
+                }
+                if (!below) {
+                    if (f.size != null) Txt(f.size, type.label.copy(fontSize = 14.sp, fontWeight = FontWeight.Bold))
+                    if (quick.isNotEmpty()) RowActions(quick, into, self)
+                }
             }
-            if (f.size != null) Txt(f.size, type.label.copy(fontSize = 14.sp, fontWeight = FontWeight.Bold))
-            if (quick.isNotEmpty()) RowActions(quick, into, self)
         }
+        if (below) {
+            GivenLines(lines.drop(1), Modifier.padding(top = 2.dp))
+            if (status != null) StreamStatus(status, down)
+            if (f.size != null || quick.isNotEmpty()) Row(Modifier.fillMaxWidth().padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                if (f.size != null) Txt(f.size, type.label.copy(fontSize = 14.sp, fontWeight = FontWeight.Bold))
+                Spacer(Modifier.weight(1f))
+                if (quick.isNotEmpty()) RowActions(quick, into, self)
+            }
+        }
+    }
+}
+
+/** What the player says of what it plays, asked each second while [on]; null where it says nothing (a TV cast to). */
+@Composable
+private fun nowFacts(player: Player, on: Boolean): State<Facts?> =
+    produceState<Facts?>(null, player, on) { if (!on) value = null else while (true) { value = runCatching { player.facts() }.getOrNull(); kotlinx.coroutines.delay(1000) } }
+
+/** Its quality, by the picture's own size. */
+private fun Facts.quality(): String? { val w = width; val h = height
+    return if (w <= 0 || h <= 0) null else when { w >= 3800 || h >= 2100 -> "4K"; w >= 2500 || h >= 1400 -> "1440p"; w >= 1900 || h >= 1000 -> "1080p"; w >= 1260 || h >= 700 -> "720p"; else -> "${h}p" } }
+private fun Facts.size() = if (width > 0 && height > 0) "$width×$height" else null
+private fun Facts.rate() = bitrate.takeIf { it > 0 }?.let { b -> if (b >= 1_000_000) tr("{1} Mbps", ((b / 100_000) / 10.0).toString()) else tr("{1} kbps", b / 1000) }
+
+/** The ground of what plays now, from [top] of it down: the same whole and as a bar, so that one becomes the other unseen. */
+@Composable
+private fun Modifier.nowGround(top: DrawScope.() -> Float = { 0f }): Modifier {
+    val ground = Ink.raised; val edge = Ink.ivory.copy(alpha = .07f)
+    val light = Brush.linearGradient(listOf(Ink.pandan.copy(alpha = if (Ink.light) .12f else .16f), Color.Transparent), end = Offset(700f, 500f))
+    return drawWithContent {
+        val from = top(); val r = CornerRadius(18.dp.toPx()); val line = 1.dp.toPx(); val area = Size(size.width, size.height - from)
+        translate(top = from) { drawRoundRect(ground, size = area, cornerRadius = r); drawRoundRect(light, size = area, cornerRadius = r) }
+        drawContent()
+        translate(top = from) { drawRoundRect(edge, Offset(line / 2, line / 2), Size(area.width - line, area.height - line), r, style = Stroke(line)) }
+    }
+}
+
+/**
+ * What plays now as a bar at the top of Sources once its list has scrolled (the owner's drawing board, sources-now-compact), over where
+ * the whole of it closed to: its quality, where it comes from and the episode, its bitrate (else the picture's size), the dot. Pressed, the
+ * list goes to its top, where it is whole; [alone], where there is no room for the whole, it is always there and opens Stream info.
+ * Never a stop for a remote: going up opens it.
+ */
+@Composable
+private fun NowBar(facts: State<Facts?>, shrink: NowShrink, alone: Boolean, source: String?, about: String, onAll: () -> Unit) {
+    val still = LocalStore.current.light; val scope = rememberCoroutineScope(); val list = shrink.list
+    val density = androidx.compose.ui.platform.LocalDensity.current
+    // Left half closed, it goes on to the nearer end: whole, or a bar. With a remote only ever on to the bar, as the line in focus would go out of sight.
+    if (!alone) LaunchedEffect(shrink, still) {
+        val apart = this
+        snapshotFlow { list.isScrollInProgress }.collectLatest { moving ->
+            if (moving) return@collectLatest
+            kotlinx.coroutines.delay(120)
+            val gone = shrink.gone(density); val way = shrink.way(density)
+            if (gone <= 0f || gone >= way || shrink.walked && shrink.focused) return@collectLatest
+            val by = if (shrink.walked || gone > way / 2 && list.canScrollForward) way - gone else -gone
+            if (by > 0 && !list.canScrollForward) return@collectLatest
+            // Apart from what waits here on the list to be still, which its own moving would stop.
+            apart.launch { if (still) list.scrollBy(by) else list.animateScrollBy(by, tween(180)) }
+        }
+    }
+    val words = shrink.words()
+    if (!alone && !shrink.begun) return
+    val f = facts.value ?: return
+    val type = LocalType.current; val accent = Ink.pandan
+    Row((if (alone) Modifier else shrink.unread(false)).padding(start = 16.dp, end = 16.dp, top = nowTop).fillMaxWidth().height(nowBar)
+        .graphicsLayer { alpha = if (alone || shrink.isBar(this)) 1f else words.value }
+        // Its ground only once closed: until then it is the whole one's, beneath.
+        .then(if (alone || remember(shrink, density) { derivedStateOf { shrink.isBar(density) } }.value) Modifier.nowGround() else Modifier)
+        .focusProperties { canFocus = false }
+        .clickable(null, null) { if (alone) onAll() else scope.launch { if (still) list.scrollToItem(0) else list.animateScrollToItem(0) } }
+        .padding(horizontal = 12.dp), Arrangement.spacedBy(9.dp), Alignment.CenterVertically) {
+        f.quality()?.let { Txt(it, type.label.copy(fontSize = 13.sp, fontWeight = FontWeight.ExtraBold, color = accent), Modifier.background(accent.copy(alpha = .16f), RoundedCornerShape(8.dp)).padding(horizontal = 8.dp, vertical = 4.dp)) }
+        Row(Modifier.weight(1f), Arrangement.spacedBy(6.dp), Alignment.CenterVertically) {
+            Txt(source ?: tr("Playing now"), type.label.copy(fontSize = 14.sp, fontWeight = FontWeight.Bold), Modifier.weight(1f, fill = false))
+            Txt("·", settingNote(type)); Txt(about, settingNote(type), Modifier.weight(1f, fill = false))
+        }
+        (f.rate() ?: f.size())?.let { Txt(it, settingNote(type)) }
+        Breathing(Hue.green)
     }
 }
 
 /**
  * What plays now, at the top of Sources (issue 31), as a card: its quality (by the picture's own size) big in the accent, where it
  * comes from and [about] (the episode), a dot that breathes; the picture in four numbers on a darker band; the sound in chips, its
- * language's flag first; All details along its foot, to Stream info ([onAll]), the one stop for a remote. None where the player says
- * nothing of what it plays.
+ * language's flag first; All details along its foot, to Stream info ([onAll]), the one stop for a remote. It stays where it is as the
+ * list scrolls, its foot coming up, until it is as high as its bar ([NowBar]), which then stands for it.
  */
 @Composable
-private fun NowPlaying(player: Player, source: String?, about: String?, onAll: () -> Unit) {
-    val type = LocalType.current
-    val facts by produceState<Facts?>(null, player) { while (true) { value = runCatching { player.facts() }.getOrNull(); kotlinx.coroutines.delay(1000) } }
-    // A player that says nothing of it (a TV cast to): none.
-    val f = facts ?: return
+private fun NowPlaying(f: Facts, player: Player, shrink: NowShrink, source: String?, about: String?, onAll: () -> Unit) {
+    val type = LocalType.current; val words = shrink.words()
     val accent = Ink.pandan
-    val w = f.width; val h = f.height
-    val quality = if (w <= 0 || h <= 0) null else when { w >= 3800 || h >= 2100 -> "4K"; w >= 2500 || h >= 1400 -> "1440p"; w >= 1900 || h >= 1000 -> "1080p"; w >= 1260 || h >= 700 -> "720p"; else -> "${h}p" }
     val picture = listOfNotNull(
-        (if (w > 0 && h > 0) "$w×$h" else null)?.let { tr("Picture") to it },
+        f.size()?.let { tr("Picture") to it },
         f.fps.takeIf { it > 0 }?.let { tr("Frame rate") to ((it * 1000).toInt() / 1000.0).toString().removeSuffix(".0") },
-        f.bitrate.takeIf { it > 0 }?.let { b -> tr("Bitrate") to if (b >= 1_000_000) tr("{1} Mbps", ((b / 100_000) / 10.0).toString()) else tr("{1} kbps", b / 1000) },
+        f.rate()?.let { tr("Bitrate") to it },
         listOfNotNull(f.hdr, f.codec?.takeIf { it != "Dolby Vision" }).joinToString(" · ").takeIf { it.isNotEmpty() }?.let { tr("Video") to it },
     )
     val lang = languageNamed(player.audioTracks.firstOrNull { it.on }?.lang)
@@ -1050,13 +1218,12 @@ private fun NowPlaying(player: Player, source: String?, about: String?, onAll: (
         when (f.channels) { 0 -> null; 1 -> tr("Mono"); 2 -> tr("Stereo"); 6 -> "5.1"; 8 -> "7.1"; else -> f.channels.toString() },
         f.sampleRate.takeIf { it > 0 }?.let { tr("{1} kHz", (it / 100 / 10.0).toString().removeSuffix(".0")) },
     )
-    val shape = RoundedCornerShape(18.dp)
-    Column(Modifier.fillMaxWidth().padding(bottom = 8.dp).clip(shape)
-        .background(Ink.raised).background(Brush.linearGradient(listOf(accent.copy(alpha = if (Ink.light) .12f else .16f), Color.Transparent), end = androidx.compose.ui.geometry.Offset(700f, 500f)))
-        .border(1.dp, Ink.ivory.copy(alpha = .07f), shape)) {
-        Column(Modifier.padding(start = 16.dp, end = 16.dp, top = 16.dp), Arrangement.spacedBy(12.dp)) {
-            Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
-                quality?.let { Txt(it, type.label.copy(fontSize = 15.sp, fontWeight = FontWeight.ExtraBold, color = accent), Modifier.background(accent.copy(alpha = .16f), RoundedCornerShape(10.dp)).padding(horizontal = 10.dp, vertical = 6.dp), maxLines = 1) }
+    Column(Modifier.fillMaxWidth().padding(bottom = 8.dp).onSizeChanged { shrink.full = it.height }
+        .graphicsLayer { alpha = if (shrink.isBar(this)) 0f else 1f }.nowGround { shrink.gone(this) }) {
+        // Its head and numbers stay where they are, its foot coming up over them with the list.
+        Column(shrink.unread(true).graphicsLayer { translationY = shrink.gone(this) }.drawWithContent { clipRect(bottom = size.height - shrink.gone(this)) { this@drawWithContent.drawContent() } }.padding(start = 16.dp, end = 16.dp, top = 16.dp), Arrangement.spacedBy(12.dp)) {
+            Row(Modifier.graphicsLayer { alpha = 1f - words.value }, horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                f.quality()?.let { Txt(it, type.label.copy(fontSize = 15.sp, fontWeight = FontWeight.ExtraBold, color = accent), Modifier.background(accent.copy(alpha = .16f), RoundedCornerShape(10.dp)).padding(horizontal = 10.dp, vertical = 6.dp), maxLines = 1) }
                 Column(Modifier.weight(1f)) {
                     Txt(source ?: tr("Playing now"), type.label.copy(fontSize = 15.sp, fontWeight = FontWeight.Bold), maxLines = 1)
                     Txt(about ?: tr("Playing now"), settingNote(type), maxLines = 1)
@@ -1082,10 +1249,12 @@ private fun NowPlaying(player: Player, source: String?, about: String?, onAll: (
             }
         }
         // All details along its foot.
-        Box(Modifier.padding(top = 12.dp).fillMaxWidth().height(1.dp).background(Ink.ivory.copy(alpha = .06f)))
-        Row(Modifier.fillMaxWidth().pressable(0.dp, inside = RoundedCornerShape(bottomStart = 18.dp, bottomEnd = 18.dp), onClick = onAll).padding(horizontal = 16.dp, vertical = 12.dp), Arrangement.SpaceBetween, Alignment.CenterVertically) {
-            Txt(tr("All details"), type.small.copy(fontSize = 12.5.sp, color = accent, fontWeight = FontWeight.SemiBold), Modifier.weight(1f), maxLines = 1)
-            Icon(Icons.forward, 12.dp, accent)
+        Column(Modifier.graphicsLayer { alpha = 1f - words.value }.padding(top = 12.dp)) {
+            Box(Modifier.fillMaxWidth().height(1.dp).background(Ink.ivory.copy(alpha = .06f)))
+            Row(Modifier.fillMaxWidth().onFocusChanged { shrink.focused = it.hasFocus }.pressable(0.dp, inside = RoundedCornerShape(bottomStart = 18.dp, bottomEnd = 18.dp), onClick = onAll).padding(horizontal = 16.dp, vertical = 12.dp), Arrangement.SpaceBetween, Alignment.CenterVertically) {
+                Txt(tr("All details"), type.small.copy(fontSize = 12.5.sp, color = accent, fontWeight = FontWeight.SemiBold), Modifier.weight(1f), maxLines = 1)
+                Icon(Icons.forward, 12.dp, accent)
+            }
         }
     }
 }
@@ -1192,11 +1361,11 @@ fun ColourLine(name: String, rgb: Int, set: (Int) -> Unit) {
 }
 
 @Composable
-fun Pick(text: String, on: Boolean, value: String? = null, note: String? = null, modifier: Modifier = Modifier, icon: androidx.compose.ui.graphics.vector.ImageVector? = null, /** Where it opens nothing (a line that only says what is so): no arrow after its value. */ opens: Boolean = true, /** Lines its note may take; else 2 in a wide window, 3 otherwise. */ noteLines: Int? = null, /** A picture before its name: a service's mark. */ lead: (@Composable () -> Unit)? = null, /** Drawn at its end in place of its value or tick (the player's quality tags and pills). */ trail: (@Composable () -> Unit)? = null, onClick: () -> Unit) {
+fun Pick(text: String, on: Boolean, value: String? = null, note: String? = null, modifier: Modifier = Modifier, icon: androidx.compose.ui.graphics.vector.ImageVector? = null, /** Where it opens nothing (a line that only says what is so): no arrow after its value. */ opens: Boolean = true, /** Lines its note may take; else 2 in a wide window, 3 otherwise. */ noteLines: Int? = null, /** A picture before its name: a service's mark. */ lead: (@Composable () -> Unit)? = null, /** Drawn at its end in place of its value or tick (the player's quality tags and pills). */ trail: (@Composable () -> Unit)? = null, /** On or off is a switch; not where it opens its choices, Off one of them. */ turns: Boolean = true, onClick: () -> Unit) {
     val type = LocalType.current
     // In a group of settings: its place there gives its corners, and on or off is a switch, where a touch turns it rather than opens a page.
     val end = LocalEnd.current
-    val toggle = end != null && icon == null && (value == tr("On") || value == tr("Off"))
+    val toggle = turns && end != null && icon == null && (value == tr("On") || value == tr("Off"))
     // In a page of Settings: brought to and lit where Settings' search found it.
     Row((if (end != null) modifier.foundHere(text) else modifier).fillMaxWidth().pressable(14.dp, inside = end?.ring, onClick = onClick).background(if (on && value == null) Ink.line else Ink.raised, end?.shape ?: RoundedCornerShape(14.dp)).padding(horizontal = if (end != null) 16.dp else 14.dp, vertical = if (note != null) 12.dp else 15.dp), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
         lead?.invoke()

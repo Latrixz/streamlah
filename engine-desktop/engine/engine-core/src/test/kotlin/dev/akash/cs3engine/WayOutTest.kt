@@ -46,6 +46,16 @@ class WayOutTest {
         assertEquals(listOf<SocketAddress?>(far), its.failed)
     }
 
+    /** A plain socket (the proxy's own to a site, OkHttp's going straight) isn't sent through the proxy: it went round in it for ever on computers. */
+    @Test fun socketsGoStraight() {
+        assertEquals(listOf(Proxy.NO_PROXY), WayOut(Its()).select(URI("socket://104.21.36.217:443")))
+        val before = ProxySelector.getDefault()
+        ServerSocket(0, 50, java.net.InetAddress.getLoopbackAddress()).use { site ->
+            ProxySelector.setDefault(WayOut(Its()))
+            try { java.net.Socket().use { it.connect(InetSocketAddress("127.0.0.1", site.localPort), 2000) } } finally { ProxySelector.setDefault(before) }
+        }
+    }
+
     @Test fun itChoosesAsBefore() {
         val its = Its(); val guarded = WayOut(its)
         assertEquals(its.select(site), guarded.select(site))

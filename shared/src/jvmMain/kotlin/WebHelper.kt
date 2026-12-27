@@ -240,6 +240,8 @@ internal class WebHelper(private val scope: CoroutineScope, private val data: Fi
         if (process() == null) return@withContext null
         Page(numbers.getAndIncrement()).also { p -> pages[p.n] = p; say { put("op", "open"); put("p", p.n); put("watch", if (windows) "" else watchScript("webkit.messageHandlers.sl.postMessage([u, m]);")) } }
     }
+    /** The helper started, so that its first page doesn't wait for it. */
+    suspend fun ahead() { withContext(Dispatchers.IO) { process() } }
     /** A page whose videos play by themselves, ad servers never asked, [script] in each frame as it begins. */
     override suspend fun openWith(script: String, lists: Filters?): WebPage? = opened(script, plays = true, site = false, popups = true, lists = lists)
     /** A website the person browses: ads blocked, its pop-ups and jumps to other sites stopped and told ([Page.onStop]). */
@@ -258,7 +260,7 @@ internal class WebHelper(private val scope: CoroutineScope, private val data: Fi
             // The filter lists' servers too (a website the person browses, a page a video is looked for on), sent once to each helper that runs (kept there by their id).
             lists?.let { f ->
                 put("filters", f.id)
-                if (filtersSent != f.id) { putJsonArray("fany") { f.any.forEach { add(it) } }; putJsonArray("fthird") { f.third.forEach { add(it) } }; filtersSent = f.id }
+                if (filtersSent != f.id) { putJsonArray("fany") { f.any.forEach { add(it) } }; putJsonArray("fthird") { f.third.forEach { add(it) } }; putJsonArray("fpages") { f.pages.forEach { add(it) } }; filtersSent = f.id }
             }
         } }
     }

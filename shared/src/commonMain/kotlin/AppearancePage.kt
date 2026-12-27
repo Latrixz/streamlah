@@ -255,7 +255,7 @@ fun KindChips(on: Collection<Media>, flip: (Media) -> Unit) {
     }
 }
 
-/** A novel's page as it will be read: its paper and ink, serif or plain letters, their size and the room between lines, and the tint over it. */
+/** A novel's page as it will be read: its paper and ink, serif or plain letters, their size, the room between lines and between paragraphs, and the tint over it. */
 @Composable
 fun PaperPreview(p: Prefs, modifier: Modifier = Modifier) {
     val type = LocalType.current
@@ -264,8 +264,11 @@ fun PaperPreview(p: Prefs, modifier: Modifier = Modifier) {
     Box(modifier.fillMaxWidth().clip(shape).background(Color(p.paper.ground)).border(1.dp, Ink.line, shape)) {
         Column(Modifier.padding(horizontal = 22.dp, vertical = 18.dp), Arrangement.spacedBy(8.dp)) {
             Txt(tr("Chapter 1"), type.label.copy(color = ink.copy(alpha = .6f), fontSize = 12.sp))
-            Txt(tr("This is how your novels will look. The letters, their size, the room between lines and the paper are as you choose them below."),
-                type.body.copy(color = ink, fontSize = p.bookSize.sp, lineHeight = (p.bookSize * p.bookLines).sp, fontFamily = if (p.bookSerif) androidx.compose.ui.text.font.FontFamily.Serif else type.body.fontFamily), maxLines = 6)
+            val words = type.body.copy(color = ink, fontSize = p.bookSize.sp, lineHeight = (p.bookSize * p.bookLines).sp, fontFamily = if (p.bookSerif) androidx.compose.ui.text.font.FontFamily.Serif else type.body.fontFamily)
+            Column(verticalArrangement = Arrangement.spacedBy(p.bookGapDp.dp)) {
+                Txt(tr("This is how your novels will look. The letters, their size, the room between lines and the paper are as you choose them below."), words, maxLines = 6)
+                Txt(tr("So is the room between paragraphs."), words, maxLines = 2)
+            }
         }
         if (p.bookTint != PageTint.None) Box(Modifier.matchParentSize().background(Color(p.bookTint.colour).copy(alpha = p.bookTintStrength / 100f * .5f)))
     }

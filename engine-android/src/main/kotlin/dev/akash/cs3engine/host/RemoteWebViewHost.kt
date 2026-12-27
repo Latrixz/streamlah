@@ -6,6 +6,7 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.withTimeoutOrNull
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.TimeoutException
 import java.util.concurrent.atomic.AtomicLong
 
 /**
@@ -22,6 +23,13 @@ object RemoteWebViewHost : WebViewHost {
     @Volatile
     internal var answerTimeoutMs = 90_000L
 
+    /** How long a page to resolve may stand in line for the app's few hidden ones: its own time begins as it opens. */
+    @Volatile
+    internal var lineMs = 60_000L
+
+    /** Whether the asking thread's extension still waits for the answer ([ClearanceInterceptor]: its request was cancelled). */
+    internal val unwanted = ThreadLocal<(() -> Boolean)?>()
+
     private val ids = AtomicLong()
     private val pending = ConcurrentHashMap<Long, Waiting<JsonNode>>()
     private val resolves = ConcurrentHashMap<Long, Resolve>()
@@ -29,6 +37,7 @@ object RemoteWebViewHost : WebViewHost {
     private val mapper = ObjectMapper()
 
     private class Resolve(val onRequest: (String, String?) -> Boolean, val onScript: (String) -> Unit) {
+        val began = CompletableDeferred<Unit>()
         val ended = CompletableDeferred<Unit>()
     }
 
@@ -75,16 +84,22 @@ object RemoteWebViewHost : WebViewHost {
         BrokerClock.shared.pause()
         try {
             send(rid, mapOf("op" to "resolve", "url" to url, "headers" to headers, "script" to script, "timeoutMs" to timeoutMs))
-            withTimeoutOrNull(timeoutMs) { resolve.ended.await() }
+            if (withTimeoutOrNull(lineMs) { resolve.began.await() } != null) withTimeoutOrNull(timeoutMs) { resolve.ended.await() }
         } finally {
+            // Stopped, or out of time: the app needn't open its page, or closes it.
+            if (!resolve.ended.isCompleted) send(rid, mapOf("op" to "cancel"))
             resolves.remove(rid)
             BrokerClock.shared.resume()
         }
     }
 
+    /** The page of resolve [rid] opened in the app: its time begins. */
+    fun started(rid: Long): Boolean = resolves[rid]?.began?.complete(Unit) ?: false
+
     /** A request the page of resolve [rid] made. True when the resolve is done, or has ended: the app closes the page. */
     fun captured(rid: Long, url: String, method: String?): Boolean {
         val resolve = resolves[rid] ?: return true
+        resolve.began.complete(Unit)
         val done = try {
             resolve.onRequest(url, method)
         } catch (e: Exception) {
@@ -183,7 +198,7 @@ object RemoteWebViewHost : WebViewHost {
     fun reply(rid: Long, answer: JsonNode) {
         evals.remove(rid)?.let { onResult -> onResult(answer.path("result").asText("null")) }
         pending.remove(rid)?.complete(answer)
-        resolves[rid]?.ended?.complete(Unit)
+        resolves[rid]?.let { it.ended.complete(Unit); it.began.complete(Unit) }
     }
 
     /** Sends [fields] as a `webRequest` and waits for the app's answer: null when none came in time. */
@@ -194,8 +209,20 @@ object RemoteWebViewHost : WebViewHost {
         BrokerClock.shared.pause()
         return try {
             send(rid, fields)
-            answer.get(answerTimeoutMs, TimeUnit.MILLISECONDS)
+            val end = System.nanoTime() + answerTimeoutMs * 1_000_000
+            var came: JsonNode? = null
+            while (came == null) {
+                val left = (end - System.nanoTime()) / 1_000_000
+                if (left <= 0) throw TimeoutException()
+                if (unwanted.get()?.invoke() == true) {
+                    send(rid, mapOf("op" to "cancel"))
+                    return null
+                }
+                came = try { answer.get(minOf(left, 250L), TimeUnit.MILLISECONDS) } catch (_: TimeoutException) { null }
+            }
+            came
         } catch (e: Exception) {
+            send(rid, mapOf("op" to "cancel"))
             HostHooks.log("${fields["op"]} for ${fields["url"]}: no answer from the app (${e.javaClass.simpleName})")
             null
         } finally {

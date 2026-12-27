@@ -101,6 +101,20 @@ fun SiteButton(error: String?, sourceId: String?, t: Title?, modifier: Modifier 
     Button(tr("Open the site in the app"), Icons.globe, if (wantsSite(error)) look else Look.Plain, modifier) { scope.launch { if (if (title != null) store.visitSite(title) else store.visitSource(source)) again() } }
 }
 
+/** The server this network keeps from a source, as its [error] says ([blockedIn]): null until that is known. Once Secure DNS is on it asks [again] by itself. */
+@Composable
+fun rememberBlocked(error: String?, again: () -> Unit): String? {
+    val store = LocalStore.current; val dns = store.netPrefs.dns
+    var blocked by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(error, dns) {
+        if (blocked != null && error != null && dns != Resolver.Off) { blocked = null; again() } else { blocked = null; blocked = store.platform.blockedIn(error, dns) }
+    }
+    return blocked
+}
+
+/** What a page says where this network keeps [host] from it. */
+fun blockedSaid(host: String) = tr("This network seems to block {1}. Secure DNS gets around most blocks.", host)
+
 /** A title's page on its site, to the person: in the app's own browser (its check's cookies kept for the source), or the device's. */
 fun Nav.openSite(store: Store, scope: kotlinx.coroutines.CoroutineScope, t: Title, web: String, again: () -> Unit) {
     if (!store.visitable(t, web)) return open(store, t.name, web)

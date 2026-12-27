@@ -75,15 +75,19 @@ class Browsing(
     private val hiddenMs: Long = 90_000L,
     /** How long a page of the extension's waits on a check by itself before the person is asked. */
     private val personAfterMs: Long = 15_000L,
+    /** How long its pages were waited for ([PageRoom]): each one, and for the app's log the long ones. */
+    private val timed: (String) -> Unit = {}, private val note: (String) -> Unit = {},
     private val reply: suspend (method: String, params: JsonObject) -> JsonObject?,
 ) {
     val waiting = androidx.compose.runtime.mutableStateListOf<Check>()
-    private val room = Semaphore(2)
+    private val room = PageRoom(2, now, timed, note)
     private class Held(val cookies: Map<String, String>, val agent: String, val at: Long)
     private val held = HashMap<String, Held>()
     /** Sites whose check wanted a person: not tried hidden again for a while. */
     private val wants = HashMap<String, Long>()
-    private val solving = HashMap<String, Deferred<Held?>>()
+    private val solving = HashMap<String, Solving>()
+    /** What the engine asked and waits for, by its number, to stop when it no longer does. */
+    private val asked = HashMap<Long, Job>()
     /** How many places the person waits on now for what the sources find (a video opening): a check of a page asked for in the background is shown only meanwhile. */
     private val waitsNow = androidx.compose.runtime.mutableIntStateOf(0)
     private val waits get() = waitsNow.intValue
@@ -96,7 +100,9 @@ class Browsing(
     /** From the engine: what it asks of a browser. */
     fun event(o: JsonObject) {
         val rid = o.str("rid")?.toLongOrNull() ?: return
-        scope.launch {
+        // The extension stopped waiting (its search was left, its time ran out).
+        if (o.str("op") == "cancel") { scope.launch { asked.remove(rid)?.cancel() }; return }
+        val job = scope.launch(start = CoroutineStart.LAZY) {
             when (o.str("op")) {
                 "solve" -> answer(rid, safely { solve(o.str("url").orEmpty(), o.strings("failed")) })
                 "fetch" -> answer(rid, safely { fetch(o) })
@@ -111,6 +117,8 @@ class Browsing(
                 else -> answer(rid, null)
             }
         }
+        if (o.str("op") !in setOf("solve", "fetch", "resolve")) { job.start(); return }
+        scope.launch { asked[rid] = job; job.start(); try { job.join() } finally { asked.remove(rid) } }
     }
     /** Pages of extensions' own screens, by the engine's number for each. */
     private val shown = HashMap<Long, WebPage>()
@@ -207,7 +215,7 @@ class Browsing(
      * sight, where many pass by themselves; one still unanswered after [personAfterMs] is shown to the person, only while
      * they wait on what the sources find and not for a site whose check they closed a while ago.
      */
-    suspend fun captcha(siteKey: String, url: String): String? = scope.async { safely { room.withPermit { solveCaptcha(siteKey, url) } }?.str("token") }.await()
+    suspend fun captcha(siteKey: String, url: String): String? = scope.async { safely { room.page("captcha") { solveCaptcha(siteKey, url) } }?.str("token") }.await()
     private suspend fun solveCaptcha(siteKey: String, url: String): JsonObject? {
         val site = siteOf(url) ?: return null
         val page = pages.open() ?: return null
@@ -254,9 +262,17 @@ class Browsing(
             if (now() - h.at < 25 * 60_000 && (failed.isEmpty() || young || failed.any { (k, v) -> h.cookies[k] != v })) return grant(h, young)
         }
         if ((wants[site] ?: 0) > now()) return null
-        val job = solving.getOrPut(site) { scope.async { try { room.withPermit { hidden(site, url) } } finally { solving.remove(site) } } }
-        return job.await()?.let { grant(it, true) }
+        val s = solving[site]?.also { room.first(it.turn) } ?: Solving().also { s ->
+            solving[site] = s
+            s.job = scope.async(start = CoroutineStart.LAZY) { try { room.page("check", s.turn) { hidden(site, url) } } finally { if (solving[site] === s) solving.remove(site) } }
+        }
+        s.askers++
+        try { return s.job.await()?.let { grant(it, true) } } finally {
+            // Nobody waits for it any more: out of the line. One whose page is open goes on, as what it earns serves the site's next request.
+            if (--s.askers == 0 && s.turn.inLine) { if (solving[site] === s) solving.remove(site); s.job.cancel() }
+        }
     }
+    private class Solving { val turn = PageRoom.Turn(); lateinit var job: Deferred<Held?>; var askers = 0 }
     private fun grant(h: Held, earned: Boolean) = buildJsonObject { putJsonObject("cookies") { h.cookies.forEach { (k, v) -> put(k, v) } }; put("userAgent", h.agent); put("earned", earned) }
 
     private suspend fun hidden(site: String, url: String): Held? {
@@ -284,14 +300,14 @@ class Browsing(
     }
 
     /** A request from inside one of the site's own pages. */
-    private suspend fun fetch(o: JsonObject): JsonObject? = room.withPermit {
+    private suspend fun fetch(o: JsonObject): JsonObject? = room.page("fetch") {
         val url = o.str("url").orEmpty()
-        val origin = Regex("^https?://[^/]+").find(url)?.value ?: return@withPermit null
-        val page = pages.open() ?: return@withPermit null
+        val origin = Regex("^https?://[^/]+").find(url)?.value ?: return@page null
+        val page = pages.open() ?: return@page null
         try {
             page.load("$origin/", emptyMap())
             val end = now() + 30_000
-            while (now() < end) { delay(400); val g = glance(page) ?: continue; if (g.blocked) return@withPermit null; if (g.onSite && g.ready && !g.checking) break }
+            while (now() < end) { delay(400); val g = glance(page) ?: continue; if (g.blocked) return@page null; if (g.onSite && g.ready && !g.checking) break }
             val method = o.str("method") ?: "GET"
             val init = buildJsonObject {
                 put("method", method); put("credentials", "include")
@@ -303,17 +319,19 @@ class Browsing(
             while (now() < end + 15_000) {
                 delay(250)
                 val t = page.eval("window.$name")
-                if (t != null && t != "null" && t != "undefined") return@withPermit (runCatching { Json.parseToJsonElement(t) }.getOrNull() as? JsonObject)?.takeIf { "status" in it }
+                if (t != null && t != "null" && t != "undefined") return@page (runCatching { Json.parseToJsonElement(t) }.getOrNull() as? JsonObject)?.takeIf { "status" in it }
             }
             null
         } finally { page.close() }
     }
 
     /** A page's requests, as it makes them, until the extension has the one it wants. */
-    private suspend fun resolve(rid: Long, o: JsonObject) = room.withPermit {
+    private suspend fun resolve(rid: Long, o: JsonObject) = room.page("video") {
+        // Its time begins now, not as it was asked for.
+        scope.launch { reply("webStarted", buildJsonObject { put("rid", rid) }) }
         val done = CompletableDeferred<Unit>()
         val script = o.str("script")?.takeIf { it.isNotBlank() }
-        val page = pages.open() ?: return@withPermit
+        val page = pages.open() ?: return@page
         // When the page first asked for a Cloudflare check of its own (a Turnstile box). Its box may be out of the
         // page's reach (a frame within a closed part), so the asking shows that one is coming; but a page may ask
         // long before it puts the box in sight (IDLIX: when Play is pressed, the box after its advert).

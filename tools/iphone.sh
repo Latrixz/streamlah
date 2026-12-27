@@ -14,7 +14,7 @@ case "${1:-sim}" in
 esac
 # llama.cpp (translating on the phone), built once: tools/llama.sh ios.
 [ -f iosApp/native/llama/$SLICE/libslllama.a ] || tools/llama.sh ios
-./gradlew ${GRADLE:---offline} -q -Pkotlin.incremental=false :shared:$TASK :shared:prepareComposeResourcesTaskForCommonMain
+./gradlew ${GRADLE:---offline} -q -Pkotlin.incremental=false :shared:$TASK :shared:prepareComposeResourcesTaskForCommonMain :shared:prepareComposeResourcesTaskForSkikoMain
 OUT=iosApp/build/${NAME:-$1}; APP=$OUT/StreamLah.app; FW=shared/build/bin/$KT/$KIND; JDK=iosApp/native/OpenJDKRuntime.xcframework/$SLICE
 SYS=$(xcrun --sdk $SDK --show-sdk-path)
 # shaderc as an object of its own (tools/iphone-shaderc.sh says why).
@@ -49,6 +49,9 @@ cp engine-desktop/lib/*.jar "$APP/engine/"
 # Manga: its host and libraries, loaded by manga-entry.jar (beside the engine) on their own.
 mkdir -p "$APP/engine/manga"; cp engine-desktop/lib/manga/*.jar "$APP/engine/manga/"
 cp -R shared/build/generated/compose/resourceGenerator/preparedResources/commonMain/composeResources "$APP/compose-resources/composeResources/com.streamlah.res"
+# What the computers and the iPhone alone carry (a novel's sounds; Android downloads them).
+cp -R shared/build/generated/compose/resourceGenerator/preparedResources/skikoMain/composeResources/. "$APP/compose-resources/composeResources/com.streamlah.res/"
+[ -f "$APP/compose-resources/composeResources/com.streamlah.res/files/ambience/rain.m4a" ] || { echo "the novel's sounds aren't in the app" >&2; exit 1; }
 ditto "$JDK/OpenJDKRuntime.framework" "$APP/Frameworks/OpenJDKRuntime.framework"
 if [ "$1" = device ]; then
   strip -x "$APP/StreamLah" 2>/dev/null || true

@@ -57,12 +57,36 @@ class LastLinksTest {
         assertNull(links().of("Kisskh|/ep1", 24)); assertNotNull(links().of("Other|/ep1", 24))
     }
 
+    /** One size of a list, kept by an app from before sizes came with their sound (Kisskh's donghua): not played again, here or from another device, but looked for anew. */
+    @Test fun oldSizesLookedForAnew() = runBlocking<Unit> {
+        fun old(s: Stream) = kotlinx.serialization.json.Json.encodeToString(KeptLink(s, at = clock))
+        val list = a.copy(url = "http://a/master.m3u8", quality = 0); val file = a.copy(url = "http://a/v.mp4", type = "VIDEO")
+        files[LastLinks.FILE] = """{"S|/size":${old(a)},"S|/list":${old(list)},"S|/file":${old(file)}}"""
+        val l = links(); assertNull(l.of("S|/size", 24)); assertEquals(list, l.of("S|/list", 24)!!.links.single()); assertEquals(file, l.of("S|/file", 24)!!.links.single())
+        // Another device's, still on such an app, and one it gives to play here now.
+        l.others = { mapOf("S|/there" to KeptLink(a, at = clock), "S|/new" to KeptLink(a, at = clock, withSound = true)) }
+        assertNull(l.ofOthers("S|/there", 24)); assertEquals(a, l.ofOthers("S|/new", 24)!!.stream)
+        l.hand("S|/size", KeptLink(a, at = clock)); assertNull(l.handed("S|/size"))
+        // Kept from now on, it is.
+        l.keep("S|/size", a, emptyList()).join(); assertEquals(a, links().of("S|/size", 24)!!.links.single())
+    }
+
     @Test fun onlyTheLatest() = runBlocking<Unit> {
         val l = links()
         repeat(LastLinks.MOST + 5) { l.keep("S|/e$it", a.copy(url = "http://a/$it"), emptyList()).join() }
         assertNull(l.of("S|/e0", 24)); assertNull(l.of("S|/e4", 24)); assertEquals("http://a/5", l.of("S|/e5", 24)!!.links.single().url)
         // Played again, it is the newest.
         l.keep("S|/e5", a, emptyList()).join(); l.keep("S|/new", a, emptyList()).join(); assertNotNull(l.of("S|/e5", 24)); assertNull(l.of("S|/e6", 24))
+    }
+
+    /** Asked in place of a source none of whose streams played: no audiobooks, music or live channels, and for a film no short dramas (an iPhone asked both). */
+    @Test fun whoMayHaveIt() {
+        fun of(vararg types: String) = Source("S", "S", types = types.toList())
+        for (film in listOf(true, false)) {
+            assertTrue(mayHave(of(), film)); assertTrue(mayHave(of("Movie", "TvSeries"), film)); assertTrue(mayHave(of("Anime", "AnimeMovie", "OVA"), film)); assertTrue(mayHave(of("Movie", "Others", "TvSeries"), film))
+            assertFalse(mayHave(of("Others"), film)); assertFalse(mayHave(of("Music", "Others"), film)); assertFalse(mayHave(of("Live"), film)); assertFalse(mayHave(of("Novel"), film))
+        }
+        assertFalse(mayHave(of("AsianDrama", "TvSeries"), true)); assertTrue(mayHave(of("AsianDrama", "TvSeries"), false))
     }
 
     /** Continue watching, the source asked again: the one watched comes first, by its address or else its name (its address new). */

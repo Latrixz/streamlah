@@ -40,6 +40,9 @@ class ScriptsTest {
         assertEquals(listOf("a", "b"), l.scrapers.map { it.id }); assertEquals(listOf("tv"), l.scrapers[0].types); assertTrue(l.on(l.scrapers[0])); assertFalse(l.on(l.scrapers[1])); assertTrue(l.copy(turned = listOf("b")).on(l.scrapers[1])); assertNull(parseNuvio("u", "<x>"))
         val s = parseNuvioStreams("""{"streams":[{"name":"X 4K","url":"https://h/a.m3u8","headers":{"Referer":"r"}},{"title":"Y","link":{"url":"https://h/b.mp4","behaviorHints":{"proxyHeaders":{"request":{"Origin":"o","Range":"bytes=0-"}}}},"quality":"1080p"},{"infoHash":"z"},{"url":"magnet:"}]}""", "S")
         assertEquals(listOf(2160, 1080), s.map { it.quality }); assertEquals(listOf("M3U8", "VIDEO"), s.map { it.type }); assertEquals(listOf("r", "o"), s.map { it.headers.values.single() })
+        // A scraper's own lines, its name before the first where they don't say it.
+        val w = parseNuvioStreams("""{"streams":[{"name":"X 4K","title":"Film\n8 GB","url":"https://h/a.mkv"},{"name":"S 4K\nFilm","url":"https://h/b.mkv"},{"name":"one","url":"https://h/c.mkv"}]}""", "S")
+        assertEquals(listOf("S  X 4K\nFilm\n8 GB", "S 4K\nFilm", null), w.map { it.lines }); assertEquals("S  X 4K Film 8 GB", w[0].name)
     }
     /** Bytes that aren't text come whole; WebCrypto's keys are made, derived, exported and checked as a browser's are. */
     @Test fun bytesAndKeys() {

@@ -35,9 +35,9 @@ class JvmPluginLoader(private val cacheDir: File) : PluginLoader {
         dexLoaded.listFiles { file -> file.lastModified() < unused }?.forEach { it.delete() }
     }
 
-    override fun convert(file: File) {
+    override fun convert(file: File, gently: Boolean) {
         // Loads of one file at once: keep the result of the one that converted it, for its notes.
-        converted.merge(version(file), Dex2Jar.convert(file, cacheDir)) { old, new -> if (old.cached) new else old }
+        converted.merge(version(file), Dex2Jar.convert(file, cacheDir, gently)) { old, new -> if (old.cached) new else old }
     }
 
     /** The .cs3's resources.arsc and compiled XML, read by the stand-ins (the spec's "Resources"). */

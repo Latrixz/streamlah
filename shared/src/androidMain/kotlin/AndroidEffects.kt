@@ -30,7 +30,7 @@ class VideoEffect(private val look: VideoLook, /** How much of the look, and whe
             // A look reads only what it needs: the others aren't in its program at all.
             fun put(name: String, vararg v: Float) = program.setFloatsUniformIfPresent(name, v)
             put("px", 1f / w, 1f / h); put("t", (presentationTimeUs / 1000 % 3_600_000) / 1000f)
-            val d = dials(); put("bri", d[0]); put("con", d[1]); put("sat", d[2]); put("gam", d[3])
+            val d = dials(); put("bri", d[0]); put("con", d[1]); put("sat", d[2]); put("gam", d[3]); put("dep", d[4])
             val (str, cut) = seen(); put("str", str); put("cut", cut)
             program.bindAttributesAndUniforms()
             GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)

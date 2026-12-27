@@ -36,6 +36,12 @@ if [ "${ANDROID_CI:-1}" != 0 ] && ls "$D"/streamlah-android-*.apk >/dev/null 2>&
   rm -rf "$T"
   (cd "$D" && shasum -a 256 streamlah-* > SHA256SUMS.txt)
 fi
+# What Android's app downloads instead of carrying it (AndroidParts.kt): there, and whole, before the app that asks for it.
+PARTS=$(sed -n 's/.*const val TAG = "\(v[^"]*\)".*/\1/p' shared/src/androidMain/kotlin/AndroidParts.kt)
+W=$(mktemp -d); gh release download "$PARTS" --repo Latrixz/streamlah -D "$W" || { echo "Android's parts ($PARTS, tools/torrserver-pack.sh) aren't published" >&2; exit 1; }
+for f in "$W"/*; do grep -q "$(shasum -a 256 "$f" | cut -d' ' -f1)" shared/src/androidMain/kotlin/AndroidParts.kt || { echo "$(basename "$f") of $PARTS isn't the one the app asks for" >&2; exit 1; }; done
+[ "$(ls "$W" | wc -l)" -eq "$(grep -cE '"[0-9a-f]{64}"' shared/src/androidMain/kotlin/AndroidParts.kt)" ] || { echo "some of $PARTS is missing" >&2; exit 1; }
+rm -rf "$W"
 TITLE="Streamlah $(echo "$V" | sed 's/-beta\./ beta /; s/-rc\./ RC /')"
 # Screenshots only where the release has some (a fixes-only one may not).
 set -- "$D"/streamlah-* "$D"/SHA256SUMS.txt

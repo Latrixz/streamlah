@@ -34,7 +34,11 @@ enum class Scene(val key: String, val word: String, val mix: Map<NatureSound, In
 @Serializable @Immutable
 data class Ambience(val on: Boolean = false, val scene: String = Scene.Cosy.key, val mine: Map<String, Int> = emptyMap(),
     /** The scene drawn behind the words as well, moving, and how strong it is (percent of what still leaves them easy to read). */
-    val moving: Boolean = false, val strength: Int = 70) {
+    val moving: Boolean = false, val strength: Int = 70,
+    /** Nothing to do with sounds: the room after each of a novel's paragraphs ([Prefs.bookGap]). Here as Prefs has no room for a field of its own, and this goes wherever a novel's settings do. */
+    val gap: Int = 9,
+    /** Nor this, and here for the same reason: the time and the battery at the bottom of a novel ([ReadClock]). */
+    val clock: ReadClock = ReadClock()) {
     /** The scene that plays: one that isn't known here, or a mix of the person's own with nothing in it, is the first ready one. */
     val now get() = Scene.of(scene).let { if (it == Scene.Mine && own.isEmpty()) Scene.Cosy else it }
     val own: Map<NatureSound, Int> get() = mine.entries.mapNotNull { (k, v) -> NatureSound.of(k)?.let { it to v.coerceIn(5, 100) } }.sortedBy { it.first }.toMap()
@@ -55,11 +59,15 @@ interface SoundLoop {
     fun stop()
 }
 
+/** Sounds the app doesn't carry: whether one is [here], how it is got (false: it didn't come), and what is said then. */
+class SoundsToGet(val here: (NatureSound) -> Boolean, val get: suspend (NatureSound) -> Boolean, val failed: () -> Unit)
+
 /**
  * Plays a mix, each sound rising to its volume and falling away over about a second and a half; [quiet], under a voice, at a third.
  * All of it on one thread at a time ([scope]'s, the app's own). [open] makes a sound's loop, silent, or null where it can't be played.
+ * One that isn't here yet ([get]) is downloaded beside the others, which play on meanwhile, and joins in as it comes.
  */
-class AmbiencePlayer(private val scope: CoroutineScope, private val open: suspend (NatureSound) -> SoundLoop?) {
+class AmbiencePlayer(private val scope: CoroutineScope, private val get: SoundsToGet? = null, private val open: suspend (NatureSound) -> SoundLoop?) {
     private class Voice(val loop: SoundLoop) { var at = 0f }
     private val voices = LinkedHashMap<NatureSound, Voice>()
     private val dumb = HashSet<NatureSound>()
@@ -71,16 +79,29 @@ class AmbiencePlayer(private val scope: CoroutineScope, private val open: suspen
     fun play(mix: Map<NatureSound, Int>, quiet: Boolean = false) { trial?.cancel(); trial = null; set(mix, quiet) }
     fun stop() = play(emptyMap())
     /** Heard for a few seconds, as it is chosen in Settings. */
-    fun hear(mix: Map<NatureSound, Int>) { trial?.cancel(); set(mix, false); trial = scope.launch { delay(HEARD); set(emptyMap(), false) } }
+    fun hear(mix: Map<NatureSound, Int>) { trial?.cancel(); set(mix, false); trial = scope.launch { withTimeoutOrNull(COMING) { while (mix.keys.any(::away)) delay(TICK) }; delay(HEARD); set(emptyMap(), false) } }
 
     private fun set(mix: Map<NatureSound, Int>, quiet: Boolean) {
         want = mix.mapValues { gain(it.value) * if (quiet) UNDER else 1f }
         if (job?.isActive != true) job = scope.launch { settle() }
     }
 
+    private fun away(s: NatureSound) = get?.here?.invoke(s) == false
+    private val coming = HashSet<NatureSound>()
+    /** Downloaded while it is wanted, tried again now and then; what went wrong is said once. */
+    private fun fetch(s: NatureSound, g: SoundsToGet) {
+        if (!coming.add(s)) return
+        scope.launch {
+            var said = false
+            try { while (s in want && away(s)) if (!g.get(s)) { if (!said) { said = true; g.failed() }; delay(AGAIN) } }
+            finally { coming -= s }
+            if (s in want && job?.isActive != true) job = scope.launch { settle() }
+        }
+    }
+
     private suspend fun settle() {
         while (true) {
-            for (s in want.keys.toList()) if (s !in voices && s !in dumb) {
+            for (s in want.keys.toList()) if (away(s)) fetch(s, get!!) else if (s !in voices && s !in dumb) {
                 val l = try { open(s) } catch (e: CancellationException) { throw e } catch (_: Throwable) { null }
                 if (l == null) dumb += s else { l.volume(0f); voices[s] = Voice(l) }
             }
@@ -91,13 +112,15 @@ class AmbiencePlayer(private val scope: CoroutineScope, private val open: suspen
                 if (v.at != to) { v.at = if (v.at < to) minOf(to, v.at + STEP) else maxOf(to, v.at - STEP); v.loop.volume(v.at) }
                 if (v.at != to) moving = true else if (s !in want) { v.loop.stop(); all.remove() }
             }
-            if (!moving && want.keys.all { it in voices || it in dumb }) return
+            if (!moving && want.keys.all { it in voices || it in dumb || away(it) }) return
             delay(TICK)
         }
     }
 
     companion object {
         internal const val TICK = 40L; internal const val STEP = .028f; internal const val UNDER = .33f; internal const val HEARD = 6000L
+        /** How long one tried in Settings is waited for, and how long after a download failed it is tried again. */
+        private const val COMING = 60_000L; private const val AGAIN = 20_000L
         /** Percent as the ear hears it: half way sounds half as loud. */
         fun gain(percent: Int) = (percent.coerceIn(0, 100) / 100f).let { it * it }
     }

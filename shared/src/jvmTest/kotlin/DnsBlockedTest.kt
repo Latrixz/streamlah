@@ -65,6 +65,22 @@ class DnsBlockedTest {
         assertNull(network(emptySet(), gone = setOf("gone.example")).blockedByName(listOf(dead), Resolver.Off))
     }
 
+    /** What a tester's phone said of Kisskh's title: another server answered in its name. */
+    private val notVerified = "Hostname kisskh.co not verified:\n    certificate: sha256/tFNpSQrke25SgFWs6Owb7Ju0NCmWy7R+Bx7RR37aTmE=\n    DN: CN=blocked"
+
+    @Test fun anotherServerInItsName() = runBlocking {
+        assertEquals("kisskh.co", network(setOf("kisskh.co")).blockedIn(notVerified, Resolver.Off))
+        assertNull(network(setOf("kisskh.co")).blockedIn(notVerified, Resolver.AdGuard))
+        assertNull(network(emptySet(), gone = setOf("kisskh.co")).blockedIn(notVerified, Resolver.Off))
+    }
+
+    @Test fun sourceNotResolvedHere() = runBlocking {
+        val said = "Unable to resolve host \"kisskh.co\": No address associated with hostname"
+        assertEquals("kisskh.co", network(setOf("kisskh.co")).blockedIn(said, Resolver.Off))
+        assertNull(network(emptySet(), gone = setOf("kisskh.co")).blockedIn(said, Resolver.Off))
+        assertNull(network(setOf("kisskh.co")).blockedIn("HTTP 404", Resolver.Off))
+    }
+
     @Test fun playlistNamesFullAddresses() {
         val list = "#EXTM3U\n#EXT-X-KEY:METHOD=AES-128,URI=\"https://keys.example/k\"\n#EXTINF:8,\n/api/ch8/1\n#EXTINF:8,\nhttps://pieces.example/2.ts\n"
         assertEquals(listOf("https://keys.example/k", "https://pieces.example/2.ts"), namedIn(list))

@@ -52,6 +52,20 @@ class ReaderTest {
         assertEquals(listOf(0, 0, 0), listOf(.1f, .5f, .9f).map { TapZones.Off.at(it, it) })
         assertEquals(TapZones.Sides, ReaderLook().tapZones); assertEquals(TapZones.Sides, Prefs().bookTapZones)
     }
+    /** The page read in a long strip: the one across the middle, the last once its foot is in sight, however short; not by a page's guessed height. */
+    @Test fun placeInAStrip() {
+        fun at(vararg i: StripItem, settled: (Int) -> Boolean = { true }) = stripPlace(i.toList(), 0, 1400, 4, settled)
+        assertEquals(1 to .25f, at(StripItem(1, -300, 4000), StripItem(2, 3700, 900)))
+        // Du5ht's: a banner across the middle, the last page a short one under it, then the end.
+        val end = arrayOf(StripItem(1, -900, 1100), StripItem(2, 200, 650), StripItem(3, 850, 355), StripItem(4, 1205, 400))
+        assertEquals(3 to 0f, at(*end))
+        assertEquals(2, at(*end, settled = { it != 2 })!!.first, "one in sight still coming")
+        // Its foot not in sight yet: the one before it still.
+        assertEquals(2, at(StripItem(2, 500, 650), StripItem(3, 1150, 355))!!.first)
+        // Only the end across the middle, and nothing laid out.
+        assertEquals(3 to 1f, at(StripItem(3, -200, 355), StripItem(4, 155, 1300)))
+        assertEquals(3 to 0f, at(StripItem(4, 0, 1300))); assertEquals(null, at())
+    }
     @Test fun wordsOnTheGround() {
         assertEquals(androidx.compose.ui.graphics.Color.White, inkOn(groundOf(PageGround.Black, androidx.compose.ui.graphics.Color.Red)))
         assertEquals(androidx.compose.ui.graphics.Color(0xFF17181C), inkOn(groundOf(PageGround.White, androidx.compose.ui.graphics.Color.Black)))

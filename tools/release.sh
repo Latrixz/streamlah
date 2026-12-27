@@ -24,11 +24,13 @@ android)
   cp $T/androidApp-armeabi-v7a-tv.apk "$OUT/streamlah-android-tv-32bit-v$V.apk"
   A=androidApp/build/outputs/apk/release
   cp $A/androidApp-arm64-v8a-release.apk "$OUT/streamlah-android-arm64-v8a-v$V.apk"
-  cp $A/androidApp-armeabi-v7a-release.apk "$OUT/streamlah-android-armeabi-v7a-v$V.apk" ;;
+  cp $A/androidApp-armeabi-v7a-release.apk "$OUT/streamlah-android-armeabi-v7a-v$V.apk"
+  python3 tools/apk-size.py "$OUT"/streamlah-android-*.apk ;;
 mac)
   ./gradlew --offline -q -Pkotlin.incremental=false :desktopApp:createDistributable
   T=$(mktemp -d); ditto desktopApp/build/compose/binaries/main/app/StreamLah.app "$T/StreamLah.app"
   /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString ${V%%-*}" -c "Set :CFBundleVersion $V" "$T/StreamLah.app/Contents/Info.plist"
+  python3 -I tools/jar-times.py "$T/StreamLah.app" >/dev/null # the same jar is the same file in the next release: an update leaves it
   codesign --force --deep -s - "$T/StreamLah.app"
   (cd "$T" && ditto -c -k --keepParent StreamLah.app "streamlah.zip")
   mv "$T/streamlah.zip" "$OUT/streamlah-macos-arm64-v$V.zip"

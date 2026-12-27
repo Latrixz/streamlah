@@ -2,7 +2,7 @@
 # TorrServer (GPL-3.0, on anacrolix/torrent), which plays torrents with peers, built from ../torrserver (StreamLah's copy
 # of SkyStream Dev's: loopback only, its calls asked with a key made at each start). Git leaves the builds out, as it does
 # the player:
-#   Mac, Windows, Linux: desktopApp/native/<system>/torrserver    Android: .deps/torrserver/torrserver.aar
+#   Mac, Windows, Linux: desktopApp/native/<system>/torrserver    Android: .deps/torrserver/torrserver.aar (tools/torrserver-pack.sh makes the app's download of it)
 # Go comes into .deps/go (once, checked); it fetches the Go that torrserver/go.mod names and the libraries go.sum pins.
 # Android needs the NDK (ANDROID_NDK_HOME, or ~/Library/Android/sdk/ndk/27.0.12077973). ANDROID=0 leaves Android out.
 set -e

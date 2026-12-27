@@ -1,0 +1,114 @@
+package com.streamlah
+
+import kotlinx.coroutines.*
+import java.util.concurrent.Executors
+import kotlin.test.*
+
+/** What is streamed is kept while it is watched, and gone once it is finished: every way that can come about ([VideoCache]). */
+class VideoCacheTest {
+    /** A disk: what is on it stays as the app is closed (a new [VideoCache] with the same one). */
+    private class Disk : VideoShelf {
+        val kept: MutableMap<String, Long> = java.util.concurrent.ConcurrentHashMap(); @Volatile var list = emptySet<String>(); @Volatile var limit = -1L; @Volatile var left = 50_000_000_000L
+        override val there get() = kept.isNotEmpty()
+        override fun owners() = kept.toMap()
+        override fun drop(owners: Set<String>) { owners.forEach(kept::remove) }
+        override fun used() = kept.size * 1000L
+        override fun most(bytes: Long) { limit = bytes }
+        override fun free() = left
+        override fun finished() = list
+        override fun finished(owners: Set<String>) { list = owners }
+    }
+    private val main = Executors.newSingleThreadExecutor().asCoroutineDispatcher()
+    private val scope = CoroutineScope(SupervisorJob() + main)
+    private val clock = 10L * 24 * 3_600_000
+    private val disk = Disk()
+    private fun cache(on: CoroutineScope = scope) = VideoCache(disk, on, Dispatchers.IO.limitedParallelism(1), { clock }, 20)
+    @AfterTest fun over() { scope.cancel(); main.close() }
+    private fun run(block: suspend CoroutineScope.() -> Unit) = runBlocking { withContext(main) { block() } }
+    private suspend fun until(what: String, ok: () -> Boolean) { withTimeoutOrNull(5000) { while (!ok()) delay(5) } ?: fail(what) }
+    private suspend fun VideoCache.started() = also { it.limit(500_000_000); until("it is on") { it.on } }
+
+    @Test fun finishedGoesOnceLeft() = run {
+        val c = cache().started(); c.open("a"); disk.kept["a"] = clock; disk.kept["b"] = clock
+        // At nine tenths it is still watched: kept until it is left.
+        c.finish("a"); delay(200); assertTrue("a" in disk.kept); until("it is written down") { disk.list == setOf("a") }
+        c.letGo("a", true); until("finished, it is gone") { "a" !in disk.kept }
+        assertTrue("b" in disk.kept, "another's stays"); until("nothing is left to delete") { disk.list.isEmpty() }
+    }
+    @Test fun nextEpisodeDeletesTheOneBefore() = run {
+        val c = cache().started(); c.open("e1"); disk.kept["e1"] = clock
+        c.open("e2"); disk.kept["e2"] = clock; c.letGo("e1", true)
+        until("the one before is gone") { "e1" !in disk.kept }; assertTrue("e2" in disk.kept)
+    }
+    @Test fun endedGoesAtOnce() = run {
+        val c = cache().started(); c.open("a"); disk.kept["a"] = clock
+        c.ended("a"); until("it is gone though its player is still there") { "a" !in disk.kept }
+        // Gone back into: what that brings goes as it is left, wherever it was.
+        disk.kept["a"] = clock; c.letGo("a", false); until("and again") { "a" !in disk.kept }
+    }
+    @Test fun lastPieceWrittenLateGoesToo() = run {
+        val c = cache().started(); c.open("a"); disk.kept["a"] = clock; c.letGo("a", true)
+        until("gone") { "a" !in disk.kept }; disk.kept["a"] = clock; until("the late piece too") { "a" !in disk.kept }
+    }
+    @Test fun closedBeforeItWentGoesAtTheNextStart() = run {
+        val run1 = CoroutineScope(SupervisorJob() + main)
+        val c = cache(run1).started(); c.open("a"); disk.kept["a"] = clock; disk.kept["half"] = clock; c.finish("a")
+        until("it is written down") { disk.list == setOf("a") }; run1.cancel(); assertTrue("a" in disk.kept)
+        cache().started(); assertTrue("a" !in disk.kept, "gone before anything is kept again"); assertTrue("half" in disk.kept, "the unfinished one can be gone on with")
+    }
+    @Test fun unfinishedStaysThreeDays() = run {
+        val c = cache().started(); c.open("a"); disk.kept["a"] = clock; c.letGo("a", false); delay(200); assertTrue("a" in disk.kept)
+        disk.kept["old"] = clock - VIDEO_KEPT_MS - 1; c.open("a"); until("the old one is gone") { "old" !in disk.kept }; assertTrue("a" in disk.kept)
+    }
+    @Test fun markedByHand() = run {
+        val c = cache().started(); disk.kept["a"] = clock; disk.kept["b"] = clock; disk.kept["c"] = clock; c.finish(listOf("a", "b"))
+        until("both are gone") { disk.kept.keys == setOf("c") }
+    }
+    @Test fun watchedAgainIsUnfinished() = run {
+        val c = cache().started(); c.open("a"); c.finish("a"); c.letGo("a", true); c.open("a"); disk.kept["a"] = clock
+        delay(200); assertTrue("a" in disk.kept, "not deleted under the one watching"); c.letGo("a", false); delay(200); assertTrue("a" in disk.kept)
+        // Another quality of the one playing: the player that has it now says whether it is finished.
+        c.open("a"); c.open("a"); c.letGo("a", true); delay(200); assertTrue("a" in disk.kept)
+    }
+    @Test fun offDeletesAll() = run {
+        val c = cache().started(); disk.kept["a"] = clock; c.limit(0); assertFalse(c.on); until("all is gone") { disk.kept.isEmpty() }
+        c.open("b"); c.letGo("b", true); delay(100); assertFalse(c.on)
+    }
+    @Test fun roomIsLeft() = run {
+        assertEquals(500, videoRoom(500, VIDEO_ROOM_LEFT + 9000)); assertEquals(300, videoRoom(500, VIDEO_ROOM_LEFT + 300)); assertEquals(0, videoRoom(500, 1000))
+        disk.left = 1_000_000_000; val c = cache(); c.limit(500_000_000); until("it was looked") { disk.limit == 0L }; delay(50); assertFalse(c.on)
+    }
+    @Test fun onlyWhatIsSaidToBe() = run {
+        val c = cache(); c.belongs("http://a/v.mp4", "a"); assertEquals("a", c.ownerOf("http://a/v.mp4")); assertNull(c.ownerOf("http://b/v.mp4"))
+        // Opened from a private space after: no longer.
+        c.belongs("http://a/v.mp4", null); assertNull(c.ownerOf("http://a/v.mp4"))
+    }
+    @Test fun localServersOnlyThisRun() {
+        val far = "http://cdn.example/1.ts"; val near = "http://127.0.0.1:41233/s/1.ts"
+        assertEquals(videoPiece("a", far, 1), videoPiece("a", far, 2)); assertEquals(videoPiece("a", near, 1), videoPiece("a", near, 1))
+        assertNotEquals(videoPiece("a", near, 1), videoPiece("a", near, 2)); assertNotEquals(videoPiece("a", far, 1), videoPiece("b", far, 1))
+    }
+    /** What the app says is to be kept, by what gives it. */
+    @Test fun whichAreKept() = run {
+        val real = DesktopPlatform(java.io.File.createTempFile("video", "").let { it.delete(); it.mkdirs(); it }, java.io.File.createTempFile("video", "").let { it.delete(); it.mkdirs(); it }, scope)
+        val c = cache(); val s = Store(object : Platform by real { override val videoCache get() = c }, scope)
+        fun kept(url: String, source: String = "S", type: String = "TvSeries", torrent: Boolean = false): Boolean {
+            val st = Stream("A", url, 720, "VIDEO", emptyMap(), false).let { if (torrent) it.copy(url = "magnet:?xt=urn:btih:" + "a".repeat(40)) else it }
+            s.cached(Title("T", "/t", source, type = type), "/e1", st); return c.ownerOf(st.url) != null }
+        assertTrue(kept("https://cdn.example/v.m3u8")); assertTrue(kept("http://127.0.0.1:41233/v.mp4"), "an extension's own server")
+        assertFalse(kept("https://cdn.example/l.m3u8", type = "Live")); assertFalse(kept("https://cdn.example/d.mp4", source = DIRECT)); assertFalse(kept("https://cdn.example/x.mp4", source = LIVE))
+        assertFalse(kept("file:///a.mp4")); assertFalse(kept("", torrent = true))
+    }
+    @Test fun wholeLengths() {
+        assertEquals(900, wholeLength(mapOf("content-range" to listOf("bytes 100-199/900")), 100, -1)); assertEquals(900, wholeLength(emptyMap(), 100, 800))
+        assertEquals(-1, wholeLength(mapOf("Content-Range" to listOf("bytes 0-1/*")), 0, -1))
+    }
+    /** Not chosen: the most there is to choose, but on a television; what was chosen stays, Off too. */
+    @Test fun theMostUntilChosen() {
+        assertEquals(VIDEO_CACHES.last(), Prefs().videoCacheMb(false)); assertEquals(0, Prefs().videoCacheMb(true))
+        for (tv in listOf(false, true)) for (mb in listOf(0, 1000)) assertEquals(mb, Prefs(turning = Turning(videoCache = mb)).videoCacheMb(tv))
+        // By the room there is, 2 GB left free: all of it, a part, none.
+        val most = VIDEO_CACHES.last() * 1_000_000L
+        assertEquals(most, videoRoom(most, 40_000_000_000)); assertEquals(1_500_000_000, videoRoom(most, 3_500_000_000)); assertEquals(0, videoRoom(most, 1_000_000_000))
+    }
+}

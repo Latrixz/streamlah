@@ -23,6 +23,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.launch
 
 private enum class Group(val word: String) { Playing("Playing"), Controls("Controls"), Streams("Streams"), Sound("Sound"), Subtitles("Subtitles"), Skipping("Skipping"), Touch("Touch"), Keys("Mouse and keys"); val label get() = tr(word) }
 
@@ -111,12 +112,24 @@ fun PlayerSettings(nav: Nav) {
                                 }
                             }
                         }
-                        if (store.platform.buffers.size > 1) choice(tr("Read ahead"), listOf(0) + store.platform.buffers, p.buffer, { if (it == 0) tr("What suits this device") else "$it MB" }, about = tr("More rides out a bad connection, and takes memory. From the next video."), icon = Icons.pulse, hue = Hue.amber) { x -> set { it.copy(buffer = x) } }
+                        if (store.platform.buffers.size > 1) choice(tr("Read ahead"), listOf(0) + readAheadSizes(store.platform.buffers, p.buffer), p.buffer, { if (it == 0) tr("What suits this device") else "$it MB" }, about = tr("More rides out a bad connection, and takes memory. From the next video."), icon = Icons.pulse, hue = Hue.amber) { x -> set { it.copy(buffer = x) } }
                         // Kept of what was played, a megabyte a second at most: no more than the most read ahead this device allows.
                         val behinds = listOf(0, -1) + listOf(15, 30, 120, 300, 600).filter { it <= (store.platform.buffers.lastOrNull() ?: 0) }
                         if (behinds.size > 2) choice(tr("Rewind buffer"), behinds, p.keepBehind.takeIf { it in behinds } ?: 0,
                             { when { it == 0 -> tr("What suits this device"); it < 0 -> tr("Off"); it < 60 -> tr("{1} s", it); else -> tr("{1} minutes", it / 60) } },
                             about = tr("Keeps what was just played, so going back plays at once instead of loading again. More takes memory. From the next video."), icon = Icons.rewind, hue = Hue.teal) { x -> set { it.copy(keepBehind = x) } }
+                        store.platform.videoCache?.let { cache ->
+                            choice(tr("Video cache"), VIDEO_CACHES, p.videoCacheMb(store.platform.isTv), { if (it == 0) tr("Off") else if (it < 1000) "$it MB" else "${it / 1000} GB" },
+                                about = if (store.platform.secondPlayer != null) tr("Keeps streamed video on this device, so going back or opening it again doesn't load it again. An episode's is deleted once you finish it; the rest after 3 days. Only in ExoPlayer, from the next video.") else tr("Keeps streamed video on this device, so going back or opening it again doesn't load it again. An episode's is deleted once you finish it; the rest after 3 days. From the next video."),
+                                icon = Icons.box, hue = Hue.blue) { x -> set { it.copy(turning = it.turning.copy(videoCache = x)) } }
+                            if (p.videoCacheMb(store.platform.isTv) > 0) item("Clear video cache", SettingRow) {
+                                var used by remember { mutableStateOf<Long?>(null) }
+                                LaunchedEffect(cache) { used = cache.used() }
+                                Pick(tr("Clear video cache"), false, value = used?.let(::sizeText), modifier = mark("Clear video cache"), lead = tile(Icons.bin, Hue.red)) {
+                                    store.scope.launch { cache.clear(); used = cache.used(); store.notice = tr("Video cache cleared") }
+                                }
+                            }
+                        }
                         if (others.isNotEmpty() || p.player != null) choice(tr("Play videos in"), listOf<String?>(null) + listOfNotNull("ask".takeIf { store.platform.androidHost }) + others.map { it.first }, p.player, { id -> when (id) { null -> "Streamlah"; "ask" -> tr("Ask each time"); else -> others.firstOrNull { it.first == id }?.second ?: id } },
                             about = tr("In another app there are no skips, and the next episode isn't played by itself."), icon = Icons.box, hue = Hue.slate) { x -> set { it.copy(player = x) } }
                         // Live TV's own (issue 21): a channel in this player, films in another, or the other way round.
@@ -129,7 +142,8 @@ fun PlayerSettings(nav: Nav) {
                         choice(tr("Picture"), Fit.entries, p.fit, { it.label }, icon = Icons.fit, hue = Hue.slate) { x -> set { it.copy(fit = x) } }
                         switch(tr("Show the picture's size"), p.sizeMark, tr("Such as 1080p, above the timeline"), icon = Icons.tv, hue = Hue.amber) { it.copy(sizeMark = !it.sizeMark) }
                         if (previewsHere) switch(tr("Previews on the timeline"), p.previews, tr("A picture of the moment under the mouse or finger. Not over mobile data"), icon = Icons.picture, hue = Hue.blue) { it.copy(previews = !it.previews) }
-                        switch(tr("Streams while it opens"), p.openingStreams, tr("Which stream is being tried, over the picture. Off, only the picture and the title's logo until it plays"), icon = PlayerIcons.streams, hue = Hue.slate) { it.copy(openingStreams = !it.openingStreams) }
+                        switch(tr("Picture while it opens"), p.orders.openingArt, tr("The title's picture and logo until it plays. Off, only a loading sign on black"), icon = Icons.picture, hue = Hue.violet) { it.copy(orders = it.orders.copy(openingArt = !it.orders.openingArt)) }
+                        switch(tr("Streams while it opens"), p.openingStreams, tr("Which stream is being tried. Off, none is named until it plays"), icon = PlayerIcons.streams, hue = Hue.slate) { it.copy(openingStreams = !it.openingStreams) }
                         switch(tr("Stream names as given"), p.wholeStreamNames, tr("In Which stream?, each name whole as its source writes it, emojis and all. Off, tidied into lines and badges"), icon = Icons.paper, hue = Hue.slate) { it.copy(wholeStreamNames = !it.wholeStreamNames) }
                         switch(tr("Details while paused"), p.pauseDetails, tr("The title, the episode and what happens in it, over the paused picture"), icon = Icons.info, hue = Hue.blue) { it.copy(pauseDetails = !it.pauseDetails) }
                         if (p.pauseDetails) choice(tr("Show details after"), PAUSE_WAITS, p.orders.pauseAfter, { if (it < 60) tr("{1} seconds", it) else minutesWord(it / 60) },
@@ -168,7 +182,7 @@ fun PlayerSettings(nav: Nav) {
                             }
                         }
                         heading(tr("Languages"))
-                        val sounds = soundLanguages(p).mapNotNull(::languageOf)
+                        val sounds = soundLanguages(p).mapNotNull(::languageOf).distinct()
                         switch(tr("Like my sound language"), p.streamLikeSound, if (sounds.isEmpty()) tr("Once a language is chosen in Sound") else sounds.joinToString(", ") { languageWord(it) }, icon = Icons.sound, hue = Hue.violet) { it.copy(streamLikeSound = !it.streamLikeSound) }
                         item("stream languages", SettingRow) {
                             val shown = (listOf(MULTI) + commonLanguages.take(if (LocalWide.current) 11 else 7) + p.streamLangs).distinct()
@@ -188,13 +202,13 @@ fun PlayerSettings(nav: Nav) {
                         words(tr("Play last: streams that say"), tr("Such as CAM, HEVC"), true, { it.playLast }) { q, x -> q.copy(playLast = x) }
                         aside(tr("Words in a stream's name: those with the first come before those with the next. Between slashes, a pattern (regex)."), top = 4.dp)
                         heading(tr("Finding streams"))
-                        switch(tr("Ask for streams early"), p.early, if (store.earlyOnPages) tr("While you are on a title's page, and near the end for the next episode. Starts sooner") else tr("Near the end, for the next episode. Starts sooner"), icon = Icons.ahead, hue = Hue.green) { it.copy(early = !it.early) }
+                        switch(tr("Ask for streams early"), p.early, if (store.earlyOnPages) tr("While you are on Home, for the first titles in Keep watching, on a title's page, and near the end for the next episode. Starts sooner") else tr("Near the end, for the next episode. Starts sooner"), icon = Icons.ahead, hue = Hue.green) { it.copy(early = !it.early) }
                         switch(tr("Look in other sources"), p.elsewhere, tr("When none of a source's own streams plays"), icon = Icons.search, hue = Hue.blue) { it.copy(elsewhere = !it.elsewhere) }
                         if (p.elsewhere) choice(tr("Other sources at once"), SOURCES_AT_ONCE, p.turning.sources, { if (it == 0) tr("Automatic ({1})", store.platform.sourcesAtOnce) else "$it" },
                             about = tr("How many of your other sources are asked for a title at the same time. More find streams sooner but use more memory: a TV bears fewer. On this device only"), icon = Icons.search, hue = Hue.blue) { x -> set { it.copy(turning = it.turning.copy(sources = x)) } }
                         switch(tr("Look on the page when a source finds nothing"), p.lookOnPage, tr("Opens the title's page out of sight and catches its video"), icon = Icons.globe, hue = Hue.teal) { it.copy(lookOnPage = !it.lookOnPage) }
                         choice(tr("Wait for each stream"), (0..10).toList(), p.streamWait, { if (it == 0) tr("Automatic") else if (it == 1) tr("1 second") else tr("{1} seconds", it) },
-                            about = tr("How long a stream that sends nothing is given before the next one is tried. One whose server doesn't answer is passed at once; one whose server answers gets at least 5 seconds. Automatic waits longer for slow servers."), icon = Icons.clock, hue = Hue.amber) { x -> set { it.copy(streamWait = x) } }
+                            about = tr("How long a stream that sends nothing is given before the next one is tried. One whose server doesn't answer is passed at once; one whose server answers gets at least 5 seconds. Automatic goes on to the one that starts soonest."), icon = Icons.clock, hue = Hue.amber) { x -> set { it.copy(streamWait = x) } }
                         choice(tr("Nuvio scrapers at once"), SCRAPERS_AT_ONCE, p.turning.scrapers, { if (it == 0) tr("Automatic ({1})", store.platform.scriptsAtOnce) else "$it" },
                             about = tr("How many of your Nuvio scrapers look for streams at the same time. More find them sooner but use more memory: a TV bears fewer. On this device only"), icon = Icons.search, hue = Hue.violet) { x -> set { it.copy(turning = it.turning.copy(scrapers = x)) } }
                         switch(tr("Play the last link again"), p.reuseLinks, tr("An episode you played before starts at once with the stream it played with. New ones are found if it no longer plays"), icon = Icons.link, hue = Hue.teal) { it.copy(reuseLinks = !it.reuseLinks) }
@@ -273,6 +287,7 @@ fun PlayerSettings(nav: Nav) {
                         choice(tr("Swipe on the right"), Swipe.entries, p.rightSwipe, { it.label }, icon = Icons.forward, hue = Hue.amber) { x -> set { it.copy(rightSwipe = x) } }
                         switch(tr("Double tap to move"), p.doubleTap, icon = Icons.ahead, hue = Hue.green) { it.copy(doubleTap = !it.doubleTap) }
                         switch(tr("Double tap the middle to pause"), p.tapMiddle, icon = Icons.play, hue = Hue.green) { it.copy(tapMiddle = !it.tapMiddle) }
+                        switch(tr("Hide everything in Shorts"), p.orders.cleanShorts, tr("The title, buttons and timeline go after a few seconds. A tap pauses and brings them back"), icon = eyeOff, hue = Hue.violet) { it.copy(orders = it.orders.copy(cleanShorts = !it.orders.cleanShorts)) }
                         switch(tr("Swipe sideways to seek"), p.swipeSeek, icon = Icons.rewind, hue = Hue.teal) { it.copy(swipeSeek = !it.swipeSeek) }
                         switch(tr("Hold for twice the speed"), p.holdFast, icon = Icons.speed, hue = Hue.teal) { it.copy(holdFast = !it.holdFast) }
                     }
@@ -392,3 +407,6 @@ internal fun KeyCaps(caps: List<String>) = Row(horizontalArrangement = Arrangeme
         Txt(c, type.small.copy(color = Ink.ivory, fontWeight = FontWeight.SemiBold, fontSize = 13.sp), maxLines = 1)
     }
 }
+
+/** The sizes offered, and the one [chosen] when others were (computers had 20, 100, 200, 400 and 800 MB): it goes on, so it shows. */
+internal fun readAheadSizes(offered: List<Int>, chosen: Int) = if (chosen <= 0) offered else (offered + chosen).distinct().sorted()

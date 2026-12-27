@@ -90,6 +90,9 @@ class PlayingTest {
     @Test fun movingOn() {
         val all = listOf(t("English 1", "en"), t("English 2", "en"), t("Arabic", "ar"))
         assertEquals("English 2", another(all, setOf("English 1"), "English")!!.label); assertNull(another(all, setOf("English 1", "English 2"), "English"))
+        // Said only where what is shown now has less than what was gone, not where English is merely called something else.
+        for (name in listOf("English 2", "English [CC]", "English [Opensubs]", "eng SDH")) assertFalse(lesser(t(name, "en"), all[0]), name)
+        assertTrue(lesser(t("English [Signs & Songs]", "en"), all[0])); assertFalse(lesser(t("English [Forced]", "en"), t("English Signs", "en")))
     }
     @Test fun captionsThatMayBeEmpty() {
         val cc = Track("c", "Closed captions", null, false, true)
@@ -223,5 +226,14 @@ class PlayingTest {
         assertEquals(emptyList(), soundLanguages(Prefs(audio = "Vega movies 5.1")))
         assertEquals(listOf("English 2", "Tamil"), soundLanguages(Prefs(audio = "English 2", audioToo = "Tamil")))
         assertEquals(listOf("Hindi"), soundLanguages(Prefs(audio = "Vega movies 5.1", audioToo = "Hindi")))
+    }
+
+    /** "None of the streams had the sound in a language you chose" isn't said of one the person takes streams in (Neko Daioh, Discord). */
+    @Test fun soundMissing() {
+        val tracks = listOf(t("Hindi", "hi"), t("Japanese", "ja"))
+        assertTrue(soundMissing(tracks, Prefs(audio = "English")))
+        assertFalse(soundMissing(tracks, Prefs(audio = "English 2", audioToo = "English", streamLangs = listOf("English", "Hindi", "Japanese"))))
+        assertTrue(soundMissing(tracks, Prefs(audio = "English", streamLangs = listOf("Tamil"))))
+        assertFalse(soundMissing(listOf(t("Track 1")), Prefs(audio = "English", streamLangs = listOf("Tamil"))))
     }
 }

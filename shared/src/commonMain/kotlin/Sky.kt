@@ -174,7 +174,7 @@ object SkyParts {
                 subs += Subtitle(plainLabel(x.s("label") ?: x.s("lang")?.let(::languageNamed) ?: tr("Subtitle")), su, sh)
             }
         }
-        return Streams(links.distinctBy { it.url }, subs.distinctBy { it.url })
+        return Streams(SilentSizes.withSound(links.distinctBy { it.url }), subs.distinctBy { it.url })
     }
 }
 

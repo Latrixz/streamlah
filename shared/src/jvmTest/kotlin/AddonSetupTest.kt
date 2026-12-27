@@ -21,7 +21,8 @@ class AddonSetupTest {
                 """{"name":"AIOStreams","id":"aiostreams.viren070.com","version":"2.39.0","catalogs":[],"resources":[],"types":[],"behaviorHints":{"configurable":true,"configurationRequired":true}}"""
                 else """{"id":"tor","name":"Torrentio","version":"0.0.15","resources":["stream"],"types":["movie"],"catalogs":[]}"""
         }
-        return Store(p, scope).also { runBlocking { it.start().join() } }
+        // Its languages chosen, as once the first page has been passed: before that a notice waits.
+        return Store(p, scope).also { runBlocking { it.start().join() }; it.languagesChosen() }
     }
 
     @Test fun setUpFirst() {

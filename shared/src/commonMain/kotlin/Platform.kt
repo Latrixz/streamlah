@@ -37,6 +37,8 @@ interface Platform {
     val upscales: Boolean get() = false
     /** A second built-in player to choose, downloaded once chosen (mpv on Android, beside ExoPlayer); null where there is only the one. */
     val secondPlayer: SecondPlayer? get() = null
+    /** Streamed video kept on the disk while it is being watched; null where the player can't. */
+    val videoCache: VideoCache? get() = null
     /**
      * How many Nuvio scrapers run at once, each a script engine of its own with what it fetched, unless the person chose ([Turning.scrapers]):
      * as Raven (Discord) found them to go, 18-24 on a phone, 8-10 on a TV; fewer where memory is small.
@@ -50,6 +52,8 @@ interface Platform {
     val engineRoom: Boolean get() = true
     /** An extension stays loaded in the engine once installed; false where the engine's memory is small (an iPhone's 512 MB), loaded at first use there. */
     val keepsInstalled: Boolean get() = true
+    /** CloudStream extensions' code is converted for this device's engine the first time and at each update (computers and iPhone): the most of what loading one takes. */
+    val converts: Boolean get() = false
     suspend fun engine(request: String): String
     /** Runs Tachiyomi (Mihon) manga extensions: asked and answered as JSON; null where this device has none. */
     suspend fun manga(request: String): String? = null
@@ -102,6 +106,8 @@ interface Platform {
     fun tilt(on: ((Float, Float) -> Unit)?) {}
     /** How full the battery is, 0 to 100; null where there is none or it can't be told. */
     val battery: Int? get() = null
+    /** Tells each time [battery] may have changed, as the system says so, while it is collected. */
+    val batteryChanges: kotlinx.coroutines.flow.Flow<Unit> get() = kotlinx.coroutines.flow.emptyFlow()
     /** Shows [icon] ([AppIcon.id], or [CHRISTMAS_ICON]) on the home screen, the Dock or the taskbar; nothing where it can't change. */
     fun showIcon(icon: String) {}
     /** The app's icon can be chosen here ([AppIcon]): not on a TV, whose banner stays. */
@@ -147,10 +153,13 @@ interface Platform {
     /** Which of a release's files is put in place by another app (an iPhone's .ipa, by SideStore or AltStore); null where none is. */
     fun sideloadFile(names: List<String>): String? = null
     /**
-     * Downloads [url] and puts it in this app's place: [told] the bytes come and their whole (-1 where it isn't said) on the
-     * way, then [ready] once it is down and being put in place. Null when it is done (the app may close); else what went wrong.
+     * Downloads [r]'s file (only what changed of it, where that can be told) and puts it in this app's place: [told] the bytes
+     * come and their whole (-1 where it isn't said) on the way, going on by itself where the connection drops, then [ready]
+     * once it is down and being put in place. Null when it is done (the app may close); else what went wrong.
      */
-    suspend fun update(url: String, told: (got: Long, whole: Long) -> Unit, ready: () -> Unit): String? = tr("This device can't update by itself")
+    suspend fun update(r: Release, told: (got: Long, whole: Long) -> Unit, ready: () -> Unit): String? = tr("This device can't update by itself")
+    /** How much of [r]'s file would come down here, in bytes; null where that is all of it or can't be told. */
+    suspend fun updateTakes(r: Release): Long? = null
     /** The system asks the person before the update is put in place (Android), rather than the app restarting into it. */
     val updateAsks: Boolean get() = false
     /** For testing: where releases are asked of instead of GitHub. */
@@ -177,6 +186,8 @@ interface Platform {
     val buffers: List<Int>
     /** On mobile data, or a connection that counts it. */
     val metered: Boolean
+    /** [metered], as asking ahead goes by ([Store.readyNext]): the iPhone's says it only here. */
+    val countsData: Boolean get() = metered
     val hasMobile: Boolean
     /** Other apps here that play videos, by id. */
     suspend fun players(): List<Pair<String, String>>
@@ -203,6 +214,10 @@ interface Platform {
     /** Pictures kept, in bytes. */
     suspend fun pictureBytes(): Long
     suspend fun clearPictures()
+    /** Pictures' files left over that the cache itself doesn't know of, gone ([strays]). */
+    suspend fun sweepPictures() {}
+    /** The folders where pages read online are kept a while: the app's ([pagePath]) and the manga host's. */
+    val pagesDirs: List<String> get() = emptyList()
     /** How it reaches out, as set. */
     fun network(prefs: Prefs)
     val hasDns: Boolean
@@ -242,6 +257,8 @@ interface Platform {
      * ([FilterLists.forVideos]) never asked, as on a website the person browses. Null where there is no browser.
      */
     suspend fun hiddenPage(script: String, lists: Filters? = null): WebPage? = null
+    /** A website was opened and may be played next ([WebsiteKeeper.ahead]): what is a program of its own here, slow to start, is started. */
+    suspend fun siteAhead() {}
     /** A website shown to the person in StreamLah's own page ([SiteBrowser]); null where there is no browser to show one in. */
     suspend fun siteView(url: String, popups: Boolean): SiteView? = null
     /** YouTube's own player shown in the app ([TubePanel]): whether it can be here. A television's isn't, until a remote is known to work it. */
@@ -399,6 +416,10 @@ interface Platform {
     val torrents: Boolean get() = false
     /** That server, started where it isn't running; null where it couldn't be. */
     suspend fun torrentServer(): TorrentServer? = null
+    /** Its program, where the app doesn't carry it (Android): downloaded once it is needed. Null: it is in the app, or there is none. */
+    val torrentPack: FetchedPart? get() = null
+    /** The sounds behind a novel, where the app doesn't carry them (Android). */
+    val soundFiles: SoundFiles? get() = null
     /** Whether a stream's server answers with something to play: a few bytes are asked for. */
     suspend fun reach(stream: Stream): Reach
     /** [zoom]: the picture made larger by hand, where it plays. */
@@ -415,7 +436,7 @@ interface Platform {
     /** The heights to choose from inside [stream], a list (see [heightsIn]); null where it isn't asked here. Throws where its server refuses it. */
     suspend fun listHeights(stream: Stream): List<Int>? = null
     /** How [stream] comes at [most]'s height, a little of it read (see [paceOf]); null where nothing is in it or it isn't measured here. Throws where its server refuses it. */
-    suspend fun pace(stream: Stream, most: Int): Pace? = null
+    suspend fun pace(stream: Stream, most: Int, bytes: Long = PACE_BYTES): Pace? = null
     /** The first [most] bytes of [stream] at most, to see what is inside it; null where they can't be had (not asked for here). */
     suspend fun streamHead(stream: Stream, most: Int): ByteArray? = null
     /** The first [most] bytes of the file at [path] at most; null where it isn't there. */
@@ -546,8 +567,8 @@ interface Player {
     val chosenHeight: Int
     val speed: Float
     fun selectSubtitle(id: String?)
-    /** [s] added to what plays and put on, the video going on as it was: false where this player must open it again for that. */
-    fun addSubtitle(s: Subtitle): Boolean = false
+    /** [s] added to what plays, and put on where [on], the video going on as it was: false where this player must open it again for that. */
+    fun addSubtitle(s: Subtitle, on: Boolean = true): Boolean = false
     fun selectAudio(id: String)
     fun selectHeight(height: Int)
     fun changeSpeed(to: Float)
@@ -560,6 +581,12 @@ interface Player {
     fun upscale(shaders: List<String>) {}
     /** How much of what [upscale] draws is seen, 0 to 1: the rest is the video as it is. */
     fun upscaleBy(strength: Float) {}
+    /** What is drawn over the picture ([look], [upscale]) can be seen as it plays now: ExoPlayer draws nothing over what the processor decodes. */
+    val drawsEffects: Boolean get() = true
+    /** This player draws them only over what the video chip decodes. */
+    val effectsNeedChip: Boolean get() = false
+    /** Pictures of this video drawn, and those left out as they came too late, counted since it began; null where a player doesn't tell. */
+    fun framesDrawn(): Pair<Int, Int>? = null
     /** The look and its dials while one is moved: drawn at once, before they are saved and [look] says them. */
     fun tune(e: VideoEffects) {}
     /** What [upscale] gives can be drawn here: false once the graphics chip has refused it. */

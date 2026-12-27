@@ -56,7 +56,8 @@ data class SpaceData(val shelf: Shelf = Shelf(), val kit: Kit = Kit(), /** Minut
  * What a private space has of its own among the settings, over the profile's while it is open (Du5ht, Discord): the speed every video in it
  * starts at, and who is asked for addresses ([Prefs.dns]); [dns] null, as outside. Sealed with it: it syncs and is backed up in it, and says nothing outside.
  */
-@Serializable data class SpaceOwn(val speed: Float = 1f, val dns: Resolver? = null, val dnsUrl: String = "")
+@Serializable data class SpaceOwn(val speed: Float = 1f, val dns: Resolver? = null, val dnsUrl: String = "",
+    /** NSFW titles saved outside it are taken in each time it opens ([Store.bringNsfwIn]). */ val bringNsfw: Boolean = true)
 
 /** Its lists of extensions keep only what is installed from them: the rest is fetched again when it opens. */
 fun Kit.slim() = copy(repos = repos.map { r -> r.copy(plugins = r.plugins.filter { p -> installed.any { it.info.internalName == p.internalName } }) })
@@ -112,7 +113,7 @@ class OpenSpace(val file: SpaceFile, val key: ByteArray, val outside: Shelf, val
     /** The secret half of its drop box ([SpaceData.box]). */ val boxSeed: ByteArray? = null,
     /** The websites of outside, waiting meanwhile as its shelf and extensions do. */ val outsideSites: List<MediaServer> = emptyList(),
     /** Its own settings ([SpaceData.own]). */ val own: SpaceOwn = SpaceOwn()) {
-    fun with(file: SpaceFile = this.file, key: ByteArray = this.key, outsideKit: Kit = this.outsideKit, lockAfter: Int = this.lockAfter, kept: Boolean = this.kept, pauseAway: Boolean = this.pauseAway, own: SpaceOwn = this.own) =
+    fun with(file: SpaceFile = this.file, key: ByteArray = this.key, outsideKit: Kit = this.outsideKit, outside: Shelf = this.outside, lockAfter: Int = this.lockAfter, kept: Boolean = this.kept, pauseAway: Boolean = this.pauseAway, own: SpaceOwn = this.own) =
         OpenSpace(file, key, outside, outsideKit, lockAfter, kept, pauseAway, boxSeed, outsideSites, own)
     /** As it is now, to be sealed. */
     fun data(shelf: Shelf, kit: Kit, kept: Boolean, settings: Map<String, Map<String, String>>, manga: Map<String, Map<String, kotlinx.serialization.json.JsonElement>>, sites: List<MediaServer>, marks: List<SitePin> = emptyList()) =

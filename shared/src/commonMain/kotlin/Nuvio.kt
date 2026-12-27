@@ -91,10 +91,12 @@ fun parseNuvioStreams(text: String, scraper: String): List<Stream> = runCatching
         val url = (listOf("url", "link", "stream", "file", "externalUrl").firstNotNullOfOrNull { s.s(it) } ?: hints?.s("directUrl") ?: hints?.s("url"))?.takeIf { it.startsWith("http") } ?: return@mapNotNull null
         fun heads(e: JsonElement?) = (e as? JsonObject)?.mapNotNull { (k, v) -> (v as? JsonPrimitive)?.contentOrNull?.let { k to it } }?.toMap()?.takeIf { it.isNotEmpty() }
         val headers = (heads(s["headers"] ?: o["headers"]) ?: heads((hints?.get("proxyHeaders") as? JsonObject)?.get("request")) ?: heads(hints?.get("headers")) ?: heads(s["requestHeaders"] ?: o["requestHeaders"]) ?: emptyMap()).filterKeys { !it.equals("Range", true) }
-        val label = listOfNotNull(any("name"), any("title")).distinct().joinToString(" ").replace(Regex("\\s+"), " ").ifEmpty { scraper }
+        val said = listOfNotNull(any("name"), any("title")).distinct()
+        val label = said.joinToString(" ").replace(Regex("\\s+"), " ").ifEmpty { scraper }
         val path = url.substringBefore('?').lowercase(); val type = any("type")?.lowercase()
-        Stream(if (label.contains(scraper, true)) label else "$scraper  $label", url, qualityIn(listOfNotNull(any("quality"), label).joinToString(" ")), if (path.endsWith(".m3u8") || type == "hls" || type == "m3u8") "M3U8" else if (path.endsWith(".mpd") || type == "dash") "DASH" else "VIDEO", headers, false, from = scraper)
-    }.distinctBy { it.url }
+        val named = label.contains(scraper, true)
+        Stream(if (named) label else "$scraper  $label", url, qualityIn(listOfNotNull(any("quality"), label).joinToString(" ")), if (path.endsWith(".m3u8") || type == "hls" || type == "m3u8") "M3U8" else if (path.endsWith(".mpd") || type == "dash") "DASH" else "VIDEO", headers, false, from = scraper, lines = linesSaid(said)?.let { if (named) it else "$scraper  $it" })
+    }.distinctBy { it.url }.let(SilentSizes::withSound)
 }.getOrDefault(emptyList())
 
 /** The subtitles a scraper's streams come with, each named by its language; one with nothing to say what it is in is just a subtitle. */

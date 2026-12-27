@@ -211,6 +211,41 @@ class RemoteTest {
         // The same by the remote alone, without a title.
         on { hand.leave() }; delay(300); on { hand.take(l.key) }; until("known again") { host.here.size == 1 }; on { hand.press(RemoteKey.Down) }; until("its keys are heard") { tvd.pressed.isNotEmpty() }
     } }
+    /** A screen taken off the phone's list takes the phone off its own; one that isn't open then, once it is. */
+    @Test fun leavesTheScreen() = runBlocking<Unit> { with(Two()) {
+        joined(); assertEquals(1, on { host.list.size })
+        on { hand.remove(hand.rows.single()) }; until("off the TV's list") { host.kept.phones.isEmpty() }; until("known to be") { ph.remoteHost.kept.leaving.isEmpty() }
+        assertTrue(on { hand.rows.isEmpty() }); assertTrue(on { ph.saved.remotes.isEmpty() })
+        val l = joined(); on { hand.take(l.key); host.shown(false) }; until("the TV is closed") { hand.live.isEmpty() }
+        on { hand.remove(hand.rows.single()) }; delay(300); assertEquals(1, on { host.kept.phones.size }); assertEquals(1, on { ph.remoteHost.kept.leaving.size })
+        on { host.shown(true) }; until("told once it opens") { host.kept.phones.isEmpty() && ph.remoteHost.kept.leaving.isEmpty() }
+    } }
+    /** Added again without being removed first: once on the TV, and still its remote. */
+    @Test fun addedAgain() = runBlocking<Unit> { with(Two()) {
+        joined(); on { ph.keepRemote(ph.saved.remotes.values.single().copy(called = "Den")) }; val was = on { host.kept.phones.single().id }
+        joined(); until("the first goes") { host.kept.phones.size == 1 && host.kept.phones.single().id != was }
+        until("still here") { hand.rows.singleOrNull()?.live != null }; assertEquals("Den", on { hand.rows.single().name })
+        on { hand.take(hand.rows.single().key!!); hand.press(RemoteKey.Down) }; until("its keys are heard") { tvd.pressed.isNotEmpty() }
+    } }
+    /** Each may be called something else on the other, and stays so when it comes back; empty: its own name again. */
+    @Test fun calledOtherwise() = runBlocking<Unit> { with(Two()) {
+        val l = joined(); val p = on { host.kept.phones.single() }; assertEquals("Pixel 9", on { host.nameOf(p) })
+        on { host.rename(p.id, " Mum's phone ") }; on { hand.take(l.key); hand.leave(); hand.take(l.key) }; until("here by it") { host.here == listOf("Mum's phone") }
+        assertEquals("Mum's phone", on { host.nameOf(host.kept.phones.single()) }); on { host.rename(p.id, "") }; assertEquals("Pixel 9", on { host.nameOf(host.kept.phones.single()) })
+        on { ph.keepRemote(ph.saved.remotes.values.single().copy(called = "Den")) }; assertEquals("Den", on { hand.rows.single().name }); assertEquals("Den", on { hand.now!!.name }); assertEquals("Bravia", on { hand.now!!.said })
+    } }
+    /** On one sync: by the names given there, at once; added with a code too, one phone and one screen; removed on the phone, gone from the TV till let in with a code. */
+    @Test fun onOneSync() = runBlocking<Unit> { if (E2E != null) return@runBlocking; with(Two()) {
+        synced(Profile("markmark12", "Mark", createdAt = 1)); there(); val me = on { ph.sync.state.device }; val its = on { tv.sync.state.device }
+        assertEquals(listOf(me), on { host.list.map { it.id } }); on { tv.sync.rename(me, "Mark's iPhone"); ph.sync.rename(its, "Mark's Laptop") }
+        assertEquals("Mark's iPhone", on { host.nameOf(host.list.single()) }); assertEquals("Mark's Laptop", on { hand.rows.single().name })
+        on { host.pair() }; val o = on { host.offer!! }; assertNull(on { hand.add(o.first, o.second) }); until("over both") { hand.live.size == 2 && host.kept.phones.single().dev.isNotEmpty() }
+        assertEquals("Mark's iPhone", on { host.nameOf(host.list.single()) }); assertEquals(1, on { hand.rows.size }); assertEquals("Mark's Laptop", on { hand.rows.single().name }); assertTrue(on { hand.mine(hand.rows.single().key!!) })
+        on { hand.remove(hand.rows.single()) }; until("gone from both") { host.list.isEmpty() && hand.rows.isEmpty() }; assertEquals(setOf(me), on { host.kept.away })
+        on { host.pair() }; val again = on { host.offer!! }; assertNull(on { hand.add(again.first, again.second) }); until("let in again") { hand.rows.singleOrNull()?.live != null && host.list.size == 1 }; assertTrue(on { host.kept.away.isEmpty() })
+        // Taken off the sync: off the list with it.
+        on { hand.leave() }; val n = on { host.kept.seen.size }; on { host.stillSynced(emptySet()) }; assertEquals(n, on { host.kept.seen.size }, "the server gave no answer"); on { host.stillSynced(setOf(its)) }; assertTrue(on { host.kept.seen.isEmpty() })
+    } }
     /** The screen forgot the phone without a word: greeted again, and told again. */
     @Test fun forgotten() = runBlocking<Unit> { if (E2E != null) return@runBlocking; with(Two()) {
         val l = joined(); relay.deaf = true; on { hand.play(ask(ph, "Lost"), l.key) }; delay(500); relay.deaf = false
@@ -252,6 +287,31 @@ class RemoteTest {
         val m = ask(ph, "Reply", at = 60_000).let { RemoteAsk(it.play, it.media.copy(source = "Kisskh Asia", repo = "https://l/repo.json", plugin = "Kisskh"), false) }
         on { hand.move(m, l.key) { gone++ } }; until("plays there", 15_000) { stage.opened.isNotEmpty() }; until("left here") { gone == 1 && hand.moving == null }; assertEquals(60_000L, stage.opened.single().startMs); assertEquals(l.key, on { hand.on })
     } }
+    /** The very stream goes along, both ways and with "Watch here": played at once by the other, by its address out there where it was an extension's own server's, whether it has the title's source or not. */
+    @Test fun sameStream() = runBlocking<Unit> { with(Two()) {
+        val l = joined(); var gone = 0; val a = ask(ph, "Alone", 1, at = 60_000); val (t, e) = show("Alone")
+        val local = Stream("VidBolt", "http://127.0.0.1:5000/g/a", 1080, "M3U8", mapOf("Referer" to "https://v/"), false)
+        on { ph.playedWith(t, e[1].data, local, listOf(Subtitle("English", "https://x/en.srt"), Subtitle("Malay", "http://127.0.0.1:5000/ms.vtt"))) }; delay(300)
+        assertNull(on { ph.linkToHand(t, e[1]) }, "only on this device")
+        on { ph.lastLinks.standsFor("src|" + e[1].data, local.url, OutThere("https://far.example/a.m3u8")) }
+        on { hand.move(a, l.key) { gone++ } }; until("plays there", 15_000) { stage.opened.isNotEmpty() }; until("left here") { gone == 1 }
+        val s = on { stage.opened.single() }; assertEquals(60_000L, s.startMs); assertEquals(e[1].data, s.episodes[s.index].data)
+        val got = on { tv.lastLink(s.title, e[1].data) }!!; assertEquals("https://far.example/a.m3u8", got.links.single().url); assertEquals("https://v/", got.links.single().headers["Referer"]); assertEquals(listOf("English"), got.subtitles.map { it.lang })
+        // It didn't play there: looked for as ever.
+        on { tv.lastLinkFailed(s.title, e[1].data) }; until("let go") { runBlocking { tv.lastLink(s.title, e[1].data) } == null }
+        // Another plays there since: the phone goes on with that one.
+        val (u, f) = show("Reply"); val far = Stream("Castle", "https://c.example/r.mkv", 1080, "VIDEO", emptyMap(), false)
+        on { tv.playedWith(u, f[0].data, far, emptyList()); stage.play(Screen.Play(u, f, 0, 0)) }; delay(300)
+        // Of this person's only: this phone was let in with a code, and so gets only what may be lent.
+        assertNotNull(on { tv.linkToHand(u, f[0], mine = false) }); assertNull(HandedLink.of(HandedLink(u, f[0].data, link = KeptLink(far.copy(url = "http://127.0.0.1/x"), at = 0)).json(), PartyMedia("Reply", "S", u.url, token(f[0].data))))
+    } }
+    /** Too many subtitles for the relay: they are left out, not the stream. */
+    @Test fun handedFits() {
+        val (t, e) = show("Long"); val m = PartyMedia("Long", "S", t.url, token(e[0].data))
+        val h = HandedLink(t, e[0].data, link = KeptLink(Stream("A", "https://a/a", 0, "VIDEO", emptyMap(), false), List(900) { Subtitle("English", "https://a/very/long/address/of/a/subtitle/$it.srt") }, 1))
+        val j = h.json()!!; assertTrue(j.toString().length <= 18_000); val back = HandedLink.of(j, m)!!; assertEquals("https://a/a", back.link.stream.url); assertTrue(back.link.subtitles.size in 50..400)
+        assertNull(HandedLink.of(j, m.copy(itemUrl = "https://k/Other"))); assertNull(HandedLink.of(j, null)); assertNull(HandedLink.of(JsonPrimitive("x"), m))
+    }
     /** One comes by IPv4 and the other by IPv6, so the relay takes them for two homes: the phone comes to the screen's own door, and is near on both sides. Without the line's key nobody is. */
     @Test fun sameHomeByItsDoor() = runBlocking<Unit> { if (E2E != null) return@runBlocking; with(Two(near = false)) {
         tvd.doors = true; on { host.shown(true); host.pair() }; val o = on { host.offer!! }; assertNull(on { hand.add(o.first, o.second) }); on { hand.look() }

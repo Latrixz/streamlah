@@ -26,15 +26,6 @@ internal fun directActions(store: Store, nav: Nav): List<Pair<String, () -> Unit
     (if (store.downloads.finding) tr("Looking for them…") else tr("Find my downloads")) to { store.downloads.findMine() },
 )
 
-/** [directActions], above the downloads. */
-@Composable
-fun DirectRow(nav: Nav, edge: androidx.compose.ui.unit.Dp) {
-    val store = LocalStore.current
-    FlowRow(Modifier.padding(start = edge, end = edge, bottom = 12.dp), Arrangement.spacedBy(10.dp), Arrangement.spacedBy(10.dp)) {
-        for ((name, go) in directActions(store, nav)) Chip(name, false, onClick = go)
-    }
-}
-
 /** Which title downloads found in the folder are: the person's own of that name, and what TMDB or AniList has. All in it are the one chosen. */
 @Composable
 fun WhichTitlePage(s: Screen.WhichTitle, nav: Nav) {
@@ -44,11 +35,13 @@ fun WhichTitlePage(s: Screen.WhichTitle, nav: Nav) {
     var anime by rememberSaveable { mutableStateOf(s.title.type in setOf("Anime", "AnimeMovie", "OVA")) }
     var asked by rememberSaveable { mutableIntStateOf(0) }
     var got by remember { mutableStateOf<List<Title>?>(null) }; var failed by remember { mutableStateOf<String?>(null) }
+    // An audiobook is one of the person's own, or none: TMDB and AniList have no such.
+    val book = remember(s.title) { store.books.isBook(s.title) }
     val words = remember(asked) { name.text.toString().trim() }
-    val mine = remember(asked, store.saved.library, store.saved.history) { store.own().filter { t -> !t.read && t.type != "Live" && t.type != MUSIC && t.source != DIRECT && t.key != s.title.key && words.isNotEmpty() && (t.name.contains(words, true) || words.contains(t.name, true) && t.name.length > 3) }.take(8) }
+    val mine = remember(asked, store.saved.library, store.saved.history) { store.own().filter { t -> t.read == s.title.read && (!t.read || t.type == s.title.type) && store.books.isBook(t) == book && t.type != "Live" && t.type != MUSIC && t.source != DIRECT && t.key != s.title.key && words.isNotEmpty() && (t.name.contains(words, true) || words.contains(t.name, true) && t.name.length > 3) }.take(8) }
     LaunchedEffect(asked, anime) {
-        got = null; failed = null; if (words.isEmpty()) { got = emptyList(); return@LaunchedEffect }
-        try { got = store.explore.find(if (anime) Exploring.Anime else Exploring.Films, words).items.take(24) } catch (e: CancellationException) { throw e } catch (e: Throwable) { failed = e.message ?: tr("Couldn't reach the title list. Try again in a moment.") }
+        got = null; failed = null; if (words.isEmpty() || book) { got = emptyList(); return@LaunchedEffect }
+        try { got = store.explore.find(if (s.title.type == NovelParts.KIND) Exploring.Novels else if (s.title.read) Exploring.Manga else if (anime) Exploring.Anime else Exploring.Films, words).items.take(24) } catch (e: CancellationException) { throw e } catch (e: Throwable) { failed = e.message ?: tr("Couldn't reach the title list. Try again in a moment.") }
     }
     if (store.platform.keys) LaunchedEffect(Unit) { first.take() }
     fun pick(t: Title) {
@@ -61,11 +54,11 @@ fun WhichTitlePage(s: Screen.WhichTitle, nav: Nav) {
         item { Column { PageName(tr("Which title is it?"), nav); Txt(if (s.onPick != null) tr("Its name and picture are those of the title you choose. The file stays as it is.") else tr("Its picture, and what your trackers are told, are those of the title you choose. The files stay as they are."), type.body, Modifier.padding(top = 8.dp), 4) } }
         item { Field(name, tr("Title"), Modifier.fillMaxWidth().focusRequester(first)) { asked++ } }
         item { FlowRow(Modifier.focusGroup(), horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(10.dp), itemVerticalAlignment = Alignment.CenterVertically) {
-            SlidingChoice(listOf(tr("Films & shows"), tr("Anime")), if (anime) 1 else 0) { anime = it == 1 }
+            if (!s.title.read && !book) SlidingChoice(listOf(tr("Films & shows"), tr("Anime")), if (anime) 1 else 0) { anime = it == 1 }
             Chip(tr("Search"), false, icon = Icons.search) { asked++ }
         } }
         if (mine.isNotEmpty()) { item { Txt(tr("In Library"), type.row, Modifier.padding(top = 8.dp)) }; items(mine, key = { "own " + it.key }) { t -> TitleLine(t) { pick(t) } } }
-        item { Txt(if (anime) "AniList" else "TMDB", type.row, Modifier.padding(top = 8.dp)) }
+        if (!book) item { Txt(if (anime || s.title.read) "AniList" else "TMDB", type.row, Modifier.padding(top = 8.dp)) }
         val l = got
         if (failed != null) item { Txt(failed!!, type.body, maxLines = 4) }
         else if (l == null) item { Box(Modifier.fillMaxWidth().padding(16.dp), Alignment.Center) { Busy() } }
@@ -81,7 +74,7 @@ private fun TitleLine(t: Title, onPick: () -> Unit) {
         Poster(t, 44.dp, 64.dp, radius = 8.dp) {}
         Column(Modifier.weight(1f)) {
             Txt(t.name, type.label, maxLines = 2)
-            Txt(listOfNotNull(if (t.isFilm) tr("Film") else tr("Series"), t.year?.toString(), store.source(t.source)?.name.takeIf { !t.explored }).joinToString("  ·  "), type.small, maxLines = 1)
+            Txt(listOfNotNull(if (t.read) null else if (t.isFilm) tr("Film") else tr("Series"), t.year?.toString(), store.source(t.source)?.name.takeIf { !t.explored }).joinToString("  ·  "), type.small, maxLines = 1)
         }
     }
 }

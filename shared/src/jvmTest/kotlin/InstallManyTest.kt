@@ -18,7 +18,8 @@ class InstallManyTest {
     )
     private var bad = true; private var gate: CompletableDeferred<Unit>? = null
     private suspend fun store(): Store {
-        val scope = CoroutineScope(Dispatchers.Unconfined); val files = HashMap<String, String>()
+        // One thread, as the app's own: what is kept is changed by it alone, and two changes at once lost one.
+        val scope = CoroutineScope(java.util.concurrent.Executors.newSingleThreadExecutor { Thread(it).apply { isDaemon = true } }.asCoroutineDispatcher()); val files = HashMap<String, String>()
         val p = object : Platform by DesktopPlatform(File("/tmp/none"), File("/tmp/none"), scope) {
             override suspend fun fetch(url: String) = web[url] ?: throw java.io.IOException("HTTP 404")
             override suspend fun follow(url: String) = url to fetch(url)
@@ -63,7 +64,7 @@ class InstallManyTest {
         val s = store(); val d = s.discovery; val add = d.gather(d.offers, s.saved).add.filter { it.name != "Z" }
         withTimeout(20_000) { d.many.start(add)!!.join() }
         val r = d.many.run!!
-        assertTrue(r.over); assertEquals(7, r.done); assertEquals(6, r.added); assertEquals(listOf("Bad"), r.failed.map { it.name })
+        assertTrue(r.over); assertEquals(7, r.done); assertEquals(listOf("Bad"), r.failed.map { it.name }); assertEquals(6, r.added)
         assertEquals(setOf("One", "Two", "Three"), s.saved.installed.map { it.info.internalName }.toSet())
         assertEquals(listOf("x", "y"), s.saved.nuvio.single().let { l -> l.scrapers.filter(l::on).map { it.id } }, "Z wasn't asked for")
         assertEquals(setOf("https://add.example", "https://v3-cinemeta.strem.io"), s.saved.addons.map { it.base }.toSet())

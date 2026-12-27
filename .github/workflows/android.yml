@@ -29,8 +29,6 @@ jobs:
           [ "$V" = "$WANT" ] || { echo "AppVersion.kt says $V, not $WANT" >&2; exit 1; }
       - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with: { distribution: zulu, java-version: "21" }
-      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
-        with: { go-version: "1.27.4", cache: false }
       - uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
       - name: Maven Central through Google's copy of it
         # Maven Central turns GitHub's shared machines away (429): here only, Google's mirror of it is asked first.
@@ -46,10 +44,6 @@ jobs:
           settingsEvaluated { s -> [s.pluginManagement.repositories, s.dependencyResolutionManagement.repositories].each { it.all { r -> if (central(r)) r.url = uri(mirror) } } }
           allprojects { buildscript.repositories.all { r -> if (central(r)) r.url = uri(mirror) }; repositories.all { r -> if (central(r)) r.url = uri(mirror) } }
           G
-      - name: TorrServer (torrserver/, GPL-3.0)
-        run: |
-          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;27.0.12077973" >/dev/null
-          ANDROID_NDK_HOME="$ANDROID_HOME/ndk/27.0.12077973" sh tools/torrserver.sh
       - name: Keys
         env:
           JKS: ${{ secrets.STREAMLAH_JKS }}
@@ -78,6 +72,7 @@ jobs:
           cp $T/androidApp-arm64-v8a-tv.apk "out/streamlah-android-tv-64bit-v$V.apk"
           cp $T/androidApp-armeabi-v7a-tv.apk "out/streamlah-android-tv-32bit-v$V.apk"
           rm -f keystore.properties trackers.local.json "$RUNNER_TEMP/release.jks"
+          python3 tools/apk-size.py out/*.apk
           cd out && sha256sum *.apk
       - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with: { subject-path: "out/*.apk" }

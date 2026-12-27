@@ -264,11 +264,10 @@ const val BOOKMARKS_SHELF = "bookmarks"
 @Composable
 fun BookmarksShelf(nav: Nav, all: List<Pair<String, Bookmark>>, edge: Dp) {
     val store = LocalStore.current; val type = LocalType.current
-    if (all.isEmpty()) return Row(Modifier.padding(start = edge, end = edge, top = 8.dp).widthIn(max = 900.dp).fillMaxWidth().background(Ink.raised, RoundedCornerShape(16.dp)).padding(horizontal = 16.dp, vertical = 14.dp), Arrangement.spacedBy(14.dp), Alignment.CenterVertically) {
-        HueTile(Icons.bookmark, Hue.orange, 36.dp)
-        Column(Modifier.weight(1f)) {
-            Txt(tr("No bookmarks yet"), type.label, maxLines = 3)
-            Txt(tr("Keep a page, a paragraph or a moment with the bookmark key while you read or watch."), type.small, Modifier.padding(top = 3.dp), 4)
+    if (all.isEmpty()) return PhoneScroll(nav) {
+        EmptyPage(Icons.bookmarks, tr("No bookmarks yet"), tr("Keep a page, a paragraph or a moment with the bookmark key while you read or watch."), emptyList()) {
+            // A TV has no arrow back on the page: something for its remote to be on.
+            if (store.platform.isTv) Button(tr("Back"), Icons.back, modifier = Modifier.focusRequester(nav.entry)) { nav.backToShelves() }
         }
     }
     val titles = remember(all) { all.groupBy { it.second.title.key }.values.toList() }

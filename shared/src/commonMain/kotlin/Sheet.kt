@@ -339,7 +339,7 @@ private fun NotesList(notes: ReleaseNotes, modifier: Modifier) {
  * of picture and file it is, and the rest of what it says. Every part of the name is in one of these, once.
  * Names of sources' streams aren't translated: none of this is either.
  */
-@Immutable data class StreamFace(val head: String, val size: String?, val tags: List<String>, val rest: List<String>, /** Its picture's height, 0 where it doesn't say. */ val height: Int = 0, /** Its name whole, as its source wrote it. */ val given: String = "") {
+@Immutable data class StreamFace(val head: String, val size: String?, val tags: List<String>, val rest: List<String>, /** Its picture's height, 0 where it doesn't say. */ val height: Int = 0, /** Its name whole, as its source wrote it. */ val given: String = "", /** [given] in its add-on's own lines ([Stream.lines]), where those came apart from it. */ val lines: String? = null) {
     /** Its height as it is said: 4K, 1080p. */
     val quality get() = heightName(height)
     /** Its size in bytes, roughly, to compare by: 0 where it doesn't say. */
@@ -482,7 +482,7 @@ fun StreamChoices(faces: List<StreamFace>, groups: List<StreamGroup>, first: Foc
             }
             item(key = "g" + g.key) {
                 Column(Modifier.fillMaxWidth().padding(top = if (g.name == null) 12.dp else 0.dp).clip(RoundedCornerShape(16.dp)).background(Ink.line)) {
-                    g.rows.forEachIndexed { n, i -> StreamRow(faces[i], whole, biggest, n > 0, (if (i == top) Modifier.focusRequester(first) else Modifier).then(if (i == held) Modifier.focusRequester(again) else Modifier), hold?.let { { it(i) } },
+                    g.rows.forEachIndexed { n, i -> StreamRow(faces[i], whole, biggest, n > 0, roomy, (if (i == top) Modifier.focusRequester(first) else Modifier).then(if (i == held) Modifier.focusRequester(again) else Modifier), hold?.let { { it(i) } },
                         // Narrow (a phone), a lone one only: another app's.
                         if (quick != null) remember(faces[i]) { quick(i) }.takeIf { roomy || it.size == 1 }.orEmpty() else emptyList()) { pick(i) } }
                 }
@@ -564,10 +564,28 @@ private fun ColumnScope.StreamsComing() {
     }
 }
 
+/** A name as its source wrote it, by lines: the first over the others. */
+fun givenLines(f: StreamFace): List<String> = (f.lines ?: f.given).lines().map { it.trim() }.filter { it.isNotEmpty() }
+
+private val fileEnd = Regex("""(?i)\.(mkv|mp4|avi|webm|ts|m2ts|mov|m4v)$""")
+/** A line that is the file's name: marked so, ending as one, or written with dots for spaces (The.Odyssey.2026.1080p). */
+internal fun isFileLine(l: String) = l.startsWith("📄") || fileEnd.containsMatchIn(l) || l.split(' ').any { w -> w.length > 15 && w.count { it == '.' } >= 3 && !w.startsWith("http") }
+
+/** The lines under a name's first: lighter than it, and the file's name, where it is the last, quieter still. */
+@Composable
+internal fun GivenLines(rest: List<String>, modifier: Modifier = Modifier) {
+    val type = LocalType.current; val style = type.label.copy(fontSize = 14.sp, fontWeight = FontWeight.Normal, lineHeight = 19.sp, color = Ink.ivory.copy(alpha = .86f))
+    val file = rest.lastOrNull()?.takeIf(::isFileLine); val said = if (file != null) rest.dropLast(1) else rest
+    Column(modifier) {
+        if (said.isNotEmpty()) Txt(said.joinToString("\n"), style, maxLines = 16)
+        if (file != null) Txt(file, type.small.copy(lineHeight = 18.sp), maxLines = 6)
+    }
+}
+
 /** One stream: its name, all it says and what it is, and its size with how it stands to the biggest. */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun StreamRow(f: StreamFace, /** Its name as given, rather than tidied ([Prefs.wholeStreamNames]). */ whole: Boolean, biggest: Double, ruled: Boolean, modifier: Modifier, onHold: (() -> Unit)?, /** Buttons at its end. */ quick: List<RowAction>, onClick: () -> Unit) {
+private fun StreamRow(f: StreamFace, /** Its name as given, rather than tidied ([Prefs.wholeStreamNames]). */ whole: Boolean, biggest: Double, ruled: Boolean, /** Room for its size and buttons beside all its lines; else they are beside the first alone. */ roomy: Boolean, modifier: Modifier, onHold: (() -> Unit)?, /** Buttons at its end. */ quick: List<RowAction>, onClick: () -> Unit) {
     val type = LocalType.current; val rule = Ink.panel; val accent = Ink.pandan; val track = Ink.ivory.copy(alpha = .1f)
     // A television's remote holds OK for them; a finger or a mouse has the dots too. A computer keeps them while its keys are
     // used: the mouse is still at hand, and the row doesn't change its width under the arrows.
@@ -578,7 +596,18 @@ private fun StreamRow(f: StreamFace, /** Its name as given, rather than tidied (
     val card = RoundedCornerShape(16.dp)
     // Its buttons, Right from the row; Left from the first comes back.
     val self = remember { FocusRequester() }; val into = remember { FocusRequester() }
-    Row(
+    val lines = if (whole && f.given.isNotEmpty()) remember(f) { givenLines(f) } else emptyList()
+    // As given, on a phone: its size, buttons and dots beside its first line, the others the row's whole width.
+    val below = !roomy && lines.size > 1
+    val sized = @Composable {
+        if (f.size != null) Txt(f.size, type.label.copy(fontSize = 15.sp, fontWeight = FontWeight.Bold))
+        if (f.size != null && biggest > 0) Box(Modifier.padding(top = 6.dp).width(56.dp).height(4.dp).drawBehind {
+            val r = CornerRadius(2.dp.toPx())
+            drawRoundRect(track, cornerRadius = r)
+            drawRoundRect(accent, size = Size(size.width * (f.bytes / biggest).toFloat().coerceIn(.06f, 1f), size.height), cornerRadius = r)
+        })
+    }
+    Column(
         modifier.fillMaxWidth().onFocusChanged { lit = it.hasFocus }
             .then(if (quick.isEmpty()) Modifier else Modifier.focusRequester(self).onPreviewKeyEvent { k ->
                 k.type == KeyEventType.KeyDown && k.key == Key.DirectionRight && runCatching { into.requestFocus(); true }.getOrDefault(false)
@@ -586,27 +615,28 @@ private fun StreamRow(f: StreamFace, /** Its name as given, rather than tidied (
             .pressable(0.dp, inside = card, onLong = onHold, onClick = onClick)
             .drawBehind { if (ruled) drawRect(rule, Offset.Zero, Size(size.width, 1.dp.toPx())) }
             .padding(start = 14.dp, end = 14.dp, top = 12.dp, bottom = 12.dp),
-        Arrangement.spacedBy(12.dp), Alignment.CenterVertically,
     ) {
-        if (whole && f.given.isNotEmpty()) Txt(f.given, type.label.copy(fontSize = 14.5.sp, lineHeight = 20.sp), Modifier.weight(1f), maxLines = 12)
-        else Column(Modifier.weight(1f), Arrangement.spacedBy(3.dp)) {
-            Txt(f.head, type.label.copy(fontSize = 14.5.sp, fontWeight = FontWeight.Bold, lineHeight = 19.sp), maxLines = 6)
-            // What the badges don't say, in a line; then the badges.
-            val facts = remember(f) { factsOf(f) }; val badges = remember(f) { badgesOf(f) }
-            if (facts.isNotEmpty()) Txt(facts.joinToString("  ·  "), type.small.copy(lineHeight = 16.sp), maxLines = 10)
-            StreamBadges(badges, Modifier.padding(top = 5.dp))
+        Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(12.dp), if (lines.isEmpty()) Alignment.CenterVertically else Alignment.Top) {
+            if (lines.isNotEmpty()) Column(Modifier.weight(1f)) {
+                Txt(lines[0], type.label.copy(fontSize = 14.5.sp, fontWeight = FontWeight.Bold, lineHeight = 20.sp), maxLines = 12)
+                if (!below && lines.size > 1) GivenLines(lines.drop(1), Modifier.padding(top = 2.dp))
+            }
+            else Column(Modifier.weight(1f), Arrangement.spacedBy(3.dp)) {
+                Txt(f.head, type.label.copy(fontSize = 14.5.sp, fontWeight = FontWeight.Bold, lineHeight = 19.sp), maxLines = 6)
+                // What the badges don't say, in a line; then the badges.
+                val facts = remember(f) { factsOf(f) }; val badges = remember(f) { badgesOf(f) }
+                if (facts.isNotEmpty()) Txt(facts.joinToString("  ·  "), type.small.copy(lineHeight = 16.sp), maxLines = 10)
+                StreamBadges(badges, Modifier.padding(top = 5.dp))
+            }
+            if (below) { if (f.size != null) Column(horizontalAlignment = Alignment.End) { sized() }; if (quick.isNotEmpty()) RowActions(quick, into, self) }
+            else if (f.size != null || quick.isNotEmpty()) Column(horizontalAlignment = Alignment.End) {
+                sized()
+                // Its buttons under its size: the row's end one tidy column.
+                if (quick.isNotEmpty()) Box(Modifier.padding(top = 10.dp)) { RowActions(quick, into, self) }
+            }
+            if (dots) Box(Modifier.offset(x = 6.dp).size(32.dp).pressable(16.dp, onClick = onHold!!), Alignment.Center) { Icon(Icons.dots, 18.dp, Ink.mute) }
         }
-        if (f.size != null || quick.isNotEmpty()) Column(horizontalAlignment = Alignment.End) {
-            if (f.size != null) Txt(f.size, type.label.copy(fontSize = 15.sp, fontWeight = FontWeight.Bold))
-            if (f.size != null && biggest > 0) Box(Modifier.padding(top = 6.dp).width(56.dp).height(4.dp).drawBehind {
-                val r = CornerRadius(2.dp.toPx())
-                drawRoundRect(track, cornerRadius = r)
-                drawRoundRect(accent, size = Size(size.width * (f.bytes / biggest).toFloat().coerceIn(.06f, 1f), size.height), cornerRadius = r)
-            })
-            // Its buttons under its size: the row's end one tidy column.
-            if (quick.isNotEmpty()) Box(Modifier.padding(top = 10.dp)) { RowActions(quick, into, self) }
-        }
-        if (dots) Box(Modifier.offset(x = 6.dp).size(32.dp).pressable(16.dp, onClick = onHold!!), Alignment.Center) { Icon(Icons.dots, 18.dp, Ink.mute) }
+        if (below) GivenLines(lines.drop(1), Modifier.padding(top = 2.dp))
     }
 }
 

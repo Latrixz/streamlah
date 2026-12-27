@@ -77,6 +77,12 @@ class MusicLooksTest {
         onNodeWithText("Songs").assertExists()
     }
     @Test fun album() = shot("music-album", "en", false, { remember { Screen.MusicOf(MusicItem(MusicKind.Album, "al1", "Harbour Songs", "fake")) }.let { sc -> MusicPageScreen(sc, it) } })
+    /** With a computer's keys: Down from the way back goes into the album. */
+    @Test fun downFromBack() { var moves: androidx.compose.ui.focus.FocusManager? = null
+        shot("music-album-down", "en", true, { moves = androidx.compose.ui.platform.LocalFocusManager.current; remember { Screen.MusicOf(MusicItem(MusicKind.Album, "al1", "Harbour Songs", "fake")) }.let { sc -> MusicPageScreen(sc, it) } }, mini = false) {
+            val back = onNode(hasContentDescription(tr("Back")) and hasClickAction()); back.requestFocus(); waitForIdle()
+            runOnIdle { moves!!.moveFocus(androidx.compose.ui.focus.FocusDirection.Down) }; waitForIdle(); back.assertIsNotFocused(); assertTrue(onAllNodes(isFocused()).fetchSemanticsNodes().isNotEmpty())
+        } }
     @Test fun artistTamil() = shot("music-artist-ta", "ta", false, { remember { Screen.MusicOf(MusicItem(MusicKind.Artist, "a0", "Nadia Rahman", "fake")) }.let { sc -> MusicPageScreen(sc, it) } }) { s -> playing(s) }
     @Test fun library() = shot("music-library", "en", false, { MusicScreen(it) }) { s ->
         runOnIdle { s.music.like(song(1)); s.music.like(song(2)); s.music.newList("Road trip", listOf(song(3))); s.music.follow(MusicItem(MusicKind.Artist, "a0", "Nadia Rahman", "fake")); s.music.shown = MusicStore.LIBRARY }

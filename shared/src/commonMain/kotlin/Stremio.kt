@@ -55,7 +55,7 @@ const val ADDON_GROUP = "group:"
 /** A source's rows as the person arranged them ([Prefs.catalogs]): [order] first, by their keys, and those [hidden] not shown. */
 @Serializable @Immutable data class RowsLayout(val order: List<String> = emptyList(), val hidden: Set<String> = emptySet())
 /** One of the rows an add-on or a group shows on Home: its catalog, and its key ([Row.section]). */
-@Immutable data class AddonRow(val addon: Addon, val catalog: AddonCatalog, val key: String) { val name get() = catalog.name.ifEmpty { tr("Titles") } }
+@Immutable data class AddonRow(val addon: Addon, val catalog: AddonCatalog, val key: String, /** Only this genre (or year) of it, by its own word. */ val genre: String? = null) { val name get() = catalog.name.ifEmpty { tr("Titles") } }
 
 /**
  * Explore's kind of a catalog's type: films, series, anime and live TV as they are; an add-on's own word (HdHub's "HdHub", whose
@@ -144,6 +144,19 @@ fun parseAddon(base: String, text: String): Addon? = runCatching {
     )
 }.getOrNull()
 
+/** The catalogs an add-on's manifest [text] says can be asked by a genre, with the genres it lists; those that can't be asked without one too, but none that needs something else besides. */
+fun parseGenres(text: String): List<Pair<AddonCatalog, List<String>>> = runCatching {
+    lax.parseToJsonElement(text).jsonObject.list("catalogs").mapNotNull { it as? JsonObject }.mapNotNull { c ->
+        val extra = c.list("extra").mapNotNull { it as? JsonObject }
+        val must = extra.filter { (it["isRequired"] as? JsonPrimitive)?.booleanOrNull == true }.mapNotNull { it.s("name") } + c.words("extraRequired")
+        if (must.any { it != "genre" }) return@mapNotNull null
+        val names = extra.mapNotNull { it.s("name") } + c.words("extraSupported")
+        val options = extra.firstOrNull { it.s("name") == "genre" }?.words("options").orEmpty().ifEmpty { if ("genre" in names || names.isEmpty()) c.words("genres") else emptyList() }
+        if (options.isEmpty()) null
+        else AddonCatalog(c.s("type") ?: return@mapNotNull null, c.s("id") ?: return@mapNotNull null, c.s("name") ?: "", "search" in names, "skip" in names, must.isNotEmpty()) to options
+    }
+}.getOrDefault(emptyList())
+
 private fun kindOf(type: String) = when (type) { "movie" -> "Movie"; "series" -> "TvSeries"; "anime" -> "Anime"; "tv", "channel" -> "Live"; else -> type.replaceFirstChar { it.uppercase() } }
 
 fun parseMetas(text: String, source: String): List<Title> = runCatching {
@@ -215,6 +228,10 @@ fun qualityIn(text: String): Int {
     }
 }
 
+/** What an add-on wrote of a stream, in its own lines: spaces tidied within each, empty ones (a blank or a mark that shows nothing in them too) left out. Null where it is one line. */
+fun linesSaid(parts: List<String>): String? = parts.flatMap { it.lines() }.map { it.replace(Regex("\\s+"), " ").trim() }
+    .filter { l -> l.any { !it.isWhitespace() && it !in "\u200B\u200C\u200D\u2060\u2800\uFEFF\uFE0F" } }.takeIf { it.size > 1 }?.joinToString("\n")
+
 /** Streams that can be played straight, and [torrents]: played only as they are chosen, where this device can. */
 class AddonStreams(val links: List<Stream>, val torrents: List<Stream>, /** Those given with a stream, each knowing which. */ val subtitles: List<Subtitle> = emptyList(),
     /** What went wrong, as the add-on says it in a stream that isn't one (AIOStreams' "[❌]" ones): its own words. */ val errors: List<String> = emptyList())
@@ -230,7 +247,8 @@ fun parseStreams(text: String, addon: String): AddonStreams = runCatching {
     }
     // The file's size, as Stremio's own field for it says (behaviorHints.videoSize), a number or a number in quotes.
     fun sizeOf(hints: JsonObject?) = (hints?.get("videoSize") as? JsonPrimitive)?.contentOrNull?.toDoubleOrNull()?.takeIf { it > 0 && it < 1e14 }?.toLong() ?: 0
-    fun words(s: JsonObject) = listOfNotNull(s.s("name"), s.s("title") ?: s.s("description")).joinToString(" ").replace(Regex("\\s+"), " ")
+    fun said(s: JsonObject) = listOfNotNull(s.s("name"), s.s("title") ?: s.s("description"))
+    fun words(s: JsonObject) = said(s).joinToString(" ").replace(Regex("\\s+"), " ")
     AddonStreams(all.mapNotNull { s ->
         val url = s.s("url")?.takeIf { it.startsWith("http") } ?: return@mapNotNull null
         val words = words(s)
@@ -241,13 +259,13 @@ fun parseStreams(text: String, addon: String): AddonStreams = runCatching {
         val path = url.substringBefore('?').lowercase()
         keepSubtitles(s, url)
         // Its file's name, where the add-on says it (Torrentio's debrid links): what kind of file a bare address gives (AirPlay can't open Matroska).
-        Stream(words.ifEmpty { addon }, url, qualityIn(words), if (path.endsWith(".m3u8")) "M3U8" else if (path.endsWith(".mpd")) "DASH" else "VIDEO", headers, false, hints?.s("filename"), from = addon, bytes = sizeOf(hints))
+        Stream(words.ifEmpty { addon }, url, qualityIn(words), if (path.endsWith(".m3u8")) "M3U8" else if (path.endsWith(".mpd")) "DASH" else "VIDEO", headers, false, hints?.s("filename"), from = addon, bytes = sizeOf(hints), lines = linesSaid(said(s)))
     }.distinctBy { it.url }, all.mapNotNull { s ->
         val magnet = s.s("infoHash")?.takeIf { Regex("(?i)^[a-f0-9]{40}$|^[a-z2-7]{32}$").matches(it) }?.let { magnetOf(it, null, s.words("sources"), s.whole("fileIdx")) }
             ?: s.s("url")?.takeIf { it.startsWith("magnet:") } ?: return@mapNotNull null
         val words = words(s)
         keepSubtitles(s, magnet)
-        Stream(words.ifEmpty { addon }, magnet, qualityIn(words), TORRENT, emptyMap(), false, (s["behaviorHints"] as? JsonObject)?.s("filename"), from = addon, bytes = sizeOf(s["behaviorHints"] as? JsonObject))
+        Stream(words.ifEmpty { addon }, magnet, qualityIn(words), TORRENT, emptyMap(), false, (s["behaviorHints"] as? JsonObject)?.s("filename"), from = addon, bytes = sizeOf(s["behaviorHints"] as? JsonObject), lines = linesSaid(said(s)))
     }.distinctBy { it.url }, given.distinctBy { it.url }, all.mapNotNull(::errorIn).distinct())
 }.getOrDefault(AddonStreams(emptyList(), emptyList()))
 

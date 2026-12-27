@@ -159,7 +159,7 @@ internal fun BookPagesView(
             with(density) {
                 val c = Constraints(maxWidth = column.roundToPx())
                 val headH = measurer.measure(name, small, maxLines = 2, overflow = TextOverflow.Ellipsis, constraints = c).size.height +
-                    (if (label != null) 6.dp.toPx() + measurer.measure(label, big, maxLines = 3, overflow = TextOverflow.Ellipsis, constraints = c).size.height else 0f) + 26.dp.toPx()
+                    (if (label != null) 6.dp.toPx() + measurer.measure(label, big, maxLines = 3, overflow = TextOverflow.Ellipsis, constraints = c).size.height else 0f) + maxOf(26.dp, gap).toPx()
                 bookPages(got, high.toPx(), gap.toPx(), headH, 150.dp.toPx()) { i -> (got[i] as? Passage.Text)?.let { measurer.measure(it.text, if (it.heading) heading else words, constraints = c).laidLines() } }
             }
         }

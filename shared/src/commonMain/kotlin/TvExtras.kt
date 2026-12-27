@@ -19,6 +19,9 @@ import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 
 /** When a key, a click or a touch last came; and whether the screensaver is over everything now. */
 object Idle {
@@ -51,11 +54,16 @@ fun dayTime(mins: Long): String {
     return if (h < 12) tr("{1} AM", t) else tr("{1} PM", t)
 }
 
-/** The time, a minute at a time. */
+/** The time, a minute at a time; right at once as the app is come back to (a wait doesn't go on while a phone sleeps), and not counted out of sight. */
 @Composable
 fun rememberClock(): String {
     val platform = LocalStore.current.platform
-    val now by produceState(clockText(platform.now())) { while (true) { value = clockText(platform.now()); delay(1_000L * (60 - (platform.now() / 1000 % 60)).coerceAtLeast(1)) } }
+    val life = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
+    val now by produceState(clockText(platform.now()), life) {
+        life.currentStateFlow.map { it.isAtLeast(androidx.lifecycle.Lifecycle.State.STARTED) }.distinctUntilChanged().collectLatest { seen ->
+            while (seen) { value = clockText(platform.now()); delay(1_000L * (60 - (platform.now() / 1000 % 60)).coerceAtLeast(1)) }
+        }
+    }
     return now
 }
 

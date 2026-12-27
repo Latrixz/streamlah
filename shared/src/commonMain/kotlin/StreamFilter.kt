@@ -82,7 +82,7 @@ fun lightName(l: String) = if (l == "DV") "Dolby Vision" else l
  */
 @Immutable class StreamLine(val face: StreamFace, val from: String?, val torrent: Boolean, val langs: Set<String>, val stream: Boolean, val release: String?, val lights: Set<String>, val seeds: Int = 0, /** The stream itself, for the person's own order. */ val of: Stream? = null)
 
-fun streamLine(label: String, s: Stream?, stream: Boolean = s != null) = streamFace(label).let { if (it.size == null && s != null && s.bytes > 0) it.copy(size = sizeText(s.bytes)) else it }.let { f ->
+fun streamLine(label: String, s: Stream?, stream: Boolean = s != null) = streamFace(label).let { if (it.size == null && s != null && s.bytes > 0) it.copy(size = sizeText(s.bytes)) else it }.let { if (s?.lines != null) it.copy(lines = s.lines) else it }.let { f ->
     StreamLine(f, s?.from?.trim()?.ifEmpty { null }, s?.torrent == true, languagesIn(s?.name ?: label), stream, releaseOf(s?.name ?: label), lightsOf(f), seedsIn(s?.name ?: label), s)
 }
 

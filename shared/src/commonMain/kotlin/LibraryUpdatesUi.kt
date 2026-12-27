@@ -7,6 +7,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.foundation.focusGroup
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
@@ -55,19 +57,55 @@ internal fun arrangedLibrary(store: Store, list: List<Title>): List<Title> {
 internal fun readNew(nav: Nav, t: Title, e: Episode) =
     nav.push(if (t.type == NovelParts.KIND) Screen.Novel(t, listOf(e), 0, partial = true) else Screen.Read(t, listOf(e), 0, 0, partial = true))
 
-/** Update now (how far it is while it goes): [list] alone, or the whole library where it is null. */
+/** Update now, and while it goes how far it is, pressed to stop it: [list] alone, or the whole library (of one [kind]) where it is null. */
 @Composable
-private fun UpdateChip(list: List<Title>?, modifier: Modifier = Modifier) {
+internal fun UpdateChip(list: List<Title>?, modifier: Modifier = Modifier, kind: Media? = null) {
     val store = LocalStore.current
     val going = store.updating
-    Chip(going?.let { (a, b) -> tr("Updating {1} of {2}", a, b) } ?: tr("Update now"), false, modifier, icon = Icons.refresh) {
-        if (going == null) store.scope.launch { store.updateLibrary(true, list) }
+    Chip(going?.let { (a, b) -> tr("Stop updating ({1} of {2})", a, b) } ?: tr("Update now"), false, modifier, icon = if (going == null) Icons.refresh else Icons.close) {
+        if (going == null) store.scope.launch { store.updateLibrary(true, list, kind) } else store.stopUpdate()
+    }
+}
+
+/** The collections that hold manga or novels: those whose update can be turned off. */
+internal fun updatable(store: Store) = store.saved.collections.filter { c -> c.items.any { it.forReading } }
+/** How many of them update, of how many, those in no collection among them. */
+internal fun updatedCount(store: Store): String { val all = updatable(store); return tr("{1} of {2}", all.count { it.updates } + (if (store.prefs.orders.updateLoose) 1 else 0), all.size + 1) }
+
+/** Which collections update, beside Update now: only where there are any. */
+@Composable
+internal fun WhichUpdateChip(nav: Nav) {
+    if (updatable(LocalStore.current).isNotEmpty()) Chip(tr("Collections to update"), false, after = Icons.down) { nav.whichUpdate = true }
+}
+
+/** Which collections are asked for new chapters when the whole library is (Shadow Monarch: "which list to update, which to don't"). */
+@Composable
+fun BoxScope.WhichUpdatePanel(nav: Nav, slide: Modifier) {
+    val store = LocalStore.current
+    fun close() { if (nav.whichUpdate != null) { nav.whichUpdate = null; nav.closedSheet++ } }
+    val first = remember { androidx.compose.ui.focus.FocusRequester() }
+    LaunchedEffect(Unit) { first.take() }
+    val all = updatable(store); val loose = store.prefs.orders.updateLoose
+    val placed = remember(store.saved.collections) { store.saved.collections.flatMapTo(HashSet()) { c -> c.items.map { it.key } } }
+    val alone = remember(store.saved.library, placed) { store.saved.library.count { it.forReading && it.key !in placed } }
+    Panel(::close, slide, nav.whichUpdate != null) {
+        MenuHead(null, tr("Collections to update"), null, Modifier.padding(horizontal = 24.dp), signArt(Icons.refresh, Hue.pink))
+        Txt(tr("Everything in a ticked collection is checked for new chapters. Update now inside a collection always checks it."), LocalType.current.small, Modifier.padding(horizontal = 24.dp), 6)
+        LazyColumn(Modifier.weight(1f, fill = false).padding(horizontal = 24.dp)) { item { MenuCard(
+            listOf(MenuRow(tr("Titles in no collection"), note = counted(alone, "title"), tick = loose, focus = first) { store.setPrefs { p -> p.copy(orders = p.orders.copy(updateLoose = !loose)) } }) +
+                all.map { c -> MenuRow(c.label, note = counted(c.items.count { it.forReading }, "title"), tick = c.updates) { store.setUpdates(setOf(c.id), !c.updates) } }) } }
+        // Only one of many: none, then that one.
+        val every = loose && all.all { it.updates }
+        Column(Modifier.padding(horizontal = 24.dp), Arrangement.spacedBy(8.dp)) {
+            Button(if (every) tr("Select none") else tr("Select all"), modifier = Modifier.fillMaxWidth()) { store.setPrefs { p -> p.copy(orders = p.orders.copy(updateLoose = !every)) }; store.setUpdates(all.mapTo(HashSet()) { it.id }, !every) }
+            Button(tr("Done"), null, Look.Primary, Modifier.fillMaxWidth()) { close() }
+        }
     }
 }
 
 /** When the library was last updated, quietly. */
 @Composable
-private fun UpdatedWhen(modifier: Modifier = Modifier) {
+internal fun UpdatedWhen(modifier: Modifier = Modifier) {
     val store = LocalStore.current
     val at = store.chapterLog.at
     if (at > 0 && store.updating == null) Txt(tr("Last updated {1}", ago(store.platform.now() - at)), LocalType.current.small, modifier, 1)
@@ -78,11 +116,12 @@ private fun UpdatedWhen(modifier: Modifier = Modifier) {
  * Unread, Downloaded and Started (each narrowing it, together), and its order.
  */
 @Composable
-internal fun LibraryTools(nav: Nav, list: List<Title>, whole: Boolean, edge: Dp) {
+internal fun LibraryTools(nav: Nav, list: List<Title>, whole: Boolean, edge: Dp, /** All of one kind's Library: that kind alone is updated. */ kind: Media? = null) {
     val store = LocalStore.current
     val p = store.prefs
     Margins(edge, edge) { val drag = rememberLazyListState(); LazyRow(state = drag, modifier = Modifier.mouseDrags(drag).focusGroup(), contentPadding = PaddingValues(start = edge, end = edge, bottom = 6.dp), horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
-        item(key = "update") { UpdateChip(list.takeIf { !whole }) }
+        item(key = "update") { UpdateChip(list.takeIf { !whole }, kind = kind) }
+        if (whole) item(key = "which") { WhichUpdateChip(nav) }
         item(key = "line") { Parting() }
         items(LibraryOnly.entries, key = { "only" + it.name }) { o ->
             Chip(o.label, o in p.libraryOnly) { store.setPrefs { it.copy(libraryOnly = if (o in it.libraryOnly) it.libraryOnly - o else it.libraryOnly + o) } }
@@ -108,19 +147,14 @@ internal fun PlannedChapters(nav: Nav, titles: List<Title>, edge: Dp) {
     val store = LocalStore.current; val type = LocalType.current
     val ours = remember(titles) { titles.associateBy { it.key } }
     val news = remember(store.chapterLog.news, ours) { store.chapterLog.news.mapNotNull { n -> ours[n.key]?.let { it to n } }.take(PLANNED_NEWS) }
-    // A phone's by the day they were found, as Updates has them.
-    if (!LocalWide.current) return Column(Modifier.padding(horizontal = edge), Arrangement.spacedBy(6.dp)) {
+    // By the day they were found, as Updates has them. A wide screen's are cards in a row ([WidePlanner]).
+    Column(Modifier.padding(horizontal = edge), Arrangement.spacedBy(6.dp)) {
         Row(Modifier.padding(bottom = 4.dp), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) { Box(Modifier.weight(1f)) { UpdatedWhen() }; UpdateChip(titles) }
         if (news.isEmpty()) Txt(tr("No new chapters yet"), type.body, Modifier.padding(vertical = 4.dp), 2)
         for ((day, some) in news.groupBy { localDay(it.second.at) }) {
             Txt(dayText(day), type.small.copy(fontSize = 13.sp), Modifier.padding(top = 8.dp, bottom = 2.dp))
             for ((t, n) in some) key(lineKey(n)) { NewChapterLine(nav, t, n, Modifier, null, {}) {} }
         }
-    }
-    Column(Modifier.padding(horizontal = edge), Arrangement.spacedBy(6.dp)) {
-        Row(Modifier.padding(bottom = 4.dp), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) { UpdateChip(titles); UpdatedWhen() }
-        if (news.isEmpty()) Txt(tr("No new chapters yet"), type.body, Modifier.padding(vertical = 4.dp), 2)
-        for ((t, n) in news) key(lineKey(n)) { NewChapterLine(nav, t, n, Modifier, null, {}) {} }
     }
 }
 
@@ -138,22 +172,17 @@ internal fun UpdatesShelf(nav: Nav, edge: Dp, /** A kind's Library's: its titles
     // The chapters chosen, by their lines' keys; null when not choosing. Back stops it.
     var picked by remember { mutableStateOf<Set<String>?>(null) }
     store.platform.BackHandler(picked != null) { picked = null }
-    Row(Modifier.padding(start = edge, end = edge, bottom = 6.dp), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
-        UpdateChip(null, if (news.isEmpty()) Modifier.focusRequester(nav.entry) else Modifier)
-        if (news.isNotEmpty() && picked == null) Chip(tr("Select"), false, icon = Icons.check) { picked = emptySet() }
+    if (news.isEmpty()) return UpdatesNothing(nav, saved.values.filter { it.forReading }, kind)
+    // Along where they don't all fit (a phone, a long language).
+    Row(Modifier.horizontalScroll(rememberScrollState()).padding(start = edge, end = edge, bottom = 6.dp), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
+        UpdateChip(null, Modifier, kind)
+        if (picked == null) Chip(tr("Select"), false, icon = Icons.check) { picked = emptySet() }
+        WhichUpdateChip(nav)
         UpdatedWhen()
-    }
-    if (news.isEmpty()) return Row(Modifier.padding(start = edge, end = edge, top = 8.dp).widthIn(max = 900.dp).fillMaxWidth().background(Ink.raised, RoundedCornerShape(16.dp)).padding(horizontal = 16.dp, vertical = 14.dp), Arrangement.spacedBy(14.dp), Alignment.CenterVertically) {
-        HueTile(Icons.refresh, Hue.pink, 36.dp)
-        Column(Modifier.weight(1f)) {
-            Txt(tr("No new chapters yet"), type.label, maxLines = 3)
-            Txt(if (store.prefs.libraryEvery == 0) tr("Press Update now to check the manga and novels you save for new chapters.")
-                else tr("The manga and novels you save are checked for new chapters by themselves. Press Update now to check at once."), type.small, Modifier.padding(top = 3.dp), 4)
-        }
     }
     picked?.let { p -> ChapterPickBar(store, news, p, { picked = it }, Modifier.padding(start = edge, end = edge, top = 4.dp, bottom = 4.dp)) }
     fun toggle(keys: Collection<String>) { picked = picked?.let { if (keys.all { k -> k in it }) it - keys.toSet() else it + keys } }
-    val (pulls, pullMark) = rememberPull(store.updating != null) { store.scope.launch { store.updateLibrary(true) } }
+    val (pulls, pullMark) = rememberPull(store.updating != null) { store.scope.launch { store.updateLibrary(true, kind = kind) } }
     val days = remember(news) { news.groupBy { localDay(it.second.at) }.toList() }
     Box(Modifier.fillMaxSize()) {
         Margins(14.dp, 70.dp) { val listState = rememberLazyListState(); LazyColumn(Modifier.then(pulls).scrollBar(listState), listState, contentPadding = PaddingValues(edge, 6.dp, edge, 110.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -171,6 +200,24 @@ internal fun UpdatesShelf(nav: Nav, edge: Dp, /** A kind's Library's: its titles
             }
         } }
         pullMark()
+    }
+}
+
+/** Updates with no new chapters: found by themselves or by Update now, or, with nothing saved to read, the way to something. */
+@Composable
+private fun UpdatesNothing(nav: Nav, saved: List<Title>, kind: Media?) {
+    val store = LocalStore.current; val going = store.updating
+    PhoneScroll(nav) {
+        if (saved.isEmpty()) EmptyPage(Icons.bell, tr("Nothing to follow yet"), tr("Save a manga or novel, and its new chapters come here."), emptyList()) {
+            Ivory(tr("Find something"), Icons.search, Modifier.focusRequester(nav.entry)) { findSomething(nav) }
+        } else EmptyPage(Icons.bell, tr("No new chapters yet"), if (store.prefs.libraryEvery == 0) tr("Press Update now to check the manga and novels you save for new chapters.")
+            else tr("The manga and novels you save are checked for new chapters by themselves. Press Update now to check at once."), saved) {
+            Ivory(going?.let { (a, b) -> tr("Stop updating ({1} of {2})", a, b) } ?: tr("Update now"), if (going == null) Icons.refresh else Icons.close, Modifier.focusRequester(nav.entry)) {
+                if (going == null) store.scope.launch { store.updateLibrary(true, kind = kind) } else store.stopUpdate()
+            }
+            if (updatable(store).isNotEmpty()) Button(tr("Collections to update")) { nav.whichUpdate = true }
+            UpdatedWhen(Modifier.align(Alignment.CenterVertically))
+        }
     }
 }
 

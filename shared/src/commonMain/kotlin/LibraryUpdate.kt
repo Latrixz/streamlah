@@ -26,7 +26,16 @@ val Title.forReading get() = type == MangaParts.KIND || type == NovelParts.KIND
     val upTo: Float? = null,
     /** When its newest chapter was put up, as its source says (ms); 0 where it says of none. */
     val latest: Long = 0,
+    /** Its genres say it is for adults ([nsfwByGenre]), whatever its source is. */
+    val nsfw: Boolean = false,
 )
+
+/**
+ * Whether a title's genres say it is for adults: most sources hold both (MangaDex, a list calls such "mixed"), so the source
+ * alone doesn't tell. Only what says so outright: Mature, Smut and Ecchi are on much that isn't.
+ */
+fun nsfwByGenre(genres: List<String>) = genres.any { g -> g.substringAfterLast(':').trim().lowercase() in NSFW_GENRES }
+private val NSFW_GENRES = setOf("hentai", "adult", "adults only", "erotica", "porn", "pornographic", "pornography", "nsfw", "18+", "+18", "r18", "r-18", "r18+")
 
 /** A chapter's date as a source gives it, in ms (Mihon's and Mangayomi's are, some are in seconds); none where it is 0 or isn't a number. */
 fun uploadedAt(s: String?): Long? {
@@ -67,7 +76,7 @@ fun shelvedAfter(was: Shelved?, d: Details, now: Long): Pair<Shelved, List<Episo
         .takeIf { it.size < chapters.size }.orEmpty()
     // A date more than a day ahead is a source's mistake, which would put it above all the rest.
     val latest = chapters.mapNotNull { e -> e.date?.takeIf { it <= now + 86_400_000L } }.maxOrNull() ?: 0
-    return Shelved(chapters.map { it.id }, now, if (fresh.isNotEmpty()) now else was?.newAt ?: 0, d.ended, latest = latest) to fresh
+    return Shelved(chapters.map { it.id }, now, if (fresh.isNotEmpty()) now else was?.newAt ?: 0, d.ended, latest = latest, nsfw = nsfwByGenre(d.tags)) to fresh
 }
 
 /** What Latest chapter goes by: when its newest chapter was put up, else, where its source dates none, when new ones were last found. */
@@ -111,6 +120,17 @@ fun arrangeLibrary(list: List<Title>, sort: LibrarySort, only: Set<LibraryOnly>,
         LibrarySort.Unread -> some.sortedByDescending { if (it.forReading) unread(it) else -1 }
         LibrarySort.Latest -> some.sortedByDescending { newAt(it) }
     }
+}
+
+/**
+ * Of [titles], those the whole library's update asks: those in a collection that updates ([OwnList.updates]), even where one that
+ * doesn't has them too (all of one ticked is asked), and those in no collection where [loose].
+ */
+fun updatedOf(titles: List<Title>, collections: List<OwnList>, loose: Boolean): List<Title> {
+    if (loose && collections.all { it.updates }) return titles
+    val on = collections.filter { it.updates }.flatMapTo(HashSet()) { c -> c.items.map { it.key } }
+    val placed = collections.flatMapTo(HashSet()) { c -> c.items.map { it.key } }
+    return titles.filter { it.key in on || loose && it.key !in placed }
 }
 
 /** Titles kept in the library's All and its categories: none in a collection hidden from them ([OwnList.hidden]). */

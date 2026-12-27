@@ -24,6 +24,10 @@ internal fun RemoteSettings(nav: Nav) {
     val edge = if (wide) 28.dp else 20.dp; val list = rememberLazyListState(); val scope = rememberCoroutineScope()
     val first = remember { FocusRequester() }; FirstFocus(first); SeeksFound(nav, list)
     val code = remember { TextFieldState() }; var busy by remember { mutableStateOf(false) }; var said by remember { mutableStateOf<Outcome?>(null) }
+    // A phone taken off this sync since goes from the list.
+    if (host.can && store.sync.on) LaunchedEffect(Unit) { store.sync.devices().let { d -> if (d.isNotEmpty()) host.stillSynced(d.map { it.id }.toSet()) } }
+    /** Renamed in sync, for all its devices; [said] is the name shown where none was given. */
+    fun nameDevice(id: String, said: String) { nav.naming = Naming(device = id to if (id in store.prefs.deviceNames) "" else said) }
     if (host.can) DisposableEffect(Unit) { onDispose { host.unpair() } } else DisposableEffect(Unit) { r.look(); onDispose { r.unlook() } }
     fun add() { val d = code.text.filter { it.isDigit() }.toString(); if (d.length != 6) { said = bad(tr("The code has six digits")); return }
         if (!busy) scope.launch { busy = true; said = null; try { val e = r.add(d); said = if (e == null) { code.clearText(); good(tr("Added. Play on is beside Play on a title's page")) } else bad(e) } finally { busy = false } } }
@@ -49,8 +53,10 @@ internal fun RemoteSettings(nav: Nav) {
                 } }
                 val phones = host.list
                 if (phones.isNotEmpty()) heading(tr("Phones"))
-                for (p in phones) item(key = "phone ${p.id}", contentType = SettingRow) { Pick(p.name.ifEmpty { tr("a phone") }, false, note = if (p.key.isEmpty()) tr("On your sync") else tr("Added with a code"), lead = { SettingIcon(Icons.phone, Hue.slate) }) {
-                    nav.sheet = Sheet(tr("Remove {1}?", p.name.ifEmpty { tr("a phone") }), tr("It won't control this screen any more."), listOf(tr("Keep it") to {}, tr("Remove") to { host.remove(p) })) } }
+                for (p in phones) item(key = "phone ${p.id}", contentType = SettingRow) { val name = host.nameOf(p).ifEmpty { tr("a phone") }; val how = if (p.key.isEmpty()) tr("On your sync") else tr("Added with a code")
+                    Pick(name, false, note = how, lead = { SettingIcon(Icons.phone, Hue.slate) }) { nav.sheet = menuOf(name, how, listOf(
+                        Doing(tr("Rename"), Icons.edit) { val id = host.syncIdOf(p); if (id != null) nameDevice(id, p.name) else nav.naming = Naming(phone = p.id) },
+                        Doing(tr("Remove"), Icons.bin, danger = true) { nav.sheet = Sheet(tr("Remove {1}?", name), tr("It won't control this screen any more."), listOf(tr("Keep it") to {}, tr("Remove") to { host.remove(p) })) }), art = signArt(Icons.phone, Hue.slate)) } }
                 if (k.away.isNotEmpty() && store.sync.on) item { Button(tr("Let removed phones in again")) { host.letBack() } }
             }
         } else {
@@ -60,12 +66,15 @@ internal fun RemoteSettings(nav: Nav) {
             val rows = r.rows
             if (r.live.isEmpty()) item { StatusCard(tr("No screen is open now"), tr("Open Streamlah on a TV or computer, and choose it beside Play."), Health.Off, Modifier.padding(bottom = 6.dp)) }
             if (rows.isNotEmpty()) heading(tr("Your screens"))
-            // One that is open is pressed for its remote, at once; one added with a code is taken away by its own key at the end.
-            for (x in rows) item(key = "screen ${x.key ?: x.added?.room}", contentType = SettingRow) {
-                val remove = x.added?.let { a -> { nav.sheet = Sheet(tr("Remove {1}?", x.name), null, listOf(tr("Keep it") to {}, tr("Remove") to { r.removed(a) })) } }
-                Pick(x.name, false, value = if (x.live != null) tr("Ready") else null, note = if (x.added == null) tr("On your sync") else tr("Added with a code"), lead = { SettingIcon(if (x.tv) Icons.tv else Icons.laptop, Hue.blue) },
-                    trail = remove?.let { { if (x.live != null) Txt(tr("Ready"), type.small, maxLines = 1); RoundKey(Icons.bin, tr("Remove {1}", x.name), flat = true, onClick = it) } }) {
-                    val l = x.live; if (l != null) { r.take(l.key); nav.remote = RemoteView.Page } else remove?.invoke() } }
+            // One that is open is pressed for its remote, at once; one is renamed or taken away by the key at its end.
+            for (x in rows) item(key = "screen ${x.added?.room ?: x.key}", contentType = SettingRow) {
+                val how = if (x.added == null) tr("On your sync") else tr("Added with a code"); val sign = if (x.tv) Icons.tv else Icons.laptop
+                val menu = { nav.sheet = menuOf(x.name, how, listOf(
+                    Doing(tr("Rename"), Icons.edit) { val l = x.live?.takeIf { r.mine(it.key) }; if (l != null) nameDevice(l.key.substringAfter('/'), l.said) else x.added?.let { nav.naming = Naming(screen = it.room) } },
+                    Doing(tr("Remove"), Icons.bin, danger = true) { nav.sheet = Sheet(tr("Remove {1}?", x.name), tr("This phone won't control it any more, and goes from its list. To use it again, show a code on it and add it here."), listOf(tr("Keep it") to {}, tr("Remove") to { r.remove(x) })) }), art = signArt(sign, Hue.blue)) }
+                Pick(x.name, false, value = if (x.live != null) tr("Ready") else null, note = how, lead = { SettingIcon(sign, Hue.blue) },
+                    trail = { if (x.live != null) Txt(tr("Ready"), type.small, maxLines = 1); RoundKey(Icons.dots, tr("More for {1}", x.name), flat = true, onClick = menu) }) {
+                    val l = x.live; if (l != null) { r.take(l.key); nav.remote = RemoteView.Page } else menu() } }
             heading(tr("Add a TV or computer"))
             item { Column(Modifier.fillMaxWidth().background(Ink.raised, RoundedCornerShape(20.dp)).padding(16.dp), Arrangement.spacedBy(12.dp)) {
                 Txt(tr("On it, open Settings, then Phone remote, and show a code. One on your sync needs none."), type.body, maxLines = 4)

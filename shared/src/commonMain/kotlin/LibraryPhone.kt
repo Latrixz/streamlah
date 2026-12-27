@@ -28,6 +28,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
@@ -56,14 +57,14 @@ import kotlinx.coroutines.launch
 /*
  * The Library on a phone (design boards library-premium, library-planner, library-books, library-downloads, library-empty; the owner chose
  * A, Spotlight): its shelves as words, the next to watch as one big picture with the rest behind it, the week as a strip of days, and
- * Downloads a page of its own behind an icon. A wide screen's is LibraryPage.kt's and Planner.kt's.
+ * Downloads a page of its own behind an icon. A wide screen's is LibraryWide.kt's.
  */
 
 /** A phone's edge. */
 private val EDGE = 20.dp
 /** On a picture, whatever the theme: ivory words, and the ink of a button of ivory. */
-private val OVER = Color(0xFFF5F1E8)
-private val UNDER = Color(0xFF0B0C0F)
+internal val ON_ART = Color(0xFFF5F1E8)
+internal val ART_INK = Color(0xFF0B0C0F)
 
 /** The order of a list: an arrow down and one up. */
 internal val sortIcon by lazy { Icons.huge("M7 4V20M7 20L4 17M7 20L10 17M17 20V4M17 4L14 7M17 4L20 7") }
@@ -79,24 +80,35 @@ internal fun nextWordOf(store: Store, titles: List<Title>): String =
 @Composable
 internal fun LibraryPhone(nav: Nav, kept: SaveableStateHolder) {
     val store = LocalStore.current
-    store.platform.BackHandler(nav.downloadsPart && nav.stack.isEmpty() && (nav.tab == Tab.Library || nav.tab == Tab.Downloads)) { nav.downloadsPart = false }
-    AnimatedContent(nav.downloadsPart, Modifier.fillMaxSize().clipToBounds(), transitionSpec = {
+    LibraryOpens(nav)
+    val part = libraryPart(nav)
+    store.platform.BackHandler(part != LibraryPart.Mine && nav.stack.isEmpty() && (nav.tab == Tab.Library || nav.tab == Tab.Downloads)) { nav.backToShelves() }
+    AnimatedContent(part, Modifier.fillMaxSize().clipToBounds(), transitionSpec = {
         if (store.light) return@AnimatedContent EnterTransition.None togetherWith ExitTransition.None
-        val way = if (targetState) SlideDirection.Start else SlideDirection.End
+        val way = if (targetState != LibraryPart.Mine) SlideDirection.Start else SlideDirection.End
         val time = tween<IntOffset>(300, easing = FastOutSlowInEasing)
         slideIntoContainer(way, time) togetherWith slideOutOfContainer(way, time)
     }) { down ->
-        kept.SaveableStateProvider(if (down) "library-downloads" else "library-mine") {
-            if (down) DownloadsPhone(nav)
+        kept.SaveableStateProvider(down.at) {
+            if (down == LibraryPart.Downloads) DownloadsPhone(nav)
+            else if (down != LibraryPart.Mine) LibraryOver(nav, down)
             // Its name and its switch go up as the posters are scrolled, and come back as they are scrolled down.
-            else TopHides(true, nav.shelf, Modifier.fillMaxSize().clearOfTop()) {
+            else TopHides(true, nav.shelfUnder, Modifier.fillMaxSize().clearOfTop()) {
                 Column(Modifier.fillMaxSize().padding(top = 18.dp)) {
-                    Row(Modifier.goesWithTop().padding(start = EDGE, end = 10.dp, bottom = 6.dp), Arrangement.spacedBy(2.dp), Alignment.CenterVertically) {
-                        Txt(tr("Library"), LocalType.current.title.copy(fontSize = 28.sp, lineHeight = 32.sp), Modifier.weight(1f))
-                        DownloadsKey(nav)
-                        // The Wheel has it beside its tabs.
-                        val go = nav.libraryMenu
-                        if (go != null && !wheelOn()) PlayerKey(Icons.dots, tr("More options"), 44, Ink.ivory, go)
+                    BoxWithConstraints(Modifier.goesWithTop()) {
+                        val said = LocalType.current.title.copy(fontSize = 28.sp, lineHeight = 32.sp); val measurer = rememberTextMeasurer(); val name = tr("Library")
+                        // The Wheel has ··· beside its tabs.
+                        val go = nav.libraryMenu; val dots = !wheelOn()
+                        // A narrow phone or a long name: Bookmarks goes under ··· rather than the name being cut.
+                        val keys = 2 + (if (bellHere(store)) 1 else 0) + (if (dots) 1 else 0)
+                        val tucked = with(LocalDensity.current) { measurer.measure(name, said, maxLines = 1).size.width.toDp() } + EDGE + 12.dp + 46.dp * keys > maxWidth
+                        SideEffect { nav.marksTucked = tucked }
+                        Row(Modifier.padding(start = EDGE, end = 10.dp, bottom = 6.dp), Arrangement.spacedBy(2.dp), Alignment.CenterVertically) {
+                            Txt(name, said, Modifier.weight(1f), 1)
+                            UpdatesAndBookmarks(nav, marks = !tucked)
+                            DownloadsKey(nav)
+                            if (go != null && dots) PlayerKey(Icons.dots, tr("More options"), 44, Ink.ivory, go)
+                        }
                     }
                     LibraryScreen(nav, under = true)
                 }
@@ -105,19 +117,18 @@ internal fun LibraryPhone(nav: Nav, kept: SaveableStateHolder) {
     }
 }
 
-/** The way to Downloads: how many titles are kept, and how far what is coming has come, drawn round it. */
+/** The way to Downloads: how many titles are kept, and how far what is coming has come, drawn round it. Its count is quiet: news is the bell's. */
 @Composable
-private fun DownloadsKey(nav: Nav) {
-    val all = LocalStore.current.downloads; val type = LocalType.current
+internal fun DownloadsKey(nav: Nav, modifier: Modifier = Modifier) {
+    val all = LocalStore.current.downloads
     val n = all.all.filter { it.state == Saved2.Done }.distinctBy { it.title.key }.size
     val coming = all.running
-    Box(Modifier.pressable(22.dp) { nav.downloadsPart = true }.semantics { contentDescription = tr("Downloads") }.size(44.dp), Alignment.Center) {
-        Box(Modifier.size(34.dp).then(if (coming.isEmpty()) Modifier else Modifier.downloadRing(Saved2.Running, coming.sumOf { it.part.toDouble() }.toFloat() / coming.size, 2.dp)), Alignment.Center) { Icon(Icons.download, if (coming.isEmpty()) 22.dp else 17.dp, Ink.ivory) }
-        if (n > 0) Box(Modifier.align(Alignment.TopEnd).padding(top = 1.dp).heightIn(min = 16.dp).widthIn(min = 16.dp).background(Ink.pandan, RoundedCornerShape(8.dp)).padding(horizontal = 4.dp), Alignment.Center) {
-            Txt(n.toString(), type.small.copy(color = Ink.on, fontSize = 10.sp, lineHeight = 13.sp, fontWeight = FontWeight.Black))
-        }
-    }
+    LibraryKey(Icons.download, tr("Downloads"), modifier, n, small = coming.isNotEmpty(),
+        ring = if (coming.isEmpty()) Modifier else Modifier.downloadRing(Saved2.Running, coming.sumOf { it.part.toDouble() }.toFloat() / coming.size, 2.dp)) { nav.downloadsPart = true }
 }
+
+/** Where a remote comes to the shelves from below: the one open ([LibraryTop]). */
+internal val LocalShelfOpen = compositionLocalOf<FocusRequester?> { null }
 
 /** One of the shelves on a phone: its name, the chosen one bright over a line of the accent and saying how many it holds ([always]: chosen or not); a category's mark in its colour before it. */
 @Composable
@@ -125,7 +136,8 @@ internal fun ShelfWord(text: String, on: Boolean, modifier: Modifier = Modifier,
     val type = LocalType.current
     val lit by animateFloatAsState(if (on) 1f else 0f, tween(if (LocalStore.current.light) 0 else 200))
     val line = Ink.pandan
-    Row(modifier.pressable(10.dp, onLong = onLong, onClick = onClick).drawBehind {
+    val open = LocalShelfOpen.current
+    Row(modifier.then(if (on && open != null) Modifier.focusRequester(open) else Modifier).pressable(10.dp, onLong = onLong, onClick = onClick).drawBehind {
         if (lit > 0f) { val h = 2.5.dp.toPx(); val w = size.width * lit; drawRoundRect(line, Offset((size.width - w) / 2, size.height - h), Size(w, h), CornerRadius(h / 2)) }
     }.height(40.dp).padding(horizontal = 1.dp), Arrangement.spacedBy(6.dp), Alignment.CenterVertically) {
         mark?.let { Icon(it.icon, 16.dp, it.color) }
@@ -210,12 +222,13 @@ internal fun Store.pickView(id: String, grid: Boolean) = if (isPlan(id)) showMyG
 /** To Search, over everything there is. */
 internal fun findSomething(nav: Nav) { nav.stack.clear(); nav.searchHere = false; nav.searchExplore = false; nav.tab = Tab.Search }
 
-/** Next to watch's first: its wide picture (its source's, else TMDB's) with its logo and what is next, and a button that plays. A book, or one with no wide picture, shows its whole cover over its own colours. Pressed beside the button, its page; held, what else there is. */
+/** What the big picture of [NextCard] and a wide screen's shows of a title: its wide picture ([art]; [cover]: it has none), and its [logo], or its name in [words]. */
+internal class NextLook(val art: String?, val cover: Boolean, val logo: String?, val words: Boolean, val fail: () -> Unit)
+
+/** [t]'s wide picture (its source's, else TMDB's) and logo, looked for as it comes up; a book has neither: its whole cover shows. */
 @Composable
-private fun NextCard(nav: Nav, next: NextOf, t: Title, word: String) {
-    val store = LocalStore.current; val type = LocalType.current
-    val p = store.progress(t); val heard = store.heard(t); val book = t.read || heard
-    val private = store.space != null
+internal fun rememberNextLook(t: Title, p: Progress?, book: Boolean): NextLook {
+    val store = LocalStore.current; val private = store.space != null
     var art by remember(t.key) { mutableStateOf(if (book) null else p?.backdrop ?: store.known(t)?.background ?: if (private) null else store.explore.backdropKnown(t)) }
     var looked by remember(t.key) { mutableStateOf(book || art != null) }
     // Its logo: null while it is looked for, "" where it has none, and in words where the person keeps its source's own name.
@@ -236,35 +249,39 @@ private fun NextCard(nav: Nav, next: NextOf, t: Title, word: String) {
             logo = got.orEmpty(); if (got == null) words = true
         }
     }
-    val cover = looked && art == null
-    val part = if (p != null && p.durationMs > 0 && !p.caughtUp && p.positionMs < p.durationMs) (p.positionMs.toFloat() / p.durationMs).coerceIn(0f, 1f) else 0f
+    return NextLook(art, looked && art == null, logo, words || logo == "") { words = true }
+}
+
+/** Next to watch's first: its wide picture (its source's, else TMDB's) with its logo and what is next, and a button that plays. A book, or one with no wide picture, shows its whole cover over its own colours. Pressed beside the button, its page; held, what else there is. */
+@Composable
+private fun NextCard(nav: Nav, next: NextOf, t: Title, word: String) {
+    val store = LocalStore.current; val type = LocalType.current
+    val p = store.progress(t); val heard = store.heard(t); val book = t.read || heard
+    val look = rememberNextLook(t, p, book); val art = look.art; val cover = look.cover
+    val part = partOf(p)
     fun open() { next.open?.invoke(t) ?: nav.push(Screen.DetailsOf(t)) }
     fun more() = upNextSheet(nav, store, listOf(t), 0, next.remove?.takeIf { next.removable(t) }, next.open)
     val round = RoundedCornerShape(26.dp)
     BoxWithConstraints(Modifier.padding(horizontal = EDGE - 4.dp).fillMaxWidth().widthIn(max = 560.dp)) {
         val w = maxWidth; val h = if (book) 250.dp else 290.dp
         Box(Modifier.fillMaxWidth().height(h).pressable(26.dp, onLong = ::more) { open() }.clip(round).background(Color(0xFF16181D)).border(1.dp, Color.White.copy(alpha = .08f), round)) {
-            val a = art
-            if (a != null) {
+            if (art != null) {
                 // Its poster's colours while the picture comes, and where it won't.
                 Colours(t, w, h)
-                coil3.compose.AsyncImage(a, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop, alignment = Alignment.TopCenter)
+                coil3.compose.AsyncImage(art, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop, alignment = Alignment.TopCenter)
                 Box(Modifier.fillMaxSize().background(Brush.verticalGradient(0f to Color.Black.copy(alpha = .06f), .35f to Color.Black.copy(alpha = .12f), 1f to Color.Black.copy(alpha = .9f))))
             } else { Colours(t, w, h); Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = if (Ink.light) .7f else .55f))) }
             Row(Modifier.fillMaxSize().padding(20.dp), Arrangement.spacedBy(18.dp), Alignment.Bottom) {
                 Column(Modifier.weight(1f)) {
-                    Txt(word, type.small.copy(color = OVER.copy(alpha = .78f), fontSize = 13.sp), maxLines = 1)
-                    val l = logo
-                    if (words || l == "") Txt(t.name, type.title.copy(color = OVER, fontSize = if (cover) 23.sp else 30.sp, lineHeight = if (cover) 27.sp else 34.sp), Modifier.padding(top = 4.dp), if (cover) 4 else 2)
+                    Txt(word, type.small.copy(color = ON_ART.copy(alpha = .78f), fontSize = 13.sp), maxLines = 1)
+                    val l = look.logo
+                    if (look.words) Txt(t.name, type.title.copy(color = ON_ART, fontSize = if (cover) 23.sp else 30.sp, lineHeight = if (cover) 27.sp else 34.sp), Modifier.padding(top = 4.dp), if (cover) 4 else 2)
                     else Box(Modifier.padding(top = 8.dp).height(62.dp).widthIn(max = 230.dp), Alignment.CenterStart) {
-                        if (l != null) coil3.compose.AsyncImage(l, t.name, Modifier.fillMaxHeight(), alignment = Alignment.CenterStart, contentScale = ContentScale.Fit, onError = { words = true })
+                        if (l != null) coil3.compose.AsyncImage(l, t.name, Modifier.fillMaxHeight(), alignment = Alignment.CenterStart, contentScale = ContentScale.Fit, onError = { look.fail() })
                     }
-                    Txt(nextLine(store, t, p, part, next.note), type.body.copy(color = OVER.copy(alpha = .82f)), Modifier.padding(top = 5.dp), 2)
-                    if (part > 0f) Box(Modifier.padding(top = 9.dp).fillMaxWidth(if (cover) 1f else .55f).height(4.dp).drawBehind {
-                        val r = CornerRadius(size.height / 2); drawRoundRect(Color.White.copy(alpha = .22f), cornerRadius = r); drawRoundRect(Ink.pandan, Offset(if (layoutDirection == androidx.compose.ui.unit.LayoutDirection.Rtl) size.width * (1 - part) else 0f, 0f), Size(size.width * part, size.height), r)
-                    })
-                    val going = p != null && !p.caughtUp
-                    val (say, icon) = when { !going -> tr("Details") to Icons.info; t.read -> tr("Read") to Icons.book; heard -> tr("Listen") to BookIcons.headphones; part > 0f -> tr("Resume") to Icons.play; else -> tr("Play") to Icons.play }
+                    Txt(nextLine(store, t, p, part, next.note), type.body.copy(color = ON_ART.copy(alpha = .82f)), Modifier.padding(top = 5.dp), 2)
+                    if (part > 0f) Box(Modifier.padding(top = 9.dp).fillMaxWidth(if (cover) 1f else .55f).height(4.dp).seenPart(part))
+                    val (say, icon) = nextButton(t, p, part, heard)
                     Ivory(say, icon, Modifier.padding(top = 14.dp).focusRequester(nav.entry), over = true) { playNext(nav, store, t, next.open) }
                 }
                 if (cover) Poster(t, 136.dp, 204.dp, Modifier.align(Alignment.CenterVertically), radius = 12.dp)
@@ -273,8 +290,21 @@ private fun NextCard(nav: Nav, next: NextOf, t: Title, word: String) {
     }
 }
 
+/** How much of it was watched, on a picture. */
+internal fun Modifier.seenPart(part: Float) = drawBehind {
+    val r = CornerRadius(size.height / 2); drawRoundRect(Color.White.copy(alpha = .22f), cornerRadius = r)
+    drawRoundRect(Ink.pandan, Offset(if (layoutDirection == androidx.compose.ui.unit.LayoutDirection.Rtl) size.width * (1 - part) else 0f, 0f), Size(size.width * part, size.height), r)
+}
+
+/** What the big picture's button says and shows. */
+internal fun nextButton(t: Title, p: Progress?, part: Float, heard: Boolean): Pair<String, ImageVector> =
+    when { p == null || p.caughtUp -> tr("Details") to Icons.info; t.read -> tr("Read") to Icons.book; heard -> tr("Listen") to BookIcons.headphones; part > 0f -> tr("Resume") to Icons.play; else -> tr("Play") to Icons.play }
+
+/** How far in [p] is, 0 where it isn't partway. */
+internal fun partOf(p: Progress?) = if (p != null && p.durationMs > 0 && !p.caughtUp && p.positionMs < p.durationMs) (p.positionMs.toFloat() / p.durationMs).coerceIn(0f, 1f) else 0f
+
 /** What is next of [t], in a line: a new one out, where it was left, or not started. */
-private fun nextLine(store: Store, t: Title, p: Progress?, part: Float, note: ((Title) -> String?)?): String {
+internal fun nextLine(store: Store, t: Title, p: Progress?, part: Float, note: ((Title) -> String?)?): String {
     if (p == null) return note?.invoke(t) ?: tr("Not started")
     val lines = watchedLine(p, part)
     val fresh = if (t.read) store.unread(t).takeIf { it > 0 }?.let { counted(it, "new chapter") } else tr("New episode").takeIf { p.newEpisode }
@@ -283,47 +313,50 @@ private fun nextLine(store: Store, t: Title, p: Progress?, part: Float, note: ((
 
 /** [t]'s poster as nothing but its colours, filling [w] by [h]: drawn a few points wide and stretched, with no blur to pay for. */
 @Composable
-private fun Colours(t: Title, w: Dp, h: Dp) = Box(Modifier.fillMaxSize().clipToBounds(), Alignment.Center) {
+internal fun Colours(t: Title, w: Dp, h: Dp) = Box(Modifier.fillMaxSize().clipToBounds(), Alignment.Center) {
     val s = maxOf(w / 8.dp, h / 12.dp) * 1.1f
     Poster(t, 8.dp, 12.dp, Modifier.graphicsLayer { scaleX = s; scaleY = s }, radius = 0.dp, standIn = {})
 }
 
 /** The one button that matters on a page: ivory. */
 @Composable
-internal fun Ivory(text: String, icon: ImageVector?, modifier: Modifier = Modifier, /** On a picture, dark in a light app too. */ over: Boolean = false, onClick: () -> Unit) {
-    val dark = Ink.light && !over; val ground = if (dark) Ink.ivory else OVER; val ink = if (dark) Ink.base else UNDER
-    Row(modifier.pressable(22.dp, onClick = onClick).background(ground, RoundedCornerShape(22.dp)).heightIn(min = 44.dp).padding(start = if (icon == null) 20.dp else 16.dp, end = 20.dp), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
+internal fun Ivory(text: String, icon: ImageVector?, modifier: Modifier = Modifier, /** On a picture, dark in a light app too. */ over: Boolean = false, onLong: (() -> Unit)? = null, onClick: () -> Unit) {
+    val dark = Ink.light && !over; val ground = if (dark) Ink.ivory else ON_ART; val ink = if (dark) Ink.base else ART_INK
+    Row(modifier.pressable(22.dp, onLong = onLong, onClick = onClick).background(ground, RoundedCornerShape(22.dp)).heightIn(min = 44.dp).padding(start = if (icon == null) 20.dp else 16.dp, end = 20.dp), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
         icon?.let { Icon(it, 17.dp, ink) }
         Txt(text, LocalType.current.label.copy(color = ink, fontWeight = FontWeight.Bold), maxLines = 1)
     }
+}
+
+/** A goal's parts, each its words, how it goes and that in its colour: the week's, then the day to finish by. */
+internal fun goalLines(g: Goal, left: Int, reads: Boolean, today: Long, /** The week named beside it already. */ short: Boolean = false): List<Triple<String, String, Color>> = buildList {
+    val seen = g.seenIn(mondayOf(today)); val behind = goalBehind(g, today)
+    if (g.perWeek > 0) add(Triple(if (short) (if (reads) tr("{1} of {2} chapters", seen, g.perWeek) else tr("{1} of {2} episodes", seen, g.perWeek)) else if (reads) tr("This week: {1} of {2} chapters", seen, g.perWeek) else tr("This week: {1} of {2} episodes", seen, g.perWeek),
+        when { seen >= g.perWeek -> tr("Done for this week"); behind == 0 -> tr("On track"); else -> tr("{1} to catch up", behind) }, if (seen >= g.perWeek || behind == 0) Ink.pandan else Color(0xFFFF8A3D)))
+    if (g.by > 0) {
+        val days = (g.by - today).toInt()
+        add(Triple(if (reads) tr("Read it all by {1}", dayText(g.by.toInt())) else tr("Watch it all by {1}", dayText(g.by.toInt())),
+            when { left == 0 -> if (reads) tr("All read") else tr("All watched"); days < 0 -> tr("The day has passed, {1} left", counted(left, "title")); else -> tr("{1} left, {2} to go", counted(left, "title"), counted(days + 1, "day")) }, Ink.mute))
+    }
+}
+
+/** A ring as far as [part] in [hue]. */
+internal fun Modifier.goalRing(part: Float, hue: Color, thick: Dp) = drawBehind {
+    val w = thick.toPx(); val tl = Offset(w / 2, w / 2); val sz = Size(size.width - w, size.height - w)
+    drawArc(Ink.ivory.copy(alpha = .14f), 0f, 360f, false, tl, sz, style = Stroke(w))
+    if (part > 0f) drawArc(hue, -90f, 360f * part, false, tl, sz, style = Stroke(w, cap = StrokeCap.Round))
 }
 
 /** A collection's goal in a line: a ring as far as the week is, what it is against, and how it goes. Pressed, it is changed. */
 @Composable
 internal fun GoalLine(nav: Nav, id: String, g: Goal, left: Int, reads: Boolean) {
     val type = LocalType.current; val today = LocalStore.current.thisDay()
-    val amber = Color(0xFFFF8A3D)
-    val seen = g.seenIn(mondayOf(today)); val behind = goalBehind(g, today)
-    val lines = buildList {
-        if (g.perWeek > 0) {
-            add(Triple(if (reads) tr("This week: {1} of {2} chapters", seen, g.perWeek) else tr("This week: {1} of {2} episodes", seen, g.perWeek),
-                when { seen >= g.perWeek -> tr("Done for this week"); behind == 0 -> tr("On track"); else -> tr("{1} to catch up", behind) }, if (seen >= g.perWeek || behind == 0) Ink.pandan else amber))
-        }
-        if (g.by > 0) {
-            val days = (g.by - today).toInt()
-            add(Triple(if (reads) tr("Read it all by {1}", dayText(g.by.toInt())) else tr("Watch it all by {1}", dayText(g.by.toInt())),
-                when { left == 0 -> if (reads) tr("All read") else tr("All watched"); days < 0 -> tr("The day has passed, {1} left", counted(left, "title")); else -> tr("{1} left, {2} to go", counted(left, "title"), counted(days + 1, "day")) }, Ink.mute))
-        }
-    }
+    val seen = g.seenIn(mondayOf(today)); val lines = goalLines(g, left, reads, today)
     if (lines.isEmpty()) return
     val part = if (g.perWeek > 0) (seen.toFloat() / g.perWeek).coerceIn(0f, 1f) else null
     val hue = lines[0].third
     Row(Modifier.padding(start = EDGE - 4.dp, end = EDGE - 4.dp, top = 12.dp).fillMaxWidth().pressable(20.dp) { nav.goalFor = id }.background(Ink.raised, RoundedCornerShape(20.dp)).padding(horizontal = 16.dp, vertical = 13.dp), Arrangement.spacedBy(14.dp), Alignment.CenterVertically) {
-        if (part != null) Box(Modifier.size(38.dp).drawBehind {
-            val w = 4.5.dp.toPx(); val tl = Offset(w / 2, w / 2); val sz = Size(size.width - w, size.height - w)
-            drawArc(Ink.ivory.copy(alpha = .14f), 0f, 360f, false, tl, sz, style = Stroke(w))
-            if (part > 0f) drawArc(hue, -90f, 360f * part, false, tl, sz, style = Stroke(w, cap = StrokeCap.Round))
-        }) else Icon(Icons.clock, 22.dp, Ink.pandan)
+        if (part != null) Box(Modifier.size(38.dp).goalRing(part, hue, 4.5.dp)) else Icon(Icons.clock, 22.dp, Ink.pandan)
         Column(Modifier.weight(1f), Arrangement.spacedBy(8.dp)) {
             for ((name, how, c) in lines) Column { Txt(name, type.label, maxLines = 2); Txt(how, type.small.copy(color = c), Modifier.padding(top = 2.dp), 2) }
         }
@@ -392,31 +425,38 @@ private fun PhoneWeek(nav: Nav, days: List<Pair<Long, List<DueEpisode>>>, thisDa
 
 /** A show's wide picture for a line of the week; its poster whole, over its own colours, where it has none. */
 @Composable
-private fun WidePicture(t: Title, p: Progress?) {
+internal fun WidePicture(t: Title, p: Progress?, w: Dp = 112.dp, h: Dp = 63.dp, radius: Dp = 12.dp) {
     val store = LocalStore.current; val private = store.space != null
     val art by produceState(p?.backdrop ?: store.known(t)?.background ?: if (private) null else store.explore.backdropKnown(t), t.key) {
         if (value == null && !private) value = try { store.explore.backdropFor(t, store.known(t)) } catch (e: CancellationException) { throw e } catch (_: Throwable) { null }
     }
-    Box(Modifier.size(112.dp, 63.dp).clip(RoundedCornerShape(12.dp)).background(Ink.raised), Alignment.Center) {
-        Colours(t, 112.dp, 63.dp)
+    Box(Modifier.size(w, h).clip(RoundedCornerShape(radius)).background(Ink.raised), Alignment.Center) {
+        Colours(t, w, h)
         val a = art
         if (a != null) coil3.compose.AsyncImage(a, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
-        else { Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = .4f))); Poster(t, 38.dp, 57.dp, radius = 5.dp) }
+        else { Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = .4f))); Poster(t, (h - 6.dp) / 1.5f, h - 6.dp, radius = 5.dp) }
     }
 }
 
-/** A page with nothing on it yet: three covers fanned out with what it is for on the first ([ghosts], two titles' own behind it), a line on what comes here, and its [buttons]. */
-@OptIn(ExperimentalLayoutApi::class)
+/** Three covers fanned out: [ghosts], two titles' own, faint, and before them what the page is for. */
 @Composable
-internal fun EmptyPage(icon: ImageVector, name: String, about: String, ghosts: List<Title>, buttons: @Composable FlowRowScope.() -> Unit) {
-    val type = LocalType.current
-    Column(Modifier.fillMaxWidth().padding(start = 28.dp, end = 28.dp, top = 14.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-        Box(Modifier.size(250.dp, 178.dp), Alignment.Center) {
+internal fun Fan(icon: ImageVector, ghosts: List<Title>, modifier: Modifier = Modifier) =
+        Box(modifier.size(250.dp, 178.dp), Alignment.Center) {
             for (i in 0..1) Box(Modifier.offset(x = if (i == 0) (-60).dp else 60.dp, y = 8.dp).rotate(if (i == 0) -9f else 9f).size(100.dp, 150.dp).background(Ink.raised, RoundedCornerShape(14.dp)).border(1.dp, Ink.ivory.copy(alpha = .08f), RoundedCornerShape(14.dp))) {
                 ghosts.getOrNull(i)?.let { Poster(it, 100.dp, 150.dp, Modifier.graphicsLayer { alpha = .42f }, radius = 14.dp, standIn = {}) }
             }
             Box(Modifier.size(104.dp, 156.dp).background(Ink.panel, RoundedCornerShape(16.dp)).background(Ink.ivory.copy(alpha = .05f), RoundedCornerShape(16.dp)).border(1.dp, Ink.ivory.copy(alpha = .14f), RoundedCornerShape(16.dp)), Alignment.Center) { Icon(icon, 34.dp, Ink.pandan) }
         }
+
+/** A page with nothing on it yet: three covers fanned out with what it is for on the first ([ghosts], two titles' own behind it), a line on what comes here, and its [buttons]. */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+internal fun EmptyPage(icon: ImageVector, name: String, about: String, ghosts: List<Title>, buttons: @Composable FlowRowScope.() -> Unit) {
+    if (LocalWide.current) return EmptyWide(icon, name, about, ghosts, buttons = buttons)
+    val type = LocalType.current
+    Column(Modifier.fillMaxWidth().padding(start = 28.dp, end = 28.dp, top = 14.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+        Fan(icon, ghosts)
+
         Txt(name, type.title.copy(fontSize = 23.sp, lineHeight = 27.sp, textAlign = TextAlign.Center), Modifier.padding(top = 14.dp), 3)
         Txt(about, type.body.copy(textAlign = TextAlign.Center), Modifier.padding(top = 6.dp).widthIn(max = 320.dp), 5)
         FlowRow(Modifier.padding(top = 18.dp).focusGroup(), Arrangement.spacedBy(10.dp, Alignment.CenterHorizontally), Arrangement.spacedBy(10.dp), content = buttons)
@@ -436,7 +476,7 @@ internal fun LibraryNothing(nav: Nav, kind: Media?) {
             else -> emptyList()
         } } catch (e: CancellationException) { throw e } catch (_: Throwable) { emptyList() }
     }
-    PhoneScroll {
+    PhoneScroll(nav) {
         EmptyPage(Icons.library, tr("Your list starts here"), when (kind) {
             null, Media.Films -> tr("Save a film or show and it waits here, with its new episodes.")
             Media.Anime -> tr("Save an anime and it waits here, with its new episodes.")
@@ -457,7 +497,7 @@ internal fun LibraryNothing(nav: Nav, kind: Media?) {
 @Composable
 internal fun CollectionNothing(nav: Nav, c: OwnList, from: List<Title>, fill: () -> Unit) {
     val store = LocalStore.current
-    PhoneScroll {
+    PhoneScroll(nav) {
         EmptyPage(Icons.plus, tr("{1} is empty", c.label), tr("Pick from what you saved, or let it fill itself from a list."), from) {
             Ivory(tr("Add titles"), Icons.plus, Modifier.focusRequester(nav.entry)) { nav.addingTo = c.id }
             Button(tr("Fill it"), Icons.sparkle, onClick = fill)
@@ -467,8 +507,8 @@ internal fun CollectionNothing(nav: Nav, c: OwnList, from: List<Title>, fill: ()
 }
 
 @Composable
-private fun PhoneScroll(content: @Composable ColumnScope.() -> Unit) =
-    Column(Modifier.fillMaxSize().scrollsDown().padding(bottom = 120.dp), content = content)
+internal fun PhoneScroll(nav: Nav, content: @Composable ColumnScope.() -> Unit) =
+    Column(Modifier.fillMaxSize().then(if (LocalWide.current && libraryPart(nav) == LibraryPart.Mine) Modifier.upToShelves(nav) else Modifier).scrollsDown().padding(bottom = if (LocalStore.current.platform.isTv) 24.dp else 120.dp), content = content)
 
 /** Scrolled as one. */
 @Composable
@@ -477,13 +517,15 @@ internal fun Modifier.scrollsDown() = verticalScroll(rememberScrollState())
 /** Posters each with a plus that takes it in ([put]); pressed elsewhere, its page. */
 @Composable
 private fun PlusRow(nav: Nav, name: String, into: String, titles: List<Title>, see: () -> Unit, put: (Title) -> Unit) {
-    val type = LocalType.current; val w = cardWidth(true); val r = LocalStore.current.prefs.corners.dp.dp
-    Heading(name, null, EDGE, Modifier.padding(top = 30.dp), see = see)
-    Margins(EDGE, EDGE) { val drag = rememberLazyListState(); LazyRow(Modifier.mouseDrags(drag).focusGroup(), drag, PaddingValues(horizontal = EDGE), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+    val type = LocalType.current; val r = LocalStore.current.prefs.corners.dp.dp; val wide = LocalWide.current; val edge = if (wide) WIDE_EDGE else EDGE
+    // With a remote, OK takes it in and holding opens its page: a plus of its own on the poster would be a hard one to come to.
+    val tv = LocalStore.current.platform.isTv; val w = if (tv) minOf(cardWidth(true), 112.dp) else if (wide) minOf(cardWidth(true), 150.dp) else cardWidth(true)
+    Heading(name, null, edge, Modifier.padding(top = if (wide) 18.dp else 30.dp), see = see)
+    Margins(edge, edge) { val drag = rememberLazyListState(); LazyRow(Modifier.mouseDrags(drag).focusGroup(), drag, PaddingValues(horizontal = edge, vertical = if (wide) 6.dp else 0.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
         items(titles.take(20), key = { it.key }) { t ->
-            Column(Modifier.width(w).pressable(r) { nav.push(Screen.DetailsOf(t)) }) {
+            Column(Modifier.width(w).pressable(r, onLong = if (tv) ({ nav.push(Screen.DetailsOf(t)) }) else null) { if (tv) put(t) else nav.push(Screen.DetailsOf(t)) }) {
                 Box { Poster(t, w, w * 1.5f, radius = r)
-                    Box(Modifier.align(Alignment.BottomEnd).padding(6.dp).pressable(17.dp) { put(t) }.semantics { contentDescription = tr("Add to {1}", into) }.size(34.dp).background(Color.Black.copy(alpha = .66f), CircleShape), Alignment.Center) { Icon(Icons.plus, 16.dp, Color.White) } }
+                    Box(Modifier.align(Alignment.BottomEnd).padding(6.dp).then(if (tv) Modifier else Modifier.pressable(17.dp) { put(t) }).semantics { contentDescription = tr("Add to {1}", into) }.size(34.dp).background(Color.Black.copy(alpha = .66f), CircleShape), Alignment.Center) { Icon(Icons.plus, 16.dp, Color.White) } }
                 Txt(t.name, type.small.copy(color = Ink.ivory), Modifier.padding(top = 8.dp), 1)
                 t.year?.let { Txt(it.toString(), type.small, Modifier.padding(top = 1.dp)) }
             }

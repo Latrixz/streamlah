@@ -33,15 +33,17 @@ import kotlin.time.TimeSource
 
 /** AirPlay: the system's own list of TVs (Apple TV, a TV with AirPlay) is shown; Apple's player sends the video there and the TV fetches it. */
 internal class IosCaster : Caster {
-    private val detector = AVRouteDetector()
+    /** None in the simulator, where asking for one closed the player. */
+    private val detector = try { AVRouteDetector() } catch (_: NullPointerException) { null }
     private var seen by mutableStateOf(false)
     private var watching: Job? = null
     override val targets: List<CastTarget> get() = if (seen) listOf(Caster.anywhere) else emptyList()
     override val picksItself get() = true
     override fun look(on: Boolean) {
-        detector.routeDetectionEnabled = on
+        val d = detector ?: return
+        d.routeDetectionEnabled = on
         watching?.cancel(); watching = null
-        if (on) watching = MainScope().launch { while (true) { seen = detector.multipleRoutesDetected; delay(1500) } }
+        if (on) watching = MainScope().launch { while (true) { seen = d.multipleRoutesDetected; delay(1500) } }
     }
     override fun player(target: CastTarget): CastPlayer = AirPlayer(target)
 }

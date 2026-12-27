@@ -66,6 +66,10 @@ class StremioTest {
         val t = r.torrents[0]; assertTrue(t.torrent); assertEquals(1080, t.quality); assertEquals("S.mkv", t.file)
         assertEquals("magnet:?xt=urn:btih:abcdef0123456789abcdef0123456789abcdef01&tr=udp%3A%2F%2Ft%3A1%2Fa&so=3", t.url); assertEquals(3, soOf(t.url))
         assertTrue(parseStreams("oops", "A").links.isEmpty())
+        // Its lines kept beside the name, which stays one: blank ones and a lone line aren't.
+        val l = parseStreams("""{"streams":[{"name":"🎟️ Film (1992)\n🔥 4K  UHD","description":"🎥 BluRay\r\n \n\u200b\n📁 19.9 GB","url":"https://h/g.mkv"},{"name":"One 720p","url":"https://h/h.mkv"},{"name":"T\n1080p","infoHash":"${"a".repeat(40)}"}]}""", "A")
+        assertEquals("🎟️ Film (1992) 🔥 4K UHD 🎥 BluRay \u200b 📁 19.9 GB", l.links[0].name); assertEquals("🎟️ Film (1992)\n🔥 4K UHD\n🎥 BluRay\n📁 19.9 GB", l.links[0].lines)
+        assertEquals(null, l.links[1].lines); assertEquals("T\n1080p", l.torrents[0].lines)
         // A stream's own subtitles, each knowing its stream.
         val w = parseStreams("""{"streams":[{"url":"https://h/e.mp4","subtitles":[{"id":"1","lang":"eng","url":"https://h/e.srt"},{"lang":"fre"}]},{"url":"https://h/f.mp4"}]}""", "A").subtitles
         assertEquals(listOf(Subtitle("English", "https://h/e.srt", of = "https://h/e.mp4")), w)

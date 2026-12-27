@@ -267,6 +267,13 @@ class Trackers(private val platform: Platform, private val scope: CoroutineScope
         }) }) }
         return ask(Tracker.Simkl, "https://api.simkl.com/sync/$path?$simklName", body.toString(), JSON)?.ok == true
     }
+    /** A film's place, as Trakt has it: Simkl has no list for a film being watched, and one put on "watching" there it calls completed. */
+    private suspend fun simklPlace(action: String, w: Watch, ids: Ids, progress: Float): Boolean {
+        val body = buildJsonObject { put("progress", (progress * 1000).toInt() / 10.0)
+            put(if (ids.all["simklKind"] == "anime") "anime" else "movie", buildJsonObject { val own = ids.all["simkl"]?.toLongOrNull(); if (own != null) put("ids", buildJsonObject { put("simkl", own) }) else western(w) }) }
+        // Told already: 409.
+        return ask(Tracker.Simkl, "https://api.simkl.com/scrobble/$action?$simklName", body.toString(), JSON)?.let { it.ok || it.code == 409 } == true
+    }
     /** A film seen leaves the TMDB watchlist; one that wasn't on it is no matter to it. */
     private suspend fun tmdbSeen(w: Watch): Boolean {
         val user = logins[Tracker.Tmdb]?.user ?: return true
@@ -331,7 +338,7 @@ class Trackers(private val platform: Platform, private val scope: CoroutineScope
         val ok = when (t) {
             Tracker.Trakt -> trakt(if (what == "watched") "stop" else what, w, if (what == "watched") 1f else progress)
             Tracker.Tmdb -> if (what == "watched") tmdbSeen(w) else true
-            Tracker.Simkl -> when (what) { "start" -> simkl("add-to-list", w, ids, "watching"); "watched" -> if (!w.film && w.number == null) true else simkl("history", w, ids, null); else -> true }
+            Tracker.Simkl -> when (what) { "watched" -> if (!w.film && w.number == null) true else simkl("history", w, ids, null); else -> if (w.film) simklPlace(what, w, ids, progress) else if (what == "start") simkl("add-to-list", w, ids, "watching") else true }
             else -> when (what) { "start" -> anime(t, w, ids, false); "watched" -> anime(t, w, ids, true); else -> true }
         }
         return if (ok) Told.Yes else Told.No

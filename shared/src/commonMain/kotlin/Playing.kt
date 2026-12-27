@@ -123,6 +123,15 @@ enum class EpisodeLayout(val word: String) {
     val first: List<FirstSource> = emptyList(),
     /** Of streams within the quality set, which file is first: as it suits (as before), the largest or the smallest. Each profile's own. */
     val fileSize: FileSize = FileSize.Auto,
+    /** While a video opens, the title's picture and logo ([OpeningCard]); off, a loading sign on black, and no picture is fetched for it. Here as Prefs has no room. */
+    val openingArt: Boolean = true,
+    /** The library's update asks the saved titles that are in no collection too ([updatedOf]). Here as Prefs has no room. */
+    val updateLoose: Boolean = true,
+    /** Saved manga on none of the person's AniList lists are put on one by themselves ([MangaTrack]). Each profile's own (here as Prefs has no room). */
+    val trackManga: Boolean = false,
+    /** Over Shorts on a phone or tablet everything goes by itself after a moment, and a tap pauses and brings it back (issue 56). Off, as at first, the title's bar and
+     *  the line of time stay and Hide takes its side buttons alone. Each profile's own (here as Prefs has no room). */
+    val cleanShorts: Boolean = false,
 )
 
 /** The choices of [Orders.pauseAfter], in seconds. */
@@ -226,6 +235,8 @@ fun speedMoved(o: JsonObject): JsonObject {
     val opens: Way? = null,
     /** How big the player's controls are drawn, in hundredths (100, 115, 130): bigger on a tablet (issue 36). In here as Prefs has no room for a field of its own. */
     val controlSize: Int = 100,
+    /** The player's time says how much is left in place of how long it all is ([playTime]): pressed, it changes to the other. This device's, as its controls' size is. */
+    val timeLeft: Boolean = false,
     /** How many Nuvio scrapers are asked at once ([SCRAPERS_AT_ONCE]); 0 is what suits the device ([Platform.scriptsAtOnce]): more finds streams sooner, but a TV's memory
      *  bears fewer (Raven, Discord). Here as Prefs has no room for a field of its own. This device's. */
     val scrapers: Int = 0,
@@ -238,6 +249,8 @@ fun speedMoved(o: JsonObject): JsonObject {
     val stats: CardSpot? = null,
     /** The languages have been asked for here, before Home ([Store.asksLanguages]). Here as Prefs has no room for a field of its own. This device's. */
     val langAsked: Boolean = false,
+    /** Megabytes of streamed video kept on the disk ([VideoCache]); 0 none, -1 not chosen ([VIDEO_CACHE_USUAL]). Here as Prefs has no room for a field of its own. This device's. */
+    val videoCache: Int = -1,
 )
 
 /** The choices of [Turning.scrapers]: 0 is the device's own. */
@@ -274,8 +287,8 @@ data class Prefs(
     val audioToo: String? = null,
     val size: Int = 100, val ground: Boolean = false, val raise: Int = 8,
     val boost: Boolean = false, val fit: Fit = Fit.Fit,
-    /** A look over the picture and its dials (brightness, contrast, saturation, gamma): the player's Video effects. */
-    val effects: VideoEffects = VideoEffects(),
+    /** A look over the picture and its dials (brightness, contrast, saturation, gamma, depth): the player's Video effects. */
+    @Serializable(with = EffectsWritten::class) val effects: VideoEffects = VideoEffects(),
     /**
      * Anime4K over anime and cartoons ([Upscale]), and over every video with [upscaleAll]. This device's alone, not synced: what one
      * device's graphics chip draws in time, another's may not.
@@ -573,6 +586,9 @@ data class Prefs(
 ) {
     val outline get() = subtitles.outline
     val boxSolid get() = if (box >= 0) box else if (ground) 70 else 0
+    /** Novels: the room after each paragraph, in tenths of the words' size ([BOOK_GAPS]; [Ambience.gap]), and that room in dp. */
+    val bookGap get() = ambience.gap.coerceIn(BOOK_GAPS)
+    val bookGapDp get() = bookSize * bookGap / 10f
     /** The phone turned with the video ([Turning.withVideo]). */
     val turn: Boolean get() = turning.withVideo
     /** HD, 4K, DUB and the like on posters ([PosterLook.tags]). */
@@ -630,6 +646,8 @@ data class ReaderLook(
     val width: Int = 0,
     /** Where a tap goes back or on, page by page or in a long strip ([TapZones]). */
     val tapZones: TapZones = TapZones.Sides,
+    /** The time and the battery at the bottom, while the bars are hidden. */
+    val clock: ReadClock = ReadClock(),
 )
 
 /**
@@ -863,7 +881,7 @@ private fun same(a: String?, b: String?) = a != null && b != null && a.trim().eq
 
 /** Languages a person can set, with the codes and names tracks go by. */
 val languagesOf: Map<String, List<String>> = linkedMapOf(
-    "English" to listOf("en", "eng", "english"), "Chinese" to listOf("zh", "zho", "chi", "cmn", "yue", "zht", "zhs", "cht", "chs", "chinese", "mandarin", "cantonese", "中文", "简体", "繁体", "繁體", "國語", "国语", "粤语", "繁中", "简中"),
+    "English" to listOf("en", "eng", "english"), "Chinese" to listOf("zh", "zho", "chi", "cmn", "yue", "zht", "zhs", "cht", "chs", "chinese", "mandarin", "cantonese", "中文", "简体", "繁体", "繁體", "國語", "国语", "粤语", "繁中", "简中", "汉语", "漢語", "粵語", "廣東話", "广东话", "普通话", "普通話"),
     "Malay" to listOf("ms", "may", "msa", "malay", "melayu"), "Tamil" to listOf("ta", "tam", "tamil", "தமிழ்"), "Indonesian" to listOf("id", "ind", "indonesian", "indonesia"), "Japanese" to listOf("ja", "jpn", "japanese", "日本語"),
     "Korean" to listOf("ko", "kor", "korean", "한국어"), "Thai" to listOf("th", "tha", "thai"), "Burmese" to listOf("my", "bur", "mya", "burmese", "myanmar", "မြန်မာ", "ဗမာ"), "Vietnamese" to listOf("vi", "vie", "vietnamese"), "Hindi" to listOf("hi", "hin", "hindi", "हिन्दी", "हिंदी"),
     "Spanish" to listOf("es", "spa", "spanish", "español"), "French" to listOf("fr", "fre", "fra", "french", "français"), "Arabic" to listOf("ar", "ara", "arabic", "العربية"),
@@ -883,17 +901,45 @@ val languagesOf: Map<String, List<String>> = linkedMapOf(
     "Bhojpuri" to listOf("bho", "bhojpuri", "भोजपुरी"),
 )
 
+/**
+ * [said] as names of languages are compared: small letters, and Arabic and Hebrew without the vowel marks some sources write
+ * ("اَلْعَرَبِيَّةُ" is "العربية", "اُردُو" is "اردو"), one form for letters written in two (ي and ی, ك and ک), and no marks of direction.
+ */
+internal fun plainTongue(said: String): String = buildString(said.length) {
+    for (c in said.lowercase()) when (c) {
+        in '\u0591'..'\u05BD', '\u05BF', '\u05C1', '\u05C2', '\u05C4', '\u05C5', '\u05C7' -> {}
+        in '\u0610'..'\u061A', '\u0640', in '\u064B'..'\u065F', '\u0670', in '\u06D6'..'\u06DC' -> {}
+        in '\u200B'..'\u200F', in '\u202A'..'\u202E', in '\u2066'..'\u2069', '\uFEFF' -> {}
+        '\u064A', '\u0649' -> append('\u06CC')
+        '\u0643' -> append('\u06A9')
+        '\u0622', '\u0623', '\u0625', '\u0671' -> append('\u0627')
+        else -> append(c)
+    }
+}
+
+/** [languagesOf], its words as [plainTongue] has them. */
+internal val tongueWords: Map<String, List<String>> = languagesOf.mapValues { (_, words) -> words.map(::plainTongue) }
+
+/** Names of languages neither [languagesOf] nor the translator has, or that are written another way there: enough to know a subtitle says one. */
+private val otherLanguages: Set<String> = listOf(
+    "Afar", "عربي شامي", "Aragonese", "Aragonés", "Avaric", "Aymar aru", "Bamanankan", "Breton", "Brezhoneg", "Chichewa", "Dari", "دری", "Dzongkha", "རྫོང་ཁ", "Extremaduran", "Estremeñu",
+    "Faroese", "Føroyskt", "Fijian", "Fula", "Fulfulde", "Pulaar", "Ganda", "Guarani", "Avañe'ẽ", "Haitian", "Kreyòl ayisyen", "هوسا", "Interlingua", "Interlingue", "ꦧꦱꦗꦮ", "Kalaallisut", "Greenlandic", "Kanuri",
+    "Kashmiri", "कश्मीरी", "كشميري", "Kikuyu", "Kirundi", "Kongo", "Kikongo", "ພາສາລາວ", "Manx", "Gaelg", "Marshallese", "Meitei", "Manipuri", "মণিপুরী", "Montenegrin", "Crnogorski", "Црногорски", "Navajo", "Ndebele", "isiNdebele",
+    "Northern Sami", "Davvisámegiella", "Nuosu", "Occitan", "Oromo", "Afaan Oromoo", "Runa Simi", "Kichwa", "Romansh", "Rumantsch", "Sango", "संस्कृतम्", "Santali", "ᱥᱟᱱᱛᱟᱲᱤ", "सिन्धी", "سنڌي", "سندھی",
+    "Tetum", "Tetun", "Tibetan", "བོད་ཡིག", "Toki Pona", "Tonga", "Tongan", "Tsonga", "Xitsonga", "Tswana", "Setswana", "Türkmen", "Түркмен", "Oʻzbek", "O'zbek", "Ўзбек", "Wolof", "Yorùbá", "Zhuang",
+).map(::plainTongue).toSet()
+
 /** Codes that are also words in a track's name ("Español de España", "English UK", "No subtitles"): taken only as its language's code. */
 private val wordsToo = setOf("de", "it", "no", "nb", "nn", "he", "uk", "da", "el", "pb", "sl", "fi", "per", "mac", "tel", "mal", "ben", "fin", "dan", "pol", "hun", "bos", "scc", "scr", "slo", "rum", "iw", "por", "or", "as", "mar", "pan", "kan", "ori", "my", "bur")
 
 private fun speaks(t: Track, language: String): Boolean {
-    val words = languagesOf[language] ?: return same(t.label, language) || same(t.lang, language)
+    val words = tongueWords[language] ?: return same(t.label, language) || same(t.lang, language)
     val code = t.lang?.lowercase()?.substringBefore('-')?.substringBefore('_')
     if (code != null && code in words) return true
-    val said = t.label.lowercase()
+    val said = plainTongue(t.label)
     val parts = said.split(Regex("[^\\p{L}]+"))
     // "Malay" inside "Malayalam" is the other.
-    val longer = languagesOf.filterKeys { it != language }.values.flatten().filter { it in said }
+    val longer = tongueWords.filterKeys { it != language }.values.flatten().filter { it in said }
     return words.any { w -> if (w.length <= 3 && w.all { it in 'a'..'z' }) w !in wordsToo && w in parts else w in said && longer.none { o -> o.length > w.length && w in o } }
 }
 
@@ -934,8 +980,15 @@ fun chooseSubtitle(tracks: List<Track>, wanted: String, language: String): Pair<
 private fun Track.saysLanguage(): Boolean {
     val code = lang?.lowercase()?.substringBefore('-')?.substringBefore('_')
     if (code != null && code.length in 2..3 && code.all { it in 'a'..'z' } && code !in setOf("und", "mis", "mul", "zxx")) return true
-    return languagesOf.keys.any { speaks(this, it) } || googleLanguages.any { l -> label.startsWith(l.english, true) || label.startsWith(l.own, true) }
+    if (languagesOf.keys.any { speaks(this, it) }) return true
+    val said = plainTongue(label).trim()
+    // A whole word of the others: "Dari" isn't "Darius".
+    return googleLanguages.any { l -> said.startsWith(plainTongue(l.english)) || said.startsWith(plainTongue(l.own)) } ||
+        otherLanguages.any { said.startsWith(it) && said.getOrNull(it.length)?.isLetter() != true }
 }
+
+/** Whether a subtitle called [name] says one of the two languages this person reads. */
+fun reads(p: Prefs, name: String): Boolean = Track(name, name, null, false).let { t -> listOfNotNull(p.subtitleLang, p.subtitleToo).any { speaks(t, it) } }
 
 /** A subtitle called [name] that says a language, neither of the two this person reads (Subtitle 1's and Subtitle 2's): among Other languages in a list ([folding]). */
 fun foreign(p: Prefs, name: String, lang: String? = null): Boolean {
@@ -975,10 +1028,19 @@ fun soundFits(tracks: List<Track>, wanted: List<String>): Boolean? {
 fun soundFits(tracks: List<Track>, name: String, wanted: List<String>): Boolean? =
     soundFits(tracks, wanted) ?: if (tracks.isNotEmpty() && wanted.isNotEmpty() && soundRank(name, wanted) > wanted.size) false else null
 
+/**
+ * Whether none of [tracks] speaks a language the person chose: neither for the sound nor for streams (Settings, Player, Streams).
+ * One who has English sound but takes streams in Hindi too isn't told a Hindi one is in no language of theirs (Neko Daioh, Discord).
+ */
+fun soundMissing(tracks: List<Track>, p: Prefs): Boolean = soundFits(tracks, soundLanguages(p) + p.streamLangs.filter { it in languagesOf }) == false
+
 /** The first of [wanted] that [tracks] have, as [choose] finds it; null when none. */
 fun chooseSound(tracks: List<Track>, wanted: List<String>): Track? = wanted.firstNotNullOfOrNull { choose(tracks, it, or = false) }
 
 fun another(tracks: List<Track>, failed: Set<String>, wanted: String): Track? = choose(tracks.filter { it.id !in failed }, wanted, or = false)
+
+/** Whether [next] has less than [than], which it stands in for: only signs, songs or a commentary, for a whole subtitle. */
+fun lesser(next: Track, than: Track): Boolean = partly(next) && !partly(than)
 
 enum class SkipKind(val word: String) { Intro("Skip intro"), Recap("Skip recap"), Credits("Skip credits"); val label get() = tr(word) }
 @Immutable data class Skip(val kind: SkipKind, val fromMs: Long, val toMs: Long)
@@ -1075,7 +1137,7 @@ private val names = mapOf(
 /** A language's short code to show, as "ID" for Indonesian. */
 fun languageCode(name: String): String = (languagesOf[name]?.first() ?: names.entries.firstOrNull { it.value == name }?.key?.take(2) ?: name.take(2)).uppercase()
 
-fun languageNamed(code: String): String = names[code.lowercase()] ?: languagesOf.entries.firstOrNull { code.lowercase() in it.value }?.key ?: code
+fun languageNamed(code: String): String = names[code.lowercase()] ?: tongueWords.entries.firstOrNull { plainTongue(code) in it.value }?.key ?: code
 
 fun parseOnlineSubtitles(text: String, mine: String = "English"): List<Subtitle> = runCatching {
     val all = lenient.parseToJsonElement(text).jsonObject["subtitles"]!!.jsonArray.mapNotNull { e ->
@@ -1324,6 +1386,8 @@ fun playedFirst(fresh: List<Stream>, played: Stream): List<Stream> {
     return listOf(same) + fresh.filter { it != same }
 }
 
+/** What [Prefs.bookGap] may be: none, to three times the words' size. */
+val BOOK_GAPS = 0..30
 /** Novels: the room left and right of the words, as set, else the screen's own (more in a wide window). */
 fun Prefs.bookSidesOf(wide: Boolean) = if (bookSides >= 0) bookSides else if (wide) 40 else 22
 

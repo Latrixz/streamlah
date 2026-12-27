@@ -155,11 +155,17 @@ abstract class SiteView(start: String, popups: Boolean) {
     fun named(t: String) { title = t }
     fun loaded(done: Boolean) { loading = !done }
     fun stopped(kind: BlockKind, host: String, url: String? = null) { blocked += Blocked(kind, host, url?.takeIf { hostIn(it) != null }) }
+    /**
+     * [b] is said with Open anyway: a jump whose address is known, and a window opened by a site that isn't one of the sources
+     * ([StrictSites]), as a button there may open its next page so. Not an ad's, nor a source's: there it is an ad at every press.
+     */
+    fun offersAnyway(b: Blocked): Boolean = b.url != null && (b.kind == BlockKind.Jump ||
+        b.kind == BlockKind.Popup && !StrictSites.on(at) && !AdShield.blocks(b.host) && FilterLists.now?.refusesPage(b.host) != true)
     /** The person wants the page [u] a jump was stopped to (Open anyway): it is gone to as an address typed is. One of a server on
      *  the ad blockers' lists has its site let through until the app closes, or it would come empty. */
     fun openAnyway(u: String) {
         val host = hostIn(u) ?: return
-        if (AdShield.blocks(host) || FilterLists.now?.refuses(host, at) == true) { siteOf(u)?.let { FilterLists.passed += it }; shield(false) }
+        if (AdShield.blocks(host) || FilterLists.now?.refusesPage(host) == true) { siteOf(u)?.let { FilterLists.passed += it }; shield(false) }
         go(u)
     }
 
@@ -585,13 +591,13 @@ private fun SitePage(s: Screen.Site, nav: Nav, view: SiteView, site: MediaServer
         toast = null
         if (stops <= stopsSeen[0]) return@LaunchedEffect
         stopsSeen[0] = stops; toast = lastBlock
-        delay(if (lastBlock?.url == null || lastBlock.kind != BlockKind.Jump) 2600 else if (store.platform.isTv) 15_000 else 8000)
+        delay(if (lastBlock == null || !view.offersAnyway(lastBlock)) 2600 else if (store.platform.isTv) 15_000 else 8000)
         // The remote on its key as it goes: back to the page.
         val held = jumpFocused; toast = null; if (held) view.focusPage()
     }
     /** A jump stopped whose address is known: said where the page's cards are (over a Mac's page too), with Open anyway. */
-    val jump = toast?.takeIf { it.kind == BlockKind.Jump && it.url != null && !shield }
-    val jumpCard = @Composable { m: Modifier -> jump?.let { b -> StoppedJump(b.host, m.onFocusChanged { jumpFocused = it.hasFocus }.onPreviewKeyEvent { e -> if (e.type == KeyEventType.KeyDown && e.key == Key.DirectionDown) { view.focusPage(); true } else false }, jumpKey) { toast = null; b.url?.let(view::openAnyway); view.focusPage() } } }
+    val jump = toast?.takeIf { view.offersAnyway(it) && !shield }
+    val jumpCard = @Composable { m: Modifier -> jump?.let { b -> StoppedJump(b, m.onFocusChanged { jumpFocused = it.hasFocus }.onPreviewKeyEvent { e -> if (e.type == KeyEventType.KeyDown && e.key == Key.DirectionDown) { view.focusPage(); true } else false }, jumpKey) { toast = null; b.url?.let(view::openAnyway); view.focusPage() } } }
     // How to move on a television, a few seconds when it opens.
     var hint by remember { mutableStateOf(view.pointer) }
     LaunchedEffect(Unit) { delay(7000); hint = false }
@@ -1019,12 +1025,12 @@ private fun ReadyingCard(r: Readying, host: String, open: () -> Unit) {
     }
 }
 
-/** A page's jump to [host] stopped: said, and opened all the same where the person wants it. */
+/** A page's jump, or a window it would open, stopped: said, and opened all the same where the person wants it. */
 @Composable
-private fun StoppedJump(host: String, modifier: Modifier, key: FocusRequester, open: () -> Unit) {
+private fun StoppedJump(b: Blocked, modifier: Modifier, key: FocusRequester, open: () -> Unit) {
     Row(modifier.overPage(RoundedCornerShape(20.dp)).padding(horizontal = 12.dp, vertical = 10.dp).focusGroup(), Arrangement.spacedBy(10.dp), Alignment.CenterVertically) {
         Icon(Icons.shield, 16.dp, shieldHue)
-        Txt(tr("Stopped a jump to {1}", host), LocalType.current.small.copy(color = Ink.ivory), Modifier.weight(1f), 3)
+        Txt(if (b.kind == BlockKind.Jump) tr("Stopped a jump to {1}", b.host) else tr("Blocked a pop-up to {1}", b.host), LocalType.current.small.copy(color = Ink.ivory), Modifier.weight(1f), 3)
         Button(tr("Open anyway"), modifier = Modifier.focusRequester(key)) { open() }
     }
 }

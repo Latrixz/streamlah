@@ -54,6 +54,13 @@ object ClearanceInterceptor : Interceptor {
     internal fun interceptForKiller(chain: Interceptor.Chain): Response = intercept(chain, ::isRefusal)
 
     private fun intercept(chain: Interceptor.Chain, isCheck: (Response) -> Boolean): Response {
+        // A search left, or a source's time run out, cancels the request: its check in the app is given up with it.
+        val outer = RemoteWebViewHost.unwanted.get()
+        RemoteWebViewHost.unwanted.set { chain.call().isCanceled() }
+        try { return passed(chain, isCheck) } finally { RemoteWebViewHost.unwanted.set(outer) }
+    }
+
+    private fun passed(chain: Interceptor.Chain, isCheck: (Response) -> Boolean): Response {
         // Straight to where the site moved, when the app knows it did.
         val asked = chain.request()
         var request = WebClearanceStore.followMove(asked)

@@ -107,9 +107,54 @@ fun recheck(p: Progress, d: Details, seen: Set<String>, now: Long): Progress? {
 fun twins(a: Title, b: Title) = a.key == b.key || (a.read == b.read && film(a) == film(b) && sameTitle(a, b.name, b.year))
 private fun film(t: Title) = t.type == "Movie" || t.type == "AnimeMovie"
 fun <K> oncePerTitle(newestFirst: List<Progress>, /** Kept apart where it differs: a title's category, each with its own Keep watching. */ apart: (Progress) -> K): List<Progress> {
-    val kept = ArrayList<Progress>(newestFirst.size)
-    for (p in newestFirst) { val a = apart(p); if (kept.none { twins(it.title, p.title) && apart(it) == a }) kept += p }
-    return kept
+    // Found by name and by key: each held against every other, a thousand titles were half a million names read on every look at Home.
+    val named = HashMap<String, ArrayList<Pair<Progress, K>>>(); val keyed = HashMap<String, ArrayList<Pair<Progress, K>>>()
+    return newestFirst.filter { p ->
+        val a = apart(p); val plain = plainTitle(p.title.name); val key = p.title.key
+        fun had(l: List<Pair<Progress, K>>?) = l != null && l.any { (o, b) -> b == a && twins(o.title, p.title) }
+        if (had(keyed[key]) || plain.isNotEmpty() && had(named[plain])) return@filter false
+        keyed.getOrPut(key) { ArrayList(1) } += p to a
+        if (plain.isNotEmpty()) named.getOrPut(plain) { ArrayList(1) } += p to a
+        true
+    }
+}
+
+/** How many titles Keep watching keeps in each category ([newestOfEach]). */
+const val WATCHING_KEPT = 200
+/** How many it kept of all categories together, before each had its own ([Sync]: those pushed out then come back). */
+const val WATCHING_KEPT_ONCE = 80
+/**
+ * [newestFirst] with at most [most] of each category: many titles tried in one leave the others' as they are (the owner: an evening
+ * of trying sources had pushed out all that was being watched).
+ */
+fun newestOfEach(newestFirst: List<Progress>, most: Int = WATCHING_KEPT, kind: (Progress) -> Media): List<Progress> {
+    if (newestFirst.size <= most) return newestFirst
+    val had = HashMap<Media, Int>()
+    return newestFirst.filter { p -> val k = kind(p); val n = (had[k] ?: 0) + 1; had[k] = n; n <= most }
+}
+
+/**
+ * The same title finished on two sources is one in Completed, as it was finished last ([twins]; the owner: Harry Potter twice,
+ * watched again on another source). Of one name, those a year apart from any already together stay a title of their own, so one
+ * whose source gives no year doesn't bring a film and its remake together.
+ */
+fun oncePerFinish(newestFirst: List<Done>): List<Done> {
+    val named = HashMap<String, ArrayList<ArrayList<Done>>>()
+    return newestFirst.filter { x ->
+        val plain = plainTitle(x.title.name); if (plain.isEmpty()) return@filter true
+        val groups = named.getOrPut(plain) { ArrayList(1) }
+        val its = groups.firstOrNull { g -> g.all { twins(it.title, x.title) } }
+        if (its != null) its += x else groups += arrayListOf(x)
+        its == null
+    }
+}
+/**
+ * [done] with the title of [key] taken out of Completed: with it the same title as finished on other sources before it, or one of
+ * those would come up in its place. One finished since stays, as do the marks on their episodes.
+ */
+fun unfinished(done: Map<String, Done>, key: String): Map<String, Done> {
+    val x = done[key] ?: return done; val pre = key.substringBefore('|') + "|"
+    return done.filter { (k, v) -> k != key && !(k.startsWith(pre) && v.at <= x.at && twins(v.title, x.title)) }
 }
 
 /** A caught-up show whose source never says whether it goes on leaves the row after a month. */

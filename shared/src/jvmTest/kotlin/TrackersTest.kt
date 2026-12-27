@@ -136,6 +136,25 @@ class TrackersTest {
         val d = MangaParts.details(Title("Grand Blue", "/m", "mihon/wc", type = MangaParts.KIND), Json.parseToJsonElement("""{"manga":{"title":"Grand Blue"},"chapters":[{"url":"/b","name":"Chapter 2","number":-1},{"url":"/a","name":"Chapter 1.5","number":-1}]}""").jsonObject, Source("Weeb Central", "mihon"))
         assertEquals(listOf(null, 2), d.episodes.map { it.number })
     }
+    /** Simkl calls a film put on its "watching" list completed: a film only begun is told by its place, and is seen once it was. */
+    @Test fun simklFilmBegun() = runBlocking<Unit> {
+        val n = net(); val t = made(n, Tracker.Simkl)
+        n.on("/search/id") { """[{"type":"movie","ids":{"simkl":88}}]""" }; n.on("/movies/88") { """{"ids":{"simkl":88}}""" }
+        suspend fun told(f: () -> Unit): List<String> { n.sent.clear(); f(); delay(80); return n.sent.filter { "/scrobble/" in it || "/sync/" in it } }
+        for (what in listOf("start", "pause")) { val s = told { t.now(film, what, .26f) }.single(); assertTrue("simkl.com/scrobble/$what" in s && """"progress":26""" in s && """"movie":{"ids":{"simkl":88}}""" in s, s) }
+        val left = told { t.owe("a", film, false, .26f) }.single(); assertTrue("scrobble/stop" in left && """"progress":26""" in left, left); assertEquals(0, t.waiting)
+        val seen = told { t.owe("b", film, true, 1f) }.single(); assertTrue("sync/history" in seen && """"movies"""" in seen, seen)
+        // Two in twenty seconds it turns away: where it was left is told again.
+        n.on("scrobble/stop", 400) { """{"error":"RATE_LIMIT"}""" }; told { t.owe("c", film, false, .3f) }; assertEquals(1, t.waiting)
+        n.on("scrobble/stop") { "{}" }; n.clock += 40_000; t.send(); assertEquals(0, t.waiting)
+        // An anime film is an anime there.
+        n.on("/search/id") { """[{"type":"anime","ids":{"simkl":99}}]""" }; n.on("/anime/99") { """{"ids":{"simkl":99}}""" }
+        assertTrue(""""anime":{"ids":{"simkl":99}}""" in told { t.now(film.copy(title = "Another", ids = mapOf("imdb" to "tt8")), "start", .1f) }.single())
+        // A series goes on its watching list, as it did, and its pauses nowhere.
+        n.on("/search/id") { """[{"type":"tv","ids":{"simkl":66}}]""" }
+        val show = told { t.now(ep, "start", .1f) }.single(); assertTrue("sync/add-to-list" in show && """"to":"watching"""" in show, show)
+        assertEquals(emptyList(), told { t.now(ep, "pause", .2f) })
+    }
     @Test fun simkl() = runBlocking<Unit> {
         val n = net(); val t = made(n, Tracker.Simkl, Tracker.AniList)
         n.on("/search/id") { """[{"type":"anime","ids":{"simkl":77}}]""" }; n.on("/anime/77") { """{"ids":{"simkl":77,"mal":10,"anilist":20}}""" }; n.list(null, 0, 12)

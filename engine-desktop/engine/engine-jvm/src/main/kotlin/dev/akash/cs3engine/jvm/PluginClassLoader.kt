@@ -1,5 +1,6 @@
 package dev.akash.cs3engine.jvm
 
+import dev.akash.cs3engine.LoadedClasses
 import org.objectweb.asm.ClassWriter
 import org.objectweb.asm.Opcodes
 import java.io.File
@@ -21,7 +22,12 @@ internal class PluginClassLoader(
     cs3: File,
     parent: ClassLoader,
     private val interfaceNames: Set<String>,
-) : URLClassLoader(arrayOf(classesJar.toURI().toURL(), cs3.toURI().toURL()), parent) {
+) : URLClassLoader(arrayOf(classesJar.toURI().toURL(), cs3.toURI().toURL()), parent), LoadedClasses {
+    private val made = java.util.concurrent.ConcurrentLinkedQueue<Class<*>>()
+
+    /** Those whose code has been read; ones only named have nothing in them yet. */
+    override val loaded: List<Class<*>> get() = made.toList()
+
     private val classes = ZipFile(classesJar)
 
     // A thread started while plugin code runs keeps the protection domains on its stack
@@ -36,7 +42,7 @@ internal class PluginClassLoader(
             isStubbed(name) -> stubClass(name.replace('.', '/'), isInterface = name in interfaceNames)
             else -> throw ClassNotFoundException(name)
         }
-        return defineClass(name, bytes, 0, bytes.size, domain)
+        return defineClass(name, bytes, 0, bytes.size, domain).also { made += it }
     }
 
     override fun close() {

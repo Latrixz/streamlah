@@ -60,7 +60,7 @@ class SettingsKeysTest {
         /** Android's own question before an update, as on a TV; how many were begun (none comes down here). */
         var asks = false; var updates = 0
         override val updateAsks get() = asks
-        override suspend fun update(url: String, told: (Long, Long) -> Unit, ready: () -> Unit): String? { updates++; kotlinx.coroutines.awaitCancellation() }
+        override suspend fun update(r: Release, told: (Long, Long) -> Unit, ready: () -> Unit): String? { updates++; kotlinx.coroutines.awaitCancellation() }
     }
     private object Engine : DeviceAi { override suspend fun chat(path: String, ask: String) = error("not asked") }
     private object Mpv : SecondPlayer {
@@ -285,6 +285,23 @@ class SettingsKeysTest {
         press(Key.Enter); settle()
         assertTrue(s.store.selfUpdate.open, "OK on the bar didn't open the panel")
         assertTrue(bar.bottom > 0f)
+    }
+    /**
+     * A page opened over one of its own kind, as the add box's See all does over Installed: both are drawn while one fades into the
+     * other, and what each keeps went by one name ("Key extensions was used multiple times", a Xiaomi's log, 1.5.0: the app closed).
+     */
+    @Test fun aPageOverItsOwnKind() = runComposeUiTest {
+        val s = open(tv = false, window = false, 400.dp, 860.dp) { App(LocalStore.current) }
+        waitUntil(timeoutMillis = 8000) { NavHolder.nav != null && s.store.entered }
+        assertTrue(s.store.motion == Motion.Full, "Pages don't fade here, so this tries nothing")
+        val nav = NavHolder.nav!!
+        for (page in listOf<() -> Screen>({ Screen.Extensions(Kind.CloudStream) }, { Screen.Setting(Part.Player) })) {
+            runOnIdle { nav.push(page()) }; settle()
+            runOnIdle { nav.push(page()) }; settle()
+            assertTrue(nav.stack.size == 2, "Not both open: ${nav.stack.size}")
+            runOnIdle { nav.pop() }; settle()
+            runOnIdle { nav.pop() }; settle()
+        }
     }
     /** A TV running uncompiled: Make Streamlah faster in the bar above the page, the remote on it; OK installs it again to be compiled, ✕ puts it off. */
     @Test fun fasterBarWithARemote() = runComposeUiTest {
@@ -602,7 +619,7 @@ class SettingsKeysTest {
     @Test fun missedStreams() = opensAt(Part.Player, "Languages", "Like my sound language", "Choose the stream myself", "Play first: streams that say", "Play last: streams that say")
     @Test fun missedSound() = opensAt(Part.Player, "Volume", "Timing", "Time them by speech", "Intro and openings", "Credits and endings")
     @Test fun missedSubtitles() = opensAt(Part.Player, "How they look", "Height", "Opacity", "Edge", "Font file")
-    @Test fun missedNovels() = opensAt(Part.Novels, "Text", "Speed of scrolling by itself")
+    @Test fun missedNovels() = opensAt(Part.Novels, "Text", "Paragraph spacing", "Speed of scrolling by itself")
     @Test fun atmosphereFound() = opensAt(Part.Novels, "Atmosphere", "Sounds behind the book", "Scenes", "Sounds", "Moving background")
     @Test fun missedManga() = opensAt(Part.Manga, "Pages", "Look", "Brightness")
     @Test fun missedPages() { opensAt(Part.Backup, "Back up", "Restore"); opensAt(Part.Services, "Find online", "Google Translate"); opensAt(Part.Browser, "Navigation bar") }
@@ -815,6 +832,7 @@ class SettingsKeysTest {
     } }
 
     /** For you's switch is found by its name and by "For you", and opens Home rows at it, in sight (with a remote, with the focus). */
+    @Test fun mangaTrackFound() = opensAt(Part.Trackers, "Add saved manga to AniList")
     @Test fun forYouFound() { for (tv in listOf(true, false)) runComposeUiTest {
         val (w, h) = if (tv) 960.dp to 540.dp else 1280.dp to 800.dp
         val s = open(tv = tv, window = !tv, w, h) { SettingsScreen(it) }
@@ -849,6 +867,22 @@ class SettingsKeysTest {
         // On a line in the card: its name isn't one.
         if (tv) assertTrue(focused()?.let { f -> f.boundsInRoot.top >= line.boundsInRoot.top && f.boundsInRoot.top - line.boundsInRoot.bottom < with(density) { 160.dp.toPx() } } == true, "$name hasn't the focus: ${focused()?.boundsInRoot}")
         shot("settings-found-${if (tv) "tv" else "window"}-sources-first")
+    } }
+
+    /** Under a phone's bar styles: where its glass is turned on, until it is on; not where nothing is blurred. */
+    @Test fun barSaysGlass() { for (lang in listOf("en", "ta", "zh")) runComposeUiTest {
+        val s = open(tv = false, window = false, 390.dp, 844.dp, lang) { nav -> SettingPage(Part.Tabs, nav) }; settle()
+        val note = tr("For glass with the page blurred beneath it, choose the Glass theme or Glass effect in Appearance, Theme. Classic stays solid.")
+        fun said(on: Boolean, why: String) {
+            settle(); onAllNodes(hasScrollToNodeAction())[0].performScrollToNode(hasText(tr("Hide while scrolling"))); settle()
+            assertEquals(if (on) 1 else 0, onAllNodesWithText(note).fetchSemanticsNodes().size, "$lang, $why")
+        }
+        said(true, "Classic"); shot("bar-says-glass-$lang")
+        s.store.setPrefs { it.copy(dock = Dock.Expanded) }; said(true, "Always expanded, no glass")
+        s.store.setPrefs { it.copy(glassy = true) }; said(false, "Glass effect")
+        s.store.setPrefs { it.copy(glassy = false, room = Room.Glass) }; said(false, "the Glass theme")
+        s.store.setPrefs { it.copy(dock = Dock.Classic) }; said(true, "Classic on Glass")
+        s.store.setPrefs { it.copy(graphics = Graphics.Light) }; said(false, "light graphics")
     } }
 
     /** Explore's catalogs, on Tabs: found by their heading, a catalog and the person's own lists in them, each opened at. */

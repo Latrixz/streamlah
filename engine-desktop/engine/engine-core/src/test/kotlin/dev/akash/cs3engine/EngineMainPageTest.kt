@@ -9,8 +9,14 @@ import com.lagradost.cloudstream3.mainPageOf
 import com.lagradost.cloudstream3.newHomePageResponse
 import com.lagradost.cloudstream3.newMovieSearchResponse
 import com.lagradost.cloudstream3.plugins.Plugin
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import java.io.File
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
 import kotlin.test.Test
@@ -62,6 +68,50 @@ class EngineMainPageTest {
             engine.execute("unloadPlugin", Json.mapper.valueToTree(mapOf("path" to file.path)))
         }
         Unit
+    }
+
+    /** Rows asked at once: together, but one by one for an extension that wants them so (sequentialMainPage). */
+    @Test
+    fun `an extension that wants its rows one by one gets them so`() = runBlocking {
+        val engine = Engine(TestLoader, { Context() }, "test")
+        val file = cs3(TurnsPlugin::class.java.name)
+        engine.execute("loadPlugin", Json.mapper.valueToTree(mapOf("path" to file.path)))
+        try {
+            for ((name, most) in listOf("In turn" to 1, "At once" to 3)) {
+                TurnsApi.most.set(0)
+                coroutineScope { (1..3).map { async(Dispatchers.Default) { engine.sections("provider" to name, "section" to "$it", "plugin" to file.path) } }.awaitAll() }
+                assertEquals(most, TurnsApi.most.get(), name)
+            }
+        } finally {
+            engine.execute("unloadPlugin", Json.mapper.valueToTree(mapOf("path" to file.path)))
+        }
+        Unit
+    }
+}
+
+class TurnsPlugin : Plugin() {
+    override fun load(context: Context) {
+        registerMainAPI(TurnsApi("In turn", true))
+        registerMainAPI(TurnsApi("At once", false))
+    }
+}
+
+class TurnsApi(override var name: String, turns: Boolean) : MainAPI() {
+    override var mainUrl = "https://turns.invalid"
+    override val hasMainPage = true
+    override var sequentialMainPage = turns
+    override val mainPage = mainPageOf("1" to "1", "2" to "2", "3" to "3")
+
+    override suspend fun getMainPage(page: Int, request: MainPageRequest): HomePageResponse {
+        most.accumulateAndGet(now.incrementAndGet(), ::maxOf)
+        delay(200)
+        now.decrementAndGet()
+        return newHomePageResponse(request.name, emptyList(), hasNext = false)
+    }
+
+    companion object {
+        val now = AtomicInteger()
+        val most = AtomicInteger()
     }
 }
 

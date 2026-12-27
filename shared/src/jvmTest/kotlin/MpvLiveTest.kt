@@ -229,6 +229,18 @@ class MpvLiveTest {
             assertEquals("https://a.example/live.m3u8", open("https://a.example/live.m3u8")); assertEquals("https://a.example/1/index.m3u8", open("https://a.example/1/index.m3u8", false))
         } finally { video.release() }
     }
+    /** A DASH list sent on to another address (JioTV's, with a pass in it) is opened there, where its pieces are; one that isn't, at its own. */
+    @Test fun dashOpensWhereItIsSentOnTo() {
+        val asked = CopyOnWriteArrayList<String>(); var pass = 1
+        val host = object : MpvHost by Host { override suspend fun load(url: String, headers: Map<String, String>, most: Int): Pair<String, ByteArray> { asked += url; return (if ("/jio/" in url) "https://cdn.example/live/index.mpd?pass=${pass++}" else url) to ByteArray(0) } }
+        val core = Core(); val video = MpvVideo(host, core, 64, false)
+        fun open(url: String, type: String): String { val n = core.opened.size; video.open(Stream("Channel", url, 0, type, emptyMap(), false), emptyList(), 0, false, 0, emptyList()); until("opened") { core.opened.size == n + 1 }; return core.opened.last() }
+        try {
+            assertEquals("https://cdn.example/live/index.mpd?pass=1", open("https://list.example/jio/1/manifest.mpd", "DASH"))
+            assertEquals("https://a.example/x.mpd", open("https://a.example/x.mpd", "DASH"))
+            asked.clear(); assertEquals("https://list.example/jio/1.mp4", open("https://list.example/jio/1.mp4", "VIDEO")); assertTrue(asked.isEmpty(), "only a DASH list")
+        } finally { video.release() }
+    }
     @Test fun refusedFileComesThroughTheRelay() {
         relayHosts = emptySet()
         var code = 206
@@ -286,6 +298,50 @@ class MpvLiveTest {
                 assertTrue(core.commands.drop(n).none { it.firstOrNull() == "drop-buffers" })
             } finally { video.release() }
         }
+    }
+
+    /** A server's limit for each person (PixelDrain's): not asked again for ever, as each time lets go of what is loaded; nor where it keeps up. Once it runs out it loads more before it goes on; the next video doesn't. */
+    @Test fun aLimitedServerIsLetBe() {
+        // What comes (1 MB/s to play), how often it is asked again in a minute.
+        for ((speed, times) in listOf("1040000" to 0, "780000" to 1, "300000" to 3)) {
+            val clock = object : MpvHost by Host { @Volatile var at = 1_000_000L; override fun now() = at }
+            val core = Core(); val video = MpvVideo(clock, core, 64, false)
+            try {
+                video.open(Stream("Film", "https://pixeldrain.example/api/file/a", 1080, "VIDEO", emptyMap(), false), emptyList(), 0, false, 0, emptyList())
+                until("opened") { core.opened.size == 1 }
+                core.said.put(MpvCore.Heard(6)); core.said.put(MpvCore.Heard(21))
+                until("showing") { video.showing }
+                core.says += mapOf("time-pos" to "1500.0", "duration" to "2000.0", "file-size" to "2000000000", "cache-speed" to speed, "demuxer-cache-time" to "1501.0", "paused-for-cache" to "yes", "pause" to "no", "seeking" to "no")
+                fun asked() = core.commands.toList().count { it.firstOrNull() == "drop-buffers" }
+                until("asked $times times at $speed", 15_000) { clock.at += 300; Thread.sleep(20); times == 0 || asked() == times }
+                repeat(60) { clock.at += 600; Thread.sleep(50) }
+                assertEquals(times, asked(), speed)
+                assertEquals(if (times == 0) null else "10", core.props["cache-pause-wait"], speed)
+                if (times == 0) continue
+                // As slow as that no more, but far slower: a new connection may help again.
+                core.says["cache-speed"] = "100000"; until("asked again at another speed", 15_000) { clock.at += 300; Thread.sleep(20); asked() > times }
+                video.open(Stream("Next", "https://fast.example/b", 1080, "VIDEO", emptyMap(), false), emptyList(), 0, false, 0, emptyList())
+                until("the next as ever") { core.props["cache-pause-wait"] == "1" }
+            } finally { video.release() }
+        }
+    }
+
+    /** 20 MB read ahead, full, is 8 seconds of a large film: not a slow connection, though it comes no faster than it plays; nearly empty, it is. */
+    @Test fun aSmallReadAheadIsntRedialledWhenFull() {
+        val clock = object : MpvHost by Host { @Volatile var at = 1_000_000L; override fun now() = at }
+        val core = Core(); val video = MpvVideo(clock, core, 20, false)
+        try {
+            video.open(Stream("Film", "https://video-downloads.example/film.mkv", 2160, "VIDEO", emptyMap(), false), emptyList(), 0, false, 0, emptyList())
+            until("opened") { core.opened.size == 1 }
+            core.said.put(MpvCore.Heard(6)); core.said.put(MpvCore.Heard(21))
+            until("showing") { video.showing }
+            // 5 GB in 2000 seconds: 2.5 MB/s to play, a little less coming.
+            core.says += mapOf("time-pos" to "100.0", "duration" to "2000.0", "file-size" to "5000000000", "cache-speed" to "2300000", "demuxer-cache-time" to "108.0", "paused-for-cache" to "no", "pause" to "no", "seeking" to "no")
+            repeat(40) { clock.at += 300; Thread.sleep(60) }
+            assertTrue(core.commands.none { it.firstOrNull() == "drop-buffers" })
+            core.says += mapOf("demuxer-cache-time" to "101.0", "cache-speed" to "400000")
+            until("asked again") { clock.at += 300; core.commands.any { it.firstOrNull() == "drop-buffers" } }
+        } finally { video.release() }
     }
 
     /** Its last seconds, read to the end: nothing comes (no speed) and little is ahead, yet it isn't asked for again (the sound stopped a moment before the end). */

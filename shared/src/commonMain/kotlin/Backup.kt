@@ -88,10 +88,10 @@ fun unlockBackup(text: String, password: String): Unlocked? = runCatching {
 }.getOrNull()
 
 /** What is here, with what [b] has that isn't: a title, list or mark is never lost by restoring. */
-fun Shelf.merged(b: Shelf): Shelf {
+fun Shelf.merged(b: Shelf, /** What is too many of Keep watching taken off ([Store.kept]). */ kept: (List<Progress>) -> List<Progress> = { it }): Shelf {
     val keys = library.map { it.key }.toHashSet()
-    val history = (history.filter { h -> b.history.none { it.title.key == h.title.key && it.at > h.at } } +
-        b.history.filter { n -> history.none { it.title.key == n.title.key && it.at >= n.at } }).sortedByDescending { it.at }.take(80)
+    val history = kept((history.filter { h -> b.history.none { it.title.key == h.title.key && it.at > h.at } } +
+        b.history.filter { n -> history.none { it.title.key == n.title.key && it.at >= n.at } }).sortedByDescending { it.at })
     val lists = collections.map { own -> b.collections.firstOrNull { it.id == own.id }?.let { o -> own.copy(items = own.items + o.items.filter { t -> own.items.none { it.key == t.key } }) } ?: own } +
         b.collections.filter { o -> collections.none { it.id == o.id } }
     val m = LinkedHashMap(marks)

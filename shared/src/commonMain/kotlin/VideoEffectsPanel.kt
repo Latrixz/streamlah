@@ -179,6 +179,7 @@ fun VideoEffectsPanel(player: Player, type: String?, /** How the picture is made
                 // As wide as the tabs and the slider need, whatever the language: the tabs go along where they don't fit.
                 switch(Modifier.weight(1.35f)); if (strength != null) strength(Modifier.weight(1f)) else Spacer(Modifier.weight(1f)); heads()
             }
+            if (!player.drawsEffects) Txt(tr("Video effects and upscaling aren't drawn with software decoding. Turn it off in More to see them."), LocalType.current.small.copy(color = Ink.pandan), Modifier.padding(horizontal = 4.dp), 3)
             when (tab) {
                 EffectTab.Upscaling -> {
                     val cards: @Composable (Modifier) -> Unit = { m ->
@@ -208,10 +209,12 @@ fun VideoEffectsPanel(player: Player, type: String?, /** How the picture is made
                         { m -> EffectSlide(tr("Contrast"), e.contrast, VideoEffects.RANGE, VideoEffects.STEP, ::signed, m, lined = true, live = { player.tune(e.copy(contrast = it, on = true)) }) { v -> look { it.copy(contrast = v) } } },
                         { m -> EffectSlide(tr("Saturation"), e.saturation, VideoEffects.RANGE, VideoEffects.STEP, ::signed, m, lined = true, live = { player.tune(e.copy(saturation = it, on = true)) }) { v -> look { it.copy(saturation = v) } } },
                         { m -> EffectSlide(tr("Gamma"), e.gamma, VideoEffects.RANGE, VideoEffects.STEP, ::signed, m, lined = true, live = { player.tune(e.copy(gamma = it, on = true)) }) { v -> look { it.copy(gamma = v) } } },
+                        { m -> EffectSlide(tr("Depth"), e.depth, 0..100, VideoEffects.STEP, { "$it%" }, m, lined = true, live = { player.tune(e.copy(depth = it, on = true)) }) { v -> look { it.copy(depth = v) } } },
                     )
-                    if (narrow) dials.forEach { it(Modifier) }
-                    else dials.chunked(2).forEach { two -> Row(horizontalArrangement = Arrangement.spacedBy(20.dp)) { two.forEach { it(Modifier.weight(1f)) } } }
-                    Txt(tr("Gamma above 0 brings up the dark parts: for an HDR video that looks dark on a screen without HDR."), LocalType.current.small, Modifier.padding(horizontal = 4.dp), 3)
+                    val note = @Composable { m: Modifier -> Txt(tr("Gamma above 0 brings up the dark parts: for an HDR video that looks dark on a screen without HDR."), LocalType.current.small, m.padding(horizontal = 4.dp), 3) }
+                    if (narrow) { dials.forEach { it(Modifier) }; note(Modifier) }
+                    // The note beside the last: a row less over the picture.
+                    else (dials + note).chunked(2).forEach { two -> Row(horizontalArrangement = Arrangement.spacedBy(20.dp), verticalAlignment = Alignment.CenterVertically) { two.forEach { it(Modifier.weight(1f)) } } }
                 }
                 EffectTab.Presets -> {
                     val here = if (upscales) up else null
@@ -248,7 +251,7 @@ fun VideoEffectsPanel(player: Player, type: String?, /** How the picture is made
 
 /** What is in a preset, by name: "Crisp · Vivid · Adjusted". */
 private fun partsOf(p: VideoPreset) = listOfNotNull(p.upscaling.mode.takeIf { it != Upscale.Off }?.label, p.look.takeIf { it != VideoLook.None }?.label,
-    tr("Adjusted").takeIf { p.brightness != 0 || p.contrast != 0 || p.saturation != 0 || p.gamma != 0 }).joinToString(" · ")
+    tr("Adjusted").takeIf { p.brightness != 0 || p.contrast != 0 || p.saturation != 0 || p.gamma != 0 || p.depth != 0 }).joinToString(" · ")
 
 /** Anime4K's name as a mark (it has no logo of its own; the owner chose this one of three): a name, the same in every language. */
 @Composable

@@ -57,6 +57,7 @@ internal class AndroidSiteView(activity: Activity, start: String, popups: Boolea
 
     init {
         page.settings.javaScriptEnabled = true; page.settings.domStorageEnabled = true
+        page.plainly()
         page.settings.mediaPlaybackRequiresUserGesture = true
         page.settings.allowFileAccess = false; page.settings.allowContentAccess = false; page.settings.setGeolocationEnabled(false)
         page.settings.setSupportMultipleWindows(!popups)
@@ -89,15 +90,15 @@ internal class AndroidSiteView(activity: Activity, start: String, popups: Boolea
                 if (siteOf(u) == siteOf(v.url ?: at)) { if (r.hasGesture()) jumpedAt = android.os.SystemClock.elapsedRealtime(); return false }
                 // Off to another site: an ad's server never; one the page sends itself to, only where the person pressed a link to it.
                 val now = android.os.SystemClock.elapsedRealtime()
-                if ((!FilterLists.offOn(v.url ?: at) && (AdShield.blocks(host) || FilterLists.now?.refuses(host, v.url ?: at) == true)) || (StrictSites.on(v.url ?: at) && !r.hasGesture() && !(r.isRedirect && (now - jumpedAt < 4000 || askedAt > 0 && now - askedAt < 15_000)) && !this@AndroidSiteView.popups)) { stoppedAt(BlockKind.Jump, u); return true }
+                if ((!FilterLists.offOn(v.url ?: at) && (AdShield.blocks(host) || FilterLists.now?.refusesPage(host) == true)) || (StrictSites.on(v.url ?: at) && !r.hasGesture() && !(r.isRedirect && (now - jumpedAt < 4000 || askedAt > 0 && now - askedAt < 15_000)) && !this@AndroidSiteView.popups)) { stoppedAt(BlockKind.Jump, u); return true }
                 jumpedAt = now
                 return false
             }
             override fun shouldInterceptRequest(v: WebView, r: WebResourceRequest): WebResourceResponse? {
                 val u = r.url.toString(); val host = r.url.host.orEmpty()
                 // The lists' servers too (EasyList's, EasyPrivacy's), as an ad blocker refuses them; their $third-party ones only from another site's page.
-                // None on a site the person let ads on.
-                if (!FilterLists.offOn(at) && !(r.isForMainFrame && FilterLists.offOn(u)) && (AdShield.blocks(host) || FilterLists.now?.refuses(host, at) == true)) { main.post { stopped(BlockKind.Request, host) }; return WebResourceResponse("text/plain", "utf-8", java.io.ByteArrayInputStream(ByteArray(0))) }
+                // None on a site the person let ads on; nor the page itself, which shouldOverrideUrlLoading answers for: an address typed came up blank.
+                if (!r.isForMainFrame && !FilterLists.offOn(at) && (AdShield.blocks(host) || FilterLists.now?.refuses(host, at) == true)) { main.post { stopped(BlockKind.Request, host) }; return refused() }
                 // As the page asks for it: a video's server may let in only the player's own site.
                 val by = r.requestHeaders?.entries?.firstOrNull { it.key.equals("Referer", true) }?.value
                 main.post { asked(u, by) }
@@ -163,6 +164,21 @@ internal class AndroidSiteView(activity: Activity, start: String, popups: Boolea
     override fun useAgent(agent: String) { page.settings.userAgentString = agent }
 
     companion object { const val TELL = "if (window.__slShieldTell) __slShieldTell.said(k, u);" }
+}
+
+/**
+ * An ad's request refused, as by Chrome's ad blockers: what asked is told it failed. An empty answer in its place told the page the
+ * server was there, and ad blocker tests said that nothing was blocked; only an answer that breaks off as it is read fails in WebView.
+ */
+internal fun refused() = WebResourceResponse("text/plain", "utf-8", object : java.io.InputStream() {
+    override fun read(): Int = throw NotAsked
+    override fun read(b: ByteArray, off: Int, len: Int): Int = throw NotAsked
+    override fun available(): Int = throw NotAsked
+})
+/** One, without a trace: WebView writes each to the device's log, where a page's dozens would push out what a report needs. */
+private object NotAsked : java.io.IOException("An ad's server, not asked") {
+    override fun fillInStackTrace(): Throwable = this
+    private fun readResolve(): Any = NotAsked
 }
 
 /** The WebView profile of a private space's websites. */

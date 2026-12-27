@@ -36,6 +36,8 @@ data class SyncState(
     val kitSent: Boolean = false,
     /** The keys here (TMDB, subtitles', OpenSubtitles' account, debrid) have gone up once: those added to sync later weren't sent by those already in it. */
     val keysSent: Boolean = false,
+    /** Titles that had been pushed out of a full Keep watching, when it kept few, were looked for once ([Sync.pushedOut]). */
+    val wide: Boolean = false,
     /** The kinds of entry this app could take in when it last synced ([kitKinds]): those it learnt since are looked for ([Sync.passedOver]). */
     val kinds: Set<String> = emptySet(),
     /** Extensions' own settings from elsewhere, done here ([settingKey]): not done again. */
@@ -78,7 +80,7 @@ enum class SyncPart(val word: String, val about: String) {
     val label get() = tr(word)
 }
 private val SOURCE_KINDS = setOf("SLr", "SLe", "SLa", "SLn", "SLg", "SLs", "SLx", "SLl", "SLu", "SLo", "SLM", "SLk", "SLR")
-private val WATCH_KINDS = setOf("SLh", "SLb", "SLm", "SLc", "SLi", "SLN", "SLB", "SLS", "SLw", "SLt", "SLO")
+private val WATCH_KINDS = setOf("SLh", "SLb", "SLm", "SLc", "SLi", "SLN", "SLB", "SLS", "SLw", "SLt", "SLO", "SLL")
 private val OLD_KEYS = setOf("tmdb_api_key", "player_os_key", "player_subdl_key", "player_ss_key")
 /** Which part an entry ("kind|key", as sent) is of; null: one that always goes. [friendKeys]: the profiles' keys for friends ([friendSecret]), which always go. */
 fun partOf(id: String, friendKeys: Set<String> = emptySet()): SyncPart? {
@@ -111,23 +113,23 @@ fun listKey(profile: String, id: String) = "SLc|$profile|$id"
 fun itemKey(profile: String, id: String, t: Title) = "SLi|$profile|$id|" + md5(t.key)
 /** A collection's Up next and how it opens ([OwnList.order], [OwnList.grid]): an entry of its own beside its name and titles, newest wins. */
 fun orderKey(profile: String, id: String) = "SLN|$profile|$id"
-fun orderEntries(profile: String, all: List<OwnList>) = all.filter { it.order.isNotEmpty() || it.grid || it.fill != null || it.left.isNotEmpty() || it.goal != null || it.hidden || it.sort != null || it.media != null }.associate { c ->
+fun orderEntries(profile: String, all: List<OwnList>) = all.filter { it.order.isNotEmpty() || it.grid || it.fill != null || it.left.isNotEmpty() || it.goal != null || it.hidden || it.sort != null || it.media != null || !it.updates }.associate { c ->
     orderKey(profile, c.id) to JsonObject(mapOf("o" to JsonArray(c.order.map(::JsonPrimitive)), "g" to JsonPrimitive(c.grid)) +
-        (if (c.fill != null) mapOf("f" to JsonPrimitive(c.fill)) else emptyMap()) + (if (c.left.isNotEmpty()) mapOf("x" to JsonArray(c.left.map(::JsonPrimitive))) else emptyMap()) + (if (c.hidden) mapOf("h" to JsonPrimitive(true)) else emptyMap()) + (c.sort?.let { mapOf("r" to JsonPrimitive(it)) } ?: emptyMap()) +
+        (if (c.fill != null) mapOf("f" to JsonPrimitive(c.fill)) else emptyMap()) + (if (c.left.isNotEmpty()) mapOf("x" to JsonArray(c.left.map(::JsonPrimitive))) else emptyMap()) + (if (c.hidden) mapOf("h" to JsonPrimitive(true)) else emptyMap()) + (if (!c.updates) mapOf("u" to JsonPrimitive(false)) else emptyMap()) + (c.sort?.let { mapOf("r" to JsonPrimitive(it)) } ?: emptyMap()) +
         (c.media?.let { mapOf("m" to JsonPrimitive(it)) } ?: emptyMap()) +
         // Its goal, and what of it was watched this week.
         (c.goal?.let { g -> mapOf("w" to JsonObject(mapOf("n" to JsonPrimitive(g.perWeek), "b" to JsonPrimitive(g.by), "k" to JsonPrimitive(g.week), "s" to JsonArray(g.seen.map(::JsonPrimitive))))) } ?: emptyMap())).toString() }
 /** [cs] as sync's entries ([want]) order them and open them; one taken away ("") is back to the order they were saved in. */
 fun ordersWith(profile: String, cs: List<OwnList>, want: Map<String, String>): List<OwnList> = cs.map { c ->
     val v = want[orderKey(profile, c.id)] ?: return@map c
-    if (v.isEmpty()) return@map c.copy(order = emptyList(), grid = false, fill = null, left = emptyList(), goal = null, hidden = false, sort = null, media = null)
+    if (v.isEmpty()) return@map c.copy(order = emptyList(), grid = false, fill = null, left = emptyList(), goal = null, hidden = false, sort = null, media = null, updates = true)
     val o = runCatching { Json.parseToJsonElement(v).jsonObject }.getOrNull() ?: return@map c
     val w = o["w"] as? JsonObject
     c.copy(order = (o["o"] as? JsonArray).orEmpty().mapNotNull { (it as? JsonPrimitive)?.contentOrNull }, grid = (o["g"] as? JsonPrimitive)?.booleanOrNull ?: false,
         fill = (o["f"] as? JsonPrimitive)?.contentOrNull, left = (o["x"] as? JsonArray).orEmpty().mapNotNull { (it as? JsonPrimitive)?.contentOrNull },
         goal = w?.let { Goal((it["n"] as? JsonPrimitive)?.intOrNull ?: 0, (it["b"] as? JsonPrimitive)?.longOrNull ?: 0, (it["k"] as? JsonPrimitive)?.longOrNull ?: 0,
             (it["s"] as? JsonArray).orEmpty().mapNotNull { e -> (e as? JsonPrimitive)?.contentOrNull }) }?.takeIf { it.on },
-        hidden = (o["h"] as? JsonPrimitive)?.booleanOrNull ?: false, sort = (o["r"] as? JsonPrimitive)?.contentOrNull, media = (o["m"] as? JsonPrimitive)?.contentOrNull)
+        hidden = (o["h"] as? JsonPrimitive)?.booleanOrNull ?: false, sort = (o["r"] as? JsonPrimitive)?.contentOrNull, media = (o["m"] as? JsonPrimitive)?.contentOrNull, updates = (o["u"] as? JsonPrimitive)?.booleanOrNull ?: true)
 }
 /** My list's planners ([Saved.plans]) as sync's entries: each once chosen, as a collection's order is ([orderKey]). */
 fun planEntries(profile: String, all: List<OwnList>) = all.associate { c ->
@@ -176,7 +178,7 @@ private val json = Json { ignoreUnknownKeys = true; explicitNulls = false }
  */
 fun kitId(p: Profile) = if (p.ownExtensions) p.id else "s"
 fun Saved.kitId() = kitId(ordered(profiles).firstOrNull { it.id == profile } ?: Profile(MAIN))
-private val kitKinds = setOf("SLr", "SLe", "SLa", "SLn", "SLl", "SLv", "SLs", "SLx", "SLq", "SLw", "SLt", "SLo", "SLg", "SLu", "SLy", "SLp", "SLz", "SLd", "SLj", "SLC", "SLB", "SLP", "SLW", "SLV", "SLN", "SLS", "SLM", "SLO", "SLF", "SLY", "SLK", "SLR", "SLTabs")
+private val kitKinds = setOf("SLr", "SLe", "SLa", "SLn", "SLl", "SLv", "SLs", "SLx", "SLq", "SLw", "SLt", "SLo", "SLg", "SLu", "SLy", "SLp", "SLz", "SLd", "SLj", "SLC", "SLB", "SLP", "SLW", "SLV", "SLN", "SLS", "SLM", "SLO", "SLF", "SLY", "SLK", "SLR", "SLL", "SLTabs")
 fun repoKey(kit: String, url: String) = "SLr|$kit|" + md5(url.trimEnd('/'))
 fun extKey(kit: String, repo: String, name: String) = "SLe|$kit|" + md5(repo.trimEnd('/') + "|" + name)
 fun addonKey(kit: String, base: String) = "SLa|$kit|" + md5(base.trimEnd('/'))
@@ -413,6 +415,8 @@ fun watchedWith(here: Map<String, Long>, came: Map<String, String>): Map<String,
         if (v.isEmpty()) out.remove(key) else v.toLongOrNull()?.let { n -> out[key] = maxOf(n, out[key] ?: 0) } }
     return out
 }
+/** The links a device last played with ([LastLinks.travelling]): each device's own, all in one, so there is nothing to take away again. */
+fun linksKey(device: String) = "SLL|$device"
 /** The stream a title last played with ([Saved.picks], by "profile|title key"): its name and quality only, newest wins. */
 fun pickKey(key: String) = "SLS|" + md5(key)
 fun pickEntries(all: Map<String, Picked>) = all.entries.associate { (k, p) -> pickKey(k) to plain("key" to JsonPrimitive(k), "pick" to whole.encodeToJsonElement(Picked.serializer(), p)) }
@@ -503,6 +507,11 @@ fun piecesOf(text: String, most: Int = PIECE_BYTES): List<String> {
     return out
 }
 
+/** An extension or add-on as the question on joining shows it. */
+data class JoinExt(val name: String, val icon: String?)
+/** Joining a sync whose devices have extensions ([more]) this one, with its own ([mine]), lacks: asked whether to put them together ([Sync.answer]). */
+class JoinAsk(val code: String, val calls: Map<String, String>, val more: List<JoinExt>, val mine: List<JoinExt>)
+private val JOIN_KINDS = listOf("SLe", "SLa", "SLn")
 /** What came since a device joined: shown coming as it does ([JoiningScreen]). */
 data class Came(val profiles: Int = 0, val titles: Int = 0)
 /** As many entries as the server gives at a time (sync/worker.js): a full page, and there is more. */
@@ -709,6 +718,18 @@ class Sync(private val store: Store, private val server: String = SYNC_SERVER) {
         set(state.copy(kits = state.kits + out.mapValues { it.value ?: "" }, heldFrom = state.heldFrom + from))
         put(out.entries.associate { (id, v) -> "k|$id" to Out(at, v?.let { sealed(it) }) })
     }
+    /** The links this device last played with, for the others to play them at once too. */
+    fun linksChanged(text: String) { val id = linksKey(state.device); if (on && state.device.isNotEmpty() && state.kits[id] != text && (id in state.kits || text != "{}")) sendKit(mapOf(id to text), platform.now()) }
+    private var linksRead: Pair<List<String>, Map<String, KeptLink>> = emptyList<String>() to emptyMap()
+    /** What the person's other devices last played with: the newest of each. */
+    fun linksOfOthers(): Map<String, KeptLink> {
+        if (!on || SyncPart.Watching in state.off) return emptyMap()
+        val said = state.kits.entries.filter { it.key.startsWith("SLL|") && it.key != linksKey(state.device) && it.value.isNotEmpty() }.map { it.value }
+        if (said != linksRead.first) { val all = HashMap<String, KeptLink>()
+            for (t in said) runCatching { whole.decodeFromString<Map<String, KeptLink>>(t) }.getOrNull()?.forEach { (k, v) -> if (v.at > (all[k]?.at ?: -1)) all[k] = v }
+            linksRead = said to all }
+        return linksRead.second
+    }
     private fun sealed(v: String) = buildJsonObject { put("v", seal(state.code!!, v)) }
     /** One episode's place, as SkyStream Dev keeps it. */
     // What is watched, kept or taken away in a private space is the space's: never the profile's, here or as sync sends it.
@@ -724,8 +745,8 @@ class Sync(private val store: Store, private val server: String = SYNC_SERVER) {
         val id = "h|${prefix(store.saved.profile)}${syncKey(p.title.url)}"
         form(p, state.raw[id], names())?.let { put(id, it); set(state.copy(done = state.done + id)) }
     }
-    fun gone(kind: String, t: Title) {
-        if (!on || store.space != null) return
+    fun gone(kind: String, t: Title, /** Out of the profile while its private space is open, as it goes into it. */ outside: Boolean = false) {
+        if (!on || store.space != null && !outside) return
         // Either way it went up: a source installed since may have changed which.
         val mine = "k|" + (if (kind == "h") readKey(store.saved.profile, t) else bookKey(store.saved.profile, t))
         val theirs = "$kind|${prefix(store.saved.profile)}${syncKey(t.url)}"
@@ -776,6 +797,27 @@ class Sync(private val store: Store, private val server: String = SYNC_SERVER) {
         val lost = state.at.keys.filterTo(HashSet()) { id -> id.startsWith("k|") && id !in state.pending && id.removePrefix("k|").let { it.substringBefore('|') in kitKinds && it !in state.kits } }
         set(if (lost.isEmpty()) state.copy(kinds = kitKinds) else state.copy(kinds = kitKinds, cursor = 0, at = state.at - lost))
     }
+    /**
+     * Keep watching kept [WATCHING_KEPT_ONCE] titles of all categories; those over it were dropped here, never taken away at the server
+     * ([noticed]). Once, for each profile whose list was full, those still standing there are read again. Not what was finished since.
+     */
+    private suspend fun pushedOut() {
+        if (state.wide) return
+        val s = store.saved; val lost = HashSet<String>()
+        for (p in store.profiles) {
+            val had = store.shelfOf(p.id).history; if (had.size < WATCHING_KEPT_ONCE) continue
+            val pre = "h|${prefix(p.id)}"; val read = "k|SLh|${p.id}|"
+            fun theirs(t: Title) = pre + syncKey(t.url)
+            fun ours(t: Title) = "k|" + readKey(p.id, t)
+            val here = HashSet<String>(); for (x in had) { here += theirs(x.title); here += ours(x.title) }
+            val over = HashMap<String, Long>(); for ((k, d) in s.done) if (k.startsWith(p.id + "|")) { over[theirs(d.title)] = d.at; over[ours(d.title)] = d.at }
+            for ((id, at) in state.at) {
+                val its = id.startsWith(read) || id in state.raw && id.startsWith("h|") && split(id.substring(2)).first == p.id
+                if (its && id !in here && id !in state.pending && id !in state.done && over[id].let { it == null || at > it + 60_000 }) lost += id
+            }
+        }
+        set(if (lost.isEmpty()) state.copy(wide = true) else state.copy(wide = true, cursor = 0, at = state.at - lost))
+    }
     /** Sends what changed here (unless [send] is false: places waiting their turn), then takes what changed elsewhere. */
     suspend fun run(send: Boolean = true) {
         // Not while a private space is open: what comes would land in it, and it is sent once it is locked.
@@ -783,7 +825,7 @@ class Sync(private val store: Store, private val server: String = SYNC_SERVER) {
         one.withLock {
             busy = true
             try {
-                passedOver()
+                passedOver(); pushedOut()
                 if (send) {
                     if (!state.kitSent) { kitUnsent(store.kitEntriesAll(), store.joining); set(state.copy(kitSent = true)) }
                     // Names given before they were entries of their own (in the settings' entry): sent as the oldest, so a name given since stands.
@@ -980,10 +1022,65 @@ class Sync(private val store: Store, private val server: String = SYNC_SERVER) {
         if (a.code == 404 || a.code == 400) tr("That code wasn't found. Check it and try again") else if (!a.ok) tr("The server answered {1}", a.code) else {
             // What the others call the sources, so that ours are called the same.
             val calls = runCatching { withContext(Dispatchers.Default) { json.parseToJsonElement(a.text).jsonObject["entries"]!!.jsonArray.mapNotNull { e -> (e.jsonObject["data"] as? JsonObject)?.text("provider")?.let { p -> SourceNames.short(p)?.let { it to p } } }.toMap() } }.getOrDefault(emptyMap())
+            // Extensions here, and others there: first asked whether they are to be put together. Nothing goes nor is installed till then.
+            asking = question(code, calls, a.text)
             // What comes is shown coming, then who's watching is asked: a profile with a PIN isn't simply opened.
             came = Came(); store.joining = true
-            enable(code, calls); null
+            if (asking == null) enable(code, calls); null
         }
+    }
+    /** What is asked on joining, till it is answered ([JoinAsk]); null where nothing is. */
+    var asking by mutableStateOf<JoinAsk?>(null); private set
+    /**
+     * The question for a device that has extensions of its own where the others have some it lacks (Neko Daioh, Discord: those taken off
+     * a new computer came back with the old phone's sync). Null where there is nothing to ask: none here, nothing new there, or
+     * extensions left out of sync already.
+     */
+    private suspend fun question(code: String, calls: Map<String, String>, first: String): JoinAsk? {
+        if (SyncPart.Sources in state.off || store.space != null) return null
+        val kit = store.saved.kitId(); val own = store.saved.kit(); val here = kitEntries(kit, own).keys
+        val mine = own.installed.map { JoinExt(it.info.name, it.info.iconUrl?.replace("%size%", "128")) } + own.addons.map { JoinExt(it.name, it.logo) } + own.nuvio.map { JoinExt(it.name, null) }
+        if (mine.isEmpty()) return null
+        val more = LinkedHashMap<String, JoinExt>(); var text = first; var pages = 0
+        while (true) {
+            val (next, size) = withContext(Dispatchers.Default) {
+                val o = json.parseToJsonElement(text).jsonObject; val all = (o["entries"] as? JsonArray).orEmpty().map { it.jsonObject }
+                for (e in all) {
+                    val key = e.text("key") ?: continue
+                    if (e.text("kind") != "k" || key in here || JOIN_KINDS.none { key.startsWith("$it|$kit|") }) continue
+                    val x = (e["data"] as? JsonObject)?.takeIf { (e["deleted"] as? JsonPrimitive)?.booleanOrNull != true }?.text("v")?.let { unseal(code, it) }
+                        ?.takeIf { it.isNotEmpty() }?.let { runCatching { json.parseToJsonElement(it).jsonObject }.getOrNull() }
+                    val ext = x?.let { joinExt(it, own) }
+                    if (ext == null) more.remove(key) else more[key] = ext
+                }
+                o.long("seq") to all.size
+            }
+            if (size < PAGE || next == null || ++pages >= 40) break
+            val a = ask("/v1/changes?since=$next", code); if (!a.ok) throw EngineError(tr("The server answered {1}", a.code)); text = a.text
+        }
+        return if (more.isEmpty()) null else JoinAsk(code, calls, more.values.sortedBy { it.icon == null }, mine.sortedBy { it.icon == null })
+    }
+    /** An extension, add-on or Nuvio list of the others' as the question shows it, by the lists here where they have it; null for what can't run on this device ([Store.takeKit] passes it over). */
+    private fun joinExt(x: JsonObject, own: Kit): JoinExt? {
+        val repo = x.text("repo") ?: return (x.text("base") ?: x.text("url"))?.let { JoinExt(it.substringAfter("://").substringBefore('/').removePrefix("www."), null) }
+        if ((isMangaList(repo) || KotatsuParts.isPlugin(repo)) && !store.platform.reads) return null
+        val name = x.text("name") ?: return null; val list = own.repos.firstOrNull { it.url.trimEnd('/') == repo.trimEnd('/') }
+        if (list?.aidoku == true && !store.platform.runsAidoku) return null
+        val info = list?.plugins?.firstOrNull { it.internalName == name }
+        return JoinExt(info?.name ?: name.substringAfterLast('.'), info?.iconUrl?.replace("%size%", "128"))
+    }
+    /** [asking] answered: the others' extensions come here and these go to them ([add]), or this device keeps its own, that part left out of sync (What syncs). */
+    fun answer(add: Boolean): Job? {
+        val a = asking ?: return null
+        if (!add) set(state.copy(off = state.off + SyncPart.Sources))
+        error = null; asking = null
+        return store.scope.launch { tried { enable(a.code, a.calls); null }?.let { error = it } }
+    }
+    /** Left without an answer: not joined, nothing of here has gone. Having looked at what is there put this device on the others' list: it is taken off again. */
+    fun notNow() {
+        val a = asking ?: return
+        asking = null; shownPin = null; store.joining = false
+        store.scope.launch { runCatching { withTimeout(20_000) { platform.send("$server/v1/devices/${state.device}", headers(a.code), null, "DELETE") } } }
     }
     private suspend fun tried(f: suspend () -> String?): String? = try { f() } catch (e: TimeoutCancellationException) { tr("The server didn't answer") } catch (e: CancellationException) { throw e } catch (_: Throwable) { tr("The server can't be reached") }
     private suspend fun enable(code: String, calls: Map<String, String> = emptyMap()) {

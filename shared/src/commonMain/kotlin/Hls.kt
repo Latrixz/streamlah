@@ -3,10 +3,12 @@ package com.streamlah
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
+import kotlinx.serialization.json.*
 
 /** How many pieces of a download are asked for at once where the person hasn't chosen ([Prefs.downloadParts] 0). */
 fun downloadParts(chosen: Int, lowMemory: Boolean) = if (chosen > 0) chosen else if (lowMemory) 2 else 4
@@ -41,6 +43,43 @@ internal fun variants(text: String): List<Variant> {
 internal fun renditions(text: String): List<Rendition> = text.lines().map { it.trim() }.filter { it.startsWith("#EXT-X-MEDIA:") }.mapNotNull { l ->
     val a = attributes(l)
     Rendition(a["TYPE"] ?: return@mapNotNull null, a["GROUP-ID"].orEmpty(), a["URI"] ?: return@mapNotNull null, (a["LANGUAGE"] ?: a["NAME"]).orEmpty(), a["DEFAULT"] == "YES", l)
+}
+/**
+ * The lists of sizes that scripts read, for their sound. Where a list has its sound beside the picture (Kisskh's), one size of
+ * it is the picture alone; a script that gives its sizes one by one and not the list (Vega's KissKH) gives silent streams.
+ * What ScriptRunner fetches for any script is looked at here, and [withSound] puts the list back in place of its sizes.
+ */
+internal object SilentSizes {
+    private const val MOST = 600
+    /** A size's address, and that of the list it is of; the newest last. */
+    private val lists = kotlinx.coroutines.flow.MutableStateFlow<Map<String, String>>(emptyMap())
+
+    /** What a script was answered ([ScriptWorld.fetch]). */
+    fun saw(answer: String) {
+        if ("#EXT-X-STREAM-INF" !in answer || "#EXT-X-MEDIA" !in answer) return
+        val o = runCatching { Json.parseToJsonElement(answer).jsonObject }.getOrNull() ?: return
+        read((o["url"] as? JsonPrimitive)?.contentOrNull ?: return, (o["body"] as? JsonPrimitive)?.contentOrNull ?: return)
+    }
+    fun read(url: String, text: String) {
+        val sound = text.lines().map { it.trim() }.filter { it.startsWith("#EXT-X-MEDIA:") }.map(::attributes).filter { it["TYPE"] == "AUDIO" }.groupBy { it["GROUP-ID"].orEmpty() }
+        // A sound without an address of its own is in the picture's pieces: such a size is heard by itself.
+        val apart = sound.filterValues { g -> g.all { it["URI"] != null } }.keys
+        val silent = variants(text).filter { it.audio != null && it.audio in apart }.map { againstBase(url, it.url) }.ifEmpty { return }
+        lists.update { m -> LinkedHashMap(m).apply { silent.forEach { remove(it); put(it, url) } }.entries.toList().takeLast(MOST).associate { it.key to it.value } }
+    }
+
+    private val size = Regex("""\s*[(\[]?\b(?:\d{3,4}\s*p|[248]k)\b[)\]]?""", RegexOption.IGNORE_CASE)
+    private fun unsized(name: String) = name.replace(size, "").trim(' ', '-', '·', '|', ',').ifEmpty { name }
+
+    /** [all] with the silent sizes of a list made that list, once; which size is then the player's to choose, as with any list. */
+    fun withSound(all: List<Stream>): List<Stream> {
+        val m = lists.value
+        if (m.isEmpty() || all.none { it.audio.isEmpty() && it.url in m }) return all
+        return all.map { s ->
+            val list = m[s.url]?.takeIf { s.audio.isEmpty() } ?: return@map s
+            s.copy(name = unsized(s.name), url = list, quality = 0, type = "M3U8", lines = s.lines?.lines()?.joinToString("\n", transform = ::unsized))
+        }.distinctBy { it.url }
+    }
 }
 /** The largest within [most]; the smallest where all are over it. */
 internal fun fit(all: List<Variant>, most: Int): Variant? {

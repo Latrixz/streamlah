@@ -538,7 +538,7 @@ private fun ColumnScope.ListCard(f: LinkIs.OfList, a: Adding, nav: Nav, onInstal
                 Logo(p.iconUrl?.replace("%size%", "128"), p.name, 36.dp)
                 Column(Modifier.weight(1f)) {
                     Txt(p.name, if (can(p) || p.internalName in have) type.label else type.label.copy(color = Ink.mute))
-                    Txt(listOfNotNull(if (p.internalName in f.ticked) tr("Named in the link") else null, if (p.dart) tr("Can't run here") else if (p.status == 0) tr("Down") else null, if (p.forAdults) "NSFW" else null, p.language?.uppercase()).joinToString("  ·  ").ifEmpty { "v" + p.version }, type.small, Modifier.padding(top = 2.dp))
+                    Txt(listOfNotNull(if (p.internalName in f.ticked) tr("Named in the link") else null, if (p.dart) tr("Can't run here") else if (p.status == 0) tr("Down") else null, if (p.forAdults) "NSFW" else null, p.language?.uppercase(), r.versionShown(p)).joinToString("  ·  "), type.small, Modifier.padding(top = 2.dp))
                 }
                 when {
                     p.internalName in have -> Txt(tr("Installed"), type.small.copy(color = works, fontWeight = FontWeight.Bold))

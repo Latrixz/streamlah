@@ -31,13 +31,27 @@ import kotlin.coroutines.resume
 /** The one there is: a website's page asks it where pages go before its first loads. */
 @Volatile internal var shared: Browser? = null
 
+/**
+ * This page goes by [dev.akash.cs3engine.android.browserAgent], as the extensions' requests do (a site's pass holds only with the
+ * agent it was given to), and its hints (Sec-CH-UA) say the same: Chrome, where they would say "Android WebView".
+ */
+internal fun WebView.plainly() {
+    settings.userAgentString = dev.akash.cs3engine.android.browserAgent(context) ?: return
+    if (!androidx.webkit.WebViewFeature.isFeatureSupported(androidx.webkit.WebViewFeature.USER_AGENT_METADATA)) return
+    runCatching {
+        val own = androidx.webkit.WebSettingsCompat.getUserAgentMetadata(settings)
+        val brands = own.brandVersionList.map { b -> if (b.brand != "Android WebView") b else androidx.webkit.UserAgentMetadata.BrandVersion.Builder(b).setBrand("Google Chrome").build() }
+        androidx.webkit.WebSettingsCompat.setUserAgentMetadata(settings, androidx.webkit.UserAgentMetadata.Builder(own).setBrandVersionList(brands).build())
+    }
+}
+
 class Browser(private val app: Context, private val activity: () -> Activity?, low: Boolean, private val reply: suspend (method: String, params: JSONObject) -> JSONObject?) {
     val waiting = androidx.compose.runtime.mutableStateListOf<Check>()
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
-    private val room = Semaphore(if (low) 1 else 2)
+    private val room = PageRoom(if (low) 1 else 2, SystemClock::elapsedRealtime, { android.util.Log.i("StreamLah", it) }, AndroidCrashes::note)
     private class Held(val cookies: Map<String, String>, val agent: String, val at: Long)
     private val held = HashMap<String, Held>()
-    private val agent by lazy { runCatching { android.webkit.WebSettings.getDefaultUserAgent(app) }.getOrNull() }
+    private val agent by lazy { dev.akash.cs3engine.android.browserAgent(app) }
     init {
         shared = this
         // Cloudflare's pass from an earlier run is still in the web view's cookies: that site's pictures go with it (and its agent).
@@ -49,7 +63,9 @@ class Browser(private val app: Context, private val activity: () -> Activity?, l
     }
     /** Sites whose check wanted a person: not tried hidden again for a while. */
     private val wants = HashMap<String, Long>()
-    private val solving = HashMap<String, Deferred<Held?>>()
+    private val solving = HashMap<String, Solving>()
+    /** What the engine asked and waits for, by its number, to stop when it no longer does. */
+    private val asked = HashMap<Long, Job>()
     private fun now() = SystemClock.elapsedRealtime()
     /** How many places the person waits on now for what the sources find (a video opening): a captcha is shown only meanwhile. */
     @Volatile private var waits = 0
@@ -60,13 +76,16 @@ class Browser(private val app: Context, private val activity: () -> Activity?, l
     fun event(o: JSONObject) {
         val rid = o.optLong("rid")
         when (o.optString("op")) {
-            "solve" -> scope.launch { answer(rid, solve(o.optString("url"), o.optJSONObject("failed"))) }
-            "fetch" -> scope.launch { answer(rid, fetch(o)) }
-            "resolve" -> scope.launch { try { resolve(rid, o) } finally { answer(rid, null) } }
+            // The extension stopped waiting (its search was left, its time ran out).
+            "cancel" -> scope.launch { asked.remove(rid)?.cancel() }
+            "solve" -> asked(rid) { answer(rid, solve(o.optString("url"), o.optJSONObject("failed"))) }
+            "fetch" -> asked(rid) { answer(rid, fetch(o)) }
+            "resolve" -> asked(rid) { try { resolve(rid, o) } finally { answer(rid, null) } }
             "page", "navigate", "closePage" -> {}
             else -> scope.launch { answer(rid, null) }
         }
     }
+    private fun asked(rid: Long, work: suspend () -> Unit) { scope.launch { val job = launch { work() }; asked[rid] = job; try { job.join() } finally { asked.remove(rid) } } }
     private suspend fun answer(rid: Long, with: JSONObject?) { reply("webReply", (with ?: JSONObject()).put("rid", rid)) }
 
     /** For a script a site turned away with its check: the headers that pass it ([Browsing.clear]). */
@@ -85,9 +104,17 @@ class Browser(private val app: Context, private val activity: () -> Activity?, l
             if (now() - h.at < 25 * 60_000 && (lapsed.isEmpty() || young || lapsed.any { (k, v) -> h.cookies[k] != v })) return grant(h, young)
         }
         if ((wants[site] ?: 0) > now()) return null
-        val job = solving.getOrPut(site) { scope.async { try { room.withPermit { hidden(site, url) } } finally { solving.remove(site) } } }
-        return job.await()?.let { grant(it, true) }
+        val s = solving[site]?.also { room.first(it.turn) } ?: Solving().also { s ->
+            solving[site] = s
+            s.job = scope.async(start = CoroutineStart.LAZY) { try { room.page("check", s.turn) { hidden(site, url) } } finally { if (solving[site] === s) solving.remove(site) } }
+        }
+        s.askers++
+        try { return s.job.await()?.let { grant(it, true) } } finally {
+            // Nobody waits for it any more: out of the line. One whose page is open goes on, as what it earns serves the site's next request.
+            if (--s.askers == 0 && s.turn.inLine) { if (solving[site] === s) solving.remove(site); s.job.cancel() }
+        }
     }
+    private class Solving { val turn = PageRoom.Turn(); lateinit var job: Deferred<Held?>; var askers = 0 }
     private fun grant(h: Held, earned: Boolean) = JSONObject().put("cookies", JSONObject(h.cookies as Map<*, *>)).put("userAgent", h.agent).put("earned", earned)
 
     private suspend fun hidden(site: String, url: String): Held? {
@@ -116,14 +143,14 @@ class Browser(private val app: Context, private val activity: () -> Activity?, l
     }
 
     // A request from inside one of the site's own pages.
-    private suspend fun fetch(o: JSONObject): JSONObject? = room.withPermit {
+    private suspend fun fetch(o: JSONObject): JSONObject? = room.page("fetch") {
         val url = o.optString("url")
-        val origin = runCatching { android.net.Uri.parse(url).let { "${it.scheme}://${it.authority}/" } }.getOrNull() ?: return@withPermit null
-        val page = open() ?: return@withPermit null
+        val origin = runCatching { android.net.Uri.parse(url).let { "${it.scheme}://${it.authority}/" } }.getOrNull() ?: return@page null
+        val page = open() ?: return@page null
         try {
             page.loadUrl(origin)
             val end = now() + 30_000
-            while (now() < end) { delay(400); val g = glance(page) ?: continue; if (g.blocked) return@withPermit null; if (g.onSite && g.ready && !g.checking) break }
+            while (now() < end) { delay(400); val g = glance(page) ?: continue; if (g.blocked) return@page null; if (g.onSite && g.ready && !g.checking) break }
             val headers = JSONObject(); o.optJSONObject("headers")?.let { h -> h.keys().forEach { k -> if (k.lowercase() !in setOf("user-agent", "cookie", "host", "content-length", "origin", "referer", "connection", "accept-encoding")) headers.put(k, h.optString(k)) } }
             val init = JSONObject().put("method", o.optString("method", "GET")).put("headers", headers).put("credentials", "include")
             if (!o.isNull("body") && o.optString("method", "GET") !in setOf("GET", "HEAD")) init.put("body", o.optString("body"))
@@ -132,21 +159,23 @@ class Browser(private val app: Context, private val activity: () -> Activity?, l
             while (now() < end + 15_000) {
                 delay(250)
                 val t = eval(page, "window.$name")
-                if (t != null && t != "null" && t != "undefined") return@withPermit runCatching { JSONObject(t) }.getOrNull()?.takeIf { it.has("status") }
+                if (t != null && t != "null" && t != "undefined") return@page runCatching { JSONObject(t) }.getOrNull()?.takeIf { it.has("status") }
             }
             null
         } finally { close(page) }
     }
 
     /** A page's requests, as it makes them, until the extension has the one it wants. */
-    private suspend fun resolve(rid: Long, o: JSONObject) = room.withPermit {
+    private suspend fun resolve(rid: Long, o: JSONObject) = room.page("video") {
+        // Its time begins now, not as it was asked for.
+        scope.launch { reply("webStarted", JSONObject().put("rid", rid)) }
         val done = CompletableDeferred<Unit>()
         val script = o.optString("script").takeIf { !o.isNull("script") && it.isNotBlank() }
         val page = open(seen = { url, method -> scope.launch {
             if (done.isCompleted) return@launch
             val r = reply("webCaptured", JSONObject().put("rid", rid).put("url", url).put("method", method))
             if (r?.optBoolean("result") == true) done.complete(Unit)
-        } }) ?: return@withPermit
+        } }) ?: return@page
         val runs = if (script == null) null else scope.launch { while (isActive) { delay(700); eval(page, script)?.let { reply("webScript", JSONObject().put("rid", rid).put("result", it)) } } }
         try {
             val headers = HashMap<String, String>()
@@ -196,6 +225,7 @@ class Browser(private val app: Context, private val activity: () -> Activity?, l
     private fun make(context: Context, seen: ((String, String) -> Unit)?): WebView? = runCatching {
         tell()
         WebView(context).apply {
+            plainly()
             settings.javaScriptEnabled = true; settings.domStorageEnabled = true; settings.mediaPlaybackRequiresUserGesture = true
             // Pages of the web, and nothing of this device.
             settings.allowFileAccess = false; settings.allowContentAccess = false; settings.setGeolocationEnabled(false); settings.setSupportMultipleWindows(false)
@@ -244,7 +274,7 @@ class Browser(private val app: Context, private val activity: () -> Activity?, l
         v.webViewClient = object : WebViewClient() {
             override fun shouldOverrideUrlLoading(w: WebView, r: WebResourceRequest) = keep.shouldOverrideUrlLoading(w, r) || (r.isForMainFrame && !r.hasGesture() && siteOf(r.url.toString()) != siteOf(w.url ?: r.url.toString()) && ad(r.url.host.orEmpty()))
             override fun shouldInterceptRequest(w: WebView, r: WebResourceRequest): WebResourceResponse? {
-                if (ad(r.url.host.orEmpty())) return WebResourceResponse("text/plain", "utf-8", java.io.ByteArrayInputStream(ByteArray(0)))
+                if (ad(r.url.host.orEmpty())) return refused()
                 return keep.shouldInterceptRequest(w, r)
             }
             override fun onRenderProcessGone(w: WebView, d: RenderProcessGoneDetail): Boolean { close(w); return true }
@@ -298,7 +328,7 @@ class Browser(private val app: Context, private val activity: () -> Activity?, l
      * A SkyStream plugin's captcha ([siteKey] on [url]'s page): its token ([Browsing.captcha]). Out of sight first; one
      * still unanswered after 15 s is shown to the person while they wait on what the sources find.
      */
-    suspend fun captcha(siteKey: String, url: String): String? = try { withContext(Dispatchers.Main) { room.withPermit { solveCaptcha(siteKey, url) } } } catch (e: CancellationException) { throw e } catch (_: Throwable) { null }
+    suspend fun captcha(siteKey: String, url: String): String? = try { withContext(Dispatchers.Main) { room.page("captcha") { solveCaptcha(siteKey, url) } } } catch (e: CancellationException) { throw e } catch (_: Throwable) { null }
     private suspend fun solveCaptcha(siteKey: String, url: String): String? {
         val site = siteOf(url) ?: return null
         val page = open() ?: return null

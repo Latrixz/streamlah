@@ -73,6 +73,17 @@ fun TrackersPage(nav: Nav) {
                     }
                 }
             }
+            heading(tr("Manga"))
+            item(contentType = SettingRow) {
+                val on = store.prefs.orders.trackManga; val name = tr("Add saved manga to AniList"); val m = store.mangaTrack
+                LaunchedEffect(store.profile.id) { m.load() }
+                Pick(name, on, value = if (on) tr("On") else tr("Off"), lead = { SettingIcon(Icons.book, Hue.blue) }, noteLines = 12, note = when {
+                    Tracker.AniList !in t.logins -> tr("Connect AniList first")
+                    m.left > 0 && on -> tr("{1} added · {2} not found there · {3} left to check", m.kept.added.size, m.kept.missing.size, m.left)
+                    on && m.kept.who != null -> tr("{1} added · {2} not found there", m.kept.added.size, m.kept.missing.size)
+                    else -> tr("Those on none of your lists there go to Reading, at the last chapter you read, or to Plan to read. Only an exact name counts. NSFW ones are left out")
+                }) { store.setPrefs { it.copy(orders = it.orders.copy(trackManga = !on)) }; store.trackManga() }
+            }
             item { Fact("✓", tr("An episode or film counts as watched at nine tenths. Titles that can't be told apart for certain are left alone."), Modifier.padding(top = 12.dp)) }
             item { Fact("↺", tr("Your lists there show in Library, and what you are partway through comes to Keep watching.")) }
         } } }

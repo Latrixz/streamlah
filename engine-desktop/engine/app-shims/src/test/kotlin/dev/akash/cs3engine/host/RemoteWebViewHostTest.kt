@@ -157,12 +157,51 @@ class RemoteWebViewHostTest {
         runBlocking {
             val before = BrokerClock.shared.running()
             val started = System.nanoTime()
-            RemoteWebViewHost.resolvePage("https://b.example/", emptyMap(), null, 300, {}) { _, _ -> false }
+            val resolving = async(Dispatchers.Default) {
+                RemoteWebViewHost.resolvePage("https://b.example/", emptyMap(), null, 300, {}) { _, _ -> false }
+            }
+            val rid = next().path("rid").asLong()
+            assertTrue(RemoteWebViewHost.started(rid))
+            withTimeout(5_000) { resolving.await() }
             val took = (System.nanoTime() - started) / 1_000_000
             assertTrue(took in 250..2_000, "took $took ms")
             assertTrue(BrokerClock.shared.running() - before < 150)
-            next()
+            assertEquals("cancel" to rid, next().let { it.path("op").asText() to it.path("rid").asLong() })
         }
+
+    @Test
+    fun `a resolve's time begins as its page opens, and its wait in line has an end of its own`(): Unit = runBlocking {
+        val resolving = async(Dispatchers.Default) {
+            RemoteWebViewHost.resolvePage("https://d.example/", emptyMap(), null, 200, {}) { url, _ -> url.endsWith("good") }
+        }
+        val rid = next().path("rid").asLong()
+        kotlinx.coroutines.delay(600)
+        assertTrue(resolving.isActive, "still in line, its 200 ms not begun")
+        RemoteWebViewHost.started(rid)
+        assertTrue(RemoteWebViewHost.captured(rid, "https://d.example/good", null))
+        withTimeout(2_000) { resolving.await() }
+        RemoteWebViewHost.lineMs = 200
+        try {
+            withTimeout(2_000) { RemoteWebViewHost.resolvePage("https://e.example/", emptyMap(), null, 60_000, {}) { _, _ -> false } }
+        } finally {
+            RemoteWebViewHost.lineMs = 60_000
+        }
+        assertEquals(listOf("resolve", "cancel"), List(2) { next().path("op").asText() })
+    }
+
+    @Test
+    fun `a check whose request was cancelled is given up, in the app too`() {
+        val cancelled = java.util.concurrent.atomic.AtomicBoolean()
+        val solving = CompletableFuture.supplyAsync {
+            RemoteWebViewHost.unwanted.set { cancelled.get() }
+            try { RemoteWebViewHost.solveCloudflare("https://example.com/a") } finally { RemoteWebViewHost.unwanted.remove() }
+        }
+        val rid = next().path("rid").asLong()
+        assertNull(sent.poll(600, TimeUnit.MILLISECONDS), "waited for meanwhile")
+        cancelled.set(true)
+        assertNull(solving.get(1, TimeUnit.SECONDS))
+        assertEquals("cancel" to rid, next().let { it.path("op").asText() to it.path("rid").asLong() })
+    }
 
     @Test
     fun `an extension that fails on a request doesn't end the resolve`(): Unit = runBlocking {

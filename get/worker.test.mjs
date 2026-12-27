@@ -11,7 +11,7 @@ const FILES = {
     if (key !== "v1.0.0/streamlah-android-arm64-v8a-v1.0.0.apk") return null;
     const m = /bytes=(\d+)-(\d*)/.exec(range?.get?.("range") || "");
     const offset = m ? +m[1] : 0, end = m && m[2] ? +m[2] + 1 : bytes.length;
-    return { size: bytes.length, httpEtag: '"e"', body: new Blob([bytes.slice(offset, end)]).stream(), range: m ? { offset, length: end - offset } : undefined };
+    return { size: bytes.length, httpEtag: '"e"', body: new Blob([bytes.slice(offset, end)]).stream(), range: m ? { offset, length: end - offset, suffix: undefined } : undefined };
   },
 };
 const get = (path, headers = {}, method = "GET") => worker.fetch(new Request(`https://get.example${path}`, { method, headers }), { FILES });
@@ -33,6 +33,9 @@ test("a file in R2 comes from there, whole or a part of it", async () => {
   assert.equal(p.status, 206);
   assert.equal(await p.text(), "456789");
   assert.equal(p.headers.get("content-range"), "bytes 4-9/10");
+  const piece = await get("/v1.0.0/streamlah-android-arm64-v8a-v1.0.0.apk", { range: "bytes=2-4" });
+  assert.equal(await piece.text(), "234");
+  assert.equal(piece.headers.get("content-range"), "bytes 2-4/10");
   const h = await get("/v1.0.0/streamlah-android-arm64-v8a-v1.0.0.apk", {}, "HEAD");
   assert.equal(h.status, 200);
   assert.equal(h.headers.get("content-length"), "10");

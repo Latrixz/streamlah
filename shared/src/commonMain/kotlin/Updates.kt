@@ -9,7 +9,10 @@ enum class UpdateStep { Idle, Down, Ready, Asked, Failed }
 
 /** A newer version on GitHub: its file for this device, if it can put that in place itself. */
 @Immutable data class Release(val version: String, val notes: String, val page: String, val url: String?, /** Its file's size in bytes; -1 where it isn't known. */ val size: Long = -1L, /** GitHub's copy of it, where [url] is Streamlah's own and it fails. */ val github: String? = null,
-    /** Where it can't be put in place by the app but by another (an iPhone's .ipa, for SideStore or AltStore): its file. */ val sideload: String? = null)
+    /** Where it can't be put in place by the app but by another (an iPhone's .ipa, for SideStore or AltStore): its file. */ val sideload: String? = null,
+    /** Its file's SHA-256, as GitHub says it. */ val sha: String? = null, /** What of it would come down here, the rest being on this device already; -1 where that isn't known. */ val takes: Long = -1L) {
+    /** How much it takes to get it, as far as is known. */ val down get() = if (takes > 0) takes else size
+}
 
 /** A release's file at StreamLah's downloads, for GitHub's [github] address of it; null when it isn't a plain release file. */
 fun mirrored(tag: String, name: String, github: String): String? =
@@ -84,37 +87,40 @@ class Updates(private val store: Store, private val platform: Platform, private 
             // From StreamLah's own downloads, GitHub's copy only where they fail; a test's own releases (updatesFrom) as they say.
             val own = if (platform.updatesFrom == null && mine != null && github != null) o["tag_name"]?.jsonPrimitive?.contentOrNull?.let { mirrored(it, mine, github) } else null
             val r = Release(v, o["body"]?.jsonPrimitive?.contentOrNull.orEmpty(), o["html_url"]?.jsonPrimitive?.contentOrNull ?: "https://github.com/$APP_REPO/releases", own ?: github, mine?.let { files[it]?.second } ?: platform.sideloadFile(files.keys.toList())?.let { files[it]?.second } ?: -1L, github.takeIf { own != null }, by)
+                .copy(sha = mine?.let { n -> o["assets"]?.jsonArray?.map { it.jsonObject }?.firstOrNull { it["name"]?.jsonPrimitive?.contentOrNull == n } }?.get("digest")?.jsonPrimitive?.contentOrNull?.takeIf { Regex("sha256:[0-9a-f]{64}").matches(it) }?.removePrefix("sha256:"))
             found = r; said = tr("Streamlah {1} is out", v)
+            // What it really takes here, for its size to say so: told once it is known, wherever it is offered.
+            if (r.url != null) scope.launch {
+                val n = try { platform.updateTakes(r) } catch (e: CancellationException) { throw e } catch (_: Throwable) { null } ?: return@launch
+                if (found == r) found = r.copy(takes = n)
+                if (offered == r) offered = r.copy(takes = n)
+            }
             return r
         } catch (e: CancellationException) { throw e } catch (_: Throwable) { said = tr("GitHub can't be reached"); return null } finally { checking = false }
     }
 
     /** Downloads it and puts it in place, its panel open ([show]; else the bar at the top says how far); where that can't be done here, its page. */
     fun install(r: Release, show: Boolean = true) {
-        val url = r.url ?: run { if (r.sideload != null) sideloading = r else platform.openPage(r.page); return }
+        if (r.url == null) { if (r.sideload != null) sideloading = r else platform.openPage(r.page); return }
         if (busy) { if (show) open = true; return }
         // Android doesn't let the app open while it compiles it, minutes on a TV's slow chip: said before, as nothing can be then.
         if (platform.isTv && platform.updateAsks && told != r.version) NavHolder.nav?.let { it.sheet = updateAsk(r) { told = r.version; install(r, show) }; return }
-        coming = r; step = UpdateStep.Down; away = false; got = 0L; whole = r.size; speed = 0L; failed = null; open = show; offered = null; said = tr("Downloading the update")
+        coming = r; step = UpdateStep.Down; away = false; got = 0L; whole = r.down; speed = 0L; failed = null; open = show; offered = null; said = tr("Downloading the update")
         job = scope.launch {
             val me = coroutineContext.job
             // Told from the download's own thread, many times a second: the screen hears of it a few times a second, its speed each second.
-            var shownAt = 0L; var spedAt = platform.now(); var spedGot = 0L
-            var came = false
-            suspend fun from(url: String) = platform.update(url, { g, w ->
+            var shownAt = 0L; var spedAt = platform.now(); var spedGot = -1L
+            suspend fun from() = platform.update(r, { g, w ->
                     me.ensureActive()
-                    if (g > 0) came = true
-                    val now = platform.now()
+                    // What had come before it stopped counts for no speed, nor what is asked again.
+                    val now = platform.now(); if (spedGot !in 0..g) { spedGot = g; spedAt = now }
                     if (now - shownAt >= 150 || g == w) { shownAt = now; scope.launch { if (me.isActive) { got = g; whole = w } } }
                     if (now - spedAt >= 1000) {
                         val s = (g - spedGot) * 1000 / (now - spedAt); spedAt = now; spedGot = g
                         scope.launch { if (me.isActive) speed = if (speed == 0L) s else (speed * 2 + s) / 3 }
                     }
                 }) { scope.launch { if (me.isActive) step = UpdateStep.Ready } }
-            suspend fun tried(url: String) = try { from(url) } catch (e: CancellationException) { throw e } catch (_: Throwable) { tr("The update didn't download") }
-            var error = tried(url)
-            // StreamLah's own downloads unreachable or refusing before a byte came: GitHub's copy, as before them.
-            if (error == tr("The update didn't download") && r.github != null && !came) error = tried(r.github)
+            val error = try { from() } catch (e: CancellationException) { throw e } catch (_: Throwable) { tr("The update didn't download") }
             if (error == null && platform.updateAsks) { away = false; step = UpdateStep.Asked; said = tr("Streamlah {1} is out", r.version); return@launch }
             if (error == null) return@launch // The app closes and opens again as the new one.
             failed = if (error != tr("The update didn't download")) error
@@ -124,7 +130,7 @@ class Updates(private val store: Store, private val platform: Platform, private 
         }
     }
 
-    /** Stopped, and what came down of it thrown away. */
+    /** Stopped by the person, and what came down of it thrown away. */
     fun cancel() {
         job?.cancel(); job = null
         step = UpdateStep.Idle; open = false; failed = null; said = coming?.let { tr("Streamlah {1} is out", it.version) }
@@ -141,7 +147,7 @@ class Updates(private val store: Store, private val platform: Platform, private 
         if (platform.now() - at < 20 * 3600_000L && platform.updatesFrom == null) { if (offered.isNotEmpty() && newerVersion(offered, APP_VERSION)) check(); return@launch }
         val r = check()
         platform.write("updates.txt", "${platform.now()}\n${r?.version ?: offered}")
-        if (r != null && r.version != offered) offer(r)
+        if (r != null && r.version != offered) offer(found ?: r)
     }
 }
 

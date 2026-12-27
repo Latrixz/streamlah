@@ -40,9 +40,9 @@ internal class IosSaver {
         heightsIn(url) { u -> val g = Net.ask(request(u, headers).apply { setTimeoutInterval(10.0) }); ok(g.code); g.url to g.text }
     }
     /** How it comes, a little of it read (see [paceOf]). What came before a server stopped sending counts: that is how slow it is. */
-    suspend fun pace(url: String, hls: Boolean, headers: Map<String, String>, most: Int): Pace? = withContext(Dispatchers.Default) {
+    suspend fun pace(url: String, hls: Boolean, headers: Map<String, String>, most: Int, bytes: Long = PACE_BYTES): Pace? = withContext(Dispatchers.Default) {
         fun brief(u: String, from: Long = 0, length: Long = -1) = request(u, headers, from, length).apply { setTimeoutInterval(15.0) }
-        paceOf(url, hls, most, { b, u -> NSURL.URLWithString(u, relativeToURL = NSURL.URLWithString(b))?.absoluteString }, { u -> val g = Net.ask(brief(u)); ok(g.code); g.url to g.text }) { u, from, length, max ->
+        paceOf(url, hls, most, limit = bytes, resolve = { b, u -> NSURL.URLWithString(u, relativeToURL = NSURL.URLWithString(b))?.absoluteString }, { u -> val g = Net.ask(brief(u)); ok(g.code); g.url to g.text }) { u, from, length, max ->
             val start = kotlin.time.TimeSource.Monotonic.markNow(); fun since() = start.elapsedNow().inWholeMilliseconds
             var code = 0; var kind = ""; var bytes = 0L; var first = -1L; var list = false; var stopped = false
             try {

@@ -70,7 +70,8 @@ export async function latestTag() {
 /** Each device's file, by the name tools/release.sh gives it. */
 const NAMES = {
   android: (v) => `streamlah-android-arm64-v8a-v${v}.apk`,
-  tv: (v) => `streamlah-android-armeabi-v7a-v${v}.apk`,
+  tv: (v) => `streamlah-android-tv-32bit-v${v}.apk`,
+  android32: (v) => `streamlah-android-armeabi-v7a-v${v}.apk`,
   mac: (v) => `streamlah-macos-arm64-v${v}.dmg`,
   windows: (v) => `streamlah-windows-x64-setup-v${v}.exe`,
   windowsZip: (v) => `streamlah-windows-x64-v${v}.zip`,

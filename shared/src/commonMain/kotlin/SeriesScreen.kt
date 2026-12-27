@@ -18,6 +18,10 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.joinAll
+import kotlinx.coroutines.launch
 import kotlin.math.abs
 
 /**
@@ -153,23 +157,46 @@ fun SeriesScreen(s: Screen.SeriesOf, nav: Nav) {
     }
 }
 
+/** The film series [query] names, as they are found with their films: those of two films at least, each a card atop the results. */
+@Stable
+class SeriesSought(val query: String) {
+    var found by mutableStateOf<List<SeriesFilms>>(emptyList()); private set
+    /** The names of those found, once: when all have answered, or after 3 seconds (TMDB slow). What waits for them doesn't change again. */
+    var names by mutableStateOf<List<String>?>(null); private set
+    suspend fun look(x: Explore) = coroutineScope {
+        val late = launch { delay(3_000); tell() }
+        val named = try { x.seriesNamed(query) } catch (e: CancellationException) { throw e } catch (_: Throwable) { emptyList() }
+        val got = arrayOfNulls<SeriesFilms>(named.size)
+        named.mapIndexed { i, s -> launch {
+            got[i] = try { x.seriesFilms(s) } catch (e: CancellationException) { throw e } catch (_: Throwable) { null }
+            found = got.filter { it != null && it.films.size > 1 }.filterNotNull()
+        } }.joinAll()
+        late.cancel(); tell()
+    }
+    private fun tell() { if (names == null) names = found.map { it.series.name } }
+}
+
+/** [query]'s, kept while it is the last asked for: come back to, Search has them at once. Null for none to look for. */
+@Composable
+fun rememberSeries(query: String?): SeriesSought? {
+    val x = LocalStore.current.explore
+    val s = remember(query) { query?.let { q -> x.seriesLast?.takeIf { it.query == q } ?: SeriesSought(q).also { x.seriesLast = it } } }
+    LaunchedEffect(s) { if (s != null && s.found.isEmpty()) s.look(x) }
+    return s
+}
+
 /** Atop what a search found: the film series its words name ("marvel", "fast and furious"), each a card that opens it. */
 @Composable
-fun SeriesFound(query: String, edge: Dp, nav: Nav) {
-    val store = LocalStore.current
-    val found by produceState(emptyList<FilmSeries>(), query) { value = try { store.explore.seriesNamed(query) } catch (e: CancellationException) { throw e } catch (_: Throwable) { emptyList() } }
-    if (found.isEmpty()) return
+fun SeriesFound(sought: SeriesSought?, edge: Dp, nav: Nav) {
+    if (sought == null || sought.found.isEmpty()) return
     Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(start = edge, end = edge, bottom = 18.dp), Arrangement.spacedBy(12.dp)) {
-        for (s in found) key(s.id) { SeriesCard(s, nav) }
+        for (f in sought.found) key(f.series.id) { SeriesCard(f, nav) }
     }
 }
 
 @Composable
-private fun SeriesCard(s: FilmSeries, nav: Nav) {
+private fun SeriesCard(f: SeriesFilms, nav: Nav) {
     val store = LocalStore.current; val type = LocalType.current
-    val got by produceState<SeriesFilms?>(null, s) { value = try { store.explore.seriesFilms(s) } catch (e: CancellationException) { throw e } catch (_: Throwable) { null } }
-    val f = got ?: return
-    if (f.films.size < 2) return
     val done = store.completed()
     val watched = f.films.count { store.seenFilm(it, done) }
     val line = listOfNotNull(counted(f.films.size, "film"), yearsOf(f.films), if (watched > 0) tr("{1} watched", watched) else null).joinToString("  ·  ")

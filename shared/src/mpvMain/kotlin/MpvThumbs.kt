@@ -10,9 +10,10 @@ import kotlin.math.abs
  * Pictures of other moments, made as thumbfast makes them for mpv's own line of time: a second mpv, small, silent and
  * paused, that reads as little as it can, decodes roughly and goes to the nearest whole picture.
  */
-class MpvThumbs(private val mpv: MpvCore, /** Where a file's address leads in the end; null where that isn't known. */ private val leads: suspend (Source) -> String? = { null }) {
-    /** What it is to open: the address and how it is asked for; [file]: one file, not a list of pieces. */
-    data class Source(val url: String, val agent: String, val referrer: String, val fields: List<String>, val file: Boolean = false)
+class MpvThumbs(private val mpv: MpvCore, /** Where a file's address leads in the end; null where that isn't known. */ private val leads: suspend (Source) -> String? = { null },
+    /** An address of it as mpv is given it: through the video cache where it is kept. */ private val through: (String, Source) -> String = { url, _ -> url }) {
+    /** What it is to open: the address and how it is asked for; [file]: one file, not a list of pieces; [list]: read already, and it is HLS. */
+    data class Source(val url: String, val agent: String, val referrer: String, val fields: List<String>, val file: Boolean = false, val list: Boolean = false)
 
     /**
      * A picture made: the moment asked for it was [asked], and it is that moment's however far it is from it, as there is no whole
@@ -116,9 +117,12 @@ class MpvThumbs(private val mpv: MpvCore, /** Where a file's address leads in th
             mpv.command("change-list", "http-header-fields", "clr", "")
             s.fields.forEach { mpv.command("change-list", "http-header-fields", "append", it) }
             mpv.set("start", if (at > 0) "${at / 1000.0}" else "none")
-            mpv.set("http-proxy", Proxying.forUrl(url)?.url ?: "")
+            val given = through(url, s)
+            mpv.set("http-proxy", Proxying.forUrl(given)?.url ?: "")
             mpv.set("stream-lavf-o", if (s.file && fails == 0) "$ASKS,$KEPT" else ASKS)
-            mpv.command("loadfile", url, "replace")
+            // Said to be HLS where it is: some sites name their lists as pictures (playlist.jpg, sent as image/jpeg), and mpv opened a photo.
+            mpv.set("demuxer-lavf-format", if (s.list) "hls" else "")
+            mpv.command("loadfile", given, "replace")
         }
     }
 

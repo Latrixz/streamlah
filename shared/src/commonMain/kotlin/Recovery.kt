@@ -16,6 +16,8 @@ enum class Reach(val word: String) { Asking("Checking"), Yes("Reachable"), Slow(
 
 /** After this long without an answer a stream's server is [Reach.Slow]: as long as the check waited before, so streams give way as soon as they did. */
 const val REACH_SLOW_MS = 7_000L
+/** How long one through an extension's own server on the device is given to open, whatever the person set. */
+const val LOCAL_OPEN_MS = 15_000L
 /** How long a stream's server is asked in all: a slow one that answers by then is shown [Reach.Yes], and may be come back to ([comeBack]). */
 const val REACH_MS = 20_000L
 /** How long one given up on for its slowness, whose server answered after all, is given when it is come back to: enough for a resolver and its first bytes. */
@@ -36,12 +38,17 @@ fun reachOf(code: Int, kind: String?): Reach = when {
  * come one at a time and can take most of a minute. Where the person set a time for each stream ([limitMs], over 0), what its server
  * says leads, as a person found 1 s passed over streams that played a moment later and 10 s waited on servers known to be down:
  * one whose server doesn't answer, is gone or gave a page gives way at once (a second, or the time set if shorter); one whose
- * server answers is given at least 5 s to start (10 s was found long); one not yet known about, the time set.
+ * server answers is given at least 5 s to start (10 s was found long); one not yet known about, the time set where another's
+ * server is known to answer, else until its own is found slow ([REACH_SLOW_MS]): going on sooner only left one resolver's link for
+ * the next, each needing its 2 to 4 s (PenguPlay's at 1 s: "it just don't load at all").
+ * One that comes through an extension's own server on the device ([local], Eclipsia's) has [LOCAL_OPEN_MS] unless it is refused: it
+ * needs 7 to 11 s on a phone, and left at 5 to 7 s each of eight was passed over, the first playing at last after 59 s (the owner's iPhone).
  */
-fun giveUp(waitedMs: Long, answered: Boolean, own: Reach?, othersAnswer: Boolean, limitMs: Long = 0): Boolean = when {
+fun giveUp(waitedMs: Long, answered: Boolean, own: Reach?, othersAnswer: Boolean, limitMs: Long = 0, local: Boolean = false): Boolean = when {
     waitedMs >= 90_000 -> true
     answered -> false
-    limitMs > 0 -> waitedMs >= when (own) { Reach.Slow, Reach.No, Reach.Gone, Reach.Page -> minOf(limitMs, 1_000); Reach.Yes -> maxOf(limitMs, 5_000); else -> limitMs }
+    local && own != Reach.No && own != Reach.Gone && own != Reach.Page && waitedMs < LOCAL_OPEN_MS -> false
+    limitMs > 0 -> waitedMs >= when (own) { Reach.Slow, Reach.No, Reach.Gone, Reach.Page -> minOf(limitMs, 1_000); Reach.Yes -> maxOf(limitMs, 5_000); else -> if (othersAnswer) limitMs else maxOf(limitMs, REACH_SLOW_MS) }
     own == Reach.Slow || own == Reach.No || own == Reach.Gone || own == Reach.Page -> waitedMs >= 8_000
     othersAnswer -> waitedMs >= 10_000
     else -> false
@@ -135,12 +142,14 @@ fun nextAttempt(streams: List<Stream>, failed: Attempt, why: Failure, tried: Set
         streams.indices.sortedBy { if (quality(it) == 0) Int.MAX_VALUE else quality(it) }.map { Attempt(it, true) }.firstOrNull(::fresh)?.let { return it }
         return streams.indices.map { Attempt(it, false) }.firstOrNull(::fresh)
     }
+    // Those behind an extension's own proxy have one address between them, not one server: told apart by name.
+    fun server(s: Stream) = if (isLocal(s.url)) serverOf(s).orEmpty() else hostOf(s.url)
     val after = (failed.stream + 1 until streams.size) + (0 until failed.stream)
     // A server that failed fails its other streams too (StreamPlay's FrameX: eleven on one that answers 503): those of
     // another go first, and its own are tried only when nothing else is left.
-    val down = (tried + failed).mapNotNull { streams.getOrNull(it.stream)?.url?.let(::hostOf) }.filter { it.isNotEmpty() }.toSet()
+    val down = (tried + failed).mapNotNull { streams.getOrNull(it.stream)?.let(::server) }.filter { it.isNotEmpty() }.toSet()
     val untried = after.map { Attempt(it, failed.software) }.filter { a -> fresh(a) && tried.none { it.stream == a.stream } }
-    return untried.firstOrNull { hostOf(streams[it.stream].url) !in down } ?: untried.firstOrNull()
+    return untried.firstOrNull { server(streams[it.stream]) !in down } ?: untried.firstOrNull()
 }
 
 /** Episodes in pages a person can step through: 1-100, 101-200 … */

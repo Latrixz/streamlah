@@ -300,8 +300,17 @@ class SiteBrowserLooksTest {
         } finally { StrictSites.now = emptySet() }
     }
 
+    /** A source's site throws ads at each press: its windows are only said, an ordinary site's can be opened. */
+    @Test fun popupOnASource() {
+        val v = Fake("https://films.example/watch/1", false); val b = Blocked(BlockKind.Popup, "pop.example", "https://pop.example/")
+        try {
+            StrictSites.now = setOf("films.example"); assertFalse(v.offersAnyway(b)); assertTrue(v.offersAnyway(b.copy(kind = BlockKind.Jump)))
+            StrictSites.now = emptySet(); assertTrue(v.offersAnyway(b)); assertFalse(v.offersAnyway(b.copy(url = null)))
+        } finally { StrictSites.now = emptySet() }
+    }
+
     /** A page's jump stopped: said with Open anyway, which goes to all of its address, a server on the ad lists' too; put away by itself,
-     *  and an ad request stopped meanwhile or later neither keeps it nor brings it back. A pop-up has no such key. */
+     *  and an ad request stopped meanwhile or later neither keeps it nor brings it back. So is a window an ordinary site opens, but an ad's; a source's has no such key (popupOnASource). */
     @Test fun jumpOpenedAnyway() {
         val to = "https://shop.example/a?b=c"
         for ((where, lang) in listOf("phone" to "en", "computer" to "en", "tv" to "en", "phone" to "ta", "computer" to "ta", "phone" to "zh")) {
@@ -309,7 +318,9 @@ class SiteBrowserLooksTest {
             shot("jump", where, lang, v) { _, _ ->
                 fun settle(ms: Long = 600) { waitForIdle(); mainClock.advanceTimeBy(ms); waitForIdle() }
                 val open = tr("Open anyway")
-                v.stoppedAt(BlockKind.Popup, "https://pop.example/"); settle(); onNodeWithText(open).assertDoesNotExist()
+                v.stoppedAt(BlockKind.Popup, "https://click.doubleclick.net/x"); settle(); onNodeWithText(open).assertDoesNotExist()
+                v.stoppedAt(BlockKind.Popup, "https://pop.example/"); settle(); onNodeWithText(tr("Blocked a pop-up to {1}", "pop.example")).assertIsDisplayed(); onNodeWithText(open).assertIsDisplayed()
+                snap("popup-shown-$where-$lang")
                 v.stoppedAt(BlockKind.Jump, to); settle()
                 onNodeWithText(tr("Stopped a jump to {1}", "shop.example")).assertIsDisplayed()
                 snap("jump-shown-$where-$lang")

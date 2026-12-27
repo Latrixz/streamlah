@@ -44,13 +44,31 @@ news.example##+js(set-constant, x, 1)
         // Only from another site's page.
         assertTrue(f.refuses("tracker.example", "https://news.example/a"))
         assertFalse(f.refuses("tracker.example", "https://www.tracker.example/"))
-        assertTrue(f.refuses("image.example", "news.example"))
+        // One for images alone isn't about the server: which a request is isn't known.
+        assertFalse(f.refuses("image.example", "news.example"))
         // Rules for some sites, pop-ups, first parties and paths are left out.
         assertFalse(f.refuses("onlyhere.example", "https://news.example/"))
         assertFalse(f.refuses("popup.example", null))
         assertFalse(f.refuses("notfirst.example", null))
         assertFalse(f.refuses("path.example", null))
         assertFalse(f.refuses("example", null))
+    }
+
+    /**
+     * Links to SoundCloud, Xing and others were stopped, Google's results too (Neko, Discord): a rule for pings, for what other
+     * sites load or a tracker's list was read as "never go there". Only an ad's own page is refused; a listed site's own requests aren't.
+     */
+    @Test fun pagesOpen() {
+        val d = '$'
+        val g = Filters.parse(listOf(
+            "! Title: EasyList\n||ads.example^\n||pagead.example^${d}document\n||tools.example^${d}third-party\n||frames.example^${d}subdocument\n||ad.shop.example^\n||let.example^\n@@||let.example^",
+            "! Title: EasyPrivacy\n||music.example^${d}ping\n||tracks.example^\n||pixel.example^${d}image"), "p")
+        for (h in listOf("ads.example", "x.ads.example", "pagead.example", "ad.shop.example")) assertTrue(g.refusesPage(h), h)
+        for (h in listOf("tools.example", "frames.example", "music.example", "tracks.example", "pixel.example", "shop.example", "let.example", "")) assertFalse(g.refusesPage(h), h)
+        // What a page loads: as before from other sites, but a site's own pages work.
+        for (h in listOf("ads.example", "pagead.example", "tools.example", "tracks.example")) { assertTrue(g.refuses(h, "https://news.example/"), h); assertFalse(g.refuses(h, "https://www.$h/"), h) }
+        for (h in listOf("music.example", "pixel.example", "frames.example")) assertFalse(g.refuses(h, "https://news.example/"), h)
+        assertTrue(g.refuses("ad.shop.example", "https://www.shop.example/"))
     }
 
     @Test fun hidden() {
@@ -69,10 +87,10 @@ news.example##+js(set-constant, x, 1)
         assertEquals(1, parts.size)
         val rules = parts.flatten().map { it.toString() }
         assertEquals(f.any.size + f.third.size, rules.size)
-        assertTrue(rules.any { "adserver\\\\.example" in it && "third-party" !in it })
+        assertTrue(rules.any { "adserver\\\\.example" in it && "third-party" in it })
         assertTrue(rules.any { "tracker\\\\.example" in it && "third-party" in it })
         // Large lists go in pieces of 25,000.
-        val big = Filters.parse(listOf((1..60_000).joinToString("\n") { "||s$it.example^" }), "b")
+        val big = Filters.parse(listOf((1..60_000).joinToString("\n") { "||s$it.example.org^" }), "b")
         assertEquals(3, big.ruleParts)
         assertEquals(10_000, Json.parseToJsonElement(big.contentRules(2)).jsonArray.size)
     }
@@ -104,6 +122,8 @@ var document = { documentElement: {}, head: { appendChild: function(s) { s.isCon
         val r = Filters.parse(texts, "real")
         println("parsed in ${System.currentTimeMillis() - t} ms: ${r.any.size} servers, ${r.third.size} third-party, ${r.ruleParts} parts, ${r.hiddenOn("example.com").size} hidden anywhere, ${r.hiddenOn("www.youtube.com").size} on YouTube, script ${r.hideScript("www.youtube.com").length} chars")
         System.getenv("FILTERS_OUT")?.let { out -> for (h in listOf("www.youtube.com", "edition.cnn.com", "www.dailymail.co.uk")) java.io.File(out, "$h.js").writeText(r.hideScript(h)) }
+        for (h in listOf("soundcloud.com", "www.xing.com", "www.otto.de", "seznam.cz", "ahrefs.com", "sentry.io", "medal.tv", "www.autoscout24.de")) assertFalse(r.refusesPage(h), h)
+        for (h in listOf("popcash.net", "adsco.re", "mgid.com")) assertTrue(r.refusesPage(h), h)
         assertTrue(r.refuses("ad.doubleclick.net", null)); assertTrue(r.refuses("securepubads.g.doubleclick.net", "https://news.example/"))
         for (h in listOf("www.youtube.com", "m.youtube.com", "i.ytimg.com", "rr1---sn-abc.googlevideo.com", "www.google.com", "fonts.googleapis.com", "cdn.jsdelivr.net", "www.themoviedb.org", "image.tmdb.org", "github.com", "raw.githubusercontent.com", "kisskh.co", "www.netflix.com", "cdnjs.cloudflare.com", "ajax.googleapis.com", "www.gstatic.com"))
             assertFalse(r.refuses(h, "https://www.youtube.com/"), h)

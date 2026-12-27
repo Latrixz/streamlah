@@ -48,6 +48,17 @@ class ControlsMuteTest {
         assertTrue(keysOf(Ctl.Mute, BarActs(10, true, {}, {}, {}, false, false, {}, false)).isEmpty(), "none where it can't be")
     }
 
+    /** The time left, and where it is, always make the length; a video whose length isn't known yet has none left to say. */
+    @Test fun timeLeft() {
+        assertEquals("0:11  /  2:00:58", playTime(11_000, 7_258_000, false))
+        assertEquals("0:11  /  −2:00:47", playTime(11_000, 7_258_000, true))
+        assertEquals("0:11  /  −2:00:47", playTime(11_900, 7_258_100, true))
+        assertEquals("0:00  /  0:00", playTime(0, 0, true))
+        assertEquals("1:01  /  −0:00", playTime(61_000, 60_000, true))
+        val p = Prefs().copy(turning = Turning(timeLeft = true))
+        assertEquals(false, withPersonal(Prefs(), personal(p)).turning.timeLeft, "not sent to the person's other devices")
+    }
+
     /** The size is this device's (a tablet's not a phone's): kept in its settings and backups, not sent with the person's. */
     @Test fun sizeIsTheDevices() {
         val p = Prefs().copy(turning = Turning(controlSize = 130))

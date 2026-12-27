@@ -55,6 +55,8 @@ kotlin {
         val iosMain by creating { dependsOn(skikoMain) }
         val iosArm64Main by getting { dependsOn(iosMain) }; val iosSimulatorArm64Main by getting { dependsOn(iosMain) }
         val iosTest by creating { dependsOn(commonTest.get()) }; val iosSimulatorArm64Test by getting { dependsOn(iosTest) }
+        // The files the video cache is kept in (VideoFiles).
+        skikoMain.dependencies { implementation("com.squareup.okio:okio:3.16.4") }
         javaMain.dependencies {
             implementation("com.squareup.okhttp3:okhttp:5.3.2")
             implementation("io.coil-kt.coil3:coil-network-okhttp:3.6.3")

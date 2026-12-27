@@ -106,6 +106,12 @@ class PickKeptTest {
         val s = Store(p, scope).also { it.start().join() }
         s.toggleInstall(PluginInfo("P", "P", "u"), Repo("r", "R")).join()
         val t = Title("Your Sky of Us", "u", "P/A", type = "TvSeries")
+        // Asked early, as its page is looked at: Play starts from the first, not after the whole search (8 s here), and the rest join late.
+        s.prepare(t, "9", onPage = true); delay(300); val early = System.currentTimeMillis()
+        assertEquals(listOf("https://h/FrameX.m3u8"), s.streams(t, "9").links.map { it.url })
+        assertTrue(System.currentTimeMillis() - early < 4500, "waited ${System.currentTimeMillis() - early} ms"); assertNotNull(s.lateAsking)
+        withTimeout(10_000) { while (s.lateAsking != null) delay(50) }; assertEquals(listOf("https://h/Kisskh.m3u8"), s.lateScrapers!!.second.links.map { it.url })
+        s.stopScrapers()
         // No pick: FrameX, there first, is what it starts with.
         assertEquals(listOf("https://h/FrameX.m3u8"), s.streams(t, "1").links.map { it.url })
         s.stopScrapers()

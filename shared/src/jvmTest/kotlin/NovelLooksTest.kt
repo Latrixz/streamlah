@@ -39,6 +39,7 @@ class NovelLooksTest {
         override val keyed get() = remote
         override val voice: Voice = Quiet
         override val visits get() = browser
+        override val battery: Int? get() = 82
         override suspend fun read(name: String): String? = null
         override suspend fun write(name: String, text: String) {}
         override suspend fun download(url: String, name: String) = "/tmp/none/p.js"
@@ -81,6 +82,13 @@ class NovelLooksTest {
     @Test fun chapter() = shot("novel", "en", true) {
         assertTrue(onAllNodesWithText("Paragraph 1.", substring = true).fetchSemanticsNodes().isNotEmpty())
     }
+    /** The time and battery while the bars are hidden: scrolled, under the words or over them with how much is read; page by page beside the page's number. */
+    @Test fun timeAndBattery() { for ((lang, paper) in listOf("en" to Paper.Night, "ta" to Paper.Sepia, "ar" to Paper.Day)) for (way in listOf("strip", "clear", "pages"))
+        shot("novel-clock-$lang-$way", lang, false, pages = way == "pages", setup = { it.copy(paper = paper, bookTint = if (lang == "ta") PageTint.Warm else PageTint.None, ambience = it.ambience.copy(clock = ReadClock(true, way == "clear"))) }) {
+            onNodeWithTag("reading-foot").assertDoesNotExist()
+            onAllNodes(isRoot()).onFirst().performTouchInput { click(center) }; mainClock.advanceTimeBy(400); repeat(8) { Thread.sleep(100); waitForIdle() }
+            onNodeWithTag("reading-foot").assertExists(); onNodeWithText(tr("{1}%", 82)).assertExists()
+        } }
     /** Lims's bookmarks: the key keeps the paragraph at the top, with its first words; a paragraph held is kept too. A phone, in English and Tamil. */
     @Test fun bookmark() { for (lang in listOf("en", "ta")) shot("novel-bookmark-$lang", lang, false) { s ->
         onNodeWithContentDescription(tr("Bookmark")).performClick(); repeat(5) { Thread.sleep(100); waitForIdle() }
@@ -232,6 +240,7 @@ class NovelLooksTest {
         runBlocking { store.start().join(); store.toggleInstall(PluginInfo("lnr", "Novel Bin", "u", language = "en", tvTypes = listOf(NovelParts.KIND)), Repo("k", "LNReader", novel = true)).join() }
         setContent { CompositionLocalProvider(LocalStore provides store, LocalType provides rememberType(), LocalWide provides false) { Box(Modifier.size(400.dp, 860.dp).background(Ink.base)) { SettingPage(Part.Novels, nav) } } }
         repeat(10) { Thread.sleep(100); waitForIdle() }
+        System.getenv("LOOKS")?.let { dir -> File(dir).mkdirs(); File(dir, "novel-settings-top.png").writeBytes(org.jetbrains.skia.Image.makeFromBitmap(onRoot().captureToImage().asSkiaBitmap()).encodeToData()!!.bytes) }
         // Below the page's preview: scrolled to.
         onAllNodes(hasScrollToNodeAction())[0].performScrollToNode(hasText("Ava", substring = true)); waitForIdle()
         onNodeWithText("Ava", substring = true).assertExists()
@@ -273,6 +282,37 @@ class NovelLooksTest {
         onNodeWithText(tr("Reset margins")).performClick(); settle()
         assertEquals(-1, store.prefs.bookSides); assertEquals(0, store.prefs.bookEnds)
     } }
+    /** The words' size goes one at a time with − and +, none passed over (Lims, on Discord: from 16 to 14, 15 left out), and stops at its ends. */
+    @Test fun sizeOneAtATime() = shot("novel-size", "en", false) { store ->
+        runBlocking { store.setPrefs { it.copy(bookSize = 16) } }; settle()
+        onNodeWithContentDescription(tr("Reader settings")).performClick(); settle()
+        fun tap(fromEnd: Int) { onNodeWithText(tr("Text size")).performTouchInput { click(Offset(right - fromEnd.dp.toPx(), centerY)) }; settle() }
+        val less = 122; val more = 32
+        assertEquals(listOf(15, 14, 14), List(3) { tap(less); store.prefs.bookSize })
+        assertEquals((15..32).toList() + 32, List(19) { tap(more); store.prefs.bookSize })
+    }
+    /** Paragraph spacing, as Lims asked: paragraphs move apart, their own lines as they were; none leaves them one after the other. Its track drags to the most there is. */
+    @Test fun paragraphs() { for (lang in listOf("ta", "zh")) shot("novel-paragraphs-$lang", lang, false) { store ->
+        fun of(n: Int) = onAllNodesWithText("Paragraph $n.", substring = true)[0].fetchSemanticsNode()
+        fun gap(v: Int) { runBlocking { store.setPrefs { it.copy(ambience = it.ambience.copy(gap = v)) } }; settle() }
+        // Each paragraph's room is in its own node, or between two: told by how far the next one moves.
+        fun step() = (of(2).positionInRoot.y - of(1).positionInRoot.y) / density.density
+        val usual = step(); gap(0); val none = step(); gap(20); val wide = step()
+        assertEquals(19 * .9f, usual - none, 1.5f); assertEquals(19 * 2f, wide - none, 1.5f)
+        System.getenv("LOOKS")?.let { dir -> File(dir).mkdirs(); File(dir, "novel-paragraphs-$lang-read.png").writeBytes(org.jetbrains.skia.Image.makeFromBitmap(onRoot().captureToImage().asSkiaBitmap()).encodeToData()!!.bytes) }
+        onNodeWithContentDescription(tr("Reader settings")).performClick(); settle()
+        onNodeWithText(tr("Paragraph spacing")).performScrollTo(); settle()
+        onNodeWithText(tr("Paragraph spacing")).performTouchInput { swipe(Offset(centerX, bottom - 20.dp.toPx()), Offset(right + 40f, bottom - 20.dp.toPx())) }; settle()
+        assertEquals(30, store.prefs.bookGap)
+    } }
+    /** Page by page with the most room between paragraphs: what is on a page still ends above its number, the first too, under the chapter's name. */
+    @Test fun paragraphsPaged() = shot("novel-paragraphs-pages", "en", false, pages = true, setup = { it.copy(bookSize = 24, ambience = it.ambience.copy(gap = 30)) }) {
+        assertEquals(listOf(1), pageSaid())
+        val w = onNodeWithTag("reader").fetchSemanticsNode().size.width
+        val foot = onAllNodesWithText("Page 1 of", substring = true)[0].fetchSemanticsNode().positionInRoot.y
+        val here = onAllNodesWithText("Paragraph", substring = true).fetchSemanticsNodes().filter { it.positionInRoot.x >= 0f && it.positionInRoot.x < w }
+        assertTrue(here.isNotEmpty() && here.all { it.positionInRoot.y + it.size.height <= foot + 1f }, here.map { it.positionInRoot.y + it.size.height }.toString() + " / $foot")
+    }
     /** Page by page, the same margins: the page's words kept inside them. */
     @Test fun marginsPaged() { for (lang in listOf("ta", "zh")) shot("novel-margins-$lang-pages", lang, false, pages = true, setup = { it.copy(bookSides = 2, bookEnds = 60) }) {
         assertEquals(listOf(1), pageSaid())
@@ -418,6 +458,7 @@ class NovelLooksTest {
         onNodeWithText(tr("Keep the screen on")).performTouchInput { swipeUp(startY = centerY, endY = centerY - 500f) }; settle()
         onNodeWithText(tr("Tap zones")).assertExists(); onNodeWithText(TapZones.Sides.label).assertExists()
         System.getenv("LOOKS")?.let { dir -> File(dir).mkdirs(); File(dir, "novel-tap-zones-$lang.png").writeBytes(org.jetbrains.skia.Image.makeFromBitmap(onRoot().captureToImage().asSkiaBitmap()).encodeToData()!!.bytes) }
+        onAllNodes(hasScrollToNodeAction()).onLast().performScrollToNode(hasText(tr("Page by page"))); settle()
         onNodeWithText(tr("Page by page")).performClick(); settle()
         onNodeWithContentDescription(tr("Close")).performClick(); settle()
         assertTrue(pageSaid().isNotEmpty(), pageSaid().toString())

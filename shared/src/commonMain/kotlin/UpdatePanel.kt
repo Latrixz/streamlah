@@ -194,7 +194,7 @@ fun UpdateBanner(store: Store, nav: Nav, modifier: Modifier) {
             }
             // Its words, pressed: its notes before it is taken; after, the panel with how fast and how long, Cancel and the rest.
             Column(Modifier.weight(1f).focusRequester(about).pressable(12.dp) { if (u.step == UpdateStep.Idle) nav.sheet = updateSheet(store, r) else u.open = true }.padding(horizontal = 4.dp, vertical = 2.dp)) {
-                val size = r.size.takeIf { it > 0 }?.let(::sizeText)
+                val size = r.down.takeIf { it > 0 }?.let(::sizeText)
                 Txt(tr("Streamlah {1}", r.version), type.label.copy(color = Ink.ivory, fontWeight = FontWeight.Bold), maxLines = 1)
                 if (u.step == UpdateStep.Idle) Row(Modifier.padding(top = 2.dp), verticalAlignment = Alignment.CenterVertically) {
                     if (size != null) Txt("$size  ·  ", type.small.copy(color = Ink.mute), maxLines = 1)
@@ -237,7 +237,7 @@ fun BoxScope.SideloadPanel(store: Store, r: Release, slide: Modifier) {
             Txt(tr("Install Streamlah {1}", r.version), type.title.copy(fontSize = 21.sp, lineHeight = 26.sp), maxLines = 3)
             Txt(tr("An iPhone can't update an app installed this way by itself. It takes a minute:"), type.body.copy(color = Ink.mute), maxLines = 4)
             val name = r.sideload?.substringAfterLast('/')
-            val size = r.size.takeIf { it > 0 }?.let(::sizeText)
+            val size = r.down.takeIf { it > 0 }?.let(::sizeText)
             SideloadStep(1, tr("Download the new .ipa"), listOfNotNull(name, size).joinToString("  ·  ").takeIf { it.isNotEmpty() })
             SideloadStep(2, tr("Open it with the app you installed Streamlah with"), "SideStore, AltStore, Sideloadly, LiveContainer")
             SideloadStep(3, tr("Install it over this one"), tr("Your lists and settings stay"))

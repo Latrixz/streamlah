@@ -106,12 +106,12 @@ final class Page: NSObject, WKNavigationDelegate, WKUIDelegate, WKScriptMessageH
   func userContentController(_ c: WKUserContentController, didReceive m: WKScriptMessage) {
     if let a = m.body as? [Any], let u = a.first as? String { say(["p": n, "ask": u, "m": a.count > 1 ? (a[1] as? String ?? "GET") : "GET"]) }
   }
-  /** [host] or a server under it is an ad's. */
+  /** A page at [host] is an ad's own: not gone to. What pages load is the content rules'. */
   func isAd(_ host: String) -> Bool {
     if !shielded { return false }
     var h = host.lowercased()
     while true {
-      if blocked.contains(h) || (filtered && (filterAny.contains(h) || filterThird.contains(h))) { return true }
+      if blocked.contains(h) || (filtered && filterPages.contains(h)) { return true }
       guard let dot = h.firstIndex(of: "."), h[h.index(after: dot)...].contains(".") else { return false }
       h = String(h[h.index(after: dot)...])
     }
@@ -324,6 +324,7 @@ func adRules(_ hosts: [String], _ c: WKUserContentController) {
 /// in pieces of 25,000 one at a time (kept by WebKit by their id, so only once), given to each website's page as it opens.
 var filterId = ""
 var filterAny: Set<String> = []
+var filterPages: Set<String> = []
 var filterThird: Set<String> = []
 var filterLists: (String, [WKContentRuleList])?
 var filterWaiting: [WKUserContentController] = []
@@ -371,7 +372,7 @@ func heard(_ o: [String: Any]) {
   let p = o["p"] as? Int ?? 0, n = o["n"] as? Int ?? 0
   switch o["op"] as? String {
   case "open":
-    if let f = o["filters"] as? String, let a = o["fany"] as? [String] { filterId = f; filterAny = Set(a); filterThird = Set(o["fthird"] as? [String] ?? []) }
+    if let f = o["filters"] as? String, let a = o["fany"] as? [String] { filterId = f; filterAny = Set(a); filterThird = Set(o["fthird"] as? [String] ?? []); filterPages = Set(o["fpages"] as? [String] ?? []) }
     pages[p] = Page(p, o["watch"] as? String ?? "", plays: o["plays"] as? Bool ?? false, block: o["block"] as? [String] ?? [], site: o["site"] as? Bool ?? false, popups: o["popups"] as? Bool ?? true, filters: o["filters"] as? String, privately: o["private"] as? Bool ?? false, shield: o["shield"] as? Bool ?? true)
   case "popups": pages[p]?.popups = o["on"] as? Bool ?? true
   case "strict": strictSites = Set(o["sites"] as? [String] ?? [])

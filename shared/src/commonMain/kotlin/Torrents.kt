@@ -132,6 +132,7 @@ class Torrents(private val platform: Platform, private val keys: () -> Keys, pri
     private fun typeOf(url: String) = url.substringBefore('?').lowercase().let { if (it.endsWith(".m3u8")) "M3U8" else "VIDEO" }
 
     private suspend fun viaServer(s: Stream, season: Int?, number: Int?): Stream {
+        platform.torrentPack?.let { fetch(it) }
         val server = platform.torrentServer() ?: throw EngineError(tr("The torrent server didn't start"))
         val head = mapOf("X-TorrServer-Token" to server.token, "Content-Type" to "application/json")
         // It answers once it knows the torrent's files, and peers have to be found for that: longer than a request is waited for.
@@ -166,6 +167,17 @@ class Torrents(private val platform: Platform, private val keys: () -> Keys, pri
         ending?.cancel()
         if (file.bytes > 4L shl 20) ending = warming.launch { fetched(server, url, file.bytes - (1L shl 20), file.bytes - 1, platform.now() + 60_000) }
         return s.copy(url = url, type = "VIDEO", headers = emptyMap())
+    }
+
+    /** The torrent engine downloaded first, where it isn't here yet, and how far said meanwhile. */
+    private suspend fun fetch(p: FetchedPart) {
+        if (p.here) return
+        val wrong = coroutineScope {
+            val told = launch { while (true) { doing = tr("Getting the torrent engine… {1}%", ((p.progress ?: 0f) * 100).toInt()); delay(250) } }
+            try { p.get() } finally { told.cancel() }
+        }
+        if (wrong != null) throw EngineError(wrong)
+        doing = tr("Finding peers")
     }
 
     private val warming = CoroutineScope(SupervisorJob() + Dispatchers.Default)

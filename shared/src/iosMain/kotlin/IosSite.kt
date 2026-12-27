@@ -41,7 +41,7 @@ internal class IosSiteView(start: String, popups: Boolean) : SiteView(start, pop
             val host = a.request.URL?.host.orEmpty()
             if (main && siteOf(u) != siteOf(webView.URL?.absoluteString ?: at)) {
                 val pressed = a.navigationType == WKNavigationTypeLinkActivated || a.navigationType == WKNavigationTypeBackForward || a.navigationType == WKNavigationTypeReload
-                if ((!FilterLists.offOn(webView.URL?.absoluteString ?: at) && (AdShield.blocks(host) || FilterLists.now?.refuses(host, webView.URL?.absoluteString) == true)) || (StrictSites.on(webView.URL?.absoluteString ?: at) && !pressed && !askedNow() && !this@IosSiteView.popups)) { stoppedAt(BlockKind.Jump, u); return decisionHandler(WKNavigationActionPolicy.WKNavigationActionPolicyCancel) }
+                if ((!FilterLists.offOn(webView.URL?.absoluteString ?: at) && (AdShield.blocks(host) || FilterLists.now?.refusesPage(host) == true)) || (StrictSites.on(webView.URL?.absoluteString ?: at) && !pressed && !askedNow() && !this@IosSiteView.popups)) { stoppedAt(BlockKind.Jump, u); return decisionHandler(WKNavigationActionPolicy.WKNavigationActionPolicyCancel) }
             }
             // A link that says it is a download (its `download` attribute): what it leads to is a file to keep, not a page to go to.
             if (main || a.shouldPerformDownload) keeping = a.shouldPerformDownload

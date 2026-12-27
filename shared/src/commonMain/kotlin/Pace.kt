@@ -41,11 +41,11 @@ private fun paceParts(text: String, resolve: (String) -> String?): List<PacePart
  * one after another. [text] fetches a list: where it led, and the list. [read] reads at most so many bytes from a place on (a
  * length of -1: to its end), null where what came is a list. Null where there is nothing in it.
  */
-internal suspend fun paceOf(url: String, hls: Boolean, most: Int, resolve: (String, String) -> String?, text: suspend (String) -> Pair<String, String>, read: suspend (url: String, from: Long, length: Long, most: Long) -> PaceRead?): Pace? {
+internal suspend fun paceOf(url: String, hls: Boolean, most: Int, limit: Long = PACE_BYTES, resolve: (String, String) -> String?, text: suspend (String) -> Pair<String, String>, read: suspend (url: String, from: Long, length: Long, most: Long) -> PaceRead?): Pace? {
     val start = TimeSource.Monotonic.markNow()
     fun rate(bytes: Long, ms: Long) = if (bytes < PACE_LEAST) 0 else bytes * 8000 / ms.coerceAtLeast(1)
     if (!hls) {
-        val got = read(url, 0, PACE_BYTES, PACE_BYTES) ?: return paceOf(url, true, most, resolve, text, read)
+        val got = read(url, 0, limit, limit) ?: return paceOf(url, true, most, limit, resolve, text, read)
         return if (got.bytes <= 0) null else Pace(got.first, rate(got.bytes, got.ms - got.first), 0)
     }
     var (at, list) = text(url); var said = 0L
@@ -57,12 +57,12 @@ internal suspend fun paceOf(url: String, hls: Boolean, most: Int, resolve: (Stri
     var first = -1L; var bytes = 0L; var ms = 0L; var whole = 0L; var seconds = 0.0
     for (p in paceParts(list) { resolve(at, it) }.take(8)) {
         val before = start.elapsedNow().inWholeMilliseconds
-        val got = read(p.url, p.from, p.length, PACE_BYTES - bytes) ?: return null
+        val got = read(p.url, p.from, p.length, limit - bytes) ?: return null
         if (got.bytes <= 0) break
         if (first < 0) first = before + got.first
         bytes += got.bytes; ms += got.ms
         if (got.whole && p.seconds > 0) { whole += got.bytes; seconds += p.seconds }
-        if (!got.whole || bytes >= PACE_BYTES || ms >= PACE_MS) break
+        if (!got.whole || bytes >= limit || ms >= PACE_MS) break
     }
     // What its pieces come to rather than what it says of itself, which is its most, and often made up.
     return if (first < 0) null else Pace(first, rate(bytes, ms), if (seconds > 0) (whole * 8 / seconds).toLong() else said)
@@ -71,10 +71,12 @@ internal suspend fun paceOf(url: String, hls: Boolean, most: Int, resolve: (Stri
 /** What a video of this size usually plays at, where it doesn't say itself. */
 private fun usualBits(quality: Int) = when { quality >= 2000 -> 15_000_000L; quality >= 1000 -> 5_000_000L; quality >= 700 -> 2_500_000L; else -> 1_500_000L }
 
+/** Bits a second it plays at: what it [needs], where it says. */
+fun playsAt(needs: Long, quality: Int) = if (needs > 0) needs else usualBits(quality)
+
 /** Whether it would be waited on: [start] ms from opening its title to its first bytes, or sent no faster than it plays, with a fifth to spare. */
 fun isSlow(start: Long, bits: Long, needs: Long, quality: Int): Boolean {
-    val plays = if (needs > 0) needs else usualBits(quality)
-    return start > SLOW_START_MS || bits > 0 && bits < plays * 6 / 5
+    return start > SLOW_START_MS || bits > 0 && bits < playsAt(needs, quality) * 6 / 5
 }
 
 /** Bits a second as millions, to one place: "12.3". */

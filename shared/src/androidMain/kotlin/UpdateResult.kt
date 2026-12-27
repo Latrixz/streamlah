@@ -34,7 +34,7 @@ class Updated : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         if (intent.action != Intent.ACTION_MY_PACKAGE_REPLACED) return
         InstallWait.over(context)
-        runCatching { updateApk(context).let { it.delete(); java.io.File(it.parentFile, "update.from").delete() } }
+        runCatching { updateApk(context).let { it.delete(); java.io.File(it.parentFile, "update.from").delete() }; updatePart(context).let { it.delete(); java.io.File(it.path + ".from").delete() } }
         val open = context.packageManager.getLaunchIntentForPackage(context.packageName)?.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) ?: return
         runCatching { context.startActivity(open) }
         runCatching {

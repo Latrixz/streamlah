@@ -46,9 +46,9 @@ internal class Saver(http: OkHttpClient, private val hook: (String) -> Intercept
         return heightsIn(url) { u -> runInterruptible(Dispatchers.IO) { ok(ask(c, u.toHttpUrl(), headers)).use { r -> r.request.url.toString() to r.body.string() } } }
     }
     /** How it comes, a little of it read (see [paceOf]). What came before a server stopped sending counts: that is how slow it is. */
-    suspend fun pace(url: String, hls: Boolean, headers: Map<String, String>, most: Int): Pace? {
+    suspend fun pace(url: String, hls: Boolean, headers: Map<String, String>, most: Int, bytes: Long = PACE_BYTES): Pace? {
         val c = withContext(Dispatchers.IO) { clientFor(url) }.newBuilder().callTimeout(20, java.util.concurrent.TimeUnit.SECONDS).build()
-        return paceOf(url, hls, most, { b, u -> b.toHttpUrl().resolve(u)?.toString() }, { u -> runInterruptible(Dispatchers.IO) { ok(ask(c, u.toHttpUrl(), headers)).use { r -> r.request.url.toString() to r.body.string() } } }) { u, from, length, max ->
+        return paceOf(url, hls, most, limit = bytes, resolve = { b, u -> b.toHttpUrl().resolve(u)?.toString() }, { u -> runInterruptible(Dispatchers.IO) { ok(ask(c, u.toHttpUrl(), headers)).use { r -> r.request.url.toString() to r.body.string() } } }) { u, from, length, max ->
             runInterruptible(Dispatchers.IO) {
                 val start = System.nanoTime(); fun since() = (System.nanoTime() - start) / 1_000_000
                 lateinit var call: Call

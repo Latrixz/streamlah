@@ -94,7 +94,7 @@ fun MihonImportPage(nav: Nav) {
                     if (m.canKeep) item(contentType = SettingRow) { Pick(tr("Keep them for my private space"), m.way == NsfwWay.Keep, note = tr("Locked here. They're in it the next time you open it")) { m.way = NsfwWay.Keep } }
                     item(contentType = SettingRow) { Pick(tr("Put them in now"), m.way == NsfwWay.Now, note = tr("Asks for your private space's password, or makes one")) { m.way = NsfwWay.Now } }
                     item(contentType = SettingRow) { Pick(tr("Leave them out"), m.way == NsfwWay.Out) { m.way = NsfwWay.Out } }
-                    aside(tr("From NSFW sources. They belong in your private space"))
+                    aside(tr("NSFW by their source or their genres. They belong in your private space"))
                 }
             }
             MihonPhase.Working, MihonPhase.Asking -> {

@@ -77,6 +77,12 @@ class PluginRegistry(private val loader: PluginLoader, private val context: () -
     /** The plugin whose class loader loaded [type], if any. */
     fun pluginOf(type: Class<*>): File? = synchronized(classLoaders) { classLoaders[type.classLoader] }
 
+    /** What [url], an address on this device that a plugin's own server gave, stands for ([Behind]). */
+    internal fun behind(url: String): Behind.Found? {
+        val loaders = synchronized(classLoaders) { classLoaders.keys.toList() }
+        return loaders.firstNotNullOfOrNull { Behind.find(url, it) }
+    }
+
     /** Plugin updates are re-downloaded to the same path, so the path alone is not a version. */
     fun fingerprint(file: File): String = "${file.length()}:${file.lastModified()}"
 

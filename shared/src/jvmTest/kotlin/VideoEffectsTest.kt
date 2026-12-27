@@ -17,10 +17,10 @@ class VideoEffectsTest {
     private fun through(from: Image, e: VideoEffects, t: Float = 0f, cut: Float = -1f) = mean(drawn(from, e, t, cut))
     private fun drawn(from: Image, e: VideoEffects, t: Float = 0f, cut: Float = -1f): Image {
         val effect = RuntimeEffect.makeForShader(EffectShader.skia(e.look))
-        val (bri, con, sat, gam) = e.dials.toList()
+        val (bri, con, sat, gam, dep) = e.dials.toList()
         val build = RuntimeShaderBuilder(effect)
         build.child("image", from.makeShader(FilterTileMode.CLAMP, FilterTileMode.CLAMP, SamplingMode.LINEAR, null))
-        build.uniform("px", 1f / from.width, 1f / from.height); build.uniform("t", t); build.uniform("bri", bri); build.uniform("con", con); build.uniform("sat", sat); build.uniform("gam", gam); build.uniform("str", e.strength / 100f); build.uniform("cut", cut)
+        build.uniform("px", 1f / from.width, 1f / from.height); build.uniform("t", t); build.uniform("bri", bri); build.uniform("con", con); build.uniform("sat", sat); build.uniform("gam", gam); build.uniform("dep", dep); build.uniform("str", e.strength / 100f); build.uniform("cut", cut)
         val out = Surface.makeRasterN32Premul(from.width, from.height)
         out.canvas.drawRect(Rect.makeWH(from.width.toFloat(), from.height.toFloat()), Paint().apply { shader = build.makeShader(null) })
         return out.makeImageSnapshot()
@@ -50,7 +50,7 @@ class VideoEffectsTest {
         val sketch = through(s, VideoEffects(VideoLook.Sketch)); assertTrue(light(sketch) > .6f, "a sketch is pencil on white paper")
         // A tape's grain moves: two moments differ.
         assertFalse(through(s, VideoEffects(VideoLook.Vhs), 0f) == through(s, VideoEffects(VideoLook.Vhs), 1.37f))
-        for (l in listOf(VideoLook.Anime, VideoLook.Enhance, VideoLook.Vivid, VideoLook.Cool, VideoLook.Sepia, VideoLook.Thermal, VideoLook.Comic, VideoLook.Painted)) assertFalse(near(plain, through(s, VideoEffects(l))), "$l changes the picture")
+        for (l in listOf(VideoLook.Anime, VideoLook.DeepBlack, VideoLook.Enhance, VideoLook.Vivid, VideoLook.Cool, VideoLook.Sepia, VideoLook.Thermal, VideoLook.Comic, VideoLook.Painted)) assertFalse(near(plain, through(s, VideoEffects(l))), "$l changes the picture")
     }
 
     /** Anime colours: a faded drawing's flat colours come out full (as measured), whites stay white, the dark keeps its steps, and a strong colour isn't cut off. */
@@ -67,14 +67,47 @@ class VideoEffectsTest {
         val ink = Color.getG(Bitmap.makeFromImage(drawn(lined, VideoEffects(VideoLook.Anime))).getColor(8, 8)); assertTrue(ink < 15 && of(60, 50, 45)[1] > 30, "ink is black: $ink")
     }
 
+    /** Deep black: what is nearly black is, more contrast than Anime colours above it, never darker for being lighter, and a deep blue is no black. */
+    @Test fun deepBlack() {
+        fun of(r: Int, g: Int, b: Int, l: VideoLook = VideoLook.DeepBlack) = through(Surface.makeRasterN32Premul(16, 16).run { canvas.clear(Color.makeRGB(r, g, b)); makeImageSnapshot() }, VideoEffects(l)).let { listOf(it.first * 255, it.second * 255, it.third * 255) }
+        val greys = (0..255 step 5).map { of(it, it, it)[0] }
+        assertTrue(greys.zipWithNext().all { (a, b) -> b >= a }, "never darker for being lighter: $greys")
+        assertTrue(of(16, 16, 16)[0] < 4, "black: ${of(16, 16, 16)}"); assertTrue(of(40, 40, 40)[0] in 15f..32f, "a dark room is still seen: ${of(40, 40, 40)}"); assertTrue(of(245, 245, 245)[0] > 240)
+        fun apart(l: VideoLook) = of(200, 200, 200, l)[0] - of(90, 90, 90, l)[0]
+        assertTrue(apart(VideoLook.DeepBlack) > apart(VideoLook.Anime), "more contrast: ${apart(VideoLook.DeepBlack)}, ${apart(VideoLook.Anime)}")
+        assertTrue(of(0, 0, 255)[2] > 200, "blue: ${of(0, 0, 255)}")
+    }
+
+    /** Depth: beside an edge the dark is darker and the light lighter, a faint edge stands out, and flat places far from it hardly change. */
+    @Test fun depth() {
+        val faint = Surface.makeRasterN32Premul(64, 32).run { canvas.clear(Color.makeRGB(140, 140, 140)); canvas.drawRect(Rect.makeXYWH(0f, 0f, 32f, 32f), Paint().apply { color = Color.makeRGB(115, 115, 115) }); makeImageSnapshot() }
+        fun at(depth: Int): (Int) -> Int { val b = Bitmap.makeFromImage(drawn(faint, VideoEffects(depth = depth))); return { x -> Color.getG(b.getColor(x, 16)) } }
+        val none = at(0); val half = at(50); val all = at(100)
+        assertEquals(listOf(115, 140), listOf(none(31), none(32)))
+        assertTrue(half(31) < 112 && half(32) > 141 && all(31) < half(31) && all(32) > half(32), "${half(31)} ${half(32)}, ${all(31)} ${all(32)}")
+        for (x in listOf(8, 56)) assertEquals(none(x).toFloat(), all(x).toFloat(), 5f, "flat at $x")
+        assertFalse(VideoEffects(depth = 5).none)
+    }
+
+    /** Written so that a version without Deep black reads it (it threw away every setting otherwise); read here as it is, the saved ones too, and a look not known yet as what it is said as. */
+    @Test fun writtenForOlder() {
+        val json = kotlinx.serialization.json.Json { encodeDefaults = true; ignoreUnknownKeys = true }
+        val e = VideoEffects(VideoLook.DeepBlack, depth = 40, saved = listOf(VideoPreset("Night", VideoLook.DeepBlack, depth = 10), VideoPreset("Old", VideoLook.Vivid)))
+        val said = json.encodeToString(EffectsWritten, e)
+        assertFalse("\"look\":\"DeepBlack\"" in said, said)
+        assertEquals(listOf(VideoLook.Enhance, VideoLook.Enhance, VideoLook.Vivid), json.decodeFromString(VideoEffects.serializer(), said).let { o -> listOf(o.look) + o.saved.map { it.look } }, "as an older version reads it")
+        assertEquals(e, json.decodeFromString(EffectsWritten, said)); assertEquals(VideoLook.Vivid, json.decodeFromString(EffectsWritten, """{"look":"Vivid","newer":"Hologram"}""").look)
+        assertTrue("\"newer\":\"DeepBlack\"" in json.encodeToString(Prefs.serializer(), Prefs(effects = e)), "the settings write it so")
+    }
+
     /** iPhone's and Android's are the same looks, said for their own drawing. */
     @Test fun otherPlayersShaders() {
         val mpv = EffectShader.mpv(VideoEffects(VideoLook.Comic, brightness = 10))
         assertTrue(mpv.startsWith("//!HOOK OUTPUT")); assertTrue("vec4 hook()" in mpv); assertTrue("const float bri = 0.05;" in mpv)
         // Given as it draws, the words are the same whatever the dials are: no new shader for a dial moved.
-        assertEquals(EffectShader.mpv(VideoEffects(VideoLook.Comic, brightness = 10), live = true), EffectShader.mpv(VideoEffects(VideoLook.Comic, contrast = -20, strength = 40), .3f, live = true))
+        assertEquals(EffectShader.mpv(VideoEffects(VideoLook.Comic, brightness = 10), live = true), EffectShader.mpv(VideoEffects(VideoLook.Comic, contrast = -20, depth = 30, strength = 40), .3f, live = true))
         assertEquals(Anime4K.mixed(listOf("a"), .4f, .2f, true), Anime4K.mixed(listOf("a"), .7f, -1f, true)); assertNotEquals(Anime4K.mixed(listOf("a"), .4f, .2f), Anime4K.mixed(listOf("a"), .7f, .2f))
-        assertEquals(listOf(.05f, 1f, 1f, 1f, .4f, .3f, .7f, .2f), LiveDials.of(VideoEffects(brightness = 10, strength = 40), .3f, .7f, .2f).toList())
+        assertEquals(listOf(.05f, 1f, 1f, 1f, .4f, .3f, .7f, .2f, .6f), LiveDials.of(VideoEffects(brightness = 10, depth = 60, strength = 40), .3f, .7f, .2f).toList())
         for (l in VideoLook.entries) assertTrue("gl_FragColor" in EffectShader.gles(l) && "vec3 look(vec2 uv)" in EffectShader.gles(l))
     }
     /** Half of a look is between the picture and all of it; left of the line there is none, nor of the dials. */
@@ -88,8 +121,8 @@ class VideoEffectsTest {
         assertTrue(VideoEffects(VideoLook.Mono, on = false).none); assertEquals(VideoEffects(), VideoEffects(VideoLook.Mono, on = false).drawn)
     }
     @Test fun presets() {
-        val e = VideoEffects(VideoLook.Vivid, contrast = 10, strength = 70); val up = Upscaling(Upscale.B, best = true); val p = VideoPreset.of("One", e, up)
-        assertTrue(p.isOn(e, up)); assertTrue(p.isOn(e, null), "no upscaling here: its part isn't asked for"); assertFalse(p.isOn(e, Upscaling())); assertFalse(p.isOn(e.copy(gamma = 5), up))
+        val e = VideoEffects(VideoLook.Vivid, contrast = 10, depth = 35, strength = 70); val up = Upscaling(Upscale.B, best = true); val p = VideoPreset.of("One", e, up)
+        assertTrue(p.isOn(e, up)); assertTrue(p.isOn(e, null), "no upscaling here: its part isn't asked for"); assertFalse(p.isOn(e, Upscaling())); assertFalse(p.isOn(e.copy(gamma = 5), up)); assertFalse(p.isOn(e.copy(depth = 0), up))
         assertEquals(e.copy(saved = listOf(p)), p.over(VideoEffects(saved = listOf(p)))); assertEquals(VideoEffects(saved = listOf(p)), e.copy(saved = listOf(p)).reset())
     }
 }

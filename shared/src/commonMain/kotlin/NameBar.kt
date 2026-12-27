@@ -15,6 +15,8 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.*
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithContent
@@ -48,6 +50,8 @@ class NameBar(val name: String, private val list: LazyListState) {
     // Where the page's own name ends and where the bar does, in the window.
     private var nameEnd by mutableFloatStateOf(Float.MAX_VALUE)
     private var barEnd by mutableFloatStateOf(0f)
+    /** On the page's list ([underBar]): Down from the bar goes into it. */
+    val page = FocusRequester()
     /** The page's own name is out of sight, all of it. */
     val shown by derivedStateOf { how != 0 && (list.firstVisibleItemIndex > 0 || nameEnd <= barEnd) }
     fun named(how: Int, logo: String?) { this.how = how; this.logo = logo }
@@ -87,7 +91,7 @@ fun Modifier.underBar(bar: NameBar): Modifier {
     val blurs = !store.light && remember(effect) { effect.isSupported() }
     val glass by animateFloatAsState(if (bar.shown) 1f else 0f, tween(if (store.light) 0 else 220), label = "bar glass")
     val page = rememberGraphicsLayer(); val sharp = rememberGraphicsLayer(); val soft = rememberGraphicsLayer()
-    return drawWithContent {
+    return focusRequester(bar.page).drawWithContent {
         val g = glass; val h = bar.tall
         if (g == 0f || h == 0f) { drawContent(); return@drawWithContent }
         bar.at

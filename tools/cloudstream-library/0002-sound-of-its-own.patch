@@ -1,0 +1,39 @@
+Streamlah: M3u8Helper splits a master playlist into its sizes without losing their sound. A size whose
+sound is a playlist of its own (EXT-X-MEDIA with a URI) isn't given by itself, as it plays silent;
+the master playlist is, asked for or not, and the player picks the size in it.
+
+diff --git a/library/src/commonMain/kotlin/com/lagradost/cloudstream3/utils/M3u8Helper.kt b/library/src/commonMain/kotlin/com/lagradost/cloudstream3/utils/M3u8Helper.kt
+index 3a4c21d..aeb3142 100644
+--- a/library/src/commonMain/kotlin/com/lagradost/cloudstream3/utils/M3u8Helper.kt
++++ b/library/src/commonMain/kotlin/com/lagradost/cloudstream3/utils/M3u8Helper.kt
+@@ -140,6 +140,7 @@ object M3u8Helper2 {
+         val parsed = HlsPlaylistParser.parse(m3u8.streamUrl, response)
+ 
+         var anyFound = false
++        var silent = false
+         if (parsed != null) {
+             for (video in parsed.variants) {
+                 // The m3u8 should not be split it that causes a loss of audio, however this can not be done reliably
+@@ -149,6 +150,13 @@ object M3u8Helper2 {
+                     continue
+                 }
+ 
++                // Streamlah: its sound is a list of its own, so by itself it would play without any.
++                // The master playlist, which has both, is given for it.
++                if (!video.mustContainAudio(parsed)) {
++                    silent = true
++                    continue
++                }
++
+                 anyFound = true
+                 val quality = video.format.height
+                 list.add(
+@@ -162,7 +170,7 @@ object M3u8Helper2 {
+         }
+ 
+         // If it is not a "Master Playlist", or if it does not contain any playable "Media Playlist" or if it should return itself
+-        if (parsed == null || !anyFound || returnThis) {
++        if (parsed == null || !anyFound || silent || returnThis) {
+             // Only include it if is a "Media Playlist" (any TS files are found), or if it is a "Master Playlist" (parsing is non null)
+             if (parsed != null || TS_EXTENSION_REGEX.containsMatchIn(response)) {
+                 list += m3u8

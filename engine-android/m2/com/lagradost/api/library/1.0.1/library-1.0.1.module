@@ -57,11 +57,11 @@
         {
           "name": "library-kotlin-1.0.1-sources.jar",
           "url": "library-1.0.1-sources.jar",
-          "size": 249285,
-          "sha512": "a98ffd29a51def57457970a0d2c715e8706114698899b8af9b9df268f31217a88b221565e4f470c7685e8556d40a1c4da93980a473ebb1c03bf47fa3c05811cf",
-          "sha256": "79af0d9f98b976e5367323d0100d91ba6a996786defc4d1c293f551836c8c671",
-          "sha1": "ebc283b0c4eb4902435957ff76a29546cf80e5c2",
-          "md5": "6a5662fa2e6726eb92cf7c6492083c64"
+          "size": 249391,
+          "sha512": "d2aabde2fa308744bc20117f30d6bdd8deb5b1c7ba581a030fda4ae104447ce150dbccd9ce1a3827ea88ffe55424f231c652decd0f22e610ed4758b3f86cd79d",
+          "sha256": "daa7befa1d218cc997c317f9e626fb147c83116f4da6568ee7cd59cbc2453fe8",
+          "sha1": "2647b6fa1703069b76bf412af95d0e06e796ef94",
+          "md5": "31ca9661a3df12c2e2b79d477180452e"
         }
       ]
     },

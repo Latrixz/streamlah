@@ -37,8 +37,6 @@ import coil3.compose.AsyncImage
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.isActive
 import androidx.compose.foundation.gestures.scrollBy
-import androidx.compose.ui.draw.drawWithContent
-import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.platform.LocalDensity
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
@@ -244,7 +242,7 @@ fun NovelReaderScreen(r: Screen.Novel, nav: Nav) {
     val words = TextStyle(color = ink, fontSize = p.bookSize.sp, lineHeight = (p.bookSize * p.bookLines).sp, fontFamily = letters, textDirection = androidx.compose.ui.text.style.TextDirection.Content)
     val heading = words.copy(fontWeight = FontWeight.Bold, fontSize = (p.bookSize * 1.15f).sp)
     // A colour over the page, as a night light, as chosen.
-    val tint = Modifier.fillMaxSize().drawWithContent { drawContent(); if (p.bookTint != PageTint.None) drawRect(Color(p.bookTint.colour), alpha = p.bookTintStrength / 100f, blendMode = BlendMode.Multiply) }
+    val tint = Modifier.fillMaxSize().tinted(p.bookTint, p.bookTintStrength)
     // The chapter's end: the next one's name and the way to it.
     val ending: @Composable () -> Unit = {
         Column(Modifier.fillMaxWidth(), Arrangement.spacedBy(12.dp), Alignment.CenterHorizontally) {
@@ -347,7 +345,7 @@ fun NovelReaderScreen(r: Screen.Novel, nav: Nav) {
             got.isEmpty() -> Txt(tr("This chapter has no words"), type.body.copy(color = ink), Modifier.align(Alignment.Center))
             paged -> Box(tint) {
                 val said = (got.firstOrNull() as? Passage.Text)?.text?.contains(chapter.label, ignoreCase = true) == true
-                BookPagesView(got, r.title.name, chapter.label.takeIf { !said }, words, heading, (p.bookSize * .9f).dp, ink,
+                BookPagesView(got, r.title.name, chapter.label.takeIf { !said }, words, heading, p.bookGapDp.dp, ink,
                     start = { mark ?: ((startWithin * count).toInt().coerceIn(0, count - 1) to 0) }, atEnd = openAtEnd, turns = turns, next = next, spot = spot, highlight = ::lit,
                     onAt = { a, c, last -> mark = a to c; bookWithin = if (last) 1f else ((a + c.toFloat() / ((got.getOrNull(a) as? Passage.Text)?.text?.length ?: 1).coerceAtLeast(1)) / count).coerceIn(0f, 1f) },
                     zones = p.bookTapZones, onMove = { if (!panel && !jumping) shown = false }, onTap = { shown = !shown; if (!shown) panel = false },
@@ -360,7 +358,7 @@ fun NovelReaderScreen(r: Screen.Novel, nav: Nav) {
                 // A tap where the person chose goes a screen up or down, as the arrows do; elsewhere it shows the bars.
                 // Words chosen, a tap lets go of them first.
                 tint.then(chosen.watch).pointerInput(p.bookTapZones) { detectTapGestures { o -> if (!chosen.tapLetsGo()) p.bookTapZones.at(o.x / size.width, o.y / size.height).let { if (it != 0) by(it.toFloat()) else { shown = !shown; if (!shown) panel = false } } } }
-                .scrollBar(list).padding(vertical = p.bookEnds.dp), list, PaddingValues(horizontal = p.bookSidesOf(wide).dp, vertical = 0.dp), horizontalAlignment = Alignment.CenterHorizontally,
+                .padding(bottom = p.ambience.clock.room()).scrollBar(list).padding(vertical = p.bookEnds.dp), list, PaddingValues(horizontal = p.bookSidesOf(wide).dp, vertical = 0.dp), horizontalAlignment = Alignment.CenterHorizontally,
             ) {
                 item(key = "top") {
                     Column(Modifier.widthIn(max = p.bookWide.dp).fillMaxWidth().clearOfTop().padding(top = 72.dp, bottom = 26.dp)) {
@@ -372,7 +370,7 @@ fun NovelReaderScreen(r: Screen.Novel, nav: Nav) {
                 }
                 itemsIndexed(got, key = { i, _ -> i }) { i, x ->
                     // While it is read aloud, a paragraph tapped is read from.
-                    val m = Modifier.widthIn(max = p.bookWide.dp).fillMaxWidth().padding(bottom = (p.bookSize * .9f).dp)
+                    val m = Modifier.widthIn(max = p.bookWide.dp).fillMaxWidth().padding(bottom = p.bookGapDp.dp)
                         .then(if (spot != null) Modifier.pointerInput(i) { detectTapGestures { spot = i to 0; aloud = true; restart++ } } else Modifier)
                     when (x) {
                         is Passage.Text -> {
@@ -394,13 +392,16 @@ fun NovelReaderScreen(r: Screen.Novel, nav: Nav) {
         }
         // Over the page, under all that opens over it.
         if (error == null && !got.isNullOrEmpty()) MovingBackground(store)
+        // The time and the battery: beside the page's own number, or scrolled, how much is read between them, under the words or over them.
+        if (error == null && !got.isNullOrEmpty()) ReadingFoot(p.ambience.clock, ink, p.bookTint.over(paper, p.bookTintStrength), said = !shown && !panel, Modifier.align(Alignment.BottomCenter),
+            fade = true, sides = maxOf(24, p.bookSidesOf(wide)).dp, high = if (paged) 30.dp else 26.dp, above = if (paged) (6 + p.bookEnds).dp else 0.dp, plain = paged) { if (paged) null else tr("{1}%", (within * 100).toInt()) }
         if (short) MemoryShortBar(Modifier.align(Alignment.TopCenter), { google = true }, { again++ })
         // Over words chosen: Copy, Select all, and a bookmark at their paragraph.
         ChosenBar(chosen, origin, if (count > 0 && store.space == null) { { chosen.passage(if (paged) turns.page() else 0)?.let { markHere(store, nav, here(it)) } } } else null)
         // Over the bars, as high as they are: the way back from a jump, and reading aloud's own small bar (over the words without them).
         var barsHigh by remember { mutableIntStateOf(0) }
         Column(Modifier.align(Alignment.BottomCenter).onFocusChanged { midIn = it.hasFocus }
-            .then(if (shown) Modifier.padding(bottom = with(density) { barsHigh.toDp() } + 14.dp) else Modifier.navigationBarsPadding().padding(bottom = 22.dp)), Arrangement.spacedBy(12.dp), Alignment.CenterHorizontally) {
+            .then(if (shown) Modifier.padding(bottom = with(density) { barsHigh.toDp() } + 14.dp) else Modifier.navigationBarsPadding().padding(bottom = if (p.ambience.clock.on) 40.dp else 22.dp)), Arrangement.spacedBy(12.dp), Alignment.CenterHorizontally) {
             val from = back
             if (shown && from != null) Row(Modifier.pressable(20.dp) { goBack(); if (store.platform.keyed) toBar++ }
                 .background(Color(0xE6000000), RoundedCornerShape(20.dp)).padding(start = 12.dp, end = 16.dp, top = 9.dp, bottom = 9.dp), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {

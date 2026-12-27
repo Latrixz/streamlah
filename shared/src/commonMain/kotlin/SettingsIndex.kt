@@ -56,6 +56,7 @@ val settingsIndex: List<Pair<Part, String>> = listOf(
     Part.Watching to "New chapters",
     Part.Watching to "Update the library",
     Part.Watching to "Skip finished titles",
+    Part.Watching to "Collections to update",
     Part.Watching to "Search",
     Part.Watching to "Suggest titles while I type",
     Part.Watching to "Clear my searches",
@@ -160,6 +161,7 @@ val settingsIndex: List<Pair<Part, String>> = listOf(
     Part.Novels to "Text",
     Part.Novels to "Text size",
     Part.Novels to "Line spacing",
+    Part.Novels to "Paragraph spacing",
     Part.Novels to "Paper",
     Part.Novels to "Letters",
     Part.Novels to "Column width",
@@ -173,6 +175,8 @@ val settingsIndex: List<Pair<Part, String>> = listOf(
     Part.Novels to "Two pages side by side",
     Part.Novels to "Speed of scrolling by itself",
     Part.Novels to "Keep the screen on",
+    Part.Novels to "Time and battery",
+    Part.Novels to "See-through background",
     Part.Novels to "Tap zones",
     Part.Novels to "Volume keys turn pages",
     Part.Novels to "The other way round",
@@ -223,7 +227,7 @@ val settingsIndex: List<Pair<Part, String>> = listOf(
     Part.Advanced to "Finding faults",
     Part.Advanced to "Logs",
     Part.Advanced to "Space",
-    Part.Advanced to "Clear kept pictures",
+    Part.Advanced to "Clear cache",
     Part.Advanced to "Reset",
     Part.Advanced to "Reset, and keep extensions",
     Part.Advanced to "Reset everything",
@@ -246,6 +250,8 @@ val settingsIndex: List<Pair<Part, String>> = listOf(
     Part.Space to "Pause when I leave the app",
     Part.Space to "Change the password",
     Part.Space to "Move extensions in",
+    Part.Space to "Move NSFW titles in",
+    Part.Space to "Move them in by themselves",
     Part.Space to "Remove this private space",
     Part.Space to "How it works",
     Part.Player to "When it starts",
@@ -260,6 +266,8 @@ val settingsIndex: List<Pair<Part, String>> = listOf(
     Part.Player to "Remove mpv",
     Part.Player to "Read ahead",
     Part.Player to "Rewind buffer",
+    Part.Player to "Video cache",
+    Part.Player to "Clear video cache",
     Part.Player to "Play videos in",
     Part.Player to "Play Live TV in",
     Part.Player to "On screen",
@@ -276,6 +284,7 @@ val settingsIndex: List<Pair<Part, String>> = listOf(
     Part.Player to "Hold for twice the speed",
     Part.Player to "Show the picture's size",
     Part.Player to "Previews on the timeline",
+    Part.Player to "Picture while it opens",
     Part.Player to "Streams while it opens",
     Part.Player to "Stream names as given",
     Part.Player to "Details while paused",
@@ -340,6 +349,7 @@ val settingsIndex: List<Pair<Part, String>> = listOf(
     Part.Player to "Swipe on the right",
     Part.Player to "Double tap to move",
     Part.Player to "Double tap the middle to pause",
+    Part.Player to "Hide everything in Shorts",
     Part.Player to "Swipe sideways to seek",
     Part.Player to "Mouse",
     Part.Player to "Hover or click for the controls",
@@ -363,6 +373,8 @@ val settingsIndex: List<Pair<Part, String>> = listOf(
     Part.Sync to "Watch history and lists",
     Part.Sync to "Devices",
     Part.Trackers to "Your trackers",
+    Part.Trackers to "Manga",
+    Part.Trackers to "Add saved manga to AniList",
     Part.Servers to "Your servers",
     Part.Manga to "Pages",
     Part.Manga to "Page fit",
@@ -383,6 +395,8 @@ val settingsIndex: List<Pair<Part, String>> = listOf(
     Part.Manga to "Read the pages",
     Part.Manga to "While reading",
     Part.Manga to "Page number",
+    Part.Manga to "Time and battery",
+    Part.Manga to "See-through background",
     Part.Manga to "Load the whole chapter at once",
     Part.Manga to "Pull to change chapter",
     Part.Manga to "Scroll by itself",
@@ -409,7 +423,7 @@ val tvOnlySettings = setOf("Names of round buttons")
 /** Lines only from 1 to 25 December ([snowSeason]): not offered by search the rest of the year, as they aren't there. */
 val christmasSettings = setOf("Snow at Christmas", "Christmas touches")
 /** Player's lines only a touch screen has (its Touch tab). */
-val touchOnlySettings = setOf("Small window when I leave", "Open the player", "Turn the phone with the video", "Time and battery", "Swipe on the left", "Swipe on the right", "Double tap to move", "Double tap the middle to pause", "Swipe sideways to seek")
+val touchOnlySettings = setOf("Small window when I leave", "Open the player", "Turn the phone with the video", "Time and battery", "Swipe on the left", "Swipe on the right", "Double tap to move", "Double tap the middle to pause", "Hide everything in Shorts", "Swipe sideways to seek")
 /** The lines of Settings' own list that aren't a page of Settings, and what else each is found by: search shows the line itself. */
 val frontSettings = mapOf("Ask who's watching at the start" to listOf("profile"), "Add extensions" to listOf("A link, a short code, or search", "repo", "add-on"), "Discover" to listOf("directory"), "Installed" to listOf("extensions"),
     "Update extensions by themselves" to emptyList(), "Find sources added twice" to listOf("duplicate", "Added twice"), "Watch party" to emptyList(), "Version" to listOf("Check for updates"), "Developer" to emptyList())
@@ -421,6 +435,8 @@ fun settingThere(part: Part, name: String, store: Store, wide: Boolean): Boolean
     Part.Appearance to "Keys on the Search page" -> Lite.on
     Part.Appearance to "Categories on Home" -> Lite.on && p.categories
     Part.Appearance to "Home style", Part.HomeRows to "Out today in the banner" -> !Lite.on
+    Part.Player to "Video cache" -> store.platform.videoCache != null
+    Part.Player to "Clear video cache" -> store.platform.videoCache != null && p.videoCacheMb(store.platform.isTv) > 0
     Part.Player to "Darkness" -> p.controlShade == Shade.Own
     Part.Player to "Streams in other languages or qualities" -> mineOf(p) != null
     Part.Player to "Intro and openings", Part.Player to "Recap", Part.Player to "Credits and endings" -> p.skips
@@ -428,10 +444,12 @@ fun settingThere(part: Part, name: String, store: Store, wide: Boolean): Boolean
     Part.Novels to "Tint strength" -> p.bookTint != PageTint.None
     Part.Novels to "Background strength" -> p.ambience.moving
     Part.Novels to "Two pages side by side" -> p.bookPages && wide
+    Part.Novels to "See-through background" -> p.ambience.clock.on && !p.bookPages
+    Part.Manga to "See-through background" -> p.reader.clock.on
     Part.Manga to "Tint strength" -> p.reader.tint != PageTint.None
     Part.Manga to "Translation", Part.Manga to "Translate into", Part.Manga to "Translate with" -> store.platform.readsPictures
     Part.Services to "Translation style" -> ownAiOf(p, store.saved.keys) != null
-    Part.Space to "Locking", Part.Space to "What's in it", Part.Space to "Only in this space", Part.Space to "Speed videos start at" -> store.space != null
+    Part.Space to "Locking", Part.Space to "What's in it", Part.Space to "Only in this space", Part.Space to "Speed videos start at", Part.Space to "Move NSFW titles in", Part.Space to "Move them in by themselves" -> store.space != null
     Part.Space to "Secure DNS" -> store.space != null && store.platform.hasDns
     Part.Downloads to "Moving downloads" -> store.downloads.moving != null
     // A TV's or computer's lines of the phone remote, and a phone's.

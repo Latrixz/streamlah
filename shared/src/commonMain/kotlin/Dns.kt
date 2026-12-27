@@ -114,6 +114,21 @@ suspend fun Platform.blockedByName(streams: List<Stream>, dns: Resolver): String
     hosts.firstOrNull { knownHere(it) == false && foundSecurely(it) }
 }
 
+private val WRONG_SERVER = Regex("Hostname ([^\\s:]+) (?:\\(no certificates\\) )?(?:was )?not verified", RegexOption.IGNORE_CASE)
+private val NO_SERVER = Regex("Unable to resolve host \"?([^\\s\":]+)", RegexOption.IGNORE_CASE)
+
+/**
+ * The server a source's [error] says this network keeps from it, which Secure DNS may get around: another one answered in its
+ * name, with a certificate not its own (a network's block page: Kisskh's on a tester's phone), or the network's DNS says there
+ * is none where a resolver over https finds it. Null where it's neither, the site is gone for everyone, or Secure DNS is on.
+ */
+suspend fun Platform.blockedIn(error: String?, dns: Resolver): String? {
+    if (error == null || !hasDns || dns != Resolver.Off) return null
+    val wrong = WRONG_SERVER.find(error)?.groupValues?.get(1)
+    val host = wrong ?: NO_SERVER.find(error)?.groupValues?.get(1) ?: return null
+    return withTimeoutOrNull(12_000) { host.takeIf { (wrong != null || knownHere(it) == false) && foundSecurely(it) } }
+}
+
 /**
  * What a server sent in place of a stream's playlist: a web page ([page], its title, or its status where it has none) or
  * a refusal ([status]). A phone's player says only that the playlist was malformed (ExoPlayer's 3002), which tells nobody why:

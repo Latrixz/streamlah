@@ -44,8 +44,9 @@ internal fun NovelPanel(nav: Nav, lang: String?, auto: Boolean, onAuto: (Boolean
     }) { side ->
                     when (tab) {
                         NovelTab.Look -> {
-                            item("size", SettingRow) { Dial(tr("Text size"), listOf(14, 16, 17, 18, 19, 20, 21, 22, 24, 26, 28, 32), p.bookSize, { "$it" }, lead = tile(Icons.edit, Hue.amber)) { x -> store.setPrefs { it.copy(bookSize = x) } } }
+                            item("size", SettingRow) { NumberDial(tr("Text size"), p.bookSize, BOOK_SIZES, 1, { "$it" }, lead = tile(Icons.edit, Hue.amber)) { x -> store.setPrefs { it.copy(bookSize = x) } } }
                             item("lines", SettingRow) { Dial(tr("Line spacing"), listOf(1.3f, 1.5f, 1.7f, 1.9f, 2.1f, 2.4f), p.bookLines, { MangaParts.number((it * 10 + .5f).toInt() / 10.0) }, lead = tile(Icons.fill, Hue.blue)) { x -> store.setPrefs { it.copy(bookLines = x) } } }
+                            bookGap(store, tile(Icons.lines, Hue.teal))
                             if (side) item("wide", SettingRow) { Dial(tr("Column width"), listOf(480, 560, 680, 800, 960, 1200), p.bookWide, { "$it" }, lead = tile(Icons.full, Hue.slate)) { x -> store.setPrefs { it.copy(bookWide = x) } } }
                             bookMargins(store, side, ::tile)
                             // Paper and letters as what they look like: "Aa" in each.
@@ -61,6 +62,9 @@ internal fun NovelPanel(nav: Nav, lang: String?, auto: Boolean, onAuto: (Boolean
                             switch(tr("Scroll by itself"), auto, icon = Icons.speed, hue = Hue.red) { onAuto(!auto) }
                             item("speed", SettingRow) { NumberDial(tr("Speed of scrolling by itself"), p.bookSpeed, 1..10, 1, { "$it" }, lead = tile(Icons.speed, Hue.red)) { v -> store.setPrefs { it.copy(bookSpeed = v) } } }
                             switch(tr("Keep the screen on"), p.bookAwake, icon = Icons.sparkle, hue = Hue.teal) { store.setPrefs { it.copy(bookAwake = !it.bookAwake) } }
+                            // Page by page there is room for it beside the page's number: only scrolled can it lie over the words.
+                            switch(tr("Time and battery"), p.ambience.clock.on, tr("At the bottom while the bars are hidden"), Icons.clock, Hue.slate) { store.setPrefs { it.copy(ambience = it.ambience.copy(clock = it.ambience.clock.copy(on = !it.ambience.clock.on))) } }
+                            if (p.ambience.clock.on && !p.bookPages) switch(tr("See-through background"), p.ambience.clock.clear, tr("The time and battery lie over the page, outlined, rather than in a strip under it"), Icons.fill, Hue.slate) { store.setPrefs { it.copy(ambience = it.ambience.copy(clock = it.ambience.clock.copy(clear = !it.ambience.clock.clear))) } }
                             item("tap zones", SettingRow) { PictureTiles(tr("Tap zones"), TapZones.entries, p.bookTapZones, { it.label }, note = tr("Where a tap goes back or on; in the middle it shows the bars"), lead = tile(Icons.turn, Hue.blue), height = 56.dp, picture = { x, on -> TapZonesPicture(x, on) }) { x -> store.setPrefs { it.copy(bookTapZones = x) } } }
                             if (store.platform.volumeKeys) {
                                 switch(tr("Volume keys turn pages"), p.bookVolumeKeys, tr("Down for the next page"), Icons.sound, Hue.amber) { store.setPrefs { it.copy(bookVolumeKeys = !it.bookVolumeKeys) } }
@@ -110,6 +114,13 @@ private fun ReadWayPicture(pages: Boolean, on: Boolean) {
         Box(Modifier.align(Alignment.TopEnd).padding(top = 8.dp, end = 4.dp).size(3.dp, 20.dp).background(Ink.pandan, RoundedCornerShape(2.dp)))
     }
 }
+
+/** The sizes a novel's words can be, one at a time, in the reader's panel and in Settings (a list of them skipped 15, and Settings' had no 21). */
+internal val BOOK_SIZES = 14..32
+
+/** Novels' room between paragraphs, apart from that between lines (Lims, on Discord): in the reader's panel and in Settings, dragged along its track or stepped with its arrows. */
+internal fun LazyListScope.bookGap(store: Store, lead: @Composable () -> Unit) =
+    item("book gap", SettingRow) { NumberDial(tr("Paragraph spacing"), store.prefs.bookGap, BOOK_GAPS, 1, { MangaParts.number(it / 10.0) }, lead = lead, track = true) { v -> store.setPrefs { it.copy(ambience = it.ambience.copy(gap = v)) } } }
 
 /**
  * Novels' margins, in the reader's panel and in Settings: the room left and right of the words (0 to 48) and above and below them (0 to 80), each

@@ -4,6 +4,7 @@ import kotlinx.coroutines.*
 import kotlinx.serialization.json.*
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.util.concurrent.Executors
 import java.util.zip.Deflater
 import java.util.zip.GZIPOutputStream
 import kotlin.test.*
@@ -285,10 +286,15 @@ class MihonImportTest {
     }
 
     /** Waits a little for what goes on by itself (a space's drop box, opened as it opens). */
+    /** [block] on one thread, its store's changes too, as the app's are on its screen's: from several at once, one's titles were lost under another's. */
+    private fun onOne(block: suspend (CoroutineScope) -> Unit) {
+        val one = Executors.newSingleThreadExecutor().asCoroutineDispatcher()
+        try { runBlocking(one) { val s = CoroutineScope(one); try { block(s) } finally { s.cancel() } } } finally { one.close() }
+    }
     private suspend fun until(done: () -> Boolean) { repeat(200) { if (done()) return; delay(25) } }
 
     /** A store with its files kept, its private space made (its NSFW Asura inside it, its drop box made as it opened) and locked, and the same NSFW Asura outside. */
-    private suspend fun spaced(files: HashMap<String, String>): Pair<Store, Fake> {
+    private suspend fun spaced(files: MutableMap<String, String>, scope: CoroutineScope): Pair<Store, Fake> {
         val fake = Fake(DesktopPlatform(File("/tmp/none"), File("/tmp/none"), scope), files = files)
         val store = Store(fake, scope)
         store.start().join()
@@ -304,9 +310,9 @@ class MihonImportTest {
      * plan; kept for the space, they are sealed into its drop box (synced and backed up with it, nothing of them readable
      * outside), and go into it the next time it opens, its drop box then empty.
      */
-    @Test fun nsfwKeptForTheSpace() = runBlocking {
-        val files = HashMap<String, String>()
-        val (store, _) = spaced(files)
+    @Test fun nsfwKeptForTheSpace() = onOne { one ->
+        val files = java.util.concurrent.ConcurrentHashMap<String, String>()
+        val (store, _) = spaced(files, one)
         val plan = store.planMihon(gzip(backup))!!
         assertEquals(listOf("Damn Reincarnation"), plan.nsfw!!.library.map { it.title })
         assertTrue(plan.backup.manga.none { it.title == "Damn Reincarnation" || it.title == "Old One" })
@@ -325,6 +331,8 @@ class MihonImportTest {
         assertEquals(listOf("Damn Reincarnation"), store.saved.withSource.map { it.name })
         assertEquals(1f, store.saved.marks[store.saved.withSource[0].key]?.get("1:2"))
         assertEquals("1 titles from your backup added", store.notice)
+        // Written a moment after.
+        until { spaceOf(files[spaceFileName(store.space!!.file.id)])!!.drops.isEmpty() }
         assertTrue(spaceOf(files[spaceFileName(store.space!!.file.id)])!!.drops.isEmpty())
         store.lockSpace()
         assertTrue(store.saved.withSource.isEmpty())
@@ -334,9 +342,67 @@ class MihonImportTest {
         assertEquals(1, store.saved.withSource.size)
     }
 
+    /** The library's update stopped by hand (Shadow Monarch): it ends at once, says so, isn't due again straight away, and can be begun again. */
+    @Test fun updateStops() = runBlocking {
+        val hold = CompletableDeferred<Unit>()
+        val store = Store(Fake(DesktopPlatform(File("/tmp/none"), File("/tmp/none"), scope), hold), scope)
+        store.start().join()
+        store.toggleInstall(PluginInfo("asura", "Asura", "a.apk", tvTypes = listOf("Manga")), Repo("k", "K", manga = true)).join()
+        val src = store.sources.single { it.manga == "9" }
+        store.toggleSaved(Title("Damn Reincarnation", "/series/damn", src.id, type = MangaParts.KIND))
+        val run = launch(Dispatchers.Default) { store.updateLibrary(byHand = false) }
+        until { store.updating != null }
+        store.stopUpdate()
+        withTimeout(5_000) { run.join() }
+        assertNull(store.updating); assertEquals("Update stopped", store.notice); assertTrue(store.chapterLog.at > 0)
+        hold.complete(Unit)
+        store.updateLibrary(byHand = true)
+        assertEquals(1, store.chapterLog.titles.size); assertEquals("No new chapters", store.notice)
+        // In a collection that is off, the whole library's update leaves it; its own still asks it.
+        val id = store.newCollection("Dropped", store.saved.library[0]); store.setUpdates(setOf(id), false)
+        store.updateLibrary(byHand = true); assertEquals("There is nothing to update", store.notice)
+        store.updateLibrary(byHand = true, only = store.saved.library); assertEquals("No new chapters", store.notice)
+    }
+
+    /** A title for adults by its genres, of a source that has both, is apart in the plan too. */
+    @Test fun nsfwByItsGenres() = runBlocking {
+        val store = Store(Fake(DesktopPlatform(File("/tmp/none"), File("/tmp/none"), scope)), scope)
+        store.start().join()
+        store.toggleInstall(PluginInfo("asura", "Asura", "a.apk", tvTypes = listOf("Manga")), Repo("k", "K", manga = true)).join()
+        val b = Msg().msg(1, Msg().num(1, 9).str(2, "/x").str(3, "Not for all").str(7, "Romance").str(7, "Hentai").bool(100, true)).msg(1, Msg().num(1, 9).str(2, "/y").str(3, "For all").str(7, "Romance").bool(100, true))
+        val plan = store.planMihon(gzip(b.out.toByteArray()))!!
+        assertEquals(listOf("Not for all"), plan.nsfw!!.library.map { it.title }); assertEquals(listOf("For all"), plan.backup.library.map { it.title })
+    }
+
+    /** NSFW titles saved in the profile before go into its space from inside it, with their collection and what was read; and by themselves as it opens where chosen. */
+    @Test fun nsfwBroughtIn() = onOne { s1 ->
+        val files = java.util.concurrent.ConcurrentHashMap<String, String>()
+        val store = Store(Fake(DesktopPlatform(File("/tmp/none"), File("/tmp/none"), s1), files = files), s1)
+        store.start().join()
+        store.toggleInstall(PluginInfo("asura", "Asura", "a.apk", tvTypes = listOf("Manga"), nsfw = true), Repo("k", "K", manga = true)).join()
+        val src = store.saved.installed.single().sources[0].id
+        val adult = Title("Not for all", "/x", src, type = MangaParts.KIND); val plain = Title("For all", "/y", "m/other", type = MangaParts.KIND)
+        store.toggleSaved(adult); store.toggleSaved(plain); store.newCollection("Mine", adult)
+        assertTrue(store.openSpace("hunter22", again = true))
+        // One just made (a mistyped password makes one) takes nothing by itself.
+        delay(200); assertTrue(store.saved.library.isEmpty())
+        assertEquals(listOf("Not for all"), store.nsfwOutside().map { it.name })
+        store.bringNsfwIn()
+        assertEquals(listOf("Not for all"), store.saved.library.map { it.name }); assertEquals(listOf("Mine"), store.saved.collections.map { it.name })
+        assertTrue(store.nsfwOutside().isEmpty()); assertTrue(store.sources.any { it.id == src })
+        store.lockSpace()
+        assertEquals(listOf("For all"), store.saved.library.map { it.name }); assertTrue(store.saved.collections.all { it.items.isEmpty() })
+        // Saved outside again, it goes in as the space opens.
+        store.toggleSaved(adult.copy(name = "Another", url = "/z"))
+        assertTrue(store.openSpace("hunter22"))
+        until { store.saved.library.size == 2 }
+        store.lockSpace()
+        assertEquals(listOf("For all"), store.saved.library.map { it.name })
+    }
+
     /** "Put them in now": after the rest, the space's password; opened, they go in as it opens, and the page says how many. */
-    @Test fun nsfwPutInNow() = runBlocking {
-        val (store, _) = spaced(HashMap())
+    @Test fun nsfwPutInNow() = onOne { one ->
+        val (store, _) = spaced(java.util.concurrent.ConcurrentHashMap(), one)
         val m = MihonImport(store.planMihon(gzip(backup))!!, true)
         m.way = NsfwWay.Now
         store.mihon = m
@@ -368,6 +434,25 @@ class MihonImportTest {
         assertFalse(store.dropForSpace(plan.nsfw!!))
     }
 
+    /** Someone's first time, with no space: "Put them in now" makes one with the password typed, and they go in; the box closed, they are left out, never in Manga. */
+    @Test fun nsfwWithNoSpaceYet() = onOne { one ->
+        for (opens in listOf(true, false)) {
+            val store = Store(Fake(DesktopPlatform(File("/tmp/none"), File("/tmp/none"), one), files = java.util.concurrent.ConcurrentHashMap()), one)
+            store.start().join()
+            store.toggleInstall(PluginInfo("asura", "Asura", "a.apk", tvTypes = listOf("Manga"), nsfw = true), Repo("k", "K", manga = true)).join()
+            val m = MihonImport(store.planMihon(gzip(backup))!!, store.canDropForSpace())
+            assertEquals(NsfwWay.Now, m.way)
+            store.mihon = m; store.runMihon(m, install = false); store.waitForSpace(m.plan.nsfw)
+            if (opens) {
+                assertTrue(store.openSpace("hunter22", again = true))
+                until { m.phase == MihonPhase.Done }
+                assertEquals(1, m.putIn); assertEquals(listOf("Damn Reincarnation"), store.saved.withSource.map { it.name })
+                store.lockSpace()
+            } else store.forSpaceNow(m, opened = false)
+            assertEquals(MihonPhase.Done, m.phase); assertTrue(store.saved.withSource.isEmpty())
+        }
+    }
+
     /** Outside a private space, titles from an extension for adults are left out of the import and it says so: their place is the space. */
     @Test fun nsfwStaysInTheSpace() = runBlocking {
         val store = Store(Fake(DesktopPlatform(File("/tmp/none"), File("/tmp/none"), scope)), scope)
@@ -385,6 +470,8 @@ class MihonImportTest {
         store.start().join()
         store.toggleInstall(PluginInfo("asura", "Asura", "a.apk", tvTypes = listOf("Manga")), Repo("k", "K", manga = true)).join()
         val going = scope.async { store.importMihon(Store.MihonPlan(parseMihonBackup(gzip(backup))!!, emptyList(), 0)) }
+        // Its last step before the pages, which are held.
+        until { store.chapterLog.titles.isNotEmpty() }
         val t = store.saved.withSource.single()
         assertEquals("Damn Reincarnation", t.name)
         assertEquals(setOf("Reading", "Later"), store.saved.collections.map { it.name }.toSet())

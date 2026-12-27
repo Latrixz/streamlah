@@ -4,7 +4,7 @@ package com.streamlah
  * What a Mihon backup (More → Settings → Data and storage → Create backup, a .tachibk) holds for reading. Its forks'
  * (Komikku, TachiyomiSY, J2K, Yōkai) are the same with more beside it, and Tachiyomi's older .proto.gz too. The file is
  * gzipped protobuf (Mihon's `Backup`):
- *  - 1   the manga: source (its id), url, title, cover (9), chapters (16), categories (17, by their order), history (104),
+ *  - 1   the manga: source (its id), url, title, genres (7), cover (9), chapters (16), categories (17, by their order), history (104),
  *        favorite (100: in the library; others are kept only for their history)
  *  - 2   the categories: name (1), order (2)
  *  - 101 the sources: name (1), id (2), for those not installed here
@@ -29,14 +29,14 @@ data class MihonBackup(val manga: List<Manga>, val categories: List<String>, val
         val chapters: List<Chapter>, /** Names of its categories. */ val categories: List<String>, /** Chapter url to when it was last read. */ val history: Map<String, Long>,
         /** Where it was left, of Kototoro's own backup, which has no chapters. */ val place: KotoPlace? = null, /** NSFW by its own word. */ val nsfw: Boolean = false, /** What it is, where its source doesn't say. */ val type: String? = null) {
         /** Only what an import uses of its chapters: those read or in its history, and its last (what the library's update counts from). */
-        fun slim() = copy(chapters = chapters.filter { c -> c.read || c.at > 0 || c.url in history || c === chapters.maxByOrNull { it.number } })
+        fun slim(): Manga { val last = chapters.maxByOrNull { it.number }; return copy(chapters = chapters.filter { c -> c.read || c.at > 0 || c.url in history || c === last }) }
     }
     /** In the library (not kept for history alone). */
-    val library get() = manga.filter { it.favorite }
+    val library by lazy { manga.filter { it.favorite } }
     private fun marked(anime: Boolean) = manga.sumOf { m -> if ((cameFrom(m.source) == CameFrom.Aniyomi) == anime) m.chapters.count { it.read } else 0 }
     /** Chapters marked read, and episodes watched, of all. */
-    val chaptersRead get() = marked(false)
-    val episodesSeen get() = marked(true)
+    val chaptersRead by lazy { marked(false) }
+    val episodesSeen by lazy { marked(true) }
     /** Of manga alone, as Mihon's. */
     val plain get() = app == "Mihon"
     /** Says only how far each title was, not which chapters were read (Kototoro's own). */
@@ -49,7 +49,7 @@ data class MihonBackup(val manga: List<Manga>, val categories: List<String>, val
         return listOf(tr("Manga"), tr("Novels"), tr("Anime"), tr("Films and shows")).mapIndexed { i, n -> n to (of[i] ?: 0) }
     }
     /** Its categories that the library uses. */
-    val usedCategories get() = categories.filter { c -> library.any { c in it.categories } }
+    val usedCategories by lazy { val used = library.flatMapTo(HashSet()) { it.categories }; categories.filter { it in used } }
 }
 
 /** What a title from a backup is kept under when its source isn't installed: "mihon:<its id, or its key ([cameFrom])>/<its name>". */
@@ -78,7 +78,7 @@ fun parseMihonBackup(bytes: ByteArray): MihonBackup? = runCatching {
         return MihonBackup.Manga(key(m.long(1)), url, m.string(3)?.ifBlank { null } ?: url, m.string(9)?.ifBlank { null },
             m.has(100).let { has -> !has || m.bool(100) }, m.long(13), chapters,
             m.longs(17).mapNotNull { byOrder[it] }.distinct(),
-            m.messages(104).mapNotNull { h -> h.string(1)?.let { it to h.long(2) } }.toMap())
+            m.messages(104).mapNotNull { h -> h.string(1)?.let { it to h.long(2) } }.toMap(), nsfw = nsfwByGenre(m.strings(7)))
     }
     val byOrder = categories.associate { it.second to it.first }; val animeByOrder = animeCategories.associate { it.second to it.first }
     // An episode's place is its time; a chapter's its page.
@@ -133,6 +133,7 @@ internal class Proto(private val b: ByteArray, from: Int = 0, to: Int = b.size) 
     fun bool(n: Int) = long(n) != 0L
     fun float(n: Int) = fields[n]?.lastOrNull()?.takeIf { it.wire == 5 }?.let { Float.fromBits(it.value.toInt()) } ?: 0f
     fun string(n: Int) = fields[n]?.lastOrNull()?.takeIf { it.wire == 2 }?.let { b.decodeToString(it.start, it.end) }
+    fun strings(n: Int) = fields[n].orEmpty().filter { it.wire == 2 }.map { b.decodeToString(it.start, it.end) }
     fun messages(n: Int) = fields[n].orEmpty().filter { it.wire == 2 }.map { Proto(b, it.start, it.end) }.filter { it.valid }
     /** A repeated number: packed (as proto3 writes it) or one a field. */
     fun longs(n: Int): List<Long> = fields[n].orEmpty().flatMap { f ->

@@ -226,7 +226,7 @@ export default {
     if (url.pathname === "/website-report" && req.method === "POST") { const r = await websiteReport(env, req); return json(r.body, r.status); }
     if (url.pathname.startsWith("/pack/") && req.method === "GET") return showPack(env, url.pathname.slice(6));
     // Short links to the newest file for a device, e.g. /tv for the Downloader app on a TV.
-    const short = { "/android": "android", "/tv": "tv", "/android32": "tv", "/mac": "mac", "/windows": "windows", "/linux": "linux", "/linux-arm": "linuxArm", "/flatpak": "flatpak", "/flatpak-arm": "flatpakArm", "/iphone": "iphone" }[url.pathname.replace(/\/$/, "")];
+    const short = { "/android": "android", "/tv": "tv", "/android32": "android32", "/mac": "mac", "/windows": "windows", "/linux": "linux", "/linux-arm": "linuxArm", "/flatpak": "flatpak", "/flatpak-arm": "flatpakArm", "/iphone": "iphone" }[url.pathname.replace(/\/$/, "")];
     if (short) {
       const to = linkOf(await latestTag(), short);
       return Response.redirect(to, 302);

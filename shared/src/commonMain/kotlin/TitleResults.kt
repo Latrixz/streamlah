@@ -77,10 +77,21 @@ fun AsTheEndComes(list: LazyListState, run: TitleRun?) {
     }
 }
 
+/**
+ * [shelves] without those a film series' card above already is: a folder, or a catalog of films, of the same name ([sameSeries]).
+ * None until the cards are known, so that none goes from under a finger or the focus; all where no card shows ([series] null).
+ */
+fun shelvesBeside(shelves: List<NamedShelf>, series: SeriesSought?): List<NamedShelf> {
+    if (series == null || shelves.isEmpty()) return shelves
+    val cards = series.names ?: return emptyList()
+    return shelves.filter { s -> s.row != null && exploredAs(s.row.catalog.type) != "movie" || cards.none { sameSeries(it, s.name) } }
+}
+
 /** The new Search's results: the person's shelves so named, then a poster a title, [columns] across and [eachW] wide; what sources sent besides at the end. */
-fun LazyListScope.titleResults(v: TitleView, store: Store, nav: Nav, columns: Int, eachW: Dp, edge: Dp, found: FocusRequester, back: FocusRequester) {
+fun LazyListScope.titleResults(v: TitleView, series: SeriesSought?, store: Store, nav: Nav, columns: Int, eachW: Dp, edge: Dp, found: FocusRequester, back: FocusRequester) {
     val run = v.run ?: return
-    if (v.shelves.isNotEmpty()) item(key = " shelves", contentType = 2) { ShelfRow(v.shelves, store, nav, edge, back) }
+    val shelves = shelvesBeside(v.shelves, series)
+    if (shelves.isNotEmpty()) item(key = " shelves", contentType = 2) { ShelfRow(shelves, store, nav, edge, back) }
     fun lines(at: String, titles: List<OneTitle>, lead: Boolean) = titles.chunked(columns).let { rows -> items(rows.size, key = { "$at|" + rows[it][0].key }, contentType = { 1 }) { i ->
         Row(Modifier.padding(start = edge, end = edge, bottom = 20.dp), Arrangement.spacedBy(14.dp)) {
             for (f in rows[i]) key(f.key) {

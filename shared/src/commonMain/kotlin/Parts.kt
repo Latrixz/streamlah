@@ -712,11 +712,12 @@ fun HeadBar(list: androidx.compose.foundation.lazy.LazyListState, edge: Dp, /** 
 }
 /** The way back, staying where it is over [list]; [end] (given its modifier) across from it, at its height; between them the page's [name] once it is scrolled away. */
 @Composable
-fun BackBar(nav: Nav, list: androidx.compose.foundation.lazy.LazyListState, name: NameBar? = null, end: @Composable (Modifier) -> Unit = {}) {
+fun BackBar(nav: Nav, list: androidx.compose.foundation.lazy.LazyListState, name: NameBar? = null, /** The page beneath, for Down from the bar. */ page: FocusRequester? = name?.page, /** Where Down goes while the page is at its top: Play. */ start: FocusRequester? = null, end: @Composable (Modifier) -> Unit = {}) {
     if (LocalStore.current.platform.isTv) return
     val side = if (LocalWide.current) 8.dp else 14.dp
     // With a [name] the list draws the glass beneath it ([underBar]); what is under it isn't pressed through it.
-    Box(Modifier.fillMaxWidth().then(if (name == null) Modifier.headShade(list, 20.dp, 200.dp) else if (name.shown) name.ofBar.pointerInput(Unit) { detectTapGestures { } } else name.ofBar)) {
+    // The page's list fills the screen, so to the arrows nothing in it is below the bar: Down is told where to go.
+    Box(Modifier.fillMaxWidth().then(if (page == null) Modifier else Modifier.focusProperties { down = if (start != null && list.firstVisibleItemIndex == 0 && name?.shown != true) start else page }).then(if (name == null) Modifier.headShade(list, 20.dp, 200.dp) else if (name.shown) name.ofBar.pointerInput(Unit) { detectTapGestures { } } else name.ofBar)) {
         if (name != null) BarName(name, Modifier.align(Alignment.TopCenter).clearOfTop().windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal)).padding(start = side + 52.dp, end = side + 52.dp, top = 12.dp, bottom = 4.dp))
         BackKey(nav, Modifier.clearOfTop().padding(start = side, top = 12.dp, bottom = 4.dp))
         end(Modifier.align(Alignment.TopEnd).clearOfTop().windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.End)).padding(end = side, top = 12.dp, bottom = 4.dp))
@@ -793,6 +794,7 @@ fun Field(text: TextFieldState, hint: String, modifier: Modifier = Modifier, act
     var wanted by remember { mutableStateOf(false) }; var found by remember { mutableStateOf("") }
     val up = WindowInsets.ime.getBottom(LocalDensity.current) > 0
     fun open() { onPress?.invoke(); wanted = true; keyboard?.show() }
+    val rtl = androidx.compose.ui.platform.LocalLayoutDirection.current == androidx.compose.ui.unit.LayoutDirection.Rtl
     val me = remember { FocusRequester() }; val cross = remember { FocusRequester() }
     // Right after the last letter goes on, to the cross where there is one, and nothing else does: it isn't a stop on the way down.
     var reach by remember { mutableStateOf(false) }; var onCross by remember { mutableStateOf(false) }
@@ -805,7 +807,8 @@ fun Field(text: TextFieldState, hint: String, modifier: Modifier = Modifier, act
             if (onCross && (e.key == Key.DirectionCenter || e.key == Key.Enter || e.key == Key.NumPadEnter)) false
             else if (e.type != KeyEventType.KeyDown) false else when (e.key) {
                 Key.DirectionLeft -> if (onCross) { me.requestFocus(); true } else false
-                Key.DirectionRight -> if (onCross) true else if (text.selection.end < text.text.length) false else if (onClear != null && text.text.isNotEmpty()) { reach = true; cross.requestFocus(); true } else focus.moveFocus(FocusDirection.Right)
+                // Past the cross, to what stands beside the box (Search's Filters); in Arabic that is on its left. With nothing there, it stays.
+                Key.DirectionRight -> if (onCross) { focus.moveFocus(if (rtl) FocusDirection.Left else FocusDirection.Right); true } else if (text.selection.end < text.text.length) false else if (onClear != null && text.text.isNotEmpty()) { reach = true; cross.requestFocus(); true } else focus.moveFocus(FocusDirection.Right)
                 // Taken even where there is nowhere to go: the cursor would jump to the start.
                 Key.DirectionDown -> { if (down == null || !runCatching { down.requestFocus() }.getOrDefault(false)) focus.moveFocus(FocusDirection.Down); true }
                 Key.DirectionUp -> { focus.moveFocus(FocusDirection.Up); true }
@@ -1048,10 +1051,19 @@ fun watchedLine(p: Progress, part: Float): List<String> {
         else listOfNotNull(place(p.season, p.number) ?: p.episode?.takeIf { it != p.title.name }, if (part > 0f && !p.caughtUp && left > 0) tr("{1} min left", left) else if (!p.caughtUp && !p.newEpisode && part == 0f) tr("Up next") else null)
 }
 
+/** How big a [PlaceMark] is. */
+private val PLACE = 24.dp
+
+/** A card's place in the person's order, at its corner; the first in the accent. A [WatchCard] under it is told ([WatchCard]'s placed). */
+@Composable
+fun PlaceMark(i: Int, posters: Boolean) = Box(Modifier.padding(if (posters) 6.dp else 8.dp).size(PLACE).background(if (i == 0) Ink.pandan else Color.Black.copy(alpha = .7f), RoundedCornerShape(8.dp)), Alignment.Center) {
+    Txt((i + 1).toString(), LocalType.current.small.copy(color = if (i == 0) Ink.on else Color.White, fontWeight = FontWeight.Black, fontSize = 12.sp))
+}
+
 /** Where a person stopped: the episode's own picture (or, [posters], the title's poster), how far, and what is next. */
 @Composable
 fun WatchCard(p: Progress, w: Dp, now: Long, modifier: Modifier = Modifier, onFocus: () -> Unit, onLong: () -> Unit, posters: Boolean = false, /** Wide, the title's own picture before the episode's. */ backdrops: Boolean = false,
-    /** An episode out today: its mark (New · E10), over New episode's. */ fresh: String? = null, onClick: () -> Unit) {
+    /** An episode out today: its mark (New · E10), over New episode's. */ fresh: String? = null, /** Its place in an order is drawn at its corner ([PlaceMark]): its mark goes clear of it, under it on a narrow poster, else beside it. */ placed: Boolean = false, onClick: () -> Unit) {
     val type = LocalType.current
     val h = if (posters) w * 1.5f else w * .5625f
     // A channel has no place to come back to: it is on now.
@@ -1072,7 +1084,7 @@ fun WatchCard(p: Progress, w: Dp, now: Long, modifier: Modifier = Modifier, onFo
             Poster(p.title, w, h, url = order.firstOrNull { it != null }, radius = look.corners + if (posters) 0.dp else 2.dp, or = order)
             // On a narrow poster it keeps within it, a long word cut rather than over the edge.
             if (fresh != null || p.newEpisode || p.caughtUp) Box(
-                Modifier.align(Alignment.TopStart).padding(if (posters) 6.dp else 8.dp).widthIn(max = w - if (posters) 12.dp else 16.dp).background(if (fresh != null || p.newEpisode) Ink.pandan else Color(0xD9000000), RoundedCornerShape(9.dp)).padding(horizontal = if (posters) 7.dp else 9.dp, vertical = 4.dp),
+                Modifier.align(Alignment.TopStart).padding(start = if (placed && !posters) PLACE + 5.dp else 0.dp, top = if (placed && posters) PLACE + 5.dp else 0.dp).padding(if (posters) 6.dp else 8.dp).widthIn(max = w - (if (posters) 12.dp else 16.dp) - if (placed && !posters) PLACE + 5.dp else 0.dp).background(if (fresh != null || p.newEpisode) Ink.pandan else Color(0xD9000000), RoundedCornerShape(9.dp)).padding(horizontal = if (posters) 7.dp else 9.dp, vertical = 4.dp),
             ) { Txt(fresh ?: if (p.newEpisode) tr("New episode") else tr("Caught up"), type.small.copy(color = if (fresh != null || p.newEpisode) Ink.on else Color.White, fontWeight = if (fresh != null) FontWeight.Black else null)) }
             if (part > 0f && !p.caughtUp) Box(Modifier.align(Alignment.BottomStart).padding(9.dp).size(w - 18.dp, 4.dp).drawBehind {
                 val r = CornerRadius(size.height / 2)

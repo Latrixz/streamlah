@@ -1,0 +1,140 @@
+package com.streamlah
+
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlin.concurrent.Volatile
+
+/** What streamed video is kept in on this device, by whose it is ([videoOwner]). Asked one thing at a time, away from the main thread. */
+interface VideoShelf {
+    /** Something may be kept from before (asked without opening it). */
+    val there: Boolean
+    /** Whose video is kept, and when each was last used (ms). */
+    fun owners(): Map<String, Long>
+    fun drop(owners: Set<String>)
+    /** Bytes kept. */
+    fun used(): Long
+    /** Bytes kept at most: the longest unused goes where there is more. */
+    fun most(bytes: Long)
+    /** Bytes free on the device. */
+    fun free(): Long
+    /** Those finished and not deleted yet, for the next start where the app is closed before they are. */
+    fun finished(): Set<String>
+    fun finished(owners: Set<String>)
+}
+
+/** The choices of [Turning.videoCache], in megabytes. */
+val VIDEO_CACHES = listOf(0, 250, 500, 1000, 2000, 5000)
+/** Where the person chose none: the most, which a device with less room keeps less of ([videoRoom]); nothing on a television (the owner). */
+const val VIDEO_CACHE_USUAL = 5000
+/** Left free on the device whatever the person chose. */
+internal const val VIDEO_ROOM_LEFT = 2_000_000_000L
+/** An unfinished one is kept this long after it was last played. */
+internal const val VIDEO_KEPT_MS = 3L * 24 * 60 * 60 * 1000
+
+fun Prefs.videoCacheMb(tv: Boolean) = turning.videoCache.takeIf { it >= 0 } ?: if (tv) 0 else VIDEO_CACHE_USUAL
+/**
+ * What the piece at [url] is called in the cache, after its [owner]. One from a server on this device (an extension's own, as Eclipsia's; the engine's relay)
+ * only for this [run] of the app: its port and paths are given anew at each, and may be another video's then.
+ */
+fun videoPiece(owner: String, url: String, run: Long) = owner + "|" + md5(if (isLocal(url)) "$run $url" else url)
+/** What may be kept of [most] with [free] free on the device, what is kept already counted as free. */
+fun videoRoom(most: Long, free: Long): Long = (free - VIDEO_ROOM_LEFT).coerceIn(0, most.coerceAtLeast(0))
+/** An episode's (or a film's) own name in the cache: nothing on the disk says what was watched. */
+fun videoOwner(t: Title, data: String) = md5(t.source + "|" + data)
+
+/**
+ * Streamed video kept on this device while it is being watched, so that going back far or opening it again doesn't load it again.
+ * Only what the app says is an episode's or a film's ([belongs]): never live TV, a trailer or anything in a private space.
+ *
+ * What is finished is deleted: as it ends, as it is left, or as the next one opens; at the next start where the app was closed
+ * before that; and once marked as watched by hand. What isn't goes [VIDEO_KEPT_MS] after it was last played, or as the limit is reached.
+ *
+ * Its functions are the main thread's; the disk is read and written on [disk], which does one thing at a time.
+ */
+class VideoCache(private val shelf: VideoShelf, private val scope: CoroutineScope, private val disk: CoroutineDispatcher, private val now: () -> Long,
+    /** A player let go of still writes its last piece for a moment. */ private val settleMs: Long = 1500) {
+    /** Video may be kept now: chosen, room for it, and what was left from before looked through. Read as each piece is asked for. */
+    @Volatile var on = false; private set
+    private var most = 0L
+    private var begun = false
+    private val whose = LinkedHashMap<String, String>()
+    private val held = HashMap<String, Int>()
+    private val done = HashSet<String>()
+
+    /** How much the person lets it keep, at the start and as it is changed; 0 deletes what is kept. */
+    fun limit(bytes: Long) {
+        if (begun && bytes == most) return
+        most = bytes; begun = true
+        if (bytes <= 0) { on = false; done.clear(); scope.launch { withContext(disk) { if (shelf.there) { shelf.drop(shelf.owners().keys); shelf.finished(emptySet()) } } } }
+        else look()
+    }
+    /** What was finished, or left too long, goes; the rest by the room there is. */
+    private fun look() = scope.launch {
+        val bytes = most; val busy = held.keys.toSet()
+        val room = withContext(disk) {
+            val old = now() - VIDEO_KEPT_MS
+            val out = (shelf.finished() + shelf.owners().filterValues { it < old }.keys) - busy
+            if (out.isNotEmpty()) shelf.drop(out)
+            videoRoom(bytes, shelf.free() + shelf.used()).also { shelf.most(it) }
+        }
+        if (bytes == most) { on = room > 0; told() }
+    }
+
+    /** The stream at [url] is [owner]'s; null: not to be kept. */
+    fun belongs(url: String, owner: String?) {
+        whose.remove(url)
+        if (owner != null) { whose[url] = owner; if (whose.size > 100) whose.remove(whose.keys.first()) }
+    }
+    fun ownerOf(url: String): String? = whose[url]
+
+    /** A player opens [owner]'s. */
+    fun open(owner: String) {
+        held[owner] = (held[owner] ?: 0) + 1
+        // Watched again: unfinished until it says it is ([finish]).
+        if (done.remove(owner)) told()
+        if (most > 0) look()
+    }
+    /** A player that opened [owner]'s has another now, or is gone. */
+    fun letGo(owner: String, finished: Boolean) {
+        val n = (held[owner] ?: 0) - 1
+        if (n > 0) held[owner] = n else held.remove(owner)
+        // Still open in a player (another quality of it): that one says.
+        if (n > 0 || most <= 0) return
+        if (finished && done.add(owner)) told()
+        if (owner in done) clearAway(setOf(owner))
+    }
+    /** Finished, or marked as watched: deleted now, or once the players that have it are done with it. */
+    fun finish(owners: Collection<String>) {
+        if (most <= 0) return
+        val fresh = owners.filter { it !in done }.ifEmpty { return }
+        done += fresh; told()
+        clearAway(fresh.filter { it !in held }.toSet())
+    }
+    fun finish(owner: String) = finish(listOf(owner))
+    /** It has played to its end: nothing more is read of it. Should it be gone back into, that goes once it is left. */
+    fun ended(owner: String) {
+        if (most <= 0) return
+        if (done.add(owner)) told()
+        scope.launch { withContext(disk) { shelf.drop(setOf(owner)) } }
+    }
+    private fun clearAway(owners: Set<String>) {
+        if (owners.isEmpty() || most <= 0) return
+        scope.launch {
+            // Twice: a last piece may be written as the first goes by.
+            for (wait in listOf(settleMs, settleMs * 3)) {
+                delay(wait)
+                val out = owners.filter { it !in held && it in done }.toSet()
+                if (out.isEmpty()) return@launch
+                withContext(disk) { shelf.drop(out) }
+            }
+            if (done.removeAll(owners.filter { it !in held }.toSet())) told()
+        }
+    }
+    private fun told() { val l = done.toSet(); scope.launch { withContext(disk) { shelf.finished(l) } } }
+
+    suspend fun used(): Long = withContext(disk) { if (shelf.there) shelf.used() else 0L }
+    suspend fun clear() = withContext(disk) { if (shelf.there) shelf.drop(shelf.owners().keys) }
+}

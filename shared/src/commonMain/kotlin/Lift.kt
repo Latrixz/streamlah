@@ -84,8 +84,8 @@ fun LiftLayer(l: Lifter, nav: Nav) {
         Box(Modifier.fillMaxSize().graphicsLayer { alpha = l.k.value.coerceIn(0f, 1f) }.background(Color.Black.copy(alpha = if (still) .7f else .5f)).pointerInput(lift) { detectTapGestures { close() } })
         // Where it comes to: as wide as a phone's poster made larger, and room beneath for its words and lines.
         val ratio = (lift.from.height / lift.from.width).takeIf { it.isFinite() && it > 0f } ?: 1.5f
-        // Its name copied, where there is a clipboard to use (not on a television); its page on the site its source takes it from, where that is known.
-        val copies = !store.platform.isTv
+        // Its name copied, where it can be put to use (on a television only with a mouse); its page on the site its source takes it from, where that is known.
+        val copies = store.platform.mouse
         val web = store.sitePage(t)
         // A sharper poster was found for it: shown (lit), or its source's own kept.
         val cover = store.hasCover(t)

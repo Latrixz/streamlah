@@ -124,7 +124,7 @@ private class Recorder : LazyListScope {
 fun <T> ChoiceLine(name: String, all: List<T>, now: T, label: (T) -> String, note: String? = null, about: String? = null, modifier: Modifier = Modifier, sheet: () -> Unit, set: (T) -> Unit, /** A picture before its name ([HueTile]). */ lead: (@Composable () -> Unit)? = null) {
     val labels = all.map(label)
     if (all.size in 2..4 && labels.all { it.length <= 16 }) Segments(name, note ?: about, all, now, labels, modifier, set, lead)
-    else androidx.compose.runtime.key(name) { Pick(name, false, value = label(now), note = note, modifier = modifier, lead = lead, onClick = sheet) }
+    else androidx.compose.runtime.key(name) { Pick(name, false, value = label(now), note = note, modifier = modifier, lead = lead, turns = false, onClick = sheet) }
 }
 
 /**

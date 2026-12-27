@@ -524,7 +524,7 @@ fun LazyListScope.updates(nav: Nav) {
         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
             for ((r, i, newer) in due) Row(Modifier.fillMaxWidth().background(Ink.raised, RoundedCornerShape(16.dp)).padding(14.dp), Arrangement.spacedBy(14.dp), Alignment.CenterVertically) {
                 Logo(i.info.iconUrl?.replace("%size%", "128"), i.info.name, 44.dp)
-                Column(Modifier.weight(1f)) { Txt(i.info.name, type.label); Txt(r.name + "  ·  " + tr("Version {1}", newer.version), type.small, Modifier.padding(top = 2.dp)) }
+                Column(Modifier.weight(1f)) { Txt(i.info.name, type.label); Txt(r.name + "  ·  " + tr("Version {1}", r.versionOf(newer) ?: newer.version), type.small, Modifier.padding(top = 2.dp)) }
                 if (store.busy[r.url + newer.internalName] == true) Busy() else Button(tr("Update it")) { store.updateOne(i, r) }
             }
             if (due.isEmpty()) Txt(tr("Extensions update by themselves when that is on, under Installed."), type.small, Modifier.padding(top = 6.dp), 2)

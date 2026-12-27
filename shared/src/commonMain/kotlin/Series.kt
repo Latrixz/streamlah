@@ -54,6 +54,12 @@ fun collectionsNamed(query: String, found: List<FilmSeries>): List<FilmSeries> {
     return found.filter { s -> val n = wordsOf(s.name).split(' ').toSet(); s.poster != null && q.all { it in n } }.take(4)
 }
 
+/** Whether [a] and [b] name the same films: "Fast & Furious" and The Fast and the Furious Collection. Marvel and the Marvel Cinematic Universe don't. */
+fun sameSeries(a: String, b: String): Boolean {
+    fun told(s: String) = wordsOf(s).split(' ').filter { it.isNotEmpty() && it !in idle }
+    return told(a).let { it.isNotEmpty() && it == told(b) }
+}
+
 /** The series [o], TMDB's details of a film with its keywords appended, belongs to: its collection, then the universes it is in. */
 fun seriesIn(o: JsonObject, art: String): List<FilmSeries> {
     fun JsonObject.s(k: String) = (this[k] as? JsonPrimitive)?.contentOrNull?.trim()?.ifEmpty { null }

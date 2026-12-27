@@ -44,6 +44,9 @@ class LooksTest {
     private var touch = false
     private class Fake(val real: Platform, val player: Player, tv: Boolean = true, val many: Int = 0, touch: Boolean = false, val dubbed: Boolean = false, window: Boolean = true, val subs: String = "[]", val others: List<Pair<String, String>>? = null) : Platform by real {
         override val isTv = tv
+        /** A television's mouse, plugged in or not (a test says so); and what was copied, never the computer's own clipboard. */
+        var mice by mutableStateOf(true); override val mouse get() = !isTv || mice
+        var copied: String? = null; override fun copy(text: String): Boolean { copied = text; return true }
         /** The person's own videos here: those a test says, never the computer's. */
         var ownVideos: DeviceFiles? by mutableStateOf(null)
         override val deviceFiles get() = ownVideos
@@ -90,11 +93,16 @@ class LooksTest {
         var signedIn = false
         /** How long the party server takes to make a room, to see a button at work. */
         var roomsWait = 0L
+        /** How many times a party was announced on Discord. */
+        @Volatile var announced = 0; /** The Assistant can't be reached. */ var noAssistant = false
         /** A server this network's DNS says doesn't exist, which a resolver over https finds; its source's streams are on it. */
         var blockedName: String? = null
         override suspend fun knownHere(host: String) = host != blockedName
         /** Its source's links for what is asked, where not the usual ones (JSON). */
         var linksOf: ((String) -> String?)? = null
+        /** How each stream comes, read a little ([race]): by its address; those not here send nothing. */
+        var paces: Map<String, Pace> = emptyMap()
+        override suspend fun pace(stream: Stream, most: Int, bytes: Long): Pace? = paces[stream.url]
         /** Its source's stream is NetMirror's, whose server sends a "404 Not Found" page in place of the playlist. */
         var refusesPage = false
         /** Its source's server says 4K in its name, of a stream of 1080p at most (MultiStream's "Movy - Boise (Multi/4K)"). */
@@ -114,14 +122,18 @@ class LooksTest {
             q[2] = (q[2].toInt() or 0x80).toByte(); q[7] = 1
             return q + byteArrayOf(0xC0.toByte(), 12, 0, 1, 0, 1, 0, 0, 1, 44, 0, 4, 104, 21, 14, 7)
         }
-        override suspend fun send(url: String, headers: Map<String, String>, body: String?, method: String?) = if (url.startsWith("http://127.0.0.1:")) real.send(url, headers, body, method) else if (advised && "graphql.imdb.com" in url && body?.contains("parentsGuide") == true) Answer(200, """{"data":{"title":{"parentsGuide":{"categories":[{"category":{"id":"VIOLENCE"},"severity":{"id":"moderateVotes"}},{"category":{"id":"PROFANITY"},"severity":{"id":"mildVotes"}},{"category":{"id":"ALCOHOL"},"severity":{"id":"mildVotes"}},{"category":{"id":"FRIGHTENING"},"severity":{"id":"moderateVotes"}}]}}}}""".encodeToByteArray())
+        override suspend fun send(url: String, headers: Map<String, String>, body: String?, method: String?) = if (url.startsWith("http://127.0.0.1:")) real.send(url, headers, body, method) else if (url == "$ASSISTANT/party") { announced++; if (noAssistant) Answer(502, ByteArray(0)) else Answer(200, """{"ok":true}""".encodeToByteArray()) } else if (advised && "graphql.imdb.com" in url && body?.contains("parentsGuide") == true) Answer(200, """{"data":{"title":{"parentsGuide":{"categories":[{"category":{"id":"VIOLENCE"},"severity":{"id":"moderateVotes"}},{"category":{"id":"PROFANITY"},"severity":{"id":"mildVotes"}},{"category":{"id":"ALCOHOL"},"severity":{"id":"mildVotes"}},{"category":{"id":"FRIGHTENING"},"severity":{"id":"moderateVotes"}}]}}}}""".encodeToByteArray())
             else if (url.startsWith("https://tv.imgcdn.kim/") && removedFile) Answer(200, "File Has been Removed.".encodeToByteArray()) else if (url.startsWith("https://tv.imgcdn.kim/")) Answer(404, "<!DOCTYPE HTML PUBLIC \"-//IETF//DTD HTML 2.0//EN\">\n<html><head>\n<title>404 Not Found</title>\n</head><body>\n<h1>Not Found</h1>\n</body></html>".encodeToByteArray()) else if ("dns=" in url) Answer(200, found(url)) else also { if (url.endsWith("/v1/rooms") && roomsWait > 0) kotlinx.coroutines.delay(roomsWait) }.let { Answer(200, (if ("device/code" in url) """{"device_code":"D","user_code":"5F2A91C8","verification_url":"https://trakt.tv/activate","interval":60,"expires_in":600}""" else if (url.endsWith("/pair")) """{"pin":"482913"}""" else if ("/pair/" in url) """{"waiting":true}""" else if (url.endsWith("/devices")) """{"devices":[{"id":"${headers["x-device-id"]}","name":"Android%20TV%20%C2%B7%20Streamlah%20%C2%B7%20Box","lastSeen":${System.currentTimeMillis()}},{"id":"other123","name":"Mac%20%C2%B7%20SkyStream","lastSeen":${System.currentTimeMillis() - 7_300_000}}]}""" else """{"seq":1,"entries":[]}""").encodeToByteArray()) }
         var hear: (String) -> Unit = {}
         /** What this device said to the party's room. */
         val told = java.util.Collections.synchronizedList(ArrayList<String>())
         override fun socket(url: String, onText: (String) -> Unit, onEnd: (Int) -> Unit): Socket { hear = onText; return object : Socket { override fun send(text: String) { told += text }; override fun close() {} } }
         override suspend fun delete(path: String) {}
-        override suspend fun fetch(url: String) = if ("api.themoviedb.org" in url) seriesTmdb(url) else if (url == "https://dir.example/lists.json") """{"lists":[{"kind":"cloudstream","url":"https://lists.example/repo.json"}]}"""
+        /** TMDB has titles for any filter, Cinemeta's catalogs genres and years, and a source installed from then on rows that say Korean, Romance and Hindi Dubbed (findByFilters). */
+        var finds = false; val foundAsked = java.util.Collections.synchronizedList(ArrayList<String>())
+        override suspend fun fetch(url: String) = if (finds && "/discover/" in url) foundTmdb(url).also { foundAsked += url } else if (finds && "/catalog/" in url) """{"metas":[{"id":"tt9","type":"movie","name":"${if ("genre=" in url) "One of " + url.substringAfter("genre=").substringBefore('.').substringBefore('&') else "A film"}"}]}""".also { foundAsked += url }
+            else if (finds && url.endsWith("cinemeta.strem.io/manifest.json")) """{"name":"Cinemeta","version":"3.0","types":["movie"],"resources":["catalog","meta"],"catalogs":[{"type":"movie","id":"top","name":"Popular","extra":[{"name":"genre","options":["Action","Comedy","Sci-Fi"]},{"name":"skip"}]},{"type":"movie","id":"year","name":"New","extra":[{"name":"genre","isRequired":true,"options":["2026","2025"]}]},{"type":"movie","id":"plain","name":"Staff picks"}]}"""
+            else if ("api.themoviedb.org" in url) seriesTmdb(url) else if (url == "https://dir.example/lists.json") """{"lists":[{"kind":"cloudstream","url":"https://lists.example/repo.json"}]}"""
             else if (url == "https://dir.example/two.json") """{"lists":[{"kind":"cloudstream","url":"https://lists.example/repo.json"},{"kind":"nuvio","url":"https://n.b/manifest.json"}]}"""
             else if (url == "https://lists/plugins") listOf("KokoTV:zh", "DramaCool:en", "AniWave:en", "Viki:ko", "NetMirror:hi", "OneTouch:en", "Bilibili:zh", "AsiaFlix:th").joinToString(",", "[", "]") { x -> """{"internalName":"${x.substringBefore(':')}","name":"${x.substringBefore(':')}","url":"u","version":$newest,"status":${if (x.startsWith("Viki")) 0 else 1},"language":"${x.substringAfter(':')}","tvTypes":["TvSeries","Movie"]}""" }
             // A playlist that names its guide (url-tvg), each channel by its id there; Bloomberg's by its name alone, NHK's in none.
@@ -147,7 +159,9 @@ class LooksTest {
             "\"load\"" in request && rated && advised -> """{"id":1,"result":{"name":"One Piece","url":"t","type":"Anime","contentRating":"TV-14","episodes":[{"name":"a","season":1,"episode":1,"data":"1"},{"name":"b","season":1,"episode":2,"data":"2"},{"name":"c","season":1,"episode":3,"data":"3"}],"syncIds":{"mal":"21","imdb":"tt0388629"}}}"""
             "\"load\"" in request && rated -> """{"id":1,"result":{"name":"One Piece","url":"t","type":"Anime","contentRating":"TV-14","episodes":[{"name":"a","season":1,"episode":1,"data":"1"},{"name":"b","season":1,"episode":2,"data":"2"},{"name":"c","season":1,"episode":3,"data":"3"}],"syncIds":{"mal":"21"}}}"""
             "\"load\"" in request -> """{"id":1,"result":{"name":"One Piece","url":"t","type":"Anime","episodes":[{"name":"a","season":1,"episode":1,"data":"1"},{"name":"b","season":1,"episode":2,"data":"2"},{"name":"c","season":1,"episode":3,"data":"3"}],"syncIds":{"mal":"21"}}}"""
+            "loadPlugin" in request && finds -> """{"id":1,"result":{"providers":[{"name":"Kisskh","hasMainPage":true,"lang":"en","types":["Movie","TvSeries","AsianDrama"],"sections":["Latest","Korean Dramas","Hindi Dubbed","Romance"]}]}}"""
             "loadPlugin" in request -> """{"id":1,"result":{"providers":[{"name":"S","hasMainPage":true,"sections":[]}]}}"""
+            "mainPage" in request && finds -> request.substringAfter(""""section":"""", "Latest").substringBefore('"').let { r -> """{"id":1,"result":{"sections":[{"name":"$r","items":[${(1..10).joinToString(",") { """{"name":"$r $it","url":"$r/$it","type":"TvSeries","year":2026}""" }}]}]}}""" }
             // Home's rows, where a test wants a full Home (tvHome).
             "mainPage" in request && homeRows -> """{"id":1,"result":{"sections":[${listOf("Trending", "New dramas", "Films").joinToString(",") { r -> """{"name":"$r","items":[${(1..10).joinToString(",") { """{"name":"$r $it","url":"$r/$it","type":"TvSeries","year":2026,"score":8.$it,"quality":"HD"}""" }}]}""" }}]}}"""
             else -> """{"id":1,"result":{}}"""
@@ -238,11 +252,42 @@ class LooksTest {
                 mainClock.autoAdvance = false; runBlocking { Lang.use(lang) }
                 val tv = where == "tv"; if (!tv) { area = 390.dp to 844.dp; phone = true; touch = true } else area = 960.dp to 540.dp
                 look("joining-$where-$lang-$name", 0, { _, _ -> runBlocking { Lang.use(lang) }; waitForIdle(); mainClock.advanceTimeBy(500) }) { _, _ -> CompositionLocalProvider(LocalWide provides tv) {
-                    JoiningLook(st.first, st.second, 3, 214, Triple("Kisskh", 3, 7).takeIf { name == "installing" }, 7, tr("The server can't be reached").takeIf { name == "failed" }, false, {}, {})
+                    JoiningLook(st.first, st.second, 3, 214, Triple("Kisskh", 3, 7).takeIf { name == "installing" }, 7, tr("The server can't be reached").takeIf { name == "failed" }, false, null, {}, {})
                 } }
                 mainClock.advanceTimeBy(500)
                 assertTrue(onAllNodesWithText(tr(if (name == "done") "Everything is here" else "Bringing everything over")).fetchSemanticsNodes().isNotEmpty())
             }
+        }
+        runBlocking { Lang.use("en") }
+    }
+    /** Joining with extensions of one's own: whether the others' are to come. The remote starts on Add, Right goes to Keep; on a phone, small or large, both buttons are in sight in long languages too. */
+    @Test fun joiningAsksExtensions() {
+        val more = listOf("StreamPlay", "DramaCool", "Kisskh", "AnimePahe", "Torrentio").map { JoinExt(it, null) } + List(215) { JoinExt("X$it", null) }
+        val mine = listOf("Einthusan", "Jellyfin", "Cinejoy", "D", "E", "F", "G", "H").map { JoinExt(it, null) }
+        for ((where, lang) in listOf("tv" to "en", "tv" to "ta", "tv" to "de", "computer" to "en", "phone" to "en", "phone" to "ta", "phone" to "zh", "phone" to "ar", "small" to "en", "small" to "ta", "small" to "my")) runComposeUiTest {
+            mainClock.autoAdvance = false; runBlocking { Lang.use(lang) }
+            val wide = where == "tv" || where == "computer"; val said = ArrayList<Boolean>(); var left = 0; var moves: androidx.compose.ui.focus.FocusManager? = null
+            // As high as the test's own window at most.
+            when (where) { "tv" -> area = 960.dp to 540.dp; "computer" -> area = 1000.dp to 760.dp; "phone" -> { area = 390.dp to 760.dp; phone = true; touch = true }; else -> { area = 360.dp to 640.dp; phone = true; touch = true } }
+            val low = area.second.value * density.density
+            look("joining-ask-$where-$lang", 0, { _, _ -> runBlocking { Lang.use(lang) }; waitForIdle(); mainClock.advanceTimeBy(500) }) { _, _ -> CompositionLocalProvider(LocalWide provides wide) {
+                moves = androidx.compose.ui.platform.LocalFocusManager.current
+                JoinQuestion(more, mine, if (where == "tv") null else { -> left++; Unit }) { said += it }
+            } }
+            mainClock.advanceTimeBy(500); waitForIdle()
+            val add = onNodeWithText(tr("Add {1} extensions", 220)); val keep = onAllNodesWithText(tr("Keep only my {1}", 8)).let { it[it.fetchSemanticsNodes().size - 1] }
+            for (b in listOf(add, keep)) { b.assertIsDisplayed(); assertTrue(b.fetchSemanticsNode().boundsInRoot.bottom <= low, "$where $lang") }
+            if (where == "tv" && lang == "en") {
+                onRoot().performKeyInput { pressKey(androidx.compose.ui.input.key.Key.Enter) }; mainClock.advanceTimeBy(300); waitForIdle(); assertEquals(listOf(true), said)
+                runOnIdle { assertTrue(moves!!.moveFocus(androidx.compose.ui.focus.FocusDirection.Right)) }; mainClock.advanceTimeBy(300); waitForIdle(); onRoot().performKeyInput { pressKey(androidx.compose.ui.input.key.Key.Enter) }; mainClock.advanceTimeBy(300); waitForIdle(); assertEquals(listOf(true, false), said)
+            }
+            if (where == "phone" && lang == "en") { keep.performClick(); mainClock.advanceTimeBy(300); assertEquals(listOf(false), said); onNodeWithContentDescription(tr("Not now")).performClick(); mainClock.advanceTimeBy(300); assertEquals(1, left) }
+        }
+        // Kept: what this device has stays its own, and says so.
+        for (lang in listOf("en", "ta")) runComposeUiTest {
+            mainClock.autoAdvance = false; runBlocking { Lang.use(lang) }; area = 390.dp to 844.dp; phone = true; touch = true
+            look("joining-kept-phone-$lang", 0, { _, _ -> runBlocking { Lang.use(lang) }; waitForIdle(); mainClock.advanceTimeBy(500) }) { _, _ -> CompositionLocalProvider(LocalWide provides false) { JoiningLook(JoinStage.Done, JoinStage.Done, 2, 64, null, 8, null, false, 8, {}, {}) } }
+            onNodeWithText(tr("Not synced")).assertIsDisplayed(); onNodeWithText(tr("This device keeps its own {1}", 8)).assertIsDisplayed()
         }
         runBlocking { Lang.use("en") }
     }
@@ -272,6 +317,35 @@ class LooksTest {
             if (startMs == 0L) later(800) { still.positionMs = 20_000 }
         }
     }
+    /** The owner: a playlist's channel that doesn't play was opened again by the same address, which a film's fresh links are for. */
+    @Test fun deadChannelOpenedOnce() { for (channel in listOf(true, false)) runComposeUiTest {
+        mainClock.autoAdvance = true; val opened = java.util.Collections.synchronizedList(ArrayList<String>())
+        next = object : Player by Still(0) {
+            override val showing = false; override var failure by mutableStateOf<Failure?>(null)
+            override fun open(stream: Stream, subtitles: List<Subtitle>, startMs: Long, software: Boolean, maxHeight: Int, others: List<Stream>) {
+                opened += stream.url; failure = null
+                Thread { Thread.sleep(200); androidx.compose.runtime.snapshots.Snapshot.withMutableSnapshot { failure = Failure.Other } }.start()
+            }
+        }
+        val url = "https://tv.example/dead.m3u8"; val play = if (!channel) Screen.Play(t, eps, 1, 0) else Screen.Play(Title("Channel 8", url, LIVE, null, null, "Live"), listOf(Episode("Channel 8", null, null, url, null, null, null)), 0, 0)
+        look("player-dead-${if (channel) "channel" else "film"}", 0, { _, _ ->
+            waitUntil(timeoutMillis = 15_000) { onAllNodesWithText(tr("Try again")).fetchSemanticsNodes().isNotEmpty() }; Thread.sleep(1000); waitForIdle()
+            if (channel) assertEquals(listOf(url), opened.toList(), "The same address was opened again")
+            else assertTrue(opened.size > opened.distinct().size, "A film's links weren't asked for again: $opened")
+        }) { store, nav -> LaunchedEffect(Unit) { store.setPrefs { it.copy(elsewhere = false) } }; if (store.ready && store.sources.isNotEmpty() && !store.prefs.elsewhere) PlayerScreen(play, nav) }
+    } }
+    /** The owner: a channel in another language than the sound chosen plays, and nothing is said of it. */
+    @Test fun channelInItsOwnLanguage() { for (channel in listOf(true, false)) runComposeUiTest {
+        mainClock.autoAdvance = true; val o = Opening(0); next = object : Player by o { override val audioTracks = listOf(Track("1", "Malay", "ms", true)) }
+        val said = java.util.Collections.synchronizedList(ArrayList<String?>()); val url = "https://tv.example/tv3.m3u8"
+        val play = if (!channel) Screen.Play(t, eps, 1, 0) else Screen.Play(Title("TV3", url, LIVE, null, null, "Live"), listOf(Episode("TV3", null, null, url, null, null, null)), 0, 0)
+        look("player-${if (channel) "channel" else "film"}-language", 0, { _, _ ->
+            waitUntil(timeoutMillis = 8000) { o.showing }; val words = tr("None of the streams had the sound in a language you chose")
+            if (channel) { Thread.sleep(2000); waitForIdle(); assertEquals(1, o.opened.size); assertTrue(said.none { it == words }, "Its sound was said: $said") }
+            else waitUntil(timeoutMillis = 25_000) { said.any { it == words } }
+        }) { s, nav -> LaunchedEffect(Unit) { s.setPrefs { it.copy(audio = "English") } }; LaunchedEffect(Unit) { snapshotFlow { s.notice }.collect { said += it } }
+            if (s.ready && s.sources.isNotEmpty() && s.prefs.audio == "English") PlayerScreen(play, nav) }
+    } }
     /** Credits skipped without asking go on to the next episode, not past it (the old position isn't the next one's), whose intro is then skipped without asking too. */
     @Test fun skipsOnNext() = runComposeUiTest { mainClock.autoAdvance = true; val p = Opening(1_291_000); next = p; val play = Screen.Play(t, eps, 0, 1_291_000); look("player-skips-on", 1_291_000, { _, _ ->
         waitUntil(timeoutMillis = 15_000) { p.opened.size >= 2 && p.positionMs == 100_000L }
@@ -498,6 +572,24 @@ class LooksTest {
         }) { store, nav -> remember { (store.platform as Fake).blockedName = "cdn6.cc.cd" }; if (store.ready && store.sources.isNotEmpty()) PlayerScreen(remember { Screen.Play(t, eps, 1, 0) }, nav) }
         runBlocking { Lang.use("en") }; phone = false; touch = false; area = 960.dp to 540.dp
     } }
+    /** A title whose source another server answered for (a tester's phone, Kisskh by a shared link): its page says the network seems to block it, and Secure DNS is a tap away. */
+    @Test fun titleBlockedByNetwork() { for ((where, lang) in listOf("phone" to "en", "phone" to "ta", "phone" to "zh", "tv" to "en")) runComposeUiTest {
+        mainClock.autoAdvance = true
+        if (where == "phone") { phone = true; touch = true; area = 390.dp to 844.dp } else { phone = false; touch = false; area = 960.dp to 540.dp; windowless = true }
+        look("title-blocked-$where-$lang", 0, { _, nav ->
+            runBlocking { Lang.use(lang) }
+            waitUntil(timeoutMillis = 20_000) { onAllNodesWithText(blockedSaid("kisskh.co")).fetchSemanticsNodes().isNotEmpty() }
+            onNodeWithText("sha256", substring = true).assertDoesNotExist()
+            onNode(hasText(tr("Try again")) and hasClickAction()).assertExists()
+            val dns = onNode(hasText(tr("Secure DNS")) and hasClickAction()); dns.assertExists()
+            if (lang == "en") { dns.performClick(); waitForIdle(); assertEquals(Part.Network, (nav.stack.lastOrNull() as? Screen.Setting)?.page) }
+        }) { store, nav ->
+            remember { (store.platform as Fake).blockedName = "kisskh.co" }
+            val sc = remember { Screen.DetailsOf(t).also { it.failed = "Hostname kisskh.co not verified:\n    certificate: sha256/tFNpSQrke25SgFWs6Owb7Ju0NCmWy7R+Bx7RR37aTmE=" } }
+            CompositionLocalProvider(LocalWide provides (where == "tv")) { DetailsScreen(sc, nav) }
+        }
+        runBlocking { Lang.use("en") }; phone = false; touch = false; area = 960.dp to 540.dp
+    } }
     /**
      * None would play, and the server sent a web page in place of the playlist (NetMirror's Disney+ Hotstar on a person's phone,
      * in CloudStream too, where a phone's player says only "malformed"): the failure says which server, and what its page said.
@@ -536,7 +628,7 @@ class LooksTest {
         val opened = java.util.concurrent.CopyOnWriteArrayList<List<String>>(); val added = java.util.concurrent.CopyOnWriteArrayList<String>()
         override var subtitleTracks by mutableStateOf(emptyList<Track>())
         override fun open(stream: Stream, subtitles: List<Subtitle>, startMs: Long, software: Boolean, maxHeight: Int, others: List<Stream>) { opened += subtitles.map { it.url }; subtitleTracks = subtitles.mapIndexed { i, x -> Track("s$i", x.lang, null, false) } }
-        override fun addSubtitle(s: Subtitle): Boolean { if (!adds) return false; added += s.url; subtitleTracks = subtitleTracks + Track("a${subtitleTracks.size}", s.lang, null, false); return true }
+        override fun addSubtitle(s: Subtitle, on: Boolean): Boolean { if (!adds) return false; added += s.url; val id = "a${subtitleTracks.size}"; subtitleTracks = subtitleTracks + Track(id, s.lang, null, false); if (on) selectSubtitle(id); return true }
         override fun selectSubtitle(id: String?) { subtitleTracks = subtitleTracks.map { it.copy(on = it.id == id) } }
     }
     /**
@@ -570,6 +662,27 @@ class LooksTest {
             LaunchedEffect(store.ready) { if (store.ready && nav.stack.isEmpty()) nav.push(play) }
             if (store.ready && store.sources.isNotEmpty() && nav.stack.isNotEmpty()) PlayerScreen(play, nav) }
     } }
+    /** Others come late with the person's own already on (the owner): it stays on, and they are only listed. A translation picked by name, read late, is put on. */
+    @Test fun lateSubtitlesLeaveOwnOn() { for ((picked, want) in listOf(null to "English", "English (translated)" to "English (translated)")) runComposeUiTest {
+        mainClock.autoAdvance = true; val p = Subbed(true); next = p; givenSubs = """[{"lang":"English","url":"https://x/en.srt"},{"lang":"English (translated)","url":"https://x/tr.srt"},{"lang":"Arabic","url":"https://x/ar.srt"},{"lang":"Urdu","url":"https://x/ur.srt"}]"""
+        val play = Screen.Play(t, eps, 1, 60_000); val key = t.source + "|" + eps[1].data
+        look("late-subtitles-leave-own", 60_000, { store, _ ->
+            runCatching { waitUntil(timeoutMillis = 15_000) { p.added.size == 3 && p.subtitleTracks.any { it.on } } }.onFailure { fail("added ${p.added} tracks ${p.subtitleTracks}") }
+            waitForIdle(); assertEquals(want, p.subtitleTracks.singleOrNull { it.on }?.label); assertEquals(1, p.opened.size)
+            runBlocking { store.lastLinks.forget(key).join() }
+        }) { store, nav -> remember { runBlocking { store.lastLinks.keep(key, Stream("VidPlay 1080p", "u", 1080, "M3U8", emptyMap(), false), listOf(Subtitle("English", "https://x/en.srt"))).join() } }
+            LaunchedEffect(store.ready) { if (store.ready && nav.stack.isEmpty()) { store.opened(t, eps[1]); if (picked != null) store.keepSubtitle(t, picked); nav.push(play) } }
+            if (store.ready && store.sources.isNotEmpty() && nav.stack.isNotEmpty()) PlayerScreen(play, nav) }
+    } }
+    /** Picked in one title: another begins with it only where it is off or in a language the person reads (the owner). */
+    @Test fun subtitlePickedElsewhere() = runComposeUiTest {
+        look("subtitle-picked-elsewhere", 0, { _, _ -> }) { store, nav -> remember {
+            val play = Screen.Play(t, eps, 1, 0); val other = t.copy(url = t.url + "-other")
+            fun after(name: String): Pair<String, String> { nav.subtitle = null; pickedSubtitle(store, nav, play, name); return wantedSubtitle(store, nav, t, emptyList()) to wantedSubtitle(store, nav, other, emptyList()) }
+            for (own in listOf("Arabic", "Malay (online)", "Other 2")) assertEquals(own to "English", after(own))
+            for (all in listOf("", "English 2")) assertEquals(all to all, after(all))
+        } }
+    }
     /**
      * Gone on with, a title has the subtitle picked for it, in the person's language (English) or not (the owner): Malay over English, off, and one
      * put on again whatever was picked in another video since. With none picked, one in another language is left off.
@@ -814,6 +927,19 @@ class LooksTest {
         waitUntil(timeoutMillis = 15_000) { p.showing }
         assertEquals(listOf("u1", "u2", "u3", "u1"), p.opened.toList())
     }) { store, nav -> LaunchedEffect(Unit) { store.setPrefs { it.copy(streamWait = 3) } }; if (store.ready && store.sources.isNotEmpty() && store.prefs.streamWait == 3) PlayerScreen(remember { Screen.Play(t, eps, 1, 0) }, nav) } }
+    /** Neko, on Discord: the first server took 8 s to open. The one that comes soonest takes over within seconds and plays; one the person picks themselves is left to open. */
+    @Test fun soonerTakesOver() { for (picks in listOf(false, true)) runComposeUiTest { mainClock.autoAdvance = true
+        val p = object : Player by Still(0) { override var showing by mutableStateOf(false); override val durationMs = 0L; override val bufferedMs = 0L; val opened = java.util.concurrent.CopyOnWriteArrayList<String>()
+            override fun open(stream: Stream, subtitles: List<Subtitle>, startMs: Long, software: Boolean, maxHeight: Int, others: List<Stream>) { opened += stream.url; showing = "quick" in stream.url } }
+        next = p; look("player-sooner", 0, { _, _ ->
+            if (picks) { waitUntil(timeoutMillis = 8000) { p.opened.size == 1 }; Thread.sleep(3_500); waitForIdle(); assertEquals(listOf("https://slow.cx/v"), p.opened.toList()) }
+            else { waitUntil(timeoutMillis = 8000) { p.opened.size >= 2 }; assertEquals(listOf("https://slow.cx/v", "https://quick.cx/v"), p.opened.toList()) }
+        }) { store, nav ->
+            val ready = remember { (store.platform as Fake).run { paces = mapOf("https://quick.cx/v" to Pace(200, 20_000_000, 5_000_000))
+                linksOf = { listOf("slow", "dead", "quick").joinToString(",", "[", "]") { n -> """{"name":"Server $n","url":"https://$n.cx/v","quality":1080,"type":"M3U8"}""" } } }; true }
+            val slow = Stream("Server slow", "https://slow.cx/v", 1080, "M3U8", emptyMap(), false)
+            if (ready && store.ready && store.sources.isNotEmpty()) PlayerScreen(remember { if (!picks) Screen.Play(t, eps, 1, 0) else Screen.Play(t, eps, 1, 0, chosen = Streams(listOf(slow, slow.copy(name = "Server quick", url = "https://quick.cx/v")), emptyList()) to slow) }, nav)
+        } } }
     /** The streams a press away while one opens: none listed by themselves, all by the card's button; Back or a press beside them closes them, one picked is opened. */
     @Test fun openingStreamsAsked() = runComposeUiTest { mainClock.autoAdvance = true; val p = object : Player by Still(0) { override val showing = false; override val durationMs = 0L; override val bufferedMs = 0L; val opened = java.util.concurrent.CopyOnWriteArrayList<String>()
         override fun open(stream: Stream, subtitles: List<Subtitle>, startMs: Long, software: Boolean, most: Int, all: List<Stream>) { opened += stream.url } }; next = p; many = 3; touch = true; look("player-opening-asked", 0, { _, _ ->
@@ -1112,6 +1238,8 @@ class LooksTest {
         }
         play?.let { PlayerScreen(it, nav) }
     }
+    @OptIn(androidx.compose.ui.InternalComposeUiApi::class)
+    private fun volumeDown(k: androidx.compose.ui.input.key.Key) = androidx.compose.ui.input.key.KeyEvent(k, androidx.compose.ui.input.key.KeyEventType.KeyDown)
     /**
      * Swipe's feed on a phone: up goes to another title, which only swiped past isn't in Keep watching; its bar goes into the title
      * (the episode playing goes on, not opened again), whose episodes are then swiped through; Back comes out on the feed's next title.
@@ -1135,6 +1263,11 @@ class LooksTest {
             onRoot().performTouchInput { click(center) }; Thread.sleep(600); waitForIdle()
             waitUntil(timeoutMillis = 3000) { !o.still.playing }; onNodeWithText("Drama A").assertExists()
             onRoot().performTouchInput { click(center) }; Thread.sleep(600); waitForIdle(); waitUntil(timeoutMillis = 3000) { o.still.playing }
+            // The volume's keys are the system's at the first press, and the buttons stay hidden (Du5ht).
+            for (k in listOf(androidx.compose.ui.input.key.Key.VolumeUp, androidx.compose.ui.input.key.Key.VolumeDown)) {
+                assertFalse(onRoot().performKeyPress(volumeDown(k)), "The volume's key was taken"); waitForIdle()
+                onNode(hasContentDescription(tr("Show controls")) and hasClickAction()).assertExists()
+            }
             onNode(hasContentDescription(tr("Show controls")) and hasClickAction()).performClick(); Thread.sleep(400); waitForIdle()
             onNode(hasContentDescription(tr("More")) and hasClickAction()).assertExists()
             onRoot().performTouchInput { swipeUp(height * .7f, height * .25f, 250) }
@@ -1550,6 +1683,39 @@ class LooksTest {
             if (set && nav.stack.lastOrNull() === play) PlayerScreen(play, nav)
         }
     }
+    /**
+     * Hide everything in Shorts turned on (issue 56), upright and turned: all of it goes by itself as it plays; one tap pauses and brings it back, where it stays; the next plays,
+     * and it goes again. Off, as at first: the bar stays.
+     */
+    @Test fun shortsClean() {
+        // In the very middle whatever the phone: lifted for the bar only while that stays (null: the whole screen, the video in its middle).
+        for (h in 700..1000 step 10) for (room in listOf(88f, 122f)) { val top = feedTop(390f, h.toFloat(), 9f / 16, room, middle = true); if (top != null) assertEquals((h - 390f * 16 / 9) / 2, top, .1f) }
+        assertTrue(feedTop(390f, 844f, 9f / 16, 122f)!! < 30f)
+        for ((on, turned) in listOf(true to false, true to true, false to false)) { val size = if (turned) 844 to 390 else 390 to 844; androidx.compose.ui.test.runDesktopComposeUiTest(size.first, size.second) {
+        mainClock.autoAdvance = true; val o = Opening(0); val p = object : Player by o { override val shape = if (turned) Way.Wide else Way.Tall; override val ratio = if (turned) 16f / 9 else 9f / 16 }
+        next = p; phone = true; touch = true; area = size.first.dp to size.second.dp
+        val d = t.copy(url = "drama", type = "TvSeries"); val play = Screen.Play(d, eps, 0, 0); val name = "shorts-clean-$on-$turned"
+        look(name, 0, { _, _ ->
+            waitUntil(timeoutMillis = 8000) { o.opened.size >= 1 && o.showing }
+            fun bar() = onAllNodesWithText(d.name).fetchSemanticsNodes().isNotEmpty()
+            fun back() = onAllNodes(hasContentDescription(tr("Back"))).fetchSemanticsNodes().isNotEmpty()
+            fun tap() = onRoot().performTouchInput { click(Offset(width * .4f, height * .4f)) }
+            if (!on) { mainClock.advanceTimeBy(6000); waitForIdle(); assertTrue(bar() && back(), "It went by itself, turned off") }
+            else {
+                waitUntil("It didn't go by itself", 12_000) { !bar() && !back() }; assertTrue(o.still.playing); shot("$name-gone")
+                tap(); waitUntil("One tap didn't pause", 4000) { !o.still.playing }; waitUntil("Nor bring it back", 2000) { bar() && back() }; assertTrue(onNodeWithText(d.name).fetchSemanticsNode().boundsInRoot.bottom <= onRoot().fetchSemanticsNode().boundsInRoot.bottom, "The bar is cut"); shot("$name-paused")
+                mainClock.advanceTimeBy(6000); waitForIdle(); assertTrue(bar() && back(), "It went while paused")
+                tap(); waitUntil("The next tap didn't play", 4000) { o.still.playing }; waitUntil("It didn't go again", 12_000) { !bar() && !back() }
+            }
+        }) { store, nav ->
+            var set by remember { mutableStateOf(false) }
+            LaunchedEffect(store.ready, store.sources.size) {
+                if (!store.ready || store.sources.isEmpty() || set) return@LaunchedEffect
+                store.showIn(store.source("P/S")!!, Media.Shorts, true); store.setPrefs { it.copy(media = Media.Shorts, orders = it.orders.copy(cleanShorts = on)) }; store.opened(d, eps[0]); nav.push(play); set = true
+            }
+            if (set && nav.stack.lastOrNull() === play) PlayerScreen(play, nav)
+        }
+    } } }
     @Test fun shortOpenedElsewhere() = runComposeUiTest {
         mainClock.autoAdvance = true; val o = Opening(0); val p = object : Player by o { override val shape = Way.Tall; override val ratio = 9f / 16 }
         next = p; phone = true; touch = true; area = 360.dp to 760.dp
@@ -2067,6 +2233,34 @@ class LooksTest {
         }
         runBlocking { Lang.use("en") }
     }
+    /** The controls' time pressed says how much is left in place of the length, and pressed again the length (Telegram 2513): by a finger, a mouse and a remote; the controls stay up and the video isn't touched. */
+    @Test fun playerTimeLeft() {
+        for (where in listOf("phone", "tall", "glass", "desk", "tv")) runComposeUiTest {
+            mainClock.autoAdvance = true
+            val key = androidx.compose.ui.input.key.Key; val tv = where == "tv"; val desk = where == "desk"
+            if (tv) windowless = true else if (!desk) { area = if (where == "tall") 390.dp to 800.dp else 844.dp to 390.dp; phone = true; touch = true }
+            val still = Still(300_000); next = still; var moves: androidx.compose.ui.focus.FocusManager? = null
+            look("player-time-left-$where", 300_000, { s, _ ->
+                if (where == "glass") s.setPrefs { it.copy(buttonGround = ButtonGround.Separate) }
+                waitUntil(timeoutMillis = 8000) { onAllNodes(isFocused()).fetchSemanticsNodes().isNotEmpty() }; Thread.sleep(600); waitForIdle()
+                if (tv) repeat(2) { onNode(isFocused()).performKeyInput { pressKey(key.DirectionDown) }; waitForIdle(); Thread.sleep(200) } else if (desk) wake() else onRoot().performTouchInput { click(center) }
+                val all = "5:00  /  23:50"; val left = "5:00  /  −18:50"
+                fun shows(x: String) = onAllNodesWithText(x).fetchSemanticsNodes().isNotEmpty()
+                waitUntil(timeoutMillis = 8000) { shows(all) }; Thread.sleep(300); waitForIdle()
+                fun press(x: String) {
+                    if (!tv) { onNodeWithText(x).performClick(); return }
+                    var n = 0
+                    while (onAllNodes(isFocused() and (hasText(x) or hasAnyDescendant(hasText(x))), useUnmergedTree = true).fetchSemanticsNodes().isEmpty()) { assertTrue(n++ < 8, "A remote doesn't come to the time"); runOnIdle { moves!!.moveFocus(androidx.compose.ui.focus.FocusDirection.Right) }; waitForIdle() }
+                    onNode(isFocused()).performKeyInput { pressKey(key.DirectionCenter) }
+                }
+                press(all); waitUntil("The time left isn't said", 4000) { shows(left) }
+                assertTrue(s.prefs.turning.timeLeft); assertTrue(still.playing, "It paused"); assertEquals(300_000L, still.positionMs)
+                Thread.sleep(300); waitForIdle(); shot("player-time-left-$where-on")
+                press(left); waitUntil("The length didn't come back", 4000) { shows(all) }
+                assertFalse(s.prefs.turning.timeLeft); assertTrue(still.playing, "It paused")
+            }) { store, nav -> moves = androidx.compose.ui.platform.LocalFocusManager.current; if (store.ready && store.sources.isNotEmpty()) PlayerScreen(remember { Screen.Play(t, eps, 1, 0) }, nav) }
+        }
+    }
     @Test fun playerSizedMute() {
         for ((lang, where) in listOf("ta" to "tablet", "zh" to "tablet", "en" to "tablet-100", "en" to "tv")) runComposeUiTest {
             mainClock.autoAdvance = true
@@ -2234,6 +2428,34 @@ class LooksTest {
             onNodeWithText(t.name).assertExists()
         }) { store, nav -> if (store.ready && store.sources.isNotEmpty()) PlayerScreen(remember { Screen.Play(t, eps, 1, 0) }, nav) }
     }
+    /** Its picture turned off (Discord): a loading sign in the middle of black, no name, logo nor art, what is being tried under it and the streams a press away; with those off too, the sign alone. */
+    @Test fun openingPlain() { for ((where, lang) in listOf("upright" to "en", "upright" to "ta", "sideways" to "ta", "computer" to "zh", "tv" to "en")) runComposeUiTest {
+        mainClock.autoAdvance = true; runBlocking { Lang.use(lang) }; next = Still(0, loads = false); many = 4
+        val up = where == "upright"; val tv = where == "tv"
+        if (!tv) phone = true else windowless = true; if (up || where == "sideways") touch = true
+        area = when (where) { "upright" -> 390.dp to 844.dp; "sideways" -> 844.dp to 390.dp; else -> 960.dp to 540.dp }
+        val art = java.io.File.createTempFile("pic", ".png").apply { deleteOnExit(); javax.imageio.ImageIO.write(java.awt.image.BufferedImage(1600, 900, java.awt.image.BufferedImage.TYPE_INT_RGB).apply { createGraphics().apply { color = java.awt.Color.RED; fillRect(0, 0, 1600, 900) } }, "png", this) }.absolutePath
+        look("player-opening-plain-$where-$lang", 0, { s, _ ->
+            runBlocking { Lang.use(lang) }; s.setPrefs { it.copy(orders = it.orders.copy(openingArt = false)) }
+            waitUntil(timeoutMillis = 8000) { onAllNodesWithText("Server 1", substring = true).fetchSemanticsNodes().isNotEmpty() && onAllNodesWithText(t.name).fetchSemanticsNodes().isEmpty() }
+            repeat(8) { Thread.sleep(60); mainClock.advanceTimeBy(150); waitForIdle() }
+            val screen = onRoot().fetchSemanticsNode().boundsInRoot; val said = onNodeWithText("Server 1", substring = true).fetchSemanticsNode().boundsInRoot
+            assertTrue(said.top > screen.center.y && said.bottom < screen.bottom && kotlin.math.abs(said.center.x - screen.center.x) < 3f, "the words $said on $screen")
+            assertTrue(onAllNodesWithContentDescription(t.name).fetchSemanticsNodes().isEmpty(), "The logo showed")
+            val drawn = onRoot().captureToImage().toPixelMap()
+            for ((x, y) in listOf(.5f to .2f, .8f to .3f, .1f to .8f, .9f to .9f)) assertEquals(Color.Black, drawn[(drawn.width * x).toInt(), (drawn.height * y).toInt()], "not black at $x, $y")
+            shot("player-opening-plain-$where-$lang-found")
+            if (tv) onNodeWithText(tr("Press down to choose")).assertExists() else {
+                val key = onNodeWithText(tr("All {1} streams", 4)); val b = key.fetchSemanticsNode().boundsInRoot
+                assertTrue(!b.overlaps(said) && b.bottom <= screen.bottom, "the button $b, the words $said")
+                key.performClick(); repeat(6) { Thread.sleep(40); mainClock.advanceTimeBy(120); waitForIdle() }
+                shot("player-opening-plain-$where-$lang-listed")
+                onNodeWithText("Server 4").assertExists()
+            }
+            s.setPrefs { it.copy(openingStreams = false) }; mainClock.advanceTimeBy(1500); waitForIdle()
+            assertTrue(onAllNodesWithText("Server 1", substring = true).fetchSemanticsNodes().size <= if (tv) 0 else 1, "Still named")
+        }) { store, nav -> CompositionLocalProvider(LocalWide provides !up) { if (store.ready && store.sources.isNotEmpty()) PlayerScreen(remember { Screen.Play(t, eps, 1, 0, art) }, nav) } }
+    }; runBlocking { Lang.use("en") } }
     /** The same with the title's logo known: drawn low on the card, its name not beside it; one that can't be had leaves the name. */
     @Test fun openingLogo() { for (where in listOf("computer", "phone", "none")) runComposeUiTest {
         mainClock.autoAdvance = true; next = Still(0, loads = false); val onPhone = where == "phone"
@@ -2422,7 +2644,11 @@ class LooksTest {
         }) { _, n -> SettingsScreen(n) }
         // Its Home with nothing in it yet: its own words, no posters; on a phone and wide.
         for (w in listOf(false, true)) { if (w) area = 1280.dp to 720.dp else { area = 390.dp to 800.dp; phone = true }
-            look("space-home-$lang${if (w) "-wide" else ""}", 0, { s, _ -> runBlocking { Lang.use(lang); assertTrue(s.openSpace("hunter22", again = true)) }; waitForIdle()
+            look("space-home-$lang${if (w) "-wide" else ""}", 0, { s, _ -> val nsfw = Title("Not for all", "/n", "m/Asura", type = MangaParts.KIND)
+                runOnIdle { s.toggleSaved(nsfw); s.chapterLog = ChapterLog(mapOf(nsfw.key to Shelved(listOf("1:1"), s.platform.now(), nsfw = true))) }
+                runBlocking { Lang.use(lang); assertTrue(s.openSpace("hunter22", again = true)) }; repeat(4) { Thread.sleep(60); waitForIdle() }
+                // One saved before there was a space: offered, not taken by itself.
+                assertTrue(s.saved.library.none { it.key == nsfw.key }); onNodeWithText(tr("Move NSFW titles in")).assertIsDisplayed()
                 onNodeWithText(tr("Your private space")).assertExists(); onNodeWithText(tr("Add NSFW extensions")).assertExists(); onNodeWithText(tr("Lock it when you're done")).assertExists()
             }) { _, n -> CompositionLocalProvider(LocalWide provides w) { HomeScreen(n) } } }
     }; runBlocking { Lang.use("en") } }
@@ -2452,7 +2678,8 @@ class LooksTest {
         look("card-$where-$room", 0, { s, _ -> s.setPrefs { it.copy(room = room, moves = if (where == "still") Motion.None else null) }; Ink.use(s.prefs); waitForIdle()
             fun seen() = onRoot().captureToImage().toPixelMap()
             val before = seen(); val box = onAllNodesWithText("Red Harvest", useUnmergedTree = true).onLast(); val words = box.fetchSemanticsNode().boundsInRoot
-            box.performMouseInput { moveTo(Offset(10f, 5f)); moveTo(Offset(14f, 7f)) }; waitForIdle(); val after = seen()
+            // A TV's ring is its picture's alone.
+            if (where == "tv") onNodeWithContentDescription("Red Harvest").requestFocus() else box.performMouseInput { moveTo(Offset(10f, 5f)); moveTo(Offset(14f, 7f)) }; waitForIdle(); val after = seen(); shot("card-on-$where-$room")
             fun changed(xs: IntRange, ys: IntRange) = xs.any { x -> ys.any { y -> val a = before[x, y]; val b = after[x, y]; abs(a.red - b.red) + abs(a.green - b.green) + abs(a.blue - b.blue) > .1f } }
             assertTrue(changed(170..320, 20..220), "$where, $room: its picture as it was")
             if (where != "tv") assertFalse(changed(170..320, words.top.toInt() + 14..320), "$where, $room: something drawn by its words")
@@ -2572,7 +2799,7 @@ class LooksTest {
         // Beside the sources: Explore's row first, TMDB's name by it, and See all opening Explore's search page with the same words.
         look("one-search-$lang", 0, { _, n -> runBlocking { Lang.use(lang) }; waitForIdle()
             onNodeWithText(tr("Explore")).assertExists(); onNodeWithText("TMDB").assertExists(); onAllNodesWithText("Interstellar 1")[0].assertExists()
-            onNodeWithText(tr("Filters")).assertExists(); onNodeWithText(tr("Shows")).assertExists()
+            onNodeWithContentDescription(tr("Filters")).assertExists(); onNodeWithText(tr("Shows")).assertExists()
         }) { s, n -> remember { ready(s, n, false) }; CompositionLocalProvider(LocalWide provides false) { SearchScreen(n) } }
         // Where: one pill, and its sheet offers Explore alone and each source.
         area = 390.dp to 800.dp; phone = true
@@ -2588,7 +2815,7 @@ class LooksTest {
         look("one-search-explore-$lang", 0, { _, _ -> runBlocking { Lang.use(lang) }; waitForIdle()
             // A press away from the box puts away what it suggests.
             onRoot().performTouchInput { click(bottomCenter - androidx.compose.ui.geometry.Offset(0f, 20f)) }; waitForIdle()
-            onNodeWithText(tr("Explore only")).assertExists(); onNodeWithText(tr("Filters")).assertExists()
+            onNodeWithText(tr("Explore only")).assertExists(); onNodeWithContentDescription(tr("Filters")).assertExists()
             val at = (1..4).map { onAllNodesWithText("Interstellar $it")[0].getBoundsInRoot() }
             assertTrue(at[0].top == at[2].top && at[3].top > at[0].top, "$at")
         }) { s, n -> remember { ready(s, n, true) }; CompositionLocalProvider(LocalWide provides false) { SearchScreen(n) } }
@@ -2604,10 +2831,10 @@ class LooksTest {
     @Test fun oneSearchHintsOver() { runComposeUiTest {
         area = 1280.dp to 800.dp; phone = true
         look("one-search-hints-over", 0, { s, _ -> waitForIdle()
-            val before = onNode(hasText(tr("Filters")) and hasClickAction()).fetchSemanticsNode().boundsInRoot.top
+            val before = onNode(hasContentDescription(tr("Filters")) and hasClickAction()).fetchSemanticsNode().boundsInRoot.top
             onNode(hasSetTextAction()).performClick(); mainClock.advanceTimeBy(500); waitForIdle()
             onNodeWithText("fool in love").assertExists()
-            assertEquals(before, onNode(hasText(tr("Filters")) and hasClickAction()).fetchSemanticsNode().boundsInRoot.top)
+            assertEquals(before, onNode(hasContentDescription(tr("Filters")) and hasClickAction()).fetchSemanticsNode().boundsInRoot.top)
         }) { s, n -> remember { s.setKeys { it.copy(tmdb = "k") }; listOf("antm", "harry potter", "fool in love").forEach(s::searched) }; SearchScreen(n) }
     } }
     /** The new Search, filled as if its sources had answered: [n] films, the first at three of them and Explore's. */
@@ -2631,6 +2858,23 @@ class LooksTest {
             if (where != "phone") { onRoot().performTouchInput { click(bottomCenter - androidx.compose.ui.geometry.Offset(0f, 6f)) }; n.stack.clear(); waitForIdle() }
         }) { s, n -> remember { foundOnce(s, n) }; CompositionLocalProvider(LocalWide provides (where != "phone")) { SearchScreen(n) } }
     }; runBlocking { Lang.use("en") } }
+    /** A Nuvio folder named as the film series whose card shows isn't there twice; another folder stays, and with Shows chosen (no card) both. */
+    @Test fun searchOnceSeriesFolder() { for (tv in listOf(false, true)) runComposeUiTest {
+        if (tv) area = 960.dp to 540.dp else { area = 390.dp to 800.dp; phone = true }
+        look("search-once-series-folder${if (tv) "-tv" else ""}", 0, { _, n ->
+            waitUntil(timeoutMillis = 8000) { mainClock.advanceTimeBy(100); onAllNodesWithText("The Fast and the Furious Collection").fetchSemanticsNodes().isNotEmpty() && onAllNodesWithTag("foundShelf").fetchSemanticsNodes().isNotEmpty() }
+            onAllNodesWithTag("foundShelf").assertCountEquals(1); onNodeWithText("Fast and Furious in Tokyo").assertExists(); onNodeWithText("Fast & Furious").assertDoesNotExist()
+            shot("search-once-series-folder${if (tv) "-tv" else ""}-as")
+            n.searchFind(Exploring.Films).kind = "tv"
+            waitUntil(timeoutMillis = 5000) { mainClock.advanceTimeBy(100); onAllNodesWithTag("foundShelf").fetchSemanticsNodes().size == 2 }
+            onNodeWithText("The Fast and the Furious Collection").assertDoesNotExist()
+        }) { s, n -> remember {
+                s.setKeys { it.copy(tmdb = "k") }
+                fun folder(id: String, name: String) = """{"id":"$id","title":"$name","tileShape":"POSTER","sources":[{"title":"Films","provider":"tmdb","mediaType":"MOVIE","tmdbSourceType":"COLLECTION","tmdbId":9485}]}"""
+                assertEquals(1, runBlocking { s.importNuvio("""[{"id":"r","title":"Franchises","folders":[${folder("a", "Fast & Furious")},${folder("b", "Fast and Furious in Tokyo")}]}]""") }?.size)
+                foundOnce(s, n, query = "fast and furious") }
+            CompositionLocalProvider(LocalWide provides tv) { SearchScreen(n) } }
+    } }
     /** Beneath the titles: that more is looked for; who wasn't asked, with a way to; and with nothing found, what to try. */
     @Test fun searchOnceFoot() { for (lang in listOf("en", "ta", "zh")) for (kind in listOf("still", "skipped", "none")) runComposeUiTest {
         runBlocking { Lang.use(lang) }; area = 390.dp to 800.dp; phone = true
@@ -2718,9 +2962,9 @@ class LooksTest {
             assertTrue(onAllNodesWithText(hint).fetchSemanticsNodes().isEmpty(), "suggestions opened by the switch")
             onAllNodes(hasText(tr("Films")) and hasClickAction())[0].performClick(); mainClock.advanceTimeBy(500); waitForIdle()
             assertTrue(onAllNodesWithText(hint).fetchSemanticsNodes().isEmpty(), "suggestions opened by the switch again")
-            onAllNodes(hasText(tr("Filters")) and hasClickAction())[0].performClick(); mainClock.advanceTimeBy(500); waitForIdle()
+            onAllNodes(hasContentDescription(tr("Filters")) and hasClickAction())[0].performClick(); mainClock.advanceTimeBy(500); waitForIdle()
             assertNotNull(n.filters); n.filters = null; n.closedSheet++; mainClock.advanceTimeBy(500); waitForIdle()
-            onNode(hasText(tr("Filters")) and hasClickAction()).assertIsFocused()
+            onNode(hasContentDescription(tr("Filters")) and hasClickAction()).assertIsFocused()
             assertTrue(onAllNodesWithText(hint).fetchSemanticsNodes().isEmpty(), "suggestions opened as Filters closed")
         }) { s, n -> remember {
             s.setKeys { it.copy(tmdb = "k") }
@@ -2776,8 +3020,8 @@ class LooksTest {
         runBlocking { Lang.use(lang) }; if (narrow) { area = 390.dp to 800.dp; phone = true } else area = 1280.dp to 800.dp
         look("filters-panel-$lang${if (narrow) "-phone" else ""}", 0, { _, n -> runBlocking { Lang.use(lang) }; waitForIdle()
             // On a computer Filters is on the line of Where and Films | Shows.
-            if (!narrow) assertEquals(onNodeWithText(tr("Explore only")).fetchSemanticsNode().boundsInRoot.center.y, onAllNodes(hasText(tr("Filters")) and hasClickAction())[0].fetchSemanticsNode().boundsInRoot.center.y, 2f)
-            onAllNodes(hasText(tr("Filters")) and hasClickAction())[0].performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.OnClick); waitForIdle()
+            if (!narrow) assertEquals(onNodeWithText(tr("Explore only")).fetchSemanticsNode().boundsInRoot.center.y, onAllNodes(hasContentDescription(tr("Filters")) and hasClickAction())[0].fetchSemanticsNode().boundsInRoot.center.y, 2f)
+            onAllNodes(hasContentDescription(tr("Filters")) and hasClickAction())[0].performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.OnClick); waitForIdle()
             assertNotNull(n.filters)
             val xf = n.searchFind(Exploring.Films)
             fun press(text: String) = onAllNodes(hasText(text) and hasClickAction()).onLast().performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.OnClick)
@@ -2803,7 +3047,7 @@ class LooksTest {
             fun panel(k: Exploring) = seekGroups(s, k, Seek(), {}).any { it.name == tr("Language") }
             assertTrue(panel(Exploring.Films) && panel(Exploring.Anime) && panel(Exploring.Manga)); assertTrue(!panel(Exploring.Novels))
             if (explore) runOnUiThread { n.filters = FilterPanel({ seekGroups(s, Exploring.Anime, n.seek, { f -> n.seek = f(n.seek) }) }) { n.seek = Seek() } }
-            else onAllNodes(hasText(tr("Filters")) and hasClickAction())[0].performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.OnClick)
+            else onAllNodes(hasContentDescription(tr("Filters")) and hasClickAction())[0].performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.OnClick)
             waitForIdle(); press(tr("Language")); waitForIdle(); press(tr("Korean")); waitForIdle(); assertEquals("ko", chosen()); assertNotNull(n.filters, "still open")
             // Taken away with a press of its chip.
             runOnUiThread { n.filters = null }; waitForIdle(); if (explore && narrow) return@look // A phone's Explore has its Filters lit, no chips.
@@ -2894,6 +3138,139 @@ class LooksTest {
             assertTrue(onAllNodesWithText("Pengu Play").fetchSemanticsNodes().isNotEmpty())
         }) { _, n -> ExploreScreen(n) }
     }
+    /**
+     * Search with nothing typed: the searches made before in a line, a card for each of a few genres; one pressed finds its titles, in an order to
+     * choose, and a language alone also the rows of the person's sources that say it. On a phone (long and short words, and from the right), a
+     * computer, a television with its pictures and without, and under Streamlah TV's keys.
+     */
+    @Test fun findByFilters() { for (where in listOf("phone-en", "phone-ta", "phone-zh", "phone-ar", "wide-en", "tv-en", "tv-ta", "light-en", "keys-en")) runComposeUiTest {
+        val at = where.substringBefore('-'); val lang = where.substringAfter('-'); val narrow = at == "phone"
+        if (narrow) { area = 390.dp to 800.dp; phone = true } else if (at == "wide") { area = 1280.dp to 800.dp; phone = true } else area = 960.dp to 540.dp
+        runBlocking { Lang.use(lang) }; if (at == "keys") Lite.on = true
+        try { look("find-by-filters-$where", 0, { s, n -> val fake = s.platform as Fake
+            fun until(what: String, there: () -> Boolean) { try { waitUntil(timeoutMillis = 15_000) { mainClock.advanceTimeBy(100); Thread.sleep(5); there() } } catch (e: Throwable) { shot("find-by-filters-$where-failed"); throw AssertionError("$where: $what", e) } }
+            fun has(text: String) = onAllNodesWithText(text).fetchSemanticsNodes().isNotEmpty()
+            runBlocking { Lang.use(lang); fake.finds = true; fill(s) }; if (at == "light" || at == "tv") s.setPrefs { it.copy(graphics = if (at == "tv") Graphics.Full else Graphics.Light) }
+            for (x in listOf("Squid Game", "庆余年", "Teach You a Lesson")) s.searched(x)
+            until("no cards") { has(tr("Comedy")) && has(tr("All filters")) }; assertTrue(has(tr("Not sure what to watch?")))
+            assertEquals(at != "keys", has(tr("Recent"))); assertTrue(!has(tr("Newest")))
+            if (at == "light" || at == "keys") { Thread.sleep(200); waitForIdle(); assertTrue(fake.foundAsked.isEmpty(), "asked for pictures where there are none: ${fake.foundAsked}") } else until("no pictures asked for") { fake.foundAsked.isNotEmpty() }
+            Thread.sleep(300); waitForIdle(); shot("find-by-filters-$where-cards")
+            val xf = n.searchFind(Exploring.Films)
+            fun press(text: String) = onAllNodes(hasText(text) and hasClickAction()).onFirst().performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.OnClick)
+            press(tr("Comedy")); until("no titles") { has("Found 1") }
+            assertEquals("Comedy", xf.seek.genre); assertTrue(has(tr("Newest")) && !has(tr("Not sure what to watch?")))
+            if (at != "phone" && at != "wide") until("the remote isn't on the first title") { onAllNodes(isFocused() and (hasText("Found 1") or hasContentDescription("Found 1") or hasAnyDescendant(hasText("Found 1")))).fetchSemanticsNodes().isNotEmpty() }
+            mainClock.advanceTimeBy(600); waitForIdle(); shot("find-by-filters-$where-found")
+            // In another order: asked again so.
+            fake.foundAsked.clear(); press(tr("Newest")); until("not asked for the newest") { fake.foundAsked.any { "release_date.desc" in it } }; until("no newest") { has("Found 1") }
+            // A language alone: what TMDB has in a row, and the sources' own rows of it beneath.
+            runOnIdle { xf.seek = Seek(language = "ko") }; until("no source's row") { n.sourceRows?.rows?.map { it.row.name }?.distinct() == listOf("Korean Dramas") && (at != "phone" && at != "wide" || has(said("Korean Dramas"))) }; if (lang == "en") assertTrue(!has("Hindi Dubbed") && !has("Latest"))
+            mainClock.advanceTimeBy(600); waitForIdle(); shot("find-by-filters-$where-rows")
+            // With another beside it a row can't answer: TMDB's titles alone.
+            runOnIdle { xf.seek = Seek(language = "ko", year = 2024) }; until("still the sources' rows") { n.sourceRows?.rows?.isEmpty() == true && !has(said("Korean Dramas")) && has("Found 1") }
+            // Taken away: the genres again.
+            runOnIdle { xf.seek = Seek() }; until("no cards after") { has(tr("All filters")) }
+        }) { s, n -> remember { (s.platform as Fake).finds = true; s.setKeys { it.copy(tmdb = "k") }; s.setPrefs { it.copy(categories = true) }; s.useMedia(Media.Films) }; CompositionLocalProvider(LocalWide provides !narrow) { Box(Modifier.fillMaxSize()) { SearchScreen(n); n.filters?.let { FiltersPanel(it, n, Modifier) } } } }
+        } finally { Lite.on = false; runBlocking { Lang.use("en") } }
+    } }
+    /** A title's page by its keys: each of the line beside Play has its ring, and its light under a computer's mouse, though Trailer came after the others; up to the way back, and Down from it into the page again (the owner's Mac). */
+    private fun titleKeys(tv: Boolean) = runComposeUiTest {
+        area = if (tv) 960.dp to 540.dp else 1024.dp to 652.dp; phone = !tv; var moves: androidx.compose.ui.focus.FocusManager? = null
+        val film = Title("Project Hail Mary", "phm", "cinezo", type = "Movie", year = 2026); val sc = Screen.DetailsOf(film)
+        sc.details = Details(film, "Science teacher Ryland Grace wakes up on a spaceship.", null, emptyList(), 120, "m1", emptyList(), emptyList(), (1..10).map { i -> Person("Actor $i", null, "Role $i") }, trailers = listOf("https://www.youtube.com/watch?v=abcdefghijk"))
+        look("title-keys" + if (tv) "-tv" else "", 0, { s, _ ->
+            (s.platform as Fake).arrows = true; waitForIdle()
+            mainClock.advanceTimeBy(1500); waitForIdle()
+            fun key(n: String) = onAllNodes(hasText(n) and hasClickAction()).onFirst()
+            fun go(d: androidx.compose.ui.focus.FocusDirection) { runOnIdle { moves!!.moveFocus(d) }; mainClock.advanceTimeBy(400); waitForIdle() }
+            /** The key and what is close around it, as drawn. */
+            fun drawn(n: String): List<Int> { val b = key(n).fetchSemanticsNode().boundsInRoot; val img = onRoot().captureToImage().asSkiaBitmap()
+                return (b.top.toInt() - 5..b.bottom.toInt() + 5 step 2).flatMap { y -> (b.left.toInt() - 5..b.right.toInt() + 5).map { x -> img.getColor(x, y) } } }
+            val line = listOf(tr("My list"), tr("Trailer"), tr("Download"), tr("More"))
+            key(tr("Play")).requestFocus(); mainClock.advanceTimeBy(400); waitForIdle(); val plain = line.associateWith { drawn(it) }
+            for (n in line) { go(androidx.compose.ui.focus.FocusDirection.Right); key(n).assertIsFocused(); assertTrue(drawn(n) != plain[n], "no ring on $n") }
+            if (!tv) {
+                val back = onNode(hasContentDescription(tr("Back")) and hasClickAction())
+                repeat(4) { go(androidx.compose.ui.focus.FocusDirection.Left) }; key(tr("Play")).assertIsFocused()
+                go(androidx.compose.ui.focus.FocusDirection.Up); back.assertIsFocused()
+                go(androidx.compose.ui.focus.FocusDirection.Down); key(tr("Play")).assertIsFocused()
+                for (n in line) { key(n).performMouseInput { moveTo(center) }; mainClock.advanceTimeBy(300); waitForIdle(); assertTrue(drawn(n) != plain[n], "no light on $n") }
+                // Gone down the page: into what is seen of it.
+                onAllNodes(hasScrollToIndexAction()).onFirst().performScrollToIndex(1); mainClock.advanceTimeBy(500); waitForIdle()
+                back.requestFocus(); waitForIdle(); go(androidx.compose.ui.focus.FocusDirection.Down); back.assertIsNotFocused(); assertTrue(onAllNodes(isFocused()).fetchSemanticsNodes().isNotEmpty())
+            }
+        }) { _, nav -> moves = androidx.compose.ui.platform.LocalFocusManager.current; CompositionLocalProvider(LocalWide provides true) { DetailsScreen(sc, nav) } }
+    }
+    @Test fun titleKeysComputer() = titleKeys(false)
+    @Test fun titleKeysTv() = titleKeys(true)
+    /** Down from the way back, on a title's page in Explore too. */
+    @Test fun downFromBackExplored() = runComposeUiTest {
+        area = 1024.dp to 652.dp; phone = true; var moves: androidx.compose.ui.focus.FocusManager? = null
+        val a = Title("Project Hail Mary", "tmdb:movie:687163", TMDB, type = "Movie", year = 2026)
+        look("explored-down", 0, { _, _ -> mainClock.advanceTimeBy(1500); waitForIdle()
+            val back = onNode(hasContentDescription(tr("Back")) and hasClickAction()); back.requestFocus(); waitForIdle()
+            runOnIdle { moves!!.moveFocus(androidx.compose.ui.focus.FocusDirection.Down) }; waitForIdle(); back.assertIsNotFocused(); assertTrue(onAllNodes(isFocused()).fetchSemanticsNodes().isNotEmpty())
+        }) { _, nav -> moves = androidx.compose.ui.platform.LocalFocusManager.current; val sc = remember { Screen.DetailsOf(a).also { it.details = Details(a, "A plot.", null, emptyList(), 120, null, emptyList(), emptyList()) } }; CompositionLocalProvider(LocalWide provides true) { ExploredScreen(sc, nav) } }
+    }
+    /** Right after the last letter goes to the cross, and Right again past it to Filters beside the box, with a remote and with a keyboard (the owner's Mac: it stopped at the cross). */
+    @Test fun rightPastTheCross() { for (tv in listOf(true, false)) runComposeUiTest {
+        if (tv) area = 960.dp to 540.dp else { area = 1280.dp to 800.dp; phone = true }
+        look("right-past-the-cross${if (tv) "-tv" else ""}", 0, { _, n -> waitForIdle()
+            onNode(hasSetTextAction()).requestFocus(); runOnIdle { n.query.edit { replace(0, length, "renegade immortal"); selection = androidx.compose.ui.text.TextRange(length) } }; mainClock.advanceTimeBy(700); waitForIdle()
+            fun right() { onAllNodes(isFocused()).onFirst().performKeyInput { pressKey(androidx.compose.ui.input.key.Key.DirectionRight) }; mainClock.advanceTimeBy(300); waitForIdle() }
+            val filters = onNode(hasContentDescription(tr("Filters")) and hasClickAction())
+            right(); filters.assertIsNotFocused(); onAllNodes(isFocused() and hasSetTextAction()).assertCountEquals(0)
+            right(); filters.assertIsFocused(); assertEquals("renegade immortal", n.query.text.toString())
+        }) { s, n -> remember { s.setKeys { it.copy(tmdb = "k") } }; SearchScreen(n) }
+    } }
+    /** The same with a remote alone: from the box right to Filters, down past the searches to the cards, and with nothing typed Filters closed on what it found goes to its first title. */
+    @Test fun findByFiltersRemote() = runComposeUiTest {
+        area = 960.dp to 540.dp; var moves: androidx.compose.ui.focus.FocusManager? = null
+        look("find-by-filters-remote", 0, { s, n -> val fake = s.platform as Fake
+            fun until(what: String, there: () -> Boolean) { try { waitUntil(timeoutMillis = 15_000) { mainClock.advanceTimeBy(100); Thread.sleep(5); there() } } catch (e: Throwable) { shot("find-by-filters-remote-failed"); throw AssertionError(what, e) } }
+            fun on(m: SemanticsMatcher) = onAllNodes(isFocused() and (m or hasAnyDescendant(m))).fetchSemanticsNodes().isNotEmpty()
+            fun key(k: androidx.compose.ui.input.key.Key) { onAllNodes(isFocused()).onFirst().performKeyInput { pressKey(k) }; mainClock.advanceTimeBy(300); waitForIdle() }
+            runBlocking { fake.finds = true; fill(s) }; for (x in listOf("Squid Game", "Teach You a Lesson")) s.searched(x)
+            until("no cards") { onAllNodesWithText(tr("All filters")).fetchSemanticsNodes().isNotEmpty() }
+            until("nothing in focus") { onAllNodes(isFocused()).fetchSemanticsNodes().isNotEmpty() }
+            val seen = ArrayList<String>()
+            fun where() = onAllNodes(isFocused()).fetchSemanticsNodes().firstOrNull()?.let { "${it.config.getOrElseNullable(androidx.compose.ui.semantics.SemanticsProperties.Text) { null }} ${it.config.getOrElseNullable(androidx.compose.ui.semantics.SemanticsProperties.ContentDescription) { null }} at ${it.boundsInRoot}" }.orEmpty()
+            fun go(d: androidx.compose.ui.focus.FocusDirection) { runOnIdle { moves!!.moveFocus(d) }; mainClock.advanceTimeBy(300); waitForIdle() }
+            var steps = 0; while (!on(hasText(tr("Comedy"))) && !on(hasText(tr("Romance"))) && !on(hasText(tr("Action"))) && !on(hasText(tr("Thriller"))) && steps++ < 8) { seen += where(); go(androidx.compose.ui.focus.FocusDirection.Down) }
+            shot("find-by-filters-remote-down"); assertTrue(steps < 6, "Down never came to the cards: $seen, now ${where()}")
+            // Up again to the box's line.
+            repeat(6) { if (!on(hasContentDescription(tr("Filters"))) && onAllNodes(isFocused() and hasSetTextAction()).fetchSemanticsNodes().isEmpty()) go(androidx.compose.ui.focus.FocusDirection.Up) }
+            onNode(hasContentDescription(tr("Filters")) and hasClickAction()).performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.RequestFocus); waitForIdle()
+            key(androidx.compose.ui.input.key.Key.DirectionCenter); until("Filters didn't open") { n.filters != null }
+            runOnIdle { n.searchFind(Exploring.Films).seek = Seek(year = 2024) }; until("no titles") { onAllNodesWithText("Found 1").fetchSemanticsNodes().isNotEmpty() }
+            runOnIdle { n.filters = null; n.closedSheet++ }; until("not on the first title: ${where()}") { on(hasText("Found 1")) }
+        }) { s, n -> remember { (s.platform as Fake).finds = true; s.setKeys { it.copy(tmdb = "k") }; s.setPrefs { it.copy(categories = true) }; s.useMedia(Media.Films) }; moves = androidx.compose.ui.platform.LocalFocusManager.current; Box(Modifier.fillMaxSize()) { SearchScreen(n); n.filters?.let { FiltersPanel(it, n, Modifier) } } }
+    }
+    /** Explore's Add-ons narrowed to a genre or a year their catalogs list: those that can answer stay, asked so, and a line says how many can't. */
+    @Test fun addonsByGenre() { for (where in listOf("tv-en", "phone-ta", "phone-zh", "wide-en")) runComposeUiTest {
+        val at = where.substringBefore('-'); val lang = where.substringAfter('-')
+        if (at == "phone") { area = 390.dp to 844.dp; phone = true } else if (at == "wide") { area = 1280.dp to 800.dp; phone = true } else area = 960.dp to 540.dp
+        runBlocking { Lang.use(lang) }
+        try { look("addons-by-genre-$where", 0, { s, n -> val fake = s.platform as Fake
+            fun until(what: String, there: () -> Boolean) { try { waitUntil(timeoutMillis = 15_000) { mainClock.advanceTimeBy(100); Thread.sleep(5); there() } } catch (e: Throwable) { shot("addons-by-genre-$where-failed"); throw AssertionError("$where: $what", e) } }
+            fun has(text: String) = onAllNodesWithText(text).fetchSemanticsNodes().isNotEmpty()
+            runBlocking { Lang.use(lang) }; val filters = if (at == "phone") hasContentDescription(tr("Filters")) else hasText(tr("Filters"))
+            runBlocking { Lang.use(lang); fake.finds = true; s.addAddon("v3-cinemeta.strem.io").join() }; runOnIdle { s.setPrefs { it.copy(exploreFrom = "addons") } }
+            until("no Filters") { onAllNodes(filters and hasClickAction()).fetchSemanticsNodes().isNotEmpty() }; until("no rows") { has("A film") }
+            onAllNodes(filters and hasClickAction()).onFirst().performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.OnClick); until("no panel") { n.filters != null }
+            assertEquals(listOf(tr("Genre"), tr("Year")), n.filters!!.groups().map { it.name }); assertEquals(4, n.filters!!.groups()[0].choices.size)
+            mainClock.advanceTimeBy(600); waitForIdle(); shot("addons-by-genre-$where-panel")
+            fun choose(group: Int, option: String) = runOnIdle { n.filters!!.groups()[group].choices.first { it.first == option }.second() }
+            choose(0, tr("Sci-Fi")); until("not asked for the genre") { has("One of Sci-Fi") }; assertEquals(1, n.filters!!.groups()[0].chosen.let { if (it > 0) 1 else 0 })
+            runOnIdle { n.filters = null; n.closedSheet++ }; waitForIdle(); assertTrue(!has("A film")); assertTrue(has(tr("{1} can't be filtered this way", counted(1, "catalog"))))
+            mainClock.advanceTimeBy(600); waitForIdle(); shot("addons-by-genre-$where-found")
+            // A year takes the genre's place, and brings a catalog that shows only by year.
+            runOnIdle { n.addonAsk = "2025" }; until("not asked for the year") { has("One of 2025") }; assertTrue(!has("One of Sci-Fi"))
+            runOnIdle { n.addonAsk = null }; until("not all again") { has("A film") }
+        }) { s, n -> remember { s.setKeys { it.copy(tmdb = "key") }; s.setPrefs { it.withCatalog(Catalog.Addons, true) } }; CompositionLocalProvider(LocalWide provides (at != "phone")) { Box(Modifier.fillMaxSize()) { ExploreScreen(n); n.filters?.let { FiltersPanel(it, n, Modifier) } } } }
+        } finally { runBlocking { Lang.use("en") } }
+    } }
     /** Explore's Add-ons beside the collection, both turned on (on a phone a line of its own, as wide as the screen), a chip for each add-on, its catalogs' rows saying whose; one add-on's chip, its rows alone. */
     @Test fun addonsExplore() { for ((where, lang) in listOf("tv" to "en", "phone" to "ta", "tv" to "zh")) runComposeUiTest {
         if (where == "phone") { area = 390.dp to 844.dp; phone = true } else area = 960.dp to 540.dp
@@ -2947,6 +3324,19 @@ class LooksTest {
             assertTrue(n.sheet!!.actions.any { "Pengu Play" in it.first })
         }) { _, nav -> val sc = remember { Screen.DetailsOf(a).also { it.details = d } }; ExploredScreen(sc, nav) }
     }
+    /** Explore's Watch: a film plays at once, no page with Play on it between; a series' page opens, to choose an episode (the owner, on an iPhone). */
+    @Test fun exploreWatchPlays() { for (film in listOf(true, false)) runComposeUiTest {
+        area = 390.dp to 844.dp; phone = true; touch = true
+        val a = Title("A title", if (film) "movie/27205" else "tv/27205", TMDB, null, null, if (film) "Movie" else "TvSeries", 2026)
+        val d = Details(a, "A story.", null, emptyList(), 100, null, emptyList(), emptyList(), emptyList(), null, ids = mapOf("imdb" to "tt1"))
+        look("explore-watch-${if (film) "film" else "series"}", 0, { s, n ->
+            runBlocking { assertTrue(s.addAddon("https://pengu.x").await()) }
+            repeat(3) { Thread.sleep(60); waitForIdle() }
+            onNodeWithText(tr("Watch")).performClick(); repeat(4) { Thread.sleep(60); waitForIdle() }
+            val top = n.stack.last()
+            if (film) assertTrue(top is Screen.Play || top is Screen.Opening && top.film, "$top") else assertTrue(top is Screen.DetailsOf, "$top")
+        }) { _, nav -> val sc = remember { Screen.DetailsOf(a).also { it.details = d } }; ExploredScreen(sc, nav) }
+    } }
     /** A folder of several searches: a row of each, its name at the top and where its titles come from; in Settings, the collection's row says how many rows it has. */
     @Test fun nuvioFolder() { for ((where, lang) in listOf("tv" to "en", "phone" to "ta", "tv" to "zh")) runComposeUiTest {
         if (where == "phone") { area = 390.dp to 844.dp; phone = true } else area = 960.dp to 540.dp
@@ -3631,6 +4021,11 @@ class LooksTest {
     /** Every page of Settings on a phone. */
     @Test fun everySettingPagePhone() { for (part in Part.entries) runComposeUiTest { area = 390.dp to 800.dp; phone = true
         look("part-${part.name}", 0, { _, _ -> repeat(3) { Thread.sleep(60); waitForIdle() } }) { _, nav -> CompositionLocalProvider(LocalWide provides false) { SettingPage(part, nav) } } } }
+    /** Saved manga going on AniList by themselves: its line on a narrow phone, in Tamil, Chinese and Arabic too. */
+    @Test fun trackersManga() { try { for (lang in listOf("en", "ta", "zh", "ar")) runComposeUiTest { phone = true; touch = true; area = 360.dp to 800.dp; look("trackers-manga-$lang", 0, { s, _ ->
+        runBlocking { (s.platform as Fake).signedIn = true; s.trackers.load(); Lang.use(lang) }; waitForIdle()
+        onNode(hasScrollToNodeAction()).performScrollToNode(hasText(tr("Add saved manga to AniList"))); waitForIdle()
+    }) { _, nav -> TrackersPage(nav) } } } finally { runBlocking { Lang.use("en") } } }
     @Test fun trackersOn() = runComposeUiTest { look("trackers-on", 0, { s, _ -> runBlocking { (s.platform as Fake).signedIn = true; s.trackers.load(); s.trackers.choose(Tracker.Trakt, Kindof.Anime).join() }; waitForIdle() }) { _, nav -> TrackersPage(nav) } }
     @Test fun syncPages() {
         runComposeUiTest { look("sync-off", 0) { _, nav -> SyncPage(nav) } }
@@ -4043,6 +4438,36 @@ class LooksTest {
             }) { s, nav -> if (s.saved.repos.isNotEmpty()) ListScreen(remember { Screen.InList(s.saved.repos.first { r -> s.installedOf(r).isNotEmpty() }.url) }, nav) }
         }
     }
+    /** A list's cards say each extension's version before it is added (Lims), and what an update brings; it is whole however long what stands before it. */
+    @Test fun versionsInList() {
+        val url = "https://m.example/index.min.json"
+        fun one(id: String, name: String, code: Int, version: String?, nsfw: Boolean = false, lang: String = "all") = PluginInfo("eu.kanade.$id", name, "https://m.example/$id.apk", code, 1, version, lang, null, listOf(MangaParts.KIND), nsfw)
+        val had = one("dex", "MangaDex", 207, "1.4.207")
+        val manga = Repo(url, "Keiyoushi", null, listOf(one("achy", "AchyManga", 1, "1.4.1"), had.copy(version = 208, description = "1.4.208", nsfw = true), one("fury", "Comic Fury", 6, "1.4.6"), one("day", "Of a day", 9, "2026-12-20", lang = "en"), one("none", "Says none", 0, null)), manga = true)
+        val films = Repo("https://f.example/index.min.json", "Films", null, listOf(PluginInfo("Many", "Many kinds", "https://f.example/m.cs3", 12, language = "en", tvTypes = listOf("AsianDrama", "AnimeMovie", "Documentary"))))
+        assertEquals("2.4.1", Repo("n", "N", novel = true).versionOf(PluginInfo("n", url = "", version = NovelParts.version("2.4.1"), description = "https://site"))); assertEquals("7", Repo("a", "A", aidoku = true).versionOf(PluginInfo("a", url = "", version = 7)))
+        for ((where, lang) in listOf("phone" to "ta", "phone" to "zh", "phone" to "ar", "wide" to "en")) for (r in listOf(manga, films)) runComposeUiTest {
+            if (where == "phone") { area = 390.dp to 844.dp; phone = true }
+            try {
+                look("extensions-versions-${r.name.lowercase()}-$where-$lang", 0, { s, n ->
+                    runBlocking { Lang.use(lang) }
+                    runOnIdle {
+                        (s.platform as Fake).hosts = true;
+                        Store::class.java.getDeclaredMethod("setSaved", Saved::class.java).apply { isAccessible = true }.invoke(s, s.saved.copy(repos = listOf(r), installed = if (r.manga) listOf(Installed(had, "/none", repo = url, key = "dex")) else emptyList()))
+                        n.push(Screen.InList(r.url))
+                    }
+                    repeat(4) { Thread.sleep(60); waitForIdle() }
+                    val edge = (if (where == "phone") 390 else 1280).dp
+                    for (v in if (r.manga) listOf("v1.4.1", "v1.4.207 → v1.4.208", "v1.4.6", "2026-12-20") else listOf("v12")) {
+                        val b = onNodeWithText("  ·  $v", useUnmergedTree = true).getBoundsInRoot(); assertTrue(b.left >= 0.dp && b.right <= edge && b.right > b.left, "$where $lang: $v at $b")
+                        val laid = mutableListOf<androidx.compose.ui.text.TextLayoutResult>(); onNodeWithText("  ·  $v", useUnmergedTree = true).fetchSemanticsNode().config[androidx.compose.ui.semantics.SemanticsActions.GetTextLayoutResult].action!!(laid)
+                        assertFalse(laid.single().isLineEllipsized(0), "$where $lang: $v is cut")
+                    }
+                    onNodeWithText("v0", substring = true, useUnmergedTree = true).assertDoesNotExist()
+                }) { _, nav -> CompositionLocalProvider(LocalWide provides (where != "phone")) { nav.stack.lastOrNull()?.let { (it as? Screen.InList)?.let { l -> ListScreen(l, nav) } } } }
+            } finally { runBlocking { Lang.use("en") } }
+        }
+    }
     /** Select on Installed: several extensions ticked and turned off at once, kept installed; websites the same. A phone in Tamil, a wide one in Chinese. */
     @Test fun turnOffSeveral() {
         val site = MediaServer("site-t", ServerKind.Website, "watchsite.example", "https://watchsite.example/", site = SiteMap(search = "https://watchsite.example/?s={q}", works = true))
@@ -4292,6 +4717,31 @@ class LooksTest {
             onNodeWithContentDescription(film.name).assertDoesNotExist()
         }) { _, nav -> val sc = remember(logo) { Screen.DetailsOf(film).also { it.details = Details(film, "A plot.", null, emptyList(), 120, "m1", emptyList(), emptyList(), logo = logo) } }; CompositionLocalProvider(LocalWide provides wide) { if (explored) ExploredScreen(sc, nav) else DetailsScreen(sc, nav) } }
     } }
+    /** Someone with a mouse on their television: a title's name held or right-clicked is copied there too, and a held poster has Copy the name; with a remote alone, neither. */
+    @Test fun tvMouseCopiesName() { for (explored in listOf(false, true)) runComposeUiTest {
+        area = 1280.dp to 800.dp; val film = if (explored) Title("Dune: Part Three", "movie/1170608", TMDB, type = "Movie", year = 2026) else t.copy(type = "Movie")
+        look("tv-mouse-copies" + if (explored) "-explored" else "", 0, { s, nav ->
+            val fake = s.platform as Fake; val name = { onAllNodesWithText(film.name)[0] }
+            assertTrue(fake.isTv); name().assertExists()
+            name().performMouseInput { moveTo(center); press(); advanceEventTime(900); release() }; waitForIdle(); assertEquals(film.name, fake.copied); assertEquals(tr("Name copied"), s.notice)
+            fake.copied = null; name().performMouseInput { click() }; waitForIdle(); assertNull(fake.copied)
+            name().performMouseInput { rightClick() }; waitForIdle(); assertEquals(film.name, fake.copied)
+            fun lift() { runOnIdle { nav.lifter.now = Lift(film, androidx.compose.ui.geometry.Rect(40f, 80f, 240f, 380f), {}, true, androidx.compose.ui.focus.FocusRequester(), Any()) }; repeat(4) { mainClock.advanceTimeBy(300); waitForIdle() } }
+            lift(); onNodeWithText(tr("Copy the name")).assertExists()
+            runOnIdle { nav.lifter.now = null; fake.mice = false; fake.copied = null }; repeat(4) { mainClock.advanceTimeBy(300); waitForIdle() }
+            name().performMouseInput { rightClick() }; waitForIdle(); assertNull(fake.copied)
+            lift(); onNodeWithText(tr("Copy the name")).assertDoesNotExist()
+        }) { _, nav -> val sc = remember { Screen.DetailsOf(film).also { it.details = Details(film, "A plot.", null, emptyList(), 120, "m1", emptyList(), emptyList()) } }
+            CompositionLocalProvider(LocalWide provides true, LocalLifter provides nav.lifter) { Box(Modifier.fillMaxSize()) { if (explored) ExploredScreen(sc, nav) else DetailsScreen(sc, nav); LiftLayer(nav.lifter, nav) } } }
+    } }
+    /** A computer's right click on a title's name copies it. */
+    @Test fun rightClickCopiesName() = runComposeUiTest {
+        area = 1280.dp to 800.dp; phone = true; val film = t.copy(type = "Movie")
+        look("right-click-copies", 0, { s, _ ->
+            val fake = s.platform as Fake; assertFalse(fake.isTv)
+            onAllNodesWithText(film.name)[0].performMouseInput { rightClick() }; waitForIdle(); assertEquals(film.name, fake.copied)
+        }) { _, nav -> val sc = remember { Screen.DetailsOf(film).also { it.details = Details(film, "A plot.", null, emptyList(), 120, "m1", emptyList(), emptyList()) } }; CompositionLocalProvider(LocalWide provides true) { DetailsScreen(sc, nav) } }
+    }
     /** A user on Discord: the title's name scrolled away, its logo (or its name in words) is in the bar with My list beside it, and gone again at the top; pressed, the page goes to its top. Its page and Explore's, on a phone, in Tamil and Chinese, and wide. */
     @Test fun nameInBar() { for (lang in listOf("en", "ta", "zh")) for (explored in listOf(false, true)) for (wide in listOf(false, true)) for (drawn in listOf(true, false)) { if (lang != "en" && (explored || drawn)) continue; runComposeUiTest {
         runBlocking { Lang.use(lang) }; phone = true; touch = !wide; area = if (wide) 1280.dp to 700.dp else 390.dp to 760.dp
@@ -4499,7 +4949,7 @@ class LooksTest {
             waitUntil(timeoutMillis = 8000) { onAllNodesWithText("Marvel Cinematic Universe").fetchSemanticsNodes().isNotEmpty() && onAllNodesWithText("The Fast and the Furious Collection").fetchSemanticsNodes().isNotEmpty() }
             onAllNodesWithText(tr("Film series")).assertCountEquals(2); onNodeWithText("Fast Getaway Collection").assertDoesNotExist()
             onNodeWithText(counted(10, "film") + "  ·  2001–2023").assertExists()
-        }) { s, nav -> remember { s.setKeys { it.copy(tmdb = "k") } }; Column { SeriesFound("fast and furious", 20.dp, nav); SeriesFound("marvel movies", 20.dp, nav) } }
+        }) { s, nav -> remember { s.setKeys { it.copy(tmdb = "k") } }; Column { SeriesFound(rememberSeries("fast and furious"), 20.dp, nav); SeriesFound(rememberSeries("marvel movies"), 20.dp, nav) } }
     }; runBlocking { Lang.use("en") } }
     @Test fun completedShelf() {
         for (lang in listOf("en", "ta", "zh")) for (wide in listOf(false, true)) runComposeUiTest {
@@ -4532,7 +4982,10 @@ class LooksTest {
                     runBlocking { Lang.use(lang) }; waitForIdle()
                     // Every kind's together: One Home for everything (a kind's Library has its own alone: libraryOfAKind).
                     runOnIdle { s.setPrefs { it.copy(categories = false) } }; waitForIdle()
-                    assertTrue(onAllNodesWithText(tr("Bookmarks")).fetchSemanticsNodes().isEmpty(), "no chip while there are none")
+                    // Its key is there while there are none, and says what comes there.
+                    onNodeWithContentDescription(tr("Bookmarks")).performClick(); waitForIdle(); mainClock.advanceTimeBy(500); waitForIdle()
+                    onNodeWithText(tr("No bookmarks yet")).assertExists(); shot("bookmarks-none-$lang${if (wide) "-wide" else ""}")
+                    runOnIdle { nav.backToShelves() }; waitForIdle(); mainClock.advanceTimeBy(500); waitForIdle(); assertNull(nav.shelfOver)
                     val novel = Title("The Ninth Sword", "n", "P/S", type = NovelParts.KIND)
                     s.toggleBookmark(Bookmark(t, "2", "Pirate Hunter", 1, 2, ms = 1_122_000))
                     s.toggleBookmark(Bookmark(t, "3", "Morgan", 1, 3, ms = 302_000))
@@ -4543,13 +4996,13 @@ class LooksTest {
                     val mark = Bookmark(manga, "c86", "Episode 86 (ch. 86)", null, 86, page = 6, within = .5f)
                     (s.platform as Fake).hosts = true; s.toggleBookmark(mark)
                     runBlocking { assertTrue(BookmarkPictures.ofPage(s.platform, s.bookmarkKeyOf(mark), mangaPage(), .5f)) }
-                    waitForIdle(); onNodeWithText(tr("Bookmarks")).performClick(); waitForIdle()
+                    waitForIdle(); onNodeWithContentDescription(tr("Bookmarks")).performClick(); waitForIdle(); mainClock.advanceTimeBy(500); waitForIdle()
                     onNodeWithText(counted(4, "bookmark") + "  ·  " + counted(3, "title")).assertExists()
                     onNodeWithText(tr("Chapter {1}", 86) + "  ·  " + tr("Page {1}", 7), useUnmergedTree = true).assertExists()
                     onNodeWithText("S1 E2  ·  18:42").assertExists(); onNodeWithText("the confession").assertExists()
                     onNodeWithText("S1 E3  ·  5:02").performClick(); waitForIdle()
                     val p = nav.stack.last() as Screen.Play; assertEquals(302_000, p.startMs); assertEquals("3", p.opening)
-                }) { _, nav -> CompositionLocalProvider(LocalWide provides wide) { LibraryScreen(nav) } }
+                }) { _, nav -> CompositionLocalProvider(LocalWide provides wide) { LibraryAndDownloads(nav, androidx.compose.runtime.saveable.rememberSaveableStateHolder()) } }
             }
             runComposeUiTest {
                 runBlocking { Lang.use(lang) }; if (!wide) { area = 390.dp to 900.dp; phone = true } else area = 1280.dp to 800.dp
@@ -4599,7 +5052,7 @@ class LooksTest {
     }
     /**
      * My list's order (Last saved, First saved, Title, Year) and its Export or import, as anandver asked on Discord: the order chip
-     * puts the posters in it, Export or import offers text, a spreadsheet and a list to import; a collection has it on its strip.
+     * puts the posters in it, Export or import offers text, a spreadsheet and a list to import; a collection has it under its ··· too.
      * A phone and a wide screen, in English, Tamil and Chinese.
      */
     @Test fun libraryOrderAndExport() {
@@ -4613,11 +5066,11 @@ class LooksTest {
                 fun place(n: String) = onAllNodesWithText(n)[0].fetchSemanticsNode().boundsInRoot.let { it.top * 100000 + it.left }
                 // Last saved: the newest first.
                 assertTrue(place("Gamma") < place("Beta") && place("Beta") < place("Alpha"))
-                // Under ···: Order, Select (c6296af5), then Export or import. A phone's order is beside Planner | All titles, and its ··· has a new collection.
+                // Under ···: Select, Order, then Export or import. A phone's order is beside Planner | All titles, and its ··· has a new collection.
                 onNodeWithContentDescription(tr("More options")).performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.OnClick); waitForIdle()
                 assertEquals(tr("My list"), nav.sheet!!.title)
-                assertEquals(if (wide) listOf(tr("Order"), tr("Select"), tr("Export or import")) else listOf(tr("Select"), tr("New collection"), tr("Export or import")), nav.sheet!!.actions.map { it.first })
-                if (wide) nav.sheet!!.actions[0].second() else { nav.sheet = null; waitForIdle(); onNode(hasText(LibrarySort.Saved.label) or hasContentDescription(LibrarySort.Saved.label)).performClick() }; waitForIdle()
+                assertEquals(if (wide) listOf(tr("Select"), tr("Order"), tr("Export or import")) else listOf(tr("Select"), tr("New collection"), tr("Export or import")), nav.sheet!!.actions.map { it.first })
+                if (wide) nav.sheet!!.actions[1].second() else { nav.sheet = null; waitForIdle(); onNode(hasText(LibrarySort.Saved.label) or hasContentDescription(LibrarySort.Saved.label)).performClick() }; waitForIdle()
                 assertEquals(listOf(LibrarySort.Saved, LibrarySort.First, LibrarySort.Name, LibrarySort.Year).map { it.label }, nav.sheet!!.actions.map { it.first })
                 nav.sheet!!.actions[3].second(); nav.sheet = null; waitForIdle()
                 assertEquals(LibrarySort.Year, s.prefs.librarySort)
@@ -4628,40 +5081,36 @@ class LooksTest {
                 assertTrue(nav.sheet!!.actions.map { it.first }.containsAll(listOf(tr("Save as a text file"), tr("Save as a spreadsheet (CSV)"), tr("Import a list"))))
                 nav.sheet = null
                 val id = s.newCollection("Weekend"); nav.shelf = id; waitForIdle()
-                if (wide) onNodeWithText(tr("Export or import")).assertExists() else {
-                    onNodeWithContentDescription(tr("More options")).performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.OnClick); waitForIdle()
-                    assertEquals(listOf(tr("Fill it"), tr("Goal"), tr("Rename"), tr("Export or import"), tr("Hide from All"), tr("New collection"), tr("Delete")), nav.sheet!!.actions.map { it.first }); nav.sheet = null
-                }
+                onNodeWithContentDescription(tr("More options")).performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.OnClick); waitForIdle()
+                assertEquals(listOfNotNull(tr("Add titles").takeIf { wide }, tr("Fill it"), tr("Goal"), tr("Rename"), tr("Export or import"), tr("Hide from All"), tr("New collection").takeIf { !wide }, tr("Delete")), nav.sheet!!.actions.map { it.first }); nav.sheet = null
                 nav.shelf = null; waitForIdle()
             }) { _, nav -> CompositionLocalProvider(LocalWide provides wide) { LibraryScreen(nav) } }
         }
         runBlocking { Lang.use("en") }
     }
     /**
-     * A collection's strip beside a page of room shows each of its buttons' words whole, as a tester's TV showed Hide from All as ".."
-     * (and Delete out of sight): they go on a line under the name, and on to another where they don't fit. Hide from All has a closed
-     * eye, Show in All an open one. A TV and a computer, in English, Tamil and Chinese.
+     * What can be done with a collection, under ··· at the Library's top (its strip of buttons went with the owner's design of 2026-12-26): each
+     * line whole, where a tester's TV once showed Hide from All as ".."; hidden from All and shown again. A TV and a computer, in English, Tamil and Chinese.
      */
-    @Test fun collectionStripWhole() {
+    @Test fun collectionMenuWhole() {
         for (lang in listOf("en", "ta", "zh")) for (tv in listOf(true, false)) runComposeUiTest {
-            runBlocking { Lang.use(lang) }; area = if (tv) 960.dp to 540.dp else 1280.dp to 800.dp
-            look("collection-strip-$lang${if (tv) "-tv" else ""}", 0, { s, nav ->
-                runBlocking { Lang.use(lang) }
-                val alpha = Title("Alpha", "movie/1", TMDB, type = "Movie", year = 2001); s.toggleSaved(alpha)
-                val id = s.newCollection("Weekend", alpha); nav.shelf = id; waitForIdle()
+            runBlocking { Lang.use(lang) }; area = if (tv) 960.dp to 540.dp else 1280.dp to 800.dp; if (tv) windowless = true else phone = true
+            look("collection-menu-$lang${if (tv) "-tv" else ""}", 0, { s, _ ->
+                val nav = NavHolder.nav!!; val alpha = Title("Alpha", "movie/1", TMDB, type = "Movie", year = 2001)
+                lateinit var id: String; runOnIdle { nav.tab = Tab.Library; s.toggleSaved(alpha); id = s.newCollection("Weekend", alpha); }; repeat(3) { Thread.sleep(60); waitForIdle() }; runOnIdle { nav.shelf = id }; repeat(3) { Thread.sleep(60); waitForIdle() }
+                fun menu() { onNodeWithContentDescription(tr("More options"), useUnmergedTree = true).performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.OnClick); repeat(4) { Thread.sleep(60); waitForIdle(); mainClock.advanceTimeBy(300) }; waitForIdle(); shot("collection-menu-$lang${if (tv) "-tv" else ""}") }
                 fun whole(word: String) {
-                    val node = onNodeWithText(word).assertExists().fetchSemanticsNode()
+                    val node = onAllNodesWithText(word, useUnmergedTree = true).onLast().performScrollTo().assertIsDisplayed().fetchSemanticsNode()
                     val layout = mutableListOf<androidx.compose.ui.text.TextLayoutResult>()
                     node.config[androidx.compose.ui.semantics.SemanticsActions.GetTextLayoutResult].action!!(layout)
-                    val l = layout[0]; assertTrue(!l.isLineEllipsized(0) && l.size.width + 1 >= l.multiParagraph.intrinsics.maxIntrinsicWidth, "$word cut short ($lang): ${l.size.width} of ${l.multiParagraph.intrinsics.maxIntrinsicWidth}")
-                    assertTrue(node.boundsInRoot.right <= area.first.value * density.density + 1, "$word off the page ($lang)")
+                    val l = layout[0]; assertTrue((0 until l.lineCount).none { l.isLineEllipsized(it) } && !l.didOverflowHeight, "$word cut short ($lang)")
                 }
-                for (w in listOf(tr("Fill it"), tr("Goal"), tr("Rename"), tr("Export or import"), tr("Hide from All"), tr("Delete"))) whole(w)
-                onNodeWithText(tr("Hide from All")).performClick(); waitForIdle()
-                assertTrue(s.saved.collections.first { it.id == id }.hidden); whole(tr("Show in All"))
-                onNodeWithText(tr("Show in All")).performClick(); waitForIdle()
+                menu(); for (w in listOf("Add titles", "Fill it", "Goal", "Rename", "Export or import", "Hide from All", "Delete")) whole(tr(w))
+                runOnIdle { nav.sheet!!.actions.first { it.first == tr("Hide from All") }.second(); nav.sheet = null }; waitForIdle()
+                assertTrue(s.saved.collections.first { it.id == id }.hidden)
+                menu(); whole(tr("Show in All")); runOnIdle { nav.sheet!!.actions.first { it.first == tr("Show in All") }.second(); nav.sheet = null }; waitForIdle()
                 assertFalse(s.saved.collections.first { it.id == id }.hidden)
-            }) { _, nav -> LibraryScreen(nav) }
+            }) { s, _ -> App(s) }
         }
         runBlocking { Lang.use("en") }
     }
@@ -4986,13 +5435,13 @@ class LooksTest {
      */
     @Test fun playerSourcesDetailed() {
         val names = listOf("Torrentio\n4k DV | HDR\nThe.Odyssey.2026.2160p.WEB-DL.DV.HDR.HEVC\n👤 120 💾 18.4 GB ⚙️ ThePirateBay\nEnglish / Italian", "Torrentio\n1080p\nThe.Odyssey.2026.1080p.BluRay.x264\n👤 66 💾 2.1 GB ⚙️ YTS")
-        val links = names.map { Stream(it, it.take(20) + it.length, 0, "VIDEO", emptyMap(), false, from = "Torrentio") }
+        val links = names.map { Stream(it.replace('\n', ' '), it.take(20) + it.length, 0, "VIDEO", emptyMap(), false, from = "Torrentio", lines = it) }
         val act = PanelActions({}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {})
         for (whole in listOf(false, true)) runComposeUiTest {
             area = 844.dp to 390.dp; phone = true; touch = true
             look("player-sources-detailed${if (whole) "-whole" else ""}", 0, { s, _ ->
                 s.setPrefs { it.copy(wholeStreamNames = whole) }; waitForIdle()
-                if (whole) onNodeWithText(names[0]).assertExists()
+                if (whole) { onNodeWithText("Torrentio\n4k DV", substring = true).assertDoesNotExist(); onNodeWithText("4k DV | HDR\nThe.Odyssey.2026.2160p.WEB-DL.DV.HDR.HEVC\n👤 120 💾 18.4 GB ⚙️ ThePirateBay\nEnglish / Italian").assertExists(); onNodeWithText("18.4 GB").assertExists() }
                 else { onNodeWithText("18.4 GB").assertExists(); onNodeWithText("2.1 GB").assertExists(); onNodeWithText("4K").assertExists(); onNodeWithText("1080p").assertExists(); onAllNodesWithText("ThePirateBay", substring = true).onFirst().assertExists() }
             }) { _, _ ->
                 Box(Modifier.fillMaxSize()) { PlayerPanel(Panel.Sources, {}, Screen.Play(t, eps, 0, 0), Still(0), false, false, Streams(links, emptyList()), 0, false, 0, null, false, act, Modifier.align(androidx.compose.ui.Alignment.CenterEnd).fillMaxHeight().width(420.dp)) }
@@ -5235,6 +5684,33 @@ class LooksTest {
             }
         }
     }
+    /** Pictures left out as they come too late, 21 of every 24, a second passing between two looks at it; decoded by the processor where [soft]. */
+    private class Choppy(override val height: Int, val soft: Boolean = false, val still: Still = Still(0)) : Player by still {
+        private var asked = 0
+        override var positionMs: Long get() = asked * 500L; set(_) {}
+        override val drawsEffects get() = !soft; override val effectsNeedChip get() = true; override val canUpscale get() = true; override val showing get() = true
+        override fun framesDrawn(): Pair<Int, Int> { asked++; return asked * 3 / 2 to asked * 21 / 2 }
+    }
+    /** Too much for the graphics chip (Telegram 2584): upscaling is made lighter, then off, kept so; chosen again it is left. A 4K film is told to be too large, nothing changed. Software decoding chosen in the player is kept, and says that effects aren't drawn. */
+    @Test fun keptSmooth() {
+        fun ComposeUiTest.seconds(n: Int) { repeat(n) { mainClock.advanceTimeBy(1000); waitForIdle() } }
+        val best = Upscaling(Upscale.B, best = true, strength = 90)
+        runComposeUiTest { look("kept-smooth", 0, { s, _ ->
+            runOnIdle { s.setPrefs { it.copy(upscale = best) } }; seconds(8)
+            assertEquals(best.copy(best = false), s.prefs.upscale); assertEquals(tr("Best upscaling is too much for this device, so it's on Fast now. Change it in Video effects."), s.notice)
+            seconds(8); assertFalse(s.prefs.upscale.drawn); assertEquals(Upscale.B, s.prefs.upscale.mode)
+            runOnIdle { s.setPrefs { it.copy(upscale = best) } }; seconds(12); assertEquals(best, s.prefs.upscale, "Chosen again, it was taken away again")
+        }) { _, _ -> KeptSmooth(remember { Choppy(1080) }, "Anime", 1) } }
+        runComposeUiTest { look("kept-smooth-4k", 0, { s, _ ->
+            val had = s.prefs; seconds(8); assertEquals(tr("This video is too large for this device to play smoothly. Choose 1080p or less in Quality."), s.notice); assertEquals(had, s.prefs)
+        }) { _, _ -> KeptSmooth(remember { Choppy(2160) }, "Movie", 1) } }
+        val none = tr("Video effects and upscaling aren't drawn with software decoding. Turn it off in More to see them.")
+        runComposeUiTest { look("effects-software", 0, { s, _ ->
+            onNodeWithText(none).assertExists()
+            runOnIdle { s.setPrefs { it.copy(effects = it.effects.copy(look = VideoLook.Vivid)) }; s.decodeInSoftware(true, Choppy(1080), "Movie") }; assertTrue(s.prefs.software); assertEquals(none, s.notice)
+            runOnIdle { s.decodeInSoftware(false, Choppy(1080), "Movie") }; assertFalse(s.prefs.software)
+        }) { _, _ -> Box(Modifier.fillMaxSize()) { Behind(); VideoEffectsPanel(remember { Choppy(1080, soft = true) }, "Movie") {} } } }
+    }
     /** A picture to see the panel over: a sky and hills, as a video would be. */
     @Composable private fun Behind() = LookPicture(VideoLook.None, Modifier.fillMaxSize())
     /** The player's Video effects: More's line opens them; every tab chosen by a touch, in a long language and a short one on a phone either way up, and wide. */
@@ -5274,7 +5750,7 @@ class LooksTest {
                         cards.performScrollToNode(hasText(VideoLook.Anime.label)); onNodeWithText(VideoLook.Anime.label).performClick(); waitForIdle()
                         assertEquals(VideoLook.Anime, s.prefs.effects.look)
                     }
-                    "Adjust" -> onNodeWithText(tr("Gamma")).assertIsDisplayed()
+                    "Adjust" -> { onNodeWithText(tr("Gamma")).assertIsDisplayed(); onNodeWithText(tr("Depth")).assertIsDisplayed() }
                     "Presets" -> {
                         runOnIdle { s.setPrefs { it.copy(effects = VideoEffects(VideoLook.Vivid, contrast = 10), upscale = Upscaling(Upscale.AA)) } }; waitForIdle()
                         onNodeWithText(tr("Save this")).performClick(); waitForIdle()
@@ -5368,6 +5844,10 @@ class LooksTest {
                 onNodeWithText(tr("Adjust")).requestFocus(); ok(); onNodeWithTag("slide Brightness").requestFocus(); waitForIdle()
                 press(androidx.compose.ui.input.key.Key.DirectionRight); press(androidx.compose.ui.input.key.Key.DirectionRight); press(androidx.compose.ui.input.key.Key.DirectionLeft)
                 assertEquals(VideoEffects.STEP, s.prefs.effects.brightness)
+                // Down to Depth, alone in its line, from either side.
+                repeat(2) { press(androidx.compose.ui.input.key.Key.DirectionDown) }; assertTrue(on("slide Depth"), "Down from Brightness: ${said()}")
+                press(androidx.compose.ui.input.key.Key.DirectionRight); assertEquals(VideoEffects.STEP, s.prefs.effects.depth)
+                onNodeWithTag("slide Gamma").requestFocus(); press(androidx.compose.ui.input.key.Key.DirectionDown); assertTrue(on("slide Depth"), "Down from Gamma: ${said()}")
                 // Hide by keys: the focus on the line's handle or on Show; OK or Back has the panel back, and doesn't close it.
                 onNodeWithContentDescription(tr("Hide")).requestFocus(); ok(); mainClock.advanceTimeBy(600); waitForIdle(); assertTrue(on("compareLine"), "Hidden: ${said()}")
                 ok(); mainClock.advanceTimeBy(600); waitForIdle(); onNodeWithTag("videoEffects").assertExists(); onNodeWithTag("compare").requestFocus(); ok()
@@ -5900,17 +6380,17 @@ class LooksTest {
         s.streams(t, "1"); assertEquals(2, asked); s.prepare(t, "2"); withTimeout(5000) { while (asked < 3) delay(5) }; s.streams(t, "3"); assertEquals(4, asked)
         s.setPrefs { it.copy(early = false) }; s.prepare(t, "4"); assertEquals(4, asked)
     }
-    @Test fun earlyOnPagesNotOnTv() = runBlocking<Unit> {
-        // A title's page only looked at asks for its streams on a phone or a computer, not on a TV; the next episode's are asked for on both.
-        for (tv in listOf(true, false)) {
+    @Test fun earlyOnPagesNotWhereMemoryIsShort() = runBlocking<Unit> {
+        // A title's page only looked at asks for its streams on a phone, a computer or a TV (there once it has been still longer), not where memory is short; the next episode's are asked for on all.
+        for ((tv, short) in listOf(true to false, true to true, false to false)) {
             var asked = 0
             val real = Fake(DesktopPlatform(File("/tmp/none"), File("/tmp/none"), scope), Still(0), tv = tv)
-            val s = Store(object : Platform by real { override suspend fun engine(request: String): String { if ("loadLinks" in request) asked++; return real.engine(request) } }, scope); s.start().join()
+            val s = Store(object : Platform by real { override val lowMemory = short; override suspend fun engine(request: String): String { if ("loadLinks" in request) asked++; return real.engine(request) } }, scope); s.start().join()
             s.toggleInstall(PluginInfo("P", "P", "u"), Repo("r", "R")).join()
-            assertEquals(!tv, s.earlyOnPages)
+            assertEquals(!short, s.earlyOnPages); assertEquals(if (tv) 2_000L else 900L, s.earlyAfterMs); assertEquals(if (short) 0 else if (tv) 2 else 10, s.scrapersEarly)
             s.prepare(t, "1", onPage = true)
-            if (tv) { delay(300); assertEquals(0, asked) } else withTimeout(5000) { while (asked < 1) delay(5) }
-            s.prepare(t, "2"); withTimeout(5000) { while (asked < (if (tv) 1 else 2)) delay(5) }
+            if (short) { delay(300); assertEquals(0, asked) } else withTimeout(5000) { while (asked < 1) delay(5) }
+            s.prepare(t, "2"); withTimeout(5000) { while (asked < (if (short) 1 else 2)) delay(5) }
         }
     }
     @Test fun colours() { for (r in Room.entries) runComposeUiTest { look("room-${r.name}", 0, { s, _ -> s.setPrefs { it.copy(room = r, accent = Accent.entries[r.ordinal % Accent.entries.size]) } }) { s, nav -> remember(s.prefs) { Ink.use(s.prefs) }; Box(Modifier.fillMaxSize().background(Ink.base)) { SettingsScreen(nav) } } }; Ink.use(Prefs()) }
@@ -6756,6 +7236,24 @@ class LooksTest {
             onAllNodes(hasScrollToIndexAction())[0].performScrollToNode(hasText(tr("Invite friends"))); waitForIdle(); onNodeWithText(tr("Invite friends")).assertIsDisplayed() }
         runComposeUiTest { area = 1280.dp to 720.dp; party("party-modern-chat", true, true, content = inBox(PartyView.Chat, false)); onNodeWithText("Popcorn first, one minute").assertIsDisplayed() }
     }
+    /** Announce on Discord asks first (Discord: pressed by accident, and a stranger joined a family's party): nothing is sent until the question's own answer, Cancel is the one lit, and the button has the focus again after. */
+    @Test fun partyAnnounceAsks() {
+        for ((where, lang) in listOf("tv" to "en", "phone" to "ta", "phone" to "zh")) runComposeUiTest {
+            val onPhone = where == "phone"; if (onPhone) { area = 390.dp to 844.dp; phone = true } else area = 960.dp to 540.dp
+            try { party("party-announce-$where-$lang", true, true, more = { s, nav ->
+                runBlocking { Lang.use(lang) }; waitForIdle(); val fake = s.platform as Fake
+                fun settle() = repeat(8) { Thread.sleep(60); waitForIdle() }
+                fun press() { onNodeWithText(tr("Announce on Discord")).performClick(); settle(); assertEquals(tr("Announce this party on Discord?"), nav.sheet?.title) }
+                press(); assertEquals(0, fake.announced)
+                onNodeWithText(tr("Cancel")).performClick(); settle(); assertEquals(null, nav.sheet); assertEquals(0, fake.announced)
+                if (!onPhone) onNode(isFocused() and hasText(tr("Announce on Discord"))).assertExists()
+                press(); onAllNodesWithText(tr("Announce on Discord"))[1].performClick(); settle(); assertEquals(1, fake.announced)
+                onNodeWithText(tr("Posted in #watch-party on Streamlah's Discord")).assertExists()
+                press()
+            }) { _, nav -> CompositionLocalProvider(LocalWide provides !onPhone) { Box(Modifier.fillMaxSize().background(Color(0xFF38506B))) { PartyDrawer(nav, PartyView.Room); nav.sheet?.let { SheetPanel(it, nav, Modifier) } } } } }
+            finally { runBlocking { Lang.use("en") }; phone = false }
+        }
+    }
     @Test fun parties() {
         val drawer: (PartyView) -> @Composable (Store, Nav) -> Unit = { v -> { _, nav -> Box(Modifier.size(960.dp, 540.dp).background(Color(0xFF38506B))) { PartyDrawer(nav, v) } } }
         runComposeUiTest { look("party-start", 0, content = drawer(PartyView.Room)) }
@@ -6785,8 +7283,9 @@ class LooksTest {
             waitUntil(timeoutMillis = 4000) { onAllNodesWithText(tr("{1} left the party", "Lee")).fetchSemanticsNodes().isNotEmpty() }; onNodeWithText(tr("{1} joined the party", "Danii")).assertDoesNotExist()
             waitUntil(timeoutMillis = 4000) { onAllNodesWithText(tr("{1} left the party", "Lee")).fetchSemanticsNodes().isEmpty() } }
         runBlocking { Lang.use("en") }
-        // What came of Announce on Discord: a card of its own (here the server isn't the Assistant, so it couldn't be).
-        runComposeUiTest { party("party-said", true, true, more = { _, _ -> onNodeWithText(tr("Announce on Discord")).performClick(); repeat(5) { Thread.sleep(80); waitForIdle() } }, content = drawer(PartyView.Room)); onNodeWithText(tr("Discord can't be reached. Try again")).assertExists() }
+        // What came of Announce on Discord: a card of its own (here the Assistant can't be reached).
+        runComposeUiTest { party("party-said", true, true, more = { s, nav -> (s.platform as Fake).noAssistant = true; onNodeWithText(tr("Announce on Discord")).performClick(); waitForIdle()
+            runOnIdle { val yes = nav.sheet!!.actions[1].second; nav.sheet = null; yes() }; repeat(5) { Thread.sleep(80); waitForIdle() } }, content = drawer(PartyView.Room)); onNodeWithText(tr("Discord can't be reached. Try again")).assertExists() }
         // The host's extension isn't here, and the room says where it comes from: one press installs it and plays along.
         for (lang in listOf("en", "ta")) runComposeUiTest { party("party-install-$lang", false, true, more = { s, _ ->
             runBlocking { Lang.use(lang) }
@@ -6886,6 +7385,21 @@ class LooksTest {
             area = 390.dp to 800.dp; phone = true; Ink.use(Prefs())
             look("stream-sheet-whole", 0, { store, _ -> store.setPrefs { it.copy(wholeStreamNames = true) }; waitForIdle(); onNodeWithText(names[0]).assertExists(); onNodeWithText("68.4 GB").assertExists(); onNodeWithText("4KHDHub  ·  R2  ·  The Odyssey (2026)").assertDoesNotExist() }) { _, nav ->
                 val sheet = remember { Sheet("Which stream?", null, names.map { it to {} }, streams = true, held = { null }) }; nav.sheet = sheet; Box(Modifier.fillMaxSize()) { SheetPanel(sheet, nav, Modifier) } }
+        }
+        // An add-on's own lines (Zaidu Baidu, Discord): each kept, the first over the others and the file's name last; on a phone the size beside the first, wide beside them all.
+        val said = listOf("🎟️ Home Alone 2: Lost in New York (1992)\n🔥 4K UHD ⏱️ 2h:0m:1s\n🎥 BluRay\n📁 19.9 GB · 22 Mbps\n🧩 MediaFusion 🔍 NoNaMe Club 🌀 TorBox\n📄 Home.Alone.2.Lost.In.New.York.1992.2160p.BDRip.AV1.mkv", "Server 1 1080p 2.1 GB")
+        val sent = said.map { x -> Stream(x.replace('\n', ' '), "https://h/${x.length}", 0, "VIDEO", emptyMap(), false, from = "AIOStreams", lines = x.takeIf { '\n' in it }) }
+        for (tv in listOf(false, true)) runComposeUiTest {
+            if (!tv) { area = 390.dp to 800.dp; phone = true }; Ink.use(Prefs())
+            look("stream-sheet-lines${if (tv) "-tv" else ""}", 0, { store, _ ->
+                onNodeWithText("🔥 4K UHD", substring = true).assertDoesNotExist()
+                store.setPrefs { it.copy(wholeStreamNames = true) }; waitForIdle()
+                fun at(x: String) = onNodeWithText(x, useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
+                val head = at(said[0].lines()[0]); val rest = at(said[0].lines().drop(1).dropLast(1).joinToString("\n")); val file = at(said[0].lines().last()); val size = at("19.9 GB")
+                assertTrue(head.bottom <= rest.top && rest.bottom <= file.top, "$head $rest $file")
+                assertTrue(size.top < head.bottom && size.left >= head.right, "Its size isn't beside its first line: $size $head")
+                onNodeWithText(said[1]).assertExists()
+            }) { _, nav -> val sheet = remember { Sheet("Which stream?", null, sent.map { it.name to {} }, streams = true, held = { null }, stream = { sent[it] }) }; nav.sheet = sheet; Box(Modifier.fillMaxSize()) { SheetPanel(sheet, nav, Modifier) } }
         }
         // A television: no dots on its rows, the remote holds OK for them.
         runComposeUiTest {
@@ -7111,7 +7625,7 @@ class LooksTest {
             look("downloads-page-$code", 0, { s, _ -> runBlocking { Lang.use(code) }; s.setWatched(t, listOf(Episode("Episode 1", 1, 1, "e1", null, null, null), Episode("Episode 2", 1, 2, "e2", null, null, null)), true); waitForIdle()
                 if (code == "en") { onNodeWithText("Frees 2.7 GB").assertExists(); onNodeWithText("Try another stream").assertExists() } }) { s, nav ->
                 Column(Modifier.fillMaxSize().padding(16.dp), Arrangement.spacedBy(12.dp)) {
-                    StorageBar(s, nav, list, 112_000_000_000)
+                    RoomLine(s, nav, list, 112_000_000_000)
                     DownloadRow(list[4], true, nav) {}
                 }
             }
@@ -7137,8 +7651,8 @@ class LooksTest {
             if (where == "phone") { area = 390.dp to 1400.dp; phone = true; touch = true } else area = 1280.dp to 800.dp
             Ink.use(Prefs())
             look("downloads-layout-$where-$code", 0, { s, _ -> runBlocking { Lang.use(code); s.downloads.seed(list) }; waitForIdle(); mainClock.advanceTimeBy(500); waitForIdle()
-                if (code == "en") { if (where == "wide") onNodeWithText("Automatic downloads").assertExists(); onNodeWithText("Green Hours").assertExists(); onNodeWithText("Downloading").assertExists(); onAllNodesWithText("Night Market").onFirst().assertExists() } }) { _, nav ->
-                CompositionLocalProvider(LocalWide provides (where == "wide")) { Box(Modifier.fillMaxSize().padding(top = 20.dp)) { if (where == "wide") DownloadsList(nav, 28.dp, Modifier) else DownloadsScreen(nav) } }
+                if (code == "en") { onAllNodesWithText("Green Hours").onFirst().assertExists(); onNodeWithText("Downloading").assertExists(); onAllNodesWithText("Night Market").onFirst().assertExists() } }) { _, nav ->
+                CompositionLocalProvider(LocalWide provides (where == "wide")) { Box(Modifier.fillMaxSize().padding(top = 20.dp)) { DownloadsScreen(nav) } }
             }
         } } finally { runBlocking { Lang.use("en") } }
         Ink.use(Prefs())
@@ -7207,6 +7721,9 @@ class LooksTest {
                 menu("export") { exportSheet(s, nav, "Korean dramas", shows, id) }
                 menu("remove", asks = true) { nav.sheet = Sheet(tr("Remove {1}?", "Kisskh"), null, listOf(tr("Keep it") to {}, tr("Remove it") to {})) }
                 runOnIdle { nav.sheet = null; nav.saveTo = shows[1] }; shot("save-to"); runOnIdle { nav.saveTo = null; nav.goalFor = id }; shot("goal"); runOnIdle { nav.goalFor = null }; waitForIdle()
+                // Which collections update: ticks, one of them off.
+                runOnIdle { s.toggleSaved(Title("Solo", "/solo", "m/Asura", type = MangaParts.KIND)); val r = s.newCollection("Reading now", Title("Omniscient Reader", "/or", "m/Asura", type = MangaParts.KIND)); s.newCollection("Dropped for now", Title("Berserk", "/b", "m/Asura", type = MangaParts.KIND)); s.setUpdates(setOf(r), false); nav.whichUpdate = true }
+                shot("which-update"); assertEquals(2, updatable(s).size); runOnIdle { nav.whichUpdate = null }; waitForIdle()
                 // A collection's own, and My list's, from the page.
                 if (where == "phone") { runOnIdle { nav.shelf = id }; waitForIdle(); repeat(3) { Thread.sleep(40); waitForIdle() }
                     onNodeWithContentDescription(tr("More options")).performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.OnClick); waitForIdle(); tidy(nav, "collection"); shot("collection")
@@ -7215,7 +7732,7 @@ class LooksTest {
             }) { _, nav -> moves = androidx.compose.ui.platform.LocalFocusManager.current
                 CompositionLocalProvider(LocalWide provides (where != "phone"), androidx.compose.ui.platform.LocalLayoutDirection provides (if (lang == "ar") androidx.compose.ui.unit.LayoutDirection.Rtl else androidx.compose.ui.unit.LayoutDirection.Ltr)) { Box(Modifier.fillMaxSize()) {
                     if (where == "phone") LibraryAndDownloads(nav, androidx.compose.runtime.saveable.rememberSaveableStateHolder())
-                    nav.sheet?.let { key(it) { SheetPanel(it, nav, Modifier) } }; nav.saveTo?.let { SaveToPanel(it, nav, Modifier) }; nav.goalFor?.let { GoalPanel(it, nav, Modifier) } } } }
+                    nav.sheet?.let { key(it) { SheetPanel(it, nav, Modifier) } }; nav.saveTo?.let { SaveToPanel(it, nav, Modifier) }; nav.goalFor?.let { GoalPanel(it, nav, Modifier) }; nav.whichUpdate?.let { WhichUpdatePanel(nav, Modifier) } } } }
             } finally { runBlocking { Lang.use("en") }; Ink.use(Prefs()) }
         }
     }
@@ -7254,14 +7771,14 @@ class LooksTest {
             sheet.actions[1].second(); waitForIdle(); assertEquals(listOf("d1"), s.downloads.all.map { it.id })
         }) { _, nav -> CompositionLocalProvider(LocalWide provides false) { DownloadsScreen(nav) } }
     }
-    /** Downloads' rows of chips (what is downloaded by kind, automatic downloads' how many) keep a ring whole at their ends, where a scrolled row cut it: the last kind's on its right, Off's on its left; and the page in the light room. */
+    /** Automatic downloads' row of how many keeps a ring whole at its end, where a scrolled row cut it: Off's on its left; and the page in the light room. */
     @Test fun downloadsRingsWhole() {
         val manga = Title("Blue Lock", "m", "P/S", type = "Manga"); val film = Title("Green Hours", "f", "P/S", type = "Movie")
         fun of(n: Int, title: Title, state: Saved2 = Saved2.Done, film: Boolean = false) = Download("d$n${title.name}", title, "Episode $n", 1, n, "e$n", state = state, bytes = 1_000_000_000, total = 1_500_000_000, film = film, part = if (state == Saved2.Done) 1f else .41f)
         val list = listOf(of(1, t), of(2, t, Saved2.Running), of(1, film, film = true), of(1, manga))
-        for ((chip, right) in listOf("Manga" to true, "Off" to false)) runComposeUiTest {
+        for ((chip, right) in listOf("Off" to false)) runComposeUiTest {
             area = 1280.dp to 1400.dp
-            look("downloads-ring-$chip", 0, { s, _ -> runBlocking { s.downloads.seed(list) }; waitForIdle()
+            look("downloads-ring-$chip", 0, { s, n -> runBlocking { s.downloads.seed(list) }; runOnIdle { n.autoDownloads = Unit }; waitForIdle(); mainClock.advanceTimeBy(500); waitForIdle()
                 onNodeWithText(chip).performMouseInput { moveTo(center) }; waitForIdle(); mainClock.advanceTimeBy(500); waitForIdle()
                 val b = onNodeWithText(chip).fetchSemanticsNode().boundsInRoot
                 val img = onRoot().captureToImage().asSkiaBitmap()
@@ -7270,7 +7787,7 @@ class LooksTest {
                 val x = (if (right) b.right + side else b.left - side).toInt(); val y = b.center.y.toInt()
                 val c = img.getColor(x, y); val g = (c shr 8) and 0xFF; val bl = c and 0xFF
                 assertTrue(g > 50 && g > bl + 25, "No ring beside $chip at $x,$y: ${Integer.toHexString(c)}")
-            }) { _, nav -> CompositionLocalProvider(LocalWide provides true) { DownloadsList(nav, 28.dp, Modifier) } }
+            }) { _, nav -> CompositionLocalProvider(LocalWide provides true) { Box(Modifier.fillMaxSize()) { DownloadsScreen(nav); nav.autoDownloads?.let { AutoPanel(nav, Modifier) } } } }
         }
         try { for (code in listOf("en", "ta", "zh")) runComposeUiTest {
             area = 390.dp to 1400.dp; phone = true; touch = true; Ink.use(Prefs(room = Room.Light))
@@ -7330,6 +7847,13 @@ class LooksTest {
                     onNode(isFocused()).assert(hasContentDescription("Copy the link"))
                     onRoot().performKeyInput { pressKey(androidx.compose.ui.input.key.Key.DirectionLeft) }; waitForIdle()
                     onNode(isFocused()).assert(hasContentDescription("Copy the link").not())
+                    // The same where names are as given, in their lines.
+                    store.setPrefs { it.copy(wholeStreamNames = true) }; waitForIdle(); onAllNodesWithText("720p WEB-DL Hindi English x264 💾 519 MB", useUnmergedTree = true).onFirst().assertExists()
+                    onRoot().performKeyInput { pressKey(androidx.compose.ui.input.key.Key.DirectionRight) }; waitForIdle()
+                    onNode(isFocused()).assert(hasContentDescription("Copy the link"))
+                    onRoot().performKeyInput { pressKey(androidx.compose.ui.input.key.Key.DirectionLeft) }; waitForIdle()
+                    onNode(isFocused()).assert(hasContentDescription("Copy the link").not())
+                    store.setPrefs { it.copy(wholeStreamNames = false) }; waitForIdle()
                     // The mouse over one: what it does, said.
                     onAllNodesWithContentDescription("Download this stream", useUnmergedTree = true)[1].performMouseInput { moveTo(center) }; waitForIdle()
                     onAllNodesWithText("Download this stream").onFirst().assertExists()
@@ -7390,6 +7914,70 @@ class LooksTest {
                     PlayerPanel(Panel.Sources, {}, Screen.Play(t, eps.take(1), 0, 0), playing, false, false, Streams(links, emptyList()), 0, false, 0, null, false, act, Modifier.align(androidx.compose.ui.Alignment.CenterEnd).fillMaxHeight().width(440.dp), sourceOf = { it.from!! }) }
             }
         } } finally { runBlocking { Lang.use("en") } }
+    }
+
+    /**
+     * What plays now stays as a bar over Sources once its list has scrolled, and is whole again at the top: on a phone held upright (whose
+     * drawer had none of it), and with a television's remote; on a phone on its side the bar alone, which opens Stream info.
+     */
+    @Test fun playingNowShrinks() = nowShrinks("phone")
+    @Test fun playingNowShrinksTamil() = nowShrinks("phone-ta")
+    @Test fun playingNowShrinksGlass() = nowShrinks("phone-glass")
+    @Test fun playingNowSideways() = nowShrinks("side")
+    @Test fun playingNowOnTv() = nowShrinks("tv")
+    private fun nowShrinks(where: String) {
+        val links = (0 until 14).map { Stream("Server $it", "https://x.example/$it", 720, "VIDEO", emptyMap(), false, from = "Source ${it / 2}") }
+        val act = PanelActions({}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {})
+        try { runComposeUiTest {
+            val tv = where == "tv"; val side = where == "side"
+            if (!tv) { area = if (side) 844.dp to 390.dp else 390.dp to 844.dp; phone = true; touch = true }
+            if (where == "phone-glass") Ink.use(Prefs(room = Room.Glass))
+            var went: Panel? = null; var moves: androidx.compose.ui.focus.FocusManager? = null
+            val playing = object : Player by Still(0) { override suspend fun facts() = Facts("mpv", codec = "H.264", width = 848, height = 480, bitrate = 700_000, audioCodec = "AAC", channels = 2, sampleRate = 48000) }
+            look("playing-now-shrinks-$where", 0, { _, _ -> runBlocking { Lang.use(if (where == "phone-ta") "ta" else "en") }; Thread.sleep(1200); waitForIdle()
+                val rate = tr("{1} kbps", 700)
+                val rows = hasScrollToIndexAction() and hasAnyDescendant(hasText("Source 0"))
+                fun top(text: String) = onAllNodesWithText(text).onFirst().fetchSemanticsNode().boundsInRoot.top
+                fun settle() { waitForIdle(); mainClock.advanceTimeBy(1000); waitForIdle() }
+                if (side) {
+                    onNodeWithText(tr("All details")).assertDoesNotExist(); onNodeWithText(rate).assertIsDisplayed()
+                    onNodeWithText(rate).performClick(); waitForIdle(); assertEquals(Panel.More, went)
+                    return@look
+                }
+                onNodeWithText(tr("All details")).assertIsDisplayed(); onAllNodesWithText(rate).assertCountEquals(1)
+                shot("playing-now-shrinks-$where-whole")
+                if (tv) {
+                    // As a remote does: the key, and the focus with it.
+                    fun press(up: Boolean) { runCatching { onAllNodes(isFocused()).onFirst().performKeyInput { pressKey(if (up) androidx.compose.ui.input.key.Key.F1 else androidx.compose.ui.input.key.Key.F2) } }
+                        runOnIdle { moves!!.moveFocus(if (up) androidx.compose.ui.focus.FocusDirection.Up else androidx.compose.ui.focus.FocusDirection.Down) }; settle() }
+                    fun lit(text: String) = onAllNodes(isFocused() and (hasText(text) or hasAnyDescendant(hasText(text)))).fetchSemanticsNodes().isNotEmpty()
+                    // The first press only brings the focus to the tabs; from them, it is the first stop down.
+                    repeat(2) { if (!lit(tr("All details"))) press(false) }; assertTrue(lit(tr("All details")), "Down from the tabs isn't All details")
+                    val at = top(tr("All details"))
+                    repeat(9) { press(false) }
+                    onNodeWithText(rate).assertIsDisplayed(); shot("playing-now-shrinks-tv-down")
+                    val bar = onNodeWithText(rate).fetchSemanticsNode().boundsInRoot.bottom
+                    var up = 0
+                    while (!lit(tr("All details")) && up++ < 12) { press(true)
+                        // Never under the bar.
+                        if (!lit(tr("All details"))) assertTrue(onAllNodes(isFocused()).onFirst().fetchSemanticsNode().boundsInRoot.top >= bar, "The focus went under the bar") }
+                    assertTrue(lit(tr("All details")), "Up never came to All details"); assertEquals(at, top(tr("All details")), 2f, "Not whole again")
+                    return@look
+                }
+                // A little: it closes with the finger, then goes on by itself to the nearer end, whole.
+                onNode(rows).performTouchInput { down(center); repeat(8) { moveBy(androidx.compose.ui.geometry.Offset(0f, -8f * density)) }; advanceEventTime(500); moveBy(androidx.compose.ui.geometry.Offset.Zero) }; waitForIdle()
+                shot("playing-now-shrinks-$where-half")
+                onNode(rows).performTouchInput { up() }; settle(); onAllNodesWithText(rate).assertCountEquals(1)
+                onNode(rows).performTouchInput { swipeUp(durationMillis = 400) }; settle()
+                shot("playing-now-shrinks-$where-swiped")
+                onNodeWithText(rate).assertIsDisplayed(); assertTrue(onAllNodesWithText(tr("All details")).fetchSemanticsNodes().none { it.boundsInRoot.height > 0 }, "All details still in sight")
+                shot("playing-now-shrinks-$where-bar")
+                // Pressed, back to the top and whole.
+                onNodeWithText(rate).performClick(); settle(); onNodeWithText(tr("All details")).assertIsDisplayed(); onAllNodesWithText(rate).assertCountEquals(1)
+            }) { _, _ -> moves = androidx.compose.ui.platform.LocalFocusManager.current; CompositionLocalProvider(LocalWide provides (tv || side)) { Box(Modifier.fillMaxSize()) { Box(Modifier.fillMaxSize().background(Color(0xFF38506B)))
+                val at = if (tv || side) Modifier.align(androidx.compose.ui.Alignment.CenterEnd).fillMaxHeight().width(430.dp) else Modifier.align(androidx.compose.ui.Alignment.BottomCenter).fillMaxWidth().fillMaxHeight(.62f)
+                PlayerPanel(Panel.Sources, { went = it }, Screen.Play(t, eps, 0, 0), playing, false, false, Streams(links, emptyList()), 0, false, 0, null, false, act, at, sourceOf = { it.from!! }) } } }
+        } } finally { Ink.use(Prefs()); runBlocking { Lang.use("en") } }
     }
 
     @Test fun streamHeld() {
@@ -7807,7 +8395,7 @@ class LooksTest {
             }) { s, _ -> fm = androidx.compose.ui.platform.LocalFocusManager.current; App(s) }
         } finally { Lite.on = false }
     }
-    /** Streamlah TV's Library has the category at its top, as Home; its Settings neither lists nor finds the readers' pages or the Browser's. */
+    /** Streamlah TV's Library is its category's, another chosen by pressing it; its Settings neither lists nor finds the readers' pages or the Browser's. */
     @Test fun tvLibraryAndSettings() = runComposeUiTest {
         area = 960.dp to 540.dp
         try {
@@ -7819,8 +8407,10 @@ class LooksTest {
                 shot("tv-library")
                 val kinds = s.prefs.mediaShown()
                 assertTrue(kinds.size > 1 && Media.Manga !in kinds, "kinds: $kinds")
-                onNode(hasText(Media.Anime.label) and hasClickAction()).performClick(); waitForIdle(); Thread.sleep(300); waitForIdle()
-                assertEquals(Media.Anime, s.prefs.mediaNow, "the pill didn't change the kind")
+                // Its category, open already, pressed: another is chosen, here.
+                onNode(hasText(s.prefs.mediaNow.label) and hasClickAction()).performClick(); waitForIdle(); mainClock.advanceTimeBy(600); waitForIdle(); assertEquals(tr("Categories"), n.sheet?.title); shot("tv-library-kinds")
+                onAllNodes(hasText(Media.Anime.label) and hasClickAction()).onLast().performClick(); waitForIdle(); Thread.sleep(300); waitForIdle()
+                assertEquals(Media.Anime, s.prefs.mediaNow, "the category didn't change"); assertEquals(Tab.Library, n.tab); onNode(hasText(Media.Anime.label) and hasClickAction()).assertExists()
                 runOnIdle { n.tab = Tab.Settings }; Thread.sleep(800); waitForIdle()
                 for (gone in listOf("Manga reader", "Novel reader", "Browser")) assertTrue(onAllNodesWithText(tr(gone)).fetchSemanticsNodes().isEmpty(), "$gone listed")
                 onNodeWithText(tr("Search settings")).assertExists()
@@ -8075,7 +8665,7 @@ class LooksTest {
                         s.setPrefs { it.copy(librarySort = LibrarySort.Unread) }; waitForIdle()
                         if (where != "phone") onNodeWithText(LibrarySort.Unread.label).assertExists()
                     }
-                }) { _, nav -> CompositionLocalProvider(LocalWide provides (where != "phone")) { LibraryScreen(nav) } }
+                }) { _, nav -> CompositionLocalProvider(LocalWide provides (where != "phone")) { LibraryAndDownloads(nav, androidx.compose.runtime.saveable.rememberSaveableStateHolder()) } }
             } finally { runBlocking { Lang.use("en") } }
         }
     }
@@ -8104,19 +8694,21 @@ class LooksTest {
             fun seen(name: String) = onAllNodesWithText(name).fetchSemanticsNodes().isNotEmpty()
             // Novels' Library is Novels' alone (GitHub issues 29 and 43): its chip, no All and no other kind's; not the drama, its collection,
             // nor the empty one made in Movies; only the novel's bookmark.
-            assertTrue(seen(Media.Novels.label)); assertTrue(seen(tr("Titles you save show up here.")))
+            assertTrue(seen(Media.Novels.label)); assertTrue(seen(tr("Your list starts here")))
             assertFalse(seen("Perfect Crown")); assertFalse(seen("Korean")); assertFalse(seen("Empty one")); assertFalse(seen(tr("All"))); assertFalse(seen(Media.Films.label))
-            onNodeWithText(tr("Bookmarks")).performClick(); waitForIdle(); shot("library-novels-own")
+            onNodeWithContentDescription(tr("Bookmarks")).performClick(); waitForIdle(); mainClock.advanceTimeBy(500); waitForIdle(); shot("library-novels-own")
             onNodeWithText(counted(1, "bookmark") + "  ·  " + counted(1, "title")).assertExists(); assertFalse(seen("Perfect Crown"))
             // One made here is Novels' even while empty.
+            runOnIdle { n.backToShelves() }; waitForIdle(); mainClock.advanceTimeBy(500); waitForIdle()
             runOnIdle { s.newCollection("To read", null) }; waitForIdle(); assertTrue(seen("To read"))
             runOnIdle { s.setPrefs { it.copy(media = Media.Films) } }; repeat(3) { Thread.sleep(60); waitForIdle() }
             assertTrue(seen("Perfect Crown")); assertTrue(seen("Korean")); assertTrue(seen("Empty one")); assertTrue(seen(Media.Films.label))
             assertFalse(seen(Media.Novels.label)); assertFalse(seen("To read")); assertFalse(seen(tr("All")))
-            onNodeWithText(tr("Bookmarks")).performClick(); waitForIdle(); onNodeWithText(counted(1, "bookmark") + "  ·  " + counted(1, "title")).assertExists()
+            onNodeWithContentDescription(tr("Bookmarks")).performClick(); waitForIdle(); mainClock.advanceTimeBy(500); waitForIdle(); onNodeWithText(counted(1, "bookmark") + "  ·  " + counted(1, "title")).assertExists()
             // With One Home for everything, All and every kind as before.
             runOnIdle { s.setPrefs { it.copy(categories = false) } }; repeat(3) { Thread.sleep(60); waitForIdle() }
             onNodeWithText(counted(2, "bookmark") + "  ·  " + counted(2, "title")).assertExists()
+            runOnIdle { n.backToShelves() }; waitForIdle(); mainClock.advanceTimeBy(500); waitForIdle()
             onNodeWithText(tr("All")).performClick(); waitForIdle(); assertTrue(seen("To read")); assertTrue(seen("Korean")); assertTrue(seen(Media.Films.label))
         }) { s, n ->
             var ready by remember { mutableStateOf(false) }
@@ -8128,7 +8720,7 @@ class LooksTest {
                 s.toggleBookmark(Bookmark(Title("The Ninth Sword", "n", "P/S", type = NovelParts.KIND), "c1", "Chapter 1", null, 1, page = 2))
                 s.setPrefs { it.copy(media = Media.Novels) }; ready = true
             }
-            if (ready) LibraryScreen(n)
+            if (ready) LibraryAndDownloads(n, androidx.compose.runtime.saveable.rememberSaveableStateHolder())
         }
     }
     /**
@@ -8151,14 +8743,13 @@ class LooksTest {
                         n.shelf = if (where == "empty") mum else late
                     }
                     repeat(4) { Thread.sleep(60); waitForIdle() }
-                    // A phone's collection has its tools under ···, and how many it holds there and beside its name.
-                    if (where == "phone") {
+                    // A collection has its tools under ···, and how many it holds there and beside its name.
+                    run {
                         onNodeWithContentDescription(tr("More options")).performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.OnClick); waitForIdle()
-                        assertTrue(n.sheet!!.actions.any { it.first == tr("Rename") }); assertEquals(counted(4, "title"), n.sheet!!.head!!.under); n.sheet = null; waitForIdle()
-                        onNode(hasText("Late nights") and hasText("4")).assertExists()
-                    } else assertTrue(onAllNodes(hasText(tr("Rename")) or hasContentDescription(tr("Rename")), true).fetchSemanticsNodes().isNotEmpty())
-                    if (where == "empty") onNodeWithText(tr("Hold a poster anywhere and choose Save to.")).assertExists()
-                    else if (where == "wide") onNodeWithText(counted(4, "title")).assertExists()
+                        assertTrue(n.sheet!!.actions.any { it.first == tr("Rename") }); if (where != "empty") assertEquals(counted(4, "title"), n.sheet!!.head!!.under); n.sheet = null; waitForIdle()
+                        if (where != "empty") onNode(hasText("Late nights") and hasText("4")).assertExists()
+                    }
+                    if (where == "empty") onNodeWithText(tr("{1} is empty", "With Mum")).assertExists()
                 }) { _, nav -> CompositionLocalProvider(LocalWide provides (where != "phone")) { Column { LibraryAndDownloads(nav, androidx.compose.runtime.saveable.rememberSaveableStateHolder()) } } }
             } finally { runBlocking { Lang.use("en") } }
         }
@@ -8194,7 +8785,7 @@ class LooksTest {
                     onNode(hasText(tr("All")) and hasText("4")).assertExists(); onNode(hasText(tr("Anime"))).assertExists(); assertTrue(onAllNodes(hasText(tr("Anime")) and hasText("1")).fetchSemanticsNodes().isEmpty())
                     onNodeWithText(tr("Next to watch")).assertExists()
                     onNodeWithContentDescription(tr("More options")).performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.OnClick); waitForIdle()
-                    assertEquals(if (where == "wide") listOf(tr("Export or import")) else listOf(tr("New collection"), tr("Export or import")), n.sheet!!.actions.map { it.first }, "a planner's posters have no order to choose"); n.sheet = null; waitForIdle()
+                    assertEquals(if (where == "wide") listOf(tr("Sort"), tr("Export or import")) else listOf(tr("New collection"), tr("Export or import")), n.sheet!!.actions.map { it.first }, "a planner's posters have no order to choose, its Next to watch a sort"); n.sheet = null; waitForIdle()
                 }) { _, nav -> CompositionLocalProvider(LocalWide provides (where != "phone")) { Column { LibraryAndDownloads(nav, androidx.compose.runtime.saveable.rememberSaveableStateHolder()) } } }
             } finally { runBlocking { Lang.use("en") } }
         }
@@ -8243,6 +8834,214 @@ class LooksTest {
                     onNodeWithText(tr("All titles")).performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.OnClick); waitForIdle(); assertTrue(s.myPlan("$MY_PLAN:Films").grid); onNodeWithText(tr("Next to watch")).assertDoesNotExist()
                     onNodeWithText(tr("Planner")).performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.OnClick); waitForIdle(); onNodeWithText(tr("Next to watch")).assertExists()
                 }) { _, nav -> CompositionLocalProvider(LocalWide provides false, androidx.compose.ui.platform.LocalLayoutDirection provides if (lang == "ar") androidx.compose.ui.unit.LayoutDirection.Rtl else androidx.compose.ui.unit.LayoutDirection.Ltr) { LibraryAndDownloads(nav, androidx.compose.runtime.saveable.rememberSaveableStateHolder()) } }
+            } finally { runBlocking { Lang.use("en") }; Ink.use(Prefs()) }
+        }
+    }
+    /** The dramas and anime the wide Library's looks have: one left partway, episodes about the week, one download done. */
+    private fun fillLibrary(s: Store, quiet: Boolean = false): List<Title> {
+        val names = listOf("Queen of Tears", "Moving", "Lovely Runner", "Signal", "Reply 1988", "The Glory", "Crash Landing on You")
+        val shows = names.mapIndexed { i, x -> Title(x, "/$i", "x/Kisskh", type = "AsianDrama") }
+        s.setPrefs { it.copy(media = Media.Films) }
+        shows.asReversed().forEach { s.toggleSaved(it) }; s.newCollection("Korean dramas", null)
+        s.watched(shows[0], Episode("Episode 10", 1, 10, "e10", null, null, null), 600_000, 3_600_000)
+        val now = s.platform.now(); val day = dayNow(now)
+        s.airing = if (quiet) shows.associate { it.key to AiringOf(now, emptyList()) } else mapOf(shows[0].key to AiringOf(now, listOf(Aired(11, 1, day * DAY_MS), Aired(12, 1, (day + 4) * DAY_MS))), shows[1].key to AiringOf(now, listOf(Aired(3, 1, (day - 1) * DAY_MS))),
+            shows[2].key to AiringOf(now, listOf(Aired(5, 1, (day + 2) * DAY_MS))), shows[3].key to AiringOf(now, listOf(Aired(8, 1, day * DAY_MS), Aired(9, 1, day * DAY_MS))))
+        s.downloads.seed(listOf(Download("d1", shows[1], "Episode 1", 1, 1, "m1", state = Saved2.Done, bytes = 1_000_000_000, total = 1_000_000_000, part = 1f),
+            Download("d2", shows[1], "Episode 2", 1, 2, "m2", state = Saved2.Running, bytes = 400_000_000, total = 1_000_000_000, part = .4f), Download("d3", shows[2], "Episode 1", 1, 1, "l1", state = Saved2.Failed, from = "S", why = "The server refused it (403)", bytes = 1, total = 1_000_000_000)))
+        s.showMyGrid("$MY_PLAN:Films", false)
+        return shows
+    }
+    private fun ComposeUiTest.keys(k: List<androidx.compose.ui.input.key.Key>) { for (x in k) { onAllNodes(isFocused()).onLast().performKeyInput { pressKey(x) }; waitForIdle(); mainClock.advanceTimeBy(120); waitForIdle() } }
+    private fun ComposeUiTest.keys(k: androidx.compose.ui.input.key.Key) = keys(listOf(k))
+    private fun ComposeUiTest.lit() = onAllNodes(isFocused()).fetchSemanticsNodes().lastOrNull()?.let { n -> (n.config.getOrElse(androidx.compose.ui.semantics.SemanticsProperties.Text) { emptyList() }.map { it.text } + n.config.getOrElse(androidx.compose.ui.semantics.SemanticsProperties.ContentDescription) { emptyList() }).joinToString(" | ") }.orEmpty()
+    /**
+     * The keys beside the Library's name (Lims, Discord): a bell with how many new chapters aren't read, and Bookmarks, always there, each a
+     * page of its own gone back from to the shelf left; no bell where all is watched; Bookmarks under ··· where the name would be cut.
+     */
+    @Test fun libraryKeys() {
+        for ((where, lang) in listOf("phone" to "en", "phone" to "ta", "phone" to "ar", "phone" to "zh", "light" to "en", "narrow" to "en", "wide" to "en", "wide" to "ta", "tablet" to "ta")) runComposeUiTest {
+            val wide = where == "wide" || where == "tablet"
+            area = when (where) { "wide" -> 1280.dp to 800.dp; "tablet" -> 700.dp to 900.dp; "narrow" -> 280.dp to 640.dp; else -> 390.dp to 844.dp }; phone = true; touch = !wide
+            if (where == "light") Ink.use(Prefs(room = Room.Light))
+            try {
+                look("library-keys-$where-$lang", 0, { s, n ->
+                    fun settle() { waitForIdle(); mainClock.advanceTimeBy(500); waitForIdle() }
+                    fun there(name: String) = onAllNodesWithContentDescription(name).fetchSemanticsNodes().isNotEmpty()
+                    fun shown(text: String) = onAllNodesWithText(text).fetchSemanticsNodes().isNotEmpty()
+                    // Not with a mouse: a computer shows the key's name under it, a window of its own.
+                    fun press(name: String) { onNodeWithContentDescription(name).performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.OnClick) }
+                    val name = "library-keys-$where-$lang"
+                    runBlocking { Lang.use(lang) }
+                    runOnIdle { (s.platform as Fake).hosts = true; s.setPrefs { it.copy(media = Media.Manga) } }; settle()
+                    // Nothing saved: the bell is there, and its page is the way to something to read.
+                    assertTrue(there(tr("Updates")))
+                    press(tr("Updates")); settle(); assertTrue(shown(tr("Nothing to follow yet"))); shot("$name-nothing")
+                    onNodeWithText(tr("Find something")).performClick(); waitForIdle(); assertEquals(Tab.Search, n.tab); runOnIdle { n.tab = Tab.Library }
+                    press(tr("Back")); settle(); assertNull(n.shelfOver)
+                    lateinit var id: String; val now = s.platform.now()
+                    val titles = listOf("Solo Leveling", "Omniscient Reader", "Tower of God").mapIndexed { i, x -> Title(x, "/m$i", "P/S", type = MangaParts.KIND) }
+                    runOnIdle { titles.forEach { s.toggleSaved(it) }; id = s.newCollection("Reading", titles[0]); n.shelf = id }; settle()
+                    press(tr("Updates")); settle(); assertTrue(shown(tr("No new chapters yet"))); assertTrue(shown(tr("Update now"))); shot("$name-none")
+                    runOnIdle { s.chapterLog = ChapterLog(titles.associate { it.key to Shelved((1..20).map { k -> "1:$k" }, now, now) }, (15..20).map { k -> NewChapter(titles[0].key, "1:$k", "Chapter $k", null, k, "c$k", now - 60_000L) }, now) }; settle()
+                    assertTrue(shown("Chapter 20")); shot("$name-updates")
+                    // Back, on the collection it was opened from.
+                    press(tr("Back")); settle(); assertEquals(id, n.shelf); assertTrue(shown("6"), "the bell says how many")
+                    shot("$name-count")
+                    if (where == "narrow") {
+                        assertFalse(there(tr("Bookmarks")), "no room beside the name")
+                        press(tr("More options")); waitForIdle(); val sheet = n.sheet!!; runOnIdle { n.sheet = null; sheet.actions.first { it.first == tr("Bookmarks") }.second() }
+                    } else press(tr("Bookmarks"))
+                    settle(); assertTrue(shown(tr("No bookmarks yet"))); shot("$name-bookmarks")
+                    // Another category chosen: its Library, not the page of the last one; films have no bell.
+                    runOnIdle { s.setPrefs { it.copy(media = Media.Films) } }; settle(); assertNull(n.shelfOver); assertFalse(there(tr("Updates"))); assertTrue(where == "narrow" || there(tr("Bookmarks")))
+                    // Read, the count goes; the chapters stay.
+                    runOnIdle { s.setPrefs { it.copy(media = Media.Manga) }; s.setWatched(titles[0], (15..20).map { Episode("Chapter $it", null, it, "c$it", null, null, null) }, true) }; settle()
+                    assertFalse(shown("6")); assertEquals(0, newUnread(s, Media.Manga))
+                }) { _, nav -> CompositionLocalProvider(LocalWide provides wide, androidx.compose.ui.platform.LocalLayoutDirection provides if (lang == "ar") androidx.compose.ui.unit.LayoutDirection.Rtl else androidx.compose.ui.unit.LayoutDirection.Ltr) { LibraryAndDownloads(nav, androidx.compose.runtime.saveable.rememberSaveableStateHolder()) } }
+            } finally { runBlocking { Lang.use("en") }; Ink.use(Prefs()) }
+        }
+    }
+    /** The same keys with a TV's remote: into each page on what is there to press, and back on the key that opened it. Streamlah TV has Bookmarks alone. */
+    @Test fun libraryKeysTv() {
+        for ((where, lang) in listOf("app" to "en", "app" to "ta", "lite" to "en")) runComposeUiTest {
+            area = 960.dp to 540.dp; windowless = true
+            try {
+                Lite.on = where == "lite"
+                look("library-keys-tv-$where-$lang", 0, { s, _ ->
+                    val K = androidx.compose.ui.input.key.Key; val n = NavHolder.nav!!
+                    fun settle() = repeat(6) { Thread.sleep(60); mainClock.advanceTimeBy(300); waitForIdle() }
+                    runBlocking { fill(s); Lang.use(lang) }
+                    val titles = listOf("Solo Leveling", "Omniscient Reader").mapIndexed { i, x -> Title(x, "/m$i", "P/S", type = MangaParts.KIND) }; val now = s.platform.now()
+                    runOnIdle { (s.platform as Fake).hosts = true; if (where != "lite") { s.setPrefs { it.copy(media = Media.Manga) }; titles.forEach { s.toggleSaved(it) } }; n.tab = Tab.Library }; settle()
+                    // The focus coming in from nowhere is led to the page's first; asked again, it goes where it is asked.
+                    fun open(name: String) { repeat(2) { onNode(hasContentDescription(name) and hasClickAction()).requestFocus(); waitForIdle() }; assertTrue(name in lit(), "on $name: ${lit()}"); keys(K.Enter); settle() }
+                    if (where == "lite") onNodeWithContentDescription(tr("Updates")).assertDoesNotExist() else {
+                        open(tr("Updates")); assertEquals(UPDATES_SHELF, n.shelfOver); assertTrue(tr("Update now") in lit(), "nothing new: on Update now: ${lit()}"); shot("library-keys-tv-$lang-none")
+                        runOnIdle { n.backToShelves() }; settle(); assertTrue(tr("Updates") in lit(), "back on the bell: ${lit()}")
+                        runOnIdle { s.chapterLog = ChapterLog(titles.associate { it.key to Shelved((1..20).map { k -> "1:$k" }, now, now) }, (15..20).map { k -> NewChapter(titles[0].key, "1:$k", "Chapter $k", null, k, "c$k", now - 60_000L) }, now) }; settle(); shot("library-keys-tv-$lang-bell")
+                        keys(K.DirectionRight); assertTrue(tr("Bookmarks") in lit(), "Right along the keys: ${lit()}"); keys(K.DirectionRight); assertTrue(tr("Downloads") in lit(), lit())
+                        open(tr("Updates")); assertTrue("Chapter" in lit(), "on the first new chapter: ${lit()}"); shot("library-keys-tv-$lang-updates")
+                        runOnIdle { n.backToShelves() }; settle()
+                    }
+                    open(tr("Bookmarks")); assertTrue(tr("Back") in lit(), "none kept: on Back: ${lit()}"); shot("library-keys-tv-$where-$lang-bookmarks")
+                    keys(K.Enter); settle(); assertNull(n.shelfOver); assertTrue(tr("Bookmarks") in lit(), "back on its key: ${lit()}")
+                }) { s, _ -> Arrows { App(s) } }
+            } finally { Lite.on = false; runBlocking { Lang.use("en") } }
+        }
+    }
+    /**
+     * The Library on a TV (design board library-tv), Streamlah TV's and the app's own: the next to watch big with Play lit, the queue beside it
+     * and the week under them, all on the first screen. By the remote alone: Right to Details and the queue, one held there and moved; Down to
+     * the week; Up to the shelves; Downloads opened from their icon, and Back to it.
+     */
+    @Test fun libraryTv() {
+        for ((where, lang) in listOf("app" to "en", "lite" to "en", "lite" to "ta", "app" to "zh", "app" to "ar", "app" to "de")) runComposeUiTest {
+            area = 960.dp to 540.dp; windowless = true
+            try {
+                Lite.on = where == "lite"
+                look("library-tv-$where-$lang", 0, { s, _ ->
+                    runBlocking { fill(s); Lang.use(lang) }; val n = NavHolder.nav!!; lateinit var shows: List<Title>
+                    runOnIdle { shows = fillLibrary(s) }; waitForIdle(); runOnIdle { n.tab = Tab.Library }; repeat(5) { Thread.sleep(80); waitForIdle(); mainClock.advanceTimeBy(300) }; waitForIdle()
+                    onNodeWithText(tr("Next to watch")).assertIsDisplayed(); onNodeWithText(tr("Then")).assertIsDisplayed(); onNodeWithText(tr("This week")).assertIsDisplayed()
+                    // The week's line of words is whole on the first screen.
+                    val foot = onAllNodesWithText(tr("{1} · Out now", "E3"), useUnmergedTree = true).fetchSemanticsNodes().first().boundsInRoot
+                    assertTrue(foot.bottom <= 540 * density.density, "the week ends below the screen: $foot")
+                    if (lang != "en") return@look
+                    onNode(hasText(tr("Resume")) and hasClickAction()).requestFocus(); waitForIdle(); shot("library-tv-$where-focus")
+                    val K = androidx.compose.ui.input.key.Key
+                    keys(K.DirectionRight); assertEquals(tr("Details"), lit())
+                    keys(K.DirectionRight); assertTrue(shows.any { it.name in lit() }, "Right goes to the queue: ${lit()}")
+                    // To its first, held and moved a place on, then put down.
+                    val order = n.planning!!.titles.map { it.name }
+                    for (i in 1..4) if (order[1] !in lit()) keys(K.DirectionUp)
+                    assertTrue(order[1] in lit(), "Up goes along the queue: ${lit()}")
+                    onNode(isFocused()).performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.OnLongClick); waitForIdle(); mainClock.advanceTimeBy(300); waitForIdle()
+                    onNodeWithText(tr("Done")).assertIsDisplayed(); shot("library-tv-$where-arranging")
+                    keys(K.DirectionDown); keys(K.Enter); onNodeWithText(tr("Done")).assertDoesNotExist()
+                    assertEquals(listOf(order[0], order[2], order[1]), n.planning!!.titles.take(3).map { it.name })
+                    // The week, from Play.
+                    onNode(hasText(tr("Resume")) and hasClickAction()).requestFocus(); keys(K.DirectionDown); assertTrue("Out now" in lit(), "Down goes to the week: ${lit()}"); shot("library-tv-$where-week")
+                    keys(listOf(K.DirectionUp, K.DirectionUp)); assertTrue(lit().isNotEmpty())
+                    // A sheet closed, and a title left: the remote where it was, not on the profile's picture.
+                    onNode(hasContentDescription(tr("More options")) and hasClickAction()).requestFocus(); keys(K.Enter); fun settle() = repeat(6) { Thread.sleep(80); mainClock.advanceTimeBy(300); waitForIdle() }
+                    settle(); assertTrue(n.sheet != null); runOnIdle { n.sheet = null; n.closedSheet++ }; settle(); assertTrue(tr("More options") in lit(), "a menu closed: ${lit()}")
+                    onNode(hasText(tr("Resume")) and hasClickAction()).requestFocus(); keys(K.DirectionDown); val due = lit(); keys(K.Enter); settle(); assertIs<Screen.DetailsOf>(n.stack.last()); runOnIdle { n.pop() }; settle(); assertEquals(due, lit(), "a title of the week left")
+                    // Downloads and back.
+                    onNode(hasContentDescription(tr("Downloads")) and hasClickAction()).requestFocus(); keys(K.Enter); repeat(4) { Thread.sleep(60); mainClock.advanceTimeBy(300); waitForIdle() }
+                    assertTrue(n.downloadsPart); shot("library-tv-$where-downloads"); assertTrue("Moving" in lit(), "Downloads come in on the first: ${lit()}")
+                    onNodeWithText(tr("Downloaded")).assertIsDisplayed(); onNodeWithText(tr("Downloading")).assertIsDisplayed()
+                    val first = lit(); keys(K.Enter); settle(); assertTrue(n.sheet != null, "what can be done with one downloading"); runOnIdle { n.sheet = null; n.closedSheet++ }; settle(); assertEquals(first, lit())
+                    onNode(hasContentDescription("Moving") and hasClickAction()).requestFocus(); waitForIdle(); val tile = lit(); keys(K.Enter); settle(); assertIs<Screen.Downloaded>(n.stack.last()); runOnIdle { n.pop() }; settle(); assertEquals(tile, lit(), "a downloaded title left")
+                    runOnIdle { n.downloadsPart = false }; repeat(4) { Thread.sleep(60); mainClock.advanceTimeBy(300); waitForIdle() }; assertTrue(tr("Downloads") in lit(), "back on Downloads' button: ${lit()}")
+                    // Up from what plays: its shelf; Down from there: back to it, not the nearest button.
+                    onNode(hasText(tr("Resume")) and hasClickAction()).requestFocus(); keys(K.DirectionUp); assertTrue(Media.Films.label in lit(), "Up goes to the shelves: ${lit()}")
+                    keys(K.DirectionDown); assertTrue(tr("Resume") in lit(), "Down goes to what it shows: ${lit()}")
+                    // All titles, and a TV's ···: its order there.
+                    onNode(hasText(tr("All titles")) and hasClickAction()).performClick(); waitForIdle(); mainClock.advanceTimeBy(400); waitForIdle(); shot("library-tv-$where-all")
+                    runOnIdle { n.entry.requestFocus() }; waitForIdle(); assertTrue(shows[0].name in lit(), lit()); keys(K.DirectionUp); assertTrue(Media.Films.label in lit(), "Up from the first poster: ${lit()}")
+                    keys(listOf(K.DirectionRight, K.DirectionDown)); assertTrue(shows[0].name in lit(), "Down to the first poster: ${lit()}"); keys(K.DirectionRight); keys(K.Enter); settle(); runOnIdle { n.pop() }; settle(); assertTrue(shows[1].name in lit(), "a poster's page left: ${lit()}"); keys(K.DirectionLeft); keys(K.DirectionUp); assertTrue(Media.Films.label in lit(), "Up to the shelf open: ${lit()}")
+                    onNode(hasContentDescription(tr("More options")) and hasClickAction()).performClick(); waitForIdle(); assertEquals(listOf(tr("Select"), tr("Order"), tr("Export or import")), n.sheet!!.actions.map { it.first }); runOnIdle { n.sheet = null }
+                }) { s, _ -> Arrows { App(s) } }
+            } finally { Lite.on = false; runBlocking { Lang.use("en") } }
+        }
+    }
+    /** A TV's other Librarys: manga with its new chapters, a week with nothing in it, all of it seen, nothing saved, an empty collection, audiobooks, and nothing downloaded; each with a button lit to begin with. */
+    @Test fun libraryTvOthers() {
+        for ((what, lang) in listOf("manga" to "en", "manga" to "ta", "quiet" to "en", "caught" to "en", "caught" to "ta", "empty" to "en", "empty" to "zh", "collection" to "en", "books" to "en", "nothing" to "en", "nothing" to "ta")) runComposeUiTest {
+            area = 884.dp to 540.dp; windowless = true
+            try {
+                look("library-tv-$what-$lang", 0, { s, n ->
+                    runBlocking { Lang.use(lang) }; (s.platform as Fake).hosts = true
+                    runOnIdle { s.setPrefs { it.copy(media = if (what == "manga") Media.Manga else if (what == "books") Media.Audiobooks else Media.Films) } }; waitForIdle()
+                    runOnIdle { when (what) {
+                        "manga", "books" -> { val manga = what == "manga"
+                            val l = listOf("The God of High School", "Tower of God", "Bitten Contract", "Under the Pines").map { Title(it, "/" + it, if (manga) "x/Asura" else s.sources[0].id, type = if (manga) MangaParts.KIND else "TvSeries") }
+                            if (!manga) s.setPrefs { it.copy(placed = it.placed + (s.sources[0].id to listOf(Media.Audiobooks.name))) }
+                            val id = s.newCollection("Weekend reads", l[0]); l.drop(1).forEach { s.toggleIn(id, it) }; s.arrangeIn(id, l.map { it.key })
+                            s.watched(l[0], Episode("Chapter 41", null, 41, "c41", null, null, null), 10, 20)
+                            if (manga) { val now = s.platform.now(); s.chapterLog = ChapterLog(news = l.mapIndexed { i, t -> NewChapter(t.key, "c${40 + i}", "Chapter ${40 + i}", null, 40 + i, "/c$i", now - i * DAY_MS) }, at = now - 7_200_000) }
+                            s.setGoal(id, 10, 0); s.showGrid(id, false); n.shelf = id }
+                        "quiet" -> fillLibrary(s, quiet = true)
+                        "caught" -> { val l = fillLibrary(s); val id = s.newCollection("Weekend", l[1]); s.toggleIn(id, l[2]); for (x in listOf(l[1], l[2])) s.setWatched(x, listOf(Episode("Episode 1", 1, 1, "x1", null, null, null)), true); s.setGoal(id, 7, s.thisDay() + 9); s.showGrid(id, false); n.shelf = id }
+                        "collection" -> { fillLibrary(s); n.shelf = s.newCollection("Weekend", null) }
+                        "nothing" -> { val l = fillLibrary(s); s.downloads.remove(listOf("d1", "d2", "d3")); s.watched(l[3], Episode("Episode 2", 1, 2, "s2", null, null, null), 600_000, 3_600_000); n.downloadsPart = true }
+                        else -> {}
+                    } }
+                    repeat(5) { Thread.sleep(80); waitForIdle(); mainClock.advanceTimeBy(300) }; waitForIdle()
+                    if (what == "books") { runOnIdle { n.shelf = s.saved.collections.last().id }; repeat(3) { Thread.sleep(80); waitForIdle(); mainClock.advanceTimeBy(300) } }
+                    runOnIdle { n.entry.requestFocus() }; waitForIdle(); mainClock.advanceTimeBy(300); waitForIdle(); shot("library-tv-$what-$lang")
+                    assertEquals(when (what) { "manga" -> tr("Read"); "books" -> tr("Listen"); "quiet" -> tr("Resume"); "collection" -> tr("Add titles"); "nothing" -> tr("Choose from my list"); else -> tr("Find something") }, lit())
+                    onNodeWithText(when (what) { "manga" -> tr("New chapters"); "books" -> tr("Next to listen"); "quiet" -> tr("Nothing new is due this week"); "caught" -> tr("All caught up"); "empty" -> tr("Your list starts here"); "collection" -> tr("{1} is empty", "Weekend"); else -> tr("Nothing downloaded yet") }).assertIsDisplayed()
+                    if (what == "manga") { onNodeWithText(tr("{1} of {2} chapters", 0, 10)).assertExists(); onNodeWithText(tr("This week")).assertDoesNotExist() }
+                    if (what == "caught") onNodeWithText(tr("{1} of {2} episodes", 0, 7)).assertExists()
+                    // On a TV OK on a poster takes it in.
+                    if (what == "collection") { onAllNodes(hasClickAction() and hasText("Signal")).onLast().performClick(); waitForIdle(); assertEquals(listOf("Signal"), s.saved.collections.last().items.map { it.name }) }
+                }) { _, nav -> Arrows { LibraryAndDownloads(nav, androidx.compose.runtime.saveable.rememberSaveableStateHolder()) } }
+            } finally { runBlocking { Lang.use("en") } }
+        }
+    }
+    /** The Library on a computer (design board library-wide): the week in seven days, a button that plays on each of the queue, a goal at the week's end; pressed beside a button, its page. A narrow window, a long language, and light. */
+    @Test fun libraryComputer() {
+        for ((what, lang) in listOf("" to "en", "" to "ta", "" to "zh", "light" to "en", "narrow" to "en", "narrow" to "ta", "low" to "en")) runComposeUiTest {
+            area = when (what) { "narrow" -> 670.dp to 760.dp; "low" -> 780.dp to 330.dp; else -> 1204.dp to 820.dp }; phone = true
+            if (what == "light") Ink.use(Prefs(room = Room.Light))
+            try {
+                look("library-computer-$what-$lang", 0, { s, n ->
+                    runBlocking { Lang.use(lang) }
+                    runOnIdle { val l = fillLibrary(s); val id = s.newCollection("Weekend", l[0]); l.drop(1).forEach { s.toggleIn(id, it) }; s.arrangeIn(id, l.map { it.key }); s.setGoal(id, 7, s.thisDay() + 9); s.showGrid(id, false); n.shelf = id }
+                    repeat(5) { Thread.sleep(80); waitForIdle(); mainClock.advanceTimeBy(300) }; waitForIdle()
+                    onNodeWithText(tr("Next to watch")).assertIsDisplayed()
+                    if (what == "low") return@look
+                    onNodeWithText(tr("{1} of {2} episodes", 1, 7).takeIf { s.saved.collections.last().goal!!.seenIn(mondayOf(s.thisDay())) == 1 } ?: tr("{1} of {2} episodes", s.saved.collections.last().goal!!.seenIn(mondayOf(s.thisDay())), 7)).assertExists()
+                    onNode(hasClickAction() and hasText("Moving") and hasText(tr("Not started"))).performClick(); waitForIdle(); assertEquals("Moving", assertIs<Screen.DetailsOf>(n.stack.last()).title.name); n.stack.clear()
+                    onNodeWithText(tr("Next to watch")).performClick(); waitForIdle(); assertIs<Screen.DetailsOf>(n.stack.last()); n.stack.clear(); waitForIdle()
+                    onNodeWithText(tr("Resume")).performClick(); waitForIdle(); assertIs<Screen.Play>(n.stack.last()); n.stack.clear(); waitForIdle()
+                    onNodeWithContentDescription(tr("More options")).performClick(); waitForIdle()
+                    assertEquals(listOf(tr("Add titles"), tr("Sort"), tr("Fill it"), tr("Goal"), tr("Rename"), tr("Export or import"), tr("Hide from All"), tr("Delete")), n.sheet!!.actions.map { it.first }); n.sheet = null; waitForIdle()
+                    onNodeWithContentDescription(tr("Downloads")).performClick(); waitForIdle(); mainClock.advanceTimeBy(800); waitForIdle(); shot("library-computer-$what-$lang-downloads")
+                    onNodeWithContentDescription(tr("Back")).performClick(); waitForIdle(); mainClock.advanceTimeBy(800); waitForIdle(); assertFalse(n.downloadsPart)
+                }) { _, nav -> LibraryAndDownloads(nav, androidx.compose.runtime.saveable.rememberSaveableStateHolder()) }
             } finally { runBlocking { Lang.use("en") }; Ink.use(Prefs()) }
         }
     }
@@ -8455,6 +9254,7 @@ class LooksTest {
                         (s.platform as Fake).hosts = true
                         titles = listOf("Solo Leveling", "Omniscient Reader").mapIndexed { i, x -> Title(x, "/m$i", "P/S", type = MangaParts.KIND) }
                         titles.forEach { s.toggleSaved(it) }
+                        s.newCollection("Reading", titles[0])
                         s.chapterLog = ChapterLog(titles.associate { it.key to Shelved((1..20).map { k -> "1:$k" }, now, now) },
                             listOf(NewChapter(titles[0].key, "1:20", "Chapter 20", null, 20, "c20", now - 60_000), NewChapter(titles[0].key, "1:19", "Chapter 19", null, 19, "c19", now - 120_000),
                                 NewChapter(titles[1].key, "1:18", "Chapter 18", null, 18, "c18", now - 2 * 86_400_000L)), now)
@@ -8471,7 +9271,7 @@ class LooksTest {
                     onNodeWithText(tr("{1} selected", 2)).assertExists()
                     // Neither is read yet: Mark as not read does nothing.
                     onNode(hasText(tr("Mark as not read")) and hasClickAction()).performClick(); waitForIdle(); onNodeWithText(tr("{1} selected", 2)).assertExists()
-                }) { _, nav -> CompositionLocalProvider(LocalWide provides (where != "phone")) { LibraryScreen(nav) } }
+                }) { _, nav -> CompositionLocalProvider(LocalWide provides (where != "phone")) { LibraryAndDownloads(nav, androidx.compose.runtime.saveable.rememberSaveableStateHolder()) } }
                 onNodeWithText(tr("Mark as read")).performClick(); waitForIdle()
                 assertEquals(1f, store.marks(titles[0])["1:20"]); assertEquals(1f, store.marks(titles[1])["1:18"]); assertNull(store.marks(titles[0])["1:19"])
                 assertTrue(onAllNodesWithText(tr("Choose chapters")).fetchSemanticsNodes().isEmpty())
@@ -8549,15 +9349,15 @@ class LooksTest {
                     }
                     repeat(4) { Thread.sleep(60); waitForIdle() }
                     onNodeWithText(tr("Next to read")).assertExists(); onNodeWithText(tr("Next to watch")).assertDoesNotExist()
-                    if (where == "wide") onNodeWithText(counted(3, "title"), substring = true).assertExists() else { onNode(hasText("Planning") and hasText("3")).assertExists(); onNodeWithText(tr("Then")).assertExists() }
+                    onNode(hasText("Planning") and hasText("3")).assertExists(); onNodeWithText(tr("Then")).assertExists()
                     onNodeWithText(tr("This week")).assertDoesNotExist()
                     // Its new chapters in place of the week: its own only, Update for them.
                     onNodeWithText(tr("New chapters")).assertExists(); onNodeWithText(tr("Update now")).assertExists()
                     assertTrue(onAllNodesWithText("Chapter 40", substring = true).fetchSemanticsNodes().isNotEmpty())
                     assertTrue(onAllNodesWithText("Chapter 9", substring = true).fetchSemanticsNodes().isEmpty())
                     // Its card's picture (the poster, which says its name) is a tall cover, as Keep reading's on Manga's Home.
-                    val cover = onAllNodesWithText(if (where == "wide") "Tower of God" else "Bitten Contract")[0].fetchSemanticsNode().boundsInRoot
-                    assertTrue(cover.height > cover.width * 1.4f, "a tall cover: $cover")
+                    if (where == "phone") { val cover = onAllNodesWithText("Bitten Contract")[0].fetchSemanticsNode().boundsInRoot
+                        assertTrue(cover.height > cover.width * 1.4f, "a tall cover: $cover") }
                 }) { _, nav -> CompositionLocalProvider(LocalWide provides (where != "phone")) { Column { LibraryAndDownloads(nav, androidx.compose.runtime.saveable.rememberSaveableStateHolder()) } } }
             } finally { runBlocking { Lang.use("en") } }
         }
@@ -8577,19 +9377,19 @@ class LooksTest {
                 repeat(4) { Thread.sleep(60); waitForIdle() }
                 fun order() = s.saved.collections.single { it.id == id }.planned.map { it.name }
                 assertEquals(listOf("One", "Two", "Three", "Four"), order())
-                // Held, and dragged on without letting go: two places along. On a phone the first is the big picture, and those after it the row.
-                onAllNodesWithText(if (where == "phone") "Two" else "One")[0].performTouchInput {
-                    val step = (if (where == "phone") 132.dp else 294.dp).toPx()
+                // Held, and dragged on without letting go: two places along. The first is the big picture, and those after it the row, or the lines beside it on a computer.
+                onAllNodesWithText("Two")[0].performTouchInput {
+                    val step = (if (where == "phone") 132.dp else 62.dp).toPx()
                     down(center); advanceEventTime(viewConfiguration.longPressTimeoutMillis + 100)
-                    repeat(20) { moveBy(androidx.compose.ui.geometry.Offset(step * 2.1f / 20, 0f)) }
+                    repeat(20) { moveBy(androidx.compose.ui.geometry.Offset(if (where == "phone") step * 2.1f / 20 else 0f, if (where == "phone") 0f else step * 2.1f / 20)) }
                     up()
                 }
                 waitForIdle()
-                onNodeWithText(tr("Drag it into place, or use the arrows")).assertExists()
+                if (where == "phone") onNodeWithText(tr("Drag it into place, or use the arrows")).assertExists()
                 System.getenv("LOOKS")?.let { dir -> java.io.File(dir).mkdirs(); java.io.File(dir, "planner-arranging-$where.png").writeBytes(org.jetbrains.skia.Image.makeFromBitmap(onRoot().captureToImage().asSkiaBitmap()).encodeToData()!!.bytes) }
                 onNodeWithText(tr("Done")).performClick(); waitForIdle()
-                onNodeWithText(tr("Drag it into place, or use the arrows")).assertDoesNotExist()
-                assertEquals(if (where == "phone") listOf("One", "Three", "Four", "Two") else listOf("Two", "Three", "One", "Four"), order())
+                onNodeWithText(tr("Drag it into place, or use the arrows")).assertDoesNotExist(); onNodeWithText(tr("Done")).assertDoesNotExist()
+                assertEquals(listOf("One", "Three", "Four", "Two"), order())
             }) { _, nav -> CompositionLocalProvider(LocalWide provides (where != "phone")) { Column { LibraryAndDownloads(nav, androidx.compose.runtime.saveable.rememberSaveableStateHolder()) } } }
         }
     }
@@ -8608,9 +9408,11 @@ class LooksTest {
                 repeat(4) { Thread.sleep(60); waitForIdle() }
                 onNodeWithText(tr("See all"), useUnmergedTree = true).assertExists()
                 // Along the row, to its end: the first 20, then the rest's card.
-                onAllNodes(hasScrollToIndexAction() and hasAnyDescendant(hasText(if (where == "phone") "Show 2" else "Show 1"))).let { it[it.fetchSemanticsNodes().lastIndex] }.performScrollToIndex(20); waitForIdle()
-                onNodeWithText(tr("+{1} more", if (where == "phone") 4 else 5), useUnmergedTree = true).assertExists()
-                assertTrue(onAllNodesWithText(if (where == "phone") "Show 22" else "Show 21").fetchSemanticsNodes().isEmpty(), "the 21st is on its own page")
+                if (where == "phone") {
+                    onAllNodes(hasScrollToIndexAction() and hasAnyDescendant(hasText("Show 2"))).let { it[it.fetchSemanticsNodes().lastIndex] }.performScrollToIndex(20); waitForIdle()
+                    onNodeWithText(tr("+{1} more", 4), useUnmergedTree = true).assertExists()
+                    assertTrue(onAllNodesWithText("Show 22").fetchSemanticsNodes().isEmpty(), "the 21st is on its own page")
+                } else { onNodeWithText(tr("See all")).performClick(); waitForIdle(); assertEquals(id, assertIs<Screen.PlanAll>(n.stack.last()).id); n.stack.clear(); waitForIdle() }
                 System.getenv("LOOKS")?.let { dir -> java.io.File(dir).mkdirs(); java.io.File(dir, "plan-all-more-$where.png").writeBytes(org.jetbrains.skia.Image.makeFromBitmap(onRoot().captureToImage().asSkiaBitmap()).encodeToData()!!.bytes) }
             }) { _, nav -> CompositionLocalProvider(LocalWide provides (where != "phone")) { Column { LibraryAndDownloads(nav, androidx.compose.runtime.saveable.rememberSaveableStateHolder()) } } }
         }
@@ -8653,6 +9455,33 @@ class LooksTest {
                     assertEquals("Show 1", order()[2 * cols + 1], order().take(2 * cols + 3).toString())
                 }
             }) { _, nav -> CompositionLocalProvider(LocalWide provides (where != "phone")) { nav.stack.lastOrNull()?.let { (it as? Screen.PlanAll)?.let { p -> PlanAllScreen(p, nav) } } } }
+        }
+    }
+    /** See all's numbers and a card's mark (Caught up, New episode) at the same corner: neither over the other, the mark's words within its card. */
+    @Test fun planPlaces() {
+        for ((where, lang) in listOf("phone" to "id", "phone" to "ta", "phone" to "zh", "wide" to "en", "films" to "ta")) runComposeUiTest {
+            if (where == "phone") { area = 390.dp to 844.dp; phone = true; touch = true } else area = 1280.dp to 820.dp
+            try {
+                look("plan-places-$where-$lang", 0, { s, n ->
+                    runBlocking { Lang.use(lang) }
+                    // Manga is read here, as on any phone but the oldest.
+                    runOnIdle { (s.platform as Fake).hosts = true; s.setPrefs { it.copy(media = if (where == "films") Media.Films else Media.Manga) } }; waitForIdle()
+                    runOnIdle {
+                        val l = listOf("Invincible Mumu", "Northern Front", "Nano Machine").map { if (where == "films") Title(it, "/" + it, "x/Kisskh", type = "AsianDrama") else Title(it, "/" + it, "x/Asura", type = MangaParts.KIND) }
+                        val id = s.newCollection("Reading", l[0]); l.drop(1).forEach { s.toggleIn(id, it) }
+                        s.arrangeIn(id, l.map { it.key })
+                        val left = l.mapIndexed { i, t -> Progress(t, "$i", "a", 9, 10, 1, null, 11, null, caughtUp = i < 2, newEpisode = i == 2, statusKnown = true) }
+                        // As a check for new episodes leaves them: the store alone writes these.
+                        Store::class.java.getDeclaredMethod("setSaved", Saved::class.java).apply { isAccessible = true }.invoke(s, s.saved.copy(history = left))
+                        n.push(Screen.PlanAll(id))
+                    }
+                    repeat(4) { Thread.sleep(60); waitForIdle() }
+                    fun at(text: String) = onAllNodesWithText(text, useUnmergedTree = true).fetchSemanticsNodes().map { it.boundsInRoot }
+                    val marks = at(tr("Caught up")) + at(tr("New episode"))
+                    assertEquals(3, marks.size, "every card has its mark")
+                    for (i in 1..3) { val place = at("$i").single(); assertTrue(marks.none { it.overlaps(place.inflate(4f)) }, "$where $lang: $i at $place, the marks at $marks") }
+                }) { _, nav -> CompositionLocalProvider(LocalWide provides (where != "phone")) { nav.stack.lastOrNull()?.let { (it as? Screen.PlanAll)?.let { p -> PlanAllScreen(p, nav) } } } }
+            } finally { runBlocking { Lang.use("en") } }
         }
     }
     /** Next to watch's Sort on its own page: the button beside the line on its order, the sheet of sorts (chosen marked), A to Z kept; reached by a remote. On a phone in Tamil and Chinese, and wide. */
@@ -8704,7 +9533,7 @@ class LooksTest {
                         s.showGrid(id, false); n.shelf = id
                     }
                     repeat(4) { Thread.sleep(60); waitForIdle() }
-                    onNodeWithText(tr("This week: {1} of {2} episodes", 2, 7)).assertExists()
+                    onNodeWithText(tr(if (where == "wide") "{1} of {2} episodes" else "This week: {1} of {2} episodes", 2, 7)).assertExists()
                     onNodeWithText(tr("Watch it all by {1}", dayText((s.thisDay() + 9).toInt()))).assertExists()
                 }) { _, nav -> CompositionLocalProvider(LocalWide provides (where != "phone")) { Column { LibraryAndDownloads(nav, androidx.compose.runtime.saveable.rememberSaveableStateHolder()) } } }
             } finally { runBlocking { Lang.use("en") } }
@@ -8729,7 +9558,7 @@ class LooksTest {
                         s.showGrid(id, false); n.shelf = id
                     }
                     repeat(4) { Thread.sleep(60); waitForIdle() }
-                    onNodeWithText(tr("This week: {1} of {2} chapters", 2, 10)).assertExists()
+                    onNodeWithText(tr(if (where == "wide") "{1} of {2} chapters" else "This week: {1} of {2} chapters", 2, 10)).assertExists()
                     onNodeWithText(tr("Read it all by {1}", dayText((s.thisDay() + 9).toInt()))).assertExists()
                     onNodeWithText(tr("This week: {1} of {2} episodes", 2, 10)).assertDoesNotExist()
                     runOnIdle { n.goalFor = n.shelf }; repeat(3) { Thread.sleep(60); waitForIdle() }
@@ -8739,7 +9568,7 @@ class LooksTest {
             } finally { runBlocking { Lang.use("en") } }
         }
     }
-    /** My list's Novels opens on its titles, not a planner: that leaves out what is read, and showed Next to watch empty. A phone offers one beside them; a wide screen has none. */
+    /** My list's Novels opens on its titles, not a planner: that leaves out what is read, and showed Next to watch empty. One is offered beside them. */
     @Test fun novelsNoPlanner() { for (wide in listOf(false, true)) runComposeUiTest {
         if (wide) area = 1280.dp to 820.dp else { area = 390.dp to 844.dp; phone = true }
         look(if (wide) "novels-no-planner-wide" else "novels-no-planner", 0, { s, n ->
@@ -8752,7 +9581,7 @@ class LooksTest {
             }
             repeat(3) { Thread.sleep(60); waitForIdle() }
             assertTrue(onAllNodesWithText("Shadow Slave").fetchSemanticsNodes().isNotEmpty())
-            onNodeWithText(tr("Planner")).let { if (wide) it.assertDoesNotExist() else it.assertExists() }; onNodeWithText(tr("Next to watch")).assertDoesNotExist()
+            onNodeWithText(tr("Planner")).assertExists(); onNodeWithText(tr("Next to watch")).assertDoesNotExist()
         }) { _, nav -> CompositionLocalProvider(LocalWide provides wide) { Column { LibraryAndDownloads(nav, androidx.compose.runtime.saveable.rememberSaveableStateHolder()) } } }
     } }
     /** A collection's goal: episodes a week and a day to finish by, each a sliding choice. On a computer, and a phone in Tamil. */
@@ -8858,7 +9687,7 @@ class LooksTest {
                     onNodeWithText(tr("Next to watch")).assertExists(); onNodeWithText(tr("In {1}'s order", "AniList")).assertExists()
                     onNodeWithText(tr("{1} of {2}", 7, 28)).assertExists(); onNodeWithText(tr("Add titles")).assertDoesNotExist()
                     assertTrue(onAllNodesWithText("Frieren").fetchSemanticsNodes().size >= 2, "Frieren in Next to watch and in its day")
-                }) { _, nav -> CompositionLocalProvider(LocalWide provides (where != "phone")) { Column { TrackerPlanner(nav, Tracker.AniList, 28.dp) } } }
+                }) { _, nav -> CompositionLocalProvider(LocalWide provides (where != "phone")) { Column { TrackerPlanner(nav, Tracker.AniList) } } }
             } finally { runBlocking { Lang.use("en") } }
         }
     }
@@ -8989,7 +9818,8 @@ class LooksTest {
                         val c = s.saved.collections.single(); assertEquals(FILL_ANIME, c.fill); assertEquals(4, c.items.size); assertTrue(s.prefs.fillOffered)
                         onNodeWithText(tr("Sort what you've saved?")).assertDoesNotExist()
                         runOnIdle { n.shelf = c.id }; repeat(3) { Thread.sleep(60); waitForIdle() }
-                        onNodeWithText(tr("{1}, filling itself with {2}", counted(4, "title"), tr("Anime"))).assertExists(); onNodeWithText(tr("Fill it")).assertExists()
+                        onNodeWithContentDescription(tr("More options")).performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.OnClick); waitForIdle()
+                        assertEquals(tr("{1}, filling itself with {2}", counted(4, "title"), tr("Anime")), n.sheet!!.head!!.under); assertTrue(n.sheet!!.actions.any { it.first == tr("Fill it") }); n.sheet = null; waitForIdle()
                     }
                 }) { _, nav -> CompositionLocalProvider(LocalWide provides (where != "phone")) { Column { LibraryAndDownloads(nav, androidx.compose.runtime.saveable.rememberSaveableStateHolder()) } } }
             } finally { runBlocking { Lang.use("en") } }
@@ -9326,6 +10156,11 @@ class LooksTest {
 }
 
 /** TMDB as a film's series asks it: Fast Five in The Fast and the Furious Collection (ten films, listed newest first), and the Marvel keyword's films. */
+/** What TMDB has for any filter: 40 films, or shows, on two pages. */
+private fun foundTmdb(url: String): String {
+    val film = "/discover/movie" in url; val page = Regex("[?&]page=(\\d+)").find(url)?.groupValues?.get(1)?.toInt() ?: 1
+    return """{"page":$page,"total_pages":2,"results":[${(1..20).joinToString(",") { val i = (page - 1) * 20 + it; """{"id":${(if (film) 1000 else 5000) + i},"${if (film) "title" else "name"}":"${if (film) "Found" else "Shown"} $i","${if (film) "release_date" else "first_air_date"}":"2024-05-01","poster_path":"/p$i.jpg","popularity":${(if (film) 900 else 400) - i},"vote_average":8.1,"vote_count":900}""" }}]}"""
+}
 private fun seriesTmdb(url: String): String {
     val films = listOf("The Fast and the Furious" to 2001, "2 Fast 2 Furious" to 2003, "The Fast and the Furious: Tokyo Drift" to 2006, "Fast & Furious" to 2009, "Fast Five" to 2011,
         "Fast & Furious 6" to 2013, "Furious 7" to 2015, "The Fate of the Furious" to 2017, "F9" to 2021, "Fast X" to 2023)

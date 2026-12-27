@@ -36,7 +36,6 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.gestures.awaitEachGesture
-import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.waitForUpOrCancellation
 import androidx.compose.ui.input.pointer.isSecondaryPressed
 import kotlinx.coroutines.withTimeoutOrNull
@@ -335,7 +334,10 @@ fun HomeScreen(nav: Nav) {
                 Column(Modifier.fillMaxWidth().padding(edge, 60.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                     // A safe start left Home's source out: opened when asked, or another chosen above.
                     if (store.skippedHome != null && store.skippedHome == store.current?.id) { Txt(store.homeError!!, type.body, maxLines = 4); Spacer(Modifier.height(14.dp)); Button(tr("Open it"), look = Look.Primary) { store.openSkippedHome() }; return@Column }
-                    Txt(store.homeError!!, type.body, maxLines = 3); Spacer(Modifier.height(14.dp)); CheckButton(store.homeError, Modifier.padding(bottom = 12.dp), store.current?.id) { store.showHome() }; SiteButton(store.homeError, store.current?.id, null, Modifier.padding(bottom = 12.dp)) { store.showHome() }; if (store.downloads.all.any { it.state == Saved2.Done }) { Button(tr("Watch what is downloaded"), Icons.download, Look.Primary) { nav.showDownloads() }; Spacer(Modifier.height(10.dp)) }; Button(tr("Try again")) { store.showHome() }
+                    val blocked = rememberBlocked(store.homeError) { store.showHome() }
+                    Txt(blocked?.let(::blockedSaid) ?: store.homeError!!, type.body, maxLines = 4); Spacer(Modifier.height(14.dp))
+                    if (blocked != null) Button(tr("Secure DNS"), null, Look.Primary, Modifier.padding(bottom = 12.dp)) { nav.openSetting(Part.Network) }
+                    CheckButton(store.homeError, Modifier.padding(bottom = 12.dp), store.current?.id) { store.showHome() }; SiteButton(store.homeError, store.current?.id, null, Modifier.padding(bottom = 12.dp)) { store.showHome() }; if (store.downloads.all.any { it.state == Saved2.Done }) { Button(tr("Watch what is downloaded"), Icons.download, Look.Primary) { nav.showDownloads() }; Spacer(Modifier.height(10.dp)) }; Button(tr("Try again")) { store.showHome() }
                 }
             } else item(key = "bones") {
                 Column(Modifier.padding(horizontal = edge)) {
@@ -422,6 +424,10 @@ private fun SpaceWelcome(nav: Nav) {
                 var n = 0
                 StepLine(++n, tr("Add NSFW extensions"), Icons.plus, Modifier.focusRequester(first), main = true) { nav.push(Screen.Extensions()) }
                 if (store.outsideExtensions.isNotEmpty()) StepLine(++n, tr("Or move yours in from your profile"), Icons.puzzle) { nav.push(Screen.Setting(Part.Space)) }
+                // Those saved before there was a space: one just made takes none by itself ([Store.bringNsfwIn]).
+                var titles by remember { mutableIntStateOf(0) }
+                LaunchedEffect(store.space?.outside) { titles = store.nsfwOutside().size }
+                if (titles > 0) StepLine(++n, tr("Move NSFW titles in"), Icons.library) { store.scope.launch { store.bringNsfwIn() } }
                 StepLine(++n, tr("Lock it when you're done"), Icons.lock) { leaveSpace(store, nav) }
             }
         }
@@ -482,8 +488,10 @@ fun DetailsScreen(screen: Screen.DetailsOf, nav: Nav) {
         if (screen.details == null) screen.details = store.known(start)
         if (screen.details == null) try { screen.details = store.details(start) } catch (e: CancellationException) { throw e } catch (t: Throwable) { store.checkClock(); error = t.message ?: tr("Could not open this title") }
     }
+    val blocked = rememberBlocked(error) { attempt++ }
     val d = screen.details
     if (d != null) screen.places?.let { p -> if (p.all.none { it.title.key == start.key && it.season != null }) remember(d) { store.tellFound(d.title, p.title) } }
+    LaunchedEffect(Unit) { store.opensPage(start) }
     // Not a title but a list of them (a website's service's or person's page): its page of titles in this one's place.
     LaunchedEffect(d) {
         val listed = d?.listing ?: return@LaunchedEffect
@@ -663,7 +671,8 @@ fun DetailsScreen(screen: Screen.DetailsOf, nav: Nav) {
     // Ready for Play: asked for once this person has stayed a moment.
     val likely = if (d == null) null else if (d.episodes.isEmpty()) d.movieData else (here ?: queue(d.episodes, episodes.first()).firstOrNull { marks[it.id] != 1f })?.data
     // Not one its extension plays itself: asking for its streams would start it.
-    LaunchedEffect(likely) { if (likely != null && !ownPlay) { delay(900); store.prepare(t, likely, onPage = true) } }
+    LaunchedEffect(likely) { if (likely != null && !ownPlay) { delay(store.earlyAfterMs); store.prepare(t, likely, onPage = true) } }
+    DisposableEffect(likely) { onDispose { likely?.let(store::leftPage) } }
     val hereLine = if (here == null) -1 else lines.indexOfFirst { here in it }
     /** [choose]: held (or right-clicked), its streams are listed here first, and the one picked plays. */
     fun play(choose: Boolean = false, there: Boolean = false) {
@@ -775,7 +784,7 @@ fun DetailsScreen(screen: Screen.DetailsOf, nav: Nav) {
                     // Wide, that line goes under Play where it doesn't fit beside it (Tamil): Down from Play goes to it first.
                     var under by remember { mutableStateOf(false) }; var onPlay by remember { mutableStateOf(false) }; val density = androidx.compose.ui.platform.LocalDensity.current
                     FlowRow((if (wide) { if (under && onPlay) Modifier else past } else Modifier.fillMaxWidth()).padding(top = 20.dp), Arrangement.spacedBy(12.dp), Arrangement.spacedBy(10.dp), Alignment.CenterVertically) {
-                        if (error != null) { SiteButton(error, start.source, start) { attempt++ }; Button(tr("Try again"), null, if (wantsSite(error)) Look.Plain else Look.Primary, Modifier.focusRequester(first)) { attempt++ }; CheckButton(error, source = start.source) { attempt++ } }
+                        if (error != null) { if (blocked != null) Button(tr("Secure DNS"), null, Look.Primary) { nav.openSetting(Part.Network) } else SiteButton(error, start.source, start) { attempt++ }; Button(tr("Try again"), null, if (blocked != null || wantsSite(error)) Look.Plain else Look.Primary, Modifier.focusRequester(first)) { attempt++ }; CheckButton(error, source = start.source) { attempt++ } }
                         else {
                             val playable = d != null && (d.movieData != null || d.episodes.isNotEmpty())
                             Button(
@@ -799,7 +808,7 @@ fun DetailsScreen(screen: Screen.DetailsOf, nav: Nav) {
                     AlongBand(nav, t, Modifier.padding(top = 16.dp).widthIn(max = 620.dp))
                     // Where it stands on AniList and MyAnimeList; what they count as done is marked here too.
                     TrackedBand(nav, start, d, Modifier.padding(top = 12.dp).widthIn(max = 620.dp))
-                    if (error != null) Said(error!!, false, Modifier.padding(top = 14.dp).widthIn(max = 620.dp))
+                    if (error != null) Said(blocked?.let(::blockedSaid) ?: error!!, false, Modifier.padding(top = 14.dp).widthIn(max = 620.dp))
                     if (d == null && error == null) Column(Modifier.padding(top = 22.dp).widthIn(max = 620.dp), Arrangement.spacedBy(10.dp)) {
                         for (part in listOf(1f, .94f, .6f)) Bone(Modifier.fillMaxWidth(part).height(13.dp))
                     }
@@ -931,7 +940,7 @@ fun DetailsScreen(screen: Screen.DetailsOf, nav: Nav) {
             TitleRow(tr("More like this"), d.related, cardWidth(), edge, {}) { nav.push(Screen.DetailsOf(it)) }
         }
     } }
-    BackBar(nav, list, bar) { m -> Row(m, Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
+    BackBar(nav, list, bar, start = first) { m -> Row(m, Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
         if (wide && list.firstVisibleItemIndex == 0) HeroKeys(hero, nav)
         BarKeep(bar, start) { nav.saveTo = store.prefs.keptAs(start, d, store.source(start.source)) }
     } } }
@@ -1173,7 +1182,7 @@ internal fun searchNames(found: List<Title>, more: (Title) -> List<String>): Set
 internal fun searchName(name: String) = name.lowercase().replace(Regex("\\s*[-–:(]?\\s*(season|series|part)\\s*\\d+.*$"), "").replace(Regex("\\(\\d{4}\\)"), "").filter { it.isLetterOrDigit() }
 
 /** What [Nav.foundOpened] says of a title of Search's Explore. */
-private const val EXPLORED = "\u0000explore"
+internal const val EXPLORED = "\u0000explore"
 
 @Composable
 fun SearchScreen(nav: Nav) {
@@ -1194,7 +1203,12 @@ fun SearchScreen(nav: Nav) {
     // What a source doesn't say of its titles (their genre, country, language, rating…) Explore knows: with such a filter, Explore is asked
     // with one source too, and a source's titles are kept where Explore found them by name.
     val deep = xf != null && xf.seek.copy(year = null) != Seek()
-    val asksExplore = explorable != null && (here == null || deep) && (exploreOnly || !explorable.tmdb || store.explore.hasKey)
+    // Nothing typed: genres to begin with, and with a filter chosen all that Explore has for it (FindByFilters.kt). Not films and shows in a
+    // private space for what is NSFW, which TMDB has next to none of.
+    val bare by remember { derivedStateOf { nav.query.text.isBlank() } }
+    val browses = bare && xf != null && !(store.adult && xf.what.tmdb)
+    val browsing = browses && xf?.seek?.any == true
+    val asksExplore = explorable != null && (here == null || deep || browsing) && (exploreOnly || !explorable.tmdb || store.explore.hasKey || browsing)
     var aside by remember { mutableStateOf(false) }
     // Each title once, the best sources first (TitleSearch.kt), unless the person has Search as it was; one source, or Explore alone, is a page of its own either way.
     val once = !store.prefs.orders.rowsSearch && !exploreOnly && here == null
@@ -1208,6 +1222,9 @@ fun SearchScreen(nav: Nav) {
     var settled by remember { mutableStateOf(nav.foundOpened == null) }
     LaunchedEffect(Unit) {
         if (nav.foundOpened != null) { if (!back.take()) found.take(); settled = true; nav.foundOpened = null }
+        // Titles by filters alone, or genres to choose from: a phone's keyboard would cover them, and comes with a touch of the box.
+        else if (browsing && store.platform.keys) { if (!found.take()) first.take() }
+        else if (browses && store.platform.mobile && !store.platform.keys) Unit
         else if ((if (once) store.titles.run?.arrivals.isNullOrEmpty() else finder.results.isEmpty()) || nav.query.text.isBlank()) {
             // A phone's keyboard rises once the page has slid in, not with it: both at once, every frame laid out again, stuttered on an iPhone.
             if (store.platform.mobile && !store.light) delay(320)
@@ -1220,14 +1237,20 @@ fun SearchScreen(nav: Nav) {
     val asked = remember { mutableStateOf(nav.query.text.toString() to scope) }
     fun go(other: String? = null) { val q = nav.query.text.toString(); asked.value = q to scope; aside = false; if (once) store.findTitles(q, other, all, explorable, asksExplore) else if (!exploreOnly) store.find(q, here, other, all) }
     // Explore is asked what the sources are, and again as its filters change.
-    if (xf != null && asksExplore) LaunchedEffect(xf) { snapshotFlow { Triple(asked.value.first.trim(), xf.seek, xf.kind) }.collectLatest { (q) -> xf.ask(store, q) } }
+    if (xf != null && asksExplore) LaunchedEffect(xf) { snapshotFlow { listOf(asked.value.first.trim(), xf.seek, xf.kind, xf.order) }.collectLatest { l -> xf.ask(store, l[0] as String) } }
     val hint = remember { FocusRequester() }
     val where = remember { FocusRequester() }
     // A sheet opened from Where or Filters gives the focus back to what opened it as it closes: left to the window, it went to the box, which opened what it suggests.
     val filtersAt = remember { FocusRequester() }
     var opener by remember { mutableStateOf<FocusRequester?>(null) }
     val ui = rememberCoroutineScope()
-    LaunchedEffect(nav.closedSheet) { opener?.let { o -> opener = null; o.take() } }
+    LaunchedEffect(nav.closedSheet) { opener?.let { o -> opener = null
+        // Filters closed on what they found, with nothing typed: a remote goes on to the first of it.
+        if (o === filtersAt && browsing && store.platform.isTv && xf?.pager?.items?.isNotEmpty() == true && found.take()) return@let
+        o.take() } }
+    // The rows of the person's own sources that say the one filter chosen.
+    val sourceRows = nav.sourceRows ?: remember { SourceRows(store) }.also { nav.sourceRows = it }
+    LaunchedEffect(browsing, xf?.seek, scope, store.sources.size) { if (browsing && xf != null) sourceRows.ask(media, all || exploreOnly, here, xf.seek) }
     // What is suggested shows while typing, and until a search is made.
     var typed by remember { mutableStateOf(nav.query.text.toString()) }
     var open by remember { mutableStateOf(nav.query.text.isBlank()) }
@@ -1278,7 +1301,9 @@ fun SearchScreen(nav: Nav) {
     LaunchedEffect(pressed) { if (pressed > 0 && typed.isNotBlank()) known = store.known(typed) }
     // On a remote the first title found takes the focus, once.
     if (store.platform.keys) LaunchedEffect(made) { if (made > 0) { snapshotFlow { finder.results.isNotEmpty() || once && store.titles.run?.arrivals?.any { a -> a.items.isNotEmpty() } == true || xf?.pager?.items?.isNotEmpty() == true }.first { it }; found.take() } }
-    val lines = remember(typed, known, open, store.saved.searches) { if (open && settled) hints(typed, store.saved.searches, store.saved.history.map { it.title }, store.saved.library, known) else emptyList() }
+    // Nothing typed, the searches made before are on the page itself (but under Streamlah TV's keys).
+    val underKeys = Lite.on && store.prefs.orders.tvKeys
+    val lines = remember(typed, known, open, store.saved.searches, underKeys) { if (open && settled && (underKeys || typed.isNotBlank())) hints(typed, store.saved.searches, store.saved.history.map { it.title }, store.saved.library, known) else emptyList() }
     // Gone with the focus in it, it has nothing left to tell that by.
     LaunchedEffect(lines.isEmpty()) { if (lines.isEmpty()) inCard = false }
     LaunchedEffect(scope) {
@@ -1316,20 +1341,22 @@ fun SearchScreen(nav: Nav) {
     BoxWithConstraints(Modifier.fillMaxSize()) {
         // Searched in one source, its own size.
         val cardW = cardWidth(source = here?.id)
-        // One source's page: as many across as fit (three at least on a phone), each widened to fill the row.
-        val (columns, eachW) = filling(maxWidth - edge * 2, cardW, 14.dp, if (wide) 1 else 3)
         // Streamlah TV: the box, a remote's own keys and what is suggested on the left, what is found on the right (design board tv-lite-search).
         // Without its keys (Settings › Appearance › Keys on the Search page), the page is the other app's, its box typed in with the system's keyboard or a remote app's.
         val tvKeys = Lite.on && store.prefs.orders.tvKeys
         val roomH = maxHeight
+        // One source's page: as many across as fit (three at least on a phone), each widened to fill the row. Beside the keys, of what they leave.
+        val (columns, eachW) = filling(maxWidth - edge * 2 - if (tvKeys) TV_KEYS_WIDTH + edge else 0.dp, cardW, 14.dp, if (wide) 1 else 3)
         val box: @Composable (Modifier) -> Unit = { m -> Field(nav.query, if (here != null) tr("Search {1}", here.name) else if (all) tr("Search every source") else tr("Search {1}", media.label), m.onFocusChanged { inBox = it.hasFocus; if (!it.isFocused) quiet = false else if (quiet) quiet = false else if (!open && settled && !mouse) { open = true; pressed++ } }.focusProperties { canFocus = settled; if (lines.isNotEmpty() && !tvKeys) down = hint }, icon = Icons.search, onClear = { nav.query.setTextAndPlaceCursorAtEnd("") }, onPress = { if (!open) { open = true; pressed++ } }) { make(nav.query.text.toString().trim()) } }
+        // What can be done with a search made before.
+        fun recentMenu(q: String) = menuOf(q, null, listOf(Doing(tr("Search for it"), Icons.search) { make(q) }, Doing(tr("Put it in the box"), Icons.edit) { nav.query.setTextAndPlaceCursorAtEnd(q); first.requestFocus() },
+            Doing(tr("Remove it"), Icons.close, danger = true) { store.forgetSearch(q) }, Doing(tr("Remove all searches"), Icons.bin, danger = true) { store.clearSearches() }), main = true, art = null)
         val hints: @Composable (Modifier, Dp) -> Unit = { m, most -> HintPanel(
                 lines, hint, where, { if (store.platform.isTv) first.requestFocus() }, m.onFocusChanged { inCard = it.hasFocus }, if (typed.isBlank()) ({ store.clearSearches(); first.requestFocus(); Unit }) else null,
                 onFill = { nav.query.setTextAndPlaceCursorAtEnd(it.text); first.requestFocus() }, onRemove = { store.forgetSearch(it.text) },
                 onLong = { h ->
                     if (h.kind == HintKind.Known) { nav.query.setTextAndPlaceCursorAtEnd(h.text); first.requestFocus() }
-                    else nav.sheet = menuOf(h.text, null, listOf(Doing(tr("Search for it"), Icons.search) { make(h.text) }, Doing(tr("Put it in the box"), Icons.edit) { nav.query.setTextAndPlaceCursorAtEnd(h.text); first.requestFocus() },
-                        Doing(tr("Remove it"), Icons.close, danger = true) { store.forgetSearch(h.text) }, Doing(tr("Remove all searches"), Icons.bin, danger = true) { store.clearSearches() }), main = true, art = null)
+                    else nav.sheet = recentMenu(h.text)
                 },
                 most = most,
             ) { h -> if (h.title != null) { store.searched(h.text); nav.push(Screen.DetailsOf(h.title)) }
@@ -1344,22 +1371,38 @@ fun SearchScreen(nav: Nav) {
         Column(Modifier.weight(1f).fillMaxHeight().then(if (tvKeys) Modifier.focusRestorer().focusGroup() else Modifier).pointerInput(Unit) { detectTapGestures { close() } }.clearOfTop().padding(top = 28.dp)) {
             // Come from a title page: a way back to it, beside the box (Back and Esc go there too).
             val backTo = nav.backTo
-            if (!tvKeys) Row(Modifier.padding(horizontal = edge), verticalAlignment = Alignment.CenterVertically) {
-            if (backTo != null && !store.platform.isTv) { BackKey(nav) { nav.comeBack() }; Spacer(Modifier.width(12.dp)) }
-            box(Modifier.weight(1f, fill = false).widthIn(max = 760.dp).fillMaxWidth().focusRequester(first))
+            val (filters, inUse) = if (xf != null) findFilters(store, nav, xf) else null to emptyList()
+            val filtersKey: @Composable (Modifier) -> Unit = { m -> if (xf != null && !wheeled) FiltersButton(xf.seek.any, m.focusRequester(filtersAt)) { opener = filtersAt; filters?.invoke() } }
+            // Where it looks, one pill: every source, the category's, Explore alone, or any one source.
+            val whereName = if (exploreOnly) tr("Explore only") else here?.name ?: if (all) tr("Everywhere") else if (once) media.shortLabel else media.label
+            val wherePill: @Composable (Modifier) -> Unit = { m -> if (!wheeled) Chip(whereName, false, m.focusRequester(where).focusProperties { if (lines.isNotEmpty() && !wide) up = hint }, after = Icons.down) { opener = where; pickWhere() } }
+            // Films or shows, where Explore has both.
+            val kindPill: @Composable (Modifier) -> Unit = { m -> if (xf != null && xf.what == Exploring.Films) SlidingChoice(listOf(tr("All"), tr("Films"), tr("Shows")), listOf(null, "movie", "tv").indexOf(xf.kind), m, height = 36.dp) { xf.kind = listOf(null, "movie", "tv")[it] } }
+            // With room, all of them in one line, which wraps in a long language; on a phone the box and Filters, the rest beneath.
+            if (!tvKeys && wide) FlowRow(Modifier.fillMaxWidth().padding(horizontal = edge), Arrangement.spacedBy(10.dp), Arrangement.spacedBy(8.dp)) {
+                if (backTo != null && !store.platform.isTv) BackKey(nav, Modifier.align(Alignment.CenterVertically)) { nav.comeBack() }
+                box(Modifier.width(440.dp).focusRequester(first)); filtersKey(Modifier)
+                wherePill(Modifier.align(Alignment.CenterVertically)); kindPill(Modifier.align(Alignment.CenterVertically))
+            }
+            else if (!tvKeys) Row(Modifier.padding(horizontal = edge), Arrangement.spacedBy(10.dp), Alignment.CenterVertically) {
+                if (backTo != null && !store.platform.isTv) BackKey(nav) { nav.comeBack() }
+                box(Modifier.weight(1f, fill = false).widthIn(max = 760.dp).fillMaxWidth().focusRequester(first)); filtersKey(Modifier)
             }
             val list = rememberAheadState()
             val results = if (once) emptyList() else finder.results
             val matching = if (once && deep) xf?.pager?.takeIf { run != null && (xf.asked == run.query || xf.asked == run.english) } else null
             val titles = rememberTitles(run, xf.takeIf { asksExplore }, media, all, matching?.let { p -> searchNames(run?.arrivals?.filter { it.source == null }?.flatMap { it.items }.orEmpty().ifEmpty { p.items }) { store.explore.about(it)?.names.orEmpty() } }, aside)
             AsTheEndComes(list, run)
-            val blank = typed.isBlank()
-            // The card lies over what is beneath it, which waits until it goes; on a phone or a television, with nothing typed, it has its own room instead.
-            val over = lines.isNotEmpty() && (!blank || mouse) && !tvKeys
+            // The film series the words name, atop what was found ("marvel", "fast and furious").
+            // Not with a filter it can't answer (a film series has no country, genre or language of its own), nor with Shows chosen.
+            val sought = if (once) run?.query.orEmpty() else finder.query
+            val series = rememberSeries(if (sought.isNotEmpty() && here == null && !exploreOnly && (all || media == Media.Films) && (!deep || aside) && xf?.kind != "tv") run?.english ?: sought else null)
+            // The card lies over what is beneath it, which waits until it goes.
+            val over = lines.isNotEmpty() && !tvKeys
             Box(Modifier.weight(1f).fillMaxWidth()) {
             Margins(56.dp, 64.dp) { LazyColumn(
                 Modifier.fillMaxSize().padding(top = 4.dp).focusProperties { if (over) canFocus = false }.focusProperties { onEnter = { if (over) cancelFocusChange() } }.focusGroup().scrollBar(list), list,
-                contentPadding = PaddingValues(top = if (lines.isNotEmpty() && !over && !tvKeys) hintsHeight(lines.size, true) + 22.dp else 10.dp, bottom = 110.dp),
+                contentPadding = PaddingValues(top = 10.dp, bottom = 110.dp),
             ) {
             // Searched in a category, what a source that has both films and anime sends of the other is held aside.
             // Explore's filters narrow a source's titles too, by what it says of them (a film or a show, its year): one that says nothing stays, after those that fit.
@@ -1372,37 +1415,46 @@ fun SearchScreen(nav: Nav) {
             fun shown(r: Found) = if (aside) r.pager.items else r.pager.items.filter { !(here == null && !all && store.prefs.aside(it, r.source, media)) && fits(it) }.sortedBy { if (said(it)) 0 else 1 }
             val held = if (once) titles.joined.aside else if (exploreOnly) 0 else results.sumOf { r -> r.pager.items.size - shown(r).size }
             val xp = xf?.pager?.takeIf { asksExplore && here == null && (xf.asked.isNotEmpty() && xf.asked == finder.query || exploreOnly) }
-            item(key = " where") { Column(Modifier.padding(start = edge, end = edge, top = 6.dp, bottom = 18.dp), Arrangement.spacedBy(10.dp)) {
+            // Found by filters alone with room for it, those in use stand by the order of what they found: a line less on a television.
+            val beside = browsing && wide && !tvKeys
+            item(key = " where") { Column(Modifier.padding(start = edge, end = edge, top = if (wide && !tvKeys) 0.dp else 6.dp, bottom = if (wide && !tvKeys && (beside || inUse.isEmpty())) 10.dp else 18.dp), Arrangement.spacedBy(10.dp)) {
                 // Read on a few pages for names to match: a filter sifts Explore's pages thin.
                 if (deep && known != null && known.more && known.items.size < 60) LaunchedEffect(known, known.items.size) { known.next() }
-                // Where, films or shows, and Explore's filters with those in use (each taken away with a press), in one line that wraps:
+                // Where, films or shows, and Explore's filters in use (each taken away with a press), in one line that wraps:
                 // a row that scrolls would cut the ring of the chip the focus is on.
-                val (filters, inUse) = if (xf != null) findFilters(store, nav, xf) else null to emptyList()
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    // Where it looks, one pill: every source, the category's, Explore alone, or any one source.
-                    val whereName = if (exploreOnly) tr("Explore only") else here?.name ?: if (all) tr("Everywhere") else if (once) media.shortLabel else media.label
                     // Streamlah TV: the category, as at Home's top; searched again in it.
                     if (Lite.on) store.prefs.mediaPill().let { kinds -> if (kinds.size > 1) SlidingChoice(kinds.map { it.label }, kinds.indexOf(media).coerceAtLeast(0), height = 36.dp) { i -> store.useMedia(kinds[i]) } }
-                    if (!wheeled) Chip(whereName, false, Modifier.focusRequester(where).focusProperties { if (lines.isNotEmpty()) up = hint }, after = Icons.down) { opener = where; pickWhere() }
-                    // Films or shows, where Explore has both.
-                    if (xf != null && xf.what == Exploring.Films) SlidingChoice(listOf(tr("All"), tr("Films"), tr("Shows")), listOf(null, "movie", "tv").indexOf(xf.kind), height = 36.dp) { xf.kind = listOf(null, "movie", "tv")[it] }
+                    if (tvKeys || !wide) { wherePill(Modifier); kindPill(Modifier) }
                     if (xf != null) {
-                        if (!wheeled) Chip(tr("Filters"), xf.seek.any, Modifier.focusRequester(filtersAt), icon = Icons.options) { opener = filtersAt; filters?.invoke() }
+                        if (tvKeys) Chip(tr("Filters"), xf.seek.any, Modifier.focusRequester(filtersAt), icon = Icons.options) { opener = filtersAt; filters?.invoke() }
                         // Taken away, the chip goes with the focus in it: Filters has it then, not the box.
-                        for ((name, off) in inUse) key("off-$name") { Chip(name, true, after = Icons.close) { off(); ui.launch { filtersAt.take() } } }
+                        if (!beside) for ((name, off) in inUse) key("off-$name") { Chip(name, true, after = Icons.close) { off(); ui.launch { filtersAt.take() } } }
                     }
-                    if (held > 0) Chip(if (aside) tr("Hide them again") else tr("Show {1} left out by filters", held), aside) { aside = !aside }
+                    if (held > 0 && !bare) Chip(if (aside) tr("Hide them again") else tr("Show {1} left out by filters", held), aside) { aside = !aside }
                     if (finder.query.isNotEmpty() && !exploreOnly && !once) Txt(
                         if (finder.busy) tr("Searching  {1} of {2}", finder.answered, finder.total) else if (finder.total > 1) if (finder.failed > 0) tr("Searched {1} sources, {2} didn't answer", finder.total, finder.failed) else tr("Searched {1} sources", finder.total) else "",
                         type.small, Modifier.align(Alignment.CenterVertically).padding(start = 8.dp),
                     )
                 }
             } }
-                // The film series the words name, atop what was found ("marvel", "fast and furious").
-                // Not with a filter it can't answer (a film series has no country, genre or language of its own), nor with Shows chosen.
-                val sought = if (once) run?.query.orEmpty() else finder.query
-                if (sought.isNotEmpty() && here == null && !exploreOnly && (all || media == Media.Films) && (!deep || aside) && xf?.kind != "tv") item(key = " series") { SeriesFound(run?.english ?: sought, edge, nav) }
-                if (once) titleResults(titles, store, nav, columns, eachW, edge, found, back)
+                if (bare) {
+                    if (browsing && xf != null) foundByFilters(xf, sourceRows, nav, store, columns, eachW, cardW, edge, wide, found, back, kind, if (beside) inUse.map { (name, off) -> name to { off(); ui.launch { filtersAt.take() }; Unit } } else emptyList())
+                    else {
+                        val before = store.saved.searches.take(10)
+                        if (before.isNotEmpty() && !tvKeys) item(key = " recent") { RecentSearches(before, edge, { store.clearSearches(); if (store.platform.keys) first.requestFocus() }, { q -> nav.sheet = recentMenu(q) }) { make(it) } }
+                        if (browses && xf != null && (!xf.what.tmdb || store.explore.hasKey)) item(key = " genres") {
+                            GenreCards(xf.what, xf.kind, if (!wide) 2 else if (tvKeys) 3 else 4, edge, { opener = filtersAt; filters?.invoke() }) { g ->
+                                xf.seek = xf.seek.copy(genre = g); keys?.hide()
+                                // The card goes with the focus on it: Filters holds it until the first title has come.
+                                if (store.platform.keys) ui.launch { filtersAt.take(); withTimeoutOrNull(20_000) { snapshotFlow { xf.pager?.items?.isNotEmpty() == true && xf.asked.isEmpty() }.first { it }; found.take() } }
+                            }
+                        }
+                    }
+                    return@LazyColumn
+                }
+                if (series != null) item(key = " series") { SeriesFound(series, edge, nav) }
+                if (once) titleResults(titles, series, store, nav, columns, eachW, edge, found, back)
                 else if (exploreOnly && xf != null) {
                     // Explore alone: all it found, as a page, as Explore's search page has it.
                     val p = xf.pager
@@ -1410,15 +1462,7 @@ fun SearchScreen(nav: Nav) {
                     else if (p == null) { if (xf.busy) item(key = " busy") { Row(Modifier.padding(horizontal = edge), Arrangement.spacedBy(14.dp)) { repeat(if (wide) 7 else 3) { Bone(Modifier.size(cardW, cardW * 1.5f), 10.dp) } } } }
                     else if (p.items.isEmpty() && !p.more) item(key = " none") { Txt(tr("Nothing found for “{1}”.", xf.asked), type.body, Modifier.padding(horizontal = edge), 2) }
                     else {
-                        items(p.items.chunked(columns), key = { " x" + it[0].key }, contentType = { 1 }) { line ->
-                            Row(Modifier.padding(start = edge, end = edge, bottom = 20.dp), Arrangement.spacedBy(14.dp)) {
-                                for (t in line) {
-                                    val id = EXPLORED + t.key
-                                    PosterCard(t, eachW, if (nav.foundOpened == id) Modifier.focusRequester(back) else if (t === p.items[0]) Modifier.focusRequester(found) else Modifier) { store.searched(xf.asked); nav.foundOpened = id; nav.push(Screen.DetailsOf(t)) }
-                                }
-                            }
-                        }
-                        if (p.more) item(key = " more") { LaunchedEffect(p.items.size) { p.next() }; Box(Modifier.fillMaxWidth().padding(20.dp), Alignment.Center) { Busy() } }
+                        titlePage(p, columns, eachW, edge, nav.foundOpened, back, found, { EXPLORED + it.key }) { t -> store.searched(xf.asked); nav.foundOpened = EXPLORED + t.key; nav.push(Screen.DetailsOf(t)) }
                     }
                 } else {
                 // Explore's titles first: each opens its page, which says which sources have it; See all, Explore's search page with the same words and filters.
@@ -1661,16 +1705,18 @@ fun WatchingScreen(s: Screen.Watching, nav: Nav) {
 /** [name] copied, and said so. */
 /**
  * A title's name at the top of its page (a source's, and Explore's): its logo where TMDB or its add-on has one (as the pause shows it),
- * else, or on a light page where most are white, its name in words. Held (or a right click on a computer), the name is copied: to look it up elsewhere without typing it.
+ * else, or on a light page where most are white, its name in words. Held (or a right click with a mouse), the name is copied: to look it up elsewhere without typing it. On a television only where there is a mouse.
  */
 @Composable
 fun TitleName(t: Title, d: Details?, failed: Boolean = false, named: (Int, String?) -> Unit = { _, _ -> }) {
     val store = LocalStore.current; val type = LocalType.current; val wide = LocalWide.current
     val haptic = androidx.compose.ui.platform.LocalHapticFeedback.current
-    val copies = if (store.platform.isTv) Modifier else Modifier.pointerInput(t.name) {
+    val copies = if (!store.platform.mouse) Modifier else Modifier.pointerInput(t.name) {
         awaitEachGesture {
-            val down = awaitFirstDown()
-            if (down.type == androidx.compose.ui.input.pointer.PointerType.Mouse && currentEvent.buttons.isSecondaryPressed) copyName(store, t.name)
+            // Not awaitFirstDown: it passes over a mouse's other button.
+            var press = awaitPointerEvent()
+            while (press.type != androidx.compose.ui.input.pointer.PointerEventType.Press || press.changes.any { it.isConsumed }) press = awaitPointerEvent()
+            if (press.buttons.isSecondaryPressed) { press.changes.forEach { it.consume() }; copyName(store, t.name) }
             else {
                 // Let go, or taken by a scroll, before the time: not held.
                 var ended = false
@@ -1817,10 +1863,10 @@ private fun ActRow(title: String, nav: Nav, modifier: Modifier, all: List<Act>) 
     }
 }
 
-/** One of a line of them: its picture, its name beneath. */
+/** One of a line of them: its picture, its name beneath. Dimmed by a layer that is always there: Modifier.alpha is none at 1, and with it gone once the key was ready, its light and ring were drawn no more. */
 @Composable
 private fun ActKey(a: Act, style: androidx.compose.ui.text.TextStyle, modifier: Modifier, side: Dp) =
-    Column(modifier.then(if (a.focus != null) Modifier.focusRequester(a.focus) else Modifier).pressable(14.dp) { if (a.ready) a.run() }.alpha(if (a.ready) 1f else .4f).padding(horizontal = side, vertical = 6.dp),
+    Column(modifier.then(if (a.focus != null) Modifier.focusRequester(a.focus) else Modifier).pressable(14.dp) { if (a.ready) a.run() }.graphicsLayer { alpha = if (a.ready) 1f else .4f }.padding(horizontal = side, vertical = 6.dp),
         Arrangement.spacedBy(3.dp), Alignment.CenterHorizontally) {
         Box(Modifier.size(34.dp).then(a.ring), Alignment.Center) { Icon(a.icon, 23.dp, if (a.lit) Ink.pandan else Ink.ivory) }
         Txt(a.name, style.copy(color = if (a.lit) Ink.pandan else Ink.ivory.copy(alpha = .75f)), maxLines = 3)

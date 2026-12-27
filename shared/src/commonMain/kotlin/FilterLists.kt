@@ -20,9 +20,9 @@ import kotlinx.serialization.json.JsonPrimitive
  * What only an extension of Chrome's could do (rules on an address's path, scripts put into a page) is left out.
  */
 class Filters(
-    /** Servers never asked, and any server under one of them. */
+    /** Servers never asked, and any server under one of them: each a part of a site ("ads.example.com"). */
     val any: Set<String>,
-    /** Servers never asked from another site's page ($third-party). */
+    /** Servers never asked from another site's page: whole sites, whose own pages work where the person is on them, and $third-party rules'. */
     val third: Set<String>,
     private val generic: List<String>,
     private val site: Map<String, List<String>>,
@@ -30,7 +30,15 @@ class Filters(
     private val off: Map<String, Set<String>>,
     /** Which lists, and when: the platforms' compiled rules are kept by it. */
     val id: String,
+    /** Ad servers whose pages aren't opened either: the ad list's rules for all a server has, and those that say `document`. */
+    val pages: Set<String> = emptySet(),
 ) {
+    /**
+     * A page at [host] isn't gone to: an ad's own. Never for a rule about what other sites load from a server (`$third-party`,
+     * a kind of request) or a tracker's: with those, links to SoundCloud, Xing or Ahrefs were stopped, Google's results too.
+     */
+    fun refusesPage(host: String): Boolean = host.lowercase().trim('.').let { it.isNotEmpty() && under(it, pages) }
+
     /** A request to [host] from a page at [page] (an address or a server) is never sent. */
     fun refuses(host: String, page: String?): Boolean {
         val h = host.lowercase().trim('.')
@@ -98,13 +106,16 @@ class Filters(
         private val EXTENDED = Regex(":(-abp-[a-z-]+|has-text|contains|xpath|matches-[a-z-]+|upward|remove|style|min-text-length|watch-attr|others|if|if-not|nth-ancestor)\\(")
         /** Options that make a rule something other than "never ask this server": skipped. */
         private val ODD = setOf("popup", "badfilter", "csp", "redirect", "redirect-rule", "removeparam", "rewrite", "replace", "1p", "first-party", "header", "permissions", "urltransform", "empty", "mp4", "generichide", "elemhide", "genericblock", "denyallow", "to", "method")
+        /** Kinds of request a rule may be for. One for none of [MOST] ("ping", "image", a frame) isn't about the server as a whole: skipped, as which kind a request is isn't known here. */
+        private val KINDS = setOf("script", "xmlhttprequest", "xhr", "document", "doc", "all", "image", "stylesheet", "css", "object", "subdocument", "frame", "ping", "beacon", "websocket", "webrtc", "font", "media", "other")
+        private val MOST = setOf("script", "xmlhttprequest", "xhr", "document", "doc", "all")
 
         /** Read from the lists' texts. [id] says which lists, and when they came. */
         fun parse(texts: List<String>, id: String): Filters {
             val any = HashSet<String>(); val third = HashSet<String>(); val allowed = HashSet<String>()
             val generic = LinkedHashSet<String>(); val site = HashMap<String, MutableList<String>>(); val off = HashMap<String, MutableSet<String>>()
-            val nowhere = HashSet<String>()
-            for (text in texts) for (raw in text.lineSequence()) {
+            val nowhere = HashSet<String>(); val pages = HashSet<String>()
+            for (text in texts) { val trackers = "Title: EasyPrivacy" in text.take(2000); for (raw in text.lineSequence()) {
                 val l = raw.trim()
                 if (l.isEmpty() || l[0] == '!' || l[0] == '[') continue
                 val hide = l.indexOf("##"); val unhide = l.indexOf("#@#")
@@ -138,12 +149,16 @@ class Filters(
                 val opts = if (rest.isEmpty()) emptyList() else rest.substring(1).split(',').map { it.trim().lowercase() }
                 if (exception) { if (opts.none { it.startsWith("domain=") }) allowed += host; continue }
                 if (opts.any { it.startsWith("~") || it.startsWith("domain=") || it.substringBefore('=') in ODD }) continue
-                if (opts.any { it == "third-party" || it == "3p" }) third += host else any += host
-            }
-            any -= allowed; third -= allowed; third -= any
+                val kinds = opts.filter { it in KINDS }
+                if (kinds.isNotEmpty() && kinds.none { it in MOST }) continue
+                val others = opts.any { it == "third-party" || it == "3p" }
+                if (!others && (kinds.isEmpty() && !trackers || kinds.any { it == "document" || it == "doc" || it == "all" })) pages += host
+                if (others || siteOf("https://$host/") == host) third += host else any += host
+            } }
+            any -= allowed; third -= allowed; pages -= allowed; third.removeAll { under(it, any) }
             val g = generic.filter { it !in nowhere }
             val s = site.mapValues { (_, v) -> v.filter { it !in nowhere }.distinct() }
-            return Filters(any, third, g, s, off, id)
+            return Filters(any, third, g, s, off, id, pages)
         }
 
         /** Puts what the lists hide into the page's own style: a hundred selectors a rule, one by one where a rule's one it can't read spoils it. */

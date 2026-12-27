@@ -169,6 +169,45 @@ class WebTest {
         scope.cancel()
     }
 
+    /** A search's checks in line go once nobody waits for them; one that Play needs too stays, and goes next. */
+    @Test fun checksNobodyWaitsFor() = runBlocking {
+        val loaded = java.util.concurrent.CopyOnWriteArrayList<String>(); val through = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+        val pages = object : WebPages {
+            override suspend fun open() = object : WebPage {
+                var at = ""
+                override var stopAt: String? = null; override var onGo: ((String) -> Unit)? = null
+                override var onAsk: ((String, String) -> Unit)? = null; override var onShut: (() -> Unit)? = null
+                override fun load(url: String, headers: Map<String, String>) { at = url; loaded += url }
+                override suspend fun eval(script: String): String? = if (at in through) """["Site","$at","complete",false,false]""" else """["Just a moment...","$at","complete",true,false]"""
+                override suspend fun cookies(url: String) = mapOf("cf_clearance" to at)
+                override suspend fun agent() = "a"; override fun agent(name: String) {}
+                override fun show(title: String, inside: Boolean) {}; override fun close() {}
+            }
+            override suspend fun forget(site: String) {}
+        }
+        val thread = java.util.concurrent.Executors.newSingleThreadExecutor().asCoroutineDispatcher()
+        val scope = CoroutineScope(SupervisorJob() + thread)
+        val answers: MutableMap<Int, JsonObject> = java.util.Collections.synchronizedMap(HashMap())
+        val b = Browsing(pages, scope, System::currentTimeMillis) { m, o -> if (m == "webReply") answers[o["rid"]!!.jsonPrimitive.int] = o; null }
+        fun ask(rid: Int, site: String) { b.event(buildJsonObject { put("rid", rid); put("op", "solve"); put("url", "https://$site.test/") }); Thread.sleep(50) }
+        fun stop(rid: Int) { b.event(buildJsonObject { put("rid", rid); put("op", "cancel") }); Thread.sleep(50) }
+        // Two pages, both busy; three more in line, then the search is left, and Play asks for one of them.
+        listOf("a", "b", "c", "d", "e").forEachIndexed { i, s -> ask(i + 1, s) }
+        ask(10, "c"); for (i in 1..5) stop(i)
+        through += loaded; through += "https://c.test/"
+        withTimeout(10_000) { while (10 !in answers) delay(20) }
+        assertEquals("https://c.test/", answers[10]!!["cookies"]!!.jsonObject["cf_clearance"]!!.jsonPrimitive.content)
+        delay(300)
+        assertEquals(listOf("https://a.test/", "https://b.test/", "https://c.test/"), loaded.toList(), "d and e were given up in line")
+        // The two that were open went on, and serve the next that asks with no page of their own.
+        ask(11, "a"); withTimeout(2_000) { while (11 !in answers) delay(20) }
+        assertNotNull(answers[11]!!["cookies"]); assertEquals(3, loaded.size)
+        // One given up is asked for anew when wanted again.
+        through += "https://d.test/"; ask(12, "d"); withTimeout(10_000) { while (12 !in answers) delay(20) }
+        assertEquals("https://d.test/", loaded.last())
+        scope.cancel(); thread.close()
+    }
+
     /** A check that wants a person asks to be drawn in StreamLah's own window, where a computer can (a Mac); the person closing it ends it. */
     @Test fun checkInside() = runBlocking {
         var page: WebPage? = null

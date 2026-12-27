@@ -248,7 +248,7 @@ class Engine(
         "providers" -> providers.values.sortedBy { it.name }.map(::describe)
         "mainPage" -> timed {
             val api = provider(params)
-            ui.call(pluginFile(api)) { mainPage(api, params.int("page", 1), params.optText("section")) }
+            ui.call(pluginFile(api)) { inTurn(api) { mainPage(api, params.int("page", 1), params.optText("section")) } }
         }
         "search" -> timed {
             val api = provider(params)
@@ -281,6 +281,7 @@ class Engine(
         }
         // The person no longer waits on a loadLinks asked with tell: it ends now with what it found.
         // A video host's link, its videos found by CloudStream's own extractors: StreamLah's Mangayomi extensions ask so.
+        "behind" -> registry.behind(params.text("url")).let { mapOf("url" to it?.url, "headers" to it?.headers.orEmpty()) }
         "extract" -> timed { extract(params.text("url"), params.optText("referer")) }
         "stopLinks" -> linkCalls[params.text("tell")]?.let { stoppedLinks += params.text("tell"); it.cancel(); true } ?: false
         "setRepositories" -> setRepositories(params.path("repositories"))
@@ -290,6 +291,7 @@ class Engine(
             RemoteWebViewHost.reply(params.path("rid").asLong(), params)
             true
         }
+        "webStarted" -> RemoteWebViewHost.started(params.path("rid").asLong())
         "webCaptured" -> RemoteWebViewHost.captured(params.path("rid").asLong(), params.text("url"), params.optText("method"))
         "webScript" -> {
             RemoteWebViewHost.scriptResult(params.path("rid").asLong(), params.path("result").asText(""))
@@ -488,6 +490,7 @@ class Engine(
         plugins.remove(loaded.file.absolutePath)
         registry.unload(loaded)
         for (api in loaded.providers) {
+            turns.remove(api)
             if (!providers.remove(api.name, api)) continue
             plugins.values.flatMap { it.providers }.lastOrNull { it.name == api.name }?.let { providers[api.name] = it }
         }
@@ -517,6 +520,13 @@ class Engine(
         } catch (t: Throwable) {
             HostHooks.log("could not send the $type event: $t")
         }
+    }
+
+    /** The rows of an extension that wants them asked one by one (sequentialMainPage), a while apart, as CloudStream does. */
+    private val turns = ConcurrentHashMap<MainAPI, Mutex>()
+    private suspend fun <T> inTurn(api: MainAPI, ask: suspend () -> T): T {
+        if (!api.sequentialMainPage) return ask()
+        return turns.getOrPut(api) { Mutex() }.withLock { ask().also { kotlinx.coroutines.delay(api.sequentialMainPageDelay) } }
     }
 
     private suspend fun mainPage(api: MainAPI, page: Int, section: String?): Map<String, Any?> {
@@ -561,6 +571,14 @@ class Engine(
         return mapOf("links" to synchronized(links) { links.toList() }, "subtitles" to synchronized(subtitles) { subtitles.toList() })
     }
 
+    /**
+     * StreamLah: what [url] stands for where it is an address of the extension's own server on this device ([Behind]), told with the
+     * link: asked for by the app itself, it doesn't wait for the extension, busy looking for the others.
+     */
+    private fun outThere(url: String): Map<String, Any?> =
+        if (!url.startsWith("http://127.0.0.1") && !url.startsWith("http://localhost")) emptyMap()
+        else runCatching { registry.behind(url) }.getOrNull()?.let { mapOf("out" to mapOf("url" to it.url, "headers" to it.headers)) }.orEmpty()
+
     private val given = object : LinkedHashMap<String, Pair<MainAPI, com.lagradost.cloudstream3.utils.ExtractorLink>>() {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Pair<MainAPI, com.lagradost.cloudstream3.utils.ExtractorLink>>?) = size > 400
     }
@@ -593,7 +611,7 @@ class Engine(
         val subtitles = Collections.synchronizedList(mutableListOf<Map<String, Any?>>())
         val call = pluginScope.async(named ?: EmptyCoroutineContext) {
             // [tell]: each one is told as it is found (linkFound), for a list that fills while the rest are looked for.
-            api.loadLinks(data, false, { val s = Mappers.subtitle(it); subtitles += s; if (tell != null) emit("linkFound", mapOf("tell" to tell, "subtitle" to s)) }, { synchronized(given) { given[it.url] = api to it }; val l = Mappers.link(it); links += l; if (tell != null) emit("linkFound", mapOf("tell" to tell, "link" to l)) })
+            api.loadLinks(data, false, { val s = Mappers.subtitle(it); subtitles += s; if (tell != null) emit("linkFound", mapOf("tell" to tell, "subtitle" to s)) }, { synchronized(given) { given[it.url] = api to it }; val l = Mappers.link(it) + outThere(it.url); links += l; if (tell != null) emit("linkFound", mapOf("tell" to tell, "link" to l)) })
         }
         tell?.let { stoppedLinks -= it; linkCalls[it] = call }
         var failure: Throwable? = null

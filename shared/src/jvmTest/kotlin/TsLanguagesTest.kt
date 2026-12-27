@@ -32,6 +32,16 @@ class TsLanguagesTest {
         assertEquals(listOf("eng", "kor"), tsSoundLanguages(piece(listOf(0x0f to "eng", 0x0f to "kor"), jpeg)))
     }
 
+    /** Castle TV's films (Telegram 2530): five AAC sounds in every piece, of which Android had the first alone. */
+    @Test fun soundsLeftOut() {
+        val five = tsSounds(piece(listOf("hin", "kan", "mal", "tam", "tel").map { 0x0f to it }))
+        assertEquals(listOf(0x101, 0x102, 0x103, 0x104, 0x105), five.map { it.pid })
+        assertEquals(listOf("kan", "mal", "tam", "tel"), leftOut(five).map { it.lang }, "the first is Media3's own")
+        assertEquals(emptyList(), leftOut(tsSounds(piece(listOf(0x0f to "eng")))), "one sound: nothing left out")
+        assertEquals(emptyList(), leftOut(tsSounds(piece(listOf(0x0f to "eng", 0x81 to "hin")))), "one of each kind: both read")
+        assertEquals(listOf("tam"), leftOut(listOf(PieceSound(9, 0x0f, "tam"), PieceSound(5, 0x0f, "hin"), PieceSound(7, null, "kan"))).map { it.lang }, "the lowest pid is its own; an unknown kind can't be read")
+    }
+
     @Test fun notTs() {
         assertEquals(emptyList(), tsSoundLanguages("<html>no</html>".encodeToByteArray()))
         assertEquals(emptyList(), tsSoundLanguages(ByteArray(0)))

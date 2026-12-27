@@ -35,7 +35,10 @@ class RecoveryTest {
         // Bytes have come (a slow proxy's playlists), or none of the others is known to answer: 90 s, as before.
         assertFalse(giveUp(60_000, true, Reach.No, true)); assertFalse(giveUp(60_000, false, Reach.Asking, false)); assertTrue(giveUp(90_000, true, Reach.Yes, true))
         // A time the person set: one not yet known about gives way by then; bytes that came still wait.
-        assertFalse(giveUp(2_900, false, Reach.Asking, false, 3_000)); assertTrue(giveUp(3_000, false, Reach.Asking, false, 3_000)); assertTrue(giveUp(3_000, false, null, false, 3_000))
+        assertFalse(giveUp(2_900, false, Reach.Asking, true, 3_000)); assertTrue(giveUp(3_000, false, Reach.Asking, true, 3_000)); assertTrue(giveUp(3_000, false, null, true, 3_000))
+        // While no other is known to answer either, the next is no likelier: until its server is found slow (a resolver's links at 1 s).
+        assertFalse(giveUp(1_000, false, Reach.Asking, false, 1_000)); assertFalse(giveUp(6_900, false, null, false, 1_000)); assertTrue(giveUp(REACH_SLOW_MS, false, Reach.Asking, false, 1_000))
+        assertFalse(giveUp(8_000, false, Reach.Asking, false, 9_000)); assertTrue(giveUp(9_000, false, Reach.Asking, false, 9_000))
         assertFalse(giveUp(60_000, true, Reach.No, true, 1_000))
         // Its server answers: at least 5 s to start, though 1 s was set (as a person found, those played a moment later); longer where set.
         assertFalse(giveUp(1_000, false, Reach.Yes, true, 1_000)); assertFalse(giveUp(4_900, false, Reach.Yes, true, 1_000)); assertTrue(giveUp(5_000, false, Reach.Yes, true, 1_000))

@@ -56,4 +56,39 @@ class MihonScaleTest {
         // Its posters looked up, its saves: not left going under the tests after it.
         scope.cancel()
     }
+
+    /**
+     * The backup read and matched before its page shows (Shadow Monarch: not responding for a minute after "One moment"): 120 sources
+     * among 3,000 extensions, 2,000 titles of 300 chapters. The thread that asked, a phone's screen's, is never held long.
+     */
+    @Test fun planLeavesTheScreen() {
+        val one = java.util.concurrent.Executors.newSingleThreadExecutor().asCoroutineDispatcher()
+        runBlocking(one) {
+            val s1 = CoroutineScope(one); val files = HashMap<String, String>()
+            val plugins = (0 until 3000).map { PluginInfo("p$it", "Tachiyomi: Source number $it (EN)", "p$it.apk", tvTypes = listOf("Manga"), nsfw = it % 7 == 0) }
+            files["saved.json"] = Json.encodeToString(Saved.serializer(), Saved(repos = listOf(Repo("https://k/index.min.json", "Keiyoushi", plugins = plugins, manga = true))))
+            val store = Store(Fake(DesktopPlatform(File("/tmp/none"), File("/tmp/none"), s1), files), s1)
+            store.start().join()
+            // The backup as its file says it: protobuf, by hand.
+            fun varint(o: java.io.ByteArrayOutputStream, v: Long) { var x = v; while (x and 0x7fL.inv() != 0L) { o.write(((x and 0x7f) or 0x80).toInt()); x = x ushr 7 }; o.write(x.toInt()) }
+            fun bytes(o: java.io.ByteArrayOutputStream, n: Int, b: ByteArray) { varint(o, ((n shl 3) or 2).toLong()); varint(o, b.size.toLong()); o.write(b) }
+            fun num(o: java.io.ByteArrayOutputStream, n: Int, v: Long) { varint(o, (n shl 3).toLong()); varint(o, v) }
+            val root = java.io.ByteArrayOutputStream()
+            for (i in 0 until 2000) bytes(root, 1, java.io.ByteArrayOutputStream().also { m ->
+                num(m, 1, 5000L + i % 120); bytes(m, 2, "/m/$i".encodeToByteArray()); bytes(m, 3, "Title $i".encodeToByteArray()); num(m, 100, 1)
+                for (c in 1..300) bytes(m, 16, java.io.ByteArrayOutputStream().also { o -> bytes(o, 1, "/m/$i/$c".encodeToByteArray()); bytes(o, 2, "Chapter $c".encodeToByteArray()); num(o, 4, 1) }.toByteArray())
+            }.toByteArray())
+            for (k in 0 until 120) bytes(root, 101, java.io.ByteArrayOutputStream().also { o -> bytes(o, 1, "Source number ${k * 9} (EN)".encodeToByteArray()); num(o, 2, 5000L + k) }.toByteArray())
+            var longest = 0L; var last = System.nanoTime()
+            val beat = launch { while (true) { val now = System.nanoTime(); longest = maxOf(longest, now - last); last = now; delay(5) } }
+            val t0 = System.nanoTime()
+            val plan = store.planMihon(root.toByteArray())!!
+            yield(); beat.cancel()
+            println("Planned in ${(System.nanoTime() - t0) / 1_000_000} ms, the screen held ${longest / 1_000_000} ms at most")
+            assertNotNull(plan.nsfw); assertTrue(plan.install.isNotEmpty())
+            assertTrue(longest < 200_000_000, "${longest / 1_000_000} ms")
+            s1.cancel()
+        }
+        one.close()
+    }
 }

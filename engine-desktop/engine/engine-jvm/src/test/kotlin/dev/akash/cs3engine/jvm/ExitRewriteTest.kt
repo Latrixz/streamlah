@@ -99,6 +99,48 @@ class ExitRewriteTest {
         }
     }
 
+    @Test
+    fun `a server an extension opens is made as the kept one, in a class carried over`() {
+        val cacheRoot = createTempDirectory("d2j").toFile()
+        val hash = MessageDigest.getInstance("SHA-256").digest(fixture.readBytes()).joinToString("") { "%02x".format(it) }
+        val previous = File(cacheRoot, "v${Dex2Jar.CACHE_VERSION - 1}/$hash").apply { mkdirs() }
+        ZipOutputStream(File(previous, "classes.jar").outputStream()).use { zip ->
+            zip.putNextEntry(ZipEntry("test/Serves.class")); zip.write(serves("test/Serves", "java/lang/Object")); zip.closeEntry()
+            zip.putNextEntry(ZipEntry("test/Own.class")); zip.write(serves("test/Own", "java/net/ServerSocket")); zip.closeEntry()
+        }
+        File(previous, "meta.properties").writeText("dexClasses=2\njvmClasses=2\nfailedMethods=0\nconvertMs=1\ninterfaces=\n")
+        val jar = Dex2Jar.convert(fixture, cacheRoot).jar
+        val kept = "dev/akash/cs3engine/stubs/KeptServerSocket.<init>(I)V"
+        assertEquals(listOf("java/lang/Object.<init>()V", kept), calls(jar, "test/Serves"))
+        // One that is a ServerSocket itself still begins as one.
+        assertEquals(listOf("java/net/ServerSocket.<init>()V", kept), calls(jar, "test/Own"))
+        URLClassLoader(arrayOf(jar.toURI().toURL()), javaClass.classLoader).use { loader ->
+            for (name in listOf("test.Serves", "test.Own")) {
+                val type = Class.forName(name, true, loader)
+                (type.getMethod("open").invoke(type.getConstructor().newInstance()) as java.net.ServerSocket).use {
+                    assertEquals("KeptServerSocket", it.javaClass.simpleName); assertTrue(it.localPort > 0)
+                }
+            }
+        }
+    }
+
+    /** `class [name] extends [parent] { ServerSocket open() { return new ServerSocket(0); } }`. */
+    private fun serves(name: String, parent: String): ByteArray {
+        val writer = ClassWriter(ClassWriter.COMPUTE_MAXS)
+        writer.visit(Opcodes.V1_8, Opcodes.ACC_PUBLIC or Opcodes.ACC_SUPER, name, null, parent, null)
+        writer.visitMethod(Opcodes.ACC_PUBLIC, "<init>", "()V", null, null).apply {
+            visitCode(); visitVarInsn(Opcodes.ALOAD, 0); visitMethodInsn(Opcodes.INVOKESPECIAL, parent, "<init>", "()V", false)
+            visitInsn(Opcodes.RETURN); visitMaxs(0, 0); visitEnd()
+        }
+        writer.visitMethod(Opcodes.ACC_PUBLIC, "open", "()Ljava/net/ServerSocket;", null, null).apply {
+            visitCode(); visitTypeInsn(Opcodes.NEW, "java/net/ServerSocket"); visitInsn(Opcodes.DUP); visitInsn(Opcodes.ICONST_0)
+            visitMethodInsn(Opcodes.INVOKESPECIAL, "java/net/ServerSocket", "<init>", "(I)V", false)
+            visitInsn(Opcodes.ARETURN); visitMaxs(0, 0); visitEnd()
+        }
+        writer.visitEnd()
+        return writer.toByteArray()
+    }
+
     /** `class test.Quits { static void quit() { System.exit(1); Runtime.getRuntime().halt(2); } }`, with its frames. */
     private fun quits(): ByteArray {
         val writer = ClassWriter(ClassWriter.COMPUTE_FRAMES or ClassWriter.COMPUTE_MAXS)

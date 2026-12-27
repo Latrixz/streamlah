@@ -43,6 +43,8 @@ import kotlinx.serialization.Serializable
     val sort: String? = null,
     /** The kind whose Home it was made in ([Media]'s name; GitHub issue 43): empty, it shows only in that kind's Library. Null: made before, or with One Home for everything. */
     val media: String? = null,
+    /** Its manga and novels are asked for new chapters when the whole library is ([updatedOf]). */
+    val updates: Boolean = true,
 ) {
     val label get() = name.ifBlank { tr("New collection") }
     /** Its titles as Up next has them: the person's order, then the rest as they were saved, a new one last. */
@@ -163,7 +165,8 @@ fun myNext(titles: List<Title>, order: List<String>, progress: (Title) -> Progre
     /** A group of Stremio add-ons ([AddonGroup]). */ val addons: Boolean = false,
     /** Many titles chosen in the Library, put in the new collection; [move]d there, out of everywhere else. */ val titles: List<Title> = emptyList(), val move: Boolean = false,
     /** A website added by its address ([WebsiteKeeper]), [id] renamed. */ val site: Boolean = false,
-    /** A new playlist of Music's, opened once it is made. */ val playlist: Boolean = false)
+    /** A new playlist of Music's, opened once it is made. */ val playlist: Boolean = false,
+    /** The phone remote's, added with a code: a phone by its id (on a screen), or a screen by its line (on a phone). */ val phone: String? = null, val screen: String? = null)
 
 /** Beside the page, or up from the bottom of a phone; Back closes it. */
 @Composable
@@ -420,14 +423,17 @@ fun BoxScope.NamePanel(n: Naming, nav: Nav, slide: Modifier) {
     val oldSite = n.id?.takeIf { n.site }?.let { id -> store.websites.all.firstOrNull { it.id == id } }
     // A channel its playlist no longer lists ([LiveTv.rename]).
     val channel = n.channel?.takeIf { !n.group }
+    val phone = n.phone?.let { id -> store.remoteHost.kept.phones.firstOrNull { it.id == id } }; val screen = n.screen?.let { store.saved.remotes[it] }; val called = n.device != null || phone != null || screen != null
     fun close() { if (nav.naming == n) { nav.naming = null; nav.closedSheet++ } }
-    val name = remember { TextFieldState().apply { (old?.name ?: oldGroup?.name ?: oldAddons?.name ?: oldSite?.shown ?: channel?.title?.name ?: n.device?.let { (id, own) -> store.sync.nameOf(id, own) })?.let { setTextAndPlaceCursorAtEnd(it) } } }
+    val name = remember { TextFieldState().apply { (phone?.let(store.remoteHost::nameOf) ?: screen?.let { it.called.ifEmpty { it.name } } ?: old?.name ?: oldGroup?.name ?: oldAddons?.name ?: oldSite?.shown ?: channel?.title?.name ?: n.device?.let { (id, own) -> store.sync.nameOf(id, own) })?.let { setTextAndPlaceCursorAtEnd(it) } } }
     val field = remember { FocusRequester() }
     val wide = LocalWide.current
     LaunchedEffect(Unit) { field.take() }
     fun done() {
         val s = name.text.toString().trim()
         n.device?.let { (id, own) -> store.sync.rename(id, if (s == own) "" else s); close(); return }
+        if (phone != null) { store.remoteHost.rename(phone.id, s); close(); return }
+        if (screen != null) { store.keepRemote(screen.copy(called = if (s == screen.name) "" else s.take(40))); close(); return }
         if (s.isEmpty()) return
         if (channel != null) { store.live.rename(channel, s); close(); return }
         if (n.playlist) { close(); val id = store.music.newList(s); if (wide) store.music.pane = id else nav.push(Screen.OwnMusic(id)); return }
@@ -438,9 +444,9 @@ fun BoxScope.NamePanel(n: Naming, nav: Nav, slide: Modifier) {
         close()
     }
     Panel(::close, slide, nav.naming == n) {
-        Txt(if (old != null || oldGroup != null || oldAddons != null || oldSite != null || channel != null || n.device != null) tr("Rename") else if (n.playlist) tr("New playlist") else if (n.addons) tr("New group of add-ons") else if (n.group) tr("New group") else tr("New collection"), type.title, Modifier.padding(horizontal = 24.dp))
-        if (n.device != null) Txt(tr("Shown on all your devices. Leave it empty for the name it gives itself."), type.small, Modifier.padding(horizontal = 24.dp), 3)
-        Field(name, if (n.device != null) tr("Device name") else if (oldSite != null) siteName(oldSite.address) else if (channel != null) nameOfAddress(directUrl(channel.title.url)) else if (n.playlist) tr("Playlist name") else if (n.group || n.addons) tr("Group name") else tr("Collection name"), Modifier.padding(horizontal = 24.dp).fillMaxWidth().focusRequester(field), ImeAction.Done, ground = Ink.line) { done() }
+        Txt(if (old != null || oldGroup != null || oldAddons != null || oldSite != null || channel != null || called) tr("Rename") else if (n.playlist) tr("New playlist") else if (n.addons) tr("New group of add-ons") else if (n.group) tr("New group") else tr("New collection"), type.title, Modifier.padding(horizontal = 24.dp))
+        if (called) Txt(if (phone == null && store.sync.on) tr("Shown on all your devices. Leave it empty for the name it gives itself.") else tr("Leave it empty for the name it gives itself."), type.small, Modifier.padding(horizontal = 24.dp), 3)
+        Field(name, if (called) tr("Device name") else if (oldSite != null) siteName(oldSite.address) else if (channel != null) nameOfAddress(directUrl(channel.title.url)) else if (n.playlist) tr("Playlist name") else if (n.group || n.addons) tr("Group name") else tr("Collection name"), Modifier.padding(horizontal = 24.dp).fillMaxWidth().focusRequester(field), ImeAction.Done, ground = Ink.line) { done() }
         Button(tr("Save"), null, Look.Primary, Modifier.padding(horizontal = 24.dp).fillMaxWidth()) { done() }
     }
 }

@@ -18,8 +18,9 @@ interface PluginLoader {
     /**
      * Work done before a plugin loads, outside the engine's load lock so that plugins can do it
      * side by side: on desktop and iOS, converting its DEX code. [prepare] picks up the result.
+     * [gently]: nobody waits for it (an update).
      */
-    fun convert(file: File) {}
+    fun convert(file: File, gently: Boolean = false) {}
 
     fun prepare(file: File): PreparedPlugin
 
@@ -77,11 +78,17 @@ class PluginRegistry(private val loader: PluginLoader, private val context: () -
     /** The plugin whose class loader loaded [type], if any. */
     fun pluginOf(type: Class<*>): File? = synchronized(classLoaders) { classLoaders[type.classLoader] }
 
+    /** What [url], an address on this device that a plugin's own server gave, stands for ([Behind]). */
+    internal fun behind(url: String): Behind.Found? {
+        val loaders = synchronized(classLoaders) { classLoaders.keys.toList() }
+        return loaders.firstNotNullOfOrNull { Behind.find(url, it) }
+    }
+
     /** Plugin updates are re-downloaded to the same path, so the path alone is not a version. */
     fun fingerprint(file: File): String = "${file.length()}:${file.lastModified()}"
 
     /** See [PluginLoader.convert]. */
-    fun convert(file: File) = loader.convert(file)
+    fun convert(file: File, gently: Boolean = false) = loader.convert(file, gently)
 
     /** [url] is where the plugin was downloaded from, if known; plugins can look it up. */
     fun load(file: File, url: String?): LoadedPlugin {

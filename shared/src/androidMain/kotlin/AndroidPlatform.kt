@@ -19,12 +19,14 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.media3.common.*
 import androidx.media3.common.util.Consumer
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.ResolvingDataSource
 import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.source.AllSounds
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.exoplayer.ForwardingRenderer
 import androidx.media3.exoplayer.Renderer
@@ -44,6 +46,7 @@ import coil3.toBitmap
 import dev.akash.cs3engine.android.EngineHost
 import io.github.anilbeesetti.nextlib.media3ext.ffdecoder.NextRenderersFactory
 import kotlinx.coroutines.*
+import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.sync.withLock
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
@@ -147,8 +150,9 @@ class AndroidPlatform(private val context: Context, scope: CoroutineScope) : Pla
             if (playing) hide(under) else show(under)
         }
     }
-    override val readsPictures get() = true
-    override suspend fun pageWords(path: String, lang: String?, rows: IntRange?) = withContext(Dispatchers.IO) { PageWordsAndroid.words(path, lang, rows) }
+    // Streamlah TV has no manga reader, and so no ML Kit (androidApp/build.gradle.kts).
+    override val readsPictures get() = !lite
+    override suspend fun pageWords(path: String, lang: String?, rows: IntRange?) = withContext(Dispatchers.IO) { if (lite) null else PageWordsAndroid.words(path, lang, rows) }
     override suspend fun pageGrey(path: String) = withContext(Dispatchers.IO) { PageWordsAndroid.grey(path) }
     override suspend fun pageGrounds(path: String, words: List<PageWords>) = withContext(Dispatchers.IO) { PageWordsAndroid.grounds(path, words) }
     override fun readsWordsIn(lang: String?) = PageWordsAndroid.reads(lang)
@@ -332,8 +336,10 @@ class AndroidPlatform(private val context: Context, scope: CoroutineScope) : Pla
     }
 
     override val hasTouch = !isTv && context.packageManager.hasSystemFeature(PackageManager.FEATURE_TOUCHSCREEN)
-    override suspend fun pictureBytes() = withContext(Dispatchers.IO) { coil3.SingletonImageLoader.get(context).diskCache?.size ?: 0L }
-    override suspend fun clearPictures() = withContext(Dispatchers.IO) { coil3.SingletonImageLoader.get(context).let { it.diskCache?.clear(); it.memoryCache?.clear() }; Unit }
+    override suspend fun pictureBytes() = withContext(Dispatchers.IO) { coil3.SingletonImageLoader.get(context).diskCache?.bytes() ?: 0L }
+    override suspend fun clearPictures() = withContext(Dispatchers.IO) { coil3.SingletonImageLoader.get(context).let { it.diskCache?.empty(); it.memoryCache?.clear() }; Unit }
+    override suspend fun sweepPictures() { withContext(Dispatchers.IO) { coil3.SingletonImageLoader.get(context).diskCache?.sweep(System.currentTimeMillis() - 3_600_000) } }
+    override val pagesDirs get() = listOf(File(context.cacheDir, "manga-pages").path)
     override val hasWindow = false
     override val androidHost = true
     // A television's own stand-in for a browser only says that there is none.
@@ -579,15 +585,17 @@ class AndroidPlatform(private val context: Context, scope: CoroutineScope) : Pla
     override val buffers: List<Int> = (Runtime.getRuntime().maxMemory() / 1_048_576).let { heap -> listOf(16, 32, 64, 128, 256, 512).filter { it <= heap / 2 } }
     // As long as the check waits in all (REACH_MS), not OkHttp's 10 s between bytes: a resolver's answer comes after 6 to 14 s.
     private val asking = http.newBuilder().callTimeout(25, java.util.concurrent.TimeUnit.SECONDS).readTimeout(25, java.util.concurrent.TimeUnit.SECONDS).build()
-    // TorrServer's Android build (gomobile), in the app where tools/torrserver.sh put it: reached by name, so the app builds
-    // without it. It listens on 8090 of this device's own; any app may knock there, so what matters is asked with a key.
-    private val torrClass by lazy { runCatching { Class.forName("torrServer.TorrServer") }.getOrNull() }
-    override val torrents get() = torrClass != null
+    // TorrServer's Android build (gomobile), downloaded once it is needed ([TorrPack]) and reached by name. It listens on 8090 of
+    // this device's own; any app may knock there, so what matters is asked with a key.
+    private val torrPack = TorrPack(context, http)
+    override val torrentPack: FetchedPart get() = torrPack
+    override val torrents get() = true
+    override val soundFiles: SoundFiles = AndroidSounds(context, http)
     private var torr: TorrentServer? = null
     private val torrLock = kotlinx.coroutines.sync.Mutex()
     private fun echoes(url: String) = runCatching { http.newCall(Request.Builder().url("$url/echo").build()).execute().use { it.isSuccessful } }.getOrDefault(false)
     override suspend fun torrentServer(): TorrentServer? = torrLock.withLock { withContext(Dispatchers.IO) {
-        val c = torrClass ?: return@withContext null
+        val c = torrPack.server() ?: return@withContext null
         val url = "http://127.0.0.1:8090"
         torr?.let { if (echoes(url)) return@withContext it }
         // Another app's server there would be found instead of this one, and started over it would end this app.
@@ -786,7 +794,7 @@ class AndroidPlatform(private val context: Context, scope: CoroutineScope) : Pla
     override val caster: Caster? by lazy { if (isTv) null else AndroidCaster(context, CastRelay { saver.clientFor(it) }) }
     override suspend fun keptSize(stream: Stream, most: Int) = saver.size(stream.url, stream.type == "M3U8", requestHeaders(stream.headers, emptyMap(), AGENT), most)
     override suspend fun listHeights(stream: Stream) = saver.heights(stream.url, requestHeaders(stream.headers, emptyMap(), AGENT))
-    override suspend fun pace(stream: Stream, most: Int) = saver.pace(stream.url, stream.type == "M3U8", requestHeaders(stream.headers, emptyMap(), AGENT), most)
+    override suspend fun pace(stream: Stream, most: Int, bytes: Long) = saver.pace(stream.url, stream.type == "M3U8", requestHeaders(stream.headers, emptyMap(), AGENT), most, bytes)
     override suspend fun streamHead(stream: Stream, most: Int) = saver.head(stream.url, requestHeaders(stream.headers, emptyMap(), AGENT), most)
     override suspend fun <T> readingAt(path: String, use: (ReadAt) -> T) = fileAt(path, use)
     override suspend fun fileHead(path: String, most: Int) = withContext(Dispatchers.IO) { runCatching { java.io.File(path).inputStream().use { s -> val b = ByteArray(most); var n = 0; while (n < most) { val k = s.read(b, n, most - n); if (k < 0) break; n += k }; b.copyOf(n) } }.getOrNull() }
@@ -831,6 +839,8 @@ class AndroidPlatform(private val context: Context, scope: CoroutineScope) : Pla
                 if (f.isDirectory) { t.mkdirs(); continue }
                 f.inputStream().use { i -> t.outputStream().use { o -> while (true) { val n = i.read(buf); if (n < 0) break; o.write(buf, 0, n); copied += n; told(copied) } } }
                 if (t.length() != f.length()) error("short")
+                // Its time says a manga page's place, where its name doesn't (foundIn).
+                t.setLastModified(f.lastModified())
             }
             true
         }.getOrElse { e -> dst.deleteRecursively(); if (e is kotlinx.coroutines.CancellationException) throw e; false }
@@ -886,13 +896,13 @@ class AndroidPlatform(private val context: Context, scope: CoroutineScope) : Pla
     override val deviceAi: DeviceAi? by lazy { if (LlamaPack.runs) AndroidLlama(context, http, scope) else null }
     /** The Download folder everyone sees (where a file manager opens), and ours in it. */
     private val publicDownloads by lazy { java.io.File(android.os.Environment.getExternalStoragePublicDirectory(android.os.Environment.DIRECTORY_DOWNLOADS), "StreamLah") }
-    override fun places(): List<KeepPlace> = runCatching { context.getExternalFilesDirs("downloads").filterNotNull().filter { android.os.Environment.getExternalStorageState(it) == android.os.Environment.MEDIA_MOUNTED } }.getOrDefault(emptyList())
+    override fun places(): List<KeepPlace> = (runCatching { context.getExternalFilesDirs("downloads").filterNotNull().filter { android.os.Environment.getExternalStorageState(it) == android.os.Environment.MEDIA_MOUNTED } }.getOrDefault(emptyList())
         .mapIndexed { i, f -> KeepPlace(f.path, if (i == 0) tr("This device") else runCatching { (context.getSystemService(Context.STORAGE_SERVICE) as android.os.storage.StorageManager).getStorageVolume(f)?.getDescription(context) }.getOrNull() ?: tr("Card or drive")) }
         .ifEmpty { listOf(KeepPlace(java.io.File(context.filesDir, "downloads").path, tr("This device"))) } +
         // Where other apps and a computer find them, and they stay when the app goes.
-        listOfNotNull(runCatching { KeepPlace(publicDownloads.path, tr("Download folder"), shared = true) }.getOrNull()?.takeIf { android.os.Environment.getExternalStorageState() == android.os.Environment.MEDIA_MOUNTED }) +
+        listOfNotNull(runCatching { KeepPlace(publicDownloads.path, publicDownloads.parentFile!!.name + "/" + publicDownloads.name, shared = true) }.getOrNull()?.takeIf { android.os.Environment.getExternalStorageState() == android.os.Environment.MEDIA_MOUNTED })).let { all ->
         // Folders of the person's own (Choose another folder), where the app may write in them now: a card's too.
-        chosen().map { java.io.File(it) }.filter { it.isDirectory && it.canWrite() }.map { KeepPlace(it.path, it.name.ifEmpty { it.path }, shared = true) }
+        all.withChosen(chosen().filter { p -> java.io.File(p).let { it.isDirectory && it.canWrite() } }) }
     /** The folders of the person's own that were chosen, the last first. */
     private val chosenFile get() = java.io.File(context.filesDir, "folders.txt")
     private fun chosen() = runCatching { chosenFile.readLines().filter { it.isNotBlank() } }.getOrDefault(emptyList())
@@ -913,7 +923,7 @@ class AndroidPlatform(private val context: Context, scope: CoroutineScope) : Pla
                     val f = folderOf(uri)
                     val ok = f != null && runCatching { f.mkdirs(); java.io.File(f, ".streamlah-${System.nanoTime()}").let { t -> t.writeText("x"); t.delete() } }.getOrDefault(false) &&
                         runCatching { chosenFile.writeText((listOf(f!!.path) + chosen().filter { it != f.path }).take(4).joinToString("\n")) }.isSuccess
-                    withContext(Dispatchers.Main) { onPicked(if (ok) places().firstOrNull { it.path == f!!.path } else null) }
+                    withContext(Dispatchers.Main) { onPicked(if (ok) places().firstOrNull { it.at(f!!.path) } else null) }
                 }
             }
             launcher.launch(null)
@@ -1078,6 +1088,11 @@ class AndroidPlatform(private val context: Context, scope: CoroutineScope) : Pla
     }
     override fun click() { (context.getSystemService(Context.AUDIO_SERVICE) as? android.media.AudioManager)?.playSoundEffect(android.media.AudioManager.FX_KEY_CLICK) }
     override val battery: Int? get() = (context.getSystemService(Context.BATTERY_SERVICE) as? android.os.BatteryManager)?.getIntProperty(android.os.BatteryManager.BATTERY_PROPERTY_CAPACITY)?.takeIf { it in 0..100 }
+    override val batteryChanges = kotlinx.coroutines.flow.callbackFlow {
+        val told = object : android.content.BroadcastReceiver() { override fun onReceive(c: Context, i: android.content.Intent) { trySend(Unit) } }
+        androidx.core.content.ContextCompat.registerReceiver(context, told, android.content.IntentFilter(android.content.Intent.ACTION_BATTERY_CHANGED), androidx.core.content.ContextCompat.RECEIVER_NOT_EXPORTED)
+        awaitClose { context.unregisterReceiver(told) }
+    }
     /** Closed, as Back closes any other app: the next start begins at Home, not where it was left. */
     override fun leave() { activity?.get()?.finish() }
     override val updatesFrom: String? get() = runCatching { Class.forName("android.os.SystemProperties").getMethod("get", String::class.java).invoke(null, "debug.streamlah.updates") as String }.getOrNull()?.ifEmpty { null }
@@ -1087,38 +1102,39 @@ class AndroidPlatform(private val context: Context, scope: CoroutineScope) : Pla
     /**
      * Android's own installer puts it in place, asking the person as it always does. Its download shows in the
      * notifications too, for the app to be left meanwhile; one already down whole (its question closed) isn't fetched again.
+     * What the installed APK has of it is taken from there, and one that stopped goes on from where it was ([UpdateFetch]).
      */
-    override suspend fun update(url: String, told: (Long, Long) -> Unit, ready: () -> Unit): String? = withContext(Dispatchers.IO) {
+    override suspend fun update(r: Release, told: (Long, Long) -> Unit, ready: () -> Unit): String? = withContext(Dispatchers.IO) {
         // Not in the cache: Android and phones' cleaners empty it when they like, as one did between the download and the install (ENOENT).
         File(context.cacheDir, "update.apk").delete(); File(context.cacheDir, "update.from").delete()
         val apk = updateApk(context); val from = File(apk.parentFile, "update.from")
+        val url = r.url
         if (!(apk.isFile && from.isFile && from.readText() == url)) {
             from.delete(); apk.delete()
             val bar = UpdateBar(context)
             try {
-                http.newCall(Request.Builder().url(url).header("User-Agent", "StreamLah/${version}").build()).execute().use { r ->
-                    if (!r.isSuccessful) return@withContext tr("The update didn't download")
-                    val total = r.body.contentLength().takeIf { it > 0 } ?: -1L; var got = 0L
-                    // The file, then Android's copy of it while it installs: room for both, and some over.
-                    val short = total * 2 + 50L * 1024 * 1024 - apk.parentFile!!.usableSpace
-                    if (total > 0 && short > 0) return@withContext tr("There isn't room for the update. Free {1} MB and try again", (short + 1024 * 1024 - 1) / (1024 * 1024))
-                    told(0L, total)
-                    r.body.byteStream().use { i -> apk.outputStream().use { o -> val b = ByteArray(256 * 1024); while (true) { val n = i.read(b); if (n < 0) break; o.write(b, 0, n); got += n; told(got, total); bar.at(got, total) } } }
-                }
+                val part = updatePart(context)
+                // The file, then Android's copy of it while it installs: room for both, and some over. What came before counts.
+                val room = apk.parentFile!!.usableSpace + part.length(); val short = r.size * 2 + 50L * 1024 * 1024 - room
+                if (r.size > 0 && short > 0) return@withContext tr("There isn't room for the update. Free {1} MB and try again", (short + 1024 * 1024 - 1) / (1024 * 1024))
+                // In pieces it is put together beside them: whole where there is no room for that.
+                val have = InstalledApk(File(context.applicationInfo.sourceDir)).takeIf { r.size * 3 + 50L * 1024 * 1024 < room }
+                UpdateFetch(http, r, part, "StreamLah/$version").get(have, apk) { got, total -> told(got, total); bar.at(got, total) }
             } catch (t: Throwable) { apk.delete(); throw t } finally { bar.done() }
-            from.writeText(url)
+            from.writeText(url.orEmpty())
         } else told(apk.length(), apk.length())
         if (!apk.isFile) { from.delete(); return@withContext tr("The update was taken away before it could be installed. Try again") }
         ready()
         try { install(apk) } catch (e: IOException) { android.util.Log.w("StreamLah", "update: $e"); return@withContext tr("Android couldn't start installing the update. Try again") }
         null
     }
+    override suspend fun updateTakes(r: Release): Long? = withContext(Dispatchers.IO) { UpdateFetch(http, r, updatePart(context), "StreamLah/$version").size(InstalledApk(File(context.applicationInfo.sourceDir))) }
     private fun install(apk: File) = installUpdate(context, apk, profile = true)
     @Composable override fun BackHandler(enabled: Boolean, onBack: () -> Unit) = SystemBack(enabled, onBack)
     @Composable override fun goBack(): (() -> Unit)? { val d = androidx.activity.compose.LocalOnBackPressedDispatcherOwner.current?.onBackPressedDispatcher ?: return null; return { d.onBackPressed() } }
     @Composable override fun rememberPlayer(bufferMb: Int, software: Boolean): Player {
         val c = LocalContext.current; val second = LocalStore.current.prefs.secondPlayer; val behind = LocalStore.current.prefs.keepBehind
-        return remember { TwoPlayers(c, { ExoVideo(c, http, if (bufferMb > 0) bufferMb.coerceAtMost(buffers.lastOrNull() ?: 16) else if (lowMemory) 24 else 96, bufferMb > 0, software, host::videoInterceptor, behind) }, { mpvVideo(bufferMb, software)?.apply { behindSecs = behind } }, second) }
+        return remember { TwoPlayers(c, { ExoVideo(c, http, if (bufferMb > 0) bufferMb.coerceAtMost(buffers.lastOrNull() ?: 16) else if (lowMemory) 24 else 96, bufferMb > 0, software, host::videoInterceptor, behind, cache = videoCache) }, { mpvVideo(bufferMb, software)?.apply { behindSecs = behind } }, second) }
     }
     /**
      * mpv, where its pack is here: every stream it plays (and its subtitles) fetched by the app itself and handed on from this device
@@ -1132,6 +1148,7 @@ class AndroidPlatform(private val context: Context, scope: CoroutineScope) : Pla
         return MpvVideo(AndroidMpvHost({ saver.clientFor(it) }, cache, AGENT), core, if (bufferMb > 0) bufferMb else if (lowMemory) 32 else 0, software,
             relay = { url, headers, _, _ -> if (url.startsWith("http")) handOn.video(url, headers) else null })
     }
+    override val videoCache: VideoCache by lazy { VideoCache(KeptVideo.of(context), scope, Dispatchers.IO.limitedParallelism(1), System::currentTimeMillis) }
     override val secondPlayer: SecondPlayer = object : SecondPlayer {
         override val firstName = "ExoPlayer"
         override val name = "mpv"
@@ -1275,7 +1292,8 @@ private fun outlineWidth(v: SubtitleView, px: Float) = runCatching {
 @OptIn(UnstableApi::class)
 private class ExoVideo(private val context: Context, http: OkHttpClient, private val bufferMb: Int, private val long: Boolean, private var software: Boolean, private val hook: (String) -> okhttp3.Interceptor?,
     /** [Prefs.keepBehind]: seconds kept of what was played; 0 what suits the device, -1 none. */ behind: Int = 0,
-    /** A page's quiet one ([Platform.rememberPreview]): without sound, and so without taking it from other apps, until it is given some. */ val preview: Boolean = false) : Player, TakesFrames, Previews {
+    /** A page's quiet one ([Platform.rememberPreview]): without sound, and so without taking it from other apps, until it is given some. */ val preview: Boolean = false,
+    /** Where what it streams is kept on the disk. */ private val cache: VideoCache? = null) : Player, TakesFrames, Previews {
     /** Where its pictures are drawn, while they are: a bookmark's picture is copied from it ([frame]). */
     var view: android.view.View? = null
     override suspend fun frame(path: String): Boolean = withContext(Dispatchers.Main) {
@@ -1322,6 +1340,7 @@ private class ExoVideo(private val context: Context, http: OkHttpClient, private
     override var showing by mutableStateOf(false); private set
     override var ratio by mutableFloatStateOf(16f / 9f); private set
     private val scope = MainScope()
+    private val cookies = StreamCookies()
     /** A refused subtitle is asked for again as from another of the sites it may belong to. */
     private val client = http.newBuilder().readTimeout(8, java.util.concurrent.TimeUnit.SECONDS).addInterceptor { chain ->
         // The torrent server answers once the piece asked for is in, which can be half a minute: it is waited for.
@@ -1369,7 +1388,7 @@ private class ExoVideo(private val context: Context, http: OkHttpClient, private
             if (answer.isSuccessful) break
         }
         answer ?: chain.proceed(request)
-    }.build()
+    }.addInterceptor(FoundAddress { opened }).addNetworkInterceptor(cookies).build()
     private val web = OkHttpDataSource.Factory(client)
     private var headers: Map<String, String> = emptyMap()
     /** The address of the stream playing: given longer to answer ([client]). */
@@ -1388,8 +1407,21 @@ private class ExoVideo(private val context: Context, http: OkHttpClient, private
      * Before [exo]: its build uses this, and a lazy declared after it is still null then (every player made crashed).
      */
     private val meter by lazy { androidx.media3.exoplayer.upstream.DefaultBandwidthMeter.Builder(context).setInitialBitrateEstimate(50_000_000L).build() }
+    /** Whose video this is in the cache ([VideoCache.ownerOf]), while it is to be kept. */
+    @Volatile private var owner: String? = null
+    /** What is read beside it too: the sound ahead, and the timeline's pictures ([looked]), which take a little from all along it and keep nothing more: that was a third of the cache. */
+    private fun from(looked: Boolean): DataSource.Factory = DefaultDataSource.Factory(context, source).let { f ->
+        if (cache == null) f else ThroughCache(f, { KeptVideo.of(context).cache }, looked) { spec -> if (!cache.on || live || spec.uri.toString() in subtitleAsks) null else owner } }
+    private val playsFrom = from(false)
     /** As the player's own (build), for what is put together here. */
-    private val sources by lazy { DefaultMediaSourceFactory(DefaultDataSource.Factory(context, source), Extractors()).setSubtitleParserFactory(ReadingFactory) }
+    private val sources by lazy { AllSounds(playsFrom, Extractors(), ReadingFactory) }
+    /** Another stream opens in this player ([to] its owner), or none: the one before is done with here, and deleted where it was finished. */
+    private fun ownedBy(to: String?) {
+        val was = owner; owner = to
+        if (to != null) cache?.open(to)
+        // A live one counts as finished: nothing of it is gone back to.
+        if (was != null) cache?.letGo(was, live || finished(positionMs, durationMs))
+    }
     /** A chip's decoder can also trip mid-film; the same stream is opened once more there before anything else. */
     private var mayRepeat = true
     var exo by mutableStateOf(build(software)); private set
@@ -1403,13 +1435,17 @@ private class ExoVideo(private val context: Context, http: OkHttpClient, private
                 // Media3's own and no other: the add-on's second drawer cleared what this one showed.
                 out += SubtitleClock(output, outputLooper) { delayUs }
             }
+            override fun buildVideoRenderers(context: Context, extensionRendererMode: Int, mediaCodecSelector: androidx.media3.exoplayer.mediacodec.MediaCodecSelector, enableDecoderFallback: Boolean, eventHandler: android.os.Handler, eventListener: androidx.media3.exoplayer.video.VideoRendererEventListener, allowedVideoJoiningTimeMs: Long, out: java.util.ArrayList<Renderer>) {
+                super.buildVideoRenderers(context, extensionRendererMode, mediaCodecSelector, enableDecoderFallback, eventHandler, eventListener, allowedVideoJoiningTimeMs, out)
+                if (!soft) for (i in out.indices) if (out[i] is io.github.anilbeesetti.nextlib.media3ext.ffdecoder.FfmpegVideoRenderer) out[i] = AfterTheChip(context, out[i], mediaCodecSelector)
+            }
         }.apply {
             setEnableDecoderFallback(true)
             setExtensionRendererMode(if (soft) DefaultRenderersFactory.EXTENSION_RENDERER_MODE_PREFER else DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON)
         }
         return ExoPlayer.Builder(context, renderers)
             .setBandwidthMeter(meter)
-            .setMediaSourceFactory(DefaultMediaSourceFactory(DefaultDataSource.Factory(context, source), Extractors()).setSubtitleParserFactory(ReadingFactory))
+            .setMediaSourceFactory(AllSounds(playsFrom, Extractors(), ReadingFactory))
             // A size the person set is there to be filled; otherwise under a minute is plenty.
             // What was just watched is kept a while (Media3 keeps none), so a jump back plays at once instead of loading
             // again; it counts in the target, so the target grows by about what it holds, a megabyte a second (a small TV keeps less).
@@ -1450,6 +1486,7 @@ private class ExoVideo(private val context: Context, http: OkHttpClient, private
             val waits = state == androidx.media3.common.Player.STATE_BUFFERING
             if (waits && !buffering && showing) rebuffers++
             buffering = waits; ended = state == androidx.media3.common.Player.STATE_ENDED
+            if (ended) owner?.let { cache?.ended(it) }
         }
         override fun onEvents(player: androidx.media3.common.Player, events: androidx.media3.common.Player.Events) { if (current) readTime() }
         override fun onTracksChanged(tracks: Tracks) { if (current) { readTracks(tracks); readShape() } }
@@ -1460,6 +1497,8 @@ private class ExoVideo(private val context: Context, http: OkHttpClient, private
             android.util.Log.w("StreamLah", "${e.errorCodeName} software=$software at ${of.currentPosition}", e)
             // The effects' frame processor couldn't start or draw: no effects on this device; the next try opens a new player without them.
             if (e.errorCode == PlaybackException.ERROR_CODE_VIDEO_FRAME_PROCESSOR_INIT_FAILED || e.errorCode == PlaybackException.ERROR_CODE_VIDEO_FRAME_PROCESSING_FAILED) effectsBroke = true
+            // What was kept is of another file than the server has now, and is gone: opened anew where it was.
+            if (generateSequence<Throwable>(e) { it.cause }.any { it is OtherFile } && quiet < 5) { quiet++; buffering = true; of.prepare(); return }
             val decode = e.errorCode in 4000..4999
             if (decode && mayRepeat && startedAt > 0 && System.currentTimeMillis() - startedAt > 15_000) { mayRepeat = false; of.prepare(); return }
             // Live, fallen behind what the playlist still has (paused, or slow to fetch): back to its edge, as a TV channel does.
@@ -1512,7 +1551,9 @@ private class ExoVideo(private val context: Context, http: OkHttpClient, private
 
     private fun readTime() { positionMs = exo.currentPosition; durationMs = exo.duration.coerceAtLeast(0); bufferedMs = exo.bufferedPosition; live = exo.isCurrentMediaItemLive
         val t = exo.currentTimeline
-        liveEdgeMs = if (live && !t.isEmpty) t.getWindow(exo.currentMediaItemIndex, window).defaultPositionMs.coerceIn(0, maxOf(0, durationMs)) else durationMs }
+        liveEdgeMs = if (live && !t.isEmpty) t.getWindow(exo.currentMediaItemIndex, window).defaultPositionMs.coerceIn(0, maxOf(0, durationMs)) else durationMs
+        // Told once it counts as finished, so that it is deleted at the next start should the app be closed before it is left.
+        if (finished(positionMs, durationMs) && !live) owner?.let { cache?.finish(it) } }
     /** Since when a live stream has been waiting, once it had played. */
     private var stuckSince = 0L
     /**
@@ -1661,6 +1702,10 @@ private class ExoVideo(private val context: Context, http: OkHttpClient, private
     override fun upscaleBy(strength: Float) { if (strength != upscaleStrength) { upscaleStrength = strength; redraw() } }
     override fun tune(e: VideoEffects) { looks = looks.copy(effects = e); applyEffects() }
     override val canUpscale get() = !upscaleBroke && !effectsBroke
+    // Media3's players of what the processor decodes take no effects: the video goes to the screen as it is.
+    override val drawsEffects get() = videoDecoder?.contains("ffmpeg", true) != true
+    override val effectsNeedChip get() = true
+    override fun framesDrawn() = exo.videoDecoderCounters?.let { it.ensureUpdated(); it.renderedOutputBufferCount to it.droppedBufferCount }
     override fun compare(at: Compare?) { if (at != compared) { compared = at; redraw() } }
     private var redrawing: Job? = null
     /** Where [redraw] last went, to step back from it and not on through the video. */
@@ -1737,17 +1782,20 @@ private class ExoVideo(private val context: Context, http: OkHttpClient, private
     private fun begin(stream: Stream, subtitles: List<Subtitle>, startMs: Long, software: Boolean, maxHeight: Int, others: List<Stream>, play: Boolean) {
         openedAt = System.currentTimeMillis(); steps = ""; firstFrameMs = 0; rebuffers = 0; pieceRate = 0; videoDecoder = null; audioDecoder = null; android.util.Log.w("StreamLah", "Opening ${stream.type} ${stream.quality}")
         thumbs?.forget()
+        // Before its place is forgotten: whether the one before was finished.
+        ownedBy(cache?.ownerOf(stream.url))
         quiet = 0; stuckSince = 0; playedSince = 0; failure = null; ended = false; showing = false; positionMs = startMs; durationMs = 0; bufferedMs = 0; startedAt = 0; mayRepeat = true; height = 0; asList = false; asDash = false
         // A player that went the effects' way, the effects since taken off (or failed): a new one, so that the video goes straight to the screen again.
         if (software != this.software || graphed && (!drawsOver || effectsBroke)) { val old = exo; this.software = software; exo = build(software); old.release(); exo.setPlaybackSpeed(speed); applyBoost(); graphed = false; drawnLook = null; drawnUpscale = emptyList(); applyEffects() }
         chosenHeight = 0; deadSubtitles = emptySet(); subtitleTracks = emptyList(); audioTracks = emptyList(); heights = emptyList()
         sourceHook = lazy { hook(stream.url) }
-        opened = stream.url.toHttpUrlOrNull()
+        opened = stream.url.toHttpUrlOrNull(); cookies.clear()
         nearSubtitles = subtitles.withIndex().filter { it.value.near }.map { "s${it.index}" }.toSet()
         headers = stream.headers; subtitleAsks = subtitles.associate { it.url to subtitleHeaders(it.headers, stream.headers, others.map { o -> o.headers }) }
         // Decoded by the processor, no more than 1080p of a stream that has several: a larger one works it hard and warms the phone.
         val most = if (software) (if (maxHeight in 1..1080) maxHeight else 1080) else maxHeight
-        exo.trackSelectionParameters = exo.trackSelectionParameters.buildUpon().clearOverrides()
+        // No subtitle until one is chosen ([PicksSubtitle]): by itself ExoPlayer puts on one the file marks as its default, in any language.
+        exo.trackSelectionParameters = exo.trackSelectionParameters.buildUpon().clearOverrides().setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
             .setMaxVideoSize(if (most > 0) most * 16 / 9 else Int.MAX_VALUE, if (most > 0) most else Int.MAX_VALUE).build()
         openedSound = stream.audio; openedSubtitles = subtitles
         val item = MediaItem.Builder().setUri(stream.url).setMimeType(when (stream.type) { "M3U8" -> MimeTypes.APPLICATION_M3U8; "DASH" -> MimeTypes.APPLICATION_MPD; else -> null })
@@ -1779,7 +1827,7 @@ private class ExoVideo(private val context: Context, http: OkHttpClient, private
     override fun pause() = exo.pause()
     override fun seekTo(ms: Long) { exo.seekTo(ms); positionMs = ms }
     override fun seekExactly(ms: Long) { val usual = exo.seekParameters; exo.setSeekParameters(androidx.media3.exoplayer.SeekParameters.EXACT); exo.seekTo(ms); exo.setSeekParameters(usual); positionMs = ms }
-    override fun release() { scope.cancel(); thumbs?.end(); thumbs = null; dropEffects(); exo.release() }
+    override fun release() { ownedBy(null); scope.cancel(); thumbs?.end(); thumbs = null; dropEffects(); exo.release() }
 
     private var thumbs: ExoThumbs? = null
     override val previewPicture get() = thumbs?.picture
@@ -1795,7 +1843,7 @@ private class ExoVideo(private val context: Context, http: OkHttpClient, private
     }
     private fun thumbsNow(): ExoThumbs? {
         if (!previewsHere || !showing || live || durationMs <= 0) return null
-        val t = thumbs ?: ExoThumbs(context, sources).also { thumbs = it }
+        val t = thumbs ?: ExoThumbs(context, AllSounds(from(true), Extractors(), ReadingFactory)).also { thumbs = it }
         t.shape(ratio)
         // Near enough: as on computers and iPhones (MpvVideo).
         t.near = maxOf(10_000L, durationMs / 200)
@@ -1816,7 +1864,7 @@ private class ExoVideo(private val context: Context, http: OkHttpClient, private
     private var firstFrameMs = 0L
     private var rebuffers = 0
     @Volatile private var pieceRate = 0L
-    private var videoDecoder: String? = null
+    private var videoDecoder by mutableStateOf<String?>(null)
     private var audioDecoder: String? = null
     override suspend fun facts(): Facts {
         val v = exo.videoFormat; val a = exo.audioFormat
@@ -1962,3 +2010,5 @@ private class UpdateBar(private val context: Context) {
 
 /** Where the app's own update waits for Android's installer: kept out of the cache, and out of backups; gone once it is installed ([Updated]). */
 internal fun updateApk(context: Context) = File(context.noBackupFilesDir, "update.apk")
+/** What has come of an update that isn't whole yet: it goes on from there. */
+internal fun updatePart(context: Context) = File(context.noBackupFilesDir, "update.part")

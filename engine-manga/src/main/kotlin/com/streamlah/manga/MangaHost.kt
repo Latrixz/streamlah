@@ -372,7 +372,9 @@ class MangaHost(private val app: Application, hooks: Map<String, Any>, private v
         val page = Page(p.i("index"), p.s("url"), p["image"]?.jsonPrimitive?.contentOrNull)
         val dir = (p.s("dir").ifEmpty { null }?.let(::File) ?: File(app.cacheDir, "manga-pages").also(::trim)).apply { mkdirs() }
         val key = md5("${s.id}|${page.url}|${page.imageUrl}")
-        val done = File(dir, "$key.img")
+        // A download's named by its place in the chapter; one kept before by the sum takes its place.
+        val done = File(dir, p.s("name").ifEmpty { key } + ".img")
+        if (p.s("name").isNotEmpty() && !done.exists()) File(dir, "$key.img").takeIf { it.length() > 0 }?.renameTo(done)
         // Only a whole one: a page still coming (asked for again as the next chapter was read ahead) or cut off on the way
         // was given half written, or under a name gone a moment later, and stayed a blank page (Discord, 2026-12-17).
         if (done.length() > 0) return JsonPrimitive(done.absolutePath)

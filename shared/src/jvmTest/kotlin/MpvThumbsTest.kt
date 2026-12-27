@@ -22,8 +22,8 @@ class MpvThumbsTest {
         private var wake: () -> Unit = {}
         override fun option(name: String, value: String) {}
         override fun get(name: String): String? = when (name) { "time-pos" -> "$at"; "duration" -> "1000"; else -> null }
-        val asks = CopyOnWriteArrayList<String>()
-        override fun set(name: String, value: String) { if (name == "stream-lavf-o") asks += value; if (name == "start") start = value.toDoubleOrNull() ?: 0.0 }
+        val asks = CopyOnWriteArrayList<String>(); /** What each opening was said to be. */ val formats = CopyOnWriteArrayList<String>()
+        override fun set(name: String, value: String) { if (name == "demuxer-lavf-format") formats += value; if (name == "stream-lavf-o") asks += value; if (name == "start") start = value.toDoubleOrNull() ?: 0.0 }
         override fun command(vararg a: String): Int {
             when (a[0]) {
                 "loadfile" -> { opened += a[1]; if (closed > 0) { closed--; said.put(MpvCore.Heard(7, reason = 4)) } else { slowLeft = slow; lost = slow > 0; go(start) } }
@@ -98,6 +98,12 @@ class MpvThumbsTest {
         // In parts over one connection at first, and as ever once that failed.
         assertEquals(listOf(true, false, false, false), core.asks.map { "multiple_requests=1" in it })
         assertEquals(listOf("https://b.example/real.mkv", "https://b.example/real.mkv", "https://b.example/real.mkv", source.url), core.opened.toList())
+    }
+    /** A list named as a picture (playlist.jpg) is said to be HLS, or mpv opens a photo; what is opened after it isn't. */
+    @Test fun listNamedAsAPicture() = with(Core()) { t ->
+        val core = coreOf(t); t.open(MpvThumbs.Source("https://a.example/720p/playlist.jpg", "test", "", emptyList(), list = true), 0); t.want(0); until("its picture") { t.exact }
+        t.open(source, 0); t.want(0); until("the file's") { t.exact }
+        assertEquals(listOf("hls", ""), core.formats.toList())
     }
     private fun coreOf(t: MpvThumbs) = MpvThumbs::class.java.getDeclaredField("mpv").apply { isAccessible = true }.get(t) as Core
 }

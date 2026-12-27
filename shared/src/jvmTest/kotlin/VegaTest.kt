@@ -228,6 +228,54 @@ class VegaTest {
         assertEquals("series", VegaParts.played(show.episodes[0].data).first)
     }
 
+    /** Kisskh's: the sizes of a list whose sound is beside the picture are silent one by one; the list is given in their place, once. A list with its sound in each size stays as its sizes. */
+    @Test fun sizesHaveTheirSound() = runBlocking {
+        val sizes = "#EXT-X-STREAM-INF:BANDWIDTH=900000,RESOLUTION=1920x816AUD\n/s/816.m3u8\n#EXT-X-STREAM-INF:BANDWIDTH=400000,RESOLUTION=1280x544AUD\n//HOST/s/544.m3u8\n"
+        val host = "k.example"
+        // The web as the provider sees it: the runner's own fetch, answered here.
+        val runner = ScriptRunner(kotlinx.coroutines.Dispatchers.IO) { object : ScriptWorld {
+            override suspend fun fetch(o: JsonObject): String {
+                val url = o["url"]!!.jsonPrimitive.content; val apart = "/apart" in url
+                val text = "#EXTM3U\n" + (if (apart) "#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"a\",NAME=\"zh\",DEFAULT=YES,URI=\"//HOST/s/sound.m3u8\"\n" else "") + sizes.replace("AUD", if (apart) ",AUDIO=\"a\"" else "")
+                return buildJsonObject { put("ok", true); put("status", 200); put("statusText", ""); put("url", url); put("redirected", false); put("body", text.replace("HOST", host)); putJsonObject("headers") {} }.toString()
+            }
+            override fun crypto(o: JsonObject) = "{}"
+            override fun page(op: String, o: JsonObject) = "{}"
+            override fun close() {}
+        } }
+        val plugins = VegaPlugins(object : Platform by platform {
+            override suspend fun sky(setup: List<String>, code: String, call: String, timeoutMs: Long, ask: ScriptAsk?) = runner.sky(setup, code, call, timeoutMs, ask)
+        }) { _, _ -> }
+        val i = installed(bundle("sizes", modules + ("stream" to """"use strict";
+            exports.getStream = async function ({ link, providerContext }) {
+              const t = (await providerContext.axios.get(link)).data, out = [];
+              t.split("\n").forEach(function (l, n, all) { var m = /RESOLUTION=\d+x(\d+)/.exec(l); if (!m) return; var u = all[n + 1];
+                out.push({ server: "KissKH (" + m[1] + "p)", link: u.indexOf("//") === 0 ? "http:" + u : "http://$host" + u, type: "m3u8", quality: m[1], headers: { Referer: "https://k/" } }); });
+              return out;
+            };""")))
+        val source = VegaParts.source(i.info, i.key)
+        suspend fun of(path: String) = vegaStreams(listOf(VegaParts.Way("", "http://$host$path")), source) { w -> plugins.call(i, "stream", JsonArray(listOf(JsonPrimitive(w.link), JsonPrimitive("series"))), 20_000) }.links
+        assertEquals(listOf(816, 544), of("/plain/m.m3u8").map { it.quality })
+        val one = of("/apart/m.m3u8").single()
+        assertEquals("http://$host/apart/m.m3u8", one.url); assertEquals("KissKH", one.name); assertEquals(0, one.quality); assertEquals("M3U8", one.type); assertEquals("https://k/", one.headers["Referer"])
+        // The other list's sizes have the sound in them; their addresses are its own.
+        SilentSizes.read("http://other/x.m3u8", "#EXTM3U\n#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"a\",NAME=\"in it\"\n#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"a\",NAME=\"en\",URI=\"en.m3u8\"\n#EXT-X-STREAM-INF:BANDWIDTH=1,RESOLUTION=1x360,AUDIO=\"a\"\n360.m3u8")
+        val heard = Stream("X 360p", "http://other/360.m3u8", 360, "M3U8", emptyMap(), false)
+        assertEquals(listOf(heard), SilentSizes.withSound(listOf(heard)))
+        // One that brings its sound in a file beside it is left alone, and Nuvio's scrapers go the same way.
+        val beside = one.copy(url = "http://$host/s/816.m3u8", quality = 816, audio = listOf(AudioFile("zh", "http://a")))
+        assertEquals(listOf(beside), SilentSizes.withSound(listOf(beside)))
+        val nuvio = parseNuvioStreams("""{"streams":[{"name":"KissKH 816p","url":"http://$host/s/816.m3u8","quality":"816p"},{"name":"KissKH 544p","url":"http://$host/s/544.m3u8"},{"name":"File","url":"http://f/v.mp4"}]}""", "KissKH")
+        assertEquals(listOf("KissKH" to one.url, "KissKH  File" to "http://f/v.mp4"), nuvio.map { it.name to it.url })
+    }
+
+    /** Sizes with the sound in each stay as they are. */
+    @Test fun sizesWithSoundStay() {
+        SilentSizes.read("http://plain/m.m3u8", "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1,RESOLUTION=1x720\n720.m3u8")
+        val s = Stream("X 720p", "http://plain/720.m3u8", 720, "M3U8", emptyMap(), false)
+        assertEquals(listOf(s), SilentSizes.withSound(listOf(s)))
+    }
+
     @Test fun streams() = runBlocking {
         val i = installed(bundle("streams"), mapOf("quality" to "\"1080\""))
         val source = VegaParts.source(i.info, i.key)

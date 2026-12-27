@@ -207,7 +207,7 @@ private fun SettingsList(nav: Nav, back: Boolean, paned: Boolean, settle: PaneWa
         val q = nav.settingsFind.text.toString().trim()
         if (q.isNotEmpty()) {
             val hits = (Part.entries.filter { (it != Part.Space || store.space != null || p.spaceLine) && (it != Part.Models || store.platform.deviceAi != null) && !(Lite.on && it in LITE_HIDDEN) }.filter { it.label.contains(q, true) || it.word.contains(q, true) }.map { it to null } +
-                settingsIndex.filter { (part, w) -> !(Lite.on && part in LITE_HIDDEN) && (part != Part.Space || store.space != null || p.spaceLine) && ((part != Part.Models && (part != Part.Services || w != "On this device")) || store.platform.deviceAi != null) && (w !in deskOnlySettings || store.platform.hasWindow) && (w !in bioUnlockWords || store.biometric?.strong?.unlockWord == w) && (w !in touchOnlySettings || store.platform.hasTouch) && (w !in notTvSettings || !store.platform.isTv) && (w !in tvOnlySettings || store.platform.isTv) && settingThere(part, w, store, wideHere) && (w !in secondPlayerSettings || store.platform.secondPlayer != null) && (w != REMOVE_MPV || store.platform.secondPlayer?.here == true) && (w !in christmasSettings || snowSeason(store.platform.today())) && (tr(w).contains(q, true) || w.contains(q, true) || settingsAlso[w].orEmpty().any { it.contains(q, true) }) }).distinctBy { (part, w) -> part to (w?.let { tr(it) }) }.take(60)
+                settingsIndex.filter { (part, w) -> !(Lite.on && part in LITE_HIDDEN) && (part != Part.Space || store.space != null || p.spaceLine) && ((part != Part.Models && (part != Part.Services || w != "On this device")) || store.platform.deviceAi != null) && (w !in deskOnlySettings || store.platform.hasWindow) && (w !in bioUnlockWords || store.biometric?.strong?.unlockWord == w) && (w !in touchOnlySettings || part != Part.Player || store.platform.hasTouch) && (w !in notTvSettings || !store.platform.isTv) && (w !in tvOnlySettings || store.platform.isTv) && settingThere(part, w, store, wideHere) && (w !in secondPlayerSettings || store.platform.secondPlayer != null) && (w != REMOVE_MPV || store.platform.secondPlayer?.here == true) && (w !in christmasSettings || snowSeason(store.platform.today())) && (tr(w).contains(q, true) || w.contains(q, true) || settingsAlso[w].orEmpty().any { it.contains(q, true) }) }).distinctBy { (part, w) -> part to (w?.let { tr(it) }) }.take(60)
             // The list's own lines: by their names, what they say, or what people call them.
             val fronts = frontSettings.filter { (w, also) -> (w != "Ask who's watching at the start" || store.profiles.size > 1) && (w != "Update extensions by themselves" && w != "Find sources added twice" || store.saved.repos.isNotEmpty()) && (also + w).any { it.contains(q, true) || tr(it).contains(q, true) } }.keys
             if (hits.isEmpty() && fronts.isEmpty()) item { Txt(tr("No setting is called that"), type.small, Modifier.padding(start = 4.dp, top = 20.dp)) }
@@ -528,6 +528,7 @@ fun SettingPage(page: Part, nav: Nav) {
                     choice(tr("Update the library"), libraryEvery, p.libraryEvery, ::everyLabel, about = if (store.platform.checksClosed && p.notifyNew) tr("Saved manga and novels are checked for new chapters, also while the app is closed. Their unread count shows on their poster, the new chapters under Library, Updates.")
                         else tr("Saved manga and novels are checked for new chapters while the app is open. Their unread count shows on their poster, the new chapters under Library, Updates."), icon = Icons.book, hue = Hue.pink) { x -> store.setPrefs { it.copy(libraryEvery = x) } }
                     switch(tr("Skip finished titles"), p.librarySkipEnded, tr("Those their source says are complete"), icon = Icons.check, hue = Hue.green) { it.copy(librarySkipEnded = !it.librarySkipEnded) }
+                    item(contentType = SettingRow) { Pick(tr("Collections to update"), false, value = updatedCount(store), modifier = mark("which update"), lead = tile(Icons.library, Hue.blue)) { opened = "which update"; nav.whichUpdate = true } }
                     heading(tr("Search"))
                     switch(tr("Suggest titles while I type"), p.hints, tr("Asks IMDb with what is in the search box"), icon = Icons.sparkle, hue = Hue.amber) { it.copy(hints = !it.hints) }
                     if (store.saved.searches.isNotEmpty()) item(contentType = SettingRow) { Pick(tr("Clear my searches"), false, value = "${store.saved.searches.size}", lead = tile(Icons.search, Hue.slate)) { store.clearSearches(); store.notice = tr("Cleared") } }
@@ -882,6 +883,8 @@ fun SettingPage(page: Part, nav: Nav) {
                     if (phone) {
                         heading(tr("The bar"))
                         choice(tr("Style"), Dock.entries, p.dock, { it.label }, about = tr("Adaptive gets small while you scroll down and grows back when you scroll up.")) { x -> store.setPrefs { it.copy(dock = x) } }
+                        // The bar's style alone doesn't make it glass (Telegram: Yooguyss chose Always expanded and looked for it). Not said where nothing is blurred.
+                        if (glassBlurs && !store.light && !p.solid && (p.dock == Dock.Classic || p.room != Room.Glass && !p.glassy)) aside(tr("For glass with the page blurred beneath it, choose the Glass theme or Glass effect in Appearance, Theme. Classic stays solid."))
                         if (p.dock != Dock.Adaptive) switch(tr("Hide while scrolling"), p.dockHides) { it.copy(dockHides = !it.dockHides) }
                         // Islands: the source and the profile beside the tabs at Home's bottom; its tour once more, on Home.
                         if (p.dock == Dock.Islands) item(contentType = SettingRow) { Pick(tr("Show how Islands works"), false, note = tr("On Home, the source, the tabs and your profile are at the bottom"), icon = Icons.forward, modifier = mark("islands tour")) { opened = "islands tour"; nav.islandsTour++; nav.stack.clear(); nav.mediaOpen = false; nav.tab = Tab.Home } }
@@ -894,8 +897,9 @@ fun SettingPage(page: Part, nav: Nav) {
                     item { PaperPreview(p, Modifier.padding(top = 6.dp, bottom = 4.dp)) }
                     // As the reader's own Text sets them: here for every novel at once. Sizes step left and right, as a remote does.
                     heading(tr("Text"))
-                    item(contentType = SettingRow) { Dial(tr("Text size"), listOf(14, 16, 17, 18, 19, 20, 22, 24, 26, 28, 32), p.bookSize, { "$it" }, modifier = Modifier.focusRequester(first), lead = tile(Icons.edit, Hue.amber)) { x -> store.setPrefs { it.copy(bookSize = x) } } }
+                    item(contentType = SettingRow) { NumberDial(tr("Text size"), p.bookSize, BOOK_SIZES, 1, { "$it" }, modifier = Modifier.focusRequester(first), lead = tile(Icons.edit, Hue.amber)) { x -> store.setPrefs { it.copy(bookSize = x) } } }
                     item(contentType = SettingRow) { Dial(tr("Line spacing"), listOf(1.3f, 1.5f, 1.7f, 1.9f, 2.1f, 2.4f), p.bookLines, { MangaParts.number((it * 10 + .5f).toInt() / 10.0) }, lead = tile(Icons.fill, Hue.blue)) { x -> store.setPrefs { it.copy(bookLines = x) } } }
+                    bookGap(store, tile(Icons.lines, Hue.teal)!!)
                     // Paper and letters as what they look like: "Aa" in each.
                     item(contentType = SettingRow) { PictureTiles(tr("Paper"), Paper.entries, p.paper, { it.label }, lead = tile(Icons.paper, Hue.amber), height = 48.dp, picture = { x, _ -> LettersPicture(Color(x.ground), Color(x.ink), p.bookSerif) }) { x -> store.setPrefs { it.copy(paper = x) } } }
                     item(contentType = SettingRow) { PictureTiles(tr("Letters"), listOf(true, false), p.bookSerif, { if (it) Letters.Serif.label else Letters.Plain.label }, lead = tile(Icons.book, Hue.violet), height = 40.dp, picture = { x, _ -> LettersPicture(Ink.base, Ink.ivory, x) }) { x -> store.setPrefs { it.copy(bookSerif = x) } } }
@@ -909,6 +913,8 @@ fun SettingPage(page: Part, nav: Nav) {
                     if (p.bookPages && wide) item(contentType = SettingRow) { Pick(tr("Two pages side by side"), p.twoPages, value = if (p.twoPages) tr("On") else tr("Off"), note = tr("In a wide window, as a book lies open"), lead = tile(Icons.book, Hue.violet)) { store.setPrefs { it.copy(twoPages = !it.twoPages) } } }
                     item(contentType = SettingRow) { NumberDial(tr("Speed of scrolling by itself"), p.bookSpeed, 1..10, 1, { "$it" }, lead = tile(Icons.speed, Hue.red)) { v -> store.setPrefs { it.copy(bookSpeed = v) } } }
                     switch(tr("Keep the screen on"), p.bookAwake, icon = Icons.sparkle, hue = Hue.teal) { it.copy(bookAwake = !it.bookAwake) }
+                    switch(tr("Time and battery"), p.ambience.clock.on, tr("At the bottom while the bars are hidden"), icon = Icons.clock, hue = Hue.slate) { it.copy(ambience = it.ambience.copy(clock = it.ambience.clock.copy(on = !it.ambience.clock.on))) }
+                    if (p.ambience.clock.on && !p.bookPages) switch(tr("See-through background"), p.ambience.clock.clear, tr("The time and battery lie over the page, outlined, rather than in a strip under it"), icon = Icons.fill, hue = Hue.slate) { it.copy(ambience = it.ambience.copy(clock = it.ambience.clock.copy(clear = !it.ambience.clock.clear))) }
                     item(contentType = SettingRow) { PictureTiles(tr("Tap zones"), TapZones.entries, p.bookTapZones, { it.label }, note = tr("Where a tap goes back or on; in the middle it shows the bars"), lead = tile(Icons.turn, Hue.blue), height = 56.dp, picture = { x, on -> TapZonesPicture(x, on) }) { x -> store.setPrefs { it.copy(bookTapZones = x) } } }
                     if (store.platform.volumeKeys) {
                         switch(tr("Volume keys turn pages"), p.bookVolumeKeys, tr("Down for the next page"), icon = Icons.sound, hue = Hue.amber) { it.copy(bookVolumeKeys = !it.bookVolumeKeys) }
@@ -961,10 +967,12 @@ fun SettingPage(page: Part, nav: Nav) {
                     // Another place chosen: those kept elsewhere offered to go there too (the list, and what plays them, following).
                     fun keepIn(x: KeepPlace) {
                         val was = here?.path; store.platform.mayKeep(x); store.setPrefs { it.copy(downloadPlace = x.path) }
-                        val there = store.downloads.elsewhere(x.path).takeIf { x.path != was && store.downloads.moving == null } ?: return
+                        val there = store.downloads.elsewhere(x.path).takeIf { x.path != was && store.downloads.moving == null }.orEmpty()
                         val titles = there.distinctBy { it.title.key }.size
-                        if (titles > 0) nav.sheet = Sheet(tr("Move your downloads there too?"), counted(titles, "title") + "  ·  " + sizeText(there.sumOf { it.bytes.coerceAtLeast(0) }) + "\n" + tr("Those on their way are paused while they move, then go on there."),
-                            listOf(tr("Move them") to { store.downloads.moveTo(x) }, tr("Leave them where they are") to {}))
+                        // Downloads already in it (another Streamlah's, or from before it was installed again) come into the list.
+                        if (titles == 0) store.downloads.findMine(quiet = true)
+                        else nav.sheet = Sheet(tr("Move your downloads there too?"), counted(titles, "title") + "  ·  " + sizeText(there.sumOf { it.bytes.coerceAtLeast(0) }) + "\n" + tr("Those on their way are paused while they move, then go on there."),
+                            listOf(tr("Move them") to { store.downloads.moveTo(x) }, tr("Leave them where they are") to { store.downloads.findMine(quiet = true) }))
                     }
                     // A computer: its folders (Downloads, Videos or Movies), one of the person's own, and where it is, to be opened.
                     // Android: what it asks for said first (All files access, or leave to write to storage), then its folder picker; a card's folders too.
@@ -1028,7 +1036,7 @@ fun SettingPage(page: Part, nav: Nav) {
                         SubtitlePlace.entries.filter { it != SubtitlePlace.Tmdb && it != SubtitlePlace.IntroDb && it.debrid == null }.mapIndexed { i, x -> card(x, lead = i == 0) }) }
                     aside(tr("More places to look, with a key of your own. Keys stay on your devices."), top = 6.dp)
                     heading(tr("Torrents"))
-                    if (store.platform.torrents) item(contentType = SettingRow) { Pick(tr("Play with peers"), p.torrents, value = if (p.torrents) tr("On") else tr("Off"), note = tr("Through a torrent server on this device"), modifier = mark("peers")) {
+                    if (store.platform.torrents) item(contentType = SettingRow) { Pick(tr("Play with peers"), p.torrents, value = if (p.torrents) tr("On") else tr("Off"), note = peersNote(store.platform.torrentPack, p.torrents), modifier = mark("peers")) {
                         opened = "peers"
                         if (p.torrents) store.setPrefs { it.copy(torrents = false) }
                         else nav.sheet = Sheet(tr("Play torrents with peers?"), tr("While a torrent plays, this device downloads it from other people and shares the parts it has with them, and they see its address. Where that is against the law or your network's rules, leave it off."), listOf(tr("Leave it off") to {}, tr("Turn on") to { store.setPrefs { it.copy(torrents = true) } }))
@@ -1156,9 +1164,9 @@ fun SettingPage(page: Part, nav: Nav) {
                     heading(tr("Space"))
                     item(contentType = SettingRow) {
                         var bytes by remember { mutableLongStateOf(-1L) }
-                        LaunchedEffect(Unit) { bytes = store.platform.pictureBytes() }
-                        Pick(tr("Clear kept pictures"), false, value = if (bytes < 1_048_576) null else "${bytes / 1_048_576} MB", note = tr("They load again when they are needed"), modifier = mark("pictures"), icon = Icons.bin) {
-                            opened = "pictures"; scope.launch { store.platform.clearPictures(); bytes = store.platform.pictureBytes(); store.notice = tr("Pictures cleared") }
+                        LaunchedEffect(Unit) { bytes = store.cacheBytes() }
+                        Pick(tr("Clear cache"), false, value = if (bytes < 1_048_576) null else "${bytes / 1_048_576} MB", note = tr("Posters, manga pages and Home's rows kept on this device. They load again when needed"), modifier = mark("pictures"), icon = Icons.bin) {
+                            opened = "pictures"; scope.launch { store.clearCache(); bytes = store.cacheBytes(); store.notice = tr("Cache cleared") }
                         }
                     }
                     heading(tr("Reset"))
@@ -1259,6 +1267,15 @@ fun SettingPage(page: Part, nav: Nav) {
                                 (if (nsfw.size > 1) listOf(tr("All NSFW ({1})", nsfw.size) to { store.moveIn(nsfw) }) else emptyList()) + mine.map { i -> i.info.name to { store.moveIn(listOf(i)) } },
                                 leads = { n -> (if (nsfw.size > 1) n - 1 else n).let { k -> if (k < 0) SheetLead("", icon = Icons.selectAll) else mine.getOrNull(k)?.let { SheetLead(it.info.name, it.info.iconUrl?.replace("%size%", "128")) } } })
                         } }
+                        item(contentType = SettingRow) { var n by remember { mutableStateOf<Int?>(null) }
+                            LaunchedEffect(sp.outside) { n = store.nsfwOutside().size }
+                            Pick(tr("Move NSFW titles in"), false, value = n?.toString(), note = tr("From your library into this space: they're taken out of the library"), modifier = mark("titlesin"), lead = tile(Icons.library, Hue.green)) {
+                                opened = "titlesin"
+                                if (n == 0) store.notice = tr("No NSFW titles in your library") else scope.launch { store.bringNsfwIn() }
+                            } }
+                        item(contentType = SettingRow) { Pick(tr("Move them in by themselves"), sp.own.bringNsfw, value = if (sp.own.bringNsfw) tr("On") else tr("Off"), note = tr("Each time this space opens, NSFW titles saved outside it are moved in"), modifier = mark("bringin"), lead = tile(Icons.refresh, Hue.green)) {
+                            opened = "bringin"; val on = !sp.own.bringNsfw
+                            store.setSpace(own = sp.own.copy(bringNsfw = on)); if (on) scope.launch { store.bringNsfwIn() } } }
                         item(contentType = SettingRow) { Pick(tr("Change the password"), false, modifier = mark("respace"), lead = tile(Icons.key, Hue.slate)) { opened = "respace"; nav.spaceAsk = true } }
                         item { Spacer(Modifier.height(10.dp)) }
                         item(contentType = SettingRow) { DangerLine(tr("Remove this private space"), mark("unspace")) {
@@ -1498,3 +1515,11 @@ private const val SETTLE_MS = 250L
  * built between nearly every two presses of a remote walking the list, and the presses waited behind it; at 700 ms still between
  * presses a second apart. Built once the remote rests. */
 private const val LIGHT_SETTLE_MS = 1200L
+
+/** Under Play with peers: what plays them, and where the app doesn't carry it, that it is downloaded, how far, or that it waits for a connection. */
+private fun peersNote(pack: FetchedPart?, on: Boolean): String = when {
+    pack == null || pack.here -> tr("Through a torrent server on this device")
+    pack.progress != null -> tr("Getting the torrent engine… {1}%", ((pack.progress ?: 0f) * 100).toInt())
+    on -> tr("The torrent engine downloads once there is a connection")
+    else -> tr("The torrent engine downloads once this is on, about {1} MB", pack.megabytes)
+}

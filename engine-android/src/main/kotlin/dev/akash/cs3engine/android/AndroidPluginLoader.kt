@@ -5,6 +5,7 @@ import android.content.res.AssetManager
 import android.content.res.Resources
 import android.os.Build
 import dalvik.system.PathClassLoader
+import dev.akash.cs3engine.LoadedClasses
 import dev.akash.cs3engine.PluginLoader
 import dev.akash.cs3engine.PreparedPlugin
 import java.io.File
@@ -13,6 +14,13 @@ import java.io.File
  * Android runs the plugin's DEX directly, as CloudStream does; before 8.0 as [OldJava] rewrote it where it calls what
  * Java 8 added. [sdk] is the Android version it is made for (another only in tests).
  */
+/** An extension's classes, with those in use told, for what its own server's addresses stand for ([Behind]). */
+private class SeenClasses(path: String, parent: ClassLoader) : PathClassLoader(path, parent), LoadedClasses {
+    private val made = java.util.concurrent.ConcurrentLinkedQueue<Class<*>>()
+    override val loaded: List<Class<*>> get() = made.toList()
+    override fun findClass(name: String): Class<*> = super.findClass(name).also { made += it }
+}
+
 class AndroidPluginLoader(private val context: Context, private val sdk: Int = Build.VERSION.SDK_INT) : PluginLoader {
     private fun code(file: File) = OldJava.prepare(file, File(context.codeCacheDir, "old-java"), sdk)
 
@@ -21,7 +29,7 @@ class AndroidPluginLoader(private val context: Context, private val sdk: Int = B
     override fun prepare(file: File): PreparedPlugin {
         // Android 14+ refuses to load dex code from a writable file.
         file.setReadOnly()
-        return PreparedPlugin(PathClassLoader(code(file).absolutePath, context.classLoader))
+        return PreparedPlugin(SeenClasses(code(file).absolutePath, context.classLoader))
     }
 
     /**

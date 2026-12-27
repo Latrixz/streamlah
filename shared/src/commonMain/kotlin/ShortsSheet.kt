@@ -82,13 +82,14 @@ val SHEET_WIDE = 380.dp
  * The video sits in the middle of the screen's height where the black under it holds the bar (a tall phone: Cruezxsp's 20.5:9 found it
  * high with the bar centred along with it); else as near the middle as leaves the bar its room below ([feedTop]).
  */
-fun flushTop(w: Float, h: Float, ratio: Float, room: Float): Float? = feedTop(w, h, ratio, room)?.let { it + w / ratio }
+fun flushTop(w: Float, h: Float, ratio: Float, room: Float, middle: Boolean = false): Float? = feedTop(w, h, ratio, room, middle)?.let { it + w / ratio }
 
-/** How far below the screen's top that video begins: half the spare height, or less, as the bar needs [room] under it. Null: no room, it fills the screen. */
-fun feedTop(w: Float, h: Float, ratio: Float, room: Float): Float? {
+/** How far below the screen's top that video begins: half the spare height, or less, as the bar needs [room] under it. Null: no room, it fills the screen.
+ *  [middle]: never lifted for the bar, which goes over its foot where it doesn't fit under it (everything over Shorts hidden by itself: with no bar there it looked lopsided). */
+fun feedTop(w: Float, h: Float, ratio: Float, room: Float, middle: Boolean = false): Float? {
     if (w <= 0f || h <= w || ratio !in .3f..0.95f) return null
     val spare = h - w / ratio
-    if (spare < room) return null
+    if (spare < room || middle && spare / 2 < room) return null
     return minOf(spare / 2, spare - room)
 }
 
@@ -97,9 +98,9 @@ fun feedTop(w: Float, h: Float, ratio: Float, room: Float): Float? {
  * is laid out, by the size it has then: by the size told a frame before, a phone's floating window (Android) had the video first by
  * the whole screen's, cut short at the window's foot, and its picture could stay that small in the window's corner (Du5ht, Discord).
  */
-fun Modifier.feedArea(ratio: Float, room: Float): Modifier = fillMaxSize().layout { m, c ->
+fun Modifier.feedArea(ratio: Float, room: Float, middle: Boolean = false): Modifier = fillMaxSize().layout { m, c ->
     val w = c.maxWidth; val h = c.maxHeight
-    val top = feedTop(w.toFloat(), h.toFloat(), ratio, room)
+    val top = feedTop(w.toFloat(), h.toFloat(), ratio, room, middle)
     val p = m.measure(if (top == null) c else androidx.compose.ui.unit.Constraints.fixed(w, (w / ratio).roundToInt()))
     layout(w, h) { p.place(0, top?.roundToInt() ?: 0) }
 }

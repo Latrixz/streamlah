@@ -291,7 +291,7 @@ private fun listed(found: List<ListRead>, reads: Boolean): List<Offer> {
                     // Mihon's lists put the version's name where a description would be.
                     if (r.manga || r.novel || r.myo || r.vega || r.yorin || r.sora || r.aidoku) null else p.description?.let(::plainLabel)?.takeIf { it.length > 3 },
                     p.iconUrl?.replace("%size%", "128"), languageCodeOf(p.language),
-                    if (r.manga || r.yorin || r.aidoku) p.description ?: p.version.toString() else if (r.novel || r.myo || r.vega || r.sora) versionName(p.version) else p.version.toString(),
+                    r.versionOf(p).orEmpty(),
                     if (eco == Ecosystem.CloudStream || eco == Ecosystem.Vega || eco == Ecosystem.Sora) p.status != 0 else null,
                     purposesOf(types), types, p.forAdults, plugin = p,
                 )
@@ -322,7 +322,6 @@ fun collectionName(url: String, all: List<Collected>) = when {
     all.size == 1 -> all[0].addon.name
     else -> url.substringAfter("://").substringBefore('/').removePrefix("www.").removePrefix("api.").ifEmpty { "Stremio" }
 }
-private fun versionName(v: Int) = "${v / 1_000_000}.${v / 1_000 % 1_000}.${v % 1_000}"
 
 /** The one it is mostly for: the more particular first. */
 private val first = listOf(Purpose.Torrents, Purpose.Subtitles, Purpose.Live, Purpose.Asian, Purpose.Anime, Purpose.Manga, Purpose.Novels, Purpose.Music, Purpose.Films)

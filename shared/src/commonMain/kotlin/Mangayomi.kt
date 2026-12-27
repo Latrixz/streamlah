@@ -150,7 +150,7 @@ object MangayomiParts {
         val subtitles = links.flatMap { (_, headers, v) ->
             (v["subtitles"] as? JsonArray).orEmpty().mapNotNull { s -> (s as? JsonObject)?.let { o -> Subtitle(plainLabel(o.s("label").orEmpty()).ifEmpty { tr("Subtitle") }, o.s("file") ?: return@mapNotNull null, headers) } }
         }.distinctBy { it.url }
-        return Streams(links.map { it.first }.distinctBy { it.url }, subtitles)
+        return Streams(SilentSizes.withSound(links.map { it.first }.distinctBy { it.url }), subtitles)
     }
 
     /** Its settings as the settings page draws a Mihon extension's. */

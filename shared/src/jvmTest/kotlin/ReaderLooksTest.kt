@@ -29,6 +29,12 @@ class ReaderLooksTest {
         /** A page whose picture comes only once [late] is let go: its file's name ending so. */
         var lateOne: String? = null; val late = CompletableDeferred<Unit>()
         override val readsPictures get() = words != null
+        var charge: Int? = null
+        /** What time it is, where a test says: the computer's own minute could turn between two looks at it. */
+        var time: Long? = null
+        override fun now() = time ?: System.currentTimeMillis()
+        override val battery get() = charge
+        override val batteryChanges = kotlinx.coroutines.flow.MutableSharedFlow<Unit>(extraBufferCapacity = 4)
         override suspend fun pageWords(path: String, lang: String?, rows: IntRange?): List<PageWords>? { if (stuck) awaitCancellation(); return words }
         override suspend fun pageGrounds(path: String, words: List<PageWords>) = words.map { if (it.y > 700) 0xFFC83C3C.toInt() else -1 }
         override suspend fun send(url: String, headers: Map<String, String>, body: String?, method: String?): Answer {
@@ -106,6 +112,9 @@ class ReaderLooksTest {
                     for (y in 0 until h step 20) { g.color = if (i == 1) java.awt.Color.BLACK else java.awt.Color.getHSBColor((i * 2600 + y) / 10400f, .45f, .9f); g.fillRect(0, y, 800, 20) }
                     g.dispose(); javax.imageio.ImageIO.write(img, "png", File(File(root, "j").apply { mkdirs() }, "$i.img"))
                 }
+                // Du5ht's chapter, ending in two groups' banners (e), and one all in sight at once (f).
+                for ((dir, heights) in listOf("e" to listOf(5000, 5000, 820, 280), "f" to listOf(300, 300)))
+                    heights.forEachIndexed { i, h -> draw(dir, 1, 800, h) { g, _ -> g.color = java.awt.Color.getHSBColor(i / 4f, .5f, .8f); g.fillRect(0, 0, 800, h) }; File(root, "$dir/0.img").renameTo(File(root, "$dir/p$i.img")) }
                 draw("w", 4, 800, 2600) { g, i ->
                     for (y in 0 until 2600 step 20) { g.color = java.awt.Color.getHSBColor((i * 2600 + y) / 10400f, .45f, .9f); g.fillRect(0, y, 800, 20) }
                     g.color = java.awt.Color(30, 30, 30); g.font = java.awt.Font("SansSerif", java.awt.Font.BOLD, 140); g.drawString("${i + 1}", 330, 1300)
@@ -125,9 +134,32 @@ class ReaderLooksTest {
         // Kept again, for the picture: lit, its line on the bar of pages.
         onNodeWithContentDescription(tr("Bookmark")).performClick(); away()
     } }
+    /** At page [n] of 4: the bars say so, or the number under the page once they are away. */
+    private fun ComposeUiTest.pageIs(n: Int) = assertTrue(onAllNodesWithText("Page $n of 4").fetchSemanticsNodes().size + onAllNodesWithText("$n / 4").fetchSemanticsNodes().size > 0, "at page $n")
+    /**
+     * The bars go once the pages are moved, as the novel reader's do (Du5ht, Discord): a swipe, a wheel, a key or a tap that turns, in
+     * the strip, a page at a time and two side by side; a tap in the middle brings them back. They stay while a page is chosen on the bar.
+     */
+    @Test fun barsGoOnceMoved() {
+        val k = androidx.compose.ui.input.key.Key
+        fun ComposeUiTest.root() = onAllNodes(isRoot()).onFirst()
+        fun ComposeUiTest.bars(on: Boolean, why: String) = assertEquals(if (on) 1 else 0, onAllNodesWithTag("page-bar").fetchSemanticsNodes().size, why)
+        fun ComposeUiTest.back() { root().performTouchInput { click(center) }; mainClock.advanceTimeBy(400); idle(); bars(true, "a tap brings them back") }
+        for ((n, way) in listOf(Reading.Strip, Reading.Pages, Reading.Right).withIndex()) for (wide in listOf(false, true)) shot("reader-bars-go-$n-$wide", if (way == Reading.Strip) "w" else "m", way, phone = !wide) {
+            bars(true, "as it opens")
+            root().performTouchInput { if (way == Reading.Strip) swipeUp(centerY, centerY - 300f, 200) else if (way == Reading.Right) swipeRight(centerX - 150f, centerX + 150f, 200) else swipeLeft(centerX + 150f, centerX - 150f, 200) }; idle()
+            bars(false, "$way: a swipe"); back()
+            // A page all in sight on an upright phone has nothing for a wheel to move.
+            if (wide || way == Reading.Strip) { root().performMouseInput { advanceEventTime(500); scroll(2f, ScrollWheel.Vertical) }; idle(); bars(false, "$way: a wheel"); back() }
+            root().performKeyInput { pressKey(k.DirectionUp) }; idle(); bars(false, "$way: a key"); back()
+            root().performTouchInput { click(androidx.compose.ui.geometry.Offset(width * .05f, centerY)) }; mainClock.advanceTimeBy(400); idle(); bars(false, "$way: a tap at the side"); back()
+            // Chosen on the bar: it moves the pages, and stays.
+            onNodeWithTag("page-bar").performTouchInput { click(center) }; idle(); bars(true, "$way: the page bar")
+        }
+    }
     /** A trackpad's scroll down a tall page wobbles sideways at its end: no page turns. A clear swipe turns one, each way. */
     @Test fun swipes() { if (System.getenv("MANGA_PAGES") != null) shot("reader-swipes", "w", Reading.Pages) {
-        fun at(n: Int) = onNodeWithText("Page $n of 4").assertExists()
+        fun at(n: Int) = pageIs(n)
         at(1)
         repeat(12) { k -> onRoot().performMouseInput { scroll(2f, ScrollWheel.Vertical); scroll(if (k % 2 == 0) .4f else -.4f, ScrollWheel.Horizontal) }; mainClock.advanceTimeBy(30) }
         repeat(3) { Thread.sleep(100); waitForIdle() }; at(1)
@@ -141,17 +173,18 @@ class ReaderLooksTest {
         onNodeWithText("Page 1 of 4").assertExists()
         onRoot().performMouseInput { scroll(1f, ScrollWheel.Vertical) }
         repeat(10) { Thread.sleep(100); waitForIdle() }
-        onNodeWithText("Page 2 of 4").assertExists()
+        pageIs(2)
     } }
     /** The arrow keys: left and right turn, down scrolls a tall page and then turns, up comes back. */
     @Test fun keys() { if (System.getenv("MANGA_PAGES") != null) shot("reader-keys", "m", Reading.Pages) {
-        fun at(n: Int) = onNodeWithText("Page $n of 4").assertExists()
+        fun at(n: Int) = pageIs(n)
         fun press(k: androidx.compose.ui.input.key.Key) { onRoot().performKeyInput { pressKey(k) }; repeat(8) { Thread.sleep(100); waitForIdle() } }
         at(1); press(androidx.compose.ui.input.key.Key.DirectionRight); at(2)
         press(androidx.compose.ui.input.key.Key.DirectionLeft); at(1)
         press(androidx.compose.ui.input.key.Key.DirectionDown); at(2)
         press(androidx.compose.ui.input.key.Key.DirectionUp); at(1)
         // After the settings are opened and closed, the keys still reach the reader.
+        press(androidx.compose.ui.input.key.Key.Enter)
         onNodeWithContentDescription("Reader settings").performClick(); repeat(5) { Thread.sleep(100); waitForIdle() }
         onNodeWithText("Reader settings").assertExists()
         onNodeWithContentDescription("Close").performClick(); repeat(5) { Thread.sleep(100); waitForIdle() }
@@ -161,9 +194,9 @@ class ReaderLooksTest {
     /** In the long strip, down and up move it. */
     @Test fun stripKeys() { if (System.getenv("MANGA_PAGES") != null) shot("reader-strip-keys", "w", Reading.Strip) {
         repeat(12) { onRoot().performKeyInput { pressKey(androidx.compose.ui.input.key.Key.DirectionDown) }; repeat(4) { Thread.sleep(100); waitForIdle() } }
-        onNodeWithText("Page 1 of 4").assertDoesNotExist()
+        onNodeWithText("1 / 4").assertDoesNotExist()
         repeat(20) { onRoot().performKeyInput { pressKey(androidx.compose.ui.input.key.Key.DirectionUp) }; repeat(4) { Thread.sleep(100); waitForIdle() } }
-        onNodeWithText("Page 1 of 4").assertExists()
+        onNodeWithText("1 / 4").assertExists()
     } }
     /** A page chosen from the list, or along the bar, is gone to; Back to returns to where it was read. */
     private fun ComposeUiTest.jumps(nav: Nav) {
@@ -250,6 +283,20 @@ class ReaderLooksTest {
         onAllNodes(isRoot()).onFirst().performTouchInput { click(center) }; mainClock.advanceTimeBy(400); idle()
         onNodeWithText("1 / 4").assertExists()
     }
+    /** The time and battery while the bars are hidden: in a strip of their own the page ends above, or over the page, the page's number between them; gone with the bars. */
+    @Test fun timeAndBattery() { for ((n, look) in listOf<(ReaderLook) -> ReaderLook>({ it.copy(clock = ReadClock(on = true)) }, { it.copy(clock = ReadClock(true, true)) }, { it.copy(ground = PageGround.White, tint = PageTint.Warm, clock = ReadClock(on = true)) }, { it.copy(ground = PageGround.White, clock = ReadClock(true, true)) }).withIndex())
+        for ((kind, way) in listOf("w" to Reading.Strip, "m" to Reading.Pages)) shot("reader-clock-$kind-$n", kind, way, phone = true, look = look) {
+            val minute = 1_800_000_000_000L; shown.time = minute + 5_000; shown.charge = 82
+            onNodeWithTag("reading-foot").assertDoesNotExist()
+            onAllNodes(isRoot()).onFirst().performTouchInput { click(center) }; mainClock.advanceTimeBy(400); idle()
+            onNodeWithText("1 / 4").assertExists(); onNodeWithText(clockText(shown.now())).assertExists(); onNodeWithText("82%").assertExists()
+            // A minute on, so is what is shown.
+            shown.time = minute + 61_000; mainClock.advanceTimeBy(56_000); idle()
+            onNodeWithText(clockText(minute)).assertDoesNotExist(); onNodeWithText(clockText(minute + 60_000)).assertExists()
+            // The system tells of a change: shown at once.
+            shown.charge = 9; shown.batteryChanges.tryEmit(Unit); idle(); onNodeWithText("9%").assertExists()
+            if (n > 1) { shown.charge = 64; shown.batteryChanges.tryEmit(Unit); idle() }
+        } }
     /** Fit to the height, from the right: a page wider than the phone moved across. */
     @Test fun fitHeight() = shot("reader-fit-height", "m", Reading.Right, phone = true, look = { it.copy(fit = PageFit.Height) })
     /** Settings, Manga reader: the same lines as the reader's panel, for every title, on a phone in a long language and a short one. */
@@ -290,6 +337,21 @@ class ReaderLooksTest {
         // And it did come: the late page is above, black, scrolled up to.
         onAllNodes(isRoot()).onFirst().performKeyInput { pressKey(androidx.compose.ui.input.key.Key.DirectionUp) }; repeat(10) { Thread.sleep(100); waitForIdle() }
         assertEquals(0xFF000000.toInt(), colourAt(y / 2), "the late page drawn")
+    } }
+    /** A chapter whose last page is short, scrolled to its end, is at its last page and marked read (Du5ht, Discord); so is one that is all in sight. */
+    @Test fun shortLastPageIsReached() { if (System.getenv("MANGA_PAGES") == null) {
+        shot("reader-short-last", "e", Reading.Strip, phone = true) {
+            onNodeWithText("Page 1 of 4").assertExists()
+            repeat(14) { onAllNodes(isRoot()).onFirst().performKeyInput { pressKey(androidx.compose.ui.input.key.Key.DirectionDown) }; repeat(4) { Thread.sleep(100); waitForIdle() } }
+            onNodeWithText("End of the chapter").assertExists()
+            // The page before it is still the one across the middle: the last never gets there.
+            val across = onAllNodes(isRoot()).onFirst().captureToImage().asSkiaBitmap().let { it.getColor(it.width / 2, it.height / 2) }
+            assertEquals(java.awt.Color.getHSBColor(2 / 4f, .5f, .8f).rgb, across)
+            pageIs(4)
+            repeat(3) { onAllNodes(isRoot()).onFirst().performKeyInput { pressKey(androidx.compose.ui.input.key.Key.DirectionUp) }; repeat(4) { Thread.sleep(100); waitForIdle() } }
+            onNodeWithText("4 / 4").assertDoesNotExist()
+        }
+        shot("reader-all-in-sight", "f", Reading.Strip, phone = true) { onNodeWithText("Page 2 of 2").assertExists() }
     } }
     /** Scrolling by itself starts and stops from the bar, and a finger resting on the strip holds it until it is lifted (Lims, Discord). */
     @Test fun scrollsByItself() = shot("reader-scrolls-by-itself", "w", Reading.Strip, phone = true) {

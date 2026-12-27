@@ -98,4 +98,24 @@ class LibraryUpdateTest {
         assertEquals(listOf(a), outOfHidden(listOf(a, b), listOf(hidden)))
         assertEquals(listOf(a, b), outOfHidden(listOf(a, b), listOf(hidden.copy(hidden = false))))
     }
+
+    /** Which collections update: all of one that is on, even what one that is off has too; those in none, as chosen (Shadow Monarch). */
+    @Test fun collectionsToUpdate() {
+        val a = Title("A", "/a", "m/K"); val b = Title("B", "/b", "m/K"); val c = Title("C", "/c", "m/K"); val d = Title("D", "/d", "m/K"); val all = listOf(a, b, c, d)
+        val on = OwnList("1", "Reading", listOf(a, b)); val off = OwnList("2", "Dropped", listOf(b, d), updates = false)
+        assertEquals(all, updatedOf(all, listOf(on), true))
+        assertEquals(listOf(a, b, c), updatedOf(all, listOf(on, off), true))
+        assertEquals(listOf(a, b), updatedOf(all, listOf(on, off), false))
+        // It syncs with the collection's order, and back.
+        val sent = orderEntries("p", listOf(on, off))
+        assertEquals(listOf(true, false), ordersWith("p", listOf(on, off.copy(updates = true)), sent).map { it.updates })
+        assertEquals(listOf(true), ordersWith("p", listOf(off), mapOf(orderKey("p", "2") to "")).map { it.updates })
+    }
+
+    /** NSFW by its genres: only what says so outright. */
+    @Test fun nsfwGenres() {
+        assertTrue(nsfwByGenre(listOf("Romance", "Hentai"))); assertTrue(nsfwByGenre(listOf("Content rating: Pornographic"))); assertTrue(nsfwByGenre(listOf("ADULT ")))
+        assertTrue(!nsfwByGenre(listOf("Mature", "Ecchi", "Smut", "Adult Cast", "Content rating: Suggestive")))
+        assertTrue(shelvedAfter(null, details(1).copy(tags = listOf("Adult")), 1).first.nsfw)
+    }
 }

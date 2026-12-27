@@ -244,7 +244,7 @@ class Engine(
         "providers" -> providers.values.sortedBy { it.name }.map(::describe)
         "mainPage" -> timed {
             val api = provider(params)
-            ui.call(pluginFile(api)) { mainPage(api, params.int("page", 1), params.optText("section")) }
+            ui.call(pluginFile(api)) { inTurn(api) { mainPage(api, params.int("page", 1), params.optText("section")) } }
         }
         "search" -> timed {
             val api = provider(params)
@@ -262,6 +262,14 @@ class Engine(
                     CategoryCalls.page(api, params.text("category"), filters, params.optText("query").orEmpty(), params.int("page", 1))
                 }
             }
+        }
+        // StreamLah: an update's code made ready before it is loaded, without taking the computer up. Then a rest as long as it
+        // took: one straight after the other, Java compiling the converter as it warms up took more of it than converting.
+        "convertPlugin" -> timed {
+            val started = System.nanoTime()
+            withContext(Dispatchers.IO) { registry.convert(File(params.text("path")), gently = true) }
+            kotlinx.coroutines.delay(elapsedMs(started).coerceAtMost(REST_MS))
+            emptyMap()
         }
         "load" -> timed {
             val api = provider(params)
@@ -286,6 +294,7 @@ class Engine(
             RemoteWebViewHost.reply(params.path("rid").asLong(), params)
             true
         }
+        "webStarted" -> RemoteWebViewHost.started(params.path("rid").asLong())
         "webCaptured" -> RemoteWebViewHost.captured(params.path("rid").asLong(), params.text("url"), params.optText("method"))
         "webScript" -> {
             RemoteWebViewHost.scriptResult(params.path("rid").asLong(), params.path("result").asText(""))
@@ -299,6 +308,8 @@ class Engine(
         "closeUi" -> ui.close(params.int("session", -1), params.path("force").asBoolean(false))
         // StreamLah: the address where a link (or a subtitle that came with it) is had with what its source does to requests.
         "relay" -> mapOf("url" to VideoRelay.address(this, params.text("url"), params.text("of"), params.path("headers").fields().asSequence().associate { it.key to it.value.asText() }, params.path("always").asBoolean(false)))
+        // StreamLah: what an address of an extension's own server stands for, kept for when the app is opened again.
+        "behind" -> registry.behind(params.text("url")).let { mapOf("url" to it?.url, "headers" to it?.headers.orEmpty()) }
         "reloadPlugin" -> reloadPlugin(File(params.text("path")), params.optText("url"))
         // StreamLah: extensions' settings come and go by sync while the engine runs, as on Android.
         "prefs" -> prefs()
@@ -490,6 +501,7 @@ class Engine(
         plugins.remove(loaded.file.absolutePath)
         registry.unload(loaded)
         for (api in loaded.providers) {
+            turns.remove(api)
             if (!providers.remove(api.name, api)) continue
             plugins.values.flatMap { it.providers }.lastOrNull { it.name == api.name }?.let { providers[api.name] = it }
         }
@@ -519,6 +531,13 @@ class Engine(
         } catch (t: Throwable) {
             HostHooks.log("could not send the $type event: $t")
         }
+    }
+
+    /** The rows of an extension that wants them asked one by one (sequentialMainPage), a while apart, as CloudStream does. */
+    private val turns = ConcurrentHashMap<MainAPI, Mutex>()
+    private suspend fun <T> inTurn(api: MainAPI, ask: suspend () -> T): T {
+        if (!api.sequentialMainPage) return ask()
+        return turns.getOrPut(api) { Mutex() }.withLock { ask().also { kotlinx.coroutines.delay(api.sequentialMainPageDelay) } }
     }
 
     private suspend fun mainPage(api: MainAPI, page: Int, section: String?): Map<String, Any?> {
@@ -564,6 +583,14 @@ class Engine(
         return mapOf("links" to synchronized(links) { links.toList() }, "subtitles" to synchronized(subtitles) { subtitles.toList() })
     }
 
+    /**
+     * StreamLah: what [url] stands for where it is an address of the extension's own server on this device ([Behind]), told with the
+     * link: asked for by the app itself, it doesn't wait for the extension, busy looking for the others.
+     */
+    private fun outThere(url: String): Map<String, Any?> =
+        if (!url.startsWith("http://127.0.0.1") && !url.startsWith("http://localhost")) emptyMap()
+        else runCatching { registry.behind(url) }.getOrNull()?.let { mapOf("out" to mapOf("url" to it.url, "headers" to it.headers)) }.orEmpty()
+
     private val given = object : LinkedHashMap<String, Pair<MainAPI, com.lagradost.cloudstream3.utils.ExtractorLink>>() {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Pair<MainAPI, com.lagradost.cloudstream3.utils.ExtractorLink>>?) = size > 400
     }
@@ -601,7 +628,7 @@ class Engine(
         val subtitles = Collections.synchronizedList(mutableListOf<Map<String, Any?>>())
         val call = pluginScope.async(named ?: EmptyCoroutineContext) {
             // [tell]: each one is told as it is found (linkFound), for a list that fills while the rest are looked for.
-            api.loadLinks(data, false, { val s = Mappers.subtitle(it); subtitles += s; if (tell != null) emit("linkFound", mapOf("tell" to tell, "subtitle" to s)) }, { synchronized(given) { given[it.url] = api to it }; val l = Mappers.link(it); links += l; if (tell != null) emit("linkFound", mapOf("tell" to tell, "link" to l)) })
+            api.loadLinks(data, false, { val s = Mappers.subtitle(it); subtitles += s; if (tell != null) emit("linkFound", mapOf("tell" to tell, "subtitle" to s)) }, { synchronized(given) { given[it.url] = api to it }; val l = Mappers.link(it) + outThere(it.url); links += l; if (tell != null) emit("linkFound", mapOf("tell" to tell, "link" to l)) })
         }
         tell?.let { stoppedLinks -= it; linkCalls[it] = call }
         var failure: Throwable? = null
@@ -686,6 +713,9 @@ class Engine(
         /** System property set to "true" while this engine runs: home rows support paging. */
         const val HOME_PAGING_PROPERTY = "cs3engine.homePaging"
         private const val CALL_TIMEOUT_MS = 60_000L
+
+        /** The longest rest after an update is converted. */
+        private const val REST_MS = 3_000L
         /** CloudStream Asian's setting for its search of other sources for backup links. */
         private const val BACKUPS_KEY = "csasian_backup_links"
         private const val MAIN_PAGE_TIMEOUT_MS = 30_000L

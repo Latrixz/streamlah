@@ -30,6 +30,7 @@ private fun useProgram(program: UInt) {
     val d = dialled
     val look = platform.gles3.glGetUniformLocation(program, LiveDials.LOOK); if (look >= 0) platform.gles3.glUniform4f(look, d[0], d[1], d[2], d[3])
     val seen = platform.gles3.glGetUniformLocation(program, LiveDials.SEEN); if (seen >= 0) platform.gles3.glUniform4f(seen, d[4], d[5], d[6], d[7])
+    val depth = platform.gles3.glGetUniformLocation(program, LiveDials.DEPTH); if (depth >= 0) platform.gles3.glUniform1f(depth, d[8])
 }
 
 /** Where mpv finds OpenGL's calls: the system's, but for [useProgram]. */

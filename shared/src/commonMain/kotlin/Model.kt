@@ -12,7 +12,19 @@ data class Repo(val url: String, val name: String, val iconUrl: String? = null, 
     /** Of Vega's providers (a manifest.json). */ val vega: Boolean = false,
     /** Of Yorin's extensions (its index.json of manga and media.json of anime, as one list). */ val yorin: Boolean = false,
     /** Of Aidoku's sources (WebAssembly). */ val aidoku: Boolean = false,
-    /** Of Sora's modules (a registry of them, or one module's manifest). */ val sora: Boolean = false)
+    /** Of Sora's modules (a registry of them, or one module's manifest). */ val sora: Boolean = false) {
+    /** [p]'s version as its makers write it, one of this list's: the name manga lists give it, "2.4.1" of those kept as one number ([NovelParts.version]), else its number; null where none is said. */
+    fun versionOf(p: PluginInfo): String? = when {
+        // Mihon's lists and Yorin's put the version's name where a description would be.
+        manga || yorin -> p.description?.trim()?.ifEmpty { null } ?: p.version.takeIf { it > 0 }?.toString()
+        p.version <= 0 -> null
+        novel || myo || vega || sora -> "${p.version / 1_000_000}.${p.version / 1_000 % 1_000}.${p.version % 1_000}"
+        else -> p.version.toString()
+    }
+
+    /** [versionOf] as a card shows it, "v1.4.52"; a day (Kotatsu's lists go by it) stays as it is. */
+    fun versionShown(p: PluginInfo): String? = versionOf(p)?.let { if (it.startsWith("v", true) || (it.length == 10 && it[4] == '-' && it[7] == '-')) it else "v$it" }
+}
 
 @Serializable @Immutable
 data class PluginInfo(
@@ -210,7 +222,8 @@ fun dubTag(dub: List<String>?): String? = listOfNotNull("DUB".takeIf { dub?.cont
     /** A recording in HLS whose list any player may read once and keep (a TVBox link's): mpv is given the list as the app read it, not its address to read twice more. */ val wholeList: Boolean = false,
     /** An address of its own (caught in the Browser, pasted), not an extension's: kept without the engine being asked what an extension does to its requests. */ val plain: Boolean = false,
     /** Which of the person's sources gave it ([FirstSource.id]), where that is told apart: two may have one name. Null for a title's own source. */ val by: String? = null,
-    /** Its file's size as its add-on says it beside the name (Stremio's videoSize); 0 where it doesn't. */ val bytes: Long = 0)
+    /** Its file's size as its add-on says it beside the name (Stremio's videoSize); 0 where it doesn't. */ val bytes: Long = 0,
+    /** Its name in the lines its add-on wrote it in ([linesSaid]), to be shown so where names are as given; null where it is one line, or [name] has them itself. All that is read from a name is read from [name]. */ val lines: String? = null)
 @Serializable @Immutable data class AudioFile(val lang: String, val url: String)
 
 private const val CLEARKEY = "e2719d58-a985-b3c9-781a-b030af78d30e"
